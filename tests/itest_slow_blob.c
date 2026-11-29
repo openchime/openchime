@@ -134,7 +134,7 @@ static void *slow_s3_thread(void *arg) {
             f->obj_len = got;
             if (f->gate) {
                 f->held++;
-                (void)WAIT_UNTIL(!f->gate || f->stop, SB_HOLD_MS);
+                (void)WAIT_UNTIL(!f->gate || f->stop);
             }
             const char *ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             send_all_fd(fd, ok, strlen(ok));
@@ -161,7 +161,7 @@ static void *slow_s3_thread(void *arg) {
                 if (f->step) {
                     int k = ++f->holds;
                     f->waiting = 1;
-                    (void)WAIT_UNTIL(f->released >= k || !f->step || f->stop, SB_HOLD_MS);
+                    (void)WAIT_UNTIL(f->released >= k || !f->step || f->stop);
                     f->waiting = 0;
                 }
                 f->requests++;                       /* count segments served */
@@ -250,7 +250,7 @@ static int sb_loop_start(struct sb_loop_arg *a, pthread_t *th) {
     __atomic_store_n(&a->exited, 0, __ATOMIC_RELEASE);
     if (pthread_create(th, NULL, sb_loop_thread, a) != 0) return -1;
     if (!WAIT_UNTIL(__atomic_load_n(&a->view.proto_port, __ATOMIC_ACQUIRE) > 0 ||
-                    __atomic_load_n(&a->exited, __ATOMIC_ACQUIRE), 10000)) return -1;
+                    __atomic_load_n(&a->exited, __ATOMIC_ACQUIRE))) return -1;
     if (__atomic_load_n(&a->exited, __ATOMIC_ACQUIRE)) { pthread_join(*th, NULL); return -1; }
     a->port = __atomic_load_n(&a->view.proto_port, __ATOMIC_ACQUIRE);
     return 0;
@@ -265,7 +265,7 @@ static oc_client   *g_alice;
 
 static void *alice_thread(void *unused) {
     (void)unused;
-    (void)WAIT_UNTIL_DO(oc_client_tick(g_alice), !g_alice_run, SB_HOLD_MS);
+    (void)WAIT_UNTIL_DO(oc_client_tick(g_alice), !g_alice_run);
     return NULL;
 }
 
@@ -273,7 +273,7 @@ static void *alice_thread(void *unused) {
  * monotonic clock (tests/check.h). */
 #define SB_WAIT(cl, cond, ms)                                                  \
     WAIT_UNTIL_DO(oc_client_tick((cl)),                                        \
-                  ({ const oc_model *m = oc_client_model((cl)); (void)m; (cond); }), (ms))
+                  ({ const oc_model *m = oc_client_model((cl)); (void)m; (cond); }))
 
 static int has_body(const oc_model *m, const char *body) {
     for (size_t i = 0; i < m->n_channels; i++)
@@ -413,7 +413,7 @@ int run_slow_blob_tests(void) {
     enum { ROUNDS = 4 };
     int rounds_ok = 0;
     for (int i = 0; i < ROUNDS; i++) {
-        int held = WAIT_UNTIL(g_s3.holds == i + 1 && g_s3.waiting, 20000);
+        int held = WAIT_UNTIL(g_s3.holds == i + 1 && g_s3.waiting);
         CHECK(held);
         if (!held) break;
         CHECK(g_s3.requests - segs_before == i);  /* the earlier segments, each released, were served */

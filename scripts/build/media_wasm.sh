@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The media libraries for the web client (docs/details/WEB.md): libvpx, libopus and
-# speexdsp built with Emscripten into build/wasm/{libvpx,opus,speexdsp}, from
+# speexdsp built with Emscripten into third_party/wasm/{libvpx,opus,speexdsp}, from
 # the same sources as natively, committed in third_party/libvpx,
 # third_party/opus and third_party/speexdsp.
 # Run by make (mk/web.mk), which puts the pinned Emscripten on PATH.
@@ -19,14 +19,14 @@ JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile c
 export EMCC_CORES=1
 cd "$(dirname "$0")/../.."
 command -v emcc >/dev/null || { echo "build_media_wasm: emcc not on PATH (make fetches it: mk/toolchains.mk)" >&2; exit 1; }
-mkdir -p build/wasm
+mkdir -p third_party/wasm
 # opus and speexdsp ship generated autotools files older than the sources a
 # checkout writes beside them, so make would regenerate them with automake,
 # which nothing here needs or installs: the regeneration commands are no-ops,
 # as in scripts/build/opus.sh and speexdsp.sh. libvpx's configure is not autotools.
 NO_AUTOTOOLS="ACLOCAL=: AUTOCONF=: AUTOMAKE=: AUTOHEADER=:"
 
-OUT=build/wasm/opus
+OUT=third_party/wasm/opus
 if [ ! -f "$OUT/lib/libopus.a" ]; then
   echo "build_media_wasm: opus"
   rm -rf "$OUT"; mkdir -p "$OUT/build"
@@ -37,7 +37,7 @@ if [ ! -f "$OUT/lib/libopus.a" ]; then
     emmake make -j"$JOBS" $NO_AUTOTOOLS >/dev/null && emmake make install $NO_AUTOTOOLS >/dev/null )
 fi
 
-OUT=build/wasm/speexdsp
+OUT=third_party/wasm/speexdsp
 if [ ! -f "$OUT/lib/libspeexdsp.a" ]; then
   echo "build_media_wasm: speexdsp"
   rm -rf "$OUT"; mkdir -p "$OUT/build"
@@ -48,7 +48,7 @@ if [ ! -f "$OUT/lib/libspeexdsp.a" ]; then
     emmake make -j"$JOBS" $NO_AUTOTOOLS >/dev/null && emmake make install $NO_AUTOTOOLS >/dev/null )
 fi
 
-OUT=build/wasm/libvpx
+OUT=third_party/wasm/libvpx
 if [ ! -f "$OUT/lib/libvpx.a" ]; then
   echo "build_media_wasm: libvpx"
   rm -rf "$OUT"; mkdir -p "$OUT/build"
@@ -62,4 +62,4 @@ if [ ! -f "$OUT/lib/libvpx.a" ]; then
       --extra-cflags="-O2 -pthread" >/dev/null
     emmake make -j"$JOBS" >/dev/null && emmake make install >/dev/null )
 fi
-echo "build_media_wasm: built build/wasm/{opus,speexdsp,libvpx}"
+echo "build_media_wasm: built third_party/wasm/{opus,speexdsp,libvpx}"

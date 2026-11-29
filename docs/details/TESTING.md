@@ -22,13 +22,15 @@ Beside it, two things are not suites:
 - **The nightly suite** -- fuzzing and ThreadSanitizer -- runs once a night
   on `openchime/openchime` and gates nothing (§2.2b).
 
-**`make test` has a budget of fifteen minutes** from `make clean`, with the
+**`make test` has a budget of five minutes** from `make clean`, with the
 pinned toolchains and speech models already fetched, on a developer's
-machine; compiles run in parallel ("One build at a time", below). It prints
+machine; compiles run in parallel ("One build at a time", below), the
+vendored libraries a build makes stay across `make clean`, and the suites start
+as soon as the test binary is built, beside the rest of the build. It prints
 each suite's time, slowest first; a suite that pushes it past the budget is
-made faster. The aim is five minutes: most of today's time is `client_core`
-and `netloop` waiting out real timers, which they stop doing once the code
-under test reads a clock a test can hold and step (§2.3). No test runs on a pull request (`pr-policy.yml` runs policy
+made faster. Time passing is moved by a test on the clock the code reads, and
+call media runs on the media clock a test drives (§2.3), so no suite sits out a
+timer in real time. No test runs on a pull request (`pr-policy.yml` runs policy
 checks: the title, the attribution scan, the issue references), in a release
 or in a promotion.
 
@@ -919,8 +921,13 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   read and wait on: held, it moves only when the test moves it, so a recording
   holds every frame the camera made however slow the host, and a test moves it
   a frame or a step at a time, waiting each time on what the code did
-  (`rec_sweep`, `play_sweep` in `test_media.c`). Each puts the clock back when
-  nothing reads it any more. Also injectable is the interval a periodic job
+  (`rec_sweep`, `play_sweep` in `test_media.c`). The call engine paces its
+  sending, playing and viewing on it too, so a call's scenarios in
+  `test_client_core.c` hold it and let a driver move it to the next time a
+  media thread waits for (`oc_media_clock_next_us`, `media_drive_start`): the
+  call runs as fast as its threads keep up, over the real network, which lands
+  a packet well inside the moment the driver leaves between steps. Each puts
+  the clock back when nothing reads it any more. Also injectable is the interval a periodic job
   runs at (`oc_dbwriter_set_idem_retention`, `oc_netloop_set_relay_silence_ms`,
   `oc_netloop_set_presence_rate_ms`, `OPENCHIME_DEV_CALL_TIMERS`,
   `OPENCHIME_DEV_VIDEO_CAP_MS`).
@@ -1019,17 +1026,25 @@ A literal that is the test's own data — given to the code and looked for again
 contract whose shape is not obvious says so, on the line or the line before:
 `/* contract: <why> */` (an HTTP header, a signature, a decoded claim).
 
-**Waiting.** A test waits for an outcome it can observe — a callback's
-counter, a model's field, a stat — until a deadline on `CLOCK_MONOTONIC`, and
-never sleeps a fixed time before asserting, nor counts loop iterations as a
-measure of time. `tests/check.h` holds the one way to wait and is the one file
+**Waiting: on events, never on time.** A test waits for an outcome it can
+observe — a callback's counter, a model's field, a stat, a frame — for as long
+as it takes, then checks it. It never gives up at a deadline (on a loaded
+machine the deadline passes first and the test fails with nothing wrong),
+never sleeps a fixed time before asserting, and never counts loop iterations
+as a measure of time. Its socket reads block until their frame comes, with no
+receive timeout. `tests/check.h` holds the one way to wait and is the one file
 in `tests/` that sleeps:
 
-- `WAIT_UNTIL(cond, ms)` polls `cond` until it holds or `WAIT_MS(ms)` pass,
-  and is whether it held; `WAIT_UNTIL_DO(step, cond, ms)` runs `step` (tick a
-  client, pump a relay) before each look.
-- `oc_test_deadline(ms)` and `oc_test_pause(deadline)` are the pieces, for a
-  loop with more to do than one condition; `oc_test_mono_ms()` measures.
+- `WAIT_UNTIL(cond)` polls `cond` until it holds; `WAIT_UNTIL_DO(step, cond)`
+  runs `step` (tick a client, pump a relay) before each look.
+- `oc_test_nap()` is the pause between looks, for a loop with more to do than
+  one condition; `oc_test_mono_ms()` measures, for printing, never a verdict.
+- **The hang guard.** A wait for what never comes is a hang, and the runner
+  stops it: a suite still running after `OC_TEST_HANG_S` seconds (600 unless
+  set) is stopped, its name and the last `CHECK` it passed are printed, and
+  the run exits 3 (`tests/main.c`). That is a guard against a hang, never a
+  verdict on speed; `OC_TEST_ONLY=hang_selftest OC_TEST_HANG_S=1 build/tests`
+  is its own test.
 - Elapsed time that is itself the behaviour under test — a window that must
   close, a timestamp that must move on — is the code's clock moved by the test
   (§2.3), never real time sat out.
@@ -1114,8 +1129,7 @@ ThreadSanitizer (address randomization off, `tests/tsan.supp` for the one
 test-only reconfiguration), in one process, one suite after another
 (`scripts/nightly/tsan.sh`, §2.2b). Under the sanitizer a test of a timer runs as it
 does plainly, moving the held clock (§2.3) rather than waiting, and a long loop
-runs a tenth of its turns (`TSAN_FEW`). `WAIT_MS` stretches deadlines only, never a
-timer a test sets. A suite that starts a thread is marked as one, and that is
+runs a tenth of its turns (`TSAN_FEW`). A suite that starts a thread is marked as one, and that is
 checked at run time, not read from the source: the plain test binary is linked
 with `-Wl,--wrap=pthread_create`, and a suite that starts a thread and is not
 marked fails `make test`, naming itself and the table (`tests/main.c`). The

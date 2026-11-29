@@ -60,14 +60,16 @@ runnable() {
 }
 
 # wait_healthz <url> [seconds] [pid]: 0 once <url> answers OK, 1 after
-# <seconds> (60), or at once when <pid> is given and has exited.
+# <seconds> (60), or at once when <pid> is given and has exited. Asked every
+# tenth of a second, so a daemon that is up in a moment is not waited for a
+# whole second.
 wait_healthz() {
     local url=$1 secs=${2:-60} pid=${3:-} i out
-    for ((i = 1; i <= secs; i++)); do
+    for ((i = 1; i <= secs * 10; i++)); do
         out=$(curl -fsS "$url" 2>/dev/null || true)
-        if [ "$out" = OK ]; then echo "$TEST: healthz OK after ${i} s"; return 0; fi
+        if [ "$out" = OK ]; then echo "$TEST: healthz OK after $((i / 10)).$((i % 10)) s"; return 0; fi
         if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then return 1; fi
-        sleep 1
+        sleep 0.1
     done
     return 1
 }

@@ -37,7 +37,7 @@ static int returned(void) {
 }
 
 static void wait_returned(int n) {
-    (void)WAIT_UNTIL(returned() >= n, 5000);
+    (void)WAIT_UNTIL(returned() >= n);
 }
 
 /* A check of `pw` against a stored "right" at a low count. */
@@ -89,7 +89,7 @@ int run_authpool_tests(void) {
     for (int i = 0; i < 3; i++) { h[i] = mk(i, "right"); oc_authpool_submit(p, h[i]); }
     /* The positive: all three were taken in and are counted as waiting; then
      * the negative, that none came back while held. */
-    CHECK(WAIT_UNTIL(oc_authpool_waiting(p) == 3, 2000));
+    CHECK(WAIT_UNTIL(oc_authpool_waiting(p) == 3));
     CHECK(returned() == before);
     oc_authpool_hold(p, 0);
     wait_returned(before + 3);

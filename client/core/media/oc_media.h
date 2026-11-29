@@ -33,6 +33,10 @@ int     oc_media_clock_wait_until(int64_t at_us, int max_ms);
 void    oc_media_clock_hold(void);
 void    oc_media_clock_advance_us(int64_t us);
 int     oc_media_clock_waiting(void);
+/* The earliest time a thread waiting on the held clock waits for, or 0 when
+ * none waits: where a test moves the clock next, so the media runs as fast as
+ * its threads keep up with it. */
+int64_t oc_media_clock_next_us(void);
 
 /* An I420 frame whose planes live in one allocation (stride == plane width).
  * Returns 0 on success; the frame is zeroed on failure. */

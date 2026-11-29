@@ -265,11 +265,11 @@ static int run(fake_central *f, const answer *answers, int n, made_log *m, int o
     oc_central_invites *ci = oc_central_invites_start_timed(url, aud, pk, record_make, m, &t);
     CHECK(ci != NULL);
     if (outcomes != OUT_NONE) {
-        CHECK(WAIT_UNTIL(made_count(m) == 2, 3000));
+        CHECK(WAIT_UNTIL(made_count(m) == 2));
         oc_central_invites_outcome(ci, ID1, 1, NULL);
     }
     if (outcomes == OUT_TWO) {
-        CHECK(WAIT_UNTIL(fake_seen(f) >= 2, 3000));      /* ID1's report taken */
+        CHECK(WAIT_UNTIL(fake_seen(f) >= 2));      /* ID1's report taken */
         oc_central_invites_outcome(ci, ID2, 0, "already a member");
     }
     pthread_join(th, NULL);           /* central has answered all `n` */

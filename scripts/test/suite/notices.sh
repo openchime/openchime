@@ -11,7 +11,7 @@
 # (-amd64, -arm64) or a version suffix: the build links third_party/opus-1.6.1,
 # built from the source tree third_party/opus that carries the notice. Only the
 # daemon's own commands count: the web client it embeds is built by emcc into
-# build/wasm and is a client (its components are the clients' to declare), and
+# build/wasm or third_party/wasm and is a client (its components are the clients' to declare), and
 # data outside third_party/ (the speech models, CMUdict) is not a linked library.
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
@@ -29,7 +29,7 @@ for tts in 0 1; do for stt in 0 1; do for sum in 0 1; do for exp in 0 1; do
     combo="TTS=$tts STT=$stt SUM=$sum EXPORT=$exp"
     out=$(make --no-print-directory -n -B openchimed REMEMBER=0 TTS=$tts STT=$stt SUM=$sum EXPORT=$exp 2>&1) || {
         echo "notices: make -n openchimed $combo failed:" >&2; echo "$out" | tail -5 | sed 's/^/  /' >&2; fail=1; continue; }
-    built=$(echo "$out" | grep -v -e 'emscripten/emcc' -e 'build[^ ]*/wasm/' -e 'emsdk' | names)
+    built=$(echo "$out" | grep -v -e 'emscripten/emcc' -e 'build[^ ]*/wasm/' -e 'third_party/wasm/' -e 'emsdk' | names)
     noticed=$(LICENSES_LIST=1 TTS=$tts STT=$stt SUM=$sum EXPORT=$exp packaging/licenses.sh "$mbedtls" | names)
     missing=$(comm -23 <(echo "$built") <(echo "$noticed"))
     if [ -n "$missing" ]; then

@@ -464,7 +464,7 @@ static GVariant *bus_call(const char *dest, const char *path, const char *iface,
                           GVariant *args, const char *reply) {
     return g_dbus_connection_call_sync(g_srv, dest, path, iface, method, args,
                                        reply ? G_VARIANT_TYPE(reply) : NULL, G_DBUS_CALL_FLAGS_NONE,
-                                       WAIT_MS(5000), NULL, NULL);
+                                       G_MAXINT, NULL, NULL);   /* no timeout: a call that never returns is a hang, which the runner names */
 }
 
 /* `name` on the bus as a stand-in's, or gone from it. Owning one that is
@@ -610,7 +610,7 @@ static void test_handoff(SDL_Window *w) {
     /* A second launch hands its URL over and is told it was taken. */
     CHECK(run_self("--handoff", "url", "openchime://example.org/c/5") == 0);
     SDL_Event e;
-    int got = WAIT_UNTIL(take_plat_event(OC_PLAT_EV_HANDOFF, &e), 5000);
+    int got = WAIT_UNTIL(take_plat_event(OC_PLAT_EV_HANDOFF, &e));
     CHECK(got);
     if (got) {
         CHECK(e.user.data1 && !strcmp(e.user.data1, "url\nopenchime://example.org/c/5"));
@@ -1052,17 +1052,17 @@ static void group_notify(void) {
     /* A click, a button and a typed reply each reach the callback with what
      * the notification was raised with. */
     signal_server("ActionInvoked", g_variant_new("(us)", id, "default"));
-    CHECK(WAIT_UNTIL(osn_count() == 1, 5000));
+    CHECK(WAIT_UNTIL(osn_count() == 1));
     g_mutex_lock(&g_osn_mu);
     CHECK(!strcmp(g_osn_arg, n.open_url) && !g_osn_reply[0]);
     g_mutex_unlock(&g_osn_mu);
     signal_server("ActionInvoked", g_variant_new("(us)", id, "b1"));
-    CHECK(WAIT_UNTIL(osn_count() == 2, 5000));
+    CHECK(WAIT_UNTIL(osn_count() == 2));
     g_mutex_lock(&g_osn_mu);
     CHECK(!strcmp(g_osn_arg, ARG[1]) && !g_osn_reply[0]);
     g_mutex_unlock(&g_osn_mu);
     signal_server("NotificationReplied", g_variant_new("(us)", id, "typed"));
-    CHECK(WAIT_UNTIL(osn_count() == 3, 5000));
+    CHECK(WAIT_UNTIL(osn_count() == 3));
     g_mutex_lock(&g_osn_mu);
     CHECK(!strcmp(g_osn_arg, ARG[0]) && !strcmp(g_osn_reply, "typed"));
     g_mutex_unlock(&g_osn_mu);
@@ -1075,7 +1075,7 @@ static void group_notify(void) {
     /* Withdrawn: the server is asked to close it, and the next one for the
      * conversation is a new one. */
     CHECK(oc_osn_withdraw("c5", "w0") == 1);
-    CHECK(WAIT_UNTIL(close_count() == 1, 5000));
+    CHECK(WAIT_UNTIL(close_count() == 1));
     g_mutex_lock(&g_mu);
     CHECK(S.last_closed == id);
     g_mutex_unlock(&g_mu);
@@ -1232,7 +1232,7 @@ static void group_a11y(SDL_Window *w) {
     if (r) { g_variant_get(r, "(b)", &done); g_variant_unref(r); }
     CHECK(done);
     SDL_Event e;
-    int got = WAIT_UNTIL(take_plat_event(OC_PLAT_EV_A11Y_INVOKE, &e), 5000);
+    int got = WAIT_UNTIL(take_plat_event(OC_PLAT_EV_A11Y_INVOKE, &e));
     CHECK(got);
     if (got) {
         uint64_t tok = ((uint64_t)(uintptr_t)e.user.data1 << 32) | (uint64_t)(uintptr_t)e.user.data2;
@@ -1481,7 +1481,7 @@ static int daemon_ended(pid_t *pid) {
 static int stop_daemon(pid_t *pid) {
     if (*pid <= 0) return 1;
     kill(*pid, SIGTERM);
-    int st, stopped = WAIT_UNTIL(waitpid(*pid, &st, WNOHANG) == *pid, 5000);
+    int st, stopped = WAIT_UNTIL(waitpid(*pid, &st, WNOHANG) == *pid);
     if (!stopped) {
         kill(*pid, SIGKILL);
         while (waitpid(*pid, &st, 0) < 0 && errno == EINTR) {}
@@ -1817,7 +1817,7 @@ static int prod_send(producer *p, int what, unsigned counter) {
     p->send = what;
     p->counter = counter;
     pw_thread_loop_unlock(G.loop);
-    return WAIT_UNTIL(prod_turn(p) >= want, 5000);
+    return WAIT_UNTIL(prod_turn(p) >= want);
 }
 
 /* ---- what the backends hand out ---- */
@@ -1874,7 +1874,7 @@ static void stream_screen(producer *p) {
     p->w = PIC_W + 16; p->h = PIC_H + 12; p->cx = 8; p->cy = 6; p->crop = 1;
     if (!prod_start(p, "openchime-test-screen", "TestScreen", 0)) { CHECK(!"the screen's source"); return; }
     uint32_t node = SPA_ID_INVALID;
-    CHECK(WAIT_UNTIL((node = prod_node(p)) != SPA_ID_INVALID, 5000));
+    CHECK(WAIT_UNTIL((node = prod_node(p)) != SPA_ID_INVALID));
     g_mutex_lock(&g_mu);
     S.node = node;
     g_mutex_unlock(&g_mu);
@@ -1886,26 +1886,26 @@ static void stream_screen(producer *p) {
     if (!c) printf("  screen: %d, %s\n", err, oc_capture_detail());
     CHECK(c != NULL && err == OC_CAP_OK);
     if (!c) { prod_stop(p); return; }
-    CHECK(WAIT_UNTIL(prod_agreed(p, SPA_VIDEO_FORMAT_BGRx), 5000));
+    CHECK(WAIT_UNTIL(prod_agreed(p, SPA_VIDEO_FORMAT_BGRx)));
     CHECK(b->start(c) == OC_CAP_OK);
-    CHECK(WAIT_UNTIL(prod_streaming(p), 5000));
+    CHECK(WAIT_UNTIL(prod_streaming(p)));
 
     /* A picture arrives, converted, the crop region's part of the buffer. */
     oc_frame f;
     CHECK(prod_send(p, SEND_PICTURE, 0xA5));
-    CHECK(b->next(c, &f, WAIT_MS(5000)) == 1 && frame_is(&f, 0xA5));
+    CHECK(WAIT_UNTIL(b->next(c, &f, 50) == 1) && frame_is(&f, 0xA5));
     /* Held still, nothing; a buffer with no picture in it, only the cursor
      * moving, is not a change either. Then a change is one frame, itself. */
     CHECK(b->next(c, &f, STILL_MS) == 0);
     CHECK(prod_send(p, SEND_CURSOR, 0));
     CHECK(b->next(c, &f, STILL_MS) == 0);
     CHECK(prod_send(p, SEND_PICTURE, 0x5A));
-    CHECK(b->next(c, &f, WAIT_MS(5000)) == 1 && frame_is(&f, 0x5A));
+    CHECK(WAIT_UNTIL(b->next(c, &f, 50) == 1) && frame_is(&f, 0x5A));
 
     /* The source taken away, as when the window shared closes: gone. */
     prod_stop(p);
     int rc = 0;
-    CHECK(WAIT_UNTIL((rc = b->next(c, &f, 50)) < 0, 5000));
+    CHECK(WAIT_UNTIL((rc = b->next(c, &f, 50)) < 0));
     if (rc != OC_CAP_GONE) printf("  screen after its source went: %d, %s\n", rc, oc_capture_detail());
     CHECK(rc == OC_CAP_GONE);
     b->stop(c);
@@ -1920,7 +1920,7 @@ static void stream_camera(producer *p) {
     p->format = SPA_VIDEO_FORMAT_NV12;
     p->w = PIC_W; p->h = PIC_H; p->cx = p->cy = 0; p->crop = 0;
     if (!prod_start(p, CAM_NODE, CAM_DESC, 1)) { CHECK(!"the camera's source"); return; }
-    CHECK(WAIT_UNTIL(prod_node(p) != SPA_ID_INVALID, 5000));
+    CHECK(WAIT_UNTIL(prod_node(p) != SPA_ID_INVALID));
 
     /* The list is read from the portal's remote: the camera is in it by its
      * node's name and description. */
@@ -1934,21 +1934,21 @@ static void stream_camera(producer *p) {
     if (!c) printf("  camera: %d, %s\n", err, oc_capture_detail());
     CHECK(c != NULL && err == OC_CAP_OK);
     if (!c) { prod_stop(p); return; }
-    CHECK(WAIT_UNTIL(prod_agreed(p, SPA_VIDEO_FORMAT_NV12), 5000));
+    CHECK(WAIT_UNTIL(prod_agreed(p, SPA_VIDEO_FORMAT_NV12)));
     CHECK(b->start(c) == OC_CAP_OK);
-    CHECK(WAIT_UNTIL(prod_streaming(p), 5000));
+    CHECK(WAIT_UNTIL(prod_streaming(p)));
 
     oc_frame f;
     CHECK(prod_send(p, SEND_PICTURE, 0x3C));
-    CHECK(b->next(c, &f, WAIT_MS(5000)) == 1 && frame_is(&f, 0x3C));
+    CHECK(WAIT_UNTIL(b->next(c, &f, 50) == 1) && frame_is(&f, 0x3C));
     CHECK(prod_send(p, SEND_PICTURE, 0xC3));
-    CHECK(b->next(c, &f, WAIT_MS(5000)) == 1 && frame_is(&f, 0xC3));
+    CHECK(WAIT_UNTIL(b->next(c, &f, 50) == 1) && frame_is(&f, 0xC3));
 
     /* The camera taken away: the capture ends, as a camera unplugged does,
      * rather than waiting on frames that will not come. */
     prod_stop(p);
     int rc = 0;
-    CHECK(WAIT_UNTIL((rc = b->next(c, &f, 50)) < 0, 5000));
+    CHECK(WAIT_UNTIL((rc = b->next(c, &f, 50)) < 0));
     CHECK(rc == OC_CAP_FAILED);
     b->stop(c);
     b->close(c);
@@ -1974,14 +1974,14 @@ static void group_stream(void) {
      * its metadata is on the graph. */
     g_pw_pid = spawn_daemon(pw, env, oc_test_path(log, sizeof log, g_pw_dir, "pipewire.log"));
     int fd = -1;
-    int up = g_pw_pid > 0 && WAIT_UNTIL((fd = pw_socket_connect(sock)) >= 0 || daemon_ended(&g_pw_pid), 10000) &&
+    int up = g_pw_pid > 0 && WAIT_UNTIL((fd = pw_socket_connect(sock)) >= 0 || daemon_ended(&g_pw_pid)) &&
              fd >= 0;
     if (fd >= 0) close(fd);
     CHECK(up);
     if (up) {
         g_wp_pid = spawn_daemon(wp, env, oc_test_path(log, sizeof log, g_pw_dir, "wireplumber.log"));
         up = g_wp_pid > 0 && pw_own_open(sock) &&
-             WAIT_UNTIL(session_manager_up() || daemon_ended(&g_wp_pid), 10000) && session_manager_up();
+             WAIT_UNTIL(session_manager_up() || daemon_ended(&g_wp_pid)) && session_manager_up();
         CHECK(up);
     }
     g_strfreev(env);

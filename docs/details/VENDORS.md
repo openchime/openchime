@@ -154,7 +154,7 @@ make builds in place, so each script builds a copy and the committed tree is
 only read: `scripts/build/mbedtls.sh` into `third_party/mbedtls-3.6.7/` (with
 `OC_ARCH`, another architecture's), `scripts/build/mbedtls_windows.sh` into
 `third_party/mbedtls-3.6.7-win/` (both gitignored), and
-`scripts/build/mbedtls_wasm.sh` into `build/wasm/mbedtls`; nothing is
+`scripts/build/mbedtls_wasm.sh` into `third_party/wasm/mbedtls`, which `make clean` keeps; nothing is
 downloaded. Built as **static** libs (`libmbedtls/libmbedx509/libmbedcrypto.a`),
 the native copy with **`MBEDTLS_THREADING`** enabled — the client runs a TLS
 network thread per connection and the tests drive several TLS clients
@@ -234,7 +234,7 @@ unit, `audio_ma.c`, with only device I/O enabled. `.gitignore` ignores
 `android-project/`). Every platform's sources stay, so a Linux client builds the same tree.
 `scripts/build/sdl3_windows.sh` cross-builds a **static-only** `libSDL3.a` from it with
 llvm-mingw into `third_party/sdl3-3.4.14-win/` (gitignored), and `make build` links it;
-`scripts/build/sdl3_wasm.sh` builds the web client's copy into `build/wasm/sdl3/`, and
+`scripts/build/sdl3_wasm.sh` builds the web client's copy into `third_party/wasm/sdl3/`, which `make clean` keeps, and
 `scripts/build/sdl3_linux.sh` builds the Linux GUI's natively, static, into
 `third_party/sdl3-3.4.14/` (gitignored) for `make linux-gui`, with both the X11 and the Wayland
 video backends: SDL opens their client libraries itself when it starts, so the binary links

@@ -76,7 +76,6 @@ static int client_open(client *c, const char *host, int port) {
      * timeout silently capped usable concurrency at ~20 — every connection past
      * that gave up mid-auth and was counted as a failure, which then skewed the
      * per-connection memory figure it was feeding. */
-    { struct timeval tv = { 180, 0 }; setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); }
     if (oc_tls_client_init(&c->cli, NULL) != 0) return -1;
     if (oc_tls_conn_init(&c->conn, &c->cli.conf, c->fd) != 0) return -1;
     if (handshake_blocking(&c->conn) != OC_TLS_OK) return -1;

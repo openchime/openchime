@@ -45,7 +45,7 @@
 # mk/, one file per concern; scripts/test/suite/make_targets.sh keeps the typed
 # targets (the list above and PUBLIC/INTERNAL) in step, not this tool list.
 PUBLIC   := build test test-ui dist build-nightly test-nightly print-fuzz-harnesses run linux-gui clean distclean
-INTERNAL := daemon suite-build suite-test build-dir linux windows web FORCE dist-build-packages dist-build-image dist-build-windows dist-build-linux-client dist-check-packages dist-check-image dist-check-windows dist-check-linux-client clean-run run-build
+INTERNAL := daemon suite-build suite-test suite-suites suite-checks build-dir linux windows web FORCE dist-build-packages dist-build-image dist-build-windows dist-build-linux-client dist-check-packages dist-check-image dist-check-windows dist-check-linux-client clean-run run-build
 
 # --- One build at a time (docs/details/TESTING.md, "One build at a time") --------------
 # Compiles in parallel: the job count is the smaller of the CPUs and the
@@ -225,7 +225,9 @@ build test:
 	+@$(SUITE_MAKE) suite-$(if $(filter test,$@),test,build)
 # The Linux GUI and its test programs need system development packages
 # (mk/linux.mk, docs/details/DEVELOPMENT.md).
-suite-build: daemon linux linux-gui $(WEB_DIR)/openchime.js windows \
+# The web client first: its compile of the application and its link are the
+# longest single steps, so starting them first lets the rest build beside them.
+suite-build: $(WEB_DIR)/openchime.js daemon linux linux-gui windows \
              $(TEST_BIN) build/e2e_client build/demo_client build/sdltext_test build/linux_gui_test
 
 # The daemon with the switches in force and, beside it, the data its

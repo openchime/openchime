@@ -59,9 +59,6 @@ static int connect_loopback(int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a; memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons((uint16_t)port);
-    struct timeval tv = { 5, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) { close(fd); return -1; }
     return fd;
 }
@@ -190,8 +187,6 @@ static void *srv_thread(void *p) {
         int fd = accept(g_srv_fd, NULL, NULL);
         if (fd < 0) continue;
         if (__atomic_load_n(&g_srv_stop, __ATOMIC_ACQUIRE)) { close(fd); break; }
-        struct timeval tv = { 5, 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         pthread_t th;
         __atomic_add_fetch(&g_serving, 1, __ATOMIC_ACQ_REL);
         if (pthread_create(&th, NULL, serve_one, (void *)(intptr_t)fd) == 0) pthread_detach(th);
@@ -436,7 +431,7 @@ static uint64_t worker_clock(void *ctx) {
 static int clock_to(uint64_t t) {
     __atomic_store_n(&g_test_clock_ms, t, __ATOMIC_RELEASE);
     int r0 = __atomic_load_n(&g_clock_reads, __ATOMIC_ACQUIRE);
-    return WAIT_UNTIL(__atomic_load_n(&g_clock_reads, __ATOMIC_ACQUIRE) >= r0 + 2, 10000);
+    return WAIT_UNTIL(__atomic_load_n(&g_clock_reads, __ATOMIC_ACQUIRE) >= r0 + 2);
 }
 
 static void rfc3339(uint64_t ms, char *out, size_t cap) {
@@ -731,8 +726,6 @@ static void *fake_thread(void *p) {
     while (!__atomic_load_n(&g_fake.stop, __ATOMIC_ACQUIRE)) {
         int fd = accept(g_fake.fd, NULL, NULL);
         if (fd < 0) continue;
-        struct timeval tv = { 5, 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         static char buf[65536]; size_t len = 0; char *end = NULL;
         while (len < sizeof buf - 1) {
             ssize_t n = recv(fd, buf + len, sizeof buf - 1 - len, 0);
@@ -962,7 +955,7 @@ static void test_worker(void) {
     CHECK(w != NULL);
     if (!w) return;
     int got = 0;
-    CHECK(WAIT_UNTIL((oc_certs_status(w, &got, NULL, NULL, 0), got >= 1), 10000));
+    CHECK(WAIT_UNTIL((oc_certs_status(w, &got, NULL, NULL, 0), got >= 1)));
     CHECK(got >= 1 && __atomic_load_n(&g_cert_stores, __ATOMIC_ACQUIRE) >= 1);
     /* The first certificate was swapped in under the running server, which is
      * the threads' part. Waiting for renewals is a timer's test: the ordinary
@@ -982,13 +975,13 @@ static void test_worker(void) {
     int base = 0;
     oc_certs_status(w, &base, NULL, NULL, 0);
     got = base;
-    CHECK(WAIT_UNTIL((oc_certs_status(w, &got, NULL, NULL, 0), got >= base + 2), 30000));
+    CHECK(WAIT_UNTIL((oc_certs_status(w, &got, NULL, NULL, 0), got >= base + 2)));
     CHECK(got >= base + 2);                                        /* renewed since the connection */
     unsigned char after[32];
     CHECK(oc_tls_server_fingerprint(&g_srv, after) == 0 && memcmp(before, after, 32) != 0);
     size_t n = 0; char echo[8] = "";
     CHECK(oc_tls_write(&c, "ping", 4, &n) == OC_TLS_OK && n == 4);
-    for (uint64_t end = oc_test_deadline(5000); oc_test_mono_ms() < end; ) {
+    for (;;) {
         oc_tls_status st = oc_tls_read(&c, echo, sizeof echo, &n);
         if (st == OC_TLS_WANT_READ || st == OC_TLS_WANT_WRITE) continue;
         break;
@@ -1073,7 +1066,7 @@ static void test_worker_ari(void) {
     oc_certs *w = worker_on(dir, 3600);
     CHECK(w != NULL);
     if (!w) return;
-    CHECK(WAIT_UNTIL(obtained(w) >= 2, 10000));
+    CHECK(WAIT_UNTIL(obtained(w) >= 2));
     char id[OC_ACME_CERT_ID_MAX];
     CHECK(__atomic_load_n(&g_first_kept, __ATOMIC_ACQUIRE) && oc_acme_cert_id(g_first_chain, id, sizeof id) == 0);
     pthread_mutex_lock(&g_fake.mu);                               /* the fake is still answering ARI checks */
@@ -1095,7 +1088,7 @@ static void test_worker_ari(void) {
      * it has decided -- so a third certificate would have been ordered by
      * then. */
     int asks = fake_int(&g_fake.ari_asked);
-    CHECK(WAIT_UNTIL(fake_int(&g_fake.ari_asked) >= asks + 2, 10000));
+    CHECK(WAIT_UNTIL(fake_int(&g_fake.ari_asked) >= asks + 2));
     CHECK(obtained(w) == 2 && fake_int(&g_fake.n_orders) == 2);
     oc_certs_stop(w);
     /* An owner or admin was told the CA asked (REQ-263), and told again when
@@ -1118,15 +1111,15 @@ static void test_worker_ari(void) {
     w = worker_on(dir, 2);
     CHECK(w != NULL);
     if (!w) { __atomic_store_n(&g_test_clock_ms, 0, __ATOMIC_RELEASE); return; }
-    CHECK(WAIT_UNTIL(obtained(w) >= 1, 10000));
-    CHECK(WAIT_UNTIL(fake_int(&g_fake.ari_asked) >= 1, 10000));   /* the CA's window is the worker's */
+    CHECK(WAIT_UNTIL(obtained(w) >= 1));
+    CHECK(WAIT_UNTIL(fake_int(&g_fake.ari_asked) >= 1));   /* the CA's window is the worker's */
     /* Past its own window (1.2 s on), a moment short of the CA's: held. */
     CHECK(clock_to(start - 1));
     CHECK(fake_int(&g_fake.n_orders) == 1);
     /* Through the CA's window, a step at a time: renewed at the first step at
      * or past the moment drawn from it. */
     for (uint64_t t = start; t <= end && fake_int(&g_fake.n_orders) < 2; t += 100) CHECK(clock_to(t));
-    CHECK(WAIT_UNTIL(obtained(w) >= 2, 10000));
+    CHECK(WAIT_UNTIL(obtained(w) >= 2));
     oc_certs_stop(w);
     __atomic_store_n(&g_test_clock_ms, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_fake.mu);
@@ -1164,7 +1157,7 @@ static void test_worker_retries(void) {
     oc_certs *w = oc_certs_start(&o);
     CHECK(w != NULL);
     if (!w) return;
-    CHECK(WAIT_UNTIL(fake_int(&g_fake.n_orders) >= 5, 10000));
+    CHECK(WAIT_UNTIL(fake_int(&g_fake.n_orders) >= 5));
     oc_certs_stop(w);
     pthread_mutex_lock(&g_fake.mu);
     int n = g_fake.n_orders;
@@ -1268,7 +1261,7 @@ int run_acme_tests(void) {
     pthread_join(st, NULL); pthread_join(ft, NULL);
     close(g_srv_fd); close(g_fake.fd);
     /* The detached connection threads hold the listener's configuration. */
-    CHECK(WAIT_UNTIL(__atomic_load_n(&g_serving, __ATOMIC_ACQUIRE) == 0, 10000));
+    CHECK(WAIT_UNTIL(__atomic_load_n(&g_serving, __ATOMIC_ACQUIRE) == 0));
     oc_tls_server_free(&g_srv);
     oc_tls_set_extra_ca(NULL);
     if (g_fake.have_acct) mbedtls_pk_free(&g_fake.acct);

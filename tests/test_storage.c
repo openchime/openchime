@@ -33,7 +33,7 @@ static char g_dir[256], g_db[320];
  * number of times. */
 static oc_dbres *await_result(oc_dbwriter *w) {
     oc_dbres *r = NULL;
-    WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL, 5000);
+    WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL);
     return r;
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mbedTLS for the web client (docs/details/WEB.md): the native build's configured copy
 # of the committed tree (third_party/mbedtls, docs/details/VENDORS.md §1), copied and
-# built with Emscripten into build/wasm/mbedtls, beside the native build it must
+# built with Emscripten into third_party/wasm/mbedtls, beside the native build it must
 # not touch. Nothing is downloaded. Run by make (mk/web.mk), which puts the
 # pinned Emscripten on PATH.
 set -euo pipefail
@@ -17,10 +17,10 @@ cd "$(dirname "$0")/../.."
 # The version committed in third_party/mbedtls (scripts/build/mbedtls.sh).
 MBEDTLS_VERSION=3.6.7
 SRC="third_party/mbedtls-${MBEDTLS_VERSION}"
-OUT=build/wasm/mbedtls
+OUT=third_party/wasm/mbedtls
 if [ -f "$OUT/library/libmbedtls.a" ]; then echo "build_mbedtls_wasm: already built -- $OUT"; exit 0; fi
 command -v emcc >/dev/null || { echo "build_mbedtls_wasm: emcc not on PATH (make fetches it: mk/toolchains.mk)" >&2; exit 1; }
-mkdir -p build/wasm
+mkdir -p third_party/wasm
 # The native script's lock (scripts/build/mbedtls.sh), held while its copy is
 # made and copied again: under `make -j` the native build may be copying or
 # configuring it at this moment, and a copy taken before its threading edit

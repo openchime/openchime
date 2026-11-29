@@ -452,7 +452,7 @@ static int uploaded(oc_blobstore *bs, uint64_t n, oc_blob_cache_stats *st) {
     return oc_blobstore_cache_stats(bs, st) == 0 && st->uploaded >= n && st->pending_count == 0;
 }
 static int wait_uploaded(oc_blobstore *bs, uint64_t n, oc_blob_cache_stats *st) {
-    return WAIT_UNTIL(uploaded(bs, n, st), 5000);
+    return WAIT_UNTIL(uploaded(bs, n, st));
 }
 static void stale_put_tests(fake_s3 *f, const char *dir) {
     {

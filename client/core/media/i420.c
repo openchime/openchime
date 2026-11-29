@@ -31,7 +31,7 @@ static void sleep_us(int64_t us) {
 static atomic_int     g_held;
 static _Atomic int64_t g_held_us, g_ahead_us;
 /* What each thread waiting on the held clock waits for (0: a free slot). */
-#define WAITERS 16
+#define WAITERS 64
 static _Atomic int64_t g_wait_for[WAITERS];
 
 int64_t oc_media_clock_us(void) {
@@ -72,6 +72,15 @@ int oc_media_clock_wait_until(int64_t at_us, int max_ms) {
     while (!(reached = oc_media_clock_us() >= at_us) && system_clock_us() < end) sleep_us(500);
     if (slot >= 0) atomic_store(&g_wait_for[slot], 0);
     return reached;
+}
+
+int64_t oc_media_clock_next_us(void) {
+    int64_t now = oc_media_clock_us(), next = 0;
+    for (int i = 0; i < WAITERS; i++) {
+        int64_t t = atomic_load(&g_wait_for[i]);
+        if (t && t > now && (!next || t < next)) next = t;
+    }
+    return next;
 }
 
 int oc_media_clock_waiting(void) {

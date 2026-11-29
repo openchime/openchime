@@ -172,7 +172,7 @@ static void test_player_audio_only(void) {
          * which is silent to every other assertion here -- and to a listener it
          * is a channel that reads one message aloud and then nothing, ever
          * (REQ-291). Two seconds for 300 ms of audio. */
-        int ended = WAIT_UNTIL(pstat(p).state == OC_PLAYER_ENDED, 2000);
+        int ended = WAIT_UNTIL(pstat(p).state == OC_PLAYER_ENDED);
         oc_player_status_get(p, &st);
         CHECK(ended && st.has_audio && st.duration_ms == dur);
         CHECK(st.position_ms == dur);
@@ -425,8 +425,8 @@ static void test_opus_roundtrip(void) {
 /* ---- recorder ----------------------------------------------------------------------- */
 
 /* Until the recorder is in `want` (or has failed): whether it got there. */
-static int wait_state(oc_recorder *r, oc_rec_state want, int timeout_ms, oc_rec_status *st) {
-    WAIT_UNTIL((oc_recorder_status(r, st), st->state == want || st->state == OC_REC_ERROR), (uint64_t)timeout_ms);
+static int wait_state(oc_recorder *r, oc_rec_state want, oc_rec_status *st) {
+    WAIT_UNTIL((oc_recorder_status(r, st), st->state == want || st->state == OC_REC_ERROR));
     return st->state == want;
 }
 
@@ -442,7 +442,7 @@ static int rec_sweep(oc_recorder *r, int fps, int (*until)(const oc_rec_status *
         if (until && until(st)) return 1;
         uint32_t taken = st->frames;
         oc_media_clock_advance_us(1000000 / fps);
-        if (!WAIT_UNTIL((oc_recorder_status(r, st), st->frames > taken || st->state != OC_REC_RECORDING), 10000))
+        if (!WAIT_UNTIL((oc_recorder_status(r, st), st->frames > taken || st->state != OC_REC_RECORDING)))
             return 0;
     }
     return 0;
@@ -461,7 +461,7 @@ static int play_sweep(oc_player *p, int step_ms, int (*until)(const oc_player_st
     for (int i = 0; i < 100000; i++) {
         if (play_done(p, until, ctx)) return 1;
         oc_media_clock_advance_us((int64_t)step_ms * 1000);
-        if (!WAIT_UNTIL(oc_media_clock_waiting() > 0 || play_done(p, until, ctx), 10000)) return 0;
+        if (!WAIT_UNTIL(oc_media_clock_waiting() > 0 || play_done(p, until, ctx))) return 0;
     }
     return 0;
 }
@@ -515,7 +515,7 @@ static void test_recorder(void) {
     CHECK(st.state == OC_REC_PREVIEW && st.cap_ms == 2500 && st.has_audio);
     static uint8_t bgra[640 * 360 * 4];                     /* preview only: nothing recorded */
     int w, h; uint64_t seq = 0, pv = 0;
-    WAIT_UNTIL((pv = (uint64_t)oc_recorder_preview(r, bgra, sizeof bgra, &w, &h, &seq)) == 1, 1000);
+    WAIT_UNTIL((pv = (uint64_t)oc_recorder_preview(r, bgra, sizeof bgra, &w, &h, &seq)) == 1);
     CHECK(pv == 1 && w == 640 && h == 360);
     CHECK(oc_recorder_preview(r, bgra, 16, &w, &h, &(uint64_t){0}) == -1);
 
@@ -523,7 +523,7 @@ static void test_recorder(void) {
     CHECK(oc_recorder_start(r) != 0);
     /* The cap stops it without a stop call. */
     CHECK(rec_sweep(r, 30, NULL, &st));
-    CHECK(wait_state(r, OC_REC_DONE, 8000, &st));
+    CHECK(wait_state(r, OC_REC_DONE, &st));
     CHECK(oc_recorder_take(r, &g_rec) == 0);
     oc_recorder_close(r);
 
@@ -565,7 +565,7 @@ static void test_recorder(void) {
         CHECK(rec_sweep(r, 30, half_second_in, &st) && st.elapsed_ms >= 500);
         oc_recorder_stop(r);
         uint32_t at_stop = st.elapsed_ms;
-        CHECK(wait_state(r, OC_REC_DONE, 5000, &st));
+        CHECK(wait_state(r, OC_REC_DONE, &st));
         oc_rec_result res;
         CHECK(oc_recorder_take(r, &res) == 0);
         CHECK(res.duration_ms >= 300);
@@ -595,7 +595,7 @@ static void test_recorder(void) {
         CHECK(r != NULL);
         if (r) {
             CHECK(oc_recorder_start(r) == 0);
-            CHECK(wait_state(r, OC_REC_DONE, 20000, &st));
+            CHECK(wait_state(r, OC_REC_DONE, &st));
             oc_rec_result res;
             CHECK(oc_recorder_take(r, &res) == 0);
             printf("  byte budget: %u ms, %zu bytes\n", res.duration_ms, res.video_len);
@@ -607,8 +607,8 @@ static void test_recorder(void) {
     /* Closing mid-recording leaves nothing behind (ASan checks the leak). */
     r = oc_recorder_open(&o, &err);
     if (r) {
-        CHECK(oc_recorder_start(r) == 0 && wait_state(r, OC_REC_RECORDING, 2000, &st));
-        WAIT_UNTIL((oc_recorder_status(r, &st), st.elapsed_ms > 0), 2000);   /* something encoded */
+        CHECK(oc_recorder_start(r) == 0 && wait_state(r, OC_REC_RECORDING, &st));
+        WAIT_UNTIL((oc_recorder_status(r, &st), st.elapsed_ms > 0));   /* something encoded */
         oc_recorder_close(r);
     }
 
@@ -636,7 +636,7 @@ static void test_player(void) {
     CHECK(p != NULL);
     if (!p) { oc_media_clock_advance_us(0); return; }
     oc_player_status st;
-    CHECK(WAIT_UNTIL(pstat(p).presented >= 1, 2000));           /* opened: the first frame shown */
+    CHECK(WAIT_UNTIL(pstat(p).presented >= 1));           /* opened: the first frame shown */
     oc_player_status_get(p, &st);
     CHECK(st.state == OC_PLAYER_PAUSED && st.duration_ms == g_rec.duration_ms && st.has_audio);
     CHECK(st.presented == 1);                               /* the first frame, shown paused */
@@ -649,9 +649,9 @@ static void test_player(void) {
     if (oc_mp4_parse(g_rec.video, g_rec.video_len, &info) == 0) { n_frames = info.video.n_samples; }
 
     oc_player_play(p);
-    CHECK(WAIT_UNTIL(pstat(p).state != OC_PLAYER_PAUSED, 2000));
+    CHECK(WAIT_UNTIL(pstat(p).state != OC_PLAYER_PAUSED));
     CHECK(play_sweep(p, 10, NULL, NULL));
-    CHECK(WAIT_UNTIL(pstat(p).state == OC_PLAYER_ENDED, 2000));
+    CHECK(WAIT_UNTIL(pstat(p).state == OC_PLAYER_ENDED));
     oc_player_status_get(p, &st);
     printf("  played: presented %llu, dropped %llu of %u\n", (unsigned long long)st.presented,
            (unsigned long long)st.dropped, n_frames);
@@ -663,7 +663,7 @@ static void test_player(void) {
     /* A seek lands on the keyframe at or before the target. */
     uint64_t seeks = st.seeks;
     oc_player_seek(p, 2200);
-    CHECK(WAIT_UNTIL(pstat(p).seeks > seeks, 2000));
+    CHECK(WAIT_UNTIL(pstat(p).seeks > seeks));
     oc_player_status_get(p, &st);
     int k = oc_mp4_keyframe_before(&info, 2200 * 90);
     CHECK(k >= 0 && st.position_ms == (uint32_t)(info.video.samples[k].dts / 90));
@@ -683,7 +683,7 @@ static void test_player(void) {
     /* Until the picture reaches the second keyframe (or the file ends): with
      * the decoder this slow -- its time passes on the clock too -- it can get
      * there only by dropping frames. */
-    CHECK(WAIT_UNTIL(pstat(p).state != OC_PLAYER_PAUSED, 2000));
+    CHECK(WAIT_UNTIL(pstat(p).state != OC_PLAYER_PAUSED));
     CHECK(play_sweep(p, 10, reached_frame, &k2_ms));
     oc_player_status_get(p, &st);
     printf("  slow decoder: clock %u ms, frame %u ms, keyframe %u ms, dropped %llu\n", st.position_ms,
@@ -925,7 +925,7 @@ static void test_screen_recording(void) {
         CHECK(st.screen && st.computer_sound && st.has_audio);
         CHECK(oc_recorder_start(r) == 0);
         CHECK(rec_sweep(r, 30, NULL, &st));
-        CHECK(wait_state(r, OC_REC_DONE, 60000, &st));
+        CHECK(wait_state(r, OC_REC_DONE, &st));
         oc_rec_result res = {0};
         CHECK(oc_recorder_take(r, &res) == 0);
         oc_recorder_close(r);
@@ -1024,7 +1024,7 @@ static void test_screen_recording(void) {
         if (r) {
             oc_rec_status st;
             CHECK(oc_recorder_start(r) == 0);
-            CHECK(wait_state(r, OC_REC_DONE, 8000, &st));
+            CHECK(wait_state(r, OC_REC_DONE, &st));
             CHECK(!st.computer_sound);
             oc_rec_result res = {0};
             CHECK(oc_recorder_take(r, &res) == 0);
@@ -1065,11 +1065,11 @@ static void test_screen_recording(void) {
         if (r) {
             oc_rec_status st;
             CHECK(oc_recorder_start(r) == 0);
-            WAIT_UNTIL((oc_recorder_status(r, &st), st.elapsed_ms >= 300 || st.state != OC_REC_RECORDING), 8000);
+            WAIT_UNTIL((oc_recorder_status(r, &st), st.elapsed_ms >= 300 || st.state != OC_REC_RECORDING));
             CHECK(st.state == OC_REC_RECORDING && st.elapsed_ms >= 300);
             uint32_t recorded = st.elapsed_ms;
             oc_capture_synthetic_screen_go_away();
-            CHECK(wait_state(r, OC_REC_DONE, 8000, &st));
+            CHECK(wait_state(r, OC_REC_DONE, &st));
             CHECK(st.source_gone);
             oc_rec_result res = {0};
             CHECK(oc_recorder_take(r, &res) == 0);

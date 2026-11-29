@@ -26,11 +26,19 @@
  * than left for -Wunused-variable to report in every such unit forever. */
 static int failures OC_UNUSED = 0;
 
+/* Where the last CHECK that passed is, for the runner's hang report
+ * (tests/main.c). Weak, so every unit's copy is the one symbol. */
+__attribute__((weak)) const char *oc_check_last_file;
+__attribute__((weak)) int oc_check_last_line;
+
 #define CHECK(cond)                                                          \
     do {                                                                     \
         if (!(cond)) {                                                       \
             printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);         \
             failures++;                                                      \
+        } else {                                                             \
+            __atomic_store_n(&oc_check_last_file, __FILE__, __ATOMIC_RELAXED); \
+            __atomic_store_n(&oc_check_last_line, __LINE__, __ATOMIC_RELAXED); \
         }                                                                    \
     } while (0)
 
@@ -49,70 +57,49 @@ static int failures OC_UNUSED = 0;
 #define OC_UNDER_TSAN 0
 #endif
 
-/* How long to wait for work to be done -- frames encoded and decoded, say --
- * before calling it not done. Not a speed limit: what is checked is that it is
- * done. But the sanitizer slows the work as much as fifteen times, so under it
- * the wait is that much longer. A deadline only: never a timer the code under
- * test is given, which a test would then sit out fifteen times over. */
-#define WAIT_MS(ms) ((ms) * (OC_UNDER_TSAN ? 15 : 1))
-
 /* A loop's count: the full count in the ordinary build, a tenth (at least 2)
  * under ThreadSanitizer, where a race needs the threads interleaved, not the
  * volume, and every turn costs five to fifteen times as much. */
 #define TSAN_FEW(n) (OC_UNDER_TSAN ? ((n) / 10 > 2 ? (n) / 10 : 2) : (n))
 
-/* ---- Waiting: deadlines on the monotonic clock, never counts or sleeps -------
+/* ---- Waiting: on events, never on time --------------------------------------
  *
  * A test waits for an outcome it can observe -- a callback's counter, a model's
- * field, a stat -- and gives up at a deadline on CLOCK_MONOTONIC. It never
- * sleeps a fixed time and then asserts (the work may simply not be done yet on
- * a loaded machine, or the assertion passes for a reason that is not the one
- * meant), and never counts iterations (a loop of 500 x 10 ms is not 5 s when
- * each turn does work). This is the one place in tests/ that sleeps
- * (scripts/test/suite/tests_lint.sh holds every other file to it). */
+ * field, a stat, a frame -- for as long as it takes, and then checks it. It
+ * never gives up at a deadline (on a loaded machine the deadline passes first,
+ * and the test fails with nothing wrong), never sleeps a fixed time and then
+ * asserts, and never counts iterations. A wait that would never end is a hang,
+ * and the runner stops a suite that hangs, naming it and the last check it
+ * passed (tests/main.c, OC_TEST_HANG_S). This is the one place in tests/ that
+ * sleeps (scripts/test/suite/tests_lint.sh holds every other file to it). */
 
-/* Milliseconds on CLOCK_MONOTONIC: for deadlines and for measuring, never for
- * a date. */
+/* Milliseconds on CLOCK_MONOTONIC, for measuring and printing how long
+ * something took: never a verdict. */
 static inline uint64_t oc_test_mono_ms(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
 }
 
-/* A deadline `ms` from now, stretched under the sanitizer as WAIT_MS is. */
-static inline uint64_t oc_test_deadline(uint64_t ms) { return oc_test_mono_ms() + WAIT_MS(ms); }
-
-/* One pause in a poll toward `deadline`: 0 once it has passed, else sleeps a
- * moment (at most a few milliseconds, never past the deadline) and returns 1. */
-static inline int oc_test_pause(uint64_t deadline) {
-    uint64_t now = oc_test_mono_ms();
-    if (now >= deadline) return 0;
-    uint64_t step = deadline - now < 5 ? deadline - now : 5;
-    struct timespec ts = { 0, (long)(step * 1000000u) };
+/* One brief pause between looks at what another thread is doing. */
+static inline void oc_test_nap(void) {
+    struct timespec ts = { 0, 2 * 1000000L };
     nanosleep(&ts, NULL);
-    return 1;
 }
 
-/* Poll `cond` until it holds or WAIT_MS(ms) pass; the value is whether it held.
- * `cond` is evaluated at least once and once more after the deadline, so a
- * slow last turn is not mistaken for a timeout. */
-#define WAIT_UNTIL(cond, ms)                                                 \
+/* Poll `cond` until it holds; its value is 1. */
+#define WAIT_UNTIL(cond)                                                     \
     __extension__({                                                          \
-        uint64_t oc_wu_end_ = oc_test_deadline((uint64_t)(ms));              \
-        int oc_wu_ok_;                                                       \
-        while (!(oc_wu_ok_ = !!(cond)) && oc_test_pause(oc_wu_end_)) {}      \
-        if (!oc_wu_ok_) oc_wu_ok_ = !!(cond);                                \
-        oc_wu_ok_;                                                           \
+        while (!(cond)) oc_test_nap();                                       \
+        1;                                                                   \
     })
 
 /* The same, running `step` before each look -- ticking a client, pumping a
  * relay -- for a wait whose outcome only appears when something is driven. */
-#define WAIT_UNTIL_DO(step, cond, ms)                                        \
+#define WAIT_UNTIL_DO(step, cond)                                            \
     __extension__({                                                          \
-        uint64_t oc_wu_end_ = oc_test_deadline((uint64_t)(ms));              \
-        int oc_wu_ok_;                                                       \
-        do { step; } while (!(oc_wu_ok_ = !!(cond)) && oc_test_pause(oc_wu_end_)); \
-        oc_wu_ok_;                                                           \
+        do { step; } while (!(cond) && (oc_test_nap(), 1));                  \
+        1;                                                                   \
     })
 
 /* ---- Skips: counted, printed, and failures in CI -------------------------------

@@ -27,6 +27,19 @@
 . "$(dirname "$0")/../lib/common.sh"
 scripts/test/suite/opcodes.sh shared/protocol.h
 scripts/policy/refs.sh
-for check in make_targets config release_lint tests_lint notices shipped_issues speech_sources workflow_rules words vendored clean_run jobs nightly repo_update flatpak_repo; do
-    scripts/test/suite/$check.sh
+# The rest are independent -- each works in a directory of its own -- so they
+# run side by side, each one's output kept and printed whole, in this order, and
+# any that failed named at the end.
+checks="make_targets config release_lint tests_lint notices shipped_issues speech_sources workflow_rules words vendored clean_run jobs nightly repo_update flatpak_repo"
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+for check in $checks; do
+    ( scripts/test/suite/$check.sh >"$out/$check" 2>&1; echo $? >"$out/$check.rc" ) &
 done
+wait
+failed=""
+for check in $checks; do
+    cat "$out/$check"
+    [ "$(cat "$out/$check.rc" 2>/dev/null)" = 0 ] || failed="$failed $check"
+done
+[ -z "$failed" ] || { echo "source: FAIL:$failed" >&2; exit 1; }

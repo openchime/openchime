@@ -54,7 +54,7 @@ static void cleanup_db(const char *path) {
 
 static oc_dbres *wait_result(oc_dbwriter *w) {
     oc_dbres *r = NULL;
-    (void)WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL, 5000);
+    (void)WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL);
     return r;
 }
 

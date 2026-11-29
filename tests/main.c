@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <sqlite3.h>
+#include "check.h"
 #include "config.h"
 #include "migrate.h"
 
@@ -96,6 +97,7 @@ int run_sumkit_tests(void);
 int run_sttkit_tests(void);
 int run_recognizer_parity_tests(void);
 int run_guesser_parity_tests(void);
+int run_hang_selftest_tests(void);
 int run_tts_worker_tests(void);
 int run_export_tests(void);
 int run_callrec_tests(void);
@@ -395,6 +397,7 @@ static const struct suite {
     S(run_voice_parity_tests,    MANUAL, PLAIN),
     S(run_recognizer_parity_tests, MANUAL, PLAIN),
     S(run_guesser_parity_tests,  MANUAL, PLAIN),
+    S(run_hang_selftest_tests,   MANUAL, PLAIN),
     S(run_unfurl_tests,          ALL,  PLAIN),
     S(run_sdltext_map_tests,     ALL,  PLAIN),
     S(run_sdltext_unicode_tests, ALL,  PLAIN),
@@ -441,11 +444,55 @@ static int thread_unlisted(const struct suite *su) {
 
 /* One suite in this process, named first, so the output says what was running
  * when it died. */
+/* ---- the hang guard ------------------------------------------------------------
+ *
+ * Tests wait on events, never on time (TESTING.md §2.3), so an event that never
+ * comes is a hang. A suite still running after OC_TEST_HANG_S seconds (600
+ * unless set) is stopped here: its name and the last check it passed are
+ * printed, and the run exits 3. A guard against a hang, never a verdict on
+ * speed -- it is far longer than any suite takes. Async-signal-safe: write(2)
+ * and _exit only. */
+static void hang_write(const char *s) { ssize_t r = write(2, s, strlen(s)); (void)r; }
+static void on_hang(int sig) {
+    (void)sig;
+    char num[24]; int n = __atomic_load_n(&oc_check_last_line, __ATOMIC_RELAXED), i = (int)sizeof num - 1;
+    num[i] = '\0';
+    do { num[--i] = (char)('0' + n % 10); n /= 10; } while (n && i > 0);
+    const char *file = __atomic_load_n(&oc_check_last_file, __ATOMIC_RELAXED);
+    hang_write("\nHANG: ");
+    hang_write(g_suite ? g_suite : "?");
+    hang_write(" did not finish within OC_TEST_HANG_S; the last check it passed: ");
+    hang_write(file ? file : "none");
+    if (file) { hang_write(":"); hang_write(num + i); }
+    hang_write("\n");
+    _exit(3);
+}
+static unsigned hang_s(void) {
+    const char *v = getenv("OC_TEST_HANG_S");
+    long s = v && *v ? strtol(v, NULL, 10) : 600;
+    return s > 0 ? (unsigned)s : 600u;
+}
+
+/* A suite that waits for an event that never comes: the guard's own test
+ * (MANUAL: OC_TEST_ONLY=hang_selftest OC_TEST_HANG_S=1 build/tests exits 3,
+ * naming it). */
+int run_hang_selftest_tests(void) {
+    printf("hang_selftest: waits for what never comes, so the hang guard stops it\n");
+    CHECK(1);
+    static volatile int never;
+    WAIT_UNTIL(never);
+    return failures;
+}
+
 static int run_here(const struct suite *su) {
     g_suite = su->name;
+    oc_check_last_file = NULL; oc_check_last_line = 0;
+    signal(SIGALRM, on_hang);
+    alarm(hang_s());
     double t0 = elapsed_s();
     __atomic_store_n(&g_thread_started, 0, __ATOMIC_RELAXED);
     int failed = su->fn();
+    alarm(0);
     failed += thread_unlisted(su);
     record_time(su->name, elapsed_s() - t0);
     return failed;

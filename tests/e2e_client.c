@@ -11,12 +11,13 @@
 #include "protocol.h"
 #include "framebuf.h"
 #include "tls.h"
-#include "check.h"        /* oc_test_deadline, oc_test_pause: waits on the monotonic clock */
+#include "check.h"        /* oc_test_nap: a pause between tries */
 #include "testsignin.h"   /* the sign-in page: how a person, and so this client, signs in */
 
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,14 +41,18 @@ static int dial(const char *host, int port) {
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
     if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) return -1;
-    /* Until the daemon listens, or five seconds on the monotonic clock. */
-    uint64_t end = oc_test_deadline(5000);
-    do {
+    /* Until the daemon listens. */
+    for (;;) {
         int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd >= 0 && connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0) return fd;
-        if (fd >= 0) close(fd);
-    } while (oc_test_pause(end));
-    return -1;
+        if (fd < 0) return -1;
+        if (connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0) {
+            int one = 1;   /* as a client's: each write goes at once */
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            return fd;
+        }
+        close(fd);
+        oc_test_nap();
+    }
 }
 
 /* Connect + TLS handshake, trusting any cert (certificate trust is verified in unit

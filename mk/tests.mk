@@ -39,17 +39,23 @@ $(eval $(call oc_obj_rules,$(OBJ_DIR)/test-kits,TEST_KIT_CC,$(CC_STAMP),$(TEST_V
 # session bus of its own and the web client's header dependencies; and on a
 # pass the tree it passed on, recorded for the pre-push hook
 # (scripts/test/lib/tested_tree.sh). The same locally and in CI.
-suite-test: suite-build
+#
+# The suites need the test binary alone, so they start as soon as it is built,
+# while the rest of the build -- the web client's link is the last and longest
+# step -- goes on beside them; everything else waits for the whole build.
+suite-test: suite-suites suite-checks
+	@scripts/test/lib/tested_tree.sh record
+suite-suites: $(TEST_BIN)
+	scripts/test/suite/suites.sh
+suite-checks: suite-build
 	scripts/test/suite/source.sh
 	scripts/test/suite/actionlint.sh
-	scripts/test/suite/suites.sh
 	scripts/test/suite/static_link.sh $(BIN)
 	scripts/test/suite/e2e.sh
 	scripts/test/suite/speech.sh ./$(BIN)
 	scripts/test/suite/sdltext.sh
 	scripts/test/suite/linux_gui.sh
 	+MAKE="$(MAKE) $(SUITE_SWITCHES)" scripts/test/suite/web_deps.sh
-	@scripts/test/lib/tested_tree.sh record
 
 # --- The UI harness (docs/details/TESTING.md, "The UI harness") ----------------
 # The Windows client (build/openchime.exe), driven by the test binary against a

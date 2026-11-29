@@ -267,31 +267,31 @@ jobs:
         name: Restore mbedTLS for wasm
         uses: actions/cache/restore@v6
         with:
-          path: &wasm-mbedtls-path build/wasm/mbedtls
+          path: &wasm-mbedtls-path third_party/wasm/mbedtls
           key: &wasm-mbedtls-key wasm-mbedtls-3.6.7-emsdk6.0.13-${{ hashFiles('scripts/build/mbedtls_wasm.sh', 'scripts/build/mbedtls.sh') }}
       - id: c-wasm-sdl3
         name: Restore SDL3 for wasm
         uses: actions/cache/restore@v6
         with:
-          path: &wasm-sdl3-path build/wasm/sdl3
+          path: &wasm-sdl3-path third_party/wasm/sdl3
           key: &wasm-sdl3-key wasm-sdl3-3.4.14-emsdk6.0.13-${{ hashFiles('scripts/build/sdl3_wasm.sh') }}
       - id: c-wasm-libvpx
         name: Restore libvpx for wasm
         uses: actions/cache/restore@v6
         with:
-          path: &wasm-libvpx-path build/wasm/libvpx
+          path: &wasm-libvpx-path third_party/wasm/libvpx
           key: &wasm-libvpx-key wasm-libvpx-1.17.0-emsdk6.0.13-${{ hashFiles('scripts/build/media_wasm.sh', 'scripts/build/libvpx.sh') }}
       - id: c-wasm-opus
         name: Restore opus for wasm
         uses: actions/cache/restore@v6
         with:
-          path: &wasm-opus-path build/wasm/opus
+          path: &wasm-opus-path third_party/wasm/opus
           key: &wasm-opus-key wasm-opus-1.6.1-emsdk6.0.13-${{ hashFiles('scripts/build/media_wasm.sh', 'scripts/build/opus.sh') }}
       - id: c-wasm-speexdsp
         name: Restore speexdsp for wasm
         uses: actions/cache/restore@v6
         with:
-          path: &wasm-speexdsp-path build/wasm/speexdsp
+          path: &wasm-speexdsp-path third_party/wasm/speexdsp
           key: &wasm-speexdsp-key wasm-speexdsp-1.2.1-emsdk6.0.13-${{ hashFiles('scripts/build/media_wasm.sh', 'scripts/build/speexdsp.sh') }}
 
       # --- The suite -------------------------------------------------------------
