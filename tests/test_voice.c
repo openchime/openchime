@@ -7,9 +7,12 @@
  *   - the ERLE harness AUDIO.md §6.4 specifies, run against the speexdsp
  *     processor: a far-end signal through a synthetic room into the microphone,
  *     echo return loss enhancement measured in dB, re-convergence under clock
- *     drift, and near-end speech surviving double-talk.
+ *     drift, and near-end speech surviving double-talk;
+ *   - the committed ttskit/data/voice.bin rendering one fixture, short-m, noise
+ *     off, as its reference does.
  *
- * And, as the FULL suite voice_parity (run_voice_parity_tests), read-aloud's
+ * And, as the MANUAL suite voice_parity (run_voice_parity_tests), run only
+ * when named, after a change to the voice engine or its data, read-aloud's
  * voice model against its references (tests/data/voice, made once and
  * frozen): with the model's noise off, each
  * fixture renders with the reference's sample count and at least 40 dB SNR
@@ -326,10 +329,17 @@ static void test_erle(void) {
     if (failures == before) printf("  echo canceller ok\n");
 }
 
+static int parity_walk(const char *only, int noise);
+
 int run_voice_tests(void) {
-    printf("test_voice: segmenter (free talk, the cap, push to talk), ERLE harness (converged, 100 ppm drift, double-talk)\n");
+    printf("test_voice: segmenter (free talk, the cap, push to talk), ERLE harness (converged, 100 ppm drift, double-talk), the committed voice.bin on one fixture\n");
     test_segmenter();
     test_erle();
+    /* The committed voice.bin still speaks: the shortest fixture, noise off,
+     * against its reference (voice_parity checks every one). */
+    int fixtures = parity_walk("short-m", 0);
+    if (fixtures < 0) return failures + 1;
+    CHECK(fixtures == 1);
     return failures;
 }
 
@@ -354,25 +364,41 @@ static void *read_all(const char *path, size_t size, size_t *n) {
     return p;
 }
 
-/* One fixture: the noise-off render against its reference, and the noise. */
+/* One fixture: the noise-off render against its reference, and, when `noise`,
+ * the noise the source adds for this input. One run of the front half serves
+ * both: the decoder, the source and the generator, as voice_say runs them, then
+ * the source again with its noise on. */
 static void parity_fixture(const voice *v, const char *dir, const char *name, const char *vid, int row, float speed,
-                           int tokens, const char *ids_file, const char *quiet_file, long quiet_samples) {
+                           int tokens, const char *ids_file, const char *quiet_file, long quiet_samples, int noise) {
     char path[1024], err[256] = "";
     size_t nid = (size_t)tokens, nref = (size_t)quiet_samples, n = 0;
     long long *ids64 = read_all(oc_test_path(path, sizeof path, dir, ids_file), 8, &nid);
     float *ref = read_all(oc_test_path(path, sizeof path, dir, quiet_file), 4, &nref);
     int *ids = malloc(sizeof(int) * (size_t)(tokens > 0 ? tokens : 1));
     float style[VOICE_STYLE_DIM];
+    float *dec = NULL, *har = NULL, *pcm = NULL, *nz = NULL;
+    voice_front f;
+    int have_front = 0;
+    double snr = -999, got = 0, want = 0;
     CHECK(ids64 && ref && ids && tokens > 0);
     CHECK(voice_style(v, vid, (size_t)row, style) == 0);
     if (!ids64 || !ref || !ids || tokens <= 0) goto out;
     for (int i = 0; i < tokens; i++) ids[i] = (int)ids64[i];
 
-    float *pcm = voice_say(v, ids, tokens, style, speed, 0, 0, &n, err, sizeof err);
-    CHECK(pcm != NULL);
+    have_front = voice_front_run(v, ids, tokens, style, speed, &f, err, sizeof err) == 0;
+    CHECK(have_front);
+    if (!have_front) goto out;
+    size_t L = (size_t)f.frames * VOICE_FRAME;
+    dec = malloc(sizeof(float) * (size_t)2 * f.frames * 512);
+    har = malloc(sizeof(float) * (120 * (size_t)f.frames + 1) * 22);
+    pcm = malloc(sizeof(float) * L);
+    CHECK(dec && har && pcm);
+    if (dec && har && pcm && voice_decode(v, &f, style, dec, err, sizeof err) == 0 &&
+        voice_source(v, f.f0, f.frames, 0, 0, har, NULL, err, sizeof err) == 0 &&
+        voice_generate(v, dec, har, f.frames, style, pcm, err, sizeof err) == 0)
+        n = L;
     CHECK(n == nref);
-    double snr = -999;
-    if (pcm && n == nref) {
+    if (n && n == nref) {
         double s = 0, e = 0;
         for (size_t i = 0; i < n; i++) {
             double d = (double)pcm[i] - ref[i];
@@ -382,15 +408,11 @@ static void parity_fixture(const voice *v, const char *dir, const char *name, co
         snr = e > 0 ? 10 * log10(s / e) : 999;
     }
     CHECK(snr >= PARITY_DB);
-    free(pcm);
 
     /* The noise the source adds for this input, against 0.003 where voiced and
      * 0.1 / 3 where not (the model's standard deviations). */
-    voice_front f;
-    double got = 0, want = 0;
-    if (voice_front_run(v, ids, tokens, style, speed, &f, err, sizeof err) == 0) {
-        size_t L = (size_t)f.frames * VOICE_FRAME;
-        float *har = malloc(sizeof(float) * (120 * (size_t)f.frames + 1) * 22), *nz = malloc(sizeof(float) * L * 9);
+    if (noise) {
+        nz = malloc(sizeof(float) * L * 9);
         if (har && nz && voice_source(v, f.f0, f.frames, 1, 1, har, nz, err, sizeof err) == 0) {
             double sum = 0, sq = 0;
             for (size_t l = 0; l < L; l++) {
@@ -405,25 +427,29 @@ static void parity_fixture(const voice *v, const char *dir, const char *name, co
             got = sq / cnt - (sum / cnt) * (sum / cnt);
             want /= cnt;
         }
-        free(har); free(nz);
-        voice_front_free(&f);
+        CHECK(want > 0 && fabs(got / want - 1.0) <= NOISE_TOL);
+        printf("  %-14s %zu samples (reference %zu), %.2f dB; noise variance %.4g, the model's %.4g\n", name, n, nref,
+               snr, got, want);
+    } else {
+        printf("  %-14s %zu samples (reference %zu), %.2f dB\n", name, n, nref, snr);
     }
-    CHECK(want > 0 && fabs(got / want - 1.0) <= NOISE_TOL);
-    printf("  %-14s %zu samples (reference %zu), %.2f dB; noise variance %.4g, the model's %.4g\n", name, n, nref, snr,
-           got, want);
 out:
+    if (have_front) voice_front_free(&f);
+    free(dec); free(har); free(pcm); free(nz);
     free(ids64); free(ref); free(ids);
 }
 
-int run_voice_parity_tests(void) {
-    printf("test_voice: voice_parity -- the voice model against the frozen reference renders, noise off and on\n");
+/* The fixtures of tests/data/voice/manifest through parity_fixture: every one,
+ * or only the one named `only`. Returns how many it checked, or -1 when the
+ * committed voice.bin does not open. */
+static int parity_walk(const char *only, int noise) {
     char bin[1024], dir[1024], path[1024], line[1024], err[256] = "";
     oc_test_tree_path("ttskit/data/voice.bin", bin, sizeof bin);
     oc_test_tree_path("tests/data/voice", dir, sizeof dir);
     voice *v = voice_open(bin, err, sizeof err);
     if (!v) {
         printf("  FAIL %s:%d  no voice data to check: %s (%s)\n", __FILE__, __LINE__, bin, err);
-        return failures + 1;
+        return -1;
     }
     FILE *m = fopen(oc_test_path(path, sizeof path, dir, "manifest"), "r");
     CHECK(m != NULL);
@@ -435,8 +461,9 @@ int run_voice_parity_tests(void) {
         char qname[64], quiet[64];
         long qs, samples;
         if (!strncmp(line, "#quiet ", 7)) {
-            if (have && sscanf(line, "#quiet %63s %63s %ld", qname, quiet, &qs) == 3 && !strcmp(qname, name)) {
-                parity_fixture(v, dir, name, vid, row, speed, tokens, ids_file, quiet, qs);
+            if (have && sscanf(line, "#quiet %63s %63s %ld", qname, quiet, &qs) == 3 && !strcmp(qname, name) &&
+                (!only || !strcmp(name, only))) {
+                parity_fixture(v, dir, name, vid, row, speed, tokens, ids_file, quiet, qs, noise);
                 fixtures++;
             }
             have = 0;
@@ -447,8 +474,18 @@ int run_voice_parity_tests(void) {
         have = sscanf(line, "%63s %31s %d %f %d %63s %ld", name, vid, &row, &speed, &tokens, ids_file, &samples) == 7;
     }
     CHECK(!have);
-    CHECK(fixtures >= 6);
     if (m) fclose(m);
     voice_close(v);
+    return fixtures;
+}
+
+/* Every fixture, noise off and on: made once to show the C engine matches the
+ * published model, and run again after a change to it or to voice.bin (MANUAL:
+ * OC_TEST_ONLY=voice_parity build/tests, TESTING.md §2.2). */
+int run_voice_parity_tests(void) {
+    printf("test_voice: voice_parity -- the voice model against the frozen reference renders, noise off and on\n");
+    int fixtures = parity_walk(NULL, 1);
+    if (fixtures < 0) return failures + 1;
+    CHECK(fixtures >= 6);
     return failures;
 }

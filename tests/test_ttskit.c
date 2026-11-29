@@ -89,8 +89,9 @@ static int sha256_is(const char *path, const char *want) {
 
 /* tests/data/ttskit_guess_ref.txt is Phonetisaurus's decoder (phonetisaurus-g2pfst,
  * best path) on 3,010 words with the model guesses.bin was packed from. Returns
- * how many of them the C decoder pronounces identically. */
-static int guess_agreement(int *total) {
+ * how many of its first `limit` words (all of them when 0) the C decoder
+ * pronounces identically. */
+static int guess_agreement(int limit, int *total) {
     tts_guesser g;
     char err[256];
     *total = 0;
@@ -100,7 +101,7 @@ static int guess_agreement(int *total) {
     if (!f) { tts_guesser_close(&g); return 0; }
     char line[512], out[256];
     int same = 0;
-    while (fgets(line, sizeof line, f)) {
+    while ((limit == 0 || *total < limit) && fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = '\0';
         char *tab = strchr(line, '\t');
         if (!tab) continue;
@@ -867,11 +868,11 @@ int run_ttskit_tests(void) {
     CHECK(sha256_is(data_file("lexicon.bin", lp0, sizeof lp0), LEXICON_SHA256));
     CHECK(sha256_is(data_file("guesses.bin", gp0, sizeof gp0), GUESSES_SHA256));
 
-    /* The C decoder finds Phonetisaurus's best path. One word in the reference
-     * ("doman") has two paths within rounding of each other; allow one in 1,000. */
-    int total, same = guess_agreement(&total);
-    CHECK(total == 3010);
-    CHECK(total > 0 && same * 1000 >= total * 999);
+    /* The C decoder finds Phonetisaurus's best path, on the reference's first
+     * 200 words, every one; the whole list is guesser_parity's (MANUAL). */
+    int total, same = guess_agreement(200, &total);
+    CHECK(total == 200);
+    CHECK(same == total);
     if (same != total) printf("    guesser agrees on %d of %d words\n", same, total);
 
     /* Damaged files are refused, each in a directory of its own. */
@@ -950,5 +951,20 @@ int run_ttskit_tests(void) {
 
     voice_front_tests();
     voice_file_tests();
+    return failures;
+}
+
+/* The whole agreement check, made once to show the C decoder matches
+ * Phonetisaurus, and run again after a change to the guesser or guesses.bin
+ * (MANUAL: OC_TEST_ONLY=guesser_parity build/tests, TESTING.md §2.2). One word
+ * in the reference ("doman") has two paths within rounding of each other;
+ * allow one in 1,000. */
+int run_guesser_parity_tests(void) {
+    printf("guesser_parity: the C guesser against Phonetisaurus on all 3,010 reference words\n");
+    oc_test_tree_path("ttskit/data/en-US", g_data, sizeof g_data);
+    int total, same = guess_agreement(0, &total);
+    CHECK(total == 3010);
+    CHECK(total > 0 && same * 1000 >= total * 999);
+    if (same != total) printf("    guesser agrees on %d of %d words\n", same, total);
     return failures;
 }

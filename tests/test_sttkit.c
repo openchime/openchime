@@ -4,9 +4,11 @@
  * through the loader, and one with a wrong magic, version or length, or a
  * tensor missing or of another shape, is refused; the committed
  * sttkit/data/recognizer.bin loads -- and the converter refusing what is not
- * the published model (daemon/recognizer_pack.c).
+ * the published model (daemon/recognizer_pack.c); and the committed file
+ * hearing one fixture, question-f, as its reference does.
  *
- * And, as the FULL suite recognizer_parity (run_recognizer_parity_tests), the
+ * And, as the MANUAL suite recognizer_parity (run_recognizer_parity_tests),
+ * run only when named, after a change to the recognizer or its data, the
  * recognizer against its references (tests/data/recognizer, made once and
  * frozen): for every fixture the same
  * token ids, and the encoder's output and the first decoding step's logits
@@ -285,15 +287,20 @@ static void test_pack_refuses(void) {
     if (failures == failures_before) printf("  converter refusals ok\n");
 }
 
+static int recognizer_walk(const char *only);
+
 int run_sttkit_tests(void) {
-    printf("test_sttkit: tokenizer, ceiling, recognizer.bin (the committed one too), converter refusals\n");
+    printf("test_sttkit: tokenizer, ceiling, recognizer.bin (the committed one too), converter refusals, the committed recognizer.bin on one fixture\n");
     test_tokens();
     test_format();
     test_pack_refuses();
+    /* The committed recognizer.bin still hears: the shortest spoken fixture
+     * gives its reference's nine tokens (recognizer_parity checks every one). */
+    CHECK(recognizer_walk("question-f") == 1);
     return failures;
 }
 
-/* ---- recognizer_parity (FULL) ---- */
+/* ---- recognizer_parity (MANUAL) ---- */
 
 static double snr(const float *got, const float *want, size_t n) {
     double sig = 0, err = 0;
@@ -320,14 +327,17 @@ static void *slurp_fx(const char *dir, const char *name, const char *ext, size_t
     return p;
 }
 
-int run_recognizer_parity_tests(void) {
-    printf("test_recognizer_parity: every fixture's tokens, encoder output and first logits against the frozen references\n");
+/* The fixtures of tests/data/recognizer/manifest, every one or only the one
+ * named `only`: the tokens, the encoder output and the first logits against
+ * the references. Returns how many it checked, or -1 when the committed
+ * recognizer.bin does not open. */
+static int recognizer_walk(const char *only) {
     char data[1024], fixtures[1024], path[1200], err[512] = "";
     oc_test_tree_path("sttkit/data/recognizer.bin", data, sizeof data);
     oc_test_tree_path("tests/data/recognizer", fixtures, sizeof fixtures);
     recognizer *r = recognizer_open(data, err, sizeof err);
     CHECK(r != NULL);   /* contract: the committed data loads */
-    if (!r) { printf("    %s\n", err); return failures; }
+    if (!r) { printf("    %s\n", err); return -1; }
     snprintf(path, sizeof path, "%s/manifest", fixtures);
     FILE *m = fopen(path, "r");
     CHECK(m != NULL);
@@ -339,6 +349,7 @@ int run_recognizer_parity_tests(void) {
         size_t samples, ntok;
         int frames;
         if (sscanf(line, "%63s %zu %d %zu %4095s", name, &samples, &frames, &ntok, ids) != 5) { CHECK(0); break; }
+        if (only && strcmp(name, only)) continue;
         int64_t want[300], got[300];
         size_t k = 0, n16 = 0, ne = 0, nl = 0, nids = 0;
         if (strcmp(ids, "-")) for (char *t = strtok(ids, ","); t && k < 300; t = strtok(NULL, ",")) want[k++] = atoll(t);
@@ -362,7 +373,15 @@ int run_recognizer_parity_tests(void) {
         free(s16); free(eref); free(lref); free(pcm); free(enc); free(logits);
     }
     if (m) fclose(m);
-    CHECK(count == 7);   /* contract: every fixture the manifest lists */
     recognizer_close(r);
+    return count;
+}
+
+/* Every fixture: made once to show the C engine matches the published model,
+ * and run again after a change to it or to recognizer.bin (MANUAL:
+ * OC_TEST_ONLY=recognizer_parity build/tests, TESTING.md §2.2). */
+int run_recognizer_parity_tests(void) {
+    printf("test_recognizer_parity: every fixture's tokens, encoder output and first logits against the frozen references\n");
+    CHECK(recognizer_walk(NULL) == 7);   /* contract: every fixture the manifest lists */
     return failures;
 }

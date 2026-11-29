@@ -18,10 +18,17 @@ TEST_ALL_SRC := $(sort $(TEST_SRC) $(APP_SRC) $(CORE_SRC) $(MEDIA_SRC) $(VOICE_S
 # compiled with the flags the binary always had; the link takes them in the
 # sorted order above, then SQLite and Argon2 (the daemon's own objects) and the
 # vendored libraries, which only have to exist before anything compiles.
+# The model engines (nnkit, ttskit, sttkit) are the exception: compiled -O2 -g,
+# in a tree of their own, so the suites that run the committed models on a
+# fixture take seconds; everything else stays -O0 for debugging.
 TEST_CC     = $(CC) $(CFLAGS) -O0 -g $(TEST_INC)
-TEST_OBJS   := $(call oc_objs,$(OBJ_DIR)/test,$(TEST_ALL_SRC))
+TEST_KIT_CC = $(CC) $(CFLAGS) -O2 -g $(TEST_INC)
+TEST_KIT_SRC := $(filter $(NNKIT_SRC) $(TTSKIT_SRC) $(STTKIT_SRC),$(TEST_ALL_SRC))
+TEST_OBJS   := $(call oc_objs,$(OBJ_DIR)/test,$(filter-out $(TEST_KIT_SRC),$(TEST_ALL_SRC))) \
+               $(call oc_objs,$(OBJ_DIR)/test-kits,$(TEST_KIT_SRC))
 TEST_VENDOR := $(MBEDTLS_A) $(PREVIEW_A) $(LIBVPX_A) $(OPUS_A) $(SPEEXDSP_A) $(EXPORT_TEST_LIBS)
 $(eval $(call oc_obj_rules,$(OBJ_DIR)/test,TEST_CC,$(CC_STAMP),$(TEST_VENDOR)))
+$(eval $(call oc_obj_rules,$(OBJ_DIR)/test-kits,TEST_KIT_CC,$(CC_STAMP),$(TEST_VENDOR)))
 -include $(TEST_OBJS:.o=.d)
 # --- The fast suite (docs/details/TESTING.md) -----------------------------------------
 # `make test` (Makefile) runs this in a make of the fast build's own: the fast

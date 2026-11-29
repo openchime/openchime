@@ -96,6 +96,7 @@ int run_nnkit_tests(void);
 int run_sumkit_tests(void);
 int run_sttkit_tests(void);
 int run_recognizer_parity_tests(void);
+int run_guesser_parity_tests(void);
 int run_tts_worker_tests(void);
 int run_export_tests(void);
 int run_callrec_tests(void);
@@ -237,6 +238,22 @@ static int listed(const char *list, const char *name) {
     return 0;
 }
 
+/* Whether the list names `name` whole: "voice_parity" or
+ * "run_voice_parity_tests", not "voice". A UI or MANUAL suite runs only when
+ * named so, so a filter meant for others never starts one. */
+static int named(const char *list, const char *name) {
+    for (const char *p = list; p && *p; ) {
+        size_t n = strcspn(p, ",");
+        size_t len = strlen(name);
+        if (n == len && !memcmp(p, name, n)) return 1;
+        if (len > 10 && n == len - 10 && !strncmp(name, "run_", 4) && !strcmp(name + len - 6, "_tests") &&
+            !memcmp(p, name + 4, n))
+            return 1;
+        p += n + (p[n] == ',');
+    }
+    return 0;
+}
+
 static int suite_wanted(const char *name) {
     if (g_except && *g_except && listed(g_except, name)) return 0;
     return !g_only || !*g_only || listed(g_only, name);
@@ -291,8 +308,12 @@ static void print_times(void) {
  *            test those threads directly keep theirs. */
 /* UI is the UI harness (tests/ui/, docs/details/TESTING.md "The UI harness"):
  * it drives the desktop build on a desktop, so it is in neither suite and runs
- * only when named (`make test-ui`). */
-enum suite_tier { FAST, FULL, UI };
+ * only when named (`make test-ui`). MANUAL is a check made once, to show an
+ * engine matches its published model, kept for a change to that engine or its
+ * committed data: in neither suite either, and run only when named
+ * (`OC_TEST_ONLY=voice_parity,recognizer_parity,guesser_parity build/tests`,
+ * TESTING.md §2.2). */
+enum suite_tier { FAST, FULL, UI, MANUAL };
 enum { PLAIN = 0, THREADS = 1, TIMED = 2, WALK = 3 };
 #define S(fn, tier, threads) { #fn, fn, tier, threads }
 static const struct suite {
@@ -379,8 +400,9 @@ static const struct suite {
     S(run_sttkit_tests,          FAST, PLAIN),
     S(run_stt_tests,             FAST, THREADS),
     S(run_voice_tests,           FAST, PLAIN),
-    S(run_voice_parity_tests,    FULL, PLAIN),
-    S(run_recognizer_parity_tests, FULL, PLAIN),
+    S(run_voice_parity_tests,    MANUAL, PLAIN),
+    S(run_recognizer_parity_tests, MANUAL, PLAIN),
+    S(run_guesser_parity_tests,  MANUAL, PLAIN),
     S(run_unfurl_tests,          FAST, PLAIN),
     S(run_sdltext_map_tests,     FAST, PLAIN),
     S(run_sdltext_unicode_tests, FAST, PLAIN),
@@ -395,9 +417,10 @@ static const struct suite {
 #undef S
 enum { N_SUITES = sizeof SUITES / sizeof SUITES[0] };
 
-/* A suite this run takes: a UI suite only when OC_TEST_ONLY names it. */
+/* A suite this run takes: a UI or MANUAL suite only when OC_TEST_ONLY names it
+ * whole (named, above). */
 static int suite_runs(const struct suite *s) {
-    if (s->tier == UI && !(g_only && *g_only && listed(g_only, s->name))) return 0;
+    if ((s->tier == UI || s->tier == MANUAL) && !(g_only && *g_only && named(g_only, s->name))) return 0;
     return suite_wanted(s->name);
 }
 
@@ -539,7 +562,7 @@ static int list_suites(const char *which) {
         return 2;
     }
     for (int i = 0; i < N_SUITES; i++)
-        if (SUITES[i].tier != UI && (full || (fast && SUITES[i].tier == FAST) || (plain && SUITES[i].threads != THREADS) ||
+        if (SUITES[i].tier != UI && SUITES[i].tier != MANUAL && (full || (fast && SUITES[i].tier == FAST) || (plain && SUITES[i].threads != THREADS) ||
             (threads && SUITES[i].threads != PLAIN && SUITES[i].threads != WALK)))
             printf("%s\n", SUITES[i].name);
     return 0;

@@ -289,9 +289,13 @@ compiler's, a linker's); and what the manual harnesses under
   to its own object under the object tree.
 
 - **`SUITES[]` in `tests/main.c` is the one list of the suites and of where
-  each runs**: a row per suite, `S(run_<subject>_tests, FAST|FULL,
+  each runs**: a row per suite, `S(run_<subject>_tests, FAST|FULL|UI|MANUAL,
   PLAIN|THREADS|TIMED|WALK)`. `FAST` runs in both suites, `FULL` in the full suite
-  only (one too slow for the fast suite's budget); `THREADS` marks a suite
+  only (one too slow for the fast suite's budget); `UI` is the UI harness
+  (§2.2d) and `MANUAL` a check made once to show a speech engine matches its
+  published model (§2.2, "Read-aloud's voice" and "Voice input"): neither is in
+  any `--list`, and each runs only when `OC_TEST_ONLY` names it whole
+  (`voice_parity` or `run_voice_parity_tests`, not `voice`); `THREADS` marks a suite
   whose code starts threads, which the full suite runs under ThreadSanitizer
   and only there, and `TIMED` one that the full suite also runs plainly, for
   the timer tests the sanitizer does not run (§2.4), and `WALK` one that starts threads but which the full suite
@@ -423,12 +427,30 @@ framework.
   alignment, `voice.bin`'s loader on a file built byte by byte (a wrong magic,
   version or length refused), its converter on a small model built in the
   upstream formats, and the committed `ttskit/data/voice.bin` loading with every
-  voice and refused when damaged. `voice_parity` in `tests/test_voice.c`, a
-  `FULL` suite: every fixture in `tests/data/voice/` rendered from the committed
-  `voice.bin` with the model's noise off has the reference's sample count and
-  at least 40 dB SNR against the reference's noise-off rendering (136–141 dB
-  measured), and with the noise on the noise's variance is within 10% of what
-  the model's operators specify. The fixtures — six sentences in two voices,
+  voice and refused when damaged; and the guesser agreeing with Phonetisaurus
+  on the first 200 words of `tests/data/ttskit_guess_ref.txt`, every one.
+  `tests/test_voice.c`'s `voice` suite renders one fixture, `short-m`, from the
+  committed `voice.bin` with the noise off: the reference's sample count and at
+  least 40 dB SNR. The engines' sources (nnkit, ttskit, sttkit) are compiled
+  `-O2 -g` in the test binary, the rest `-O0 -g`, so these checks take
+  seconds.
+
+  **The parity suites** are `MANUAL`: made once to show each engine matches
+  its published model, and run again by hand after a change to an engine or
+  its committed data, all three in about 35 seconds:
+
+  ```
+  make build/tests && OC_TEST_ONLY=voice_parity,recognizer_parity,guesser_parity build/tests
+  ```
+
+  `voice_parity` (`tests/test_voice.c`): every fixture in `tests/data/voice/`
+  rendered from the committed `voice.bin` with the model's noise off has the
+  reference's sample count and at least 40 dB SNR against the reference's
+  noise-off rendering (136–141 dB measured), and with the noise on the noise's
+  variance is within 10% of what the model's operators specify, both from one
+  run of the model's front half. `guesser_parity` (`tests/test_ttskit.c`): the
+  guesser agrees with Phonetisaurus on all 3,010 reference words, at least 999
+  in 1,000. `recognizer_parity` is under "Voice input", below. The fixtures — six sentences in two voices,
   their token ids and the reference's raw output with the noise on and off, and a
   `manifest` — were made once, before the engine they were made with was withdrawn; they cannot be made again;
   the committed files are the reference.
@@ -439,9 +461,10 @@ framework.
   engine (order, a full queue, idle release); `tests/test_sttkit.c`, in the fast
   suite: the tokenizer and the token ceiling, `recognizer.bin`'s loader on a file
   built from the format's description (a wrong magic, version, length or shape, or
-  a missing tensor, refused), the committed file loading, and the converter
-  refusing what is not the published model; `recognizer_parity` in the same file,
-  a `FULL` suite: every fixture in `tests/data/recognizer/` heard from the
+  a missing tensor, refused), the committed file loading, the converter
+  refusing what is not the published model, and the committed file hearing one
+  fixture, `question-f`, as its nine reference tokens; `recognizer_parity` in
+  the same file, a `MANUAL` suite (above): every fixture in `tests/data/recognizer/` heard from the
   committed `recognizer.bin` gives the reference's token ids, with its encoder
   output and first decoding step's logits within 30 dB SNR of the reference's
   (measured: the encoder output identical, the logits 129–137 dB). The fixtures —
@@ -1488,9 +1511,9 @@ and requires `openchimed --stt-hear` to hear its words, so each speech feature
 checks the other by content, in the full suite: on the full-feature build
 (`PART=plain`), and on the stripped release binary and the installed `.deb`
 (`PART=packages`); the speech suites (`tts_worker`, `stt`, `ttskit`) run in
-both suites with their stub engines, and `voice_parity` holds read-aloud's
-voice model to its reference renderings in the full suite (§2.2, "Read-aloud's
-voice").
+both suites with their stub engines, `voice` and `sttkit` run the committed
+models on one fixture each, and the `MANUAL` parity suites hold the engines to
+their references when run by hand (§2.2, "Read-aloud's voice").
 
 A new suite is its declaration and one row in `SUITES[]` in `tests/main.c`
 (§2.1): `FAST` unless it is too slow for the fast suite's budget, and
