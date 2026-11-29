@@ -1,5 +1,6 @@
 /* Direct connections -- see oidcrp.h. */
 
+#include "clock.h"
 #include "oidcrp.h"
 #include "https_client.h"
 #include "idtoken.h"
@@ -47,11 +48,7 @@ struct oc_oidcrp {
     oc_dbwriter    *dbw;
 };
 
-static uint64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t now_ms(void) { return oc_clock_wall_ms(); }
 
 /* Percent-encode `in` (RFC 3986 unreserved kept) at `out`+`*o`. 0 or -1. */
 static int pct(char *out, size_t cap, size_t *o, const char *in) {
@@ -247,7 +244,8 @@ static void *worker(void *arg) {
             int due = 0;
             for (int i = 0; i < rp->n; i++) { if (rp->c[i].next_ms <= now) due = 1; if (rp->c[i].next_ms < soon) soon = rp->c[i].next_ms; }
             if (due) break;
-            struct timespec ts = { (time_t)(soon / 1000u), (long)(soon % 1000u) * 1000000L };
+            struct timespec ts;
+            oc_clock_deadline(&ts, CLOCK_REALTIME, soon - now);
             pthread_cond_timedwait(&rp->cv, &rp->mu, &ts);
         }
         if (rp->stop) { pthread_mutex_unlock(&rp->mu); break; }

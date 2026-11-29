@@ -2,6 +2,7 @@
  * bounds every decode is held to, and docs/details/IMAGE-PREVIEWS.md for the
  * values and the reasons. */
 
+#include "clock.h"
 #include "preview.h"
 
 #include <setjmp.h>
@@ -32,11 +33,7 @@
 
 /* --- the clock ------------------------------------------------------------ */
 
-static uint64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t now_ms(void) { return oc_clock_mono_ms(); }
 
 typedef struct {
     uint64_t   deadline;    /* ms, on `now` */

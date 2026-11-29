@@ -1,3 +1,4 @@
+#include "clock.h"
 #include "acme.h"
 
 #include <stdio.h>
@@ -110,7 +111,7 @@ int oc_acme_challenge_cert(const char *name, const char *keyauth, char **cert_pe
     unsigned char serial[16];
     mbedtls_ctr_drbg_random(&r.drbg, serial, sizeof serial);
     serial[0] = (unsigned char)(0x40 | (serial[0] & 0x3f));   /* positive, and never a leading zero: DER's minimal INTEGER */
-    time_t now = time(NULL), a = now - 86400, b = now + 7 * 86400;
+    time_t now = oc_clock_wall_s(), a = now - 86400, b = now + 7 * 86400;
     struct tm ta, tb; gmtime_r(&a, &ta); gmtime_r(&b, &tb);
     char nb[16], na[16];
     strftime(nb, sizeof nb, "%Y%m%d%H%M%S", &ta);

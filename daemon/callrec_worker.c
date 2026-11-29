@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include <mbedtls/sha256.h>
+#include "clock.h"
 #include "callrec_worker.h"
 
 #include <dirent.h>
@@ -106,11 +107,11 @@ static void run_one(oc_callrec_worker *w, job *j, oc_callrec_result *r) {
     char path[4200], err[200] = "";
     snprintf(path, sizeof path, "%s/" TMP_PREFIX "%016llx" TMP_SUFFIX, w->tmp_dir, (unsigned long long)j->rec_id);
     struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    oc_clock_real_ts(&t0);
     oc_callrec_assets assets = { load_blob, w->bs };
     r->status = oc_callrec_render(w->codecs, &assets, j->spool, path, &w->stopping, &r->bytes, &r->duration_ms,
                                   err, sizeof err);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
+    oc_clock_real_ts(&t1);
     if (r->status == OC_CALLREC_OK) {
         oc_callrec_blob_key(j->rec_id, r->key, sizeof r->key);
         if (store_file(w->bs, path, r->key, r->bytes, r->sha256) != 0) {
@@ -135,9 +136,7 @@ static void run_one(oc_callrec_worker *w, job *j, oc_callrec_result *r) {
 
 static void wait_ms(oc_callrec_worker *w, unsigned ms) {
     struct timespec until;
-    clock_gettime(CLOCK_MONOTONIC, &until);
-    until.tv_nsec += (long)ms * 1000000L;
-    while (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    oc_clock_deadline(&until, CLOCK_MONOTONIC, ms);
     pthread_cond_timedwait(&w->cv, &w->mu, &until);
 }
 

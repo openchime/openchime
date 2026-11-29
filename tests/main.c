@@ -47,6 +47,7 @@ int run_devicecodes_tests(void);
 int run_ratelimit_tests(void);
 int run_idmap_tests(void);
 int run_srccount_tests(void);
+int run_clock_tests(void);
 int run_authpool_tests(void);
 int run_ioloop_tests(void);
 int run_roles_tests(void);
@@ -332,6 +333,7 @@ static const struct suite {
     S(run_ratelimit_tests,       ALL,  PLAIN),
     S(run_idmap_tests,           ALL,  PLAIN),
     S(run_srccount_tests,        ALL,  PLAIN),
+    S(run_clock_tests,           ALL,  THREADS),
     S(run_authpool_tests,        ALL,  THREADS),
     S(run_ioloop_tests,          ALL,  THREADS),
     S(run_roles_tests,           ALL,  PLAIN),

@@ -76,8 +76,8 @@ $(TSAN_BIN): $(TSAN_OBJS) $(SQLITE_O) $(ARGON2_O) $(TEST_VENDOR) $(CC_STAMP) | b
 # --- Test programs built by path ------------------------------------------------
 # sdltext's one test program (sdltext/st_test.c), here on the FreeType backend;
 # mk/windows.mk builds the same program against DirectWrite. Its exit code is
-# its failure count. It needs FreeType, HarfBuzz and fontconfig (FT_PKGS), so
-# neither `make build` nor `make test` builds it.
+# its failure count. It needs FreeType, HarfBuzz and fontconfig (FT_PKGS);
+# `make build` builds it and `make test` runs it.
 SDLTEXT_TEST_SRC := sdltext/st_test.c $(SDLTEXT_FT)
 build/sdltext_test: $(SDLTEXT_TEST_SRC) $(wildcard sdltext/*.h) | build-dir
 	$(call oc_need_pkgs,$@,$(FT_PKGS))
@@ -87,14 +87,14 @@ build/sdltext_test: $(SDLTEXT_TEST_SRC) $(wildcard sdltext/*.h) | build-dir
 # services it serves itself on the session bus `dbus-run-session` gives it. Its
 # exit code is its failure count. It links the GUI's own objects (mk/linux.mk),
 # compiled as the GUI compiles them, and none of the application layer, so it
-# needs the GUI's development packages (LINUX_GUI_PKGS), and neither `make
-# build` nor `make test` builds it. Its own object comes first, so the
+# needs the GUI's development packages (LINUX_GUI_PKGS); `make build` builds
+# it and `make test` runs it. Its own object comes first, so the
 # packages are checked, naming any missing, before anything else is built.
 # malloc is wrapped so the image checks can see what a decode allocates.
 LINUX_GUI_TEST_SRC  := client/gui/platform/linux/plat_linux.c client/gui/platform/linux/a11y_atspi.c \
                        client/shared/osnotify_linux.c client/shared/icons.c $(THEME_SRC) $(GFX_SRC) $(SDLTEXT_FT) \
                        client/core/media/cap_portal.c client/core/media/capture.c client/core/media/i420.c \
-                       client/core/env.c
+                       client/core/env.c shared/clock.c
 LINUX_GUI_TEST_OBJS := $(OBJ_DIR)/linux-gui-test/tests/linux_gui_test.o \
                        $(call oc_objs,$(OBJ_DIR)/linux-gui,$(LINUX_GUI_TEST_SRC))
 LINUX_GUI_TEST_PKGS_OK := build/.linux_gui_test_pkgs

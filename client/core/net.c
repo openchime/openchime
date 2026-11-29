@@ -2,6 +2,7 @@
  * OpenChime client — network thread. See net.h.
  */
 
+#include "clock.h"
 #include "net.h"
 #include "searchq.h"
 #include "event.h"
@@ -4956,7 +4957,7 @@ static void *net_thread(void *arg) {
      * one to present: whatever session the store holds for this workspace is
      * somebody's earlier one, and it is replaced by this sign-in's. */
     if (cs.store && !n->oidc_token) {
-        uint64_t now_ms = (uint64_t)time(NULL) * 1000;
+        uint64_t now_ms = oc_clock_wall_ms();
         if (oc_store_load_session(cs.store, workspace, sess, NULL, now_ms)) {
             have_sess = 1;
             reconnecting = 1;   /* use OC_AUTH_SESSION on the very first connect */

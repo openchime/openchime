@@ -3,6 +3,7 @@
  * opens its own connection, so nothing is held across the wait between rounds;
  * this file is the rounds, the retries and what the answers mean. */
 
+#include "clock.h"
 #include "address_report.h"
 #include "enroll.h"
 #include "push.h"
@@ -10,6 +11,7 @@
 #define JSMN_HEADER   /* declarations only; the impl lives in daemon/jwt.c's TU */
 #include "jsmn.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,11 +36,7 @@ static const oc_address_report_timing PRODUCTION = {
     OC_ADDRESS_ROUND_SECS * 1000u, OC_ADDRESS_REPEAT_SECS * 1000u,
 };
 
-static unsigned long long mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (unsigned long long)ts.tv_sec * 1000u + (unsigned long long)ts.tv_nsec / 1000000u;
-}
+static unsigned long long mono_ms(void) { return oc_clock_mono_ms(); }
 
 oc_address_next oc_address_report_disposition(int sent, int status) {
     if (!sent || status == 422 || status == 429 || status >= 500) return OC_ADDRESS_RETRY;
@@ -74,9 +72,11 @@ int oc_address_report_recorded(const char *resp, char *out, size_t cap) {
 /* Wait up to `ms`, returning non-zero once stopping. Called with the lock held. */
 static int wait_ms(oc_address_report *r, unsigned long long ms) {
     unsigned long long until_ms = mono_ms() + ms;
-    struct timespec until = { (time_t)(until_ms / 1000), (long)(until_ms % 1000) * 1000000L };
-    while (!r->stopping && mono_ms() < until_ms)
-        pthread_cond_timedwait(&r->cv, &r->mu, &until);
+    struct timespec until;
+    oc_clock_deadline(&until, CLOCK_MONOTONIC, ms);
+    int rc = 0;
+    while (!r->stopping && rc != ETIMEDOUT && mono_ms() < until_ms)
+        rc = pthread_cond_timedwait(&r->cv, &r->mu, &until);
     return r->stopping;
 }
 

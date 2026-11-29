@@ -18,6 +18,7 @@
  * caller can still say "persistence off" by passing NULL.
  */
 
+#include "clock.h"
 #include "store.h"
 #include "resolve.h"
 
@@ -186,7 +187,7 @@ int oc_workspace_move(oc_store *s, const char *from_key, const char *address,
         oc_store_adopt(s, key, from_key);
         /* The book says what to dial next: the address the workspace has now, not
          * the one typed before it moved. The username stays as it was. */
-        oc_store_workspace_remember(s, key, address, NULL, (uint64_t)time(NULL) * 1000u);
+        oc_store_workspace_remember(s, key, address, NULL, oc_clock_wall_ms());
     }
     snprintf(new_key, cap, "%s", key);
     return 1;

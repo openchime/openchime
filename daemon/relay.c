@@ -1,5 +1,6 @@
 /* The call media relay, run by the net loop. See relay.h. */
 
+#include "clock.h"
 #include "relay.h"
 #include "idmap.h"
 #include "protocol.h"   /* OC_MAX_CALL_PARTICIPANTS */
@@ -61,10 +62,7 @@ struct oc_relay {
     participant    parts[OC_RELAY_MAX_PARTS];
 };
 
-static uint64_t mono_ms(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t mono_ms(void) { return oc_clock_mono_ms(); }
 
 static void wr_u64(uint8_t *p, uint64_t v) {
     for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (56 - 8 * i));

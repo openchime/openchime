@@ -5,7 +5,7 @@
 # The host's daemon at the root; a cross-built one under build/<arch>/.
 BIN := $(if $(ARCH_SUFFIX),build$(BUILD_SUFFIX)/openchimed,openchimed)
 
-SHARED_SRC := shared/protocol.c shared/framebuf.c shared/tls.c shared/mention.c \
+SHARED_SRC := shared/clock.c shared/protocol.c shared/framebuf.c shared/tls.c shared/mention.c \
               shared/searchq.c shared/notify.c shared/url.c shared/richtext.c shared/speakable.c shared/action.c shared/scopes.c \
               shared/oc_mp4.c shared/e2e_hpke.c shared/e2e_sframe.c shared/noise_xx.c shared/ratchet.c \
               third_party/ca-roots/ca_roots.c

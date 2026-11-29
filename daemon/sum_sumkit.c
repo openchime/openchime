@@ -7,6 +7,7 @@
  * generation keeps its place. The model file is memory-mapped, so its pages are
  * shared with the page cache and given back under pressure. */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "sum_engine.h"
 
 #include <stdio.h>
@@ -43,17 +44,10 @@ typedef struct {
     int           n_ctx;
 } sk_handle;
 
-static uint32_t thread_cpu_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-    return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
+/* How long the work really took, and the CPU this thread spent on it. */
+static uint32_t thread_cpu_ms(void) { return (uint32_t)(oc_clock_cpu_ns() / 1000000u); }
 
-static uint32_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
+static uint32_t mono_ms(void) { return (uint32_t)(oc_clock_real_ns() / 1000000u); }
 
 static void s_close(void *vh) {
     sk_handle *h = vh;

@@ -4,6 +4,7 @@
  * acked. Runs the non-blocking epoll server (with a real DB-writer thread) in a
  * thread and drives it with blocking TLS clients. */
 
+#include "clock.h"
 #include "callrec_render.h"   /* the stand-in codecs (CALLS.md §8) */
 #include "netloop.h"
 #include "enroll.h"        /* the address proof (AUTH.md §3.6) */
@@ -8214,9 +8215,9 @@ static void test_call_rejoin_grace(int port, const uint8_t *pin) {
     client a, b, o;
     oc_header hdr; oc_rbuf p; oc_call_part parts[32]; oc_call_roster ro; oc_call_joined jd;
     uint64_t sp[32], si[32]; oc_call_state st;
-    TIMER_ONLY();   /* the grace running out is what is tested */
-    /* A grace long against the sign-ins and joins that race it, and a short one
-     * for the seats that are to go. */
+    /* The clock held, so the grace runs out when the test says so: a long one
+     * is never reached, a short one is passed by advancing the clock. */
+    oc_clock_hold(oc_clock_mono_ms(), oc_clock_wall_ms());
     const int long_grace = 5000, short_grace = 300;
     oc_netloop_set_call_grace_ms(long_grace);
     uint64_t ub = 0;
@@ -8269,6 +8270,7 @@ static void test_call_rejoin_grace(int port, const uint8_t *pin) {
     oc_netloop_set_call_grace_ms(short_grace);
     client_close(&b);
     CHECK(next_roster(&a, &ro, parts) == 2);
+    oc_clock_advance(short_grace + 500);   /* past the grace and the loop's 500 ms sweep */
     CHECK(next_roster(&a, &ro, parts) == 1 && parts[0].device_key[0] == 0xA1 && !parts[0].flags);
     /* ...which closes his stay. */
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu AND user_id=%llu "
@@ -8295,16 +8297,19 @@ static void test_call_rejoin_grace(int port, const uint8_t *pin) {
     oc_netloop_set_call_grace_ms(short_grace);
     client_close(&a);
     client_close(&b);
+    /* The clock moved on in steps, since the loop sees the two go in its own
+     * time: once it has, the next steps pass the grace. */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='left';", (unsigned long long)call_id);
+    CHECK(WAIT_UNTIL((oc_clock_advance(200), main_db_int(q) == 1), 5000));
     { int ended = 0;
       for (int i = 0; i < 16 && !ended; i++) {
           if (read_state(&o, &st, sp, si) != 0) break;
           ended = st.call_id == call_id && st.ended;
       }
       CHECK(ended); }
-    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='left';", (unsigned long long)call_id);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
     (void)hdr; (void)p;
     client_close(&o);
+    oc_clock_release();
 }
 
 /* Full audio path (REQ-150/151): two participants join a call, each gets a UDP

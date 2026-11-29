@@ -56,18 +56,6 @@ static int failures OC_UNUSED = 0;
  * test is given, which a test would then sit out fifteen times over. */
 #define WAIT_MS(ms) ((ms) * (OC_UNDER_TSAN ? 15 : 1))
 
-/* A test whose subject is time passing -- a timer firing, a window closing, a
- * code expiring -- runs in the ordinary build only. Under ThreadSanitizer it
- * would sit out that time and check a timer, not our threads, so it returns at
- * once, saying so. The first statement of such a test. */
-#define TIMER_ONLY()                                                         \
-    do {                                                                     \
-        if (OC_UNDER_TSAN) {                                                 \
-            printf("  %s: a timer's test, run plainly only\n", __func__);    \
-            return;                                                          \
-        }                                                                    \
-    } while (0)
-
 /* A loop's count: the full count in the ordinary build, a tenth (at least 2)
  * under ThreadSanitizer, where a race needs the threads interleaved, not the
  * volume, and every turn costs five to fifteen times as much. */

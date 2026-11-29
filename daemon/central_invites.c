@@ -1,6 +1,7 @@
 /* Invitations queued by central (ARCH-85). See central_invites.h. The signing is
  * the push emitter's (push.h's oc_push_sign) and the transport https_client.h's;
  * this file is the take, the report, and the waits between them. */
+#include "clock.h"
 #include "central_invites.h"
 #include "central.h"
 #include "https_client.h"
@@ -48,11 +49,7 @@ struct oc_central_invites {
     int                       stopping;
 };
 
-static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t mono_ms(void) { return oc_clock_mono_ms(); }
 
 /* Strip the path off `url`, leaving scheme://authority. */
 static void origin_of(const char *url, char *out, size_t cap) {
@@ -180,7 +177,7 @@ int oc_central_invites_report_body(const char *const *ids, const int *made,
 
 /* A signed POST of `body` to `path` at central (AUTH.md §8.7's machine signature). */
 static int signed_post(oc_central_invites *ci, const char *path, const char *body, oc_https_resp *r) {
-    long ts = (long)time(NULL);
+    long ts = (long)oc_clock_wall_s();
     char sig[256], hdr[700], url[700], err[160];
     if (oc_push_sign(ci->privkey, "POST", path, ci->audience, body, ts, sig, sizeof sig) != 0) return -1;
     snprintf(hdr, sizeof hdr, "X-OpenChime-Audience: %s\r\nX-OpenChime-Timestamp: %ld\r\n"
@@ -263,11 +260,7 @@ static void wait_until(oc_central_invites *ci, uint64_t due_ms) {
     uint64_t now = mono_ms();
     if (due_ms <= now) return;
     struct timespec until;
-    clock_gettime(CLOCK_MONOTONIC, &until);
-    uint64_t wait = due_ms - now;
-    until.tv_sec  += (time_t)(wait / 1000);
-    until.tv_nsec += (long)(wait % 1000) * 1000000L;
-    if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    oc_clock_deadline(&until, CLOCK_MONOTONIC, due_ms - now);
     pthread_cond_timedwait(&ci->cv, &ci->mu, &until);
 }
 

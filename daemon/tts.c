@@ -1,5 +1,6 @@
 /* Read-aloud synthesis built into the daemon (tts.h). */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "tts.h"
 
 #include "speakable.h"
@@ -126,11 +127,7 @@ const oc_tts_engine *oc_tts_engine_for(const char *lang) {
 
 /* ---- --tts-say ------------------------------------------------------------------- */
 
-static double now_s(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
-}
+static double now_s(void) { return (double)oc_clock_real_ns() / 1e9; }   /* how long work took */
 
 static void wr16(FILE *f, uint16_t v) { fputc(v & 0xFF, f); fputc(v >> 8, f); }
 static void wr32(FILE *f, uint32_t v) { wr16(f, (uint16_t)v); wr16(f, (uint16_t)(v >> 16)); }

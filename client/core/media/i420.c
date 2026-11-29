@@ -4,30 +4,21 @@
  * coefficients are the standard integer approximations, scaled by 256, so every
  * conversion here is integer arithmetic with rounding. */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "oc_media.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* Real time, never the held clock: a camera's pace (this file's own test
+ * hold, below, is the media's). */
+static int64_t system_clock_us(void) { return (int64_t)(oc_clock_real_ns() / 1000u); }
 #ifdef _WIN32
 #include <windows.h>
-static int64_t system_clock_us(void) {
-    static LARGE_INTEGER freq;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    return (int64_t)(now.QuadPart / freq.QuadPart) * 1000000 +
-           (int64_t)(now.QuadPart % freq.QuadPart) * 1000000 / freq.QuadPart;
-}
 static void sleep_us(int64_t us) { Sleep((DWORD)((us + 999) / 1000)); }
 #else
 #include <time.h>
-static int64_t system_clock_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
-}
 static void sleep_us(int64_t us) {
     struct timespec ts = { (time_t)(us / 1000000), (long)(us % 1000000) * 1000 };
     nanosleep(&ts, NULL);

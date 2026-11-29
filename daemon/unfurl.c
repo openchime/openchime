@@ -5,6 +5,7 @@
  * those dial one operator-configured endpoint; this dials whatever a user
  * pasted into a message. */
 
+#include "clock.h"
 #include "unfurl.h"
 
 #include <netdb.h>
@@ -369,11 +370,7 @@ typedef struct {
     oc_tls_conn conn;
 } uf_conn;
 
-static uint64_t uf_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t uf_now_ms(void) { return oc_clock_mono_ms(); }
 
 static void uf_close(uf_conn *c) {
     if (c->tls) oc_tls_conn_free(&c->conn);

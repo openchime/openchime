@@ -33,6 +33,7 @@
  * connection: a stale connection is not a store failure, so the caller (and the
  * uploader's backoff) never sees it. */
 
+#include "clock.h"
 #include "blob_backend.h"
 #include "config.h"   /* oc_s3_config */
 #include "sigv4.h"
@@ -301,7 +302,7 @@ static long conn_read(s3_conn *c, void *buf, size_t cap) {
 }
 
 static void iso8601(char amzdate[20], char datestamp[12]) {
-    time_t t = time(NULL);
+    time_t t = oc_clock_wall_s();
     struct tm tm;
     gmtime_r(&t, &tm);
     strftime(amzdate, 20, "%Y%m%dT%H%M%SZ", &tm);

@@ -2,6 +2,7 @@
  * signing are the push emitter's (push.h's oc_machine_http); this file is the
  * queue, the body and the retry policy. */
 
+#include "clock.h"
 #include "invite_mail.h"
 #include "central.h"
 #include "push.h"
@@ -39,11 +40,7 @@ struct oc_invite_mail {
     int              stopping;
 };
 
-static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t mono_ms(void) { return oc_clock_mono_ms(); }
 
 int oc_invite_mail_build_body(const char *invite_id, const char *email, uint64_t expires_at,
                               char *out, size_t cap) {
@@ -99,11 +96,7 @@ static void *worker(void *arg) {
         uint64_t now = mono_ms();
         if (n->due_ms > now) {
             struct timespec until;
-            clock_gettime(CLOCK_MONOTONIC, &until);
-            uint64_t wait = n->due_ms - now;
-            until.tv_sec  += (time_t)(wait / 1000);
-            until.tv_nsec += (long)(wait % 1000) * 1000000L;
-            if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+            oc_clock_deadline(&until, CLOCK_MONOTONIC, n->due_ms - now);
             pthread_cond_timedwait(&m->cv, &m->mu, &until);
             continue;
         }

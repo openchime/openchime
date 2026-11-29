@@ -20,6 +20,7 @@
  *
  * Opening a microphone waits for the permission prompt; the waiting is
  * Asyncify's on the page's thread and a sleep on any other. */
+#include "clock.h"
 #include "audio_backend.h"
 #include "oc_media.h"
 #include "devices_web.h"
@@ -355,11 +356,7 @@ static void close_main(void *arg) {
     if (w->node) { emscripten_destroy_web_audio_node(w->node); w->node = 0; }
 }
 
-static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t mono_ms(void) { return oc_clock_real_ns() / 1000000u; }   /* real time: the audio device's pace */
 
 static void wdev_free(wdev *w) {
     if (w->rs) speex_resampler_destroy(w->rs);

@@ -2,6 +2,7 @@
  * OpenChime network event loop. See netloop.h, dbwriter.h, tls.h, framebuf.h.
  */
 
+#include "clock.h"
 #include "central.h"
 #include "netloop.h"
 #include "notify.h"
@@ -596,10 +597,7 @@ void oc_netloop_advance_clock_ms(uint64_t ms) {
 }
 
 static uint64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u +
-           __atomic_load_n(&g_clock_ahead_ms, __ATOMIC_RELAXED);
+    return oc_clock_wall_ms() + __atomic_load_n(&g_clock_ahead_ms, __ATOMIC_RELAXED);
 }
 
 /* --- Turn statistics (netloop.h) ------------------------------------------ */
@@ -607,9 +605,7 @@ static uint64_t now_ms(void) {
 static oc_netloop_stats g_stats;
 
 static uint64_t mono_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    return oc_clock_real_ns() / 1000u;                 /* how long a turn really took */
 }
 
 /* Four buckets to each doubling: the octave from the highest set bit, the
@@ -1138,7 +1134,7 @@ static void presence_send(int ep, conn *c, const uint8_t *buf, size_t len) {
  * The schedule is a per-user fact, so every connection holds the same copy and
  * the first authenticated one answers for all of them. */
 static int dnd_of(conn **conns, uint64_t uid) {
-    uint64_t now = (uint64_t)time(NULL) * 1000ull;
+    uint64_t now = oc_clock_wall_ms();
     (void)conns;
     int paused = 0, quiet = 0, seen = 0;
     for (conn *c = user_head(uid); c; c = c->u_next) {
@@ -1657,9 +1653,7 @@ static void call_send(int ep, conn *c, const uint8_t *buf, size_t len) {
 
 /* The wall clock, in ms: what a recording's spool is stamped with. */
 static uint64_t wall_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    return oc_clock_wall_ms();
 }
 
 static call_t *call_find(uint64_t call_id) {
@@ -6343,7 +6337,7 @@ static void demo_page_facts(oc_dbwriter *dbw, char *terms, size_t cap, unsigned 
     (void)dbw;
     const char *url = __atomic_load_n(&g_demo_terms, __ATOMIC_ACQUIRE);
     snprintf(terms, cap, "%s", url ? url : "");
-    time_t now = time(NULL);
+    time_t now = oc_clock_wall_s();
     unsigned left_s = (unsigned)(86400 - (unsigned long)(now % 86400));
     *left_min = (left_s + 59) / 60;
 }
@@ -11488,7 +11482,7 @@ static void flush_deferred_presence(int ep, conn **conns) {
 }
 
 static void expire_snoozes(int ep, conn **conns) {
-    uint64_t now = (uint64_t)time(NULL) * 1000ull;
+    uint64_t now = oc_clock_wall_ms();
     for (size_t i = 0; i < g_nlive; i++) {
         conn *c = g_live[i];
         if (!c || !c->authed || !c->dnd_until_ms || c->dnd_until_ms > now) continue;

@@ -891,9 +891,26 @@ Unit tests must be reproducible and independent of wall-clock or environment:
 - Any use of `rand()` seeds it explicitly (e.g. `srand(12345)`).
 - No test asserts an exact wall-clock timestamp. Tests assert *relative* facts —
   ids strictly increase, a timestamp falls inside a window the test itself
-  bounded — never a literal `now()`. **Where time passing is the behaviour
-  under test, the test moves the clock the code reads** rather than sitting the
-  time out: `oc_dbwriter_advance_clock_ms` (the writer's: a token ageing, a
+  bounded — never a literal `now()`.
+- **The code reads the time only through `shared/clock.h`**: the monotonic
+  clock (`oc_clock_mono_ms`) for ages, timers and deadlines it checks itself,
+  the wall clock (`oc_clock_wall_ms`, `oc_clock_wall_s`) for timestamps.
+  A test takes it with `oc_clock_hold(mono_ms, wall_ms)` -- usually at the
+  real readings, `oc_clock_hold(oc_clock_mono_ms(), oc_clock_wall_ms())` --
+  and then it moves only by `oc_clock_advance(ms)` (both clocks) or
+  `oc_clock_set_wall(ms)`, until `oc_clock_release()`; reads and moves are
+  atomic, so the code's threads may read while the test moves it.
+  `test_call_rejoin_grace` in `itest_netloop.c` passes a call's grace this
+  way, by advancing past it. Not held, by design: how long work really took
+  (`oc_clock_real_ns`, a render's real-time factor), a thread's CPU time, and
+  the deadline handed to the kernel for a timed wait (`oc_clock_deadline`),
+  which waits in real time, so a worker asleep in such a wait wakes at its
+  real deadline, not at the test's advance; `clock.h` lists the rest.
+  `test_clock.c` checks the clock itself against real time passing, the one
+  suite that does.
+- **Where time passing is the behaviour under test, the test moves the clock
+  the code reads** rather than sitting the time out: the one clock above, and
+  before it, still in use, `oc_dbwriter_advance_clock_ms` (the writer's: a token ageing, a
   restore window closing), `oc_netloop_advance_clock_ms` (the loop's: a
   session's last-seen interval, a device code's life), the certificate
   worker's `now_ms` in `oc_certs_opts` (an ARI window), and the media clock
@@ -1095,10 +1112,9 @@ The nightly suite also runs every suite that starts threads -- marked
 readers, the worker pools, the client, the recorder and player -- under
 ThreadSanitizer (address randomization off, `tests/tsan.supp` for the one
 test-only reconfiguration), in one process, one suite after another
-(`scripts/nightly/tsan.sh`, §2.2b). Under the sanitizer a test whose subject is
-a timer firing or a window closing returns at once (`TIMER_ONLY()`,
-`tests/check.h`), since `make test` judges it plainly, and a long loop runs a
-tenth of its turns (`TSAN_FEW`). `WAIT_MS` stretches deadlines only, never a
+(`scripts/nightly/tsan.sh`, §2.2b). Under the sanitizer a test of a timer runs as it
+does plainly, moving the held clock (§2.3) rather than waiting, and a long loop
+runs a tenth of its turns (`TSAN_FEW`). `WAIT_MS` stretches deadlines only, never a
 timer a test sets. A suite that starts a thread is marked as one, and that is
 checked at run time, not read from the source: the plain test binary is linked
 with `-Wl,--wrap=pthread_create`, and a suite that starts a thread and is not
@@ -1490,7 +1506,7 @@ references when run by hand (§2.2, "Read-aloud's voice").
 
 A new suite is its declaration and one row in `SUITES[]` in `tests/main.c`
 (§2.1): `ALL`, and `THREADS` if its code starts a thread (`make test` fails it
-otherwise, §2.4) -- `TIMED` instead if it has a timer test (`TIMER_ONLY`),
+otherwise, §2.4) -- `TIMED` instead if it has a timer test,
 `WALK` if it is an end-to-end walk of the daemon or the client.
 
 ---

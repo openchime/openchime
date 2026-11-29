@@ -2,6 +2,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "clock.h"
 #include "export_worker.h"
 
 #include <dirent.h>
@@ -123,11 +124,11 @@ static void run_one(oc_export_worker *w, job *j, oc_export_result *r, uint64_t s
     }
     char err[200] = "";
     struct timespec t0, t1, t2;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    oc_clock_real_ts(&t0);
     r->status = oc_export_render(w->codecs, blob_read, rd, size ? size : j->src_size, path, &w->stopping,
                                  &r->bytes, &r->duration_ms, err, sizeof err);
     oc_blob_get_close(rd);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
+    oc_clock_real_ts(&t1);
     if (r->status == OC_EXPORT_OK) {
         oc_export_copy_key(w->codecs, j->attachment_id, r->key, sizeof r->key);
         if (store_file(w->bs, path, r->key, r->bytes) != 0) {
@@ -139,7 +140,7 @@ static void run_one(oc_export_worker *w, job *j, oc_export_result *r, uint64_t s
         snprintf(r->reason, sizeof r->reason, "%.150s", err);
     }
     unlink(path);                                          /* whatever happened: no file stays */
-    clock_gettime(CLOCK_MONOTONIC, &t2);
+    oc_clock_real_ts(&t2);
     if (r->status == OC_EXPORT_OK) {
         double ms_x = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
         double ms_s = (double)(t2.tv_sec - t1.tv_sec) * 1000.0 + (double)(t2.tv_nsec - t1.tv_nsec) / 1e6;
@@ -161,9 +162,7 @@ static void post(oc_export_worker *w, result_node *n) {
 
 static void wait_ms(oc_export_worker *w, unsigned ms) {
     struct timespec until;
-    clock_gettime(CLOCK_MONOTONIC, &until);
-    until.tv_nsec += (long)ms * 1000000L;
-    while (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    oc_clock_deadline(&until, CLOCK_MONOTONIC, ms);
     pthread_cond_timedwait(&w->cv, &w->mu, &until);
 }
 

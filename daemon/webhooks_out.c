@@ -1,4 +1,5 @@
 /* Outgoing webhooks' delivery worker (webhooks_out.h, docs/details/WEBHOOKS.md). */
+#include "clock.h"
 #include "webhooks_out.h"
 
 #include "auth.h"           /* oc_rand_bytes */
@@ -120,9 +121,7 @@ static int https_send(void *ctx, const char *url, const char *headers, const cha
 
 static uint64_t real_clock(void *ctx) {
     (void)ctx;
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    return oc_clock_wall_ms();
 }
 
 /* ---- the worker ---- */

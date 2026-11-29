@@ -2,6 +2,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "clock.h"
 #include "sum_worker.h"
 
 #include <ctype.h>
@@ -88,17 +89,9 @@ struct oc_sum_worker {
 
 static oc_sum_worker *g_worker;
 
-static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t mono_ms(void) { return oc_clock_mono_ms(); }
 
-static int64_t wall_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
+static int64_t wall_ms(void) { return (int64_t)oc_clock_wall_ms(); }
 
 void oc_sum_version(const oc_sum_engine *e, size_t threshold, uint64_t gap_ms, char *out, size_t cap) {
     snprintf(out, cap, "%s/%s/%zu/%llu", e && e->version ? e->version : "none", SUM_PROMPT_VERSION, threshold,
@@ -1285,8 +1278,7 @@ static void *run(void *arg) {
         pthread_mutex_lock(&w->mu);
         if (!w->pending && !w->stopping && !ready) {
             struct timespec until;
-            clock_gettime(CLOCK_MONOTONIC, &until);
-            until.tv_sec += 2;
+            oc_clock_deadline(&until, CLOCK_MONOTONIC, 2000);
             pthread_cond_timedwait(&w->cv, &w->mu, &until);
         }
         if (w->stopping) { pthread_mutex_unlock(&w->mu); break; }

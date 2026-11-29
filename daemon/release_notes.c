@@ -2,6 +2,7 @@
  * signing are the push emitter's (push.h's oc_machine_http); this file is the
  * cache, the one-fetch-per-build rule and the hand-back to the net loop. */
 
+#include "clock.h"
 #include "release_notes.h"
 #include "central.h"
 #include "protocol.h"   /* OC_RELEASE_NOTES_MAX */
@@ -48,9 +49,7 @@ struct oc_release_notes_worker {
 
 static uint64_t wall_ms(void *ctx) {
     (void)ctx;
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    return oc_clock_wall_ms();
 }
 
 static int fresh(const entry *e, uint64_t now) {

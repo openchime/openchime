@@ -8,6 +8,7 @@
  */
 
 #include <stdarg.h>
+#include "clock.h"
 #include "richtext.h"   /* oc_rt_plain_excerpt: excerpts hide spoilers */
 #include "action.h"       /* what makes a message an action (ARCH-115) */
 #include "todo.h"         /* what makes a message a to-do list */
@@ -172,9 +173,7 @@ static uint64_t dbw_now_ms(void) {
     uint64_t held = __atomic_load_n(&g_dbw_clock_held_ms, __ATOMIC_RELAXED);
     uint64_t ahead = __atomic_load_n(&g_dbw_clock_ahead_ms, __ATOMIC_RELAXED);
     if (held) return held + ahead;
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u + ahead;
+    return oc_clock_wall_ms() + ahead;
 }
 
 /* --- audit log (REQ-251, ARCH-79) ----------------------------------------- */

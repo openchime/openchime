@@ -34,6 +34,7 @@
  * never reused, so an object a restored database no longer names will never be
  * named again. */
 
+#include "clock.h"
 #include "blobstore.h"
 #include "blob_backend.h"
 
@@ -76,17 +77,9 @@ typedef struct cache {
 typedef struct { const oc_blob_backend *be; void *h; cache *c; char key[256]; uint64_t bytes; } cache_writer;
 typedef struct { const oc_blob_backend *be; void *h; } cache_reader;
 
-static uint64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
-}
+static uint64_t now_ms(void) { return oc_clock_wall_ms(); }
 
-static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
-}
+static uint64_t mono_ms(void) { return oc_clock_mono_ms(); }
 
 static uint64_t pol_or(uint64_t v, uint64_t def) { return v ? v : def; }
 
@@ -713,10 +706,7 @@ static void *uploader(void *arg) {
             if (until < wait) wait = until;
         }
         struct timespec dl;
-        clock_gettime(CLOCK_REALTIME, &dl);
-        dl.tv_sec += (time_t)(wait / 1000);
-        dl.tv_nsec += (long)(wait % 1000) * 1000000;
-        if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+        oc_clock_deadline(&dl, CLOCK_REALTIME, wait);
         while (!c->stop && !c->kick) {
             if (pthread_cond_timedwait(&c->cv, &c->mu, &dl) != 0) break;
         }

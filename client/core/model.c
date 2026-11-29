@@ -2,6 +2,7 @@
  * OpenChime client — the view-model + reducers (ARCH-74). See model.h.
  */
 
+#include "clock.h"
 #include "model.h"
 #include "releasenotes.h"
 #include "richtext.h"
@@ -191,29 +192,11 @@ static void msg_apply_reaction(oc_msg *msg, const char *emoji, uint32_t count,
     if (is_me) msg->reactions[idx].mine = (op == 1 /* OC_REACT_ADD */) ? 1 : 0;
 }
 
-/* One monotonic millisecond clock, owned by the core so a frontend and the net
- * thread cannot read different ones. mingw has no clock_gettime without linking
- * winpthread, and GetTickCount64 is the platform's monotonic tick anyway. */
-/* A held clock (oc_model_clock_hold): a test harness sets the monotonic and
- * wall clocks the model reads, and steps them; 0 is the system's. */
-static uint64_t g_held_mono_ms, g_held_wall_ms;
-void oc_model_clock_hold(uint64_t mono_ms, uint64_t wall_ms) {
-    g_held_mono_ms = mono_ms;
-    g_held_wall_ms = wall_ms;
-}
-static time_t model_time(void) { return g_held_wall_ms ? (time_t)(g_held_wall_ms / 1000u) : time(NULL); }
+/* The core's clocks are the one clock (shared/clock.h), so a frontend, the
+ * net thread and a test holding it all read the same time. */
+static time_t model_time(void) { return oc_clock_wall_s(); }
 
-uint64_t oc_model_now_ms(void) {
-    if (g_held_mono_ms) return g_held_mono_ms;
-#ifdef _WIN32
-    return (uint64_t)GetTickCount64();
-#else
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
-        return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
-    return (uint64_t)time(NULL) * 1000u;
-#endif
-}
+uint64_t oc_model_now_ms(void) { return oc_clock_mono_ms(); }
 
 uint64_t oc_model_reconnect_in(const oc_model *m, uint64_t now_ms) {
     if (!m || !m->reconnect_at_ms || m->reconnect_at_ms <= now_ms) return 0;

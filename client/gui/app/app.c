@@ -19,6 +19,7 @@
  * platform API. */
 #include <SDL3/SDL.h>         /* the window, input, timers, clipboard text (ARCH-80) */
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
+#include "clock.h"
 #include "platform.h"         /* what the platform supplies (one directory each) */
 #include "keys.h"             /* OCK_* key names, mapped from SDL once */
 #include "a11y.h"             /* the accessibility tree the platform exposes (REQ-269) */
@@ -141,23 +142,17 @@ typedef struct oc_win {
  * so a test harness can set and step them (--harness): with the clock held,
  * nothing on screen changes until the harness says time has passed.
  *
- * now_ms() is the monotonic clock (SDL_GetTicks), app_time() the wall clock
- * (app_time()). Held, both read what the harness set. */
-static int      g_clock_held;
-static uint64_t g_clock_mono_ms, g_clock_wall_ms;
-static uint64_t now_ms(void) { return g_clock_held ? g_clock_mono_ms : SDL_GetTicks(); }
-static time_t   app_time(void) { return g_clock_held ? (time_t)(g_clock_wall_ms / 1000u) : time(NULL); }
-/* Held from now on, at `wall_ms` on the wall clock. */
+ * now_ms() is the monotonic clock, app_time() the wall clock, both the one
+ * clock (shared/clock.h) the core reads too. Held, both read what the harness
+ * set. */
+static uint64_t now_ms(void) { return oc_clock_mono_ms(); }
+static time_t   app_time(void) { return oc_clock_wall_s(); }
+/* Held from now on, at `wall_ms` on the wall clock; the monotonic clock where
+ * it was held already, else clear of 0, which several timers mean "never". */
 static void clock_hold(uint64_t wall_ms) {
-    g_clock_held = 1;
-    g_clock_wall_ms = wall_ms;
-    if (!g_clock_mono_ms) g_clock_mono_ms = 1000000u;   /* clear of 0, which several timers mean "never" */
-    oc_model_clock_hold(g_clock_mono_ms, g_clock_wall_ms);   /* and the core's, the same */
+    oc_clock_hold(oc_clock_held() ? oc_clock_mono_ms() : 1000000u, wall_ms);
 }
-static void clock_advance(uint64_t ms) {
-    g_clock_mono_ms += ms; g_clock_wall_ms += ms;
-    oc_model_clock_hold(g_clock_mono_ms, g_clock_wall_ms);
-}
+static void clock_advance(uint64_t ms) { oc_clock_advance(ms); }
 
 /* The window needs painting. Coalesced: the loop paints once when the queue
  * is empty, however many places asked. */
@@ -2111,7 +2106,7 @@ static struct { rectf r; uint64_t cid; } g_browse_rows[64];
 static int       g_n_browse_rows;
 static int       g_pal_accepting;      /* inside palette_accept: see palette_close */
 static uint64_t  g_jump_fetched;        /* the id we already fetched around, so we ask once */
-static uint64_t g_jump_deadline;       /* GetTickCount64 by which it must appear */
+static uint64_t g_jump_deadline;       /* now_ms() by which it must appear */
 static uint64_t  g_flash_mid;           /* message to tint */
 static uint64_t g_flash_until;
 /* Webhook-overlay row hit-boxes (row -> webhook id, for delete). */
@@ -2816,7 +2811,7 @@ static int   g_si_remember = 1;   /* gates whether the session token is persiste
 static int   g_si_advanced;
 static rectf g_si_adv_link;
 static int   g_si_connecting;     /* awaiting auth: fields hidden, spinner text */
-static uint64_t g_si_started;    /* GetTickCount64 when the attempt began */
+static uint64_t g_si_started;    /* now_ms() when the attempt began */
 static field *g_si_e_ws, *g_si_e_user, *g_si_e_pass;   /* the card's fields */
 static rectf g_si_btn, g_si_remember_box, g_si_back;   /* hit-boxes */
 /* How the workspace signs people in (AUTH.md §8.1), asked of it at step 1: a
@@ -21102,8 +21097,8 @@ static void draw_invites(gfx *rt, const oc_model *m, rectf body) {
         /* Expiry as a countdown, not a timestamp: "in 2 days" answers the question,
          * an epoch does not. */
         char sub[200], when[48] = "";
-        /* WALL CLOCK, not oc_model_now_ms(): that one is MONOTONIC (GetTickCount64 /
-         * CLOCK_MONOTONIC) because it exists for the reconnect countdown, while a
+        /* WALL CLOCK, not oc_model_now_ms(): that one is MONOTONIC (the one clock's
+         * monotonic reading) because it exists for the reconnect countdown, while a
          * server timestamp is epoch-ms. Comparing the two showed "expires in 20666d"
          * — 56 years, which is the epoch offset, and it was only caught because the
          * number was absurd rather than subtly wrong. */
@@ -44665,7 +44660,7 @@ static int harness_step(void) {
             hs_settings(c);
         } else if (!strcmp(cmd, "clock")) {
             if (oc_hcmd_num(c, "set_ms", &v)) clock_hold((uint64_t)v);
-            else if (oc_hcmd_num(c, "advance_ms", &v) && g_clock_held) clock_advance((uint64_t)v);
+            else if (oc_hcmd_num(c, "advance_ms", &v) && oc_clock_held()) clock_advance((uint64_t)v);
             else snprintf(err, sizeof err, "clock: set_ms, or advance_ms once set");
         } else if (!strcmp(cmd, "signin")) {
             if (!hs_signin(c)) snprintf(err, sizeof err, "signin: could not start");

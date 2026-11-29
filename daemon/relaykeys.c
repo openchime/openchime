@@ -1,5 +1,6 @@
 /* The relay's published keys -- see relaykeys.h. */
 
+#include "clock.h"
 #include "relaykeys.h"
 #include "https_client.h"
 #include "json.h"
@@ -26,11 +27,7 @@ struct oc_relaykeys {
     oc_dbwriter    *dbw;
 };
 
-static uint64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t now_ms(void) { return oc_clock_wall_ms(); }
 
 int oc_relaykeys_pem(const char *jwks, size_t len, char *out, size_t cap) {
     static const unsigned char SPKI[] = { 0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
@@ -109,7 +106,8 @@ static void *worker(void *arg) {
         pthread_mutex_lock(&rk->mu);
         if (ok) rk->fetched = 1;
         uint64_t due = now_ms() + (ok ? REFRESH_MS : RETRY_MS);
-        struct timespec ts = { (time_t)(due / 1000u), (long)(due % 1000u) * 1000000L };
+        struct timespec ts;
+        oc_clock_deadline(&ts, CLOCK_REALTIME, ok ? REFRESH_MS : RETRY_MS);
         while (!rk->stop && now_ms() < due)
             if (pthread_cond_timedwait(&rk->cv, &rk->mu, &ts) != 0) break;
         int stop = rk->stop;

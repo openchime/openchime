@@ -1151,7 +1151,6 @@ static void test_worker_ari(void) {
 /* A CA that fails every order is asked again after the base wait, ten times
  * it, a hundred times it, then at the ceiling -- not a doubling. */
 static void test_worker_retries(void) {
-    TIMER_ONLY();   /* the waits between orders are what is tested */
     char dir[128]; snprintf(dir, sizeof dir, "http://127.0.0.1:%d/dir", g_fake.port);
     pthread_mutex_lock(&g_fake.mu);
     g_fake.order_fail = 1; g_fake.n_orders = 0;

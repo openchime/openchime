@@ -15,6 +15,7 @@
  *
  * No allocation and no rewriting: every span points into the caller's bytes. */
 
+#include "clock.h"
 #include "richtext.h"
 
 #include "url.h"   /* shared/: the address rules the daemon must agree with */
@@ -838,7 +839,7 @@ size_t oc_rt_time_text(int64_t ms, const oc_rt_clock *clock, int form, char *out
     oc_rt_clock utc = { 0, 1, 1, 0 };
     const oc_rt_clock *k = clock ? clock : &utc;
     int tz = k->utc ? 0 : k->tz_min;
-    int64_t now = k->now_ms ? k->now_ms : (int64_t)time(NULL) * 1000;
+    int64_t now = k->now_ms ? k->now_ms : (int64_t)oc_clock_wall_ms();
     int64_t ls = floor_div(ms, 1000) + (int64_t)tz * 60, days = floor_div(ls, 86400), sod = ls - days * 86400;
     int64_t ndays = floor_div(floor_div(now, 1000) + (int64_t)tz * 60, 86400), y, ny;
     int m, d, nm, nd, hh = (int)(sod / 3600), mi = (int)(sod / 60 % 60);
