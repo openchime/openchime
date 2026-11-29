@@ -108,6 +108,7 @@ static inline int oc_poll_wake(int fd, int want_write, const oc_wake *w, int tim
 #  include <emscripten/threading.h>
 #endif
 #include <sys/socket.h>
+#include <netinet/tcp.h>
 #include <unistd.h>
 
 static inline void oc_sock_startup(void) {}
@@ -209,7 +210,14 @@ static inline int oc_connect_addr(const struct addrinfo *a, int ms) {
         socklen_t el = (socklen_t)sizeof err;
         ok = getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el) == 0 && err == 0;
     }
-    if (ok && oc_sock_setblock(s) == 0) return s;
+    if (ok && oc_sock_setblock(s) == 0) {
+        /* Each frame goes out when written: without this, a small write waits
+         * for the ACK of the one before, which the peer delays (up to 40 ms on
+         * Linux), on every request-and-answer. The daemon's side has it too. */
+        int one = 1;
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, (socklen_t)sizeof one);
+        return s;
+    }
     oc_closesock(s);
     return -1;
 }

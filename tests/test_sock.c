@@ -10,6 +10,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -96,9 +97,29 @@ static void test_moves_on(void) {
     CHECK(oc_connect_any("127.0.0.1", 1, 1000) < 0);
 }
 
+/* A connection sends each write at once: Nagle's algorithm off, as on the
+ * daemon's side, so a request in two writes does not wait out the peer's
+ * delayed ACK. */
+static void test_nodelay(void) {
+    int port = 0;
+    int lfd = loopback_listener(AF_INET, 4, &port);
+    CHECK(lfd >= 0);
+    if (lfd < 0) return;
+    int fd = oc_connect_any("127.0.0.1", port, 1000);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        int on = 0;
+        socklen_t len = sizeof on;
+        CHECK(getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, &len) == 0 && on != 0);
+        close(fd);
+    }
+    close(lfd);
+}
+
 int run_sock_tests(void) {
-    printf("test_sock: a bounded connect per address, and moving on to the next\n");
+    printf("test_sock: a bounded connect per address, and moving on to the next; TCP_NODELAY on what it connects\n");
     test_bound();
     test_moves_on();
+    test_nodelay();
     return failures;
 }
