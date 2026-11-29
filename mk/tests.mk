@@ -146,7 +146,7 @@ FUZZ_SRC_webauthn := daemon/webauthn.c daemon/cbor.c daemon/json.c daemon/jwt.c
 FUZZ_SRC_idtoken  := daemon/idtoken.c daemon/json.c daemon/jwt.c
 # The image harness links the preview engine and its three decoders, built as
 # the daemon's are: only daemon/preview.c is instrumented for coverage.
-FUZZ_SRC_image    := daemon/preview.c
+FUZZ_SRC_image    := daemon/preview.c shared/clock.c
 FUZZ_LIBS_image   := $(PREVIEW_LIBS)
 FUZZ_ALL_SRC := $(sort $(foreach h,$(FUZZ_HARNESSES),$(FUZZ_SRC_$(h))))
 build/fuzz/%: tests/fuzz/main.c tests/fuzz/%.c $(FUZZ_LIB) $(FUZZ_ALL_SRC) $(MBEDTLS_A) $(PREVIEW_A) \

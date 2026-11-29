@@ -228,8 +228,11 @@ build test:
 # (mk/linux.mk, docs/details/DEVELOPMENT.md).
 # The web client first: its compile of the application and its link are the
 # longest single steps, so starting them first lets the rest build beside them.
+# The nightly suite's fuzz harnesses are built too, not run: one that no longer
+# builds fails here, before a push, not in the night.
 suite-build: $(WEB_DIR)/openchime.js daemon linux linux-gui windows \
-             $(TEST_BIN) build/e2e_client build/demo_client build/sdltext_test build/linux_gui_test
+             $(TEST_BIN) build/e2e_client build/demo_client build/sdltext_test build/linux_gui_test \
+             $(patsubst %,build/fuzz/%,$(FUZZ_HARNESSES))
 
 # The daemon with the switches in force and, beside it, the data its
 # read-aloud and voice input need (none without them): what `make run`, the
