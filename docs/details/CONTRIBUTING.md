@@ -214,10 +214,10 @@ The same eight rules hold in all three repositories, in these words:
 2. **The release repeats no work the release-candidate did.** It checks what it was given, by digest, and publishes it.
 3. **No duplicate checks.** One step owns each check, and no other step repeats it.
 4. **Tools are pinned binaries in a cache.** An `apt` install is only for a package the runner image lacks, and says why on the line before (`# apt: …`).
-5. **The release-candidate's tests stop at their first failure.** A failed run bills no further than the failure.
+5. **The suite stops at its first failure.** A failed run bills no further than the failure.
 6. **Every network step has a timeout.** Every job, and every step that reaches the network, has `timeout-minutes`; an advisory step has one attempt and a minute.
 7. **The same job shape in all three.** No job is merged across environments.
-8. **The release-candidate's tests print their parts' times**, so where the time goes is in its log.
+8. **The suite prints its parts' times**, so where the time goes is in its log.
 
 `scripts/test/suite/workflow_rules.sh`, in `make test`, holds rules 4 and 6.
 

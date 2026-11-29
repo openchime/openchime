@@ -222,7 +222,8 @@ SUITE_MAKE = $(MAKE) --no-print-directory REMEMBER=0 $(SUITE_SWITCHES)
 SUITE_IGNORED = $(strip $(foreach v,TTS STT SUM WEB EXPORT CALLREC,$(if $(filter command line,$(origin $(v))),$(v))))
 build test:
 	$(if $(SUITE_IGNORED),@echo "make $@: $(SUITE_IGNORED) not taken: the build is one configuration; make openchimed or make run takes them" >&2)
-	+@$(SUITE_MAKE) suite-$(if $(filter test,$@),test,build)
+	@scripts/test/lib/step.sh --start
+	+@OC_STEP_T0=$$(( $$(date +%s%N) / 1000000 )) $(SUITE_MAKE) suite-$(if $(filter test,$@),test,build)
 # The Linux GUI and its test programs need system development packages
 # (mk/linux.mk, docs/details/DEVELOPMENT.md).
 # The web client first: its compile of the application and its link are the

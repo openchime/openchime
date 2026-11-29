@@ -42,20 +42,24 @@ $(eval $(call oc_obj_rules,$(OBJ_DIR)/test-kits,TEST_KIT_CC,$(CC_STAMP),$(TEST_V
 #
 # The suites need the test binary alone, so they start as soon as it is built,
 # while the rest of the build -- the web client's link is the last and longest
-# step -- goes on beside them; everything else waits for the whole build.
+# step -- goes on beside them; everything else waits for the whole build. Each
+# step is timed (scripts/test/lib/step.sh), and the run ends by listing them,
+# slowest first, with the build's share and the total.
+STEP := scripts/test/lib/step.sh
 suite-test: suite-suites suite-checks
 	@scripts/test/lib/tested_tree.sh record
+	@$(STEP) --report
 suite-suites: $(TEST_BIN)
-	scripts/test/suite/suites.sh
+	$(STEP) suites scripts/test/suite/suites.sh
 suite-checks: suite-build
-	scripts/test/suite/source.sh
-	scripts/test/suite/actionlint.sh
-	scripts/test/suite/static_link.sh $(BIN)
-	scripts/test/suite/e2e.sh
-	scripts/test/suite/speech.sh ./$(BIN)
-	scripts/test/suite/sdltext.sh
-	scripts/test/suite/linux_gui.sh
-	+MAKE="$(MAKE) $(SUITE_SWITCHES)" scripts/test/suite/web_deps.sh
+	$(STEP) source scripts/test/suite/source.sh
+	$(STEP) actionlint scripts/test/suite/actionlint.sh
+	$(STEP) static_link scripts/test/suite/static_link.sh $(BIN)
+	$(STEP) e2e scripts/test/suite/e2e.sh
+	$(STEP) speech scripts/test/suite/speech.sh ./$(BIN)
+	$(STEP) sdltext scripts/test/suite/sdltext.sh
+	$(STEP) linux_gui scripts/test/suite/linux_gui.sh
+	+MAKE="$(MAKE) $(SUITE_SWITCHES)" $(STEP) web_deps scripts/test/suite/web_deps.sh
 
 # --- The UI harness (docs/details/TESTING.md, "The UI harness") ----------------
 # The Windows client (build/openchime.exe), driven by the test binary against a

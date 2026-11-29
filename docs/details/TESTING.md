@@ -27,7 +27,8 @@ pinned toolchains and speech models already fetched, on a developer's
 machine; compiles run in parallel ("One build at a time", below), the
 vendored libraries a build makes stay across `make clean`, and the suites start
 as soon as the test binary is built, beside the rest of the build. It prints
-each suite's time, slowest first; a suite that pushes it past the budget is
+each suite's time, slowest first, and ends with each step's time, slowest
+first, the build's share and the total (`scripts/test/lib/step.sh`); a suite that pushes it past the budget is
 made faster. Time passing is moved by a test on the clock the code reads, and
 call media runs on the media clock a test drives (§2.3), so no suite sits out a
 timer in real time. No test runs on a pull request (`pr-policy.yml` runs policy
