@@ -1382,10 +1382,6 @@ uint64_t oc_model_reconnect_in(const oc_model *m, uint64_t now_ms);
  * from HERE rather than its own source, or the two disagree and the countdown
  * jumps. */
 uint64_t oc_model_now_ms(void);
-/* Hold the model's clocks at these (monotonic and wall, ms) until called again;
- * 0 and 0 give them back to the system. For a test harness, which steps time
- * rather than waiting for it. */
-void oc_model_clock_hold(uint64_t mono_ms, uint64_t wall_ms);
 
 /* Take the last fetched attachment's bytes, transferring ownership to
  * the caller, which must free() them. Returns NULL when nothing is waiting. */

@@ -220,7 +220,7 @@ static void test_render(void) {
 }
 
 static int next_result(oc_callrec_worker *w, oc_callrec_result *r) {
-    return WAIT_UNTIL(oc_callrec_worker_next_result(w, r), 10000);
+    return WAIT_UNTIL(oc_callrec_worker_next_result(w, r));
 }
 
 static void test_worker(void) {

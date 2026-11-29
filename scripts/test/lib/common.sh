@@ -1,19 +1,20 @@
 # scripts/test/lib/common.sh: sourced by every test script, never run.
 #
-# The tests come in two suites (docs/details/TESTING.md): the fast one, scripts in
-# scripts/test/fast/, run by `make test` before every push; and the full one,
-# scripts in scripts/test/full/, run by `make test-all` in CI, once per
-# release-candidate. A make target calls the scripts; the workflows call only
+# The tests are one suite (docs/details/TESTING.md): scripts in
+# scripts/test/suite/, run by `make test` before every push and once in the
+# release-candidate. The release's artifact checks (scripts/dist/, `make
+# dist`) and the nightly suite (scripts/nightly/, `make test-nightly`) use
+# these helpers too. A make target calls the scripts; the workflows call only
 # the targets. Each script starts with the same header: what it proves, its
 # arguments, what it needs, and the target that runs it. Which suites of
 # build/tests belong to which is SUITES[] in tests/main.c, read back with
-# `build/tests --list fast|full|plain|threads`.
+# `build/tests --list all|threads`.
 
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 TEST=$(basename "$0" .sh)
 
-# suites fast|full|plain|threads <test binary command...>: the names the binary
+# suites all|threads <test binary command...>: the names the binary
 # lists (`--list`), comma-separated, as OC_TEST_ONLY takes them.
 suites() {
     local which=$1 out; shift
@@ -59,14 +60,16 @@ runnable() {
 }
 
 # wait_healthz <url> [seconds] [pid]: 0 once <url> answers OK, 1 after
-# <seconds> (60), or at once when <pid> is given and has exited.
+# <seconds> (60), or at once when <pid> is given and has exited. Asked every
+# tenth of a second, so a daemon that is up in a moment is not waited for a
+# whole second.
 wait_healthz() {
     local url=$1 secs=${2:-60} pid=${3:-} i out
-    for ((i = 1; i <= secs; i++)); do
+    for ((i = 1; i <= secs * 10; i++)); do
         out=$(curl -fsS "$url" 2>/dev/null || true)
-        if [ "$out" = OK ]; then echo "$TEST: healthz OK after ${i} s"; return 0; fi
+        if [ "$out" = OK ]; then echo "$TEST: healthz OK after $((i / 10)).$((i % 10)) s"; return 0; fi
         if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then return 1; fi
-        sleep 1
+        sleep 0.1
     done
     return 1
 }

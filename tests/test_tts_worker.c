@@ -83,7 +83,7 @@ static int count(int *v) {
 }
 
 /* Until a render is inside the stub engine (held there by stub_hold). */
-static int wait_saying(void) { return WAIT_UNTIL(count(&stub_saying), 5000); }
+static int wait_saying(void) { return WAIT_UNTIL(count(&stub_saying)); }
 
 /* ---- rendering ---- */
 
@@ -127,8 +127,8 @@ static void test_render(void) {
 
 /* ---- the worker ---- */
 
-static int wait_result(oc_tts_worker *w, oc_tts_result *r, int timeout_ms) {
-    return WAIT_UNTIL(oc_tts_worker_next_result(w, r), (uint64_t)timeout_ms);
+static int wait_result(oc_tts_worker *w, oc_tts_result *r) {
+    return WAIT_UNTIL(oc_tts_worker_next_result(w, r));
 }
 
 static void test_worker(void) {
@@ -150,7 +150,7 @@ static void test_worker(void) {
     CHECK(oc_tts_worker_submit(w, 11, h1, 0, "First message here.") == 0);
     CHECK(oc_tts_worker_submit(w, 12, h2, 1, "hush.") == 0);
     oc_tts_result r;
-    CHECK(wait_result(w, &r, 5000) && r.req_id == 11 && r.status == OC_TTS_OK);
+    CHECK(wait_result(w, &r) && r.req_id == 11 && r.status == OC_TTS_OK);
     struct pollfd pfd = { oc_tts_worker_eventfd(w), POLLIN, 0 };
     CHECK(poll(&pfd, 1, 0) == 1);                          /* the net loop would have been woken */
     uint64_t drain;
@@ -170,7 +170,7 @@ static void test_worker(void) {
         free(buf);
         oc_blob_get_close(br);
     }
-    CHECK(wait_result(w, &r, 5000) && r.req_id == 12 && r.status == OC_TTS_NOTHING && r.key[0] == '\0');
+    CHECK(wait_result(w, &r) && r.req_id == 12 && r.status == OC_TTS_NOTHING && r.key[0] == '\0');
     /* The same handle under another engine version is another key. */
     oc_tts_engine other = STUB;
     other.version = "stub-2";
@@ -194,13 +194,13 @@ static void test_worker(void) {
     pthread_mutex_unlock(&stub_mu);
     int order_ok = 1;
     for (uint64_t want_id = 21; want_id <= 23; want_id++)
-        if (!wait_result(w, &r, 5000) || r.req_id != want_id || r.status != OC_TTS_OK) order_ok = 0;
+        if (!wait_result(w, &r) || r.req_id != want_id || r.status != OC_TTS_OK) order_ok = 0;
     CHECK(order_ok);
     CHECK(count(&stub_opens) == 1);                        /* opened once for all of it */
 
     /* A failure is a result, with a reason. */
     CHECK(oc_tts_worker_submit(w, 41, h2, 0, "boom.") == 0);
-    CHECK(wait_result(w, &r, 5000) && r.req_id == 41 && r.status == OC_TTS_FAILED && r.reason[0]);
+    CHECK(wait_result(w, &r) && r.req_id == 41 && r.status == OC_TTS_FAILED && r.reason[0]);
 
     /* Stopping with renders still queued neither hangs nor leaks. */
     pthread_mutex_lock(&stub_mu);

@@ -1,15 +1,15 @@
 # Developing OpenChime
 
 Building the daemon and the clients from source, and running them on this
-machine. The process for a change — branches, commits, the fast suite before
+machine. The process for a change — branches, commits, the suite before
 every push — is [CONTRIBUTING.md](./CONTRIBUTING.md); the suites are
 [TESTING.md](./TESTING.md).
 
 ## Building
 
 ```
-make build      # the fast build (a bare `make`): the daemon alone, and the Windows clients
-make test       # the fast suite, before every push (TESTING.md)
+make build      # everything, every feature (a bare `make`): the daemon, the web, Linux and Windows clients, the tests
+make test       # the suite, before every push (TESTING.md)
 make run TTS=1 STT=1 SUM=1 WEB=1   # every feature: read-aloud, voice input, summaries, the web client
 make linux-gui  # the Linux GUI, build/openchime-gui (its packages: "The Linux GUI", below)
 ```
@@ -19,8 +19,17 @@ build: SQLite and mbedTLS are in `third_party/`, and both are built once.
 Python 3 generates the sources the daemon embeds (its web page and password
 list). `make build` also cross-builds the Windows clients with the pinned
 llvm-mingw it fetches (`mk/toolchains.mk`); nasm builds libvpx's x86 assembly.
-`make build` and `make test` always build the one configuration, whatever was
-asked before, with a job per CPU.
+`make build` and `make test` always build the one configuration, every
+feature and every client, whatever was asked before, as many compiles at once
+as the machine's CPUs and memory allow (TESTING.md, "One build at a time").
+So `make test` also needs what that build and its checks need: CMake 3.28+,
+a C++17 compiler and xz (the web client's Emscripten, SDL3); the Linux GUI's
+development packages -- FreeType, HarfBuzz, fontconfig, GLib, libsecret,
+libpipewire, the X11, Wayland, xkbcommon, EGL, OpenGL and libdecor headers --
+with the DejaVu fonts, `dbus-run-session`, `pipewire` and `wireplumber` ("The
+Linux GUI", below); `ffprobe` (`ffmpeg`); `age`; and the repository checks'
+tools. TESTING.md §1, "Prerequisites", is the whole list. The speech models
+are committed or fetched on first use.
 
 Anything else is built by its path. `TTS` (read-aloud) and `STT` (voice
 input) need nothing more: their models run in C inside the daemon and their
@@ -39,8 +48,7 @@ compiler (`gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu`,
 id into `openchimed --version`; an unstamped build reports `dev`. There is one
 build: the tests and the demo scripts run it with
 `OPENCHIME_MODE=development`, which a deployment never sets (CONFIG.md,
-"Mode"). `make build-all` and `make test-all`, the full build and suite, run
-in CI only.
+"Mode"). `make dist`, which builds and checks what a release ships, runs in CI only.
 
 To build the distributable packages from an already-built binary:
 
@@ -57,7 +65,7 @@ daemon comes off the same x86 runner, cross-compiled with Ubuntu's
 `aarch64-linux-gnu-gcc-12` against Ubuntu 22.04's arm64 glibc (`make ARCH=aarch64`).
 gcc 12 rather than the release's default gcc 11, which leaves read-aloud's
 kernels unvectorised and about five times slower.
-The full suite asserts the result rather than trusting it: if the built binary
+`make dist PART=packages` asserts the result rather than trusting it: if the built binary
 needs a symbol above `GLIBC_2.35`, the build fails. A binary built on a newer
 machine, this one say, links and runs there and is refused by that check. Linux runners build everything, the Windows installer and MSIX
 included (NSIS and makemsix, signed with jsign when configured); nothing in the
@@ -69,7 +77,7 @@ The client ([CLIENT.md](./CLIENT.md)) is **one shared C app-core under one
 portable graphical client and a terminal client** (the tdlib model, ARCH-74). The app-core
 (`client/core/`) is frontend-agnostic — it links the daemon's exact `shared/`
 wire code, owns the network thread and the view-model, and is driven headlessly
-by the full suite (`tests/test_client_core.c`, `make test-all`).
+by `make test` (`tests/test_client_core.c`).
 
 The **web client** (`WEB.md`) is the same graphical client -- one
 portable application over a per-platform directory (`client/gui/app/`,
@@ -158,8 +166,8 @@ make build/sdltext_test && build/sdltext_test
 make build/linux_gui_test && dbus-run-session build/linux_gui_test
 ```
 
-Each exits with its failure count. Neither `make test` nor `make build` builds
-them; the full suite runs both.
+Each exits with its failure count. `make build` builds both and `make test`
+runs both.
 
 `build/openchime-gui --version` prints the build it is (`openchime <build id>
 (protocol <n>)`) and exits, opening no window, as the TUI and the daemon do.
@@ -190,8 +198,7 @@ neither installs anything on the machine (VENDORS.md §2):
 
 make runs each script when the GUI is asked for against its sysroot and the
 sysroot is missing or its pin has moved. The client's packages themselves
-are the full build's (`make build-all PART=linux-client`, TESTING.md), made
-in CI only.
+are `make dist PART=linux-client`'s (TESTING.md), made in CI only.
 
 ## Local development environment
 
@@ -242,7 +249,7 @@ Should return `OK`.
   profile's memory and CPU ceiling (ARCH-4, REQ-210) in a systemd user scope,
   but on this machine's disk, network and kernel, so constrained-resource
   behaviour is approximated rather than reproduced.
-- The container image is exercised by the full suite's image checks
+- The container image is exercised by `make dist PART=image`'s checks
   (TESTING.md §3.2: started, asked `/healthz`, replicated and restored) and by
   the release's smoke, which pulls the released tag and asks it `--version`.
   The end-to-end suite drives a natively-built daemon, not the image.

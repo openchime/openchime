@@ -282,7 +282,7 @@ static void test_damaged(void) {
 
 static oc_xfer_job *await_job(oc_xferpool *p) {
     oc_xfer_job *j = NULL;
-    (void)WAIT_UNTIL((j = oc_xferpool_next_result(p)) != NULL, 10000);
+    (void)WAIT_UNTIL((j = oc_xferpool_next_result(p)) != NULL);
     return j;
 }
 
@@ -379,7 +379,7 @@ static void test_worker(void) {
 
 static oc_dbres *db_wait(oc_dbwriter *w) {
     oc_dbres *r = NULL;
-    (void)WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL, 5000);
+    (void)WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL);
     return r;
 }
 

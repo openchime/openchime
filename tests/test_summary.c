@@ -1149,9 +1149,9 @@ static int q_run(void *h, const char *system, const char *user, const char *gram
             snprintf(err, cap, "stopped");
             return -1;
         }
-        /* A model at work, asking its gate between steps: the next step comes
-         * when the test lets it go, or a moment on, to ask again. */
-        (void)WAIT_UNTIL(!__atomic_load_n(&g_q_hold, __ATOMIC_ACQUIRE), 2);
+        /* A model at work, asking its gate between steps: a moment on, it asks
+         * again, until the test lets it go. */
+        oc_test_nap();
     }
     /* contract: the grammar's rules (GBNF) say which answer is asked for */
     *out = strdup(grammar && strstr(grammar, "note ::=") ? "- [1] decision | plans | They agreed.\n"
@@ -1192,9 +1192,9 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* `*v` reaches `want_at_least` before a deadline on the monotonic clock. */
-static int wait_for(volatile int *v, int want_at_least, int seconds) {
-    return WAIT_UNTIL(__atomic_load_n(v, __ATOMIC_ACQUIRE) >= want_at_least, (uint64_t)seconds * 1000u);
+/* Until `*v` reaches `want_at_least`. */
+static int wait_for(volatile int *v, int want_at_least) {
+    return WAIT_UNTIL(__atomic_load_n(v, __ATOMIC_ACQUIRE) >= want_at_least);
 }
 
 /* Idle work summarizes what is recent and leaves the old for when someone asks;
@@ -1231,8 +1231,9 @@ static void test_queue(void) {
     oc_sum_worker *w = oc_sum_worker_start(&cfg, err, sizeof err);
     CHECK(w != NULL);
     if (!w) { sqlite3_close(db); return; }
+    oc_sum_worker_wake(w);   /* look now, not at its next idle look */
     /* Idle work starts on the recent conversation, and the model is busy. */
-    CHECK(wait_for(&g_q_calls, 1, 20));
+    CHECK(wait_for(&g_q_calls, 1));
     /* Someone asks: their request joins the queue, and the worker is told. */
     char sql[256];
     snprintf(sql, sizeof sql,
@@ -1241,7 +1242,7 @@ static void test_queue(void) {
              (long long)now);
     CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     oc_sum_worker_wake(w);
-    CHECK(wait_for(&k.answered, 1, 20));
+    CHECK(wait_for(&k.answered, 1));
     CHECK(g_q_stopped == 1 && k.answered_ok);
     CHECK(count_where(db, "SELECT COUNT(*) FROM summary_requests;") == 0);
     oc_sum_worker_stop(w);
@@ -1314,7 +1315,7 @@ static void test_notice_prune(void) {
         j->maint_batch = 8;
         oc_dbwriter_submit(w, j);
         oc_dbres *r = NULL;
-        CHECK(WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL, 5000));
+        CHECK(WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL));
         CHECK(r != NULL);
         if (r) oc_dbres_free(r);
     }
@@ -1368,7 +1369,7 @@ static void test_remote_ungated(void) {
              (long long)now);
     CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
     oc_sum_worker_wake(w);
-    CHECK(wait_for(&k.answered, 1, 10));
+    CHECK(wait_for(&k.answered, 1));
     CHECK(k.answered_ok);
     oc_sum_worker_stop(w);
     sqlite3_close(db);
@@ -1468,7 +1469,7 @@ static void *fake_api_serve(void *arg) {
                       strlen(f->answer), ra);
     f->served++;
     if (write(c, head, (size_t)hn) < 0 || write(c, f->answer, strlen(f->answer)) < 0) {}
-    if (f->hold) WAIT_UNTIL(__atomic_load_n(&f->released, __ATOMIC_ACQUIRE), 10000);
+    if (f->hold) WAIT_UNTIL(__atomic_load_n(&f->released, __ATOMIC_ACQUIRE));
     close(c);
     __atomic_store_n(&f->closed, 1, __ATOMIC_RELEASE);
     return NULL;

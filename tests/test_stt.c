@@ -89,16 +89,12 @@ static int16_t *seg(int16_t first) {
     return p;
 }
 
-/* The next result, waited for on the worker's eventfd until a deadline on the
- * monotonic clock. */
+/* The next result, waited for on the worker's eventfd. */
 static int wait_result(oc_stt_worker *w, oc_stt_result *r) {
     struct pollfd pf = { oc_stt_worker_eventfd(w), POLLIN, 0 };
-    uint64_t end = oc_test_deadline(4000);
     for (;;) {
         if (oc_stt_worker_next_result(w, r)) return 1;
-        uint64_t now = oc_test_mono_ms();
-        if (now >= end) return oc_stt_worker_next_result(w, r);
-        poll(&pf, 1, (int)(end - now < 50 ? end - now : 50));
+        poll(&pf, 1, -1);
         uint64_t cnt;
         while (read(pf.fd, &cnt, sizeof cnt) > 0) {}
     }
@@ -131,11 +127,7 @@ static void test_worker(void) {
     pthread_mutex_lock(&stub_mu); stub_hold = 1; pthread_mutex_unlock(&stub_mu);
     CHECK(oc_stt_worker_submit(w, 4, seg(4), 160) == 0);   /* taken by the worker, held: */
     pthread_mutex_lock(&stub_mu);                            /* ...waited for, not slept on */
-    for (uint64_t end = oc_test_deadline(4000); !stub_held && oc_test_mono_ms() < end; ) {
-        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);   /* the condition variable's own clock */
-        dl.tv_nsec += 10 * 1000000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&stub_cv, &stub_mu, &dl);
-    }
+    while (!stub_held) pthread_cond_wait(&stub_cv, &stub_mu);
     CHECK(stub_held);
     pthread_mutex_unlock(&stub_mu);
     CHECK(oc_stt_worker_submit(w, 5, seg(5), 160) == 0);
@@ -148,7 +140,7 @@ static void test_worker(void) {
     }
 
     /* Idle: the engine closes, and opens again for the next segment. */
-    CHECK(WAIT_UNTIL(!oc_stt_worker_engine_open(w), 4000));
+    CHECK(WAIT_UNTIL(!oc_stt_worker_engine_open(w)));
     pthread_mutex_lock(&stub_mu);
     CHECK(stub_closes == 1);
     pthread_mutex_unlock(&stub_mu);

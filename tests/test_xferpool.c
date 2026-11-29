@@ -28,7 +28,7 @@
  * or ten seconds on the monotonic clock. */
 static oc_xfer_job *await_result(oc_xferpool *p) {
     oc_xfer_job *j = NULL;
-    (void)WAIT_UNTIL((j = oc_xferpool_next_result(p)) != NULL, 10000);
+    (void)WAIT_UNTIL((j = oc_xferpool_next_result(p)) != NULL);
     return j;
 }
 

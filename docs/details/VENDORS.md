@@ -154,14 +154,14 @@ make builds in place, so each script builds a copy and the committed tree is
 only read: `scripts/build/mbedtls.sh` into `third_party/mbedtls-3.6.7/` (with
 `OC_ARCH`, another architecture's), `scripts/build/mbedtls_windows.sh` into
 `third_party/mbedtls-3.6.7-win/` (both gitignored), and
-`scripts/build/mbedtls_wasm.sh` into `build/wasm/mbedtls`; nothing is
+`scripts/build/mbedtls_wasm.sh` into `third_party/wasm/mbedtls`, which `make clean` keeps; nothing is
 downloaded. Built as **static** libs (`libmbedtls/libmbedx509/libmbedcrypto.a`),
 the native copy with **`MBEDTLS_THREADING`** enabled — the client runs a TLS
 network thread per connection and the tests drive several TLS clients
 concurrently, which races without it (see docs/details/TLS.md). A bump replaces the tree
 and the version in the three scripts, `mk/sources.mk` and `mk/windows.mk`;
 `make test` refuses a tree and a build that disagree
-(`scripts/test/fast/vendored.sh`).
+(`scripts/test/suite/vendored.sh`).
 
 **Why the daemon compiles SQLite in rather than linking the host's (ARCH-20; no
 client links SQLite at all, ARCH-88).**
@@ -234,14 +234,14 @@ unit, `audio_ma.c`, with only device I/O enabled. `.gitignore` ignores
 `android-project/`). Every platform's sources stay, so a Linux client builds the same tree.
 `scripts/build/sdl3_windows.sh` cross-builds a **static-only** `libSDL3.a` from it with
 llvm-mingw into `third_party/sdl3-3.4.14-win/` (gitignored), and `make build` links it;
-`scripts/build/sdl3_wasm.sh` builds the web client's copy into `build/wasm/sdl3/`, and
+`scripts/build/sdl3_wasm.sh` builds the web client's copy into `third_party/wasm/sdl3/`, which `make clean` keeps, and
 `scripts/build/sdl3_linux.sh` builds the Linux GUI's natively, static, into
 `third_party/sdl3-3.4.14/` (gitignored) for `make linux-gui`, with both the X11 and the Wayland
 video backends: SDL opens their client libraries itself when it starts, so the binary links
 neither, and the build stops, naming the backend, if the headers of either are missing. All three run
 SDL's own CMake out of tree, so the committed source is only read -- the same arrangement as
 invoking mbedTLS's make: the dependency's build system stays its own business, and this
-tree's stays make. Nothing is downloaded; `scripts/test/fast/vendored.sh` holds the tree, the
+tree's stays make. Nothing is downloaded; `scripts/test/suite/vendored.sh` holds the tree, the
 makefile and the scripts to one version. Bumping it is replacing the tree in one pull
 request. zlib-licensed: no notice needs to travel with a shipped binary, so
 `packaging/licenses.sh` (daemon-only regardless) is untouched.
@@ -253,7 +253,7 @@ first use, pinned by version and SHA-256 in its script (Emscripten by its emsdk
 tag, whose own table pins the sum of everything it installs), into `third_party/`,
 and puts it first on `PATH` for every recipe and vendor script, so nothing
 depends on what a machine or a runner image happens to have installed.
-The full build needs only cc and c++ (C++17), make, cmake, python3, git, curl, xz, bzip2 and nasm beyond them.
+`make build` needs only cc and c++ (C++17), make, cmake, python3, git, curl, xz, bzip2 and nasm beyond them.
 The release's Linux daemon is the exception: it compiles with the build
 machine's own gcc 12, on Ubuntu 22.04 so that its glibc 2.35 is the binary's floor
 (ARCHITECTURE.md, ARCH-20), and the arm64 daemon with Ubuntu's cross packages,
@@ -264,8 +264,8 @@ has moved.
 
 | Toolchain | Version | Script | Builds | License |
 |-----------|---------|--------|--------|---------|
-| **gcc 12** (Ubuntu 22.04's `gcc-12` and `g++-12`, with `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross` for arm64; not the default gcc 11, which leaves read-aloud's kernels unvectorised; the same packages of Ubuntu 24.04 for the Linux client) | the distribution's 12.3 (22.04), 12.4 (24.04) | none: installed from Ubuntu's packages on the runner (`release-candidate.yml`, `stage`; `test-all.yml` for the Linux client) | the release's Linux daemon against glibc 2.35 (`make RELEASE=1`) and the arm64 daemon cross-built from x86 (`make ARCH=aarch64`); the Linux client's packages (`make build-all PART=linux-client`), against the sysroots below | GPL-3.0 with the GCC Runtime Library Exception |
-| **Emscripten** (emsdk) | 6.0.13 | `scripts/build/emsdk.sh` | the web client (`make build/web/openchime.js`) and the loader compiled into a `WEB=1` daemon; brings its own Node for the web client's checks (`make test-all`) | MIT / NCSA |
+| **gcc 12** (Ubuntu 22.04's `gcc-12` and `g++-12`, with `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross` for arm64; not the default gcc 11, which leaves read-aloud's kernels unvectorised; the same packages of Ubuntu 24.04 for the Linux client) | the distribution's 12.3 (22.04), 12.4 (24.04) | none: installed from Ubuntu's packages on the runner (`release-candidate.yml`, `stage`; `test.yml` for the Linux client) | the release's Linux daemon against glibc 2.35 (`make RELEASE=1`) and the arm64 daemon cross-built from x86 (`make ARCH=aarch64`); the Linux client's packages (`make dist PART=linux-client`), against the sysroots below | GPL-3.0 with the GCC Runtime Library Exception |
+| **Emscripten** (emsdk) | 6.0.13 | `scripts/build/emsdk.sh` | the web client (`make build/web/openchime.js`) and the loader compiled into a `WEB=1` daemon; brings its own Node for the web client's checks (`make test`) | MIT / NCSA |
 | **llvm-mingw** (clang, lld, LLVM binutils, mingw-w64 headers and CRT) | 20261020 | `scripts/build/llvm_mingw.sh` | the Windows GUI and TUI and their libraries (`make build`), through the `x86_64-w64-mingw32-*` names | Apache-2.0 with LLVM exception; mingw-w64 under its own permissive terms |
 | **makemsix** (Microsoft msix-packaging, with CMake 3.31.6 to build it) | commit `25a65f5` | `scripts/build/makemsix.sh` | the Windows client's MSIX, on Linux (`packaging/build-windows.sh`); built from source because no release compiles with a current clang | MIT (makemsix); BSD-3-Clause (CMake) |
 | **WinShell** (NSIS plugin) | the NSIS wiki's `WinShell.zip`, SHA-256 pinned | `scripts/build/nsis_plugins.sh` | the installer's Start-menu shortcut AppUserModelID (`packaging/windows/openchime.nsi`); `makensis` itself is Ubuntu's `nsis` | zlib |
@@ -302,7 +302,7 @@ sha256 and unpacked with `dpkg-deb -x` into a merged-`/usr` tree whose
 absolute links are made relative, about 37 MB; the versions are noble's
 release pocket, which the archive never removes. A bump is the list, read
 again from the release pocket's signed index. CI keeps both by their pins,
-one cache each (`test-all.yml`).
+one cache each (`test.yml`).
 
 | Package | Version | Purpose | Used by | Source | License |
 |---------|---------|---------|---------|--------|---------|
@@ -538,8 +538,8 @@ development headers are needed, to build it.
   none — it is compiled from the committed amalgamation.
 - **CI installs:** `bzip2`, `nasm` and `xz-utils` (and `gdb`, and `ffmpeg` for
   `ffprobe`, neither linked); every compiler but the runner's own gcc is
-  fetched by make (the toolchains above). For the full suite's Linux GUI
-  build and tests, `test-all.yml` installs the development packages of the
+  fetched by make (the toolchains above). For the Linux GUI's build and
+  tests, `test.yml` installs the development packages of the
   group above, the X11, Wayland, xkbcommon, EGL, OpenGL and libdecor headers
   SDL3's Linux build needs, `fonts-dejavu-core`, `dbus`, `pipewire` and
   `wireplumber` (DEVELOPMENT.md, "The Linux GUI"). The Windows TUI and GUI (`make build`) need
@@ -573,7 +573,7 @@ Litestream's own `LITESTREAM_ACCESS_KEY_ID`/`LITESTREAM_SECRET_ACCESS_KEY`.
 Litestream is not in the packages or the tarball: only the image can be told
 to replicate.
 
-The full suite's image check (`make test-all PART=image`, in `release-candidate.yml`) fetches one more tool, never shipped:
+The image check (`make dist PART=image`, in `release-candidate.yml`) fetches one more tool, never shipped:
 **rclone** v1.75.2 (MIT, https://github.com/rclone/rclone), checked against its
 published SHA-256, whose `serve s3` is the bucket the image replicates to and
 restores from on the runner (TESTING.md §3.2). The workflows' other rclone steps
@@ -598,6 +598,14 @@ is the upstream's own stability contract for a base OS.
   `make build` and a `make openchimed` of the host's daemon use the system cc;
   the release uses Ubuntu 22.04's `gcc-12`, and for arm64 Ubuntu's
   `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross`.
+- **age** (BSD-3-Clause, https://github.com/FiloSottile/age) — Ubuntu's
+  package, never fetched or shipped. The nightly suite seals what it finds
+  with it (`scripts/nightly/seal.sh`), the private repository opens it
+  (`scripts/nightly/unseal.sh`), and `make test` tests both with a throwaway
+  key (`scripts/test/suite/nightly.sh`).
+- **clang with libFuzzer and the sanitizer runtimes** (`libclang-rt-18-dev`)
+  — **the nightly suite only**: the fuzzing harnesses and the ThreadSanitizer
+  test binary (TESTING.md §2.2b).
 - **buildah / podman / skopeo** — **release-candidate and release only**.
   Build, start and push the OCI image, check its digest and copy it to
   `:N-rcK` and `:rc` (the release-candidate),

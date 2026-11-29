@@ -146,14 +146,14 @@ int run_relaykeys_tests(void) {
     oc_relaykeys *rk = oc_relaykeys_start(url, w);
     CHECK(rk != NULL);
     /* Waits bound a hang, not a speed: each event is asserted after. */
-    CHECK(WAIT_UNTIL(relay_hits(&f) >= 1, 30000));
+    CHECK(WAIT_UNTIL(relay_hits(&f) >= 1));
     CHECK(relay_hits(&f) == 1 && !oc_relaykeys_fetched(rk));
     oc_relaykeys_stop(rk);
 
     /* Answering: the writer has the published key. */
     pthread_mutex_lock(&f.mu); f.status = 200; pthread_mutex_unlock(&f.mu);
     rk = oc_relaykeys_start(url, w);
-    CHECK(WAIT_UNTIL(oc_relaykeys_fetched(rk), 30000));
+    CHECK(WAIT_UNTIL(oc_relaykeys_fetched(rk)));
     oc_relaykeys_stop(rk);
     /* A URL too long to hold is refused at start, not cut. */
     {

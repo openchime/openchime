@@ -38,6 +38,7 @@
  *       On-screen key hints are written in "Ctrl+X" form.
  */
 
+#include "clock.h"
 #include "tuikit.h"      /* terminal layer + width-correct draw/style primitives (tuikit) */
 #include "tk_qr.h"        /* the device code's URL, for a phone's camera (AUTH.md §8.11) */
 #include "oc_port.h"
@@ -147,7 +148,7 @@ static void tui_snip_want(uint64_t id) {
     if (!g_tsnip_cl || g_tsnip_pending) return;
     for (int i = 0; i < g_n_tsnip_lost; i++) if (g_tsnip_lost[i] == id) return;
     g_tsnip_pending = id;
-    g_tsnip_since = time(NULL);
+    g_tsnip_since = oc_clock_wall_s();
     oc_client_fetch_attachment(g_tsnip_cl, id);
 }
 /* Fetched bytes: kept when they are the snippet asked for. Takes `d`. Returns
@@ -219,7 +220,7 @@ static int tui_snip_view_draw(uint64_t id, const char *title, int lang, int top)
 
 /* A fetch that never came back is not asked for again. */
 static void tui_snip_tick(void) {
-    if (g_tsnip_pending && time(NULL) - g_tsnip_since > 10) {
+    if (g_tsnip_pending && oc_clock_wall_s() - g_tsnip_since > 10) {
         if (g_n_tsnip_lost < 16) g_tsnip_lost[g_n_tsnip_lost++] = g_tsnip_pending;
         g_tsnip_pending = 0;
     }
@@ -469,7 +470,7 @@ static void append_msg_rows(rows_t *r, const oc_model *mdl, const oc_msg *m, uin
         /* Its time tokens read in this reader's zone and clock, as a body's do
          * (§1c); its spoilers read as their words, or, shown, as written (§1d). */
         oc_rt_clock ak;
-        oc_model_clock(NULL, (int64_t)time(NULL) * 1000, &ak);
+        oc_model_clock(NULL, (int64_t)oc_clock_wall_ms(), &ak);
         ak.time24 = !(g_cfg && !g_cfg->time_24h);
         const char *atext = m->body + m->action.start;
         if (spoilers_shown(m->message_id) && has_spoilers(atext)) {
@@ -523,7 +524,7 @@ static void append_msg_rows(rows_t *r, const oc_model *mdl, const oc_msg *m, uin
         char *cov = covering ? oc_rt_spoilers_covered(m->body, strlen(m->body)) : NULL;
         const char *src = covering ? (cov ? cov : "") : m->body ? m->body : "";   /* no memory shows nothing */
         oc_rt_clock k;
-        oc_model_clock(NULL, (int64_t)time(NULL) * 1000, &k);
+        oc_model_clock(NULL, (int64_t)oc_clock_wall_ms(), &k);
         k.time24 = !(g_cfg && !g_cfg->time_24h);
         char *loc = oc_rt_local_times(src, strlen(src), &k);
         const char *shown = loc ? loc : src;
@@ -629,7 +630,7 @@ static void append_msg_rows(rows_t *r, const oc_model *mdl, const oc_msg *m, uin
         if (fp < sizeof fl && multi) fp += (size_t)snprintf(fl + fp, sizeof fl - fp, " \xc2\xb7 multiple choice");
         if (fp < sizeof fl && (pv->flags & OC_POLL_ANONYMOUS)) fp += (size_t)snprintf(fl + fp, sizeof fl - fp, " \xc2\xb7 anonymous");
         if (fp < sizeof fl && pv->close_at_ms) {
-            if ((uint64_t)time(NULL) * 1000u >= pv->close_at_ms) snprintf(fl + fp, sizeof fl - fp, " \xc2\xb7 closed");
+            if (oc_clock_wall_ms() >= pv->close_at_ms) snprintf(fl + fp, sizeof fl - fp, " \xc2\xb7 closed");
             else {
                 time_t t = (time_t)(pv->close_at_ms / 1000);
                 struct tm tmv; char when[32] = "";
@@ -697,7 +698,7 @@ static void append_msg_rows(rows_t *r, const oc_model *mdl, const oc_msg *m, uin
         if (oc_localtime_r(&rt, &rv)) strftime(when, sizeof when, "%a %d %b at %H:%M", &rv);
         char rl[96];
         snprintf(rl, sizeof rl, "    \xe2\x8f\xb0 Reminder %s %s",
-                 (uint64_t)time(NULL) * 1000u >= m->remind_at ? "was" : "for", when);
+                 oc_clock_wall_ms() >= m->remind_at ? "was" : "for", when);
         char *rr = strdup(rl);
         if (rr) rows_push(r, rr, TB_YELLOW);
     }
@@ -951,7 +952,7 @@ static void build_roster_rows(rows_t *r, const oc_model *m, int width) {
         const char *role = u->role == OC_ROLE_OWNER ? "  (owner)"
                          : u->role == OC_ROLE_ADMIN ? "  (admin)" : "";
         char oo[100] = "";
-        if (oc_model_ooo_active(m, u->user_id, (uint64_t)time(NULL) * 1000u)) {
+        if (oc_model_ooo_active(m, u->user_id, oc_clock_wall_ms())) {
             char ol[96]; oc_model_ooo_label(u, ol, sizeof ol);
             snprintf(oo, sizeof oo, "  (%s)", ol);
         }
@@ -1389,7 +1390,7 @@ static void draw_profile(const oc_model *m, uint64_t uid, int W, int H) {
     if (pm && pm->pronouns[0]) { R[n].label = "Pronouns"; R[n++].value = pm->pronouns; }
     /* Out of office (REQ-122), while it is in force, and its message. */
     char oo[96];
-    const oc_member *om = oc_model_ooo_active(m, uid, (uint64_t)time(NULL) * 1000u);
+    const oc_member *om = oc_model_ooo_active(m, uid, oc_clock_wall_ms());
     if (om) {
         oc_model_ooo_label(om, oo, sizeof oo);
         R[n].label = "Away"; R[n++].value = oo;
@@ -1528,7 +1529,7 @@ static void menu_build_msg(int own, int may_edit, int may_del, int deleted, int 
         g_menu[g_nmenu++] = (menuitem){ spoilers > 1 ? "Hide spoilers" : "Show spoilers", ACT_SPOILERS };
     if (!deleted) g_menu[g_nmenu++] = (menuitem){ "Reply in thread", ACT_THREAD };
     if (!deleted) g_menu[g_nmenu++] = (menuitem){ "Add reaction",    ACT_REACT };
-    if (poll && !deleted && !(poll->close_at_ms && (uint64_t)time(NULL) * 1000u >= poll->close_at_ms))
+    if (poll && !deleted && !(poll->close_at_ms && oc_clock_wall_ms() >= poll->close_at_ms))
         for (uint8_t k = 0; k < poll->n_options; k++) {
             snprintf(g_vote_labels[k], sizeof g_vote_labels[k], "%s%s",
                      ((poll->mine >> k) & 1) ? "Take back your vote: " : "Vote: ", poll->labels[k]);
@@ -1536,7 +1537,7 @@ static void menu_build_msg(int own, int may_edit, int may_del, int deleted, int 
         }
     if (poll && !(poll->flags & OC_POLL_ANONYMOUS))
         g_menu[g_nmenu++] = (menuitem){ "Who voted", ACT_VOTERS };
-    if (poll && own && !(poll->close_at_ms && (uint64_t)time(NULL) * 1000u >= poll->close_at_ms))
+    if (poll && own && !(poll->close_at_ms && oc_clock_wall_ms() >= poll->close_at_ms))
         g_menu[g_nmenu++] = (menuitem){ "Close poll now", ACT_POLL_CLOSE };
     if (has_attach) g_menu[g_nmenu++] = (menuitem){ "Download file", ACT_DOWNLOAD };
     if (has_attach && g_menu_can_export) g_menu[g_nmenu++] = (menuitem){ "Save compatible copy", ACT_EXPORT };
@@ -1563,7 +1564,7 @@ static void menu_build_remind(int reminded) {
 
 /* `days` from today at `hh`:`mm`, local time, in ms; 0 when it cannot be had. */
 static uint64_t tui_local_at(int days, int hh, int mm) {
-    time_t now = time(NULL);
+    time_t now = oc_clock_wall_s();
     struct tm q;
     if (!oc_localtime_r(&now, &q)) return 0;
     q.tm_mday += days; q.tm_hour = hh; q.tm_min = mm; q.tm_sec = 0; q.tm_isdst = -1;
@@ -1584,7 +1585,7 @@ static void tui_remind_set(oc_client *cl, uint64_t mid, uint64_t at) {
 
 /* The next Monday at 9:00: a week on when today is Monday. */
 static uint64_t tui_next_monday_9(void) {
-    time_t now = time(NULL);
+    time_t now = oc_clock_wall_s();
     struct tm t;
     int wd = oc_localtime_r(&now, &t) ? t.tm_wday : 1;
     int ahead = (8 - wd) % 7;                    /* Monday is 1 */
@@ -1597,7 +1598,7 @@ static uint64_t tui_next_monday_9(void) {
  * "clear" (returns 1, *at 0).
  * The moment in ms into *at; 0 when it is none of them. */
 static int tui_parse_remind(const char *s, uint64_t *at) {
-    time_t now = time(NULL);
+    time_t now = oc_clock_wall_s();
     struct tm t;
     int n, y, mo, d, hh, mm;
     char unit = 0;
@@ -1825,7 +1826,7 @@ static int ci_prefix(const char *s, const char *p, size_t n) {   /* case-blind, 
 static uint64_t tui_parse_day(const char *s) {
     static const char *const MON[12] = { "jan", "feb", "mar", "apr", "may", "jun",
                                          "jul", "aug", "sep", "oct", "nov", "dec" };
-    time_t now = time(NULL);
+    time_t now = oc_clock_wall_s();
     struct tm t;
     if (!oc_localtime_r(&now, &t)) return 0;
     int y = t.tm_year + 1900, mo = 0, d = 0;
@@ -2063,7 +2064,7 @@ static void menu_build_mute(void) {
 }
 /* 09:00 tomorrow, from the local clock, through the core's one function. */
 static uint32_t tui_mute_until_tomorrow(void) {
-    time_t now = time(NULL); struct tm tv;
+    time_t now = oc_clock_wall_s(); struct tm tv;
     if (!oc_localtime_r(&now, &tv)) return 24u * 60u;
     return oc_minutes_until_local(tv.tm_hour, tv.tm_min, 9, 0, 1);
 }
@@ -2390,7 +2391,7 @@ static void render(oc_client *cl, size_t focus, const char *composer,
         const char *pn = oc_model_user_name(m, fc->peer_id);
         /* And until when they are out of office (REQ-122), where they are. */
         char oo[sizeof " \xc2\xb7 " - 1 + 96] = "";   /* the separator and the label */
-        const oc_member *om = oc_model_ooo_active(m, fc->peer_id, (uint64_t)time(NULL) * 1000u);
+        const oc_member *om = oc_model_ooo_active(m, fc->peer_id, oc_clock_wall_ms());
         if (om) { char ol[96]; oc_model_ooo_label(om, ol, sizeof ol); snprintf(oo, sizeof oo, " \xc2\xb7 %s", ol); }
         snprintf(mt, sizeof mt, "%s@%s%s", fc->e2e ? "\xf0\x9f\x94\x92 " : "", pn[0] ? pn : "dm", oo);
     } else if (fc && !fc->is_public)
@@ -2509,7 +2510,7 @@ static void render(oc_client *cl, size_t focus, const char *composer,
             /* Out of office (REQ-122): "Out of office until 3 Dec" after the
              * name, the words every other place uses. */
             char oo[112] = "";
-            if (oc_model_ooo_active(m, u->user_id, (uint64_t)time(NULL) * 1000u)) {
+            if (oc_model_ooo_active(m, u->user_id, oc_clock_wall_ms())) {
                 char ol[96]; oc_model_ooo_label(u, ol, sizeof ol);
                 snprintf(oo, sizeof oo, " (%s)", ol);
             }
@@ -2577,7 +2578,7 @@ static void render(oc_client *cl, size_t focus, const char *composer,
          * text mentions, is out of office -- until when, and what they said. */
         if (fc) {
             const oc_member *ou = oc_model_ooo_for_compose(m, fc->channel_id, composer,
-                                                           (uint64_t)time(NULL) * 1000u);
+                                                           oc_clock_wall_ms());
             if (ou) {
                 char ol[96], on[OC_OOO_MESSAGE_MAX + 200];
                 oc_model_ooo_label(ou, ol, sizeof ol);
@@ -3082,7 +3083,7 @@ static void draw_summary(const oc_model *m, int W, int H, int sel) {
                 free(ol);
             }
         }
-        uint64_t now_ms = (uint64_t)time(NULL) * 1000u;
+        uint64_t now_ms = oc_clock_wall_ms();
         for (size_t t = 0; t < v->n_topics; t++) {
             const oc_summary_topic *tp = &v->topics[t];
             int closed = sum_closed(m, t);
@@ -3228,7 +3229,7 @@ static void cal_fields(void) {
 }
 
 static void cal_open(uint64_t cid) {
-    oc_sumcal_init(&g_cal, (uint64_t)time(NULL) * 1000u);
+    oc_sumcal_init(&g_cal, oc_clock_wall_ms());
     g_cal_cur = g_cal.today;
     oc_sumcal_shift(&g_cal, -1);              /* this month on the right, as Slack's */
     tk_input_init(&g_cal_in[0], 0, "Start YYYY-MM-DD");
@@ -3961,7 +3962,7 @@ static void remember_workspace(const char *key, const char *label, const char *u
     oc_store *s = oc_store_open(g_store_path);
     if (!s) return;
     oc_store_set_secret(s, g_secret);
-    oc_store_workspace_remember(s, key, label, user, (uint64_t)time(NULL) * 1000);
+    oc_store_workspace_remember(s, key, label, user, oc_clock_wall_ms());
     oc_store_close(s);
 }
 
@@ -4075,7 +4076,7 @@ static int have_stored_token(const char *store_path, const char *key, const char
      * address, under that: the net thread moves it across on first use. */
     char inst[288]; oc_hostport(host, port, inst, sizeof inst);
     uint8_t tok[OC_SESSION_TOKEN_LEN];
-    uint64_t now = (uint64_t)time(NULL) * 1000;
+    uint64_t now = oc_clock_wall_ms();
     int has = s ? (oc_store_load_session(s, key, tok, NULL, now) ||
                    oc_store_load_session(s, inst, tok, NULL, now)) : 0;
     oc_store_close(s);
@@ -4406,7 +4407,7 @@ int main(int argc, char **argv) {
                 } else if (!m->found_mid) snprintf(g_closed_note, sizeof g_closed_note, "There are no messages here yet.");
                 else if (idx < m->n_channels) {
                     focus = idx; scroll = 0; msg_sel = -1; last_focus_cid = date_cid; g_hold_unread = 0;
-                    jump_mid = m->found_mid; jump_asked = 0; jump_since = time(NULL);
+                    jump_mid = m->found_mid; jump_asked = 0; jump_since = oc_clock_wall_s();
                     landed = 1;
                 }
                 if (landed) {
@@ -4456,7 +4457,7 @@ int main(int argc, char **argv) {
                 for (size_t k = 0; k < jc->n_msgs && found < 0; k++) if (jc->msgs[k].message_id == jump_mid) found = (int)k;
                 if (found >= 0) { panel = 2; msg_sel = found; jump_mid = 0; }
                 else if (!jump_asked) { oc_client_history_around(cl, cid, jump_mid, 40); jump_asked = 1; }
-                else if (time(NULL) - jump_since > 5) jump_mid = 0;   /* not in this conversation's history */
+                else if (oc_clock_wall_s() - jump_since > 5) jump_mid = 0;   /* not in this conversation's history */
             }
             if (cid != g_hold_unread) oc_client_mark_read(cl, cid);
         }
@@ -4730,7 +4731,7 @@ int main(int argc, char **argv) {
                 if (!nr) continue;
                 /* Kept while you stay in the conversation: Ctrl+K goes back to it. */
                 jump_mid = rr[0];
-                jump_since = time(NULL);
+                jump_since = oc_clock_wall_s();
                 jump_asked = 0;
                 summary_ui = 0;
             }
@@ -4949,7 +4950,7 @@ int main(int argc, char **argv) {
                      * the day it starts (left out: now), the day back -- it
                      * holds until that morning -- and the rest is the message.
                      * Wrong: asked again. */
-                    uint64_t now_ms = (uint64_t)time(NULL) * 1000u;
+                    uint64_t now_ms = oc_clock_wall_ms();
                     uint64_t first = 0, second = 0, start = now_ms, back = 0;
                     const char *msg = "", *rest2 = "";
                     if (strcmp(v, "off") == 0) oc_client_set_out_of_office(cl, 0, 0, "");
@@ -5179,7 +5180,7 @@ int main(int argc, char **argv) {
                             const char *ov[OC_POLL_MAX_OPTIONS];
                             for (uint8_t o = 0; o < pv->n_options; o++) ov[o] = pv->labels[o];
                             oc_client_edit_poll(cl, act_cid, act_mid, ov, pv->n_options, pv->flags,
-                                                (uint64_t)time(NULL) * 1000u);
+                                                oc_clock_wall_ms());
                         }
                     }
                     else if (id >= ACT_VOTE0 && id <= ACT_VOTE_LAST) {
@@ -5270,8 +5271,8 @@ int main(int argc, char **argv) {
                         act_title = reminded ? "Reminder" : "Remind me";
                         action_open = 1; tk_list_reset_filter(&action_menu);
                     }
-                    else if (id == ACT_REMIND_20M)      tui_remind_set(cl, act_mid, ((uint64_t)time(NULL) + 20u * 60u) * 1000u);
-                    else if (id == ACT_REMIND_1H)       tui_remind_set(cl, act_mid, ((uint64_t)time(NULL) + 60u * 60u) * 1000u);
+                    else if (id == ACT_REMIND_20M)      tui_remind_set(cl, act_mid, (oc_clock_wall_ms() + (uint64_t)(20u * 60u) * 1000u));
+                    else if (id == ACT_REMIND_1H)       tui_remind_set(cl, act_mid, (oc_clock_wall_ms() + (uint64_t)(60u * 60u) * 1000u));
                     else if (id == ACT_REMIND_TOMORROW) { uint64_t t9 = tui_local_at(1, 9, 0); if (t9) tui_remind_set(cl, act_mid, t9); }
                     else if (id == ACT_REMIND_MONDAY)   { uint64_t m9 = tui_next_monday_9(); if (m9) tui_remind_set(cl, act_mid, m9); }
                     else if (id == ACT_REMIND_CLEAR)    tui_remind_set(cl, act_mid, 0);
@@ -5615,7 +5616,7 @@ int main(int argc, char **argv) {
                     int own = (sel->author_id == mm->user_id) && !sel->deleted && !locked;
                     /* The workspace's windows (REQ-051/052): past them the
                      * daemon refuses an author's own edit or delete. */
-                    uint64_t now = (uint64_t)time(NULL) * 1000u;
+                    uint64_t now = oc_clock_wall_ms();
                     int may_edit = own && !sel->todo && oc_model_may_change_own(mm, sel->server_time, 1, now);   /* a list is not edited */
                     int may_del = own && oc_model_may_change_own(mm, sel->server_time, 0, now);
                     int has_attach = 0;
@@ -5842,7 +5843,7 @@ int main(int argc, char **argv) {
                 composer[clen] = '\0';
             }
             /* Signal typing while composing a message (not a /command), throttled. */
-            time_t now = time(NULL);
+            time_t now = oc_clock_wall_s();
             if (focus < nch && composer[0] != '/' && now - last_typing >= 3) {
                 const oc_model *tm = oc_client_model(cl);
                 if (tm->thread_open) oc_client_typing(cl, tm->thread_channel, tm->thread_parent);

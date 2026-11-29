@@ -1,5 +1,6 @@
 /* Whether the machine is quiet enough to summarize (sum_load.h). */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "sum_load.h"
 
 #include <stdio.h>
@@ -50,9 +51,7 @@ static int sys_net(void *ctx, uint64_t *bytes) {
 
 static uint64_t sys_now(void *ctx) {
     (void)ctx;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    return oc_clock_mono_ms();
 }
 
 const oc_sum_probe *oc_sum_probe_system(void) {

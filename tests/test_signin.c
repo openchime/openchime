@@ -91,8 +91,6 @@ static void *fake_daemon(void *arg) {
         if (select(g_fd_listen + 1, &rs, NULL, NULL, &tv) <= 0) continue;
         int fd = accept(g_fd_listen, NULL, NULL);
         if (fd < 0) continue;
-        struct timeval to = { 5, 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
         oc_tls_conn c;
         if (oc_tls_conn_init(&c, &g_fd_srv.conf, fd) == 0) {
             oc_tls_status st;
@@ -137,8 +135,6 @@ static void http_raw(int port, const char *request, char *out, size_t cap) {
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons((uint16_t)port);
-    struct timeval to = { 10, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
     if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) {
         ssize_t w = write(fd, request, strlen(request)); (void)w;
         size_t got = 0;

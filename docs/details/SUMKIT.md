@@ -123,10 +123,10 @@ neither of which needs another engine. Over this model:
   unquantised side beside `FULL.bin` as `FULL.bin.kl` and uses it again while it is current.
 - **The tokenizer**: the reference's token ids for texts with accents, other scripts, emoji,
   digits, whitespace runs, contractions and the chat format's tokens, and for the three
-  templated prompts — checked in the fast suite (`tests/test_sumkit.c`) against the
+  templated prompts — checked in `make test` (`tests/test_sumkit.c`) against the
   tokenizer's tables alone, `tests/data/summary/tokenizer.bin` (`sum_check tokenizer`).
 
-The fast suite also runs a small model of the family (`tests/sumkit_fixture.c`), converted,
+`make test` also runs a small model of the family (`tests/sumkit_fixture.c`), converted,
 against the same model written naively in double; the same tokens read at once, in pieces and
 one at a time give the same bits.
 

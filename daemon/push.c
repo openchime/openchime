@@ -4,6 +4,7 @@
  * the impl lives in daemon/jwt.c's TU). Recipient selection is plain SQLite on a
  * dedicated read-only connection. */
 
+#include "clock.h"
 #include "push.h"
 #include "central.h"
 #include "notify.h"
@@ -338,7 +339,7 @@ int oc_machine_http_post_read(oc_machine_http *h, const char *path, const char *
                               char *resp, size_t resp_cap) {
     if (!h || !path || !audience || !privkey_pem || !body || !status || !resp || resp_cap == 0) return -1;
     resp[0] = '\0';
-    long ts = (long)time(NULL);
+    long ts = (long)oc_clock_wall_s();
     char sig[512];
     if (oc_push_sign(privkey_pem, "POST", path, audience, body, ts, sig, sizeof sig) != 0) return -1;
     size_t rlen = 0;
@@ -351,7 +352,7 @@ int oc_machine_http_get_read(oc_machine_http *h, const char *path, const char *a
     if (!h || !path || !audience || !privkey_pem || !status || !resp || resp_cap == 0 || !resp_len) return -1;
     resp[0] = '\0';
     *resp_len = 0;
-    long ts = (long)time(NULL);
+    long ts = (long)oc_clock_wall_s();
     char sig[512];
     if (oc_push_sign(privkey_pem, "GET", path, audience, "", ts, sig, sizeof sig) != 0) return -1;
     return request_signed(&h->ctx, "GET", path, audience, ts, sig, "", status, resp, resp_cap, resp_len);
@@ -677,7 +678,7 @@ static void prune_cb(void *ud, const char *token) {
 
 static void do_notify(oc_push *p, uint64_t channel_id, uint64_t author_id,
                       uint64_t message_id, uint64_t root_id, uint64_t invitee, int kind) {
-    time_t nowsec = time(NULL);
+    time_t nowsec = oc_clock_wall_s();
     int now_min = (int)((nowsec / 60) % 1440);      /* minutes-of-day UTC */
 
     oc_push_target targets[OC_PUSH_MAX_TARGETS];

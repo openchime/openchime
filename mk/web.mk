@@ -2,30 +2,35 @@
 # (client/gui/app) over the browser platform (client/gui/platform/web), the
 # canvas text backend, the core, and stand-ins for what a browser lacks.
 # Emscripten is fetched pinned on first use (mk/toolchains.mk); mbedTLS, SDL3
-# and the codecs for wasm are built once beside the native ones
-# (scripts/build/*_wasm.sh), with the toolchain's directory on their PATH.
+# and the codecs for wasm are built once, under third_party/wasm/ beside the
+# native ones, so `make clean` keeps them as it keeps the Windows libraries
+# (scripts/build/*_wasm.sh), with the toolchain's directory on their PATH; a
+# change to a script, its pinned version among it, builds that library again.
 #
 # `make build/web/openchime.js` builds it. WEB=1 (Makefile, "Features") also compiles its loader
 # into the daemon, which then serves the client at /app/.
 WEB_DIR     := build/web
-WEB_MBEDTLS := build/wasm/mbedtls/library
-WEB_SDL3    := build/wasm/sdl3
+WEB_MBEDTLS := third_party/wasm/mbedtls/library
+WEB_SDL3    := third_party/wasm/sdl3
 WEB_CFLAGS  := -std=gnu11 -D_GNU_SOURCE -O2 $(WARN_CFLAGS) -pthread
 
-$(WEB_MBEDTLS)/libmbedtls.a: $(EMCC)
+$(WEB_MBEDTLS)/libmbedtls.a: $(EMCC) scripts/build/mbedtls_wasm.sh
 	@echo "openchime: building mbedTLS for wasm (about a minute, once)"
+	rm -rf third_party/wasm/mbedtls
 	scripts/build/mbedtls_wasm.sh
 	@touch -c $@
-$(WEB_SDL3)/lib/libSDL3.a: $(EMCC)
+$(WEB_SDL3)/lib/libSDL3.a: $(EMCC) scripts/build/sdl3_wasm.sh
 	@echo "openchime: building SDL3 for wasm (a few minutes, once)"
+	rm -rf third_party/wasm/sdl3 third_party/wasm/sdl3-src
 	scripts/build/sdl3_wasm.sh
 	@touch -c $@
 # Media in the browser: the portable media, voice and call code as the desktop
 # links it, over the browser's capture and audio backends in place of Media
 # Foundation, Graphics Capture and miniaudio; the codecs built for wasm.
-WEB_MEDIA_LIBS := build/wasm/libvpx/lib/libvpx.a build/wasm/opus/lib/libopus.a build/wasm/speexdsp/lib/libspeexdsp.a
-$(WEB_MEDIA_LIBS) &: $(EMCC)
+WEB_MEDIA_LIBS := third_party/wasm/libvpx/lib/libvpx.a third_party/wasm/opus/lib/libopus.a third_party/wasm/speexdsp/lib/libspeexdsp.a
+$(WEB_MEDIA_LIBS) &: $(EMCC) scripts/build/media_wasm.sh
 	@echo "openchime: building libvpx, opus and speexdsp for wasm (a few minutes, once)"
+	rm -rf third_party/wasm/libvpx third_party/wasm/opus third_party/wasm/speexdsp
 	scripts/build/media_wasm.sh
 	@touch -c $(WEB_MEDIA_LIBS)
 
@@ -42,8 +47,8 @@ WEB_GUI_SRC := $(APP_GUI_SRC) client/gui/platform/web/plat_web.c client/gui/plat
                $(WEB_MEDIA_SRC)
 WEB_GUI_INC := -Ishared -Iclient/core -Iclient/core/media -Iclient/core/voice -Iclient/core/call \
                -Iclient/gui/app -Iclient/gui/platform -Iclient/shared -Isdltext -Iclient/gui/gfx -Ithird_party/jsmn \
-               -I$(WEB_SDL3)/include -Ibuild/wasm/mbedtls/include \
-               -Ibuild/wasm/libvpx/include -Ibuild/wasm/opus/include -Ibuild/wasm/speexdsp/include -Ithird_party/libfvad/include
+               -I$(WEB_SDL3)/include -Ithird_party/wasm/mbedtls/include \
+               -Ithird_party/wasm/libvpx/include -Ithird_party/wasm/opus/include -Ithird_party/wasm/speexdsp/include -Ithird_party/libfvad/include
 WEB_GUI_CFLAGS := -std=gnu11 -D_GNU_SOURCE -O2 $(WARN_CFLAGS) -pthread -Wno-typedef-redefinition
 WEB_GUI_OBJS := $(call oc_objs,build/wasm/gui,$(WEB_GUI_SRC))
 # The application says its build (About OpenChime): compiled with the id, and
@@ -59,9 +64,12 @@ WEB_CORE_OBJS := $(call oc_objs,build/wasm/core,$(WEB_CORE_SRC) $(SHARED_SRC))
 # recompiles every web object that includes it, and only those. A new compiler
 # recompiles everything; the wasm libraries need only exist first.
 WEB_GUI_CC  = $(EMCC) $(WEB_GUI_CFLAGS) $(WEB_GUI_INC)
-WEB_CORE_CC = $(EMCC) $(WEB_CFLAGS) -Ishared $(CORE_INC) -Iclient/shared -Ithird_party/jsmn -Ibuild/wasm/mbedtls/include
-$(eval $(call oc_obj_rules,build/wasm/gui,WEB_GUI_CC,$(EMCC),$(WEB_SDL3)/lib/libSDL3.a $(WEB_MBEDTLS)/libmbedtls.a $(WEB_MEDIA_LIBS)))
-$(eval $(call oc_obj_rules,build/wasm/core,WEB_CORE_CC,$(EMCC),$(WEB_MBEDTLS)/libmbedtls.a))
+WEB_CORE_CC = $(EMCC) $(WEB_CFLAGS) -Ishared $(CORE_INC) -Iclient/shared -Ithird_party/jsmn -Ithird_party/wasm/mbedtls/include
+# The libraries are prerequisites, not only built first: they stay across
+# `make clean`, so one rebuilt (its script changed) brings new headers, and every
+# object compiled against the old ones is compiled again.
+$(eval $(call oc_obj_rules,build/wasm/gui,WEB_GUI_CC,$(EMCC) $(WEB_SDL3)/lib/libSDL3.a $(WEB_MBEDTLS)/libmbedtls.a $(WEB_MEDIA_LIBS),))
+$(eval $(call oc_obj_rules,build/wasm/core,WEB_CORE_CC,$(EMCC) $(WEB_MBEDTLS)/libmbedtls.a,))
 -include $(WEB_GUI_OBJS:.o=.d) $(WEB_CORE_OBJS:.o=.d)
 # WEB_PREBUILT: a directory holding a web client already built for this build
 # id (build/web from another job, with its .build_id), taken as it is: no

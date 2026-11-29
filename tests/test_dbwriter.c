@@ -6523,7 +6523,7 @@ static int count_rows(sqlite3 *db, const char *sql) {
     return n;
 }
 
-static oc_dbres *wait_result_ms(oc_dbwriter *w, int ms);   /* below */
+static oc_dbres *wait_result_ms(oc_dbwriter *w);   /* below */
 
 static oc_dbres *reset_issue(oc_dbwriter *w, uint64_t actor, uint64_t target, int clear) {
     oc_job *j = oc_job_new(OC_JOB_RESET_CREDENTIAL, 70);
@@ -6537,7 +6537,7 @@ static oc_dbres *reset_redeem(oc_dbwriter *w, const char *token, const char *pw)
     oc_job_set_token(j, token, strlen(token));
     j->pf_new_pw = strdup(pw);
     oc_dbwriter_submit(w, j);
-    return wait_result_ms(w, 60000);
+    return wait_result_ms(w);
 }
 
 /* An administrator's reset of a local account (AUTH.md §2): who may reset whom
@@ -8882,10 +8882,10 @@ static uint64_t pool_mono_us(void) {
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
-/* The next result before a deadline on the monotonic clock, or NULL. */
-static oc_dbres *wait_result_ms(oc_dbwriter *w, int ms) {
+/* The next result, waited for. */
+static oc_dbres *wait_result_ms(oc_dbwriter *w) {
     oc_dbres *r = NULL;
-    WAIT_UNTIL((r = next_answer(w)) != NULL, (uint64_t)ms);
+    WAIT_UNTIL((r = next_answer(w)) != NULL);
     return r;
 }
 
@@ -9330,14 +9330,14 @@ static void test_change_password(void) {
     CHECK(u != 0 && auth_local(w, 10, "chg", "pw-one", NULL, NULL) == u);
 
     submit_change(w, 11, "chg", "pw-one", "pw-two");
-    oc_dbres *r = wait_result_ms(w, 60000);
+    oc_dbres *r = wait_result_ms(w);
     CHECK(r && r->conn_id == 11 && r->type == OC_RES_WEB_OK && r->revoked);
     oc_dbres_free(r);
     CHECK(auth_local(w, 12, "chg", "pw-two", NULL, NULL) == u);
     CHECK(auth_local(w, 13, "chg", "pw-one", NULL, NULL) == 0);
 
     submit_change(w, 14, "chg", "not-it", "pw-three");
-    r = wait_result_ms(w, 60000);
+    r = wait_result_ms(w);
     CHECK(r && r->conn_id == 14 && r->type == OC_RES_WEB_ERR && r->err_code == OC_ERR_AUTH_INVALID_TOKEN);
     oc_dbres_free(r);
     int queued = 0;
@@ -9346,10 +9346,10 @@ static void test_change_password(void) {
      * password, so the time to answer says nothing of which names exist. */
     oc_dbwriter_hold_auth(w, 1);
     submit_local_auth(w, 30, "nobody-here", "pw-one");
-    queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 1, 5000);
+    queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 1);
     CHECK(queued);
     oc_dbwriter_hold_auth(w, 0);
-    r = wait_result_ms(w, 60000);
+    r = wait_result_ms(w);
     CHECK(r && r->conn_id == 30 && r->type == OC_RES_WEB_ERR && r->err_code == OC_ERR_AUTH_INVALID_TOKEN);
     oc_dbres_free(r);
     {   /* a wrong current password is seen, as an owner reads the log: the
@@ -9374,7 +9374,7 @@ static void test_change_password(void) {
         int refused = 0, limited = 0;
         for (int k = 0; k < 8; k++) {
             submit_change(w, 40 + (uint64_t)k, "chg-guess", "guess", "pw-new");
-            r = wait_result_ms(w, 60000);
+            r = wait_result_ms(w);
             if (r && r->type == OC_RES_WEB_ERR && r->err_code == OC_ERR_AUTH_INVALID_TOKEN) refused++;
             else if (r && (r->type == OC_RES_AUTH_ERR || r->type == OC_RES_WEB_ERR) && r->err_code == OC_ERR_AUTH_RATE_LIMITED) limited++;
             oc_dbres_free(r);
@@ -9386,18 +9386,18 @@ static void test_change_password(void) {
     /* Held on the pool, the change leaves the writer free. */
     oc_dbwriter_hold_auth(w, 1);
     submit_change(w, 15, "chg", "pw-two", "pw-three");
-    queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 1, 5000);
+    queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 1);
     CHECK(queued);
     oc_job *sj = oc_job_new(OC_JOB_SEND, 16);
     sj->user_id = u; sj->channel_id = 1;
     memset(sj->idem, 0x6C, OC_IDEM_LEN);
     oc_job_set_body(sj, "while it changes", 16);
     oc_dbwriter_submit(w, sj);
-    r = wait_result_ms(w, 60000);
+    r = wait_result_ms(w);
     CHECK(r && r->conn_id == 16 && r->type == OC_RES_SEND_OK);
     oc_dbres_free(r);
     oc_dbwriter_hold_auth(w, 0);
-    r = wait_result_ms(w, 60000);
+    r = wait_result_ms(w);
     CHECK(r && r->conn_id == 15 && r->type == OC_RES_WEB_OK);
     oc_dbres_free(r);
 
@@ -9406,12 +9406,12 @@ static void test_change_password(void) {
     oc_dbwriter_hold_auth(w, 1);
     submit_change(w, 17, "chg", "pw-three", "pw-four");
     submit_change(w, 18, "chg", "pw-three", "pw-five");
-    queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 2, 5000);
+    queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 2);
     CHECK(queued);
     oc_dbwriter_hold_auth(w, 0);
     int won = 0, lost = 0; uint64_t winner = 0;
     for (int k = 0; k < 2; k++) {
-        r = wait_result_ms(w, 60000);
+        r = wait_result_ms(w);
         /* The loser finds the credential changed under it: at the version check
          * (INVALID_TOKEN, as a sign-in would be) or at the store (FORBIDDEN). */
         if (r && r->type == OC_RES_WEB_ERR && (r->err_code == OC_ERR_FORBIDDEN || r->err_code == OC_ERR_AUTH_INVALID_TOKEN)) lost++;
@@ -9455,7 +9455,7 @@ static void test_auth_pool(void) {
     uint64_t t_send = 0, t_auth = 0;
     int auth_ok = 0, auth_before_send = -1;
     for (int got = 0; got < 21; got++) {
-        oc_dbres *r = wait_result_ms(w, 60000);
+        oc_dbres *r = wait_result_ms(w);
         if (!r) break;
         for (oc_dbres *x = r; x; x = x->next) {
             if (x->type == OC_RES_SEND_OK && x->conn_id == 200 && !t_send) {
@@ -9484,7 +9484,7 @@ static void test_auth_pool(void) {
         uint64_t conn = 300 + (uint64_t)change;
         oc_dbwriter_hold_auth(w, 1);
         submit_local_auth(w, conn, "fast", "pw-fast");
-        int queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 1, 5000);
+        int queued = WAIT_UNTIL(oc_dbwriter_auth_waiting(w) == 1);
         CHECK(queued);
         if (change) {
             sqlite3 *db = NULL;
@@ -9499,7 +9499,7 @@ static void test_auth_pool(void) {
             sqlite3_close(db);
         }
         oc_dbwriter_hold_auth(w, 0);
-        oc_dbres *r = wait_result_ms(w, 60000);
+        oc_dbres *r = wait_result_ms(w);
         CHECK(r && r->conn_id == conn);
         CHECK(r && r->type == (change ? OC_RES_WEB_ERR : OC_RES_WEB_OK));
         oc_dbres_free(r);
@@ -9518,7 +9518,7 @@ static void test_auth_pool(void) {
     }
     uint64_t next = 1000; int in_order = 1, seen = 0;
     for (int got = 0; got < 120; got++) {
-        oc_dbres *x = wait_result_ms(w, 5000);
+        oc_dbres *x = wait_result_ms(w);
         if (!x) break;
         if (x->conn_id == 400) { if (x->attachment_id != next) in_order = 0; next++; seen++; }
         oc_dbres_free(x);
@@ -10147,7 +10147,7 @@ static void test_e2e_dms(void) {
     j->maint_batch = 8;
     oc_dbwriter_submit(w, j);
     r = NULL;
-    WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL, 5000);
+    WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL);
     CHECK(r != NULL);
     oc_dbres_free(r);
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channels WHERE id=?1;", ch) == 0);
@@ -11517,7 +11517,7 @@ static uint64_t wall_ms_now(void) {
  * the clock moves on before the read that should show. */
 static void next_ms(void) {
     uint64_t t0 = wall_ms_now();
-    CHECK(WAIT_UNTIL(wall_ms_now() > t0, 1000));
+    CHECK(WAIT_UNTIL(wall_ms_now() > t0));
 }
 static void test_read_receipts(void) {
     const char *path = tdb("receipts.db");
@@ -14438,7 +14438,7 @@ static void test_sync_outstanding(void) {
         }
         oc_dbwriter_sweep_now(w);
         /* What the sweep queued is taken, as the net thread would. */
-        CHECK(WAIT_UNTIL_DO(oc_dbres_free(next_answer(w)), oc_dbwriter_outstanding(w, 0) == 0, 30000));
+        CHECK(WAIT_UNTIL_DO(oc_dbres_free(next_answer(w)), oc_dbwriter_outstanding(w, 0) == 0));
         oc_dbwriter_stop(w);
     }
     unsetenv("OPENCHIME_DEV_TEST_HOOKS");

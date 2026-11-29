@@ -5,7 +5,7 @@
 # repository builds and works), third_party/ (vendored sources),
 # LICENSING.md (what the packages carry), and docs/details/CONFIG.md (its reference is
 # generated from the daemon's settings and checked against them by
-# scripts/test/fast/config.sh, so it ships with the code).
+# scripts/test/suite/config.sh, so it ships with the code).
 #
 #   scripts/policy/docs_only.sh <commit>           what <commit> changes
 #   scripts/policy/docs_only.sh <base> <commit>    what <base>..<commit> changes

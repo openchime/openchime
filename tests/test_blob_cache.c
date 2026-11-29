@@ -400,7 +400,7 @@ static void writes_survive_a_store_that_is_down(fake *f, const char *dir) {
     CHECK(reads_as(bs, "a1", "first attachment"));
     CHECK(!fk_has(f, "ws/a1"));
     oc_blob_cache_stats s;
-    CHECK(WAIT_UNTIL((oc_blobstore_cache_kick(bs), s = stats(bs), s.pending_count == 1 && s.failures >= 2), 5000));
+    CHECK(WAIT_UNTIL((oc_blobstore_cache_kick(bs), s = stats(bs), s.pending_count == 1 && s.failures >= 2)));
     CHECK(s.pending_bytes == strlen("first attachment"));
     CHECK(s.oldest_queued_ms > 0);
     CHECK(s.next_try_ms > 0);
@@ -408,7 +408,7 @@ static void writes_survive_a_store_that_is_down(fake *f, const char *dir) {
 
     /* The store comes back: the queue drains by itself. */
     fk_set_fail(f, 0);
-    CHECK(WAIT_UNTIL(fk_has(f, "ws/a1") && settled(bs), 5000));
+    CHECK(WAIT_UNTIL(fk_has(f, "ws/a1") && settled(bs)));
     CHECK(fk_body_is(f, "ws/a1", "first attachment"));
     s = stats(bs);
     CHECK(s.failures == 0 && s.next_try_ms == 0);
@@ -424,7 +424,7 @@ static void writes_survive_a_store_that_is_down(fake *f, const char *dir) {
     CHECK(!on_disk(dir, "a1"));
     CHECK(fk_has(f, "ws/a1"));
     fk_set_fail(f, 0);
-    CHECK(WAIT_UNTIL(!fk_has(f, "ws/a1") && settled(bs), 5000));
+    CHECK(WAIT_UNTIL(!fk_has(f, "ws/a1") && settled(bs)));
     oc_blobstore_close(bs);
 }
 
@@ -466,7 +466,7 @@ static void eviction_keeps_the_only_copy(fake *f, const char *dir) {
     oc_blobstore_cache_policy(bs, &p);
     CHECK(put(bs, "c1", "sent one") == 0);
     CHECK(put(bs, "c2", "sent two") == 0);
-    CHECK(WAIT_UNTIL(fk_has(f, "ws/c1") && fk_has(f, "ws/c2") && settled(bs), 5000));
+    CHECK(WAIT_UNTIL(fk_has(f, "ws/c1") && fk_has(f, "ws/c2") && settled(bs)));
     fk_set_fail(f, 1);
     CHECK(put(bs, "c3", "not sent yet") == 0);
 
@@ -475,7 +475,7 @@ static void eviction_keeps_the_only_copy(fake *f, const char *dir) {
     oc_blobstore_cache_policy(bs, &p);
     /* The eviction removes the files, then sets its counts: wait for both. */
     CHECK(WAIT_UNTIL((oc_blobstore_cache_kick(bs), !on_disk(dir, "c1") && !on_disk(dir, "c2") &&
-                      stats(bs).evictions >= 2 && stats(bs).budget_bytes == 0), 5000));
+                      stats(bs).evictions >= 2 && stats(bs).budget_bytes == 0)));
     CHECK(stats(bs).evictions >= 2);
     CHECK(stats(bs).budget_bytes == 0);
     /* What it does not have stays: it is the only copy. */
@@ -486,7 +486,7 @@ static void eviction_keeps_the_only_copy(fake *f, const char *dir) {
     fk_set_fail(f, 0);
     CHECK(reads_as(bs, "c1", "sent one"));
     CHECK(!on_disk(dir, "c1"));
-    CHECK(WAIT_UNTIL(fk_has(f, "ws/c3") && settled(bs), 5000));
+    CHECK(WAIT_UNTIL(fk_has(f, "ws/c3") && settled(bs)));
 
     /* A write with no room to stage it goes straight to the store. */
     unsigned before = fk_puts(f);
@@ -516,7 +516,7 @@ static void blobs_on_disk_are_adopted(fake *f, const char *dir) {
     CHECK(put(bs, "d3", "written as it opened") == 0);
     oc_blob_cache_policy p = quick();
     oc_blobstore_cache_policy(bs, &p);
-    CHECK(WAIT_UNTIL(fk_has(f, "other/d1") && fk_has(f, "other/d2") && fk_has(f, "other/d3") && settled(bs), 5000));
+    CHECK(WAIT_UNTIL(fk_has(f, "other/d1") && fk_has(f, "other/d2") && fk_has(f, "other/d3") && settled(bs)));
     CHECK(fk_body_is(f, "other/d1", "kept on disk before"));
     CHECK(on_disk(dir, "d1") && on_disk(dir, "d2"));
     CHECK(fk_puts(f) - puts_before == 3);
@@ -528,7 +528,7 @@ static void blobs_on_disk_are_adopted(fake *f, const char *dir) {
     CHECK(bs != NULL);
     if (!bs) return;
     oc_blobstore_cache_policy(bs, &p);
-    CHECK(WAIT_UNTIL(settled(bs), 5000));
+    CHECK(WAIT_UNTIL(settled(bs)));
     CHECK(fk_puts(f) == before);
     oc_blobstore_close(bs);
 }
@@ -549,7 +549,7 @@ static void queue_outlives_a_restart(fake *f, const char *dir) {
     CHECK(bs != NULL);
     if (!bs) return;
     oc_blobstore_cache_policy(bs, &p);
-    CHECK(WAIT_UNTIL(fk_has(f, "ws/e1") && settled(bs), 5000));
+    CHECK(WAIT_UNTIL(fk_has(f, "ws/e1") && settled(bs)));
     CHECK(fk_body_is(f, "ws/e1", "written before the restart"));
     oc_blobstore_close(bs);
 }
@@ -573,7 +573,7 @@ static void sweep_takes_what_no_row_names(fake *f, const char *dir) {
     oc_blobstore_cache_policy(bs, &p);
     /* The sweep deletes, then counts: wait for both. */
     CHECK(WAIT_UNTIL((oc_blobstore_cache_kick(bs), !fk_has(f, "sw/aa01") && !fk_has(f, "sw/aa03") &&
-                      stats(bs).swept == 2), 5000));
+                      stats(bs).swept == 2)));
     CHECK(stats(bs).swept == 2);
     CHECK(fk_has(f, "sw/aa02"));
     CHECK(fk_has(f, "sw/bb01"));
@@ -588,9 +588,9 @@ static void sweep_takes_what_no_row_names(fake *f, const char *dir) {
     CHECK(bs != NULL);
     if (!bs) return;
     oc_blobstore_cache_policy(bs, &p);
-    CHECK(WAIT_UNTIL(settled(bs), 5000));
+    CHECK(WAIT_UNTIL(settled(bs)));
     oc_blobstore_cache_kick(bs);
-    CHECK(WAIT_UNTIL(settled(bs), 5000));
+    CHECK(WAIT_UNTIL(settled(bs)));
     CHECK(fk_has(f, "cc01"));
     CHECK(stats(bs).swept == 0);
     oc_blobstore_close(bs);

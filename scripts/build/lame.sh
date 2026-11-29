@@ -9,8 +9,10 @@
 # no shared library. The daemon's export of a video message (ARCH-135) is the
 # only user.
 set -euo pipefail
-# One compile at a time (docs/details/TESTING.md, "One build at a time").
+# The machine's compile count, given on the command line below (docs/details/TESTING.md,
+# "One build at a time").
 unset MAKEFLAGS MFLAGS
+JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile count (jobs.sh)
 NO_AUTOTOOLS="ACLOCAL=: AUTOCONF=: AUTOMAKE=: AUTOHEADER=:"
 
 LAME_VERSION=3.100
@@ -39,9 +41,9 @@ if [ ! -f "${DEST}/lib/libmp3lame.a" ]; then
     # The tarball's generated files are older than the sources a checkout
     # writes beside them, so make would regenerate them with automake, which
     # nothing here needs or installs: the regeneration commands are no-ops.
-    make -j1 $NO_AUTOTOOLS -C libmp3lame >/dev/null
-    make -j1 $NO_AUTOTOOLS -C include install >/dev/null
-    make -j1 $NO_AUTOTOOLS -C libmp3lame install >/dev/null
+    make -j"$JOBS" $NO_AUTOTOOLS -C libmp3lame >/dev/null
+    make -j"$JOBS" $NO_AUTOTOOLS -C include install >/dev/null
+    make -j"$JOBS" $NO_AUTOTOOLS -C libmp3lame install >/dev/null
   )
   rm -rf "${DEST}/build"
 fi

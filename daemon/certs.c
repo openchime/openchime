@@ -1,3 +1,4 @@
+#include "clock.h"
 #include "certs.h"
 #include "central.h"
 
@@ -41,10 +42,7 @@ struct oc_certs {
     uint64_t        renew_ms, win_start, win_end, ari_next_ms;
 };
 
-static uint64_t now_ms(void) {
-    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t now_ms(void) { return oc_clock_wall_ms(); }
 
 uint64_t oc_certs_window_pick(uint64_t start_ms, uint64_t end_ms, double rnd) {
     if (end_ms <= start_ms) return start_ms;
@@ -83,7 +81,7 @@ static void origin_of(const char *url, char *out, size_t cap) {
 
 static int signed_post(const char *origin, const char *path, const char *aud, const char *key,
                        const char *body, oc_https_resp *r, char *err, size_t errcap) {
-    long ts = (long)time(NULL);
+    long ts = (long)oc_clock_wall_s();
     char sig[256];
     if (oc_push_sign(key, "POST", path, aud, body, ts, sig, sizeof sig) != 0) {
         snprintf(err, errcap, "could not sign the request to central"); return -1;
@@ -217,9 +215,7 @@ int oc_central_issue(const char *central_url, const char *audience, const char *
 
 /* Wait `ms`, or until stopped. 1 if stopped. */
 static int wait_ms(oc_certs *c, uint64_t ms) {
-    struct timespec dl; clock_gettime(CLOCK_MONOTONIC, &dl);
-    dl.tv_sec += (time_t)(ms / 1000); dl.tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+    struct timespec dl; oc_clock_deadline(&dl, CLOCK_MONOTONIC, ms);
     pthread_mutex_lock(&c->mu);
     while (!c->stop && pthread_cond_timedwait(&c->cv, &c->mu, &dl) == 0) {}
     int s = c->stop;

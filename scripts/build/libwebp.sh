@@ -11,8 +11,10 @@
 # extras, no mux or demux libraries, no threads (the transfer worker is the
 # thread). No client links it.
 set -euo pipefail
-# One compile at a time (docs/details/TESTING.md, "One build at a time").
+# The machine's compile count, given on the command line below (docs/details/TESTING.md,
+# "One build at a time").
 unset MAKEFLAGS MFLAGS
+JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile count (jobs.sh)
 
 LIBWEBP_VERSION=1.6.0
 
@@ -42,7 +44,7 @@ if [ ! -f "${DEST}/lib/libwebp.a" ]; then
     -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
     -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_LIBWEBPMUX=OFF -DWEBP_BUILD_WEBPMUX=OFF \
     -DWEBP_BUILD_EXTRAS=OFF -DWEBP_USE_THREAD=OFF >/dev/null
-  cmake --build "${DEST}/build" -j1 >/dev/null
+  cmake --build "${DEST}/build" -j"$JOBS" >/dev/null
   cmake --install "${DEST}/build" >/dev/null
 fi
 

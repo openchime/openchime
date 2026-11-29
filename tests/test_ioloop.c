@@ -59,20 +59,17 @@ static int tclient_open(tclient *c, uint16_t port, const char **alpn) {
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons(port);
     c->fd = socket(AF_INET, SOCK_STREAM, 0);
     if (connect(c->fd, (struct sockaddr *)&a, sizeof a) != 0) return -1;
-    struct timeval tv = { 5, 0 };
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     if (oc_tls_client_init_ex(&c->cli, NULL, alpn) != 0) return -1;
     if (oc_tls_conn_init(&c->conn, &c->cli.conf, c->fd) != 0) return -1;
     return oc_framebuf_init(&c->fb);
 }
 
 static int tclient_handshake(tclient *c) {
-    for (uint64_t end = oc_test_deadline(5000); oc_test_mono_ms() < end; ) {
+    for (;;) {
         oc_tls_status st = oc_tls_handshake(&c->conn);
         if (st == OC_TLS_OK) return 0;
         if (st != OC_TLS_WANT_READ && st != OC_TLS_WANT_WRITE) return -1;
     }
-    return -1;
 }
 
 static void tclient_close(tclient *c) {
@@ -177,16 +174,12 @@ static const oc_http_route P_ROUTES[] = {
 static const oc_http_route P_FALLBACK = { NULL, "/", 1, OC_HTTP_STATIC, 16, "text/html", "<p>here</p>", 11, NULL, NULL, 0, NULL, NULL };
 static const oc_http_site P_SITE = { P_ROUTES, 1, &P_FALLBACK };
 
-/* Everything the peer sends until it closes, as a string -- or what came within
- * five seconds, so an answer that never comes fails the check instead of
- * hanging the suite. */
+/* Everything the peer sends until it closes, as a string. */
 static size_t tread_all(tclient *c, char *buf, size_t cap) {
     size_t got = 0;
-    uint64_t end = oc_test_deadline(5000);
     while (got + 1 < cap) {
         size_t n = 0;
         oc_tls_status st = oc_tls_read(&c->conn, (uint8_t *)buf + got, cap - 1 - got, &n);
-        if (oc_test_mono_ms() > end) break;
         if (st == OC_TLS_WANT_READ || st == OC_TLS_WANT_WRITE) continue;
         if (st != OC_TLS_OK || !n) break;
         got += n;
@@ -241,8 +234,6 @@ static int plain_open(oc_ioloop *io, int lfd, uint16_t port, uint64_t id, int *c
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons(port);
     *cfd = socket(AF_INET, SOCK_STREAM, 0);
     if (connect(*cfd, (struct sockaddr *)&a, sizeof a) != 0) return -1;
-    struct timeval tv = { 5, 0 };
-    setsockopt(*cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     *sfd = accept(lfd, NULL, NULL);
     if (*sfd < 0) return -1;
     int fl = fcntl(*sfd, F_GETFL, 0);
@@ -354,7 +345,7 @@ int run_ioloop_tests(void) {
         for (uint32_t i = 0; i < 40; i++) if (tread_u32(&c) != (long)(1000 + i)) { bad = 1; break; }
         CHECK(!bad);
         uint64_t written = 0;
-        for (uint64_t end = oc_test_deadline(10000); written < total && oc_test_mono_ms() < end; ) {
+        while (written < total) {
             oc_io_event *e = wait_kind(io, OC_IO_WRITTEN, 200);
             if (e && e->conn_id == 11) written = e->written;
             oc_io_event_free(e);
@@ -411,7 +402,7 @@ int run_ioloop_tests(void) {
         oc_io_event_free(e);
         /* The loop has closed the socket before the next connection is
          * accepted, so the descriptor's number cannot be reused under it. */
-        CHECK(WAIT_UNTIL(fcntl(fd, F_GETFD) == -1, 3000));
+        CHECK(WAIT_UNTIL(fcntl(fd, F_GETFD) == -1));
     }
 
     /* HTTP, parsed on the I/O thread (ARCH-32): a POST for the loop's route, sent
@@ -428,7 +419,7 @@ int run_ioloop_tests(void) {
             CHECK(twrite(&w, (const uint8_t *)req + off, n) == 0);
             /* Each piece arrives alone, as a slow sender's do: the next is
              * sent once the I/O thread has taken this one off its socket. */
-            CHECK(WAIT_UNTIL(unread_bytes(wfd) == 0, 3000));
+            CHECK(WAIT_UNTIL(unread_bytes(wfd) == 0));
         }
         oc_io_event *e = wait_kind(io, OC_IO_HTTP_REQ, 3000);
         CHECK(e && e->conn_id == 21 && e->is_json);

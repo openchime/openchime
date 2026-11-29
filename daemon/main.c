@@ -11,6 +11,7 @@
  * OPENCHIME_DEMO_USERS.
  */
 
+#include "clock.h"
 #include "central.h"
 #include "release_notes.h"
 #include "audio.h"
@@ -169,10 +170,7 @@ typedef struct {
     uint64_t        adopted_until_ms;
 } services;
 
-static uint64_t wall_ms(void) {
-    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t wall_ms(void) { return oc_clock_wall_ms(); }
 
 /* The names a passkey may be made for (AUTH.md §8.6): only where a CA vouches
  * for the name -- a self-signed daemon is reached through the loopback tunnel,
@@ -369,7 +367,7 @@ static int nap(unsigned secs) {
 static void *claim_thread(void *arg) {
     services *f = arg;
     const oc_config *cfg = f->cfg;
-    time_t deadline = time(NULL) + OC_CLAIM_WAIT_SECS;
+    time_t deadline = oc_clock_wall_s() + OC_CLAIM_WAIT_SECS;
     unsigned pause = 2;
     while (!g_stop) {
         oc_enroll_result er = oc_enroll_claim(cfg->enroll.url, f->audience, f->privkey,
@@ -387,7 +385,7 @@ static void *claim_thread(void *arg) {
                             "not bound and nobody can sign in through the relay\n");
             break;
         }
-        if (time(NULL) >= deadline) {
+        if (oc_clock_wall_s() >= deadline) {
             fprintf(stderr, "openchimed: could not reach central to claim the binding; "
                             "retrying on next boot\n");
             break;
@@ -1000,8 +998,7 @@ int main(int argc, char **argv) {
         const oc_tls_state *k = &svc.kept;
         const char *want = cfg->tls_src.source == OC_TLS_SRC_ACME ? "acme"
                          : cfg->tls_src.source == OC_TLS_SRC_CENTRAL ? "central" : NULL;
-        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-        uint64_t now = (uint64_t)ts.tv_sec * 1000u;
+        uint64_t now = oc_clock_wall_s() * 1000ull;
         int usable = want && k->source && !strcmp(k->source, want) && k->chain_pem && k->key_pem &&
                      k->not_after_ms > now &&
                      (cfg->tls_src.source != OC_TLS_SRC_ACME || (k->names && !strcmp(k->names, cfg->tls_src.names))) &&

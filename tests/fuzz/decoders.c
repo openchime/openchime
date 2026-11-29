@@ -1,6 +1,6 @@
 /* Every payload decoder, each over its own reader (tests/fuzz/fuzz.h). Shared
- * by the deterministic sweep in tests/test_fuzz.c and the libFuzzer harnesses
- * under tests/fuzz/, so a new message type is added here once. */
+ * by the libFuzzer harnesses under tests/fuzz/, so a new message type is added
+ * here once. */
 
 #include "fuzz.h"
 

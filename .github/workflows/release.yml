@@ -1,7 +1,7 @@
 # Publish a release of the daemon (ARCH-20).
 #
 # A release is a RELEASE-CANDIDATE given a number. release-candidate.yml runs
-# the full suite on a staging commit, builds everything a release ships from
+# the suite on a staging commit, builds everything a release ships from
 # it, stores that by its build id, the short commit, and publishes it in this
 # repository as release-N-rcK; this workflow takes one release-candidate by
 # its tag, fetches what the release-candidate stored,

@@ -24,7 +24,7 @@ configured entirely by environment variables — and, for later releases,
 [upgrading](./docs/details/UPGRADING.md). To work on it,
 [DEVELOPMENT.md](./docs/details/DEVELOPMENT.md) covers building and running it
 locally, [CONTRIBUTING.md](./docs/details/CONTRIBUTING.md) the process for a
-change and [TESTING.md](./docs/details/TESTING.md) the test suites. What is
+change and [TESTING.md](./docs/details/TESTING.md) the test suite. What is
 built, missing or broken is tracked in the
 [issue tracker](https://github.com/openchime/openchime/issues).
 

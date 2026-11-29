@@ -1,5 +1,6 @@
 /* The daemon's I/O threads. See ioloop.h. */
 
+#include "clock.h"
 #include "ioloop.h"
 #include "framebuf.h"
 #include "http.h"
@@ -124,11 +125,7 @@ static uint64_t http_timeout_ms(void) {
     return ms ? ms : OC_HTTP_REQUEST_TIMEOUT_MS;
 }
 
-static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
+static uint64_t mono_ms(void) { return oc_clock_mono_ms(); }
 
 /* --- events to the loop ----------------------------------------------------- */
 

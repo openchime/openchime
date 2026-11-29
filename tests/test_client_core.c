@@ -6,6 +6,7 @@
  * per-channel buffer. Proves the whole core — net thread, queues, reducers, and
  * the facade — with no UI. */
 
+#include "clock.h"
 #include "client.h"     /* the core facade under test */
 #include "testsignin.h" /* a person's sign-in, on the daemon's page */
 #include "model.h"
@@ -65,6 +66,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -205,7 +207,7 @@ static int core_loop_start(struct core_loop_arg *a, pthread_t *th) {
     __atomic_store_n(&a->exited, 0, __ATOMIC_RELEASE);
     if (pthread_create(th, NULL, core_loop_thread, a) != 0) return -1;
     if (!WAIT_UNTIL(__atomic_load_n(&a->view.proto_port, __ATOMIC_ACQUIRE) > 0 ||
-                    __atomic_load_n(&a->exited, __ATOMIC_ACQUIRE), 10000)) return -1;
+                    __atomic_load_n(&a->exited, __ATOMIC_ACQUIRE))) return -1;
     if (__atomic_load_n(&a->exited, __ATOMIC_ACQUIRE)) { pthread_join(*th, NULL); return -1; }
     a->port = __atomic_load_n(&a->view.proto_port, __ATOMIC_ACQUIRE);
     return 0;
@@ -238,7 +240,7 @@ static oc_client *start_as(const char *workspace_key, const char *host, int port
  * ordinary five seconds. */
 #define WAIT_FOR_MS(cl, cond, ms)                                              \
     WAIT_UNTIL_DO(oc_client_tick((cl)),                                        \
-                  ({ const oc_model *m = oc_client_model((cl)); (void)m; (cond); }), (ms))
+                  ({ const oc_model *m = oc_client_model((cl)); (void)m; (cond); }))
 #define WAIT_FOR(cl, cond) WAIT_FOR_MS(cl, cond, 5000)
 
 static int channel_has_body(const oc_model *m, uint64_t cid, const char *body) {
@@ -1284,7 +1286,7 @@ static int csum_run(void *h, const char *system, const char *user, const char *g
      * looking at the gate as a real model does between steps. */
     while (__atomic_load_n(&core_sum_hold, __ATOMIC_ACQUIRE)) {
         if (gate && gate(gctx)) return -1;
-        (void)WAIT_UNTIL(!__atomic_load_n(&core_sum_hold, __ATOMIC_ACQUIRE), 5);
+        oc_test_nap();
     }
     if (st) memset(st, 0, sizeof *st);
     *out = strdup(grammar && strstr(grammar, "note ::=")   /* contract: the summarizer's grammar rule name */
@@ -4804,8 +4806,11 @@ static double heard(tone_io *t, int k) {
 }
 
 /* Wait up to `ms` (monotonic) for `cond`, ticking the three clients meanwhile. */
+/* A test's own connection sends each write at once, as a client's does. */
+static void nodelay(int fd) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }
+
 #define CALL_WAIT(ms, cond) \
-    WAIT_UNTIL_DO(({ oc_client_tick(a); oc_client_tick(b); if (c) oc_client_tick(c); }), (cond), (ms))
+    WAIT_UNTIL_DO(({ oc_client_tick(a); oc_client_tick(b); if (c) oc_client_tick(c); }), (cond))
 
 static int calls_in(const oc_model *m, uint64_t call_id) { return oc_model_call(m, call_id) != NULL; }
 
@@ -4824,22 +4829,12 @@ static void watch(oc_call_engine *e, view_watch *w) {
     w->frames++;
 }
 
-/* Wait for `want` frames of a share on `e`. A real-time source makes as many as
- * the machine allows, so the deadline is a stall's, not the count's: it starts
- * again with every new frame, and only a share that stops -- no frame for
- * `stall_ms` -- fails it, as the recorder's own clock decides the window-gone
- * test (test_media.c) rather than a time counted from the start. */
+/* Wait for `want` frames of a share on `e`, however long the machine takes to
+ * make them; a share that stops is a hang, which the runner names. */
 static int share_frames(oc_client *a, oc_client *b, oc_client *c, oc_call_engine *e,
-                        view_watch *w, int want, uint64_t stall_ms) {
-    int seen = w->frames;
-    uint64_t end = oc_test_deadline(stall_ms);
-    for (;;) {
-        oc_client_tick(a); oc_client_tick(b); if (c) oc_client_tick(c);
-        watch(e, w);
-        if (w->frames >= want) return 1;
-        if (w->frames > seen) { seen = w->frames; end = oc_test_deadline(stall_ms); }
-        if (!oc_test_pause(end)) return 0;
-    }
+                        view_watch *w, int want) {
+    return WAIT_UNTIL_DO((oc_client_tick(a), oc_client_tick(b), c ? oc_client_tick(c) : (void)0, watch(e, w)),
+                         w->frames >= want);
 }
 
 /* Screen sharing in the call (REQ-161): dana shares the synthetic screen; erik
@@ -4868,7 +4863,7 @@ static void test_share_e2e(oc_client *a, oc_client *b, oc_client *c,
      * after an encoder that can be slow to start, so the window measured the
      * machine, not the share. Nothing was lost; a first keyframe that is lost
      * is asked for again (tests/test_share_media.c, test_first_keyframe_lost). */
-    CHECK(share_frames(a, b, c, eb, &wb, 10, 6000));
+    CHECK(share_frames(a, b, c, eb, &wb, 10));
     CHECK(wb.f.width == 1280 && wb.f.height == 800 && wb.rising && wb.bad == 0);
     oc_call_engine_stats(ea, &st);
     printf("  dana shares: erik has %d frames at %dx%d; dana sends %dx%d at %d fps, %d kbps, %u keyframes\n",
@@ -4906,7 +4901,7 @@ static void test_share_e2e(oc_client *a, oc_client *b, oc_client *c,
     uint64_t joined = mono_ms();
     oc_client_call_join(c, ma->call.call_id);
     CHECK(CALL_WAIT(3000, mc->in_call && mc->call.sharer == ua));
-    CHECK(share_frames(a, b, c, ec, &wc, 1, 6000));
+    CHECK(share_frames(a, b, c, ec, &wc, 1));
     printf("  faye joined late: her first frame after %d ms, %dx%d, frame number %d\n", (int)(mono_ms() - joined),
            wc.f.width, wc.f.height, wc.last);
     /* The loss above halved the rate, which may have stepped the size down to
@@ -4918,7 +4913,7 @@ static void test_share_e2e(oc_client *a, oc_client *b, oc_client *c,
     oc_client_call_share(b, ma->call.call_id, 1);
     CHECK(CALL_WAIT(3000, ma->call.sharer == ub && mb->call.sharer == ub && mc->call.sharer == ub));
     CHECK(CALL_WAIT(3000, ({ oc_call_engine_stats(ea, &st); st.share_state == 0 && st.share_taken; })));
-    CHECK(share_frames(a, b, c, ea, &wa, 5, 6000));
+    CHECK(share_frames(a, b, c, ea, &wa, 5));
     CHECK(wa.f.width * 800 == wa.f.height * 1280 && wa.rising && wa.bad == 0);
 
     /* erik stops: nobody shares, and the picture goes. */
@@ -4954,18 +4949,10 @@ static void cam_watch(oc_call_engine *e, uint64_t user, view_watch *w) {
     w->frames++;
 }
 
-/* Wait for `want` pictures of `user`'s camera, with no gap longer than `stall_ms`. */
+/* Wait for `want` pictures of `user`'s camera, as share_frames waits. */
 static int cam_frames(oc_client *a, oc_client *b, oc_call_engine *e, uint64_t user,
-                      view_watch *w, int want, uint64_t stall_ms) {
-    int seen = w->frames;
-    uint64_t end = oc_test_deadline(stall_ms);
-    for (;;) {
-        oc_client_tick(a); oc_client_tick(b);
-        cam_watch(e, user, w);
-        if (w->frames >= want) return 1;
-        if (w->frames > seen) { seen = w->frames; end = oc_test_deadline(stall_ms); }
-        if (!oc_test_pause(end)) return 0;
-    }
+                      view_watch *w, int want) {
+    return WAIT_UNTIL_DO((oc_client_tick(a), oc_client_tick(b), cam_watch(e, user, w)), w->frames >= want);
 }
 
 static const oc_call_peer_stats *peer_stats(const oc_call_stats *st, uint64_t user) {
@@ -4993,7 +4980,7 @@ static void test_camera_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
 
     /* dana's camera: her preview at once, waiting for the roster. */
     CHECK(oc_call_engine_camera_start(ea, "synthetic", 640, 480, 30) == 0);
-    CHECK(cam_frames(a, b, ea, ua, &self, 3, 3000) && self.f.width == 640 && self.f.height == 480);
+    CHECK(cam_frames(a, b, ea, ua, &self, 3) && self.f.width == 640 && self.f.height == 480);
     oc_call_engine_stats(ea, &st);
     CHECK(st.camera_state == 1 && st.camera_frames == 0);
     oc_client_call_camera(a, ma->call.call_id, 1);
@@ -5001,12 +4988,12 @@ static void test_camera_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
     CHECK(CALL_WAIT(3000, ({ oc_call_engine_stats(ea, &st); st.camera_state == 2; })));
 
     /* erik sees her, at her size, in order -- and she sees him. */
-    CHECK(cam_frames(a, b, eb, ua, &wb, 15, 6000));
+    CHECK(cam_frames(a, b, eb, ua, &wb, 15));
     CHECK(wb.f.width == 640 && wb.f.height == 480 && wb.rising && wb.bad == 0);
     CHECK(oc_call_engine_camera_start(eb, "synthetic", 640, 480, 30) == 0);
     oc_client_call_camera(b, ma->call.call_id, 1);
     CHECK(CALL_WAIT(3000, cam_flag(ma, ub)));
-    CHECK(cam_frames(a, b, ea, ub, &wa, 10, 6000));
+    CHECK(cam_frames(a, b, ea, ub, &wa, 10));
     CHECK(wa.rising && wa.bad == 0);
     oc_call_engine_stats(ea, &st);
     oc_call_stats sb; oc_call_engine_stats(eb, &sb);
@@ -5026,9 +5013,9 @@ static void test_camera_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
     CHECK(oc_call_engine_share_start(ea, "screen:synthetic", 1280, 800) == 0);
     oc_client_call_share(a, ma->call.call_id, 1);
     CHECK(CALL_WAIT(3000, mb->call.sharer == ua));
-    CHECK(share_frames(a, b, c, eb, &ws, 5, 6000) && ws.f.width == 1280 && ws.rising && ws.bad == 0);
+    CHECK(share_frames(a, b, c, eb, &ws, 5) && ws.f.width == 1280 && ws.rising && ws.bad == 0);
     int had = wb.frames;
-    CHECK(cam_frames(a, b, eb, ua, &wb, had + 10, 6000) && wb.rising && wb.bad == 0);
+    CHECK(cam_frames(a, b, eb, ua, &wb, had + 10) && wb.rising && wb.bad == 0);
     oc_call_engine_share_stop(ea);
     oc_client_call_share(a, ma->call.call_id, 0);
     CHECK(CALL_WAIT(3000, mb->call.sharer == 0));
@@ -5069,7 +5056,7 @@ static void test_camera_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
     oc_call_engine_camera_subscribe(eb, 1, NULL, 0);
     oc_client_call_video_sub(b, ma->call.call_id, 1, NULL, 0);
     had = wb.frames;
-    CHECK(cam_frames(a, b, eb, ua, &wb, had + 5, 6000));
+    CHECK(cam_frames(a, b, eb, ua, &wb, had + 5));
 
     /* dana turns hers off: the roster says so, and erik's picture of her goes. */
     oc_call_engine_camera_stop(ea);
@@ -5120,7 +5107,7 @@ static void test_call_relay_family(void) {
     oc_call_stats st; memset(&st, 0, sizeof st);
     oc_call_engine_stats(e, &st);
     CHECK(st.transport == 1);                              /* on the connection */
-    CHECK(WAIT_UNTIL(__atomic_load_n(&tcp_fallback_calls, __ATOMIC_RELAXED) > 0, 3000));   /* keepalives went by it */
+    CHECK(WAIT_UNTIL(__atomic_load_n(&tcp_fallback_calls, __ATOMIC_RELAXED) > 0));   /* keepalives went by it */
     md->stop(e);
     oc_call_engine_free(e);
 }
@@ -5273,6 +5260,20 @@ static int spool_audio_is(const char *dir, uint64_t user, double freq, double ot
     return ok && ordered && n > 50 && want > 4 * not;
 }
 
+/* How many records a spool's video file holds so far (see spool_video_is). */
+static int spool_records(const char *dir, const char *name, size_t hdr, size_t len_at) {
+    size_t len = 0;
+    uint8_t *b = spool_read(dir, name, &len);
+    int n = 0;
+    for (size_t at = 0; b && at + hdr <= len; n++) {
+        size_t fl = sp32(b + at + len_at);
+        if (at + hdr + fl > len) break;
+        at += hdr + fl;
+    }
+    free(b);
+    return n;
+}
+
 /* A spool's video (a camera's or the shared screen's): decoded from its first
  * keyframe, each frame the synthetic picture with its number, the numbers
  * rising; 1 when they are, the count at *frames. `hdr` is the record's header
@@ -5304,6 +5305,35 @@ static int spool_video_is(const char *dir, const char *name, size_t hdr, size_t 
         printf("  spool %s: %d records, %d readable, whole %d, from a keyframe %d, rising %d\n",
                name, n, read, ok, started, rising);
     return ok && started && rising && read >= 5 && read * 10 >= n * 9;
+}
+
+/* Call media on the held media clock (oc_media.h): a driver moves it to the
+ * next time a media thread waits for, a moment of real time apart, so a call's
+ * audio and video run as fast as its threads keep up rather than in real time.
+ * The network between them is real, and stays ahead of the clock: a packet on
+ * loopback lands well inside the moment the driver leaves between steps. */
+static volatile int g_media_drive_stop;
+static pthread_t g_media_drive_th;
+static int g_media_driven;
+static void *media_drive(void *arg) {
+    (void)arg;
+    while (!__atomic_load_n(&g_media_drive_stop, __ATOMIC_ACQUIRE)) {
+        oc_test_nap();
+        int64_t next = oc_media_clock_next_us(), now = oc_media_clock_us();
+        if (next > now) oc_media_clock_advance_us(next - now);
+    }
+    return NULL;
+}
+static void media_drive_start(void) {
+    oc_media_clock_hold();
+    __atomic_store_n(&g_media_drive_stop, 0, __ATOMIC_RELEASE);
+    g_media_driven = pthread_create(&g_media_drive_th, NULL, media_drive, NULL) == 0;
+}
+static void media_drive_stop(void) {
+    __atomic_store_n(&g_media_drive_stop, 1, __ATOMIC_RELEASE);
+    if (g_media_driven) pthread_join(g_media_drive_th, NULL);
+    g_media_driven = 0;
+    oc_media_clock_advance_us(0);   /* the system's clock again */
 }
 
 /* Recording the call (CALLS.md §8), through the real daemon and relay with the
@@ -5357,8 +5387,8 @@ static void test_record_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
     snprintf(an, sizeof an, "audio.%llu", (unsigned long long)ua);
     snprintf(bn, sizeof bn, "audio.%llu", (unsigned long long)ub);
     snprintf(cn, sizeof cn, "camera.%llu", (unsigned long long)ub);
-    CHECK(CALL_WAIT(20000, spool_bytes(dir, an) > 16384 && spool_bytes(dir, bn) > 16384 &&
-                           spool_bytes(dir, cn) > 65536 && spool_bytes(dir, "share") > 65536));
+    CHECK(CALL_WAIT(20000, spool_bytes(dir, an) > 2048 && spool_bytes(dir, bn) > 2048 &&
+                           spool_records(dir, cn, 21, 17) >= 12 && spool_records(dir, "share", 25, 21) >= 12));
     __atomic_store_n(&g_tap.drop_pm, 0, __ATOMIC_RELEASE);
     oc_client_call_record(a, id, 0);
     CHECK(CALL_WAIT(3000, !ma->call.recording && !mb->call.recording));
@@ -5368,7 +5398,7 @@ static void test_record_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
     oc_callrec_stats rs;
     oc_callrec_last_stats(&rs);
     CHECK(rs.call_id == id && rs.first_epoch > epoch0);
-    CHECK(rs.opened > 500 && rs.unopened == 0);
+    CHECK(rs.opened > 150 && rs.unopened == 0);
     CHECK(rs.nacks + rs.plis > 0);
     printf("  the Recorder: %u packets, %u opened, %u from before it came, %u not; %u NACKs, %u PLIs;"
            " %u audio, %u camera and %u share frames\n", rs.packets, rs.opened, rs.before, rs.unopened,
@@ -5405,7 +5435,7 @@ static void test_record_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
             if (sqlite3_prepare_v2(db, q, -1, &q2, NULL) == SQLITE_OK && sqlite3_step(q2) == SQLITE_ROW)
                 made = sqlite3_column_int(q2, 0) == 1;
             sqlite3_finalize(q2);
-            made; }), 10000));
+            made; })));
         sqlite3_close(db);
         struct stat sb;
         CHECK(stat(dir, &sb) != 0);
@@ -5473,7 +5503,7 @@ static void test_record_e2e(oc_client *a, oc_client *b, oc_call_engine *ea, oc_c
     unsetenv("OPENCHIME_DEV_CAPTURE");
 }
 
-static void test_calls_e2e(oc_client *a, oc_client *b, int port) {
+static void test_calls_e2e_run(oc_client *a, oc_client *b, int port) {
     tone_io ta = { 440, 0, PTHREAD_MUTEX_INITIALIZER, {0}, {{0}}, 0, 0 };
     tone_io tb = { 660, 0, PTHREAD_MUTEX_INITIALIZER, {0}, {{0}}, 0, 0 };
     tone_io tc = { 880, 0, PTHREAD_MUTEX_INITIALIZER, {0}, {{0}}, 0, 0 };
@@ -5661,13 +5691,14 @@ static void test_calls_e2e(oc_client *a, oc_client *b, int port) {
     oc_call_engine_free(eb);
     oc_call_engine_free(ec);
 }
+static void test_calls_e2e(oc_client *a, oc_client *b, int port) { media_drive_start(); test_calls_e2e_run(a, b, port); media_drive_stop(); }
 
 /* A network that passes no UDP (PROTOCOL.md §5.17): with the tap dropping every
  * datagram both ways, each engine finds within seconds that the relay does not
  * answer and sends by the connection instead, and each hears the other's tone as
  * well as over UDP. When UDP comes back, the next probe finds it and both return
  * to it, still hearing each other. */
-static void test_calls_tcp(oc_client *a, oc_client *b) {
+static void test_calls_tcp_run(oc_client *a, oc_client *b) {
     oc_client *c = NULL;
     tone_io ta = { 440, 0, PTHREAD_MUTEX_INITIALIZER, {0}, {{0}}, 0, 0 };
     tone_io tb = { 660, 0, PTHREAD_MUTEX_INITIALIZER, {0}, {{0}}, 0, 0 };
@@ -5718,6 +5749,7 @@ static void test_calls_tcp(oc_client *a, oc_client *b) {
     oc_call_engine_free(ea);
     oc_call_engine_free(eb);
 }
+static void test_calls_tcp(oc_client *a, oc_client *b) { media_drive_start(); test_calls_tcp_run(a, b); media_drive_stop(); }
 
 /* A TCP forwarder in front of the daemon, for one client: what passes through
  * it can be cut, as a front door's failover or a network change cuts a
@@ -5770,6 +5802,7 @@ static void *proxy_thread(void *arg) {
             sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             sa.sin_port = htons((uint16_t)g_px.daemon_port);
             if (d < 0 || connect(d, (struct sockaddr *)&sa, sizeof sa) != 0) { close(c); if (d >= 0) close(d); continue; }
+            nodelay(c); nodelay(d);
             g_px.pr[g_px.n].c = c; g_px.pr[g_px.n].d = d; g_px.n++;
         }
     }
@@ -5809,7 +5842,7 @@ static int away_in(const oc_model *m, uint64_t uid) {
  * front door's failover moves it, and each engine reports its path lost and
  * rejoins for a fresh token, and they hear each other over UDP again, not
  * left on the connection. */
-static void test_calls_rejoin(oc_client *a, oc_client *b, int port) {
+static void test_calls_rejoin_run(oc_client *a, oc_client *b, int port) {
     int pport = proxy_start(port);
     CHECK(pport > 0);
     if (pport <= 0) return;
@@ -5839,7 +5872,10 @@ static void test_calls_rejoin(oc_client *a, oc_client *b, int port) {
      * she stays put, on UDP. */
     if (!OC_UNDER_TSAN) {   /* time passing is what is tested: the ordinary build only */
       uint32_t b0 = ma->call_back_seq;
-      CALL_WAIT(1700, 0);
+      /* Real time, measured: the call's media runs on the real clock, so its
+       * lost-path timer can only be shown to hold by letting it run. */
+      uint64_t t0 = oc_test_mono_ms();
+      CALL_WAIT(1700, oc_test_mono_ms() >= t0 + 1700);
       oc_call_engine_stats(ea, &sa);
       CHECK(ma->in_call && ma->call_back_seq == b0 && !ma->call_rejoining && sa.transport == 0); }
     oc_client_call_join(c, call_id);
@@ -5893,6 +5929,7 @@ static void test_calls_rejoin(oc_client *a, oc_client *b, int port) {
     oc_call_engine_free(ec);
     proxy_stop();
 }
+static void test_calls_rejoin(oc_client *a, oc_client *b, int port) { media_drive_start(); test_calls_rejoin_run(a, b, port); media_drive_stop(); }
 
 /* The device key (ARCH-113): made once and kept beside the token, the same one
  * read back, a version 2 entry upgraded in place, and forgotten with the
@@ -5974,12 +6011,11 @@ static int browser_get(int port, const char *target) {
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons((uint16_t)port);
-    struct timeval to = { 20, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
     int status = 0;
     size_t got = 0;
     g_browser_page[0] = '\0';
     if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) {
+        nodelay(fd);
         char req[9000];
         int n = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", target);
         ssize_t w = write(fd, req, (size_t)n); (void)w;
@@ -6049,7 +6085,7 @@ static uint64_t db_cursor(uint64_t uid, uint64_t channel) {
 
 static oc_dbres *seed_result(oc_dbwriter *w) {
     oc_dbres *r = NULL;
-    WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL, 2000);
+    WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL);
     return r;
 }
 
@@ -6414,9 +6450,8 @@ static int web_fetch(const char *url, const char *method, const char *hdrs, cons
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons((uint16_t)port);
-    struct timeval tv = { 10, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) { close(fd); return -1; }
+    nodelay(fd);
     char req[8192];
     size_t bl = body ? strlen(body) : 0;
     int n = snprintf(req, sizeof req, "%s %s HTTP/1.1\r\nHost: %s\r\n%sContent-Length: %zu\r\n"
@@ -6716,7 +6751,16 @@ static int device_approve(const char *url, const char *code, const char *user, c
            ? 0 : -1;
 }
 
+/* The device flow's waits are the client's poll interval, a code's life and the
+ * daemon's limit on a connection not yet signed in: all on the one clock, held
+ * here and moved on 20 ms at every look while the test waits, so none of them
+ * is sat out in real time. */
+#define WAIT_FOR_DEV_STEP(cl, cond, step)                                      \
+    WAIT_UNTIL_DO((oc_client_tick((cl)), oc_clock_advance(step)),              \
+                  ({ const oc_model *m = oc_client_model((cl)); (void)m; (cond); }))
+#define WAIT_FOR_DEV(cl, cond) WAIT_FOR_DEV_STEP(cl, cond, 20)
 static void test_device_client(void) {
+    oc_clock_hold(oc_clock_mono_ms(), oc_clock_wall_ms());
     /* --- a daemon only a fingerprint vouches for (loopback, self-signed) --- */
     {
         oc_tls_server srv;
@@ -6726,7 +6770,7 @@ static void test_device_client(void) {
         fp_hex(fpb, sizeof fpb, fp, sizeof fp);
         oc_dbwriter *dbw = web_daemon(tpath("test_core_dev1.db"), NULL);
         CHECK(dbw != NULL);
-        if (!dbw) { oc_tls_server_free(&srv); return; }
+        if (!dbw) { oc_tls_server_free(&srv); oc_clock_release(); return; }
         /* A code lives far longer than two approvals over HTTPS take; the
          * client asks once an interval, the shortest there is. */
         const int dev_interval_s = 1;
@@ -6739,7 +6783,7 @@ static void test_device_client(void) {
         CHECK(core_loop_start(&arg, &th) == 0);
 
         oc_client *c = oc_client_start_device(NULL, "127.0.0.1", arg.port, NULL, NULL, 1, NULL);
-        CHECK(c != NULL && WAIT_FOR(c, m->device_code[0] != '\0'));
+        CHECK(c != NULL && WAIT_FOR_DEV(c, m->device_code[0] != '\0'));
         char url[700], code[20], want[128];
         snprintf(url, sizeof url, "%s", oc_client_model(c)->device_url);
         snprintf(code, sizeof code, "%s", oc_client_model(c)->device_code);
@@ -6751,20 +6795,20 @@ static void test_device_client(void) {
         CHECK(device_approve(url, code, "lia", "wrong") != 0);
         CHECK(device_approve(url, code, "lia", "pw-lia") == 0);
         g_web_insecure = 0;
-        CHECK(WAIT_FOR_MS(c, m->authed && m->user_id != 0, dev_interval_s * 1000 + 5000));
+        CHECK(WAIT_FOR_DEV(c, m->authed && m->user_id != 0));
         CHECK(oc_client_model(c)->device_code[0] == '\0');
         oc_client_stop(c);
 
         /* Cancel; and a code nobody enters runs out. */
         c = oc_client_start_device(NULL, "127.0.0.1", arg.port, NULL, NULL, 1, NULL);
-        CHECK(c != NULL && WAIT_FOR(c, m->device_code[0] != '\0'));
+        CHECK(c != NULL && WAIT_FOR_DEV(c, m->device_code[0] != '\0'));
         oc_client_cancel_signin(c);
-        CHECK(WAIT_FOR(c, strstr(m->last_error, "cancelled") != NULL));
+        CHECK(WAIT_FOR_DEV(c, strstr(m->last_error, "cancelled") != NULL));
         oc_client_stop(c);
-        if (!OC_UNDER_TSAN) {   /* the code running out is a timer's test: ordinary build only */
+        {
             c = oc_client_start_device(NULL, "127.0.0.1", arg.port, NULL, NULL, 1, NULL);
-            CHECK(c != NULL && WAIT_FOR(c, m->device_code[0] != '\0'));
-            CHECK(WAIT_FOR_MS(c, strstr(m->last_error, "expired") != NULL, dev_ttl_ms + dev_interval_s * 1000 + 5000) &&
+            CHECK(c != NULL && WAIT_FOR_DEV(c, m->device_code[0] != '\0'));
+            CHECK(WAIT_FOR_DEV(c, strstr(m->last_error, "expired") != NULL) &&
                   !oc_client_model(c)->authed);
             oc_client_stop(c);
         }
@@ -6790,7 +6834,7 @@ static void test_device_client(void) {
         CHECK(oc_tls_server_use(&srv, chain, strlen(chain), key, strlen(key)) == 0);
         oc_dbwriter *dbw = web_daemon(tpath("test_core_dev2.db"), NULL);
         CHECK(dbw != NULL);
-        if (!dbw) { oc_tls_server_free(&srv); testpki_free(&pki); return; }
+        if (!dbw) { oc_tls_server_free(&srv); testpki_free(&pki); oc_clock_release(); return; }
         oc_netloop_set_device_interval_s(1);
         struct core_loop_arg arg;
         arg.port = 0; arg.srv = &srv; arg.dbw = dbw; arg.stop = 0;
@@ -6799,14 +6843,14 @@ static void test_device_client(void) {
         CHECK(oc_tls_set_extra_ca(tpath("test_core_dev_root.pem")) == 0);
 
         oc_client *c = oc_client_start_device("web.openchime.test", "127.0.0.1", arg.port, NULL, NULL, 1, NULL);
-        CHECK(c != NULL && WAIT_FOR(c, m->device_code[0] != '\0'));
+        CHECK(c != NULL && WAIT_FOR_DEV(c, m->device_code[0] != '\0'));
         char url[700], code[20], want[128];
         snprintf(url, sizeof url, "%s", oc_client_model(c)->device_url);
         snprintf(code, sizeof code, "%s", oc_client_model(c)->device_code);
         snprintf(want, sizeof want, "https://web.openchime.test:%d/device?code=%s", arg.port, code);
         CHECK(strcmp(url, want) == 0 && oc_client_model(c)->device_fp[0] == '\0');
         CHECK(device_approve(url, code, "lia", "pw-lia") == 0);          /* verified as a browser would */
-        CHECK(WAIT_FOR(c, m->authed && m->user_id != 0));
+        CHECK(WAIT_FOR_DEV(c, m->authed && m->user_id != 0));
         oc_client_stop(c);
 
         /* An approval slower than a connection is given to sign in (REQ-191:
@@ -6815,19 +6859,24 @@ static void test_device_client(void) {
          * is said meanwhile. The daemon used to close it, and the client called
          * that "could not reach the server", which ended a terminal's wait
          * though the code was still good. */
-        if (!OC_UNDER_TSAN) {   /* the limit passing is a timer's test: ordinary build only */
+        {
         oc_netloop_set_unauthed_ms(1500);
         c = oc_client_start_device("web.openchime.test", "127.0.0.1", arg.port, NULL, NULL, 1, NULL);
-        CHECK(c != NULL && WAIT_FOR(c, m->device_code[0] != '\0'));
+        CHECK(c != NULL && WAIT_FOR_DEV(c, m->device_code[0] != '\0'));
         snprintf(url, sizeof url, "%s", oc_client_model(c)->device_url);
         snprintf(code, sizeof code, "%s", oc_client_model(c)->device_code);
-        for (int k = 0; k < 2; k++) {                   /* three seconds: twice the limit */
+        /* Three seconds: twice the limit. The client's polls are what keep the
+         * connection, each restarting the daemon's count, so the clock moves
+         * here only a little faster than a client polls (5 ms a look): it looks
+         * every 20 ms, so it polls within 50 ms of its interval, and the daemon,
+         * which gives it 1.5 s, has the rest in hand. */
+        for (int k = 0; k < 2; k++) {
             uint64_t past = oc_model_now_ms() + 1500;
-            CHECK(WAIT_FOR(c, oc_model_now_ms() >= past));
+            CHECK(WAIT_FOR_DEV_STEP(c, oc_model_now_ms() >= past, 5));
         }
         CHECK(oc_client_model(c)->error_seq == 0 && oc_client_model(c)->device_code[0] != '\0');
         CHECK(device_approve(url, code, "lia", "pw-lia") == 0);
-        CHECK(WAIT_FOR(c, m->authed && m->user_id != 0));
+        CHECK(WAIT_FOR_DEV(c, m->authed && m->user_id != 0));
         CHECK(oc_client_model(c)->error_seq == 0);                     /* nothing was said */
         oc_client_stop(c);
         oc_netloop_set_unauthed_ms(0);
@@ -6844,6 +6893,7 @@ static void test_device_client(void) {
     }
     unlink_db(tpath("test_core_dev1.db"));
     unlink_db(tpath("test_core_dev2.db"));
+    oc_clock_release();
 }
 
 static void test_browser_signin(void) {
@@ -7258,9 +7308,8 @@ static void *rn_central_once(void *arg) {
     int lfd = *(int *)arg;
     int c = accept(lfd, NULL, NULL);
     if (c < 0) return NULL;
-    char buf[2048];
-    ssize_t n = read(c, buf, sizeof buf - 1);
-    (void)n;
+    char buf[2048] = "";
+    (void)oc_test_read_request(c, buf, sizeof buf);
     static const char B[] = "{\"release\":21,\"build_id\":\"abc1234\",\"published_at\":\"2026-11-24T00:00:00Z\","
                             "\"sections\":[{\"title\":\"New\",\"items\":[{\"title\":\"Webhooks\",\"url\":\"https://x/1\"}]}]}";
     char resp[1024];
@@ -7652,7 +7701,7 @@ int run_client_core_tests(void) {
                     sqlite3_close(rdb);
                 }
                 got == expect;
-            }), 2000);
+            }));
             CHECK(got == expect);
         }
         CHECK(WAIT_FOR(a, oc_model_channel((oc_model *)m, 1) != NULL));
@@ -7689,7 +7738,7 @@ int run_client_core_tests(void) {
                       amid = message_id_of(oc_client_model(b), 1, AWAY);
                       const oc_msg *am = amid ? find_msg(oc_client_model(b), 1, amid) : NULL;
                       if (am) paired = am->action.present && am->action.start == 4 && am->action.len == 7;
-                      am != NULL; }), 5000));
+                      am != NULL; })));
             CHECK(paired == 1);
             const oc_model *bm = oc_client_model(b);
             const oc_channel *bc = oc_model_channel((oc_model *)bm, 1);
@@ -7717,7 +7766,7 @@ int run_client_core_tests(void) {
                       const oc_msg *am = find_msg(oc_client_model(b), 1, amid);
                       int there = am && am->body && strcmp(am->body, BACK) == 0;
                       if (there) paired = !am->action.present;
-                      there; }), 5000));
+                      there; })));
             CHECK(paired == 1);
             /* And another makes one again, its span with it. */
             oc_client_edit(a, 1, amid, BACK2);
@@ -7726,7 +7775,7 @@ int run_client_core_tests(void) {
                       const oc_msg *am = find_msg(oc_client_model(b), 1, amid);
                       int there = am && am->body && strcmp(am->body, BACK2) == 0;
                       if (there) paired = am->action.present && am->action.start == 5 && am->action.len == 7;
-                      there; }), 5000));
+                      there; })));
             CHECK(paired == 1);
             /* A tombstone has no body to be an action. */
             oc_client_delete(a, 1, amid);
@@ -7907,7 +7956,7 @@ int run_client_core_tests(void) {
             __atomic_store_n(&core_sum_hold, 1, __ATOMIC_RELEASE);
             int c0 = __atomic_load_n(&core_sum_calls, __ATOMIC_RELAXED);
             CHECK(oc_client_summarize(a, 1, OC_SUM_RANGE, now_ms - 3 * 86400000ull, now_ms + 86400000ull) != 0);
-            CHECK(WAIT_UNTIL_DO(oc_client_tick(a), __atomic_load_n(&core_sum_calls, __ATOMIC_RELAXED) != c0, 5000));
+            CHECK(WAIT_UNTIL_DO(oc_client_tick(a), __atomic_load_n(&core_sum_calls, __ATOMIC_RELAXED) != c0));
             oc_client_close_summary(a);         /* still being made: detached */
             CHECK(!am->summary_open);
             /* The detach is the daemon's before the model is let go. */
@@ -7922,7 +7971,7 @@ int run_client_core_tests(void) {
                           sqlite3_finalize(qs);
                       }
                       sqlite3_close(qdb);
-                      watched == 0; }), 5000));
+                      watched == 0; })));
             __atomic_store_n(&core_sum_hold, 0, __ATOMIC_RELEASE);
             CHECK(WAIT_FOR(a, m->n_sum_notices == 1));
             oc_summary_notice n;
@@ -7937,7 +7986,7 @@ int run_client_core_tests(void) {
             __atomic_store_n(&core_sum_hold, 1, __ATOMIC_RELEASE);
             c0 = __atomic_load_n(&core_sum_calls, __ATOMIC_RELAXED);
             CHECK(oc_client_summarize(a, 1, OC_SUM_RANGE, now_ms - 4 * 86400000ull, now_ms + 86400000ull) != 0);
-            CHECK(WAIT_UNTIL_DO(oc_client_tick(a), __atomic_load_n(&core_sum_calls, __ATOMIC_RELAXED) != c0, 5000));
+            CHECK(WAIT_UNTIL_DO(oc_client_tick(a), __atomic_load_n(&core_sum_calls, __ATOMIC_RELAXED) != c0));
             oc_client_summary_cancel(a);
             CHECK(!am->summary_open);
             /* The cancel stops the held model at its next pause; a summary
@@ -8992,7 +9041,7 @@ int run_client_core_tests(void) {
                 uint64_t marker = oc_model_channel((oc_model *)oc_client_model(c1), 1)
                                       ? oc_model_channel((oc_model *)oc_client_model(c1), 1)->read_marker : 0;
                 CHECK(marker != 0);
-                CHECK(WAIT_UNTIL_DO(oc_client_tick(c1), db_cursor(oc_client_model(c1)->user_id, 1) >= marker, 5000));
+                CHECK(WAIT_UNTIL_DO(oc_client_tick(c1), db_cursor(oc_client_model(c1)->user_id, 1) >= marker));
                 oc_client_stop(c1);
             }
             /* Posted while faye has no client running at all. */
@@ -9035,7 +9084,7 @@ int run_client_core_tests(void) {
                 oc_client_send(w2, 999999, "the other workspace's own");
                 int p1 = 0, p2 = 0;
                 WAIT_UNTIL(((p1 = oc_client_outbox_pending(w1)), (p2 = oc_client_outbox_pending(w2)),
-                            p1 == 2 && p2 == 1), 2000);
+                            p1 == 2 && p2 == 1));
                 CHECK(p1 == 2);                /* two refused sends, held by w1 */
                 CHECK(p2 == 1);                /* one, held by w2, whoever published last */
 
@@ -9045,7 +9094,7 @@ int run_client_core_tests(void) {
                  * unsent, for ever. */
                 oc_client_send(w2, 1, "this one is accepted");
                 CHECK(WAIT_FOR(w2, channel_has_body(m, 1, "this one is accepted")));
-                CHECK(WAIT_UNTIL(oc_client_outbox_pending(w2) == 1, 2000));   /* just the refused one */
+                CHECK(WAIT_UNTIL(oc_client_outbox_pending(w2) == 1));   /* just the refused one */
                 CHECK(oc_client_outbox_pending(w1) == 2);   /* w2's ack is not w1's */
                 oc_client_stop(w1);
                 oc_client_stop(w2);

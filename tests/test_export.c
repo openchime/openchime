@@ -337,7 +337,7 @@ static void test_worker(void) {
     /* While a rendering runs nothing starts: the worker asks the gate, again and
      * again, and starts nothing. */
     CHECK(oc_export_worker_submit(w, 1, 7, 0xa1, "00000000000000a1", len) == 0);
-    CHECK(WAIT_UNTIL(atomic_load(&gate_asks) >= 3, 2000));
+    CHECK(WAIT_UNTIL(atomic_load(&gate_asks) >= 3));
     CHECK(oc_export_worker_started(w) == 0);
 
     /* The same video again joins it; a person's fourth is refused, another's is not. */
@@ -351,7 +351,7 @@ static void test_worker(void) {
     atomic_store(&gate_closed, 0);
     oc_export_result r1, r2, r3;
     memset(&r1, 0, sizeof r1); memset(&r2, 0, sizeof r2); memset(&r3, 0, sizeof r3);
-    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r1), 5000));
+    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r1)));
     struct pollfd pfd = { oc_export_worker_eventfd(w), POLLIN, 0 };
     CHECK(poll(&pfd, 1, 0) == 1);                          /* the net loop would have been woken */
     CHECK(r1.attachment_id == 0xa1 && r1.status == OC_EXPORT_OK && r1.n_req == 2);
@@ -363,9 +363,9 @@ static void test_worker(void) {
     oc_blob_reader *rd = oc_blob_get_begin(bs, r1.key, &stored);
     CHECK(rd && stored == r1.bytes && stored > 0);
     oc_blob_get_close(rd);
-    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r2), 5000));
+    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r2)));
     CHECK(r2.attachment_id == 0xa2 && r2.status == OC_EXPORT_OK && r2.n_req == 2);
-    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r3), 5000));
+    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r3)));
     CHECK(r3.attachment_id == 0xb3 && r3.status == OC_EXPORT_FAILED && r3.n_req == 1 && r3.key[0] == '\0');
     CHECK(oc_export_worker_started(w) == 3);               /* four videos asked for, three transcodes */
     CHECK(tmp_files(tmp) == 0);                            /* finished or failed, nothing left */
@@ -377,7 +377,7 @@ static void test_worker(void) {
     CHECK(oc_export_worker_submit(w, 7, 7, 0xa1, "00000000000000a1", len) == 0);
     oc_export_result r4;
     memset(&r4, 0, sizeof r4);
-    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r4), 5000));
+    CHECK(WAIT_UNTIL(oc_export_worker_next_result(w, &r4)));
     CHECK(r4.status == OC_EXPORT_OK);
     oc_export_result_free(&r4);
 
@@ -394,7 +394,7 @@ static void test_worker(void) {
 
 static oc_dbres *db_wait(oc_dbwriter *w) {
     oc_dbres *r = NULL;
-    (void)WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL, 5000);
+    (void)WAIT_UNTIL((r = oc_dbwriter_next_result(w)) != NULL);
     return r;
 }
 

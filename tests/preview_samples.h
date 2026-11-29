@@ -1,7 +1,6 @@
-/* Images made in memory for the image-preview tests (tests/test_preview.c) and
- * the decoders' place in the fuzz sweep (tests/test_fuzz.c), encoded with the
- * same libraries the daemon decodes with: no image file is checked in. Each
- * returns a heap buffer the caller frees, or NULL. */
+/* Images made in memory for the image-preview tests (tests/test_preview.c),
+ * encoded with the same libraries the daemon decodes with: no image file is
+ * checked in. Each returns a heap buffer the caller frees, or NULL. */
 #ifndef OC_TEST_PREVIEW_SAMPLES_H
 #define OC_TEST_PREVIEW_SAMPLES_H
 

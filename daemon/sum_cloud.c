@@ -29,6 +29,7 @@
  * asked before the request and during a wait: a request in flight is not
  * paused. */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "sum_engine.h"
 #include "sum_core.h"
 #include "https_client.h"
@@ -67,10 +68,9 @@ static const char *const QUIET[] = {
 };
 #define N_QUIET ((int)(sizeof QUIET / sizeof QUIET[0]))
 
+/* How long the call really took, and the CPU this thread spent. */
 static uint32_t now_ms(clockid_t c) {
-    struct timespec ts;
-    clock_gettime(c, &ts);
-    return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    return (uint32_t)((c == CLOCK_THREAD_CPUTIME_ID ? oc_clock_cpu_ns() : oc_clock_real_ns()) / 1000000u);
 }
 
 static void c_close(void *h) { (void)h; }

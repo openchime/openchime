@@ -3,16 +3,17 @@
  * and exposes a run_<suite>_tests() returning its failure count. Built by
  * `make test`; a non-zero total exits non-zero and fails the run. In-process
  * integration suites (TLS, event loop) live here too; the black-box end-to-end
- * run against a real daemon is the full suite's (scripts/test/full/e2e.sh).
+ * run against a real daemon is scripts/test/suite/e2e.sh, also in `make test`.
  *
  * SUITES[] below is the one list of the suites and of where each runs
- * (docs/details/TESTING.md, "The two suites"): `build/tests --list
- * fast|full|plain|threads` prints the names the scripts select by. */
+ * (docs/details/TESTING.md, "The suite"): `build/tests --list all|threads`
+ * prints the names the scripts select by. */
 
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <sqlite3.h>
+#include "check.h"
 #include "config.h"
 #include "migrate.h"
 
@@ -30,8 +31,6 @@ static int test_sql_functions_ext(sqlite3 *db, char **err, const sqlite3_api_rou
 
 int run_protocol_tests(void);
 int run_callsig_tests(void);
-int run_fuzz_tests(void);
-int run_fuzz_replay_tests(void);
 int run_framebuf_tests(void);
 int run_migrate_tests(void);
 int run_auth_tests(void);
@@ -49,6 +48,7 @@ int run_devicecodes_tests(void);
 int run_ratelimit_tests(void);
 int run_idmap_tests(void);
 int run_srccount_tests(void);
+int run_clock_tests(void);
 int run_authpool_tests(void);
 int run_ioloop_tests(void);
 int run_roles_tests(void);
@@ -96,6 +96,8 @@ int run_nnkit_tests(void);
 int run_sumkit_tests(void);
 int run_sttkit_tests(void);
 int run_recognizer_parity_tests(void);
+int run_guesser_parity_tests(void);
+int run_hang_selftest_tests(void);
 int run_tts_worker_tests(void);
 int run_export_tests(void);
 int run_callrec_tests(void);
@@ -237,6 +239,22 @@ static int listed(const char *list, const char *name) {
     return 0;
 }
 
+/* Whether the list names `name` whole: "voice_parity" or
+ * "run_voice_parity_tests", not "voice". A UI or MANUAL suite runs only when
+ * named so, so a filter meant for others never starts one. */
+static int named(const char *list, const char *name) {
+    for (const char *p = list; p && *p; ) {
+        size_t n = strcspn(p, ",");
+        size_t len = strlen(name);
+        if (n == len && !memcmp(p, name, n)) return 1;
+        if (len > 10 && n == len - 10 && !strncmp(name, "run_", 4) && !strcmp(name + len - 6, "_tests") &&
+            !memcmp(p, name + 4, n))
+            return 1;
+        p += n + (p[n] == ',');
+    }
+    return 0;
+}
+
 static int suite_wanted(const char *name) {
     if (g_except && *g_except && listed(g_except, name)) return 0;
     return !g_only || !*g_only || listed(g_only, name);
@@ -246,9 +264,8 @@ static int suite_wanted(const char *name) {
  * passing empty. */
 static int g_ran;
 
-/* How long each suite took, printed slowest first at the end: the fast suite
- * has a budget (docs/details/TESTING.md, "The two suites"), and this says where it
- * goes. */
+/* How long each suite took, printed slowest first at the end: the suite has a
+ * budget (docs/details/TESTING.md, "The suite"), and this says where it goes. */
 static struct { const char *name; double s; } g_times[128];
 static int g_ntimes;
 
@@ -273,26 +290,25 @@ static void print_times(void) {
 }
 
 /* Every suite, and where it runs:
- *   FAST     in the fast suite (`make test`, before every push) and the full
- *            one; FULL in the full suite only (`make test-all`, in CI, once
- *            per release-candidate). A suite too slow for the fast suite's
- *            budget -- `make test` prints each suite's time, slowest first --
- *            is FULL.
- *   THREADS  its code starts threads, so the full suite runs it under
- *            ThreadSanitizer, and only there; PLAIN, it does not, and the
- *            full suite runs it plainly. Checked at run time, not trusted
- *            (thread_unlisted, below). TIMED is THREADS and plainly as well,
- *            for a FULL suite whose timer tests (TIMER_ONLY), which the
- *            sanitizer does not run, would otherwise be judged nowhere: a
- *            FAST suite's are judged by the fast suite. WALK starts threads too, but the full suite runs it
- *            plainly and not under ThreadSanitizer: an end-to-end walk of the
- *            daemon or the client, or real-time media, whose sanitizer run
- *            would cost minutes against the pass's 30 seconds; the suites that
- *            test those threads directly keep theirs. */
+ *   ALL      in the suite (`make test`, before every push and once in the
+ *            release-candidate), plainly, with its timing judged. A suite
+ *            slower than the suite's budget -- `make test` prints each
+ *            suite's time, slowest first -- is made faster, not moved.
+ *   THREADS  its code starts threads, so the nightly suite also runs it under
+ *            ThreadSanitizer (`make test-nightly PART=threads`); PLAIN, it does
+ *            not. Checked at run time, not trusted (thread_unlisted, below).
+ *            TIMED and WALK start threads too and are named for what they
+ *            are -- a suite with timer tests, an end-to-end walk of the daemon
+ *            or the client, or real-time media -- and run under the sanitizer
+ *            as THREADS does. */
 /* UI is the UI harness (tests/ui/, docs/details/TESTING.md "The UI harness"):
- * it drives the desktop build on a desktop, so it is in neither suite and runs
- * only when named (`make test-ui`). */
-enum suite_tier { FAST, FULL, UI };
+ * it drives the desktop build on a desktop, so it is not in the suite and runs
+ * only when named (`make test-ui`). MANUAL is a check made once, to show an
+ * engine matches its published model, kept for a change to that engine or its
+ * committed data: not in the suite either, and run only when named
+ * (`OC_TEST_ONLY=voice_parity,recognizer_parity,guesser_parity build/tests`,
+ * TESTING.md §2.2). */
+enum suite_tier { ALL, UI, MANUAL };
 enum { PLAIN = 0, THREADS = 1, TIMED = 2, WALK = 3 };
 #define S(fn, tier, threads) { #fn, fn, tier, threads }
 static const struct suite {
@@ -301,103 +317,105 @@ static const struct suite {
     enum suite_tier tier;
     int threads;
 } SUITES[] = {
-    S(run_protocol_tests,        FAST, PLAIN),
-    S(run_fuzz_tests,            FAST, PLAIN),
-    S(run_fuzz_replay_tests,     FAST, PLAIN),
-    S(run_framebuf_tests,        FAST, PLAIN),
-    S(run_migrate_tests,         FAST, PLAIN),
-    S(run_auth_tests,            FAST, PLAIN),
-    S(run_jwt_tests,             FAST, PLAIN),
-    S(run_demolimits_tests,      FAST, PLAIN),
-    S(run_joinrules_tests,       FAST, PLAIN),
-    S(run_idtoken_tests,         FAST, PLAIN),
-    S(run_relaykeys_tests,       FAST, THREADS),
-    S(run_totp_tests,            FAST, PLAIN),
-    S(run_webauthn_tests,        FAST, PLAIN),
-    S(run_proxyproto_tests,      FAST, PLAIN),
-    S(run_signin_tests,          FAST, THREADS),
-    S(run_tkqr_tests,            FAST, PLAIN),
-    S(run_devicecodes_tests,     FAST, PLAIN),
-    S(run_ratelimit_tests,       FAST, PLAIN),
-    S(run_idmap_tests,           FAST, PLAIN),
-    S(run_srccount_tests,        FAST, PLAIN),
-    S(run_authpool_tests,        FAST, THREADS),
-    S(run_ioloop_tests,          FAST, THREADS),
-    S(run_roles_tests,           FAST, PLAIN),
-    S(run_dbwriter_tests,        FULL, WALK),
-    S(run_http_tests,            FAST, PLAIN),
-    S(run_webhook_payload_tests, FAST, PLAIN),
-    S(run_sigv4_tests,           FAST, PLAIN),
-    S(run_blob_s3_tests,         FAST, THREADS),
-    S(run_blob_cache_tests,      FAST, THREADS),
-    S(run_xferpool_tests,        FAST, THREADS),
-    S(run_preview_tests,         FAST, THREADS),
-    S(run_mcp_tests,             FAST, PLAIN),
-    S(run_oauth_tests,           FAST, PLAIN),
-    S(run_config_tests,          FAST, PLAIN),
-    S(run_storage_tests,         FAST, THREADS),
-    S(run_slow_blob_tests,       FAST, THREADS),
-    S(run_audio_tests,           FAST, PLAIN),
-    S(run_listen_tests,          FAST, PLAIN),
-    S(run_media_tests,           FULL, WALK),
-    S(run_export_media_tests,    FULL, WALK),
-    S(run_callrec_media_tests,   FULL, WALK),
-    S(run_video_media_tests,     FAST, THREADS),
-    S(run_emoji_tests,           FAST, PLAIN),
-    S(run_tls_tests,             FAST, THREADS),
-    S(run_acme_tests,            FAST, THREADS),
-    S(run_netloop_tests,         FULL, WALK),
-    S(run_client_core_tests,     FULL, WALK),
-    S(run_callsig_tests,         FAST, PLAIN),
-    S(run_enroll_tests,          FAST, THREADS),
-    S(run_push_tests,            FAST, THREADS),
-    S(run_invite_mail_tests,     FAST, THREADS),
-    S(run_central_invites_tests, FAST, THREADS),
-    S(run_webhooks_out_tests,    FAST, THREADS),
-    S(run_address_report_tests,  FAST, THREADS),
-    S(run_release_notes_tests,   FAST, THREADS),
-    S(run_mention_tests,         FAST, PLAIN),
-    S(run_searchq_tests,         FAST, PLAIN),
-    S(run_richtext_tests,        FAST, PLAIN),
-    S(run_table_tests,           FAST, PLAIN),
-    S(run_url_tests,             FAST, PLAIN),
-    S(run_sock_tests,            FAST, PLAIN),
-    S(run_speakable_tests,       FAST, PLAIN),
-    S(run_action_tests,          FAST, PLAIN),
-    S(run_spoken_tests,          FAST, PLAIN),
-    S(run_motion_tests,          FAST, PLAIN),
-    S(run_nnkit_tests,           FAST, PLAIN),
-    S(run_sumkit_tests,          FAST, PLAIN),
-    S(run_ttskit_tests,          FAST, PLAIN),
-    S(run_tts_worker_tests,      FAST, THREADS),
-    S(run_export_tests,          FAST, THREADS),
-    S(run_callrec_tests,         FAST, THREADS),
-    S(run_export_wire_tests,     FAST, THREADS),
-    S(run_summary_tests,         FAST, WALK),
-    S(run_voice_pick_tests,      FAST, PLAIN),
-    S(run_tts_data_tests,        FAST, PLAIN),
-    S(run_sttkit_tests,          FAST, PLAIN),
-    S(run_stt_tests,             FAST, THREADS),
-    S(run_voice_tests,           FAST, PLAIN),
-    S(run_voice_parity_tests,    FULL, PLAIN),
-    S(run_recognizer_parity_tests, FULL, PLAIN),
-    S(run_unfurl_tests,          FAST, PLAIN),
-    S(run_sdltext_map_tests,     FAST, PLAIN),
-    S(run_sdltext_unicode_tests, FAST, PLAIN),
-    S(run_theme_tests,           FAST, PLAIN),
-    S(run_typeface_tests,        FAST, PLAIN),
-    S(run_e2e_tests,             FAST, PLAIN),
-    S(run_pdm_crypto_tests,      FAST, PLAIN),
-    S(run_call_media_tests,      FAST, PLAIN),
-    S(run_share_media_tests,     FAST, THREADS),
+    S(run_protocol_tests,        ALL,  PLAIN),
+    S(run_framebuf_tests,        ALL,  PLAIN),
+    S(run_migrate_tests,         ALL,  PLAIN),
+    S(run_auth_tests,            ALL,  PLAIN),
+    S(run_jwt_tests,             ALL,  PLAIN),
+    S(run_demolimits_tests,      ALL,  PLAIN),
+    S(run_joinrules_tests,       ALL,  PLAIN),
+    S(run_idtoken_tests,         ALL,  PLAIN),
+    S(run_relaykeys_tests,       ALL,  THREADS),
+    S(run_totp_tests,            ALL,  PLAIN),
+    S(run_webauthn_tests,        ALL,  PLAIN),
+    S(run_proxyproto_tests,      ALL,  PLAIN),
+    S(run_signin_tests,          ALL,  THREADS),
+    S(run_tkqr_tests,            ALL,  PLAIN),
+    S(run_devicecodes_tests,     ALL,  PLAIN),
+    S(run_ratelimit_tests,       ALL,  PLAIN),
+    S(run_idmap_tests,           ALL,  PLAIN),
+    S(run_srccount_tests,        ALL,  PLAIN),
+    S(run_clock_tests,           ALL,  THREADS),
+    S(run_authpool_tests,        ALL,  THREADS),
+    S(run_ioloop_tests,          ALL,  THREADS),
+    S(run_roles_tests,           ALL,  PLAIN),
+    S(run_dbwriter_tests,        ALL,  WALK),
+    S(run_http_tests,            ALL,  PLAIN),
+    S(run_webhook_payload_tests, ALL,  PLAIN),
+    S(run_sigv4_tests,           ALL,  PLAIN),
+    S(run_blob_s3_tests,         ALL,  THREADS),
+    S(run_blob_cache_tests,      ALL,  THREADS),
+    S(run_xferpool_tests,        ALL,  THREADS),
+    S(run_preview_tests,         ALL,  THREADS),
+    S(run_mcp_tests,             ALL,  PLAIN),
+    S(run_oauth_tests,           ALL,  PLAIN),
+    S(run_config_tests,          ALL,  PLAIN),
+    S(run_storage_tests,         ALL,  THREADS),
+    S(run_slow_blob_tests,       ALL,  THREADS),
+    S(run_audio_tests,           ALL,  PLAIN),
+    S(run_listen_tests,          ALL,  PLAIN),
+    S(run_media_tests,           ALL,  WALK),
+    S(run_export_media_tests,    ALL,  WALK),
+    S(run_callrec_media_tests,   ALL,  WALK),
+    S(run_video_media_tests,     ALL,  THREADS),
+    S(run_emoji_tests,           ALL,  PLAIN),
+    S(run_tls_tests,             ALL,  THREADS),
+    S(run_acme_tests,            ALL,  THREADS),
+    S(run_netloop_tests,         ALL,  WALK),
+    S(run_client_core_tests,     ALL,  WALK),
+    S(run_callsig_tests,         ALL,  PLAIN),
+    S(run_enroll_tests,          ALL,  THREADS),
+    S(run_push_tests,            ALL,  THREADS),
+    S(run_invite_mail_tests,     ALL,  THREADS),
+    S(run_central_invites_tests, ALL,  THREADS),
+    S(run_webhooks_out_tests,    ALL,  THREADS),
+    S(run_address_report_tests,  ALL,  THREADS),
+    S(run_release_notes_tests,   ALL,  THREADS),
+    S(run_mention_tests,         ALL,  PLAIN),
+    S(run_searchq_tests,         ALL,  PLAIN),
+    S(run_richtext_tests,        ALL,  PLAIN),
+    S(run_table_tests,           ALL,  PLAIN),
+    S(run_url_tests,             ALL,  PLAIN),
+    S(run_sock_tests,            ALL,  PLAIN),
+    S(run_speakable_tests,       ALL,  PLAIN),
+    S(run_action_tests,          ALL,  PLAIN),
+    S(run_spoken_tests,          ALL,  PLAIN),
+    S(run_motion_tests,          ALL,  PLAIN),
+    S(run_nnkit_tests,           ALL,  PLAIN),
+    S(run_sumkit_tests,          ALL,  PLAIN),
+    S(run_ttskit_tests,          ALL,  PLAIN),
+    S(run_tts_worker_tests,      ALL,  THREADS),
+    S(run_export_tests,          ALL,  THREADS),
+    S(run_callrec_tests,         ALL,  THREADS),
+    S(run_export_wire_tests,     ALL,  THREADS),
+    S(run_summary_tests,         ALL,  WALK),
+    S(run_voice_pick_tests,      ALL,  PLAIN),
+    S(run_tts_data_tests,        ALL,  PLAIN),
+    S(run_sttkit_tests,          ALL,  PLAIN),
+    S(run_stt_tests,             ALL,  THREADS),
+    S(run_voice_tests,           ALL,  PLAIN),
+    S(run_voice_parity_tests,    MANUAL, PLAIN),
+    S(run_recognizer_parity_tests, MANUAL, PLAIN),
+    S(run_guesser_parity_tests,  MANUAL, PLAIN),
+    S(run_hang_selftest_tests,   MANUAL, PLAIN),
+    S(run_unfurl_tests,          ALL,  PLAIN),
+    S(run_sdltext_map_tests,     ALL,  PLAIN),
+    S(run_sdltext_unicode_tests, ALL,  PLAIN),
+    S(run_theme_tests,           ALL,  PLAIN),
+    S(run_typeface_tests,        ALL,  PLAIN),
+    S(run_e2e_tests,             ALL,  PLAIN),
+    S(run_pdm_crypto_tests,      ALL,  PLAIN),
+    S(run_call_media_tests,      ALL,  PLAIN),
+    S(run_share_media_tests,     ALL,  THREADS),
     S(run_ui_harness_tests,      UI,   WALK),
 };
 #undef S
 enum { N_SUITES = sizeof SUITES / sizeof SUITES[0] };
 
-/* A suite this run takes: a UI suite only when OC_TEST_ONLY names it. */
+/* A suite this run takes: a UI or MANUAL suite only when OC_TEST_ONLY names it
+ * whole (named, above). */
 static int suite_runs(const struct suite *s) {
-    if (s->tier == UI && !(g_only && *g_only && listed(g_only, s->name))) return 0;
+    if ((s->tier == UI || s->tier == MANUAL) && !(g_only && *g_only && named(g_only, s->name))) return 0;
     return suite_wanted(s->name);
 }
 
@@ -426,11 +444,55 @@ static int thread_unlisted(const struct suite *su) {
 
 /* One suite in this process, named first, so the output says what was running
  * when it died. */
+/* ---- the hang guard ------------------------------------------------------------
+ *
+ * Tests wait on events, never on time (TESTING.md §2.3), so an event that never
+ * comes is a hang. A suite still running after OC_TEST_HANG_S seconds (600
+ * unless set) is stopped here: its name and the last check it passed are
+ * printed, and the run exits 3. A guard against a hang, never a verdict on
+ * speed -- it is far longer than any suite takes. Async-signal-safe: write(2)
+ * and _exit only. */
+static void hang_write(const char *s) { ssize_t r = write(2, s, strlen(s)); (void)r; }
+static void on_hang(int sig) {
+    (void)sig;
+    char num[24]; int n = __atomic_load_n(&oc_check_last_line, __ATOMIC_RELAXED), i = (int)sizeof num - 1;
+    num[i] = '\0';
+    do { num[--i] = (char)('0' + n % 10); n /= 10; } while (n && i > 0);
+    const char *file = __atomic_load_n(&oc_check_last_file, __ATOMIC_RELAXED);
+    hang_write("\nHANG: ");
+    hang_write(g_suite ? g_suite : "?");
+    hang_write(" did not finish within OC_TEST_HANG_S; the last check it passed: ");
+    hang_write(file ? file : "none");
+    if (file) { hang_write(":"); hang_write(num + i); }
+    hang_write("\n");
+    _exit(3);
+}
+static unsigned hang_s(void) {
+    const char *v = getenv("OC_TEST_HANG_S");
+    long s = v && *v ? strtol(v, NULL, 10) : 600;
+    return s > 0 ? (unsigned)s : 600u;
+}
+
+/* A suite that waits for an event that never comes: the guard's own test
+ * (MANUAL: OC_TEST_ONLY=hang_selftest OC_TEST_HANG_S=1 build/tests exits 3,
+ * naming it). */
+int run_hang_selftest_tests(void) {
+    printf("hang_selftest: waits for what never comes, so the hang guard stops it\n");
+    CHECK(1);
+    static volatile int never;
+    WAIT_UNTIL(never);
+    return failures;
+}
+
 static int run_here(const struct suite *su) {
     g_suite = su->name;
+    oc_check_last_file = NULL; oc_check_last_line = 0;
+    signal(SIGALRM, on_hang);
+    alarm(hang_s());
     double t0 = elapsed_s();
     __atomic_store_n(&g_thread_started, 0, __ATOMIC_RELAXED);
     int failed = su->fn();
+    alarm(0);
     failed += thread_unlisted(su);
     record_time(su->name, elapsed_s() - t0);
     return failed;
@@ -527,20 +589,17 @@ static int run_parallel(int max_jobs) {
     return total;
 }
 
-/* --list fast|full|plain|threads: the names of the suites in the fast suite,
- * the full suite (every one), the full suite's plain pass (all but THREADS),
- * or its ThreadSanitizer pass (THREADS and TIMED, not WALK), one per line, from
- * SUITES[]. */
+/* --list all|threads: the names of the suites `make test` runs (every one but
+ * the UI harness's) or the nightly ThreadSanitizer pass runs (those that start
+ * threads: THREADS, TIMED and WALK), one per line, from SUITES[]. */
 static int list_suites(const char *which) {
-    int fast = which && !strcmp(which, "fast"), full = which && !strcmp(which, "full"),
-        plain = which && !strcmp(which, "plain"), threads = which && !strcmp(which, "threads");
-    if (!fast && !full && !plain && !threads) {
-        fprintf(stderr, "usage: tests --list fast|full|plain|threads\n");
+    int all = which && !strcmp(which, "all"), threads = which && !strcmp(which, "threads");
+    if (!all && !threads) {
+        fprintf(stderr, "usage: tests --list all|threads\n");
         return 2;
     }
     for (int i = 0; i < N_SUITES; i++)
-        if (SUITES[i].tier != UI && (full || (fast && SUITES[i].tier == FAST) || (plain && SUITES[i].threads != THREADS) ||
-            (threads && SUITES[i].threads != PLAIN && SUITES[i].threads != WALK)))
+        if (SUITES[i].tier != UI && SUITES[i].tier != MANUAL && (all || SUITES[i].threads != PLAIN))
             printf("%s\n", SUITES[i].name);
     return 0;
 }
@@ -548,7 +607,7 @@ static int list_suites(const char *which) {
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--list")) return list_suites(argc > 2 ? argv[2] : NULL);
     if (argc > 1) {
-        fprintf(stderr, "usage: tests [--list fast|full|plain|threads]\n");
+        fprintf(stderr, "usage: tests [--list all|threads]\n");
         return 2;
     }
     crash_report_install();

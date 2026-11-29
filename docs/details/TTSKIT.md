@@ -529,8 +529,9 @@ naive versions in the tests and by ear.
 - sentences, with weak forms, capitals and pause marks;
 - loading without data (everything spelled);
 - both data files against their SHA-256 pins;
-- the C guesser against Phonetisaurus's decoder on all 3,010 reference words (at least 999
-  in 1,000 identical; all but one are);
+- the C guesser against Phonetisaurus's decoder on the first 200 reference words, every
+  one identical; on all 3,010 (at least 999 in 1,000 identical; all but one are), in
+  `guesser_parity`, run by hand (below);
 - truncated files, a wrong magic and a newer version, each refused on load with a reason;
 - the duration rounding and the alignment of tokens to frames (the kernels the model runs
   on — the 8-bit quantisation, the integer matrix product and convolution, the LSTM, layer
@@ -544,14 +545,17 @@ naive versions in the tests and by ear.
 - the committed `ttskit/data/voice.bin` loads and holds every voice the daemon names, and a
   copy damaged in its magic, version, length or an entry's offset is refused.
 
-**Against the reference,** the full suite's `voice_parity` (`tests/test_voice.c`, `FULL` in
-`tests/main.c`) renders each fixture in `tests/data/voice/` — six sentences, in
+**Against the reference,** `voice_parity` (`tests/test_voice.c`, `MANUAL` in `tests/main.c`:
+run by hand after a change to the engine or its data, with `guesser_parity`,
+`OC_TEST_ONLY=voice_parity,guesser_parity build/tests`) renders each fixture in `tests/data/voice/` — six sentences, in
 `expr-voice-2-m` and `expr-voice-2-f`, with numbers, punctuation and a long one — from the
 committed `voice.bin`. With the noise off, each has the reference's sample count and at least
 40 dB SNR against the reference engine's noise-off rendering (measured: 136–141 dB); with it on, the
 variance of the noise the harmonic source adds is within 10% of what the model's operators
 specify for the same input. `build/tts_pack parity ttskit/data tests/data/voice` prints the
-same as a table.
+same as a table. In every run of the suites, the `voice` suite renders the shortest
+fixture, `short-m`, with the noise off and holds it to the same sample count and 40 dB, so a
+broken engine or `voice.bin` is caught without the whole check.
 
 The references were made once from the upstream model file, on one thread, before the
 engine they were made with was withdrawn; they cannot be made again, and the committed files

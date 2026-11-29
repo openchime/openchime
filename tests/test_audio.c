@@ -16,6 +16,7 @@
 #include "listen.h"
 #include "protocol.h"
 
+#include <fcntl.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -35,13 +36,11 @@ static void pump(oc_relay *r, int fd) {
 }
 
 /* The relay here is pumped on the test's own thread, so anything it forwards is
- * on the receiving socket before the test reads: a read that finds nothing in
- * 50 ms has found nothing, and a read that must find something finds it at
- * once. */
+ * on the receiving socket before the test reads: the sockets do not wait, and a
+ * read that finds nothing has found nothing. */
 static int mk_client(void) {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    struct timeval tv = { 0, 50000 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    if (fd >= 0) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     return fd;
 }
 
@@ -519,8 +518,7 @@ static int stream_tests(void) {
 static int mk_connected(int family, const struct sockaddr *to, socklen_t tolen) {
     int fd = socket(family, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
-    struct timeval tv = { 0, 50000 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);   /* as mk_client's */
     if (connect(fd, to, tolen) != 0) { close(fd); return -1; }
     return fd;
 }

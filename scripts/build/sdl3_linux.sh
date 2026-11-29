@@ -22,10 +22,11 @@
 # headers are then the sysroot's, found by pkg-config inside it; the programs
 # the build runs (wayland-scanner) are still the machine's.
 set -euo pipefail
-# One compile at a time (docs/details/TESTING.md, "One build at a time"): the build below
-# is given a literal one on its own command line, and no -j of a calling make
+# The machine's compile count (docs/details/TESTING.md, "One build at a time"): the
+# build below is given it on its own command line, and no -j of a calling make
 # reaches it through the environment.
 unset MAKEFLAGS MFLAGS
+JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile count (jobs.sh)
 
 # The version committed in third_party/SDL3; the build directory carries it.
 SDL3_VERSION=3.4.14
@@ -80,7 +81,7 @@ if [ ! -f "${DEST}/lib/libSDL3.a" ]; then
       exit 1
     }
   done
-  cmake --build "${DEST}/build" -j1 >> "${DEST}/cmake.log" 2>&1 \
+  cmake --build "${DEST}/build" -j"$JOBS" >> "${DEST}/cmake.log" 2>&1 \
     || { echo "build_sdl3_linux: building failed; see third_party/${DEST}/cmake.log" >&2; exit 1; }
   cmake --install "${DEST}/build" >> "${DEST}/cmake.log" 2>&1
 fi

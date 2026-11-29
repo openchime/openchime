@@ -7,10 +7,11 @@
 # so the committed source is only read. Gitignored output; reproduced by this
 # script.
 set -euo pipefail
-# One compile at a time (docs/details/TESTING.md, "One build at a time"): the build below
-# is given a literal one on its own command line, and no -j of a calling make
+# The machine's compile count (docs/details/TESTING.md, "One build at a time"): the
+# build below is given it on its own command line, and no -j of a calling make
 # reaches it through the environment.
 unset MAKEFLAGS MFLAGS
+JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile count (jobs.sh)
 
 # The version committed in third_party/SDL3; the build directory carries it.
 SDL3_VERSION=3.4.14
@@ -44,7 +45,7 @@ EOF
     -DCMAKE_BUILD_TYPE=Release \
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
     -DCMAKE_INSTALL_PREFIX="$(pwd)/${DEST}" >/dev/null
-  cmake --build "${DEST}/build" -j1 >/dev/null
+  cmake --build "${DEST}/build" -j"$JOBS" >/dev/null
   cmake --install "${DEST}/build" >/dev/null
 fi
 

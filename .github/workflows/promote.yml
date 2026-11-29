@@ -98,7 +98,7 @@ jobs:
           mkdir -p "$tree"
           git archive "$TO" | tar -x -C "$tree"
           # A main from before the policy checks moved to scripts/policy/ has
-          # its copy among the fast suite's old source checks.
+          # its copy among the suite's old source checks.
           refs=./scripts/policy/refs.sh
           [ -f "$tree/$refs" ] || refs=./scripts/test/local/refs.sh
           (cd "$tree" && sh "$refs")

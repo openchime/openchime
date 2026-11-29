@@ -4,6 +4,7 @@
  * acked. Runs the non-blocking epoll server (with a real DB-writer thread) in a
  * thread and drives it with blocking TLS clients. */
 
+#include "clock.h"
 #include "callrec_render.h"   /* the stand-in codecs (CALLS.md §8) */
 #include "netloop.h"
 #include "enroll.h"        /* the address proof (AUTH.md §3.6) */
@@ -37,6 +38,7 @@
 #include "release_notes.h" /* the clients' release notes (PROTOCOL.md §5.16r) */
 #include "blobstore.h"
 #include "oc_mp4.h"
+#include <errno.h>
 #include <poll.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/sha256.h>
@@ -51,6 +53,7 @@
 #include <arpa/inet.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
@@ -122,17 +125,29 @@ static int udp_recv_audio(int fd, uint64_t *sender, uint16_t *seq, char *out, si
     memcpy(out, pkt + OC_AUDIO_S2C_HDR, pl);
     return (int)pl;
 }
-static void udp_timeout(int fd, int ms) {
-    struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+/* The datagrams the kernel has dropped at the UDP socket bound to `port` on
+ * loopback (its receive queue full), from /proc/net/udp's drops column; 0
+ * where that is not there to read. */
+static uint64_t udp_drops(uint16_t port) {
+    FILE *f = fopen("/proc/net/udp", "r");
+    if (!f) return 0;
+    char line[512], want[16];
+    snprintf(want, sizeof want, ":%04X ", port);
+    uint64_t drops = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *local = strchr(line, ':');
+        if (!local || !(local = strchr(local + 1, ':')) || strncmp(local, want, strlen(want)) != 0) continue;
+        char *last = strrchr(line, ' ');
+        while (last && last > line && (last[1] == '\n' || last[1] == '\0')) { *last = '\0'; last = strrchr(line, ' '); }
+        if (last) drops += strtoull(last + 1, NULL, 10);
+    }
+    fclose(f);
+    return drops;
 }
+
 
 static int mk_udp_client(void) {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    udp_timeout(fd, 1000);   /* 1 s -- a generous ceiling for the audio relay
-                              * round-trip under CI load (loopback UDP doesn't
-                              * drop); a read waits this long only when nothing
-                              * comes, which a check here never expects */
     return fd;
 }
 
@@ -177,7 +192,7 @@ static int start_loop(struct loop_arg *a, pthread_t *th, oc_tls_server *srv, oc_
     oc_netloop_view *v = &a->view;
     int up = WAIT_UNTIL(__atomic_load_n(&v->ended, __ATOMIC_ACQUIRE) ||
                         (__atomic_load_n(&v->proto_port, __ATOMIC_ACQUIRE) &&
-                         (!health || __atomic_load_n(&v->health_port, __ATOMIC_ACQUIRE))), 10000);
+                         (!health || __atomic_load_n(&v->health_port, __ATOMIC_ACQUIRE))));
     if (!up || __atomic_load_n(&v->ended, __ATOMIC_ACQUIRE)) return 0;
     a->port = __atomic_load_n(&v->proto_port, __ATOMIC_ACQUIRE);
     return a->port;
@@ -215,7 +230,11 @@ static oc_tls_status handshake_blocking(oc_tls_conn *c) {
 static int try_connect(int *fd, const struct sockaddr *addr, socklen_t alen) {
     int s = socket(addr->sa_family, SOCK_STREAM, 0);
     if (s < 0) return 0;
-    if (connect(s, addr, alen) == 0) { *fd = s; return 1; }
+    if (connect(s, addr, alen) == 0) {
+        int one = 1;   /* as a client's: a small write goes now, not after the last one's ACK */
+        if (addr->sa_family == AF_INET || addr->sa_family == AF_INET6) setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        *fd = s; return 1;
+    }
     close(s);
     return 0;
 }
@@ -242,19 +261,11 @@ static int client_open_with(client *c, int port, const uint8_t *pin,
     /* The loop listens before a test is given its port (start_loop), so a
      * refused connect is not "not up yet"; the short deadline only rides out
      * a full backlog. */
-    WAIT_UNTIL(try_connect(&c->fd, (struct sockaddr *)&addr, alen), 2000);
+    WAIT_UNTIL(try_connect(&c->fd, (struct sockaddr *)&addr, alen));
     if (c->fd < 0) return -1;
-    /* A READ DEADLINE, so a missing frame fails this suite instead of hanging
-     * it. Learned the hard way: a schema change broke an upsert on the daemon
-     * side, the reply never came, and a blocking read turned a one-line bug
-     * into a twenty-minute hang with no output — the least useful failure mode
-     * a test can have. 20 s is far longer than any legitimate wait here (the
-     * slowest case is the concurrent-load client's TLS handshake) and far
-     * shorter than a person's patience. */
-    {
-        struct timeval tv = { 20, 0 };
-        setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    }
+    /* Reads block until their frame comes. A frame that never comes is a hang,
+     * which the runner stops, naming the suite and the last check it passed
+     * (tests/main.c), rather than a twenty-minute silence. */
     if (prefix && write(c->fd, prefix, prefix_len) != (ssize_t)prefix_len) return -1;
     /* Concurrent TLS setup across threads (test_concurrent_load opens 8 clients
      * at once) is safe: the vendored mbedTLS is built with MBEDTLS_THREADING. */
@@ -286,12 +297,8 @@ static int http_client_open(client *c, int port, const uint8_t *pin) {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)port);
     c->fd = -1;
-    WAIT_UNTIL(try_connect(&c->fd, (struct sockaddr *)&addr, sizeof addr), 2000);   /* as client_open_with */
+    WAIT_UNTIL(try_connect(&c->fd, (struct sockaddr *)&addr, sizeof addr));   /* as client_open_with */
     if (c->fd < 0) return -1;
-    {
-        struct timeval tv = { 20, 0 };   /* the suite's read deadline, as client_open's */
-        setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    }
     if (oc_tls_client_init_ex(&c->cli, pin, http_alpn) != 0) return -1;
     if (oc_tls_conn_init(&c->conn, &c->cli.conf, c->fd) != 0) return -1;
     if (handshake_blocking(&c->conn) != OC_TLS_OK) return -1;
@@ -1593,25 +1600,17 @@ static void wait_presence_dnd(client *c, uint64_t of_user, int want) {
     oc_header hdr; oc_rbuf p;
     /* The schedule half is announced by the maintenance TICK, not by the frame
      * that changed it, so this reads until the answer arrives; presence frames
-     * for other users and other transitions can legitimately precede it.
-     *
-     * With a receive deadline, because the failure being guarded against is a
-     * frame that never comes — and a test that blocks forever on that reports a
-     * hung suite rather than a broken assertion, which is the harder of the two
-     * to read. Five seconds is many times the tick's own 500 ms. */
-    struct timeval tv = { 5, 0 };
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+     * for other users and other transitions can legitimately precede it. A
+     * frame that never comes is a hang, which the runner names. */
     int got = 0;
-    for (int i = 0; i < 40; i++) {
-        if (read_frame_raw(c, &hdr, &p) != 0) break;      /* timed out or closed */
+    for (;;) {
+        if (read_frame_raw(c, &hdr, &p) != 0) break;      /* closed */
         if (hdr.msg_type != OC_MSG_PRESENCE_UPDATE) continue;
         oc_presence_update pu;
         CHECK(oc_decode_presence_update(&p, &pu) == OC_OK);
         if (pu.user_id != of_user) continue;
         if (pu.dnd == (want ? 1 : 0)) { got = 1; break; }
     }
-    tv.tv_sec = 0;
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     CHECK(got);   /* no PRESENCE_UPDATE carrying the expected dnd bit */
 }
 
@@ -1650,21 +1649,17 @@ static void set_snooze(client *c, uint32_t minutes) {
 
 /* Read receipts (REQ-090): a member who stops sharing has their read
  * position kept from the others and still sees theirs; turning it back on
- * shows only what is read from then. Within `ms`, the next READ_CURSOR about
- * `of_user` (1), or none (0). */
-static int await_cursor(client *c, uint64_t of_user, int ms, uint64_t *mid) {
-    struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+ * shows only what is read from then. The next READ_CURSOR about `of_user`
+ * (1), or 0 if the connection ends first. */
+static int await_cursor(client *c, uint64_t of_user, uint64_t *mid) {
     int got = 0;
     oc_header hdr; oc_rbuf p;
-    for (int i = 0; i < 40 && !got; i++) {
+    while (!got) {
         if (read_frame_raw(c, &hdr, &p) != 0) break;
         if (hdr.msg_type != OC_MSG_READ_CURSOR) continue;
         oc_read_cursor rc;
         if (oc_decode_read_cursor(&p, &rc) == OC_OK && rc.user_id == of_user) { got = 1; if (mid) *mid = rc.message_id; }
     }
-    tv.tv_sec = 0; tv.tv_usec = 0;
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     return got;
 }
 static uint64_t rr_send(client *c, uint8_t tag, const char *body) {
@@ -1708,31 +1703,31 @@ static void test_read_receipts(int port, const uint8_t *pin) {
     uint64_t m1 = rr_send(&a, 0x71, "one");
     rr_ack(&b, m1);
     uint64_t seen = 0;
-    CHECK(await_cursor(&a, ub, 3000, &seen) && seen == m1);
+    CHECK(await_cursor(&a, ub, &seen) && seen == m1);
 
     /* bob stops sharing: his next read does not reach alice... */
     rr_share(&b, 0);
     uint64_t m2 = rr_send(&a, 0x72, "two");
     rr_ack(&b, m2);
-    CHECK(!await_cursor(&a, ub, 700, NULL));
     /* ...and he still sees hers. */
     rr_ack(&a, m2);
-    CHECK(await_cursor(&b, ua, 3000, &seen) && seen == m2);
+    CHECK(await_cursor(&b, ua, &seen) && seen == m2);
 
     /* bob shares again: alice's next read is not answered with his read from
      * before he did, and his next one reaches her. */
     rr_share(&b, 1);
     uint64_t m3 = rr_send(&a, 0x73, "three");
     rr_ack(&a, m3);
-    CHECK(!await_cursor(&a, ub, 700, NULL));
     {   /* a read counts once recorded after sharing began, to the millisecond */
         struct timespec t0, t1;
         clock_gettime(CLOCK_REALTIME, &t0);
         CHECK(WAIT_UNTIL((clock_gettime(CLOCK_REALTIME, &t1), t1.tv_sec * 1000 + t1.tv_nsec / 1000000 >
-                                                         t0.tv_sec * 1000 + t0.tv_nsec / 1000000), 1000));
+                                                         t0.tv_sec * 1000 + t0.tv_nsec / 1000000)));
     }
     rr_ack(&b, m3);
-    CHECK(await_cursor(&a, ub, 3000, &seen) && seen == m3);
+    /* The first of bob's reads alice is told of since m1 is m3: neither the one
+     * he made unshared nor the old one answering hers came before it. */
+    CHECK(await_cursor(&a, ub, &seen) && seen == m3);
 
     client_close(&a);
     client_close(&b);
@@ -1946,7 +1941,7 @@ static void test_upload_restarted(int port, const uint8_t *pin, oc_dbwriter *dbw
     memset(second.idem, 0xB2, OC_IDEM_SIZE);
     oc_wbuf_init(&w, fbuf, OC_MAX_FRAME_SIZE);
     CHECK(oc_encode_upload_begin(&w, OC_PROTOCOL_VERSION, &second) == OC_OK && send_frame(&a, fbuf, w.len) == 0);
-    CHECK(WAIT_UNTIL(oc_dbwriter_jobs_waiting(dbw, OC_JOB_ATTACH_CREATE) >= 2, 5000));
+    CHECK(WAIT_UNTIL(oc_dbwriter_jobs_waiting(dbw, OC_JOB_ATTACH_CREATE) >= 2));
     CHECK(oc_dbwriter_jobs_waiting(dbw, OC_JOB_ATTACH_CREATE) == 2);   /* both asked, neither answered */
     oc_dbwriter_hold(dbw, 0);
 
@@ -1989,7 +1984,7 @@ static void test_upload_restarted(int port, const uint8_t *pin, oc_dbwriter *dbw
     memset(second.idem, 0xB4, OC_IDEM_SIZE);
     oc_wbuf_init(&w, fbuf, OC_MAX_FRAME_SIZE);
     CHECK(oc_encode_upload_begin(&w, OC_PROTOCOL_VERSION, &second) == OC_OK && send_frame(&a, fbuf, w.len) == 0);
-    CHECK(WAIT_UNTIL(oc_dbwriter_jobs_waiting(dbw, OC_JOB_ATTACH_CREATE) >= 2, 5000));
+    CHECK(WAIT_UNTIL(oc_dbwriter_jobs_waiting(dbw, OC_JOB_ATTACH_CREATE) >= 2));
     CHECK(oc_dbwriter_jobs_waiting(dbw, OC_JOB_ATTACH_CREATE) == 2);
     oc_dbwriter_hold(dbw, 0);
     CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OC_MSG_UPLOAD_READY);
@@ -2012,7 +2007,7 @@ static const char *stub_voice_label(int v) { return v % 2 == 0 ? "Test Low" : "T
 static int stub_say(void *e, const char *segment, int voice, float **pcm, size_t *n,
                     char *err, size_t cap) {
     (void)e; (void)voice; (void)err; (void)cap;
-    WAIT_UNTIL(!__atomic_load_n(&g_stub_hold, __ATOMIC_ACQUIRE), 60000);   /* the test's gate */
+    WAIT_UNTIL(!__atomic_load_n(&g_stub_hold, __ATOMIC_ACQUIRE));   /* the test's gate */
     __sync_fetch_and_add(&g_stub_says, 1);
     size_t samples = strlen(segment) * 240;   /* 10 ms a character at 24 kHz */
     *pcm = malloc(samples * sizeof **pcm);
@@ -2153,7 +2148,7 @@ static void test_read_aloud_store_window(int port, const uint8_t *pin, oc_dbwrit
     CHECK(fetch_audio(&a, mids[0], NULL, &code) == first_bytes && code == 0);
     CHECK(g_stub_says == rendered);                                   /* kept, though the oldest */
     oc_dbwriter_hold(dbw, 0);
-    CHECK(WAIT_UNTIL(oc_dbwriter_jobs_waiting(dbw, OC_JOB_TTS_STORE) == 0, 5000));
+    CHECK(WAIT_UNTIL(oc_dbwriter_jobs_waiting(dbw, OC_JOB_TTS_STORE) == 0));
     CHECK(fetch_audio(&a, mids[0], NULL, &code) == first_bytes && code == 0);
     CHECK(fetch_audio(&a, mids[N - 1], NULL, &code) > 0 && code == 0);
     CHECK(g_stub_says == rendered);                                   /* and from its row after */
@@ -2250,7 +2245,7 @@ static void test_read_aloud_vertical(int port, const uint8_t *pin) {
      * background, through this same stub. Everything below counts renders, so let
      * the warming finish first: on a slow runner it otherwise lands between a
      * "before" and an "after" and reads as a cache that does not cache. */
-    CHECK(WAIT_UNTIL(g_stub_says >= STUB_TTS.voices, 10000));
+    CHECK(WAIT_UNTIL(g_stub_says >= STUB_TTS.voices));
 
     uint64_t mid = say_something(&a, OC_DEFAULT_CHANNEL, "Deploy finished. Logs are clean.", 0xB1);
     CHECK(mid != 0);
@@ -2371,7 +2366,7 @@ static int stt_stub_hear(void *e, const int16_t *pcm, size_t n, char **text, cha
     if (code == 1) snprintf(buf, sizeof buf, "segment %d at bob", marker);
     if (code == 4) {                          /* slow: still being heard when its speaker leaves */
         __atomic_store_n(&g_stt_slow_in, 1, __ATOMIC_RELEASE);
-        WAIT_UNTIL(__atomic_load_n(&g_stt_slow_release, __ATOMIC_ACQUIRE), 30000);
+        WAIT_UNTIL(__atomic_load_n(&g_stt_slow_release, __ATOMIC_ACQUIRE));
         snprintf(buf, sizeof buf, "late words %d", marker);
     }
     *text = strdup(buf);
@@ -2607,10 +2602,10 @@ static void test_voice_input_vertical(int port, const uint8_t *pin) {
         __atomic_store_n(&g_stt_slow_in, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_stt_slow_release, 0, __ATOMIC_RELEASE);
         stt_send(&c, 11, OC_STT_MODE_FREE, OC_DEFAULT_CHANNEL, 0, 0x6B, 4000, 4, 1);
-        CHECK(WAIT_UNTIL(__atomic_load_n(&g_stt_slow_in, __ATOMIC_ACQUIRE), 5000));   /* being heard */
+        CHECK(WAIT_UNTIL(__atomic_load_n(&g_stt_slow_in, __ATOMIC_ACQUIRE)));   /* being heard */
         int open_before = loop_conns(g_main);
         client_close(&c);
-        CHECK(WAIT_UNTIL(loop_conns(g_main) < open_before, 5000));   /* the close is seen while it is heard */
+        CHECK(WAIT_UNTIL(loop_conns(g_main) < open_before));   /* the close is seen while it is heard */
         __atomic_store_n(&g_stt_slow_release, 1, __ATOMIC_RELEASE);
         char bodies[256] = "";
         stt_send(&a, 12, OC_STT_MODE_FREE, OC_DEFAULT_CHANNEL, 0, 0x6C, 4000, 1, 12);
@@ -2681,14 +2676,9 @@ static int token_of(const char *resp, char *tok, size_t cap) {
     return 1;
 }
 
-/* Whether the daemon closed `c`: 1 when the stream ends within `secs`, 0 when
- * it is still open (the read only timed out). Frames on the way are skipped.
- * A close the test expects gets PEER_CLOSES, long enough for a loaded machine
- * and over as soon as it happens; that a connection stays open is peer_open's. */
-enum { PEER_CLOSES = 30 };
-static int peer_closed(client *c, int secs) {
-    struct timeval tv = { secs, 0 };
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+/* That the daemon closes `c`: 1 once its stream ends, frames on the way
+ * skipped. That a connection stays open is peer_open's. */
+static int peer_closed(client *c) {
     int closed = -1;
     while (closed < 0) {
         const uint8_t *frame; size_t flen;
@@ -2697,11 +2687,9 @@ static int peer_closed(client *c, int secs) {
         if (r < 0) { closed = 1; break; }
         uint8_t buf[4096]; size_t n = 0;
         oc_tls_status st = oc_tls_read(&c->conn, buf, sizeof buf, &n);
-        if (st == OC_TLS_WANT_READ) closed = 0;
-        else if (st != OC_TLS_OK || oc_framebuf_push(&c->fb, buf, n) != 0) closed = 1;
+        if (st == OC_TLS_WANT_READ || st == OC_TLS_WANT_WRITE) continue;
+        if (st != OC_TLS_OK || oc_framebuf_push(&c->fb, buf, n) != 0) closed = 1;
     }
-    tv.tv_sec = 20;
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     return closed;
 }
 
@@ -2729,8 +2717,8 @@ static void test_deactivate_self_wire(void) {
     CHECK(client_open(&b, port, pin) == 0 && do_handshake(&b) == 0 && do_auth(&b, "dana", "pw-dana", &ub) == 0);
     uint8_t buf[16]; oc_wbuf w; oc_wbuf_init(&w, buf, sizeof buf);
     CHECK(oc_encode_deactivate_self(&w, OC_PROTOCOL_VERSION) == OC_OK && send_frame(&a, buf, w.len) == 0);
-    CHECK(peer_closed(&a, PEER_CLOSES) == 1);
-    CHECK(peer_closed(&b, PEER_CLOSES) == 1);   /* her other device too */
+    CHECK(peer_closed(&a) == 1);
+    CHECK(peer_closed(&b) == 1);   /* her other device too */
     client_close(&a);
     client_close(&b);
     client c2;
@@ -3018,7 +3006,7 @@ static void test_revoke_one_session(int port, const uint8_t *pin) {
     oc_wbuf_init(&w, buf, sizeof buf);
     rs.session_id = other;
     CHECK(oc_encode_revoke_session(&w, OC_PROTOCOL_VERSION, &rs) == OC_OK && write_all(&a.conn, buf, w.len) == 0);
-    CHECK(peer_closed(&b, PEER_CLOSES) == 1);
+    CHECK(peer_closed(&b) == 1);
     CHECK(session_list_read(&a, ids, 8, &mine) == 1 && mine == 0);
     client_close(&b);
 
@@ -3034,7 +3022,7 @@ static void test_revoke_one_session(int port, const uint8_t *pin) {
                        NULL, NULL, NULL) == SQLITE_OK);
     oc_netloop_advance_clock_ms(400);                  /* the 300 ms interval is up */
     CHECK(session_ids(&a, ids, 8, &mine) == 2);         /* a frame: a is in use */
-    CHECK(WAIT_UNTIL(sid_sessions_seen(db) >= 1, 4000));
+    CHECK(WAIT_UNTIL(sid_sessions_seen(db) >= 1));
     CHECK(sid_sessions_seen(db) == 1);                   /* a's, and not the idle one's */
     sqlite3_close(db);
     oc_netloop_set_seen_ms(0);
@@ -3080,7 +3068,7 @@ static void test_unauthed_closed(int port, const uint8_t *pin) {
         oc_auth au = { OC_AUTH_OIDC, oc_slice_str("local"), oc_slice_str("eyJ.not.issued"), oc_slice_str("v"), { NULL, 0 } };
         CHECK(oc_encode_auth(&w, OC_PROTOCOL_VERSION, &au) == OC_OK && write_all(&a.conn, buf, w.len) == 0);
     }
-    CHECK(peer_closed(&a, PEER_CLOSES) == 1);
+    CHECK(peer_closed(&a) == 1);
     client_close(&a);
 
     /* The close is long against the TLS, the sign-in page and the password
@@ -3094,8 +3082,8 @@ static void test_unauthed_closed(int port, const uint8_t *pin) {
     CHECK(client_open(&quiet, port, pin) == 0);                 /* TLS, then nothing */
     int in_ok = signed_in(&in, port, pin, "carol", "pw") == 0;
     CHECK(in_ok);
-    CHECK(peer_closed(&idle, PEER_CLOSES + unauthed_ms / 1000) == 1);
-    CHECK(peer_closed(&quiet, PEER_CLOSES + unauthed_ms / 1000) == 1);
+    CHECK(peer_closed(&idle) == 1);
+    CHECK(peer_closed(&quiet) == 1);
     CHECK(in_ok && peer_open(&in));
     oc_netloop_set_unauthed_ms(0);
     client_close(&idle); client_close(&quiet);
@@ -3116,9 +3104,9 @@ static void test_revoke_other_devices(int port, const uint8_t *pin) {
     CHECK(session_count_of(&a, &cur) == 3 && cur == 1);   /* a fresh sign-in knows its own */
     char why[256];
     CHECK(oc_test_change_password("127.0.0.1", port, pin, "roy", "pw-roy", "saffron-glacier-ember", why, sizeof why) == 0);
-    CHECK(peer_closed(&a, PEER_CLOSES) == 1);
-    CHECK(peer_closed(&b, PEER_CLOSES) == 1);
-    CHECK(peer_closed(&c, PEER_CLOSES) == 1);
+    CHECK(peer_closed(&a) == 1);
+    CHECK(peer_closed(&b) == 1);
+    CHECK(peer_closed(&c) == 1);
     client_close(&b); client_close(&c);
     /* The old password is spent, the new one works. */
     CHECK(oc_test_change_password("127.0.0.1", port, pin, "roy", "pw-roy", "pw-x", why, sizeof why) != 0);
@@ -3133,7 +3121,7 @@ static void test_revoke_other_devices(int port, const uint8_t *pin) {
     uint8_t none[OC_SESSION_TOKEN_LEN] = {0};
     oc_logout lo = { OC_LOGOUT_THIS, { none, sizeof none } };
     CHECK(oc_encode_logout(&w, OC_PROTOCOL_VERSION, &lo) == OC_OK && write_all(&e.conn, buf, w.len) == 0);
-    CHECK(peer_closed(&e, PEER_CLOSES) == 1);
+    CHECK(peer_closed(&e) == 1);
     CHECK(peer_open(&d) && peer_open(&a));
     client_close(&e);
 
@@ -3141,8 +3129,8 @@ static void test_revoke_other_devices(int port, const uint8_t *pin) {
     oc_wbuf_init(&w, buf, sizeof buf);
     lo.scope = OC_LOGOUT_ALL;
     CHECK(oc_encode_logout(&w, OC_PROTOCOL_VERSION, &lo) == OC_OK && write_all(&d.conn, buf, w.len) == 0);
-    CHECK(peer_closed(&d, PEER_CLOSES) == 1);
-    CHECK(peer_closed(&a, PEER_CLOSES) == 1);
+    CHECK(peer_closed(&d) == 1);
+    CHECK(peer_closed(&a) == 1);
     client_close(&a); client_close(&d);
 }
 
@@ -3428,7 +3416,7 @@ static void test_direct_signin(void) {
     oc_dbwriter_set_direct_issuers(dbw, iss, 1);
     oc_oidcrp *rp = oc_oidcrp_start(&k, 1, dbw);
     CHECK(rp != NULL);
-    CHECK(WAIT_UNTIL(oc_oidcrp_ready(rp, 0, NULL, 0), 4000));
+    CHECK(WAIT_UNTIL(oc_oidcrp_ready(rp, 0, NULL, 0)));
     oc_netloop_set_direct(rp, &k, 1);
     struct loop_arg arg;
     pthread_t th;
@@ -3502,7 +3490,7 @@ static void test_direct_signin(void) {
         /* the unknown state comes with a verifier good for the other sign-in */
         CHECK(direct_auth(&d, "oidc-1", "code-2", other, k2 ? state : "not-the-state", &uid) ==
               OC_ERR_AUTH_INVALID_TOKEN);
-        CHECK(peer_closed(&d, PEER_CLOSES) == 1);
+        CHECK(peer_closed(&d) == 1);
         client_close(&d);
     }
     CHECK(__atomic_load_n(&f.tokens, __ATOMIC_ACQUIRE) == before);
@@ -3712,7 +3700,7 @@ static void test_web_signin(void) {
     CHECK(web_call(port, pin, "POST", "/account/password", GOOD_ORIGIN, FORM,
                    "username=pat&current=pw-old&password=granite-harbor-violet&confirm=granite-harbor-violet", resp, sizeof resp) == 200);
     CHECK(oc_test_page_result(resp, "password-changed") && !oc_test_page_any_error(resp));
-    CHECK(peer_closed(&held, PEER_CLOSES) == 1);
+    CHECK(peer_closed(&held) == 1);
     client_close(&held);
     CHECK(web_signin(port, pin, "pat", "pw-old", ch, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
     CHECK(web_signin(port, pin, "pat", "granite-harbor-violet", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
@@ -3744,7 +3732,7 @@ static void test_web_signin(void) {
         oc_header hdr; oc_rbuf p; oc_error er;
         CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OC_MSG_ERROR &&
               oc_decode_error(&p, &er) == OC_OK && er.code == OC_ERR_AUTH_SOURCE_UNAVAILABLE);
-        CHECK(peer_closed(&a, PEER_CLOSES) == 1);
+        CHECK(peer_closed(&a) == 1);
         client_close(&a);
         client b;
         CHECK(client_open(&b, port, pin) == 0 && do_handshake(&b) == 0);
@@ -4901,7 +4889,7 @@ static void test_export_wire(int mode) {
         CHECK(got && want && at == n && memcmp(got, want, n) == 0);
         free(want);
         /* Asked again, the same copy, from the cache once its row is written. */
-        CHECK(WAIT_UNTIL(export_rows(db) == 1, 5000));
+        CHECK(WAIT_UNTIL(export_rows(db) == 1));
         uint8_t *again = NULL;
         CHECK(fetch_export(&a, aid, &again, &code) == n && code == 0 && again && memcmp(again, got, n) == 0);
         free(again);
@@ -4936,9 +4924,10 @@ static int sstub_run(void *h, const char *system, const char *user, const char *
     (void)system; (void)user; (void)max_out; (void)err; (void)cap;
     __atomic_add_fetch(&((sum_stub *)h)->calls, 1, __ATOMIC_RELAXED);
     /* Held: the model is busy, as a real one is for minutes. */
-    uint64_t end = oc_test_deadline(60000);   /* the test's gate, never held for good */
-    while (__atomic_load_n(&((sum_stub *)h)->hold, __ATOMIC_ACQUIRE) && oc_test_pause(end))
+    while (__atomic_load_n(&((sum_stub *)h)->hold, __ATOMIC_ACQUIRE)) {   /* until the test lets go */
         if (gate && gate(gctx)) return -1;
+        oc_test_nap();
+    }
     if (st) memset(st, 0, sizeof *st);
     *out = strdup(grammar && strstr(grammar, "note ::=")   /* contract: the summary grammar's rule name */
                   ? "- [1] decision | Shipping | " STUB_OVERVIEW "\n"
@@ -4990,7 +4979,7 @@ static void sum_counts(int *left, int *notices, int *unseen) {
     }
     sqlite3_close(ndb);
 }
-static int sum_none_watched(void) { return WAIT_UNTIL(sum_watched() == 0, 5000); }
+static int sum_none_watched(void) { return WAIT_UNTIL(sum_watched() == 0); }
 
 /* A SUMMARY's body for the one message the stub summarizes: summary.overview
  * the stub's own words, one poster with an id, a count of one, and a source. */
@@ -5154,7 +5143,7 @@ static void test_summaries(void) {
         }
         CHECK(saw1);
         /* The first is being made (held): the second waits behind it. */
-        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) != c0, 5000));
+        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) != c0));
         oc_wbuf_init(&w, buf, sizeof buf);
         CHECK(oc_encode_summarize(&w, OC_PROTOCOL_VERSION, &q2) == OC_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
@@ -5238,7 +5227,7 @@ static void test_summaries(void) {
         oc_wbuf_init(&w, buf, sizeof buf);
         CHECK(oc_encode_summarize(&w, OC_PROTOCOL_VERSION, &q) == OC_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
-        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) > c0, 5000));   /* being made */
+        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) > c0));   /* being made */
         oc_summary_req dr = { 50 };
         oc_wbuf_init(&w, buf, sizeof buf);
         CHECK(oc_encode_summary_req(&w, OC_PROTOCOL_VERSION, OC_MSG_SUMMARY_DETACH, &dr) == OC_OK);
@@ -5313,7 +5302,7 @@ static void test_summaries(void) {
         oc_wbuf_init(&w, buf, sizeof buf);
         CHECK(oc_encode_summarize(&w, OC_PROTOCOL_VERSION, &q2) == OC_OK);
         CHECK(send_frame(&a2, buf, w.len) == 0);
-        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) != c0, 5000));
+        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) != c0));
         client_close(&a2);
         CHECK(sum_none_watched());
         __atomic_store_n(&stub.hold, 0, __ATOMIC_RELEASE);
@@ -5355,7 +5344,7 @@ static void test_summaries(void) {
         oc_wbuf_init(&w, buf, sizeof buf);
         CHECK(oc_encode_summarize(&w, OC_PROTOCOL_VERSION, &q3) == OC_OK);
         CHECK(send_frame(&a2, buf, w.len) == 0);
-        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) != c0, 5000));
+        CHECK(WAIT_UNTIL(__atomic_load_n(&stub.calls, __ATOMIC_RELAXED) != c0));
         oc_wbuf_init(&w, buf, sizeof buf);
         CHECK(oc_encode_summarize(&w, OC_PROTOCOL_VERSION, &q4) == OC_OK);
         CHECK(send_frame(&a2, buf, w.len) == 0);
@@ -5392,7 +5381,7 @@ static void test_summaries(void) {
         /* A summary given live is marked seen by a write of its own, after the
          * SUMMARY is sent: waited for, not raced. */
         int left = -1, notices = -1, unseen = -1;
-        CHECK(WAIT_UNTIL((sum_counts(&left, &notices, &unseen), unseen == 0), 5000));
+        CHECK(WAIT_UNTIL((sum_counts(&left, &notices, &unseen), unseen == 0)));
         CHECK(left == 0);          /* cancelled: out of the queue */
         CHECK(unseen == 0);        /* opened, dismissed, or given to whoever watched */
         CHECK(notices >= 2);       /* and nothing for what was cancelled */
@@ -5874,7 +5863,7 @@ static void test_mcp_wire(void) {
 
     /* One audit row a tool call: four reads, a search, three posts, three
      * refusals; none of it text, a query or a token. */
-    CHECK(WAIT_UNTIL(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5;") == 11, 5000));
+    CHECK(WAIT_UNTIL(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5;") == 11));
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND (detail LIKE '%deploy%' OR detail LIKE '%hello%'"
                          " OR detail LIKE '%ocpt_%');") == 0);
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='mcp.post' AND detail LIKE 'token=poster %';") == 3);
@@ -5889,7 +5878,7 @@ static void test_mcp_wire(void) {
     CHECK(mcp_call(port, pin2, "POST", tok3, "tools/call", "search", sq, resp, sizeof resp) == 429);
     CHECK(strstr(resp, "Retry-After: ") != NULL);   /* contract: the header RFC 9110 names */
     CHECK(WAIT_UNTIL(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='mcp.search'"
-                                    " AND outcome=0 AND detail='token=burst over the limit';") == 1, 5000));
+                                    " AND outcome=0 AND detail='token=burst over the limit';") == 1));
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='mcp.search' AND outcome=1"
                          " AND detail LIKE 'token=burst %';") == 6);
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND detail LIKE '%zebra%';") == 0);
@@ -5900,7 +5889,7 @@ static void test_mcp_wire(void) {
     for (int i = 0; i < 20; i++)
         CHECK(mcp_call(port, pin2, "POST", "ocpt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "tools/list", NULL, "",
                        resp, sizeof resp) == 401);
-    CHECK(WAIT_UNTIL(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=3 AND action='mcp.auth_failed';") == 21, 5000));
+    CHECK(WAIT_UNTIL(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=3 AND action='mcp.auth_failed';") == 21));
     CHECK(mcp_call(port, pin2, "POST", tok, "tools/list", NULL, "", resp, sizeof resp) == 429);
     CHECK(mcp_call(port, pin2, "POST", "ocpt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "tools/list", NULL, "",
                    resp, sizeof resp) == 429);
@@ -6032,9 +6021,8 @@ static void *oa_doc_thread(void *arg) {
         if (poll(&pf, 1, 100) <= 0) continue;
         int fd = accept(d->lfd, NULL, NULL);
         if (fd < 0) continue;
-        char req[2048];
-        ssize_t r = read(fd, req, sizeof req - 1);
-        (void)r;
+        char req[2048] = "";
+        (void)oc_test_read_request(fd, req, sizeof req);
         idp_reply(fd, 200, "application/json", d->doc);
         close(fd);
     }
@@ -6167,7 +6155,7 @@ static void test_oauth_wire(void) {
     CHECK(mcp_call(port, pin, "POST", access, "tools/call", "read_history",
                    "\"name\":\"read_history\",\"arguments\":{\"channel\":\"@alice\"}", resp, sizeof resp) == 200);
     CHECK(strstr(resp, "drafted for bob") != NULL);
-    CHECK(WAIT_UNTIL(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND detail LIKE 'client=Desk AI%'") >= 4, 5000));
+    CHECK(WAIT_UNTIL(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND detail LIKE 'client=Desk AI%'") >= 4));
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND actor_id=%llu AND detail LIKE '%%ocp%%';", (unsigned long long)ub);
     CHECK(mcp_scalar(db, q) == 0);
 
@@ -6229,7 +6217,7 @@ static void test_oauth_wire(void) {
     oc_wbuf_init(&w, buf, sizeof buf);
     oc_remove_user ru = { uc };
     CHECK(oc_encode_remove_user(&w, OC_PROTOCOL_VERSION, &ru) == OC_OK && send_frame(&a, buf, w.len) == 0);
-    CHECK(WAIT_UNTIL(mcp_call(port, pin, "POST", caccess, "tools/list", NULL, "", resp, sizeof resp) == 401, 5000));
+    CHECK(WAIT_UNTIL(mcp_call(port, pin, "POST", caccess, "tools/list", NULL, "", resp, sizeof resp) == 401));
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='mcp.connection_revoke' AND family=1;") == 1);
     CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='mcp.connection_revoke' AND family=2;") == 1);
 
@@ -6714,7 +6702,7 @@ static void test_display_name_limits(int port, const uint8_t *pin) {
 static void test_alerts_wire(int port, const uint8_t *pin, oc_dbwriter *dbw) {
     oc_dbwriter_alert(dbw, "test.wire", "a thing the daemon cannot fix alone");
     /* stored, and told to nobody signed in */
-    CHECK(WAIT_UNTIL(main_db_int("SELECT COUNT(*) FROM alerts WHERE key='test.wire' AND current=1;") == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int("SELECT COUNT(*) FROM alerts WHERE key='test.wire' AND current=1;") == 1));
     client a, b;
     uint64_t ua = 0, ub = 0;
     CHECK(client_open(&a, port, pin) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
@@ -6839,7 +6827,7 @@ static void test_call_start_overtaken(int port, const uint8_t *pin, oc_dbwriter 
     CHECK(oc_dbwriter_jobs_waiting(dbw, OC_JOB_CALL_START) == 1);
     oc_dbwriter_hold(dbw, 0);
     CHECK(WAIT_UNTIL(main_db_int("SELECT COUNT(*) FROM calls WHERE subject='overtaken' AND end_reason='left' "
-                                 "AND NOT EXISTS(SELECT 1 FROM call_participants p WHERE p.call_id=calls.id);") == 1, 5000));
+                                 "AND NOT EXISTS(SELECT 1 FROM call_participants p WHERE p.call_id=calls.id);") == 1));
     CHECK(call_invite(&a, 1, someone, 1) == 0);
     CHECK(read_error(&a, &code) == 0 && code == OC_ERR_NOT_IN_CALL);   /* no call: the start was void */
 
@@ -6858,7 +6846,6 @@ static void test_call_start_overtaken(int port, const uint8_t *pin, oc_dbwriter 
  * their devices, taken by the first that answers, carried byte for byte both
  * ways, closed to anyone else, queued while a side is away, and ended. The bytes
  * here stand in for the handshake and the ciphertext: the daemon cannot tell. */
-static void set_read_timeout(client *c, int ms);
 static int count_frames(client *c, uint16_t type, uint16_t code, uint64_t from_user,
                         uint8_t *last_status, int fence, int max);
 static int pdm_frame_send(client *c, uint16_t type, uint64_t id, uint8_t fill, size_t len) {
@@ -7031,7 +7018,7 @@ static void test_pdm_relay(int port, const uint8_t *pin) {
     CHECK(read_type(&a, OC_MSG_PDM_HS_FOR, &hdr, &p) == 0);
     int open_before = loop_conns(g_main);
     client_close(&b1);
-    CHECK(WAIT_UNTIL(loop_conns(g_main) < open_before, 5000));   /* bob's side is away */
+    CHECK(WAIT_UNTIL(loop_conns(g_main) < open_before));   /* bob's side is away */
     CHECK(pdm_say(&a, op.pdm_id, "oc-e2e:1:YXdheQ==", 0x57) == 0);
     client b3;
     CHECK(client_open(&b3, port, pin) == 0); CHECK(do_handshake(&b3) == 0);
@@ -7351,7 +7338,7 @@ static void test_call_chat(int port, const uint8_t *pin) {
     CHECK(call_invite(&a, id, &uc, 1) == 0);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu;",
              (unsigned long long)chat, (unsigned long long)uc);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     CHECK(chat_search(&c, "zanzibar", chat, mid) == 1);
 
     CHECK(call_simple(&a, OC_MSG_CALL_END, id) == 0);
@@ -7463,14 +7450,14 @@ static void test_call_history(int port, const uint8_t *pin, oc_dbwriter *dbw) {
     char q[256];
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_invitees WHERE call_id=%llu AND user_id=%llu;",
              (unsigned long long)id, (unsigned long long)ud);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     oc_call_hist_entry e;
     CHECK(history_entry(&d, id, &e) == 1 && (e.flags & OC_CALL_HIST_PENDING) && e.end_reason == OC_CALL_RUNNING);
     CHECK(call_simple(&a, OC_MSG_CALL_END, id) == 0);
     do { CHECK(read_state(&d, &st, sp, si) == 0); } while (!st.ended);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='ended' AND subject='margins';",
              (unsigned long long)id);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
 
     CHECK(history_entry(&a, id, &e) == 1 && (e.flags & OC_CALL_HIST_JOINED) && slice_eq(e.subject, "margins"));
     CHECK(e.end_reason == OC_CALL_ENDED_ALL && e.ended_at >= e.started_at && e.n_people == 2 && e.chat_channel != 0);
@@ -7502,7 +7489,7 @@ static void test_call_history(int port, const uint8_t *pin, oc_dbwriter *dbw) {
     CHECK(oc_dbwriter_call_transcript(dbw, id, "en", tl, 2) == 0);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_transcript_lines l JOIN call_transcripts t ON t.id=l.transcript_id "
              "WHERE t.call_id=%llu;", (unsigned long long)id);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 2, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 2));
     CHECK(call_page(&b, id, &pg) == 0 && pg.has_transcript && pg.n_lines_total == 2 && pg.n_lines == 2);
     CHECK(slice_eq(pg.transcript_lang, "en") && g_pl[0].speaker == ub && g_pl[0].start_ms == 1000 &&
           slice_eq(g_pl[0].text, "the quillwort margin is thin"));
@@ -7610,7 +7597,7 @@ static void test_call_recording(int port, const uint8_t *pin) {
     CHECK(main_db_int(q) == 1);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='record_on' AND user_id=%llu;",
              (unsigned long long)id, (unsigned long long)ub);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     {   /* its spool, made */
         char path[700];
         snprintf(q, sizeof q, "SELECT id FROM call_recordings WHERE call_id=%llu;", (unsigned long long)id);
@@ -7620,7 +7607,7 @@ static void test_call_recording(int port, const uint8_t *pin) {
         /* ...and who is in it and asked, for its picture: both of them, by name
          * (oc_callrec_person: user, name length, name, key length, key). */
         snprintf(path, sizeof path, "%s/recordings/%d/people", tpath("data"), main_db_int(q));
-        CHECK(WAIT_UNTIL(stat(path, &sb) == 0 && sb.st_size >= 2 * (9 + 1), 5000));
+        CHECK(WAIT_UNTIL(stat(path, &sb) == 0 && sb.st_size >= 2 * (9 + 1)));
     }
     /* Not counted toward the cap (three here): carol, asked, gets in beside
      * the two people and the Recorder. */
@@ -7641,17 +7628,17 @@ static void test_call_recording(int port, const uint8_t *pin) {
     CHECK(st.rec_by == 0);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='processing' "
              "AND stopped_at_ms >= started_at_ms;", (unsigned long long)id);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='record_off' AND user_id=%llu;",
              (unsigned long long)id, (unsigned long long)ua);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     oc_netloop_hold_callrec(0);
     /* Nobody here sent a sound or a picture: there is nothing to make, so it
      * is closed as failed, with why, and its spool is gone. (A recording made
      * is test_client_core's, where the clients send.) */
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='failed' "
              "AND spool IS NULL AND attachment_id IS NULL AND length(error) > 0;", (unsigned long long)id);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     {
         char path[700];
         snprintf(q, sizeof q, "SELECT id FROM call_recordings WHERE call_id=%llu;", (unsigned long long)id);
@@ -7814,7 +7801,7 @@ static void test_call_vertical(int port, const uint8_t *pin) {
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_invitees WHERE call_id=%llu AND user_id=%llu "
              "AND invited_by=%llu AND declined_at_ms IS NOT NULL;",
              (unsigned long long)call_id, (unsigned long long)uc, (unsigned long long)ub);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     /* A full call refuses a join: d, asked, fills it; then carol -- asked once,
      * so she may -- cannot get in. */
     CHECK(call_invite(&a, call_id, &ud, 1) == 0);
@@ -7833,7 +7820,7 @@ static void test_call_vertical(int port, const uint8_t *pin) {
     CHECK(memcmp(st.subject.ptr, "standup, moved", 14) == 0);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='subject' AND user_id=%llu "
              "AND detail='standup, moved';", (unsigned long long)call_id, (unsigned long long)ub);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND subject='standup, moved';", (unsigned long long)call_id);
     CHECK(main_db_int(q) == 1);
 
@@ -7862,7 +7849,7 @@ static void test_call_vertical(int port, const uint8_t *pin) {
     CHECK(st.ended && st.call_id == call_id);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='ended' AND ended_at_ms>=started_at_ms;",
              (unsigned long long)call_id);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu AND left_at_ms IS NULL;",
              (unsigned long long)call_id);
     CHECK(main_db_int(q) == 0);
@@ -7875,7 +7862,7 @@ static void test_call_vertical(int port, const uint8_t *pin) {
     CHECK(call_simple(&a, OC_MSG_CALL_LEAVE, missed) == 0);
     do { CHECK(read_state(&c, &st, sp, si) == 0); } while (st.call_id != missed || !st.ended);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='left';", (unsigned long long)missed);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE kind=1;") == lines);
 
     /* One call per connection: alice in one call, then starting another --
@@ -8103,10 +8090,10 @@ static void test_call_camera(int port, const uint8_t *pin, uint16_t audio_port) 
     char q[256];
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='camera_on' AND user_id=%llu;",
              (unsigned long long)ch, (unsigned long long)ua);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='camera_off' AND user_id=%llu;",
              (unsigned long long)ch, (unsigned long long)ub);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 2, 5000));   /* turned off, and gone with his connection */
+    CHECK(WAIT_UNTIL(main_db_int(q) == 2));   /* turned off, and gone with his connection */
     CHECK(call_simple(&a, OC_MSG_CALL_END, ch) == 0);
     close(sa); close(sb);
     client_close(&c);
@@ -8177,16 +8164,15 @@ static void test_call_share(int port, const uint8_t *pin) {
     char q[256];
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='share_on' AND user_id=%llu;",
              (unsigned long long)ch, (unsigned long long)ub);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 3, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 3));
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='share_off';",
              (unsigned long long)ch);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 4, 5000));   /* alice's taken over, bob's stopped, left, disconnected */
+    CHECK(WAIT_UNTIL(main_db_int(q) == 4));   /* alice's taken over, bob's stopped, left, disconnected */
     CHECK(call_simple(&a, OC_MSG_CALL_END, ch) == 0);
     client_close(&c);
     client_close(&a);
 }
 
-static void set_read_timeout(client *c, int ms);
 
 /* The roster `c` is sent next, its count; -1 if none comes in the read timeout. */
 static int next_roster(client *c, oc_call_roster *ro, oc_call_part *parts) {
@@ -8214,9 +8200,9 @@ static void test_call_rejoin_grace(int port, const uint8_t *pin) {
     client a, b, o;
     oc_header hdr; oc_rbuf p; oc_call_part parts[32]; oc_call_roster ro; oc_call_joined jd;
     uint64_t sp[32], si[32]; oc_call_state st;
-    TIMER_ONLY();   /* the grace running out is what is tested */
-    /* A grace long against the sign-ins and joins that race it, and a short one
-     * for the seats that are to go. */
+    /* The clock held, so the grace runs out when the test says so: a long one
+     * is never reached, a short one is passed by advancing the clock. */
+    oc_clock_hold(oc_clock_mono_ms(), oc_clock_wall_ms());
     const int long_grace = 5000, short_grace = 300;
     oc_netloop_set_call_grace_ms(long_grace);
     uint64_t ub = 0;
@@ -8269,11 +8255,12 @@ static void test_call_rejoin_grace(int port, const uint8_t *pin) {
     oc_netloop_set_call_grace_ms(short_grace);
     client_close(&b);
     CHECK(next_roster(&a, &ro, parts) == 2);
+    oc_clock_advance(short_grace + 500);   /* past the grace and the loop's 500 ms sweep */
     CHECK(next_roster(&a, &ro, parts) == 1 && parts[0].device_key[0] == 0xA1 && !parts[0].flags);
     /* ...which closes his stay. */
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu AND user_id=%llu "
              "AND left_at_ms IS NOT NULL;", (unsigned long long)call_id, (unsigned long long)ub);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
+    CHECK(WAIT_UNTIL(main_db_int(q) == 1));
 
     /* Everyone's connection goes at once, and both come back inside the grace:
      * the call is still there. An observer outside the call watches it. */
@@ -8295,16 +8282,19 @@ static void test_call_rejoin_grace(int port, const uint8_t *pin) {
     oc_netloop_set_call_grace_ms(short_grace);
     client_close(&a);
     client_close(&b);
+    /* The clock moved on in steps, since the loop sees the two go in its own
+     * time: once it has, the next steps pass the grace. */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='left';", (unsigned long long)call_id);
+    CHECK(WAIT_UNTIL((oc_clock_advance(200), main_db_int(q) == 1)));
     { int ended = 0;
       for (int i = 0; i < 16 && !ended; i++) {
           if (read_state(&o, &st, sp, si) != 0) break;
           ended = st.call_id == call_id && st.ended;
       }
       CHECK(ended); }
-    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='left';", (unsigned long long)call_id);
-    CHECK(WAIT_UNTIL(main_db_int(q) == 1, 5000));
     (void)hdr; (void)p;
     client_close(&o);
+    oc_clock_release();
 }
 
 /* Full audio path (REQ-150/151): two participants join a call, each gets a UDP
@@ -8372,30 +8362,23 @@ static void test_call_udp_vertical(int port, const uint8_t *pin, uint16_t audio_
     /* bob goes silent -- no keep-alive -- and the relay sweeps him: it reports
      * him GONE and the daemon takes him out of the call, so alice's roster says
      * who can actually be heard (CALLS.md §4). */
-    /* alice keeps talking (a keepalive every 100 ms) while bob says nothing,
-     * and alice's roster is watched between them until it holds her alone. The
-     * silence is long against the keep-alive's pace however slow the host
-     * (WAIT_MS), so only bob can fall silent for it; the wait outlasts it, the
-     * loop's half-second sweep and then some. */
-    if (OC_UNDER_TSAN) {   /* the silence running out is a timer's test: ordinary build only */
-        close(sa); close(sb);
-        client_close(&a);
-        client_close(&b);
-        return;
-    }
+    /* The clock held: most of the silence passes, alice speaks (her keepalive's
+     * echo says the relay has seen her at that time), and the rest passes --
+     * bob has now been silent past it, alice not, and the loop's next sweep
+     * (every 500 ms of its clock) takes bob out. alice's roster is read until
+     * it holds her alone. */
     const int silence_ms = 1500;
     oc_netloop_set_relay_silence_ms(silence_ms);
+    oc_clock_hold(oc_clock_mono_ms(), oc_clock_wall_ms());
+    oc_clock_advance(silence_ms - 200);
+    udp_send_audio(sa, &relay, atok2, 10, NULL);
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) >= 0);
+    oc_clock_advance(700);
     oc_call_roster ro;
     int gone = 0;
-    set_read_timeout(&a, 100);   /* the keep-alive's pace */
-    uint64_t end = oc_test_deadline(silence_ms + 6000);
-    for (int i = 0; !gone && oc_test_mono_ms() < end; i++) {
-        udp_send_audio(sa, &relay, atok2, (uint16_t)(10 + i), NULL);
-        if (read_type(&a, OC_MSG_CALL_ROSTER, &hdr, &p) == 0 &&
-            oc_decode_call_roster(&p, &ro, parts, 32) == OC_OK && ro.count == 1 && parts[0].user_id == ua)
-            gone = 1;
-    }
-    set_read_timeout(&a, 20000);
+    while (!gone && read_type(&a, OC_MSG_CALL_ROSTER, &hdr, &p) == 0)
+        gone = oc_decode_call_roster(&p, &ro, parts, 32) == OC_OK && ro.count == 1 && parts[0].user_id == ua;
+    oc_clock_release();
     CHECK(gone);
     oc_netloop_set_relay_silence_ms(0);
     /* ...and bob, whose connection is still open, is told: a roster without him,
@@ -8508,11 +8491,10 @@ static void test_call_transports(int port, const uint8_t *pin, uint16_t audio_po
     udp_send_audio(sa, &relay, atok, 15, "tcp");
     n = tcp_media_down(&b, &s, &q, body, sizeof body);
     CHECK(n == 3 && s == ua && q == 15 && memcmp(body, "tcp", 3) == 0);
-    /* Not by datagram any more: a copy would have left with the one on the
-     * connection just read, so a short wait is a full one here. */
-    udp_timeout(sbu, 150);
-    CHECK(udp_recv_audio(sbu, &s, &q, body, sizeof body) < 0);
-    udp_timeout(sbu, 1000);
+    /* Not by datagram any more: a copy would have left before the one on the
+     * connection just read, and loopback delivers at once, so a look without
+     * waiting is a full one. */
+    { char none[64]; CHECK(recv(sbu, none, sizeof none, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)); }
 
     /* carol stops reading. ~20 MB of media is sent her way: more than any
      * kernel buffer between her and the daemon holds, so most of it waits on the
@@ -8521,32 +8503,28 @@ static void test_call_transports(int port, const uint8_t *pin, uint16_t audio_po
      * all still reaches her. */
     enum { FLOOD = 20000 };
     if (!OC_UNDER_TSAN) {   /* a volume test, ~20 MB: the ordinary build only */
-        struct timeval tv = { 10, 0 };
-        setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         uint8_t pkt[OC_AUDIO_TOKEN_RAND + 2 + 1000];
         memcpy(pkt, atok, OC_AUDIO_TOKEN_RAND);
         memset(pkt + OC_AUDIO_TOKEN_RAND + 2, 'm', 1000);
         uint64_t rx0 = __atomic_load_n(&g_main->view.relay_received, __ATOMIC_ACQUIRE);
-        uint64_t lost = 0;   /* datagrams the kernel dropped, as far as the relay's count tells */
+        uint16_t rport = ntohs(relay.sin_port);
+        uint64_t d0 = udp_drops(rport);
+        /* Every datagram sent is either taken in by the relay or dropped by the
+         * kernel at its socket, and both are counted: */
+#define FLOOD_SETTLED(n) (__atomic_load_n(&g_main->view.relay_received, __ATOMIC_ACQUIRE) - rx0 + \
+                          (udp_drops(rport) - d0) >= (uint64_t)(n))
         for (int i = 0; i < FLOOD; i++) {
             uint16_t sq = (uint16_t)(100 + i);
             pkt[OC_AUDIO_TOKEN_RAND] = (uint8_t)(sq >> 8); pkt[OC_AUDIO_TOKEN_RAND + 1] = (uint8_t)sq;
             sendto(sa, pkt, sizeof pkt, 0, (const struct sockaddr *)&relay, sizeof relay);
             /* Paced by the relay: at most one batch of a hundred is in flight,
-             * the next sent once it has taken in the one before. The relay's
-             * socket buffer is not under test. */
-            if (i % 100 == 99) {
-                uint64_t want = (uint64_t)i + 1 - 100 - lost;
-                if (!WAIT_UNTIL(__atomic_load_n(&g_main->view.relay_received, __ATOMIC_ACQUIRE) - rx0 >= want, 1000)) {
-                    uint64_t got = __atomic_load_n(&g_main->view.relay_received, __ATOMIC_ACQUIRE) - rx0;
-                    lost += want > got ? want - got : 0;
-                }
-            }
+             * the next sent once the one before is settled. The relay's socket
+             * buffer is not under test. */
+            if (i % 100 == 99) WAIT_UNTIL(FLOOD_SETTLED(i + 1 - 100));
         }
-        /* The flood is the daemon's before the chat follows it: the relay has
-         * taken it in (all of it, unless the kernel dropped some of the
-         * datagrams, which the deadline then rides out). */
-        WAIT_UNTIL(__atomic_load_n(&g_main->view.relay_received, __ATOMIC_ACQUIRE) >= rx0 + FLOOD, 3000);
+        /* The flood is the daemon's before the chat follows it. */
+        WAIT_UNTIL(FLOOD_SETTLED(FLOOD));
+#undef FLOOD_SETTLED
         CHECK(__atomic_load_n(&g_main->view.relay_received, __ATOMIC_ACQUIRE) > rx0 + FLOOD / 2);
         uint8_t buf[128]; oc_wbuf w; oc_wbuf_init(&w, buf, sizeof buf);
         oc_send sm; memset(&sm, 0, sizeof sm);
@@ -9333,10 +9311,6 @@ static void test_send_body_limit(int port, const uint8_t *pin) {
     client_close(&a);
 }
 
-static void set_read_timeout(client *c, int ms) {
-    struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-}
 
 /* The frames that fan out are bounded per connection (ARCH-22): typing past its
  * limit is dropped; reactions and call signalling past theirs are refused with
@@ -9349,11 +9323,10 @@ static void test_fanout_limits(int port, const uint8_t *pin) {
     uint64_t ua = 0; CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
     CHECK(client_open(&b, port, pin) == 0 && do_handshake(&b) == 0);
     uint64_t ub = 0; CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
-    /* Every count below ends at a fence, never at a timeout; the timeout only
-     * bounds a failure. The presence window is shortened so its last word does
-     * not cost ten seconds, but stays long against the burst it has to hold,
-     * however slow the host (WAIT_MS). */
-    set_read_timeout(&a, 5000); set_read_timeout(&b, 5000);
+    /* Every count below ends at a fence. The clock is held, so the presence
+     * window passes when the test advances it, and holds the burst however
+     * slow the host. */
+    oc_clock_hold(oc_clock_mono_ms(), oc_clock_wall_ms());
     const int presence_ms = 2000;
     oc_netloop_set_presence_rate_ms(presence_ms);
     CHECK(fenced(&a) && fenced(&b));               /* the sign-ins' presence, read past */
@@ -9384,14 +9357,12 @@ static void test_fanout_limits(int port, const uint8_t *pin) {
     CHECK(fenced(&a));
     CHECK(count_frames(&b, OC_MSG_PRESENCE_UPDATE, 0, ua, &st, 1, 0) == 5);
     CHECK(st == OC_PRESENCE_AWAY);
-    if (!OC_UNDER_TSAN) {   /* the window passing is a timer's test: ordinary build only */
-        set_read_timeout(&b, presence_ms + 5000);
-        CHECK(count_frames(&b, OC_MSG_PRESENCE_UPDATE, 0, ua, &st, 0, 1) == 1);   /* the window passes */
-        CHECK(st == OC_PRESENCE_ONLINE);
-        set_read_timeout(&b, 5000);
-        CHECK(count_frames(&b, OC_MSG_PRESENCE_UPDATE, 0, ua, &st, 1, 0) == 0);   /* and that was all */
-    }
+    oc_clock_advance(presence_ms + 500);           /* the window passes, and the loop's next turn sees it */
+    CHECK(count_frames(&b, OC_MSG_PRESENCE_UPDATE, 0, ua, &st, 0, 1) == 1);
+    CHECK(st == OC_PRESENCE_ONLINE);
+    CHECK(count_frames(&b, OC_MSG_PRESENCE_UPDATE, 0, ua, &st, 1, 0) == 0);   /* and that was all */
     oc_netloop_set_presence_rate_ms(0);
+    oc_clock_release();
 
     /* Reactions: thirty-five in a burst, the last five refused. */
     for (int i = 0; i < 35; i++) {
@@ -9425,7 +9396,7 @@ static void test_fanout_limits(int port, const uint8_t *pin) {
         oc_netloop_stats_reset();
         if (burst) CHECK(write_all(&b.conn, burst, n * one) == 0);
         oc_netloop_stats st2;
-        CHECK(WAIT_UNTIL((oc_netloop_stats_get(&st2), st2.bytes_read >= n * one), 5000));
+        CHECK(WAIT_UNTIL((oc_netloop_stats_get(&st2), st2.bytes_read >= n * one)));
         CHECK(st2.turn_read_max <= 256u * 1024u + OC_READ_CHUNK);   /* OC_READ_BUDGET + a chunk */
         free(burst);
     }
@@ -9471,7 +9442,7 @@ static int messages_stored(uint64_t author) {
     }
     return got;
 }
-static int wait_messages_stored(uint64_t author, int n) { return WAIT_UNTIL(messages_stored(author) >= n, 10000); }
+static int wait_messages_stored(uint64_t author, int n) { return WAIT_UNTIL(messages_stored(author) >= n); }
 
 /* read_frame, but telling apart the two ways of getting nothing: 1 a frame,
  * 0 nothing within the socket's read timeout, -1 the daemon closed or the
@@ -9528,11 +9499,8 @@ static void test_out_buffer_cap(int port, const uint8_t *pin, oc_dbwriter *dbw, 
      * the connection is up leaves TCP to the sender's zero-window probes, which
      * back off for longer than the silence below: the connection looks stalled
      * whatever the daemon does. ~28 MB outgrows any buffer anyway. */
-    /* How long a silence means "nothing more is coming". A passing run never
-     * waits it out -- the first loop below ends on the live message, the second
-     * on the close -- so it can be long enough that a slow or paused machine is
-     * not mistaken for a daemon that stopped. */
-    { struct timeval tv = { 10, 0 }; setsockopt(v.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); }
+    /* Reads block: the first loop below ends on the live message, the second on
+     * the close. */
 
     /* An EXPLICIT, non-zero cursor: "everything after message 1", which is all
      * 480 of them. A cursor of 0 would mean "I hold no history, send me the
@@ -9630,7 +9598,6 @@ static void test_out_buffer_cap(int port, const uint8_t *pin, oc_dbwriter *dbw, 
     CHECK(client_open(&w, port, pin) == 0);
     CHECK(do_handshake(&w) == 0);
     CHECK(do_auth(&w, "bob", "pw-bob", &ub) == 0);
-    { struct timeval tv = { 10, 0 }; setsockopt(w.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); }
     seed_messages(dbw, flooder, 25, 60000, 0xC8);
     int seen = 0;
     for (int i = 0; i < 1000 && seen < 25; i++) {
@@ -9681,9 +9648,9 @@ static uint64_t settled_turn_max(client *poke) {
     for (int k = 1; k <= 2; k++) {
         uint8_t buf[32]; oc_wbuf w; oc_wbuf_init(&w, buf, sizeof buf);
         if (oc_encode_list_channels(&w, OC_PROTOCOL_VERSION) == OC_OK) (void)send_frame(poke, buf, w.len);
-        WAIT_UNTIL((oc_netloop_stats_get(&st), st.turns >= t0 + (uint64_t)k), 1000);
+        WAIT_UNTIL((oc_netloop_stats_get(&st), st.turns >= t0 + (uint64_t)k));
     }
-    WAIT_UNTIL((oc_netloop_stats_get(&st), st.turns > t0 + 1), 3000);
+    WAIT_UNTIL((oc_netloop_stats_get(&st), st.turns > t0 + 1));
     return st.turn_max_us;
 }
 
@@ -10086,7 +10053,7 @@ static void throttle_checks(struct loop_arg *L, const uint8_t *pin2) {
     /* Two connections from loopback are within the cap, once the health
      * connections' closes are counted out (the loop's own count). */
     client a, b;
-    CHECK(WAIT_UNTIL(loop_conns(L) == 0, 5000));
+    CHECK(WAIT_UNTIL(loop_conns(L) == 0));
     CHECK(client_open(&a, port, pin2) == 0);
     CHECK(client_open(&b, port, pin2) == 0);
     /* The third is refused at accept — its TLS handshake never completes. */
@@ -10098,7 +10065,7 @@ static void throttle_checks(struct loop_arg *L, const uint8_t *pin2) {
     /* A close gives its place back: once the daemon has seen one go, the next
      * connection from the same address is let in, and the one after it is not. */
     client_close(&a);
-    CHECK(WAIT_UNTIL(loop_conns(L) == 1, 5000));   /* b alone: the refused one was never counted */
+    CHECK(WAIT_UNTIL(loop_conns(L) == 1));   /* b alone: the refused one was never counted */
     int back = client_open(&c, port, pin2);
     CHECK(back == 0);
     client d;
@@ -10141,9 +10108,7 @@ static int plain_connect(int port) {
     addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)port);
     int fd = -1;
-    if (!WAIT_UNTIL(try_connect(&fd, (struct sockaddr *)&addr, sizeof addr), 2000)) return -1;
-    struct timeval tv = { 5, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    WAIT_UNTIL(try_connect(&fd, (struct sockaddr *)&addr, sizeof addr));
     return fd;
 }
 
@@ -10351,10 +10316,10 @@ static void test_http_stack(void) {
 
     /* One cap for both ports: two idle health connections from loopback fill
      * it, so a third on either port is closed unanswered. */
-    CHECK(WAIT_UNTIL(loop_conns(&arg2) == 0, 5000));     /* the closes above are counted out */
+    CHECK(WAIT_UNTIL(loop_conns(&arg2) == 0));     /* the closes above are counted out */
     int a = plain_connect(hport), b = plain_connect(hport);
     CHECK(a >= 0 && b >= 0);
-    CHECK(WAIT_UNTIL(loop_conns(&arg2) == 2, 5000));     /* both in, and counted */
+    CHECK(WAIT_UNTIL(loop_conns(&arg2) == 2));     /* both in, and counted */
     int c3 = plain_connect(hport);
     CHECK(c3 >= 0);
     if (c3 >= 0) {
@@ -10376,7 +10341,7 @@ static void test_http_stack(void) {
      * WELCOME and AUTH_CHALLENGE, each in a frame of its own; a ping is
      * answered with a pong; a frame that is not masked ends the connection. */
     {
-        CHECK(WAIT_UNTIL(loop_conns(&arg2) == 0, 5000));   /* the closes above are counted out of the cap */
+        CHECK(WAIT_UNTIL(loop_conns(&arg2) == 0));   /* the closes above are counted out of the cap */
         int ws = plain_connect(hport);
         CHECK(ws >= 0);
         if (ws >= 0) {
@@ -10385,8 +10350,8 @@ static void test_http_stack(void) {
                              "Sec-WebSocket-Protocol: binary, base64\r\n\r\n";
             CHECK(send(ws, up, strlen(up), 0) == (ssize_t)strlen(up));
             static uint8_t rb[65536]; size_t got = 0; const uint8_t *body = NULL;
-            /* Blocking reads (the socket's own timeout), to a deadline. */
-            for (uint64_t end = oc_test_deadline(5000); !body && oc_test_mono_ms() < end; ) {
+            /* Blocking reads, until the answer's head is in. */
+            while (!body) {
                 ssize_t r = recv(ws, rb + got, sizeof rb - got - 1, 0);
                 if (r <= 0) break;
                 got += (size_t)r; rb[got] = 0; body = (const uint8_t *)strstr((char *)rb, "\r\n\r\n"); if (body) body += 4;
@@ -10413,7 +10378,7 @@ static void test_http_stack(void) {
             memmove(rb, body, have); got = have;
             static uint8_t stream[65536]; size_t slen = 0, at = 0;
             int seen = 0; uint16_t types[2] = { 0, 0 };
-            for (uint64_t end = oc_test_deadline(5000); seen < 2 && oc_test_mono_ms() < end; ) {
+            while (seen < 2) {
                 while (got - at >= 2) {
                     uint8_t b0 = rb[at], b1 = rb[at + 1];
                     size_t hl = 2, plen = b1 & 0x7f;
@@ -10447,7 +10412,7 @@ static void test_http_stack(void) {
             for (int i = 0; i < 4; i++) ping[6 + i] = pp[i] ^ ping[2 + (i & 3)];
             CHECK(send(ws, ping, 10, 0) == 10);
             uint8_t pong[8]; size_t pg = 0;
-            for (uint64_t end = oc_test_deadline(5000); pg < 6 && oc_test_mono_ms() < end; ) {
+            while (pg < 6) {
                 ssize_t r = recv(ws, pong + pg, 6 - pg, 0);
                 if (r <= 0) break;
                 pg += (size_t)r;
@@ -10457,7 +10422,7 @@ static void test_http_stack(void) {
             uint8_t bad[4] = { 0x82, 0x02, 0, 0 };
             CHECK(send(ws, bad, 4, 0) == 4);
             int closed = 0;
-            for (uint64_t end = oc_test_deadline(5000); !closed && oc_test_mono_ms() < end; ) {
+            while (!closed) {
                 ssize_t r = recv(ws, rb, sizeof rb, 0);   /* anything still queued is read past */
                 if (r == 0) closed = 1;
                 else if (r < 0) break;
@@ -10465,7 +10430,7 @@ static void test_http_stack(void) {
             CHECK(closed);
             close(ws);
         }
-        CHECK(WAIT_UNTIL(loop_conns(&arg2) == 0, 5000));   /* the close is counted out */
+        CHECK(WAIT_UNTIL(loop_conns(&arg2) == 0));   /* the close is counted out */
     }
 
     stop_loop(&arg2, th2);
@@ -10745,9 +10710,8 @@ static void *rn_central(void *arg) {
     int lfd = *(int *)arg;
     int c = accept(lfd, NULL, NULL);
     if (c < 0) return NULL;
-    char buf[2048];
-    ssize_t n = read(c, buf, sizeof buf - 1);
-    (void)n;
+    char buf[2048] = "";
+    (void)oc_test_read_request(c, buf, sizeof buf);
     static const char R[] = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"release\":9}";
     ssize_t wr = write(c, R, sizeof R - 1);
     (void)wr;
@@ -10900,7 +10864,7 @@ int run_netloop_tests(void) {
     int up = start_loop(&arg, &th, &srv, dbw, 0) != 0;
     CHECK(up);
     g_main = &arg;
-    CHECK(WAIT_UNTIL(__atomic_load_n(&g_ready_calls, __ATOMIC_ACQUIRE), 5000));
+    CHECK(WAIT_UNTIL(__atomic_load_n(&g_ready_calls, __ATOMIC_ACQUIRE)));
     CHECK(__atomic_load_n(&g_ready_calls, __ATOMIC_ACQUIRE) == 1 && g_ready_connected);
 
     /* Only setup gates what follows: a failure in one test is that test's,
@@ -11022,7 +10986,7 @@ int run_netloop_tests(void) {
     return failures;
 }
 
-/* The export of a video message over the wire (ARCH-135), in the fast suite:
+/* The export of a video message over the wire (ARCH-135), in `make test`:
  * three daemons of its own, in a directory of its own. */
 int run_export_wire_tests(void) {
     printf("itest_export_wire: export off, on without codecs, and on -- capability, refusal by name, the copy streamed byte for byte, the cache\n");

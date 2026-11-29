@@ -2,6 +2,7 @@
  * OpenChime client — network thread. See net.h.
  */
 
+#include "clock.h"
 #include "net.h"
 #include "searchq.h"
 #include "event.h"
@@ -3254,15 +3255,16 @@ static int device_flow(oc_net *n, oc_tls_conn *conn, int fd, oc_framebuf *fb, ui
         }
     }
     for (;;) {
-        /* The interval, watching for a stop or a cancel. */
-        for (unsigned waited = 0; waited < n->device_interval * 10u; waited++) {
+        /* The interval, on the one clock (so a test that holds it moves it),
+         * watching for a stop or a cancel. */
+        for (uint64_t until = oc_model_now_ms() + (uint64_t)n->device_interval * 1000u; oc_model_now_ms() < until; ) {
             if (n->stop) return RC_STOP;
             if (n->signin_cancel) {
                 device_forget(n);
                 push_err_ex(n->to_ui, OC_CERR_SIGNIN_CANCELLED, 0, "sign-in cancelled");
                 return RC_FATAL;
             }
-            oc_nanosleep(100 * 1000 * 1000);
+            oc_nanosleep(20 * 1000 * 1000);
         }
         uint8_t pb[128]; oc_wbuf pw; oc_wbuf_init(&pw, pb, sizeof pb);
         oc_auth_device_poll dp = { oc_slice_str(n->device_secret) };
@@ -4956,7 +4958,7 @@ static void *net_thread(void *arg) {
      * one to present: whatever session the store holds for this workspace is
      * somebody's earlier one, and it is replaced by this sign-in's. */
     if (cs.store && !n->oidc_token) {
-        uint64_t now_ms = (uint64_t)time(NULL) * 1000;
+        uint64_t now_ms = oc_clock_wall_ms();
         if (oc_store_load_session(cs.store, workspace, sess, NULL, now_ms)) {
             have_sess = 1;
             reconnecting = 1;   /* use OC_AUTH_SESSION on the very first connect */
@@ -5074,7 +5076,8 @@ static void *net_thread(void *arg) {
         /* A device code still waiting: its secret outlives the connection, so
          * connect again and poll on. */
         if (!have_sess && rc == RC_LOST && n->device && n->device_secret[0]) {
-            for (int s = 0; s < 20 && !n->stop; s++) oc_nanosleep(100 * 1000 * 1000);
+            for (uint64_t until = oc_model_now_ms() + 2000; !n->stop && oc_model_now_ms() < until; )
+                oc_nanosleep(20 * 1000 * 1000);
             continue;
         }
         if (!have_sess) break;   /* never authenticated: nothing to reconnect with */
@@ -5100,8 +5103,10 @@ static void *net_thread(void *arg) {
             if (e) { e->server_time = oc_model_now_ms() + (uint64_t)backoff_ms; oc_queue_push(n->to_ui, e); }
         }
         n->reconnect_now = 0;
-        for (int s = 0; s < backoff_ms && !n->stop && !n->reconnect_now; s += 50) {
-            oc_nanosleep(50 * 1000 * 1000);
+        /* The backoff on the one clock, so a test that holds it moves it. */
+        for (uint64_t until = oc_model_now_ms() + (uint64_t)backoff_ms;
+             !n->stop && !n->reconnect_now && oc_model_now_ms() < until; ) {
+            oc_nanosleep(20 * 1000 * 1000);
             oc_callsig_tick(&n->calls, oc_model_now_ms(), NULL, NULL, n->to_ui);   /* a rejoin's deadline */
         }
         n->reconnect_now = 0;

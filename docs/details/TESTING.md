@@ -3,110 +3,78 @@
 How OpenChime is tested, and the conventions any new test follows. Recorded as
 a decision in [ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-48).
 
-## 1. The two suites
+## 1. The suite
 
-Every test is defined in one place and belongs to one of two suites: the
-fast one, which the full one includes, or the full one alone. Each suite is a
-pair of make targets, and each is the gate for one step of the release
-process (CONTRIBUTING.md):
+Every test is defined in one place and belongs to one suite, a pair of make
+targets run the same way everywhere:
 
-| Suite | Commands | Runs | Gate for |
-|---|---|---|---|
-| **fast** | `make build`, `make test` | locally, before every push; the pre-push hook refuses a tree `make test` has not passed on | a push, and so a pull request |
-| **full** | `make build-all`, `make test-all` | in CI, once per release-candidate, on the staging tip it cuts (`release-candidate.yml`) | the `release-N-rcK` tag |
+| Commands | Runs | Gate for |
+|---|---|---|
+| `make build`, `make test` | locally, before every push (the pre-push hook refuses a tree `make test` has not passed on), and once in the release-candidate, on the staging tip it cuts (`test.yml`, called by `release-candidate.yml`) | a push, and so a pull request; and the `release-N-rcK` tag |
 
-**The fast suite takes about four minutes**, `make build` and `make test`
-from `make clean` on a developer's machine, one compile and one suite at a time
-("One build at a time", below); a suite that pushes it well past that
-moves to the full suite. **The full suite is a superset of the fast one.** No
-test runs on a pull request (`pr-policy.yml` runs policy checks: the title,
-the attribution scan, the issue references), in a release or in a promotion.
-`make build` and `make test` refuse to run in CI, and `make build-all` and
-`make test-all` anywhere else (`CI` unset).
+Beside it, two things are not suites:
 
-**A documentation-only change is the one exception to the fast suite.** A
-branch whose every change is documentation (`scripts/policy/docs_only.sh`, the
-one rule) may be pushed without `make test`: the pre-push hook lets it through,
-and `pr-policy` still checks it. Once merged, `promote.yml` can put it on
-`main` without a release.
+- **The release's artifacts** -- the daemon's packages, the image, the
+  Windows installers, the Linux client's packages -- are built and checked by
+  `make dist PART=<part>` in the release-candidate, CI only (§4, "The
+  release's artifacts"). That is how a release is built, not a test of a
+  change.
+- **The nightly suite** -- fuzzing and ThreadSanitizer -- runs once a night
+  on `openchime/openchime` and gates nothing (§2.2b).
 
-**The fast suite** (`make test`, `scripts/test/fast/`):
+**`make test` has a budget of five minutes** from `make clean`, with the
+pinned toolchains and speech models already fetched, on a developer's
+machine; compiles run in parallel ("One build at a time", below), the
+vendored libraries a build makes stay across `make clean`, and the suites start
+as soon as the test binary is built, beside the rest of the build. It prints
+each suite's time, slowest first, and ends with each step's time, slowest
+first, the build's share and the total (`scripts/test/lib/step.sh`); a suite that pushes it past the budget is
+made faster. Time passing is moved by a test on the clock the code reads, and
+call media runs on the media clock a test drives (§2.3), so no suite sits out a
+timer in real time. No test runs on a pull request (`pr-policy.yml` runs policy
+checks: the title, the attribution scan, the issue references), in a release
+or in a promotion.
 
-- `make build`, the fast build: the daemon with no speech, summaries or web
-  client (`TTS=0 STT=0 SUM=0 WEB=0`, whatever was asked or remembered before)
-  and the Windows GUI and TUI, a job per CPU; `make test` builds the test
-  binary, `build/tests`, beside them;
-- the source checks (`scripts/test/fast/source.sh`): no two message types
+**A documentation-only change is the one exception.** A branch whose every
+change is documentation (`scripts/policy/docs_only.sh`, the one rule) may be
+pushed without `make test`: the pre-push hook lets it through, and
+`pr-policy` still checks it. Once merged, `promote.yml` can put it on `main`
+without a release.
+
+**What `make test` runs** (`scripts/test/suite/`), on what `make build`
+builds -- the daemon with every feature and the web client in it, the Linux TUI
+and GUI, the Windows GUI and TUI, the test binary `build/tests`, the e2e and
+demo clients, and sdltext's and the Linux GUI's test programs:
+
+- the source checks (`scripts/test/suite/source.sh`): no two message types
   share an opcode; no file cites an issue (`scripts/policy/refs.sh`); the
   Makefile's targets are the ones its header names; the configuration
   registry is the one source of every `OPENCHIME_*` name; nothing that ships
   runs in development mode; the tests' own rules (§2.3a); every linked
-  component has its licence notice; what a release lists, closes and
-  sends as shipped; the speech data's archive tool checking, joining and
-  unpacking a stand-in archive offline, refusing a changed file by name
-  (`scripts/test/fast/speech_sources.sh`); the apt and rpm repositories
-  taking a release's packages, the daemon's and the Linux client's side by
-  side, one version more of each package name per architecture, and
-  refusing a second copy of a version (`scripts/test/fast/repo_update.sh`);
-  and the Flatpak repository taking a release's bundles for both
-  architectures, its summary and each commit signed, each commit verifying
-  against the key as a client verifies it, refusing a changed summary, a
-  commit whose signature is missing or another key's, and a key that cannot
-  sign, and repairing, with `resign`, a repository published with unsigned
-  commits, at the same commits (`scripts/test/fast/flatpak_repo.sh`); both
-  on a local-path rclone remote with a throwaway signing key;
-- actionlint on the workflows (`scripts/test/fast/actionlint.sh`, fetched
+  component has its licence notice; what a release lists, closes and sends as
+  shipped; the speech data's archive tool checking, joining and unpacking a
+  stand-in archive offline, refusing a changed file by name
+  (`speech_sources.sh`); the build wrapper's rules (`clean_run.sh`) and the
+  compile count (`jobs.sh`); the nightly suite's scripts against stand-ins
+  (`nightly.sh`); the apt and rpm repositories taking a release's packages,
+  the daemon's and the Linux client's side by side, one version more of each
+  package name per architecture, and refusing a second copy of a version
+  (`repo_update.sh`); and the Flatpak repository taking a release's bundles
+  for both architectures, its summary and each commit signed, each commit
+  verifying against the key as a client verifies it, refusing a changed
+  summary, a commit whose signature is missing or another key's, and a key
+  that cannot sign, and repairing, with `resign`, a repository published with
+  unsigned commits, at the same commits (`flatpak_repo.sh`); both on a
+  local-path rclone remote with a throwaway signing key;
+- actionlint on the workflows (`scripts/test/suite/actionlint.sh`, fetched
   pinned on first use);
-- the suites `tests/main.c` marks `FAST`, one after another (§2.4), timing judged;
+- every suite `tests/main.c` lists (`build/tests --list all`), one after
+  another, plainly, with timing judged (§2.4);
+- the static-link check; the end-to-end run against a natively-run daemon
+  (§3.2); the speech round trip; sdltext on FreeType and the Linux GUI's test
+  program on a session bus of its own (§2.2c); and the web client's objects'
+  header dependencies (§3.4);
 - on a pass, the tree it passed on, recorded for the pre-push hook.
-
-**The full suite** (`make test-all`, `scripts/test/full/`), on what `make
-build-all` builds: everything a release ships. `PART=` splits both into the
-steps CI runs one after another (`mk/full.mk`):
-
-- `plain` — the daemon with every feature and the web client in it, the
-  Linux TUI and GUI, the e2e client, the fuzzing harnesses, and sdltext's and
-  the Linux GUI's test programs; then the fast suite's
-  source checks and actionlint; every suite that starts no thread, the `FULL`
-  ones included, and `media`, plainly with timing judged (§2.4); the
-  static-link check; the end-to-end run against a natively-run daemon (§3.2);
-  the speech round trip; sdltext on FreeType and the Linux GUI's test program
-  on a session bus of its own (§2.2c); the web client's objects' header
-  dependencies (§3.4); and each fuzzing harness
-  for its fixed inputs, one at a time, inside 20 seconds in all (§2.2b);
-- `threads` — the suites that start threads, under ThreadSanitizer, their one
-  run in the full suite (§2.4), in one process, one after another, nothing
-  beside it, about 30 seconds in CI; the end-to-end walks marked `WALK` run
-  in the plain pass instead;
-- `packages` — the release's daemon for each architecture (gcc 12, glibc 2.35)
-  and its `.deb`, `.rpm` and tarball; then the glibc floor, one binary in all
-  three, speech on the release binary, the `.deb` installed and speaking, and
-  its unit file;
-- `image` — the image laid from that tree; then it starts, and its database
-  replicates and restores (§3.2);
-- `windows` — the Windows binaries, the installer and the MSIX; then their
-  version resources, the installer and the MSIX;
-- `linux-client` — the Linux client for `ARCH` (x86_64, aarch64), built
-  twice with gcc 12: against Ubuntu 24.04's libraries (the machine's for
-  x86_64, the pinned arm64 sysroot's for aarch64) and packaged as the `.deb`
-  and the `.rpm`, and against the pinned Freedesktop SDK and assembled as the
-  Flatpak (VENDORS.md §2); then the desktop entry and the metainfo validate,
-  the packages hold the client for `ARCH` needing no glibc newer than 2.39,
-  with every library it links among their dependencies, the `.deb`'s client
-  prints its version where the machine can run it, and the Flatpak names
-  its runtime and its sandbox (`scripts/test/full/linux_client.sh`). arm64
-  is cross-compiled with no emulation, and no arm64 package is installed on
-  the machine.
-
-The code tests (`plain`, then `threads`, in one job) run in `test-all.yml`,
-which `release-candidate.yml` calls as its `test` job: they start the daemon
-in development mode, which no release-path workflow may
-(`scripts/test/fast/release_lint.sh`). `linux-client` runs there too, after
-them, for both architectures: the client's packages build on Ubuntu 24.04,
-the job's runner, and reach `stage` as an artifact. The rest runs in
-`release-candidate.yml`'s `stage` job, on the artifacts it then stores and
-publishes. A check on a binary or an image the runner cannot execute (the
-arm64 ones on an x86 runner) says so and skips.
 
 **After a release publishes**, `release.yml` verifies what it published
 (`scripts/release/smoke.sh`, every check in `scripts/release/smoke/`: the apt
@@ -118,15 +86,14 @@ lists the client for both architectures, and pulls each architecture's
 commit metadata with signature checking on, as an install does; the released image pulls and runs). That is release verification, not a suite: it checks a
 publication, not a change.
 
-**Manual harnesses** live in `tools/` and are run by hand, never by either
+**Manual harnesses** live in `tools/` and are run by hand, never by the
 suite: the TUI demo (`tools/demo/`), the
 capacity benchmark (`tools/bench.sh`) and the toolchain check
 (`tools/toolchains.sh`).
 
 ### Levels
 
-Within either suite, a behaviour is tested at the lowest level that can
-actually observe it:
+A behaviour is tested at the lowest level that can actually observe it:
 
 - **Unit and in-process integration** — the suites of `build/tests`: pure
   logic (the frame codec, migration runner, idempotency/dedup bookkeeping,
@@ -136,7 +103,7 @@ actually observe it:
   exercised over its real wire protocol against its real SQLite path (§3):
   the deployed image, TLS termination and the protocol vertical end to end.
   Off-box backup is a deployment concern (ARCH-3), but the replicator the
-  image carries for it is exercised by the full suite's image part (§3.2).
+  image carries for it is exercised by `make dist PART=image` (§3.2).
 
 Codec edge cases belong in unit tests; "two clients see each other's messages
 in order" belongs in integration.
@@ -156,77 +123,76 @@ per-address verdict, the HTML title/description scan, and the block-page
 refusal), and the shared notify evaluator, plus in-process integration suites
 that drive the real epoll server over TLS (`itest_netloop`, `itest_tls`,
 `itest_slow_blob`) and the headless client app-core (`test_client_core.c`) —
-all compiled into one `build/tests` binary. The codec is fuzzed twice over: a
-deterministic sweep in every run of the suites and coverage-guided libFuzzer
-harnesses in the full suite (§2.2b, "Fuzzing"). A concurrency load test
+all compiled into one `build/tests` binary. The codec and the other parsers
+are fuzzed by coverage-guided libFuzzer harnesses in the nightly suite
+(§2.2b). A concurrency load test
 (`tests/bench_load.c`, driven by `tools/bench.sh`) rounds it out, by hand
 (§5).
 
 ### Prerequisites
 
-**`make build` and `make test`** (Linux, x86-64 or arm64): a C compiler
-(`cc`), `make`, `nasm` (libvpx's assembly), `curl` and `xz` (the pinned
-llvm-mingw for the Windows clients) and `python3`. The vendored libraries and the toolchain build themselves on first
-use (`scripts/build/*.sh`, `mk/toolchains.mk`); no Emscripten is
-needed. actionlint is fetched once into
-`~/.cache/openchime/`. The repository checks (`repo_update.sh`,
-`flatpak_repo.sh`) need `rclone`, `gpg`, `dpkg-deb`, `apt-ftparchive`
-(`apt-utils`), `rpmbuild` and `rpmsign` (`rpm`), `flatpak` and `ostree`.
-Five things are checked only where present, and a
-missing one is a `SKIP` (a failure where `CI` is set): `ffprobe` (package
-`ffmpeg`, the media suite's recording check, a full-suite suite),
-`createrepo_c` (package `createrepo-c`, the rpm half of `repo_update.sh`), an
-IPv6 loopback (`::1`), a non-loopback LAN address (`test_client_core`'s
-certificate-trust checks), and a kernel that leaves a connection attempt
-pending (`test_sock`'s connect bound, skipped when the kernel answers every
-SYN). `gdb` is optional and makes a crash print every thread's stack.
+**`make build` and `make test`** (Linux, x86-64): a C compiler (`cc`),
+`make`, `cmake` 3.28+ (SDL3's own builds), `nasm` (libvpx's assembly), `curl`
+and `xz` (the pinned toolchains: Emscripten for the web client, llvm-mingw for
+the Windows clients) and `python3`; `ffprobe` (`ffmpeg`), the media suite's
+recording check; `age` (the nightly scripts' test); for the Linux GUI and its
+test programs (§2.2c) the development packages of FreeType, HarfBuzz,
+fontconfig, GLib, libsecret and libpipewire, the X11, Wayland, xkbcommon, EGL,
+OpenGL and libdecor headers SDL3's Linux build needs, the DejaVu fonts,
+`dbus-run-session`, `pipewire` and `wireplumber` (DEVELOPMENT.md, "The Linux
+GUI", names the Ubuntu packages); and for the repository checks
+(`repo_update.sh`, `flatpak_repo.sh`) `rclone`, `gpg`, `dpkg-deb`,
+`apt-ftparchive` (`apt-utils`), `rpmbuild` and `rpmsign` (`rpm`), `flatpak`
+and `ostree`. The vendored libraries, the toolchains and the speech models
+fetch or build themselves on first use (`scripts/build/*.sh`,
+`mk/toolchains.mk`); actionlint is fetched once into `~/.cache/openchime/`.
+Four things are checked only where present, and a missing one is a `SKIP` (a
+failure where `CI` is set): `createrepo_c` (package `createrepo-c`, the rpm
+half of `repo_update.sh`), an IPv6 loopback (`::1`), a non-loopback LAN
+address (`test_client_core`'s certificate-trust checks), and a kernel that
+leaves a connection attempt pending (`test_sock`'s connect bound, skipped when
+the kernel answers every SYN). `gdb` is optional and makes a crash print every
+thread's stack.
 
-**`make build-all` and `make test-all`** run in CI only and refuse anywhere
-else. What they need is installed by the workflows: `cmake` 3.28+ for SDL3's own
-builds, `setarch` for the
-ThreadSanitizer part, a clang with libFuzzer for the fuzzing harnesses,
-`ffmpeg`; for the Linux GUI and its test programs (§2.2c) the development
-packages of FreeType, HarfBuzz, fontconfig, GLib, libsecret and libpipewire,
-the X11, Wayland, xkbcommon, EGL, OpenGL and libdecor headers SDL3's Linux
-build needs, the DejaVu fonts, `dbus-run-session`, `pipewire` and
-`wireplumber` (DEVELOPMENT.md, "The Linux GUI", names the Ubuntu packages); for
-the Linux client's packages gcc 12 and Ubuntu's gcc 12 cross compiler for
-arm64, `flatpak` and `ostree`, `desktop-file-validate`
-(`desktop-file-utils`), `appstreamcli` (`appstream`), `rpm` and `cpio`, with
-the Freedesktop SDK and the Ubuntu arm64 sysroot, which the build fetches
-pinned (VENDORS.md §2); and for the release's artifacts
-`podman`, `buildah`, `rpm`, `cpio`, `nsis`, `python3-pefile`, and clang and
-the pinned CMake `scripts/build/makemsix.sh` fetches.
+**`make dist`** runs in the release-candidate, CI only, and refuses anywhere
+else; what it needs is installed by the workflows: for the Linux client's
+packages gcc 12 and Ubuntu's gcc 12 cross compiler for arm64, `flatpak` and
+`ostree`, `desktop-file-validate` (`desktop-file-utils`), `appstreamcli`
+(`appstream`), `rpm` and `cpio`, with the Freedesktop SDK and the Ubuntu
+arm64 sysroot, which the build fetches pinned (VENDORS.md §2); and for the
+other artifacts `podman`, `buildah`, `rpm`, `cpio`, `nsis`, `python3-pefile`,
+and clang and the pinned CMake `scripts/build/makemsix.sh` fetches.
+
+**The nightly suite** needs a clang with libFuzzer and the sanitizer runtimes
+(`libclang-rt-18-dev`), `setarch` and `age` (§2.2b).
 
 **TUI script** (`tools/demo/tui.sh`): `tmux` and `curl`.
 
 ### One build at a time
 
 Three rules hold for every build and every test run, on every machine, CI
-included. They are enforced, not only configured: a limit kept in a setting is
-a limit something on a command line overrides, and nobody sees it until the
-build is measured.
+included.
 
 - **One build at a time.** The `Makefile` runs whatever goals were asked for
   inside one run of `scripts/test/lib/clean_run.sh`, which first takes an
   exclusive lock on `/tmp/openchime-build.lock`. A second run, from this
   checkout or any other, says it is waiting and starts when the first ends.
-  That is every goal: `make build`, `make test`, the full suite's parts, and a
+  That is every goal: `make build`, `make test`, `make dist`, the nightly
+  targets, and a
   build by path (`make openchimed TTS=1`, the `make daemon` a harness under
   `tools/` runs). A make started inside a run does not start another; a dry
   run (`make -n`) takes no lock; `make run` builds inside the run and starts
   the daemon after it has ended.
-- **One compile and one suite at a time.** The `Makefile` is `.NOTPARALLEL`:
-  one recipe at a time whatever `-j` or `MAKEFLAGS` it is given. Every script
-  under `scripts/build/` gives the library it builds a literal `-j1` (or
-  `--parallel 1`) and clears a calling make's flags, and Emscripten is told one
-  core (`EMCC_CORES=1`). There is no job-count variable to set. The suites run
-  one after another, in one process: both `suites.sh` set `OC_TEST_JOBS=1`.
-  `clean_run.sh` checks it while the build runs: everything the run starts
-  carries the run's mark in its environment (`OC_CLEAN_RUN`), and if two
-  compiler or assembler processes carrying it run at once, neither started by
-  the other, it names both, stops the run, and fails it. A compiler and what
-  it starts itself count as one.
+- **Compiles in parallel, suites one at a time.** The top make runs as many
+  recipes at once as `scripts/build/jobs.sh` says: the smaller of the CPUs
+  and the memory in whole GiB, at least 1, since a compile can take most of a
+  GiB and a machine with many cores and little memory (a WSL guest, a small
+  runner) would otherwise run out of it. A `-j` on the command line wins, and
+  every make below shares the top one's job server. Every script under
+  `scripts/build/` gives the library it builds the same count, and so does
+  Emscripten (`EMCC_CORES`). The suites run one after another, in one process
+  (`suites.sh` sets `OC_TEST_JOBS=1`), so their timing verdicts mean
+  something.
 - **Nothing left running.** When the command ends, `clean_run.sh` names and
   stops any process that still carries the run's mark, wherever it moved
   itself, and fails the run; interrupted, it stops the command's process group
@@ -238,8 +204,8 @@ build is measured.
   running. Started inside a run (the image tests are the first to use podman),
   it carries the mark, and is neither counted nor stopped.
 
-`scripts/test/fast/clean_run.sh` tests the wrapper with stub commands, in both
-suites. What is not held: threads inside one process (a suite's own, a
+`scripts/test/suite/clean_run.sh` tests the wrapper with stub commands, and
+`scripts/test/suite/jobs.sh` the compile count. What is not held: threads inside one process (a suite's own, a
 compiler's, a linker's); and what the manual harnesses under
 `tools/` start besides the `make` they run.
 
@@ -250,7 +216,7 @@ compiler's, a linker's); and what the manual harnesses under
 ### 2.1 Convention
 
 - All unit and in-process integration suites compile into **one** binary,
-  `build/tests`, run by both suites, and that binary runs in **development
+  `build/tests`, run by `make test`, and that binary runs in **development
   mode** (it sets `OPENCHIME_MODE=development` for itself, CONFIG.md "Mode"):
   the suites set the development inputs, which no other mode reads; they sign in
   as a person does, through the daemon's page (`tests/testsignin.h`). There is deliberately no per-test binary:
@@ -258,7 +224,7 @@ compiler's, a linker's); and what the manual harnesses under
   objects rather than `#include`-ing the `.c` under test.
 - Platform-backend code that cannot execute on the build host (sdltext's
   DirectWrite backend, ARCH-106, and the gfx layer's SDL backend) has no test
-  program of its own: the fast build cross-compiles it with the client (the
+  program of its own: `make build` cross-compiles it with the client (the
   compile is the header/vtable check mingw keeps honest), and the Windows
   client is tested by hand. The portable half of sdltext (the byte↔UTF-16
   offset map) is a suite like any other.
@@ -289,17 +255,19 @@ compiler's, a linker's); and what the manual harnesses under
   to its own object under the object tree.
 
 - **`SUITES[]` in `tests/main.c` is the one list of the suites and of where
-  each runs**: a row per suite, `S(run_<subject>_tests, FAST|FULL,
-  PLAIN|THREADS|TIMED|WALK)`. `FAST` runs in both suites, `FULL` in the full suite
-  only (one too slow for the fast suite's budget); `THREADS` marks a suite
-  whose code starts threads, which the full suite runs under ThreadSanitizer
-  and only there, and `TIMED` one that the full suite also runs plainly, for
-  the timer tests the sanitizer does not run (§2.4), and `WALK` one that starts threads but which the full suite
-  runs plainly and not under ThreadSanitizer: an end-to-end walk of the daemon
-  or the client, or real-time media, whose sanitizer run would cost minutes. The scripts never
-  keep a list of their own: they ask the binary, `build/tests --list fast`,
-  `--list full` (every suite), `--list plain` (the full suite's plain pass:
-  all but `THREADS`) or `--list threads` (`THREADS` and `TIMED`, not `WALK`).
+  each runs**: a row per suite, `S(run_<subject>_tests, ALL|UI|MANUAL,
+  PLAIN|THREADS|TIMED|WALK)`. `ALL` runs in `make test`; `UI` is the UI
+  harness (§2.2d) and `MANUAL` a check made once to show a speech engine
+  matches its published model (§2.2, "Read-aloud's voice" and "Voice input"):
+  neither is in any `--list`, and each runs only when `OC_TEST_ONLY` names it
+  whole (`voice_parity` or `run_voice_parity_tests`, not `voice`). `PLAIN`
+  marks a suite whose code starts no thread; `THREADS` one whose code does,
+  which the nightly suite also runs under ThreadSanitizer (§2.4), as it does
+  `TIMED` (one with timer tests) and `WALK` (an end-to-end walk of the daemon
+  or the client, or real-time media). The scripts never keep a list of their
+  own: they ask the binary, `build/tests --list all` (every suite but the UI
+  harness's and the `MANUAL` ones) or `--list threads` (`THREADS`, `TIMED` and
+  `WALK`).
 
   Adding a suite is therefore two steps: drop in `tests/test_<subject>.c`
   exposing `run_<subject>_tests()`, and give it a row in `SUITES[]` (and a
@@ -383,7 +351,7 @@ framework.
   reclaim first under pressure and with its video. `itest_export_wire` (in
   `tests/itest_netloop.c`, also in `make test`) runs a daemon with export off, on
   without codecs, and on with the stub: the capability, the refusal by name with
-  the connection kept, and the copy streamed byte for byte. In the full suite,
+  the connection kept, and the copy streamed byte for byte.
   `tests/test_export_media.c` (`export_media`) exports a synthetic 1080p
   recording with the real codecs and has `ffprobe` and `ffmpeg` check it: one
   H.264 Constrained Baseline and one MP3 stream at the source's size and
@@ -403,7 +371,7 @@ framework.
   `tests/test_client_core.c` (full): the Recorder through the real daemon and
   relay at 10% loss, the spool, the recording made and sent to the call's people,
   the call history and page through the core, a transcript and its delete, and a
-  joiner held back until it acknowledges. In the full suite,
+  joiner held back until it acknowledges.
   `tests/test_callrec_media.c` (`callrec_media`) makes a recording of a synthetic
   two-person call with libvpx and libopus and decodes it: the picture and the
   voices where they were. Run it here with `OC_TEST_ONLY=callrec_media`.
@@ -416,19 +384,36 @@ framework.
   it is measured in the ERLE harness (`tests/test_voice.c`) at 48 kHz on the same
   rooms as voice input's.
 - **The speech kernels** (nnkit, TTSKIT.md §5b, STTKIT.md §4) — `tests/test_nnkit.c`,
-  in the fast suite: each kernel read-aloud's and voice input's models run on
+  each kernel read-aloud's and voice input's models run on
   against a naive version of its operator on random inputs.
-- **Read-aloud's voice** (ARCH-111, TTSKIT.md §9) — `tests/test_ttskit.c`, in
-  the fast suite: the duration rounding and the token-to-frame
+- **Read-aloud's voice** (ARCH-111, TTSKIT.md §9) — `tests/test_ttskit.c`: the duration rounding and the token-to-frame
   alignment, `voice.bin`'s loader on a file built byte by byte (a wrong magic,
   version or length refused), its converter on a small model built in the
   upstream formats, and the committed `ttskit/data/voice.bin` loading with every
-  voice and refused when damaged. `voice_parity` in `tests/test_voice.c`, a
-  `FULL` suite: every fixture in `tests/data/voice/` rendered from the committed
-  `voice.bin` with the model's noise off has the reference's sample count and
-  at least 40 dB SNR against the reference's noise-off rendering (136–141 dB
-  measured), and with the noise on the noise's variance is within 10% of what
-  the model's operators specify. The fixtures — six sentences in two voices,
+  voice and refused when damaged; and the guesser agreeing with Phonetisaurus
+  on the first 200 words of `tests/data/ttskit_guess_ref.txt`, every one.
+  `tests/test_voice.c`'s `voice` suite renders one fixture, `short-m`, from the
+  committed `voice.bin` with the noise off: the reference's sample count and at
+  least 40 dB SNR. The engines' sources (nnkit, ttskit, sttkit) are compiled
+  `-O2 -g` in the test binary, the rest `-O0 -g`, so these checks take
+  seconds.
+
+  **The parity suites** are `MANUAL`: made once to show each engine matches
+  its published model, and run again by hand after a change to an engine or
+  its committed data, all three in about 35 seconds:
+
+  ```
+  make build/tests && OC_TEST_ONLY=voice_parity,recognizer_parity,guesser_parity build/tests
+  ```
+
+  `voice_parity` (`tests/test_voice.c`): every fixture in `tests/data/voice/`
+  rendered from the committed `voice.bin` with the model's noise off has the
+  reference's sample count and at least 40 dB SNR against the reference's
+  noise-off rendering (136–141 dB measured), and with the noise on the noise's
+  variance is within 10% of what the model's operators specify, both from one
+  run of the model's front half. `guesser_parity` (`tests/test_ttskit.c`): the
+  guesser agrees with Phonetisaurus on all 3,010 reference words, at least 999
+  in 1,000. `recognizer_parity` is under "Voice input", below. The fixtures — six sentences in two voices,
   their token ids and the reference's raw output with the noise on and off, and a
   `manifest` — were made once, before the engine they were made with was withdrawn; they cannot be made again;
   the committed files are the reference.
@@ -436,12 +421,12 @@ framework.
   synthetic voiced sound with known pauses (free talk, the cap, push to talk) and
   the ERLE harness (AUDIO.md §6.4: converged, 100 ppm drift, double-talk);
   `tests/test_stt.c`: spoken mentions and the recognition worker against a stub
-  engine (order, a full queue, idle release); `tests/test_sttkit.c`, in the fast
-  suite: the tokenizer and the token ceiling, `recognizer.bin`'s loader on a file
+  engine (order, a full queue, idle release); `tests/test_sttkit.c`: the tokenizer and the token ceiling, `recognizer.bin`'s loader on a file
   built from the format's description (a wrong magic, version, length or shape, or
-  a missing tensor, refused), the committed file loading, and the converter
-  refusing what is not the published model; `recognizer_parity` in the same file,
-  a `FULL` suite: every fixture in `tests/data/recognizer/` heard from the
+  a missing tensor, refused), the committed file loading, the converter
+  refusing what is not the published model, and the committed file hearing one
+  fixture, `question-f`, as its nine reference tokens; `recognizer_parity` in
+  the same file, a `MANUAL` suite (above): every fixture in `tests/data/recognizer/` heard from the
   committed `recognizer.bin` gives the reference's token ids, with its encoder
   output and first decoding step's logits within 30 dB SNR of the reference's
   (measured: the encoder output identical, the logits 129–137 dB). The fixtures —
@@ -506,7 +491,7 @@ framework.
   columns".
 - **Polls** (REQ-225, ARCH-119) — `tests/test_protocol.c`'s `test_poll_frames`
   round-trips all six frames and refuses an option count past ten, and
-  `tests/test_fuzz.c` feeds their decoders. `tests/test_dbwriter.c`'s `test_polls`
+  the nightly suite's harnesses fuzz their decoders (§2.2b). `tests/test_dbwriter.c`'s `test_polls`
   covers the writer: a poll posted with its tally read back; one option, an empty
   or oversized one, no question and a past deadline refused; single choice moved,
   refused a second pick and withdrawn; several picks counted, a repeat refused; who
@@ -644,84 +629,108 @@ that has nothing to do with the cause: a suite that swaps the loop's call relay
 socket, as `itest_netloop`'s routed-call test does, must hand it back, or the next
 round's loop starts without one.
 
-### 2.2b Fuzzing
+### 2.2b Fuzzing and the nightly suite
 
-**Two speeds.** `tests/test_fuzz.c` is a deterministic sweep, in both
-suites: 5,000 random and 2,000 framed inputs through `oc_parse_frame` and
-every payload decoder, from a fixed seed (raise them with
-`-DOC_FUZZ_RANDOM_ITERS=` and `-DOC_FUZZ_FRAMED_ITERS=` for a deep run). The
-coverage-guided tier is libFuzzer harnesses under `tests/fuzz/`, each built
-under ASan and UBSan and run by the full suite. Both use one list of decoders,
-`tests/fuzz/decoders.c`, so a new message type's decoder is added there once,
-and its encoder to `tests/fuzz/seeds.c`.
+**The nightly suite** is coverage-guided fuzzing and ThreadSanitizer, run once
+a night by `.github/workflows/nightly.yml` on `openchime/openchime`'s free
+runners against its `staging`, the latest release-candidate. It is in neither
+`make build` nor `make test` nor the release-candidate, and it gates nothing:
+a finding becomes a private advisory and an issue (below), fixed like any
+other. Its targets are `mk/nightly.mk` and its scripts `scripts/nightly/`:
+
+| Target | What it does |
+|---|---|
+| `make build-nightly` | builds every harness (`build/fuzz/<harness>`) and the test binary under ThreadSanitizer (`build/tests-tsan`) |
+| `make test-nightly HARNESS=<harness>` | one harness's night (`scripts/nightly/fuzz.sh`) |
+| `make test-nightly PART=threads` | the suites that start threads under ThreadSanitizer (`scripts/nightly/tsan.sh`) |
+| `make print-fuzz-harnesses` | `FUZZ_HARNESSES`, the workflow's matrix |
+
+Each writes into a store, `NIGHTLY_STORE` (`build/nightly-store` unless
+given), which the workflow restores from the last night's Actions artifacts
+first (`scripts/nightly/restore.sh`).
 
 **The harnesses** are `FUZZ_HARNESSES` in `mk/sources.mk`, the one list of
-them, each `tests/fuzz/<harness>.c`, built as `build/fuzz/<harness>`; the
-header of each file says what it fuzzes and what must hold. The dictionary a
-harness takes is `FUZZ_DICT_<harness>` beside the list (`tests/fuzz/*.dict`),
-none where unset, and the number of inputs the full suite runs it for is
-`FUZZ_RUNS_<harness>`. The full suite's pass is given all three by make
-(`scripts/test/full/fuzz.sh`). It does the same work every run: one harness
-at a time, each for its fixed inputs from a fixed seed (`FUZZ_SEED`, 1), from
-its checked-in corpus. The counts are sized from CI's measured speed so the
-whole pass fits inside `FUZZ_SECONDS` (20), which is also a gate: one deadline
-for the whole pass, which each harness may run up to, and one stopped there is
-named as cut short.
-A longer run is by hand. A new harness is its file, a word in that list, its
-input count, and a line for its sources in `mk/tests.mk`.
+them, each `tests/fuzz/<harness>.c`, built as `build/fuzz/<harness>` under
+ASan and UBSan; the header of each file says what it fuzzes and what must
+hold. The dictionary a harness takes is `FUZZ_DICT_<harness>` beside the list
+(`tests/fuzz/*.dict`), none where unset. They share one list of decoders,
+`tests/fuzz/decoders.c`, so a new message type's decoder is added there once,
+and its encoder to `tests/fuzz/seeds.c`. A new harness is its file, a word in
+that list, and a line for its sources in `mk/tests.mk`; the nightly run picks
+it up from `make print-fuzz-harnesses`.
 
 A harness that takes several inputs reads them with `oc_fuzz_split`
 (`tests/fuzz/fuzz.h`): each part but the last is prefixed by its length, a
 big-endian u16.
 
+**A night of one harness** (`scripts/nightly/fuzz.sh`): it replays the
+checked-in corpus and `tests/fuzz/crashes/<harness>/` once, so a fixed crash
+that came back is found; fuzzes for `NIGHTLY_FUZZ_SECONDS` (3600) on every
+core (`-fork`), from the store's grown corpus and the checked-in one, with the
+dictionary and a random seed, carrying on past a crash, a timeout or running
+out of memory; minimises the grown corpus back into the store (`-merge=1`), so
+the next night starts where this one stopped; and appends one line to
+`<store>/history/<harness>.jsonl`: the time, the commit, the seed, the inputs
+run, the coverage (`cov`, `ft`) and the corpus size. The ThreadSanitizer pass
+(`scripts/nightly/tsan.sh`) runs every suite `SUITES[]` marks as starting
+threads (`build/tests --list threads`) in one process, with address
+randomization off, and records pass or fail the same way.
+
+**Nothing public describes a finding.** A public repository's logs, run
+statuses and artifacts are public. So the scripts print the history line's
+counts alone, the same whether they found something or not, and exit 0 either
+way; every crash input and sanitizer report goes to `<store>/findings/` only;
+and the workflow uploads the grown corpus and the history (counts) as
+artifacts, kept 90 days, and the findings only sealed: `scripts/nightly/seal.sh`
+puts them in a tar padded to one fixed size (`NIGHTLY_SEAL_BYTES`, 4 MiB) and
+encrypts it with `age` to the recipient in `tests/fuzz/nightly.pub`, so the
+sealed file is the same size every night. Its private key is a secret of the
+private repository alone, where `.github/workflows/nightly-findings.yml` opens
+the sealed files and files what they hold (docs/details/CONTRIBUTING.md,
+"Security"). A lapsed artifact chain, after 90 days without a night, starts
+again from the checked-in corpus.
+
+**The grown corpus enters the tree by hand.** `scripts/nightly/corpus_pull.sh
+<harness> <store>`, after `restore.sh`, adds to `tests/fuzz/corpus/<harness>/`
+only the stored inputs that reach new coverage and removes none; the new
+files go in an ordinary pull request.
+
 **Prerequisites.** A clang with libFuzzer and the sanitizer runtimes: on
 Ubuntu, `clang` and `libclang-rt-18-dev` (or the version your clang is). Only
-the harnesses need it; the fast suite never does. Make uses `/usr/bin/clang`
-(`FUZZ_CC`): the pinned llvm-mingw make puts first on `PATH` has no Linux
-runtimes.
+the nightly suite needs it. Make uses `/usr/bin/clang` (`FUZZ_CC`): the pinned
+llvm-mingw make puts first on `PATH` has no Linux runtimes.
 
-**Building and running one.** Harnesses are tools built by path, not a
-target:
+**Running one by hand.**
 
 ```
-make build/fuzz/frame
-mkdir -p /tmp/frame && build/fuzz/frame -dict=tests/fuzz/frame.dict /tmp/frame tests/fuzz/corpus/frame
+make test-nightly HARNESS=frame NIGHTLY_FUZZ_SECONDS=60
 ```
 
-The first directory is where libFuzzer writes what it finds. Keep it out of the
-tree. `-max_total_time=<s>` stops a run; `-runs=<n> -seed=<s>` makes it the
-same run every time. The full suite runs each harness for its
-`FUZZ_RUNS_<harness>` inputs from seed 1 (`make test-all PART=plain`,
-`scripts/test/full/fuzz.sh`). A finding fails the job, with the sanitizer's
-report and the input, base64, in the log.
+or the harness itself, `build/fuzz/frame -dict=tests/fuzz/frame.dict /tmp/frame
+tests/fuzz/corpus/frame`, with a scratch directory first (where libFuzzer
+writes what it finds; keep it out of the tree).
 
 **The corpora** under `tests/fuzz/corpus/<harness>/` are real frames:
 `build/fuzz/seeds <dir>` writes one per encoder in `shared/protocol.c` (each
-over a zeroed message) and a few streams of them for `framebuf`. They are kept
-whole rather than minimized with `-merge=1`, which would keep about one in five
-and lose the frame for most message types. `tests/fuzz/frame.dict` holds the
-protocol version and every message type id. Regenerate both when the protocol
-changes. The `image` harness's corpus is images rather than frames: a small
-JPEG, PNG and WebP of each kind the preview decoders take, made with the same
-libraries (docs/details/IMAGE-PREVIEWS.md §5).
+over a zeroed message) and a few streams of them for `framebuf`.
+`tests/fuzz/frame.dict` holds the protocol version and every message type id.
+Regenerate both when the protocol changes. The `image` harness's corpus is
+images rather than frames: a small JPEG, PNG and WebP of each kind the
+preview decoders take, made with the same libraries
+(docs/details/IMAGE-PREVIEWS.md §5).
 
 **A crash.** Reproduce it with `build/fuzz/<harness> <file>`, and minimize it
-with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. Check the
-minimized input in under `tests/fuzz/crashes/<harness>/`:
-`run_fuzz_replay_tests` (`tests/test_fuzz_replay.c`) runs every corpus and
-reproducer file through its harness in both suites, so the crash fails there
-until it is fixed, and stays a regression test afterwards. A missing
-`crashes/` directory counts as no files.
+with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. The fix
+lands with the minimized input under `tests/fuzz/crashes/<harness>/` in the
+same commit; every night replays it, so it stays a regression test.
 
 ### 2.2c The Linux GUI's test programs
 
-The Linux GUI's own code cannot be in `build/tests`: it compiles against
-system development packages (FreeType, HarfBuzz, fontconfig, GLib's GIO,
-libsecret, libpipewire) that `make build` and `make test` must not need, so a
-host without them still runs the fast suite. Its tests are two programs of
-their own, built by path, each with its failure count as its exit code, and
-run by the full suite's `plain` part, where `test-all.yml` installs the
-packages (§1, "Prerequisites"). Built without the packages, each stops before
+The Linux GUI's own code is not in `build/tests`: it compiles against system
+development packages (FreeType, HarfBuzz, fontconfig, GLib's GIO, libsecret,
+libpipewire) that the test binary does not link. Its tests are two programs of
+their own, built by `make build`, each with its failure count as its exit
+code, and run by `make test` (§1, "Prerequisites", names the packages). Built without the packages, each stops before
 compiling, naming the ones `pkg-config` cannot find.
 
 - **`build/sdltext_test`** (`sdltext/st_test.c`) is sdltext's one test
@@ -735,7 +744,7 @@ compiling, naming the ones `pkg-config` cannot find.
   receives. Every assertion is a relation the API promises whatever the font,
   except a few bounds on measured widths and line heights, which are DejaVu
   Sans's on Linux (`fonts-dejavu-core`) and Segoe UI's on Windows.
-  `scripts/test/full/sdltext.sh` runs it, and fails at once if fontconfig
+  `scripts/test/suite/sdltext.sh` runs it, and fails at once if fontconfig
   finds no DejaVu Sans.
 - **`build/linux_gui_test`** (`tests/linux_gui_test.c`) covers the Linux
   platform (`client/gui/platform/linux/`), desktop notifications
@@ -770,7 +779,7 @@ compiling, naming the ones `pkg-config` cannot find.
   waited for by their socket and WirePlumber's metadata appearing, and
   stopped at its end. The stand-in portal's `OpenPipeWireRemote` answers with
   a connection to that PipeWire, and `Start` with the source's node.
-  `scripts/test/full/linux_gui.sh` runs it, and needs `pipewire` and
+  `scripts/test/suite/linux_gui.sh` runs it, and needs `pipewire` and
   `wireplumber` installed as it needs `dbus-run-session`; run by hand
   without them, the stream group is a `SKIP`.
   A check that would need the bus to have no real server, where the bus
@@ -787,7 +796,7 @@ GUI"):
 The desktop client, driven by a test against a real daemon, step by step,
 with every screen and its accessibility tree compared exactly against a
 reference. `make test-ui` runs it, here only: it needs `build/openchime.exe`
-and a machine that runs Windows programs (WSL), so it is in neither suite.
+and a machine that runs Windows programs (WSL), so `make test` does not run it.
 Its suite, `run_ui_harness_tests` (`tests/ui/ui_harness.c`), is in
 `build/tests` marked `UI`, which `--list` never names and a run takes only
 when `OC_TEST_ONLY` names it.
@@ -885,9 +894,26 @@ Unit tests must be reproducible and independent of wall-clock or environment:
 - Any use of `rand()` seeds it explicitly (e.g. `srand(12345)`).
 - No test asserts an exact wall-clock timestamp. Tests assert *relative* facts —
   ids strictly increase, a timestamp falls inside a window the test itself
-  bounded — never a literal `now()`. **Where time passing is the behaviour
-  under test, the test moves the clock the code reads** rather than sitting the
-  time out: `oc_dbwriter_advance_clock_ms` (the writer's: a token ageing, a
+  bounded — never a literal `now()`.
+- **The code reads the time only through `shared/clock.h`**: the monotonic
+  clock (`oc_clock_mono_ms`) for ages, timers and deadlines it checks itself,
+  the wall clock (`oc_clock_wall_ms`, `oc_clock_wall_s`) for timestamps.
+  A test takes it with `oc_clock_hold(mono_ms, wall_ms)` -- usually at the
+  real readings, `oc_clock_hold(oc_clock_mono_ms(), oc_clock_wall_ms())` --
+  and then it moves only by `oc_clock_advance(ms)` (both clocks) or
+  `oc_clock_set_wall(ms)`, until `oc_clock_release()`; reads and moves are
+  atomic, so the code's threads may read while the test moves it.
+  `test_call_rejoin_grace` in `itest_netloop.c` passes a call's grace this
+  way, by advancing past it. Not held, by design: how long work really took
+  (`oc_clock_real_ns`, a render's real-time factor), a thread's CPU time, and
+  the deadline handed to the kernel for a timed wait (`oc_clock_deadline`),
+  which waits in real time, so a worker asleep in such a wait wakes at its
+  real deadline, not at the test's advance; `clock.h` lists the rest.
+  `test_clock.c` checks the clock itself against real time passing, the one
+  suite that does.
+- **Where time passing is the behaviour under test, the test moves the clock
+  the code reads** rather than sitting the time out: the one clock above, and
+  before it, still in use, `oc_dbwriter_advance_clock_ms` (the writer's: a token ageing, a
   restore window closing), `oc_netloop_advance_clock_ms` (the loop's: a
   session's last-seen interval, a device code's life), the certificate
   worker's `now_ms` in `oc_certs_opts` (an ARI window), and the media clock
@@ -896,8 +922,13 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   read and wait on: held, it moves only when the test moves it, so a recording
   holds every frame the camera made however slow the host, and a test moves it
   a frame or a step at a time, waiting each time on what the code did
-  (`rec_sweep`, `play_sweep` in `test_media.c`). Each puts the clock back when
-  nothing reads it any more. Also injectable is the interval a periodic job
+  (`rec_sweep`, `play_sweep` in `test_media.c`). The call engine paces its
+  sending, playing and viewing on it too, so a call's scenarios in
+  `test_client_core.c` hold it and let a driver move it to the next time a
+  media thread waits for (`oc_media_clock_next_us`, `media_drive_start`): the
+  call runs as fast as its threads keep up, over the real network, which lands
+  a packet well inside the moment the driver leaves between steps. Each puts
+  the clock back when nothing reads it any more. Also injectable is the interval a periodic job
   runs at (`oc_dbwriter_set_idem_retention`, `oc_netloop_set_relay_silence_ms`,
   `oc_netloop_set_presence_rate_ms`, `OPENCHIME_DEV_CALL_TIMERS`,
   `OPENCHIME_DEV_VIDEO_CAP_MS`).
@@ -996,17 +1027,25 @@ A literal that is the test's own data — given to the code and looked for again
 contract whose shape is not obvious says so, on the line or the line before:
 `/* contract: <why> */` (an HTTP header, a signature, a decoded claim).
 
-**Waiting.** A test waits for an outcome it can observe — a callback's
-counter, a model's field, a stat — until a deadline on `CLOCK_MONOTONIC`, and
-never sleeps a fixed time before asserting, nor counts loop iterations as a
-measure of time. `tests/check.h` holds the one way to wait and is the one file
+**Waiting: on events, never on time.** A test waits for an outcome it can
+observe — a callback's counter, a model's field, a stat, a frame — for as long
+as it takes, then checks it. It never gives up at a deadline (on a loaded
+machine the deadline passes first and the test fails with nothing wrong),
+never sleeps a fixed time before asserting, and never counts loop iterations
+as a measure of time. Its socket reads block until their frame comes, with no
+receive timeout. `tests/check.h` holds the one way to wait and is the one file
 in `tests/` that sleeps:
 
-- `WAIT_UNTIL(cond, ms)` polls `cond` until it holds or `WAIT_MS(ms)` pass,
-  and is whether it held; `WAIT_UNTIL_DO(step, cond, ms)` runs `step` (tick a
-  client, pump a relay) before each look.
-- `oc_test_deadline(ms)` and `oc_test_pause(deadline)` are the pieces, for a
-  loop with more to do than one condition; `oc_test_mono_ms()` measures.
+- `WAIT_UNTIL(cond)` polls `cond` until it holds; `WAIT_UNTIL_DO(step, cond)`
+  runs `step` (tick a client, pump a relay) before each look.
+- `oc_test_nap()` is the pause between looks, for a loop with more to do than
+  one condition; `oc_test_mono_ms()` measures, for printing, never a verdict.
+- **The hang guard.** A wait for what never comes is a hang, and the runner
+  stops it: a suite still running after `OC_TEST_HANG_S` seconds (600 unless
+  set) is stopped, its name and the last `CHECK` it passed are printed, and
+  the run exits 3 (`tests/main.c`). That is a guard against a hang, never a
+  verdict on speed; `OC_TEST_ONLY=hang_selftest OC_TEST_HANG_S=1 build/tests`
+  is its own test.
 - Elapsed time that is itself the behaviour under test — a window that must
   close, a timestamp that must move on — is the code's clock moved by the test
   (§2.3), never real time sat out.
@@ -1041,8 +1080,8 @@ and `build/tests` prints the total at the end. **Where `CI` is set, a skip is a
 failure**: the runner is meant to have everything, and a check that silently
 stops running is a check that passes while what it covered regresses.
 
-**Enforced.** `scripts/test/fast/tests_lint.sh` runs with the other source checks
-before the suites (in both suites) and fails on: a sleep call in
+**Enforced.** `scripts/test/suite/tests_lint.sh` runs with the other source checks
+before the suites and fails on: a sleep call in
 `tests/` outside `tests/check.h` (or a `slow-on-purpose` line); a comparison
 (`strstr`, `strcmp`, `memcmp`, …) whose literal argument has a space and
 lowercase words, unless it is the test's own data or marked
@@ -1056,17 +1095,14 @@ failure, so the output is captured first (`grep -q … <<<"$out"`, or a file).
 
 ### 2.4 Which suites run where
 
-Each suite's row in `SUITES[]` (`tests/main.c`) says where it runs (§2.1).
-The fast suite runs the suites marked `FAST` one after another, in one process
-(`scripts/test/fast/suites.sh` sets `OC_TEST_JOBS=1`; "One build at a time",
-§1). It ends by printing each suite's time, slowest first; the run takes the
-sum of them, about a minute for the fast list. The suites marked `FULL` (the
-network loop, the client core, the database writer and media, chosen by those
-times, and the voice model's parity, which renders whole sentences) run in the
-full suite only; a suite that pushes the fast suite well
-past its time (§1) is marked `FULL`. `tests/main.c` can still run suites side
-by side, each in a process of its own (`OC_TEST_JOBS=N`), for a person hunting
-something by hand; neither suite does.
+Each suite's row in `SUITES[]` (`tests/main.c`) says what it is (§2.1).
+`make test` runs every suite but the UI harness's one after another, in one
+process (`scripts/test/suite/suites.sh` sets `OC_TEST_JOBS=1`; "One build at a
+time", §1), plainly, with every timing verdict judged. It ends by printing
+each suite's time, slowest first; a suite that pushes `make test` past its
+budget (§1) is made faster. `tests/main.c` can still run suites side by side,
+each in a process of its own (`OC_TEST_JOBS=N`), for a person hunting
+something by hand; `make test` does not.
 
 In one process, a suite puts back whatever it changes there -- the
 environment, a test knob, a signal handler -- because the next suite inherits
@@ -1087,42 +1123,24 @@ unknown name gets and a new password's key, where production uses 19 MiB.
 Passwords a test sets on the pages must pass the policy (AUTH.md §2): fifteen
 characters or more, not common, not built on the username.
 
-The full suite runs every suite once: the suites that start no thread
-plainly, one after another as the fast suite does (`PART=plain`), and then, on the
-same machine, the suites marked `THREADS` under ThreadSanitizer
-(`PART=threads`):
-
-- the suites whose code runs threads — the loop and its I/O threads, the
-  writer and readers, the worker pools, the client, the recorder and player —
-  under ThreadSanitizer (address randomization off, `tests/tsan.supp` for the
-  one test-only reconfiguration), in one process, one suite after another,
-  nothing beside it (`scripts/test/full/tsan.sh`). No test sits out a set time
-  under the sanitizer: a test whose subject is a timer firing or a window
-  closing returns at once there (`TIMER_ONLY()`, `tests/check.h`) and runs in
-  the ordinary build, and a long loop runs a tenth of its turns there
-  (`TSAN_FEW`). `WAIT_MS` stretches deadlines only, never a timer a test sets.
-  The pass takes about 30 seconds in CI and prints its time; time never fails
-  it. A suite that starts a thread is marked
-  `THREADS`, and that is checked at run time, not read from the source: the
-  plain test binary is linked with `-Wl,--wrap=pthread_create`, and a suite
-  that starts a thread and is not marked fails, naming itself and the table
-  (`tests/main.c`), in either suite. The sanitizer run judges races, and no
-  verdict anywhere depends on speed (§2.3a, "Speed and time"), so the
-  sanitizer's slowing, five to fifteen times and uneven, changes none. A
-  timeout that must fire, checked with a wide margin, is not a speed limit and
-  stays a `CHECK`. And a test must not read an order the
-  code does not promise — a count, a status or a flag taken to mean something
-  happened before or after another thread's step — since the sanitizer's
-  slowing is exactly what brings the other order out.
-- every suite that starts no thread plainly. A suite with no thread cannot
-  race, so instrumenting it would only make it slower. A threaded suite is not
-  run plainly as well: its checks are judged under the sanitizer, and the
-  timer tests of a `FAST` one by the fast suite, before every push. The one
-  end-to-end walks -- netloop, client_core, dbwriter, summary and media -- are
-  marked `WALK`: they run in the plain pass only, with every timer test
-  judged, and not under the sanitizer, whose run of them cost
-  minutes. Their threads' parts are tested under it by the suites of those
-  threads (ioloop, authpool, xferpool, the workers).
+The nightly suite also runs every suite that starts threads -- marked
+`THREADS`, `TIMED` or `WALK`: the loop and its I/O threads, the writer and
+readers, the worker pools, the client, the recorder and player -- under
+ThreadSanitizer (address randomization off, `tests/tsan.supp` for the one
+test-only reconfiguration), in one process, one suite after another
+(`scripts/nightly/tsan.sh`, §2.2b). Under the sanitizer a test of a timer runs as it
+does plainly, moving the held clock (§2.3) rather than waiting, and a long loop
+runs a tenth of its turns (`TSAN_FEW`). A suite that starts a thread is marked as one, and that is
+checked at run time, not read from the source: the plain test binary is linked
+with `-Wl,--wrap=pthread_create`, and a suite that starts a thread and is not
+marked fails `make test`, naming itself and the table (`tests/main.c`). The
+sanitizer run judges races, and no verdict anywhere depends on speed (§2.3a,
+"Speed and time"), so the sanitizer's slowing, five to fifteen times and
+uneven, changes none. A timeout that must fire, checked with a wide margin, is
+not a speed limit and stays a `CHECK`. And a test must not read an order the
+code does not promise -- a count, a status or a flag taken to mean something
+happened before or after another thread's step -- since the sanitizer's
+slowing is exactly what brings the other order out.
 
 ---
 
@@ -1139,8 +1157,8 @@ source of truth for the frames means the integration tests also dogfood the
 codec the real client will ship.
 
 The test client lives under `tests/` (`tests/e2e_client.c`, the black-box client
-built as `build/e2e_client` and driven by the full suite,
-`scripts/test/full/e2e.sh`). It speaks
+built as `build/e2e_client` and driven by `make test`,
+`scripts/test/suite/e2e.sh`). It speaks
 `HELLO`/`WELCOME`, `AUTH_CHALLENGE`/`AUTH`/`AUTH_OK`, and
 `SEND`/`SEND_ACK`/`BROADCAST` — the auth-and-message vertical, and nothing
 further. `CLIENT_ACK`, backfill, version rejection and session revocation are
@@ -1203,16 +1221,16 @@ quiet zone and finder pattern as half blocks. Mutation proofs cover the slow
 down, expiry, the refusal, the lookup limiter, the per-source cap, polling by the
 user code, single collection and the challenge binding.
 
-### 3.2 Runner: a natively-run daemon in CI
+### 3.2 Runner: a natively-run daemon
 
-Integration tests run **against the daemon binary the full suite just
-built**, started directly on the runner and driven by `build/e2e_client`
-(`scripts/test/full/e2e.sh`, in `make test-all PART=plain`).
+Integration tests run **against the daemon binary `make build` just built**,
+started directly on the machine and driven by `build/e2e_client`
+(`scripts/test/suite/e2e.sh`, in `make test`).
 
-**The container image is exercised by `make test-all PART=image`, not
-here.** The release-candidate's `image` job builds it with buildah (`make
-build-all PART=image`) and, before pushing it, starts the amd64 image with
-podman twice over (`scripts/test/full/image.sh` and `db_restore.sh`):
+**The container image is exercised by `make dist PART=image`, not
+here.** The release-candidate builds it with buildah and, before pushing it,
+starts the amd64 image with podman twice over (`scripts/dist/image.sh` and
+`db_restore.sh`):
 
 - **Plain:** no bucket and no key, so no replicator; `/healthz` answers.
 - **Replicated (ARCH-3, ARCH-39):** a bucket served as S3 on the runner by a pinned
@@ -1240,9 +1258,8 @@ What it cannot show: the arm64 image is build-only, and no real S3 provider is
 reached (the S3 backend's real-provider round-trip is ARCH-70's). The daemon's own
 behaviour is covered by the assertions below and by the in-process suites.
 
-**By hand.** The end-to-end run is the full suite's, and `make test-all`
-runs only in CI; `scripts/test/full/e2e.sh` is the whole of it. `make
-build/e2e_client` builds the driver, so you can point it at a daemon you
+**By hand.** `scripts/test/suite/e2e.sh` is the whole of the end-to-end run,
+and `make test` runs it. `make build/e2e_client` builds the driver, so you can point it at a daemon you
 started yourself with the script's environment, which bootstraps the users it
 signs in as:
 
@@ -1254,16 +1271,15 @@ build/e2e_client 127.0.0.1 8443
 
 ### 3.3 Scenarios
 
-Every scenario below runs in the full suite, and the in-process ones in the
-fast suite too unless their suite is marked `FULL`. **Which level runs it is
+Every scenario below runs in `make test`. **Which level runs it is
 the part that matters**, because the two levels reach different things: the
 black-box run drives the daemon over a real socket from a separate process,
 and the in-process suites reach states a black-box client cannot drive.
 
 Note the scope of the claim: the black-box run proves that the built *binary*
-works. The shipped *image* is the full suite's image part to prove (§3.2).
+works. The shipped *image* is `make dist PART=image`'s to prove (§3.2).
 
-**Black-box, against a natively-run daemon (`scripts/test/full/e2e.sh`) — two
+**Black-box, against a natively-run daemon (`scripts/test/suite/e2e.sh`) — two
 checks:**
 
 - **Liveness:** `/healthz` returns `200 OK` (ARCH-25).
@@ -1273,8 +1289,7 @@ checks:**
   REQ-090/092).
 
 **In-process, over the real epoll server and TLS (`itest_netloop`,
-`itest_tls`, `itest_slow_blob`, `test_client_core`; the first and the last in
-the full suite only):**
+`itest_tls`, `itest_slow_blob`, `test_client_core`):**
 
 - **Handshake/versioning:** a client advertising an unsupported range gets a
   `REJECT` with the right `VERSION_TOO_OLD`/`VERSION_TOO_NEW` code and a closed
@@ -1433,9 +1448,9 @@ the full suite only):**
 
 ### 3.4 The web client
 
-The browser build (WEB.md) is built by the full suite (`make build-all
-PART=plain`, which fetches Emscripten itself), and checked there for what a
-build can show: `scripts/test/full/web_deps.sh`, that its objects follow their
+The browser build (WEB.md) is built by `make build`, which fetches Emscripten
+itself, and checked by `make test` for what a build can show:
+`scripts/test/suite/web_deps.sh`, that its objects follow their
 headers (touching a header makes `make -n web` recompile every web object whose
 dependency file names it, and no other), since a struct that grows would
 otherwise leave the client mixing two layouts, which shows only as random traps
@@ -1449,21 +1464,33 @@ answer in frames, a ping's pong, and an unmasked frame ending the connection.
 
 ## 4. Continuous integration
 
-**Two suites, and every test runs through one of them** (§1). Each test is a
-self-contained script under `scripts/test/fast/` or `scripts/test/full/`, shared
-helpers in `scripts/test/lib/`; the make targets build what the scripts need
-and call them (`mk/tests.mk`, `mk/full.mk`), and the workflows call only the
-targets. Nothing runs a test on a pull request: `pr-policy.yml` checks
-policy. The full suite runs in `release-candidate.yml`, once per
-release-candidate, the code tests through `test-all.yml`; the workflows and
-what each job covers are CONTRIBUTING.md "CI".
+**One suite, and every test runs through it** (§1). Each test is a
+self-contained script under `scripts/test/suite/`, shared helpers in
+`scripts/test/lib/`; the make targets build what the scripts need and call
+them (`mk/tests.mk`), and the workflows call only the targets. Nothing runs a
+test on a pull request: `pr-policy.yml` checks policy. The release-candidate
+(`release-candidate.yml`) runs `make build` and `make test` once, through
+`test.yml`, exactly as they run before a push; the workflows and what each
+job covers are CONTRIBUTING.md "CI".
 
-Nothing is checked twice: each suite runs once, plainly or, if it starts
-threads, under the sanitizer, which judges races and not speed (§2.4);
-the release compiles with the same gcc as the fast build, so there is no
-second release-compiler pass, and the daemon's release compile is `stage`'s
-alone; and the end-to-end run (§3.2) is the one thing the in-process suites cannot
-show, since they link the daemon's code without its `main()`.
+**The release's artifacts** are built and checked by `make dist
+PART=packages|image|windows|linux-client` (`mk/dist.mk`, the checks in
+`scripts/dist/`), in the release-candidate only and refused anywhere else
+(`scripts/dist/require_ci.sh`): `linux-client` in `test.yml`, after the
+suite, the rest in `release-candidate.yml`'s `stage` job on the artifacts it
+then stores. That is how a release is built, not a suite.
+
+**The nightly suite** runs in `nightly.yml` on `openchime/openchime`, and its
+findings are filed by `nightly-findings.yml` in the private repository
+(§2.2b). It gates nothing.
+
+Nothing is checked twice: each suite runs once in `make test`, and the
+threaded ones again only under the sanitizer at night, which judges races and
+not speed (§2.4); the release compiles with the same gcc as `make build`, so
+there is no second release-compiler pass, and the daemon's release compile is
+`stage`'s alone; and the end-to-end run (§3.2) is the one thing the
+in-process suites cannot show, since they link the daemon's code without its
+`main()`.
 
 The tests run on `ubuntu-24.04`; the release builds on `ubuntu-22.04`
 (`stage`), whose glibc 2.35 is the release binary's floor. The native build,
@@ -1471,7 +1498,7 @@ the tests use the runner's gcc, the release Ubuntu 22.04's gcc 12 and the
 arm64 release its gcc 12 cross compiler, installed from the runner's packages; Emscripten and llvm-mingw are
 fetched pinned by make (VENDORS.md §2, "Toolchains"). The Linux GUI's
 system development packages, and the headers SDL3's Linux build needs, come
-from the runner's packages too, installed by `test-all.yml` beside the
+from the runner's packages too, installed by `test.yml` beside the
 tools it lacks (§2.2c). Everything runs non-interactively and
 communicates pass/fail purely through exit codes.
 
@@ -1483,20 +1510,19 @@ silence sweep. Echo cancellation is measured by the ERLE harness in
 impulse response over a far-end signal, near-end speech mixed in, clock drift
 injected by resampling one side, and ERLE in dB asserted.
 
-**Speech.** `scripts/test/full/speech.sh` renders a sentence with read-aloud
+**Speech.** `scripts/test/suite/speech.sh` renders a sentence with read-aloud
 and requires `openchimed --stt-hear` to hear its words, so each speech feature
-checks the other by content, in the full suite: on the full-feature build
-(`PART=plain`), and on the stripped release binary and the installed `.deb`
-(`PART=packages`); the speech suites (`tts_worker`, `stt`, `ttskit`) run in
-both suites with their stub engines, and `voice_parity` holds read-aloud's
-voice model to its reference renderings in the full suite (§2.2, "Read-aloud's
-voice").
+checks the other by content: on the build's daemon (`make test`), and on the
+stripped release binary and the installed `.deb` (`make dist
+PART=packages`); the speech suites (`tts_worker`, `stt`, `ttskit`) run with
+their stub engines, `voice` and `sttkit` run the committed models on one
+fixture each, and the `MANUAL` parity suites hold the engines to their
+references when run by hand (§2.2, "Read-aloud's voice").
 
 A new suite is its declaration and one row in `SUITES[]` in `tests/main.c`
-(§2.1): `FAST` unless it is too slow for the fast suite's budget, and
-`THREADS` if its code starts a thread (either suite fails it otherwise, §2.4)
--- `TIMED` instead if it is also `FULL` and has a timer test (`TIMER_ONLY`), `WALK` if it
-is an end-to-end walk too slow for the sanitizer pass's 30 seconds.
+(§2.1): `ALL`, and `THREADS` if its code starts a thread (`make test` fails it
+otherwise, §2.4) -- `TIMED` instead if it has a timer test,
+`WALK` if it is an end-to-end walk of the daemon or the client.
 
 ---
 

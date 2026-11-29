@@ -1,5 +1,6 @@
 /* Voice-input recognition built into the daemon (stt.h). */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "stt.h"
 
 #include "sttkit.h"
@@ -91,11 +92,7 @@ const oc_stt_engine *oc_stt_engine_for(const char *lang) {
 
 #define OC_PI 3.14159265358979323846
 
-static double now_s(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
-}
+static double now_s(void) { return (double)oc_clock_real_ns() / 1e9; }   /* how long work took */
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }

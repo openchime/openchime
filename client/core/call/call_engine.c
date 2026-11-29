@@ -62,14 +62,10 @@ _Static_assert(TOKEN_MAX + 3 + OC_SFRAME_OVERHEAD + OC_SHARE_MAX_PT <= PACKET_MA
 _Static_assert(S2C_HDR + OC_SFRAME_OVERHEAD + OC_SHARE_MAX_PT <= PACKET_MAX,
                "a share fragment must fit one forwarded packet");
 
-static void nap(int ms) {
-#ifdef _WIN32
-    Sleep((DWORD)ms);
-#else
-    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
-    nanosleep(&ts, NULL);
-#endif
-}
+/* A pause on the media clock (oc_media.h): real time, unless a test holds the
+ * clock, and then until the test moves it -- never longer than `ms` of real
+ * time either way. */
+static void nap(int ms) { oc_media_clock_wait_until(oc_media_clock_us() + (int64_t)ms * 1000, ms); }
 
 static int64_t now_ms(void) { return oc_media_clock_us() / 1000; }
 

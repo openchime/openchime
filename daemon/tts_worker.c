@@ -1,5 +1,6 @@
 /* The read-aloud render worker (tts_worker.h). */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "tts_worker.h"
 
 #include <errno.h>
@@ -96,10 +97,7 @@ static void *run(void *arg) {
             if (!engine) { pthread_cond_wait(&w->cv, &w->mu); continue; }
             /* Open and idle: wait for work, but not beyond the idle timeout. */
             struct timespec until;
-            clock_gettime(CLOCK_MONOTONIC, &until);
-            until.tv_sec += w->idle_ms / 1000;
-            until.tv_nsec += (long)(w->idle_ms % 1000) * 1000000L;
-            if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+            oc_clock_deadline(&until, CLOCK_MONOTONIC, w->idle_ms);
             int rc = 0;
             while (!w->in_head && !w->stopping && rc != ETIMEDOUT)
                 rc = pthread_cond_timedwait(&w->cv, &w->mu, &until);
@@ -129,9 +127,9 @@ static void *run(void *arg) {
         int opened_now = 0;
         if (!engine) {
             struct timespec o0, o1;
-            clock_gettime(CLOCK_MONOTONIC, &o0);
+            oc_clock_real_ts(&o0);
             engine = w->engine->open(w->engine->ctx, err, sizeof err);
-            clock_gettime(CLOCK_MONOTONIC, &o1);
+            oc_clock_real_ts(&o1);
             opened_now = 1;
             if (engine)
                 fprintf(stderr, "tts: model loaded in %.0f ms\n",
@@ -150,7 +148,7 @@ static void *run(void *arg) {
             size_t len = 0;
             uint32_t ms = 0;
             struct timespec t0, t1, t2;
-            clock_gettime(CLOCK_MONOTONIC, &t0);
+            oc_clock_real_ts(&t0);
             pthread_mutex_lock(&w->mu);
             w->rendering = 1;
             pthread_mutex_unlock(&w->mu);
@@ -158,9 +156,9 @@ static void *run(void *arg) {
             pthread_mutex_lock(&w->mu);
             w->rendering = 0;
             pthread_mutex_unlock(&w->mu);
-            clock_gettime(CLOCK_MONOTONIC, &t1);
+            oc_clock_real_ts(&t1);
             if (n->r.status == OC_TTS_OK) store(w, j, mp4, len, ms, &n->r);
-            clock_gettime(CLOCK_MONOTONIC, &t2);
+            oc_clock_real_ts(&t2);
             /* Where the wait goes, per render: the model's time and the store's,
              * separately. A single total cannot tell "the model is slow" from
              * "the blob store is", and the answer decides what is worth doing

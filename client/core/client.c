@@ -2,6 +2,7 @@
  * OpenChime client — the app-core facade (ARCH-74). See client.h.
  */
 
+#include "clock.h"
 #include "client.h"
 
 #include "wellknown.h"   /* the published fingerprint, as bytes (ARCH-10) */
@@ -2015,7 +2016,7 @@ uint64_t oc_client_post_video(oc_client *c, uint64_t channel_id, uint64_t thread
         }
         safe[k] = '\0';
         char stamp[16] = "";
-        time_t now = time(NULL); struct tm lt;
+        time_t now = oc_clock_wall_s(); struct tm lt;
         if (oc_localtime_r(&now, &lt)) strftime(stamp, sizeof stamp, "%Y%m%d%H%M%S", &lt);
         char base[96];
         snprintf(base, sizeof base, "%s-video-%s", safe[0] ? safe : "video-message", stamp);

@@ -1,0 +1,43 @@
+name: nightly-findings
+
+# Files what the nightly run found (docs/details/CONTRIBUTING.md, "Security"):
+# reads the public repository's sealed findings, opens them with the private
+# key held only here, and for each new bug opens an issue on openchime/openchime
+# that names nothing about it and a draft security advisory that holds the
+# details and names the issue (scripts/nightly/file_findings.sh). It fails
+# when the newest nightly record is more than two days old, so a nightly run
+# that has stopped is reported by this run's failure.
+#
+# It runs in the private repository alone, after the nightly run, and takes
+# about a minute.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
+
+jobs:
+  file:
+    if: github.repository == 'bronzeventure/openchime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 5
+      - name: Install age
+        timeout-minutes: 5
+        run: |
+          # apt: age (opening the sealed findings) is not on the runner image
+          scripts/build/apt.sh age
+      - name: File the findings
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.NIGHTLY_ADVISORY_TOKEN }}
+          NIGHTLY_AGE_KEY: ${{ secrets.NIGHTLY_AGE_KEY }}
+        run: scripts/nightly/file_findings.sh

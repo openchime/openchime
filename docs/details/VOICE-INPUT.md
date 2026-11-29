@@ -179,5 +179,5 @@ stays for clients that cannot carry a model.
 | `make test` — canceller | the ERLE harness: echo removed, re-convergence under drift, near-end speech kept in double-talk |
 | `make test` — recognition worker | stub engine: order, full queue, idle release, the token ceiling |
 | `make test` — daemon | the `STT_*` frames; the capability and cap; order, cap, rate, a chunk out of order, a failed recognition; off, and no engine as with missing data; free talk posts through the send path, idempotently, refused for an archived channel or a non-member, and never after its speaker has left; mention normalisation |
-| Full suite — client core | free talk arrives as `BROADCAST`s in order with no client `SEND`; push to talk's words wait for the composer they were spoken into, and nothing is sent; one microphone owner |
-| Full suite (`make test-all`, in the release-candidate), stripped and packaged | read-aloud renders a sentence and `openchimed --stt-hear` must hear its words — built, stripped, and installed from the `.deb` |
+| `make test` — client core | free talk arrives as `BROADCAST`s in order with no client `SEND`; push to talk's words wait for the composer they were spoken into, and nothing is sent; one microphone owner |
+| `make test`, and stripped and packaged by `make dist PART=packages` in the release-candidate | read-aloud renders a sentence and `openchimed --stt-hear` must hear its words — built, stripped, and installed from the `.deb` |

@@ -1,5 +1,6 @@
 /* The voice-input recognition worker (stt_worker.h). */
 #define _POSIX_C_SOURCE 200809L
+#include "clock.h"
 #include "stt_worker.h"
 #include "config.h"
 
@@ -121,10 +122,7 @@ static void *run(void *arg) {
         while (!w->in_head && !w->stopping) {
             if (!engine) { pthread_cond_wait(&w->cv, &w->mu); continue; }
             struct timespec until;
-            clock_gettime(CLOCK_MONOTONIC, &until);
-            until.tv_sec += w->idle_ms / 1000;
-            until.tv_nsec += (long)(w->idle_ms % 1000) * 1000000L;
-            if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+            oc_clock_deadline(&until, CLOCK_MONOTONIC, w->idle_ms);
             int rc = 0;
             while (!w->in_head && !w->stopping && rc != ETIMEDOUT)
                 rc = pthread_cond_timedwait(&w->cv, &w->mu, &until);
@@ -151,9 +149,9 @@ static void *run(void *arg) {
         char err[256] = "";
         if (!engine) {
             struct timespec o0, o1;
-            clock_gettime(CLOCK_MONOTONIC, &o0);
+            oc_clock_real_ts(&o0);
             engine = w->engine->open(w->engine->ctx, err, sizeof err);
-            clock_gettime(CLOCK_MONOTONIC, &o1);
+            oc_clock_real_ts(&o1);
             if (engine) {
                 fprintf(stderr, "stt: model loaded in %.0f ms\n", ms_between(&o0, &o1));
                 pthread_mutex_lock(&w->mu);
@@ -170,10 +168,10 @@ static void *run(void *arg) {
             for (size_t i = 0; i < j->samples; i++)
                 j->pcm[i] = (int16_t)(uint16_t)(le[2 * i] | le[2 * i + 1] << 8);
             struct timespec t0, t1;
-            clock_gettime(CLOCK_MONOTONIC, &t0);
+            oc_clock_real_ts(&t0);
             err[0] = '\0';
             int rc = oc_stt_hear_windowed(w->engine, engine, j->pcm, j->samples, &n->r.text, err, sizeof err);
-            clock_gettime(CLOCK_MONOTONIC, &t1);
+            oc_clock_real_ts(&t1);
             if (rc == 0 && n->r.text) {
                 n->r.ok = 1;
                 double audio_ms = (double)j->samples * 1000.0 / 16000.0;

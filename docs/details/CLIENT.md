@@ -781,7 +781,7 @@ model; translate input to intents }, stop.
   mirroring the accessibility tree, the credential store, notifications, file
   pickers and media capture. Nothing is installed: the browser loads it from the
   workspace. The application is the same sources as Windows over
-  `client/gui/platform/web/` (`make build/web/openchime.js`; checked by the full suite); the design is
+  `client/gui/platform/web/` (`make build/web/openchime.js`; checked by `make test`); the design is
   [WEB.md](./WEB.md).
 
 **Across the graphical frontends.** Win32 is the reference client (ARCH-82): it

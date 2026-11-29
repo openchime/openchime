@@ -8,7 +8,7 @@
  *                                       held-out text, against Unsloth's
  *   sum_check bench DIR SUMMARY.bin     prompt and answer speed, peak memory
  *   sum_check tokenizer SUMMARY.bin OUT the tokenizer's tables alone, for the
- *                                       fast suite (tests/data/summary/tokenizer.bin)
+ *                                       suite (tests/data/summary/tokenizer.bin)
  *
  * Exit 0 when what it checks holds, 1 when not, 2 on a usage or input error. */
 #define _POSIX_C_SOURCE 200809L
