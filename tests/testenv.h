@@ -85,4 +85,31 @@ static inline const char *oc_test_tree_path(const char *rel, char *out, size_t c
     return out;
 }
 
+/* A fake server's read of one HTTP request: until the blank line after the
+ * headers, then as many body bytes as Content-Length says. A client writes a
+ * request in as many pieces as it likes, so one read() may hold only the
+ * first; a server that answered and closed then would leave the rest unread,
+ * and the kernel resets the connection, the answer with it. The request, NUL
+ * terminated, in buf; its length, or -1 if the peer closed first. */
+static inline ssize_t oc_test_read_request(int fd, char *buf, size_t cap) {
+    size_t got = 0;
+    char *end = NULL;
+    while (got + 1 < cap && !(end = strstr(buf, "\r\n\r\n"))) {
+        ssize_t n = read(fd, buf + got, cap - 1 - got);
+        if (n <= 0) return -1;
+        got += (size_t)n;
+        buf[got] = '\0';
+    }
+    if (!end) return (ssize_t)got;
+    const char *cl = strstr(buf, "Content-Length:");
+    size_t want = (size_t)(end + 4 - buf) + (cl && cl < end ? strtoul(cl + 15, NULL, 10) : 0);
+    while (got < want && got + 1 < cap) {
+        ssize_t n = read(fd, buf + got, cap - 1 - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+        buf[got] = '\0';
+    }
+    return (ssize_t)got;
+}
+
 #endif /* OC_TEST_ENV_H */

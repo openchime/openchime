@@ -6021,9 +6021,8 @@ static void *oa_doc_thread(void *arg) {
         if (poll(&pf, 1, 100) <= 0) continue;
         int fd = accept(d->lfd, NULL, NULL);
         if (fd < 0) continue;
-        char req[2048];
-        ssize_t r = read(fd, req, sizeof req - 1);
-        (void)r;
+        char req[2048] = "";
+        (void)oc_test_read_request(fd, req, sizeof req);
         idp_reply(fd, 200, "application/json", d->doc);
         close(fd);
     }
@@ -10711,9 +10710,8 @@ static void *rn_central(void *arg) {
     int lfd = *(int *)arg;
     int c = accept(lfd, NULL, NULL);
     if (c < 0) return NULL;
-    char buf[2048];
-    ssize_t n = read(c, buf, sizeof buf - 1);
-    (void)n;
+    char buf[2048] = "";
+    (void)oc_test_read_request(c, buf, sizeof buf);
     static const char R[] = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"release\":9}";
     ssize_t wr = write(c, R, sizeof R - 1);
     (void)wr;

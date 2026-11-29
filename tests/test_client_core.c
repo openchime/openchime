@@ -7308,9 +7308,8 @@ static void *rn_central_once(void *arg) {
     int lfd = *(int *)arg;
     int c = accept(lfd, NULL, NULL);
     if (c < 0) return NULL;
-    char buf[2048];
-    ssize_t n = read(c, buf, sizeof buf - 1);
-    (void)n;
+    char buf[2048] = "";
+    (void)oc_test_read_request(c, buf, sizeof buf);
     static const char B[] = "{\"release\":21,\"build_id\":\"abc1234\",\"published_at\":\"2026-11-24T00:00:00Z\","
                             "\"sections\":[{\"title\":\"New\",\"items\":[{\"title\":\"Webhooks\",\"url\":\"https://x/1\"}]}]}";
     char resp[1024];
