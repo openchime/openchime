@@ -657,7 +657,9 @@ hold. The dictionary a harness takes is `FUZZ_DICT_<harness>` beside the list
 `tests/fuzz/decoders.c`, so a new message type's decoder is added there once,
 and its encoder to `tests/fuzz/seeds.c`. A new harness is its file, a word in
 that list, and a line for its sources in `mk/tests.mk`; the nightly run picks
-it up from `make print-fuzz-harnesses`.
+it up from `make print-fuzz-harnesses`. `make build`, and so `make test`,
+builds every harness (it runs none), so one that no longer builds fails the
+suite before a push, not in the night.
 
 A harness that takes several inputs reads them with `oc_fuzz_split`
 (`tests/fuzz/fuzz.h`): each part but the last is prefixed by its length, a
