@@ -6,9 +6,10 @@
  * interface.
  * Its exit code is its failure count.
  *
- * It is a program of its own, built by path (`make build/linux_gui_test`,
- * mk/tests.mk) and run by the full suite, because it needs the development
- * packages the Linux GUI needs, which `make test` must not (TESTING.md). It is
+ * It is a program of its own (`build/linux_gui_test`, mk/tests.mk), built by
+ * `make build` and run by `make test`, because it needs the development
+ * packages the Linux GUI needs, which the test binary does not link
+ * (TESTING.md). It is
  * linked from the GUI's own objects, compiled as the GUI compiles them, and
  * from none of the application layer: what it tests is the platform's side of
  * platform.h, a11y.h, osnotify.h and cap_portal.h.

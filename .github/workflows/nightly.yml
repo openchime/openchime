@@ -1,0 +1,142 @@
+name: nightly
+
+# The nightly suite (docs/details/TESTING.md, "The nightly suite"): every
+# fuzzing harness for an hour, each starting from the corpus the last night
+# grew, and the suites that start threads under ThreadSanitizer, against
+# openchime/openchime's staging, the latest release-candidate. It runs on that
+# public repository's free runners and nowhere else, and it gates nothing.
+#
+# Everything a public repository's run produces is public: its logs, its
+# status and its artifacts. So the grown corpora and the history (counts only)
+# are artifacts, and the findings are not: each job seals its findings with age
+# to the project's public key (tests/fuzz/nightly.pub) into a file of the same
+# size whether it found nothing or a great deal (scripts/nightly/seal.sh), and
+# only the private repository's nightly-findings.yml, which holds the key,
+# opens them. The logs print counts alone, and a job stays green when it finds
+# something.
+#
+# A scheduled workflow runs from the default branch, so this file takes effect
+# on openchime/openchime once a release has put it on main; it then checks out
+# staging. No secret is used here.
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
+
+jobs:
+  # The harnesses, from make: FUZZ_HARNESSES in mk/sources.mk is the one list.
+  harnesses:
+    if: github.repository == 'openchime/openchime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 5
+        with:
+          ref: staging
+      - id: list
+        run: |
+          set -euo pipefail
+          list=$(make -s print-fuzz-harnesses | python3 -I -c 'import json, sys; print(json.dumps(sys.stdin.read().split()))')
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: harnesses
+    if: github.repository == 'openchime/openchime'
+    runs-on: ubuntu-24.04
+    # An hour of fuzzing, its build, and the store's restore and upload.
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: ${{ fromJSON(needs.harnesses.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 5
+        with:
+          ref: staging
+      - name: Install the tools
+        timeout-minutes: 15
+        run: |
+          # apt: libclang-rt-18-dev (libFuzzer and the sanitizers' runtimes for the image's clang) and age (sealing the findings) are not on the runner image
+          scripts/build/apt.sh libclang-rt-18-dev age
+      - name: Restore the store
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/nightly/restore.sh "${{ matrix.harness }}" store
+      - name: Fuzz
+        timeout-minutes: 75
+        run: make test-nightly HARNESS="${{ matrix.harness }}" NIGHTLY_STORE="$PWD/store"
+      - name: Seal the findings
+        run: scripts/nightly/seal.sh store "${{ matrix.harness }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        timeout-minutes: 10
+        with:
+          name: nightly-corpus-${{ matrix.harness }}
+          path: store/corpus/${{ matrix.harness }}
+          retention-days: 90
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        timeout-minutes: 10
+        with:
+          name: nightly-history-${{ matrix.harness }}
+          path: store/history
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        timeout-minutes: 10
+        with:
+          name: nightly-sealed-${{ matrix.harness }}
+          path: store/sealed/${{ matrix.harness }}.age
+          retention-days: 90
+          if-no-files-found: error
+
+  threads:
+    if: github.repository == 'openchime/openchime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 5
+        with:
+          ref: staging
+      - name: Install the tools
+        timeout-minutes: 20
+        run: |
+          # apt: libclang-rt-18-dev (ThreadSanitizer's runtime), nasm for libvpx, ffmpeg for ffprobe and age (sealing the findings) are not on the runner image
+          scripts/build/apt.sh libclang-rt-18-dev nasm ffmpeg age
+      - name: Restore the store
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/nightly/restore.sh threads store
+      - name: ThreadSanitizer
+        timeout-minutes: 90
+        run: make test-nightly PART=threads NIGHTLY_STORE="$PWD/store"
+      - name: Seal the findings
+        run: scripts/nightly/seal.sh store threads
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        timeout-minutes: 10
+        with:
+          name: nightly-history-threads
+          path: store/history
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        timeout-minutes: 10
+        with:
+          name: nightly-sealed-threads
+          path: store/sealed/threads.age
+          retention-days: 90
+          if-no-files-found: error

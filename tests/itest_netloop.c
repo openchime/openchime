@@ -11022,7 +11022,7 @@ int run_netloop_tests(void) {
     return failures;
 }
 
-/* The export of a video message over the wire (ARCH-135), in the fast suite:
+/* The export of a video message over the wire (ARCH-135), in `make test`:
  * three daemons of its own, in a directory of its own. */
 int run_export_wire_tests(void) {
     printf("itest_export_wire: export off, on without codecs, and on -- capability, refusal by name, the copy streamed byte for byte, the cache\n");

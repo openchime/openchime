@@ -1,5 +1,5 @@
 # The release-candidate (ARCH-20): the staging tip, built as a release ships
-# it, run through the full suite, stored by commit and published as
+# it, run through the suite and its artifacts checked, stored by commit and published as
 # release-N-rcK, in one run.
 #
 # Dispatched by hand on staging, once the tip has been graded and approved:
@@ -9,22 +9,22 @@
 # Three jobs, each its steps in sequence on one runner: GitHub bills every job
 # rounded up to a whole minute plus its set-up, so a job is added only where
 # the environment changes. It takes the staging tip, in this order:
-#   1. `test` (test-all.yml, called; no secrets): the gate -- the run is on
+#   1. `test` (test.yml, called; no secrets): the gate -- the run is on
 #      staging's tip, in the repository RELEASE_REPO names; main can take the
 #      commit as its next release (scripts/release/main_next.sh); it is not
 #      already released, nor already a release-candidate; then the commit
 #      checks over <last release>..tip, the attribution scan, which refuses,
 #      and the commit policy, which only warns, so one bad subject already on
 #      staging does not stop every later release-candidate -- and then the
-#      full suite's code tests (`make build-all` and `make test-all`,
-#      PART=plain then threads; docs/details/TESTING.md), and the Linux
-#      client's .deb, .rpm and Flatpak for both architectures, built and
-#      checked there (PART=linux-client), on Ubuntu 24.04, the client's floor;
+#      suite (`make build` and `make test`; docs/details/TESTING.md), and the
+#      Linux client's .deb, .rpm and Flatpak for both architectures, built and
+#      checked there (`make dist PART=linux-client`), on Ubuntu 24.04, the
+#      client's floor;
 #   2. `stage` (the `release` environment), only when they pass: the release
 #      credentials reported; everything a release ships -- both daemons with
 #      their data and their packages, the container images, the Windows
-#      clients and their installers -- with `make build-all` PART=packages,
-#      image and windows, each checked by `make test-all` with the same PART,
+#      clients and their installers -- with `make dist` PART=packages,
+#      image and windows, each built and then checked,
 #      stamped with the BUILD ID, the short commit; the Linux client's
 #      packages taken from `test` as they are; then stored by that id:
 #      the trees and binaries in the mirror bucket (DIST_MIRROR_BUCKET, which
@@ -82,15 +82,15 @@ env:
   DIST_S3_REGION: ${{ vars.DIST_S3_REGION || 'auto' }}
 
 jobs:
-  # The gate and the full suite's code tests, before anything a release ships
+  # The gate and the suite, before anything a release ships
   # is built: a failure here costs the tests' minutes, not the build's.
-  # test-all.yml is called rather than copied: its end-to-end and web checks
+  # test.yml is called rather than copied: its end-to-end and web checks
   # run the daemon in development mode, which keeps them out of this file
-  # (scripts/test/fast/release_lint.sh). It hands on the build id and the run
+  # (scripts/test/suite/release_lint.sh). It hands on the build id and the run
   # number.
   test:
     name: test
-    uses: ./.github/workflows/test-all.yml
+    uses: ./.github/workflows/test.yml
     permissions:
       contents: read
 
@@ -116,7 +116,7 @@ jobs:
     env:
       BUILD_ID: ${{ needs.test.outputs.build_id }}
       OC_BUILD_ID: ${{ needs.test.outputs.build_id }}
-      # The offset run number from test-all.yml, which the Windows binaries
+      # The offset run number from test.yml, which the Windows binaries
       # carry and the release checks them against; not GITHUB_RUN_NUMBER.
       BUILD_NUM: ${{ needs.test.outputs.run_number }}
       RUN_NUMBER: ${{ needs.test.outputs.run_number }}
@@ -305,7 +305,7 @@ jobs:
           path: prebuilt/web
       # --- The amd64 daemon and its packages ----------------------------------------
       # mbedTLS and libopus as the release builds them: with this runner's
-      # gcc, for the binary that ships. test-all.yml's copies are built on
+      # gcc, for the binary that ships. test.yml's copies are built on
       # Ubuntu 24.04 and cannot stand in, so these have caches of their own,
       # one per library and architecture, keyed by the version, the runner
       # and the script that builds it. A hit is a no-op build: each script
@@ -331,11 +331,11 @@ jobs:
       # under the release number above, which the release publishes as they are
       # (release.yml).
       - id: build-amd64
-        name: make build-all PART=packages (amd64)
+        name: make dist PART=packages (amd64)
         env:
           VERSION: ${{ steps.number.outputs.n }}
           DIST: dist/linux-amd64
-        run: make build-all PART=packages ARCH=x86_64 DIST="$DIST" PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID"
+        run: make dist PART=packages ARCH=x86_64 DIST="$DIST" PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID"
       - name: Save the amd64 release's mbedTLS
         if: steps.c-mbedtls-amd64.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -348,14 +348,9 @@ jobs:
         with:
           path: *opus-amd64-path
           key: *opus-amd64-key
-      # What the release ships, checked (scripts/test/full/, docs/details/TESTING.md):
+      # What the release ships, checked (scripts/dist/, docs/details/TESTING.md):
       # the glibc floor, one binary in all three packages, speech on the
       # release binary, the .deb installed and speaking, and its unit file.
-      - name: make test-all PART=packages (amd64)
-        env:
-          VERSION: ${{ steps.number.outputs.n }}
-          DIST: dist/linux-amd64
-        run: make test-all PART=packages ARCH=x86_64 DIST="$DIST" PKG_VERSION="$VERSION"
       # What the build keeps: the binary and the data beside it, as one
       # tree under a directory named for the build, which is what the image
       # is laid from (packaging/image-context.sh) and what a release packages
@@ -402,14 +397,14 @@ jobs:
           path: &opus-arm64-path third_party/opus-1.6.1-aarch64
           key: &opus-arm64-key opus-1.6.1-release-arm64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('scripts/build/opus.sh') }}
       - id: build-arm64
-        name: make build-all PART=packages (arm64)
+        name: make dist PART=packages (arm64)
         env:
           VERSION: ${{ steps.number.outputs.n }}
           DIST: dist/linux-arm64
           # What the vendored-library scripts call the architecture, for the
           # licence file assembled outside make (packaging/licenses.sh).
           OC_ARCH: aarch64
-        run: make build-all PART=packages ARCH=aarch64 DIST="$DIST" PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID" MANIFEST_HOST_BIN="$PWD/dist/linux-amd64/openchimed"
+        run: make dist PART=packages ARCH=aarch64 DIST="$DIST" PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID" MANIFEST_HOST_BIN="$PWD/dist/linux-amd64/openchimed"
       - name: Save the arm64 release's mbedTLS
         if: steps.c-mbedtls-arm64.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -424,12 +419,6 @@ jobs:
           key: *opus-arm64-key
       # On arm64, built on this x86 runner, the checks that run the binary say
       # so and skip.
-      - name: make test-all PART=packages (arm64)
-        env:
-          VERSION: ${{ steps.number.outputs.n }}
-          DIST: dist/linux-arm64
-          OC_ARCH: aarch64
-        run: make test-all PART=packages ARCH=aarch64 DIST="$DIST" PKG_VERSION="$VERSION"
       # The licence file from the arm64 build's own copies of the vendored
       # texts (OC_ARCH).
       - name: Keep the built tree (arm64)
@@ -456,8 +445,8 @@ jobs:
       # Built with buildah, not docker, from each kept tree: the image is the
       # released binary and its data laid onto a glibc base (Dockerfile), with
       # no compile and no RUN step inside it, so the arm64 image comes off the
-      # x86 runner with `--arch arm64` and no emulation (`make build-all
-      # PART=image`, mk/full.mk). The context is the extracted tarball plus the
+      # x86 runner with `--arch arm64` and no emulation (`make dist
+      # PART=image`, mk/dist.mk). The context is the extracted tarball plus the
       # entrypoint -- exactly what an operator extracting the release would
       # have -- and the pinned Litestream for the architecture, checked against
       # its published digest (packaging/image-context.sh, ARCH-3); the
@@ -468,7 +457,7 @@ jobs:
       # build is complete only with its image there. The registry takes basic
       # auth, the IMAGE_REGISTRY_USER variable and IMAGE_REGISTRY_TOKEN_BUILD
       # in the `release` environment. The image starts and answers /healthz,
-      # and its database replicates and restores (scripts/test/full/image.sh,
+      # and its database replicates and restores (scripts/dist/image.sh,
       # db_restore.sh); the arm64 image is not for this runner, and the checks
       # say so and skip. Each digest is buildah's own report of what it pushed
       # (--digestfile): nothing reads the tag back, since a registry does not
@@ -482,15 +471,13 @@ jobs:
           [ -n "$BUILD_IMAGE" ] || { echo "::error::the IMAGE_REPO_BUILD variable is not set"; exit 1; }
           [ -n "$TOKEN" ] || { echo "::error::IMAGE_REGISTRY_TOKEN_BUILD is not set in the release environment"; exit 1; }
           printf '%s' "$TOKEN" | buildah login -u "$IMAGE_REGISTRY_USER" --password-stdin "${BUILD_IMAGE%%/*}"
-      - name: make build-all PART=image (amd64)
+      - name: make dist PART=image (amd64)
         env:
           ARCH: amd64
         run: |
           set -euo pipefail
-          make build-all PART=image PKG_ARCH="$ARCH" IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}" \
+          make dist PART=image PKG_ARCH="$ARCH" IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}" \
             IMAGE_TREE="candidate/linux-${ARCH}/openchimed-build-${BUILD_ID}-linux-${ARCH}.tar.gz"
-      - name: make test-all PART=image (amd64)
-        run: make test-all PART=image IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-amd64"
       - name: Push the amd64 image
         timeout-minutes: 15
         env:
@@ -502,15 +489,13 @@ jobs:
           d=$(tr -d '[:space:]' < "image-digest/${ARCH}")
           [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::buildah reported no digest for ${ARCH} (${d:-nothing})"; exit 1; }
           echo "pushed ${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}: ${d}"
-      - name: make build-all PART=image (arm64)
+      - name: make dist PART=image (arm64)
         env:
           ARCH: arm64
         run: |
           set -euo pipefail
-          make build-all PART=image PKG_ARCH="$ARCH" IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}" \
+          make dist PART=image PKG_ARCH="$ARCH" IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}" \
             IMAGE_TREE="candidate/linux-${ARCH}/openchimed-build-${BUILD_ID}-linux-${ARCH}.tar.gz"
-      - name: make test-all PART=image (arm64)
-        run: make test-all PART=image IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-arm64"
       - name: Push the arm64 image
         timeout-minutes: 15
         env:
@@ -595,10 +580,10 @@ jobs:
         with:
           path: &makemsix-path third_party/makemsix-*
           key: &makemsix-key makemsix-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/makemsix.sh') }}
-      - name: make build-all PART=windows
+      - name: make dist PART=windows
         env:
           DIST: dist/windows-x64
-        run: make build-all PART=windows OC_BUILD_ID="$BUILD_ID" OC_BUILD_NUM="$BUILD_NUM" PKG_VERSION=0 WIN_DIST="$DIST"
+        run: make dist PART=windows OC_BUILD_ID="$BUILD_ID" OC_BUILD_NUM="$BUILD_NUM" PKG_VERSION=0 WIN_DIST="$DIST"
       - name: Save the Windows toolchain
         if: steps.c-mingw.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -642,11 +627,7 @@ jobs:
           path: *makemsix-path
           key: *makemsix-key
       # The binaries name this build (BUILD_ID and BUILD_NUM, above), and the
-      # installer and the MSIX are what ships (scripts/test/full/windows.sh).
-      - name: make test-all PART=windows
-        env:
-          DIST: dist/windows-x64
-        run: make test-all PART=windows PKG_VERSION=0 WIN_DIST="$DIST"
+      # installer and the MSIX are what ships (scripts/dist/windows.sh).
       # The unpackaged compiler outputs, beside the Linux trees for the store
       # below; never a release artifact.
       - name: Keep the Windows binaries
@@ -659,7 +640,7 @@ jobs:
       # --- The Linux client ----------------------------------------------------------
       # The Linux client's .deb, .rpm and Flatpak bundle for each
       # architecture, built and checked by `test` on Ubuntu 24.04, the
-      # client's floor (ARCH-20; make build-all PART=linux-client), and taken
+      # client's floor (ARCH-20; make dist PART=linux-client), and taken
       # as they are, beside the daemon's packages: what the release publishes.
       # Refused unless each is there under this build's release number, which
       # `test` wrapped them under as `stage` wrapped the daemon's.
@@ -687,7 +668,7 @@ jobs:
       # candidates/<id>/ in the mirror bucket, with a manifest naming each
       # file's sha256 and the images' digests, signed with the repository
       # signing key. The manifest exists only once every step above passed, so
-      # a stored manifest is a build that passed the full suite: publish reads
+      # a stored manifest is a build that passed the suite and its checks: publish reads
       # it back before it tags anything, and a release fetches this directory
       # and verifies it before it packages anything
       # (scripts/release/verify_candidate.sh). The bucket is the one copy; no

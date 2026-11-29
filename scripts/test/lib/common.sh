@@ -1,19 +1,20 @@
 # scripts/test/lib/common.sh: sourced by every test script, never run.
 #
-# The tests come in two suites (docs/details/TESTING.md): the fast one, scripts in
-# scripts/test/fast/, run by `make test` before every push; and the full one,
-# scripts in scripts/test/full/, run by `make test-all` in CI, once per
-# release-candidate. A make target calls the scripts; the workflows call only
+# The tests are one suite (docs/details/TESTING.md): scripts in
+# scripts/test/suite/, run by `make test` before every push and once in the
+# release-candidate. The release's artifact checks (scripts/dist/, `make
+# dist`) and the nightly suite (scripts/nightly/, `make test-nightly`) use
+# these helpers too. A make target calls the scripts; the workflows call only
 # the targets. Each script starts with the same header: what it proves, its
 # arguments, what it needs, and the target that runs it. Which suites of
 # build/tests belong to which is SUITES[] in tests/main.c, read back with
-# `build/tests --list fast|full|plain|threads`.
+# `build/tests --list all|threads`.
 
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 TEST=$(basename "$0" .sh)
 
-# suites fast|full|plain|threads <test binary command...>: the names the binary
+# suites all|threads <test binary command...>: the names the binary
 # lists (`--list`), comma-separated, as OC_TEST_ONLY takes them.
 suites() {
     local which=$1 out; shift

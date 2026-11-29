@@ -91,16 +91,13 @@ INC := -Ishared -Idaemon -I$(ARGON2_DIR) -Ithird_party/utf8proc -Ithird_party/js
 APP_SRC  := $(SHARED_SRC) $(filter-out daemon/main.c,$(DAEMON_SRC)) $(WEBAPP_RES) $(PWLIST_RES) $(CALLREC_FONT_RES)
 # e2e_client is a black-box tool of its own (its own main), not part of the
 # single in-process test binary.
-# The fuzzing tier's harnesses and decoder list (tests/fuzz/fuzz.h): in the test
-# binary, which replays their corpora, and in each libFuzzer binary
-# (mk/tests.mk, build/fuzz/%). tests/fuzz/main.c and seeds.c are the tools'.
-# This is the one list of them: the full suite runs each (scripts/test/full/
-# fuzz.sh, given the list and the dictionaries by make), and docs/details/TESTING.md
+# The fuzzing harnesses and decoder list (tests/fuzz/fuzz.h), each its own
+# libFuzzer binary (mk/tests.mk, build/fuzz/%). tests/fuzz/main.c and seeds.c
+# are the tools'. This is the one list of them: the nightly suite runs each
+# (mk/nightly.mk, scripts/nightly/fuzz.sh, given the dictionaries by make; its
+# matrix is `make print-fuzz-harnesses`), and docs/details/TESTING.md
 # says what each fuzzes. FUZZ_DICT_<harness> is the dictionary a harness
-# takes (tests/fuzz/*.dict), none where unset. FUZZ_RUNS_<harness> is the
-# number of inputs the full suite runs it for, from a fixed seed: the same
-# work every run, sized from CI's measured speed so that all of them together
-# take well inside fuzz.sh's 20 seconds.
+# takes (tests/fuzz/*.dict), none where unset.
 FUZZ_HARNESSES   := frame framebuf http ws proxy json cbor jwt webauthn idtoken image
 FUZZ_HARNESS_SRC := tests/fuzz/decoders.c $(patsubst %,tests/fuzz/%.c,$(FUZZ_HARNESSES))
 FUZZ_DICT_frame    := tests/fuzz/frame.dict
@@ -110,19 +107,8 @@ FUZZ_DICT_json     := tests/fuzz/json.dict
 FUZZ_DICT_jwt      := tests/fuzz/json.dict
 FUZZ_DICT_idtoken  := tests/fuzz/json.dict
 FUZZ_DICT_webauthn := tests/fuzz/json.dict
-FUZZ_RUNS_frame    := 7000
-FUZZ_RUNS_framebuf := 15000
-FUZZ_RUNS_http     := 25000
-FUZZ_RUNS_ws       := 200000
-FUZZ_RUNS_proxy    := 275000
-FUZZ_RUNS_json     := 17000
-FUZZ_RUNS_cbor     := 35000
-FUZZ_RUNS_jwt      := 50000
-FUZZ_RUNS_webauthn := 33000
-FUZZ_RUNS_idtoken  := 20000
-FUZZ_RUNS_image    := 6000
 TEST_SRC := $(filter-out tests/e2e_client.c tests/demo_client.c tests/bench_load.c tests/linux_gui_test.c,$(wildcard tests/*.c)) \
-            $(FUZZ_HARNESS_SRC) $(wildcard tests/ui/*.c)
+            $(wildcard tests/ui/*.c)
 TEST_BIN := build/tests
 
 # --- Client app-core (ARCH-74) ------------------------------------------------

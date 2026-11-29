@@ -10,10 +10,11 @@
 # (ARCH-73), and links libopus only for read-aloud (TTS=1, mk/daemon.mk).
 # scripts/build/media_wasm.sh builds the same sources for the web.
 set -euo pipefail
-# One compile at a time (docs/details/TESTING.md, "One build at a time"): the build below
-# is given a literal one on its own command line, and no -j of a calling make
+# The machine's compile count (docs/details/TESTING.md, "One build at a time"): the
+# build below is given it on its own command line, and no -j of a calling make
 # reaches it through the environment.
 unset MAKEFLAGS MFLAGS
+JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile count (jobs.sh)
 NO_AUTOTOOLS="ACLOCAL=: AUTOCONF=: AUTOMAKE=: AUTOHEADER=:"
 
 TARGET="${1:-native}"
@@ -46,7 +47,7 @@ if [ ! -f "${DEST}/lib/libopus.a" ]; then
     # The tarball's generated files are older than the sources a checkout
     # writes beside them, so make would regenerate them with automake, which
     # nothing here needs or installs: the regeneration commands are no-ops.
-    make -j1 $NO_AUTOTOOLS >/dev/null
+    make -j"$JOBS" $NO_AUTOTOOLS >/dev/null
     make install $NO_AUTOTOOLS >/dev/null
   )
 fi

@@ -1,7 +1,7 @@
-/* The coverage-guided fuzzing tier (docs/details/TESTING.md, "Fuzzing"). Each harness
- * is a function over one input, called by libFuzzer through tests/fuzz/main.c
- * and, for every checked-in corpus file and reproducer, by `make test`
- * (tests/test_fuzz_replay.c). A harness aborts on a broken contract, so the
+/* The nightly suite's fuzzing harnesses (docs/details/TESTING.md §2.2b). Each
+ * harness is a function over one input, called by libFuzzer through
+ * tests/fuzz/main.c, which each night also replays every checked-in corpus
+ * file and reproducer through (scripts/nightly/fuzz.sh). A harness aborts on a broken contract, so the
  * fuzzer and the sanitizers report it the same way as a crash. */
 
 #ifndef OC_FUZZ_H

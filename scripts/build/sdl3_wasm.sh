@@ -5,10 +5,11 @@
 # committed source is only read. Nothing is downloaded. Run by make
 # (mk/web.mk), which puts the pinned Emscripten on PATH; needs cmake.
 set -euo pipefail
-# One compile at a time (docs/details/TESTING.md, "One build at a time"): the build below
-# is given a literal one on its own command line, and no -j of a calling make
+# The machine's compile count (docs/details/TESTING.md, "One build at a time"): the
+# build below is given it on its own command line, and no -j of a calling make
 # reaches it through the environment.
 unset MAKEFLAGS MFLAGS
+JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile count (jobs.sh)
 # Emscripten compiles its own system libraries on first use, several at once
 # unless told: one.
 export EMCC_CORES=1
@@ -29,6 +30,6 @@ cd build/wasm/sdl3-src
 emcmake cmake -S "$TREE" -B cmake-build -DCMAKE_BUILD_TYPE=Release \
   -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_TESTS=OFF \
   -DSDL_PTHREADS=ON -DCMAKE_INSTALL_PREFIX="$OUT" -DCMAKE_C_FLAGS="-pthread" > cmake.log 2>&1
-cmake --build cmake-build -j1 >> cmake.log 2>&1
+cmake --build cmake-build -j"$JOBS" >> cmake.log 2>&1
 cmake --install cmake-build >> cmake.log 2>&1
 echo "build_sdl3_wasm: built $OUT/lib/libSDL3.a"

@@ -11,8 +11,10 @@
 # (nasm on x86_64, NEON on aarch64). No TurboJPEG API, no tools, no tests, no
 # shared library. No client links it.
 set -euo pipefail
-# One compile at a time (docs/details/TESTING.md, "One build at a time").
+# The machine's compile count, given on the command line below (docs/details/TESTING.md,
+# "One build at a time").
 unset MAKEFLAGS MFLAGS
+JOBS="${OC_JOBS:-$("$(cd "$(dirname "$0")" && pwd)/jobs.sh")}"   # the compile count (jobs.sh)
 
 LIBJPEG_TURBO_VERSION=3.2.1
 
@@ -40,7 +42,7 @@ if [ ! -f "${DEST}/lib/libjpeg.a" ]; then
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DENABLE_SHARED=0 -DENABLE_STATIC=1 -DWITH_TURBOJPEG=0 \
     -DWITH_TOOLS=0 -DWITH_TESTS=0 -DWITH_FUZZ=0 >/dev/null
-  cmake --build "${DEST}/build" -j1 >/dev/null
+  cmake --build "${DEST}/build" -j"$JOBS" >/dev/null
   cmake --install "${DEST}/build" >/dev/null
 fi
 

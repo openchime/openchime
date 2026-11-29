@@ -11,13 +11,8 @@
 #     command leaves behind holds it. It is not one of the vendored
 #     libraries' own locks (scripts/build/mbedtls.sh), so the two never wait
 #     on each other.
-#   - One compile at a time, checked while it runs. The command and everything
-#     it starts carry this run's mark in their environment (OC_CLEAN_RUN).
-#     If two compiler or assembler processes that carry it run at once,
-#     neither started by the other, both are named, the run is stopped, and it
-#     fails. A compiler and what it starts itself count as one: cc and its
-#     cc1 and as, a wrapper script and the compiler it runs, emcc and its
-#     clang.
+#   - Compiles in parallel, as many as the make's job count (scripts/build/
+#     jobs.sh); nothing here limits them.
 #   - Nothing left running. When the command ends, a process that still
 #     carries the mark is named and stopped, wherever it moved itself (a new
 #     session included), and the run fails. Interrupted with Ctrl-C or a TERM,
@@ -32,7 +27,7 @@
 # Needs: flock, ps, and /proc (Linux), which is where a process's environment
 # is read.
 # Run by: the Makefile, once for whatever goals were asked (its first lines).
-# Tested by: scripts/test/fast/clean_run.sh.
+# Tested by: scripts/test/suite/clean_run.sh.
 set -uo pipefail
 [ $# -gt 0 ] || { echo "usage: scripts/test/lib/clean_run.sh <command> [args...]" >&2; exit 2; }
 
@@ -74,35 +69,10 @@ ours() {
   done
 }
 
-# The compile commands running now: marked processes that are a compiler or an
-# assembler and were not started by another one. One line each: pid and
-# command line. A script run by an interpreter (a wrapper named cc, emcc.py)
-# is known by the script's name.
-names='^(cc|c[+][+]|gcc|g[+][+]|clang|clang[+][+]|cc1|cc1plus|as|nasm|yasm|emcc|em[+][+])(-[0-9][0-9.]*)?$|-(cc|c[+][+]|gcc|g[+][+]|clang|clang[+][+]|as)(-[0-9][0-9.]*)?$'
-compiles() {
-  local pids
-  pids="$(marked | tr '\n' ',')"; pids="${pids%,}"
-  [ -n "$pids" ] || return 0
-  ps -o pid=,ppid=,args= -p "$pids" 2>/dev/null | awk -v re="$names" '
-    function base(p,   n, parts) { n = split(p, parts, "/"); return parts[n] }
-    { pid = $1; parent[pid] = $2; line[pid] = $0
-      name = base($3)
-      if (name ~ /^(sh|bash|dash|env|python[0-9.]*)$/ && NF >= 4) { name = base($4); sub(/[.]py$/, "", name) }
-      compiler[pid] = (name ~ re) ? 1 : 0 }
-    END {
-      for (p in compiler) if (compiler[p]) {
-        top = 1; q = parent[p]
-        for (hops = 0; (q in parent) && hops < 64; hops++) { if (compiler[q]) { top = 0; break } q = parent[q] }
-        if (top) { sub(/^ +/, "", line[p]); print line[p] }
-      } }' | sort -n
-}
-
 child=""
-watcher=""
 status=""
 interrupted=0
 done_cleaning=0
-caught="$(mktemp)"
 
 stop_pids() {  # TERM, a few seconds, then KILL
   local pids="$1" pid
@@ -121,14 +91,8 @@ cleanup() {
   [ "$done_cleaning" = 1 ] && return
   done_cleaning=1
   trap '' INT TERM
-  [ -n "$watcher" ] && kill "$watcher" 2>/dev/null && wait "$watcher" 2>/dev/null
-  if [ -s "$caught" ]; then
-    echo "clean_run: two compiles ran at once during '$CMD'; a build compiles one file at a time:" >&2
-    cat "$caught" >&2
-    status=1
-  fi
   local left pid
-  if [ "$interrupted" = 0 ] && [ ! -s "$caught" ]; then
+  if [ "$interrupted" = 0 ]; then
     # The command ended by itself: what it started should have ended too. A
     # moment for a process that is on its way out, then whatever of the
     # command's still carries the mark was left running.
@@ -146,7 +110,6 @@ cleanup() {
       status=1
     fi
   fi
-  rm -f "$caught"
   # The command's own group first, so nothing in it starts more work; then
   # whatever else carries the mark (a process that took a session of its own).
   if [ -n "$child" ]; then
@@ -173,21 +136,6 @@ set -m
 OC_CLEAN_RUN="$id" "$@" < /dev/null 9>&- &
 child=$!
 set +m
-
-# The watch: two compiles at once are named in $caught, and the command's
-# group stopped.
-(
-  while kill -0 "$child" 2>/dev/null; do
-    now="$(compiles)"
-    if [ "$(printf '%s' "$now" | grep -c .)" -ge 2 ]; then
-      printf '%s\n' "$now" | sed 's/^/  /' | cut -c1-200 > "$caught"
-      kill -TERM -- "-$child" 2>/dev/null
-      exit 0
-    fi
-    sleep 0.2
-  done
-) 9>&- &
-watcher=$!
 
 wait "$child"
 rc=$?

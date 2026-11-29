@@ -1,0 +1,3 @@
+# The nightly run seals its findings to this age recipient (scripts/nightly/seal.sh).
+# Its private half is a secret of the private repository alone (NIGHTLY_AGE_KEY).
+age1xrjs94x5c75mclll750drrdr95kkudhpn8uuhxtpn376xza8j4tqqhuuau

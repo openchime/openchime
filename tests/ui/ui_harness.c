@@ -1,7 +1,7 @@
 /* The UI harness's own tests (docs/details/TESTING.md, "The UI harness"): the
  * real desktop client driven against a real daemon, every step ending on a
  * command's answer or the daemon's barrier, never on a time. Run by
- * `make test-ui`, never by the fast or full suite: it needs the desktop build
+ * `make test-ui`, never by `make test`: it needs the desktop build
  * and a desktop to run it on. */
 #include "check.h"
 #include "driver.h"

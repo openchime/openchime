@@ -8,7 +8,7 @@ openchimed
 # produced by packaging/build-*.sh and by the release workflow. Built, never
 # committed — the published copies live in the published package repository
 # (ARCH-20).
-dist/
+/dist/
 # Ignore what is built or fetched into third_party/ (scripts/build/*.sh), and
 # keep the sources committed there (docs/details/VENDORS.md §1). (Ignore the *contents*
 # with /* rather than the directory, so re-inclusion below is possible.)

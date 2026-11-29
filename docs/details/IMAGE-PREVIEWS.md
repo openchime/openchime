@@ -101,23 +101,19 @@ bounds it.
 
 ## 5. Fuzzing
 
-The three decoders, and the resize and encoders behind them, are in the
-fixed-seed sweep every `make test` runs (`tests/test_fuzz.c`,
-`test_fuzz_images`): a valid JPEG, PNG, lossy WebP and lossless WebP, each
-mutated 400 times — bytes flipped, runs overwritten, the file cut short — and
-made into previews under boxes small enough that each is decoded rather than
-passed as small. Every result must be one of the statuses, a made preview must
-probe as an image, and a refused one must hold no rung. The bounds have their own tests
+The three decoders, and the resize and encoders behind them, are fuzzed
+nightly (below). The bounds have their own tests
 (`tests/test_preview.c`): a byte cap one under the file, PNG and JPEG headers
 claiming 60 000 and 65 000 pixels a side, and the time limit on an injected
 clock that moves a second each time it is read.
 
-They are also a harness of the coverage-guided tier (docs/details/TESTING.md
-§2.2b): `tests/fuzz/image.c`, which makes previews of its input under the
-same small boxes and holds the same contract, with a corpus of a small JPEG,
-PNG with and without alpha, and lossy and lossless WebP
-(`tests/fuzz/corpus/image/`). `make test` replays the corpus; the full suite
-fuzzes from it under ASan and UBSan. The vendored decoders are linked as the
+The nightly suite's `image` harness (docs/details/TESTING.md §2.2b),
+`tests/fuzz/image.c`, makes previews of its input under boxes small enough
+that each is decoded rather than passed as small: every result must be one of
+the statuses, a made preview must probe as an image, and a refused one must
+hold no rung. Its corpus is a small JPEG, PNG with and without alpha, and
+lossy and lossless WebP (`tests/fuzz/corpus/image/`); each night replays it
+and fuzzes from it under ASan and UBSan. The vendored decoders are linked as the
 daemon builds them, so the fuzzer's coverage is of `daemon/preview.c`; the
 sanitizers still watch every byte the decoders touch.
 

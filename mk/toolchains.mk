@@ -1,7 +1,7 @@
 # The toolchains the clients need, pinned and fetched by make (docs/details/VENDORS.md
 # §2, "Toolchains"): Emscripten for the web client, llvm-mingw for the Windows
 # clients. Each is a SHA-checked download under third_party/ made by its script
-# on first use, so the full build needs nothing installed beyond cc, cmake,
+# on first use, so `make build` needs nothing installed beyond cc, cmake,
 # python3, git, curl, xz, bzip2 and nasm (libvpx's x86 assembly), and for the
 # arm64 daemon Ubuntu's cross compiler. The directories go first on PATH for
 # every recipe and script, so a machine-wide install is never picked up by
@@ -28,7 +28,7 @@ export PATH := $(CURDIR)/$(LLVM_MINGW_DIR)/bin:$(CURDIR)/$(EMSDK_DIR)/upstream/e
 # built with it, against about real time with gcc 12 (docs/details/TTSKIT.md §5b).
 # The glibc floor is the build machine's: the release builds on Ubuntu 22.04,
 # glibc 2.35
-# (docs/ARCHITECTURE.md, ARCH-20; scripts/test/full/glibc_floor.sh). A cross
+# (docs/ARCHITECTURE.md, ARCH-20; scripts/dist/glibc_floor.sh). A cross
 # build keeps its own copies of everything built: the vendored libraries in
 # third_party/<name>-<arch>/ (the scripts read OC_ARCH), the objects and the
 # daemon under build/<arch>/.

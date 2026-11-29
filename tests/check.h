@@ -81,7 +81,7 @@ static int failures OC_UNUSED = 0;
  * a loaded machine, or the assertion passes for a reason that is not the one
  * meant), and never counts iterations (a loop of 500 x 10 ms is not 5 s when
  * each turn does work). This is the one place in tests/ that sleeps
- * (scripts/test/fast/tests_lint.sh holds every other file to it). */
+ * (scripts/test/suite/tests_lint.sh holds every other file to it). */
 
 /* Milliseconds on CLOCK_MONOTONIC: for deadlines and for measuring, never for
  * a date. */

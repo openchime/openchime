@@ -1,6 +1,6 @@
 # Pull request policy, and the only thing that runs on a pull request: policy,
-# not tests. The fast suite ran locally before the push (.githooks/pre-push),
-# and the full suite runs once per release-candidate (docs/details/TESTING.md). The
+# not tests. The suite ran locally before the push (.githooks/pre-push), and
+# runs again once per release-candidate (docs/details/TESTING.md). The
 # title becomes the commit subject once merged (squash-only merges, repo
 # setting), so the title is checked here, beside the attribution scan and the
 # tree's issue references, each by its one rule in scripts/policy/. The body
@@ -64,7 +64,7 @@ jobs:
           git worktree add -q "$RUNNER_TEMP/base" "origin/${BASE}"
           git worktree add -q "$RUNNER_TEMP/head" HEAD
           # A base from before the policy checks moved to scripts/policy/ has
-          # its copy among the fast suite's old source checks.
+          # its copy among the suite's old source checks.
           refs="$RUNNER_TEMP/base/scripts/policy/refs.sh"
           [ -f "$refs" ] || refs="$RUNNER_TEMP/base/scripts/test/local/refs.sh"
           cd "$RUNNER_TEMP/head" && sh "$refs"

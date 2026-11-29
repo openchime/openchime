@@ -1,24 +1,28 @@
 # What a person types here:
-#   make build        the fast build, also a bare `make`: the daemon alone, and the Windows clients
-#   make test         the fast suite, before every push (local only)
-#   make build-all    the full build: everything a release ships (CI only)
-#   make test-all     the full suite, once per release-candidate (CI only)
+#   make build        the build, also a bare `make`: every feature, every client and the test programs
+#   make test         the suite: before every push, and once in the release-candidate
+#   make dist         one of the release's artifacts built and checked, PART=<part> (release-candidate, CI only)
+#   make build-nightly        the nightly suite's fuzzing harnesses and ThreadSanitizer test binary
+#   make test-nightly         one night's fuzzing (HARNESS=<harness>) or ThreadSanitizer (PART=threads)
+#   make print-fuzz-harnesses the harnesses, for the nightly run's matrix
 #   make run          a dev daemon on 127.0.0.1:8443, alice/bob, and the Linux TUI
 #   make test-ui      the UI harness: the Windows client driven against a real daemon (local only)
 #   make linux-gui    the Linux GUI, build/openchime-gui (needs development packages: mk/linux.mk)
 #   make clean        everything built, except the downloaded speech models
 #   make distclean    everything built, and the remembered configuration
-# The two suites, what each runs and where, are docs/details/TESTING.md; each test is
-# a script in scripts/test/fast/ or scripts/test/full/ that one of these
-# targets calls, and the workflows call only the targets.
+# The suite, what it runs and where, is docs/details/TESTING.md; each test is a
+# script in scripts/test/suite/ that `make test` calls, the release's checks
+# are scripts/dist/ (`make dist`), the nightly suite's are scripts/nightly/
+# (`make test-nightly`), and the workflows call only the targets.
 #
 # There is one build: what a box is for -- a deployment, the tests and
 # harnesses, the public demo -- is OPENCHIME_MODE when it runs (CONFIG.md).
 #
 # `make build` and `make test` build exactly one configuration, whatever was
-# asked before. Every build compiles one file at a time, whatever -j it is
-# given, and only one build runs on a machine at a time (below, and
-# docs/details/TESTING.md, "One build at a time"). Anything
+# asked before: every feature. Every build compiles in parallel, as many files at once as
+# the machine's CPUs and memory allow (scripts/build/jobs.sh), and only one
+# build runs on a machine at a time (below, and docs/details/TESTING.md, "One
+# build at a time"). Anything
 # else is built by its path, and takes the switches below: `make openchimed
 # TTS=1` (the daemon with read-aloud), `make build/openchime-tui` (the Linux
 # TUI), `make build/web/openchime.js` (the web client). The daemon's switches
@@ -30,7 +34,7 @@
 # remembered.
 #
 # Every toolchain the clients need -- Emscripten, llvm-mingw for Windows -- is
-# fetched pinned on first use (mk/toolchains.mk), so the full build needs only
+# fetched pinned on first use (mk/toolchains.mk), so `make build` needs only
 # cc, cmake, python3, git, curl, xz, bzip2 and nasm installed, and for the arm64
 # daemon Ubuntu's cross compiler.
 #
@@ -38,20 +42,26 @@
 # build/bench_load, build/tts_pack, build/s3_smoke, build/e2e_client,
 # build/fuzz/<harness>, build/fuzz/seeds, build/sdltext_test,
 # build/sdltext_test.exe, build/linux_gui_test). The rules live in
-# mk/, one file per concern; scripts/test/fast/make_targets.sh keeps the typed
+# mk/, one file per concern; scripts/test/suite/make_targets.sh keeps the typed
 # targets (the list above and PUBLIC/INTERNAL) in step, not this tool list.
-PUBLIC   := build test test-ui build-all test-all run linux-gui clean distclean
-INTERNAL := daemon fast-build fast-test build-dir linux windows web FORCE build-all-plain build-all-threads build-all-packages build-all-image build-all-windows build-all-linux-client test-all-plain test-all-threads test-all-packages test-all-image test-all-windows test-all-linux-client clean-run run-build
+PUBLIC   := build test test-ui dist build-nightly test-nightly print-fuzz-harnesses run linux-gui clean distclean
+INTERNAL := daemon suite-build suite-test build-dir linux windows web FORCE dist-build-packages dist-build-image dist-build-windows dist-build-linux-client dist-check-packages dist-check-image dist-check-windows dist-check-linux-client clean-run run-build
 
 # --- One build at a time (docs/details/TESTING.md, "One build at a time") --------------
-# One recipe at a time, in this make and every make it starts, whatever -j or
-# MAKEFLAGS a caller gives: a count in a variable is a count a command line
-# overrides, and this is not one. The vendored libraries' builds are their
-# scripts' to hold (scripts/build/*.sh pass a literal -j1).
-.NOTPARALLEL:
-# Emscripten compiles its own system libraries on first use, several at once
-# unless told: one, for every emcc this make and its scripts run.
-export EMCC_CORES := 1
+# Compiles in parallel: the job count is the smaller of the CPUs and the
+# memory in GiB (scripts/build/jobs.sh), so a small machine is not run out of
+# memory. A -j on the command line wins. The vendored libraries' builds take
+# the same count (scripts/build/*.sh), and so does Emscripten for its own
+# system libraries.
+OC_JOBS := $(shell scripts/build/jobs.sh)
+# Set once, in the top make; every make below shares its job server.
+ifeq ($(MAKELEVEL),0)
+ifeq ($(filter -j%,$(MAKEFLAGS)),)
+MAKEFLAGS += -j$(OC_JOBS)
+endif
+endif
+export OC_JOBS
+export EMCC_CORES := $(OC_JOBS)
 
 # Whatever goals were asked for are made inside ONE run of
 # scripts/test/lib/clean_run.sh: it takes the machine's build lock, fails the
@@ -102,7 +112,7 @@ LDFLAGS ?= -lpthread -lm   # -lm: SQLite FTS5 ranking (bm25) calls log()
 # nothing beyond the tree; the web client (WEB) needs Emscripten and a wasm build of SDL3 and
 # the codecs; the export of a video message (EXPORT, ARCH-135) needs libavc and
 # LAME (third_party/), built here; recording calls (CALLREC, CALLS.md §8) needs
-# libvpx and libopus, built here. The full build turns them all on. EXPORT=1
+# libvpx and libopus, built here. `make build` turns them all on. EXPORT=1
 # only carries the codecs: the daemon exports nothing until its operator turns
 # OPENCHIME_H264_EXPORT on. CALLREC=1 carries them too: calls are recorded
 # unless an admin turns OPENCHIME_CALL_RECORDING off.
@@ -111,7 +121,7 @@ LDFLAGS ?= -lpthread -lm   # -lm: SQLite FTS5 ranking (bm25) calls log()
 # run, is read back at the top of the next, and a value given on the command
 # line wins over it (make's own precedence). Rewritten only when a value
 # changes; `make distclean` forgets it. REMEMBER=0 neither reads nor writes
-# it, and is what the four suite targets (build, test, build-all, test-all)
+# it, and is what the suite targets (build, test) and the release's (dist)
 # and the makes they start run with: `make build` and `make test` leave it as
 # it was, and nothing in CI depends on it.
 #
@@ -120,7 +130,7 @@ LDFLAGS ?= -lpthread -lm   # -lm: SQLite FTS5 ranking (bm25) calls log()
 # remembered or not, so a build with other switches recompiles what they
 # change, and nothing compiled one way is linked into a build asked for
 # another.
-REMEMBER ?= $(if $(filter build test fast-% build-all% test-all%,$(or $(MAKECMDGOALS),build)),0,1)
+REMEMBER ?= $(if $(filter build test suite-% dist%,$(or $(MAKECMDGOALS),build)),0,1)
 FEATURES := build/.features
 ifeq ($(REMEMBER),1)
 -include $(FEATURES)
@@ -146,7 +156,7 @@ $(FEATURES): FORCE | build-dir
 	@printf '%s\n' $(FEATURES_NOW) | cmp -s - $@ || printf '%s\n' $(FEATURES_NOW) > $@
 endif
 
-# Build identity (ARCH-20). The full build passes the short commit it is
+# Build identity (ARCH-20). A release build passes the short commit it is
 # building (OC_BUILD_ID=a30809b), which is what `--version` and the startup
 # log say; a source build leaves it unset and reports "dev". A release number
 # is a label assigned to a build id afterwards (docs/details/UPGRADING.md) and is
@@ -166,7 +176,7 @@ $(BUILD_ID_STAMP): FORCE | build-dir
 	@printf '%s\n' '$(OC_BUILD_ID)' | cmp -s - $@ || printf '%s\n' '$(OC_BUILD_ID)' > $@
 
 FORCE:
-# The directory, as an order-only prerequisite: `build` is the fast build.
+# The directory, as an order-only prerequisite.
 build-dir:
 	@mkdir -p build
 
@@ -196,28 +206,31 @@ include mk/web.mk
 include mk/linux.mk
 include mk/windows.mk
 include mk/tests.mk
-include mk/full.mk
+include mk/dist.mk
+include mk/nightly.mk
 
-# --- The fast build and the fast suite (docs/details/TESTING.md) -----------------------
-# One configuration, whatever was asked or remembered: the daemon with no
-# speech, summaries or web client, and the Windows clients; the Linux TUI is
-# the full build's. A make of its own, with the switches on its command line
-# and REMEMBER=0, so build/.features is neither read nor rewritten. It compiles
-# one file at a time, as every build here does (.NOTPARALLEL, at the top):
-# compiles use memory the whole time they run, and several at once on a machine
-# with a memory limit run past it.
-FAST_MAKE = $(MAKE) --no-print-directory REMEMBER=0 TTS=0 STT=0 SUM=0 WEB=0 EXPORT=0 CALLREC=0
+# --- The build and the suite (docs/details/TESTING.md) -------------------------------
+# One configuration, whatever was asked or remembered: the daemon with every
+# feature, the Linux TUI and GUI, the web client and the Windows clients, and
+# the test programs beside them. A make of its own, with the switches on its
+# command line and REMEMBER=0, so build/.features is neither read nor
+# rewritten. The same locally and in CI. It compiles in parallel, as every
+# build here does (OC_JOBS, at the top).
+SUITE_SWITCHES := TTS=1 STT=1 SUM=1 WEB=1 EXPORT=1 CALLREC=1
+SUITE_MAKE = $(MAKE) --no-print-directory REMEMBER=0 $(SUITE_SWITCHES)
 # A switch given to them is not taken, and they say so.
-FAST_IGNORED = $(strip $(foreach v,TTS STT SUM WEB EXPORT CALLREC,$(if $(filter command line,$(origin $(v))),$(v))))
+SUITE_IGNORED = $(strip $(foreach v,TTS STT SUM WEB EXPORT CALLREC,$(if $(filter command line,$(origin $(v))),$(v))))
 build test:
-	@scripts/test/lib/require_local.sh $@
-	$(if $(FAST_IGNORED),@echo "make $@: $(FAST_IGNORED) not taken: the fast build is one configuration; make openchimed or make run takes them" >&2)
-	+@$(FAST_MAKE) fast-$(if $(filter test,$@),test,build)
-fast-build: daemon windows
+	$(if $(SUITE_IGNORED),@echo "make $@: $(SUITE_IGNORED) not taken: the build is one configuration; make openchimed or make run takes them" >&2)
+	+@$(SUITE_MAKE) suite-$(if $(filter test,$@),test,build)
+# The Linux GUI and its test programs need system development packages
+# (mk/linux.mk, docs/details/DEVELOPMENT.md).
+suite-build: daemon linux linux-gui $(WEB_DIR)/openchime.js windows \
+             $(TEST_BIN) build/e2e_client build/demo_client build/sdltext_test build/linux_gui_test
 
 # The daemon with the switches in force and, beside it, the data its
 # read-aloud and voice input need (none without them): what `make run`, the
-# full build and the manual harnesses (tools/) build.
+# suite and the manual harnesses (tools/) build.
 daemon: $(BIN) $(TTS_DATA) $(STT_DATA)
 
 # One-shot local dev server: builds the daemon (with the remembered switches),

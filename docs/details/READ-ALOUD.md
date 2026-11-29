@@ -239,7 +239,7 @@ Full layouts in PROTOCOL.md §5.14b.
 | `make test` — speakable | code blocks, links, mentions, markdown, emoji, quotes, not-renderable |
 | `make test` — render worker | with a stub synthesizer: queue order, a full queue, eventfd wake-up, idle release |
 | `make test` — daemon | cache hit and miss, in-flight de-duplication, handle stability and edit → new handle, reclaim first with no tombstone, the rate limit, round trips of the read-aloud frames at the current protocol version, a two-client vertical |
-| Full suite — client core | an audio-only MP4 round trip; the listen queue in order, skipping not-renderable |
+| `make test` — client core | an audio-only MP4 round trip; the listen queue in order, skipping not-renderable |
 | `make test` — voice | the committed voice model on one fixture, `short-m`, noise off: the reference's sample count and at least 40 dB SNR |
 | By hand — `voice_parity`, `guesser_parity` (`MANUAL`, after a change to the engine or its data) | the voice model against its reference renderings (`tests/data/voice/`, made once and frozen): with the noise off, every fixture's sample count and at least 40 dB SNR; with it on, the noise's variance within 10%; and the guesser on all 3,010 reference words (TTSKIT.md §9; `OC_TEST_ONLY=voice_parity,guesser_parity build/tests`) |
-| Full suite (`make test-all`, in the release-candidate) | the real daemon: links statically (only the C runtime dynamic); the release binary renders a sentence (`--tts-say`) that voice input hears back (`--stt-hear`); manual listening on model changes |
+| `make test`, and `make dist PART=packages` in the release-candidate | the real daemon: links statically (only the C runtime dynamic); the release binary renders a sentence (`--tts-say`) that voice input hears back (`--stt-hear`); manual listening on model changes |

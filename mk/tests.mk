@@ -1,11 +1,11 @@
-# The test binaries and the fast suite (docs/details/TESTING.md), the release-compiler
-# pass, and the tool binaries a person builds by path. Every test is a script
-# in scripts/test/fast/ or scripts/test/full/; a target builds what the scripts
-# need and calls them, and the workflows call only the targets.
+# The test binaries and the suite (docs/details/TESTING.md), and the tool
+# binaries a person builds by path. Every test is a script in
+# scripts/test/suite/; a target builds what the scripts need and calls them,
+# and the workflows call only the targets.
 
 # Unit + in-process integration tests, one binary (docs/details/TESTING.md §2). Built
 # -O0 -g; a non-zero exit fails the run. The suites run one after another, in
-# one process (scripts/test/fast/suites.sh sets OC_TEST_JOBS=1; docs/details/TESTING.md,
+# one process (scripts/test/suite/suites.sh sets OC_TEST_JOBS=1; docs/details/TESTING.md,
 # "One build at a time"). The binary
 # always carries read-aloud's and voice input's test paths (stub engines) and
 # never needs Emscripten, whatever the switches say.
@@ -30,16 +30,25 @@ TEST_VENDOR := $(MBEDTLS_A) $(PREVIEW_A) $(LIBVPX_A) $(OPUS_A) $(SPEEXDSP_A) $(E
 $(eval $(call oc_obj_rules,$(OBJ_DIR)/test,TEST_CC,$(CC_STAMP),$(TEST_VENDOR)))
 $(eval $(call oc_obj_rules,$(OBJ_DIR)/test-kits,TEST_KIT_CC,$(CC_STAMP),$(TEST_VENDOR)))
 -include $(TEST_OBJS:.o=.d)
-# --- The fast suite (docs/details/TESTING.md) -----------------------------------------
-# `make test` (Makefile) runs this in a make of the fast build's own: the fast
-# build and the test binary, then the source checks, actionlint on the
-# workflows and the suites SUITES[] marks FAST, and on a pass the tree it
-# passed on, recorded for the pre-push hook (scripts/test/lib/tested_tree.sh).
-# The full suite is mk/full.mk.
-fast-test: fast-build $(TEST_BIN)
-	scripts/test/fast/source.sh
-	scripts/test/fast/actionlint.sh
-	scripts/test/fast/suites.sh
+# --- The suite (docs/details/TESTING.md) ----------------------------------------------
+# `make test` (Makefile) runs this in a make of the build's own: the build
+# (every feature, the test binary and the test programs), then the source
+# checks, actionlint on the workflows, every suite SUITES[] lists, the
+# static-link check, the end-to-end run against a natively-run daemon, the
+# speech round trip, sdltext on FreeType, the Linux GUI's test program on a
+# session bus of its own and the web client's header dependencies; and on a
+# pass the tree it passed on, recorded for the pre-push hook
+# (scripts/test/lib/tested_tree.sh). The same locally and in CI.
+suite-test: suite-build
+	scripts/test/suite/source.sh
+	scripts/test/suite/actionlint.sh
+	scripts/test/suite/suites.sh
+	scripts/test/suite/static_link.sh $(BIN)
+	scripts/test/suite/e2e.sh
+	scripts/test/suite/speech.sh ./$(BIN)
+	scripts/test/suite/sdltext.sh
+	scripts/test/suite/linux_gui.sh
+	+MAKE="$(MAKE) $(SUITE_SWITCHES)" scripts/test/suite/web_deps.sh
 	@scripts/test/lib/tested_tree.sh record
 
 # --- The UI harness (docs/details/TESTING.md, "The UI harness") ----------------
@@ -55,7 +64,7 @@ TSAN_BIN := build/tests-tsan
 # (tests/main.c).
 $(TEST_BIN): $(TEST_OBJS) $(SQLITE_O) $(ARGON2_O) $(TEST_VENDOR) $(CC_STAMP) | build-dir
 	$(CC) $(CFLAGS) -O0 -g $(TEST_OBJS) $(SQLITE_O) $(ARGON2_O) $(MBEDTLS_LIBS) $(PREVIEW_LIBS) $(EXPORT_TEST_LIBS) $(MEDIA_LIBS) -Wl,--wrap=pthread_create -lresolv -lpthread -lm -o $@
-# The same test binary under ThreadSanitizer (scripts/test/full/tsan.sh runs
+# The same test binary under ThreadSanitizer (scripts/nightly/tsan.sh runs
 # it). The vendored libraries are not instrumented.
 TSAN_CC   = $(CC) $(CFLAGS) -O1 -g -fsanitize=thread $(TEST_INC)
 TSAN_OBJS := $(call oc_objs,$(OBJ_DIR)/tsan,$(TEST_ALL_SRC))
@@ -99,18 +108,18 @@ build/linux_gui_test: $(LINUX_GUI_TEST_OBJS) $(PREVIEW_A) $(SDL3_LINUX_LIB) | bu
 	    $(LINUX_GUI_PKG_LIBS) -lpthread -ldl -lm -o $@
 
 # --- Tool binaries, built by path ---------------------------------------------
-# The e2e client the full suite drives against a natively-run daemon
-# (scripts/test/full/e2e.sh, docs/details/TESTING.md §3); links only the shared wire
+# The e2e client the suite drives against a natively-run daemon
+# (scripts/test/suite/e2e.sh, docs/details/TESTING.md §3); links only the shared wire
 # modules (no daemon internals).
 # Every tool signs in as a person does, through the daemon's pages (tests/testsignin.c).
 build/e2e_client: tests/e2e_client.c tests/testsignin.c $(SHARED_SRC) $(wildcard shared/*.h tests/testsignin.h) $(MBEDTLS_A) | build-dir
 	$(CC) $(CFLAGS) -O0 -g -Ishared -Itests -I$(MBEDTLS_INC) \
 	    tests/e2e_client.c tests/testsignin.c $(SHARED_SRC) $(MBEDTLS_LIBS) -o $@
-# The fuzzing tier (docs/details/TESTING.md, "Fuzzing"): one libFuzzer binary per
+# The fuzzing harnesses (docs/details/TESTING.md, "The nightly suite"): one libFuzzer binary per
 # harness in FUZZ_HARNESSES (mk/sources.mk), build/fuzz/<harness>, from
 # tests/fuzz/<harness>.c, under ASan and UBSan. The host's clang, for its
 # libFuzzer runtime: a prerequisite for building a harness only, never
-# for the fast build or suite.
+# for the build or the suite.
 # By path when it is in the usual places: make puts the pinned llvm-mingw first
 # on PATH (mk/toolchains.mk), and its clang has no Linux sanitizer runtimes.
 FUZZ_CC  ?= $(firstword $(wildcard /usr/bin/clang /usr/local/bin/clang) clang)

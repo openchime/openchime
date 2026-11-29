@@ -101,7 +101,7 @@ the map behind it.
 | [UPGRADING.md](./details/UPGRADING.md) | How a version is named, how to upgrade, backing up. |
 | [DEVELOPMENT.md](./details/DEVELOPMENT.md) | Building the daemon and clients from source, and running them locally. |
 | [CONTRIBUTING.md](./details/CONTRIBUTING.md) | Branches, commits, CI and releases. |
-| [TESTING.md](./details/TESTING.md) | The two test suites, their conventions, and the capacity benchmark. |
+| [TESTING.md](./details/TESTING.md) | The test suite, the nightly fuzzing and ThreadSanitizer suite, their conventions, and the capacity benchmark. |
 
 ## plans/ — proposals and research
 
