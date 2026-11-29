@@ -10705,18 +10705,52 @@ static void test_allowed_networks(void) {
     oc_tls_server_free(&srv2);
 }
 
-/* A stand-in for central's release notes: answers one request with a 200. */
+/* A stand-in for central's release notes: answers one request with a 200 and
+ * `body`. */
+typedef struct { int lfd; const char *body; } rn_central_arg;
+
 static void *rn_central(void *arg) {
-    int lfd = *(int *)arg;
-    int c = accept(lfd, NULL, NULL);
+    const rn_central_arg *ca = arg;
+    int c = accept(ca->lfd, NULL, NULL);
     if (c < 0) return NULL;
     char buf[2048] = "";
     (void)oc_test_read_request(c, buf, sizeof buf);
-    static const char R[] = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"release\":9}";
-    ssize_t wr = write(c, R, sizeof R - 1);
+    char r[256];
+    int n = snprintf(r, sizeof r, "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                     strlen(ca->body), ca->body);
+    ssize_t wr = write(c, r, (size_t)n);
     (void)wr;
     close(c);
     return NULL;
+}
+
+/* A listening loopback socket for rn_central, and its URL. */
+static int rn_listen(char *url, size_t cap) {
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t sl = sizeof sa;
+    if (lfd < 0 || bind(lfd, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(lfd, 4) != 0 ||
+        getsockname(lfd, (struct sockaddr *)&sa, &sl) != 0) {
+        if (lfd >= 0) close(lfd);
+        return -1;
+    }
+    snprintf(url, cap, "http://127.0.0.1:%d", ntohs(sa.sin_port));
+    return lfd;
+}
+
+/* With no loop running, setting and taking away a release-notes worker
+ * returns at once: there is no loop to wait for. */
+static void test_release_notes_no_loop(void) {
+    char pk[1024], aud[128];
+    CHECK(oc_enroll_generate(pk, sizeof pk, aud, sizeof aud) == 0);
+    oc_release_notes_worker *rn = oc_release_notes_start("http://127.0.0.1:9", aud, pk, NULL, NULL);
+    CHECK(rn != NULL);
+    oc_netloop_set_release_notes(rn);
+    CHECK(oc_netloop_release_notes_holders() == 0);
+    oc_netloop_set_release_notes(NULL);
+    CHECK(oc_netloop_release_notes_holders() == 0);
+    oc_release_notes_stop(rn);
 }
 
 static int rn_get(client *c, const char *id) {
@@ -10756,16 +10790,12 @@ static void test_release_notes_wire(int port, const uint8_t *pin) {
     CHECK(rn_get(&a, "../x") == 0 && read_type(&a, OC_MSG_ERROR, &hdr, &p) == 0 &&
           oc_decode_error(&p, &e) == OC_OK && e.code == OC_ERR_MALFORMED_FRAME);
 
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    CHECK(bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(lfd, 4) == 0);
-    socklen_t sl = sizeof sa;
-    getsockname(lfd, (struct sockaddr *)&sa, &sl);
-    pthread_t th;
-    CHECK(pthread_create(&th, NULL, rn_central, &lfd) == 0);
     char url[64], pk[1024], aud[128];
-    snprintf(url, sizeof url, "http://127.0.0.1:%d", ntohs(sa.sin_port));
+    int lfd = rn_listen(url, sizeof url);
+    CHECK(lfd >= 0);
+    rn_central_arg ca = { lfd, "{\"release\":9}" };
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, rn_central, &ca) == 0);
     CHECK(oc_enroll_generate(pk, sizeof pk, aud, sizeof aud) == 0);
     oc_release_notes_worker *rn = oc_release_notes_start(url, aud, pk, NULL, NULL);
     CHECK(rn != NULL);
@@ -10776,8 +10806,28 @@ static void test_release_notes_wire(int port, const uint8_t *pin) {
     CHECK(read_type(&a, OC_MSG_RELEASE_NOTES, &hdr, &p) == 0 && oc_decode_release_notes(&p, &m) == OC_OK &&
           m.status == 200 && m.body.len == 13 && !memcmp(m.body.ptr, "{\"release\":9}", 13));
     pthread_join(th, NULL);
+    close(lfd);
+    /* Handed over with the loop running: once the setter returns, no loop
+     * holds the worker, so it is stopped at once; and the loop, still
+     * serving, takes up the next one. */
+    CHECK(oc_netloop_release_notes_holders() >= 1);
     oc_netloop_set_release_notes(NULL);
+    CHECK(oc_netloop_release_notes_holders() == 0);   /* contract: none holds the worker it replaced */
     oc_release_notes_stop(rn);
+    lfd = rn_listen(url, sizeof url);
+    CHECK(lfd >= 0);
+    rn_central_arg ca2 = { lfd, "{\"release\":10}" };
+    CHECK(pthread_create(&th, NULL, rn_central, &ca2) == 0);
+    oc_release_notes_worker *rn2 = oc_release_notes_start(url, aud, pk, NULL, NULL);
+    CHECK(rn2 != NULL);
+    oc_netloop_set_release_notes(rn2);
+    CHECK(rn_get(&a, "rel10") == 0);
+    CHECK(read_type(&a, OC_MSG_RELEASE_NOTES, &hdr, &p) == 0 && oc_decode_release_notes(&p, &m) == OC_OK &&
+          m.status == 200 && m.body.len == 14 && !memcmp(m.body.ptr, "{\"release\":10}", 14));
+    pthread_join(th, NULL);
+    oc_netloop_set_release_notes(NULL);
+    CHECK(oc_netloop_release_notes_holders() == 0);
+    oc_release_notes_stop(rn2);
     close(lfd);
     client_close(&a);
 }
@@ -10854,6 +10904,7 @@ int run_netloop_tests(void) {
     }
     CHECK(flooder != 0);
 
+    test_release_notes_no_loop();   /* before any loop starts */
     /* The shared loop, on a port the kernel picks (start_loop): no range to
      * share with any other suite, or with another run. */
     static struct loop_arg arg;

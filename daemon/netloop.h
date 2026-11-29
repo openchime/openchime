@@ -162,7 +162,12 @@ void oc_netloop_set_webhooks_out(struct oc_webhooks_out *o);
 /* Release notes for the clients (release_notes.h): the worker that asks central,
  * NULL when this box is not connected to the OpenChime services. */
 struct oc_release_notes_worker;
+/* Returns once no loop uses the worker it replaces, so that one may be stopped
+ * at once. */
 void oc_netloop_set_release_notes(struct oc_release_notes_worker *w);
+/* The loops holding a release-notes worker, the current or the one being
+ * replaced: for tests. */
+unsigned oc_netloop_release_notes_holders(void);
 
 /* The enrollment the address proof signs with (AUTH.md §3.6): set once the
  * binding is active, after which POST /enroll-proof answers central's check of

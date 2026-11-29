@@ -1445,12 +1445,84 @@ void oc_netloop_set_webhooks_out(struct oc_webhooks_out *o) {
 }
 
 /* Release notes for the clients (release_notes.h, PROTOCOL.md §5.16r), NULL =
- * this box is not connected to the OpenChime services. Published like push. */
+ * this box is not connected to the OpenChime services.
+ *
+ * Handed over, not just published: each loop holds the worker it uses
+ * (g_rn_held, its eventfd in the loop's epoll set as g_rn_fd) and uses no
+ * other, and moves to the current one at the top of its turn (rn_sync). The
+ * setter wakes the loops still holding the worker it replaced and returns
+ * once none does, so the caller may stop that worker at once. Under g_rn_mu:
+ * g_rn; g_rn_holders, the loops holding g_rn; and g_rn_old_left, the loops
+ * still holding the worker the last setter replaced. Every holder holds g_rn
+ * except during a handover, and handovers do not overlap (g_rn_set_mu). */
+static pthread_mutex_t g_rn_set_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_rn_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_rn_cv = PTHREAD_COND_INITIALIZER;
 static oc_release_notes_worker *g_rn;
+static unsigned g_rn_holders, g_rn_old_left;
+static __thread oc_release_notes_worker *g_rn_held;
 static __thread int g_rn_fd = -1;
 
 void oc_netloop_set_release_notes(struct oc_release_notes_worker *w) {
-    __atomic_store_n(&g_rn, w, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_rn_set_mu);
+    pthread_mutex_lock(&g_rn_mu);
+    oc_release_notes_worker *old = g_rn;
+    if (old != w) {
+        g_rn = w;
+        g_rn_old_left = g_rn_holders;
+        g_rn_holders = 0;
+        /* Each loop holding the old worker has its eventfd in its epoll set:
+         * a count there wakes it to let go. */
+        int efd = oc_release_notes_eventfd(old);
+        if (efd >= 0 && g_rn_old_left) { uint64_t one = 1; ssize_t wr = write(efd, &one, sizeof one); (void)wr; }
+        while (g_rn_old_left) pthread_cond_wait(&g_rn_cv, &g_rn_mu);
+    }
+    pthread_mutex_unlock(&g_rn_mu);
+    pthread_mutex_unlock(&g_rn_set_mu);
+}
+
+unsigned oc_netloop_release_notes_holders(void) {
+    pthread_mutex_lock(&g_rn_mu);
+    unsigned n = g_rn_holders + g_rn_old_left;
+    pthread_mutex_unlock(&g_rn_mu);
+    return n;
+}
+
+/* This loop lets go of the worker it holds: its eventfd out of the epoll set
+ * first, so it is never closed while registered. Under g_rn_mu. */
+static void rn_let_go(int ep) {
+    if (!g_rn_held) return;
+    if (g_rn_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, g_rn_fd, NULL);
+    g_rn_fd = -1;
+    if (g_rn_held == g_rn) g_rn_holders--;
+    else if (--g_rn_old_left == 0) pthread_cond_broadcast(&g_rn_cv);
+    g_rn_held = NULL;
+}
+
+/* This loop moves to the current worker, if it changed. */
+static void rn_sync(int ep) {
+    pthread_mutex_lock(&g_rn_mu);
+    if (g_rn_held != g_rn) {
+        rn_let_go(ep);
+        if (g_rn) {
+            g_rn_held = g_rn;
+            g_rn_holders++;
+            g_rn_fd = oc_release_notes_eventfd(g_rn);
+            if (g_rn_fd >= 0) {
+                struct epoll_event rev;
+                memset(&rev, 0, sizeof rev);
+                rev.events = EPOLLIN; rev.data.fd = g_rn_fd;
+                epoll_ctl(ep, EPOLL_CTL_ADD, g_rn_fd, &rev);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_rn_mu);
+}
+
+static void rn_leave(int ep) {
+    pthread_mutex_lock(&g_rn_mu);
+    rn_let_go(ep);
+    pthread_mutex_unlock(&g_rn_mu);
 }
 
 /* An answer as its frame: the notes, or RELEASE_NOTES_UNAVAILABLE. 0 with the
@@ -5612,7 +5684,7 @@ static int drain_frames(int ep, conn **conns, conn *c, oc_dbwriter *dbw) {
                 if (oc_encode_error(&ew, c->version, &err) == OC_OK && out_append(c, ebuf, ew.len) != 0) return -1;
                 continue;
             }
-            oc_release_notes_worker *rn = __atomic_load_n(&g_rn, __ATOMIC_ACQUIRE);
+            oc_release_notes_worker *rn = g_rn_held;   /* this loop's, never another */
             int now = 1;
             if (rn) {
                 char id[OC_BUILD_ID_MAX + 1];
@@ -11580,20 +11652,10 @@ static void maybe_run_maintenance(oc_dbwriter *dbw) {
 /* Release notes fetched by the worker, each to the connection that asked, if it
  * is still here. */
 static void deliver_release_notes(int ep, conn **conns) {
-    oc_release_notes_worker *rn = __atomic_load_n(&g_rn, __ATOMIC_ACQUIRE);
-    /* A worker set after the loop started (or taken away) is watched from the
-     * next turn: its eventfd joins the loop's. */
-    int fd = oc_release_notes_eventfd(rn);
-    if (fd != g_rn_fd) {
-        if (g_rn_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, g_rn_fd, NULL);
-        g_rn_fd = fd;
-        if (fd >= 0) {
-            struct epoll_event rev;
-            memset(&rev, 0, sizeof rev);
-            rev.events = EPOLLIN; rev.data.fd = fd;
-            epoll_ctl(ep, EPOLL_CTL_ADD, fd, &rev);
-        }
-    }
+    /* A worker set after the loop started (or taken away) is taken up here,
+     * at the top of the turn, before any request is read. */
+    rn_sync(ep);
+    oc_release_notes_worker *rn = g_rn_held;
     oc_rn_answer a;
     while (rn && oc_release_notes_next(rn, &a)) {
         conn *c = find_by_id(conns, a.conn_id);
@@ -12400,13 +12462,8 @@ static int netloop_serve(int port, oc_tls_server *tls, oc_dbwriter *dbw,
     callrec_ensure(ep, dbw);
     /* The outgoing webhooks' worker wakes the loop when it finishes one. */
     g_owh_taking = 0; g_owh_last_take = 0;
-    g_rn_fd = oc_release_notes_eventfd(__atomic_load_n(&g_rn, __ATOMIC_ACQUIRE));
-    if (g_rn_fd >= 0) {
-        struct epoll_event rev;
-        memset(&rev, 0, sizeof rev);
-        rev.events = EPOLLIN; rev.data.fd = g_rn_fd;
-        epoll_ctl(ep, EPOLL_CTL_ADD, g_rn_fd, &rev);
-    }
+    g_rn_held = NULL; g_rn_fd = -1;
+    rn_sync(ep);
     g_owh_fd = oc_webhooks_out_eventfd(__atomic_load_n(&g_owh, __ATOMIC_ACQUIRE));
     if (g_owh_fd >= 0) {
         struct epoll_event oev;
@@ -12777,8 +12834,7 @@ static int netloop_serve(int port, oc_tls_server *tls, oc_dbwriter *dbw,
     oc_callrec_worker_stop(g_callrec);
     g_callrec = NULL;
     g_callrec_fd = -1;
-    if (g_rn_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, g_rn_fd, NULL);
-    g_rn_fd = -1;
+    rn_leave(ep);
     if (g_owh_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, g_owh_fd, NULL);
     g_owh_fd = -1;
     for (owh_wait *x = g_owh_waits, *next; x; x = next) { next = x->next; owh_wait_free(x); }

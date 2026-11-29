@@ -7368,7 +7368,7 @@ static void test_release_notes_client(void) {
         oc_client_stop(a);
     }
     pthread_join(cth, NULL);
-    arg.stop = 1;
+    __atomic_store_n(&arg.stop, 1, __ATOMIC_RELEASE);
     pthread_join(th, NULL);
     oc_netloop_set_release_notes(NULL);
     oc_release_notes_stop(rn);
@@ -7483,7 +7483,7 @@ static void test_export_client(int on) {
     }
     if (a) oc_client_stop(a);
     if (b) oc_client_stop(b);
-    arg.stop = 1;
+    __atomic_store_n(&arg.stop, 1, __ATOMIC_RELEASE);
     pthread_join(th, NULL);
     oc_dbwriter_stop(dbw);
     oc_tls_server_free(&srv);
