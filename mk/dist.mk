@@ -29,7 +29,7 @@
 # The checks are scripts in scripts/dist/. A check on a binary or an image
 # this machine cannot run says so and skips it (the arm64 package and image,
 # on an x86 runner).
-DIST_SWITCHES := $(SUITE_SWITCHES) REMEMBER=0
+DIST_SWITCHES = $(SUITE_SWITCHES) REMEMBER=0
 DIST_PARTS    := packages image windows linux-client
 PKG_ARCH    ?= $(if $(filter aarch64,$(ARCH)),arm64,amd64)
 PKG_VERSION ?= 0

@@ -30,7 +30,7 @@ scripts/policy/refs.sh
 # The rest are independent -- each works in a directory of its own -- so they
 # run side by side, each one's output kept and printed whole, in this order, and
 # any that failed named at the end.
-checks="make_targets config release_lint tests_lint steps notices shipped_issues speech_sources workflow_rules words vendored clean_run jobs nightly repo_update flatpak_repo"
+checks="make_targets config release_lint tests_lint steps dist_builds notices shipped_issues speech_sources workflow_rules words vendored clean_run jobs nightly repo_update flatpak_repo"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 for check in $checks; do
