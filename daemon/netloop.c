@@ -12801,10 +12801,13 @@ static int netloop_serve(int port, oc_tls_server *tls, oc_dbwriter *dbw,
             }
             db_more = k == OC_RESULT_BUDGET;
             /* Every result queued is delivered: a SYNC whose connection has
-             * nothing left outstanding is answered (test hooks). */
+             * nothing left outstanding is answered (test hooks), and the
+             * answer handed over now -- a job that sent nothing back leaves
+             * nothing else to carry it. */
             if (!db_more && g_syncs_pending)
                 for (int fd = 0; fd < OC_NETLOOP_MAX_FD; fd++)
-                    if (conns[fd] && conns[fd]->sync_pending && sync_try(conns[fd], dbw) != 0)
+                    if (conns[fd] && conns[fd]->sync_pending &&
+                        (sync_try(conns[fd], dbw) != 0 || flush_out(conns[fd]) < 0))
                         conn_close(ep, conns, fd);
         }
         if (xfer_more) {

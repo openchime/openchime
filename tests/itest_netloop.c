@@ -7200,7 +7200,7 @@ static int saw_before_sync(client *c, uint64_t token, uint16_t want) {
     return -1;
 }
 
-static void test_sync_barrier(int port, const uint8_t *pin) {
+static void test_sync_barrier(int port, const uint8_t *pin, oc_dbwriter *dbw) {
     client a, b;
     uint64_t ua = 0, ub = 0;
     /* Off: refused, as a frame this daemon does not define. */
@@ -7249,6 +7249,31 @@ static void test_sync_barrier(int port, const uint8_t *pin) {
     CHECK(saw_before_sync(&a, 14, OC_MSG_MSG_EDITED) == 1);
     CHECK(send_sync(&b, 15) == 0);
     CHECK(saw_before_sync(&b, 15, OC_MSG_MSG_EDITED) == 1);
+
+    /* A barrier deferred behind a job that sends nothing back: bob typing,
+     * which reaches everyone in the channel but him, with the database held so
+     * the SYNC is read while it is still outstanding. Nothing else is sent to
+     * bob, since any write to him would carry the staged answer out with it:
+     * the loop's own counts say both frames were read and taken in. Let go,
+     * the job's end is all there is to carry the answer, and it still comes. */
+    oc_netloop_stats st;
+    oc_netloop_stats_get(&st);
+    const uint64_t read0 = st.bytes_read;
+    oc_dbwriter_hold(dbw, OC_DBW_HOLD_ALL);
+    oc_wbuf_init(&w, buf, sizeof buf);
+    oc_typing ty = { OC_DEFAULT_CHANNEL, 0 };
+    CHECK(oc_encode_typing(&w, OC_PROTOCOL_VERSION, &ty) == OC_OK && send_frame(&b, buf, w.len) == 0);
+    size_t sent = w.len;
+    oc_wbuf_init(&w, buf, sizeof buf);
+    oc_sync sy = { 16 };
+    CHECK(oc_encode_sync(&w, OC_PROTOCOL_VERSION, &sy) == OC_OK && send_frame(&b, buf, w.len) == 0);
+    sent += w.len;
+    CHECK(WAIT_UNTIL((oc_netloop_stats_get(&st), st.bytes_read >= read0 + sent)));
+    const uint64_t t0 = st.turns;
+    CHECK(WAIT_UNTIL((oc_netloop_stats_get(&st), st.turns >= t0 + 2)));
+    CHECK(oc_dbwriter_jobs_waiting(dbw, OC_JOB_TYPING) == 1);
+    oc_dbwriter_hold(dbw, 0);
+    CHECK(saw_before_sync(&b, 16, 0) >= 0);
 
     client_close(&b);
     client_close(&a);
@@ -10964,7 +10989,7 @@ int run_netloop_tests(void) {
         test_call_message(arg.port, pin);
         test_call_chat(arg.port, pin);
         test_search_conversation_scope_vertical(arg.port, pin);
-        test_sync_barrier(arg.port, pin);
+        test_sync_barrier(arg.port, pin, dbw);
         test_call_history(arg.port, pin, dbw);
         test_call_recording(arg.port, pin);
         test_calls_closed_at_start();
