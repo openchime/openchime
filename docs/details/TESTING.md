@@ -856,12 +856,12 @@ keyboard, so a run is the same headless or visible.
 
 | Command | Members | Does |
 |---|---|---|
-| `settings` | as above | sets them |
+| `settings` | as above | sets them; answers once the window reports the new size and scale and every event the change caused is handled, with the pointer parked outside the window |
 | `clock` | `set_ms`, or `advance_ms` once set | holds or steps the clock |
 | `signin` | `ws`, `host`, `port`, `fp`, `source`, `verifier`, `token` | signs in with a browser sign-in's result; `fp` pins the daemon's certificate |
 | `sync` | | the barrier, above |
 | `click` | `id`, or `x` and `y`; `button` (`left`, `right`), `clicks` | by automation id runs what the accessibility invoke runs (a left single click), else a click at the item's centre; by position, in the frame's pixels |
-| `move` | `x`, `y` | the pointer |
+| `move` | `x`, `y` | the pointer; it rests outside the window when a client starts and after `settings`, so nothing is hovered until a step moves it |
 | `key` | `key` (an SDL key name), `ctrl`, `shift`, `alt` | one press, its text with it when it types one |
 | `text` | `s` | typed text |
 | `wheel` | `x`, `y`, `dy` | the wheel |
