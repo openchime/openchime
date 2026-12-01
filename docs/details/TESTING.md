@@ -712,7 +712,7 @@ or the harness itself, `build/fuzz/frame -dict=tests/fuzz/frame.dict /tmp/frame
 tests/fuzz/corpus/frame`, with a scratch directory first (where libFuzzer
 writes what it finds; keep it out of the tree).
 
-**The corpora** under `tests/fuzz/corpus/<harness>/` are real frames:
+**The corpora** under `tests/fuzz/corpus/<harness>/` are, for the frame harnesses, real frames:
 `build/fuzz/seeds <dir>` writes one per encoder in `shared/protocol.c` (each
 over a zeroed message) and a few streams of them for `framebuf`.
 `tests/fuzz/frame.dict` holds the protocol version and every message type id.
@@ -720,6 +720,56 @@ Regenerate both when the protocol changes. The `image` harness's corpus is
 images rather than frames: a small JPEG, PNG and WebP of each kind the
 preview decoders take, made with the same libraries
 (docs/details/IMAGE-PREVIEWS.md §5).
+
+**The session harness** (`tests/fuzz/session.c`) fuzzes the session state
+machine: a connection's frames through the daemon's own dispatch
+(`daemon/netloop.c`) and the real database writer behind it, before and after
+a sign-in, as an owner and as a member. It drives one connection through the
+loop's test seam (`oc_netloop_test_*`, `daemon/netloop.h`), compiled only into
+the test binary and this harness (`-DOC_NETLOOP_SEAM`): the loop's state with
+no listening socket and no I/O threads, the peer's bytes cut into frames as
+the I/O thread cuts them, and what the loop writes kept rather than sent. A
+feed returns once nothing the connection started is outstanding -- the
+writer's count of its jobs, which test hooks turn on
+(`OPENCHIME_DEV_TEST_HOOKS`) -- waiting on the writer's and the transfer
+pool's eventfds, never on a clock; the per-turn sweeps, which are timers, are
+not run. Each input starts from a fresh copy of one database, made once per
+process with an owner and a member who each hold a session. Its first byte
+picks the account and where the sign-in goes; the rest is up to eight runs of
+bytes (`oc_fuzz_split`). What must hold: no crash; every frame the daemon
+writes is whole and read by its type's decoder (`oc_fuzz_decode_server`,
+`tests/fuzz/decoders.c`); each feed comes back with the connection open or
+closed, so a run the writer never answers is a hang libFuzzer reports;
+nothing is written to a closed connection; and once the seam and the writer
+stop, no thread they started is left. **It starts threads** -- the writer and
+its readers, the transfer workers -- because the writer has no way to run a
+job on its caller's thread and the harness is meant to exercise the one that
+ships; that is why it lives in the nightly suite like every harness and is
+built, not run, by `make build`. Being the whole daemon, it is built one
+object per source (`$(OBJ_DIR)/fuzz-session/`) rather than in one command.
+Its corpus (`build/fuzz/seeds`) is runs of real frames: a sign-in, posting as
+each account, a thread reply, a reaction, an edit and a delete, a channel
+made by each account, a search, and a connection that never signs in.
+
+**The end-to-end encryption harnesses** fuzz the code that reads bytes another
+device controls: a private DM's Noise handshake (`noise`, `shared/noise_xx.c`)
+and Double Ratchet (`ratchet`, `shared/ratchet.c`), and a call's SFrame
+packets (`sframe`, `shared/e2e_sframe.c`) and HPKE-sealed media keys (`hpke`,
+`shared/e2e_hpke.c`). Each drives its code only through its header, as the
+peer's side would reach it, from fixed static keys and fixed ephemerals
+(`tests/fuzz/e2e_keys.h`), never drawn per input, so an input means the same
+thing every time; the ratchet's fresh key on a change of speaker is drawn as
+in production, since it is made only after a message has authenticated. Each
+checks the contract its header states: lengths within the buffers given; a
+failed ratchet decryption leaves the state byte for byte as it was and the
+plaintext zeroed, a failed transport decryption the counter where it was, a
+failed opening its plaintext zeroed; a decoded SFrame header re-encodes to the
+same bytes, and a counter marked in the replay window is refused after. Their
+corpora are real inputs made with the same keys -- a whole handshake, ratchet
+messages in order and out of it, SFrame packets with a counter in the config
+byte and one eight bytes long, a sealed media key -- which `build/fuzz/seeds`
+checks with the real functions before writing, so every seed gets past the
+authentication it is there to reach.
 
 **A crash.** Reproduce it with `build/fuzz/<harness> <file>`, and minimize it
 with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. The fix
@@ -856,12 +906,12 @@ keyboard, so a run is the same headless or visible.
 
 | Command | Members | Does |
 |---|---|---|
-| `settings` | as above | sets them |
+| `settings` | as above | sets them; answers once the window reports the new size and scale and every event the change caused is handled, with the pointer parked outside the window |
 | `clock` | `set_ms`, or `advance_ms` once set | holds or steps the clock |
 | `signin` | `ws`, `host`, `port`, `fp`, `source`, `verifier`, `token` | signs in with a browser sign-in's result; `fp` pins the daemon's certificate |
 | `sync` | | the barrier, above |
 | `click` | `id`, or `x` and `y`; `button` (`left`, `right`), `clicks` | by automation id runs what the accessibility invoke runs (a left single click), else a click at the item's centre; by position, in the frame's pixels |
-| `move` | `x`, `y` | the pointer |
+| `move` | `x`, `y` | the pointer; it rests outside the window when a client starts and after `settings`, so nothing is hovered until a step moves it |
 | `key` | `key` (an SDL key name), `ctrl`, `shift`, `alt` | one press, its text with it when it types one |
 | `text` | `s` | typed text |
 | `wheel` | `x`, `y`, `dy` | the wheel |

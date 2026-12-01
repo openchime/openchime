@@ -124,6 +124,14 @@ static void ui_harness_settings(void) {
         CHECK(ui_check(c, "settings", "home", &hi) == 0);
         CHECK(at96 && !same_shot(c, at96, w, h));
         free(at96);
+        /* Settled: the change's every event handled before its answer, so one
+         * more frame with nothing happening draws the same pixels. */
+        int w2 = 0, h2 = 0;
+        uint8_t *at144 = ui_shot(c, &w2, &h2);
+        CHECK(at144 != NULL);
+        CHECK(ui_cmd(c, "{\"cmd\":\"frame\"}", NULL, 0) == 0);
+        CHECK(at144 && same_shot(c, at144, w2, h2));
+        free(at144);
         ui_client_stop(c);
     }
     ui_daemon_stop(d);

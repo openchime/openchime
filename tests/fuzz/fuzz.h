@@ -37,6 +37,20 @@ int oc_fuzz_webauthn(const uint8_t *data, size_t len);
 int oc_fuzz_idtoken(const uint8_t *data, size_t len);
 /* The image-preview decoders (ARCH-137). */
 int oc_fuzz_image(const uint8_t *data, size_t len);
+/* The session state machine: the loop's dispatch and the writer (session.c). */
+int oc_fuzz_session(const uint8_t *data, size_t len);
+
+/* A frame the daemon wrote, read by the client's decoder for its type: that
+ * decoder's oc_result, or OC_FUZZ_NOT_SENT for a type the daemon never sends. */
+#define OC_FUZZ_NOT_SENT 1
+int oc_fuzz_decode_server(uint16_t type, const uint8_t *buf, size_t len);
+
+/* The end-to-end encryption code: a private DM's handshake and ratchet, a
+ * call's SFrame packets and sealed media keys. */
+int oc_fuzz_noise(const uint8_t *data, size_t len);
+int oc_fuzz_ratchet(const uint8_t *data, size_t len);
+int oc_fuzz_sframe(const uint8_t *data, size_t len);
+int oc_fuzz_hpke(const uint8_t *data, size_t len);
 
 /* An input as `n` parts, for a function that takes several: each part but the
  * last is prefixed by its length, a big-endian u16, cut short where the input

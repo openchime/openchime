@@ -73,6 +73,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -875,11 +876,24 @@ static void index_remove(conn *c) {
 
 static __thread oc_ioloop *g_io;                 /* this loop's I/O threads */
 
+#ifdef OC_NETLOOP_SEAM
+/* The test seam (netloop.h, oc_netloop_test_*): while one runs, there are no
+ * I/O threads, and what would be handed to them is kept for the caller. */
+static __thread struct oc_netloop_test *g_seam;
+static int seam_capture(conn *c, const uint8_t *buf, size_t n);
+static void seam_closed(const conn *c);
+#endif
+
 /* Hand what is staged to the connection's I/O thread, which writes it in order
  * after everything handed before. 1, or -1 if it could not be handed over. */
 static int flush_out(conn *c) {
     size_t n = c->out_len - c->out_sent;
     if (n) {
+#ifdef OC_NETLOOP_SEAM
+        if (g_seam) {
+            if (seam_capture(c, c->out + c->out_sent, n) != 0) return -1;
+        } else
+#endif
         if (oc_ioloop_send(g_io, c->conn_id, c->fd, c->out + c->out_sent, n, 0) != 0) return -1;
         c->sent_total += n;
     }
@@ -899,6 +913,9 @@ static void update_interest(int ep, conn *c) {
     (void)ep;
     int want = c->xfer.in_flight ? 1 : 0;
     if (want == c->read_paused || c->state != CONN_ESTABLISHED) return;
+#ifdef OC_NETLOOP_SEAM
+    if (!g_seam)
+#endif
     oc_ioloop_pause(g_io, c->conn_id, c->fd, want);
     c->read_paused = want;
 }
@@ -1076,6 +1093,10 @@ static void conn_close(int ep, conn **conns, int fd) {
     mcp_req_free(c->mcp);
     oa_req_free(c->oa);
     flush_out(c);   /* what was staged goes, if the socket takes it now */
+#ifdef OC_NETLOOP_SEAM
+    if (g_seam) seam_closed(c);
+    else
+#endif
     oc_ioloop_close(g_io, c->conn_id, fd);
     for (oc_io_event *e = c->fq_head, *n; e; e = n) { n = e->next; oc_io_event_free(e); }
     oc_io_event_free(c->fq_cur);
@@ -12801,10 +12822,13 @@ static int netloop_serve(int port, oc_tls_server *tls, oc_dbwriter *dbw,
             }
             db_more = k == OC_RESULT_BUDGET;
             /* Every result queued is delivered: a SYNC whose connection has
-             * nothing left outstanding is answered (test hooks). */
+             * nothing left outstanding is answered (test hooks), and the
+             * answer handed over now -- a job that sent nothing back leaves
+             * nothing else to carry it. */
             if (!db_more && g_syncs_pending)
                 for (int fd = 0; fd < OC_NETLOOP_MAX_FD; fd++)
-                    if (conns[fd] && conns[fd]->sync_pending && sync_try(conns[fd], dbw) != 0)
+                    if (conns[fd] && conns[fd]->sync_pending &&
+                        (sync_try(conns[fd], dbw) != 0 || flush_out(conns[fd]) < 0))
                         conn_close(ep, conns, fd);
         }
         if (xfer_more) {
@@ -12905,3 +12929,288 @@ static int netloop_serve(int port, oc_tls_server *tls, oc_dbwriter *dbw,
     fprintf(stderr, "netloop: stopped\n");
     return indexed ? 0 : -1;
 }
+
+#ifdef OC_NETLOOP_SEAM
+/* --- The test seam (netloop.h, oc_netloop_test_*) -----------------------------
+ *
+ * The loop's own state, set up as netloop_serve sets it up but for what a
+ * listening socket, the I/O threads and the workers a test does not wire need:
+ * the connection table and indexes, the encoders, the blob store and its
+ * transfer workers, the rate limiters and device codes. The connection's
+ * descriptor is an eventfd the seam holds, so its slot in the table is a number
+ * nothing else in the process can be handed meanwhile; nothing is read from it
+ * or written to it. The I/O thread's part is played here: the peer's bytes are
+ * cut into frames with the same reassembler (framebuf.h) and handed over as
+ * FRAME events; what the loop would hand to the thread is kept (seam_capture),
+ * and reported written by a WRITTEN event, as the thread reports it, so a
+ * backfill or a download carries on. The per-turn sweeps (maintenance,
+ * scheduled sends, presence, snoozes) are timers and are not run: a feed's
+ * outcome is the frames' and the writer's alone. */
+struct oc_netloop_test {
+    oc_dbwriter *dbw;
+    conn       **conns;
+    int          ep;              /* the writer's and the transfer pool's eventfds */
+    int          evfd, xfd;
+    int          fd;              /* the connection's slot: an eventfd held here */
+    uint64_t     conn_id;         /* the connection's, kept after it closes */
+    int          open, closed;    /* opened once; since closed */
+    int          wrote_after_close;
+    oc_framebuf  fb;
+    uint8_t     *out;
+    size_t       out_len, out_cap;
+};
+
+static int seam_capture(conn *c, const uint8_t *buf, size_t n) {
+    oc_netloop_test *t = g_seam;
+    if (c->conn_id != t->conn_id) return 0;   /* only the one connection is opened */
+    if (t->closed) { t->wrote_after_close = 1; return 0; }
+    if (t->out_len + n > t->out_cap) {
+        size_t nc = t->out_cap ? t->out_cap : 4096;
+        while (nc < t->out_len + n) nc *= 2;
+        uint8_t *g = realloc(t->out, nc);
+        if (!g) return -1;
+        t->out = g; t->out_cap = nc;
+    }
+    memcpy(t->out + t->out_len, buf, n);
+    t->out_len += n;
+    return 0;
+}
+
+static void seam_closed(const conn *c) {
+    if (g_seam && c->conn_id == g_seam->conn_id) g_seam->closed = 1;
+}
+
+static void seam_drain_counter(int fd) {
+    uint64_t cnt;
+    while (read(fd, &cnt, sizeof cnt) > 0) { /* drain the counter */ }
+}
+
+/* An event as the I/O thread makes one (ioloop.c's ev_new): freed by the loop. */
+static oc_io_event *seam_event(const oc_netloop_test *t, oc_io_kind kind, const uint8_t *data, size_t len) {
+    oc_io_event *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
+    e->kind = kind;
+    e->conn_id = t->conn_id;
+    e->fd = t->fd;
+    if (len) {
+        e->data = malloc(len);
+        if (!e->data) { free(e); return NULL; }
+        memcpy(e->data, data, len);
+        e->len = len;
+    }
+    return e;
+}
+
+static void seam_post(oc_netloop_test *t, oc_io_event *e) {
+    if (!e) { conn_close(t->ep, t->conns, t->fd); return; }   /* as the thread's finish() */
+    on_io_event(t->ep, t->conns, t->dbw, e, 0, NULL);
+}
+
+/* Deliver what is ready: results, transfers, and writes reported done. 1 if
+ * anything was. */
+static int seam_deliver(oc_netloop_test *t) {
+    int any = 0;
+    seam_drain_counter(t->evfd);
+    seam_drain_counter(t->xfd);
+    oc_dbres *r;
+    while ((r = oc_dbwriter_next_result(t->dbw)) != NULL) {
+        any = 1;
+        __atomic_add_fetch(&g_stats.results, 1, __ATOMIC_RELAXED);
+        if (r->type == OC_RES_BACKFILL_OK) { backfill_accept(t->ep, t->conns, r); continue; }
+        deliver_result(t->ep, t->conns, t->dbw, r);
+        close_revoked(t->ep, t->conns, r);
+        oc_dbres_free(r);
+    }
+    oc_xfer_job *xj;
+    while ((xj = oc_xferpool_next_result(g_xfers)) != NULL) {
+        any = 1;
+        deliver_xfer_result(t->ep, t->conns, t->dbw, xj);
+        oc_xfer_job_free(xj);
+    }
+    conn *c = t->closed ? NULL : t->conns[t->fd];
+    if (c && c->sent_total > c->written_total) {
+        oc_io_event *e = seam_event(t, OC_IO_WRITTEN, NULL, 0);
+        if (e) e->written = c->sent_total;
+        seam_post(t, e);
+        any = 1;
+    }
+    return any;
+}
+
+/* Until nothing the connection started is outstanding: its jobs with the
+ * writer (counted by the writer under test hooks), a transfer with the pool,
+ * writes not yet reported. Between rounds it waits on the two eventfds, which
+ * the writer and the pool signal when a result is queued -- never on a clock. */
+static void seam_settle(oc_netloop_test *t) {
+    for (;;) {
+        if (seam_deliver(t)) continue;
+        conn *c = t->closed ? NULL : t->conns[t->fd];
+        int busy = oc_dbwriter_outstanding(t->dbw, t->conn_id) != 0 ||
+                   (c && (c->xfer.in_flight || c->sent_total > c->written_total));
+        if (!busy) return;
+        struct epoll_event ev[2];
+        if (epoll_wait(t->ep, ev, 2, -1) < 0 && errno != EINTR) return;
+    }
+}
+
+oc_netloop_test *oc_netloop_test_start(oc_dbwriter *dbw) {
+    const oc_config *cfg = oc_config_get();
+    if (g_seam || !dbw || !cfg->dev.test_hooks) return NULL;
+    oc_netloop_test *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    t->dbw = dbw;
+    t->fd = t->ep = -1;
+    if (oc_framebuf_init(&t->fb) != 0) { free(t); return NULL; }
+    t->conns = calloc(OC_NETLOOP_MAX_FD, sizeof *t->conns);
+    g_enc = malloc(OC_MAX_FRAME_SIZE);
+    g_enc_participant = malloc(OC_MAX_FRAME_SIZE);
+    g_calls = calloc(OC_MAX_CALLS, sizeof *g_calls);
+    g_pdms = calloc(OC_PDM_MAX, sizeof *g_pdms);
+    g_live = calloc(OC_LIVE_CAP, sizeof *g_live);
+    g_nlive = 0;
+    g_sched_tick_ms = cfg->sched_tick_ms;
+    g_last_sched_ms = 0; g_sched_more = 0; g_next_conn_id = 1;
+    g_last_maint_ms = 0; g_dnd_dirty = 0;
+    g_export_waits = NULL; g_export_fresh = NULL; g_export_req_seq = 0;
+    g_owh_taking = 0; g_owh_last_take = 0; g_owh_fd = -1;
+    g_rn_held = NULL; g_rn_fd = -1;
+    g_callrec_fd = -1;
+    g_relay = NULL;
+    g_call_dbw = dbw;
+    int ok = t->conns && g_enc && g_enc_participant && g_calls && g_pdms && g_live &&
+             oc_idmap_init(&g_by_id, 2 * OC_NETLOOP_MAX_FD) == 0 &&
+             oc_idmap_init(&g_by_user, 2 * OC_NETLOOP_MAX_FD) == 0 &&
+             oc_srccount_init(&g_by_src, 2 * OC_NETLOOP_MAX_FD) == 0;
+    if (ok) {
+        g_blobs = oc_blobstore_open(cfg->blob_dir, NULL);
+        snprintf(g_blob_dir, sizeof g_blob_dir, "%s", cfg->blob_dir);
+        g_spol = cfg->storage;
+        memset(&g_sstat, 0, sizeof g_sstat);
+        g_max_attach = OC_MAX_ATTACHMENT_SIZE;
+        g_max_video  = cfg->max_video_size;
+        g_xfers = g_blobs ? oc_xferpool_start(g_blobs, OC_XFER_WORKERS) : NULL;
+        ok = g_xfers != NULL;
+    }
+    if (ok) {
+        g_webhook_rl = oc_ratelimit_new(OC_WEBHOOK_RATE_MAX, OC_WEBHOOK_RATE_WINDOW, 1024);
+        g_proof_rl = oc_ratelimit_new(OC_PROOF_RATE_MAX, OC_PROOF_RATE_WINDOW, 256);
+        g_mcp_fail_rl = oc_ratelimit_new(OC_MCP_FAIL_MAX, OC_MCP_FAIL_WINDOW, 1024);
+        g_oa_reg_rl = oc_ratelimit_new(OC_MCP_FAIL_MAX, OC_MCP_FAIL_WINDOW, 1024);
+        g_oa_begin_rl = oc_ratelimit_new(OC_MCP_FAIL_MAX, OC_MCP_FAIL_WINDOW, 1024);
+        g_devcodes = oc_devcodes_new();
+        g_websteps = oc_websteps_new();
+        g_device_rl = oc_ratelimit_new(OC_DEVICE_LOOKUPS_MAX, OC_DEVICE_LOOKUPS_WINDOW, 1024);
+        t->ep = epoll_create1(EPOLL_CLOEXEC);
+        t->evfd = oc_dbwriter_eventfd(dbw);
+        t->xfd = oc_xferpool_eventfd(g_xfers);
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.events = EPOLLIN; ev.data.fd = t->evfd;
+        ok = t->ep >= 0 && epoll_ctl(t->ep, EPOLL_CTL_ADD, t->evfd, &ev) == 0;
+        ev.data.fd = t->xfd;
+        ok = ok && epoll_ctl(t->ep, EPOLL_CTL_ADD, t->xfd, &ev) == 0;
+    }
+    g_relay_ctx = (relay_ctx){ t->ep, t->conns };
+    g_rec_conns = t->conns; g_rec_ep = t->ep;
+    g_seam = t;
+    if (!ok) { oc_netloop_test_stop(t); return NULL; }
+    oc_blobstore_mark_loop_thread(1);
+    return t;
+}
+
+uint64_t oc_netloop_test_open(oc_netloop_test *t, const char *source) {
+    if (!t || t->open) return 0;
+    int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (fd < 0) return 0;
+    if (fd >= OC_NETLOOP_MAX_FD) { close(fd); return 0; }
+    conn *c = calloc(1, sizeof *c);
+    if (!c) { close(fd); return 0; }
+    c->fd = fd;
+    snprintf(c->source, sizeof c->source, "%s", source ? source : "");
+    c->send_rate_max = (uint32_t)oc_config_get()->send_rate_max;
+    c->conn_id = g_next_conn_id++;
+    c->accepted_ms = now_ms();
+    c->state = CONN_OPENING;
+    if (index_add(c) != 0) { free(c); close(fd); return 0; }
+    t->conns[fd] = c;
+    t->fd = fd;
+    t->conn_id = c->conn_id;
+    t->open = 1;
+    seam_post(t, seam_event(t, OC_IO_OPENED, NULL, 0));   /* the handshake done, oc/1 */
+    seam_settle(t);
+    return t->conn_id;
+}
+
+int oc_netloop_test_feed(oc_netloop_test *t, const uint8_t *data, size_t len) {
+    if (!t || !t->open) return 0;
+    live_compact();   /* between turns, as the loop does */
+    while (len && !t->closed) {
+        size_t n = len < OC_READ_CHUNK ? len : OC_READ_CHUNK;
+        if (oc_framebuf_push(&t->fb, data, n) != 0) { conn_close(t->ep, t->conns, t->fd); break; }
+        data += n; len -= n;
+        const uint8_t *frame; size_t flen; int r;
+        while (!t->closed && (r = oc_framebuf_next(&t->fb, &frame, &flen)) == 1) {
+            seam_post(t, seam_event(t, OC_IO_FRAME, frame, flen));
+            seam_settle(t);
+        }
+        if (!t->closed && r < 0) conn_close(t->ep, t->conns, t->fd);   /* as the thread's finish() */
+    }
+    seam_settle(t);
+    return !t->closed;
+}
+
+const uint8_t *oc_netloop_test_output(const oc_netloop_test *t, size_t *len) {
+    *len = t ? t->out_len : 0;
+    return t ? t->out : NULL;
+}
+
+void oc_netloop_test_take(oc_netloop_test *t) {
+    if (t) t->out_len = 0;
+}
+
+int oc_netloop_test_wrote_after_close(const oc_netloop_test *t) {
+    return t ? t->wrote_after_close : 0;
+}
+
+void oc_netloop_test_stop(oc_netloop_test *t) {
+    if (!t) return;
+    if (t->open && !t->closed && t->conns[t->fd]) conn_close(t->ep, t->conns, t->fd);
+    if (t->ep >= 0) seam_settle(t);   /* what its jobs still owe, delivered to nobody */
+    oc_blobstore_mark_loop_thread(0);
+    for (int fd = 0; t->conns && fd < OC_NETLOOP_MAX_FD; fd++)
+        if (t->conns[fd]) conn_close(t->ep, t->conns, fd);
+    oc_export_worker_stop(g_export); g_export = NULL;
+    oc_xferpool_stop(g_xfers); g_xfers = NULL;
+    oc_blobstore_close(g_blobs); g_blobs = NULL;
+    oc_ratelimit_free(g_webhook_rl); g_webhook_rl = NULL;
+    oc_ratelimit_free(g_proof_rl); g_proof_rl = NULL;
+    oc_ratelimit_free(g_mcp_fail_rl); g_mcp_fail_rl = NULL;
+    oc_ratelimit_free(g_oa_reg_rl); g_oa_reg_rl = NULL;
+    oc_ratelimit_free(g_oa_begin_rl); g_oa_begin_rl = NULL;
+    oc_ratelimit_free(g_device_rl); g_device_rl = NULL;
+    oc_devcodes_free(g_devcodes); g_devcodes = NULL;
+    oc_websteps_free(g_websteps); g_websteps = NULL;
+    oa_fetches_wait();
+    free(g_mcp_toks); g_mcp_toks = NULL; g_mcp_ntoks = 0;
+    for (export_wait *wt = g_export_waits, *next; wt; wt = next) { next = wt->next; free(wt); }
+    g_export_waits = NULL;
+    for (export_fresh *f = g_export_fresh, *next; f; f = next) { next = f->next; free(f); }
+    g_export_fresh = NULL;
+    for (owh_wait *x = g_owh_waits, *next; x; x = next) { next = x->next; owh_wait_free(x); }
+    g_owh_waits = NULL;
+    if (t->ep >= 0) close(t->ep);
+    if (t->fd >= 0) close(t->fd);
+    if (t->conns) loop_state_free(t->conns);
+    else { free(g_enc); free(g_enc_participant); free(g_calls); free(g_pdms);
+           g_enc = g_enc_participant = NULL; g_calls = NULL; g_pdms = NULL; }
+    free(g_live); g_live = NULL; g_nlive = 0;
+    oc_idmap_free(&g_by_id);
+    oc_idmap_free(&g_by_user);
+    oc_srccount_free(&g_by_src);
+    g_rec_conns = NULL; g_call_dbw = NULL;
+    oc_framebuf_free(&t->fb);
+    free(t->out);
+    free(t);
+    g_seam = NULL;
+}
+#endif /* OC_NETLOOP_SEAM */

@@ -191,8 +191,8 @@ void oc_sframe_replay_mark(oc_sframe_replay *w, uint64_t ctr) {
          * counters that have not arrived. */
         uint64_t step = ctr - w->top;
         if (step >= OC_SFRAME_REPLAY_WINDOW) memset(w->seen, 0, sizeof w->seen);
-        else for (uint64_t c = w->top + 1; c <= ctr; c++) {
-            uint64_t i = c % OC_SFRAME_REPLAY_WINDOW;
+        else for (uint64_t k = 1; k <= step; k++) {   /* by the step: ctr may be the largest counter */
+            uint64_t i = (w->top + k) % OC_SFRAME_REPLAY_WINDOW;
             w->seen[i / 64] &= ~((uint64_t)1 << (i % 64));
         }
         w->top = ctr;

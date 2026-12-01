@@ -537,11 +537,13 @@ static void *filesrv_run(void *arg) {
             fseek(f, 0, SEEK_SET);
             char head[256], buf[65536];
             snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Length: %ld\r\nConnection: close\r\n\r\n", len);
+            /* Counted before it is sent, so the count is in by the time the
+             * client has the file. */
+            __atomic_add_fetch(&s->served, 1, __ATOMIC_RELEASE);
             (void)!send(c, head, strlen(head), 0);
             size_t r;
             while ((r = fread(buf, 1, sizeof buf, f)) > 0) (void)!send(c, buf, r, 0);
             fclose(f);
-            s->served++;
         }
         close(c);
     }
@@ -614,13 +616,14 @@ static void test_model_fetch(void) {
     /* Made, checked, the sources gone and the licence kept. */
     CHECK(oc_test_mkdtemp("sumfetch", tmp, sizeof tmp) == 0);
     CHECK(oc_sum_model_ensure(tmp, &src, &stop, pause_never, NULL, out, sizeof out, err, sizeof err) == 0);
-    CHECK(s.served == 4 && exists(tmp, "summary.bin") && exists(tmp, "summary.bin.ok") && exists(tmp, "LICENSE") &&
+    CHECK(__atomic_load_n(&s.served, __ATOMIC_ACQUIRE) == 4 && exists(tmp, "summary.bin") && exists(tmp, "summary.bin.ok") && exists(tmp, "LICENSE") &&
           !exists(tmp, "source"));
     char got[65];
     hex_sha_file(out, got);
     CHECK(strcmp(got, pack_hex) == 0);
     /* A second start fetches nothing. */
-    CHECK(oc_sum_model_ensure(tmp, &src, &stop, pause_never, NULL, out, sizeof out, err, sizeof err) == 0 && s.served == 4);
+    CHECK(oc_sum_model_ensure(tmp, &src, &stop, pause_never, NULL, out, sizeof out, err, sizeof err) == 0 &&
+          __atomic_load_n(&s.served, __ATOMIC_ACQUIRE) == 4);
     oc_test_rmtree(tmp);
 
     /* A source that is not the one pinned. */

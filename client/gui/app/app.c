@@ -44535,7 +44535,14 @@ static void hs_tree_reply(void) {
     free(out);
 }
 
-/* Settings a run chooses: DPI, window size, timezone, theme, text size. */
+/* The pointer at rest outside the window, so no control is hovered unless a
+ * step moves the pointer onto it. */
+static void hs_park_pointer(void) { if (g_win) hs_mouse(SDL_EVENT_MOUSE_MOTION, -1, -1, 0); }
+
+/* Settings a run chooses: DPI, window size, timezone, theme, text size. The
+ * window's change is waited for and every event it causes handled before the
+ * command's frame, so a resize or a scale change cannot land on a later frame:
+ * the frame a step takes is the same however the events were timed. */
 static void hs_settings(const oc_hcmd *c) {
     double v;
     char sv[64];
@@ -44543,6 +44550,12 @@ static void hs_settings(const oc_hcmd *c) {
     double w = 0, h = 0;
     if (oc_hcmd_num(c, "w", &w) && oc_hcmd_num(c, "h", &h) && w >= 320 && h >= 240)
         SDL_SetWindowSize(g_win, (int)hs_pt(w), (int)hs_pt(h));
+    if (g_win) {
+        SDL_SyncWindow(g_win);                 /* the size and scale, as the window reports them */
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) on_event(&ev);
+        on_size(g_main);                       /* laid out at what the window is now */
+    }
     if (oc_hcmd_str(c, "tz", sv, sizeof sv)) {
 #ifdef _WIN32
         _putenv_s("TZ", sv);
@@ -44562,6 +44575,7 @@ static void hs_settings(const oc_hcmd *c) {
         g_hs_motion = !strcmp(sv, "reduced") ? OC_MOTION_ON : !strcmp(sv, "system") ? OC_MOTION_SYSTEM : OC_MOTION_OFF;
     hs_assert_settings();
     layout_composer(g_main);
+    hs_park_pointer();
 }
 
 /* Signed in as a driver's sign-in gave (oc_test_signin): straight into the
@@ -44951,6 +44965,7 @@ int main(int argc, char *argv[]) {
         /* Driven: the window as a person would see it unless headless, and
          * one frame per command from here on, no loop of its own. */
         if (harness_headless) SDL_HideWindow(g_win);
+        hs_park_pointer();
         paint_now();
         if (oc_harness_dial(harness_host, harness_port, harness_token) != 0) g_quit = 1;
     }
