@@ -177,6 +177,61 @@ static void preauth_seeds(void) {
     seed_two("idtoken", "token-jwks", "eyJhbGciOiJSUzI1NiIsImtpZCI6InIxIn0.eyJzdWIiOiIxMjM0In0.c2ln", 58, jwks, strlen(jwks));
 }
 
+
+/* The session harness's seeds (tests/fuzz/session.c): its control byte -- the
+ * account in the low bit (0 the owner, 1 the member), then where the sign-in
+ * goes -- and up to eight runs of frames, each but the last prefixed by its
+ * length, as oc_fuzz_split reads them. Each run here is one whole frame, and
+ * the conversation is the default channel, where both accounts are. The first
+ * message the copy of the database is given is SESSION_FIRST_MSG, which the
+ * reply, the reaction, the edit and the delete name. */
+#define SESSION_FIRST_MSG 1u
+#define SESSION_CHANNEL   1u   /* the default channel, SESSION_CHANNEL in daemon/dbwriter.h */
+static uint8_t g_sess[1u << 16];
+static size_t g_sess_len, g_sess_runs;
+static void sess_begin(uint8_t control) { g_sess[0] = control; g_sess_len = 1; g_sess_runs = 0; }
+static void sess_run(oc_result rc, const oc_wbuf *w) {
+    if (rc != OC_OK || g_sess_len + 2 + w->len > sizeof g_sess || g_sess_runs >= 7) { g_failed++; return; }
+    g_sess[g_sess_len++] = (uint8_t)(w->len >> 8);
+    g_sess[g_sess_len++] = (uint8_t)w->len;
+    memcpy(g_sess + g_sess_len, w->data, w->len);
+    g_sess_len += w->len;
+    g_sess_runs++;
+}
+static void sess_end(const char *name) { seed("session", name, g_sess, g_sess_len, NULL, 0); }
+#define RUN(call) do { oc_wbuf w; oc_wbuf_init(&w, g_buf, sizeof g_buf); oc_result rc_ = (call); sess_run(rc_, &w); } while (0)
+
+static void session_seeds(void) {
+    static oc_send send; memset(&send, 0, sizeof send);
+    send.channel_id = SESSION_CHANNEL; memset(send.idem, 0x51, OC_IDEM_SIZE);
+    send.body = oc_slice_str("hello, **everyone** -- see https://example.com/a");
+    static oc_send_reply reply; memset(&reply, 0, sizeof reply);
+    reply.channel_id = SESSION_CHANNEL; memset(reply.idem, 0x52, OC_IDEM_SIZE);
+    reply.parent_id = SESSION_FIRST_MSG; reply.body = oc_slice_str("a reply in the thread");
+    oc_react react = { SESSION_CHANNEL, SESSION_FIRST_MSG, oc_slice_str("thumbsup"), OC_REACT_ADD };
+    oc_edit edit = { SESSION_CHANNEL, SESSION_FIRST_MSG, oc_slice_str("hello again, edited") };
+    oc_delete del = { SESSION_CHANNEL, SESSION_FIRST_MSG };
+    oc_create_channel cc = { oc_slice_str("release-planning"), 1 };
+    static oc_search search; memset(&search, 0, sizeof search);
+    search.query = oc_slice_str("hello"); search.limit = 20;
+
+    sess_begin(0x00); sess_end("signin");
+    sess_begin(0x00); RUN(oc_encode_send(&w, V, &send)); sess_end("post");
+    sess_begin(0x01); RUN(oc_encode_send(&w, V, &send)); sess_end("post-member");
+    sess_begin(0x00); RUN(oc_encode_send(&w, V, &send)); RUN(oc_encode_send_reply(&w, V, &reply)); sess_end("thread-reply");
+    sess_begin(0x00); RUN(oc_encode_send(&w, V, &send)); RUN(oc_encode_react(&w, V, &react)); sess_end("reaction");
+    sess_begin(0x00); RUN(oc_encode_send(&w, V, &send)); RUN(oc_encode_edit(&w, V, &edit)); RUN(oc_encode_delete(&w, V, &del));
+    sess_end("edit-delete");
+    sess_begin(0x00); RUN(oc_encode_create_channel(&w, V, &cc)); sess_end("channel-create");
+    sess_begin(0x01); RUN(oc_encode_create_channel(&w, V, &cc)); sess_end("channel-create-member");
+    sess_begin(0x00); RUN(oc_encode_send(&w, V, &send)); RUN(oc_encode_search(&w, V, &search)); sess_end("search");
+    /* Before the sign-in: a frame that needs one, which the connection is
+     * closed for; and never signed in at all. */
+    sess_begin(0x02); RUN(oc_encode_send(&w, V, &send)); sess_end("before-signin");
+    sess_begin(0x0e); RUN(oc_encode_list_channels(&w, V)); sess_end("never-signed-in");
+}
+#undef RUN
+
 int main(int argc, char **argv) {
     if (argc != 2) { fprintf(stderr, "usage: seeds <dir>\n"); return 2; }
     snprintf(g_dir, sizeof g_dir, "%s", argv[1]);
@@ -472,6 +527,7 @@ int main(int argc, char **argv) {
     stream("whole", whole, 1, 0, g_stream_len);
     stream("mixed", mixed, 4, 200, 8000);
     preauth_seeds();
+    session_seeds();
     printf("seeds: %d frames, 4 streams, into %s\n", g_written, g_dir);
     return g_failed ? 1 : 0;
 }

@@ -7200,6 +7200,131 @@ static int saw_before_sync(client *c, uint64_t token, uint16_t want) {
     return -1;
 }
 
+/* The test seam (netloop.h, oc_netloop_test_*): one connection driven in this
+ * thread, with no socket, through the loop's real dispatch and a real writer --
+ * what the session fuzzing harness stands on. A person's sign-in (the page's
+ * job, then AUTH with its token) and one message, with the frames the loop wrote
+ * read back from the seam; then a frame in the wrong version, which closes the
+ * connection with its error, and nothing is written to it after. */
+static int seam_frame(const oc_netloop_test *t, uint16_t type, oc_header *hdr, oc_rbuf *p) {
+    size_t len = 0;
+    const uint8_t *out = oc_netloop_test_output(t, &len);
+    for (size_t pos = 0; pos + 4 <= len; ) {   /* a frame: its length, then that much */
+        size_t whole = 4 + ((size_t)out[pos] << 24 | (size_t)out[pos + 1] << 16 |
+                            (size_t)out[pos + 2] << 8 | out[pos + 3]);
+        if (pos + whole > len || oc_parse_frame(out + pos, whole, hdr, p) != OC_OK) return -1;
+        if (hdr->msg_type == type) return 0;
+        pos += whole;
+    }
+    return -1;
+}
+
+static void test_netloop_seam(void) {
+    char cfgerr[128];
+    const char *was = getenv("OPENCHIME_MODE");
+    char mode_was[32]; snprintf(mode_was, sizeof mode_was, "%s", was ? was : "");
+    setenv("OPENCHIME_MODE", "development", 1);
+    setenv("OPENCHIME_DEV_TEST_HOOKS", "on", 1);
+    CHECK(oc_config_load(cfgerr, sizeof cfgerr) == 0);
+
+    db_unlink("seam.db");
+    oc_dbwriter *dbw = oc_dbwriter_start(tpath("seam.db"));
+    CHECK(dbw != NULL);
+    if (!dbw) goto restore;
+    oc_dbwriter_set_pw_mem(dbw, 2048);
+    uint64_t alice = oc_dbwriter_register_local(dbw, "alice", "pw-seam-alice-1", OC_ROLE_OWNER, 2048);
+    CHECK(alice != 0);
+
+    /* The sign-in page's job, as the page submits it: a token bound to the
+     * challenge, which AUTH then presents with its verifier. */
+    char verifier[OC_TEST_VERIFIER_CAP], challenge[OC_TEST_VERIFIER_CAP];
+    CHECK(oc_test_pkce(verifier, challenge) == 0);
+    uint8_t cbuf[256]; oc_wbuf cw; oc_wbuf_init(&cw, cbuf, sizeof cbuf);
+    CHECK(oc_encode_local_credential(&cw, oc_slice_str("alice"), oc_slice_str("pw-seam-alice-1")) == OC_OK);
+    oc_job *j = oc_job_new(OC_JOB_AUTH, 1);
+    CHECK(j != NULL);
+    j->method = OC_AUTH_LOCAL;
+    j->web = OC_WEB_SIGNIN;
+    snprintf(j->web_nonce, sizeof j->web_nonce, "%s", challenge);
+    CHECK(oc_job_set_token(j, cbuf, cw.len) == 0);
+    oc_dbwriter_submit(dbw, j);
+    struct pollfd pfd = { oc_dbwriter_eventfd(dbw), POLLIN, 0 };
+    oc_dbres *r = NULL;
+    while (!(r = oc_dbwriter_next_result(dbw))) CHECK(poll(&pfd, 1, -1) == 1);
+    char tok[OC_TEST_TOKEN_CAP] = "";
+    CHECK(r->type == OC_RES_WEB_OK && r->body && r->body_len < sizeof tok);
+    if (r->type == OC_RES_WEB_OK && r->body && r->body_len < sizeof tok) {
+        memcpy(tok, r->body, r->body_len); tok[r->body_len] = '\0';
+    }
+    oc_dbres_free(r);
+
+    oc_netloop_test *t = oc_netloop_test_start(dbw);
+    CHECK(t != NULL);
+    if (!t) { oc_dbwriter_stop(dbw); goto restore; }
+    CHECK(oc_netloop_test_open(t, "192.0.2.10") != 0);
+    CHECK(oc_netloop_test_open(t, "192.0.2.11") == 0);   /* one connection */
+
+    uint8_t buf[8192]; oc_wbuf w;
+    oc_header hdr; oc_rbuf p;
+    oc_wbuf_init(&w, buf, sizeof buf);
+    oc_hello h = { OC_PROTOCOL_VERSION, OC_PROTOCOL_VERSION, oc_slice_str("seam") };
+    CHECK(oc_encode_hello(&w, &h) == OC_OK);
+    CHECK(oc_netloop_test_feed(t, buf, w.len) == 1);
+    CHECK(seam_frame(t, OC_MSG_WELCOME, &hdr, &p) == 0);
+    CHECK(seam_frame(t, OC_MSG_AUTH_CHALLENGE, &hdr, &p) == 0);
+    oc_netloop_test_take(t);
+
+    oc_wbuf_init(&w, buf, sizeof buf);
+    oc_auth a = { OC_AUTH_OIDC, oc_slice_str(OC_SOURCE_ID_LOCAL), oc_slice_str(tok), oc_slice_str(verifier), { NULL, 0 } };
+    CHECK(oc_encode_auth(&w, OC_PROTOCOL_VERSION, &a) == OC_OK);
+    CHECK(oc_netloop_test_feed(t, buf, w.len) == 1);
+    CHECK(seam_frame(t, OC_MSG_AUTH_OK, &hdr, &p) == 0);
+    oc_auth_ok ok;
+    CHECK(oc_decode_auth_ok(&p, &ok) == OC_OK && ok.user_id == alice && ok.role == OC_ROLE_OWNER);
+    CHECK(seam_frame(t, OC_MSG_WORKSPACE_INFO, &hdr, &p) == 0);
+    oc_netloop_test_take(t);
+
+    /* One message: its acknowledgement and its broadcast, both written before
+     * the feed returns, since the writer's answer is waited for. */
+    oc_wbuf_init(&w, buf, sizeof buf);
+    oc_send s = {0}; s.channel_id = OC_DEFAULT_CHANNEL; memset(s.idem, 0x5E, OC_IDEM_SIZE);
+    s.body = oc_slice_str("through the seam");
+    CHECK(oc_encode_send(&w, OC_PROTOCOL_VERSION, &s) == OC_OK);
+    CHECK(oc_netloop_test_feed(t, buf, w.len) == 1);
+    CHECK(seam_frame(t, OC_MSG_SEND_ACK, &hdr, &p) == 0);
+    oc_send_ack sa;
+    CHECK(oc_decode_send_ack(&p, &sa) == OC_OK && sa.message_id != 0 && sa.idem[0] == 0x5E);
+    CHECK(seam_frame(t, OC_MSG_BROADCAST, &hdr, &p) == 0);
+    oc_broadcast b;
+    CHECK(oc_decode_broadcast(&p, &b) == OC_OK && b.message_id == sa.message_id &&
+          b.author_id == alice && b.body.len == strlen("through the seam") &&
+          memcmp(b.body.ptr, "through the seam", b.body.len) == 0);
+    oc_netloop_test_take(t);
+
+    /* A frame in another version: refused with its error, the connection
+     * closed, and anything fed after it goes nowhere. */
+    oc_wbuf_init(&w, buf, sizeof buf);
+    CHECK(oc_encode_send(&w, OC_PROTOCOL_VERSION - 1, &s) == OC_OK);
+    CHECK(oc_netloop_test_feed(t, buf, w.len) == 0);
+    CHECK(seam_frame(t, OC_MSG_ERROR, &hdr, &p) == 0);
+    oc_error er;
+    CHECK(oc_decode_error(&p, &er) == OC_OK && er.code == OC_ERR_VERSION_MISMATCH);
+    oc_netloop_test_take(t);
+    oc_wbuf_init(&w, buf, sizeof buf);
+    CHECK(oc_encode_send(&w, OC_PROTOCOL_VERSION, &s) == OC_OK);
+    CHECK(oc_netloop_test_feed(t, buf, w.len) == 0);
+    size_t after = 1;
+    (void)oc_netloop_test_output(t, &after);
+    CHECK(after == 0 && !oc_netloop_test_wrote_after_close(t));
+
+    oc_netloop_test_stop(t);
+    oc_dbwriter_stop(dbw);
+restore:
+    unsetenv("OPENCHIME_DEV_TEST_HOOKS");
+    if (mode_was[0]) setenv("OPENCHIME_MODE", mode_was, 1); else unsetenv("OPENCHIME_MODE");
+    CHECK(oc_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
 static void test_sync_barrier(int port, const uint8_t *pin, oc_dbwriter *dbw) {
     client a, b;
     uint64_t ua = 0, ub = 0;
@@ -10990,6 +11115,7 @@ int run_netloop_tests(void) {
         test_call_chat(arg.port, pin);
         test_search_conversation_scope_vertical(arg.port, pin);
         test_sync_barrier(arg.port, pin, dbw);
+        test_netloop_seam();
         test_call_history(arg.port, pin, dbw);
         test_call_recording(arg.port, pin);
         test_calls_closed_at_start();

@@ -257,4 +257,44 @@ void oc_netloop_stats_reset(void);
  * snapshot's turns fall: the upper edge of the bucket that holds it. */
 uint64_t oc_netloop_stats_pct_us(const oc_netloop_stats *s, double pct);
 
+#ifdef OC_NETLOOP_SEAM
+/* The test seam: the loop's dispatch and result delivery for one connection,
+ * driven from the caller's thread, with no listening socket and no I/O threads
+ * (docs/details/TESTING.md §2.2b, the session harness). Compiled only into the
+ * test binary and the session harness (-DOC_NETLOOP_SEAM), never the daemon.
+ *
+ * It needs the configuration loaded with OPENCHIME_DEV_TEST_HOOKS on, so the
+ * writer counts each connection's outstanding jobs (oc_dbwriter_outstanding):
+ * that count, not a clock, says when the connection's work is done. Its
+ * attachments go in the configuration's blob directory. One seam at a time
+ * per thread, and no loop (oc_netloop_run) on the same thread meanwhile. */
+typedef struct oc_netloop_test oc_netloop_test;
+
+/* The loop's state over `dbw`, which the caller started and stops after
+ * oc_netloop_test_stop. NULL when test hooks are off or something could not
+ * be set up. */
+oc_netloop_test *oc_netloop_test_start(oc_dbwriter *dbw);
+/* One connection, as if accepted and through its handshake, from `source` (an
+ * address, for the per-source limits). Its id, or 0 if one is already open or
+ * it could not be made. */
+uint64_t oc_netloop_test_open(oc_netloop_test *t, const char *source);
+/* `len` bytes from the peer, cut into frames as the I/O thread cuts them; then
+ * every frame is dispatched, every result the connection's jobs produce is
+ * delivered, and every write it makes is reported done, until nothing it
+ * started is outstanding. 1 while the connection is open, 0 once it is closed
+ * (bytes to a closed connection are dropped, as a socket's would be). */
+int oc_netloop_test_feed(oc_netloop_test *t, const uint8_t *data, size_t len);
+/* Everything written to the connection so far (whole frames, in order), and
+ * its length; the view lasts until the next feed or take. */
+const uint8_t *oc_netloop_test_output(const oc_netloop_test *t, size_t *len);
+/* Forget the output so far. */
+void oc_netloop_test_take(oc_netloop_test *t);
+/* Whether bytes were written to the connection after it was closed (a broken
+ * contract: a closed connection is sent nothing more). */
+int oc_netloop_test_wrote_after_close(const oc_netloop_test *t);
+/* Close the connection if open, wait for whatever its jobs still owe, and free
+ * the loop's state, its transfer workers included. */
+void oc_netloop_test_stop(oc_netloop_test *t);
+#endif
+
 #endif /* OPENCHIME_NETLOOP_H */

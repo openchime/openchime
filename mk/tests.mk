@@ -9,7 +9,7 @@
 # "One build at a time"). The binary
 # always carries read-aloud's and voice input's test paths (stub engines) and
 # never needs Emscripten, whatever the switches say.
-TEST_INC  := $(INC) $(PREVIEW_INC) $(SQLITE_INC) $(CORE_INC) $(MEDIA_INC) $(VOICE_INC) $(CALL_INC) $(TTSKIT_INC) $(STTKIT_INC) $(SUMKIT_INC) -DOC_TTS -DOC_STT $(EXPORT_TEST_INC) \
+TEST_INC  := $(INC) $(PREVIEW_INC) $(SQLITE_INC) $(CORE_INC) $(MEDIA_INC) $(VOICE_INC) $(CALL_INC) $(TTSKIT_INC) $(STTKIT_INC) $(SUMKIT_INC) -DOC_TTS -DOC_STT -DOC_NETLOOP_SEAM $(EXPORT_TEST_INC) \
              -Itests -Iclient/gui/app -Iclient/gui/platform -Iclient/shared -Ituikit -Ithird_party/qrcodegen
 # Sorted: the daemon and the text layout both carry utf8proc, compiled once.
 TEST_ALL_SRC := $(sort $(TEST_SRC) $(APP_SRC) $(CORE_SRC) $(MEDIA_SRC) $(VOICE_SRC) $(CALL_SRC) $(SDLTEXT_COMMON) $(THEME_SRC) $(TYPEFACE_SRC) $(MOTION_SRC) \
@@ -156,6 +156,25 @@ build/fuzz/%: tests/fuzz/main.c tests/fuzz/%.c $(FUZZ_LIB) $(FUZZ_ALL_SRC) $(MBE
 	    -Ishared -Idaemon -Itests -Ithird_party/jsmn -Ithird_party/picohttpparser -I$(MBEDTLS_INC) $(PREVIEW_INC) \
 	    -DOC_FUZZ_TARGET=oc_fuzz_$* tests/fuzz/main.c tests/fuzz/$*.c \
 	    $(filter-out tests/fuzz/$*.c,$(FUZZ_LIB)) $(FUZZ_SRC_$*) $(MBEDTLS_LIBS) $(FUZZ_LIBS_$*) -lm -o $@
+# The session harness (tests/fuzz/session.c) drives the loop's dispatch and the
+# real writer through the loop's test seam (-DOC_NETLOOP_SEAM, netloop.h), so it
+# links the daemon -- every source but main(), with no optional engine -- and,
+# being that large, is built one object per source in a tree of its own, for
+# coverage under ASan and UBSan, rather than in one command as the other
+# harnesses are. Its explicit rule takes the place of build/fuzz/% for it.
+FUZZ_SESSION_SRC := $(filter-out daemon/main.c,$(sort $(SRC) $(SUMKIT_SRC) $(NNKIT_SRC)))
+FUZZ_SESSION_CC   = $(FUZZ_CC) $(CFLAGS) -O1 -g -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined \
+                    $(INC) $(PREVIEW_INC) $(CALL_INC) $(SQLITE_INC) $(TTSKIT_INC) $(STTKIT_INC) $(SUMKIT_INC) -DOC_NETLOOP_SEAM
+FUZZ_SESSION_OBJS := $(call oc_objs,$(OBJ_DIR)/fuzz-session,$(FUZZ_SESSION_SRC))
+$(eval $(call oc_obj_rules,$(OBJ_DIR)/fuzz-session,FUZZ_SESSION_CC,$(CC_STAMP),$(MBEDTLS_A) $(PREVIEW_A)))
+-include $(FUZZ_SESSION_OBJS:.o=.d)
+build/fuzz/session: tests/fuzz/main.c tests/fuzz/session.c tests/fuzz/decoders.c $(FUZZ_SESSION_OBJS) \
+                    $(SQLITE_O) $(ARGON2_O) $(MBEDTLS_A) $(PREVIEW_A) $(wildcard tests/fuzz/*.h) | build-dir
+	@mkdir -p $(dir $@)
+	$(FUZZ_CC) $(CFLAGS) -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
+	    $(INC) $(SQLITE_INC) -Itests -DOC_NETLOOP_SEAM -DOC_FUZZ_TARGET=oc_fuzz_session \
+	    tests/fuzz/main.c tests/fuzz/session.c tests/fuzz/decoders.c $(FUZZ_SESSION_OBJS) $(SQLITE_O) $(ARGON2_O) \
+	    $(MBEDTLS_LIBS) $(PREVIEW_LIBS) -Wl,--wrap=pthread_create -lpthread -lm -o $@
 # Writes one valid frame per message type, and a few streams of them, as the
 # harnesses' seed corpora (tests/fuzz/corpus/): build/fuzz/seeds <dir>.
 build/fuzz/seeds: tests/fuzz/seeds.c shared/protocol.c $(wildcard shared/*.h) | build-dir

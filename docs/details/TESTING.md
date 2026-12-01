@@ -721,6 +721,36 @@ images rather than frames: a small JPEG, PNG and WebP of each kind the
 preview decoders take, made with the same libraries
 (docs/details/IMAGE-PREVIEWS.md §5).
 
+**The session harness** (`tests/fuzz/session.c`) fuzzes the session state
+machine: a connection's frames through the daemon's own dispatch
+(`daemon/netloop.c`) and the real database writer behind it, before and after
+a sign-in, as an owner and as a member. It drives one connection through the
+loop's test seam (`oc_netloop_test_*`, `daemon/netloop.h`), compiled only into
+the test binary and this harness (`-DOC_NETLOOP_SEAM`): the loop's state with
+no listening socket and no I/O threads, the peer's bytes cut into frames as
+the I/O thread cuts them, and what the loop writes kept rather than sent. A
+feed returns once nothing the connection started is outstanding -- the
+writer's count of its jobs, which test hooks turn on
+(`OPENCHIME_DEV_TEST_HOOKS`) -- waiting on the writer's and the transfer
+pool's eventfds, never on a clock; the per-turn sweeps, which are timers, are
+not run. Each input starts from a fresh copy of one database, made once per
+process with an owner and a member who each hold a session. Its first byte
+picks the account and where the sign-in goes; the rest is up to eight runs of
+bytes (`oc_fuzz_split`). What must hold: no crash; every frame the daemon
+writes is whole and read by its type's decoder (`oc_fuzz_decode_server`,
+`tests/fuzz/decoders.c`); each feed comes back with the connection open or
+closed, so a run the writer never answers is a hang libFuzzer reports;
+nothing is written to a closed connection; and once the seam and the writer
+stop, no thread they started is left. **It starts threads** -- the writer and
+its readers, the transfer workers -- because the writer has no way to run a
+job on its caller's thread and the harness is meant to exercise the one that
+ships; that is why it lives in the nightly suite like every harness and is
+built, not run, by `make build`. Being the whole daemon, it is built one
+object per source (`$(OBJ_DIR)/fuzz-session/`) rather than in one command.
+Its corpus (`build/fuzz/seeds`) is runs of real frames: a sign-in, posting as
+each account, a thread reply, a reaction, an edit and a delete, a channel
+made by each account, a search, and a connection that never signs in.
+
 **A crash.** Reproduce it with `build/fuzz/<harness> <file>`, and minimize it
 with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. The fix
 lands with the minimized input under `tests/fuzz/crashes/<harness>/` in the

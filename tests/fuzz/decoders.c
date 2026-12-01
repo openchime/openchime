@@ -4,6 +4,8 @@
 
 #include "fuzz.h"
 
+#include <string.h>
+
 void oc_fuzz_decode_all(const uint8_t *buf, size_t len, oc_fuzz_bad_fn bad) {
     oc_rbuf p;
     oc_result rc;
@@ -222,3 +224,174 @@ void oc_fuzz_decode_all(const uint8_t *buf, size_t len, oc_fuzz_bad_fn bad) {
 
     #undef D
 }
+
+/* One frame's payload as the client reads it: the decoder for `type`, among the
+ * frames the daemon sends (PROTOCOL.md, those marked S->C or both ways). Its
+ * result, or OC_FUZZ_NOT_SENT for a type the daemon never sends. The
+ * session harness holds every frame the daemon writes to this. The lists'
+ * room is past anything the daemon sends in one frame, so a refusal is the
+ * frame's and not the room's. */
+#define OC_FUZZ_ROOM 2048u
+#define R(arr) static arr[OC_FUZZ_ROOM]
+int oc_fuzz_decode_server(uint16_t type, const uint8_t *buf, size_t len) {
+    oc_rbuf p;
+    oc_rbuf_init(&p, buf, len);
+    uint16_t n16 = 0; uint8_t n8 = 0, b8 = 0, b8b = 0; uint64_t id = 0;
+    switch (type) {
+    case OC_MSG_WELCOME: { oc_welcome m; memset(&m, 0, sizeof m); return oc_decode_welcome(&p, &m); }
+    case OC_MSG_REJECT: { oc_reject m; memset(&m, 0, sizeof m); return oc_decode_reject(&p, &m); }
+    case OC_MSG_AUTH_OK: { oc_auth_ok m; memset(&m, 0, sizeof m); return oc_decode_auth_ok(&p, &m); }
+    case OC_MSG_AUTH_CHALLENGE: { oc_auth_challenge m; memset(&m, 0, sizeof m); return oc_decode_auth_challenge(&p, &m); }
+    case OC_MSG_WORKSPACE_INFO: { oc_workspace_info m; memset(&m, 0, sizeof m); return oc_decode_workspace_info(&p, &m); }
+    case OC_MSG_AUTH_REDIRECT: { oc_auth_redirect m; memset(&m, 0, sizeof m); return oc_decode_auth_redirect(&p, &m); }
+    case OC_MSG_AUTH_CONTINUE: { oc_auth_continue m; memset(&m, 0, sizeof m); return oc_decode_auth_continue(&p, &m); }
+    case OC_MSG_AUTH_DEVICE: { oc_auth_device m; memset(&m, 0, sizeof m); return oc_decode_auth_device(&p, &m); }
+    case OC_MSG_AUTH_DEVICE_TOKEN: { oc_auth_device_token m; memset(&m, 0, sizeof m); return oc_decode_auth_device_token(&p, &m); }
+    case OC_MSG_WORKSPACE_ADDRESS: { oc_workspace_address m; memset(&m, 0, sizeof m); return oc_decode_workspace_address(&p, &m); }
+    case OC_MSG_CREDENTIAL_RESET: { oc_credential_reset m; memset(&m, 0, sizeof m); return oc_decode_credential_reset(&p, &m); }
+    case OC_MSG_SEND_ACK: { oc_send_ack m; memset(&m, 0, sizeof m); return oc_decode_send_ack(&p, &m); }
+    case OC_MSG_BROADCAST: { oc_broadcast m; memset(&m, 0, sizeof m); return oc_decode_broadcast(&p, &m); }
+    case OC_MSG_MSG_EDITED: { oc_msg_edited m; memset(&m, 0, sizeof m); return oc_decode_msg_edited(&p, &m); }
+    case OC_MSG_MSG_DELETED: { oc_msg_deleted m; memset(&m, 0, sizeof m); return oc_decode_msg_deleted(&p, &m); }
+    case OC_MSG_REACTION_UPDATED: { oc_reaction_updated m; memset(&m, 0, sizeof m); return oc_decode_reaction_updated(&p, &m); }
+    case OC_MSG_THREAD_REPLY: { oc_thread_reply m; memset(&m, 0, sizeof m); return oc_decode_thread_reply(&p, &m); }
+    case OC_MSG_THREAD: { oc_thread m; memset(&m, 0, sizeof m); return oc_decode_thread(&p, &m); }
+    case OC_MSG_THREAD_META: { oc_thread_meta m; memset(&m, 0, sizeof m); return oc_decode_thread_meta(&p, &m); }
+    case OC_MSG_READ_CURSOR: { oc_read_cursor m; memset(&m, 0, sizeof m); return oc_decode_read_cursor(&p, &m); }
+    case OC_MSG_PIN_UPDATED: { oc_pin_updated m; memset(&m, 0, sizeof m); return oc_decode_pin_updated(&p, &m); }
+    case OC_MSG_PINNED_MSG: { oc_pinned_msg m; memset(&m, 0, sizeof m); return oc_decode_pinned_msg(&p, &m); }
+    case OC_MSG_PINS: { oc_pins m; memset(&m, 0, sizeof m); return oc_decode_pins(&p, &m); }
+    case OC_MSG_MEMBER_ENTRY: { oc_member_entry m; memset(&m, 0, sizeof m); return oc_decode_member_entry(&p, &m); }
+    case OC_MSG_MEMBERS: { oc_members m; memset(&m, 0, sizeof m); return oc_decode_members(&p, &m); }
+    case OC_MSG_FILE_ENTRY: { oc_file_entry m; memset(&m, 0, sizeof m); return oc_decode_file_entry(&p, &m); }
+    case OC_MSG_FILES: { oc_files m; memset(&m, 0, sizeof m); return oc_decode_files(&p, &m); }
+    case OC_MSG_CHANNEL_INFO: { oc_channel_info m; memset(&m, 0, sizeof m); return oc_decode_channel_info(&p, &m); }
+    case OC_MSG_WEBHOOK_INFO: { oc_webhook_info m; memset(&m, 0, sizeof m); return oc_decode_webhook_info(&p, &m); }
+    case OC_MSG_WEBHOOK_DELETED: { oc_webhook_deleted m; memset(&m, 0, sizeof m); return oc_decode_webhook_deleted(&p, &m); }
+    case OC_MSG_PROFILE_INFO: { oc_profile_info m; memset(&m, 0, sizeof m); return oc_decode_profile_info(&p, &m); }
+    case OC_MSG_SAVED_UPDATED: { oc_saved_updated m; memset(&m, 0, sizeof m); return oc_decode_saved_updated(&p, &m); }
+    case OC_MSG_SAVED_MSG: { oc_saved_msg m; memset(&m, 0, sizeof m); return oc_decode_saved_msg(&p, &m); }
+    case OC_MSG_SAVED: { oc_saved m; memset(&m, 0, sizeof m); return oc_decode_saved(&p, &m); }
+    case OC_MSG_ACTIVITY_ENTRY: { oc_activity_entry m; memset(&m, 0, sizeof m); return oc_decode_activity_entry(&p, &m); }
+    case OC_MSG_ACTIVITY: { oc_activity m; memset(&m, 0, sizeof m); return oc_decode_activity(&p, &m); }
+    case OC_MSG_PRESENCE_UPDATE: { oc_presence_update m; memset(&m, 0, sizeof m); return oc_decode_presence_update(&p, &m); }
+    case OC_MSG_TYPING_UPDATE: { oc_typing_update m; memset(&m, 0, sizeof m); return oc_decode_typing_update(&p, &m); }
+    case OC_MSG_UPLOAD_READY: { oc_upload_ready m; memset(&m, 0, sizeof m); return oc_decode_upload_ready(&p, &m); }
+    case OC_MSG_UPLOAD_ACK: { oc_upload_ack m; memset(&m, 0, sizeof m); return oc_decode_upload_ack(&p, &m); }
+    case OC_MSG_UPLOAD_OK: { oc_upload_ok m; memset(&m, 0, sizeof m); return oc_decode_upload_ok(&p, &m); }
+    case OC_MSG_DOWNLOAD_INFO: { oc_download_info m; memset(&m, 0, sizeof m); return oc_decode_download_info(&p, &m); }
+    case OC_MSG_DOWNLOAD_CHUNK: { oc_download_chunk m; memset(&m, 0, sizeof m); return oc_decode_download_chunk(&p, &m); }
+    case OC_MSG_DOWNLOAD_END: { oc_download_end m; memset(&m, 0, sizeof m); return oc_decode_download_end(&p, &m); }
+    case OC_MSG_CHANNEL_DESCRIPTION: { oc_channel_description m; memset(&m, 0, sizeof m); return oc_decode_channel_description(&p, &m); }
+    case OC_MSG_STORAGE_STATUS: { oc_storage_status m; memset(&m, 0, sizeof m); return oc_decode_storage_status(&p, &m); }
+    case OC_MSG_CALL_KEY_FOR: { oc_call_key_for m; memset(&m, 0, sizeof m); return oc_decode_call_key_for(&p, &m); }
+    case OC_MSG_CALL_MEDIA: { oc_call_media_pkt m; memset(&m, 0, sizeof m); return oc_decode_call_media_down(&p, &m); }
+    case OC_MSG_DEVICE_TOKEN_ACK: { oc_device_token_ack m; memset(&m, 0, sizeof m); return oc_decode_device_token_ack(&p, &m); }
+    case OC_MSG_CALL_DELETED: { oc_call_delete m; memset(&m, 0, sizeof m); return oc_decode_call_delete(&p, &m); }
+    case OC_MSG_DRAFT: { oc_draft m; memset(&m, 0, sizeof m); return oc_decode_draft(&p, &m); }
+    case OC_MSG_DRAFTS: { oc_drafts m; memset(&m, 0, sizeof m); return oc_decode_drafts(&p, &m); }
+    case OC_MSG_SCHEDULED: { oc_scheduled m; memset(&m, 0, sizeof m); return oc_decode_scheduled(&p, &m); }
+    case OC_MSG_SCHEDULED_LIST: { oc_scheduled_list m; memset(&m, 0, sizeof m); return oc_decode_scheduled_list(&p, &m); }
+    case OC_MSG_SNOOZE: { oc_snooze m; memset(&m, 0, sizeof m); return oc_decode_snooze(&p, &m); }
+    case OC_MSG_THREAD_SUMMARY: { oc_thread_summary m; memset(&m, 0, sizeof m); return oc_decode_thread_summary(&p, &m); }
+    case OC_MSG_THREADS: { oc_threads m; memset(&m, 0, sizeof m); return oc_decode_threads(&p, &m); }
+    case OC_MSG_UNFURL: { oc_unfurl m; memset(&m, 0, sizeof m); return oc_decode_unfurl(&p, &m); }
+    case OC_MSG_FORWARD: { oc_forward m; memset(&m, 0, sizeof m); return oc_decode_forward(&p, &m); }
+    case OC_MSG_ACTION: { oc_action m; memset(&m, 0, sizeof m); return oc_decode_action(&p, &m); }
+    case OC_MSG_ATTACH_MEDIA_OK: { oc_attach_media_ok m; memset(&m, 0, sizeof m); return oc_decode_attach_media_ok(&p, &m); }
+    case OC_MSG_TTS_INFO: { oc_tts_info m; memset(&m, 0, sizeof m); return oc_decode_tts_info(&p, &m); }
+    case OC_MSG_AUDIO_INFO: { oc_audio_info m; memset(&m, 0, sizeof m); return oc_decode_audio_info(&p, &m); }
+    case OC_MSG_AUDIO_CHUNK: { oc_audio_chunk m; memset(&m, 0, sizeof m); return oc_decode_audio_chunk(&p, &m); }
+    case OC_MSG_AUDIO_END: { oc_audio_end m; memset(&m, 0, sizeof m); return oc_decode_audio_end(&p, &m); }
+    case OC_MSG_CAPABILITIES: { oc_capabilities m; memset(&m, 0, sizeof m); return oc_decode_capabilities(&p, &m); }
+    case OC_MSG_STT_INFO: { oc_stt_info m; memset(&m, 0, sizeof m); return oc_decode_stt_info(&p, &m); }
+    case OC_MSG_STT_TEXT: { oc_stt_text m; memset(&m, 0, sizeof m); return oc_decode_stt_text(&p, &m); }
+    case OC_MSG_GROUP_DELETED: { oc_group_ref m; memset(&m, 0, sizeof m); return oc_decode_group_ref(&p, &m); }
+    case OC_MSG_GROUPS_END: { oc_groups_end m; memset(&m, 0, sizeof m); return oc_decode_groups_end(&p, &m); }
+    case OC_MSG_ALERTS_SUMMARY: { oc_alerts_summary m; memset(&m, 0, sizeof m); return oc_decode_alerts_summary(&p, &m); }
+    case OC_MSG_MSG_RESTORED: { oc_broadcast m; memset(&m, 0, sizeof m); return oc_decode_broadcast(&p, &m); }
+    case OC_MSG_SUMMARY: { oc_summary m; memset(&m, 0, sizeof m); return oc_decode_summary(&p, &m); }
+    case OC_MSG_SUMMARY_QUEUED: { oc_summary_queued m; memset(&m, 0, sizeof m); return oc_decode_summary_queued(&p, &m); }
+    case OC_MSG_SUMMARY_READY: { oc_summary_ready m; memset(&m, 0, sizeof m); return oc_decode_summary_ready(&p, &m); }
+    case OC_MSG_SERVER_BUILD: { oc_server_build m; memset(&m, 0, sizeof m); return oc_decode_server_build(&p, &m); }
+    case OC_MSG_PDM_OPENED: { oc_pdm_opened m; memset(&m, 0, sizeof m); return oc_decode_pdm_opened(&p, &m); }
+    case OC_MSG_PDM_INVITE: { oc_pdm_invite m; memset(&m, 0, sizeof m); return oc_decode_pdm_invite(&p, &m); }
+    case OC_MSG_PDM_HS_FOR: { oc_pdm_hs m; memset(&m, 0, sizeof m); return oc_decode_pdm_hs(&p, &m); }
+    case OC_MSG_PDM_MSG: { oc_pdm_msg m; memset(&m, 0, sizeof m); return oc_decode_pdm_msg(&p, &m); }
+    case OC_MSG_PDM_END: { oc_pdm_end m; memset(&m, 0, sizeof m); return oc_decode_pdm_end(&p, &m); }
+    case OC_MSG_POLL: { oc_poll_msg m; memset(&m, 0, sizeof m); return oc_decode_poll(&p, &m); }
+    case OC_MSG_COLLAPSED_UPDATED: { oc_set_collapsed m; memset(&m, 0, sizeof m); return oc_decode_set_collapsed(&p, &m); }
+    case OC_MSG_WORKSPACE_SETTINGS: { oc_workspace_settings m; memset(&m, 0, sizeof m); return oc_decode_workspace_settings(&p, &m); }
+    case OC_MSG_READ_RECEIPTS: { oc_read_receipts m; memset(&m, 0, sizeof m); return oc_decode_read_receipts(&p, &m); }
+    case OC_MSG_MESSAGE_MOVED: { oc_message_moved m; memset(&m, 0, sizeof m); return oc_decode_message_moved(&p, &m); }
+    case OC_MSG_FOUND_AT_TIME: { oc_found_at_time m; memset(&m, 0, sizeof m); return oc_decode_found_at_time(&p, &m); }
+    case OC_MSG_EXPORT_INFO: { oc_export_info m; memset(&m, 0, sizeof m); return oc_decode_export_info(&p, &m); }
+    case OC_MSG_EXPORT_CHUNK: { oc_export_chunk m; memset(&m, 0, sizeof m); return oc_decode_export_chunk(&p, &m); }
+    case OC_MSG_EXPORT_END: { oc_export_end m; memset(&m, 0, sizeof m); return oc_decode_export_end(&p, &m); }
+    case OC_MSG_PREVIEW_INFO: { oc_preview_info m; memset(&m, 0, sizeof m); return oc_decode_preview_info(&p, &m); }
+    case OC_MSG_PREVIEW_CHUNK: { oc_preview_chunk m; memset(&m, 0, sizeof m); return oc_decode_preview_chunk(&p, &m); }
+    case OC_MSG_PREVIEW_END: { oc_preview_end m; memset(&m, 0, sizeof m); return oc_decode_preview_end(&p, &m); }
+    case OC_MSG_AGENT_TOKEN: { oc_agent_token m; memset(&m, 0, sizeof m); return oc_decode_agent_token(&p, &m); }
+    case OC_MSG_CONNECTION_REQUEST: { oc_connection_request m; memset(&m, 0, sizeof m); return oc_decode_connection_request(&p, &m); }
+    case OC_MSG_CONNECTION_DECIDED: { oc_connection_decided m; memset(&m, 0, sizeof m); return oc_decode_connection_decided(&p, &m); }
+    case OC_MSG_OUTGOING_WEBHOOK_SECRET: { oc_outgoing_webhook_secret m; memset(&m, 0, sizeof m); return oc_decode_outgoing_webhook_secret(&p, &m); }
+    case OC_MSG_RELEASE_NOTES: { oc_release_notes m; memset(&m, 0, sizeof m); return oc_decode_release_notes(&p, &m); }
+    case OC_MSG_SYNC_DONE: { oc_sync m; memset(&m, 0, sizeof m); return oc_decode_sync(&p, &m); }
+    case OC_MSG_TODO: { oc_todo_msg m; memset(&m, 0, sizeof m); return oc_decode_todo(&p, &m); }
+    case OC_MSG_USER_UPDATED: { oc_user_updated m; memset(&m, 0, sizeof m); return oc_decode_user_updated(&p, &m); }
+    case OC_MSG_INVITE_CREATED: { oc_invite_created m; memset(&m, 0, sizeof m); return oc_decode_invite_created(&p, &m); }
+    case OC_MSG_PROFILE_UPDATED: { oc_profile_updated m; memset(&m, 0, sizeof m); return oc_decode_profile_updated(&p, &m); }
+    case OC_MSG_INVITE_REVOKED: { oc_revoke_invite m; memset(&m, 0, sizeof m); return oc_decode_invite_revoked(&p, &m); }
+    case OC_MSG_BACKFILL_DONE: { oc_backfill_done m; memset(&m, 0, sizeof m); return oc_decode_backfill_done(&p, &m); }
+    case OC_MSG_ERROR: { oc_error m; memset(&m, 0, sizeof m); return oc_decode_error(&p, &m); }
+    case OC_MSG_REACTIONS: { R(oc_reaction_entry e); return oc_decode_reactions(&p, e, OC_FUZZ_ROOM, &n16, &id); }
+    case OC_MSG_CHANNEL_LIST: { R(oc_channel_list_entry e); return oc_decode_channel_list(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_WEBHOOK_LIST: { R(oc_webhook_list_entry e); return oc_decode_webhook_list(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_EMOJI_LIST: { R(oc_emoji_entry e); return oc_decode_emoji_list(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_SESSION_LIST: { R(oc_session_entry e); return oc_decode_session_list(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_FILE_CHANNELS: { R(oc_file_channel_entry e); return oc_decode_file_channels(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_NOTIFY_PREFS: { R(oc_notify_pref_entry e); return oc_decode_notify_prefs(&p, e, OC_FUZZ_ROOM, &n16, &b8); }
+    case OC_MSG_CLIENT_SETTINGS: { static oc_client_settings m; R(oc_client_setting_entry e); return oc_decode_client_settings(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_AUDIT_PAGE: { R(oc_audit_entry e); return oc_decode_audit_page(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_CALL_JOINED: { static oc_call_joined m; R(oc_call_part e); return oc_decode_call_joined(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_CALL_ROSTER: { static oc_call_roster m; R(oc_call_part e); return oc_decode_call_roster(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_CALL_STATE: { static oc_call_state m; R(uint64_t a); R(uint64_t b); return oc_decode_call_state(&p, &m, a, OC_FUZZ_ROOM, b, OC_FUZZ_ROOM); }
+    case OC_MSG_CALL_HISTORY_PAGE: { static oc_call_history_page m; R(oc_call_hist_entry e); return oc_decode_call_history_page(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_CALL_PAGE: {
+        static oc_call_page m;
+        static oc_call_stay stays[OC_CALL_PAGE_STAYS];
+        static oc_call_invitee invitees[OC_CALL_PAGE_INVITEES];
+        static oc_call_event events[OC_CALL_PAGE_EVENTS];
+        static oc_call_recording recordings[OC_CALL_PAGE_RECORDINGS];
+        static oc_call_tline lines[OC_CALL_PAGE_LINES];
+        return oc_decode_call_page(&p, &m, stays, invitees, events, recordings, lines);
+    }
+    case OC_MSG_SCHEDULE: { static oc_schedule m; static oc_schedule_day d[OC_SCHEDULE_DAYS]; return oc_decode_schedule(&p, &m, d); }
+    case OC_MSG_ALERT_PREFS: { static oc_slice terms[255]; static uint64_t people[255]; return oc_decode_alert_prefs(&p, terms, 255, &n8, people, 255, &b8b); }
+    case OC_MSG_GROUP_INFO: { static oc_group_info m; R(uint64_t e); return oc_decode_group_info(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_CHANNEL_GROUPS: { static oc_channel_groups m; R(uint64_t e); return oc_decode_channel_groups(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_CHANNEL_VIA_GROUP: { static oc_channel_via_group m; R(uint64_t e); return oc_decode_channel_via_group(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_ALERTS: { static oc_alerts m; R(oc_alert e); return oc_decode_alerts(&p, &m, e, OC_FUZZ_ROOM); }
+    case OC_MSG_POLL_VOTERS: { R(oc_poll_voter e); return oc_decode_poll_voters(&p, e, OC_FUZZ_ROOM, &n16, &id); }
+    case OC_MSG_USAGE: {
+        static oc_usage m;
+        static oc_usage_day days[OC_USAGE_MAX_DAYS];
+        static oc_usage_week weeks[OC_USAGE_MAX_WEEKS];
+        static oc_usage_channel channels[OC_USAGE_TOP_CHANNELS];
+        return oc_decode_usage(&p, &m, days, weeks, channels);
+    }
+    case OC_MSG_MUTED_USERS: { static uint64_t ids[OC_MAX_MUTED_USERS]; return oc_decode_muted_users(&p, ids, &n16); }
+    case OC_MSG_BLOCKS: { static uint64_t ids[OC_MAX_BLOCKS]; return oc_decode_blocks(&p, &b8, ids, &n16); }
+    case OC_MSG_BLOCK_LIST: { static oc_block_entry e[OC_BLOCK_LIST_MAX]; return oc_decode_block_list(&p, e, &n16); }
+    case OC_MSG_PROFILE_FIELDS: { static oc_profile_field e[OC_MAX_PROFILE_FIELDS]; return oc_decode_profile_fields(&p, e, &n8); }
+    case OC_MSG_AGENT_TOKEN_LIST: { R(oc_agent_token_entry e); return oc_decode_agent_token_list(&p, &id, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_CONNECTION_LIST: { R(oc_connection_entry e); return oc_decode_connection_list(&p, &b8, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_OUTGOING_WEBHOOK_LIST: { R(oc_outgoing_webhook_entry e); return oc_decode_outgoing_webhook_list(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_USER_LIST: { R(oc_user_list_entry e); return oc_decode_user_list(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_INVITE_LIST: { R(oc_invite_entry e); return oc_decode_invite_list(&p, e, OC_FUZZ_ROOM, &n16); }
+    case OC_MSG_SEARCH_RESULTS: { R(oc_search_result_entry e); return oc_decode_search_results(&p, e, OC_FUZZ_ROOM, &n16, &b8); }
+    default:
+        return OC_FUZZ_NOT_SENT;
+    }
+}
+#undef R
