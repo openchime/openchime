@@ -11,6 +11,11 @@
  * that writes several message types) is called once per type. */
 
 #include "protocol.h"
+#include "e2e_hpke.h"
+#include "e2e_keys.h"
+#include "e2e_sframe.h"
+#include "noise_xx.h"
+#include "ratchet.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -231,6 +236,141 @@ static void session_seeds(void) {
     sess_begin(0x0e); RUN(oc_encode_list_channels(&w, V)); sess_end("never-signed-in");
 }
 #undef RUN
+
+/* --- The end-to-end encryption harnesses' seeds (noise, ratchet, sframe, hpke) ----
+ * Real inputs made with the fixed keys the harnesses use (tests/fuzz/e2e_keys.h),
+ * each checked here with the real functions before it is written: a seed that
+ * does not open or complete is a failure of the tool, so the corpus always
+ * reaches past the authentication checks. */
+
+/* `n` parts, as oc_fuzz_split reads them: each but the last prefixed by its length. */
+static void seed_parts(const char *harness, const char *name, const uint8_t *const *p, const size_t *pl, size_t n) {
+    static uint8_t buf[1u << 17];
+    size_t at = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (at + 2 + pl[i] > sizeof buf) { g_failed++; return; }
+        if (i + 1 < n) { buf[at++] = (uint8_t)(pl[i] >> 8); buf[at++] = (uint8_t)pl[i]; }
+        memcpy(buf + at, p[i], pl[i]);
+        at += pl[i];
+    }
+    seed(harness, name, buf, at, NULL, 0);
+}
+#define E2E_CHECK(cond, why) do { if (!(cond)) { fprintf(stderr, "seeds: %s\n", (why)); g_failed++; return; } } while (0)
+
+static void noise_seeds(void) {
+    static oc_noise_hs ini, rsp;
+    static oc_noise_result ra, rb;
+    static uint8_t m1[256], m2[256], m3[256], pay[256];
+    size_t l1, l2, l3, pn;
+    E2E_CHECK(oc_noise_xx_init_with(&ini, 1, OC_FZ_PROLOGUE, sizeof OC_FZ_PROLOGUE, OC_FZ_INI_S, OC_FZ_INI_E) == 0 &&
+              oc_noise_xx_init_with(&rsp, 0, OC_FZ_PROLOGUE, sizeof OC_FZ_PROLOGUE, OC_FZ_RSP_S, OC_FZ_RSP_E) == 0,
+              "noise: the fixed keys did not start a handshake");
+    /* The payloads the harness's own sides write: "i" and "r". */
+    E2E_CHECK(oc_noise_xx_write(&ini, (const uint8_t *)"i", 1, m1, sizeof m1, &l1) == 0 &&
+              oc_noise_xx_read(&rsp, m1, l1, pay, sizeof pay, &pn) == 0 &&
+              oc_noise_xx_write(&rsp, (const uint8_t *)"r", 1, m2, sizeof m2, &l2) == 0 &&
+              oc_noise_xx_read(&ini, m2, l2, pay, sizeof pay, &pn) == 0 &&
+              oc_noise_xx_write(&ini, (const uint8_t *)"i", 1, m3, sizeof m3, &l3) == 0 &&
+              oc_noise_xx_read(&rsp, m3, l3, pay, sizeof pay, &pn) == 0 &&
+              oc_noise_xx_split(&ini, &ra) == 0 && oc_noise_xx_split(&rsp, &rb) == 0,
+              "noise: the handshake did not complete");
+    static const char to_rsp[] = "hello from the initiator", to_ini[] = "hello from the responder";
+    uint8_t c_rsp[sizeof to_rsp + OC_NOISE_TAGLEN], c_ini[sizeof to_ini + OC_NOISE_TAGLEN], back[64];
+    E2E_CHECK(oc_noise_encrypt(&ra.send, NULL, 0, (const uint8_t *)to_rsp, sizeof to_rsp, c_rsp) == 0 &&
+              oc_noise_encrypt(&rb.send, NULL, 0, (const uint8_t *)to_ini, sizeof to_ini, c_ini) == 0,
+              "noise: the transport did not encrypt");
+    oc_noise_cipher r1 = rb.recv, r2 = ra.recv;
+    E2E_CHECK(oc_noise_decrypt(&r1, NULL, 0, c_rsp, sizeof c_rsp, back) == 0 &&
+              oc_noise_decrypt(&r2, NULL, 0, c_ini, sizeof c_ini, back) == 0,
+              "noise: the transport did not decrypt");
+    const uint8_t *p[5] = { m1, m3, m2, c_rsp, c_ini };
+    size_t pl[5] = { l1, l3, l2, sizeof c_rsp, sizeof c_ini };
+    seed_parts("noise", "handshake", p, pl, 5);
+    size_t first[5] = { l1, 0, 0, 0, 0 };   /* the first message alone */
+    seed_parts("noise", "first-message", p, first, 5);
+}
+
+static void ratchet_seeds(void) {
+    static oc_ratchet alice, bob;
+    uint8_t bob_pk[OC_RATCHET_KEYLEN];
+    E2E_CHECK(oc_x25519_public(OC_FZ_BOB_SK, bob_pk) == 0 &&
+              oc_ratchet_init_alice(&alice, OC_FZ_RK, bob_pk, OC_FZ_AD) == 0,
+              "ratchet: the fixed keys did not start Alice");
+    static const char *const text[3] = { "first", "second, a little longer", "third" };
+    static uint8_t msg[3][OC_RATCHET_HEADERLEN + 64];
+    size_t ml[3];
+    for (int i = 0; i < 3; i++) {
+        size_t tl = strlen(text[i]);
+        E2E_CHECK(oc_ratchet_encrypt(&alice, (const uint8_t *)text[i], tl, msg[i], msg[i] + OC_RATCHET_HEADERLEN) == 0,
+                  "ratchet: Alice did not encrypt");
+        ml[i] = OC_RATCHET_HEADERLEN + tl + OC_RATCHET_TAGLEN;
+    }
+    /* In order, and the third before the second: Bob opens each, as the harness's Bob will. */
+    static const int order[2][3] = { { 0, 1, 2 }, { 0, 2, 1 } };
+    static const char *const names[2] = { "in-order", "out-of-order" };
+    for (int s = 0; s < 2; s++) {
+        E2E_CHECK(oc_ratchet_init_bob(&bob, OC_FZ_RK, OC_FZ_BOB_SK, bob_pk, OC_FZ_AD) == 0, "ratchet: Bob did not start");
+        const uint8_t *p[3]; size_t pl[3];
+        for (int k = 0; k < 3; k++) {
+            int i = order[s][k];
+            uint8_t pt[64];
+            E2E_CHECK(oc_ratchet_decrypt(&bob, msg[i], msg[i] + OC_RATCHET_HEADERLEN, ml[i] - OC_RATCHET_HEADERLEN, pt) == 0,
+                      "ratchet: Bob did not open a message");
+            p[k] = msg[i]; pl[k] = ml[i];
+        }
+        seed_parts("ratchet", names[s], p, pl, 3);
+    }
+    oc_ratchet_wipe(&alice);
+    oc_ratchet_wipe(&bob);
+}
+
+static void sframe_seeds(void) {
+    oc_sframe_key k;
+    E2E_CHECK(oc_sframe_key_init(&k, OC_FZ_SFRAME_KID, OC_FZ_SFRAME_BASE, sizeof OC_FZ_SFRAME_BASE) == 0,
+              "sframe: the fixed key did not derive");
+    static const uint64_t ctrs[2] = { 3, 0x1234567890ull };   /* in the config byte, and eight bytes long */
+    static const char *const names[2] = { "short-ctr", "long-ctr" };
+    static const uint8_t meta[] = "call 7 video";
+    static const uint8_t frame[] = "a packet of encoded video, padded out a little";
+    for (int i = 0; i < 2; i++) {
+        uint8_t pkt[sizeof frame + OC_SFRAME_OVERHEAD], back[sizeof frame];
+        size_t n = 0, bn = 0;
+        uint64_t got = 0;
+        E2E_CHECK(oc_sframe_encrypt(&k, ctrs[i], meta, sizeof meta, frame, sizeof frame, pkt, sizeof pkt, &n) == 0 &&
+                  oc_sframe_decrypt(&k, meta, sizeof meta, pkt, n, back, sizeof back, &bn, &got) == 0 && got == ctrs[i],
+                  "sframe: the packet did not open");
+        /* A header with a short KID and CTR, and the packet's own; counters for
+         * the window: a run, a repeat, one a window later, one far back. */
+        uint8_t hdr[OC_SFRAME_HDR_MAX];
+        size_t hl = i == 0 ? oc_sframe_header_encode(5, 2, hdr) : oc_sframe_header_encode(OC_FZ_SFRAME_KID, ctrs[i], hdr);
+        static const uint64_t window[6] = { 1, 2, 2, 1030, 5, 3 };
+        uint8_t wbytes[sizeof window];
+        for (int w = 0; w < 6; w++)
+            for (int b = 0; b < 8; b++) wbytes[w * 8 + b] = (uint8_t)(window[w] >> (56 - 8 * b));
+        const uint8_t *p[4] = { hdr, meta, pkt, wbytes };
+        size_t pl[4] = { hl, sizeof meta, n, sizeof wbytes };
+        seed_parts("sframe", names[i], p, pl, 4);
+    }
+    oc_sframe_key_wipe(&k);
+}
+
+static void hpke_seeds(void) {
+    uint8_t pk_r[OC_X25519_LEN], pk_s[OC_X25519_LEN], enc[OC_X25519_LEN];
+    static const uint8_t media_key[16] = { 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
+                                           0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef };
+    static const uint8_t aad[] = "call 7 epoch 2";
+    uint8_t ct[sizeof media_key + OC_HPKE_TAG_LEN], back[sizeof media_key];
+    E2E_CHECK(oc_x25519_public(OC_FZ_HPKE_R, pk_r) == 0 && oc_x25519_public(OC_FZ_HPKE_S, pk_s) == 0 &&
+              oc_hpke_seal_auth_with(OC_FZ_HPKE_E, pk_r, OC_FZ_HPKE_S, OC_FZ_HPKE_INFO, sizeof OC_FZ_HPKE_INFO,
+                                     aad, sizeof aad, media_key, sizeof media_key, enc, ct) == 0 &&
+              oc_hpke_open_auth(enc, OC_FZ_HPKE_R, pk_s, OC_FZ_HPKE_INFO, sizeof OC_FZ_HPKE_INFO,
+                                aad, sizeof aad, ct, sizeof ct, back) == 0,
+              "hpke: the sealed key did not open");
+    const uint8_t *p[4] = { enc, OC_FZ_HPKE_INFO, aad, ct };
+    size_t pl[4] = { sizeof enc, sizeof OC_FZ_HPKE_INFO, sizeof aad, sizeof ct };
+    seed_parts("hpke", "media-key", p, pl, 4);
+}
+#undef E2E_CHECK
 
 int main(int argc, char **argv) {
     if (argc != 2) { fprintf(stderr, "usage: seeds <dir>\n"); return 2; }
@@ -528,6 +668,10 @@ int main(int argc, char **argv) {
     stream("mixed", mixed, 4, 200, 8000);
     preauth_seeds();
     session_seeds();
+    noise_seeds();
+    ratchet_seeds();
+    sframe_seeds();
+    hpke_seeds();
     printf("seeds: %d frames, 4 streams, into %s\n", g_written, g_dir);
     return g_failed ? 1 : 0;
 }

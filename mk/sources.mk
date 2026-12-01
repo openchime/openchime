@@ -98,7 +98,7 @@ APP_SRC  := $(SHARED_SRC) $(filter-out daemon/main.c,$(DAEMON_SRC)) $(WEBAPP_RES
 # matrix is `make print-fuzz-harnesses`), and docs/details/TESTING.md
 # says what each fuzzes. FUZZ_DICT_<harness> is the dictionary a harness
 # takes (tests/fuzz/*.dict), none where unset.
-FUZZ_HARNESSES   := frame framebuf http ws proxy json cbor jwt webauthn idtoken image session
+FUZZ_HARNESSES   := frame framebuf http ws proxy json cbor jwt webauthn idtoken image session noise ratchet sframe hpke
 FUZZ_HARNESS_SRC := tests/fuzz/decoders.c $(patsubst %,tests/fuzz/%.c,$(FUZZ_HARNESSES))
 FUZZ_DICT_frame    := tests/fuzz/frame.dict
 FUZZ_DICT_framebuf := tests/fuzz/frame.dict

@@ -148,6 +148,12 @@ FUZZ_SRC_idtoken  := daemon/idtoken.c daemon/json.c daemon/jwt.c
 # the daemon's are: only daemon/preview.c is instrumented for coverage.
 FUZZ_SRC_image    := daemon/preview.c shared/clock.c
 FUZZ_LIBS_image   := $(PREVIEW_LIBS)
+# The end-to-end encryption code (PRIVATE-DM.md, CALLS.md §5): X25519 and the
+# random source are in shared/e2e_hpke.c, over mbedTLS as every harness links.
+FUZZ_SRC_noise    := shared/noise_xx.c shared/e2e_hpke.c
+FUZZ_SRC_ratchet  := shared/ratchet.c shared/e2e_hpke.c
+FUZZ_SRC_sframe   := shared/e2e_sframe.c
+FUZZ_SRC_hpke     := shared/e2e_hpke.c
 FUZZ_ALL_SRC := $(sort $(foreach h,$(FUZZ_HARNESSES),$(FUZZ_SRC_$(h))))
 build/fuzz/%: tests/fuzz/main.c tests/fuzz/%.c $(FUZZ_LIB) $(FUZZ_ALL_SRC) $(MBEDTLS_A) $(PREVIEW_A) \
               $(wildcard shared/*.h daemon/*.h tests/fuzz/*.h) | build-dir
@@ -177,9 +183,12 @@ build/fuzz/session: tests/fuzz/main.c tests/fuzz/session.c tests/fuzz/decoders.c
 	    $(MBEDTLS_LIBS) $(PREVIEW_LIBS) -Wl,--wrap=pthread_create -lpthread -lm -o $@
 # Writes one valid frame per message type, and a few streams of them, as the
 # harnesses' seed corpora (tests/fuzz/corpus/): build/fuzz/seeds <dir>.
-build/fuzz/seeds: tests/fuzz/seeds.c shared/protocol.c $(wildcard shared/*.h) | build-dir
+# And, for the end-to-end encryption harnesses, real handshakes, messages,
+# packets and sealed keys made with their fixed keys (tests/fuzz/e2e_keys.h).
+FUZZ_SEEDS_E2E := shared/noise_xx.c shared/ratchet.c shared/e2e_sframe.c shared/e2e_hpke.c
+build/fuzz/seeds: tests/fuzz/seeds.c shared/protocol.c $(FUZZ_SEEDS_E2E) $(MBEDTLS_A) $(wildcard shared/*.h tests/fuzz/*.h) | build-dir
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -O0 -g -Ishared tests/fuzz/seeds.c shared/protocol.c -o $@
+	$(CC) $(CFLAGS) -O0 -g -Ishared -I$(MBEDTLS_INC) tests/fuzz/seeds.c shared/protocol.c $(FUZZ_SEEDS_E2E) $(MBEDTLS_LIBS) -o $@
 # Flexible black-box client for the local services demo (register a device token /
 # send a message against a running daemon). Same shared-only linkage as e2e_client.
 build/demo_client: tests/demo_client.c tests/testsignin.c $(SHARED_SRC) $(wildcard shared/*.h tests/testsignin.h) $(MBEDTLS_A) | build-dir

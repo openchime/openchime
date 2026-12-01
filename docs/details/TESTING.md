@@ -712,7 +712,7 @@ or the harness itself, `build/fuzz/frame -dict=tests/fuzz/frame.dict /tmp/frame
 tests/fuzz/corpus/frame`, with a scratch directory first (where libFuzzer
 writes what it finds; keep it out of the tree).
 
-**The corpora** under `tests/fuzz/corpus/<harness>/` are real frames:
+**The corpora** under `tests/fuzz/corpus/<harness>/` are, for the frame harnesses, real frames:
 `build/fuzz/seeds <dir>` writes one per encoder in `shared/protocol.c` (each
 over a zeroed message) and a few streams of them for `framebuf`.
 `tests/fuzz/frame.dict` holds the protocol version and every message type id.
@@ -750,6 +750,26 @@ object per source (`$(OBJ_DIR)/fuzz-session/`) rather than in one command.
 Its corpus (`build/fuzz/seeds`) is runs of real frames: a sign-in, posting as
 each account, a thread reply, a reaction, an edit and a delete, a channel
 made by each account, a search, and a connection that never signs in.
+
+**The end-to-end encryption harnesses** fuzz the code that reads bytes another
+device controls: a private DM's Noise handshake (`noise`, `shared/noise_xx.c`)
+and Double Ratchet (`ratchet`, `shared/ratchet.c`), and a call's SFrame
+packets (`sframe`, `shared/e2e_sframe.c`) and HPKE-sealed media keys (`hpke`,
+`shared/e2e_hpke.c`). Each drives its code only through its header, as the
+peer's side would reach it, from fixed static keys and fixed ephemerals
+(`tests/fuzz/e2e_keys.h`), never drawn per input, so an input means the same
+thing every time; the ratchet's fresh key on a change of speaker is drawn as
+in production, since it is made only after a message has authenticated. Each
+checks the contract its header states: lengths within the buffers given; a
+failed ratchet decryption leaves the state byte for byte as it was and the
+plaintext zeroed, a failed transport decryption the counter where it was, a
+failed opening its plaintext zeroed; a decoded SFrame header re-encodes to the
+same bytes, and a counter marked in the replay window is refused after. Their
+corpora are real inputs made with the same keys -- a whole handshake, ratchet
+messages in order and out of it, SFrame packets with a counter in the config
+byte and one eight bytes long, a sealed media key -- which `build/fuzz/seeds`
+checks with the real functions before writing, so every seed gets past the
+authentication it is there to reach.
 
 **A crash.** Reproduce it with `build/fuzz/<harness> <file>`, and minimize it
 with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. The fix

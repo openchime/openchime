@@ -45,6 +45,13 @@ int oc_fuzz_session(const uint8_t *data, size_t len);
 #define OC_FUZZ_NOT_SENT 1
 int oc_fuzz_decode_server(uint16_t type, const uint8_t *buf, size_t len);
 
+/* The end-to-end encryption code: a private DM's handshake and ratchet, a
+ * call's SFrame packets and sealed media keys. */
+int oc_fuzz_noise(const uint8_t *data, size_t len);
+int oc_fuzz_ratchet(const uint8_t *data, size_t len);
+int oc_fuzz_sframe(const uint8_t *data, size_t len);
+int oc_fuzz_hpke(const uint8_t *data, size_t len);
+
 /* An input as `n` parts, for a function that takes several: each part but the
  * last is prefixed by its length, a big-endian u16, cut short where the input
  * ends; the last is the rest. Each part is copied and NUL-terminated (into
