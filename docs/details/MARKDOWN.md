@@ -4,7 +4,7 @@ The markup a message body may contain, how it is parsed, and where. This is the
 contract every client renders against; it is not "some Markdown".
 
 **Summary.** A **Slack-compatible subset** for inline emphasis, extended with
-real list syntax, parsed **client-side in `shared/richtext.c`** and never
+real list syntax, parsed **client-side in `libs/octext/src/oct/richtext.c`** and never
 rendered by the daemon. The stored body stays **plain UTF-8** (REQ-054) with the markup in band —
 no schema change, no second representation, and a client that cannot render a
 construct shows its source legibly.
@@ -75,12 +75,12 @@ table as this Markdown and nothing else: the wire, the schema and search are
 unchanged, and a table typed by hand, pasted from a sheet or built in the table
 editor is the same thing once sent.
 
-The parser reports a table as one block span (`OC_RT_TABLE`) and runs no inline
-markup across it; its rows and cells come from `oc_rt_tables` and the row
-iterator, and a cell's inline spans from `oc_rt_scan_cell`, all with offsets
+The parser reports a table as one block span (`OCT_RT_TABLE`) and runs no inline
+markup across it; its rows and cells come from `oct_rt_tables` and the row
+iterator, and a cell's inline spans from `oct_rt_scan_cell`, all with offsets
 into the unchanged body. Wherever a message is reduced to one line — a sidebar
 preview, a toast, a search hit, a screen reader's name for a row — a table reads
-**"Table: N rows × M columns"** (`oc_rt_flatten`).
+**"Table: N rows × M columns"** (`oct_rt_flatten`).
 
 ## 1b. Typed emoticons
 
@@ -90,7 +90,7 @@ Then the composer turns a typed emoticon into its emoji when a space follows it,
 and on send; Undo in the GUI puts the typed text back. It is the composer's
 doing, not the renderer's: what was sent is what everyone sees, and nothing
 changes for messages already sent or for anyone else. The table is
-`client/core/emoticon.c`:
+`libs/ocapp/src/oca/emoticon.c`:
 
 | Typed | Emoji | Typed | Emoji |
 |---|---|---|---|
@@ -137,9 +137,9 @@ Only a real date and time are a token: `<time:2026-02-30T10:00Z>`, an hour past
 code it is literal. The composer's **Insert a time** picks a date and time in
 your own zone and writes the token; typing one by hand works the same.
 
-The parser reports one `OC_RT_TIME` span over the token, with no delimiter
-(`oc_rt_time_value` gives the moment). In a one-line excerpt the token becomes
-its short text in the reader's zone (`oc_rt_flatten_at`). Where there is no
+The parser reports one `OCT_RT_TIME` span over the token, with no delimiter
+(`oct_rt_time_value` gives the moment). In a one-line excerpt the token becomes
+its short text in the reader's zone (`oct_rt_flatten_at`). Where there is no
 reader — the daemon's excerpts and read-aloud — it is UTC and says so:
 "15:00 UTC", and read aloud in full, "Friday 30 October 2026, 15:00 UTC".
 A push notification carries no message text, so it is unaffected.
@@ -236,7 +236,7 @@ reader's, in this window: it is not stored or sent.
 **Nothing that sums a message up gives a spoiler away.** Every one-line excerpt
 — a sidebar preview, a toast, a search hit, an activity row, a thread's
 preview, a forward's source — shows `[spoiler]` or `[spoiler: Label]` in its
-place (`oc_rt_plain_excerpt` and `oc_rt_flatten_at`, which the daemon's excerpts are built through
+place (`oct_rt_plain_excerpt` and `oct_rt_flatten_at`, which the daemon's excerpts are built through
 too; a search whose words fall inside one shows the excerpt rather than a
 window into it, and past the 32nd table or spoiler it shows nothing more). A
 table's excerpt is its one line, and read aloud it is announced
@@ -258,15 +258,15 @@ wraps it.
   keyword list inside one raises no alert. The same mention or word outside the
   spoiler, in the same message, still does.
 - **It is not searchable, for anyone, its author included.** The search index
-  holds each message without the text its spoilers hide (`oc_rt_unspoiled`;
-  SCHEMA.md §3bk), so a word that appears only inside one finds nothing and a
+  holds each message without the text its spoilers hide (`oct_rt_unspoiled`;
+  [SCHEMA.md](./SCHEMA.md) §3bk), so a word that appears only inside one finds nothing and a
   guess cannot be confirmed; a word outside it still finds the message.
 
-The parser reports `OC_RT_SPOILER` (inline) or `OC_RT_SPOILER_BLOCK` over the
-hidden text, with `OC_RT_DELIM` spans over the `>!` and `!<`, the opening line and
-the closing fence; `oc_rt_spoilers` lists each one whole, with its label, those in
-a table's cells among them (`oc_rt_scan` reports a table as one span, so
-`oc_rt_scan_cell` is what gives a cell's own spans).
+The parser reports `OCT_RT_SPOILER` (inline) or `OCT_RT_SPOILER_BLOCK` over the
+hidden text, with `OCT_RT_DELIM` spans over the `>!` and `!<`, the opening line and
+the closing fence; `oct_rt_spoilers` lists each one whole, with its label, those in
+a table's cells among them (`oct_rt_scan` reports a table as one span, so
+`oct_rt_scan_cell` is what gives a cell's own spans).
 
 ## 1e. Mentions by id
 
@@ -298,8 +298,8 @@ label with no newline and no `>`, shorter than 64 bytes. Anything that begins
 someone called "U42". Only `U` is recognised; `<#C…>` and `<!here>` are text.
 The composer still inserts `@name`.
 
-`oc_mention_scan` reports it as an `OC_MENTION_USER` mention over the whole
-token, with the id in `user_id` and the label in `name`; `oc_mention_display`
+`oct_mention_scan` reports it as an `OCT_MENTION_USER` mention over the whole
+token, with the id in `user_id` and the label in `name`; `oct_mention_display`
 turns a body into what is shown.
 
 ## 2. When a delimiter is *not* markup
@@ -343,24 +343,24 @@ Rendering is never allowed to lose characters the author typed.
 
 ## 3. Where it is parsed
 
-**`shared/richtext.[ch]`, and nowhere else.**
+**`libs/octext/src/oct/richtext.[ch]`, and nowhere else.**
 
 - **Rendering stays in the clients.** Formatting needs no server knowledge to
   display, which is where it differs from @mentions (ARCH-89), which *had* to
   resolve server-side because only the daemon holds the roster. The wire carries
   the author's bytes, never markup, and no frame describes formatting.
-- **In `shared/` because the daemon reads messages aloud** (ARCH-111). Turning a
-  body into speakable text (`shared/speakable.c`) has to skip code blocks and drop
+- **In a shared submodule (`octext`) because the daemon reads messages aloud** (ARCH-111). Turning a
+  body into speakable text (`libs/octext/src/oct/speakable.c`) has to skip code blocks and drop
   delimiters by exactly the rules a reader sees applied, so the daemon links the
   same parser the GUI does.
 - **One parser, one renderer.** The GUI — Windows and the web alike — calls it
   and receives the spans, and the daemon's speakable text uses the same function,
   for the reason ARCH-89 gives for the mention scanner: two implementations of
   "is this bold" will drift, and nobody can tell which is right from either side
-  alone. The TUI does not parse a message body (nothing in `client/tui/`
+  alone. The TUI does not parse a message body (nothing in `libs/octui/src/ocui/`
   includes `richtext.h`); it shows one as written, markers included. Its
-  action (`/me`) lines and search hits go through the core's `oc_model_line`,
-  which flattens a table with `oc_rt_flatten` (§1a).
+  action (`/me`) lines and search hits go through the core's `oca_model_line`,
+  which flattens a table with `oct_rt_flatten` (§1a).
 
 The parser returns **spans over the original bytes** — `{start, len, style}` —
 never a rewritten string. The body a client renders is byte-identical to the body
@@ -401,15 +401,15 @@ user typing `<` in ordinary prose would see it mangled. So `&`, `<` and `>` are
 ordinary characters and a URL is ordinary text.
 
 **A URL needs no construct — it autolinks.** A bare `http://` or `https://`
-address yields one `OC_RT_LINK` span over exactly the address, with **no
+address yields one `OCT_RT_LINK` span over exactly the address, with **no
 delimiter span**, because there is no markup around it to hide: the address is
 its own label. Slack's `<url|label>` is declined above.
 
 **A labelled link is Markdown's `[label](url)`, and it never opens unseen.**
 The label is one line, non-empty, with no brackets of its own, and may carry
 emphasis; the address follows every autolink rule — `http` or `https` only, the
-same end — and is closed by the `)`. It yields an `OC_RT_LABELLED` span over the
-label and delimiter spans over the `[` and the `](address)`; `oc_rt_target` hands
+same end — and is closed by the `)`. It yields an `OCT_RT_LABELLED` span over the
+label and delimiter spans over the `[` and the `](address)`; `oct_rt_target` hands
 a frontend the address. Anything short of that is literal text, in which a bare
 address still autolinks. Because a label can say anything while the link points
 elsewhere — the shape every phishing message wants — the address stays the
@@ -426,7 +426,7 @@ permalink, `openchime://<host>/c/<channel>` or `.../c/<channel>/m/<message>`
 address: it is never handed to the system. The client follows it itself, as it
 follows one pasted into the palette, checking the workspace and what the reader
 may see; a labelled one asks nothing first, since it can go nowhere outside the
-app. Only that exact shape is one (`oc_url_permalink_len`), and the daemon never
+app. Only that exact shape is one (`oct_url_permalink_len`), and the daemon never
 fetches it for a preview. The line a move leaves behind is written this way. The restriction lives in the shared parser rather than in each
 frontend, which is what stops two clients answering a security question
 differently — the same argument ARCH-89 makes for the mention scanner.
@@ -560,7 +560,7 @@ business:
   link — rather than the browser.
 - **TUI** — no rendering: the body is drawn as written, delimiters and all,
   since the TUI never parses a body (action lines and search hits flatten a
-  table, through the core's `oc_rt_flatten`). Markup shown as source stays legible,
+  table, through the core's `oct_rt_flatten`). Markup shown as source stays legible,
   which the dialect guarantees.
 
 **The composer shows formatting as you type**, which is only affordable because

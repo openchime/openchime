@@ -4,12 +4,14 @@
 # suite runs once per release-candidate. So `make test` is the one test every
 # change gets before it lands, and this refuses a push without it:
 #
-#   - a branch whose tip tree `make test` did not pass on (it records each
-#     tree it passes, scripts/test/lib/tested_tree.sh) -- unless what the
-#     branch changes since staging is documentation alone
-#     (scripts/policy/docs_only.sh, the one rule);
+#   - a branch whose tip tree `make test` did not pass on, or `make build` did
+#     not build (each records the trees it passes, tools/build/tested_tree.sh):
+#     the suite is the fast loop and builds only what it runs, so the whole
+#     build -- the Windows and web clients, the fuzzing harnesses -- is proved
+#     before a push by `make build` -- unless what the branch changes since
+#     staging is documentation alone (tools/policy/docs_only.sh, the one rule);
 #   - a branch whose tip's subject pr-policy would refuse as a title
-#     (scripts/policy/subject.sh, the one rule).
+#     (tools/policy/subject.sh, the one rule).
 #
 # Turned on once per clone: git config core.hooksPath .githooks
 set -uo pipefail
@@ -23,15 +25,18 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   branch=${remote_ref#refs/heads/}
 
   tree=$(git rev-parse "${local_sha}^{tree}")
-  if ! "$root/scripts/test/lib/tested_tree.sh" has "$tree"; then
+  missing=""
+  "$root/tools/build/tested_tree.sh" has "$tree" tested || missing="make test"
+  "$root/tools/build/tested_tree.sh" has "$tree" built || missing="${missing:+$missing and }make build"
+  if [ -n "$missing" ]; then
     base=$(git merge-base "$local_sha" origin/staging 2>/dev/null) || base=""
-    if [ -z "$base" ] || ! "$root/scripts/policy/docs_only.sh" "$base" "$local_sha" >/dev/null; then
-      echo "pre-push: ${branch} at ${local_sha:0:8} was not tested locally: run make test, then push" >&2
+    if [ -z "$base" ] || ! "$root/tools/policy/docs_only.sh" "$base" "$local_sha" >/dev/null; then
+      echo "pre-push: ${branch} at ${local_sha:0:8} has not passed ${missing} on this tree: run it, then push" >&2
       fail=1
     fi
   fi
 
-  "$root/scripts/policy/subject.sh" "$(git log -1 --format=%s "$local_sha")" || {
+  "$root/tools/policy/subject.sh" "$(git log -1 --format=%s "$local_sha")" || {
     echo "pre-push: ${branch} at ${local_sha:0:8}: its subject is the pull request's title, and pr-policy would refuse it" >&2
     fail=1
   }

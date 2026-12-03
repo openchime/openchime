@@ -1,8 +1,8 @@
 # OpenChime — Client
 
 The client's architecture and how it's built. Cross-referenced from
-ARCHITECTURE.md (ARCH-11, **ARCH-74**) and
-PROTOCOL.md (the wire flow the core drives).
+[ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-11, **ARCH-74**) and
+[PROTOCOL.md](./PROTOCOL.md) (the wire flow the core drives).
 
 **Direction (ARCH-74, ARCH-80).** The client is **one shared C app-core** —
 the *tdlib* model's core-and-view split — under **one portable, self-rendered
@@ -24,25 +24,26 @@ the same core (§3).
 ## 1. Layers
 
 ```
-shared/        wire contract: protocol, tls, framebuf, sock   (daemon + client)
-client/core/   the app-core — frontend-agnostic, headless-testable C:
-               net thread + session + credential store + the view-model
+libs/ocwire, ocnet, ocsys,   the wire contract and what it rests on: protocol,
+  occrypt, octext, ocmedia   framebuf, tls, sockets, clocks, crypto, text, the
+                             MP4 profile (daemon + clients)
+libs/ocapp     the app-core -- frontend-agnostic, headless-testable C: net
+               thread + session + credential store + the view-model
                (channels, messages, roster, presence, unread) + reducers
-client/tui/    terminal frontend over the core
-client/gui/app/       the graphical application, portable: SDL3 for the window and
-                      input, oc_gfx for drawing, sdltext for text (ARCH-80)
-client/gui/gfx/       oc_gfx, the primitives over the SDL renderer (ARCH-107)
-client/gui/platform/  platform.h -- what a platform supplies -- and one directory
-                      implementing it per platform: win32/ (the reference), web/,
-                      linux/; mac/ is next
-client/shared/ assets and services shared by the TUI and the GUI: icons, the
+libs/ocav, occall, ocvoice   media: capture, devices, recorder and player; the
+               call engine; voice input
+libs/octui     terminal frontend over the core, on tuikit
+libs/ocgui     the graphical application, portable: SDL3 for the window and
+               input, gfx for drawing (ARCH-107), sdltext for text (ARCH-80);
+               platform.h -- what a platform supplies -- and one source per
+               platform implementing it: platform.win32.c (the reference),
+               platform.web.c, platform.linux.c; macOS is next
+libs/ocplat    assets and services shared by the TUI and the GUI: icons, the
                OS notification backends, the credential store backends
-sdltext/       portable text layout and hit-testing, one backend per platform
-               (DirectWrite, the browser's canvas, FreeType with HarfBuzz and
-               fontconfig; Core Text next)
+libs/sdltext   portable text layout and hit-testing, one backend per platform
 ```
 
-**The platform contract** (`client/gui/platform/platform.h`) is the whole of
+**The platform contract** (`libs/ocgui/src/ocg/platform.h`) is the whole of
 what the application asks of an operating system beyond SDL: crash reports
 and the breadcrumb ring, the single-instance handoff, the window's caption,
 corners and capture exclusion, the taskbar badge and progress, the tray, the
@@ -57,60 +58,60 @@ stubs (the web directory is the model) and earns each capability. What the
 platform has to say asynchronously (a URL handed over by a second launch, a
 tray click, an accessibility invoke) arrives as one SDL user event, so the
 application has one inbox. The accessibility tree is published through
-`client/gui/platform/a11y.h` the same way: UIA on Windows, an ARIA mirror on
-the web (`a11y_web.c`), AT-SPI on Linux (`a11y_atspi.c`).
+`libs/ocgui/src/ocg/a11y.h` the same way: UIA on Windows, an ARIA mirror on
+the web (`a11y.web.c`), AT-SPI on Linux (`a11y.linux.c`).
 
 The **app-core is the one shared asset.** It holds *all* logic and state; a
 frontend is pure view + input — it renders the view-model and emits intents. Get
 this boundary right and each new frontend is small; get it wrong and you rewrite
 the client per platform. The core lives in the same repo and links the daemon's
-exact `shared/` wire source, so client and server can't drift (the same reason
-`tests/e2e_client.c` reuses `shared/protocol.c`).
+exact wire source (`libs/ocwire/`), so client and server can't drift (the same
+reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
 
-## 2. The app-core (`client/core/`)
+## 2. The app-core (`libs/ocapp/src/oca/`)
 
-- **`signin.c` — a browser sign-in's client half** (AUTH.md §8.1–§8.2). The
+- **`signin.c` — a browser sign-in's client half** ([AUTH.md](./AUTH.md) §8.1–§8.2). The
   per-attempt verifier and its challenge, from the operating system's random
   source with no weaker fallback, and the **loopback listener**: `127.0.0.1` on a
   kernel-chosen port, one `GET` accepted on a path carrying a per-attempt secret,
   everything else answered 404 and ignored. For a direct connection's provider
-  (AUTH.md §8.5), which matches its registered redirect, the redirect has no
+  ([AUTH.md](./AUTH.md) §8.5), which matches its registered redirect, the redirect has no
   path and the callback is `/`, with the daemon's `state` in the secret's place;
   that listener takes `[::1]` at the same port as well, so a redirect the daemon
   writes as `localhost` arrives whichever address the browser resolves it to. The network thread
-  takes the source asked for (`oc_client_start_signin`), else the first browser
+  takes the source asked for (`oca_client_start_signin`), else the first browser
   source the challenge offers, else local accounts, sends `AUTH_BEGIN`, checks
   the daemon's URL is `https` (or `http` to loopback), publishes it as
   `model->signin_url` for the frontend to open, and closes the connection. For
   local accounts the daemon answers with a **path** on its own sign-in pages
-  (AUTH.md §8.10), and the client picks the origin from how its connection
+  ([AUTH.md](./AUTH.md) §8.10), and the client picks the origin from how its connection
   accepted the certificate: the daemon's own `https` origin when a trusted
   authority vouched for it, else the listener's **tunnel**, `/p/<secret>/…`,
   which carries `/signin`, `/signin/verify`, `/signup`, the `/account/` pages,
-  `/codes.js` and `/showpw.js` — only those (AUTH.md §8.10), only
+  `/codes.js` and `/showpw.js` — only those ([AUTH.md](./AUTH.md) §8.10), only
   for a request naming the listener as its `Host`, and only to the certificate
   the connection accepted — to the daemon over TLS as its own origin. An
   invitation rides along (`&invite=`) and opens the sign-up page;
-  `oc_client_start_reset` opens instead the page that sets a reset account's
+  `oca_client_start_reset` opens instead the page that sets a reset account's
   new password (`/account/reset?t=…`), carrying the sign-in it goes on to.
-  `oc_client_open_page` opens `account/password` the same way, on a tunnel of its
-  own held ten minutes. `oc_client_start_device` signs in with a **device code**
-  instead (AUTH.md §8.11): the thread asks for one, publishes
+  `oca_client_open_page` opens `account/password` the same way, on a tunnel of its
+  own held ten minutes. `oca_client_start_device` signs in with a **device code**
+  instead ([AUTH.md](./AUTH.md) §8.11): the thread asks for one, publishes
   `model->device_url`, `device_code`, `device_fp` (the accepted fingerprint,
   where no authority vouches for the daemon) and `device_expires_ms`, polls at the
   daemon's interval — longer on `AUTH_SLOW_DOWN` — and presents the token when it
   comes; a dropped connection keeps the code and polls on. When the
   browser comes back it connects again and presents the token with the verifier,
   then wipes both. The browser's request is held unanswered meanwhile
-  (`oc_loopback_answer`): its page says "You are signed in" once the daemon has
+  (`oca_loopback_answer`): its page says "You are signed in" once the daemon has
   accepted the token, "You are not signed in" with the client's own words for a
   refusal or a connection that never got that far, and only "Go back to
-  OpenChime" when the client stops first — never a success it does not know of. `oc_client_cancel_signin` and a five-minute timeout end the
+  OpenChime" when the client stops first — never a success it does not know of. `oca_client_cancel_signin` and a five-minute timeout end the
   wait; a refused sign-in reaches `last_error` worded by its code — as does
   every other refusal, in the client's own words for the reason code
-  (`oc_error_text`), never the server's free text.
+  (`ocw_error_text`), never the server's free text.
   Every connection — the probe too — names the workspace's domain in its
-  handshake (TLS.md), which is its store key minus any port. `oc_net_probe` is the step before any of it: connect, read the sources the
+  handshake ([TLS.md](./TLS.md)), which is its store key minus any port. `oca_net_probe` is the step before any of it: connect, read the sources the
   workspace offers, leave — so a frontend draws the controls it offers before
   asking for anything. The TUI's sign-in dialog probes
   once the workspace is named, offers the browser on Ctrl+B, goes straight to it
@@ -135,49 +136,48 @@ exact `shared/` wire source, so client and server can't drift (the same reason
   opened at all (none installed, a locked-down or remote desktop), which the
   card says plainly when the platform's opener fails.
 - **`net.c` — the network thread.** A blocking-socket TLS connection (the client
-  is one connection on its own thread, so no epoll): `dial` → `oc_tls_handshake`
+  is one connection on its own thread, so no epoll): `dial` → `ocn_tls_handshake`
   → `HELLO`/`WELCOME` → `AUTH_CHALLENGE` → `AUTH` → `AUTH_OK`, then a serve loop
   that interleaves sending queued intents with reading + dispatching server
-  frames. Lifted from `tests/e2e_client.c`. A process normally has one oc_client
+  frames, as the nightly `e2e` suite's client does. A process normally has one oca_client
   (one net thread), but a multi-client test spins several
   concurrently; that is safe because the vendored mbedTLS is built with
-  **`MBEDTLS_THREADING`** (`scripts/build/mbedtls.sh`), so its internal shared
+  **`MBEDTLS_THREADING`** (`tools/build/mbedtls.sh`), so its internal shared
   state is mutex-protected.
 - **`queue.c` — two thread-safe queues** (mutex+condvar FIFO, the daemon's
   net↔dbwriter shape): **intents in** (send, backfill, react, edit, delete,
   typing) and **events out** (connected, auth-ok, message, channel, presence,
   reaction, edit, delete, typing, disconnected, error).
-- **`event.h` — the core's wire-agnostic vocabulary:** the `oc_ev` (net→UI) and
-  `oc_cmd` (UI→net) types crossing the queues.
-- **`model.c` — the view-model + reducers.** `oc_model` holds the connection
+- **`event.h` — the core's wire-agnostic vocabulary:** the `oca_ev` (net→UI) and
+  `oca_cmd` (UI→net) types crossing the queues.
+- **`model.c` — the view-model + reducers.** `oca_model` holds the connection
   state, the channel/DM list, a per-channel message buffer (with the ARCH-45
   high-water dedup mark) carrying per-message reaction aggregates and
   edited/deleted flags, roster/presence, an ephemeral (expiring) typing table,
   and per-channel unread + read-marker counts. The read marker only advances on
-  reading, and moves back only by marking unread (`oc_client_set_read_cursor`,
+  reading, and moves back only by marking unread (`oca_client_set_read_cursor`,
   REQ-235), which sets it at once and recounts the badge by the notify rule, and
   again when the daemon's `READ_CURSOR` naming this user arrives -- so another
-  device's mark-unread lands here too. `oc_model_apply` folds one `oc_ev`
-  into that state. A frontend owns an `oc_model`, drains events each tick, applies
+  device's mark-unread lands here too. `oca_model_apply` folds one `oca_ev`
+  into that state. A frontend owns an `oca_model`, drains events each tick, applies
   them, and renders — the "read events at frame start" shape, fed by the net
   thread. Single-threaded on the frontend, so no locking.
-- **`client.c` — the facade.** The lifecycle is `oc_client_start` /
-  `start_secure` / `start_stored`, then `oc_client_tick()` (drain + apply),
-  `oc_client_model()` and `oc_client_stop()`; the messaging core is
+- **`client.c` — the facade.** The lifecycle is `oca_client_start_verified` (or, for a browser sign-in, `oca_client_start_signin`), then `oca_client_tick()` (drain + apply),
+  `oca_client_model()` and `oca_client_stop()`; the messaging core is
   `send` / `backfill` / `history` / `history_around` / `mark_read` / `react` /
-  `edit` / `delete` / `typing`. **`client/core/client.h` is the authoritative
+  `edit` / `delete` / `typing`. **`libs/ocapp/src/oca/client.h` is the authoritative
   list** — it declares over a hundred entry points, covering threads, pins, saved
   items, activity, search with operators and paging, channel and member
   management, files, drafts, scheduling, custom emoji, profile and status,
   notification settings, admin and storage. This document does not enumerate
   them; read the header. A frontend uses only this facade.
-- **Summaries (REQ-310–313).** `oc_client_summarize(channel, scope, start, end)`
+- **Summaries (REQ-310–313).** `oca_client_summarize(channel, scope, start, end)`
   asks for one, over the five scopes of `SUMMARIZE` (unread, today, since
   yesterday, the last 7 days, or a range of days), and returns the request's id
   — the first request in the core that carries one. The model holds one open
   summary: loading, with its place in the daemon's queue, until its `SUMMARY`
   arrives, then its status and, when it is one, the body read by
-  `client/core/summary.c` into the overview; topics (a title, who was in it, how
+  `libs/ocapp/src/oca/summary.c` into the overview; topics (a title, who was in it, how
   many messages it rests on, what happened, and details each with the message
   ids it came from); what needs attention; the titles of further topics; who
   posted and how many messages the span holds; and the cited messages
@@ -187,59 +187,59 @@ exact `shared/` wire source, so client and server can't drift (the same reason
   frontends draw from: each span's name, the dates a span covers ("Sep 28 - Oct
   5"), the waiting lines, the posters as their hover reads, a citation's "Today
   at 11:22 AM", the posters' names in a text (drawn as mentions), and the custom
-  range picker (`oc_sumcal`: two months, the first day then the last, nothing
-  after today). Frontends offer it only where `oc_model_summarize_available`
+  range picker (`oca_sumcal`: two months, the first day then the last, nothing
+  after today). Frontends offer it only where `oca_model_summarize_available`
   (the `summarize` capability), and close it when the conversation changes.
   A connection lost while it waits asks again once signed in (the daemon drops
   what a closed connection waited for). One that was not made has a headline
-  for why (`oc_summary_fail_title`: unavailable, refused, or failed) over the
-  daemon's own sentence, and, unless it was refused, `oc_client_summary_retry`
+  for why (`oca_summary_fail_title`: unavailable, refused, or failed) over the
+  daemon's own sentence, and, unless it was refused, `oca_client_summary_retry`
   asks again for the same span. Closing one still being made, or
-  `oc_client_summary_detach`, stops watching it: it goes on, and the daemon
+  `oca_client_summary_detach`, stops watching it: it goes on, and the daemon
   tells this person when it is made (`SUMMARY_READY`), as a notice the model
   keeps (`sum_notices`, each once however often told) until it is opened
-  (`oc_client_summary_open_notice`: the summary as it was made fills the open
-  summary) or dismissed; `oc_model_summary_notice_take` gives each new one to
-  the frontend once, for a toast, and `oc_summary_notice_title` words it.
-  `oc_client_summary_cancel` cancels one being made. Activity lists notices as
+  (`oca_client_summary_open_notice`: the summary as it was made fills the open
+  summary) or dismissed; `oca_model_summary_notice_take` gives each new one to
+  the frontend once, for a toast, and `oca_summary_notice_title` words it.
+  `oca_client_summary_cancel` cancels one being made. Activity lists notices as
   kind 4.
 
-- **Agents** (REQ-321, REQ-322, docs/details/MCP.md §3.1). Each roster entry
-  carries whether it is an agent (`USER_LIST`'s `OC_USER_AGENT`, held as
-  `oc_member.agent`, asked with `oc_model_user_is_agent`). An owner or admin
-  makes one with `oc_client_create_agent` (a name, its first token's name and
-  scopes), mints more with `oc_client_mint_agent_token`, lists an agent's tokens
-  with `oc_client_list_agent_tokens` (held as `atokens`, replaced by each list,
-  never holding a token), revokes one with `oc_client_revoke_agent_token`, and
-  removes the agent with `oc_client_remove_agent`. A minted token arrives once
-  and is held until a frontend takes it with `oc_model_take_agent_token`, which
+- **Agents** (REQ-321, REQ-322, [docs/details/MCP.md](./MCP.md) §3.1). Each roster entry
+  carries whether it is an agent (`USER_LIST`'s `OCW_USER_AGENT`, held as
+  `oca_member.agent`, asked with `oca_model_user_is_agent`). An owner or admin
+  makes one with `oca_client_create_agent` (a name, its first token's name and
+  scopes), mints more with `oca_client_mint_agent_token`, lists an agent's tokens
+  with `oca_client_list_agent_tokens` (held as `atokens`, replaced by each list,
+  never holding a token), revokes one with `oca_client_revoke_agent_token`, and
+  removes the agent with `oca_client_remove_agent`. A minted token arrives once
+  and is held until a frontend takes it with `oca_model_take_agent_token`, which
   clears it: no other copy is kept. Scopes are the catalog's names
-  (`shared/scopes.h`), each with the words a frontend shows beside it. An agent
-  is put in a channel with `oc_client_channel_invite`, as a person is.
+  (`libs/ocwire/src/ocw/scopes.h`), each with the words a frontend shows beside it. An agent
+  is put in a channel with `oca_client_channel_invite`, as a person is.
 
 - **Images at the size they are drawn** (REQ-142, REQ-390, ARCH-137).
-  `oc_client_fetch_image(c, attachment, rung)` fetches an image attachment into
-  memory at a preview rung -- `OC_PREVIEW_RUNG_INLINE_WIRE` for the timeline,
-  `OC_PREVIEW_RUNG_EXPANDED_WIRE` for the viewer -- with `PREVIEW_BEGIN` and the
+  `oca_client_fetch_image(c, attachment, rung)` fetches an image attachment into
+  memory at a preview rung -- `OCW_PREVIEW_RUNG_INLINE_WIRE` for the timeline,
+  `OCW_PREVIEW_RUNG_EXPANDED_WIRE` for the viewer -- with `PREVIEW_BEGIN` and the
   daemon's `PREVIEW_INFO`/`PREVIEW_CHUNK`/`PREVIEW_END`, queued as a fetch is. A
   daemon with no preview at that rung answers `PREVIEW_MISSING`, and the core
   then fetches the **original** in its place, quietly: no status line, since a
   small image, a GIF and one uploaded before previews all have none. Either way
-  the bytes arrive as `OC_EV_ATTACHMENT_DATA` carrying the rung asked for, and
-  `oc_model_take_image` hands them over with it, so a frontend caches each rung
+  the bytes arrive as `OCA_EV_ATTACHMENT_DATA` carrying the rung asked for, and
+  `oca_model_take_image` hands them over with it, so a frontend caches each rung
   under a key of its own. The original is fetched whole only to be saved or
-  opened (`oc_client_download`).
+  opened (`oca_client_download`).
 
 - **Transfers queue** (REQ-140/162). A connection runs one transfer at a time,
   as the daemon requires, so the net thread keeps a FIFO of transfer commands —
   uploads, downloads, in-memory fetches and video posts — instead of refusing a
-  second one as busy. Each carries a tag its `OC_EV_XFER` progress (at most ten
-  a second) and completion events repeat, and `oc_client_cancel_transfer` drops a
+  second one as busy. Each carries a tag its `OCA_EV_XFER` progress (at most ten
+  a second) and completion events repeat, and `oca_client_cancel_transfer` drops a
   queued one or aborts the running one. A fetch already queued for the same
   attachment is not queued twice. The queue outlives a connection: the job
   running when the link drops goes back to the front and starts over.
-  `oc_client_post_files` is one job for up to `OC_MAX_ATTACH` files and a line of
-  text, and `oc_client_post_items` the same job whose files may also be bytes in
+  `oca_client_post_files` is one job for up to `OCW_MAX_ATTACH` files and a line of
+  text, and `oca_client_post_items` the same job whose files may also be bytes in
   memory under a name -- an image pasted from the clipboard, which the core copies
   and uploads without writing anything to disk (ARCH-88): it uploads the files in order and then sends ONE message carrying the
   text and all of them, to a channel or into a thread; a file that cannot be
@@ -249,40 +249,40 @@ exact `shared/` wire source, so client and server can't drift (the same reason
   the file moving. An upload's progress counts what the daemon has
   acknowledged — it acknowledges a chunk once it is written (ARCH-69) — not
   what has merely been sent. The model keeps each recent transfer's latest
-  notice by tag (`oc_model_xfer`), because a frame drains every event before it
+  notice by tag (`oca_model_xfer`), because a frame drains every event before it
   draws: a small file that finished between two frames would otherwise never be
-  seen to finish. **Save compatible copy** (`oc_client_export`, ARCH-135) is a
+  seen to finish. **Save compatible copy** (`oca_client_export`, ARCH-135) is a
   queued transfer like a download: `EXPORT_GET`, then the daemon's
   `EXPORT_INFO`/`EXPORT_CHUNK`/`EXPORT_END` written to the file the person chose,
-  tagged `OC_EXPORT_TAG(attachment id)` so it is never taken for a download of the
+  tagged `OCA_EXPORT_TAG(attachment id)` so it is never taken for a download of the
   same video. A copy that does not arrive whole leaves no file. Refused, its notice
-  says why -- `OC_EXPORT_UNAVAILABLE_TEXT`, "Export is not available right now",
+  says why -- `OCA_EXPORT_UNAVAILABLE_TEXT`, "Export is not available right now",
   for `EXPORT_UNAVAILABLE` -- and the queue moves on. A frontend offers it only
-  when `oc_model_export_available` says the daemon lists `h264-export`, under the
-  name `oc_export_copy_name` gives: the video's own with `-compatible` before
+  when `oca_model_export_available` says the daemon lists `h264-export`, under the
+  name `oca_export_copy_name` gives: the video's own with `-compatible` before
   `.mp4`.
-- **Video messages** (`client/core/media/`, ARCH-110). The media library —
+- **Video messages** (`libs/ocav/src/ocv/`, ARCH-110). The media library —
   capture, the audio device layer, VP9 and Opus, the restricted MP4 writer and
   reader, the recorder and the player — is kept out of `CORE_SRC`, so a frontend
-  that records nothing (the TUI) links no codec. `oc_client_post_video` takes the
+  that records nothing (the TUI) links no codec. `oca_client_post_video` takes the
   recorder's MP4 and poster (in memory: ARCH-88) and runs one queued job: upload
   the poster, upload the video, `ATTACH_MEDIA_SET`, then `SEND` or `SEND_REPLY`;
-  `OC_EV_MEDIA_POSTED` says it went. `oc_client_fetch_media` fetches a video into
+  `OCA_EV_MEDIA_POSTED` says it went. `oca_client_fetch_media` fetches a video into
   memory under the attachment ceiling rather than the 8 MiB inline one.
-  `oc_model_msg_preview` is the one-line summary of a message — its text, or
+  `oca_model_msg_preview` is the one-line summary of a message — its text, or
   "🎥 Video message (m:ss)" — for sidebars and notifications. See
   [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md).
-- **Voice input** (`client/core/voice/`, ARCH-112). The dictation
+- **Voice input** (`libs/ocvoice/src/ocvo/`, ARCH-112). The dictation
   session, the libfvad segmenter and the speexdsp echo canceller, over the media
   library's device layer — linked by the GUI (Win32 and web) and the tests. Segments go to the daemon
   beside, not behind, the transfer queue. See [VOICE-INPUT.md](./VOICE-INPUT.md).
 - **Calls** (ARCH-73/113). Signaling, the device key and the media keys are the
-  core's, on the network thread (`client/core/callsig.c`): `oc_client_call_start`,
+  core's, on the network thread (`libs/ocapp/src/oca/callsig.c`): `oca_client_call_start`,
   `_join`, `_leave`, `_decline`, `_end` and `_invite`, answered in the model as
-  `calls` (Calls home), `call_hist` and `call_page` (CALLS.md §1), `call`/`in_call` and `call_error`, with invitations
-  worth a toast drained by `oc_client_call_notify_take`. A call the device was put
+  `calls` (Calls home), `call_hist` and `call_page` ([CALLS.md](./CALLS.md) §1), `call`/`in_call` and `call_error`, with invitations
+  worth a toast drained by `oca_client_call_notify_take`. A call the device was put
   out of by its connection, a sweep or a moved media path is rejoined by the core
-  (CALLS.md §4): `call_rejoining` names it meanwhile, `call` still describing it,
+  ([CALLS.md](./CALLS.md) §4): `call_rejoining` names it meanwhile, `call` still describing it,
   and `call_back_seq` / `call_lost_seq` count how such attempts ended. The Win32
   client keeps the in-call strip and the call view up, reading "Reconnecting to
   the call…", the tiles greyed and Leave the one control; it says "Back in the
@@ -291,28 +291,28 @@ exact `shared/` wire source, so client and server can't drift (the same reason
   `AWAY` flag) has a greyed tile reading "Reconnecting…" until they are back or
   their seat goes. In the call view, toasts stand above the call's controls and
   the line of who is invited, not on them. Cameras (REQ-160) are
-  `oc_client_call_camera` and `oc_client_call_video_sub`, with whose are on in the
+  `oca_client_call_camera` and `oca_client_call_video_sub`, with whose are on in the
   model's `call.camera`; the GUI turns its own on and off through the engine
-  (`oc_call_engine_camera_start`/`_stop`, within `oc_plat_camera_limits`), draws
-  each card's picture from `oc_call_engine_camera_frame` -- its own preview
+  (`occ_call_engine_camera_start`/`_stop`, within `ocg_plat_camera_limits`), draws
+  each card's picture from `occ_call_engine_camera_frame` -- its own preview
   mirrored at upload -- and, once a tick, tells the engine and the daemon whose
-  cameras it drew, when that changed (CALLS.md §2, §7). The audio is the
-  engine's (`client/core/call/`, linked by the GUI (Win32 and web) and the tests),
-  plugged in with `oc_client_set_call_media` behind the `oc_call_media` seam, so
+  cameras it drew, when that changed ([CALLS.md](./CALLS.md) §2, §7). The audio is the
+  engine's (`libs/occall/src/occ/`, linked by the GUI (Win32 and web) and the tests),
+  plugged in with `oca_client_set_call_media` behind the `occ_call_media` seam, so
   the TUI links no codec. See [CALLS.md](./CALLS.md) and [AUDIO.md](./AUDIO.md).
 
-**Headless-testable.** `tests/test_client_core.c` starts the daemon's netloop
-in-process (like the itest) and drives real `oc_client`s against it — connect +
+**Headless-testable.** `tests/test/client_core.c` starts the daemon's netloop
+in-process (like the itest) and drives real `oca_client`s against it — connect +
 auth, channel-list populate, send round-trip, unread + mark-read, history
 backfill, display names, reaction aggregates, edit/delete, and typing — so the
 whole reducer set is CI-covered with no UI.
 
 ## 3. Frontends
 
-Each frontend is thin: create a client, loop { `oc_client_tick`; render the
+Each frontend is thin: create a client, loop { `oca_client_tick`; render the
 model; translate input to intents }, stop.
 
-- **TUI (`client/tui/`, first):** a terminal cell grid — a channel sidebar (with
+- **TUI (`libs/octui/src/ocui/`, first):** a terminal cell grid — a channel sidebar (with
   unread counts and presence dots), a scrolling wrapped message pane, and an
   input line — built on
   **termbox2** (the cell grid + input) and **utf8proc** (Unicode width +
@@ -340,7 +340,7 @@ model; translate input to intents }, stop.
   reconnect, Ctrl+Q quit). There are no slash commands. A chat app's
   reflex is "type and hit Enter"; a modal/vim scheme taxes every message with an
   `i` first, so it's rejected. **Loop:** termbox2 on the main thread, draining
-  `oc_client` events each iteration and polling input with a short timeout
+  `oca_client` events each iteration and polling input with a short timeout
   (`tb_peek_event`, the "read events at frame start" shape); a wakeup fd on the
   client queue is a later optimization if idle cost ever matters. **Layout (v2,
   the lazygit/k9s idiom):** a header bar (workspace · you · presence · connection ·
@@ -357,7 +357,7 @@ model; translate input to intents }, stop.
   the arrow keys move a highlighted selection (there are no `j`/`k`
   bindings), Esc returns to the composer. On Channels, `s` cycles the section's
   sort (A–Z, recent, unread) and `f` its filter (all, unread, active)
-  (`OC_SB_SORT_*`/`OC_SB_FILTER_*`); ← folds the section under the cursor and →
+  (`OCA_SB_SORT_*`/`OCA_SB_FILTER_*`); ← folds the section under the cursor and →
   unfolds it, Enter on a section header toggles the fold, and `n` creates a
   channel. On the Messages
   panel, Enter opens an action menu (Reply in thread / Add reaction / on a poll,
@@ -382,7 +382,7 @@ model; translate input to intents }, stop.
   (type a shortcode name, Enter reacts with the real Unicode emoji, toggling).
   **Mouse + config:** the TUI enables mouse input (click a channel to open it or a
   member to message them, wheel to scroll the messages) and reads machine-local prefs from a
-  hand-edited config file (`client/tui/config.c`, created with commented defaults
+  hand-edited config file (`libs/octui/src/ocui/config.c`, created with commented defaults
   on first run): `$XDG_CONFIG_HOME/openchime/config` — else
   `~/.config/openchime/config` — on Linux/macOS, and
   `%LOCALAPPDATA%\openchime\config` on Windows, so each platform uses its own
@@ -392,14 +392,14 @@ model; translate input to intents }, stop.
   client_type)` settings bucket (a `client_settings` key/value table; wire
   `SET_CLIENT_SETTING` / `LIST_CLIENT_SETTINGS` / `CLIENT_SETTINGS`), layered
   *over* the machine-local file — a value in the daemon bucket wins, else the
-  file default stands. The core exposes it as `oc_client_set_setting` /
-  `oc_client_list_settings`, folding each snapshot into the model
-  (`oc_model_setting`); the `tui` bucket is separate from the `gui` one the
+  file default stands. The core exposes it as `oca_client_set_setting` /
+  `oca_client_list_settings`, folding each snapshot into the model
+  (`oca_model_setting`); the `tui` bucket is separate from the `gui` one the
   Win32 client identifies as, so
   frontends never step on each other. The TUI pulls the daemon bucket on connect
   and layers it over the machine-local `~/.config/openchime/config` file. Most
   display prefs are read-only there — editing the file is how they change — but
-  the TUI **does** write two things back, through `oc_client_set_setting`: its
+  the TUI **does** write two things back, through `oca_client_set_setting`: its
   sidebar sort, filter and collapse state, and its channel colours (`colors`,
   below). Which server you connect to
   (`workspace`) is deliberately machine-local and never synced.
@@ -409,7 +409,7 @@ model; translate input to intents }, stop.
   called out in red, since an operator should not have to read carefully to
   notice the daemon deleted files nobody approved individually. Owner/admin
   only; the daemon refuses a member's request rather than sending zeros. An
-  attachment reclaimed by age or pressure returns `OC_ERR_ATTACHMENT_GONE`,
+  attachment reclaimed by age or pressure returns `OCW_ERR_ATTACHMENT_GONE`,
   which the core renders as "no longer available" rather than a generic
   transfer error (REQ-215). The message list shows the same thing **in place**:
   the attachment metadata carries a `reclaimed` flag, so a tombstoned file
@@ -450,7 +450,7 @@ model; translate input to intents }, stop.
   and on the status line, and the launcher's "Summaries ready (n)" lists them:
   Enter opens one in its conversation, d dismisses it. One not made says why,
   and r asks again. Esc, or moving to another conversation, forgets it.
-  **Multiple workspaces (REQ-012–015):** the TUI holds **one `oc_client` per
+  **Multiple workspaces (REQ-012–015):** the TUI holds **one `oca_client` per
   signed-in workspace** (`g_ws`, capped at `MAX_WS`) and ticks *all* of them every
   frame, rendering only the active one — so a workspace you aren't looking at
   keeps receiving and counting unread, and the header shows an "N elsewhere"
@@ -518,20 +518,20 @@ model; translate input to intents }, stop.
     modal with your name, role, id, and presence; "Change display name" renames
     you (the daemon fans a `PROFILE_UPDATED` so every roster — and your own header
     — updates live); "Change password" opens the workspace's password page in the
-    browser (AUTH.md §8.10), where the old password is checked and the new one set;
+    browser ([AUTH.md](./AUTH.md) §8.10), where the old password is checked and the new one set;
     every device, this one included, then signs in again. "Active sessions"
     (each device signed in, with "Sign out" on every one but this;
     `REVOKE_SESSION`, REQ-182) and "Change email address" (a local account's
     own address, `SET_EMAIL`; it signs nobody in) are the Win32 client's; the
     TUI has neither. "Two-step sign-in" opens
     the workspace's page for setting up or turning off a TOTP second step the same
-    way (AUTH.md §8.6); the terminal client's launcher has it too.
+    way ([AUTH.md](./AUTH.md) §8.6); the terminal client's launcher has it too.
   - **admin / user management** — in the Win32 client only, a member menu's "Reset password…" (or with
     their two-step sign-in too; the menu widens to its longest item, measured
     in the text it is drawn in, so neither is cut) shows the reset to send them, copied to the
-    clipboard (`oc_model_reset_text`: the workspace, the code to enter on the
+    clipboard (`oca_model_reset_text`: the workspace, the code to enter on the
     sign-in card, and the page's link only where a CA vouches for the
-    certificate, since a tunnel's works on this computer alone; AUTH.md §2);
+    certificate, since a tunnel's works on this computer alone; [AUTH.md](./AUTH.md) §2);
     an owner's or admin's People pane lists removed members too, and right-click
     on one brings them back, with the reset to set a password (`ENABLE_USER`;
     the TUI has neither the reset nor the removed list); in both clients,
@@ -542,21 +542,21 @@ model; translate input to intents }, stop.
     asks for an email address where the workspace offers a browser sign-in — the
     invitation is bound to it, and the prompt says the address must be able to
     sign in with the workspace's provider, by name where the workspace's browser
-    sources say which (`oc_model_signin_provider`: a source id `google` is
+    sources say which (`oca_model_signin_provider`: a source id `google` is
     Google, `microsoft` Microsoft) — and, where it also has password accounts, a
     blank address mints a one-time token instead, and a number is how many may
     join by one shared link (`0` for no limit; REQ-026); a workspace with
     password accounts only asks the same without the address. Anything that is
-    not an address or a number (`oc_email_plausible`) keeps the prompt open and
+    not an address or a number (`ocw_email_plausible`) keeps the prompt open and
     says so. The invitation text
-    (`oc_model_invitation_text`: the workspace, how to sign in, the expiry, and
+    (`oca_model_invitation_text`: the workspace, how to sign in, the expiry, and
     the link to the daemon's web client where its pages open directly) is
     printed atop the roster, which opens on it.
   - **webhook management** — the channel menu's "Webhooks" overlays the focused
     channel's incoming webhooks; "Create webhook" mints one (the 32-byte token is
     shown once atop the overlay, like an invite) — REQ-170, CREATE/LIST_WEBHOOK.
     **Deleting a webhook is not surfaced**: the core exposes
-    `oc_client_delete_webhook` and the daemon handles `DELETE_WEBHOOK`, but the
+    `oca_client_delete_webhook` and the daemon handles `DELETE_WEBHOOK`, but the
     overlay is read-only, and its header still prints `(/webhook create <label>,
     /webhook rm <id>)`, commands that do not exist (both are known gaps).
   - **attachments** — the launcher's "Upload a file" streams a local file through
@@ -569,16 +569,16 @@ model; translate input to intents }, stop.
     (id, filename, mime, size), rendered as a `📎 name (size) #id` line.
     Text-only, so files are never rendered inline (REQ-140/141).
 
-  `oc_client_set_setting` **is called by both frontends** — the TUI persists
+  `oca_client_set_setting` **is called by both frontends** — the TUI persists
   its sidebar sort/filter/collapse and its channel colours through it and the
   Win32 client its preferences.
 
   `INVITE_TO_CHANNEL` and
-  `REMOVE_FROM_CHANNEL` are core entry points (`oc_client_channel_invite` /
+  `REMOVE_FROM_CHANNEL` are core entry points (`oca_client_channel_invite` /
   `_channel_kick`), and redeeming a workspace invitation is the sign-up page
-  (`oc_client_start_signin` with the invitation); the Win32 client surfaces all
+  (`oca_client_start_signin` with the invitation); the Win32 client surfaces all
   three.
-- **Windows (`client/gui/app/` over `client/gui/platform/win32/`):** the
+- **Windows (`libs/ocgui/src/ocg/` over `libs/ocgui/src/ocg/`):** the
   portable application (ARCH-80) for every surface (message transcript,
   sidebar, rails, **the composer**, every text field and every menu): an
   **SDL3 window and renderer**, primitives through **oc_gfx** (ARCH-107),
@@ -606,7 +606,7 @@ model; translate input to intents }, stop.
   "Hide from navigation" and "Customize navigation…". Home is always first and
   shown; Admin is listed only for an admin, and while it is hidden its alert
   badge is drawn nowhere on the rail. The arrangement is kept under its own key,
-  `rail`, in the GUI's synced bucket (`oc_rail_opts`, by the views' stable
+  `rail`, in the GUI's synced bucket (`oca_rail_opts`, by the views' stable
   names, so a build that adds or drops a view reads another's value without
   losing one), and written only once the account's settings have arrived. A
   hidden view stays reachable: the command palette has "Go to DMs", "Go to
@@ -693,7 +693,7 @@ model; translate input to intents }, stop.
   ready** closes the pane and lets it go on, and **Cancel** stops it; closing
   the pane is the same as Notify me. When one made while you were not watching
   is ready, a toast says so ("Your summary of #kudos (Today) is ready") with
-  **View**, and stays until it is opened or closed (`OC_FB_NOTICE`), which opens it beside its conversation; one not made says so with
+  **View**, and stays until it is opened or closed (`OCP_FB_NOTICE`), which opens it beside its conversation; one not made says so with
   **Try again**. Activity lists them with the sparkles icon; clicking one opens
   it. The pane scrolls; its back arrow or close
   forgets the summary, and so does moving to another conversation. The header's
@@ -701,8 +701,8 @@ model; translate input to intents }, stop.
   each citation (`summary.cite.<n>`) and each pickable day of the range card
   (`sumrange.day.<yyyymmdd>`, with `sumrange.prev`/`.next`) are buttons in the
   accessibility tree, invoked as a click.
-- **Linux GUI (`client/gui/app/` over `client/gui/platform/linux/`,
-  `make linux-gui`):** the **same portable client** (ARCH-80), the same
+- **Linux GUI (`libs/ocgui/`, its `.linux.c` platform sources,
+  `make build-gui`):** the **same portable client** (ARCH-80), the same
   sources as Windows and the web, over SDL3 built for Linux with both its
   video backends: Wayland first, and X11 through the same code, SDL choosing
   whichever the session offers. Not a GTK app: the client self-draws
@@ -711,8 +711,8 @@ model; translate input to intents }, stop.
   and `.desktop` files -- rather than any one desktop's API, so it holds under
   GNOME, KDE and the others. D-Bus is GLib's GIO, spoken directly; no
   libdbus, libnotify, ATK or libatspi. What each part of the platform contract
-  is here (`plat_linux.c`):
-  - **Text:** sdltext's FreeType backend (`sdltext/st_ft.c`, ARCH-106):
+  is here (`libs/ocgui/src/ocg/platform.linux.c`):
+  - **Text:** sdltext's FreeType backend (`libs/sdltext/src/st/sdltext.linux.c`, ARCH-106):
     families resolved by fontconfig (`system-ui` is the desktop's own UI
     font, ARCH-97), each run shaped by HarfBuzz, a code point the face lacks
     drawn from fontconfig's fallback.
@@ -723,7 +723,7 @@ model; translate input to intents }, stop.
     `.desktop` file in `$XDG_CONFIG_HOME/autostart`; `openchime://` links are
     a `.desktop` file in `$XDG_DATA_HOME/applications`, made the
     `x-scheme-handler` default in `mimeapps.list`. The session token is in the
-    keyring through libsecret (`client/shared/secret_libsecret.c`).
+    keyring through libsecret (`libs/ocplat/src/ocp/secret.linux.c`).
   - **The desktop:** the clipboard's files (`text/uri-list`), images and HTML
     are SDL's clipboard data; the file pickers are SDL3's dialogs, the
     portal's FileChooser; sign-in opens the default browser (`SDL_OpenURL`).
@@ -735,7 +735,7 @@ model; translate input to intents }, stop.
   - **Images:** JPEG, PNG and WebP decode through the daemon's hardened
     decoders (libjpeg-turbo, libspng, libwebp), GIF and BMP through
     `stb_image`, all behind ARCH-137's byte and pixel caps.
-  - **Notifications** (`client/shared/osnotify_linux.c`): the desktop's
+  - **Notifications** (`libs/ocplat/src/ocp/osnotify.linux.c`): the desktop's
     notification server, `org.freedesktop.Notifications`. A second for the
     same conversation replaces the first, a read conversation's is withdrawn
     (`CloseNotification`), the sound is the freedesktop sound theme's name,
@@ -743,7 +743,7 @@ model; translate input to intents }, stop.
     the conversation's `openchime://` link. The reply box is offered only
     where the server lists `inline-reply`. With no server, the client's own
     notification window carries on, as when Windows' chain runs out.
-  - **Accessibility** (`a11y_atspi.c`, ARCH-99): the published snapshot as
+  - **Accessibility** (`a11y.linux.c`, ARCH-99): the published snapshot as
     AT-SPI objects on the accessibility bus -- each item's name, role,
     extents and states (focused, selected), its automation id as the
     accessible id (REQ-290), the composer's text and caret through the Text
@@ -751,7 +751,7 @@ model; translate input to intents }, stop.
     announcements spoken through an announcement event. There is no system
     caret to place: assistive technology reads the caret from the Text
     interface.
-  - **Capture** (`client/core/media/cap_portal.c`): the camera and the screen
+  - **Capture** (`libs/ocav/src/ocv/capture.linux.c`): the camera and the screen
     through the Camera and ScreenCast portals, the frames read from the
     PipeWire stream the portal opens. The portal's own dialog picks the
     screen or window; a refused or dismissed request is the same "denied" as
@@ -781,7 +781,7 @@ model; translate input to intents }, stop.
   mirroring the accessibility tree, the credential store, notifications, file
   pickers and media capture. Nothing is installed: the browser loads it from the
   workspace. The application is the same sources as Windows over
-  `client/gui/platform/web/` (`make build/web/openchime.js`; checked by `make test`); the design is
+  `libs/ocgui/src/ocg/` (`make build/web/openchime.js`; checked by `make test`); the design is
   [WEB.md](./WEB.md).
 
 **Across the graphical frontends.** Win32 is the reference client (ARCH-82): it
@@ -796,39 +796,39 @@ is the person's to choose, in Preferences > Accessibility: the sender, the time,
 the reactions and the replies, each on or off, the text before or after the
 sender and the time, and whether a new message from someone else is read out
 as it arrives. One function builds every message's name from those settings
-(`client/core/spoken.c`); the defaults read as the client always has, "<who>,
+(`libs/ocapp/src/oca/spoken.c`); the defaults read as the client always has, "<who>,
 <when>: <text>", with arrivals announced. The settings are synced with the other
 preferences. The recording and sharing bars are
 windows of their own, so each is served as its own small tree (`recbar`,
 `sharebar`: the line as Text, the buttons invokable). Rich text and its toolbar
-(**REQ-220**, ARCH-100) are a shared parser in `shared/richtext.c` plus sdltext
+(**REQ-220**, ARCH-100) are a shared parser in `libs/octext/src/oct/richtext.c` plus sdltext
 byte ranges. Each platform has its own screen capture for sharing in calls; the
 codec and the transport are in the core (REQ-161, [CALLS.md](./CALLS.md) §6).
 
 ## 4. The wire layer (reused, already tested)
 
-The core links `shared/protocol.c` (every `oc_encode_*`/`oc_decode_*` for both
-directions exists), `shared/tls.c` (client TLS and verification), `shared/framebuf.c`
-(reassembly), and `shared/sock.h` (POSIX/Winsock shim). The wire sequence is
-PROTOCOL.md §3–§6 and the §10 state machine. **Trust (ARCH-10,
+The core links `libs/ocwire/src/ocw/protocol.c` (every `ocw_encode_*`/`ocw_decode_*` for both
+directions exists), `libs/ocnet/src/ocn/tls.c` (client TLS and verification), `libs/ocwire/src/ocw/framebuf.c`
+(reassembly), and `libs/ocnet/src/ocn/sock.h` (POSIX/Winsock shim). The wire sequence is
+[PROTOCOL.md](./PROTOCOL.md) §3–§6 and the §10 state machine. **Trust (ARCH-10,
 [TLS.md](./TLS.md)):** a daemon's certificate must chain to a trusted root —
 built in, or the operating system's (`OPENCHIME_EXTRA_CA` is a daemon setting,
 for its own outbound TLS; no client reads it) — and name the
 workspace. One that does not is accepted only if the workspace's `.well-known`
 publishes its fingerprint, if the person has trusted it, or if the daemon is on
-loopback (`client/core/net.c:cert_judge`). Otherwise the attempt ends with
-`OC_EV_CERT_UNTRUSTED` carrying its fingerprint (`model->cert_fp`, `cert_changed`,
-`cert_seq`), and the net thread waits: `oc_client_trust_cert` keeps it with the
-workspace's credential (`oc_store_save_pin`, §5) and connects again at once; a
-retry (`oc_client_reconnect`) connects again and asks again, the way back for
+loopback (`libs/ocapp/src/oca/net.c:cert_judge`). Otherwise the attempt ends with
+`OCA_EV_CERT_UNTRUSTED` carrying its fingerprint (`model->cert_fp`, `cert_changed`,
+`cert_seq`), and the net thread waits: `oca_client_trust_cert` keeps it with the
+workspace's credential (`oca_store_save_pin`, §5) and connects again at once; a
+retry (`oca_client_reconnect`) connects again and asks again, the way back for
 someone who declined. The sign-in probe judges the same way before anything is
-typed (`oc_net_probe_ex`, `OC_PROBE_UNTRUSTED`); both carry the certificate
-itself as well as its fingerprint (`oc_cert_seen`, `model->cert_der`). The
+typed (`oca_net_probe_ex`, `OCA_PROBE_UNTRUSTED`); both carry the certificate
+itself as well as its fingerprint (`oca_cert_seen`, `model->cert_der`). The
 question takes the shape security prompts share — the Remote Desktop and browser
 warnings, and the research behind Chrome's: a title saying what is wrong ("Can't
 verify this server's identity", or "This server's identity has changed" with a
 stronger icon), the fingerprint as an administrator's tools print it (upper case,
-colons: `oc_fingerprint_format`), and the safe answer as the default — Enter
+colons: `oca_fingerprint_format`), and the safe answer as the default — Enter
 declines. The Win32 client asks in a `confirm()` on the modal frame, over the
 sign-in card too: **Don't connect** is the primary, **Trust and connect** the
 danger button on the far left, with **Copy fingerprint** and **View certificate**
@@ -839,28 +839,28 @@ the workspace on screen after it. Both
 ask about a question that came before they first looked, as one does for a
 workspace connected at start-up. A trusted certificate that
 is replaced is shown as a change, not taken on the old trust; a CA-issued one
-replaces the trust, which is forgotten (`oc_store_clear_pin`).
+replaces the trust, which is forgotten (`oca_store_clear_pin`).
 
 ## 5. Local store
 
 The core **stores nothing locally beyond credentials** (ARCH-88/REQ-201). There is
-no database and no file: `client/core/store.c` is a thin front for the OS
+no database and no file: `libs/ocapp/src/oca/store.c` is a thin front for the OS
 credential store (in the web client, the origin's `localStorage`, unencrypted:
-`client/gui/platform/web/secret_mem.c`), holding one entry per workspace with the session token, the
+`libs/ocplat/src/ocp/secret.web.c`), holding one entry per workspace with the session token, the
 trusted certificate (if any), and the book fields (typed address, account,
 last-used). Because there
 is one credential per workspace, **enumerating the credential store is the
-workspace book** (`oc_secret_each`), and "forget" is a single delete. **The
-entry is keyed by the workspace as named** (`oc_workspace_key`: its domain,
+workspace book** (`ocp_secret_each`), and "forget" is a single delete. **The
+entry is keyed by the workspace as named** (`oca_workspace_key`: its domain,
 lowercased, with the port only if one was typed; an IPv6 address in its
 canonical spelling, bracketed) — not by the address resolution
 produced, which is an answer and can change: an SRV record moves, two names share a
 front door, and the trust and the session belong to the name a person trusted. An
 entry an earlier client filed under `host:port`, or under whatever was typed, is
-moved to the key the first time it is found (`oc_store_adopt`) — token with its
+moved to the key the first time it is found (`oca_store_adopt`) — token with its
 owner, trust, device key and book fields together, never overwriting what the
 name already holds. **Remember me** governs the session, not the trust: off
-(`oc_client_start_opts`), no token, account, device key or switcher entry is kept,
+(`oca_client_start_verified`), no token, account, device key or switcher entry is kept,
 and a certificate the person trusted still is — it is not a secret, and without it
 they would be asked about the same certificate every time (ARCH-10).
 
@@ -868,20 +868,20 @@ they would be asked about the same certificate every time (ARCH-10).
 and answers at the former one for a while; a self-hosted workspace first added by
 its IP address is given a name by central, and answers at both. Its daemon says
 where it is now (`WORKSPACE_ADDRESS`); when that is another key, the net thread moves what is kept
-to it (`oc_workspace_move`, which adopts as above), shows the new address in the
-book, and names it on the next connection. `OC_EV_WORKSPACE_MOVED` carries the new
+to it (`oca_workspace_move`, which adopts as above), shows the new address in the
+book, and names it on the next connection. `OCA_EV_WORKSPACE_MOVED` carries the new
 key, and the model says so in the status line.
 
 **A refused session is `signed_out`, not an error.** When a stored or reconnecting
 session is refused and there is no credential to fall back on, the core drops the
-dead token, raises `OC_EV_SIGNED_OUT` and stops; the model's `signed_out` is set
+dead token, raises `OCA_EV_SIGNED_OUT` and stops; the model's `signed_out` is set
 until the next successful sign-in. Both frontends answer it by opening that
 workspace's sign-in with the workspace filled in — over another live workspace
 where there is one — and neither starts a browser sign-in unasked.
 
   **There is no plaintext fallback** on a native client (the web client's store
   is `localStorage` itself, base64 and not encrypted). Where no store exists — headless, no D-Bus,
-  a locked keychain — `oc_store_save_session`/`load_session` simply do nothing, so
+  a locked keychain — `oca_store_save_session`/`load_session` simply do nothing, so
   that machine keeps no session and the user signs in again next launch. Opening a
   store also **erases any `state.db` an older build left behind**, so upgrading
   costs one re-sign-in (and a self-signed daemon's certificate asked about again)
@@ -897,7 +897,7 @@ rather than leaving a plaintext credential
   credential, so without this a client told to sign in as somebody else rode in
   on whoever signed in last: the credential it was handed was never consulted,
   and the second person on a machine simply *was* the first. It is written only
-  by `oc_store_save_session`, in the same write as the token, and cleared with
+  by `oca_store_save_session`, in the same write as the token, and cleared with
   it. It is deliberately **not** the book's account below, which any frontend
   writes before it knows whether the sign-in worked — reading that one instead is
   exactly the bug, and it looks like a fix until two people share a machine;
@@ -911,7 +911,7 @@ rather than leaving a plaintext credential
   the workspace, made on the first call and forgotten with the session on sign
   out. It is the most secret thing here, and here for the token's reason: this is
   the one place the client keeps anything;
-- the **private-DM peers** (PRIVATE-DM.md §5) — for each person this account has
+- the **private-DM peers** ([PRIVATE-DM.md](./PRIVATE-DM.md) §5) — for each person this account has
   had an encrypted DM with, their user id and a fingerprint of the device key
   they used, so a later handshake with another key is noticed.
 
@@ -955,7 +955,7 @@ no offline reading of history, and a queued message dies with the process.
 **In-session auto-reconnect (REQ-100/101).** The net thread runs one
 connection after another in a loop: it captures the `session_token` from
 `AUTH_OK`, and on an unexpected drop it silently re-authenticates with that token
-(`OC_AUTH_SESSION` — no password) under exponential backoff, then
+(`OCW_AUTH_SESSION` — no password) under exponential backoff, then
 `BACKFILL_REQUEST`s each known channel from its last-seen message id to recover
 anything missed while offline. The in-memory model is preserved across the blip
 (replays dedup on the high-water mark), so a reconnect is invisible beyond a
@@ -966,28 +966,28 @@ daemon and asserts the client re-auths, keeps its history, and can send again.
 While backing off, the status line counts the wait down (`Connection lost:
 reconnecting in Ns…`; the TUI appends its own `(Ctrl+R to retry now)`, since a
 keybinding belongs to a frontend and not the shared core), and
-`oc_client_reconnect` (bound to
+`oca_client_reconnect` (bound to
 `Ctrl+R` in the TUI) cuts the current sleep short to retry immediately.
 
 **Cross-restart reconnect (via the §5 store).** The net thread
 pre-loads a still-valid stored token and any certificate the person trusted, so the
-*first* connect after a relaunch already uses `OC_AUTH_SESSION` — no password
+*first* connect after a relaunch already uses `OCW_AUTH_SESSION` — no password
 prompt. A rejected token (expired/revoked) is dropped and the workspace is
 `signed_out` (§5); logging out clears the stored token.
 
 **The offline outbox (REQ-102)** is §5's. **One outbox per connection**, and so one count
-per connection: `oc_net_outbox_pending` answers for the `oc_net` it is given, and
+per connection: `oca_net_outbox_pending` answers for the `oca_net` it is given, and
 a frontend with several workspaces signed in adds them up (the Win32 quit prompt
 does). A single global written by every net thread would make the answer
 whichever thread published last — a workspace holding unsent messages reporting
 none, which is exactly the case the prompt exists for.
 
-**Workspace resolution (REQ-010/011,** `client/core/resolve.c`**).** A
+**Workspace resolution (REQ-010/011,** `libs/ocapp/src/oca/resolve.c`**).** A
 user-typed workspace — a full domain (`chat.acme.com`) or a bare
 name (`acme`, which gets the service suffix — or, in development mode,
 `$OPENCHIME_DEV_SUFFIX` — appended) — resolves by plain DNS: SRV (`_openchime._tcp.<domain>`) first; else the
 domain at 443, unless `https://<domain>/.well-known/openchime` names a `port`
-(and, optionally, a certificate `fingerprint`, TLS.md). A resolution failure is a distinct status, so the
+(and, optionally, a certificate `fingerprint`, [TLS.md](./TLS.md)). A resolution failure is a distinct status, so the
 TUI tells "workspace not found" apart from "could not reach the server" (connect)
 and "auth failed" (login). The TUI accepts `<workspace>` (resolved) or a raw
 `<host> <port>` (dev/local); an explicit `:port` on the workspace
@@ -997,23 +997,23 @@ as typed** — `192.0.2.7`, `192.0.2.7:8443`, `[2001:db8::7]`,
 no SRV query, no DNS lookup and no `.well-known` request, so a client on an
 air-gapped network contacts its daemon and nothing else. The address is kept in
 one spelling (`inet_ntop`'s), which is also its credential-store key, and text
-that shows a host and port (`oc_hostport`) brackets an IPv6 one. Loopback
-(`oc_addr_is_loopback`) is `127.0.0.0/8`, `::1` in any spelling, an
+that shows a host and port (`oca_hostport`) brackets an IPv6 one. Loopback
+(`oca_addr_is_loopback`) is `127.0.0.0/8`, `::1` in any spelling, an
 IPv4-mapped `127.x` and `localhost`. The Win32 sign-in form's advanced mode
 takes a bracketed IPv6 address as an address, as it does an IPv4 one. Outside
 advanced mode the form shows the suffix beside its workspace field only while
 what is typed would get it — nothing yet, or a bare name — and never beside an
 address, a `:port`, a dotted name or `localhost`
-(`oc_workspace_takes_suffix`).
+(`oca_workspace_takes_suffix`).
 
 **The local login box (REQ-020 local mode).** With no credential and no
 stored session token, the TUI shows a modal **Sign in** dialog — the workspace
-and *Remember me*, **no password** (AUTH.md §8.10). Enter signs in to local
+and *Remember me*, **no password** ([AUTH.md](./AUTH.md) §8.10). Enter signs in to local
 accounts with a **device code** (§8.11); Ctrl+B takes the workspace's browser
 source where it has one. A direct connection's provider needs a browser on the
 same machine, since its answer comes back to this machine's loopback; a terminal
 without one signs in to a local account by device code. The code's screen shows where to go and the code, the
-URL as a QR code (`tuikit/tk_qr.c`, qrcodegen, half blocks, light modules on a dark
+URL as a QR code (`libs/tuikit/src/tk/qr.c`, qrcodegen, half blocks, light modules on a dark
 ground, xterm colours 7 on 8) where the terminal has room,
 the daemon's fingerprint where the browser will warn about its certificate, and
 the time left; it also opens the page where there is a desktop to open it on,
@@ -1028,20 +1028,20 @@ tell auth-failure from unreachable.
 
 ## 7. Build
 
-The core + TUI build on the host (`make build/openchime-tui`, linking `client/core/*.c` +
-`client/tui/*.c` + `tuikit/*.c` + `shared/*` + `third_party/utf8proc/utf8proc.c`, with
+The core + TUI build on the host (`make build/openchime-tui`, linking the archives of
+`libs/ocapp`, `libs/octui`, `libs/tuikit` and the wire submodules, and `external/utf8proc`, with
 `termbox2.h` compiled `TB_IMPL` in one TU), like the daemon — no cross-compile,
 no container, no external build system. termbox2 and utf8proc are **vendored as
-committed single-file source** in `third_party/` (like jsmn, pinned to termbox2
+committed single-file source** in `external/` (like jsmn, pinned to termbox2
 v2.5.0 / utf8proc v2.11.3), both MIT, so local and CI share identical sources with
 no transitive dependencies of their own (ARCH-75); the TUI's one optional
 system link is libsecret-1, for the keyring, where `pkg-config` finds it. The GUI is one application
-(`client/gui/app/`) compiled over a platform directory: `make build`
-cross-compiles it with the pinned llvm-mingw over `client/gui/platform/win32/`
-and the SDL3 and mbedTLS built for Windows; `make linux-gui` builds the same
-sources natively over `client/gui/platform/linux/`, with SDL3 built for Linux
-(`scripts/build/sdl3_linux.sh`) and the system packages it needs
-(DEVELOPMENT.md, "The Linux GUI"), and a macOS build will be the same sources
+(`libs/ocgui/`) compiled with its platform's sources: `make build`
+cross-compiles it with the pinned llvm-mingw over the `.win32.c` sources
+and the SDL3 and mbedTLS built for Windows, and builds the same
+sources natively over the `.linux.c` sources, with SDL3 built for Linux
+(`tools/build/sdl3_linux.sh`) and the system packages it needs
+([DEVELOPMENT.md](./DEVELOPMENT.md), "The Linux GUI"), and a macOS build will be the same sources
 over its own platform directory. Release artifacts
 come from CI/CD, never a dev machine.
 The web build (`make build/web/openchime.js`, [WEB.md](./WEB.md)) fetches its pinned Emscripten and
@@ -1053,11 +1053,32 @@ native trees.
 The rules and the surfaces of the portable GUI (§3, Windows, Linux and the web) that a
 change to it has to keep.
 
+### Components
+
+`libs/ocgui/src/ocg/` is one component per feature ([STRUCTURE.md](../STRUCTURE.md) §4), each a header
+that declares only what other components use and a source (with parts where a feature
+has several: `composer.table.c`, `workspaces.signin.c`). They sit in layers, and a
+component uses only its own layer's components below it and the layers under it --
+never one above, so there is no cycle (`tools/policy/structure.sh` checks it):
+
+| Layer | Components |
+|---|---|
+| The platform | `platform`, `gfx`, `theme`, `typeface`, `motion`, `a11y`, `keys`, `harness` |
+| The base | `ui` (the shared state, the scale, the clock, invalidation, and the hooks below), `crash`, `draw` (primitives, text, glyphs, icons, avatars, the image cache), `field`, `history`, `feedback`, `menu`, `modal` (the frame, forms, confirm), `reactions`, `emoji`, `msgtext` (a message laid out and drawn, for every view that shows messages) |
+| The features | `composer` (and its parts: dictation, New message, the poll composer, send later, the table editor, the upload tray, video messages), `calls`, `bars`, `transcript`, `thread`, `sidebar`, `header`, `palette`, `search`, `members`, `dms`, `files`, `activity`, `summary`, `status`, `reminders`, `jumpcal`, `prefs`, `shortcuts`, `about`, `admin`, `messagemenu`, `voice`, `lightbox`, `notify`, `toasts`, `workspaces` (and `workspaces.signin`), `wsmgr` -- a feature uses another only one way: never one that uses it |
+| The program | `access`: the window's accessibility tree, published after every frame (ARCH-99); `dispatch` (and `dispatch.modal`): what only the program may do -- the command dispatch, the modal frame's dispatch, opening a conversation, changing workspace -- registered by `main()`; and `main.c`: `main()`, the loop, the inbox and the window's events, the click and key dispatch, `paint()`, and the test harness |
+
+A feature that needs something only `main.c` can do -- open another feature's dialog,
+run a command, change the conversation, quit -- calls the base's entry point for it
+(`ocg_ui_command`, `ocg_ui_select_channel`, `ocg_ui_modal_enter`, ...), which reaches
+`main.c` through the hook table (`ocg_ui_main_hooks()`) that `main()` fills before
+anything runs. Nothing calls up into `main.c` directly.
+
 ### The text fields are drawn (every platform)
 
 The find, search, files-search and people boxes, the palette, the emoji
 search, the sign-in fields, the status card's field, the summary range's two
-dates and a form's fields are **drawn fields** (`field` in `app.c`): a UTF-8
+dates and a form's fields are **drawn fields** (`ocg_field`, `libs/ocgui/src/ocg/field.h`): a UTF-8
 buffer with a caret and a selection, measured and hit-tested through sdltext,
 drawn into the rect the view hands it, with a placeholder, a password mode,
 a multi-line mode for a form's description, an IME composition shown inline,
@@ -1139,9 +1160,9 @@ bar. The sign-in card has no bar.
 
 The field replaces the Files and People views' own boxes and the search
 overlay's query box. What it searches, and what it says while empty, is one
-function in the client core (`oc_model_search_target`): in a channel, "Search
+function in the client core (`oca_model_search_target`): in a channel, "Search
 #name", its messages only; in a DM or group DM, "Search" and its names, its
-messages only, by the conversation's id (`SEARCH`'s `channel_id`, PROTOCOL.md
+messages only, by the conversation's id (`SEARCH`'s `channel_id`, [PROTOCOL.md](./PROTOCOL.md)
 §5.11); in an end-to-end DM, which the server cannot search, "Search messages",
 everywhere; in Files, "Search files", filtering as you type; in People,
 "Search people", the same; anywhere else, "Search messages", everywhere.
@@ -1157,9 +1178,9 @@ under the field: **From** (a picker of everyone by display name, Anyone first),
 **In** (a picker of your channels, Anywhere first), a box each for Files,
 Links, Images and Videos, and **After**, **Before** and **On** date fields
 (YYYY-MM-DD, resolved in your own timezone as typed dates are). The query text
-is the only model: the panel is drawn each frame from `oc_searchq_parse` of the
+is the only model: the panel is drawn each frame from `oct_searchq_parse` of the
 field's text, and each control writes its one operator back through
-`oc_searchq_set` (shared/searchq.c) and runs the search again in its order and
+`oct_searchq_set` (libs/octext/src/oct/searchq.c) and runs the search again in its order and
 its conversation, so a choice in the panel and the same operator typed give the
 same `SEARCH`. A name with a space is written quoted; On replaces After and
 Before, and either of those replaces On. From the field, Tab moves into the
@@ -1172,8 +1193,8 @@ and Escape closes the results. Each control is published as
 
 ### Shortcuts belong in the message loop, not a window proc
 
-`SHORTCUTS[]` in app.c drives **both** the sheet (Ctrl+/) and the keys, and
-`accel_dispatch()` runs from the message loop before any window sees the message.
+The shortcut table in `shortcuts.c` drives **both** the sheet (Ctrl+/) and the keys, and
+`ocg_shortcuts_accel_dispatch()` runs from the message loop before any window sees the message.
 
 This is not tidiness. When the text fields were native children, the main
 window almost never had focus, and a native child consumed what it did not
@@ -1206,13 +1227,13 @@ focus.
 
 ### Modals: one frame, explicit commit
 
-Every modal is drawn by `modal_frame()` (app.c) from an `oc_modal_spec`. The
+Every modal is drawn by `ocg_modal_frame()` (`modal.c`) from an `ocg_modal_spec`. The
 frame owns the scrim, the card, the title bar with its close button, the footer
 rule and the button row; a caller draws only content and decides none of that.
 One frame, four callers:
 
-- a dialog card is an `oc_modal_spec`,
-- a middle-column pane uses **`pane_header()`** instead — its own header with a
+- a dialog card is an `ocg_modal_spec`,
+- a middle-column pane uses **`ocg_draw_pane_header()`** instead — its own header with a
   real ✕ and no modal furniture, because a pane is not a modal: it fills the
   middle column and the rest of the app stays live beside it,
 - a typed form is `form_dialog()` **on the frame** (below),
@@ -1331,7 +1352,7 @@ its base, and the workspace's own emoji are not offered.
 **The picker leads with the emoji you use** (REQ-265). With nothing searched,
 it opens on a "Frequently used" row before "This workspace" and the
 catalogue: the emoji used last, then the rest by how often, at most ten
-(`oc_emoji_usage_rank`, `client/core/complete.c`). A pick that goes into the
+(`oca_emoji_usage_rank`, `libs/ocapp/src/oca/complete.c`). A pick that goes into the
 composer or adds a reaction counts; taking a reaction back, a status emoji, a
 quick-reaction slot, the quick-reaction strip and a typed `:shortcode:` do
 not. The usage is kept under its own settings key, `emoji.frequent`, in the
@@ -1342,7 +1363,7 @@ workspace still has it and never in a quick-reaction slot's picker. Up to 24
 are kept, counts halve past 99, and nothing is written until the account's
 settings have arrived, so a pick at start cannot overwrite them.
 `Ctrl+Shift+\` opens the emoji picker to react to the conversation's newest
-message (`oc_model_last_reactable`: not a deleted one, not a call event), as
+message (`oca_model_last_reactable`: not a deleted one, not a call event), as
 the reference client binds it.
 
 **A time is never typed either.** Pause notifications' custom end time is a
@@ -1454,7 +1475,7 @@ and follows the account; DPI belongs to the display. There is no per-window zoom
 size of its own is rebuilt by `scale_apply`.
 
 **Reduce motion is Off, On or Follow system (REQ-269).** Follow system is the
-default and asks the platform (`oc_plat_reduce_motion`: Windows' "Show
+default and asks the platform (`ocg_plat_reduce_motion`: Windows' "Show
 animations", `SPI_GETCLIENTAREAANIMATION`; a browser's
 `prefers-reduced-motion`) at start and whenever the window gains focus, so a
 change made in the system's settings is followed without a restart; an
@@ -1465,27 +1486,27 @@ track keeps one strength and carries no sweeping light, and the done tick
 appears whole; and the caret of the message box, the drawn fields and the To:
 box is lit for as long as its field has focus instead of blinking. The system
 caret assistive technology follows is unchanged: it is never shown (ARCH-99).
-The arithmetic is `client/gui/app/motion.c`, one function per moving thing, so
+The arithmetic is `libs/ocgui/src/ocg/motion.c`, one function per moving thing, so
 `make test` asserts the reduced case beside the moving one. The choice is kept
 with the other preferences in the account's bucket under `M:` (0 Off, 1 On,
 2 Follow system), reverts on Cancel and returns to Follow system on Reset.
 
 **High contrast is Off, On or Follow system (REQ-262)**, the row after Theme.
-Follow system is the default and asks the platform (`oc_plat_high_contrast`:
+Follow system is the default and asks the platform (`ocg_plat_high_contrast`:
 Windows' high contrast, `SPI_GETHIGHCONTRAST`'s `HCF_HIGHCONTRASTON`; a
 browser's `prefers-contrast: more`) at start, whenever the window gains focus
 and on `SDL_EVENT_SYSTEM_THEME_CHANGED`; an unknown answer reads as off, and
 the palette is re-applied (`palette_changed`) only when the answer moves. It is
 a switch beside the mode, not a third mode: light or dark still follows the
-Theme row. On, `client/gui/app/theme.c` copies one of two fixed palettes,
+Theme row. On, `libs/ocgui/src/ocg/theme.c` copies one of two fixed palettes,
 `HC_DARK` or `HC_LIGHT`, in place of the mode's palette and the colour scheme,
 the derived selection tint included; the scheme row says it does not apply,
 and a scheme picked meanwhile is kept and takes effect when high contrast goes
 off. In both palettes every text ink (TEXT, MUTED, FAINT, ACCENT, DANGER)
 clears 7:1 against every surface it is drawn on and every control ink
-(BORDER, ACCENT_DIM, ONLINE, AWAY, NOTICE) 4.5:1, which `tests/test_theme.c`
+(BORDER, ACCENT_DIM, ONLINE, AWAY, NOTICE) 4.5:1, which `tests/test/theme.c`
 asserts from the tables. A label or icon on an accent, accent-dim or danger
-fill is drawn in its own token, `OC_COL_ON_ACCENT`, never a literal white:
+fill is drawn in its own token, `OCG_COL_ON_ACCENT`, never a literal white:
 white in the ordinary palettes, black in the dark high-contrast one, where no
 accent light enough to read on black can carry white at 7:1. The choice is
 kept with the other preferences under `H:` (0 Off, 1 On, 2 Follow system;
@@ -1497,10 +1518,10 @@ reverts it, and returns to Follow system on Reset.
 The workspace menu's **About OpenChime** (and the palette's) is a small dialog
 with three rows: the client's build id and platform (`dev (web)`,
 `74359c0 (Windows)`), the daemon's build id, and the protocol version. The
-daemon's comes from `SERVER_BUILD` at sign-in (PROTOCOL.md §4.3c), held in the
+daemon's comes from `SERVER_BUILD` at sign-in ([PROTOCOL.md](./PROTOCOL.md) §4.3c), held in the
 model as `server_build`; it reads "not connected" when signed out and "not
 reported (an older daemon)" from a daemon that predates the frame. A build is
-the short commit it was compiled from (`shared/build_id.h`, UPGRADING.md); a
+the short commit it was compiled from (`libs/ocwire/src/ocw/build_id.h`, [UPGRADING.md](./UPGRADING.md)); a
 release number is a label on a build and is not in either binary, so the build
 is what is shown. **Copy** puts the whole as one line on the clipboard --
 `OpenChime client <build> (win32), server <build>, protocol <n>` -- for pasting
@@ -1512,11 +1533,11 @@ into a report.
 beside it, and a button on the About card. It turns the card into the notes of
 the release this client is: the control plane writes them once from what the
 release shipped, and the client asks its own daemon for them by its build id
-(`oc_client_get_release_notes`, `RELEASE_NOTES_GET`, PROTOCOL.md §5.16r). The
+(`oca_client_get_release_notes`, `RELEASE_NOTES_GET`, [PROTOCOL.md](./PROTOCOL.md) §5.16r). The
 daemon asks central with its workspace credential, a signed `GET` to
 `<OPENCHIME_ENROLL_URL's origin>/v1/workspace/releases/build/<build id>`, and
 keeps the answer six hours; no client reaches central, and no request crosses
-origins. The notes (`client/core/releasenotes.{h,c}`) are the release's number,
+origins. The notes (`libs/ocapp/src/oca/releasenotes.{h,c}`) are the release's number,
 date and sections of items, each with its link. The card says "Loading…" while
 it asks -- the window never waits on it -- then "What's new in release N", its
 date and each section's items; an item with a link opens it in the browser.
@@ -1529,7 +1550,7 @@ build ("dev") is never asked about -- and a fetch that fails or times out says
 ### What the window says, and where (REQ-263)
 
 Each kind of message has one surface, decided by what it is
-(`client/shared/feedback.{h,c}`, which holds the state with time passed in; the
+(`libs/ocplat/src/ocp/feedback.{h,c}`, which holds the state with time passed in; the
 GUI only draws it):
 
 - **A confirmation** the screen does not already show (copied, saved, marked
@@ -1566,7 +1587,7 @@ each toast's action and close are published for UI Automation.
 
 ### Badges, and notifications that leave when read (REQ-138)
 
-**Two tiers, everywhere a conversation is counted** (`oc_model_badge`): a
+**Two tiers, everywhere a conversation is counted** (`oca_model_badge`): a
 **count** for what is about you — a mention, a keyword, a priority person, and
 in a direct message every message, since all of it is to you — and for any other
 unread only the conversation's name in bold (the dot every chat client uses).
@@ -1577,7 +1598,7 @@ name says "N for you" or "unread".
 
 **A notification leaves when its conversation is read.** Every conversation the
 OS is showing a notification for is withdrawn from the Notification Center
-(`oc_osn_withdraw`) once its unread is gone — read here, or on another device,
+(`ocp_osn_withdraw`) once its unread is gone — read here, or on another device,
 since that read reaches this model too — so the Notification Center, the badge
 and the app agree. A busy conversation's notifications chime at most once every
 five seconds; the rest arrive silently. A notification is raised for any
@@ -1651,7 +1672,7 @@ member defaults are its configuration (ARCH-127), shown read-only. Where a level
 the person's has turned a kind off, the row says which ("this server sends no
 email", "your workspace has turned this off") rather than disappearing. A link
 in a notification email opens the app at a workspace, conversation and message
-(EMAIL.md §7). Each is specified here as it is built; the design is
+([EMAIL.md](./EMAIL.md) §7). Each is specified here as it is built; the design is
 [EMAIL.md](./EMAIL.md).
 
 ### Images: a preview at the size drawn, and how a file comes in
@@ -1673,7 +1694,7 @@ the one SDL application:
 - **Drop** files on the window (`SDL_EVENT_DROP_FILE`): each goes into the open
   conversation's tray, as a picked file does.
 - **Paste** (Ctrl+V; ⌘V in a browser on a Mac): copied files paste as
-  themselves; an image copied from any other program (`oc_plat_clipboard_image`)
+  themselves; an image copied from any other program (`ocg_plat_clipboard_image`)
   pastes as an image named `pasted-image-YYYYMMDD-HHMMSS.<ext>`, held in memory
   and uploaded from there, never written to disk (ARCH-88).
 
@@ -1682,11 +1703,11 @@ and it attaches by path.
 
 ### Agents: administration and the tag
 
-**Administration** is an owner's or an admin's (REQ-321, docs/details/MCP.md §3.1):
+**Administration** is an owner's or an admin's (REQ-321, [docs/details/MCP.md](./MCP.md) §3.1):
 
 - **The graphical client:** Admin, **Agents**. New agent asks for a name, its
   first token's name and its scopes, each a checkbox with its description
-  (`shared/scopes.h`). A token is shown once, with its scopes and their
+  (`libs/ocwire/src/ocw/scopes.h`). A token is shown once, with its scopes and their
   descriptions, a Copy button and Done, which wipes it from memory. Each agent
   has Tokens (name, scopes, when made, when last used and from where, never the
   token; New token and Revoke) and Remove. Remove and Revoke ask first.
@@ -1711,7 +1732,7 @@ profile offers no Message, Mute or Block.
 ### Links
 
 An `openchime://` link opens a conversation, and a line in it, in the app. It
-comes in two forms (`client/core/permalink.h`):
+comes in two forms (`libs/ocapp/src/oca/permalink.h`):
 
 - **A copied permalink**, `openchime://<host>/c/<channel>[/m/<message>]`, names
   its workspace by the address it was copied from. It opens in the workspace
@@ -1719,7 +1740,7 @@ comes in two forms (`client/core/permalink.h`):
   workspace it is for and asks you to switch to it first.
 - **An email link**, `openchime://w/<audience>/c/<channel>[/m/<message>][/t/<thread>]`,
   names its workspace by its **audience id** with OpenChime's services: the id
-  the daemon gives a signed-in client in `WORKSPACE_INFO` (PROTOCOL.md §4.3a),
+  the daemon gives a signed-in client in `WORKSPACE_INFO` ([PROTOCOL.md](./PROTOCOL.md) §4.3a),
   which the app keeps beside the workspace in its book (`store.h`). The app
   opens the workspace this device is signed into, or remembers, with that id:
   the one open now, or another, switched to and the link followed there once it
@@ -1730,7 +1751,7 @@ comes in two forms (`client/core/permalink.h`):
 
 A link arrives by a click (a message's link, a toast) or on the command line, as
 the first argument or after `--open`; the web client takes it as `?open=`
-(WEB.md). One that arrives before there is anything to open it into waits until
+([WEB.md](./WEB.md)). One that arrives before there is anything to open it into waits until
 the workspace is signed in.
 
 ### Two standing UI rules
@@ -1757,7 +1778,7 @@ only its colour** (REQ-122): online is a filled disc, away a half-filled disc
 (the left half filled, inside a ring of the away colour), offline a ring, and
 do-not-disturb a crescent, whatever the presence under it. Green against amber
 is the pair red-green colour blindness confuses, so the colour only repeats
-what the shape already says. `oc_presence_mark()` (`theme.c`) decides the
+what the shape already says. `ocg_presence_mark()` (`theme.c`) decides the
 shape in one place and `draw_presence_dot_dnd()` draws whatever it returns, so
 the sidebar, the members pane, avatars, menus and the profile all agree.
 
@@ -1776,7 +1797,7 @@ and "All caught up" when the Unreads chip did, because "you have none of these" 
 an empty list gives the same silence to both.
 
 **A `#channel` in a message is a link.** The completer inserts `#name`
-(`client/core/complete.c`); `oc_chanref_scan` in `shared/mention.c` reads it back
+(`libs/ocapp/src/oca/complete.c`); `oct_chanref_scan` in `libs/octext/src/oct/mention.c` reads it back
 — beside the `@` scanner, because the two are one text rule and the way a rule
 drifts is by being written down twice. The transcript styles a reference like a
 mention and opens the conversation on release, the way a URL opens a browser.
@@ -1815,7 +1836,7 @@ set. Consequences worth knowing before touching it:
   picker (several at once), dropping files on the window, pasting, and the Files
   view's Upload all put chips in a tray at the top of the box — an image shows itself,
   anything else the Files view's type badge — and nothing moves until Send,
-  which posts them with the text as one message (`oc_client_post_files`) into
+  which posts them with the text as one message (`oca_client_post_files`) into
   the conversation, or the thread, it is sent in. A chip's × removes it; once
   sending, it cancels that whole post, since a message goes whole or not at all,
   and the rest of its files wait again. Each chip then shows its file's
@@ -1833,7 +1854,7 @@ set. Consequences worth knowing before touching it:
   otherwise an image becomes a chip named `pasted-image-<date>-<time>` -- a GIF's
   own bytes where the source put the `GIF` format on the clipboard, else its `PNG`,
   else the bitmap re-encoded as PNG through WIC, so a screenshot travels at PNG
-  size. The bytes stay in memory until Send (`oc_client_post_items`). The New
+  size. The bytes stay in memory until Send (`oca_client_post_items`). The New
   message pane pastes text only: the tray belongs to a conversation.
 - **What Enter does is a preference** (Preferences → Messages, "When I press
   Enter"), kept with the account's other preferences. With "Send the message",
@@ -1888,12 +1909,12 @@ slate, brown, each with its swatch) and None, the one in force ticked. The
 colour is a filled dot before the channel's name in the sidebar and in the
 conversation header. None of the eight is green, amber or red, which mean
 presence and danger, and each clears 3:1 on the sidebar and header in the
-dark, light and both high-contrast palettes (`oc_theme_chan_color`,
-`tests/test_theme.c`). DMs are not coloured.
+dark, light and both high-contrast palettes (`ocg_theme_chan_color`,
+`tests/test/theme.c`). DMs are not coloured.
 
 Colours are the person's own and nobody else sees them. They are kept under the
 settings key `colors`, beside `sidebar`, grouped by colour (`1:12,45;2:7`,
-`oc_chan_colors` in the client core), at most 64 channels and never more than
+`oca_chan_colors` in the client core), at most 64 channels and never more than
 fits one setting; a channel past either is refused with a short message. Each
 client type keeps its own bucket, so the graphical client's colours and the
 terminal client's are separate: the terminal client has its own **Colour**
@@ -1905,13 +1926,13 @@ each colour. Nothing is written before the account's settings have arrived.
 A conversation's menu offers **Mute…** in both clients, which opens a menu of
 its own with the "Pause notifications" durations: For 30 minutes, For 1 hour,
 For 2 hours, Until tomorrow (09:00 the next day, from the local clock, through
-`oc_minutes_until_local` in the client core, which the pause uses too), and
+`oca_minutes_until_local` in the client core, which the pause uses too), and
 Until I turn it back on. A muted conversation's menu offers **Unmute**; in the
 graphical client a timed mute's says when it ends ("Unmute (muted until Tue
 09:00)"). The client sends minutes from now (`SET_MUTE`); the daemon resolves
 the end, ends the mute on its own clock and tells every device with
 `NOTIFY_PREFS`, so the client keeps no timer and shows what the daemon last
-said (`oc_channel.muted_until_ms`). The sidebar row is dimmed as for any mute.
+said (`oca_channel.muted_until_ms`). The sidebar row is dimmed as for any mute.
 
 ### Long messages
 
@@ -1988,7 +2009,7 @@ to change a format's size, so any preference that moves the scale must call
 
 **The font is a preference** (Appearance, Font): Default, the platform's UI
 family (Segoe UI Variable Text, else Segoe UI; the browser's own on the web),
-or Verdana, Calibri or Sitka Text, a fixed list in `client/gui/app/typeface.c`.
+or Verdana, Calibri or Sitka Text, a fixed list in `libs/ocgui/src/ocg/typeface.c`.
 `fonts_build` resolves the choice through `st_family_present` and builds every
 format made with the UI family in it; code keeps Consolas and the toolbar's
 decorations keep Georgia. A family the system lacks falls back to the default,

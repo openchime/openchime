@@ -23,12 +23,12 @@ Qwen's own release.
 
 | Step | What happens | Where |
 |---|---|---|
-| 1 | First start: Qwen's files fetched, each checked, converted, the result checked | `daemon/sum_fetch.c`, `daemon/summary_pack.c` |
-| 2 | The worker builds a call's prompt and grammar | `daemon/sum_core.c`, `daemon/sum_worker.c` |
-| 3 | The chat format, then text to tokens | `sumkit/lm_tokens.c` |
-| 4 | Tokens to logits | `sumkit/lm_model.c`, `nnkit/` |
-| 5 | Each next token: greedy after DRY, inside the grammar | `sumkit/lm_sample.c`, `sumkit/lm_grammar.c` |
-| 6 | The engine table the worker calls | `daemon/sum_sumkit.c` |
+| 1 | First start: Qwen's files fetched, each checked, converted, the result checked | `libs/openchimed/src/ocd/sum_fetch.c`, `libs/sumkit/src/sk/summary_pack.c` |
+| 2 | The worker builds a call's prompt and grammar | `libs/openchimed/src/ocd/sum_core.c`, `libs/openchimed/src/ocd/sum_worker.c` |
+| 3 | The chat format, then text to tokens | `libs/sumkit/src/sk/sumkit.tokens.c` |
+| 4 | Tokens to logits | `libs/sumkit/src/sk/sumkit.model.c`, `libs/nnkit/src/nn/` |
+| 5 | Each next token: greedy after DRY, inside the grammar | `libs/sumkit/src/sk/sumkit.sample.c`, `libs/sumkit/src/sk/sumkit.grammar.c` |
+| 6 | The engine table the worker calls | `libs/openchimed/src/ocd/sum_engine.sumkit.c` |
 
 ## 3. The model
 
@@ -61,20 +61,20 @@ and not converted. The output layer is the token embeddings.
 
 ## 4. The file and its quantisation
 
-`summary.bin` is a header, a sorted index and 64-byte-aligned tensors; `sumkit/sumkit.h` has
+`summary.bin` is a header, a sorted index and 64-byte-aligned tensors; `libs/sumkit/src/sk/sumkit.h` has
 the format. The tokenizer's tables are tensors of the same file. The matrices are stored row
 by row in one of four types (nnkit.h): two quantised, whose 256-value blocks are byte for
 byte ggml's `Q4_K` and `Q6_K`, and bfloat16 and float32. The converter quantises with ggml's
 reference algorithms, without an importance matrix, and gives the same bytes on every run and
-machine, so `daemon/sum_fetch.h` pins the result's SHA-256.
+machine, so `libs/openchimed/src/ocd/sum_fetch.h` pins the result's SHA-256.
 
-**The plan** (`daemon/summary_pack.c`): 4 bits for the feed-forward layer's gate and up
+**The plan** (`libs/sumkit/src/sk/summary_pack.c`): 4 bits for the feed-forward layer's gate and up
 projections, which are most of the weights; 6 bits for every other matrix; norms and the
 linear attention's small vectors and a, b projections in float32. 1,399,305,116 bytes.
 
 **How it was chosen: the KL divergence** of its next-token distributions from the
 unquantised model's, over held-out text (the daemon's own prompts over two synthetic
-channels, `tests/data/summary/kl.txt`, 4,427 tokens, 8 chunks of 512 scored on their second
+channels, `libs/sumkit/tests/test/data/summary/kl.txt`, 4,427 tokens, 8 chunks of 512 scored on their second
 halves, as perplexity tools score them), held to no more than that of Unsloth's
 `Q4_K_M` — the file the daemon ran on its previous engine — against the same unquantised weights:
 
@@ -86,8 +86,8 @@ halves, as perplexity tools score them), held to no more than that of Unsloth's
 
 ## 5. The answer: grammar, DRY, greedy
 
-Every local answer is held to the grammar its call builds (SUMMARIES.md §2). sumkit reads the
-GBNF subset `daemon/sum_core.c` writes — rules, string literals, character classes with
+Every local answer is held to the grammar its call builds ([SUMMARIES.md](./SUMMARIES.md) §2). sumkit reads the
+GBNF subset `libs/openchimed/src/ocd/sum_core.c` writes — rules, string literals, character classes with
 ranges and negation, alternation, grouping, rule references, `?`, `*`, `+`, `{m}`, `{m,}`,
 `{m,n}` — and refuses anything else as a prompt failure. Matching is over code points: the
 state is a set of stacks, each the rest of what may follow, popped down to its next character
@@ -105,34 +105,34 @@ answers straight away; the chat format's tokens in it are read as such.
 
 ## 6. Checked against the reference
 
-`build/sum_check` (`make build/sum_check`) runs these, on this machine, over the references in
-`tests/data/summary/`, which were made once from the same unquantised weights, before the
+`build/openchimed --sum-check` (`make build/openchimed`) runs these, on this machine, over the references in
+`libs/sumkit/tests/test/data/summary/`, which were made once from the same unquantised weights, before the
 engine they were made with was withdrawn. They cannot be made again; the committed files are
 the reference. A changed model is checked without them: by the naive forward pass in the
-tests (`tests/test_sumkit.c`) and by §4's KL divergence against its own unquantised run,
+tests (`libs/sumkit/tests/test/sumkit.c`) and by §4's KL divergence against its own unquantised run,
 neither of which needs another engine. Over this model:
 
-- **`sum_check parity tests/data/summary FULL.bin`**, with `FULL.bin` from
+- **`sum_check parity libs/sumkit/tests/test/data/summary FULL.bin`**, with `FULL.bin` from
   `openchimed --summary-pack --full`: for each of three prompts (notes on a channel, the
   summary of another, a rewrite), the first step's logits within 30 dB SNR of the reference's,
   and, along the reference's answer, the largest logit the reference's wherever the
   reference's top two differ by more than 0.1. Measured: 39.2, 41.0 and 38.2 dB; 85 steps
   checked, none differing.
-- **`sum_check kl tests/data/summary SUMMARY.bin FULL.bin`**: §4's measure, which passes when
+- **`sum_check kl libs/sumkit/tests/test/data/summary SUMMARY.bin FULL.bin`**: §4's measure, which passes when
   the file's KL divergence is no more than Unsloth's (recorded in the manifest). It keeps the
   unquantised side beside `FULL.bin` as `FULL.bin.kl` and uses it again while it is current.
 - **The tokenizer**: the reference's token ids for texts with accents, other scripts, emoji,
   digits, whitespace runs, contractions and the chat format's tokens, and for the three
-  templated prompts — checked in `make test` (`tests/test_sumkit.c`) against the
-  tokenizer's tables alone, `tests/data/summary/tokenizer.bin` (`sum_check tokenizer`).
+  templated prompts — checked in `make test` (`libs/sumkit/tests/test/sumkit.c`) against the
+  tokenizer's tables alone, `libs/sumkit/tests/test/data/summary/tokenizer.bin` (`sum_check tokenizer`).
 
-`make test` also runs a small model of the family (`tests/sumkit_fixture.c`), converted,
+`make test` also runs a small model of the family (`libs/sumkit/tests/test/sumkit_fixture.h`), converted,
 against the same model written naively in double; the same tokens read at once, in pieces and
 one at a time give the same bits.
 
 ## 7. Speed and memory
 
-`sum_check bench tests/data/summary SUMMARY.bin`: the notes prompt (1,137 tokens) read, then
+`sum_check bench libs/sumkit/tests/test/data/summary SUMMARY.bin`: the notes prompt (1,137 tokens) read, then
 64 tokens written, on one core of the development machine (x86-64, WSL2), against the
 previous engine on the same core with Unsloth's file, measured before it was withdrawn:
 

@@ -1,8 +1,8 @@
 # OpenChime — Database Schema
 
 The SQLite schema (ARCH-2) and how it evolves. The migration *mechanism* is
-ARCH-27 (§1); the daemon applies migrations 0001–0089 (`daemon/migrate.c`,
-`OC_MIGRATIONS`), in order, and new tables/columns arrive as later numbered
+ARCH-27 (§1); the daemon applies migrations 0001–0089 (`libs/openchimed/src/ocd/migrate.c`,
+`ocd_migrations`), in order, and new tables/columns arrive as later numbered
 migrations, never as edits to an existing one. 0001 establishes the core
 messaging tables; **0002** (§3) the authentication data model (sessions, local
 credentials, invites, `users` role/avatar, [AUTH.md](./AUTH.md)); **0003** (§3a) the
@@ -52,10 +52,10 @@ letter. The list above is the authoritative order.
 
 ## 1. The migration mechanism (ARCH-27)
 
-- Migrations are an ordered, embedded C array (`OC_MIGRATIONS` in
-  `daemon/migrate.c`): `{ version, sql }`, versions strictly increasing from 1.
+- Migrations are an ordered, embedded C array (`ocd_migrations` in
+  `libs/openchimed/src/ocd/migrate.c`): `{ version, sql }`, versions strictly increasing from 1.
 - On startup the daemon attaches its identity database (§3bc) and calls
-  `oc_migrate_default(db, …)`, which:
+  `ocd_migrate_default(db, …)`, which:
   0. refuses a database whose highest applied version is above the newest
      migration it has: one a newer daemon wrote (below);
   1. ensures a `schema_version` table exists;
@@ -127,17 +127,17 @@ no migration and no second membership path were needed. The channel-management o
 | `name`          | TEXT    | null for DMs.                                     |
 | `is_public`     | INTEGER | `0`/`1`; private channels are members-only.       |
 | `created_at_ms` | INTEGER |                                                  |
-| `e2e`           | INTEGER | `0`/`1`, added by migration 0063 (§3bb): `1` for an encrypted DM (PRIVATE-DM.md), whose message bodies are ciphertext. Never changes on a row. |
+| `e2e`           | INTEGER | `0`/`1`, added by migration 0063 (§3bb): `1` for an encrypted DM ([PRIVATE-DM.md](./PRIVATE-DM.md)), whose message bodies are ciphertext. Never changes on a row. |
 
 ### `channel_members`  — resolves REQ-031
 Membership is independent of any tenant role. Only members may read/post in a
 non-public channel; this table is that membership set. The channel-management
-frames (PROTOCOL.md §5.7) maintain it: create/join/invite insert rows,
+frames ([PROTOCOL.md](./PROTOCOL.md) §5.7) maintain it: create/join/invite insert rows,
 leave/remove delete them, and posting to a *public* channel auto-joins the
 sender. Public channels are readable/postable by any tenant user; private
 channels are members-only, reachable only via `INVITE_TO_CHANNEL` (REQ-033) or
 through a user group the channel has (`CHANNEL_ADD_GROUP`, §3am).
-`membership_sync` in `daemon/dbwriter.c` is the only code that writes or
+`membership_sync` in `libs/openchimed/src/ocd/dbwriter.c` is the only code that writes or
 deletes a row, but for the purge of a closed encrypted DM (§3bb).
 
 | column         | type    | notes                                    |
@@ -180,7 +180,7 @@ window at runtime (target 24h, ARCH-44) — pruning is a delete job, not schema.
 | column              | type    | notes                                        |
 |---------------------|---------|----------------------------------------------|
 | `channel_id`        | INTEGER |                                              |
-| `idempotency_token` | BLOB    | the 16-byte client token (PROTOCOL.md §7).   |
+| `idempotency_token` | BLOB    | the 16-byte client token ([PROTOCOL.md](./PROTOCOL.md) §7).   |
 | `message_id`        | INTEGER | → `messages(id)`.                            |
 | `created_at_ms`     | INTEGER | for the pruning window.                      |
 |                     |         | primary key `(channel_id, idempotency_token)`.|
@@ -191,7 +191,7 @@ window at runtime (target 24h, ARCH-44) — pruning is a delete job, not schema.
 
 Adds the tables the real auth design ([AUTH.md](./AUTH.md), ARCH-55–60) needs,
 and extends `users`. Appended as `MIGRATION_0002` + a `{ 2, ... }` entry in
-`OC_MIGRATIONS` — the runner is unchanged (§1). `users` gains columns via
+`ocd_migrations` — the runner is unchanged (§1). `users` gains columns via
 `ALTER TABLE ADD COLUMN` (SQLite-supported; existing rows default).
 
 ### `users` (added columns)
@@ -221,7 +221,7 @@ Index `idx_sessions_user (user_id)`. Reconnect hashes the presented token and
 looks it up here; logout/revoke deletes the row(s) (REQ-182).
 
 ### `local_credentials`  — local-mode passwords (ARCH-59)
-Only local users have a row. Argon2id (AUTH.md §2); never a plaintext password.
+Only local users have a row. Argon2id ([AUTH.md](./AUTH.md) §2); never a plaintext password.
 
 | column        | type    | notes                                                   |
 |---------------|---------|---------------------------------------------------------|
@@ -247,8 +247,8 @@ An owner/admin issues an invite; the invitee sets a password by presenting it.
 | `created_at_ms`| INTEGER | when the invitation was made; null for one made before migration 0069 (§3bh), listed as `0`. |
 
 The `invites` and `local_credentials` tables are exercised by the tenant-admin
-wire ops (PROTOCOL.md §5.8): `INVITE_USER` inserts an `invites` row and the
-sign-up page (AUTH.md §8.10) consumes it while creating the account.
+wire ops ([PROTOCOL.md](./PROTOCOL.md) §5.8): `INVITE_USER` inserts an `invites` row and the
+sign-up page ([AUTH.md](./AUTH.md) §8.10) consumes it while creating the account.
 
 ---
 
@@ -256,7 +256,7 @@ sign-up page (AUTH.md §8.10) consumes it while creating the account.
 
 `REMOVE_USER` (REQ-033) locks a member out of the tenant rather than deleting
 their row (which authored messages/tombstones still reference). Appended as
-`MIGRATION_0003` + a `{ 3, ... }` entry in `OC_MIGRATIONS`.
+`MIGRATION_0003` + a `{ 3, ... }` entry in `ocd_migrations`.
 
 ### `users` (added column)
 
@@ -285,7 +285,7 @@ delete (toggle), and the aggregate per emoji is a `COUNT(*)`. A message tombston
 |                 |         | primary key `(message_id, user_id, emoji)`.      |
 
 Index `idx_reactions_message (message_id)` serves per-message aggregation and the
-`LIST_REACTIONS` inspection query (PROTOCOL.md §5.9).
+`LIST_REACTIONS` inspection query ([PROTOCOL.md](./PROTOCOL.md) §5.9).
 
 ---
 
@@ -301,15 +301,15 @@ Message threads (REQ-060), added as `MIGRATION_0005`.
 
 Index `idx_messages_parent (parent_id, id)` serves the per-thread reply query
 (`LIST_THREAD`) and the reply-count subqueries. The main-scroll backfill filters
-`parent_id IS NULL` so replies never appear inline (PROTOCOL.md §5.10).
+`parent_id IS NULL` so replies never appear inline ([PROTOCOL.md](./PROTOCOL.md) §5.10).
 
 ---
 
 ## 3d. Migration 0006 — full-text search
 
 Full-text search over message bodies (REQ-080, ARCH-15), added as
-`MIGRATION_0006`. Requires FTS5, which the vendored SQLite (`third_party/sqlite-3.53.4`) is
-built with (`-DSQLITE_ENABLE_FTS5`, mk/vendor.mk).
+`MIGRATION_0006`. Requires FTS5, which the vendored SQLite (`external/sqlite`) is
+built with (`-DSQLITE_ENABLE_FTS5`, tools/make/deps.mk).
 
 ### `messages_fts`  (FTS5 virtual table)
 An **external-content** FTS5 index (`content='messages', content_rowid='id'`)
@@ -324,7 +324,7 @@ bodies. Three triggers keep it in sync:
 Since migration 0063 (§3bb) all three skip a message in an encrypted DM, and
 since 0072 (§3bk) they index the body without what its spoilers hide.
 
-The migration seeds the index from existing rows. `SEARCH` (PROTOCOL.md §5.11)
+The migration seeds the index from existing rows. `SEARCH` ([PROTOCOL.md](./PROTOCOL.md) §5.11)
 joins `messages_fts MATCH ?` back to `messages`/`channels`, filters tombstones
 and to the user's readable channels (REQ-031), and returns `snippet()` excerpts
 newest-first.
@@ -364,7 +364,7 @@ fingerprint people trusted (ARCH-10) survives a redeploy.
 
 Attachment **bytes live in object storage, never in SQLite** — this table holds
 only the pointer and metadata. Bytes are proxied through the daemon in chunks
-(PROTOCOL.md §5.14); this row is the durable record the transfer produces.
+([PROTOCOL.md](./PROTOCOL.md) §5.14); this row is the durable record the transfer produces.
 
 ### `attachments`
 - `id` (PK) — the `attachment_id` on the wire.
@@ -504,7 +504,7 @@ Server-authoritative notification settings, synced across a user's devices.
 ### `notify_keywords`, `priority_people` (migration 0035)
 - `notify_keywords (user_id, term)` — one term per row, stored lowercased.
   Matching is case-insensitive and **exact** ("deploy" does not match
-  "deployment"), done by `shared/mention.c` and never by SQL, because the client
+  "deployment"), done by `libs/octext/src/oct/mention.c` and never by SQL, because the client
   has to highlight precisely what the server notified on (REQ-135, ARCH-103).
 - `priority_people (user_id, person_id)` — a relation, not a level: every other
   notification setting says *where*, this one says *who*. Pierces a level and a
@@ -528,7 +528,7 @@ The daemon-side layer of the client's config: portable, cross-device UI prefs a
 frontend chooses to sync (the machine-local `~/.config/openchime/config` still
 holds terminal-bound defaults; the synced value, when present, wins). Opaque
 key/value storage — the daemon stores and fans it back, the frontend owns the
-meaning (PROTOCOL.md: `SET_CLIENT_SETTING` / `LIST_CLIENT_SETTINGS` /
+meaning ([PROTOCOL.md](./PROTOCOL.md): `SET_CLIENT_SETTING` / `LIST_CLIENT_SETTINGS` /
 `CLIENT_SETTINGS`).
 
 ### `client_settings`
@@ -579,7 +579,7 @@ moderation actions, account changes) for owner/admin review — never message co
 
 ### `audit_log`
 - `id` (INTEGER PK, AUTOINCREMENT); `at_ms` (event time).
-- `family` (INTEGER) — 1 admin, 2 account, 3 security, 4 moderation, 5 MCP access (MCP.md §11, kept 365 days whatever the others' age).
+- `family` (INTEGER) — 1 admin, 2 account, 3 security, 4 moderation, 5 MCP access ([MCP.md](./MCP.md) §11, kept 365 days whatever the others' age).
 - `action` (TEXT) — e.g. `auth.failed`, `webhook.create`.
 - `actor_id` / `actor_name` — the actor (NULL id for an unauthenticated event; the name
   is denormalized so a later-removed actor is still legible).
@@ -642,7 +642,7 @@ being prevented by every write path remembering to.
 The backfill uses `MIN`/`MAX` rather than `group_concat`, whose ordering SQLite
 does not guarantee — the key must be byte-identical to the one the daemon
 computes. A DM holds one participant (self-DM), two, or up to nine for a group DM
-(`OC_MAX_GROUP_DM` is 8 others plus the caller) — the same key over a longer
+(`OCW_MAX_GROUP_DM` is 8 others plus the caller) — the same key over a longer
 sorted list, which is exactly why group DMs (REQ-056) needed no migration.
 
 *Pre-existing violations are deleted, not merged* — this shipped before any
@@ -1163,10 +1163,10 @@ ALTER TABLE messages ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
 
 *`0` is something someone said* — the default, and every ordinary message. *`1` is a call event* the
 daemon wrote: a missed call, when a call ends with nobody but its starter having
-joined (CALLS.md §4). It is authored by the call's starter, so it has an author,
+joined ([CALLS.md](./CALLS.md) §4). It is authored by the call's starter, so it has an author,
 and carries a readable body ("Missed call"), so anything that ignores the column
 still shows sense. It is otherwise an ordinary row — unread, backfill, history —
-travelling on `BROADCAST` with its kind (PROTOCOL.md §5.3); full-text search and
+travelling on `BROADCAST` with its kind ([PROTOCOL.md](./PROTOCOL.md) §5.3); full-text search and
 read-aloud skip it.
 
 Until migration 0087 calls had **no table**; since it, a call is a row of its own
@@ -1176,7 +1176,7 @@ leaves there. A missed-call line stored before 0087 names no call
 reaches the daemon on `CALL_JOIN` and is kept, in memory only, for the length of
 that participation; its private key never leaves the device (ARCH-113).
 
-## 3ai. Migration 0044 — identities (AUTH.md §8.4)
+## 3ai. Migration 0044 — identities ([AUTH.md](./AUTH.md) §8.4)
 
 A person who signs in by OIDC is **(upstream issuer, subject)**, whichever source
 delivered them, so the same person arriving by two ways in is one account.
@@ -1197,12 +1197,12 @@ Index `user_identities_user (user_id)`.
 
 A person has one row per way they sign in: a new identity whose verified
 address is verified on exactly one active member's identity is filed under that
-member (AUTH.md §8.4). A sign-in updates this row only: `users.display_name` and `users.email` are set
+member ([AUTH.md](./AUTH.md) §8.4). A sign-in updates this row only: `users.display_name` and `users.email` are set
 at a person's first sign-in and are theirs afterwards. The migration files
 existing accounts from `users.subject` (`oidc:<central issuer>|<issuer>|<subject>`);
 an account whose string has no second bar gets its row at its next sign-in.
 
-## 3aj. Migration 0045 — invites bound to an address (AUTH.md §8.4)
+## 3aj. Migration 0045 — invites bound to an address ([AUTH.md](./AUTH.md) §8.4)
 
 `invites.email` (TEXT, NULL, lowercased), with a partial index `invites_email`
 `WHERE email IS NOT NULL`. NULL is a bearer invite, redeemed for a
@@ -1215,15 +1215,15 @@ invite names, and the sign-up page never matches it.
 `channels.description` (TEXT, NULL). The channel's purpose, norms and standing
 links, beside the one-line `topic` rather than in it. NULL and `''` both mean
 none, as for the topic. Any member may set it, on the same reasoning as the
-topic, and it is capped at `OC_MAX_DESCRIPTION` bytes.
+topic, and it is capped at `OCW_MAX_DESCRIPTION` bytes.
 
 It is **not** carried on `CHANNEL_LIST`. The list is a single frame covering every
 channel, and text this long on each entry is what would make a large workspace's
 list stop fitting the frame; the description is fetched with
 `GET_CHANNEL_DESCRIPTION` when a conversation's About is opened, and pushed to
-members as `CHANNEL_DESCRIPTION` when it changes (PROTOCOL.md).
+members as `CHANNEL_DESCRIPTION` when it changes ([PROTOCOL.md](./PROTOCOL.md)).
 
-## 3al. Migration 0047 — a credential's version (AUTH.md §2)
+## 3al. Migration 0047 — a credential's version ([AUTH.md](./AUTH.md) §2)
 
 `local_credentials.version` (INTEGER, `NOT NULL DEFAULT 0`) and
 `credential_version_seq`, one row (`id` 1) holding the next version to give out.
@@ -1316,7 +1316,7 @@ two-thirds of its life. Both tables hold a private key, like
 
 ---
 
-## 3ao. Migration 0050 — the daemon's issuer for local accounts (AUTH.md §8.10)
+## 3ao. Migration 0050 — the daemon's issuer for local accounts ([AUTH.md](./AUTH.md) §8.10)
 
 ```sql
 CREATE TABLE local_issuer (
@@ -1354,7 +1354,7 @@ CREATE UNIQUE INDEX alerts_current_key ON alerts(key) WHERE current = 1;
 
 ### `alerts`
 What the daemon cannot fix alone, kept where it can show owners and admins
-(PROTOCOL.md §5.16c). One row per failure, by what failed (`key`): raised again
+([PROTOCOL.md](./PROTOCOL.md) §5.16c). One row per failure, by what failed (`key`): raised again
 on the same row while it holds — `count` up, `last_ms` and `message` the latest —
 and no longer `current` once it stops (`cleared_ms`); a failure that comes back
 is a new row. Acknowledging records who and when, and survives a repeat of a
@@ -1385,13 +1385,13 @@ CREATE INDEX deleted_hold_reactions_msg ON deleted_hold_reactions(message_id);
 ### `deleted_holds`, `deleted_hold_reactions`
 What a tombstone gave up — the body, the ids of the files it carried
 (comma-separated), its reactions — kept for the two minutes the person who
-deleted the message may take it back (PROTOCOL.md, `RESTORE`). Nothing reads
+deleted the message may take it back ([PROTOCOL.md](./PROTOCOL.md), `RESTORE`). Nothing reads
 them but a restore, which puts the body back, re-links the files the storage
 sweep has not reclaimed and re-adds the reactions, then removes the hold. Every
 delete and restore first purges holds past the window, so a deleted body is kept
 no longer than it can be asked back.
 
-## 3ar. Migration 0053 — a local account's second step (AUTH.md §8.6, REQ-184)
+## 3ar. Migration 0053 — a local account's second step ([AUTH.md](./AUTH.md) §8.6, REQ-184)
 
 ```sql
 CREATE TABLE local_totp (
@@ -1425,7 +1425,7 @@ One row per recovery code: a 16-byte salt and the SHA-256 of salt and code, the
 code being its ten letters and digits. Spending one sets `used_at_ms`; it is
 never good again.
 
-## 3as. Migration 0054 — an administrator's reset (AUTH.md §2)
+## 3as. Migration 0054 — an administrator's reset ([AUTH.md](./AUTH.md) §2)
 
 ```sql
 CREATE TABLE credential_resets (
@@ -1444,7 +1444,7 @@ A one-time link to set a local account's password, kept as the SHA-256 of its
 token: a day to live, spent once (`consumed_at_ms`), and whether using it also
 turns the account's second step off.
 
-## 3at. Migration 0055 — passkeys (AUTH.md §8.6)
+## 3at. Migration 0055 — passkeys ([AUTH.md](./AUTH.md) §8.6)
 
 ```sql
 CREATE TABLE webauthn_credentials (
@@ -1494,7 +1494,7 @@ sets one — send, reply, webhook post, edit, restore — by one function that
 replaces whatever was there, so an edit that adds or removes `/me` needs nothing
 of its own. A delete removes the row with the body.
 
-*The backfill* states `shared/action.c`'s rule in SQL over existing messages,
+*The backfill* states `libs/octext/src/oct/action.c`'s rule in SQL over existing messages,
 reading each body as text first — most writers store a blob, and a blob never
 equals a text literal — and a test holds the two to the same answers on the same
 bodies, stored both ways. A forward's `src_action` is backfilled by asking the
@@ -1531,7 +1531,7 @@ CREATE TABLE summary_inputs (
 CREATE INDEX idx_sum_inputs_child ON summary_inputs(child_kind, child_id);
 ```
 
-*A summary is a tree* (SUMMARIES.md §2): chunk summaries over messages (or
+*A summary is a tree* ([SUMMARIES.md](./SUMMARIES.md) §2): chunk summaries over messages (or
 over the parts of a message too big for a chunk), a big thread's summary over its
 chunks, sections over a list too long for one summary, a period on top.
 Each node is a row, and `summary_inputs` lists what it was built from, in order:
@@ -1539,11 +1539,11 @@ a message with the `edited_at_ms` it had when read (`child_stamp`, 0 never
 edited), or another node. `ikey` names a node's inputs — a chunk's messages as
 read, or the keys of a node's children — so the same node is found again rather
 than made again; `version` names the model, prompts and
-constants it was made with. `body` is the stored JSON (SUMMARIES.md §3).
+constants it was made with. `body` is the stored JSON ([SUMMARIES.md](./SUMMARIES.md) §3).
 `AUTOINCREMENT`, so an id is never reused and a client can tell a rebuilt summary
 from the one it holds.
 
-*Purged in the writer's transaction* (`oc_sum_purge`): a send, reply, edit,
+*Purged in the writer's transaction* (`ocd_sum_purge`): a send, reply, edit,
 delete or restore deletes, through `idx_sum_inputs_child` and one recursive
 query, every node built on the message or its thread's root and every period
 whose span holds the message's time, then everything built on those; the cascade
@@ -1570,7 +1570,7 @@ CREATE TABLE summary_requests (
 CREATE INDEX idx_sum_requests_conn ON summary_requests(conn_id);
 ```
 
-The summaries someone is waiting on (SUMMARIES.md §5): a SUMMARIZE with no stored
+The summaries someone is waiting on ([SUMMARIES.md](./SUMMARIES.md) §5): a SUMMARIZE with no stored
 answer, in the order asked (`id`). The writer adds a row, marks the one the worker
 takes `running`, and deletes it when it is answered or its connection closes. A
 connection id belongs to one run of the daemon, so every row is deleted at start.
@@ -1623,7 +1623,7 @@ range, end) joins the row already there. `scope` is the span asked for
 (OC_SUM_*).
 
 **`summary_notices`** holds what a request left for its person: the summary as it
-was sent (`body`, the client body, SUMMARIES.md §3) when made, or why it was not
+was sent (`body`, the client body, [SUMMARIES.md](./SUMMARIES.md) §3) when made, or why it was not
 (`reason`), with `status` as `SUMMARY`'s. Every finished request leaves one; one
 given live to the connection watching it is seen at once (`seen_at_ms`). Unseen,
 it is told on every sign-in; seen, it is deleted a day later
@@ -1638,7 +1638,7 @@ SELECT 1;
 
 No schema change. The step marks the point from which the writer, at start,
 writes `mentions` rows (§3q) for messages that have none (`index_mentions` in
-`daemon/dbwriter.c`): a workspace loaded from a Slack export holds its messages
+`libs/openchimed/src/ocd/dbwriter.c`): a workspace loaded from a Slack export holds its messages
 but no `mentions` rows, so the server's unread count, which reads that table,
 said 0 where the client, which reads the text, counted the mentions. A database
 already past this step has had its messages scanned once.
@@ -1657,7 +1657,7 @@ meaning. An address-bound invite (§3aj) is always one use, and an invite of any
 other count makes members only. Every existing row is a single-use invite,
 which the defaults say.
 
-## 3ba. Migration 0062 — Argon2id credentials (AUTH.md §2)
+## 3ba. Migration 0062 — Argon2id credentials ([AUTH.md](./AUTH.md) §2)
 
 ```sql
 DELETE FROM local_credentials;
@@ -1672,7 +1672,7 @@ matches no password (§3). The PBKDF2 rows are deleted rather than carried:
 there were no deployments to keep. An account that had one sets a password
 again by a reset link (`RESET_CREDENTIAL`).
 
-## 3bb. Migration 0063: encrypted DMs (PRIVATE-DM.md, ARCH-118)
+## 3bb. Migration 0063: encrypted DMs ([PRIVATE-DM.md](./PRIVATE-DM.md), ARCH-118)
 
 ```sql
 ALTER TABLE channels ADD COLUMN e2e INTEGER NOT NULL DEFAULT 0;
@@ -1745,12 +1745,12 @@ tables empty, 0064 finds the restored identity already there and keeps it.
 **The copy is made before 0064, on its own.** A transaction across two WAL
 databases is atomic in each but not across them, and SQLite commits `main`
 first, so a crash between 0064's two commits could leave the data's tables
-dropped and the identity never written. `oc_migrate` therefore runs the same
+dropped and the identity never written. `ocd_migrate` therefore runs the same
 create-and-copy in a transaction of its own just before 0064, committed to the
 identity before 0064 begins; 0064's copy then finds each table filled and
 copies nothing, and its drop can only land with the identity already safe.
 
-`factor_key` holds the key second-step secrets are sealed under (AUTH.md §8.6),
+`factor_key` holds the key second-step secrets are sealed under ([AUTH.md](./AUTH.md) §8.6),
 which was a `factor.key` file beside the database. The daemon fills it at
 startup, not this migration: from the file if one is there (then removed), or a
 new key, but never a new key while `local_totp` holds sealed secrets, which a
@@ -1823,7 +1823,7 @@ take id 1 in a new workspace, ahead of its first person.
 *Nothing signs in as it and no list offers it.* It has no `local_credentials`
 row and no `user_identities` row, and a lookup by subject skips it. It is left
 out of the user cap, of mention resolution, and of a DM's or a role change's
-targets; `USER_LIST` carries it marked (PROTOCOL.md, `flags`), so a client can
+targets; `USER_LIST` carries it marked ([PROTOCOL.md](./PROTOCOL.md), `flags`), so a client can
 draw its messages as the workspace's and keep it out of its people lists. A
 message to it is refused: nobody reads its DMs.
 ## 3bf. Migration 0067 — a member's own quiet hours
@@ -1837,7 +1837,7 @@ UPDATE users SET dnd_own = 1 WHERE dnd_mode <> 0;
 inferred: one who never did follows the workspace's default
 (`OPENCHIME_DEFAULT_QUIET_HOURS`), and "any time" chosen on purpose is not the
 same as never having chosen. `SET_SCHEDULE` sets it; `SET_SCHEDULE` with mode
-`OC_DND_FROM_DEFAULT` alone clears it. The schedule a member's clients are sent
+`OCW_DND_FROM_DEFAULT` alone clears it. The schedule a member's clients are sent
 and the one the push decision reads are the same resolved one. A schedule set
 before the migration counts as the member's own.
 ## 3bg. Migration 0068 — read receipts as a choice (REQ-090)
@@ -1865,7 +1865,7 @@ ALTER TABLE invites ADD COLUMN created_at_ms INTEGER;
 
 When an invitation was made, written by both inserts (an owner's or admin's
 `INVITE_USER`, and the demo's invite spent at once) and returned by `INVITE_LIST`
-as `created_at` (PROTOCOL.md §5.8). *Nullable, with no default*: an invitation
+as `created_at` ([PROTOCOL.md](./PROTOCOL.md) §5.8). *Nullable, with no default*: an invitation
 made before this has no recorded time, none is invented for it, and it lists as
 `0`. Invitations expire, so after one invitation lifetime every outstanding row
 carries a real time.
@@ -1880,7 +1880,7 @@ CREATE TABLE collapsed_messages (
   PRIMARY KEY (user_id, message_id));
 ```
 
-The messages a person has folded away (`SET_COLLAPSED`, PROTOCOL.md), kept for
+The messages a person has folded away (`SET_COLLAPSED`, [PROTOCOL.md](./PROTOCOL.md)), kept for
 them on every device. A set per person, keyed as `saved_items` (§3u) is, rather
 than a client setting, which would grow without bound. *Written* by the
 collapse and expand themselves; *read* by backfill, which replays the
@@ -1899,7 +1899,7 @@ ALTER TABLE users ADD COLUMN kind TEXT NOT NULL DEFAULT 'human'
 **web visitor** is a row with `kind` `visitor` and `subject` `visitor:<opaque>`:
 someone outside the workspace writing through the embeddable widget. Its
 membership is its only authority, and it reaches nothing but its own
-conversation. It takes no seat (the user cap counts `human` only, AUTH.md §2),
+conversation. It takes no seat (the user cap counts `human` only, [AUTH.md](./AUTH.md) §2),
 `LIST_USERS` leaves it out, nobody can open a DM with it or put it in a channel
 or a user group, and it is never a mention's target or a typing relay's
 recipient.
@@ -1913,8 +1913,8 @@ seat.
 
 No table changes. The three `messages_fts` triggers (§3d) are made again to
 index `oc_unspoiled(body)` rather than `body`: the body with the text each
-spoiler hides removed and everything else kept (`oc_rt_unspoiled`,
-MARKDOWN.md §1d). A word that appears only inside a spoiler finds nothing, for
+spoiler hides removed and everything else kept (`oct_rt_unspoiled`,
+[MARKDOWN.md](./MARKDOWN.md) §1d). A word that appears only inside a spoiler finds nothing, for
 everyone, its author included; a word outside one still finds the message. An
 FTS5 `'delete'` must be given what was indexed, so the delete and update
 triggers give it `oc_unspoiled(old.body)` too.
@@ -1924,8 +1924,8 @@ Then each existing message that may hold a spoiler (a body containing `>!` or
 the whole body, is deleted, and `oc_unspoiled(body)` indexed in its place. A
 body the test picks that holds no spoiler is indexed as it was.
 
-*`oc_unspoiled` is a function the daemon registers* (`oc_migrate_functions`,
-`daemon/migrate.c`), on every connection it migrates and on its own reader and
+*`oc_unspoiled` is a function the daemon registers* (`ocd_migrate_functions`,
+`libs/openchimed/src/ocd/migrate.c`), on every connection it migrates and on its own reader and
 writer connections. A connection without it cannot write `messages`: an
 insert, update or delete fails with "no such function: oc_unspoiled". So a
 change made to a stopped daemon's database by hand, with the `sqlite3` shell,
@@ -1942,7 +1942,7 @@ ALTER TABLE messages ADD COLUMN also_channel INTEGER NOT NULL DEFAULT 0;
 ```
 
 *A thread reply also in the channel's main scroll* (REQ-062): `1` on a reply
-sent with `SEND_REPLY`'s `also_channel` (PROTOCOL.md §5.10). It is one row, its
+sent with `SEND_REPLY`'s `also_channel` ([PROTOCOL.md](./PROTOCOL.md) §5.10). It is one row, its
 `parent_id` its thread's root as any reply's is, never a copy. *Read* wherever
 the main scroll is: backfill, history pages, and the channel list's last
 message, unread count and preview take `parent_id IS NULL OR also_channel=1`
@@ -1956,8 +1956,8 @@ ALTER TABLE notification_prefs ADD COLUMN follow_threads INTEGER NOT NULL DEFAUL
 
 *Follow every thread in a conversation* (REQ-282): `1` makes every reply in it
 count as one in a thread this person is in. *Written* by
-`SET_CHANNEL_THREAD_FOLLOW` (PROTOCOL.md §5.12), one column touched as mute's
-upsert touches one; *read* by `OC_THREAD_PARTICIPANT_SQL` (`daemon/dbwriter.h`),
+`SET_CHANNEL_THREAD_FOLLOW` ([PROTOCOL.md](./PROTOCOL.md) §5.12), one column touched as mute's
+upsert touches one; *read* by `OCD_THREAD_PARTICIPANT_SQL` (`libs/openchimed/src/ocd/dbwriter.h`),
 which the push audience, the threads view and `THREAD_REPLY`'s per-recipient
 byte all ask, under the explicit per-thread unfollow, and listed in
 `NOTIFY_PREFS`. Every row before this reads `0`.
@@ -1981,7 +1981,7 @@ cleared at once, so a restore cannot bring one back to fire late.
 *Fired on the scheduled-message tick*, not the maintenance pass: within fifteen
 seconds of its time rather than five minutes. The partial index holds only the
 reminders still to fire, which is all the tick reads. A fired reminder is an
-activity entry (`OC_ACT_REMINDER`) by the same query-over-rows design as the
+activity entry (`OCW_ACT_REMINDER`) by the same query-over-rows design as the
 rest of the feed (§3u): a row with `reminded_at_ms` set, while it is saved, the
 message stands and its owner is still in the conversation.
 
@@ -1996,7 +1996,7 @@ CREATE INDEX user_active_days_day ON user_active_days(day);
 ```
 
 The days a member was active, for the console's usage figures (`USAGE`,
-PROTOCOL.md; REQ-043): one row a member a day, `day` being days since the epoch
+[PROTOCOL.md](./PROTOCOL.md); REQ-043): one row a member a day, `day` being days since the epoch
 in UTC. *Written*, insert-or-ignore, when a member signs in, when a session is
 resumed, and when a session in use is marked seen, which the net loop does at
 least once in each UTC day a connection sends anything. It holds nothing the
@@ -2013,7 +2013,7 @@ CREATE TABLE muted_users (
   PRIMARY KEY (user_id, muted_id)) WITHOUT ROWID;
 ```
 
-Whom each person has muted (`SET_USER_MUTE`, PROTOCOL.md): a set per person, as
+Whom each person has muted (`SET_USER_MUTE`, [PROTOCOL.md](./PROTOCOL.md)): a set per person, as
 `priority_people` (0035) is, the other list about who. *Written* by the mute and
 unmute themselves, one person at a time. *Read* by the push audience query
 (`muted_author`, beside the conversation's mute), by the channel list's unread
@@ -2059,7 +2059,7 @@ ALTER TABLE users ADD COLUMN dm_privacy TEXT NOT NULL DEFAULT 'anyone'
   CHECK (dm_privacy IN ('anyone','nobody'));
 ```
 
-*A block is its blocker's alone* (`SET_BLOCK`, PROTOCOL.md §5.20), and nothing
+*A block is its blocker's alone* (`SET_BLOCK`, [PROTOCOL.md](./PROTOCOL.md) §5.20), and nothing
 tells the person blocked. While `blocks` holds (`user_id`, `blocked_id`), the
 blocked person can open no direct conversation, one-to-one or group, that names
 the blocker: `OPEN_DM` and `OPEN_GROUP_DM` answer `DM_REFUSED`. A conversation
@@ -2101,7 +2101,7 @@ The profile's fixed fields live on `users`; these are the ones a workspace adds
 for itself, such as department, location or manager. A table of their own rather
 than workspace settings, because they are a list with values attached.
 *Written*: `profile_fields` by an owner or admin (`SET_PROFILE_FIELD`,
-PROTOCOL.md), at most 20, a label of 1–64 bytes; `profile_field_values` by each
+[PROTOCOL.md](./PROTOCOL.md)), at most 20, a label of 1–64 bytes; `profile_field_values` by each
 person for themselves (`SET_PROFILE_FIELD_VALUE`), at most 200 bytes, a `link`
 value starting `https://`, an empty value deleting the row. Deleting a field
 deletes its values in the same transaction. *Read* by `PROFILE_FIELDS`, sent
@@ -2117,7 +2117,7 @@ ALTER TABLE users ADD COLUMN ooo_message  TEXT    NOT NULL DEFAULT '';
 ```
 
 A person's absence (REQ-122), apart from the custom status (`status_*`),
-which shows beside it. *Written* by `SET_OUT_OF_OFFICE` (PROTOCOL.md §5.21): an
+which shows beside it. *Written* by `SET_OUT_OF_OFFICE` ([PROTOCOL.md](./PROTOCOL.md) §5.21): an
 end of 0 or already past writes all three back to their defaults. *Read* by
 `USER_LIST` and `PROFILE_INFO`, which carry the stored values; whether it is in
 force (`ooo_start_ms` ≤ now < `ooo_end_ms`) is the reader's question, so nothing
@@ -2139,7 +2139,7 @@ A channel's **creator** and its **managers** (REQ-036b, ARCH-134). `created_by` 
 NULL for every channel made before this migration and for every DM.
 *Written*: `created_by` and the creator's own `channel_managers` row by
 `CREATE_CHANNEL`; further rows by `CHANNEL_ADD_MANAGER` and removed by
-`CHANNEL_REMOVE_MANAGER` (PROTOCOL.md §5.7), each audited. A person's row goes with
+`CHANNEL_REMOVE_MANAGER` ([PROTOCOL.md](./PROTOCOL.md) §5.7), each audited. A person's row goes with
 their membership, in `membership_sync`, the one place a `channel_members` row is
 deleted, so leaving, being removed or losing the group that put them in all end
 it. At most 64 per channel. *Read* by `UPDATE_CHANNEL`'s rename, archive and
@@ -2158,7 +2158,7 @@ CREATE INDEX custom_emoji_aliases_name ON custom_emoji_aliases(name);
 A custom emoji's **old names** (REQ-072). Messages and reactions name an emoji by
 its shortcode, so a rename that only changed `custom_emoji.name` would break every
 use; instead the old name stays here, resolving to the same row. *Written* by
-`RENAME_EMOJI` (PROTOCOL.md §5.16g): the row's `name` changes, the cascade carries
+`RENAME_EMOJI` ([PROTOCOL.md](./PROTOCOL.md) §5.16g): the row's `name` changes, the cascade carries
 the aliases it had along, and the old name is added. At most 8 per emoji and 256 in
 a workspace. *Read* by `EMOJI_LIST`, and by `ADD_EMOJI` and `RENAME_EMOJI`, which
 refuse a name an alias holds. Deleting the emoji deletes its aliases (the cascade,
@@ -2175,7 +2175,7 @@ go there. *Written* with the entry: a channel's own changes (`channel.*`) and a
 moderated message or member in it (`message.delete`, `message.restore`,
 `message.move`, the channel the message moved to, and `channel.member.remove`).
 NULL for every other entry and for every entry written before. *Read* by
-`AUDIT_QUERY`, whose `AUDIT_PAGE` entries carry it (PROTOCOL.md, protocol 46).
+`AUDIT_QUERY`, whose `AUDIT_PAGE` entries carry it ([PROTOCOL.md](./PROTOCOL.md), protocol 46).
 
 ## 3bx. Migration 0085 — to-do lists
 
@@ -2199,7 +2199,7 @@ CREATE TABLE todo_tasks (
 ```
 
 A to-do list is a message whose body starts `/todo` and a title, each following
-line a task (PROTOCOL.md §5.16o). *Keyed on the message*, as `polls` (§3bd) is:
+line a task ([PROTOCOL.md](./PROTOCOL.md) §5.16o). *Keyed on the message*, as `polls` (§3bd) is:
 the list is placed, permissioned, moved and deleted as its message is. One
 `todo_lists` row per list; `title` is the author's to rename, at most 250 bytes,
 and starts as the body's first line. `todo_tasks` holds a row per task, numbered
@@ -2249,7 +2249,7 @@ sweep's reference check, which leaves a copy's blob alone while its row stands.
 before any attachment, and, pressure or not, as soon as its video is reclaimed.
 No tombstone: a lost copy costs one transcode.
 
-## 3bz. Migration 0087 — calls (CALLS.md §1, ARCH-73)
+## 3bz. Migration 0087 — calls ([CALLS.md](./CALLS.md) §1, ARCH-73)
 
 ```sql
 CREATE TABLE calls (
@@ -2305,7 +2305,7 @@ ALTER TABLE messages ADD COLUMN call_id INTEGER REFERENCES calls(id);
 CREATE INDEX idx_messages_call ON messages(call_id) WHERE call_id IS NOT NULL;
 ```
 
-*A call is a row of its own* (CALLS.md §1): until this migration a call lived only
+*A call is a row of its own* ([CALLS.md](./CALLS.md) §1): until this migration a call lived only
 in the net loop's memory. The live parts of a call — its participants'
 connections, slots, tokens and device keys, its epoch — are still the loop's and
 nothing else's; what is kept is what happened.
@@ -2315,13 +2315,13 @@ nothing else's; what is kept is what happened.
   start and end, and how it ended: `left` (the last person left), `ended` (ended
   for everyone) or `stopped` (the daemon stopped with it open). Its `id` is the
   call's id everywhere, in the frames and in the HPKE info that binds each sealed
-  key (CALLS.md §5.3), so the column is `AUTOINCREMENT`: an id is never used twice.
+  key ([CALLS.md](./CALLS.md) §5.3), so the column is `AUTOINCREMENT`: an id is never used twice.
   *Written* when a call starts (`CALL_START`) and when it ends (`CALL_LOG` END);
   a rename changes `subject` (`CALL_LOG` SUBJECT). A writer starting over a row
   with no end closes it as `stopped`, at the last moment the call recorded — its
   latest join, leave or event, else its start — with every stay still open.
 - **`call_participants`** — one row per stay: a join to its leave. A connection
-  that drops keeps its seat for the rejoin grace (PROTOCOL.md §5.17), and a rejoin
+  that drops keeps its seat for the rejoin grace ([PROTOCOL.md](./PROTOCOL.md) §5.17), and a rejoin
   within it is the same stay, so it writes nothing; a seat dropped past the grace
   is a leave.
 - **`call_invitees`** — who was asked, by whom and when, and whether they declined.
@@ -2376,7 +2376,7 @@ CREATE INDEX attachment_previews_lru ON attachment_previews(last_used_ms);
   header did not parse, and for every attachment uploaded before this migration.
 - **`attachment_previews`** — the daemon's smaller copies of an image attachment,
   one row per **rung**: `1` the inline preview a message shows in the timeline,
-  `2` the expanded one the image viewer shows (docs/details/IMAGE-PREVIEWS.md).
+  `2` the expanded one the image viewer shows ([docs/details/IMAGE-PREVIEWS.md](./IMAGE-PREVIEWS.md)).
   Each is in its original's format (`mime`), and its bytes are a blob of their
   own under `storage_key` — the original's key and `-1` or `-2`, which no other
   blob's key can be. *Written* when a transfer worker has stored both rungs, and
@@ -2415,7 +2415,7 @@ under, every model version, and queues the bytes for reclaim. A row goes with
 its message; a lost row only leaves its rendering to the cache's own
 reclamation.
 
-## 3cc. Migration 0090 — tokens for agents and bots (MCP.md §3.1)
+## 3cc. Migration 0090 — tokens for agents and bots ([MCP.md](./MCP.md) §3.1)
 
 ```sql
 CREATE TABLE principal_tokens (
@@ -2442,7 +2442,7 @@ table. The writer refuses a row for any other kind.
 - `user_id` — the agent (or bot) it belongs to.
 - `name` — what the minter called it ("CI runner").
 - `scopes` — the scope names chosen at minting, space-separated, each from the
-  catalog (`shared/scopes.c`, docs/plans/APPS.md §4).
+  catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/plans/APPS.md](../plans/APPS.md) §4).
 - `created_by`, `created_at_ms` — who minted it, and when.
 - `last_used_at_ms`, `last_used_from` — its last use and the address it came
   from, written at most once a minute per token; 0 and empty until it is used.
@@ -2453,7 +2453,7 @@ which refuses a token whose row is gone. *Deleted* by revoking, and with every
 other token of the agent when the agent is removed, in the same transaction as
 its channel memberships; its messages stay under its name.
 
-## 3cd. Migration 0091 — a person's AI-client connections (AUTH.md §8.13)
+## 3cd. Migration 0091 — a person's AI-client connections ([AUTH.md](./AUTH.md) §8.13)
 
 ```sql
 CREATE TABLE oauth_clients (
@@ -2510,7 +2510,7 @@ ALTER TABLE messages ADD COLUMN via TEXT NOT NULL DEFAULT '';
 ```
 
 The daemon as the MCP endpoint's OAuth authorization server, for a person's own
-AI client (AUTH.md §8.13). Every secret is stored as its **SHA-256**, never
+AI client ([AUTH.md](./AUTH.md) §8.13). Every secret is stored as its **SHA-256**, never
 itself: the authorize page's handle, the eight-letter code, the authorization
 code, the refresh token and each access token.
 
@@ -2544,7 +2544,7 @@ code, the refresh token and each access token.
 connection revoked or past its lifetime, and a person removed. *Written* only
 by the writer's OAuth jobs; removing a person revokes their connections.
 
-## 3ce. Migration 0092 — outgoing webhooks (WEBHOOKS.md)
+## 3ce. Migration 0092 — outgoing webhooks ([WEBHOOKS.md](./WEBHOOKS.md))
 
 ```sql
 CREATE TABLE outgoing_webhooks (
@@ -2574,13 +2574,13 @@ CREATE INDEX webhook_deliveries_due ON webhook_deliveries(next_at_ms);
 CREATE INDEX webhook_deliveries_webhook ON webhook_deliveries(webhook_id);
 ```
 
-The addresses the workspace POSTs its events to (docs/details/WEBHOOKS.md).
+The addresses the workspace POSTs its events to ([docs/details/WEBHOOKS.md](./WEBHOOKS.md)).
 
 - `url` — the https address; the writer refuses any other.
 - `events` — the event types it receives, space-separated, each one of the
-  allowed set (WEBHOOKS.md §2).
+  allowed set ([WEBHOOKS.md](./WEBHOOKS.md) §2).
 - `secret_sealed` — the **signing secret sealed under the factor key**
-  (`oc_factor_seal`, daemon/totp.h; the webhook's id is the associated data).
+  (`ocd_factor_seal`, libs/openchimed/src/ocd/totp.h; the webhook's id is the associated data).
   It keys an HMAC, so it cannot be kept as a hash; it is shown once at creation,
   never listed, and opened only by the delivery worker.
 - `enabled`, `disabled_reason` — whether deliveries are made; why not, when the
@@ -2608,11 +2608,11 @@ ALTER TABLE notification_prefs ADD COLUMN muted_until_ms INTEGER NOT NULL DEFAUL
 ```
 
 When a timed mute ends: `muted = 1` with `muted_until_ms` the instant, or `0`
-for a mute with no end. *Written* by `SET_MUTE` (PROTOCOL.md §5.16): muting
+for a mute with no end. *Written* by `SET_MUTE` ([PROTOCOL.md](./PROTOCOL.md) §5.16): muting
 for `minutes` stores now plus those minutes, the instant resolved once by the
 daemon and the minutes cut to a week; muting with `0` stores no end; unmuting
 clears both columns. *Cleared* on the tick that fires reminders
-(`OC_JOB_EXPIRE_MUTES`), which sets `muted = 0, muted_until_ms = 0` on every
+(`OCD_JOB_EXPIRE_MUTES`), which sets `muted = 0, muted_until_ms = 0` on every
 row whose instant has passed and sends each affected person their
 `NOTIFY_PREFS`, so every query that reads `muted` stays as it is. *Read* by
 `NOTIFY_PREFS`, which reports a passed instant as unmuted, and by the push

@@ -4,7 +4,7 @@ name: nightly-findings
 # reads the public repository's sealed findings, opens them with the private
 # key held only here, and for each new bug opens an issue on openchime/openchime
 # that names nothing about it and a draft security advisory that holds the
-# details and names the issue (scripts/nightly/file_findings.sh). It fails
+# details and names the issue (tools/nightly/file_findings.sh). It fails
 # when the newest nightly record is more than two days old, so a nightly run
 # that has stopped is reported by this run's failure.
 #
@@ -34,10 +34,10 @@ jobs:
         timeout-minutes: 5
         run: |
           # apt: age (opening the sealed findings) is not on the runner image
-          scripts/build/apt.sh age
+          tools/build/apt.sh age
       - name: File the findings
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ secrets.NIGHTLY_ADVISORY_TOKEN }}
           NIGHTLY_AGE_KEY: ${{ secrets.NIGHTLY_AGE_KEY }}
-        run: scripts/nightly/file_findings.sh
+        run: tools/nightly/file_findings.sh

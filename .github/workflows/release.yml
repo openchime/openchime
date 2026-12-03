@@ -7,12 +7,12 @@
 # its tag, fetches what the release-candidate stored,
 # verifies the signed manifest, appends the Release N snapshot to main (the
 # candidate's tree with the documentation promoted since applied on top;
-# scripts/release/main_next.sh; fast-forward only), tags release-N on the
+# tools/release/main_next.sh; fast-forward only), tags release-N on the
 # candidate's commit, packages the same binaries under N and publishes. No
 # compiler runs here and no test: what was built and verified for the
 # release-candidate is what ships, and a release takes minutes. The one check
 # after publishing is the release's verification of what it published
-# (scripts/release/smoke.sh). Six channels come out of one run,
+# (tools/release/smoke.sh). Six channels come out of one run,
 # all carrying the same number:
 #
 #   apt      Debian/Ubuntu, GPG-signed repository in object storage: the
@@ -36,7 +36,7 @@
 # the release-candidate built, checked and stored them, under this number;
 # nothing here compiles them. NOTHING IN THIS WORKFLOW USES DOCKER (skopeo copies, buildah
 # built); the Windows installer and MSIX are packaged, and signed when
-# configured, on Linux (packaging/build-windows.sh, scripts/release/
+# configured, on Linux (tools/packaging/build_windows.sh, tools/release/
 # sign_windows.sh).
 #
 # Three jobs, each its steps in sequence on one runner, all in the `release`
@@ -326,8 +326,8 @@ jobs:
         timeout-minutes: 5
         run: |
           # apt: a check only; gnupg and skopeo are on the runner image
-          scripts/build/apt.sh gnupg skopeo
-          scripts/build/rclone.sh
+          tools/build/apt.sh gnupg skopeo
+          tools/build/rclone.sh
       - name: Import the signing key
         env:
           GPG_PRIVATE_KEY: ${{ secrets.REPO_SIGNING_KEY }}
@@ -356,7 +356,7 @@ jobs:
           region = ${DIST_S3_REGION}
           EOF
       # The build, verified as release-candidate.yml verified it before it
-      # tagged it (scripts/release/verify_candidate.sh): the manifest's
+      # tagged it (tools/release/verify_candidate.sh): the manifest's
       # signature and every file, the commit, the build id the daemon reports
       # and the image's digest.
       - timeout-minutes: 5
@@ -368,7 +368,7 @@ jobs:
         run: |
           set -euo pipefail
           id="${SHA:0:7}"
-          scripts/release/verify_candidate.sh "$id" "$SHA" candidate
+          tools/release/verify_candidate.sh "$id" "$SHA" candidate
           echo "build_id=$id" >> "$GITHUB_OUTPUT"
       # The verified trees and binaries go on to deploy as one artifact, its
       # platforms in candidate/<platform>/; the manifest has done its work by
@@ -394,7 +394,7 @@ jobs:
       # that has since been released is refused; make a new one. So is one that
       # would go back -- that does not descend from the last release's candidate
       # and the newest release-N -- and one the documentation promoted to main
-      # does not apply on (scripts/release/main_next.sh), asked here before the
+      # does not apply on (tools/release/main_next.sh), asked here before the
       # number is reserved, and again when main moves.
       #
       # Tags are pushed with the deploy key: a tag ruleset lets only the deploy
@@ -426,7 +426,7 @@ jobs:
             echo "::error::release-${N} already exists; this release-candidate's number is taken. Make a new release-candidate: gh workflow run release-candidate.yml --ref staging"
             exit 1
           fi
-          next=$(scripts/release/version.sh next)
+          next=$(tools/release/version.sh next)
           [ "$next" = "$N" ] || {
             echo "::error::the release-candidate is for release-${N}, but the next release is ${next}"; exit 1; }
           # Its packages were wrapped under this number in the release-candidate
@@ -437,16 +437,16 @@ jobs:
           # before a number is reserved, when the candidate would go back or the
           # documentation promoted to main does not apply on it.
           git fetch --quiet origin "+refs/heads/main:refs/remotes/origin/main"
-          rc=0; scripts/release/main_next.sh release "$SHA" "$N" >/dev/null || rc=$?
+          rc=0; tools/release/main_next.sh release "$SHA" "$N" >/dev/null || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error::main cannot take ${SHA:0:7} (above). Make a release-candidate of a newer staging commit"
             exit 1
           fi
           echo "number=$N" >> "$GITHUB_OUTPUT"
-          echo "this release is $N (previous: $(scripts/release/version.sh current)), build ${BUILD_ID}"
+          echo "this release is $N (previous: $(tools/release/version.sh current)), build ${BUILD_ID}"
 
       # Reserved now, as a tag, so a failure later never duplicates a number
-      # (scripts/release/version.sh derives the next number from tags, and two
+      # (tools/release/version.sh derives the next number from tags, and two
       # .debs sharing a version is the one thing apt cannot recover from);
       # `unreserve` returns it if nothing was published. The tag
       # goes on the release-candidate's commit, pushed with the deploy key: a
@@ -514,17 +514,17 @@ jobs:
           # installer; skopeo to copy the images; podman for the smoke. flatpak
           # and ostree take the Linux client's bundles into the Flatpak
           # repository, sign its summary and read it back
-          # (scripts/release/flatpak_repo.sh, smoke/flatpak.sh). apt.sh
+          # (tools/release/flatpak_repo.sh, smoke/flatpak.sh). apt.sh
           # fetches only what the runner lacks; rclone comes pinned.
           # apt: nsis, createrepo-c, flatpak and ostree are not on the runner image
-          scripts/build/apt.sh rpm nsis apt-utils createrepo-c gnupg skopeo podman flatpak ostree
-          scripts/build/rclone.sh
+          tools/build/apt.sh rpm nsis apt-utils createrepo-c gnupg skopeo podman flatpak ostree
+          tools/build/rclone.sh
 
       # --- The packages ---------------------------------------------------------------
       # The candidate's packages: the daemon's .deb, .rpm and tarball, and the
       # Linux client's .deb, .rpm and Flatpak bundle, which the
       # release-candidate wrapped under this release number and tested, taken
-      # as they are into dist/<platform>/, which is what the publishing steps
+      # as they are into build/dist/<platform>/, which is what the publishing steps
       # below read. Nothing is packaged again (docs/details/CONTRIBUTING.md, "Billed
       # minutes"). Each is named for its own architecture: the publishing steps
       # pool both architectures' files under one prefix.
@@ -533,12 +533,12 @@ jobs:
           set -euo pipefail
           for arch in amd64 arm64; do
             case "$arch" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; esac
-            mkdir -p "dist/linux-${arch}"
-            cp "candidate/linux-${arch}/packages/"* "dist/linux-${arch}/"
-            ls "dist/linux-${arch}"/openchimed_"${VERSION}"_"${arch}".deb \
-               "dist/linux-${arch}"/openchime_"${VERSION}"_"${arch}".deb \
-               "dist/linux-${arch}"/openchime-"${VERSION}"-1."${a}".rpm \
-               "dist/linux-${arch}"/io.openchime.OpenChime-"${VERSION}"-"${a}".flatpak >/dev/null
+            mkdir -p "build/dist/linux-${arch}"
+            cp "candidate/linux-${arch}/packages/"* "build/dist/linux-${arch}/"
+            ls "build/dist/linux-${arch}"/openchimed_"${VERSION}"_"${arch}".deb \
+               "build/dist/linux-${arch}"/openchime_"${VERSION}"_"${arch}".deb \
+               "build/dist/linux-${arch}"/openchime-"${VERSION}"-1."${a}".rpm \
+               "build/dist/linux-${arch}"/io.openchime.OpenChime-"${VERSION}"-"${a}".flatpak >/dev/null
           done
 
       # --- The Windows installers ---------------------------------------------------
@@ -547,21 +547,21 @@ jobs:
       # wrapped in the installer and the MSIX under the release number. On
       # Linux, like everything else: the binaries were cross-compiled there,
       # the installer is NSIS (makensis), the MSIX is makemsix, and signing is
-      # jsign against Azure Trusted Signing (packaging/build-windows.sh,
-      # scripts/release/sign_windows.sh). No Windows machine is in the release.
+      # jsign against Azure Trusted Signing (tools/packaging/build_windows.sh,
+      # tools/release/sign_windows.sh). No Windows machine is in the release.
       - name: Take the candidate's binaries
         run: |
           set -euo pipefail
           mkdir -p build
           cp candidate/windows-x64/openchime.exe candidate/windows-x64/openchime-tui.exe candidate/windows-x64/openchime.debug build/
           ls -la build
-      # makemsix is built from pinned source on first use (scripts/build/
+      # makemsix is built from pinned source on first use (tools/build/
       # makemsix.sh); kept by that script's hash, so a release restores it.
       - name: Restore makemsix
         uses: actions/cache@v6
         with:
-          path: third_party/makemsix-*
-          key: makemsix-${{ runner.os }}-24.04-${{ hashFiles('scripts/build/makemsix.sh') }}
+          path: build/deps/makemsix-*
+          key: makemsix-${{ runner.os }}-24.04-${{ hashFiles('tools/build/makemsix.sh') }}
 
       # The installer embeds the binaries, so they are signed first.
       - name: Sign the binaries
@@ -574,20 +574,20 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-        run: scripts/release/sign_windows.sh build/openchime.exe build/openchime-tui.exe
+        run: tools/release/sign_windows.sh build/openchime.exe build/openchime-tui.exe
 
       # The installer and the MSIX under the release number. The MSIX is left
       # unsigned on purpose: a Store submission is re-signed by Microsoft, and
       # signing it here with our own certificate would be discarded. A
       # sideloadable .msix is a different artifact and would need one.
       - name: Build the installer and the MSIX
-        run: packaging/build-windows.sh "$VERSION" build dist/windows-x64
+        run: tools/packaging/build_windows.sh "$VERSION" build build/dist/windows-x64
 
       - name: Sign the installer
         timeout-minutes: 5
         if: env.SIGN == 'true'
         env: *signing
-        run: scripts/release/sign_windows.sh "dist/windows-x64/openchime-${VERSION}-windows-x64-setup.exe"
+        run: tools/release/sign_windows.sh "build/dist/windows-x64/openchime-${VERSION}-windows-x64-setup.exe"
 
       - name: Note the missing signature
         if: env.SIGN != 'true'
@@ -626,7 +626,7 @@ jobs:
       # The GUI's DWARF, split out by the Makefile and referenced by a
       # .gnu_debuglink in the shipped .exe, published beside the installer.
       - name: Stage the GUI debug symbols beside the installer
-        run: cp build/openchime.debug dist/windows-x64/openchime.debug
+        run: cp build/openchime.debug build/dist/windows-x64/openchime.debug
 
       # The installer, the MSIX and the symbols, kept one day as the
       # `windows-x64` artifact: the MSIX is not a release asset (below), and
@@ -634,14 +634,14 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
-          path: dist/windows-x64/*
+          path: build/dist/windows-x64/*
           retention-days: 1
           if-no-files-found: error
 
       # --- main --------------------------------------------------------------------
       # main takes the release here, once the number is reserved and everything is
       # packaged, before anything is published: one commit, the Release N
-      # snapshot (scripts/release/main_next.sh) -- the candidate's tree with the
+      # snapshot (tools/release/main_next.sh) -- the candidate's tree with the
       # documentation promoted since applied on top, its parent main as it is --
       # pushed with the repository's deploy key (RELEASE_SSH_KEY, in the `release`
       # environment), which main's ruleset lets through. A plain push, so main only
@@ -660,7 +660,7 @@ jobs:
           git fetch --quiet origin "+refs/heads/main:refs/remotes/origin/main"
           git fetch --tags --force --quiet
           old=$(git rev-parse origin/main)
-          rc=0; new=$(scripts/release/main_next.sh release "$SHA" "$N" "$old") || rc=$?
+          rc=0; new=$(tools/release/main_next.sh release "$SHA" "$N" "$old") || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error::main (${old:0:7}) cannot take ${SHA:0:7} (above); nothing is published"
             exit 1
@@ -734,7 +734,7 @@ jobs:
             echo "release-${VERSION} is held"
             exit 0
           fi
-          next=$(scripts/release/version.sh next)
+          next=$(tools/release/version.sh next)
           [ "$next" = "$VERSION" ] || {
             echo "::error::release-${VERSION} is not reserved and the next number is ${next}; refusing to publish"
             exit 1
@@ -743,7 +743,7 @@ jobs:
           git push origin "refs/tags/release-${VERSION}"
           echo "reserved release-${VERSION} again"
 
-      # dist/ holds one directory per platform, the packages of each and the
+      # build/dist/ holds one directory per platform, the packages of each and the
       # Windows installer and symbols, and nothing else: no unpackaged
       # compiler output is within reach of the globs below.
       - name: Show what will be published
@@ -796,10 +796,10 @@ jobs:
       # daemon's and the Linux client's, and every earlier release stays in
       # the index: an index built from the new packages alone would silently
       # drop every previous release the moment it was published.
-      # scripts/release/repo_update.sh fetches only the indexes, never the
+      # tools/release/repo_update.sh fetches only the indexes, never the
       # pool, and refuses unless the old index names exactly what the pool
       # lists (the header of that script). The Flatpak repository takes the
-      # client's bundles the same way: scripts/release/flatpak_repo.sh fetches
+      # client's bundles the same way: tools/release/flatpak_repo.sh fetches
       # only its signed summary, its refs and the commits they name, and its
       # summary is signed again with the same key.
       #
@@ -820,11 +820,11 @@ jobs:
           # beside them name no package in the pool.
           PRIOR=$( { git tag -l 'release-*' | grep -E '^release-[0-9]+$' | grep -vx "release-${VERSION}" || true; } | wc -l )
           export PRIOR
-          scripts/release/repo_update.sh prepare apt repo/apt \
-            "dist:${DIST_BUCKET}/apt" "dist-mirror:${DIST_MIRROR_BUCKET}/apt" dist/linux-*/*.deb
-          scripts/release/repo_update.sh prepare rpm repo/rpm \
-            "dist:${DIST_BUCKET}/rpm" "dist-mirror:${DIST_MIRROR_BUCKET}/rpm" dist/linux-*/*.rpm
-          scripts/release/flatpak_repo.sh prepare repo/flatpak "dist:${DIST_BUCKET}/flatpak" dist/linux-*/*.flatpak
+          tools/release/repo_update.sh prepare apt repo/apt \
+            "dist:${DIST_BUCKET}/apt" "dist-mirror:${DIST_MIRROR_BUCKET}/apt" build/dist/linux-*/*.deb
+          tools/release/repo_update.sh prepare rpm repo/rpm \
+            "dist:${DIST_BUCKET}/rpm" "dist-mirror:${DIST_MIRROR_BUCKET}/rpm" build/dist/linux-*/*.rpm
+          tools/release/flatpak_repo.sh prepare repo/flatpak "dist:${DIST_BUCKET}/flatpak" build/dist/linux-*/*.flatpak
           # What each index lists once published, for the smoke's check.
           echo "apt=$(cat repo/apt/expect)" >> "$GITHUB_OUTPUT"
           echo "rpm=$(cat repo/rpm/expect)" >> "$GITHUB_OUTPUT"
@@ -838,20 +838,20 @@ jobs:
         id: apt
         run: |
           set -euo pipefail
-          scripts/release/repo_update.sh upload apt repo/apt "dist:${DIST_BUCKET}/apt"
+          tools/release/repo_update.sh upload apt repo/apt "dist:${DIST_BUCKET}/apt"
           # Past this line the number is spent: an apt client can see release N.
           echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Publish the rpm repository
         timeout-minutes: 15
-        run: scripts/release/repo_update.sh upload rpm repo/rpm "dist:${DIST_BUCKET}/rpm"
+        run: tools/release/repo_update.sh upload rpm repo/rpm "dist:${DIST_BUCKET}/rpm"
 
-      # The objects first, the signed summaries last (scripts/release/
+      # The objects first, the signed summaries last (tools/release/
       # flatpak_repo.sh upload), under flatpak/ beside apt/ and rpm/, with the
       # .flatpakrepo and .flatpakref a user adds it from.
       - name: Publish the Flatpak repository
         timeout-minutes: 15
-        run: scripts/release/flatpak_repo.sh upload repo/flatpak "dist:${DIST_BUCKET}/flatpak"
+        run: tools/release/flatpak_repo.sh upload repo/flatpak "dist:${DIST_BUCKET}/flatpak"
 
       - name: Publish the public key and repo definitions
         timeout-minutes: 15
@@ -879,9 +879,9 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          scripts/release/repo_update.sh upload apt repo/apt "dist-mirror:${DIST_MIRROR_BUCKET}/apt"
-          scripts/release/repo_update.sh upload rpm repo/rpm "dist-mirror:${DIST_MIRROR_BUCKET}/rpm"
-          scripts/release/flatpak_repo.sh upload repo/flatpak "dist-mirror:${DIST_MIRROR_BUCKET}/flatpak"
+          tools/release/repo_update.sh upload apt repo/apt "dist-mirror:${DIST_MIRROR_BUCKET}/apt"
+          tools/release/repo_update.sh upload rpm repo/rpm "dist-mirror:${DIST_MIRROR_BUCKET}/rpm"
+          tools/release/flatpak_repo.sh upload repo/flatpak "dist-mirror:${DIST_MIRROR_BUCKET}/flatpak"
           rclone copy repo/meta "dist-mirror:${DIST_MIRROR_BUCKET}/" --fast-list
 
       - name: Tag the release and attach the tarballs and the bundles
@@ -905,7 +905,7 @@ jobs:
           # openchime.debug IS attached. The Makefile splits the GUI's DWARF into
           # it and records a .gnu_debuglink in the shipped .exe, so without this
           # the link points at a file that exists nowhere downloadable and
-          # scripts/release/crash_resolve.sh reports "built without -g?" for every released
+          # tools/release/crash_resolve.sh reports "built without -g?" for every released
           # build. Build artifacts expire; a crash report does not.
           # The note tells the truth about the installer's signing status, because
           # the person who meets SmartScreen is the one who needs to know.
@@ -914,7 +914,7 @@ jobs:
             unsigned="**The Windows installer in this release is not code-signed.** Windows SmartScreen will warn that the publisher is unrecognised; the download is still the artifact this workflow built, and its checksum is in the release assets."
             notes="${notes}"$'\n\n'"${unsigned}"
           fi
-          files=(dist/linux-*/*.tar.gz dist/linux-*/*.sha256 dist/linux-*/*.flatpak dist/windows-x64/*-setup.exe dist/windows-x64/openchime.debug)
+          files=(build/dist/linux-*/*.tar.gz build/dist/linux-*/*.sha256 build/dist/linux-*/*.flatpak build/dist/windows-x64/*-setup.exe build/dist/windows-x64/openchime.debug)
           # A re-run finds the release an earlier attempt made, perhaps with only
           # some of its files: it is completed in place, never created twice.
           if gh release view "release-${VERSION}" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -934,7 +934,7 @@ jobs:
       # digest exactly, and --all
       # copies the whole manifest list, not just the host architecture. In each
       # repository each copy proves the build's digest from skopeo's own report
-      # (scripts/release/copy_image.sh), and :latest is copied from the build by
+      # (tools/release/copy_image.sh), and :latest is copied from the build by
       # digest only after :N is, so :latest never names an unverified image.
       # Then :rc, in the build repository alone: release-candidate.yml moves it
       # to each newest candidate, and the release moves it on to itself, so
@@ -953,13 +953,13 @@ jobs:
           want=$(skopeo inspect --raw --creds "$BUILD_CREDS" "$src" | sha256sum | cut -d' ' -f1)
           release_image() {   # <image> <creds>
             local image="$1" creds="$2"
-            scripts/release/copy_image.sh "$BUILD_CREDS" "${BUILD_IMAGE}@sha256:${want}" "$creds" "${image}:${VERSION}" >/dev/null
-            scripts/release/copy_image.sh "$BUILD_CREDS" "${BUILD_IMAGE}@sha256:${want}" "$creds" "${image}:latest" >/dev/null
+            tools/release/copy_image.sh "$BUILD_CREDS" "${BUILD_IMAGE}@sha256:${want}" "$creds" "${image}:${VERSION}" >/dev/null
+            tools/release/copy_image.sh "$BUILD_CREDS" "${BUILD_IMAGE}@sha256:${want}" "$creds" "${image}:latest" >/dev/null
             echo "${image}: ${VERSION} and latest -> build-${BUILD_ID} (sha256:${want})"
           }
           release_image "$BUILD_IMAGE" "$BUILD_CREDS"
           if [ -n "$EXTRA_IMAGE" ]; then release_image "$EXTRA_IMAGE" "$EXTRA_CREDS"; fi
-          scripts/release/copy_image.sh "$BUILD_CREDS" "${BUILD_IMAGE}@sha256:${want}" "$BUILD_CREDS" "${BUILD_IMAGE}:rc" >/dev/null
+          tools/release/copy_image.sh "$BUILD_CREDS" "${BUILD_IMAGE}@sha256:${want}" "$BUILD_CREDS" "${BUILD_IMAGE}:rc" >/dev/null
           echo "${BUILD_IMAGE}: rc -> build-${BUILD_ID} (sha256:${want})"
 
       - id: released
@@ -989,8 +989,8 @@ jobs:
       # `finish` runs on `released`, whatever the smoke says. A red run saying
       # "released, and the public URL does not serve it" is true, actionable,
       # and leaves nothing to repair by hand. The release's verification of
-      # what it published (scripts/release/smoke.sh, every check in
-      # scripts/release/smoke/): the apt repository installs the daemon, and
+      # what it published (tools/release/smoke.sh, every check in
+      # tools/release/smoke/): the apt repository installs the daemon, and
       # the client on ubuntu:24.04; the dnf repository installs the daemon on
       # rockylinux:9 (the oldest RHEL the glibc 2.34 floor exists to
       # support), and the client on rockylinux:10, the oldest its floor
@@ -999,7 +999,7 @@ jobs:
       # from its .flatpakrepo and lists the client for both architectures;
       # and the released image pulls and runs. Every check runs even when one
       # fails.
-      - name: scripts/release/smoke.sh
+      - name: tools/release/smoke.sh
         timeout-minutes: 25
         env:
           APT_EXPECT: ${{ steps.prepare.outputs.apt }}
@@ -1010,7 +1010,7 @@ jobs:
           DIST_S3_MIRROR_ACCESS_KEY: ${{ secrets.DIST_S3_MIRROR_ACCESS_KEY }}
           DIST_S3_MIRROR_SECRET_KEY: ${{ secrets.DIST_S3_MIRROR_SECRET_KEY }}
           IMAGE_REGISTRY_TOKEN: ${{ secrets.IMAGE_REGISTRY_TOKEN_BUILD }}
-        run: scripts/release/smoke.sh
+        run: tools/release/smoke.sh
 
   # After the release is out: each part reports a failure and never undoes the
   # release, and each runs whether or not the one before it succeeded.
@@ -1041,7 +1041,7 @@ jobs:
       # Close the issues this release shipped. Here, not on merge: a merge lands on
       # staging, and merged is not shipped. The squash also carries no body, so a
       # `Closes` line never reaches main -- the commit SUBJECT names the issue instead
-      # (pr-policy enforces it on the title the squash commits), and scripts/release/close_shipped_issues.sh reads the
+      # (pr-policy enforces it on the title the squash commits), and tools/release/close_shipped_issues.sh reads the
       # subjects between the previous release-N and this one. It never fails: by now
       # the packages are live, and a failed close must not brand a good release failed.
       # An OC issue is on openchime/openchime, closed with PUBLIC_TOKEN (issues
@@ -1054,10 +1054,10 @@ jobs:
         run: |
           git fetch --tags --force --quiet || true
           [ -n "$GH_TOKEN" ] || { echo "::warning::PUBLIC_TOKEN is not set in the release environment; closed nothing"; exit 0; }
-          scripts/release/close_shipped_issues.sh "release-${N}"
+          tools/release/close_shipped_issues.sh "release-${N}"
 
       # Send the control plane what this release shipped, for its release notes:
-      # the issues just closed, each as filed (scripts/release/send_notes.sh).
+      # the issues just closed, each as filed (tools/release/send_notes.sh).
       # It signs in with the job's GitHub OIDC token, so no secret is shared, at the
       # address the CONTROL_PLANE_URL repository variable names. Like the close it
       # never fails: by now the packages are live.
@@ -1070,7 +1070,7 @@ jobs:
         run: |
           git fetch --tags --force --quiet || true
           [ -n "$GH_TOKEN" ] || { echo "::warning::PUBLIC_TOKEN is not set in the release environment; the release's notes were not sent"; exit 0; }
-          scripts/release/send_notes.sh "$N" "$BUILD_ID"
+          tools/release/send_notes.sh "$N" "$BUILD_ID"
 
       # The release-candidates for this number, done with: once release-N is
       # published, every release-N-rcK prerelease and its tag is deleted, the one

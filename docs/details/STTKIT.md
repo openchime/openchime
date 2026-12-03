@@ -21,11 +21,11 @@ vectorises on its own, and `-ffp-contract=off`.
 
 | Step | What happens | Where |
 |---|---|---|
-| 1 | The client cuts speech into segments and sends their samples | `client/core/voice/` |
-| 2 | The daemon queues a segment and hears it in windows of at most 6 s | `daemon/stt_worker.c` |
-| 3 | A window's samples to token ids | `sttkit/recognizer_model.c`, `nnkit/` |
-| 4 | Token ids to text | `sttkit/stt_tokens.c` |
-| 5 | Spoken mentions, then posted or returned | `daemon/stt_mentions.c`, `daemon/stt.c` |
+| 1 | The client cuts speech into segments and sends their samples | `libs/ocvoice/src/ocvo/` |
+| 2 | The daemon queues a segment and hears it in windows of at most 6 s | `libs/openchimed/src/ocd/stt_worker.c` |
+| 3 | A window's samples to token ids | `libs/sttkit/src/stt/sttkit.model.c`, `libs/nnkit/src/nn/` |
+| 4 | Token ids to text | `libs/sttkit/src/stt/sttkit.tokens.c` |
+| 5 | Spoken mentions, then posted or returned | `libs/openchimed/src/ocd/stt_mentions.c`, `libs/openchimed/src/ocd/stt.c` |
 
 ## 3. The model
 
@@ -73,7 +73,7 @@ The graphs these layers were read from, with every constant and node, are printe
 
 ## 4. The same numbers as the reference
 
-**Plain C, one thread, nnkit's kernels.** The kernels are nnkit's (`nnkit/nn_ops.c`),
+**Plain C, one thread, nnkit's kernels.** The kernels are nnkit's (`libs/nnkit/src/nn/nnkit.c`),
 shared with ttskit: ordinary loops written for the compiler's auto-vectoriser, every
 nnkit and sttkit object compiled with `-ffp-contract=off`, and fused multiply-adds spelled
 out where the arithmetic needs them (`nn_fma`). The recognizer adds to them the products
@@ -104,10 +104,10 @@ resident, 40 MB of it `recognizer.bin`'s mapped pages, which the kernel may drop
 
 ## 5. The data file: recognizer.bin
 
-One file, committed as `sttkit/data/recognizer.bin` with the model's licence beside it
-(`sttkit/data/RECOGNIZER-LICENSE`); the build copies both into `stt/` beside the daemon,
+One file, committed as `libs/sttkit/data/recognizer.bin` with the model's licence beside it
+(`libs/sttkit/data/recognizer_license`); the build copies both into `stt/` beside the daemon,
 whose manifest checks them. It is made from the eight published files by
-`openchimed --recognizer-pack DIR OUT` (VENDORS.md has the pinned inputs and the exact
+`openchimed --recognizer-pack DIR OUT` ([VENDORS.md](./VENDORS.md) has the pinned inputs and the exact
 commands): the same bytes on every run and machine.
 
 ```
@@ -141,7 +141,7 @@ reason.
 #include "sttkit.h"
 
 char err[256];
-recognizer *r = recognizer_open("sttkit/data/recognizer.bin", err, sizeof err);
+recognizer *r = recognizer_open("libs/sttkit/data/recognizer.bin", err, sizeof err);
 char *text = NULL;
 if (r && recognizer_hear(r, pcm, samples, &text, err, sizeof err) == 0) {
     puts(text);                     /* "Good morning, everyone." */
@@ -151,41 +151,41 @@ recognizer_close(r);
 ```
 
 `pcm` is `samples` floats in [-1, 1] at 16 kHz. `recognizer_open_mem` takes bytes the
-caller has mapped (64-byte aligned), as the daemon does (`daemon/stt.c`). A handle is
+caller has mapped (64-byte aligned), as the daemon does (`libs/openchimed/src/ocd/stt.c`). A handle is
 read-only once open, so one may serve several threads.
 
 ## 7. Rebuilding the data
 
 `recognizer.bin` changes only when the model does. The published files are pinned by
-SHA-256 (VENDORS.md); `openchimed --recognizer-pack` refuses any file whose graphs are not
+SHA-256 ([VENDORS.md](./VENDORS.md)); `openchimed --recognizer-pack` refuses any file whose graphs are not
 the ones it expects, naming the first difference. A newer model is a change to sttkit:
-list its graphs with `--recognizer-pack --list`, follow them in `recognizer_model.c`, check
+list its graphs with `--recognizer-pack --list`, follow them in `libs/sttkit/src/stt/sttkit.model.c`, check
 it with the kernels' naive versions and by what it hears (its references cannot be made: the
-committed ones are this model's, made once and frozen, §8), and change `OC_STT_MODEL_VERSION`
-(`daemon/stt.h`) so clients see a new model.
+committed ones are this model's, made once and frozen, §8), and change `OCD_STT_MODEL_VERSION`
+(`libs/openchimed/src/ocd/stt.h`) so clients see a new model.
 
 ## 8. Tests
 
-- `tests/test_nnkit.c` (fast): each kernel against a naive version of its operator on
+- `libs/nnkit/tests/test/nnkit.c` (fast): each kernel against a naive version of its operator on
   random inputs.
-- `tests/test_sttkit.c` (fast): the tokenizer and the token ceiling; `recognizer.bin`'s
+- `libs/sttkit/tests/test/sttkit.c` (fast): the tokenizer and the token ceiling; `recognizer.bin`'s
   loader on a file built from §5's description, and a wrong magic, version, length or
   shape, or a missing tensor, each refused; the committed file loading; the converter
   refusing what is not the published model; and the committed file hearing one
-  fixture, `question-f`, as its reference's nine tokens.
-- `recognizer_parity` in `tests/test_sttkit.c` (`MANUAL`: run by hand after a change to
+  fixture, `question_f`, as its reference's nine tokens.
+- `recognizer_parity` in `libs/sttkit/tests/test/sttkit.c` (`MANUAL`: run by hand after a change to
   the recognizer or `recognizer.bin`, `OC_TEST_ONLY=recognizer_parity build/tests`;
-  TESTING.md §2.1): every fixture in
-  `tests/data/recognizer/` heard from the committed file gives the reference's token ids,
+  [TESTING.md](./TESTING.md) §2.1): every fixture in
+  `libs/sttkit/tests/test/data/recognizer/` heard from the committed file gives the reference's token ids,
   with its encoder output and first logits within 30 dB SNR of the reference engine's. The
   fixtures — seven utterances spoken by read-aloud's own voice, one of them fast enough to
   reach the token ceiling, and silence — were made once, before the engine they were made with was withdrawn; they cannot be made again.
-- `build/stt_check parity sttkit/data tests/data/recognizer` prints the same check as a
-  table; `build/stt_check bench sttkit/data tests/data/recognizer` the real-time factor and
+- `build/openchimed --stt-check parity libs/sttkit/data libs/sttkit/tests/test/data/recognizer` prints the same check as a
+  table; `build/openchimed --stt-check bench libs/sttkit/data libs/sttkit/tests/test/data/recognizer` the real-time factor and
   peak memory.
 
 ## 9. Limits
 
 English only, one model. Greedy decoding, no beam search. An utterance is heard whole, at
 most 4,096 feature rows (about 82 s); the daemon hears long segments in windows of at most
-6 s (VOICE-INPUT.md §6). No threads in the kernels.
+6 s ([VOICE-INPUT.md](./VOICE-INPUT.md) §6). No threads in the kernels.

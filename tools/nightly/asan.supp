@@ -1,0 +1,11 @@
+# LeakSanitizer suppressions for the nightly memory pass (tools/nightly/sanitizer.sh).
+# Each names memory kept on purpose for the life of the process, and why.
+#
+# The loop's process-wide strings: swapped atomically while other threads may
+# still read the old one, so the old one is never freed. Each is set once when
+# the daemon starts; only the tests set them more than once.
+leak:ocd_netloop_set_adopted_address
+leak:ocd_netloop_set_demo_terms
+leak:ocd_netloop_set_passkey_names
+# The system's font configuration, read once by fontconfig for SDL's text and kept.
+leak:libfontconfig.so

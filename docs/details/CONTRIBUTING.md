@@ -46,8 +46,8 @@ setting).
   and remote, after.
 - **Documentation and workflow changes take the same path**: a branch, a pull
   request into `staging`, the same checks. A documentation-only change (`*.md`
-  and `docs/`, except `docs/details/CONFIG.md`, which follows the daemon's settings,
-  and `LICENSING.md`; the one rule is `scripts/policy/docs_only.sh`) can be
+  and `docs/`, except [`docs/details/CONFIG.md`](./CONFIG.md), which follows the daemon's settings,
+  and [`docs/details/LICENSING.md`](./LICENSING.md); the one rule is `tools/policy/docs_only.sh`) can be
   pushed without `make test`, and once merged can be put on `main` by the
   maintainers without a release (`promote.yml`); anything else, workflows
   included, goes out with the next release.
@@ -87,29 +87,33 @@ resets or works around a dirty state.
 
 Before writing code, read the `REQ-N` / `ARCH-N` entries the issue names and
 the doc that owns the area. A frame layout change or a reassigned opcode bumps
-`OC_PROTOCOL_VERSION` (PROTOCOL.md §2); a schema change is a new numbered
-migration, never an edit to an existing one (SCHEMA.md §1).
+`OCW_PROTOCOL_VERSION` ([PROTOCOL.md](./PROTOCOL.md) §2); a schema change is a new numbered
+migration, never an edit to an existing one ([SCHEMA.md](./SCHEMA.md) §1).
 
 ## Before a pull request — the minimal set
 
-Locally, within the suite's budget (TESTING.md), a pull request needs
+Locally, within the suite's budget ([TESTING.md](./TESTING.md)), a pull request needs
 exactly this:
 
-1. `make test` — the suite: it builds (`make build`), runs the source
-   checks, actionlint, every suite and the end-to-end checks, and records the
-   tree it passed on for the pre-push hook. Zero warnings, every suite passing (`OK: all suites
-   passed`), then `tested: tree … recorded`. Any change after it means running
-   it again; a documentation-only change alone may skip it.
+1. `make build`, then `make test`. `make build` builds everything -- the
+   daemon, the Linux, Windows and web clients, the test binaries and the
+   fuzzing harnesses -- and records the tree it built (`built: tree …
+   recorded`). `make test`, the test suite, builds only `build/tests`, runs
+   every suite in it, and records the tree it passed on (`OK: all suites
+   passed`, then `tested: tree … recorded`). Zero warnings. Any change after
+   them means running them again; a documentation-only change alone may skip
+   them.
 2. One commit ahead of `origin/staging`, signed off, no body, its subject the
    pull request's title: `OC-<n>: <Capitalised imperative summary>`
-   (`scripts/policy/subject.sh "<subject>"` checks it as `pr-policy` will).
+   (`tools/policy/subject.sh "<subject>"` checks it as `pr-policy` will).
    To squash:
 
        git reset --soft $(git merge-base origin/staging HEAD)
        git commit -s -m "OC-<n>: <Capitalised imperative summary>"
 
 3. `git status --porcelain` prints nothing; push. The pre-push hook refuses a
-   tree `make test` did not pass on, and a subject `pr-policy` would refuse.
+   tree `make test` did not pass on or `make build` did not build, and a
+   subject `pr-policy` would refuse.
    `git push --force-with-lease` only when step 2 rewrote a branch already
    pushed.
 4. `gh pr create --base staging --title "<the commit's subject>" --body ""`.
@@ -117,20 +121,20 @@ exactly this:
 After a policy failure on the pull request (`pr policy`), fix it, run
 step 1 again if anything but the title changed, and push once.
 
-That is all locally. **There is one test suite, and nothing else runs a
-test** (TESTING.md): `make build` and `make test`, here, before every push,
-and once more in the release-candidate. The release-candidate also builds and
-checks what a release ships (`make dist`, CI only), and a nightly run fuzzes
-and runs ThreadSanitizer on `openchime/openchime`, gating nothing.
+That is all locally. **Before every push, `make build` and `make test`**,
+here, and once more in the release-candidate ([TESTING.md](./TESTING.md)). The
+release-candidate also builds and checks what a release ships (`make dist`),
+and a nightly run fuzzes and runs the nightly suites on `openchime/openchime`,
+gating nothing.
 
 ## Commits
 
 - `OC-<issue>: Capitalised imperative summary` — **no trailing punctuation**, at
   most 72 characters once GitHub appends the pull request suffix on squash, and
-  **no body** beyond the sign-off. The rule is `scripts/policy/subject.sh`, and
+  **no body** beyond the sign-off. The rule is `tools/policy/subject.sh`, and
   everything that checks a subject runs it: the pre-push hook on the branch's
   tip, `pr-policy` on the title, which the squash commits, and
-  `scripts/policy/commit_policy.sh` on the commits themselves, those since the
+  `tools/policy/commit_policy.sh` on the commits themselves, those since the
   last release in the release-candidate's gate and those `promote` puts on
   `main`, where it warns (a subject already on `staging` is fixed only by
   rewriting it).
@@ -139,11 +143,11 @@ and runs ThreadSanitizer on `openchime/openchime`, gating nothing.
   `openchime/openchime`, the project's public issue tracker, whose numbers are
   stable identifiers.
   `pr-policy` checks N is open there, and the release closes it.
-  `scripts/policy/refs.sh` refuses a tracker prefix with a number in any file.
+  `tools/policy/refs.sh` refuses a tracker prefix with a number in any file.
 - **No file cites an issue number — a commit message is the only place one
   belongs.** Not source, not scripts, not the workflows, not the documents.
-  Comments explain themselves, or cite a `REQ-N` / `ARCH-N`: REQUIREMENTS.md and
-  ARCHITECTURE.md are stable documents living in this repository, and their ids
+  Comments explain themselves, or cite a `REQ-N` / `ARCH-N`: [REQUIREMENTS.md](../REQUIREMENTS.md) and
+  [ARCHITECTURE.md](../ARCHITECTURE.md) are stable documents living in this repository, and their ids
   identify rather than position. An issue number in a file is a pointer with no
   integrity — it rots the moment the issue is closed, renamed, merged or
   superseded, and nothing in the file can tell the reader that it has.
@@ -151,14 +155,14 @@ and runs ThreadSanitizer on `openchime/openchime`, gating nothing.
   Instead of pointing at an issue, say the thing: "the daemon exits 0 when it
   cannot start, which systemd reads as success". The prose survives the tracker.
 
-  **This is enforced.** `scripts/policy/refs.sh` fails on a hash followed by
+  **This is enforced.** `tools/policy/refs.sh` fails on a hash followed by
   digits and on a tracker URL ending in a number. Both suites run it before
   their tests, and `pr-policy` over every pull request's tree.
   A bare link to the tracker carrying no number is fine — and note the rule
   applies to this file too, which is why the patterns above are described rather
   than written out.
 - **Never** add a `Co-Authored-By:` or any attribution trailer naming Claude /
-  Anthropic. The attribution scan (`scripts/policy/attribution_scan.sh`)
+  Anthropic. The attribution scan (`tools/policy/attribution_scan.sh`)
   checks author, committer, and message on every pull request (a step of
   `pr-policy`, so a match fails the required check `pr policy`), over the commits since
   the last release in the release-candidate's gate, and over what `promote` puts on
@@ -175,31 +179,32 @@ and runs ThreadSanitizer on `openchime/openchime`, gating nothing.
 
 ## Adding a setting
 
-A daemon setting is one row in `daemon/config_table.c`: its name, kind, range
+A daemon setting is one row in `libs/openchimed/src/ocd/config.table.c`: its name, kind, range
 or values, default, class (operator, managed, or development) and one line of
-meaning. Nothing else: the loader reads it from the row, CONFIG.md's reference
-and `packaging/openchimed.env` are regenerated from it
-(`scripts/test/suite/config.sh --write`), `openchimed --check-config` reports it, and
-`make test` fails if a `getenv` appears outside the loader or a name appears
-anywhere the registry does not know. A client setting goes through
-`client/core/env.c` and a `CLIENT` row, so the name is known. A test input is a
-`CFG_DEV` row named `OPENCHIME_DEV_*`, read through `oc_env_dev` on a client: it
-does nothing unless `OPENCHIME_MODE=development` (CONFIG.md "Mode").
+meaning. Nothing else: the loader reads it from the row, [CONFIG.md](./CONFIG.md)'s reference
+and `tools/packaging/openchimed.env` are what `build/openchimed
+--config-reference` and `--config-env` print from it (replace them with that
+output when a row changes), and `openchimed --check-config` reports it. No
+`getenv` appears outside the loader, and no name the registry does not know
+appears anywhere. A client setting goes through
+`libs/ocsys/src/ocs/env.c` and a `CLIENT` row, so the name is known. A test input is a
+`CFG_DEV` row named `OPENCHIME_DEV_*`, read through `ocs_env_dev` on a client: it
+does nothing unless `OPENCHIME_MODE=development` ([CONFIG.md](./CONFIG.md) "Mode").
 
 ## Keeping CI small
 
-One suite, and nothing else runs a test (TESTING.md): `make test`, locally
-before every push and once per release-candidate on the staging tip. Each test
-is a script under `scripts/test/suite/`; the release's artifact checks are
-`scripts/dist/` and the nightly suite's `scripts/nightly/`; the make targets
-call the scripts, and the workflows call only the targets. No test runs on a pull request, in a release or in a
+One suite, and nothing else runs a test ([TESTING.md](./TESTING.md)): `make test`, locally
+before every push and once per release-candidate on the staging tip. The
+suites are under `tests/` ([STRUCTURE.md](../STRUCTURE.md) §6); the release's artifact checks are
+`tools/dist/` and the nightly suite's drivers `tools/nightly/`; the make
+targets call them, and the workflows call only the targets. No test runs on a pull request, in a release or in a
 promotion. The release's check of what it published is release verification,
-not a test: `scripts/release/smoke.sh`, which runs every check in
-`scripts/release/smoke/`.
+not a test: `tools/release/smoke.sh`, which runs every check in
+`tools/release/smoke/`.
 
 A compile error or a failing test is found locally, not in CI: `make test`
-runs before the commit, and `.githooks/pre-push` refuses a tree it did
-not pass on (a documentation-only change excepted). The hooks are on once per
+and `make build` run before the commit, and `.githooks/pre-push` refuses a
+tree either did not pass on (a documentation-only change excepted). The hooks are on once per
 clone: `git config core.hooksPath .githooks` ("Starting a feature"). Every job
 has a timeout, set a little above its longest run, so a hang is stopped
 rather than billed.
@@ -219,14 +224,12 @@ The same eight rules hold in all three repositories, in these words:
 7. **The same job shape in all three.** No job is merged across environments.
 8. **The suite prints its parts' times**, so where the time goes is in its log.
 
-`scripts/test/suite/workflow_rules.sh`, in `make test`, holds rules 4 and 6.
-
 ## CI
 
 One workflow runs on a pull request, and nothing runs on a push.
 `pr-policy.yml` runs the policy checks, not tests: the pull request's title
-(`scripts/policy/subject.sh`) and empty body, that the title names an open
-issue, the tree's issue references (`scripts/policy/refs.sh`, from the base
+(`tools/policy/subject.sh`) and empty body, that the title names an open
+issue, the tree's issue references (`tools/policy/refs.sh`, from the base
 branch), and the attribution scan, all steps of one job, `pr policy`, the
 required check on `staging`; the branch need not be up to date to merge.
 
@@ -249,17 +252,14 @@ already a release-candidate, and one `main` cannot take next; it checks the
 commits since the last release (the attribution scan refuses; the commit
 policy warns). Then, in the same job:
 
-- **`make build` and `make test`**, exactly as before a push (TESTING.md §1):
-  the daemon with every feature and every client; the source checks and
-  actionlint; every suite, with its timing judged; the static-link check; the
-  daemon started and driven over TLS with the e2e client; the speech round
-  trip; the Linux GUI's and sdltext's test programs; the web client's header
-  dependencies (TESTING.md §3.4).
+- **`make build` and `make test`**, exactly as before a push ([TESTING.md](./TESTING.md) §1):
+  everything the build makes, then the test suite; then a check that nothing
+  was written outside `build/`.
 - **then `make dist PART=linux-client`**, for `ARCH=x86_64` and then `ARCH=aarch64` —
   the Linux client's `.deb`, `.rpm` and Flatpak, under the number a release
   of the build takes, and their checks; arm64 cross-compiled on the same
   x86 runner against pinned sysroots, with no emulation and no arm64
-  package installed (TESTING.md).
+  package installed ([TESTING.md](./TESTING.md)).
 
 Only when all of them pass does `stage` build anything. It compiles the release
 with Ubuntu 22.04's own gcc 12, and the arm64 daemon with Ubuntu's gcc 12 cross packages
@@ -273,17 +273,17 @@ that builds it has run, and a cache unused for seven days is evicted. The
 Linux client's pinned build inputs are cached the same way, by the files that
 pin them: the Freedesktop SDK and runtime with the sysroot over each
 architecture's SDK, one cache keyed by
-`packaging/linux-client/freedesktop-runtime.conf` and its script, and the
+`tools/packaging/linux_client/freedesktop_runtime.conf` and its script, and the
 Ubuntu 24.04 arm64 sysroot with the packages it is unpacked from, keyed by
-`scripts/build/sysroot_ubuntu_arm64.list` and its script (VENDORS.md §2).
-`tools/toolchains.sh` says, when run by hand, whether a pinned toolchain is
+`tools/build/sysroot_ubuntu_arm64.list` and its script ([VENDORS.md](./VENDORS.md) §2).
+`tools/manual/toolchains.sh` says, when run by hand, whether a pinned toolchain is
 behind upstream.
 
 **A failure there holds back the release-candidate.** Find the commit, fix it
 on a branch like any other change, and dispatch the release-candidate again on
 the new tip.
 
-**A flaky test is a bug** (TESTING.md §2.3a). A test that gives a different
+**A flaky test is a bug** ([TESTING.md](./TESTING.md) §2.3a). A test that gives a different
 result on the same code gets an issue when it is first seen, and is fixed or
 removed before the next merge to `staging`. A failed run, local or in CI, is
 never re-run to get a pass, and a pass on a re-run counts for nothing.
@@ -291,23 +291,27 @@ never re-run to get a pass, and a pass on a re-run counts for nothing.
 See [TESTING.md](./TESTING.md) for the suite.
 
 **A library the daemon links needs its licence notice.** A component added to
-the daemon's build under `third_party/` needs an `emit` line in
-`packaging/licenses.sh`, under the same `TTS`, `STT` or `SUM` condition the
-build uses, so the notice travels with every binary that links it.
-`scripts/test/suite/notices.sh`, one of the source checks `make test` runs, compares the
-two for all eight combinations and names any component without one.
+the daemon's build under `build/deps/` needs an `emit` line in
+`tools/packaging/licenses.sh`, under the same `TTS`, `STT` or `SUM` condition the
+build uses, so the notice travels with every binary that links it, in all
+eight combinations. `LICENSES_LIST=1 tools/packaging/licenses.sh` lists the
+texts it would include, to compare with what the build links.
 
 **Every network call retries a failed connection.** Every workflow sets `BASH_ENV` to `.github/net-retry.bash`, so every bash step, and every bash script it runs, gets it: `git`, `gh` and `ssh-keyscan` (GitHub); `skopeo`, `docker`, `buildah` and `flyctl` (Fly's registry, API and builder); `curl`; and `dotnet restore`, while `rclone`, `npm` and NuGet are told through their own settings to retry harder and give up on a stall. Each attempt is bounded, so a stalled connection fails instead of hanging, and a call that failed in the connection (a timeout, a dropped, reset or refused connection, a 5xx) is retried with backoff, up to four times. A real refusal, such as a rejected push, a missing ref or image, a 4xx or a failed health check, fails at once.
 
-**The nightly suite** (TESTING.md §2.2b) runs in `nightly.yml` on
+**The nightly suite** ([TESTING.md](./TESTING.md) §2.2b) runs in `nightly.yml` on
 `openchime/openchime`, on its free runners, at 02:17 UTC and when dispatched:
-one job per fuzzing harness, an hour each, and one for ThreadSanitizer, each
-on `staging`'s tip, restoring the last night's corpus and history from the
+one job a harness for the fuzzing suite (`make fuzzing MINUTES=60 HARNESS=<name>`:
+an hour each at night, ten minutes each when dispatched; an hour for every
+harness is longer than one job may run) and one for the nightly suite
+(`make nightly`: the nightly suites, then
+the test suites under ThreadSanitizer and under AddressSanitizer and
+UndefinedBehaviorSanitizer), each on `staging`'s tip, restoring the last night's corpus and history from the
 repository's Actions artifacts and uploading the grown ones, kept 90 days. It
 gates nothing and runs only there (`github.repository`), not in the private
 repository. `nightly-findings.yml` runs in the private repository at 05:17
 UTC and files what the night found ("Security", below), with two secrets:
-`NIGHTLY_AGE_KEY`, the private key for `tests/fuzz/nightly.pub`, and
+`NIGHTLY_AGE_KEY`, the private key for `tools/nightly/nightly.pub`, and
 `NIGHTLY_ADVISORY_TOKEN`, a token that can read `openchime/openchime`'s
 artifacts and write its issues and security advisories.
 
@@ -332,7 +336,7 @@ appends `Documentation` snapshots to `main`. No compiler and no test runs
 after the release-candidate. A build is identified by its commit and a release by its number;
 [UPGRADING.md](./UPGRADING.md) says how the two relate and how a self-hoster
 upgrades. A change that alters what an operator must do on upgrade adds a
-section to UPGRADING.md in the same pull request.
+section to [UPGRADING.md](./UPGRADING.md) in the same pull request.
 
 A release takes one release-candidate, by its tag:
 
@@ -341,7 +345,7 @@ A release takes one release-candidate, by its tag:
 | Job | Environment | What it does |
 |---|---|---|
 | `prepare` | `release` | Refuses any ref but a release-candidate's tag; resolves it to its commit and number; checks every credential and the public tracker's token; fetches the stored build and verifies it; checks the number is the next one and that `main` can take the commit; then, last, reserves the number as the `release-N` tag. |
-| `deploy` | `release` | Publishes the packages the release-candidate wrapped under N (the daemon's `.deb`, `.rpm` and tarballs, and the Linux client's `.deb`, `.rpm` and Flatpak bundles; `prepare` refuses a build wrapped under another number), builds the Windows installer and MSIX (signed when configured), moves `main`, publishes the apt and dnf repositories, with the daemon and the client side by side, and the client's Flatpak repository to both buckets, the GitHub release (the tarballs, the Flatpak bundles and the Windows installer) and the images, then verifies what it published (`scripts/release/smoke.sh`). |
+| `deploy` | `release` | Publishes the packages the release-candidate wrapped under N (the daemon's `.deb`, `.rpm` and tarballs, and the Linux client's `.deb`, `.rpm` and Flatpak bundles; `prepare` refuses a build wrapped under another number), builds the Windows installer and MSIX (signed when configured), moves `main`, publishes the apt and dnf repositories, with the daemon and the client side by side, and the client's Flatpak repository to both buckets, the GitHub release (the tarballs, the Flatpak bundles and the Windows installer) and the images, then verifies what it published (`tools/release/smoke.sh`). |
 | `finish` | `release` | Closes the shipped issues and removes their workflow labels, sends the release notes, removes the release-candidates of N, and copies `main`, `staging`, the tag and the release to the public repository; a failure in any part is reported and the rest still run. |
 | `unreserve` | `release` | Only after a failure before anything was published: returns the number. |
 
@@ -358,7 +362,7 @@ reporting on [`openchime/openchime`](https://github.com/openchime/openchime/secu
 ("Report a vulnerability"), not in a public issue. Once its fix is ready it
 gets a plainly worded `OC` issue, which the fixing commit cites.
 
-**What the nightly suite finds** (TESTING.md §2.2b) is filed the same way,
+**What the nightly suite finds** ([TESTING.md](./TESTING.md) §2.2b) is filed the same way,
 without anyone reading a public log. The public repository's nightly run
 seals what it finds with `age` to a key whose private half only the private
 repository holds; there, `nightly-findings.yml` opens it each morning, groups

@@ -1,14 +1,14 @@
 # OpenChime — Voice input
 
 How a user speaks into a conversation and has it land as text. Cross-referenced from
-ARCHITECTURE.md (ARCH-112), REQUIREMENTS.md (§6.5, REQ-296–300), PROTOCOL.md
-(§5.14c), AUDIO.md (§3, §6) and VENDORS.md (§1, §2).
+[ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-112), [REQUIREMENTS.md](../REQUIREMENTS.md) (§6.5, REQ-296–300), [PROTOCOL.md](./PROTOCOL.md)
+(§5.14c), [AUDIO.md](./AUDIO.md) (§3, §6) and [VENDORS.md](./VENDORS.md) (§1, §2).
 
 Voice input produces **text messages**, nothing else. No audio is stored, attached or
 posted; a spoken message is an ordinary message — search, mentions, edit and delete
 all work. It is not a clip (REQ-273) and not a call (REQ-150).
 
-The client is the Win32 GUI and the web client (WEB.md); the TUI has no voice input.
+The client is the Win32 GUI and the web client ([WEB.md](./WEB.md)); the TUI has no voice input.
 
 ---
 
@@ -30,14 +30,14 @@ Absent where the operator turned it off or the recognizer's data is missing (REQ
 
 - **One owner at a time.** Voice input, video recording and a call never hold
   the microphone together: the device layer refuses a second capture
-  (`OC_AUDIO_BUSY`). Opening the video recorder ends voice input, and the recorder's
+  (`OCV_AUDIO_BUSY`). Opening the video recorder ends voice input, and the recorder's
   overlay covers the composer, so voice input cannot start under it. Joining a call
   ends both; in a call, the talk key is the call's push to talk.
 - Opened only while in use — press to release, or free talk on to off — with a
   live-microphone mark on the composer. A microphone the OS blocks is reported as
   blocked by Windows' privacy settings, or in the browser by its site settings (REQ-166).
 - The device is the microphone chosen for video messages, else the default. Captured
-  through the device layer (`client/core/media/audio_dev.c`) at **16 kHz mono,
+  through the device layer (`libs/ocav/src/ocv/audio_dev.c`) at **16 kHz mono,
   16-bit**, the recognizer's input format. Nothing is written to disk (ARCH-88).
 
 ## 3. Echo cancellation
@@ -45,11 +45,11 @@ Absent where the operator turned it off or the recognizer's data is missing (REQ
 The client's own playback — read-aloud, video messages, voice auditions — must never
 be heard as speech. All of it plays through the device layer, which records the frames
 it emits against the media clock; that playback stream is the **far-end reference**.
-Capture passes through the `oc_audio_processor` seam (AUDIO.md §3.3) running
+Capture passes through the `ocv_audio_processor` seam ([AUDIO.md](./AUDIO.md) §3.3) running
 **speexdsp**'s linear echo canceller before the detector sees it. The call engine
 uses both.
 
-The ERLE harness (AUDIO.md §6.4) measures it; speexdsp's residual-echo suppressor is
+The ERLE harness ([AUDIO.md](./AUDIO.md) §6.4) measures it; speexdsp's residual-echo suppressor is
 left off because it deletes the near-end voice in double-talk.
 
 ## 4. Where an utterance ends
@@ -65,7 +65,7 @@ inside the cap.
 
 ## 5. The wire
 
-Layouts in PROTOCOL.md §5.14c. A segment is 16 kHz mono 16-bit PCM in chunks over the
+Layouts in [PROTOCOL.md](./PROTOCOL.md) §5.14c. A segment is 16 kHz mono 16-bit PCM in chunks over the
 existing TLS connection — 32 KB per second of speech.
 
 - `CAPABILITIES` carries `stt` when voice input is running; `STT_INFO` gives the model
@@ -88,7 +88,7 @@ in the client and a lossy input to the recognizer).
 ## 6. Recognition in the daemon
 
 **The recognizer** — the smallest reliable English model we found (its source, licence
-and how its data file is made are in VENDORS.md). Figures are its authors' (their
+and how its data file is made are in [VENDORS.md](./VENDORS.md)). Figures are its authors' (their
 repository, 2026-08-24):
 
 | | The recognizer | Whisper Tiny |
@@ -100,7 +100,7 @@ repository, 2026-08-24):
 
 Compute follows the length of the audio, where Whisper always encodes 30 seconds. It is an
 encoder-decoder transformer with int8 weights, run by **sttkit in plain C** on nnkit's
-kernels (STTKIT.md): one committed file, `sttkit/data/recognizer.bin` (about 40 MB), made
+kernels ([STTKIT.md](./STTKIT.md)): one committed file, `libs/sttkit/data/recognizer.bin` (about 40 MB), made
 from the published files by `openchimed --recognizer-pack`. Nothing is downloaded or built
 for it outside the tree.
 
@@ -113,17 +113,17 @@ may drop. An idle daemon holds 0.1 MB more with voice input built in than withou
 **Long segments are heard in windows.** The working memory grows with what the model
 hears at once: when the recognizer ran on its previous engine, on a 256 MB machine a 20 s segment
 left 3 MB free and a 30 s one took 413 s, the kernel re-reading the model from disk
-(TESTING.md, "Speech models' memory"). sttkit needs far less, but the windows stay: they
+([TESTING.md](./TESTING.md), "Speech models' memory"). sttkit needs far less, but the windows stay: they
 bound the work and memory of one pass whatever the segment.
-So a segment longer than `OC_STT_WINDOW_SECS` (6 s) is heard in windows of at most that,
-each ending at the quietest 20 ms within `OC_STT_CUT_SEARCH_MS` (1.5 s) of its limit, and
-the windows' words are joined with one space (`oc_stt_hear_windowed`,
-`daemon/stt_worker.c`). The daemon's worker and `openchimed --stt-hear` hear the same way.
+So a segment longer than `OCD_STT_WINDOW_SECS` (6 s) is heard in windows of at most that,
+each ending at the quietest 20 ms within `OCD_STT_CUT_SEARCH_MS` (1.5 s) of its limit, and
+the windows' words are joined with one space (`ocd_stt_hear_windowed`,
+`libs/openchimed/src/ocd/stt_worker.c`). The daemon's worker and `openchimed --stt-hear` hear the same way.
 
-- **In C, in sttkit** (STTKIT.md), with read-aloud's kernels (nnkit, shared with
+- **In C, in sttkit** ([STTKIT.md](./STTKIT.md)), with read-aloud's kernels (nnkit, shared with
   ttskit): no inference library, one thread, no intrinsics. Its arithmetic is the
   published graphs' as the reference engine computed them, to the bit, so it hears what the
-  model was measured to hear (STTKIT.md §4). Decoding stops at the end token or at the
+  model was measured to hear ([STTKIT.md](./STTKIT.md) §4). Decoding stops at the end token or at the
   model's tokens-per-second ceiling, its guard against a decoder repeating itself.
 - **A worker of its own** beside the render worker: a bounded queue, an eventfd back
   to the net loop, one thread, the model opened on first use and released when
@@ -131,24 +131,24 @@ the windows' words are joined with one space (`oc_stt_hear_windowed`,
   the little-endian samples in host order before hearing them.
 - **Its own data directory and manifest** — `/usr/share/openchime/stt`, else
   `stt/` beside the executable — so missing data
-  turns voice input off without touching read-aloud. `make openchimed STT=1` builds it in
-  (CONFIG.md "Build switches").
+  turns voice input off without touching read-aloud. every daemon carries it.
+  ([CONFIG.md](./CONFIG.md) "Build switches").
 - **Spoken mentions:** before posting or returning, "at" followed by a name becomes
   `@name` when it names exactly one member of the channel; the daemon holds the
   roster (ARCH-89).
 - **Audio is never kept:** a segment's samples are freed once answered, never written
   or logged.
 
-**Limits.** The one setting is `OPENCHIME_STT` (on; CONFIG.md). The rest are
-constants (`daemon/config.h`): `OC_STT_QUEUE` 64, `OC_STT_IDLE_SECS` 300,
-`OC_STT_SEGS_PER_MIN` 60 per connection, `OC_STT_MAX_SECS` 30 — the model's
+**Limits.** The one setting is `OPENCHIME_STT` (on; [CONFIG.md](./CONFIG.md)). The rest are
+constants (`libs/openchimed/src/ocd/config.h`): `OCD_STT_QUEUE` 64, `OCD_STT_IDLE_SECS` 300,
+`OCD_STT_SEGS_PER_MIN` 60 per connection, `OCD_STT_MAX_SECS` 30 — the model's
 own limit.
 
 ## 7. The graphical client
 
-- **App-core:** `client/core/voice/` — the dictation session and the libfvad
-  segmenter, over the speexdsp processor in `client/core/media/processor.c` — linked by the Win32 client and, the same code, by the
-  web client (WEB.md). Segments go out beside,
+- **App-core:** `libs/ocvoice/src/ocvo/` — the dictation session and the libfvad
+  segmenter, over the speexdsp processor in `libs/ocav/src/ocv/processor.c` — linked by the Win32 client and, the same code, by the
+  web client ([WEB.md](./WEB.md)). Segments go out beside,
   not behind, the transfer queue.
 - **Composer:** after @, a microphone button (hold to talk) and a free-talk toggle;
   nothing at all without `stt`, in the New message pane, or under the video recorder.

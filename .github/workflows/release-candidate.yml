@@ -11,7 +11,7 @@
 # the environment changes. It takes the staging tip, in this order:
 #   1. `test` (test.yml, called; no secrets): the gate -- the run is on
 #      staging's tip, in the repository RELEASE_REPO names; main can take the
-#      commit as its next release (scripts/release/main_next.sh); it is not
+#      commit as its next release (tools/release/main_next.sh); it is not
 #      already released, nor already a release-candidate; then the commit
 #      checks over <last release>..tip, the attribution scan, which refuses,
 #      and the commit policy, which only warns, so one bad subject already on
@@ -32,7 +32,7 @@
 #      with a signed manifest, the images in the build repository
 #      (IMAGE_REPO_BUILD) as :build-<id>;
 #   3. `publish` (the `release` environment): read back from the bucket and
-#      verified (scripts/release/verify_candidate.sh), the commit tagged
+#      verified (tools/release/verify_candidate.sh), the commit tagged
 #      release-N-rcK (N the number the next release would take, K counting
 #      the release-candidates for it), the image tagged :N-rcK and, when it is
 #      the newest for N, :rc, and a prerelease of the tag made with the stored
@@ -46,7 +46,7 @@
 # ONE BINARY PER ARCHITECTURE feeds the .deb, the .rpm, the tarball and the
 # image. It is built with Ubuntu 22.04's gcc 12 on an ubuntu-22.04 runner, so it
 # needs glibc 2.35 at most, the oldest supported (ARCH-20); the arm64 daemon is
-# cross-built on the same runner with Ubuntu's cross gcc (mk/toolchains.mk);
+# cross-built on the same runner with Ubuntu's cross gcc (tools/make/deps.mk);
 # the images are the packaged tree laid onto a glibc base with buildah (no
 # compile inside, so no emulation); the Windows clients cross-compile with
 # llvm-mingw. NOTHING HERE USES DOCKER. The Linux packages are built under the
@@ -84,10 +84,8 @@ env:
 jobs:
   # The gate and the suite, before anything a release ships
   # is built: a failure here costs the tests' minutes, not the build's.
-  # test.yml is called rather than copied: its end-to-end and web checks
-  # run the daemon in development mode, which keeps them out of this file
-  # (scripts/test/suite/release_lint.sh). It hands on the build id and the run
-  # number.
+  # test.yml is called rather than copied, so the gate and the suite are one
+  # definition. It hands on the build id and the run number.
   test:
     name: test
     uses: ./.github/workflows/test.yml
@@ -122,9 +120,6 @@ jobs:
       RUN_NUMBER: ${{ needs.test.outputs.run_number }}
       DIST_S3_ENDPOINT: ${{ vars.DIST_S3_ENDPOINT }}
       DIST_MIRROR_BUCKET: ${{ vars.DIST_MIRROR_BUCKET }}
-      # The web client the test job built under this build id, taken as it is
-      # (mk/web.mk): stage compiles no wasm and needs no Emscripten.
-      WEB_PREBUILT: ${{ github.workspace }}/prebuilt/web
     steps:
       # --- The release credentials ------------------------------------------------
       # Reported first, in seconds, so a release-candidate says whether a
@@ -258,7 +253,7 @@ jobs:
         with:
           fetch-depth: 0   # the release-* tags: the number below, and the prune at the end
       # The number a release of this build takes, from the release-* tags
-      # (scripts/release/version.sh), as publish numbers the release-candidate.
+      # (tools/release/version.sh), as publish numbers the release-candidate.
       # The packages are wrapped under it here, once, and the release publishes
       # them as they are; prepare and publish refuse a build whose number is not
       # the one they find. Kept beside the packages as candidate/number.
@@ -267,7 +262,7 @@ jobs:
         timeout-minutes: 3
         run: |
           set -euo pipefail
-          n=$(scripts/release/version.sh next)
+          n=$(tools/release/version.sh next)
           mkdir -p candidate
           echo "$n" > candidate/number
           echo "n=$n" >> "$GITHUB_OUTPUT"
@@ -276,33 +271,30 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          # scripts/build/apt.sh: the mirror rewritten, each apt-get bounded
+          # tools/build/apt.sh: the mirror rewritten, each apt-get bounded
           # and retried, so a stall fails the step instead of holding the job.
           # gcc-12 and g++-12 compile the release (gcc 12, not the default
           # gcc 11, which leaves read-aloud's kernels unvectorised);
           # gcc-12-aarch64-linux-gnu, g++-12-aarch64-linux-gnu and
           # libc6-dev-arm64-cross cross-compile the arm64 daemon against
-          # Ubuntu 22.04's glibc for arm64 (mk/toolchains.mk).
+          # Ubuntu 22.04's glibc for arm64 (tools/make/deps.mk).
           # nasm for libvpx's assembly; xz-utils
-          # for the toolchain tarballs; rpm supplies rpmbuild; nsis and
-          # python3-pefile for the Windows installer and its check; buildah for
-          # the images; gnupg to sign the build. apt.sh fetches only what the
+          # for the toolchain tarballs; rpm supplies rpmbuild; nsis
+          # for the Windows installer; buildah for
+          # the images; gnupg to sign the build; sqlite3 for the image's
+          # restore check (tools/dist/db_restore.sh). apt.sh fetches only what the
           # runner lacks; rclone, to store the build, comes pinned.
-          # apt: gcc 12, the arm64 cross packages, nasm, nsis and python3-pefile are not on the runner image
-          scripts/build/apt.sh gcc-12 g++-12 gcc-12-aarch64-linux-gnu g++-12-aarch64-linux-gnu libc6-dev-arm64-cross \
-            bzip2 rpm nasm xz-utils nsis python3-pefile buildah gnupg
-          scripts/build/rclone.sh
+          # apt: gcc 12, the arm64 cross packages, nasm and nsis are not on the runner image
+          tools/build/apt.sh gcc-12 g++-12 gcc-12-aarch64-linux-gnu g++-12-aarch64-linux-gnu libc6-dev-arm64-cross \
+            bzip2 rpm nasm xz-utils nsis buildah gnupg sqlite3
+          tools/build/rclone.sh
           buildah version
 
       # Every cache is restored once and saved, only when it missed, as soon
       # as the step that builds it has run: a cache saved at the end of the
-      # job would be lost to any later failure. No toolchain is fetched: the
-      # compilers are the runner's and Ubuntu's (above), and the web client
-      # the daemon embeds is the test job's (WEB_PREBUILT, above).
-      - uses: actions/download-artifact@v8
-        with:
-          name: web-client
-          path: prebuilt/web
+      # job would be lost to any later failure. The compilers are the
+      # runner's and Ubuntu's (above); Emscripten, for the web client the
+      # daemon embeds, is fetched pinned by make (tools/make/deps.mk).
       # --- The amd64 daemon and its packages ----------------------------------------
       # mbedTLS and libopus as the release builds them: with this runner's
       # gcc, for the binary that ships. test.yml's copies are built on
@@ -314,15 +306,15 @@ jobs:
         name: Restore the amd64 release's mbedTLS
         uses: actions/cache/restore@v6
         with:
-          path: &mbedtls-amd64-path third_party/mbedtls-3.6.7
-          key: &mbedtls-amd64-key mbedtls-3.6.7-release-amd64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('scripts/build/mbedtls.sh') }}
+          path: &mbedtls-amd64-path build/deps/mbedtls-3.6.7
+          key: &mbedtls-amd64-key mbedtls-3.6.7-release-amd64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('tools/build/mbedtls.sh') }}
       - id: c-opus-amd64
         name: Restore the amd64 release's opus
         uses: actions/cache/restore@v6
         with:
-          path: &opus-amd64-path third_party/opus-1.6.1
-          key: &opus-amd64-key opus-1.6.1-release-amd64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('scripts/build/opus.sh') }}
-      # RELEASE=1: gcc 12 against the runner's glibc 2.35 for the host's
+          path: &opus-amd64-path build/deps/opus-1.6.1
+          key: &opus-amd64-key opus-1.6.1-release-amd64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('tools/build/opus.sh') }}
+      # The release's daemon: gcc 12 against the runner's glibc 2.35 for the host's
       # architecture, every vendored library built the same way, the binary
       # stripped at the link. One binary
       # per architecture; everything downstream consumes this exact file,
@@ -334,8 +326,7 @@ jobs:
         name: make dist PART=packages (amd64)
         env:
           VERSION: ${{ steps.number.outputs.n }}
-          DIST: dist/linux-amd64
-        run: make dist PART=packages ARCH=x86_64 DIST="$DIST" PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID"
+        run: make dist PART=packages ARCH=x86_64 PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID"
       - name: Save the amd64 release's mbedTLS
         if: steps.c-mbedtls-amd64.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -348,26 +339,26 @@ jobs:
         with:
           path: *opus-amd64-path
           key: *opus-amd64-key
-      # What the release ships, checked (scripts/dist/, docs/details/TESTING.md):
+      # What the release ships, checked (tools/dist/, docs/details/TESTING.md):
       # the glibc floor, one binary in all three packages, speech on the
       # release binary, the .deb installed and speaking, and its unit file.
       # What the build keeps: the binary and the data beside it, as one
       # tree under a directory named for the build, which is what the image
-      # is laid from (packaging/image-context.sh) and what a release packages
+      # is laid from (tools/packaging/image_context.sh) and what a release packages
       # under its number. The placeholder packages above are not kept. The
       # licence file is assembled here, where the vendored texts are
-      # (packaging/licenses.sh); the release packages from this tree on a
+      # (tools/packaging/licenses.sh); the release packages from this tree on a
       # runner that has none.
       - name: Keep the built tree (amd64)
         env:
-          DIST: dist/linux-amd64
+          DIST: build/dist/linux-amd64
           PLATFORM: linux-amd64
         run: |
           set -euo pipefail
           name="openchimed-build-${BUILD_ID}-${PLATFORM}"
           mkdir -p "tree/$name"
           cp -r "$DIST/openchimed" "$DIST/tts" "$DIST/stt" "$DIST/web" "tree/$name/"
-          packaging/licenses.sh third_party/mbedtls-3.6.7 > "tree/$name/copyright"
+          tools/packaging/licenses.sh build/deps/mbedtls-3.6.7 > "tree/$name/copyright"
           mkdir -p "candidate/$PLATFORM"
           tar -C tree --sort=name --owner=0 --group=0 --numeric-owner --mtime="@0" \
             -czf "candidate/$PLATFORM/$name.tar.gz" "$name"
@@ -379,32 +370,28 @@ jobs:
 
       # --- The arm64 daemon and its packages ----------------------------------------
       # Cross-built with Ubuntu's aarch64-linux-gnu-gcc-12 on this x86 runner
-      # (make ARCH=aarch64), into directories of its own
-      # (third_party/<name>-aarch64, build/aarch64). Build only: the binary is
+      # (make dist ARCH=aarch64), into directories of its own
+      # (build/deps/<name>-aarch64, build/rel-aarch64). Build only: the binary is
       # packaged and shipped, never run here; what runs (the render, the
       # install) runs for amd64 alone. Its data manifests are written by the
-      # amd64 release binary built above (MANIFEST_HOST_BIN, mk/daemon.mk).
+      # machine's own daemon (build/openchimed, tools/make/programs.mk).
       - id: c-mbedtls-arm64
         name: Restore the arm64 release's mbedTLS
         uses: actions/cache/restore@v6
         with:
-          path: &mbedtls-arm64-path third_party/mbedtls-3.6.7-aarch64
-          key: &mbedtls-arm64-key mbedtls-3.6.7-release-arm64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('scripts/build/mbedtls.sh') }}
+          path: &mbedtls-arm64-path build/deps/mbedtls-3.6.7-aarch64
+          key: &mbedtls-arm64-key mbedtls-3.6.7-release-arm64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('tools/build/mbedtls.sh') }}
       - id: c-opus-arm64
         name: Restore the arm64 release's opus
         uses: actions/cache/restore@v6
         with:
-          path: &opus-arm64-path third_party/opus-1.6.1-aarch64
-          key: &opus-arm64-key opus-1.6.1-release-arm64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('scripts/build/opus.sh') }}
+          path: &opus-arm64-path build/deps/opus-1.6.1-aarch64
+          key: &opus-arm64-key opus-1.6.1-release-arm64-${{ runner.os }}-22.04-gcc12-${{ hashFiles('tools/build/opus.sh') }}
       - id: build-arm64
         name: make dist PART=packages (arm64)
         env:
           VERSION: ${{ steps.number.outputs.n }}
-          DIST: dist/linux-arm64
-          # What the vendored-library scripts call the architecture, for the
-          # licence file assembled outside make (packaging/licenses.sh).
-          OC_ARCH: aarch64
-        run: make dist PART=packages ARCH=aarch64 DIST="$DIST" PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID" MANIFEST_HOST_BIN="$PWD/dist/linux-amd64/openchimed"
+        run: make dist PART=packages ARCH=aarch64 PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID"
       - name: Save the arm64 release's mbedTLS
         if: steps.c-mbedtls-arm64.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -423,7 +410,7 @@ jobs:
       # texts (OC_ARCH).
       - name: Keep the built tree (arm64)
         env:
-          DIST: dist/linux-arm64
+          DIST: build/dist/linux-arm64
           PLATFORM: linux-arm64
           OC_ARCH: aarch64
         run: |
@@ -431,7 +418,7 @@ jobs:
           name="openchimed-build-${BUILD_ID}-${PLATFORM}"
           mkdir -p "tree/$name"
           cp -r "$DIST/openchimed" "$DIST/tts" "$DIST/stt" "$DIST/web" "tree/$name/"
-          packaging/licenses.sh third_party/mbedtls-3.6.7 > "tree/$name/copyright"
+          tools/packaging/licenses.sh build/deps/mbedtls-3.6.7 > "tree/$name/copyright"
           mkdir -p "candidate/$PLATFORM"
           tar -C tree --sort=name --owner=0 --group=0 --numeric-owner --mtime="@0" \
             -czf "candidate/$PLATFORM/$name.tar.gz" "$name"
@@ -446,10 +433,10 @@ jobs:
       # released binary and its data laid onto a glibc base (Dockerfile), with
       # no compile and no RUN step inside it, so the arm64 image comes off the
       # x86 runner with `--arch arm64` and no emulation (`make dist
-      # PART=image`, mk/dist.mk). The context is the extracted tarball plus the
+      # PART=image`, tools/make/dist.mk). The context is the extracted tarball plus the
       # entrypoint -- exactly what an operator extracting the release would
       # have -- and the pinned Litestream for the architecture, checked against
-      # its published digest (packaging/image-context.sh, ARCH-3); the
+      # its published digest (tools/packaging/image_context.sh, ARCH-3); the
       # entrypoint writes its configuration at boot. The per-architecture tags
       # are an implementation detail, and nothing is tagged as a release until
       # a release copies the manifest list to :N (release.yml). Pushed under
@@ -457,7 +444,7 @@ jobs:
       # build is complete only with its image there. The registry takes basic
       # auth, the IMAGE_REGISTRY_USER variable and IMAGE_REGISTRY_TOKEN_BUILD
       # in the `release` environment. The image starts and answers /healthz,
-      # and its database replicates and restores (scripts/dist/image.sh,
+      # and its database replicates and restores (tools/dist/image.sh,
       # db_restore.sh); the arm64 image is not for this runner, and the checks
       # say so and skip. Each digest is buildah's own report of what it pushed
       # (--digestfile): nothing reads the tag back, since a registry does not
@@ -474,10 +461,11 @@ jobs:
       - name: make dist PART=image (amd64)
         env:
           ARCH: amd64
+          VERSION: ${{ steps.number.outputs.n }}
         run: |
           set -euo pipefail
-          make dist PART=image PKG_ARCH="$ARCH" IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}" \
-            IMAGE_TREE="candidate/linux-${ARCH}/openchimed-build-${BUILD_ID}-linux-${ARCH}.tar.gz"
+          make dist PART=image ARCH=x86_64 PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID"
+          buildah tag "openchime:${VERSION}-${ARCH}" "${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}"
       - name: Push the amd64 image
         timeout-minutes: 15
         env:
@@ -492,10 +480,11 @@ jobs:
       - name: make dist PART=image (arm64)
         env:
           ARCH: arm64
+          VERSION: ${{ steps.number.outputs.n }}
         run: |
           set -euo pipefail
-          make dist PART=image PKG_ARCH="$ARCH" IMAGE="${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}" \
-            IMAGE_TREE="candidate/linux-${ARCH}/openchimed-build-${BUILD_ID}-linux-${ARCH}.tar.gz"
+          make dist PART=image ARCH=aarch64 PKG_VERSION="$VERSION" OC_BUILD_ID="$BUILD_ID"
+          buildah tag "openchime:${VERSION}-${ARCH}" "${BUILD_IMAGE}:build-${BUILD_ID}-${ARCH}"
       - name: Push the arm64 image
         timeout-minutes: 15
         env:
@@ -527,9 +516,9 @@ jobs:
       # The Windows client (ARCH-80/81). It carries the same build id as the
       # daemon even though it is a separate program, so a support question only
       # ever needs one identifier. The binaries cross-compile on Linux with the
-      # pinned llvm-mingw make fetches (mk/toolchains.mk); the installer and the
+      # pinned llvm-mingw make fetches (tools/make/deps.mk); the installer and the
       # MSIX are built from them, on Linux too (NSIS and makemsix,
-      # packaging/build-windows.sh), unsigned, under a placeholder version, and
+      # tools/packaging/build_windows.sh), unsigned, under a placeholder version, and
       # not kept: they are built only to prove they build and carry what they
       # should. A release signs the same binaries and wraps them under its
       # number (release.yml), since the installer embeds the signed files. The
@@ -539,51 +528,49 @@ jobs:
         name: Restore the Windows toolchain
         uses: actions/cache/restore@v6
         with:
-          path: &mingw-path third_party/llvm-mingw-20261020
-          key: &mingw-key toolchain-mingw-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/llvm_mingw.sh') }}
+          path: &mingw-path build/deps/llvm-mingw-20261020
+          key: &mingw-key toolchain-mingw-${{ runner.os }}-22.04-${{ hashFiles('tools/build/llvm_mingw.sh') }}
       - id: c-win-mbedtls
         name: Restore mbedTLS for Windows
         uses: actions/cache/restore@v6
         with:
-          path: &win-mbedtls-path third_party/mbedtls-3.6.7-win
-          key: &win-mbedtls-key mbedtls-3.6.7-win-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/mbedtls_windows.sh', 'scripts/build/llvm_mingw.sh') }}
+          path: &win-mbedtls-path build/deps/mbedtls-3.6.7-win
+          key: &win-mbedtls-key mbedtls-3.6.7-win-${{ runner.os }}-22.04-${{ hashFiles('tools/build/mbedtls_windows.sh', 'tools/build/llvm_mingw.sh') }}
       - id: c-win-libvpx
         name: Restore libvpx for Windows
         uses: actions/cache/restore@v6
         with:
-          path: &win-libvpx-path third_party/libvpx-1.17.0-win
-          key: &win-libvpx-key libvpx-1.17.0-win-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/libvpx.sh', 'scripts/build/llvm_mingw.sh') }}
+          path: &win-libvpx-path build/deps/libvpx-1.17.0-win
+          key: &win-libvpx-key libvpx-1.17.0-win-${{ runner.os }}-22.04-${{ hashFiles('tools/build/libvpx.sh', 'tools/build/llvm_mingw.sh') }}
       - id: c-win-opus
         name: Restore opus for Windows
         uses: actions/cache/restore@v6
         with:
-          path: &win-opus-path third_party/opus-1.6.1-win
-          key: &win-opus-key opus-1.6.1-win-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/opus.sh', 'scripts/build/llvm_mingw.sh') }}
+          path: &win-opus-path build/deps/opus-1.6.1-win
+          key: &win-opus-key opus-1.6.1-win-${{ runner.os }}-22.04-${{ hashFiles('tools/build/opus.sh', 'tools/build/llvm_mingw.sh') }}
       - id: c-win-speexdsp
         name: Restore speexdsp for Windows
         uses: actions/cache/restore@v6
         with:
-          path: &win-speexdsp-path third_party/speexdsp-1.2.1-win
-          key: &win-speexdsp-key speexdsp-1.2.1-win-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/speexdsp.sh', 'scripts/build/llvm_mingw.sh') }}
+          path: &win-speexdsp-path build/deps/speexdsp-1.2.1-win
+          key: &win-speexdsp-key speexdsp-1.2.1-win-${{ runner.os }}-22.04-${{ hashFiles('tools/build/speexdsp.sh', 'tools/build/llvm_mingw.sh') }}
       - id: c-win-sdl3
         name: Restore SDL3 for Windows
         uses: actions/cache/restore@v6
         with:
-          path: &win-sdl3-path third_party/sdl3-3.4.14-win
-          key: &win-sdl3-key sdl3-3.4.14-win-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/sdl3_windows.sh', 'scripts/build/llvm_mingw.sh') }}
-      # makemsix is built from pinned source on first use (scripts/build/
+          path: &win-sdl3-path build/deps/sdl3-3.4.14-win
+          key: &win-sdl3-key sdl3-3.4.14-win-${{ runner.os }}-22.04-${{ hashFiles('tools/build/sdl3_windows.sh', 'tools/build/llvm_mingw.sh') }}
+      # makemsix is built from pinned source on first use (tools/build/
       # makemsix.sh), and kept by that script's hash; release.yml restores it
       # under the same key.
       - id: c-makemsix
         name: Restore makemsix
         uses: actions/cache/restore@v6
         with:
-          path: &makemsix-path third_party/makemsix-*
-          key: &makemsix-key makemsix-${{ runner.os }}-22.04-${{ hashFiles('scripts/build/makemsix.sh') }}
+          path: &makemsix-path build/deps/makemsix-*
+          key: &makemsix-key makemsix-${{ runner.os }}-22.04-${{ hashFiles('tools/build/makemsix.sh') }}
       - name: make dist PART=windows
-        env:
-          DIST: dist/windows-x64
-        run: make dist PART=windows OC_BUILD_ID="$BUILD_ID" OC_BUILD_NUM="$BUILD_NUM" PKG_VERSION=0 WIN_DIST="$DIST"
+        run: make dist PART=windows OC_BUILD_ID="$BUILD_ID" OC_BUILD_NUM="$BUILD_NUM" PKG_VERSION=0
       - name: Save the Windows toolchain
         if: steps.c-mingw.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -627,7 +614,7 @@ jobs:
           path: *makemsix-path
           key: *makemsix-key
       # The binaries name this build (BUILD_ID and BUILD_NUM, above), and the
-      # installer and the MSIX are what ships (scripts/dist/windows.sh).
+      # installer and the MSIX are what ships (tools/dist/windows.sh).
       # The unpackaged compiler outputs, beside the Linux trees for the store
       # below; never a release artifact.
       - name: Keep the Windows binaries
@@ -647,17 +634,17 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux-client
-          path: dist
+          path: build/dist
       - name: Keep the Linux client's packages
         run: |
           set -euo pipefail
           n=$(cat candidate/number)
           for arch in amd64 arm64; do
             case "$arch" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; esac
-            files=("dist/linux-${arch}/openchime_${n}_${arch}.deb" "dist/linux-${arch}/openchime-${n}-1.${a}.rpm"
-                   "dist/linux-${arch}/io.openchime.OpenChime-${n}-${a}.flatpak")
+            files=("build/dist/linux-${arch}/openchime_${n}_${arch}.deb" "build/dist/linux-${arch}/openchime-${n}-1.${a}.rpm"
+                   "build/dist/linux-${arch}/io.openchime.OpenChime-${n}-${a}.flatpak")
             for f in "${files[@]}"; do
-              [ -f "$f" ] || { echo "::error::the Linux client from test has no ${f#dist/} (release-${n})"; exit 1; }
+              [ -f "$f" ] || { echo "::error::the Linux client from test has no ${f#build/dist/} (release-${n})"; exit 1; }
             done
             cp "${files[@]}" "candidate/linux-${arch}/packages/"
             ls -l "candidate/linux-${arch}/packages"
@@ -671,7 +658,7 @@ jobs:
       # a stored manifest is a build that passed the suite and its checks: publish reads
       # it back before it tags anything, and a release fetches this directory
       # and verifies it before it packages anything
-      # (scripts/release/verify_candidate.sh). The bucket is the one copy; no
+      # (tools/release/verify_candidate.sh). The bucket is the one copy; no
       # workflow artifact of it is kept, so nothing about a build expires with
       # a run. A second run of the same commit -- only possible when an
       # earlier one stopped before its release-candidate was tagged, which the
@@ -718,9 +705,9 @@ jobs:
           done
           find candidate -type f | sort
           images="build-${BUILD_ID}-amd64=${AMD64} build-${BUILD_ID}-arm64=${ARM64} build-${BUILD_ID}=${LIST}"
-          scripts/release/candidate_manifest.sh write candidate "$BUILD_ID" "$GITHUB_SHA" "$RUN_NUMBER" "$GITHUB_RUN_ID" $images
-          scripts/release/candidate_manifest.sh sign candidate
-          scripts/release/candidate_manifest.sh verify candidate "$BUILD_ID"
+          tools/release/candidate_manifest.sh write candidate "$BUILD_ID" "$GITHUB_SHA" "$RUN_NUMBER" "$GITHUB_RUN_ID" $images
+          tools/release/candidate_manifest.sh sign candidate
+          tools/release/candidate_manifest.sh verify candidate "$BUILD_ID"
       - name: Store the build
         timeout-minutes: 15
         run: |
@@ -759,22 +746,19 @@ jobs:
           rm -rf "$RUNNER_TEMP/manifests"
           rclone copy "dist-mirror:${DIST_MIRROR_BUCKET}/candidates" "$RUNNER_TEMP/manifests" \
             --include '/*/manifest.json' --fast-list
-          python3 -I - "$RUNNER_TEMP/manifests" "$BUILD_ID" > "$RUNNER_TEMP/old.txt" <<'PY'
-          import datetime, json, os, sys
-          root, current = sys.argv[1:]
-          now = datetime.datetime.now(datetime.timezone.utc)
-          for name in sorted(os.listdir(root)):
-              if name == current:
-                  continue
-              try:
-                  m = json.load(open(os.path.join(root, name, "manifest.json")))
-                  t = datetime.datetime.strptime(m["created"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-              except (OSError, ValueError, KeyError) as e:
-                  print(f"prune: {name}: unreadable manifest ({e}); left alone", file=sys.stderr)
-                  continue
-              if (now - t).days > 30:
-                  print(name)
-          PY
+          # Every build but this one whose manifest was made more than 30 days ago.
+          now=$(date -u +%s)
+          for dir in "$RUNNER_TEMP/manifests"/*/; do
+            [ -d "$dir" ] || continue
+            name=$(basename "$dir")
+            [ "$name" != "$BUILD_ID" ] || continue
+            created=$(jq -er '.created' "$dir/manifest.json" 2>/dev/null) || created=
+            if ! [[ $created =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || ! t=$(date -u -d "$created" +%s 2>/dev/null); then
+              echo "prune: ${name}: unreadable manifest; left alone" >&2
+              continue
+            fi
+            if [ $(( (now - t) / 86400 )) -gt 30 ]; then echo "$name"; fi
+          done > "$RUNNER_TEMP/old.txt"
           while read -r id; do
             [ -n "$id" ] || continue
             if grep -qxF -- "$id" <<<"$released"; then echo "keeping released $id"; continue; fi
@@ -791,7 +775,7 @@ jobs:
   # release-N-rcK and a prerelease of that tag made with the build's files: the
   # Linux trees, the Windows binaries and the GUI's debug symbols, exactly as
   # stored. N is the number the next release would take
-  # (scripts/release/version.sh, which counts release-N tags only); K is one
+  # (tools/release/version.sh, which counts release-N tags only); K is one
   # past the highest release-candidate already tagged for N. The tag is pushed
   # with the deploy key and the prerelease made with the job's own token. Last,
   # the copy to the public repository, as steps of the same job.
@@ -844,8 +828,8 @@ jobs:
         timeout-minutes: 5
         run: |
           # apt: a check only; gnupg and skopeo are on the runner image
-          scripts/build/apt.sh gnupg skopeo
-          scripts/build/rclone.sh
+          tools/build/apt.sh gnupg skopeo
+          tools/build/rclone.sh
       - name: Import the signing key
         env:
           GPG_PRIVATE_KEY: ${{ secrets.REPO_SIGNING_KEY }}
@@ -876,10 +860,10 @@ jobs:
 
       # The commit, asked again now that the number is this run's to take: not
       # released, and one main can take as its next release
-      # (scripts/release/main_next.sh); still on staging, though staging may
+      # (tools/release/main_next.sh); still on staging, though staging may
       # have moved on while this run built. Then the build this run stored,
       # read back from the bucket and verified as release.yml will verify it
-      # (scripts/release/verify_candidate.sh): the manifest's signature and
+      # (tools/release/verify_candidate.sh): the manifest's signature and
       # every file, the commit it records, the build id the daemon reports,
       # and the image's digest.
       - name: Verify the commit and the stored build
@@ -893,10 +877,10 @@ jobs:
             echo "::error::${SHA:0:7} is no longer on staging"; exit 1; }
           released=$(git tag --points-at "$SHA" | grep -E '^release-[0-9]+$' || true)
           [ -z "$released" ] || { echo "::error::${SHA:0:7} is already ${released}"; exit 1; }
-          rc=0; scripts/release/main_next.sh release "$SHA" "$(scripts/release/version.sh next)" >/dev/null || rc=$?
+          rc=0; tools/release/main_next.sh release "$SHA" "$(tools/release/version.sh next)" >/dev/null || rc=$?
           [ "$rc" -eq 0 ] || {
             echo "::error::main cannot take ${SHA:0:7} as its next release (above)"; exit 1; }
-          scripts/release/verify_candidate.sh "$BUILD_ID" "$SHA" rc
+          tools/release/verify_candidate.sh "$BUILD_ID" "$SHA" rc
 
       # A release-candidate tag already on this commit is reused, so re-running
       # this job after a failure finishes that release-candidate instead of
@@ -907,7 +891,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force --quiet
-          N=$(scripts/release/version.sh next)
+          N=$(tools/release/version.sh next)
           # The packages were wrapped under stage's number; a release that
           # landed since would make them name another release.
           [ "$(cat rc/number)" = "$N" ] || {
@@ -947,7 +931,7 @@ jobs:
       # unless a later release-candidate for N already exists, to :rc. A re-run
       # of an older release-candidate therefore never moves :rc back. Build
       # repository only; nothing reads back a tag just written
-      # (scripts/release/copy_image.sh).
+      # (tools/release/copy_image.sh).
       - name: Tag the image as the release-candidate
         timeout-minutes: 10
         env:
@@ -957,15 +941,15 @@ jobs:
         run: |
           set -euo pipefail
           creds="${IMAGE_REGISTRY_USER}:${IMAGE_REGISTRY_TOKEN_BUILD}"
-          want=$(python3 -c 'import json,sys; print(json.load(open("rc/manifest.json"))["images"]["build-'"$BUILD_ID"'"])')
-          scripts/release/copy_image.sh "$creds" "${BUILD_IMAGE}@${want}" "$creds" "${BUILD_IMAGE}:${N}-rc${K}" >/dev/null
+          want=$(jq -er --arg id "$BUILD_ID" '.images["build-" + $id]' rc/manifest.json)
+          tools/release/copy_image.sh "$creds" "${BUILD_IMAGE}@${want}" "$creds" "${BUILD_IMAGE}:${N}-rc${K}" >/dev/null
           echo "${BUILD_IMAGE}:${N}-rc${K} -> ${want}"
           newest=$( { git tag -l "release-${N}-rc*" | grep -E "^release-${N}-rc[0-9]+$" || true; } \
                     | sed "s/^release-${N}-rc//" | sort -n | tail -1)
           if [ "${newest:-0}" -gt "$K" ]; then
             echo "release-${N}-rc${newest} is newer: :rc stays where it is"
           else
-            scripts/release/copy_image.sh "$creds" "${BUILD_IMAGE}@${want}" "$creds" "${BUILD_IMAGE}:rc" >/dev/null
+            tools/release/copy_image.sh "$creds" "${BUILD_IMAGE}@${want}" "$creds" "${BUILD_IMAGE}:rc" >/dev/null
             echo "${BUILD_IMAGE}:rc -> ${want}"
           fi
 

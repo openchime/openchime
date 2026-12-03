@@ -12,7 +12,7 @@ A build is identified by its **build id**: the short commit it was built from
 and the Windows clients, and it is what `openchimed --version`, the startup
 log, `openchime-tui --version`, the Windows file properties (ProductVersion
 `build ce31d6d`) and the GUI's About OpenChime report. About shows the
-daemon's too, which the daemon sends each client at sign-in (PROTOCOL.md
+daemon's too, which the daemon sends each client at sign-in ([PROTOCOL.md](./PROTOCOL.md)
 `SERVER_BUILD`). A daemon built from source without one reports `dev`.
 
 A **release number** is a label given to one build id when it is released:
@@ -40,7 +40,7 @@ integer and only grows.
   Windows, run the newer release's `-setup.exe` over the old one. The terminal
   client built from source is rebuilt from the new release's source.
 
-The daemon applies its own database migrations at start (SCHEMA.md §1,
+The daemon applies its own database migrations at start ([SCHEMA.md](./SCHEMA.md) §1,
 "The migration mechanism"). Take a backup first (below): a migrated database
 cannot be opened by an older daemon.
 
@@ -60,15 +60,15 @@ or, live, copy each database with `sqlite3 <db> ".backup <copy>"` and the rest
 of the directory beside them. Keep the copy taken before an upgrade until you
 are sure you will not go back.
 
-An image that replicates (CONFIG.md "Replication, for the image only") also
+An image that replicates ([CONFIG.md](./CONFIG.md) "Replication, for the image only") also
 copies its databases to S3; it needs all six `replica-*` files, `replica-endpoint`
 and `replica-identity-prefix` among them, and stops the boot as misconfigured
 (`entrypoint: replica=misconfigured`) with only some.
 
 ## Before restarting: check the settings
 
-The daemon is strict about its settings (CONFIG.md): an unknown `OPENCHIME_*`
-name, one that was a setting once (CONFIG.md "No longer read"), or a
+The daemon is strict about its settings ([CONFIG.md](./CONFIG.md)): an unknown `OPENCHIME_*`
+name, one that was a setting once ([CONFIG.md](./CONFIG.md) "No longer read"), or a
 value that does not parse or is out of its range stops it, rather than letting
 it run with a setting it misread. A box upgraded with an old environment file
 can therefore fail to come up, by design. The packages run
@@ -82,7 +82,7 @@ after editing the file, before restarting.
 
 `OPENCHIME_PUSH=on` turns mobile push on, through the OpenChime services at the
 connection's origin (`OPENCHIME_ENROLL_URL`), like the other services
-(CONFIG.md "The OpenChime services"). A box that already sets
+([CONFIG.md](./CONFIG.md) "The OpenChime services"). A box that already sets
 `OPENCHIME_PUSH_URL` needs no change: set alone it still turns push on, and
 beside `OPENCHIME_PUSH=on` it names where push goes.
 
@@ -107,11 +107,11 @@ The package repositories have moved with the services, to
 line in `/etc/apt/sources.list.d/openchime.list` to
 `https://api.openchime.io/v1/public/releases/dist/apt stable main`; on RHEL and
 Fedora, fetch `openchime.repo` again from the new address
-(INSTALLING.md). The signing key is the same.
+([INSTALLING.md](./INSTALLING.md)). The signing key is the same.
 
 ## Nothing that ships runs in development mode
 
 There is one build, and the tests run the binary that ships; what keeps a
 deployment ordinary is `OPENCHIME_MODE`, which defaults to `normal`
-(CONFIG.md "Mode"). A development input in a deployment's environment stops
+([CONFIG.md](./CONFIG.md) "Mode"). A development input in a deployment's environment stops
 the daemon.

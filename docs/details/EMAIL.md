@@ -18,7 +18,7 @@ rather than a decision, and the build may settle it differently.
 Nothing else is mailed (REQ-280). A mention email is sent **at most once per
 conversation per delay window**: a burst of mentions in `#ops` is one email,
 and the next one about `#ops` waits a full delay after it. Muted conversations
-and people are left out by the one notification evaluator (`shared/notify.c`,
+and people are left out by the one notification evaluator (`libs/octext/src/oct/notify.c`,
 REQ-281), asked the same question push asks.
 
 ## 2. Who decides: three levels
@@ -144,7 +144,7 @@ Every link in a notification email goes through central:
    central's own record. So a link can only open the workspace that sent it.
 
 The client half — opening a workspace, conversation and message from that
-page — is the client's (CLIENT.md).
+page — is the client's ([CLIENT.md](./CLIENT.md)).
 
 ## 8. What central does
 

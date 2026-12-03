@@ -4,9 +4,9 @@ The design of the daemon's image previews: what is made, when an image gets
 none, how each format is handled, the four bounds every decode is held to and
 their values, how the decoders are fuzzed, and how a pasted image is named. It
 delivers REQ-390 to REQ-393 and amends REQ-142; the decision and what it
-rejected are ARCH-137. Built: `daemon/preview.c`, `OC_XFER_PREVIEW` in
-`daemon/xferpool.c`, migration 0088 (SCHEMA.md §3ca), the `PREVIEW_*` frames
-(PROTOCOL.md §5.14f) and the clients' rung choice (CLIENT.md, "Images: a preview
+rejected are ARCH-137. Built: `libs/openchimed/src/ocd/preview.c`, `OCD_XFER_PREVIEW` in
+`libs/openchimed/src/ocd/xferpool.c`, migration 0088 ([SCHEMA.md](./SCHEMA.md) §3ca), the `PREVIEW_*` frames
+([PROTOCOL.md](./PROTOCOL.md) §5.14f) and the clients' rung choice ([CLIENT.md](./CLIENT.md), "Images: a preview
 at the size drawn").
 
 ## 1. What is made, and when
@@ -15,7 +15,7 @@ When an upload is confirmed (`UPLOAD_OK`) and the uploader called it an image
 (`image/*`), the network loop hands its storage key to a **transfer worker**,
 which reads the original from the store, makes the previews and stores them. The
 uploader's type only decides whether to look: the worker goes by the file's own
-magic bytes (`oc_preview_sniff`). Nothing of this reaches the uploader, and the
+magic bytes (`ocd_preview_sniff`). Nothing of this reaches the uploader, and the
 message is sent before any preview exists; a reader who asks in that moment gets
 `PREVIEW_MISSING` and the original.
 
@@ -45,7 +45,7 @@ to ask which rungs exist.
 An image gets **no preview** when both hold:
 
 - its width and its height are each at most the inline box (480 px by default);
-- the file is at most **256 KiB** (`OC_PREVIEW_SMALL_BYTES`).
+- the file is at most **256 KiB** (`OCD_PREVIEW_SMALL_BYTES`).
 
 That is memes, icons, emoji screenshots and small diagrams: the original is as
 cheap to send as a preview would be, so none is generated or stored, and a
@@ -82,7 +82,7 @@ off, though an operator can move the values.
 
 | Bound | Default | Setting | Where it is checked | Stops |
 |---|---|---|---|---|
-| hardened decoders only | libjpeg-turbo, libspng, libwebp | — | the build (VENDORS.md §1) | the decoders with a poor record on malformed input, stb_image above all |
+| hardened decoders only | libjpeg-turbo, libspng, libwebp | — | the build ([VENDORS.md](./VENDORS.md) §1) | the decoders with a poor record on malformed input, stb_image above all |
 | byte cap | 32 MiB | `OPENCHIME_PREVIEW_MAX_BYTES` | the store's size for the blob, **before a byte is read** | a decode costing time and memory in proportion to a huge file |
 | pixel cap | 50 megapixels | `OPENCHIME_PREVIEW_MAX_PIXELS` | width × height **from the header, before any pixel buffer is allocated**: the JPEG's frame header, the PNG's `IHDR`, the WebP's `VP8`/`VP8L`/`VP8X` header | decompression bombs: a few hundred bytes claiming gigabytes of pixels |
 | time limit | 5 s | `OPENCHIME_PREVIEW_TIMEOUT_MS` | every row of the decode, resize and encode; libjpeg's progress monitor inside its own passes; between 64 KiB slices of a WebP; libwebp's encoder progress hook | a pathological file that is small and slow (a progressive JPEG of thousands of scans, say) |
@@ -103,25 +103,25 @@ bounds it.
 
 The three decoders, and the resize and encoders behind them, are fuzzed
 nightly (below). The bounds have their own tests
-(`tests/test_preview.c`): a byte cap one under the file, PNG and JPEG headers
+(`tests/test/preview.c`): a byte cap one under the file, PNG and JPEG headers
 claiming 60 000 and 65 000 pixels a side, and the time limit on an injected
 clock that moves a second each time it is read.
 
-The nightly suite's `image` harness (docs/details/TESTING.md §2.2b),
-`tests/fuzz/image.c`, makes previews of its input under boxes small enough
+The nightly suite's `image` harness ([docs/details/TESTING.md](./TESTING.md) §2.2b),
+`tests/fuzzing/image.c`, makes previews of its input under boxes small enough
 that each is decoded rather than passed as small: every result must be one of
 the statuses, a made preview must probe as an image, and a refused one must
 hold no rung. Its corpus is a small JPEG, PNG with and without alpha, and
-lossy and lossless WebP (`tests/fuzz/corpus/image/`); each night replays it
+lossy and lossless WebP; each night replays it
 and fuzzes from it under ASan and UBSan. The vendored decoders are linked as the
-daemon builds them, so the fuzzer's coverage is of `daemon/preview.c`; the
+daemon builds them, so the fuzzer's coverage is of `libs/openchimed/src/ocd/preview.c`; the
 sanitizers still watch every byte the decoders touch.
 
 ## 6. Storage
 
 Each rung is a blob under the original's key followed by `-1` or `-2`, which no
 other blob's key can be (an attachment's key is hex alone), with a row in
-`attachment_previews` (SCHEMA.md §3ca). A rung is **derived data**: under storage
+`attachment_previews` ([SCHEMA.md](./SCHEMA.md) §3ca). A rung is **derived data**: under storage
 pressure previews go before any attachment, least recently served first, with
 no tombstone; and, pressure or not, a preview goes when its attachment's bytes
 do. Previews finished after their attachment went are not recorded, and their
@@ -129,7 +129,7 @@ blobs are deleted at once.
 
 ## 7. A pasted image's name
 
-An image pasted from the clipboard (CLIENT.md, "Images: a preview at the size
+An image pasted from the clipboard ([CLIENT.md](./CLIENT.md), "Images: a preview at the size
 drawn") is uploaded under `pasted-image-YYYYMMDD-HHMMSS.<ext>`, the local time
 it was pasted and the extension of the format the clipboard gave it (`gif` for a GIF
 on Windows and `png` otherwise; on the web the browser's type, `png` when it

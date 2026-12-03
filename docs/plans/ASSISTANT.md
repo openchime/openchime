@@ -104,7 +104,7 @@ offer it; the measurement decides.
 **Proposed.** A request, a streamed answer, and the citations with it. Frame
 numbers are assigned when it is built.
 
-- **Capability.** A new name in `CAPABILITIES` (PROTOCOL.md §5.14b), present
+- **Capability.** A new name in `CAPABILITIES` ([PROTOCOL.md](../details/PROTOCOL.md) §5.14b), present
   when the assistant is on for this server and this workspace (§7), and while
   its model is still coming up, as `summarize` is. Absent, a client shows
   nothing of it.
@@ -137,7 +137,7 @@ stored as one, not fanned out, not indexed, summarized or read aloud.
   place in the queue and **Cancel**. Closing the pane or moving to another
   conversation forgets the exchange, unless it is kept (§6). Accessible names
   follow the summary pane's (`header.ask`, `ask.cite.<n>`).
-- **Terminal client.** The terminal client has no slash commands (CLIENT.md):
+- **Terminal client.** The terminal client has no slash commands ([CLIENT.md](../details/CLIENT.md)):
   "Ask" is an action in the global launcher (Ctrl+K or `:`) and in a channel's
   action menu, opening a prompt for the question and then a panel with the
   answer, its citations numbered; Enter on a citation goes to the message.
@@ -214,7 +214,7 @@ Each of these is opened as its own piece of work once this design merges.
 3. **The answer pipeline** on the summary worker: the prompt, the grammar, the
    citation check, the queue and the load gate, cancel (§3).
 4. **The protocol:** the capability, `ASK`, `ASK_PART`, `ASK_DONE`,
-   `ASK_CANCEL`, documented in PROTOCOL.md (§4).
+   `ASK_CANCEL`, documented in [PROTOCOL.md](../details/PROTOCOL.md) (§4).
 5. **Settings:** the system setting, the workspace setting as a registry row
    its clients are told, and the person's preference (§7).
 6. **The GUI's Ask pane** (§5).

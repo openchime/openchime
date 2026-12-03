@@ -1,0 +1,10729 @@
+/* The event loop (netloop.c) end to end, through its test seam (netloop.h,
+ * ocd_netloop_seam_*): the loop's real dispatch, result delivery and timed
+ * sweeps over a database writer run inline, all on this thread. A client here
+ * is a connection of the seam: the frames a test sends are fed to it, and what
+ * the loop wrote is read back; a sign-in is the page's token, minted without
+ * the page (ocd_dbwriter_seam_mint_token), or the page itself as raw HTTP where
+ * the password is what is tested. The clock is held, and moved by the tests
+ * that are about time, and the sweeps run when a test ticks. The loop's workers
+ * -- read-aloud, voice input, the export of a video message, call recording --
+ * and the ones a test wires itself -- summaries, release notes, a direct
+ * connection's relying party -- run on this thread too, a step at a time when a
+ * read finds nothing more waiting; what the loop and they ask of a server
+ * outside is answered by a recording hook (fakehttp.h). */
+#include "ocs/clock.h"
+#include "ocd/callrec_render.h"   /* the stand-in codecs (CALLS.md §8) */
+#include "ocd/netloop.h"
+#include "ocd/enroll.h"        /* the address proof (AUTH.md §3.6) */
+#include "ocd/webapp.h"
+#include "ocd/webpages.h"     /* the pages' markers and error kinds */
+#include "ocd/pwpolicy.h"     /* OCD_PW_RULE_TEXT, said beside a new password */
+#include "ocs/port.h"      /* ocs_mkdir */
+#include "ocd/audio.h"
+#include "ocd/config.h"
+#include "ocd/dbwriter.h"
+#include "ocd/ioloop.h"
+#include "ocw/framebuf.h"
+#include "ocw/protocol.h"
+#include "ocn/tls.h"
+#include "ocd/tts_render.h"
+#include "ocd/stt_render.h"
+#include "check.h"
+#include "testenv.h"      /* the suite's own directory */
+#include "testsignin.h"   /* a person's sign-in, on the daemon's page */
+#include "ocd/sum_worker.h"
+#include "sqlite3.h"
+#include "oca/signin.h"       /* a verifier and its challenge, as a client makes them */
+#include "ocd/localissuer.h"   /* a token the daemon did not sign, to refuse */
+#include "issuer.h"        /* central's demo invite, minted here (AUTH.md §8.12) */
+#include "ocd/devicecodes.h"
+#include "ocd/oidcrp.h"        /* a direct connection's worker */
+#include "ocd/jwt.h"
+#include "oct/json.h"          /* a summary's document, parsed */
+#include "ocd/export_render.h" /* the export's stub codecs (ARCH-135) */
+#include "ocd/export_worker.h" /* where a copy is stored */
+#include "ocd/release_notes.h" /* the clients' release notes (PROTOCOL.md §5.16r) */
+#include "ocd/blobstore.h"
+#include "ocm/mp4.h"
+#include <errno.h>
+#include <mbedtls/sha256.h>
+#include "ocd/totp.h"          /* a second step's codes, as an authenticator makes them */
+#include "ocd/jwt.h"           /* ocd_base64url_encode */
+#include "wa_fixture.h"    /* a passkey, as a browser's authenticator answers */
+#include "fakehttp.h"      /* the servers the daemon calls out to, answered in place */
+#include <mbedtls/base64.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+
+#include <arpa/inet.h>
+#include <math.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* The Argon2id memory, in KiB, of the accounts the tests make and the
+ * passwords the pages set: the least the daemon takes (auth.c), since what is
+ * tested here is never the hash. */
+#define PW_KIB 64
+
+/* The daemon a test talks to through the seam: a writer started inline, and
+ * the loop's state over it. */
+typedef struct {
+    ocd_dbwriter     *dbw;
+    ocd_netloop_test *t;
+    char              db[64];    /* its database, in the suite's directory */
+    int               borrowed;  /* the shared daemon's writer, under a loop of its own */
+} daemon_t;
+
+/* The suite's directory (oc_test_mkdtemp): its databases and blobs, nobody
+ * else's, so no other suite, run or checkout shares a path with it. */
+static char g_dir[512];
+/* The shared daemon most tests run against, and the one clients open to now:
+ * the shared one, or a test's own. */
+static daemon_t  g_shared;
+static daemon_t *g_d;
+/* The workers a test wires itself, stepped with the loop's when a read finds
+ * nothing waiting (seam_work): summaries, release notes, a direct connection's
+ * relying party. NULL when the test has none. */
+static ocd_sum_worker           *g_sum_wk;
+static ocd_release_notes_worker *g_rn_wk;
+static ocd_oidcrp               *g_rp;
+/* Set while a test holds every worker where it is, to see what the loop does
+ * while their work is under way. */
+static int g_workers_held;
+/* The relay's port: the socket the daemons take (ocd_netloop_set_audio). */
+static int            g_audio_udp = -1;
+static uint16_t       g_audio_port;
+/* The account the output-cap test floods from. */
+static uint64_t       g_flooder;
+/* A file in it, into one of a few rotating buffers so two can be named in one
+ * call. */
+static const char *tpath(const char *name) {
+    static char bufs[4][700];
+    static int k;
+    char *b = bufs[k++ & 3];
+    return oc_test_path(b, sizeof bufs[0], g_dir, name);
+}
+/* A database's three files, gone. */
+static void db_unlink(const char *name) {
+    char p[720];
+    unlink(tpath(name));
+    snprintf(p, sizeof p, "%s-wal", tpath(name)); unlink(p);
+    snprintf(p, sizeof p, "%s-shm", tpath(name)); unlink(p);
+}
+
+/* A daemon over a fresh database `db`, its writer inline and its loop the seam;
+ * the configuration as loaded now. 0, or -1 with nothing left running. */
+static int daemon_start(daemon_t *d, const char *db) {
+    memset(d, 0, sizeof *d);
+    snprintf(d->db, sizeof d->db, "%s", db);
+    db_unlink(db);
+    d->dbw = ocd_dbwriter_seam_start_inline(tpath(db));
+    if (!d->dbw) return -1;
+    ocd_dbwriter_seam_set_pw_mem(d->dbw, PW_KIB);   /* a cheap Argon2id for tests */
+    d->t = ocd_netloop_seam_start(d->dbw);
+    if (!d->t) { ocd_dbwriter_stop(d->dbw); d->dbw = NULL; return -1; }
+    return 0;
+}
+static void daemon_stop(daemon_t *d) {
+    ocd_netloop_seam_stop(d->t);
+    ocd_dbwriter_stop(d->dbw);
+    db_unlink(d->db);
+    memset(d, 0, sizeof *d);
+}
+/* The shared daemon's loop stopped (one seam at a time), its database kept, and
+ * the call socket it held given back; own_end starts it again. */
+static void shared_pause(void) {
+    ocd_netloop_seam_stop(g_shared.t);
+    g_shared.t = NULL;
+}
+/* A test's own daemon, in place of the shared one (shared_pause): the
+ * configuration reloaded first, so whatever the test set in the environment is
+ * the daemon's. */
+static int own_begin(daemon_t *d, const char *db) {
+    char cfgerr[128];
+    shared_pause();
+    ocd_config_load(cfgerr, sizeof cfgerr);
+    int rc = daemon_start(d, db);
+    g_d = rc == 0 ? d : NULL;
+    return rc;
+}
+/* A loop of the test's own over the shared daemon's writer and database,
+ * started with the configuration as the test set it -- the configuration given
+ * to the seam, for a test about what the loop reads at its start, rather than a
+ * daemon made for it. 0, or -1. */
+static int own_seam(daemon_t *d) {
+    char cfgerr[128];
+    shared_pause();
+    ocd_config_load(cfgerr, sizeof cfgerr);
+    memset(d, 0, sizeof *d);
+    d->dbw = g_shared.dbw;
+    d->borrowed = 1;
+    snprintf(d->db, sizeof d->db, "%s", g_shared.db);
+    d->t = d->dbw ? ocd_netloop_seam_start(d->dbw) : NULL;
+    g_d = d->t ? d : NULL;
+    return d->t ? 0 : -1;
+}
+/* The test's daemon stopped, and the shared one started again with the
+ * configuration as it is now and the suite's call socket. */
+static void own_end(daemon_t *d) {
+    char cfgerr[128];
+    if (d->borrowed) { ocd_netloop_seam_stop(d->t); memset(d, 0, sizeof *d); }
+    else if (d->t) daemon_stop(d);
+    ocd_config_load(cfgerr, sizeof cfgerr);
+    if (g_audio_udp >= 0) ocd_netloop_set_audio(g_audio_udp, g_audio_port);
+    g_shared.t = g_shared.dbw ? ocd_netloop_seam_start(g_shared.dbw) : NULL;
+    g_d = &g_shared;
+}
+/* A fresh daemon of the test's own, with the suite's first people in it --
+ * alice the owner, bob and carol -- so what it finds is only what it made. */
+static int own_fresh(daemon_t *d, const char *db) {
+    if (own_begin(d, db) != 0) return -1;
+    int ok = ocd_dbwriter_register_local(d->dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0 &&
+             ocd_dbwriter_register_local(d->dbw, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB) != 0 &&
+             ocd_dbwriter_register_local(d->dbw, "carol", "pw", OCW_ROLE_MEMBER, PW_KIB) != 0;
+    return ok ? 0 : -1;
+}
+/* The loop's timed sweeps, once, at the clock as it reads now. */
+static void tick(void) { ocd_netloop_seam_tick(g_d->t); }
+/* The clock, moved on `ms` and the sweeps run at it. */
+static void pass_ms(uint64_t ms) { ocs_clock_advance(ms); tick(); }
+
+/* token + seq(u16 BE) + stream(u8) + payload -> the relay. */
+static void udp_send_stream(int fd, const struct sockaddr_in *to, const uint8_t *tok, size_t tlen,
+                            uint16_t seq, uint8_t stream, const char *payload) {
+    uint8_t pkt[128]; size_t pl = payload ? strlen(payload) : 0;
+    memcpy(pkt, tok, tlen);
+    pkt[tlen] = (uint8_t)(seq >> 8); pkt[tlen + 1] = (uint8_t)seq;
+    pkt[tlen + 2] = stream;
+    if (pl) memcpy(pkt + tlen + 3, payload, pl);
+    sendto(fd, pkt, tlen + 3 + pl, 0, (const struct sockaddr *)to, sizeof *to);
+}
+/* ...on the audio stream. */
+static void udp_send_audio_n(int fd, const struct sockaddr_in *to, const uint8_t *tok, size_t tlen,
+                             uint16_t seq, const char *payload) {
+    udp_send_stream(fd, to, tok, tlen, seq, OCW_CALL_STREAM_AUDIO, payload);
+}
+static void udp_send_audio(int fd, const struct sockaddr_in *to, const uint8_t *tok,
+                           uint16_t seq, const char *payload) {
+    udp_send_audio_n(fd, to, tok, OCD_AUDIO_TOKEN_RAND, seq, payload);
+}
+/* The stream of the last datagram udp_recv_audio took. */
+static uint8_t g_udp_stream;
+/* A forwarded datagram, if one is waiting: sender(u64) seq(u16) stream(u8)
+ * payload. -1 when none is. Through the seam the relay has sent everything it
+ * will before the pump returns, so nothing is waited for. */
+static int udp_recv_audio(int fd, uint64_t *sender, uint16_t *seq, char *out, size_t cap) {
+    uint8_t pkt[256];
+    if (g_d && g_d->t) ocd_netloop_seam_relay(g_d->t);   /* what is waiting for the relay, relayed */
+    ssize_t n = recv(fd, pkt, sizeof pkt, MSG_DONTWAIT);
+    if (n < (ssize_t)OCD_AUDIO_S2C_HDR) return -1;
+    uint64_t s = 0; for (int i = 0; i < 8; i++) s = (s << 8) | pkt[i];
+    *sender = s; *seq = (uint16_t)((pkt[8] << 8) | pkt[9]);
+    g_udp_stream = pkt[10];
+    size_t pl = (size_t)n - OCD_AUDIO_S2C_HDR; if (pl > cap) pl = cap;
+    memcpy(out, pkt + OCD_AUDIO_S2C_HDR, pl);
+    return (int)pl;
+}
+
+
+static int mk_udp_client(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    return fd;
+}
+
+/* A client: a connection of the current daemon's seam. What the seam wrote to
+ * it is gathered in `in` and read a frame at a time from `in_off`. */
+typedef struct {
+    daemon_t *d;
+    uint64_t  id;
+    uint8_t  *in;
+    size_t    in_len, in_off, in_cap;
+} client;
+
+/* A connection of the current daemon's seam, from `source`, as accepted and
+ * through its handshake. 0, or -1. */
+static int seam_open_from(client *c, const char *source) {
+    memset(c, 0, sizeof *c);
+    c->d = g_d;
+    c->id = g_d && g_d->t ? ocd_netloop_seam_open(g_d->t, source) : 0;
+    if (!c->id) { c->d = NULL; return -1; }
+    return 0;
+}
+static int seam_open(client *c) { return seam_open_from(c, "127.0.0.1"); }
+
+/* One through admission (ocd_netloop_seam_connect): from `peer`, after what a
+ * forwarder wrote before TLS. */
+static int seam_connect(client *c, const char *peer, const uint8_t *prefix, size_t prefix_len) {
+    memset(c, 0, sizeof *c);
+    c->d = g_d;
+    c->id = ocd_netloop_seam_connect(g_d->t, peer, prefix, prefix_len);
+    if (!c->id) { c->d = NULL; return -1; }
+    return 0;
+}
+
+static void client_close(client *c) {
+    if (!c->d) return;
+    if (c->d->t) ocd_netloop_seam_hangup(c->d->t, c->id);
+    free(c->in);
+    c->in = NULL;
+    c->d = NULL;
+}
+
+/* Bytes from the client: fed to the seam, which runs what they start to the
+ * end before this returns; -1 when the connection was already closed. */
+static int send_frame(client *c, const uint8_t *buf, size_t len) {
+    if (!c->d || !c->d->t || !ocd_netloop_seam_is_open(c->d->t, c->id)) return -1;
+    (void)ocd_netloop_seam_feed_to(c->d->t, c->id, buf, len);
+    return 0;
+}
+
+/* The workers' turn, on this thread: the loop's (ocd_netloop_seam_work) and
+ * the ones the test wired itself, each stepped at the held clock, and what
+ * they posted delivered, until none has anything left to do. A summary model
+ * that calls back into the test while it runs is not stepped again from
+ * inside itself. Unless the test holds them: then only what is outstanding is
+ * run. */
+static int g_in_sum_step;
+static void seam_work(daemon_t *d) {
+    if (!d || !d->t) return;
+    if (g_workers_held) { ocd_netloop_seam_pump(d->t); return; }
+    for (;;) {
+        size_t n = ocd_netloop_seam_work(d->t);
+        if (g_sum_wk && !g_in_sum_step) {
+            g_in_sum_step = 1;
+            while (ocd_sum_worker_step(g_sum_wk, ocs_clock_mono_ms())) n++;
+            g_in_sum_step = 0;
+        }
+        if (g_rn_wk) n += (size_t)ocd_release_notes_step(g_rn_wk, ocs_clock_wall_ms());
+        if (g_rp) n += (size_t)ocd_oidcrp_step(g_rp);
+        if (!n) return;
+    }
+}
+
+/* What the seam has written to `c` since, appended to what is unread. */
+static int seam_gather(client *c) {
+    size_t n = 0;
+    const uint8_t *out = ocd_netloop_seam_output_of(c->d->t, c->id, &n);
+    if (!n) return 0;
+    if (c->in_off && c->in_off == c->in_len) c->in_off = c->in_len = 0;
+    if (c->in_len + n > c->in_cap) {
+        size_t nc = c->in_cap ? c->in_cap : 65536;
+        while (nc < c->in_len + n) nc *= 2;
+        uint8_t *g = realloc(c->in, nc);
+        if (!g) return -1;
+        c->in = g; c->in_cap = nc;
+    }
+    memcpy(c->in + c->in_len, out, n);
+    c->in_len += n;
+    ocd_netloop_seam_take_of(c->d->t, c->id);
+    return 1;
+}
+
+/* The next whole frame the seam wrote to `c`, or -1 when it has written no
+ * more: what is outstanding is run first, and the workers stepped, so nothing
+ * they would still write is missed. The payload lasts until the next read. */
+static int read_frame_raw(client *c, ocw_header *hdr, ocw_rbuf *payload) {
+    if (!c->d) return -1;
+    for (int round = 0; ; round++) {
+        size_t have = c->in_len - c->in_off;
+        if (have >= 4) {
+            const uint8_t *f = c->in + c->in_off;
+            size_t whole = 4 + ((size_t)f[0] << 24 | (size_t)f[1] << 16 | (size_t)f[2] << 8 | f[3]);
+            if (whole <= have) {
+                c->in_off += whole;
+                return ocw_parse_frame(f, whole, hdr, payload) == OCW_OK ? 0 : -1;
+            }
+        }
+        if (round == 2 || !c->d->t) return -1;
+        if (round == 1) seam_work(c->d);
+        if (seam_gather(c) < 0) return -1;
+    }
+}
+
+/* Presence/typing are tenant-wide async notifications the server may inject into
+ * any connection at any time (a peer coming online, a member typing). Verticals
+ * that aren't testing presence use this wrapper so those frames don't desync
+ * their expected read stream; the presence/typing test uses read_frame_raw. */
+static int read_frame(client *c, ocw_header *hdr, ocw_rbuf *payload) {
+    for (;;) {
+        int r = read_frame_raw(c, hdr, payload);
+        if (r != 0) return r;
+        /* Also skip the post-AUTH_OK WORKSPACE_INFO and TTS_INFO pushes (like
+         * presence/typing, they arrive unsolicited and would desync a fixed
+         * expected-frame stream). */
+        if (hdr->msg_type != OCW_MSG_PRESENCE_UPDATE &&
+            hdr->msg_type != OCW_MSG_TYPING_UPDATE &&
+            hdr->msg_type != OCW_MSG_WORKSPACE_INFO &&
+            hdr->msg_type != OCW_MSG_WORKSPACE_SETTINGS &&
+            hdr->msg_type != OCW_MSG_READ_CURSOR &&     /* seen-by, beside reads (REQ-090) */
+            hdr->msg_type != OCW_MSG_SERVER_BUILD &&
+            hdr->msg_type != OCW_MSG_CAPABILITIES &&
+            hdr->msg_type != OCW_MSG_TTS_INFO &&
+            hdr->msg_type != OCW_MSG_STT_INFO &&
+            hdr->msg_type != OCW_MSG_CALL_STATE &&
+            hdr->msg_type != OCW_MSG_CHANNEL_GROUPS &&  /* beside every CHANNEL_INFO (REQ-309) */
+            hdr->msg_type != OCW_MSG_GROUP_INFO &&      /* the groups, unasked after a sign-in's */
+            hdr->msg_type != OCW_MSG_GROUPS_END &&      /*   user list (REQ-307) */
+            hdr->msg_type != OCW_MSG_ALERTS_SUMMARY &&  /* an owner's or admin's, at sign-in (REQ-263) */
+            hdr->msg_type != OCW_MSG_PROFILE_FIELDS &&  /* the workspace's own, at sign-in and on a change */
+            /* Every live message frame is followed by its ACTION (REQ-058,
+             * ARCH-115); the action verticals read them with read_frame_raw. */
+            hdr->msg_type != OCW_MSG_ACTION)
+            return 0;
+    }
+}
+
+static int send_hello(client *c, uint16_t mn, uint16_t mx) {
+    uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_hello h = { mn, mx, ocw_slice_str("itest") };
+    if (ocw_encode_hello(&w, &h) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+static int do_handshake(client *c) {
+    /* Track the codec, not a literal: hardcoding 1 here meant a protocol bump
+     * failed this test rather than the mismatch it is supposed to detect. */
+    if (send_hello(c, OCW_PROTOCOL_VERSION, OCW_PROTOCOL_VERSION) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_WELCOME) return -1;
+    ocw_welcome wel;
+    if (ocw_decode_welcome(&p, &wel) != OCW_OK) return -1;
+    /* The daemon follows WELCOME with AUTH_CHALLENGE advertising its methods. */
+    if (read_frame(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_AUTH_CHALLENGE) return -1;
+    ocw_auth_challenge ch;
+    if (ocw_decode_auth_challenge(&p, &ch) != OCW_OK) return -1;
+    for (uint8_t i = 0; i < ch.n_sources; i++)
+        if (ch.sources[i].kind == OCW_SOURCE_LOCAL) return 0;
+    return -1;
+}
+
+/* What the last do_auth was told of voice input: the capability, and the cap. */
+static int      g_auth_stt;
+static uint32_t g_auth_stt_max_ms;
+
+static int g_auth_summarize;   /* the last sign-in was told "summarize" (REQ-310) */
+static int g_auth_polls;       /* ... and "polls" (REQ-225) */
+static int g_auth_export;      /* ... and "h264-export" (ARCH-135) */
+static int g_auth_callrec;     /* ... and "call-recording" (CALLS.md §8) */
+static ocw_alerts_summary g_auth_alerts;   /* what the last owner's or admin's sign-in was told */
+/* The last sign-in's WORKSPACE_SETTINGS: up to 8 key/value pairs. */
+static char g_auth_settings[OCW_WS_SETTINGS_MAX][2][128];
+/* The WORKSPACE_ADDRESS the last do_auth was sent, or "" when none was. */
+static char g_auth_address[256];
+static int  g_auth_settings_n;
+
+/* AUTH with a sign-in's token and its verifier, and the post-auth pushes read,
+ * so the stream is positional after. */
+static int auth_with(client *c, const char *tok, const char *ver, uint64_t *user_id) {
+    uint8_t buf[8192]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth a = { OCW_AUTH_OIDC, ocw_slice_str("local"), ocw_slice_str(tok), ocw_slice_str(ver), { NULL, 0 } };
+    if (ocw_encode_auth(&w, OCW_PROTOCOL_VERSION, &a) != 0) return -1;
+    if (send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_AUTH_OK) return -1;
+    ocw_auth_ok ok;
+    if (ocw_decode_auth_ok(&p, &ok) != OCW_OK) return -1;
+    *user_id = ok.user_id;
+    /* The daemon pushes WORKSPACE_INFO immediately after AUTH_OK (before the
+     * presence snapshot). Consume it here so both read_frame and the raw
+     * presence/typing test start from a clean stream. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_WORKSPACE_INFO) return -1;
+    {
+        /* It tells the client the video cap its recorder stays within: the
+         * default here, as nothing sets OPENCHIME_MAX_VIDEO_SIZE (REQ-164). */
+        ocw_workspace_info wi;
+        if (ocw_decode_workspace_info(&p, &wi) != OCW_OK || wi.max_video_size != 160ull * 1024 * 1024) return -1;
+    }
+    /* Then the workspace's settings, read-only (CONFIG.md's client-visible
+     * rows), kept for the test that checks them. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_WORKSPACE_SETTINGS) return -1;
+    {
+        ocw_workspace_settings ws;
+        if (ocw_decode_workspace_settings(&p, &ws) != OCW_OK) return -1;
+        g_auth_settings_n = 0;
+        for (uint8_t k = 0; k < ws.count && k < OCW_WS_SETTINGS_MAX; k++) {
+            snprintf(g_auth_settings[k][0], sizeof g_auth_settings[k][0], "%.*s", (int)ws.keys[k].len, (const char *)ws.keys[k].ptr);
+            snprintf(g_auth_settings[k][1], sizeof g_auth_settings[k][1], "%.*s", (int)ws.values[k].len, (const char *)ws.values[k].ptr);
+            g_auth_settings_n++;
+        }
+    }
+    /* Then where the workspace is now, when it has an address: a managed
+     * address, or a name adopted from central (TLS.md) -- kept for its test. */
+    g_auth_address[0] = '\0';
+    if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+    if (hdr.msg_type == OCW_MSG_WORKSPACE_ADDRESS) {
+        ocw_workspace_address wa;
+        if (ocw_decode_workspace_address(&p, &wa) != OCW_OK || wa.address.len >= sizeof g_auth_address) return -1;
+        memcpy(g_auth_address, wa.address.ptr, wa.address.len);
+        g_auth_address[wa.address.len] = '\0';
+        if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+    }
+    /* Then which build the daemon is (About in a client): always, and never empty. */
+    if (hdr.msg_type != OCW_MSG_SERVER_BUILD) return -1;
+    {
+        ocw_server_build sb;
+        if (ocw_decode_server_build(&p, &sb) != OCW_OK || sb.build.len == 0) return -1;
+    }
+    /* Then what this daemon offers (REQ-295), told to every client at auth. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_CAPABILITIES) return -1;
+    {
+        ocw_capabilities cp;
+        if (ocw_decode_capabilities(&p, &cp) != OCW_OK) return -1;
+        g_auth_stt = 0;
+        g_auth_summarize = 0;
+        g_auth_polls = 0;
+        g_auth_export = 0;
+        g_auth_callrec = 0;
+        for (uint8_t k = 0; k < cp.count; k++) {
+            if (cp.names[k].len == strlen(OCW_CAP_CALL_RECORDING) &&
+                memcmp(cp.names[k].ptr, OCW_CAP_CALL_RECORDING, cp.names[k].len) == 0) g_auth_callrec = 1;
+            if (cp.names[k].len == strlen(OCW_CAP_H264_EXPORT) &&
+                memcmp(cp.names[k].ptr, OCW_CAP_H264_EXPORT, cp.names[k].len) == 0) g_auth_export = 1;
+            if (cp.names[k].len == strlen(OCW_CAP_POLLS) &&
+                memcmp(cp.names[k].ptr, OCW_CAP_POLLS, cp.names[k].len) == 0) g_auth_polls = 1;
+            if (cp.names[k].len == 3 && memcmp(cp.names[k].ptr, OCW_CAP_STT, 3) == 0) g_auth_stt = 1;
+            if (cp.names[k].len == strlen(OCW_CAP_SUMMARIZE) &&
+                memcmp(cp.names[k].ptr, OCW_CAP_SUMMARIZE, cp.names[k].len) == 0) g_auth_summarize = 1;
+        }
+    }
+    /* Then read-aloud's voices, sent whether or not it is offered. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_TTS_INFO) return -1;
+    { ocw_tts_info ti; if (ocw_decode_tts_info(&p, &ti) != OCW_OK) return -1; }
+    /* Then voice input's recognizer, likewise sent whether or not it is offered. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_STT_INFO) return -1;
+    { ocw_stt_info si; if (ocw_decode_stt_info(&p, &si) != OCW_OK) return -1; g_auth_stt_max_ms = si.max_segment_ms; }
+    /* Then the pause (REQ-278), which outlives the session that set it and so is
+     * told at auth rather than only on request. Asserted, not skipped: a fresh
+     * account is not paused, and reading it here keeps every later test's stream
+     * positional. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_SNOOZE) return -1;
+    { ocw_snooze sn; if (ocw_decode_snooze(&p, &sn) != OCW_OK) return -1; }
+    /* Then, for an owner or admin only, the daemon's critical failures (REQ-263). */
+    if (ok.role == OCW_ROLE_OWNER || ok.role == OCW_ROLE_ADMIN) {
+        if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_ALERTS_SUMMARY) return -1;
+        ocw_alerts_summary sm;
+        if (ocw_decode_alerts_summary(&p, &sm) != OCW_OK) return -1;
+        g_auth_alerts = sm;
+    }
+    /* Then the workspace's own profile fields, always, empty when it has none. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_PROFILE_FIELDS) return -1;
+    {
+        ocw_profile_field pf[OCW_MAX_PROFILE_FIELDS]; uint8_t npf = 0;
+        if (ocw_decode_profile_fields(&p, pf, &npf) != OCW_OK) return -1;
+    }
+    return 0;
+}
+
+/* The page's token for `user`, an enabled local account of daemon `d`, and its
+ * verifier, minted without the page or its password check
+ * (ocd_dbwriter_seam_mint_token): the account looked up in the database once
+ * what was submitted has run. 0, or -1 when there is no such account. */
+static int local_token(daemon_t *d, const char *user, char *tok, size_t tcap, char *ver, size_t vcap) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *st = NULL;
+    uint64_t uid = 0;
+    if (!d || !d->t) return -1;
+    ocd_netloop_seam_pump(d->t);
+    if (sqlite3_open_v2(tpath(d->db), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "SELECT id FROM users WHERE subject='local:'||? AND disabled=0;", -1, &st, NULL) ==
+            SQLITE_OK) {
+        sqlite3_bind_text(st, 1, user, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) uid = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return uid ? oc_test_mint_signin(d->dbw, uid, tok, tcap, ver, vcap) : -1;
+}
+
+/* Sign `c` in as `user`, with the page's token minted for the account without
+ * the page or its password check (local_token): what is tested here is the
+ * session, and the page has tests of its own (the password is not looked at). */
+static int do_auth(client *c, const char *user, const char *pass, uint64_t *user_id) {
+    char tok[OC_TEST_TOKEN_CAP], ver[OC_TEST_VERIFIER_CAP];
+    (void)pass;
+    if (local_token(c->d, user, tok, sizeof tok, ver, sizeof ver) != 0) return -1;
+    return auth_with(c, tok, ver, user_id);
+}
+
+/* --- HTTP through the seam --------------------------------------------------- */
+
+/* One request to the current daemon, as raw HTTP on a connection of the seam
+ * from `source` (`plain`: on the health port's site): the status (or -1), with
+ * the whole response in `resp`. The daemon answers and closes before the feed
+ * returns, or holds the connection while what it waits on is outstanding. */
+static int seam_http_from(const char *source, int plain, const char *req, size_t len, char *resp, size_t cap) {
+    resp[0] = '\0';
+    uint64_t id = ocd_netloop_seam_open_http(g_d->t, source, plain);
+    if (!id) return -1;
+    (void)ocd_netloop_seam_feed_to(g_d->t, id, (const uint8_t *)req, len);
+    ocd_netloop_seam_pump(g_d->t);
+    size_t n = 0;
+    const uint8_t *out = ocd_netloop_seam_output_of(g_d->t, id, &n);
+    if (n > cap - 1) n = cap - 1;
+    memcpy(resp, out, n);
+    resp[n] = '\0';
+    ocd_netloop_seam_hangup(g_d->t, id);
+    return strncmp(resp, "HTTP/1.1 ", 9) == 0 ? atoi(resp + 9) : -1;
+}
+
+/* An HTTP connection of the current daemon's seam, for a test that writes its
+ * request itself (send_frame) and reads the answer (http_read_response): a
+ * peer that did not negotiate oc/1 on the TLS port. 0, or -1. */
+static int http_seam_open(client *c) {
+    memset(c, 0, sizeof *c);
+    c->d = g_d;
+    c->id = ocd_netloop_seam_open_http(g_d->t, "127.0.0.1", 0);
+    if (!c->id) { c->d = NULL; return -1; }
+    return 0;
+}
+
+/* The HTTP response written to `c`, NUL-terminated, once what the daemon waited
+ * on to answer has been run. Its length. */
+static size_t http_read_response(client *c, char *buf, size_t cap) {
+    ocd_netloop_seam_pump(c->d->t);
+    size_t n = 0;
+    const uint8_t *out = ocd_netloop_seam_output_of(c->d->t, c->id, &n);
+    if (n > cap - 1) n = cap - 1;
+    memcpy(buf, out, n);
+    buf[n] = '\0';
+    return n;
+}
+
+/* One request to the pages, as a browser sends it; the status, and the whole
+ * response in `resp`. `origin` NULL sends none. */
+static int web_call(const char *method, const char *path, const char *origin, const char *ctype, const char *body,
+                    char *resp, size_t cap) {
+    static char req[70000];
+    char ob[300] = "", cb[160] = "";
+    if (origin) snprintf(ob, sizeof ob, "Origin: %s\r\n", origin);
+    if (ctype) snprintf(cb, sizeof cb, "Content-Type: %s\r\n", ctype);
+    size_t bl = body ? strlen(body) : 0;
+    int n = snprintf(req, sizeof req, "%s %s HTTP/1.1\r\nHost: web.test\r\n%s%sContent-Length: %zu\r\n"
+                     "Connection: close\r\n\r\n%s", method, path, ob, cb, bl, body ? body : "");
+    if (n < 0 || (size_t)n >= sizeof req) { resp[0] = '\0'; return -1; }
+    return seam_http_from("127.0.0.1", 0, req, (size_t)n, resp, cap);
+}
+
+#define FORM "application/x-www-form-urlencoded"
+#define GOOD_ORIGIN "https://web.test"
+
+/* The page's own sign-in, through the seam (AUTH.md §8.10): the form posted with
+ * the password, checked as the page checks it, and the token its 303 carries.
+ * 0 with `tok` and `ver`, or -1. */
+static int page_signin(const char *user, const char *pass, char *tok, size_t tcap, char ver[OC_TEST_VERIFIER_CAP]) {
+    static char resp[65536];
+    char ch[OC_TEST_VERIFIER_CAP], u[256], p[1024], body[1600];
+    if (oc_test_pkce(ver, ch) != 0) return -1;
+    pct(user, u, sizeof u); pct(pass, p, sizeof p);
+    snprintf(body, sizeof body, "redirect_uri=%s&nonce=%s&username=%s&password=%s", REDIRECT, ch, u, p);
+    if (web_call("POST", "/signin", GOOD_ORIGIN, FORM, body, resp, sizeof resp) != 303) return -1;
+    const char *l = strstr(resp, "\r\nLocation: ");
+    const char *q = l ? strchr(l + 12, '?') : NULL;
+    char query[OC_TEST_TOKEN_CAP + 64];
+    if (!q) return -1;
+    snprintf(query, sizeof query, "%.*s", (int)strcspn(q + 1, "\r\n"), q + 1);
+    return oct_query_get(query, "token", tok, tcap) == 1 ? 0 : -1;
+}
+
+/* A sign-up through the seam with an invitation or the first-run setup token
+ * (`invite`, 64 hex characters): the account is made and signed in, as
+ * oc_test_signup does over TLS. 0 with `token` and `verifier`, or -1 with
+ * `why` (the status). */
+static int seam_signup(const char *invite, const char *user, const char *pass, char *token, size_t tcap,
+                       char *verifier, size_t vcap, char *why, size_t wcap) {
+    static char resp[65536];
+    char ver[OC_TEST_VERIFIER_CAP], ch[OC_TEST_VERIFIER_CAP], u[256], p[1024], body[3000];
+    if (vcap < sizeof ver || oc_test_pkce(ver, ch) != 0) { snprintf(why, wcap, "no verifier"); return -1; }
+    pct(user, u, sizeof u); pct(pass, p, sizeof p);
+    snprintf(body, sizeof body, "redirect_uri=%s&nonce=%s&invite=%s&username=%s&password=%s&confirm=%s",
+             REDIRECT, ch, invite, u, p, p);
+    int st = web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp);
+    const char *l = st == 303 ? strstr(resp, "\r\nLocation: ") : NULL;
+    const char *q = l ? strchr(l + 12, '?') : NULL;
+    char query[OC_TEST_TOKEN_CAP + 64];
+    if (!q) { snprintf(why, wcap, "/signup: HTTP %d", st); return -1; }
+    snprintf(query, sizeof query, "%.*s", (int)strcspn(q + 1, "\r\n"), q + 1);
+    if (oct_query_get(query, "token", token, tcap) != 1) { snprintf(why, wcap, "/signup: 303 with no token"); return -1; }
+    memcpy(verifier, ver, sizeof ver);
+    return 0;
+}
+
+/* Sign `c` in through the page itself, the password checked: for the tests
+ * whose subject is the password. */
+static int do_auth_page(client *c, const char *user, const char *pass, uint64_t *user_id) {
+    char tok[OC_TEST_TOKEN_CAP], ver[OC_TEST_VERIFIER_CAP];
+    if (page_signin(user, pass, tok, sizeof tok, ver) != 0) return -1;
+    return auth_with(c, tok, ver, user_id);
+}
+
+/* The password page (AUTH.md §8.10): `user`'s password from `current` to
+ * `next`. 0 when the page reports it changed. */
+static int change_password(const char *user, const char *current, const char *next) {
+    static char resp[65536];
+    char u[256], c[1024], n[1024], body[3400];
+    pct(user, u, sizeof u); pct(current, c, sizeof c); pct(next, n, sizeof n);
+    snprintf(body, sizeof body, "username=%s&current=%s&password=%s&confirm=%s", u, c, n, n);
+    int st = web_call("POST", "/account/password", GOOD_ORIGIN, FORM, body, resp, sizeof resp);
+    return st == 200 && oc_test_page_result(resp, "password-changed") ? 0 : -1;
+}
+
+static void test_version_reject(void) {
+    client c;
+    CHECK(seam_open(&c) == 0);
+    CHECK(send_hello(&c, OCW_PROTOCOL_VERSION + 1, OCW_PROTOCOL_VERSION + 1) == 0);  /* too new */
+    ocw_header hdr; ocw_rbuf p;
+    CHECK(read_frame(&c, &hdr, &p) == 0);
+    CHECK(hdr.msg_type == OCW_MSG_REJECT);
+    ocw_reject rej;
+    CHECK(ocw_decode_reject(&p, &rej) == OCW_OK);
+    CHECK(rej.code == OCW_ERR_VERSION_TOO_NEW);
+    client_close(&c);
+
+    /* And the previous version is refused as TOO_OLD. This is what a version
+     * bump has to buy to be worth making: v8 reassigned TYPING/TYPING_UPDATE to
+     * 0x007E/0x007F, so a v7 peer's TYPING frame would arrive as PROFILE_INFO —
+     * the daemon advertises min == max == OCW_PROTOCOL_VERSION precisely so that
+     * pair never reaches a decoder. */
+    client d;
+    CHECK(seam_open(&d) == 0);
+    CHECK(send_hello(&d, OCW_PROTOCOL_VERSION - 1, OCW_PROTOCOL_VERSION - 1) == 0);
+    CHECK(read_frame(&d, &hdr, &p) == 0);
+    CHECK(hdr.msg_type == OCW_MSG_REJECT);
+    CHECK(ocw_decode_reject(&p, &rej) == OCW_OK);
+    CHECK(rej.code == OCW_ERR_VERSION_TOO_OLD);
+    client_close(&d);
+}
+
+/* Edit + delete over the wire (REQ-032/051/052): the author edits, the fan-out
+ * reaches every member, an owner moderator-deletes another user's message, and a
+ * follow-up edit on the tombstone is refused with a non-fatal ERROR. */
+static void test_edit_delete_vertical(void) {
+    client a, b;   /* a = owner (moderator), b = author */
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);   /* owner */
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);        /* member */
+
+    /* bob sends; learn the id from his SEND_ACK, and drain both members' BROADCAST. */
+    uint8_t idem[OCW_IDEM_SIZE]; memset(idem, 0x3D, sizeof idem);
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = 1; memcpy(s.idem, idem, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("first draft");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+
+    uint64_t mid = 0;
+    for (int i = 0; i < 2; i++) {
+        ocw_header hdr; ocw_rbuf p; CHECK(read_frame(&b, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) {
+            ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+            mid = ack.message_id;
+        }
+    }
+    CHECK(mid != 0);
+    { ocw_header hdr; ocw_rbuf p; CHECK(read_frame(&a, &hdr, &p) == 0);
+      CHECK(hdr.msg_type == OCW_MSG_BROADCAST); }
+
+    /* bob edits his own message -> both members receive MSG_EDITED, new body. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_edit e = { 1, mid, ocw_slice_str("second draft") };
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    for (int who = 0; who < 2; who++) {
+        client *cc = who ? &a : &b;
+        ocw_header hdr; ocw_rbuf p; CHECK(read_frame(cc, &hdr, &p) == 0);
+        CHECK(hdr.msg_type == OCW_MSG_MSG_EDITED);
+        ocw_msg_edited m; CHECK(ocw_decode_msg_edited(&p, &m) == OCW_OK);
+        CHECK(m.message_id == mid && m.author_id == ub);
+        CHECK(m.body.len == 12 && memcmp(m.body.ptr, "second draft", 12) == 0);   /* contract: the test's own input, echoed */
+    }
+
+    /* alice (owner) moderator-deletes bob's message -> both get MSG_DELETED with
+     * deleted_by == alice, author == bob (self vs moderator, REQ-032). */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_delete d = { 1, mid };
+    CHECK(ocw_encode_delete(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    for (int who = 0; who < 2; who++) {
+        client *cc = who ? &a : &b;
+        ocw_header hdr; ocw_rbuf p; CHECK(read_frame(cc, &hdr, &p) == 0);
+        CHECK(hdr.msg_type == OCW_MSG_MSG_DELETED);
+        ocw_msg_deleted m; CHECK(ocw_decode_msg_deleted(&p, &m) == OCW_OK);
+        CHECK(m.message_id == mid && m.author_id == ub && m.deleted_by == ua);
+    }
+
+    /* A follow-up edit on the tombstone is refused with a non-fatal ERROR whose
+     * context echoes the offending message id (8 bytes, big-endian). */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_edit e2 = { 1, mid, ocw_slice_str("third") };
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e2) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    { ocw_header hdr; ocw_rbuf p; CHECK(read_frame(&b, &hdr, &p) == 0);
+      CHECK(hdr.msg_type == OCW_MSG_ERROR);
+      ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK);
+      CHECK(er.code == OCW_ERR_UNKNOWN_MESSAGE && er.fatal == 0);
+      CHECK(er.context.len == 8);
+      uint64_t ctx = 0; for (int i = 0; i < 8; i++) ctx = (ctx << 8) | er.context.ptr[i];
+      CHECK(ctx == mid);
+    }
+
+    client_close(&a);
+    client_close(&b);
+}
+
+/* Channel management over the wire (REQ-031/033/050): create a private channel,
+ * a non-member is refused, an invite grants access + pushes CHANNEL_INFO to the
+ * invitee, both members then exchange a BROADCAST, and a third user never sees
+ * the private channel in LIST_CHANNELS. */
+static int read_type(client *c, uint16_t type, ocw_header *hdr, ocw_rbuf *p);   /* below */
+
+/* A channel's managers over the wire (REQ-036b): the creator is named in the
+ * channel's state, and a grant reaches the channel's other members as a
+ * CHANNEL_INFO naming the new manager. */
+static void test_channel_managers_vertical(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cch = { ocw_slice_str("mgr-room"), 1 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    static ocw_channel_info info;
+    CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
+    CHECK(info.creator_id == ua && info.n_managers == 1 && info.managers[0] == ua);
+    uint64_t cid = info.channel_id;
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_ref jr = { cid };
+    CHECK(ocw_encode_join_channel(&w, OCW_PROTOCOL_VERSION, &jr) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+
+    /* alice names bob: her ack and his push both name him. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op mo = { cid, ub };
+    CHECK(ocw_encode_channel_add_manager(&w, OCW_PROTOCOL_VERSION, &mo) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK && info.channel_id == cid && info.n_managers == 2);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK && info.channel_id == cid);
+    int named = 0;
+    for (uint16_t i = 0; i < info.n_managers; i++) if (info.managers[i] == ub) named = 1;
+    CHECK(named);
+
+    client_close(&a);
+    client_close(&b);
+}
+
+static void test_channels_vertical(void) {
+    client a, b, cc;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(seam_open(&cc) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    CHECK(do_handshake(&cc) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&cc, "carol", "pw", &uc) == 0);
+
+    uint8_t buf[256]; ocw_wbuf w;
+    ocw_header hdr; ocw_rbuf p;
+
+    /* alice creates a private channel and auto-joins. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cch = { ocw_slice_str("war-room"), 0 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info info; CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
+    CHECK(info.is_public == 0 && info.joined == 1);
+    uint64_t cid = info.channel_id;
+
+    /* bob is not a member: his SEND is refused with a non-fatal NOT_A_MEMBER. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s1 = {0}; s1.channel_id = cid; memset(s1.idem, 0x11, OCW_IDEM_SIZE);
+    s1.body = ocw_slice_str("intruding");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s1) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+    ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK);
+    CHECK(er.code == OCW_ERR_NOT_A_MEMBER && er.fatal == 0);
+
+    /* alice invites bob: alice gets a CHANNEL_INFO ack, bob gets a pushed one. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op inv = { cid, ub };
+    CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info pushed; CHECK(ocw_decode_channel_info(&p, &pushed) == OCW_OK);
+    CHECK(pushed.channel_id == cid && pushed.joined == 1);
+
+    /* Now bob posts to the private channel; both members receive the BROADCAST.
+     * His @channel reaches them under the workspace's default rule (REQ-221),
+     * and the frame says so. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s2 = {0}; s2.channel_id = cid; memset(s2.idem, 0x22, OCW_IDEM_SIZE);
+    s2.body = ocw_slice_str("@channel war plans");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s2) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    /* By type: bob was just told, in his DM with the workspace, that alice
+     * added him, and everyone connected was told the workspace's sender
+     * (USER_LIST) when that notice made it. */
+    uint64_t bmid = 0;
+    if (read_type(&b, OCW_MSG_SEND_ACK, &hdr, &p) == 0) {
+        ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK); bmid = ack.message_id;
+    }
+    CHECK(bmid != 0);
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    CHECK(bc.channel_id == cid && bc.author_id == ub && bc.message_id == bmid);
+    CHECK(bc.broadcast_stored == 1);
+
+    /* carol (a non-member) never sees the private channel in LIST_CHANNELS. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+    CHECK(send_frame(&cc, buf, w.len) == 0);
+    CHECK(read_type(&cc, OCW_MSG_CHANNEL_LIST, &hdr, &p) == 0);
+    ocw_channel_list_entry ents[64]; uint16_t n = 0;
+    CHECK(ocw_decode_channel_list(&p, ents, 64, &n) == OCW_OK);
+    int saw_private = 0, saw_general = 0;
+    for (uint16_t i = 0; i < n && i < 64; i++) {
+        if (ents[i].channel_id == cid) saw_private = 1;
+        if (ents[i].channel_id == 1)   saw_general = 1;
+    }
+    CHECK(saw_general == 1 && saw_private == 0);
+
+    client_close(&a);
+    client_close(&b);
+    client_close(&cc);
+}
+
+/* Threads over the wire (REQ-060): a reply is delivered as THREAD_REPLY (never a
+ * BROADCAST in the main scroll), LIST_THREAD streams the replies + a THREAD
+ * terminator, and a reconnect backfill carries a THREAD_META for the parent. */
+static void test_threads_vertical(void) {
+    daemon_t own;
+    CHECK(own_fresh(&own, "itest_threads.db") == 0);
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    /* A third member who never touches the thread. THREAD_REPLY's `participant`
+     * byte is per-recipient (REQ-061) and the fan-out encodes the frame twice to
+     * carry it, so proving it needs someone the answer differs for. */
+    client d;
+    CHECK(seam_open(&d) == 0);
+    CHECK(do_handshake(&d) == 0);
+    uint64_t ud = 0;
+    CHECK(do_auth(&d, "carol", "pw", &ud) == 0);
+
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    /* alice posts a top-level message; learn its id, drain both BROADCASTs. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = 1; memset(s.idem, 0x71, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("thread root");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    uint64_t mid = 0;
+    for (int i = 0; i < 2; i++) {
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) { ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK); mid = ack.message_id; }
+    }
+    CHECK(mid != 0);
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BROADCAST);
+    CHECK(read_frame(&d, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BROADCAST);
+
+    /* bob replies: he gets a SEND_ACK, and every member gets a THREAD_REPLY (not
+     * a BROADCAST — the reply stays out of the main scroll). */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send_reply sr = {0}; sr.channel_id = 1; memset(sr.idem, 0x72, OCW_IDEM_SIZE);
+    sr.parent_id = mid; sr.body = ocw_slice_str("first reply");
+    CHECK(ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &sr) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    ocw_thread_reply tr = {0};
+    for (int i = 0; i < 2; i++) {          /* bob: SEND_ACK + THREAD_REPLY */
+        CHECK(read_frame(&b, &hdr, &p) == 0);
+        CHECK(hdr.msg_type == OCW_MSG_SEND_ACK || hdr.msg_type == OCW_MSG_THREAD_REPLY);
+        if (hdr.msg_type == OCW_MSG_THREAD_REPLY) {
+            CHECK(ocw_decode_thread_reply(&p, &tr) == OCW_OK);
+            CHECK(tr.participant == 1);    /* he wrote the reply */
+        }
+    }
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_THREAD_REPLY);
+    CHECK(ocw_decode_thread_reply(&p, &tr) == OCW_OK);
+    CHECK(tr.parent_id == mid && tr.author_id == ub && tr.reply_count == 1);
+    CHECK(tr.body.len == 11 && memcmp(tr.body.ptr, "first reply", 11) == 0);   /* contract: the test's own input, echoed */
+    CHECK(tr.participant == 1);            /* alice wrote the root */
+    /* The same reply, the same instant, the other answer: carol is in the
+     * channel and not in the thread. One encoding could not have carried both,
+     * which is the whole reason the fan-out encodes two. */
+    CHECK(read_frame(&d, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_THREAD_REPLY);
+    ocw_thread_reply trc = {0};
+    CHECK(ocw_decode_thread_reply(&p, &trc) == OCW_OK);
+    CHECK(trc.message_id == tr.message_id);
+    CHECK(trc.participant == 0);
+    CHECK(trc.body.len == 11 && memcmp(trc.body.ptr, "first reply", 11) == 0);   /* contract: the test's own input, echoed */
+
+    /* Then every member is sent the parent's THREAD_META (REQ-060): the new
+     * count, the reply's time and who replied, so an open transcript keeps
+     * them without a reload. Read past the reply's ACTION. */
+    client *members[3] = { &a, &b, &d };
+    for (int k = 0; k < 3; k++) {
+        CHECK(read_type(members[k], OCW_MSG_THREAD_META, &hdr, &p) == 0);
+        ocw_thread_meta tm; memset(&tm, 0, sizeof tm);
+        CHECK(ocw_decode_thread_meta(&p, &tm) == OCW_OK);
+        CHECK(tm.message_id == mid && tm.reply_count == 1 && tm.last_reply_at == tr.server_time);
+        CHECK(tm.n_repliers == 1 && tm.repliers[0] == ub);
+    }
+
+    /* alice opens the thread: the reply is streamed, then a THREAD terminator. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_thread lt = { 1, mid };
+    CHECK(ocw_encode_list_thread(&w, OCW_PROTOCOL_VERSION, &lt) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_THREAD_REPLY);
+    CHECK(ocw_decode_thread_reply(&p, &tr) == OCW_OK && tr.parent_id == mid);
+    /* A replay reports participation truthfully — it is the same question, and
+     * the client suppresses its own toasts for history it asked for. */
+    CHECK(tr.participant == 1);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_THREAD);
+    ocw_thread th; CHECK(ocw_decode_thread(&p, &th) == OCW_OK);
+    CHECK(th.parent_id == mid && th.count == 1);
+
+    /* A reconnecting member backfills the channel: the parent replays as a
+     * BROADCAST followed by a THREAD_META carrying its reply count. */
+    client c;
+    CHECK(seam_open(&c) == 0);
+    CHECK(do_handshake(&c) == 0);
+    uint64_t uc = 0;
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_cursor cur = { 1, 0 };
+    ocw_backfill_request req = { 1, &cur };
+    CHECK(ocw_encode_backfill_request(&w, OCW_PROTOCOL_VERSION, &req) == OCW_OK);
+    CHECK(send_frame(&c, buf, w.len) == 0);
+    int saw_meta = 0;
+    for (int i = 0; i < 3000; i++) {
+        CHECK(read_frame(&c, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_BROADCAST) { ocw_broadcast bx; CHECK(ocw_decode_broadcast(&p, &bx) == OCW_OK); }
+        else if (hdr.msg_type == OCW_MSG_THREAD_META) {
+            ocw_thread_meta tm; CHECK(ocw_decode_thread_meta(&p, &tm) == OCW_OK);
+            if (tm.message_id == mid) { saw_meta = 1; CHECK(tm.reply_count == 1 && tm.n_repliers == 1 && tm.repliers[0] == ub); }
+        } else if (hdr.msg_type == OCW_MSG_REACTION_UPDATED) {
+            /* A backfill also carries the reaction state of what it replays, so
+             * reactions survive a reload on a client that caches nothing. */
+            ocw_reaction_updated ru; CHECK(ocw_decode_reaction_updated(&p, &ru) == OCW_OK);
+        } else if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+        else CHECK(0 /* unexpected frame during backfill */);
+    }
+    CHECK(saw_meta == 1);
+
+    client_close(&a);
+    client_close(&b);
+    client_close(&c);
+    client_close(&d);
+    own_end(&own);
+}
+
+static int read_type(client *c, uint16_t type, ocw_header *hdr, ocw_rbuf *p);   /* below */
+
+/* The next frame on the wire, raw, must be the ACTION for `mid`: the daemon
+ * follows every live message frame with exactly one, and the client relies on
+ * nothing coming between them (REQ-058, ARCH-115). */
+static int next_is_action(client *c, uint64_t mid, uint32_t start, uint32_t len) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_ACTION) return 0;
+    ocw_action ac;
+    if (ocw_decode_action(&p, &ac) != OCW_OK) return 0;
+    return ac.message_id == mid && ac.text_start == start && ac.text_len == len;
+}
+
+/* Read `c`'s frames up to the answer to a request that must fail (LIST_THREAD
+ * for a message that does not exist): a fence, after which the connection has
+ * been sent everything earlier work produced for it. Returns how many
+ * THREAD_META frames came before the fence, or -1 when the fence never came. */
+static int metas_before_fence(client *c) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_thread lt = { 1, 0x7FFFFFFFFFFFull };
+    if (ocw_encode_list_thread(&w, OCW_PROTOCOL_VERSION, &lt) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    int metas = 0;
+    for (int i = 0; i < 256; i++) {
+        if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_THREAD_META) metas++;
+        if (hdr.msg_type == OCW_MSG_ERROR) return metas;
+    }
+    return -1;
+}
+
+/* The parent's THREAD_META, live (REQ-060): every member of the channel is
+ * sent it after a reply is posted, after the reply's THREAD_REPLY and ACTION,
+ * and after a reply is deleted, after the MSG_DELETED, with the repliers worked
+ * out again. A member of another channel is sent neither, and a top-level
+ * message's delete sends none. */
+static void test_thread_meta_vertical(void) {
+    client a, b, cc, r;
+    uint64_t ua = 0, ub = 0, uc = 0, ur = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(seam_open(&cc) == 0 && do_handshake(&cc) == 0 && do_auth(&cc, "carol", "pw", &uc) == 0);
+    /* Someone in the workspace, not in the channel the thread is in. */
+    CHECK(seam_open(&r) == 0 && do_handshake(&r) == 0 && do_auth(&r, "tm-outsider", "pw-tmo", &ur) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    /* Alice's private channel, with Bob and Carol in it. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cch = { ocw_slice_str("repliers-room"), 0 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    ocw_channel_info info; CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
+    uint64_t cid = info.channel_id;
+    const uint64_t invitees[2] = { ub, uc };
+    client *invited[2] = { &b, &cc };
+    for (int k = 0; k < 2; k++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_channel_member_op inv = { cid, invitees[k] };
+        CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+        CHECK(read_type(invited[k], OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    }
+
+    /* The parent. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = cid; memset(s.idem, 0x91, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("the parent");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_SEND_ACK, &hdr, &p) == 0);
+    ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+    uint64_t root = ack.message_id;
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    CHECK(read_type(&cc, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+
+    client *members[3] = { &a, &b, &cc };
+    /* A reply from Bob, then one from Carol: each member gets the reply, its
+     * ACTION, and next the parent's THREAD_META, newest replier first. */
+    const uint8_t idem[2] = { 0x92, 0x93 };
+    client *author[2] = { &b, &cc };
+    uint64_t reply[2] = { 0, 0 };
+    for (int n = 0; n < 2; n++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send_reply sr = {0}; sr.channel_id = cid; memset(sr.idem, idem[n], OCW_IDEM_SIZE);
+        sr.parent_id = root; sr.body = ocw_slice_str("a reply");
+        CHECK(ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &sr) == OCW_OK && send_frame(author[n], buf, w.len) == 0);
+        for (int k = 0; k < 3; k++) {
+            CHECK(read_type(members[k], OCW_MSG_THREAD_REPLY, &hdr, &p) == 0);
+            ocw_thread_reply tr; memset(&tr, 0, sizeof tr);
+            CHECK(ocw_decode_thread_reply(&p, &tr) == OCW_OK && tr.parent_id == root);
+            reply[n] = tr.message_id;
+            CHECK(next_is_action(members[k], tr.message_id, 0, 0));
+            CHECK(read_frame_raw(members[k], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_THREAD_META);
+            ocw_thread_meta tm; memset(&tm, 0, sizeof tm);
+            CHECK(ocw_decode_thread_meta(&p, &tm) == OCW_OK);
+            CHECK(tm.message_id == root && tm.reply_count == (uint32_t)(n + 1) && tm.last_reply_at == tr.server_time);
+            if (n == 0) CHECK(tm.n_repliers == 1 && tm.repliers[0] == ub);
+            else        CHECK(tm.n_repliers == 2 && tm.repliers[0] == uc && tm.repliers[1] == ub);
+        }
+    }
+
+    /* Carol deletes hers, her only one: each member gets the MSG_DELETED and
+     * next the parent's THREAD_META, with Carol gone from the repliers. The
+     * count still counts the deleted reply, as it always has. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_delete del = { cid, reply[1] };
+    CHECK(ocw_encode_delete(&w, OCW_PROTOCOL_VERSION, &del) == OCW_OK && send_frame(&cc, buf, w.len) == 0);
+    for (int k = 0; k < 3; k++) {
+        CHECK(read_type(members[k], OCW_MSG_MSG_DELETED, &hdr, &p) == 0);
+        ocw_msg_deleted md; CHECK(ocw_decode_msg_deleted(&p, &md) == OCW_OK && md.message_id == reply[1]);
+        CHECK(read_frame_raw(members[k], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_THREAD_META);
+        ocw_thread_meta tm; memset(&tm, 0, sizeof tm);
+        CHECK(ocw_decode_thread_meta(&p, &tm) == OCW_OK);
+        CHECK(tm.message_id == root && tm.reply_count == 2 && tm.n_repliers == 1 && tm.repliers[0] == ub);
+    }
+
+    /* A top-level message's delete is no thread's: no THREAD_META follows. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s2 = {0}; s2.channel_id = cid; memset(s2.idem, 0x94, OCW_IDEM_SIZE);
+    s2.body = ocw_slice_str("on its own");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s2) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_SEND_ACK, &hdr, &p) == 0);
+    CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_delete del2 = { cid, ack.message_id };
+    CHECK(ocw_encode_delete(&w, OCW_PROTOCOL_VERSION, &del2) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    for (int k = 0; k < 3; k++) {
+        CHECK(read_type(members[k], OCW_MSG_MSG_DELETED, &hdr, &p) == 0);
+        CHECK(metas_before_fence(members[k]) == 0);
+    }
+
+    /* The member of another channel was sent none of it. */
+    CHECK(metas_before_fence(&r) == 0);
+
+    client_close(&a);
+    client_close(&b);
+    client_close(&cc);
+    client_close(&r);
+}
+
+/* Actions over the wire (REQ-058, ARCH-115): a send, an edit that makes and
+ * unmakes one, a reply, a thread's replay and a backfill, each with the ACTION
+ * where the client expects it. */
+static void test_action_vertical(void) {
+    daemon_t own;
+    CHECK(own_fresh(&own, "itest_action.db") == 0);
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    /* alice: "/me waves". bob gets the BROADCAST and, next, its ACTION. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = 1; memset(s.idem, 0x81, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("/me waves");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    uint64_t act = bc.message_id;
+    CHECK(next_is_action(&b, act, 4, 5));
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);   /* the author too */
+    CHECK(next_is_action(&a, act, 4, 5));
+
+    /* An ordinary message is answered too: "not an action". */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    memset(s.idem, 0x82, OCW_IDEM_SIZE); s.body = ocw_slice_str("hello");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    uint64_t plain = bc.message_id;
+    CHECK(next_is_action(&b, plain, 0, 0));
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && next_is_action(&a, plain, 0, 0));
+
+    /* An edit makes one, and another unmakes it. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_edit e = { 1, plain, ocw_slice_str("/me hi") };
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_MSG_EDITED, &hdr, &p) == 0 && next_is_action(&b, plain, 4, 2));
+    CHECK(read_type(&a, OCW_MSG_MSG_EDITED, &hdr, &p) == 0 && next_is_action(&a, plain, 4, 2));
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_edit e2 = { 1, plain, ocw_slice_str("hi") };
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e2) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_MSG_EDITED, &hdr, &p) == 0 && next_is_action(&b, plain, 0, 0));
+    CHECK(read_type(&a, OCW_MSG_MSG_EDITED, &hdr, &p) == 0 && next_is_action(&a, plain, 0, 0));
+
+    /* bob replies with one: the THREAD_REPLY, then its ACTION. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send_reply sr = {0}; sr.channel_id = 1; memset(sr.idem, 0x83, OCW_IDEM_SIZE);
+    sr.parent_id = act; sr.body = ocw_slice_str("/me nods");
+    CHECK(ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &sr) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_THREAD_REPLY, &hdr, &p) == 0);
+    ocw_thread_reply tr; CHECK(ocw_decode_thread_reply(&p, &tr) == OCW_OK);
+    uint64_t rep = tr.message_id;
+    CHECK(next_is_action(&a, rep, 4, 4));
+    CHECK(read_type(&b, OCW_MSG_THREAD_REPLY, &hdr, &p) == 0 && next_is_action(&b, rep, 4, 4));
+
+    /* alice opens the thread: the reply, its action, then the terminator. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_thread lt = { 1, act };
+    CHECK(ocw_encode_list_thread(&w, OCW_PROTOCOL_VERSION, &lt) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_THREAD_REPLY, &hdr, &p) == 0);
+    CHECK(next_is_action(&a, rep, 4, 4));
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_THREAD);
+
+    /* A reconnect's backfill replays the action -- and only real ones. */
+    client c;
+    CHECK(seam_open(&c) == 0);
+    CHECK(do_handshake(&c) == 0);
+    uint64_t uc = 0;
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_cursor cur = { 1, 0 };
+    ocw_backfill_request req = { 1, &cur };
+    CHECK(ocw_encode_backfill_request(&w, OCW_PROTOCOL_VERSION, &req) == OCW_OK);
+    CHECK(send_frame(&c, buf, w.len) == 0);
+    int saw = 0, empty = 0;
+    for (int i = 0; i < 3000; i++) {
+        CHECK(read_frame_raw(&c, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_ACTION) {
+            ocw_action ac; CHECK(ocw_decode_action(&p, &ac) == OCW_OK);
+            if (ac.message_id == act) saw = ac.text_start == 4 && ac.text_len == 5;
+            if (ac.text_len == 0) empty++;
+        } else if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+    }
+    CHECK(saw == 1);
+    CHECK(empty == 0);
+
+    client_close(&a);
+    client_close(&b);
+    client_close(&c);
+    own_end(&own);
+}
+
+/* The next frame on the wire, raw, must be the POLL for `mid` (REQ-225),
+ * decoded into `out`. */
+static int next_is_poll(client *c, uint64_t mid, ocw_poll_msg *out) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_POLL) return 0;
+    if (ocw_decode_poll(&p, out) != OCW_OK) return 0;
+    return out->message_id == mid;
+}
+
+/* Send a VOTE from `c`. */
+static int send_vote(client *c, uint64_t mid, const uint8_t *picks, uint8_t n) {
+    uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_vote v; memset(&v, 0, sizeof v);
+    v.channel_id = 1; v.message_id = mid; v.count = n;
+    memcpy(v.picks, picks, n);
+    if (ocw_encode_vote(&w, OCW_PROTOCOL_VERSION, &v) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* Polls over the wire (REQ-225, ARCH-119): posted as a message whose
+ * BROADCAST and ACTION are followed by its POLL; a vote's tally reaching the
+ * conversation without anyone's choice and the voter with theirs; who voted,
+ * refused for an anonymous poll by the daemon itself; a bad vote refused; and
+ * a reconnect's backfill carrying each poll with the asker's selection. */
+static void test_poll_vertical(void) {
+    daemon_t own;
+    CHECK(own_fresh(&own, "itest_poll.db") == 0);
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(g_auth_polls == 1);   /* offered, so a client may offer "Create a poll" */
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    /* alice posts "Lunch?": she is acked, and bob gets the BROADCAST, its
+     * ACTION, then the POLL, every option at nothing. */
+    ocw_post_poll pp; memset(&pp, 0, sizeof pp);
+    pp.channel_id = 1; memset(pp.idem, 0x91, OCW_IDEM_SIZE);
+    pp.question = ocw_slice_str("Lunch?"); pp.n_options = 3;
+    pp.options[0] = ocw_slice_str("Tacos"); pp.options[1] = ocw_slice_str("Soup"); pp.options[2] = ocw_slice_str("Salad");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_post_poll(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_SEND_ACK, &hdr, &p) == 0);
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    uint64_t lunch = bc.message_id;
+    CHECK(bc.body.len == 6 && memcmp(bc.body.ptr, "Lunch?", 6) == 0);
+    CHECK(next_is_action(&b, lunch, 0, 0));
+    ocw_poll_msg pm;
+    CHECK(next_is_poll(&b, lunch, &pm));
+    CHECK(pm.n_options == 3 && pm.voters == 0 && !(pm.flags & OCW_POLL_HAS_MINE));
+    CHECK(pm.options[2].label.len == 5 && memcmp(pm.options[2].label.ptr, "Salad", 5) == 0);
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && next_is_action(&a, lunch, 0, 0));
+    CHECK(next_is_poll(&a, lunch, &pm));
+
+    /* bob votes Soup: alice sees the count and not his choice; bob gets one
+     * POLL, with his choice in it. */
+    uint8_t soup[1] = { 1 };
+    CHECK(send_vote(&b, lunch, soup, 1) == 0);
+    CHECK(read_type(&a, OCW_MSG_POLL, &hdr, &p) == 0 && ocw_decode_poll(&p, &pm) == OCW_OK);
+    CHECK(pm.message_id == lunch && pm.options[1].count == 1 && pm.voters == 1);
+    CHECK(!(pm.flags & OCW_POLL_HAS_MINE) && pm.mine == 0);
+    CHECK(read_type(&b, OCW_MSG_POLL, &hdr, &p) == 0 && ocw_decode_poll(&p, &pm) == OCW_OK);
+    CHECK(pm.message_id == lunch && (pm.flags & OCW_POLL_HAS_MINE) && pm.mine == 0x2);
+
+    /* Two picks on a single-choice poll: refused, to bob alone. */
+    uint8_t both[2] = { 0, 1 };
+    CHECK(send_vote(&b, lunch, both, 2) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_INVALID_POLL);
+
+    /* Who voted: bob, for Soup. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_poll_voters lv = { 1, lunch };
+    CHECK(ocw_encode_list_poll_voters(&w, OCW_PROTOCOL_VERSION, &lv) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_POLL_VOTERS, &hdr, &p) == 0);
+    ocw_poll_voter vs[4]; uint16_t nv = 0; uint64_t vmid = 0;
+    CHECK(ocw_decode_poll_voters(&p, vs, 4, &nv, &vmid) == OCW_OK);
+    CHECK(vmid == lunch && nv == 1 && vs[0].option == 1 && vs[0].user_id == ub);
+
+    /* An anonymous poll: the daemon will not say who. */
+    memset(pp.idem, 0x92, OCW_IDEM_SIZE); pp.question = ocw_slice_str("Honestly?");
+    pp.flags = OCW_POLL_ANONYMOUS;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_post_poll(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_SEND_ACK, &hdr, &p) == 0);
+    ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+    uint64_t anon = ack.message_id;
+    CHECK(read_type(&a, OCW_MSG_POLL, &hdr, &p) == 0 && ocw_decode_poll(&p, &pm) == OCW_OK);
+    CHECK(pm.message_id == anon && (pm.flags & OCW_POLL_ANONYMOUS));
+    CHECK(read_type(&b, OCW_MSG_POLL, &hdr, &p) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    lv.message_id = anon;
+    CHECK(ocw_encode_list_poll_voters(&w, OCW_PROTOCOL_VERSION, &lv) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0);
+    CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN);
+
+    /* alice changes the anonymous poll, nobody having voted: bob is told; bob
+     * cannot change it, not being its author. */
+    ocw_edit_poll epl; memset(&epl, 0, sizeof epl);
+    epl.channel_id = 1; epl.message_id = anon; epl.flags = OCW_POLL_ANONYMOUS; epl.n_options = 2;
+    epl.options[0] = ocw_slice_str("Yes"); epl.options[1] = ocw_slice_str("No");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_edit_poll(&w, OCW_PROTOCOL_VERSION, &epl) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_POLL, &hdr, &p) == 0 && ocw_decode_poll(&p, &pm) == OCW_OK);
+    CHECK(pm.message_id == anon && pm.n_options == 2 && pm.options[1].label.len == 2);
+    CHECK(read_type(&a, OCW_MSG_POLL, &hdr, &p) == 0);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN);
+
+    /* bob again, on a second connection: the backfill carries the poll with
+     * his own choice in it. */
+    client b2;
+    CHECK(seam_open(&b2) == 0);
+    CHECK(do_handshake(&b2) == 0);
+    uint64_t ub2 = 0;
+    CHECK(do_auth(&b2, "bob", "pw-bob", &ub2) == 0 && ub2 == ub);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_cursor cur = { 1, 0 };
+    ocw_backfill_request req = { 1, &cur };
+    CHECK(ocw_encode_backfill_request(&w, OCW_PROTOCOL_VERSION, &req) == OCW_OK);
+    CHECK(send_frame(&b2, buf, w.len) == 0);
+    int saw = 0;
+    for (int i = 0; i < 3000; i++) {
+        CHECK(read_frame_raw(&b2, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_POLL) {
+            CHECK(ocw_decode_poll(&p, &pm) == OCW_OK);
+            if (pm.message_id == lunch)
+                saw = (pm.flags & OCW_POLL_HAS_MINE) && pm.mine == 0x2 && pm.options[1].count == 1;
+        } else if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+    }
+    CHECK(saw == 1);
+
+    client_close(&a);
+    client_close(&b);
+    client_close(&b2);
+    own_end(&own);
+}
+
+/* Whether wire string `s` is `t`. */
+static int todo_is(ocw_slice s, const char *t) {
+    return s.len == strlen(t) && (s.len == 0 || memcmp(s.ptr, t, s.len) == 0);
+}
+
+/* A TODO frame from `c`, skipping others, decoded into *out (static: a frame
+ * holds up to OCW_TODO_CHUNK tasks). 0 when the next TODO is `mid`'s. */
+static int read_todo(client *c, uint64_t mid, ocw_todo_msg *out) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_TODO, &hdr, &p) != 0 || ocw_decode_todo(&p, out) != OCW_OK) return -1;
+    return out->message_id == mid ? 0 : -1;
+}
+
+/* Send a to-do change from `c`: TODO_ADD (name, desc), TODO_MARK (task, done)
+ * or TODO_RENAME (name). */
+static int send_todo(client *c, uint16_t type, uint64_t mid, const char *name, const char *desc,
+                     uint16_t task, uint8_t done) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_result r;
+    if (type == OCW_MSG_TODO_ADD) {
+        ocw_todo_add m = { 1, mid, ocw_slice_str(name), ocw_slice_str(desc ? desc : "") };
+        r = ocw_encode_todo_add(&w, OCW_PROTOCOL_VERSION, &m);
+    } else if (type == OCW_MSG_TODO_MARK) {
+        ocw_todo_mark m = { 1, mid, task, done };
+        r = ocw_encode_todo_mark(&w, OCW_PROTOCOL_VERSION, &m);
+    } else {
+        ocw_todo_rename m = { 1, mid, ocw_slice_str(name) };
+        r = ocw_encode_todo_rename(&w, OCW_PROTOCOL_VERSION, &m);
+    }
+    return r == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+
+/* To-do lists over the wire: a "/todo" message reaches every reader with its
+ * list after its ACTION; each change reaches them all live; a refusal goes to
+ * its sender alone; an edit is refused; and a backfill carries the list as it
+ * stands. */
+static void test_todo_vertical(void) {
+    daemon_t own;
+    CHECK(own_fresh(&own, "itest_todo.db") == 0);
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    static ocw_todo_msg tm;
+
+    /* alice sends a "/todo" body: bob gets the BROADCAST as written, its
+     * ACTION, then the TODO, nothing done. */
+    const char *body = "/todo Launch\n- Write the notes: for the release\n- Tag it";
+    ocw_send s; memset(&s, 0, sizeof s);
+    s.channel_id = 1; memset(s.idem, 0x9A, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str(body);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_SEND_ACK, &hdr, &p) == 0);
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    uint64_t list = bc.message_id;
+    CHECK(bc.body.len == strlen(body) && memcmp(bc.body.ptr, body, bc.body.len) == 0);
+    CHECK(next_is_action(&b, list, 0, 0));
+    CHECK(read_todo(&b, list, &tm) == 0);
+    CHECK(tm.author_id == ua && tm.total == 2 && tm.first == 0 && tm.n == 2 && todo_is(tm.title, "Launch"));
+    CHECK(todo_is(tm.tasks[0].name, "Write the notes") && todo_is(tm.tasks[0].description, "for the release"));
+    CHECK(todo_is(tm.tasks[1].name, "Tag it") && !tm.tasks[1].done);
+    CHECK(read_todo(&a, list, &tm) == 0);
+
+    /* bob marks Tag it done: both get the list, saying bob did. */
+    CHECK(send_todo(&b, OCW_MSG_TODO_MARK, list, NULL, NULL, 1, 1) == 0);
+    CHECK(read_todo(&a, list, &tm) == 0 && tm.tasks[1].done && tm.tasks[1].done_by == ub && tm.tasks[1].done_at_ms);
+    CHECK(read_todo(&b, list, &tm) == 0 && tm.tasks[1].done_by == ub);
+
+    /* alice marks it done too, as if at once: nothing changes, bob still
+     * marked it, and both are told so. */
+    CHECK(send_todo(&a, OCW_MSG_TODO_MARK, list, NULL, NULL, 1, 1) == 0);
+    CHECK(read_todo(&b, list, &tm) == 0 && tm.tasks[1].done && tm.tasks[1].done_by == ub);
+    CHECK(read_todo(&a, list, &tm) == 0);
+
+    /* bob adds a task: at the end, for both. A name the list has: refused,
+     * to bob alone, the message id the context. */
+    CHECK(send_todo(&b, OCW_MSG_TODO_ADD, list, "Book the room", "the big one", 0, 0) == 0);
+    CHECK(read_todo(&a, list, &tm) == 0 && tm.total == 3 && todo_is(tm.tasks[2].name, "Book the room"));
+    CHECK(read_todo(&b, list, &tm) == 0 && tm.total == 3);
+    CHECK(send_todo(&b, OCW_MSG_TODO_ADD, list, "Tag it", "", 0, 0) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_TODO_DUPLICATE);
+    CHECK(er.context.len == 8);
+
+    /* Only alice renames it. */
+    CHECK(send_todo(&b, OCW_MSG_TODO_RENAME, list, "Mine now", NULL, 0, 0) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN);
+    CHECK(send_todo(&a, OCW_MSG_TODO_RENAME, list, "Launch day", NULL, 0, 0) == 0);
+    CHECK(read_todo(&b, list, &tm) == 0 && todo_is(tm.title, "Launch day") && tm.total == 3);
+    CHECK(read_todo(&a, list, &tm) == 0);
+
+    /* Not edited. */
+    ocw_edit ed; memset(&ed, 0, sizeof ed);
+    ed.channel_id = 1; ed.message_id = list; ed.body = ocw_slice_str("/todo Something else");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &ed) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0);
+    CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_TODO_NO_EDIT);
+
+    /* bob again, on a second connection: the backfill carries the list as it
+     * stands -- renamed, three tasks, Tag it done by bob. */
+    client b2;
+    CHECK(seam_open(&b2) == 0);
+    CHECK(do_handshake(&b2) == 0);
+    uint64_t ub2 = 0;
+    CHECK(do_auth(&b2, "bob", "pw-bob", &ub2) == 0 && ub2 == ub);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_cursor cur = { 1, 0 };
+    ocw_backfill_request req = { 1, &cur };
+    CHECK(ocw_encode_backfill_request(&w, OCW_PROTOCOL_VERSION, &req) == OCW_OK);
+    CHECK(send_frame(&b2, buf, w.len) == 0);
+    int saw = 0;
+    for (int i = 0; i < 3000; i++) {
+        CHECK(read_frame_raw(&b2, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_TODO) {
+            CHECK(ocw_decode_todo(&p, &tm) == OCW_OK);
+            if (tm.message_id == list)
+                saw = todo_is(tm.title, "Launch day") && tm.total == 3 && tm.n == 3
+                      && tm.tasks[1].done && tm.tasks[1].done_by == ub && !tm.tasks[0].done;
+        } else if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+    }
+    CHECK(saw == 1);
+
+    client_close(&a);
+    client_close(&b);
+    client_close(&b2);
+    own_end(&own);
+}
+
+/* Presence + typing over the wire (REQ-120/121): a connecting user is announced
+ * online (and gets a snapshot of who's online), an away change propagates, a
+ * typing signal reaches other channel members, and a disconnect announces
+ * offline. */
+/* Drafts across two connections of the SAME user (REQ-223, ARCH-101). This is
+ * the half no unit test can reach: the fan-out rule is "every connection of this
+ * user EXCEPT the one that wrote it", and getting that backwards is invisible
+ * until two devices are actually attached. */
+static void test_drafts_vertical(void) {
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    /* alice's SECOND device, not a second person. */
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&b) == 0);
+    CHECK(do_auth(&b, "alice", "pw-alice", &ub) == 0);
+    CHECK(ua == ub);
+
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+
+    /* Device A writes a draft; device B is told, and A is NOT — echoing it back
+     * to the writer is how a client overwrites the composer being typed in. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_draft sd = { 1, 0, ocw_slice_str(""), ocw_slice_str("half a thought") };
+    CHECK(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &sd) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DRAFT);
+    ocw_draft d;
+    CHECK(ocw_decode_draft(&p, &d) == OCW_OK);
+    CHECK(d.channel_id == 1 && d.thread_root == 0 && d.updated_ms != 0);
+    CHECK(d.body.len == 14 && memcmp(d.body.ptr, "half a thought", 14) == 0);   /* contract: the test's own input, echoed */
+
+    /* B lists and sees it, which is also what a cold start does. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_drafts(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DRAFT);
+    CHECK(ocw_decode_draft(&p, &d) == OCW_OK && d.channel_id == 1);
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DRAFTS);
+    ocw_drafts dl; CHECK(ocw_decode_drafts(&p, &dl) == OCW_OK && dl.count == 1);
+
+    /* Deleting arrives as the same frame with an empty body. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_draft del = { 1, 0, ocw_slice_str(""), ocw_slice_str("") };
+    CHECK(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &del) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DRAFT);
+    CHECK(ocw_decode_draft(&p, &d) == OCW_OK && d.body.len == 0);
+
+    /* And SENDING clears it server-side: write one, send a message, and the
+     * list comes back empty without anyone asking it to. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_draft again = { 1, 0, ocw_slice_str(""), ocw_slice_str("about to send") };
+    CHECK(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &again) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DRAFT);
+
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send sm = {0};
+        sm.channel_id = 1;
+        memset(sm.idem, 0x5A, OCW_IDEM_SIZE);   /* used by no other send here: a repeat is a replay, acknowledged and not sent */
+        sm.body = ocw_slice_str("about to send");
+        CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sm) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+    }
+    /* And the WRITER is never told about its own drafts. Asserted here rather
+     * than asserted in a comment: A has written two drafts and just sent a
+     * message, so if the fan-out included the originator there would be a DRAFT
+     * frame waiting in front of A's SEND_ACK. Drain until the ack and require
+     * that nothing on the way is one. */
+    for (int i = 0; i < 8; i++) {
+        CHECK(read_frame_raw(&a, &hdr, &p) == 0);
+        CHECK(hdr.msg_type != OCW_MSG_DRAFT);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) break;
+    }
+    /* Drain until the list answers; the send also broadcasts to both devices. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_drafts(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    for (int i = 0; i < 8; i++) {
+        CHECK(read_frame_raw(&b, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_DRAFTS) {
+            CHECK(ocw_decode_drafts(&p, &dl) == OCW_OK && dl.count == 0);
+            break;
+        }
+        CHECK(hdr.msg_type != OCW_MSG_DRAFT);   /* a cleared draft must not be listed */
+    }
+
+    client_close(&a);
+    client_close(&b);
+}
+
+static void test_presence_typing(void) {
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);   /* first user: no presence yet */
+
+    client b;
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ub = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[128]; ocw_wbuf w;
+
+    /* bob connecting -> alice sees bob online; bob gets a snapshot incl. alice. */
+    CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_PRESENCE_UPDATE);
+    ocw_presence_update pu; CHECK(ocw_decode_presence_update(&p, &pu) == OCW_OK);
+    CHECK(pu.user_id == ub && pu.status == OCW_PRESENCE_ONLINE);
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_PRESENCE_UPDATE);
+    CHECK(ocw_decode_presence_update(&p, &pu) == OCW_OK && pu.user_id == ua && pu.status == OCW_PRESENCE_ONLINE);
+
+    /* alice goes away -> bob sees it. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_presence sp = { OCW_PRESENCE_AWAY };
+    CHECK(ocw_encode_set_presence(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_PRESENCE_UPDATE);
+    CHECK(ocw_decode_presence_update(&p, &pu) == OCW_OK && pu.user_id == ua && pu.status == OCW_PRESENCE_AWAY);
+
+    /* bob types in the shared channel -> alice (a member) gets TYPING_UPDATE. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_typing ty = { 1, 0 };
+    CHECK(ocw_encode_typing(&w, OCW_PROTOCOL_VERSION, &ty) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_TYPING_UPDATE);
+    ocw_typing_update tu; CHECK(ocw_decode_typing_update(&p, &tu) == OCW_OK);
+    CHECK(tu.channel_id == 1 && tu.user_id == ub && tu.thread_root == 0);   /* the main scroll */
+
+    /* ...and in a thread: the root comes through as sent (REQ-121). The rate
+     * limit allows this second one well inside its window. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_typing tth = { 1, 777 };
+    CHECK(ocw_encode_typing(&w, OCW_PROTOCOL_VERSION, &tth) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_TYPING_UPDATE);
+    CHECK(ocw_decode_typing_update(&p, &tu) == OCW_OK);
+    CHECK(tu.channel_id == 1 && tu.user_id == ub && tu.thread_root == 777);
+
+    /* alice disconnects -> bob sees her offline. */
+    client_close(&a);
+    CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_PRESENCE_UPDATE);
+    CHECK(ocw_decode_presence_update(&p, &pu) == OCW_OK && pu.user_id == ua && pu.status == OCW_PRESENCE_OFFLINE);
+
+    client_close(&b);
+}
+
+/* Do-not-disturb is visible to OTHER PEOPLE, and both halves of it are
+ * (REQ-122/136/278). The badge exists for the sender — someone deciding whether
+ * to write — so a colleague inside their configured quiet hours reading as
+ * ordinarily interruptible is the one case it was built for.
+ *
+ * Driven end to end through a real netloop because that is where the defect
+ * lived: the rule itself (oct_notify_quiet) was always right and always unit
+ * tested, and the presence path simply never asked it. */
+static void wait_presence_dnd(client *c, uint64_t of_user, int want) {
+    ocw_header hdr; ocw_rbuf p;
+    /* The schedule half is announced by the loop's turn, not by the frame that
+     * changed it: the turn's sweeps run, then this reads to the answer, past
+     * presence frames for other users and other transitions. Nothing more
+     * written to the connection ends the reading. */
+    tick();
+    int got = 0;
+    for (;;) {
+        if (read_frame_raw(c, &hdr, &p) != 0) break;      /* closed */
+        if (hdr.msg_type != OCW_MSG_PRESENCE_UPDATE) continue;
+        ocw_presence_update pu;
+        CHECK(ocw_decode_presence_update(&p, &pu) == OCW_OK);
+        if (pu.user_id != of_user) continue;
+        if (pu.dnd == (want ? 1 : 0)) { got = 1; break; }
+    }
+    CHECK(got);   /* no PRESENCE_UPDATE carrying the expected dnd bit */
+}
+
+static void set_schedule(client *c, uint8_t mode, int16_t tz,
+                         uint16_t start, uint16_t end) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_schedule sc = { mode, tz, start, end, 0, NULL };
+    CHECK(ocw_encode_set_schedule(&w, OCW_PROTOCOL_VERSION, &sc) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+}
+
+static void set_tz(client *c, int16_t off) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_tz_offset tz = { off };
+    CHECK(ocw_encode_set_tz_offset(&w, OCW_PROTOCOL_VERSION, &tz) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+}
+
+/* An offset that puts this user's local clock at `want_local` right now, inside
+ * the range SET_TZ_OFFSET accepts. Computed rather than hardcoded because the
+ * assertions below are about a real wall clock: a fixed "quiet after 18:00"
+ * window would pass or fail depending on the hour the suite happened to run. */
+static int16_t offset_for_local(int want_local) {
+    int utc_min = (int)(((long long)ocs_clock_wall_s() / 60) % 1440);
+    int off = want_local - utc_min;
+    if (off < -720) off += 1440;        /* UTC-12 is the westmost real offset */
+    return (int16_t)off;
+}
+
+static void set_snooze(client *c, uint32_t minutes) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_snooze sn = { minutes };
+    CHECK(ocw_encode_set_snooze(&w, OCW_PROTOCOL_VERSION, &sn) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+}
+
+/* Read receipts (REQ-090): a member who stops sharing has their read
+ * position kept from the others and still sees theirs; turning it back on
+ * shows only what is read from then. The next READ_CURSOR about `of_user`
+ * (1), or 0 if the connection ends first. */
+static int await_cursor(client *c, uint64_t of_user, uint64_t *mid) {
+    int got = 0;
+    ocw_header hdr; ocw_rbuf p;
+    while (!got) {
+        if (read_frame_raw(c, &hdr, &p) != 0) break;
+        if (hdr.msg_type != OCW_MSG_READ_CURSOR) continue;
+        ocw_read_cursor rc;
+        if (ocw_decode_read_cursor(&p, &rc) == OCW_OK && rc.user_id == of_user) { got = 1; if (mid) *mid = rc.message_id; }
+    }
+    return got;
+}
+static uint64_t rr_send(client *c, uint8_t tag, const char *body) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = 1; memset(s.idem, tag, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str(body);
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    CHECK(read_type(c, OCW_MSG_SEND_ACK, &hdr, &p) == 0);
+    ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+    return ack.message_id;
+}
+static void rr_ack(client *c, uint64_t mid) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_client_ack ca = { 1, mid };
+    CHECK(ocw_encode_client_ack(&w, OCW_PROTOCOL_VERSION, &ca) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+}
+static void rr_share(client *c, uint8_t share) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_read_receipts rr = { share };
+    CHECK(ocw_encode_read_receipts(&w, OCW_PROTOCOL_VERSION, &rr) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    CHECK(read_type(c, OCW_MSG_READ_RECEIPTS, &hdr, &p) == 0);
+    CHECK(ocw_decode_read_receipts(&p, &rr) == OCW_OK && rr.share == (share == OCW_RECEIPTS_ASK ? 1 : share));
+}
+static void test_read_receipts(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    rr_share(&b, OCW_RECEIPTS_ASK);                         /* shared, by default */
+
+    /* Shared: bob's read reaches alice. */
+    uint64_t m1 = rr_send(&a, 0x71, "one");
+    rr_ack(&b, m1);
+    uint64_t seen = 0;
+    CHECK(await_cursor(&a, ub, &seen) && seen == m1);
+
+    /* bob stops sharing: his next read does not reach alice... */
+    rr_share(&b, 0);
+    uint64_t m2 = rr_send(&a, 0x72, "two");
+    rr_ack(&b, m2);
+    /* ...and he still sees hers. */
+    rr_ack(&a, m2);
+    CHECK(await_cursor(&b, ua, &seen) && seen == m2);
+
+    /* bob shares again: alice's next read is not answered with his read from
+     * before he did, and his next one reaches her. */
+    ocs_clock_advance(1);   /* later than the read he made unshared */
+    rr_share(&b, 1);
+    uint64_t m3 = rr_send(&a, 0x73, "three");
+    rr_ack(&a, m3);
+    ocs_clock_advance(1);   /* a read counts once recorded after sharing began, to the millisecond */
+    rr_ack(&b, m3);
+    /* The first of bob's reads alice is told of since m1 is m3: neither the one
+     * he made unshared nor the old one answering hers came before it. */
+    CHECK(await_cursor(&a, ub, &seen) && seen == m3);
+
+    client_close(&a);
+    client_close(&b);
+}
+
+static void test_presence_dnd(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ub = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    (void)ub;
+
+    /* Quiet ALWAYS: the window is the hours notifications are ALLOWED, and an
+     * empty one allows nothing. Independent of the wall clock, which is what
+     * makes this the assertion the issue is actually about — before the fix the
+     * schedule reached the presence path through nothing at all. */
+    set_schedule(&a, OCW_DND_EVERY_DAY, 0, 0, 0);
+    wait_presence_dnd(&b, ua, 1);
+
+    /* And it CLEARS. A latch would satisfy the line above and be useless. */
+    set_schedule(&a, OCW_DND_OFF, 0, 0, 0);
+    wait_presence_dnd(&b, ua, 0);
+
+    /* The offset is consulted, and SET_TZ_OFFSET reaches the net thread.
+     *
+     * Allowed 00:00-12:00, with the offset chosen so alice's local clock is at
+     * 13:20 — quiet — and then moved so it reads 05:00, which is not. Nothing
+     * about the schedule changes between the two: only where she is. Both
+     * offsets are computed from the current time so each step is a real
+     * transition whatever hour this runs at.
+     *
+     * The second half is the one that was unwired: SET_TZ_OFFSET returned no
+     * result at all, so the net thread went on evaluating against whatever
+     * offset AUTH_OK had seeded. */
+    set_schedule(&a, OCW_DND_EVERY_DAY, offset_for_local(800), 0, 720);
+    wait_presence_dnd(&b, ua, 1);
+    set_tz(&a, offset_for_local(300));
+    wait_presence_dnd(&b, ua, 0);
+
+    /* The pause still works, and works ALONGSIDE the schedule rather than
+     * instead of it — the regression this change could most easily cause. */
+    set_snooze(&a, 30);
+    wait_presence_dnd(&b, ua, 1);
+    set_snooze(&a, 0);
+    wait_presence_dnd(&b, ua, 0);
+
+    /* Leave the account as it was found: these tests share one daemon. The
+     * schedule is already off in effect, so this asserts no further frame —
+     * waiting for one would be waiting for a transition that does not happen. */
+    set_schedule(&a, OCW_DND_OFF, 0, 0, 0);
+
+    client_close(&a);
+    client_close(&b);
+}
+
+/* An upload cancelled and begun again before the first one's create is answered
+ * (REQ-140, ARCH-69). The writer is held, so both creates are queued behind
+ * BEGIN, CANCEL, BEGIN; released, the first answer comes back while the second
+ * upload awaits its own. It must be taken for what it is -- the cancelled
+ * upload's -- and the second upload streams, finishes and downloads under its
+ * own attachment: its name, its size. Taken for the second's, the upload would
+ * be streaming into the first's row, promised 1000 bytes, and 3000 are refused. */
+/* A snippet's text (REQ-226) is held to its cap at UPLOAD_BEGIN, before a byte
+ * of it is sent: one byte over is refused there, while the same size declared
+ * as an ordinary file is taken (protocol 44's `media_kind`). */
+static void test_snippet_upload_cap(void) {
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_upload_begin big = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("big.txt"), ocw_slice_str("text/plain"),
+                            OCW_SNIPPET_MAX_SIZE + 1, OCW_MEDIA_SNIPPET };
+    memset(big.idem, 0x5C, OCW_IDEM_SIZE);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &big) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+    ocw_error e;
+    CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_ATTACHMENT_TOO_LARGE && e.fatal == 0);
+    /* The same size as a file is an ordinary upload. */
+    ocw_upload_begin file = big;
+    file.media_kind = 0;
+    memset(file.idem, 0x5D, OCW_IDEM_SIZE);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &file) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_READY);
+    client_close(&a);
+}
+
+static void test_upload_restarted(void) {
+    ocd_dbwriter *dbw = g_d->dbw;
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint8_t *fbuf = malloc(OCW_MAX_FRAME_SIZE), *payload = malloc(3000);
+    CHECK(fbuf && payload);
+    if (!fbuf || !payload) { free(fbuf); free(payload); client_close(&a); return; }
+    for (int i = 0; i < 3000; i++) payload[i] = (uint8_t)(i * 13u + 1u);
+    ocw_header hdr; ocw_rbuf p; ocw_wbuf w;
+
+    ocd_dbwriter_hold(dbw, OCD_DBW_HOLD_ALL);
+    ocw_upload_begin first = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("first.bin"), ocw_slice_str("application/octet-stream"), 1000, 0 };
+    memset(first.idem, 0xA1, OCW_IDEM_SIZE);
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &first) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    ocw_transfer_cancel tc = { 0 };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_transfer_cancel(&w, OCW_PROTOCOL_VERSION, &tc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    ocw_upload_begin second = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("second.bin"), ocw_slice_str("application/octet-stream"), 3000, 0 };
+    memset(second.idem, 0xB2, OCW_IDEM_SIZE);
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &second) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(ocd_dbwriter_jobs_waiting(dbw, OCD_JOB_ATTACH_CREATE) == 2);   /* both asked, neither answered */
+    ocd_dbwriter_hold(dbw, 0);
+
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_READY);
+    ocw_upload_ready rd = { 0 };
+    CHECK(ocw_decode_upload_ready(&p, &rd) == OCW_OK && rd.attachment_id);
+    ocw_upload_chunk uc = { rd.attachment_id, 0, { payload, 3000 } };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_chunk(&w, OCW_PROTOCOL_VERSION, &uc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_ACK);   /* all 3000 taken */
+    ocw_upload_end ue = { rd.attachment_id };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_end(&w, OCW_PROTOCOL_VERSION, &ue) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_OK);
+    ocw_upload_ok ok = { 0 };
+    CHECK(ocw_decode_upload_ok(&p, &ok) == OCW_OK && ok.attachment_id == rd.attachment_id && ok.size == 3000);
+
+    /* Stored as the second upload: its name and its size, not the first's. */
+    ocw_download_begin db = { rd.attachment_id };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_download_begin(&w, OCW_PROTOCOL_VERSION, &db) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DOWNLOAD_INFO);
+    ocw_download_info di;
+    memset(&di, 0, sizeof di);
+    CHECK(ocw_decode_download_info(&p, &di) == OCW_OK && di.total_size == 3000 &&
+          di.filename.len == 10 && !memcmp(di.filename.ptr, "second.bin", 10));
+    client_close(&a);
+
+    /* The same with a refusal: the cancelled upload's create fails (a channel
+     * that does not exist), and its error is not the next upload's -- which is
+     * made ready, not ended. */
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    ocd_dbwriter_hold(dbw, OCD_DBW_HOLD_ALL);
+    first.channel_id = 987654321;
+    memset(first.idem, 0xA3, OCW_IDEM_SIZE);
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &first) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_transfer_cancel(&w, OCW_PROTOCOL_VERSION, &tc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    memset(second.idem, 0xB4, OCW_IDEM_SIZE);
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &second) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(ocd_dbwriter_jobs_waiting(dbw, OCD_JOB_ATTACH_CREATE) == 2);
+    ocd_dbwriter_hold(dbw, 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_READY);
+    free(fbuf); free(payload);
+    client_close(&a);
+}
+
+/* Read-aloud over the wire (REQ-291-295, ARCH-111), with a stub engine in place
+ * of the voice model: a message is asked for, rendered, streamed and cached; the
+ * second ask is served from the cache without rendering again; a message with
+ * nothing to say and one in a channel the asker cannot read are refused. */
+static int g_stub_says;                       /* renders the stub actually did */
+
+static void *stub_open(void *ctx, char *err, size_t cap) { (void)ctx; (void)err; (void)cap; static int t; return &t; }
+static void stub_close(void *e) { (void)e; }
+static const char *stub_voice_id(int v) { return v % 2 == 0 ? "test-voice-m" : "test-voice-f"; }
+static const char *stub_voice_label(int v) { return v % 2 == 0 ? "Test Low" : "Test High"; }
+
+static int stub_say(void *e, const char *segment, int voice, float **pcm, size_t *n,
+                    char *err, size_t cap) {
+    (void)e; (void)voice; (void)err; (void)cap;
+    __sync_fetch_and_add(&g_stub_says, 1);
+    size_t samples = strlen(segment) * 240;   /* 10 ms a character at 24 kHz */
+    *pcm = malloc(samples * sizeof **pcm);
+    if (!*pcm) return -1;
+    for (size_t i = 0; i < samples; i++) (*pcm)[i] = (float)(0.25 * sin(2 * M_PI * 300.0 * (double)i / 24000.0));
+    *n = samples;
+    return 0;
+}
+
+static const ocd_tts_engine STUB_TTS = {
+    .version = "itest-stub-1", .lang = "en-US", .rate = 24000, .voices = 2, .ctx = NULL,
+    .voice_id = stub_voice_id, .voice_label = stub_voice_label,
+    .preview = "A test voice reads this.",
+    .open = stub_open, .close = stub_close, .say = stub_say,
+};
+
+/* One rendering's download, after whatever request frame asked for it. A message's
+ * speech and a voice's audition (message 0) answer identically. Returns the total
+ * bytes, or 0 if the daemon refused (with the reason in *code). */
+static uint64_t read_audio(client *c, uint64_t message_id, uint32_t *duration_ms, uint16_t *code);
+
+/* Ask for a message's speech and consume the whole stream. */
+static uint64_t fetch_audio(client *c, uint64_t message_id, uint32_t *duration_ms, uint16_t *code) {
+    uint8_t buf[64];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_audio_get ag = { message_id };
+    CHECK(ocw_encode_audio_get(&w, OCW_PROTOCOL_VERSION, &ag) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    return read_audio(c, message_id, duration_ms, code);
+}
+
+/* Hear voice `voice_id` say the audition sentence (REQ-292). */
+static uint64_t fetch_preview(client *c, const char *voice_id, uint32_t *duration_ms, uint16_t *code) {
+    uint8_t buf[128];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_voice_preview_get vp = { ocw_slice_str(voice_id) };
+    CHECK(ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &vp) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    return read_audio(c, 0, duration_ms, code);
+}
+
+static uint64_t read_audio(client *c, uint64_t message_id, uint32_t *duration_ms, uint16_t *code) {
+
+    ocw_header hdr;
+    ocw_rbuf p;
+    *code = 0;
+    if (duration_ms) *duration_ms = 0;
+    /* A listener is an ordinary connection: a message posted to a channel it is
+     * in arrives while it waits for speech, and is not part of this answer. */
+    do {
+        if (read_frame(c, &hdr, &p) != 0) return 0;
+    } while (hdr.msg_type == OCW_MSG_BROADCAST);
+    if (hdr.msg_type == OCW_MSG_ERROR) {
+        ocw_error e;
+        CHECK(ocw_decode_error(&p, &e) == OCW_OK);
+        *code = e.code;
+        return 0;
+    }
+    CHECK(hdr.msg_type == OCW_MSG_AUDIO_INFO);
+    ocw_audio_info ai;
+    CHECK(ocw_decode_audio_info(&p, &ai) == OCW_OK);
+    CHECK(ai.message_id == message_id);
+    if (duration_ms) *duration_ms = ai.duration_ms;
+    uint64_t got = 0;
+    uint32_t expect_seq = 0;
+    for (;;) {
+        CHECK(read_frame(c, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_AUDIO_END) {
+            ocw_audio_end ae;
+            CHECK(ocw_decode_audio_end(&p, &ae) == OCW_OK && ae.message_id == message_id);
+            break;
+        }
+        CHECK(hdr.msg_type == OCW_MSG_AUDIO_CHUNK);
+        ocw_audio_chunk ac;
+        CHECK(ocw_decode_audio_chunk(&p, &ac) == OCW_OK);
+        CHECK(ac.message_id == message_id && ac.seq == expect_seq++);
+        got += ac.data.len;
+    }
+    CHECK(got == ai.total_size);
+    return got;
+}
+
+/* Send one message and return its id. */
+static uint64_t say_something(client *c, uint64_t channel_id, const char *body, uint8_t tag) {
+    uint8_t buf[512];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0};
+    s.channel_id = channel_id;
+    memset(s.idem, tag, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str(body);
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    uint64_t id = 0;
+    for (int i = 0; i < 2; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(c, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) {
+            ocw_send_ack ack;
+            CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+            id = ack.message_id;
+        }
+    }
+    return id;
+}
+
+/* A rendering is served between its render and its row (ARCH-111): with the
+ * writer held, every row waits, so each rendering lives only in the net thread's
+ * keeping -- and is served from it, for as many renderings as are waiting, not
+ * the last few. Seventeen are rendered, more than a sixteen-place ring keeps; the
+ * first asked for again renders nothing. Released, the rows are written and it
+ * is served from its row, still without rendering. */
+static void test_read_aloud_store_window(void) {
+    ocd_dbwriter *dbw = g_d->dbw;
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    enum { N = 17 };
+    uint64_t mids[N];
+    for (int i = 0; i < N; i++) {
+        char text[64]; snprintf(text, sizeof text, "Status line %d is ready for review.", i);
+        mids[i] = say_something(&a, OCD_DEFAULT_CHANNEL, text, (uint8_t)(0xC0 + i));
+        CHECK(mids[i] != 0);
+    }
+    ocd_dbwriter_hold(dbw, OCD_DBW_HOLD_WRITER);
+    uint16_t code = 0;
+    uint64_t first_bytes = 0;
+    for (int i = 0; i < N; i++) {
+        int before = g_stub_says;
+        uint64_t bytes = fetch_audio(&a, mids[i], NULL, &code);
+        CHECK(code == 0 && bytes > 0 && g_stub_says == before + 1);    /* each rendered once */
+        if (i == 0) first_bytes = bytes;
+    }
+    CHECK(ocd_dbwriter_jobs_waiting(dbw, OCD_JOB_TTS_STORE) == N);      /* not one row written */
+    int rendered = g_stub_says;
+    CHECK(fetch_audio(&a, mids[0], NULL, &code) == first_bytes && code == 0);
+    CHECK(g_stub_says == rendered);                                   /* kept, though the oldest */
+    ocd_dbwriter_hold(dbw, 0);
+    ocd_netloop_seam_pump(g_d->t);                                    /* the rows, written */
+    CHECK(ocd_dbwriter_jobs_waiting(dbw, OCD_JOB_TTS_STORE) == 0);
+    CHECK(fetch_audio(&a, mids[0], NULL, &code) == first_bytes && code == 0);
+    CHECK(fetch_audio(&a, mids[N - 1], NULL, &code) > 0 && code == 0);
+    CHECK(g_stub_says == rendered);                                   /* and from its row after */
+    client_close(&a);
+}
+
+/* A self-hosted daemon's name adopted from central (TLS.md, the `central`
+ * source) is where the workspace is now: sent at sign-in right after the
+ * settings, changed and dropped while serving, each seen by the next sign-in. */
+static void test_adopted_address(void) {
+    static const char *const NAMES[] = { "acme.example.net", "acme-new.example.net", NULL };
+    for (int i = 0; i < 3; i++) {
+        ocd_netloop_set_adopted_address(NAMES[i]);
+        client a;
+        CHECK(seam_open(&a) == 0);
+        CHECK(do_handshake(&a) == 0);
+        uint64_t ua = 0;
+        CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+        CHECK(!strcmp(g_auth_address, NAMES[i] ? NAMES[i] : ""));
+        client_close(&a);
+    }
+}
+
+static void test_read_aloud_vertical(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    /* The workspace's settings came right after WORKSPACE_INFO (do_auth reads
+     * them there), read-only, with the configured values: the name, and the
+     * default channels, empty here. */
+    {
+        int name = 0, chans = 0;
+        for (int k = 0; k < g_auth_settings_n; k++) {
+            if (!strcmp(g_auth_settings[k][0], "workspace_name")) name = 1;
+            if (!strcmp(g_auth_settings[k][0], "default_channels")) chans = g_auth_settings[k][1][0] == '\0';
+        }
+        CHECK(name && chans);
+    }
+
+    /* The capability is told at auth, with the stub's voices. */
+    {
+        client cap;
+        CHECK(seam_open(&cap) == 0);
+        CHECK(do_handshake(&cap) == 0);
+        char tok[OC_TEST_TOKEN_CAP], ver[OC_TEST_VERIFIER_CAP];
+        CHECK(local_token(g_d, "bob", tok, sizeof tok, ver, sizeof ver) == 0);
+        uint8_t buf[8192];
+        ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_auth au = { OCW_AUTH_OIDC, ocw_slice_str("local"), ocw_slice_str(tok), ocw_slice_str(ver), { NULL, 0 } };
+        CHECK(ocw_encode_auth(&w, OCW_PROTOCOL_VERSION, &au) == OCW_OK);
+        CHECK(send_frame(&cap, buf, w.len) == 0);
+        ocw_header hdr;
+        ocw_rbuf p;
+        int saw = 0, saw_caps = 0;
+        for (int i = 0; i < 8 && !saw; i++) {   /* AUTH_OK's followers, TTS_INFO among them */
+            CHECK(read_frame_raw(&cap, &hdr, &p) == 0);
+            if (hdr.msg_type == OCW_MSG_CAPABILITIES) {
+                /* Read-aloud and voice input are both running (stub engines),
+                 * so both are offered. */
+                ocw_capabilities cp;
+                CHECK(ocw_decode_capabilities(&p, &cp) == OCW_OK);
+                int tts = 0, stt = 0;
+                for (uint8_t k = 0; k < cp.count; k++) {
+                    if (cp.names[k].len == 3 && memcmp(cp.names[k].ptr, "tts", 3) == 0) tts = 1;
+                    if (cp.names[k].len == 3 && memcmp(cp.names[k].ptr, "stt", 3) == 0) stt = 1;
+                }
+                CHECK(tts == 1 && stt == 1);
+                saw_caps = 1;
+                continue;
+            }
+            if (hdr.msg_type != OCW_MSG_TTS_INFO) continue;
+            CHECK(saw_caps);                      /* the capability comes first */
+            ocw_tts_info ti;
+            CHECK(ocw_decode_tts_info(&p, &ti) == OCW_OK);
+            CHECK(ti.count == 2);
+            CHECK(ti.model_version.len == strlen(STUB_TTS.version));
+            CHECK(ti.voices[0].id.len == 12 && memcmp(ti.voices[0].id.ptr, "test-voice-m", 12) == 0);
+            CHECK(ti.voices[1].label.len == 9 && memcmp(ti.voices[1].label.ptr, "Test High", 9) == 0);   /* contract: the test's own input, echoed */
+            /* Every voice says what it speaks. Asserted because a stub engine
+             * with no language compiles clean and sends empty strings, and
+             * every other assertion here would still pass. */
+            CHECK(ti.voices[0].lang.len == 5 && memcmp(ti.voices[0].lang.ptr, "en-US", 5) == 0);
+            CHECK(ti.voices[1].lang.len == 5 && memcmp(ti.voices[1].lang.ptr, "en-US", 5) == 0);
+            saw = 1;
+        }
+        CHECK(saw);
+        client_close(&cap);
+    }
+
+    /* The daemon warms one audition per voice when its loop starts, through
+     * this same stub, once its worker is stepped. Everything below counts
+     * renders, so the warming is done first: between a "before" and an "after"
+     * it would read as a cache that does not cache. */
+    ocd_netloop_seam_work(g_d->t);
+    CHECK(g_stub_says >= STUB_TTS.voices);
+
+    uint64_t mid = say_something(&a, OCD_DEFAULT_CHANNEL, "Deploy finished. Logs are clean.", 0xB1);
+    CHECK(mid != 0);
+
+    /* First ask renders; the stream is a real audio-only MP4. */
+    int before = g_stub_says;
+    uint32_t dur = 0;
+    uint16_t code = 0;
+    uint64_t bytes = fetch_audio(&a, mid, &dur, &code);
+    CHECK(code == 0 && bytes > 0 && dur > 0);
+    CHECK(g_stub_says > before);
+
+    /* Second ask is served from the cache: the same bytes, no new render. */
+    int after_first = g_stub_says;
+    uint32_t dur2 = 0;
+    uint64_t bytes2 = fetch_audio(&a, mid, &dur2, &code);
+    CHECK(code == 0 && bytes2 == bytes && dur2 == dur);
+    CHECK(g_stub_says == after_first);
+
+    /* Another listener gets the same rendering, again without rendering. */
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ub = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint64_t bytes3 = fetch_audio(&b, mid, NULL, &code);
+    CHECK(code == 0 && bytes3 == bytes && g_stub_says == after_first);
+
+    /* Nothing to say: emoji alone is not renderable (REQ-294). */
+    uint64_t emoji_id = say_something(&a, OCD_DEFAULT_CHANNEL, "\xF0\x9F\x9A\x80", 0xB2);
+    CHECK(emoji_id != 0);
+    CHECK(fetch_audio(&a, emoji_id, NULL, &code) == 0 && code == OCW_ERR_NOT_RENDERABLE);
+
+    /* Hearing a voice before choosing it (REQ-292): the audition sentence in that
+     * voice, downloaded as message 0. It is ALREADY RENDERED -- the daemon warms
+     * one audition per voice at startup, because all of them say the same
+     * sentence and waiting two seconds to hear a voice you are choosing is the
+     * whole cost of the feature. So the ask costs a cache read and no render. */
+    int before_preview = g_stub_says;
+    uint32_t pdur = 0;
+    uint64_t pbytes = fetch_preview(&a, "test-voice-f", &pdur, &code);
+    CHECK(code == 0 && pbytes > 0 && pdur > 0);
+    CHECK(g_stub_says == before_preview);
+    /* The warming rendered every voice, once: two voices, two renders, and they
+     * happened before anybody asked. */
+    CHECK(before_preview >= 2);
+    /* Another listener gets the same bytes, still without rendering. */
+    int after_preview = g_stub_says;
+    uint64_t pbytes2 = fetch_preview(&b, "test-voice-f", NULL, &code);
+    CHECK(code == 0 && pbytes2 == pbytes && g_stub_says == after_preview);
+    /* A different voice is a different rendering -- also already warmed. */
+    CHECK(fetch_preview(&a, "test-voice-m", NULL, &code) > 0 && code == 0);
+    CHECK(g_stub_says == after_preview);
+    /* A voice this daemon does not have is refused, not guessed at. */
+    CHECK(fetch_preview(&a, "no-such-voice", NULL, &code) == 0 && code == OCW_ERR_TTS_UNAVAILABLE);
+    /* A preview asked for while a message's speech is on its way is refused, and
+     * the speech still arrives whole: auditioning a voice must not abort a listen.
+     * The speech is of a message not yet rendered, and its render is held (the
+     * workers not stepped), so it is on its way -- whatever order the daemon
+     * reads the two requests in -- until the refusal has come back. */
+    {
+        uint64_t mid2 = say_something(&a, OCD_DEFAULT_CHANNEL, "Rollback finished. All green.", 0xB4);
+        CHECK(mid2 != 0);
+        g_workers_held = 1;                    /* the render waits, as a slow model's does */
+        uint8_t two[256];
+        ocw_wbuf w2;
+        ocw_wbuf_init(&w2, two, sizeof two);
+        ocw_audio_get ag = { mid2 };
+        ocw_voice_preview_get vp = { ocw_slice_str("test-voice-f") };
+        CHECK(ocw_encode_audio_get(&w2, OCW_PROTOCOL_VERSION, &ag) == OCW_OK);
+        CHECK(ocw_encode_voice_preview_get(&w2, OCW_PROTOCOL_VERSION, &vp) == OCW_OK);
+        CHECK(send_frame(&b, two, w2.len) == 0);
+        CHECK(read_audio(&b, 0, NULL, &code) == 0 && code == OCW_ERR_TRANSFER_PROTOCOL);
+        g_workers_held = 0;
+        CHECK(read_audio(&b, mid2, NULL, &code) > 0 && code == 0);
+    }
+
+    /* An unknown message is unknown, not a render. */
+    CHECK(fetch_audio(&a, mid + 100000, NULL, &code) == 0 && code == OCW_ERR_UNKNOWN_MESSAGE);
+
+    /* A private channel alice is in and bob is not: speech obeys the same gate
+     * as reading, because it IS the message (REQ-291). */
+    uint8_t buf[256];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str("whisper"), 0 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    ocw_header hdr;
+    ocw_rbuf p;
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info ci;
+    CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    uint64_t priv_id = say_something(&a, ci.channel_id, "Only for the room.", 0xB3);
+    CHECK(priv_id != 0);
+    CHECK(fetch_audio(&b, priv_id, NULL, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+    /* ...and alice, who is in it, is served. */
+    CHECK(fetch_audio(&a, priv_id, NULL, &code) > 0 && code == 0);
+
+    client_close(&a);
+    client_close(&b);
+}
+
+
+/* Voice input over the wire (REQ-296-300, ARCH-112), with a stub recognizer in
+ * place of the model. The stub reads a code from the first sample and a marker
+ * from the second: 1 says "segment <marker> at bob", 2 hears nothing, 3 fails. */
+static void *stt_stub_open(void *ctx, char *err, size_t cap) { (void)ctx; (void)err; (void)cap; static int t; return &t; }
+static void stt_stub_close(void *e) { (void)e; }
+/* Code 4's speaker leaves while it is heard: the stub says it has begun (in),
+ * then the connection the test named (g_stt_leaver) is closed, as its peer
+ * going away mid-segment, and the stub notes whether the loop had seen the
+ * close by the time the words were heard -- so "still being heard" is a fact,
+ * not a sleep that is probably long enough. */
+static int g_stt_slow_in, g_stt_closed_while_heard;
+static client *g_stt_leaver;
+static int stt_stub_hear(void *e, const int16_t *pcm, size_t n, char **text, char *err, size_t cap) {
+    (void)e;
+    int code = n > 0 ? pcm[0] : 0, marker = n > 1 ? pcm[1] : 0;
+    if (code == 3) { snprintf(err, cap, "stub failure"); return -1; }
+    char buf[64] = "";
+    if (code == 1) snprintf(buf, sizeof buf, "segment %d at bob", marker);
+    if (code == 4) {                          /* slow: still being heard when its speaker leaves */
+        g_stt_slow_in = 1;
+        if (g_stt_leaver && g_stt_leaver->d) {
+            ocd_netloop_test *t = g_stt_leaver->d->t;
+            uint64_t id = g_stt_leaver->id;
+            client_close(g_stt_leaver);
+            g_stt_closed_while_heard = !ocd_netloop_seam_is_open(t, id);
+        }
+        snprintf(buf, sizeof buf, "late words %d", marker);
+    }
+    *text = strdup(buf);
+    return *text ? 0 : -1;
+}
+static const ocd_stt_engine STUB_STT = {
+    .version = "itest-stt-1", .lang = "en-US", .ctx = NULL,
+    .open = stt_stub_open, .close = stt_stub_close, .hear = stt_stub_hear,
+};
+
+/* Send one whole segment: BEGIN, the samples in chunks, END. */
+static void stt_send(client *c, uint32_t id, uint8_t mode, uint64_t channel, uint64_t root, uint8_t tag,
+                     uint32_t samples, int16_t code, int16_t marker) {
+    uint8_t *buf = malloc(OCW_MAX_FRAME_SIZE);
+    CHECK(buf != NULL);
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, OCW_MAX_FRAME_SIZE);
+    ocw_stt_begin sb = { id, mode, channel, root, {0}, samples };
+    memset(sb.idem, tag, OCW_IDEM_SIZE);
+    CHECK(ocw_encode_stt_begin(&w, OCW_PROTOCOL_VERSION, &sb) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    uint8_t *pcm = calloc((size_t)samples ? samples : 1, 2);
+    CHECK(pcm != NULL);
+    if (samples > 0) { pcm[0] = (uint8_t)code; pcm[1] = (uint8_t)(code >> 8); }
+    if (samples > 1) { pcm[2] = (uint8_t)marker; pcm[3] = (uint8_t)(marker >> 8); }
+    uint32_t seq = 0;
+    for (size_t off = 0; off < (size_t)samples * 2; off += 60000) {
+        size_t len = (size_t)samples * 2 - off < 60000 ? (size_t)samples * 2 - off : 60000;
+        ocw_wbuf_init(&w, buf, OCW_MAX_FRAME_SIZE);
+        ocw_stt_chunk ch = { id, seq++, { pcm + off, len } };
+        CHECK(ocw_encode_stt_chunk(&w, OCW_PROTOCOL_VERSION, &ch) == OCW_OK);
+        CHECK(send_frame(c, buf, w.len) == 0);
+    }
+    ocw_wbuf_init(&w, buf, OCW_MAX_FRAME_SIZE);
+    ocw_stt_end se = { id };
+    CHECK(ocw_encode_stt_end(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    free(pcm);
+    free(buf);
+}
+
+/* Read until segment `id` is answered: its STT_TEXT (1, text and message id
+ * out) or an ERROR naming it (0, the code out). BROADCAST bodies seen on the
+ * way are appended to `bodies` (newline-separated) when it is given. */
+static int stt_await(client *c, uint32_t id, char *text, size_t tcap, uint64_t *mid, uint16_t *code,
+                     char *bodies, size_t bcap) {
+    for (int i = 0; i < 40; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_STT_TEXT) {
+            ocw_stt_text t;
+            CHECK(ocw_decode_stt_text(&p, &t) == OCW_OK);
+            if (t.segment_id != id) continue;
+            if (text) snprintf(text, tcap, "%.*s", (int)t.text.len, (const char *)t.text.ptr);
+            if (mid) *mid = t.message_id;
+            return 1;
+        }
+        if (hdr.msg_type == OCW_MSG_ERROR) {
+            ocw_error e;
+            CHECK(ocw_decode_error(&p, &e) == OCW_OK);
+            if (e.context.len == 4) {
+                uint32_t sid = (uint32_t)e.context.ptr[0] << 24 | (uint32_t)e.context.ptr[1] << 16 |
+                               (uint32_t)e.context.ptr[2] << 8 | e.context.ptr[3];
+                if (sid == id) { if (code) *code = e.code; return 0; }
+            }
+            continue;
+        }
+        if (hdr.msg_type == OCW_MSG_BROADCAST && bodies) {
+            ocw_broadcast b;
+            if (ocw_decode_broadcast(&p, &b) == OCW_OK) {
+                size_t n = strlen(bodies);
+                snprintf(bodies + n, bcap - n, "%.*s\n", (int)b.body.len, (const char *)b.body.ptr);
+            }
+        }
+    }
+    return -1;
+}
+
+/* Read `c` until `want` BROADCAST bodies have arrived, appending them. */
+static void read_broadcasts(client *c, int want, char *bodies, size_t cap) {
+    for (int i = 0, got = 0; i < 40 && got < want; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(c, &hdr, &p) == 0);
+        if (hdr.msg_type != OCW_MSG_BROADCAST) continue;
+        ocw_broadcast b;
+        CHECK(ocw_decode_broadcast(&p, &b) == OCW_OK);
+        size_t n = strlen(bodies);
+        snprintf(bodies + n, cap - n, "%.*s\n", (int)b.body.len, (const char *)b.body.ptr);
+        got++;
+    }
+}
+
+static void test_voice_input_vertical(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ub = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+
+    char text[256];
+    uint64_t mid = 99;
+    uint16_t code = 0;
+
+    /* Offered at auth, with the cap a client cuts speech inside. */
+    CHECK(g_auth_stt == 1 && g_auth_stt_max_ms == 30000);
+
+    /* Push to talk: the words come back to the speaker only, with a spoken
+     * "at bob" turned into a mention, and nothing is posted. */
+    stt_send(&a, 1, OCW_STT_MODE_PTT, OCD_DEFAULT_CHANNEL, 0, 0x61, 16000, 1, 5);
+    CHECK(stt_await(&a, 1, text, sizeof text, &mid, &code, NULL, 0) == 1);
+    CHECK(strcmp(text, "segment 5 @bob") == 0 && mid == 0);   /* contract: the test's own input, echoed */
+
+    /* Free talk: two segments sent back to back are posted by the daemon, as
+     * alice, in order; everyone gets them as ordinary BROADCASTs and alice's
+     * segments close with the message ids. No SEND came from the client. */
+    char a_bodies[512] = "", b_bodies[512] = "";
+    uint64_t m1 = 0, m2 = 0;
+    stt_send(&a, 2, OCW_STT_MODE_FREE, OCD_DEFAULT_CHANNEL, 0, 0x62, 8000, 1, 7);
+    stt_send(&a, 3, OCW_STT_MODE_FREE, OCD_DEFAULT_CHANNEL, 0, 0x63, 8000, 1, 8);
+    CHECK(stt_await(&a, 2, text, sizeof text, &m1, &code, a_bodies, sizeof a_bodies) == 1);
+    CHECK(strcmp(text, "segment 7 @bob") == 0 && m1 != 0);   /* contract: the test's own input, echoed */
+    CHECK(stt_await(&a, 3, text, sizeof text, &m2, &code, a_bodies, sizeof a_bodies) == 1);
+    CHECK(strcmp(text, "segment 8 @bob") == 0 && m2 > m1);   /* contract: the test's own input, echoed */
+    read_broadcasts(&b, 2, b_bodies, sizeof b_bodies);
+    CHECK(strcmp(b_bodies, "segment 7 @bob\nsegment 8 @bob\n") == 0);   /* contract: the test's own input, echoed */
+
+    /* The same token again is the same message, not a second one: a retried
+     * segment posts once, exactly as a retried SEND does. */
+    uint64_t m3 = 0;
+    stt_send(&a, 4, OCW_STT_MODE_FREE, OCD_DEFAULT_CHANNEL, 0, 0x62, 8000, 1, 7);
+    CHECK(stt_await(&a, 4, text, sizeof text, &m3, &code, NULL, 0) == 1);
+    CHECK(m3 == m1);
+
+    /* Nothing heard: answered with no text and no message. */
+    stt_send(&a, 5, OCW_STT_MODE_FREE, OCD_DEFAULT_CHANNEL, 0, 0x65, 4000, 2, 0);
+    CHECK(stt_await(&a, 5, text, sizeof text, &mid, &code, NULL, 0) == 1);
+    CHECK(text[0] == 0 && mid == 0);
+
+    /* Recognition failing is a refusal of that segment, not of the connection. */
+    stt_send(&a, 6, OCW_STT_MODE_PTT, OCD_DEFAULT_CHANNEL, 0, 0x66, 4000, 3, 0);
+    CHECK(stt_await(&a, 6, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_STT_UNAVAILABLE);
+
+    /* Over the cap: refused at BEGIN, before any audio. */
+    {
+        uint8_t buf[128];
+        ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_stt_begin sb = { 7, OCW_STT_MODE_PTT, OCD_DEFAULT_CHANNEL, 0, {0}, 31u * OCW_STT_RATE };
+        CHECK(ocw_encode_stt_begin(&w, OCW_PROTOCOL_VERSION, &sb) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        CHECK(stt_await(&a, 7, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_SEGMENT_TOO_LONG);
+    }
+
+    /* A chunk out of order voids the segment. */
+    {
+        uint8_t buf[128];
+        ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_stt_begin sb = { 8, OCW_STT_MODE_PTT, OCD_DEFAULT_CHANNEL, 0, {0}, 100 };
+        CHECK(ocw_encode_stt_begin(&w, OCW_PROTOCOL_VERSION, &sb) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        uint8_t two[4] = {0};
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_stt_chunk ch = { 8, 1, { two, sizeof two } };
+        CHECK(ocw_encode_stt_chunk(&w, OCW_PROTOCOL_VERSION, &ch) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        CHECK(stt_await(&a, 8, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_TRANSFER_PROTOCOL);
+    }
+
+    /* Free talk into a private channel bob is not in: refused before it is
+     * recognized, as a SEND there would be. */
+    {
+        uint8_t buf[256];
+        ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_create_channel cc = { ocw_slice_str("hushed"), 0 };
+        CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+        ocw_channel_info ci;
+        CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+        stt_send(&b, 9, OCW_STT_MODE_FREE, ci.channel_id, 0, 0x69, 4000, 1, 1);
+        CHECK(stt_await(&b, 9, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_NOT_A_MEMBER);
+    }
+
+    /* Free talk into an archived channel: refused as a SEND there is (REQ-035). */
+    {
+        uint8_t buf[256];
+        ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_create_channel cc = { ocw_slice_str("stilled"), 1 };
+        CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+        ocw_channel_info ci;
+        CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+        uint64_t stilled = ci.channel_id;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_update_channel uc = { stilled, OCW_CHUP_ARCHIVE, ocw_slice_str("") };
+        CHECK(ocw_encode_update_channel(&w, OCW_PROTOCOL_VERSION, &uc) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        int archived = 0;                      /* committed before anything is spoken there */
+        for (int i = 0; i < 20 && !archived; i++) {
+            CHECK(read_frame(&a, &hdr, &p) == 0);
+            if (hdr.msg_type != OCW_MSG_CHANNEL_INFO) continue;
+            CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+            archived = ci.channel_id == stilled && ci.archived;
+        }
+        CHECK(archived);
+        stt_send(&a, 10, OCW_STT_MODE_FREE, stilled, 0, 0x6A, 4000, 1, 1);
+        CHECK(stt_await(&a, 10, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_CHANNEL_ARCHIVED);
+    }
+
+    /* A speaker who leaves takes what they said with them: a segment still being
+     * heard when its connection closes is never posted. The worker hears in
+     * order, so had it been posted it would reach bob before the next one. */
+    {
+        client c;
+        CHECK(seam_open(&c) == 0);
+        CHECK(do_handshake(&c) == 0);
+        uint64_t uc = 0;
+        CHECK(do_auth(&c, "alice", "pw-alice", &uc) == 0);
+        g_stt_slow_in = 0;
+        g_stt_closed_while_heard = 0;
+        g_stt_leaver = &c;                     /* closed while its segment is heard */
+        stt_send(&c, 11, OCW_STT_MODE_FREE, OCD_DEFAULT_CHANNEL, 0, 0x6B, 4000, 4, 1);
+        ocd_netloop_seam_work(g_d->t);
+        g_stt_leaver = NULL;
+        CHECK(g_stt_slow_in);                  /* being heard */
+        CHECK(g_stt_closed_while_heard);       /* the close is seen while it is heard */
+        char bodies[256] = "";
+        stt_send(&a, 12, OCW_STT_MODE_FREE, OCD_DEFAULT_CHANNEL, 0, 0x6C, 4000, 1, 12);
+        CHECK(stt_await(&a, 12, text, sizeof text, &mid, &code, NULL, 0) == 1 && mid != 0);
+        read_broadcasts(&b, 1, bodies, sizeof bodies);
+        CHECK(strcmp(bodies, "segment 12 @bob\n") == 0);   /* contract: the stub's words, its mention rendered */
+    }
+
+    client_close(&a);
+    client_close(&b);
+}
+
+/* OCD_STT_SEGS_PER_MIN: segments one connection may send a minute. The window
+ * opens at a connection's first segment, so a fresh one sending one more than
+ * the limit meets it within the minute whatever the clock says. */
+static void test_voice_input_rate(void) {
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "carol", "pw", &ua) == 0);
+    uint16_t code = 0;
+    char text[64];
+    for (uint32_t i = 0; i < 60; i++) {
+        stt_send(&a, 100 + i, OCW_STT_MODE_PTT, OCD_DEFAULT_CHANNEL, 0, 0x70, 1, 2, 0);
+        CHECK(stt_await(&a, 100 + i, text, sizeof text, NULL, &code, NULL, 0) == 1);
+    }
+    stt_send(&a, 160, OCW_STT_MODE_PTT, OCD_DEFAULT_CHANNEL, 0, 0x70, 1, 2, 0);
+    CHECK(stt_await(&a, 160, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_STT_UNAVAILABLE);
+    client_close(&a);
+}
+
+/* --- the sign-in pages (AUTH.md §8.10) ---------------------------------------- */
+
+
+/* The token a sign-in's 303 carries to the callback, into `tok`. 1 if there. */
+static int token_of(const char *resp, char *tok, size_t cap) {
+    const char *l = strstr(resp, "\r\nLocation: http://127.0.0.1:5/cb?token=");   /* contract: HTTP */
+    if (!l) return 0;
+    l += strlen("\r\nLocation: http://127.0.0.1:5/cb?token=");
+    size_t n = strcspn(l, "\r\n");
+    if (n == 0 || n >= cap) return 0;
+    memcpy(tok, l, n); tok[n] = '\0';
+    return 1;
+}
+
+/* That the daemon closes `c`: 1 once its stream ends, frames on the way
+ * skipped. That a connection stays open is peer_open's. */
+static int peer_closed(client *c) {
+    if (!c->d || !c->d->t) return -1;
+    ocd_netloop_seam_pump(c->d->t);
+    return ocd_netloop_seam_is_open(c->d->t, c->id) ? 0 : 1;
+}
+
+/* A person deactivates their own account (REQ-033): every connection of
+ * theirs is dropped, this one among them, as a removal drops them, and signing
+ * in again is refused. On a daemon of its own, so the suite's accounts stay. */
+static void test_deactivate_self_wire(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_deactivate.db") == 0);
+    ocd_dbwriter *dbw = own.dbw;
+    if (!dbw) { own_end(&own); return; }
+    CHECK(ocd_dbwriter_register_local(dbw, "olive", "pw-olive", OCW_ROLE_OWNER, PW_KIB) != 0);
+    CHECK(ocd_dbwriter_register_local(dbw, "dana", "pw-dana", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "dana", "pw-dana", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "dana", "pw-dana", &ub) == 0);
+    uint8_t buf[16]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_deactivate_self(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(peer_closed(&a) == 1);
+    CHECK(peer_closed(&b) == 1);   /* her other device too */
+    client_close(&a);
+    client_close(&b);
+    client c2;
+    uint64_t uc = 0;
+    CHECK(seam_open(&c2) == 0 && do_handshake(&c2) == 0);
+    CHECK(do_auth_page(&c2, "dana", "pw-dana", &uc) != 0);   /* refused, by the page that checks her password */
+    client_close(&c2);
+    db_unlink("itest_deactivate.db");
+    own_end(&own);
+}
+
+/* How many sessions the signed-in `c` sees, or -1; `current` how many of them
+ * it is told are its own. */
+static int session_count_of(client *c, int *current) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_list_sessions(&w, OCW_PROTOCOL_VERSION) != OCW_OK || send_frame(c, buf, w.len) != 0)
+        return -1;
+    ocw_header hdr; ocw_rbuf p;
+    for (int i = 0; i < 16; i++) {
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type != OCW_MSG_SESSION_LIST) continue;
+        ocw_session_entry e[OCW_MAX_SESSIONS]; uint16_t n = 0;
+        if (ocw_decode_session_list(&p, e, OCW_MAX_SESSIONS, &n) != OCW_OK) return -1;
+        if (current) { *current = 0; for (uint16_t k = 0; k < n; k++) *current += e[k].current; }
+        return (int)n;
+    }
+    return -1;
+}
+
+/* Whether the daemon kept the signed-in `c`: it answers a request on it. The
+ * daemon handles a connection's frames in order, after whatever closed or kept
+ * it, so the answer is proof without waiting out a timeout. */
+static int peer_open(client *c) { return session_count_of(c, NULL) >= 0; }
+
+/* Opened through the seam and signed in as `user`: 0, or -1. */
+static int seam_signed_in(client *c, const char *user, const char *pw) {
+    uint64_t uid = 0;
+    return seam_open(c) == 0 && do_handshake(c) == 0 && do_auth(c, user, pw, &uid) == 0 ? 0 : -1;
+}
+/* The same through the page, the password checked (do_auth_page). */
+static int signed_in_page(client *c, const char *user, const char *pw) {
+    uint64_t uid = 0;
+    return seam_open(c) == 0 && do_handshake(c) == 0 && do_auth_page(c, user, pw, &uid) == 0 ? 0 : -1;
+}
+
+/* An administrator's reset over the wire (AUTH.md §2): an owner gets the link's
+ * token for a member's account; a member gets no link for anybody. */
+static void test_reset_frame(void) {
+    daemon_t own;
+    CHECK(own_fresh(&own, "itest_reset.db") == 0);
+    uint64_t ned = own.dbw ? ocd_dbwriter_register_local(own.dbw, "ned", "pw-ned", OCW_ROLE_MEMBER, PW_KIB) : 0;
+    CHECK(ned != 0);
+    client a, b;
+    uint64_t alice = 0, carol = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &alice) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "carol", "pw", &carol) == 0);
+    for (int k = 0; k < 2; k++) {
+        client *c = k ? &b : &a;
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_reset_credential rc = { k ? alice : carol, 0 };
+        CHECK(ocw_encode_reset_credential(&w, OCW_PROTOCOL_VERSION, &rc) == OCW_OK && send_frame(c, buf, w.len) == 0);
+        ocw_header hdr; ocw_rbuf p; int got = 0;
+        for (int i = 0; i < 16 && !got; i++) {
+            if (read_frame(c, &hdr, &p) != 0) break;
+            if (!k && hdr.msg_type == OCW_MSG_CREDENTIAL_RESET) {
+                ocw_credential_reset cr;
+                CHECK(ocw_decode_credential_reset(&p, &cr) == OCW_OK && cr.user_id == carol && cr.token.len == 64);
+                got = 1;
+            } else if (k && hdr.msg_type == OCW_MSG_ERROR) {
+                ocw_error e;
+                CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_FORBIDDEN);
+                got = 1;
+            }
+        }
+        CHECK(got);
+    }
+    /* Removed, then brought back (REQ-033): the roster says so, and the owner
+     * gets the link that gives them a password again. */
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_remove_user ru = { ned };
+    CHECK(ocw_encode_remove_user(&w, OCW_PROTOCOL_VERSION, &ru) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_enable_user eu = { ned };
+    CHECK(ocw_encode_enable_user(&w, OCW_PROTOCOL_VERSION, &eu) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    int removed = 0, back = 0, link = 0;
+    ocw_header hdr; ocw_rbuf p;
+    for (int i = 0; i < 24 && !link; i++) {
+        if (read_frame(&a, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_USER_UPDATED) {
+            ocw_user_updated u;
+            if (ocw_decode_user_updated(&p, &u) == OCW_OK && u.user_id == ned) { if (u.disabled) removed = 1; else back = 1; }
+        } else if (hdr.msg_type == OCW_MSG_CREDENTIAL_RESET) {
+            ocw_credential_reset cr;
+            link = ocw_decode_credential_reset(&p, &cr) == OCW_OK && cr.user_id == ned && cr.token.len == 64;
+        }
+    }
+    CHECK(removed && back && link);
+    client_close(&a); client_close(&b);
+    own_end(&own);
+}
+
+/* The ids of the sessions the signed-in `c` sees, and which is its own. */
+static int session_list_read(client *c, uint64_t *ids, int cap, int *mine) {
+    ocw_header hdr; ocw_rbuf p;
+    for (int i = 0; i < 16; i++) {
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type != OCW_MSG_SESSION_LIST) continue;
+        ocw_session_entry e[OCW_MAX_SESSIONS]; uint16_t n = 0;
+        if (ocw_decode_session_list(&p, e, OCW_MAX_SESSIONS, &n) != OCW_OK) return -1;
+        for (uint16_t k = 0; k < n && k < cap; k++) { ids[k] = e[k].session_id; if (e[k].current) *mine = k; }
+        return n;
+    }
+    return -1;
+}
+
+static int session_ids(client *c, uint64_t *ids, int cap, int *mine) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_list_sessions(&w, OCW_PROTOCOL_VERSION) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    return session_list_read(c, ids, cap, mine);
+}
+
+/* How many of sid's sessions have a last_seen_ms written since it was set to 1. */
+static int sid_sessions_seen(sqlite3 *db) {
+    int n = 0;
+    sqlite3_stmt *st = NULL;
+    sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM sessions WHERE last_seen_ms > 1 AND "
+                           "user_id=(SELECT id FROM users WHERE subject='local:sid');", -1, &st, NULL);
+    if (st && sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    return n;
+}
+
+/* GET_PROFILE over the wire: my own, asked as 0, comes back whole, the phone
+ * with it; someone else asking for mine gets it without the phone. Answered to
+ * the asking connection only. */
+static void test_get_profile(void) {
+    client a, s;
+    uint64_t ua = 0, us = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 &&
+          do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&s) == 0 && do_handshake(&s) == 0 &&
+          do_auth(&s, "sid", "pw-sid", &us) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header h; ocw_rbuf p;
+    ocw_set_profile sp;
+    memset(&sp, 0, sizeof sp);
+    sp.full_name = ocw_slice_str("Alice Liddell");
+    sp.phone = ocw_slice_str("+1 555 0100");
+    sp.timezone = ocw_slice_str("Europe/London");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_set_profile(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_PROFILE_INFO, &h, &p) == 0);          /* the save's own answer */
+
+    ocw_get_profile gp = { 0 };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_get_profile(&w, OCW_PROTOCOL_VERSION, &gp) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    ocw_profile_info pi;
+    CHECK(read_type(&a, OCW_MSG_PROFILE_INFO, &h, &p) == 0 && ocw_decode_profile_info(&p, &pi) == OCW_OK);
+    CHECK(pi.user_id == ua && pi.phone.len == 11 && memcmp(pi.phone.ptr, "+1 555 0100", 11) == 0);
+    CHECK(pi.timezone.len == 13 && memcmp(pi.timezone.ptr, "Europe/London", 13) == 0);
+
+    gp.user_id = ua;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_get_profile(&w, OCW_PROTOCOL_VERSION, &gp) == OCW_OK && send_frame(&s, buf, w.len) == 0);
+    CHECK(read_type(&s, OCW_MSG_PROFILE_INFO, &h, &p) == 0 && ocw_decode_profile_info(&p, &pi) == OCW_OK);
+    CHECK(pi.user_id == ua && pi.phone.len == 0);
+    CHECK(pi.full_name.len == 13 && memcmp(pi.full_name.ptr, "Alice Liddell", 13) == 0);
+    client_close(&s);
+    client_close(&a);
+}
+
+/* A message folded away (SET_COLLAPSED) is told to every connection of the
+ * person who folded it -- the one that asked and their other device -- and to
+ * nobody else; opening it is told the same way. */
+static void test_collapsed_sync(void) {
+    client a1, a2, other;
+    uint64_t ua = 0, uo = 0;
+    CHECK(seam_open(&a1) == 0 && do_handshake(&a1) == 0 && do_auth(&a1, "sid", "pw-sid", &ua) == 0);
+    CHECK(seam_open(&a2) == 0 && do_handshake(&a2) == 0 && do_auth(&a2, "sid", "pw-sid", &ua) == 0);
+    CHECK(seam_open(&other) == 0 && do_handshake(&other) == 0 &&
+          do_auth(&other, "alice", "pw-alice", &uo) == 0);
+    uint8_t idem[OCW_IDEM_SIZE]; memset(idem, 0x6D, sizeof idem);
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send sd = {0}; sd.channel_id = 1; memcpy(sd.idem, idem, OCW_IDEM_SIZE);
+    sd.body = ocw_slice_str("a long log to fold");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sd) == OCW_OK && send_frame(&a1, buf, w.len) == 0);
+    ocw_header h; ocw_rbuf p;
+    CHECK(read_type(&a1, OCW_MSG_SEND_ACK, &h, &p) == 0);
+    ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+
+    for (int on = 1; on >= 0; on--) {
+        ocw_set_collapsed sc = { ack.message_id, (uint8_t)on }, got;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_set_collapsed(&w, OCW_PROTOCOL_VERSION, &sc) == OCW_OK && send_frame(&a1, buf, w.len) == 0);
+        CHECK(read_type(&a1, OCW_MSG_COLLAPSED_UPDATED, &h, &p) == 0 && ocw_decode_set_collapsed(&p, &got) == OCW_OK);
+        CHECK(got.message_id == ack.message_id && got.on == on);
+        CHECK(read_type(&a2, OCW_MSG_COLLAPSED_UPDATED, &h, &p) == 0 && ocw_decode_set_collapsed(&p, &got) == OCW_OK);
+        CHECK(got.message_id == ack.message_id && got.on == on);
+    }
+    /* alice heard the message, and nothing of its folding: her next frame,
+     * asked for now, is the answer to her own question. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_saved(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&other, buf, w.len) == 0);
+    int heard = 0;
+    for (;;) {
+        if (read_frame(&other, &h, &p) != 0) break;
+        if (h.msg_type == OCW_MSG_COLLAPSED_UPDATED) heard = 1;
+        if (h.msg_type == OCW_MSG_SAVED) break;
+    }
+    CHECK(!heard);
+    client_close(&other); client_close(&a2); client_close(&a1);
+}
+
+/* A message moved (REQ-053) is told to the readers of both channels, each of
+ * them once: here Sid's message goes from the open channel to a private one of
+ * Alice's, so Sid hears it leave and Alice, in both, hears it one time. */
+static void test_move_message_live(void) {
+    daemon_t own;
+    CHECK(own_fresh(&own, "itest_move.db") == 0);
+    if (own.dbw) CHECK(ocd_dbwriter_register_local(own.dbw, "sid", "pw-sid", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "sid", "pw-sid", &ub) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_header h; ocw_rbuf p;
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cch = { ocw_slice_str("move-room"), 0 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &h, &p) == 0);
+    ocw_channel_info info; CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
+    uint64_t room = info.channel_id;
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send sd = {0}; sd.channel_id = 1; memset(sd.idem, 0x7A, OCW_IDEM_SIZE);
+    sd.body = ocw_slice_str("this belongs in move-room");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sd) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_SEND_ACK, &h, &p) == 0);
+    ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_move_message mm = { ack.message_id, room, 0, 1 };
+    CHECK(ocw_encode_move_message(&w, OCW_PROTOCOL_VERSION, &mm) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    ocw_message_moved got;
+    CHECK(read_type(&a, OCW_MSG_MESSAGE_MOVED, &h, &p) == 0 && ocw_decode_message_moved(&p, &got) == OCW_OK);
+    CHECK(got.message_id == ack.message_id && got.from_channel == 1 && got.to_channel == room &&
+          got.to_parent == 0 && got.count == 1);
+    CHECK(read_type(&b, OCW_MSG_MESSAGE_MOVED, &h, &p) == 0 && ocw_decode_message_moved(&p, &got) == OCW_OK);
+    CHECK(got.message_id == ack.message_id && got.to_channel == room);
+    /* Alice heard it once: her next frames, up to the answer to a question
+     * asked now, hold no second one. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_saved(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    int again = 0;
+    for (;;) {
+        if (read_frame(&a, &h, &p) != 0) break;
+        if (h.msg_type == OCW_MSG_MESSAGE_MOVED) again = 1;
+        if (h.msg_type == OCW_MSG_SAVED) break;
+    }
+    CHECK(!again);
+    /* Sid may not move it back: it is in a channel he cannot post in. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_move_message back = { ack.message_id, 1, 0, 0 };
+    CHECK(ocw_encode_move_message(&w, OCW_PROTOCOL_VERSION, &back) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &h, &p) == 0);
+    ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_UNKNOWN_MESSAGE);
+    client_close(&b); client_close(&a);
+    own_end(&own);
+}
+
+/* One device signed out on its own (REQ-182): its connection closes, the list
+ * comes back without it, the asker's own goes on, and a session id that is not
+ * the asker's does nothing. Sessions in use have last_seen_ms written in
+ * batches; one not in use is left alone (REQ-181). */
+static void test_revoke_one_session(void) {
+    client a, b;
+    CHECK(seam_signed_in(&a, "sid", "pw-sid") == 0);
+    CHECK(seam_signed_in(&b, "sid", "pw-sid") == 0);
+    uint64_t ids[8]; int mine = -1;
+    CHECK(session_ids(&a, ids, 8, &mine) == 2 && mine >= 0);
+    uint64_t other = ids[mine == 0 ? 1 : 0];
+    /* Another user's real session, named by its id: untouched. */
+    client al;
+    uint64_t alids[8]; int almine = -1;
+    CHECK(seam_signed_in(&al, "alice", "pw-alice") == 0);
+    CHECK(session_ids(&al, alids, 8, &almine) >= 1 && almine >= 0);
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_revoke_session rs = { alids[almine] };   /* alice's, not sid's */
+    CHECK(ocw_encode_revoke_session(&w, OCW_PROTOCOL_VERSION, &rs) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(session_list_read(&a, ids, 8, &mine) == 2);     /* the answer: the list, both still there */
+    CHECK(peer_open(&b));
+    CHECK(peer_open(&al));
+    int almine2 = -1;
+    CHECK(session_ids(&al, alids, 8, &almine2) >= 1 && almine2 >= 0);   /* her row is still there */
+    client_close(&al);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    rs.session_id = other;
+    CHECK(ocw_encode_revoke_session(&w, OCW_PROTOCOL_VERSION, &rs) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(peer_closed(&b) == 1);
+    CHECK(session_list_read(&a, ids, 8, &mine) == 1 && mine == 0);
+    client_close(&b);
+
+    /* In use: last_seen_ms moves once the interval is up; idle: it stays. The
+     * interval passes on the held clock, advanced past it and past the loop's
+     * once-a-second look, which the next turn's sweeps then make. */
+    ocd_netloop_set_seen_ms(300);
+    client idle;
+    CHECK(seam_signed_in(&idle, "sid", "pw-sid") == 0);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(tpath("itest_netloop.db"), &db) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    CHECK(sqlite3_exec(db, "UPDATE sessions SET last_seen_ms=1 WHERE user_id=(SELECT id FROM users WHERE subject='local:sid');",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    ocs_clock_advance(1000);                            /* the 300 ms interval is up */
+    CHECK(session_ids(&a, ids, 8, &mine) == 2);         /* a frame: a is in use */
+    tick();
+    CHECK(sid_sessions_seen(db) >= 1);
+    CHECK(sid_sessions_seen(db) == 1);                   /* a's, and not the idle one's */
+    sqlite3_close(db);
+    ocd_netloop_set_seen_ms(0);
+    client_close(&a); client_close(&idle);
+}
+
+/* A device token is checked on the wire: one no device issues -- too long, with
+ * a quote or a NUL -- is refused rather than cut short or stored (ARCH-85). */
+static void test_device_token_wire(void) {
+    client a;
+    CHECK(seam_signed_in(&a, "carol", "pw") == 0);
+    static char big[OCW_DEVICE_TOKEN_MAX + 64];
+    memset(big, 'a', sizeof big - 1);
+    big[sizeof big - 1] = '\0';
+    /* A NUL inside would otherwise store the token cut short at it. */
+    ocw_slice toks[4] = { ocw_slice_str(big), ocw_slice_str("tok\"carol"), { (const uint8_t *)"tok\0carol", 9 },
+                         ocw_slice_str("tok-carol") };
+    for (int i = 0; i < 4; i++) {
+        uint8_t buf[OCW_DEVICE_TOKEN_MAX + 256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_register_device_token rd = { OCW_PUSH_FCM, toks[i] };
+        CHECK(ocw_encode_register_device_token(&w, OCW_PROTOCOL_VERSION, &rd) == OCW_OK &&
+              send_frame(&a, buf, w.len) == 0);
+        ocw_header hdr; ocw_rbuf p; int got = -1;
+        for (int k = 0; k < 16 && got < 0; k++) {
+            if (read_frame(&a, &hdr, &p) != 0) break;
+            if (hdr.msg_type != OCW_MSG_DEVICE_TOKEN_ACK) continue;
+            ocw_device_token_ack ack;
+            got = ocw_decode_device_token_ack(&p, &ack) == OCW_OK ? ack.ok : -1;
+        }
+        CHECK(got == (i == 3));
+    }
+    client_close(&a);
+}
+
+/* A connection that has not signed in is let go (REQ-191): a failed AUTH ends
+ * it, and one that never signs in -- or never says HELLO -- is closed once its
+ * time is up, while a signed-in one is kept. */
+static void test_unauthed_closed(void) {
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    {   /* a token the daemon's page never issued */
+        uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_auth au = { OCW_AUTH_OIDC, ocw_slice_str("local"), ocw_slice_str("eyJ.not.issued"), ocw_slice_str("v"), { NULL, 0 } };
+        CHECK(ocw_encode_auth(&w, OCW_PROTOCOL_VERSION, &au) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    }
+    CHECK(peer_closed(&a) == 1);
+    client_close(&a);
+
+    /* One that never signs in, or never says HELLO, is closed once its time has
+     * passed on the held clock and the loop's sweep has looked. */
+    const int unauthed_ms = 4000;
+    ocd_netloop_set_unauthed_ms(unauthed_ms);
+    client idle, quiet, in;
+    CHECK(seam_open(&idle) == 0 && do_handshake(&idle) == 0);
+    CHECK(seam_open(&quiet) == 0);                 /* through its handshake, then nothing */
+    int in_ok = seam_signed_in(&in, "carol", "pw") == 0;
+    CHECK(in_ok);
+    pass_ms(unauthed_ms);
+    CHECK(peer_closed(&idle) == 1);
+    CHECK(peer_closed(&quiet) == 1);
+    CHECK(in_ok && peer_open(&in));
+    ocd_netloop_set_unauthed_ms(0);
+    client_close(&idle); client_close(&quiet);
+    if (in_ok) client_close(&in);
+}
+
+/* Revoking a user's sessions closes their other live connections, which are
+ * authenticated in memory and would otherwise carry on (REQ-182): a password
+ * change on the page signs every device out (the page is no session, so none
+ * is the changer's), signing out everywhere keeps none, and signing out this
+ * device leaves the others alone. */
+static void test_revoke_other_devices(void) {
+    client a, b, c;
+    CHECK(seam_signed_in(&a, "roy", "pw-roy") == 0);
+    CHECK(seam_signed_in(&b, "roy", "pw-roy") == 0);
+    CHECK(seam_signed_in(&c, "roy", "pw-roy") == 0);
+    int cur = 0;
+    CHECK(session_count_of(&a, &cur) == 3 && cur == 1);   /* a fresh sign-in knows its own */
+    CHECK(change_password("roy", "pw-roy", "saffron-glacier-ember") == 0);
+    CHECK(peer_closed(&a) == 1);
+    CHECK(peer_closed(&b) == 1);
+    CHECK(peer_closed(&c) == 1);
+    client_close(&a); client_close(&b); client_close(&c);
+    /* The old password is spent, the new one works. */
+    CHECK(change_password("roy", "pw-roy", "pw-x") != 0);
+    CHECK(signed_in_page(&a, "roy", "saffron-glacier-ember") == 0);   /* the page takes it */
+
+    /* Signing out this device leaves the user's others signed in. */
+    client d, e;
+    uint8_t buf[256]; ocw_wbuf w;
+    CHECK(seam_signed_in(&d, "roy", "saffron-glacier-ember") == 0);
+    CHECK(seam_signed_in(&e, "roy", "saffron-glacier-ember") == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    uint8_t none[OCW_SESSION_TOKEN_LEN] = {0};
+    ocw_logout lo = { OCW_LOGOUT_THIS, { none, sizeof none } };
+    CHECK(ocw_encode_logout(&w, OCW_PROTOCOL_VERSION, &lo) == OCW_OK && send_frame(&e, buf, w.len) == 0);
+    CHECK(peer_closed(&e) == 1);
+    CHECK(peer_open(&d) && peer_open(&a));
+    client_close(&e);
+
+    /* Signing out everywhere closes every connection the user has. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    lo.scope = OCW_LOGOUT_ALL;
+    CHECK(ocw_encode_logout(&w, OCW_PROTOCOL_VERSION, &lo) == OCW_OK && send_frame(&d, buf, w.len) == 0);
+    CHECK(peer_closed(&d) == 1);
+    CHECK(peer_closed(&a) == 1);
+    client_close(&a); client_close(&d);
+}
+
+/* Present a token on the AUTH path, as the client does after the browser: 0 and
+ * the user on AUTH_OK, else the ERROR's code. */
+static int token_auth(const char *tok, const char *verifier, uint64_t *uid) {
+    client a;
+    if (seam_open(&a) != 0 || do_handshake(&a) != 0) return -1;
+    uint8_t buf[4096]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth au = { OCW_AUTH_OIDC, ocw_slice_str("local"), ocw_slice_str(tok), ocw_slice_str(verifier), { NULL, 0 } };
+    int rc = -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (ocw_encode_auth(&w, OCW_PROTOCOL_VERSION, &au) == OCW_OK && send_frame(&a, buf, w.len) == 0 &&
+        read_frame_raw(&a, &hdr, &p) == 0) {
+        if (hdr.msg_type == OCW_MSG_AUTH_OK) {
+            ocw_auth_ok ok;
+            if (ocw_decode_auth_ok(&p, &ok) == OCW_OK) { *uid = ok.user_id; rc = 0; }
+        } else if (hdr.msg_type == OCW_MSG_ERROR) {
+            ocw_error e;
+            if (ocw_decode_error(&p, &e) == OCW_OK) rc = e.code;
+        }
+    }
+    client_close(&a);
+    return rc;
+}
+
+/* A sign-in on the pages, for `user`: the status, and the token if one came. */
+static int web_signin(const char *user, const char *pw, const char *challenge,
+                      char *tok, size_t cap, char *resp, size_t rcap) {
+    char body[512];
+    snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&username=%s&password=%s",
+             challenge, user, pw);
+    int st = web_call("POST", "/signin", GOOD_ORIGIN, FORM, body, resp, rcap);
+    if (tok) { tok[0] = '\0'; token_of(resp, tok, cap); }
+    return st;
+}
+
+/* The text between `after` and the next `until` in `page`, or 0. */
+/* The rule for a new password as a page carries it: its constant, escaped as
+ * the page escapes it -- the words are checked through the constant, never
+ * spelled out here. */
+static const char *pw_rule_html(void) {
+    static char out[512];
+    size_t o = 0;
+    if (!out[0]) ocd_html_escape(out, sizeof out, &o, OCD_PW_RULE_TEXT, strlen(OCD_PW_RULE_TEXT));
+    return out;
+}
+
+static int between(const char *page, const char *after, const char *until, char *out, size_t cap) {
+    const char *k = strstr(page, after);
+    if (!k) return 0;
+    k += strlen(after);
+    const char *e = strstr(k, until);
+    if (!e || (size_t)(e - k) >= cap) return 0;
+    memcpy(out, k, (size_t)(e - k)); out[e - k] = '\0';
+    return 1;
+}
+
+/* `src`, as a page at `path` names it, resolved to the path a browser asks for:
+ * absolute as it is, else beside the page, each "../" one level up. */
+static int page_ref(const char *path, const char *src, char *out, size_t cap) {
+    if (src[0] == '/') return snprintf(out, cap, "%s", src) < (int)cap ? 0 : -1;
+    char dir[256];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return -1;
+    slash[1] = '\0';
+    while (strncmp(src, "../", 3) == 0) {
+        src += 3;
+        size_t n = strlen(dir);
+        if (n > 1) { dir[n - 1] = '\0'; slash = strrchr(dir, '/'); slash[1] = '\0'; }
+    }
+    return snprintf(out, cap, "%s%s", dir, src) < (int)cap ? 0 : -1;
+}
+
+/* RFC 4648 base32 back to bytes, as an authenticator reads a typed key. */
+static size_t base32_bytes(const char *in, uint8_t *out, size_t cap) {
+    uint32_t buf = 0; int bits = 0; size_t n = 0;
+    for (; *in; in++) {
+        const char *A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", *p = strchr(A, *in);
+        if (!p) return 0;
+        buf = (buf << 5) | (uint32_t)(p - A); bits += 5;
+        if (bits >= 8) { if (n == cap) return 0; out[n++] = (uint8_t)(buf >> (bits - 8)); bits -= 8; }
+    }
+    return n;
+}
+
+/* The ticket a step page carries, from its hidden field. */
+static int ticket_of(const char *page, char *out, size_t cap) {
+    const char *k = strstr(page, "name=\"ticket\" value=\"");   /* contract: the page's markup */
+    if (!k) return 0;
+    k += 21;
+    const char *e = strchr(k, '"');
+    if (!e || (size_t)(e - k) >= cap) return 0;
+    memcpy(out, k, (size_t)(e - k)); out[e - k] = '\0';
+    return 1;
+}
+
+/* The step's post: the status, and a sign-in's token if one came. */
+static int web_verify(const char *ticket, const char *code,
+                      char *tok, size_t cap, char *resp, size_t rcap) {
+    char body[256];
+    snprintf(body, sizeof body, "ticket=%s&code=%s", ticket, code);
+    int st = web_call("POST", "/signin/verify", GOOD_ORIGIN, FORM, body, resp, rcap);
+    if (tok) { tok[0] = '\0'; token_of(resp, tok, cap); }
+    return st;
+}
+
+/* --- a fake OpenID provider, for direct connections (AUTH.md §8.5) -------- */
+
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/rsa.h>
+
+/* The fake provider's address: plain HTTP to loopback, which the daemon's
+ * client allows a test, and which the hook answers in place. */
+#define IDP_BASE "http://127.0.0.1:7"
+
+typedef struct {
+    int      up;
+    mbedtls_pk_context key;
+    mbedtls_entropy_context ent;
+    mbedtls_ctr_drbg_context rng;
+    char     jwks[1024];
+    /* The one sign-in under way: what /authorize would have recorded. */
+    char     code[32], nonce[64], challenge[64], sub[64], email[96], seen_verifier[96];
+    int      tokens;   /* token requests received, good or not */
+    fake_http seen;    /* every request, recorded (fakehttp.h) */
+} fake_idp;
+
+static void idp_b64u(const uint8_t *in, size_t n, char *out) { ocd_base64url_encode(in, n, out); }
+
+/* An RS256 ID token for the sign-in under way. */
+static void idp_token(fake_idp *f, char *out, size_t cap) {
+    char hdr[] = "{\"alg\":\"RS256\",\"kid\":\"k1\"}", pl[600], hb[80], pb[900], in[1000], sb[400];
+    unsigned long long now = (unsigned long long)ocs_clock_wall_s();
+    snprintf(pl, sizeof pl, "{\"iss\":\"%s\",\"aud\":\"oc-client\",\"sub\":\"%s\",\"nonce\":\"%s\",\"exp\":%llu,"
+             "\"iat\":%llu,\"email\":\"%s\",\"email_verified\":true}", IDP_BASE, f->sub, f->nonce, now + 300, now, f->email);
+    idp_b64u((const uint8_t *)hdr, strlen(hdr), hb);
+    idp_b64u((const uint8_t *)pl, strlen(pl), pb);
+    snprintf(in, sizeof in, "%s.%s", hb, pb);
+    uint8_t h[32], sig[256]; size_t sl = 0;
+    mbedtls_sha256((const unsigned char *)in, strlen(in), h, 0);
+    mbedtls_pk_sign(&f->key, MBEDTLS_MD_SHA256, h, 32, sig, sizeof sig, &sl, mbedtls_ctr_drbg_random, &f->rng);
+    idp_b64u(sig, sl, sb);
+    snprintf(out, cap, "%s.%s", in, sb);
+}
+
+/* The provider, as the outgoing-request hook (https_client.h): each request
+ * recorded, then answered as a provider answers it -- its discovery document,
+ * its key set, and a code exchanged once, and only with the verifier its
+ * challenge hashed. Down, it answers 503 to everything. */
+static int idp_hook(void *ctx, const ocd_https_req *rq, ocd_https_resp *r, char *err, size_t errcap) {
+    fake_idp *f = ctx;
+    (void)err; (void)errcap;
+    fake_http_record(&f->seen, rq);
+    static const char JSON[] = "Content-Type: application/json\r\n";
+    if (!f->up) return ocd_https_resp_set(r, 503, "Content-Type: text/plain\r\n", "down", 4);
+    if (!strcmp(rq->url, IDP_BASE "/.well-known/openid-configuration")) {
+        char doc[600];
+        int n = snprintf(doc, sizeof doc, "{\"issuer\":\"%s\",\"authorization_endpoint\":\"%s/authorize\","
+                         "\"token_endpoint\":\"%s/token\",\"jwks_uri\":\"%s/jwks\"}", IDP_BASE, IDP_BASE, IDP_BASE, IDP_BASE);
+        return ocd_https_resp_set(r, 200, JSON, doc, (size_t)n);
+    }
+    if (!strcmp(rq->url, IDP_BASE "/jwks")) return ocd_https_resp_set(r, 200, JSON, f->jwks, strlen(f->jwks));
+    if (!strcmp(rq->method, "POST") && !strcmp(rq->url, IDP_BASE "/token")) {
+        f->tokens++;
+        char body[4096] = "", code[64] = "", ver[80] = "";
+        size_t bl = rq->body && rq->body_len < sizeof body ? rq->body_len : 0;
+        if (bl) memcpy(body, rq->body, bl);
+        body[bl] = '\0';
+        oct_query_get(body, "code", code, sizeof code);
+        oct_query_get(body, "code_verifier", ver, sizeof ver);
+        snprintf(f->seen_verifier, sizeof f->seen_verifier, "%s", ver);
+        /* The code is good once, and only with the verifier its challenge hashed. */
+        int ok = code[0] && !strcmp(code, f->code) && ocd_jwt_nonce_matches(f->challenge, (const uint8_t *)ver, strlen(ver));
+        f->code[0] = '\0';
+        static const char BAD[] = "{\"error\":\"invalid_grant\"}";
+        if (!ok) return ocd_https_resp_set(r, 400, JSON, BAD, sizeof BAD - 1);
+        char tok[1500], resp[1700];
+        idp_token(f, tok, sizeof tok);
+        int n = snprintf(resp, sizeof resp, "{\"access_token\":\"x\",\"token_type\":\"Bearer\",\"id_token\":\"%s\"}", tok);
+        return ocd_https_resp_set(r, 200, JSON, resp, (size_t)n);
+    }
+    return ocd_https_resp_set(r, 404, "Content-Type: text/plain\r\n", "no", 2);
+}
+
+/* The fake provider's signing key: a fixed RSA key, so no test run spends its
+ * time making one. */
+static const char IDP_KEY[] =
+    "-----BEGIN RSA PRIVATE KEY-----\n"
+    "MIIEpAIBAAKCAQEAnJfk22EgDyg8rx5t+xv7UYECSADZ3r5X/rsA3ziXZ0MFOter\n"
+    "MRsJKzZ3hbycSda2UXEoYYfpR26aCunScqztYzavLz1z/AVptmWvgsLZ3pXml93J\n"
+    "RUgOQBm6gVwAyqCoq5pOt2d23M/hJrsG+LelVS3TEoYuZ/HFXB9Xd7F5BIL7Weoq\n"
+    "8fI1KpVhZkw4+OujFpIeY9CFSWchjnODadI0PPrSu4y+cszJGfyPPa5lqdt28rrY\n"
+    "GtaP4+f3cV6M9wSgTBUWqaMbUf3QwA5+37+KPkAtw34rxU4vzsLLirEcmWW8XwoQ\n"
+    "LlBR2SBaJHrUYdNEThBsnU0VMid397gv93gnVQIDAQABAoIBAA6XjOjwfQdMjZMX\n"
+    "99GtgtbOecLx6Vt7S0HedS9X26vwr90S2c4CofEX6z1YHQw4aNbf/45PFurkIJCh\n"
+    "x02OVbSoFN0HEfbLHlWz1g4OUDUQrOM79JRzKXjJrPp+80fufqk3ANzQVGAxMt7k\n"
+    "ELs+ibaNRZz1Sf+/pM930DPEIu3LjWiX6gkJCrZ/n3prDemI42dqTED3fuXLuwE2\n"
+    "W95XrWdNnbFW+yI0MoaaUXLoPcKH8SG5IbA4Vy65vL3MmYrqHF69ygRG36HgNK5E\n"
+    "AH8m5YquPIAXmLW6PMD9LiPw0Nwwazr6iD7cjYVHQJfGnxcfbYjBNVYLUNmOpTV8\n"
+    "Fd87sUUCgYEA2IZLRKJzkA1nR4Pq1YSQzb6gcixGDjXkuqtdwpysh6ywSCZqd5m2\n"
+    "sJPWWyrtCToWUEoIcXq71smlm013DAb5M9fuz7OzNLLagdbTS9/vyE1vE5w+R9Is\n"
+    "P/pFW/O4F8BZFaCkvj2eQ3wr8gPzPDJn6ynB+t38DAL6VSOMYSA+eiMCgYEAuSR4\n"
+    "GR5cvjNs0CWYqnuSwYuEXI8/BDSkHPxuSGwU4AqGx34tB7XGy9IHhDaRNcE7QFPX\n"
+    "cKvXLKu4zcKt+e/EBgJ1TgrRQwWYUrS4S7mfWpX8xjethGcKhpqExC1sGGHHIcJ4\n"
+    "zZXIDDC9VJdx+EZJEqBQXml7Fc6oY1Y72Rj5BCcCgYBah2Om8akRnJkG7J/d4AxP\n"
+    "CZm5wssTm/LjHU0ZVjpIi6o0sGMpWEpq75TbD0qF5hR4Q0vebmtk9XBZS30vuSau\n"
+    "R2Ug0EhoCzOSv8geXCW8AKwlbdkYXEaGBVTEilT5EUHt6fmXVNn760nQaVhkXcrX\n"
+    "JuFkyzVbrE8QE8nYvguBMwKBgQCHLqWyUYUOK6ZL5Oevs0LYpvIiU0WD4Jvjvj0Y\n"
+    "DDLB023Nw8dFVeitcdGjK+SjB1AoDA/GaPJX35q0Qm2djP/oE2trbGKXOUKbQPE/\n"
+    "+WztS46hfI3pmwMIfVJrm27N7rbjY4epNLA4lm3nkhzZVxiLzRphlUsWBSrWPWS9\n"
+    "g4pvCQKBgQCPOLsZV3doINqB3vmKlGVXkrzg7gGQ11H/RPaZ4bDYQevRKmnFFYQ9\n"
+    "OZMmEYonnc4t6drnl8pSnc8eL3QyYx6Jx7LFV6juZYyO7bdaWK4KRht+fpskHUVu\n"
+    "6j/dV+rTP4DIpOFBuNSCyV7y0ssRLJXWtSuVut3Oqz4iyuYiuJv0KQ==\n"
+    "-----END RSA PRIVATE KEY-----\n"
+    ;
+
+/* The provider up, its key loaded and its key set made, and installed as the
+ * hook. 0, or -1. */
+static int idp_start(fake_idp *f) {
+    memset(f, 0, sizeof *f);
+    mbedtls_pk_init(&f->key); mbedtls_entropy_init(&f->ent); mbedtls_ctr_drbg_init(&f->rng);
+    if (mbedtls_ctr_drbg_seed(&f->rng, mbedtls_entropy_func, &f->ent, (const unsigned char *)"idp", 3) ||
+        mbedtls_pk_parse_key(&f->key, (const unsigned char *)IDP_KEY, sizeof IDP_KEY, NULL, 0,
+                             mbedtls_ctr_drbg_random, &f->rng) != 0) return -1;
+    uint8_t n[256], e[3] = { 1, 0, 1 };
+    mbedtls_rsa_export_raw(mbedtls_pk_rsa(f->key), n, sizeof n, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+    char nb[400], eb[8];
+    idp_b64u(n, sizeof n, nb); idp_b64u(e, 3, eb);
+    snprintf(f->jwks, sizeof f->jwks, "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k1\",\"use\":\"sig\",\"n\":\"%s\",\"e\":\"%s\"}]}", nb, eb);
+    f->up = 1;
+    ocd_https_seam_set_hook(idp_hook, f);
+    return 0;
+}
+
+static void idp_stop(fake_idp *f) {
+    fake_http_remove();
+    mbedtls_pk_free(&f->key); mbedtls_ctr_drbg_free(&f->rng); mbedtls_entropy_free(&f->ent);
+}
+
+/* AUTH_BEGIN for `source`: the authorize URL, or the ERROR's code. */
+static int direct_begin(client *c, const char *source, const char *challenge, char *url, size_t cap) {
+    uint8_t buf[600]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth_begin b = { ocw_slice_str(source), ocw_slice_str("http://127.0.0.1:5/cb"), ocw_slice_str(challenge) };
+    if (ocw_encode_auth_begin(&w, OCW_PROTOCOL_VERSION, &b) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+    if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&p, &e) == OCW_OK ? e.code : -1; }
+    ocw_auth_redirect ar;
+    if (hdr.msg_type != OCW_MSG_AUTH_REDIRECT || ocw_decode_auth_redirect(&p, &ar) != OCW_OK) return -1;
+    snprintf(url, cap, "%.*s", (int)ar.authorize_url.len, (const char *)ar.authorize_url.ptr);
+    return 0;
+}
+
+/* AUTH with a code: 0 and the user on AUTH_OK, else the ERROR's code. */
+static int direct_auth(client *c, const char *source, const char *code, const char *verifier, const char *state,
+                       uint64_t *uid) {
+    uint8_t buf[2000]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth a = { OCW_AUTH_OIDC, ocw_slice_str(source), ocw_slice_str(code), ocw_slice_str(verifier), ocw_slice_str(state) };
+    if (ocw_encode_auth(&w, OCW_PROTOCOL_VERSION, &a) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+    if (hdr.msg_type == OCW_MSG_AUTH_OK) { ocw_auth_ok ok; if (ocw_decode_auth_ok(&p, &ok) != OCW_OK) return -1; *uid = ok.user_id; return 0; }
+    if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&p, &e) == OCW_OK ? e.code : -1; }
+    return -1;
+}
+
+/* A direct connection end to end (AUTH.md §8.5): the challenge offers it by its
+ * label; AUTH_BEGIN builds the provider's authorize URL with the daemon's own
+ * PKCE, state and nonce; the code comes back with the state and the client's
+ * verifier, and the daemon exchanges it -- proving its verifier to the provider
+ * -- checks the ID token, and the join rules admit the person. A wrong state,
+ * a wrong verifier, a provider that is down: refused. */
+static void test_direct_signin(void) {
+    fake_idp f;
+    CHECK(idp_start(&f) == 0);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_direct.db") == 0);
+    ocd_dbwriter *dbw = own.dbw;
+    CHECK(dbw != NULL);
+    if (!dbw) { own_end(&own); idp_stop(&f); return; }
+    char why[128];
+    CHECK(ocd_dbwriter_configure_join_rules(dbw, "domain:acme.example", why, sizeof why) == 0);
+    ocd_oidc_connect k;
+    memset(&k, 0, sizeof k);
+    snprintf(k.label, sizeof k.label, "Acme SSO");
+    snprintf(k.issuer, sizeof k.issuer, "%s", IDP_BASE);
+    snprintf(k.client_id, sizeof k.client_id, "oc-client");
+    snprintf(k.secret, sizeof k.secret, "s3cret");
+    const char *iss[1] = { k.issuer };
+    ocd_dbwriter_set_direct_issuers(dbw, iss, 1);
+    ocd_oidcrp *rp = ocd_oidcrp_new(&k, 1, dbw);
+    CHECK(rp != NULL);
+    (void)ocd_oidcrp_step(rp);                 /* the discovery document and the key set, fetched */
+    CHECK(ocd_oidcrp_ready(rp, 0, NULL, 0));
+    ocd_netloop_set_direct(rp, &k, 1);
+    g_rp = rp;                                 /* a code is exchanged when a read finds nothing */
+
+    /* Offered, by its label. */
+    client c;
+    CHECK(seam_open(&c) == 0 && send_hello(&c, OCW_PROTOCOL_VERSION, OCW_PROTOCOL_VERSION) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_WELCOME);
+    CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_AUTH_CHALLENGE);
+    ocw_auth_challenge ach;
+    int offered = 0;
+    if (ocw_decode_auth_challenge(&p, &ach) == OCW_OK)
+        for (uint8_t i = 0; i < ach.n_sources; i++)
+            if (ach.sources[i].kind == OCW_SOURCE_OIDC && ach.sources[i].id.len == 6 &&
+                !memcmp(ach.sources[i].id.ptr, "oidc-1", 6) && ach.sources[i].label.len == 8 &&
+                !memcmp(ach.sources[i].label.ptr, "Acme SSO", 8)) offered = 1;   /* contract: the test's own input, echoed */
+    CHECK(offered);
+
+    char ver[OCA_SIGNIN_VERIFIER_LEN + 1], ch[OCA_SIGNIN_CHALLENGE_LEN + 1], url[2600], state[64] = "", nonce[64] = "",
+         cc[64] = "", ru[200] = "";
+    CHECK(oca_signin_verifier(ver, ch) == 0);
+    CHECK(direct_begin(&c, "oidc-1", ch, url, sizeof url) == 0);
+    char authz[80];
+    snprintf(authz, sizeof authz, "%s/authorize?", IDP_BASE);
+    CHECK(strncmp(url, authz, strlen(authz)) == 0);
+    const char *q = strchr(url, '?') + 1;
+    CHECK(oct_query_get(q, "state", state, sizeof state) == 1 && oct_query_get(q, "nonce", nonce, sizeof nonce) == 1 &&
+          oct_query_get(q, "code_challenge", cc, sizeof cc) == 1 && oct_query_get(q, "redirect_uri", ru, sizeof ru) == 1);
+    CHECK(strstr(url, "client_id=oc-client") && strstr(url, "code_challenge_method=S256") && strcmp(cc, ch) != 0);
+    /* The provider issues a code for that sign-in. */
+    snprintf(f.code, sizeof f.code, "code-1"); snprintf(f.nonce, sizeof f.nonce, "%s", nonce);
+    snprintf(f.challenge, sizeof f.challenge, "%s", cc);
+    snprintf(f.sub, sizeof f.sub, "kim-1"); snprintf(f.email, sizeof f.email, "kim@acme.example");
+    uint64_t uid = 0;
+    CHECK(direct_auth(&c, "oidc-1", "code-1", ver, state, &uid) == 0 && uid != 0);
+    client_close(&c);
+    int before = f.tokens;
+    CHECK(before == 1);
+
+    /* The same sign-in again, with a code the provider would honour: a state is
+     * good once, so it never reaches the provider. */
+    {
+        client d;
+        CHECK(seam_open(&d) == 0 && do_handshake(&d) == 0);
+        snprintf(f.code, sizeof f.code, "code-1b");
+        CHECK(direct_auth(&d, "oidc-1", "code-1b", ver, state, &uid) == OCW_ERR_AUTH_INVALID_TOKEN);
+        client_close(&d);
+    }
+
+    /* A wrong state, or someone else's verifier: refused, and the code never
+     * reaches the provider -- which is armed to honour it, so only the daemon's
+     * own checks stand between. A second sign-in pending beside the real one
+     * means a missing state check would find a sign-in to use. */
+    for (int k2 = 0; k2 < 2; k2++) {
+        client d;
+        char other[OCA_SIGNIN_VERIFIER_LEN + 1], och[OCA_SIGNIN_CHALLENGE_LEN + 1], ourl[2600];
+        CHECK(seam_open(&d) == 0 && do_handshake(&d) == 0);
+        CHECK(oca_signin_verifier(other, och) == 0);
+        CHECK(direct_begin(&d, "oidc-1", och, ourl, sizeof ourl) == 0);
+        CHECK(oca_signin_verifier(ver, ch) == 0);
+        CHECK(direct_begin(&d, "oidc-1", ch, url, sizeof url) == 0);
+        q = strchr(url, '?') + 1;
+        oct_query_get(q, "state", state, sizeof state); oct_query_get(q, "nonce", nonce, sizeof nonce);
+        oct_query_get(q, "code_challenge", cc, sizeof cc);
+        snprintf(f.code, sizeof f.code, "code-2"); snprintf(f.nonce, sizeof f.nonce, "%s", nonce);
+        snprintf(f.challenge, sizeof f.challenge, "%s", cc);
+        snprintf(f.sub, sizeof f.sub, "kim-1"); snprintf(f.email, sizeof f.email, "kim@acme.example");
+        /* the unknown state comes with a verifier good for the other sign-in */
+        CHECK(direct_auth(&d, "oidc-1", "code-2", other, k2 ? state : "not-the-state", &uid) ==
+              OCW_ERR_AUTH_INVALID_TOKEN);
+        CHECK(peer_closed(&d) == 1);
+        client_close(&d);
+    }
+    CHECK(f.tokens == before);
+
+    /* A person no rule admits is refused after the exchange. */
+    {
+        client d;
+        CHECK(seam_open(&d) == 0 && do_handshake(&d) == 0);
+        CHECK(oca_signin_verifier(ver, ch) == 0);
+        CHECK(direct_begin(&d, "oidc-1", ch, url, sizeof url) == 0);
+        q = strchr(url, '?') + 1;
+        oct_query_get(q, "state", state, sizeof state); oct_query_get(q, "nonce", nonce, sizeof nonce);
+        oct_query_get(q, "code_challenge", cc, sizeof cc);
+        snprintf(f.code, sizeof f.code, "code-3"); snprintf(f.nonce, sizeof f.nonce, "%s", nonce);
+        snprintf(f.challenge, sizeof f.challenge, "%s", cc);
+        snprintf(f.sub, sizeof f.sub, "eve-1"); snprintf(f.email, sizeof f.email, "eve@elsewhere.example");
+        CHECK(direct_auth(&d, "oidc-1", "code-3", ver, state, &uid) == OCW_ERR_AUTH_NOT_ALLOWED);
+        client_close(&d);
+    }
+
+    g_rp = NULL;
+    ocd_netloop_set_direct(NULL, NULL, 0);
+    ocd_oidcrp_stop(rp);
+    /* A provider that is down: the source is unavailable at AUTH_BEGIN. */
+    f.up = 0;
+    rp = ocd_oidcrp_new(&k, 1, dbw);
+    (void)ocd_oidcrp_step(rp);                 /* its discovery document asked for, and not had */
+    ocd_netloop_set_direct(rp, &k, 1);
+    g_rp = rp;
+    {
+        client d;
+        CHECK(seam_open(&d) == 0 && do_handshake(&d) == 0);
+        CHECK(oca_signin_verifier(ver, ch) == 0);
+        CHECK(direct_begin(&d, "oidc-1", ch, url, sizeof url) == OCW_ERR_AUTH_SOURCE_UNAVAILABLE);
+        client_close(&d);
+    }
+    g_rp = NULL;
+    ocd_netloop_set_direct(NULL, NULL, 0);
+    ocd_oidcrp_stop(rp);
+    idp_stop(&f);
+    own_end(&own);
+}
+
+/* The pages end to end, on a daemon of their own: a password is taken only by
+ * a page, which ends with an ID token the client presents on AUTH. */
+static void test_web_signin(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_web.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) { own_end(&own); return; }
+    CHECK(ocd_dbwriter_local_browser(dbw2));
+    uint8_t setup[OCW_INVITE_TOKEN_LEN];
+    CHECK(ocd_dbwriter_setup_invite(dbw2, setup) == 1);
+    /* The members, made before the loop runs: the helper takes the writer's
+     * next result, which is the loop's once it does. */
+    uint64_t mia = ocd_dbwriter_register_local(dbw2, "mia", "pw-mia", OCW_ROLE_MEMBER, PW_KIB);
+    CHECK(mia != 0);
+    CHECK(ocd_dbwriter_register_local(dbw2, "pat", "pw-old", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    CHECK(ocd_dbwriter_register_local(dbw2, "zed", "pw-zed", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    uint64_t sam = ocd_dbwriter_register_local(dbw2, "sam", "pw-sam", OCW_ROLE_MEMBER, PW_KIB);
+    CHECK(ocd_dbwriter_register_local(dbw2, "kim", "pw-kim", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    uint64_t pia = ocd_dbwriter_register_local(dbw2, "pia", "pw-pia", OCW_ROLE_MEMBER, PW_KIB);
+    CHECK(pia != 0);
+    CHECK(sam != 0);
+    uint8_t fkey[OCD_FACTOR_KEY_LEN];
+    memset(fkey, 0x5a, sizeof fkey);
+    ocd_dbwriter_set_factor_key(dbw2, fkey);
+    char setup_hex[2 * OCW_INVITE_TOKEN_LEN + 1];
+    for (size_t i = 0; i < sizeof setup; i++) snprintf(setup_hex + 2 * i, 3, "%02x", setup[i]);
+
+    char resp[16384], tok[2048], body[1024], ver[OCA_SIGNIN_VERIFIER_LEN + 1], ch[OCA_SIGNIN_CHALLENGE_LEN + 1];
+    CHECK(oca_signin_verifier(ver, ch) == 0);
+    char path[512];
+
+    /* The form, with the headers every page carries: nothing framed, cached or
+     * run, and forms posted only to itself and the client's callback. */
+    snprintf(path, sizeof path, "/signin?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s", ch);
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "signin") && !oc_test_page_any_error(resp));
+    /* contract: the security headers, by their RFC names and values */
+    CHECK(strstr(resp, "Content-Security-Policy: default-src 'none'") != NULL);
+    CHECK(strstr(resp, "form-action 'self' http://127.0.0.1:5\r\n") != NULL);   /* contract: CSP */
+    CHECK(strstr(resp, "X-Frame-Options: DENY") && strstr(resp, "Cache-Control: no-store") &&
+          strstr(resp, "Referrer-Policy: same-origin\r\n"));   /* contract: HTTP */
+    /* Not no-referrer: under it a browser posts the form with "Origin: null",
+     * which the origin check below refuses. */
+    CHECK(strstr(resp, "<meta name=\"referrer\" content=\"same-origin\">") != NULL);   /* contract: HTML */
+    CHECK(strstr(resp, "autocomplete=\"current-password\"") != NULL);
+    CHECK(strstr(resp, "action=\"signin\"") != NULL);                    /* relative: direct or tunnel */
+    /* Not a sign-in's link: the redirect is not loopback, or there is no challenge. */
+    CHECK(web_call("GET", "/signin?redirect_uri=https%3A%2F%2Fevil.example%2Fcb&nonce=x", NULL, NULL,
+                   NULL, resp, sizeof resp) == 400);
+    snprintf(path, sizeof path, "/signin?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=short");
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 400);
+    /* What the page puts back is escaped. */
+    snprintf(path, sizeof path, "/signin?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s"
+             "&username=%%22%%3E%%3Cscript%%3E", ch);
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "<script>") == NULL && strstr(resp, "&quot;&gt;&lt;script&gt;") != NULL);
+
+    /* A sign-in link carrying an invitation opens sign-up; the first owner signs
+     * up with the setup token and goes on signed in. */
+    snprintf(path, sizeof path, "/signin?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s",
+             ch, setup_hex);
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "signup"));
+    CHECK(strstr(resp, "name=\"confirm\"") != NULL && strstr(resp, setup_hex) != NULL);
+    /* The link carries the invitation, so the form keeps it out of sight; the
+     * rule for a password is said beside it, and the toggle's script is the
+     * page's own. */
+    CHECK(strstr(resp, "type=\"hidden\" name=\"invite\"") != NULL && strstr(resp, "id=\"invite\"") == NULL);   /* contract: the page's markup */
+    CHECK(strstr(resp, pw_rule_html()) != NULL && strstr(resp, "src=\"showpw.js\"") != NULL);
+    CHECK(strstr(resp, "\xE2\x80\x94") == NULL);
+    CHECK(web_call("GET", "/showpw.js", NULL, NULL, NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "showpw") != NULL);
+    /* A password that is short, common, or built on the name is refused, saying why. */
+    snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s"
+             "&username=wes&password=pw-wes&confirm=pw-wes", ch, setup_hex);
+    CHECK(web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "signup") && oc_test_page_error(resp, "pw-short"));
+    snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s"
+             "&username=wes&password=1qaz2wsx3edc4rfv&confirm=1qaz2wsx3edc4rfv", ch, setup_hex);
+    CHECK(web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_error(resp, "pw-common"));
+    snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s"
+             "&username=wes&password=copper-lantern-meadow&confirm=pw-other", ch, setup_hex);
+    CHECK(web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_error(resp, "pw-mismatch"));
+    snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s"
+             "&username=wes&password=copper-lantern-meadow&confirm=copper-lantern-meadow", ch, setup_hex);
+    CHECK(web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 303);
+    CHECK(token_of(resp, tok, sizeof tok));
+    uint64_t wes = 0;
+    CHECK(token_auth(tok, ver, &wes) == 0 && wes != 0);
+    /* Once only: the token, and the invitation. */
+    uint64_t again = 0;
+    CHECK(token_auth(tok, ver, &again) == OCW_ERR_AUTH_INVALID_TOKEN);
+    CHECK(web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_error(resp, "signup-refused"));
+
+    /* A sign-in: the token names the account by id, and is good only with the
+     * verifier whose hash it was bound to. */
+    CHECK(web_signin("mia", "wrong", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+    CHECK(!tok[0] && oc_test_page_is(resp, "signin") && oc_test_page_error(resp, "bad-credentials"));
+    CHECK(web_signin("mia", "pw-mia", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+    uint64_t got = 0;
+    CHECK(token_auth(tok, "not-the-verifier-of-this-challenge-at-all", &got) ==
+          OCW_ERR_AUTH_INVALID_TOKEN);
+    CHECK(token_auth(tok, ver, &got) == 0 && got == mia);    /* not spent by the refusal */
+
+    /* A token this daemon did not sign, and one past its time, are refused. */
+    {
+        char *k = NULL, *iss = NULL;
+        CHECK(ocd_local_issuer_generate(&k, &iss) == 0);
+        char real_iss[128] = "";
+        const char *li = ocd_dbwriter_local_issuer_name(dbw2);
+        if (li) snprintf(real_iss, sizeof real_iss, "%s", li);
+        CHECK(real_iss[0] != '\0');
+        ocd_local_issuer *other = ocd_local_issuer_open(k, real_iss);
+        CHECK(other != NULL);
+        char *forged = other ? ocd_local_issuer_mint(other, mia, ch, (uint64_t)ocs_clock_wall_s()) : NULL;
+        CHECK(forged && token_auth(forged, ver, &got) == OCW_ERR_AUTH_INVALID_TOKEN);
+        free(forged);
+        ocd_local_issuer_close(other);
+        free(k); free(iss);
+    }
+
+    /* Only a post from the page itself: no Origin, another site's, or not a form. */
+    snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&username=mia&password=pw-mia", ch);
+    CHECK(web_call("POST", "/signin", NULL, FORM, body, resp, sizeof resp) == 403);
+    CHECK(web_call("POST", "/signin", "https://evil.example", FORM, body, resp, sizeof resp) == 403);
+    CHECK(web_call("POST", "/signin", "http://web.test", FORM, body, resp, sizeof resp) == 403);
+    CHECK(web_call("POST", "/signin", GOOD_ORIGIN, "application/json", body, resp, sizeof resp) == 403);
+    /* ...and only to a loopback callback. */
+    snprintf(body, sizeof body, "redirect_uri=https%%3A%%2F%%2Fevil.example%%2Fcb&nonce=%s&username=mia&password=pw-mia", ch);
+    CHECK(web_call("POST", "/signin", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 400);
+
+    /* A password change on its page: the old one stops working, the new one works,
+     * and a device signed in with the old one is signed out -- the page is no
+     * session, so none is kept. */
+    client held;
+    CHECK(web_signin("pat", "pw-old", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+    CHECK(seam_open(&held) == 0 && do_handshake(&held) == 0);
+    {
+        uint8_t ab[4096]; ocw_wbuf aw; ocw_wbuf_init(&aw, ab, sizeof ab);
+        ocw_auth au = { OCW_AUTH_OIDC, ocw_slice_str("local"), ocw_slice_str(tok), ocw_slice_str(ver), { NULL, 0 } };
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(ocw_encode_auth(&aw, OCW_PROTOCOL_VERSION, &au) == OCW_OK && send_frame(&held, ab, aw.len) == 0);
+        CHECK(read_frame_raw(&held, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_AUTH_OK);
+    }
+    CHECK(peer_open(&held));
+    CHECK(web_call("GET", "/account/password", NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "password") && strstr(resp, "autocomplete=\"new-password\"") != NULL);
+    CHECK(web_call("POST", "/account/password", GOOD_ORIGIN, FORM,
+                   "username=pat&current=pw-bad&password=granite-harbor-violet&confirm=granite-harbor-violet", resp, sizeof resp) == 200);
+    CHECK(oc_test_page_error(resp, "bad-current-password") && !oc_test_page_result(resp, "password-changed"));
+    CHECK(web_call("POST", "/account/password", GOOD_ORIGIN, FORM,
+                   "username=pat&current=pw-old&password=granite-harbor-violet&confirm=granite-harbor-violet", resp, sizeof resp) == 200);
+    CHECK(oc_test_page_result(resp, "password-changed") && !oc_test_page_any_error(resp));
+    CHECK(peer_closed(&held) == 1);
+    client_close(&held);
+    CHECK(web_signin("pat", "pw-old", ch, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+    CHECK(web_signin("pat", "granite-harbor-violet", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+
+    /* A removed member is refused, whatever they type. */
+    {
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 5000);
+        char sql[96];
+        snprintf(sql, sizeof sql, "UPDATE users SET disabled=1 WHERE id=%llu;", (unsigned long long)mia);
+        CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    CHECK(web_signin("mia", "pw-mia", ch, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+
+    /* A password in a frame is refused, whatever the build: AUTH with the
+     * local method ends the connection with AUTH_SOURCE_UNAVAILABLE, and the
+     * retired opcodes (REDEEM_INVITE 0x0047, CHANGE_PASSWORD 0x0049) are
+     * unknown before and after AUTH. */
+    {
+        client a;
+        CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+        uint8_t cbuf[256]; ocw_wbuf cw; ocw_wbuf_init(&cw, cbuf, sizeof cbuf);
+        CHECK(ocw_encode_local_credential(&cw, ocw_slice_str("pat"), ocw_slice_str("granite-harbor-violet")) == OCW_OK);
+        uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_auth au = { OCW_AUTH_LOCAL, ocw_slice_str("local"), { cbuf, cw.len }, { NULL, 0 }, { NULL, 0 } };
+        CHECK(ocw_encode_auth(&w, OCW_PROTOCOL_VERSION, &au) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        ocw_header hdr; ocw_rbuf p; ocw_error er;
+        CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR &&
+              ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_AUTH_SOURCE_UNAVAILABLE);
+        CHECK(peer_closed(&a) == 1);
+        client_close(&a);
+        client b;
+        CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+        /* The frame by hand (PROTOCOL.md §2): length, version, the retired type, no payload. */
+        uint8_t raw[8] = { 0, 0, 0, 4, (uint8_t)(OCW_PROTOCOL_VERSION >> 8), (uint8_t)OCW_PROTOCOL_VERSION, 0x00, 0x47 };
+        CHECK(send_frame(&b, raw, sizeof raw) == 0);
+        CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+        client_close(&b);
+    }
+
+    /* A second step (AUTH.md §8.6). Sam has TOTP: the right password is answered
+     * with the step page, not a token; a wrong code shows it again; the right
+     * one ends the sign-in -- and never twice. Each code is computed as an
+     * authenticator would from the secret, sealed under the factor key. */
+    {
+        uint8_t secret[OCD_TOTP_SECRET_LEN], sealed[OCD_TOTP_SEALED_LEN];
+        memset(secret, 0x33, sizeof secret);
+        CHECK(ocd_factor_seal(fkey, sam, secret, sealed) == 0);
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(db, "INSERT INTO local_totp(user_id, secret, confirmed_at_ms) VALUES(?, ?, 1);", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)sam);
+        sqlite3_bind_blob(st, 2, sealed, sizeof sealed, SQLITE_STATIC);
+        CHECK(sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
+        /* A recovery code: its salt and the SHA-256 of salt and code. */
+        uint8_t row[16 + 32], buf[16 + 10];
+        memset(row, 0x44, 16);
+        memcpy(buf, row, 16); memcpy(buf + 16, "ABCDE12345", 10);
+        mbedtls_sha256(buf, sizeof buf, row + 16, 0);
+        for (int k = 0; k < 2; k++) {
+            if (k) { memcpy(buf + 16, "FGHIJ67890", 10); mbedtls_sha256(buf, sizeof buf, row + 16, 0); }
+            sqlite3_prepare_v2(db, "INSERT INTO local_recovery(user_id, code_hash) VALUES(?, ?);", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)sam);
+            sqlite3_bind_blob(st, 2, row, sizeof row, SQLITE_STATIC);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+        }
+        sqlite3_close(db);
+
+        uint64_t step = (uint64_t)ocs_clock_wall_s() / OCD_TOTP_STEP_S;
+        char code[8], ticket[64], ticket2[64];
+        CHECK(web_signin("sam", "pw-sam", ch, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+        CHECK(oc_test_page_is(resp, "step") && ticket_of(resp, ticket, sizeof ticket));
+        CHECK(strstr(resp, "action=\"signin/verify\"") != NULL);
+        CHECK(web_verify(ticket, "000000", tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+        CHECK(oc_test_page_is(resp, "step") && oc_test_page_error(resp, "code-wrong") && strstr(resp, ticket) != NULL);
+        CHECK(strstr(resp, "action=\"verify\"") != NULL);
+        snprintf(code, sizeof code, "%06u", ocd_totp_code(secret, sizeof secret, step));
+        CHECK(web_verify(ticket, code, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+        uint64_t got = 0;
+        CHECK(token_auth(tok, ver, &got) == 0 && got == sam);
+        /* Spent: the ticket, and the code. */
+        CHECK(web_verify(ticket, code, tok, sizeof tok, resp, sizeof resp) == 400 && !tok[0]);
+        CHECK(web_signin("sam", "pw-sam", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket));
+        CHECK(web_verify(ticket, code, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+        /* A recovery code, as typed, works once. */
+        CHECK(web_verify(ticket, "abcde-12345", tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+        CHECK(web_signin("sam", "pw-sam", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket));
+        CHECK(web_verify(ticket, "ABCDE12345", tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+
+        /* Without the factor key no step is passed, whatever the code. */
+        ocd_dbwriter_set_factor_key(dbw2, NULL);
+        CHECK(web_signin("sam", "pw-sam", ch, tok, sizeof tok, resp, sizeof resp) == 200 &&
+              ticket_of(resp, ticket, sizeof ticket));
+        snprintf(code, sizeof code, "%06u", ocd_totp_code(secret, sizeof secret, step + 1));
+        CHECK(web_verify(ticket, code, tok, sizeof tok, resp, sizeof resp) == 500 && !tok[0]);
+        ocd_dbwriter_set_factor_key(dbw2, fkey);
+
+        /* A sign-in waiting at its step when the password changes is no longer good. */
+        char stale[64];
+        CHECK(web_signin("sam", "pw-sam", ch, tok, sizeof tok, resp, sizeof resp) == 200 &&
+              ticket_of(resp, stale, sizeof stale));
+
+        /* The password page asks for the step too, and changes nothing until it
+         * is passed: the next step's code finishes it. */
+        CHECK(web_call("POST", "/account/password", GOOD_ORIGIN, FORM,
+                       "username=sam&current=pw-sam&password=thunder-cobalt-orchard&confirm=thunder-cobalt-orchard", resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "step") && ticket_of(resp, ticket2, sizeof ticket2));
+        CHECK(strstr(resp, "action=\"../signin/verify\"") != NULL);
+        CHECK(web_signin("sam", "thunder-cobalt-orchard", ch, tok, sizeof tok, resp, sizeof resp) == 200 &&
+              !ticket_of(resp, ticket, sizeof ticket));                   /* not changed yet */
+        snprintf(code, sizeof code, "%06u", ocd_totp_code(secret, sizeof secret, step + 1));
+        CHECK(web_verify(ticket2, code, NULL, 0, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_result(resp, "password-changed"));
+        CHECK(web_verify(stale, "FGHIJ67890", tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+        CHECK(web_signin("sam", "thunder-cobalt-orchard", ch, tok, sizeof tok, resp, sizeof resp) == 200 &&
+              ticket_of(resp, ticket, sizeof ticket));
+
+        /* Five wrong codes and the ticket is gone (the step that changed the
+         * password cleared the account's count of wrong ones). */
+        for (int i = 0; i < 4; i++)
+            CHECK(web_verify(ticket, "111111", tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(web_verify(ticket, "111111", tok, sizeof tok, resp, sizeof resp) == 400);
+        CHECK(web_verify(ticket, "111111", tok, sizeof tok, resp, sizeof resp) == 400);
+    }
+
+    /* Setting the step up, and turning it off (AUTH.md §8.6): the password, then a
+     * key and its QR code; the first code turns it on and hands out recovery
+     * codes, once; from then on a sign-in asks for a code; a code turns it off. */
+    {
+        char ticket[64], key[64], code[8], codes[256], one[16];
+        CHECK(web_call("GET", "/account/security", NULL, NULL, NULL, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "security-signin") && strstr(resp, "name=\"password\"") != NULL);
+        CHECK(strstr(resp, "Content-Security-Policy: ") && strstr(resp, "script-src") == NULL);   /* contract: CSP */
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM,
+                       "username=kim&password=wrong", resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "security-signin") && oc_test_page_error(resp, "bad-credentials") &&
+              !ticket_of(resp, ticket, sizeof ticket));
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM,
+                       "username=kim&password=pw-kim", resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "security-setup") && ticket_of(resp, ticket, sizeof ticket) &&
+              between(resp, "<code>", "</code>", key, sizeof key));
+        CHECK(strstr(resp, "<svg class=\"qr\"") != NULL && strstr(resp, "<path fill=\"black\" d=\"M") != NULL);   /* contract: the QR code's markup */
+        uint8_t secret[OCD_TOTP_SECRET_LEN];
+        CHECK(base32_bytes(key, secret, sizeof secret) == sizeof secret);
+        /* Not on until its first code: a sign-in is not asked for one yet. */
+        CHECK(web_signin("kim", "pw-kim", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+        char body[256];
+        snprintf(body, sizeof body, "ticket=%s&action=confirm&code=000000", ticket);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "security-confirm") && oc_test_page_error(resp, "code-wrong") &&
+              strstr(resp, "value=\"confirm\"") != NULL);
+        uint64_t step = (uint64_t)ocs_clock_wall_s() / OCD_TOTP_STEP_S;
+        snprintf(code, sizeof code, "%06u", ocd_totp_code(secret, sizeof secret, step));
+        snprintf(body, sizeof body, "ticket=%s&action=confirm&code=%s", ticket, code);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_result(resp, "step-on"));
+        CHECK(between(resp, "<pre id=\"codes\">", "</pre>", codes, sizeof codes));
+        int lines = 0;
+        for (const char *q = codes; *q; q++) lines += *q == '\n';
+        CHECK(lines == 10 && strlen(codes) == 10 * 12);
+        {   /* Saved as a file the page holds -- the same codes -- or copied by
+             * the one script it runs, named by its hash. */
+            char href[1024], want[512], sri[80];
+            size_t o = 0;
+            for (const char *q = codes; *q && o + 4 < sizeof want; q++)
+                o += (size_t)snprintf(want + o, sizeof want - o, *q == '\n' ? "%%0A" : "%c", *q);
+            CHECK(between(resp, "<a href=\"data:text/plain;charset=utf-8,", "\" download=\"openchime-recovery-codes.txt\">",
+                          href, sizeof href));
+            /* The file names whose codes they are, and ends with the codes. */
+            CHECK(strstr(href, "kim") != NULL);
+            CHECK(strlen(href) > strlen(want) && strcmp(href + strlen(href) - strlen(want), want) == 0);
+            CHECK(strstr(resp, "id=\"copy\" hidden") != NULL);   /* shown by its script, where it can copy */   /* contract: the page's markup */
+            CHECK(strstr(resp, "script-src 'self'") != NULL);   /* contract: CSP */
+            CHECK(between(resp, "<script src=\"../codes.js\" integrity=\"", "\"", sri, sizeof sri));
+            CHECK(web_call("GET", "/codes.js", NULL, NULL, NULL, resp, sizeof resp) == 200);
+            const char *js = strstr(resp, "\r\n\r\n");
+            CHECK(js != NULL && strstr(js, "navigator.clipboard") != NULL);
+            if (js) {
+                uint8_t h[32]; char got[80]; size_t ol = 0;
+                js += 4;
+                mbedtls_sha256((const unsigned char *)js, strlen(js), h, 0);
+                memcpy(got, "sha256-", 7);
+                mbedtls_base64_encode((unsigned char *)got + 7, sizeof got - 7, &ol, h, sizeof h);
+                got[7 + ol] = '\0';
+                CHECK(strcmp(got, sri) == 0);
+            }
+        }
+        snprintf(one, sizeof one, "%.11s", codes);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 400);
+        /* Now a sign-in asks, and a recovery code it handed out works. */
+        CHECK(web_signin("kim", "pw-kim", ch, tok, sizeof tok, resp, sizeof resp) == 200 &&
+              ticket_of(resp, ticket, sizeof ticket));
+        CHECK(web_verify(ticket, one, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+        /* On: the page offers to turn it off, with a code -- the next step's. */
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM,
+                       "username=kim&password=pw-kim", resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "security-on") && strstr(resp, "value=\"remove\"") != NULL &&
+              ticket_of(resp, ticket, sizeof ticket));
+        snprintf(code, sizeof code, "%06u", ocd_totp_code(secret, sizeof secret, step + 1));
+        snprintf(body, sizeof body, "ticket=%s&action=remove&code=%s", ticket, code);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_result(resp, "step-off"));
+        {   /* nothing of it is left: no secret, no recovery codes */
+            sqlite3 *db = NULL;
+            CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+            sqlite3_busy_timeout(db, 5000);
+            sqlite3_stmt *st = NULL;
+            sqlite3_prepare_v2(db, "SELECT (SELECT COUNT(*) FROM local_totp t JOIN users u ON u.id=t.user_id "
+                                   "         WHERE u.subject='local:kim'),"
+                                   "       (SELECT COUNT(*) FROM local_recovery r JOIN users u ON u.id=r.user_id "
+                                   "         WHERE u.subject='local:kim');", -1, &st, NULL);
+            CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 0 && sqlite3_column_int(st, 1) == 0);
+            sqlite3_finalize(st);
+            sqlite3_close(db);
+        }
+        CHECK(web_signin("kim", "pw-kim", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+
+        /* Required: an account with no step signs in only once it has one. Off:
+         * no step is asked, and the page is closed. */
+        ocd_dbwriter_set_local_mfa(dbw2, OCD_MFA_REQUIRED);
+        CHECK(web_signin("kim", "pw-kim", ch, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+        CHECK(oc_test_page_error(resp, "step-required"));
+        ocd_dbwriter_set_local_mfa(dbw2, OCD_MFA_OFF);
+        CHECK(web_call("GET", "/account/security", NULL, NULL, NULL, resp, sizeof resp) == 404);
+        CHECK(web_signin("sam", "thunder-cobalt-orchard", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+        ocd_dbwriter_set_local_mfa(dbw2, OCD_MFA_OPTIONAL);
+    }
+
+    /* Passkeys (AUTH.md §8.6), on the workspace's trusted name only: added on the
+     * security page once a code allows it, then answering a sign-in's step --
+     * once per signature, and never off that name. */
+    {
+        ocd_netloop_set_passkey_names("web.test");
+        char ticket[64], challenge[64], body[16000], b64[2000], b64b[4000];
+        {   /* Pia: TOTP on, with one recovery code */
+            uint8_t secret[OCD_TOTP_SECRET_LEN], sealed[OCD_TOTP_SEALED_LEN], row[48], buf[26];
+            memset(secret, 0x44, sizeof secret);
+            CHECK(ocd_factor_seal(fkey, pia, secret, sealed) == 0);
+            memset(row, 0x45, 16);
+            memcpy(buf, row, 16); memcpy(buf + 16, "KLMNP23456", 10);
+            mbedtls_sha256(buf, sizeof buf, row + 16, 0);
+            sqlite3 *db = NULL;
+            CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+            sqlite3_busy_timeout(db, 5000);
+            sqlite3_stmt *st = NULL;
+            sqlite3_prepare_v2(db, "INSERT INTO local_totp(user_id, secret, confirmed_at_ms) VALUES(?, ?, 1);", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)pia);
+            sqlite3_bind_blob(st, 2, sealed, sizeof sealed, SQLITE_STATIC);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+            sqlite3_prepare_v2(db, "INSERT INTO local_recovery(user_id, code_hash) VALUES(?, ?);", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)pia);
+            sqlite3_bind_blob(st, 2, row, sizeof row, SQLITE_STATIC);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+            sqlite3_close(db);
+        }
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM,
+                       "username=pia&password=pw-pia", resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "security-on") && strstr(resp, "value=\"passkey\"") != NULL &&
+              ticket_of(resp, ticket, sizeof ticket));
+        /* A wrong code allows nothing; nor does a ticket no code allowed. */
+        snprintf(body, sizeof body, "ticket=%s&action=passkey&code=000000", ticket);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(!oc_test_page_is(resp, "security-passkey") && strstr(resp, "data-mode=\"create\"") == NULL &&
+              oc_test_page_error(resp, "code-wrong"));
+        snprintf(body, sizeof body, "ticket=%s&action=passkey_add&pk_cd=e30&pk_att=oA", ticket);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 400);
+        snprintf(body, sizeof body, "ticket=%s&action=passkey&code=KLMNP23456", ticket);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket) && between(resp, "data-challenge=\"", "\"", challenge, sizeof challenge));
+        CHECK(oc_test_page_is(resp, "security-passkey") && strstr(resp, "data-rp=\"web.test\"") &&
+              strstr(resp, "data-mode=\"create\""));
+        CHECK(strstr(resp, "script-src 'self'") != NULL);   /* contract: CSP */
+        char sri[80];
+        CHECK(between(resp, "integrity=\"", "\"", sri, sizeof sri));
+        static char pkpage[32768];
+        snprintf(pkpage, sizeof pkpage, "%s", resp);
+        wa_key k;
+        CHECK(wa_key_new(&k, 0x5a) == 0);
+        uint8_t auth[512], att[800], sig[128];
+        char cd[512];
+        size_t al = wa_auth(&k, "web.test", 0x41, 1, auth);
+        size_t atl = wa_attestation(auth, al, att);
+        size_t cdl = wa_client(cd, sizeof cd, "webauthn.create", challenge, "https://web.test");
+        ocd_base64url_encode((const uint8_t *)cd, cdl, b64);
+        ocd_base64url_encode(att, atl, b64b);
+        snprintf(body, sizeof body, "ticket=%s&action=passkey_add&pk_cd=%s&pk_att=%s", ticket, b64, b64b);
+        CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_result(resp, "passkey-added"));
+
+        /* The script the page named -- at the path it names, from where the page
+         * is -- and the hash it named it by. */
+        char src[128], url[192];
+        CHECK(between(pkpage, "<script src=\"", "\"", src, sizeof src));
+        CHECK(page_ref("/account/security", src, url, sizeof url) == 0);
+        CHECK(web_call("GET", url, NULL, NULL, NULL, resp, sizeof resp) == 200);
+        {
+            const char *js = strstr(resp, "\r\n\r\n");
+            uint8_t h[32]; char want[80]; size_t ol = 0;
+            CHECK(js != NULL);
+            if (js) {
+                js += 4;
+                mbedtls_sha256((const unsigned char *)js, strlen(js), h, 0);
+                memcpy(want, "sha256-", 7);
+                mbedtls_base64_encode((unsigned char *)want + 7, sizeof want - 7, &ol, h, sizeof h);
+                CHECK(strcmp(want, sri) == 0);
+            }
+        }
+
+        /* Sign in: the step offers the passkey -- its script found from /signin
+         * and, after a wrong code, from /signin/verify -- and it answers. */
+        CHECK(web_signin("pia", "pw-pia", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(between(resp, "<script src=\"", "\"", src, sizeof src) && page_ref("/signin", src, url, sizeof url) == 0);
+        CHECK(ticket_of(resp, ticket, sizeof ticket));
+        CHECK(web_verify(ticket, "000000", tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(between(resp, "<script src=\"", "\"", src, sizeof src) && page_ref("/signin/verify", src, url, sizeof url) == 0);
+        CHECK(web_call("GET", url, NULL, NULL, NULL, pkpage, sizeof pkpage) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket) && strstr(resp, "id=\"passkey\"") != NULL &&
+              between(resp, "data-challenge=\"", "\"", challenge, sizeof challenge));
+        k.count = 1;
+        al = wa_auth(&k, "web.test", 0x05, 0, auth);
+        cdl = wa_client(cd, sizeof cd, "webauthn.get", challenge, "https://web.test");
+        size_t sl = wa_sign(&k, auth, al, cd, cdl, sig, sizeof sig);
+        char cid[64], ecd[800], ead[200], esig[200];
+        ocd_base64url_encode(k.id, sizeof k.id, cid);
+        ocd_base64url_encode((const uint8_t *)cd, cdl, ecd);
+        ocd_base64url_encode(auth, al, ead);
+        ocd_base64url_encode(sig, sl, esig);
+        snprintf(body, sizeof body, "ticket=%s&code=&pk_cred=%s&pk_cd=%s&pk_ad=%s&pk_sig=%s", ticket, cid, ecd, ead, esig);
+        CHECK(web_call("POST", "/signin/verify", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 303);
+        CHECK(token_of(resp, tok, sizeof tok) && tok[0]);
+        /* The same answer again, against a new ceremony: refused (its challenge,
+         * and its counter, are spent). */
+        CHECK(web_signin("pia", "pw-pia", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket));
+        snprintf(body, sizeof body, "ticket=%s&code=&pk_cred=%s&pk_cd=%s&pk_ad=%s&pk_sig=%s", ticket, cid, ecd, ead, esig);
+        CHECK(web_call("POST", "/signin/verify", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "step") && oc_test_page_error(resp, "code-wrong"));
+
+        /* A passkey stored for another name does not answer here, even within a
+         * ceremony this name's passkey opened. */
+        {
+            wa_key o;
+            CHECK(wa_key_new(&o, 0x6c) == 0);
+            uint8_t ocose[200];
+            size_t ocl = wa_cose(&o, ocose);
+            sqlite3 *db = NULL;
+            CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+            sqlite3_busy_timeout(db, 5000);
+            sqlite3_stmt *st = NULL;
+            sqlite3_prepare_v2(db, "INSERT INTO webauthn_credentials(user_id, cred_id, cose_key, rp_id, created_at_ms) "
+                                   "VALUES(?, ?, ?, 'other.test', 1);", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)pia);
+            sqlite3_bind_blob(st, 2, o.id, sizeof o.id, SQLITE_STATIC);
+            sqlite3_bind_blob(st, 3, ocose, (int)ocl, SQLITE_STATIC);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+            CHECK(web_signin("pia", "pw-pia", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+            CHECK(ticket_of(resp, ticket, sizeof ticket) && between(resp, "data-challenge=\"", "\"", challenge, sizeof challenge));
+            CHECK(strstr(resp, "data-creds=\"") != NULL);
+            o.count = 3;
+            al = wa_auth(&o, "web.test", 0x05, 0, auth);
+            cdl = wa_client(cd, sizeof cd, "webauthn.get", challenge, "https://web.test");
+            sl = wa_sign(&o, auth, al, cd, cdl, sig, sizeof sig);
+            char ocid[64];
+            ocd_base64url_encode(o.id, sizeof o.id, ocid);
+            ocd_base64url_encode((const uint8_t *)cd, cdl, ecd);
+            ocd_base64url_encode(auth, al, ead);
+            ocd_base64url_encode(sig, sl, esig);
+            snprintf(body, sizeof body, "ticket=%s&code=&pk_cred=%s&pk_cd=%s&pk_ad=%s&pk_sig=%s", ticket, ocid, ecd, ead, esig);
+            CHECK(web_call("POST", "/signin/verify", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+            CHECK(sqlite3_exec(db, "DELETE FROM webauthn_credentials WHERE rp_id='other.test';", NULL, NULL, NULL) == SQLITE_OK);
+            wa_key_free(&o);
+            CHECK(sqlite3_exec(db, "UPDATE webauthn_credentials SET rp_id='other.test';", NULL, NULL, NULL) == SQLITE_OK);
+            CHECK(web_signin("pia", "pw-pia", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+            CHECK(ticket_of(resp, ticket, sizeof ticket) && strstr(resp, "id=\"passkey\"") == NULL);
+            k.count = 9;
+            al = wa_auth(&k, "web.test", 0x05, 0, auth);
+            cdl = wa_client(cd, sizeof cd, "webauthn.get", challenge, "https://web.test");
+            sl = wa_sign(&k, auth, al, cd, cdl, sig, sizeof sig);
+            ocd_base64url_encode((const uint8_t *)cd, cdl, ecd);
+            ocd_base64url_encode(auth, al, ead);
+            ocd_base64url_encode(sig, sl, esig);
+            snprintf(body, sizeof body, "ticket=%s&code=&pk_cred=%s&pk_cd=%s&pk_ad=%s&pk_sig=%s", ticket, cid, ecd, ead, esig);
+            CHECK(web_call("POST", "/signin/verify", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+            CHECK(sqlite3_exec(db, "UPDATE webauthn_credentials SET rp_id='web.test';", NULL, NULL, NULL) == SQLITE_OK);
+            sqlite3_close(db);
+        }
+        /* Changed while serving, the names are read whole: with an adopted name
+         * listed first, the one asked at still offers its passkey. */
+        ocd_netloop_set_passkey_names("acme.example.net,web.test");
+        CHECK(web_signin("pia", "pw-pia", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket) && strstr(resp, "id=\"passkey\"") != NULL);
+        /* Another trusted name than the one asked at: none is offered. */
+        ocd_netloop_set_passkey_names("other.test");
+        CHECK(web_signin("pia", "pw-pia", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket) && strstr(resp, "id=\"passkey\"") == NULL);
+        /* Off the trusted name -- the tunnel's, a self-signed daemon's -- none is offered. */
+        ocd_netloop_set_passkey_names("");
+        CHECK(web_signin("pia", "pw-pia", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+        CHECK(ticket_of(resp, ticket, sizeof ticket) && oc_test_page_is(resp, "step") &&
+              strstr(resp, "id=\"passkey\"") == NULL);
+        CHECK(strstr(resp, "Content-Security-Policy: ") && strstr(resp, "script-src") == NULL);   /* contract: CSP */
+        /* Turning the step off takes the passkeys with it. */
+        {
+            uint8_t psecret[OCD_TOTP_SECRET_LEN];
+            memset(psecret, 0x44, sizeof psecret);
+            char pcode[8];
+            snprintf(pcode, sizeof pcode, "%06u", ocd_totp_code(psecret, sizeof psecret, (uint64_t)ocs_clock_wall_s() / OCD_TOTP_STEP_S));
+            CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM,
+                           "username=pia&password=pw-pia", resp, sizeof resp) == 200 && ticket_of(resp, ticket, sizeof ticket));
+            snprintf(body, sizeof body, "ticket=%s&action=remove&code=%s", ticket, pcode);
+            CHECK(web_call("POST", "/account/security", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+            CHECK(oc_test_page_result(resp, "step-off"));
+            sqlite3 *db = NULL;
+            CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+            sqlite3_busy_timeout(db, 5000);
+            sqlite3_stmt *st = NULL;
+            sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM webauthn_credentials;", -1, &st, NULL);
+            CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 0);
+            sqlite3_finalize(st);
+            sqlite3_close(db);
+        }
+        wa_key_free(&k);
+    }
+
+    /* The reset page (AUTH.md §2): the link's form; the new password, set once. */
+    {
+        uint8_t raw[32], hash[32];
+        char hex[65], body[256], path[128];
+        for (int i = 0; i < 32; i++) raw[i] = (uint8_t)(0x90 + i);
+        for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", raw[i]);
+        mbedtls_sha256(raw, sizeof raw, hash, 0);
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(db, "INSERT INTO credential_resets(token_hash, user_id, created_by, created_at_ms, "
+                               "expires_at_ms) SELECT ?, id, id, 1, 9000000000000 FROM users WHERE subject='local:pat';",
+                           -1, &st, NULL);
+        sqlite3_bind_blob(st, 1, hash, sizeof hash, SQLITE_STATIC);
+        CHECK(sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) == 1);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        snprintf(path, sizeof path, "/account/reset?t=%s", hex);
+        CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "reset") && strstr(resp, hex) != NULL);
+        CHECK(web_call("GET", "/account/reset?t=short", NULL, NULL, NULL, resp, sizeof resp) == 400);
+        snprintf(body, sizeof body, "t=%s&password=ember-glacier-saffron&confirm=pw-other", hex);
+        CHECK(web_call("POST", "/account/reset", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "reset") && oc_test_page_error(resp, "pw-mismatch"));
+        snprintf(body, sizeof body, "t=%s&password=ember-glacier-saffron&confirm=ember-glacier-saffron", hex);
+        CHECK(web_call("POST", "/account/reset", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "reset-done") && oc_test_page_result(resp, "password-set"));
+        CHECK(web_signin("pat", "ember-glacier-saffron", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+        CHECK(web_call("POST", "/account/reset", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        /* Spent: said of the reset, which was a link here and is a code typed on
+         * the sign-in card elsewhere -- so its sentence (the one place it is
+         * checked, by its constant) must be true of both. */
+        CHECK(oc_test_page_is(resp, "reset") && oc_test_page_error(resp, "reset-spent"));
+        CHECK(strstr(ocd_page_err_text(OCD_PERR_RESET_SPENT), "link") == NULL);
+    }
+
+    /* A reset's new password may not be built on the account's username, as at
+     * sign-up and on a change (AUTH.md §2). Only the writer knows whose reset it
+     * is; refused, the token is not spent. A name of four or more characters,
+     * since shorter ones are not checked. */
+    {
+        uint8_t raw[32], hash[32];
+        char hex[65], body[256];
+        for (int i = 0; i < 32; i++) raw[i] = (uint8_t)(0xD0 + i);
+        for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", raw[i]);
+        mbedtls_sha256(raw, sizeof raw, hash, 0);
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 5000);
+        CHECK(sqlite3_exec(db, "INSERT INTO users(subject, display_name, created_at_ms) "
+                               "VALUES('local:petra', 'petra', 1);", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(db, "INSERT INTO credential_resets(token_hash, user_id, created_by, created_at_ms, "
+                               "expires_at_ms) SELECT ?, id, id, 1, 9000000000000 FROM users WHERE subject='local:petra';",
+                           -1, &st, NULL);
+        sqlite3_bind_blob(st, 1, hash, sizeof hash, SQLITE_STATIC);
+        CHECK(sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) == 1);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        snprintf(body, sizeof body, "t=%s&password=petra-ember-glacier&confirm=petra-ember-glacier", hex);
+        CHECK(web_call("POST", "/account/reset", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "reset") && oc_test_page_error(resp, "pw-personal") && strstr(resp, hex) != NULL);
+        /* Not spent: the same token takes a good password. */
+        snprintf(body, sizeof body, "t=%s&password=quartz-meadow-lantern&confirm=quartz-meadow-lantern", hex);
+        CHECK(web_call("POST", "/account/reset", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "reset-done") && oc_test_page_result(resp, "password-set"));
+    }
+
+    /* Opened by the person's own client, the reset page carries its sign-in and,
+     * the password set, goes on to it; a redirect not a sign-in's is no link. */
+    {
+        uint8_t raw[32], hash[32];
+        char hex[65], body[512], path[400], loc[400];
+        for (int i = 0; i < 32; i++) raw[i] = (uint8_t)(0xb0 + i);
+        for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", raw[i]);
+        mbedtls_sha256(raw, sizeof raw, hash, 0);
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open(tpath("itest_web.db"), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(db, "INSERT INTO credential_resets(token_hash, user_id, created_by, created_at_ms, "
+                               "expires_at_ms) SELECT ?, id, id, 1, 9000000000000 FROM users WHERE subject='local:pat';",
+                           -1, &st, NULL);
+        sqlite3_bind_blob(st, 1, hash, sizeof hash, SQLITE_STATIC);
+        CHECK(sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) == 1);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        snprintf(path, sizeof path, "/account/reset?t=%s&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s",
+                 hex, ch);
+        CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "reset") && strstr(resp, "name=\"redirect_uri\" value=\"http://127.0.0.1:5/cb\"") != NULL &&   /* contract: the page's markup */
+              strstr(resp, "name=\"nonce\"") != NULL);
+        snprintf(path, sizeof path, "/account/reset?t=%s&redirect_uri=https%%3A%%2F%%2Fevil.example%%2Fcb&nonce=%s",
+                 hex, ch);
+        CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 400);
+        snprintf(path, sizeof path, "/account/reset?t=%s&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb", hex);
+        CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 400);
+        snprintf(body, sizeof body, "t=%s&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s"
+                 "&password=orbit-pebble-canyon&confirm=orbit-pebble-canyon", hex, ch);
+        CHECK(web_call("POST", "/account/reset", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 303);
+        snprintf(loc, sizeof loc, "Location: ../signin?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&set=1\r\n",
+                 ch);
+        CHECK(strstr(resp, loc) != NULL);
+        snprintf(path, sizeof path, "/signin?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&set=1", ch);
+        CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "signin") && oc_test_page_result(resp, "password-set"));
+        CHECK(web_signin("pat", "orbit-pebble-canyon", ch, tok, sizeof tok, resp, sizeof resp) == 303 && tok[0]);
+        /* The code again, as a client sends it: spent, and said so without
+         * calling it a link. */
+        CHECK(web_call("POST", "/account/reset", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_error(resp, "reset-spent"));
+    }
+
+    /* The per-account limiter stands in front of the page as of the frame. */
+    for (int i = 0; i < 5; i++)
+        CHECK(web_signin("zed", "wrong", ch, tok, sizeof tok, resp, sizeof resp) == 200);
+    CHECK(web_signin("zed", "pw-zed", ch, tok, sizeof tok, resp, sizeof resp) == 429 && !tok[0]);
+    CHECK(oc_test_page_error(resp, "rate-limited"));
+
+    db_unlink("itest_web.db");
+    own_end(&own);
+}
+
+/* --- device codes (AUTH.md §8.11) -------------------------------------------- */
+
+/* AUTH_DEVICE_BEGIN on `a`: 0 with the codes, else the ERROR's code. */
+static int device_begin(client *a, const char *challenge, char *dcode, size_t dcap, char *ucode, size_t ucap,
+                        unsigned *interval, unsigned *expires, char *path, size_t pcap) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth_device_begin b = { ocw_slice_str("local"), ocw_slice_str(challenge) };
+    if (ocw_encode_auth_device_begin(&w, OCW_PROTOCOL_VERSION, &b) != OCW_OK || send_frame(a, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame_raw(a, &hdr, &p) != 0) return -1;
+    if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&p, &e) == OCW_OK ? e.code : -1; }
+    ocw_auth_device d;
+    if (hdr.msg_type != OCW_MSG_AUTH_DEVICE || ocw_decode_auth_device(&p, &d) != OCW_OK) return -1;
+    snprintf(dcode, dcap, "%.*s", (int)d.device_code.len, (const char *)d.device_code.ptr);
+    snprintf(ucode, ucap, "%.*s", (int)d.user_code.len, (const char *)d.user_code.ptr);
+    snprintf(path, pcap, "%.*s", (int)d.verification_path.len, (const char *)d.verification_path.ptr);
+    *interval = d.interval_s; *expires = d.expires_in_s;
+    return 0;
+}
+
+/* AUTH_DEVICE_POLL: 0 with the token, else the ERROR's code (its message in `why`). */
+static int device_poll(client *a, const char *dcode, char *tok, size_t cap, char *why, size_t wcap) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth_device_poll dp = { ocw_slice_str(dcode) };
+    if (ocw_encode_auth_device_poll(&w, OCW_PROTOCOL_VERSION, &dp) != OCW_OK || send_frame(a, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame_raw(a, &hdr, &p) != 0) return -1;
+    if (hdr.msg_type == OCW_MSG_ERROR) {
+        ocw_error e;
+        if (ocw_decode_error(&p, &e) != OCW_OK) return -1;
+        if (why) snprintf(why, wcap, "%.*s", (int)e.message.len, (const char *)e.message.ptr);
+        return e.code;
+    }
+    ocw_auth_device_token t;
+    if (hdr.msg_type != OCW_MSG_AUTH_DEVICE_TOKEN || ocw_decode_auth_device_token(&p, &t) != OCW_OK) return -1;
+    snprintf(tok, cap, "%.*s", (int)t.token.len, (const char *)t.token.ptr);
+    return 0;
+}
+
+/* The interval a SLOW_DOWN names, in seconds: the number in its message (the
+ * code is the contract; the number is the one fact the message carries).
+ * -1 if it names none. */
+static int slow_interval(const char *why) {
+    const char *d = why;
+    while (*d && (*d < '0' || *d > '9')) d++;
+    return *d ? atoi(d) : -1;
+}
+
+/* A poll before the terminal is let in: still waiting, or told to slow down
+ * to `slower` seconds. */
+static int poll_waiting(int rc, const char *why, int slower) {
+    return rc == OCW_ERR_AUTH_PENDING || (rc == OCW_ERR_AUTH_SLOW_DOWN && slow_interval(why) == slower);
+}
+
+static int user_code_shape(const char *u) {
+    if (strlen(u) != 9 || u[4] != '-') return 0;
+    for (int i = 0; i < 9; i++) if (i != 4 && !strchr("BCDFGHJKLMNPQRSTVWXZ", u[i])) return 0;
+    return 1;
+}
+
+/* A daemon of its own for device codes, knob off; `ttl` the codes' life (0 the
+ * default). */
+struct dev_daemon { daemon_t d; uint64_t dee; };
+static int dev_daemon_start(struct dev_daemon *d, uint64_t ttl) {
+    memset(d, 0, sizeof *d);
+    ocd_netloop_set_device_ttl_ms(ttl);   /* read when the loop starts */
+    if (own_begin(&d->d, "itest_dev.db") != 0) return -1;
+    d->dee = ocd_dbwriter_register_local(d->d.dbw, "dee", "pw-dee", OCW_ROLE_MEMBER, PW_KIB);
+    return d->dee ? 0 : -1;
+}
+static void dev_daemon_stop(struct dev_daemon *d) {
+    ocd_netloop_set_device_ttl_ms(0);
+    own_end(&d->d);
+}
+
+
+/* A demo workspace's sign-up (AUTH.md §8.12): central's invite opens a page
+ * that asks for a name and nothing else, says what the demo is and links its
+ * terms; the name is checked; and the visitor goes on signed in, to an account
+ * no password opens. */
+static void test_demo_signup(void) {
+    /* The run's own values, put back at the end: the suites after this one in
+     * the same process run in development mode (tests/test/main.c). */
+    static const char *const ENV[] = { "OPENCHIME_MODE", "OPENCHIME_AUTH", "OPENCHIME_ENROLL_URL",
+                                       "OPENCHIME_DEV_TEST_HOOKS", "OPENCHIME_DEV_CALL_MAX" };
+    char saved[5][256];
+    int had[5];
+    for (int i = 0; i < 5; i++) {
+        const char *v = getenv(ENV[i]);
+        had[i] = v != NULL;
+        snprintf(saved[i], sizeof saved[i], "%s", v ? v : "");
+    }
+    setenv("OPENCHIME_MODE", "demo", 1);
+    setenv("OPENCHIME_AUTH", "local,relay", 1);
+    setenv("OPENCHIME_ENROLL_URL", "https://central.example", 1);
+    unsetenv("OPENCHIME_DEV_TEST_HOOKS");   /* development mode's alone */
+    unsetenv("OPENCHIME_DEV_CALL_MAX");
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_demo.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) { own_end(&own); return; }
+    ocd_dbwriter_set_demo(dbw2, 1);
+    oc_issuer is;
+    CHECK(oc_issuer_init(&is, "oc-itest-demo") == 0);
+    const char *ISS = "https://central.example", *AUD = "ws_demo";
+    CHECK(ocd_dbwriter_configure_oidc(dbw2, ISS, AUD, is.pem, ISS) == 0);
+    CHECK(ocd_dbwriter_register_local(dbw2, "dana", "pw-dana", OCW_ROLE_OWNER, PW_KIB) != 0);
+    char kid[OCD_JWT_THUMBPRINT_LEN + 1], hdr[200], pay[512], inv[2048];
+    CHECK(ocd_jwt_key_thumbprint(is.pem, strlen(is.pem) + 1, kid) == 0);
+    snprintf(hdr, sizeof hdr, "{\"alg\":\"ES256\",\"typ\":\"" OCD_JWT_DEMO_INVITE_TYP "\",\"kid\":\"%s\"}", kid);
+    unsigned long long now = (unsigned long long)ocs_clock_wall_s();
+    snprintf(pay, sizeof pay, "{\"iss\":\"%s\",\"aud\":\"%s\",\"iat\":%llu,\"exp\":%llu,\"jti\":\"it-1\",\"role\":\"member\"}",
+             ISS, AUD, now - 5, now + 895);
+    CHECK(oc_issuer_mint(&is, hdr, pay, inv) > 0);
+    ocd_netloop_set_demo_terms("https://openchime.example/demo/terms");
+
+    char resp[16384], tok[2048], body[4096], path[2560];
+    char ver[OCA_SIGNIN_VERIFIER_LEN + 1], ch[OCA_SIGNIN_CHALLENGE_LEN + 1];
+    CHECK(oca_signin_verifier(ver, ch) == 0);
+    snprintf(path, sizeof path, "/signin?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s", ch, inv);
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "signup") && !oc_test_page_any_error(resp));
+    /* contract: the page's markup -- one field, no password, the terms and the time left */
+    CHECK(strstr(resp, "name=\"name\"") != NULL && strstr(resp, "type=\"password\"") == NULL);
+    CHECK(strstr(resp, "name=\"username\"") == NULL);
+    CHECK(strstr(resp, "href=\"https://openchime.example/demo/terms\"") != NULL);   /* OPENCHIME_DEMO_TERMS_URL, not central's origin */
+    /* With no OPENCHIME_DEMO_TERMS_URL, the terms are named without a link. */
+    ocd_netloop_set_demo_terms(NULL);
+    {
+        static char r2[16384];
+        CHECK(web_call("GET", path, NULL, NULL, NULL, r2, sizeof r2) == 200);
+        CHECK(strstr(r2, "data-oc-demo-terms") != NULL && strstr(r2, "/demo/terms") == NULL);
+    }
+    CHECK(strstr(resp, "data-oc-demo-terms") != NULL);
+    CHECK(strstr(resp, "00:00 UTC (in ") != NULL);   /* contract: the time left, which the page computes */
+    CHECK(strstr(resp, "rel=\"prefetch\" href=\"/app/openchime.wasm\"") != NULL);   /* contract: HTML */
+    /* contract: CSP -- the prefetch from this origin, and still no script */
+    CHECK(strstr(resp, "Content-Security-Policy: default-src 'self'") != NULL);   /* contract: CSP */
+    CHECK(strstr(resp, "script-src 'none'") != NULL);   /* contract: CSP */
+    CHECK(strstr(resp, "form-action 'self' http://127.0.0.1:5") != NULL);   /* contract: CSP */
+
+    /* The name: given, not too long, printable, and not one of those who run it. */
+    static const struct { const char *name, *err; } BAD[] = {
+        { "%20%20", "name-empty" },
+        { "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name-long" },
+        { "Ada%01", "name-chars" },
+        { "openchime%20demo", "name-reserved" },
+        { "%20DANA", "name-reserved" },
+    };
+    for (size_t i = 0; i < sizeof BAD / sizeof *BAD; i++) {
+        snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s&name=%s",
+                 ch, inv, BAD[i].name);
+        CHECK(web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "signup") && oc_test_page_error(resp, BAD[i].err));
+    }
+    /* Refused names spent nothing: the same invite goes on, signed in. */
+    snprintf(body, sizeof body, "redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A5%%2Fcb&nonce=%s&invite=%s"
+             "&name=Ada%%20Lovelace", ch, inv);
+    CHECK(web_call("POST", "/signup", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 303);
+    CHECK(token_of(resp, tok, sizeof tok));
+    uint64_t ada = 0;
+    CHECK(token_auth(tok, ver, &ada) == 0 && ada != 0);
+
+    /* Named as given, with a username made from the name; no password opens it. */
+    char user[128] = "";
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        CHECK(sqlite3_open(tpath("itest_demo.db"), &db) == SQLITE_OK);
+        sqlite3_prepare_v2(db, "SELECT substr(subject, 7) FROM users WHERE display_name='Ada Lovelace';", -1, &st, NULL);
+        if (sqlite3_step(st) == SQLITE_ROW) snprintf(user, sizeof user, "%s", (const char *)sqlite3_column_text(st, 0));
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+    }
+    CHECK(strncmp(user, "adalovelace-", 12) == 0 && strlen(user) == 16);
+    CHECK(web_signin(user, "", ch, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+    CHECK(web_signin(user, "Ada%20Lovelace", ch, tok, sizeof tok, resp, sizeof resp) == 200 && !tok[0]);
+
+    oc_issuer_free(&is);
+    db_unlink("itest_demo.db");
+    for (int i = 0; i < 5; i++) {
+        if (had[i]) setenv(ENV[i], saved[i], 1);
+        else unsetenv(ENV[i]);
+    }
+    char cfgerr[128];
+    ocd_config_load(cfgerr, sizeof cfgerr);
+    own_end(&own);
+}
+
+/* A terminal signs in with a code: asked for on the protocol, entered and
+ * approved on the /device page, collected by a poll, presented on AUTH. */
+static void test_device_signin(void) {
+    struct dev_daemon d;
+    CHECK(dev_daemon_start(&d, 0) == 0);
+    char ver[OCA_SIGNIN_VERIFIER_LEN + 1], ch[OCA_SIGNIN_CHALLENGE_LEN + 1];
+    CHECK(oca_signin_verifier(ver, ch) == 0);
+    char dcode[64], ucode[16], vpath[32], tok[2048], why[64], resp[16384], body[512], path[160];
+    unsigned interval = 0, expires = 0;
+
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    CHECK(device_begin(&a, ch, dcode, sizeof dcode, ucode, sizeof ucode, &interval, &expires, vpath, sizeof vpath) == 0);
+    CHECK(strlen(dcode) == OCD_DEVICE_CODE_LEN && user_code_shape(ucode) && strcmp(vpath, "/device") == 0);
+    CHECK(interval == 5 && expires == 600);
+    /* Not yet; and a poll sooner than the interval makes it longer. */
+    CHECK(device_poll(&a, dcode, tok, sizeof tok, why, sizeof why) == OCW_ERR_AUTH_PENDING);
+    CHECK(device_poll(&a, dcode, tok, sizeof tok, why, sizeof why) == OCW_ERR_AUTH_SLOW_DOWN);
+    CHECK(slow_interval(why) == 10);
+    /* The code a person sees does not collect the token. */
+    CHECK(device_poll(&a, ucode, tok, sizeof tok, why, sizeof why) == OCW_ERR_AUTH_EXPIRED);
+
+    /* The page: a form for the code; then, for the code -- typed in lower case,
+     * without its dash -- who is asking and from where. */
+    CHECK(web_call("GET", "/device", NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "device-code") && strstr(resp, "name=\"code\""));
+    CHECK(strstr(resp, "Content-Security-Policy: default-src 'none'"));   /* contract: CSP */
+    char typed[16];
+    snprintf(typed, sizeof typed, "%.4s%.4s", ucode, ucode + 5);
+    for (char *t = typed; *t; t++) *t = (char)(*t - 'A' + 'a');
+    snprintf(path, sizeof path, "/device?code=%s", typed);
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "device-confirm") && strstr(resp, ucode) && strstr(resp, "127.0.0.1"));
+    /* Approve: a wrong password shows the form again; the right one signs the
+     * terminal in, and its next poll collects the token. */
+    snprintf(body, sizeof body, "code=%s&username=dee&password=wrong&action=approve", ucode);
+    CHECK(web_call("POST", "/device", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "device-confirm") && oc_test_page_error(resp, "bad-credentials") &&
+          strstr(resp, "127.0.0.1"));
+    CHECK(poll_waiting(device_poll(&a, dcode, tok, sizeof tok, why, sizeof why), why, 15));
+    snprintf(body, sizeof body, "code=%s&username=dee&password=pw-dee&action=approve", ucode);
+    CHECK(web_call("POST", "/device", NULL, FORM, body, resp, sizeof resp) == 403);   /* Origin */
+    CHECK(web_call("POST", "/device", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "device-done") && oc_test_page_result(resp, "approved"));
+    CHECK(device_poll(&a, dcode, tok, sizeof tok, why, sizeof why) == 0 && tok[0]);
+    CHECK(device_poll(&a, dcode, tok + 1024, sizeof tok - 1024, why, sizeof why) == OCW_ERR_AUTH_EXPIRED);   /* once */
+    client_close(&a);
+    uint64_t uid = 0;
+    CHECK(token_auth(tok, "not-the-verifier-of-this-challenge-at-all", &uid) == OCW_ERR_AUTH_INVALID_TOKEN);
+    CHECK(token_auth(tok, ver, &uid) == 0 && uid == d.dee);
+
+    /* With a second step, approving takes the code as well (AUTH.md §8.6): the
+     * right password shows the step page, and the terminal is signed in only
+     * once its code is in. */
+    {
+        uint8_t fkey[OCD_FACTOR_KEY_LEN], secret[OCD_TOTP_SECRET_LEN], sealed[OCD_TOTP_SEALED_LEN];
+        memset(fkey, 0x6b, sizeof fkey);
+        memset(secret, 0x21, sizeof secret);
+        ocd_dbwriter_set_factor_key(d.d.dbw, fkey);
+        CHECK(ocd_factor_seal(fkey, d.dee, secret, sealed) == 0);
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open(tpath("itest_dev.db"), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(db, "INSERT INTO local_totp(user_id, secret, confirmed_at_ms) VALUES(?, ?, 1);", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)d.dee);
+        sqlite3_bind_blob(st, 2, sealed, sizeof sealed, SQLITE_STATIC);
+        CHECK(sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        client s2;
+        CHECK(seam_open(&s2) == 0 && do_handshake(&s2) == 0);
+        CHECK(device_begin(&s2, ch, dcode, sizeof dcode, ucode, sizeof ucode, &interval, &expires, vpath, sizeof vpath) == 0);
+        snprintf(body, sizeof body, "code=%s&username=dee&password=pw-dee&action=approve", ucode);
+        CHECK(web_call("POST", "/device", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+        char ticket[64], code[8];
+        CHECK(oc_test_page_is(resp, "step") && ticket_of(resp, ticket, sizeof ticket));
+        CHECK(strstr(resp, "action=\"signin/verify\"") != NULL);
+        CHECK(poll_waiting(device_poll(&s2, dcode, tok, sizeof tok, why, sizeof why), why, 15));
+        snprintf(code, sizeof code, "%06u", ocd_totp_code(secret, sizeof secret, (uint64_t)ocs_clock_wall_s() / OCD_TOTP_STEP_S));
+        CHECK(web_verify(ticket, code, NULL, 0, resp, sizeof resp) == 200);
+        CHECK(oc_test_page_is(resp, "device-done") && oc_test_page_result(resp, "approved"));
+        /* Approved: the next poll collects it, however soon (devicecodes.c). */
+        CHECK(device_poll(&s2, dcode, tok, sizeof tok, why, sizeof why) == 0 && tok[0]);
+        CHECK(token_auth(tok, ver, &uid) == 0 && uid == d.dee);
+        client_close(&s2);
+        sqlite3_open(tpath("itest_dev.db"), &db);
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_exec(db, "DELETE FROM local_totp;", NULL, NULL, NULL);
+        sqlite3_close(db);
+    }
+
+    /* "That wasn't me": the terminal is told, once. */
+    client b;
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+    CHECK(device_begin(&b, ch, dcode, sizeof dcode, ucode, sizeof ucode, &interval, &expires, vpath, sizeof vpath) == 0);
+    snprintf(body, sizeof body, "code=%s&action=deny", ucode);
+    CHECK(web_call("POST", "/device", GOOD_ORIGIN, FORM, body, resp, sizeof resp) == 200);
+    CHECK(oc_test_page_is(resp, "device-done") && oc_test_page_result(resp, "denied"));
+    CHECK(device_poll(&b, dcode, tok, sizeof tok, why, sizeof why) == OCW_ERR_AUTH_DENIED);
+    CHECK(device_poll(&b, dcode, tok, sizeof tok, why, sizeof why) == OCW_ERR_AUTH_EXPIRED);
+    /* One source keeps at most five waiting. */
+    for (int i = 0; i < 5; i++)
+        CHECK(device_begin(&b, ch, dcode, sizeof dcode, ucode, sizeof ucode, &interval, &expires, vpath, sizeof vpath) == 0);
+    CHECK(device_begin(&b, ch, dcode, sizeof dcode, ucode, sizeof ucode, &interval, &expires, vpath, sizeof vpath) ==
+          OCW_ERR_AUTH_RATE_LIMITED);
+    client_close(&b);
+    /* Codes cannot be walked: ten wrong lookups a minute, then refused. */
+    for (int i = 0; i < 10; i++)
+        CHECK(web_call("GET", "/device?code=BBBB-BBBB", NULL, NULL, NULL, resp, sizeof resp) == 200 &&
+              oc_test_page_is(resp, "device-code") && oc_test_page_error(resp, "device-unknown"));
+    CHECK(web_call("GET", "/device?code=BBBB-BBBB", NULL, NULL, NULL, resp, sizeof resp) == 429);
+    CHECK(oc_test_page_error(resp, "device-limited"));
+    dev_daemon_stop(&d);
+
+    /* A code's life runs out: alive inside it, then the loop's clock is
+     * advanced past it. */
+    const uint64_t life = 3000;
+    CHECK(dev_daemon_start(&d, life) == 0);
+    client e;
+    CHECK(seam_open(&e) == 0 && do_handshake(&e) == 0);
+    CHECK(device_begin(&e, ch, dcode, sizeof dcode, ucode, sizeof ucode, &interval, &expires, vpath, sizeof vpath) == 0);
+    snprintf(path, sizeof path, "/device?code=%s", ucode);
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200 &&
+          oc_test_page_is(resp, "device-confirm"));                       /* alive, inside its life */
+    ocs_clock_advance(life + 200);                                        /* its life passes */
+    CHECK(device_poll(&e, dcode, tok, sizeof tok, why, sizeof why) == OCW_ERR_AUTH_EXPIRED);
+    CHECK(web_call("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 200 &&
+          oc_test_page_error(resp, "device-unknown"));
+    client_close(&e);
+    dev_daemon_stop(&d);
+}
+/* Voice input absent (REQ-300): it is not offered, a segment is refused, and the
+ * rest of the daemon serves on -- the chunks and end of the refused segment are
+ * not an error of their own. */
+static void voice_input_refused(client *a, uint8_t tag) {
+    CHECK(g_auth_stt == 0 && g_auth_stt_max_ms == 0);
+    uint16_t code = 0;
+    stt_send(a, 1, OCW_STT_MODE_PTT, OCD_DEFAULT_CHANNEL, 0, tag, 1600, 1, 1);
+    CHECK(stt_await(a, 1, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_STT_UNAVAILABLE);
+    uint8_t buf[128];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0};
+    s.channel_id = OCD_DEFAULT_CHANNEL;
+    memset(s.idem, tag + 1, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("typed instead");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(a, buf, w.len) == 0);
+    int acked = 0;
+    for (int i = 0; i < 20 && !acked; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(a, &hdr, &p) == 0);
+        acked = hdr.msg_type == OCW_MSG_SEND_ACK;
+    }
+    CHECK(acked);
+}
+
+/* Voice input and read-aloud absent, on a daemon of their own. Voice input
+ * turned off by the operator, or with no engine -- which is how a daemon whose
+ * recognizer data is missing or does not match runs (main.c hands the loop
+ * none); each is the configuration the loop is started with. Read-aloud not
+ * running (READ-ALOUD.md §6): with no engine set -- the way the test build
+ * stands in for a daemon built without it, which refuses through the same code
+ * -- a message's speech and a voice's preview are each refused TTS_UNAVAILABLE,
+ * naming the message asked about (0 for the preview), and the connection stays
+ * open: the next request on it is answered. */
+static void test_voice_input_absent(void) {
+    setenv("OPENCHIME_STT", "0", 1);
+    ocd_netloop_set_tts(NULL);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_absent.db") == 0);
+    if (own.dbw) CHECK(ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    voice_input_refused(&a, 0x71);   /* turned off by the operator */
+    client_close(&a);
+
+    /* Read-aloud, on a connection of its own. */
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t mid = say_something(&a, OCD_DEFAULT_CHANNEL, "Nobody will hear this.", 0x73);
+    CHECK(mid != 0);
+    /* Each refusal names what was asked for. */
+    for (int k = 0; k < 2; k++) {
+        uint8_t buf[128];
+        ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        if (k == 0) {
+            ocw_audio_get ag = { mid };
+            CHECK(ocw_encode_audio_get(&w, OCW_PROTOCOL_VERSION, &ag) == OCW_OK);
+        } else {
+            ocw_voice_preview_get vp = { ocw_slice_str("test-voice-f") };
+            CHECK(ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &vp) == OCW_OK);
+        }
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        CHECK(hdr.msg_type == OCW_MSG_ERROR);
+        ocw_error e;
+        CHECK(ocw_decode_error(&p, &e) == OCW_OK);
+        CHECK(e.code == OCW_ERR_TTS_UNAVAILABLE && !e.fatal && e.context.len == 8);
+        uint64_t named = 0;
+        for (size_t i = 0; e.context.len == 8 && i < 8; i++) named = named << 8 | e.context.ptr[i];
+        CHECK(named == (k == 0 ? mid : 0));
+    }
+    /* And by the helpers a listener uses, asked again on the same connection. */
+    uint16_t code = 0;
+    CHECK(fetch_audio(&a, mid, NULL, &code) == 0 && code == OCW_ERR_TTS_UNAVAILABLE);
+    CHECK(fetch_preview(&a, "test-voice-f", NULL, &code) == 0 && code == OCW_ERR_TTS_UNAVAILABLE);
+    /* Still open: the next request is answered. */
+    CHECK(say_something(&a, OCD_DEFAULT_CHANNEL, "Typed instead.", 0x74) != 0);
+    client_close(&a);
+
+    /* No engine, the setting on: the loop started again with that. */
+    unsetenv("OPENCHIME_STT");
+    ocd_netloop_set_stt(NULL);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    ocd_netloop_seam_stop(own.t);
+    own.t = own.dbw ? ocd_netloop_seam_start(own.dbw) : NULL;
+    CHECK(own.t != NULL);
+    client b;
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&b) == 0);
+    CHECK(do_auth(&b, "alice", "pw-alice", &ua) == 0);
+    voice_input_refused(&b, 0x75);
+    client_close(&b);
+
+    ocd_netloop_set_stt(&STUB_STT);
+    ocd_netloop_set_tts(&STUB_TTS);
+    own_end(&own);
+}
+
+/* The export of a video message over the wire (ARCH-135). Off -- the setting
+ * off, or on in a daemon without the codecs, which is how the test build stands
+ * in for one built without EXPORT=1 -- it is not offered and EXPORT_GET is
+ * refused EXPORT_UNAVAILABLE, naming the attachment, with the connection kept.
+ * On, with the stub codecs: EXPORT_INFO, EXPORT_CHUNKs and EXPORT_END carry
+ * exactly the copy the worker stored, and asked again it is served from the
+ * cache. Its own daemon and database each time. */
+static uint64_t read_export(client *c, uint64_t aid, uint8_t **bytes, uint16_t *code) {
+    ocw_header hdr;
+    ocw_rbuf p;
+    *code = 0;
+    if (bytes) *bytes = NULL;
+    do {
+        if (read_frame(c, &hdr, &p) != 0) return 0;
+    } while (hdr.msg_type == OCW_MSG_BROADCAST);
+    if (hdr.msg_type == OCW_MSG_ERROR) {
+        ocw_error e;
+        CHECK(ocw_decode_error(&p, &e) == OCW_OK);
+        CHECK(!e.fatal && e.context.len == 8);
+        uint64_t named = 0;
+        for (size_t i = 0; e.context.len == 8 && i < 8; i++) named = named << 8 | e.context.ptr[i];
+        CHECK(named == aid);
+        *code = e.code;
+        return 0;
+    }
+    CHECK(hdr.msg_type == OCW_MSG_EXPORT_INFO);
+    ocw_export_info ei;
+    CHECK(ocw_decode_export_info(&p, &ei) == OCW_OK && ei.attachment_id == aid);
+    uint8_t *all = malloc(ei.total_size ? ei.total_size : 1);
+    uint64_t got = 0;
+    uint32_t seq = 0;
+    for (;;) {
+        CHECK(read_frame(c, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_EXPORT_END) {
+            ocw_export_end ee;
+            CHECK(ocw_decode_export_end(&p, &ee) == OCW_OK && ee.attachment_id == aid);
+            break;
+        }
+        CHECK(hdr.msg_type == OCW_MSG_EXPORT_CHUNK);
+        ocw_export_chunk ec;
+        CHECK(ocw_decode_export_chunk(&p, &ec) == OCW_OK && ec.attachment_id == aid && ec.seq == seq++);
+        if (all && got + ec.data.len <= ei.total_size) memcpy(all + got, ec.data.ptr, ec.data.len);
+        got += ec.data.len;
+    }
+    CHECK(got == ei.total_size);
+    if (bytes) *bytes = all; else free(all);
+    return got;
+}
+
+/* The copies the daemon has recorded. */
+static int export_rows(sqlite3 *db) {
+    sqlite3_stmt *st = NULL;
+    int rows = -1;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM exported_video;", -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) rows = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    return rows;
+}
+
+static uint64_t fetch_export(client *c, uint64_t aid, uint8_t **bytes, uint16_t *code) {
+    uint8_t buf[64];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_export_get eg = { aid };
+    CHECK(ocw_encode_export_get(&w, OCW_PROTOCOL_VERSION, &eg) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    return read_export(c, aid, bytes, code);
+}
+
+/* mode 0: setting off; 1: setting on, no codecs; 2: on, the stub codecs. */
+static void export_wire(int mode) {
+    setenv("OPENCHIME_H264_EXPORT", mode ? "on" : "off", 1);
+    ocd_netloop_set_export(mode == 2 ? &ocd_export_stub_codecs : NULL);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);   /* the setting, as the daemon reads it at start */
+    daemon_t own;
+    CHECK(daemon_start(&own, "itest_export.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    CHECK(dbw2 != NULL);
+    if (!dbw2) { ocd_netloop_set_export(NULL); unsetenv("OPENCHIME_H264_EXPORT"); return; }
+    g_d = &own;
+    uint64_t alice_id = ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    CHECK(alice_id != 0);
+
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(g_auth_export == (mode == 2));
+    uint64_t mid = say_something(&a, OCD_DEFAULT_CHANNEL, "A clip.", 0x75);
+    CHECK(mid != 0);
+
+    /* A video message: its row, its media row and its bytes, put in place. */
+    const uint64_t aid = 0x5150;
+    size_t len = 0;
+    uint8_t *src = NULL;
+    {
+        ocm_mp4_writer *mw = ocm_mp4_writer_open(320, 240);
+        uint8_t v[64], au[24];
+        memset(v, 0x5A, sizeof v);
+        memset(au, 0x6B, sizeof au);
+        for (int i = 0; i < 12; i++) {
+            ocm_mp4_write_video(mw, v, sizeof v, (int64_t)i * 33333, i == 0);
+            ocm_mp4_write_audio(mw, au, sizeof au, 960);
+        }
+        uint32_t ms;
+        CHECK(ocm_mp4_writer_finish(mw, &src, &len, &ms) == 0);
+    }
+    char blobs[700];
+    snprintf(blobs, sizeof blobs, "%s/blobs", tpath("data"));
+    ocd_blobstore *bs = ocd_blobstore_open(blobs, NULL);
+    CHECK(bs != NULL);
+    if (bs && src) {
+        ocd_blob_writer *bw = ocd_blob_put_begin(bs, "0000000000005150", len);
+        CHECK(bw && ocd_blob_put_chunk(bw, src, len) == 0 && ocd_blob_put_commit(bw) == 0);
+    }
+    free(src);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(tpath("itest_export.db"), &db) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    char sql[600];
+    snprintf(sql, sizeof sql,
+             "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, filename, mime, size,"
+             " sha256, created_at_ms) VALUES(%llu, %d, %llu, %llu, '0000000000005150', 'v.mp4', 'video/mp4', %zu, x'00', 1);"
+             "INSERT INTO attachment_media(attachment_id, kind, duration_ms, width, height, poster_id, created_at_ms)"
+             " VALUES(%llu, 1, 400, 320, 240, NULL, 1);",
+             (unsigned long long)aid, OCD_DEFAULT_CHANNEL, (unsigned long long)mid, (unsigned long long)alice_id, len,
+             (unsigned long long)aid);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+
+    uint16_t code = 0;
+    if (mode != 2) {
+        /* Refused by name, and the connection kept: the next request is answered. */
+        CHECK(fetch_export(&a, aid, NULL, &code) == 0 && code == OCW_ERR_EXPORT_UNAVAILABLE);
+        CHECK(say_something(&a, OCD_DEFAULT_CHANNEL, "Still here.", 0x76) != 0);
+    } else {
+        uint8_t *got = NULL;
+        uint64_t n = fetch_export(&a, aid, &got, &code);
+        CHECK(n > 0 && code == 0);
+        /* The bytes are the copy the worker stored, under its key. */
+        char key[OCD_EXPORT_KEY_MAX];
+        ocd_export_copy_key(&ocd_export_stub_codecs, aid, key, sizeof key);
+        uint64_t stored = 0;
+        ocd_blob_reader *rd = bs ? ocd_blob_get_begin(bs, key, &stored) : NULL;
+        CHECK(rd && stored == n);
+        uint8_t *want = malloc(n ? n : 1);
+        uint64_t at = 0;
+        long k;
+        while (rd && want && at < n && (k = ocd_blob_get_chunk(rd, want + at, n - at)) > 0) at += (uint64_t)k;
+        if (rd) ocd_blob_get_close(rd);
+        CHECK(got && want && at == n && memcmp(got, want, n) == 0);
+        free(want);
+        /* Asked again, the same copy, from the cache once its row is written. */
+        ocd_netloop_seam_pump(own.t);          /* the row, written */
+        CHECK(export_rows(db) == 1);
+        uint8_t *again = NULL;
+        CHECK(fetch_export(&a, aid, &again, &code) == n && code == 0 && again && memcmp(again, got, n) == 0);
+        free(again);
+        free(got);
+        /* A message that is not a video, and one that does not exist. */
+        CHECK(fetch_export(&a, 0x9999, NULL, &code) == 0 && code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    }
+    sqlite3_close(db);
+    if (bs) ocd_blobstore_close(bs);
+    client_close(&a);
+    daemon_stop(&own);
+    g_d = NULL;
+    ocd_netloop_set_export(NULL);
+    unsetenv("OPENCHIME_H264_EXPORT");
+}
+static void test_export_off(void)       { export_wire(0); }   /* the setting off */
+static void test_export_no_codecs(void) { export_wire(1); }   /* on, no codecs */
+static void test_export_stub(void)      { export_wire(2); }   /* on, the stub codecs */
+
+/* Summaries over the wire (REQ-310, ARCH-116): the "summarize" capability is
+ * told only when the worker is wired; a SUMMARIZE is built by the worker (a stub
+ * model here) and answered with SUMMARY; asked again it comes from the store
+ * without the model; an edit purges it and the next request builds again; with
+ * no worker the answer is UNAVAILABLE. Its own daemon and database, so the
+ * shared one's channel history does not enter the summary. */
+/* The stub model. `during`, when set, is what happens while its next run is
+ * under way -- the model busy, as a real one is for minutes -- done once, on
+ * this thread, from inside the run; after it, a run whose request was
+ * cancelled meanwhile stops at the gate, as a real one does at its next pause. */
+typedef struct {
+    int    calls;
+    int    stopped;                 /* runs that stopped at the gate */
+    void (*during)(void *ctx);
+    void  *ctx;
+} sum_stub;
+/* The stub model's overview, as summary_doc_ok expects it back. */
+#define STUB_OVERVIEW "The ship date was set."
+static void *sstub_open(void *ctx, char *err, size_t cap) { (void)err; (void)cap; return ctx; }
+static void sstub_close(void *h) { (void)h; }
+static int sstub_run(void *h, const char *system, const char *user, const char *grammar, int max_out,
+                     ocd_sum_gate_fn gate, void *gctx, char **out, ocd_sum_run_stats *st, char *err, size_t cap) {
+    (void)system; (void)user; (void)max_out; (void)err; (void)cap;
+    sum_stub *s = h;
+    s->calls++;
+    if (s->during) {
+        void (*during)(void *) = s->during;
+        s->during = NULL;
+        during(s->ctx);
+        if (gate && gate(gctx)) { s->stopped++; return -1; }
+    }
+    if (st) memset(st, 0, sizeof *st);
+    *out = strdup(grammar && strstr(grammar, "note ::=")   /* contract: the summary grammar's rule name */
+                  ? "- [1] decision | Shipping | " STUB_OVERVIEW "\n"
+                  : "Overview: [1] " STUB_OVERVIEW "\n## Shipping\n[1] " STUB_OVERVIEW "\n- [1] Ship on Friday\n");
+    return 0;
+}
+static int sq_cpu(void *c, uint64_t *b, uint64_t *t) { (void)c; static uint64_t n; n += 100; *b = 0; *t = n; return 0; }
+static int sq_mem(void *c, uint64_t *m) { (void)c; *m = 1u << 20; return 0; }
+static int sq_net(void *c, uint64_t *n) { (void)c; *n = 0; return 0; }
+static uint64_t sq_now(void *c) { (void)c; static uint64_t t; t += OCD_SUM_LOAD_SAMPLE_MS; return t; }
+static ocd_dbwriter *g_sum_dbw;
+static int sq_store(void *ctx, const ocd_sum_answer *a, ocd_sum_new *nodes, int n) {
+    (void)ctx;
+    return ocd_dbwriter_sum_store(g_sum_dbw, a, nodes, n);
+}
+static int sq_take(void *ctx, int64_t row) {
+    (void)ctx;
+    return ocd_dbwriter_sum_take(g_sum_dbw, row);
+}
+
+/* The requests in the summary queue a connection watches: none once the writer
+ * has taken a DETACH, or a closed connection's drop. -1 if unread. */
+static int sum_watched(void) {
+    sqlite3 *db = NULL;
+    int watched = -1;
+    if (sqlite3_open_v2(tpath("itest_sum.db"), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM summary_requests WHERE conn_id<>0;", -1, &st, NULL) ==
+                SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+            watched = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return watched;
+}
+/* The queue's rows, the notices, and the notices not yet seen. */
+static void sum_counts(int *left, int *notices, int *unseen) {
+    sqlite3 *ndb = NULL;
+    if (sqlite3_open_v2(tpath("itest_sum.db"), &ndb, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *ns = NULL;
+        if (sqlite3_prepare_v2(ndb, "SELECT (SELECT COUNT(*) FROM summary_requests), (SELECT COUNT(*) FROM "
+                                    "summary_notices), (SELECT COUNT(*) FROM summary_notices WHERE seen_at_ms IS "
+                                    "NULL);", -1, &ns, NULL) == SQLITE_OK && sqlite3_step(ns) == SQLITE_ROW) {
+            *left = sqlite3_column_int(ns, 0);
+            *notices = sqlite3_column_int(ns, 1);
+            *unseen = sqlite3_column_int(ns, 2);
+        }
+        sqlite3_finalize(ns);
+    }
+    sqlite3_close(ndb);
+}
+
+/* A SUMMARY's body for the one message the stub summarizes: summary.overview
+ * the stub's own words, one poster with an id, a count of one, and a source. */
+static int summary_doc_ok(const char *body) {
+    oct_json d;
+    if (oct_json_parse(&d, body, strlen(body)) != 0) return 0;
+    char text[256] = "";
+    uint64_t count = 0;
+    int sum = oct_json_get(&d, 0, "summary");
+    int ov = sum >= 0 ? oct_json_get(&d, sum, "overview") : -1;
+    int po = oct_json_get(&d, 0, "posters"), ct = oct_json_get(&d, 0, "count"), so = oct_json_get(&d, 0, "sources");
+    int ok = ov >= 0 && oct_json_get_str(&d, ov, "text", text, sizeof text) == 0 &&
+             strcmp(text, STUB_OVERVIEW) == 0 &&
+             po >= 0 && d.t[po].type == JSMN_ARRAY && d.t[po].size == 1 && oct_json_get(&d, po + 1, "id") >= 0 &&
+             ct >= 0 && oct_json_u64(&d, ct, &count) == 0 && count == 1 &&
+             so >= 0 && d.t[so].type == JSMN_OBJECT && d.t[so].size >= 1;
+    oct_json_free(&d);
+    return ok;
+}
+
+/* The rows of the summary queue (summary_requests): -1 if unread. */
+static int sum_rows(void) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *st = NULL;
+    int rows = -1;
+    if (sqlite3_open_v2(tpath("itest_sum.db"), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM summary_requests;", -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+        rows = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return rows;
+}
+
+/* What a test does on connection `c` while the model builds (sum_stub's
+ * `during`): `frame` sent, if given (`sent` 1 when it was); the connection
+ * closed, with `close_it`; the SUMMARY_QUEUED for `queued_req` read, if not 0,
+ * its position in `queued_pos` (-1 when none came); each request in `cancel`
+ * cancelled in turn, and its SUMMARY read, `cancelled` 1 when that said
+ * CANCELLED (-1 when it said anything else, 0 when none came); then the queue's
+ * rows, and how many of them a connection watches. */
+typedef struct {
+    client        *c;
+    const uint8_t *frame;
+    size_t         len;
+    int            close_it;
+    uint32_t       queued_req;
+    uint32_t       cancel[2];
+    int            n_cancel;
+    int            sent, queued_pos, cancelled[2], rows, watched;
+} sum_meanwhile;
+
+static void sum_meanwhile_run(void *ctx) {
+    sum_meanwhile *m = ctx;
+    if (m->frame) m->sent = send_frame(m->c, m->frame, m->len) == 0;
+    if (m->close_it) client_close(m->c);
+    m->queued_pos = -1;
+    for (int i = 0; m->queued_req && i < 100 && m->queued_pos < 0; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(m->c, &hdr, &p) != 0) break;
+        ocw_summary_queued qq;
+        if (hdr.msg_type == OCW_MSG_SUMMARY_QUEUED && ocw_decode_summary_queued(&p, &qq) == OCW_OK &&
+            qq.req_id == m->queued_req)
+            m->queued_pos = qq.position;
+    }
+    for (int k = 0; k < m->n_cancel; k++) {
+        uint8_t buf[64];
+        ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_summary_req cr = { m->cancel[k] };
+        if (ocw_encode_summary_req(&w, OCW_PROTOCOL_VERSION, OCW_MSG_SUMMARY_CANCEL, &cr) != OCW_OK ||
+            send_frame(m->c, buf, w.len) != 0) continue;
+        for (int i = 0; i < 100 && !m->cancelled[k]; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            ocw_summary sm;
+            if (read_frame(m->c, &hdr, &p) != 0) break;
+            if (hdr.msg_type == OCW_MSG_SUMMARY && ocw_decode_summary(&p, &sm) == OCW_OK && sm.req_id == m->cancel[k])
+                m->cancelled[k] = sm.status == OCW_SUM_CANCELLED ? 1 : -1;
+        }
+    }
+    m->rows = sum_rows();
+    m->watched = sum_watched();
+}
+
+/* One step of the summary worker, here: the oldest request built, with
+ * whatever the stub does meanwhile. A read inside it does not step the worker
+ * again (seam_work). 1 when it built one. */
+static int sum_step(ocd_sum_worker *wk) {
+    g_in_sum_step = 1;
+    int r = ocd_sum_worker_step(wk, ocs_clock_mono_ms());
+    g_in_sum_step = 0;
+    return r;
+}
+
+static int summarize_await(client *c, uint32_t req, uint8_t scope, ocw_summary *out, char *body, size_t cap) {
+    uint8_t buf[128];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, scope, 0, 0 };
+    if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &sm) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    for (int i = 0; i < 50; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type != OCW_MSG_SUMMARY) continue;
+        if (ocw_decode_summary(&p, out) != OCW_OK || out->req_id != req) return -1;
+        snprintf(body, cap, "%.*s", (int)out->body.len, (const char *)out->body.ptr);
+        return 0;
+    }
+    return -1;
+}
+
+static void test_summaries(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_sum.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    CHECK(dbw2 != NULL);
+    if (!dbw2) { own_end(&own); return; }
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    g_sum_dbw = dbw2;
+    sum_stub stub = {0};
+    static ocd_sum_engine eng;
+    eng.ctx = &stub; eng.version = "stub"; eng.open = sstub_open; eng.close = sstub_close; eng.run = sstub_run;
+    static ocd_sum_probe quiet = { sq_cpu, sq_mem, sq_net, sq_now, NULL };
+    ocd_sum_worker_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    static char sum_db[700];   /* the worker keeps the pointer: a buffer of its own */
+    snprintf(sum_db, sizeof sum_db, "%s", tpath("itest_sum.db"));
+    cfg.db_path = sum_db;
+    cfg.engine = &eng;
+    cfg.probe = &quiet;
+    cfg.sink.store = sq_store;
+    cfg.sink.take = sq_take;
+    char err[256] = "";
+    /* Without its thread: stepped when a read finds nothing waiting (seam_work),
+     * or by the test, where what happens while it builds is the point. */
+    ocd_sum_worker *wk = ocd_sum_worker_new(&cfg, err, sizeof err);
+    CHECK(wk != NULL);
+    ocd_netloop_set_summary(wk);
+    g_sum_wk = wk;
+
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(g_auth_summarize == 1);
+
+    /* One message to summarize. */
+    uint8_t buf[256];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0};
+    s.channel_id = OCD_DEFAULT_CHANNEL;
+    memset(s.idem, 0x5a, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("We ship on Friday.");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    uint64_t mid = 0;
+    for (int i = 0; i < 20 && !mid; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) { ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK); mid = ack.message_id; }
+    }
+    CHECK(mid != 0);
+
+    ocw_summary sm;
+    char body[4096];
+    CHECK(summarize_await(&a, 7, OCW_SUM_WEEK, &sm, body, sizeof body) == 0);
+    CHECK(sm.status == OCW_SUM_OK && sm.summary_id != 0 && sm.end_ms > sm.start_ms);
+    /* One five-word message: the summary is its overview, never longer than it;
+     * one poster, one message counted, its source cited. Read as the document
+     * it is (sum_worker.c), not as text. */
+    CHECK(summary_doc_ok(body));
+    int calls = stub.calls;
+    CHECK(calls >= 1);
+    uint64_t first = sm.summary_id;
+
+    /* Again: from the store, the model not asked. */
+    CHECK(summarize_await(&a, 8, OCW_SUM_WEEK, &sm, body, sizeof body) == 0);
+    CHECK(sm.status == OCW_SUM_OK && sm.summary_id == first);
+    CHECK(stub.calls == calls);
+
+    /* An edit purges it; the next request builds again. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_edit e = { OCD_DEFAULT_CHANNEL, mid, ocw_slice_str("We ship on Monday.") };
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    int edited = 0;
+    for (int i = 0; i < 20 && !edited; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        edited = hdr.msg_type == OCW_MSG_MSG_EDITED;
+    }
+    CHECK(edited);
+    CHECK(summarize_await(&a, 9, OCW_SUM_WEEK, &sm, body, sizeof body) == 0);
+    CHECK(sm.status == OCW_SUM_OK && sm.summary_id != first);
+    CHECK(stub.calls > calls);
+
+    /* The queue (summary_requests): while the model is busy with one request,
+     * a second is told it has one ahead of it; then it is made, and told so,
+     * and answered. */
+    {
+        int c0 = stub.calls;
+        g_workers_held = 1;                    /* nothing is built until the test steps it */
+        /* A new message, so the first request needs the model and does not
+         * come whole from the store; both spans take it in. */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send s2 = {0};
+        s2.channel_id = OCD_DEFAULT_CHANNEL;
+        memset(s2.idem, 0x5b, OCW_IDEM_SIZE);
+        s2.body = ocw_slice_str("And the notes go out on Thursday.");
+        CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s2) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        uint64_t now_ms = ocs_clock_wall_ms();
+        ocw_summarize q1 = { 30, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull, now_ms + 86400000ull };
+        ocw_summarize q2 = { 31, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull + 1000, now_ms + 86400000ull };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q1) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        int saw1 = 0, made2 = 0, answered = 0;
+        for (int i = 0; i < 60 && !saw1; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a, &hdr, &p) != 0) break;
+            ocw_summary_queued qq;
+            if (hdr.msg_type == OCW_MSG_SUMMARY_QUEUED && ocw_decode_summary_queued(&p, &qq) == OCW_OK && qq.req_id == 30)
+                saw1 = 1;
+        }
+        g_workers_held = 0;
+        CHECK(saw1);
+        /* The first is being made: meanwhile the second is asked for, and waits
+         * behind it. */
+        uint8_t qb[128];
+        ocw_wbuf qw;
+        ocw_wbuf_init(&qw, qb, sizeof qb);
+        CHECK(ocw_encode_summarize(&qw, OCW_PROTOCOL_VERSION, &q2) == OCW_OK);
+        sum_meanwhile mw = { .c = &a, .frame = qb, .len = qw.len, .queued_req = 31 };
+        stub.during = sum_meanwhile_run; stub.ctx = &mw;
+        CHECK(sum_step(wk) == 1 && stub.calls != c0);
+        CHECK(mw.sent);
+        CHECK(mw.queued_pos == 1);
+        CHECK(mw.rows == 2);   /* the queue, as a table */
+        for (int i = 0; i < 200 && answered < 2; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a, &hdr, &p) != 0) break;
+            ocw_summary_queued qq;
+            ocw_summary sa;
+            if (hdr.msg_type == OCW_MSG_SUMMARY_QUEUED && ocw_decode_summary_queued(&p, &qq) == OCW_OK &&
+                qq.req_id == 31 && qq.position == 0)
+                made2 = 1;
+            if (hdr.msg_type == OCW_MSG_SUMMARY && ocw_decode_summary(&p, &sa) == OCW_OK &&
+                (sa.req_id == 30 || sa.req_id == 31) && sa.status == OCW_SUM_OK)
+                answered++;
+        }
+        CHECK(made2 && answered == 2);
+        CHECK(sum_rows() == 0);   /* answered: out of the queue */
+    }
+
+    /* Today and since yesterday are the reader's days, up to now. */
+    {
+        /* "Today" is the daemon's, read from its answer: a midnight (UTC, the
+         * reader's offset being 0) between the test's clock and the daemon's
+         * moves both bounds, never the facts -- a day's start, at most a day
+         * before the request and not after its answer. */
+        uint64_t day = 86400000ull, t0 = ocs_clock_wall_ms();
+        CHECK(summarize_await(&a, 40, OCW_SUM_TODAY, &sm, body, sizeof body) == 0);
+        uint64_t t1 = ocs_clock_wall_ms() + 1000u;
+        uint64_t today = sm.start_ms;
+        CHECK(sm.status == OCW_SUM_OK && today % day == 0 && today <= t1 && t0 < today + day + 1000u);
+        CHECK(sm.end_ms + 60000 > t0 && sm.end_ms <= t1 + 60000);
+        CHECK(summarize_await(&a, 41, OCW_SUM_DAILY, &sm, body, sizeof body) == 0);
+        uint64_t t2 = ocs_clock_wall_ms() + 1000u;
+        CHECK(sm.status == OCW_SUM_OK && sm.start_ms % day == 0 &&
+              (sm.start_ms == today - day || (sm.start_ms == today && today + day <= t2)));   /* or past midnight */
+        CHECK(sm.end_ms + 60000 > t0);
+    }
+
+    /* A summary is its asker's (SUMMARIES.md §5). One they stop watching goes
+     * on, and when made is told to every connection they have as a notice; it
+     * opens as it was made, is in Activity, and is told again at sign-in until
+     * seen. One cancelled -- waiting, or being made -- is answered CANCELLED,
+     * and leaves nothing behind. */
+    {
+        client a2;
+        CHECK(seam_open(&a2) == 0);
+        CHECK(do_handshake(&a2) == 0);
+        CHECK(do_auth(&a2, "alice", "pw-alice", &ua) == 0);
+        uint64_t now_ms = ocs_clock_wall_ms(), day = 86400000ull;
+        int c0 = stub.calls;
+        ocw_summarize q = { 50, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 3 * day, now_ms + day + 7 };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+        /* Being made: meanwhile the asker stops watching it. */
+        ocw_summary_req dr = { 50 };
+        uint8_t db_[64];
+        ocw_wbuf dw;
+        ocw_wbuf_init(&dw, db_, sizeof db_);
+        CHECK(ocw_encode_summary_req(&dw, OCW_PROTOCOL_VERSION, OCW_MSG_SUMMARY_DETACH, &dr) == OCW_OK);
+        sum_meanwhile mw = { .c = &a, .frame = db_, .len = dw.len };
+        stub.during = sum_meanwhile_run; stub.ctx = &mw;
+        CHECK(sum_step(wk) == 1 && stub.calls > c0);   /* being made */
+        CHECK(mw.sent);
+        /* The detach is the writer's before the model is done. */
+        CHECK(mw.watched == 0);
+        uint64_t notice = 0;
+        for (int i = 0; i < 200 && !notice; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a2, &hdr, &p) != 0) break;
+            ocw_summary_ready rd;
+            if (hdr.msg_type == OCW_MSG_SUMMARY_READY && ocw_decode_summary_ready(&p, &rd) == OCW_OK) {
+                CHECK(rd.status == OCW_SUM_OK && rd.channel_id == OCD_DEFAULT_CHANNEL && rd.scope == OCW_SUM_RANGE &&
+                      rd.start_ms == q.start_ms && rd.end_ms == q.end_ms && rd.made_at_ms > 0);
+                notice = rd.notice_id;
+            }
+        }
+        CHECK(notice != 0);
+        /* The asker's own connection is told too, and is not sent the summary. */
+        int told = 0, answered = 0;
+        for (int i = 0; i < 200 && !told; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a, &hdr, &p) != 0) break;
+            ocw_summary_ready rd;
+            ocw_summary sa;
+            if (hdr.msg_type == OCW_MSG_SUMMARY_READY && ocw_decode_summary_ready(&p, &rd) == OCW_OK)
+                told = rd.notice_id == notice;
+            if (hdr.msg_type == OCW_MSG_SUMMARY && ocw_decode_summary(&p, &sa) == OCW_OK && sa.req_id == 50) answered = 1;
+        }
+        CHECK(told && !answered);
+        /* Opened: the summary as it was made, and the notice seen. */
+        ocw_summary_open so = { 51, notice };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_summary_open(&w, OCW_PROTOCOL_VERSION, &so) == OCW_OK);
+        CHECK(send_frame(&a2, buf, w.len) == 0);
+        int opened = 0;
+        for (int i = 0; i < 100 && !opened; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a2, &hdr, &p) != 0) break;
+            if (hdr.msg_type == OCW_MSG_SUMMARY && ocw_decode_summary(&p, &sm) == OCW_OK && sm.req_id == 51) {
+                opened = sm.status == OCW_SUM_OK && sm.start_ms == q.start_ms &&
+                         memmem(sm.body.ptr, sm.body.len, "\"overview\"", 10) != NULL ? 1 : -1;
+            }
+        }
+        CHECK(opened == 1);
+        /* In Activity, as the notice. */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_list_activity(&w, OCW_PROTOCOL_VERSION, OCW_ACTF_INVOLVED) == OCW_OK);
+        CHECK(send_frame(&a2, buf, w.len) == 0);
+        int listed = 0, ended = 0;
+        for (int i = 0; i < 300 && !ended; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a2, &hdr, &p) != 0) break;
+            ocw_activity_entry ae;
+            if (hdr.msg_type == OCW_MSG_ACTIVITY_ENTRY && ocw_decode_activity_entry(&p, &ae) == OCW_OK &&
+                ae.kind == OCW_ACT_SUMMARY && ae.message_id == notice && ae.channel_id == OCD_DEFAULT_CHANNEL &&
+                ae.action == OCW_SUM_OK)
+                listed = 1;
+            ended = hdr.msg_type == OCW_MSG_ACTIVITY;
+        }
+        CHECK(listed && ended);
+        /* Another made unwatched, its connection then gone: told at the next
+         * sign-in, until dismissed. */
+        c0 = stub.calls;
+        ocw_summarize q2 = { 52, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 4 * day, now_ms + day + 7 };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q2) == OCW_OK);
+        CHECK(send_frame(&a2, buf, w.len) == 0);
+        sum_meanwhile gone = { .c = &a2, .close_it = 1 };   /* its connection closed while it is made */
+        stub.during = sum_meanwhile_run; stub.ctx = &gone;
+        CHECK(sum_step(wk) == 1 && stub.calls != c0);
+        CHECK(gone.watched == 0);
+        uint64_t notice2 = 0;
+        for (int i = 0; i < 200 && !notice2; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a, &hdr, &p) != 0) break;
+            ocw_summary_ready rd;
+            if (hdr.msg_type == OCW_MSG_SUMMARY_READY && ocw_decode_summary_ready(&p, &rd) == OCW_OK &&
+                rd.start_ms == q2.start_ms)
+                notice2 = rd.notice_id;
+        }
+        CHECK(notice2 != 0);
+        CHECK(seam_open(&a2) == 0);
+        CHECK(do_handshake(&a2) == 0);
+        CHECK(do_auth(&a2, "alice", "pw-alice", &ua) == 0);
+        int again = 0, again_first = 0;
+        for (int i = 0; i < 100 && !again; i++) {
+            ocw_header hdr;
+            ocw_rbuf p;
+            if (read_frame(&a2, &hdr, &p) != 0) break;
+            ocw_summary_ready rd;
+            if (hdr.msg_type == OCW_MSG_SUMMARY_READY && ocw_decode_summary_ready(&p, &rd) == OCW_OK) {
+                if (rd.notice_id == notice) again_first = 1;   /* opened: not told again */
+                again = rd.notice_id == notice2;
+            }
+        }
+        CHECK(again && !again_first);
+        ocw_summary_dismiss sd = { notice2 };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_summary_dismiss(&w, OCW_PROTOCOL_VERSION, &sd) == OCW_OK);
+        CHECK(send_frame(&a2, buf, w.len) == 0);
+        /* Cancelled while being made, and while waiting behind it. */
+        c0 = stub.calls;
+        int stopped = stub.stopped;
+        ocw_summarize q3 = { 60, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 5 * day, now_ms + day + 7 };
+        ocw_summarize q4 = { 61, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 6 * day, now_ms + day + 7 };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q3) == OCW_OK);
+        CHECK(send_frame(&a2, buf, w.len) == 0);
+        /* While the first is made: the second asked for, waiting behind it,
+         * then each cancelled, the waiting one first. */
+        uint8_t q4b[128];
+        ocw_wbuf q4w;
+        ocw_wbuf_init(&q4w, q4b, sizeof q4b);
+        CHECK(ocw_encode_summarize(&q4w, OCW_PROTOCOL_VERSION, &q4) == OCW_OK);
+        sum_meanwhile both = { .c = &a2, .frame = q4b, .len = q4w.len, .queued_req = 61, .cancel = { 61, 60 }, .n_cancel = 2 };
+        stub.during = sum_meanwhile_run; stub.ctx = &both;
+        CHECK(sum_step(wk) == 1 && stub.calls != c0);
+        CHECK(both.sent);
+        CHECK(both.queued_pos == 1);   /* waiting */
+        for (int k = 0; k < 2; k++) CHECK(both.cancelled[k] == 1);
+        /* The running one stopped at its next pause, the model done or not;
+         * the worker moves on, as a fresh request answered shows, and what was
+         * cancelled left no notice (below). */
+        CHECK(stub.stopped == stopped + 1);
+        CHECK(summarize_await(&a2, 62, OCW_SUM_TODAY, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_OK);
+        /* A summary given live is marked seen by a write of its own, after the
+         * SUMMARY is sent: run once what was outstanding has run. */
+        int left = -1, notices = -1, unseen = -1;
+        ocd_netloop_seam_pump(own.t);
+        sum_counts(&left, &notices, &unseen);
+        CHECK(left == 0);          /* cancelled: out of the queue */
+        CHECK(unseen == 0);        /* opened, dismissed, or given to whoever watched */
+        CHECK(notices >= 2);       /* and nothing for what was cancelled */
+        client_close(&a2);
+    }
+
+    /* A channel the reader cannot read is refused. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_summarize no = { 10, 999999, OCW_SUM_WEEK, 0, 0 };
+    CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &no) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    int refused = 0;
+    for (int i = 0; i < 50 && !refused; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(&a, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_SUMMARY && ocw_decode_summary(&p, &sm) == OCW_OK && sm.req_id == 10)
+            refused = sm.status == OCW_SUM_FORBIDDEN ? 1 : -1;
+    }
+    CHECK(refused == 1);
+
+    /* Without the worker: no capability, and SUMMARIZE is unavailable. */
+    ocd_netloop_set_summary(NULL);
+    g_sum_wk = NULL;
+    CHECK(summarize_await(&a, 11, OCW_SUM_WEEK, &sm, body, sizeof body) == 0);
+    CHECK(sm.status == OCW_SUM_UNAVAILABLE);
+    client_close(&a);
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(g_auth_summarize == 0);
+    client_close(&a);
+
+    /* While summaries come up: offered, and a request waits in the queue for
+     * the worker, which makes it once they are on. */
+    ocd_netloop_summary_starting();
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(g_auth_summarize == 1);
+    ocd_netloop_set_summary(wk);
+    g_sum_wk = wk;
+    CHECK(summarize_await(&a, 12, OCW_SUM_DAILY, &sm, body, sizeof body) == 0);
+    CHECK(sm.status == OCW_SUM_OK);
+    /* If they fail to come up, what waited is told so, and they are no longer
+     * offered. */
+    ocd_sum_worker_stop(wk);
+    wk = NULL;
+    ocd_netloop_set_summary(NULL);
+    g_sum_wk = NULL;
+    ocd_netloop_summary_starting();
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_summarize wait = { 13, OCD_DEFAULT_CHANNEL, OCW_SUM_UNREAD, 0, 0 };
+    CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &wait) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    int queued = 0;
+    for (int i = 0; i < 50 && !queued; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        ocw_summary_queued qq;
+        if (read_frame(&a, &hdr, &p) != 0) break;
+        queued = hdr.msg_type == OCW_MSG_SUMMARY_QUEUED && ocw_decode_summary_queued(&p, &qq) == OCW_OK && qq.req_id == 13;
+    }
+    CHECK(queued);
+    ocd_netloop_summary_failed();
+    tick();                                    /* the loop's next turn takes it up */
+    int told = 0;
+    for (int i = 0; i < 50 && !told; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(&a, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_SUMMARY && ocw_decode_summary(&p, &sm) == OCW_OK && sm.req_id == 13)
+            told = sm.status == OCW_SUM_UNAVAILABLE ? 1 : -1;
+    }
+    CHECK(told == 1);
+    client_close(&a);
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(g_auth_summarize == 0);
+    client_close(&a);
+
+    g_sum_wk = NULL;
+    if (wk) ocd_sum_worker_stop(wk);
+    own_end(&own);
+}
+
+/* One POST of `body` to /enroll-proof over a non-oc/1 connection; the answer
+ * whole into `resp`. */
+static void proof_post(const char *body, char *resp, size_t cap) {
+    client h;
+    resp[0] = '\0';
+    CHECK(http_seam_open(&h) == 0);
+    char req[512];
+    int rn = snprintf(req, sizeof req,
+        "POST /enroll-proof HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(body), body);
+    CHECK(send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0);
+    http_read_response(&h, resp, cap);
+    client_close(&h);
+}
+
+/* Central's check of the address a workspace reported (AUTH.md §3.6): refused
+ * until the binding is active, then the nonce is signed with the enrollment key
+ * under the address proof's prefix -- verified here as central verifies it -- and
+ * a nonce of any other shape is refused. */
+static void test_address_proof_route(void) {
+    const char *nonce = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    char body[128], resp[2048];
+    snprintf(body, sizeof body, "{\"nonce\":\"%s\"}", nonce);
+
+    ocd_netloop_set_enrollment(NULL, NULL);
+    proof_post(body, resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 404", 12) == 0);
+
+    static char pk[1024], aud[128];
+    CHECK(ocd_enroll_generate(pk, sizeof pk, aud, sizeof aud) == 0);
+    ocd_netloop_set_enrollment(aud, pk);
+
+    proof_post(body, resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 200", 12) == 0);
+    const char *json = strstr(resp, "\r\n\r\n");
+    char sig_b64[256] = "";
+    if (json) {
+        oct_json d;
+        if (oct_json_parse(&d, json + 4, strlen(json + 4)) == 0) {
+            CHECK(oct_json_get_str(&d, 0, "signature", sig_b64, sizeof sig_b64) == 0);
+            oct_json_free(&d);
+        }
+    }
+    CHECK(sig_b64[0] != '\0');
+
+    mbedtls_entropy_context ent; mbedtls_ctr_drbg_context rng; mbedtls_pk_context key;
+    mbedtls_entropy_init(&ent); mbedtls_ctr_drbg_init(&rng); mbedtls_pk_init(&key);
+    CHECK(mbedtls_ctr_drbg_seed(&rng, mbedtls_entropy_func, &ent, (const unsigned char *)"proof", 5) == 0);
+    CHECK(mbedtls_pk_parse_key(&key, (const unsigned char *)pk, strlen(pk) + 1, NULL, 0,
+                               mbedtls_ctr_drbg_random, &rng) == 0);
+    uint8_t sig[128]; size_t siglen = 0;
+    CHECK(mbedtls_base64_decode(sig, sizeof sig, &siglen, (const unsigned char *)sig_b64, strlen(sig_b64)) == 0);
+    char msg[256];
+    int mn = snprintf(msg, sizeof msg, "openchime-address-proof-v1|%s|%s", aud, nonce);
+    uint8_t hash[32];
+    mbedtls_sha256((const unsigned char *)msg, (size_t)mn, hash, 0);
+    CHECK(mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, hash, sizeof hash, sig, siglen) == 0);
+    mbedtls_pk_free(&key); mbedtls_ctr_drbg_free(&rng); mbedtls_entropy_free(&ent);
+
+    proof_post("{\"nonce\":\"short\"}", resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 400", 12) == 0);
+    proof_post("not json", resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 400", 12) == 0);
+
+    ocd_netloop_set_enrollment(NULL, NULL);
+}
+
+/* Incoming webhooks over the wire (REQ-170, ARCH-32/54): a client mints a
+ * per-channel token; a separate non-oc/1 (HTTP) TLS connection POSTs JSON to
+ * /webhook/<token>; the channel member receives the message as a BROADCAST and
+ * the sender gets 200. An unknown token gets 404. */
+/* Agents over the wire (docs/details/MCP.md §3.1, §6): an owner makes one and
+ * gets its token once; every roster learns it, marked; a member cannot make
+ * one or put one in a channel; an owner puts it in a channel and the members'
+ * list shows it there; tokens are minted, listed without themselves and
+ * revoked; removing the agent takes it out of the channel. */
+static int members_include(client *c, uint64_t channel, uint64_t user) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_members lm = { channel };
+    if (ocw_encode_list_members(&w, OCW_PROTOCOL_VERSION, &lm) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    int found = 0;
+    for (;;) {
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_MEMBERS) return found;
+        if (hdr.msg_type != OCW_MSG_MEMBER_ENTRY) continue;
+        ocw_member_entry me;
+        if (ocw_decode_member_entry(&p, &me) == OCW_OK && me.user_id == user) found = 1;
+    }
+}
+
+static void test_agent_vertical(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+
+    /* A member is refused. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_agent ca = { ocw_slice_str("Robo"), ocw_slice_str("first"), ocw_slice_str("chat:write") };
+    CHECK(ocw_encode_create_agent(&w, OCW_PROTOCOL_VERSION, &ca) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN && !er.fatal);
+
+    /* The owner makes it: the token to her alone, the roster row to both. */
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN, &hdr, &p) == 0);
+    ocw_agent_token at; CHECK(ocw_decode_agent_token(&p, &at) == OCW_OK);
+    uint64_t agent = at.agent_id;
+    size_t pl = strlen(OCW_PRINCIPAL_TOKEN_PREFIX);
+    CHECK(agent && at.token.len == pl + 43 && memcmp(at.token.ptr, OCW_PRINCIPAL_TOKEN_PREFIX, pl) == 0);
+    for (int k = 0; k < 2; k++) {
+        client *c = k ? &b : &a;
+        CHECK(read_type(c, OCW_MSG_USER_LIST, &hdr, &p) == 0);
+        ocw_user_list_entry ue[4]; uint16_t n = 0;
+        CHECK(ocw_decode_user_list(&p, ue, 4, &n) == OCW_OK && n == 1 && ue[0].user_id == agent &&
+              (ue[0].flags & OCW_USER_AGENT));
+    }
+
+    /* Another token; the list shows two, without either token. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_mint_agent_token mt = { agent, ocw_slice_str("laptop"), ocw_slice_str("im:history") };
+    CHECK(ocw_encode_mint_agent_token(&w, OCW_PROTOCOL_VERSION, &mt) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN, &hdr, &p) == 0);
+    ocw_agent_token at2; CHECK(ocw_decode_agent_token(&p, &at2) == OCW_OK && at2.agent_id == agent);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_agent_tokens lt = { agent };
+    CHECK(ocw_encode_list_agent_tokens(&w, OCW_PROTOCOL_VERSION, &lt) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN_LIST, &hdr, &p) == 0);
+    {
+        ocw_agent_token_entry te[4]; uint16_t n = 0; uint64_t aid = 0;
+        CHECK(ocw_decode_agent_token_list(&p, &aid, te, 4, &n) == OCW_OK && aid == agent && n == 2);
+        CHECK(te[0].created_by == ua && te[1].token_id == at2.token_id);
+    }
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_revoke_agent_token rt = { agent, at2.token_id };
+    CHECK(ocw_encode_revoke_agent_token(&w, OCW_PROTOCOL_VERSION, &rt) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN_LIST, &hdr, &p) == 0);
+    {
+        ocw_agent_token_entry te[4]; uint16_t n = 0; uint64_t aid = 0;
+        CHECK(ocw_decode_agent_token_list(&p, &aid, te, 4, &n) == OCW_OK && n == 1);
+    }
+
+    /* Into the general channel: a member may not put it there; the owner may,
+     * and the members' list then has it. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op inv = { OCD_DEFAULT_CHANNEL, agent };
+    CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    CHECK(members_include(&b, OCD_DEFAULT_CHANNEL, agent) == 1);
+
+    /* Removed: everyone hears it, and it is no longer in the channel. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_remove_agent ra = { agent };
+    CHECK(ocw_encode_remove_agent(&w, OCW_PROTOCOL_VERSION, &ra) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    for (int k = 0; k < 2; k++) {
+        client *c = k ? &b : &a;
+        CHECK(read_type(c, OCW_MSG_USER_UPDATED, &hdr, &p) == 0);
+        ocw_user_updated uu; CHECK(ocw_decode_user_updated(&p, &uu) == OCW_OK && uu.user_id == agent && uu.disabled);
+    }
+    CHECK(members_include(&b, OCD_DEFAULT_CHANNEL, agent) == 0);
+    client_close(&a);
+    client_close(&b);
+}
+
+/* The MCP endpoint over the wire (docs/details/MCP.md): off, /mcp is not there;
+ * on, discovery needs no token, everything else a valid agent token (401 with
+ * a challenge otherwise); tools/list's channel enum is the agent's channels;
+ * read_history pages back by cursor; search finds; a post reaches a member as a
+ * BROADCAST from the agent, and the same key posts once; a channel the agent is
+ * not in and a missing scope are tool errors; every tool call is one audit row. */
+#define MCP_V "2026-07-28"
+
+/* One request to /mcp: the status, with the answer's body in `out`. */
+static int mcp_call(const char *verb, const char *token, const char *method,
+                    const char *name, const char *params, char *out, size_t cap) {
+    client h;
+    if (http_seam_open(&h) != 0) return -1;
+    char body[2048], req[4096], auth[160] = "", mh[96] = "", nh[96] = "";
+    int bn = snprintf(body, sizeof body,
+                      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"%s\",\"params\":{%s%s\"_meta\":"
+                      "{\"io.modelcontextprotocol/protocolVersion\":\"" MCP_V "\"}}}",
+                      method ? method : "", params ? params : "", params && params[0] ? "," : "");
+    if (token) snprintf(auth, sizeof auth, "Authorization: Bearer %s\r\n", token);
+    if (method) snprintf(mh, sizeof mh, "Mcp-Method: %s\r\n", method);
+    if (name) snprintf(nh, sizeof nh, "Mcp-Name: %s\r\n", name);
+    int rn = snprintf(req, sizeof req,
+                      "%s /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nMCP-Protocol-Version: " MCP_V
+                      "\r\n%s%s%sContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+                      verb, auth, mh, nh, strcmp(verb, "POST") ? 0 : bn, strcmp(verb, "POST") ? "" : body);
+    int st = -1;
+    if (send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0) {
+        http_read_response(&h, out, cap);
+        if (strncmp(out, "HTTP/1.1 ", 9) == 0) st = atoi(out + 9);
+    }
+    client_close(&h);
+    return st;
+}
+
+static void test_mcp_off(void) {
+    char resp[4096];
+    CHECK(mcp_call("POST", NULL, "server/discover", NULL, "", resp, sizeof resp) == 404);
+}
+
+static int64_t mcp_scalar(sqlite3 *db, const char *sql) {
+    sqlite3_stmt *st = NULL;
+    int64_t v = -1;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+        v = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return v;
+}
+
+/* alice sends `text` to channel 1 over her socket; the message's id. */
+static uint64_t mcp_seed(client *a, const char *text, uint8_t tag) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = OCD_DEFAULT_CHANNEL; memset(s.idem, tag, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str(text);
+    if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) != OCW_OK || send_frame(a, buf, w.len) != 0) return 0;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(a, OCW_MSG_SEND_ACK, &hdr, &p) != 0) return 0;
+    ocw_send_ack ack;
+    if (ocw_decode_send_ack(&p, &ack) != OCW_OK) return 0;
+    if (read_type(a, OCW_MSG_BROADCAST, &hdr, &p) != 0) return 0;
+    return ack.message_id;
+}
+
+static void test_mcp_wire(void) {
+    setenv("OPENCHIME_MCP", "on", 1);
+    /* A refill of one a minute: within this test the budget is spent by count
+     * alone, never earned back by how long it takes. */
+    setenv("OPENCHIME_MCP_CALLS_PER_MINUTE", "1", 1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_mcp.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) { unsetenv("OPENCHIME_MCP"); unsetenv("OPENCHIME_MCP_CALLS_PER_MINUTE"); return; }
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    char resp[65536];
+
+    /* Discovery asks no token; a GET is not served; no token or a wrong one is
+     * challenged. */
+    CHECK(mcp_call("POST", NULL, "server/discover", NULL, "", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"supportedVersions\":[\"" MCP_V "\"]") != NULL);
+    CHECK(mcp_call("GET", NULL, NULL, NULL, NULL, resp, sizeof resp) == 405);
+    CHECK(mcp_call("DELETE", NULL, NULL, NULL, NULL, resp, sizeof resp) == 405);
+    /* The earlier era's handshake is refused with the revision this speaks. */
+    CHECK(mcp_call("POST", NULL, "initialize", NULL, "", resp, sizeof resp) == 400);
+    CHECK(strstr(resp, "UnsupportedProtocolVersionError") && strstr(resp, "\"" MCP_V "\""));
+    {   /* A body over the route's limit is refused before it is read. */
+        client h;
+        CHECK(http_seam_open(&h) == 0);
+        const char *big = "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                          "Content-Length: 10000000\r\nConnection: close\r\n\r\n";
+        CHECK(send_frame(&h, (const uint8_t *)big, strlen(big)) == 0);
+        http_read_response(&h, resp, sizeof resp);
+        CHECK(strncmp(resp, "HTTP/1.1 413", 12) == 0);
+        client_close(&h);
+    }
+    CHECK(mcp_call("POST", NULL, "tools/list", NULL, "", resp, sizeof resp) == 401);
+    CHECK(strstr(resp, "WWW-Authenticate: Bearer") != NULL);   /* contract: the challenge RFC 6750 names */
+    CHECK(mcp_call("POST", "ocpt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "tools/list", NULL, "",
+                   resp, sizeof resp) == 401);
+
+    /* An agent with two tokens: one reads and posts, one only posts; in the
+     * general channel; and a private channel it is not in. */
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_agent ca = { ocw_slice_str("Robo"), ocw_slice_str("ci"), ocw_slice_str("chat:write channels:history groups:history") };
+    CHECK(ocw_encode_create_agent(&w, OCW_PROTOCOL_VERSION, &ca) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN, &hdr, &p) == 0);
+    ocw_agent_token at; CHECK(ocw_decode_agent_token(&p, &at) == OCW_OK);
+    uint64_t agent = at.agent_id;
+    char tok[96] = "", tok2[96] = "";
+    if (at.token.len < sizeof tok) { memcpy(tok, at.token.ptr, at.token.len); tok[at.token.len] = '\0'; }
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_mint_agent_token mt = { agent, ocw_slice_str("poster"), ocw_slice_str("chat:write") };
+    CHECK(ocw_encode_mint_agent_token(&w, OCW_PROTOCOL_VERSION, &mt) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN, &hdr, &p) == 0);
+    ocw_agent_token at2; CHECK(ocw_decode_agent_token(&p, &at2) == OCW_OK);
+    if (at2.token.len < sizeof tok2) { memcpy(tok2, at2.token.ptr, at2.token.len); tok2[at2.token.len] = '\0'; }
+    char tok3[96] = "";
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_mint_agent_token mt3 = { agent, ocw_slice_str("burst"), ocw_slice_str("channels:history") };
+    CHECK(ocw_encode_mint_agent_token(&w, OCW_PROTOCOL_VERSION, &mt3) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN, &hdr, &p) == 0);
+    ocw_agent_token at3; CHECK(ocw_decode_agent_token(&p, &at3) == OCW_OK);
+    if (at3.token.len < sizeof tok3) { memcpy(tok3, at3.token.ptr, at3.token.len); tok3[at3.token.len] = '\0'; }
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op inv = { OCD_DEFAULT_CHANNEL, agent };
+    CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cch = { ocw_slice_str("mcp-secret"), 0 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    static ocw_channel_info info;
+    CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
+    uint64_t secret = info.channel_id;
+
+    /* Three messages to page through and search. */
+    uint64_t m1 = mcp_seed(&a, "alpha deploy started", 0x41);
+    uint64_t m2 = mcp_seed(&a, "beta checks green", 0x42);
+    uint64_t m3 = mcp_seed(&a, "gamma deploy finished", 0x43);
+    CHECK(m1 && m2 && m3 && m1 < m2 && m2 < m3);
+
+    /* tools/list: the three tools, the enum the agent's channels only. */
+    CHECK(mcp_call("POST", tok, "tools/list", NULL, "", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"read_history\"") && strstr(resp, "\"search\"") && strstr(resp, "\"post\""));
+    CHECK(strstr(resp, "\"enum\":[\"#") != NULL && strstr(resp, "mcp-secret") == NULL);
+    CHECK(strstr(resp, "\"cacheScope\":\"private\"") != NULL);
+
+    /* read_history: the newest two, then the one before by the cursor. */
+    char args[512], want[64];
+    CHECK(mcp_call("POST", tok, "tools/call", "read_history",
+                   "\"name\":\"read_history\",\"arguments\":{\"channel\":1,\"limit\":2}", resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"older\":%llu", (unsigned long long)m2);
+    CHECK(strstr(resp, "\"isError\":false") && strstr(resp, "gamma deploy finished") && strstr(resp, want) &&
+          !strstr(resp, "alpha deploy started"));
+    snprintf(args, sizeof args, "\"name\":\"read_history\",\"arguments\":{\"channel\":1,\"limit\":2,\"before\":%llu}",
+             (unsigned long long)m2);
+    CHECK(mcp_call("POST", tok, "tools/call", "read_history", args, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "alpha deploy started") && !strstr(resp, "beta checks green") && !strstr(resp, "\"older\""));
+
+    /* search: both deploys, by their excerpts. */
+    CHECK(mcp_call("POST", tok, "tools/call", "search",
+                   "\"name\":\"search\",\"arguments\":{\"query\":\"deploy\"}", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"excerpt\"") && strstr(resp, "alpha deploy started") && strstr(resp, "gamma deploy finished") &&
+          !strstr(resp, "beta checks green"));
+
+    /* post: alice receives it as a BROADCAST from the agent; the same key
+     * again posts nothing new and answers the same id. */
+    const char *pa = "\"name\":\"post\",\"arguments\":{\"channel\":1,\"text\":\"hello from robo\",\"key\":\"k-1\"}";
+    CHECK(mcp_call("POST", tok2, "tools/call", "post", pa, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"isError\":false") != NULL);
+    char first_id[64] = "";
+    const char *idp = strstr(resp, "\\\"id\\\":");
+    if (idp) snprintf(first_id, sizeof first_id, "%.20s", idp);
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    CHECK(bc.author_id == agent && bc.channel_id == OCD_DEFAULT_CHANNEL && bc.body.len == 15);
+    CHECK(mcp_call("POST", tok2, "tools/call", "post", pa, resp, sizeof resp) == 200);
+    CHECK(first_id[0] && strstr(resp, first_id) != NULL);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(tpath("itest_mcp.db"), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE author_id=%llu;", (unsigned long long)agent);
+    CHECK(mcp_scalar(db, q) == 1);
+
+    /* A reply in a thread: the thread's first message counts it, and `thread`
+     * reads the replies alone. */
+    snprintf(args, sizeof args, "\"name\":\"post\",\"arguments\":{\"channel\":1,\"thread\":%llu,\"text\":\"on it\"}",
+             (unsigned long long)m1);
+    CHECK(mcp_call("POST", tok2, "tools/call", "post", args, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"isError\":false") != NULL);
+    CHECK(mcp_call("POST", tok, "tools/call", "read_history",
+                   "\"name\":\"read_history\",\"arguments\":{\"channel\":1}", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"replies\":1") != NULL && strstr(resp, "on it") == NULL);
+    snprintf(args, sizeof args, "\"name\":\"read_history\",\"arguments\":{\"channel\":1,\"thread\":%llu}",
+             (unsigned long long)m1);
+    CHECK(mcp_call("POST", tok, "tools/call", "read_history", args, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "on it") != NULL && strstr(resp, "gamma deploy finished") == NULL);
+
+    /* Refused as tool errors: a channel it is not in, said as if it did not
+     * exist; and a token without the scope to read. */
+    snprintf(args, sizeof args, "\"name\":\"read_history\",\"arguments\":{\"channel\":%llu}", (unsigned long long)secret);
+    CHECK(mcp_call("POST", tok, "tools/call", "read_history", args, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"isError\":true") && strstr(resp, "no such conversation"));   /* contract: the same words whether it exists or not */
+    CHECK(mcp_call("POST", tok, "tools/call", "read_history",
+                   "\"name\":\"read_history\",\"arguments\":{\"channel\":\"#nope\"}", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "no such conversation") != NULL);   /* contract: the same words whether it exists or not */
+    CHECK(mcp_call("POST", tok2, "tools/call", "read_history",
+                   "\"name\":\"read_history\",\"arguments\":{\"channel\":1}", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"isError\":true") && strstr(resp, "channels:history"));
+
+    /* One audit row a tool call: four reads, a search, three posts, three
+     * refusals; none of it text, a query or a token. */
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5;") == 11);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND (detail LIKE '%deploy%' OR detail LIKE '%hello%'"
+                         " OR detail LIKE '%ocpt_%');") == 0);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='mcp.post' AND detail LIKE 'token=poster %';") == 3);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=3 AND action='mcp.auth_failed';") == 1);
+
+    /* The budget, by count: a burst of 20 holds six searches of three; the
+     * seventh is 429 with Retry-After before anything is read, and is still a
+     * row, refused, holding no query. */
+    const char *sq = "\"name\":\"search\",\"arguments\":{\"query\":\"zebra\"}";
+    for (int i = 0; i < 6; i++)
+        CHECK(mcp_call("POST", tok3, "tools/call", "search", sq, resp, sizeof resp) == 200);
+    CHECK(mcp_call("POST", tok3, "tools/call", "search", sq, resp, sizeof resp) == 429);
+    CHECK(strstr(resp, "Retry-After: ") != NULL);   /* contract: the header RFC 9110 names */
+    CHECK((mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='mcp.search'"
+                                    " AND outcome=0 AND detail='token=burst over the limit';") == 1));
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='mcp.search' AND outcome=1"
+                         " AND detail LIKE 'token=burst %';") == 6);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND detail LIKE '%zebra%';") == 0);
+
+    /* Refused tokens count against the source (REQ-191): after twenty, the
+     * next request is refused as rate-limited, a valid token or not, without a
+     * lookup or a row of its own. */
+    for (int i = 0; i < 20; i++)
+        CHECK(mcp_call("POST", "ocpt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "tools/list", NULL, "",
+                       resp, sizeof resp) == 401);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=3 AND action='mcp.auth_failed';") == 21);
+    CHECK(mcp_call("POST", tok, "tools/list", NULL, "", resp, sizeof resp) == 429);
+    CHECK(mcp_call("POST", "ocpt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "tools/list", NULL, "",
+                   resp, sizeof resp) == 429);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=3 AND action='mcp.auth_failed';") == 21);
+    sqlite3_close(db);
+
+    client_close(&a);
+    unsetenv("OPENCHIME_MCP");
+    unsetenv("OPENCHIME_MCP_CALLS_PER_MINUTE");
+    db_unlink("itest_mcp.db");
+    own_end(&own);
+}
+
+/* A person's AI client over the wire (AUTH.md §8.13): the metadata documents
+ * and /mcp's challenge; a registration and a metadata document served from a
+ * loopback server; the authorize page, the approval in the app by its code,
+ * the redirect, the code exchanged once; /mcp as the person -- their DM read,
+ * an encrypted DM not listed, a post carrying "via" to another member; refresh
+ * rotating; an expired token, a connection past its lifetime, a revoked one and
+ * a removed person refused; the lists, one's own and an owner's; and the
+ * setting off and on again. */
+#define OA_CH  "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"   /* RFC 7636 appendix B */
+#define OA_VER "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+#define OA_CB  "http%3A%2F%2F127.0.0.1%3A4000%2Fcb"
+#define OA_RES "https%3A%2F%2Fx%2Fmcp"
+
+/* One HTTP request to the daemon (Host: x): its status, the answer in `out`. */
+static int oa_http(const char *verb, const char *path, const char *ctype, const char *body,
+                   char *out, size_t cap) {
+    client h;
+    if (http_seam_open(&h) != 0) return -1;
+    char req[4096], ct[96] = "";
+    if (ctype) snprintf(ct, sizeof ct, "Content-Type: %s\r\n", ctype);
+    int rn = snprintf(req, sizeof req, "%s %s HTTP/1.1\r\nHost: x\r\n%sContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                      verb, path, ct, body ? strlen(body) : 0, body ? body : "");
+    int st = -1;
+    out[0] = '\0';
+    if (rn > 0 && (size_t)rn < sizeof req && send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0) {
+        http_read_response(&h, out, cap);
+        if (strncmp(out, "HTTP/1.1 ", 9) == 0) st = atoi(out + 9);
+    }
+    client_close(&h);
+    return st;
+}
+
+/* The value after `key` in `s`, up to any of `stop`. */
+static void oa_take(const char *s, const char *key, const char *stop, char *out, size_t cap) {
+    out[0] = '\0';
+    const char *p = s ? strstr(s, key) : NULL;
+    if (!p) return;
+    p += strlen(key);
+    size_t n = strcspn(p, stop);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, p, n);
+    out[n] = '\0';
+}
+
+static void oa_pct(const char *in, char *out, size_t cap) {
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && o + 4 < cap; p++) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.' || *p == '~') out[o++] = (char)*p;
+        else o += (size_t)snprintf(out + o, cap - o, "%%%02X", *p);
+    }
+    out[o] = '\0';
+}
+
+/* The authorize page for `client_id`: 200 with its handle and code, or the status. */
+static int oa_authorize(const char *client_id, char *request, char *code, char *page, size_t cap) {
+    char id[600], path[1200];
+    oa_pct(client_id, id, sizeof id);
+    snprintf(path, sizeof path, "/oauth/authorize?response_type=code&client_id=%s&redirect_uri=%s"
+             "&code_challenge=" OA_CH "&code_challenge_method=S256&state=st%%2042&resource=%s", id, OA_CB, OA_RES);
+    int st = oa_http("GET", path, NULL, NULL, page, cap);
+    oa_take(page, "request=", "&\"", request, 64);
+    oa_take(page, ";code=", "&\"", code, 16);
+    return st;
+}
+
+/* The person signed in on `pc` approves `code` for `days`. 0, or the ERROR's code. */
+static int oa_approve(client *pc, const char *code, int approve, uint32_t days) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_connection_code cc = { ocw_slice_str(code) };
+    if (ocw_encode_connection_code(&w, OCW_PROTOCOL_VERSION, &cc) != OCW_OK || send_frame(pc, buf, w.len) != 0) return -1;
+    for (int i = 0; i < 64; i++) {
+        if (read_frame_raw(pc, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&p, &e) == OCW_OK ? e.code : -1; }
+        if (hdr.msg_type == OCW_MSG_CONNECTION_REQUEST) break;
+    }
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_connection_decide cd = { ocw_slice_str(code), (uint8_t)approve, days };
+    if (ocw_encode_connection_decide(&w, OCW_PROTOCOL_VERSION, &cd) != OCW_OK || send_frame(pc, buf, w.len) != 0) return -1;
+    return read_type(pc, OCW_MSG_CONNECTION_DECIDED, &hdr, &p);
+}
+
+/* Exchange an authorization code: the status, the tokens into `access`/`refresh`. */
+static int oa_token(const char *form, char *access, char *refresh) {
+    char resp[4096];
+    int st = oa_http("POST", "/oauth/token", "application/x-www-form-urlencoded", form, resp, sizeof resp);
+    if (access) oa_take(resp, "\"access_token\":\"", "\"", access, 64);
+    if (refresh) oa_take(resp, "\"refresh_token\":\"", "\"", refresh, 64);
+    return st;
+}
+
+/* A whole connection, for the person on `pc`: 0 with its tokens. */
+static int oa_connect(client *pc, const char *client_id, uint32_t days, char *access, char *refresh) {
+    char request[64], code[16], page[8192], path[300], resp[4096], loc[600], authcode[64], form[1200], id[600];
+    if (oa_authorize(client_id, request, code, page, sizeof page) != 200 || !code[0]) return -1;
+    if (oa_approve(pc, code, 1, days) != 0) return -1;
+    snprintf(path, sizeof path, "/oauth/authorize?request=%s&code=%s", request, code);
+    if (oa_http("GET", path, NULL, NULL, resp, sizeof resp) != 302) return -1;
+    oa_take(resp, "Location: ", "\r", loc, sizeof loc);
+    oa_take(loc, "code=", "&", authcode, sizeof authcode);
+    oa_pct(client_id, id, sizeof id);
+    snprintf(form, sizeof form, "grant_type=authorization_code&code=%s&code_verifier=" OA_VER "&redirect_uri=%s"
+             "&client_id=%s&resource=%s", authcode, OA_CB, id, OA_RES);
+    return oa_token(form, access, refresh) == 200 && access[0] && refresh[0] ? 0 : -1;
+}
+
+static void test_oauth_wire(void) {
+    setenv("OPENCHIME_MCP", "on", 1);
+    unsetenv("OPENCHIME_MCP_CONNECTIONS");
+    char cfgerr[256];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    ocd_netloop_seam_oauth_documents(1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_oauth.db") == 0);
+    ocd_dbwriter *dbw = own.dbw;
+    if (!dbw) { unsetenv("OPENCHIME_MCP"); return; }
+    CHECK(ocd_dbwriter_register_local(dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    CHECK(ocd_dbwriter_register_local(dbw, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    CHECK(ocd_dbwriter_register_local(dbw, "carol", "pw-carol", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    static char resp[65536];
+    char access[64] = "", refresh[64] = "";
+
+    /* The documents, and the challenge that points to them. */
+    CHECK(oa_http("GET", "/.well-known/oauth-protected-resource", NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"resource\":\"https://x/mcp\"") && strstr(resp, "\"authorization_servers\":[\"https://x\"]"));   /* contract: RFC 9728 */
+    CHECK(oa_http("GET", "/.well-known/oauth-protected-resource/mcp", NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(oa_http("GET", "/.well-known/oauth-authorization-server", NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"issuer\":\"https://x\"") && strstr(resp, "\"code_challenge_methods_supported\":[\"S256\"]") &&
+          strstr(resp, "\"token_endpoint\":\"https://x/oauth/token\"") &&
+          strstr(resp, "\"client_id_metadata_document_supported\":true"));   /* contract: RFC 8414 and the MCP revision */
+    CHECK(mcp_call("POST", NULL, "tools/list", NULL, "", resp, sizeof resp) == 401);
+    CHECK(strstr(resp, "WWW-Authenticate: Bearer resource_metadata=\"https://x/.well-known/oauth-protected-resource\"") != NULL);   /* contract: RFC 9728 §5.1 */
+
+    /* A registration. */
+    CHECK(oa_http("POST", "/oauth/register", "application/json",
+                  "{\"client_name\":\"Desk AI\",\"redirect_uris\":[\"http://evil.example/cb\"]}", resp, sizeof resp) == 400);
+    CHECK(oa_http("POST", "/oauth/register", "application/json",
+                  "{\"client_name\":\"Desk AI\",\"redirect_uris\":[\"http://127.0.0.1:4000/cb\"],\"token_endpoint_auth_method\":\"none\"}",
+                  resp, sizeof resp) == 201);
+    char client_id[64] = "";
+    oa_take(resp, "\"client_id\":\"", "\"", client_id, sizeof client_id);
+    CHECK(strncmp(client_id, "occl_", 5) == 0);
+
+    /* The page refuses what is wrong in place, never redirecting. */
+    CHECK(oa_http("GET", "/oauth/authorize?response_type=code&client_id=occl_x&redirect_uri=" OA_CB
+                  "&code_challenge=" OA_CH "&code_challenge_method=S256&state=s&resource=https%3A%2F%2Felsewhere%2Fmcp",
+                  NULL, NULL, resp, sizeof resp) == 400);
+    CHECK(strstr(resp, "Location:") == NULL && strstr(resp, "<script") == NULL);
+    CHECK(oa_http("GET", "/oauth/authorize?response_type=code&client_id=occl_nobody&redirect_uri=" OA_CB
+                  "&code_challenge=" OA_CH "&code_challenge_method=S256&state=s&resource=" OA_RES,
+                  NULL, NULL, resp, sizeof resp) == 400);
+    CHECK(strstr(resp, "Location:") == NULL);
+
+    /* bob, alice and carol signed in; alice and bob share a DM; bob and carol an encrypted one. */
+    client a, b, cc;
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(seam_open(&cc) == 0 && do_handshake(&cc) == 0 && do_auth(&cc, "carol", "pw-carol", &uc) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { ub };
+    CHECK(ocw_encode_open_dm(&w, OCW_PROTOCOL_VERSION, &od) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    uint64_t dm = ci.channel_id;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = dm; memset(s.idem, 0x61, OCW_IDEM_SIZE); s.body = ocw_slice_str("hi bob, from alice");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(tpath("itest_oauth.db"), &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    char q[400];
+    snprintf(q, sizeof q, "INSERT INTO channels(id,kind,is_public,created_at_ms,dm_key,e2e) VALUES(9301,'dm',0,1,'e2e-test',1);"
+             "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES(9301,%llu,1),(9301,%llu,1);",
+             (unsigned long long)ub, (unsigned long long)uc);
+    CHECK(sqlite3_exec(db, q, NULL, NULL, NULL) == SQLITE_OK);
+
+    /* The flow: the page names the client and a code; bob approves it in the
+     * app; the page sends him back with a code and the state; it is exchanged once. */
+    char request[64], code[16], page[8192];
+    CHECK(oa_authorize(client_id, request, code, page, sizeof page) == 200);
+    CHECK(strstr(page, "Desk AI") && strlen(code) == 8 && strncmp(request, "ocrq_", 5) == 0);
+    CHECK(strstr(page, "http-equiv=\"refresh\" content=\"3;") && !strstr(page, "<script") && !strstr(page, "<form"));   /* contract: HTML's refresh, no script, no form */
+    snprintf(q, sizeof q, "/oauth/authorize?request=%s&code=%s", request, code);
+    CHECK(oa_http("GET", q, NULL, NULL, resp, sizeof resp) == 200);   /* still waiting */
+    CHECK(strstr(resp, "Desk AI") != NULL);
+    CHECK(oa_approve(&b, "BBBB-BBBB", 1, 30) == OCW_ERR_UNKNOWN_CODE);
+    CHECK(oa_approve(&b, code, 1, 30) == 0);
+    CHECK(oa_http("GET", q, NULL, NULL, resp, sizeof resp) == 302);
+    char loc[600], authcode[64];
+    oa_take(resp, "Location: ", "\r", loc, sizeof loc);
+    oa_take(loc, "code=", "&", authcode, sizeof authcode);
+    CHECK(strncmp(loc, "http://127.0.0.1:4000/cb?code=ocac_", 35) == 0 && strstr(loc, "&state=st%2042") &&
+          strstr(loc, "&iss=https%3A%2F%2Fx"));   /* contract: RFC 6749 §4.1.2, RFC 9207 */
+    char form[1200];
+    snprintf(form, sizeof form, "grant_type=authorization_code&code=%s&code_verifier=" OA_VER "x&redirect_uri=%s"
+             "&client_id=%s&resource=%s", authcode, OA_CB, client_id, OA_RES);
+    CHECK(oa_token(form, NULL, NULL) == 400);                          /* the wrong verifier spends it */
+    snprintf(form, sizeof form, "grant_type=authorization_code&code=%s&code_verifier=" OA_VER "&redirect_uri=%s"
+             "&client_id=%s&resource=%s", authcode, OA_CB, client_id, OA_RES);
+    CHECK(oa_token(form, NULL, NULL) == 400);
+    CHECK(oa_connect(&b, client_id, 30, access, refresh) == 0);
+    CHECK(strncmp(access, "ocpa_", 5) == 0 && strncmp(refresh, "ocpr_", 5) == 0);   /* contract: the prefixes */
+
+    /* As bob: his channels and his DM by the other's handle, never the encrypted DM. */
+    CHECK(mcp_call("POST", access, "tools/list", NULL, "", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"#general\"") && strstr(resp, "\"@alice\"") && !strstr(resp, "\"@carol\""));
+    CHECK(mcp_call("POST", access, "tools/call", "read_history",
+                   "\"name\":\"read_history\",\"arguments\":{\"channel\":\"@alice\"}", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "hi bob, from alice") != NULL);   /* contract: the message alice sent */
+    CHECK(mcp_call("POST", access, "tools/call", "read_history",
+                   "\"name\":\"read_history\",\"arguments\":{\"channel\":\"@carol\"}", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "no such conversation") != NULL);   /* contract: the same words whether it exists or not */
+    CHECK(mcp_call("POST", access, "tools/call", "post",
+                   "\"name\":\"post\",\"arguments\":{\"channel\":\"@alice\",\"text\":\"drafted for bob\"}", resp, sizeof resp) == 200);
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    CHECK(bc.author_id == ub && bc.via.len == 7 && memcmp(bc.via.ptr, "Desk AI", 7) == 0);   /* contract: the approved name */
+    CHECK(mcp_call("POST", access, "tools/call", "read_history",
+                   "\"name\":\"read_history\",\"arguments\":{\"channel\":\"@alice\"}", resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "drafted for bob") != NULL);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND detail LIKE 'client=Desk AI%'") >= 4);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND actor_id=%llu AND detail LIKE '%%ocp%%';", (unsigned long long)ub);
+    CHECK(mcp_scalar(db, q) == 0);
+
+    /* Refresh: a new pair; the old refresh token, once used, is refused. */
+    char access2[64] = "", refresh2[64] = "";
+    snprintf(form, sizeof form, "grant_type=refresh_token&refresh_token=%s&client_id=%s", refresh, client_id);
+    CHECK(oa_token(form, access2, refresh2) == 200 && access2[0] && strcmp(refresh2, refresh) != 0);
+    CHECK(oa_token(form, NULL, NULL) == 400);
+    /* An access token past its hour. */
+    CHECK(sqlite3_exec(db, "UPDATE mcp_access_tokens SET expires_at_ms=1;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(mcp_call("POST", access2, "tools/list", NULL, "", resp, sizeof resp) == 401);
+    snprintf(form, sizeof form, "grant_type=refresh_token&refresh_token=%s&client_id=%s", refresh2, client_id);
+    CHECK(oa_token(form, access2, refresh2) == 200);
+    CHECK(mcp_call("POST", access2, "tools/list", NULL, "", resp, sizeof resp) == 200);
+
+    /* bob's list, and his revoke: the client's next request is refused. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_connections lc = { 0 };
+    CHECK(ocw_encode_list_connections(&w, OCW_PROTOCOL_VERSION, &lc) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CONNECTION_LIST, &hdr, &p) == 0);
+    ocw_connection_entry ents[8]; uint16_t n = 0; uint8_t all = 0;
+    CHECK(ocw_decode_connection_list(&p, &all, ents, 8, &n) == OCW_OK && n == 1 && ents[0].user_id == ub &&
+          ents[0].lifetime_days == 30 && ents[0].last_used_at_ms > 0);
+    uint64_t bob_conn = n ? ents[0].connection_id : 0;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_revoke_connection rv = { bob_conn, 0 };
+    CHECK(ocw_encode_revoke_connection(&w, OCW_PROTOCOL_VERSION, &rv) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CONNECTION_LIST, &hdr, &p) == 0);
+    CHECK(ocw_decode_connection_list(&p, &all, ents, 8, &n) == OCW_OK && n == 0);
+    CHECK(mcp_call("POST", access2, "tools/list", NULL, "", resp, sizeof resp) == 401);
+
+    /* A connection past its lifetime. */
+    CHECK(oa_connect(&b, client_id, 90, access, refresh) == 0);
+    CHECK(mcp_call("POST", access, "tools/list", NULL, "", resp, sizeof resp) == 200);
+    CHECK(sqlite3_exec(db, "UPDATE mcp_connections SET expires_at_ms=2 WHERE lifetime_days=90;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(mcp_call("POST", access, "tools/list", NULL, "", resp, sizeof resp) == 401);
+
+    /* The owner's view: everyone's; and carol, removed, is refused. A member asking for everyone's is not. */
+    char caccess[64] = "", crefresh[64] = "";
+    CHECK(oa_connect(&cc, client_id, 0, caccess, crefresh) == 0);
+    CHECK(mcp_call("POST", caccess, "tools/list", NULL, "", resp, sizeof resp) == 200);
+    CHECK(oa_connect(&b, client_id, 365, access, refresh) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    lc.all = 1;
+    CHECK(ocw_encode_list_connections(&w, OCW_PROTOCOL_VERSION, &lc) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_connections(&w, OCW_PROTOCOL_VERSION, &lc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CONNECTION_LIST, &hdr, &p) == 0);
+    CHECK(ocw_decode_connection_list(&p, &all, ents, 8, &n) == OCW_OK && all == 1 && n == 2);
+    uint64_t bob365 = 0;
+    for (uint16_t i = 0; i < n; i++) if (ents[i].user_id == ub) bob365 = ents[i].connection_id;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_revoke_connection rv2 = { bob365, 1 };
+    CHECK(ocw_encode_revoke_connection(&w, OCW_PROTOCOL_VERSION, &rv2) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CONNECTION_LIST, &hdr, &p) == 0);
+    CHECK(ocw_decode_connection_list(&p, &all, ents, 8, &n) == OCW_OK && n == 1);
+    CHECK(mcp_call("POST", access, "tools/list", NULL, "", resp, sizeof resp) == 401);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_remove_user ru = { uc };
+    CHECK(ocw_encode_remove_user(&w, OCW_PROTOCOL_VERSION, &ru) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(mcp_call("POST", caccess, "tools/list", NULL, "", resp, sizeof resp) == 401);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='mcp.connection_revoke' AND family=1;") == 1);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='mcp.connection_revoke' AND family=2;") == 1);
+
+    /* A client known by its metadata document, served at a loopback address by
+     * the outgoing-request hook: fetched once, by its own URL. */
+    static fake_http docs;
+    const char *docid = "http://127.0.0.1:8/client.json";
+    static char doc[600];
+    snprintf(doc, sizeof doc, "{\"client_id\":\"%s\",\"client_name\":\"Notes Helper\",\"redirect_uris\":[\"http://127.0.0.1:4000/cb\"]}", docid);
+    fake_http_answer served = { 200, "Content-Type: application/json\r\n", doc };
+    fake_http_install(&docs, &served, 1, (fake_http_answer){ 404, NULL, "no" });
+    CHECK(oa_authorize(docid, request, code, page, sizeof page) == 200);
+    CHECK(strstr(page, "Notes Helper") != NULL && strlen(code) == 8);   /* contract: the document's own name */
+    CHECK(docs.seen == 1 && !strcmp(docs.method[0], "GET") && !strcmp(docs.url[0], docid));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM oauth_clients WHERE kind='document' AND client_id='%s';", docid);
+    CHECK(mcp_scalar(db, q) == 1);
+    fake_http_remove();
+
+    /* Off: the pages say so, the app is refused, and every connection is refused; on again, they work. */
+    char baccess[64] = "", brefresh[64] = "";
+    CHECK(oa_connect(&b, client_id, 30, baccess, brefresh) == 0);
+    setenv("OPENCHIME_MCP_CONNECTIONS", "off", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    CHECK(oa_authorize(client_id, request, code, page, sizeof page) == 403);
+    CHECK(strstr(page, "AI clients are off") != NULL);   /* contract: the page's own heading */
+    CHECK(oa_http("POST", "/oauth/register", "application/json",
+                  "{\"redirect_uris\":[\"http://127.0.0.1:4000/cb\"]}", resp, sizeof resp) == 403);
+    CHECK(mcp_call("POST", baccess, "tools/list", NULL, "", resp, sizeof resp) == 401);
+    CHECK(oa_approve(&b, "BCDF-GHJK", 1, 30) == OCW_ERR_CONNECTIONS_OFF);
+    unsetenv("OPENCHIME_MCP_CONNECTIONS");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    CHECK(mcp_call("POST", baccess, "tools/list", NULL, "", resp, sizeof resp) == 200);
+    CHECK(oa_authorize(client_id, request, code, page, sizeof page) == 200);
+
+    sqlite3_close(db);
+    client_close(&a);
+    client_close(&b);
+    client_close(&cc);
+    ocd_netloop_seam_oauth_documents(0);
+    unsetenv("OPENCHIME_MCP");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    db_unlink("itest_oauth.db");
+    own_end(&own);
+}
+
+static void test_webhook_vertical(void) {
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0; CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[256]; ocw_wbuf w;
+
+    /* Mint a webhook for the default channel. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_webhook cw = { OCD_DEFAULT_CHANNEL, ocw_slice_str("ci") };
+    CHECK(ocw_encode_create_webhook(&w, OCW_PROTOCOL_VERSION, &cw) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_WEBHOOK_INFO);
+    ocw_webhook_info wi; CHECK(ocw_decode_webhook_info(&p, &wi) == OCW_OK);
+    /* Hex, and usable in the URL as-is: /webhook/<hex-token> is what the HTTP
+     * endpoint has always parsed, so handing a client raw bytes meant the value
+     * it showed could never have worked. This test used to do the conversion
+     * itself, which is precisely the step no real frontend performed. */
+    CHECK(wi.channel_id == OCD_DEFAULT_CHANNEL && wi.token.len == 64);
+    char hex[65];
+    memcpy(hex, wi.token.ptr, 64); hex[64] = '\0';
+
+    /* POST to the webhook over a non-oc/1 (HTTP) connection. */
+    client h;
+    CHECK(http_seam_open(&h) == 0);
+    const char *body = "{\"text\":\"from webhook\"}";
+    char req[512];
+    int rn = snprintf(req, sizeof req,
+        "POST /webhook/%s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", hex, strlen(body), body);
+    CHECK(send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0);
+
+    /* alice (a member) receives the posted message as a BROADCAST authored by
+     * the webhook's creator. */
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BROADCAST);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    CHECK(bc.channel_id == OCD_DEFAULT_CHANNEL && bc.author_id == ua);
+    CHECK(bc.body.len == 12 && memcmp(bc.body.ptr, "from webhook", 12) == 0);   /* contract: the test's own input, echoed */
+    CHECK(bc.author_name.len == 2 && memcmp(bc.author_name.ptr, "ci", 2) == 0);  /* label override */
+    CHECK(bc.broadcast_stored == 0);   /* no broadcast in it */
+
+    /* The sender gets a 200. */
+    char resp[512];
+    http_read_response(&h, resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 200", 12) == 0);
+    client_close(&h);
+
+    /* A webhook's post is stored without mentions, so its @channel notifies
+     * nobody (REQ-221): the frame says no row was stored, live and replayed. */
+    CHECK(http_seam_open(&h) == 0);
+    body = "{\"text\":\"@channel deploy done\"}";
+    rn = snprintf(req, sizeof req,
+        "POST /webhook/%s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+        "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", hex, strlen(body), body);
+    CHECK(send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0);
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    CHECK(bc.body.len == 20 && memcmp(bc.body.ptr, "@channel deploy done", 20) == 0);
+    CHECK(bc.broadcast_stored == 0);
+    uint64_t held_id = bc.message_id;
+    http_read_response(&h, resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 200", 12) == 0);
+    client_close(&h);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_cursor cur = { OCD_DEFAULT_CHANNEL, 0 };
+    ocw_backfill_request bq = { 1, &cur };
+    CHECK(ocw_encode_backfill_request(&w, OCW_PROTOCOL_VERSION, &bq) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    int replayed = -1;
+    for (int i = 0; i < 3000; i++) {
+        if (read_frame(&a, &hdr, &p) != 0) { CHECK(0 /* the connection ended */); break; }
+        if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+        if (hdr.msg_type != OCW_MSG_BROADCAST) continue;
+        ocw_broadcast bx; CHECK(ocw_decode_broadcast(&p, &bx) == OCW_OK);
+        if (bx.message_id == held_id) replayed = bx.broadcast_stored;
+    }
+    CHECK(replayed == 0);
+
+    /* An unknown token gets a 404. */
+    client h2;
+    CHECK(http_seam_open(&h2) == 0);
+    rn = snprintf(req, sizeof req,
+        "POST /webhook/%064d HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\n"
+        "Content-Length: 2\r\nConnection: close\r\n\r\nhi", 0);
+    CHECK(send_frame(&h2, (const uint8_t *)req, (size_t)rn) == 0);
+    http_read_response(&h2, resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 404", 12) == 0);
+    client_close(&h2);
+
+    /* Management: the channel lists its webhook, then a delete removes it. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_webhooks lw = { OCD_DEFAULT_CHANNEL };
+    CHECK(ocw_encode_list_webhooks(&w, OCW_PROTOCOL_VERSION, &lw) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_WEBHOOK_LIST);
+    ocw_webhook_list_entry ents[8]; uint16_t nents = 0;
+    CHECK(ocw_decode_webhook_list(&p, ents, 8, &nents) == OCW_OK && nents == 1);
+    CHECK(ents[0].webhook_id == wi.webhook_id);
+    CHECK(ents[0].label.len == 2 && memcmp(ents[0].label.ptr, "ci", 2) == 0);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_delete_webhook dw = { wi.webhook_id };
+    CHECK(ocw_encode_delete_webhook(&w, OCW_PROTOCOL_VERSION, &dw) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_WEBHOOK_DELETED);
+    ocw_webhook_deleted wdd; CHECK(ocw_decode_webhook_deleted(&p, &wdd) == OCW_OK);
+    CHECK(wdd.webhook_id == wi.webhook_id);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_webhooks(&w, OCW_PROTOCOL_VERSION, &lw) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_WEBHOOK_LIST);
+    CHECK(ocw_decode_webhook_list(&p, ents, 8, &nents) == OCW_OK && nents == 0);
+
+    client_close(&a);
+}
+
+/* Notification preferences sync across a user's devices (REQ-130/131): setting a
+ * channel level or DND on one connection pushes a fresh NOTIFY_PREFS snapshot to
+ * all of the same user's connections. */
+/* One request answers with ALL of a user's notification state, in a fixed order:
+ * NOTIFY_PREFS, then the pause, the schedule, the alert lists (REQ-135/136/278),
+ * whom I have muted and whom I block.
+ * A test that read only the first would pass while three frames piled up in the
+ * stream and desynchronised everything after it — which is exactly what happened. */
+static void read_notify_tail(client *c) {
+    ocw_header hdr; ocw_rbuf p;
+    CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SNOOZE);
+    { ocw_snooze sn; CHECK(ocw_decode_snooze(&p, &sn) == OCW_OK); }
+    CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SCHEDULE);
+    { ocw_schedule sc; ocw_schedule_day days[OCW_SCHEDULE_DAYS];
+      CHECK(ocw_decode_schedule(&p, &sc, days) == OCW_OK); }
+    CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ALERT_PREFS);
+    { ocw_slice t[OCW_MAX_KEYWORDS]; uint8_t nt = 0; uint64_t pe[OCW_MAX_PRIORITY]; uint8_t np = 0;
+      CHECK(ocw_decode_alert_prefs(&p, t, OCW_MAX_KEYWORDS, &nt, pe, OCW_MAX_PRIORITY, &np) == OCW_OK); }
+    CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_MUTED_USERS);
+    { uint64_t ids[OCW_MAX_MUTED_USERS]; uint16_t n = 0;
+      CHECK(ocw_decode_muted_users(&p, ids, &n) == OCW_OK); }
+    CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BLOCKS);
+    { uint64_t ids[OCW_MAX_BLOCKS]; uint16_t n = 0; uint8_t priv = 0;
+      CHECK(ocw_decode_blocks(&p, &priv, ids, &n) == OCW_OK); }
+}
+
+static void test_notify_prefs_vertical(void) {
+    client a1, a2;                       /* same user, two devices */
+    CHECK(seam_open(&a1) == 0); CHECK(do_handshake(&a1) == 0);
+    CHECK(seam_open(&a2) == 0); CHECK(do_handshake(&a2) == 0);
+    uint64_t ua = 0, ua2 = 0;
+    CHECK(do_auth(&a1, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&a2, "alice", "pw-alice", &ua2) == 0);
+    CHECK(ua == ua2);
+
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[128]; ocw_wbuf w;
+    ocw_notify_pref_entry ents[16]; uint16_t n;
+
+    /* Set a channel level on device 1 -> both devices get the snapshot. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_notify_pref sp = { OCD_DEFAULT_CHANNEL, OCW_NOTIFY_MENTIONS };
+    CHECK(ocw_encode_set_notify_pref(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK);
+    CHECK(send_frame(&a1, buf, w.len) == 0);
+    client *devs[2] = { &a1, &a2 };
+    for (int d = 0; d < 2; d++) {
+        CHECK(read_frame(devs[d], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_NOTIFY_PREFS);
+        CHECK(ocw_decode_notify_prefs(&p, ents, 16, &n, NULL) == OCW_OK && n == 1);
+        CHECK(ents[0].channel_id == OCD_DEFAULT_CHANNEL && ents[0].level == OCW_NOTIFY_MENTIONS);
+        /* The rest of the notification state travels with it, each in its own
+         * frame — asserted rather than skipped, because "the snapshot arrived"
+         * and "the snapshot arrived complete" are different claims. */
+        read_notify_tail(devs[d]);
+    }
+
+    /* Set the SCHEDULE on device 2 -> both devices get it, in its own frame
+     * (REQ-136). The window states the hours notifications are ALLOWED, which is
+     * the opposite sense from the window it replaced — the reason SET_DND was
+     * retired rather than redefined. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_schedule_day cust[2] = { { 1, 1, 540, 1020 }, { 5, 0, 0, 0 } };  /* Mon 09:00-17:00, Fri off */
+    ocw_schedule sc_in = { OCW_DND_CUSTOM, -300, 480, 1320, 2, cust };
+    CHECK(ocw_encode_set_schedule(&w, OCW_PROTOCOL_VERSION, &sc_in) == OCW_OK);
+    CHECK(send_frame(&a2, buf, w.len) == 0);
+    for (int d = 0; d < 2; d++) {
+        ocw_schedule sc; ocw_schedule_day days[OCW_SCHEDULE_DAYS];
+        CHECK(read_frame(devs[d], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SCHEDULE);
+        CHECK(ocw_decode_schedule(&p, &sc, days) == OCW_OK);
+        CHECK(sc.mode == OCW_DND_CUSTOM && sc.tz_offset_min == -300);
+        CHECK(sc.start_min == 480 && sc.end_min == 1320 && sc.count == 2);
+        CHECK(days[0].weekday == 1 && days[0].enabled == 1 &&
+              days[0].start_min == 540 && days[0].end_min == 1020);
+        CHECK(days[1].weekday == 5 && days[1].enabled == 0);
+    }
+
+    /* The global default (REQ-134) rides the same snapshot and syncs the same way:
+     * a client must never have to infer what "no per-channel row" means. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_notify_default nd = { OCW_NOTIFY_NONE };
+    CHECK(ocw_encode_set_notify_default(&w, OCW_PROTOCOL_VERSION, &nd) == OCW_OK);
+    CHECK(send_frame(&a1, buf, w.len) == 0);
+    for (int d = 0; d < 2; d++) {
+        uint8_t dflt = 0xFF;
+        CHECK(read_frame(devs[d], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_NOTIFY_PREFS);
+        CHECK(ocw_decode_notify_prefs(&p, ents, 16, &n, &dflt) == OCW_OK);
+        CHECK(dflt == OCW_NOTIFY_NONE);
+        /* ... and the per-channel override is still there, untouched. */
+        CHECK(n == 1 && ents[0].level == OCW_NOTIFY_MENTIONS);
+        read_notify_tail(devs[d]);
+    }
+
+    /* A mute for a set time (REQ-137): set on one device, its end reaches both,
+     * the same instant; unmuted again, both hear that it has none. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_mute tm = { OCD_DEFAULT_CHANNEL, 1, 30 };
+    CHECK(ocw_encode_set_mute(&w, OCW_PROTOCOL_VERSION, &tm) == OCW_OK);
+    CHECK(send_frame(&a1, buf, w.len) == 0);
+    uint64_t mute_until = 0;
+    for (int d = 0; d < 2; d++) {
+        CHECK(read_frame(devs[d], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_NOTIFY_PREFS);
+        CHECK(ocw_decode_notify_prefs(&p, ents, 16, &n, NULL) == OCW_OK && n == 1);
+        CHECK(ents[0].muted == 1 && ents[0].muted_until_ms > 0);
+        if (d == 0) mute_until = ents[0].muted_until_ms; else CHECK(ents[0].muted_until_ms == mute_until);
+        read_notify_tail(devs[d]);
+    }
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_mute um = { OCD_DEFAULT_CHANNEL, 0, 0 };
+    CHECK(ocw_encode_set_mute(&w, OCW_PROTOCOL_VERSION, &um) == OCW_OK);
+    CHECK(send_frame(&a2, buf, w.len) == 0);
+    for (int d = 0; d < 2; d++) {
+        CHECK(read_frame(devs[d], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_NOTIFY_PREFS);
+        CHECK(ocw_decode_notify_prefs(&p, ents, 16, &n, NULL) == OCW_OK && n == 1);
+        CHECK(ents[0].muted == 0 && ents[0].muted_until_ms == 0);
+        read_notify_tail(devs[d]);
+    }
+
+    /* --- pausing (REQ-278) ----------------------------------------
+     * The pause is the OTHER mechanism, and the vertical is what proves they
+     * are separate: setting one must not disturb the other, both of the user's
+     * devices learn the instant, and the other user learns only the fact. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_snooze ss = { 30 };
+    CHECK(ocw_encode_set_snooze(&w, OCW_PROTOCOL_VERSION, &ss) == OCW_OK);
+    CHECK(send_frame(&a1, buf, w.len) == 0);
+    uint64_t until = 0;
+    for (int d = 0; d < 2; d++) {
+        CHECK(read_frame(devs[d], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SNOOZE);
+        ocw_snooze sn; CHECK(ocw_decode_snooze(&p, &sn) == OCW_OK);
+        CHECK(sn.until_ms > 0);
+        if (d == 0) until = sn.until_ms; else CHECK(sn.until_ms == until);
+    }
+
+    /* Ending it early is the same op with 0 minutes — and the schedule set
+     * above is untouched by either act, which is the whole point of naming the
+     * two mechanisms apart. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_snooze off = { 0 };
+    CHECK(ocw_encode_set_snooze(&w, OCW_PROTOCOL_VERSION, &off) == OCW_OK);
+    CHECK(send_frame(&a2, buf, w.len) == 0);
+    for (int d = 0; d < 2; d++) {
+        CHECK(read_frame(devs[d], &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SNOOZE);
+        ocw_snooze sn; CHECK(ocw_decode_snooze(&p, &sn) == OCW_OK && sn.until_ms == 0);
+    }
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_notify_prefs(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+    CHECK(send_frame(&a1, buf, w.len) == 0);
+    CHECK(read_frame(&a1, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_NOTIFY_PREFS);
+    CHECK(ocw_decode_notify_prefs(&p, ents, 16, &n, NULL) == OCW_OK);
+    /* The snapshot carries the schedule beside it, still as it was set: a pause
+     * and a schedule are two mechanisms, and neither act touched the other. */
+    { ocw_schedule sc; ocw_schedule_day days[OCW_SCHEDULE_DAYS];
+      CHECK(read_frame(&a1, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SNOOZE);
+      { ocw_snooze sn0; CHECK(ocw_decode_snooze(&p, &sn0) == OCW_OK && sn0.until_ms == 0); }
+      CHECK(read_frame(&a1, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SCHEDULE);
+      CHECK(ocw_decode_schedule(&p, &sc, days) == OCW_OK);
+      CHECK(sc.mode == OCW_DND_CUSTOM && sc.count == 2 && sc.tz_offset_min == -300);
+      CHECK(read_frame(&a1, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ALERT_PREFS); }
+
+    client_close(&a1);
+    client_close(&a2);
+}
+
+/* The next frame of `type`, passing over anything else the daemon sends meanwhile
+ * (CALL_STATE fan-outs, presence, a missed-call BROADCAST). */
+static int read_type(client *c, uint16_t type, ocw_header *hdr, ocw_rbuf *p) {
+    for (int i = 0; i < 64; i++) {
+        if (read_frame_raw(c, hdr, p) != 0) return -1;
+        if (hdr->msg_type == type) return 0;
+    }
+    return -1;
+}
+
+/* Send a CALL_START (CALLS.md §1): `subject`, from conversation `from` (0 for
+ * none), `key` filling the device key, `inv` whom it asks. */
+static int call_start(client *c, uint64_t from, const char *subject, uint8_t key,
+                      const uint64_t *inv, uint16_t ninv) {
+    uint8_t buf[768]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_start cs = { from, ocw_slice_str(subject), {0}, OCW_CALL_CODEC_VP9, ninv, inv };
+    memset(cs.device_key, key, OCW_CALL_DEVICE_KEY_LEN);
+    if (ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &cs) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* Send a CALL_JOIN for `call_id`. */
+static int call_join(client *c, uint64_t call_id, uint8_t key) {
+    uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_join cj = { call_id, {0}, OCW_CALL_CODEC_VP9 };
+    memset(cj.device_key, key, OCW_CALL_DEVICE_KEY_LEN);
+    if (ocw_encode_call_join(&w, OCW_PROTOCOL_VERSION, &cj) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+static int call_subject(client *c, uint64_t call_id, const char *subject) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_subject su = { call_id, ocw_slice_str(subject) };
+    if (ocw_encode_call_subject(&w, OCW_PROTOCOL_VERSION, &su) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+static int call_simple(client *c, uint16_t type, uint64_t call_id) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_result rc = OCW_E_MALFORMED;
+    if (type == OCW_MSG_CALL_LEAVE)   { ocw_call_leave m = { call_id };   rc = ocw_encode_call_leave(&w, OCW_PROTOCOL_VERSION, &m); }
+    if (type == OCW_MSG_CALL_DECLINE) { ocw_call_decline m = { call_id }; rc = ocw_encode_call_decline(&w, OCW_PROTOCOL_VERSION, &m); }
+    if (type == OCW_MSG_CALL_END)     { ocw_call_end m = { call_id };     rc = ocw_encode_call_end(&w, OCW_PROTOCOL_VERSION, &m); }
+    return rc == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+
+static int call_invite(client *c, uint64_t call_id, const uint64_t *users, uint16_t n) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_invite ci = { call_id, n, users };
+    if (ocw_encode_call_invite(&w, OCW_PROTOCOL_VERSION, &ci) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* Start a call, as call_start, and take the CALL_JOINED that puts its starter
+ * in it: the call's id, 0 when none came. */
+static uint64_t start_call(client *c, uint64_t from, uint8_t key, const uint64_t *inv, uint16_t ninv,
+                           ocw_call_joined *jd, ocw_call_part *parts) {
+    ocw_header hdr; ocw_rbuf p;
+    if (call_start(c, from, "standup", key, inv, ninv) != 0) return 0;
+    if (read_type(c, OCW_MSG_CALL_JOINED, &hdr, &p) != 0) return 0;
+    return ocw_decode_call_joined(&p, jd, parts, 32) == OCW_OK ? jd->call_id : 0;
+}
+
+/* Join `call_id` and take the CALL_JOINED; 0 on success. */
+static int join_call(client *c, uint64_t call_id, uint8_t key, ocw_call_joined *jd, ocw_call_part *parts) {
+    ocw_header hdr; ocw_rbuf p;
+    if (call_join(c, call_id, key) != 0 || read_type(c, OCW_MSG_CALL_JOINED, &hdr, &p) != 0) return -1;
+    return ocw_decode_call_joined(&p, jd, parts, 32) == OCW_OK && jd->call_id == call_id ? 0 : -1;
+}
+
+static int read_state(client *c, ocw_call_state *st, uint64_t *parts, uint64_t *inv) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_CALL_STATE, &hdr, &p) != 0) return -1;
+    return ocw_decode_call_state(&p, st, parts, 32, inv, 32) == OCW_OK ? 0 : -1;
+}
+
+static int read_error(client *c, uint16_t *code) {
+    ocw_header hdr; ocw_rbuf p; ocw_error er;
+    if (read_type(c, OCW_MSG_ERROR, &hdr, &p) != 0 || ocw_decode_error(&p, &er) != OCW_OK) return -1;
+    *code = er.code;
+    return 0;
+}
+
+/* The daemon's critical failures on the wire (REQ-263): an owner signing in is
+ * told the counts at once, and told again as they change; the entries are read
+ * and acknowledged; a member is told nothing, and may ask for nothing. */
+static int read_summary(client *c, ocw_alerts_summary *sm) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_ALERTS_SUMMARY, &hdr, &p) != 0) return -1;
+    return ocw_decode_alerts_summary(&p, sm) == OCW_OK ? 0 : -1;
+}
+/* One integer a query of the current daemon's database answers, once what was
+ * submitted to it has run; -1 if none. */
+static int main_db_int(const char *sql) {
+    sqlite3 *db = NULL;
+    int v = -1;
+    if (!g_d) return -1;
+    ocd_netloop_seam_pump(g_d->t);   /* what was submitted, run */
+    if (sqlite3_open_v2(tpath(g_d->db), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+            v = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return v;
+}
+
+/* A display name past its cap is refused, not cut (REQ-240, PROTOCOL.md):
+ * 49 bytes, and 47 bytes and a two-byte character whose 48-byte cut would fall
+ * inside it, are each FORBIDDEN, the connection open and the stored name
+ * unchanged; 48 bytes is taken whole. carol's own name is put back after. */
+static int set_name(client *c, const char *name) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_display_name sn = { ocw_slice_str(name) };
+    return ocw_encode_set_display_name(&w, OCW_PROTOCOL_VERSION, &sn) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+static void test_display_name_limits(void) {
+    client c;
+    uint64_t uc = 0;
+    CHECK(seam_open(&c) == 0 && do_handshake(&c) == 0 && do_auth(&c, "carol", "pw", &uc) == 0);
+    char same[128], whole[160];
+    snprintf(same, sizeof same, "SELECT display_name = 'carol' FROM users WHERE id = %llu;", (unsigned long long)uc);
+    snprintf(whole, sizeof whole, "SELECT length(display_name) = 48 AND display_name GLOB 'z*' FROM users WHERE id = %llu;",
+             (unsigned long long)uc);
+    CHECK(main_db_int(same) == 1);
+    char n49[50], n47u[50], n48[49];
+    memset(n49, 'x', 49); n49[49] = '\0';
+    memset(n47u, 'y', 47); memcpy(n47u + 47, "\xC3\xA9", 2); n47u[49] = '\0';   /* ...e-acute, bytes 48 and 49 */
+    memset(n48, 'z', 48); n48[48] = '\0';
+    const char *const refused[] = { n49, n47u };
+    for (int i = 0; i < 2; i++) {
+        uint16_t code = 0;
+        CHECK(set_name(&c, refused[i]) == 0);
+        CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+        CHECK(main_db_int(same) == 1);
+    }
+    /* Still open, and 48 bytes is a name. */
+    CHECK(set_name(&c, n48) == 0);
+    ocw_header hdr; ocw_rbuf p; ocw_profile_updated pu;
+    CHECK(read_type(&c, OCW_MSG_PROFILE_UPDATED, &hdr, &p) == 0 && ocw_decode_profile_updated(&p, &pu) == OCW_OK);
+    CHECK(pu.user_id == uc && pu.display_name.len == 48 && memcmp(pu.display_name.ptr, n48, 48) == 0);
+    CHECK(main_db_int(whole) == 1);
+    CHECK(set_name(&c, "carol") == 0);
+    CHECK(read_type(&c, OCW_MSG_PROFILE_UPDATED, &hdr, &p) == 0);
+    CHECK(main_db_int(same) == 1);
+    client_close(&c);
+}
+
+static void test_alerts_wire(void) {
+    ocd_dbwriter *dbw = g_d->dbw;
+    ocd_dbwriter_alert(dbw, "test.wire", "a thing the daemon cannot fix alone");
+    /* stored, and told to nobody signed in */
+    CHECK(main_db_int("SELECT COUNT(*) FROM alerts WHERE key='test.wire' AND current=1;") == 1);
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    ocw_alerts_summary sm = g_auth_alerts;
+    CHECK(sm.unacked >= 1 && sm.current >= 1);                                      /* at sign-in */
+    uint32_t before = sm.unacked;
+
+    /* bob, a member: no summary at sign-in, and a refusal when he asks. */
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_alerts_list(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    ocw_header hdr; ocw_rbuf p; int told = 0, refused = 0;
+    for (int i = 0; i < 64 && !refused; i++) {
+        if (read_frame_raw(&b, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_ALERTS_SUMMARY || hdr.msg_type == OCW_MSG_ALERTS) told = 1;
+        if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error er; refused = ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN; }
+    }
+    CHECK(refused && !told);
+
+    /* alice reads them, newest first, and acknowledges this one. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_alerts_list(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_ALERTS, &hdr, &p) == 0);
+    static ocw_alert got[OCW_MAX_ALERTS]; ocw_alerts al = { 0, NULL };
+    CHECK(ocw_decode_alerts(&p, &al, got, OCW_MAX_ALERTS) == OCW_OK && al.count >= 1);
+    uint64_t id = 0;
+    for (uint16_t i = 0; i < al.count; i++)
+        if (got[i].key.len == 9 && !memcmp(got[i].key.ptr, "test.wire", 9) && got[i].current && !got[i].acked) id = got[i].id;
+    CHECK(id != 0);
+    ocw_alert_ack ack = { id };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_alert_ack(&w, OCW_PROTOCOL_VERSION, &ack) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_summary(&a, &sm) == 0 && sm.unacked == before - 1);
+
+    /* A change reaches her unasked; it ends as it began. */
+    ocd_dbwriter_alert_clear(dbw, "test.wire");
+    CHECK(read_summary(&a, &sm) == 0 && sm.current == 0);
+    client_close(&b);
+    client_close(&a);
+}
+
+/* A delete taken back, over the wire (REQ-052): carol deletes, alice sees the
+ * tombstone; carol restores, alice is sent the message whole again; alice may
+ * not restore what carol deleted, owner though she is. */
+static void test_restore_wire(void) {
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "carol", "pw", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "alice", "pw-alice", &ub) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    /* A room of their own, public, that alice joins: what earlier tests did to
+     * #general's membership is not this test's business. */
+    uint64_t room = 0;
+    {
+        uint8_t cb[128]; ocw_wbuf cw; ocw_wbuf_init(&cw, cb, sizeof cb);
+        ocw_create_channel cc = { ocw_slice_str("undo-room"), 1 };
+        CHECK(ocw_encode_create_channel(&cw, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, cb, cw.len) == 0);
+        ocw_channel_info ci;
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &ci) == OCW_OK);
+        room = ci.channel_id;
+        ocw_channel_ref jr = { room };
+        ocw_wbuf_init(&cw, cb, sizeof cb);
+        CHECK(ocw_encode_join_channel(&cw, OCW_PROTOCOL_VERSION, &jr) == OCW_OK && send_frame(&b, cb, cw.len) == 0);
+        CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    }
+    uint64_t mid = 0;
+    {
+        uint8_t sb[512]; ocw_wbuf sw; ocw_wbuf_init(&sw, sb, sizeof sb);
+        ocw_send sm = {0};
+        sm.channel_id = room;
+        memset(sm.idem, 0x5A, OCW_IDEM_SIZE);   /* used by no other send here: a repeat is a replay, acknowledged and not sent */
+        sm.body = ocw_slice_str("taking this back");
+        CHECK(ocw_encode_send(&sw, OCW_PROTOCOL_VERSION, &sm) == OCW_OK && send_frame(&a, sb, sw.len) == 0);
+        ocw_send_ack ack;
+        CHECK(read_type(&a, OCW_MSG_SEND_ACK, &hdr, &p) == 0 && ocw_decode_send_ack(&p, &ack) == OCW_OK);
+        mid = ack.message_id;
+    }
+    CHECK(mid != 0);
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    uint8_t buf[64]; ocw_wbuf w;
+    ocw_delete d = { room, mid };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_delete(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_MSG_DELETED, &hdr, &p) == 0);
+    /* bob cannot take back alice's delete. */
+    ocw_restore rs = { room, mid };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_restore(&w, OCW_PROTOCOL_VERSION, &rs) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    uint16_t code = 0;
+    CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+    /* alice can; bob is sent it whole. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_restore(&w, OCW_PROTOCOL_VERSION, &rs) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_MSG_RESTORED, &hdr, &p) == 0);
+    ocw_broadcast back;
+    CHECK(ocw_decode_broadcast(&p, &back) == OCW_OK && back.message_id == mid && back.author_id == ua &&
+          back.body.len == 16 && !memcmp(back.body.ptr, "taking this back", 16));   /* contract: the test's own input, echoed */
+    client_close(&b);
+    client_close(&a);
+}
+
+/* A start overtaken before its row is made (CALLS.md §1): the writer is held,
+ * and alice sends a START, then a LEAVE. Released, the start's answer finds it
+ * overtaken: nobody is put in that call, its row is ended at once as left, and
+ * an invitation from alice is refused -- she is in no call. Her next start is
+ * the one she is in: its CALL_JOINED carries that start's key. */
+static void test_call_start_overtaken(void) {
+    ocd_dbwriter *dbw = g_d->dbw;
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd;
+
+    ocd_dbwriter_hold(dbw, OCD_DBW_HOLD_WRITER);
+    CHECK(call_start(&a, 0, "overtaken", 0xA1, NULL, 0) == 0);
+    CHECK(call_simple(&a, OCW_MSG_CALL_LEAVE, 0) == 0);
+    /* An invitation is answered by the loop alone: its refusal says the leave
+     * before it was read before the writer is let go. */
+    uint64_t someone[1] = { ua + 1 };
+    CHECK(call_invite(&a, 1, someone, 1) == 0);
+    uint16_t code = 0;
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+    CHECK(ocd_dbwriter_jobs_waiting(dbw, OCD_JOB_CALL_START) == 1);
+    ocd_dbwriter_hold(dbw, 0);
+    ocd_netloop_seam_pump(g_d->t);        /* what was held, run */
+    CHECK((main_db_int("SELECT COUNT(*) FROM calls WHERE subject='overtaken' AND end_reason='left' "
+                                 "AND NOT EXISTS(SELECT 1 FROM call_participants p WHERE p.call_id=calls.id);") == 1));
+    CHECK(call_invite(&a, 1, someone, 1) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);   /* no call: the start was void */
+
+    uint64_t id = start_call(&a, 0, 0xA2, NULL, 0, &jd, parts);
+    CHECK(id != 0 && jd.count == 1 && parts[0].user_id == ua);
+    CHECK(parts[0].device_key[0] == 0xA2);                             /* this start's */
+    CHECK(call_simple(&a, OCW_MSG_CALL_LEAVE, id) == 0);
+    client_close(&a);
+}
+
+/* Calls over the wire (REQ-150-152, REQ-301-305): a start with invitations,
+ * joining, the roster with slots, keys and epochs, sealed keys forwarded only
+ * between participants for the current epoch, the cap, declining, ending, the
+ * missed-call line, one call per connection, and a non-member refused. */
+/* Private DMs (PRIVATE-DM.md) through the daemon: opened to a person, shown to
+ * their devices, taken by the first that answers, carried byte for byte both
+ * ways, closed to anyone else, queued while a side is away, and ended. The bytes
+ * here stand in for the handshake and the ciphertext: the daemon cannot tell. */
+static int count_frames(client *c, uint16_t type, uint16_t code, uint64_t from_user,
+                        uint8_t *last_status, int fence, int max);
+static int pdm_frame_send(client *c, uint16_t type, uint64_t id, uint8_t fill, size_t len) {
+    uint8_t buf[OCW_MAX_FRAME_SIZE]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    uint8_t bytes[OCW_PDM_MAX_HS], hdr[OCW_PDM_HEADER_LEN];
+    memset(bytes, fill, sizeof bytes); memset(hdr, fill ^ 0x55, sizeof hdr);
+    ocw_result rc = OCW_E_MALFORMED;
+    if (type == OCW_MSG_PDM_OPEN) { ocw_pdm_open m = { id, { bytes, len } }; rc = ocw_encode_pdm_open(&w, OCW_PROTOCOL_VERSION, &m); }
+    if (type == OCW_MSG_PDM_HS)   { ocw_pdm_hs m = { id, { bytes, len } };   rc = ocw_encode_pdm_hs(&w, OCW_PROTOCOL_VERSION, type, &m); }
+    if (type == OCW_MSG_PDM_SEND) { ocw_pdm_msg m = { id, { hdr, sizeof hdr }, { bytes, len } };
+                                   rc = ocw_encode_pdm_msg(&w, OCW_PROTOCOL_VERSION, type, &m); }
+    if (type == OCW_MSG_PDM_END)  { ocw_pdm_end m = { id, (uint8_t)len }; rc = ocw_encode_pdm_end(&w, OCW_PROTOCOL_VERSION, &m); }
+    return rc == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+
+static int bytes_are(ocw_slice s, uint8_t fill, size_t len) {
+    if (s.len != len) return 0;
+    for (size_t i = 0; i < len; i++) if (s.ptr[i] != fill) return 0;
+    return 1;
+}
+
+/* A SEND of `body` into `ch` from `c`. */
+static int pdm_say(client *c, uint64_t ch, const char *body, uint8_t idem_fill) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0};
+    s.channel_id = ch;
+    memset(s.idem, idem_fill, sizeof s.idem);
+    s.body = ocw_slice_str(body);
+    return ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+
+/* The next BROADCAST `c` is sent, its body in `out`. */
+static int pdm_heard(client *c, char *out, size_t cap) {
+    ocw_header hdr; ocw_rbuf p; ocw_broadcast b;
+    if (read_type(c, OCW_MSG_BROADCAST, &hdr, &p) != 0 || ocw_decode_broadcast(&p, &b) != OCW_OK) return -1;
+    size_t n = b.body.len < cap - 1 ? b.body.len : cap - 1;
+    memcpy(out, b.body.ptr, n); out[n] = '\0';
+    return 0;
+}
+
+/* Encrypted DMs through the daemon (PRIVATE-DM.md): the handshake relayed
+ * byte for byte; the conversation an ordinary DM channel marked e2e, whose
+ * messages reach its two devices only and whose bodies the daemon keeps as
+ * given and reads for nothing; no file in it; and closed when it ends. */
+static void test_pdm_relay(void) {
+    client a, b1, b2, c;
+    CHECK(seam_open(&a) == 0);  CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b1) == 0); CHECK(do_handshake(&b1) == 0);
+    CHECK(seam_open(&b2) == 0); CHECK(do_handshake(&b2) == 0);
+    CHECK(seam_open(&c) == 0);  CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, ub2 = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b1, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&b2, "bob", "pw-bob", &ub2) == 0);   /* bob's second device */
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    uint16_t code = 0;
+    char said[256];
+
+    /* Not to oneself: refused, with no DM made. */
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_OPEN, ua, 0x11, 32) == 0);
+    CHECK(read_type(&a, OCW_MSG_PDM_END, &hdr, &p) == 0);
+    { ocw_pdm_end e; CHECK(ocw_decode_pdm_end(&p, &e) == OCW_OK && e.pdm_id == 0 && e.reason == OCW_PDM_END_REFUSED); }
+
+    /* alice opens one to bob: she learns its id, then is given its channel, a
+     * DM with bob marked e2e; both of bob's devices are invited. */
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_OPEN, ub, 0x11, 32) == 0);
+    CHECK(read_type(&a, OCW_MSG_PDM_OPENED, &hdr, &p) == 0);
+    ocw_pdm_opened op; CHECK(ocw_decode_pdm_opened(&p, &op) == OCW_OK && op.peer == ub && op.pdm_id != 0);
+    uint64_t id = op.pdm_id;
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    { ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+      CHECK(ci.channel_id == id && ci.kind == OCW_CHANNEL_KIND_DM && ci.e2e == 1 && ci.peer_id == ub && !ci.archived); }
+    for (int i = 0; i < 2; i++) {
+        client *b = i ? &b2 : &b1;
+        CHECK(read_type(b, OCW_MSG_PDM_INVITE, &hdr, &p) == 0);
+        ocw_pdm_invite inv; CHECK(ocw_decode_pdm_invite(&p, &inv) == OCW_OK);
+        CHECK(inv.pdm_id == id && inv.from == ua && bytes_are(inv.hs, 0x11, 32));
+    }
+
+    /* bob's first device answers: it takes the DM and is given the channel,
+     * the other is told it was taken, and alice gets the answer as sent. */
+    CHECK(pdm_frame_send(&b1, OCW_MSG_PDM_HS, id, 0x22, 96) == 0);
+    CHECK(read_type(&b1, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    { ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+      CHECK(ci.channel_id == id && ci.e2e == 1 && ci.peer_id == ua); }
+    CHECK(read_type(&b2, OCW_MSG_PDM_END, &hdr, &p) == 0);
+    { ocw_pdm_end e; CHECK(ocw_decode_pdm_end(&p, &e) == OCW_OK && e.pdm_id == id && e.reason == OCW_PDM_END_TAKEN); }
+    CHECK(read_type(&a, OCW_MSG_PDM_HS_FOR, &hdr, &p) == 0);
+    { ocw_pdm_hs h; CHECK(ocw_decode_pdm_hs(&p, &h) == OCW_OK && h.pdm_id == id && bytes_are(h.hs, 0x22, 96)); }
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_HS, id, 0x33, 64) == 0);
+    CHECK(read_type(&b1, OCW_MSG_PDM_HS_FOR, &hdr, &p) == 0);
+    { ocw_pdm_hs h; CHECK(ocw_decode_pdm_hs(&p, &h) == OCW_OK && bytes_are(h.hs, 0x33, 64)); }
+    /* The opener's first ratchet message goes the handshake's way. */
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_SEND, id, 0x44, 16) == 0);
+    CHECK(read_type(&b1, OCW_MSG_PDM_MSG, &hdr, &p) == 0);
+    { ocw_pdm_msg m; CHECK(ocw_decode_pdm_msg(&p, &m) == OCW_OK && m.pdm_id == id && bytes_are(m.ct, 0x44, 16)); }
+
+    /* Messages as in any DM, kept and sent on as given (here a stand-in for
+     * ciphertext), to the two devices only. */
+    CHECK(pdm_say(&a, id, "oc-e2e:1:c2VhbGVkIHplYnJhZmlzaCBodHRwOi8vZXhhbXBsZS5jb20=", 0x51) == 0);
+    CHECK(pdm_heard(&b1, said, sizeof said) == 0);
+    CHECK(strcmp(said, "oc-e2e:1:c2VhbGVkIHplYnJhZmlzaCBodHRwOi8vZXhhbXBsZS5jb20=") == 0);
+    CHECK(pdm_heard(&a, said, sizeof said) == 0);
+    CHECK(pdm_say(&b1, id, "oc-e2e:1:YW5zd2Vy", 0x52) == 0);
+    CHECK(pdm_heard(&a, said, sizeof said) == 0 && strcmp(said, "oc-e2e:1:YW5zd2Vy") == 0);
+
+    /* Nobody else gets in: bob's other device is refused and sent nothing,
+     * carol is not a member. */
+    CHECK(pdm_say(&b2, id, "plain text from elsewhere", 0x53) == 0);
+    CHECK(read_error(&b2, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+    /* Sent nothing: behind its fence (answered, so it is served) no message. */
+    CHECK(count_frames(&b2, OCW_MSG_BROADCAST, 0, 0, NULL, 1, 0) == 0);
+    CHECK(pdm_say(&c, id, "carol", 0x54) == 0);
+    CHECK(read_error(&c, &code) == 0 && code != 0);
+
+    /* No file in it. */
+    {
+        uint8_t fbuf[256]; ocw_wbuf w; ocw_wbuf_init(&w, fbuf, sizeof fbuf);
+        ocw_upload_begin ub = { id, {0}, ocw_slice_str("x.bin"), ocw_slice_str("application/octet-stream"), 10, 0 };
+        memset(ub.idem, 0x55, OCW_IDEM_SIZE);
+        CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &ub) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+    }
+
+    /* Its body is read for nothing: no preview in the list. */
+    {
+        uint8_t lbuf[64]; ocw_wbuf w; ocw_wbuf_init(&w, lbuf, sizeof lbuf);
+        CHECK(ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, lbuf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_LIST, &hdr, &p) == 0);
+        static ocw_channel_list_entry ents[OCW_CHANNEL_LIST_PAGE]; uint16_t n = 0;
+        CHECK(ocw_decode_channel_list(&p, ents, OCW_CHANNEL_LIST_PAGE, &n) == OCW_OK);
+        int found = 0;
+        for (uint16_t i = 0; i < n && i < OCW_CHANNEL_LIST_PAGE; i++)
+            if (ents[i].channel_id == id) { found = 1; CHECK(ents[i].e2e == 1 && ents[i].preview.len == 0); }
+        CHECK(found);
+    }
+
+    /* alice ends it: bob's device hears; the channel is closed, so nothing
+     * more is taken in it. */
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_END, id, 0, OCW_PDM_END_CLOSED) == 0);
+    CHECK(read_type(&b1, OCW_MSG_PDM_END, &hdr, &p) == 0);
+    { ocw_pdm_end e; CHECK(ocw_decode_pdm_end(&p, &e) == OCW_OK && e.pdm_id == id && e.reason == OCW_PDM_END_CLOSED); }
+    /* No wait: the loop takes alice's frames in order, so her END is done
+     * before her next SEND is looked at. */
+    CHECK(pdm_say(&a, id, "oc-e2e:1:bGF0ZQ==", 0x56) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_CHANNEL_ARCHIVED);
+
+    /* A declined invitation: alice hears it, bob's other device stops showing it. */
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_OPEN, ub, 0x12, 32) == 0);
+    CHECK(read_type(&a, OCW_MSG_PDM_OPENED, &hdr, &p) == 0);
+    CHECK(ocw_decode_pdm_opened(&p, &op) == OCW_OK);
+    CHECK(op.pdm_id != id);                             /* a new conversation each time */
+    CHECK(read_type(&b1, OCW_MSG_PDM_INVITE, &hdr, &p) == 0);
+    CHECK(read_type(&b2, OCW_MSG_PDM_INVITE, &hdr, &p) == 0);
+    CHECK(pdm_frame_send(&b2, OCW_MSG_PDM_END, op.pdm_id, 0, OCW_PDM_END_DECLINED) == 0);
+    CHECK(read_type(&a, OCW_MSG_PDM_END, &hdr, &p) == 0);
+    { ocw_pdm_end e; CHECK(ocw_decode_pdm_end(&p, &e) == OCW_OK && e.pdm_id == op.pdm_id && e.reason == OCW_PDM_END_DECLINED); }
+    CHECK(read_type(&b1, OCW_MSG_PDM_END, &hdr, &p) == 0);
+    { ocw_pdm_end e; CHECK(ocw_decode_pdm_end(&p, &e) == OCW_OK && e.pdm_id == op.pdm_id); }
+
+    /* A side away: what is said reaches neither its other sessions nor
+     * anyone else. bob's device goes; alice speaks; a fresh sign-in by bob is
+     * another session and is sent nothing of it. */
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_OPEN, ub, 0x13, 32) == 0);
+    CHECK(read_type(&a, OCW_MSG_PDM_OPENED, &hdr, &p) == 0);
+    CHECK(ocw_decode_pdm_opened(&p, &op) == OCW_OK);
+    CHECK(read_type(&b1, OCW_MSG_PDM_INVITE, &hdr, &p) == 0);
+    CHECK(pdm_frame_send(&b1, OCW_MSG_PDM_HS, op.pdm_id, 0x23, 96) == 0);
+    CHECK(read_type(&a, OCW_MSG_PDM_HS_FOR, &hdr, &p) == 0);
+    client_close(&b1);
+    CHECK(!ocd_netloop_seam_is_open(g_d->t, b1.id));   /* bob's side is away */
+    CHECK(pdm_say(&a, op.pdm_id, "oc-e2e:1:YXdheQ==", 0x57) == 0);
+    client b3;
+    CHECK(seam_open(&b3) == 0); CHECK(do_handshake(&b3) == 0);
+    uint64_t ub3 = 0; CHECK(do_auth(&b3, "bob", "pw-bob", &ub3) == 0);
+    CHECK(count_frames(&b3, OCW_MSG_BROADCAST, 0, 0, NULL, 1, 0) == 0);   /* fenced: served, and sent none of it */
+
+    client_close(&a); client_close(&b2); client_close(&b3); client_close(&c);
+}
+
+/* The participant count of the next CALL_ROSTER `c` is sent; -1 if none. */
+static int next_roster_count(client *c) {
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; ocw_call_roster ro;
+    if (read_type(c, OCW_MSG_CALL_ROSTER, &hdr, &p) != 0 || ocw_decode_call_roster(&p, &ro, parts, 32) != OCW_OK) return -1;
+    return ro.count;
+}
+
+/* A call started from a conversation (CALLS.md §1): one message there, of the
+ * call kind, naming the call and readable as its subject; its members who were
+ * not asked see that and nothing of the call, and may not join it; when the
+ * call ends the message says so. A start from a conversation its starter
+ * cannot read is refused. */
+static void test_call_message(void) {
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; ocw_call_joined jd;
+    uint16_t code = 0;
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+
+    CHECK(call_start(&a, ch, "Q3 pricing review", 0xA1, &ub, 1) == 0);
+    CHECK(read_type(&a, OCW_MSG_CALL_JOINED, &hdr, &p) == 0 && ocw_decode_call_joined(&p, &jd, parts, 32) == OCW_OK);
+    const uint64_t id = jd.call_id;
+    /* carol, a member of #general who was not asked: the message, as any
+     * message reaches her, and nothing of the call. */
+    ocw_broadcast bc;
+    do { CHECK(read_type(&c, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK); }
+    while (bc.call_id != id);
+    CHECK(bc.kind == OCW_MSG_KIND_CALL && bc.channel_id == ch && bc.author_id == ua);
+    CHECK(bc.body.len > 17 && memmem(bc.body.ptr, bc.body.len, "Q3 pricing review", 17) != NULL);   /* contract: the body names the subject */
+    const uint64_t mid = bc.message_id;
+    CHECK(call_join(&c, id, 0xC3) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_A_MEMBER);
+    CHECK(count_frames(&c, OCW_MSG_CALL_STATE, 0, 0, NULL, 1, 0) == 0);
+    /* Kept with its call; one, whatever happens next. */
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE call_id=%llu AND kind=1 AND channel_id=%llu;",
+             (unsigned long long)id, (unsigned long long)ch);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND from_channel=%llu;",
+             (unsigned long long)id, (unsigned long long)ch);
+    CHECK(main_db_int(q) == 1);
+
+    /* Nobody but alice joined, and she ends it: the message says it ended,
+     * and no other line is written. */
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, id) == 0);
+    ocw_msg_edited ed;
+    do { CHECK(read_type(&c, OCW_MSG_MSG_EDITED, &hdr, &p) == 0 && ocw_decode_msg_edited(&p, &ed) == OCW_OK); }
+    while (ed.message_id != mid);
+    CHECK(ed.body.len > 0 && memmem(ed.body.ptr, ed.body.len, "(ended after", 12) != NULL);   /* contract: the body says it ended */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE call_id=%llu;", (unsigned long long)id);
+    CHECK(main_db_int(q) == 1);
+
+    /* A conversation alice cannot read is no place to start one from. */
+    uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str("carolsvault"), 0 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&c, buf, w.len) == 0);
+    ocw_channel_info ci;
+    CHECK(read_type(&c, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    CHECK(call_start(&a, ci.channel_id, "in there", 0xA1, NULL, 0) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_NOT_A_MEMBER);
+    client_close(&c);
+    client_close(&b);
+    client_close(&a);
+}
+
+/* A call's chat (CALLS.md §1): a conversation the call owns, named on its
+ * CALL_STATE, whose members are the call's invitees. A message in it is
+ * stored, fetched with its history and found by search -- by the call's
+ * people, and by nobody else -- and it is in nobody's list of conversations. */
+static int chat_search(client *c, const char *q, uint64_t chat, uint64_t mid) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_search sq; memset(&sq, 0, sizeof sq);
+    sq.query = ocw_slice_str(q);
+    sq.limit = 50;
+    if (ocw_encode_search(&w, OCW_PROTOCOL_VERSION, &sq) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_SEARCH_RESULTS, &hdr, &p) != 0) return -1;
+    static ocw_search_result_entry ents[64]; uint16_t n = 0; uint8_t tr = 0;
+    if (ocw_decode_search_results(&p, ents, 64, &n, &tr) != OCW_OK) return -1;
+    for (uint16_t i = 0; i < n; i++) if (ents[i].channel_id == chat && ents[i].message_id == mid) return 1;
+    return 0;
+}
+
+/* A search limited to one conversation by id, over the wire (REQ-080): alice
+ * and bob share a DM and the general channel, the same word in each; bob's
+ * search scoped to the DM finds only the DM's message, and carol, who is not
+ * in it, finds nothing with the same scope. */
+static int scoped_search(client *c, const char *q, uint64_t ch, ocw_search_result_entry *ents, uint16_t *n) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_search sq; memset(&sq, 0, sizeof sq);
+    sq.query = ocw_slice_str(q);
+    sq.limit = 50;
+    sq.channel_id = ch;
+    if (ocw_encode_search(&w, OCW_PROTOCOL_VERSION, &sq) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p; uint8_t tr = 0;
+    if (read_type(c, OCW_MSG_SEARCH_RESULTS, &hdr, &p) != 0) return -1;
+    return ocw_decode_search_results(&p, ents, 64, n, &tr) == OCW_OK ? 0 : -1;
+}
+
+static void test_search_conversation_scope_vertical(void) {
+    client a, b, cc;
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(seam_open(&cc) == 0 && do_handshake(&cc) == 0 && do_auth(&cc, "carol", "pw", &uc) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { ub };
+    CHECK(ocw_encode_open_dm(&w, OCW_PROTOCOL_VERSION, &od) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    uint64_t dm = ci.channel_id;
+    const char *bodies[2] = { "quillwort in the dm", "quillwort in general" };
+    uint64_t chans[2] = { dm, OCD_DEFAULT_CHANNEL }, mids[2] = { 0, 0 };
+    for (int i = 0; i < 2; i++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send s = {0}; s.channel_id = chans[i]; memset(s.idem, 0xE5 + i, OCW_IDEM_SIZE); s.body = ocw_slice_str(bodies[i]);
+        CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+        ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+        mids[i] = bc.message_id;
+    }
+    static ocw_search_result_entry ents[64]; uint16_t n = 0;
+    CHECK(scoped_search(&b, "quillwort", dm, ents, &n) == 0);
+    CHECK(n == 1 && ents[0].channel_id == dm && ents[0].message_id == mids[0]);
+    CHECK(scoped_search(&b, "quillwort", 0, ents, &n) == 0);
+    CHECK(n == 2);
+    CHECK(scoped_search(&cc, "quillwort", dm, ents, &n) == 0);
+    CHECK(n == 0);
+    (void)uc;
+    client_close(&cc);
+    client_close(&b);
+    client_close(&a);
+}
+
+/* A test harness's barrier (protocol 54): with the test hooks off a SYNC is
+ * no type this daemon knows; with them on, SYNC_DONE comes after every frame
+ * the connection's earlier work produced, and a second connection's SYNC after
+ * the fan-out of that work to it. */
+static int send_sync(client *c, uint64_t token) {
+    uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_sync s = { token };
+    if (ocw_encode_sync(&w, OCW_PROTOCOL_VERSION, &s) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+/* The message id the last SEND_ACK read by saw_before_sync named. */
+static uint64_t g_sync_acked;
+/* Read up to SYNC_DONE `token`; whether a frame of `want` came before it. */
+static int saw_before_sync(client *c, uint64_t token, uint16_t want) {
+    int saw = 0;
+    for (int i = 0; i < 400; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == want) saw = 1;
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) {
+            ocw_send_ack ack;
+            if (ocw_decode_send_ack(&p, &ack) == OCW_OK) g_sync_acked = ack.message_id;
+        }
+        if (hdr.msg_type == OCW_MSG_SYNC_DONE) {
+            ocw_sync d; if (ocw_decode_sync(&p, &d) != OCW_OK) return -1;
+            if (d.token == token) return saw;
+        }
+    }
+    return -1;
+}
+
+/* The test seam (netloop.h, ocd_netloop_seam_*): one connection driven in this
+ * thread, with no socket, through the loop's real dispatch and a real writer
+ * (run inline here) -- the dispatch the session fuzzing harness stands on. A
+ * person's sign-in (the page's job, then AUTH with its token) and one message,
+ * with the frames the loop wrote read back from the seam; then a frame in the
+ * wrong version, which closes the connection with its error, and nothing is
+ * written to it after. */
+static int seam_frame(const ocd_netloop_test *t, uint16_t type, ocw_header *hdr, ocw_rbuf *p) {
+    size_t len = 0;
+    const uint8_t *out = ocd_netloop_seam_output(t, &len);
+    for (size_t pos = 0; pos + 4 <= len; ) {   /* a frame: its length, then that much */
+        size_t whole = 4 + ((size_t)out[pos] << 24 | (size_t)out[pos + 1] << 16 |
+                            (size_t)out[pos + 2] << 8 | out[pos + 3]);
+        if (pos + whole > len || ocw_parse_frame(out + pos, whole, hdr, p) != OCW_OK) return -1;
+        if (hdr->msg_type == type) return 0;
+        pos += whole;
+    }
+    return -1;
+}
+
+static void test_netloop_seam(void) {
+    char cfgerr[128];
+    const char *was = getenv("OPENCHIME_MODE");
+    char mode_was[32]; snprintf(mode_was, sizeof mode_was, "%s", was ? was : "");
+    setenv("OPENCHIME_MODE", "development", 1);
+    setenv("OPENCHIME_DEV_TEST_HOOKS", "on", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+
+    db_unlink("seam.db");
+    ocd_dbwriter *dbw = ocd_dbwriter_seam_start_inline(tpath("seam.db"));
+    CHECK(dbw != NULL);
+    if (!dbw) goto restore;
+    ocd_dbwriter_seam_set_pw_mem(dbw, 2048);
+    uint64_t alice = ocd_dbwriter_register_local(dbw, "alice", "pw-seam-alice-1", OCW_ROLE_OWNER, 2048);
+    CHECK(alice != 0);
+
+    /* The sign-in page's job, as the page submits it: a token bound to the
+     * challenge, which AUTH then presents with its verifier. */
+    char verifier[OC_TEST_VERIFIER_CAP], challenge[OC_TEST_VERIFIER_CAP];
+    CHECK(oc_test_pkce(verifier, challenge) == 0);
+    uint8_t cbuf[256]; ocw_wbuf cw; ocw_wbuf_init(&cw, cbuf, sizeof cbuf);
+    CHECK(ocw_encode_local_credential(&cw, ocw_slice_str("alice"), ocw_slice_str("pw-seam-alice-1")) == OCW_OK);
+    ocd_job *j = ocd_job_new(OCD_JOB_AUTH, 1);
+    CHECK(j != NULL);
+    j->method = OCW_AUTH_LOCAL;
+    j->web = OCD_WEB_SIGNIN;
+    snprintf(j->web_nonce, sizeof j->web_nonce, "%s", challenge);
+    CHECK(ocd_job_set_token(j, cbuf, cw.len) == 0);
+    ocd_dbwriter_submit(dbw, j);
+    ocd_dbwriter_seam_run(dbw);                     /* the job, done here */
+    ocd_dbres *r = ocd_dbwriter_next_result(dbw);
+    CHECK(r != NULL);
+    if (!r) { ocd_dbwriter_stop(dbw); goto restore; }
+    char tok[OC_TEST_TOKEN_CAP] = "";
+    CHECK(r->type == OCD_RES_WEB_OK && r->body && r->body_len < sizeof tok);
+    if (r->type == OCD_RES_WEB_OK && r->body && r->body_len < sizeof tok) {
+        memcpy(tok, r->body, r->body_len); tok[r->body_len] = '\0';
+    }
+    ocd_dbres_free(r);
+
+    ocd_netloop_test *t = ocd_netloop_seam_start(dbw);
+    CHECK(t != NULL);
+    if (!t) { ocd_dbwriter_stop(dbw); goto restore; }
+    CHECK(ocd_netloop_seam_open(t, "192.0.2.10") != 0);
+    uint64_t second = ocd_netloop_seam_open(t, "192.0.2.11");
+    CHECK(second != 0 && ocd_netloop_seam_is_open(t, second));   /* a second connection beside it */
+    ocd_netloop_seam_hangup(t, second);
+
+    uint8_t buf[8192]; ocw_wbuf w;
+    ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_hello h = { OCW_PROTOCOL_VERSION, OCW_PROTOCOL_VERSION, ocw_slice_str("seam") };
+    CHECK(ocw_encode_hello(&w, &h) == OCW_OK);
+    CHECK(ocd_netloop_seam_feed(t, buf, w.len) == 1);
+    CHECK(seam_frame(t, OCW_MSG_WELCOME, &hdr, &p) == 0);
+    CHECK(seam_frame(t, OCW_MSG_AUTH_CHALLENGE, &hdr, &p) == 0);
+    ocd_netloop_seam_take(t);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth a = { OCW_AUTH_OIDC, ocw_slice_str(OCW_SOURCE_ID_LOCAL), ocw_slice_str(tok), ocw_slice_str(verifier), { NULL, 0 } };
+    CHECK(ocw_encode_auth(&w, OCW_PROTOCOL_VERSION, &a) == OCW_OK);
+    CHECK(ocd_netloop_seam_feed(t, buf, w.len) == 1);
+    CHECK(seam_frame(t, OCW_MSG_AUTH_OK, &hdr, &p) == 0);
+    ocw_auth_ok ok;
+    CHECK(ocw_decode_auth_ok(&p, &ok) == OCW_OK && ok.user_id == alice && ok.role == OCW_ROLE_OWNER);
+    CHECK(seam_frame(t, OCW_MSG_WORKSPACE_INFO, &hdr, &p) == 0);
+    ocd_netloop_seam_take(t);
+
+    /* One message: its acknowledgement and its broadcast, both written before
+     * the feed returns, since the writer's answer is waited for. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = OCD_DEFAULT_CHANNEL; memset(s.idem, 0x5E, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("through the seam");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(ocd_netloop_seam_feed(t, buf, w.len) == 1);
+    CHECK(seam_frame(t, OCW_MSG_SEND_ACK, &hdr, &p) == 0);
+    ocw_send_ack sa;
+    CHECK(ocw_decode_send_ack(&p, &sa) == OCW_OK && sa.message_id != 0 && sa.idem[0] == 0x5E);
+    CHECK(seam_frame(t, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast b;
+    CHECK(ocw_decode_broadcast(&p, &b) == OCW_OK && b.message_id == sa.message_id &&
+          b.author_id == alice && b.body.len == strlen("through the seam") &&
+          memcmp(b.body.ptr, "through the seam", b.body.len) == 0);
+    ocd_netloop_seam_take(t);
+
+    /* A frame in another version: refused with its error, the connection
+     * closed, and anything fed after it goes nowhere. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION - 1, &s) == OCW_OK);
+    CHECK(ocd_netloop_seam_feed(t, buf, w.len) == 0);
+    CHECK(seam_frame(t, OCW_MSG_ERROR, &hdr, &p) == 0);
+    ocw_error er;
+    CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_VERSION_MISMATCH);
+    ocd_netloop_seam_take(t);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(ocd_netloop_seam_feed(t, buf, w.len) == 0);
+    size_t after = 1;
+    (void)ocd_netloop_seam_output(t, &after);
+    CHECK(after == 0 && !ocd_netloop_seam_wrote_after_close(t));
+
+    ocd_netloop_seam_stop(t);
+    ocd_dbwriter_stop(dbw);
+restore:
+    unsetenv("OPENCHIME_DEV_TEST_HOOKS");
+    if (mode_was[0]) setenv("OPENCHIME_MODE", mode_was, 1); else unsetenv("OPENCHIME_MODE");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
+static void test_sync_barrier(void) {
+    ocd_dbwriter *dbw = g_d->dbw;
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    char cfgerr[128];
+    /* Off: refused, as a frame this daemon does not define. The setting is read
+     * as each frame is, so it is off for this one connection. */
+    unsetenv("OPENCHIME_DEV_TEST_HOOKS");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(send_sync(&a, 1) == 0);
+    {
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0);
+        ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_UNEXPECTED_MSG_TYPE);
+    }
+    client_close(&a);
+
+    setenv("OPENCHIME_DEV_TEST_HOOKS", "on", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    /* Settled first: whatever signing in queued is behind each barrier. */
+    CHECK(send_sync(&a, 10) == 0); CHECK(saw_before_sync(&a, 10, 0) >= 0);
+    CHECK(send_sync(&b, 11) == 0); CHECK(saw_before_sync(&b, 11, 0) >= 0);
+
+    /* A send and the barrier right behind it: the echo comes first. */
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = OCD_DEFAULT_CHANNEL; memset(s.idem, 0xEB, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("before the barrier");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    g_sync_acked = 0;
+    CHECK(send_sync(&a, 12) == 0);
+    CHECK(saw_before_sync(&a, 12, OCW_MSG_BROADCAST) == 1);
+    /* The fan-out reached bob before his own barrier's answer. */
+    CHECK(send_sync(&b, 13) == 0);
+    CHECK(saw_before_sync(&b, 13, OCW_MSG_BROADCAST) == 1);
+
+    /* An edit and the barrier right behind it: the edit reaches the editor, and
+     * its fan-out reaches bob, before either barrier is answered. */
+    const uint64_t mid = g_sync_acked;           /* the send's, read before barrier 12 */
+    CHECK(mid != 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_edit e = { OCD_DEFAULT_CHANNEL, mid, ocw_slice_str("edited before the barrier") };
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(send_sync(&a, 14) == 0);
+    CHECK(saw_before_sync(&a, 14, OCW_MSG_MSG_EDITED) == 1);
+    CHECK(send_sync(&b, 15) == 0);
+    CHECK(saw_before_sync(&b, 15, OCW_MSG_MSG_EDITED) == 1);
+
+    /* A barrier deferred behind a job that sends nothing back: bob typing,
+     * which reaches everyone in the channel but him, with the database held so
+     * the SYNC is read while it is still outstanding. Nothing else is sent to
+     * bob, since any write to him would carry the staged answer out with it:
+     * both frames were read and taken in before the feed returned. Let go,
+     * the job's end is all there is to carry the answer, and it still comes. */
+    ocd_dbwriter_hold(dbw, OCD_DBW_HOLD_ALL);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_typing ty = { OCD_DEFAULT_CHANNEL, 0 };
+    CHECK(ocw_encode_typing(&w, OCW_PROTOCOL_VERSION, &ty) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_sync sy = { 16 };
+    CHECK(ocw_encode_sync(&w, OCW_PROTOCOL_VERSION, &sy) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(ocd_dbwriter_jobs_waiting(dbw, OCD_JOB_TYPING) == 1);
+    ocd_dbwriter_hold(dbw, 0);
+    CHECK(saw_before_sync(&b, 16, 0) >= 0);
+
+    client_close(&b);
+    client_close(&a);
+    /* The setting as the suite runs with it. */
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
+static void test_call_chat(void) {
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; ocw_call_joined jd;
+    ocw_call_state st; uint64_t sp[32], si[32];
+    uint16_t code = 0;
+
+    const uint64_t id = start_call(&a, OCD_DEFAULT_CHANNEL, 0xA1, &ub, 1, &jd, parts);
+    CHECK(id != 0);
+    do { CHECK(read_state(&b, &st, sp, si) == 0); } while (st.call_id != id);
+    const uint64_t chat = st.chat_channel;
+    CHECK(chat != 0 && chat != OCD_DEFAULT_CHANNEL);
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channels WHERE id=%llu AND call_id=%llu AND kind='dm' AND dm_key IS NULL;",
+             (unsigned long long)chat, (unsigned long long)id);
+    CHECK(main_db_int(q) == 1);
+
+    /* bob, asked but not joined, says something in it: alice hears it, carol
+     * does not, and it is kept. */
+    CHECK(pdm_say(&b, chat, "the zanzibar numbers are in", 0x61) == 0);
+    ocw_broadcast bc;
+    do { CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK); }
+    while (bc.channel_id != chat);
+    CHECK(bc.author_id == ub);
+    const uint64_t mid = bc.message_id;
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND channel_id=%llu;",
+             (unsigned long long)mid, (unsigned long long)chat);
+    CHECK(main_db_int(q) == 1);
+
+    /* Its history, for one of the call's people; a refusal for carol. */
+    {
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_history_request hr = { chat, 0, 50 };
+        CHECK(ocw_encode_history_request(&w, OCW_PROTOCOL_VERSION, &hr) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        int found = 0;
+        for (int i = 0; i < 64 && !found; i++) {
+            if (read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) != 0) break;
+            if (ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.channel_id == chat && bc.message_id == mid) found = 1;
+        }
+        CHECK(found);
+        /* carol asks for it and is given none of it. */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_history_request(&w, OCW_PROTOCOL_VERSION, &hr) == OCW_OK && send_frame(&c, buf, w.len) == 0);
+        int done = 0, leaked = 0;
+        for (int i = 0; i < 64 && !done; i++) {
+            if (read_frame_raw(&c, &hdr, &p) != 0) break;
+            if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) done = 1;
+            if (hdr.msg_type == OCW_MSG_BROADCAST && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.channel_id == chat) leaked = 1;
+        }
+        CHECK(done && !leaked);
+        CHECK(pdm_say(&c, chat, "let me in", 0x62) == 0);
+        CHECK(read_error(&c, &code) == 0 && code != 0);
+    }
+
+    /* Found by search for the call's people, and not for carol. */
+    CHECK(chat_search(&a, "zanzibar", chat, mid) == 1);
+    CHECK(chat_search(&b, "zanzibar", chat, mid) == 1);
+    CHECK(chat_search(&c, "zanzibar", chat, mid) == 0);
+
+    /* In nobody's list of conversations. */
+    {
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_LIST, &hdr, &p) == 0);
+        static ocw_channel_list_entry ents[OCW_CHANNEL_LIST_PAGE]; uint16_t n = 0;
+        CHECK(ocw_decode_channel_list(&p, ents, OCW_CHANNEL_LIST_PAGE, &n) == OCW_OK && n > 0);
+        int listed = 0;
+        for (uint16_t i = 0; i < n && i < OCW_CHANNEL_LIST_PAGE; i++) if (ents[i].channel_id == chat) listed = 1;
+        CHECK(!listed);
+    }
+
+    /* Someone asked later is a member of it too. */
+    CHECK(call_invite(&a, id, &uc, 1) == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu;",
+             (unsigned long long)chat, (unsigned long long)uc);
+    CHECK(main_db_int(q) == 1);
+    CHECK(chat_search(&c, "zanzibar", chat, mid) == 1);
+
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, id) == 0);
+    client_close(&c);
+    client_close(&b);
+    client_close(&a);
+}
+
+/* `s` is `t`, byte for byte. */
+static int slice_eq(ocw_slice s, const char *t) {
+    size_t n = strlen(t);
+    return s.len == n && (n == 0 || memcmp(s.ptr, t, n) == 0);
+}
+
+/* A page of `c`'s call history: its entry for `call_id`, 1 if found, 0 not. */
+static int history_entry(client *c, uint64_t call_id, ocw_call_hist_entry *out) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_history ch = { 0, OCW_CALL_HISTORY_PAGE };
+    if (ocw_encode_call_history(&w, OCW_PROTOCOL_VERSION, &ch) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_CALL_HISTORY_PAGE, &hdr, &p) != 0) return -1;
+    static ocw_call_hist_entry ents[OCW_CALL_HISTORY_PAGE];
+    ocw_call_history_page pg;
+    if (ocw_decode_call_history_page(&p, &pg, ents, OCW_CALL_HISTORY_PAGE) != OCW_OK) return -1;
+    for (uint16_t i = 0; i < pg.count; i++) if (ents[i].call_id == call_id) { *out = ents[i]; return 1; }
+    return 0;
+}
+
+static ocw_call_stay g_ps[OCW_CALL_PAGE_STAYS];
+static ocw_call_invitee g_pi[OCW_CALL_PAGE_INVITEES];
+static ocw_call_event g_pe[OCW_CALL_PAGE_EVENTS];
+static ocw_call_recording g_pr[OCW_CALL_PAGE_RECORDINGS];
+static ocw_call_tline g_pl[OCW_CALL_PAGE_LINES];
+/* `c`'s page of `call_id` into `pg` (arrays g_p*): 0, or the refusal's code. */
+static int call_page(client *c, uint64_t call_id, ocw_call_page *pg) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_detail cd = { call_id, 0 };
+    if (ocw_encode_call_detail(&w, OCW_PROTOCOL_VERSION, &cd) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    for (int i = 0; i < 64; i++) {
+        if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error er; return ocw_decode_error(&p, &er) == OCW_OK ? er.code : -1; }
+        if (hdr.msg_type == OCW_MSG_CALL_PAGE)
+            return ocw_decode_call_page(&p, pg, g_ps, g_pi, g_pe, g_pr, g_pl) == OCW_OK && pg->call_id == call_id ? 0 : -1;
+    }
+    return -1;
+}
+
+static int call_delete(client *c, uint64_t call_id, uint8_t what, uint64_t id) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_delete cd = { call_id, what, id };
+    if (ocw_encode_call_delete(&w, OCW_PROTOCOL_VERSION, OCW_MSG_CALL_DELETE, &cd) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* A transcript line's search hit for `c`: 1 if `call_id`'s line is found. */
+static int transcript_hit(client *c, const char *q, uint64_t call_id) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_search sq; memset(&sq, 0, sizeof sq);
+    sq.query = ocw_slice_str(q);
+    sq.limit = 50;
+    if (ocw_encode_search(&w, OCW_PROTOCOL_VERSION, &sq) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_SEARCH_RESULTS, &hdr, &p) != 0) return -1;
+    static ocw_search_result_entry ents[64]; uint16_t n = 0; uint8_t tr = 0;
+    if (ocw_decode_search_results(&p, ents, 64, &n, &tr) != OCW_OK) return -1;
+    for (uint16_t i = 0; i < n && i < 64; i++)
+        if (ents[i].call_id == call_id && ents[i].line_id != 0 && ents[i].message_id == 0) return 1;
+    return 0;
+}
+
+/* Calls home and a call's page (CALLS.md §1): each person's history says how
+ * they saw a call -- took part, declined, missed, asked to one running -- and
+ * a call's page, with its people, times and timeline, is for those asked to it
+ * and nobody else. A transcript stored through the daemon's transcript
+ * function is on the page and found by search for them alone; an admin
+ * deletes it, which a member may not. */
+static void test_call_history(void) {
+    ocd_dbwriter *dbw = g_d->dbw;
+    client a, b, c, d, r;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    CHECK(seam_open(&d) == 0); CHECK(do_handshake(&d) == 0);
+    CHECK(seam_open(&r) == 0); CHECK(do_handshake(&r) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0, ud = 0, ur = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    CHECK(do_auth(&d, "bf-reader", "pw", &ud) == 0);
+    CHECK(do_auth(&r, "bf-sender", "pw", &ur) == 0);   /* asked to nothing here */
+    ocw_call_part parts[32]; ocw_call_joined jd; ocw_call_state st; uint64_t sp[32], si[32];
+    uint16_t code = 0;
+
+    /* alice asks bob and carol (three is the cap here), and the reader once
+     * carol has said no; bob comes and goes; the reader never answers; roy is
+     * not asked. alice renames it and ends it. */
+    uint64_t two[2] = { ub, uc };
+    const uint64_t id = start_call(&a, 0, 0xA1, two, 2, &jd, parts);
+    CHECK(id != 0);
+    CHECK(join_call(&b, id, 0xB2, &jd, parts) == 0);
+    CHECK(call_simple(&b, OCW_MSG_CALL_LEAVE, id) == 0);
+    CHECK(call_simple(&c, OCW_MSG_CALL_DECLINE, id) == 0);
+    do { CHECK(read_state(&a, &st, sp, si) == 0); } while (st.n_invited != 0);
+    CHECK(call_invite(&a, id, &ud, 1) == 0);
+    CHECK(call_subject(&a, id, "margins") == 0);
+    do { CHECK(read_state(&d, &st, sp, si) == 0); } while (st.subject.len != 7);
+    /* While it runs, the reader is asked and has not answered -- once the
+     * record has the invitation (it is written as it happens, beside the call). */
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_invitees WHERE call_id=%llu AND user_id=%llu;",
+             (unsigned long long)id, (unsigned long long)ud);
+    CHECK(main_db_int(q) == 1);
+    ocw_call_hist_entry e;
+    CHECK(history_entry(&d, id, &e) == 1 && (e.flags & OCW_CALL_HIST_PENDING) && e.end_reason == OCW_CALL_RUNNING);
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, id) == 0);
+    do { CHECK(read_state(&d, &st, sp, si) == 0); } while (!st.ended);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='ended' AND subject='margins';",
+             (unsigned long long)id);
+    CHECK(main_db_int(q) == 1);
+
+    CHECK(history_entry(&a, id, &e) == 1 && (e.flags & OCW_CALL_HIST_JOINED) && slice_eq(e.subject, "margins"));
+    CHECK(e.end_reason == OCW_CALL_ENDED_ALL && e.ended_at >= e.started_at && e.n_people == 2 && e.chat_channel != 0);
+    CHECK(history_entry(&b, id, &e) == 1 && e.flags == OCW_CALL_HIST_JOINED);
+    CHECK(history_entry(&c, id, &e) == 1 && e.flags == OCW_CALL_HIST_DECLINED);
+    CHECK(history_entry(&d, id, &e) == 1 && e.flags == OCW_CALL_HIST_MISSED);
+    CHECK(history_entry(&r, id, &e) == 0);
+
+    /* The page: bob, who took part, and the reader, who did not, see it; roy
+     * is refused. */
+    ocw_call_page pg;
+    CHECK(call_page(&b, id, &pg) == 0);
+    CHECK(slice_eq(pg.subject, "margins") && pg.starter == ua && pg.end_reason == OCW_CALL_ENDED_ALL);
+    CHECK(pg.n_stays == 2 && pg.n_invitees == 4 && pg.n_recordings == 0 && !pg.has_transcript);
+    { int b_left = 0, c_declined = 0, renamed = 0;
+      for (uint16_t i = 0; i < pg.n_stays; i++) if (g_ps[i].user_id == ub && g_ps[i].left_at >= g_ps[i].joined_at) b_left = 1;
+      for (uint16_t i = 0; i < pg.n_invitees; i++) if (g_pi[i].user_id == uc && g_pi[i].declined_at) c_declined = 1;
+      for (uint16_t i = 0; i < pg.n_events; i++)
+          if (g_pe[i].kind == OCW_CALL_EV_SUBJECT && g_pe[i].user_id == ua && slice_eq(g_pe[i].detail, "margins")) renamed = 1;
+      CHECK(b_left && c_declined && renamed); }
+    CHECK(call_page(&d, id, &pg) == 0);
+    CHECK(call_page(&r, id, &pg) == OCW_ERR_NOT_A_MEMBER);
+
+    /* A transcript, stored through the daemon's transcript function. */
+    ocd_transcript_line tl[2] = {
+        { ub, 1000, 2500, (char *)"the quillwort margin is thin" },
+        { ua, 2600, 4000, (char *)"then we raise it" },
+    };
+    CHECK(ocd_dbwriter_call_transcript(dbw, id, "en", tl, 2) == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_transcript_lines l JOIN call_transcripts t ON t.id=l.transcript_id "
+             "WHERE t.call_id=%llu;", (unsigned long long)id);
+    CHECK(main_db_int(q) == 2);
+    CHECK(call_page(&b, id, &pg) == 0 && pg.has_transcript && pg.n_lines_total == 2 && pg.n_lines == 2);
+    CHECK(slice_eq(pg.transcript_lang, "en") && g_pl[0].speaker == ub && g_pl[0].start_ms == 1000 &&
+          slice_eq(g_pl[0].text, "the quillwort margin is thin"));
+    CHECK(history_entry(&b, id, &e) == 1 && (e.flags & OCW_CALL_HIST_TRANSCRIPT));
+    /* Found by those asked, the decliner too, and not by roy. */
+    CHECK(transcript_hit(&b, "quillwort", id) == 1);
+    CHECK(transcript_hit(&c, "quillwort", id) == 1);
+    CHECK(transcript_hit(&r, "quillwort", id) == 0);
+
+    /* bob may not delete it; alice, an admin, may, and those asked are told. */
+    CHECK(call_delete(&b, id, OCW_CALL_DEL_TRANSCRIPT, 0) == 0);
+    CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+    CHECK(call_delete(&a, id, OCW_CALL_DEL_TRANSCRIPT, 0) == 0);
+    ocw_header hdr; ocw_rbuf p; ocw_call_delete del;
+    CHECK(read_type(&b, OCW_MSG_CALL_DELETED, &hdr, &p) == 0 && ocw_decode_call_delete(&p, &del) == OCW_OK);
+    CHECK(del.call_id == id && del.what == OCW_CALL_DEL_TRANSCRIPT);
+    CHECK(read_type(&a, OCW_MSG_CALL_DELETED, &hdr, &p) == 0);
+    CHECK(call_page(&b, id, &pg) == 0 && !pg.has_transcript && pg.n_lines == 0);
+    CHECK(transcript_hit(&b, "quillwort", id) == 0);
+    CHECK(main_db_int(q) == 0);
+
+    client_close(&r);
+    client_close(&d);
+    client_close(&c);
+    client_close(&b);
+    client_close(&a);
+}
+
+static int call_record(client *c, uint64_t call_id, int on) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_record m = { call_id, (uint8_t)on };
+    if (ocw_encode_call_record(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* The next roster `c` is sent: its epoch, and the Recorder's part in it (1
+ * there, 0 not); -1 if none came. */
+static int roster_recorder(client *c, uint32_t *epoch, int *count) {
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; ocw_call_roster ro;
+    if (read_type(c, OCW_MSG_CALL_ROSTER, &hdr, &p) != 0 || ocw_decode_call_roster(&p, &ro, parts, 32) != OCW_OK) return -1;
+    if (epoch) *epoch = ro.epoch;
+    if (count) *count = ro.count;
+    for (uint16_t i = 0; i < ro.count; i++)
+        if (parts[i].flags & OCW_CALL_PART_RECORDER) return parts[i].user_id == OCW_CALL_RECORDER_ID ? 1 : -1;
+    return 0;
+}
+
+/* The engine, as a test has it (CALLS.md §8): the stand-in codecs. */
+#define CALLREC_STAND_IN (&ocd_callrec_stub_codecs)
+
+/* Recording a call (CALLS.md §8). A daemon without the engine names no
+ * call-recording and refuses a recording; so does one whose admin turned it
+ * off. Where it is offered, anyone in the call starts it: the Recorder joins
+ * at a new epoch, marked RECORDER, not counted toward the cap; the call says
+ * it is recorded, its row and spool are made, and the timeline has it. Anyone
+ * stops it: the Recorder leaves at a new epoch and the recording waits to be
+ * processed. */
+static void test_call_recording(void) {
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    ocd_netloop_set_callrec(NULL);
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(!g_auth_callrec);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd; ocw_call_state st; uint64_t sp[32], si[32];
+    uint16_t code = 0;
+    const uint64_t id = start_call(&a, 0, 0xA1, &ub, 1, &jd, parts);
+    CHECK(id != 0 && join_call(&b, id, 0xB2, &jd, parts) == 0);
+    const uint32_t epoch0 = jd.epoch;
+
+    /* Not built in: refused. */
+    CHECK(call_record(&a, id, 1) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_RECORDING_UNAVAILABLE);
+    /* Built in, turned off by an admin: not offered, and refused. */
+    ocd_netloop_set_callrec(CALLREC_STAND_IN);
+    char cfgerr[128];
+    setenv("OPENCHIME_CALL_RECORDING", "off", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    CHECK(seam_open(&c) == 0 && do_handshake(&c) == 0 && do_auth(&c, "carol", "pw", &uc) == 0);
+    CHECK(!g_auth_callrec);
+    client_close(&c);
+    CHECK(call_record(&a, id, 1) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_RECORDING_UNAVAILABLE);
+    /* On: offered. */
+    unsetenv("OPENCHIME_CALL_RECORDING");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    CHECK(seam_open(&c) == 0 && do_handshake(&c) == 0 && do_auth(&c, "carol", "pw", &uc) == 0);
+    CHECK(g_auth_callrec);
+
+    /* bob starts it: alice's roster has the Recorder at a new epoch, and the
+     * call says it is recorded. */
+    CHECK(call_record(&b, id, 1) == 0);
+    uint32_t e1 = 0; int count = 0;
+    int got = 0;
+    for (int i = 0; i < 4 && got != 1; i++) got = roster_recorder(&a, &e1, &count);
+    CHECK(got == 1 && e1 > epoch0 && count == 3);
+    do { CHECK(read_state(&a, &st, sp, si) == 0); } while (!(st.flags & OCW_CALL_STATE_RECORDING));
+    CHECK(st.n_parts == 2);                                /* the people: the Recorder is not one */
+    CHECK(st.rec_by == ub);                                /* and who is recording it */
+    char q[300];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='recording' "
+             "AND started_by=%llu AND spool LIKE '%%/recordings/' || id;", (unsigned long long)id, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='record_on' AND user_id=%llu;",
+             (unsigned long long)id, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+    {   /* its spool, made */
+        char path[700];
+        snprintf(q, sizeof q, "SELECT id FROM call_recordings WHERE call_id=%llu;", (unsigned long long)id);
+        snprintf(path, sizeof path, "%s/recordings/%d/meta", tpath("data"), main_db_int(q));
+        struct stat sb;
+        CHECK(stat(path, &sb) == 0 && sb.st_size == 30);
+        /* ...and who is in it and asked, for its picture: both of them, by name
+         * (ocd_callrec_person: user, name length, name, key length, key). */
+        snprintf(path, sizeof path, "%s/recordings/%d/people", tpath("data"), main_db_int(q));
+        ocd_netloop_seam_pump(g_d->t);
+        CHECK(stat(path, &sb) == 0 && sb.st_size >= 2 * (9 + 1));
+    }
+    /* Not counted toward the cap (three here): carol, asked, gets in beside
+     * the two people and the Recorder. */
+    CHECK(call_invite(&a, id, &uc, 1) == 0);
+    do { CHECK(read_state(&c, &st, sp, si) == 0); } while (st.call_id != id);
+    CHECK(st.flags & OCW_CALL_STATE_RECORDING);              /* told on being asked */
+    CHECK(join_call(&c, id, 0xC3, &jd, parts) == 0 && jd.count == 4);
+    { int rec = 0; for (uint16_t i = 0; i < jd.count; i++) if (parts[i].flags & OCW_CALL_PART_RECORDER) rec = 1; CHECK(rec); }
+
+    /* alice stops it: a new epoch without it; the recording waits to be
+     * processed (the worker held, so it is seen waiting). */
+    ocd_netloop_hold_callrec(1);
+    CHECK(call_record(&a, id, 0) == 0);
+    got = -1;
+    for (int i = 0; i < 6 && got != 0; i++) got = roster_recorder(&b, &e1, &count);
+    CHECK(got == 0 && count == 3);
+    do { CHECK(read_state(&b, &st, sp, si) == 0); } while (st.flags & OCW_CALL_STATE_RECORDING);
+    CHECK(st.rec_by == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='processing' "
+             "AND stopped_at_ms >= started_at_ms;", (unsigned long long)id);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='record_off' AND user_id=%llu;",
+             (unsigned long long)id, (unsigned long long)ua);
+    CHECK(main_db_int(q) == 1);
+    ocd_netloop_hold_callrec(0);
+    ocd_netloop_seam_work(g_d->t);             /* let go, the worker makes what waited */
+    /* Nobody here sent a sound or a picture: there is nothing to make, so it
+     * is closed as failed, with why, and its spool is gone. (A recording made
+     * is test_client_core's, where the clients send.) */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='failed' "
+             "AND spool IS NULL AND attachment_id IS NULL AND length(error) > 0;", (unsigned long long)id);
+    CHECK(main_db_int(q) == 1);
+    {
+        char path[700];
+        snprintf(q, sizeof q, "SELECT id FROM call_recordings WHERE call_id=%llu;", (unsigned long long)id);
+        snprintf(path, sizeof path, "%s/recordings/%d", tpath("data"), main_db_int(q));
+        struct stat sb;
+        CHECK(stat(path, &sb) != 0);
+    }
+    /* A stop with nothing recording is nothing; someone outside the call may not. */
+    CHECK(call_record(&a, id, 0) == 0);
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, id) == 0);
+    do { CHECK(read_state(&c, &st, sp, si) == 0); } while (!st.ended);
+    CHECK(call_record(&c, id, 1) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+
+    ocd_netloop_set_callrec(NULL);
+    client_close(&c);
+    client_close(&b);
+    client_close(&a);
+}
+
+/* A daemon started over a database with a call left open (CALLS.md §1): the
+ * call ends by a stop, at the last thing it recorded, with every stay closed,
+ * and the message it left says it ended. */
+static void test_calls_closed_at_start(void) {
+    db_unlink("itest_callstop.db");
+    ocd_dbwriter *dbw = ocd_dbwriter_seam_start_inline(tpath("itest_callstop.db"));
+    CHECK(dbw != NULL);
+    if (!dbw) return;
+    CHECK(ocd_dbwriter_register_local(dbw, "alice", "pw-alice", OCW_ROLE_OWNER, 2048) != 0);
+    ocd_dbwriter_stop(dbw);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(tpath("itest_callstop.db"), &db) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO calls(id, subject, starter, from_channel, started_at_ms) "
+        "  SELECT 1, 'standup', id, 1, 1000 FROM users WHERE subject LIKE '%alice';"
+        "INSERT INTO call_participants(call_id, user_id, joined_at_ms) SELECT 1, starter, 1000 FROM calls;"
+        "INSERT INTO call_events(call_id, at_ms, user_id, kind) SELECT 1, 61000, starter, 'camera_on' FROM calls;"
+        "INSERT INTO messages(channel_id, author_id, body, created_at_ms, kind, call_id) "
+        "  SELECT 1, starter, 'alice started a call: standup', 1000, 1, 1 FROM calls;",
+        NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    dbw = ocd_dbwriter_seam_start_inline(tpath("itest_callstop.db"));
+    CHECK(dbw != NULL);
+    if (dbw) ocd_dbwriter_stop(dbw);
+    db = NULL;
+    CHECK(sqlite3_open(tpath("itest_callstop.db"), &db) == SQLITE_OK);
+    sqlite3_stmt *st = NULL;
+    CHECK(sqlite3_prepare_v2(db,
+        "SELECT (SELECT COUNT(*) FROM calls WHERE id=1 AND end_reason='stopped' AND ended_at_ms=61000),"
+        "       (SELECT COUNT(*) FROM call_participants WHERE call_id=1 AND left_at_ms=61000),"
+        "       (SELECT COUNT(*) FROM messages WHERE call_id=1 AND body LIKE '%(ended after 1 minute)');",
+        -1, &st, NULL) == SQLITE_OK);
+    CHECK(sqlite3_step(st) == SQLITE_ROW);
+    CHECK(sqlite3_column_int(st, 0) == 1 && sqlite3_column_int(st, 1) == 1 && sqlite3_column_int(st, 2) == 1);
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    db_unlink("itest_callstop.db");
+}
+
+/* Calls over the wire (REQ-150-152, REQ-301-305, CALLS.md §1): a start with a
+ * subject and invitations and no conversation; joining, only for invitees; the
+ * roster with slots, keys and epochs; sealed keys forwarded only between
+ * participants for the current epoch; the cap; declining; a rename; ending;
+ * no missed-call line; one call per connection; two calls at once; and
+ * CALL_STATE to a call's participants and invitees and nobody else. */
+static void test_call_vertical(void) {
+    client a, b, c, d;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    CHECK(seam_open(&d) == 0); CHECK(do_handshake(&d) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0, ud = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    CHECK(do_auth(&d, "bf-reader", "pw", &ud) == 0);
+
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; uint64_t sp[32], si[32];
+    ocw_call_state st; uint16_t code = 0;
+
+    /* No subject, no call. */
+    uint64_t inv_b[1] = { ub };
+    CHECK(call_start(&a, 0, "   ", 0xA1, inv_b, 1) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_CALL_SUBJECT);
+
+    /* alice starts "standup", asking bob: she is in it alone, at slot 0, epoch 1. */
+    ocw_call_joined jd;
+    uint64_t call_id = start_call(&a, 0, 0xA1, inv_b, 1, &jd, parts);
+    CHECK(call_id != 0 && jd.count == 1 && parts[0].user_id == ua && jd.slot == 0);
+    CHECK(jd.epoch == 1 && jd.starter == ua && jd.started_at > 0);
+    CHECK(parts[0].device_key[0] == 0xA1);
+    /* Its row: the subject, the starter, no conversation, running; alice and
+     * bob its invitees. */
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND subject='standup' AND starter=%llu "
+             "AND from_channel IS NULL AND ended_at_ms IS NULL;", (unsigned long long)call_id, (unsigned long long)ua);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_invitees WHERE call_id=%llu;", (unsigned long long)call_id);
+    CHECK(main_db_int(q) == 2);
+
+    /* bob hears of it: a CALL_STATE naming its subject, alice in it, himself invited. */
+    CHECK(read_state(&b, &st, sp, si) == 0);
+    CHECK(st.call_id == call_id && st.starter == ua && !st.ended && st.from_channel == 0);
+    CHECK(st.subject.len == 7 && memcmp(st.subject.ptr, "standup", 7) == 0);
+    CHECK(st.n_parts == 1 && sp[0] == ua && st.n_invited == 1 && si[0] == ub);
+
+    /* carol was not asked: she may not join, and has been told nothing. */
+    CHECK(call_join(&c, call_id, 0xC3) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_A_MEMBER);
+    CHECK(count_frames(&c, OCW_MSG_CALL_STATE, 0, 0, NULL, 1, 0) == 0);
+
+    /* bob joins: two participants, epoch 2, each with a key and a slot of its
+     * own; alice's roster says the same, and the invitation is taken. */
+    CHECK(join_call(&b, call_id, 0xB2, &jd, parts) == 0);
+    CHECK(jd.count == 2 && jd.epoch == 2 && jd.slot == 1 && jd.starter == ua);
+    CHECK(read_type(&a, OCW_MSG_CALL_ROSTER, &hdr, &p) == 0);
+    ocw_call_roster ro; CHECK(ocw_decode_call_roster(&p, &ro, parts, 32) == OCW_OK);
+    CHECK(ro.count == 2 && ro.epoch == 2 && ro.call_id == call_id);
+    int seen_b = 0;
+    for (int i = 0; i < ro.count; i++) if (parts[i].user_id == ub && parts[i].device_key[5] == 0xB2) seen_b = 1;
+    CHECK(seen_b);
+    do { CHECK(read_state(&a, &st, sp, si) == 0); } while (st.n_parts != 2);
+    CHECK(st.n_invited == 0);
+
+    /* Sealed keys: alice's copy for bob reaches bob; a copy for carol, who is
+     * not in the call, reaches nobody; a copy for an old epoch is dropped. */
+    {
+        uint8_t s1[OCW_CALL_SEALED_LEN], s2[OCW_CALL_SEALED_LEN], s3[OCW_CALL_SEALED_LEN];
+        memset(s1, 0x11, sizeof s1); memset(s2, 0x22, sizeof s2); memset(s3, 0x33, sizeof s3);
+        uint8_t buf[512]; ocw_wbuf w;
+        ocw_call_key_entry stale_e[1] = { { ub, { s3, sizeof s3 } } };
+        ocw_call_key stale = { call_id, 1, 1, stale_e };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_call_key(&w, OCW_PROTOCOL_VERSION, &stale) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        ocw_call_key_entry e[2] = { { uc, { s2, sizeof s2 } }, { ub, { s1, sizeof s1 } } };
+        ocw_call_key ck = { call_id, 2, 2, e };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_call_key(&w, OCW_PROTOCOL_VERSION, &ck) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&b, OCW_MSG_CALL_KEY_FOR, &hdr, &p) == 0);
+        ocw_call_key_for kf; CHECK(ocw_decode_call_key_for(&p, &kf) == OCW_OK);
+        CHECK(kf.sender == ua && kf.epoch == 2 && kf.call_id == call_id);
+        CHECK(kf.sealed.len == OCW_CALL_SEALED_LEN && kf.sealed.ptr[0] == 0x11);   /* not the stale 0x33 */
+        /* carol is not in the call, so she may not send keys into it. */
+        ocw_call_key_entry ce[1] = { { ua, { s2, sizeof s2 } } };
+        ocw_call_key cck = { call_id, 2, 1, ce };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_call_key(&w, OCW_PROTOCOL_VERSION, &cck) == OCW_OK && send_frame(&c, buf, w.len) == 0);
+        CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+    }
+
+    /* The cap is 3 here: two in the call and two invited would be four. */
+    uint64_t two[2] = { uc, ud };
+    CHECK(call_invite(&a, call_id, two, 2) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_CALL_FULL);
+    CHECK(call_invite(&b, call_id, two, 1) == 0);               /* anyone in the call may invite */
+    CHECK(read_state(&c, &st, sp, si) == 0 && st.n_invited == 1 && si[0] == uc && st.call_id == call_id);
+    CHECK(call_simple(&c, OCW_MSG_CALL_DECLINE, call_id) == 0);  /* carol declines */
+    do { CHECK(read_state(&a, &st, sp, si) == 0); } while (st.n_invited != 0);
+    CHECK(st.n_parts == 2);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_invitees WHERE call_id=%llu AND user_id=%llu "
+             "AND invited_by=%llu AND declined_at_ms IS NOT NULL;",
+             (unsigned long long)call_id, (unsigned long long)uc, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+    /* A full call refuses a join: d, asked, fills it; then carol -- asked once,
+     * so she may -- cannot get in. */
+    CHECK(call_invite(&a, call_id, &ud, 1) == 0);
+    CHECK(read_state(&d, &st, sp, si) == 0 && st.call_id == call_id);
+    CHECK(join_call(&d, call_id, 0xD4, &jd, parts) == 0);
+    CHECK(call_join(&c, call_id, 0xC3) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_CALL_FULL);
+    CHECK(call_simple(&d, OCW_MSG_CALL_LEAVE, call_id) == 0);
+
+    /* Anyone in it may rename it; everyone asked is told; the rename is on its
+     * timeline. A blank one is refused. */
+    CHECK(call_subject(&b, call_id, "") == 0);
+    CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_CALL_SUBJECT);
+    CHECK(call_subject(&b, call_id, "standup, moved") == 0);
+    do { CHECK(read_state(&c, &st, sp, si) == 0); } while (st.subject.len != 14);
+    CHECK(memcmp(st.subject.ptr, "standup, moved", 14) == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='subject' AND user_id=%llu "
+             "AND detail='standup, moved';", (unsigned long long)call_id, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND subject='standup, moved';", (unsigned long long)call_id);
+    CHECK(main_db_int(q) == 1);
+
+    /* Only the starter ends it; a leave naming another call is nothing. */
+    CHECK(call_simple(&b, OCW_MSG_CALL_END, call_id) == 0);
+    CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_NOT_CALL_STARTER);
+    CHECK(call_simple(&b, OCW_MSG_CALL_LEAVE, call_id + 999) == 0);
+    /* bob disconnects: his seat is held for the rejoin grace (a short one here,
+     * set by the suite), then alice's roster drops to herself in a new epoch
+     * (REQ-152). */
+    client_close(&b);
+    pass_ms(1000);   /* past the grace, and the sweep that takes his seat */
+    uint32_t last_epoch = 0;
+    for (int i = 0; i < 4; i++) {
+        CHECK(read_type(&a, OCW_MSG_CALL_ROSTER, &hdr, &p) == 0);
+        CHECK(ocw_decode_call_roster(&p, &ro, parts, 32) == OCW_OK);
+        last_epoch = ro.epoch;
+        if (ro.count == 1) break;
+    }
+    /* joins 1,2,3(d); leaves 4(d); bob's connection 5 (his seat held, away), his seat gone 6 */
+    CHECK(ro.count == 1 && parts[0].user_id == ua && last_epoch == 6);
+
+    /* alice ends it for everyone: carol, asked once, is told it is over, and
+     * the record says how. */
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, call_id) == 0);
+    do { CHECK(read_state(&c, &st, sp, si) == 0); } while (!st.ended && st.call_id == call_id);
+    CHECK(st.ended && st.call_id == call_id);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='ended' AND ended_at_ms>=started_at_ms;",
+             (unsigned long long)call_id);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu AND left_at_ms IS NULL;",
+             (unsigned long long)call_id);
+    CHECK(main_db_int(q) == 0);
+
+    /* A start nobody takes: alice asks carol and leaves. The call ends as
+     * left, and no missed-call line is written anywhere. */
+    int lines = main_db_int("SELECT COUNT(*) FROM messages WHERE kind=1;");
+    uint64_t missed = start_call(&a, 0, 0xA1, &uc, 1, &jd, parts);
+    CHECK(missed != 0 && missed != call_id);
+    CHECK(call_simple(&a, OCW_MSG_CALL_LEAVE, missed) == 0);
+    do { CHECK(read_state(&c, &st, sp, si) == 0); } while (st.call_id != missed || !st.ended);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='left';", (unsigned long long)missed);
+    CHECK(main_db_int(q) == 1);
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE kind=1;") == lines);
+
+    /* One call per connection: alice in one call, then starting another --
+     * the first ends (she was alone in it). */
+    uint64_t first = start_call(&a, 0, 0xA1, NULL, 0, &jd, parts);
+    CHECK(first != 0);
+    CHECK(call_start(&a, 0, "second", 0xA1, NULL, 0) == 0);
+    do { CHECK(read_state(&a, &st, sp, si) == 0); } while (st.call_id != first || !st.ended);
+    CHECK(read_type(&a, OCW_MSG_CALL_JOINED, &hdr, &p) == 0);
+    CHECK(ocw_decode_call_joined(&p, &jd, parts, 32) == OCW_OK && jd.call_id != first);
+    uint64_t second = jd.call_id;
+
+    /* Two calls at once, with different people: alice's, and carol's with d.
+     * Neither hears of the other's. */
+    do { CHECK(read_state(&a, &st, sp, si) == 0); } while (st.call_id != second);   /* hers, as it starts */
+    uint64_t other = start_call(&c, 0, 0xC3, &ud, 1, &jd, parts);
+    CHECK(other != 0 && other != second);
+    CHECK(join_call(&d, other, 0xD4, &jd, parts) == 0 && jd.count == 2);
+    CHECK(count_frames(&a, OCW_MSG_CALL_STATE, 0, 0, NULL, 1, 0) == 0);   /* fenced: nothing about carol's */
+    /* ...and joining a second call leaves the first: d moves to alice's. */
+    CHECK(call_invite(&a, second, &ud, 1) == 0);
+    CHECK(read_state(&d, &st, sp, si) == 0);
+    while (st.call_id != second) CHECK(read_state(&d, &st, sp, si) == 0);
+    CHECK(join_call(&d, second, 0xD5, &jd, parts) == 0 && jd.count == 2);
+    { int rc = -1; for (int i = 0; i < 4 && rc != 1; i++) rc = next_roster_count(&c); CHECK(rc == 1); }   /* carol alone in hers */
+    CHECK(call_simple(&c, OCW_MSG_CALL_END, other) == 0);
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, second) == 0);
+
+    client_close(&d);
+    client_close(&c);
+    client_close(&a);
+}
+
+/* Who is told a call's state (CALLS.md §1): every connection of its
+ * participants and invitees, each once -- alice's second device included,
+ * though she is both the starter and a participant -- and nobody else. A call
+ * started from a conversation carol belongs to, without her: she is sent the
+ * message it leaves there, and nothing of the call itself. */
+static void test_call_state_audience(void) {
+    client a1, a2, c;
+    CHECK(seam_open(&a1) == 0); CHECK(do_handshake(&a1) == 0);
+    CHECK(seam_open(&a2) == 0); CHECK(do_handshake(&a2) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, uc = 0;
+    CHECK(do_auth(&a1, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&a2, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    ocw_call_joined jd; ocw_call_part parts[32];
+    uint64_t id = start_call(&a1, OCD_DEFAULT_CHANNEL, 0xA1, NULL, 0, &jd, parts);
+    CHECK(id != 0);
+    CHECK(call_simple(&a1, OCW_MSG_CALL_END, id) == 0);
+
+    /* Each of alice's connections: the start, then the end, and no copy of
+     * either -- a second copy of the start would come before the end. */
+    client *mine[2] = { &a1, &a2 };
+    for (int k = 0; k < 2; k++) {
+        ocw_call_state st; uint64_t sp[32], si[32];
+        do { CHECK(read_state(mine[k], &st, sp, si) == 0); } while (st.call_id != id);
+        CHECK(!st.ended && st.n_parts == 1 && sp[0] == ua && st.from_channel == OCD_DEFAULT_CHANNEL);
+        CHECK(read_state(mine[k], &st, sp, si) == 0);
+        CHECK(st.call_id == id && st.ended);
+    }
+    /* carol: the call's message in #general, and nothing about the call. Her
+     * END for it is refused, and nothing about the call comes before that
+     * answer. */
+    CHECK(call_simple(&c, OCW_MSG_CALL_END, id) == 0);
+    int told = 0, answered = 0, message = 0;
+    for (int i = 0; i < 64 && !answered; i++) {
+        if (read_frame_raw(&c, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_ERROR) answered = 1;
+        if (hdr.msg_type == OCW_MSG_BROADCAST) {
+            ocw_broadcast b;
+            if (ocw_decode_broadcast(&p, &b) == OCW_OK && b.call_id == id) message = 1;
+        }
+        if (hdr.msg_type == OCW_MSG_CALL_STATE) {
+            ocw_call_state st; uint64_t sp[32], si[32];
+            if (ocw_decode_call_state(&p, &st, sp, 32, si, 32) == OCW_OK && st.call_id == id) told = 1;
+        }
+    }
+    CHECK(answered && message && !told);
+    client_close(&c);
+    client_close(&a2);
+    client_close(&a1);
+}
+
+static int call_share(client *c, uint64_t call_id, int on) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_share m = { call_id, (uint8_t)on };
+    if (ocw_encode_call_share(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* The next CALL_STATE for `call_id` whose sharer is `sharer`, passing over the
+ * earlier ones; -1 if it never comes. */
+static int wait_sharer(client *c, uint64_t call_id, uint64_t sharer, ocw_call_state *st) {
+    uint64_t sp[32], si[32];
+    for (int i = 0; i < 16; i++) {
+        if (read_state(c, st, sp, si) != 0) return -1;
+        if (st->call_id == call_id && st->sharer == sharer) return 0;
+    }
+    return -1;
+}
+
+static int call_camera(client *c, uint64_t call_id, int on) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_camera m = { call_id, (uint8_t)on };
+    if (ocw_encode_call_camera(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+static int call_video_sub(client *c, uint64_t call_id, int all, const uint64_t *users, uint16_t n) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_video_sub m = { call_id, (uint8_t)all, n, users };
+    if (ocw_encode_call_video_sub(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* The next CALL_ROSTER: its epoch, and whether `user` is in it with the camera
+ * flag (1), without (0), or not in it (-1). -2 if none comes. */
+static int roster_camera(client *c, uint64_t user, uint32_t *epoch, int *away) {
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; ocw_call_roster ro;
+    if (read_type(c, OCW_MSG_CALL_ROSTER, &hdr, &p) != 0 || ocw_decode_call_roster(&p, &ro, parts, 32) != OCW_OK) return -2;
+    if (epoch) *epoch = ro.epoch;
+    for (uint16_t i = 0; i < ro.count; i++)
+        if (parts[i].user_id == user) {
+            if (away) *away = (parts[i].flags & OCW_CALL_PART_AWAY) != 0;
+            return (parts[i].flags & OCW_CALL_PART_CAMERA) != 0;
+        }
+    return -1;
+}
+
+/* Cameras' signalling and relaying (REQ-160): someone outside the call refused
+ * both frames; a camera's packets relayed only while it is on; CALL_CAMERA
+ * marking the roster for everyone in the same epoch; a subscription to nobody,
+ * then to the sender, honoured by the relay while audio still flows; and a
+ * rejoin and a disconnect turning the camera off. */
+static void test_call_camera(void) {
+    uint16_t audio_port = g_audio_port;
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd;
+    uint16_t code = 0;
+    uint8_t atok[OCD_AUDIO_TOKEN_RAND], btok[OCD_AUDIO_TOKEN_RAND];
+
+    const uint64_t ch = start_call(&a, 0, 0xA1, &ub, 1, &jd, parts);   /* the call, by its id */
+    CHECK(ch != 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(atok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(btok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    uint32_t epoch = jd.epoch, e2 = 0;
+    for (uint16_t i = 0; i < jd.count; i++) CHECK(!(parts[i].flags & OCW_CALL_PART_CAMERA));
+    CHECK(roster_camera(&a, ub, NULL, NULL) == 0);           /* alice hears bob joined */
+
+    /* carol is not in the call: neither frame is hers to send. */
+    CHECK(call_camera(&c, ch, 1) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+    CHECK(call_video_sub(&c, ch, 1, NULL, 0) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+
+    struct sockaddr_in relay; memset(&relay, 0, sizeof relay);
+    relay.sin_family = AF_INET; relay.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    relay.sin_port = htons(audio_port);
+    int sa = mk_udp_client(), sb = mk_udp_client();
+    uint64_t sender; uint16_t seq; char body[64];
+    udp_send_audio(sb, &relay, btok, 0, NULL);
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) >= 0);
+    udp_send_audio(sa, &relay, atok, 0, NULL);
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) >= 0);
+
+    /* Off: alice's camera packet goes nowhere; what bob has first is her voice. */
+    udp_send_stream(sa, &relay, atok, OCD_AUDIO_TOKEN_RAND, 1, OCW_CALL_STREAM_CAMERA, "face0");
+    udp_send_audio(sa, &relay, atok, 2, "voice");
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) == 5 && seq == 2 && g_udp_stream == OCW_CALL_STREAM_AUDIO);
+
+    /* On: both are told, in the same epoch, and bob has her camera. */
+    CHECK(call_camera(&a, ch, 1) == 0);
+    CHECK(roster_camera(&b, ua, &e2, NULL) == 1 && e2 == epoch);
+    CHECK(roster_camera(&a, ua, &e2, NULL) == 1 && e2 == epoch);
+    udp_send_stream(sa, &relay, atok, OCD_AUDIO_TOKEN_RAND, 3, OCW_CALL_STREAM_CAMERA, "face1");
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) == 5 && sender == ua && seq == 3 &&
+          g_udp_stream == OCW_CALL_STREAM_CAMERA && memcmp(body, "face1", 5) == 0);
+
+    /* bob takes nobody's camera. His own camera going on after it is the sign
+     * the daemon has his subscription: it handles his frames in order. Then
+     * alice's camera does not reach him, and her voice does. */
+    CHECK(call_video_sub(&b, ch, 0, NULL, 0) == 0);
+    CHECK(call_camera(&b, ch, 1) == 0);
+    CHECK(roster_camera(&b, ub, NULL, NULL) == 1);
+    CHECK(roster_camera(&a, ub, NULL, NULL) == 1);
+    udp_send_stream(sa, &relay, atok, OCD_AUDIO_TOKEN_RAND, 4, OCW_CALL_STREAM_CAMERA, "face2");
+    udp_send_audio(sa, &relay, atok, 5, "words");
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) == 5 && seq == 5 && g_udp_stream == OCW_CALL_STREAM_AUDIO);
+    /* ...and alice, who takes every camera, has bob's. */
+    udp_send_stream(sb, &relay, btok, OCD_AUDIO_TOKEN_RAND, 6, OCW_CALL_STREAM_CAMERA, "bobface");
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) == 7 && sender == ub && g_udp_stream == OCW_CALL_STREAM_CAMERA);
+
+    /* bob takes alice's again, by name. */
+    CHECK(call_video_sub(&b, ch, 0, &ua, 1) == 0);
+    CHECK(call_camera(&b, ch, 0) == 0);
+    CHECK(roster_camera(&b, ub, NULL, NULL) == 0);
+    CHECK(roster_camera(&a, ub, NULL, NULL) == 0);
+    udp_send_stream(sa, &relay, atok, OCD_AUDIO_TOKEN_RAND, 7, OCW_CALL_STREAM_CAMERA, "face3");
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) == 5 && seq == 7 && g_udp_stream == OCW_CALL_STREAM_CAMERA);
+
+    /* alice rejoins: a new epoch, and her camera off. */
+    CHECK(join_call(&a, ch, 0xA1, &jd, parts) == 0 && jd.epoch > epoch);
+    for (uint16_t i = 0; i < jd.count; i++) CHECK(!(parts[i].flags & OCW_CALL_PART_CAMERA));
+    CHECK(roster_camera(&b, ua, &e2, NULL) == 0 && e2 == jd.epoch);
+
+    /* bob turns his on and drops his connection: his seat is held, and his
+     * camera is off. */
+    CHECK(call_camera(&b, ch, 1) == 0);
+    CHECK(roster_camera(&a, ub, NULL, NULL) == 1);
+    client_close(&b);
+    int away = 0;
+    CHECK(roster_camera(&a, ub, NULL, &away) == 0 && away);
+
+    /* Each camera on and off is on the call's timeline, with whose it was. */
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='camera_on' AND user_id=%llu;",
+             (unsigned long long)ch, (unsigned long long)ua);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='camera_off' AND user_id=%llu;",
+             (unsigned long long)ch, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 2);   /* turned off, and gone with his connection */
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, ch) == 0);
+    close(sa); close(sb);
+    client_close(&c);
+    client_close(&a);
+}
+
+/* Screen sharing's signalling (REQ-161): each participant's codecs on the
+ * roster; a share named on CALL_STATE; a start taking over from the sharer; a
+ * stop from someone not sharing changing nothing; a sharer who leaves or
+ * disconnects no longer sharing; and someone outside the call refused. */
+static void test_call_share(void) {
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd; ocw_call_state st;
+    uint16_t code = 0;
+
+    /* alice asks bob and carol; carol stays out of it, though she is told. */
+    uint64_t both[2] = { ub, uc };
+    const uint64_t ch = start_call(&a, 0, 0xA1, both, 2, &jd, parts);
+    uint64_t call_id = ch;
+    CHECK(ch != 0);
+    CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0 && jd.count == 2);
+    CHECK(parts[0].codecs == OCW_CALL_CODEC_VP9 && parts[1].codecs == OCW_CALL_CODEC_VP9);
+
+    /* carol is not in the call: she cannot share into it. */
+    CHECK(call_share(&c, ch, 1) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+
+    /* alice shares; everyone told, carol too (she is asked). */
+    CHECK(call_share(&a, ch, 1) == 0);
+    CHECK(wait_sharer(&b, call_id, ua, &st) == 0 && !st.ended);
+    CHECK(wait_sharer(&c, call_id, ua, &st) == 0);
+    /* bob takes over; alice learns she is no longer sharing. */
+    CHECK(call_share(&b, ch, 1) == 0);
+    CHECK(wait_sharer(&a, call_id, ub, &st) == 0);
+    /* alice's stop is not bob's: nothing changes, so the next state anyone sees
+     * is bob's own stop. */
+    CHECK(call_share(&a, ch, 0) == 0);
+    CHECK(call_share(&b, ch, 0) == 0);
+    { uint64_t sp[32], si[32];
+      CHECK(read_state(&c, &st, sp, si) == 0 && st.sharer == ub);      /* the take-over */
+      CHECK(read_state(&c, &st, sp, si) == 0 && st.sharer == 0 && st.n_parts == 2); }
+
+    /* A sharer who leaves stops sharing. */
+    CHECK(call_share(&b, ch, 1) == 0);
+    CHECK(wait_sharer(&a, call_id, ub, &st) == 0);
+    CHECK(call_simple(&b, OCW_MSG_CALL_LEAVE, ch) == 0);
+    CHECK(wait_sharer(&a, call_id, 0, &st) == 0 && st.n_parts == 1);
+    /* ...and so does one who disconnects. */
+    CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0);
+    CHECK(call_share(&b, ch, 1) == 0);
+    CHECK(wait_sharer(&a, call_id, ub, &st) == 0);
+    client_close(&b);
+    /* At once, though bob's seat is held for his rejoin; the seat goes at the
+     * grace. */
+    CHECK(wait_sharer(&a, call_id, 0, &st) == 0 && st.n_parts == 2);
+    pass_ms(1000);   /* the grace passes */
+    { uint64_t sp[32], si[32];
+      for (int i = 0; i < 8 && st.n_parts != 1; i++) CHECK(read_state(&a, &st, sp, si) == 0);
+      CHECK(st.call_id == call_id && st.n_parts == 1); }
+
+    /* Each share started and stopped is on the timeline. */
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='share_on' AND user_id=%llu;",
+             (unsigned long long)ch, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 3);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='share_off';",
+             (unsigned long long)ch);
+    CHECK(main_db_int(q) == 4);   /* alice's taken over, bob's stopped, left, disconnected */
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, ch) == 0);
+    client_close(&c);
+    client_close(&a);
+}
+
+
+/* The roster `c` is sent next, its count; -1 if none comes in the read timeout. */
+static int next_roster(client *c, ocw_call_roster *ro, ocw_call_part *parts) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_CALL_ROSTER, &hdr, &p) != 0) return -1;
+    return ocw_decode_call_roster(&p, ro, parts, 32) == OCW_OK ? ro->count : -1;
+}
+
+/* Join call `call_id` as `user`, on a fresh connection; the CALL_JOINED is
+ * decoded into `jd`. */
+static int rejoin_as(client *c, const char *user, const char *pw,
+                     uint64_t call_id, uint8_t key, ocw_call_joined *jd, ocw_call_part *parts) {
+    uint64_t uid = 0;
+    if (seam_open(c) != 0 || do_handshake(c) != 0 || do_auth(c, user, pw, &uid) != 0) return -1;
+    return join_call(c, call_id, key, jd, parts);
+}
+
+/* A lost connection's seat is held for its rejoin (REQ-152, PROTOCOL.md §5.17):
+ * the rest see no change until the grace runs out; a rejoin from a new
+ * connection inside it takes the seat back in the same call, a new epoch; past
+ * it the seat goes as a leave would; and a call whose members all lose their
+ * connection together survives if they come back, and ends at the grace if
+ * they do not. */
+static void test_call_rejoin_grace(void) {
+    client a, b, o;
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; ocw_call_roster ro; ocw_call_joined jd;
+    uint64_t sp[32], si[32]; ocw_call_state st;
+    /* The clock held, so the grace runs out when the test says so: a long one
+     * is never reached, a short one is passed by advancing the clock. */
+    const int long_grace = 5000, short_grace = 300;
+    ocd_netloop_set_call_grace_ms(long_grace);
+    uint64_t ub = 0;
+    {
+        client t; uint64_t ut = 0;
+        CHECK(seam_open(&t) == 0 && do_handshake(&t) == 0 && do_auth(&t, "bob", "pw-bob", &ub) == 0);
+        client_close(&t);
+        (void)ut;
+    }
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t call_id = start_call(&a, 0, 0xA1, &ub, 1, &jd, parts);
+    CHECK(call_id != 0);
+    CHECK(rejoin_as(&b, "bob", "pw-bob", call_id, 0xB1, &jd, parts) == 0);
+    CHECK(jd.call_id == call_id && jd.count == 2);
+    uint32_t epoch = jd.epoch;
+    CHECK(next_roster(&a, &ro, parts) == 2);
+
+    /* bob's connection goes: his seat is held -- still in alice's roster, marked
+     * away, in a new epoch -- and nothing more until the grace. */
+    client_close(&b);
+    CHECK(next_roster(&a, &ro, parts) == 2 && ro.epoch == epoch + 1);
+    { int away_b = 0, away_a = 0;
+      for (int i = 0; i < ro.count; i++) {
+          if (parts[i].device_key[0] == 0xB1) away_b = (parts[i].flags & OCW_CALL_PART_AWAY) != 0;
+          if (parts[i].device_key[0] == 0xA1) away_a = (parts[i].flags & OCW_CALL_PART_AWAY) != 0;
+      }
+      CHECK(away_b && !away_a); }
+    CHECK(count_frames(&a, OCW_MSG_CALL_ROSTER, 0, 0, NULL, 1, 0) == 0);   /* fenced: nothing more */
+
+    /* bob is back on a new connection: what he is told at sign-in still has him
+     * in the call, and his join takes the seat -- the same call, a new epoch,
+     * his new key on alice's roster, and nobody away. */
+    CHECK(rejoin_as(&b, "bob", "pw-bob", call_id, 0xB2, &jd, parts) == 0);
+    CHECK(jd.call_id == call_id && jd.count == 2 && jd.epoch == epoch + 2);
+    /* Back within the held seat: the same stay, not a second one. */
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu AND user_id=%llu;",
+             (unsigned long long)call_id, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+    CHECK(next_roster(&a, &ro, parts) == 2 && ro.epoch == epoch + 2);
+    { int fresh = 0, away = 0;
+      for (int i = 0; i < ro.count; i++) {
+          if (parts[i].device_key[0] == 0xB2) fresh = 1;
+          if (parts[i].flags & OCW_CALL_PART_AWAY) away = 1;
+      }
+      CHECK(fresh && !away); }
+
+    /* bob goes again and does not come back: away, then at the grace his seat goes. */
+    ocd_netloop_set_call_grace_ms(short_grace);
+    client_close(&b);
+    CHECK(next_roster(&a, &ro, parts) == 2);
+    pass_ms(short_grace + 500);   /* past the grace, and the loop's sweep runs */
+    CHECK(next_roster(&a, &ro, parts) == 1 && parts[0].device_key[0] == 0xA1 && !parts[0].flags);
+    /* ...which closes his stay. */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu AND user_id=%llu "
+             "AND left_at_ms IS NOT NULL;", (unsigned long long)call_id, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+
+    /* Everyone's connection goes at once, and both come back inside the grace:
+     * the call is still there. An observer outside the call watches it. */
+    ocd_netloop_set_call_grace_ms(long_grace);
+    CHECK(rejoin_as(&b, "bob", "pw-bob", call_id, 0xB3, &jd, parts) == 0 && jd.call_id == call_id);
+    /* An observer outside the call, but asked to it, so told. */
+    uint64_t uo = 0;
+    CHECK(seam_open(&o) == 0 && do_handshake(&o) == 0);
+    CHECK(do_auth(&o, "carol", "pw", &uo) == 0);
+    CHECK(call_invite(&a, call_id, &uo, 1) == 0);
+    { ocw_call_state s0; uint64_t p0[32], i0[32]; CHECK(read_state(&o, &s0, p0, i0) == 0 && s0.call_id == call_id); }
+    client_close(&a);
+    client_close(&b);
+    CHECK(rejoin_as(&a, "alice", "pw-alice", call_id, 0xA2, &jd, parts) == 0 && jd.call_id == call_id);
+    CHECK(rejoin_as(&b, "bob", "pw-bob", call_id, 0xB4, &jd, parts) == 0 && jd.call_id == call_id);
+    CHECK(jd.count == 2);
+
+    /* ...and when neither comes back, it ends at the grace. */
+    ocd_netloop_set_call_grace_ms(short_grace);
+    client_close(&a);
+    client_close(&b);
+    /* Past the grace, the loop's sweep sees both gone: the call ends. */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls WHERE id=%llu AND end_reason='left';", (unsigned long long)call_id);
+    pass_ms(short_grace + 500);
+    CHECK(main_db_int(q) == 1);
+    { int ended = 0;
+      for (int i = 0; i < 16 && !ended; i++) {
+          if (read_state(&o, &st, sp, si) != 0) break;
+          ended = st.call_id == call_id && st.ended;
+      }
+      CHECK(ended); }
+    (void)hdr; (void)p;
+    client_close(&o);
+}
+
+/* Full audio path (REQ-150/151): two participants join a call, each gets a UDP
+ * endpoint + bearer token in CALL_JOINED, and one participant's audio is relayed
+ * to the other by the relay, tagged with the sender's user id. */
+static void test_call_udp_vertical(void) {
+    uint16_t audio_port = g_audio_port;
+    client a, b;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[128]; ocw_wbuf w; ocw_call_part parts[32];
+    uint8_t atok[OCD_AUDIO_TOKEN_RAND], btok[OCD_AUDIO_TOKEN_RAND];
+
+    /* alice starts -> CALL_JOINED with the real UDP port + a 16-byte token. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_start cs = { 0, ocw_slice_str("standup"), {0}, OCW_CALL_CODEC_VP9, 1, &ub };
+    CHECK(ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &cs) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CALL_JOINED, &hdr, &p) == 0);
+    ocw_call_joined jd; CHECK(ocw_decode_call_joined(&p, &jd, parts, 32) == OCW_OK);
+    const uint64_t call_id = jd.call_id;
+    CHECK(jd.udp_port == audio_port && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(atok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+
+    /* bob joins -> his own token; alice gets a roster update. */
+    CHECK(join_call(&b, call_id, 0xB2, &jd, parts) == 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(btok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(read_type(&a, OCW_MSG_CALL_ROSTER, &hdr, &p) == 0);
+
+    struct sockaddr_in relay; memset(&relay, 0, sizeof relay);
+    relay.sin_family = AF_INET; relay.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    relay.sin_port = htons(audio_port);
+    int sa = mk_udp_client(), sb = mk_udp_client();
+
+    /* Each side sends a hello so the relay learns its UDP address, and each
+     * hears the keepalive echo of its own -- which says the relay has it. */
+    uint64_t sender; uint16_t seq; char body[64];
+    udp_send_audio(sb, &relay, btok, 0, NULL);
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) >= 0);
+    udp_send_audio(sa, &relay, atok, 0, NULL);
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) >= 0);
+
+    /* alice speaks -> bob receives it, tagged with alice's user id. */
+    udp_send_audio(sa, &relay, atok, 7, "hey");
+    int n = udp_recv_audio(sb, &sender, &seq, body, sizeof body);
+    CHECK(n == 3 && sender == ua && seq == 7 && memcmp(body, "hey", 3) == 0);
+
+    /* alice rejoins from the same connection: a fresh token, and the old one is
+     * revoked, so nothing sent with it is relayed any more. */
+    CHECK(join_call(&a, call_id, 0xA1, &jd, parts) == 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    uint8_t atok2[OCD_AUDIO_TOKEN_RAND];
+    memcpy(atok2, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(memcmp(atok2, atok, OCD_AUDIO_TOKEN_RAND) != 0);
+    /* The old token, then the new, from one socket: the relay handles them in
+     * order, so if the old were relayed it would reach bob first. What bob
+     * receives first is the new one -- no wait for "nothing" needed. */
+    udp_send_audio(sa, &relay, atok, 8, "old");
+    udp_send_audio(sa, &relay, atok2, 9, "new");
+    n = udp_recv_audio(sb, &sender, &seq, body, sizeof body);
+    CHECK(n == 3 && sender == ua && seq == 9 && memcmp(body, "new", 3) == 0);
+
+    /* bob goes silent -- no keep-alive -- and the relay sweeps him: it reports
+     * him GONE and the daemon takes him out of the call, so alice's roster says
+     * who can actually be heard (CALLS.md §4). */
+    /* The clock held: most of the silence passes, alice speaks (her keepalive's
+     * echo says the relay has seen her at that time), and the rest passes --
+     * bob has now been silent past it, alice not, and the loop's next sweep
+     * takes bob out. alice's roster is read until
+     * it holds her alone. */
+    const int silence_ms = 1500;
+    ocd_netloop_set_relay_silence_ms(silence_ms);
+    ocs_clock_advance(silence_ms - 200);
+    udp_send_audio(sa, &relay, atok2, 10, NULL);
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) >= 0);
+    pass_ms(700);
+    ocw_call_roster ro;
+    int gone = 0;
+    while (!gone && read_type(&a, OCW_MSG_CALL_ROSTER, &hdr, &p) == 0)
+        gone = ocw_decode_call_roster(&p, &ro, parts, 32) == OCW_OK && ro.count == 1 && parts[0].user_id == ua;
+    CHECK(gone);
+    ocd_netloop_set_relay_silence_ms(0);
+    /* ...and bob, whose connection is still open, is told: a roster without him,
+     * his cue to rejoin (PROTOCOL.md §5.17). */
+    { int told = 0;
+      for (int i = 0; i < 8 && !told; i++)
+          if (read_type(&b, OCW_MSG_CALL_ROSTER, &hdr, &p) == 0 &&
+              ocw_decode_call_roster(&p, &ro, parts, 32) == OCW_OK && ro.count == 1 && parts[0].user_id == ua)
+              told = 1;
+      CHECK(told); }
+
+    close(sa); close(sb);
+    client_close(&a);
+    client_close(&b);
+}
+
+static int read_frame_or_quiet(client *c, ocw_header *hdr, ocw_rbuf *p);
+
+/* CALL_MEDIA up: `payload` NULL for a keepalive. */
+static int tcp_media_up(client *c, uint16_t seq, const char *payload) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_media_pkt m = { 0, seq, { (const uint8_t *)payload, payload ? strlen(payload) : 0 }, OCW_CALL_STREAM_AUDIO };
+    if (ocw_encode_call_media_up(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* The next CALL_MEDIA down, its payload copied to `body`: the payload's length,
+ * or -1. Datagrams waiting for the relay are relayed first, as the loop would
+ * have relayed them by now. */
+static int tcp_media_down(client *c, uint64_t *sender, uint16_t *seq, char *body, size_t cap) {
+    if (c->d && c->d->t) ocd_netloop_seam_relay(c->d->t);
+    ocw_header hdr; ocw_rbuf p; ocw_call_media_pkt m;
+    if (read_type(c, OCW_MSG_CALL_MEDIA, &hdr, &p) != 0 || ocw_decode_call_media_down(&p, &m) != OCW_OK) return -1;
+    *sender = m.sender; *seq = m.seq;
+    size_t n = m.ct.len < cap ? m.ct.len : cap;
+    memcpy(body, m.ct.ptr, n);
+    return (int)n;
+}
+
+/* Media over each pair of transports (PROTOCOL.md §5.17, REQ-180): alice on UDP,
+ * bob and carol on the connection. What one sends reaches the others by their
+ * own transport, tagged with the sender; a keepalive is answered to its sender
+ * alone, on either; the latest packet's transport is the one a participant is
+ * reached by, so bob can move to UDP and back mid-call. */
+static void test_call_transports(void) {
+    uint16_t audio_port = g_audio_port;
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd;
+    uint8_t atok[OCD_AUDIO_TOKEN_RAND], btok[OCD_AUDIO_TOKEN_RAND];
+    uint64_t both[2] = { ub, uc };
+    const uint64_t ch = start_call(&a, 0, 0xA1, both, 2, &jd, parts);   /* the call, by its id */
+    CHECK(ch != 0);
+    memcpy(atok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0);
+    memcpy(btok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(join_call(&c, ch, 0xC3, &jd, parts) == 0);
+
+    struct sockaddr_in relay; memset(&relay, 0, sizeof relay);
+    relay.sin_family = AF_INET; relay.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    relay.sin_port = htons(audio_port);
+    int sa = mk_udp_client(), sbu = mk_udp_client();
+    uint64_t s; uint16_t q; char body[128]; int n;
+
+    /* Keepalives: each hears its own echo, on its own transport. */
+    udp_send_audio(sa, &relay, atok, 1, NULL);
+    n = udp_recv_audio(sa, &s, &q, body, sizeof body);
+    CHECK(n == 0 && s == ua && q == 1);
+    CHECK(tcp_media_up(&b, 2, NULL) == 0);
+    n = tcp_media_down(&b, &s, &q, body, sizeof body);
+    CHECK(n == 0 && s == ub && q == 2);
+    CHECK(tcp_media_up(&c, 3, NULL) == 0);
+    n = tcp_media_down(&c, &s, &q, body, sizeof body);
+    CHECK(n == 0 && s == uc && q == 3);
+
+    /* UDP -> the connection: alice to bob and carol. Neither heard anyone's
+     * keepalive but their own: the next media each reads is this. */
+    udp_send_audio(sa, &relay, atok, 10, "u2t");
+    n = tcp_media_down(&b, &s, &q, body, sizeof body);
+    CHECK(n == 3 && s == ua && q == 10 && memcmp(body, "u2t", 3) == 0);
+    n = tcp_media_down(&c, &s, &q, body, sizeof body);
+    CHECK(n == 3 && s == ua && q == 10 && memcmp(body, "u2t", 3) == 0);
+
+    /* The connection -> UDP, and -> the connection: bob to alice and carol. */
+    CHECK(tcp_media_up(&b, 11, "t2x") == 0);
+    n = udp_recv_audio(sa, &s, &q, body, sizeof body);
+    CHECK(n == 3 && s == ub && q == 11 && memcmp(body, "t2x", 3) == 0);
+    n = tcp_media_down(&c, &s, &q, body, sizeof body);
+    CHECK(n == 3 && s == ub && q == 11 && memcmp(body, "t2x", 3) == 0);
+
+    /* bob moves to UDP: his next packet comes by datagram, and so does what is
+     * sent to him. Then back: one packet on the connection, and he is reached
+     * there again. */
+    udp_send_audio(sbu, &relay, btok, 12, NULL);
+    n = udp_recv_audio(sbu, &s, &q, body, sizeof body);
+    CHECK(n == 0 && s == ub && q == 12);
+    udp_send_audio(sa, &relay, atok, 13, "now");
+    n = udp_recv_audio(sbu, &s, &q, body, sizeof body);
+    CHECK(n == 3 && s == ua && q == 13 && memcmp(body, "now", 3) == 0);
+    n = tcp_media_down(&c, &s, &q, body, sizeof body);
+    CHECK(n == 3 && s == ua && q == 13);
+    CHECK(tcp_media_up(&b, 14, NULL) == 0);
+    n = tcp_media_down(&b, &s, &q, body, sizeof body);
+    CHECK(n == 0 && s == ub && q == 14);
+    udp_send_audio(sa, &relay, atok, 15, "tcp");
+    n = tcp_media_down(&b, &s, &q, body, sizeof body);
+    CHECK(n == 3 && s == ua && q == 15 && memcmp(body, "tcp", 3) == 0);
+    /* Not by datagram any more: a copy would have left before the one on the
+     * connection just read, and loopback delivers at once, so a look without
+     * waiting is a full one. */
+    { char none[64]; CHECK(recv(sbu, none, sizeof none, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)); }
+
+    CHECK(call_simple(&a, OCW_MSG_CALL_LEAVE, ch) == 0);
+    close(sa); close(sbu);
+    client_close(&c);
+    client_close(&b);
+    client_close(&a);
+}
+
+/* A daemon behind a front door (AUDIO.md §4): CALL_JOINED names the port the
+ * door forwards from, not the one the relay bound, and every token leads with
+ * the routing prefix -- and the relay, which is told each token whole, relays
+ * and sweeps by them as by any other. A daemon of its own, since both are read
+ * from the environment when the loop starts. */
+/* A public demo never records a call (CALLS.md §8): a daemon in demo mode, with
+ * a relay of its own and the engine there, names no call-recording and refuses
+ * one. */
+static void test_call_recording_demo(void) {
+    int udp2 = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in u2; memset(&u2, 0, sizeof u2);
+    u2.sin_family = AF_INET; u2.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(udp2, (struct sockaddr *)&u2, sizeof u2) == 0);
+    socklen_t u2l = sizeof u2; getsockname(udp2, (struct sockaddr *)&u2, &u2l);
+    shared_pause();   /* the suite's call socket given back, and set aside */
+    ocd_netloop_set_audio(udp2, ntohs(u2.sin_port));
+    /* The run's own values, put back at the end, as test_demo_signup does: the
+     * suites after this one run in development mode. The loop loads the
+     * configuration as it starts. */
+    static const char *const ENV[] = { "OPENCHIME_MODE", "OPENCHIME_AUTH", "OPENCHIME_ENROLL_URL",
+                                       "OPENCHIME_DEV_TEST_HOOKS", "OPENCHIME_DEV_CALL_MAX" };
+    char saved[5][256];
+    int had[5];
+    for (int i = 0; i < 5; i++) {
+        const char *v = getenv(ENV[i]);
+        had[i] = v != NULL;
+        snprintf(saved[i], sizeof saved[i], "%s", v ? v : "");
+    }
+    setenv("OPENCHIME_MODE", "demo", 1);
+    setenv("OPENCHIME_AUTH", "local,relay", 1);
+    setenv("OPENCHIME_ENROLL_URL", "https://central.example", 1);
+    unsetenv("OPENCHIME_DEV_TEST_HOOKS");   /* development mode's alone */
+    unsetenv("OPENCHIME_DEV_CALL_MAX");
+    ocd_netloop_set_callrec(CALLREC_STAND_IN);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_recdemo.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(!g_auth_callrec);
+    ocw_call_part parts[32]; ocw_call_joined jd;
+    const uint64_t id = start_call(&a, 0, 0xA1, NULL, 0, &jd, parts);
+    CHECK(id != 0);
+    uint16_t code = 0;
+    CHECK(call_record(&a, id, 1) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_RECORDING_UNAVAILABLE);
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, id) == 0);
+    client_close(&a);
+    ocd_netloop_set_callrec(NULL);
+    for (int i = 0; i < 5; i++) {
+        if (had[i]) setenv(ENV[i], saved[i], 1);
+        else unsetenv(ENV[i]);
+    }
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    db_unlink("itest_recdemo.db");
+    own_end(&own);   /* its loop gives the socket back as it stops */
+    close(udp2);
+}
+
+static void test_call_routed(void) {
+    /* Its own call socket, in place of the suite's.
+ */
+    int udp2 = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in u2; memset(&u2, 0, sizeof u2);
+    u2.sin_family = AF_INET; u2.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(udp2, (struct sockaddr *)&u2, sizeof u2) == 0);
+    socklen_t u2l = sizeof u2; getsockname(udp2, (struct sockaddr *)&u2, &u2l);
+    uint16_t audio_port = ntohs(u2.sin_port);
+    shared_pause();   /* the suite's call socket given back, and set aside */
+    ocd_netloop_set_audio(udp2, audio_port);
+    setenv("OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX", "0a0b0c", 1);
+    setenv("OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT", "40001", 1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_routed.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER,  2048) != 0);
+    CHECK(ocd_dbwriter_register_local(dbw2, "bob",   "pw-bob",   OCW_ROLE_MEMBER, PW_KIB) != 0);
+
+    client a, b;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+
+    enum { TLEN = 3 + OCD_AUDIO_TOKEN_RAND };
+    static const uint8_t PREFIX[3] = { 0x0a, 0x0b, 0x0c };
+    ocw_call_part parts[32]; ocw_call_joined jd;
+    uint8_t atok[TLEN], btok[TLEN];
+    const uint64_t call_id = start_call(&a, 0, 0xA1, &ub, 1, &jd, parts);
+    CHECK(call_id != 0);
+    CHECK(jd.udp_port == 40001 && jd.token.len == TLEN && memcmp(jd.token.ptr, PREFIX, 3) == 0);
+    if (jd.token.len == TLEN) memcpy(atok, jd.token.ptr, TLEN);
+    CHECK(join_call(&b, call_id, 0xB2, &jd, parts) == 0);
+    CHECK(jd.udp_port == 40001 && jd.token.len == TLEN && memcmp(jd.token.ptr, PREFIX, 3) == 0);
+    if (jd.token.len == TLEN) memcpy(btok, jd.token.ptr, TLEN);
+    CHECK(memcmp(atok + 3, btok + 3, OCD_AUDIO_TOKEN_RAND) != 0);
+
+    /* The door is not in this test: packets go to the port the relay bound. */
+    struct sockaddr_in relay; memset(&relay, 0, sizeof relay);
+    relay.sin_family = AF_INET; relay.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    relay.sin_port = htons(audio_port);
+    int sa = mk_udp_client(), sb = mk_udp_client();
+    uint64_t sender; uint16_t seq; char body[64];
+    int n = -1;
+    udp_send_audio_n(sb, &relay, btok, TLEN, 0, NULL);   /* bob's address, learned */
+    udp_send_audio_n(sa, &relay, atok, TLEN, 5, "routed");
+    while ((n = udp_recv_audio(sb, &sender, &seq, body, sizeof body)) == 0) {}   /* past the keepalive's echo */
+    CHECK(n == 6 && sender == ua && seq == 5 && memcmp(body, "routed", 6) == 0);
+
+    /* alice rejoins: the revoke the daemon sends names her old token whole, so
+     * nothing sent with it is relayed any more, and the new one is. */
+    CHECK(join_call(&a, call_id, 0xA1, &jd, parts) == 0 && jd.token.len == TLEN);
+    uint8_t atok2[TLEN];
+    if (jd.token.len == TLEN) memcpy(atok2, jd.token.ptr, TLEN);
+    n = -1;
+    udp_send_audio_n(sa, &relay, atok2, TLEN, 7, "new");
+    while ((n = udp_recv_audio(sb, &sender, &seq, body, sizeof body)) == 0) {}   /* past the keepalive's echo */
+    CHECK(n == 3 && sender == ua && seq == 7 && memcmp(body, "new", 3) == 0);
+    /* The new token is in use, so the rejoin is applied: the old one, then the
+     * new, from one socket -- if the old were still relayed it would reach bob
+     * first. */
+    udp_send_audio_n(sa, &relay, atok, TLEN, 6, "old");
+    udp_send_audio_n(sa, &relay, atok2, TLEN, 8, "new");
+    while ((n = udp_recv_audio(sb, &sender, &seq, body, sizeof body)) == 0) {}
+    CHECK(n == 3 && sender == ua && seq == 8 && memcmp(body, "new", 3) == 0);
+
+    (void)ub;
+    close(sa); close(sb);
+    client_close(&a);
+    client_close(&b);
+    /* Put the shared configuration back: the shared daemon's loop reads it too. */
+    unsetenv("OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX");
+    unsetenv("OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT");
+    char cfgerr[128];
+    ocd_config_load(cfgerr, sizeof cfgerr);
+    db_unlink("itest_routed.db");
+    own_end(&own);   /* its loop gives the socket back as it stops */
+    close(udp2);
+}
+
+/* Direct messages over the wire (REQ-050): OPEN_DM creates a kind=DM channel,
+ * pushes a CHANNEL_INFO to the peer, the two participants exchange messages
+ * through it, and a third user cannot post to it. */
+static void test_dm_vertical(void) {
+    client a, b, c;
+    CHECK(seam_open(&a) == 0);
+    CHECK(seam_open(&b) == 0);
+    CHECK(seam_open(&c) == 0);
+    CHECK(do_handshake(&a) == 0);
+    CHECK(do_handshake(&b) == 0);
+    CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    /* alice opens a DM with bob: alice gets CHANNEL_INFO(kind=DM), bob is pushed one. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { ub };
+    CHECK(ocw_encode_open_dm(&w, OCW_PROTOCOL_VERSION, &od) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    CHECK(ci.kind == OCW_CHANNEL_KIND_DM && ci.joined == 1);
+    uint64_t dm = ci.channel_id;
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info ci2; CHECK(ocw_decode_channel_info(&p, &ci2) == OCW_OK);
+    CHECK(ci2.channel_id == dm && ci2.kind == OCW_CHANNEL_KIND_DM);
+
+    /* alice messages the DM; both participants receive the BROADCAST. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = dm; memset(s.idem, 0x4D, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("hi bob, dm here");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    uint64_t mid = 0;
+    for (int i = 0; i < 2; i++) {          /* alice: SEND_ACK + own BROADCAST */
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) { ocw_send_ack ack; CHECK(ocw_decode_send_ack(&p, &ack) == OCW_OK); mid = ack.message_id; }
+    }
+    CHECK(mid != 0);
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BROADCAST);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    CHECK(bc.channel_id == dm && bc.author_id == ua && bc.message_id == mid);
+
+    /* carol (not a participant) cannot post to the DM. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s2 = {0}; s2.channel_id = dm; memset(s2.idem, 0x4E, OCW_IDEM_SIZE);
+    s2.body = ocw_slice_str("intruding");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s2) == OCW_OK);
+    CHECK(send_frame(&c, buf, w.len) == 0);
+    CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+    ocw_error e; CHECK(ocw_decode_error(&p, &e) == OCW_OK);
+    CHECK(e.code == OCW_ERR_NOT_A_MEMBER && e.fatal == 0);
+
+    /* Self-DM (REQ-055): alice opens a DM with herself and messages it; the
+     * BROADCAST echoes back to her (she is the only participant). */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm self = { ua };
+    CHECK(ocw_encode_open_dm(&w, OCW_PROTOCOL_VERSION, &self) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info sci; CHECK(ocw_decode_channel_info(&p, &sci) == OCW_OK);
+    CHECK(sci.kind == OCW_CHANNEL_KIND_DM && sci.joined == 1);
+    uint64_t selfdm = sci.channel_id;
+    CHECK(selfdm != dm);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s3 = {0}; s3.channel_id = selfdm; memset(s3.idem, 0x4F, OCW_IDEM_SIZE);
+    s3.body = ocw_slice_str("note to self");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s3) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    int got_ack = 0, got_bc = 0;
+    for (int i = 0; i < 2; i++) {
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) got_ack = 1;
+        else if (hdr.msg_type == OCW_MSG_BROADCAST) {
+            ocw_broadcast sb; CHECK(ocw_decode_broadcast(&p, &sb) == OCW_OK);
+            CHECK(sb.channel_id == selfdm && sb.author_id == ua);
+            got_bc = 1;
+        }
+    }
+    CHECK(got_ack && got_bc);
+
+    client_close(&a);
+    client_close(&b);
+    client_close(&c);
+}
+
+/* A block over the wire: carol blocks bob, who shares a DM with her. His
+ * OPEN_DM is refused with DM_REFUSED, and what he still writes into the DM is
+ * acknowledged to him but never reaches her connection. */
+static void test_block_vertical(void) {
+    client b, c;
+    CHECK(seam_open(&b) == 0);
+    CHECK(seam_open(&c) == 0);
+    CHECK(do_handshake(&b) == 0);
+    CHECK(do_handshake(&c) == 0);
+    uint64_t ub = 0, uc = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    /* carol opens a DM with bob; bob is pushed it. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { ub };
+    CHECK(ocw_encode_open_dm(&w, OCW_PROTOCOL_VERSION, &od) == OCW_OK);
+    CHECK(send_frame(&c, buf, w.len) == 0);
+    CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    uint64_t dm = ci.channel_id;
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+
+    /* carol blocks bob: BLOCKS comes back to her, naming him. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_block sb = { ub, 1 };
+    CHECK(ocw_encode_set_block(&w, OCW_PROTOCOL_VERSION, &sb) == OCW_OK);
+    CHECK(send_frame(&c, buf, w.len) == 0);
+    CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BLOCKS);
+    uint64_t ids[OCW_MAX_BLOCKS]; uint8_t priv = 9; uint16_t n = 0;
+    CHECK(ocw_decode_blocks(&p, &priv, ids, &n) == OCW_OK);
+    CHECK(n == 1 && ids[0] == ub && priv == OCW_DM_PRIVACY_ANYONE);
+
+    /* bob cannot open the DM again. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm back = { uc };
+    CHECK(ocw_encode_open_dm(&w, OCW_PROTOCOL_VERSION, &back) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+    ocw_error e; CHECK(ocw_decode_error(&p, &e) == OCW_OK);
+    CHECK(e.code == OCW_ERR_DM_REFUSED && e.fatal == 0);
+
+    /* bob writes into the DM: his ACK and own BROADCAST arrive... */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = dm; memset(s.idem, 0x7B, OCW_IDEM_SIZE);
+    s.body = ocw_slice_str("are you there");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(&b, buf, w.len) == 0);
+    int got_ack = 0;
+    for (int i = 0; i < 2; i++) {
+        CHECK(read_frame(&b, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) got_ack = 1;
+    }
+    CHECK(got_ack);
+    /* ...and carol's next frame is the answer to her unblock, not his message. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_block un = { ub, 0 };
+    CHECK(ocw_encode_set_block(&w, OCW_PROTOCOL_VERSION, &un) == OCW_OK);
+    CHECK(send_frame(&c, buf, w.len) == 0);
+    CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BLOCKS);
+    CHECK(ocw_decode_blocks(&p, &priv, ids, &n) == OCW_OK && n == 0);
+
+    client_close(&b);
+    client_close(&c);
+}
+
+/* Tenant admin ops over the wire (REQ-033): an owner mints an invite, a fresh
+ * client redeems it to create + authenticate an account, the owner promotes that
+ * user (SET_ROLE pushes USER_UPDATED to them), lists users, and removes a member
+ * (whose connection is then dropped). */
+static void test_admin_vertical(void) {
+    client owner;
+    CHECK(seam_open(&owner) == 0);
+    CHECK(do_handshake(&owner) == 0);
+    uint64_t uo = 0;
+    CHECK(do_auth(&owner, "alice", "pw-alice", &uo) == 0);   /* alice is owner */
+
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+
+    /* Owner mints a member invite and receives the token. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_invite_user iu = { OCW_ROLE_MEMBER, { NULL, 0 }, 1 };
+    CHECK(ocw_encode_invite_user(&w, OCW_PROTOCOL_VERSION, &iu) == OCW_OK);
+    CHECK(send_frame(&owner, buf, w.len) == 0);
+    CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_INVITE_CREATED);
+    ocw_invite_created ic; CHECK(ocw_decode_invite_created(&p, &ic) == OCW_OK);
+    /* The token reaches a client as HEX: it gets shared in a message, so it has
+     * to be text. (It is still random bytes on the daemon's side.) */
+    CHECK(ic.token.len == 2 * OCW_INVITE_TOKEN_LEN && ic.role == OCW_ROLE_MEMBER);
+    char token[2 * OCW_INVITE_TOKEN_LEN + 1];
+    memcpy(token, ic.token.ptr, ic.token.len);
+    token[ic.token.len] = '\0';
+    for (size_t ti = 0; ti < ic.token.len; ti++)
+        CHECK((token[ti] >= '0' && token[ti] <= '9') || (token[ti] >= 'a' && token[ti] <= 'f'));
+
+    /* This workspace signs people in with passwords only, so an invite bound to
+     * an address could never be spent: it is refused, the connection lives on,
+     * and the reason says what to do instead. */
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_invite_user ie = { OCW_ROLE_MEMBER, ocw_slice_str("lee@partner.example"), 1 };
+        CHECK(ocw_encode_invite_user(&w, OCW_PROTOCOL_VERSION, &ie) == OCW_OK);
+        CHECK(send_frame(&owner, buf, w.len) == 0);
+        CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+        ocw_error er;
+        CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_INVITE_UNREDEEMABLE &&
+              !er.fatal && er.message.len > 0);
+    }
+
+    /* A newcomer redeems the invite on the sign-up page (AUTH.md §8.10): the
+     * account is made and the token it ends with signs them in -> AUTH_OK. */
+    client nh;
+    CHECK(seam_open(&nh) == 0);
+    CHECK(do_handshake(&nh) == 0);
+    {
+        char ntok[OC_TEST_TOKEN_CAP], nver[OC_TEST_VERIFIER_CAP], why[256];
+        CHECK(seam_signup(token, "newhire", "willow-quartz-ferry",
+                             ntok, sizeof ntok, nver, sizeof nver, why, sizeof why) == 0);
+        uint8_t abuf[8192]; ocw_wbuf aw; ocw_wbuf_init(&aw, abuf, sizeof abuf);   /* room for the token */
+        ocw_auth au = { OCW_AUTH_OIDC, ocw_slice_str("local"), ocw_slice_str(ntok), ocw_slice_str(nver), { NULL, 0 } };
+        CHECK(ocw_encode_auth(&aw, OCW_PROTOCOL_VERSION, &au) == OCW_OK);
+        CHECK(send_frame(&nh, abuf, aw.len) == 0);
+    }
+    CHECK(read_frame(&nh, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_AUTH_OK);
+    ocw_auth_ok ok; CHECK(ocw_decode_auth_ok(&p, &ok) == OCW_OK);
+    uint64_t unh = ok.user_id;
+    CHECK(unh != 0 && ok.role == OCW_ROLE_MEMBER);
+    /* Signing in carries the pause too (REQ-278): a brand new account is not
+     * paused, but the frame is unconditional: the client must never have to
+     * infer "no pause" from silence. */
+    CHECK(read_frame(&nh, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SNOOZE);
+    { ocw_snooze sn0; CHECK(ocw_decode_snooze(&p, &sn0) == OCW_OK && sn0.until_ms == 0); }
+    /* The owner, connected all along, is told of the new member unasked: a
+     * USER_LIST of one, sent before the newcomer's AUTH_OK, so it is the next
+     * frame here -- the roster gains them without a reconnect. */
+    {
+        CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_USER_LIST);
+        ocw_user_list_entry je[4]; uint16_t jn = 0;
+        CHECK(ocw_decode_user_list(&p, je, 4, &jn) == OCW_OK && jn == 1);
+        CHECK(je[0].user_id == unh && je[0].role == OCW_ROLE_MEMBER && !je[0].disabled &&
+              je[0].display_name.len == 7 && memcmp(je[0].display_name.ptr, "newhire", 7) == 0);
+    }
+
+    /* Owner promotes the new hire to admin: owner acks, the hire is pushed the
+     * new role on their live connection. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_role sr = { unh, OCW_ROLE_ADMIN };
+    CHECK(ocw_encode_set_role(&w, OCW_PROTOCOL_VERSION, &sr) == OCW_OK);
+    CHECK(send_frame(&owner, buf, w.len) == 0);
+    CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_USER_UPDATED);
+    ocw_user_updated uu; CHECK(ocw_decode_user_updated(&p, &uu) == OCW_OK);
+    CHECK(uu.user_id == unh && uu.role == OCW_ROLE_ADMIN);
+    CHECK(read_frame(&nh, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_USER_UPDATED);
+    CHECK(ocw_decode_user_updated(&p, &uu) == OCW_OK && uu.user_id == unh && uu.role == OCW_ROLE_ADMIN);
+
+    /* LIST_USERS returns the roster including the owner. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_users(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+    CHECK(send_frame(&owner, buf, w.len) == 0);
+    CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_USER_LIST);
+    ocw_user_list_entry ents[64]; uint16_t n = 0;
+    CHECK(ocw_decode_user_list(&p, ents, 64, &n) == OCW_OK);
+    int saw_owner = 0;
+    for (uint16_t i = 0; i < n && i < 64; i++)
+        if (ents[i].user_id == uo) { saw_owner = 1; CHECK(ents[i].role == OCW_ROLE_OWNER); }
+    CHECK(saw_owner == 1);
+
+    /* An invite two may use (REQ-026, a shareable link): the owner mints it
+     * and is told how many; two newcomers sign up on it, the third is refused
+     * on the page as any spent invite is; and a shared admin invite is refused
+     * outright. Neither newcomer connects, so the owner hears nothing. */
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_invite_user is = { OCW_ROLE_MEMBER, { NULL, 0 }, 2 };
+        CHECK(ocw_encode_invite_user(&w, OCW_PROTOCOL_VERSION, &is) == OCW_OK);
+        CHECK(send_frame(&owner, buf, w.len) == 0);
+        CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_INVITE_CREATED);
+        ocw_invite_created sc; CHECK(ocw_decode_invite_created(&p, &sc) == OCW_OK && sc.uses == 2);
+        char stok[2 * OCW_INVITE_TOKEN_LEN + 1];
+        memcpy(stok, sc.token.ptr, sc.token.len); stok[sc.token.len] = '\0';
+        char t1[OC_TEST_TOKEN_CAP], v1[OC_TEST_VERIFIER_CAP], why[256];
+        CHECK(seam_signup(stok, "shared-one", "pebble-canyon-orbit",
+                             t1, sizeof t1, v1, sizeof v1, why, sizeof why) == 0);
+        CHECK(seam_signup(stok, "shared-two", "marble-tundra-signal",
+                             t1, sizeof t1, v1, sizeof v1, why, sizeof why) == 0);
+        CHECK(seam_signup(stok, "shared-three", "silver-meadow-tangent",
+                             t1, sizeof t1, v1, sizeof v1, why, sizeof why) != 0);
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_invite_user ia = { OCW_ROLE_ADMIN, { NULL, 0 }, 0 };
+        CHECK(ocw_encode_invite_user(&w, OCW_PROTOCOL_VERSION, &ia) == OCW_OK);
+        CHECK(send_frame(&owner, buf, w.len) == 0);
+        /* The owner, connected all along, is told of each newcomer as they are
+         * made (a USER_LIST of one each); then the refusal. */
+        int rosters = 0, refused = 0;
+        for (int i = 0; i < 4 && !refused; i++) {
+            CHECK(read_frame(&owner, &hdr, &p) == 0);
+            if (hdr.msg_type == OCW_MSG_USER_LIST) { rosters++; continue; }
+            CHECK(hdr.msg_type == OCW_MSG_ERROR);
+            ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN && !er.fatal);
+            refused = 1;
+        }
+        CHECK(rosters == 2 && refused);
+
+        /* Accounts made from one address are limited to ten an hour (AUTH.md
+         * §2): on an invite anyone may use, the sign-ups from here stop at the
+         * tenth this hour, refused 429 with the page saying why. */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_invite_user iu = { OCW_ROLE_MEMBER, { NULL, 0 }, 0 };
+        CHECK(ocw_encode_invite_user(&w, OCW_PROTOCOL_VERSION, &iu) == OCW_OK);
+        CHECK(send_frame(&owner, buf, w.len) == 0);
+        CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_INVITE_CREATED);
+        ocw_invite_created uc; CHECK(ocw_decode_invite_created(&p, &uc) == OCW_OK);
+        char utok[2 * OCW_INVITE_TOKEN_LEN + 1];
+        memcpy(utok, uc.token.ptr, uc.token.len); utok[uc.token.len] = '\0';
+        int made = 0, stopped = 0;
+        for (int i = 0; i < 12 && !stopped; i++) {
+            char who[32]; snprintf(who, sizeof who, "many-%d", i);
+            why[0] = '\0';
+            if (seam_signup(utok, who, "violet-harbor-granite",
+                               t1, sizeof t1, v1, sizeof v1, why, sizeof why) == 0) { made++; continue; }
+            stopped = strstr(why, "HTTP 429") != NULL;   /* the page's "Too many accounts…" */   /* contract: the HTTP status */
+            if (!stopped) printf("    sign-up %d refused: %s\n", i, why);
+        }
+        CHECK(stopped && made >= 1 && made <= 10);
+        for (int i = 0; i < 12; i++) {   /* the owner heard of each; nothing else waits */
+            if (made-- <= 0) break;
+            CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_USER_LIST);
+        }
+    }
+
+    /* Owner removes a connected member (bob); bob's connection is dropped. */
+    client bob;
+    CHECK(seam_open(&bob) == 0);
+    CHECK(do_handshake(&bob) == 0);
+    uint64_t ub = 0;
+    CHECK(do_auth(&bob, "bob", "pw-bob", &ub) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_remove_user ru = { ub };
+    CHECK(ocw_encode_remove_user(&w, OCW_PROTOCOL_VERSION, &ru) == OCW_OK);
+    CHECK(send_frame(&owner, buf, w.len) == 0);
+    CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_USER_UPDATED);
+    CHECK(ocw_decode_user_updated(&p, &uu) == OCW_OK && uu.user_id == ub && uu.disabled == 1);
+    /* bob receives the notice and then the connection closes. */
+    int bob_closed = 0;
+    for (int i = 0; i < 4; i++) {
+        if (read_frame(&bob, &hdr, &p) != 0) { bob_closed = 1; break; }
+    }
+    CHECK(bob_closed == 1);
+    /* And everyone else is told, so every roster shows bob as deactivated: nh,
+     * a member who did nothing, hears the same USER_UPDATED. */
+    int nh_heard = 0;
+    for (int i = 0; i < 40 && !nh_heard; i++) {
+        if (read_frame(&nh, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_USER_UPDATED && ocw_decode_user_updated(&p, &uu) == OCW_OK &&
+            uu.user_id == ub && uu.disabled == 1)
+            nh_heard = 1;
+    }
+    CHECK(nh_heard == 1);
+
+    client_close(&owner);
+    client_close(&nh);
+    client_close(&bob);
+}
+
+/* Per-connection send rate limit (REQ-190): a burst past the window cap is
+ * throttled with non-fatal SEND_RATE_LIMITED errors while the in-budget sends
+ * still succeed. */
+static void test_send_rate_limit(void) {
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+
+    /* Fire OCD_SEND_RATE_MAX + 5 sends back-to-back (one window). The first
+     * OCD_SEND_RATE_MAX are accepted (each -> SEND_ACK + BROADCAST to us), the
+     * rest are rejected (each -> one ERROR). */
+    const int max = (int)OCD_SEND_RATE_MAX;   /* config.h */
+    const int over = 5;
+    for (int i = 0; i < max + over; i++) {
+        uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send s = {0}; s.channel_id = 1;
+        memset(s.idem, 0, OCW_IDEM_SIZE); s.idem[0] = (uint8_t)i; s.idem[1] = 0x5A;
+        s.body = ocw_slice_str("flood");
+        CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+    }
+
+    /* Exactly max*(ACK+BROADCAST) + over*ERROR frames come back. */
+    int acks = 0, bcasts = 0, limited = 0;
+    for (int i = 0; i < max * 2 + over; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) acks++;
+        else if (hdr.msg_type == OCW_MSG_BROADCAST) bcasts++;
+        else if (hdr.msg_type == OCW_MSG_ERROR) {
+            ocw_error e; CHECK(ocw_decode_error(&p, &e) == OCW_OK);
+            CHECK(e.code == OCW_ERR_SEND_RATE_LIMITED && e.fatal == 0);
+            limited++;
+        } else CHECK(0 /* unexpected frame */);
+    }
+    CHECK(acks == max && bcasts == max && limited == over);
+
+    client_close(&a);
+}
+
+/* Development mode's OPENCHIME_DEV_SEND_RATE=0 lifts the send cap (a fixture
+ * that seeds many messages): a burst past OCD_SEND_RATE_MAX is taken in full, on
+ * a daemon of its own, whose loop is given the setting when it starts. */
+static void test_send_rate_unlimited(void) {
+    daemon_t own;
+    setenv("OPENCHIME_DEV_SEND_RATE", "0", 1);
+    CHECK(own_begin(&own, "itest_sendrate.db") == 0);
+    ocd_dbwriter *dbw = own.dbw;
+    if (!dbw) { unsetenv("OPENCHIME_DEV_SEND_RATE"); own_end(&own); return; }
+    CHECK(ocd_dbwriter_register_local(dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    const int n = (int)OCD_SEND_RATE_MAX + 5;
+    for (int i = 0; i < n; i++) {
+        uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send s = {0}; s.channel_id = 1;
+        memset(s.idem, 0, OCW_IDEM_SIZE); s.idem[0] = (uint8_t)i; s.idem[1] = 0x6B;
+        s.body = ocw_slice_str("seed");
+        CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+    }
+    int acks = 0, limited = 0;
+    for (int i = 0; i < n * 2; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame(&a, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) acks++;
+        else if (hdr.msg_type == OCW_MSG_ERROR) {
+            ocw_error e;
+            if (ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_SEND_RATE_LIMITED) limited++;
+        }
+    }
+    CHECK(acks == n && limited == 0);
+    client_close(&a);
+    db_unlink("itest_sendrate.db");
+    unsetenv("OPENCHIME_DEV_SEND_RATE");
+    own_end(&own);
+}
+
+/* Count the frames `c` receives of `type` (for an ERROR, only those with
+ * `code`; for presence and typing, only those about `from_user`).
+ *
+ * With `fence`, first ask the daemon for the channel list and stop at its
+ * answer: the loop answers a connection's requests in order, so every frame it
+ * queued for `c` before that request is read before the answer -- an exact end
+ * to the count, where waiting for a quiet second is only a guess that costs the
+ * second. Without, stop once `max` have been counted. -1 if the end never came
+ * (the read timed out). */
+static int count_frames(client *c, uint16_t type, uint16_t code, uint64_t from_user,
+                        uint8_t *last_status, int fence, int max) {
+    if (fence) {
+        uint8_t fb[64]; ocw_wbuf w; ocw_wbuf_init(&w, fb, sizeof fb);
+        if (ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) != OCW_OK || send_frame(c, fb, w.len) != 0)
+            return -1;
+    }
+    int n = 0;
+    for (;;) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+        if (fence && hdr.msg_type == OCW_MSG_CHANNEL_LIST) return n;
+        if (hdr.msg_type != type) continue;
+        if (type == OCW_MSG_ERROR) {
+            ocw_error e;
+            if (ocw_decode_error(&p, &e) == OCW_OK && e.code == code) n++;
+        } else if (type == OCW_MSG_PRESENCE_UPDATE) {
+            ocw_presence_update pu;
+            if (ocw_decode_presence_update(&p, &pu) == OCW_OK && pu.user_id == from_user) {
+                n++;
+                if (last_status) *last_status = pu.status;
+            }
+        } else if (type == OCW_MSG_TYPING_UPDATE) {
+            ocw_typing_update tu;
+            if (ocw_decode_typing_update(&p, &tu) == OCW_OK && tu.user_id == from_user) n++;
+        } else {
+            n++;
+        }
+        if (!fence && max && n >= max) return n;
+    }
+}
+
+/* Everything `c` has sent so far has been handled: its fence is answered. */
+static int fenced(client *c) { return count_frames(c, 0, 0, 0, NULL, 1, 0) == 0; }
+
+/* A SEND or SEND_REPLY frame by hand (PROTOCOL.md §2, §5.1, §5.10), for a body
+ * past what ocw_encode_send will write: `parent` != 0 makes it a SEND_REPLY.
+ * Returns the frame's length. */
+static size_t raw_send_frame(uint8_t *buf, uint64_t channel, const uint8_t idem[OCW_IDEM_SIZE],
+                             uint64_t parent, size_t body_len) {
+    size_t n = 8;
+    for (int i = 7; i >= 0; i--) buf[n++] = (uint8_t)(channel >> (i * 8));
+    memcpy(buf + n, idem, OCW_IDEM_SIZE); n += OCW_IDEM_SIZE;
+    if (parent) {
+        for (int i = 7; i >= 0; i--) buf[n++] = (uint8_t)(parent >> (i * 8));
+        buf[n++] = 0;                                      /* SEND_REPLY's also_channel */
+    }
+    buf[n++] = (uint8_t)(body_len >> 24); buf[n++] = (uint8_t)(body_len >> 16);
+    buf[n++] = (uint8_t)(body_len >> 8);  buf[n++] = (uint8_t)body_len;
+    memset(buf + n, 'x', body_len); n += body_len;
+    if (!parent) { memset(buf + n, 0, 16); n += 16; }   /* SEND's forward source, 0/0 */
+    uint32_t len = (uint32_t)(n - 4);
+    uint16_t type = parent ? OCW_MSG_SEND_REPLY : OCW_MSG_SEND;
+    buf[0] = (uint8_t)(len >> 24); buf[1] = (uint8_t)(len >> 16); buf[2] = (uint8_t)(len >> 8); buf[3] = (uint8_t)len;
+    buf[4] = (uint8_t)(OCW_PROTOCOL_VERSION >> 8); buf[5] = (uint8_t)OCW_PROTOCOL_VERSION;
+    buf[6] = (uint8_t)(type >> 8); buf[7] = (uint8_t)type;
+    return n;
+}
+
+/* A body past OCW_MAX_BODY_SIZE is refused with a non-fatal BODY_TOO_LARGE naming
+ * its idempotency token, and nothing is stored or broadcast; one of exactly the
+ * cap is taken; the connection goes on (PROTOCOL.md §5.1). */
+static void test_send_body_limit(void) {
+    client a;
+    CHECK(seam_open(&a) == 0);
+    CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    static uint8_t big[OCW_MAX_FRAME_SIZE];
+    uint8_t idem[OCW_IDEM_SIZE];
+
+    /* One byte over, as SEND: one ERROR, nothing else. */
+    memset(idem, 0, sizeof idem); idem[0] = 0xB1;
+    CHECK(send_frame(&a, big, raw_send_frame(big, 1, idem, 0, OCW_MAX_BODY_SIZE + 1)) == 0);
+    ocw_header hdr; ocw_rbuf p; ocw_error e;
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+    CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_BODY_TOO_LARGE && e.fatal == 0 &&
+          e.context.len == OCW_IDEM_SIZE && memcmp(e.context.ptr, idem, OCW_IDEM_SIZE) == 0);
+    CHECK(fenced(&a));   /* no SEND_ACK, no BROADCAST */
+
+    /* Exactly the cap is taken: acknowledged and broadcast. */
+    memset(idem, 0, sizeof idem); idem[0] = 0xB2;
+    CHECK(send_frame(&a, big, raw_send_frame(big, 1, idem, 0, OCW_MAX_BODY_SIZE)) == 0);
+    uint64_t parent = 0; int acked = 0, heard = 0;
+    for (int i = 0; i < 2; i++) {
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) {
+            ocw_send_ack ack;
+            if (ocw_decode_send_ack(&p, &ack) == OCW_OK && memcmp(ack.idem, idem, OCW_IDEM_SIZE) == 0) {
+                acked = 1; parent = ack.message_id;
+            }
+        } else if (hdr.msg_type == OCW_MSG_BROADCAST) heard = 1;
+    }
+    CHECK(acked && heard && parent != 0);
+
+    /* One byte over, as SEND_REPLY to that message: the same refusal. */
+    memset(idem, 0, sizeof idem); idem[0] = 0xB3;
+    CHECK(send_frame(&a, big, raw_send_frame(big, 1, idem, parent, OCW_MAX_BODY_SIZE + 1)) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR);
+    CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_BODY_TOO_LARGE && e.fatal == 0 &&
+          e.context.len == OCW_IDEM_SIZE && memcmp(e.context.ptr, idem, OCW_IDEM_SIZE) == 0);
+    CHECK(fenced(&a));   /* no SEND_ACK, no THREAD_REPLY */
+
+    /* The connection goes on: a short SEND is acknowledged. */
+    memset(idem, 0, sizeof idem); idem[0] = 0xB4;
+    uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = 1; memcpy(s.idem, idem, OCW_IDEM_SIZE); s.body = ocw_slice_str("after");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    acked = 0;
+    for (int i = 0; i < 2 && !acked; i++) {
+        CHECK(read_frame(&a, &hdr, &p) == 0);
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) {
+            ocw_send_ack ack;
+            acked = ocw_decode_send_ack(&p, &ack) == OCW_OK && memcmp(ack.idem, idem, OCW_IDEM_SIZE) == 0;
+        }
+    }
+    CHECK(acked);
+
+    client_close(&a);
+}
+
+
+/* The frames that fan out are bounded per connection (ARCH-22): typing past its
+ * limit is dropped; reactions and call signalling past theirs are refused with
+ * SEND_RATE_LIMITED; presence past its limit is not lost but delayed, and what
+ * finally goes out is the state as it stands. And one connection writing as
+ * fast as it can is read at most a budget's worth per turn. */
+static void test_fanout_limits(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0; CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+    uint64_t ub = 0; CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    /* Every count below ends at a fence. The clock is held, so the presence
+     * window passes when the test advances it, and holds the burst however
+     * slow the host. */
+    const int presence_ms = 2000;
+    ocd_netloop_set_presence_rate_ms(presence_ms);
+    CHECK(fenced(&a) && fenced(&b));               /* the sign-ins' presence, read past */
+
+    uint8_t buf[128]; ocw_wbuf w;
+
+    /* Typing: ten in a burst, three reach the other member. */
+    for (int i = 0; i < 10; i++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_typing ty = { 1, 0 };
+        CHECK(ocw_encode_typing(&w, OCW_PROTOCOL_VERSION, &ty) == OCW_OK);
+        CHECK(send_frame(&b, buf, w.len) == 0);
+    }
+    CHECK(fenced(&b));                              /* bob's burst is handled... */
+    CHECK(count_frames(&a, OCW_MSG_TYPING_UPDATE, 0, ub, NULL, 1, 0) == 3);   /* ...and alice has what it made */
+
+    /* Presence: eight changes, away first and online last. alice has set none
+     * before, so the first opens her window and the burst falls inside it. Five
+     * go out now; the last word follows once the window has passed, and it is
+     * ONLINE. */
+    for (int i = 0; i < 8; i++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_set_presence sp = { i % 2 ? OCW_PRESENCE_ONLINE : OCW_PRESENCE_AWAY };
+        CHECK(ocw_encode_set_presence(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+    }
+    uint8_t st = 0;
+    CHECK(fenced(&a));
+    CHECK(count_frames(&b, OCW_MSG_PRESENCE_UPDATE, 0, ua, &st, 1, 0) == 5);
+    CHECK(st == OCW_PRESENCE_AWAY);
+    pass_ms(presence_ms + 500);                     /* the window passes, and the loop's next turn sees it */
+    CHECK(count_frames(&b, OCW_MSG_PRESENCE_UPDATE, 0, ua, &st, 0, 1) == 1);
+    CHECK(st == OCW_PRESENCE_ONLINE);
+    CHECK(count_frames(&b, OCW_MSG_PRESENCE_UPDATE, 0, ua, &st, 1, 0) == 0);   /* and that was all */
+    ocd_netloop_set_presence_rate_ms(0);
+
+    /* Reactions: thirty-five in a burst, the last five refused. */
+    for (int i = 0; i < 35; i++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_react rc = { 1, 1, ocw_slice_str(":+1:"), (uint8_t)(i % 2 ? OCW_REACT_REMOVE : OCW_REACT_ADD) };
+        CHECK(ocw_encode_react(&w, OCW_PROTOCOL_VERSION, &rc) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+    }
+    CHECK(count_frames(&a, OCW_MSG_ERROR, OCW_ERR_SEND_RATE_LIMITED, 0, NULL, 1, 0) == 5);
+
+    /* Call signalling: sixty-five in a burst, the last five refused. */
+    for (int i = 0; i < 65; i++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_call_share cs = { 1, 0 };
+        CHECK(ocw_encode_call_share(&w, OCW_PROTOCOL_VERSION, &cs) == OCW_OK);
+        CHECK(send_frame(&a, buf, w.len) == 0);
+    }
+    CHECK(count_frames(&a, OCW_MSG_ERROR, OCW_ERR_SEND_RATE_LIMITED, 0, NULL, 1, 0) == 5);
+
+    client_close(&a);
+    client_close(&b);
+}
+
+/* Seed `n` messages of `len` bytes into #general through the writer, which
+ * bypasses the wire send limit; `tag` keeps each batch's idempotency tokens
+ * apart. Each is fanned out to whoever is connected, like any other send. */
+static void seed_messages(ocd_dbwriter *dbw, uint64_t author, int n, size_t len, uint8_t tag) {
+    static uint8_t big[60000];
+    memset(big, 'x', sizeof big);
+    if (len > sizeof big) len = sizeof big;
+    for (int i = 0; i < n; i++) {
+        ocd_job *j = ocd_job_new(OCD_JOB_SEND, 0);
+        if (!j) { CHECK(0); return; }
+        j->user_id = author; j->channel_id = 1;
+        memset(j->idem, 0, OCD_IDEM_LEN);
+        j->idem[0] = (uint8_t)i; j->idem[1] = tag; j->idem[2] = (uint8_t)(i >> 8);
+        ocd_job_set_body(j, big, len);
+        ocd_dbwriter_submit(dbw, j);
+    }
+}
+
+/* How many messages `author` has stored, asked of the database directly,
+ * read-only, once what was submitted has run. */
+static int messages_stored(uint64_t author) {
+    int got = -1;
+    ocd_netloop_seam_pump(g_d->t);
+    sqlite3 *rdb = NULL;
+    if (sqlite3_open_v2(tpath(g_d->db), &rdb, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(rdb, "SELECT count(*) FROM messages WHERE author_id=?;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)author);
+            if (sqlite3_step(st) == SQLITE_ROW) got = sqlite3_column_int(st, 0);
+        }
+        sqlite3_finalize(st);
+        sqlite3_close(rdb);
+    }
+    return got;
+}
+
+/* read_frame, but telling apart the two ways of getting nothing: 1 a frame,
+ * 0 nothing more written while the connection is open, -1 the daemon closed
+ * it (or the stream broke). A test about the daemon dropping a connection must
+ * not count a quiet one as dropped. */
+static int read_frame_or_quiet(client *c, ocw_header *hdr, ocw_rbuf *p) {
+    if (!c->d || !c->d->t) return -1;
+    for (;;) {
+        if (read_frame_raw(c, hdr, p) != 0) return ocd_netloop_seam_is_open(c->d->t, c->id) ? 0 : -1;
+        if (hdr->msg_type == OCW_MSG_PRESENCE_UPDATE || hdr->msg_type == OCW_MSG_TYPING_UPDATE) continue;
+        return 1;
+    }
+}
+
+static int send_backfill_after(client *c, uint64_t after) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_cursor cur = { 1, after };
+    ocw_backfill_request req = { 1, &cur };
+    if (ocw_encode_backfill_request(&w, OCW_PROTOCOL_VERSION, &req) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* A reconnect backfill larger than the output cap is REPLAYED, a slice at a
+ * time, to a reader that stops reading and then resumes: all of it arrives, in
+ * ascending order, and a message sent while it replays arrives after
+ * BACKFILL_DONE rather than inside it. Before replay was paced, the same
+ * backfill went out in one go and the connection was dropped at the cap.
+ *
+ * And the cap still holds: a reader that stops reading during a replay while
+ * the channel keeps producing is dropped once what is waiting for it passes the
+ * cap, rather than growing the daemon's memory without bound.
+ *
+ * A reader that stops reading is one whose writes are never reported written
+ * (ocd_netloop_seam_hold_written): what the loop has handed over and not seen
+ * written is what waits for it. */
+static void test_out_buffer_cap(void) {
+    ocd_dbwriter *dbw = g_d->dbw;
+    uint64_t flooder = g_flooder;
+    CHECK(flooder != 0);
+    /* ~1.2 MB, past the 1 MiB cap: the daemon's own pacing is what is being
+     * exercised. Bounded by OC_BACKFILL_MAX (500) on replay. */
+    seed_messages(dbw, flooder, 48, 24000, 0xC7);
+    CHECK(messages_stored(flooder) >= 48);
+
+    client v;
+    CHECK(seam_open(&v) == 0);
+    CHECK(do_handshake(&v) == 0);
+    uint64_t uv = 0;
+    CHECK(do_auth(&v, "flooder", "pw", &uv) == 0);
+
+    /* An EXPLICIT, non-zero cursor: "everything after message 1", which is all
+     * 48 of them. A cursor of 0 would mean "I hold no history, send me the
+     * tail" and yield only OC_BACKFILL_TAIL messages. The reader stops reading:
+     * the replay goes out a slice, and waits. */
+    ocd_netloop_seam_hold_written(g_d->t, v.id, 1);
+    CHECK(send_backfill_after(&v, 1) == 0);
+    /* The replay has begun once its first message is here; what is behind it
+     * cannot go while this reader is silent, so it is still replaying when the
+     * live message below is sent. */
+    int replayed = 0, done = 0, closed = 0, ascending = 1, live_after_done = 0, live_early = 0;
+    uint64_t last = 0;
+    for (int i = 0; i < 1000 && !replayed; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame_or_quiet(&v, &hdr, &p) != 1) break;
+        ocw_broadcast bc;
+        if (hdr.msg_type == OCW_MSG_BROADCAST && ocw_decode_broadcast(&p, &bc) == OCW_OK) {
+            last = bc.message_id;
+            replayed = 1;
+        }
+    }
+    CHECK(replayed == 1);
+
+    /* Something new while the replay is part-sent. */
+    client b;
+    CHECK(seam_open(&b) == 0);
+    CHECK(do_handshake(&b) == 0);
+    uint64_t ub = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    {
+        uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send s; memset(&s, 0, sizeof s);
+        s.channel_id = 1; memset(s.idem, 0x5E, OCW_IDEM_SIZE);
+        s.body = ocw_slice_str("while you were replaying");
+        CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+        CHECK(send_frame(&b, buf, w.len) == 0);
+    }
+    /* bob's own copy says the daemon has taken the send and fanned it out:
+     * the live message is waiting behind the replay for the silent reader. */
+    {
+        ocw_header hdr; ocw_rbuf p; ocw_broadcast bc; int mine = 0;
+        for (int i = 0; i < 64 && !mine; i++)
+            if (read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK &&
+                bc.body.len == 24 && memcmp(bc.body.ptr, "while you were replaying", 24) == 0) mine = 1;   /* contract: the test's own input, echoed */
+        CHECK(mine);
+    }
+
+    /* The reader reads again: the rest of the replay, then the live message. */
+    ocd_netloop_seam_hold_written(g_d->t, v.id, 0);
+    for (int i = 0; i < 6000 && !live_after_done; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        int rr = read_frame_or_quiet(&v, &hdr, &p);
+        if (rr < 0) { closed = 1; break; }
+        if (rr == 0) break;                          /* nothing more is coming */
+        if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) {
+            done = 1;
+            if (live_early) break;                   /* the live one already came, too soon */
+            continue;
+        }
+        if (hdr.msg_type != OCW_MSG_BROADCAST) continue;
+        ocw_broadcast bc;
+        if (ocw_decode_broadcast(&p, &bc) != OCW_OK) { CHECK(0); break; }
+        /* Earlier tests posted to #general too, bob among them: the live
+         * message is known by what it says. */
+        int live = bc.body.len == 24 && memcmp(bc.body.ptr, "while you were replaying", 24) == 0;   /* contract: the test's own input, echoed */
+        if (live) { if (done) live_after_done = 1; else live_early = 1; continue; }
+        if (!done) {
+            if (bc.message_id <= last) ascending = 0;
+            last = bc.message_id;
+            replayed++;
+        }
+    }
+    if (closed || !done || replayed < 48 || live_early || !live_after_done)
+        printf("  out_buffer_cap: closed=%d done=%d replayed=%d live_early=%d live_after_done=%d\n",
+               closed, done, replayed, live_early, live_after_done);
+    CHECK(closed == 0);
+    CHECK(done == 1);
+    CHECK(replayed >= 48 && replayed <= 500);   /* ours, plus earlier tests', up to OC_BACKFILL_MAX */
+    CHECK(ascending);
+    CHECK(live_early == 0 && live_after_done == 1);
+    client_close(&b);
+
+    /* The cap: replay again, stop reading, and let the channel produce ~1.5 MB
+     * behind it. What waits for this reader passes 1 MiB and it is dropped. The
+     * replay has begun (its first message is here), and the channel's new
+     * messages have been fanned out (bob, reading, has every one of them, and
+     * the loop fans a message out to all its readers at once). */
+    ocd_netloop_seam_hold_written(g_d->t, v.id, 1);
+    CHECK(send_backfill_after(&v, 1) == 0);
+    int started = 0;
+    for (int i = 0; i < 1000 && !started; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame_or_quiet(&v, &hdr, &p) != 1) break;
+        started = hdr.msg_type == OCW_MSG_BROADCAST;
+    }
+    CHECK(started);
+    client w;
+    CHECK(seam_open(&w) == 0);
+    CHECK(do_handshake(&w) == 0);
+    CHECK(do_auth(&w, "bob", "pw-bob", &ub) == 0);
+    seed_messages(dbw, flooder, 25, 60000, 0xC8);
+    int seen = 0;
+    for (int i = 0; i < 1000 && seen < 25; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame_or_quiet(&w, &hdr, &p) != 1) break;
+        if (hdr.msg_type == OCW_MSG_BROADCAST) seen++;
+    }
+    CHECK(seen == 25);
+    client_close(&w);
+    int closed2 = 0, frames2 = 0, done2 = 0, after2 = 0;
+    for (int i = 0; i < 20000; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        int rr = read_frame_or_quiet(&v, &hdr, &p);
+        if (rr < 0) { closed2 = 1; break; }
+        if (rr == 0) break;                          /* quiet, and still connected */
+        frames2++;
+        if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) done2 = 1;
+        else if (done2 && hdr.msg_type == OCW_MSG_BROADCAST) after2++;
+    }
+    if (!closed2) printf("  out_buffer_cap: not closed; frames=%d done=%d broadcasts_after_done=%d\n",
+                         frames2, done2, after2);
+    CHECK(closed2 == 1);
+    client_close(&v);
+}
+
+/* Wait until `c` is told `uid` has presence `status`, passing over what it was
+ * told before (a sign-in's snapshot among it); 0, or -1 if it never is. */
+static int wait_presence_of(client *c, uint64_t uid, uint8_t status) {
+    for (int i = 0; i < 4096; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame_raw(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type != OCW_MSG_PRESENCE_UPDATE) continue;
+        ocw_presence_update pu;
+        if (ocw_decode_presence_update(&p, &pu) == OCW_OK && pu.user_id == uid && pu.status == status) return 0;
+    }
+    return -1;
+}
+
+/* A sign-in costs the loop about what telling everyone a presence change does
+ * (ARCH-22). Both reach every person online; the sign-in also
+ * sends the newcomer who each of them is, which with the indexes is a lookup per
+ * person. Held by the connections the loop examines, not by time: a presence
+ * change is one walk of everyone, a sign-in two (the newcomer's snapshot and the
+ * announcement), and a walk per person -- how each person's presence and
+ * do-not-disturb were found before the indexes -- is a hundred. The counts
+ * are printed as a measurement. */
+static void test_login_bound(void) {
+    /* Ten people, two rounds: the bounds below hold for a few as for many. */
+    enum { NMAX = 10 };
+    const int N = NMAX, R = 2;
+    static client crowd[NMAX];
+    uint64_t uids[NMAX];
+    int open_ok = 1;
+    for (int i = 0; i < N && open_ok; i++) {
+        char un[16]; snprintf(un, sizeof un, "u%03d", i);
+        open_ok = seam_open(&crowd[i]) == 0 && do_handshake(&crowd[i]) == 0 &&
+                  do_auth(&crowd[i], un, "pw", &uids[i]) == 0;
+    }
+    CHECK(open_ok);
+    if (!open_ok) return;
+    uint64_t presence_v = UINT64_MAX, login_v = UINT64_MAX;
+    for (int r = 0; r < R; r++) {
+        uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_set_presence sp = { (uint8_t)(r % 2 ? OCW_PRESENCE_ONLINE : OCW_PRESENCE_AWAY) };
+        CHECK(ocw_encode_set_presence(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK);
+        ocd_netloop_stats_reset();
+        CHECK(send_frame(&crowd[0], buf, w.len) == 0);
+        CHECK(wait_presence_of(&crowd[N - 1], uids[0], sp.status) == 0);
+        ocd_netloop_stats st; ocd_netloop_stats_get(&st);
+        if (st.live_visits < presence_v) presence_v = st.live_visits;
+    }
+    for (int r = 0; r < R; r++) {
+        client b;
+        uint64_t ub = 0;
+        CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+        ocd_netloop_stats_reset();
+        CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+        CHECK(wait_presence_of(&crowd[N - 1], ub, OCW_PRESENCE_ONLINE) == 0);
+        ocd_netloop_stats st; ocd_netloop_stats_get(&st);
+        if (st.live_visits < login_v) login_v = st.live_visits;
+        client_close(&b);
+        CHECK(wait_presence_of(&crowd[N - 1], ub, OCW_PRESENCE_OFFLINE) == 0);   /* gone: the next is a first sign-in */
+    }
+    printf("  sign-in beside %d people: %llu connections examined; a presence change to them: %llu\n",
+           N, (unsigned long long)login_v, (unsigned long long)presence_v);
+    CHECK(presence_v >= (uint64_t)N && presence_v < 2 * (uint64_t)(N + 8));            /* one walk of everyone */
+    CHECK(login_v <= 3 * presence_v);                              /* a few walks, never one per person */
+    for (int i = 0; i < N; i++) client_close(&crowd[i]);
+}
+
+/* The next GROUP_INFO for `handle`, its id; 0 if none came. */
+static uint64_t read_group_info(client *c, const char *handle, uint16_t *n_members) {
+    for (int i = 0; i < 64; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_type(c, OCW_MSG_GROUP_INFO, &hdr, &p) != 0) return 0;
+        uint64_t mem[OCW_MAX_GROUP_MEMBERS]; ocw_group_info gi;
+        if (ocw_decode_group_info(&p, &gi, mem, OCW_MAX_GROUP_MEMBERS) != OCW_OK) return 0;
+        if (gi.handle.len == strlen(handle) && memcmp(gi.handle.ptr, handle, gi.handle.len) == 0) {
+            if (n_members) *n_members = gi.count;
+            return gi.group_id;
+        }
+    }
+    return 0;
+}
+
+/* The next CHANNEL_INFO for `ch`: its joined flag, or -1. */
+static int read_chinfo_joined(client *c, uint64_t ch) {
+    for (int i = 0; i < 64; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_type(c, OCW_MSG_CHANNEL_INFO, &hdr, &p) != 0) return -1;
+        ocw_channel_info ci;
+        if (ocw_decode_channel_info(&p, &ci) == OCW_OK && ci.channel_id == ch) return ci.joined;
+    }
+    return -1;
+}
+
+/* Beside every CHANNEL_INFO of a channel goes its CHANNEL_GROUPS, none
+ * included (REQ-309); and the groups come to a client at sign-in after its user
+ * list, unasked (REQ-307). */
+static void test_groups_unasked(void) {
+    client a;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    uint8_t buf[128]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_users(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_USER_LIST, &hdr, &p) == 0);
+    CHECK(read_type(&a, OCW_MSG_GROUPS_END, &hdr, &p) == 0);      /* never asked for */
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str("nogroups"), 1 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
+    ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    int saw = 0;
+    for (int i = 0; i < 16 && !saw; i++) {
+        if (read_frame_raw(&a, &hdr, &p) != 0) break;
+        if (hdr.msg_type != OCW_MSG_CHANNEL_GROUPS) continue;
+        uint64_t gids[OCW_MAX_CHANNEL_GROUPS]; ocw_channel_groups cg;
+        CHECK(ocw_decode_channel_groups(&p, &cg, gids, OCW_MAX_CHANNEL_GROUPS) == OCW_OK);
+        CHECK(cg.channel_id == ci.channel_id && cg.count == 0);
+        saw = 1;
+    }
+    CHECK(saw);
+    client_close(&a);
+}
+
+/* User groups over the wire (REQ-307-309): an admin creates one and everyone
+ * hears of it; a member may not; a group given to a private channel brings its
+ * member in -- told with the channel and its groups -- who can then post there,
+ * cannot leave it, and is told the channel is gone when taken out of the group.
+ * Carol plays the member here. */
+static void test_groups_vertical(void) {
+    daemon_t own;
+    CHECK(own_fresh(&own, "itest_groups.db") == 0);
+    uint64_t crowd[10] = { 0 };
+    for (int k = 0; k < 10 && own.dbw; k++) {
+        char un[16]; snprintf(un, sizeof un, "u%03d", k);
+        crowd[k] = ocd_dbwriter_register_local(own.dbw, un, "pw", OCW_ROLE_MEMBER, PW_KIB);
+        CHECK(crowd[k] != 0);
+    }
+    client a, b;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "carol", "pw", &ub) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    uint8_t buf[512]; ocw_wbuf w;
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_group cg = { ocw_slice_str("wirecrew"), ocw_slice_str("Wire crew"), ocw_slice_str("") };
+    CHECK(ocw_encode_create_group(&w, OCW_PROTOCOL_VERSION, &cg) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    uint16_t code = 0;
+    CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    uint64_t g = read_group_info(&a, "wirecrew", NULL);
+    CHECK(g != 0 && read_group_info(&b, "wirecrew", NULL) == g);          /* everyone hears */
+
+    static ocw_group_members_op op;
+    op.group_id = g; op.count = 1; op.user_ids[0] = ub;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_group_members_op(&w, OCW_PROTOCOL_VERSION, OCW_MSG_GROUP_ADD_MEMBERS, &op) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    uint16_t nm = 0;
+    CHECK(read_group_info(&b, "wirecrew", &nm) == g && nm == 1);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str("crewroom"), 0 };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    uint64_t ch = ci.channel_id;
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_group_op cgo = { ch, g };
+    CHECK(ocw_encode_channel_group_op(&w, OCW_PROTOCOL_VERSION, OCW_MSG_CHANNEL_ADD_GROUP, &cgo) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_chinfo_joined(&b, ch) == 1);                               /* bob is in, and told */
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_GROUPS, &hdr, &p) == 0);
+    uint64_t gids[OCW_MAX_CHANNEL_GROUPS]; ocw_channel_groups cgs;
+    CHECK(ocw_decode_channel_groups(&p, &cgs, gids, OCW_MAX_CHANNEL_GROUPS) == OCW_OK);
+    CHECK(cgs.channel_id == ch && cgs.count == 1 && cgs.group_ids[0] == g);
+
+    /* Alice's member list says carol is in only through the group. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_members lm = { ch };
+    CHECK(ocw_encode_list_members(&w, OCW_PROTOCOL_VERSION, &lm) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_VIA_GROUP, &hdr, &p) == 0);
+    {
+        uint64_t vids[OCW_MAX_MEMBER_LIST]; ocw_channel_via_group cv;
+        CHECK(ocw_decode_channel_via_group(&p, &cv, vids, OCW_MAX_MEMBER_LIST) == OCW_OK);
+        CHECK(cv.channel_id == ch && cv.count == 1 && cv.user_ids[0] == ub);
+    }
+
+    /* He can post there, and alice hears it; an @group reaches him. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send sm; memset(&sm, 0, sizeof sm);
+    sm.channel_id = ch; memset(sm.idem, 0x47, OCW_IDEM_SIZE);
+    sm.body = ocw_slice_str("in via @wirecrew");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sm) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc; CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.channel_id == ch && bc.author_id == ub);
+
+    /* A group larger than the notice's eight names, none of them in the
+     * channel: the notice names eight, and the total follows it (REQ-308). */
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_create_group cb = { ocw_slice_str("wirecrowd"), ocw_slice_str("Crowd"), ocw_slice_str("") };
+        CHECK(ocw_encode_create_group(&w, OCW_PROTOCOL_VERSION, &cb) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        uint64_t gb = read_group_info(&a, "wirecrowd", NULL);
+        CHECK(gb != 0);
+        static ocw_group_members_op bop;
+        bop.group_id = gb; bop.count = 10;
+        for (int k = 0; k < 10; k++) bop.user_ids[k] = crowd[k];
+        uint8_t big[256]; ocw_wbuf bw; ocw_wbuf_init(&bw, big, sizeof big);
+        CHECK(ocw_encode_group_members_op(&bw, OCW_PROTOCOL_VERSION, OCW_MSG_GROUP_ADD_MEMBERS, &bop) == OCW_OK);
+        CHECK(send_frame(&a, big, bw.len) == 0);
+        uint16_t nb = 0;
+        CHECK(read_group_info(&a, "wirecrowd", &nb) == gb && nb == 10);
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send sb; memset(&sb, 0, sizeof sb);
+        sb.channel_id = ch; memset(sb.idem, 0x48, OCW_IDEM_SIZE);
+        sb.body = ocw_slice_str("heads up @wirecrowd");
+        CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sb) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_MENTION_UNRESOLVED, &hdr, &p) == 0);
+        ocw_mention_unresolved mu; CHECK(ocw_decode_mention_unresolved(&p, &mu) == OCW_OK && mu.count == 8);
+        CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_MENTION_UNRESOLVED_MORE);
+        ocw_mention_unresolved_more um;
+        CHECK(ocw_decode_mention_unresolved_more(&p, &um) == OCW_OK && um.total == 10 &&
+              um.message_id == mu.message_id);
+    }
+
+    /* He cannot leave: the group keeps him in. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_ref lc = { ch };
+    CHECK(ocw_encode_leave_channel(&w, OCW_PROTOCOL_VERSION, &lc) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_MEMBER_VIA_GROUP);
+
+    /* Out of the group: out of the channel, and told. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_group_members_op(&w, OCW_PROTOCOL_VERSION, OCW_MSG_GROUP_REMOVE_MEMBERS, &op) == OCW_OK);
+    CHECK(send_frame(&a, buf, w.len) == 0);
+    CHECK(read_chinfo_joined(&b, ch) == 0);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_group_ref gr = { g };
+    CHECK(ocw_encode_delete_group(&w, OCW_PROTOCOL_VERSION, &gr) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_GROUP_DELETED, &hdr, &p) == 0);
+    ocw_group_ref gd; CHECK(ocw_decode_group_ref(&p, &gd) == OCW_OK && gd.group_id == g);
+    client_close(&b);
+    client_close(&a);
+    own_end(&own);
+}
+
+/* The two states where the specification promises UNEXPECTED_MSG_TYPE and the
+ * daemon used to say nothing: a first frame that is not HELLO (socket closed
+ * with nothing written) and a post-auth type no branch claims (ignored
+ * silently). Our own client can trigger neither; a third-party implementer gets
+ * either a bare close or a frame that vanishes with the connection still up,
+ * which is the least debuggable outcome available. */
+static void test_unexpected_msg_type(void) {
+    /* --- first frame is not HELLO ------------------------------------------ */
+    {
+        client c;
+        CHECK(seam_open(&c) == 0);
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+        CHECK(send_frame(&c, buf, w.len) == 0);
+
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(read_frame(&c, &hdr, &p) == 0);
+        CHECK(hdr.msg_type == OCW_MSG_REJECT);
+        /* REJECT, not ERROR: no version has been negotiated, and REJECT is the
+         * frame frozen at 1 that any peer of any era can read. */
+        CHECK(hdr.version == 1);
+        ocw_reject rej;
+        CHECK(ocw_decode_reject(&p, &rej) == OCW_OK);
+        CHECK(rej.code == OCW_ERR_UNEXPECTED_MSG_TYPE);
+        CHECK(read_frame(&c, &hdr, &p) != 0);      /* and then closed */
+        client_close(&c);
+    }
+
+    /* --- post-auth type that no branch handles ---------------------------- */
+    {
+        client c;
+        CHECK(seam_open(&c) == 0);
+        CHECK(do_handshake(&c) == 0);
+        uint64_t uid = 0;
+        CHECK(do_auth(&c, "alice", "pw-alice", &uid) == 0);
+
+        /* A well-formed frame whose msg_type is not defined at this version.
+         * Built by encoding a real frame and patching the type in place —
+         * oc_frame_begin/end are internal to protocol.c, and the point is the
+         * dispatcher, not the encoder. msg_type is the u16 at offset 6. */
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+        buf[6] = 0xEE; buf[7] = 0xEE;
+        CHECK(send_frame(&c, buf, w.len) == 0);
+
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(read_frame(&c, &hdr, &p) == 0);
+        CHECK(hdr.msg_type == OCW_MSG_ERROR);
+        ocw_error err;
+        CHECK(ocw_decode_error(&p, &err) == OCW_OK);
+        CHECK(err.code == OCW_ERR_UNEXPECTED_MSG_TYPE);
+        CHECK(err.fatal == 1);
+        CHECK(read_frame(&c, &hdr, &p) != 0);      /* fatal means closed */
+        client_close(&c);
+    }
+}
+
+/* The per-address cap (OPENCHIME_DEV_CONNS_PER_IP, 2 here) on the TLS port,
+ * through admission (ocd_netloop_seam_connect): two in and the third refused at
+ * accept, a close giving its place back, and IPv6 counted by its /64 apart
+ * from 127.0.0.1. */
+static void throttle_checks(void) {
+    client a, b;
+    CHECK(seam_connect(&a, "127.0.0.1", NULL, 0) == 0);
+    CHECK(seam_connect(&b, "127.0.0.1", NULL, 0) == 0);
+    /* The third is refused at accept -- its handshake never begins. */
+    client c;
+    int rc = seam_connect(&c, "127.0.0.1", NULL, 0);
+    CHECK(rc != 0);
+    if (rc == 0) client_close(&c);
+
+    /* A close gives its place back: once the daemon has seen one go, the next
+     * connection from the same address is let in, and the one after it is not. */
+    client_close(&a);
+    int back = seam_connect(&c, "127.0.0.1", NULL, 0);
+    CHECK(back == 0);
+    client d;
+    int over = seam_connect(&d, "127.0.0.1", NULL, 0);
+    CHECK(over != 0);
+    if (over == 0) client_close(&d);
+
+    /* Over IPv6 the source is the /64, and ::1 is counted like any other
+     * address: two are in, the third is not -- while the two IPv4 connections
+     * still held count against 127.0.0.1, not against it. */
+    client e, f, g;
+    CHECK(seam_connect(&e, "::1", NULL, 0) == 0);
+    CHECK(seam_connect(&f, "::1", NULL, 0) == 0);
+    int third = seam_connect(&g, "::1", NULL, 0);
+    CHECK(third != 0);
+    if (third == 0) client_close(&g);
+    client_close(&e);
+    client_close(&f);
+
+    client_close(&b);
+    if (back == 0) client_close(&c);
+}
+
+/* `req` on a fresh connection of the health port's site, its answer read to the
+ * close: the answer's length. */
+static size_t health_exchange(const char *req, char *buf, size_t cap) {
+    (void)seam_http_from("127.0.0.1", 1, req, strlen(req), buf, cap);
+    return strlen(buf);
+}
+
+/* The HTTP stack through the seam (ARCH-32, ARCH-25), on a loop of its own
+ * with a cap of two connections per address:
+ *   - /healthz answers OK and every other path the landing page, on the health
+ *     port's site, in plaintext;
+ *   - on the TLS port an HTTP client gets 404 for a path nothing names and 405
+ *     for the webhook under the wrong method (the post itself is
+ *     test_webhook_vertical, unchanged);
+ *   - the health port counts against the same per-address cap as the TLS port.
+ * The WebSocket transport is the I/O threads': the ioloop suite's
+ * test_ioloop_websocket. */
+static void test_http_stack(void) {
+    setenv("OPENCHIME_DEV_CONNS_PER_IP", "2", 1);
+
+    /* The web client the daemon serves (webapp.h): the page and the loader
+     * are compiled in, the wasm beside the binary -- stood in for by a small
+     * file -- is read once, and its routes join both sites; without one the
+     * sites are as they were. */
+    {
+        char werr[256] = "";
+        CHECK(!ocd_webapp_load(tpath("no-such-dir"), werr, sizeof werr) && werr[0]);
+        CHECK(!ocd_webapp_is_redirect("http://x/app/", 13, "x"));
+        ocs_mkdir(tpath("itest_webapp"));
+        ocs_mkdir(tpath("itest_webapp/web"));
+        FILE *f;
+        f = fopen(tpath("itest_webapp/web/openchime.wasm"), "wb"); CHECK(f); if (f) { fwrite("\0asm", 1, 4, f); fclose(f); }
+        /* Its gzip copy, as the web client's build writes it: sent to a browser that takes
+         * gzip, when its trailer says it is of this wasm and no other. */
+        static const unsigned char GZ[] = { 0x1f,0x8b,0x08,0x00,0x00,0x00,0x00,0x00,0x02,0x03,0x63,0x48,
+                                            0x2c,0xce,0x05,0x00,0xdb,0x49,0x40,0x5f,0x04,0x00,0x00,0x00 };
+        CHECK(ocd_webapp_gzip_matches(GZ, sizeof GZ, "\0asm", 4));
+        CHECK(!ocd_webapp_gzip_matches(GZ, sizeof GZ, "\0asn", 4));     /* another wasm's copy */
+        CHECK(!ocd_webapp_gzip_matches(GZ, sizeof GZ, "\0asm!", 5));
+        CHECK(!ocd_webapp_gzip_matches(GZ + 1, sizeof GZ - 1, "\0asm", 4));   /* not gzip */
+        CHECK(!ocd_webapp_gzip_matches(GZ, 10, "\0asm", 4));
+        f = fopen(tpath("itest_webapp/web/openchime.wasm.gz"), "wb"); CHECK(f); if (f) { fwrite(GZ, 1, sizeof GZ, f); fclose(f); }
+        /* A daemon built without the client (WEB=0) refuses to serve it and
+         * says why; one built with it loads. The route assertions below
+         * follow the same split. */
+        if (ocd_webapp_built()) {
+            CHECK(ocd_webapp_load(tpath("itest_webapp"), werr, sizeof werr));
+            CHECK(ocd_webapp_loaded());
+        } else {
+            werr[0] = '\0';
+            CHECK(!ocd_webapp_load(tpath("itest_webapp"), werr, sizeof werr));
+            CHECK(!ocd_webapp_loaded() && werr[0]);   /* and says why */
+        }
+        /* The redirect a browser sign-in may name: the page's own origin at
+         * /app/ exactly, for the Host its connection was upgraded with. */
+        CHECK(ocd_webapp_is_redirect("https://chat.example:8443/app/", 30, "chat.example:8443") == ocd_webapp_built());
+        CHECK(!ocd_webapp_is_redirect("http://127.0.0.1:8080/app/", 26, "127.0.0.1:8080"));   /* https only */
+        CHECK(!ocd_webapp_is_redirect("https://chat.example:8443/app/x", 31, "chat.example:8443"));
+        CHECK(!ocd_webapp_is_redirect("https://chat.example:8443/app/", 30, "other.example"));
+        CHECK(!ocd_webapp_is_redirect("https://chat.example:8443/app/", 30, ""));
+    }
+
+    /* The daemon, started once the web client is loaded: its routes join the
+     * sites when the loop starts. */
+    daemon_t own;
+    CHECK(own_seam(&own) == 0);
+
+
+    static char resp[8192];
+    CHECK(health_exchange("GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "\r\n\r\nOK") &&
+          strstr(resp, "Content-Type: text/plain\r\n"));   /* contract: HTTP */
+    CHECK(health_exchange("GET /healthz?probe=1 HTTP/1.0\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "\r\n\r\nOK"));
+    /* The web client is the TLS port's (below): in the clear the landing page
+     * stands, app or no app. */
+    CHECK(health_exchange("GET / HTTP/1.1\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 &&
+          strstr(resp, "text/html") && strstr(resp, "data-oc-page=\"landing\""));
+    CHECK(health_exchange("GET /app/ HTTP/1.1\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "data-oc-page=\"landing\""));
+    /* With a web client beside the daemon, the page says where it is. */
+    CHECK(strstr(resp, "&mdash;") == NULL && (!ocd_webapp_loaded() || strstr(resp, "/app/") != NULL));
+    /* At the name adopted from central, from the next request on, and not once it is dropped. */
+    CHECK(strstr(resp, "https://acme.example.net") == NULL);
+    ocd_netloop_set_adopted_address("acme.example.net");
+    CHECK(health_exchange("GET / HTTP/1.1\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "data-oc-page=\"landing\""));
+    CHECK(!ocd_webapp_loaded() || strstr(resp, "https://acme.example.net") != NULL);
+    ocd_netloop_set_adopted_address(NULL);
+    CHECK(health_exchange("GET / HTTP/1.1\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strstr(resp, "data-oc-page=\"landing\"") && strstr(resp, "https://acme.example.net") == NULL);
+    CHECK(health_exchange("POST /anything/else HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi",
+                         resp, sizeof resp) > 0);
+    CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "data-oc-page=\"landing\""));
+    CHECK(health_exchange("NOT HTTP\r\n\r\n", resp, sizeof resp) > 0);
+    CHECK(strncmp(resp, "HTTP/1.1 400 ", 13) == 0);
+
+    /* The TLS port's HTTP side: what it does not serve, it refuses there. */
+    client h;
+    CHECK(http_seam_open(&h) == 0);
+    /* ...but with the web client served (webapp.h) its front door is the
+     * client: "/" sends a browser to /app/, which comes with the isolation
+     * headers wasm threads need, the loader and the wasm under it. */
+    const char *r0 = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    CHECK(send_frame(&h, (const uint8_t *)r0, strlen(r0)) == 0);
+    http_read_response(&h, resp, sizeof resp);
+    if (ocd_webapp_built()) {
+        CHECK(strncmp(resp, "HTTP/1.1 302 ", 13) == 0 && strstr(resp, "Location: /app/\r\n"));   /* contract: HTTP */
+        client_close(&h);
+        CHECK(http_seam_open(&h) == 0);
+        const char *ra = "GET /app/ HTTP/1.1\r\nHost: x\r\n\r\n";
+        CHECK(send_frame(&h, (const uint8_t *)ra, strlen(ra)) == 0);
+        http_read_response(&h, resp, sizeof resp);
+        CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "text/html") &&
+              strstr(resp, "Cross-Origin-Opener-Policy: same-origin\r\n") &&   /* contract: HTTP */
+              strstr(resp, "Cross-Origin-Embedder-Policy: require-corp\r\n") &&   /* contract: HTTP */
+              strstr(resp, "<canvas id=\"canvas\""));   /* contract: the page's markup */
+        client_close(&h);
+        CHECK(http_seam_open(&h) == 0);
+        const char *rw = "GET /app/openchime.wasm HTTP/1.1\r\nHost: x\r\n\r\n";
+        CHECK(send_frame(&h, (const uint8_t *)rw, strlen(rw)) == 0);
+        http_read_response(&h, resp, sizeof resp);
+        CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "Content-Type: application/wasm\r\n") &&   /* contract: HTTP */
+              strstr(resp, "X-OC-Size: 4\r\n") && strstr(resp, "Content-Length: 4\r\n") &&   /* contract: HTTP */
+              !strstr(resp, "Content-Encoding"));
+        /* A browser that takes gzip gets the copy, its size beside it, and an
+         * ETag; asking again with that ETag downloads nothing. */
+        client_close(&h);
+        CHECK(http_seam_open(&h) == 0);
+        const char *rg = "GET /app/openchime.wasm HTTP/1.1\r\nHost: x\r\nAccept-Encoding: gzip, br\r\n\r\n";
+        CHECK(send_frame(&h, (const uint8_t *)rg, strlen(rg)) == 0);
+        http_read_response(&h, resp, sizeof resp);
+        char etag[64] = "";
+        const char *et = strstr(resp, "ETag: ");   /* contract: HTTP */
+        if (et) sscanf(et + 6, "%63[^\r]", etag);
+        CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "Content-Encoding: gzip\r\n") &&   /* contract: HTTP */
+              strstr(resp, "Content-Length: 24\r\n") && strstr(resp, "X-OC-Size: 4\r\n") &&   /* contract: HTTP */
+              strstr(resp, "Vary: Accept-Encoding\r\n") && strstr(etag, "-gz\""));   /* contract: HTTP */
+        client_close(&h);
+        CHECK(http_seam_open(&h) == 0);
+        char rn[256];
+        snprintf(rn, sizeof rn, "GET /app/openchime.wasm HTTP/1.1\r\nHost: x\r\nAccept-Encoding: gzip\r\n"
+                                "If-None-Match: %s\r\n\r\n", etag);
+        CHECK(send_frame(&h, (const uint8_t *)rn, strlen(rn)) == 0);
+        http_read_response(&h, resp, sizeof resp);
+        CHECK(strncmp(resp, "HTTP/1.1 304 Not Modified\r\n", 27) == 0 && strstr(resp, etag) &&   /* contract: HTTP */
+              !strstr(resp, "Content-Length"));
+        /* The loader, compiled in gzipped as well. */
+        client_close(&h);
+        CHECK(http_seam_open(&h) == 0);
+        const char *rj = "GET /app/openchime.js HTTP/1.1\r\nHost: x\r\nAccept-Encoding: gzip\r\n\r\n";
+        CHECK(send_frame(&h, (const uint8_t *)rj, strlen(rj)) == 0);
+        http_read_response(&h, resp, sizeof resp);
+        CHECK(strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0 && strstr(resp, "Content-Encoding: gzip\r\n") &&   /* contract: HTTP */
+              strstr(resp, "ETag: \""));   /* contract: HTTP */
+    } else {
+        /* No client in this daemon: the TLS port has no front door, and
+         * refuses "/" as it does anything else it does not serve. */
+        CHECK(strncmp(resp, "HTTP/1.1 404 ", 13) == 0);
+    }
+    client_close(&h);
+    CHECK(http_seam_open(&h) == 0);
+    const char *r1 = "GET /nothing-here HTTP/1.1\r\nHost: x\r\n\r\n";
+    CHECK(send_frame(&h, (const uint8_t *)r1, strlen(r1)) == 0);
+    http_read_response(&h, resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 404 ", 13) == 0);
+    client_close(&h);
+    CHECK(http_seam_open(&h) == 0);
+    const char *r2 = "GET /webhook/00 HTTP/1.1\r\nHost: x\r\n\r\n";
+    CHECK(send_frame(&h, (const uint8_t *)r2, strlen(r2)) == 0);
+    http_read_response(&h, resp, sizeof resp);
+    CHECK(strncmp(resp, "HTTP/1.1 405 ", 13) == 0);
+    client_close(&h);
+
+    /* A stalled request's 408 is test_ioloop's, on both kinds of socket. */
+
+    /* One cap for both ports: two idle health connections from loopback fill
+     * it, so a third on either port is closed at accept, unanswered. */
+    uint64_t h1 = ocd_netloop_seam_open_http(own.t, "127.0.0.1", 1);
+    uint64_t h2 = ocd_netloop_seam_open_http(own.t, "127.0.0.1", 1);
+    CHECK(h1 != 0 && h2 != 0);
+    CHECK(ocd_netloop_seam_open_http(own.t, "127.0.0.1", 1) == 0);
+    client t;
+    int over = seam_connect(&t, "127.0.0.1", NULL, 0);
+    CHECK(over != 0);
+    if (over == 0) client_close(&t);
+    ocd_netloop_seam_hangup(own.t, h1);
+    ocd_netloop_seam_hangup(own.t, h2);
+    throttle_checks();
+
+    unsetenv("OPENCHIME_DEV_CONNS_PER_IP");
+    own_end(&own);
+}
+
+/* Send AUTH_BEGIN; on AUTH_REDIRECT copy the URL out and return 0, on ERROR
+ * return its code, else -1. */
+static int auth_begin(client *c, const char *source, const char *redirect, const char *challenge,
+                      char *url, size_t cap) {
+    uint8_t buf[1024]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_auth_begin b = { ocw_slice_str(source), ocw_slice_str(redirect), ocw_slice_str(challenge) };
+    if (ocw_encode_auth_begin(&w, OCW_PROTOCOL_VERSION, &b) != OCW_OK) return -1;
+    if (send_frame(c, buf, w.len) != 0) return -1;
+    ocw_header hdr; ocw_rbuf p;
+    if (read_frame(c, &hdr, &p) != 0) return -1;
+    if (hdr.msg_type == OCW_MSG_ERROR) {
+        ocw_error e;
+        return ocw_decode_error(&p, &e) == OCW_OK ? (int)e.code : -1;
+    }
+    if (hdr.msg_type != OCW_MSG_AUTH_REDIRECT) return -1;
+    ocw_auth_redirect ar;
+    if (ocw_decode_auth_redirect(&p, &ar) != OCW_OK || ar.authorize_url.len >= cap) return -1;
+    memcpy(url, ar.authorize_url.ptr, ar.authorize_url.len);
+    url[ar.authorize_url.len] = '\0';
+    return 0;
+}
+
+/* A browser sign-in starts with the daemon building the relay's authorize URL
+ * (AUTH.md §8.1). A daemon of its own, because it needs the relay source switched on. */
+static void test_auth_begin(void) {
+    daemon_t own;
+    /* No call relay: the suite's call socket is set aside while this daemon runs. */
+    shared_pause();
+    ocd_netloop_set_audio(-1, 0);
+    CHECK(own_begin(&own, "itest_begin.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    /* Any P-256 public key will do: nothing here presents a token. */
+    static const char PEM[] =
+        "-----BEGIN PUBLIC KEY-----\n"
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDqHKx+q7OAQmDqj5y9NaFRRyMFoH\n"
+        "tdCjHSfxAGUIA9+4UU024HTVfwxlAyEJ/AZuJbyJG5DrtbEcEXSVdX1U1A==\n"
+        "-----END PUBLIC KEY-----\n";
+    CHECK(ocd_dbwriter_configure_oidc(dbw2, "https://central.example", "ws_7f3a 9c/21", PEM,
+                                     "https://central.example") == 0);
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+
+
+    static const char CH[] = "JBbiqONGWPaAmwXk_8bT6UnlPfrn65D32eZlJS-zGG0";
+    client c;
+    CHECK(seam_open(&c) == 0);
+    /* Both sources are offered: enabling the relay did not switch passwords off. */
+    {
+        CHECK(send_hello(&c, OCW_PROTOCOL_VERSION, OCW_PROTOCOL_VERSION) == 0);
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_WELCOME);
+        CHECK(read_frame(&c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_AUTH_CHALLENGE);
+        ocw_auth_challenge ch;
+        CHECK(ocw_decode_auth_challenge(&p, &ch) == OCW_OK);
+        CHECK(ch.n_sources == 2);
+        CHECK(ch.sources[0].kind == OCW_SOURCE_LOCAL && ch.sources[1].kind == OCW_SOURCE_RELAY);
+        CHECK(ch.sources[1].id.len == 5 && memcmp(ch.sources[1].id.ptr, "relay", 5) == 0);
+    }
+    char url[2048];
+    /* The whole URL is the daemon's, with everything it was given escaped. */
+    CHECK(auth_begin(&c, "relay", "http://127.0.0.1:53111/cb?x=1&y=2", CH, url, sizeof url) == 0);
+    CHECK(strcmp(url, "https://central.example/v1/workspace/oidc/authorize?workspace=ws_7f3a%209c%2F21"
+                      "&redirect_uri=http%3A%2F%2F127.0.0.1%3A53111%2Fcb%3Fx%3D1%26y%3D2"
+                      "&nonce=JBbiqONGWPaAmwXk_8bT6UnlPfrn65D32eZlJS-zGG0") == 0);
+    CHECK(auth_begin(&c, "relay", "http://localhost/cb", CH, url, sizeof url) == 0);
+    CHECK(auth_begin(&c, "relay", "http://[::1]:9/", CH, url, sizeof url) == 0);
+    /* Anything that is not loopback is refused, however much it looks like it. */
+    static const char *const BAD[] = {
+        "https://127.0.0.1/cb", "http://127.0.0.1.evil.example/cb", "http://127.0.0.1@evil.example/",
+        "http://evil.example/127.0.0.1", "http://localhost.evil.example/", "http://127.0.0.1:99999999/",
+        "http://127.0.0.1:/cb", "http://127.0.0.1/cb#frag", "http://127.0.0.1/c b", "app://callback", "",
+    };
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++)
+        CHECK(auth_begin(&c, "relay", BAD[i], CH, url, sizeof url) == OCW_ERR_AUTH_INVALID_TOKEN);
+    /* A challenge that cannot be a SHA-256, and a source nobody offered. */
+    CHECK(auth_begin(&c, "relay", "http://127.0.0.1/cb", "short", url, sizeof url) == OCW_ERR_AUTH_INVALID_TOKEN);
+    CHECK(auth_begin(&c, "acme-sso", "http://127.0.0.1/cb", CH, url, sizeof url) == OCW_ERR_AUTH_SOURCE_UNAVAILABLE);
+    /* The local source signs in on the daemon's own pages (AUTH.md §8.10): the
+     * answer is a path, and the client picks the origin. */
+    CHECK(auth_begin(&c, "local", "http://127.0.0.1/cb", CH, url, sizeof url) == 0);
+    CHECK(strcmp(url, "/signin?redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb"
+                      "&nonce=JBbiqONGWPaAmwXk_8bT6UnlPfrn65D32eZlJS-zGG0") == 0);
+    CHECK(auth_begin(&c, "local", "https://evil.example/cb", CH, url, sizeof url) == OCW_ERR_AUTH_INVALID_TOKEN);
+    client_close(&c);
+
+    /* A daemon with no call relay answers a call with CALL_UNAVAILABLE. */
+    {
+        client a;
+        CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+        uint64_t ua = 0;
+        CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+        ocw_header hdr; ocw_rbuf p; uint8_t buf[128]; ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_call_start cs = { 0, ocw_slice_str("standup"), {0}, OCW_CALL_CODEC_VP9, 0, NULL };
+        CHECK(ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &cs) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0);
+        ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_CALL_UNAVAILABLE);
+        client_close(&a);
+    }
+
+    db_unlink("itest_begin.db");
+    own_end(&own);
+}
+
+/* Behind a forwarder (proxyproto.h): the address the limits key on is the one the
+ * forwarder's header names, believed only because the forwarder is trusted. A
+ * loop of its own, with loopback as the trusted forwarder and a per-address cap
+ * of two. */
+static void test_proxy_header(void) {
+    setenv("OPENCHIME_TRUSTED_PROXIES", "127.0.0.0/8", 1);
+    setenv("OPENCHIME_DEV_CONNS_PER_IP", "2", 1);
+    daemon_t own;
+    CHECK(own_seam(&own) == 0);
+
+    static const uint8_t SIG[12] = { 0x0D,0x0A,0x0D,0x0A,0x00,0x0D,0x0A,0x51,0x55,0x49,0x54,0x0A };
+    uint8_t from7[28], from8[28];
+    memcpy(from7, SIG, 12); from7[12] = 0x21; from7[13] = 0x11; from7[14] = 0; from7[15] = 12;
+    memset(from7 + 16, 0, 12);
+    from7[16] = 203; from7[17] = 0; from7[18] = 113; from7[19] = 7;
+    memcpy(from8, from7, sizeof from8); from8[19] = 8;
+
+    /* The session begins on the byte after the header, and is an ordinary one. */
+    client a, b, c, d, e;
+    CHECK(seam_connect(&a, "127.0.0.1", from7, sizeof from7) == 0);
+    CHECK(do_handshake(&a) == 0);
+    /* The cap counts the CLIENT the header names: two from .7, and the third is
+     * refused — while .8, through the same forwarder, is somebody else. With the
+     * forwarder's own address counted, all of these would be one client. */
+    CHECK(seam_connect(&b, "127.0.0.1", from7, sizeof from7) == 0);
+    int third = seam_connect(&c, "127.0.0.1", from7, sizeof from7);
+    CHECK(third != 0);
+    CHECK(seam_connect(&d, "127.0.0.1", from8, sizeof from8) == 0);
+    /* A trusted forwarder that sends no header is misconfigured, and is closed
+     * rather than guessed about. */
+    int bare = seam_connect(&e, "127.0.0.1", NULL, 0);
+    CHECK(bare != 0);
+
+    client_close(&a); client_close(&b); client_close(&d);
+    if (third == 0) client_close(&c);
+    if (bare == 0) client_close(&e);
+    unsetenv("OPENCHIME_TRUSTED_PROXIES");
+    unsetenv("OPENCHIME_DEV_CONNS_PER_IP");
+    own_end(&own);
+}
+
+/* The allowed networks (REQ-192): a client outside OPENCHIME_ALLOWED_NETWORKS is
+ * closed before its handshake, whether it reaches the port directly or through
+ * a trusted forwarder, and counted; the health port answers everyone. Each case
+ * is a loop of its own, started with the setting it is about, and each client
+ * comes through admission from the address it connects from. */
+static int allowed_begin(daemon_t *d, const char *nets, const char *trusted) {
+    if (nets) setenv("OPENCHIME_ALLOWED_NETWORKS", nets, 1); else unsetenv("OPENCHIME_ALLOWED_NETWORKS");
+    if (trusted) setenv("OPENCHIME_TRUSTED_PROXIES", trusted, 1); else unsetenv("OPENCHIME_TRUSTED_PROXIES");
+    return own_seam(d);
+}
+
+static void allowed_end(daemon_t *d) {
+    unsetenv("OPENCHIME_ALLOWED_NETWORKS");
+    unsetenv("OPENCHIME_TRUSTED_PROXIES");
+    own_end(d);
+}
+
+static void test_allowed_networks(void) {
+    daemon_t own;
+    client a;
+
+    /* Loopback outside the list: the TLS port closes it, counted; the health
+     * port, which is never restricted, still answers it. */
+    uint64_t before = ocd_netloop_refused_networks();
+    CHECK(allowed_begin(&own, "203.0.113.0/24, 2001:db8::/32", NULL) == 0);
+    int refused = seam_connect(&a, "127.0.0.1", NULL, 0);
+    CHECK(refused != 0);
+    if (refused == 0) client_close(&a);
+    CHECK(ocd_netloop_refused_networks() == before + 1);
+    static char resp[4096];
+    CHECK(health_exchange("GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof resp) > 0 &&
+          strncmp(resp, "HTTP/1.1 200 OK\r\n", 17) == 0);
+    allowed_end(&own);
+
+    /* Loopback inside the list: served as ever. */
+    CHECK(allowed_begin(&own, "127.0.0.0/8,::1", NULL) == 0);
+    CHECK(seam_connect(&a, "127.0.0.1", NULL, 0) == 0 && do_handshake(&a) == 0);
+    client_close(&a);
+    allowed_end(&own);
+
+    /* Through a trusted forwarder the client its header names is judged, still
+     * before the handshake: 203.0.113.7 is in, 198.51.100.7 is out, and a LOCAL
+     * header (the forwarder's own probe) is judged by the forwarder, here
+     * outside. */
+    static const uint8_t SIG[12] = { 0x0D,0x0A,0x0D,0x0A,0x00,0x0D,0x0A,0x51,0x55,0x49,0x54,0x0A };
+    uint8_t in[28], out[28], local[16];
+    memcpy(in, SIG, 12); in[12] = 0x21; in[13] = 0x11; in[14] = 0; in[15] = 12;
+    memset(in + 16, 0, 12);
+    in[16] = 203; in[17] = 0; in[18] = 113; in[19] = 7;
+    memcpy(out, in, sizeof out); out[16] = 198; out[17] = 51; out[18] = 100;
+    memcpy(local, SIG, 12); local[12] = 0x20; local[13] = 0x00; local[14] = 0; local[15] = 0;
+    before = ocd_netloop_refused_networks();
+    CHECK(allowed_begin(&own, "203.0.113.0/24", "127.0.0.0/8") == 0);
+    CHECK(seam_connect(&a, "127.0.0.1", in, sizeof in) == 0 && do_handshake(&a) == 0);
+    client_close(&a);
+    refused = seam_connect(&a, "127.0.0.1", out, sizeof out);
+    CHECK(refused != 0);
+    if (refused == 0) client_close(&a);
+    refused = seam_connect(&a, "127.0.0.1", local, sizeof local);
+    CHECK(refused != 0);
+    if (refused == 0) client_close(&a);
+    CHECK(ocd_netloop_refused_networks() == before + 2);
+    allowed_end(&own);
+
+    /* Unset: everyone, as every other test here already shows; once more, so the
+     * case is named. */
+    CHECK(allowed_begin(&own, NULL, NULL) == 0);
+    CHECK(seam_connect(&a, "127.0.0.1", NULL, 0) == 0 && do_handshake(&a) == 0);
+    client_close(&a);
+    allowed_end(&own);
+}
+
+/* A stand-in for central's release notes: answers one request with a 200 and
+ * `body`. */
+/* With no loop running, setting and taking away a release-notes worker
+ * returns at once: there is no loop to wait for. */
+static void test_release_notes_no_loop(void) {
+    char pk[1024], aud[128];
+    CHECK(ocd_enroll_generate(pk, sizeof pk, aud, sizeof aud) == 0);
+    ocd_release_notes_worker *rn = ocd_release_notes_new("http://127.0.0.1:9", aud, pk, NULL, NULL);
+    CHECK(rn != NULL);
+    ocd_netloop_set_release_notes(rn);
+    CHECK(ocd_netloop_release_notes_holders() == 0);
+    ocd_netloop_set_release_notes(NULL);
+    CHECK(ocd_netloop_release_notes_holders() == 0);
+    ocd_release_notes_stop(rn);
+}
+
+static int rn_get(client *c, const char *id) {
+    uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_release_notes_get g = { ocw_slice_str(id) };
+    if (ocw_encode_release_notes_get(&w, OCW_PROTOCOL_VERSION, &g) == OCW_OK) return send_frame(c, buf, w.len);
+    /* A malformed id: the frame written by hand, as a client that does not
+     * check would -- length, version, type, then the string. */
+    size_t n = strlen(id);
+    uint32_t len = (uint32_t)(4 + 2 + n);
+    uint8_t f[128] = { (uint8_t)(len >> 24), (uint8_t)(len >> 16), (uint8_t)(len >> 8), (uint8_t)len,
+                       (uint8_t)(OCW_PROTOCOL_VERSION >> 8), (uint8_t)OCW_PROTOCOL_VERSION,
+                       (uint8_t)(OCW_MSG_RELEASE_NOTES_GET >> 8), (uint8_t)OCW_MSG_RELEASE_NOTES_GET,
+                       (uint8_t)(n >> 8), (uint8_t)n };
+    if (n > sizeof f - 10) return -1;
+    memcpy(f + 10, id, n);
+    return send_frame(c, f, 10 + n);
+}
+
+/* Release notes over the wire (PROTOCOL.md §5.16r): refused before sign-in;
+ * after it, RELEASE_NOTES_UNAVAILABLE on a box with no connection to central, a
+ * malformed build id refused, and the notes central gives, through the worker. */
+static void test_release_notes_wire(void) {
+    ocw_header hdr; ocw_rbuf p; ocw_error e;
+    {
+        client a;
+        CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+        CHECK(rn_get(&a, "rel9") == 0);
+        int rc = read_frame_raw(&a, &hdr, &p);
+        CHECK(rc != 0 || hdr.msg_type != OCW_MSG_RELEASE_NOTES);
+        client_close(&a);
+    }
+    client a;
+    CHECK(seam_signed_in(&a, "alice", "pw-alice") == 0);
+    CHECK(rn_get(&a, "rel9") == 0 && read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0 &&
+          ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_RELEASE_NOTES_UNAVAILABLE);
+    CHECK(rn_get(&a, "../x") == 0 && read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0 &&
+          ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_MALFORMED_FRAME);
+
+    /* Central, answered in place by the outgoing-request hook: each build's
+     * notes in turn. */
+    static fake_http central;
+    const fake_http_answer notes[2] = { { 200, NULL, "{\"release\":9}" }, { 200, NULL, "{\"release\":10}" } };
+    fake_http_install(&central, notes, 2, (fake_http_answer){ 0, NULL, NULL });
+    const char *url = "http://127.0.0.1:9";
+    char pk[1024], aud[128];
+    CHECK(ocd_enroll_generate(pk, sizeof pk, aud, sizeof aud) == 0);
+    ocd_release_notes_worker *rn = ocd_release_notes_new(url, aud, pk, NULL, NULL);
+    CHECK(rn != NULL);
+    ocd_netloop_set_release_notes(rn);
+    g_rn_wk = rn;                              /* it fetches when a read finds nothing */
+    /* Asked once the worker is there: fetched from central and answered. */
+    CHECK(rn_get(&a, "rel9") == 0);
+    ocw_release_notes m;
+    CHECK(read_type(&a, OCW_MSG_RELEASE_NOTES, &hdr, &p) == 0 && ocw_decode_release_notes(&p, &m) == OCW_OK &&
+          m.status == 200 && m.body.len == 13 && !memcmp(m.body.ptr, "{\"release\":9}", 13));
+    CHECK(central.seen == 1 && strstr(central.path[0], "rel9") != NULL);
+    /* Handed over with the loop running: once the setter returns, no loop
+     * holds the worker, so it is stopped at once; and the loop, still
+     * serving, takes up the next one. */
+    CHECK(ocd_netloop_release_notes_holders() >= 1);
+    ocd_netloop_set_release_notes(NULL);
+    g_rn_wk = NULL;
+    CHECK(ocd_netloop_release_notes_holders() == 0);   /* contract: none holds the worker it replaced */
+    ocd_release_notes_stop(rn);
+    ocd_release_notes_worker *rn2 = ocd_release_notes_new(url, aud, pk, NULL, NULL);
+    CHECK(rn2 != NULL);
+    ocd_netloop_set_release_notes(rn2);
+    g_rn_wk = rn2;
+    CHECK(rn_get(&a, "rel10") == 0);
+    CHECK(read_type(&a, OCW_MSG_RELEASE_NOTES, &hdr, &p) == 0 && ocw_decode_release_notes(&p, &m) == OCW_OK &&
+          m.status == 200 && m.body.len == 14 && !memcmp(m.body.ptr, "{\"release\":10}", 14));
+    CHECK(central.seen == 2 && strstr(central.path[1], "rel10") != NULL);
+    ocd_netloop_set_release_notes(NULL);
+    g_rn_wk = NULL;
+    CHECK(ocd_netloop_release_notes_holders() == 0);
+    ocd_release_notes_stop(rn2);
+    fake_http_remove();
+    client_close(&a);
+}
+
+static int export_wire_tests(void);
+
+/* The accounts a daemon's tests sign in as, made before they run. 0, or -1. */
+static int register_accounts(ocd_dbwriter *dbw, int crowd) {
+    int ok = 1;
+    ok &= ocd_dbwriter_register_local(dbw, "alice",     "pw-alice", OCW_ROLE_OWNER,  2048) != 0;
+    ok &= ocd_dbwriter_register_local(dbw, "bob",       "pw-bob",   OCW_ROLE_MEMBER, PW_KIB) != 0;
+    ok &= ocd_dbwriter_register_local(dbw, "bf-sender", "pw",       OCW_ROLE_MEMBER, PW_KIB) != 0;
+    ok &= ocd_dbwriter_register_local(dbw, "bf-reader", "pw",       OCW_ROLE_MEMBER, PW_KIB) != 0;
+    ok &= ocd_dbwriter_register_local(dbw, "carol",     "pw",       OCW_ROLE_MEMBER, PW_KIB) != 0;
+    ok &= ocd_dbwriter_register_local(dbw, "roy",       "pw-roy",   OCW_ROLE_MEMBER, PW_KIB) != 0;
+    ok &= ocd_dbwriter_register_local(dbw, "sid",       "pw-sid",   OCW_ROLE_MEMBER, PW_KIB) != 0;
+    /* In the workspace and out of every channel test_thread_meta_vertical makes. */
+    ok &= ocd_dbwriter_register_local(dbw, "tm-outsider", "pw-tmo", OCW_ROLE_MEMBER, PW_KIB) != 0;
+    g_flooder = ocd_dbwriter_register_local(dbw, "flooder", "pw", OCW_ROLE_MEMBER, PW_KIB);
+    ok &= g_flooder != 0;
+    for (int i = 0; crowd && i < 10; i++) {   /* a crowd, for test_login_bound */
+        char un[16]; snprintf(un, sizeof un, "u%03d", i);
+        ok &= ocd_dbwriter_register_local(dbw, un, "pw", OCW_ROLE_MEMBER, PW_KIB) != 0;
+    }
+    return ok ? 0 : -1;
+}
+
+/* An environment variable set for the suite, and put back after. */
+typedef struct { const char *name; char was[600]; int had; } env_saved;
+static void env_set(env_saved *e, const char *name, const char *value) {
+    const char *old = getenv(name);
+    e->name = name;
+    e->had = old != NULL;
+    snprintf(e->was, sizeof e->was, "%s", old ? old : "");
+    if (value) setenv(name, value, 1); else unsetenv(name);
+}
+static void env_put_back(const env_saved *e) {
+    if (e->had) setenv(e->name, e->was, 1); else unsetenv(e->name);
+}
+
+int run_netloop_tests(void) {
+    printf("test_netloop: the loop through its seam -- sign-in, the message verticals, channels, threads, calls, "
+           "presence, rate limits, the output cap, admission, the pages and HTTP routes -- on a held clock\n");
+
+    /* Everything the suite writes -- its databases, its blobs -- goes in a
+     * directory of its own, so nothing another suite, run or checkout does can
+     * meet it. Attachment blobs (REQ-140): the daemon defaults to /data, which
+     * isn't writable in the test sandbox. */
+    if (oc_test_mkdtemp("netloop", g_dir, sizeof g_dir) != 0) {
+        printf("  FAIL test_netloop: no directory of its own under $TMPDIR\n");
+        return 1;
+    }
+    char data_dir[600];
+    snprintf(data_dir, sizeof data_dir, "%s", tpath("data"));
+    mkdir(data_dir, 0700);
+    env_saved data_env, cap_env, hooks_env;
+    env_set(&data_env, "OPENCHIME_DATA_DIR", data_dir);
+    /* A small call cap, so the call test can fill one (REQ-305). */
+    env_set(&cap_env, "OPENCHIME_DEV_CALL_MAX", "3");
+    /* The seam's condition: the writer counts each connection's work. */
+    env_set(&hooks_env, "OPENCHIME_DEV_TEST_HOOKS", "on");
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+
+    /* A UDP socket for the relay, so CALL_JOINED carries a real port and token
+     * and the call tests can relay. */
+    int audio_udp = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in ua; memset(&ua, 0, sizeof ua);
+    ua.sin_family = AF_INET; ua.sin_addr.s_addr = htonl(INADDR_LOOPBACK); ua.sin_port = 0;
+    CHECK(bind(audio_udp, (struct sockaddr *)&ua, sizeof ua) == 0);
+    socklen_t ual = sizeof ua; getsockname(audio_udp, (struct sockaddr *)&ua, &ual);
+    uint16_t audio_port = ntohs(ua.sin_port);
+    ocd_netloop_set_audio(audio_udp, audio_port);   /* the relay runs on it */
+    g_audio_udp = audio_udp;
+    g_audio_port = audio_port;
+    /* Read-aloud and voice input with stub engines (ARCH-111, ARCH-112): the
+     * wire, the cache and the gate are the daemon's, and no model is needed. */
+    ocd_netloop_set_tts(&STUB_TTS);
+    ocd_netloop_set_stt(&STUB_STT);
+
+    /* The clock, held: it moves only when a test moves it. */
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+
+    int up = daemon_start(&g_shared, "itest_netloop.db") == 0;
+    CHECK(up);
+    g_d = up ? &g_shared : NULL;
+    if (up) CHECK(register_accounts(g_shared.dbw, 1) == 0);
+
+    /* Only setup gates what follows: a failure in one test is that test's,
+     * and the next still runs and says what it finds. */
+    if (!up || failures) printf("  FAIL test_netloop: the shared daemon did not come up; its tests are not run\n");
+    else {
+        test_version_reject();
+        test_unexpected_msg_type();
+        test_edit_delete_vertical();
+        test_channels_vertical();
+        test_channel_managers_vertical();
+        test_threads_vertical();
+        test_thread_meta_vertical();
+        test_action_vertical();
+        test_poll_vertical();
+        test_todo_vertical();
+        test_dm_vertical();
+        test_block_vertical();
+        test_drafts_vertical();
+        test_presence_typing();
+        test_fanout_limits();
+        test_presence_dnd();
+        test_read_receipts();
+        test_adopted_address();
+        test_voice_input_rate();
+        test_upload_restarted();
+        test_snippet_upload_cap();
+        test_webhook_vertical();
+        test_agent_vertical();
+        test_mcp_off();
+        test_mcp_wire();
+        test_oauth_wire();
+        test_address_proof_route();
+        test_notify_prefs_vertical();
+        /* The call group: a held seat goes quickly for every one of them, and
+         * the knob is put back after the group, whatever it found. */
+        ocd_netloop_set_call_grace_ms(300);
+        test_call_vertical();
+        test_call_message();
+        test_call_chat();
+        test_search_conversation_scope_vertical();
+        test_sync_barrier();
+        test_call_history();
+        test_pdm_relay();
+        test_call_start_overtaken();
+        test_alerts_wire();
+        test_restore_wire();
+        test_display_name_limits();
+        test_call_state_audience();
+        test_call_share();
+        test_call_camera();
+        test_call_udp_vertical();
+        test_call_rejoin_grace();
+        ocd_netloop_set_call_grace_ms(300);   /* rejoin_grace sets its own */
+        test_call_routed();
+        ocd_netloop_set_call_grace_ms(0);
+        test_login_bound();
+        test_send_rate_limit();
+        test_send_body_limit();
+        test_send_rate_unlimited();
+        test_deactivate_self_wire();
+        test_out_buffer_cap();
+        test_admin_vertical();
+        test_revoke_other_devices();
+        test_device_token_wire();
+        test_unauthed_closed();
+        test_reset_frame();
+        test_revoke_one_session();
+        test_get_profile();
+        test_collapsed_sync();
+        test_move_message_live();
+        test_groups_vertical();
+        test_groups_unasked();
+        test_http_stack();
+        test_auth_begin();
+        test_proxy_header();
+        test_allowed_networks();
+        test_voice_input_absent();
+        test_web_signin();
+        test_demo_signup();
+        test_call_recording_demo();
+        test_device_signin();
+    }
+    if (g_shared.t) daemon_stop(&g_shared);
+    g_d = NULL;
+    ocs_clock_release();
+
+    /* The seam on its own, as the fuzzing harness stands on it. */
+    test_netloop_seam();
+
+    env_put_back(&hooks_env);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    /* With no loop running, a release-notes worker set and taken away. */
+    test_release_notes_no_loop();
+    /* The tests about the workers -- read-aloud, voice input, release notes,
+     * call recording, summaries, a direct connection's relying party -- and
+     * the call transports, on a daemon of their own over a database of its own
+     * (in g_shared's place, so a test's own daemon can stand in for it), the
+     * clock held again. */
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    int up2 = daemon_start(&g_shared, "itest_workers.db") == 0;
+    CHECK(up2);
+    if (up2) CHECK(register_accounts(g_shared.dbw, 0) == 0);
+    g_d = up2 ? &g_shared : NULL;
+    if (up2) {
+        test_read_aloud_vertical();
+        test_read_aloud_store_window();
+        test_voice_input_vertical();
+        test_release_notes_wire();
+        ocd_netloop_set_call_grace_ms(300);
+        test_call_recording();
+        test_call_transports();
+        ocd_netloop_set_call_grace_ms(0);
+        test_summaries();
+        test_direct_signin();
+    }
+    if (g_shared.t) daemon_stop(&g_shared);
+    g_d = NULL;
+    ocs_clock_release();
+    test_calls_closed_at_start();
+    env_put_back(&cap_env);
+
+    ocd_netloop_set_audio(-1, 0);
+    close(audio_udp);
+    env_put_back(&data_env);
+    oc_test_rmtree(g_dir);
+    g_dir[0] = '\0';
+
+    (void)export_wire_tests();   /* counts into failures itself */
+    return failures;
+}
+
+/* The export of a video message over the wire (ARCH-135): three daemons of
+ * its own, in a directory of its own; the last part of this suite. */
+static int export_wire_tests(void) {
+    printf("test_netloop (export): export off, on without codecs, and on -- capability, refusal by name, the copy streamed byte for byte, the cache\n");
+    int before = failures;
+    if (oc_test_mkdtemp("export-wire", g_dir, sizeof g_dir) != 0) {
+        printf("  FAIL test_netloop (export): no directory of its own under $TMPDIR\n");
+        return 1;
+    }
+    char data_dir[600];
+    snprintf(data_dir, sizeof data_dir, "%s", tpath("data"));
+    mkdir(data_dir, 0700);
+    const char *old_data = getenv("OPENCHIME_DATA_DIR");
+    char saved_data[600] = "";
+    int had_data = old_data != NULL;
+    if (old_data) snprintf(saved_data, sizeof saved_data, "%s", old_data);
+    setenv("OPENCHIME_DATA_DIR", data_dir, 1);
+    test_export_off();
+    test_export_no_codecs();
+    test_export_stub();
+    if (had_data) setenv("OPENCHIME_DATA_DIR", saved_data, 1); else unsetenv("OPENCHIME_DATA_DIR");
+    oc_test_rmtree(g_dir);
+    g_dir[0] = '\0';
+    return failures - before;
+}

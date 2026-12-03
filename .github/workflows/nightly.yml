@@ -1,16 +1,18 @@
 name: nightly
 
-# The nightly suite (docs/details/TESTING.md, "The nightly suite"): every
-# fuzzing harness for an hour, each starting from the corpus the last night
-# grew, and the suites that start threads under ThreadSanitizer, against
-# openchime/openchime's staging, the latest release-candidate. It runs on that
+# The nightly suites (docs/details/TESTING.md): `make fuzzing`, every fuzzing
+# harness in a job of its own (an hour each night, ten minutes when started by
+# hand), each starting from the corpus the last night grew, and `make nightly`,
+# the nightly suite and then the test suite under ThreadSanitizer and under
+# AddressSanitizer and UndefinedBehaviorSanitizer, against
+# openchime/openchime's staging. It runs on that
 # public repository's free runners and nowhere else, and it gates nothing.
 #
 # Everything a public repository's run produces is public: its logs, its
 # status and its artifacts. So the grown corpora and the history (counts only)
 # are artifacts, and the findings are not: each job seals its findings with age
-# to the project's public key (tests/fuzz/nightly.pub) into a file of the same
-# size whether it found nothing or a great deal (scripts/nightly/seal.sh), and
+# to the project's public key (tools/nightly/nightly.pub) into a file of the same
+# size whether it found nothing or a great deal (tools/nightly/seal.sh), and
 # only the private repository's nightly-findings.yml, which holds the key,
 # opens them. The logs print counts alone, and a job stays green when it finds
 # something.
@@ -32,11 +34,10 @@ env:
   BASH_ENV: ${{ github.workspace }}/.github/net-retry.bash
 
 jobs:
-  # The harnesses, from make: FUZZ_HARNESSES in mk/sources.mk is the one list.
   harnesses:
     if: github.repository == 'openchime/openchime'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     outputs:
       list: ${{ steps.list.outputs.list }}
     steps:
@@ -44,22 +45,31 @@ jobs:
         timeout-minutes: 5
         with:
           ref: staging
-      - id: list
+      - name: List the harnesses
+        id: list
         run: |
-          set -euo pipefail
-          list=$(make -s print-fuzz-harnesses | python3 -I -c 'import json, sys; print(json.dumps(sys.stdin.read().split()))')
+          # Every harness, as tools/make/tests.mk finds them: one job each below.
+          list=$(for f in tests/fuzzing/*.c libs/*/tests/fuzzing/*.c; do
+                   if [ -f "$f" ]; then basename "$f" .c; fi
+                 done | sort | jq -Rcn '[inputs]')
           echo "list=$list" >> "$GITHUB_OUTPUT"
 
-  fuzz:
+  fuzzing:
     needs: harnesses
     if: github.repository == 'openchime/openchime'
     runs-on: ubuntu-24.04
-    # An hour of fuzzing, its build, and the store's restore and upload.
-    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         harness: ${{ fromJSON(needs.harnesses.outputs.list) }}
+    # One harness a job (docs/MAKE.md): an hour of fuzzing each night, ten
+    # minutes when started by hand, with its build and the store's restore and
+    # upload. A job of its own, because an hour for every harness in one job
+    # is longer than a job may run.
+    timeout-minutes: 120
+    env:
+      MINUTES: ${{ github.event_name == 'schedule' && '60' || '10' }}
+      HARNESS: ${{ matrix.harness }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         timeout-minutes: 5
@@ -68,44 +78,44 @@ jobs:
       - name: Install the tools
         timeout-minutes: 15
         run: |
-          # apt: libclang-rt-18-dev (libFuzzer and the sanitizers' runtimes for the image's clang) and age (sealing the findings) are not on the runner image
-          scripts/build/apt.sh libclang-rt-18-dev age
+          # apt: libclang-rt-18-dev (libFuzzer and the sanitizers' runtimes for the image's clang), nasm for libvpx and age (sealing the findings) are
+          tools/build/apt.sh libclang-rt-18-dev nasm age
       - name: Restore the store
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/nightly/restore.sh "${{ matrix.harness }}" store
-      - name: Fuzz
-        timeout-minutes: 75
-        run: make test-nightly HARNESS="${{ matrix.harness }}" NIGHTLY_STORE="$PWD/store"
+        run: tools/nightly/restore.sh "fuzzing-$HARNESS" build/nightly-store
+      - name: make fuzzing
+        timeout-minutes: 100
+        run: make fuzzing MINUTES="$MINUTES" HARNESS="$HARNESS"
       - name: Seal the findings
-        run: scripts/nightly/seal.sh store "${{ matrix.harness }}"
+        run: tools/nightly/seal.sh build/nightly-store "$HARNESS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         timeout-minutes: 10
         with:
           name: nightly-corpus-${{ matrix.harness }}
-          path: store/corpus/${{ matrix.harness }}
+          path: build/nightly-store/corpus/${{ matrix.harness }}
           retention-days: 90
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         timeout-minutes: 10
         with:
-          name: nightly-history-${{ matrix.harness }}
-          path: store/history
+          name: nightly-history-fuzzing-${{ matrix.harness }}
+          path: build/nightly-store/history
           retention-days: 90
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         timeout-minutes: 10
         with:
-          name: nightly-sealed-${{ matrix.harness }}
-          path: store/sealed/${{ matrix.harness }}.age
+          name: nightly-sealed-fuzzing-${{ matrix.harness }}
+          path: build/nightly-store/sealed
           retention-days: 90
           if-no-files-found: error
 
-  threads:
+  nightly:
     if: github.repository == 'openchime/openchime'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         timeout-minutes: 5
@@ -114,29 +124,44 @@ jobs:
       - name: Install the tools
         timeout-minutes: 20
         run: |
-          # apt: libclang-rt-18-dev (ThreadSanitizer's runtime), nasm for libvpx, ffmpeg for ffprobe and age (sealing the findings) are not on the runner image
-          scripts/build/apt.sh libclang-rt-18-dev nasm ffmpeg age
+          # apt: what make build needs (as test.yml), libclang-rt-18-dev (ThreadSanitizer's runtime) and age (sealing the findings)
+          tools/build/apt.sh bzip2 nasm xz-utils age ffmpeg libclang-rt-18-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
+            fonts-dejavu-core dbus pipewire wireplumber cmake \
+            libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
       - name: Restore the store
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/nightly/restore.sh threads store
-      - name: ThreadSanitizer
-        timeout-minutes: 90
-        run: make test-nightly PART=threads NIGHTLY_STORE="$PWD/store"
+        run: tools/nightly/restore.sh threads build/nightly-store
+      - name: make nightly
+        timeout-minutes: 200
+        run: make nightly
       - name: Seal the findings
-        run: scripts/nightly/seal.sh store threads
+        if: always()
+        run: tools/nightly/seal.sh build/nightly-store threads && tools/nightly/seal.sh build/nightly-store memory
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
         timeout-minutes: 10
         with:
           name: nightly-history-threads
-          path: store/history
+          path: build/nightly-store/history
           retention-days: 90
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
         timeout-minutes: 10
         with:
           name: nightly-sealed-threads
-          path: store/sealed/threads.age
+          path: build/nightly-store/sealed/threads.age
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: always()
+        timeout-minutes: 10
+        with:
+          name: nightly-sealed-memory
+          path: build/nightly-store/sealed/memory.age
           retention-days: 90
           if-no-files-found: error

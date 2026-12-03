@@ -18,13 +18,13 @@ not measured.
   - Bellard's QuickJS **2026-06-04** (`bellard.org/quickjs`);
   - **quickjs-ng v0.18.0** (2026-11-01, `github.com/quickjs-ng/quickjs`).
 
-  Both are MIT-licensed, which VENDORS.md's rule allows.
+  Both are MIT-licensed, which [VENDORS.md](../details/VENDORS.md)'s rule allows.
 - **Build:** each line's engine sources were compiled with the daemon's compiler and level: `cc` (GCC 13.3), `-std=gnu11 -O2 -D_GNU_SOURCE`. The sources were `quickjs.c`, `libregexp.c`, `libunicode.c` and `dtoa.c`, plus `cutils.c` for Bellard's. `quickjs-libc.c`, which supplies the `std` and `os` modules with file and process access, was not built and is not linked.
 - **Harness:** one C program, built against each line. The two APIs differ for this purpose only in the interrupt handler's first argument (a `JSRuntime *` in Bellard's line, a `JSContext *` in quickjs-ng). The harness was not committed.
 - **The app** used throughout is a listener-style integration of about 30 lines:
   - message, mention, reaction, command, button and modal handlers;
   - a `dispatch(json)` entry point that parses a Bolt-shaped event payload and returns the calls the app makes as JSON.
-- **The event** is a 635-byte message payload in the shape `docs/plans/BOLT.md` §1.4 describes.
+- **The event** is a 635-byte message payload in the shape [`docs/plans/BOLT.md`](./BOLT.md) §1.4 describes.
 - **A minimal context** is `JS_NewContextRaw` plus the base objects, `eval`, RegExp, JSON, Map/Set and Promise. A full context is `JS_NewContext`.
 - **Machine:** 13th Gen Intel Core i5-1335U (12 logical CPUs: 2 performance cores with 2 threads each, 8 efficiency cores), WSL2, 4.9 GB RAM. Times are wall-clock from `CLOCK_MONOTONIC`. Resident sizes come from `/proc/self/statm`, read after `malloc_trim(0)`. Figures vary by machine; the shape of the results is what this note relies on.
 
@@ -193,7 +193,7 @@ the harness built against both with one `typedef`, so switching later is cheap.
    
    An app that exceeds a deadline or its budget three times in an hour is quarantined.
 7. **A combined heap budget for all apps**, enforced through the allocator hook (`JS_NewRuntime2`), so that many apps at their caps cannot exhaust the daemon together. Proposed: **48 MB in the lean profile and 160 MB in the standard one.**
-8. **How many apps fit.** The daemon is about 4 MB with no connections and about 65 MB with 200 idle connections (TESTING.md, load bench).
+8. **How many apps fit.** The daemon is about 4 MB with no connections and about 65 MB with 200 idle connections ([TESTING.md](../details/TESTING.md), load bench).
    - Idle apps at about 160 KB each, plus the combined budget for apps that are running, leave room for **about 150 apps installed** within the lean profile beside 200 connections: about 24 MB idle, plus 48 MB of working budget.
    - The standard profile has room for **about 500 apps**.
 

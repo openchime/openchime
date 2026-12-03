@@ -7,7 +7,7 @@ rejected are ARCH-116.
 ## 1. What a reader gets
 
 A client that was told the `summarize` capability may ask for a summary of any
-channel or DM the person can read, over one of five spans (PROTOCOL.md §5.16m):
+channel or DM the person can read, over one of five spans ([PROTOCOL.md](./PROTOCOL.md) §5.16m):
 
 | Scope | Span |
 |---|---|
@@ -22,7 +22,7 @@ Days are the reader's, by the time-zone offset their client reports
 yet made is made while the request waits.
 
 **The standard.** Every summary has the same shape, sized to the span it
-covers (`daemon/sum_core.h`):
+covers (`libs/openchimed/src/ocd/sum_core.h`):
 
 | | |
 |---|---|
@@ -52,7 +52,7 @@ labelled — as most chat users asked for in Microsoft's study of chat
 summaries — set the rest.
 
 In the TUI and the GUI — the Windows client and the same client in the browser
-(CLIENT.md §2–3) — a summary is asked for from
+([CLIENT.md](./CLIENT.md) §2–3) — a summary is asked for from
 the Summarize button in the conversation's header (the same five spans from the
 conversation's menu and the launcher), laid out as Slack's: what it covers --
 the dates, how many messages, who posted -- the overview, each topic with who
@@ -66,7 +66,7 @@ forgotten when they close it or leave the conversation.
 **What is summarized.** People's messages and integrations' posts, an
 integration's under the name it signs with (`author_name`); not call events
 (`kind` other than 0), not deleted messages. Markup is reduced to plain text by
-the same code read-aloud uses (`shared/speakable.c`), whole: a summary never
+the same code read-aloud uses (`libs/octext/src/oct/speakable.c`), whole: a summary never
 reads a message cut short. A run of messages that say the same but for their
 numbers, whoever wrote them, reads as one line with how many — "Order 55
 cancelled. (x14)" — standing for every one of them.
@@ -85,11 +85,11 @@ held by code, never by the token cap:
   words" cost a fifth, and the sentence counts alone wrote as much as before;
   a model that overshoots ignored the figure either way. The total is held
   below, by code;
-- a grammar (GBNF, held by the engine, SUMKIT.md §5) bounds every answer: how many lines of each part,
+- a grammar (GBNF, held by the engine, [SUMKIT.md](./SUMKIT.md) §5) bounds every answer: how many lines of each part,
   how long each line is in characters, and that every line starts with the
   numbers of lines that exist. The words are the model's;
 - every answer has a rail in tokens, sized to what its shape can hold at most
-  (`oc_sum_caps.room`, `SUM_TOKENS_PER_WORD` to a word, measured at 1.9 to 4.4
+  (`ocd_sum_caps.room`, `SUM_TOKENS_PER_WORD` to a word, measured at 1.9 to 4.4
   tokens to a kept word across models), never to the length asked for: an
   answer that keeps the form always ends, and one that reaches the rail is a
   runaway: it is asked for once more, the same request (a provider's or a
@@ -103,7 +103,7 @@ held by code, never by the token cap:
 - every call writes notes in proportion to what it read — one to every
   `SUM_TOKENS_PER_NOTE` (250) tokens, at least `SUM_NOTES_MIN` (4), at most
   what the answer room holds — and never more than half the lines it read
-  (`oc_sum_notes_for`), though never fewer than `SUM_NOTES_FLOOR` (3) when
+  (`ocd_sum_notes_for`), though never fewer than `SUM_NOTES_FLOOR` (3) when
   there are that many lines, so a few unrelated lines are not forced into one
   note. Every merge of two or more sets of notes gives back fewer than it
   took, every level of the tree is smaller than the one under it, and the
@@ -178,12 +178,12 @@ are grouped into chunks of whole messages; a new chunk starts when the next unit
 is more than `SUM_GAP_MS` after the last, or would take the chunk past
 `SUM_THRESHOLD_TOKENS` — the one size constant, chosen by evaluation (§7). A cut
 always begins at the first message after the last quiet gap before what is
-wanted (`oc_sum_anchor`), so every cut over the same messages makes the same
+wanted (`ocd_sum_anchor`), so every cut over the same messages makes the same
 chunks and finds them again. A message too big for a chunk is split into parts at
 paragraphs, then lines, then sentences, then words, and only as a last resort
 mid-word (never mid-character); no byte of it is lost.
 
-**The checks** (`oc_sum_parse_notes`, `oc_sum_parse_final`). Code reads every
+**The checks** (`ocd_sum_parse_notes`, `ocd_sum_parse_final`). Code reads every
 answer as written and drops only what is invented or repeated: a sentence
 stating a run of digits none of the lines it cites contains; a sentence naming a
 person — anyone the lines show as an author — who neither wrote nor is named in
@@ -227,7 +227,7 @@ A period's `body` is the summary:
 `words` is how many words what it summarizes holds — whole threads included —
 which chose its size (§1). A
 client is sent the summary with what the span holds, read when the answer is
-sent (`oc_sum_client_body`):
+sent (`ocd_sum_client_body`):
 
 ```
 {"summary": <body>,
@@ -248,7 +248,7 @@ loading the history around it. A deleted message is no source.
 section, period), `ikey`, span, time-zone offset (where its input carried dates),
 `version`, body, and the prompt tokens and CPU time it cost. `summary_inputs`
 lists each node's inputs in order: a message with the `edited_at_ms` it had when
-read, or another node (SCHEMA.md migration 0057).
+read, or another node ([SCHEMA.md](./SCHEMA.md) migration 0057).
 
 **Reuse.** A chunk's `ikey` is made from its messages as read; any other node's
 from its children's keys (and the zone, when dated), so the same children give
@@ -261,13 +261,13 @@ constants. A period made by an older version is served until the new one is made
 when it has the shape this version writes; the worker rebuilds such periods in
 idle time.
 
-**Purging** (`oc_sum_purge`). In the same transaction as a send, reply, edit,
+**Purging** (`ocd_sum_purge`). In the same transaction as a send, reply, edit,
 delete or restore, the writer deletes every node built on the message or on its
 thread's root, every period whose span holds the message's time, and everything
 built on those, up the tree. Removing a user's DMs removes their summaries.
 
 **The guard.** The worker reads through its own read-only connection and hands
-new nodes to the writer in one batch (`OC_JOB_SUMMARY_STORE`). The writer stores
+new nodes to the writer in one batch (`OCD_JOB_SUMMARY_STORE`). The writer stores
 them only if every message is still there with the stamp it was read with and
 every node input still exists; otherwise the worker builds again.
 
@@ -281,19 +281,19 @@ error whatever became of the pieces.
 
 ## 5. The worker and the load gate
 
-One thread (`daemon/sum_worker.c`), set to `SCHED_IDLE` and nice 19, so the
+One thread (`libs/openchimed/src/ocd/sum_worker.c`), set to `SCHED_IDLE` and nice 19, so the
 kernel gives it CPU only when nothing else wants it. It holds the engine, loaded
 on first use and unloaded after `SUM_UNLOAD_IDLE_MS` without work. One model call
 at a time, computing on one thread.
 
 **Requests first.** A SUMMARIZE with no stored answer is a row of
-`summary_requests` (SCHEMA.md §3ax), its asker's, not their connection's:
+`summary_requests` ([SCHEMA.md](./SCHEMA.md) §3ax), its asker's, not their connection's:
 `queued` until the worker takes it, `running` while it is made, deleted when it
 is answered or cancelled. The writer adds the row; the worker takes the oldest
 through its own connection and has the writer mark it running; the store that
 answers it deletes it. At most `SUM_QUEUE_MAX` (64) wait; more are told to try
 again shortly. The same person asking for the same span again joins the row
-already there. Each request is told where it is — `SUMMARY_QUEUED` (PROTOCOL.md
+already there. Each request is told where it is — `SUMMARY_QUEUED` ([PROTOCOL.md](./PROTOCOL.md)
 §5.16m), how many are ahead of it, 0 when it is being made — when it joins and
 whenever the queue moves, and a line in the log marks it queued, started and
 answered with how long it took. `SELECT * FROM summary_requests` shows the queue
@@ -303,7 +303,7 @@ as it is.
 every finished request leaves a notice (`summary_notices`) in the person's
 Activity: the summary as it was sent, or why it was not made. A seen notice is
 deleted a day later (`SUM_NOTICE_KEEP_MS`); an unseen one is kept. The frames
-that detach, announce, open, dismiss and cancel a request are in PROTOCOL.md
+that detach, announce, open, dismiss and cancel a request are in [PROTOCOL.md](./PROTOCOL.md)
 §5.16m.
 
 **A request stops idle work.** The writer adding a row wakes the worker and sets
@@ -315,7 +315,7 @@ dropped and done again later; nothing of it was stored.
 `SUM_IDLE_SETTLE_MS`, the worker, in this order:
 
 1. takes notes on the chunks a changed message left without — every purge tells
-   the worker the channel and moment (`oc_sum_on_change`);
+   the worker the channel and moment (`ocd_sum_on_change`);
 2. takes notes on every channel's chunks of the last `SUM_BACKGROUND_DAYS` (7,
    the longest span offered as a preset), the newest first, a day at a time;
    older spans are made when someone asks for them;
@@ -323,7 +323,7 @@ dropped and done again later; nothing of it was stored.
    since purged;
 4. rebuilds the periods an older version made.
 
-**The gate** (`daemon/sum_load.c`). Asked before each piece and every 16 tokens
+**The gate** (`libs/openchimed/src/ocd/sum_load.c`). Asked before each piece and every 16 tokens
 while the model writes:
 
 | Reading | Pause when | Resume when |
@@ -342,8 +342,8 @@ machine, so only stopping and a waiting request hold its calls.
 
 Which models have been run, and how each did, is §7.1.
 
-**Engine.** sumkit, the summary inference engine (SUMKIT.md): plain C on nnkit,
-one thread, no intrinsics, in every build with `SUM=1`, on any 64-bit CPU. The
+**Engine.** sumkit, the summary inference engine ([SUMKIT.md](./SUMKIT.md)): plain C on nnkit,
+one thread, no intrinsics, in every build, on any 64-bit CPU. The
 model file is memory-mapped.
 
 **Context.** `SUM_CTX_TOKENS` (8,192): a call's lines take at most
@@ -372,9 +372,9 @@ own template writes when thinking is not asked for, so it answers straight away;
 thinking lowers what small models write in dialogue summaries and in exact
 formats, and the grammar would not let it start anyway.
 
-**The model** (`daemon/sum_fetch.h`). Qwen3.5 2B, Apache-2.0, from Qwen's own
+**The model** (`libs/openchimed/src/ocd/sum_fetch.h`). Qwen3.5 2B, Apache-2.0, from Qwen's own
 repository at one pinned commit, converted by the daemon (`summary_pack.c`,
-SUMKIT.md §4): 4 bits for the feed-forward gate and up projections, 6 for the
+[SUMKIT.md](./SUMKIT.md) §4): 4 bits for the feed-forward gate and up projections, 6 for the
 other matrices, 1.4 GB on disk. On the first start with summaries on, the
 daemon fetches the release's configuration, tokenizer, licence and weights
 (4.5 GB) into `summary/source/` beside the database, checks each against its
@@ -395,7 +395,7 @@ nothing stored found yet — for the worker to take once they are on. If they do
 not come up, every request that waited is answered UNAVAILABLE ("Summaries
 could not be started on this server.") and they are offered no more.
 
-**A hosted model** (`OPENCHIME_SUMMARY=cloud:<url>,<model>`, `daemon/sum_cloud.c`). The same
+**A hosted model** (`OPENCHIME_SUMMARY=cloud:<url>,<model>`, `libs/openchimed/src/ocd/sum_engine.cloud.c`). The same
 pipeline, with each call sent to an OpenAI-style chat-completions API instead of
 the model in the daemon: the same system and user prompt, `stream` false, `temperature` 0 and
 the call's answer cap (`max_tokens`), and nothing else (bar the reasoning-off
@@ -487,7 +487,7 @@ hosted engine, a chat-completions URL. Hosted runs here went through OpenRouter
 (`https://openrouter.ai/api/v1`), which fronts the model's own vendor or
 third-party providers under one API and key. Numbers are from those runs; the
 wall time of a call is the provider's, not the pipeline's, and varies by the hour.
-Prompt versions are `SUM_PROMPT_VERSION` in `daemon/sum_core.h`; results under
+Prompt versions are `SUM_PROMPT_VERSION` in `libs/openchimed/src/ocd/sum_core.h`; results under
 an older version are not comparable with the current one.
 
 **Hosted, through OpenRouter.**
@@ -560,7 +560,7 @@ the form is §7.2.
 The method recorded for teaching a model too small to infer the form from its
 prompt (§2) to write it anyway, so that it can run in the daemon on a smaller
 box (§6). Nothing in the daemon changes: the result is one model in Qwen's
-format, converted by `--summary-pack` and pinned in `daemon/sum_fetch.h` like
+format, converted by `--summary-pack` and pinned in `libs/openchimed/src/ocd/sum_fetch.h` like
 the current model, and the prompts, the grammar and
 the checks stay as they are. The tools it used were removed with the
 others above.
@@ -579,7 +579,7 @@ than the 2B on large ones.
 The method: synthetic workspaces summarized by a verified teacher model, each
 call kept as a (prompt, answer, kept) pair; a LoRA adapter trained on them by
 supervised fine-tuning at 8,192 tokens of context; the merged model converted by
-`--summary-pack` and pinned in `daemon/sum_fetch.h`; and the same 30 spans graded on a
+`--summary-pack` and pinned in `libs/openchimed/src/ocd/sum_fetch.h`; and the same 30 spans graded on a
 2-vCPU, 4 GB machine.
 
 **What to watch for.** The 30-span set must not be among the training
@@ -598,5 +598,5 @@ tuned file (Qwen3.5 is Apache 2.0).
 
 Everything else — the chunk size, the gap, the standard's caps, the gate's
 thresholds, the hosted engine's retries — is a constant in the code
-(`daemon/sum_core.h`, `daemon/sum_load.h`, `daemon/sum_worker.h`,
-`daemon/sum_sumkit.c`, `daemon/sum_cloud.c`).
+(`libs/openchimed/src/ocd/sum_core.h`, `libs/openchimed/src/ocd/sum_load.h`, `libs/openchimed/src/ocd/sum_worker.h`,
+`libs/openchimed/src/ocd/sum_engine.sumkit.c`, `libs/openchimed/src/ocd/sum_engine.cloud.c`).

@@ -3,8 +3,8 @@
 How a channel is read aloud: what a listener gets, how a message becomes speakable text,
 how the daemon renders it with the voice model installed beside it, caches and serves it, and how a client
 plays a channel in order. This is the authoritative design; it is cross-referenced from
-ARCHITECTURE.md (ARCH-111), REQUIREMENTS.md (§6.4, REQ-291–295), PROTOCOL.md (§5.14b),
-SCHEMA.md (migration 0042) and CONFIG.md. Pronunciation — turning words into the phonemes
+[ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-111), [REQUIREMENTS.md](../REQUIREMENTS.md) (§6.4, REQ-291–295), [PROTOCOL.md](./PROTOCOL.md) (§5.14b),
+[SCHEMA.md](./SCHEMA.md) (migration 0042) and [CONFIG.md](./CONFIG.md). Pronunciation — turning words into the phonemes
 a voice model reads — and the voice model itself are run by ttskit, an in-tree C library
 described in [TTSKIT.md](./TTSKIT.md).
 
@@ -31,9 +31,9 @@ to be installed to have it on.
 
 ## 2. Speakable text
 
-`shared/speakable.c` turns a message body into what is said, over the same spans the
-clients render (`shared/richtext.c`) and the same mentions the daemon resolves
-(`shared/mention.c`). It runs in the daemon, before the cache key is computed, so every
+`libs/octext/src/oct/speakable.c` turns a message body into what is said, over the same spans the
+clients render (`libs/octext/src/oct/richtext.c`) and the same mentions the daemon resolves
+(`libs/octext/src/oct/mention.c`). It runs in the daemon, before the cache key is computed, so every
 listener gets the same text.
 
 | In the body | Said |
@@ -51,7 +51,7 @@ listener gets the same text.
 | An action, `/me is away` (REQ-058) | the actor's name, then the action — "Ada Starr is away" |
 
 Numbers, times, currency, ordinals and common abbreviations are expanded to words by
-ttskit (TTSKIT.md §4), not here. A message that leaves nothing to say — a bare attachment,
+ttskit ([TTSKIT.md](./TTSKIT.md) §4), not here. A message that leaves nothing to say — a bare attachment,
 only emoji — is **not renderable** (REQ-294).
 
 Speakable text is split at sentence ends into pieces of at most 120 characters; the pieces
@@ -62,7 +62,7 @@ when the piece is done.
 ## 3. Voices
 
 **One language per deployment.** The daemon speaks the language its engine was
-built for — `en-US` (`OC_TTS_LANG`), and there is no setting to ask for another:
+built for — `en-US` (`OCD_TTS_LANG`), and there is no setting to ask for another:
 a binary speaks the one it carries. The tag is stamped into the
 pronunciation data (a lexicon of one language with a guesser of another
 pronounces fluent nonsense, so the pair is checked), it is part of the model
@@ -70,7 +70,7 @@ version that keys the cache, and it is announced with every voice on `TTS_INFO`.
 A voice belongs to a language: a second language is a second engine beside this
 one, not a setting on it.
 
-The voice model (Apache-2.0; VENDORS.md names its source) has eight voices. A user's voice is
+The voice model (Apache-2.0; [VENDORS.md](./VENDORS.md) names its source) has eight voices. A user's voice is
 one of them, stored as `users.voice_id` and carried on the profile frames.
 
 - **Default.** Declared pronouns select a voice of matching presentation — read as
@@ -87,9 +87,9 @@ one of them, stored as `users.voice_id` and carried on the profile frames.
 Read-aloud's code is inside `openchimed` and its data is beside it; there is no second process
 and nothing to fetch.
 
-- **What is built in.** ttskit (TTSKIT.md), which turns text into phonemes and runs the
+- **What is built in.** ttskit ([TTSKIT.md](./TTSKIT.md)), which turns text into phonemes and runs the
   voice model in plain C on one thread, with no inference library: read-aloud links no ONNX
-  Runtime and no C++ (voice input's recognizer has its own, VOICE-INPUT.md §6). And libopus,
+  Runtime and no C++ (voice input's recognizer has its own, [VOICE-INPUT.md](./VOICE-INPUT.md) §6). And libopus,
   to encode the audio. The daemon is under 9 MB.
 - **What is beside it.** Four files, about 107 MB, in a data directory: the first of
   `/usr/share/openchime/tts` (where the packages put it) and `tts/` beside the executable
@@ -97,39 +97,39 @@ and nothing to fetch.
 
   | File | What | Copied from |
   |---|---|---|
-  | `voice.bin` | the voice model: its weights and its eight voices' style tables, 86.9 MB (TTSKIT.md §6) | `ttskit/data/voice.bin` |
-  | `VOICE-LICENSE` | the voice model's licence, Apache-2.0 | `ttskit/data/VOICE-LICENSE` |
-  | `en-US/lexicon.bin` | the pronunciation dictionary | `ttskit/data/en-US/` |
-  | `en-US/guesses.bin` | the guesser for words not in it | `ttskit/data/en-US/` |
+  | `voice.bin` | the voice model: its weights and its eight voices' style tables, 86.9 MB ([TTSKIT.md](./TTSKIT.md) §6) | `libs/ttskit/data/voice.bin` |
+  | `voice_license` | the voice model's licence, Apache-2.0 | `libs/ttskit/data/voice_license` |
+  | `en-US/lexicon.bin` | the pronunciation dictionary | `libs/ttskit/data/en-US/` |
+  | `en-US/guesses.bin` | the guesser for words not in it | `libs/ttskit/data/en-US/` |
 
   The `manifest` (below) is beside them. They are mapped and used in place: the voice model's kernels
   read the weights straight from the file's pages and ttskit binary-searches its tables
   there, so they cost disk, and memory only for the pages a render touches — the same as
   when they were embedded, which is why moving them changed the binary's size and nothing
   else.
-- **A manifest, checked at startup.** A read-aloud build (`make run TTS=1`, or `make openchimed tts/manifest TTS=1`) has the daemon write `manifest` into the data
+- **A manifest, checked at startup.** The build (`make build-daemon`, `build/tts/manifest`) has the daemon write `manifest` into the data
   directory — `openchimed --tts-manifest DIR` — naming the model version it was built with and
   every file's SHA-256, so the version is exactly the one compiled in. At startup the daemon
   checks it; data that is absent, belongs to another build, or has been altered or partly
   copied turns read-aloud off with the reason in the log, and the daemon runs on without it.
 - **One render worker thread.** The net loop puts a request (message handle, voice, speakable
-  text) on a bounded queue (`OC_TTS_QUEUE`, 256; full answers
+  text) on a bounded queue (`OCD_TTS_QUEUE`, 256; full answers
   `TTS_UNAVAILABLE`) and the worker wakes it through an eventfd when a render is stored, the
   pattern of the transfer pool.
 - **Inside a render.** ttskit turns each sentence into phonemes; the phonemes become the model's
-  token ids (`daemon/tts_voice_tokens.c`, the model's own symbol table); ttskit runs the
-  model (`voice_say`, TTSKIT.md §5b) on those ids with the voice's style row for the
+  token ids (`libs/ttskit/src/tts/voice.tokens.c`, the model's own symbol table); ttskit runs the
+  model (`voice_say`, [TTSKIT.md](./TTSKIT.md) §5b) on those ids with the voice's style row for the
   sentence's length in characters, at speed 1.2, with its noise drawn from the one fixed
   seed (`TTS_VOICE_SEED`), so the same text in the same voice is the same audio every time
-  and on every machine (`daemon/tts_voice.c`); a 20 Hz high pass takes out the model's offset, and the noise it appends after the words is
+  and on every machine (`libs/ttskit/src/tts/voice.c`); a 20 Hz high pass takes out the model's offset, and the noise it appends after the words is
   cut at the first quiet moment no earlier than its last 5,000 samples, with a 10 ms fade so
   the cut cannot click; libopus encodes
   24 kHz mono at 24 kbps; the audio-only MP4 writer from ARCH-110 wraps it; the worker writes
   the file to the blob store and hands back the key, size and duration. The key is the
-  handle's 64 hex digits and 16 of a hash of the model version (`daemon/tts_worker.c`), so
+  handle's 64 hex digits and 16 of a hash of the model version (`libs/openchimed/src/ocd/tts_worker.c`), so
   a render is written once per version and a retry rewrites the same object.
 - **Memory only while in use.** The engine maps its files on the first render and
-  unmaps them after `OC_TTS_IDLE_SECS` (300) with no work, and a render's working memory
+  unmaps them after `OCD_TTS_IDLE_SECS` (300) with no work, and a render's working memory
   is allocated for each sentence and freed after it, so a daemon whose users are not
   listening holds none of it. Measured on one core of an i5-1335U, one render peaks at about 156 MB resident,
   about 86 MB of it `voice.bin`'s mapped pages, which the kernel can drop and read again.
@@ -139,16 +139,16 @@ and nothing to fetch.
 - **Checking a build by ear:** `openchimed --tts-say VOICE TEXT OUT.wav` renders with the
   model in that binary and reports the real-time factor.
 
-**Building it** (`make openchimed TTS=1`, CONFIG.md "Build switches") compiles ttskit and Opus
-into the daemon and copies the four files from `ttskit/data/` into `tts/` beside it, with the
+**Building it** (`make build-daemon`) compiles ttskit and Opus
+into the daemon and copies the four files from `libs/ttskit/data/` into `build/tts/` beside it, with the
 manifest; nothing is downloaded and nothing but a C compiler is needed. All four are
 committed. `voice.bin` is made from the upstream model by `openchimed --voice-pack`, the same
-bytes on every run and machine; VENDORS.md gives the pinned inputs and the commands that
+bytes on every run and machine; [VENDORS.md](./VENDORS.md) gives the pinned inputs and the commands that
 recreate it byte for byte.
 
 **The model version** renders are cached under is
 `en-US/voice-088b5443/ttskit-b1338cd8.51cf60b3/rate-1.2/style-chars/tail-quiet/seed-1`
-(`OC_TTS_MODEL_VERSION`, `daemon/tts.h`): the language; the voice model, by the first eight
+(`OCD_TTS_MODEL_VERSION`, `libs/openchimed/src/ocd/tts.h`): the language; the voice model, by the first eight
 hex digits of `voice.bin`'s SHA-256; the pronunciation data, likewise; the speaking rate;
 the style row chosen by characters; the quiet-seeking tail trim; and the noise seed.
 Moving the model from its previous engine into ttskit changed the version — the model's part now
@@ -184,7 +184,7 @@ again at the first start (§5).
 - **Storage.** `rendered_audio` rows point at blobs. The maintenance pass reclaims renders
   before any attachment tier, least recently used first, deleting the row and the blob
   with no tombstone. A reclaimed render is synthesized again when next asked for.
-- **Limits.** `AUDIO_GET` is rate-limited per connection (`OC_TTS_GETS_PER_MIN`, 60), since a
+- **Limits.** `AUDIO_GET` is rate-limited per connection (`OCD_TTS_GETS_PER_MIN`, 60), since a
   client asking for a whole history at once is a cheap way to occupy the render worker.
 
 **Storage arithmetic.** At 24 kbps a second of speech is 3 KB; a typical 100-character
@@ -193,8 +193,8 @@ message is about 5 seconds, 15 KB. A thousand rendered messages is about 15 MB.
 ## 6. The wire
 
 Introduced in protocol version 13 (`TTS_INFO`, `AUDIO_*`, the voice on profile frames); voice
-languages came in 14, `CAPABILITIES` in 15 and `VOICE_PREVIEW_GET` in 16 (`shared/protocol.h`).
-Full layouts in PROTOCOL.md §5.14b.
+languages came in 14, `CAPABILITIES` in 15 and `VOICE_PREVIEW_GET` in 16 (`libs/ocwire/src/ocw/protocol.h`).
+Full layouts in [PROTOCOL.md](./PROTOCOL.md) §5.14b.
 
 - **`CAPABILITIES` (S→C, `0x00E1`)** after authentication: the features this daemon offers, by
   name. `tts` is present exactly when read-aloud is running — built in, turned on, and its data
@@ -235,11 +235,11 @@ Full layouts in PROTOCOL.md §5.14b.
 
 | Where | What it proves |
 |---|---|
-| `make test` — ttskit | pronunciation, the data files, the guesser against the first 200 words of its reference (TTSKIT.md §9); the voice model's token ids against its own tokenizer; its kernels against naive versions, `voice.bin`'s loader and converter, and the committed `voice.bin` |
+| `make test` — ttskit | pronunciation, the data files, the guesser against the first 200 words of its reference ([TTSKIT.md](./TTSKIT.md) §9); the voice model's token ids against its own tokenizer; its kernels against naive versions, `voice.bin`'s loader and converter, and the committed `voice.bin` |
 | `make test` — speakable | code blocks, links, mentions, markdown, emoji, quotes, not-renderable |
 | `make test` — render worker | with a stub synthesizer: queue order, a full queue, eventfd wake-up, idle release |
 | `make test` — daemon | cache hit and miss, in-flight de-duplication, handle stability and edit → new handle, reclaim first with no tombstone, the rate limit, round trips of the read-aloud frames at the current protocol version, a two-client vertical |
 | `make test` — client core | an audio-only MP4 round trip; the listen queue in order, skipping not-renderable |
-| `make test` — voice | the committed voice model on one fixture, `short-m`, noise off: the reference's sample count and at least 40 dB SNR |
-| By hand — `voice_parity`, `guesser_parity` (`MANUAL`, after a change to the engine or its data) | the voice model against its reference renderings (`tests/data/voice/`, made once and frozen): with the noise off, every fixture's sample count and at least 40 dB SNR; with it on, the noise's variance within 10%; and the guesser on all 3,010 reference words (TTSKIT.md §9; `OC_TEST_ONLY=voice_parity,guesser_parity build/tests`) |
+| `make test` — voice | the committed voice model on one fixture, `short_m`, noise off: the reference's sample count and at least 40 dB SNR |
+| By hand — `voice_parity`, `guesser_parity` (`MANUAL`, after a change to the engine or its data) | the voice model against its reference renderings (`tests/test/data/voice/`, made once and frozen): with the noise off, every fixture's sample count and at least 40 dB SNR; with it on, the noise's variance within 10%; and the guesser on all 3,010 reference words ([TTSKIT.md](./TTSKIT.md) §9; `OC_TEST_ONLY=voice_parity,guesser_parity build/tests`) |
 | `make test`, and `make dist PART=packages` in the release-candidate | the real daemon: links statically (only the C runtime dynamic); the release binary renders a sentence (`--tts-say`) that voice input hears back (`--stt-hear`); manual listening on model changes |

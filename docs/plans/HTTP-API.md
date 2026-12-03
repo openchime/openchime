@@ -12,7 +12,7 @@ A proposal, for review, of the documented HTTP API through which outside tools
 read history, search and post (REQ-176, REQ-350–354). The decision to have it,
 beside the MCP surface, and what was rejected are ARCH-123. Nothing here is
 built yet; once reviewed and built, the reference moves to a document of its
-own beside PROTOCOL.md and this plan is retired.
+own beside [PROTOCOL.md](../details/PROTOCOL.md) and this plan is retired.
 
 What is decided is stated as decided; everything else is a proposal, and the
 points left open for the reviewer are marked **Open**.
@@ -128,7 +128,7 @@ wire's search and backfill.
 
 **`GET /search?q=<query>`** — the workspace's search, with its **structured
 operators** (REQ-081): `from:`, `in:`, `has:`, `before:`/`after:`/`on:`,
-combined with free text, parsed by the same `shared/searchq.c` the clients
+combined with free text, parsed by the same `libs/octext/src/oct/searchq.c` the clients
 use, and bounded to the channels the agent may read (REQ-031).
 
 | Parameter | Meaning |
@@ -148,7 +148,7 @@ use, and bounded to the channels the agent may read (REQ-031).
 ```
 
 Here `next` is an opaque string, not an id: sorted by relevance, the keyset is
-the rank and the id together (PROTOCOL.md §5.11). It is still a keyset, not an
+the rank and the id together ([PROTOCOL.md](../details/PROTOCOL.md) §5.11). It is still a keyset, not an
 offset. The snippet is plain text, cut around the match as the clients show it.
 
 ### 4.4 Posting

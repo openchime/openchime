@@ -23,7 +23,7 @@ the clients, then [configuring](./docs/details/CONFIG.md) it — the daemon is
 configured entirely by environment variables — and, for later releases,
 [upgrading](./docs/details/UPGRADING.md). To work on it,
 [DEVELOPMENT.md](./docs/details/DEVELOPMENT.md) covers building and running it
-locally, [CONTRIBUTING.md](./docs/details/CONTRIBUTING.md) the process for a
+locally, [STRUCTURE.md](./docs/STRUCTURE.md) and [MAKE.md](./docs/MAKE.md) the layout and the make commands, [CONTRIBUTING.md](./docs/details/CONTRIBUTING.md) the process for a
 change and [TESTING.md](./docs/details/TESTING.md) the test suite. What is
 built, missing or broken is tracked in the
 [issue tracker](https://github.com/openchime/openchime/issues).
@@ -37,7 +37,7 @@ library — and [OVERVIEW.md](./docs/OVERVIEW.md) is the map of them all.
 
 Everything in this repository the project wrote is licensed
 **AGPL-3.0-or-later**: run a modified daemon as a service for other people and
-they are entitled to your changes. `third_party/` holds other projects' work
+they are entitled to your changes. `external/` holds other projects' work
 under their own licences. Contributions are taken under the Developer
-Certificate of Origin (`git commit -s`), with no CLA. [LICENSING.md](./LICENSING.md)
+Certificate of Origin (`git commit -s`), with no CLA. [docs/details/LICENSING.md](./docs/details/LICENSING.md)
 has the full map.

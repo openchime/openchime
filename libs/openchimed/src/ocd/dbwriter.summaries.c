@@ -1,0 +1,459 @@
+/* The database writer (dbwriter.h): summaries (REQ-310, ARCH-116). */
+
+#include "ocd/dbwriter.priv.h"
+
+/* The worker's batch: it waits on `cv` until the writer has stored it. */
+struct ocd_sum_batch {
+    pthread_mutex_t      mu;
+    pthread_cond_t       cv;
+    int                  done, rc;
+    const ocd_sum_answer *a;       /* STORE */
+    ocd_sum_new          *nodes;
+    int                  n;
+};
+
+static ocd_dbres *sum_answer(uint64_t conn_id, uint32_t req, uint8_t status, uint64_t channel);
+
+static ocd_dbres *sum_answer(uint64_t conn_id, uint32_t req, uint8_t status, uint64_t channel);
+
+/* Where every request in the queue is: the one being made first (0), then the
+ * rest in the order they came, each with how many are ahead of it. */
+static int fill_sum_places(sqlite3 *db, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT conn_id, req_id FROM summary_requests ORDER BY state='running' DESC, id;",
+                           -1, &st, NULL) != SQLITE_OK)
+        return -1;
+    size_t cap = 0;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        if (r->n_sum_places == cap) {
+            size_t nc = cap ? cap * 2 : 16;
+            struct ocd_sum_place *nv = realloc(r->sum_places, nc * sizeof *nv);
+            if (!nv) break;
+            r->sum_places = nv;
+            cap = nc;
+        }
+        struct ocd_sum_place *pl = &r->sum_places[r->n_sum_places];
+        pl->conn_id = (uint64_t)sqlite3_column_int64(st, 0);
+        pl->req_id = (uint32_t)sqlite3_column_int64(st, 1);
+        pl->position = r->n_sum_places > 0xFFFF ? 0xFFFF : (uint16_t)r->n_sum_places;
+        r->n_sum_places++;
+    }
+    sqlite3_finalize(st);
+    return 0;
+}
+
+static ocd_dbres *places_result(sqlite3 *db) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->type = OCD_RES_SUMMARY_QUEUE;
+    fill_sum_places(db, r);
+    return r;
+}
+
+/* A request with no stored answer joins the queue, unless it is full. */
+ocd_dbres *ocd_dbw_process_summary_queue(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM summary_requests;", -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+        n = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    if (n >= OCD_SUM_QUEUE_MAX) {
+        ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_UNAVAILABLE, j->channel_id);
+        if (r) {
+            r->type = OCD_RES_SUMMARY_QUEUE;
+            r->sum_start = (int64_t)j->sum_start;
+            r->sum_end = (int64_t)j->sum_end;
+        }
+        return r;
+    }
+    /* The same span asked for again by the same person -- after a reconnect, or
+     * from another device -- is the request already waiting: the asker watches
+     * it now. A range is the same when its days are; the other spans when they
+     * start the same day. */
+    int joined = 0;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE summary_requests SET conn_id=?1, req_id=?2 WHERE id=(SELECT id FROM summary_requests "
+            "WHERE user_id=?3 AND channel_id=?4 AND scope=?5 AND tz_offset_min=?6 AND start_ms=?7 "
+            "AND (scope<>?9 OR end_ms=?8) ORDER BY id LIMIT 1);", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)j->channel_id);
+        sqlite3_bind_int(st, 5, j->sum_scope);
+        sqlite3_bind_int(st, 6, j->sum_tz);
+        sqlite3_bind_int64(st, 7, (sqlite3_int64)j->sum_start);
+        sqlite3_bind_int64(st, 8, (sqlite3_int64)j->sum_end);
+        sqlite3_bind_int(st, 9, OCW_SUM_RANGE);
+        if (sqlite3_step(st) == SQLITE_DONE) joined = sqlite3_changes(db) == 1;
+    }
+    sqlite3_finalize(st);
+    st = NULL;
+    if (!joined && sqlite3_prepare_v2(db,
+            "INSERT INTO summary_requests (conn_id, req_id, user_id, channel_id, scope, start_ms, end_ms, "
+            "tz_offset_min, created_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9);", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)j->channel_id);
+        sqlite3_bind_int(st, 5, j->sum_scope);
+        sqlite3_bind_int64(st, 6, (sqlite3_int64)j->sum_start);
+        sqlite3_bind_int64(st, 7, (sqlite3_int64)j->sum_end);
+        sqlite3_bind_int(st, 8, j->sum_tz);
+        sqlite3_bind_int64(st, 9, (sqlite3_int64)dbw_now_ms());
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    ocd_dbres *r = places_result(db);
+    if (r) { r->conn_id = j->conn_id; r->sum_req = j->sum_req; r->channel_id = j->channel_id; }
+    return r;
+}
+
+ocd_dbres *ocd_dbw_process_summary_take(sqlite3 *db, const ocd_job *j) {
+    struct ocd_sum_batch *b = j->sum_batch;
+    int taken = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE summary_requests SET state='running', started_at_ms=?2 "
+                               "WHERE id=?1 AND state='queued';", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->sum_row);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)dbw_now_ms());
+        if (sqlite3_step(st) == SQLITE_DONE) taken = sqlite3_changes(db) == 1;
+    }
+    sqlite3_finalize(st);
+    ocd_dbres *r = places_result(db);
+    pthread_mutex_lock(&b->mu);
+    b->rc = taken;
+    b->done = 1;
+    pthread_cond_signal(&b->cv);
+    pthread_mutex_unlock(&b->mu);
+    return r;
+}
+
+/* A connection closed (DROP: all it watched) or its person stopped watching
+ * one request (DETACH): the requests go on, watched by nobody, and are told as
+ * notices when made. */
+ocd_dbres *ocd_dbw_process_summary_drop(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    const char *sql = j->type == OCD_JOB_SUMMARY_DETACH
+        ? "UPDATE summary_requests SET conn_id=0, req_id=0 WHERE conn_id=?1 AND req_id=?2;"
+        : "UPDATE summary_requests SET conn_id=0, req_id=0 WHERE conn_id=?1;";
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
+        if (j->type == OCD_JOB_SUMMARY_DETACH) sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (r) r->type = OCD_RES_OK;
+    return r;
+}
+
+/* Its asker cancelled a request: out of the queue, and answered CANCELLED;
+ * one being made is named (`sum_row`) for the worker to stop. A request
+ * already answered is left as it was. */
+ocd_dbres *ocd_dbw_process_summary_cancel(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    int64_t row = 0;
+    int running = 0;
+    if (sqlite3_prepare_v2(db, "SELECT id, state='running', channel_id FROM summary_requests "
+                               "WHERE conn_id=?1 AND req_id=?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
+        if (sqlite3_step(st) == SQLITE_ROW) { row = sqlite3_column_int64(st, 0); running = sqlite3_column_int(st, 1); }
+    }
+    sqlite3_finalize(st);
+    if (!row) {
+        ocd_dbres *r = calloc(1, sizeof *r);
+        if (r) r->type = OCD_RES_OK;
+        return r;
+    }
+    if (sqlite3_prepare_v2(db, "DELETE FROM summary_requests WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, row);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_CANCELLED, j->channel_id);
+    if (r) {
+        r->sum_body = strdup("Summary canceled.");
+        r->sum_version = strdup("");
+        r->sum_row = running ? row : 0;
+        fill_sum_places(db, r);
+    }
+    return r;
+}
+
+/* A notice opened: its summary as it was made (or why it was not), answered as
+ * SUMMARY to the asking request, and the notice seen. Only its own person's. */
+ocd_dbres *ocd_dbw_process_summary_open(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    ocd_dbres *r = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT channel_id, start_ms, end_ms, tz_offset_min, status, body, reason "
+                               "FROM summary_notices WHERE id=?1 AND user_id=?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->sum_notice);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            int status = sqlite3_column_int(st, 4);
+            r = sum_answer(j->conn_id, j->sum_req, (uint8_t)status, (uint64_t)sqlite3_column_int64(st, 0));
+            if (r) {
+                r->sum_start = sqlite3_column_int64(st, 1);
+                r->sum_end = sqlite3_column_int64(st, 2);
+                r->sum_tz = sqlite3_column_int(st, 3);
+                const char *t = (const char *)sqlite3_column_text(st, status == OCW_SUM_OK ? 5 : 6);
+                r->sum_body = strdup(t ? t : "");
+                r->sum_version = strdup("");
+                r->sum_id = j->sum_notice;
+            }
+        }
+    }
+    sqlite3_finalize(st);
+    if (!r) {
+        r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_UNAVAILABLE, 0);
+        if (r) { r->sum_body = strdup("This summary is no longer kept."); r->sum_version = strdup(""); }
+        return r;
+    }
+    if (sqlite3_prepare_v2(db, "UPDATE summary_notices SET seen_at_ms=?3 WHERE id=?1 AND user_id=?2 "
+                               "AND seen_at_ms IS NULL;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->sum_notice);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
+/* A notice seen without being opened: dismissed, or its summary delivered to
+ * the person watching it. */
+ocd_dbres *ocd_dbw_process_summary_seen(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE summary_notices SET seen_at_ms=?3 WHERE id=?1 AND user_id=?2 "
+                               "AND seen_at_ms IS NULL;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->sum_notice);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (r) r->type = OCD_RES_OK;
+    return r;
+}
+
+/* Summaries did not come up: what someone is watching is answered and leaves
+ * the queue; what nobody watches waits for a start that brings them up. */
+ocd_dbres *ocd_dbw_process_summary_fail(sqlite3 *db) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->type = OCD_RES_SUMMARY_FAILALL;
+    fill_sum_places(db, r);
+    sqlite3_exec(db, "DELETE FROM summary_requests WHERE conn_id<>0;", NULL, NULL, NULL);
+    return r;
+}
+
+static ocd_dbres *sum_answer(uint64_t conn_id, uint32_t req, uint8_t status, uint64_t channel) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->type = OCD_RES_SUMMARY;
+    r->conn_id = conn_id;
+    r->sum_req = req;
+    r->sum_status = status;
+    r->channel_id = channel;
+    return r;
+}
+
+ocd_dbres *ocd_dbw_process_summary_store(sqlite3 *db, const ocd_job *j) {
+    struct ocd_sum_batch *b = j->sum_batch;
+    const ocd_sum_answer *a = b->a;
+    ocd_dbres *r = NULL;
+    int rc = b->n ? ocd_sum_store(db, a->channel, a->version, b->nodes, b->n) : 0;
+    /* A request's answer -- unless it was cancelled meanwhile (its row gone):
+     * who watches it now, and whose it is. */
+    sqlite3_stmt *st = NULL;
+    uint64_t conn = 0, user = 0;
+    uint32_t req = 0;
+    int scope = 0, found = 0;
+    /* A build that failed is answered whatever became of its pieces. */
+    if (a->request_id && (rc != 1 || !a->ok) &&
+        sqlite3_prepare_v2(db, "SELECT conn_id, req_id, user_id, scope FROM summary_requests WHERE id=?1;", -1, &st,
+                           NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)a->request_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            conn = (uint64_t)sqlite3_column_int64(st, 0);
+            req = (uint32_t)sqlite3_column_int64(st, 1);
+            user = (uint64_t)sqlite3_column_int64(st, 2);
+            scope = sqlite3_column_int(st, 3);
+            found = 1;
+        }
+    }
+    sqlite3_finalize(st);
+    st = NULL;
+    if (found) {
+        /* Answered: out of the queue, and kept as a notice -- seen at once if
+         * its watcher is given it, told to its person otherwise. */
+        if (sqlite3_prepare_v2(db, "DELETE FROM summary_requests WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)a->request_id);
+            sqlite3_step(st);
+        }
+        sqlite3_finalize(st);
+        st = NULL;
+        int ok = a->ok && rc == 0;
+        uint8_t status = ok ? OCW_SUM_OK : OCW_SUM_FAILED;
+        const char *why = a->err ? a->err : "The summary could not be made.";
+        uint64_t now = dbw_now_ms(), notice = 0;
+        if (sqlite3_prepare_v2(db,
+                "INSERT INTO summary_notices (user_id, channel_id, scope, start_ms, end_ms, tz_offset_min, status, "
+                "body, reason, made_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10);", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)user);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)a->channel);
+            sqlite3_bind_int(st, 3, scope);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)a->start_ms);
+            sqlite3_bind_int64(st, 5, (sqlite3_int64)a->end_ms);
+            sqlite3_bind_int(st, 6, a->tz_offset_min);
+            sqlite3_bind_int(st, 7, status);
+            if (ok) sqlite3_bind_text(st, 8, a->body, -1, SQLITE_TRANSIENT);
+            else sqlite3_bind_text(st, 9, why, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(st, 10, (sqlite3_int64)now);
+            if (sqlite3_step(st) == SQLITE_DONE) notice = (uint64_t)sqlite3_last_insert_rowid(db);
+        }
+        sqlite3_finalize(st);
+        r = sum_answer(conn, req, status, (uint64_t)a->channel);
+        if (r) {
+            r->sum_start = a->start_ms;
+            r->sum_end = a->end_ms;
+            r->sum_tz = a->tz_offset_min;
+            r->sum_id = ok ? (uint64_t)(b->n ? b->nodes[b->n - 1].id : a->summary_id) : 0;
+            r->sum_body = strdup(ok ? a->body : why);
+            r->sum_version = strdup(a->version ? a->version : "");
+            r->sum_notice = notice;
+            r->sum_user = user;
+            r->sum_scope = (uint8_t)scope;
+            r->sum_made_at = now;
+            fill_sum_places(db, r);
+        }
+    }
+    if (!r) {
+        r = calloc(1, sizeof *r);
+        if (r) r->type = OCD_RES_OK;
+    }
+    pthread_mutex_lock(&b->mu);
+    b->rc = rc;
+    b->done = 1;
+    pthread_cond_signal(&b->cv);
+    pthread_mutex_unlock(&b->mu);
+    return r;
+}
+
+int ocd_dbwriter_sum_take(ocd_dbwriter *w, int64_t row) {
+    struct ocd_sum_batch b;
+    memset(&b, 0, sizeof b);
+    pthread_mutex_init(&b.mu, NULL);
+    pthread_cond_init(&b.cv, NULL);
+    ocd_job *j = ocd_job_new(OCD_JOB_SUMMARY_TAKE, 0);
+    if (!j) { pthread_mutex_destroy(&b.mu); pthread_cond_destroy(&b.cv); return -1; }
+    j->sum_batch = &b;
+    j->sum_row = row;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbw_run(w);   /* inline: done here, before the wait */
+    pthread_mutex_lock(&b.mu);
+    while (!b.done) pthread_cond_wait(&b.cv, &b.mu);
+    pthread_mutex_unlock(&b.mu);
+    pthread_mutex_destroy(&b.mu);
+    pthread_cond_destroy(&b.cv);
+    return b.rc;
+}
+
+int ocd_dbwriter_sum_store(ocd_dbwriter *w, const ocd_sum_answer *a, ocd_sum_new *nodes, int n) {
+    struct ocd_sum_batch b;
+    memset(&b, 0, sizeof b);
+    pthread_mutex_init(&b.mu, NULL);
+    pthread_cond_init(&b.cv, NULL);
+    b.a = a;
+    b.nodes = nodes;
+    b.n = n;
+    ocd_job *j = ocd_job_new(OCD_JOB_SUMMARY_STORE, 0);
+    if (!j) { pthread_mutex_destroy(&b.mu); pthread_cond_destroy(&b.cv); return -1; }
+    j->sum_batch = &b;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbw_run(w);   /* inline: done here, before the wait */
+    pthread_mutex_lock(&b.mu);
+    while (!b.done) pthread_cond_wait(&b.cv, &b.mu);
+    pthread_mutex_unlock(&b.mu);
+    pthread_mutex_destroy(&b.mu);
+    pthread_cond_destroy(&b.cv);
+    return b.rc;
+}
+
+/* A SUMMARIZE: who may read the channel, the span as the reader means it, and
+ * the summary if one is stored (an older version's too: it is served while the
+ * worker makes the new one). */
+ocd_dbres *ocd_dbw_process_summary_lookup(sqlite3 *rdb, const ocd_job *j) {
+    if (!ocd_dbw_channel_read_access(rdb, j->channel_id, j->user_id))
+        return sum_answer(j->conn_id, j->sum_req, OCW_SUM_FORBIDDEN, j->channel_id);
+    int tz = 0;
+    int64_t now = (int64_t)dbw_now_ms();
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(rdb, "SELECT COALESCE(tz_offset_min,0) FROM users WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        if (sqlite3_step(st) == SQLITE_ROW) tz = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    const int64_t day = 86400000;
+    int64_t today = ocd_sum_day_start(now, tz), start = 0, end = 0;
+    switch (j->sum_scope) {
+    case OCW_SUM_WEEK:
+        start = today - 6 * day; end = today + day;
+        break;
+    case OCW_SUM_TODAY:
+        start = today; end = now + 1;
+        break;
+    case OCW_SUM_DAILY:   /* since yesterday: yesterday, and today so far */
+        start = today - day; end = now + 1;
+        break;
+    case OCW_SUM_RANGE:
+        start = (int64_t)j->sum_start; end = (int64_t)j->sum_end;
+        if (end <= start)
+            return sum_answer(j->conn_id, j->sum_req, OCW_SUM_FAILED, j->channel_id);
+        break;
+    default: {   /* OCW_SUM_UNREAD: from the reader's place to now */
+        start = 0;
+        if (sqlite3_prepare_v2(rdb,
+                "SELECT m.created_at_ms FROM delivery_cursors c JOIN messages m ON m.id=c.message_id "
+                "WHERE c.user_id=?1 AND c.channel_id=?2;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                int64_t c = sqlite3_column_int64(st, 0) + 1;
+                if (c > start) start = c;
+            }
+        }
+        sqlite3_finalize(st);
+        end = now + 1;
+        break;
+    }
+    }
+    int64_t id = 0;
+    char *body = NULL, version[160] = "";
+    /* One made by an earlier version is answered while its rebuild waits, when
+     * it has the shape clients read. */
+    int found = ocd_sum_find_period(rdb, (int64_t)j->channel_id, start, end, tz, j->sum_version ? j->sum_version : "",
+                                   1, &id, &body, version, sizeof version);
+    if (found && !ocd_sum_body_readable(body)) { free(body); body = NULL; found = 0; }
+    if (found) {
+        ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_OK, j->channel_id);
+        if (r) {
+            r->sum_id = (uint64_t)id;
+            r->sum_start = start; r->sum_end = end; r->sum_tz = tz;
+            r->sum_body = ocd_sum_client_body(rdb, body, (int64_t)j->channel_id, start, end);
+            r->sum_version = strdup(version);
+            if (!r->sum_body) r->sum_status = OCW_SUM_FAILED;
+        }
+        free(body);
+        return r;
+    }
+    ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_OK, j->channel_id);
+    if (r) {
+        r->type = OCD_RES_SUMMARY_NEED; r->sum_start = start; r->sum_end = end; r->sum_tz = tz;
+        r->sum_scope = j->sum_scope;
+    }
+    return r;
+}

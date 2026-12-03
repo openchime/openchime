@@ -3,19 +3,19 @@
 How a voice call's audio works: the media path, the client audio engine, and
 acoustic echo cancellation. The feature — Calls home, invitations, ending,
 missed calls — and the end-to-end encryption are [CALLS.md](./CALLS.md). This is
-cross-referenced from ARCHITECTURE.md (ARCH-18, ARCH-28, ARCH-31, ARCH-73,
-ARCH-113), REQUIREMENTS.md (§6.2, REQ-150–152, REQ-301–306), PROTOCOL.md (§5.17),
-and CLIENT.md.
+cross-referenced from [ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-18, ARCH-28, ARCH-31, ARCH-73,
+ARCH-113), [REQUIREMENTS.md](../REQUIREMENTS.md) (§6.2, REQ-150–152, REQ-301–306), [PROTOCOL.md](./PROTOCOL.md) (§5.17),
+and [CLIENT.md](./CLIENT.md).
 
 **This document is audio only.** **Screenshare is [CALLS.md](./CALLS.md) §6**
 (REQ-161, ARCH-86/87) — it rides this same call, relay, and UDP path, and
 builds on the media transport, jitter buffer and device layer of §§2–4, and so
-do the cameras (CALLS.md §7, REQ-160).
+do the cameras ([CALLS.md](./CALLS.md) §7, REQ-160).
 
 **Two halves.** The daemon's signaling, its ephemeral call state and
-the UDP relay, which runs in the daemon's event loop (`daemon/relay.c`); the client's signaling and keys
-in the core (`client/core/callsig.c`, on the network thread); and the media
-engine (`client/core/call/`): capture through the echo canceller and speexdsp's
+the UDP relay, which runs in the daemon's event loop (`libs/openchimed/src/ocd/relay.c`); the client's signaling and keys
+in the core (`libs/ocapp/src/oca/callsig.c`, on the network thread); and the media
+engine (`libs/occall/src/occ/`): capture through the echo canceller and speexdsp's
 preprocessor, Opus, SFrame, the relay socket, a jitter buffer and decoder per
 sender, and the mixer. The Win32 client and the web client carry it (the browser, with no UDP, over its connection; §4); the TUI lists calls and shows their pages, but has no audio (§8).
 
@@ -23,8 +23,8 @@ sender, and the mixer. The Win32 client and the web client carry it (the browser
 
 ## 1. The model: a call and its participants
 
-A call is an object of its own (ARCH-73, CALLS.md §1), with a live roster of up
-to ten participants (`OC_CALL_MAX`). Only its invitees may join it; it lasts
+A call is an object of its own (ARCH-73, [CALLS.md](./CALLS.md) §1), with a live roster of up
+to ten participants (`OCD_CALL_MAX`). Only its invitees may join it; it lasts
 while one participant remains, or until its starter ends it; a dropped
 participant rejoins with a fresh `CALL_JOIN`.
 
@@ -36,7 +36,7 @@ no pairwise call model anywhere in the system, and none should be added.
 
 ARCH-18/73 forbid the server from decoding Opus, so the relay **forwards
 opaque payloads** rather than mixing them. The media framing makes this visible
-(`daemon/audio.h`):
+(`libs/openchimed/src/ocd/audio.h`):
 
 ```
 client → relay :  token ‖ seq(u16 BE) ‖ stream(u8) ‖ payload
@@ -44,11 +44,11 @@ relay  → client :  sender_user_id(u64 BE) ‖ seq(u16 BE) ‖ stream(u8) ‖ p
 ```
 
 `stream` is audio, a share or a camera: the one thing about a packet the relay
-reads, so it sends a camera only to those who take it (CALLS.md §5.4, §7).
+reads, so it sends a camera only to those who take it ([CALLS.md](./CALLS.md) §5.4, §7).
 
-The payload is an SFrame ciphertext (CALLS.md §5.4) — a typed plaintext: the
+The payload is an SFrame ciphertext ([CALLS.md](./CALLS.md) §5.4) — a typed plaintext: the
 Opus frame and its frame number, a mute state, or a shared screen's fragments and
-its viewers' requests (CALLS.md §6.5), encrypted under the sender's key for the
+its viewers' requests ([CALLS.md](./CALLS.md) §6.5), encrypted under the sender's key for the
 epoch — or empty, a keep-alive. The relay sees neither the audio nor who is
 speaking.
 
@@ -68,17 +68,17 @@ stream, and that mix is exactly the far-end reference the echo canceller needs
 ### 1.2 What the client does not have to build
 
 Already done, server-side: the SFU relay, roster maintenance and fan-out,
-per-join tokens, authorization against the call's invitees (CALLS.md §1), participant
+per-join tokens, authorization against the call's invitees ([CALLS.md](./CALLS.md) §1), participant
 drop on TCP disconnect, and the media-side silence timeout. NAT traversal also
 falls out of the existing design — the client sends an initial packet (empty
 payload allowed) so the relay learns its UDP source address, which creates the
 outbound mapping. An empty payload — a keepalive — is answered to its sender
 alone, so a client knows the relay can hear it.
 
-**The recording gate** (CALLS.md §8.4) is the engine's, beside mute: a device
+**The recording gate** ([CALLS.md](./CALLS.md) §8.4) is the engine's, beside mute: a device
 that comes into a call whose roster has the Recorder treats its microphone as
 muted and holds its camera until the frontend says the user acknowledged "This
-call is being recorded." (`oc_call_engine_ack_recording`); it lifts by itself if
+call is being recorded." (`occ_call_engine_ack_recording`); it lifts by itself if
 the recording stops. A device already in the call when recording starts is not
 held. The Recorder is, to the engine, one more peer its key is sealed to.
 
@@ -111,7 +111,7 @@ single cheapest lever on echo-canceller cost.
 Capture and playback are opened as **two devices**, and aligned through the
 playback reference: the device layer records every frame a playback device hands
 out against the media clock, and the canceller takes from it the frames played at
-the instant a capture frame was taken (§3.3, `oc_audio_reference`). A device's
+the instant a capture frame was taken (§3.3, `ocv_audio_reference`). A device's
 own **duplex mode** — both directions in one callback — would give that
 alignment by construction, which is why it is worth understanding what it does
 and does not buy.
@@ -166,7 +166,7 @@ decoupled but aligned through the reference, which is what the canceller needs.
 ## 3. The audio engine
 
 The engine owns **both directions**, independent of the network and of any
-frontend, on the device layer in `client/core/media/audio_dev.{c,h}` (§3.2).
+frontend, on the device layer in `libs/ocav/src/ocv/audio_dev.{c,h}` (§3.2).
 
 ### 3.1 The real-time contract
 
@@ -201,11 +201,11 @@ and WASAPI behind one API, with resampling so the engine can request
 **The device layer is one file over a backend seam.** What is the same
 everywhere -- the rings, the timestamps, the far-end reference, the
 microphone's one owner, the synthetic test devices -- is
-`client/core/media/audio_dev.c`; a backend (`audio_backend.h`) lists and opens
+`libs/ocav/src/ocv/audio_dev.c`; a backend (`audio_dev.priv.h`) lists and opens
 the devices and runs their callbacks, which hand samples to the device layer and
-do nothing else. miniaudio is the backend on the desktops (`audio_ma.c`, and the
+do nothing else. miniaudio is the backend on the desktops (`ocv/audio_dev.backend.native.c`, and the
 phones' when they come); the browser's is Web Audio
-(`client/gui/platform/web/audio_web.c`, WEB.md): an AudioContext per sample
+(`libs/ocav/src/ocv/audio_dev.backend.web.c`, [WEB.md](./WEB.md)): an AudioContext per sample
 rate, a microphone as a `getUserMedia` stream into an AudioWorklet node, a
 speaker as such a node into the destination, the node's process callback --
 this code on the browser's audio rendering thread -- moving samples between
@@ -217,7 +217,7 @@ a tab's sound anywhere, the system's on Chromium for Windows -- and absent
 where it gives none.
 
 **The device layer** is shared with video messages (ARCH-110):
-`client/core/media/audio_dev.{c,h}` enumerates capture and playback devices,
+`libs/ocav/src/ocv/audio_dev.{c,h}` enumerates capture and playback devices,
 opens either at a requested rate and channel count, and joins each device
 callback to its media thread with a lock-free single-producer ring. The callback
 never allocates, locks or does I/O; captured samples are stamped from the media
@@ -230,15 +230,15 @@ refuses the microphone as the operating system refuses a blocked one.
 
 **Voice input opens it too** (ARCH-112, [VOICE-INPUT.md](./VOICE-INPUT.md)), at
 16 kHz mono. The microphone has one owner: a second capture is refused
-(`OC_AUDIO_BUSY`), and joining a call stops voice input and closes the video
+(`OCV_AUDIO_BUSY`), and joining a call stops voice input and closes the video
 recorder. Voice input and the call engine share the playback reference — every playback device's
-output, mixed to mono at 16 kHz on the media clock (`oc_audio_reference`) — and
+output, mixed to mono at 16 kHz on the media clock (`ocv_audio_reference`) — and
 the processor seam of §3.3 with speexdsp (§6).
 
 ### 3.3 The processor seam
 
 Between capture and encode sits an **optional processor**, a vtable in the shape
-of `oc_blob_backend` (ARCH-70):
+of `ocd_blob_backend` (ARCH-70):
 
 ```c
 typedef struct {
@@ -248,7 +248,7 @@ typedef struct {
     /* Both directions, same frame, so a canceller can align them. */
     void  (*process)(void *p, int16_t *capture, const int16_t *playback,
                      int frame_samples);
-} oc_audio_processor;
+} ocv_audio_processor;
 ```
 
 The first implementation is a **no-op**, so the engine ships and is testable
@@ -259,13 +259,13 @@ The signature is the important part: `process` receives **both** the capture
 frame and the playback frame that was emitted at the same instant. A processor
 seam that only sees capture cannot ever host an echo canceller.
 
-There are three processors: `OC_PROCESSOR_NONE`; `OC_PROCESSOR_SPEEX`, speexdsp's
+There are three processors: `ocv_processor_none`; `ocv_processor_speex`, speexdsp's
 linear canceller, which voice input runs at 16 kHz (ARCH-112); and
-`OC_PROCESSOR_SPEEX_48K`, for full-band audio — a screen recording's microphone
-against the computer's sound (VIDEO-MESSAGES.md §4.2) — which runs the 16 kHz
+`ocv_processor_speex_48k`, for full-band audio — a screen recording's microphone
+against the computer's sound ([VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §4.2) — which runs the 16 kHz
 canceller on the band below 7 kHz and takes the echo it finds out of the 48 kHz
 microphone, 1 ms late for its filters. The computer's own sound comes from the
-device layer's **loopback** device (`oc_audio_loopback_open`), which captures what
+device layer's **loopback** device (`ocv_audio_loopback_open`), which captures what
 an output device plays and writes the stretches where nothing played as silence,
 so its samples stay on the media clock.
 
@@ -282,7 +282,7 @@ speaking is judged by level. Opus encodes it: VoIP mode,
 16 kHz, 24 kbit/s VBR, with **in-band FEC**, a packet-loss hint taken from the
 loss the others' packets show, and **DTX**, so a packet of two bytes or fewer —
 silence the encoder need not have sent — is not sent. What is sent is the audio
-type, the frame number and the Opus packet, encrypted as one SFrame (CALLS.md §5.4), behind
+type, the frame number and the Opus packet, encrypted as one SFrame ([CALLS.md](./CALLS.md) §5.4), behind
 `token ‖ seq ‖ stream` to the relay. A muted client sends no audio, only, once a second,
 an encrypted packet saying it is muted; and every client sends an empty
 **keep-alive** at least every 5 s, so the relay's 20 s silence sweep takes only
@@ -322,7 +322,7 @@ all carries the call's audio over its TCP connection instead of leaving.
 When the relay is reached through a UDP proxy that serves several workspaces
 from one address, clients reach it at the proxy's port rather than its own, and
 the proxy tells workspaces apart by the packet alone. Two managed-box settings
-cover this (CONFIG.md "A managed box"):
+cover this ([CONFIG.md](./CONFIG.md) "A managed box"):
 `OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT` names the port `CALL_JOINED` gives out,
 and `OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX` puts up to 16 fixed bytes in front of
 every token's 16 random ones, for the proxy to route by. Both are off by
@@ -337,7 +337,7 @@ of it passes the relay's port. The relay's UDP port is the protocol's
 
 **When UDP does not get through.** The daemon also advertises `calls-tcp`, and a
 client whose network passes no UDP to the relay sends and receives its media over
-its connection instead (`CALL_MEDIA`, PROTOCOL.md §5.17). A call starts on UDP,
+its connection instead (`CALL_MEDIA`, [PROTOCOL.md](./PROTOCOL.md) §5.17). A call starts on UDP,
 sending a keepalive every second until the relay answers — its echo of the
 keepalive, or anyone speaking. With no answer in 3 s, or none for 12 s mid-call,
 the engine moves to the connection; there it still sends a UDP keepalive every
@@ -355,11 +355,11 @@ over UDP, and on an ordinary one the same.
 **Receive.** Demultiplex on `sender_user_id`; drop a packet whose SFrame KID is
 not a key that sender gave, that fails authentication, or that the replay window
 has seen; route audio to that sender's jitter buffer by frame number, and a
-shared screen's packets to the share's reassembly (CALLS.md §6.5). Loss is
+shared screen's packets to the share's reassembly ([CALLS.md](./CALLS.md) §6.5). Loss is
 counted from gaps in the authenticated SFrame counter — a gap in frame numbers
 alone may be DTX.
 
-**Jitter buffer**, one per sender (`client/core/call/jitter.c`): ordered by frame
+**Jitter buffer**, one per sender (`libs/occall/src/occ/jitter.c`): ordered by frame
 number, duplicates dropped. Its **target delay adapts**: the 95th percentile of
 how late packets arrive relative to the earliest over the last two seconds, plus
 a frame, between 40 and 240 ms. It reaches the target by waiting — at the start
@@ -368,7 +368,7 @@ delay back only by skipping a frame while nothing is being said, so speech is
 never cut to catch up. A lost frame whose successor has arrived is rebuilt from
 the successor's **FEC**; otherwise **Opus PLC** (`opus_decode` with no payload)
 conceals up to three frames, then there is silence until the next packet, which
-starts a new talk spurt. `tests/test_call_media.c` holds it to that on a simulated
+starts a new talk spurt. `tests/test/call_media.c` holds it to that on a simulated
 network.
 
 **Mixing.** The playout thread runs on the speaker's clock — it keeps 60 ms queued
@@ -383,17 +383,17 @@ heard: the server cannot know, since it never decodes.
 
 ## 5. Call signaling in the app-core
 
-Signaling is ordinary protocol work on the network thread (`client/core/callsig.c`):
-`OC_CMD_CALL_JOIN/INVITE/LEAVE/DECLINE/END/SHARE` out, and `CALL_JOINED`, `CALL_ROSTER`,
+Signaling is ordinary protocol work on the network thread (`libs/ocapp/src/oca/callsig.c`):
+`OCA_CMD_CALL_JOIN/INVITE/LEAVE/DECLINE/END/SHARE` out, and `CALL_JOINED`, `CALL_ROSTER`,
 `CALL_STATE`, `CALL_KEY_FOR` and `CALL_MEDIA` in. It keeps the device key, makes and seals the
-media key on every epoch and opens the others' (CALLS.md §5), and folds the call
-into the model as `OC_EV_CALL_*`: Calls home's list, the call this client
+media key on every epoch and opens the others' ([CALLS.md](./CALLS.md) §5), and folds the call
+into the model as `OCA_EV_CALL_*`: Calls home's list, the call this client
 is in, a refusal. The media endpoint, the token and every key go to the engine
-through the **`oc_call_media` seam** — start, roster, the key to send with, a
+through the **`occ_call_media` seam** — start, roster, the key to send with, a
 sender's key, stop, who is sharing, the connection transport, a lost path — and
 never reach a frontend. The seam is why the core links
 no codec: the TUI builds without the engine, and a frontend that does calls plugs
-it in with `oc_client_set_call_media`.
+it in with `oca_client_set_call_media`.
 
 ## 6. Acoustic echo cancellation
 
@@ -449,7 +449,7 @@ converges to nothing.
 The playback reference makes this tractable: every frame a playback device
 hands out is stamped on the media clock, and the canceller takes the frames
 played at the instant each capture frame was taken (§3.3,
-`oc_audio_reference`). It must not guess.
+`ocv_audio_reference`). It must not guess.
 
 ### 6.4 Measuring it: the ERLE harness
 
@@ -476,7 +476,7 @@ Extending it costs little and buys a lot:
 Most homegrown echo cancellation is unverified precisely because this step is
 skipped.
 
-**The harness** (`tests/test_voice.c`). speexdsp's linear canceller at
+**The harness** (`tests/test/voice.c`). speexdsp's linear canceller at
 16 kHz, 20 ms frames and a 300 ms echo path, against a synthetic room: a direct
 path 30 ms late and a decaying tail:
 
@@ -485,7 +485,7 @@ path 30 ms late and a decaying tail:
 | Converged | 22.5 dB ERLE |
 | Far end resampled 100 ppm fast | 15.5 dB ERLE — re-converges |
 | Double-talk | 16.7 dB of echo removed; output correlates 0.91 with the near-end voice |
-| The same rooms at 48 kHz, on the 16 kHz band (`OC_PROCESSOR_SPEEX_48K`) | 22.1 dB converged; 16.6 dB in double-talk, voice correlating 0.91 — against 23.2 dB, 15.1 dB and 0.87 for speexdsp run directly at 48 kHz (a one-off run of the same rooms; the harness does not measure that case) |
+| The same rooms at 48 kHz, on the 16 kHz band (`ocv_processor_speex_48k`) | 22.1 dB converged; 16.6 dB in double-talk, voice correlating 0.91 — against 23.2 dB, 15.1 dB and 0.87 for speexdsp run directly at 48 kHz (a one-off run of the same rooms; the harness does not measure that case) |
 
 speexdsp's **residual-echo suppressor is left off**: in the same double-talk it
 cut the near-end voice to a correlation of 0.05. The linear filter alone keeps the
@@ -502,19 +502,19 @@ switch.
 
 | Piece | Where |
 |---|---|
-| Device layer, playback reference, processor seam, canceller | `client/core/media/` (ARCH-110/112) |
-| Opus at 16 kHz with FEC, DTX and concealment | `client/core/media/opus.c` |
-| Signaling, device key, media keys | `client/core/callsig.c`, `client/core/store.c` |
-| Engine: capture, preprocessor, SFrame, socket, jitter buffers, mixer | `client/core/call/` |
-| HPKE and SFrame | `shared/e2e_hpke.c`, `shared/e2e_sframe.c` |
-| Call state, invitations, keys forwarded, missed calls | `daemon/netloop.c`, `daemon/dbwriter.c` |
-| Relay | `daemon/relay.c`, driven by `daemon/netloop.c` |
-| Calls home, call page, call view, strip, toasts, keys | `client/gui/app/app.c` |
+| Device layer, playback reference, processor seam, canceller | `libs/ocav/src/ocv/` (ARCH-110/112) |
+| Opus at 16 kHz with FEC, DTX and concealment | `libs/ocmedia/src/ocm/codec.opus.c` |
+| Signaling, device key, media keys | `libs/ocapp/src/oca/callsig.c`, `libs/ocapp/src/oca/store.c` |
+| Engine: capture, preprocessor, SFrame, socket, jitter buffers, mixer | `libs/occall/src/occ/` |
+| HPKE and SFrame | `libs/occrypt/src/ocx/hpke.c`, `libs/occrypt/src/ocx/sframe.c` |
+| Call state, invitations, keys forwarded, missed calls | `libs/openchimed/src/ocd/netloop.calls.c`, `libs/openchimed/src/ocd/dbwriter.calls.c` |
+| Relay | `libs/openchimed/src/ocd/relay.c`, driven by `libs/openchimed/src/ocd/netloop.calls.c` |
+| Calls home, call page, call view, strip, toasts, keys | `libs/ocgui/src/ocg/calls.c` |
 
 ## 8. TUI surface
 
 The TUI joins no calls: it links the core without the engine. It lists them —
-**Calls** in the launcher, the history, and a call's page and chat (CALLS.md §2). **There are no slash commands** (ARCH-83), so if it gains joining a call, joining
+**Calls** in the launcher, the history, and a call's page and chat ([CALLS.md](./CALLS.md) §2). **There are no slash commands** (ARCH-83), so if it gains joining a call, joining
 and leaving are actions in the Ctrl+K command palette and the channel action
 menu, the roster renders in the Members panel with speaking and muted marks, mute
 is a key binding rather than a menu item — it is used mid-sentence — and
@@ -526,7 +526,7 @@ sidesteps echo entirely while held.
 - **Recording** is made by a participant the daemon runs, the Recorder, since
   nothing else can hear the call (ARCH-113, ARCH-136): it is in the call only
   while someone records it, and everyone in the call is shown that it is
-  (CALLS.md §8). This engine sees it as one more peer its key is sealed to (§1.2).
+  ([CALLS.md](./CALLS.md) §8). This engine sees it as one more peer its key is sealed to (§1.2).
 - **IPv6.** A client reaches the relay over IPv4 when the workspace's host has
   an IPv4 address, even where IPv6 would also work (§4); a client whose only
   path to such a host is IPv6 is not heard over UDP.

@@ -34,7 +34,7 @@ Decided: there are two types, defined by the same manifest (§3).
 Both see the same methods, the same events and the same payloads, so an app
 can move from one type to the other without being rewritten.
 
-Agents (MCP.md §3.1) are not apps, but they share the principal (§2), the
+Agents ([MCP.md](../details/MCP.md) §3.1) are not apps, but they share the principal (§2), the
 scopes (§4) and the Web API.
 
 ## 2. The principal
@@ -43,7 +43,7 @@ Decided:
 
 - **A bot is a `users` row of kind `bot`**, beside the `agent` kind of the MCP
   design (ARCH-120, ARCH-123). The `users.kind` column already allows both
-  (SCHEMA.md, migration 0071). A bot is not a person: it takes no seat in the
+  ([SCHEMA.md](../details/SCHEMA.md), migration 0071). A bot is not a person: it takes no seat in the
   registered-user cap, cannot sign in to a client, and is never in a DM it was
   not added to by its install.
 - **One hashed token store for both kinds.** A token is 32 random bytes, shown
@@ -66,7 +66,7 @@ Decided:
 `U` for a person, bot or agent (`U42`), `C` for a channel (`C7`), `D` for a DM
 (`D9`). A message's id is its `ts`, and a reply's parent is its `thread_ts`.
 The same form is used in the Web API, in every event payload, and inside
-`<@ID>` mentions (`<@U42>`, MARKDOWN.md).
+`<@ID>` mentions (`<@U42>`, [MARKDOWN.md](../details/MARKDOWN.md)).
 
 ## 3. The manifest
 
@@ -198,7 +198,7 @@ scope is not available to apps in the first release.
 `oauth.v2.access` need no scope. `app_uninstalled` and `tokens_revoked` are
 always delivered.
 
-Encrypted DMs (PRIVATE-DM.md) are never readable by an app, under any scope:
+Encrypted DMs ([PRIVATE-DM.md](../details/PRIVATE-DM.md)) are never readable by an app, under any scope:
 the daemon cannot read them.
 
 ## 5. Events
@@ -348,7 +348,7 @@ Decided:
   UI is written against.
 - **Every block has a defined text form**, so the TUI loses no app function: a
   button is a numbered choice, a select a list to pick from, an input a
-  prompt. The forms are to be written down in TUIKIT.md with the first
+  prompt. The forms are to be written down in [TUIKIT.md](../details/TUIKIT.md) with the first
   release that draws blocks.
 - **An unsupported block falls back to its text**: its `text` field, or a line
   saying what it is.
@@ -396,7 +396,7 @@ Decided:
   Public listing (§12).
 - **The daemon trusts** three kinds of key:
   - the project's key, built into the daemon;
-  - its own `server_identity` key (SCHEMA.md, migration 0008), through a
+  - its own `server_identity` key ([SCHEMA.md](../details/SCHEMA.md), migration 0008), through a
     signing command in the daemon binary, so possession of the host is the
     authority to sign for it, as with an SSH host key;
   - **delegate keys** an admin adds, for sideloaded apps signed by a build
@@ -410,7 +410,7 @@ Decided:
 
 Proposed: the signing command is `openchimed --sign-app <package>`, run on the
 host; and delegate keys are a daemon setting listing Ed25519 public keys in
-base64, added to CONFIG.md's registry when it is built.
+base64, added to [CONFIG.md](../details/CONFIG.md)'s registry when it is built.
 
 ## 9. Install, update and uninstall
 
@@ -433,7 +433,7 @@ Decided:
 
 Decided, for a service that hosts the app itself (an automation platform, say):
 the service sends an owner or admin to the workspace's authorize page; they
-sign in as they always do (AUTH.md §8.10), see what the app asks for, and
+sign in as they always do ([AUTH.md](../details/AUTH.md) §8.10), see what the app asks for, and
 approve; the service exchanges the code at `oauth.v2.access` for the install's
 bot token. The answer carries `access_token`, `token_type`, `scope`,
 `bot_user_id`, `app_id`, `team.id`, `enterprise`, `is_enterprise_install` and
@@ -475,10 +475,10 @@ the daemon sees only what a catalog offers it (§12).
 ### 10.1 Where it runs
 
 Decided: in-workspace apps run **inside the daemon's process**, on QuickJS
-(quickjs-ng, pinned at 0.18.0, recorded in VENDORS.md), as one binary and one
+(quickjs-ng, pinned at 0.18.0, recorded in [VENDORS.md](../details/VENDORS.md)), as one binary and one
 process (ARCH-28) with no containers (ARCH-36). The protection comes from the
 sandbox (§10.2), not from a separate process. The measurements behind this are
-in `docs/plans/QUICKJS.md`.
+in [`docs/plans/QUICKJS.md`](./QUICKJS.md).
 
 - **One QuickJS runtime per app**, since the memory cap, the stack cap and the
   interrupt handler are set per runtime, and contexts in one runtime share a

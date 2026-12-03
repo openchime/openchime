@@ -21,7 +21,7 @@ architectural concern and is tracked here** — the two deployment models
 (self-hosted and managed, ARCH-76) and the services a self-hosted box turns on determine
 what a given deployment does and does not do, so requirements state which
 models they apply to. Pricing and go-to-market decisions remain out of scope
-and are not tracked in this repository; licensing is LICENSING.md's. Technical design decisions —
+and are not tracked in this repository; licensing is [docs/details/LICENSING.md](./details/LICENSING.md)'s. Technical design decisions —
 *how* a requirement below has been implemented — live in
 [ARCHITECTURE.md](./ARCHITECTURE.md) and are cross-referenced by `ARCH-N` id
 where one exists.
@@ -145,9 +145,9 @@ where one exists.
   together. Through every source the login has been a client-driven browser flow using
   platform-native auth session APIs — `ASWebAuthenticationSession` on iOS/macOS,
   a loopback redirect on desktop — with PKCE; for local accounts, on the
-  daemon's own sign-in pages (AUTH.md §8.10), and from a terminal with no
+  daemon's own sign-in pages ([AUTH.md](./details/AUTH.md) §8.10), and from a terminal with no
   browser of its own, by a device code entered on those pages from any device
-  (AUTH.md §8.11). The daemon has advertised its
+  ([AUTH.md](./details/AUTH.md) §8.11). The daemon has advertised its
   enabled sources to the client before authentication.
 - **REQ-021.** The system has supported OIDC login against Microsoft Entra
   ID and Google Workspace as identity providers. For relay sign-ins, provider
@@ -174,9 +174,9 @@ where one exists.
   client has collected a password: signing in, signing up with an invitation and
   changing a password have happened on the daemon's own pages, in the browser,
   and a sign-in has ended with the client holding an ID token the daemon signed
-  (AUTH.md §8.10). An owner or admin has been able to reset a local account's
+  ([AUTH.md](./details/AUTH.md) §8.10). An owner or admin has been able to reset a local account's
   password by a one-time link, good for a day and spent once, optionally clearing
-  its second step (AUTH.md §2). This mode has required no external identity
+  its second step ([AUTH.md](./details/AUTH.md) §2). This mode has required no external identity
   provider and has functioned air-gapped.
 - **REQ-025.** For a relay sign-in (REQ-020) the maintainer's central service has held the
   provider app credentials and re-issued a workspace-scoped identity token that
@@ -211,7 +211,7 @@ where one exists.
   Two consequences follow. An RFP requiring SAML 2.0 disqualifies this system
   outright. And the relay is not equivalent to their SSO: it costs a self-hoster
   a login-time dependency on the project and gives the project visibility into
-  who signs in to which workspace (AUTH.md §3.4). The direct connection is what
+  who signs in to which workspace ([AUTH.md](./details/AUTH.md) §3.4). The direct connection is what
   removes both.
 - **REQ-028.** In a deployment using OIDC — brokered or direct — an identity the
   workspace has not seen has joined only when its operator allowed it: by a
@@ -297,7 +297,7 @@ where one exists.
 - **REQ-034.** Each channel has carried an optional human-set **topic/
   description** — a short line shown in the channel header — set by a channel
   member. It is metadata on the channel, distinct from the channel name
-  (ARCH-93, PROTOCOL.md §5.7a).
+  (ARCH-93, [PROTOCOL.md](./details/PROTOCOL.md) §5.7a).
 
   Beside the topic, a channel has also carried a **long-form description** — its
   purpose, its norms, the links it keeps coming back to — which the one header
@@ -311,10 +311,10 @@ where one exists.
   been restorable. Archiving (reversible) is distinct from deletion, which is not
   offered for channels holding history. Read-only has held for **every** writer,
   the incoming webhook included; a member has kept an archived channel in their
-  list, and the way back (ARCH-93, PROTOCOL.md §5.7a).
+  list, and the way back (ARCH-93, [PROTOCOL.md](./details/PROTOCOL.md) §5.7a).
 - **REQ-036a.** A channel's **visibility has been changeable** by an owner/admin —
   public to private and back — without touching its membership or its history.
-  **Mechanism (ARCH-93):** two ops (`OC_CHUP_PRIVATE` / `OC_CHUP_PUBLIC`)
+  **Mechanism (ARCH-93):** two ops (`OCW_CHUP_PRIVATE` / `OCW_CHUP_PUBLIC`)
   rather than one toggle, so the request names a target state and two admins acting
   at once cannot flip it twice. No membership surgery in either direction: read
   access is already `is_public=1 OR is_member`, so **private** pins the audience to
@@ -460,7 +460,7 @@ where one exists.
   reactions, its pins, and **its attachments**. For two minutes the person who
   deleted a message has been able to **restore** it, body, files and reactions
   back in place (files the storage sweep has already reclaimed excepted;
-  PROTOCOL.md `RESTORE`, SCHEMA.md migration 0052, PRIVATE-DM.md for an
+  [PROTOCOL.md](./details/PROTOCOL.md) `RESTORE`, [SCHEMA.md](./details/SCHEMA.md) migration 0052, [PRIVATE-DM.md](./details/PRIVATE-DM.md) for an
   encrypted DM, ARCH-78).
 
 - **REQ-053.** Full message history has had no retention cutoff or paid-tier
@@ -468,13 +468,13 @@ where one exists.
 - **REQ-054.** A message body has been capped at approximately 64KB
   (ARCH-30). Attachment bytes (REQ-140) are exempt from this cap: they are
   chunked across many frames (ARCH-69) and bounded instead by
-  `OC_MAX_ATTACHMENT_SIZE` (200 MiB, a constant); each individual chunk still fits one frame.
+  `OCW_MAX_ATTACHMENT_SIZE` (200 MiB, a constant); each individual chunk still fits one frame.
 - **REQ-055.** A user has been able to open a direct-message conversation with
   **themselves** — a private personal space ("notes to self" / saved messages) —
   realized as a single-participant DM. Like any DM it has been idempotent (a
   second open returned the existing self-DM), members-only, and reached through
   the ordinary messaging path; the daemon has not treated a self-target as an
-  error (PROTOCOL.md §5.12, ARCH-50).
+  error ([PROTOCOL.md](./details/PROTOCOL.md) §5.12, ARCH-50).
 - **REQ-056.** A **group direct message** among three or more users has been
   supported as a first-class conversation distinct from a named channel — a
   participant-defined, unnamed DM any participant could post to but not rename or
@@ -568,7 +568,7 @@ where one exists.
   each parent channel. A reply has optionally also been **posted to the channel's
   main scroll** rather than only the thread: one message, stored once with a flag
   and never copied, shown in both places, counted once in the channel's unread
-  and notifying once (PROTOCOL.md §5.10, SCHEMA.md §3bl).
+  and notifying once ([PROTOCOL.md](./details/PROTOCOL.md) §5.10, [SCHEMA.md](./details/SCHEMA.md) §3bl).
 - **REQ-282.** A user has been able to **follow every thread in a chosen channel
   or DM** — a per-conversation setting distinct from following one thread
   (REQ-062) — so that every new thread started there, and every reply within it,
@@ -768,7 +768,7 @@ where one exists.
   schedule (REQ-136) and the transient pause (REQ-278). A sender wants the fact,
   and which mechanism produced it is not their business.
 
-  The schedule half is evaluated through the shared `oc_notify_quiet`, the same
+  The schedule half is evaluated through the shared `oct_notify_quiet`, the same
   rule the push path decides delivery with, so a colleague's badge and a phone's
   silence cannot disagree. Both halves are held in the net thread's memory, which
   has no database of its own (ARCH-67) — and are re-announced by its maintenance
@@ -815,7 +815,7 @@ where one exists.
 - **REQ-134.** Each user has had a **global (workspace-default) notification
   level** — all / mentions / none — applying to every channel lacking an explicit
   per-channel override (REQ-130), so a user has not had to set each channel
-  individually. Where a per-channel level was set, it has won (ARCH-72, SCHEMA.md
+  individually. Where a per-channel level was set, it has won (ARCH-72, [SCHEMA.md](./details/SCHEMA.md)
   migration 0028).
 - **REQ-135.** A user has been able to define **keyword (highlight-word)
   notifications** — terms that notify them regardless of a channel's level
@@ -846,7 +846,7 @@ where one exists.
   keywords one per row in `notify_keywords`, priority people as a
   relation in `priority_people`, and a hit written into `mentions` with its own
   kind — so the push query, the activity feed and the reader's highlight all keep
-  working unchanged. Matched by `shared/mention.c`, never by SQL.
+  working unchanged. Matched by `libs/octext/src/oct/mention.c`, never by SQL.
 - **REQ-136.** A user has been able to configure a **recurring notification
   schedule**: notifications allowed **Every day**, **Weekdays**, or **Custom** —
   Custom carrying an independent start and end time **per day of the week** —
@@ -910,7 +910,7 @@ where one exists.
   do-not-disturb any sender can pierce is a weaker promise than the words
   suggest, and the legitimate need behind it is already served from the right
   side by the VIP list. Recorded here so the difference from Slack is a choice
-  rather than an omission (ARCH-72; SCHEMA.md `dnd_until_ms`).
+  rather than an omission (ARCH-72; [SCHEMA.md](./details/SCHEMA.md) `dnd_until_ms`).
 - **REQ-279.** A workspace has had **default do-not-disturb hours**, set in
   its configuration (ARCH-127), applying to members who have not
   configured their own, and **any member has been able to override them** with
@@ -950,7 +950,7 @@ where one exists.
   conversation, the person's messages still shown. Like a conversation's mute it
   is absolute, a priority person (REQ-135) included, and it is the user's alone:
   the muted person is not told, and nothing of theirs changes for anyone else
-  (SCHEMA.md §3bp).
+  ([SCHEMA.md](./details/SCHEMA.md) §3bp).
 - **REQ-386.** A user has been able to **block a person**, and to say **who may
   start a direct conversation with them** — anyone, or nobody. A blocked person
   has been unable to open a DM or group DM naming the blocker; in a conversation
@@ -959,19 +959,19 @@ where one exists.
   pins, files and counts — and lifting the block has not brought it back. The
   person blocked is never told. Channels are untouched: there, muting the person
   (REQ-385) is the tool. Placing and lifting a block are audited in the
-  moderation family, and an owner or admin may list blocks (SCHEMA.md §3br,
-  PROTOCOL.md §5.20).
+  moderation family, and an owner or admin may list blocks ([SCHEMA.md](./details/SCHEMA.md) §3br,
+  [PROTOCOL.md](./details/PROTOCOL.md) §5.20).
 - **REQ-138.** A client has surfaced **OS-native desktop notifications** (a system
   toast) for messages due under the user's notification settings (REQ-130/134),
   with a content-preview toggle, plus optional **notification sounds and unread
   badges** on the app icon. These are per-client rendering of the server's notify
   decision (ARCH-72), not a new server surface. **On Win32:** toasts and
-  tray balloons gated by the shared notify evaluator (`shared/notify.c`,
+  tray balloons gated by the shared notify evaluator (`libs/octext/src/oct/notify.c`,
   REQ-281), a taskbar overlay **unread badge**, and a taskbar **flash** on
   notification (REQ-286).
 
   On Win32 the delivery chain, close and hide behaviour and toast actions are
-  specified in CLIENT.md §8 ("Badges, and notifications that leave when read").
+  specified in [CLIENT.md](./details/CLIENT.md) §8 ("Badges, and notifications that leave when read").
 
   **Sounds have been per event type, not one sound for everything** — a distinct,
   user-chosen sound for a new message, a priority-person message (REQ-135), a
@@ -1114,8 +1114,8 @@ where one exists.
 - **REQ-281.** The decision *whether to notify a given user about a given
   message* has been made in **exactly one evaluator**, with a **documented
   precedence order**, and covered by a **truth table** rather than case-by-case
-  tests. **The evaluator is** `shared/notify.c` (`oc_notify_decide`, with
-  `oc_notify_quiet` for the schedule), which states the precedence — own message never;
+  tests. **The evaluator is** `libs/octext/src/oct/notify.c` (`oct_notify_decide`, with
+  `oct_notify_quiet` for the schedule), which states the precedence — own message never;
   mute is absolute, and so is a person the reader muted (REQ-385), even a
   priority person; a priority person pierces everything else; then the schedule
   and the pause; then the level, with keywords part of *mentions*. Every input
@@ -1130,7 +1130,7 @@ where one exists.
   notified anyway. Two properties make the order testable rather than merely
   written down. First, the evaluator is **pure** — inputs in, a decision out, no
   I/O — so the truth table is a unit test with no daemon, matching how
-  `shared/mention.c` and `shared/searchq.c` are already shared and tested.
+  `libs/octext/src/oct/mention.c` and `libs/octext/src/oct/searchq.c` are already shared and tested.
   Second, it must be the **single** implementation both the push worker and
   every client consult, for the same reason ARCH-89 gives for the mention
   scanner: two copies of a notify rule will disagree, and the disagreement will
@@ -1219,9 +1219,9 @@ where one exists.
   OpenChime has shipped **no object-storage server of its own** in any
   deployment model: where S3 is used the daemon has been purely a *client* of a
   service the operator provides. Bytes are **proxied through the daemon** over the
-  existing TLS connection in chunks (ARCH-69, PROTOCOL.md §5.14); the
+  existing TLS connection in chunks (ARCH-69, [PROTOCOL.md](./details/PROTOCOL.md) §5.14); the
   blob lands in object storage behind a swappable adapter (ARCH-70) while only a
-  pointer + metadata row is stored in SQLite (SCHEMA.md migration 0009). An
+  pointer + metadata row is stored in SQLite ([SCHEMA.md](./details/SCHEMA.md) migration 0009). An
   attachment is published by referencing it from a message, so it rides the one
   message model through delivery, backfill, threads, and DMs. A file has been
   attachable by picking it, dropping it on the window, or **pasting** it: copied
@@ -1246,8 +1246,8 @@ where one exists.
 - **REQ-143.** A user has been able to browse a channel's **files** — a view
   listing the attachments shared in a channel (and, per-user, files they shared or
   that were shared with them) — building on the attachment metadata already
-  stored (REQ-140, SCHEMA.md migration 0009). A channel with thousands of files
-  has been browsable past the first page (ARCH-91, PROTOCOL.md `LIST_FILES`).
+  stored (REQ-140, [SCHEMA.md](./details/SCHEMA.md) migration 0009). A channel with thousands of files
+  has been browsable past the first page (ARCH-91, [PROTOCOL.md](./details/PROTOCOL.md) `LIST_FILES`).
 - **REQ-390.** The daemon has made **previews** of an uploaded JPEG, PNG or WebP,
   once, when its upload finished: an **inline** rung for the timeline and an
   **expanded** rung for the image viewer, each scaled down with its aspect kept
@@ -1256,7 +1256,7 @@ where one exists.
   small has had **no preview**, the original being as cheap to send. An animated
   GIF has never been previewed, only shown at a capped size; a HEIC, an animated
   PNG or WebP, and any other type have passed through unpreviewed. A client has
-  asked for the rung matching the size it draws an image at (PROTOCOL.md
+  asked for the rung matching the size it draws an image at ([PROTOCOL.md](./details/PROTOCOL.md)
   §5.14f), so a channel of photos has rendered without its originals being
   downloaded.
 - **REQ-391.** Making a preview has been **bounded four ways**, none of which can be
@@ -1272,7 +1272,7 @@ where one exists.
   attachment's bytes went. A client that finds a rung missing has shown the
   original instead, saying nothing of it.
 - **REQ-393.** An operator has been able to turn previews off, and to set each
-  rung's size and the decode's byte cap, pixel cap and time limit (CONFIG.md,
+  rung's size and the decode's byte cap, pixel cap and time limit ([CONFIG.md](./details/CONFIG.md),
   `OPENCHIME_IMAGE_PREVIEWS` and the `OPENCHIME_PREVIEW_*` settings). Turned off,
   no previews have been made and every image has been sent whole; previews already
   made have still been served.
@@ -1331,7 +1331,7 @@ where one exists.
   it runs, its page after. A call the user was asked to and missed has been
   listed as **missed** in their history; missed-call lines stored before have
   still read as they did.
-- **REQ-305.** A call has held at most **ten** people (`OC_CALL_MAX`); a join
+- **REQ-305.** A call has held at most **ten** people (`OCD_CALL_MAX`); a join
   or invitation past it has been refused as full. The Recorder has not counted.
 - **REQ-306.** A call has been **end-to-end encrypted** unless a participant
   records it: the daemon, the relay and the network have carried audio only the
@@ -1376,7 +1376,7 @@ where one exists.
   encoded payload opaquely exactly as it forwards Opus, inside the call's
   end-to-end encryption, so no server-side codec has existed and no transcoding
   has been possible. Consequently **all clients have spoken one mandatory codec —
-  VP9 via libvpx (ARCH-87)** — negotiated on the wire (PROTOCOL.md §5.17) rather
+  VP9 via libvpx (ARCH-87)** — negotiated on the wire ([PROTOCOL.md](./details/PROTOCOL.md) §5.17) rather
   than chosen per frontend. Lost packets have been asked for again and a keyframe
   requested when a picture could not be recovered; the bitrate has followed what
   the viewers receive, within a ceiling of 2.5 Mbit/s; sharing has been part of
@@ -1407,7 +1407,7 @@ where one exists.
   is a source behind the same interface** — on Windows, Windows.Graphics.Capture —
   so the camera box is composited and the result encoded exactly as a camera is.
   Microphone, speaker and the computer's own sound have gone through the audio
-  device layer the call client uses (REQ-151, AUDIO.md §3.2).
+  device layer the call client uses (REQ-151, [AUDIO.md](./details/AUDIO.md) §3.2).
 - **REQ-164.** A video message has been stored as **VP9 video and
   Opus audio in MP4**, encoded in the client (ARCH-110). The daemon has decoded and
   encoded none of it and treats the file as an ordinary attachment (REQ-140) with media
@@ -1575,7 +1575,7 @@ where one exists.
 *Design: [PRIVATE-DM.md](./details/PRIVATE-DM.md).*
 
 - **REQ-314.** Two people have been able to talk in an **encrypted DM**, end to end
-  encrypted between one device of each (PRIVATE-DM.md, ARCH-118), started from New
+  encrypted between one device of each ([PRIVATE-DM.md](./details/PRIVATE-DM.md), ARCH-118), started from New
   message with "End-to-end encrypted" ticked and shown as a DM marked with a lock:
   the daemon has carried and stored its messages as ciphertext and never been able to
   read them, every message has had its own key, nothing readable of it has been kept
@@ -1736,7 +1736,7 @@ where one exists.
   agent has read and posted only in the channels it has been added to, and only
   as far as the scopes an owner or admin chose for its token allow (the app
   platform's catalog, REQ-378). An agent has **not counted against the
-  registered-user cap** (AUTH.md §2), and every member surface that lists or
+  registered-user cap** ([AUTH.md](./details/AUTH.md) §2), and every member surface that lists or
   names one has marked it as an agent.
 - **REQ-322.** An agent has authenticated with a **bearer token the daemon
   minted**: random, shown once when an owner or admin creates it, stored only
@@ -1751,7 +1751,7 @@ where one exists.
   workspace who writes in through the embeddable widget. Its **membership has
   been its only authority**, and it has reached nothing but its own
   conversation. A visitor has **not counted against the registered-user cap**
-  (AUTH.md §2), which has counted people only. It has been absent from the
+  ([AUTH.md](./details/AUTH.md) §2), which has counted people only. It has been absent from the
   directory and roster (REQ-289), and from presence and typing. Nobody has been
   able to open a DM or group DM with it, invite it to a channel or add it to a
   user group, and it has opened, joined and invited nothing itself. A refusal
@@ -1853,7 +1853,7 @@ where one exists.
   **multi-factor authentication** — a second step (TOTP or a passkey, with
   one-time recovery codes) required after the password check, which the operator
   sets off, optional (the default) or required with `OPENCHIME_MFA` (ARCH-59,
-  AUTH.md §8.6) — so a compromised password alone has not granted a session. A
+  [AUTH.md](./details/AUTH.md) §8.6) — so a compromised password alone has not granted a session. A
   provider sign-in (relay or direct, REQ-020) has inherited whatever MFA the
   provider enforced, so this requirement targets local accounts.
 
@@ -1862,8 +1862,8 @@ where one exists.
 - **REQ-190.** The daemon has rate-limited message-send frequency
   per-connection, rejecting excess sends with a distinct error rather than
   silently dropping them. **Mechanism:** a fixed-window counter in the net loop —
-  **30 sends per 3 s per connection** (`OC_SEND_RATE_MAX` in
-  `daemon/config.h`, `OC_SEND_RATE_WINDOW_MS` in `daemon/netloop.c`) — over the limit returns the
+  **30 sends per 3 s per connection** (`OCD_SEND_RATE_MAX` in
+  `libs/openchimed/src/ocd/config.h`, `SEND_RATE_WINDOW_MS` in `libs/openchimed/src/ocd/netloop.priv.h`) — over the limit returns the
   non-fatal `SEND_RATE_LIMITED` (3004). A fixed window rather than a token bucket
   because the check runs per frame on the hot path and the window is short enough
   that the boundary burst it permits is irrelevant at these numbers. The values
@@ -1878,7 +1878,7 @@ where one exists.
   network** — an IP allowlist / CIDR restriction enforced at connection accept,
   refusing a connection from outside the permitted ranges before authentication —
   for organizations requiring network-level access control. The default has been
-  unrestricted. Delivered as `OPENCHIME_ALLOWED_NETWORKS` (CONFIG.md): the TLS
+  unrestricted. Delivered as `OPENCHIME_ALLOWED_NETWORKS` ([CONFIG.md](./details/CONFIG.md)): the TLS
   port closes a client outside it before TLS, judging a proxied client by the
   address its trusted forwarder names; the health port is never restricted
   (ARCH-22, ARCH-25).
@@ -1892,7 +1892,7 @@ where one exists.
   (ARCH-20, ARCH-21), the platform-native auth session APIs required by
   REQ-020 (iOS/macOS), and push delivery via both APNs and FCM (REQ-132).
   A browser client, built from the same app core to WebAssembly and served by
-  the daemon (WEB.md), has run in current desktop browsers, with calls, video
+  the daemon ([WEB.md](./details/WEB.md)), has run in current desktop browsers, with calls, video
   messages and voice input; its credential store is the browser's own
   (`localStorage`), the one place a client can keep a token there.
 
@@ -1911,7 +1911,7 @@ where one exists.
 
   The rule governs **state the client maintains about itself**, not configuration
   the **user** authors: a hand-editable preferences file (the TUI's
-  `~/.config/openchime/config`, CLIENT.md §3) is the user's document, in the same
+  `~/.config/openchime/config`, [CLIENT.md](./details/CLIENT.md) §3) is the user's document, in the same
   sense as a shell rc file, and is deliberately machine-local. What the rule
   forbids is the client keeping its own cache, queue, or credential on disk.
 
@@ -2028,14 +2028,14 @@ keeps to its own share of the free space and gives it back under pressure
 
   **Settled by ARCH-100:** a Slack-compatible subset for inline
   emphasis, extended with the list syntax Slack's markup lacks and Markdown's
-  labelled links, parsed by one parser in **`shared/`** that every client and the
+  labelled links, parsed by one parser in **`libs/octext/`** that every client and the
   daemon's read-aloud use, returning spans over
   the unchanged body. Full dialect, the escaping rules, and the places we
   deliberately diverge from Slack are in [MARKDOWN.md](./details/MARKDOWN.md).
 - **REQ-221.** A message has been able to **@mention** a user, and the broadcast
   audiences `@here` / `@channel` / `@everyone`. A mention has been written by
   name (`@ada`) or by id (`<@U42>`, optionally `<@U42|label>`, the form apps
-  written for other chat platforms post; MARKDOWN.md §1e); both have been
+  written for other chat platforms post; [MARKDOWN.md](./details/MARKDOWN.md) §1e); both have been
   resolved under the same rules, a person named both ways in one message has
   been mentioned once, and every client has shown the id form as the person's
   name. A mention has been stored as a
@@ -2075,7 +2075,7 @@ keeps to its own share of the free space and gives it back under pressure
 
   **The problem it fixes is not the missing invite; it is the false
   confirmation.** Resolution requires channel membership (REQ-221/ARCH-89) but
-  the *highlight* is syntactic — `shared/mention.c` marks any `@name`, and the
+  the *highlight* is syntactic — `libs/octext/src/oct/mention.c` marks any `@name`, and the
   client colours the span without asking whether it resolved. So a mention that
   notified nobody renders **identically** to one that worked: accent-coloured,
   semi-bold, apparently fine. The sender has every reason to believe the person
@@ -2239,7 +2239,7 @@ keeps to its own share of the free space and gives it back under pressure
   not flooded the transcript.
 - **REQ-387.** A user has been able to hide part of a message as a
   **spoiler** — inline (`>!text!<`) or as a block with an optional label — that
-  a reader sees only when they choose to reveal it, in every client (MARKDOWN.md
+  a reader sees only when they choose to reveal it, in every client ([MARKDOWN.md](./details/MARKDOWN.md)
   §1d). What a spoiler hides has been left out of search for everyone, its
   author included, so searching for a word cannot reveal it.
 - **REQ-388.** A user has been able to post a **to-do list** — a message whose
@@ -2247,8 +2247,8 @@ keeps to its own share of the free space and gives it back under pressure
   been able to mark done or not done and add to, each change shown live with who
   made it, and whose title its author has been able to rename. A list holds at
   most 200 tasks, each named once; it is placed, permissioned, moved and deleted
-  as its message is, and an encrypted DM holds none (PROTOCOL.md §5.16o,
-  SCHEMA.md §3bx).
+  as its message is, and an encrypted DM holds none ([PROTOCOL.md](./details/PROTOCOL.md) §5.16o,
+  [SCHEMA.md](./details/SCHEMA.md) §3bx).
 
 ---
 
@@ -2273,7 +2273,7 @@ keeps to its own share of the free space and gives it back under pressure
 - **REQ-234.** A user has been able to **star (favorite)** channels and DMs and
   organize their sidebar into **custom sections** — per-user view state that has
   synced across their devices without affecting other users. Mechanism:
-  both halves live in `oc_sidebar_opts` and persist through the daemon's
+  both halves live in `oca_sidebar_opts` and persist through the daemon's
   `client_settings` bucket, so the client stores nothing locally (ARCH-88) and the
   state follows the account. A conversation appears exactly once — a section lifts it
   out of Channels/DMs and a star lifts it out of everything, with the star taking
@@ -2303,7 +2303,7 @@ keeps to its own share of the free space and gives it back under pressure
 - **REQ-389.** A user has been able to **collapse a message** — fold it away to
   one line in the transcript, and expand it again — for themselves alone. What
   they collapsed has stayed collapsed on every device they use, and has been
-  nobody else's business: no one else sees it folded (SCHEMA.md §3bi).
+  nobody else's business: no one else sees it folded ([SCHEMA.md](./details/SCHEMA.md) §3bi).
 
 ---
 
@@ -2320,7 +2320,7 @@ messages (author name, ARCH-74).*
   Beside these fixed fields, a workspace has had **profile fields of its own** —
   department, location, manager — defined by an owner or admin (at most 20, each
   text or a link) and filled in by each person for themselves, shown on the
-  profile (SCHEMA.md §3bs).
+  profile ([SCHEMA.md](./details/SCHEMA.md) §3bs).
 
   **One screen owns it.** The fields are edited together on a single Edit
   profile card and committed by one button, rather than scattered across a
@@ -2362,7 +2362,7 @@ messages (author name, ARCH-74).*
   short text plus an emoji, with an optional expiry — shown alongside their name
   and presence (Section 4), beside names in the member pane and profile
   (REQ-122/240); it has expired even while the user's client was not running
-  (SCHEMA.md migration 0027, PROTOCOL.md §5.16e).
+  ([SCHEMA.md](./details/SCHEMA.md) migration 0027, [PROTOCOL.md](./details/PROTOCOL.md) §5.16e).
 
 ---
 
@@ -2619,7 +2619,7 @@ messages (author name, ARCH-74).*
 Pumble surfaced — capabilities every
 graphical client is expected to have, largely independent of the daemon. "The
 client" here means each native frontend (ARCH-74); the TUI was the reference for
-most of these (CLIENT.md §3).
+most of these ([CLIENT.md](./details/CLIENT.md) §3).
 **ARCH-92 settles how they are decided:** these are per-frontend renderings of
 state the shared core already holds, so there is no cross-client architecture to
 choose — which makes each one a per-frontend *obligation*.*
@@ -2632,7 +2632,7 @@ choose — which makes each one a per-frontend *obligation*.*
   notifications, appearance, time format, and sidebar behavior editable in the app
   rather than only via a config file — writing through the client's existing
   settings mechanism (the daemon's per-`(user, client_type)` bucket plus the local
-  config file, CLIENT.md §3). (ARCH-92: per-frontend.)
+  config file, [CLIENT.md](./details/CLIENT.md) §3). (ARCH-92: per-frontend.)
 - **REQ-262.** Every client has offered **theme/appearance selection** — at least
   light, dark, and follow-system — applied in-app. The TUI ships a 256-color theme
   (ARCH-83); the GUIs honor the OS dark-mode signal (ARCH-80). The graphical
@@ -2673,7 +2673,7 @@ choose — which makes each one a per-frontend *obligation*.*
   searchable **emoji picker** (beyond a hardcoded set) that leads with the emoji
   the user uses most — so mentioning, linking a channel, or reacting has not
   required typing exact names. (ARCH-92:
-  per-frontend, over the shared `client/core/complete.c` catalogue.)
+  per-frontend, over the shared `libs/ocapp/src/oca/complete.c` catalogue.)
 - **REQ-266.** A client has let a user **view another user's profile** — opening a
   profile pane from a name or avatar anywhere the user appears — showing the fields
   of REQ-240 (display name, avatar, title, timezone, status).
@@ -2707,7 +2707,7 @@ choose — which makes each one a per-frontend *obligation*.*
   no message under the keyboard, the conversation's own — and the menu that opens
   is walked with the arrows and chosen from with Enter. **Admin → Custom emoji**
   opens from the palette, and its search box and rows take Tab, the arrows and
-  Delete (CLIENT.md). A
+  Delete ([CLIENT.md](./details/CLIENT.md)). A
   self-drawn UI gets nothing for free here, which is exactly why this is a
   requirement and not an assumption: the cost grows with every pane added.
 
@@ -2717,7 +2717,7 @@ choose — which makes each one a per-frontend *obligation*.*
   browser's `prefers-reduced-motion`). Reduced, nothing on screen has moved for
   its own sake: the highlight on a message jumped to has held and then gone
   without fading, the upload tray's bar has shown its figure without pulsing,
-  easing or a moving light, and the caret has been steady (CLIENT.md,
+  easing or a moving light, and the caret has been steady ([CLIENT.md](./details/CLIENT.md),
   Preferences).
 
   **The approach (ARCH-99): accessibility is implemented *for* the custom

@@ -1,9 +1,9 @@
 # OpenChime — Authentication
 
 How users prove who they are, and how a session is established and revoked.
-This is the authoritative design; it is cross-referenced from ARCHITECTURE.md
-(ARCH-19, ARCH-55–ARCH-60), REQUIREMENTS.md (§1.2, §8.1), PROTOCOL.md (§4), and
-SCHEMA.md (migration 0002).
+This is the authoritative design; it is cross-referenced from [ARCHITECTURE.md](../ARCHITECTURE.md)
+(ARCH-19, ARCH-55–ARCH-60), [REQUIREMENTS.md](../REQUIREMENTS.md) (§1.2, §8.1), [PROTOCOL.md](./PROTOCOL.md) (§4), and
+[SCHEMA.md](./SCHEMA.md) (migration 0002).
 
 ---
 
@@ -52,7 +52,7 @@ For deployments that run no identity provider. The daemon is the identity
 authority.
 
 - **Credentials:** username + password. Passwords are hashed with **Argon2id**
-  (the reference implementation, vendored in `third_party/argon2`) at OWASP's
+  (the reference implementation, vendored in `external/argon2`) at OWASP's
   floor: 19 MiB of memory, two passes, one lane, a per-user random salt. Only
   the derived hash, the salt and the settings it was made with
   (`argon2id$v=19$m=19456,t=2,p=1`) are stored (`local_credentials`, migration
@@ -64,10 +64,10 @@ authority.
   tunnel (§8.10). It is never stored. A password in a frame is refused, in every
   build: the protocol has no frame that carries one, and `AUTH{local}` is refused
   with `AUTH_SOURCE_UNAVAILABLE` (§5).
-- **What a password must be** (NIST SP 800-63B rev 4, `daemon/pwpolicy.c`):
+- **What a password must be** (NIST SP 800-63B rev 4, `libs/openchimed/src/ocd/pwpolicy.c`):
   15 to 128 characters, counted after Unicode NFKC normalization; not one of
   the common passwords of that length in SecLists' list of a million
-  (`third_party/pwlist`, compiled in, compared without regard to case), not one
+  (`external/pwlist`, compiled in, compared without regard to case), not one
   character repeated, and not containing the username or the workspace's name
   (when four characters or more) or "openchime", at sign-up, on a change and on
   a reset alike. Nothing else: spaces and every
@@ -92,7 +92,7 @@ authority.
   page (§8.10). A token may be good for one person, for N, or for anyone until
   it expires (REQ-026; the shared kinds make members only), and where the
   daemon's pages open directly it is sent as a link to the daemon's own web
-  client (`/app/?invite=<hex>`, WEB.md). Email delivery is never required.
+  client (`/app/?invite=<hex>`, [WEB.md](./WEB.md)). Email delivery is never required.
 - **Resetting a password:** an owner or admin makes a one-time link for a local
   account (`RESET_CREDENTIAL`; who may reset whom is who may remove whom) and
   sends it to its person, who sets a new password on `/account/reset`: by its
@@ -110,12 +110,12 @@ authority.
   the setup token, by a first-time provider sign-in, or by bringing a removed
   member back — is refused with `ERROR USER_LIMIT`; an existing user still logs in, and a removed member
   (`disabled=1`) frees a seat (the count is active people only: a web visitor, an
-  agent or a bot takes no seat, SCHEMA.md §3bj). It is a managed
+  agent or a bot takes no seat, [SCHEMA.md](./SCHEMA.md) §3bj). It is a managed
   box's setting, refused without `OPENCHIME_MANAGED_TICKET` outside development
-  (CONFIG.md "A managed box"); only the daemon can enforce it, since only it
+  ([CONFIG.md](./CONFIG.md) "A managed box"); only the daemon can enforce it, since only it
   holds the users table.
 - **Brute-force protection (REQ-191):** the daemon rate-limits failed local-auth
-  attempts per account **and** per source IP (`daemon/ratelimit.c`, fixed-window
+  attempts per account **and** per source IP (`libs/openchimed/src/ocd/ratelimit.c`, fixed-window
   counters checked before the hash so a flood can't burn CPU), answering excess
   attempts with `ERROR AUTH_RATE_LIMITED`: five failures per account and
   twenty per source in a minute. The per-source cap is higher than
@@ -132,7 +132,7 @@ authority.
   the limiters, a reader fetches the stored credential and its version, a
   two-thread auth pool derives and compares, and the writer finishes the
   sign-in — session, audit — only if the credential still carries that version
-  (SCHEMA.md migration 0047). Every write of a password takes a new version from
+  ([SCHEMA.md](./SCHEMA.md) migration 0047). Every write of a password takes a new version from
   a counter that only rises, so a password changed meanwhile, or an account
   removed and its id given to another, fails the sign-in (ARCH-5). A burst of
   sign-ins therefore does not hold up everyone's sends. Changing a password
@@ -145,7 +145,7 @@ authority.
 - **A connection that has not signed in is let go:** a failed `AUTH` is a fatal
   `ERROR` and the connection is closed, so another try is a new connection the
   limiters count afresh; and one not signed in within 60 seconds of being
-  accepted (`OC_UNAUTHED_MS`) is closed, whether it is still in its TLS
+  accepted (`OCD_UNAUTHED_MS`) is closed, whether it is still in its TLS
   handshake or never said `HELLO`. A connection polling a device code that is
   still live (§8.11) is waiting, not idle: each answered poll starts its 60
   seconds again, so an approval that takes longer signs in on the connection
@@ -157,7 +157,7 @@ authority.
   it) with its reason and address — never the token. `auth.success` records the
   source and the provider. Behind a TCP forwarder the address is the client's,
   taken from the forwarder's PROXY protocol v2 header — believed only from the
-  peers `OPENCHIME_TRUSTED_PROXIES` names (`daemon/proxyproto.c`), since anybody
+  peers `OPENCHIME_TRUSTED_PROXIES` names (`libs/openchimed/src/ocd/proxyproto.c`), since anybody
   else who sent one could claim any address and walk past the limiter.
 
 ---
@@ -286,7 +286,7 @@ requiring a particular subdomain.
 
 The daemon validates it by **fixing the algorithm and trusting only the relay's
 keys**
-(`daemon/jwt.c`):
+(`libs/openchimed/src/ocd/jwt.c`):
 
 - it requires `alg = ES256` and rejects anything else — this closes JWT's classic
   footguns (`alg=none`, RS256/HS256 confusion) up front;
@@ -322,7 +322,7 @@ targets the high-frequency message path, not the auth bootstrap.)
   §8.7). A self-hoster enabling relay-OIDC enrolls their workspace with central
   once, after which central will mint tokens for that audience.
 - **An enrolled box follows a rotation by itself.** It reads
-  `<enroll origin>/v1/workspace/oidc/jwks` at boot and daily (`daemon/relaykeys.c`) — every minute while it gets no
+  `<enroll origin>/v1/workspace/oidc/jwks` at boot and daily (`libs/openchimed/src/ocd/relaykeys.c`) — every minute while it gets no
   good answer — over HTTPS verified with the built-in roots and any
   `OPENCHIME_EXTRA_CA`, and trusts the ES256
   P-256 signing keys there, beside a managed box's pinned one
@@ -379,7 +379,7 @@ hand the daemon the test public key as one of the relay's — the same faking ap
 existing TLS/netloop integration tests.
 
 **The daemon's enrollment client (ARCH-84).** How a connected box *obtains* its
-audience id is implemented daemon-side in `daemon/enroll.c`, gated on
+audience id is implemented daemon-side in `libs/openchimed/src/ocd/enroll.c`, gated on
 `OPENCHIME_ENROLL_URL`. On first boot the daemon generates its own ECDSA-P256 keypair +
 a random `audience` (`ws_…`), persists them (so they survive restarts), and prints
 an `oce1.` **enrollment code** the operator enters on central's enrollment page. The daemon then calls out (CA-verified HTTPS — it dials central, never the
@@ -400,7 +400,7 @@ address is `OPENCHIME_MANAGED_ADDRESS` when set, otherwise the first name in
 `OPENCHIME_TLS=acme:<names>`, lower-cased, with `:<port>` unless the daemon
 serves on 443. A server with neither, one reached only at a public IP address,
 reports `{}`: central takes the address the report came from and checks it on
-port 443, so 443 must reach the daemon, directly or forwarded (TLS.md), and the
+port 443, so 443 must reach the daemon, directly or forwarded ([TLS.md](./TLS.md)), and the
 daemon sends no port. A server whose outgoing traffic leaves from a different
 address than the one it is reached at (a second uplink, carrier-grade NAT)
 needs a DNS name of its own. A managed box reports nothing (its address is
@@ -416,7 +416,7 @@ nonce of any other shape, and `429` past five a minute from one address. This
 is the one connection central makes to the daemon, and the daemon asks for it.
 The report is made at each start and again every two hours while the daemon
 runs, so a server whose address changes is proved at the new one within two
-hours (`daemon/address_report.c`). Each round is tried again while central
+hours (`libs/openchimed/src/ocd/address_report.c`). Each round is tried again while central
 cannot be reached, asks it to wait (`429`), could not check the address (`422`)
 or fails (`5xx`), for up to fifteen minutes; any other answer ends reporting,
 and the next start reports again.
@@ -460,7 +460,7 @@ token on reconnect), the daemon then does the same thing:
   without a full re-auth. The session lifetime is the daemon's to set (REQ-181) —
   it is not tied to a provider token's expiry.
 - **Lifetime (REQ-181):** a session lives 30 days from its sign-in
-  (`OC_SESSION_TTL_MS`), or a day in demo mode (`OC_DEMO_SESSION_TTL_MS`,
+  (`OCD_SESSION_TTL_MS`), or a day in demo mode (`OCD_DEMO_SESSION_TTL_MS`,
   §8.12); no setting varies it. The writer can also
   refuse — and delete — one unused for a given time at its next use, which the
   daemon sets to no limit. "Unused" is measured: a session's
@@ -480,7 +480,7 @@ token on reconnect), the daemon then does the same thing:
 ## 5. Mode selection and the auth handshake
 
 After `WELCOME` and before `AUTH`, the daemon sends **`AUTH_CHALLENGE`**
-(PROTOCOL.md §4) listing the sources this deployment signs people in with
+([PROTOCOL.md](./PROTOCOL.md) §4) listing the sources this deployment signs people in with
 (`OPENCHIME_AUTH`: `local`, `relay`, or both; and each direct connection,
 §8.5). The client draws one control
 per source and replies with `AUTH`, whose `method` discriminator selects the path:
@@ -505,7 +505,7 @@ The whole exchange is §8.1.
 Every user holds exactly one tenant-level role — `owner`, `admin`, or `member`
 (REQ-030) — stored as a `role` column on `users`. Enforcement lives in the
 DB-writer handlers (the single write path); the policy predicates are pure and
-unit-tested in `daemon/roles.c`.
+unit-tested in `libs/openchimed/src/ocd/roles.c`.
 
 - **Role changes:** `SET_ROLE` applies the policy — only owner/admin
   may change roles, only an owner may grant/revoke owner, an admin may only
@@ -516,17 +516,17 @@ unit-tested in `daemon/roles.c`.
   nothing.
 - **Moderation delete (REQ-032):** an admin/owner who belongs to the
   channel may delete (not edit) others' messages; `process_delete` performs the
-  tombstone after an `oc_role_can_moderate` check for a non-author and records it
+  tombstone after an `ocd_role_can_moderate` check for a non-author and records it
   as a moderator deletion via `messages.deleted_by` (and in the audit log).
 - **Invite/remove (REQ-033):** only owner/admin may invite or remove
-  tenant members (`oc_role_can_manage_members`), and only an owner may invite at
+  tenant members (`ocd_role_can_manage_members`), and only an owner may invite at
   or remove an admin/owner. Invite mints a token for one person, for N, or for anyone until it
   expires (`invites`, REQ-026);
   `REMOVE_USER` deactivates the member via `users.disabled` (migration 0003) and
   revokes their sessions/credentials rather than deleting the row; nothing they
-  said goes, their DMs included (PROTOCOL.md §5.8). Channel-level
-  invite/remove for private channels is any member of that channel (PROTOCOL.md
-  §5.7). Wire frames: PROTOCOL.md §5.8.
+  said goes, their DMs included ([PROTOCOL.md](./PROTOCOL.md) §5.8). Channel-level
+  invite/remove for private channels is any member of that channel ([PROTOCOL.md](./PROTOCOL.md)
+  §5.7). Wire frames: [PROTOCOL.md](./PROTOCOL.md) §5.8.
 
 ---
 
@@ -588,8 +588,8 @@ client                                            daemon
   not join, §8.4), `AUTH_SOURCE_UNAVAILABLE` (a provider that cannot be reached,
   or that this deployment does not offer), beside the codes that exist.
 - **Protocol versions.** The daemon speaks exactly one protocol version
-  (`OC_PROTOCOL_VERSION`); a client on another is refused with `REJECT`
-  (PROTOCOL.md §3.3).
+  (`OCW_PROTOCOL_VERSION`); a client on another is refused with `REJECT`
+  ([PROTOCOL.md](./PROTOCOL.md) §3.3).
 
 ### 8.2 Proof of possession
 
@@ -728,7 +728,7 @@ A **direct connection** signs people in at the operator's own OpenID Connect
 provider — Google Workspace, Entra ID, Okta, Keycloak — with the daemon as the
 relying party and no OpenChime-operated service involved. Each one is a source in
 `AUTH_CHALLENGE`, `oidc-<n>`, drawn with the operator's label. The operator's
-guide to registering the application at each provider is docs/details/SSO.md.
+guide to registering the application at each provider is [docs/details/SSO.md](./SSO.md).
 
 **Discovery and keys.** At boot, and daily, the daemon reads
 `<issuer>/.well-known/openid-configuration`, whose `issuer` must equal the
@@ -780,7 +780,7 @@ source is on, with or without the relay.
 **What a direct connection does not have.** Redirect ports: the provider must
 accept any loopback port (`http://127.0.0.1:<port>`, or `http://[::1]:<port>` on
 a host with no IPv4 loopback), which each provider's desktop or native
-application type does (docs/details/SSO.md); the web client the daemon serves redirects
+application type does ([docs/details/SSO.md](./SSO.md)); the web client the daemon serves redirects
 to `https://<host>/app/` exactly, which the registration must list as well. A terminal: the provider's page needs a browser on the
 machine the client runs on, so a headless terminal signs in by device code
 (§8.11) with a local account.
@@ -809,7 +809,7 @@ changes and no frame carries it.
   own — five per account in five minutes — apart from the password's, and are
   audited (`auth.failed`, `step=code`); a recovery code spent is audited too.
 - **The secret is sealed** under the factor key, kept in the box's identity
-  apart from the data (SCHEMA.md migrations 0053 and 0064), so a copy of the
+  apart from the data ([SCHEMA.md](./SCHEMA.md) migrations 0053 and 0064), so a copy of the
   data alone gives away no second step; a box never makes a new key while
   secrets sealed under a lost one are kept. Without the key, or with the wrong one, the step cannot be
   passed: the sign-in is refused and the log says why, rather than letting the
@@ -896,7 +896,7 @@ window is what bounds a replay.
 | `OPENCHIME_MFA` | Local accounts' second step: `optional`, `required`, `off` (§8.6). |
 | `OPENCHIME_JOIN` | Who may join (§8.4). |
 | `OPENCHIME_OIDC_CONNECT_<n>` | A direct connection, `n` 1 to 4 (§8.5): `label=…;issuer=https://…;client_id=…;secret_file=…;subject=sub\|oid;redirect=127.0.0.1\|localhost`. Any error in one stops the boot. |
-| `OPENCHIME_MANAGED_*` (`_TICKET`, `_AUDIENCE`, `_RELAY_KEY`, `_MAX_USERS`, `_ADDRESS`, ...) | Managed workspaces only (§8.7, CONFIG.md "A managed box"). |
+| `OPENCHIME_MANAGED_*` (`_TICKET`, `_AUDIENCE`, `_RELAY_KEY`, `_MAX_USERS`, `_ADDRESS`, ...) | Managed workspaces only (§8.7, [CONFIG.md](./CONFIG.md) "A managed box"). |
 
 ### 8.9 Certificates through central
 
@@ -930,7 +930,7 @@ with the client holding an ID token.
 
 **The daemon as an issuer.** At first start the daemon makes a P-256 key and an
 issuer name (`openchime-local:<random>`) and keeps them in the box's identity
-(`local_issuer`, SCHEMA.md migrations 0050 and 0064), apart from the data, so it
+(`local_issuer`, [SCHEMA.md](./SCHEMA.md) migrations 0050 and 0064), apart from the data, so it
 survives the data being restored. Its token has the relay token's shape (§8.3): `iss` its name,
 `aud` `openchime-client`, `sub` `local|<user id>`, `nonce` the client's PKCE
 challenge, a fresh `jti`, and a life of 120 seconds; ES256, `kid` the key's
@@ -965,11 +965,11 @@ same loopback and challenge checks as §8.1, is answered with a **path**:
   server is longer than any fixed few seconds. It closes after the callback, on
   cancel, or after five minutes (ten, for a page opened on its own).
 
-- **To itself**, for the web client the daemon serves (WEB.md): the page is
+- **To itself**, for the web client the daemon serves ([WEB.md](./WEB.md)): the page is
   already on the daemon's origin, so its redirect is its own address,
   `https://<host>/app/` exactly, which the daemon accepts in place of a
   loopback address when `<host>` is the `Host` the page's WebSocket was
-  upgraded with (`daemon/webapp.h`). The browser leaves the client for the
+  upgraded with (`libs/openchimed/src/ocd/webapp.h`). The browser leaves the client for the
   sign-in page and comes back to it with the token on the address, and the
   client resumes from what it kept in the tab's session storage. An invitation
   link (`/app/?invite=`) does not wait for the client: the page itself makes
@@ -987,7 +987,7 @@ the user by id from `sub` — no join rules, nothing created; a removed member i
 refused. The session is minted as for any sign-in.
 
 **The pages.** Served on the TLS port to a peer that negotiates HTTP (ARCH-54),
-from `daemon/webpages.c`:
+from `libs/openchimed/src/ocd/webpages.c`:
 
 - `/signin` — username and password. A sign-in link carrying `invite=` opens the
   sign-up form instead.
@@ -1026,15 +1026,15 @@ says which half of a credential was wrong.
 `data-oc-result` (`password-set`, `password-changed`, `approved`, `denied`,
 `step-on`, `step-off`, `passkey-added`), and a refusal's kind on its message,
 `data-oc-error` (`pw-mismatch`, `pw-short`, `bad-credentials`, `code-wrong`,
-`rate-limited`, … — `oc_page_err` in `daemon/webpages.h`). These are stable: a
+`rate-limited`, … — `ocd_page_err` in `libs/openchimed/src/ocd/webpages.h`). These are stable: a
 test reads them, never the words, which are for the person and
 may be reworded. The client's loopback answer page carries the same on its
 heading: `data-oc-result` `signed-in`, `refused` or `pending`
-(`client/core/signin.h`).
+(`libs/ocapp/src/oca/signin.h`).
 
 **No password in a frame** (§2). The test suites sign in as a person does: a
-helper plays the browser against the page (`tests/testsignin.h`) and the client
-presents the token the page ends with (TESTING.md).
+helper plays the browser against the page (`tests/test/testsignin.h`) and the client
+presents the token the page ends with ([TESTING.md](./TESTING.md)).
 
 **The terminal client** signs in to a local account with a device code (§8.11),
 which works where it has no browser of its own.
@@ -1081,7 +1081,7 @@ only if it was them, and offers a refusal the terminal is told about.
 
 ### 8.12 A demo workspace
 
-A workspace started with `OPENCHIME_MODE=demo` (CONFIG.md "Mode") is the public
+A workspace started with `OPENCHIME_MODE=demo` ([CONFIG.md](./CONFIG.md) "Mode") is the public
 demo: open to anyone, through central, with everything working but
 bounded. It needs `OPENCHIME_AUTH=local,relay`: visitors make local accounts,
 and the relay's keys are what vouch for them.
@@ -1093,7 +1093,7 @@ and the relay's keys are what vouch for them.
   and `role` `member`. The web client passes it to the sign-up page like any
   invitation, and only in demo mode does the page take one: the writer checks
   the signature, the type, the issuer and audience, the life and the role
-  (`oc_jwt_verify_demo_invite`), and that its `jti` was never used -- kept as a
+  (`ocd_jwt_verify_demo_invite`), and that its `jti` was never used -- kept as a
   spent invite, so a restart does not forget it. A sign-in token is no invite
   and an invite no sign-in token: the type and the claims differ.
 - **One field.** With central's invite the sign-up page asks for the visitor's
@@ -1115,7 +1115,7 @@ and the relay's keys are what vouch for them.
   script.
 - **What a visitor is.** A member. Members cannot manage people, so the admin
   screens are shown through the owner's account, which is the operator's.
-- **Daily limits** (`daemon/demolimits.c`), per person and per workspace, in a
+- **Daily limits** (`libs/openchimed/src/ocd/demolimits.c`), per person and per workspace, in a
   UTC day: messages (200, 5,000), files shared (20, 500; 10 MB each), calls
   joined (30, 500; each ends after 20 minutes), invitations (10, 50),
   summaries (5, 100), and for the workspace alone push notifications (5,000)
@@ -1130,13 +1130,13 @@ and the relay's keys are what vouch for them.
   "OpenChime Demo", an account nobody signs in as: nobody can edit them, and
   only a moderator delete them. A channel's topic and description are a
   moderator's in a demo, so a visitor cannot reword them.
-- **Saying so.** `WORKSPACE_INFO` carries the mode (PROTOCOL.md §4.3a); every
+- **Saying so.** `WORKSPACE_INFO` carries the mode ([PROTOCOL.md](./PROTOCOL.md) §4.3a); every
   client shows that this is a public demo, read by everyone and erased every
   night, for as long as it is open.
 
 ### 8.13 The MCP endpoint's authorization server
 
-A person connects an AI client of their own to the MCP endpoint (MCP.md §3.2,
+A person connects an AI client of their own to the MCP endpoint ([MCP.md](./MCP.md) §3.2,
 REQ-323) through MCP's OAuth authorization flow, with **the daemon as the
 authorization server**: OAuth 2.1 with PKCE, Protected Resource Metadata (RFC
 9728), Authorization Server Metadata (RFC 8414), Dynamic Client Registration
@@ -1145,10 +1145,10 @@ authorization server**: OAuth 2.1 with PKCE, Protected Resource Metadata (RFC
 are refused while `OPENCHIME_MCP_CONNECTIONS` is off (on by default; clients
 are told it read-only): the authorize and registration endpoints say so, every
 connection's request at `/mcp` is `401`, and the app's approval is refused
-`CONNECTIONS_OFF`; agents are unaffected. Built: `daemon/oauth.c` (the
+`CONNECTIONS_OFF`; agents are unaffected. Built: `libs/openchimed/src/ocd/oauth.c` (the
 documents, the checks, PKCE, the tokens, the page), the routes in
-`daemon/netloop.c`, the state in `daemon/dbwriter.c` (SCHEMA.md §3cd), the
-app's frames (PROTOCOL.md §5.16q).
+`libs/openchimed/src/ocd/netloop.mcp.c`, the state in `libs/openchimed/src/ocd/dbwriter.mcp.c` ([SCHEMA.md](./SCHEMA.md) §3cd), the
+app's frames ([PROTOCOL.md](./PROTOCOL.md) §5.16q).
 
 **Metadata.** `GET /.well-known/oauth-protected-resource` (and the same under
 `/mcp`) names the resource `https://<host>/mcp` and the daemon as its
