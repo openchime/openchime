@@ -405,7 +405,7 @@ static int collect(sqlite3 *db, uint64_t channel_id, uint64_t author_id,
     sqlite3_stmt *st = NULL;
     /* ONE evaluator, asked once per recipient. This query FETCHES the nine
      * inputs the notify decision takes and decides none of them; the order they
-     * compose in is oct_notify_decide()'s, in shared/, which the clients call
+     * compose in is oct_notify_decide()'s, in libs/octext/, which the clients call
      * too (ARCH-89, ARCH-103, REQ-134/135/136/137/061/278).
      *
      * It used to state that order here, in the WHERE clause, while each client

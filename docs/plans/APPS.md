@@ -75,7 +75,7 @@ vendored jsmn. It is the **only definition of an app**: the developer keeps it
 in their repository, and no console, catalog or daemon keeps a separate copy
 that could drift from it. A console that offers forms edits the same file.
 
-One validator, in `shared/`, checks it for the daemon at install and for the
+One validator, in a library every program links, checks it for the daemon at install and for the
 command line tools (REQ-376), with the same plain-language messages in both.
 
 ### 3.1 Fields
@@ -352,7 +352,7 @@ Decided:
   release that draws blocks.
 - **An unsupported block falls back to its text**: its `text` field, or a line
   saying what it is.
-- One parser and validator in `shared/` reads blocks for the daemon and every
+- One parser and validator in a library every program links reads blocks for the daemon and every
   client, as the rich-text scanner does.
 
 **Open:** the launch subset. Proposed:

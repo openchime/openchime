@@ -3,9 +3,9 @@
  * ends in a short-lived token the client presents on
  * AUTH{oidc, "local", token, verifier}. These play the browser -- the form
  * POST over TLS, the 303 that carries the token -- and hand back what AUTH
- * needs. Built on shared/ alone, so the shared-only tools (e2e_client,
- * demo_client, bench_load) link them as the suite does. (Named apart from
- * client/core/signin.h, which the suites also include.)
+ * needs. Built on ocwire, ocnet and octext alone, so the tools that link only
+ * those (demo_client, bench_load) use them as the suite does. (Named apart
+ * from oca/signin.h, which the suites also include.)
  *
  * `pin` is the daemon's certificate fingerprint (OCN_TLS_FINGERPRINT_LEN bytes),
  * or NULL to connect without checking it: a test's own daemon on loopback. */
@@ -52,7 +52,7 @@ static inline int oc_test_web_call(const char *host, int port, const uint8_t *pi
  * over it, which goes to the page as `nonce`. 0 or -1. */
 static inline int oc_test_pkce(char verifier[OC_TEST_VERIFIER_CAP], char challenge[OC_TEST_VERIFIER_CAP]);
 
-/* ---- reading a page by its markers (daemon/webpages.h) -----------------------
+/* ---- reading a page by its markers (ocd/webpages.h) -----------------------
  *
  * A page names its screen in data-oc-page, an outcome in data-oc-result and a
  * refusal's kind in data-oc-error. A test reads those, never the page's words,

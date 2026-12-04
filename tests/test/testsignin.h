@@ -64,7 +64,7 @@ static inline int oc_test_pkce(char verifier[OC_TEST_VERIFIER_CAP], char challen
 static inline int oc_test_mint_signin(ocd_dbwriter *w, uint64_t uid, char *token, size_t tcap,
                                       char *verifier, size_t vcap);
 
-/* ---- reading a page by its markers (daemon/webpages.h) -----------------------
+/* ---- reading a page by its markers (ocd/webpages.h) -----------------------
  *
  * A page names its screen in data-oc-page, an outcome in data-oc-result and a
  * refusal's kind in data-oc-error. A test reads those, never the page's words,

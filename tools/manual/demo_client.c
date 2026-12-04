@@ -1,5 +1,5 @@
 /* Flexible black-box client for a daemon run by hand (TESTING.md §6).
- * Connects to a *running* daemon over TLS (trusting any certificate, like e2e_client), signs in
+ * Connects to a *running* daemon over TLS (trusting any certificate), signs in
  * on the daemon's page as a person does (tests/nightly/testsignin.h), and runs ONE command — enough to
  * drive a running daemon by hand or from a script:
  *

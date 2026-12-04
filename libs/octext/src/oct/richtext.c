@@ -18,7 +18,7 @@
 #include "ocs/clock.h"
 #include "oct/richtext.h"
 
-#include "oct/url.h"   /* shared/: the address rules the daemon must agree with */
+#include "oct/url.h"   /* octext: the address rules the daemon must agree with */
 #include "oct/mention.h"   /* oct_keyword_match, which oct_rt_keyword_match keeps out of spoilers */
 
 #include <stdio.h>

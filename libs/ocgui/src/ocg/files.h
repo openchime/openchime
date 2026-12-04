@@ -37,7 +37,7 @@ const ocg_rectf *ocg_files_file_scopes(void);     /* OCG_FS_SCOPES of them */
  * Ours answers "which channel" on the left, because that is the axis our data
  * really has: Slack's Canvases and Lists do not exist here, and its Starred
  * holds messages, not files. It is also the only one the SERVER can narrow —
- * LIST_FILES already takes a channel id (daemon/dbwriter.c), so picking a
+ * LIST_FILES already takes a channel id (ocd/dbwriter.c), so picking a
  * channel is an exact refetch rather than a slice of the page we hold. */
 void ocg_files_file_chan_set(uint64_t cid);
 int  ocg_files_file_sort(void);

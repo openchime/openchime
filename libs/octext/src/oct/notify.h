@@ -1,7 +1,7 @@
 /*
  * When is a user quiet, and does a message notify? (REQ-135, REQ-136, ARCH-103.)
  *
- * In shared/ for the reason the mention scanner is (ARCH-89): the DAEMON decides
+ * In libs/octext/ for the reason the mention scanner is (ARCH-89): the DAEMON decides
  * whether to send a notification and the CLIENT decides whether to show itself as
  * quiet, and two implementations of the same rule disagree in a way neither side
  * can see. The Win32 client had grown two copies of the old one-window version
@@ -53,7 +53,7 @@ int oct_notify_quiet(int mode, int base_start, int base_end,
  * level and not a bypass: it is tested inside the level, so mute, a schedule
  * and a pause all still silence it, and NONE still passes nothing.
  *
- * In shared/ for ARCH-89's reason, taken one step further: the daemon's push
+ * In libs/octext/ for ARCH-89's reason, taken one step further: the daemon's push
  * query and each client's toast gate answer the SAME question, and those
  * copies had already drifted — keywords, priority people and mute were being
  * honoured by push and ignored by the desktop toast. Callers compute the

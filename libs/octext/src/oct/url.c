@@ -1,7 +1,7 @@
 /* Bare-address detection — see url.h and MARKDOWN.md §4. Lifted verbatim from
  * the client formatting parser (libs/octext/src/oct/richtext.c), which now calls this
  * instead of carrying its own copy: the daemon's unfurl fetcher (ARCH-105)
- * needs the same rules, and shared/ is the directory for code the daemon and
+ * needs the same rules, and libs/octext/ is the library for code the daemon and
  * the client must agree on (mention.c, searchq.c, notify.c). */
 
 #include "oct/url.h"

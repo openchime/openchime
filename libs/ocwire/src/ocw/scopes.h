@@ -1,7 +1,7 @@
 /*
  * The scope catalog (docs/plans/APPS.md §4): the kinds of access a token for an
  * agent or a bot may be given, each with what an owner or admin is told when
- * choosing it. One table, in shared/ because both ends read it: the daemon
+ * choosing it. One table, in libs/ocwire/ because both ends read it: the daemon
  * refuses a mint naming anything outside it (docs/details/MCP.md §3.1), and the
  * clients show each scope's description when a token is minted.
  *

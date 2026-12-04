@@ -19,7 +19,7 @@ and the `users.role` CHECK widens in a migration.
 number no longer says where it ranks, so every `role >= OCW_ROLE_ADMIN` in the
 daemon and the clients becomes a call to one new predicate,
 `oc_role_rank(uint8_t)` (member 0, moderator 1, admin 2, owner 3), in
-`libs/openchimed/src/ocd/roles.c`, with a copy for the clients in `client/core`. The build
+`libs/openchimed/src/ocd/roles.c`, with a copy for the clients in `libs/ocapp/`. The build
 changes these comparisons in one step, before anything grants the role.
 
 **The predicates** in `libs/openchimed/src/ocd/roles.c`:

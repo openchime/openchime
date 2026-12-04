@@ -285,7 +285,7 @@ void ocg_workspaces_osn_withdraw_read(void);
 int ocg_workspaces_ws_any_unread(const oca_model *m);
 int ocg_workspaces_ws_unread_elsewhere(void);
 int ocg_workspaces_ws_find(const char *ws);
-/* Give the workspace now in client/ocg_workspaces_cur_ws() a slot and make it active. Both
+/* Give the workspace now in ocg_workspaces_cur_ws() a slot and make it active. Both
  * entry points must call this — boot goes through ocg_workspaces_connect_start, but the
  * interactive sign-in builds its client itself and used to skip registration
  * entirely, leaving a live client in no slot: invisible to the switcher, to the

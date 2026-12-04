@@ -1,7 +1,7 @@
 /*
  * @mention scanning (REQ-221, ARCH-89).
  *
- * Deliberately in shared/ and linked by BOTH the daemon and the client core.
+ * Deliberately in libs/octext/ and linked by BOTH the daemon and the client core.
  * "What counts as a mention" decides two different things in two different
  * processes — whether the server notifies you, and whether your client
  * highlights the text — and if those two ever disagree the product is broken in

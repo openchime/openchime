@@ -1,5 +1,5 @@
 /* The one clock (docs/details/TESTING.md §2.3, ARCH-48). Every read of the
- * time in libs/openchimed/src/ocd/, shared/ and client/ goes through here, so a test can take
+ * time in the daemon, the libraries and the clients goes through here, so a test can take
  * the clock and move it: a timer, a backoff, an expiry or an age is then
  * checked by advancing the clock past it, not by waiting for it.
  *

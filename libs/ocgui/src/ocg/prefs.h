@@ -97,7 +97,7 @@ enum { OCG_AGB_NEW = 1, OCG_AGB_TOKENS, OCG_AGB_REMOVE, OCG_AGB_BACK, OCG_AGB_MI
        OCG_AGB_CN_APPROVE, OCG_AGB_CN_LIFE, OCG_AGB_CN_ALLOW, OCG_AGB_CN_DECLINE, OCG_AGB_CN_REVOKE, OCG_AGB_CN_REVOKE_ALL };
 
 /* What each message says to a screen reader (REQ-269, ARCH-99): which of its
- * parts are read and in what order (client/core/spoken.h), and whether a new
+ * parts are read and in what order (oca/spoken.h), and whether a new
  * message from someone else is announced as it arrives. The defaults are how
  * the client has always read, so nobody's screen reader changes until they
  * choose to change it. */

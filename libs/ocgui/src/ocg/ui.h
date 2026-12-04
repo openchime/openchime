@@ -540,7 +540,7 @@ int ocg_ui_pointer_blocked(void);
  * The daemon owns the same test for the push decision (ocd_push_dnd_active); this is
  * the client's own read for what to SHOW. They agree because the rule is simple and
  * both are written from the same two fields — if it ever grows, it belongs in
- * shared/ like the mention scanner. */
+ * libs/octext/ like the mention scanner. */
 int ocg_ui_dnd_now(const oca_model *m);
 /* A channel's display name into `out` ("# general" / "@ bob"). */
 void ocg_ui_channel_label(const oca_model *m, const oca_channel *c, char *out, size_t cap);

@@ -1,7 +1,7 @@
 /*
  * Search query parsing (REQ-081).
  *
- * Deliberately in shared/ and linked by BOTH the daemon and the client core, for the
+ * Deliberately in libs/octext/ and linked by BOTH the daemon and the client core, for the
  * same reason as libs/octext/src/oct/mention.c: "what does this query mean" is answered in two
  * places — the client shows the user what it understood, the daemon executes it — and
  * if those two ever disagree the product is broken in a way neither side can see.

@@ -2,7 +2,7 @@
  * OpenChime — tiny socket-portability shim (POSIX vs Winsock).
  *
  * libs/ocnet/src/ocn/tls.c's non-blocking BIO callbacks and the client's network thread
- * (client/net.c) use it so the same wire/TLS code compiles for the Linux daemon
+ * (oca/net.c) use it so the same wire/TLS code compiles for the Linux daemon
  * and the Windows client. Only the pieces both need are abstracted: would-block
  * detection, close, non-blocking, a one-shot poll, Winsock startup, and a wake
  * another thread can use to end a poll early. Address resolution (getaddrinfo)
