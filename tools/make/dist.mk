@@ -51,7 +51,7 @@ $(1)_PLAT := linux native
 $(1)_DEPS := $$($(REL)_DEPS) $$($(1)_SDL3)/lib/libSDL3.a $(if $(2),$(2)/.pinned)
 $(foreach l,ocgui ocplat ocav sdltext,$(1)_LIBS_$(l) = $$(shell $$($(1)_PKGCFG) --cflags $$(LINUX_PKGS))
 )
-$$(if $(2),$$(eval $$($(1)_SDL3)/lib/libSDL3.a: | $(2)/.pinned ; CC='$$$$(firstword $$$$(rel_CC))' OC_SYSROOT=$(2) tools/build/sdl3_linux.sh))
+$$(if $(2),$$(eval $$($(1)_SDL3)/lib/libSDL3.a: | $(2)/.pinned ; CC='$$$$(firstword $$$$(rel_CC))' OC_ARCH=$$(ARCH) OC_SYSROOT=$(2) tools/build/sdl3_linux.sh))
 $$(eval $$(call oc_flavour,$(1)))
 $$(eval $$(call oc_link_rule,$$($(1)_DIR)/openchime-gui,$(1),ocgui,ocg,$$(GUI_LINK),$$($(REL)_LIBS) $$($(1)_SDL3)/lib/libSDL3.a,$(if $(2),--sysroot=$(abspath $(2))) $$($(REL)_LIBS) $$($(1)_SDL3)/lib/libSDL3.a $$$$(shell $$($(1)_PKGCFG) --libs $$(LINUX_PKGS)) $$(LINUX_SYS)))
 endef

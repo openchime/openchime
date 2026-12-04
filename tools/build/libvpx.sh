@@ -47,6 +47,10 @@ if [ ! -f "${DEST}/lib/libvpx.a" ]; then
     [ "${TARGET}" = windows ] && export CROSS=x86_64-w64-mingw32-
     # Another architecture: Ubuntu's cross binutils (ar, strip) beside make's CC.
     [ "${TARGET}" = native ] && [ -n "${OC_ARCH:-}" ] && export CROSS="${OC_ARCH}-linux-gnu-"
+    # ... and links with that same CC, and compiles its C++ with the matching
+    # g++: libvpx would take ${CROSS}gcc and ${CROSS}g++, which a machine with
+    # only the versioned cross compiler (gcc-12-aarch64-linux-gnu) does not have.
+    [ "${TARGET}" = native ] && [ -n "${OC_ARCH:-}" ] && export LD="${CC:?make gives CC for another architecture}" CXX="${CC/gcc/g++}"
     # Out of tree: the committed sources are only read. VP9 only: VP8 is not
     # used anywhere (ARCH-87 ships VP9 alone). Real-time only: nothing here
     # encodes offline, and it drops the two-pass paths.
