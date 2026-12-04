@@ -47,7 +47,7 @@ For any OCI runtime (Podman, Docker, containerd), built
 from a release tarball with the `Dockerfile` in this repository:
 
 ```sh
-packaging/image-context.sh openchimed-<N>-linux-amd64.tar.gz image
+tools/packaging/image_context.sh openchimed-<N>-linux-amd64.tar.gz image
 buildah build --arch amd64 -f Dockerfile -t openchime:<N> image
 podman run openchime:<N> --version
 ```
@@ -63,7 +63,7 @@ podman run -d --name openchime \
 podman logs openchime 2>&1 | grep -i 'setup token'
 ```
 
-`openchime.env` is your own settings file (CONFIG.md). Do not pass the
+`openchime.env` is your own settings file ([CONFIG.md](./CONFIG.md)). Do not pass the
 packages' `openchimed.env` unchanged: it sets
 `OPENCHIME_DATA_DIR=/var/lib/openchime`, which moves the data off the `/data`
 volume.
@@ -74,14 +74,14 @@ clients, the web client and the sign-in pages over TLS, and calls need its
 **UDP** side too; **8080** is the plaintext port for `/healthz` and the
 landing page, needed only by whatever checks the daemon's health. Settings
 are the container's environment, the same variables as `openchimed.env`
-(CONFIG.md). The first start prints the one-time owner setup token to the
+([CONFIG.md](./CONFIG.md)). The first start prints the one-time owner setup token to the
 log, as above; redeem it on the daemon's sign-up page.
 
-`image-context.sh` also fetches the pinned Litestream the image carries; it
+`image_context.sh` also fetches the pinned Litestream the image carries; it
 runs only when the deployment writes the `replica-*` files under
 `/etc/openchime` that name an S3 endpoint, a bucket, the data's and the identity's places in it,
 and a key
-(CONFIG.md, ARCH-3), and without them the image starts the daemon alone.
+([CONFIG.md](./CONFIG.md), ARCH-3), and without them the image starts the daemon alone.
 Releases publish no public image: build one from the tarball as above.
 Nothing is built in a container, and there is no Compose stack in this
 repository.
@@ -93,7 +93,7 @@ journalctl -u openchimed | grep -i 'setup token'
 ```
 
 Open `https://<host>:8443/signup` and redeem it to create the workspace's
-owner. The certificate is self-signed until you configure one (TLS.md),
+owner. The certificate is self-signed until you configure one ([TLS.md](./TLS.md)),
 so the browser warns once.
 
 Configuration is entirely environment variables in
@@ -112,7 +112,7 @@ old for the packages; RHEL 9 runs the container image (Podman or Docker).
 
 - **Web:** nothing to install. Open `https://<host>:8443/app/` (or just the
   host: `/` sends a browser there) and sign in. The daemon serves it, so it
-  always matches the daemon (WEB.md).
+  always matches the daemon ([WEB.md](./WEB.md)).
 - **Windows:** run `openchime-<N>-windows-x64-setup.exe` from the
   [release](https://github.com/openchime/openchime/releases). It installs the
   graphical client and the terminal client (`openchime-tui`), optionally on

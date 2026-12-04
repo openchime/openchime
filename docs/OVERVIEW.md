@@ -33,8 +33,8 @@ the map behind it.
 
 ## Where to start
 
-- **What OpenChime is and does:** REQUIREMENTS.md, §1–§16.
-- **How it is built:** ARCHITECTURE.md, then
+- **What OpenChime is and does:** [REQUIREMENTS.md](./REQUIREMENTS.md), §1–§16.
+- **How it is built:** [ARCHITECTURE.md](./ARCHITECTURE.md), then
   [CLIENT.md](./details/CLIENT.md) and [PROTOCOL.md](./details/PROTOCOL.md).
 - **Running a daemon:** [INSTALLING.md](./details/INSTALLING.md),
   [CONFIG.md](./details/CONFIG.md), [UPGRADING.md](./details/UPGRADING.md),
@@ -49,6 +49,8 @@ the map behind it.
 |---|---|
 | [REQUIREMENTS.md](./REQUIREMENTS.md) | The finished system's requirements, `REQ-N`: tenancy and identity, messaging, delivery, presence, notifications, attachments and media, integrations, security, platforms, resources, rich text, retrieval, profiles, compliance, the client shell, and what is deliberately excluded. |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | The architecture decisions, `ARCH-N`: the two deployment models, the daemon, the wire protocol, the clients, discovery, storage, HTTP and webhooks, apps, authentication, packaging, and the build. |
+| [STRUCTURE.md](./STRUCTURE.md) | The repository's layout, by the Pitchfork Layout: where every program, library, test, tool, data file and build output lives, and how files and symbols are named. |
+| [MAKE.md](./MAKE.md) | The make commands and switches, the only ones there are. |
 
 ## details/ — the design filled in
 
@@ -101,7 +103,10 @@ the map behind it.
 | [UPGRADING.md](./details/UPGRADING.md) | How a version is named, how to upgrade, backing up. |
 | [DEVELOPMENT.md](./details/DEVELOPMENT.md) | Building the daemon and clients from source, and running them locally. |
 | [CONTRIBUTING.md](./details/CONTRIBUTING.md) | Branches, commits, CI and releases. |
+| [LICENSING.md](./details/LICENSING.md) | The project's licence terms, and what the packages carry. |
+| [DCO.md](./details/DCO.md) | The Developer Certificate of Origin every commit is signed off under. |
 | [TESTING.md](./details/TESTING.md) | The test suite, the nightly fuzzing and ThreadSanitizer suite, their conventions, and the capacity benchmark. |
+| [WRITING-TESTS.md](./details/WRITING-TESTS.md) | How a test is written: drive the code's steps, never wait; the seams to drive it with; which suite; what the guard checks. |
 
 ## plans/ — proposals and research
 
@@ -115,5 +120,3 @@ the map behind it.
 | [COMPLIANCE-CAPTURE.md](./plans/COMPLIANCE-CAPTURE.md) | Compliance capture: the log, the extract schema, the file drop, the pull API. | ARCH-122; REQ-276, 340–345 |
 | [MODERATION.md](./plans/MODERATION.md) | The moderator role, reports, and the three permissions. | ARCH-128; REQ-371–374 |
 
-Outside `docs/`: [LICENSING.md](../LICENSING.md) holds the project's licence
-terms.

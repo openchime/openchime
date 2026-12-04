@@ -1,11 +1,11 @@
 # Put documentation on main without a release.
 #
-# main is a line of snapshot commits, fast-forward only (scripts/release/
+# main is a line of snapshot commits, fast-forward only (tools/release/
 # main_next.sh). This appends one, "Documentation": main's tree with every
 # documentation-only commit on staging that main has not taken yet
-# (scripts/policy/docs_only.sh) applied on top, in staging's order, each named
+# (tools/policy/docs_only.sh) applied on top, in staging's order, each named
 # with its patch-id in a "Docs:" trailer. One that does not apply to main, or
-# that names a setting main's daemon/config_table.c does not have, is skipped
+# that names a setting main's libs/openchimed/src/ocd/config.table.c does not have, is skipped
 # and named, and the rest go on; it reaches main with the release that carries its
 # commit. main then moves with the deploy key, a plain fast-forward, and is
 # copied to the public repository (the PUBLIC_REPO variable) the same way. No build, no tag, no number, and
@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           git fetch --quiet origin "+refs/heads/main:refs/remotes/origin/main" "+refs/heads/staging:refs/remotes/origin/staging"
           from=$(git rev-parse origin/main)
-          to=$(scripts/release/main_next.sh docs origin/staging "$from")
+          to=$(tools/release/main_next.sh docs origin/staging "$from")
           echo "FROM=${from}" >> "$GITHUB_ENV"
           echo "TO=${to}" >> "$GITHUB_ENV"
           if [ -n "$to" ]; then echo "made=true" >> "$GITHUB_OUTPUT"; else echo "made=false" >> "$GITHUB_OUTPUT"; fi
@@ -75,7 +75,7 @@ jobs:
       # which refuses the promotion; each commit's subject is held to the
       # commit policy, which only warns, as in release-candidate's gate; and the tree
       # main would have is scanned for issue references by its own
-      # scripts/policy/refs.sh, the one main will carry: staging's may be
+      # tools/policy/refs.sh, the one main will carry: staging's may be
       # stricter, and the files that would fail it reach main only with the
       # next release. The documentation promoted met staging's in pr-policy.
       - name: Check what main takes
@@ -86,20 +86,21 @@ jobs:
           BASE_REF: ""
         run: |
           set -euo pipefail
-          BEFORE="$FROM" AFTER="$TO" scripts/policy/attribution_scan.sh
+          BEFORE="$FROM" AFTER="$TO" tools/policy/attribution_scan.sh
           docs=$(git log -1 --format='%(trailers:key=Docs,valueonly,separator=%x0A)' "$TO" | awk 'NF {print $1}')
           for d in $docs; do
-            BEFORE="${d}^" AFTER="$d" scripts/policy/attribution_scan.sh
-            if ! BEFORE="${d}^" GITHUB_SHA="$d" scripts/policy/commit_policy.sh 2>&1 | sed -u 's/^::error::/::warning::/'; then
+            BEFORE="${d}^" AFTER="$d" tools/policy/attribution_scan.sh
+            if ! BEFORE="${d}^" GITHUB_SHA="$d" tools/policy/commit_policy.sh 2>&1 | sed -u 's/^::error::/::warning::/'; then
               echo "::warning::$(git log -1 --format='%h %s' "$d") does not meet the commit policy; reported, not enforced"
             fi
           done
           tree="$RUNNER_TEMP/next-main"
           mkdir -p "$tree"
           git archive "$TO" | tar -x -C "$tree"
-          # A main from before the policy checks moved to scripts/policy/ has
-          # its copy among the suite's old source checks.
-          refs=./scripts/policy/refs.sh
+          # A main from before the tree moved to tools/ has its copy in scripts/policy/,
+          # and an older one among the suite's old source checks.
+          refs=./tools/policy/refs.sh
+          [ -f "$tree/$refs" ] || refs=./scripts/policy/refs.sh
           [ -f "$tree/$refs" ] || refs=./scripts/test/local/refs.sh
           (cd "$tree" && sh "$refs")
 

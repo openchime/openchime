@@ -16,7 +16,7 @@ profile (§5.16b), call signaling and screen sharing (§5.17, REQ-150–152, REQ
 tokens (§5.18), and encrypted DMs (§5.19).
 
 **§9 is the complete list; §5's prose is not.** The registry is kept in step with
-`shared/protocol.h` and carries all 239 message types. The narrative sections
+`libs/ocwire/src/ocw/protocol.h` and carries all 239 message types. The narrative sections
 below specify the payload layouts for the families they name, and a number of
 later families — drafts, scheduled send, the notification schedule and pause,
 keywords, custom emoji, group DMs, invite and session management, webhook
@@ -25,9 +25,9 @@ per-channel file census — are listed in §9 with their opcodes and directions 
 specified in §§5.16d–5.16n.
 
 **Code.** The frames in this document are realized in
-`shared/protocol.c` (codec), `daemon/dbwriter.c` (handlers), and
-`daemon/netloop.c` (dispatch). The auth-and-message vertical is exercised end to
-end over a real socket, and the rest in-process (TESTING.md §3.3). Where this
+`libs/ocwire/src/ocw/protocol.c` (codec), `libs/openchimed/src/ocd/dbwriter.c` (handlers), and
+`libs/openchimed/src/ocd/netloop.c` (dispatch). The auth-and-message vertical is exercised end to
+end over a real socket, and the rest in-process ([TESTING.md](./TESTING.md) §3.3). Where this
 document and the codec disagree, the codec is right.
 
 ---
@@ -61,7 +61,7 @@ hardcode: a client resolves the port with this precedence —
 1. the **port in a SRV record**, if discovery used SRV (a self-hoster on a
    non-standard port is honored automatically — SRV carries a port);
 2. a **`port` field in `.well-known` metadata**, if present;
-3. otherwise **`OC_DEFAULT_PORT` = 443**.
+3. otherwise **`OCW_DEFAULT_PORT` = 443**.
 
 A port typed with the workspace name (`chat.example.com:8443`) outranks all
 three: the client connects to that host and port and looks up neither SRV nor
@@ -88,11 +88,11 @@ or proxy maps external 443 to it). 8443 is never a value a client assumes.
 daemon's HTTP/1.1 surface (incoming webhooks, ARCH-32/34) by **ALPN** negotiated
 during the TLS handshake:
 
-- The client **MUST** offer ALPN **`oc/1`** (`OC_ALPN_PROTO`). The daemon
+- The client **MUST** offer ALPN **`oc/1`** (`OCW_ALPN_PROTO`). The daemon
   selects it and routes the connection to the binary-protocol handler.
-- The daemon advertises **`oc/1`**, then **`http/1.1`** (`OC_ALPN_HTTP11`),
+- The daemon advertises **`oc/1`**, then **`http/1.1`** (`OCW_ALPN_HTTP11`),
   then `acme-tls/1` (chosen only by a CA validating a name, which offers it
-  alone, TLS.md). Selection follows the *server's* order, so a peer offering
+  alone, [TLS.md](./TLS.md)). Selection follows the *server's* order, so a peer offering
   both of the first two still gets the binary protocol.
 - A connection that negotiates `http/1.1`, or offers no ALPN at all, is routed to
   the HTTP handler instead. Third-party webhook clients are ordinary HTTPS and
@@ -115,16 +115,16 @@ during the TLS handshake:
 Both sides exist. A connection that negotiates `oc/1` reaches the binary
 protocol; one that does not is read by the daemon's HTTP/1.1 stack (ARCH-32),
 which serves `POST /webhook/<token>` (§5.15), `POST /mcp` when the operator
-turns MCP on (MCP.md: one JSON-RPC request per POST, `GET` and `DELETE` `405`)
-and with it the MCP authorization server's routes (AUTH.md §8.13):
+turns MCP on ([MCP.md](./MCP.md): one JSON-RPC request per POST, `GET` and `DELETE` `405`)
+and with it the MCP authorization server's routes ([AUTH.md](./AUTH.md) §8.13):
 `GET /.well-known/oauth-protected-resource`,
 `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize`,
 `POST /oauth/token` and `POST /oauth/register`,
 the WebSocket upgrade `GET /ws`
 (§1.2), `POST /enroll-proof` (central's check of the address an enrolled
-workspace reported, AUTH.md §3.6), the daemon's own sign-in pages (AUTH.md
+workspace reported, [AUTH.md](./AUTH.md) §3.6), the daemon's own sign-in pages ([AUTH.md](./AUTH.md)
 §8.10/§8.11) and, when its wasm
-is beside the binary, the web client under `/app/` (WEB.md): any other path is
+is beside the binary, the web client under `/app/` ([WEB.md](./WEB.md)): any other path is
 `404`, and a served path under another method `405`.
 `/healthz` and the landing page are on the separate plaintext health port
 (ARCH-25), served by the same stack. Either port takes **one request per
@@ -197,14 +197,14 @@ type-specific payload. All multi-byte integers are **network byte order**
   it — and closes; the client drops the connection and reports it. The handshake
   frames are exempt, being frozen at 1 (§3).
 - The `HELLO`, `WELCOME` and `REJECT` handshake frames are **frozen at version 1**
-  (`OC_HANDSHAKE_VERSION`), so negotiation itself can never hit a version
+  (`OCW_HANDSHAKE_VERSION`), so negotiation itself can never hit a version
   mismatch: the frames that exist to discover a mismatch must not be able to be
   one. `REJECT` is the case that decides it — it is sent *to* a peer whose
   version has just been refused, so it has to be decodable by a peer that agrees
   about nothing else. Their layout is frozen with the number; a new handshake
   field means a new frame, not a new version of these.
 
-> **Bump `OC_PROTOCOL_VERSION` whenever a frame's LAYOUT changes** — a new field,
+> **Bump `OCW_PROTOCOL_VERSION` whenever a frame's LAYOUT changes** — a new field,
 > a reordering, a field that stops being optional — and not only when a frame is
 > *added*. Adding a frame is safe: a peer that does not know it never sends it and
 > never expects it. Changing a layout is not, because both sides still claim the
@@ -221,7 +221,7 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 54** (`OC_PROTOCOL_VERSION` in `shared/protocol.h`,
+> **The current version is 54** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
 > 54 added `SYNC` and `SYNC_DONE`, a test harness's barrier, answered only by a
 > daemon with its test hooks on (§5.16s). Version
@@ -232,10 +232,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > a mute for a set time (REQ-137, §5.16, §5.16d). Version
 > 51 put `via` in `BROADCAST` (after `call_id`) and `THREAD_REPLY` (after
 > `also_channel`), each ahead of the body: the AI client a person posted
-> through (AUTH.md §8.13, §5.16q). Version
+> through ([AUTH.md](./AUTH.md) §8.13, §5.16q). Version
 > 50 appended `rec_by` to `CALL_STATE`: who started the recording going on
-> (CALLS.md §8), and `faces` to each `CALL_HISTORY_PAGE` entry: who took part,
-> up to three, first joined first. Version 49 made a call an object of its own (CALLS.md §1, §5.17): `CALL_START` and
+> ([CALLS.md](./CALLS.md) §8), and `faces` to each `CALL_HISTORY_PAGE` entry: who took part,
+> up to three, first joined first. Version 49 made a call an object of its own ([CALLS.md](./CALLS.md) §1, §5.17): `CALL_START` and
 > `CALL_SUBJECT` were added, every call frame names its call by `call_id` and no
 > longer a conversation, `CALL_JOIN` lost its invitees, `CALL_STATE` gained
 > `subject`, `from_channel` and `chat_channel`, and `BROADCAST` gained `call_id` after
@@ -247,7 +247,7 @@ type-specific payload. All multi-byte integers are **network byte order**
 > participant's flags `CAMERA`, and added `CALL_CAMERA` and `CALL_VIDEO_SUB`
 > (REQ-160, §5.17). Version 46 appended `channel_id` to each `AUDIT_PAGE` entry, the channel the entry
 > happened in (REQ-251). Version 45 appended `audience` to `WORKSPACE_INFO`
-> (CLIENT.md, "Links"). Version
+> ([CLIENT.md](./CLIENT.md), "Links"). Version
 > 44 appended `media_kind` to `UPLOAD_BEGIN`, so a snippet's text past its cap is
 > refused before it is sent (REQ-226). Version
 > 38 appended `remind_at_ms` to `SAVE_ITEM`, `SAVED_UPDATED` and `SAVED_MSG`, a
@@ -311,7 +311,7 @@ negotiated yet, and `REJECT` is frozen at version 1 — the one frame a peer of 
 era can read.
 
 The `HELLO`/`WELCOME`/`REJECT` frames are **frozen at `version = 1`**
-(`OC_HANDSHAKE_VERSION`, stamped by the three encoders that take no version
+(`OCW_HANDSHAKE_VERSION`, stamped by the three encoders that take no version
 argument): their layout is guaranteed never to change, so a client of any era can
 always speak the handshake and receive an intelligible answer.
 
@@ -405,8 +405,8 @@ A `method` discriminator selects the credential the payload carries (ARCH-59 for
 |--------------|------|----------------------------------------------------------------|
 | `method`     | u8   | `0x01` local, `0x02` oidc, `0x04` session.                     |
 | `source`     | str  | The `id` of the challenge entry being used; empty for `session`. |
-| `credential` | lstr | Method-specific, bounded by `MAX_BODY_SIZE`: **local** — never sent in a frame (the method is refused; a local account signs in on the daemon's page and presents its token as **oidc** with source `local`); **oidc** — an ES256 JWT: the central-issued one (AUTH.md §8.3), or with source `local` the daemon's own (AUTH.md §8.10); with an `oidc-<n>` source, the authorization code the provider sent back (AUTH.md §8.5); **session** — the 32-byte session token from a prior `AUTH_OK`. |
-| `proof`      | str  | **oidc** — the verifier whose hash the client sent as `challenge` in `AUTH_BEGIN` (AUTH.md §8.2). Empty otherwise. |
+| `credential` | lstr | Method-specific, bounded by `MAX_BODY_SIZE`: **local** — never sent in a frame (the method is refused; a local account signs in on the daemon's page and presents its token as **oidc** with source `local`); **oidc** — an ES256 JWT: the central-issued one ([AUTH.md](./AUTH.md) §8.3), or with source `local` the daemon's own ([AUTH.md](./AUTH.md) §8.10); with an `oidc-<n>` source, the authorization code the provider sent back ([AUTH.md](./AUTH.md) §8.5); **session** — the 32-byte session token from a prior `AUTH_OK`. |
+| `proof`      | str  | **oidc** — the verifier whose hash the client sent as `challenge` in `AUTH_BEGIN` ([AUTH.md](./AUTH.md) §8.2). Empty otherwise. |
 | `state`      | str  | **oidc** with an `oidc-<n>` source — the `state` the provider sent back, naming the sign-in `AUTH_BEGIN` began. Empty otherwise. Since version 22. |
 
 The daemon rejects on any mismatch with an `ERROR`: `AUTH_INVALID_TOKEN`
@@ -415,14 +415,14 @@ a bad password), `AUTH_RATE_LIMITED` (too many failed attempts from this address
 REQ-191), `AUTH_NOT_ALLOWED` (a valid identity no join rule or invite admits), or
 `AUTH_REQUIRED` (a source this deployment does not offer). The `oidc` credential
 is a JWT some issuer the daemon trusts signed — the relay's, verified against its
-pinned keys (AUTH.md §3), or the daemon's own for a local account (AUTH.md
+pinned keys ([AUTH.md](./AUTH.md) §3), or the daemon's own for a local account ([AUTH.md](./AUTH.md)
 §8.10) — or, for a direct connection, a code the daemon exchanges itself; never a
 raw *provider* token from the client. A direct connection's `state` matching no
 sign-in, or a verifier that is not its challenge's, is `AUTH_INVALID_TOKEN` and the
 code goes nowhere; a provider that cannot be reached is
 `AUTH_SOURCE_UNAVAILABLE`. A **local** credential, a password in the
 frame, is refused with `AUTH_SOURCE_UNAVAILABLE` (fatal), in every build: a
-local account signs in in the browser (AUTH.md §8.10).
+local account signs in in the browser ([AUTH.md](./AUTH.md) §8.10).
 
 ### 4.2a `AUTH_BEGIN` (client → server), msg_type `0x0015`, and `AUTH_REDIRECT` (server → client), msg_type `0x0016`
 
@@ -440,7 +440,7 @@ The daemon answers `AUTH_REDIRECT`:
 
 | Field           | Type | Notes                                                      |
 |-----------------|------|------------------------------------------------------------|
-| `authorize_url` | str  | For a relay source or a direct connection, the whole URL to open; the client opens it only if it is `https` (plain `http` to loopback, for development), and neither builds nor parses it. For the `local` source, a **path** on the daemon's own sign-in pages, `/signin?redirect_uri=…&nonce=…`: the client opens it at the daemon's own `https` origin when a trusted authority vouched for its certificate, and through its loopback tunnel otherwise (AUTH.md §8.10). |
+| `authorize_url` | str  | For a relay source or a direct connection, the whole URL to open; the client opens it only if it is `https` (plain `http` to loopback, for development), and neither builds nor parses it. For the `local` source, a **path** on the daemon's own sign-in pages, `/signin?redirect_uri=…&nonce=…`: the client opens it at the daemon's own `https` origin when a trusted authority vouched for its certificate, and through its loopback tunnel otherwise ([AUTH.md](./AUTH.md) §8.10). |
 
 or a non-fatal `ERROR`: `AUTH_SOURCE_UNAVAILABLE` (no such source, or the box is
 enrolled nowhere to send a browser), `AUTH_INVALID_TOKEN` (a `redirect_uri` that is
@@ -452,7 +452,7 @@ this address, or 256 in all).
 
 Reserved for a first step that is correct but not sufficient. The daemon sends
 none: a local account's sign-in, and any step after it, runs on the daemon's own
-pages (AUTH.md §8.10).
+pages ([AUTH.md](./AUTH.md) §8.10).
 
 | Field  | Type | Notes                              |
 |--------|------|------------------------------------|
@@ -460,7 +460,7 @@ pages (AUTH.md §8.10).
 
 ### 4.2c A device code: `AUTH_DEVICE_BEGIN` `0x0018`, `AUTH_DEVICE` `0x0019`, `AUTH_DEVICE_POLL` `0x001A`, `AUTH_DEVICE_TOKEN` `0x001B`
 
-How a client with no browser of its own signs in to a local account (AUTH.md
+How a client with no browser of its own signs in to a local account ([AUTH.md](./AUTH.md)
 §8.11). Pre-auth, and nothing is kept on the connection: the daemon keeps the
 request, and the client may poll from a new connection.
 
@@ -503,7 +503,7 @@ presence snapshot.
 
 Pushed immediately after `AUTH_OK` (before the presence snapshot). Carries the
 daemon's static workspace facts, sourced from infra config (env, read once at
-boot — see `daemon/config.h`), so a client can render a branded header instead of
+boot — see `libs/openchimed/src/ocd/config.h`), so a client can render a branded header instead of
 a bare host address. Clients that don't recognize the frame ignore it.
 
 | Field             | Type | Notes                                                       |
@@ -511,21 +511,21 @@ a bare host address. Clients that don't recognize the frame ignore it.
 | `deployment_mode` | u8   | `0` self-hosted, `1` managed (ARCH-76).                     |
 | `max_users`       | u32  | Registered-user cap; `0` = unlimited.                       |
 | `workspace_name`  | str  | Admin-set display name; **empty** ⇒ the client falls back to the connection host's subdomain (e.g. `acme.openchime.io` → "acme"). |
-| `call_max`        | u8   | The most people in one call, ten (`OC_CALL_MAX`, REQ-305) — so a client starting one in a large channel knows when the starter must pick (§5.17). |
-| `mode`            | u8   | `OPENCHIME_MODE`: `0` normal, `1` development, `2` demo. A client in a public demo (`2`) says so for as long as it is open (AUTH.md §8.12). Appended in version 25. |
+| `call_max`        | u8   | The most people in one call, ten (`OCD_CALL_MAX`, REQ-305) — so a client starting one in a large channel knows when the starter must pick (§5.17). |
+| `mode`            | u8   | `OPENCHIME_MODE`: `0` normal, `1` development, `2` demo. A client in a public demo (`2`) says so for as long as it is open ([AUTH.md](./AUTH.md) §8.12). Appended in version 25. |
 | `max_video_size`  | u64  | The most bytes a video message may hold (`OPENCHIME_MAX_VIDEO_SIZE`, 160 MiB by default, at most `MAX_ATTACHMENT_SIZE`; REQ-164). A client's recorder stops 5 MiB short of it, and `ATTACH_MEDIA_SET` refuses a larger video with `MEDIA_TOO_LARGE` (§5.14a). Appended in version 27. |
-| `audience`        | str  | The workspace's audience id with OpenChime's services (AUTH.md §3.3), **empty** when it is not enrolled. An email link names the workspace by it (CLIENT.md, "Links"). Appended in version 45. |
+| `audience`        | str  | The workspace's audience id with OpenChime's services ([AUTH.md](./AUTH.md) §3.3), **empty** when it is not enrolled. An email link names the workspace by it ([CLIENT.md](./CLIENT.md), "Links"). Appended in version 45. |
 
 ### 4.3b `WORKSPACE_ADDRESS` (server → client), msg_type `0x001C`
 
 Pushed right after `WORKSPACE_INFO` (and `WORKSPACE_SETTINGS`), and only where
 the workspace has a canonical address: the deployment's
 (`OPENCHIME_MANAGED_ADDRESS`), or, on a self-hosted daemon bound to central, the
-name it took from the certificate central issued it (TLS.md, the `central`
+name it took from the certificate central issued it ([TLS.md](./TLS.md), the `central`
 source). A managed workspace that moved to a new address still answers at its
 former one for a while, and a self-hosted one keeps answering at its IP address;
 a client that connected by either files the workspace under the address it is
-sent (CLIENT.md §5) and dials that next time. A new frame, so no version bump.
+sent ([CLIENT.md](./CLIENT.md) §5) and dials that next time. A new frame, so no version bump.
 
 | Field     | Type | Notes                                             |
 |-----------|------|---------------------------------------------------|
@@ -534,9 +534,9 @@ sent (CLIENT.md §5) and dials that next time. A new frame, so no version bump.
 ### 4.3c `SERVER_BUILD` (server → client), msg_type `0x0106`
 
 Pushed after `WORKSPACE_INFO` (and `WORKSPACE_ADDRESS`, when that is sent), on
-every sign-in. The daemon's build id (docs/details/UPGRADING.md): the short commit it
+every sign-in. The daemon's build id ([docs/details/UPGRADING.md](./UPGRADING.md)): the short commit it
 was built from, or `dev` from a source build. A client shows it beside its own
-in About OpenChime (CLIENT.md), so a person reporting a problem reads both builds
+in About OpenChime ([CLIENT.md](./CLIENT.md)), so a person reporting a problem reads both builds
 off one screen. Sent only once signed in, so an address alone does not learn
 which build to probe. A new frame, so no version bump; a client talking to a
 daemon too old to send it says the daemon did not report one.
@@ -631,7 +631,7 @@ tenant-monotonic (ARCH-43).
 | `broadcast_stored` | u8 | `1` when the daemon stored a broadcast mention (`@here`, `@channel` or `@everyone`) for the message when it was sent, so a broadcast its body holds notifies (REQ-221); else `0`, whatever the body. Any other value is malformed. Since version 32 (version 31 carried `broadcast_held` here). |
 | `parent_id`    | u64  | The thread root of a reply also posted to the channel (REQ-062, §5.10), which a replay of the main scroll carries with it; `0` for a message that is not a reply. Since version 36. |
 | `call_id`      | u64  | The call a call message is about (kind `1`, §5.17); `0` for any other message, and for a missed-call line from before version 49. Since version 49. |
-| `via`          | str  | The AI client a person posted the message through (AUTH.md §8.13), which a client shows as "via <client>" beside the author; empty for any other message. Since version 51. |
+| `via`          | str  | The AI client a person posted the message through ([AUTH.md](./AUTH.md) §8.13), which a client shows as "via <client>" beside the author; empty for any other message. Since version 51. |
 | `body`         | lstr | Message body (§7).                           |
 
 `broadcast_stored` is the daemon's answer to whether a broadcast mention
@@ -692,9 +692,9 @@ its unread badge again.
 **`GET_CHANNEL_DESCRIPTION` (C → S), `0x008C`** `{ channel_id: u64 }` and
 **`CHANNEL_DESCRIPTION` (S → C), `0x008D`** `{ channel_id: u64, description:
 str }` — a channel's long-form description (REQ-034, ARCH-93). It is set with
-`UPDATE_CHANNEL` op `OC_CHUP_DESCRIPTION` (6), by any member (on a public demo,
+`UPDATE_CHANNEL` op `OCW_CHUP_DESCRIPTION` (6), by any member (on a public demo,
 an owner or admin; §5.7a), up to
-`OC_MAX_DESCRIPTION` (1,000) bytes, with `""` clearing it — and it is **not**
+`OCW_MAX_DESCRIPTION` (1,000) bytes, with `""` clearing it — and it is **not**
 carried on `CHANNEL_INFO` or `CHANNEL_LIST`, because the list is one frame for
 every channel and text this long on each entry would stop it fitting.
 
@@ -719,7 +719,7 @@ read produces nothing — so a repeated catch-up is silent, for the same reason 
 idle re-ack is. It does not replace `CLIENT_ACK`, which still says the narrower
 thing entering a conversation means.
 
-Added as a frame rather than as a layout change, so `OC_PROTOCOL_VERSION` does
+Added as a frame rather than as a layout change, so `OCW_PROTOCOL_VERSION` does
 not move; both peers advertise exactly one version, so a daemon that predates
 the frame is refused at the handshake and never receives it (§3).
 
@@ -834,7 +834,7 @@ msg_type `0x0051`** describing the channel and the caller's membership:
 | `topic`      | str  | Empty when unset (REQ-034). |
 | `archived`   | u8   | `1` when the channel is archived and read-only (REQ-035). |
 | `n_peers`    | u16  | Participant count, then that many `u64` ids — a group DM's people (REQ-056). `0` for a named channel. |
-| `e2e`        | u8   | `1` for an encrypted DM (§5.19, PRIVATE-DM.md), whose message bodies the daemon cannot read; `0` otherwise. |
+| `e2e`        | u8   | `1` for an encrypted DM (§5.19, [PRIVATE-DM.md](./PRIVATE-DM.md)), whose message bodies the daemon cannot read; `0` otherwise. |
 | `creator_id` | u64  | Who created the channel (since version 42); `0` when not known — every channel made before then, and every DM. |
 | `n_managers` | u16  | The channel's managers (since version 42, REQ-036b), then that many `u64` ids, at most 64. `0` when it has none. |
 
@@ -861,8 +861,8 @@ public channel plus the private channels the user belongs to:
 | `entries[]` | `count` × entry | See below. |
 
 **A list is as many `CHANNEL_LIST` frames as it takes.** Each carries at most
-`OC_CHANNEL_LIST_PAGE` (256) entries, and fewer when that many would not fit
-`OC_MAX_FRAME_SIZE`; a client upserts every entry it receives, so the frames
+`OCW_CHANNEL_LIST_PAGE` (256) entries, and fewer when that many would not fit
+`OCW_MAX_FRAME_SIZE`; a client upserts every entry it receives, so the frames
 merge and there is no terminator to wait for. The page bound is the receiver's:
 a client decodes one frame into an array of that size and drops anything past
 it, so a daemon sending more is how a sidebar silently loses channels. Both
@@ -952,7 +952,7 @@ state — the op *is* the difference.
 description** (already visible to the channel, corrected in seconds); **owner/admin,
 or a manager of the channel** (§5.7), for rename, archive and unarchive, and
 **owner/admin only** for a change of visibility: they change what people *not*
-looking at the channel see. On a public demo (AUTH.md §8.12) the topic
+looking at the channel see. On a public demo ([AUTH.md](./AUTH.md) §8.12) the topic
 and the description are an owner's or admin's too — a demo's channels say what the
 demo is — and a member's attempt is `FORBIDDEN`.
 
@@ -1003,7 +1003,7 @@ has no name to rename and archiving one is a different feature).
 
 Managing the tenant's people: enumerating them, changing roles, and adding or
 removing members. Role changes and member add/remove are gated by the tenant
-role policy (owner/admin/member, ARCH-60, AUTH.md §6); enumeration is open to any
+role policy (owner/admin/member, ARCH-60, [AUTH.md](./AUTH.md) §6); enumeration is open to any
 authenticated user.
 
 **`LIST_USERS` (client → server), msg_type `0x0040`** — empty payload; replies
@@ -1027,7 +1027,7 @@ version 41).
 stored: in force while `ooo_start` ≤ now < `ooo_end`, which the client decides,
 so the mark goes at the end time with nothing sent. `ooo_end` 0 means none.
 
-`flags` bit `0x01` (`OC_USER_SYSTEM`) marks **the workspace's own sender**: the
+`flags` bit `0x01` (`OCW_USER_SYSTEM`) marks **the workspace's own sender**: the
 account that posts what the workspace says, such as the welcome a new member is
 sent (`OPENCHIME_WELCOME_MESSAGE`). It is not a person. A client draws its
 messages as the workspace's, with no avatar of a person, keeps it out of every
@@ -1035,7 +1035,7 @@ list of people (the roster, the directory, a member picker, mention
 completion), and offers no DM, profile or role action on it. Nothing signs in
 as it, and a message sent into its DM is refused with `WORKSPACE_SENDER`.
 
-`flags` bit `0x02` (`OC_USER_AGENT`) marks **an agent** (§5.16p): an account
+`flags` bit `0x02` (`OCW_USER_AGENT`) marks **an agent** (§5.16p): an account
 that acts only through a token. A client shows an **Agent** tag beside its name
 wherever a name appears, lists it below the people in a channel's member list,
 and shows no presence, status or local time for it. A new bit in the same byte,
@@ -1080,12 +1080,12 @@ invite token for a **new** local account; `uses` is how many may redeem it
 (REQ-026): `1` for one person, `N`, or `0` for no limit until it expires. More
 than one makes a link to pass around, which is member-role only: an admin or
 owner invite with `uses` other than `1` is refused with `FORBIDDEN`. With `email` set the invite
-is bound to that address instead (AUTH.md §8.4): it is spent by that address's
+is bound to that address instead ([AUTH.md](./AUTH.md) §8.4): it is spent by that address's
 first verified sign-in through a provider, no token can redeem it, and the
 `token` that comes back is 32 zero bytes. The `email` must have the shape of an
 address — one `@`, a local part of at most 64 bytes with no spaces, controls or
 list separators, a domain of two or more dot-separated labels, 254 bytes in all
-(`oc_email_plausible`, which clients share) — or the invite is refused with
+(`ocw_email_plausible`, which clients share) — or the invite is refused with
 `FORBIDDEN`. An invite bound to an address needs a
 source that could spend it, a provider sign-in through the relay or a direct
 connection: where the deployment offers neither, it is
@@ -1104,16 +1104,16 @@ Either way the reply is
 
 **Redeeming an invitation** is not a frame: the invitee, who has no account
 yet, opens the daemon's sign-up page with the token (`/signin?invite=<hex>`,
-AUTH.md §8.10), which takes one of its uses (the last consumes it), creates the
+[AUTH.md](./AUTH.md) §8.10), which takes one of its uses (the last consumes it), creates the
 account with the invite's role and ends with the token the client presents on
 `AUTH`. The daemon's own web client opened with the token
-(`/app/?invite=<hex>`, WEB.md) is the same page reached from a link. A bad,
+(`/app/?invite=<hex>`, [WEB.md](./WEB.md)) is the same page reached from a link. A bad,
 expired or consumed token, or a taken username, shows the form again,
 non-disclosing by design. (`0x0047 REDEEM_INVITE` once carried this in a frame;
 the number is retired.)
 
 **`RESET_CREDENTIAL` (client → server), msg_type `0x001D`** `{ user_id: u64, clear_factors: u8 }`
-— an owner or admin makes a one-time link for a local account (AUTH.md §2). Who
+— an owner or admin makes a one-time link for a local account ([AUTH.md](./AUTH.md) §2). Who
 may reset whom is who may remove whom; a provider's account cannot be reset
 here. `clear_factors` 1 also turns the account's second step off when the link
 is used. Answered with **`CREDENTIAL_RESET` (server → client), msg_type
@@ -1344,7 +1344,7 @@ once more even if an earlier one had fired; `0` clears it and leaves the item
 saved. A client saving again sends the reminder it holds. A reminder on an
 unsaved message saves it; unsaving takes the reminder with it, as does deleting
 the message. On the scheduled-message tick (fifteen seconds) every reminder whose time has passed fires once: the owner's
-connections are sent an **`ACTIVITY_ENTRY`** of kind `5` (`OC_ACT_REMINDER`:
+connections are sent an **`ACTIVITY_ENTRY`** of kind `5` (`OCW_ACT_REMINDER`:
 `message_id`, `channel_id`, `at` the moment it fired, no text), and their
 devices are woken through push as for a mention, held back by a mute, quiet
 hours or a pause; never mail. The fired reminder stays in `LIST_ACTIVITY` until
@@ -1368,7 +1368,7 @@ the one that asked among them, and to nobody else. Backfill replays your folded
 messages among those it sends, as one `COLLAPSED_UPDATED` each, after their
 saved state. Folding twice, or opening one that is open, changes nothing and is
 answered the same. A delete takes the message's folds with it. (A message long
-enough to be folded *for everyone* is the client's rule, CLIENT.md, and is not
+enough to be folded *for everyone* is the client's rule, [CLIENT.md](./CLIENT.md), and is not
 on the wire.)
 
 **`MOVE_MESSAGE` (client → server), msg_type `0x011C`** `{ message_id: u64,
@@ -1505,7 +1505,7 @@ unfollow. The client cannot derive it, because it holds a thread's replies only
 while that thread is open.
 
 It carries the **input**, not the verdict. The recipient still asks
-`oc_notify_decide` with its own mute, level, priority people, schedule and pause,
+`oct_notify_decide` with its own mute, level, priority people, schedule and pause,
 so participation satisfies the *mentions* level exactly as a keyword hit does
 rather than bypassing it — and one thing, not two, decides whether a message
 notifies (ARCH-103). A `LIST_THREAD` replay carries the true value too; a client
@@ -1587,7 +1587,7 @@ every connected channel member.
 
 Full-text search over message history, scoped to what the searching user can
 read (public channels and the private channels they belong to, REQ-031).
-Implemented with a SQLite FTS5 index over message bodies (ARCH-15, SCHEMA.md
+Implemented with a SQLite FTS5 index over message bodies (ARCH-15, [SCHEMA.md](./SCHEMA.md)
 §3d); there is no history cutoff.
 
 **`SEARCH` (client → server), msg_type `0x0060`:**
@@ -1604,9 +1604,9 @@ Implemented with a SQLite FTS5 index over message bodies (ARCH-15, SCHEMA.md
 | `before_ms`   | u64  | `before:` — upper time bound. `0` for none. |
 | `sort`        | u8   | `0` newest first (by id, descending), `1` oldest first (by id, ascending), `2` by relevance (best match first, ties by id ascending). Relevance with no `query` text falls back to newest first: nothing ranks a filters-only search. Since protocol 28. |
 | `cursor_rank` | i64  | Relevance paging: the last row's `rank`, with its id in `before_id`. A message posted since moves every bm25 score, so the daemon measures that row's rank afresh and uses `cursor_rank` only when the row no longer matches (edited or deleted). Ignored by the other orders. Since protocol 28. |
-| `channel_id`  | u64  | One conversation, by id — a channel, a DM or a group DM, a renamed channel included; `0` for no conversation scope. The daemon limits results to it under the same read rule as every other search: a conversation the searcher cannot read gives no results and no error. With `in_channel` too, both apply. An end-to-end DM is never searched, scoped or not (PRIVATE-DM.md). Required: a frame without it is malformed. Since protocol 53. |
+| `channel_id`  | u64  | One conversation, by id — a channel, a DM or a group DM, a renamed channel included; `0` for no conversation scope. The daemon limits results to it under the same read rule as every other search: a conversation the searcher cannot read gives no results and no error. With `in_channel` too, both apply. An end-to-end DM is never searched, scoped or not ([PRIVATE-DM.md](./PRIVATE-DM.md)). Required: a frame without it is malformed. Since protocol 53. |
 
-The operator grammar is parsed by `shared/searchq.c`, which the daemon and both
+The operator grammar is parsed by `libs/octext/src/oct/searchq.c`, which the daemon and both
 frontends link, so the filter line a client shows and the `WHERE` clause the
 daemon builds cannot disagree (REQ-081). Results stay scoped to history the
 caller may read (REQ-031).
@@ -1684,7 +1684,7 @@ would make "away" and "do not disturb" indistinguishable.
 write cares about the fact and not which mechanism produced it: the transient
 **pause** (`SET_SNOOZE`, REQ-278) and the recurring **schedule**
 (`SET_SCHEDULE`, REQ-136). The schedule half is evaluated through the shared
-`oc_notify_quiet` — the same rule the push path decides delivery with — so what a
+`oct_notify_quiet` — the same rule the push path decides delivery with — so what a
 colleague sees and what reaches a phone cannot disagree.
 
 The net thread holds both in memory, seeded at `AUTH_OK` and refreshed wherever
@@ -1775,7 +1775,7 @@ with `TRANSFER_CANCEL`. Chunk `data` is bounded so each frame stays
 
 **Linking to a message.** An attachment becomes visible only when referenced by
 a message. `SEND` gains an **optional trailing attachment list** (`count: u16`
-then `count × { attachment_id: u64 }`, at most `OC_MAX_ATTACH` = 16). It is a
+then `count × { attachment_id: u64 }`, at most `OCW_MAX_ATTACH` = 16). It is a
 *self-describing optional field*: written only when non-empty, and read only if
 bytes remain after the base fields — so a message with no attachments is
 byte-identical to the pre-attachment layout and **no protocol-version bump is
@@ -1827,7 +1827,7 @@ belongs to the cancelled transfer and is dropped, never taken for the new one's.
 ### 5.14a Video messages (REQ-162–165, ARCH-110)
 
 A video message is an **ordinary attachment** — a VP9 and Opus MP4 recorded in the
-client (docs/details/VIDEO-MESSAGES.md) — plus a **media row** naming its length, size and
+client ([docs/details/VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md)) — plus a **media row** naming its length, size and
 poster. Posting it is four steps, all on frames that already exist but one:
 
 1. Upload the poster JPEG (`UPLOAD_BEGIN` … `UPLOAD_OK`).
@@ -1874,7 +1874,7 @@ already has.
 **`WORKSPACE_SETTINGS` (S → C), `0x0119`** `{ count: u8, count × (key: str,
 value: str) }` — the workspace's settings, **read-only**, sent once to every
 client at sign-in, after `WORKSPACE_INFO`. They are the daemon's configuration,
-the rows CONFIG.md marks "Clients are told it": each `key` is the variable's name
+the rows [CONFIG.md](./CONFIG.md) marks "Clients are told it": each `key` is the variable's name
 without `OPENCHIME_`, lower-cased, and `value` its effective value as an operator
 writes it (empty when unset). Workspace settings are set by the control plane or
 the operator and take effect when the daemon restarts; no frame changes one, so
@@ -1884,7 +1884,7 @@ client ignores a key it does not know.
 
 **`READ_RECEIPTS` (both ways), `0x011A`** `{ share: u8 }` — whether this person
 shares their read position (seen-by). From a client, `share` `1` or `0` sets
-it and `2` (`OC_RECEIPTS_ASK`) asks; a client asks once after sign-in. From the
+it and `2` (`OCW_RECEIPTS_ASK`) asks; a client asks once after sign-in. From the
 daemon, `share` `0` or `1` tells it: to the device that asked, or, when it
 changes, to every device of the person's. Anything above `2` is malformed. Not
 sharing keeps the person's `READ_CURSOR` from the others and still shows them
@@ -1912,8 +1912,7 @@ with a `SUMMARY` of status UNAVAILABLE (1, §5.16m) and leaves the name out of e
 present on a daemon that stores polls (§5.16n), so a client offers to make one
 only where it can be kept. `h264-export` is present exactly when the export of a
 video message is running (§5.14d): built in and turned on. `call-recording` is
-present exactly when calls may be recorded here (§5.17): built in (`CALLREC=1`),
-not turned off, not a public demo, and the relay up.
+present exactly when calls may be recorded here (§5.17): not turned off, not a public demo, and the relay up.
 Names rather than bit positions, so there is no ceiling and nothing to misnumber; a
 client ignores a name it does not know. At most 16 names: a longer list is a
 malformed frame.
@@ -1945,7 +1944,7 @@ me". The gate is the one that guards reading the message itself
 3. **`AUDIO_END` (S → C), `0x00E0`** `{ message_id: u64 }` — everything sent.
 
 The payload is an **audio-only MP4** holding one Opus track (the video message
-profile with the video track left out, docs/details/VIDEO-MESSAGES.md §5), 24 kHz mono at
+profile with the video track left out, [docs/details/VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §5), 24 kHz mono at
 24 kbit/s.
 
 A first request **renders**, which takes about six tenths of the spoken duration,
@@ -1978,7 +1977,7 @@ The `TTS_UNAVAILABLE` refusals above come from a daemon built with read-aloud. A
 daemon built without it (`TTS=0`, the plain build's default) answers `AUDIO_GET`
 and `VOICE_PREVIEW_GET` the same way as one built with it and turned off:
 `TTS_UNAVAILABLE`, naming the message asked about (0 for a preview), and the
-connection stays open (READ-ALOUD.md §6). A client sends them only when
+connection stays open ([READ-ALOUD.md](./READ-ALOUD.md) §6). A client sends them only when
 `CAPABILITIES` lists `tts`.
 
 ### 5.14c Voice input (REQ-296–300, ARCH-112)
@@ -1986,7 +1985,7 @@ connection stays open (READ-ALOUD.md §6). A client sends them only when
 The client sends a segment of speech it has already cut at a pause. In **push to
 talk** the daemon answers with the words; in **free talk** it posts them as the
 speaker through the ordinary send path — the one `SEND` and `SEND_REPLY` use — so the
-text never travels back to be re-sent. Design in docs/details/VOICE-INPUT.md. Adding these
+text never travels back to be re-sent. Design in [docs/details/VOICE-INPUT.md](./VOICE-INPUT.md). Adding these
 frames needed no protocol-version bump (§2).
 
 **`STT_INFO` (S → C), `0x00E3`** `{ model_version: str, lang: str, max_segment_ms:
@@ -2064,7 +2063,7 @@ not yet sent; and `INTERNAL` when the transcode failed. A client sends it only w
 
 A snippet is an **ordinary attachment** too: a `text/plain` upload of at most
 1 MiB, marked with a title and an optional language, shown as a card with its
-first lines and opened whole with its words coloured (`shared/lexer.h`: C,
+first lines and opened whole with its words coloured (`libs/octext/src/oct/lexer.h`: C,
 Python, JavaScript, shell, JSON, YAML, SQL and Go; anything else plain). Posting
 it is three steps:
 
@@ -2100,7 +2099,7 @@ A smaller copy of an image attachment, made by the daemon once at upload: the
 a PNG's PNGs, a WebP's WebPs. The original is always kept and is still fetched
 with `DOWNLOAD_BEGIN`. Only a JPEG, PNG or WebP larger than the inline box gets
 previews; a small image, a GIF, a HEIC, an animated image, and one the daemon
-refused to decode (docs/details/IMAGE-PREVIEWS.md) get none.
+refused to decode ([docs/details/IMAGE-PREVIEWS.md](./IMAGE-PREVIEWS.md)) get none.
 
 Previews have **frames of their own**, rather than a rung field on
 `DOWNLOAD_BEGIN` (a field changes an existing layout and bumps the version) or
@@ -2132,7 +2131,7 @@ a client **downloads the original** instead and shows nothing amiss;
 **`PREVIEW_RUNG` 3078** for a rung that is neither `1` nor `2`; and the
 download's own `FORBIDDEN`, `ATTACHMENT_GONE` and `UNKNOWN_ATTACHMENT`.
 
-A client asks for the rung matching the size it will draw the image at (CLIENT.md,
+A client asks for the rung matching the size it will draw the image at ([CLIENT.md](./CLIENT.md),
 "Image previews"): the inline rung in the timeline, the expanded one in the
 viewer, the original only to save or open the file.
 
@@ -2225,7 +2224,7 @@ any `on` but `0` or `1` is malformed. Answered with `NOTIFY_PREFS` to each of th
 caller's connections. With it on, every reply in the conversation counts as one
 in a thread the person is in, for the push decision, the threads view
 (`LIST_THREADS`) and `THREAD_REPLY`'s per-recipient `participant` byte, which the
-clients' own decision reads -- one rule, `OC_THREAD_PARTICIPANT_SQL`. Mute still
+clients' own decision reads -- one rule, `OCD_THREAD_PARTICIPANT_SQL`. Mute still
 silences it, and an explicit unfollow of one thread (`SET_THREAD_FOLLOW` off)
 still wins for that thread. A new frame: no version change of its own.
 
@@ -2262,7 +2261,7 @@ the same fact.
 
 A member who has set no schedule of their own follows the workspace's default
 (`OPENCHIME_DEFAULT_QUIET_HOURS`). Their `SCHEDULE` is then that default,
-resolved, with `0x80` (`OC_DND_FROM_DEFAULT`) or'd into `mode`, so a client can
+resolved, with `0x80` (`OCW_DND_FROM_DEFAULT`) or'd into `mode`, so a client can
 say "Workspace default". A `SET_SCHEDULE` whose `mode` is `0x80` alone drops the
 member's own schedule and returns them to the default. Any other mode sets their
 own, which takes precedence from then on.
@@ -2293,7 +2292,7 @@ as they are signed in.
 **`SET_USER_MUTE` (C → S), `0x0130`** `{ muted_id: u64, on: u8 }` — mute (`on` 1)
 or unmute one person, for me alone. Nothing a muted person writes notifies me —
 not a message, a reply, a reaction, a mention or a call, at any level, even when
-they are also one of my priority people (`oc_notify_decide`'s `muted_author`, which
+they are also one of my priority people (`oct_notify_decide`'s `muted_author`, which
 push and both clients ask alike) — and none of it counts as unread for me, in a
 conversation or in a thread's count in `THREAD_LIST`, or appears in my activity.
 Their reactions are no part of the counts I am sent: a replay's reaction entries
@@ -2302,7 +2301,7 @@ muted. A direct message from them is still delivered. Muting
 myself, nobody, the workspace's own sender or an id that is no one is ignored.
 The muted person is sent nothing and sees no change. **`MUTED_USERS` (S → C),
 `0x0131`** `{ count: u16, count × u64 }` — everyone I have muted, at most
-`OC_MAX_MUTED_USERS` (256): answering `SET_USER_MUTE`, to every connection of mine,
+`OCW_MAX_MUTED_USERS` (256): answering `SET_USER_MUTE`, to every connection of mine,
 and in the `LIST_NOTIFY_PREFS` answer. A client shows a muted person's messages,
 and their rows in a who-reacted list (`REACTIONS`, which still names them),
 folded to one line until revealed, one at a time, on that device alone.
@@ -2320,7 +2319,7 @@ rule.
 ### 5.15a Outgoing webhooks (REQ-173)
 
 An **outgoing webhook** sends a workspace's events to an `https` endpoint an
-owner or admin names (docs/details/WEBHOOKS.md has what it receives, the
+owner or admin names ([docs/details/WEBHOOKS.md](./WEBHOOKS.md) has what it receives, the
 signing and the delivery). Every frame here is an owner's or an admin's; from
 anyone else it is refused `FORBIDDEN`. All are new frames, so no version bump.
 
@@ -2352,7 +2351,7 @@ group DM named), **`WEBHOOK_URL` 3085** (not `https`), **`WEBHOOK_EVENT` 3086**
 The daemon-side layer of the client config: portable UI prefs a frontend syncs
 across its devices, keyed by a `client_type` bucket so a TUI's prefs stay
 separate from a GUI's. The daemon is opaque about the keys/values — it
-stores and fans them back; the frontend owns their meaning (SCHEMA.md §3k).
+stores and fans them back; the frontend owns their meaning ([SCHEMA.md](./SCHEMA.md) §3k).
 
 **`SET_CLIENT_SETTING` (C → S), `0x0094`** `{ client_type: str, key: str, value:
 str }` — upsert one key in the caller's `(user, client_type)` bucket. An **empty
@@ -2385,12 +2384,12 @@ or a non-fatal `ERROR`: `FORBIDDEN` for an empty or over-long name,
 **`SET_EMAIL` (C → S), `0x004F`** `{ email: str }` — a local account's own address
 (REQ-240): one address of at most 254 bytes, or empty to remove it, stored
 lower-cased. It is the account's, never a verified identity, so it satisfies no
-join rule or invitation (AUTH.md §8.4). A provider's account keeps the address its
+join rule or invitation ([AUTH.md](./AUTH.md) §8.4). A provider's account keeps the address its
 provider gives, refreshed at each sign-in, and is refused (`FORBIDDEN`), as is
 something that is not one address. Answered with `PROFILE_INFO`.
 
 **Changing a password** is not a frame: it is done on the daemon's own page
-(`/account/password`, AUTH.md §8.10), whose check of the current password is a
+(`/account/password`, [AUTH.md](./AUTH.md) §8.10), whose check of the current password is a
 sign-in's -- the same limiter, the same audit -- and which revokes every session
 of the account, so each device signs in again. (`0x0049 CHANGE_PASSWORD` once
 carried this in a frame; the number is retired.)
@@ -2422,7 +2421,7 @@ retention/eviction policy, and cumulative reclamation counts **by reason** (orph
 
 **`USAGE_REQ` (C → S), `0x0120`** `{ days: u16 }` — asks for the workspace's
 usage over the last `days` UTC days, today included (REQ-043, the console's usage
-figures). `days` is 1 to `OC_USAGE_MAX_DAYS` (90); 0 is taken as 1 and more as 90.
+figures). `days` is 1 to `OCW_USAGE_MAX_DAYS` (90); 0 is taken as 1 and more as 90.
 Owner and admin only: a member's request is refused with `ERROR FORBIDDEN`.
 
 **`USAGE` (S → C), `0x0121`** — the figures, counted and never read from anything
@@ -2439,7 +2438,7 @@ A `day` is days since the epoch in UTC; a `week` is an ISO week written `yyyyww`
 `active` is how many members signed in, came back to a session, or used one that
 day or week (migration 0072); `messages` how many messages people posted, the
 workspace's own messages and call events not counted. The channels are the ten
-(`OC_USAGE_TOP_CHANNELS`) with the most messages in the period, channels only,
+(`OCW_USAGE_TOP_CHANNELS`) with the most messages in the period, channels only,
 never a direct message. A private channel's `name` is sent only to someone who is
 in it, and is otherwise empty: a client shows "private channel". A frame with more
 than 90 days, 15 weeks or 10 channels is malformed.
@@ -2448,7 +2447,7 @@ than 90 days, 15 weeks or 10 channels is malformed.
 actor_id: u64, action: str }` — pages the audit log (REQ-251). `before_ms` pages
 **backwards from a timestamp** rather than by offset, so a page boundary stays
 stable as new entries arrive; `0` asks for the newest page. `limit` is the page
-size: `0` means 50, and more than `OC_AUDIT_PAGE_MAX` (200) is cut to 200.
+size: `0` means 50, and more than `OCW_AUDIT_PAGE_MAX` (200) is cut to 200.
 `family` (`0` any, else 1–4 as on `AUDIT_PAGE`), `actor_id` (`0` any) and
 `action` (empty for any; an exact match, not a pattern) **narrow the page in the
 daemon**, so a page holds only matching entries however sparse they are, and
@@ -2468,7 +2467,7 @@ detail:
 channel's own changes (`channel.*`) and for a moderated message or member in one
 (`message.delete`, `message.restore`, `message.move`, where it is the channel the
 message was moved to, and `channel.member.remove`), so an admin can go there;
-for a message, `target_id` is the message. Entries written before SCHEMA.md
+for a message, `target_id` is the message. Entries written before [SCHEMA.md](./SCHEMA.md)
 migration 0084 carry `0`. Appended in protocol 46.
 
 It **never carries the secret involved** — that a password changed, never
@@ -2476,7 +2475,7 @@ the password; that an invite was redeemed, never the token (ARCH-79).
 
 **The daemon's critical failures (REQ-263).** What the daemon cannot fix alone —
 a TLS certificate it cannot obtain or renew, a CA asking for one to be replaced
-now, one within a week of expiry — is kept for owners and admins (SCHEMA.md
+now, one within a week of expiry — is kept for owners and admins ([SCHEMA.md](./SCHEMA.md)
 migration 0051), one entry per failure while it holds. Nobody else is sent any of
 it, and a member's request is refused with `ERROR FORBIDDEN`.
 
@@ -2489,7 +2488,7 @@ owner and admin connected whenever an entry is raised, cleared or acknowledged.
 
 **`ALERTS` (S → C), `0x00F8`** `{ n: u16, n × { id: u64, first_ms: u64, last_ms:
 u64, count: u32, current: u8, acked: u8, key: str, message: str } }` — newest
-first, at most `OC_MAX_ALERTS` (100): what failed (`key`, stable, for example
+first, at most `OCW_MAX_ALERTS` (100): what failed (`key`, stable, for example
 `tls.obtain`), in the daemon's latest words (`message`, at most 400 bytes), how
 many times between `first_ms` and `last_ms`, whether it still holds, and whether
 it has been acknowledged.
@@ -2557,13 +2556,13 @@ pause is over.
 
 **Keywords and priority people** (REQ-135, ARCH-103) are replaced wholesale
 rather than edited, which keeps the ops idempotent and the caps enforceable.
-Both lists cap at 64 (`OC_MAX_KEYWORDS`, `OC_MAX_PRIORITY`): the encoder sends
+Both lists cap at 64 (`OCW_MAX_KEYWORDS`, `OCW_MAX_PRIORITY`): the encoder sends
 at most 64 and the daemon keeps the first 64, truncating rather than failing. The
-daemon cuts each term to 63 bytes (`OC_KEYWORD_MAX` less its terminator) and
+daemon cuts each term to 63 bytes (`OCW_KEYWORD_MAX` less its terminator) and
 stores it lowercased; an empty term is dropped. A keyword hit is
 **written into `mentions` with its own kind**, so the push query, the activity
 feed and the reader's highlight all keep working unchanged — and it is matched by
-`shared/mention.c`, never by SQL, so a client highlights exactly what the server
+`libs/octext/src/oct/mention.c`, never by SQL, so a client highlights exactly what the server
 notified on. Priority people pierce a level and a pause but never a mute
 (REQ-135/137).
 
@@ -2636,7 +2635,7 @@ clears it.
 At most 200 bytes, and a `link` field's value starts `https://`; anything else,
 or a field the workspace does not have, is refused with
 `INVALID_PROFILE_FIELD`. Answered with `PROFILE_INFO` to each of my connections.
-A client shows a link's real address, as MARKDOWN.md has it for every link.
+A client shows a link's real address, as [MARKDOWN.md](./MARKDOWN.md) has it for every link.
 
 An **empty `text` on `SET_STATUS` clears all three fields together** — emoji,
 text and expiry — because "no status" is one state rather than two, and a client
@@ -2710,7 +2709,7 @@ channel, or a private one you belong to (`NOT_A_MEMBER` otherwise) — because a
 draft is user content *about* a conversation, and storing one for a channel you
 cannot see would report its existence back to you on every other device; a draft
 in an encrypted DM is refused with `FORBIDDEN`. Bodies over
-`OC_DRAFT_BODY_MAX` (16 KB) are **truncated, not refused**: no composer can type
+`OCW_DRAFT_BODY_MAX` (16 KB) are **truncated, not refused**: no composer can type
 one that long, so a frame that size is a bug or a probe, and losing its tail
 beats losing the draft.
 
@@ -2720,7 +2719,7 @@ otherwise be at risk of overwriting a composer still being typed in. A delete
 arrives as the same frame with an empty body. A user holds at most one
 unaddressed draft (`channel_id` 0); a new one replaces it. The surrogate `id`
 names the row. `LIST_DRAFTS` streams newest
-first, capped at 256 (`OC_MAX_DRAFTS`). Entries for private channels you have
+first, capped at 256 (`OCW_MAX_DRAFTS`). Entries for private channels you have
 since left are omitted but **not deleted**: leaving is reversible, so the draft waits for
 you rather than being discarded.
 
@@ -2804,7 +2803,7 @@ client never offers an action that would fail.
     count (u16), then count x { invite_id (u64), role (u8), created_at (u64), expires_at (u64), created_by (u64), uses (u16), used (u16) }
 
 `created_at` is when the invite was made, ms since epoch UTC as `expires_at` is;
-`0` for an invite made before the daemon recorded the time (SCHEMA.md §3bh).
+`0` for an invite made before the daemon recorded the time ([SCHEMA.md](./SCHEMA.md) §3bh).
 `uses` is how many may redeem it (`0`: no limit) and `used` how many have (REQ-026);
 an invite leaves the list when its last use is taken.
 
@@ -2850,7 +2849,7 @@ and an explicit unfollow outranks having replied.
 
 **`LIST_THREADS` (C → S), `0x00D1`** — Ask for every thread I am in, across all channels, optionally only the unread ones. (REQ-062, ARCH-104)
 
-    filter (u8) — OPTIONAL: an EMPTY payload is legal and decodes as filter = OC_THREADF_ALL (0)
+    filter (u8) — OPTIONAL: an EMPTY payload is legal and decodes as filter = OCW_THREADF_ALL (0)
 
 **`THREADS` (S → C), `0x00D3`** — Terminator of a LIST_THREADS response, stating how many THREAD_SUMMARY frames preceded it. (REQ-062, ARCH-104)
 
@@ -2910,7 +2909,7 @@ BROADCAST it belongs to — whenever the daemon's fetch completes, or never.
     message_id (u64), channel_id (u64), url (str), title (str), descr (str)
 
 There is no request frame: the daemon extracts a committed message's URLs with
-the **shared address scanner** (`shared/url.c` — the same rules the client
+the **shared address scanner** (`libs/octext/src/oct/url.c` — the same rules the client
 autolinks by, so an unfurl can never sit under text a client does not render as
 a link), fetches the first 3 off the hot path behind an SSRF gate, and fans the
 result to the channel's connected members. **Replayed on backfill (§6.2) and on
@@ -3011,7 +3010,7 @@ one.
     text_start (u32), text_len (u32)
 
 The body stays what was typed; this is the daemon's record beside it
-(`actions`, SCHEMA.md §3au). `text_start` and `text_len` are **bytes** of the
+(`actions`, [SCHEMA.md](./SCHEMA.md) §3au). `text_start` and `text_len` are **bytes** of the
 body that are the action text. `actor_name` is a webhook's label, or empty for
 the actor's current name, so a rename follows. **`text_len` 0 means "not an
 action"**, which is how an edit or a restore unmakes one.
@@ -3058,8 +3057,8 @@ know as unread.
     start_ms (u64), end_ms (u64), version (str), body (lstr)
 
 `status` 0 **ok**: `body` is the summary as JSON, in the client shape of
-SUMMARIES.md §3, and `start_ms`/`end_ms` the span it covers. Its size is set by
-the standard (SUMMARIES.md §1).
+[SUMMARIES.md](./SUMMARIES.md) §3, and `start_ms`/`end_ms` the span it covers. Its size is set by
+the standard ([SUMMARIES.md](./SUMMARIES.md) §1).
 1 **unavailable** (summaries are off, or too many are being made), 2
 **forbidden** (the person cannot read the conversation), 3 **failed**; `body` is
 then a sentence saying why. A summary not yet made is made before the answer,
@@ -3106,7 +3105,7 @@ watching: a notice.
 `status` as `SUMMARY`'s (0 made, else not). Sent to every connection the person
 has when it is made, and again on every sign-in (after `AUTH_OK`) until the
 notice is seen. A summary given live to the connection watching it is seen at
-once. A notice is kept until seen, then a day (SUMMARIES.md §5).
+once. A notice is kept until seen, then a day ([SUMMARIES.md](./SUMMARIES.md) §5).
 
 **`SUMMARY_OPEN` (C → S), `0x0104`** `{ req_id: u32, notice_id: u64 }` — the
 notice's summary as it was made, answered as `SUMMARY` to `req_id`: status 0 and
@@ -3125,7 +3124,7 @@ unknown kind.
 ### 5.16n Polls (REQ-225, ARCH-119)
 
 A poll is a message whose **body is its question**, with two to ten options fixed
-when it is made (`polls`, `poll_options`, `poll_votes`: SCHEMA.md §3bd). It goes
+when it is made (`polls`, `poll_options`, `poll_votes`: [SCHEMA.md](./SCHEMA.md) §3bd). It goes
 anywhere a message goes — a channel, a DM, a group DM, a thread — but an
 encrypted DM, whose options would sit in the clear. An edit (§5.5) corrects the
 question and cannot reach the options. Deleting the message deletes the poll; a
@@ -3209,7 +3208,7 @@ A to-do list is a message whose **body starts `/todo`** followed by a title; eac
 following line that is not blank is a task, a leading `-` or `*` ignored, and
 the text after a line's first `: ` its description. The daemon reads the body
 when it stores the message and keeps the list in its own rows from then on
-(`todo_lists`, `todo_tasks`: SCHEMA.md §3bx); the body stays the author's plain
+(`todo_lists`, `todo_tasks`: [SCHEMA.md](./SCHEMA.md) §3bx); the body stays the author's plain
 text, so a client that draws no list still shows it readably. It goes anywhere
 a message goes, by `SEND` or `SEND_REPLY`: a channel, a DM, a group DM, a
 thread. An encrypted DM's body is not the daemon's to read, so it makes no list.
@@ -3274,7 +3273,7 @@ no protocol-version bump.
 
 ### 5.16p Agents and their tokens (REQ-321, REQ-322)
 
-An **agent** is an account that is not a person (docs/details/MCP.md §3.1): a
+An **agent** is an account that is not a person ([docs/details/MCP.md](./MCP.md) §3.1): a
 `users` row of kind `agent`, with a name and nothing a person signs in with,
 which acts only through a **token**. Every frame here is an owner's or an
 admin's; from anyone else it is refused `FORBIDDEN`. All are new frames, so no
@@ -3283,12 +3282,12 @@ version bump.
 A token is 32 random bytes, sent as `ocpt_` and the bytes in base64url. It is
 **sent once**, in `AGENT_TOKEN` to the connection that minted it, and stored only
 as its SHA-256: no frame lists it again. `scopes` is names from the scope
-catalog (`shared/scopes.c`, docs/plans/APPS.md §4) separated by single spaces;
+catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/plans/APPS.md](../plans/APPS.md) §4) separated by single spaces;
 the daemon keeps them in the catalog's order. An agent holds at most 10 tokens.
 
 - **`CREATE_AGENT` (C → S), `0x0146`** `{ name: str, token_name: str, scopes:
   str }` — an agent, and its first token. Answered `AGENT_TOKEN`, and the agent's
-  `USER_LIST` entry, flagged `OC_USER_AGENT`, to every connection. It takes no
+  `USER_LIST` entry, flagged `OCW_USER_AGENT`, to every connection. It takes no
   seat in the registered-user cap.
 - **`AGENT_TOKEN` (S → C), `0x0147`** `{ agent_id: u64, token_id: u64, token:
   str, scopes: str }` — a token minted, the only time it is sent.
@@ -3318,7 +3317,7 @@ empty or too long.
 person, and must be in the channel themselves. Anyone else is refused
 `FORBIDDEN`. An agent is never put in a DM, a group DM or a user group.
 
-### 5.16q A person's AI clients (AUTH.md §8.13)
+### 5.16q A person's AI clients ([AUTH.md](./AUTH.md) §8.13)
 
 A person connects their own AI client to the MCP endpoint by approving it in
 their signed-in app: the daemon's authorize page shows the client's name and an
@@ -3362,12 +3361,12 @@ Audio is **server-relayed** (no P2P/ICE, ARCH-18): the media flows over UDP to
 the daemon's relay, which runs in its event loop and is handed each
 participant's token as they join, and a call is *set up* over this TCP
 protocol. **A call is an object of its own** ([CALLS.md](./CALLS.md) §1): a row
-in `calls` (SCHEMA.md §3bz), whose id is its `call_id` in every frame below, with
+in `calls` ([SCHEMA.md](./SCHEMA.md) §3bz), whose id is its `call_id` in every frame below, with
 a subject, invitees and participants of its own and no tie to a conversation but
 the one message it leaves in the conversation it was started from, if any. Any
 number of calls run at once. What only a running call has — connections, slots,
 tokens, device keys, the epoch — is net-thread memory; what happened is written
-to the record as it happens. CALLS.md is the design, including the end-to-end
+to the record as it happens. [CALLS.md](./CALLS.md) is the design, including the end-to-end
 encryption this section carries the keys for.
 
 `CALL_START`, `CALL_JOIN`, `CALL_INVITE`, `CALL_SUBJECT`, `CALL_SHARE`, `CALL_KEY`, `CALL_CAMERA` and
@@ -3383,7 +3382,7 @@ device: joining from a second moves them. The **epoch** starts at 1 and goes up
 by one on every join and every leave. An **invitee** is someone asked to the
 call, the starter first; being one is what lets a person join the call and be
 told about it, and it lasts — declining or leaving does not undo it. The cap is
-ten (`OC_CALL_MAX`; in development mode `OPENCHIME_DEV_CALL_MAX` sets it, 2 to
+ten (`OCD_CALL_MAX`; in development mode `OPENCHIME_DEV_CALL_MAX` sets it, 2 to
 32), announced on `WORKSPACE_INFO` as `call_max`, and counts participants plus
 invitations not yet taken or declined.
 
@@ -3406,10 +3405,10 @@ is made, and the starter put in it, as for `CALL_JOIN` below. A `CALL_JOIN`,
 overtakes it: its call is made with nobody in it, and ends at once. A relay that
 has exited and could not be restarted refuses a start with
 `ERROR CALL_UNAVAILABLE` (3025); so is one when the daemon holds as many calls as
-it can. On a public demo (AUTH.md §8.12) a start or join past the day's call
+it can. On a public demo ([AUTH.md](./AUTH.md) §8.12) a start or join past the day's call
 limit is refused with `ERROR DEMO_LIMIT` (3037), and a call ends for everyone —
 `CALL_STATE` with `ended` set — twenty minutes after it started
-(`OC_DEMO_CALL_MAX_MS`, `daemon/demolimits.h`).
+(`OCD_DEMO_CALL_MAX_MS`, `libs/openchimed/src/ocd/demolimits.h`).
 
 **`CALL_JOIN` (C → S), `0x00A0`** `{ call_id: u64, device_key: 32 bytes,
 codecs: u8 }` — join a call. Only its invitees may: anyone else is refused with
@@ -3430,11 +3429,11 @@ endpoint (the relay's `udp_port` and a bearer `token`), its slot, and the call
 as it stands. The token is opaque to the client and 16 to 32 bytes long: 16
 random bytes behind the daemon's `OPENCHIME_MANAGED_AUDIO_TOKEN_PREFIX`, if one
 is set, and `udp_port` is `OPENCHIME_MANAGED_AUDIO_ADVERTISE_PORT` where that is
-set (AUDIO.md §4). The client then speaks UDP directly to the relay at the host
+set ([AUDIO.md](./AUDIO.md) §4). The client then speaks UDP directly to the relay at the host
 it connected to, over IPv4 when the host has an IPv4 address and over IPv6 when
 that is all it has: `token ‖ seq(u16) ‖ stream(u8) ‖ payload` to it,
 `sender_user_id(u64) ‖ seq(u16) ‖ stream(u8) ‖ payload` from it
-(`daemon/audio.h`). Every non-empty payload is an SFrame ciphertext (CALLS.md
+(`libs/openchimed/src/ocd/audio.h`). Every non-empty payload is an SFrame ciphertext ([CALLS.md](./CALLS.md)
 §5.4); an empty one is a keep-alive. `stream` says which of the sender's streams
 the packet is on — `0` audio (with its mute state and the viewers' and watchers'
 control packets), `1` a shared screen, `2` a camera — in the clear, so the
@@ -3489,7 +3488,7 @@ call the user is asked to. `ended = 1` is the last word on a call.
 **`CALL_KEY` (C → S), `0x00A8`** `{ call_id: u64, epoch: u32, n: u16, n × {
 recipient: u64, sealed: bytes } }` — a participant's media key for the epoch,
 sealed to each other participant's device key (64 bytes: the HPKE `enc` and the
-sealed 16-byte key with its tag, CALLS.md §5.3). The daemon forwards each copy,
+sealed 16-byte key with its tag, [CALLS.md](./CALLS.md) §5.3). The daemon forwards each copy,
 unread, to its recipient if both are in the call and the epoch is the current
 one; a copy for an earlier epoch is dropped, since its sender makes one for the
 current epoch from the roster it is about to receive. The sender is not in the
@@ -3518,8 +3517,8 @@ and Calls home shows it as one. Missed-call lines stored before then are
 ordinary kind-`1` messages with `call_id` `0`, and read as they always did.
 
 **`CALL_RECORD` (C → S), `0x00BA`** `{ call_id: u64, on: u8 }` — start (`on = 1`)
-or stop recording the call (CALLS.md §8). Anyone in it may do either. Where
-recording is not offered — the daemon was built without it (`CALLREC=1`), an
+or stop recording the call ([CALLS.md](./CALLS.md) §8). Anyone in it may do either. Where
+recording is not offered — an
 admin turned it off (`OPENCHIME_CALL_RECORDING`), it is a public demo, or the
 recordings already take the space they may (`OPENCHIME_CALL_RECORDING_MAX_MB`) —
 a start is refused with `ERROR RECORDING_UNAVAILABLE` (3076); `CAPABILITIES`
@@ -3539,7 +3538,7 @@ its user id), under which it sends the viewers' control packets — a NACK, a
 keyframe request — as any viewer does. While it is in the call `CALL_STATE` has
 `flags` bit 0 set and the timeline has who started it. Stopped — by anyone, or by
 the call ending — it leaves at a new epoch, so nothing said from then is sealed
-to it, and the recording is processed (CALLS.md §8): its page shows it as
+to it, and the recording is processed ([CALLS.md](./CALLS.md) §8): its page shows it as
 processing, then ready, with an attachment to play it from, or failed.
 
 **`CALL_HISTORY` (C → S), `0x00B4`** `{ before_ms: u64, limit: u16 }` — a page
@@ -3597,11 +3596,11 @@ opens as the call's page at that line. A filtered search, or a later page, is th
 messages' alone.
 
 **The transcript function.** The daemon stores a call's transcript through one
-function (`oc_dbwriter_call_transcript`, `daemon/dbwriter.h`): its language and
+function (`ocd_dbwriter_call_transcript`, `libs/openchimed/src/ocd/dbwriter.h`): its language and
 its lines, replacing any it had. Nothing calls it yet; what makes transcripts
 will.
 
-**The record** (SCHEMA.md §3bz): the call's row when it starts and when it ends
+**The record** ([SCHEMA.md](./SCHEMA.md) §3bz): the call's row when it starts and when it ends
 — how: the last person left, it was ended for everyone, or the daemon stopped
 with it open, which a daemon starting over such a row records; each
 participant's stay, from a join to a leave, a rejoin within the held seat being
@@ -3617,7 +3616,7 @@ so it knows it is out. Each drop is a new epoch for the rest, who rekey.
 
 A **TCP disconnect holds the seat** rather than dropping it: the participant's
 token is revoked, so nothing reaches it, but it stays in the roster and the call
-for 15 s (`OC_CALL_REJOIN_GRACE_MS`), marked `AWAY` in a `CALL_ROSTER` to the
+for 15 s (`OCD_CALL_REJOIN_GRACE_MS`), marked `AWAY` in a `CALL_ROSTER` to the
 rest in a new epoch. A `CALL_JOIN` from the same user on a new connection takes
 the seat back — a fresh token and slot, a new epoch — and past
 the grace the seat is dropped as a leave would be. A call whose participants all
@@ -3627,7 +3626,7 @@ sharer that disconnects stops sharing at once.
 A participant whose connection goes, who leaves or who rejoins has its camera
 off; a rejoin turns it on again with `CALL_CAMERA`.
 
-A client rejoins by itself (CALLS.md §4); a rejoin is an ordinary `CALL_JOIN`,
+A client rejoins by itself ([CALLS.md](./CALLS.md) §4); a rejoin is an ordinary `CALL_JOIN`,
 and a client closing on purpose sends `CALL_LEAVE` first so no seat is held for
 it.
 
@@ -3658,7 +3657,7 @@ its sender alone, on the transport it came by. Media never costs a connection: a
 `CALL_MEDIA` for a connection with 256 KiB or more already waiting to be written
 is dropped, and the loss is recovered as UDP loss is (FEC and concealment for
 audio, resends and keyframes for a share). A client probes UDP first, and falls
-back when the relay does not answer (AUDIO.md §4).
+back when the relay does not answer ([AUDIO.md](./AUDIO.md) §4).
 
 **`CALL_CAMERA` (C → S), `0x00AC`** `{ call_id: u64, on: u8 }` — turn this
 participant's camera on (`on = 1`) or off in the call (REQ-160). The relay
@@ -3690,13 +3689,13 @@ nothing (REQ-041). Answered with `DEVICE_TOKEN_ACK`.
 registration of a token (logout / token rotation). Answered with `DEVICE_TOKEN_ACK`.
 
 **`DEVICE_TOKEN_ACK` (S → C), `0x00B2`** `{ ok: u8, code: u16 }` — `ok=1` on success;
-on failure `code` is the reason (`OC_ERR_INVALID_DEVICE_TOKEN` for a token no device
+on failure `code` is the reason (`OCW_ERR_INVALID_DEVICE_TOKEN` for a token no device
 issues (§8.2) or an unknown platform). A committed SEND then drives contentless APNs/FCM delivery to
 registered tokens via the emitter (ARCH-85), gated by each recipient's level + DND.
 
 ---
 
-### 5.19 Encrypted DMs (PRIVATE-DM.md)
+### 5.19 Encrypted DMs ([PRIVATE-DM.md](./PRIVATE-DM.md))
 
 An encrypted DM is a DM channel marked `e2e` (`CHANNEL_INFO` and `CHANNEL_LIST`,
 §5.7) that joins two devices, end to end. The `PDM_*` frames carry its handshake,
@@ -3762,12 +3761,12 @@ Reasons: 1 closed, 2 taken by another device, 3 gone, 4 lost, 5 refused, 6 decli
 The session is held in memory only. When it ends its channel is closed
 (`archived_at_ms` set), so a later write is `CHANNEL_ARCHIVED`; a daemon restart
 closes every encrypted DM; and the storage maintenance pass deletes one closed
-more than 24 hours ago, with every row about it (PRIVATE-DM.md §2).
+more than 24 hours ago, with every row about it ([PRIVATE-DM.md](./PRIVATE-DM.md) §2).
 
 ### 5.20 Blocks and DM privacy
 
 A block is its blocker's alone, and nothing tells the person blocked
-(SCHEMA.md §3br). While it holds, the blocked person can start no direct
+([SCHEMA.md](./SCHEMA.md) §3br). While it holds, the blocked person can start no direct
 conversation naming the blocker: `OPEN_DM` and `OPEN_GROUP_DM` are refused with
 the non-fatal `DM_REFUSED`, and `PDM_OPEN` with `PDM_END` reason 5. In a direct
 conversation the two already share, what the blocked person sends is stored and
@@ -3817,10 +3816,10 @@ times with its clock. While it is in force a client marks the person "Out of
 office until <date>" wherever they appear, and someone writing them a DM or
 mentioning them is told so, with the message, before sending.
 
-### 5.16r Release notes (CLIENT.md, "What's new")
+### 5.16r Release notes ([CLIENT.md](./CLIENT.md), "What's new")
 
 A client asks its own daemon for a build's release notes, and the daemon asks
-central for them with its workspace credential (AUTH.md §3): no client reaches
+central for them with its workspace credential ([AUTH.md](./AUTH.md) §3): no client reaches
 central, and no request crosses origins.
 
 ```
@@ -3842,7 +3841,7 @@ OpenChime services, or one central did not answer, gets
 **`RELEASE_NOTES_UNAVAILABLE` 3088**; the client then offers the notes page.
 New frames: no version bump.
 
-### 5.16s A test harness's barrier (TESTING.md, "The UI harness")
+### 5.16s A test harness's barrier ([TESTING.md](./TESTING.md), "The UI harness")
 
 A test that drives a client against a real daemon ends each step on the
 daemon's word that it has finished, never on a time.
@@ -3860,12 +3859,12 @@ been done: every job of it the writer took is answered, its results are sent
 in order ahead of `SYNC_DONE` on this connection, and their fan-out to every
 other connection is queued ahead of anything those connections are sent
 next. Work the daemon starts on its own -- the timed sweeps a test runs with
-`oc_dbwriter_sweep_now` -- is counted too, so a `SYNC` after a sweep is
+`ocd_dbwriter_sweep_now` -- is counted too, so a `SYNC` after a sweep is
 answered only once it is done. A second `SYNC` before the first is answered
 replaces it: only the later token is answered.
 
 It is answered only when the daemon's test hooks are on
-(`OPENCHIME_DEV_TEST_HOOKS`, a development setting, off by default, CONFIG.md);
+(`OPENCHIME_DEV_TEST_HOOKS`, a development setting, off by default, [CONFIG.md](./CONFIG.md));
 otherwise `SYNC` is a type the daemon does not know, and refused as one (§8).
 Work done off the writer -- a link's preview, a push to a phone -- is not
 waited for.
@@ -4052,14 +4051,14 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `2002` | `AUTH_INVALID_TOKEN`  | auth       | on `AUTH` | JWT failed signature/audience/expiry validation (REQ-023).     |
 | `2003` | `AUTH_RATE_LIMITED`   | auth       | on `AUTH` | Too many attempts from this address (or, for a password on the sign-in page, for this account), or too many direct sign-ins under way from this address (REQ-191). |
 | `2004` | `USER_LIMIT`          | auth       | yes   | Workspace at its registered-user cap (`OPENCHIME_MANAGED_MAX_USERS`); a new user cannot be created. An existing user still logs in. Also sent, non-fatal, to an owner or admin whose `ENABLE_USER` would take a seat past the cap. |
-| `2005` | `AUTH_NOT_ALLOWED`    | auth       | yes   | A valid identity that no join rule or invite admits (AUTH.md §8.4). An identity the workspace already knows still signs in. |
-| `2006` | `AUTH_SOURCE_UNAVAILABLE` | auth   | on `AUTH` | `AUTH_BEGIN` named a source this deployment does not offer, or one it cannot reach; or a password came in a frame, where the daemon takes one only on its pages (AUTH.md §8.10). |
+| `2005` | `AUTH_NOT_ALLOWED`    | auth       | yes   | A valid identity that no join rule or invite admits ([AUTH.md](./AUTH.md) §8.4). An identity the workspace already knows still signs in. |
+| `2006` | `AUTH_SOURCE_UNAVAILABLE` | auth   | on `AUTH` | `AUTH_BEGIN` named a source this deployment does not offer, or one it cannot reach; or a password came in a frame, where the daemon takes one only on its pages ([AUTH.md](./AUTH.md) §8.10). |
 | `2007` | `AUTH_PENDING` | auth   | no    | A device code not approved yet (§4.2c). |
 | `2008` | `AUTH_SLOW_DOWN` | auth   | no    | A device-code poll sooner than the interval; the interval grows by five seconds. |
 | `2009` | `AUTH_EXPIRED` | auth   | no    | A device code that ran out, was collected, or never was. |
 | `2010` | `AUTH_DENIED` | auth   | no    | A device code refused on the page. |
-| `2011` | `AUTH_USE_PROVIDER` | auth | yes | A sign-in by emailed code for a person who signs in here with a provider; they sign in with that provider instead (AUTH.md §8.4). |
-| `2012` | `AUTH_SETUP_REQUIRED` | auth | — | Pages only: a local account with no second step where `OPENCHIME_MFA=required` (AUTH.md §8.6). |
+| `2011` | `AUTH_USE_PROVIDER` | auth | yes | A sign-in by emailed code for a person who signs in here with a provider; they sign in with that provider instead ([AUTH.md](./AUTH.md) §8.4). |
+| `2012` | `AUTH_SETUP_REQUIRED` | auth | — | Pages only: a local account with no second step where `OPENCHIME_MFA=required` ([AUTH.md](./AUTH.md) §8.6). |
 | `3001` | `BODY_TOO_LARGE`      | messaging  | no    | A `SEND` or `SEND_REPLY` body over `MAX_BODY_SIZE`; nothing is stored, and the token is in `context` (§5.1). |
 | `3002` | `NOT_A_MEMBER`        | messaging  | no    | Sender is not a member of the target channel (REQ-031).        |
 | `3003` | `UNKNOWN_CHANNEL`     | messaging  | no    | `channel_id` does not exist in this tenant.                    |
@@ -4095,8 +4094,8 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3033` | `UNKNOWN_GROUP`       | groups     | no    | No such group. |
 | `3034` | `MEMBER_VIA_GROUP`    | groups     | no    | `LEAVE_CHANNEL` or `REMOVE_FROM_CHANNEL` for someone in the channel only through a group (§5.16k). |
 | `3035` | `INVALID_GROUP`       | groups     | no    | A handle, name or description out of bounds, or a group, a workspace or a channel at its cap (§5.16k). |
-| `3036` | `SIGNUP_LIMITED`      | auth       | no    | Ten accounts were made from this address in the last hour; the sign-up page says so (AUTH.md §2). Not sent as a frame. |
-| `3037` | `DEMO_LIMIT`          | demo       | no    | A public demo's daily limit was reached (AUTH.md §8.12); `message` says which, in a sentence for the person. Sent as `ERROR`, or as a transfer's error for an upload. |
+| `3036` | `SIGNUP_LIMITED`      | auth       | no    | Ten accounts were made from this address in the last hour; the sign-up page says so ([AUTH.md](./AUTH.md) §2). Not sent as a frame. |
+| `3037` | `DEMO_LIMIT`          | demo       | no    | A public demo's daily limit was reached ([AUTH.md](./AUTH.md) §8.12); `message` says which, in a sentence for the person. Sent as `ERROR`, or as a transfer's error for an upload. |
 | `3038` | `INVALID_POLL`        | messaging  | no    | A poll's question or options out of bounds, or a vote naming options the poll does not have, or two on a single-choice poll (REQ-225). |
 | `3039` | `POLL_CLOSED`         | messaging  | no    | The poll is past its deadline and takes no more votes (REQ-225). |
 | `3040` | `POLL_HAS_VOTES`      | messaging  | no    | An `EDIT_POLL` changing a poll's options or settings after someone voted; only its deadline can change now (REQ-225). |
@@ -4138,13 +4137,12 @@ frames (§4.2a, §4.2c).
 
 ## 9. Message type registry
 
-**Kept by hand in step with `shared/protocol.h`** — every `OC_MSG_*` the codec
+**Kept by hand in step with `libs/ocwire/src/ocw/protocol.h`** — every `OCW_MSG_*` the codec
 defines, in opcode order, 239 of them. The sections above specify the payload layouts; this
 table is the index and the authority on which values are taken.
 
-**Every opcode carries exactly one message type.** `scripts/test/suite/opcodes.sh`
-(run by `make test` and CI) fails on any duplicate, with no exception list, so
-this table cannot silently gain a shared value.
+**Every opcode carries exactly one message type,** with no exception: a new
+message type takes a value this table does not hold.
 
 | msg_type | Name | Direction | Notes |
 |---|---|---|---|
@@ -4206,7 +4204,7 @@ this table cannot silently gain a shared value.
 | `0x0044` | `REMOVE_USER` | C → S | (REQ-033, tenant-level; owner/admin) |
 | `0x0045` | `USER_UPDATED` | S → C | ack/push for SET_ROLE, REMOVE_USER and ENABLE_USER |
 | `0x0046` | `INVITE_CREATED` | S → C | the minted invite token |
-| `0x0047` | *(retired)* | — | was `REDEEM_INVITE`, a password in a frame; sign-up is a page (AUTH.md §8.10). Never reused. |
+| `0x0047` | *(retired)* | — | was `REDEEM_INVITE`, a password in a frame; sign-up is a page ([AUTH.md](./AUTH.md) §8.10). Never reused. |
 | `0x0048` | `SET_DISPLAY_NAME` | C → S | change your own display name (REQ-240) |
 | `0x0049` | *(retired)* | — | was `CHANGE_PASSWORD`; the password page. Never reused. |
 | `0x004A` | `PROFILE_UPDATED` | S → C | a user's display name changed (also the self ack) |
@@ -4303,16 +4301,16 @@ this table cannot silently gain a shared value.
 | `0x00AB` | `CALL_MEDIA` | both | call media over the connection when UDP cannot reach the relay (`calls-tcp`) |
 | `0x00AC` | `CALL_CAMERA` | C → S | turn this participant's camera on or off in the call (REQ-160) |
 | `0x00AD` | `CALL_VIDEO_SUB` | C → S | whose cameras the relay sends this participant (REQ-160) |
-| `0x00AE` | `CALL_START` | C → S | start a call with a subject and invitees, from a conversation or none, and join it (CALLS.md §1) |
-| `0x00AF` | `CALL_SUBJECT` | C → S | rename the call (CALLS.md §1) |
+| `0x00AE` | `CALL_START` | C → S | start a call with a subject and invitees, from a conversation or none, and join it ([CALLS.md](./CALLS.md) §1) |
+| `0x00AF` | `CALL_SUBJECT` | C → S | rename the call ([CALLS.md](./CALLS.md) §1) |
 | `0x00B0` | `REGISTER_DEVICE_TOKEN` | C → S | register a mobile push token (REQ-132) |
-| `0x00B4` | `CALL_HISTORY` | C → S | a page of this user's calls, newest first (CALLS.md §1) |
+| `0x00B4` | `CALL_HISTORY` | C → S | a page of this user's calls, newest first ([CALLS.md](./CALLS.md) §1) |
 | `0x00B5` | `CALL_HISTORY_PAGE` | S → C | the page |
 | `0x00B6` | `CALL_DETAIL` | C → S | one call's page, for those asked to it |
 | `0x00B7` | `CALL_PAGE` | S → C | the call's page: people, times, timeline, recordings, transcript |
 | `0x00B8` | `CALL_DELETE` | C → S | delete a call's transcript (an admin) or a recording (its starter, an admin) |
 | `0x00B9` | `CALL_DELETED` | S → C | it is gone, to those asked to the call |
-| `0x00BA` | `CALL_RECORD` | C → S | start or stop recording the call (CALLS.md §8) |
+| `0x00BA` | `CALL_RECORD` | C → S | start or stop recording the call ([CALLS.md](./CALLS.md) §8) |
 | `0x00B1` | `UNREGISTER_DEVICE_TOKEN` | C → S | drop a push token (logout / token change) |
 | `0x00B2` | `DEVICE_TOKEN_ACK` | S → C | register/unregister acknowledged |
 | `0x00B3` | `MENTION_UNRESOLVED` | S → C | to the sender only: which mentioned names reached nobody (REQ-287) |
@@ -4507,7 +4505,7 @@ this table cannot silently gain a shared value.
 | REQ-170     | `CREATE_WEBHOOK`/`WEBHOOK_INFO` mint a hashed per-channel token; `POST /webhook/<token>` (ALPN-demuxed HTTP) posts as the creator (§5.15, ARCH-71). |
 | REQ-130/136/278 | `SET_NOTIFY_PREF`/`SET_NOTIFY_DEFAULT`/`SET_MUTE`/`SET_SCHEDULE`/`SET_SNOOZE`/`LIST_NOTIFY_PREFS` → `NOTIFY_PREFS`; server-authoritative settings synced to all the user's devices (§5.16, ARCH-72/103). Opcode `0x0091` is retired and never reused. |
 
-Related decisions in ARCHITECTURE.md: ARCH-41 (handshake &
+Related decisions in [ARCHITECTURE.md](../ARCHITECTURE.md): ARCH-41 (handshake &
 version negotiation), ARCH-42 (primitive field encodings), ARCH-43 (message id
 allocation), ARCH-44 (idempotency mapping), ARCH-45 (client-side dedup),
 ARCH-46 (reconnect backfill shape), ARCH-47 (error frame & code table).

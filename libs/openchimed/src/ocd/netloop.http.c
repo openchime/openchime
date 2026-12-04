@@ -1,0 +1,261 @@
+/* The event loop (netloop.h): the HTTP sites and incoming webhooks (ARCH-32,
+ * REQ-170). */
+
+#include "ocd/netloop.priv.h"
+
+static const ocd_http_route TLS_ROUTES[] = {
+    { "GET",  WS_PATH, 0, OCD_HTTP_WS, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", WEBHOOK_PREFIX, 1, OCD_HTTP_LOOP, OCW_MAX_BODY_SIZE, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    /* Central's check of the address this workspace reported (AUTH.md §3.6). */
+    { "POST", OCD_ADDRESS_PROOF_PATH, 0, OCD_HTTP_LOOP, 256, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/signin", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/signin", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/signin/verify", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/signup", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/signup", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/account/password", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/account/password", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/account/security", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/account/security", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/account/reset", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/webauthn.js", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/codes.js", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/showpw.js", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/account/reset", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/device", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/device", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+
+/* A workspace address is a perfectly natural thing to paste into a browser, so
+ * every non-/healthz path on the health port answers with this instead of a
+ * bare 404: enough to confirm "yes, an OpenChime workspace lives here, you need
+ * a client", and nothing more. It deliberately leaks no workspace identity, user
+ * list, or version -- an unauthenticated stranger learns only that the daemon is
+ * running. Static and self-contained (no external fetches). */
+static const char LANDING_BODY[] =
+    "<!DOCTYPE html>\n"
+    "<html lang=\"en\">\n"
+    "<head>\n"
+    "<meta charset=\"utf-8\">\n"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+    "<title>OpenChime</title>\n"
+    "<style>\n"
+    "body{background:#14161a;color:#d8dee9;font:16px/1.6 ui-sans-serif,system-ui,"
+    "-apple-system,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;"
+    "justify-content:center;min-height:100vh;margin:0}\n"
+    "main{max-width:32rem;padding:2rem;text-align:center}\n"
+    "h1{font-size:1.5rem;font-weight:600;margin:0 0 .5rem}\n"
+    "p{margin:.5rem 0;color:#9aa5b1}\n"
+    "a{color:#88c0d0}\n"
+    "</style>\n"
+    "</head>\n"
+    "<body>\n"
+    "<main data-oc-page=\"landing\">\n"
+    "<h1>OpenChime</h1>\n"
+    "<p>An OpenChime workspace is running here.</p>\n"
+    "<p>This address speaks the OpenChime protocol. Open it in an OpenChime client "
+    "to sign in%s</p>\n"
+    "<p><a href=\"https://github.com/openchime/openchime\">openchime</a></p>\n"
+    "</main>\n"
+    "</body>\n"
+    "</html>\n";
+
+static const ocd_http_route HEALTH_ROUTES[] = {
+    { NULL, "/healthz", 0, OCD_HTTP_STATIC, HEALTH_MAX_BODY, "text/plain", "OK", 2, NULL, NULL, 0, NULL, NULL },
+    /* The protocol in WebSocket frames, in the clear, for a browser page served
+     * from the same box in development; a deployment fronts both with TLS. */
+    { "GET", WS_PATH, 0, OCD_HTTP_WS, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+
+/* LANDING_BODY with its one variable part: where the web client is, when this
+ * daemon serves one (webapp.h) -- on the TLS port, at the workspace's address
+ * when it has one, else at this host's -- or nothing. Each page is a route of
+ * its own, built whole and then published as the plaintext site's fallback by
+ * an atomic swap (http.c loads it so); a published page is never written, and
+ * is kept until exit, since two I/O threads may be answering from it. */
+static const ocd_http_route LANDING_ROUTE = {
+    NULL, "/", 1, OCD_HTTP_STATIC, HEALTH_MAX_BODY, "text/html; charset=utf-8", NULL, 0, NULL, NULL, 0, NULL, NULL
+};
+
+ocd_http_site  ocd_nl_tls_site, ocd_nl_health_site;
+
+static pthread_mutex_t g_landing_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static landing_kept *g_landing_kept;
+
+/* The sites as served: the fixed routes above, then the web client's when its
+ * wasm is beside the binary (webapp.h) -- on the TLS port only, where the
+ * sign-in pages it chains to live; the health port stays health and the
+ * development page's WebSocket, nothing a person signs in through in the clear. */
+static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 18];
+
+/* Queue an HTTP/1.1 response (Connection: close) into the output buffer, in the
+ * shape every answer of the stack has (http.h). */
+void ocd_nl_http_reply(conn *c, int status, const char *ctype, const char *body, size_t blen) {
+    char hdr[OCD_HTTP_HEAD_MAX];
+    size_t n = ocd_http_head(hdr, sizeof hdr, status, ctype, blen);
+    if (!n) return;
+    ocd_nl_out_append(c, (const uint8_t *)hdr, n);
+    if (body && blen) ocd_nl_out_append(c, (const uint8_t *)body, blen);
+}
+
+void ocd_nl_landing_publish(void) {
+    pthread_mutex_lock(&g_landing_mu);   /* built from the address read inside, so the last published is the latest */
+    char app[600] = ".";
+    if (ocd_webapp_loaded()) {
+        const ocd_config *cfg = ocd_config_get();
+        const char *addr = ocd_nl_workspace_address_now(cfg);
+        int ok = 1;
+        for (const char *a = addr; a && *a; a++)
+            if (!(isalnum((unsigned char)*a) || *a == '.' || *a == '-')) ok = 0;
+        if (addr && ok && cfg->proto_port == 443)
+            snprintf(app, sizeof app, ", or use the web client: <a href=\"https://%s/app/\">https://%s/app/</a>.", addr, addr);
+        else if (addr && ok)
+            snprintf(app, sizeof app, ", or use the web client: <a href=\"https://%s:%d/app/\">https://%s:%d/app/</a>.",
+                     addr, cfg->proto_port, addr, cfg->proto_port);
+        else
+            snprintf(app, sizeof app, ", or use the web client at <code>/app/</code> on port %d over HTTPS.", cfg->proto_port);
+    }
+    size_t cap = sizeof LANDING_BODY + 640;
+    char *body = malloc(cap);
+    ocd_http_route *rt = malloc(sizeof *rt);
+    if (body && rt) {
+        int n = snprintf(body, cap, LANDING_BODY, app);
+        *rt = LANDING_ROUTE;
+        rt->body = body;
+        rt->body_len = n > 0 && (size_t)n < cap ? (size_t)n : 0;
+        const ocd_http_route *was = __atomic_load_n(&ocd_nl_health_site.fallback, __ATOMIC_ACQUIRE);
+        landing_kept *k = was ? malloc(sizeof *k) : NULL;
+        if (k) { k->rt = was; k->next = g_landing_kept; g_landing_kept = k; }
+        __atomic_store_n(&ocd_nl_health_site.fallback, rt, __ATOMIC_RELEASE);
+    } else {
+        free(body); free(rt);            /* out of memory: the page stays as it was */
+    }
+    pthread_mutex_unlock(&g_landing_mu);
+}
+
+void ocd_nl_sites_init(void) {
+    size_t na = 0;
+    const ocd_http_route *app = ocd_webapp_routes(&na);
+    size_t nt = sizeof TLS_ROUTES / sizeof TLS_ROUTES[0];
+    memcpy(g_tls_routes, TLS_ROUTES, sizeof TLS_ROUTES);
+    /* The MCP endpoint, when it is on (docs/details/MCP.md): POST only, so a GET
+     * or DELETE of it is answered 405 by the I/O thread. Off, it is not a route. */
+    if (ocd_config_get()->mcp.enabled) {
+        static const ocd_http_route MCP_ROUTE =
+            { "POST", MCP_PATH, 0, OCD_HTTP_LOOP, MCP_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL };
+        g_tls_routes[nt++] = MCP_ROUTE;
+        /* ...and with it the authorization server a person's AI client signs
+         * in through (AUTH.md §8.13). Its handlers say so while
+         * OPENCHIME_MCP_CONNECTIONS is off, which may change while running. */
+        static const ocd_http_route OA_ROUTES[] = {
+            /* Each document at its own path, and under it a resource's path
+             * (RFC 9728 §3.1, RFC 8414 §3.1), which some clients ask first. */
+            { "GET",  OCD_OAUTH_RESOURCE_PATH, 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",  OCD_OAUTH_RESOURCE_PATH, 1, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",  OCD_OAUTH_SERVER_PATH, 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",  OCD_OAUTH_SERVER_PATH, 1, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",  OCD_OAUTH_AUTHORIZE_PATH, 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "POST", OCD_OAUTH_TOKEN_PATH, 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "POST", OCD_OAUTH_REGISTER_PATH, 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+        };
+        for (size_t i = 0; i < sizeof OA_ROUTES / sizeof OA_ROUTES[0]; i++) g_tls_routes[nt++] = OA_ROUTES[i];
+    }
+    for (size_t i = 0; i < na && i < 8; i++) g_tls_routes[nt + i] = app[i];
+    ocd_nl_tls_site.routes = g_tls_routes; ocd_nl_tls_site.n = nt + (na < 8 ? na : 8); ocd_nl_tls_site.fallback = NULL;
+    ocd_nl_health_site.routes = HEALTH_ROUTES; ocd_nl_health_site.n = sizeof HEALTH_ROUTES / sizeof HEALTH_ROUTES[0];
+    ocd_nl_landing_publish();
+}
+
+/* Dispatch one webhook post, routed here by the I/O thread (POST under
+ * WEBHOOK_PREFIX). Returns 0 to keep the connection (the post is awaiting its
+ * result) or -1 to close (a response has been queued). */
+static int on_http_request(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
+    static const char PFX[] = WEBHOOK_PREFIX;
+    size_t pfx = sizeof PFX - 1;
+    if (req->path_len <= pfx || memcmp(req->path, PFX, pfx) != 0) {
+        ocd_nl_http_reply(c, 404, "text/plain", "not found\n", 10);
+        return -1;
+    }
+    const char *tokhex = req->path + pfx;
+    size_t tokhexlen = req->path_len - pfx;
+    const char *q = memchr(tokhex, '?', tokhexlen);      /* drop any query string */
+    if (q) tokhexlen = (size_t)(q - tokhex);
+
+    uint8_t token[OCW_SESSION_TOKEN_LEN];
+    if (ocd_nl_hex_decode(tokhex, tokhexlen, token, sizeof token) != (int)sizeof token) {
+        ocd_nl_http_reply(c, 404, "text/plain", "not found\n", 10);
+        return -1;
+    }
+    /* What the payload says, composed and capped at a message's size (ARCH-71). */
+    char *text = malloc(OCW_MAX_BODY_SIZE + 1);
+    size_t tlen = 0;
+    if (!text) {
+        ocd_nl_http_reply(c, 500, "text/plain", "error\n", 6);
+        return -1;
+    }
+    if (!ocd_http_webhook_payload(req, text, OCW_MAX_BODY_SIZE + 1, &tlen) || tlen == 0) {
+        free(text);
+        ocd_nl_http_reply(c, 400, "text/plain", "empty message\n", 14);
+        return -1;
+    }
+
+    char key[2 * OCW_SESSION_TOKEN_LEN + 1];
+    size_t klen = tokhexlen < sizeof key - 1 ? tokhexlen : sizeof key - 1;
+    memcpy(key, tokhex, klen); key[klen] = '\0';
+    uint64_t now = ocd_nl_now_ms();
+    if (ocd_nl_webhook_rl && ocd_ratelimit_blocked(ocd_nl_webhook_rl, key, now)) {
+        free(text);
+        ocd_nl_http_reply(c, 429, "text/plain", "rate limited\n", 13);
+        return -1;
+    }
+    if (ocd_nl_webhook_rl) ocd_ratelimit_record(ocd_nl_webhook_rl, key, now);
+
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBHOOK_POST, c->conn_id);
+    if (!j || ocd_job_set_token(j, token, sizeof token) != 0 ||
+        ocd_job_set_body(j, text, tlen) != 0) {
+        free(text);
+        ocd_nl_http_reply(c, 500, "text/plain", "error\n", 6);
+        return -1;
+    }
+    free(text);                /* the job holds its own copy */
+    ocd_dbwriter_submit(dbw, j);
+    c->http_pending = 1;       /* response written when the post result returns */
+    return 0;
+}
+
+/* An HTTP connection's request for a loop route, parsed and routed by its I/O
+ * thread; every refusal was answered there. Returns 0 to keep, -1 to close. */
+int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
+    if (c->http_pending) return 0;              /* one request per connection */
+    const char *d = (const char *)e->data;
+    ocd_http_req req;
+    memset(&req, 0, sizeof req);
+    req.method = d;                               req.method_len = e->method_len;
+    req.path   = d + e->method_len;               req.path_len   = e->path_len;
+    req.body   = d + e->method_len + e->path_len; req.body_len   = e->body_len;
+    const char *after = req.body + e->body_len;
+    if (e->host_len)   { req.host = after;                 req.host_len = e->host_len; }
+    if (e->origin_len) { req.origin = after + e->host_len; req.origin_len = e->origin_len; }
+    const char *xh = after + e->host_len + e->origin_len;
+    if (e->auth_len) { req.authorization = xh; req.authorization_len = e->auth_len; }
+    xh += e->auth_len;
+    if (e->mcpv_len) { req.mcp_version = xh; req.mcp_version_len = e->mcpv_len; }
+    xh += e->mcpv_len;
+    if (e->mcpm_len) { req.mcp_method = xh; req.mcp_method_len = e->mcpm_len; }
+    xh += e->mcpm_len;
+    if (e->mcpn_len) { req.mcp_name = xh; req.mcp_name_len = e->mcpn_len; }
+    req.is_json = e->is_json;
+    req.is_form = e->is_form;
+    static const char PFX[] = WEBHOOK_PREFIX;
+    if (req.path_len >= sizeof PFX - 1 && memcmp(req.path, PFX, sizeof PFX - 1) == 0)
+        return on_http_request(c, &req, dbw);
+    if (req.path_len == sizeof OCD_ADDRESS_PROOF_PATH - 1 &&
+        memcmp(req.path, OCD_ADDRESS_PROOF_PATH, req.path_len) == 0)
+        return ocd_nl_on_address_proof(c, &req);
+    if (req.path_len >= sizeof MCP_PATH - 1 && memcmp(req.path, MCP_PATH, sizeof MCP_PATH - 1) == 0 &&
+        (req.path_len == sizeof MCP_PATH - 1 || req.path[sizeof MCP_PATH - 1] == '?'))
+        return ocd_nl_on_mcp(c, &req, dbw);
+    if (ocd_config_get()->mcp.enabled && ocd_nl_is_oauth_path(&req)) return ocd_nl_on_oauth(c, &req, dbw);
+    return ocd_nl_on_web_page(c, &req, dbw);
+}

@@ -10,7 +10,7 @@ under ARCH-131.
 ## 1. Managing webhooks
 
 Owners and admins alone create, list, turn on and off, and delete webhooks, in
-**Admin > Webhooks** or over the wire (PROTOCOL.md §5.15a). Each change is an
+**Admin > Webhooks** or over the wire ([PROTOCOL.md](./PROTOCOL.md) §5.15a). Each change is an
 entry in the admin family of the audit log: `webhook.outgoing.create`,
 `.enable`, `.disable` and `.delete`.
 
@@ -35,7 +35,7 @@ and the creation is refused with 3087. The check runs on the delivery worker
 **The signing secret** is 20 random bytes, shown and used as its 40 lowercase
 hex digits. It is returned once, in `OUTGOING_WEBHOOK_SECRET` to the connection
 that made the webhook, and never listed. The daemon keeps it **sealed under the
-factor key** (AES-256-GCM, `oc_factor_seal` in `daemon/totp.h`, the webhook's
+factor key** (AES-256-GCM, `ocd_factor_seal` in `libs/openchimed/src/ocd/totp.h`, the webhook's
 id its associated data, so a sealed secret moved to another row does not open):
 a secret that keys an HMAC has to be opened to sign, so it cannot be kept as a
 hash. Only the delivery worker opens it. A daemon with no factor key starts no
@@ -125,7 +125,7 @@ the scheme Bolt's request verification reads ([plans/BOLT.md](../plans/BOLT.md)
 `8f742231b10e8888abcd99yyyzzz85a5`, a request timestamped `1531420618` whose
 body is the convention's published example
 (`token=xyzz0WbapA4vBCDEFasx0q6G&team_id=T1DC2JH3J&...`, quoted whole in
-`tests/test_webhooks_out.c`) is signed
+`tests/test/webhooks_out.c`) is signed
 `v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503`. In a
 shell, for a body saved in `body.json`:
 
@@ -136,12 +136,12 @@ printf 'v0:%s:%s' "$TS" "$(cat body.json)" |
 
 ## 5. Delivery
 
-The queue is the `webhook_deliveries` table (SCHEMA.md §3ce), so a restart
+The queue is the `webhook_deliveries` table ([SCHEMA.md](./SCHEMA.md) §3ce), so a restart
 loses nothing. The net loop asks the writer for the deliveries due once a second
 while the worker has room (`OUTWH_TAKE`, at most 16 at once), each then held
 for a minute so the next take does not hand it out again; one never answered,
 the daemon having stopped, is taken again when its hold ends. It hands them to
-the delivery worker (`daemon/webhooks_out.c`), a thread of its own, which opens
+the delivery worker (`libs/openchimed/src/ocd/webhooks_out.c`), a thread of its own, which opens
 the secret, signs and POSTs, and gives back how it went; the net loop writes
 that back (`OUTWH_DONE`). Neither the delivery nor the check ever runs on the
 net loop.
@@ -165,10 +165,10 @@ net loop.
 
 | Part | Where |
 |---|---|
-| Frames | `shared/protocol.h` (`OC_MSG_*_OUTGOING_WEBHOOK*`, 0x0154–0x0159), PROTOCOL.md §5.15a |
-| Tables | migration 0092, SCHEMA.md §3ce |
-| Management, the envelope, the queue | `daemon/dbwriter.c`, the `owh_*` functions |
-| The delivery worker and the check | `daemon/webhooks_out.c` |
-| Glue | `daemon/netloop.c` (`owh_tick`), `daemon/main.c` |
-| Admin > Webhooks | `client/gui/app/app.c`; the client core's `oc_client_*_outgoing_webhook*` |
-| Tests | `tests/test_dbwriter.c` (`test_outgoing_webhooks`), `tests/test_webhooks_out.c`, `tests/test_protocol.c`, `tests/test_migrate.c` |
+| Frames | `libs/ocwire/src/ocw/protocol.h` (`OCW_MSG_*_OUTGOING_WEBHOOK*`, 0x0154–0x0159), [PROTOCOL.md](./PROTOCOL.md) §5.15a |
+| Tables | migration 0092, [SCHEMA.md](./SCHEMA.md) §3ce |
+| Management, the envelope, the queue | `libs/openchimed/src/ocd/dbwriter.webhooks.c`, the `owh_*` functions |
+| The delivery worker and the check | `libs/openchimed/src/ocd/webhooks_out.c` |
+| Glue | `libs/openchimed/src/ocd/netloop.webhooks.c` (`owh_tick`), `libs/openchimed/src/ocd/main.c` |
+| Admin > Webhooks | `libs/ocgui/src/ocg/admin.c`; the client core's `oc_client_*_outgoing_webhook*` |
+| Tests | `tests/test/dbwriter.c` (`test_outgoing_webhooks`), `tests/test/webhooks_out.c`, `tests/test/protocol.c`, `tests/test/migrate.c` |

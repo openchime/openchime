@@ -9,9 +9,9 @@ is ciphertext sealed on the sender's device. A person chooses it when what they 
 stay between two devices; the ordinary DM, which keeps every server feature, is unchanged
 beside it.
 
-This document is the design. Built: the cryptography (`shared/noise_xx.c`, `shared/ratchet.c`),
-the daemon's side (PROTOCOL.md §5.19, the `e2e` byte of `CHANNEL_INFO` and `CHANNEL_LIST`,
-SCHEMA.md §3bb), the client core (`client/core/pdm.c`) and the Win32, web and terminal
+This document is the design. Built: the cryptography (`libs/occrypt/src/ocx/noise.c`, `libs/occrypt/src/ocx/ratchet.c`),
+the daemon's side ([PROTOCOL.md](./PROTOCOL.md) §5.19, the `e2e` byte of `CHANNEL_INFO` and `CHANNEL_LIST`,
+[SCHEMA.md](./SCHEMA.md) §3bb), the client core (`libs/ocapp/src/oca/pdm.c`) and the Win32, web and terminal
 clients (ARCH-118, REQ-314). In the code and on the wire the session still goes by its old
 name, `pdm` (private DM).
 
@@ -48,7 +48,7 @@ message). The daemon makes the channel (`kind='dm'`, `e2e=1`, a `dm_key` of the 
 channel's `CHANNEL_INFO` (`e2e=1`), and sends `PDM_INVITE` to each of the peer's
 connections. The peer's device that answers first (`PDM_HS`) is given the channel's
 `CHANNEL_INFO` then; the others are told it was taken. The rest of the handshake and the
-opener's first, empty ratchet message travel as `PDM_*` frames (PROTOCOL.md §5.19).
+opener's first, empty ratchet message travel as `PDM_*` frames ([PROTOCOL.md](./PROTOCOL.md) §5.19).
 
 **Messages.** After that the conversation uses the ordinary frames: `SEND`, `SEND_REPLY`,
 `EDIT`, `DELETE`, `REACT`, `TYPING` and read cursors. A body is `oc-e2e:1:` followed by
@@ -103,7 +103,7 @@ relayed by the daemon:
     -> s, se
 
 - **Static keys** are the X25519 device keys the clients already hold for calls (ARCH-113,
-  CALLS.md §5), one per device and workspace, kept in the credential store and destroyed at
+  [CALLS.md](./CALLS.md) §5), one per device and workspace, kept in the credential store and destroyed at
   sign-out. Signing out and back in is therefore a new key, and the other side's warning.
 - **The prologue** binds a version string and both user ids, the opener's first, so a
   handshake cannot be passed off between other people or in the other direction.
@@ -112,8 +112,8 @@ relayed by the daemon:
 - **The result** is mutual authentication (each side has proved its static key) and forward
   secrecy (the ephemerals are destroyed), without a signature scheme, which the vendored
   mbedTLS lacks for Ed25519.
-- `shared/noise_xx.c` reproduces the published test vectors (cacophony,
-  `Noise_XX_25519_AESGCM_SHA256`) byte for byte (`tests/test_pdm_crypto.c`).
+- `libs/occrypt/src/ocx/noise.c` reproduces the published test vectors (cacophony,
+  `Noise_XX_25519_AESGCM_SHA256`) byte for byte (`tests/test/pdm_crypto.c`).
 
 ## 4. The messages
 

@@ -3,7 +3,7 @@
 # runs again once per release-candidate (docs/details/TESTING.md). The
 # title becomes the commit subject once merged (squash-only merges, repo
 # setting), so the title is checked here, beside the attribution scan and the
-# tree's issue references, each by its one rule in scripts/policy/. The body
+# tree's issue references, each by its one rule in tools/policy/. The body
 # must be empty; the description lives in the issue, not the PR.
 name: pr-policy
 
@@ -51,11 +51,11 @@ jobs:
           REF: ${{ github.ref }}
           BEFORE: ""
           AFTER: ""
-        run: scripts/policy/attribution_scan.sh
+        run: tools/policy/attribution_scan.sh
       # A pull request that changes only documentation skips the local test run
       # (.githooks/pre-push), so the tree's no-issue-numbers rule is checked
       # here over the pull request's tree, with the base branch's copy of
-      # scripts/policy/refs.sh: nothing of the pull request's runs.
+      # tools/policy/refs.sh: nothing of the pull request's runs.
       - name: No issue numbers in the tree
         env:
           BASE: ${{ github.base_ref }}
@@ -63,11 +63,17 @@ jobs:
           set -euo pipefail
           git worktree add -q "$RUNNER_TEMP/base" "origin/${BASE}"
           git worktree add -q "$RUNNER_TEMP/head" HEAD
-          # A base from before the policy checks moved to scripts/policy/ has
-          # its copy among the suite's old source checks.
-          refs="$RUNNER_TEMP/base/scripts/policy/refs.sh"
+          # A base from before the tree moved to tools/ has its copy in scripts/policy/,
+          # and an older one among the suite's old source checks. Those skip vendored
+          # code by its old folder, third_party/, so it is set aside here as external/.
+          refs="$RUNNER_TEMP/base/tools/policy/refs.sh"
+          [ -f "$refs" ] || refs="$RUNNER_TEMP/base/scripts/policy/refs.sh"
           [ -f "$refs" ] || refs="$RUNNER_TEMP/base/scripts/test/local/refs.sh"
+          case "$refs" in */tools/policy/*) ;; *) git -C "$RUNNER_TEMP/head" rm -rq --ignore-unmatch external ;; esac
           cd "$RUNNER_TEMP/head" && sh "$refs"
+      # The tree is laid out as docs/STRUCTURE.md says.
+      - name: Structure
+        run: tools/policy/structure.sh
       - name: Title and body
         timeout-minutes: 5
         env:
@@ -85,7 +91,7 @@ jobs:
 
           # The title by the one subject rule, measured as the squash will
           # commit it, with this pull request's number appended.
-          scripts/policy/subject.sh "$TITLE" "$NUMBER" || fail=1
+          tools/policy/subject.sh "$TITLE" "$NUMBER" || fail=1
 
           if [ -n "${BODY//[$'\r\n\t ']/}" ]; then
             echo "::error::Pull request body must be empty. The description belongs in the issue."

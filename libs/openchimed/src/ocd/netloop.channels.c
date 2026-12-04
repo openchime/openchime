@@ -1,0 +1,303 @@
+/* The event loop (netloop.h): channels -- creating and changing them, joining,
+ * their managers and groups, and inviting people into one. */
+
+#include "ocd/netloop.priv.h"
+
+int ocd_nl_frame_create_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_create_channel cc;
+    if (ocw_decode_create_channel(&p, &cc) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->ch_is_public = cc.is_public;
+    j->ch_name = malloc(cc.name.len + 1);
+    if (!j->ch_name) return -1;
+    if (cc.name.len) memcpy(j->ch_name, cc.name.ptr, cc.name.len);
+    j->ch_name[cc.name.len] = '\0';
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_list_channels(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    if (ocw_decode_list_channels(&p) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_CHANNELS, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_join_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen;
+    ocw_channel_ref cr;
+    if (ocw_decode_join_channel(&p, &cr) != OCW_OK) return -1;
+    int jt = (hdr.msg_type == OCW_MSG_JOIN_CHANNEL) ? OCD_JOB_JOIN_CHANNEL : OCD_JOB_LEAVE_CHANNEL;
+    ocd_job *j = ocd_job_new(jt, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = cr.channel_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_channel_add_manager(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen;
+    ocw_channel_member_op mo;
+    if (ocw_decode_channel_manager_op(&p, &mo) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(hdr.msg_type == OCW_MSG_CHANNEL_ADD_MANAGER ? OCD_JOB_CHANNEL_ADD_MANAGER
+                                                                      : OCD_JOB_CHANNEL_REMOVE_MANAGER,
+                           c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = mo.channel_id;
+    j->target_user_id = mo.user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_update_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_update_channel uc;
+    if (ocw_decode_update_channel(&p, &uc) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_UPDATE_CHANNEL, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = uc.channel_id;
+    j->chup_op = uc.op;
+    j->ch_name = malloc(uc.value.len + 1);
+    if (!j->ch_name) return -1;
+    if (uc.value.len) memcpy(j->ch_name, uc.value.ptr, uc.value.len);
+    j->ch_name[uc.value.len] = '\0';
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_channel_add_group(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen;
+    ocw_channel_group_op cg;
+    if (ocw_decode_channel_group_op(&p, &cg) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(hdr.msg_type == OCW_MSG_CHANNEL_ADD_GROUP ? OCD_JOB_CHANNEL_ADD_GROUP
+                                                                     : OCD_JOB_CHANNEL_REMOVE_GROUP,
+                           c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = cg.channel_id;
+    j->group_id = cg.group_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_get_channel_description(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_get_channel_description gd;
+    if (ocw_decode_get_channel_description(&p, &gd) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_GET_CHANNEL_DESCRIPTION, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = gd.channel_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    if (r->pdm_open) { ocd_nl_pdm_opened(ep, conns, r); return; }
+    /* One filler for all three sends below. Designated, not positional: adding
+     * `n_peers`/`peers` for group DMs (REQ-056) to the middle of a positional
+     * initializer is how the notify-prefs frame silently sent its entry count as
+     * the new field earlier today. */
+    #define CHINFO(dst, peer, joined_flag) do {                                  \
+        memset(&(dst), 0, sizeof (dst));                                         \
+        (dst).channel_id = r->channel_id;                                        \
+        (dst).kind       = r->ch_kind;                                           \
+        (dst).name       = ocw_slice_str(r->ch_name ? r->ch_name : "");           \
+        (dst).is_public  = r->ch_is_public;                                      \
+        (dst).joined     = (joined_flag);                                        \
+        (dst).created_at = r->ch_created_at;                                     \
+        (dst).peer_id    = (peer);                                               \
+        (dst).topic      = ocw_slice_str(r->ch_topic ? r->ch_topic : "");         \
+        (dst).archived   = r->ch_archived;                                       \
+        (dst).n_peers    = r->n_ch_peers;                                        \
+        (dst).e2e        = r->ch_e2e;                                            \
+        for (uint16_t pi = 0; pi < r->n_ch_peers; pi++)                          \
+            (dst).peers[pi] = r->ch_peers[pi];                                   \
+        (dst).creator_id = r->ch_creator;                                        \
+        for (uint16_t mi = 0; mi < r->n_ch_managers &&                           \
+                              mi < OCW_MAX_CHANNEL_MANAGERS; mi++)                \
+            (dst).managers[(dst).n_managers++] = r->ch_managers[mi];             \
+    } while (0)
+    /* Ack the actor with the channel's state. For a DM, peer_id is the other
+     * participant (from the actor's view). */
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    uint64_t actor = c ? c->user_id : 0;
+    if (c) {
+        ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        ocw_channel_info ci; CHINFO(ci, r->ch_peer, r->ch_joined);
+        ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);
+        ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+    }
+    /* An UPDATE_CHANNEL (ARCH-93) changes what EVERY member's sidebar should
+     * say, so its CHANNEL_INFO fans out rather than only acking the actor. */
+    if (r->ch_fanout) {
+        ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        ocw_channel_info ci; CHINFO(ci, 0, 1);
+        ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);
+        size_t len = w.len;
+        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, actor, ocd_nl_enc, len);
+    }
+    /* Push the (now-member) channel to the target: an INVITE (regular channel)
+     * or the peer of a new DM. For a DM the peer, from the target's view, is
+     * the actor. */
+    if (r->push_user_id) {
+        uint64_t push_peer = (r->ch_kind == OCW_CHANNEL_KIND_DM) ? actor : 0;
+        ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        ocw_channel_info ci; CHINFO(ci, push_peer, 1);
+        ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);
+        size_t len = w.len;
+        ocd_nl_send_to_user(ep, conns, r->push_user_id, 0, ocd_nl_enc, len);
+    }
+    /* A channel's groups go beside its CHANNEL_INFO, to the same people
+     * (REQ-309), none included, so a client never holds one without the
+     * other. */
+    if (r->ch_kind == OCW_CHANNEL_KIND) {
+        uint8_t gbuf[16 + 8 * OCW_MAX_CHANNEL_GROUPS];
+        size_t gl = ocd_nl_encode_channel_groups(gbuf, sizeof gbuf, r->channel_id, r->ch_groups, r->n_ch_groups);
+        if (gl) {
+            if (c && ocd_nl_find_by_id(conns, r->conn_id)) ocd_nl_send_bytes(ep, conns, c->fd, gbuf, gl);
+            if (r->ch_fanout) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, actor, gbuf, gl);
+            if (r->push_user_id) ocd_nl_send_to_user(ep, conns, r->push_user_id, 0, gbuf, gl);
+        }
+    }
+    ocd_nl_deliver_membership(ep, conns, r);
+}
+
+void ocd_nl_result_channel_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    uint8_t ctx[8];
+    for (int i = 0; i < 8; i++) ctx[i] = (uint8_t)(r->channel_id >> (56 - 8 * i));
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_slice cs = { ctx, sizeof ctx };
+    /* Name the actual problem. "channel op rejected" told a user nothing
+     * they could act on, and REQ-263 is about failures being legible. */
+    const char *why =
+        r->err_code == OCW_ERR_CHANNEL_EXISTS   ? "a channel with that name already exists"
+      : r->err_code == OCW_ERR_INVALID_CHANNEL  ? "that channel name is not valid"
+      : r->err_code == OCW_ERR_UNKNOWN_CHANNEL  ? "no such channel"
+      : r->err_code == OCW_ERR_NOT_A_MEMBER     ? "you are not a member of that channel"
+      : r->err_code == OCW_ERR_FORBIDDEN        ? "you do not have permission to do that"
+      : r->err_code == OCW_ERR_MEMBER_VIA_GROUP ? "in this channel through a group: that group keeps them in"
+      : r->err_code == OCW_ERR_UNKNOWN_GROUP    ? "no such group"
+      : r->err_code == OCW_ERR_INVALID_GROUP    ? "this channel already has as many groups as it can"
+      :                                          "channel op rejected";
+    ocw_error e = { r->err_code, 0, cs, ocw_slice_str(why) };
+    ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
+    ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
+void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    /* PAGED: as many CHANNEL_LIST frames as the list takes. It used to be one
+     * frame capped at 512 entries by a comment promising that kept it inside
+     * the wire limit -- which it did not: 512 entries at their field caps run
+     * to several times OCW_MAX_FRAME_SIZE. The encode failed, its result was
+     * ignored, and the half-written frame went out with no length, so a
+     * large workspace desynchronised every client on connect. And a client
+     * keeps OCW_CHANNEL_LIST_PAGE entries of a frame, so even a list that fit
+     * lost everything past that without a word.
+     *
+     * Each page takes at most OCW_CHANNEL_LIST_PAGE entries, and fewer when
+     * that many would not fit the frame: it halves until the encode is
+     * accepted. Halving from a page that failed converges in a few tries,
+     * and a single entry always fits -- its fields are all capped, and far
+     * below the frame. An empty list is still one frame, because a client
+     * learns "you are in nothing" from it. */
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    size_t total = r->n_chlist, at = 0;
+    ocw_channel_list_entry *ents = total ? malloc(
+        (total < OCW_CHANNEL_LIST_PAGE ? total : OCW_CHANNEL_LIST_PAGE) * sizeof *ents) : NULL;
+    if (total && !ents) total = 0;
+    do {
+        size_t want = total - at;
+        if (want > OCW_CHANNEL_LIST_PAGE) want = OCW_CHANNEL_LIST_PAGE;
+        for (size_t k = 0; k < want; k++) {
+            const ocd_channel_row *cr = &r->chlist[at + k];
+            ocw_channel_list_entry *e = &ents[k];
+            e->channel_id = cr->channel_id;
+            e->name = ocw_slice_str(cr->name ? cr->name : "");
+            e->is_public = cr->is_public;
+            e->joined = cr->joined;
+            e->kind = cr->kind;
+            e->last_message_at = cr->last_message_at;
+            e->unread = cr->unread;
+            e->peer_id = cr->peer_id;
+            e->topic = ocw_slice_str(cr->topic ? cr->topic : "");
+            e->archived = cr->archived;
+            e->created_at = cr->created_at;
+            e->preview = ocw_slice_str(cr->preview ? cr->preview : "");
+            e->preview_author = cr->preview_author;
+            e->preview_action = cr->preview_action;
+            e->e2e = cr->e2e;
+            e->n_peers = cr->n_peers;                     /* REQ-056 */
+            for (uint16_t q = 0; q < cr->n_peers; q++) e->peers[q] = cr->peers[q];
+        }
+        size_t fit = want;
+        ocw_result er;
+        for (;;) {
+            ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+            ocw_channel_list cl = { (uint16_t)fit, ents };
+            er = ocw_encode_channel_list(&w, OCW_PROTOCOL_VERSION, &cl);
+            if (er == OCW_OK || fit <= 1) break;
+            fit /= 2;
+        }
+        if (er != OCW_OK) {
+            /* One entry that does not fit is not reachable with the field
+             * caps as they are; skip it rather than stall the list on it. */
+            at += 1;
+            continue;
+        }
+        ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+        at += fit;
+    } while (at < total);
+    free(ents);
+    /* And each channel's groups (REQ-309), none included, as beside every
+     * CHANNEL_INFO. */
+    for (size_t k = 0; k < r->n_chlist && ocd_nl_find_by_id(conns, r->conn_id); k++) {
+        if (r->chlist[k].kind != OCW_CHANNEL_KIND) continue;
+        uint8_t gbuf[16 + 8 * OCW_MAX_CHANNEL_GROUPS];
+        size_t gl = ocd_nl_encode_channel_groups(gbuf, sizeof gbuf, r->chlist[k].channel_id,
+                                          r->chlist[k].groups, r->chlist[k].n_groups);
+        if (gl) ocd_nl_send_bytes(ep, conns, c->fd, gbuf, gl);
+    }
+}
+
+void ocd_nl_result_channel_description(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    /* The asker always; with ch_fanout, every other connected member too --
+     * the same split CHANNEL_INFO makes for UPDATE_CHANNEL (ARCH-93). */
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    uint64_t actor = c ? c->user_id : 0;
+    ocw_channel_description cd = {
+        r->channel_id, { r->body, r->body ? r->body_len : 0 } };
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_channel_description(&w, OCW_PROTOCOL_VERSION, &cd) != OCW_OK) return;
+    size_t len = w.len;
+    if (c) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, len);
+    if (r->ch_fanout)
+        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, actor, ocd_nl_enc, len);
+}

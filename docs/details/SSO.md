@@ -4,7 +4,7 @@ A daemon can sign people in with the organization's own OpenID Connect provider
 — Google Workspace, Microsoft Entra ID, Okta, Keycloak, or any other that
 publishes discovery — with nothing between the two but the person's browser. The
 daemon is the relying party: it holds the client registration, exchanges the code
-and checks the ID token itself. How it works is AUTH.md §8.5; this is the
+and checks the ID token itself. How it works is [AUTH.md](./AUTH.md) §8.5; this is the
 operator's half.
 
 ## What every provider needs
@@ -17,7 +17,7 @@ operator's half.
   time and the redirect is `http://127.0.0.1:<port>` — or `http://localhost:<port>`
   with `redirect=localhost`, for a provider that registers that name. The
   provider has to accept any port on the address registered (RFC 8252 §7.3).
-  The web client the daemon serves at `/app/` (a build with `WEB=1`) redirects
+  The web client the daemon serves at `/app/` redirects
   to `https://<workspace host>/app/` exactly (with `:<port>` when not 443);
   register that too (a web or
   single-page application redirect for that provider) if people sign in from
@@ -30,7 +30,7 @@ operator's half.
   provider whose certificate chains to a private root needs that root in
   `OPENCHIME_EXTRA_CA`.
 
-Then, in the daemon's environment (CONFIG.md; for the packages,
+Then, in the daemon's environment ([CONFIG.md](./CONFIG.md); for the packages,
 `/etc/openchime/openchimed.env`):
 
 ```
@@ -55,7 +55,7 @@ it unreadable while the service is stopped. In the image, `secret_file` is
 wherever the secret is mounted.
 
 Up to four connections may be named, `_1` to `_4`, and each is its own button in the client, with its label. Who may join is the join rules
-of AUTH.md §8.4, the same as for the relay: with `OPENCHIME_JOIN` unset, only
+of [AUTH.md](./AUTH.md) §8.4, the same as for the relay: with `OPENCHIME_JOIN` unset, only
 those invited, and an invite bound to an address is made only where the relay
 is on, so with a direct connection alone that is nobody. The first owner through the provider comes from an `owner:` or
 `subject:` rule. Local accounts stay on beside a direct connection (only an
@@ -108,7 +108,7 @@ owner still prints a setup token.
 ## What it cannot do
 
 - **A terminal with no browser on its machine** cannot use a direct connection;
-  it signs in by device code (AUTH.md §8.11) with a local account.
+  it signs in by device code ([AUTH.md](./AUTH.md) §8.11) with a local account.
 - **Revocation at the provider** takes effect at the next sign-in, not at once:
-  a session the daemon granted lasts its own lifetime (AUTH.md §4). Remove the
+  a session the daemon granted lasts its own lifetime ([AUTH.md](./AUTH.md) §4). Remove the
   member in OpenChime as well.

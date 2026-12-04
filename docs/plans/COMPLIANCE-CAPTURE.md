@@ -102,7 +102,7 @@ since the epoch in UTC, server-assigned (REQ-050); ids are the daemon's own.
   read. Its conversation, participants, ids, authors and times are captured.
 - What a **DLP webhook** (REQ-277) rewrote is captured as stored. The original
   was never stored, so there is nothing else to capture.
-- A **call** (CALLS.md §1) is captured as it happens: who started it and asked
+- A **call** ([CALLS.md](../details/CALLS.md) §1) is captured as it happens: who started it and asked
   whom, each person's joins and leaves, its timeline, and how it ended. Its
   **chat** is a channel (`channel_kind` `dm`, with the call's id) whose messages
   and files are captured as any; its **recording** is a file of that chat, so

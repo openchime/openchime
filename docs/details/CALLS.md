@@ -4,11 +4,11 @@ How people talk to each other by voice: how a call is started, found, joined and
 what Calls home and a call's page show, how the audio is encrypted end to end so that
 neither the daemon nor its relay can hear it, how a screen is shared in a call (§6), how
 people see each other's cameras (§7), and how a call is recorded and its transcript kept
-(§8). Cross-referenced from ARCHITECTURE.md (ARCH-73,
-ARCH-86, ARCH-113), REQUIREMENTS.md (§6.2, §6.3, REQ-150–152, REQ-160, REQ-301–306),
-PROTOCOL.md (§5.17) and AUDIO.md (the media engine and echo cancellation).
+(§8). Cross-referenced from [ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-73,
+ARCH-86, ARCH-113), [REQUIREMENTS.md](../REQUIREMENTS.md) (§6.2, §6.3, REQ-150–152, REQ-160, REQ-301–306),
+[PROTOCOL.md](./PROTOCOL.md) (§5.17) and [AUDIO.md](./AUDIO.md) (the media engine and echo cancellation).
 
-The client is the Win32 GUI, and the same application in a browser (WEB.md), which has no
+The client is the Win32 GUI, and the same application in a browser ([WEB.md](./WEB.md)), which has no
 UDP and carries a call over its connection (§4); the TUI lists calls and shows their pages
 and chats, but has no audio to join one with.
 
@@ -18,7 +18,7 @@ and chats, but has no audio to join one with.
 
 A **call is an object of its own** (ARCH-73): a row in `calls` with its id, its
 **subject**, who started it, the conversation it was started from (none for one started
-from Calls home), when it started and ended, and how it ended (SCHEMA.md §3bz). Its id is
+from Calls home), when it started and ended, and how it ended ([SCHEMA.md](./SCHEMA.md) §3bz). Its id is
 the call's everywhere: in every call frame, in the HPKE info its keys are sealed under, in
 the history and on its page.
 
@@ -33,7 +33,7 @@ the history and on its page.
   Ctrl+Shift+L. From a conversation it opens with the subject the conversation suggests — a
   channel's name, or "Call with" and who a DM is with — and its people asked, as many as the
   call holds, the most recently active first. A subject left blank becomes "Call with" and
-  the people asked. It is at most `OC_CALL_SUBJECT_MAX` (200 bytes), and anyone in the call
+  the people asked. It is at most `OCW_CALL_SUBJECT_MAX` (200 bytes), and anyone in the call
   may rename it.
 - **The call's message.** A call started from a conversation posts one message there,
   readable by any client ("alice started a call: Weekly review"), which carries the call's
@@ -63,10 +63,10 @@ the history and on its page.
   Calls panel; when you last did is kept with the preferences, so a missed call is marked on
   every device until it is seen on one. Nothing is written in the conversation for it.
   Missed-call lines stored before calls had records still read as they did.
-- **The cap.** At most ten people in a call (`OC_CALL_MAX`; development mode may set
+- **The cap.** At most ten people in a call (`OCD_CALL_MAX`; development mode may set
   `OPENCHIME_DEV_CALL_MAX`, 2 to 32). A join or an invitation past it is refused with
   `CALL_FULL`. The Recorder (§8) is not counted. In a public demo a call ends after twenty
-  minutes, and each person may join thirty a day (AUTH.md §8.12).
+  minutes, and each person may join thirty a day ([AUTH.md](./AUTH.md) §8.12).
 - **One call at a time.** A connection is in at most one call; joining another leaves the
   first. A user is in a call from one device: joining from a second moves them.
 - **Losing the connection is not leaving.** The daemon holds a disconnected participant's
@@ -232,17 +232,17 @@ A call owns the microphone, as voice input and the video recorder do; the device
 refuses a second capture (ARCH-112). Joining a call stops voice input and closes the video
 recorder.
 
-The engine is AUDIO.md's design, in `client/core/call/`:
+The engine is [AUDIO.md](./AUDIO.md)'s design, in `libs/occall/src/occ/`:
 
-- **16 kHz mono, 20 ms frames**: echo canceller (`OC_PROCESSOR_SPEEX`) against the call's
+- **16 kHz mono, 20 ms frames**: echo canceller (`ocv_processor_speex`) against the call's
   own mix, then speexdsp's noise suppression and gain (switchable), then the mute /
   push-to-talk gate; Opus VoIP at 24 kbit/s with in-band FEC and DTX; a keep-alive at least
-  every 5 s; an adaptive jitter buffer per sender (40–240 ms); a soft-limited mix. AUDIO.md
+  every 5 s; an adaptive jitter buffer per sender (40–240 ms); a soft-limited mix. [AUDIO.md](./AUDIO.md)
   §4 has the detail.
 
 ## 4. Signaling
 
-PROTOCOL.md §5.17 has the frames. Every call frame names the call by its id. In short:
+[PROTOCOL.md](./PROTOCOL.md) §5.17 has the frames. Every call frame names the call by its id. In short:
 
 - `CALL_START {from channel, subject, device key, codecs, invitees}` — start a call, from a
   conversation or none, asking the invitees; the starter is in it.
@@ -272,7 +272,7 @@ The cap rides on `WORKSPACE_INFO` (`call_max`), so the picker knows how many to 
 `CAPABILITIES` names `calls` while the relay is up to carry them, so a client shows no call
 control a daemon cannot back, and `call-recording` where calls may be recorded (§8).
 
-**The call's message** is a message whose **kind** is *call event* (SCHEMA.md
+**The call's message** is a message whose **kind** is *call event* ([SCHEMA.md](./SCHEMA.md)
 `messages.kind`) and whose `call_id` names the call, written by the daemon with a readable
 body ("alice started a call: Weekly review", then who took part and for how long once it
 is over), edited in place as the call goes. It is not searchable, not read aloud and never
@@ -285,7 +285,7 @@ requests alike. What it forwards is ciphertext. When its silence sweep drops a p
 the loop removes them from the call so the roster stays honest, and tells that participant,
 if its connection is still open, with a roster without it.
 
-**Getting back in** (PROTOCOL.md §5.17, `client/core/callsig.c`). A device put out of a call
+**Getting back in** ([PROTOCOL.md](./PROTOCOL.md) §5.17, `libs/ocapp/src/oca/callsig.c`). A device put out of a call
 by anything but its own act stops its media — its token is dead — and remembers the call:
 
 - **its connection dropped:** once a connection signs in again, it rejoins if the sign-in
@@ -293,14 +293,14 @@ by anything but its own act stops its media — its token is dead — and rememb
   or none is reported within 5 s;
 - **a roster without it:** if the roster names its user on another device, it moved there
   and is out; otherwise it was swept, and it rejoins at once;
-- **its media path moved:** the engine reports UDP that worked going quiet for 12 s (AUDIO.md
+- **its media path moved:** the engine reports UDP that worked going quiet for 12 s ([AUDIO.md](./AUDIO.md)
   §4), and it rejoins for a fresh token, which the relay binds to the new address.
 
 It gives up 60 s after the loss, when the rejoin is refused, or after three rejoins in 60 s.
 Leaving while getting back in stops it, and a client closing on purpose sends `CALL_LEAVE`
 first. Each rejoin is an ordinary join: a new epoch, new keys (§5.3). A participant whose
 network passes no UDP carries the same packets over its connection (`CALL_MEDIA`, offered
-as `calls-tcp`; PROTOCOL.md §5.17, AUDIO.md §4), and the relay forwards between the two
+as `calls-tcp`; [PROTOCOL.md](./PROTOCOL.md) §5.17, [AUDIO.md](./AUDIO.md) §4), and the relay forwards between the two
 transports; nothing about the encryption changes, since the packets are the same.
 
 ## 5. End-to-end encryption
@@ -322,7 +322,7 @@ sender's device with a key only the other participants' devices hold.
 ### 5.2 Device keys
 
 Each client device holds an **X25519 key pair per workspace**, made on the first call and
-kept in the OS credential store beside the session token (`client/core/store.c`); a client
+kept in the OS credential store beside the session token (`libs/ocapp/src/oca/store.c`); a client
 with no store (ARCH-88) makes one for the session. The **private key never leaves the
 device.** The public key rides on `CALL_JOIN`; the daemon keeps it for the length of the
 participation and hands it to the others in `CALL_JOINED` and `CALL_ROSTER`.
@@ -416,7 +416,7 @@ CTR is older than a **1024-packet window** or already seen in it (replay).
 
 - **Nobody joins from a phone line.** A participant dialling in over the PSTN or
   SIP would reach the call through a gateway that hears the audio, so the call could
-  not stay end-to-end encrypted; joining by phone is excluded (REQUIREMENTS.md
+  not stay end-to-end encrypted; joining by phone is excluded ([REQUIREMENTS.md](../REQUIREMENTS.md)
   REQ-318).
 - **The daemon hands out the device keys.** A daemon that substituted its own key for a
   participant's could sit in the middle of the key exchange. Detecting that needs a
@@ -434,10 +434,10 @@ CTR is older than a **1024-packet window** or already seen in it (replay).
 
 ### 5.7 Tests
 
-`tests/test_e2e.c` checks both constructions against the RFC test vectors (RFC 9180 A.1.3,
+`tests/test/e2e.c` checks both constructions against the RFC test vectors (RFC 9180 A.1.3,
 Auth mode; RFC 9605 C.1 headers and C.3 suite 0x0004), and then what the vectors do not
 cover: tampering, a wrong key or another sender, another info or aad, low-order keys, the
-replay window. The client end-to-end test, which runs the switches between epochs, (`test_client_core.c`) taps the relay and checks it sees only
+replay window. The client end-to-end test, which runs the switches between epochs, (`tests/test/client_core.c`) taps the relay and checks it sees only
 ciphertext, and that after a participant leaves every packet is under an epoch it was
 never given a key for; and a shared screen crosses it as SFrame too (§6.9).
 
@@ -445,8 +445,8 @@ never given a key for; and a shared screen crosses it as SFrame too (§6.9).
 
 What screen sharing is and is not, why it rides the call relay unchanged, the
 codec, and the transport built on top of it — fragments, loss recovery and rate
-control. Cross-referenced from ARCHITECTURE.md (ARCH-86, ARCH-87) and
-REQUIREMENTS.md (§6.3, REQ-161). Cameras use the same transport and are §7. Recorded
+control. Cross-referenced from [ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-86, ARCH-87) and
+[REQUIREMENTS.md](../REQUIREMENTS.md) (§6.3, REQ-161). Cameras use the same transport and are §7. Recorded
 **video messages** are a separate design with no real-time path:
 [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md).
 
@@ -473,11 +473,11 @@ cost is the bitrate ceiling (§6.6).
 ### 6.3 It rides the existing relay unchanged
 
 **The relay never decodes anything.** It forwards opaque payloads tagged with the
-sender (`daemon/audio.h`), and a share's packets relay exactly as audio's do, on the
+sender (`libs/openchimed/src/ocd/audio.h`), and a share's packets relay exactly as audio's do, on the
 share's stream (§5.4). So screenshare needs **no server-side codec** (ARCH-86); the
 daemon stays free of libvpx as it is of libopus. A
 participant whose network passes no UDP sends and receives the share over its
-connection, as its audio (`CALL_MEDIA`, AUDIO.md §4), and nothing about the share
+connection, as its audio (`CALL_MEDIA`, [AUDIO.md](./AUDIO.md) §4), and nothing about the share
 changes: a packet the daemon drops rather than let a backed-up connection grow is
 recovered by the same resend and keyframe requests as a lost datagram.
 
@@ -498,7 +498,7 @@ way, since a keyframe arrives as a burst of a hundred packets or more.
 
 **Exactly one mandatory codec: VP9, encoded and decoded with libvpx
 (BSD-3-Clause), with screen-content tuning enabled** — the libvpx the video
-recorder already links (VENDORS.md).
+recorder already links ([VENDORS.md](./VENDORS.md)).
 
 Why VP9:
 
@@ -524,7 +524,7 @@ Why VP9:
 | **AV1** (SVT-AV1 + dav1d) | The best screen-content option and royalty-free, but realtime software encode is materially harder. **The designated successor**: a client says which codecs it can decode (§6.7), so a second codec can arrive without a flag day. |
 | **VP8** | Cheaper CPU, but no screen-content tuning. |
 
-The encoder (`oc_vp9enc_open_share`) is realtime, `cpu-used` 8, CBR at the
+The encoder (`ocm_vp9enc_open_share`) is realtime, `cpu-used` 8, CBR at the
 bitrate rate control sets (§6.6), with each frame's duration taken from the time
 since the one before — a share's frame rate varies — and **keyframes only when
 asked for**: the loss recovery below decides when one is needed.
@@ -532,9 +532,9 @@ asked for**: the loss recovery below decides when one is needed.
 ### 6.5 The media path
 
 Everything below is in the client, inside the call's encryption. The pure rules —
-fragmenting, reassembly, NACK, PLI, rate — are `client/core/call/share.c`
-(`oc_share.h`), with no sockets or threads; the call engine
-(`client/core/call/call_engine.c`) runs them.
+fragmenting, reassembly, NACK, PLI, rate — are `libs/occall/src/occ/share.c`
+(`libs/occall/src/occ/share.h`), with no sockets or threads; the call engine
+(`libs/occall/src/occ/engine.c`) runs them.
 
 #### 6.5.1 Packets
 
@@ -600,7 +600,7 @@ A viewer who leaves the call stops holding the rate down.
 #### 6.5.5 What is sent
 
 The source is captured at up to **15 fps**, fitted inside **1920×1080** (**960×540** in a
-browser, `oc_plat_share_limits`). A frame
+browser, `ocg_plat_share_limits`). A frame
 identical to the last one sent (a fingerprint of its pixels) is skipped, unless
 half a second has passed: a still screen goes at **2 fps**, which is what lets VP9
 sharpen it and costs almost nothing. Below 600 kbit/s the frame is fitted inside
@@ -615,9 +615,9 @@ In the call engine, beside the audio threads:
   encode → fragments → sealed and sent;
 - a **view thread** for the whole call: asks for what is missing, reports, takes
   whole frames in order, decodes, and publishes the newest picture for the
-  frontend (`oc_call_engine_share_frame`).
+  frontend (`occ_call_engine_share_frame`).
 
-A share starts in two steps. `oc_call_engine_share_start` opens the source (so a
+A share starts in two steps. `occ_call_engine_share_start` opens the source (so a
 refusal is known at once), and the frontend sends `CALL_SHARE` on; frames go only
 once the daemon's `CALL_STATE` names this device the sharer. When a `CALL_STATE`
 names someone else, this device's share stops.
@@ -641,10 +641,10 @@ smooth.
 
 ### 6.7 Signaling
 
-PROTOCOL.md §5.17 has the frames:
+[PROTOCOL.md](./PROTOCOL.md) §5.17 has the frames:
 
 - `CALL_JOIN` carries **the video codecs the joiner can decode**, as bits
-  (`OC_CALL_CODEC_VP9` = 1); `CALL_JOINED` and `CALL_ROSTER` carry each
+  (`OCW_CALL_CODEC_VP9` = 1); `CALL_JOINED` and `CALL_ROSTER` carry each
   participant's. Every client decodes VP9, so it is VP9; another codec is a
   new bit, used only when everyone has it.
 - `CALL_SHARE {channel, on}` starts or stops sharing. The daemon keeps **one
@@ -657,10 +657,10 @@ PROTOCOL.md §5.17 has the frames:
 
 ### 6.8 Client surfaces
 
-**Windows** (`client/gui/app/app.c`), after Slack's huddles:
+**Windows** (`libs/ocgui/src/ocg/calls.c`), after Slack's huddles:
 
 - **Share screen** beside Invite in the call view, and **Ctrl+Shift+S**, open the
-  list of screens and windows — the video recorder's (`oc_capture_list_screens`).
+  list of screens and windows — the video recorder's (`ocv_capture_list_screens`).
 - **While you share**: a small bar at the top of the screen — "You're sharing …"
   and **Stop sharing** — and a **green frame** around what is shared, both kept out
   of the capture where Windows allows it (`WDA_EXCLUDEFROMCAPTURE`), as the
@@ -682,23 +682,23 @@ PROTOCOL.md §5.17 has the frames:
 **The TUI** renders no graphics (ARCH-75) and shows no calls, so no shares either.
 
 **Capture** is per platform — Windows Graphics Capture, `getDisplayMedia` in a browser
-(`cap_web.c`), with the synthetic screen
+(`libs/ocav/src/ocv/capture.web.c`), with the synthetic screen
 for tests (`OPENCHIME_DEV_CAPTURE=synthetic`) — and **the codec is not**: frames
-cross into `client/core` and are encoded there, so the wire is the same everywhere.
+cross into the app's media layer (`libs/ocav/`) and are encoded there, so the wire is the same everywhere.
 
 ### 6.9 Tests
 
-- `tests/test_share_media.c`: a sharer and a viewer over a simulated network that
+- `tests/nightly/share_media.c`: a sharer and a viewer over a simulated network that
   loses, delays, reorders and duplicates — fragments at the edge sizes, 5% loss
   recovered by NACKs, a whole frame lost and asked for, a frame that cannot be
   recovered given up for a PLI and a keyframe, a late joiner, the rate's halving,
   holding, growth, floor and ceiling, the size's step down and back, malformed
   fragments refused, and the synthetic screen through VP9 and a lossy network back
   to readable frame numbers.
-- `tests/itest_netloop.c`: `CALL_SHARE` start, take-over, a stop that is not the
+- `tests/test/netloop.c`: `CALL_SHARE` start, take-over, a stop that is not the
   sharer's, leave and disconnect clearing it, someone outside the call refused,
   and codecs on the roster.
-- `tests/test_client_core.c`: through the real daemon and relay, with a tap
+- `tests/test/client_core.c`: through the real daemon and relay, with a tap
   between them — dana shares the synthetic screen and erik decodes it at its size
   with rising frame numbers; the relay carries only SFrame; 10% loss at the tap
   costs NACKs and resends, not the picture; faye joins late and has a picture
@@ -715,13 +715,13 @@ layouts and camera controls (§2) stand on it.
 
 ### 7.1 What is sent
 
-- **At most 640×480 at 30 fps and 600 kbit/s per sender** (`OC_CAM_KBPS_MAX`), whatever
+- **At most 640×480 at 30 fps and 600 kbit/s per sender** (`OCC_CAM_KBPS_MAX`), whatever
   the receivers could take, and at most what the platform's encoder can keep up with
-  (`oc_plat_camera_limits`: 640×480 at 30 on Windows, at 15 in a browser).
-- **VP9 without screen tuning** (`oc_vp9enc_open_camera`): realtime CBR at the rate
+  (`ocg_plat_camera_limits`: 640×480 at 30 on Windows, at 15 in a browser).
+- **VP9 without screen tuning** (`ocm_vp9enc_open_camera`): realtime CBR at the rate
   control's bitrate, error resilient, each frame's duration taken from its timestamp,
   and keyframes only when asked for or every ten seconds (§6.5.3).
-- **The ladder** (`oc_cam_ladder_pick`, `client/core/call/share.c`). As the rate falls
+- **The ladder** (`occ_cam_ladder_pick`, `libs/occall/src/occ/share.c`). As the rate falls
   the picture gets smaller first, then less frequent:
 
   | Step | Fitted inside | Frame rate | Taken while the rate is at least |
@@ -753,14 +753,14 @@ the **camera stream**. A sender has one camera; frame numbers carry on while it 
 As a share's (§6.5.3–§6.5.4), per sender: each watcher reassembles that sender's camera
 in order, asks for missing fragments, asks for a keyframe when a frame cannot be
 recovered or it starts watching, and reports loss and bitrate every 500 ms. Its control
-packets are type 3 with **`OC_CTL_CAMERA`** in the kind, so a camera's NACK or PLI never
+packets are type 3 with **`OCC_CTL_CAMERA`** in the kind, so a camera's NACK or PLI never
 reaches the sender's share, nor a share's its camera.
 
 ### 7.4 Subscriptions
 
 A participant takes **every camera** until it says otherwise: `CALL_VIDEO_SUB` names the
 cameras it shows (or every one again), the relay sends it a camera's packets only if it
-takes that camera, and its engine (`oc_call_engine_camera_subscribe`) watches only those
+takes that camera, and its engine (`occ_call_engine_camera_subscribe`) watches only those
 — so a watcher that takes nobody's camera sends no report for it and does not hold its
 rate down. Audio and a share go to everyone regardless. The relay reads only the stream
 tag (§5.4) to do this; it cannot see a picture, and a packet it relabelled would not
@@ -779,10 +779,10 @@ open.
 
 ### 7.6 Lip sync
 
-The receiver plays a sender's voice through its jitter buffer (AUDIO.md §4), 40–240 ms
+The receiver plays a sender's voice through its jitter buffer ([AUDIO.md](./AUDIO.md) §4), 40–240 ms
 behind, and the picture would otherwise run ahead of it. So a decoded camera frame is
 shown when that sender's voice playing here has reached its `aframe`
-(`oc_cam_sync`):
+(`occ_cam_sync`):
 
 - **ahead** of the voice: held, up to **300 ms**, then shown anyway — the voice may have
   stalled. Frames wait in order and encoded, up to sixteen, and are decoded as they
@@ -796,16 +796,16 @@ the same number.
 
 ### 7.7 The engine
 
-Beside the share's threads (§6.5.6), in `client/core/call/call_engine.c`:
+Beside the share's threads (§6.5.6), in `libs/occall/src/occ/engine.c`:
 
 - a **camera thread** while this device's camera is on: capture → preview → ladder → fit
-  → encode → fragments → sealed and sent. `oc_call_engine_camera_start` opens the camera
+  → encode → fragments → sealed and sent. `occ_call_engine_camera_start` opens the camera
   (so a refusal is known at once, as `camera_error`) and its picture is the preview at
   once; the frontend sends `CALL_CAMERA` on; frames go once the roster marks it.
-  `oc_call_engine_camera_stop` releases the camera at once.
+  `occ_call_engine_camera_stop` releases the camera at once.
 - the **view thread** also watches every camera that is on and taken: reassembly, NACKs,
   reports, decode, lip sync, and the newest picture per person for the frontend
-  (`oc_call_engine_camera_frame`, which for this device's own user gives the preview,
+  (`occ_call_engine_camera_frame`, which for this device's own user gives the preview,
   unmirrored).
 
 ### 7.8 Bandwidth
@@ -816,19 +816,19 @@ less as views take fewer: a speaker layout of the speaker and a strip of four ta
 
 ### 7.9 Tests
 
-- `tests/test_share_media.c`: a camera's stream over the simulated network at 5% loss;
+- `tests/nightly/share_media.c`: a camera's stream over the simulated network at 5% loss;
   its packets and control kept apart from a share's; its rate's bounds; the ladder down
   and back up, its quiet period, the source's shape and the platform's ceiling; lip
   sync's hold, show and drop, across the frame number's wrap; and the synthetic camera
   through the camera's encoder.
-- `tests/test_audio.c`: the relay passing the stream tag on; a camera's packets only
+- `tests/test/audio.c`: the relay passing the stream tag on; a camera's packets only
   while its camera is on and only to those who take it, over UDP and the connection;
   a stream that does not exist dropped; a re-authorized token starting with its camera
   off and every camera taken.
-- `tests/itest_netloop.c`: `CALL_CAMERA` marking the roster in the same epoch, and a
+- `tests/test/netloop.c`: `CALL_CAMERA` marking the roster in the same epoch, and a
   leave, a disconnect and a rejoin clearing it; someone outside the call refused;
   `CALL_VIDEO_SUB` only from a participant, and the relay honouring it.
-- `tests/test_client_core.c`: through the real daemon and relay with a tap — two people
+- `tests/test/client_core.c`: through the real daemon and relay with a tap — two people
   turn their synthetic cameras on and each decodes the other's rising frame numbers; the
   tap sees only SFrame behind the camera's stream tag; one shares a screen with the
   camera on and the other decodes both; one taking nobody's camera stops getting it but
@@ -845,19 +845,19 @@ shown that it can.
 
 ### 8.1 When it is offered
 
-Recording needs the codecs a recording is made with, built in with `CALLREC=1` (libvpx and
-libopus, as `EXPORT=1` carries its own); an admin may turn it off with
-`OPENCHIME_CALL_RECORDING` (on by default where it is built); a public demo never records.
+Recording needs the codecs a recording is made with (libvpx and libopus),
+which every daemon carries; an admin may turn it off with
+`OPENCHIME_CALL_RECORDING` (on by default); a public demo never records.
 Where it is offered `CAPABILITIES` names `call-recording` and clients show **Record**;
 elsewhere `CALL_RECORD` is refused with `RECORDING_UNAVAILABLE`. Two more settings bound it:
 `OPENCHIME_CALL_RECORDING_DAYS`, how long a recording is kept from its call's end (none:
 as long as the call is), and `OPENCHIME_CALL_RECORDING_MAX_MB`, the space all recordings
-may take together — at it, a recording cannot be started (CONFIG.md).
+may take together — at it, a recording cannot be started ([CONFIG.md](./CONFIG.md)).
 
 ### 8.2 The Recorder
 
 Starting a recording brings the **Recorder** into the call: a participant the net loop
-plays itself (`daemon/callrec.c`), with the user id `OC_CALL_RECORDER_ID`, a slot of its own
+plays itself (`libs/openchimed/src/ocd/callrec.c`), with the user id `OCW_CALL_RECORDER_ID`, a slot of its own
 and an X25519 key pair made for this recording and wiped when it leaves. It joins **at a new
 epoch**, marked `RECORDER` on the roster and not counted toward the cap, so every device
 seals its next key to it as to anyone (§5.3): it can read what is said from that epoch on,
@@ -882,7 +882,7 @@ What it keeps is a **spool**, a directory per recording under the data directory
 (`recordings/<id>`): each person's audio frames with their frame numbers, each camera's and
 the shared screen's frames as reassembled, all stamped with when they were had, and a
 timeline of joins, leaves, cameras and shares. Stopping hands the spool to a worker
-(`daemon/callrec_worker.c`) that makes **one recording** of it (`daemon/callrec_render.c`):
+(`libs/openchimed/src/ocd/callrec_worker.c`) that makes **one recording** of it (`libs/openchimed/src/ocd/callrec_render.c`):
 
 - **the audio**: everyone's voice, put back on the call's clock by its frame numbers, a lost
   frame concealed, mixed and softly limited, into one mono Opus track at 48 kHz;
@@ -891,8 +891,8 @@ timeline of joins, leaves, cameras and shares. Stopping hands the spool to a wor
   shared, everyone in the strip; each person their camera while it is on, else their avatar
   (or their initials on their own colour, without one) with their name under it, and a ring
   round whoever is speaking — in VP9 at 1280×720, 15 fps, 450 kbps. Avatars are decoded
-  with stb_image, names drawn with stb_truetype in Noto Sans, compiled in (VENDORS.md);
-- in the restricted MP4 the clients play (`shared/oc_mp4.c`), written to a file as it goes.
+  with stb_image, names drawn with stb_truetype in Noto Sans, compiled in ([VENDORS.md](./VENDORS.md));
+- in the restricted MP4 the clients play (`libs/ocmedia/src/ocm/mp4.c`), written to a file as it goes.
 
 The recording goes into the store and is a **message in the call's chat**, from who started
 it — a video, played as a video message is (ARCH-110) — and on the call's page. Its state is
@@ -908,7 +908,7 @@ A longer recording is marked **failed**, with that reason, rather than made wron
 
 A client that joins a call already being recorded says "This call is being recorded." on
 the pre-join screen (§2), with **Join** and **Cancel**: nothing of its user's is sent unless
-they press Join. The engine holds the same line (`client/core/call/call_engine.c`): a device
+they press Join. The engine holds the same line (`libs/occall/src/occ/engine.c`): a device
 that comes into a call whose roster has the Recorder sends no audio and no camera until its
 user acknowledges, and the hold lifts by itself if the recording stops. Someone already in
 the call when recording starts is not held back; they see the mark.
@@ -916,7 +916,7 @@ the call when recording starts is not held back; they see the mark.
 ### 8.5 Transcripts
 
 A call may have a **transcript**: lines, each with who said it and when, stored through the
-daemon's transcript function (`oc_dbwriter_call_transcript`) and indexed for search. It is
+daemon's transcript function (`ocd_dbwriter_call_transcript`) and indexed for search. It is
 on the call's page, a page of lines at a time, and found by search, for the call's invitees
 and nobody else. Nothing in this daemon makes one yet; the store is there for what will.
 
@@ -928,20 +928,20 @@ recording past `OPENCHIME_CALL_RECORDING_DAYS` is deleted by the storage pass.
 
 ### 8.7 Tests
 
-- `tests/test_callrec.c` (in `make test`): a spool made into a recording with stand-in
+- `tests/test/callrec.c` (in `make test`): a spool made into a recording with stand-in
   codecs — the voices mixed and each where it was said, after a silence and after a device
   counted afresh; the speaker layout following who spoke; a share large while shared; a
   person drawn as their avatar with their name under it and the ring on the speaker; the
   worker storing it under its key and removing the spool, finishing on its next start one
   it was stopped in the middle of, and failing a damaged spool with why.
-- `tests/test_callrec_media.c` (`OC_TEST_ONLY=callrec_media`): the same through libvpx and
+- `tests/nightly/callrec_media.c` (`OC_TEST_ONLY=callrec_media`): the same through libvpx and
   libopus, the recording parsed and decoded — the picture and the voices where they were.
-- `tests/test_client_core.c`: the Recorder through the real daemon and relay at 10% loss —
+- `tests/test/client_core.c`: the Recorder through the real daemon and relay at 10% loss —
   every packet of its epochs opened, none from before it came, what was lost asked for
   again, and the spool what the senders encoded; the recording made into the call's chat;
   the history and the page through the core, a transcript in two pages and an admin's
   delete; and the gate — a joiner of a recorded call is not heard until it acknowledges.
-- `tests/itest_netloop.c`: who may record, the Recorder on the roster at a new epoch and
+- `tests/test/netloop.c`: who may record, the Recorder on the roster at a new epoch and
   not counted toward the cap, the recording's row and spool, and an empty one failed.
-- `tests/test_dbwriter.c`: a recording made and failed in the database, the list a start
+- `tests/test/dbwriter.c`: a recording made and failed in the database, the list a start
   resumes, and the retention.

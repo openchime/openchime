@@ -1,0 +1,391 @@
+/* The database writer (dbwriter.h): direct messages -- opening one, a group DM or
+ * an end-to-end DM, closing it, blocks and DM privacy. */
+
+#include "ocd/dbwriter.priv.h"
+
+static ocd_dbres *process_open_e2e_dm(sqlite3 *db, const ocd_job *j);
+
+/* --- Blocks and DM privacy ---------------------------------------------------
+ * A block is its blocker's alone. The blocked person cannot start a direct
+ * conversation with the blocker, and what they still send into one the two share
+ * is kept for its other members but withheld from the blocker: a row in
+ * withheld_messages per message, so lifting the block brings none of it back.
+ * DM privacy 'nobody' refuses every new direct conversation naming that person.
+ * Both refusals are the same OCW_ERR_DM_REFUSED, which says neither. Channels are
+ * untouched: there, muting a person is the tool. */
+int ocd_dbw_is_blocked(sqlite3 *db, uint64_t blocker, uint64_t who) {
+    sqlite3_stmt *st = NULL;
+    int found = 0;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM blocks WHERE user_id=?1 AND blocked_id=?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)blocker);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)who);
+        found = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+static int dm_closed(sqlite3 *db, uint64_t uid) {
+    sqlite3_stmt *st = NULL;
+    int closed = 0;
+    if (sqlite3_prepare_v2(db, "SELECT dm_privacy='nobody' FROM users WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+        closed = sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    return closed;
+}
+
+/* Whom `uid` blocks and their DM privacy, as BLOCKS carries them. */
+void ocd_dbw_fill_blocks(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    r->bl_ids = calloc(OCW_MAX_BLOCKS, sizeof *r->bl_ids);
+    if (!r->bl_ids) return;
+    sqlite3_prepare_v2(db, "SELECT blocked_id FROM blocks WHERE user_id=?1 ORDER BY blocked_id;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+    while (r->bl_n < OCW_MAX_BLOCKS && sqlite3_step(st) == SQLITE_ROW)
+        r->bl_ids[r->bl_n++] = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    r->bl_privacy = dm_closed(db, uid) ? OCW_DM_PRIVACY_NOBODY : OCW_DM_PRIVACY_ANYONE;
+    r->bl_have = 1;
+}
+
+/* Block or unblock one person (SET_BLOCK), audited in the moderation family.
+ * Yourself, nobody, the workspace's own sender or no one at all is ignored. */
+ocd_dbres *ocd_dbw_process_set_block(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_BLOCKS;
+    r->user_id = j->user_id;
+    uint64_t who = j->target_user_id;
+    if (who && who != j->user_id) {
+        sqlite3_stmt *st = NULL;
+        if (j->block_on)
+            sqlite3_prepare_v2(db,
+                "INSERT OR IGNORE INTO blocks(user_id, blocked_id, created_at_ms) "
+                "SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND is_system=0);", -1, &st, NULL);
+        else
+            sqlite3_prepare_v2(db, "DELETE FROM blocks WHERE user_id=?1 AND blocked_id=?2;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)who);
+        if (j->block_on) sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        int changed = sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) == 1;
+        sqlite3_finalize(st);
+        if (changed)
+            ocd_dbw_audit_actor(db, OCD_AUDIT_MODERATION, j->block_on ? "block.place" : "block.lift",
+                        j->user_id, who, NULL, 1, NULL);
+    }
+    ocd_dbw_fill_blocks(db, j->user_id, r);
+    return r;
+}
+
+ocd_dbres *ocd_dbw_process_set_dm_privacy(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_BLOCKS;
+    r->user_id = j->user_id;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE users SET dm_privacy=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_text(st, 2, j->dm_privacy == OCW_DM_PRIVACY_NOBODY ? "nobody" : "anyone", -1, SQLITE_STATIC);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    ocd_dbw_fill_blocks(db, j->user_id, r);
+    return r;
+}
+
+/* Every block in the workspace, for an owner or admin (LIST_BLOCKS), newest
+ * first. Authorized on the CURRENT role. */
+ocd_dbres *ocd_dbw_process_list_blocks(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_BLOCK_LIST;
+    uint8_t role = OCW_ROLE_MEMBER;
+    if (!ocd_dbw_user_role(db, j->user_id, &role) || !ocd_role_can_manage_members(role)) {
+        r->type = OCD_RES_BLOCK_LIST_ERR;
+        r->err_code = OCW_ERR_FORBIDDEN;
+        return r;
+    }
+    r->blk_entries = calloc(OCW_BLOCK_LIST_MAX, sizeof *r->blk_entries);
+    if (!r->blk_entries) { r->type = OCD_RES_BLOCK_LIST_ERR; r->err_code = OCW_ERR_INTERNAL; return r; }
+    sqlite3_stmt *st = NULL;
+    sqlite3_prepare_v2(db, "SELECT user_id, blocked_id, created_at_ms FROM blocks ORDER BY created_at_ms DESC LIMIT ?1;",
+                       -1, &st, NULL);
+    sqlite3_bind_int(st, 1, (int)OCW_BLOCK_LIST_MAX);
+    while (r->n_blk < OCW_BLOCK_LIST_MAX && sqlite3_step(st) == SQLITE_ROW) {
+        ocw_block_entry *e = &r->blk_entries[r->n_blk++];
+        e->blocker_id = (uint64_t)sqlite3_column_int64(st, 0);
+        e->blocked_id = (uint64_t)sqlite3_column_int64(st, 1);
+        e->since_ms   = (uint64_t)sqlite3_column_int64(st, 2);
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
+/* Open (or get) the DM between the caller and target (REQ-050). A DM is a
+ * kind='dm' channel with exactly its participants — two for a normal DM, or one
+ * for a **self-DM** (target == self: a personal "notes to self" space, REQ-055).
+ * Idempotent — an existing DM is returned rather than a duplicate created.
+ * Replies CHANNEL_INFO (kind=DM), pushed to the peer (not for a self-DM).
+ * Messaging/backfill/search then work through the normal membership path. */
+ocd_dbres *ocd_dbw_process_open_dm(sqlite3 *db, const ocd_job *j) {
+    if (j->e2e) return process_open_e2e_dm(db, j);
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    uint64_t self = j->user_id, other = j->target_user_id;
+    if (other == 0) {   /* no such user */
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    int self_dm = (other == self);
+    uint8_t trole = OCW_ROLE_MEMBER;
+    if (!self_dm && !ocd_dbw_user_role(db, other, &trole)) {   /* unknown target: no disclosure */
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    /* A visitor is nobody's DM, and opens none (SCHEMA.md §3bj): answered as an
+     * unknown target is, so nothing says a visitor is there. */
+    if (ocd_dbw_user_not_person(db, self) || ocd_dbw_user_not_person(db, other)) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    /* Blocked by them: no conversation, new or old, is opened, and the answer
+     * says no more than a closed door does. */
+    if (!self_dm && ocd_dbw_is_blocked(db, other, self)) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_DM_REFUSED; return r;
+    }
+
+    /* A DM's IDENTITY is its participant set, stored as `dm_key` under a unique
+     * index (migration 0019) — not its membership rows, which anything that
+     * removes a user could delete out from under us, stranding the channel and
+     * letting the next OPEN_DM create a duplicate. One indexed probe. */
+    char key[48];
+    if (self_dm) snprintf(key, sizeof key, "%llu", (unsigned long long)self);
+    else snprintf(key, sizeof key, "%llu,%llu",
+                  (unsigned long long)(self < other ? self : other),
+                  (unsigned long long)(self < other ? other : self));
+
+    uint64_t cid = 0;
+    sqlite3_stmt *st = NULL;
+    sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE kind='dm' AND dm_key=?1;", -1, &st, NULL);
+    sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(st) == SQLITE_ROW) cid = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+
+    /* Membership may have been damaged by an older build; re-assert it so the
+     * conversation stays reachable rather than silently empty. */
+    if (cid != 0) {
+        ocd_dbw_add_membership(db, cid, self);
+        if (!self_dm) ocd_dbw_add_membership(db, cid, other);
+    }
+
+    /* A removed member's DM is still there and is found above; a new one with
+     * them is refused, as an unknown user is. */
+    if (cid == 0 && !self_dm && ocd_dbw_user_disabled(db, other)) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    /* Taking no new direct conversations: refused, the same way; one that
+     * already exists stands. */
+    if (cid == 0 && !self_dm && dm_closed(db, other)) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_DM_REFUSED; return r;
+    }
+
+    if (cid == 0) {
+        sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+        sqlite3_prepare_v2(db,
+            "INSERT INTO channels(kind,name,is_public,created_at_ms,dm_key) "
+            "VALUES('dm',NULL,0,?1,?2);", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)dbw_now_ms());
+        sqlite3_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+        int rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) {
+            sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
+        }
+        cid = (uint64_t)sqlite3_last_insert_rowid(db);
+        ocd_dbw_add_membership(db, cid, self);
+        if (!self_dm) ocd_dbw_add_membership(db, cid, other);
+        sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    }
+
+    r->type = OCD_RES_CHANNEL_INFO;
+    ocd_dbw_load_channel_info(db, cid, self, r);
+    r->ch_peer = other;                      /* the DM's other participant (self for a self-DM) */
+    r->push_user_id = self_dm ? 0 : other;   /* no peer to push a self-DM to */
+    return r;
+}
+
+/* An encrypted DM's channel (PRIVATE-DM.md): a DM like any other, marked
+ * `e2e`, made new for each conversation -- its `dm_key` carries the time and a
+ * counter, so it never meets the pair's ordinary DM or an earlier encrypted one
+ * under the unique index. Answered as CHANNEL_INFO with `pdm_open` set, and
+ * channel_id 0 when it could not be made; the net loop goes on with the
+ * invitation, and pushes it to nobody until it is accepted. */
+static ocd_dbres *process_open_e2e_dm(sqlite3 *db, const ocd_job *j) {
+    static uint64_t seq;
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_CHANNEL_INFO;
+    r->pdm_open = 1;
+    r->ch_peer = j->target_user_id;
+    uint64_t self = j->user_id, other = j->target_user_id;
+    uint8_t trole = OCW_ROLE_MEMBER;
+    if (!other || other == self || !ocd_dbw_user_role(db, other, &trole) || ocd_dbw_user_disabled(db, other) ||
+        ocd_dbw_user_not_person(db, self) || ocd_dbw_user_not_person(db, other)) return r;
+    /* Always a new conversation: refused, as plainly as any other, to someone
+     * the peer blocks or when the peer takes no new ones. */
+    if (ocd_dbw_is_blocked(db, other, self) || dm_closed(db, other)) return r;
+    char key[96];
+    snprintf(key, sizeof key, "e:%llu,%llu:%llu.%llu",
+             (unsigned long long)(self < other ? self : other), (unsigned long long)(self < other ? other : self),
+             (unsigned long long)dbw_now_ms(), (unsigned long long)++seq);
+    sqlite3_stmt *st = NULL;
+    sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+    sqlite3_prepare_v2(db,
+        "INSERT INTO channels(kind,name,is_public,created_at_ms,dm_key,e2e) VALUES('dm',NULL,0,?1,?2,1);",
+        -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)dbw_now_ms());
+    sqlite3_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) { sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL); return r; }
+    uint64_t cid = (uint64_t)sqlite3_last_insert_rowid(db);
+    ocd_dbw_add_membership(db, cid, self);
+    ocd_dbw_add_membership(db, cid, other);
+    sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    ocd_dbw_load_channel_info(db, cid, self, r);
+    r->ch_peer = other;
+    return r;
+}
+
+/* An encrypted DM ended: closed, as an archived channel is, so nothing more is
+ * posted to it; the maintenance pass removes it a day later. */
+ocd_dbres *ocd_dbw_process_e2e_close(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE channels SET archived_at_ms=?1 WHERE id=?2 AND e2e=1 AND archived_at_ms IS NULL;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)dbw_now_ms());
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    return NULL;
+}
+
+/* A GROUP DM (REQ-056).
+ *
+ * Deliberately NOT a new `channels.kind`. A group DM is a DM with more than two
+ * participants, and the identity of a DM is already its participant set — the
+ * `dm_key` under a unique index (migration 0019). So the same key with three or
+ * more ids in it IS the group, which means: no migration, no second code path for
+ * membership or read access, and no way for a 1:1 and a group to disagree about
+ * what a DM is. The client tells them apart by the participant count, which it can
+ * see from the roster it already fetches.
+ *
+ * Reopening the same set returns the same conversation, exactly like OPEN_DM — a
+ * group DM you cannot get back to is a lost conversation. */
+ocd_dbres *ocd_dbw_process_open_group_dm(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+
+    /* The participant set: the caller plus the named others, deduplicated. Sorted,
+     * because the key must not depend on the order the client listed them in. */
+    uint64_t ids[OCW_MAX_GROUP_DM + 1];
+    int n = 0;
+    /* A visitor opens no DM (SCHEMA.md §3bj). */
+    if (ocd_dbw_user_is_visitor(db, j->user_id)) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    ids[n++] = j->user_id;
+    for (uint16_t i = 0; i < j->n_group_uids && n <= (int)OCW_MAX_GROUP_DM; i++) {
+        uint64_t u = j->group_uids[i];
+        if (!u) continue;
+        int dup = 0;
+        for (int k = 0; k < n; k++) if (ids[k] == u) dup = 1;
+        if (dup) continue;
+        uint8_t role = OCW_ROLE_MEMBER;
+        /* An unknown or disabled user, or a visitor, is refused without saying
+         * which — the same no-disclosure rule OPEN_DM follows. */
+        if (!ocd_dbw_user_role(db, u, &role) || ocd_dbw_user_disabled(db, u) || ocd_dbw_user_not_person(db, u)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        }
+        /* Anyone named who blocks the caller: refused, as a 1:1 is. */
+        if (ocd_dbw_is_blocked(db, u, j->user_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_DM_REFUSED; return r;
+        }
+        ids[n++] = u;
+    }
+    /* Three is the floor: two participants is a 1:1 DM and must reuse that path, or
+     * the same pair would end up with two conversations. */
+    if (n < 3) { r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_MALFORMED_FRAME; return r; }
+    for (int a = 0; a < n; a++)
+        for (int b = a + 1; b < n; b++)
+            if (ids[b] < ids[a]) { uint64_t t = ids[a]; ids[a] = ids[b]; ids[b] = t; }
+
+    char key[24 * (OCW_MAX_GROUP_DM + 1)];
+    size_t at = 0;
+    for (int i = 0; i < n; i++)
+        at += (size_t)snprintf(key + at, sizeof key - at, "%s%llu", i ? "," : "",
+                               (unsigned long long)ids[i]);
+
+    uint64_t cid = 0;
+    sqlite3_stmt *st = NULL;
+    sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE kind='dm' AND dm_key=?1;", -1, &st, NULL);
+    sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(st) == SQLITE_ROW) cid = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+
+    /* A new one naming anyone who takes no new direct conversations is refused. */
+    if (cid == 0)
+        for (int i = 0; i < n; i++)
+            if (ids[i] != j->user_id && dm_closed(db, ids[i])) {
+                r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_DM_REFUSED; return r;
+            }
+    if (cid == 0) {
+        sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+        sqlite3_prepare_v2(db,
+            "INSERT INTO channels(kind,name,is_public,created_at_ms,dm_key) "
+            "VALUES('dm',NULL,0,?1,?2);", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)dbw_now_ms());
+        sqlite3_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+        int rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) {
+            sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
+        }
+        cid = (uint64_t)sqlite3_last_insert_rowid(db);
+        for (int i = 0; i < n; i++) ocd_dbw_add_membership(db, cid, ids[i]);
+        sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    } else {
+        /* Re-assert membership, as OPEN_DM does: anything that removed a user must
+         * not leave a group conversation unreachable for them. */
+        for (int i = 0; i < n; i++) ocd_dbw_add_membership(db, cid, ids[i]);
+    }
+
+    r->type = OCD_RES_CHANNEL_INFO;
+    ocd_dbw_load_channel_info(db, cid, j->user_id, r);
+    /* peer 0 marks it as a group rather than a 1:1 — there is no single other
+     * person to name, and the client titles it from the roster. */
+    r->ch_peer = 0;
+    /* Fan the new conversation out to the other participants through the members
+     * list the CHANNEL_INFO broadcast already uses, so it appears in their sidebar
+     * now rather than at their next refresh. push_user_id carries one user and a
+     * group has several. */
+    r->ch_fanout = 1;
+    r->members = malloc((size_t)n * sizeof *r->members);
+    if (r->members) {
+        r->n_members = 0;
+        for (int i = 0; i < n; i++) r->members[r->n_members++] = ids[i];
+    }
+    return r;
+}
+
+/* Not a person: a visitor, an agent or a bot. None of them is in a DM, a
+ * group DM or a user group. */
+int ocd_dbw_user_not_person(sqlite3 *db, uint64_t uid) { return !ocd_dbw_user_kind_is(db, uid, "human"); }

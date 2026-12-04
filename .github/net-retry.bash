@@ -6,7 +6,7 @@
 # environment variables below: git, gh, ssh-keyscan (GitHub); skopeo, docker,
 # buildah, flyctl (Fly's registry, API and builder); curl (the deployed sites,
 # vendors, downloads); rclone (object storage); npm and dotnet restore (package
-# feeds). apt is scripts/build/apt.sh's, which retries and times out itself.
+# feeds). apt is tools/build/apt.sh's, which retries and times out itself.
 #
 # Each attempt is bounded, so a stalled connection fails instead of hanging,
 # and a failure is retried with backoff only when it was the connection: a

@@ -3,14 +3,14 @@
 How a recorded video message works: what a user can do, how the client captures,
 encodes and writes it, how it travels to the daemon as an attachment, how another
 client plays it back, and what the tests prove. This is the authoritative design;
-it is cross-referenced from ARCHITECTURE.md (ARCH-110), REQUIREMENTS.md (§6.3,
-REQ-162–166), PROTOCOL.md (§5.14a), SCHEMA.md (migration 0041) and
+it is cross-referenced from [ARCHITECTURE.md](../ARCHITECTURE.md) (ARCH-110), [REQUIREMENTS.md](../REQUIREMENTS.md) (§6.3,
+REQ-162–166), [PROTOCOL.md](./PROTOCOL.md) (§5.14a), [SCHEMA.md](./SCHEMA.md) (migration 0041) and
 [AUDIO.md](./AUDIO.md), whose device layer it shares.
 
 A video message is **a file, not a stream.** Nothing here involves a call, the
 audio relay or any real-time path; screenshare in a call is a different design
 ([CALLS.md](./CALLS.md) §6), and a recorded screen is a video message like any other. A camera in a call is a stream, not a file
-(CALLS.md §7, REQ-160); an audio-only clip stays excluded (REQ-273).
+([CALLS.md](./CALLS.md) §7, REQ-160); an audio-only clip stays excluded (REQ-273).
 
 ---
 
@@ -59,48 +59,48 @@ enforces bytes, not seconds (§6).
 
 ### 3.1 The interface
 
-One interface for every platform, in `client/core/media/oc_capture.h`:
+One interface for every platform, in `libs/ocav/src/ocv/capture.h`:
 
 ```c
-typedef struct {                      /* oc_media.h */
+typedef struct {                      /* media.h */
     int      width, height;          /* even */
-    int64_t  pts_us;                  /* oc_media_clock_us() at capture */
+    int64_t  pts_us;                  /* ocv_media_clock_us() at capture */
     uint8_t *plane[3];                /* Y, U, V */
     int      stride[3];
-} oc_frame;                           /* planar I420, BT.709 limited range */
+} ocm_frame;                           /* planar I420, BT.709 limited range */
 
-int  oc_capture_list(oc_capture_device *out, int cap);
-oc_capture *oc_capture_open(const char *device_id, int want_w, int want_h, int want_fps, int *err);
-int  oc_capture_start(oc_capture *c);
-int  oc_capture_next(oc_capture *c, oc_frame *f, int timeout_ms);  /* 1 frame, 0 timeout, <0 error */
-void oc_capture_stop(oc_capture *c);
-void oc_capture_close(oc_capture *c);
+int  ocv_capture_list(ocv_capture_device *out, int cap);
+ocv_capture *ocv_capture_open(const char *device_id, int want_w, int want_h, int want_fps, int *err);
+int  ocv_capture_start(ocv_capture *c);
+int  ocv_capture_next(ocv_capture *c, ocm_frame *f, int timeout_ms);  /* 1 frame, 0 timeout, <0 error */
+void ocv_capture_stop(ocv_capture *c);
+void ocv_capture_close(ocv_capture *c);
 ```
 
-A backend is an `oc_capture_backend` — the same six operations — and the front
+A backend is an `ocv_capture_backend` — the same six operations — and the front
 functions forward to the one in use: the synthetic source when
-`OPENCHIME_DEV_CAPTURE` asks for it, otherwise `oc_capture_platform()`, which is
+`OPENCHIME_DEV_CAPTURE` asks for it, otherwise `ocv_capture_platform()`, which is
 NULL on a platform with no backend.
 
-Errors are typed so the UI can say the right thing: `OC_CAP_DENIED` (the operating
-system blocks the camera), `OC_CAP_NODEVICE`, `OC_CAP_BUSY` (another application
-holds it), `OC_CAP_FAILED`.
+Errors are typed so the UI can say the right thing: `OCV_CAP_DENIED` (the operating
+system blocks the camera), `OCV_CAP_NODEVICE`, `OCV_CAP_BUSY` (another application
+holds it), `OCV_CAP_FAILED`.
 
 **One frame format.** Sources deliver NV12, BGRA or RGBA depending on the backend.
 Every backend converts to planar I420 so the encoder — whose own input is I420 — and
 the preview see exactly one thing.
 
 **One clock.** Video frames and microphone buffers are stamped from
-`oc_media_clock_us()`, a monotonic clock, so the recorder can interleave and sync
+`ocv_media_clock_us()`, a monotonic clock, so the recorder can interleave and sync
 them without trusting either device's own timestamps.
 
 ### 3.2 Backends
 
 | Platform | Source | Native format | File |
 |---|---|---|---|
-| Windows | Media Foundation `IMFSourceReader`, video processing enabled, asynchronous | NV12 (the reader converts YUY2 and MJPEG) | `cap_mf.c` |
-| Windows, screens and windows | Windows.Graphics.Capture, a free-threaded frame pool polled from a worker | BGRA through a staging texture | `cap_wgc.c` |
-| Web | `getUserMedia` into a `<video>`, each decoded frame (`requestVideoFrameCallback`) drawn to a canvas and read back; screens and windows through `getDisplayMedia`, the browser's own picker, fitted as WGC's are | RGBA | `client/gui/platform/web/cap_web.c` |
+| Windows | Media Foundation `IMFSourceReader`, video processing enabled, asynchronous | NV12 (the reader converts YUY2 and MJPEG) | `libs/ocav/src/ocv/capture.win32.c` |
+| Windows, screens and windows | Windows.Graphics.Capture, a free-threaded frame pool polled from a worker | BGRA through a staging texture | `libs/ocav/src/ocv/capture.screen.win32.c` |
+| Web | `getUserMedia` into a `<video>`, each decoded frame (`requestVideoFrameCallback`) drawn to a canvas and read back; screens and windows through `getDisplayMedia`, the browser's own picker, fitted as WGC's are | RGBA | `libs/ocav/src/ocv/capture.web.c` |
 | Tests | a synthetic source: moving bars, a frame counter, a denied mode; and a synthetic 2560×1600 screen of text that changes five times a second | I420 | `capture.c` |
 
 **The Windows reader runs asynchronously.** A blocking `ReadSample` on a camera
@@ -108,8 +108,8 @@ that stops delivering never returns and cannot be cancelled, so closing the
 camera would hang; with a callback, closing stops asking for frames, flushes, and
 waits a bounded time for the callback to go quiet.
 
-**Screens and windows are a second list** (`oc_capture_list_screens`) and a second
-open (`oc_capture_open_screen`), behind the same interface and frame format. The
+**Screens and windows are a second list** (`ocv_capture_list_screens`) and a second
+open (`ocv_capture_open_screen`), behind the same interface and frame format. The
 Windows backend calls Windows.Graphics.Capture from C: the handful of WinRT
 interfaces it needs are declared in the file — mingw's headers carry the capture
 session and nothing else of the API — and every entry point is found at run time,
@@ -119,7 +119,7 @@ that are shown, titled, top-level, not tool windows and not cloaked, OpenChime's
 own included; leaves the cursor in; and leaves on the border Windows draws around
 what is captured. The system delivers a frame only when something changed, so the
 **front end repeats the last one at the frame rate** — a still screen still records
-at 30 fps. A window that closes ends the capture with `OC_CAP_GONE`.
+at 30 fps. A window that closes ends the capture with `OCV_CAP_GONE`.
 
 **Whole-screen capture needs a drawn desktop.** A Remote Desktop session whose
 window is minimised or covered is not drawn, and every screen-capture API returns
@@ -127,29 +127,29 @@ black or refuses (measured: Windows.Graphics.Capture one black frame, DXGI
 duplication `E_ACCESSDENIED`, GDI black). A window is captured either way.
 
 **The synthetic sources** are selected with `OPENCHIME_DEV_CAPTURE=synthetic` (or
-`denied`, which fails with `OC_CAP_DENIED`); `synthetic-camera` makes only the
+`denied`, which fails with `OCV_CAP_DENIED`); `synthetic-camera` makes only the
 camera synthetic, so a real screen can be recorded with a known picture in its box.
 They are how every automated test records without a camera.
 `OPENCHIME_DEV_SCREEN_GONE_MS` makes the synthetic screen go away after that long.
 
 ### 3.3 Microphone and speaker
 
-Audio goes through the **miniaudio** device layer AUDIO.md §3.2 chose for calls,
-in `client/core/media/audio_dev.{c,h}`: device lists, capture and playback, and
+Audio goes through the **miniaudio** device layer [AUDIO.md](./AUDIO.md) §3.2 chose for calls,
+in `libs/ocav/src/ocv/audio_dev.{c,h}`: device lists, capture and playback, and
 lock-free single-producer rings between the device callback and the media threads.
 The callback never allocates, locks or does I/O. Video messages build this layer
 first; the call engine uses it too. Recording opens capture at **48 kHz mono**
 (calls run at 16 kHz), resampled by miniaudio when the device runs at another rate.
 **The computer's sound** is, on Windows, the output device's WASAPI loopback and,
 in a browser, the audio the screen capture carries; both are opened through the same
-layer (`oc_audio_loopback_open`). It is not the microphone and takes nothing
+layer (`ocv_audio_loopback_open`). It is not the microphone and takes nothing
 from the microphone's one owner. A loopback device is silent by not calling back at
 all while nothing plays, so the layer writes that gap as silence, keeping every
 sample on the media clock.
 
 ## 4. Recording
 
-`client/core/media/recorder.c` turns a capture device and a microphone into an MP4
+`libs/ocav/src/ocv/recorder.c` turns a capture device and a microphone into an MP4
 and a poster, both **held in memory**: a client writes no files (ARCH-88), and five
 minutes of video is at most 155 MiB at the default size cap (160 MiB, less 5 MiB
 of headroom).
@@ -164,7 +164,7 @@ of headroom).
   shape.
 - **The byte budget.** The recorder also stops 5 MiB short of the workspace's
   video cap, which the daemon sends at sign-in (`WORKSPACE_INFO`'s
-  `max_video_size`; `oc_recorder_budget`), so a take cannot outgrow it and fail
+  `max_video_size`; `ocv_recorder_budget`), so a take cannot outgrow it and fail
   at upload. With no cap known it records nothing.
 - **The cap.** The recorder stops when the recorded duration reaches the cap. Tests
   shorten it with `OPENCHIME_DEV_VIDEO_CAP_MS`.
@@ -172,7 +172,7 @@ of headroom).
   (stb_image_write). A recording shorter than 1 s uses its first keyframe.
 - **A screen.** The screen is the capture the size comes from. The camera, when
   there is one, runs on a thread of its own into a latest-frame slot, and the
-  capture thread scales it into its corner of each screen frame (`oc_i420_inset`: a
+  capture thread scales it into its corner of each screen frame (`ocv_i420_inset`: a
   fifth of the width, the camera's shape, 2% in from the edges, a 2-pixel white
   border) **before** the preview or the encoder sees the frame. The file is the
   same one-track VP9 as a camera recording, so nothing downstream knows the
@@ -210,7 +210,7 @@ came — the computer says nothing at all while it plays nothing.
 A microphone near speakers hears the computer's sound come back a few tens of
 milliseconds late, and a mix would carry it twice. So the microphone is
 **echo-cancelled against the loopback** before the two are mixed, through the
-processor seam (AUDIO.md §3.3) with `OC_PROCESSOR_SPEEX_48K`: speexdsp's canceller
+processor seam ([AUDIO.md](./AUDIO.md) §3.3) with `ocv_processor_speex_48k`: speexdsp's canceller
 run at 16 kHz, where voice input proved it, on the microphone and the loopback
 band-limited to 7 kHz, and the echo it finds there — up-sampled — taken out of the
 full-band microphone, delayed 1 ms to meet it. The narration keeps everything
@@ -234,11 +234,11 @@ avoid the echo altogether.
 
 ## 5. The MP4 profile
 
-`shared/oc_mp4.{c,h}` writes and reads **exactly one profile**, which is
+`libs/ocmedia/src/ocm/mp4.{c,h}` writes and reads **exactly one profile**, which is
 what makes an in-tree implementation reasonable. No small, maintained library covers
 VP9 and Opus in MP4, and a general demuxer is far more parser than one fixed layout
-needs. It lives in `shared/` because the daemon writes the same profile with the video
-`trak` left out, for read-aloud renders (READ-ALOUD.md §4); the reader accepts either.
+needs. It lives in a shared submodule (`ocmedia`) because the daemon writes the same profile with the video
+`trak` left out, for read-aloud renders ([READ-ALOUD.md](./READ-ALOUD.md) §4); the reader accepts either.
 
 ```
 ftyp   major "isom", compatible "isom" "iso6" "mp41"
@@ -277,7 +277,7 @@ mdat
 A video message is **an ordinary attachment** (REQ-140) with a media row beside it.
 
 The wire sequence, what `ATTACH_MEDIA_SET` checks and where the media row travels
-are in PROTOCOL.md §5.14a. The client runs the four steps as one queued job (§7.1),
+are in [PROTOCOL.md](./PROTOCOL.md) §5.14a. The client runs the four steps as one queued job (§7.1),
 so a thumbnail fetch in flight does not refuse the post, and a failure at any step
 cancels the rest and reports why.
 
@@ -304,7 +304,7 @@ unreadable by anyone but its uploader. So:
 
 A connection runs one transfer at a time. The client **queues** uploads and
 downloads in order rather than refusing a second one as busy. A video post is one job made
-of the four steps in PROTOCOL.md §5.14a, cancellable as a whole. Progress is reported per chunk,
+of the four steps in [PROTOCOL.md](./PROTOCOL.md) §5.14a, cancellable as a whole. Progress is reported per chunk,
 throttled, as bytes done and total — for the upload bar and the download ring.
 
 ### 7.2 Downloads of a video
@@ -320,16 +320,16 @@ player is the one place bytes reach a file, and only one the user chose — with
 
 Where the daemon lists `h264-export` (§10a), the client core asks for a video
 message's H.264 + MP3 copy with `EXPORT_GET` and writes what comes back to the
-file the person chose (`oc_client_export`), queued like any transfer and under
-its own tag (`OC_EXPORT_TAG`). The name offered is the video's with `-compatible`
-before `.mp4` (`oc_export_copy_name`). A refusal is said in a sentence — "Export
+file the person chose (`oca_client_export`), queued like any transfer and under
+its own tag (`OCA_EXPORT_TAG`). The name offered is the video's with `-compatible`
+before `.mp4` (`oca_export_copy_name`). A refusal is said in a sentence — "Export
 is not available right now" for `EXPORT_UNAVAILABLE` — and leaves no file, and
 the queue moves on. The web client saves it through the browser's download, as
 any saved file, and then lets the page's copy go.
 
 ## 8. Playback
 
-`client/core/media/player.c` plays an MP4 held in memory.
+`libs/ocav/src/ocv/player.c` plays an MP4 held in memory.
 
 - **Decode.** A worker thread demuxes and decodes VP9 to I420 and Opus to PCM.
 - **Sync.** **The audio clock is the master** — the samples the speaker has
@@ -397,20 +397,20 @@ a **copy that they open**, on request, when its operator has turned it on
 (ARCH-135, REQ-382–384): H.264 Constrained Baseline at the recording's size and
 frame rate, MP3 at 48 kHz mono and 96 kbit/s, in an MP4.
 
-- **Off unless turned on.** A daemon built with `EXPORT=1` carries the codecs;
+- **Off unless turned on.** Every daemon carries the codecs;
   `OPENCHIME_H264_EXPORT=on` turns export on, and needs the operator's own H.264
   patent licence. Otherwise `EXPORT_GET` is refused `EXPORT_UNAVAILABLE` and the
   client offers nothing (`CAPABILITIES` lacks `h264-export`).
-- **How the copy is made.** `daemon/export_render.c` reads the video from the
-  blob store front to back — `oc_mp4_parse_head` on its index, then each sample in
-  the order it lies in `mdat` — and hands each to the codecs (`daemon/export_engine.c`):
-  libvpx and libopus decode, as the player does (`shared/oc_vp9dec.c`,
-  `shared/oc_opusdec.c`); libavc encodes the pictures, an IDR every two seconds;
-  LAME encodes the sound after the Opus pre-skip. `oc_mp4_export_*` writes the file
+- **How the copy is made.** `libs/openchimed/src/ocd/export_render.c` reads the video from the
+  blob store front to back — `ocm_mp4_parse_head` on its index, then each sample in
+  the order it lies in `mdat` — and hands each to the codecs (`libs/openchimed/src/ocd/export_render.engine.c`):
+  libvpx and libopus decode, as the player does (`libs/ocmedia/src/ocm/vp9dec.c`,
+  `libs/ocmedia/src/ocm/opusdec.c`); libavc encodes the pictures, an IDR every two seconds;
+  LAME encodes the sound after the Opus pre-skip. `ocm_mp4_export_*` writes the file
   as it goes, `ftyp · mdat · moov`, with an edit list that skips the MP3 encoder's
   and decoder's delay so the sound starts with the picture.
 - **What it costs.** One transcode at a time on the export worker
-  (`daemon/export_worker.c`), below the daemon's other work and never while
+  (`libs/openchimed/src/ocd/export_worker.c`), below the daemon's other work and never while
   read-aloud renders; ten seconds of 1080p take about two on a desktop core, and
   the transcode peaks under 96 MB. The copy is stored as a blob and recorded in
   `exported_video`, so the next request is served from it; it is reclaimed first
@@ -420,7 +420,7 @@ frame rate, MP3 at 48 kHz mono and 96 kbit/s, in an MP4.
 
 | Where | What it proves |
 |---|---|
-| Full suite — media | MP4 write-then-read gives the same samples and timestamps; `ffprobe` reads a recorded file as one `vp9` and one `opus` stream with `moov` first and the right duration; the demuxer survives random and mutated input; VP9 round trip on the synthetic pattern is above 35 dB PSNR and decodes the frames in order; an Opus chirp round-trips aligned to the encoder's look-ahead; a synthetic recording stopped by the cap is the cap's length ± one frame, with its audio and video tracks within a frame and an Opus block of each other, and a JPEG poster from a keyframe at or after 1 s; stopping early and closing mid-recording both finish cleanly; a denied source is reported as denied; the player presents every frame of a normal play, lands seeks on keyframes, and under a slow decoder drops frames and catches up to the next keyframe |
+| Full suite — media | MP4 write-then-read gives the same samples and timestamps; a recorded file reads back as one VP9 and one Opus track with the right duration; the demuxer survives random and mutated input; VP9 round trip on the synthetic pattern is above 35 dB PSNR and decodes the frames in order; an Opus chirp round-trips aligned to the encoder's look-ahead; a synthetic recording stopped by the cap is the cap's length ± one frame, with its audio and video tracks within a frame and an Opus block of each other, and a JPEG poster from a keyframe at or after 1 s; stopping early and closing mid-recording both finish cleanly; a denied source is reported as denied; the player presents every frame of a normal play, lands seeks on keyframes, and under a slow decoder drops frames and catches up to the next keyframe |
 | `make test` — daemon | every `ATTACH_MEDIA_SET` refusal; the poster survives the orphan sweep while its video is live, is collected once the video's message is deleted or the video was never sent, and is reclaimed in the same pass as its video; the media row on SEND, backfill and the Files listing; `has:video`; the media fields on `BROADCAST`, `THREAD_REPLY` and `FILE_ENTRY` and the new frames round-trip; two clients over the wire — one posts, the other receives the fields and fetches the poster |
 | Full suite — client core | a video post completes through the queue while a thumbnail fetch is in flight; progress, cancel, a video download above the inline limit, preview text |
 | `make test` — screen recording | a frame view and the camera box's geometry in every corner; the screen front end delivering 30 fps from a screen that changes five times a second, all one size, fitted; a synthetic screen recorded with the camera boxed into each corner, found there by colour in a decoded frame and absent from the opposite corner; a window with no camera and no box; the window going away mid-take (kept) and before the first frame (refused as gone); the capture refused; the computer's sound mixed with the microphone, and — the microphone hearing only the echo — present once, not twice |

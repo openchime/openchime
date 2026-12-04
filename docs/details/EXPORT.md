@@ -44,7 +44,7 @@ identifies a record **within this export**: a reader maps it to whatever id its
 own store gives the record, and never assumes the two are the same.
 
 **Times are integers**, milliseconds since the Unix epoch, UTC, named `*_ms`:
-the daemon's own unit (SCHEMA.md §2) and the wire's, so nothing is rounded on
+the daemon's own unit ([SCHEMA.md](./SCHEMA.md) §2) and the wire's, so nothing is rounded on
 the way out. **Absent values are `null`**, not an empty string and not a
 missing key, so a field that is there and empty can be told from one that was
 never set.
@@ -71,7 +71,7 @@ it. The attachments' bytes are checked by their own digests (§3.6), not here.
 ## 3. The records
 
 The **Source** column names the column in the daemon's database each field is
-read from (SCHEMA.md), or says how it is derived where nothing stores it.
+read from ([SCHEMA.md](./SCHEMA.md)), or says how it is derived where nothing stores it.
 
 ### 3.1 `users.jsonl`
 
@@ -96,7 +96,7 @@ Every channel and every DM, archived ones included, but encrypted DMs (§4).
 | Field | Meaning | Source |
 |---|---|---|
 | `id` | The channel's id. | `channels.id` |
-| `kind` | `channel`, `dm` or `group_dm`. | derived: `channels.kind`, and a `dm` with three or more members is a `group_dm`; the database has no third kind (SCHEMA.md §2). A DM with one member is a self-DM. |
+| `kind` | `channel`, `dm` or `group_dm`. | derived: `channels.kind`, and a `dm` with three or more members is a `group_dm`; the database has no third kind ([SCHEMA.md](./SCHEMA.md) §2). A DM with one member is a self-DM. |
 | `name` | The channel's name, without `#`; `null` for a DM. | `channels.name` |
 | `topic` | The one-line topic, or `null`. | `channels.topic` |
 | `description` | The long-form description, or `null`. | `channels.description` |
@@ -123,7 +123,7 @@ Every message in an exported channel, thread replies included.
 | `channel` | The channel it is in. | `messages.channel_id` |
 | `author` | Who sent it. | `messages.author_id` |
 | `created_ms` | When the daemon accepted it; an edit does not change it. | `messages.created_at_ms` |
-| `body` | The text as typed, its formatting marks and `@names` as written (MARKDOWN.md), or `null` for a deleted message. A mention by id, `<@U<id>>` or `<@U<id>\|label>` (MARKDOWN.md §1e), names the user whose `id` in `users.jsonl` is `<id>`. | `messages.body` |
+| `body` | The text as typed, its formatting marks and `@names` as written ([MARKDOWN.md](./MARKDOWN.md)), or `null` for a deleted message. A mention by id, `<@U<id>>` or `<@U<id>\|label>` ([MARKDOWN.md](./MARKDOWN.md) §1e), names the user whose `id` in `users.jsonl` is `<id>`. | `messages.body` |
 | `edited_ms` | When it was last edited; `null` if never. | `messages.edited_at_ms` |
 | `thread_root` | The top-level message it replies to; `null` for a top-level message. | `messages.parent_id` |
 | `kind` | `message`, or `call` for the message the daemon writes of a call in the conversation it was started from (or, before calls had records, of a missed call). | derived: `messages.kind` (`0`, `1`) |
@@ -181,7 +181,7 @@ behind avatars and custom emoji.
 
 ### 3.7 `calls.jsonl`
 
-Every call (CALLS.md §1), with its record. A call's recording is a file of its
+Every call ([CALLS.md](./CALLS.md) §1), with its record. A call's recording is a file of its
 chat, so its bytes are in `attachments.jsonl` and `attachments/` like any other.
 
 | Field | Meaning | Source |
@@ -211,7 +211,7 @@ still members of anything: the record is the call's, not the channel's.
   into another workspace signs in there afresh.
 - **Encrypted DMs** and everything in them. Their bodies are ciphertext the
   daemon cannot read, and the keys that would open them are on the two devices
-  and nowhere else (PRIVATE-DM.md); the daemon has none to export.
+  and nowhere else ([PRIVATE-DM.md](./PRIVATE-DM.md)); the daemon has none to export.
 - **Drafts**: what someone has typed and not sent is theirs, not the
   workspace's history.
 

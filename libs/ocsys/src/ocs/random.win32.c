@@ -1,0 +1,9 @@
+/* The system's generator on Windows: bcrypt's (random.h). */
+#include "ocs/random.h"
+
+#include <windows.h>
+#include <bcrypt.h>
+
+int ocs_random_bytes(uint8_t *out, size_t n) {
+    return BCryptGenRandom(NULL, out, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -1;
+}

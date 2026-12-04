@@ -40,13 +40,13 @@ rendered speech before ttskit was adopted.
 
 | Step | What happens | Where | Licence |
 |---|---|---|---|
-| 1 | Markdown, code, links, mentions and emoji turned into plain sentences | `shared/speakable.c` | ours |
-| 2 | Numbers, times, money, ordinals, abbreviations written as words | `ttskit/normalize_en.c` | ours |
-| 3 | Each word looked up in the dictionary | `ttskit/tts_lexicon.c`, `ttskit/data/en-US/lexicon.bin` | ours; data from CMUdict |
-| 4 | Words not in it guessed; short capitals spelled | `ttskit/tts_guess.c`, `ttskit/data/en-US/guesses.bin` | ours; model trained on the data above |
-| 5 | Function words in their unstressed forms, words joined with pause marks | `ttskit/tts_text.c` | ours |
-| 6 | IPA characters mapped to the model's token ids | `daemon/tts_voice_tokens.c`, the model's symbol table | ours; table from the voice model (Apache-2.0) |
-| 7 | Token ids and a voice's style vector to 24 kHz audio | `daemon/tts_voice.c`, the voice model run by ttskit (`ttskit/voice*.c`, `ttskit/data/voice.bin`) | ours; model Apache-2.0 |
+| 1 | Markdown, code, links, mentions and emoji turned into plain sentences | `libs/octext/src/oct/speakable.c` | ours |
+| 2 | Numbers, times, money, ordinals, abbreviations written as words | `libs/ttskit/src/tts/ttskit.normalize.c` | ours |
+| 3 | Each word looked up in the dictionary | `libs/ttskit/src/tts/ttskit.lexicon.c`, `libs/ttskit/data/en-US/lexicon.bin` | ours; data from CMUdict |
+| 4 | Words not in it guessed; short capitals spelled | `libs/ttskit/src/tts/ttskit.guess.c`, `libs/ttskit/data/en-US/guesses.bin` | ours; model trained on the data above |
+| 5 | Function words in their unstressed forms, words joined with pause marks | `libs/ttskit/src/tts/ttskit.c` | ours |
+| 6 | IPA characters mapped to the model's token ids | `libs/ttskit/src/tts/voice.tokens.c`, the model's symbol table | ours; table from the voice model (Apache-2.0) |
+| 7 | Token ids and a voice's style vector to 24 kHz audio | `libs/ttskit/src/tts/voice.c`, the voice model run by ttskit (`libs/ttskit/src/tts/voice*.c`, `libs/ttskit/data/voice.bin`) | ours; model Apache-2.0 |
 | 8 | Audio encoded and stored | the daemon's render worker, libopus and `oc_mp4` | BSD-3 / ours |
 
 ttskit is steps 2–5 and 7. It is linked by the daemon and by the tests, and by nothing that
@@ -67,7 +67,7 @@ MIGRATION  M AY0 G R EY1 SH AH0 N
 The model wants **IPA**, in the conventions espeak-ng uses for US English: the primary-stress
 mark `ˈ` written immediately before the stressed vowel (not at the syllable start), long
 vowels marked `ː`, `ɹ` for r, `ɡ` (the IPA g), and the flap `ɾ` for the t in "water".
-`tts_arpa_to_ipa` converts one pronunciation; the table is in `ttskit/arpa_ipa_en.c`.
+`tts_arpa_to_ipa` converts one pronunciation; the table is in `libs/ttskit/src/tts/ttskit.arpa_ipa.c`.
 
 **Vowels** (stressed / unstressed):
 
@@ -172,8 +172,8 @@ and 256 on the same 3,009 at eighteen times; 32 takes about 1.7 ms a word.
 ## 5b. Sounds to audio: the voice model
 
 The phonemes are spoken by a neural voice model run inside ttskit, in plain C
-(`ttskit/voice_model.c` the forward pass, `ttskit/voice.c` its data file; its kernels are
-nnkit's, `nnkit/nn_ops.c`, shared with voice input's recognizer, STTKIT.md). Where the model comes from, its licence and how its data file is made are
+(`libs/ttskit/src/tts/ttskit.model.c` the forward pass, `libs/ttskit/src/tts/ttskit.file.c` its data file; its kernels are
+nnkit's, `libs/nnkit/src/nn/nnkit.c`, shared with voice input's recognizer, [STTKIT.md](./STTKIT.md)). Where the model comes from, its licence and how its data file is made are
 in [VENDORS.md](./VENDORS.md); here it is **the voice model**.
 
 **What it is.** A StyleTTS 2-style model: a text side that decides how long each sound
@@ -181,7 +181,7 @@ lasts and how pitch and loudness move, and a waveform side that turns that into 
 A sentence goes through it like this:
 
 1. **Token ids.** The daemon maps ttskit's IPA to the model's 178 symbols
-   (`daemon/tts_voice_tokens.c`), wrapped in the pad token and an end marker.
+   (`libs/ttskit/src/tts/voice.tokens.c`), wrapped in the pad token and an end marker.
 2. **A voice's style row.** Each of the eight voices is a table of 400 rows of 256 floats;
    the row is the sentence's length in characters, capped at the last. Its first half
    conditions the decoder and generator, its second half the prosody predictor.
@@ -210,7 +210,7 @@ widened to float when `voice.bin` is made, not as they are read.
 
 **The output is raw.** `voice_say` returns what the model writes. The 20 Hz high pass that
 takes out its offset, the trim of the noise it appends after the words and the 10 ms fade
-are the daemon's (`daemon/tts_voice.c`, READ-ALOUD.md §4), not ttskit's.
+are the daemon's (`libs/ttskit/src/tts/voice.c`, [READ-ALOUD.md](./READ-ALOUD.md) §4), not ttskit's.
 
 **Plain C, one thread.** No intrinsics, no SIMD headers, no threads and no library: the
 kernels are ordinary loops over blocks of 16 or 64 values, written so GCC's and clang's
@@ -219,7 +219,7 @@ auto-vectorisers turn them into vector code at `-O2`. Every ttskit and nnkit obj
 back; where the arithmetic needs a fused multiply-add it is spelled out (`nn_fma`, exact
 in double, settled by `fmaf` only on an exact tie). The samples are then the order the
 source writes, the same on x86-64 and arm64 whatever the compiler. Measured on one core of
-an i5-1335U, a render takes 0.81× its length in time built with GCC (`tts_pack bench`),
+an i5-1335U, a render takes 0.81× its length in time built with GCC (`openchimed --tts-pack bench`),
 and 0.83–0.87× through `openchimed --tts-say`. The release builds with GCC 12 on Ubuntu 22.04
 (about 1.0× there); that release's default GCC 11 does not vectorise the quantised dot
 products and renders at about 4.9×, so the release does not use it. One render peaks at about 156 MB resident, about 86 MB of it `voice.bin`'s
@@ -248,18 +248,18 @@ normal values by the Box–Muller transform in double: `noise` 1 with a `seed`, 
 seed gives the same audio, every time and on every machine. `noise` 0 leaves both out,
 which is how parity is checked: the reference's two random operators cannot be reproduced,
 and two of the reference engine's own renders of one input agree to only 17–20 dB. The daemon
-renders with the noise on and one fixed seed, `TTS_VOICE_SEED` (1, `daemon/tts_voice.h`),
+renders with the noise on and one fixed seed, `TTS_VOICE_SEED` (1, `libs/ttskit/src/tts/voice.h`),
 so a message rendered again sounds the same as the first time; the seed is part of the
 model version renders are cached under.
 
 ## 6. The data files
 
 All three files are committed. The pronunciation data, `lexicon.bin` and `guesses.bin`,
-lives in `ttskit/data/en-US/` — a directory per language, so adding one is adding a
-directory rather than renaming files; the voice model's, `voice.bin`, in `ttskit/data/`
+lives in `libs/ttskit/data/en-US/` — a directory per language, so adding one is adding a
+directory rather than renaming files; the voice model's, `voice.bin`, in `libs/ttskit/data/`
 beside its licence. `openchimed` maps the copies in its read-aloud data directory and opens
 them with `tts_load_mem` and `voice_open_mem`; `tts_load` and `voice_open` map them from a
-path themselves (the tests and `tts_pack`). Either way nothing is copied: a lookup is a
+path themselves (the tests and `openchimed --tts-pack`). Either way nothing is copied: a lookup is a
 binary search over a sorted table and reads only the pages it passes through, and a
 render reads the weights where they lie; the kernel pages them in on demand, shares them
 between processes and can drop them under pressure. Nothing is parsed at load and no copy
@@ -271,9 +271,9 @@ header and index and checks every entry against the file.
 |---|---|---|---|
 | `lexicon.bin` | 3.8 MB | 1.2 MB | 126,052 words and their IPA, tagged `en-US` |
 | `guesses.bin` | 16.6 MB | 7.3 MB | the order-6 joint n-gram model, tagged `en-US` |
-| `../CMUDICT-LICENSE` (in `ttskit/data/`) | | | CMUdict's notice, which the derived data carries |
-| `../voice.bin` (in `ttskit/data/`) | 86.9 MB | 61.2 MB | the voice model: 441 tensors (274 float, 93 int8, 74 uint8) and the eight voices' style tables |
-| `../VOICE-LICENSE` (in `ttskit/data/`) | | | the voice model's licence (Apache-2.0), as its authors publish it |
+| `../cmudict_license` (in `libs/ttskit/data/`) | | | CMUdict's notice, which the derived data carries |
+| `../voice.bin` (in `libs/ttskit/data/`) | 86.9 MB | 61.2 MB | the voice model: 441 tensors (274 float, 93 int8, 74 uint8) and the eight voices' style tables |
+| `../voice_license` (in `libs/ttskit/data/`) | | | the voice model's licence (Apache-2.0), as its authors publish it |
 
 Measured resident memory: a process that only spells is 1.5 MB; looking words up in the
 dictionary adds about 1 MB of mapped pages; guessing an unknown word touches more of the
@@ -330,14 +330,14 @@ empty, unterminated, out of order or repeated, an unknown type, a rank outside 1
 that is not its shape's, or data outside the file or out of line, refuses the file.
 
 The weights are stored in the layout the kernels run fastest on, not the model's
-(`ttskit/tts_priv.h`, "Weight layouts"): quantised rows padded to a multiple of 16 channels
+(`libs/ttskit/src/tts/ttskit.priv.h`, "Weight layouts"): quantised rows padded to a multiple of 16 channels
 with the zero point, matrices transposed to one row per output, transposed convolutions
 split by phase, half-precision weights widened to float. The arithmetic constants of the
 graph (0.5, √2, the sample rate) are the forward pass's code, and norms whose scale is 1 and
 bias 0 are left out.
 
 **Names.** A tensor is named `<part>.<module>.<what>`, in ttskit's terms rather than the
-upstream graph's (`daemon/voice_pack.c` has the full table):
+upstream graph's (`libs/ttskit/src/tts/voice_pack.c` has the full table):
 
 | Part | What | Modules |
 |---|---|---|
@@ -364,7 +364,7 @@ quantised one's scale and zero point in its entry), `b` a bias, `g` a layer norm
 #include "ttskit.h"
 
 char err[256];
-tts *t = tts_load("ttskit/data/en-US", "en-US", err, sizeof err);
+tts *t = tts_load("libs/ttskit/data/en-US", "en-US", err, sizeof err);
 if (!t) { fprintf(stderr, "ttskit: %s\n", err); return 1; }
 
 char ipa[1024];
@@ -392,11 +392,11 @@ tts_free(t);
 A `tts` is read-only after loading and can be shared by threads.
 
 **Speaking.** The voice model takes token ids, which the daemon makes from the IPA
-(`tts_voice_tokens` in `daemon/tts_voice_tokens.c`):
+(`tts_voice_tokens` in `libs/ttskit/src/tts/voice.tokens.c`):
 
 ```c
 char err[256];
-voice *v = voice_open("ttskit/data/voice.bin", err, sizeof err);
+voice *v = voice_open("libs/ttskit/data/voice.bin", err, sizeof err);
 if (!v) { fprintf(stderr, "voice: %s\n", err); return 1; }
 
 float style[VOICE_STYLE_DIM];
@@ -422,33 +422,33 @@ A `voice` is read-only after opening; `voice_say` allocates its working memory p
 frees it before returning, so one handle can serve several threads, each rendering on its
 own. The daemon renders on one.
 
-**From the command line,** `make build/tts_pack` builds a small tool that uses the same code:
+**From the command line,** `make build/openchimed` builds a small tool that uses the same code:
 
 ```
-$ build/tts_pack word ttskit/data/en-US migration Kubernetes API readme
+$ build/openchimed --tts-pack word libs/ttskit/data/en-US migration Kubernetes API readme
 migration   maɪɡɹˈeɪʃən        lexicon
 Kubernetes  kjˈuːbɚnˈɛtiːz     guessed
 API         ˈeɪ pˈiː ˈaɪ       spelled
 readme      ɹiːədm             guessed
 
-$ build/tts_pack text ttskit/data/en-US "It's 5 o'clock"
+$ build/openchimed --tts-pack text libs/ttskit/data/en-US "It's 5 o'clock"
 ˈɪts fˈaɪv əklˈɑːk
 ```
 
 With the voice model, `DIR` is laid out as the daemon's data directory: `voice.bin` at its
-top and the pronunciation data in `en-US/` (`ttskit/data` in the tree, `tts/` beside a built
+top and the pronunciation data in `en-US/` (`libs/ttskit/data` in the tree, `tts/` beside a built
 daemon). The fixtures are the reference renderings (§9):
 
 ```
-build/tts_pack say ttskit/data VOICE TEXT out.wav    # the model's own output, noise on, as a WAV
-build/tts_pack parity ttskit/data tests/data/voice    # §9's parity, as a table
-build/tts_pack bench ttskit/data tests/data/voice     # the real-time factor and peak memory
-build/tts_pack bench tests/data/voice                 # the kernels alone, timed on the model's shapes
+build/openchimed --tts-pack say libs/ttskit/data VOICE TEXT out.wav    # the model's own output, noise on, as a WAV
+build/openchimed --tts-pack parity libs/ttskit/data tests/test/data/voice    # §9's parity, as a table
+build/openchimed --tts-pack bench libs/ttskit/data tests/test/data/voice     # the real-time factor and peak memory
+build/openchimed --tts-pack bench tests/test/data/voice                 # the kernels alone, timed on the model's shapes
 ```
 
 `say` writes the model's raw output, before read-aloud's high pass and tail trim;
 `openchimed --tts-say VOICE TEXT OUT.wav` in a read-aloud build speaks exactly as read-aloud
-does, those included (READ-ALOUD.md §4).
+does, those included ([READ-ALOUD.md](./READ-ALOUD.md) §4).
 
 ## 8. Building the data from sources
 
@@ -456,30 +456,30 @@ The committed files are the output of one script. Rerun it when CMUdict's pin, t
 (§3), the packer or the training settings change; nobody needs to run it to build OpenChime.
 
 ```
-scripts/build/ttskit_data.sh            # rebuild in build/ttskit-data and compare with the committed files
-scripts/build/ttskit_data.sh install    # rebuild and replace them
+tools/build/ttskit_data.sh            # rebuild in build/ttskit-data and compare with the committed files
+tools/build/ttskit_data.sh install    # rebuild and replace them
 ```
 
-**Prerequisites:** x86-64 Linux, a C compiler, `curl`, `python3` (only to unpack a wheel) and
+**Prerequisites:** x86-64 Linux, a C compiler, `curl`, `unzip` (to unpack a wheel) and
 about 1 GB of free memory. Phonetisaurus is fetched as its prebuilt Python wheel, pinned by
 SHA-256; it is run from the unpacked wheel, not installed.
 
 **What it does:**
 
-1. Builds `build/tts_pack`.
+1. Builds `build/openchimed`.
 2. Fetches `cmudict.dict` from CMUdict at commit `74790861f652b15e4ac49015a90074ad62a27690`
    and the `phonetisaurus-0.3.0` wheel, and checks both SHA-256s.
-3. `tts_pack ipa cmudict.dict lexicon.ipa train.lex` — applies §3's table to the first
+3. `openchimed --tts-pack ipa cmudict.dict lexicon.ipa train.lex` — applies §3's table to the first
    pronunciation of each word. `lexicon.ipa` is `word<TAB>ipa`; `train.lex` is the same with
    phonemes separated by spaces, the form the aligner needs.
 4. `phonetisaurus-train --lexicon train.lex --seq2_del --ngram_order 6` — aligns letters to
    phonemes (`--seq2_del` lets a letter stand for no sound, like the e in "make") and trains the
    joint n-gram model, `train/model.o6.arpa`. This is most of the run time.
-5. `tts_pack lexicon lexicon.ipa lexicon.bin en-US` and
-   `tts_pack guesser train/model.o6.arpa guesses.bin en-US` — pack both (§6), stamped with
+5. `openchimed --tts-pack lexicon lexicon.ipa lexicon.bin en-US` and
+   `openchimed --tts-pack guesser train/model.o6.arpa guesses.bin en-US` — pack both (§6), stamped with
    the language they are for. A tag of 16 bytes or more is refused rather than truncated:
    a truncated tag names a different language.
-6. Decodes the reference words (the first column of `tests/data/ttskit_guess_ref.txt`) with
+6. Decodes the reference words (the first column of `libs/ttskit/tests/test/data/ttskit_guess_ref.txt`) with
    Phonetisaurus's own decoder, `phonetisaurus-g2pfst`, to regenerate the reference the C
    decoder is tested against.
 7. Prints the SHA-256s and sizes, and says whether all three files are identical to the
@@ -496,11 +496,11 @@ b1338cd8ae4d22c8b8a808e4c1fa1879579acbd3157556488d9f43ba5b559bf7  lexicon.bin   
 The build is deterministic: a rerun from a clean `build/ttskit-data` reproduces these bytes.
 
 **Verifying the pins.** `make test` hashes both committed files and compares them with the
-sums above, which are also in `tests/test_ttskit.c`. `sha256sum ttskit/data/en-US/*.bin` checks
+sums above, which are also in `libs/ttskit/tests/test/ttskit.c`. `sha256sum libs/ttskit/data/en-US/*.bin` checks
 by hand.
 
-**After `install`:** update the two sums in `tests/test_ttskit.c` and in this section,
-update `OC_TTS_MODEL_VERSION` in `daemon/tts.h` (its `ttskit-<lexicon 8>.<guesses 8>` part,
+**After `install`:** update the two sums in `libs/ttskit/tests/test/ttskit.c` and in this section,
+update `OCD_TTS_MODEL_VERSION` in `libs/openchimed/src/ocd/tts.h` (its `ttskit-<lexicon 8>.<guesses 8>` part,
 the first eight hex digits of each new sum), run `make test` (the agreement test reads the
 new reference), and listen to rendered speech before committing — a changed table changes
 how every message sounds. The model version is what renders are cached under, so changing
@@ -508,20 +508,20 @@ it makes existing renders again rather than mixing them; it does not change by i
 
 **`voice.bin`** is not made by this script. It is converted from the upstream model's two
 files by the daemon, `openchimed --voice-pack <model.onnx> <voices.npz> <out>`
-(`daemon/voice_pack.c`), in any build, with or without read-aloud. The converter reads the
+(`libs/ttskit/src/tts/voice_pack.c`), in any build, with or without read-aloud. The converter reads the
 ONNX file and the stored zip itself, with no library; takes each tensor it expects by its
 place in the graph, checking its type, shape and the settings of the operator that uses it;
 refuses inputs whose tensors are not the ones it expects, naming the first; and writes the
 same bytes on every run and machine. [VENDORS.md](./VENDORS.md) gives the pinned inputs, the
 commands and the SHA-256 the result must have. After converting a different model, update
-the `voice-` part of `OC_TTS_MODEL_VERSION` in `daemon/tts.h` (the first eight hex digits of
+the `voice-` part of `OCD_TTS_MODEL_VERSION` in `libs/openchimed/src/ocd/tts.h` (the first eight hex digits of
 the new file's SHA-256) and listen, as above. Its references cannot be made: the committed
 ones are this model's, made once and frozen (§9), so a new model is checked by the kernels'
 naive versions in the tests and by ear.
 
 ## 9. Tests
 
-`tests/test_ttskit.c`, in `make test`:
+`libs/ttskit/tests/test/ttskit.c`, in `make test`:
 
 - the ARPAbet→IPA table and each context rule in §3;
 - number, time, money, ordinal, year and abbreviation expansion;
@@ -536,25 +536,25 @@ naive versions in the tests and by ear.
 - the duration rounding and the alignment of tokens to frames (the kernels the model runs
   on — the 8-bit quantisation, the integer matrix product and convolution, the LSTM, layer
   and instance norms, attention, the transposed convolutions, the float matrix product, the
-  activations and the inverse STFT — are tested in `tests/test_nnkit.c`, each against a
+  activations and the inverse STFT — are tested in `libs/nnkit/tests/test/nnkit.c`, each against a
   naive version of the operator's definition on random inputs);
 - `voice.bin`: a small file built byte by byte loads and says what was written, and one with
   a wrong magic, a later version or a wrong length is refused; the converter, on a small
   model and voices built in the upstream formats, puts each tensor where its kernel reads it,
   and refuses a model or voices that differ from what it expects, naming the difference;
-- the committed `ttskit/data/voice.bin` loads and holds every voice the daemon names, and a
+- the committed `libs/ttskit/data/voice.bin` loads and holds every voice the daemon names, and a
   copy damaged in its magic, version, length or an entry's offset is refused.
 
-**Against the reference,** `voice_parity` (`tests/test_voice.c`, `MANUAL` in `tests/main.c`:
+**Against the reference,** `voice_parity` (`tests/test/voice.c`, `MANUAL` in `tests/test/main.c`:
 run by hand after a change to the engine or its data, with `guesser_parity`,
-`OC_TEST_ONLY=voice_parity,guesser_parity build/tests`) renders each fixture in `tests/data/voice/` — six sentences, in
+`OC_TEST_ONLY=voice_parity,guesser_parity build/tests`) renders each fixture in `tests/test/data/voice/` — six sentences, in
 `expr-voice-2-m` and `expr-voice-2-f`, with numbers, punctuation and a long one — from the
 committed `voice.bin`. With the noise off, each has the reference's sample count and at least
 40 dB SNR against the reference engine's noise-off rendering (measured: 136–141 dB); with it on, the
 variance of the noise the harmonic source adds is within 10% of what the model's operators
-specify for the same input. `build/tts_pack parity ttskit/data tests/data/voice` prints the
+specify for the same input. `build/openchimed --tts-pack parity libs/ttskit/data tests/test/data/voice` prints the
 same as a table. In every run of the suites, the `voice` suite renders the shortest
-fixture, `short-m`, with the noise off and holds it to the same sample count and 40 dB, so a
+fixture, `short_m`, with the noise off and holds it to the same sample count and 40 dB, so a
 broken engine or `voice.bin` is caught without the whole check.
 
 The references were made once from the upstream model file, on one thread, before the

@@ -5,13 +5,13 @@ through the Model Context Protocol (REQ-320–325, ARCH-120). This document is t
 daemon-side design, with the tools, their paging, the agent token lifecycle and
 the audit (§8–§11); the decision and what was rejected are ARCH-120.
 
-Built: the endpoint for agents (`daemon/mcp.c` reads and writes the JSON,
-`daemon/netloop.c` serves `/mcp`, `daemon/dbwriter.c` reads, posts and audits).
-A person's own AI client (§3.2) too: `daemon/oauth.c` and the authorization
-server's routes in `daemon/netloop.c`, designed in AUTH.md §8.13.
+Built: the endpoint for agents (`libs/openchimed/src/ocd/mcp.c` reads and writes the JSON,
+`libs/openchimed/src/ocd/netloop.mcp.c` serves `/mcp`, `libs/openchimed/src/ocd/dbwriter.mcp.c` reads, posts and audits).
+A person's own AI client (§3.2) too: `libs/openchimed/src/ocd/oauth.c` and the authorization
+server's routes in `libs/openchimed/src/ocd/netloop.mcp.c`, designed in [AUTH.md](./AUTH.md) §8.13.
 
 Nothing here is a setting's name, a table or a frame. Those are written into
-CONFIG.md, SCHEMA.md and PROTOCOL.md with the code that has them.
+[CONFIG.md](./CONFIG.md), [SCHEMA.md](./SCHEMA.md) and [PROTOCOL.md](./PROTOCOL.md) with the code that has them.
 
 ## 1. Endpoint and transport
 
@@ -122,7 +122,7 @@ tokens and its memberships. Minting needs no identity source and no
 OpenChime-operated service, so agents work on a workspace with nothing else
 configured, and on one that is air-gapped.
 
-Agents do not count against the registered-user cap (AUTH.md §2): they are not
+Agents do not count against the registered-user cap ([AUTH.md](./AUTH.md) §2): they are not
 people, and a workspace at its cap can still add one.
 
 **Central-brokered agent identity** is not built here. When it is, an agent of a
@@ -139,7 +139,7 @@ and DMs they can read and post in, no more. Nothing it does is possible that
 the person could not do in a client.
 
 It signs in with **MCP's OAuth authorization flow, with the daemon as the
-authorization server**, designed in **AUTH.md §8.13**. In outline: the `401`
+authorization server**, designed in **[AUTH.md](./AUTH.md) §8.13**. In outline: the `401`
 challenge names the daemon's protected-resource metadata; the client finds the
 daemon's authorization server metadata from it, identifies itself, and opens
 the person's browser at the daemon's authorize page with PKCE; that page signs
@@ -163,7 +163,7 @@ request.
 - **An agent reads the channels it is a member of**, and only those — through
   `channel_members`, the effective membership every query already reads
   (ARCH-114) — and only as far as its token's scopes allow: the scopes an owner
-  or admin chose for it from the app platform's catalog (plans/APPS.md §4),
+  or admin chose for it from the app platform's catalog ([plans/APPS.md](../plans/APPS.md) §4),
   checked as a bot's are (ARCH-120). Being in a channel gives it what being in a channel gives a
   member: the channel's history and its threads. It reads no DM, no group DM
   and no channel it has not been added to, public or not; a public channel is
@@ -279,7 +279,7 @@ Each message is returned as:
 | `author_kind` | `person`, `agent` or `webhook` |
 | `via` | for a post through a person's connection, the client's name |
 | `at` | time, RFC 3339 in UTC |
-| `text` | the body, as written (Markdown, MARKDOWN.md) |
+| `text` | the body, as written (Markdown, [MARKDOWN.md](./MARKDOWN.md)) |
 | `edited` | `true` if it has been edited; absent otherwise |
 | `replies` | for a message that starts a thread, how many replies it has; absent when none |
 | `files` | for each file attached: name, type and size, not content |
@@ -381,7 +381,7 @@ An owner or admin mints a token for an agent from the agent's page in member
 administration, naming it ("CI runner", "laptop"). The daemon makes 32 random
 bytes and shows the token once, as a fixed prefix and the bytes in base64url,
 so a secret scanner can recognise a leaked one. The minter chooses the token's scopes from the app platform's catalog
-(plans/APPS.md §4); the tools need `channels:history` to read public channels,
+([plans/APPS.md](../plans/APPS.md) §4); the tools need `channels:history` to read public channels,
 `groups:history` to read private ones, and `chat:write` to post. A call without
 the scope it needs is a tool error naming the scope. It stores only:
 

@@ -1,0 +1,107 @@
+# The three suites (docs/details/TESTING.md), each found by folder.
+#
+# test and nightly: every tests/<suite>/*.c and libs/*/tests/<suite>/*.c but
+# the runner, tests/<suite>/main.c, is a suite named for its file, defining
+# int run_<name>_tests(void); the runner's table of them, suites.inc, is
+# written by make. One binary each: build/tests and build/tests-nightly, and
+# build/tests-tsan and build/tests-asan, the test suite under ThreadSanitizer
+# and under AddressSanitizer and UndefinedBehaviorSanitizer.
+# fuzzing: every tests/fuzzing/<harness>.c and libs/*/tests/fuzzing/<harness>.c
+# is a harness, build/fuzz/<harness>, with <harness>.dict beside it as its
+# dictionary when there is one.
+
+# --- The nightly flavour ------------------------------------------------------------
+# The test suite's compile, but for the platform the nightly suites check: the
+# Linux desktop's own services (osnotify.linux.c, where the test suite takes
+# osnotify.none.c).
+nightly_DIR  := build/nightly
+nightly_GEN_SRC_openchimed := $(TEST_GEN_SRC_openchimed)
+nightly_CC   := $(test_CC)
+nightly_AR   := $(AR)
+nightly_PLAT := linux native
+nightly_DEPS := $(test_DEPS)
+$(foreach l,ocgui ocplat ocav sdltext,$(eval nightly_LIBS_$(l) = $$(LINUX_PKG_CFLAGS)))
+$(foreach l,nnkit ttskit sttkit sumkit,$(eval nightly_LIBS_$(l) := -O2))
+$(eval $(call oc_flavour,nightly))
+
+comma := ,
+ALL_LINK := $(filter-out ocgui,$(LIBS)) ocgui $(addprefix ext_,$(EXTERNALS))
+
+# --- A test binary -------------------------------------------------------------------------
+#   $(call oc_suite_bin,<binary>,<flavour>,<suite folder name>,<link flags>)
+define oc_suite_bin
+$(1)_SRC    := $$(sort $$(wildcard tests/$(3)/*.c libs/*/tests/$(3)/*.c))
+$(1)_SUITES := $$(basename $$(notdir $$(filter-out tests/$(3)/main.c,$$($(1)_SRC))))
+$(1)_OBJS   := $$(patsubst %.c,$$($(2)_DIR)/obj/%.o,$$($(1)_SRC))
+$(1)_INC    := $$($(2)_DIR)/$(3)
+$$($(1)_INC)/suites.inc: FORCE
+	@mkdir -p $$(@D)
+	@printf 'SUITE(%s)\n' $$($(1)_SUITES) | cmp -s - $$@ || printf 'SUITE(%s)\n' $$($(1)_SUITES) > $$@
+$$($(2)_DIR)/obj/tests/$(3)/main.o: $$($(1)_INC)/suites.inc
+$$($(1)_OBJS): $$($(2)_DIR)/obj/%.o: %.c $$($(2)_STAMP) | $$($(2)_DEPS)
+	@mkdir -p $$(@D)
+	$$($(2)_CC) -I$$($(1)_INC) $$(LINUX_PKG_CFLAGS) -MMD -MP -c $$< -o $$@
+-include $$($(1)_OBJS:.o=.d)
+$(1): $$($(1)_OBJS) $$(call oc_archives,$(2),$$(ALL_LINK)) $$(HOST_LIBS)
+	@mkdir -p $$(@D)
+	$$($(2)_CC) $$($(1)_OBJS) -Wl,--start-group $$(call oc_archives,$(2),$$(ALL_LINK)) -Wl,--end-group \
+	    $$(HOST_LIBS) $$(LINUX_PKG_LIBS) $(4) $$(LINUX_SYS) -o $$@
+endef
+$(eval $(call oc_suite_bin,build/tests,test,test,))
+$(eval $(call oc_suite_bin,build/tests-tsan,tsan,test,-fsanitize=thread))
+$(eval $(call oc_suite_bin,build/tests-asan,asan,test,$(ASAN_SAN)))
+# The image checks see what a decode allocates (tests/nightly/linux_gui.c).
+$(eval $(call oc_suite_bin,build/tests-nightly,nightly,nightly,-Wl$(comma)--wrap=malloc $(SDL3_LINUX)/lib/libSDL3.a))
+
+
+# --- The fuzzing harnesses ---------------------------------------------------------------
+# The project's harnesses and every submodule's (STRUCTURE.md §6.2), each
+# named for its file; its dictionary and checked-in crashes sit beside it.
+FUZZ_SRC  := $(sort $(wildcard tests/fuzzing/*.c libs/*/tests/fuzzing/*.c))
+HARNESSES := $(basename $(notdir $(FUZZ_SRC)))
+FUZZ_BINS := $(addprefix build/fuzz/,$(HARNESSES))
+oc_fuzz_dir = $(patsubst %/,%,$(dir $(filter %/$(1).c,$(FUZZ_SRC))))
+# Each links the daemon's archives, of which the linker takes what it fuzzes.
+# The session harness drives the loop's own threads, so it wraps their start.
+FUZZ_LDFLAGS_session := -Wl,--wrap=pthread_create
+$(foreach s,$(FUZZ_SRC),$(eval build/fuzz/$(basename $(notdir $(s))): $(s)))
+$(FUZZ_BINS): build/fuzz/%: $(call oc_archives,fuzz,$(DAEMON_LINK)) $(HOST_LIBS) $(fuzz_STAMP)
+	@mkdir -p $(@D)
+	$(FUZZ_CC) $(CSTD) $(WARN) $(TEST_SEAMS) -O1 -g -fsanitize=fuzzer $(FUZZ_SAN) $(COMMON_INC) $(HOST_INC) $(filter %.c,$^) \
+	    -Wl,--start-group $(call oc_archives,fuzz,$(DAEMON_LINK)) -Wl,--end-group $(HOST_LIBS) $(FUZZ_LDFLAGS_$*) \
+	    $(LINUX_SYS) -o $@
+# The seed corpora (tools/nightly/seeds.c): what a harness with no grown
+# corpus starts from.
+build/fuzz-seeds: tools/nightly/seeds.c $(call oc_archives,host,ocwire occrypt ocsys) $(HOST_LIBS)
+	$(CC) $(CSTD) $(WARN) -O1 $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,ocwire occrypt ocsys) \
+	    -Wl,--end-group $(HOST_LIBS) $(LINUX_SYS) -o $@
+
+build: build/tests build/tests-nightly $(FUZZ_BINS) build/fuzz-seeds
+
+# --- The suites ---------------------------------------------------------------------------
+# Where the nightly suites keep what they find and grow (tools/nightly/).
+NIGHTLY_STORE := build/nightly-store
+
+test: build/tests
+	build/tests
+	@tools/build/tested_tree.sh record tested
+
+nightly: build build/tests-tsan build/tests-asan
+	dbus-run-session --config-file=tests/nightly/data/session.conf -- build/tests-nightly
+	tools/nightly/sanitizer.sh $(NIGHTLY_STORE) threads
+	tools/nightly/sanitizer.sh $(NIGHTLY_STORE) memory
+
+# `make fuzzing MINUTES=<n> [HARNESS=<name>]` (docs/MAKE.md): every harness, or
+# the one named, for that many minutes each.
+FUZZ_MINUTES := 1 10 60
+FUZZ_RUN     := $(if $(HARNESS),$(filter $(HARNESS),$(HARNESSES)),$(HARNESSES))
+ifneq ($(filter fuzzing,$(MAKECMDGOALS)),)
+ifneq ($(words $(MINUTES)):$(filter $(MINUTES),$(FUZZ_MINUTES)),1:$(MINUTES))
+$(error make fuzzing: MINUTES is one of: $(FUZZ_MINUTES))
+endif
+ifneq ($(words $(HARNESS) $(FUZZ_RUN)),$(if $(HARNESS),2,$(words $(HARNESSES))))
+$(error make fuzzing: HARNESS is one of: $(HARNESSES))
+endif
+endif
+fuzzing: $(addprefix build/fuzz/,$(FUZZ_RUN)) build/fuzz-seeds
+	$(foreach h,$(FUZZ_RUN),tools/nightly/fuzz.sh $(h) $(NIGHTLY_STORE) $$(( $(MINUTES) * 60 )) $(call oc_fuzz_dir,$(h)) $(wildcard $(call oc_fuzz_dir,$(h))/$(h).dict) &&) true
