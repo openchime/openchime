@@ -78,7 +78,9 @@ char *ocg_dispatch_pending_url(void);                  /* OCG_DISPATCH_PENDING_U
 /* "Can the user see this right now?": the window is in front, shown and not
  * minimised. A hidden window can still hold the focus, which is why visible
  * is asked separately. */
-void ocg_dispatch_hs_front_set(int on);
+#ifdef OC_HARNESS
+void ocg_dispatch_harness_front_set(int on);
+#endif
 uint64_t ocg_dispatch_dmenu_cid(void);
 void     ocg_dispatch_dmenu_cid_set(uint64_t cid);
 uint64_t ocg_dispatch_dmenu_root(void);

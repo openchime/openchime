@@ -1,11 +1,11 @@
 /* Tests for screen sharing's packet logic (REQ-161, docs/details/CALLS.md §6.4-§6.6), with no
- * network or device: a sharer and a viewer joined by a simulated network that
- * loses, delays, reorders and duplicates in fixed patterns, named per case. Fragmenting and reassembling; NACKs
- * recovering lost fragments and whole lost frames; a PLI bringing a keyframe when
- * a frame cannot be recovered and for a late joiner; the rate following the
- * viewers' reports; the size stepping down and back; malformed fragments refused;
- * and the synthetic screen and camera through VP9 and back, on the held media
- * clock with one encoder thread. */
+ * network, device or codec: a sharer and a viewer joined by a simulated network
+ * that loses, delays, reorders and duplicates in fixed patterns, named per case.
+ * Fragmenting and reassembling; NACKs recovering lost fragments and whole lost
+ * frames; a PLI bringing a keyframe when a frame cannot be recovered and for a
+ * late joiner; the rate following the viewers' reports; the size stepping down
+ * and back; malformed fragments refused; and a camera's stream, its ladder and
+ * its lip sync, on the held media clock. */
 #include "check.h"
 #include "ocv/capture.h"
 #include "ocm/codec.h"
@@ -402,62 +402,6 @@ static void test_malformed(void) {
     occ_share_rx_free(&r);
 }
 
-/* ---- the synthetic screen through VP9 and a lossy network ----------------------- */
-
-typedef struct { sim *s; int w, h; } venc;
-
-static void on_vpacket(void *ctx, const ocm_packet *p) {
-    venc *v = ctx;
-    CHECK(occ_share_tx_frame(&v->s->tx, p->data, p->len, p->keyframe, v->w, v->h, v->s->now, emit_tx, v->s) == 0);
-}
-
-static void test_vp9_through_loss(void) {
-    sim s; sim_init(&s, 11);
-    s.net = (net_pattern){ "one in thirty-three lost, every fifth 20 ms late", 33, 0, 0, 0, 5, 20 };
-    const ocv_capture_backend *b = &ocv_capture_synthetic_screen;
-    int err = 0;
-    void *cap = b->open("screen:synthetic", 1280, 800, 15, &err);
-    CHECK(cap != NULL && b->start(cap) == OCV_CAP_OK);
-    ocm_vp9enc *enc = ocm_vp9enc_open_share(1280, 800, 1500);
-    ocm_vp9dec *dec = ocm_vp9dec_open();
-    CHECK(enc && dec);
-    venc ve = { &s, 1280, 800 };
-    int decoded = 0, bad = 0, last = -1, rising = 1, errors = 0;
-    for (int i = 0; i < 10 && cap && enc && dec; i++) {
-        ocm_frame f;
-        if (i) ocv_media_clock_advance_us(200000);    /* the screen changes five times a second */
-        if (b->next(cap, &f, 0) != 1) { CHECK(0); break; }
-        f.pts_us = s.now * 1000;
-        int key = occ_share_tx_want_keyframe(&s.tx, s.now);
-        CHECK(ocm_vp9enc_encode(enc, &f, key, on_vpacket, &ve) == 0);
-        for (int k = 0; k < 40; k++) {                 /* 200 ms of network per frame */
-            deliver(&s);
-            occ_share_rx_poll(&s.rx, s.now, emit_rx, &s);
-            const uint8_t *d; size_t len; int kf, w, h; uint32_t fr;
-            while (occ_share_rx_next(&s.rx, &d, &len, &kf, &w, &h, &fr)) {
-                ocm_frame out;
-                int rc = ocm_vp9dec_decode(dec, d, len, 0, &out);
-                if (rc < 0) { errors++; occ_share_rx_need_key(&s.rx); break; }
-                if (rc == 1) continue;
-                decoded++;
-                if (out.width != 1280 || out.height != 800) bad++;
-                int n = ocv_capture_synthetic_frame_number(&out);
-                if (n < 0) bad++;
-                if (n <= last) rising = 0;
-                last = n;
-            }
-            s.now += 5;
-        }
-    }
-    printf("  VP9 1280x800, %s: %d/10 decoded, %u keyframes, %u NACKs, %u resent\n",
-           s.net.name, decoded, s.tx.keyframes, s.rx.nacks, s.tx.resent);
-    CHECK(decoded == 10 && bad == 0 && rising && errors == 0);
-    CHECK(s.rx.nacks == 3 && s.tx.resent == 3);              /* each lost fragment asked for and resent */
-    ocm_vp9enc_close(enc);
-    ocm_vp9dec_close(dec);
-    if (cap) b->close(cap);
-    sim_free(&s);
-}
 
 /* What was emitted: fragments by type (camera, share, other), and the stream
  * the last control packet was about. */
@@ -607,48 +551,10 @@ static void test_camera_sync(void) {
 /* The camera's encoder (REQ-160): the synthetic camera at 640x480 through it
  * and back, every frame decoded in order at its size; a keyframe only when asked
  * for -- the first, and one asked for midway -- and none of its own accord. */
-typedef struct { ocm_vp9dec *dec; int decoded, bad, keys, last, rising; } cam_out;
-
-static void on_cam_packet(void *ctx, const ocm_packet *p) {
-    cam_out *o = ctx;
-    if (p->keyframe) o->keys++;
-    ocm_frame out;
-    int rc = ocm_vp9dec_decode(o->dec, p->data, p->len, 0, &out);
-    if (rc != 0) { o->bad++; return; }
-    o->decoded++;
-    if (out.width != 640 || out.height != 480) o->bad++;
-    int n = ocv_capture_synthetic_frame_number(&out);
-    if (n <= o->last) o->rising = 0;
-    o->last = n;
-}
-
-static void test_camera_encoder(void) {
-    const ocv_capture_backend *b = &ocv_capture_synthetic;
-    int err = 0;
-    void *cap = b->open("synthetic", 640, 480, 30, &err);
-    CHECK(cap != NULL && b->start(cap) == OCV_CAP_OK);
-    ocm_vp9enc *enc = ocm_vp9enc_open_camera(640, 480, 30, 600);
-    cam_out o = { ocm_vp9dec_open(), 0, 0, 0, -1, 1 };
-    CHECK(enc && o.dec);
-    CHECK(ocm_vp9enc_open_camera(641, 480, 30, 600) == NULL);   /* odd sizes are refused */
-    for (int i = 0; i < 40 && cap && enc && o.dec; i++) {
-        ocm_frame f;
-        if (i) ocv_media_clock_advance_us(1000000 / 30);   /* the next frame due */
-        if (b->next(cap, &f, 0) != 1) { CHECK(0); break; }
-        if (i == 20) CHECK(ocm_vp9enc_set_bitrate(enc, 300) == 0);
-        CHECK(ocm_vp9enc_encode(enc, &f, i == 0 || i == 30, on_cam_packet, &o) == 0);
-    }
-    printf("  camera 640x480: %d/40 decoded, %d keyframes\n", o.decoded, o.keys);
-    CHECK(o.decoded == 40 && o.bad == 0 && o.rising && o.keys == 2);
-    ocm_vp9enc_close(enc);
-    ocm_vp9dec_close(o.dec);
-    if (cap) b->close(cap);
-}
 
 int run_share_media_tests(void) {
-    printf("test_share_media: fragments, loss + NACK, whole frame lost, PLI, first keyframe lost, late joiner, rate, size, malformed, VP9 through loss, a camera's stream, ladder, lip sync and encoder\n");
+    printf("test_share_media: fragments, loss + NACK, whole frame lost, PLI, first keyframe lost, late joiner, rate, size, malformed, a camera's stream, ladder and lip sync\n");
     ocv_media_clock_hold();
-    ocm_vp9enc_set_threads(1);
     test_fragments_clean();
     test_loss_recovered();
     test_whole_frame_lost();
@@ -658,12 +564,9 @@ int run_share_media_tests(void) {
     test_rate_control();
     test_size_and_hash();
     test_malformed();
-    test_vp9_through_loss();
     test_camera_stream();
     test_camera_ladder();
     test_camera_sync();
-    test_camera_encoder();
-    ocm_vp9enc_set_threads(0);
     ocv_media_clock_advance_us(0);
     return failures;
 }

@@ -1297,11 +1297,13 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
         if (hdr.msg_type == OCW_MSG_SYNC && ocd_config_get()->dev.test_hooks) {
-            int rc = ocd_nl_frame_sync(ep, conns, c, dbw, frame, flen, hdr, p);
+            int rc = ocd_nl_frame_harness_sync(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+#endif
         if (hdr.msg_type == OCW_MSG_TRANSFER_CANCEL) {
             int rc = ocd_nl_frame_transfer_cancel(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;

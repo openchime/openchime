@@ -12,11 +12,16 @@
 
 enum { OCG_OCSND_MESSAGE = 0, OCG_OCSND_PRIORITY, OCG_OCSND_DM, OCG_OCSND_CALL, OCG_OCSND_COUNT };
 
-/* The test harness (--harness, docs/details/TESTING.md "The UI harness"): on;
+/* The test harness (--harness, docs/details/TESTING.md §2.2c): on;
  * frames drawn; and the last frame's pixels and accessibility items, as the
  * driver asks for them (`shot`, `tree`). */
+#ifdef OC_HARNESS
 int  ocg_notify_harness(void);
 void ocg_notify_harness_set(int on);
+#else
+/* Never driven outside the harness build: every driven branch is dropped. */
+static inline int ocg_notify_harness(void) { return 0; }
+#endif
 /* What the last notification was ABOUT. The balloon cannot carry a launch
  * argument the way a toast can, so the only way its click can open the right
  * conversation is to remember. */

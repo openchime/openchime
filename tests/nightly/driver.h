@@ -1,12 +1,18 @@
 /*
- * The UI harness's driver (docs/details/TESTING.md, "The UI harness"): a real
- * daemon in this process, the real desktop client in another, driven over a
- * local connection, one command and one frame at a time.
+ * The nightly suite's driver (docs/details/TESTING.md, "The nightly suite"):
+ * the harness build of the daemon in a process of its own, as a deployment
+ * starts it, and the harness build of the graphical client in others, driven
+ * over a local connection, one command and one frame at a time.
  *
- * Nothing here waits on a clock. A step ends when its command is answered,
- * and one that needs the daemon ends on `ui_sync`, the daemon's barrier
- * (SYNC). The client's clock moves only by `ui_clock_*`; the daemon's timed
- * work runs only by `ui_daemon_sweep`.
+ * Nothing here waits on a clock. The daemon is up when it says so (READY=1 on
+ * NOTIFY_SOCKET); a client's step ends when its command is answered, and one
+ * that needs the daemon ends on `ui_sync`, the daemon's barrier (SYNC). The
+ * daemon's wall clock is held at the instant the run names
+ * (OPENCHIME_HARNESS_WALL_MS), and each client's by `ui_clock_*`.
+ *
+ * Key frames are compared with goldens (`ui_check`): build/nightly-store/goldens/,
+ * restored from the nightly's artifact, each checked first against
+ * tests/nightly/data/goldens.manifest (`ui_goldens_ready`).
  */
 #ifndef OC_TEST_UI_DRIVER_H
 #define OC_TEST_UI_DRIVER_H
@@ -14,24 +20,27 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The daemon: test hooks on, alice (owner), bob and carol (members), its
- * writer's clock held at `wall_ms`. */
+#define UI_DAEMON_BIN "build/harness/openchimed"
+#define UI_CLIENT_BIN "build/harness/openchime-gui"
+#define UI_GOLDENS    "build/nightly-store/goldens"
+#define UI_MANIFEST   "tests/nightly/data/goldens.manifest"
+
+/* The daemon: development mode, its users from `users` (name:password:role,
+ * ...), its wall clock held at `wall_ms`, its data in a directory of its own.
+ * NULL when it did not say it was serving. */
 typedef struct ui_daemon ui_daemon;
-static inline ui_daemon *ui_daemon_start(const char *db_name, uint64_t wall_ms);
+static inline ui_daemon *ui_daemon_start(const char *users, uint64_t wall_ms);
 static inline int        ui_daemon_port(const ui_daemon *d);
-/* Step the daemon's clock and run its timed sweeps now. */
-static inline void       ui_daemon_advance(ui_daemon *d, uint64_t ms);
-static inline void       ui_daemon_sweep(ui_daemon *d);
 static inline void       ui_daemon_stop(ui_daemon *d);
 
-/* The settings a run chooses; a reference belongs to them. */
+/* The settings a run chooses; a golden belongs to them. */
 typedef struct { int dpi, w, h; const char *tz; const char *theme; int textsize; const char *motion; int density; } ui_settings;
 /* UI_DEFAULT, below: 96 DPI, 1120x820, UTC, dark, text size 1, motion "on" (as designed; "reduced", "system"), density 1 (cozy; 0 compact). */
 
-/* A client: the desktop build (build/openchime.exe), headless unless
- * OC_UI_VISIBLE=1, its clock held at `wall_ms`. NULL when it did not start
- * or did not present `token` (a different one may be asked for, to test a
- * refusal: `present` is what the client is given, `expect` what is accepted). */
+/* A client: the harness build of the Linux graphical client, headless unless
+ * OC_UI_VISIBLE=1 (which only a person sets), its clock held at `wall_ms`, its
+ * home a directory of its own. NULL when it did not start or did not present
+ * its token. */
 typedef struct ui_client ui_client;
 static inline ui_client *ui_client_start(const ui_settings *s, uint64_t wall_ms);
 static inline ui_client *ui_client_start_tokens(const ui_settings *s, uint64_t wall_ms, const char *present, const char *expect);
@@ -58,31 +67,37 @@ static inline uint8_t *ui_shot(ui_client *c, int *w, int *h);
 /* Whether the tree names `id`, and its name in `name`. */
 static inline int ui_tree_has(ui_client *c, const char *id, char *name, size_t cap);
 
-/* Compare the tree and the frame against tests/nightly/data/<test>/<step>@<tag>,
- * exactly. With OC_UI_UPDATE=1 the references are written instead. 0 equal;
- * -1 different or missing, saying which on stderr and leaving what was seen
- * under build/ui-out/. OC_UI_TRACE=1 prints each command and its answer. */
+/* Whether the goldens are there to compare with: every file the manifest
+ * names, with its hash, and nothing else. 0 ready; -1 not, saying why and
+ * that new goldens must be captured. In a baseline run, always 0: there is
+ * nothing yet to check. An OC_MODE that is neither mode, always -1. */
+static inline int ui_goldens_ready(void);
+/* The run's mode, from OC_MODE: `normal` (or unset) compares with the goldens;
+ * `baseline` writes them instead. 1 for a baseline run, 0 for a normal one,
+ * -1 for anything else, which is refused. */
+static inline int ui_baseline(void);
+/* Compare the tree and the frame with the goldens <test>/<step>, exactly.
+ * In a baseline run, they are written instead. 0 equal (or written); -1 different,
+ * saying which on stderr and leaving what was seen under build/ui-out/. */
 static inline int ui_check(ui_client *c, const char *test, const char *step, const ui_settings *s);
+/* A baseline run: print the manifest of the goldens written, for a person to look
+ * over and commit as tests/nightly/data/goldens.manifest. */
+static inline void ui_goldens_print_manifest(void);
 
 
 /* ---- the implementation, inlined: a test folder holds no helper .c ---- */
-#include "ocd/config.h"
-#include "ocs/clock.h"
-#include "ocd/dbwriter.h"
-#include "ocd/netloop.h"
 #include "ocw/protocol.h"
-#include "ocd/roles.h"
-#include "testsignin.h"
 #include "ocn/tls.h"
+#include "testenv.h"
+#include "testsignin.h"
 #include "spng.h"
+#include <mbedtls/sha256.h>
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
-#include <ifaddrs.h>
-#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
-#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -91,138 +106,141 @@ static inline int ui_check(ui_client *c, const char *test, const char *step, con
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
-/* The UI harness's driver (driver.h). */
-
-
 
 extern char **environ;
 
 static inline void mkdirs(const char *path);
 
-/* The address the client and the driver meet on: OC_UI_HOST when set; under
- * WSL, this machine's own address on its virtual network, which Windows
- * reaches directly (127.0.0.1 would go through WSL's forwarding of localhost,
- * which takes up a newly opened port only some time later); else 127.0.0.1. */
-static inline const char *ui_host(void) {
-    static char host[64];
-    if (host[0]) return host;
-    const char *e = getenv("OC_UI_HOST");
-    snprintf(host, sizeof host, "%s", e && *e ? e : "127.0.0.1");
-    if (e && *e) return host;
-    if (access("/proc/sys/fs/binfmt_misc/WSLInterop", F_OK) != 0) return host;
-    struct ifaddrs *ifs = NULL;
-    if (getifaddrs(&ifs) != 0) return host;
-    for (struct ifaddrs *i = ifs; i; i = i->ifa_next)
-        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !(i->ifa_flags & IFF_LOOPBACK) &&
-            (i->ifa_flags & IFF_UP)) {
-            inet_ntop(AF_INET, &((struct sockaddr_in *)i->ifa_addr)->sin_addr, host, sizeof host);
-            break;
-        }
-    freeifaddrs(ifs);
-    return host;
-}
+/* The address the clients and the daemon meet on: this machine's loopback. */
+static inline const char *ui_host(void) { return "127.0.0.1"; }
 
 static const ui_settings UI_DEFAULT = { 96, 1120, 820, "UTC", "dark", 1, "on", 1 };
 
 /* ---- the daemon ------------------------------------------------------------ */
 
 struct ui_daemon {
-    ocn_tls_server         srv;
-    ocd_dbwriter          *dbw;
-    pthread_t             th;
-    volatile sig_atomic_t stop;
-    ocd_netloop_view       view;
-    int                   exited, port;
-    uint8_t               fp[OCN_TLS_FINGERPRINT_LEN];
-    char                  mode_was[32], data_was[512];
-    int                   had_data;
+    pid_t   pid;
+    int     port;
+    uint8_t fp[OCN_TLS_FINGERPRINT_LEN];
+    char    dir[256];
 };
 
-static inline void *ui_loop(void *p) {
-    ui_daemon *d = p;
-    ocd_netloop_run_ex(0, &d->srv, d->dbw, &d->stop, &d->view);
-    __atomic_store_n(&d->exited, 1, __ATOMIC_RELEASE);
-    return NULL;
+/* A datagram socket at `path` for the daemon's readiness word: its descriptor, or -1. */
+static inline int ui_notify_socket(const char *path) {
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof a.sun_path) return -1;
+    memcpy(a.sun_path, path, strlen(path));
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) { close(fd); return -1; }
+    return fd;
 }
 
-static inline ui_daemon *ui_daemon_start(const char *db_name, uint64_t wall_ms) {
+/* Until the daemon says it is serving: 1; or until it ends without saying so:
+ * 0. Blocked on both at once, for as long as it takes, with no timer. */
+static inline int ui_wait_ready(int nfd, pid_t pid) {
+    int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+    int ready = 0;
+    for (;;) {
+        struct pollfd p[2] = { { nfd, POLLIN, 0 }, { pfd, POLLIN, 0 } };
+        if (poll(p, pfd >= 0 ? 2 : 1, -1) < 0) { if (errno == EINTR) continue; break; }
+        if (p[0].revents & POLLIN) {
+            char msg[256];
+            ssize_t n = recv(nfd, msg, sizeof msg - 1, 0);
+            if (n > 0) { msg[n] = '\0'; if (strstr(msg, "READY=1")) { ready = 1; break; } }
+            continue;
+        }
+        if (pfd >= 0 && p[1].revents) break;
+    }
+    if (pfd >= 0) close(pfd);
+    return ready;
+}
+
+/* The certificate the daemon presents, as a client first meets it: its
+ * fingerprint, which every connection after pins. */
+static inline int ui_daemon_pin(ui_daemon *d) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)d->port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) != 0) { if (fd >= 0) close(fd); return -1; }
+    ocn_tls_client cli; ocn_tls_conn conn;
+    if (ocn_tls_client_init_ex(&cli, NULL, NULL) != 0) { close(fd); return -1; }
+    int rc = -1;
+    if (ocn_tls_conn_init(&conn, &cli.conf, fd) == 0) {
+        ocn_tls_status st;
+        do st = ocn_tls_handshake(&conn); while (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE);
+        if (st == OCN_TLS_OK && ocn_tls_peer_fingerprint(&conn, d->fp) == 0) rc = 0;
+        ocn_tls_conn_free(&conn);
+    }
+    ocn_tls_client_free(&cli);
+    close(fd);
+    return rc;
+}
+
+static inline ui_daemon *ui_daemon_start(const char *users, uint64_t wall_ms) {
+    char bin[1024];
+    if (!oc_test_tree_path(UI_DAEMON_BIN, bin, sizeof bin) || access(bin, X_OK) != 0) {
+        fprintf(stderr, "ui: no %s (make build builds it)\n", UI_DAEMON_BIN);
+        return NULL;
+    }
     ui_daemon *d = calloc(1, sizeof *d);
     if (!d) return NULL;
-    const char *was = getenv("OPENCHIME_MODE");
-    snprintf(d->mode_was, sizeof d->mode_was, "%s", was ? was : "");
-    setenv("OPENCHIME_MODE", "development", 1);
-    setenv("OPENCHIME_DEV_TEST_HOOKS", "on", 1);          /* the SYNC barrier */
-    /* Its own data directory, empty: blobs, identity, certificate. */
-    const char *dw = getenv("OPENCHIME_DATA_DIR");
-    d->had_data = dw != NULL;
-    snprintf(d->data_was, sizeof d->data_was, "%s", dw ? dw : "");
-    char cwd[256], data[512];
-    if (!getcwd(cwd, sizeof cwd)) { free(d); return NULL; }
-    snprintf(data, sizeof data, "%s/build/ui-out/%s.data/", cwd, db_name);
-    char rm[600];
-    snprintf(rm, sizeof rm, "rm -rf '%s'", data);
-    if (system(rm) != 0) { free(d); return NULL; }
-    mkdirs(data);
-    setenv("OPENCHIME_DATA_DIR", data, 1);
-    /* Named, so the screen does not show the address the run meets on. */
-    setenv("OPENCHIME_WORKSPACE_NAME", "Harness", 1);
-    char err[160];
-    if (ocd_config_load(err, sizeof err) != 0) { fprintf(stderr, "ui: config: %s\n", err); free(d); return NULL; }
-    if (ocn_tls_server_init(&d->srv, NULL, NULL) != 0) { free(d); return NULL; }
-    char path[512];
-    snprintf(path, sizeof path, "build/ui-out/%s", db_name);
-    mkdir("build/ui-out", 0755);
-    unlink(path);
-    char side[560];
-    snprintf(side, sizeof side, "%s-wal", path); unlink(side);
-    snprintf(side, sizeof side, "%s-shm", path); unlink(side);
-    if (wall_ms) ocs_clock_hold_wall(wall_ms);   /* the dates the writer stamps; timers keep real time */
-    d->dbw = ocd_dbwriter_start(path);
-    if (!d->dbw) { ocn_tls_server_free(&d->srv); free(d); return NULL; }
-    ocd_dbwriter_seam_set_pw_mem(d->dbw, 2048);
-    if (!ocd_dbwriter_register_local(d->dbw, "alice", "pw-alice", OCW_ROLE_OWNER, 2048) ||
-        !ocd_dbwriter_register_local(d->dbw, "bob", "pw-bob", OCW_ROLE_MEMBER, 2048) ||
-        !ocd_dbwriter_register_local(d->dbw, "carol", "pw-carol", OCW_ROLE_MEMBER, 2048)) {
+    if (oc_test_mkdtemp("ui-daemon", d->dir, sizeof d->dir) != 0) { free(d); return NULL; }
+    char data[400], notify[400], log[400], port_s[16], hport_s[16], wall_s[32];
+    snprintf(data, sizeof data, "%s/data", d->dir);
+    snprintf(notify, sizeof notify, "%s/notify", d->dir);
+    snprintf(log, sizeof log, "%s/daemon.log", d->dir);
+    mkdir(data, 0700);
+    d->port = oc_test_free_port();
+    snprintf(port_s, sizeof port_s, "%d", d->port);
+    snprintf(hport_s, sizeof hport_s, "%d", oc_test_free_port());
+    snprintf(wall_s, sizeof wall_s, "%llu", (unsigned long long)wall_ms);
+    int nfd = ui_notify_socket(notify);
+    if (nfd < 0) { ui_daemon_stop(d); return NULL; }
+    d->pid = fork();
+    if (d->pid == 0) {
+        setenv("NOTIFY_SOCKET", notify, 1);
+        setenv("OPENCHIME_DATA_DIR", data, 1);
+        setenv("OPENCHIME_PORT", port_s, 1);
+        setenv("OPENCHIME_HEALTH_PORT", hport_s, 1);
+        setenv("OPENCHIME_MODE", "development", 1);
+        setenv("OPENCHIME_DEV_LOOPBACK", "on", 1);
+        setenv("OPENCHIME_DEV_USERS", users, 1);
+        setenv("OPENCHIME_DEV_TEST_HOOKS", "on", 1);             /* the SYNC barrier */
+        setenv("OPENCHIME_HARNESS_WALL_MS", wall_s, 1);
+        /* Named, so the screen does not show the address the run meets on. */
+        setenv("OPENCHIME_WORKSPACE_NAME", "Harness", 1);
+        if (!freopen(log, "w", stdout) || !freopen(log, "a", stderr)) _exit(126);
+        execl(bin, bin, (char *)NULL);
+        _exit(127);
+    }
+    int ready = d->pid > 0 && ui_wait_ready(nfd, d->pid);
+    close(nfd);
+    if (!ready) {
+        fprintf(stderr, "ui: the daemon did not start; its log: %s\n", log);
+        if (d->pid > 0 && waitpid(d->pid, NULL, WNOHANG) == d->pid) d->pid = 0;
+        d->dir[0] = '\0';                      /* kept, for its log */
         ui_daemon_stop(d);
         return NULL;
     }
-    if (pthread_create(&d->th, NULL, ui_loop, d) != 0) { ocd_dbwriter_stop(d->dbw); ocn_tls_server_free(&d->srv); free(d); return NULL; }
-    /* Until the loop says which port it bound, or that it stopped: its own
-     * account, not a time. */
-    while (!__atomic_load_n(&d->view.proto_port, __ATOMIC_ACQUIRE) && !__atomic_load_n(&d->exited, __ATOMIC_ACQUIRE))
-        sched_yield();
-    d->port = __atomic_load_n(&d->view.proto_port, __ATOMIC_ACQUIRE);
-    if (!d->port || ocn_tls_server_fingerprint(&d->srv, d->fp) != 0) { ui_daemon_stop(d); return NULL; }
+    if (ui_daemon_pin(d) != 0) { fprintf(stderr, "ui: no certificate from the daemon\n"); ui_daemon_stop(d); return NULL; }
     return d;
 }
 
 static inline int ui_daemon_port(const ui_daemon *d) { return d ? d->port : 0; }
 
-/* The daemon's dates `ms` further on (the wall clock, held at the start). */
-static inline void ui_daemon_advance(ui_daemon *d, uint64_t ms) {
-    (void)d;
-    if (ocs_clock_held()) ocs_clock_advance(ms);
-    else ocs_clock_hold_wall(ocs_clock_wall_ms() + ms);
-}
-static inline void ui_daemon_sweep(ui_daemon *d) { if (d && d->dbw) ocd_dbwriter_sweep_now(d->dbw); }
-
 static inline void ui_daemon_stop(ui_daemon *d) {
     if (!d) return;
-    if (d->port) {
-        __atomic_store_n(&d->stop, 1, __ATOMIC_RELEASE);
-        pthread_join(d->th, NULL);
-    }
-    if (d->dbw) ocd_dbwriter_stop(d->dbw);
-    ocn_tls_server_free(&d->srv);
-    ocs_clock_release();
-    unsetenv("OPENCHIME_DEV_TEST_HOOKS");
-    unsetenv("OPENCHIME_WORKSPACE_NAME");
-    if (d->had_data) setenv("OPENCHIME_DATA_DIR", d->data_was, 1); else unsetenv("OPENCHIME_DATA_DIR");
-    if (d->mode_was[0]) setenv("OPENCHIME_MODE", d->mode_was, 1); else unsetenv("OPENCHIME_MODE");
-    char err[160];
-    ocd_config_load(err, sizeof err);
+    if (d->pid > 0) { kill(d->pid, SIGTERM); waitpid(d->pid, NULL, 0); }
+    if (d->dir[0]) oc_test_rmtree(d->dir);
     free(d);
 }
 
@@ -235,6 +253,7 @@ struct ui_client {
     size_t   rlen;
     uint64_t frame;
     int      gone;
+    char     home[256];
 };
 
 static inline int send_all(int fd, const char *s, size_t n) {
@@ -297,10 +316,27 @@ static inline ui_client *ui_client_start_tokens(const ui_settings *s, uint64_t w
     snprintf(port, sizeof port, "%d", ntohs(a.sin_port));
     const char *vis = getenv("OC_UI_VISIBLE");
     int visible = vis && !strcmp(vis, "1");
-    char *argv[10] = { "build/openchime.exe", "--harness", port, "--harness-token", (char *)present,
+    char bin[1024];
+    if (!oc_test_tree_path(UI_CLIENT_BIN, bin, sizeof bin) || access(bin, X_OK) != 0) {
+        fprintf(stderr, "ui: no %s (make build builds it)\n", UI_CLIENT_BIN);
+        ui_client_stop(c);
+        return NULL;
+    }
+    char *argv[10] = { bin, "--harness", port, "--harness-token", (char *)present,
                        "--harness-host", (char *)ui_host(), NULL, NULL, NULL };
     if (!visible) argv[7] = "--harness-headless";
-    if (posix_spawn(&c->pid, argv[0], NULL, NULL, argv, environ) != 0) { c->pid = 0; ui_client_stop(c); return NULL; }
+    /* A home of its own, so two clients share nothing of a desktop's: no data
+     * directory, no configuration, no runtime directory. */
+    if (oc_test_mkdtemp("ui-client", c->home, sizeof c->home) != 0) { ui_client_stop(c); return NULL; }
+    char e_home[400], e_data[400], e_conf[400], e_cache[400], e_run[400];
+    snprintf(e_home, sizeof e_home, "HOME=%s", c->home);
+    snprintf(e_data, sizeof e_data, "XDG_DATA_HOME=%s/data", c->home);
+    snprintf(e_conf, sizeof e_conf, "XDG_CONFIG_HOME=%s/config", c->home);
+    snprintf(e_cache, sizeof e_cache, "XDG_CACHE_HOME=%s/cache", c->home);
+    snprintf(e_run, sizeof e_run, "XDG_RUNTIME_DIR=%s", c->home);
+    char *envp[] = { e_home, e_data, e_conf, e_cache, e_run, "PATH=/usr/bin:/bin", "LANG=C.UTF-8", NULL };
+    /* Shown to a person (OC_UI_VISIBLE=1, theirs alone to set), it needs their display. */
+    if (posix_spawn(&c->pid, argv[0], NULL, NULL, argv, visible ? environ : envp) != 0) { c->pid = 0; ui_client_stop(c); return NULL; }
     c->pidfd = (int)syscall(SYS_pidfd_open, c->pid, 0);
     /* The client's connection, or its end: whichever comes. */
     struct pollfd pf[2] = { { c->lfd, POLLIN, 0 }, { c->pidfd, POLLIN, 0 } };
@@ -358,6 +394,7 @@ static inline void ui_client_stop(ui_client *c) {
     }
     client_reap(c);
     if (c->lfd >= 0) close(c->lfd);
+    if (c->home[0]) oc_test_rmtree(c->home);
     free(c);
 }
 
@@ -506,23 +543,7 @@ static inline uint8_t *ui_shot(ui_client *c, int *w, int *h) {
     return px;
 }
 
-/* ---- references ------------------------------------------------------------- */
-
-static inline void ref_path(char *out, size_t cap, const char *root, const char *test, const char *step,
-                     const ui_settings *s, const char *ext) {
-    int moved = s->motion && strcmp(s->motion, "on") != 0;
-    int n = snprintf(out, cap, "%s/", root);
-    if (n < 0 || (size_t)n >= cap) return;
-    snprintf(out + n, cap - (size_t)n, "%s/%s_%ddpi_%dx%d_%s_%s_t%d%s%s%s.%s", test, step, s->dpi, s->w, s->h,
-             s->theme, s->tz, s->textsize, moved ? "_motion_" : "", moved ? s->motion : "",
-             s->density ? "" : "_compact", ext);
-    /* The name below the root as the tree names files (STRUCTURE.md §5):
-     * lowercase, `_` for a step's or a zone's hyphen. */
-    for (char *q = out + n; *q; q++) {
-        if (*q == '-') *q = '_';
-        else if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
-    }
-}
+/* ---- files and frames ----------------------------------------------------- */
 
 static inline void mkdirs(const char *path) {
     char p[600];
@@ -586,27 +607,142 @@ static inline uint8_t *png_read(const char *path, int *w, int *h) {
     return px;
 }
 
+/* ---- goldens ------------------------------------------------------------------ */
+
+static inline int ui_baseline(void) {
+    const char *m = getenv("OC_MODE");
+    if (!m || !*m || !strcmp(m, "normal")) return 0;
+    if (!strcmp(m, "baseline")) return 1;
+    return -1;
+}
+
+static inline void ref_path(char *out, size_t cap, const char *root, const char *test, const char *step,
+                     const ui_settings *s, const char *ext) {
+    int moved = s->motion && strcmp(s->motion, "on") != 0;
+    int n = snprintf(out, cap, "%s/", root);
+    if (n < 0 || (size_t)n >= cap) return;
+    snprintf(out + n, cap - (size_t)n, "%s/%s_%ddpi_%dx%d_%s_%s_t%d%s%s%s.%s", test, step, s->dpi, s->w, s->h,
+             s->theme, s->tz, s->textsize, moved ? "_motion_" : "", moved ? s->motion : "",
+             s->density ? "" : "_compact", ext);
+    /* The name below the root as the tree names files (STRUCTURE.md §5):
+     * lowercase, `_` for a step's or a zone's hyphen. */
+    for (char *q = out + n; *q; q++) {
+        if (*q == '-') *q = '_';
+        else if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
+    }
+}
+
+/* A file's SHA-256, as 64 hex digits. 0, or -1 when it cannot be read. */
+static inline int ui_sha256_file(const char *path, char hex[65]) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    mbedtls_sha256_starts(&ctx, 0);
+    unsigned char buf[65536], sum[32];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) mbedtls_sha256_update(&ctx, buf, n);
+    int bad = ferror(f);
+    fclose(f);
+    mbedtls_sha256_finish(&ctx, sum);
+    mbedtls_sha256_free(&ctx);
+    if (bad) return -1;
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", sum[i]);
+    return 0;
+}
+
+/* Every file under `root`, as paths below it, sorted: how many, into `out`. */
+static inline int ui_list_files(const char *root, const char *rel, char (*out)[256], int cap, int n) {
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s%s%s", root, rel[0] ? "/" : "", rel);
+    DIR *dp = opendir(dir);
+    if (!dp) return n;
+    struct dirent *e;
+    while ((e = readdir(dp)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        char sub[256], full[900];
+        snprintf(sub, sizeof sub, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
+        snprintf(full, sizeof full, "%s/%s", root, sub);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) n = ui_list_files(root, sub, out, cap, n);
+        else if (n < cap) snprintf(out[n++], 256, "%s", sub);
+    }
+    closedir(dp);
+    return n;
+}
+
+static inline int ui_cmp_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+
+static inline void ui_goldens_refuse(const char *why) {
+    fprintf(stderr,
+            "ui: the goldens cannot be used: %s.\n"
+            "ui: new goldens must be captured: OC_MODE=baseline make nightly, look over the frames it\n"
+            "ui: writes under %s/, and commit the manifest it prints as %s.\n",
+            why, UI_GOLDENS, UI_MANIFEST);
+}
+
+static inline int ui_goldens_ready(void) {
+    int mode = ui_baseline();
+    if (mode < 0) { fprintf(stderr, "ui: OC_MODE is \"%s\": it is normal (compare with the goldens) or baseline (write them)\n", getenv("OC_MODE")); return -1; }
+    if (mode) return 0;
+    size_t n = 0;
+    char *man = read_file(UI_MANIFEST, &n);
+    if (!man) { ui_goldens_refuse("no manifest, " UI_MANIFEST); return -1; }
+    static char have[512][256];
+    int nh = ui_list_files(UI_GOLDENS, "", have, 512, 0);
+    qsort(have, (size_t)nh, sizeof have[0], ui_cmp_name);
+    int listed = 0, rc = 0;
+    char why[1400];
+    for (char *line = strtok(man, "\n"); line && !rc; line = strtok(NULL, "\n")) {
+        char want[65], name[256];
+        if (line[0] == '#' || !line[0]) continue;
+        if (sscanf(line, "%64s %255s", want, name) != 2) { snprintf(why, sizeof why, "a manifest line is not \"<sha256> <name>\": %.80s", line); rc = -1; break; }
+        listed++;
+        char path[600], got[65];
+        snprintf(path, sizeof path, "%s/%s", UI_GOLDENS, name);
+        if (ui_sha256_file(path, got) != 0) { snprintf(why, sizeof why, "%s is missing", path); rc = -1; }
+        else if (strcmp(got, want) != 0) { snprintf(why, sizeof why, "%s is not the golden the manifest names", path); rc = -1; }
+    }
+    if (!rc && listed == 0) { snprintf(why, sizeof why, "the manifest names no golden"); rc = -1; }
+    if (!rc && nh != listed) { snprintf(why, sizeof why, "%s holds %d files and the manifest names %d", UI_GOLDENS, nh, listed); rc = -1; }
+    free(man);
+    if (rc) ui_goldens_refuse(why);
+    return rc;
+}
+
+static inline void ui_goldens_print_manifest(void) {
+    static char have[512][256];
+    int nh = ui_list_files(UI_GOLDENS, "", have, 512, 0);
+    qsort(have, (size_t)nh, sizeof have[0], ui_cmp_name);
+    printf("ui: the goldens' manifest, for %s:\n", UI_MANIFEST);
+    for (int i = 0; i < nh; i++) {
+        char path[600], hex[65];
+        snprintf(path, sizeof path, "%s/%s", UI_GOLDENS, have[i]);
+        if (ui_sha256_file(path, hex) == 0) printf("%s %s\n", hex, have[i]);
+    }
+}
+
 static inline int ui_check(ui_client *c, const char *test, const char *step, const ui_settings *s) {
-    const char *up = getenv("OC_UI_UPDATE");
-    int update = up && !strcmp(up, "1");
+    int record = ui_baseline() == 1;
     char *tree = ui_tree(c);
     int w = 0, h = 0;
     uint8_t *px = ui_shot(c, &w, &h);
     if (!tree || !px) { free(tree); free(px); fprintf(stderr, "ui: %s/%s: no tree or frame\n", test, step); return -1; }
     char rt[600], rp[600], ot[600], op[600];
-    ref_path(rt, sizeof rt, "tests/nightly/data", test, step, s, "tree.json");
-    ref_path(rp, sizeof rp, "tests/nightly/data", test, step, s, "png");
+    ref_path(rt, sizeof rt, UI_GOLDENS, test, step, s, "tree.json");
+    ref_path(rp, sizeof rp, UI_GOLDENS, test, step, s, "png");
     ref_path(ot, sizeof ot, "build/ui-out", test, step, s, "tree.json");
     ref_path(op, sizeof op, "build/ui-out", test, step, s, "png");
     int rc = 0;
-    if (update) {
+    if (record) {
         rc = write_file(rt, tree, strlen(tree)) || png_write(rp, px, w, h) ? -1 : 0;
     } else {
         size_t n = 0;
         char *want = read_file(rt, &n);
         int rw = 0, rh = 0;
         uint8_t *rpx = png_read(rp, &rw, &rh);
-        if (!want || !rpx) { fprintf(stderr, "ui: %s/%s: no reference %s\n", test, step, !want ? rt : rp); rc = -1; }
+        if (!want || !rpx) { fprintf(stderr, "ui: %s/%s: no golden %s\n", test, step, !want ? rt : rp); rc = -1; }
         else {
             if (strcmp(want, tree) != 0) { fprintf(stderr, "ui: %s/%s: the tree differs from %s\n", test, step, rt); rc = -1; }
             if (rw != w || rh != h || memcmp(rpx, px, (size_t)w * (size_t)h * 4u) != 0) {

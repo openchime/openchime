@@ -15,6 +15,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Only in the harness build (OC_HARNESS, tools/make/libs.mk): what ships has
+ * no driven mode. */
+#ifdef OC_HARNESS
+
 /* Connect to the driver at `host` (an IPv4 address, NULL for 127.0.0.1) on
  * `port` and introduce ourselves with `token`. 0, or -1 when it cannot be
  * reached. The client dials out: nothing listens in a driven client. */
@@ -28,15 +32,17 @@ int  ocg_harness_reply(const char *line, const void *bin, size_t bin_len);
 void ocg_harness_close(void);
 
 /* A parsed command: its members by name. Values are copied out. */
-typedef struct ocg_hcmd ocg_hcmd;
-ocg_hcmd *ocg_hcmd_parse(const char *json);
-void     ocg_hcmd_free(ocg_hcmd *c);
+typedef struct ocg_harness_cmd ocg_harness_cmd;
+ocg_harness_cmd *ocg_harness_cmd_parse(const char *json);
+void     ocg_harness_cmd_free(ocg_harness_cmd *c);
 /* A string member into `out`; 1 when present. */
-int      ocg_hcmd_str(const ocg_hcmd *c, const char *key, char *out, size_t cap);
+int      ocg_harness_cmd_str(const ocg_harness_cmd *c, const char *key, char *out, size_t cap);
 /* A number member; 1 when present. */
-int      ocg_hcmd_num(const ocg_hcmd *c, const char *key, double *out);
+int      ocg_harness_cmd_num(const ocg_harness_cmd *c, const char *key, double *out);
 
 /* `s` as the inside of a JSON string, into `out` (always terminated). */
-void     ocg_json_escape(const char *s, char *out, size_t cap);
+void     ocg_harness_json_escape(const char *s, char *out, size_t cap);
+
+#endif /* OC_HARNESS */
 
 #endif

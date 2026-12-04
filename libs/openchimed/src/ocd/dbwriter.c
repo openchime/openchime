@@ -582,7 +582,11 @@ static void push_result_done(ocd_dbwriter *w, ocd_dbres *r, uint64_t conn, int c
 
 uint32_t ocd_dbwriter_outstanding(ocd_dbwriter *w, uint64_t conn) {
     uint32_t n = 0;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     int hooks = ocd_config_get()->dev.test_hooks;
+#else
+    int hooks = 0;                  /* no harness in what ships: no barrier to count for */
+#endif
     pthread_mutex_lock(&w->mu);
     for (int i = 0; i < 256; i++)
         if (w->work[i].n && (w->work[i].conn == conn || w->work[i].conn == 0)) n += w->work[i].n;

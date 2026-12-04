@@ -667,6 +667,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     const ocd_config *cfg = ocd_config_get();
+#ifdef OC_HARNESS
+    /* The harness build: every time it stores and sends from one instant, so
+     * a driven run draws the same frames every time (TESTING.md, "The nightly suite"). */
+    if (cfg->dev.harness_wall_ms) ocs_clock_hold_wall(cfg->dev.harness_wall_ms);
+#endif
     if (cfg->mode == OCD_MODE_DEVELOPMENT)
         fprintf(stderr, "openchimed: DEVELOPMENT MODE: the OPENCHIME_DEV_* inputs are read; for a box of your own, never a deployment\n");
     else if (cfg->mode == OCD_MODE_DEMO)

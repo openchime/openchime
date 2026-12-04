@@ -2,10 +2,10 @@ name: nightly
 
 # The nightly suites (docs/details/TESTING.md): `make fuzzing`, every fuzzing
 # harness in a job of its own (an hour each night, ten minutes when started by
-# hand), each starting from the corpus the last night grew, and `make nightly`,
-# the nightly suite and then the test suite under ThreadSanitizer and under
-# AddressSanitizer and UndefinedBehaviorSanitizer, against
-# openchime/openchime's staging. It runs on that
+# hand), each starting from the corpus the last night grew, and the test suite
+# under ThreadSanitizer (`threads`) and under AddressSanitizer and
+# UndefinedBehaviorSanitizer (`memory`), a job each; and `make nightly`, the
+# conversation proof against its goldens; against openchime/openchime's staging. It runs on that
 # public repository's free runners and nowhere else, and it gates nothing.
 #
 # Everything a public repository's run produces is public: its logs, its
@@ -25,6 +25,12 @@ on:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'normal: every suite, the key frames compared with the goldens; baseline: the nightly suite alone, capturing new goldens'
+        type: choice
+        options: [normal, baseline]
+        default: normal
 
 permissions:
   contents: read
@@ -35,7 +41,8 @@ env:
 
 jobs:
   harnesses:
-    if: github.repository == 'openchime/openchime'
+    # A baseline run captures goldens and nothing else.
+    if: github.repository == 'openchime/openchime' && inputs.mode != 'baseline'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -48,15 +55,16 @@ jobs:
       - name: List the harnesses
         id: list
         run: |
-          # Every harness, as tools/make/tests.mk finds them: one job each below.
-          list=$(for f in tests/fuzzing/*.c libs/*/tests/fuzzing/*.c; do
-                   if [ -f "$f" ]; then basename "$f" .c; fi
-                 done | sort | jq -Rcn '[inputs]')
+          # Every harness, as tools/make/tests.mk finds them, and the two
+          # sanitizer passes: one job each below.
+          list=$( (for f in tests/fuzzing/*.c libs/*/tests/fuzzing/*.c; do
+                     if [ -f "$f" ]; then basename "$f" .c; fi
+                   done | sort; echo threads; echo memory) | jq -Rcn '[inputs]')
           echo "list=$list" >> "$GITHUB_OUTPUT"
 
   fuzzing:
     needs: harnesses
-    if: github.repository == 'openchime/openchime'
+    if: github.repository == 'openchime/openchime' && inputs.mode != 'baseline'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -70,6 +78,9 @@ jobs:
     env:
       MINUTES: ${{ github.event_name == 'schedule' && '60' || '10' }}
       HARNESS: ${{ matrix.harness }}
+      # A sanitizer pass keeps its own store name, so its history carries on.
+      JOB: ${{ (matrix.harness == 'threads' || matrix.harness == 'memory') && matrix.harness || format('fuzzing-{0}', matrix.harness) }}
+      SANITIZER: ${{ (matrix.harness == 'threads' || matrix.harness == 'memory') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         timeout-minutes: 5
@@ -79,18 +90,26 @@ jobs:
         timeout-minutes: 15
         run: |
           # apt: libclang-rt-18-dev (libFuzzer and the sanitizers' runtimes for the image's clang), nasm for libvpx and age (sealing the findings) are
+          # not on the runner image; a sanitizer pass builds the test suite, so it needs what make build does (as test.yml).
           tools/build/apt.sh libclang-rt-18-dev nasm age
+          if [ -n "$SANITIZER" ]; then
+            tools/build/apt.sh bzip2 xz-utils libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev \
+              libsecret-1-dev libpipewire-0.3-dev fonts-dejavu-core cmake \
+              libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
+              libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
+          fi
       - name: Restore the store
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-        run: tools/nightly/restore.sh "fuzzing-$HARNESS" build/nightly-store
+        run: tools/nightly/restore.sh "$JOB" build/nightly-store
       - name: make fuzzing
         timeout-minutes: 100
         run: make fuzzing MINUTES="$MINUTES" HARNESS="$HARNESS"
       - name: Seal the findings
         run: tools/nightly/seal.sh build/nightly-store "$HARNESS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: env.SANITIZER == ''
         timeout-minutes: 10
         with:
           name: nightly-corpus-${{ matrix.harness }}
@@ -100,14 +119,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         timeout-minutes: 10
         with:
-          name: nightly-history-fuzzing-${{ matrix.harness }}
+          name: nightly-history-${{ env.JOB }}
           path: build/nightly-store/history
           retention-days: 90
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         timeout-minutes: 10
         with:
-          name: nightly-sealed-fuzzing-${{ matrix.harness }}
+          name: nightly-sealed-${{ env.JOB }}
           path: build/nightly-store/sealed
           retention-days: 90
           if-no-files-found: error
@@ -115,7 +134,10 @@ jobs:
   nightly:
     if: github.repository == 'openchime/openchime'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 60
+    env:
+      # normal: compare with the goldens; baseline: capture them (TESTING.md §2.2c).
+      OC_MODE: ${{ inputs.mode || 'normal' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         timeout-minutes: 5
@@ -124,44 +146,42 @@ jobs:
       - name: Install the tools
         timeout-minutes: 20
         run: |
-          # apt: what make build needs (as test.yml), libclang-rt-18-dev (ThreadSanitizer's runtime) and age (sealing the findings)
-          tools/build/apt.sh bzip2 nasm xz-utils age ffmpeg libclang-rt-18-dev \
+          # apt: what make build needs (as test.yml); the clients run headless, so no display.
+          tools/build/apt.sh bzip2 nasm xz-utils \
             libfreetype-dev libharfbuzz-dev libfontconfig-dev libglib2.0-dev libsecret-1-dev libpipewire-0.3-dev \
-            fonts-dejavu-core dbus pipewire wireplumber cmake \
+            fonts-dejavu-core cmake \
             libx11-dev libxext-dev libxcursor-dev libxfixes-dev libxi-dev libxrandr-dev libxss-dev \
             libwayland-dev libxkbcommon-dev libegl-dev libgl-dev libdecor-0-dev
-      - name: Restore the store
+      # The goldens the key frames are compared with: the set the last passing
+      # night verified. None, and the night fails here, saying they must be
+      # captured (tests/nightly/driver.h); the manifest in the tree is checked
+      # against them before any program starts.
+      - name: Restore the goldens
+        if: env.OC_MODE == 'normal'
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-        run: tools/nightly/restore.sh threads build/nightly-store
+        run: tools/nightly/restore.sh goldens build/nightly-store
       - name: make nightly
-        timeout-minutes: 200
+        timeout-minutes: 45
         run: make nightly
-      - name: Seal the findings
-        if: always()
-        run: tools/nightly/seal.sh build/nightly-store threads && tools/nightly/seal.sh build/nightly-store memory
+      # Passing, the goldens it verified are kept alive for the next 90 days; a
+      # baseline run's are the new ones, its manifest printed in the log above,
+      # for a person to look over and commit.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        if: always()
+        if: success()
         timeout-minutes: 10
         with:
-          name: nightly-history-threads
-          path: build/nightly-store/history
+          name: nightly-goldens
+          path: build/nightly-store/goldens
           retention-days: 90
           if-no-files-found: error
+      # Failing, what it drew instead, to compare by eye.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        if: always()
+        if: failure()
         timeout-minutes: 10
         with:
-          name: nightly-sealed-threads
-          path: build/nightly-store/sealed/threads.age
-          retention-days: 90
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        if: always()
-        timeout-minutes: 10
-        with:
-          name: nightly-sealed-memory
-          path: build/nightly-store/sealed/memory.age
-          retention-days: 90
-          if-no-files-found: error
+          name: nightly-ui-out
+          path: build/ui-out
+          retention-days: 14
+          if-no-files-found: ignore

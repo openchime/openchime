@@ -1,5 +1,6 @@
 /* The test harness's line to its driver where there is a socket to dial
  * (harness.h): TCP to the driver, on this machine unless told otherwise. */
+#ifdef OC_HARNESS   /* the harness build only (harness.h) */
 #include "ocn/sock.h"       /* first: winsock2 before windows.h */
 #include "ocg/harness.h"
 
@@ -68,3 +69,4 @@ void ocg_harness_close(void) {
     if (g_hs >= 0) ocn_closesock(g_hs);
     g_hs = -1;
 }
+#endif /* OC_HARNESS */

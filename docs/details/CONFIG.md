@@ -240,7 +240,8 @@ Read by the daemon or a client only when `OPENCHIME_MODE=development` ([TESTING.
 | `OPENCHIME_DEV_FILE_PAGE` | `200` | How many files one LIST_FILES page carries, so a test sees a second page. Integer 1..200. |
 | `OPENCHIME_DEV_CALL_MAX` | `10` | The most people in one call, so a test can fill one. Integer 2..32. |
 | `OPENCHIME_DEV_LOOPBACK` | `off` | Listen on 127.0.0.1 only (the protocol, health and call-audio ports), as a development daemon run by hand does ([DEVELOPMENT.md](./DEVELOPMENT.md)), so it and its fixed passwords are not reachable from the network. `on` or `off`. |
-| `OPENCHIME_DEV_TEST_HOOKS` | `off` | Answer a test harness's SYNC barrier ([PROTOCOL.md](./PROTOCOL.md) §5.16s, [TESTING.md](./TESTING.md) "The UI harness"): every earlier frame of a connection done and sent. Off, SYNC is refused as unknown. `on` or `off`. |
+| `OPENCHIME_DEV_TEST_HOOKS` | `off` | The harness and test builds only ([TESTING.md](./TESTING.md) §2.2c); the daemon that ships has no such setting and refuses it. Answer a test harness's SYNC barrier ([PROTOCOL.md](./PROTOCOL.md) §5.16s): every earlier frame of a connection done and sent. Off, SYNC is refused as unknown. `on` or `off`. |
+| `OPENCHIME_HARNESS_WALL_MS` | `0` | The harness build only ([TESTING.md](./TESTING.md) §2.2c); the daemon that ships refuses it. Hold the wall clock at this instant, in milliseconds since 1970, so every time the daemon stores and sends is the same on every run; 0 lets it run. |
 | `OPENCHIME_DEV_SEND_RATE` | `30` | Messages one connection may send in 3 seconds; 0 is no cap, for a fixture that seeds many at once. Integer 0..1000000. |
 | `OPENCHIME_DEV_CONNS_PER_IP` | `1024` | Connections one address may hold; 0 is no cap, for a load test from one host. Integer 0..1000000. |
 | `OPENCHIME_DEV_AUDIO` | *(unset)* | Clients: `synthetic` audio devices, or `mic-denied`. |

@@ -143,9 +143,12 @@ the platform's own.
 
 **A submodule's public interface varies only by its target platform** (PFL #libraries):
 no build switch, and no presence or absence of other software, changes it. The
-one exception is the test seams: what a test drives the code through and the
-shipped code must not have ([WRITING-TESTS.md](./details/WRITING-TESTS.md) §3) is declared only under
-`OC_TEST_SEAMS`, which only the test builds set, and has `_seam` in its name.
+exceptions are what tests drive and the shipped code must not have. The test
+seams, what a test drives the code through ([WRITING-TESTS.md](./details/WRITING-TESTS.md) §3), are declared only under
+`OC_TEST_SEAMS`, which only the test builds set, and have `_seam` in their names.
+The harness, what the nightly suite drives a program through, is declared only
+under `OC_HARNESS`, which only the harness build sets, and has `_harness` in its
+names.
 
 ## 5. Names
 
@@ -188,7 +191,7 @@ Each suite is one make command ([MAKE.md](MAKE.md)):
 | Suite | Command | Runs |
 |---|---|---|
 | test | `make test` | before every push, and in the release-candidate |
-| nightly | `make nightly` | once a night: slow, real-media and end-to-end suites, and the test suites under ThreadSanitizer and under AddressSanitizer and UndefinedBehaviorSanitizer |
+| nightly | `make nightly` | once a night: the conversation proof, the harness builds of the daemon and the graphical client driven as programs against golden frames |
 | fuzzing | `make fuzzing` | in CI, for 10 minutes or for 1 hour a harness; by hand, for 1 minute: coverage-guided fuzzing |
 
 Test placement is separate (PFL #src.tests.separate): tests are in a `tests/` directory,

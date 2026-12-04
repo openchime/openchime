@@ -236,8 +236,10 @@ static void own_toast_show(const char *title, const char *body,
 }
 
 /* This component's state, as the other components reach it. */
+#ifdef OC_HARNESS
 int  ocg_notify_harness(void) { return g_harness; }
 void ocg_notify_harness_set(int on) { g_harness = on; }
+#endif
 uint64_t ocg_notify_last_notify_ws(void) { return g_last_notify_ws; }
 void     ocg_notify_last_notify_ws_set(uint64_t ws) { g_last_notify_ws = ws; }
 uint64_t ocg_notify_last_notify_cid(void) { return g_last_notify_cid; }

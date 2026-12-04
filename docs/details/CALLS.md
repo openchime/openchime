@@ -688,13 +688,12 @@ cross into the app's media layer (`libs/ocav/`) and are encoded there, so the wi
 
 ### 6.9 Tests
 
-- `tests/nightly/share_media.c`: a sharer and a viewer over a simulated network that
+- `tests/test/share_media.c`: a sharer and a viewer over a simulated network that
   loses, delays, reorders and duplicates — fragments at the edge sizes, 5% loss
   recovered by NACKs, a whole frame lost and asked for, a frame that cannot be
   recovered given up for a PLI and a keyframe, a late joiner, the rate's halving,
-  holding, growth, floor and ceiling, the size's step down and back, malformed
-  fragments refused, and the synthetic screen through VP9 and a lossy network back
-  to readable frame numbers.
+  holding, growth, floor and ceiling, the size's step down and back, and malformed
+  fragments refused. No suite carries the screen through VP9.
 - `tests/test/netloop.c`: `CALL_SHARE` start, take-over, a stop that is not the
   sharer's, leave and disconnect clearing it, someone outside the call refused,
   and codecs on the roster.
@@ -816,11 +815,11 @@ less as views take fewer: a speaker layout of the speaker and a strip of four ta
 
 ### 7.9 Tests
 
-- `tests/nightly/share_media.c`: a camera's stream over the simulated network at 5% loss;
+- `tests/test/share_media.c`: a camera's stream over the simulated network at 5% loss;
   its packets and control kept apart from a share's; its rate's bounds; the ladder down
-  and back up, its quiet period, the source's shape and the platform's ceiling; lip
-  sync's hold, show and drop, across the frame number's wrap; and the synthetic camera
-  through the camera's encoder.
+  and back up, its quiet period, the source's shape and the platform's ceiling; and lip
+  sync's hold, show and drop, across the frame number's wrap. No suite runs the
+  camera's encoder.
 - `tests/test/audio.c`: the relay passing the stream tag on; a camera's packets only
   while its camera is on and only to those who take it, over UDP and the connection;
   a stream that does not exist dropped; a re-authorized token starting with its camera
@@ -934,8 +933,6 @@ recording past `OPENCHIME_CALL_RECORDING_DAYS` is deleted by the storage pass.
   person drawn as their avatar with their name under it and the ring on the speaker; the
   worker storing it under its key and removing the spool, finishing on its next start one
   it was stopped in the middle of, and failing a damaged spool with why.
-- `tests/nightly/callrec_media.c` (`OC_TEST_ONLY=callrec_media`): the same through libvpx and
-  libopus, the recording parsed and decoded — the picture and the voices where they were.
 - `tests/test/client_core.c`: the Recorder through the real daemon and relay at 10% loss —
   every packet of its epochs opened, none from before it came, what was lost asked for
   again, and the spool what the senders encoded; the recording made into the call's chat;

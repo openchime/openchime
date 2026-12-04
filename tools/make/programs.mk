@@ -56,6 +56,10 @@ endef
 $(eval $(call oc_link_rule,build/openchimed,host,openchimed,ocd,$(DAEMON_LINK),$(HOST_LIBS),$(HOST_LIBS) $(LINUX_SYS)))
 $(eval $(call oc_link_rule,build/openchime-tui,host,octui,ocui,$(TUI_LINK),$(HOST_LIBS),$(HOST_LIBS) $$(LINUX_PKG_LIBS) $(LINUX_SYS)))
 $(eval $(call oc_link_rule,build/openchime-gui,host,ocgui,ocg,$(GUI_LINK),$(HOST_LIBS) $(SDL3_LINUX)/lib/libSDL3.a,$(HOST_LIBS) $(SDL3_LINUX)/lib/libSDL3.a $$(LINUX_PKG_LIBS) $(LINUX_SYS)))
+# The harness copies (tools/make/libs.mk, the harness flavour): the same
+# programs with the test harness in, which the nightly suite drives.
+$(eval $(call oc_link_rule,build/harness/openchimed,harness,openchimed,ocd,$(DAEMON_LINK),$(HOST_LIBS),$(HOST_LIBS) $(LINUX_SYS)))
+$(eval $(call oc_link_rule,build/harness/openchime-gui,harness,ocgui,ocg,$(GUI_LINK),$(HOST_LIBS) $(SDL3_LINUX)/lib/libSDL3.a,$(HOST_LIBS) $(SDL3_LINUX)/lib/libSDL3.a $$(LINUX_PKG_LIBS) $(LINUX_SYS)))
 
 # --- The daemon's data -------------------------------------------------------------------
 # Read-aloud's voice and pronunciation data and voice input's recognizer,
@@ -77,7 +81,7 @@ build/stt/manifest: build/openchimed $(STT_DATA)
 build-daemon: build/openchimed build/tts/manifest build/stt/manifest
 build-tui: build/openchime-tui build/openchime-tui.exe
 build-gui: build/openchime-gui build/openchime.exe
-build: build-daemon build-tui build-gui build-web
+build: build-daemon build-tui build-gui build-web build/harness/openchimed build/harness/openchime-gui
 	@tools/build/tested_tree.sh record built
 
 # --- The manual harnesses' programs ------------------------------------------------------

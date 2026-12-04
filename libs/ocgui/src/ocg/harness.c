@@ -1,5 +1,6 @@
 /* The test harness's commands (harness.h): the JSON a line carries. The line
  * itself is the platform's (harness.<platform>.c). */
+#ifdef OC_HARNESS   /* the harness build only (harness.h) */
 #include "ocg/harness.h"
 
 #include <stdio.h>
@@ -13,25 +14,25 @@
 
 /* ---- the command's JSON ---------------------------------------------------- */
 
-struct ocg_hcmd {
+struct ocg_harness_cmd {
     char      *js;
     jsmntok_t  t[96];
     int        n;
 };
 
-ocg_hcmd *ocg_hcmd_parse(const char *json) {
-    ocg_hcmd *c = calloc(1, sizeof *c);
+ocg_harness_cmd *ocg_harness_cmd_parse(const char *json) {
+    ocg_harness_cmd *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     c->js = strdup(json ? json : "");
     if (!c->js) { free(c); return NULL; }
     jsmn_parser p;
     jsmn_init(&p);
     c->n = jsmn_parse(&p, c->js, strlen(c->js), c->t, 96);
-    if (c->n < 1 || c->t[0].type != JSMN_OBJECT) { ocg_hcmd_free(c); return NULL; }
+    if (c->n < 1 || c->t[0].type != JSMN_OBJECT) { ocg_harness_cmd_free(c); return NULL; }
     return c;
 }
 
-void ocg_hcmd_free(ocg_hcmd *c) {
+void ocg_harness_cmd_free(ocg_harness_cmd *c) {
     if (!c) return;
     free(c->js);
     free(c);
@@ -39,7 +40,7 @@ void ocg_hcmd_free(ocg_hcmd *c) {
 
 /* The value token of top-level member `key`, or -1. Members are flat: every
  * command's values are strings and numbers. */
-static int hc_find(const ocg_hcmd *c, const char *key) {
+static int hc_find(const ocg_harness_cmd *c, const char *key) {
     size_t kl = strlen(key);
     for (int i = 1; i + 1 < c->n; i += 2) {
         const jsmntok_t *k = &c->t[i];
@@ -50,7 +51,7 @@ static int hc_find(const ocg_hcmd *c, const char *key) {
     return -1;
 }
 
-int ocg_hcmd_str(const ocg_hcmd *c, const char *key, char *out, size_t cap) {
+int ocg_harness_cmd_str(const ocg_harness_cmd *c, const char *key, char *out, size_t cap) {
     int i = c ? hc_find(c, key) : -1;
     if (i < 0 || !cap) return 0;
     const jsmntok_t *v = &c->t[i];
@@ -67,7 +68,7 @@ int ocg_hcmd_str(const ocg_hcmd *c, const char *key, char *out, size_t cap) {
     return 1;
 }
 
-int ocg_hcmd_num(const ocg_hcmd *c, const char *key, double *out) {
+int ocg_harness_cmd_num(const ocg_harness_cmd *c, const char *key, double *out) {
     int i = c ? hc_find(c, key) : -1;
     if (i < 0) return 0;
     char tmp[48];
@@ -82,7 +83,7 @@ int ocg_hcmd_num(const ocg_hcmd *c, const char *key, double *out) {
     return 1;
 }
 
-void ocg_json_escape(const char *s, char *out, size_t cap) {
+void ocg_harness_json_escape(const char *s, char *out, size_t cap) {
     size_t o = 0;
     for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p && o + 7 < cap; p++) {
         if (*p == '"' || *p == '\\') { out[o++] = '\\'; out[o++] = (char)*p; }
@@ -92,3 +93,4 @@ void ocg_json_escape(const char *s, char *out, size_t cap) {
     }
     out[o] = '\0';
 }
+#endif /* OC_HARNESS */

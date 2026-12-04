@@ -135,7 +135,12 @@ const ocd_cfg_row ocd_cfg_table[] = {
     INT("OPENCHIME_DEV_FILE_PAGE", OCD_CFG_DEV, G_DEV, "200", 1, (int64_t)OCW_MAX_FILE_LIST, "How many files one LIST_FILES page carries, so a test sees a second page.", file_page),
     INT("OPENCHIME_DEV_CALL_MAX", OCD_CFG_DEV, G_DEV, "10", 2, (int64_t)OCW_MAX_CALL_PARTICIPANTS, "The most people in one call, so a test can fill one.", call_max),
     BOOL("OPENCHIME_DEV_LOOPBACK", OCD_CFG_DEV, G_DEV, "off", "Listen on 127.0.0.1 only (the protocol, health and call-audio ports), as a development daemon run by hand sets it (TESTING.md §6), so it and its fixed passwords are not reachable from the network.", dev.loopback),
-    BOOL("OPENCHIME_DEV_TEST_HOOKS", OCD_CFG_DEV, G_DEV, "off", "Answer a test harness's SYNC barrier (PROTOCOL.md §5.16s, TESTING.md \"The UI harness\"): every earlier frame of a connection done and sent. Off, SYNC is refused as unknown.", dev.test_hooks),
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)   /* the test harness's barrier: never in what ships */
+    BOOL("OPENCHIME_DEV_TEST_HOOKS", OCD_CFG_DEV, G_DEV, "off", "Answer a test harness's SYNC barrier (PROTOCOL.md §5.16s, TESTING.md §2.2c): every earlier frame of a connection done and sent. Off, SYNC is refused as unknown.", dev.test_hooks),
+#endif
+#ifdef OC_HARNESS
+    U64("OPENCHIME_HARNESS_WALL_MS", OCD_CFG_DEV, G_DEV, "0", 0, INT64_MAX, "The harness build only: hold the wall clock at this instant (milliseconds since 1970), so every time the daemon stores and sends is the same on every run; 0 lets it run.", dev.harness_wall_ms),
+#endif
     INT("OPENCHIME_DEV_SEND_RATE", OCD_CFG_DEV, G_DEV, "30", 0, 1000000, "Messages one connection may send in 3 seconds; 0 is no cap, for a fixture that seeds many at once.", send_rate_max),
     INT("OPENCHIME_DEV_CONNS_PER_IP", OCD_CFG_DEV, G_DEV, "1024", 0, 1000000, "Connections one address may hold; 0 is no cap, for a load test from one host.", max_conns_per_ip),
     CLIENT("OPENCHIME_DEV_AUDIO", OCD_CFG_DEV, G_DEV, "Clients: `synthetic` audio devices, or `mic-denied`."),

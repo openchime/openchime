@@ -143,11 +143,11 @@ When the code under test has no seam, add one rather than wait for it:
 | The test | Suite |
 |---|---|
 | Any behaviour of the code, driven as above | `tests/test/` (`make test`, before every push) |
-| Real-time media through real devices and encoders, a call carrying real media, the end-to-end daemon process, the GUI and its frames, a model's output checked against a reference | `tests/nightly/` (`make nightly`) |
-| Coverage-guided input to a decoder or a state machine | `tests/fuzzing/` |
+| The programs as a person runs them: the harness builds of the daemon and the graphical client, driven through a session, their frames compared with goldens | `tests/nightly/` (`make nightly`, [TESTING.md](./TESTING.md) §2.2c) |
+| Coverage-guided input to a decoder or a state machine; the test suite under the sanitizers | `tests/fuzzing/` (`make fuzzing`) |
 
-A nightly test may run threads and real time, because that is what it is for;
-it still owns its state and still does not sleep where a step would do.
+A nightly test drives programs, so it waits on what they say -- a readiness
+word, a command's answer, the daemon's barrier -- and never on a time.
 
 ## 6. What the guard checks
 

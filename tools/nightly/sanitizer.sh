@@ -23,8 +23,8 @@
 # --bin replaces the binary with one of the caller's (the test's stand-in), which
 # is then run as it is.
 #
-# Needs: build/tests-tsan and build/tests-asan (make nightly), setarch, git, jq.
-# Run by: make nightly.
+# Needs: build/tests-tsan or build/tests-asan (make fuzzing builds the one it runs), setarch, git, jq.
+# Run by: make fuzzing HARNESS=threads and HARNESS=memory.
 set -uo pipefail
 standin=""
 if [ "${1:-}" = --bin ]; then standin=${2:?--bin takes a binary}; shift 2; fi

@@ -2,7 +2,7 @@
 # are in tools/make/, one file per concern; everything the build writes is
 # under build/ (docs/STRUCTURE.md §7).
 #
-#   make build        everything: the daemon, the clients, the test binaries, the harnesses
+#   make build        everything: the daemon, the clients, their harness copies, the test binaries, the harnesses
 #   make test         the test suite (it builds build/tests alone)
 #   make nightly      the nightly suite, then the test suites under ThreadSanitizer
 #                     and under AddressSanitizer and UndefinedBehaviorSanitizer

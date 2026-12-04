@@ -3841,7 +3841,7 @@ OpenChime services, or one central did not answer, gets
 **`RELEASE_NOTES_UNAVAILABLE` 3088**; the client then offers the notes page.
 New frames: no version bump.
 
-### 5.16s A test harness's barrier ([TESTING.md](./TESTING.md), "The UI harness")
+### 5.16s A test harness's barrier ([TESTING.md](./TESTING.md) §2.2c)
 
 A test that drives a client against a real daemon ends each step on the
 daemon's word that it has finished, never on a time.
@@ -3863,9 +3863,10 @@ next. Work the daemon starts on its own -- the timed sweeps a test runs with
 answered only once it is done. A second `SYNC` before the first is answered
 replaces it: only the later token is answered.
 
-It is answered only when the daemon's test hooks are on
-(`OPENCHIME_DEV_TEST_HOOKS`, a development setting, off by default, [CONFIG.md](./CONFIG.md));
-otherwise `SYNC` is a type the daemon does not know, and refused as one (§8).
+It is answered only by the harness and test builds of the daemon, with their
+test hooks on (`OPENCHIME_DEV_TEST_HOOKS`, off by default, [CONFIG.md](./CONFIG.md)); the
+daemon that ships has no such setting, and to it, as to a daemon with the hooks
+off, `SYNC` is a type it does not know, and refused as one (§8).
 Work done off the writer -- a link's preview, a push to a phone -- is not
 waited for.
 

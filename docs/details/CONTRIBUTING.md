@@ -299,15 +299,15 @@ texts it would include, to compare with what the build links.
 
 **Every network call retries a failed connection.** Every workflow sets `BASH_ENV` to `.github/net-retry.bash`, so every bash step, and every bash script it runs, gets it: `git`, `gh` and `ssh-keyscan` (GitHub); `skopeo`, `docker`, `buildah` and `flyctl` (Fly's registry, API and builder); `curl`; and `dotnet restore`, while `rclone`, `npm` and NuGet are told through their own settings to retry harder and give up on a stall. Each attempt is bounded, so a stalled connection fails instead of hanging, and a call that failed in the connection (a timeout, a dropped, reset or refused connection, a 5xx) is retried with backoff, up to four times. A real refusal, such as a rejected push, a missing ref or image, a 4xx or a failed health check, fails at once.
 
-**The nightly suite** ([TESTING.md](./TESTING.md) §2.2b) runs in `nightly.yml` on
+**The nightly suites** ([TESTING.md](./TESTING.md) §2.2b, §2.2c) run in `nightly.yml` on
 `openchime/openchime`, on its free runners, at 02:17 UTC and when dispatched:
 one job a harness for the fuzzing suite (`make fuzzing MINUTES=60 HARNESS=<name>`:
 an hour each at night, ten minutes each when dispatched; an hour for every
-harness is longer than one job may run) and one for the nightly suite
-(`make nightly`: the nightly suites, then
-the test suites under ThreadSanitizer and under AddressSanitizer and
-UndefinedBehaviorSanitizer), each on `staging`'s tip, restoring the last night's corpus and history from the
-repository's Actions artifacts and uploading the grown ones, kept 90 days. It
+harness is longer than one job may run), one for each sanitizer pass
+(`HARNESS=threads`, `HARNESS=memory`), and one for the nightly suite
+(`make nightly`: the conversation proof against its goldens), each on
+`staging`'s tip, restoring the last night's corpus, history and goldens from
+the repository's Actions artifacts and uploading them again, kept 90 days. It
 gates nothing and runs only there (`github.repository`), not in the private
 repository. `nightly-findings.yml` runs in the private repository at 05:17
 UTC and files what the night found ("Security", below), with two secrets:

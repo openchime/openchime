@@ -11,7 +11,7 @@
  *   - the committed libs/ttskit/data/voice.bin rendering one fixture, short_m, noise
  *     off, as its reference does.
  *
- * Every fixture is libs/ttskit/tests/nightly/voice_parity.c's. */
+ * The fixtures are the references (docs/details/TESTING.md §2.2, "The references"). */
 #include "check.h"
 #include "ocv/processor.h"
 #include "ocvo/segmenter.h"
