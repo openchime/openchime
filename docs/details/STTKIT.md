@@ -173,9 +173,8 @@ committed ones are this model's, made once and frozen, §8), and change `OCD_STT
   shape, or a missing tensor, each refused; the committed file loading; the converter
   refusing what is not the published model; and the committed file hearing one
   fixture, `question_f`, as its reference's nine tokens.
-- `recognizer_parity` in `libs/sttkit/tests/test/sttkit.c` (`MANUAL`: run by hand after a change to
-  the recognizer or `recognizer.bin`, `OC_TEST_ONLY=recognizer_parity build/tests`;
-  [TESTING.md](./TESTING.md) §2.1): every fixture in
+- Against the reference, by hand after a change to the recognizer or `recognizer.bin`
+  (no suite runs it): every fixture in
   `libs/sttkit/tests/test/data/recognizer/` heard from the committed file gives the reference's token ids,
   with its encoder output and first logits within 30 dB SNR of the reference engine's. The
   fixtures — seven utterances spoken by read-aloud's own voice, one of them fast enough to

@@ -175,7 +175,8 @@ while read -r f; do
 done < <(grep -E '^libs/[^/]+/src/[^/]+/[^/]+\.(c|h)$' <<< "$files")
 
 # §4: a public header varies only by its target platform, and by the test
-# seams. Its conditionals test the platform's own macros, OC_TEST_SEAMS, and
+# seams and the harness. Its conditionals test the platform's own macros,
+# OC_TEST_SEAMS, OC_HARNESS and
 # the build id the build may give (docs/MAKE.md, OC_BUILD_ID); nothing else.
 # §5: its guard is its path under src/ in capitals, and it has no #pragma once.
 # §5: it declares no variable that is not const; a private header may.
@@ -189,7 +190,7 @@ while read -r f; do
         [ -z "$hit" ] || no "$f:${hit%%:*}: a public header varies only by its target platform: '${hit#*:}' (docs/STRUCTURE.md §4)"
     done < <(grep -nE '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif)([[:space:]]|\()' "$f" | grep -v "^[0-9]*:#ifndef $guard\$" |
              sed -E 's/^([0-9]+):[[:space:]]*#[[:space:]]*/\1:/' |
-             awk -F: 'BEGIN { split("if ifdef ifndef elif defined _WIN32 __EMSCRIPTEN__ __linux__ WIN32_LEAN_AND_MEAN OC_TEST_SEAMS OCW_BUILD_ID", a, " ")
+             awk -F: 'BEGIN { split("if ifdef ifndef elif defined _WIN32 __EMSCRIPTEN__ __linux__ WIN32_LEAN_AND_MEAN OC_TEST_SEAMS OC_HARNESS OCW_BUILD_ID", a, " ")
                               for (i in a) ok[a[i]] = 1 }
                       { c = $0; sub(/^[0-9]+:/, "", c); t = c; sub(/[ \t]*\/\*.*$/, "", t)
                         n = split(t, w, /[^A-Za-z0-9_]+/); bad = 0

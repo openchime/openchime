@@ -7,7 +7,7 @@
  * the published model (libs/sttkit/src/stt/recognizer_pack.c); and the committed file
  * hearing one fixture, question_f, as its reference does.
  *
- * Every fixture is libs/sttkit/tests/nightly/recognizer_parity.c's. */
+ * The fixtures are the references (docs/details/TESTING.md §2.2, "The references"). */
 #include "check.h"
 #include "testenv.h"
 #include "stt/sttkit.h"

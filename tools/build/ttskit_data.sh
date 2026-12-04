@@ -93,7 +93,7 @@ ${PACK} guesser "train/model.o${ORDER}.arpa" guesses.bin "${LANG_TAG}"
 
 # 5. The reference: the same words as the committed reference, decoded by
 #    Phonetisaurus's decoder, phonemes joined the way ttskit writes them.
-cut -f1 "${ROOT}/libs/ttskit/tests/nightly/data/ttskit_guess_ref.txt" > ref.words
+cut -f1 "${ROOT}/libs/ttskit/tests/test/data/ttskit_guess_ref.txt" > ref.words
 phonetisaurus-g2pfst --model=train/model.fst --wordlist=ref.words --nbest=1 2>/dev/null \
   | awk -F'\t' '{ gsub(/ /, "", $3); print $1 "\t" $3 }' > ttskit_guess_ref.txt
 
@@ -104,12 +104,11 @@ ls -l lexicon.bin guesses.bin | awk '{ print $5, $NF }'
 same=1
 cmp -s lexicon.bin "${ROOT}/libs/ttskit/data/en-US/lexicon.bin" || same=0
 cmp -s guesses.bin "${ROOT}/libs/ttskit/data/en-US/guesses.bin" || same=0
-cmp -s ttskit_guess_ref.txt "${ROOT}/libs/ttskit/tests/nightly/data/ttskit_guess_ref.txt" || same=0
+cmp -s ttskit_guess_ref.txt "${ROOT}/libs/ttskit/tests/test/data/ttskit_guess_ref.txt" || same=0
 
 if [ "${MODE}" = install ]; then
   cp lexicon.bin guesses.bin "${ROOT}/libs/ttskit/data/${LANG_TAG}/"
   cp ttskit_guess_ref.txt "${ROOT}/libs/ttskit/tests/test/data/"
-  cp ttskit_guess_ref.txt "${ROOT}/libs/ttskit/tests/nightly/data/"
   echo "build_ttskit_data: installed. Update the pins in libs/ttskit/tests/test/ttskit.c and TTSKIT.md §8 to the sums above."
 elif [ "${same}" = 1 ]; then
   echo "build_ttskit_data: identical to the committed files."

@@ -5,7 +5,7 @@
  * strip, the speaker changing when someone else speaks, a shared screen large
  * while it is shared; the worker storing it and removing the spool; a worker
  * stopped in the middle finishing on the next start; and a damaged spool
- * making no recording. The real codecs are callrec_media.c's. */
+ * making no recording. No suite runs the real codecs. */
 
 #include "ocd/callrec.h"
 #include "ocd/callrec_render.h"

@@ -105,7 +105,9 @@ enum { DRAFT_CMD_OPEN = 2600, DRAFT_CMD_DELETE = 2601 };
 #define HS_SYNC_ROUNDS 64
 
 static void handle_event(const SDL_Event *e);
+#ifdef OC_HARNESS
 static int harness_step(void);
+#endif
 static void main_paint(ocg_window *hwnd);
 static void bar_hover(ocg_window *w, int mx, int my);
 static void bar_click(ocg_window *w, int mx, int my);
@@ -119,6 +121,7 @@ static int g_claimed_text;
 
 static uint64_t g_next_tick;
 
+#ifdef OC_HARNESS   /* the driven mode's state (harness.h) */
 static uint64_t g_sync_next;
 
 /* The settings the driver chose, kept over whatever a workspace's stored
@@ -131,20 +134,27 @@ static int g_hs_motion = -1;
 
 static int g_hs_density = -1;
 
+#endif
 /* One command, answered: the harness's turn of the loop, which pump() takes
  * in place of its own (so a modal form's nested loop is driven by the driver
  * too). -1 when the driver has gone or said quit. */
+#ifdef OC_HARNESS
 static int *g_hs_open;           /* the command being carried out still owes its answer */
+#endif
 
-static uint64_t  g_frames;
+#ifdef OC_HARNESS
+static uint64_t  g_frames;      /* frames shown, which each answer names */
+#endif
 
 static int       g_rehearse;    /* paint draws without showing or counting (paint_rehearse) */
 
+#ifdef OC_HARNESS
 static uint8_t  *g_shot;
 
 static int       g_shot_w;
 
 static int       g_shot_h;
+#endif
 
 /* The URL under the cursor, and the one the press landed on. Two,
  * not one, because a link opens on RELEASE over the same address it was pressed
@@ -4152,7 +4162,9 @@ static void handle_event(const SDL_Event *e) {
  * handle everything queued, tick if due, paint if asked. The nested loop a
  * form runs is this same turn, so re-entrancy is what it always was. */
 static void main_pump(void) {
+#ifdef OC_HARNESS
     if (ocg_notify_harness()) { if (harness_step() < 0) ocg_modal_quit_set(1); return; }
+#endif
     SDL_Event e;
     uint64_t now = ocg_ui_now_ms();
     int wait = g_next_tick > now ? (int)(g_next_tick - now) : 0;
@@ -4172,6 +4184,7 @@ static void main_pump(void) {
 /* Paint now, for the few places that need the frame before they go on. */
 static void main_paint_now(void) { ocg_ui_dirty_set(0); main_paint(ocg_bars_main()); }
 
+#ifdef OC_HARNESS   /* the driven mode: one command, one frame (harness.h) */
 /* The harness's sync rounds: the scene drawn, so a panel asks for what it
  * shows, but neither shown nor counted -- the command's one frame comes after. */
 static void paint_rehearse(void) { g_rehearse = 1; main_paint(ocg_bars_main()); g_rehearse = 0; }
@@ -4267,8 +4280,8 @@ static void hs_tree_reply(void) {
     for (int i = 0; i < ocg_access_acc_last_n(); i++) {
         const ocg_acc_item *it = &ocg_access_acc_last()[i];
         char nm[700], id[140];
-        ocg_json_escape(it->name, nm, sizeof nm);
-        ocg_json_escape(it->aid, id, sizeof id);
+        ocg_harness_json_escape(it->name, nm, sizeof nm);
+        ocg_harness_json_escape(it->aid, id, sizeof id);
         o += (size_t)snprintf(out + o, cap - o, "%s{\"kind\":%d,\"id\":\"%s\",\"name\":\"%s\",\"l\":%d,\"t\":%d,\"r\":%d,\"b\":%d}",
                               i ? "," : "", (int)it->kind, id, nm, it->l, it->t, it->r, it->b);
     }
@@ -4285,12 +4298,12 @@ static void hs_park_pointer(void) { if (ocg_draw_win()) hs_mouse(SDL_EVENT_MOUSE
  * window's change is waited for and every event it causes handled before the
  * command's frame, so a resize or a scale change cannot land on a later frame:
  * the frame a step takes is the same however the events were timed. */
-static void hs_settings(const ocg_hcmd *c) {
+static void hs_settings(const ocg_harness_cmd *c) {
     double v;
     char sv[64];
-    if (ocg_hcmd_num(c, "dpi", &v) && v >= 48 && v <= 480) ocg_prefs_dpi_set(ocg_bars_main(), (unsigned)v);
+    if (ocg_harness_cmd_num(c, "dpi", &v) && v >= 48 && v <= 480) ocg_prefs_dpi_set(ocg_bars_main(), (unsigned)v);
     double w = 0, h = 0;
-    if (ocg_hcmd_num(c, "w", &w) && ocg_hcmd_num(c, "h", &h) && w >= 320 && h >= 240)
+    if (ocg_harness_cmd_num(c, "w", &w) && ocg_harness_cmd_num(c, "h", &h) && w >= 320 && h >= 240)
         SDL_SetWindowSize(ocg_draw_win(), (int)hs_pt(w), (int)hs_pt(h));
     if (ocg_draw_win()) {
         SDL_SyncWindow(ocg_draw_win());                 /* the size and scale, as the window reports them */
@@ -4298,14 +4311,14 @@ static void hs_settings(const ocg_hcmd *c) {
         while (SDL_PollEvent(&ev)) on_event(&ev);
         on_size(ocg_bars_main());                       /* laid out at what the window is now */
     }
-    if (ocg_hcmd_str(c, "tz", sv, sizeof sv)) {
+    if (ocg_harness_cmd_str(c, "tz", sv, sizeof sv)) {
         ocs_set_tz(sv);
     }
-    if (ocg_hcmd_str(c, "theme", sv, sizeof sv)) g_hs_theme = !strcmp(sv, "light") ? OCG_THEME_LIGHT : OCG_THEME_DARK;
-    if (ocg_hcmd_num(c, "textsize", &v) && v >= 0 && v <= 3) g_hs_textsize = (int)v;
-    if (ocg_hcmd_num(c, "density", &v) && (v == 0 || v == 1)) g_hs_density = (int)v;
-    if (ocg_hcmd_num(c, "front", &v)) ocg_dispatch_hs_front_set(v != 0);
-    if (ocg_hcmd_str(c, "motion", sv, sizeof sv))
+    if (ocg_harness_cmd_str(c, "theme", sv, sizeof sv)) g_hs_theme = !strcmp(sv, "light") ? OCG_THEME_LIGHT : OCG_THEME_DARK;
+    if (ocg_harness_cmd_num(c, "textsize", &v) && v >= 0 && v <= 3) g_hs_textsize = (int)v;
+    if (ocg_harness_cmd_num(c, "density", &v) && (v == 0 || v == 1)) g_hs_density = (int)v;
+    if (ocg_harness_cmd_num(c, "front", &v)) ocg_dispatch_harness_front_set(v != 0);
+    if (ocg_harness_cmd_str(c, "motion", sv, sizeof sv))
         /* "reduced" is the preference's ON (reduce motion); "on" is motion
          * as designed, the preference's OFF. */
         g_hs_motion = !strcmp(sv, "reduced") ? OCG_MOTION_ON : !strcmp(sv, "system") ? OCG_MOTION_SYSTEM : OCG_MOTION_OFF;
@@ -4316,14 +4329,14 @@ static void hs_settings(const ocg_hcmd *c) {
 
 /* Signed in as a driver's sign-in gave (oc_test_signin): straight into the
  * shell, the sign-in card's browser step being the driver's already. */
-static int hs_signin(const ocg_hcmd *c) {
+static int hs_signin(const ocg_harness_cmd *c) {
     char ws[256], host[256], src[64], ver[160], tok[2048], fp[160];
     double port = 0;
-    if (!ocg_hcmd_str(c, "ws", ws, sizeof ws) || !ocg_hcmd_str(c, "host", host, sizeof host) ||
-        !ocg_hcmd_num(c, "port", &port) || !ocg_hcmd_str(c, "token", tok, sizeof tok)) return 0;
-    if (!ocg_hcmd_str(c, "source", src, sizeof src)) snprintf(src, sizeof src, "local");
-    if (!ocg_hcmd_str(c, "verifier", ver, sizeof ver)) ver[0] = '\0';
-    if (!ocg_hcmd_str(c, "fp", fp, sizeof fp)) fp[0] = '\0';    /* the daemon's certificate, pinned */
+    if (!ocg_harness_cmd_str(c, "ws", ws, sizeof ws) || !ocg_harness_cmd_str(c, "host", host, sizeof host) ||
+        !ocg_harness_cmd_num(c, "port", &port) || !ocg_harness_cmd_str(c, "token", tok, sizeof tok)) return 0;
+    if (!ocg_harness_cmd_str(c, "source", src, sizeof src)) snprintf(src, sizeof src, "local");
+    if (!ocg_harness_cmd_str(c, "verifier", ver, sizeof ver)) ver[0] = '\0';
+    if (!ocg_harness_cmd_str(c, "fp", fp, sizeof fp)) fp[0] = '\0';    /* the daemon's certificate, pinned */
     snprintf(ocg_ui_host(), OCG_UI_HOST_CAP, "%s", host);
     ocg_menu_port_set((int)port);
     ocg_workspaces_ws_key(ws, ocg_workspaces_cur_ws(), OCG_WORKSPACES_CUR_WS_CAP);
@@ -4379,24 +4392,24 @@ static int harness_step(void) {
     int rc = 0;
     {
         if (ocg_harness_read_line(line, sizeof line) < 0) { ocg_harness_close(); g_hs_open = outer; return -1; }
-        ocg_hcmd *c = ocg_hcmd_parse(line);
+        ocg_harness_cmd *c = ocg_harness_cmd_parse(line);
         char cmd[32] = "", err[96] = "";
-        if (!c || !ocg_hcmd_str(c, "cmd", cmd, sizeof cmd)) snprintf(err, sizeof err, "not a command");
+        if (!c || !ocg_harness_cmd_str(c, "cmd", cmd, sizeof cmd)) snprintf(err, sizeof err, "not a command");
         double x = 0, y = 0, v = 0;
         char sv[512];
         int draw = 1;
         if (err[0]) {
         } else if (!strcmp(cmd, "quit")) {
             ocg_harness_reply("{\"ok\":true}", NULL, 0);
-            ocg_hcmd_free(c);
+            ocg_harness_cmd_free(c);
             ocg_harness_close();
             g_hs_open = outer;
             return -1;
         } else if (!strcmp(cmd, "settings")) {
             hs_settings(c);
         } else if (!strcmp(cmd, "clock")) {
-            if (ocg_hcmd_num(c, "set_ms", &v)) ocg_ui_clock_hold((uint64_t)v);
-            else if (ocg_hcmd_num(c, "advance_ms", &v) && ocs_clock_held()) ocg_ui_clock_advance((uint64_t)v);
+            if (ocg_harness_cmd_num(c, "set_ms", &v)) ocg_ui_clock_hold((uint64_t)v);
+            else if (ocg_harness_cmd_num(c, "advance_ms", &v) && ocs_clock_held()) ocg_ui_clock_advance((uint64_t)v);
             else snprintf(err, sizeof err, "clock: set_ms, or advance_ms once set");
         } else if (!strcmp(cmd, "signin")) {
             if (!hs_signin(c)) snprintf(err, sizeof err, "signin: could not start");
@@ -4404,9 +4417,9 @@ static int harness_step(void) {
             if (!hs_sync()) snprintf(err, sizeof err, "sync: no connection");
         } else if (!strcmp(cmd, "click")) {
             double bt = 1, n = 1;
-            ocg_hcmd_num(c, "clicks", &n);
-            if (ocg_hcmd_str(c, "button", sv, sizeof sv)) bt = !strcmp(sv, "right") ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
-            if (ocg_hcmd_str(c, "id", sv, sizeof sv)) {
+            ocg_harness_cmd_num(c, "clicks", &n);
+            if (ocg_harness_cmd_str(c, "button", sv, sizeof sv)) bt = !strcmp(sv, "right") ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+            if (ocg_harness_cmd_str(c, "id", sv, sizeof sv)) {
                 int found = -1;
                 for (int i = 0; i < ocg_access_acc_last_n() && found < 0; i++) if (!strcmp(ocg_access_acc_last()[i].aid, sv)) found = i;
                 if (found < 0) snprintf(err, sizeof err, "click: no such id");
@@ -4415,19 +4428,19 @@ static int harness_step(void) {
                 else
                     hs_click_at((ocg_access_acc_last()[found].l + ocg_access_acc_last()[found].r) / 2.0,
                                 (ocg_access_acc_last()[found].t + ocg_access_acc_last()[found].b) / 2.0, (int)bt, (int)n);
-            } else if (ocg_hcmd_num(c, "x", &x) && ocg_hcmd_num(c, "y", &y)) {
+            } else if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) {
                 hs_click_at(x, y, (int)bt, (int)n);
             } else snprintf(err, sizeof err, "click: id, or x and y");
         } else if (!strcmp(cmd, "move")) {
-            if (ocg_hcmd_num(c, "x", &x) && ocg_hcmd_num(c, "y", &y)) hs_mouse(SDL_EVENT_MOUSE_MOTION, x, y, 0);
+            if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) hs_mouse(SDL_EVENT_MOUSE_MOTION, x, y, 0);
             else snprintf(err, sizeof err, "move: x and y");
         } else if (!strcmp(cmd, "key")) {
             double ct = 0, sh = 0, al = 0;
-            ocg_hcmd_num(c, "ctrl", &ct); ocg_hcmd_num(c, "shift", &sh); ocg_hcmd_num(c, "alt", &al);
-            if (!ocg_hcmd_str(c, "key", sv, sizeof sv) || !hs_key(sv, ct != 0, sh != 0, al != 0))
+            ocg_harness_cmd_num(c, "ctrl", &ct); ocg_harness_cmd_num(c, "shift", &sh); ocg_harness_cmd_num(c, "alt", &al);
+            if (!ocg_harness_cmd_str(c, "key", sv, sizeof sv) || !hs_key(sv, ct != 0, sh != 0, al != 0))
                 snprintf(err, sizeof err, "key: an SDL key name");
         } else if (!strcmp(cmd, "text")) {
-            if (ocg_hcmd_str(c, "s", sv, sizeof sv)) {
+            if (ocg_harness_cmd_str(c, "s", sv, sizeof sv)) {
                 SDL_Event e;
                 memset(&e, 0, sizeof e);
                 e.type = SDL_EVENT_TEXT_INPUT;
@@ -4436,7 +4449,7 @@ static int harness_step(void) {
                 on_event(&e);
             } else snprintf(err, sizeof err, "text: s");
         } else if (!strcmp(cmd, "wheel")) {
-            if (ocg_hcmd_num(c, "x", &x) && ocg_hcmd_num(c, "y", &y) && ocg_hcmd_num(c, "dy", &v)) {
+            if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y) && ocg_harness_cmd_num(c, "dy", &v)) {
                 SDL_Event e;
                 memset(&e, 0, sizeof e);
                 e.type = SDL_EVENT_MOUSE_WHEEL;
@@ -4452,7 +4465,7 @@ static int harness_step(void) {
         } else {
             snprintf(err, sizeof err, "unknown command");
         }
-        ocg_hcmd_free(c);
+        ocg_harness_cmd_free(c);
         g_hs_open = outer;
         if (!open) return 0;             /* answered already, by the modal's turn */
         if (draw) {
@@ -4482,6 +4495,8 @@ static int harness_step(void) {
     }
     return rc;
 }
+
+#endif /* OC_HARNESS */
 
 int main(int argc, char *argv[]) {
     ocg_ui_main_hooks()->layout_find = ocg_dispatch_main_layout_find;
@@ -4518,8 +4533,9 @@ int main(int argc, char *argv[]) {
         printf("openchime %s (protocol %u)\n", OCW_BUILD_ID, (unsigned)OCW_PROTOCOL_VERSION);
         return 0;
     }
+#ifdef OC_HARNESS
     /* `--harness <port> --harness-token <t> [--harness-headless]`: driven by a
-     * test over a local connection (docs/details/TESTING.md, "The UI harness"),
+     * test over a local connection (docs/details/TESTING.md §2.2c),
      * with nothing of a person's installation touched: no remembered
      * workspace, no stored session, no tray, toast or link registration. */
     int harness_port = 0, harness_headless = 0;
@@ -4540,6 +4556,14 @@ int main(int argc, char *argv[]) {
         if (harness_headless) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
         argc = 1;
     }
+#else
+    /* What ships has no driven mode: asked for one, it says so and stops. */
+    for (int i = 1; i < argc; i++)
+        if (!strncmp(argv[i], "--harness", 9)) {
+            fprintf(stderr, "openchime: %s: not in this build (the harness build has it)\n", argv[i]);
+            return 2;
+        }
+#endif
     /* Before anything else, so a crash during startup is reported too. */
     ocg_plat_boot();
 
@@ -4701,6 +4725,7 @@ int main(int argc, char *argv[]) {
     oca_signin_wipe(rtoken, sizeof rtoken);
     ocg_ui_invalidate();
     g_next_tick = ocg_ui_now_ms() + TICK_MS;
+#ifdef OC_HARNESS
     if (ocg_notify_harness()) {
         /* Driven: the window as a person would see it unless headless, and
          * one frame per command from here on, no loop of its own. */
@@ -4709,6 +4734,7 @@ int main(int argc, char *argv[]) {
         ocg_ui_paint_now();
         if (ocg_harness_dial(harness_host, harness_port, harness_token) != 0) ocg_modal_quit_set(1);
     }
+#endif
     while (!ocg_modal_quit()) main_pump();
 
     on_destroy(ocg_bars_main());
@@ -5024,6 +5050,7 @@ static void main_paint(ocg_window *hwnd) {
         ocg_gfx_set_origin(rt, 0, 0);
         return;
     }
+#ifdef OC_HARNESS
     g_frames++;
     if (ocg_notify_harness()) {               /* the frame as drawn, before it is shown */
         SDL_Surface *sf = SDL_RenderReadPixels(ocg_draw_ren(), NULL);
@@ -5041,6 +5068,7 @@ static void main_paint(ocg_window *hwnd) {
         if (cv) SDL_DestroySurface(cv);
         if (sf) SDL_DestroySurface(sf);
     }
+#endif
     ocg_gfx_end(rt);
     ocg_gfx_set_origin(rt, 0, 0);   /* the scene's origin is this paint's alone */
     ocg_plat_frame_shown();

@@ -174,4 +174,16 @@ fuzz_AR   := $(AR)
 fuzz_PLAT := $(test_PLAT)
 fuzz_DEPS := $(HOST_DEPS)
 
-$(foreach f,host test tsan asan fuzz,$(eval $(call oc_flavour,$(f))))
+# harness: the daemon and the graphical client exactly as the host builds them,
+# with the test harness compiled in (OC_HARNESS: the client's driven mode, the
+# daemon's SYNC barrier and held wall clock), for the nightly suite to drive
+# (docs/details/TESTING.md, "The nightly suite"). Never shipped: make dist
+# checks the release has none of it.
+harness_DIR  := build/harness
+harness_CC   := $(host_CC) -DOC_HARNESS
+harness_AR   := $(AR)
+harness_PLAT := $(host_PLAT)
+harness_DEPS := $(HOST_DEPS)
+$(foreach l,ocgui ocplat ocav sdltext,$(eval harness_LIBS_$(l) = $$(LINUX_PKG_CFLAGS))$(eval harness_DEPS_$(l) := $(LINUX_DEPS)))
+
+$(foreach f,host test tsan asan fuzz harness,$(eval $(call oc_flavour,$(f))))

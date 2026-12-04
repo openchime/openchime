@@ -50,8 +50,7 @@ endef
 $(eval $(call oc_suite_bin,build/tests,test,test,))
 $(eval $(call oc_suite_bin,build/tests-tsan,tsan,test,-fsanitize=thread))
 $(eval $(call oc_suite_bin,build/tests-asan,asan,test,$(ASAN_SAN)))
-# The image checks see what a decode allocates (tests/nightly/linux_gui.c).
-$(eval $(call oc_suite_bin,build/tests-nightly,nightly,nightly,-Wl$(comma)--wrap=malloc $(SDL3_LINUX)/lib/libSDL3.a))
+$(eval $(call oc_suite_bin,build/tests-nightly,nightly,nightly,))
 
 
 # --- The fuzzing harnesses ---------------------------------------------------------------
@@ -86,22 +85,29 @@ test: build/tests
 	build/tests
 	@tools/build/tested_tree.sh record tested
 
-nightly: build build/tests-tsan build/tests-asan
-	dbus-run-session --config-file=tests/nightly/data/session.conf -- build/tests-nightly
-	tools/nightly/sanitizer.sh $(NIGHTLY_STORE) threads
-	tools/nightly/sanitizer.sh $(NIGHTLY_STORE) memory
+# The nightly suite: the conversation proof, the harness builds driven
+# against the goldens in $(NIGHTLY_STORE)/goldens/ (tests/nightly/driver.h).
+nightly: build
+	build/tests-nightly
 
 # `make fuzzing MINUTES=<n> [HARNESS=<name>]` (docs/MAKE.md): every harness, or
-# the one named, for that many minutes each.
+# the one named, for that many minutes each; and the sanitizer passes, the
+# test suite under ThreadSanitizer (`threads`) and under AddressSanitizer and
+# UndefinedBehaviorSanitizer (`memory`), each named as a harness is.
 FUZZ_MINUTES := 1 10 60
+SANITIZERS   := threads memory
+SAN_BIN_threads := build/tests-tsan
+SAN_BIN_memory  := build/tests-asan
 FUZZ_RUN     := $(if $(HARNESS),$(filter $(HARNESS),$(HARNESSES)),$(HARNESSES))
+SAN_RUN      := $(if $(HARNESS),$(filter $(HARNESS),$(SANITIZERS)),$(SANITIZERS))
 ifneq ($(filter fuzzing,$(MAKECMDGOALS)),)
 ifneq ($(words $(MINUTES)):$(filter $(MINUTES),$(FUZZ_MINUTES)),1:$(MINUTES))
 $(error make fuzzing: MINUTES is one of: $(FUZZ_MINUTES))
 endif
-ifneq ($(words $(HARNESS) $(FUZZ_RUN)),$(if $(HARNESS),2,$(words $(HARNESSES))))
-$(error make fuzzing: HARNESS is one of: $(HARNESSES))
+ifneq ($(words $(HARNESS) $(FUZZ_RUN) $(SAN_RUN)),$(if $(HARNESS),2,$(words $(HARNESSES) $(SANITIZERS))))
+$(error make fuzzing: HARNESS is one of: $(HARNESSES) $(SANITIZERS))
 endif
 endif
-fuzzing: $(addprefix build/fuzz/,$(FUZZ_RUN)) build/fuzz-seeds
+fuzzing: $(addprefix build/fuzz/,$(FUZZ_RUN)) build/fuzz-seeds $(foreach k,$(SAN_RUN),$(SAN_BIN_$(k)))
 	$(foreach h,$(FUZZ_RUN),tools/nightly/fuzz.sh $(h) $(NIGHTLY_STORE) $$(( $(MINUTES) * 60 )) $(call oc_fuzz_dir,$(h)) $(wildcard $(call oc_fuzz_dir,$(h))/$(h).dict) &&) true
+	$(foreach k,$(SAN_RUN),tools/nightly/sanitizer.sh $(NIGHTLY_STORE) $(k) &&) true

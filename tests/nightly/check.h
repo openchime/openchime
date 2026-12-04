@@ -26,7 +26,7 @@
  * than left for -Wunused-variable to report in every such unit forever. */
 static int failures OC_UNUSED = 0;
 
-/* Where the last CHECK that passed is, for the runner's hang report
+/* Where the last CHECK that passed is, for the runner's crash report
  * (tests/nightly/main.c). Weak, so every unit's copy is the one symbol. */
 __attribute__((weak)) const char *oc_check_last_file;
 __attribute__((weak)) int oc_check_last_line;
@@ -56,46 +56,6 @@ __attribute__((weak)) int oc_check_last_line;
 #ifndef OC_UNDER_TSAN
 #define OC_UNDER_TSAN 0
 #endif
-
-/* ---- Waiting: on events, never on time --------------------------------------
- *
- * A test waits for an outcome it can observe -- a callback's counter, a model's
- * field, a stat, a frame -- for as long as it takes, and then checks it. It
- * never gives up at a deadline (on a loaded machine the deadline passes first,
- * and the test fails with nothing wrong), never sleeps a fixed time and then
- * asserts, and never counts iterations. A wait that would never end is a hang,
- * and the runner stops a suite that hangs, naming it and the last check it
- * passed (tests/nightly/main.c, the hang guard). This is the one place in a test
- * folder that sleeps. */
-
-/* Milliseconds on CLOCK_MONOTONIC, for measuring and printing how long
- * something took: never a verdict. */
-static inline uint64_t oc_test_mono_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
-}
-
-/* One brief pause between looks at what another thread is doing. */
-static inline void oc_test_nap(void) {
-    struct timespec ts = { 0, 2 * 1000000L };
-    nanosleep(&ts, NULL);
-}
-
-/* Poll `cond` until it holds; its value is 1. */
-#define WAIT_UNTIL(cond)                                                     \
-    __extension__({                                                          \
-        while (!(cond)) oc_test_nap();                                       \
-        1;                                                                   \
-    })
-
-/* The same, running `step` before each look -- ticking a client, pumping a
- * relay -- for a wait whose outcome only appears when something is driven. */
-#define WAIT_UNTIL_DO(step, cond)                                            \
-    __extension__({                                                          \
-        do { step; } while (!(cond) && (oc_test_nap(), 1));                  \
-        1;                                                                   \
-    })
 
 /* ---- Skips: counted, printed, and failures -----------------------------------
  *

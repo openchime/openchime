@@ -14358,7 +14358,7 @@ static ocd_dbres *set_mute_for(ocd_dbwriter *w, uint64_t uid, uint64_t ch, int m
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
 }
-/* The UI harness's barrier, at the writer (test hooks on): a connection's job
+/* The nightly harness's barrier, at the writer (test hooks on): a connection's job
  * is counted while outstanding, and so is its result until it is taken: the
  * count is 0 only once the result is out of the queue. A sweep
  * run now is counted as the daemon's own work (connection 0) and leaves

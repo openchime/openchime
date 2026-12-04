@@ -147,11 +147,8 @@ first build of the client builds SDL3 for Linux once from the committed tree
 `build/deps/sdl3-3.4.14/`), with both X11 and Wayland, and stops, naming the
 backend, if SDL could not find the headers for either. Neither library of a
 backend is linked: SDL opens the one the session offers when it starts. The
-DejaVu fonts, `dbus`, `pipewire` and `wireplumber` are for its two suites
-([TESTING.md](./TESTING.md) §2.2c): `sdltext_layout` in `make test`, and `linux_gui` in `make
-nightly`, which starts a PipeWire and a WirePlumber of its own for its stream
-group, under its own temporary directory, and stops them, so one already
-running for the desktop is neither used nor disturbed.
+DejaVu fonts are for `sdltext_layout` in `make test`, and for the harness
+client the nightly suite drives ([TESTING.md](./TESTING.md) §2.2c).
 
 `build/openchime-gui --version` prints the build it is (`openchime <build id>
 (protocol <n>)`) and exits, opening no window, as the TUI and the daemon do.

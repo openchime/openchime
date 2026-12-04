@@ -4,11 +4,14 @@
 # Restores a nightly job's store from the newest Actions artifacts of the
 # nightly run (docs/details/TESTING.md, "The nightly suite"): for a harness's
 # fuzzing job (fuzzing-<harness>), nightly-corpus-<harness> into
-# <store>/corpus/<harness>/; for any job (fuzzing-<harness>, threads),
-# nightly-history-<job> into <store>/history/.
-# An artifact that is not there (the first night, or one expired after its 90
-# days) is an empty start, not a failure: an empty corpus is seeded
-# (tools/nightly/fuzz.sh).
+# <store>/corpus/<harness>/; for a fuzzing or sanitizer job (fuzzing-<harness>,
+# threads, memory), nightly-history-<job> into <store>/history/; for the
+# nightly suite (goldens), nightly-goldens into <store>/goldens/.
+# A corpus or a history that is not there (the first night, or one expired
+# after its 90 days) is an empty start, not a failure: an empty corpus is
+# seeded (tools/nightly/fuzz.sh). The goldens are not: without them the
+# nightly suite has nothing to compare with, so their absence fails here,
+# saying they must be captured (tests/nightly/driver.h).
 #
 # The repository defaults to GITHUB_REPOSITORY. It asks GitHub through gh,
 # with the token gh is given (GH_TOKEN, actions: read).
@@ -31,9 +34,14 @@ newest() {
            | (max_by(.created_at // "") | .id) // ""' "$tmp/list.json"
 }
 
-fetch() {  # <artifact name> <directory to unpack into>
+fetch() {  # <artifact name> <directory to unpack into> [required]
     local id
     id=$(newest "$1")
+    if [ -z "$id" ] && [ -n "${3:-}" ]; then
+        echo "restore: $1: there is none: new goldens must be captured (OC_MODE=baseline make nightly, the" >&2
+        echo "restore: manifest it prints committed as tests/nightly/data/goldens.manifest, the frames uploaded as $1)" >&2
+        return 1
+    fi
     if [ -z "$id" ]; then
         echo "restore: $1: none yet, starting empty"
         return 0
@@ -44,6 +52,7 @@ fetch() {  # <artifact name> <directory to unpack into>
 }
 
 case "$job" in
+    goldens)   mkdir -p "$store/goldens"; fetch nightly-goldens "$store/goldens" required; exit ;;
     fuzzing-*) h=${job#fuzzing-}; mkdir -p "$store/corpus/$h"; fetch "nightly-corpus-$h" "$store/corpus/$h" ;;
 esac
 fetch "nightly-history-$job" "$store/history"

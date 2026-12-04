@@ -48,7 +48,7 @@ static int test_sql_functions_ext(sqlite3 *db, char **err, const sqlite3_api_rou
 
 static const char *volatile g_suite = "(before the first suite)";
 
-/* Checks that could not run here (tests/test/check.h SKIP), summed over the suites. */
+/* Checks that could not run here (tests/nightly/check.h SKIP), summed over the suites. */
 int oc_test_skips;
 static struct timespec g_start;
 
@@ -68,6 +68,8 @@ static void on_fatal(int sig, siginfo_t *si, void *uc) {
     snprintf(line, sizeof line, "\n*** FATAL: %s in suite %s at %.1fs, address %p, thread %ld\n",
              strsignal(sig), g_suite, elapsed_s(), si ? si->si_addr : NULL, (long)gettid());
     say(line);
+    const char *lf = oc_check_last_file;
+    if (lf) { snprintf(line, sizeof line, "*** the last check it passed: %s:%d\n", lf, oc_check_last_line); say(line); }
     /* The crashing thread's stack, resolved by addr2line against this binary. */
     void *pc[64];
     int n = backtrace(pc, 64);
@@ -179,40 +181,14 @@ static const struct suite {
 #undef SUITE
 enum { N_SUITES = sizeof SUITES / sizeof SUITES[0] };
 
-/* ---- the hang guard ------------------------------------------------------------
- *
- * A suite still running after 600 seconds is
- * stopped: its name and the last check it passed are printed, and the run exits
- * 3. A guard against a hang, never a verdict on speed. Async-signal-safe:
- * write(2) and _exit only. */
-static void hang_write(const char *s) { ssize_t r = write(2, s, strlen(s)); (void)r; }
-static void on_hang(int sig) {
-    (void)sig;
-    char num[24]; int n = __atomic_load_n(&oc_check_last_line, __ATOMIC_RELAXED), i = (int)sizeof num - 1;
-    num[i] = '\0';
-    do { num[--i] = (char)('0' + n % 10); n /= 10; } while (n && i > 0);
-    const char *file = __atomic_load_n(&oc_check_last_file, __ATOMIC_RELAXED);
-    hang_write("\nHANG: ");
-    hang_write(g_suite ? g_suite : "?");
-    hang_write(" did not finish within 600 s; the last check it passed: ");
-    hang_write(file ? file : "none");
-    if (file) { hang_write(":"); hang_write(num + i); }
-    hang_write("\n");
-    _exit(3);
-}
-static unsigned hang_s(void) { return 600; }
-
 /* One suite, named first, so the output says what was running when it died. */
 static int run_here(const struct suite *su) {
     g_suite = su->name;
     printf("== %s\n", su->name);
     fflush(stdout);
     oc_check_last_file = NULL; oc_check_last_line = 0;
-    signal(SIGALRM, on_hang);
-    alarm(hang_s());
     double t0 = elapsed_s();
     int failed = su->fn();
-    alarm(0);
     record_time(su->name, elapsed_s() - t0);
     return failed;
 }

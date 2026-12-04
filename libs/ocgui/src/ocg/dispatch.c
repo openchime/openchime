@@ -1417,7 +1417,9 @@ int ocg_dispatch_win_front(const ocg_window *w) {
 /* This component's state, as the other components reach it. */
 oca_summary_notice *ocg_dispatch_sum_toasts(void) { return g_sum_toasts; }
 char *ocg_dispatch_pending_url(void) { return g_pending_url; }
-void ocg_dispatch_hs_front_set(int on) { g_hs_front = on; }
+#ifdef OC_HARNESS
+void ocg_dispatch_harness_front_set(int on) { g_hs_front = on; }
+#endif
 uint64_t ocg_dispatch_dmenu_cid(void) { return g_dmenu_cid; }
 void     ocg_dispatch_dmenu_cid_set(uint64_t cid) { g_dmenu_cid = cid; }
 uint64_t ocg_dispatch_dmenu_root(void) { return g_dmenu_root; }

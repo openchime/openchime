@@ -53,9 +53,10 @@ static uint32_t presence_rate_ms(void) {
 
 ocd_push *ocd_nl_cur_push(void) { return __atomic_load_n(&ocd_nl_push, __ATOMIC_ACQUIRE); }
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)   /* the harness and test builds only */
 /* A test harness's barrier (protocol 54), with test hooks on only: off,
  * it is no type this daemon knows, and falls to the refusal below. */
-int ocd_nl_frame_sync(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+int ocd_nl_frame_harness_sync(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
     ocw_sync sy;
@@ -66,6 +67,7 @@ int ocd_nl_frame_sync(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const ui
     if (ocd_nl_sync_try(c, dbw) != 0) return -1;
     return FRAME_NEXT;
 }
+#endif
 
 /* A user's aggregate presence across their connections: online if any is online,
  * away if all connected are away, offline if none are connected. */
