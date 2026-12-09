@@ -1942,6 +1942,22 @@ static void test_edit_delete(void) {
     CHECK(r && r->type == OCD_RES_EDIT_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
     ocd_dbres_free(r);
 
+    /* Nothing to post is refused: an empty or blank send, an empty or blank edit
+     * (which would blank the message; deleting is for that). */
+    {
+        uint8_t i2[OCD_IDEM_LEN];
+        memset(i2, 0xA2, sizeof i2);
+        CHECK(send_msg(w, author, i2, "") == 0);
+        memset(i2, 0xA3, sizeof i2);
+        CHECK(send_msg(w, author, i2, " \n\t ") == 0);
+        r = do_edit(w, author, OCD_DEFAULT_CHANNEL, mid, "");
+        CHECK(r && r->type == OCD_RES_EDIT_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+        ocd_dbres_free(r);
+        r = do_edit(w, author, OCD_DEFAULT_CHANNEL, mid, "   ");
+        CHECK(r && r->type == OCD_RES_EDIT_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+        ocd_dbres_free(r);
+    }
+
     /* The author edits: OK, new body echoed, fan-out spans the members. */
     r = do_edit(w, author, OCD_DEFAULT_CHANNEL, mid, "edited body");
     CHECK(r && r->type == OCD_RES_EDIT_OK);
@@ -2861,7 +2877,7 @@ static void test_scheduled(void) {
     CHECK(r && r->type == OCD_RES_SCHEDULED);
     ocd_dbres_free(r);
     r = sched_fire(w);
-    CHECK(r && r->type == OCD_RES_REPLY_ERR);
+    CHECK(r && r->type == OCD_RES_SCHED_FIRED && r->sched.id != 0);   /* one handled: the sweep goes on */
     ocd_dbres_free(r);
     r = sched_list(w, alice);
     CHECK(r && r->n_scheds == 1 && r->scheds[0].state == OCW_SCHED_FAILED);
@@ -2878,7 +2894,7 @@ static void test_scheduled(void) {
     r = sched_list(w, alice); CHECK(r && r->n_scheds == 0); ocd_dbres_free(r);
     /* And firing again does nothing — the row is no longer pending, which is
      * also what stops a double post if the sweep runs twice. */
-    r = sched_fire(w); CHECK(r && r->type == OCD_RES_SCHED_FIRED); ocd_dbres_free(r);
+    r = sched_fire(w); CHECK(r && r->type == OCD_RES_SCHED_FIRED && r->sched.id == 0); ocd_dbres_free(r);
     (void)due;
 
     /* An archived channel cannot take it: FAILED with a reason the author sees,
@@ -2894,7 +2910,7 @@ static void test_scheduled(void) {
         ocd_dbres_free(wait_result(w));
     }
     r = sched_fire(w);
-    CHECK(r && r->type == OCD_RES_SCHED_FIRED);      /* not delivered */
+    CHECK(r && r->type == OCD_RES_SCHED_FIRED && r->sched.id != 0);      /* not delivered, but handled */
     ocd_dbres_free(r);
     r = sched_list(w, alice);
     CHECK(r && r->n_scheds == 1 && r->scheds[0].state == OCW_SCHED_FAILED);
@@ -3449,7 +3465,24 @@ static void test_channel_mutability(void) {
     /* Read-only, not gone: history is still retrievable (REQ-035). */
     r = backfill(w, alice, ch, 0);
     CHECK(r && r->n_replay == 1);
+    uint64_t kept = r && r->n_replay ? r->replay[0].message_id : 0;
     ocd_dbres_free(r);
+    /* ...and read-only for every writer: no reaction, pin or edit lands in it either. */
+    {
+        ocd_job *rj = ocd_job_new(OCD_JOB_REACT, 344);
+        rj->user_id = alice; rj->channel_id = ch; rj->message_id = kept;
+        rj->react_op = OCW_REACT_ADD; rj->emoji = strdup("\xF0\x9F\x91\x8D");
+        ocd_dbwriter_submit(w, rj);
+        ocd_dbres *rr = wait_result(w);
+        CHECK(rr && rr->type == OCD_RES_REACTION_ERR && rr->err_code == OCW_ERR_CHANNEL_ARCHIVED);
+        ocd_dbres_free(rr);
+        rr = pin(w, alice, ch, kept, OCW_PIN_ADD);
+        CHECK(rr && rr->type == OCD_RES_PIN_ERR && rr->err_code == OCW_ERR_CHANNEL_ARCHIVED);
+        ocd_dbres_free(rr);
+        rr = do_edit(w, alice, ch, kept, "rewritten");
+        CHECK(rr && rr->type == OCD_RES_EDIT_ERR && (rr->err_code == OCW_ERR_CHANNEL_ARCHIVED || rr->err_code == OCW_ERR_FORBIDDEN));
+        ocd_dbres_free(rr);
+    }
 
     /* A member still sees it listed (they need the way back); the archived flag
      * travels so a client can render it differently. */
@@ -3560,9 +3593,9 @@ static void test_channels(void) {
     CHECK(r && list_has(r, OCD_DEFAULT_CHANNEL, NULL) && !list_has(r, secret, NULL));
     ocd_dbres_free(r);
 
-    /* bob cannot self-join a private channel, nor post to it. */
+    /* bob cannot self-join a private channel, nor post to it; to him it is no channel at all. */
     r = chan_ref(w, OCD_JOB_JOIN_CHANNEL, bob, secret);
-    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
     ocd_dbres_free(r);
     CHECK(send_to(w, bob, secret, "sneaking in") == OCW_ERR_NOT_A_MEMBER);
 
@@ -4261,6 +4294,20 @@ static void test_thread_list(void) {
     }
     ocd_dbres_free(r);
 
+    /* A second reply, deleted: it keeps its place, so it is counted here as under
+     * the message, though nobody's unread. */
+    {
+        ocd_dbres *r2 = send_reply(w, bob, OCD_DEFAULT_CHANNEL, root_a, "second, soon gone");
+        uint64_t gone = r2 ? r2->message_id : 0;
+        ocd_dbres_free(r2);
+        r2 = do_delete(w, bob, OCD_DEFAULT_CHANNEL, gone);
+        ocd_dbres_free(r2);
+        r2 = list_threads_r(w, alice, OCW_THREADF_ALL);
+        const ocd_thread_row *rw = row_for(r2, root_a);
+        CHECK(rw && rw->reply_count == 2 && rw->unread == 1);
+        ocd_dbres_free(r2);
+    }
+
     r = list_threads_r(w, bob, OCW_THREADF_ALL);
     CHECK(row_for(r, root_a) != NULL);      /* he replied in it */
     row = row_for(r, root_a);
@@ -4324,7 +4371,7 @@ static void test_thread_list(void) {
     r = list_threads_r(w, alice, OCW_THREADF_ALL);
     row = row_for(r, root_a);
     CHECK(row != NULL);
-    if (row) CHECK(row->unread == 1 && row->reply_count == 2);
+    if (row) CHECK(row->unread == 1 && row->reply_count == 3);   /* the deleted one above counted too */
     ocd_dbres_free(r);
 
     /* up_to 0 means "everything in it", which is what opening a thread means. */
@@ -5912,10 +5959,17 @@ static void test_attachments(void) {
     CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
     ocd_dbres_free(r);
 
-    /* bob is a member of the public default channel, so his LOOKUP is authorized
-     * and returns the pointer + metadata (REQ-141). */
+    /* Not yet on a message, the upload is alice's alone: bob, though he reads
+     * the channel, is told there is no such attachment (REQ-141)... */
     j = ocd_job_new(OCD_JOB_ATTACH_LOOKUP, 7);
     j->user_id = bob; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    /* ...while alice's LOOKUP returns the pointer and metadata. */
+    j = ocd_job_new(OCD_JOB_ATTACH_LOOKUP, 7);
+    j->user_id = alice; j->attachment_id = aid;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_ATTACH_META);
@@ -6040,7 +6094,7 @@ static void test_attachments(void) {
     j->user_id = bob; j->attachment_id = paid;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
-    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);   /* unposted, and not his */
     ocd_dbres_free(r);
 
     /* An oversized declared upload is refused up front. */
@@ -7639,6 +7693,43 @@ static void test_emoji_rename(void) {
     r = emoji_job(w, OCD_JOB_RENAME_EMOJI, carol, "party", "shipit", 0);
     CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_CHANNEL_EXISTS);
     ocd_dbres_free(r);
+    /* 512 at most: one more is refused, not kept out of sight past the list. */
+    {
+        sqlite3 *raw = NULL;
+        CHECK(sqlite3_open(path, &raw) == SQLITE_OK);
+        char sql[400];
+        int have = 0;
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(raw, "SELECT COUNT(*) FROM custom_emoji;", -1, &st, NULL);
+        if (sqlite3_step(st) == SQLITE_ROW) have = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+        snprintf(sql, sizeof sql,
+                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<%d) "
+                 "INSERT INTO custom_emoji(name, attachment_id, created_by, created_at_ms) SELECT printf('cap%%03d', i), 12, %llu, 1 FROM n",
+                 (int)OCW_MAX_CUSTOM_EMOJI - have, (unsigned long long)carol);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        r = emoji_job(w, OCD_JOB_ADD_EMOJI, carol, "over", NULL, 12);
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_EMOJI_LIMIT);
+        ocd_dbres_free(r);
+        raw = NULL;
+        CHECK(sqlite3_open(path, &raw) == SQLITE_OK);
+        CHECK(sqlite3_exec(raw, "DELETE FROM custom_emoji WHERE name LIKE 'cap%';", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    /* A name of 48 bytes is taken; of 49, refused (OCW_EMOJI_NAME_MAX). */
+    {
+        char n48[49], n49[50];
+        memset(n48, 'n', 48); n48[48] = 0;
+        memset(n49, 'n', 49); n49[49] = 0;
+        r = emoji_job(w, OCD_JOB_ADD_EMOJI, carol, n49, NULL, 12);
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MALFORMED_FRAME);
+        ocd_dbres_free(r);
+        r = emoji_job(w, OCD_JOB_ADD_EMOJI, carol, n48, NULL, 12);
+        CHECK(r && r->type == OCD_RES_EMOJI_LIST && emoji_in(r, n48) != NULL);
+        ocd_dbres_free(r);
+        ocd_dbres_free(emoji_job(w, OCD_JOB_DELETE_EMOJI, carol, n48, NULL, 0));
+    }
     /* An invalid one too. */
     r = emoji_job(w, OCD_JOB_RENAME_EMOJI, bob, "launch", "no:colon", 0);
     CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MALFORMED_FRAME);
@@ -8088,7 +8179,7 @@ static void test_avatar(void) {
     j->user_id = bob; j->attachment_id = 2;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
-    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);   /* unposted, and not his */
     ocd_dbres_free(r);
 
     /* Clearing with 0, and then it is forbidden to bob again — the exception is
@@ -8103,7 +8194,7 @@ static void test_avatar(void) {
     j->user_id = bob; j->attachment_id = 1;
     ocd_dbwriter_submit(w, j);
     r = wait_result(w);
-    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    CHECK(r && r->type == OCD_RES_ATTACH_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);   /* unposted, and not his */
     ocd_dbres_free(r);
 
     /* The roster carries it, so a transcript needs no per-author round trip. */
@@ -12732,6 +12823,44 @@ static void test_muted_people(void) {
     ocd_dbres *r = mute_q(w, ada, bob, 1);
     CHECK(r && r->type == OCD_RES_MUTED_USERS && r->user_id == ada && r->mu_n == 1 && r->mu_ids[0] == bob);
     ocd_dbres_free(r);
+    {   /* At most 256, what MUTED_USERS and BLOCKS carry: one more of either is refused, not
+         * kept out of what the devices are told. cy mutes and blocks 256 made for it. */
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        CHECK(sqlite3_exec(raw,
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<257) "
+            "INSERT INTO users(subject, display_name, role, created_at_ms) SELECT 'local:cap'||i, 'cap'||i, 'member', 0 FROM n;",
+            NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        uint64_t first = 0, last = 0;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        sqlite3_stmt *q = NULL;
+        sqlite3_prepare_v2(raw, "SELECT MIN(id), MAX(id) FROM users WHERE subject LIKE 'local:cap%';", -1, &q, NULL);
+        if (sqlite3_step(q) == SQLITE_ROW) { first = (uint64_t)sqlite3_column_int64(q, 0); last = (uint64_t)sqlite3_column_int64(q, 1); }
+        sqlite3_finalize(q); sqlite3_close(raw);
+        CHECK(last == first + 256);
+        for (uint64_t u = first; u < last; u++) { ocd_dbres_free(mute_q(w, cy, u, 1)); ocd_dbres_free(set_block(w, cy, u, 1)); }
+        r = mute_q(w, cy, last, 1);
+        CHECK(r && r->mu_n == 256);
+        int has = 0;
+        for (size_t i = 0; r && i < r->mu_n; i++) has |= r->mu_ids[i] == last;
+        CHECK(!has);
+        ocd_dbres_free(r);
+        r = set_block(w, cy, last, 1);
+        CHECK(r && r->bl_n == 256);
+        has = 0;
+        for (size_t i = 0; r && i < r->bl_n; i++) has |= r->bl_ids[i] == last;
+        CHECK(!has);
+        ocd_dbres_free(r);
+        /* One taken away makes room again. */
+        ocd_dbres_free(mute_q(w, cy, first, 0));
+        r = mute_q(w, cy, last, 1);
+        has = 0;
+        for (size_t i = 0; r && i < r->mu_n; i++) has |= r->mu_ids[i] == last;
+        CHECK(r && r->mu_n == 256 && has);
+        ocd_dbres_free(r);
+        for (uint64_t u = first; u <= last; u++) { ocd_dbres_free(mute_q(w, cy, u, 0)); ocd_dbres_free(set_block(w, cy, u, 0)); }
+    }
     /* Twice is once. */
     r = mute_q(w, ada, bob, 1);
     CHECK(r && r->mu_n == 1);

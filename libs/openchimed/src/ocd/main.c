@@ -14,6 +14,7 @@
 #include "ocs/clock.h"
 #include "ocw/central.h"
 #include "ocd/tts_pack.h"
+#include "ocd/harness.h"
 #include "ocd/stt_check.h"
 #include "ocd/sum_check.h"
 #include "ocd/release_notes.h"
@@ -53,6 +54,7 @@
 #include "ocd/stt.h"
 #include "ocd/tts_render.h"
 #include "ocd/stt_render.h"
+#include "ocd/stt_worker.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -356,9 +358,22 @@ static void start_services(services *f) {
 }
 
 /* Sleep up to `secs`, returning early (non-zero) once shutdown is asked for. */
+static pthread_mutex_t g_nap_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_nap_cv = PTHREAD_COND_INITIALIZER;
+
 static int nap(unsigned secs) {
-    for (unsigned i = 0; i < secs * 10 && !g_stop; i++) usleep(100000);
+    uint64_t due = ocs_clock_mono_ms() + (uint64_t)secs * 1000u;
+    pthread_mutex_lock(&g_nap_mu);
+    while (!g_stop && ocs_clock_wait_until(&g_nap_cv, &g_nap_mu, CLOCK_REALTIME, due) == 0) {}
+    pthread_mutex_unlock(&g_nap_mu);
     return g_stop != 0;
+}
+
+/* Shutdown, to every nap: the signal sets g_stop, and this wakes them. */
+static void naps_wake(void) {
+    pthread_mutex_lock(&g_nap_mu);
+    pthread_cond_broadcast(&g_nap_cv);
+    pthread_mutex_unlock(&g_nap_mu);
 }
 
 /* A managed box's claim (AUTH.md §8.7), made once the daemon is serving: central
@@ -370,6 +385,7 @@ static void *claim_thread(void *arg) {
     const ocd_config *cfg = f->cfg;
     time_t deadline = ocs_clock_wall_s() + OCD_CLAIM_WAIT_SECS;
     unsigned pause = 2;
+    int first = 1;      /* the first attempt is counted as work (harness.h) */
     while (!g_stop) {
         ocd_enroll_result er = ocd_enroll_claim(cfg->enroll.url, f->audience, f->privkey,
                                               f->ticket);
@@ -391,9 +407,11 @@ static void *claim_thread(void *arg) {
                             "retrying on next boot\n");
             break;
         }
+        if (first) { first = 0; OCD_HARNESS_WORK_END(); }
         if (nap(pause)) break;
         if (pause < 16) pause *= 2;
     }
+    if (first) OCD_HARNESS_WORK_END();
     return NULL;
 }
 
@@ -447,8 +465,9 @@ static void on_serving(void *ctx) {
     start_certs(f);
     if (f->active && !f->addr && !(f->cfg->enroll.ticket && *f->cfg->enroll.ticket)) start_address_report(f);
     if (!f->ticket || f->claiming) return;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first attempt is made (harness.h) */
     if (pthread_create(&f->claim, NULL, claim_thread, f) == 0) f->claiming = 1;
-    else fprintf(stderr, "openchimed: could not start the enrollment claim\n");
+    else { OCD_HARNESS_WORK_END(); fprintf(stderr, "openchimed: could not start the enrollment claim\n"); }
 }
 
 /* --- summaries (REQ-310, ARCH-116) ---------------------------------------------
@@ -488,6 +507,20 @@ static void *sum_off(const char *fmt, const char *why) {
     return NULL;
 }
 
+/* The machine's load as the summaries' gate reads it: the harness's when it
+ * names one (OPENCHIME_DEV_HARNESS_LOAD), else the system's. */
+static const ocd_sum_probe *sum_probe(void) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    const char *spec = ocd_config_get()->harness.load;
+    if (spec && *spec) {
+        const ocd_sum_probe *p = ocd_sum_probe_harness(spec);
+        if (p) return p;
+        fprintf(stderr, "openchimed: OPENCHIME_DEV_HARNESS_LOAD=%s does not parse; the machine's own load is read\n", spec);
+    }
+#endif
+    return ocd_sum_probe_system();
+}
+
 /* The worker over `e`, and the loop told summaries exist. */
 static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
     char err[300] = "";
@@ -500,6 +533,7 @@ static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
     cfg.sink.take = sum_sink_take;
     cfg.sink.ctx = u;
     cfg.background = 1;
+    cfg.probe = sum_probe();
     u->worker = ocd_sum_worker_start(&cfg, err, sizeof err);
     if (!u->worker) return sum_off("openchimed: summaries are off: %s\n", err);
     ocd_netloop_set_summary(u->worker);
@@ -511,12 +545,26 @@ static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
  * non-zero once the daemon is stopping. */
 static int sum_convert_pause(void *ctx) {
     ocd_sum_load *gate = ctx;
-    while (!g_stop && ocd_sum_load_busy(gate)) usleep(1000000);
+    uint64_t due = ocs_clock_mono_ms();
+    pthread_mutex_lock(&g_nap_mu);
+    while (!g_stop && ocd_sum_load_busy(gate)) {
+        due += 1000;
+        while (!g_stop && ocs_clock_wait_until(&g_nap_cv, &g_nap_mu, CLOCK_REALTIME, due) == 0) {}
+    }
+    pthread_mutex_unlock(&g_nap_mu);
     return g_stop != 0;
 }
 
+static void *sum_bring_up_steps(sum_up *u);
+
+/* The bring-up, counted as work from its start to its end (harness.h). */
 static void *sum_bring_up(void *arg) {
-    sum_up *u = arg;
+    void *r = sum_bring_up_steps(arg);
+    OCD_HARNESS_WORK_END();
+    return r;
+}
+
+static void *sum_bring_up_steps(sum_up *u) {
     char err[300] = "";
     const ocd_sum_engine *e;
     char what[400];
@@ -538,9 +586,20 @@ static void *sum_bring_up(void *arg) {
     sched_setscheduler(0, SCHED_IDLE, &sp);
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
     ocd_sum_load gate;
-    ocd_sum_load_init(&gate, ocd_sum_probe_system());
+    ocd_sum_load_init(&gate, sum_probe());
     ocd_sum_model_dir(u->db_path, dir, sizeof dir);
-    if (ocd_sum_model_ensure(dir, &ocd_sum_source_pinned, (const volatile int *)&g_stop, sum_convert_pause, &gate, path,
+    const ocd_sum_source *src = &ocd_sum_source_pinned;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* The harness's own small model, from its origin and against its pins. */
+    ocd_sum_source hsrc;
+    const ocd_config *hc = ocd_config_get();
+    if (hc->harness.summary_origin && *hc->harness.summary_origin) {
+        if (ocd_sum_source_harness(hc->harness.summary_origin, hc->harness.summary_pins, &hsrc, err, sizeof err) != 0)
+            return sum_off("openchimed: summaries are off: %s\n", err);
+        src = &hsrc;
+    }
+#endif
+    if (ocd_sum_model_ensure(dir, src, (const volatile int *)&g_stop, sum_convert_pause, &gate, path,
                             sizeof path, err, sizeof err) != 0)
         return g_stop ? NULL : sum_off("openchimed: summaries are off: %s\n", err);
     e = ocd_sum_local_engine(path, OCD_SUM_MODEL_NAME, OCD_SUM_CTX_TOKENS);
@@ -655,6 +714,10 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN); /* a peer vanishing mid-write must not kill us */
+    /* Everything the daemon writes -- the database, the identity, the
+     * certificate and its key, the files -- is its owner's alone, whatever
+     * umask it was started with. */
+    umask(077);
 
     fprintf(stderr, "openchimed: build %s (protocol %u)\n", OCW_BUILD_ID, (unsigned)OCW_PROTOCOL_VERSION);
 
@@ -668,9 +731,14 @@ int main(int argc, char **argv) {
     }
     const ocd_config *cfg = ocd_config_get();
 #ifdef OC_HARNESS
-    /* The harness build: every time it stores and sends from one instant, so
-     * a driven run draws the same frames every time (TESTING.md, "The nightly suite"). */
-    if (cfg->dev.harness_wall_ms) ocs_clock_hold_wall(cfg->dev.harness_wall_ms);
+    /* The harness build: both clocks held from the start, the wall clock at
+     * the run's instant and the monotonic one a day from zero, so every time
+     * it stores and sends is the same on every run and every timer moves only
+     * when the driver moves the clock (CLOCK_ADVANCE, TESTING.md §2.2c). */
+    if (cfg->dev.harness_wall_ms) {
+        ocs_clock_hold(86400000u, cfg->dev.harness_wall_ms);
+        ocs_clock_settle_harness(1);
+    }
 #endif
     if (cfg->mode == OCD_MODE_DEVELOPMENT)
         fprintf(stderr, "openchimed: DEVELOPMENT MODE: the OPENCHIME_DEV_* inputs are read; for a box of your own, never a deployment\n");
@@ -691,6 +759,19 @@ int main(int argc, char **argv) {
          * reason to refuse to start: read-aloud is simply off, clients are told so
          * and show nothing of it, and the log says why. */
         char why[256] = "";
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        /* The harness's fixed engine, its data checked where the harness put
+         * it as the model's is beside the daemon (TESTING.md §2.2c). */
+        if (cfg->harness.speech && cfg->tts.enabled) {
+            static const char *const files[] = { "voice.bin", NULL };
+            tts_engine = ocd_tts_engine_harness();
+            if (ocd_tts_data_verify(cfg->harness.speech_data ? cfg->harness.speech_data : "", OCD_TTS_HARNESS_VERSION,
+                                   files, why, sizeof why) != 0) {
+                fprintf(stderr, "openchimed: read-aloud is off: %s\n", why);
+                tts_engine = NULL;
+            }
+        } else
+#endif
         if (tts_engine && cfg->tts.enabled && !ocd_tts_data_ready(why, sizeof why)) {
             fprintf(stderr, "openchimed: read-aloud is off: %s\n", why);
             tts_engine = NULL;
@@ -707,10 +788,26 @@ int main(int argc, char **argv) {
     {
         const ocd_stt_engine *stt_engine = cfg->stt.enabled ? ocd_stt_engine_for(OCD_STT_LANG) : NULL;
         char why[256] = "";
+        /* Off by the operator is a reason too: the log says so, as it does for
+         * read-aloud, so an operator looking for the microphone finds why. */
+        if (!cfg->stt.enabled) fprintf(stderr, "openchimed: voice input is off: OPENCHIME_STT is off\n");
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        if (cfg->harness.speech && cfg->stt.enabled) {
+            static const char *const files[] = { "model.bin", NULL };
+            stt_engine = ocd_stt_engine_harness(cfg->harness.stt_say);
+            if (ocd_tts_data_verify(cfg->harness.speech_data ? cfg->harness.speech_data : "", "harness-1",
+                                   files, why, sizeof why) != 0) {
+                fprintf(stderr, "openchimed: voice input is off: %s\n", why);
+                stt_engine = NULL;
+            }
+        } else
+#endif
         if (stt_engine && !ocd_stt_data_ready(why, sizeof why)) {
             fprintf(stderr, "openchimed: voice input is off: %s\n", why);
             stt_engine = NULL;
         }
+        if (cfg->stt.enabled && !stt_engine && !why[0])
+            fprintf(stderr, "openchimed: voice input is off: no recognizer for %s in this binary\n", OCD_STT_LANG);
         ocd_netloop_set_stt(stt_engine);
     }
     const char *db_path = cfg->db_path, *cert_path = cfg->tls_cert, *key_path = cfg->tls_key;
@@ -917,6 +1014,10 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "openchimed: OPENCHIME_JOIN: %s\n", why);
                 ocd_dbwriter_stop(db); return 1;
             }
+            /* As the relay's start says it: the operator learns who may come in. */
+            if (!cfg->oidc.allow || !cfg->oidc.allow[0])
+                fprintf(stderr, "openchimed: OPENCHIME_JOIN is unset: nobody new may join "
+                                "by signing in except through an invite\n");
         }
         const char *iss[OCD_OIDC_MAX_CONNECT];
         for (int i = 0; i < cfg->n_connect; i++) iss[i] = cfg->connect[i].issuer;
@@ -1073,7 +1174,9 @@ int main(int argc, char **argv) {
          * in the queue for it. A build without the local model has nothing to
          * bring up for it, and offers nothing. */
             ocd_netloop_summary_starting();
+        OCD_HARNESS_WORK_BEGIN();
         sumu.started = pthread_create(&sumu.thread, NULL, sum_bring_up, &sumu) == 0;
+        if (!sumu.started) OCD_HARNESS_WORK_END();
         if (!sumu.started) ocd_netloop_summary_failed();
         if (!sumu.started) fprintf(stderr, "openchimed: summaries are off: cannot start their thread\n");
     }
@@ -1083,6 +1186,9 @@ int main(int argc, char **argv) {
          * the voice data is. Its absence is a note, not a fault. */
         char exe[1024] = "", werr[256] = "";
         ocd_tts_exe_dir(exe, sizeof exe);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        if (cfg->harness.web && cfg->harness.web[0]) snprintf(exe, sizeof exe, "%s", cfg->harness.web);   /* the run's files */
+#endif
         if (ocd_webapp_load(exe, werr, sizeof werr)) fprintf(stderr, "web client: serving /app/\n");
         else fprintf(stderr, "web client: not served (%s)\n", werr);
     }
@@ -1104,6 +1210,7 @@ int main(int argc, char **argv) {
      * trying sees the stop flag and ends; the emitters it may have started go
      * with the rest. */
     g_stop = 1;
+    naps_wake();
     if (svc.claiming) pthread_join(svc.claim, NULL);
     ocd_address_report_stop(svc.addr);
     ocd_netloop_set_enrollment(NULL, NULL);

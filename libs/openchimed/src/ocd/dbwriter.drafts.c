@@ -435,7 +435,9 @@ ocd_dbres *ocd_dbw_process_fire_scheduled(sqlite3 *db, const ocd_job *j) {
         sqlite3_step(st); sqlite3_finalize(st);
         free(body);
         ocd_dbres *failed = calloc(1, sizeof *failed);
-        if (failed) failed->type = OCD_RES_SCHED_FIRED;   /* the author sees it on next list */
+        /* the author sees it on next list; its id says one was handled, so the
+         * sweep goes straight on to the next due one instead of waiting a tick */
+        if (failed) { failed->type = OCD_RES_SCHED_FIRED; failed->sched.id = id; }
         return failed;
     }
 
@@ -475,8 +477,12 @@ ocd_dbres *ocd_dbw_process_fire_scheduled(sqlite3 *db, const ocd_job *j) {
             sqlite3_bind_int64(st, 3, (sqlite3_int64)id); }
     sqlite3_step(st); sqlite3_finalize(st);
     free(body);
-    if (sent) return sent;             /* handed back UNCHANGED — see the note above */
+    if (ok) return sent;               /* handed back UNCHANGED — see the note above */
+    /* Not delivered: marked failed above. Its id says one was handled, as for the
+     * two failures before the send, so the messages due behind it are not held
+     * back a tick each; nobody waits for the send's own error. */
+    if (sent) ocd_dbres_free(sent);
     ocd_dbres *none = calloc(1, sizeof *none);
-    if (none) none->type = OCD_RES_SCHED_FIRED;
+    if (none) { none->type = OCD_RES_SCHED_FIRED; none->sched.id = id; }
     return none;
 }

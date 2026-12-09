@@ -282,6 +282,7 @@ void oca_model_clock(const oca_model *m, int64_t at_ms, oct_rt_clock *out) {
     out->time24 = !(m && m->clock12);
     out->utc = 0;
     out->now_ms = (int64_t)model_time() * 1000;
+    out->tz_at = local_offset_min;           /* each time in a line at its own offset */
 }
 
 size_t oca_model_time_text(const oca_model *m, int64_t at_ms, int form, char *out, size_t cap) {
@@ -293,10 +294,9 @@ size_t oca_model_time_text(const oca_model *m, int64_t at_ms, int form, char *ou
 /* A body as an excerpt shows it: each table one line saying what it is
  * (MARKDOWN.md §1a), so a sidebar row or a toast never reads as pipes, each
  * time token its time in this reader's zone (§1c), and each spoiler
- * "[spoiler]" (§1d), so no excerpt gives away what it hides. One clock for the
- * line, at the device's offset now: a token across a daylight-saving change
- * can read an hour out in an excerpt, never in the message itself, which asks
- * per token. */
+ * "[spoiler]" (§1d), so no excerpt gives away what it hides. Each token at the
+ * device's offset on its own date (the clock's tz_at): this is also a
+ * message's spoken name, which must not read a summer time an hour out. */
 static void preview_set(const oca_model *m, char *out, size_t cap, const char *text) {
     if (!out || !cap) return;
     if (!text) { out[0] = '\0'; return; }
@@ -616,6 +616,7 @@ static void draft_apply(oca_model *m, uint64_t cid, uint64_t root,
     if (recipients) { free(d->recipients); d->recipients = strdup(recipients); }
     d->updated_ms = updated_ms;
     d->gen = m->draft_gen;
+    d->offline = 0;                               /* a local write marks it after */
 }
 
 const char *oca_model_draft(const oca_model *m, uint64_t channel_id, uint64_t thread_root) {
@@ -675,11 +676,17 @@ void oca_model_draft_local(oca_model *m, uint64_t channel_id, uint64_t thread_ro
      * real key here: refusing it meant the pane's own "Saved" could only ever
      * come from another device, because the daemon does not echo a draft to the
      * connection that wrote it. */
-    if (m) draft_apply(m, channel_id, thread_root, 0, body, NULL);
+    if (!m) return;
+    draft_apply(m, channel_id, thread_root, 0, body, NULL);
+    oca_draft_view *d = draft_find(m, channel_id, thread_root);
+    if (d) d->offline = !m->authed;
 }
 
 void oca_model_draft_local_to(oca_model *m, const char *recipients, const char *body) {
-    if (m) draft_apply(m, 0, 0, 0, body, recipients ? recipients : "");
+    if (!m) return;
+    draft_apply(m, 0, 0, 0, body, recipients ? recipients : "");
+    oca_draft_view *d = draft_find(m, 0, 0);
+    if (d) d->offline = !m->authed;
 }
 
 const char *oca_model_draft_recipients(const oca_model *m) {
@@ -952,6 +959,7 @@ void oca_model_close_search(oca_model *m) {
     m->n_search = m->cap_search = 0;
     m->search_open = 0;
     m->search_truncated = 0;
+    m->search_answered = 0;
     m->search_query[0] = '\0';
     m->search_scope = 0;
 }
@@ -1150,6 +1158,19 @@ void oca_model_saved_begin(oca_model *m) {
 }
 /* One thread from the server: a list entry and the follow/read push are the same
  * frame, so this both inserts and replaces (the shape draft_apply uses). */
+/* The Threads view's order, as the server lists it: newest activity first,
+ * the newer root first between two at the same moment. A thread told of live,
+ * or listed again, takes its place by that, not by when it arrived. */
+static int thread_newer_first(const void *a, const void *b) {
+    const oca_thread_view *x = a, *y = b;
+    if (x->last_reply_at != y->last_reply_at) return x->last_reply_at > y->last_reply_at ? -1 : 1;
+    return x->root_id > y->root_id ? -1 : x->root_id < y->root_id ? 1 : 0;
+}
+
+static void threads_order(oca_model *m) {
+    if (m->n_threads > 1) qsort(m->threads, m->n_threads, sizeof *m->threads, thread_newer_first);
+}
+
 static void thread_apply(oca_model *m, const oca_ev *e) {
     oca_thread_view *t = NULL;
     for (size_t i = 0; i < m->n_threads; i++)
@@ -1183,6 +1204,7 @@ static void thread_apply(oca_model *m, const oca_ev *e) {
         free(t->preview);
         *t = m->threads[--m->n_threads];
     }
+    threads_order(m);
 }
 
 void oca_model_threads_begin(oca_model *m) {
@@ -1207,6 +1229,11 @@ void oca_model_close_activity(oca_model *m) {
 void oca_model_activity_begin(oca_model *m) {
     oca_model_close_activity(m);
     m->activity_open = 1; m->activity_loading = 1;
+    /* Answers come back in the order asked: while an older request is still
+     * out, what arrives is its, not this one's. Without the count the first
+     * answer's end closed the list, and the rows of the filter just chosen
+     * (Activity, then Unreads at once) were dropped: "Nothing unread here". */
+    if (m->activity_pending < 255) m->activity_pending++;
 }
 
 void oca_model_close_weblist(oca_model *m) {
@@ -2099,8 +2126,9 @@ static void message_arrived(oca_model *m, oca_ev *e, char **body, uint64_t paren
     /* Keep the list preview live. Taken BEFORE channel_append, which takes
      * ownership of the body — after it, *body is gone. Only for messages
      * newer than what we last previewed, so a backfill replaying older
-     * history cannot rewind the sidebar to an old line. */
-    if (c && *body && e->message_id >= c->high_water) {
+     * history cannot rewind the sidebar to an old line. An encrypted DM's
+     * row has none: what was said in it shows in it, and nowhere else. */
+    if (c && !c->e2e && *body && e->message_id >= c->high_water) {
         /* An action previews as its action text, flagged, read beside its
          * author (REQ-058); the net thread paired the two before this. */
         size_t blen = strlen(*body);
@@ -2110,6 +2138,9 @@ static void message_arrived(oca_model *m, oca_ev *e, char **body, uint64_t paren
         c->preview_author = e->author_id;
         c->preview_action = (uint8_t)act;
     }
+    /* The conversation's time, live: the lists order by it and show it, and a
+     * message that came after the list was sent is newer than what it said. */
+    if (c && e->server_time > c->last_message_at) c->last_message_at = e->server_time;
     if (c && channel_append(c, e->author_id, e->author_name, e->message_id, e->server_time,
                             e->msg_kind, e->broadcast_stored, body)) {
         msg_set_action(&c->msgs[c->n_msgs - 1], e);
@@ -2472,6 +2503,21 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->joined = e->status;
             c->kind = e->op;                     /* channel vs DM */
             c->is_public = e->is_public;         /* public vs private (REQ-031) */
+            /* Out of a private channel (left, or taken out): it is not this
+             * person's to read any more. What was loaded goes, and it leaves
+             * the lists, as it is not in the list a sign-in brings; it comes
+             * back if they are added again. */
+            if (c->kind == OCW_CHANNEL_KIND && !c->is_public && !c->e2e) {
+                if (!c->joined && !c->forgotten) {
+                    for (size_t i = 0; i < c->n_msgs; i++) msg_free(&c->msgs[i]);
+                    free(c->msgs);
+                    c->msgs = NULL;
+                    c->n_msgs = c->cap_msgs = 0;
+                    c->preview[0] = '\0';
+                    c->unread = 0;
+                    c->forgotten = 1;
+                } else if (c->joined) c->forgotten = 0;
+            }
             if (e->user_id) c->peer_id = e->user_id;   /* DM peer (CHANNEL_INFO only) */
             /* A group DM's participants (REQ-056). Assigned, not merged: the server's
              * set is the truth, and a group can lose a member. */
@@ -2708,7 +2754,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         f->media_kind  = e->media_kind;
         f->duration_ms = e->duration_ms;
         snprintf(f->filename, sizeof f->filename, "%s", e->body ? e->body : "");
-        snprintf(f->mime, sizeof f->mime, "%s", e->emoji);
+        snprintf(f->mime, sizeof f->mime, "%s", e->mime);
         break;
     }
     case OCA_EV_FILES_END:
@@ -2942,7 +2988,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->reminder_seq++;
             break;
         }
-        if (!m->activity_open || !m->activity_loading) break;
+        if (!m->activity_open || !m->activity_loading || m->activity_pending > 1) break;   /* a superseded answer's */
         if (m->n_activity == m->cap_activity) {
             size_t nc = m->cap_activity ? m->cap_activity * 2 : 32;
             oca_activity_view *g = realloc(m->activity, nc * sizeof *g);
@@ -2958,7 +3004,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     }
     case OCA_EV_ACTIVITY_END:
-        if (m->activity_open) { m->activity_loading = 0; m->activity_seen = e->pinned_at; }
+        if (m->activity_pending) m->activity_pending--;
+        if (m->activity_open && !m->activity_pending) { m->activity_loading = 0; m->activity_seen = e->pinned_at; }
         break;
     case OCA_EV_PIN: {
         /* Mark the message in the transcript. Arriving for a message we have not
@@ -3263,6 +3310,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     }
     case OCA_EV_MESSAGE_MOVED: {
+        m->moved_mid = e->message_id;
+        m->moved_seq++;
         /* Gone from where it was (REQ-053): out of the channel's scroll, or out
          * of the open thread with its root counting one fewer. A thread moved
          * whole takes the open thread's view with it. */
@@ -3375,6 +3424,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             /* The latest page's: only a page's last event carries its
              * truncation, every earlier row 0, so the page's end decides. */
             m->search_truncated = e->status ? 1 : 0;
+            m->search_answered = 1;
         }
         break;
     case OCA_EV_REACTIONS:
@@ -3486,6 +3536,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
                 free(m->threads[i].preview);
                 m->threads[i] = m->threads[--m->n_threads];
             }
+        threads_order(m);
         break;
     case OCA_EV_SCHEDULED:
         sched_apply(m, e->message_id, e->channel_id, e->server_time, e->op,
@@ -3502,12 +3553,16 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         /* Everything the server just listed carries the current generation.
          * Anything older is a draft it did not mention — deleted elsewhere,
          * possibly while this client was not connected — so it goes. */
-        for (size_t i = m->n_drafts; i-- > 0; )
+        for (size_t i = m->n_drafts; i-- > 0; ) {
+            /* One written while signed out is not the server's to drop yet:
+             * its save goes after this list. Kept once; the next list decides. */
+            if (m->drafts[i].offline) { m->drafts[i].offline = 0; m->drafts[i].gen = m->draft_gen; continue; }
             if (m->drafts[i].gen != m->draft_gen) {
                 free(m->drafts[i].body);
                 free(m->drafts[i].recipients);
                 m->drafts[i] = m->drafts[--m->n_drafts];
             }
+        }
         break;
     case OCA_EV_AUDIT_BEGIN:
         m->n_audit = 0;              /* a page replaces whatever was shown */
@@ -3624,8 +3679,10 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_WORKSPACE_MOVED:
         /* Formatted straight into the status line, which is the one bound that
          * matters: a larger scratch buffer copied into it only moves the cut. */
-        if (e->body)
+        if (e->body) {
             snprintf(m->status, sizeof m->status, "This workspace has moved to %s; it is used from now on.", e->body);
+            snprintf(m->moved_to, sizeof m->moved_to, "%s", e->body);
+        }
         break;
     case OCA_EV_USER:
         if (e->user_system) { m->ws_sender = e->user_id; break; }
@@ -3805,20 +3862,30 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_BACKOFF:
         m->reconnect_at_ms = e->server_time;
         break;
+    case OCA_EV_WELCOMED:
+        m->greeted = true;
+        break;
     case OCA_EV_DISCONNECTED:
         m->connected = false;
         m->authed = false;
+        m->greeted = false;
         set_status(m, "disconnected");
         /* The daemon tells a new connection every call there is; what was
          * listed here may have ended meanwhile. */
         m->n_calls = 0;
         m->call_pending = 0;
+        /* Nothing asked of the old connection will be answered now. */
+        m->activity_pending = 0;
+        if (m->activity_open) m->activity_loading = 0;
         /* The daemon drops a closed connection's waiting summary: it is asked
          * for again once signed in (oca_client_tick), and waits from the start. */
         if (m->summary_open && m->summary_loading) {
             m->summary_resend = 1;
             m->summary_position = -1;
         }
+        /* An open who-reacted list may have gone stale meanwhile: asked for
+         * again once signed in, as a reaction to its message would. */
+        if (m->reactlist_open) m->reactlist_resend = 1;
         break;
     case OCA_EV_CALL_STATE:
         if (e->call) call_chat_mark(m, e->call->chat_channel, e->call->call_id);
@@ -4499,7 +4566,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
         size_t tn = 0, total = 0;
         for (size_t i = 0; tmp && i < m->n_channels; i++) {
             const oca_channel *c = &m->channels[i];
-            if (c->e2e && c->forgotten) continue;   /* an encrypted DM put away (PRIVATE-DM.md) */
+            if (c->forgotten) continue;   /* an encrypted DM put away (PRIVATE-DM.md), a private channel left */
             if (c->call_id) continue;               /* a call's chat: reached from the call (CALLS.md §1) */
             int is_dm = (c->kind == OCW_CHANNEL_KIND_DM);
             int starred = oca_sidebar_is_starred(o, c->channel_id);
@@ -4526,8 +4593,12 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
                 char low[96]; sb_lower(label, low, sizeof low);
                 if (!strstr(low, o->find)) continue;
             }
-            if (oca_sb_filter_of(o, sec) == OCA_SB_FILTER_UNREAD && c->unread <= 0) continue;
-            if (o->unreads_only && c->unread <= 0 && c->channel_id != o->keep_id) continue;
+            /* Unread by the badge's rule (oca_model_badge): a muted conversation has
+             * none, whatever was counted before the mute was known, or "next
+             * unread" and the unread filters went where the sidebar shows nothing. */
+            int sb_unread = c->muted ? 0 : c->unread;
+            if (oca_sb_filter_of(o, sec) == OCA_SB_FILTER_UNREAD && sb_unread <= 0) continue;
+            if (o->unreads_only && sb_unread <= 0 && c->channel_id != o->keep_id) continue;
             if (oca_sb_filter_of(o, sec) == OCA_SB_FILTER_ACTIVE) {
                 /* Channels: joined ones. DMs: a peer who is not offline.
                  *
@@ -4559,7 +4630,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             tmp[tn].row.is_self    = (uint8_t)(is_dm && c->peer_id == m->user_id);
             tmp[tn].row.peer_id    = is_dm ? c->peer_id : 0;
             tmp[tn].row.joined     = c->joined;
-            tmp[tn].row.unread     = c->unread;
+            tmp[tn].row.unread     = sb_unread;
             tn++;
         }
 

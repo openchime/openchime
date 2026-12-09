@@ -524,32 +524,32 @@ static void test_time_text(void) {
     const int64_t at = 1793372400000LL;                 /* Friday 30 October 2026, 15:00 UTC */
     char out[96];
     /* The same day for the reader: the time alone. */
-    oct_rt_clock utc0 = { 0, 1, 0, at };
+    oct_rt_clock utc0 = { 0, 1, 0, at, NULL };
     oct_rt_time_text(at, &utc0, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "15:00") == 0);
     /* UTC-8, same day there: 07:00. */
-    oct_rt_clock la = { -480, 1, 0, at };
+    oct_rt_clock la = { -480, 1, 0, at, NULL };
     oct_rt_time_text(at, &la, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "07:00") == 0);
     /* UTC+5:30, and the 12-hour clock. */
-    oct_rt_clock in = { 330, 0, 0, at };
+    oct_rt_clock in = { 330, 0, 0, at, NULL };
     oct_rt_time_text(at, &in, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "8:30 PM") == 0);
     /* UTC+14: across the date line it is Saturday there. "Now" is the same
      * instant, so it is today -- the reader's today, not UTC's. */
-    oct_rt_clock kiri = { 840, 1, 0, at };
+    oct_rt_clock kiri = { 840, 1, 0, at, NULL };
     oct_rt_time_text(at, &kiri, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "05:00") == 0);
     oct_rt_time_text(at, &kiri, OCT_RT_TIME_FULL, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Saturday 31 October 2026, 05:00 (UTC+14:00)") == 0);
     /* A day earlier than now, in the reader's zone: with the date. */
-    oct_rt_clock later = { -480, 1, 0, at + 86400000LL };
+    oct_rt_clock later = { -480, 1, 0, at + 86400000LL, NULL };
     oct_rt_time_text(at, &later, OCT_RT_TIME_SHORT, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Fri 30 Oct, 07:00") == 0);
     /* Another year: with the year. */
-    oct_rt_clock nextyear = { 0, 1, 0, at + 400LL * 86400000LL };
+    oct_rt_clock nextyear = { 0, 1, 0, at + 400LL * 86400000LL, NULL };
     oct_rt_time_text(at, &nextyear, OCT_RT_TIME_SHORT, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Fri 30 Oct 2026, 15:00") == 0);
@@ -564,13 +564,13 @@ static void test_time_text(void) {
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Friday 30 October 2026, 15:00 (UTC)") == 0);
     /* Midnight and noon on the 12-hour clock. */
-    oct_rt_clock h12 = { 0, 0, 0, at };
+    oct_rt_clock h12 = { 0, 0, 0, at, NULL };
     oct_rt_time_text(at - 15LL * 3600000LL, &h12, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "12:00 AM") == 0);
     oct_rt_time_text(at - 3LL * 3600000LL, &h12, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "12:00 PM") == 0);
     /* No reader -- the daemon -- says UTC. */
-    oct_rt_clock daemon = { 330, 1, 1, at };
+    oct_rt_clock daemon = { 330, 1, 1, at, NULL };
     oct_rt_time_text(at, &daemon, OCT_RT_TIME_SHORT, out, sizeof out);
     CHECK(strcmp(out, "15:00 UTC") == 0);
     oct_rt_time_text(at, &daemon, OCT_RT_TIME_FULL, out, sizeof out);
@@ -578,24 +578,35 @@ static void test_time_text(void) {
     CHECK(strcmp(out, "Friday 30 October 2026, 15:00 UTC") == 0);
 }
 
+/* New York's offset at `ms`: daylight time from 8 March to 1 November 2026. */
+static int ny_offset(int64_t ms) {
+    return ms >= 1772953200000LL && ms < 1793512800000LL ? -240 : -300;
+}
+
 /* An excerpt carries the time as text, in the reader's zone or UTC. */
 static void test_time_flatten(void) {
     const int64_t at = 1793372400000LL;
     char out[160];
     const char *b = "Standup <time:2026-10-30T15:00Z>, and `<time:2026-10-30T15:00Z>` stays";
-    oct_rt_clock in = { 330, 1, 0, at };
+    oct_rt_clock in = { 330, 1, 0, at, NULL };
     oct_rt_flatten_at(b, strlen(b), &in, out, sizeof out);
     /* contract: the form MARKDOWN.md §1c specifies */
     CHECK(strcmp(out, "Standup 20:30, and `<time:2026-10-30T15:00Z>` stays") == 0);
     /* With a table before it, both are replaced, in order. */
     const char *t = "| a |\n|---|\n| 1 |\nthen <time:2026-10-30T15:00Z>";
-    oct_rt_clock utc = { 0, 1, 1, at };
+    oct_rt_clock utc = { 0, 1, 1, at, NULL };
     oct_rt_flatten_at(t, strlen(t), &utc, out, sizeof out);
     /* contract: the excerpt wording is what MARKDOWN.md §1a and §1b specify */
     CHECK(strcmp(out, "Table: 1 row \xC3\x97 1 column\nthen 15:00 UTC") == 0);
     /* An invalid token is text, as written. */
     oct_rt_flatten_at("<time:2026-13-01T00:00Z>", 24, &in, out, sizeof out);
     CHECK(strcmp(out, "<time:2026-13-01T00:00Z>") == 0);
+    /* A clock with an offset per moment: each token at its own date's, as New
+     * York keeps four hours behind in July and five in January. */
+    const char *two = "<time:2026-01-15T15:00Z> and <time:2026-07-15T15:00Z>";
+    oct_rt_clock ny = { -300, 1, 0, at, ny_offset };
+    oct_rt_flatten_at(two, strlen(two), &ny, out, sizeof out);
+    CHECK(strcmp(out, "Thu 15 Jan, 10:00 and Wed 15 Jul, 11:00") == 0);
 }
 
 /* Every token is the reader's, however many there are and however many other
@@ -603,7 +614,7 @@ static void test_time_flatten(void) {
  * are 800 spans, far past what fits in OCT_RT_MAX. */
 static void test_time_every_token(void) {
     const int64_t at = 1793372400000LL;                 /* Friday 30 October 2026, 15:00 UTC */
-    oct_rt_clock utc0 = { 0, 1, 0, at };
+    oct_rt_clock utc0 = { 0, 1, 0, at, NULL };
     enum { N = 200 };
     static char body[N * 32], want[N * 16], out[N * 16];
     size_t bl = 0, wl = 0;
@@ -626,7 +637,7 @@ static void test_time_every_token(void) {
  * reader's 12-hour clock with its spoiler hidden. */
 static void test_time_in_tables(void) {
     const int64_t at = 1793372400000LL;                 /* Friday 30 October 2026, 15:00 UTC */
-    oct_rt_clock utc0 = { 0, 1, 0, at };
+    oct_rt_clock utc0 = { 0, 1, 0, at, NULL };
     const char *t = "| When <time:2026-10-30T15:00Z> | Note |\n"
                     "|:---|---:|\n"
                     "| <time:2026-10-30T15:00Z> and <time:2026-10-30T16:30Z> | a<br>b |\n"
@@ -652,7 +663,7 @@ static void test_time_in_tables(void) {
     CHECK(oct_rt_local_times(none, strlen(none), &utc0) == NULL);
 
     /* A /me line's text on a 12-hour clock, its spoiler hidden. */
-    oct_rt_clock twelve = { 0, 0, 0, at };
+    oct_rt_clock twelve = { 0, 0, 0, at, NULL };
     char out[160];
     const char *me = "leaves at <time:2026-10-30T15:00Z> for >!the airport!<";
     oct_rt_flatten_at(me, strlen(me), &twelve, out, sizeof out);
@@ -881,7 +892,7 @@ static void test_spoiler_cell_excerpt(void) {
     CHECK(strstr(out, "Table: 1 row") == out && !strstr(out, "SECRET"));
     oct_rt_flatten(b, strlen(b), out, sizeof out);
     CHECK(!strstr(out, "SECRET"));
-    oct_rt_clock k = { 0, 1, 1, 0 };
+    oct_rt_clock k = { 0, 1, 1, 0, NULL };
     oct_rt_flatten_at(b, strlen(b), &k, out, sizeof out);
     CHECK(!strstr(out, "SECRET"));
     /* A first cell with no leading pipe starts where its table does. */
@@ -1041,7 +1052,7 @@ static void test_spoiler_excerpt(void) {
     {
         char ex[128];
         const char *tb = "at <time:2026-10-30T15:00Z> >!then <time:2026-10-30T16:00Z>!<";
-        oct_rt_clock k = { 0, 1, 1, 0 };
+        oct_rt_clock k = { 0, 1, 1, 0, NULL };
         oct_rt_flatten_at(tb, strlen(tb), &k, ex, sizeof ex);
         CHECK(strstr(ex, "[spoiler]") != NULL && strstr(ex, "16:00") == NULL && strstr(ex, "<time:") == NULL);
     }

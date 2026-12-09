@@ -275,8 +275,15 @@
  *
  * 54: SYNC and SYNC_DONE (0x015C, 0x015D), a test harness's barrier: the daemon
  * answers SYNC once everything the connection sent before it has been done and
- * sent, and only with its test hooks enabled. New frames. */
-#define OCW_PROTOCOL_VERSION 54u
+ * sent, and only with its test hooks enabled. New frames.
+ *
+ * 55: CLOCK_ADVANCE and CLOCK_ADVANCE_DONE (0x015E, 0x015F), a test harness's
+ * clock: the daemon moves both its clocks by the frame's `ms`, runs every sweep
+ * whose time has come and wakes every timed wait, and answers once everything
+ * that started is done. SYNC, in the harness build, also waits for the work
+ * done off the writer. Only with the test hooks enabled, and only in the
+ * harness and test builds. New frames, and SYNC's answer comes later. */
+#define OCW_PROTOCOL_VERSION 55u
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -765,6 +772,10 @@ typedef enum {
      * test hooks on, once every earlier frame of the connection is done. */
     OCW_MSG_SYNC                    = 0x015C, /* C->S, a token */
     OCW_MSG_SYNC_DONE               = 0x015D, /* S->C, the same token */
+    /* A test harness's clock (protocol 55): answered only with the daemon's
+     * test hooks on, once what the advance brought due is done. */
+    OCW_MSG_CLOCK_ADVANCE           = 0x015E, /* C->S, a token and the ms to move */
+    OCW_MSG_CLOCK_ADVANCE_DONE      = 0x015F, /* S->C, the same token */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -900,6 +911,7 @@ typedef enum {
     OCW_ERR_WEBHOOK_EVENT       = 3086, /* an outgoing webhook named an event it may not select */
     OCW_ERR_WEBHOOK_UNVERIFIED  = 3087, /* the endpoint did not answer the url_verification challenge */
     OCW_ERR_RELEASE_NOTES_UNAVAILABLE = 3088, /* the box is not connected to the OpenChime services, or central did not answer */
+    OCW_ERR_EMOJI_LIMIT         = 3089, /* the workspace already holds OCW_MAX_CUSTOM_EMOJI custom emoji (REQ-072) */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1192,7 +1204,10 @@ typedef struct {
 #define OCW_SNIPPET_MAX_SIZE       (1024u * 1024u)
 #define OCW_SNIPPET_TITLE_MAX      120u
 #define OCW_SNIPPET_LANG_MAX       16u
-#define OCW_SNIPPET_INDEX_MAX      65536u
+/* The most a `str` carries (its length is two bytes). 65,536 could not be
+ * written at all, so the app's ATTACH_MEDIA_SET for any snippet of 64 KiB or
+ * more failed to encode, and the snippet was never posted. */
+#define OCW_SNIPPET_INDEX_MAX      65535u
 /* Past either, a paste is offered as a snippet. */
 #define OCW_SNIPPET_PASTE_LINES    40u
 #define OCW_SNIPPET_PASTE_BYTES    4096u
@@ -2222,6 +2237,11 @@ typedef struct { uint64_t webhook_id; ocw_slice secret; } ocw_outgoing_webhook_s
 typedef struct { ocw_slice build_id; } ocw_release_notes_get;
 /* SYNC and SYNC_DONE: the token the barrier is named by, echoed back. */
 typedef struct { uint64_t token; } ocw_sync;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* CLOCK_ADVANCE: the token, echoed on CLOCK_ADVANCE_DONE, and how far to move
+ * the daemon's clocks. The harness and test builds only. */
+typedef struct { uint64_t token; uint64_t ms; } ocw_clock_advance_harness;
+#endif
 typedef struct { ocw_slice build_id; uint16_t status; ocw_slice body; } ocw_release_notes;
 typedef struct { uint64_t webhook_id; ocw_slice url; ocw_slice events; uint8_t enabled; ocw_slice disabled_reason;
                  uint64_t created_by; uint64_t created_at_ms; uint16_t n_channels;
@@ -2386,6 +2406,9 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; u
 typedef struct { uint16_t count; const ocw_search_result_entry *entries; uint8_t truncated; } ocw_search_results;
 typedef struct { uint64_t channel_id; uint64_t after_message_id; } ocw_cursor;
 typedef struct { uint16_t count; const ocw_cursor *cursors; } ocw_backfill_request;
+/* The most cursors one BACKFILL_REQUEST carries: the daemon reads no more, so
+ * a client with more channels sends several. */
+#define OCW_BACKFILL_CURSORS_MAX 256
 /* Page backwards: the newest `limit` messages STRICTLY OLDER than
  * `before_message_id`. BACKFILL_REQUEST's cursor only points forward, so
  * scrolling into older history needed its own request rather than a new field
@@ -2748,6 +2771,10 @@ ocw_result ocw_encode_outgoing_webhook_secret(ocw_wbuf *w, uint16_t version, con
 ocw_result ocw_encode_release_notes_get(ocw_wbuf *w, uint16_t version, const ocw_release_notes_get *m);
 ocw_result ocw_encode_sync(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
 ocw_result ocw_encode_sync_done(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+ocw_result ocw_encode_clock_advance_harness(ocw_wbuf *w, uint16_t version, const ocw_clock_advance_harness *m);
+ocw_result ocw_encode_clock_advance_done_harness(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
+#endif
 ocw_result ocw_encode_release_notes(ocw_wbuf *w, uint16_t version, const ocw_release_notes *m);
 ocw_result ocw_encode_list_outgoing_webhooks(ocw_wbuf *w, uint16_t version);
 ocw_result ocw_encode_outgoing_webhook_list(ocw_wbuf *w, uint16_t version, const ocw_outgoing_webhook_list *m);
@@ -3026,6 +3053,10 @@ ocw_result ocw_decode_create_outgoing_webhook(ocw_rbuf *p, ocw_create_outgoing_w
 ocw_result ocw_decode_outgoing_webhook_secret(ocw_rbuf *p, ocw_outgoing_webhook_secret *m);
 ocw_result ocw_decode_release_notes_get(ocw_rbuf *p, ocw_release_notes_get *m);
 ocw_result ocw_decode_sync(ocw_rbuf *p, ocw_sync *m);   /* SYNC and SYNC_DONE alike */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+ocw_result ocw_decode_clock_advance_harness(ocw_rbuf *p, ocw_clock_advance_harness *m);
+/* CLOCK_ADVANCE_DONE: its token, as SYNC_DONE's (ocw_decode_sync). */
+#endif
 ocw_result ocw_decode_release_notes(ocw_rbuf *p, ocw_release_notes *m);
 /* Entries past `cap` are read and dropped; *out_count is the frame's count. */
 ocw_result ocw_decode_outgoing_webhook_list(ocw_rbuf *p, ocw_outgoing_webhook_entry *entries, uint16_t cap,

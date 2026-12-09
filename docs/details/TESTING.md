@@ -661,34 +661,71 @@ same commit; every night replays it, so it stays a regression test.
 ### 2.2c The nightly suite
 
 `make nightly` proves the product end to end: the daemon and the graphical
-client as programs, each started the way it starts for a person, carrying a
-conversation, with what the screen shows compared exactly against golden
-frames. It is `tests/nightly/conversation.c`, over the driver
-`tests/nightly/driver.h`, and nothing else; it runs once a night on
+client as programs, each started the way it starts for a person or an
+operator, driven through every area of the feature list
+([FEATURES.md](./FEATURES.md)), with what the screen shows compared exactly
+against golden frames and what the daemon stored, sent, logged or exited with
+read back. It is `tests/nightly/`, one binary, `build/tests-nightly`, over the
+driver `tests/nightly/driver.h`; it runs once a night on
 `openchime/openchime` and gates nothing.
 
 **The harness builds.** `make build` builds, beside the programs that ship,
 `build/harness/openchimed` and `build/harness/openchime-gui`: the same sources
 with the release's flags and the harness compiled in (`OC_HARNESS`, the
 `harness` flavour, `tools/make/libs.mk`). The harness is the client's driven
-mode (`--harness`), the daemon's barrier (SYNC, `OPENCHIME_DEV_TEST_HOOKS`)
-and its held wall clock (`OPENCHIME_HARNESS_WALL_MS`). None of it is in what
-ships: its names carry `_harness` ([STRUCTURE.md](../STRUCTURE.md) §4), the
-release's archives are checked to define none (`tools/dist/no_test_seams.sh`),
+mode (`--harness`), the daemon's barrier and clock (`SYNC`, `CLOCK_ADVANCE`,
+`OPENCHIME_DEV_TEST_HOOKS`), its held wall clock (`OPENCHIME_HARNESS_WALL_MS`)
+and the stand-ins below. The test build (`OC_TEST_SEAMS`), which `tests/test/`
+is built with, carries the same seams, so each has a unit test of its own.
+None of it is in what ships: its names carry `_harness`
+([STRUCTURE.md](../STRUCTURE.md) §4), the release's archives are checked to
+define none (`tools/dist/no_test_seams.sh`, run by `make dist PART=packages`),
 and the shipped programs refuse those options and settings.
 
-**Nothing in it waits.** No step sleeps, polls a time or has a timeout. The
-daemon is up when it says so (`READY=1` on `NOTIFY_SOCKET`); a client's step
-ends when its command is answered, and one that needs the daemon ends on the
-daemon's barrier (`sync`).
+**Linux, the desktop client and the server.** Behaviours only the Windows
+client, the browser client or the terminal client has stay in [FEATURES.md](./FEATURES.md)
+marked not yet tested, with that reason. The daemon's own web pages (sign-in,
+two-step, passkeys, password reset) are passed through as the person's
+browser would, by the driver, and asserted there as the browser client's work.
+
+**Nothing in it waits.** No step sleeps, polls a time or has a timeout, and no
+flow clicks by position: a control is clicked by its automation id. The daemon
+is up when it says so (`READY=1` on `NOTIFY_SOCKET`); a client's step ends when
+its command is answered; one that needs the daemon ends on its barrier
+(`ui_sync`) or its clock (`ui_daemon_clock`); time passes only when a flow
+moves the clocks. A check that something did not happen stands behind a later
+answer that must follow it (§2.3).
+
+**The clocks are held, all of them.** The daemon holds both its clocks from its
+start, the wall clock at the run's instant, so every time it stores and sends is
+the same on every run. A client holds its wall clock from its start
+(`OPENCHIME_DEV_HARNESS_WALL_MS`) and its monotonic and media clocks from its
+first `clock` command. Two driver steps move them:
+
+- `ui_daemon_clock(d, ms)` sends the daemon `CLOCK_ADVANCE`
+  ([PROTOCOL.md](./PROTOCOL.md) §5.16s) on a connection of its own and returns
+  on `CLOCK_ADVANCE_DONE`: both clocks moved, every sweep whose interval has
+  passed run, every worker asleep until a time now passed woken and settled,
+  and everything they started done and sent.
+- `ui_advance(d, clients, n, ms, step)` (`flow_advance(f, ms, step)`) moves the daemon and every client of the
+  flow together: `ui_daemon_clock`, then each client's `clock {advance_ms}`,
+  which moves its clocks and the media clock (`ocv_media_clock_advance_us`),
+  so the synthetic camera, screen and microphone, the recorder, the player and
+  the call engine move only with it. A call, a recording or anything both
+  sides time is driven this way, in steps (`step`) no longer than the shortest timer
+  the flow is exercising: past a timer to see it fire, short of it to see that
+  it does not.
 
 **The pieces.**
 
-- The **driver** starts `build/harness/openchimed` in a process of its own,
-  as a deployment starts it: development mode, its own data directory, its
-  users from `OPENCHIME_DEV_USERS`, its wall clock held at the run's instant.
-  It learns the daemon's certificate from a first connection and pins it for
-  every one after.
+- The **driver** starts `build/harness/openchimed` in a process of its own, as
+  a deployment starts it: development mode, its own data directory, its users
+  from `OPENCHIME_DEV_USERS`, its clocks held. It learns the daemon's
+  certificate from a first connection and pins it for every one after
+  (`ui_daemon_pin` again after the certificate changes). `ui_daemon_run` starts
+  it as an operator does, with exactly the settings given, and
+  `ui_daemon_exit_code` and `ui_daemon_logged` read what became of it; the
+  server suite starts it so for each setting, command and option.
 - The **client** is `build/harness/openchime-gui` with `--harness <port>
   --harness-token <t> --harness-headless`, in a home of its own (`HOME` and the
   XDG directories under a temporary folder), drawn by SDL's software renderer
@@ -699,51 +736,145 @@ daemon's barrier (`sync`).
   `libs/ocgui/src/ocg/harness.c`; the commands are `libs/ocgui/src/ocg/main.c`'s
   (`harness_step`), because it is the app's state they change. It touches
   nothing of a person's installation: no remembered workspace, no stored
-  session, no tray, toast or link registration. `OC_UI_VISIBLE=1`, which only a
-  person sets, shows each client in a window on their display.
+  session, no tray, toast or link registration; the keyring, the
+  notification service, the clipboard, the idle monitor and focus are the
+  harness's own, read and set by `platform` and `platform_set`.
+  `OC_UI_VISIBLE=1`, which only a person sets, shows each client in a window
+  on their display.
 - **One command, one frame.** The loop is the client's own `pump()`: in
   harness mode each turn reads one command, applies it, takes in what the
   core has, ticks, draws exactly one frame, and answers with that frame's
   number.
-- **The clocks are held.** The daemon's wall clock is held at the run's
-  instant from its start, so every time it stores and sends is the same on
-  every run; every clock the client reads is one source the driver sets
-  (`clock {set_ms}`) and steps (`clock {advance_ms}`).
 - **The barrier.** `sync` sends `SYNC` ([PROTOCOL.md](./PROTOCOL.md) §5.16s) and answers once
   `SYNC_DONE` is folded into the model: everything the client sent before is
-  done and its results and fan-out taken in. What arrives can prompt the
-  client to ask for more, so a round is taken in, ticked and drawn, and rounds
-  repeat until one prompted no request.
+  done, the work off the daemon's writer it started included, and its results
+  and fan-out taken in. What arrives can prompt the client to ask for more, so
+  a round is taken in, ticked and drawn, and rounds repeat until one prompted
+  no request.
+- **The kits.** `flowkit.h` starts a flow's daemon and clients and ends them
+  (`flow_start`, `flow_client`, `flow_end`); `roomkit.h` opens a room of
+  alice, bob and carol, each with a protocol connection and, on asking, an app
+  (`room_open`, `app_as`); `testsignin.h` signs a client in through the
+  daemon's page as a browser would; `testpki.h` is a committed private PKI, so
+  no test makes a key.
+- **What the harness adds to the client's tree.** Some of what a person sees
+  is drawn outside the main window: the recording and sharing bars, and
+  OpenChime's own notification window. A harness build lists their buttons
+  and lines in the app's tree (`recbar.*`, `sharebar.*`, and the notification
+  window's stack in `platform`), so a flow reads and invokes them as a screen
+  reader would; a window flashed for attention, and what the idle monitor was
+  asked, are recorded there too. Nothing else differs from what ships.
+- **Raw requests.** `ui_http` sends an HTTP request over the pinned TLS
+  connection (a `Content-Length` or `Host` among its headers replaces the one
+  it would write); `ui_raw` sends exact bytes, over TLS to the main port or
+  plain to the health port, for what a well-formed client cannot send;
+  `ui_browse` follows a page as a browser would.
 
 **Settings are the run's.** `settings` takes `dpi` (96 is 100 %), `w` and `h`
 (the window, in pixels), `tz`, `theme` (`dark`, `light`), `textsize` (0-3),
 `density` (0 compact, 1 cozy), `motion` (`on`, `reduced`, `system`) and
 `front`. They are kept over whatever a workspace's stored preferences say.
 Nothing is read from the desktop, so a run is the same headless or visible.
+Every flow runs at the defaults, `UI_DEFAULT` (96 DPI, 1120×820, UTC, dark,
+text size 1, cozy); each setting's own behaviours are the shell suite's.
 
 **The commands.**
 
 | Command | Members | Does |
 |---|---|---|
 | `settings` | as above | sets them; answers once the window reports the new size and scale and every event the change caused is handled, with the pointer parked outside the window |
-| `clock` | `set_ms`, or `advance_ms` once set | holds or steps the clock |
+| `clock` | `set_ms`, or `advance_ms` once set | holds or steps the client's clocks and the media clock |
 | `signin` | `ws`, `host`, `port`, `fp`, `source`, `verifier`, `token` | signs in with a browser sign-in's result; `fp` pins the daemon's certificate |
 | `sync` | | the barrier, above |
-| `click` | `id`, or `x` and `y`; `button` (`left`, `right`), `clicks` | by automation id runs what the accessibility invoke runs (a left single click), else a click at the item's centre; by position, in the frame's pixels |
+| `click` | `id`, or `x` and `y`; `fx`, `fy`; `button` (`left`, `right`), `clicks` | by automation id runs what the accessibility invoke runs (a left single click), else a click in the item (at `fx`, `fy` of its width and height, its centre by default); by position, in the frame's pixels |
 | `move` | `x`, `y` | the pointer |
+| `drag` | `x`, `y`, `x2`, `y2` | the left button pressed, carried and let go, as a hand drags |
+| `drop` | `path` | a file dropped on the window from outside it, as the system delivers one |
 | `key` | `key` (an SDL key name), `ctrl`, `shift`, `alt` | one press, its text with it when it types one |
 | `text` | `s` | typed text |
+| `compose` | `s`, `start` | an input method's text still being composed; an empty `s` ends it |
 | `wheel` | `x`, `y`, `dy` | the wheel |
+| `open_url` | `url` | a link handed over as another launch of the app hands it |
+| `platform` | `clear` | what the app asked of the desktop since the last `clear`: notifications, the keyring, the desktop's other services |
+| `platform_set` | `key`, `value` | the desktop's side: a notification acted on, the keyring's answers, focus, the clipboard |
 | `frame` | | one frame, nothing else |
 | `tree` | | the accessibility items of the last frame (kind, id, name, rect in pixels) and the keyboard's place (`focus`); no frame |
 | `shot` | | the last frame's pixels: `{w, h, bytes}`, then that many bytes of RGBA; no frame |
 | `quit` | | the client ends |
 
-**The conversation proof.** Alice and bob, each in a client, signed in
-through the daemon's page; alice writes in their channel and bob sees it; bob
-answers and alice sees that. Four key frames are compared:
-`alice-before-send`, `bob-received`, `alice-reply-received` and
-`bob-after-reply`.
+A control the flows click has an automation id in the existing scheme
+(`composer.*`, `msg.react.%d`, `poll.%llu.%u`, `modal.button.%s`, `prefs.*`,
+and the like); a control that had none was given one with the flow that needed
+it.
+
+**The stand-ins.** Everything outside the run is played on loopback by the
+driver, in threads of its own, or is a fixed engine in the harness daemon;
+nothing reaches a network beyond loopback, a real device, a display or the
+desktop. The daemon finds each by name through `OPENCHIME_DEV_HARNESS_RESOLVE`,
+the client through `OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE`
+([CONFIG.md](./CONFIG.md)).
+
+| Stand-in | File | Plays |
+|---|---|---|
+| HTTP server | `stubhttp.h` | the small HTTP/1.1 server, plain or TLS, the others are built on |
+| Central | `stubcentral.h` | the OpenChime services at `OPENCHIME_ENROLL_URL`: enrollment and a managed box's claim, the address report and its proof, the box's certificates, queued invitations, push and invitation mail (recorded), release notes, the sign-in relay; any path can be made to fail |
+| A certificate authority | `stubacme.h` | an RFC 8555 ACME directory that validates by tls-alpn-01, dialling the daemon's listener as a CA does; can refuse, and offers renewal information |
+| An object store | `stubs3.h` | an S3 endpoint, objects in memory, every request's AWS signature checked; can fail on asking |
+| A sign-in provider | `stubidp.h` | an organization's OpenID provider over TLS for its name |
+| The person's devices | `stubauth.h`, `wa_fixture.h` | a passkey authenticator and an authenticator app, for the daemon's sign-in pages |
+| A summary model | `stubsummary.h` | an OpenAI-style chat-completions endpoint answering what the flow queued |
+| The web | `stubweb.h` | the sites a link preview reads, an AI client's metadata, the summary model's files, the targets an outgoing webhook posts to |
+| Speech | `OPENCHIME_DEV_HARNESS_SPEECH` | fixed read-aloud and recognition engines: a tone a segment, and the phrases `OPENCHIME_DEV_HARNESS_STT_SAY` names |
+| Cameras, screens, microphones | `OPENCHIME_DEV_AUDIO`, `OPENCHIME_DEV_CAPTURE` | the synthetic devices, and their denied variants |
+| The machine | `OPENCHIME_DEV_HARNESS_LOAD`, `OPENCHIME_DEV_HARNESS_KEYRING` | the load the summaries' gate reads; a machine with no keyring |
+
+**The suites.** One per area of [FEATURES.md](./FEATURES.md), each a `tests/nightly/<suite>.c`
+defining `run_<suite>_tests`, its flows run by `FLOW` (`check.h`); and
+`conversation.c`, the first proof: alice and bob sign in through the daemon's
+page and exchange messages. Each [FEATURES.md](./FEATURES.md) behaviour of an area names the
+flow that asserts it (`` `<suite>/<flow>` ``), or says why it is not asserted
+or not yet tested. Each flow's comment lists the behaviours it asserts, in
+[FEATURES.md](./FEATURES.md)'s words. `OC_TEST_ONLY=<suite,…>` runs some suites,
+`OC_TEST_FLOW=<flow>` one flow; the runner prints each suite's flow count and
+time, and the total.
+
+| Area | Suite | Flows | Asserted | Not asserted | Not yet tested | Why not, mostly |
+|---|---|---|---|---|---|---|
+| Sign-in, accounts and sessions | `signin` | 22 | 266 | 33 | 117 | the browser and terminal clients' sign-in, not in the nightly yet; time a held clock does not measure |
+| Workspaces and connecting | `workspaces` | 15 | 152 | 9 | 22 | the browser and terminal clients |
+| Channels | `channels` | 32 | 140 | 3 | 4 | the terminal client |
+| Direct and group messages, encrypted DMs | `direct` | 13 | 130 | 15 | 8 | the terminal client; limits a 4,000-character box or 17 people cannot reach |
+| Messages: send, edit, delete, forward, move, delivery | `messages` | 22 | 176 | 11 | 26 | the terminal client |
+| Composer and formatting | `composer` | 22 | 221 | 1 | 19 | the terminal and browser clients |
+| Threads | `threads` | 8 | 60 | 1 | 5 | the terminal client |
+| Reactions and emoji | `reactions` | 8 | 83 | 1 | 4 | the terminal client |
+| Polls, to-do lists, snippets, tables | `structured` | 8 | 97 | 4 | 8 | the terminal client; the shared lexer, the unit suite's |
+| Pins, saved, reminders, drafts, scheduled messages | `keep` | 8 | 116 | 1 | 5 | the terminal client |
+| Unread and read state | `unread` | 12 | 49 | 1 | 5 | the terminal client |
+| Search | `search` | 6 | 50 | 1 | 2 | the terminal client; the shared query parser, the unit suite's |
+| Notifications, mute, block, do-not-disturb, email, push | `notifications` | 18 | 178 | 25 | 12 | the terminal client; Windows-only behaviours; the desktop's own notification service |
+| Presence, status, typing | `presence` | 7 | 40 | 1 | 6 | the terminal client; the desktop's idle monitor |
+| People, profiles, groups | `people` | 9 | 87 | 1 | 4 | the terminal client |
+| Files, images, previews | `files` | 12 | 133 | 10 | 5 | the terminal client; a decode or a store failure no test file causes |
+| Calls: audio, video, screen sharing, recording | `calls` | 30 | 244 | 95 | 10 | inside the recorder, the relay's UDP path, the call keys and the media engine, which a flow sees only as a call that works; the unit suites |
+| Video messages | `video_messages` | 8 | 70 | 39 | 5 | inside the export worker, the encoder and the player, which a flow sees as a valid video that plays; the unit suites |
+| Read-aloud | `read_aloud` | 7 | 65 | 44 | 1 | the built-in voice's pronunciation and data, replaced by the fixed engine; the unit suites |
+| Voice input | `voice_input` | 6 | 50 | 39 | 0 | the built-in recognizer and the segmenter, replaced by the fixed engine; the unit suites |
+| Summaries | `summaries` | 9 | 69 | 114 | 18 | the summary worker, its load gate and the engines, inside the daemon; the unit suites; the terminal client |
+| Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform | `shell` | 10 | 160 | 193 | 58 | the terminal and browser clients; the accessibility bus and the desktop's services a headless run lacks |
+| Administration and moderation | `admin` | 6 | 103 | 53 | 10 | the terminal client; a provider sign-in workspace; the invitation mail's unit suite |
+| Integrations: HTTP API, MCP, agents, webhooks, link previews | `integrations` | 14 | 249 | 7 | 15 | the terminal and browser clients |
+| Compliance and data: retention, audit log, export, import, legal hold | `compliance` | 4 | 11 | 1 | 0 | a call's removal with its recording, in part |
+| Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades | `server` | 30 | 191 | 120 | 4 | disk pressure no setting can fake; the image's replication, checked by make dist; limits beyond a flow; the unit suites |
+
+Packaging, installing and releasing, and building, testing and contributing,
+have no suite: no client flow reaches them, and `make dist` and the release's
+checks cover them.
+
+**A screenshot per flow.** Every flow that drives a client ends on
+`ui_check(c, suite, "<flow>_end", &UI_DEFAULT)`; a flow with no client (a server
+flow that checks an exit code or a log) ends on its assertions. A flow may
+compare key frames before its end too.
 
 **Goldens.** `ui_check(client, test, step, settings)` compares the tree and
 the frame with `build/nightly-store/goldens/<test>/<step>_<settings>.tree.json`
@@ -758,22 +889,28 @@ captured -- a failure, never a skip. A difference from a golden fails naming
 the file, and what was seen is left under `build/ui-out/` (the night uploads it
 as `nightly-ui-out`).
 
-**Capturing goldens** is done on purpose, never by a normal run.
-`OC_MODE=baseline make nightly` writes them to `build/nightly-store/goldens/`
-and prints their manifest; it never writes the manifest file. A person looks
-over the frames, commits the manifest in the change that needs it, where it is
-reviewed. The goldens the nights compare with are the runner's own: a manual
-dispatch of `nightly.yml` with `mode: baseline` runs the nightly suite alone
-with `OC_MODE=baseline` on the runner, uploads what it wrote as
-`nightly-goldens` and prints the manifest in its log, which a person then
-commits. Goldens are Linux's: the Windows client is not driven.
+**Capturing goldens: the baseline report.** It is done on purpose, never by a
+normal run. `OC_MODE=baseline make nightly` writes every screenshot to
+`build/nightly-store/goldens/`, prints their manifest (it never writes the
+manifest file), and then reports only what a person needs to look at: the
+screenshots that are new (`ui: new screenshots:`) and those that differ from
+the ones saved before the run (`ui: changed screenshots:`), each by name, with
+a before and an after of each changed one, tree and frame, left under
+`build/ui-out/changed/`. A run that changed nothing says `none` twice. A person
+looks over those, and commits the manifest in the change that needs it, where
+it is reviewed. The goldens the nights compare with are the runner's own: a
+manual dispatch of `nightly.yml` with `mode: baseline` runs the nightly suite
+alone with `OC_MODE=baseline` on the runner, uploads what it wrote as
+`nightly-goldens` and prints the manifest and the report in its log. Goldens
+are Linux's: the Windows client is not driven.
 
 **Running it.**
 
     make build
     tools/nightly/restore.sh goldens build/nightly-store openchime/openchime   # the night's goldens (gh, signed in)
     make nightly                                                              # headless (OC_MODE=normal)
-    OC_MODE=baseline make nightly                                             # capture goldens instead
+    OC_MODE=baseline make nightly                                             # capture goldens, and the report
+    OC_TEST_ONLY=server OC_TEST_FLOW=listeners build/tests-nightly            # one flow
     OC_UI_TRACE=1 OC_TEST_ONLY=conversation build/tests-nightly               # each command and its answer
 
 ### 2.3 Determinism rules
@@ -796,9 +933,16 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   `test_call_rejoin_grace` in `tests/test/netloop.c` passes a call's grace this
   way, by advancing past it. Not held, by design: how long work really took
   (`ocs_clock_real_ns`, a render's real-time factor), a thread's CPU time, and
-  the deadline handed to the kernel for a timed wait (`ocs_clock_deadline`),
-  which waits in real time, so a worker asleep in such a wait wakes at its
-  real deadline, not at the test's advance; `clock.h` lists the rest.
+  and the deadline handed to the kernel for a timed wait (`ocs_clock_deadline`);
+  `clock.h` lists the rest. A worker that sleeps until a time waits in
+  `ocs_clock_wait_until` (or `ocs_clock_sleep_ms`) instead: with the clock
+  held it ends only when the held clock reaches the time or it is signalled,
+  and `ocs_clock_advance` wakes it at once. With settling on
+  (`ocs_clock_settle_harness`, the harness and test builds), an advance returns
+  only once every thread it woke is waiting again, so what came due has been
+  done; a thread whose step needs the very loop that is advancing the clock
+  (the certificate worker, whose CA dials back into the daemon's listener) is
+  exempt (`ocs_clock_settle_exempt_harness`) and counts its own work instead.
   `tests/test/clock.c` checks the clock itself against real time passing, the one
   suite that does.
 - **Where time passing is the behaviour under test, the test moves the clock
@@ -828,9 +972,10 @@ Unit tests must be reproducible and independent of wall-clock or environment:
   connection has been written (`count_frames` in `tests/test/netloop.c`); the
   relay handles one socket's datagrams in order, so a revoked token sent before
   a valid one would reach the listener first; a queue plays in order, so what
-  is offered next shows what was queued before it. In the nightly suite, where
-  there is nothing to order against, the wait is short and says why a short
-  one is a full one. A negative check that sits out a five-second read timeout
+  is offered next shows what was queued before it. The nightly suite never
+  waits either: its check that something did not happen stands behind a later
+  answer that must follow it (`sync`, `ui_daemon_clock`'s `CLOCK_ADVANCE_DONE`,
+  a client's next frame), and no step sleeps or has a timeout. A negative check that sits out a five-second read timeout
   costs five seconds on every run and proves no more.
 - **A recording is as long as its checks need, not longer:** the shared one
   crosses the 2 s keyframe the poster and the slow-decoder check need; the

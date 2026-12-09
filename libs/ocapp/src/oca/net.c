@@ -4,8 +4,10 @@
 
 #include "ocs/clock.h"
 #include "oca/net.h"
+#include "oca/wellknown.h"   /* a published fingerprint, read */
 #include "oct/searchq.h"
 #include "oca/event.h"
+#include "oca/dialmap.h"        /* the harness's addresses */
 #include "oca/model.h"        /* oca_model_now_ms: one clock for the backoff deadline */
 #include "oca/store.h"
 #include "oca/pdm.h"
@@ -69,6 +71,10 @@ struct oca_net {
      * made every signed-in workspace report whichever thread published last. */
     atomic_int    obox_pending;
     atomic_int    stop;
+    /* Serving a connection, and done saying goodbye on it (out of a call, out
+     * of every encrypted DM) once told to quit: oca_net_stop waits for the one
+     * while the other holds, so the goodbyes go before the stop. */
+    atomic_int    serving, bye_said;
     atomic_int    reconnect_now;   /* set by oca_net_reconnect: cut short the backoff */
     char          host[256];
     int           port;
@@ -277,12 +283,27 @@ static int mem_read(net_mem *m, ocw_framebuf *fb) {
 }
 
 /* Where a connection's bytes go and come from: its TLS session on a socket,
- * or, for a stepped connection, `mem`. */
-typedef struct { ocn_tls_conn *tls; int fd; net_mem *mem; } net_link;
+ * or, for a stepped connection, `mem`. `deadline`, when set, is the real
+ * monotonic time its reads and writes give up at (the probe's). */
+typedef struct { ocn_tls_conn *tls; int fd; net_mem *mem; uint64_t deadline; } net_link;
+
+/* Whether `l`'s time is up. */
+static uint64_t real_ms(void) { return ocs_clock_real_ns() / 1000000u; }
+static int link_late(const net_link *l) { return l->deadline && real_ms() >= l->deadline; }
 
 static int dial(const char *host, int port) {
     /* Each address a bounded few seconds, in the system's order (sock.h), so a
      * dead IPv6 route does not hold the connection for the kernel's minutes. */
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    ocn_connect_ops ops;
+    if (oca_dialmap_addrs_harness(host, &ops)) {
+        int afd = ocn_connect_any_ops(host, port, OCN_CONNECT_PER_ADDR_MS, &ops);
+        if (afd >= 0) ocn_sock_setnonblock(afd);
+        return afd;
+    }
+    char ip[64];
+    if (oca_dialmap_dial_harness(host, &port, ip, sizeof ip)) host = ip;
+#endif
     int fd = ocn_connect_any(host, port, OCN_CONNECT_PER_ADDR_MS);
     if (fd >= 0) ocn_sock_setnonblock(fd);
     return fd;
@@ -310,7 +331,7 @@ static int write_all(net_link *l, const uint8_t *buf, size_t len, atomic_int *st
     if (l->mem) return bytes_append(&l->mem->out, &l->mem->out_len, &l->mem->out_cap, buf, len);
     size_t sent = 0;
     while (sent < len) {
-        if (*stop) return -1;
+        if (*stop || link_late(l)) return -1;
         size_t n = 0;
         ocn_tls_status st = ocn_tls_write(l->tls, buf + sent, len - sent, &n);
         if (st == OCN_TLS_OK) { sent += n; continue; }
@@ -345,7 +366,7 @@ static void send_message(net_link *l, atomic_int *stop,
 static int read_one(net_link *l, ocw_framebuf *fb, ocw_header *hdr,
                     ocw_rbuf *payload, atomic_int *stop) {
     for (;;) {
-        if (*stop) return -1;
+        if (*stop || link_late(l)) return -1;
         const uint8_t *frame; size_t flen;
         int r = ocw_framebuf_next(fb, &frame, &flen);
         if (r == 1) return ocw_parse_frame(frame, flen, hdr, payload) == OCW_OK ? 0 : -1;
@@ -398,7 +419,7 @@ typedef struct {
      * every ordinary upload; 1 makes it the user's avatar and posts nothing. Without
      * this an avatar arrived in the transcript as a bare image nobody sent. */
     uint8_t  purpose;
-    char     ename[48];   /* purpose 2: the shortcode to claim it as (REQ-072) */
+    char     ename[OCW_EMOJI_NAME_MAX + 1];   /* purpose 2: the shortcode to claim it as (REQ-072) */
     char     name[128];   /* filename (upload src basename / download dest label) */
     char    *path;        /* mode 6: the file being written, removed if the copy fails */
     uint8_t  rung;        /* mode 7, and the original fetched in its place: the rung
@@ -1484,9 +1505,9 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     e->reclaimed   = fe.reclaimed;
                     e->media_kind  = fe.media_kind;
                     e->duration_ms = fe.duration_ms;
-                    size_t mn = fe.mime.len < sizeof e->emoji - 1 ? fe.mime.len : sizeof e->emoji - 1;
-                    memcpy(e->emoji, fe.mime.ptr, mn);
-                    e->emoji[mn] = '\0';
+                    size_t mn = fe.mime.len < sizeof e->mime - 1 ? fe.mime.len : sizeof e->mime - 1;
+                    memcpy(e->mime, fe.mime.ptr, mn);
+                    e->mime[mn] = '\0';
                     e->body = malloc(fe.filename.len + 1);
                     if (e->body) {
                         if (fe.filename.len) memcpy(e->body, fe.filename.ptr, fe.filename.len);
@@ -3188,7 +3209,8 @@ enum { RC_STOP = 0, RC_LOST = 1, RC_FATAL = 2, RC_CERT_CHANGED = 3,
         * carried on by a later step (oca_net_step). */
        RC_PENDING = 7,
        RC_SERVING = 8,   /* signed in: the connection serves */
-       RC_DEVICE = 9 };  /* the device flow comes before AUTH */
+       RC_DEVICE = 9,    /* the device flow comes before AUTH */
+       RC_VERSION = 10 };/* the versions differ: final, but the session is not in doubt */
 
 /* Checking a certificate defends against a network man-in-the-middle
  * substituting the server's. A loopback connection never leaves the host, so
@@ -3220,6 +3242,9 @@ static const char *auth_error_text(uint16_t code, int reconnecting) {
     case OCW_ERR_USER_LIMIT:              return "this workspace is full";
     case OCW_ERR_AUTH_SOURCE_UNAVAILABLE: return "this way of signing in isn't available right now";
     case OCW_ERR_AUTH_REQUIRED:           return "this workspace doesn't sign in that way";
+    /* A token the workspace refused -- a provider's that failed its checks --
+     * said as such, apart from a provider that could not be reached. */
+    case OCW_ERR_AUTH_INVALID_TOKEN:      return reconnecting ? "session expired: please sign in again" : "the sign-in was not accepted";
     default: return reconnecting ? "session expired: please sign in again" : "auth failed";
     }
 }
@@ -3402,7 +3427,7 @@ static void signin_forget(oca_net *n) {
 int oca_net_probe(const char *workspace, const char *host, int port, oca_signin_source *out, int max) {
     oca_cert_seen *unused = malloc(sizeof *unused);   /* large for a stack */
     if (!unused) return OCA_PROBE_UNREACHABLE;
-    int rc = oca_net_probe_ex(workspace, host, port, NULL, out, max, unused);
+    int rc = oca_net_probe_ex(workspace, host, port, NULL, NULL, out, max, unused);
     free(unused);
     return rc;
 }
@@ -3450,7 +3475,7 @@ int oca_net_probe_read(const uint8_t *answer, size_t len, oca_signin_source *out
     net_mem m;
     memset(&m, 0, sizeof m);
     if (len && bytes_append(&m.in, &m.in_len, &m.in_cap, answer, len) != 0) return OCA_PROBE_UNREACHABLE;
-    net_link l = { NULL, -1, &m };
+    net_link l = { NULL, -1, &m, 0 };
     ocw_framebuf fb;
     ocw_framebuf_init(&fb);
     atomic_int stop = 0;
@@ -3461,8 +3486,10 @@ int oca_net_probe_read(const uint8_t *answer, size_t len, oca_signin_source *out
     return rc;
 }
 
-int oca_net_probe_ex(const char *workspace, const char *host, int port, const unsigned char *trusted_fp,
-                    oca_signin_source *out, int max, oca_cert_seen *seen) {
+int oca_net_probe_ex(const char *workspace, const char *host, int port, const char *published,
+                    const unsigned char *trusted_fp, oca_signin_source *out, int max, oca_cert_seen *seen) {
+    unsigned char pub[OCN_TLS_FINGERPRINT_LEN];
+    int have_pub = published && published[0] && oca_wellknown_fingerprint_bytes(published, pub) == 0;
     seen->fp_hex[0] = '\0';
     seen->der_len = 0;
     int fd = dial(host, port);
@@ -3475,7 +3502,11 @@ int oca_net_probe_ex(const char *workspace, const char *host, int port, const un
         return OCA_PROBE_UNREACHABLE;
     }
     ocn_tls_conn_defer_verify(&conn);
-    net_link plink = { &conn, fd, NULL };
+    /* Bounded, on the real clock: the probe runs while the person waits at
+     * the card, and a server that takes the connection and says nothing (a
+     * web server on the domain's 443) held it there for good. The real clock,
+     * since nothing moves a held one while this waits. */
+    net_link plink = { &conn, fd, NULL, real_ms() + OCA_PROBE_DEADLINE_MS };
     {
         char sni[256];
         const char *name = workspace && workspace[0] ? workspace : host;
@@ -3485,14 +3516,21 @@ int oca_net_probe_ex(const char *workspace, const char *host, int port, const un
     ocw_framebuf_init(&fb);
     atomic_int stop = 0;
     int rc = OCA_PROBE_UNREACHABLE;
-    if (do_handshake(&conn, fd, &stop) != 0) goto done;
+    for (;;) {                                       /* the handshake, within the same bound */
+        ocn_tls_status st = ocn_tls_handshake(&conn);
+        if (st == OCN_TLS_OK) break;
+        if ((st != OCN_TLS_WANT_READ && st != OCN_TLS_WANT_WRITE) || link_late(&plink)) goto done;
+        wait_io(fd, st, 250);
+    }
     /* The same judgement as the connection that signs in (cert_judge), before
      * anything is asked of anyone: a certificate nobody vouches for is shown to
      * the person to judge, not talked to. */
     if (!ocn_tls_conn_ca_trusted(&conn)) {
         unsigned char fp[OCN_TLS_FINGERPRINT_LEN];
         if (ocn_tls_peer_fingerprint(&conn, fp) != 0) goto done;
-        if (oca_net_cert_verdict(0, fp, NULL, trusted_fp, host) != OCA_CERT_TAKEN) {
+        oca_cert_verdict v = oca_net_cert_verdict(0, fp, have_pub ? pub : NULL, trusted_fp, host);
+        if (v == OCA_CERT_UNPUBLISHED) { rc = OCA_PROBE_UNPUBLISHED; goto done; }
+        if (v != OCA_CERT_TAKEN) {
             const uint8_t *der = NULL; size_t dlen = 0;
             if (ocn_tls_peer_der(&conn, &der, &dlen) != 0) { der = NULL; dlen = 0; }
             cert_seen_fill(seen, fp, der, dlen);
@@ -3615,6 +3653,10 @@ typedef struct {
     ocn_wake        wake;
     oca_queue       heldq;
     disp_ctx       ctx;
+    /* The session this connection signs in with, the loop's (net_run): what a
+     * LOGOUT of this session names (PROTOCOL.md §4.4). */
+    const uint8_t  *sess;
+    const int      *have_sess;
 } net_conn;
 
 /* The network thread's loop, across its connections: the backfill cursors,
@@ -3731,7 +3773,15 @@ static int conn_greet(oca_net *n, net_conn *k, int reconnecting, int have_sess, 
         if (ocw_encode_hello(&w, &h) != OCW_OK || write_all(&k->link, buf, w.len, &n->stop) != 0) goto out;
         ocw_header hdr; ocw_rbuf p;
         if (read_one(&k->link, &k->fb, &hdr, &p, &n->stop) != 0) goto out;
-        if (hdr.msg_type == OCW_MSG_REJECT) { push_err_ex(n->to_ui, OCA_CERR_PROTOCOL, 0, "version rejected"); rc = RC_FATAL; goto out; }
+        if (hdr.msg_type == OCW_MSG_REJECT) {
+            /* Which way the versions differ is the person's next step (update
+             * the app, or wait for the workspace): say the reason sent. */
+            ocw_reject rj;
+            uint16_t code = ocw_decode_reject(&p, &rj) == OCW_OK ? rj.code : 0;
+            const char *why = code ? ocw_error_text(code) : NULL;
+            push_err_ex(n->to_ui, OCA_CERR_PROTOCOL, code, why && why[0] ? why : "version rejected");
+            rc = RC_VERSION; goto out;
+        }
         if (hdr.msg_type != OCW_MSG_WELCOME) goto out;
         /* WELCOME's payload was previously never decoded — the frame's presence
          * was the whole handshake. The chosen version is what every later frame
@@ -3742,9 +3792,10 @@ static int conn_greet(oca_net *n, net_conn *k, int reconnecting, int have_sess, 
             /* We send min == max, so the server cannot legitimately choose
              * anything else; if it did, we could not speak what it picked. */
             push_err_ex(n->to_ui, OCA_CERR_PROTOCOL, 0, "server chose a protocol version we did not offer");
-            rc = RC_FATAL; goto out;
+            rc = RC_VERSION; goto out;
         }
         k->negotiated = wel.chosen_version;
+        push_simple(n->to_ui, OCA_EV_WELCOMED, 0);   /* "Signing in…" from here, not "Connecting…" */
     }
 
     /* WELCOME is followed by AUTH_CHALLENGE advertising the daemon's methods
@@ -3934,6 +3985,12 @@ static int conn_auth(oca_net *n, net_conn *k, int reconnecting,
              * reconnect — either way there is nothing to silently retry. */
             ocw_error er0; uint16_t code = 0;
             if (hdr.msg_type == OCW_MSG_ERROR && ocw_decode_error(&p, &er0) == OCW_OK) code = er0.code;
+            /* Not a refusal of the person: the server's version changed under
+             * the connection. Said so, and connected again, the session kept. */
+            if (code == OCW_ERR_VERSION_MISMATCH) {
+                push_err_ex(n->to_ui, OCA_CERR_PROTOCOL, code, ocw_error_text(code));
+                rc = RC_LOST; goto out;
+            }
             const char *why = auth_error_text(code, reconnecting);
             push_err_ex(n->to_ui, OCA_CERR_AUTH, code, why);
             signin_answer(n, OCA_LOOPBACK_REFUSED, why);   /* the browser hears it too */
@@ -4027,10 +4084,16 @@ static int conn_auth(oca_net *n, net_conn *k, int reconnecting,
                     curs[i].channel_id = hw->v[i].channel_id;
                     curs[i].after_message_id = hw->v[i].high_water;
                 }
-                uint8_t bb[OCW_MAX_FRAME_SIZE]; ocw_wbuf bw; ocw_wbuf_init(&bw, bb, sizeof bb);
-                ocw_backfill_request req = { (uint16_t)(hw->n > 0xFFFF ? 0xFFFF : hw->n), curs };
-                if (ocw_encode_backfill_request(&bw, OCW_PROTOCOL_VERSION, &req) == OCW_OK)
-                    (void)write_all(&k->link, bb, bw.len, &n->stop);
+                /* As many requests as it takes: the daemon reads the first
+                 * OCW_BACKFILL_CURSORS_MAX of one, and a person in more channels
+                 * than that caught up on none of the rest. */
+                for (size_t at = 0; at < hw->n; at += OCW_BACKFILL_CURSORS_MAX) {
+                    size_t k_n = hw->n - at < OCW_BACKFILL_CURSORS_MAX ? hw->n - at : OCW_BACKFILL_CURSORS_MAX;
+                    static uint8_t bb[OCW_MAX_FRAME_SIZE]; ocw_wbuf bw; ocw_wbuf_init(&bw, bb, sizeof bb);
+                    ocw_backfill_request req = { (uint16_t)k_n, curs + at };
+                    if (ocw_encode_backfill_request(&bw, OCW_PROTOCOL_VERSION, &req) == OCW_OK)
+                        (void)write_all(&k->link, bb, bw.len, &n->stop);
+                }
                 free(curs);
             }
         }
@@ -4070,6 +4133,8 @@ out:
  * a stepped connection's device flow is not due yet (RC_PENDING). */
 static int conn_open(oca_net *n, net_conn *k, int reconnecting,
                      uint8_t sess[OCW_SESSION_TOKEN_LEN], int *have_sess, hwtab *hw, conn_store *cs) {
+    k->sess = sess;
+    k->have_sess = have_sess;
     if (k->stage != CONN_DEVICE) {
         int rc = conn_greet(n, k, reconnecting, *have_sess, cs);
         if (rc == RC_DEVICE) k->stage = CONN_DEVICE;
@@ -4102,6 +4167,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
              * seat for a rejoin that will not come. */
             oca_callsig_quit(&n->calls, ctx_write, &k->ctx, n->to_ui);
             oca_pdm_quit(&n->pdm, ctx_write, &k->ctx);   /* and out of every private DM */
+            n->bye_said = 1;
             oca_cmd_free(c); return RC_STOP;
         }
         if (c->type >= OCA_CMD_PDM_OPEN && c->type <= OCA_CMD_PDM_TRUST) {
@@ -5048,8 +5114,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_LOGOUT) {
-            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_logout lo = { c->op, { NULL, 0 } };   /* op = scope; empty token = this session */
+            uint8_t buf[96]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            /* op = scope. This session is named by its token (PROTOCOL.md §4.4):
+             * a LOGOUT without one revokes nothing, and the session would
+             * outlive the sign-out. */
+            ocw_logout lo = { c->op, { NULL, 0 } };
+            if (c->op == OCW_LOGOUT_THIS && k->sess && k->have_sess && *k->have_sess)
+                lo.session_token = (ocw_slice){ k->sess, OCW_SESSION_TOKEN_LEN };
             if (ocw_encode_logout(&w, OCW_PROTOCOL_VERSION, &lo) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
             /* The daemon revokes + closes; treat it as a graceful stop (and
@@ -5148,10 +5219,12 @@ static int run_connection(oca_net *n, int reconnecting,
     if (rc == RC_SERVING) {
         *served = 1;
         rc = RC_LOST;
+        n->serving = 1;
         while (!n->stop) {
             int t = conn_turn(n, &k, cs, hw);
             if (t != RC_SERVING) { rc = t; break; }
         }
+        n->serving = 0;
     }
     conn_close(n, &k);
     return rc;
@@ -5217,9 +5290,7 @@ static int run_after(oca_net *n, net_run *r, int rc, int served, uint64_t *until
      * ever serving, without a fatal auth reject, is a connectivity problem. */
     if (served) r->reach_notified = 0;
     else if (rc == RC_CERT_UNPUBLISHED && !r->reach_notified) {
-        push_err_ex(n->to_ui, OCA_CERR_CERT, 0, "this workspace publishes the certificate its server should "
-                           "present, and the server presented a different one: the "
-                           "connection was refused");
+        push_err_ex(n->to_ui, OCA_CERR_CERT, 0, OCA_UNPUBLISHED_SENTENCE);
         r->reach_notified = 1;
     }
     else if ((rc == RC_CERT_CHANGED || rc == RC_CERT_UNTRUSTED) && !r->reach_notified) {
@@ -5249,6 +5320,10 @@ static int run_after(oca_net *n, net_run *r, int rc, int served, uint64_t *until
     if (rc == RC_STOP || n->stop) return NEXT_STOP;
     /* The person is in their browser. Five minutes, or until they cancel. */
     if (rc == RC_BROWSER) { *until = oca_model_now_ms() + 300u * 1000u; return NEXT_BROWSER; }
+    /* The versions differ: no retry will change that, and the saved session is
+     * not in doubt -- keep it for when the app or the workspace is updated, and
+     * leave the reason the frontend was told standing. */
+    if (rc == RC_VERSION) return NEXT_STOP;
     if (rc == RC_FATAL) {
         /* A session token (stored or reconnect) was rejected: drop it and
          * give up: signing in again is the person's to start. */
@@ -5372,8 +5447,11 @@ static void *net_thread(void *arg) {
         if (next == NEXT_BROWSER) {
             char query[8192];
             oca_loopback_result lr = OCA_LOOPBACK_ERROR;
-            for (int waited = 0; waited < 300 && !n->stop; waited++) {
-                lr = oca_loopback_wait(n->loopback, 1000, &n->signin_cancel, query, sizeof query);
+            /* Five minutes on the clock, a second at a time so a stop is seen. */
+            uint64_t deadline = oca_model_now_ms() + 300u * 1000u;
+            for (uint64_t now = oca_model_now_ms(); now < deadline && !n->stop; now = oca_model_now_ms()) {
+                uint64_t left = deadline - now;
+                lr = oca_loopback_wait(n->loopback, left < 1000 ? (int)left : 1000, &n->signin_cancel, query, sizeof query);
                 if (lr != OCA_LOOPBACK_TIMEOUT) break;
             }
             if (run_browser_back(n, lr, query) == NEXT_STOP) break;
@@ -5706,6 +5784,16 @@ void oca_net_set_client_type(oca_net *n, const char *client_type) {
 void oca_net_stop(oca_net *n) {
     if (!n) return;
     page_stop(n);
+    /* Going on purpose: a serving thread takes the QUIT and says its goodbyes
+     * before it is stopped. Stopped first, its loop ended before the QUIT was
+     * read, and a goodbye written after the stop was refused, so the other side
+     * of a call or an encrypted DM was never told. A second at most, on the
+     * real clock: the goodbyes are a few frames on an open connection. */
+    if (!n->step && n->serving) {
+        oca_queue_push(n->from_ui, oca_cmd_new(OCA_CMD_QUIT));
+        uint64_t until = ocs_clock_real_ns() + 1000000000ull;
+        while (n->serving && !n->bye_said && ocs_clock_real_ns() < until) ocs_sleep_us(2000);
+    }
     n->stop = 1;
     if (n->step) {
         /* What the thread does when stopped: the connection dropped, the loop

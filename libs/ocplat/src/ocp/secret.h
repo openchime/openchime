@@ -67,6 +67,21 @@ static inline void ocp_secret_free(ocp_secret *s) {
  * this machine has none. Free with ocp_secret_free(). */
 ocp_secret *ocp_secret_open_os(const char *service);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's credential store (secret.harness.c, TESTING.md §2.2c): the
+ * stand-in for the desktop's keyring, kept in the file at `path` (the driven
+ * client's own home), so a client started again finds what it stored. Every
+ * get, put, delete and listing is recorded, account and outcome but never the
+ * value, as a JSON object for the driver to read. NULL, as a machine with no
+ * keyring answers, while ocp_secret_harness_unavailable(1). */
+ocp_secret *ocp_secret_open_harness(const char *path);
+void        ocp_secret_harness_unavailable(int on);
+/* Every write refused from now on (1), as a locked keyring refuses them, or taken (0). */
+void        ocp_secret_harness_refuse_writes(int on);
+int         ocp_secret_harness_events(char *out, size_t cap);
+void        ocp_secret_harness_clear(void);
+#endif
+
 #ifdef __EMSCRIPTEN__
 /* One stored entry, handed over by the page's script as the store opens. */
 void ocp_web_secret_load(const char *account, const uint8_t *val, int len);

@@ -60,7 +60,24 @@ int ocg_harness_cmd_str(const ocg_harness_cmd *c, const char *key, char *out, si
         char ch = c->js[k];
         if (ch == '\\' && k + 1 < v->end) {                /* the escapes a driver writes */
             char e = c->js[++k];
-            ch = e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e;
+            if (e == 'u' && k + 4 < v->end) {
+                /* \uXXXX, as a JSON writer gives a control character or any
+                 * other: written back as its UTF-8 (a surrogate half stays out). */
+                char hex[5] = { c->js[k + 1], c->js[k + 2], c->js[k + 3], c->js[k + 4], 0 };
+                char *end = NULL;
+                unsigned long u = strtoul(hex, &end, 16);
+                if (end == hex + 4) {
+                    k += 4;
+                    if (u < 0x80) { out[o++] = (char)u; }
+                    else if (u < 0x800) { if (o + 3 >= cap) break; out[o++] = (char)(0xC0 | (u >> 6)); out[o++] = (char)(0x80 | (u & 0x3F)); }
+                    else if (u < 0xD800 || u > 0xDFFF) {
+                        if (o + 4 >= cap) break;
+                        out[o++] = (char)(0xE0 | (u >> 12)); out[o++] = (char)(0x80 | ((u >> 6) & 0x3F)); out[o++] = (char)(0x80 | (u & 0x3F));
+                    }
+                    continue;
+                }
+            }
+            ch = e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e == 'b' ? '\b' : e == 'f' ? '\f' : e;
         }
         out[o++] = ch;
     }

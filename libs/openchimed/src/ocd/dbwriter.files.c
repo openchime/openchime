@@ -323,10 +323,22 @@ ocd_dbres *ocd_dbw_process_attach_lookup(sqlite3 *db, const ocd_job *j) {
     r->attachment_id = j->attachment_id;
 
     sqlite3_stmt *st = NULL;
+    /* Only what is shared is anyone else's to read (REQ-141): an upload on a
+     * message, or one standing in for something that is -- a video's poster, a
+     * custom emoji's picture, a call's recording -- and an avatar, below. An
+     * upload never posted is its uploader's alone; to anyone else it answers
+     * as one that does not exist. */
     sqlite3_prepare_v2(db,
-        "SELECT channel_id, storage_key, filename, mime, size, sha256, reclaimed_at_ms "
-        "FROM attachments WHERE id=? AND sha256 IS NOT NULL;", -1, &st, NULL);
+        "SELECT a.channel_id, a.storage_key, a.filename, a.mime, a.size, a.sha256, a.reclaimed_at_ms "
+        "FROM attachments a WHERE a.id=?1 AND a.sha256 IS NOT NULL AND ("
+        "  a.message_id IS NOT NULL OR a.uploader_id=?2"
+        "  OR EXISTS(SELECT 1 FROM users WHERE avatar_attachment_id=a.id)"
+        "  OR EXISTS(SELECT 1 FROM attachment_media am JOIN attachments v ON v.id=am.attachment_id"
+        "            WHERE am.poster_id=a.id AND v.message_id IS NOT NULL)"
+        "  OR EXISTS(SELECT 1 FROM custom_emoji WHERE attachment_id=a.id)"
+        "  OR EXISTS(SELECT 1 FROM call_recordings WHERE attachment_id=a.id));", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
     if (sqlite3_step(st) != SQLITE_ROW) {
         sqlite3_finalize(st);
         r->type = OCD_RES_ATTACH_ERR; r->err_code = OCW_ERR_UNKNOWN_ATTACHMENT;
@@ -502,6 +514,9 @@ ocd_dbres *ocd_dbw_process_list_file_channels(sqlite3 *db, const ocd_job *j) {
         /* A call's chat keeps its files, reached from the call: it is in no
          * list of conversations (CALLS.md §1). */
         "   AND a.channel_id NOT IN (SELECT id FROM channels WHERE call_id IS NOT NULL) "
+        /* Counted as LIST_FILES lists them: a file on a message a block
+         * withheld from the asker is not theirs to count either. */
+        "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=a.message_id) "
         " GROUP BY a.channel_id ORDER BY COUNT(*) DESC LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)OCW_MAX_FILE_CHANNELS);

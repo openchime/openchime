@@ -383,6 +383,8 @@ while read -r f; do
     [ -n "$f" ] || continue
     case "$f" in */main.c) continue ;; esac
     while read -r hit; do
+        # The clock's own suite shows settling with a second thread (WRITING-TESTS.md).
+        [ "$f" = tests/test/clock.c ] && [ "${hit#*:}" = "call pthread_create()" ] && continue
         [ -z "$hit" ] || no "$f:${hit%%:*}: a test does not ${hit#*:}: drive the code's steps (docs/details/WRITING-TESTS.md)"
     done < <(sed -n -E 's/.*\b(sleep|usleep|nanosleep|pthread_create|ocs_thread_create|fork|system|popen)[[:space:]]*\(.*/\1/p;' "$f" \
              | sort -u | while read -r call; do

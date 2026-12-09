@@ -104,6 +104,22 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
         } else {
             OCG_MI_ITEM(31, c->muted ? "Unmute" : "Mute\xE2\x80\xA6");
         }
+        /* Your own sidebar sections: into one, or
+         * back out of the one it is in. The handler was there and nothing
+         * offered it, so a section could be made and never filled. */
+        {
+            int cur = oca_sidebar_section_of(&g_sb, cid);
+            char sl[64];
+            for (int i = 0; i < g_sb.n_custom && i < (int)OCA_SB_CUSTOM_MAX; i++) {
+                if (i == cur) continue;
+                snprintf(sl, sizeof sl, "Move to %s", g_sb.custom[i].name);
+                OCG_MI_ITEM(300 + i, sl);
+            }
+            if (cur >= 0) {
+                snprintf(sl, sizeof sl, "Remove from %s", g_sb.custom[cur].name);
+                OCG_MI_ITEM(299, sl);
+            }
+        }
         if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(50, "Colour\xE2\x80\xA6");
         OCG_MI_ITEM(2, "Mark as read");
         OCG_MI_ITEM(40, "Jump to date");
@@ -266,6 +282,12 @@ void ocg_menu_draw_menu(ocg_gfx *rt) {
                 if (ocg_draw_in_rect(cell, ocg_draw_mouse_x(), ocg_draw_mouse_y()))
                     ocg_draw_fill_round(rt, cell, OCG_R_CONTROL, OCG_COL_HOVER);
                 ocg_draw_emoji_fmt(rt, g_react_emo[k], cell, ocg_draw_emoji_s());
+                {   /* Each quick reaction, as a control: pressed, it reacts at once. */
+                    char aid[24], an[64];
+                    snprintf(aid, sizeof aid, "menu.react.%d", k);
+                    snprintf(an, sizeof an, "React with %s", g_react_emo[k]);
+                    ocg_draw_control(aid, an, cell);
+                }
                 g_emoji[g_n_menu_emoji++] = cell;
                 ex = cell.right + 2;
             }
@@ -419,6 +441,15 @@ void ocg_menu_sub_move(int d) {
 void ocg_menu_sub_open_from_keyboard(void) {
     if (g_hover < 0 || g_hover >= g_n_mi) return;
     int cmd = g_mi[g_hover].cmd;
+    for (int i = 0; i < g_n_mirows; i++)
+        if (g_mirows[i].cmd == cmd) { g_sub_anchor_top = g_mirows[i].top; break; }
+    g_sub_open = cmd;
+    g_sub_hover = 0;
+}
+
+/* The flyout of the row whose command is `cmd`, opened as hovering it opens it:
+ * the way to it for anyone not using a mouse (REQ-290). */
+void ocg_menu_sub_open_cmd(int cmd) {
     for (int i = 0; i < g_n_mirows; i++)
         if (g_mirows[i].cmd == cmd) { g_sub_anchor_top = g_mirows[i].top; break; }
     g_sub_open = cmd;

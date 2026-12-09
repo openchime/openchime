@@ -211,6 +211,35 @@ static void test_tls_resumption(void) {
     ocn_tls_server_free(&srv);
 }
 
+/* A verifying client's judgement over a resumed session: the server's
+ * certificate is self-signed, so no root vouches for it on the full handshake,
+ * and the resumed one -- which checks no certificate -- says the same, rather
+ * than the clear result a resumption leaves (a trust the person gave by hand
+ * would otherwise be dropped as no longer needed). */
+static void test_tls_resumed_not_ca_trusted(void) {
+    ocn_tls_server srv;
+    CHECK(self_server(&srv) == 0);
+    ocn_tls_session sess;
+    ocn_tls_session_init(&sess);
+    unsigned long resumed0 = __atomic_load_n(&srv.resumed, __ATOMIC_RELAXED);
+    for (int round = 0; round < 2; round++) {
+        ocn_tls_client cli;
+        CHECK(ocn_tls_client_init_verify(&cli, NULL) == 0);
+        duo d;
+        CHECK(duo_open(&d, &cli.conf, &srv.conf) == 0);
+        ocn_tls_conn_defer_verify(&d.cli);
+        ocn_tls_status sst;
+        CHECK(ocn_tls_conn_resume(&d.cli, &sess) == 0 && handshake_both(&d.cli, &d.srv, &sst) == OCN_TLS_OK &&
+              echo(&d.cli, &d.srv, "again") == 0);
+        CHECK(ocn_tls_conn_ca_trusted(&d.cli) == 0);         /* contract: not trusted, full or resumed */
+        duo_close(&d);
+        ocn_tls_client_free(&cli);
+    }
+    CHECK(__atomic_load_n(&srv.resumed, __ATOMIC_RELAXED) == resumed0 + 1);   /* the second was resumed */
+    ocn_tls_session_free(&sess);
+    ocn_tls_server_free(&srv);
+}
+
 /* A wrong pin must make the handshake fail (no silent trust). */
 static void test_tls_pin_mismatch(void) {
     ocn_tls_server srv;
@@ -380,6 +409,75 @@ static ocn_tls_status ca_handshake(const char *cert, const char *host) {
     return st;
 }
 
+/* A session from a server nobody vouched for, offered to one a root does
+ * vouch for (a workspace that moved to a CA's certificate): the server
+ * declines it and shows its own certificate, and that full handshake is
+ * judged on what it verified, not refused for what was offered. */
+static void test_tls_declined_session_judged_afresh(void) {
+    ocn_tls_server self;
+    CHECK(self_server(&self) == 0);
+    ocn_tls_session sess;
+    ocn_tls_session_init(&sess);
+    {
+        ocn_tls_client cli;
+        CHECK(ocn_tls_client_init_verify(&cli, NULL) == 0);
+        duo d;
+        CHECK(duo_open(&d, &cli.conf, &self.conf) == 0);
+        ocn_tls_conn_defer_verify(&d.cli);
+        CHECK(ocn_tls_conn_set_hostname(&d.cli, "localhost") == 0);   /* the same name both times */
+        ocn_tls_status sst;
+        CHECK(ocn_tls_conn_resume(&d.cli, &sess) == 0 && handshake_both(&d.cli, &d.srv, &sst) == OCN_TLS_OK &&
+              echo(&d.cli, &d.srv, "first") == 0);
+        CHECK(sess.have && !sess.ca_trusted);
+        duo_close(&d);
+        ocn_tls_client_free(&cli);
+    }
+    ocn_tls_server_free(&self);
+    CHECK(ocn_tls_set_extra_ca(g_root) == 0);
+    ocn_tls_server ca;
+    CHECK(ocn_tls_server_init(&ca, g_lh_cert, g_lh_key) == 0);
+    {
+        ocn_tls_client cli;
+        CHECK(ocn_tls_client_init_verify(&cli, NULL) == 0);
+        duo d;
+        CHECK(duo_open(&d, &cli.conf, &ca.conf) == 0);
+        ocn_tls_conn_defer_verify(&d.cli);
+        CHECK(ocn_tls_conn_set_hostname(&d.cli, "localhost") == 0);
+        ocn_tls_status sst;
+        CHECK(ocn_tls_conn_resume(&d.cli, &sess) == 0 && handshake_both(&d.cli, &d.srv, &sst) == OCN_TLS_OK);
+        CHECK(ocn_tls_conn_ca_trusted(&d.cli) == 1);
+        duo_close(&d);
+        ocn_tls_client_free(&cli);
+    }
+    ocn_tls_server_free(&ca);
+    CHECK(ocn_tls_set_extra_ca(NULL) == 0);
+    ocn_tls_session_free(&sess);
+}
+
+/* An app's fetch trusts the host's store (an organisation's CA installed
+ * there) as its connection does; the daemon's own fetches do not read it. */
+static void test_tls_system_roots(void) {
+    CHECK(ocn_tls_set_extra_ca(NULL) == 0);
+    ocn_tls_set_os_roots(g_root);
+    ocn_tls_set_extra_ca(NULL);                              /* the roots built again, with it */
+    ocn_tls_server srv;
+    CHECK(ocn_tls_server_init(&srv, g_lh_cert, g_lh_key) == 0);
+    for (int system = 0; system < 2; system++) {
+        ocn_tls_client cli;
+        CHECK((system ? ocn_tls_client_init_system(&cli) : ocn_tls_client_init_ca(&cli)) == 0);
+        duo d;
+        CHECK(duo_open(&d, &cli.conf, &srv.conf) == 0);
+        CHECK(ocn_tls_conn_set_hostname(&d.cli, "localhost") == 0);
+        ocn_tls_status st = handshake_both(&d.cli, &d.srv, NULL);
+        CHECK(system ? st == OCN_TLS_OK : st == OCN_TLS_ERROR);
+        duo_close(&d);
+        ocn_tls_client_free(&cli);
+    }
+    ocn_tls_server_free(&srv);
+    ocn_tls_set_os_roots(NULL);
+    ocn_tls_set_extra_ca(NULL);
+}
+
 static void test_tls_extra_ca(void) {
     /* The built-in roots alone do not reach a private CA: verification is real. */
     CHECK(ocn_tls_set_extra_ca(NULL) == 0);
@@ -459,11 +557,14 @@ int run_tls_tests(void) {
     if (write_pki() != 0) { printf("  FAIL tls: the committed certificates could not be written\n"); return ++failures; }
     test_tls_handshake_and_echo();
     test_tls_resumption();
+    test_tls_resumed_not_ca_trusted();
     test_tls_pin_mismatch();
     test_tls_sni_does_not_replace_the_pin();
     test_tls_alpn_demux();
     test_tls_builtin_roots_parse();
     test_tls_extra_ca();
+    test_tls_declined_session_judged_afresh();
+    test_tls_system_roots();
     test_tls_ip_literal();
     oc_test_rmtree(g_dir);
     return failures;

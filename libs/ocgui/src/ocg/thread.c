@@ -336,6 +336,11 @@ void ocg_thread_draw_drafts(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
              * be sent by a clock is the one you most need to be able to stop. */
             {
                 ocg_rectf cx = ocg_draw_rf(row.right - 90, row.top + 8, row.right - 12, row.top + 32);
+                {   /* Cancel, as a control (REQ-290). */
+                    char aid[48];
+                    snprintf(aid, sizeof aid, "scheduled.%llu.cancel", (unsigned long long)sv->id);
+                    ocg_draw_control(aid, "Cancel this scheduled message", cx);
+                }
                 ocg_draw_stroke_round(rt, cx, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
                 ocg_draw_meta()->align = ST_ALIGN_CENTER;
                 ocg_draw_text(rt, "Cancel", ocg_draw_meta(), ocg_draw_rf(cx.left, cx.top + 4, cx.right, cx.bottom),
@@ -354,7 +359,10 @@ void ocg_thread_draw_drafts(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     /* `ocg_search_open` is the model's "a query is in flight or its results are
      * showing"; the Sent tab issues one when it opens (see the click handler),
      * so an empty list with the flag down means there is genuinely nothing. */
-    if (!m->search_open && m->n_search == 0) {
+    /* Nothing yet, and either no query (it has not gone) or one answered
+     * with no hits: there is nothing. Until it is answered: Loading. The
+     * answered empty query read "Loading…" for ever. */
+    if (m->n_search == 0 && (!m->search_open || m->search_answered)) {
         ocg_msgtext_draw_empty(rt, body, OCP_ICON_SEND, "Nothing sent yet",
                          "Messages you send will be listed here, newest first.", NULL, NULL);
         return;
@@ -478,6 +486,19 @@ void ocg_thread_draw_later(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_text(rt, rlbl, ocg_draw_meta(), ocg_draw_rf(rr.left + 18, rr.top, rr.right, rr.bottom),
                   sv->remind_at ? OCG_COL_TEXT : OCG_COL_MUTED);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        {   /* The row, its reminder and Remove, as controls (REQ-290). */
+            char aid[64], an[160];
+            const oca_channel *lc = oca_model_channel((oca_model *)m, sv->channel_id);
+            snprintf(aid, sizeof aid, "later.%llu", (unsigned long long)sv->message_id);
+            snprintf(an, sizeof an, "Saved message in %s%s: go to it", lc && lc->kind != OCW_CHANNEL_KIND_DM ? "#" : "",
+                     lc && lc->name ? lc->name : "a conversation");
+            ocg_draw_control(aid, an, row);
+            snprintf(aid, sizeof aid, "later.%llu.remind", (unsigned long long)sv->message_id);
+            snprintf(an, sizeof an, sv->remind_at ? "Reminder %s" : "%s", rlbl);
+            ocg_draw_control(aid, an, rr);
+            snprintf(aid, sizeof aid, "later.%llu.remove", (unsigned long long)sv->message_id);
+            ocg_draw_control(aid, "Remove from Later", rm);
+        }
         if (g_n_remhits < (int)(sizeof g_remhits / sizeof g_remhits[0])) {
             g_remhits[g_n_remhits].r = rr;
             g_remhits[g_n_remhits].mid = sv->message_id;
@@ -583,6 +604,13 @@ void ocg_thread_draw_pinlist(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_text(rt, "Unpin", ocg_draw_meta(), un, OCG_COL_MUTED);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
 
+        {   /* The pin and its Unpin, as controls (REQ-290). */
+            char aid[64];
+            snprintf(aid, sizeof aid, "pins.%llu", (unsigned long long)pr->message_id);
+            ocg_draw_control(aid, "Pinned message: go to it", row);
+            snprintf(aid, sizeof aid, "pins.%llu.unpin", (unsigned long long)pr->message_id);
+            ocg_draw_control(aid, "Unpin", un);
+        }
         if (g_n_pinrows < (int)(sizeof g_pinrows / sizeof g_pinrows[0])) {
             g_pinrows[g_n_pinrows].row   = row;
             g_pinrows[g_n_pinrows].unpin = un;

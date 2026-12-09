@@ -3,6 +3,7 @@
  * this file is the take, the report, and the waits between them. */
 #include "ocs/clock.h"
 #include "ocd/central_invites.h"
+#include "ocd/harness.h"
 #include "ocw/central.h"
 #include "ocd/https_client.h"
 #define JSMN_HEADER
@@ -260,9 +261,7 @@ static void report(ocd_central_invites *ci, uint64_t now_ms) {
 static void wait_until(ocd_central_invites *ci, uint64_t due_ms) {
     uint64_t now = mono_ms();
     if (due_ms <= now) return;
-    struct timespec until;
-    ocs_clock_deadline(&until, CLOCK_MONOTONIC, due_ms - now);
-    pthread_cond_timedwait(&ci->cv, &ci->mu, &until);
+    ocs_clock_wait_until(&ci->cv, &ci->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + (due_ms - now));
 }
 
 uint64_t ocd_central_invites_step(ocd_central_invites *ci, uint64_t now_ms) {
@@ -292,10 +291,12 @@ uint64_t ocd_central_invites_step(ocd_central_invites *ci, uint64_t now_ms) {
  * outcome comes in. */
 static void *worker(void *arg) {
     ocd_central_invites *ci = arg;
+    int first = 1;
     pthread_mutex_lock(&ci->mu);
     while (!ci->stopping) {
         pthread_mutex_unlock(&ci->mu);
         ocd_central_invites_step(ci, mono_ms());
+        if (first) { first = 0; OCD_HARNESS_WORK_END(); }   /* the start's step is done (harness.h) */
         pthread_mutex_lock(&ci->mu);
         if (ci->stopping) break;
         uint64_t due = ci->take_due_ms;
@@ -303,6 +304,7 @@ static void *worker(void *arg) {
         wait_until(ci, due);
     }
     pthread_mutex_unlock(&ci->mu);
+    if (first) OCD_HARNESS_WORK_END();
     return NULL;
 }
 
@@ -342,7 +344,9 @@ ocd_central_invites *ocd_central_invites_start_timed(const char *enroll_url, con
                                                    const ocd_central_invites_timing *timing) {
     ocd_central_invites *ci = ocd_central_invites_new(enroll_url, audience, privkey_pem, make, ctx, timing);
     if (!ci) return NULL;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first step is done (harness.h) */
     if (pthread_create(&ci->thread, NULL, worker, ci) != 0) {
+        OCD_HARNESS_WORK_END();
         ocd_central_invites_stop(ci);
         return NULL;
     }

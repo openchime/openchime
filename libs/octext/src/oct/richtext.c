@@ -836,9 +836,9 @@ size_t oct_rt_time_text(int64_t ms, const oct_rt_clock *clock, int form, char *o
     static const char *const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
     static const char *const MO[12] = { "January", "February", "March", "April", "May", "June", "July",
                                         "August", "September", "October", "November", "December" };
-    oct_rt_clock utc = { 0, 1, 1, 0 };
+    oct_rt_clock utc = { 0, 1, 1, 0, NULL };
     const oct_rt_clock *k = clock ? clock : &utc;
-    int tz = k->utc ? 0 : k->tz_min;
+    int tz = k->utc ? 0 : k->tz_at ? k->tz_at(ms) : k->tz_min;
     int64_t now = k->now_ms ? k->now_ms : (int64_t)ocs_clock_wall_ms();
     int64_t ls = floor_div(ms, 1000) + (int64_t)tz * 60, days = floor_div(ls, 86400), sod = ls - days * 86400;
     int64_t ndays = floor_div(floor_div(now, 1000) + (int64_t)tz * 60, 86400), y, ny;

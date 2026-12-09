@@ -592,7 +592,15 @@ static int validate(ocd_config *c, char *err, size_t errcap) {
         c->call_max         = OCD_CALL_MAX;
         c->max_conns_per_ip = OCD_MAX_CONNS_PER_IP;
         c->send_rate_max    = (int)OCD_SEND_RATE_MAX;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+        /* The harness's own, read in every mode of these builds (above): kept. */
+        int hooks = c->dev.test_hooks, loop = c->dev.loopback;
+        uint64_t wall = c->dev.harness_wall_ms;
         memset(&c->dev, 0, sizeof c->dev);
+        c->dev.test_hooks = hooks; c->dev.loopback = loop; c->dev.harness_wall_ms = wall;
+#else
+        memset(&c->dev, 0, sizeof c->dev);
+#endif
     }
 
     /* Roots trusted beside the built-in ones: read and checked now, so a file
@@ -682,7 +690,15 @@ int ocd_config_load(char *err, size_t errcap) {
             if (v && !*v) v = NULL;                 /* empty: unset */
             if (v) {
                 /* OPENCHIME_MODE is the first row, so c->mode is known here. */
-                if (r->cls == OCD_CFG_DEV && c->mode != OCD_MODE_DEVELOPMENT) {
+                /* The harness's own rows (its barrier, its clock, its stand-ins)
+                 * are read in every mode of the harness and test builds: a
+                 * demo or production daemon is driven as a development one is. */
+                int harness_row = 0;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+                harness_row = strstr(name, "HARNESS") != NULL || !strcmp(name, "OPENCHIME_DEV_TEST_HOOKS") ||
+                              !strcmp(name, "OPENCHIME_DEV_LOOPBACK");   /* nothing driven listens beyond loopback */
+#endif
+                if (r->cls == OCD_CFG_DEV && c->mode != OCD_MODE_DEVELOPMENT && !harness_row) {
                     snprintf(err, errcap, "%s is read in development mode only, and OPENCHIME_MODE is %s", name, ocd_mode_name(c->mode));
                     return fault(OCD_CFGF_DEV_ONLY, name, "OPENCHIME_MODE");
                 }

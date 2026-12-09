@@ -111,11 +111,14 @@ static int pause_for(int secs, ocd_sum_gate_fn gate, void *gctx) {
         uint64_t now = ocs_clock_mono_ms();
         if (now >= until) return 0;
         if (gate && gate(gctx) != 0) return -1;
-        /* A held clock is a test's: the wait is passed by moving it, not slept. */
+#if !defined(OC_HARNESS)
+        /* Held by a test in this process, which runs the engine on its own
+         * thread: the wait is passed by moving the clock, not slept. */
         if (ocs_clock_held()) { ocs_clock_advance(until - now); return 0; }
-        uint64_t left = until - now < 250 ? until - now : 250;
-        struct timespec ts = { 0, (long)left * 1000000L };
-        nanosleep(&ts, NULL);
+#endif
+        /* On the daemon's clock: in the harness, held, the driver passes the
+         * wait by moving it (CLOCK_ADVANCE). */
+        ocs_clock_sleep_ms(until - now < 250 ? until - now : 250);
     }
 }
 

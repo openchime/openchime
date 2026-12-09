@@ -654,6 +654,9 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
         r->type = OCD_RES_PIN_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER; return r;
     }
     if (ocd_dbw_channel_is_e2e(db, j->channel_id)) { r->type = OCD_RES_PIN_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id)) {   /* read-only for every writer (REQ-035) */
+        r->type = OCD_RES_PIN_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+    }
 
     uint64_t now = dbw_now_ms();
     if (j->pin_op == OCW_PIN_ADD) {
@@ -728,7 +731,10 @@ ocd_dbres *ocd_dbw_process_react(sqlite3 *db, const ocd_job *j) {
     if (!ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) {
         r->type = OCD_RES_REACTION_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER; return r;
     }
-    if (e2e_closed(db, j->channel_id)) { r->type = OCD_RES_REACTION_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    /* Read-only holds for every writer (REQ-035): an archived channel takes no reaction either. */
+    if (ocd_dbw_channel_is_archived(db, j->channel_id) || e2e_closed(db, j->channel_id)) {
+        r->type = OCD_RES_REACTION_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+    }
 
     sqlite3_stmt *st = NULL;
     if (j->react_op == OCW_REACT_ADD) {
@@ -818,7 +824,7 @@ ocd_dbres *ocd_dbw_process_vote(sqlite3 *db, const ocd_job *j) {
         r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r;
     }
     if (!ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) { r->err_code = OCW_ERR_NOT_A_MEMBER; return r; }
-    if (e2e_closed(db, j->channel_id)) { r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id) || e2e_closed(db, j->channel_id)) { r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
 
     sqlite3_stmt *st = NULL;
     int found = 0, multi = 0, n_opts = 0;
@@ -992,6 +998,19 @@ uint8_t ocd_dbw_thread_repliers(sqlite3 *db, uint64_t root, uint64_t *out) {
  * (replying to a reply flattens to that reply's root) and is NOT delivered to
  * the channel's main scroll — the net thread fans it out as a THREAD_REPLY.
  * Idempotent on (channel, token) exactly like SEND. */
+/* Nothing to post: no body, or one of spaces and line breaks only. An encrypted
+ * DM's body is ciphertext, so there only an empty one counts. A send that
+ * carries files, a forward or a poll has something to post without words. */
+static int body_blank(sqlite3 *db, const ocd_job *j) {
+    if (!j->body_len) return 1;
+    if (ocd_dbw_channel_is_e2e(db, j->channel_id)) return 0;
+    for (size_t i = 0; i < j->body_len; i++) {
+        char ch = j->body[i];
+        if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') return 0;
+    }
+    return 1;
+}
+
 ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -1034,6 +1053,9 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     sqlite3_finalize(st);
 
     int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
+    if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
+        r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
+    }
     if (acc == CH_UNKNOWN) { r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
     if (acc == CH_DENIED)  { r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER;   return r; }
     if (ocd_dbw_workspace_dm(db, j->channel_id)) { r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_WORKSPACE_SENDER; return r; }
@@ -1826,6 +1848,9 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     }
     sqlite3_finalize(st);
 
+    if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
+        r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
+    }
     int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
     if (acc == CH_UNKNOWN) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
     if (acc == CH_DENIED)  { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER;   return r; }
@@ -1994,13 +2019,18 @@ ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j) {
         }
         if (is_todo) { r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_TODO_NO_EDIT; return r; }
     }
+    if (body_blank(db, j)) {   /* an edit to nothing would blank the message: delete is for that */
+        r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
+    }
     if (author != j->user_id) {   /* no moderator edit — author only (REQ-032) */
         r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
     }
     if (!author_window_open(db, j->message_id, 1)) {
         r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_EDIT_WINDOW_CLOSED; return r;
     }
-    if (e2e_closed(db, j->channel_id)) { r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id) || e2e_closed(db, j->channel_id)) {
+        r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+    }
 
     uint64_t ts = dbw_now_ms();
     sqlite3_stmt *st = NULL;

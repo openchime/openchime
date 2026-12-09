@@ -382,6 +382,10 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
                 g_filerows[g_n_filerows].ix  = (int)i;
                 g_n_filerows++;
             }
+            char aid[48], an[200];   /* as a control (REQ-290) */
+            snprintf(aid, sizeof aid, "file.row.%llu.download", (unsigned long long)f->id);
+            snprintf(an, sizeof an, "Download %s", f->filename[0] ? f->filename : "file");
+            ocg_draw_control(aid, an, dl);
         }
         y += rowh;
     }

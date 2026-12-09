@@ -4,6 +4,8 @@
 #include "ocg/draw.h"
 #include "ocg/ui.h"
 
+#include <stdio.h>
+
 /* Typography tokens (ARCH-97), in DIPs. Named for their ROLE; the family comes
  * from the platform (ui_family()). One table, so a size is stated once and every
  * format sharing it cannot drift. */
@@ -511,9 +513,52 @@ void ocg_draw_emoji_glyph(ocg_gfx *rt, const char *s, ocg_rectf r) {
     ocg_draw_emoji_fmt(rt, s, r, g_emoji);
 }
 
+/* ---- what a frame drew for reading (draw.h) ---- */
+static ocg_draw_drawn g_drawn[OCG_DRAWN_MAX];
+static int            g_n_drawn, g_layer;
+static ocg_draw_drawn g_controls[256];
+static char           g_control_aid[256][64];
+static int            g_n_controls;
+
+void ocg_draw_drawn_reset(void) { g_n_drawn = 0; g_layer = 0; g_n_controls = 0; }
+void ocg_draw_layer_up(void) { g_layer++; }
+int  ocg_draw_layer(void) { return g_layer; }
+int  ocg_draw_drawn_n(void) { return g_n_drawn; }
+const ocg_draw_drawn *ocg_draw_drawn_at(int i) { return i >= 0 && i < g_n_drawn ? &g_drawn[i] : NULL; }
+
+static void drawn_add(const char *s, ocg_rectf r) {
+    if (!s || !s[0] || g_n_drawn >= OCG_DRAWN_MAX) return;
+    ocg_draw_drawn *d = &g_drawn[g_n_drawn++];
+    snprintf(d->text, sizeof d->text, "%s", s);
+    d->r = r;
+    d->layer = g_layer;
+}
+
+void ocg_draw_control(const char *aid, const char *name, ocg_rectf r) {
+    if (!aid || g_n_controls >= (int)(sizeof g_controls / sizeof g_controls[0])) return;
+    snprintf(g_control_aid[g_n_controls], sizeof g_control_aid[0], "%s", aid);
+    snprintf(g_controls[g_n_controls].text, sizeof g_controls[0].text, "%s", name ? name : "");
+    g_controls[g_n_controls].r = r;
+    g_controls[g_n_controls].layer = g_layer;
+    g_n_controls++;
+}
+
+int ocg_draw_controls_n(void) { return g_n_controls; }
+
+/* Text a painter laid out itself (a rich layout ocg_draw_text did not draw),
+ * recorded as ocg_draw_text records its own. */
+void ocg_draw_drawn_add(const char *s, ocg_rectf r) { drawn_add(s, r); }
+
+const ocg_draw_drawn *ocg_draw_control_at(int i, const char **aid) {
+    if (i < 0 || i >= g_n_controls) return NULL;
+    if (aid) *aid = g_control_aid[i];
+    return &g_controls[i];
+}
+
 void ocg_draw_text(ocg_gfx *rt, const char *s, ocg_fmtw *fmt,
                       ocg_rectf r, uint32_t rgb) {
     if (!fmt) return;
+    drawn_add(s, r);
     txt_blit(rt, txt_get(s, fmt, r.right - r.left, rgb), r, fmt);
 }
 
@@ -521,6 +566,7 @@ void ocg_draw_text_hl(ocg_gfx *rt, const char *s, ocg_fmtw *fmt,
                          ocg_rectf r, uint32_t rgb, const char *terms) {
     if (!fmt) return;
     if (!terms || !terms[0] || !s || !s[0]) { ocg_draw_text(rt, s, fmt, r, rgb); return; }
+    drawn_add(s, r);
     st_layout *tl = st_layout_create(g_st, fmt->f, s, strlen(s),
                                      r.right - r.left, r.bottom - r.top,
                                      fmt->align);

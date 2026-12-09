@@ -162,7 +162,7 @@ void oca_client_tick(oca_client *c) {
         oca_model_apply(&c->model, e);
         oca_ev_free(e);
     }
-    if (c->model.reactlist_resend) {
+    if (c->model.reactlist_resend && c->model.authed) {
         c->model.reactlist_resend = 0;
         if (c->model.reactlist_open && c->model.authed)
             oca_client_list_reactions(c, c->model.reactlist_resend_channel, c->model.reactlist_message);
@@ -895,6 +895,7 @@ void oca_client_summary_dismiss(oca_client *c, uint64_t notice_id) {
 void oca_client_list_reactions(oca_client *c, uint64_t channel_id, uint64_t message_id) {
     if (!c || !message_id) return;
     oca_model_reactlist_begin(&c->model, message_id);   /* clears prior + records it */
+    c->model.reactlist_resend_channel = channel_id;     /* where to ask again after a reconnect */
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_REACTIONS);
     if (!cmd) return;
     cmd->channel_id = channel_id;

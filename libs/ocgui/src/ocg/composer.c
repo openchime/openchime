@@ -3,6 +3,7 @@
  * and the broadcast check. */
 
 #include "ocg/composer.h"
+#include "oca/pdm.h"
 #include "ocg/composer.priv.h"
 #include "ocg/bars.h"
 #include "ocg/crash.h"
@@ -510,7 +511,9 @@ void ocg_composer_bc_resume(int path, ocg_bc_held h) {
         }
         break;
     case OCG_BCS_OPENED:
-        ocg_composer_newmsg_deliver(h.cid, h.text, h.at);
+        /* Checked again now the count is in, as every other path's resend is:
+         * a conversation large enough to ask about is asked about. */
+        if (ocg_composer_bc_gate(OCG_BCS_OPENED, h.cid, h.at, h.text)) ocg_composer_newmsg_deliver(h.cid, h.text, h.at);
         break;
     case OCG_BCS_POLL:
         ocg_composer_poll_compose_submit();
@@ -1122,6 +1125,16 @@ static int ed_enclosing_run(int a, int b, ocg_wch d0, int *op, int *cl) {
 
 /* Wrap (or unwrap) the selection in `d` — see the module comment above for
  * the rules. */
+/* Whether `a`..`b` holds a hidden `d` of its own: a delimiter at each end is
+ * then not one run's pair but the outer ends of two runs ("*one* two
+ * *three*"), and taking them off would leave the inner pair standing in the
+ * open. Such a range is a partly formatted one, which is made whole instead. */
+static int ed_two_runs(int a, int b, ocg_wch d) {
+    if (!g_ed_hidden_valid) ed_hidden_build();
+    for (int i = a; i < b; i++) if (g_ed_hidden[i] && g_ed[i] == d) return 1;
+    return 0;
+}
+
 static void ed_fmt_inline(const ocg_wch *d) {
     int dl = ocg_ui_wlen(d);
     int a = ed_sel_lo(), b = ed_sel_hi();
@@ -1144,13 +1157,13 @@ static void ed_fmt_inline(const ocg_wch *d) {
      * the delimiters just OUTSIDE the selection (you selected the word), and
      * just inside it (you selected the marked-up run). */
     if (a >= dl && b + dl <= g_ed_len &&
-        !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db)) {
+        !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db) && !ed_two_runs(a, b, d[0])) {
         ed_delete_range(b, b + dl);
         ed_delete_range(a - dl, a);
         g_ed_anchor = a - dl; g_ed_caret = b - dl;
         return;
     }
-    if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db)) {
+    if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db) && !ed_two_runs(a + dl, b - dl, d[0])) {
         ed_delete_range(b - dl, b);
         ed_delete_range(a, a + dl);
         g_ed_anchor = a; g_ed_caret = b - 2 * dl;
@@ -1169,13 +1182,13 @@ static void ed_fmt_inline(const ocg_wch *d) {
         while (b < g_ed_len && !ocg_msgtext_ed_is_space(g_ed[b]) && !ed_char_hidden(b)) b++;
         if ((a != a0 || b != b0)) {
             if (a >= dl && b + dl <= g_ed_len &&
-                !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db)) {
+                !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db) && !ed_two_runs(a, b, d[0])) {
                 ed_delete_range(b, b + dl);
                 ed_delete_range(a - dl, a);
                 g_ed_anchor = a - dl; g_ed_caret = b - dl;
                 return;
             }
-            if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db)) {
+            if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db) && !ed_two_runs(a + dl, b - dl, d[0])) {
                 ed_delete_range(b - dl, b);
                 ed_delete_range(a, a + dl);
                 g_ed_anchor = a; g_ed_caret = b - 2 * dl;
@@ -1224,13 +1237,13 @@ static void ed_fmt_inline(const ocg_wch *d) {
          * the second press, and it has to come off, so both unwrap tests run
          * again against the word we just chose. */
         if (a >= dl && b + dl <= g_ed_len &&
-            !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db)) {
+            !memcmp(g_ed + a - dl, d, db) && !memcmp(g_ed + b, d, db) && !ed_two_runs(a, b, d[0])) {
             ed_delete_range(b, b + dl);
             ed_delete_range(a - dl, a);
             g_ed_anchor = g_ed_caret = b - dl;
             return;
         }
-        if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db)) {
+        if (b - a >= 2 * dl && !memcmp(g_ed + a, d, db) && !memcmp(g_ed + b - dl, d, db) && !ed_two_runs(a + dl, b - dl, d[0])) {
             ed_delete_range(b - dl, b);
             ed_delete_range(a, a + dl);
             g_ed_anchor = g_ed_caret = b - 2 * dl;
@@ -2895,6 +2908,20 @@ void ocg_composer_send(void) {
         ocg_composer_hint("This message is too long to send. Make a table smaller, or split it in two.", 1);
         return;
     }
+    /* An encrypted DM's message is at most OCA_PDM_MAX_TEXT bytes (PRIVATE-DM.md).
+     * Past it the seal refused it after the box was emptied, and the words went
+     * with a sentence about the conversation not being open. Said here, while
+     * they are still in the box. */
+    {
+        const oca_model *em = ocg_ui_model();
+        uint64_t ecid = em && em->thread_open ? em->thread_channel : ocg_ui_sel();
+        const oca_channel *ec = em && ecid ? oca_model_channel((oca_model *)em, ecid) : NULL;
+        if (b && ec && ec->e2e && strlen(b) > OCA_PDM_MAX_TEXT) {
+            free(b);
+            ocg_composer_hint("This message is too long for an encrypted conversation (16,384 bytes at most). Split it in two.", 1);
+            return;
+        }
+    }
     /* A broadcast mention under the workspace's rule (REQ-221), checked as
      * every send path checks it (ocg_composer_bc_gate). An edit notifies nobody, so not. */
     if (b && !g_edit_msg) {
@@ -2927,6 +2954,7 @@ void ocg_composer_send(void) {
     /* Your own message ends the unread run; leaving the divider above it would
      * claim there is still something new to read. */
     ocg_msgtext_unread_from_set(0); g_unread_count = 0;
+    ocg_msgtext_unread_hold_set(0);      /* and writing in it is reading it */
     /* It is sent, so it is not a draft any more. The daemon clears the row in
      * the send's own transaction (REQ-223); this keeps our own model in step
      * without waiting to be told, since we are not told — a draft is never
@@ -3283,6 +3311,11 @@ void ocg_composer_draw_autocomplete(ocg_gfx *rt, float x0, float w, float h) {
     for (int i = 0; i < g_n_ac; i++) {
         ocg_rectf r = ocg_draw_rf(px + 4, y, px + pw - 4, y + rowh);
         g_ac_rows[i] = r;
+        {   /* A suggestion, as a control: pressed, it is inserted as a click inserts it. */
+            char aid[24];
+            snprintf(aid, sizeof aid, "ac.%d", i);
+            ocg_draw_control(aid, g_ac[i].disp, r);
+        }
         if (i == g_ac_sel) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_ACCENT);
         ocg_draw_text(rt, g_ac[i].disp, ocg_draw_ui(), ocg_draw_rf(px + 12, y + 3, px + pw - 12, y + rowh),
                   i == g_ac_sel ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);

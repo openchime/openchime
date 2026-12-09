@@ -133,6 +133,18 @@ void ocg_workspaces_si_remember_set(int on);
  * dotted name or an explicit :port passes through suffixing untouched. */
 int  ocg_workspaces_si_advanced(void);
 ocg_rectf ocg_workspaces_si_adv_link(void);
+/* The workspace input as drawn: a press anywhere on it focuses the field,
+ * the part beside the service's suffix included. */
+ocg_rectf ocg_workspaces_si_ws_box(void);
+/* Cancel the browser sign-in under way, as its Cancel does; whether that
+ * attempt is still under way, its answer not yet in. */
+void ocg_workspaces_si_cancel_browser(void);
+int  ocg_workspaces_si_cancel_pending(void);
+void ocg_workspaces_si_cancel_forget(void);
+/* When the attempt under way began its current wait. */
+uint64_t ocg_workspaces_si_started_ms(void);
+/* When the browser was given the link the attempt waits on. */
+uint64_t ocg_workspaces_si_link_opened_ms(void);
 int  ocg_workspaces_si_connecting(void);
 ocg_rectf ocg_workspaces_si_btn(void);
 ocg_rectf ocg_workspaces_si_remember_box(void);
@@ -259,6 +271,11 @@ int ocg_workspaces_have_stored_token(const char *ws);
 /* The account a browser sign-in ended in, into the book: the roster's name for
  * the signed-in user, once the roster has come. */
 void ocg_workspaces_remember_tick(const oca_model *m);
+/* The workspace on screen said it is under another address now: its slot,
+ * and its entry in the book (whenever the sign-in wrote it), filed there. */
+void ocg_workspaces_moved_tick(const oca_model *m);
+/* The workspace now in front, said to a screen reader, as a switch is. */
+void ocg_workspaces_announce_current(void);
 /* Unread across every workspace that is NOT the one on screen — the number the
  * rail badge exists to show. */
 /* What ONE workspace contributes to a badge.

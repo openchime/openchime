@@ -310,7 +310,10 @@ where one exists.
   while its history remained searchable and retrievable (REQ-031/080), and it has
   been restorable. Archiving (reversible) is distinct from deletion, which is not
   offered for channels holding history. Read-only has held for **every** writer,
-  the incoming webhook included; a member has kept an archived channel in their
+  the incoming webhook included: no message, reply, edit, reaction, pin or vote
+  has landed in one, and nothing has moved into or out of one. Deleting a
+  message has stayed allowed, so something that must go can still be removed; a
+  member has kept an archived channel in their
   list, and the way back (ARCH-93, [PROTOCOL.md](./details/PROTOCOL.md) §5.7a).
 - **REQ-036a.** A channel's **visibility has been changeable** by an owner/admin —
   public to private and back — without touching its membership or its history.

@@ -5,6 +5,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/address_report.h"
+#include "ocd/harness.h"
 #include "ocd/enroll.h"
 #include "ocd/push.h"
 
@@ -77,12 +78,10 @@ int ocd_address_report_recorded(const char *resp, char *out, size_t cap) {
 
 /* Wait up to `ms`, returning non-zero once stopping. Called with the lock held. */
 static int wait_ms(ocd_address_report *r, unsigned long long ms) {
-    unsigned long long until_ms = mono_ms() + ms;
-    struct timespec until;
-    ocs_clock_deadline(&until, CLOCK_MONOTONIC, ms);
+    uint64_t due = ocs_clock_mono_ms() + ms;
     int rc = 0;
-    while (!r->stopping && rc != ETIMEDOUT && mono_ms() < until_ms)
-        rc = pthread_cond_timedwait(&r->cv, &r->mu, &until);
+    while (!r->stopping && rc != ETIMEDOUT)
+        rc = ocs_clock_wait_until(&r->cv, &r->mu, CLOCK_MONOTONIC, due);
     return r->stopping;
 }
 
@@ -141,16 +140,28 @@ uint64_t ocd_address_report_step(ocd_address_report *r, uint64_t now_ms) {
 /* The thread: a step, then a sleep until the next request or round is due. */
 static void *worker(void *arg) {
     ocd_address_report *r = arg;
+    int first = 1;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* A step can need the listener (central proves the address by dialling
+     * the box's /enroll-proof), which the loop serves only once the advance
+     * that woke this thread returns: so an advance does not wait for it, and
+     * each step counts as work instead, as the certificate worker's does. */
+    ocs_clock_settle_exempt_harness();
+#endif
     pthread_mutex_lock(&r->mu);
     while (!r->stopping) {
         pthread_mutex_unlock(&r->mu);
+        if (!first) OCD_HARNESS_WORK_BEGIN();
         uint64_t due = ocd_address_report_step(r, mono_ms());
+        OCD_HARNESS_WORK_END();                  /* this step's work is done (harness.h) */
+        first = 0;
         pthread_mutex_lock(&r->mu);
         if (due == UINT64_MAX) break;
         uint64_t now = mono_ms();
         if (due > now && wait_ms(r, due - now)) break;
     }
     pthread_mutex_unlock(&r->mu);
+    if (first) OCD_HARNESS_WORK_END();       /* stopped before its first step */
     return NULL;
 }
 
@@ -198,7 +209,9 @@ ocd_address_report *ocd_address_report_start(const char *enroll_url, const char 
     ocd_address_report *r = ocd_address_report_new(enroll_url, audience, privkey_pem, body, timing,
                                                   on_round, ctx);
     if (!r) return NULL;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first step is done (harness.h) */
     if (pthread_create(&r->thread, NULL, worker, r) != 0) {
+        OCD_HARNESS_WORK_END();
         ocd_address_report_stop(r);
         return NULL;
     }

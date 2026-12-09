@@ -253,8 +253,9 @@ void ocd_dbw_build_thread_one(sqlite3 *db, uint64_t uid, uint64_t root_id, ocd_d
         "SELECT r.id, r.channel_id, r.author_id, r.created_at_ms, "
         "       COALESCE((SELECT MAX(x.created_at_ms) FROM messages x "
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL),0), "
+        /* Every reply, a deleted one too, as the THREADS list and THREAD_META count. */
         "       (SELECT COUNT(*) FROM messages x "
-        "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL), "
+        "         WHERE x.parent_id = r.id), "
         "       (SELECT COUNT(*) FROM messages x "
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL "
         "           AND x.author_id <> ?1 "
@@ -381,13 +382,16 @@ ocd_dbres *ocd_dbw_process_set_user_mute(sqlite3 *db, const ocd_job *j) {
         if (j->mute_on)
             sqlite3_prepare_v2(db,
                 "INSERT OR IGNORE INTO muted_users(user_id, muted_id, created_at_ms) "
-                "SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND is_system=0);",
+                "SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND is_system=0) "
+                /* At most what MUTED_USERS carries: past it, a person was muted
+                 * here and missing from the list every device was told. */
+                "  AND (SELECT COUNT(*) FROM muted_users WHERE user_id=?1) < ?4;",
                 -1, &st, NULL);
         else
             sqlite3_prepare_v2(db, "DELETE FROM muted_users WHERE user_id=?1 AND muted_id=?2;", -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)who);
-        if (j->mute_on) sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        if (j->mute_on) { sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms()); sqlite3_bind_int(st, 4, (int)OCW_MAX_MUTED_USERS); }
         sqlite3_step(st);
         sqlite3_finalize(st);
     }

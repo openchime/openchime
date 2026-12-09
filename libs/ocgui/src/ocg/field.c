@@ -12,6 +12,7 @@ static ocg_field     *g_form_edit[OCG_FORM_MAX_FIELDS];       /* OCG_FF_TEXT / O
 static int  g_ed_focus;
 
 static ocg_field *g_wsm_q;                /* the dialog's filter box */
+static ocg_field *g_cpick_f[2];           /* New call's subject and its people search */
 
 static ocg_field *g_wsu_edit;
 
@@ -644,6 +645,7 @@ int ocg_field_fields_mouse(int kind, float x, float y) {
     if (g_pc_q) modal[nm++] = g_pc_q;
     if (g_pc_time) modal[nm++] = g_pc_time;
     if (g_wsm_q) modal[nm++] = g_wsm_q;
+    for (int k = 0; k < 2; k++) if (g_cpick_f[k]) modal[nm++] = g_cpick_f[k];
     if (g_wsu_edit) modal[nm++] = g_wsu_edit;
     if (ocg_ui_te_open()) modal[nm++] = &g_te_field;
     for (int i = 0; i < OCW_POLL_MAX_OPTIONS; i++) if (g_pc_opt[i]) modal[nm++] = g_pc_opt[i];
@@ -736,6 +738,11 @@ void ocg_field_draw_time_picker(ocg_gfx *rt, float W, float H) {
         if (g_tp_rows_hover == i) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
         ocg_draw_text(rt, lbl, ocg_draw_meta(), ocg_draw_rf(r.left + 12, r.top, r.right - 8, r.bottom), OCG_COL_TEXT);
         g_tp_rows[g_n_tp_rows++] = r;
+        {   /* each half-hour, as a control (REQ-290) */
+            char aid[24];
+            snprintf(aid, sizeof aid, "tp.%02d%02d", (i * 30) / 60, (i * 30) % 60);
+            ocg_draw_control(aid, lbl, r);
+        }
     }
 }
 
@@ -756,6 +763,7 @@ int  ocg_field_ed_focus(void) { return g_ed_focus; }
 void ocg_field_ed_focus_set(int on) { g_ed_focus = on; }
 ocg_field *ocg_field_wsm_q(void) { return g_wsm_q; }
 void       ocg_field_wsm_q_set(ocg_field *f) { g_wsm_q = f; }
+void       ocg_field_cpick_set(ocg_field *subject, ocg_field *q) { g_cpick_f[0] = subject; g_cpick_f[1] = q; }
 ocg_field *ocg_field_wsu_edit(void) { return g_wsu_edit; }
 void       ocg_field_wsu_edit_set(ocg_field *f) { g_wsu_edit = f; }
 void ocg_field_tgt_blink_set(uint64_t at_ms) { g_tgt_blink = at_ms; }

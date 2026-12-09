@@ -1664,6 +1664,8 @@ const char *ocw_error_text(uint16_t code) {
         return "a profile field needs a label and there can be 20; a value is at most 200 bytes, a link starting https://";
     case OCW_ERR_INVALID_OUT_OF_OFFICE:
         return "out of office needs an end after its start, and a message of at most 280 bytes";
+    case OCW_ERR_EMOJI_LIMIT:
+        return "this workspace already has 512 custom emoji: delete one before adding another";
     case OCW_ERR_EMOJI_ALIAS_LIMIT:
         return "that emoji has kept as many old names as it can: add it again under the new name instead";
     case OCW_ERR_EXPORT_UNAVAILABLE:
@@ -3206,6 +3208,27 @@ ocw_result ocw_decode_sync(ocw_rbuf *p, ocw_sync *m) {
     m->token = ocw_r_u64(p);
     return r_done(p);
 }
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+ocw_result ocw_encode_clock_advance_harness(ocw_wbuf *w, uint16_t version, const ocw_clock_advance_harness *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CLOCK_ADVANCE);
+    ocw_w_u64(w, m->token);
+    ocw_w_u64(w, m->ms);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_clock_advance_done_harness(ocw_wbuf *w, uint16_t version, const ocw_sync *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CLOCK_ADVANCE_DONE);
+    ocw_w_u64(w, m->token);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_clock_advance_harness(ocw_rbuf *p, ocw_clock_advance_harness *m) {
+    m->token = ocw_r_u64(p);
+    m->ms = ocw_r_u64(p);
+    return r_done(p);
+}
+#endif
 
 ocw_result ocw_encode_release_notes_get(ocw_wbuf *w, uint16_t version, const ocw_release_notes_get *m) {
     size_t off = frame_begin(w, version, OCW_MSG_RELEASE_NOTES_GET);

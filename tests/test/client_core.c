@@ -593,7 +593,9 @@ static void search_ev(oca_model *m, uint64_t message_id, uint8_t status) {
 static void test_search_truncated(void) {
     oca_model m; oca_model_init(&m);
     oca_model_search_begin(&m, "q");
+    CHECK(m.search_answered == 0);                    /* asked, not yet answered */
     search_ev(&m, 10, 0); search_ev(&m, 11, 1);       /* a page of two, truncated */
+    CHECK(m.search_answered == 1);
     CHECK(m.search_truncated == 1 && m.n_search == 2);
     search_ev(&m, 12, 0); search_ev(&m, 13, 0);       /* the next page, complete */
     CHECK(m.search_truncated == 0 && m.n_search == 4);
@@ -601,6 +603,34 @@ static void test_search_truncated(void) {
     CHECK(m.search_truncated == 1);
     search_ev(&m, 0, 0);                              /* an empty page */
     CHECK(m.search_truncated == 0 && m.n_search == 5);
+    /* A query that matches nothing is answered too: an empty page, no hits. */
+    oca_model_search_begin(&m, "nothing");
+    CHECK(m.search_answered == 0 && m.n_search == 0);
+    search_ev(&m, 0, 0);
+    CHECK(m.search_answered == 1 && m.n_search == 0);
+    oca_model_free(&m);
+}
+
+/* Two asks for the Activity list in flight (All, then a filter chosen at once):
+ * the first answer's rows and end are the superseded request's; the list is the
+ * second's, and it is loading until the second's end. */
+static void test_activity_superseded(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    oca_model_activity_begin(&m);                     /* All */
+    oca_model_activity_begin(&m);                     /* Unreads, before All's answer */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY; e.status = OCW_ACT_MENTION; e.message_id = 1; e.channel_id = 9; e.user_id = 2;
+    oca_model_apply(&m, &e);                          /* All's row */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY_END; oca_model_apply(&m, &e);
+    CHECK(m.n_activity == 0 && m.activity_loading == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY; e.status = OCW_ACT_UNREAD; e.message_id = 2; e.channel_id = 9; e.user_id = 2;
+    oca_model_apply(&m, &e);                          /* Unreads' row */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY_END; oca_model_apply(&m, &e);
+    CHECK(m.n_activity == 1 && m.activity && m.activity[0].kind == OCW_ACT_UNREAD && m.activity_loading == 0);
+    /* A drop answers nothing that was asked: not loading for ever. */
+    oca_model_activity_begin(&m);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_DISCONNECTED; oca_model_apply(&m, &e);
+    CHECK(m.activity_pending == 0 && m.activity_loading == 0);
     oca_model_free(&m);
 }
 
@@ -1656,6 +1686,118 @@ static void test_table_preview(void) {
     oca_model_free(&m);
 }
 
+/* A draft written while signed out survives the list a sign-in brings (the
+ * server has not had it yet); the next list decides. One written while signed
+ * in is the server's to drop. */
+static void test_offline_draft(void) {
+    oca_model m; oca_model_init(&m);
+    m.authed = 0;
+    oca_model_draft_local(&m, 5, 0, "typed while away");
+    m.authed = 1;
+    oca_model_draft_local(&m, 6, 0, "typed while here");
+    oca_ev e;
+    oca_model_drafts_begin(&m);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_DRAFTS_END;
+    oca_model_apply(&m, &e);
+    CHECK(oca_model_draft(&m, 5, 0) && !strcmp(oca_model_draft(&m, 5, 0), "typed while away"));
+    CHECK(!oca_model_draft(&m, 6, 0) || !oca_model_draft(&m, 6, 0)[0]);
+    oca_model_drafts_begin(&m);
+    oca_model_apply(&m, &e);
+    CHECK(!oca_model_draft(&m, 5, 0) || !oca_model_draft(&m, 5, 0)[0]);
+    oca_model_free(&m);
+}
+
+/* Out of a private channel: what was loaded goes and it is forgotten (out of
+ * the lists); added again, it is back. A public one left stays readable. */
+static void test_private_left(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    for (int k = 0; k < 2; k++) {
+        memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 80 + (uint64_t)k; e.status = 1; e.op = OCW_CHANNEL_KIND;
+        e.is_public = (uint8_t)k; e.body = strdup(k ? "open" : "closed");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+        memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 80 + (uint64_t)k; e.message_id = 10 + (uint64_t)k; e.author_id = 2;
+        e.server_time = 1000; e.body = strdup("said in it");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+        memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 80 + (uint64_t)k; e.status = 0; e.op = OCW_CHANNEL_KIND;
+        e.is_public = (uint8_t)k; e.body = strdup(k ? "open" : "closed");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    }
+    const oca_channel *priv = oca_model_channel(&m, 80), *pub = oca_model_channel(&m, 81);
+    CHECK(priv && priv->forgotten && priv->n_msgs == 0);
+    CHECK(pub && !pub->forgotten && pub->n_msgs == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 80; e.status = 1; e.op = OCW_CHANNEL_KIND; e.body = strdup("closed");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    priv = oca_model_channel(&m, 80);
+    CHECK(priv && !priv->forgotten);
+    oca_model_free(&m);
+}
+
+/* A conversation's time follows what arrives, so the lists order by it and
+ * show it; an older message (a backfill) never moves it back. An encrypted
+ * DM's list row shows no line of what was said in it. */
+static void test_list_time_live(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 74; e.status = 1; e.op = OCW_CHANNEL_KIND_DM;
+    e.body = strdup("");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 75; e.status = 1; e.op = OCW_CHANNEL_KIND_DM; e.e2e = 1;
+    e.body = strdup("");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    uint64_t at[3] = { 5000, 3000, 7000 };
+    for (int i = 0; i < 3; i++) {
+        memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 74; e.message_id = (uint64_t)(10 + i); e.author_id = 2;
+        e.server_time = at[i]; e.body = strdup("said");
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+        const oca_channel *c = oca_model_channel(&m, 74);
+        CHECK(c && c->last_message_at == (i == 2 ? 7000u : 5000u));
+    }
+    memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 75; e.message_id = 20; e.author_id = 2;
+    e.server_time = 8000; e.body = strdup("sealed words");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    const oca_channel *c = oca_model_channel(&m, 75);
+    CHECK(c && c->preview[0] == 0 && c->last_message_at == 8000 && c->n_msgs == 1);
+    oca_model_free(&m);
+}
+
+/* The Threads view keeps the server's order, newest activity first, however its
+ * threads arrive: one told of live goes to its place, and a list again re-sorts. */
+static void test_threads_order(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    uint64_t at[3] = { 1000, 3000, 2000 };
+    for (int i = 0; i < 3; i++) {
+        memset(&e, 0, sizeof e); e.type = OCA_EV_THREAD_SUMMARY; e.channel_id = 1; e.message_id = (uint64_t)(10 + i);
+        e.following = 1; e.pinned_at = at[i]; e.body = strdup("t");
+        oca_model_apply(&m, &e); free(e.body);
+    }
+    CHECK(m.n_threads == 3 && m.threads[0].root_id == 11 && m.threads[1].root_id == 12 && m.threads[2].root_id == 10);
+    /* The oldest gets a new reply: first. */
+    memset(&e, 0, sizeof e); e.type = OCA_EV_THREAD_SUMMARY; e.channel_id = 1; e.message_id = 10; e.following = 1; e.pinned_at = 4000; e.body = strdup("t");
+    oca_model_apply(&m, &e); free(e.body);
+    CHECK(m.threads[0].root_id == 10 && m.threads[1].root_id == 11);
+    oca_model_free(&m);
+}
+
+/* A move done (MESSAGE_MOVED): the model names the message and counts it, so
+ * the app says "Moved to" only once the server has moved it. */
+static void test_moved_told(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 76; e.status = 1; e.body = strdup("");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE; e.channel_id = 76; e.message_id = 30; e.author_id = 2;
+    e.server_time = 1000; e.body = strdup("moving");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    uint32_t before = m.moved_seq;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_MESSAGE_MOVED; e.channel_id = 76; e.message_id = 30; e.to_channel = 77;
+    oca_model_apply(&m, &e);
+    const oca_channel *c = oca_model_channel(&m, 76);
+    CHECK(m.moved_seq == before + 1 && m.moved_mid == 30 && c && c->n_msgs == 0);
+    oca_model_free(&m);
+}
+
 /* The workspace's settings (WORKSPACE_SETTINGS): held as told, read by key,
  * replaced whole by the next. */
 static void test_workspace_settings_model(void) {
@@ -2199,7 +2341,7 @@ static void test_time_preview(void) {
         tzset();
         oca_model m; oca_model_init(&m);
         oca_model_set_clock12(&m, Z[k].h12);
-        oct_rt_clock want_clock = { Z[k].off, !Z[k].h12, 0, now };
+        oct_rt_clock want_clock = { Z[k].off, !Z[k].h12, 0, now, NULL };
         char want[64], line[128];
         int64_t lm = now / 1000 + Z[k].off * 60;
         int hh = (int)(((lm % 86400) + 86400) % 86400 / 3600), mi = (int)(((lm % 3600) + 3600) % 3600 / 60);
@@ -2331,6 +2473,8 @@ static void test_spoiler_preview(void) {
     memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY; e.message_id = 6; e.channel_id = 75; e.user_id = 2;
     e.body = strdup(hid); oca_model_apply(&m, &e); free(e.body);
     CHECK(m.n_activity == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_ACTIVITY_END; oca_model_apply(&m, &e);
+    CHECK(m.activity_loading == 0 && m.activity_pending == 0);
     if (m.n_activity == 1) {
         oca_model_line(&m, m.activity[0].actor_id, NULL, m.activity[0].action, m.activity[0].text, line, sizeof line);
         CHECK(strcmp(line, want) == 0);
@@ -2916,6 +3060,22 @@ static void test_sidebar(void) {
     o.keep_id = 10;                                  /* zulu is open */
     n = oca_model_sidebar(&m, &o, rows, 16);
     CHECK(n == 4 && strcmp(rows[1].label, "zulu") == 0);
+    {   /* Muted, its unread is none, as its badge says: counted before the mute
+         * was known, it still leaves Unreads only and "next unread". */
+        oca_channel *dm = oca_model_channel(&m, 12);
+        CHECK(dm && dm->unread == 3);
+        if (dm) dm->muted = 1;
+        o.keep_id = 0;
+        n = oca_model_sidebar(&m, &o, rows, 16);
+        int has_bob = 0;
+        for (size_t i = 0; i < n; i++) has_bob |= !rows[i].is_header && !strcmp(rows[i].label, "bob");
+        CHECK(!has_bob);
+        o.unreads_only = 0;
+        n = oca_model_sidebar(&m, &o, rows, 16);
+        for (size_t i = 0; i < n; i++) if (!rows[i].is_header && !strcmp(rows[i].label, "bob")) CHECK(rows[i].unread == 0);
+        o.unreads_only = 1; o.keep_id = 10;
+        if (dm) dm->muted = 0;
+    }
     {   /* It persists, and an older setting without it reads as off. */
         char enc[512]; oca_sidebar_opts_encode(&o, enc, sizeof enc);
         CHECK(strstr(enc, ";ro:1") != NULL);
@@ -3460,6 +3620,11 @@ static void test_resolve(void) {
           strcmp(d, "chat.acme.com") == 0);
     /* Empty workspace is rejected distinctly. */
     CHECK(oca_resolve_domain("", "x", d, sizeof d) == -1);
+    /* Characters no name has: a bad workspace, not one to look up. */
+    CHECK(oca_resolve_domain("bad name!", "x", d, sizeof d) == -1);
+    CHECK(oca_resolve_domain("acme$", "x", d, sizeof d) == -1);
+    CHECK(oca_resolve_domain("  acme  ", "openchime.example", d, sizeof d) == 0 && strcmp(d, "acme.openchime.example") == 0);
+    CHECK(oca_resolve_domain("my_ws.example.com", "x", d, sizeof d) == 0 && strcmp(d, "my_ws.example.com") == 0);
     oca_endpoint ep;
     CHECK(oca_resolve("", NULL, &ep) == OCA_RESOLVE_BAD_WORKSPACE);
     /* An explicit host:port (literal IP resolves instantly, no DNS) pins the port. */
@@ -3522,6 +3687,14 @@ static void test_last_error(void) {
     CHECK(strcmp(m.last_error, T_ERR) == 0 && m.connected == false);   /* not overwritten */
     e = oca_ev_new(OCA_EV_AUTH_OK); e->user_id = 7; oca_model_apply(&m, e); oca_ev_free(e);
     CHECK(m.last_error[0] == '\0');                                            /* cleared on auth */
+    oca_model_free(&m);
+    /* Greeted: the workspace answered, the sign-in under way; dropped, not. */
+    oca_model_init(&m);
+    CHECK(!m.greeted);
+    e = oca_ev_new(OCA_EV_WELCOMED); oca_model_apply(&m, e); oca_ev_free(e);
+    CHECK(m.greeted && !m.connected && !m.authed);
+    e = oca_ev_new(OCA_EV_DISCONNECTED); oca_model_apply(&m, e); oca_ev_free(e);
+    CHECK(!m.greeted);
     oca_model_free(&m);
 }
 
@@ -3605,10 +3778,14 @@ static void test_store_no_persistence_without_keyring(void) {
     oca_store_save_pin(s, "acme:443", pin);
     oca_store_workspace_remember(s, "acme:443", "acme.example.com", "dana", 1000);
     CHECK(oca_store_load_session(s, "acme:443", got, NULL, 0) == 0);
-    CHECK(oca_store_load_pin(s, "acme:443", got) == 0);
+    /* A trusted certificate is held in memory for the app's run, so one
+     * sign-in does not ask about it on each connection; nothing is written. */
+    CHECK(oca_store_load_pin(s, "acme:443", got) == 1 && memcmp(got, pin, sizeof pin) == 0);
     struct book_capture b; memset(&b, 0, sizeof b);
     oca_store_workspace_each(s, book_cb, &b);
     CHECK(b.n == 0);
+    oca_store_clear_pin(s, "acme:443");
+    CHECK(oca_store_load_pin(s, "acme:443", got) == 0);
     oca_store_close(s);
 }
 
@@ -5930,8 +6107,10 @@ static void test_logout_frames(void) {
     oca_client_logout(s->cl, OCW_LOGOUT_THIS);
     CHECK(sc_step(s) == 0);
     ocw_logout lo;
+    /* contract: this session named by its token (PROTOCOL.md §4.4); without
+     * it the daemon revokes nothing and the session outlives the sign-out. */
     CHECK(sc_read(s, OCW_MSG_LOGOUT, &p) && ocw_decode_logout(&p, &lo) == OCW_OK && lo.scope == OCW_LOGOUT_THIS &&
-          lo.session_token.len == 0);
+          lo.session_token.len == OCW_SESSION_TOKEN_LEN && memcmp(lo.session_token.ptr, SC_SESSION, OCW_SESSION_TOKEN_LEN) == 0);
     CHECK(!m->connected);
     CHECK(oca_net_step_connections(s->net) == 1);
     sc_stop(s);
@@ -8189,6 +8368,16 @@ static void test_pdm_tick(void) {
     char *sealed = oca_pdm_seal(&da, 700, "open");
     CHECK(sealed != NULL);                  /* both open: it seals */
     free(sealed);
+    /* A message's text is at most OCA_PDM_MAX_TEXT bytes: one more is not sealed. */
+    {
+        static char big[OCA_PDM_MAX_TEXT + 2];
+        memset(big, 'x', OCA_PDM_MAX_TEXT); big[OCA_PDM_MAX_TEXT] = 0;
+        sealed = oca_pdm_seal(&da, 700, big);
+        CHECK(sealed != NULL);
+        free(sealed);
+        big[OCA_PDM_MAX_TEXT] = 'x'; big[OCA_PDM_MAX_TEXT + 1] = 0;
+        CHECK(oca_pdm_seal(&da, 700, big) == NULL);
+    }
     /* A third, asked for and never answered: not open, so not the tick's. */
     {
         oca_cmd *c = oca_cmd_new(OCA_CMD_PDM_OPEN);
@@ -8317,6 +8506,11 @@ int run_client_core_tests(void) {
     test_restore_model();
     test_poll_model();
     test_table_preview();
+    test_list_time_live();
+    test_moved_told();
+    test_threads_order();
+    test_private_left();
+    test_offline_draft();
     test_workspace_settings_model();
     test_change_windows_model();
     test_broadcast_model();
@@ -8348,6 +8542,7 @@ int run_client_core_tests(void) {
     test_invitation_text();
     test_reset_text();
     test_search_truncated();
+    test_activity_superseded();
     test_emoticons();
     test_addressable_targets();
     test_pins();

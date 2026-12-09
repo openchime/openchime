@@ -20,7 +20,9 @@ So a test in the test suite does not:
   suite, `clock`, is the one test that compares `ocs/clock.h` with the
   system's);
 - start a thread or a process (`pthread_create`, `ocs_thread_create`, `fork`,
-  `system`), or a worker, a writer or a loop that starts one;
+  `system`), or a worker, a writer or a loop that starts one (the clock's own
+  suite, `clock`, is again the exception: settling an advance waits for the
+  threads it woke, which only a second thread can show);
 - open a network connection, except a socket pair it holds both ends of, or a
   loopback socket that is itself under test (the connect, a listener) or that
   the test pumps on its own thread (the call relay's UDP);

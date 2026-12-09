@@ -837,7 +837,7 @@ ocd_dbres *ocd_dbw_process_recording_done(sqlite3 *db, const ocd_job *j) {
     if (j->rec_failed) {
         char why[200];
         snprintf(why, sizeof why, "%.*s", (int)(j->body_len < 190 ? j->body_len : 190), j->body ? (const char *)j->body : "");
-        ocd_dbw_call_exec(db, "UPDATE call_recordings SET state='failed', spool=NULL, error=?2 WHERE id=?1;", 1, v, 2, why);
+        ocd_dbw_call_exec(db, "UPDATE call_recordings SET state='failed', spool=NULL, error=?2 WHERE id=?1 AND state='processing';", 1, v, 2, why);
         return r;
     }
     uint64_t call = 0, by = 0, chat = 0;
@@ -900,7 +900,7 @@ ocd_dbres *ocd_dbw_process_recording_done(sqlite3 *db, const ocd_job *j) {
         sqlite3_int64 u[4] = { (sqlite3_int64)j->rec_id, (sqlite3_int64)aid, (sqlite3_int64)j->exp_bytes,
                                (sqlite3_int64)j->exp_duration_ms };
         ok = ocd_dbw_call_exec(db, "UPDATE call_recordings SET state='ready', spool=NULL, attachment_id=?2, bytes=?3, "
-                           "duration_ms=?4 WHERE id=?1;", 4, u, 0, NULL) == 0;
+                           "duration_ms=?4 WHERE id=?1 AND state='processing';", 4, u, 0, NULL) == 0;
     }
     if (!ok || sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);

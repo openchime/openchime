@@ -4,6 +4,7 @@
 #endif
 #include "ocs/clock.h"
 #include "ocd/export_worker.h"
+#include "ocd/harness.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -162,9 +163,7 @@ static void post(ocd_export_worker *w, result_node *n) {
 }
 
 static void wait_ms(ocd_export_worker *w, unsigned ms) {
-    struct timespec until;
-    ocs_clock_deadline(&until, CLOCK_MONOTONIC, ms);
-    pthread_cond_timedwait(&w->cv, &w->mu, &until);
+    ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + ms);
 }
 
 /* The oldest export waiting, taken off the queue and made the running one;
@@ -200,8 +199,9 @@ static void export_one(ocd_export_worker *w, job *j, uint64_t seq) {
     }
     pthread_mutex_unlock(&w->mu);
     free_job(j);
-    if (n && w->stopping) { ocd_export_result_free(&n->r); free(n); return; }
+    if (n && w->stopping) { ocd_export_result_free(&n->r); free(n); OCD_HARNESS_WORK_END(); return; }
     if (n) post(w, n);
+    else OCD_HARNESS_WORK_END();
 }
 
 static void *run(void *arg) {
@@ -213,7 +213,7 @@ static void *run(void *arg) {
         pthread_mutex_lock(&w->mu);
         for (;;) {
             if (w->stopping) break;
-            if (!w->in_head) { pthread_cond_wait(&w->cv, &w->mu); continue; }
+            if (!w->in_head) { ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, UINT64_MAX); continue; }
             /* Work is waiting: not while a read-aloud rendering holds the memory. */
             if (w->gate && w->gate(w->gate_ctx)) { wait_ms(w, GATE_POLL_MS); continue; }
             break;
@@ -308,8 +308,8 @@ void ocd_export_worker_stop(ocd_export_worker *w) {
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
     if (w->threaded) pthread_join(w->thread, NULL);
-    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free_job(j); }
-    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; ocd_export_result_free(&n->r); free(n); }
+    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free_job(j); OCD_HARNESS_WORK_END(); }
+    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; ocd_export_result_free(&n->r); free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
     pthread_mutex_destroy(&w->mu);
     close(w->evfd);
@@ -348,6 +348,7 @@ int ocd_export_worker_submit(ocd_export_worker *w, uint64_t req_id, uint64_t use
     j->n_reqs = 1;
     if (w->in_tail) w->in_tail->next = j; else w->in_head = j;
     w->in_tail = j;
+    OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
     w->queued++;
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);
@@ -365,6 +366,7 @@ int ocd_export_worker_next_result(ocd_export_worker *w, ocd_export_result *out) 
     if (!n) return 0;
     *out = n->r;
     free(n);
+    OCD_HARNESS_WORK_END();
     return 1;
 }
 

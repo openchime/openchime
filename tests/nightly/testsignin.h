@@ -173,7 +173,7 @@ static inline int dial(const char *host, int port) {
     addr.sin_port = htons((uint16_t)port);
     if (inet_pton(AF_INET, host && *host ? host : "127.0.0.1", &addr.sin_addr) != 1) return -1;
     /* The daemon is listening by now: its caller waited for it to say so. */
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0) { close(fd); return -1; }
     int one = 1;   /* as a client's: a small write goes now, not after the last one's ACK */

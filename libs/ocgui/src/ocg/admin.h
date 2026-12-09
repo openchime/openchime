@@ -108,6 +108,10 @@ void ocg_admin_webhooks_press(ocg_window *hwnd, int kind, uint64_t id);
 void ocg_admin_select(int t);
 /* The picker's Manage link: Admin > Custom emoji, which a member is shown too. */
 void ocg_admin_emoji_manage_open(ocg_window *hwnd);
+/* A custom emoji asked for by name: "Added :name:." once the list holds it, or the
+ * refusal, said from the tick. */
+void ocg_admin_emoji_add_wait(const char *name);
+void ocg_admin_emoji_add_tick(const oca_model *m);
 /* Which tab entering Admin opens: Alerts while any is unacknowledged -- the badge
  * that brought the person here is about them -- else the tab last shown. */
 int ocg_admin_entry_tab(const oca_model *m);

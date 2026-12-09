@@ -76,6 +76,15 @@ int ocg_emoji_efind_key(ocg_field *f, int key, int ctrl, int shift) {
     return 0;
 }
 
+/* A cell the picker shows whole, as a control: pressed, it is chosen as a
+ * click on it is. Named by what it inserts. */
+static void pick_cell_publish(int k, const char *emoji, ocg_rectf r, ocg_rectf body) {
+    if (!emoji || r.top < body.top || r.bottom > body.bottom) return;
+    char aid[32];
+    snprintf(aid, sizeof aid, "emoji.pick.%d", k);
+    ocg_draw_control(aid, emoji, r);
+}
+
 void ocg_emoji_draw_emoji_picker(ocg_gfx *rt, float x0, float w, float h) {
     g_n_pick_cells = 0;
     g_pick_manage = ocg_draw_rf(0, 0, 0, 0);
@@ -146,6 +155,7 @@ void ocg_emoji_draw_emoji_picker(ocg_gfx *rt, float x0, float w, float h) {
 
     g_pick_box = ocg_draw_rf(px + 12, box_top, px + pw - 12, box_bot);
     ocg_field_search_box_draw(rt, g_pick_box, OCG_COL_BASE);
+    ocg_draw_control("emoji.search", "Search emoji", g_pick_box);   /* the box, as a control: pressed, it takes the keys */
     if (ocg_field_pick_edit()) ocg_field_draw(rt, ocg_field_pick_edit(), ocg_field_search_text_box(g_pick_box), OCG_COL_TEXT);
 
     char q[64] = "";
@@ -176,6 +186,15 @@ void ocg_emoji_draw_emoji_picker(ocg_gfx *rt, float x0, float w, float h) {
                 oca_emoji_with_tone(sample, (uint8_t)t, sw[t], sizeof sw[t]);
                 if (t == ocg_ui_skin_tone()) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_ACCENT_DIM);
                 ocg_draw_emoji_glyph(rt, sw[t], r);
+                {   /* A swatch, as a control: which tone, and whether it is the one in use. */
+                    static const char *const TN[] = { "No skin tone", "Light skin tone", "Medium-light skin tone",
+                                                      "Medium skin tone", "Medium-dark skin tone", "Dark skin tone" };
+                    char aid[24], an[64];
+                    snprintf(aid, sizeof aid, "emoji.tone.%d", t);
+                    snprintf(an, sizeof an, "%s%s", t < (int)(sizeof TN / sizeof TN[0]) ? TN[t] : "Skin tone",
+                             t == ocg_ui_skin_tone() ? ", selected" : "");
+                    ocg_draw_control(aid, an, r);
+                }
                 if (g_n_pick_tones < OCA_SKIN_COUNT) {
                     g_pick_tones[g_n_pick_tones].r = r;
                     g_pick_tones[g_n_pick_tones].tone = t;
@@ -248,6 +267,7 @@ void ocg_emoji_draw_emoji_picker(ocg_gfx *rt, float x0, float w, float h) {
                             ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
                         g_pick_cells[g_n_pick_cells].r = r;
                         g_pick_cells[g_n_pick_cells].emoji = fpool[i];
+                        pick_cell_publish(g_n_pick_cells, fpool[i], r, body);
                         g_n_pick_cells++;
                     }
                     ocg_draw_emoji_glyph(rt, fpool[i], r);
@@ -286,6 +306,7 @@ void ocg_emoji_draw_emoji_picker(ocg_gfx *rt, float x0, float w, float h) {
                     ocg_draw_text(rt, "Manage", ocg_draw_meta(), ml, hot ? OCG_COL_TEXT : OCG_COL_ACCENT);
                     ocg_draw_meta()->align = ST_ALIGN_LEFT;
                     g_pick_manage = ml;
+                    ocg_draw_control("emoji.manage", "Manage custom emoji", ml);
                 }
                 y += 20;
             }
@@ -297,6 +318,7 @@ void ocg_emoji_draw_emoji_picker(ocg_gfx *rt, float x0, float w, float h) {
                             ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
                         g_pick_cells[g_n_pick_cells].r = r;
                         g_pick_cells[g_n_pick_cells].emoji = pool[i];
+                        pick_cell_publish(g_n_pick_cells, pool[i], r, body);
                         g_n_pick_cells++;
                     }
                     ocg_draw_emoji_glyph(rt, pool[i], r);
@@ -334,6 +356,7 @@ void ocg_emoji_draw_emoji_picker(ocg_gfx *rt, float x0, float w, float h) {
                     ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
                 g_pick_cells[g_n_pick_cells].r = r;
                 g_pick_cells[g_n_pick_cells].emoji = glyph;
+                pick_cell_publish(g_n_pick_cells, glyph, r, body);
                 g_n_pick_cells++;
             }
             ocg_draw_emoji_glyph(rt, glyph, r);

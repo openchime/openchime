@@ -353,7 +353,8 @@ static const ocg_modal_spec *modal_current(void) {
             int n = 0;
             sp.buttons[n++] = (ocg_mbtn){ "Trust and connect", OCG_MB_DANGER, OCG_MODAL_OK };
             sp.buttons[n++] = (ocg_mbtn){ "Copy fingerprint",  OCG_MB_NORMAL, OCG_CERT_CMD_COPY };
-            if (ocg_workspaces_trust()->der_len)
+            /* Offered where there is a viewer to open: elsewhere the button did nothing. */
+            if (ocg_workspaces_trust()->der_len && OCG_PLAT_CERT_VIEWER)
                 sp.buttons[n++] = (ocg_mbtn){ "View certificate", OCG_MB_NORMAL, OCG_CERT_CMD_VIEW };
             sp.buttons[n++] = (ocg_mbtn){ "Don't connect",     OCG_MB_PRIMARY, OCG_MODAL_CANCEL };
             sp.n_buttons = n;
@@ -464,7 +465,11 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
     int keep_view = (flag == ocg_ui_confirm_open_ref()) || (flag == ocg_ui_sch_open_ref()) || (flag == ocg_ui_sr_open_ref()) ||
                     (flag == ocg_ui_jc_open_ref()) || (flag == ocg_ui_pc_open_ref()) || (flag == ocg_ui_wsu_open_ref()) ||
                     (flag == ocg_ui_cpick_open_ref()) || (flag == ocg_ui_pj_open_ref()) ||
-                    ocg_ui_view() == OCG_VIEW_SIGNIN;
+                    ocg_ui_view() == OCG_VIEW_SIGNIN ||
+                    /* A form opened from Admin -- renaming an emoji, a group's
+                     * details -- is about the list it was opened from, and
+                     * leaves you on it, as a confirmation there does. */
+                    ocg_ui_view() == OCG_VIEW_ADMIN;
     int prev_view = ocg_ui_view();
     /* A modal covers the window; it is not about the profile beside it. Edit
      * profile is opened FROM your own card, and saving it should leave that card

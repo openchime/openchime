@@ -191,11 +191,6 @@ uint64_t ocg_ui_now_ms(void) { return ocs_clock_mono_ms(); }
 
 time_t   ocg_ui_app_time(void) { return ocs_clock_wall_s(); }
 
-void ocg_ui_clock_hold(uint64_t ocg_ui_wall_ms) {
-    ocs_clock_hold(ocs_clock_held() ? ocs_clock_mono_ms() : 1000000u, ocg_ui_wall_ms);
-}
-
-void ocg_ui_clock_advance(uint64_t ms) { ocs_clock_advance(ms); }
 
 void ocg_ui_invalidate(void) { g_dirty = 1; }
 
@@ -552,7 +547,10 @@ uint64_t ocg_ui_parse_day(const char *s) {
     if (!ocs_localtime_r(&now, &tv)) return 0;
     if (sscanf(s, "%d-%d-%d", &y, &mo, &d) == 3) {
         /* ISO */
-    } else if (sscanf(s, "%d %15s %d", &d, w, &y) >= 2 || sscanf(s, "%15s %d %d", w, &d, &y) >= 2) {
+    } else if ((y = mo = d = 0, sscanf(s, "%d %15s %d", &d, w, &y) >= 2) ||
+               (y = mo = d = 0, sscanf(s, "%15s %d %d", w, &d, &y) >= 2)) {
+        /* Each try from nothing: a failed ISO read had already taken "3 May"'s
+         * 3 as the year, so a day and a month never read. */
         mo = 0;
         for (int i = 0; i < 12; i++)
             if (!SDL_strncasecmp(w, MON[i], 3)) { mo = i + 1; break; }
@@ -573,7 +571,10 @@ float ocg_ui_members_w(float client_w_dip) {
      * in the DMs index with nothing picked, the pane listed the members of the
      * channel you had left, which reads as a fact about the empty pane.
      * The same predicate the composer uses — one question, one answer. */
-    if (!ocg_ui_main_is_conversation()) return 0;
+    /* People is the other place a card opens from: a person chosen there is
+     * shown beside the list, or choosing one did nothing to be seen. */
+    int people_card = g_view == OCG_VIEW_DIRECTORY && g_rp_mode == OCG_RP_PROFILE && g_profile_uid;
+    if (!ocg_ui_main_is_conversation() && !people_card) return 0;
     return (client_w_dip - OCG_RAIL_W - OCG_SIDEBAR_W - OCG_MEMBERS_W < MAIN_MIN_W) ? 0 : OCG_MEMBERS_W;
 }
 
@@ -775,6 +776,18 @@ int ocg_ui_rail_opts_save(const oca_model *m) {
 void ocg_ui_ws_display_name(const oca_model *m, char *out, size_t cap) {
     const char *nm = m ? oca_model_workspace_name(m) : "";
     if (nm && nm[0]) { snprintf(out, cap, "%s", nm); return; }
+    /* An address is its own name, whole: cut at its first dot, 127.0.0.1 read "127". */
+    int addr = g_host[0] == '[' || strchr(g_host, ':') != strrchr(g_host, ':');
+    if (!addr && g_host[0]) {
+        addr = 1;
+        for (const char *p = g_host; *p && *p != ':'; p++) if (!((*p >= '0' && *p <= '9') || *p == '.')) addr = 0;
+    }
+    if (addr) {
+        int v6 = g_host[0] == '[' || strchr(g_host, ':') != strrchr(g_host, ':');
+        size_t n = g_host[0] == '[' ? strcspn(g_host, "]") + 1 : v6 ? strlen(g_host) : strcspn(g_host, ":");
+        snprintf(out, cap, "%.*s", (int)n, g_host);
+        return;
+    }
     size_t i = 0;
     while (g_host[i] && g_host[i] != '.' && g_host[i] != ':' && i < cap - 1) { out[i] = g_host[i]; i++; }
     out[i] = 0;

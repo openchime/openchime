@@ -114,8 +114,11 @@ void ocg_about_draw_about_app(ocg_gfx *rt, ocg_rectf reg) {
     g_n_wn_links = 0;
     const oca_model *m = ocg_ui_model();
     char client[64], proto[16];
+    /* The platform it runs on, by name: everything but the web was called
+     * Windows, a Linux build included. */
+    const char *pn = ocg_plat_name();
     snprintf(client, sizeof client, "%s (%s)", OCW_BUILD_ID,
-             strcmp(ocg_plat_name(), "web") == 0 ? "web" : "Windows");
+             !strcmp(pn, "web") ? "web" : !strcmp(pn, "linux") ? "Linux" : "Windows");
     snprintf(proto, sizeof proto, "%u", (unsigned)OCW_PROTOCOL_VERSION);
     const struct { const char *k, *v; } ROWS[OCG_ABOUT_ROWS] = {
         { "Client",   client },
@@ -192,6 +195,7 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_stroke_round(rt, g_topic, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
         ocg_draw_meta()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, "Set topic", ocg_draw_meta(), g_topic, OCG_COL_MUTED);
+        ocg_draw_control("about.topic", "Set topic", g_topic);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
         y += inline_btn ? 56 : 90;
     }
@@ -222,6 +226,7 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_stroke_round(rt, g_desc, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
         ocg_draw_meta()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, lbl, ocg_draw_meta(), g_desc, OCG_COL_MUTED);
+        ocg_draw_control("about.description", lbl, g_desc);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
         y += 44;
     }
@@ -284,6 +289,10 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                 ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
                 ocg_draw_text(rt, BTN[i].label, ocg_draw_meta(), b, BTN[i].col);
                 *BTN[i].out = b;
+                {   /* each a control a screen reader presses */
+                    static const char *const AID[] = { "about.rename", "about.visibility", "about.archive", "about.webhooks" };
+                    ocg_draw_control(AID[i], BTN[i].label, b);
+                }
                 bx = b.right + 10;
             }
             ocg_draw_meta()->align = ST_ALIGN_LEFT;

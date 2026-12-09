@@ -104,6 +104,8 @@ int   ocg_plat_open_signin(const char *url) {
     EM_ASM({ location.assign(UTF8ToString($0)); }, url);
     return 1;
 }
+/* A message's link in a tab of its own, as SDL opens one; the app stays. */
+int   ocg_plat_open_link(const char *url) { return SDL_OpenURL(url) ? 1 : 0; }
 /* The token on the page's address, taken once: the address is rewritten
  * without it so a reload or a bookmark does not present it again. */
 int   ocg_plat_signin_result(char *out, size_t cap) {
@@ -336,6 +338,8 @@ void  ocg_plat_window_caption_dark(SDL_Window *w, int dark) {
 void  ocg_plat_window_round(SDL_Window *w) { (void)w; }
 int   ocg_plat_window_capture_exclude(SDL_Window *w, int on) { (void)w; (void)on; return 0; }
 void  ocg_plat_window_click_through(SDL_Window *w, int on) { (void)w; (void)on; }
+
+void ocg_plat_flash(SDL_Window *w) { SDL_FlashWindow(w, SDL_FLASH_UNTIL_FOCUSED); }
 
 /* The tab's title carries the count, as web applications do. */
 int ocg_plat_badge(SDL_Window *w, int count, uint32_t rgb) {

@@ -4,6 +4,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/invite_mail.h"
+#include "ocd/harness.h"
 #include "ocw/central.h"
 #include "ocd/push.h"
 
@@ -23,6 +24,7 @@ typedef struct inode {
     uint64_t      expires_at;
     int           attempts;     /* made so far */
     uint64_t      due_ms;       /* monotonic; when it may be sent */
+    int           counted;      /* its first attempt is counted as work (harness.h) */
     struct inode *next;
 } inode;
 
@@ -103,6 +105,9 @@ uint64_t ocd_invite_mail_step(ocd_invite_mail *m, uint64_t now_ms) {
                                         body, &status) == 0;
         n->attempts++;
         ocd_invite_mail_next next = ocd_invite_mail_disposition(sent, status);
+        /* The first attempt is the work the report started; a retry waits for
+         * its time, and the advance that brings it starts it. */
+        if (n->counted) { n->counted = 0; OCD_HARNESS_WORK_END(); }
 
         pthread_mutex_lock(&m->mu);
         if (next == OCD_INVITE_MAIL_RETRY && n->attempts < OCD_INVITE_MAIL_ATTEMPTS && !m->stopping) {
@@ -134,12 +139,10 @@ static void *worker(void *arg) {
         pthread_mutex_lock(&m->mu);
         if (m->stopping) break;
         inode *n = soonest(m);
-        if (!n) { pthread_cond_wait(&m->cv, &m->mu); continue; }
+        if (!n) { ocs_clock_wait_until(&m->cv, &m->mu, CLOCK_MONOTONIC, UINT64_MAX); continue; }
         uint64_t now = mono_ms();
         if (n->due_ms > now) {
-            struct timespec until;
-            ocs_clock_deadline(&until, CLOCK_MONOTONIC, n->due_ms - now);
-            pthread_cond_timedwait(&m->cv, &m->mu, &until);
+            ocs_clock_wait_until(&m->cv, &m->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + (n->due_ms - now));
         }
     }
     pthread_mutex_unlock(&m->mu);
@@ -208,6 +211,8 @@ void ocd_invite_mail_report(ocd_invite_mail *m, const char *invite_id, const cha
         return;
     }
     n->next = m->head; m->head = n; m->qlen++;
+    n->counted = 1;
+    OCD_HARNESS_WORK_BEGIN();                /* until its first attempt is made (harness.h) */
     pthread_cond_signal(&m->cv);
     pthread_mutex_unlock(&m->mu);
 }
@@ -219,7 +224,7 @@ void ocd_invite_mail_stop(ocd_invite_mail *m) {
     pthread_cond_broadcast(&m->cv);
     pthread_mutex_unlock(&m->mu);
     if (m->threaded) pthread_join(m->thread, NULL);
-    for (inode *n = m->head; n; ) { inode *nx = n->next; free(n); n = nx; }
+    for (inode *n = m->head; n; ) { inode *nx = n->next; if (n->counted) OCD_HARNESS_WORK_END(); free(n); n = nx; }
     pthread_cond_destroy(&m->cv);
     pthread_mutex_destroy(&m->mu);
     ocd_machine_http_close(m->http);

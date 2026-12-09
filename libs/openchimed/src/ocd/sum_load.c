@@ -116,3 +116,43 @@ int ocd_sum_load_settled(const ocd_sum_load *g) {
 int ocd_sum_load_should_unload(const ocd_sum_load *g) {
     return g->mem_low_since_ms && g->probe->now_ms(g->probe->ctx) - g->mem_low_since_ms >= OCD_SUM_MEM_UNLOAD_MS;
 }
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's readings (sum_load.h): counters that grow at the rates the
+ * spec names, a step each time they are read, so the gate's difference of two
+ * readings is that rate. */
+static struct { unsigned cpu; uint64_t mem_mb, net_bps; uint64_t busy, total, bytes, last_ms; } g_h;
+
+static int h_cpu(void *ctx, uint64_t *busy, uint64_t *total) {
+    (void)ctx;
+    uint64_t now = ocs_clock_mono_ms(), dt = now - g_h.last_ms;
+    g_h.last_ms = now;
+    g_h.total += 100u * (dt ? dt : 1);
+    g_h.busy += (uint64_t)g_h.cpu * (dt ? dt : 1);
+    g_h.bytes += g_h.net_bps * dt / 1000u;
+    *busy = g_h.busy; *total = g_h.total;
+    return 0;
+}
+
+static int h_mem(void *ctx, uint64_t *avail_mb) { (void)ctx; *avail_mb = g_h.mem_mb; return 0; }
+static int h_net(void *ctx, uint64_t *bytes) { (void)ctx; *bytes = g_h.bytes; return 0; }
+
+const ocd_sum_probe *ocd_sum_probe_harness(const char *spec) {
+    static const ocd_sum_probe p = { h_cpu, h_mem, h_net, sys_now, NULL };
+    unsigned cpu = 0; unsigned long long mem = 1u << 20, net = 0;
+    for (const char *s = spec ? spec : ""; *s; ) {
+        unsigned long long v = 0;
+        int used = 0;
+        if (sscanf(s, "cpu=%llu%n", &v, &used) == 1 && v <= 100) cpu = (unsigned)v;
+        else if (sscanf(s, "mem=%llu%n", &v, &used) == 1) mem = v;
+        else if (sscanf(s, "net=%llu%n", &v, &used) == 1) net = v;
+        else return NULL;
+        s += used;
+        if (*s == ',') s++;
+        else if (*s) return NULL;
+    }
+    g_h.cpu = cpu; g_h.mem_mb = mem; g_h.net_bps = net;
+    g_h.last_ms = ocs_clock_mono_ms();
+    return &p;
+}
+#endif

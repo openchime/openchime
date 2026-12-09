@@ -81,6 +81,7 @@ static const char *role_of(ocg_acc_kind k) {
     case OCG_ACC_BUTTON:       return "button";
     case OCG_ACC_TAB:          return "tab";
     case OCG_ACC_LISTITEM:     return "listitem";
+    case OCG_ACC_TEXT:         return "note";
     }
     return "group";
 }

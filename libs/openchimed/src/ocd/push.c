@@ -6,6 +6,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/push.h"
+#include "ocd/harness.h"
 #include "ocw/central.h"
 #include "oct/notify.h"
 #include "ocd/config.h"   /* OPENCHIME_DEFAULT_QUIET_HOURS */
@@ -746,6 +747,7 @@ int ocd_push_step(ocd_push *p, uint64_t now_ms) {
         do_notify(p, now_ms, node->channel_id, node->author_id, node->message_id, node->root_id,
                   node->invitee, node->kind);
         free(node);
+        OCD_HARNESS_WORK_END();
         done++;
     }
     return done;
@@ -830,6 +832,7 @@ static void enqueue(ocd_push *p, uint64_t channel_id, uint64_t author_id,
     if (p->tail) p->tail->next = node; else p->head = node;
     p->tail = node;
     p->qlen++;
+    OCD_HARNESS_WORK_BEGIN();                /* until it is sent (harness.h) */
     pthread_cond_signal(&p->cv);
     pthread_mutex_unlock(&p->mu);
 }
@@ -858,7 +861,7 @@ void ocd_push_stop(ocd_push *p) {
     }
     pthread_cond_destroy(&p->cv);
     pthread_mutex_destroy(&p->mu);
-    for (pnode *n = p->head; n; ) { pnode *nx = n->next; free(n); n = nx; }
+    for (pnode *n = p->head; n; ) { pnode *nx = n->next; free(n); n = nx; OCD_HARNESS_WORK_END(); }
     if (p->rdb) sqlite3_close(p->rdb);
     if (p->ctx.use_tls) ocn_tls_client_free(&p->ctx.tls);
     free(p->audience);

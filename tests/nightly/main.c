@@ -11,6 +11,7 @@
 #include "check.h"
 #include "ocd/config.h"
 #include "ocd/migrate.h"
+#include "driver.h"
 
 /* Every connection this binary opens -- a suite's own beside the daemon's --
  * is given the SQL functions the daemon registers on each of its own
@@ -50,6 +51,8 @@ static const char *volatile g_suite = "(before the first suite)";
 
 /* Checks that could not run here (tests/nightly/check.h SKIP), summed over the suites. */
 int oc_test_skips;
+/* Flows run (tests/nightly/check.h FLOW), summed over the suites. */
+int oc_flows_run;
 static struct timespec g_start;
 
 static double elapsed_s(void) {
@@ -142,28 +145,28 @@ static int suite_wanted(const char *name) {
  * passing empty. */
 static int g_ran;
 
-/* How long each suite took, printed slowest first at the end. */
-static struct { const char *name; double s; } g_times[256];
+/* How long each suite took and how many flows it ran, printed in the order
+ * they ran at the end, with the total. */
+static struct { const char *name; double s; int flows; } g_times[256];
 static int g_ntimes;
 
-static void record_time(const char *name, double s) {
+static void record_time(const char *name, double s, int flows) {
     if (g_ntimes < (int)(sizeof g_times / sizeof g_times[0])) {
         g_times[g_ntimes].name = name;
         g_times[g_ntimes].s = s;
+        g_times[g_ntimes].flows = flows;
         g_ntimes++;
     }
 }
 
-static int by_time(const void *a, const void *b) {
-    double x = *(const double *)((const char *)a + offsetof(__typeof__(g_times[0]), s));
-    double y = *(const double *)((const char *)b + offsetof(__typeof__(g_times[0]), s));
-    return x < y ? 1 : x > y ? -1 : 0;
-}
-
 static void print_times(void) {
-    qsort(g_times, (size_t)g_ntimes, sizeof g_times[0], by_time);
-    printf("\nsuite times (%.1fs in all):\n", elapsed_s());
-    for (int i = 0; i < g_ntimes; i++) printf("  %7.1fs  %s\n", g_times[i].s, g_times[i].name);
+    int flows = 0;
+    printf("\nsuites: flows and time\n");
+    for (int i = 0; i < g_ntimes; i++) {
+        printf("  %-16s %5d flows %8.1fs\n", g_times[i].name, g_times[i].flows, g_times[i].s);
+        flows += g_times[i].flows;
+    }
+    printf("  %-16s %5d flows %8.1fs\n", "total", flows, elapsed_s());
 }
 
 /* Every suite of this binary, in the order make found them (suites.inc:
@@ -188,8 +191,9 @@ static int run_here(const struct suite *su) {
     fflush(stdout);
     oc_check_last_file = NULL; oc_check_last_line = 0;
     double t0 = elapsed_s();
+    int f0 = oc_flows_run;
     int failed = su->fn();
-    record_time(su->name, elapsed_s() - t0);
+    record_time(su->name, elapsed_s() - t0, oc_flows_run - f0);
     return failed;
 }
 
@@ -207,11 +211,20 @@ int main(int argc, char **argv) {
     setenv("OPENCHIME_MODE", "development", 0);
     ocd_config_load(NULL, 0);   /* the writer reads its configuration */
     g_only = getenv("OC_TEST_ONLY");
+    /* A baseline run's before-and-after images are this run's alone. */
+    if (ui_baseline() == 1) oc_test_rmtree(UI_CHANGED);
     int total = 0;
     for (int i = 0; i < N_SUITES; i++)
         if (suite_wanted(SUITES[i].name)) { g_ran++; total += run_here(&SUITES[i]); }
     if (g_ran == 0) { printf("\nFAILED: the selection names no suite\n"); return 1; }
     print_times();
+    /* A baseline run: the manifest of every screenshot written, then only the
+     * new ones and those that differ from what was saved before the run, for a
+     * person to look over (TESTING.md §2.2c). */
+    if (ui_baseline() == 1) {
+        ui_goldens_print_manifest();
+        ui_goldens_report();
+    }
     if (oc_test_skips) printf("\n%d check(s) could not run: see the SKIP lines above (each is a failure)\n", oc_test_skips);
     if (total == 0) { printf("\nOK: all suites passed\n"); return 0; }
     printf("\nFAILED: %d check(s) across all suites\n", total);

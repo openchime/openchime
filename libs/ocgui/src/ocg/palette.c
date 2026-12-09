@@ -86,15 +86,33 @@ static const palette_entry g_palette[] = {
     { "Sign out",                3  },
 };
 
+/* A move asked for and not yet answered: "Moved to #x." is said when the server
+ * says it moved, not before, so a refusal is not preceded by a claim it worked. */
+static struct { uint64_t mid; uint32_t moved_seq, error_seq; char note[160]; } g_move_wait;
+
 void ocg_palette_move_send(uint64_t mid, uint64_t to) {
     if (!ocg_ui_client() || !mid || !to) return;
     const oca_model *m = ocg_ui_model();
     const oca_channel *dst = m ? oca_model_channel((oca_model *)m, to) : NULL;
     oca_client_move_message(ocg_ui_client(), mid, to, 0, 1);
-    char note[160];
-    snprintf(note, sizeof note, "Moved to #%s.", (dst && dst->name && dst->name[0]) ? dst->name : "channel");
-    ocg_feedback_confirm(note);
+    g_move_wait.mid = mid;
+    g_move_wait.moved_seq = m ? m->moved_seq : 0;
+    g_move_wait.error_seq = m ? m->error_seq : 0;
+    snprintf(g_move_wait.note, sizeof g_move_wait.note, "Moved to #%s.", (dst && dst->name && dst->name[0]) ? dst->name : "channel");
     ocg_ui_invalidate();
+}
+
+void ocg_palette_move_tick(const oca_model *m) {
+    if (!m || !g_move_wait.mid) return;
+    if (m->moved_seq != g_move_wait.moved_seq && m->moved_mid == g_move_wait.mid) {
+        ocg_feedback_confirm(g_move_wait.note);
+        g_move_wait.mid = 0;
+        ocg_ui_invalidate();
+    } else if (m->error_seq != g_move_wait.error_seq && strstr(m->last_error, "move")) {
+        g_move_wait.mid = 0;   /* refused: the refusal says so, and nothing claims it moved */
+    } else if (!m->connected) {
+        g_move_wait.mid = 0;
+    }
 }
 
 static void move_pick(ocg_window *hwnd, uint64_t to_cid) {
@@ -255,6 +273,8 @@ void ocg_palette_draw_palette(ocg_gfx *rt, const oca_model *m, float W, float H)
         if (g_palette[i].cmd == 88 && !(m && ocg_ui_sel() && oca_model_summarize_available(m))) continue;   /* REQ-313 */
         else if (g_palette[i].cmd == 90 && !ocg_msgtext_poll_offered(m)) continue;   /* REQ-225 */
         else if (g_palette[i].cmd == OCG_GOTO_CMD_ADMIN && !(m && ocg_ui_self_role(m) >= OCW_ROLE_ADMIN)) continue;
+        else if (g_palette[i].cmd == 40 && !(m && ocg_ui_self_role(m) >= OCW_ROLE_ADMIN)) continue;    /* invite: an admin's */
+        else if (g_palette[i].cmd == 41 && !(m && ocg_ui_self_role(m) == OCW_ROLE_OWNER)) continue;    /* an admin invited: an owner's */
         else if (pal_match(g_palette[i].label, q)) {
             hit[nh].label = g_palette[i].label; hit[nh].kind = "Action";
             hit[nh].cmd = g_palette[i].cmd; hit[nh].cid = 0; nh++;
@@ -337,6 +357,12 @@ void ocg_palette_draw_palette(ocg_gfx *rt, const oca_model *m, float W, float H)
                                  ocg_draw_ui(), ocg_draw_meta(), px + 18, px + pw - 18),
                   i == g_pal_sel ? OCG_COL_ON_ACCENT : OCG_COL_FAINT);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        {   /* A row, as a control: "<label>, <kind>", pressed as it is clicked. */
+            char aid[32], nm[200];
+            snprintf(aid, sizeof aid, "palette.%d", i - pfirst);
+            snprintf(nm, sizeof nm, "%s, %s", hit[i].label, hit[i].kind);
+            ocg_draw_control(aid, nm, r);
+        }
         g_pal_rows[g_n_pal_rows].r = r;
         g_pal_rows[g_n_pal_rows].cmd = hit[i].cmd;
         g_pal_rows[g_n_pal_rows].cid = hit[i].cid;

@@ -81,6 +81,8 @@ void ocd_nl_close_unauthed(int ep, conn **conns) {
     if (!limit) limit = OCD_UNAUTHED_MS;
     for (size_t i = 0; i < ocd_nl_nlive; i++) {
         conn *c = ocd_nl_live[i];
-        if (c && !c->authed && !c->http && now - c->accepted_ms >= limit) ocd_nl_conn_close(ep, conns, c->fd);
+        /* A test harness's clock, unsigned in, is the one exception while its
+         * advance is answered: it is the advance that made it old. */
+        if (c && !c->authed && !c->http && !c->clock_pending && now - c->accepted_ms >= limit) ocd_nl_conn_close(ep, conns, c->fd);
     }
 }

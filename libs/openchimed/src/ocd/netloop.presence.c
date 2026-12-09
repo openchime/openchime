@@ -2,6 +2,7 @@
  * (REQ-120, ARCH-67). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/harness.h"
 
 static uint32_t presence_rate_ms(void);
 
@@ -37,7 +38,21 @@ void ocd_nl_flush_deferred_presence(int ep, conn **conns) {
 }
 
 int ocd_nl_sync_try(conn *c, ocd_dbwriter *dbw) {
-    if (!c || !c->sync_pending || ocd_dbwriter_outstanding(dbw, c->conn_id) != 0) return 0;
+    if (!c || !(c->sync_pending || c->clock_pending) || ocd_dbwriter_outstanding(dbw, c->conn_id) != 0) return 0;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* And the work off the writer: transfers, previews, pushes, the workers'
+     * jobs and the results they hand back (harness.h). */
+    if (ocd_harness_work_count() != 0) return 0;
+    if (c->clock_pending) {
+        uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_sync cd = { c->clock_token };
+        c->clock_pending = 0;
+        if (ocd_nl_syncs_pending > 0) ocd_nl_syncs_pending--;
+        if (ocw_encode_clock_advance_done_harness(&w, c->version, &cd) != OCW_OK) return -1;
+        if (ocd_nl_out_append(c, buf, w.len) != 0) return -1;
+    }
+    if (!c->sync_pending) return 0;
+#endif
     uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_sync sd = { c->sync_token };
     c->sync_pending = 0;

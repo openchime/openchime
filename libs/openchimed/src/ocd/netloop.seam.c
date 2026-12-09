@@ -2,6 +2,7 @@
  * builds (OC_TEST_SEAMS). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/harness.h"
 
 __thread size_t    ocd_nl_n_tts_out, ocd_nl_cap_tts_out;
 
@@ -131,7 +132,7 @@ static int seam_deliver(ocd_netloop_test *t) {
     if (ocd_nl_syncs_pending)
         for (size_t i = 0; i < t->nsc; i++) {
             conn *c = seam_conn_of(t, t->sc[i]);
-            if (c && c->sync_pending && (ocd_nl_sync_try(c, t->dbw) != 0 || ocd_nl_flush_out(c) < 0))
+            if (c && (c->sync_pending || c->clock_pending) && (ocd_nl_sync_try(c, t->dbw) != 0 || ocd_nl_flush_out(c) < 0))
                 ocd_nl_conn_close(t->ep, t->conns, c->fd);
         }
     seam_drain_counter(ocd_xferpool_eventfd(ocd_nl_xfers));
@@ -207,6 +208,7 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
     if (ocd_nl_seam || !dbw || (!cfg->dev.test_hooks && !ocd_dbwriter_seam_is_inline(dbw))) return NULL;
     ocd_netloop_test *t = calloc(1, sizeof *t);
     if (!t) return NULL;
+    ocd_harness_work_reset();               /* an earlier suite's count is not this loop's */
     t->dbw = dbw;
     t->ep = t->evfd = -1;
     t->conns = calloc(NETLOOP_MAX_FD, sizeof *t->conns);

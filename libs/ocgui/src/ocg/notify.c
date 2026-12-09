@@ -19,7 +19,9 @@ typedef struct { const char *label, *alias; } sndv;
 static void own_toast_show(const char *title, const char *body,
                            uint64_t ws_slot, uint64_t channel_id);
 
+#ifdef OC_HARNESS
 static int       g_harness;
+#endif
 
 static uint64_t g_last_notify_ws;
 
@@ -202,8 +204,11 @@ void ocg_notify_taskbar_badge_apply(ocg_window *hwnd, int count) {
 
 void ocg_notify_taskbar_flash(ocg_window *hwnd) {
     if (ocg_prefs_pref_flash() == OCG_FLASH_NEVER) return;
-    if (ocg_prefs_pref_flash() == OCG_FLASH_IDLE && !g_harness && ocg_plat_idle_ms() < 30000) return;
-    SDL_FlashWindow(hwnd->sdl, SDL_FLASH_UNTIL_FOCUSED);
+    /* "When idle": no input for 30 seconds, as the desktop answers it (the
+     * harness's desktop included, which used to be skipped, so the rule went
+     * unasked there). */
+    if (ocg_prefs_pref_flash() == OCG_FLASH_IDLE && ocg_plat_idle_ms() < 30000) return;
+    ocg_plat_flash(hwnd->sdl);
 }
 
 /* Push one. Newest at the bottom, oldest falls off the top, and a second
@@ -218,6 +223,7 @@ static void own_toast_show(const char *title, const char *body,
             snprintf(ocg_toasts_nt()[i].body,  sizeof ocg_toasts_nt()[i].body,  "%s", body ? body : "");
             ocg_toasts_nt()[i].born = ocg_ui_now_ms();
             ocg_toasts_nt_layout(); ocg_toasts_nt_paint();
+            ocg_toasts_nt_report();
             return;
         }
     if (ocg_toasts_n_nt() == OCG_NTOAST_MAX) {
@@ -233,6 +239,7 @@ static void own_toast_show(const char *title, const char *body,
     ocg_toasts_nt_layout();
     SDL_ShowWindow(ocg_toasts_nt_win()->sdl);
     ocg_toasts_nt_paint();
+    ocg_toasts_nt_report();
 }
 
 /* This component's state, as the other components reach it. */

@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ocs/clock.h"
 #include "ocd/tts_worker.h"
+#include "ocd/harness.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -115,7 +116,7 @@ static job *take(ocd_tts_worker *w) {
  * the result. */
 static void render_one(ocd_tts_worker *w, job *j) {
     result_node *n = calloc(1, sizeof *n);
-    if (!n) { free(j->text); free(j); return; }         /* no memory to report with */
+    if (!n) { free(j->text); free(j); OCD_HARNESS_WORK_END(); return; }         /* no memory to report with */
     n->r.req_id = j->req_id;
     memcpy(n->r.handle, j->handle, 32);
 
@@ -179,13 +180,12 @@ static void *run(void *arg) {
     for (;;) {
         pthread_mutex_lock(&w->mu);
         while (!w->in_head && !w->stopping) {
-            if (!w->engine_h) { pthread_cond_wait(&w->cv, &w->mu); continue; }
+            if (!w->engine_h) { ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, UINT64_MAX); continue; }
             /* Open and idle: wait for work, but not beyond the idle timeout. */
-            struct timespec until;
-            ocs_clock_deadline(&until, CLOCK_MONOTONIC, w->idle_ms);
+            uint64_t due = ocs_clock_mono_ms() + w->idle_ms;
             int rc = 0;
             while (!w->in_head && !w->stopping && rc != ETIMEDOUT)
-                rc = pthread_cond_timedwait(&w->cv, &w->mu, &until);
+                rc = ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, due);
             if (!w->in_head && !w->stopping) {
                 /* Nothing came: the engine closes. */
                 pthread_mutex_unlock(&w->mu);
@@ -263,8 +263,8 @@ void ocd_tts_worker_stop(ocd_tts_worker *w) {
     pthread_mutex_unlock(&w->mu);
     if (w->threaded) pthread_join(w->thread, NULL);
     else if (w->engine_h) close_engine(w);
-    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free(j->text); free(j); }
-    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n); }
+    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free(j->text); free(j); OCD_HARNESS_WORK_END(); }
+    for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
     pthread_mutex_destroy(&w->mu);
     close(w->evfd);
@@ -290,6 +290,7 @@ int ocd_tts_worker_submit(ocd_tts_worker *w, uint64_t req_id, const uint8_t hand
     }
     if (w->in_tail) w->in_tail->next = j; else w->in_head = j;
     w->in_tail = j;
+    OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
     w->queued++;
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);
@@ -307,6 +308,7 @@ int ocd_tts_worker_next_result(ocd_tts_worker *w, ocd_tts_result *out) {
     if (!n) return 0;
     *out = n->r;
     free(n);
+    OCD_HARNESS_WORK_END();
     return 1;
 }
 

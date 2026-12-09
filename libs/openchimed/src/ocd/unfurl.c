@@ -7,6 +7,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/unfurl.h"
+#include "ocd/harness.h"
 #include "ocd/dbwriter.h"
 
 #include <netdb.h>
@@ -348,8 +349,23 @@ static int uf_connect(const uf_url *u) {
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(u->host, u->port, &hints, &res) != 0) return -1;
-    for (rp = res; rp; rp = rp->ai_next)
+    const char *name = u->host;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* The harness's resolver: a name it maps is that address, and every
+     * other name is not found; the address still meets the gate below. */
+    char mapped[128], mport[16];
+    const char *port = u->port;
+    int hr = ocd_harness_resolve(u->host, mapped, sizeof mapped, mport, sizeof mport);
+    if (hr == 0) return -1;
+    if (hr >= 1) { name = mapped; hints.ai_flags = AI_NUMERICHOST; }
+    if (hr == 2) port = mport;
+    int gate = hr != 2;             /* the driver's own server, on loopback */
+#else
+    const char *port = u->port;
+    int gate = 1;
+#endif
+    if (getaddrinfo(name, port, &hints, &res) != 0) return -1;
+    for (rp = res; gate && rp; rp = rp->ai_next)
         if (!ocd_unfurl_addr_public(rp->ai_addr)) { freeaddrinfo(res); return -1; }
     int fd = -1;
     for (rp = res; rp && fd < 0; rp = rp->ai_next) {
@@ -611,6 +627,7 @@ static void *uf_worker(void *arg) {
         if (!u->stop) uf_do(u, job);
         free(job->url);
         free(job);
+        OCD_HARNESS_WORK_END();
     }
 }
 
@@ -657,6 +674,7 @@ void ocd_unfurler_fetch(ocd_unfurler *u, uint64_t channel_id, uint64_t message_i
     if (u->tail) u->tail->next = j; else u->head = j;
     u->tail = j;
     u->depth++;
+    OCD_HARNESS_WORK_BEGIN();                /* until its store is with the writer (harness.h) */
     pthread_cond_signal(&u->cv);
     pthread_mutex_unlock(&u->mu);
 }
@@ -668,7 +686,7 @@ void ocd_unfurler_stop(ocd_unfurler *u) {
     /* Drop what is still queued: these are best-effort fetches, and stop should
      * not wait behind a slow site. The one in flight finishes on its own. */
     struct uf_job *j = u->head;
-    while (j) { struct uf_job *nx = j->next; free(j->url); free(j); j = nx; }
+    while (j) { struct uf_job *nx = j->next; free(j->url); free(j); j = nx; OCD_HARNESS_WORK_END(); }
     u->head = u->tail = NULL;
     u->depth = 0;
     pthread_cond_broadcast(&u->cv);

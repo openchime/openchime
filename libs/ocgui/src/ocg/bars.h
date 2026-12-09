@@ -68,7 +68,7 @@ enum {
     OCG_AT_STATUSEMOJI,   /* the status dialog's emoji button */
     OCG_AT_STATUSSUGG,    /* payload: status suggestion row index */
     OCG_AT_STATUSCHIP,    /* payload: status clear-after chip index */
-    OCG_AT_FORMSIDE,      /* payload: 0 = the form's upload photo, 1 = remove photo */
+    OCG_AT_FORMSIDE,      /* payload: 0 = the form's upload photo, 1 = remove photo, 2 = the action beside a field */
     OCG_AT_QUICKSLOT,     /* payload: slot index; +100 = that slot's clear */
     OCG_AT_SCHED,         /* payload: 1 prev month, 2 next, yyyymmdd a day, 10000+min a slot */
     OCG_AT_FSCOPE,        /* payload: Files ownership-scope index */
@@ -106,6 +106,9 @@ enum {
     OCG_AT_TOPSEARCH,     /* the top bar's search field -- the keyboard to it */
     OCG_AT_TOPCLEAR,      /* the field's clear button */
     OCG_AT_TOPHELP,       /* the bar's help menu */
+    OCG_AT_BANNER,        /* the banner's button (Retry now) */
+    OCG_AT_DRAWN,         /* payload: a drawn control's index (ocg_draw_control) -- pressed where it is */
+    OCG_AT_MENUSUB,       /* payload: a menu row's flyout, by its command negated -- opened */
     OCG_AT_SFILTER        /* payload: a filters-panel control (SF_*) -- do what it does */
 };
 
@@ -134,6 +137,10 @@ void ocg_bars_sharebar_open(ocg_window *owner);
 void ocg_bars_sharebar_close(void);
 int ocg_bars_bar_ix(const ocg_window *w);
 void ocg_bars_recbar_paint(void);
+/* What the recording (0) or sharing (1) bar last published: its buttons into
+ * `items`, its line into `line`; how many buttons, 0 when the bar is not up.
+ * The harness's tree lists them beside the main window's. */
+int  ocg_bars_published(int ix, const ocg_acc_item **items, const char **line);
 void ocg_bars_sharebar_paint(void);
 void ocg_bars_recbar_open(ocg_window *owner);
 void ocg_bars_recbar_close(void);

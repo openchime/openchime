@@ -96,7 +96,7 @@ ocd_dbres *ocd_dbw_process_add_emoji(sqlite3 *db, const ocd_job *j) {
     r->conn_id = j->conn_id;
     r->user_id = j->user_id;
 
-    char name[OCW_EMOJI_NAME_MAX];
+    char name[OCW_EMOJI_NAME_MAX + 1];   /* the name, 48 bytes at most, and its terminator */
     if (!emoji_name_ok(j->ch_name, name, sizeof name)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_MALFORMED_FRAME; return r;
     }
@@ -129,6 +129,16 @@ ocd_dbres *ocd_dbw_process_add_emoji(sqlite3 *db, const ocd_job *j) {
     if (emoji_alias_taken(db, name)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_CHANNEL_EXISTS; return r;
     }
+    /* At most OCW_MAX_CUSTOM_EMOJI: the list sends that many, and one past it
+     * would be kept where no picker could ever show it. */
+    {
+        sqlite3_stmt *cq = NULL;
+        int have = 0;
+        if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM custom_emoji;", -1, &cq, NULL) == SQLITE_OK &&
+            sqlite3_step(cq) == SQLITE_ROW) have = sqlite3_column_int(cq, 0);
+        sqlite3_finalize(cq);
+        if (have >= (int)OCW_MAX_CUSTOM_EMOJI) { r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_EMOJI_LIMIT; return r; }
+    }
     /* INSERT, not upsert: silently replacing an existing emoji changes what every
      * message already containing that shortcode means. A rename keeps the old
      * name as an alias (RENAME_EMOJI). */
@@ -154,7 +164,7 @@ ocd_dbres *ocd_dbw_process_delete_emoji(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->user_id = j->user_id;
-    char name[OCW_EMOJI_NAME_MAX];
+    char name[OCW_EMOJI_NAME_MAX + 1];   /* the name, 48 bytes at most, and its terminator */
     if (!emoji_name_ok(j->ch_name, name, sizeof name)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_MALFORMED_FRAME; return r;
     }
@@ -199,7 +209,7 @@ ocd_dbres *ocd_dbw_process_rename_emoji(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->user_id = j->user_id;
-    char from[OCW_EMOJI_NAME_MAX], to[OCW_EMOJI_NAME_MAX];
+    char from[OCW_EMOJI_NAME_MAX + 1], to[OCW_EMOJI_NAME_MAX + 1];
     if (!emoji_name_ok(j->ch_name, from, sizeof from) || !emoji_name_ok(j->pf_name, to, sizeof to)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_MALFORMED_FRAME; return r;
     }

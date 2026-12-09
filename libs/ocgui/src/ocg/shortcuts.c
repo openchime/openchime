@@ -171,10 +171,16 @@ static void kb_row_move(ocg_window *hwnd, int d) {
         if (ocg_history_msgrows()[i].mid == ocg_msgtext_kb_mid()) { cur = i; break; }
     if (cur < 0) {                       /* nothing focused: start at the newest */
         ocg_msgtext_kb_mid_set(ocg_history_msgrows()[ocg_history_n_msgrows() - 1].mid);
+        ocg_a11y_focus(OCG_ACC_MESSAGE, ocg_msgtext_kb_mid());
         return;
     }
     int nx = cur + d;
-    if (nx >= 0 && nx < ocg_history_n_msgrows()) { ocg_msgtext_kb_mid_set(ocg_history_msgrows()[nx].mid); return; }
+    /* Where the keyboard is, said to the screen reader: it read none of these. */
+    if (nx >= 0 && nx < ocg_history_n_msgrows()) {
+        ocg_msgtext_kb_mid_set(ocg_history_msgrows()[nx].mid);
+        ocg_a11y_focus(OCG_ACC_MESSAGE, ocg_msgtext_kb_mid());
+        return;
+    }
     /* Off the end of what is drawn: scroll instead, and leave the focus where it
      * is. The next press finds the row that has just come into view -- which is
      * how a keyboard walks a list longer than its window. */
@@ -454,7 +460,7 @@ int ocg_shortcuts_accel_dispatch(ocg_window *hwnd, int key, int up, int alt, int
         if (ocg_composer_pch_open()) return 0;     /* the paste chooser's: it pastes nothing */
         /* Waiting on the browser: the fields are hidden, so nothing else hears Esc. */
         if (ocg_ui_view() == OCG_VIEW_SIGNIN && ocg_workspaces_si_connecting() && ocg_workspaces_si_browser() && ocg_workspaces_si_client()) {
-            oca_client_cancel_signin(ocg_workspaces_si_client());
+            ocg_workspaces_si_cancel_browser();
             return 1;
         }
         if (ocg_ui_tp_open())   { ocg_ui_tp_open_set(0); ocg_ui_invalidate(); return 1; }
@@ -463,6 +469,11 @@ int ocg_shortcuts_accel_dispatch(ocg_window *hwnd, int key, int up, int alt, int
         if (ocg_ui_menu())      { ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1); ocg_ui_invalidate(); return 1; }
         if (ocg_ui_more_open()) { ocg_ui_more_open_set(0);    ocg_ui_invalidate(); return 1; }
         if (ocg_ui_lightbox())  { ocg_ui_lightbox_set(0);     ocg_ui_invalidate(); return 1; }
+        /* The emoji picker and the palette float over the transcript: closed
+         * before the message under them lets the keyboard go. In the other order
+         * one opened with R or F stayed open, and what was typed next went into it. */
+        if (ocg_ui_pick_open() && ocg_msgtext_kb_mid()) { ocg_ui_picker_close(hwnd); return 1; }
+        if (ocg_ui_pal_open() && ocg_msgtext_kb_mid())  { ocg_ui_palette_close(hwnd); return 1; }   /* F's palette, likewise */
         if (ocg_msgtext_kb_mid())    { ocg_msgtext_kb_mid_set(0);       ocg_ui_invalidate(); return 1; }
         /* Focus-specific Esc (drop the completion list, cancel an edit, clear a
          * selection) stays with the control that owns it — fall through. */
@@ -481,6 +492,10 @@ int ocg_shortcuts_accel_dispatch(ocg_window *hwnd, int key, int up, int alt, int
                 return 1;
             }
         }
+        /* The right pane steps back to the member list before a notice goes:
+         * the pane is what was opened; the notice is the last thing Esc reaches.
+         * With a toast showing, Esc dismissed it and the profile pane stayed. */
+        if (ocg_ui_rp_mode() != OCG_RP_MEMBERS && !ocg_ui_modal_open()) { ocg_ui_rp_pop(); ocg_ui_invalidate(); return 1; }
         /* Then the newest notice: Esc dismisses it, as its close button does. */
         if (ocg_feedback_fb()->n > 0 && !ocg_ui_modal_open()) {
             ocp_fb_dismiss(ocg_feedback_fb(), ocg_feedback_fb()->t[ocg_feedback_fb()->n - 1].id);

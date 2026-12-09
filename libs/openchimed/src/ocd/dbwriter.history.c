@@ -1546,8 +1546,11 @@ ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j) {
         "SELECT r.id, r.channel_id, r.author_id, r.created_at_ms, "
         "       (SELECT MAX(x.created_at_ms) FROM messages x "
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL) AS last_at, "
+        /* Every reply, a deleted one too: it keeps its place in the thread
+         * as a placeholder, and the count under the message (THREAD_META,
+         * thread_stats) counts it, so this view says the same number. */
         "       (SELECT COUNT(*) FROM messages x "
-        "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL) AS replies, "
+        "         WHERE x.parent_id = r.id) AS replies, "
         /* A muted person's replies are no badge (REQ-284), nor what a block
          * withheld from me, as in the channel's unread; the same tests in
          * ocd_dbw_build_thread_one below. */

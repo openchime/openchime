@@ -42,6 +42,10 @@ typedef struct {
     int         decode_delay_ms;   /* tests: copied from the player each turn */
     int64_t     last_present_wall; /* when a frame was last shown */
     int64_t     end_us;            /* the file's duration */
+    /* The sound played out before the picture ends: the clock goes on from
+     * there by the media clock, or it would stand still short of the end. */
+    int         drained;
+    int64_t     drained_us, drained_wall;
 } worker;
 
 struct ocv_player {
@@ -78,8 +82,15 @@ struct ocv_player {
 
 static int64_t clock_us(worker *w) {
     if (!w->running) return w->base_us;
-    if (w->p->speaker)
-        return w->base_us + (int64_t)((ocv_audio_playback_position(w->p->speaker) - w->base_played) * 1000000 / OCM_OPUS_RATE);
+    if (w->p->speaker) {
+        int64_t at = w->base_us + (int64_t)((ocv_audio_playback_position(w->p->speaker) - w->base_played) * 1000000 / OCM_OPUS_RATE);
+        if (w->anext >= w->p->info.audio.n_samples && ocv_audio_playback_queued(w->p->speaker) == 0) {
+            if (!w->drained) { w->drained = 1; w->drained_us = at; w->drained_wall = ocv_media_clock_us(); }
+            return w->drained_us + (ocv_media_clock_us() - w->drained_wall);
+        }
+        w->drained = 0;
+        return at;
+    }
     return w->base_us + (ocv_media_clock_us() - w->base_wall);
 }
 

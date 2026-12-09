@@ -480,13 +480,10 @@ static void call_subject_suggest(const oca_model *m, uint64_t ch, char *out, siz
     char lbl[OCW_CALL_SUBJECT_MAX];
     ocg_calls_call_conv_label(m, ch, lbl, sizeof lbl);
     const char *name = lbl;
-    if (c && c->kind != OCW_CHANNEL_KIND_DM) {
-        if (*name == '#') name++;
-        while (*name == ' ') name++;          /* the label's "# " is the sidebar's, not the name's */
-        snprintf(out, cap, "%s", name);
-    } else {
-        snprintf(out, cap, "Call with %s", lbl);
-    }
+    if (*name == '#' || *name == '@') name++;
+    while (*name == ' ') name++;              /* the label's "# " or "@ " is the sidebar's, not the name's */
+    if (c && c->kind != OCW_CHANNEL_KIND_DM) snprintf(out, cap, "%s", name);
+    else                                     snprintf(out, cap, "Call with %s", name);
 }
 
 float ocg_calls_section_h(const oca_model *m) {
@@ -1049,6 +1046,16 @@ static void call_page_region(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     const oca_call_page_view *p = m->call_page && m->call_page->call_id == g_cpage_id ? m->call_page : NULL;
     const oca_call_view *live = oca_model_call(m, g_cpage_id);
     if (!live && (m->in_call || m->call_rejoining) && m->call.call_id == g_cpage_id) live = &m->call;
+    /* The page as it stood while the call went on, the call now over: asked
+     * for again, once, so it says when it ended rather than "going on now". */
+    {
+        static uint64_t asked_again;
+        if (p && !p->ended_at && (!live || live->ended) && asked_again != g_cpage_id && ocg_ui_client()) {
+            asked_again = g_cpage_id;
+            oca_client_call_detail(ocg_ui_client(), g_cpage_id, 0);
+        }
+        if (p && p->ended_at && asked_again == g_cpage_id) asked_again = 0;
+    }
     char title[OCW_CALL_SUBJECT_MAX + 1], sub[200];
     snprintf(title, sizeof title, "%s", p && p->subject[0] ? p->subject : live ? live->subject : "Call");
     if (p) {
@@ -1797,6 +1804,15 @@ static void newcall_subject_auto(const oca_model *m, char *out, size_t cap) {
     else snprintf(out, cap, "Call with %s", names[0] ? names : "nobody");
 }
 
+/* Whether `uid` is in this app's call, or asked to it: Invite offers neither,
+ * as its suggestions do not. */
+static int in_or_asked(const oca_model *m, uint64_t uid) {
+    if (!ocg_ui_call_here(m)) return 0;
+    for (uint16_t j = 0; j < m->call.n_parts; j++) if (m->call.parts[j] == uid) return 1;
+    for (uint16_t j = 0; j < m->call.n_invited; j++) if (m->call.invited[j] == uid) return 1;
+    return 0;
+}
+
 void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     g_nc_btn_from = ocg_msgtext_n_call_btns();
     newcall_preview_tick();
@@ -1847,6 +1863,7 @@ void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     if (g_cpick_q) {
         ocg_field_show(g_cpick_q, 1);
         ocg_field_draw(rt, g_cpick_q, ocg_draw_rf(qb.left + 32, qb.top, qb.right - 8, qb.bottom), OCG_COL_TEXT);
+        ocg_draw_control("call.pick.search", "Add people, a group or a channel", qb);   /* as a control (REQ-290): pressed, it takes the keys */
     }
     y = qb.bottom + 8;
     const char *q = g_cpick_q ? g_cpick_q->buf : "";
@@ -1872,7 +1889,7 @@ void ocg_calls_draw_newcall(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     } else {
         /* People, then groups, then conversations, whose names hold it. */
         for (size_t i = 0; i < m->n_users && g_n_nc_res < 32; i++)
-            if (m->users[i].user_id != m->user_id &&
+            if (m->users[i].user_id != m->user_id && !(g_cpick_invite && in_or_asked(m, m->users[i].user_id)) &&
                 (newcall_match(m->users[i].name, q) || newcall_match(m->users[i].label, q))) {
                 g_nc_res[g_n_nc_res].kind = NCR_USER; g_nc_res[g_n_nc_res++].id = m->users[i].user_id;
             }
@@ -2694,7 +2711,10 @@ void ocg_calls_pdm_tick(ocg_window *hwnd) {
     if (m->pdm_refused_seq != refused_seq) {
         refused_seq = m->pdm_refused_seq;
         char t[200];
-        snprintf(t, sizeof t, "Couldn't start an encrypted conversation with %s: they need to be signed in.",
+        /* One sentence for every refusal, as the daemon gives one answer: true
+         * whether they are signed out, block you or take no new DMs, and
+         * saying nothing of which. */
+        snprintf(t, sizeof t, "Couldn't start an encrypted conversation with %s. They may not be signed in.",
                  oca_model_user_name(m, m->pdm_refused_peer));
         ocg_feedback_failed(t);
         g_pdm_ask_peer = 0;

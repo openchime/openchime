@@ -637,13 +637,17 @@ static void call_rec_stop(int ep, conn **conns, call_t *c, uint64_t by, int tell
     ocd_callrec_stop(c->rec);
     c->rec = NULL;
     call_log_event(c, OCW_CALL_EV_RECORD_OFF, by);
+    /* The worker first: starting it asks the writer for the recordings an
+     * earlier start left unmade, and that question must be answered before
+     * this one is marked stopped, or it is found among them and made twice. */
+    int worker = ocd_nl_callrec_ensure(ep, ocd_nl_call_dbw) == 0;
     ocd_job *j = ocd_nl_call_dbw ? ocd_job_new(OCD_JOB_RECORDING_STOP, 0) : NULL;
     if (j) { j->rec_id = c->rec_id; ocd_dbwriter_submit(ocd_nl_call_dbw, j); }
     /* Made into the recording now, behind the net loop. */
     char dir[1200], base[1100];
     recordings_dir(base, sizeof base);
     snprintf(dir, sizeof dir, "%s/%llu", base, (unsigned long long)c->rec_id);
-    if (ocd_nl_callrec_ensure(ep, ocd_nl_call_dbw) == 0 && ocd_callrec_worker_submit(ocd_nl_callrec, c->rec_id, dir) != 0)
+    if (worker && ocd_callrec_worker_submit(ocd_nl_callrec, c->rec_id, dir) != 0)
         fprintf(stderr, "callrec: recording %llu waits for the next start: the queue is full\n",
                 (unsigned long long)c->rec_id);
     c->rec_id = 0;

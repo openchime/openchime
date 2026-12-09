@@ -77,6 +77,8 @@ int  ocg_field_ed_focus(void);
 void ocg_field_ed_focus_set(int on);
 ocg_field *ocg_field_wsm_q(void);
 void       ocg_field_wsm_q_set(ocg_field *f);
+/* New call's subject and people search: clicked into, as any field is. */
+void       ocg_field_cpick_set(ocg_field *subject, ocg_field *q);
 ocg_field *ocg_field_wsu_edit(void);
 void       ocg_field_wsu_edit_set(ocg_field *f);
 void ocg_field_tgt_blink_set(uint64_t at_ms);

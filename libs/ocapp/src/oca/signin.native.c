@@ -1,6 +1,8 @@
 /* Browser sign-in, client side — see signin.h. */
 
 #include "ocn/sock.h"       /* first: winsock2 must win the include race */
+#include "oca/resolve.h"
+#include "oca/dialmap.h"
 #include "oca/signin.h"
 
 #include "oca/model.h"      /* oca_model_now_ms: the one clock */
@@ -365,7 +367,17 @@ static void tunnel_forward(oca_loopback *lb, int bfd, breq *r, const char *page)
     const oca_tunnel_target *t = &lb->t;
     char self[64];
     snprintf(self, sizeof self, lb->v6 ? "http://[::1]:%u" : "http://127.0.0.1:%u", lb->port);
-    int fd = ocn_connect_any(t->host, t->port, 3000);
+    const char *dial_host = t->host;
+    int dial_port = t->port;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    char ip[64];
+    ocn_connect_ops ops;
+    int harness_addrs = oca_dialmap_addrs_harness(t->host, &ops);
+    if (!harness_addrs && oca_dialmap_dial_harness(t->host, &dial_port, ip, sizeof ip)) dial_host = ip;
+    int fd = harness_addrs ? ocn_connect_any_ops(t->host, dial_port, 3000, &ops) : ocn_connect_any(dial_host, dial_port, 3000);
+#else
+    int fd = ocn_connect_any(dial_host, dial_port, 3000);
+#endif
     if (fd < 0) { send_all(bfd, PAGE_502, sizeof PAGE_502 - 1); return; }
     ocn_sock_setnonblock(fd);
     ocn_tls_client cli;
@@ -526,9 +538,65 @@ static int take_conn(oca_loopback *lb, int c, char *query, size_t qcap, int want
     return want_callback && ours < 0 ? -1 : 0;
 }
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The listeners being served and when each runs out, for
+ * oca_loopback_harness_expire: a serving thread looks at the clock only
+ * between its polls, so after a driver moves the clock a listener past its
+ * time would still take a connection until the thread looked again. */
+#include <pthread.h>
+#define HARNESS_SERVING 8
+static pthread_mutex_t g_serving_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { oca_loopback *lb; uint64_t until; } g_serving[HARNESS_SERVING];
+
+static void serving_add(oca_loopback *lb, uint64_t until) {
+    pthread_mutex_lock(&g_serving_mu);
+    for (int i = 0; i < HARNESS_SERVING; i++)
+        if (!g_serving[i].lb) { g_serving[i].lb = lb; g_serving[i].until = until; break; }
+    pthread_mutex_unlock(&g_serving_mu);
+}
+static void serving_drop(oca_loopback *lb) {
+    pthread_mutex_lock(&g_serving_mu);
+    for (int i = 0; i < HARNESS_SERVING; i++) if (g_serving[i].lb == lb) g_serving[i].lb = NULL;
+    pthread_mutex_unlock(&g_serving_mu);
+}
+
+int oca_loopback_harness_expire(void) {
+    uint64_t now = oca_model_now_ms();
+    int n = 0;
+    pthread_mutex_lock(&g_serving_mu);
+    for (int i = 0; i < HARNESS_SERVING; i++)
+        if (g_serving[i].lb && now >= g_serving[i].until) {
+            n++;
+            /* No connection is taken from here on; the thread finds its time up. */
+            shutdown(g_serving[i].lb->fd, SHUT_RDWR);
+            if (g_serving[i].lb->fd6 >= 0) shutdown(g_serving[i].lb->fd6, SHUT_RDWR);
+        }
+    pthread_mutex_unlock(&g_serving_mu);
+    return n;
+}
+#define SERVING_ADD(lb, until) serving_add(lb, until)
+#define SERVING_DROP(lb) serving_drop(lb)
+#else
+#define SERVING_ADD(lb, until) ((void)0)
+#define SERVING_DROP(lb) ((void)0)
+#endif
+
+static oca_loopback_result serve_loop(oca_loopback *lb, uint64_t until, const atomic_int *cancel,
+                                     char *query, size_t qcap, int want_callback);
+
 static oca_loopback_result serve(oca_loopback *lb, int timeout_ms, const atomic_int *cancel,
                                 char *query, size_t qcap, int want_callback) {
     uint64_t until = oca_model_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 0);
+    /* Only a page tunnel's serving is ended by the harness's clock: a browser
+     * sign-in's listener is waited on a second at a time, and lives on. */
+    if (!want_callback) SERVING_ADD(lb, until);
+    oca_loopback_result r = serve_loop(lb, until, cancel, query, qcap, want_callback);
+    if (!want_callback) SERVING_DROP(lb);
+    return r;
+}
+
+static oca_loopback_result serve_loop(oca_loopback *lb, uint64_t until, const atomic_int *cancel,
+                                     char *query, size_t qcap, int want_callback) {
     for (;;) {
         if (cancel && *cancel) return OCA_LOOPBACK_CANCELLED;
         uint64_t now = oca_model_now_ms();
@@ -538,7 +606,7 @@ static oca_loopback_result serve(oca_loopback *lb, int timeout_ms, const atomic_
         int lfd = lb->fd;
         int pr = lb->fd6 >= 0 ? ocn_poll(lb->fd, 0, 0) : wait_fd(lb->fd, 0, slice);
         if (pr == 0 && lb->fd6 >= 0) { lfd = lb->fd6; pr = wait_fd(lb->fd6, 0, slice); }
-        if (pr < 0 && !ocn_sock_wouldblock()) return OCA_LOOPBACK_ERROR;
+        if (pr < 0 && !ocn_sock_wouldblock()) return oca_model_now_ms() >= until ? OCA_LOOPBACK_TIMEOUT : OCA_LOOPBACK_ERROR;
         if (pr <= 0) continue;
         int c = (int)accept(lfd, NULL, NULL);
         if (c < 0) continue;

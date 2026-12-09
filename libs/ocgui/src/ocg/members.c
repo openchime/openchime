@@ -549,6 +549,12 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
                 g_memgrprows[g_n_memgrprows].rm = y < top ? ocg_draw_rf(0, 0, 0, 0) : rm;
                 g_memgrprows[g_n_memgrprows].gid = cgv->id;
                 g_n_memgrprows++;
+                if (y >= top) {
+                    char aid[48], nm[120];
+                    snprintf(aid, sizeof aid, "members.group.%llu.remove", (unsigned long long)cgv->id);
+                    snprintf(nm, sizeof nm, "Remove @%s from the channel", cgv->handle);
+                    ocg_draw_control(aid, nm, rm);
+                }
             }
         }
         y += OCG_ROW_H;
@@ -634,11 +640,22 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
         int row_via = 0;
         {
             const oca_group_view *vg = oca_model_group(m, oca_model_via_group(m, ocg_ui_sel(), cm->user_id));
-            int can_rm = named && cm->user_id != m->user_id && y >= top && g_mem_hover == cm->user_id;
-            if (can_rm) {
+            int removable = named && cm->user_id != m->user_id && y >= top;
+            int can_rm = removable && g_mem_hover == cm->user_id;
+            if (removable) {
+                /* Where its Remove is, hovered or not: a screen reader presses
+                 * it without hovering, and it was there for the pointer alone. */
                 ocg_rectf rm = ocg_draw_rf(W - 76, y + 4, W - 14, y + OCG_ROW_H - 4);
-                ocg_draw_mem_button(rt, rm, "Remove", !vg, !!vg);
                 row_rm = rm; row_via = !!vg;
+                char aid[56], rn[200];
+                snprintf(aid, sizeof aid, "members.row.%llu.remove", (unsigned long long)cm->user_id);
+                if (vg) snprintf(rn, sizeof rn, "Remove %s: in through @%.40s, not alone", disp, vg->handle);
+                else    snprintf(rn, sizeof rn, "Remove %s from the channel", disp);
+                ocg_draw_control(aid, rn, rm);
+            }
+            if (can_rm) {
+                ocg_rectf rm = row_rm;
+                ocg_draw_mem_button(rt, rm, "Remove", !vg, !!vg);
                 if (g_mem_hover == cm->user_id) { g_memrm.rm = rm; g_memrm.uid = cm->user_id; }
             } else if (vg) {
                 char via[64];
@@ -656,6 +673,15 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
             g_memrows[g_n_memrows].rm = row_rm;
             g_memrows[g_n_memrows].via = row_via;
             g_n_memrows++;
+            if (y >= top) {   /* the row a screen reader reaches: who, their role, and why they are here */
+                const oca_group_view *vg = oca_model_group(m, oca_model_via_group(m, ocg_ui_sel(), cm->user_id));
+                char aid[48], nm[200];
+                snprintf(aid, sizeof aid, "members.row.%llu", (unsigned long long)cm->user_id);
+                snprintf(nm, sizeof nm, "%s%s%s%s%.40s", disp, cm_agent ? ", agent" : "",   /* the tag, said as it is shown */
+                         cm->role == OCW_ROLE_OWNER ? ", owner" : cm->role == OCW_ROLE_ADMIN ? ", admin" : "",
+                         vg ? ", via @" : "", vg ? vg->handle : "");
+                ocg_draw_control(aid, nm, g_memrows[g_n_memrows - 1].r);
+            }
         }
         y += OCG_ROW_H;
     }
@@ -725,6 +751,7 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, "Message", ocg_draw_ui(), g_prof_dm_btn, OCG_COL_ON_ACCENT);
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        ocg_draw_control("profile.message", "Message", g_prof_dm_btn);   /* as a control (REQ-290) */
         y += 40;
         /* Mute them, for me alone; the button says which way it goes. */
         if (!oca_model_is_workspace_sender(m, ocg_ui_profile_uid())) {
@@ -735,6 +762,7 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             ocg_draw_text(rt, oca_model_is_muted_user(m, ocg_ui_profile_uid()) ? "Unmute" : "Mute", ocg_draw_ui(), g_prof_mute_btn,
                       OCG_COL_TEXT);
             ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("profile.mute", oca_model_is_muted_user(m, ocg_ui_profile_uid()) ? "Unmute" : "Mute", g_prof_mute_btn);
             y += 38;
         } else g_prof_mute_btn = ocg_draw_rf(0, 0, 0, 0);
         /* Block them, for me alone; the button says which way it goes. */
@@ -746,6 +774,7 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             ocg_draw_text(rt, oca_model_is_blocked(m, ocg_ui_profile_uid()) ? "Unblock" : "Block", ocg_draw_ui(), g_prof_block_btn,
                       OCG_COL_TEXT);
             ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("profile.block", oca_model_is_blocked(m, ocg_ui_profile_uid()) ? "Unblock" : "Block", g_prof_block_btn);
             y += 38;
         } else g_prof_block_btn = ocg_draw_rf(0, 0, 0, 0);
     } else {
@@ -784,6 +813,11 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                 ocg_draw_text(rt, B[bi].label, ocg_draw_meta(), b,
                           hov ? OCG_COL_TEXT : OCG_COL_MUTED);
                 ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                {
+                    char aid[32];
+                    snprintf(aid, sizeof aid, "selfcard.%d", B[bi].cmd);
+                    ocg_draw_control(aid, B[bi].label, b);
+                }
                 if (g_n_selfcard_btn < (int)(sizeof g_selfcard_btn / sizeof g_selfcard_btn[0])) {
                     g_selfcard_btn[g_n_selfcard_btn].r = b;
                     g_selfcard_btn[g_n_selfcard_btn].cmd = B[bi].cmd;
@@ -847,6 +881,12 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                 g_prof_link[g_n_prof_link].r = vr;
                 g_prof_link[g_n_prof_link].field_id = m->pfields[k].id;
                 g_n_prof_link++;
+                {   /* the link, as a control (REQ-290) */
+                    char aid[48], an[300];
+                    snprintf(aid, sizeof aid, "profile.field.%llu", (unsigned long long)m->pfields[k].id);
+                    snprintf(an, sizeof an, "%s: %s, open", m->pfields[k].label, v);
+                    ocg_draw_control(aid, an, vr);
+                }
             }
             y += 26 + vh; any = 1;
         }

@@ -282,10 +282,15 @@ uint64_t ocg_msgtext_hist_deadline(void);
 uint64_t *ocg_msgtext_hist_exhausted(void);          /* 32 of them */
 int   ocg_msgtext_n_hist_exhausted(void);
 void  ocg_msgtext_n_hist_exhausted_set(int v);
+int      ocg_msgtext_muted_fold(const oca_model *m, const oca_msg *msg);
 uint64_t ocg_msgtext_unread_from(void);
 void     ocg_msgtext_unread_from_set(uint64_t v);
 uint64_t ocg_msgtext_unread_chan(void);
 void     ocg_msgtext_unread_chan_set(uint64_t v);
+/* The conversation marked unread ("Unread from here") while on screen: it is
+ * not marked read again by being on screen until it is left or written in. */
+uint64_t ocg_msgtext_unread_hold(void);
+void     ocg_msgtext_unread_hold_set(uint64_t v);
 /* Transcript text selection (sdltext hit-testing over the custom surface).
  * Anchor/focus are (message id, UTF-16 offset); order is resolved at draw time. */
 uint64_t ocg_msgtext_sel_a_mid(void);

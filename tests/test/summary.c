@@ -626,6 +626,51 @@ static void test_model_fetch(void) {
     oc_test_rmtree(srv_dir);
 }
 
+/* The harness's release (OPENCHIME_DEV_HARNESS_SUMMARY_ORIGIN and _PINS): the same
+ * fetch from the harness's origin against the pins in its file, in place of
+ * the release's; a pins file with no pack pin, or none at all, is refused. */
+static void test_model_fetch_harness(void) {
+    char srv_dir[512], tmp[512], err[512] = "", out[1200];
+    CHECK(oc_test_mkdtemp("sumfetch-src", srv_dir, sizeof srv_dir) == 0);
+    CHECK(oc_test_sumkit_model(srv_dir, SKF_NONE) == 0);
+    char pack[1200], pack_hex[65];
+    snprintf(pack, sizeof pack, "%s/expected.bin", srv_dir);
+    CHECK(sk_summary_pack(srv_dir, pack, 0, NULL, NULL, NULL, NULL, err, sizeof err) == 0);
+    hex_sha_file(pack, pack_hex);
+    unlink(pack);
+    static const char *const names[4] = { "config.json", "tokenizer.json", "LICENSE", "model.safetensors" };
+    char pins[1200], path[1200], hex[65];
+    snprintf(pins, sizeof pins, "%s/pins", srv_dir);
+    FILE *f = fopen(pins, "w");
+    CHECK(f != NULL);
+    for (int i = 0; f && i < 4; i++) {
+        snprintf(path, sizeof path, "%s/%s", srv_dir, names[i]);
+        hex_sha_file(path, hex);
+        fprintf(f, "file %s %s %s %u\n", names[i], names[i], hex, 64u << 20);
+    }
+    if (f) { fprintf(f, "pack %s\n", pack_hex); fclose(f); }
+    filesrv s;
+    memset(&s, 0, sizeof s);
+    snprintf(s.dir, sizeof s.dir, "%s", srv_dir);
+    ocd_https_seam_set_hook(filesrv_hook, &s);
+    ocd_sum_source src;
+    CHECK(ocd_sum_source_harness("https://models.test/m/", pins, &src, err, sizeof err) == 0);
+    CHECK(src.n_files == 4 && !strcmp(src.base_url, "https://models.test/m/") && !strcmp(src.pack_sha256, pack_hex));
+    volatile int stop = 0;
+    CHECK(oc_test_mkdtemp("sumfetch", tmp, sizeof tmp) == 0);
+    CHECK(ocd_sum_model_ensure(tmp, &src, &stop, pause_never, NULL, out, sizeof out, err, sizeof err) == 0);
+    CHECK(s.served == 4 && exists(tmp, "summary.bin") && exists(tmp, "LICENSE"));
+    oc_test_rmtree(tmp);
+    /* Pins with no pack, and no pins file at all. */
+    f = fopen(pins, "w");
+    if (f) { fprintf(f, "file config.json config.json %s 100\n", pack_hex); fclose(f); }
+    CHECK(ocd_sum_source_harness("https://models.test/m/", pins, &src, err, sizeof err) == -1);
+    snprintf(path, sizeof path, "%s/no-such-pins", srv_dir);
+    CHECK(ocd_sum_source_harness("https://models.test/m/", path, &src, err, sizeof err) == -1);
+    ocd_https_seam_set_hook(NULL, NULL);
+    oc_test_rmtree(srv_dir);
+}
+
 /* --- the store, its guard and the purge ---------------------------------------- */
 
 /* Every migration, each its own committed transaction, run once into a
@@ -1735,6 +1780,7 @@ int run_summary_tests(void) {
     test_parse();
     test_split();
     test_model_fetch();
+    test_model_fetch_harness();
     test_store();
     test_gate();
     test_build();

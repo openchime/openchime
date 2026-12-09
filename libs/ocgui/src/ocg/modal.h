@@ -157,6 +157,7 @@ int         ocg_modal_form_focus(void);
 int         ocg_modal_form_action_field(void);
 void        ocg_modal_form_action_field_set(int field);
 void        ocg_modal_form_action_label_set(const char *label);
+const char *ocg_modal_form_action_text(void);          /* what the action's button reads now */
 void        ocg_modal_form_action_busy_label_set(const char *label);
 int         ocg_modal_form_action_busy(void);
 void        ocg_modal_form_action_busy_set(int busy);

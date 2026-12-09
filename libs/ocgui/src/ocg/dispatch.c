@@ -846,9 +846,17 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                   * the model, because it is what to SAY -- the daemon decides
                   * what to mark, and may reach one message further. */
         if (!m) break;
+        /* What the sidebar shows unread, by the same rule as its badges and
+         * dots. Comparing the newest message seen with the read marker counted
+         * a conversation whose newest was a thread reply, your own message or
+         * anything else that is no one's unread, so a second Shift+Esc said
+         * "Marked 1 conversation read." with nothing unread anywhere. */
         int n = 0;
-        for (size_t i = 0; i < m->n_channels; i++)
-            if (m->channels[i].high_water > m->channels[i].read_marker) n++;
+        for (size_t i = 0; i < m->n_channels; i++) {
+            int an = 0, adot = 0;
+            oca_model_badge(m, &m->channels[i], &an, &adot);
+            if (an || adot) n++;
+        }
         if (n) oca_client_mark_all_read(ocg_ui_client());
         char msg[64];
         snprintf(msg, sizeof msg, n ? "Marked %d conversation%s read." : "Nothing unread.",
@@ -931,7 +939,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Shortcode",
                             "Letters, digits, - and _ . Used as :name: in messages.", "" } };
         if (!ocg_modal_form_dialog(hwnd, "Add custom emoji", f, 1) || !f[0].value[0]) break;
-        char name[48];
+        char name[OCW_EMOJI_NAME_MAX + 1];      /* 48 bytes and the terminator, as the daemon takes */
         snprintf(name, sizeof name, "%s", f[0].value);
         for (char *q2 = name; *q2; q2++) if (*q2 >= 'A' && *q2 <= 'Z') *q2 += 32;
         char path[1024];
@@ -946,6 +954,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (!up) up = ocg_ui_sel();
         if (!up) { ocg_feedback_confirm("Open a conversation first."); break; }
         oca_client_upload_emoji(ocg_ui_client(), up, name, path);
+        ocg_admin_emoji_add_wait(name);
         break; }
     case 83:      /* REQ-056: a group DM — open the picker */
         /* This was a one-line form asking for "two to eight usernames, comma
@@ -1016,7 +1025,10 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (cmd >= 100 && cmd - 100 < ocg_workspaces_n_sw() && !ocg_workspaces_sw()[cmd - 100].current) {
             int i = cmd - 100;
             int slot = ocg_workspaces_ws_find(ocg_workspaces_sw()[i].ws);
-            if (slot >= 0 && ocg_workspaces_wss()[slot].client) ocg_ui_switch_workspace(hwnd, ocg_workspaces_sw()[i].ws, "");
+            /* Open, or with its session still saved: back to it, signing in only
+             * when there is no session to go back with. */
+            if ((slot >= 0 && ocg_workspaces_wss()[slot].client) || ocg_workspaces_have_stored_token(ocg_workspaces_sw()[i].ws))
+                ocg_ui_switch_workspace(hwnd, ocg_workspaces_sw()[i].ws, "");
             else ocg_workspaces_signin_begin_known(hwnd, ocg_workspaces_sw()[i].ws, ocg_workspaces_sw()[i].user);
         }
         break;
@@ -1059,8 +1071,14 @@ void ocg_dispatch_main_palette_close(ocg_window *hwnd) {
     (void)hwnd;
     /* Dismissing the picker cancels the forward. Leaving ocg_palette_fwd_mid() set would turn
      * the NEXT palette open — a plain jump-to — into a silent forward. */
-    if (ocg_palette_fwd_mid() && !ocg_palette_pal_accepting()) { ocg_palette_fwd_mid_set(0); ocg_palette_fwd_cid_set(0); }
-    if (ocg_palette_move_mid() && !ocg_palette_pal_accepting()) { ocg_palette_move_mid_set(0); ocg_palette_move_cid_set(0); }
+    /* Said, as choosing no conversation says it: closed in silence, a person
+     * could not tell a cancelled forward from one still on its way. */
+    if (ocg_palette_fwd_mid() && !ocg_palette_pal_accepting()) {
+        ocg_palette_fwd_mid_set(0); ocg_palette_fwd_cid_set(0); ocg_feedback_confirm("Forward cancelled.");
+    }
+    if (ocg_palette_move_mid() && !ocg_palette_pal_accepting()) {
+        ocg_palette_move_mid_set(0); ocg_palette_move_cid_set(0); ocg_feedback_confirm("Move cancelled.");
+    }
     ocg_ui_pal_open_set(0); ocg_palette_pal_sel_set(0);
     if (ocg_field_pal_edit()) ocg_field_show(ocg_field_pal_edit(), 0);
     ocg_composer_ed_focus(ocg_bars_main());
@@ -1085,6 +1103,7 @@ void ocg_dispatch_main_switch_workspace(ocg_window *hwnd, const char *ws, const 
         ocg_workspaces_ws_save_active();
         ocg_ui_close_overlays();
         ocg_workspaces_ws_load(existing);
+        ocg_workspaces_announce_current();   /* said, as Ctrl+N's switch is: from the switcher it was silent */
         ocg_ui_view_set(OCG_VIEW_HOME);
         ocg_ui_layout_signin(hwnd);
         ocg_composer_layout_composer(hwnd);
@@ -1222,6 +1241,7 @@ void ocg_dispatch_fields_create(void) {
     static ocg_field cq;
     ocg_field_init(&cq, "Add people, a group or a channel", 0, 0);
     cq.maxlen = 79; ocg_calls_cpick_q_set(&cq);
+    ocg_field_cpick_set(&csubj, &cq);
     ocg_field_init(&find, "Find a conversation", 0, 0);
     find.key = ocg_header_find_key; find.changed = ocg_header_find_changed; find.maxlen = 63; ocg_field_find_set(&find);
     ocg_field_init(&efind, "Search custom emoji", 0, 0);

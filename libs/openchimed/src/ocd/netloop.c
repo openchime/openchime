@@ -10,6 +10,7 @@
  */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/harness.h"
 
 static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 static void result_list_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -544,6 +545,13 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
                 ocd_nl_handle_auth_begin(c, &b, dbw);
                 continue;
             }
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+            if (hdr.msg_type == OCW_MSG_CLOCK_ADVANCE && ocd_config_get()->dev.test_hooks) {
+                int rc = ocd_nl_frame_clock_advance_harness(ep, conns, c, dbw, p);
+                if (rc == FRAME_NEXT) continue;
+                return rc;
+            }
+#endif
             /* A messaging frame before AUTH is a fatal protocol error. */
             ocw_wbuf w; uint8_t tmp[64];
             ocw_wbuf_init(&w, tmp, sizeof tmp);
@@ -1303,6 +1311,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_CLOCK_ADVANCE && ocd_config_get()->dev.test_hooks) {
+            int rc = ocd_nl_frame_clock_advance_harness(ep, conns, c, dbw, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
 #endif
         if (hdr.msg_type == OCW_MSG_TRANSFER_CANCEL) {
             int rc = ocd_nl_frame_transfer_cancel(ep, conns, c, dbw, frame, flen, hdr, p);
@@ -1729,7 +1742,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_SCHED_FIRED:
         /* Nothing was due, or the one that was could not be delivered and has
          * been marked for its author. A delivered one comes back as SEND_OK and
-         * is broadcast by that case, which is the point of ARCH-102. */
+         * is broadcast by that case, which is the point of ARCH-102. One that
+         * failed names its id: the sweep goes on at once to whatever was due
+         * behind it, as it does after a delivery. */
+        if (r->sched.id) ocd_nl_sched_more = 1;
         break;
     case OCD_RES_DRAFT:
         ocd_nl_result_draft(ep, conns, dbw, r);
@@ -2031,6 +2047,15 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     int ep = epoll_create1(0);
     if (ep < 0) { NETLOOP_FAIL("epoll_create1"); close(lfd); ocd_nl_loop_state_free(conns); return -1; }
     int evfd = ocd_dbwriter_eventfd(dbw);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* Work off the writer ending wakes the loop as a result would, so a
+     * barrier waiting on it is answered (harness.h). */
+    if (ocd_config_get()->dev.test_hooks) ocd_harness_work_wake_fd(evfd);
+    /* Not reset here: work main began before the loop (the summaries'
+     * bring-up, the enrollment claim) is still this daemon's, and ends on its
+     * own; reset, its end would take the count below zero and no barrier
+     * would be answered again. The in-process seam resets for itself. */
+#endif
     ocd_nl_call_dbw = dbw;
 
     /* Attachment blob store (ARCH-70) + upload size cap (REQ-140). Bytes are
@@ -2149,11 +2174,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             }
         }
     }
-    /* The recordings' worker (CALLS.md §8), where calls may be recorded here:
-     * it makes each stopped recording from its spool, and those the daemon
-     * stopped in the middle of are given it again now. */
     ocd_nl_callrec_fd = -1;
-    ocd_nl_callrec_ensure(ep, dbw);
     /* The outgoing webhooks' worker wakes the loop when it finishes one. */
     ocd_nl_owh_taking = 0; ocd_nl_owh_last_take = 0;
     ocd_nl_rn_held = NULL; ocd_nl_rn_fd = -1;
@@ -2292,6 +2313,11 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             fprintf(stderr, "netloop: the call relay could not start; calls are off\n");
         }
     }
+    /* The recordings' worker (CALLS.md §8), where calls may be recorded here,
+     * which needs the relay up: it makes each stopped recording from its
+     * spool, and those the daemon stopped in the middle of are given it again
+     * now -- not at the first recording to stop after this start. */
+    ocd_nl_callrec_ensure(ep, dbw);
 
     /* The indexes. Twice the connections the table can hold, so neither map
      * passes half full (idmap.h); a user needs a connection to be in the
@@ -2456,7 +2482,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
              * nothing else to carry it. */
             if (!db_more && ocd_nl_syncs_pending)
                 for (int fd = 0; fd < NETLOOP_MAX_FD; fd++)
-                    if (conns[fd] && conns[fd]->sync_pending &&
+                    if (conns[fd] && (conns[fd]->sync_pending || conns[fd]->clock_pending) &&
                         (ocd_nl_sync_try(conns[fd], dbw) != 0 || ocd_nl_flush_out(conns[fd]) < 0))
                         ocd_nl_conn_close(ep, conns, fd);
         }

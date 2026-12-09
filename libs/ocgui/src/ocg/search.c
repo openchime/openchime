@@ -333,6 +333,7 @@ void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         const char *wl = "Search everywhere";
         float ww = ocg_draw_text_width(wl, ocg_draw_meta()) + 16;
         g_srch_widen = ocg_draw_rf(body.left + 20, body.top, body.left + 20 + ww, body.top + 20);
+        ocg_draw_control("search.everywhere", wl, g_srch_widen);   /* as a control (REQ-290) */
         int hot = ocg_draw_in_rect(g_srch_widen, ocg_draw_mouse_x(), ocg_draw_mouse_y());
         ocg_draw_fill_round(rt, g_srch_widen, OCG_R_CONTROL, hot ? OCG_COL_HOVER : OCG_COL_INPUT);
         ocg_draw_stroke_round(rt, g_srch_widen, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
@@ -364,6 +365,12 @@ void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_text(rt, SORTS[k], ocg_draw_meta(), b, on ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
         g_srch_sort_btn[k] = b;
+        {   /* As controls (REQ-290): the three were drawn and clickable, and absent from the tree. */
+            static const char *const SAID[3] = { "search.sort.newest", "search.sort.oldest", "search.sort.best" };
+            char sn[40];
+            snprintf(sn, sizeof sn, "%s%s", SORTS[k], on ? ", selected" : "");
+            ocg_draw_control(SAID[k], sn, b);
+        }
         sx = b.left - 4;
     }
     ocg_draw_text(rt, count, ocg_draw_meta(), ocg_draw_rf(body.left + 20, body.top, sx - 8, body.top + 18),
@@ -439,6 +446,11 @@ void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             g_searchrows[g_n_searchrows].top = y; g_searchrows[g_n_searchrows].bot = y + rowh;
             g_searchrows[g_n_searchrows].cid = r->channel_id;
             g_searchrows[g_n_searchrows].mid = r->message_id; g_n_searchrows++;
+            /* The hit, as a control (REQ-290): who, where, what; pressed, it opens there. */
+            char aid[48], an[200];
+            snprintf(aid, sizeof aid, "search.result.%llu", (unsigned long long)r->message_id);
+            snprintf(an, sizeof an, "%s in %s: %s", aun, (ch && ch->name) ? ch->name : "a conversation", said);
+            ocg_draw_control(aid, an, ocg_draw_rf(body.left + 20, y, body.right - 16, y + rowh));
         }
         y += rowh;
     }
@@ -457,6 +469,7 @@ void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                   OCG_COL_TEXT);
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
         g_srch_more_btn = b;
+        ocg_draw_control("search.more", "Load more results", b);   /* as a control (REQ-290) */
         y += bh + 12;
     }
     if (g_srch_max > 0.5f) {

@@ -4,9 +4,11 @@
 #endif
 #include "ocs/clock.h"
 #include "ocd/sum_worker.h"
+#include "ocd/harness.h"
 
 #include <ctype.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +93,7 @@ struct ocd_sum_worker {
     void             *engine;
     uint64_t          last_used;
     int               idle_left, ready, threaded;
+    uint32_t          wakes;          /* wakes not yet looked at, each counted as work (harness.h); under mu */
 };
 
 static ocd_sum_worker *g_worker;
@@ -127,8 +130,12 @@ static int gate_fn(void *vctx) {
         if (*b->stopping) return 1;
         /* Memory that stays low: give up this answer and the model with it. */
         if (ocd_sum_load_should_unload(b->gate)) return 1;
-        struct timespec ts = { 0, 500 * 1000000L };
-        nanosleep(&ts, NULL);
+        /* Half a second on the daemon's clock, or until the worker is told
+         * something: a gate is only ever the worker's own. */
+        ocd_sum_worker *w = (ocd_sum_worker *)(void *)((char *)b->gate - offsetof(ocd_sum_worker, gate));
+        pthread_mutex_lock(&w->mu);
+        if (!w->stopping) ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + 500);
+        pthread_mutex_unlock(&w->mu);
     }
     return 0;
 }
@@ -1272,7 +1279,22 @@ static void lower_priority(void) {
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
 }
 
+static int step(ocd_sum_worker *w, uint64_t now_ms);
+
+/* A step, and the wakes it answers counted done (harness.h): a request is
+ * built, or found gone, by the time it returns. */
 int ocd_sum_worker_step(ocd_sum_worker *w, uint64_t now_ms) {
+    if (!w) return 0;
+    pthread_mutex_lock(&w->mu);
+    uint32_t wakes = w->wakes;
+    w->wakes = 0;
+    pthread_mutex_unlock(&w->mu);
+    int rc = step(w, now_ms);
+    while (wakes--) OCD_HARNESS_WORK_END();
+    return rc;
+}
+
+static int step(ocd_sum_worker *w, uint64_t now_ms) {
     if (!w || w->stopping) return 0;
     char err[600];
     pthread_mutex_lock(&w->mu);
@@ -1286,7 +1308,14 @@ int ocd_sum_worker_step(ocd_sum_worker *w, uint64_t now_ms) {
     if (w->cfg.sink.take && next_request(w, &rq)) {
         int t = w->cfg.sink.take(w->cfg.sink.ctx, rq.row);
         if (t == 1) r = &rq;
-        else { __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE); return 1; }   /* gone: look again */
+        else {                                                                      /* gone: look again */
+            pthread_mutex_lock(&w->mu);
+            w->wakes++;
+            OCD_HARNESS_WORK_BEGIN();
+            pthread_mutex_unlock(&w->mu);
+            __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);
+            return 1;
+        }
     }
 
     int busy = ocd_sum_load_busy(&w->gate);
@@ -1336,9 +1365,7 @@ static void *run(void *arg) {
     for (;;) {
         pthread_mutex_lock(&w->mu);
         if (!w->pending && !w->stopping && !w->ready) {
-            struct timespec until;
-            ocs_clock_deadline(&until, CLOCK_MONOTONIC, 2000);
-            pthread_cond_timedwait(&w->cv, &w->mu, &until);
+            ocs_clock_wait_until(&w->cv, &w->mu, CLOCK_MONOTONIC, ocs_clock_mono_ms() + 2000);
         }
         if (w->stopping) { pthread_mutex_unlock(&w->mu); break; }
         pthread_mutex_unlock(&w->mu);
@@ -1389,6 +1416,7 @@ void ocd_sum_worker_stop(ocd_sum_worker *w) {
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
     if (w->threaded) pthread_join(w->thread, NULL);
+    while (w->wakes) { w->wakes--; OCD_HARNESS_WORK_END(); }
     if (w->engine) w->cfg.engine->close(w->engine);
     sqlite3_close(w->db);
     pthread_mutex_destroy(&w->mu);
@@ -1407,6 +1435,8 @@ void ocd_sum_worker_wake(ocd_sum_worker *w) {
     if (!w) return;
     pthread_mutex_lock(&w->mu);
     __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);
+    w->wakes++;
+    OCD_HARNESS_WORK_BEGIN();                /* until a step has looked (harness.h) */
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);
 }

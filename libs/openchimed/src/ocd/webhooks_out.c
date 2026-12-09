@@ -1,6 +1,7 @@
 /* Outgoing webhooks' delivery worker (webhooks_out.h, docs/details/WEBHOOKS.md). */
 #include "ocs/clock.h"
 #include "ocd/webhooks_out.h"
+#include "ocd/harness.h"
 
 #include "ocd/auth.h"           /* ocd_rand_bytes */
 #include "ocd/https_client.h"
@@ -136,7 +137,7 @@ static void push_result(ocd_webhooks_out *o, const ocd_owh_result *res) {
     if (o->r_count < OWH_RESULTS_MAX) {
         o->results[(o->r_head + o->r_count) % OWH_RESULTS_MAX] = *res;
         o->r_count++;
-    }
+    } else OCD_HARNESS_WORK_END();           /* no room: its result is dropped, and its work done */
     pthread_mutex_unlock(&o->mu);
     uint64_t one = 1;
     ssize_t wr = write(o->evfd, &one, sizeof one);
@@ -312,6 +313,7 @@ static void enqueue(ocd_webhooks_out *o, task *t) {
         o->tail = t;
         o->pending++;
     }
+    OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
     pthread_cond_signal(&o->cv);
     pthread_mutex_unlock(&o->mu);
 }
@@ -350,6 +352,7 @@ int ocd_webhooks_out_next(ocd_webhooks_out *o, ocd_owh_result *r) {
         *r = o->results[o->r_head];
         o->r_head = (o->r_head + 1) % OWH_RESULTS_MAX;
         o->r_count--;
+        OCD_HARNESS_WORK_END();
     }
     pthread_mutex_unlock(&o->mu);
     return got;
@@ -362,7 +365,8 @@ void ocd_webhooks_out_stop(ocd_webhooks_out *o) {
     pthread_cond_broadcast(&o->cv);
     pthread_mutex_unlock(&o->mu);
     if (o->threaded) pthread_join(o->thread, NULL);
-    for (task *t = o->head, *n; t; t = n) { n = t->next; task_free(t); }
+    for (task *t = o->head, *n; t; t = n) { n = t->next; task_free(t); OCD_HARNESS_WORK_END(); }
+    for (int i = 0; i < o->r_count; i++) OCD_HARNESS_WORK_END();
     close(o->evfd);
     pthread_mutex_destroy(&o->mu);
     pthread_cond_destroy(&o->cv);

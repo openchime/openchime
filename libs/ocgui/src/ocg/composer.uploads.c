@@ -46,7 +46,12 @@ static ocg_rectf    g_preview_btn;
 
 static int         g_send_hover = 0;
 
-static ocg_ftray_chip g_ftray[OCG_FTRAY_MAX];
+/* Every conversation's files, each conversation's waiting ones up to what one
+ * message carries: the limit is a message's, so it counts the files this
+ * conversation's next message would carry, not those waiting elsewhere. */
+enum { OCG_FTRAY_CAP = OCG_FTRAY_MAX * 8 };
+static ocg_ftray_chip g_ftray[OCG_FTRAY_CAP];
+static int ftray_waiting_n(void);
 
 static int       g_n_ftray;
 
@@ -107,6 +112,11 @@ int ocg_composer_ready(void) {
 /* Uploads on their way fill the taskbar button, so a long one can be watched
  * from another window; none clears it. */
 static void ftray_taskbar(ocg_window *hwnd, uint64_t done, uint64_t total) {
+    /* Told when it changes, not every frame: the platform's taskbar is a call
+     * into the shell each time (ITaskbarList3 on Windows). */
+    static uint64_t last_done = UINT64_MAX, last_total = UINT64_MAX;
+    if (done == last_done && total == last_total) return;
+    last_done = done; last_total = total;
     ocg_plat_progress(hwnd->sdl, done, total);
 }
 
@@ -115,6 +125,14 @@ int ocg_composer_ftray_here(const ocg_ftray_chip *c) { return c->cl == ocg_ui_cl
 int ocg_composer_ftray_waiting(void) {
     for (int i = 0; i < g_n_ftray; i++) if (ocg_composer_ftray_here(&g_ftray[i]) && !g_ftray[i].tag) return 1;
     return 0;
+}
+
+/* The files the next message here would carry: this conversation's chips not
+ * yet sent (those sending or just sent belong to a message already posted). */
+static int ftray_waiting_n(void) {
+    int n = 0;
+    for (int i = 0; i < g_n_ftray; i++) if (ocg_composer_ftray_here(&g_ftray[i]) && !g_ftray[i].tag) n++;
+    return n;
 }
 
 static int ftray_count(void) {
@@ -153,7 +171,7 @@ void ocg_composer_ftray_add(ocg_window *hwnd, const char *path) {
         ocg_composer_hint("Files cannot be sent in an encrypted conversation.", 1);
         return;
     }
-    if (g_n_ftray == OCG_FTRAY_MAX) {
+    if (ftray_waiting_n() >= OCG_FTRAY_MAX || g_n_ftray == OCG_FTRAY_CAP) {
         char t[80];
         snprintf(t, sizeof t, "A message can carry %u files at most.", (unsigned)OCG_FTRAY_MAX);
         ocg_composer_hint(t, 1);
@@ -200,7 +218,7 @@ void ocg_composer_ftray_add(ocg_window *hwnd, const char *path) {
 
 void ocg_composer_ftray_add_mem(ocg_window *hwnd, const char *name, uint8_t *data, size_t len) {
     if (!ocg_ui_client() || !ocg_ui_sel() || !data || !len) { free(data); return; }
-    if (g_n_ftray == OCG_FTRAY_MAX) {
+    if (ftray_waiting_n() >= OCG_FTRAY_MAX || g_n_ftray == OCG_FTRAY_CAP) {
         char t[80];
         snprintf(t, sizeof t, "A message can carry %u files at most.", (unsigned)OCG_FTRAY_MAX);
         ocg_composer_hint(t, 1);

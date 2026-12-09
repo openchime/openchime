@@ -3691,15 +3691,16 @@ static int form_probe(login_form *f, char *inl, size_t cap) {
     unsigned char fp[32];
     static oca_cert_seen seen;   /* large; the form is the UI thread's alone */
     int have = tui_trust_load(key, fp);
-    int n = oca_net_probe_ex(f->ep.domain, f->ep.host, f->ep.port, have ? fp : NULL, f->src,
+    int n = oca_net_probe_ex(f->ep.domain, f->ep.host, f->ep.port, f->ep.fingerprint, have ? fp : NULL, f->src,
                             (int)(sizeof f->src / sizeof f->src[0]), &seen);
     if (n == OCA_PROBE_UNTRUSTED && tui_ask_trust(f->workspace, seen.fp_hex, have) &&
         oca_fingerprint_from_hex(seen.fp_hex, fp) == 0) {
         tui_trust_save(key, fp);
-        n = oca_net_probe_ex(f->ep.domain, f->ep.host, f->ep.port, fp, f->src,
+        n = oca_net_probe_ex(f->ep.domain, f->ep.host, f->ep.port, f->ep.fingerprint, fp, f->src,
                             (int)(sizeof f->src / sizeof f->src[0]), &seen);
     }
     if (n == OCA_PROBE_UNTRUSTED) { snprintf(inl, cap, "the server's certificate was not trusted"); return 0; }
+    if (n == OCA_PROBE_UNPUBLISHED) { snprintf(inl, cap, "%s", OCA_UNPUBLISHED_SENTENCE); return 0; }
     if (n == OCA_PROBE_VERSION) { snprintf(inl, cap, "this app and that server are different versions"); return 0; }
     if (n <= 0)                { snprintf(inl, cap, "could not reach %.120s", f->ep.host); return 0; }
     f->nsrc = n;

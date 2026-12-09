@@ -65,4 +65,14 @@ ocd_tts_status ocd_tts_render(const ocd_tts_engine *e, void *engine, const char 
                             uint8_t **mp4, size_t *len, uint32_t *duration_ms,
                             char *err, size_t errcap);
 
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* The harness's fixed engine (OPENCHIME_DEV_HARNESS_SPEECH, TESTING.md §2.2c):
+ * version "harness-1", en-US at 24 kHz, two voices ("harness-f", a 440 Hz
+ * tone, and "harness-m", 330 Hz), each segment a tone of 60 ms a letter or
+ * digit it holds, and nothing for a segment with none. The same text always
+ * renders the same bytes. */
+const ocd_tts_engine *ocd_tts_engine_harness(void);
+#define OCD_TTS_HARNESS_VERSION "harness-1"
+#endif
+
 #endif

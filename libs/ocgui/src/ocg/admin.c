@@ -107,7 +107,7 @@ static int g_n_emojirows;
 
 static ocg_rectf g_emoji_list;
 
-static char g_confirm_emoji[48];       /* OCG_CONF_EMOJI_DELETE: the emoji, by name */
+static char g_confirm_emoji[OCW_EMOJI_NAME_MAX + 1];   /* OCG_CONF_EMOJI_DELETE: the emoji, by name */
 
 static ocg_rectf    g_grp_new_btn;
 
@@ -598,6 +598,32 @@ void ocg_admin_select(int t) {
     else if (t == OCG_ADM_WEBHOOKS) { g_wh_note[0] = '\0'; oca_client_list_outgoing_webhooks(ocg_ui_client()); }
 }
 
+/* A custom emoji asked for and not yet answered: said once the workspace's list
+ * holds it, or once the daemon refuses it, never before. */
+static struct { char name[OCW_EMOJI_NAME_MAX + 1]; uint32_t error_seq; int on; } g_emoji_wait;
+
+void ocg_admin_emoji_add_wait(const char *name) {
+    const oca_model *m = ocg_ui_model();
+    snprintf(g_emoji_wait.name, sizeof g_emoji_wait.name, "%s", name ? name : "");
+    g_emoji_wait.error_seq = m ? m->error_seq : 0;
+    g_emoji_wait.on = name && name[0];
+}
+
+void ocg_admin_emoji_add_tick(const oca_model *m) {
+    if (!m || !g_emoji_wait.on) return;
+    if (oca_model_custom_emoji(m, g_emoji_wait.name)) {
+        char t[96];
+        snprintf(t, sizeof t, "Added :%s:.", g_emoji_wait.name);
+        ocg_feedback_confirm(t);
+        g_emoji_wait.on = 0;
+    } else if (m->error_seq != g_emoji_wait.error_seq) {
+        ocg_feedback_failed(m->last_error[0] ? m->last_error : "The emoji could not be added.");
+        g_emoji_wait.on = 0;
+    } else if (!m->connected) {
+        g_emoji_wait.on = 0;
+    }
+}
+
 void ocg_admin_emoji_manage_open(ocg_window *hwnd) {
     ocg_ui_picker_close(hwnd);
     ocg_ui_close_overlays();
@@ -671,6 +697,11 @@ static void draw_invites(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
             g_invrows[g_n_invrows].id = iv->invite_id;
             g_n_invrows++;
         }
+        {   /* published, as the other tabs' buttons are: pressed by id */
+            char aid[48];
+            snprintf(aid, sizeof aid, "admin.invite.%llu.revoke", (unsigned long long)iv->invite_id);
+            ocg_draw_control(aid, "Revoke", b);
+        }
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
         y += rowh;
     }
@@ -707,6 +738,7 @@ static void draw_alerts_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
         g_alertrows[g_n_alertrows].r = all; g_alertrows[g_n_alertrows].id = 0;
         snprintf(g_alertrows[g_n_alertrows].key, sizeof g_alertrows[0].key, "all");
+        ocg_draw_control("admin.alerts.ack_all", "Acknowledge all", all);
         g_n_alertrows++;
     }
     body.top += 36;
@@ -742,6 +774,12 @@ static void draw_alerts_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
             ocg_draw_meta()->align = ST_ALIGN_LEFT;
             g_alertrows[g_n_alertrows].r = b; g_alertrows[g_n_alertrows].id = a->id;
             snprintf(g_alertrows[g_n_alertrows].key, sizeof g_alertrows[0].key, "%s", a->key);
+            {
+                char aid[48], nm[160];
+                snprintf(aid, sizeof aid, "admin.alert.%llu.ack", (unsigned long long)a->id);
+                snprintf(nm, sizeof nm, "Acknowledge %.120s", a->key);
+                ocg_draw_control(aid, nm, b);
+            }
             g_n_alertrows++;
         }
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
@@ -758,6 +796,15 @@ static void grp_button(ocg_gfx *rt, ocg_rectf b, const char *label, int danger, 
     ocg_draw_meta()->align = ST_ALIGN_CENTER;
     ocg_draw_text(rt, label, ocg_draw_meta(), b, danger ? OCG_COL_DANGER : OCG_COL_TEXT);
     ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    {   /* As a control (REQ-290): the tab's buttons were drawn and clickable, and absent from the tree. */
+        static const char *const ACT[5] = { "", "people", "edit", "delete", "remove" };
+        char aid[64], nm[96];
+        if (act == GRP_ACT_REMOVE) snprintf(aid, sizeof aid, "admin.group.member.%llu.remove", (unsigned long long)id);
+        else if (act)              snprintf(aid, sizeof aid, "admin.group.%llu.%s", (unsigned long long)id, ACT[act]);
+        else                       snprintf(aid, sizeof aid, "admin.groups.%s", !strcmp(label, "New group") ? "new" : "back");
+        snprintf(nm, sizeof nm, "%s", label);
+        ocg_draw_control(aid, nm, b);
+    }
     if (act && g_n_grpacts < (int)(sizeof g_grpacts / sizeof g_grpacts[0])) {
         g_grpacts[g_n_grpacts].r = b;
         g_grpacts[g_n_grpacts].id = id;
@@ -1025,6 +1072,12 @@ static void pf_btn(ocg_gfx *rt, ocg_rectf b, const char *label, int danger, uint
     ocg_draw_text(rt, label, ocg_draw_meta(), b, danger ? OCG_COL_DANGER : OCG_COL_TEXT);
     ocg_draw_meta()->align = ST_ALIGN_LEFT;
     if (g_n_pfacts < (int)(sizeof g_pfacts / sizeof g_pfacts[0])) {
+        {   /* as a control (REQ-290) */
+            char aid[64];
+            snprintf(aid, sizeof aid, "admin.field.%llu.%s", (unsigned long long)id,
+                     act == PFA_RENAME ? "rename" : act == PFA_UP ? "up" : act == PFA_DOWN ? "down" : "delete");
+            ocg_draw_control(aid, label, b);
+        }
         g_pfacts[g_n_pfacts].r = b; g_pfacts[g_n_pfacts].id = id; g_pfacts[g_n_pfacts].act = act;
         g_n_pfacts++;
     }
@@ -1042,6 +1095,7 @@ static void draw_pfields_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) 
         ocg_draw_fill_round(rt, g_pf_new_btn, OCG_R_CONTROL, OCG_COL_ACCENT);
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, "New field", ocg_draw_ui(), g_pf_new_btn, OCG_COL_ON_ACCENT);
+        ocg_draw_control("admin.fields.new", "New field", g_pf_new_btn);   /* as a control (REQ-290) */
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
     }
     y += 48;
@@ -1092,7 +1146,7 @@ int ocg_admin_pfields_click(ocg_window *hwnd, const oca_model *m, int x, int y) 
     if (!ocg_ui_client()) return 0;
     if (ocg_draw_in_rect(g_pf_new_btn, x, y)) {
         ocg_text_field f[2] = {
-            { OCG_FF_TEXT,   "Label", "What the ocg_field is called, such as Department or Location.", "" },
+            { OCG_FF_TEXT,   "Label", "What the field is called, such as Department or Location.", "" },
             { OCG_FF_CHOICE, "Kind",  "Text|Link", "0" },
         };
         if (ocg_modal_form_dialog(hwnd, "New profile field", f, 2) && f[0].value[0])
@@ -1136,7 +1190,7 @@ void ocg_admin_emoji_rename_ask(ocg_window *hwnd, const char *name) {
     snprintf(hint, sizeof hint, "Letters, digits, _ - and +. Messages that used :%s: keep showing it.", name);
     ocg_text_field f[1] = { { OCG_FF_TEXT, "New name", hint, "" } };
     snprintf(f[0].value, sizeof f[0].value, "%s", name);
-    char old[48];
+    char old[OCW_EMOJI_NAME_MAX + 1];
     snprintf(old, sizeof old, "%s", name);   /* the row's buffer is repainted under the form */
     if (ocg_modal_form_dialog(hwnd, "Rename custom emoji", f, 1) && f[0].value[0] && strcmp(f[0].value, old))
         oca_client_rename_emoji(ocg_ui_client(), old, f[0].value[0] == ':' ? f[0].value + 1 : f[0].value);
@@ -1251,6 +1305,10 @@ void ocg_admin_draw_sessions(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
             g_sess_rows[g_n_sess_rows].r = b;
             g_sess_rows[g_n_sess_rows].sid = sr->session_id;
             g_n_sess_rows++;
+            char aid[64], nm[96];
+            snprintf(aid, sizeof aid, "sessions.%llu.signout", (unsigned long long)sr->session_id);
+            snprintf(nm, sizeof nm, "Sign out %s", sr->device[0] ? sr->device : "Unnamed device");
+            ocg_draw_control(aid, nm, b);
         }
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 8, y + rowh - 1, body.right - 8, y + rowh), OCG_COL_BORDER);
         y += rowh;
@@ -1648,6 +1706,13 @@ void ocg_admin_draw_weblist(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             ocg_draw_meta()->align = ST_ALIGN_CENTER;
             ocg_draw_text(rt, B[k].lbl, ocg_draw_meta(), b, B[k].act == 3 ? OCG_COL_DANGER : OCG_COL_MUTED);
             ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            {   /* the button, a control a screen reader presses */
+                static const char *const ACT[] = { "", "switch", "rotate", "delete" };
+                char aid[64], nm[120];
+                snprintf(aid, sizeof aid, "webhook.%llu.%s", (unsigned long long)wv->webhook_id, ACT[B[k].act]);
+                snprintf(nm, sizeof nm, "%s the webhook %.60s", B[k].lbl, wv->label);
+                ocg_draw_control(aid, nm, b);
+            }
             if (g_n_webacts < (int)(sizeof g_webacts / sizeof g_webacts[0])) {
                 g_webacts[g_n_webacts].r = b;
                 g_webacts[g_n_webacts].wid = wv->webhook_id;

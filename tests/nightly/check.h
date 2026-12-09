@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 /* GCC and clang both spell it this way; a compiler without it loses only the
@@ -70,6 +71,26 @@ extern int oc_test_skips;   /* tests/nightly/main.c */
         oc_test_skips++;                                                     \
         printf("  SKIP %s:%d  %s\n", __FILE__, __LINE__, (why));             \
         failures++;                                                          \
+    } while (0)
+
+/* ---- Flows: counted, for the runner's report -------------------------------
+ *
+ * A nightly suite runs its flows, each a `static void test_<flow>(void)`, with
+ * FLOW(<flow>): the runner prints how many each suite ran and how long it took
+ * (tests/nightly/main.c). */
+extern int oc_flows_run;   /* tests/nightly/main.c */
+
+/* One flow, named on its own line as it starts so a failure or a stall is
+ * placed; OC_TEST_FLOW, when set, runs only the flow of that name. */
+#define FLOW(name)                                                           \
+    do {                                                                     \
+        const char *only_ = getenv("OC_TEST_FLOW");                          \
+        if (!only_ || !*only_ || !strcmp(only_, #name)) {                    \
+            printf("-- %s\n", #name);                                        \
+            fflush(stdout);                                                  \
+            oc_flows_run++;                                                  \
+            test_##name();                                                   \
+        }                                                                    \
     } while (0)
 
 /* The instant a test holds the clock at (ocs_clock_hold, docs/details/WRITING-TESTS.md

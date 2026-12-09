@@ -277,6 +277,28 @@ void ocg_draw_emoji_fmt(ocg_gfx *rt, const char *s, ocg_rectf r, ocg_fmtw *fmt);
 void ocg_draw_emoji_glyph(ocg_gfx *rt, const char *s, ocg_rectf r);
 void ocg_draw_text(ocg_gfx *rt, const char *s, ocg_fmtw *fmt,
                       ocg_rectf r, uint32_t rgb);
+
+/* What a frame drew for reading (ARCH-99, REQ-269): every text the two calls
+ * above drew, with its rect and the layer it was drawn on, so the
+ * accessibility tree can carry the words on screen that no item of its own
+ * names -- a heading, a label, a note, an inline error (access.c). Emptied
+ * when a frame begins (ocg_draw_drawn_reset); a dialog or a menu drawn over
+ * the rest raises the layer first (ocg_draw_layer_up), so what it covers can
+ * be told from what is on top. */
+enum { OCG_DRAWN_MAX = 1200, OCG_DRAWN_TEXT = 320 };
+typedef struct { char text[OCG_DRAWN_TEXT]; ocg_rectf r; int layer; } ocg_draw_drawn;
+void ocg_draw_drawn_reset(void);
+void ocg_draw_layer_up(void);
+int  ocg_draw_layer(void);
+int  ocg_draw_drawn_n(void);
+const ocg_draw_drawn *ocg_draw_drawn_at(int i);
+/* Text drawn by a layout of the caller's own, recorded for reading as the two calls above record theirs. */
+void ocg_draw_drawn_add(const char *s, ocg_rectf r);
+/* A control a painter drew with no item of its own in the tree: published by
+ * `aid`, named `name` (access.c), and pressed by id at its centre. */
+void ocg_draw_control(const char *aid, const char *name, ocg_rectf r);
+int  ocg_draw_controls_n(void);
+const ocg_draw_drawn *ocg_draw_control_at(int i, const char **aid);
 /* Like ocg_draw_text, but tints every occurrence of a whitespace-separated term from
  * `terms`. Matching is case-insensitive and substring-based, which is
  * what the daemon's LIKE-based search does — highlighting on a stricter rule

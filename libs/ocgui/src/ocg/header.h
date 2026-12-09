@@ -30,6 +30,8 @@ ocg_rectf ocg_header_retry_btn(void);
 int  ocg_header_banner_on(void);
 void ocg_header_banner_on_set(int on);
 int  ocg_header_banner_action(void);
+/* What the banner's button says ("" with none). */
+const char *ocg_header_banner_label(void);
 ocg_rectf ocg_header_top_clear(void);
 /* Help, at the bar's right end: a menu of the keyboard shortcuts, what is new
  * and about, each the existing action. */

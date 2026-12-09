@@ -142,7 +142,13 @@ void ocg_workspaces_open_ws_menu(ocg_window *hwnd) {
     const oca_model *m = ocg_ui_model();
     int admin = m && ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
     ocg_menu_n_mi_set(0);
-    if (admin) { OCG_MI_ITEM(40, "Invite people as member"); OCG_MI_ITEM(41, "Invite people as admin"); OCG_MI_SEP(); }
+    /* Admins invite members; only an owner invites admins (the daemon refuses
+     * an admin's admin invitation, so it is not offered). */
+    if (admin) {
+        OCG_MI_ITEM(40, "Invite people as member");
+        if (ocg_ui_self_role(m) == OCW_ROLE_OWNER) OCG_MI_ITEM(41, "Invite people as admin");
+        OCG_MI_SEP();
+    }
     /* No "Preferences" here: they are a person's, so they live on the profile menu
      * (with Ctrl+, and the palette as the keyboard routes). Listing them in both
      * menus was two doors a click apart to one sheet. */
@@ -368,6 +374,34 @@ void ocg_workspaces_remember_workspace(const char *ws, const char *user) {
     oca_store_close(s);
 }
 
+void ocg_workspaces_moved_tick(const oca_model *m) {
+    if (!m || !m->moved_to[0] || !g_cur_ws[0]) return;
+    if (ocg_ui_view() == OCG_VIEW_SIGNIN) return;   /* g_cur_ws is the sign-in's then, not this model's */
+    char old[288];
+    ocg_workspaces_ws_key(g_cur_ws, old, sizeof old);
+    if (!strcmp(old, m->moved_to)) return;
+    /* The book: the net thread moved what was there when the address came, but
+     * the sign-in writes its own entry, under what was typed, when it sees the
+     * session -- after the move, as often as before it. */
+    const char *sp = ocg_ui_store_path();
+    oca_store *s = sp ? oca_store_open(sp) : NULL;
+    if (s) {
+        oca_store_set_secret(s, g_secret);
+        ws_adopt(s, m->moved_to, g_cur_ws, NULL);
+        oca_store_adopt(s, m->moved_to, old);
+        oca_store_close(s);
+    }
+    int slot = ocg_workspaces_ws_find(g_cur_ws);
+    if (slot >= 0) snprintf(g_wss[slot].ws, sizeof g_wss[slot].ws, "%s", m->moved_to);
+    if (!strcmp(ocg_workspaces_remember_ws, g_cur_ws))
+        snprintf(ocg_workspaces_remember_ws, sizeof ocg_workspaces_remember_ws, "%s", m->moved_to);
+    snprintf(g_cur_ws, sizeof g_cur_ws, "%s", m->moved_to);
+    /* Said, once: the model wrote it to its status line, which nothing shows. */
+    char said[400];
+    snprintf(said, sizeof said, "This workspace has moved to %s; it is used from now on.", m->moved_to);
+    ocg_feedback_confirm(said);
+}
+
 void ocg_workspaces_remember_tick(const oca_model *m) {
     if (!ocg_workspaces_remember_ws[0] || !m || !m->authed) return;
     for (size_t i = 0; i < m->n_users; i++)
@@ -431,6 +465,24 @@ int ocg_workspaces_ws_find(const char *ws) {
 
 void ocg_workspaces_ws_register(void) {
     int slot = ocg_workspaces_ws_find(g_cur_ws);
+    /* All eight open: the longest-open one behind closes, its sign-in kept, so
+     * this one has a slot of its own. Without one it stayed in front unparked,
+     * and the next switch filed it over another workspace's slot. */
+    if (slot < 0 && g_n_wss >= OCG_WS_OPEN_MAX) {
+        int old = -1;
+        for (int k = 0; k < g_n_wss && old < 0; k++)
+            if (k != ocg_composer_ws_active() && g_wss[k].client != ocg_ui_client()) old = k;
+        if (old >= 0) {
+            if (g_wss[old].client) {
+                ocg_composer_dict_forget(g_wss[old].client); ocg_composer_ftray_forget(g_wss[old].client);
+                oca_client_stop(g_wss[old].client);
+            }
+            for (int k = old; k + 1 < g_n_wss; k++) g_wss[k] = g_wss[k + 1];
+            g_n_wss--;
+            if (ocg_composer_ws_active() > old) ocg_composer_ws_active_set(ocg_composer_ws_active() - 1);
+            g_n_notify_hw = 0;
+        }
+    }
     if (slot < 0 && g_n_wss < OCG_WS_OPEN_MAX) {
         slot = g_n_wss++;
         memset(&g_wss[slot], 0, sizeof g_wss[slot]);
@@ -671,7 +723,7 @@ static void *wsp_worker(void *arg) {
         int answered = 0;
         oca_endpoint ep;
         if (seen && oca_resolve(item.ws, oca_default_suffix(), &ep) == OCA_RESOLVE_OK)
-            answered = oca_net_probe_ex(ep.domain, ep.host, ep.port, item.have_fp ? item.fp : NULL,
+            answered = oca_net_probe_ex(ep.domain, ep.host, ep.port, ep.fingerprint, item.have_fp ? item.fp : NULL,
                                        src, 4, seen) != OCA_PROBE_UNREACHABLE;
         ocs_mutex_lock(&g_wsp.mu);
         /* Too late is no answer: the UI has judged it already. */
@@ -767,8 +819,23 @@ void ocg_workspaces_ws_save_active(void) {
     w->sel = ocg_ui_sel(); w->scroll = ocg_history_scroll(); w->post_auth = g_post_auth;
     w->n_backfilled = ocg_ui_n_backfilled();
     for (int i = 0; i < ocg_ui_n_backfilled() && i < 64; i++) w->backfilled[i] = ocg_ui_backfilled()[i];
-    snprintf(w->host, sizeof w->host, "%s", ocg_ui_host());
-    w->port = ocg_menu_port();
+    /* Its own address only: a sign-in to another workspace sets the current
+     * host and port to that one's while this stays in front, and parking this
+     * one when that sign-in succeeds filed them here -- the manager showed the
+     * new workspace's port on this one, and its calls looked for the relay there. */
+    if (!strcmp(w->ws, g_cur_ws)) {
+        snprintf(w->host, sizeof w->host, "%s", ocg_ui_host());
+        w->port = ocg_menu_port();
+    }
+}
+
+void ocg_workspaces_announce_current(void) {
+    int i = ocg_composer_ws_active();
+    if (i < 0 || i >= g_n_wss) return;
+    char said[128], name[80];
+    ocg_ui_ws_display_name(ocg_ui_model(), name, sizeof name);
+    snprintf(said, sizeof said, "%s", name[0] ? name : g_wss[i].ws);
+    ocg_a11y_announce(said);
 }
 
 int ocg_workspaces_ws_go(ocg_window *hwnd, int i) {
@@ -777,14 +844,7 @@ int ocg_workspaces_ws_go(ocg_window *hwnd, int i) {
     ocg_ui_close_overlays();
     ocg_workspaces_ws_load(i);
     ocg_composer_layout_composer(hwnd);
-    {
-        const oca_model *m = ocg_ui_model();
-        char said[128];
-        char name[80];
-        ocg_ui_ws_display_name(m, name, sizeof name);
-        snprintf(said, sizeof said, "%s", name[0] ? name : g_wss[i].ws);
-        ocg_a11y_announce(said);
-    }
+    ocg_workspaces_announce_current();
     ocg_ui_invalidate();
     return 1;
 }
@@ -792,6 +852,19 @@ int ocg_workspaces_ws_go(ocg_window *hwnd, int i) {
 void ocg_workspaces_ws_load(int i) {
     if (i < 0 || i >= g_n_wss) return;
     ocg_wslot *w = &g_wss[i];
+    /* Used now: the book's last use moved, so the next start opens this one and
+     * the switcher lists it first. Only a sign-in moved it, so the app reopened
+     * on the workspace signed in to last, not the one in use. */
+    {
+        const char *sp = ocg_ui_store_path();
+        oca_store *st = sp ? oca_store_open(sp) : NULL;
+        if (st) {
+            oca_store_set_secret(st, g_secret);
+            oca_store_workspace_remember(st, w->ws, NULL, NULL, (uint64_t)ocg_ui_app_time() * 1000);
+            oca_store_close(st);
+        }
+    }
+
     ocg_composer_ws_active_set(i);
     if (ocg_ui_client() != w->client) ocg_history_hist_reset();
     ocg_ui_client_set(w->client);
@@ -908,5 +981,5 @@ ocg_osn_track *ocg_workspaces_osn_track(void) { return g_osn_track; }
 int  ocg_workspaces_si_step(void) { return g_si_step; }
 void ocg_workspaces_si_step_set(int step) { g_si_step = step; }
 oca_client *ocg_workspaces_si_client(void) { return g_si_client; }
-void        ocg_workspaces_si_client_set(oca_client *c) { g_si_client = c; }
+void        ocg_workspaces_si_client_set(oca_client *c) { g_si_client = c; ocg_workspaces_si_cancel_forget(); }
 ocg_trust *ocg_workspaces_trust(void) { return &g_trust; }

@@ -172,6 +172,12 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
             g_listrows[g_n_listrows].cid = a->channel_id;
             g_n_listrows++;
         }
+        {   /* The entry, as a control (REQ-290): who, what kind and where, and what was said. */
+            char aid[48], an[300];
+            snprintf(aid, sizeof aid, "activity.item.%llu.%d", (unsigned long long)a->message_id, (int)a->kind);
+            snprintf(an, sizeof an, "%s: %s: %s", (who && who[0]) ? who : "someone", whereline, said);
+            ocg_draw_control(aid, an, row);
+        }
         y += OCG_UIS(78);
     }
     if (!shown) {
@@ -227,6 +233,12 @@ void ocg_activity_draw_browse(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
             ocg_draw_text(rt, c->joined ? "Open" : "Join", ocg_draw_ui(), ocg_draw_rf(b.left, b.top + 1, b.right, b.bottom),
                       c->joined ? OCG_COL_TEXT : OCG_COL_ON_ACCENT);
             ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            {   /* Join or Open, a control a screen reader presses */
+                char aid[48], bn[160];
+                snprintf(aid, sizeof aid, "browse.%llu", (unsigned long long)c->channel_id);
+                snprintf(bn, sizeof bn, "%s %s", c->joined ? "Open" : "Join", nm);
+                ocg_draw_control(aid, bn, b);
+            }
             if (g_n_browse_rows < 64) {
                 g_browse_rows[g_n_browse_rows].r = b;
                 g_browse_rows[g_n_browse_rows].cid = c->channel_id;

@@ -49,7 +49,7 @@ static int si_has_local(void);
 static void si_get(ocg_field *e, char *out, size_t cap);
 static void signin_start(ocg_window *hwnd, const char *source_id, const char *invite, const char *reset);
 static int probe_workspace(ocg_window *hwnd, const char *ws, const char *domain, const char *host, int port,
-                           oca_signin_source *src, int max, int resume, const char *user);
+                           const char *published, oca_signin_source *src, int max, int resume, const char *user);
 
 static uint32_t g_err_seq;
 
@@ -80,6 +80,9 @@ static int   g_si_remember = 1;   /* gates whether the session token is persiste
 static int   g_si_advanced;
 
 static ocg_rectf g_si_adv_link;
+static ocg_rectf g_si_ws_box;      /* the workspace input as drawn, suffix chip and all */
+static oca_client *g_si_cancelled; /* the attempt the person cancelled, until it ends */
+static uint64_t   g_si_link_opened_ms; /* when the browser was given the current link */
 
 static int   g_si_connecting;     /* awaiting auth: fields hidden, spinner text */
 
@@ -121,7 +124,15 @@ static int si_suffix_applies(void) {
 int ocg_workspaces_si_key(ocg_field *f, int key, int ctrl, int shift) {
     (void)f; (void)ctrl; (void)shift;
     if (key == OCG_KEY_RETURN) { ocg_workspaces_signin_submit(ocg_bars_main()); return 1; }
-    if (key == OCG_KEY_ESCAPE) { ocg_workspaces_signin_cancel(ocg_bars_main()); return 1; }
+    if (key == OCG_KEY_ESCAPE) {
+        /* Esc undoes the last step: the wait for the browser, as its Cancel
+         * does; the second step, back to the address; the card itself, over a
+         * workspace already open. */
+        if (g_si_connecting && g_si_browser && ocg_workspaces_si_client()) ocg_workspaces_si_cancel_browser();
+        else if (!g_si_connecting && ocg_workspaces_si_step() == 2) ocg_workspaces_signin_back(ocg_bars_main());
+        else ocg_workspaces_signin_cancel(ocg_bars_main());
+        return 1;
+    }
     return 0;
 }
 
@@ -222,7 +233,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
                               : "Signing in\xE2\x80\xA6",
                   ocg_draw_ui(), ocg_draw_rf(x0, y + 24, x0 + SI_W, y + 52), OCG_COL_MUTED);
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
-        g_si_btn = g_si_remember_box = g_si_back = g_si_adv_link = ocg_draw_rf(0, 0, 0, 0);
+        g_si_btn = g_si_remember_box = g_si_back = g_si_adv_link = g_si_ws_box = ocg_draw_rf(0, 0, 0, 0);
         memset(g_si_browser_btn, 0, sizeof g_si_browser_btn);
         g_si_wait_copy = ocg_draw_rf(0, 0, 0, 0);
         /* A wait that can last minutes needs a way out that is on the screen,
@@ -267,6 +278,8 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
             g_si_wait_cancel = ocg_draw_rf(fx, cy, fx + fw, cy + 22);
             ocg_draw_meta()->align = ST_ALIGN_CENTER;
             ocg_draw_text(rt, "Cancel  (Esc)", ocg_draw_meta(), g_si_wait_cancel, OCG_COL_ACCENT);
+            ocg_draw_control("signin.cancel", "Cancel", g_si_wait_cancel);
+            if (g_si_wait_copy.right > g_si_wait_copy.left) ocg_draw_control("signin.copy", "Copy sign-in link", g_si_wait_copy);
             ocg_draw_meta()->align = ST_ALIGN_LEFT;
         } else {
             g_si_wait_cancel = ocg_draw_rf(0, 0, 0, 0);
@@ -286,6 +299,8 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
     for (int i = 0; i < nfields; i++) {
         ocg_draw_text(rt, labels[i], ocg_draw_meta(), ocg_draw_rf(fx, y, fx + fw, y + 18), OCG_COL_MUTED);
         ocg_rectf box = ocg_draw_rf(fx, y + 20, fx + fw, y + 52);
+        ocg_draw_control("signin.workspace", labels[i], box);
+        g_si_ws_box = box;
         ocg_draw_fill_round(rt, box, OCG_R_CONTROL, OCG_COL_INPUT);
         ocg_draw_stroke_round(rt, box, OCG_R_CONTROL, g_si_err[0] ? OCG_COL_DANGER : ocg_field_focus() == ocg_field_si_e_ws() ? OCG_COL_ACCENT : OCG_COL_BORDER, 1.0f);
         {
@@ -318,6 +333,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
         ocg_draw_text(rt, g_si_advanced ? "\xE2\x86\x90 Use a workspace name"
                                     : "Advanced options",
                   ocg_draw_meta(), g_si_adv_link, OCG_COL_ACCENT);
+        ocg_draw_control("signin.advanced", g_si_advanced ? "Use a workspace name" : "Advanced options", g_si_adv_link);
         y += 26;
     } else {
         g_si_adv_link = ocg_draw_rf(0, 0, 0, 0);
@@ -333,6 +349,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
         if (g_si_remember)
             ocg_draw_text(rt, "\xE2\x9C\x93", ocg_draw_meta(), ocg_draw_rf(fx + 2, y, fx + 18, y + 20), OCG_COL_ON_ACCENT);
         ocg_draw_text(rt, "Remember me", ocg_draw_meta(), ocg_draw_rf(fx + 24, y, fx + fw, y + 20), OCG_COL_MUTED);
+        ocg_draw_control("signin.remember", g_si_remember ? "Remember me, on" : "Remember me, off", g_si_remember_box);
         y += 30;
     }
 
@@ -340,6 +357,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
     ocg_draw_fill_round(rt, g_si_btn, OCG_R_CONTROL, OCG_COL_ACCENT);
     ocg_draw_ui()->align = ST_ALIGN_CENTER;
     ocg_draw_text(rt, ocg_workspaces_si_step() == 1 ? "Continue" : "Sign in", ocg_draw_ui(), g_si_btn, OCG_COL_ON_ACCENT);
+    ocg_draw_control("signin.submit", ocg_workspaces_si_step() == 1 ? "Continue" : "Sign in", g_si_btn);
     ocg_draw_ui()->align = ST_ALIGN_LEFT;
     y += 50;
 
@@ -354,6 +372,11 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
         ocg_draw_stroke_round(rt, g_si_browser_btn[i], OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, g_si_src[i].label, ocg_draw_ui(), g_si_browser_btn[i], OCG_COL_TEXT);
+        {
+            char aid[64];
+            snprintf(aid, sizeof aid, "signin.source.%s", g_si_src[i].id);
+            ocg_draw_control(aid, g_si_src[i].label, g_si_browser_btn[i]);
+        }
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
         y += 50;
     }
@@ -362,6 +385,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
         g_si_back = ocg_draw_rf(fx, y, fx + fw, y + 20);
         ocg_draw_meta()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, "\xE2\x86\x90 Use a different workspace", ocg_draw_meta(), g_si_back, OCG_COL_ACCENT);
+        ocg_draw_control("signin.back", "Use a different workspace", g_si_back);
         /* the only way to turn an invite into an account used to be the
          * command line. Signup is its own small form rather than three more
          * fields on this card, which would push the layout around for a path
@@ -369,11 +393,14 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
         g_si_invite_link = ocg_draw_rf(fx, y + 22, fx + fw, y + 42);
         ocg_draw_text(rt, "Have an invite? Create an account", ocg_draw_meta(),
                   g_si_invite_link, OCG_COL_MUTED);
+        ocg_draw_control("signin.invite", "Create an account", g_si_invite_link);
         /* An administrator's reset is a code, entered here: this app opens the
          * page that takes it through its own connection (AUTH.md §2). */
         g_si_reset_link = si_has_local() ? ocg_draw_rf(fx, y + 44, fx + fw, y + 64) : ocg_draw_rf(0, 0, 0, 0);
-        if (si_has_local())
+        if (si_has_local()) {
             ocg_draw_text(rt, "Have a reset code? Set a new password", ocg_draw_meta(), g_si_reset_link, OCG_COL_MUTED);
+            ocg_draw_control("signin.reset", "Set a new password", g_si_reset_link);
+        }
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
     } else {
         g_si_back = ocg_draw_rf(0, 0, 0, 0);
@@ -388,6 +415,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
         g_si_cancel = ocg_draw_rf(fx, card.bottom - 28, fx + fw, card.bottom - 6);
         ocg_draw_meta()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, "Cancel  (Esc)", ocg_draw_meta(), g_si_cancel, OCG_COL_MUTED);
+        ocg_draw_control("signin.close", "Cancel", g_si_cancel);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
     } else {
         g_si_cancel = ocg_draw_rf(0, 0, 0, 0);
@@ -439,7 +467,7 @@ void ocg_workspaces_signin_begin_known(ocg_window *hwnd, const char *ws, const c
     /* Step 1 is skipped, so its question is asked here: a workspace that takes no
      * passwords goes to the browser, not to a password form it cannot use. An
      * unreachable one falls through to the form, which reports it on submit. */
-    g_si_nsrc = probe_workspace(hwnd, g_si_ws, ep.domain, g_si_host, g_si_port, g_si_src,
+    g_si_nsrc = probe_workspace(hwnd, g_si_ws, ep.domain, g_si_host, g_si_port, g_si_fp, g_si_src,
                                 (int)(sizeof g_si_src / sizeof g_si_src[0]), OCG_TRUST_KNOWN, user);
     if (g_si_nsrc == OCA_PROBE_UNTRUSTED) {
         /* On the address step while the certificate is put to the person; trusting
@@ -570,10 +598,14 @@ void ocg_workspaces_signin_submit(ocg_window *hwnd) {
         }
         snprintf(g_si_host, sizeof g_si_host, "%s", ep.host);
         g_si_port = ep.port;
+        /* What the workspace published, kept for the connection that signs in
+         * (ARCH-10): typed here, it was lost, and the certificate put to the
+         * person as one nobody vouched for. */
+        snprintf(g_si_fp, sizeof g_si_fp, "%s", ep.fingerprint);
         /* Ask the workspace how it signs people in before drawing the step that
          * asks them for anything (AUTH.md §8.1). */
         g_si_nsrc = 0;
-        int n = probe_workspace(hwnd, g_si_ws, ep.domain, g_si_host, g_si_port, g_si_src,
+        int n = probe_workspace(hwnd, g_si_ws, ep.domain, g_si_host, g_si_port, g_si_fp, g_si_src,
                                 (int)(sizeof g_si_src / sizeof g_si_src[0]), OCG_TRUST_SUBMIT, NULL);
         if (n == OCA_PROBE_VERSION) {
             snprintf(g_si_err, sizeof g_si_err, "this app and that server are different versions");
@@ -581,6 +613,10 @@ void ocg_workspaces_signin_submit(ocg_window *hwnd) {
         }
         if (n == OCA_PROBE_UNTRUSTED) {
             snprintf(g_si_err, sizeof g_si_err, "the server's certificate was not trusted");
+            goto redraw;
+        }
+        if (n == OCA_PROBE_UNPUBLISHED) {
+            snprintf(g_si_err, sizeof g_si_err, "%s", OCA_UNPUBLISHED_SENTENCE);
             goto redraw;
         }
         if (n <= 0) { snprintf(g_si_err, sizeof g_si_err, "could not reach %.200s", g_si_host); goto redraw; }
@@ -749,6 +785,7 @@ void ocg_workspaces_signin_poll(ocg_window *hwnd) {
         ocg_workspaces_si_started = ocg_ui_now_ms();
         if (g_si_opened_seq != m->signin_seq) {
             g_si_opened_seq = m->signin_seq;
+            g_si_link_opened_ms = ocg_ui_now_ms();
             ocg_workspaces_signin_open_url(m->signin_url);
             ocg_ui_invalidate();
         }
@@ -853,12 +890,12 @@ static void ask_trust_cert(ocg_window *hwnd, const char *ws, const char *fp_hex,
  * to the person and OCA_PROBE_UNTRUSTED returned; trusting it files the trust and
  * runs the sign-in step `resume` again, which probes with it. */
 static int probe_workspace(ocg_window *hwnd, const char *ws, const char *domain, const char *host, int port,
-                           oca_signin_source *src, int max, int resume, const char *user) {
+                           const char *published, oca_signin_source *src, int max, int resume, const char *user) {
     char key[256]; ocg_workspaces_ws_key(ws, key, sizeof key);
     unsigned char fp[32];
     static oca_cert_seen seen;   /* large; the UI thread's alone */
     int have = ocg_workspaces_trust_load(key, fp);
-    int n = oca_net_probe_ex(domain, host, port, have ? fp : NULL, src, max, &seen);
+    int n = oca_net_probe_ex(domain, host, port, published, have ? fp : NULL, src, max, &seen);
     if (n == OCA_PROBE_UNTRUSTED) {
         memset(ocg_workspaces_trust(), 0, sizeof (*ocg_workspaces_trust()));
         snprintf(ocg_workspaces_trust()->fp, sizeof ocg_workspaces_trust()->fp, "%s", seen.fp_hex);
@@ -896,6 +933,19 @@ int  ocg_workspaces_si_remember(void) { return g_si_remember; }
 void ocg_workspaces_si_remember_set(int on) { g_si_remember = on; }
 int  ocg_workspaces_si_advanced(void) { return g_si_advanced; }
 ocg_rectf ocg_workspaces_si_adv_link(void) { return g_si_adv_link; }
+ocg_rectf ocg_workspaces_si_ws_box(void) { return g_si_ws_box; }
+
+void ocg_workspaces_si_cancel_browser(void) {
+    if (!ocg_workspaces_si_client()) return;
+    g_si_cancelled = ocg_workspaces_si_client();
+    oca_client_cancel_signin(ocg_workspaces_si_client());   /* the poll sees the core's answer */
+}
+void ocg_workspaces_si_cancel_forget(void) { g_si_cancelled = NULL; }   /* a new attempt, or none */
+uint64_t ocg_workspaces_si_started_ms(void) { return ocg_workspaces_si_started; }
+uint64_t ocg_workspaces_si_link_opened_ms(void) { return g_si_link_opened_ms; }
+int ocg_workspaces_si_cancel_pending(void) {
+    return g_si_cancelled && g_si_cancelled == ocg_workspaces_si_client() && g_si_connecting;
+}
 int  ocg_workspaces_si_connecting(void) { return g_si_connecting; }
 ocg_rectf ocg_workspaces_si_btn(void) { return g_si_btn; }
 ocg_rectf ocg_workspaces_si_remember_box(void) { return g_si_remember_box; }

@@ -1,6 +1,7 @@
 /* The auth pool. See authpool.h. */
 
 #include "ocd/authpool.h"
+#include "ocd/harness.h"
 #include "ocx/hpke.h"
 
 #include <pthread.h>
@@ -34,6 +35,7 @@ static void run_check(ocd_authpool *p, ocd_auth_check *c) {
                  ocd_pw_derive(c->new_password, c->new_pwlen, c->new_salt, sizeof c->new_salt,
                               c->new_mem, c->new_hash) == 0;
     p->done(c, p->ctx);
+    OCD_HARNESS_WORK_END();
 }
 
 /* The next check to make, taken off the queue; NULL when there is none, the
@@ -85,11 +87,13 @@ ocd_authpool *ocd_authpool_start(int nthreads, ocd_authpool_done done, void *ctx
 
 void ocd_authpool_submit(ocd_authpool *p, ocd_auth_check *chk) {
     chk->next = NULL;
+    OCD_HARNESS_WORK_BEGIN();                /* until it comes back (harness.h) */
     pthread_mutex_lock(&p->mu);
     if (p->stop) {
         pthread_mutex_unlock(&p->mu);
         chk->ok = -1;
         p->done(chk, p->ctx);
+        OCD_HARNESS_WORK_END();
         return;
     }
     if (p->tail) p->tail->next = chk; else p->head = chk;
@@ -137,6 +141,7 @@ void ocd_authpool_stop(ocd_authpool *p) {
         n = c->next;
         c->ok = -1;
         p->done(c, p->ctx);
+        OCD_HARNESS_WORK_END();
     }
     for (int i = 0; i < p->n; i++) pthread_join(p->th[i], NULL);
     pthread_cond_destroy(&p->cv);

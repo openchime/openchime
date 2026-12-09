@@ -177,10 +177,10 @@ int ocd_nl_frame_history_request(int ep, conn **conns, conn *c, ocd_dbwriter *db
 int ocd_nl_frame_backfill_request(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
-    ocw_cursor cursors[256];
+    ocw_cursor cursors[OCW_BACKFILL_CURSORS_MAX];
     uint16_t count = 0;
-    if (ocw_decode_backfill_request(&p, cursors, 256, &count) != OCW_OK) return -1;
-    if (count > 256) count = 256; /* wire count may exceed our capacity */
+    if (ocw_decode_backfill_request(&p, cursors, OCW_BACKFILL_CURSORS_MAX, &count) != OCW_OK) return -1;
+    if (count > OCW_BACKFILL_CURSORS_MAX) count = OCW_BACKFILL_CURSORS_MAX; /* wire count may exceed our capacity */
     ocd_job *j = ocd_job_new(OCD_JOB_BACKFILL, c->conn_id);
     if (!j) return -1;
     j->user_id = c->user_id;
@@ -529,6 +529,10 @@ void ocd_nl_result_read_cursor(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     /* Only when receipts are on and this reader shares (REQ-090); the
      * others' positions are already filtered to those who share. */
     if (r->rc_share) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, r->user_id, ocd_nl_enc, len);
+    /* And to the reader's own other devices, whatever they share: it is their
+     * own reading. Left out, a conversation read on the phone stayed unread on
+     * the desktop, and its notification was never withdrawn. */
+    ocd_nl_send_to_user(ep, conns, r->user_id, r->conn_id, ocd_nl_enc, len);
     conn *ac = ocd_nl_find_by_id(conns, r->conn_id);
     if (ac) {
         for (size_t i = 0; i < r->n_rcur; i++) {

@@ -273,7 +273,11 @@ void ocd_nl_download_pump(conn *c) {
             if (cl) { cl->br = x->br; ocd_xferpool_submit(ocd_nl_xfers, cl); }
             x->br = NULL;
         }
-        x->state = XFER_NONE;
+        /* Ended whole: reset as an ended transfer is, not just marked idle. A
+         * flag left behind (preview, export, audio) would send the next
+         * download on this connection as that kind, which nobody reads:
+         * a thumbnail's preview, then the picture's own download, never ended. */
+        ocd_nl_xfer_reset(x);
         return;
     }
     if (ocd_nl_pending_out(c) >= DOWNLOAD_SOFT_CAP) return;  /* resumed by WRITTEN */

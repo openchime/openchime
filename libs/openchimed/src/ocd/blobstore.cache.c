@@ -36,6 +36,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/blobstore.h"
+#include "ocd/harness.h"
 #include "ocd/blob_backend.h"
 #include "ocd/blobstore.priv.h"
 
@@ -68,6 +69,7 @@ typedef struct cache {
     pthread_mutex_t mu;
     pthread_cond_t  cv;
     int             started, stop, kick;
+    int             kick_counted;   /* a kick counted as work until a pass has followed it (harness.h) */
 
     ocd_blob_cache_policy pol;    /* under mu */
     ocd_blob_cache_stats  st;     /* under mu */
@@ -125,6 +127,7 @@ static void queue_drop(cache *c, const char *key, const char *op) {
 
 static void wake(cache *c) {
     pthread_mutex_lock(&c->mu);
+    if (!c->kick_counted) { c->kick_counted = 1; OCD_HARNESS_WORK_BEGIN(); }
     c->kick = 1;
     pthread_cond_signal(&c->cv);
     pthread_mutex_unlock(&c->mu);
@@ -714,19 +717,22 @@ static uint64_t pass(cache *c, uint64_t rnow, uint64_t mnow) {
 
 static void *uploader(void *arg) {
     cache *c = arg;
+    int seen = 0;       /* a counted kick this pass has followed */
     for (;;) {
         uint64_t wait = pass(c, now_ms(), mono_ms());
+        if (seen) { seen = 0; OCD_HARNESS_WORK_END(); }
         pthread_mutex_lock(&c->mu);
-        struct timespec dl;
-        ocs_clock_deadline(&dl, CLOCK_REALTIME, wait);
+        uint64_t due = ocs_clock_mono_ms() + wait;
         while (!c->stop && !c->kick) {
-            if (pthread_cond_timedwait(&c->cv, &c->mu, &dl) != 0) break;
+            if (ocs_clock_wait_until(&c->cv, &c->mu, CLOCK_REALTIME, due) != 0) break;
         }
         int stop = c->stop;
         /* A kick while backing off only recounts; the wait is the store's. */
         c->kick = 0;
+        seen = c->kick_counted;
+        c->kick_counted = 0;
         pthread_mutex_unlock(&c->mu);
-        if (stop) break;
+        if (stop) { if (seen) OCD_HARNESS_WORK_END(); break; }
     }
     return NULL;
 }

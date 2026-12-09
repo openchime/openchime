@@ -127,6 +127,18 @@ void ocg_bars_sharebar_close(void) {
 
 int ocg_bars_bar_ix(const ocg_window *w) { return w == &g_sharebar ? 1 : 0; }
 
+static ocg_acc_item g_bar_pub[2][2];
+static int          g_bar_pub_n[2];
+static char         g_bar_pub_line[2][96];
+
+int ocg_bars_published(int ix, const ocg_acc_item **items, const char **line) {
+    ocg_window *w = ix ? ocg_bars_sharebar() : ocg_bars_recbar();
+    if (ix < 0 || ix > 1 || !w || !w->sdl) return 0;
+    if (items) *items = g_bar_pub[ix];
+    if (line) *line = g_bar_pub_line[ix];
+    return g_bar_pub_n[ix];
+}
+
 static void bar_paint(ocg_window *w, const char *line, const bar_btn *btns, int n) {
     if (!w->g) return;
     int ix = ocg_bars_bar_ix(w);
@@ -167,6 +179,10 @@ static void bar_paint(ocg_window *w, const char *line, const bar_btn *btns, int 
         snprintf(items[i].name, sizeof items[i].name, "%s", btns[i].label);
         items[i].invoke = btns[i].enabled ? btns[i].tok : 0;
     }
+    /* Kept for the harness, which reads the app's own tree, not the system's. */
+    g_bar_pub_n[ix] = n < 2 ? n : 2;
+    for (int i = 0; i < g_bar_pub_n[ix]; i++) g_bar_pub[ix][i] = items[i];
+    snprintf(g_bar_pub_line[ix], sizeof g_bar_pub_line[ix], "%s", line ? line : "");
     ocg_a11y_bar_publish(w->sdl, ix ? "sharebar" : "recbar",
                         ix ? "OpenChime \xE2\x80\x94 sharing" : "OpenChime \xE2\x80\x94 recording", line, items, n);
 }

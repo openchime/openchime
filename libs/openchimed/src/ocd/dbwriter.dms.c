@@ -64,12 +64,15 @@ ocd_dbres *ocd_dbw_process_set_block(sqlite3 *db, const ocd_job *j) {
         if (j->block_on)
             sqlite3_prepare_v2(db,
                 "INSERT OR IGNORE INTO blocks(user_id, blocked_id, created_at_ms) "
-                "SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND is_system=0);", -1, &st, NULL);
+                "SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM users WHERE id=?2 AND is_system=0) "
+                /* At most what BLOCKS carries: past it, a block was kept here
+                 * and missing from the list every device was told. */
+                "  AND (SELECT COUNT(*) FROM blocks WHERE user_id=?1) < ?4;", -1, &st, NULL);
         else
             sqlite3_prepare_v2(db, "DELETE FROM blocks WHERE user_id=?1 AND blocked_id=?2;", -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)who);
-        if (j->block_on) sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        if (j->block_on) { sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms()); sqlite3_bind_int(st, 4, (int)OCW_MAX_BLOCKS); }
         int changed = sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) == 1;
         sqlite3_finalize(st);
         if (changed)

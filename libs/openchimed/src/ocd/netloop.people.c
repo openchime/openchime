@@ -23,7 +23,7 @@ size_t ocd_nl_encode_channel_groups(uint8_t *buf, size_t cap, uint64_t channel_i
  * one gets it as an invitee does, with its groups; each who lost one is told it
  * is no longer theirs, which their sidebar folds as a leave. */
 void ocd_nl_deliver_membership(int ep, conn **conns, const ocd_dbres *r) {
-    uint8_t gbuf[16 + 8 * OCW_MAX_CHANNEL_GROUPS];
+    uint8_t gbuf[OCW_HEADER_SIZE + 8 + 2 + 8 * OCW_MAX_CHANNEL_GROUPS];   /* header, channel, count, ids */
     for (size_t i = 0; i < r->n_mchan; i++) {
         const ocd_chan_brief *b = &r->mchan[i];
         if (!b->groups_changed || b->kind != OCW_CHANNEL_KIND) continue;

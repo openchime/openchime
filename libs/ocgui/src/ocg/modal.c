@@ -389,7 +389,10 @@ static float form_chip_w(const char *opt) {
 }
 
 float ocg_modal_form_rowh(const ocg_text_field *f, float w) {
-    if (f->kind == OCG_FF_CHECK)  return FORM_BOX_H + FORM_CHECK_GAP;
+    /* A check's hint is its description, under the label (an agent's scopes,
+     * a webhook's events): measured here as the painter draws it. */
+    if (f->kind == OCG_FF_CHECK)
+        return FORM_BOX_H + (f->hint && f->hint[0] ? form_hint_h(f->hint, w - FORM_CHECK_LBL_X) : 0) + FORM_CHECK_GAP;
     if (f->kind == OCG_FF_CHOICE) {
         /* Measured, and wrapped like the painter wraps: a five-option row at
          * Large text does not fit one line, and a height that ignores that is
@@ -482,12 +485,23 @@ void ocg_modal_draw_form(ocg_gfx *rt, ocg_rectf body) {
                 ocg_draw_meta()->align = ST_ALIGN_LEFT;
             }
             ocg_draw_text(rt, f->label, ocg_draw_ui(), ocg_draw_rf(body.left + FORM_CHECK_LBL_X, y, body.right, y + FORM_BOX_H), OCG_COL_TEXT);
+            if (f->hint && f->hint[0])
+                ocg_draw_text(rt, f->hint, ocg_draw_meta_w(),
+                              ocg_draw_rf(body.left + FORM_CHECK_LBL_X, y + FORM_BOX_H,
+                                          body.right, y + FORM_BOX_H + form_hint_h(f->hint, body.right - body.left - FORM_CHECK_LBL_X)),
+                              OCG_COL_MUTED);
             if (g_n_form_hits < (int)(sizeof g_form_hits / sizeof g_form_hits[0])) {
                 /* The label is part of the target: a 20px box is not a click. */
                 g_form_hits[g_n_form_hits].r = ocg_draw_rf(body.left, y, body.right, y + FORM_BOX_H);
                 g_form_hits[g_n_form_hits].field = i;
                 g_form_hits[g_n_form_hits].val = !on;
                 g_n_form_hits++;
+            }
+            {   /* the box, a control a screen reader presses */
+                char aid[32], nm[160];
+                snprintf(aid, sizeof aid, "form.%d", i);
+                snprintf(nm, sizeof nm, "%s, %s", f->label, on ? "on" : "off");
+                ocg_draw_control(aid, nm, ocg_draw_rf(body.left, y, body.right, y + FORM_BOX_H));
             }
         } else if (f->kind == OCG_FF_CHOICE) {
             ocg_draw_text(rt, f->label, ocg_draw_ui_b(), ocg_draw_rf(body.left, y, body.right, y + FORM_LABEL_H), OCG_COL_TEXT);
@@ -515,6 +529,12 @@ void ocg_modal_draw_form(ocg_gfx *rt, ocg_rectf body) {
                     g_form_hits[g_n_form_hits].field = i;
                     g_form_hits[g_n_form_hits].val = k;
                     g_n_form_hits++;
+                }
+                {   /* each choice a control a screen reader presses: it read the label alone */
+                    char aid[32], nm[160];
+                    snprintf(aid, sizeof aid, "form.%d.%d", i, k);
+                    snprintf(nm, sizeof nm, "%s: %s%s", f->label, opt, on ? ", selected" : "");
+                    ocg_draw_control(aid, nm, b);
                 }
                 bx = b.right + FORM_CHIP_GAP_X;
                 k++;
@@ -559,6 +579,14 @@ void ocg_modal_draw_form(ocg_gfx *rt, ocg_rectf body) {
             ocg_draw_text(rt, open ? "▴" : "▾", ocg_draw_meta(),
                       ocg_draw_rf(box.right - FORM_SEL_CHEV_L, box.top + FORM_SEL_CHEV_Y,
                          box.right - FORM_SEL_CHEV_R, box.bottom), OCG_COL_FAINT);
+            {   /* As a control (REQ-290): the list's box, pressed to open it.
+                 * It was drawn and clickable and absent from the tree, so every
+                 * picker built on a form (who, which channel) was out of reach. */
+                char aid[32], nm[160];
+                snprintf(aid, sizeof aid, "form.%d", i);
+                snprintf(nm, sizeof nm, "%s: %s", f->label, cur[0] ? cur : "none chosen");
+                ocg_draw_control(aid, nm, box);
+            }
         } else {
             ocg_draw_text(rt, f->label, ocg_draw_ui_b(), ocg_draw_rf(body.left, y, body.right, y + FORM_LABEL_H), OCG_COL_TEXT);
             float bh = f->kind == OCG_FF_MULTILINE ? form_multi_h(f, body.right - body.left) : FORM_BOX_H;
@@ -671,6 +699,12 @@ void ocg_modal_draw_form(ocg_gfx *rt, ocg_rectf body) {
                 if (idx == cur) ocg_draw_fill_round(rt, r2, OCG_R_CONTROL, OCG_COL_SELECT);
                 ocg_draw_text(rt, opt, ocg_draw_ui(), ocg_draw_rf(r2.left + 8, r2.top + 3, r2.right - 6, r2.bottom),
                           OCG_COL_TEXT);
+                {   /* each choice, as a control (REQ-290) */
+                    char aid[32], nm[120];
+                    snprintf(aid, sizeof aid, "form.%d.%d", g_form_sel_field, idx);
+                    snprintf(nm, sizeof nm, "%s%s", opt, idx == cur ? ", selected" : "");
+                    ocg_draw_control(aid, nm, r2);
+                }
                 if (g_n_form_sel_rows < OCG_FORM_SEL_VISIBLE) {
                     g_form_sel_rows[g_n_form_sel_rows].r = r2;
                     g_form_sel_rows[g_n_form_sel_rows].val = idx;
@@ -971,8 +1005,18 @@ int ocg_modal_form_dialog(ocg_window *owner, const char *title, ocg_text_field *
         }
     }
     g_form_focus = -1; g_form_focus_btn = 0;
-    for (int i = 0; i < n; i++)
-        if (ocg_field_form_edit()[i]) { ocg_field_show(ocg_field_form_edit()[i], 1); ocg_field_focus_set(ocg_field_form_edit()[i]); ocg_field_select_all(ocg_field_form_edit()[i]); break; }
+    /* The field a refusal named, when the form comes back for it to be put
+     * right; else the first. Starting on the first sent the correction into
+     * whichever field came first -- out of office's From instead of its
+     * Back on -- and the form was refused again. */
+    int first = -1;
+    if (g_form_err_field >= 0 && g_form_err_field < n && ocg_field_form_edit()[g_form_err_field]) first = g_form_err_field;
+    for (int i = 0; first < 0 && i < n; i++) if (ocg_field_form_edit()[i]) first = i;
+    if (first >= 0) {
+        ocg_field_show(ocg_field_form_edit()[first], 1);
+        ocg_field_focus_set(ocg_field_form_edit()[first]);
+        ocg_field_select_all(ocg_field_form_edit()[first]);
+    }
 
     /* Synchronous, by a nested turn of the one loop: Tab, Esc and Enter are
      * answered where every key is (on_event), so the loop does not second-guess
@@ -1011,6 +1055,10 @@ int         ocg_modal_form_focus(void) { return g_form_focus; }
 int         ocg_modal_form_action_field(void) { return g_form_action_field; }
 void        ocg_modal_form_action_field_set(int field) { g_form_action_field = field; }
 void        ocg_modal_form_action_label_set(const char *label) { g_form_action_label = label; }
+const char *ocg_modal_form_action_text(void) {
+    const char *l = g_form_action_busy ? g_form_action_busy_label : g_form_action_label;
+    return l ? l : "";
+}
 void        ocg_modal_form_action_busy_label_set(const char *label) { g_form_action_busy_label = label; }
 int         ocg_modal_form_action_busy(void) { return g_form_action_busy; }
 void        ocg_modal_form_action_busy_set(int busy) { g_form_action_busy = busy; }

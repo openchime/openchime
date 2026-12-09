@@ -105,6 +105,13 @@ typedef struct {
 typedef struct {
     mbedtls_ssl_session s;
     int                 have;
+    /* Whether the handshake that made it chained to a trusted root: a resumed
+     * handshake verifies no certificate, so its answer is this one. */
+    int                 ca_trusted;
+    /* The certificate that handshake was shown: a later handshake shown
+     * another did not resume this session, whatever was offered. */
+    uint8_t             fp[OCN_TLS_FINGERPRINT_LEN];
+    int                 have_fp;
 } ocn_tls_session;
 
 /* One TLS connection over an already-connected, non-blocking socket `fd`. */
@@ -123,6 +130,11 @@ typedef struct {
     /* client: verification is the caller's to judge after the handshake
      * (ocn_tls_conn_defer_verify); `ip_ok` is the address check's answer. */
     int                 defer, ip_ok;
+    /* client: a kept session was offered (ocn_tls_conn_resume), and whether the
+     * handshake it came from was CA-trusted. */
+    int                 offered, offered_ca;
+    uint8_t             offered_fp[OCN_TLS_FINGERPRINT_LEN];   /* the offered session's certificate */
+    int                 offered_have_fp;
     /* No TLS at all (ocn_tls_conn_init_plain): the bytes go to the socket as
      * they are. For a transport that is secured underneath -- the browser's
      * WebSocket over HTTPS -- where a second TLS would only cost. */
@@ -170,6 +182,9 @@ int  ocn_tls_client_init_ex(ocn_tls_client *c, const uint8_t *pin, const char **
  * ocn_tls_conn_set_hostname() before the handshake, or the hostname is not
  * checked. Returns 0 on success, negative on failure. */
 int  ocn_tls_client_init_ca(ocn_tls_client *c);
+/* ocn_tls_client_init_ca for an app: the host's store as well (ocn_tls_set_os_roots),
+ * where an organisation installs its own CA, as the app's connection trusts it. */
+int  ocn_tls_client_init_system(ocn_tls_client *c);
 
 /* Initialize a client that verifies an OpenChime daemon (TLS.md, "Trust"): the
  * built-in roots, any set by ocn_tls_set_extra_ca, and the operating system's
@@ -183,7 +198,10 @@ int  ocn_tls_client_init_verify(ocn_tls_client *c, const char **alpn);
  * caller can judge it (ocn_tls_conn_ca_trusted, ocn_tls_peer_fingerprint). */
 void ocn_tls_conn_defer_verify(ocn_tls_conn *c);
 /* After a deferred handshake: 1 if the certificate chains to a trusted root and
- * names the host set by ocn_tls_conn_set_hostname (or the address). */
+ * names the host set by ocn_tls_conn_set_hostname (or the address). A handshake
+ * that resumed a kept session checked no certificate, and answers as the
+ * handshake the session came from did -- never "trusted" for a certificate the
+ * person was asked about. */
 int  ocn_tls_conn_ca_trusted(const ocn_tls_conn *c);
 
 /* Add the roots in the PEM file at `path` to those every later

@@ -35,11 +35,11 @@ typedef struct { char key[65]; char value[513]; } oca_setting;
 /* Custom emoji (REQ-072): the workspace catalogue, replaced wholesale by each
  * EMOJI_LIST — a partial catalogue means a shortcode that renders on one client and
  * not another. The image is an attachment id, which is what a frontend fetches. */
-typedef struct { char name[48]; uint64_t attachment_id; uint64_t created_by;
+typedef struct { char name[OCW_EMOJI_NAME_MAX + 1]; uint64_t attachment_id; uint64_t created_by;
                  /* When it was added, and the old names a rename kept: each
                   * still shows this image (REQ-072). */
                  uint64_t created_at;
-                 char aliases[OCW_MAX_EMOJI_ALIASES][48]; uint8_t n_aliases; } oca_custom_emoji;
+                 char aliases[OCW_MAX_EMOJI_ALIASES][OCW_EMOJI_NAME_MAX + 1]; uint8_t n_aliases; } oca_custom_emoji;
 
 /* One member's read cursor in a channel (REQ-090 seen-by). */
 typedef struct { uint64_t user_id; uint64_t message_id; } oca_read_cursor_view;
@@ -231,7 +231,7 @@ typedef struct {
     /* An encrypted DM (PRIVATE-DM.md): its session is oca_model_pdm(id). Its
      * texts are wiped from memory when it is forgotten, which also takes it out
      * of the sidebar. */
-    uint8_t  e2e, forgotten;
+    uint8_t  e2e, forgotten;   /* forgotten: also a private channel this person is out of */
     /* A call's own chat (CALLS.md §1): the call's id. In no conversation list;
      * reached from the call's view and its page. */
     uint64_t call_id;
@@ -414,7 +414,7 @@ typedef struct { uint64_t channel_id; uint32_t count; } oca_chan_count;
 typedef struct {
     uint64_t id, channel_id, message_id, uploader_id, size, created_at;
     uint8_t  reclaimed;
-    char     filename[128], mime[64];
+    char     filename[128], mime[128];
     uint8_t  media_kind;         /* a video message lists as video (REQ-165) */
     uint32_t duration_ms;
 } oca_file_view;
@@ -443,6 +443,10 @@ typedef struct {
     char    *body;        /* heap, never NULL for a stored draft */
     char    *recipients;  /* heap or NULL; the unaddressed draft's ids (REQ-229) */
     uint32_t gen;
+    /* Written here while signed out: the server has not had it, so the list a
+     * sign-in brings cannot know it. Kept through that one list (the save
+     * queued behind it reaches the server after), and the next decides. */
+    uint8_t  offline;
 } oca_draft_view;
 
 /* One thread in the aggregated view (REQ-062). `gen` is the sync generation, as
@@ -492,6 +496,7 @@ typedef struct { uint64_t tag, done, total; uint8_t phase, file; } oca_xfer_stat
 typedef struct {
     bool     connected;
     bool     authed;
+    bool     greeted;                 /* the workspace answered this connection's HELLO */
     uint64_t user_id;                 /* our own id, from AUTH_OK */
     /* Workspace facts from WORKSPACE_INFO (infra config the daemon serves). */
     uint8_t  deployment_mode;         /* 0 self-hosted · 1 managed */
@@ -585,6 +590,9 @@ typedef struct {
      * apology; it still exists to be honest about the cap
      * rather than to drive a load-more. */
     uint8_t   search_truncated;
+    /* The server has answered the open query (any page, an empty one
+     * included): what tells "Loading…" from "nothing matched". */
+    uint8_t   search_answered;
     /* The open "who reacted" view (REQ-071): the inspected message + its full
      * reactor list. reactlist_open is 0 when no such overlay is open. */
     uint8_t   reactlist_open;
@@ -699,6 +707,9 @@ typedef struct {
     size_t    n_scheds, cap_scheds;
     uint32_t  sched_gen;
     uint8_t   activity_open, activity_loading;
+    /* Requests for the list whose end has not come back: the rows that arrive
+     * while more than one is out belong to one superseded by a newer filter. */
+    uint8_t   activity_pending;
     oca_activity_view *activity;
     size_t    n_activity, cap_activity;
     uint64_t  activity_seen;      /* watermark from the last feed read */
@@ -892,6 +903,7 @@ typedef struct {
     uint64_t  audit_actor;
     char      audit_action[64];
     char     status[160];             /* last status / error line */
+    char     moved_to[288];           /* the key the workspace said it is under now (WORKSPACE_ADDRESS), or "" */
     /* The last hard error (auth failed, unreachable, …). Unlike `status` it is
      * NOT overwritten by the "disconnected" line, so a login flow can read the
      * reason after the connection drops; cleared on a successful connect. */
@@ -954,6 +966,8 @@ typedef struct {
      * notices only when the TEXT changes stays silent when you repeat a failing
      * action — the second attempt looks like it worked. */
     uint32_t error_seq;
+    uint64_t moved_mid;      /* the message a MESSAGE_MOVED last named, and a count of them, so a */
+    uint32_t moved_seq;      /*   frontend can tell its own move was done (REQ-053) */
 
     /* REQ-287: the last SEND that named people who are not in that channel.
      * `seq` bumps per occurrence for the same reason `error_seq` does — mention

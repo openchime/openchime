@@ -798,6 +798,9 @@ static void test_channel_managers_vertical(void) {
     uint64_t ua = 0, ub = 0;
     CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
     CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    client a2;                                        /* alice's second device */
+    uint64_t ua2 = 0;
+    CHECK(seam_open(&a2) == 0 && do_handshake(&a2) == 0 && do_auth(&a2, "alice", "pw-alice", &ua2) == 0 && ua2 == ua);
     uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
 
     ocw_wbuf_init(&w, buf, sizeof buf);
@@ -809,12 +812,19 @@ static void test_channel_managers_vertical(void) {
     CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
     CHECK(info.creator_id == ua && info.n_managers == 1 && info.managers[0] == ua);
     uint64_t cid = info.channel_id;
+    /* alice's other device is given the channel she made there. */
+    CHECK(read_type(&a2, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    { static ocw_channel_info i2; CHECK(ocw_decode_channel_info(&p, &i2) == OCW_OK && i2.channel_id == cid && i2.joined); }
+    client_close(&a2);
 
     ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_channel_ref jr = { cid };
     CHECK(ocw_encode_join_channel(&w, OCW_PROTOCOL_VERSION, &jr) == OCW_OK);
     CHECK(send_frame(&b, buf, w.len) == 0);
     CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    /* alice, in it, is told he joined. */
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK && info.channel_id == cid);
 
     /* alice names bob: her ack and his push both name him. */
     ocw_wbuf_init(&w, buf, sizeof buf);
@@ -7767,11 +7777,14 @@ static void test_call_recording(void) {
     CHECK(main_db_int(q) == 1);
     ocd_netloop_hold_callrec(0);
     ocd_netloop_seam_work(g_d->t);             /* let go, the worker makes what waited */
+    ocd_netloop_seam_work(g_d->t);             /* and anything queued behind it: made once, not again */
     /* Nobody here sent a sound or a picture: there is nothing to make, so it
      * is closed as failed, with why, and its spool is gone. (A recording made
-     * is test_client_core's, where the clients send.) */
+     * is test_client_core's, where the clients send.) The first recording
+     * since the start is made once: starting the worker asked for those an
+     * earlier start left, and this one is not among them. */
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_recordings WHERE call_id=%llu AND state='failed' "
-             "AND spool IS NULL AND attachment_id IS NULL AND length(error) > 0;", (unsigned long long)id);
+             "AND spool IS NULL AND attachment_id IS NULL AND error='nothing was recorded';", (unsigned long long)id);
     CHECK(main_db_int(q) == 1);
     {
         char path[700];
@@ -8797,6 +8810,10 @@ static void test_dm_vertical(void) {
     CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
     CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
     CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    client a2;                                        /* alice's second device */
+    CHECK(seam_open(&a2) == 0 && do_handshake(&a2) == 0);
+    uint64_t ua2 = 0;
+    CHECK(do_auth(&a2, "alice", "pw-alice", &ua2) == 0 && ua2 == ua);
 
     uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
 
@@ -8812,6 +8829,9 @@ static void test_dm_vertical(void) {
     CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
     ocw_channel_info ci2; CHECK(ocw_decode_channel_info(&p, &ci2) == OCW_OK);
     CHECK(ci2.channel_id == dm && ci2.kind == OCW_CHANNEL_KIND_DM);
+    /* alice's other device is given it too, as alice sees it. */
+    CHECK(read_type(&a2, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    { ocw_channel_info c3; CHECK(ocw_decode_channel_info(&p, &c3) == OCW_OK && c3.channel_id == dm && c3.peer_id == ub); }
 
     /* alice messages the DM; both participants receive the BROADCAST. */
     ocw_wbuf_init(&w, buf, sizeof buf);
@@ -8870,6 +8890,7 @@ static void test_dm_vertical(void) {
     client_close(&a);
     client_close(&b);
     client_close(&c);
+    client_close(&a2);
 }
 
 /* A block over the wire: carol blocks bob, who shares a DM with her. His
@@ -9176,6 +9197,14 @@ static void test_send_rate_limit(void) {
         } else CHECK(0 /* unexpected frame */);
     }
     CHECK(acks == max && bcasts == max && limited == over);
+
+    /* Every frame that counts as a message is held to it, each refused the same
+     * way, and the connection goes on. */
+    uint16_t code = 0;
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_SEND, 0, 0x44, 16) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_SEND_RATE_LIMITED);
+    CHECK(pdm_frame_send(&a, OCW_MSG_PDM_SEND, 0, 0x45, 16) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_SEND_RATE_LIMITED);
 
     client_close(&a);
 }

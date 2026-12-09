@@ -50,6 +50,8 @@ int  ocg_palette_n_pal_rows(void);
  * can put the message in front of fewer people than read it now, so that is
  * said, in words, before anything is sent; into a public one it simply goes. */
 void ocg_palette_move_send(uint64_t mid, uint64_t to);
+/* Each tick: says "Moved to #x." once the server has moved the message asked for. */
+void ocg_palette_move_tick(const oca_model *m);
 void ocg_palette_open(ocg_window *hwnd);
 /* Run the highlighted row. Closing FIRST matters: several commands open a modal
  * form, and the palette must not still be on screen behind it. */

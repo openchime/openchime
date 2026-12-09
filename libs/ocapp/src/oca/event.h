@@ -467,7 +467,8 @@ enum {
      * channels. */
     OCA_EV_OUTWH_SECRET,
     OCA_EV_OUTWH_BEGIN,
-    OCA_EV_OUTWH_ROW
+    OCA_EV_OUTWH_ROW,
+    OCA_EV_WELCOMED         /* the workspace answered the HELLO: signing in now */
 };
 
 /* A workspace profile field (OCA_EV_PROFILE_FIELDS: `text` the label), or a
@@ -554,6 +555,7 @@ typedef struct {
     uint64_t src_channel, src_message;
     uint16_t src_n_attach;
     char     src_attach_name[128];   /* the first file's name; "" = none */
+    char     mime[128];    /* FILE: the file's type, whole (an Office type runs past 70 bytes) */
     /* An action (REQ-058, ARCH-115). On ACTION: the record itself. On MESSAGE,
      * EDIT, RESTORE and THREAD_REPLY: the action the daemon paired with the
      * message, set by the net thread before the event is handed over, so the

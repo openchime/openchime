@@ -2,6 +2,7 @@
  * the one-op-per-transfer ordering invariant the caller maintains. */
 
 #include "ocd/xferpool.h"
+#include "ocd/harness.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -187,7 +188,7 @@ static void run_job(ocd_blobstore *bs, ocd_xfer_job *j) {
  * away), which has nobody to hand it to, free it. */
 static void do_job(ocd_xferpool *p, ocd_xfer_job *j) {
     run_job(p->bs, j);
-    if (j->conn_id == 0 && j->op != OCD_XFER_PREVIEW) { ocd_xfer_job_free(j); return; }
+    if (j->conn_id == 0 && j->op != OCD_XFER_PREVIEW) { ocd_xfer_job_free(j); OCD_HARNESS_WORK_END(); return; }
     pthread_mutex_lock(&p->mu);
     q_push(&p->out_head, &p->out_tail, j);
     pthread_mutex_unlock(&p->mu);
@@ -285,8 +286,8 @@ void ocd_xferpool_stop(ocd_xferpool *p) {
      * (an OPEN whose result was never collected, or a pending COMMIT / ABORT /
      * CLOSE) release anything. */
     ocd_xfer_job *j;
-    while ((j = q_pop(&p->in_head, &p->in_tail)))  release_owned(j);
-    while ((j = q_pop(&p->out_head, &p->out_tail))) release_owned(j);
+    while ((j = q_pop(&p->in_head, &p->in_tail)))  { release_owned(j); OCD_HARNESS_WORK_END(); }
+    while ((j = q_pop(&p->out_head, &p->out_tail))) { release_owned(j); OCD_HARNESS_WORK_END(); }
     free(p->threads);
     pthread_cond_destroy(&p->cv);
     pthread_mutex_destroy(&p->mu);
@@ -298,6 +299,7 @@ int ocd_xferpool_eventfd(ocd_xferpool *p) { return p ? p->evfd : -1; }
 
 void ocd_xferpool_submit(ocd_xferpool *p, ocd_xfer_job *j) {
     if (!p || !j) return;
+    OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
     pthread_mutex_lock(&p->mu);
     q_push(&p->in_head, &p->in_tail, j);
     pthread_cond_signal(&p->cv);
@@ -314,5 +316,6 @@ ocd_xfer_job *ocd_xferpool_next_result(ocd_xferpool *p) {
     pthread_mutex_lock(&p->mu);
     ocd_xfer_job *j = q_pop(&p->out_head, &p->out_tail);
     pthread_mutex_unlock(&p->mu);
+    if (j) OCD_HARNESS_WORK_END();
     return j;
 }

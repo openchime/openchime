@@ -96,6 +96,7 @@ void ocg_menu_sub_move(int d);
 /* Open the highlighted parent's flyout without a pointer. The anchor is the
  * drawn row's top, which is what the mouse path uses; the rows are matched by
  * command, since the drawn list holds only the rows that have one. */
+void ocg_menu_sub_open_cmd(int cmd);
 void ocg_menu_sub_open_from_keyboard(void);
 
 #endif /* OCG_MENU_H */

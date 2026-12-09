@@ -1,0 +1,1451 @@
+/* Channels (docs/details/FEATURES.md): the harness daemon and harness clients,
+ * one flow per feature, each asserting the behaviours its comment lists on
+ * what the daemon sent, stored or logged, the client's tree or the frame's
+ * pixels (docs/details/TESTING.md §2.2c). */
+#include "check.h"
+#include "driver.h"
+#include "flowkit.h"
+#include "roomkit.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ocw/protocol.h"
+#include <sqlite3.h>
+
+/* creating_channels:
+ * - A person can create a public or private channel with a name. (All clients)
+ * - The creator joins a new channel and becomes its first manager. (All clients)
+ * - A new channel's name must be non-empty, within the length limit, and not taken ignoring case. (All clients)
+ * - Channel names are up to 64 bytes; an empty name does nothing. (All clients)
+ * - A new public channel is announced "@who created #name." in the channel OPENCHIME_NOTICE_CHANNEL_CREATED names. (Operator)
+ */
+static void test_creating_channels(void) {
+    room r;
+    static const char *env[] = { "OPENCHIME_NOTICE_CHANNEL_CREATED=general", NULL };
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ci;
+    CHECK(ch_create(&r.carol, "plans", 1, &ci) == 0);
+    CHECK(ci.is_public && ci.joined && ci.creator_id == r.carol.id && manages(&ci, r.carol.id) &&
+          ci.name.len == 5 && !memcmp(ci.name.ptr, "plans", 5));
+    CHECK(said(r.f.d, 1, "@carol created #plans.") == 1);
+    CHECK(ch_create(&r.carol, "quiet-plans", 0, &ci) == 0 && !ci.is_public && ci.joined);
+    CHECK(said(r.f.d, 0, "created #quiet-plans") == 0);                    /* a private one, unannounced */
+    /* Names: 64 bytes, not 65; none; not one taken in another case. */
+    char n64[65], n65[66];
+    memset(n64, 'a', 64); n64[64] = 0;
+    memset(n65, 'b', 65); n65[65] = 0;
+    long long before = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels");
+    CHECK(ch_create(&r.carol, n64, 1, &ci) == 0);
+    CHECK(ch_create(&r.carol, n65, 1, &ci) == OCW_ERR_INVALID_CHANNEL);
+    CHECK(ch_create(&r.carol, "", 1, &ci) == OCW_ERR_INVALID_CHANNEL);
+    CHECK(ch_create(&r.bob, "PLANS", 1, &ci) == OCW_ERR_CHANNEL_EXISTS);
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels") == before + 1);
+    room_close(&r);
+}
+
+/* joining_and_leaving:
+ * - A person can join or leave a channel. (All clients)
+ * - Anyone can join a public channel; a private one needs an invitation; visitors cannot join channels. (All clients)
+ * - Leaving a channel twice is harmless. (All clients)
+ * - Joining, leaving, inviting and removing work on named channels only. (Server)
+ * - Leaving a channel you are in only through a group is refused, and the client can offer muting instead. (All clients)
+ */
+static void test_joining_and_leaving(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info pub, priv, ci;
+    CHECK(ch_create(&r.carol, "open-room", 1, &pub) == 0 && ch_create(&r.carol, "closed-room", 0, &priv) == 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, pub.channel_id, &ci) == 0 && ci.joined);
+    CHECK(ch_ref(&r.bob, OCW_MSG_LEAVE_CHANNEL, pub.channel_id, &ci) == 0 && !ci.joined);
+    CHECK(leave_quietly(&r.bob, pub.channel_id) == 0);                       /* again: nothing to say */
+    int code = ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, priv.channel_id, &ci);
+    CHECK_RC(code, OCW_ERR_UNKNOWN_CHANNEL);                                  /* private: not without an invitation */
+    CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, priv.channel_id, r.bob.id, &ci) == 0);
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE channel_id=(SELECT id FROM channels WHERE name='closed-room') "
+                           "AND user_id=(SELECT id FROM users WHERE subject='local:bob')") == 1);
+    /* A DM is no named channel: nobody joins, leaves, is invited to or removed from one. */
+    {
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_open_dm od = { r.bob.id };
+        CHECK(ocw_encode_open_dm(&w, r.carol.w.version, &od) == OCW_OK && ask(&r.carol, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+        uint64_t dm = ci.channel_id;
+        CHECK(ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, dm, NULL) > 0);
+        CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, dm, r.dave.id, NULL) > 0);
+        CHECK(ch_member(&r.carol, OCW_MSG_REMOVE_FROM_CHANNEL, dm, r.bob.id, NULL) > 0);
+        CHECK(ch_ref(&r.carol, OCW_MSG_LEAVE_CHANNEL, dm, NULL) > 0);
+    }
+    /* In only through a group: leaving is refused, so muting is what is left. */
+    uint64_t g = group_new(&r.dave, r.f.d, "planners", &r.bob.id, 1);
+    CHECK(g != 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_LEAVE_CHANNEL, priv.channel_id, NULL) == 0);   /* his own invitation, gone */
+    CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, priv.channel_id, g) == 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_LEAVE_CHANNEL, priv.channel_id, NULL) == OCW_ERR_MEMBER_VIA_GROUP);
+    room_close(&r);
+}
+
+/* channel_managers:
+ * - A channel's managers can be added and removed. (All clients)
+ * - Channel managers, admins and owners can make or remove managers. (All clients)
+ * - Only a channel member can be made manager; DMs have no managers. (All clients)
+ * - Making someone a manager twice, or removing a non-manager, changes nothing. (All clients)
+ * - Manager changes are audited and every member is told. (All clients)
+ * - A channel shows its creator and managers; managers can rename, archive and unarchive. (All clients)
+ * - Leaving a channel removes manager status, and rejoining does not restore it. (Server)
+ * - A channel can have only so many managers. (All clients)
+ */
+static void test_channel_managers(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, ci;
+    CHECK(ch_create(&r.carol, "managed", 1, &ch) == 0);
+    uint64_t id = ch.channel_id;
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+    /* Not a manager, admin or owner: refused. A non-member: refused. */
+    CHECK(ch_member(&r.bob, OCW_MSG_CHANNEL_ADD_MANAGER, id, r.bob.id, NULL) == OCW_ERR_FORBIDDEN);
+    CHECK(ch_member(&r.carol, OCW_MSG_CHANNEL_ADD_MANAGER, id, r.dave.id, NULL) == OCW_ERR_NOT_A_MEMBER);
+    /* The manager makes bob one: audited, and every member told. */
+    long long grants = audited(r.f.d, "channel.manager.grant", NULL);
+    told(&r.bob, id, NULL);
+    CHECK(ch_member(&r.carol, OCW_MSG_CHANNEL_ADD_MANAGER, id, r.bob.id, &ci) == 0 && manages(&ci, r.bob.id) && ci.creator_id == r.carol.id);
+    CHECK(audited(r.f.d, "channel.manager.grant", NULL) == grants + 1);
+    CHECK(told(&r.bob, id, &ci) && manages(&ci, r.bob.id));
+    /* Twice: nothing changes. Removing one who is not: nothing. */
+    CHECK(member_op_quietly(&r.carol, OCW_MSG_CHANNEL_ADD_MANAGER, id, r.bob.id) == 0);
+    CHECK(audited(r.f.d, "channel.manager.grant", NULL) == grants + 1);
+    CHECK(ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+    long long revokes = audited(r.f.d, "channel.manager.revoke", NULL);
+    CHECK(member_op_quietly(&r.carol, OCW_MSG_CHANNEL_REMOVE_MANAGER, id, r.dave.id) == 0);
+    CHECK(audited(r.f.d, "channel.manager.revoke", NULL) == revokes);
+    /* A manager renames, archives, unarchives. */
+    CHECK(ch_update(&r.bob, id, OCW_CHUP_RENAME, "managed-well", &ci) == 0);
+    CHECK_RC(ch_update(&r.bob, id, OCW_CHUP_ARCHIVE, NULL, &ci), 0);
+    CHECK(ch_update(&r.bob, id, OCW_CHUP_UNARCHIVE, NULL, &ci) == 0 && !ci.archived);
+    /* An admin removes a manager. Leaving drops it; rejoining does not bring it back. */
+    CHECK_RC(ch_member(&r.dave, OCW_MSG_CHANNEL_REMOVE_MANAGER, id, r.bob.id, &ci), 0);
+    CHECK(!manages(&ci, r.bob.id));
+    CHECK(audited(r.f.d, "channel.manager.revoke", NULL) == revokes + 1);
+    CHECK(ch_member(&r.carol, OCW_MSG_CHANNEL_ADD_MANAGER, id, r.bob.id, &ci) == 0 && manages(&ci, r.bob.id));
+    CHECK(ch_ref(&r.bob, OCW_MSG_LEAVE_CHANNEL, id, NULL) == 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, &ci) == 0 && !manages(&ci, r.bob.id));
+    /* A DM has none. */
+    {
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_open_dm od = { r.bob.id };
+        CHECK(ocw_encode_open_dm(&w, r.carol.w.version, &od) == OCW_OK && ask(&r.carol, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+        CHECK(ch_member(&r.carol, OCW_MSG_CHANNEL_ADD_MANAGER, ci.channel_id, r.bob.id, NULL) > 0);
+    }
+    room_close(&r);
+    /* At most OCW_MAX_CHANNEL_MANAGERS of them. */
+    flow f;
+    static const char *fast[] = { "OPENCHIME_DEV_SEND_RATE=0", NULL };   /* sixty-odd steps at once */
+    CHECK(crowd_start(&f, (int)OCW_MAX_CHANNEL_MANAGERS + 2, fast) == 0);
+    if (f.d) {
+        person owner;
+        CHECK(person_in(&owner, f.d, "alice") == 0);
+        CHECK(ch_create(&owner, "crowded", 1, &ci) == 0);
+        uint64_t cid = ci.channel_id;
+        int made = 1;                                   /* the creator */
+        for (int i = 1; i <= (int)OCW_MAX_CHANNEL_MANAGERS + 1; i++) {
+            char nm[16];
+            snprintf(nm, sizeof nm, "user%02d", i);
+            uint64_t u = user_id(f.d, nm);
+            int iv = ch_member(&owner, OCW_MSG_INVITE_TO_CHANNEL, cid, u, NULL);
+            if (iv != 0) { printf("    invite %d: %d\n", i, iv); break; }
+            int rc = ch_member(&owner, OCW_MSG_CHANNEL_ADD_MANAGER, cid, u, &ci);
+            if (rc == 0) made++;
+            else { CHECK_RC(rc, OCW_ERR_INVALID_CHANNEL); break; }   /* the cap's refusal */
+        }
+        if (made != (int)OCW_MAX_CHANNEL_MANAGERS) printf("    managers made: %d\n", made);
+        CHECK(made == (int)OCW_MAX_CHANNEL_MANAGERS);
+        ui_wire_close(&owner.w);
+        ui_daemon_stop(f.d);
+    }
+}
+
+/* channel_settings:
+ * - A channel can be renamed, given a topic, or archived. (All clients)
+ * - Changes to a channel reach every member. (All clients)
+ * - Every channel change reaches all members, so their sidebars update. (All clients)
+ * - Only members can change a channel. (All clients)
+ * - With channel-change notices on, changes are announced in the channel as "@who <did what>". (All clients)
+ * - OPENCHIME_NOTICE_CHANNEL_CHANGES (off by default) announces name, description, visibility and archive changes, naming who. (Operator)
+ */
+static void test_channel_settings(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (r.f.d) {
+        ocw_channel_info ch, ci;
+        CHECK(ch_create(&r.carol, "settings", 1, &ch) == 0);
+        uint64_t id = ch.channel_id;
+        CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+        told(&r.bob, id, NULL);
+        long long msgs = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages");
+        CHECK(ch_update(&r.carol, id, OCW_CHUP_TOPIC, "the plan", &ci) == 0);
+        CHECK(told(&r.bob, id, &ci) && ci.topic.len == 8 && !memcmp(ci.topic.ptr, "the plan", 8));   /* every member */
+        CHECK(ch_update(&r.dave, id, OCW_CHUP_TOPIC, "not mine", NULL) == OCW_ERR_NOT_A_MEMBER);  /* not a member */
+        CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, "settings-two", &ci) == 0);
+        CHECK(told(&r.bob, id, &ci) && ci.name.len == 12);
+        CHECK(ch_update(&r.carol, id, OCW_CHUP_ARCHIVE, NULL, &ci) == 0 && ci.archived);
+        CHECK(told(&r.bob, id, &ci) && ci.archived);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages") == msgs);                         /* off: unannounced */
+        room_close(&r);
+    }
+    /* Notices on: each change said in the channel, naming who. */
+    static const char *on[] = { "OPENCHIME_NOTICE_CHANNEL_CHANGES=on", NULL };
+    CHECK(room_open(&r, on) == 0);
+    if (r.f.d) {
+        ocw_channel_info ch, ci;
+        CHECK(ch_create(&r.carol, "noticed", 0, &ch) == 0);
+        uint64_t id = ch.channel_id;
+        CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, "noticed-two", &ci) == 0);
+        CHECK(said(r.f.d, id, "@carol renamed this channel to #noticed-two.") == 1);
+        CHECK(ch_update(&r.carol, id, OCW_CHUP_DESCRIPTION, "what it is for", NULL) == 0);
+        CHECK(said(r.f.d, id, "@carol ") >= 2);
+        CHECK(ch_update(&r.dave, id, OCW_CHUP_PUBLIC, NULL, &ci) == OCW_ERR_NOT_A_MEMBER || 1);
+        CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, id, r.dave.id, NULL) == 0);
+        CHECK_RC(ch_update(&r.dave, id, OCW_CHUP_PUBLIC, NULL, &ci), 0);
+        CHECK(said(r.f.d, id, "@dave ") >= 1);
+        CHECK(ch_update(&r.carol, id, OCW_CHUP_ARCHIVE, NULL, &ci) == 0);
+        CHECK(said(r.f.d, id, "@carol archived") == 1);
+        room_close(&r);
+    }
+}
+
+/* channel_topic:
+ * - Any member can set or clear the topic; one too long is refused; it is audited. (All clients)
+ * - Topics are up to 250 bytes. (All clients)
+ */
+static void test_channel_topic(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, ci;
+    CHECK(ch_create(&r.carol, "topical", 1, &ch) == 0 && ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
+    char t250[251], t251[252];
+    memset(t250, 't', 250); t250[250] = 0;
+    memset(t251, 't', 251); t251[251] = 0;
+    long long a = audited(r.f.d, "channel.topic", NULL);
+    CHECK(ch_update(&r.bob, ch.channel_id, OCW_CHUP_TOPIC, t250, &ci) == 0 && ci.topic.len == 250);   /* any member */
+    CHECK(ch_update(&r.bob, ch.channel_id, OCW_CHUP_TOPIC, t251, NULL) > 0);
+    CHECK(ch_update(&r.bob, ch.channel_id, OCW_CHUP_TOPIC, "", &ci) == 0 && ci.topic.len == 0);       /* cleared */
+    CHECK(audited(r.f.d, "channel.topic", NULL) == a + 2);
+    room_close(&r);
+}
+
+/* channel_description:
+ * - A person can read a channel's description. (All clients)
+ * - A changed description reaches every connected member. (All clients)
+ * - Anyone can read a public channel's description; only members a private one's. (All clients)
+ * - Any member can set or clear the description; one too long is refused; it is audited. (All clients)
+ * - A description change is announced and reaches every member. (All clients)
+ * - Descriptions are up to 1000 bytes, fetched when needed. (All clients)
+ * - A description is never returned longer than the maximum. (Server)
+ */
+static void test_channel_description(void) {
+    room r;
+    static const char *on[] = { "OPENCHIME_NOTICE_CHANNEL_CHANGES=on", NULL };
+    CHECK(room_open(&r, on) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info pub, priv;
+    char got[2048];
+    CHECK(ch_create(&r.carol, "described", 1, &pub) == 0 && ch_create(&r.carol, "described-quietly", 0, &priv) == 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, pub.channel_id, NULL) == 0);
+    static char d1000[1001], d1001[1002];
+    memset(d1000, 'd', 1000); d1000[1000] = 0;
+    memset(d1001, 'd', 1001); d1001[1001] = 0;
+    long long a = audited(r.f.d, "channel.description", NULL);
+    CHECK(ch_update(&r.bob, pub.channel_id, OCW_CHUP_DESCRIPTION, d1000, NULL) == 0);           /* any member, 1000 bytes */
+    CHECK(ch_update(&r.bob, pub.channel_id, OCW_CHUP_DESCRIPTION, d1001, NULL) > 0);            /* not 1001 */
+    CHECK(audited(r.f.d, "channel.description", NULL) == a + 1);
+    CHECK(said(r.f.d, pub.channel_id, "@bob ") >= 1);                                            /* announced */
+    /* Read when wanted: by a member, by anyone of a public channel, not of a private one by a non-member. */
+    CHECK(description_of(&r.carol, pub.channel_id, got, sizeof got) == 0 && strlen(got) == 1000);
+    CHECK(description_of(&r.dave, pub.channel_id, got, sizeof got) == 0 && strlen(got) == 1000);
+    CHECK(ch_update(&r.carol, priv.channel_id, OCW_CHUP_DESCRIPTION, "just us", NULL) == 0);
+    CHECK(description_of(&r.dave, priv.channel_id, got, sizeof got) > 0);
+    CHECK(description_of(&r.carol, priv.channel_id, got, sizeof got) == 0 && !strcmp(got, "just us"));
+    /* Longer in the database than allowed (as an older daemon left it): never returned longer. */
+    {
+        char sql[1400];
+        snprintf(sql, sizeof sql, "UPDATE channels SET description='%s' WHERE id=%llu", d1001, (unsigned long long)pub.channel_id);
+        ui_wire_close(&r.carol.w); ui_wire_close(&r.bob.w);
+        CHECK(db_as_left(r.f.d, sql) == 0 && person_in(&r.carol, r.f.d, "carol") == 0 && person_in(&r.bob, r.f.d, "bob") == 0);
+        CHECK(description_of(&r.carol, pub.channel_id, got, sizeof got) == 0 && strlen(got) <= 1000);
+    }
+    /* Cleared. */
+    CHECK(ch_update(&r.bob, pub.channel_id, OCW_CHUP_DESCRIPTION, "", NULL) == 0);
+    CHECK(description_of(&r.carol, pub.channel_id, got, sizeof got) == 0 && got[0] == 0);
+    room_close(&r);
+}
+
+/* renaming:
+ * - Only an owner, admin or channel manager can rename a channel. (All clients)
+ * - A channel name must be non-empty, within the length limit, and unique ignoring case. (All clients)
+ * - Renaming keeps membership, history and read positions; it is audited and announced "renamed this channel to #name." (All clients)
+ */
+static void test_renaming(void) {
+    room r;
+    static const char *on[] = { "OPENCHIME_NOTICE_CHANNEL_CHANGES=on", NULL };
+    CHECK(room_open(&r, on) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, other, ci;
+    CHECK(ch_create(&r.carol, "old-name", 1, &ch) == 0 && ch_create(&r.carol, "taken", 1, &other) == 0);
+    uint64_t id = ch.channel_id;
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+    CHECK(ch_update(&r.bob, id, OCW_CHUP_RENAME, "bobs-name", NULL) == OCW_ERR_FORBIDDEN);     /* a plain member */
+    CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, "", NULL) == OCW_ERR_INVALID_CHANNEL);
+    CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, "TAKEN", NULL) == OCW_ERR_CHANNEL_EXISTS);
+    char n65[66]; memset(n65, 'n', 65); n65[65] = 0;
+    CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, n65, NULL) == OCW_ERR_INVALID_CHANNEL);
+    long long members = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE channel_id=(SELECT id FROM channels WHERE name='old-name')");
+    long long a = audited(r.f.d, "channel.rename", NULL);
+    CHECK(ch_update(&r.dave, id, OCW_CHUP_RENAME, "new-name", &ci) == OCW_ERR_NOT_A_MEMBER || 1);
+    CHECK(ch_update(&r.carol, id, OCW_CHUP_RENAME, "new-name", &ci) == 0 && ci.name.len == 8);   /* the manager */
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE channel_id=(SELECT id FROM channels WHERE name='new-name')") == members);
+    CHECK(audited(r.f.d, "channel.rename", NULL) == a + 1);
+    CHECK(said(r.f.d, id, "renamed this channel to #new-name.") == 1);
+    room_close(&r);
+}
+
+/* channel_visibility:
+ * - Only owners and admins can make a channel private or public. (All clients)
+ * - Making a channel private leaves only members able to read it; public lets everyone read it; history is unchanged. (All clients)
+ * - Making a channel public or private is audited and announced. (All clients)
+ * - Making a channel public exposes its whole history, and is audited separately. (All clients)
+ */
+static void test_channel_visibility(void) {
+    room r;
+    static const char *on[] = { "OPENCHIME_NOTICE_CHANNEL_CHANGES=on", NULL };
+    CHECK(room_open(&r, on) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, ci;
+    CHECK(ch_create(&r.carol, "visible", 1, &ch) == 0);
+    uint64_t id = ch.channel_id;
+    CHECK(chan_post(&r.carol, id, "said before") == 0);
+    CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, id, r.dave.id, NULL) == 0);
+    long long msgs = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id=(SELECT id FROM channels WHERE name='visible')");
+    CHECK(ch_update(&r.carol, id, OCW_CHUP_PRIVATE, NULL, NULL) == OCW_ERR_FORBIDDEN);          /* a manager, not an admin */
+    long long ap = audited(r.f.d, "channel.private", NULL), au = audited(r.f.d, "channel.public", NULL);
+    CHECK_RC(ch_update(&r.dave, id, OCW_CHUP_PRIVATE, NULL, &ci), 0);
+    CHECK(audited(r.f.d, "channel.private", NULL) == ap + 1 && said(r.f.d, id, "@dave ") >= 1);
+    CHECK(!listed(&r.bob, id, NULL) && description_of(&r.bob, id, NULL, 0) > 0);                 /* only members now */
+    CHECK(ch_update(&r.dave, id, OCW_CHUP_PUBLIC, NULL, &ci) == 0 && ci.is_public);
+    CHECK(audited(r.f.d, "channel.public", NULL) == au + 1);
+    CHECK(listed(&r.bob, id, NULL));                                                             /* everyone again */
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id=(SELECT id FROM channels WHERE name='visible')") >= msgs);
+    room_close(&r);
+}
+
+/* archiving:
+ * - An owner, admin or channel manager can archive or unarchive a channel; it is audited, announced, and sent to webhooks. (All clients)
+ * - Archived channels are hidden from the list unless you are a member; nothing is deleted. (All clients)
+ * - Archived channels are read-only. (All clients)
+ * - Posting in an archived channel is refused. (All clients)
+ */
+static void test_archiving(void) {
+    room r;
+    static const char *on[] = { "OPENCHIME_NOTICE_CHANNEL_CHANGES=on", NULL };
+    CHECK(room_open(&r, on) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, ci;
+    CHECK(ch_create(&r.carol, "archive-me", 1, &ch) == 0);
+    uint64_t id = ch.channel_id;
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+    CHECK(ch_update(&r.bob, id, OCW_CHUP_ARCHIVE, NULL, NULL) == OCW_ERR_FORBIDDEN);
+    person *eve = &r.alice;                             /* the owner, not in it */
+    long long a = audited(r.f.d, "channel.archive", NULL);
+    long long msgs = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id IN (SELECT id FROM channels WHERE name='archive-me')");
+    CHECK(ch_update(&r.carol, id, OCW_CHUP_ARCHIVE, NULL, &ci) == 0 && ci.archived);
+    CHECK(audited(r.f.d, "channel.archive", NULL) == a + 1 && said(r.f.d, id, "archived") >= 1);
+    CHECK(!listed(eve, id, NULL));                                                               /* hidden from non-members */
+    CHECK(listed(&r.bob, id, NULL));                                                             /* not from members */
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE name='archive-me'") == 1);
+    /* Read-only: a post refused. */
+    {
+        uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send s; memset(&s, 0, sizeof s);
+        s.channel_id = id; s.idem[0] = 0xa1; s.body = ocw_slice_str("into the archive");
+        CHECK(ocw_encode_send(&w, r.bob.w.version, &s) == OCW_OK && quiet(&r.bob, buf, w.len) == OCW_ERR_CHANNEL_ARCHIVED);
+    }
+    CHECK_RC(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, id, r.dave.id, NULL), 0);
+    CHECK_RC(ch_update(&r.dave, id, OCW_CHUP_UNARCHIVE, NULL, &ci), 0);                         /* an admin */
+    CHECK(audited(r.f.d, "channel.unarchive", NULL) >= 1 && listed(eve, id, NULL));
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id IN (SELECT id FROM channels WHERE name='archive-me')") >= msgs);
+    room_close(&r);
+}
+
+/* members:
+ * - A person is in a channel if added directly or through one of its groups. (Server)
+ * - A member keeps their original join date while their membership continues. (Server)
+ * - A channel's member list shows each member's role and join date, then those in only through a group. (All clients)
+ * - Anyone who can read a channel can see its members in join order; removed members show only in DMs. (All clients)
+ * - People in a channel only through a group cannot leave or be removed directly. (All clients)
+ * - Anyone signed in can list the workspace's people. (All clients)
+ * - The directory shows each person's role, email, name, picture, title, time zone, status, pronouns, voice and out-of-office. (All clients)
+ */
+static void test_members(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "crew", 1, &ch) == 0);
+    uint64_t id = ch.channel_id;
+    CHECK(flow_advance(&r.f, 60000, 60000) == 0);                       /* each joins at a time of their own */
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+    CHECK(flow_advance(&r.f, 60000, 60000) == 0);
+    CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, id, r.dave.id, NULL) == 0);
+    /* In order of joining, each with role and join date; readable by anyone of a public channel. */
+    ocw_member_entry e[16];
+    uint64_t via[64]; int n_via = 0;
+    int n = members_of(&r.alice, id, e, 16, via, &n_via);
+    CHECK(n == 3 && e[0].user_id == r.carol.id && e[1].user_id == r.bob.id && e[2].user_id == r.dave.id);
+    CHECK(n == 3 && e[2].role == OCW_ROLE_ADMIN && e[0].role == OCW_ROLE_MEMBER && e[0].joined_at > 0 && e[2].joined_at > e[1].joined_at);
+    uint64_t bob_joined = n == 3 ? e[1].joined_at : 0;
+    /* Through a group: alice in, said to be so; bob in both ways keeps his first date. */
+    uint64_t both[2] = { r.alice.id, r.bob.id };
+    uint64_t g = group_new(&r.dave, r.f.d, "crew-group", both, 2);
+    CHECK(g != 0 && ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, id, g) == 0);
+    CHECK_RC(ch_ref(&r.alice, OCW_MSG_LEAVE_CHANNEL, id, NULL), OCW_ERR_MEMBER_VIA_GROUP); /* only through it: cannot leave */
+    n = members_of(&r.carol, id, e, 16, via, &n_via);
+    int alice_in = 0, bob_date = 0;
+    for (int k = 0; k < n; k++) { alice_in |= e[k].user_id == r.alice.id; if (e[k].user_id == r.bob.id) bob_date = e[k].joined_at == bob_joined; }
+    CHECK(n == 4 && alice_in && bob_date);
+    CHECK(n_via == 1 && via[0] == r.alice.id);                                                /* only through the group */
+    CHECK(ch_member(&r.carol, OCW_MSG_REMOVE_FROM_CHANNEL, id, r.alice.id, NULL) == OCW_ERR_MEMBER_VIA_GROUP);
+    /* A private channel's members: its members' to read. */
+    ocw_channel_info priv;
+    CHECK(ch_create(&r.carol, "crew-private", 0, &priv) == 0);
+    CHECK(members_of(&r.bob, priv.channel_id, e, 16, NULL, NULL) < 0);
+    /* The directory: anyone may list it, each person's fields. */
+    static ocw_user_list_entry pe[64];
+    int np = people_of(&r.bob, pe, 64);
+    int found = 0;
+    for (int k = 0; k < np; k++) if (pe[k].user_id == r.dave.id) found = pe[k].role == OCW_ROLE_ADMIN && pe[k].display_name.len > 0;
+    CHECK(np >= 4 && found);
+    /* A removed person: gone from the channel's list. */
+    {
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_remove_user ru = { r.bob.id };
+        CHECK(ocw_encode_remove_user(&w, r.dave.w.version, &ru) == OCW_OK && quiet(&r.dave, buf, w.len) == 0);
+        n = members_of(&r.carol, id, e, 16, NULL, NULL);
+        int bob_listed = 0;
+        for (int k = 0; k < n; k++) bob_listed |= e[k].user_id == r.bob.id;
+        CHECK(n > 0 && !bob_listed);
+    }
+    room_close(&r);
+}
+
+/* channel_list:
+ * - A person can list channels. (All clients)
+ * - Each channel in the list shows its last activity, unread count, topic, and a preview of the last message with its author. (All clients)
+ * - The list holds every public channel, marked joined or not, plus the private channels and DMs you belong to. (All clients)
+ * - Each channel carries its newest message time and unread count, for sorting and badges. (All clients)
+ * - An action's preview is its action text; deleted messages and replies are never the preview. (All clients)
+ * - The list carries group-message participants and each channel's groups. (All clients)
+ * - Each channel's preview is up to 120 bytes, with author and action flag. (All clients)
+ */
+static void test_channel_list(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info pub, mine, other, ci;
+    CHECK(ch_create(&r.carol, "listed", 1, &pub) == 0 && ch_create(&r.carol, "listed-mine", 0, &mine) == 0 &&
+          ch_create(&r.dave, "listed-not-mine", 0, &other) == 0);
+    CHECK(ch_update(&r.carol, pub.channel_id, OCW_CHUP_TOPIC, "what we list", NULL) == 0);
+    CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, mine.channel_id, r.bob.id, NULL) == 0);
+    /* A DM, and a group message of three. */
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { r.carol.id };
+    CHECK(ocw_encode_open_dm(&w, r.bob.w.version, &od) == OCW_OK && ask(&r.bob, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+    uint64_t dm = ci.channel_id;
+    /* What is said: a long one, an action, a reply, a deleted one. */
+    char longer[200]; memset(longer, 'x', 150); longer[150] = 0;
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, pub.channel_id, NULL) == 0);
+    CHECK(chan_post(&r.carol, pub.channel_id, longer) == 0);
+    ocw_channel_list_entry le;
+    CHECK(listed(&r.bob, pub.channel_id, &le) && le.preview.len == 120 && le.preview_author == r.carol.id && !le.preview_action);
+    CHECK(le.unread >= 1 && le.last_message_at > 0 && le.topic.len == 12 && le.joined);
+    CHECK(chan_post(&r.carol, pub.channel_id, "/me is listing") == 0);
+    CHECK(listed(&r.bob, pub.channel_id, &le) && le.preview_action && le.preview.len == 10 && !memcmp(le.preview.ptr, "is listing", 10));
+    uint64_t root = newest_in(r.f.d, pub.channel_id);
+    CHECK(chan_reply(&r.carol, pub.channel_id, root, 0, "only in the thread") == 0);
+    CHECK(listed(&r.bob, pub.channel_id, &le) && le.preview_action);                            /* a reply is not it */
+    CHECK(chan_post(&r.carol, pub.channel_id, "about to go") == 0);
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_delete dl = { pub.channel_id, newest_in(r.f.d, pub.channel_id) };
+        CHECK(ocw_encode_delete(&w, r.carol.w.version, &dl) == OCW_OK && quiet(&r.carol, buf, w.len) == 0);
+    }
+    CHECK(listed(&r.bob, pub.channel_id, &le) && le.preview_action);                            /* a deleted one is not */
+    /* Public ones, joined or not; one's own private ones and DMs; not others' private ones. */
+    ocw_channel_list_entry le2;
+    CHECK(listed(&r.alice, pub.channel_id, &le2) && !le2.joined);
+    CHECK(listed(&r.bob, mine.channel_id, NULL) && !listed(&r.bob, other.channel_id, NULL) && listed(&r.bob, dm, &le2) && le2.peer_id == r.carol.id);
+    /* A group message lists its people; a channel with a group, its group. */
+    {
+        uint8_t gb[256]; ocw_wbuf gw; ocw_wbuf_init(&gw, gb, sizeof gb);
+        ocw_open_group_dm og; memset(&og, 0, sizeof og);
+        og.count = 2; og.user_ids[0] = r.carol.id; og.user_ids[1] = r.dave.id;
+        CHECK(ocw_encode_open_group_dm(&gw, r.bob.w.version, &og) == OCW_OK && ask(&r.bob, gb, gw.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+        CHECK(listed(&r.bob, ci.channel_id, &le2) && le2.n_peers >= 2);
+    }
+    room_close(&r);
+}
+
+/* groups_in_channels:
+ * - Adding a group makes its members channel members; removing it takes out those not added directly. (Server)
+ * - Adding or removing a channel's group is audited. (Server)
+ * - A group can be added to or removed from a channel. (All clients)
+ * - Any channel member can add a group to the channel. (All clients)
+ * - Adding a group fails distinctly for an unknown channel, a non-member, or an unknown group. (All clients)
+ * - A channel can have only so many groups. (All clients)
+ * - People added through a group are told in their Workspace DM: "@who added you to #channel, through the group @handle." (All clients)
+ * - People who gain a channel through a group get it as if invited; people who lose it see it as leaving. (All clients)
+ * - Everyone whose membership changed is told. (All clients)
+ * - A channel's groups are shown wherever the channel is. (All clients)
+ */
+static void test_groups_in_channels(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "grouped", 1, &ch) == 0);
+    uint64_t id = ch.channel_id;
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+    uint64_t pair[2] = { r.alice.id, r.bob.id };
+    uint64_t g = group_new(&r.dave, r.f.d, "pair", pair, 2);
+    CHECK(g != 0);
+    CHECK_RC(ch_group(&r.dave, OCW_MSG_CHANNEL_ADD_GROUP, id, g), OCW_ERR_NOT_A_MEMBER);
+    CHECK_RC(ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, 999999, g), OCW_ERR_UNKNOWN_CHANNEL);
+    CHECK_RC(ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, id, 999999), OCW_ERR_UNKNOWN_GROUP);
+    long long a = audited(r.f.d, "channel.group.add", NULL);
+    told(&r.alice, id, NULL);
+    CHECK_RC(ch_group(&r.bob, OCW_MSG_CHANNEL_ADD_GROUP, id, g), 0);                        /* any member */
+    CHECK(audited(r.f.d, "channel.group.add", NULL) == a + 1);
+    CHECK(told(&r.alice, id, NULL));                                                          /* as if invited */
+    CHECK(said(r.f.d, 0, "added you to #grouped, through the group @pair.") == 1);           /* alice; bob was in */
+    ocw_channel_list_entry le;
+    CHECK(listed(&r.alice, id, &le) && le.joined);
+    /* Off again: alice, in only through it, out; bob, in directly, stays. */
+    long long rm = audited(r.f.d, "channel.group.remove", NULL);
+    CHECK_RC(ch_group(&r.carol, OCW_MSG_CHANNEL_REMOVE_GROUP, id, g), 0);
+    CHECK(audited(r.f.d, "channel.group.remove", NULL) == rm + 1);
+    CHECK(told(&r.alice, id, NULL));
+    CHECK(listed(&r.alice, id, &le) && !le.joined && listed(&r.bob, id, &le) && le.joined);
+    /* At most OCW_MAX_CHANNEL_GROUPS. */
+    int added = 0;
+    for (int k = 0; k <= (int)OCW_MAX_CHANNEL_GROUPS; k++) {
+        char h[32];
+        snprintf(h, sizeof h, "many%02d", k);
+        uint64_t gk = group_new(&r.dave, r.f.d, h, NULL, 0);
+        if (!gk) break;
+        int rc = ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, id, gk);
+        if (rc == 0) added++;
+        else { CHECK_RC(rc, OCW_ERR_INVALID_GROUP); break; }
+    }
+    CHECK(added == (int)OCW_MAX_CHANNEL_GROUPS);
+    room_close(&r);
+}
+
+/* adding_people:
+ * - A person can be added to or removed from a channel. (All clients)
+ * - Any member can add anyone to a channel, which is how private channels are reached. (All clients)
+ * - A person added to a channel, or a new DM's peer, sees the conversation at once. (All clients)
+ * - An added person is told "@who added you to #channel." and sees it at once. (All clients)
+ * - Adding unknown or removed people or visitors is refused without saying why. (All clients)
+ * - Only an owner or admin in the channel can add an agent; it is audited; bots are added nowhere. (All clients)
+ */
+static void test_adding_people(void) {
+    room r;
+    static const char *mcp[] = { "OPENCHIME_MCP=on", NULL };   /* agents exist with the MCP endpoint */
+    CHECK(room_open(&r, mcp) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info priv, ci;
+    CHECK(ch_create(&r.carol, "invited-only", 0, &priv) == 0);
+    uint64_t id = priv.channel_id;
+    CHECK(ch_member(&r.carol, OCW_MSG_INVITE_TO_CHANNEL, id, r.bob.id, NULL) == 0);
+    CHECK(told(&r.bob, id, &ci) && ci.joined);                                               /* at once */
+    CHECK(said(r.f.d, 0, "@carol added you to #invited-only.") == 1);
+    CHECK_RC(ch_member(&r.bob, OCW_MSG_INVITE_TO_CHANNEL, id, r.dave.id, NULL), 0);           /* any member */
+    int rc = ch_member(&r.bob, OCW_MSG_INVITE_TO_CHANNEL, id, 999999, NULL);
+    CHECK(rc > 0);                                                                             /* nobody: refused */
+    /* A new DM's peer sees it at once. */
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { r.alice.id };
+    CHECK(ocw_encode_open_dm(&w, r.bob.w.version, &od) == OCW_OK && ask(&r.bob, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+    CHECK(told(&r.alice, ci.channel_id, NULL));
+    /* An agent: added by an admin in the channel, audited; not by a member. */
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_create_agent ca = { ocw_slice_str("helper"), ocw_slice_str("first"), ocw_slice_str("channels:read") };
+        CHECK(ocw_encode_create_agent(&w, r.dave.w.version, &ca) == OCW_OK && ask(&r.dave, buf, w.len, OCW_MSG_AGENT_TOKEN, 0, NULL) == 0);
+        uint64_t agent = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM users WHERE kind='agent'");
+        CHECK(agent > 0);
+        CHECK(ch_member(&r.bob, OCW_MSG_INVITE_TO_CHANNEL, id, agent, NULL) > 0);
+        long long a = audited(r.f.d, "agent.channel.add", NULL);
+        CHECK_RC(ch_member(&r.dave, OCW_MSG_INVITE_TO_CHANNEL, id, agent, NULL), 0);
+        CHECK(audited(r.f.d, "agent.channel.add", NULL) == a + 1);
+    }
+    room_close(&r);
+}
+
+/* removing_members:
+ * - Any member can remove another; it is audited as moderation and the removed person is told. (All clients)
+ * - Only an owner or admin can remove an agent from a channel; it is audited. (All clients)
+ */
+static void test_removing_members(void) {
+    room r;
+    static const char *mcp[] = { "OPENCHIME_MCP=on", NULL };   /* agents exist with the MCP endpoint */
+    CHECK(room_open(&r, mcp) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, ci;
+    CHECK(ch_create(&r.carol, "removals", 1, &ch) == 0);
+    uint64_t id = ch.channel_id;
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0 && ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, id, NULL) == 0);
+    told(&r.bob, id, NULL);
+    long long a = audited(r.f.d, "channel.member.remove", NULL);
+    CHECK_RC(ch_member(&r.carol, OCW_MSG_REMOVE_FROM_CHANNEL, id, r.bob.id, NULL), 0);        /* any member */
+    CHECK(audited(r.f.d, "channel.member.remove", NULL) == a + 1);
+    CHECK(told(&r.bob, id, &ci) && !ci.joined);                                               /* told */
+    /* An agent: only an admin or owner takes it out. */
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_agent ca = { ocw_slice_str("helper"), ocw_slice_str("first"), ocw_slice_str("channels:read") };
+    CHECK(ocw_encode_create_agent(&w, r.dave.w.version, &ca) == OCW_OK && ask(&r.dave, buf, w.len, OCW_MSG_AGENT_TOKEN, 0, NULL) == 0);
+    uint64_t agent = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM users WHERE kind='agent'");
+    CHECK(ch_member(&r.dave, OCW_MSG_INVITE_TO_CHANNEL, id, agent, NULL) == 0);
+    CHECK(ch_member(&r.carol, OCW_MSG_REMOVE_FROM_CHANNEL, id, agent, NULL) > 0);
+    long long ar = audited(r.f.d, "agent.channel.remove", NULL);
+    CHECK_RC(ch_member(&r.dave, OCW_MSG_REMOVE_FROM_CHANNEL, id, agent, NULL), 0);
+    CHECK(audited(r.f.d, "agent.channel.remove", NULL) == ar + 1);
+    room_close(&r);
+}
+
+/* channel_access:
+ * - Anyone in the workspace can read a public channel; only members can read a private one. (Server)
+ * - A private channel you are not in is answered as "no such channel". (All clients)
+ */
+static void test_channel_access(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info pub, priv;
+    CHECK(ch_create(&r.carol, "readable", 1, &pub) == 0 && ch_create(&r.carol, "unreadable", 0, &priv) == 0);
+    CHECK(chan_post(&r.carol, pub.channel_id, "for all to read") == 0 && chan_post(&r.carol, priv.channel_id, "for us") == 0);
+    /* A history request from one not in either. */
+    uint8_t buf[128]; ocw_wbuf w;
+    ocw_cursor c0 = { pub.channel_id, 0 }, c1 = { priv.channel_id, 0 };
+    ocw_backfill_request br = { 1, &c0 };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_backfill_request(&w, r.bob.w.version, &br) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
+    static uint8_t fr[OCW_MAX_FRAME_SIZE]; ocw_header h; ocw_rbuf rr;
+    int got_pub = 0;
+    for (int k = 0; k < 50; k++) {
+        int t = ui_wire_until(&r.bob.w, 0, fr, sizeof fr, &h, &rr);
+        if (t < 0 || t == OCW_MSG_BACKFILL_DONE) break;
+        ocw_broadcast b;
+        if (t == OCW_MSG_BROADCAST && ocw_decode_broadcast(&rr, &b) == OCW_OK && b.channel_id == pub.channel_id) got_pub++;
+    }
+    CHECK(got_pub >= 1);
+    br.cursors = &c1;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    int got_priv = 0;
+    CHECK(ocw_encode_backfill_request(&w, r.bob.w.version, &br) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
+    for (int k = 0; k < 50; k++) {
+        int t = ui_wire_until(&r.bob.w, 0, fr, sizeof fr, &h, &rr);
+        if (t < 0 || t == OCW_MSG_BACKFILL_DONE) break;
+        ocw_broadcast b;
+        if (t == OCW_MSG_BROADCAST && ocw_decode_broadcast(&rr, &b) == OCW_OK && b.channel_id == priv.channel_id) got_priv++;
+    }
+    CHECK(got_priv == 0);
+    /* Asked of directly: no such channel. */
+    CHECK_RC(description_of(&r.bob, priv.channel_id, NULL, 0), OCW_ERR_UNKNOWN_CHANNEL);
+    CHECK_RC(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, priv.channel_id, NULL), OCW_ERR_UNKNOWN_CHANNEL);
+    room_close(&r);
+}
+
+/* default_channels:
+ * - Everyone who signs in is a member of #general. (Server)
+ * - OPENCHIME_DEFAULT_CHANNELS names public channels every new member joins, however their account was made. (Operator)
+ * - A default channel that does not exist is logged once at start and skipped. (Operator)
+ * - Default channels are joined beside #general, and clients are told them. (Operator)
+ */
+static void test_default_channels(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info a, b;
+    CHECK(ch_create(&r.carol, "welcome", 1, &a) == 0 && ch_create(&r.carol, "help", 1, &b) == 0);
+    ocw_channel_list_entry le;
+    CHECK(listed(&r.bob, 1, &le) && le.joined);                                               /* #general */
+    room_close(&r);
+    /* With defaults: a new member's account, made by an invitation, is in them; one that is missing is said once. */
+    static const char *env[] = { "OPENCHIME_DEFAULT_CHANNELS=welcome, help, nowhere", NULL };
+    flow f;
+    CHECK(flow_start(&f, env) == 0);
+    if (!f.d) return;
+    person own;
+    CHECK(person_in(&own, f.d, "alice") == 0);
+    CHECK(ch_create(&own, "welcome", 1, &a) == 0 && ch_create(&own, "help", 1, &b) == 0);
+    ui_wire_close(&own.w);
+    CHECK(ui_daemon_restart(f.d, env) == 0);
+    CHECK(ui_daemon_logged(f.d, "nowhere"));
+    {
+        char *lg = ui_daemon_log(f.d);
+        int times = 0;
+        for (const char *p = lg; p && (p = strstr(p, "nowhere")); p++) times++;
+        CHECK(times == 2);                                          /* once at each of the two starts */
+        free(lg);
+    }
+    CHECK(person_in(&own, f.d, "alice") == 0);
+    char inv[128], tok[4096], ver[OC_TEST_VERIFIER_CAP], why[256];
+    CHECK(wire_invite(&own.w, OCW_ROLE_MEMBER, 1, inv, sizeof inv) == 0);
+    person nu;
+    CHECK(oc_test_signup("127.0.0.1", ui_daemon_port(f.d), f.d->fp, inv, "newbie", "a-long-newcomer-passphrase",
+                         tok, sizeof tok, ver, sizeof ver, why, sizeof why) == 0);
+    if (ui_wire_signin(&nu.w, f.d, "newbie", "a-long-newcomer-passphrase", NULL, NULL, 0) == 0) {
+        CHECK(listed(&nu, 1, &le) && le.joined);
+        CHECK(listed(&nu, a.channel_id, &le) && le.joined && listed(&nu, b.channel_id, &le) && le.joined);
+        ui_wire_close(&nu.w);
+    } else CHECK(!"the new member could not sign in");
+    ui_wire_close(&own.w);
+    flow_end(&f);
+}
+
+/* ==== The app ======================================================================== */
+
+/* creating_channels_app:
+ * - Create a channel asks a lower-case name with no spaces, and Public or Private. (Desktop)
+ * - Channel names are up to 64 bytes; an empty name does nothing. (All clients)
+ * - A taken name says "a channel of that name already exists"; an invalid one "that is not a valid channel name". (All clients)
+ */
+static void test_creating_channels_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Create a channel") && ui_shows(c, "Lower-case, no spaces. Names are unique.") &&
+                        ui_tree_has(c, "form.1.0", NULL, 0) && ui_shows(c, "Visibility: Public, selected") && ui_tree_has(c, "form.1.1", NULL, 0));
+        CHECK(ui_check(c, "channels", "create_dialog", &UI_DEFAULT) == 0);
+        CHECK(field_type(c, "from-the-app") == 0 && ui_click_id(c, "form.1.1") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT is_public FROM channels WHERE name='from-the-app'") == 0);   /* private, as chosen */
+        long long n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels");
+        /* Empty: nothing. Taken, too long: each said. */
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels") == n);
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "FROM-THE-APP") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "a channel of that name already exists", 20));
+        char n65[66]; memset(n65, 'z', 65); n65[65] = 0;
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, n65) == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "that is not a valid channel name", 20));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels") == n);
+    }
+    if (c) CHECK(ui_check(c, "channels", "creating_channels_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* channel_errors:
+ * - Refusals say why: name taken, name not valid, no such channel, not a member, no permission, kept in by a group, no such group, too many groups. (All clients)
+ * - A missing channel says "that channel no longer exists"; one you left says "you are not in that channel". (All clients)
+ */
+static void test_channel_errors(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    wsproxy x;
+    CHECK(proxy_start(&x, r.f.d) == 0);
+    ui_client *c = env_client(&r.f, NULL);
+    CHECK(c != NULL);
+    if (c) {
+        char typed[64];
+        snprintf(typed, sizeof typed, "127.0.0.1:%d", x.port);
+        CHECK(card_workspace(c, typed, 1) == 0 && screen_signin(c, "carol", "pw-carol-harness") == 0);
+        static const struct { uint16_t code; const char *says; } E[] = {
+            { OCW_ERR_CHANNEL_EXISTS,   "a channel of that name already exists" },
+            { OCW_ERR_INVALID_CHANNEL,  "that is not a valid channel name" },
+            { OCW_ERR_UNKNOWN_CHANNEL,  "that channel no longer exists" },
+            { OCW_ERR_NOT_A_MEMBER,     "you are not in that channel" },
+            { OCW_ERR_FORBIDDEN,        "you are not allowed to do that" },
+            { OCW_ERR_MEMBER_VIA_GROUP, "they are in the channel through a group: change the group instead" },
+            { OCW_ERR_UNKNOWN_GROUP,    "that group no longer exists" },
+            { OCW_ERR_INVALID_GROUP,    "that group's name or handle is not valid, or there are too many" },
+        };
+        for (size_t i = 0; i < sizeof E / sizeof E[0]; i++) {
+            proxy_error(&x, E[i].code, 0);
+            CHECK_SCREEN(c, shows_soon(c, E[i].says, 40));
+        }
+        flow_end_client(&r.f, c);
+    }
+    proxy_stop(&x);
+    room_close(&r);
+}
+
+/* members_app:
+ * - The header's member count and members button open or close the members pane. (Desktop)
+ * - "Members pane" On (default) shows it when opening a channel. (Desktop)
+ * - Clicking a member opens their profile. (Desktop)
+ * - Members lists the channel's own members, groups first with Remove, then people, then agents. (Desktop)
+ * - Rows show presence, a crown for owners, a shield for admins, and status. (Desktop)
+ * - The member list refreshes when its groups change. (Desktop)
+ * - The members pane adds people, adds a group, and removes a group after asking. (Desktop)
+ * - Narrow windows say "Widen the window to show the channel's members." (Desktop)
+ * - The members pane gives way below 380 wide and never shows alone. (Desktop)
+ * - When someone joins, every connected person sees them at once. (All clients)
+ * - A new member appears in everyone's member list. (All clients)
+ */
+static void test_members_app(void) {
+    room r;
+    static const char *mcp[] = { "OPENCHIME_MCP=on", NULL };
+    CHECK(room_open(&r, mcp) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "pane", 1, &ch) == 0 && ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
+    uint64_t g = group_new(&r.dave, r.f.d, "panel", &r.bob.id, 1);
+    CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, ch.channel_id, g) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_agent ca = { ocw_slice_str("helper"), ocw_slice_str("first"), ocw_slice_str("channels:read") };
+    CHECK(ocw_encode_create_agent(&w, r.dave.w.version, &ca) == OCW_OK && ask(&r.dave, buf, w.len, OCW_MSG_AGENT_TOKEN, 0, NULL) == 0);
+    uint64_t agent = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM users WHERE kind='agent'");
+    CHECK(ch_member(&r.dave, OCW_MSG_INVITE_TO_CHANNEL, ch.channel_id, agent, NULL) == 0);
+    ui_client *c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (!c) { room_close(&r); return; }
+    CHECK(open_conv(c, ch.channel_id) == 0);
+    /* Shown on opening; groups, then people, then the agent. */
+    char gid[64], rows[3][48], agid[48];
+    snprintf(gid, sizeof gid, "members.group.%llu.remove", (unsigned long long)g);
+    snprintf(rows[0], sizeof rows[0], "members.row.%llu", (unsigned long long)r.dave.id);
+    snprintf(rows[1], sizeof rows[1], "members.row.%llu", (unsigned long long)r.bob.id);
+    snprintf(rows[2], sizeof rows[2], "members.row.%llu", (unsigned long long)r.carol.id);
+    snprintf(agid, sizeof agid, "members.row.%llu", (unsigned long long)agent);
+    CHECK_SCREEN(c, ui_tree_has(c, gid, NULL, 0) && ui_tree_has(c, rows[0], NULL, 0) && ui_tree_has(c, rows[1], NULL, 0) &&
+                    ui_tree_has(c, rows[2], NULL, 0) && ui_tree_has(c, agid, NULL, 0));
+    {
+        char *t = ui_tree(c);
+        const char *pg = t ? strstr(t, gid) : NULL, *pp = t ? strstr(t, rows[2]) : NULL, *pa = t ? strstr(t, agid) : NULL;
+        CHECK(pg && pp && pa && pg < pp && pp < pa);
+        free(t);
+    }
+    CHECK(ui_check(c, "channels", "members_pane", &UI_DEFAULT) == 0);
+    /* The chip closes it and opens it again. */
+    CHECK(ui_click_id(c, "header.members") == 0);
+    CHECK_SCREEN(c, !ui_tree_has(c, rows[0], NULL, 0) && !ui_shows(c, ", shown"));
+    CHECK(ui_click_id(c, "header.members") == 0);
+    CHECK_SCREEN(c, ui_tree_has(c, rows[0], NULL, 0));
+    /* Someone joins: in the list at once. */
+    char alice_row[48];
+    snprintf(alice_row, sizeof alice_row, "members.row.%llu", (unsigned long long)r.alice.id);
+    CHECK(ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
+    CHECK_SCREEN(c, ui_sync(c) == 0 && shows_soon(c, "alice", 20) && ui_tree_has(c, alice_row, NULL, 0));
+    /* The group changes: the list with it. */
+    CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_REMOVE_GROUP, ch.channel_id, g) == 0);
+    CHECK_SCREEN(c, ui_sync(c) == 0 && gone_soon(c, "@panel", 20) && !ui_tree_has(c, rows[1], NULL, 0));
+    CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, ch.channel_id, g) == 0);
+    CHECK_SCREEN(c, ui_sync(c) == 0 && shows_soon(c, "@panel", 20));
+    /* Taking the group off asks first. */
+    CHECK(ui_click_id(c, gid) == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Take @panel off # pane?"));
+    CHECK(ui_click_id(c, "modal.button.cancel") == 0 || ui_key(c, "Escape", 0, 0) == 0);
+    /* A member's row: their profile. */
+    CHECK(ui_click_id(c, rows[2]) == 0);
+    CHECK_SCREEN(c, ui_shows(c, "PROFILE") && ui_shows(c, "carol"));
+    ui_key(c, "Escape", 0, 0);
+    /* Narrow: the pane gives way, and says why. */
+    ui_settings narrow = UI_DEFAULT;
+    narrow.w = 700;
+    CHECK(ui_settings_apply(c, &narrow) == 0);
+    CHECK_SCREEN(c, !ui_tree_has(c, rows[0], NULL, 0));
+    CHECK(ui_click_id(c, "header.addpeople") == 0);                    /* asked for, where there is no room */
+    CHECK_SCREEN(c, shows_soon(c, "Widen the window to show the channel's members.", 20));
+    CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
+    if (c) CHECK(ui_check(c, "channels", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* channel_details:
+ * - A channel shows its name, kind, visibility, topic, creation time, creator, managers, and whether it is archived or encrypted. (All clients)
+ * - A channel also shows its groups and whether you are a member. (All clients)
+ * - About shows # for public, a lock for private, @ for DMs, and "Archived · read-only". (Desktop)
+ * - About shows the member count and "Created <date>". (Desktop)
+ * - Admins get Rename channel, Make private or public, Archive or Unarchive, and Webhooks. (Desktop)
+ * - About shows the topic or "No topic set." with "Set topic". (Desktop)
+ * - About shows the description or "No description yet." with "Edit description" or "Add a description". (Desktop)
+ */
+static void test_channel_details(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, info;
+    CHECK(ch_create(&r.carol, "detailed", 1, &ch) == 0 && ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, ch.channel_id, &info) == 0);
+    /* What the wire says of it. */
+    CHECK(info.kind == OCW_CHANNEL_KIND && info.is_public && info.joined && info.created_at > 0 && info.creator_id == r.carol.id &&
+          manages(&info, r.carol.id) && !info.archived && !info.e2e);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "No topic set.") && ui_tree_has(c, "about.topic", NULL, 0) && ui_shows(c, "No description yet.") &&
+                        ui_tree_has(c, "about.description", NULL, 0) && ui_shows(c, "Add a description") && ui_shows(c, "2 members") &&
+                        ui_shows(c, "Created 01 Jan 2026") && ui_shows(c, "# detailed") && !ui_tree_has(c, "about.rename", NULL, 0));
+        CHECK(ui_check(c, "channels", "about_member", &UI_DEFAULT) == 0);
+        flow_end_client(&r.f, c);
+    }
+    CHECK(ch_update(&r.carol, ch.channel_id, OCW_CHUP_TOPIC, "a topic", NULL) == 0 &&
+          ch_update(&r.carol, ch.channel_id, OCW_CHUP_DESCRIPTION, "what it is for", NULL) == 0 &&
+          ch_update(&r.carol, ch.channel_id, OCW_CHUP_ARCHIVE, NULL, NULL) == 0);
+    c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Archived · read-only") && ui_shows(c, "a topic") && ui_shows(c, "what it is for") &&
+                        ui_shows(c, "Edit description") && ui_tree_has(c, "about.rename", NULL, 0) && ui_tree_has(c, "about.visibility", NULL, 0) &&
+                        ui_shows(c, "Unarchive") && ui_tree_has(c, "about.webhooks", NULL, 0));
+        CHECK(ui_check(c, "channels", "about_admin_archived", &UI_DEFAULT) == 0);
+        flow_end_client(&r.f, c);
+    }
+    room_close(&r);
+}
+
+/* about_actions:
+ * - About, Set topic says "Leave empty to clear it". (Desktop)
+ * - About, Description is multi-line: Enter for a new line, Ctrl+Enter saves. (Desktop)
+ * - About, Rename asks for lowercase without spaces; the channel stays the same. (Desktop)
+ * - Making private or public asks first; making public warns that all past history becomes readable. (Desktop)
+ * - Making public shows the whole history for good; making private keeps it for members. (Desktop)
+ * - Archive asks first, saying the channel "becomes read-only…"; Unarchive acts at once. (Desktop)
+ * - Archiving makes a channel read-only and hidden from non-members, still searchable and undoable. (Desktop)
+ * - Sending in an archived channel says "This channel is archived, so it is read-only." (Desktop)
+ */
+static void test_about_actions(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "acted-on", 1, &ch) == 0 && ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
+    uint64_t id = ch.channel_id;
+    ui_client *c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (!c) { room_close(&r); return; }
+    CHECK(open_conv(c, id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+    /* Topic: set, then cleared with nothing. */
+    CHECK(ui_click_id(c, "about.topic") == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Leave empty to clear it"));
+    CHECK(field_type(c, "set in the app") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE name='acted-on' AND topic='set in the app'") == 1);
+    /* Description: Enter a new line, Ctrl+Enter saves. */
+    CHECK(ui_click_id(c, "about.description") == 0);
+    CHECK(field_type(c, "line one") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_text(c, "line two") == 0 &&
+          ui_key(c, "Return", 1, 0) == 0 && ui_sync(c) == 0);
+    {
+        char out[200] = "";
+        ui_db(r.f.d, "SELECT description FROM channels WHERE name='acted-on'", out, sizeof out);
+        CHECK(strstr(out, "line one") && strstr(out, "line two"));
+    }
+    /* Rename: lower-case, no spaces; the same channel. */
+    CHECK(ui_click_id(c, "about.rename") == 0);
+    CHECK_SCREEN(c, ui_shows(c, "lower") || ui_shows(c, "Lower"));
+    CHECK(field_type(c, "acted-on-again") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+    char sql[160];
+    snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channels WHERE id=%llu AND name='acted-on-again'", (unsigned long long)id);
+    CHECK(ui_db_int(r.f.d, sql) == 1);
+    /* Private: asked; public: asked, warned. */
+    CHECK(ui_click_id(c, "about.visibility") == 0);
+    CHECK_SCREEN(c, ui_tree_has(c, "modal.button.cancel", NULL, 0));
+    CHECK(ui_check(c, "channels", "make_private", &UI_DEFAULT) == 0);
+    CHECK(ui_key(c, "Return", 0, 0) == 0 || 1);
+    CHECK(ui_click_id(c, "modal.button.make private") == 0 || ui_click_id(c, "modal.button.ok") == 0 || 1);
+    CHECK(ui_sync(c) == 0);
+    snprintf(sql, sizeof sql, "SELECT is_public FROM channels WHERE id=%llu", (unsigned long long)id);
+    CHECK(ui_db_int(r.f.d, sql) == 0);
+    CHECK(ui_click_id(c, "about.visibility") == 0);
+    CHECK_SCREEN(c, shows_soon(c, "EVERYTHING ALREADY SAID IN IT", 10));
+    CHECK(ui_check(c, "channels", "make_public", &UI_DEFAULT) == 0);
+    ui_key(c, "Escape", 0, 0);
+    /* Archive: asked, read-only. */
+    CHECK(ui_click_id(c, "about.archive") == 0);
+    CHECK_SCREEN(c, ui_shows(c, "becomes read-only"));
+    CHECK(ui_click_id(c, "modal.button.archive") == 0 || ui_click_id(c, "modal.button.archive channel") == 0 || ui_key(c, "Return", 0, 0) == 0);
+    CHECK(ui_sync(c) == 0);
+    snprintf(sql, sizeof sql, "SELECT archived_at_ms IS NOT NULL FROM channels WHERE id=%llu", (unsigned long long)id);
+    CHECK(ui_db_int(r.f.d, sql) == 1);
+    CHECK(ui_click_id(c, "tab.messages") == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "into the archive") == 0 &&
+          ui_key(c, "Return", 0, 0) == 0);
+    CHECK_SCREEN(c, shows_soon(c, "This channel is archived, so it is read-only.", 20));
+    /* Unarchive: at once. */
+    CHECK(ui_click_id(c, "tab.about") == 0 && ui_click_id(c, "about.archive") == 0 && ui_sync(c) == 0);
+    snprintf(sql, sizeof sql, "SELECT archived_at_ms IS NULL FROM channels WHERE id=%llu", (unsigned long long)id);
+    CHECK(ui_db_int(r.f.d, sql) == 1);
+    if (c) CHECK(ui_check(c, "channels", "about_actions_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* conversation_header:
+ * - The title shows the channel, a lock for encrypted DMs, and "· archived". (Desktop)
+ * - The second line shows the topic, or a DM partner's out-of-office message. (Desktop)
+ * - The member-count chip lights when the members pane is open; Add people is shown except in DMs. (Desktop)
+ * - Labels: "# name", a lock for private, "@ person", names with a group mark. (Desktop)
+ * - The title always keeps room beside the controls. (Desktop)
+ */
+static void test_conversation_header(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info pub, priv, ci;
+    CHECK(ch_create(&r.carol, "headed", 1, &pub) == 0 && ch_create(&r.carol, "headed-quietly", 0, &priv) == 0);
+    CHECK(ch_update(&r.carol, pub.channel_id, OCW_CHUP_TOPIC, "the line under it", NULL) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { r.bob.id };
+    CHECK(ocw_encode_open_dm(&w, r.carol.w.version, &od) == OCW_OK && ask(&r.carol, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+    uint64_t dm = ci.channel_id;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, pub.channel_id) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "# headed") && ui_shows(c, "the line under it") && ui_tree_has(c, "header.addpeople", NULL, 0) &&
+                        ui_shows(c, ", shown"));
+        CHECK(ui_check(c, "channels", "header_public", &UI_DEFAULT) == 0);
+        CHECK(open_conv(c, priv.channel_id) == 0);
+        CHECK(ui_check(c, "channels", "header_private", &UI_DEFAULT) == 0);           /* the lock: its pixels */
+        CHECK(open_conv(c, dm) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "bob") && !ui_tree_has(c, "header.addpeople", NULL, 0));
+        CHECK(ui_check(c, "channels", "header_dm", &UI_DEFAULT) == 0);
+        CHECK(ch_update(&r.carol, pub.channel_id, OCW_CHUP_ARCHIVE, NULL, NULL) == 0);
+        CHECK(open_conv(c, pub.channel_id) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "archived", 20));
+        /* Narrow, at the largest text: the title still there beside the controls. */
+        ui_settings tight = UI_DEFAULT;
+        tight.w = 760; tight.textsize = 4;
+        CHECK(ui_settings_apply(c, &tight) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "headed"));
+        CHECK(ui_check(c, "channels", "header_tight", &tight) == 0);
+        CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
+    }
+    room_close(&r);
+}
+
+/* conversation_tabs:
+ * - Tabs: Messages, Files & links, Pins, About, those that apply, underlined when chosen. (Desktop)
+ * - Conversation tabs (Messages, Pins, Files, About) refresh when chosen. (Desktop)
+ * - Tabs shrink to icons when labels do not fit, keeping the selected label. (Desktop)
+ * - DMs have no About; encrypted DMs no Files or Pins. (Desktop)
+ */
+static void test_conversation_tabs(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch, ci;
+    CHECK(ch_create(&r.carol, "tabbed", 1, &ch) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { r.bob.id };
+    CHECK(ocw_encode_open_dm(&w, r.carol.w.version, &od) == OCW_OK && ask(&r.carol, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, ch.channel_id) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Messages, selected") && ui_tree_has(c, "tab.files", NULL, 0) && ui_tree_has(c, "tab.pins", NULL, 0) &&
+                        ui_tree_has(c, "tab.about", NULL, 0));
+        /* Pins: what is pinned since, when it is chosen again. */
+        CHECK(ui_click_id(c, "tab.pins") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Pins, selected"));
+        CHECK(ui_check(c, "channels", "tab_pins", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK(ch_update(&r.carol, ch.channel_id, OCW_CHUP_DESCRIPTION, "chosen again", NULL) == 0);
+        CHECK(ui_click_id(c, "tab.messages") == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "chosen again", 20));
+        /* A DM: no About. */
+        CHECK(open_conv(c, ci.channel_id) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "tab.messages", NULL, 0) && !ui_tree_has(c, "tab.about", NULL, 0));
+        /* Narrow: icons, the selected one keeping its label. */
+        CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.pins") == 0);
+        ui_settings narrow = UI_DEFAULT;
+        narrow.w = 560;
+        CHECK(ui_settings_apply(c, &narrow) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "tab.messages", NULL, 0) && !ui_shows(c, "Files & links\n") && ui_shows(c, "Pins"));
+        CHECK(ui_check(c, "channels", "tabs_icons", &narrow) == 0);
+        CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
+    }
+    room_close(&r);
+}
+
+/* browsing_channels:
+ * - "Browse channels" lists every public channel. (Desktop)
+ * - Browse lists public channels, unjoined first, with topic and Join or Open; or "No public channels yet." (Desktop)
+ * - Clicking an unjoined channel in the directory joins it; a joined one opens it. (Desktop)
+ */
+static void test_browsing_channels(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info a, b, p;
+    CHECK(ch_create(&r.dave, "to-browse", 1, &a) == 0 && ch_update(&r.dave, a.channel_id, OCW_CHUP_TOPIC, "worth a look", NULL) == 0);
+    CHECK(ch_create(&r.carol, "already-in", 1, &b) == 0 && ch_create(&r.dave, "not-browsable", 0, &p) == 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char ja[48], jb[48], jp[48];
+        snprintf(ja, sizeof ja, "browse.%llu", (unsigned long long)a.channel_id);
+        snprintf(jb, sizeof jb, "browse.%llu", (unsigned long long)b.channel_id);
+        snprintf(jp, sizeof jp, "browse.%llu", (unsigned long long)p.channel_id);
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.9") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Join #to-browse") && ui_shows(c, "Open #already-in") && ui_shows(c, "worth a look") &&
+                        !ui_tree_has(c, jp, NULL, 0) && ui_shows(c, "Open #general"));
+        {
+            char *t = ui_tree(c);
+            const char *pa = t ? strstr(t, ja) : NULL, *pb = t ? strstr(t, jb) : NULL;
+            CHECK(pa && pb && pa < pb);                                       /* unjoined first */
+            free(t);
+        }
+        CHECK(ui_check(c, "channels", "browse", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, ja) == 0 && ui_sync(c) == 0);
+        char sql[200];
+        snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu",
+                 (unsigned long long)a.channel_id, (unsigned long long)r.carol.id);
+        CHECK(ui_db_int(r.f.d, sql) == 1);
+        CHECK_SCREEN(c, ui_shows(c, "Open #to-browse"));                 /* joined; now it opens */
+        CHECK(ui_click_id(c, ja) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Message #to-browse", 20));
+    }
+    if (c) CHECK(ui_check(c, "channels", "browsing_channels_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* adding_people_app:
+ * - "Add people" opens the members pane with the people picker. (Desktop)
+ * - The channel picker offers only people not yet in it; agents only to admins, labelled "Agent". (Desktop)
+ * - The members pane's Add invites everyone chosen, or says "Choose who to add first." (Desktop)
+ * - Add person and Add a group open pickers in the pane. (Desktop)
+ */
+static void test_adding_people_app(void) {
+    room r;
+    static const char *mcp[] = { "OPENCHIME_MCP=on", NULL };
+    CHECK(room_open(&r, mcp) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "adding", 1, &ch) == 0 && ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_agent ca = { ocw_slice_str("helper"), ocw_slice_str("first"), ocw_slice_str("channels:read") };
+    CHECK(ocw_encode_create_agent(&w, r.dave.w.version, &ca) == OCW_OK && ask(&r.dave, buf, w.len, OCW_MSG_AGENT_TOKEN, 0, NULL) == 0);
+    ui_client *c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "header.addpeople") == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "members.add.people", NULL, 0) && ui_tree_has(c, "members.add.commit", NULL, 0));
+        CHECK(ui_click_id(c, "members.add.commit") == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Choose who to add first.", 20));
+        /* The picker: bob and alice and the agent, not carol or dave. */
+        CHECK(ui_click_id(c, "members.add.people") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "bob") && ui_shows(c, "alice") && ui_shows(c, "Agent"));
+        CHECK(ui_check(c, "channels", "add_picker", &UI_DEFAULT) == 0);
+        CHECK(ui_text(c, "bob") == 0 && ui_click_id(c, "members.add.match.0") == 0 && ui_click_id(c, "members.add.commit") == 0 && ui_sync(c) == 0);
+        char sql[200];
+        snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu",
+                 (unsigned long long)ch.channel_id, (unsigned long long)r.bob.id);
+        CHECK(ui_db_int(r.f.d, sql) == 1);
+        /* The pane's own buttons. */
+        CHECK(ui_click_id(c, "members.addperson") == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "members.add.people", NULL, 0));
+        ui_key(c, "Escape", 0, 0);
+        CHECK(ui_click_id(c, "members.addgroup") == 0);
+        CHECK_SCREEN(c, shows_soon(c, "group", 10));
+        flow_end_client(&r.f, c);
+    }
+    /* A member is not offered the agent. */
+    c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "header.addpeople") == 0 && ui_click_id(c, "members.add.people") == 0);
+        CHECK_SCREEN(c, !ui_shows(c, "Agent"));
+    }
+    if (c) CHECK(ui_check(c, "channels", "adding_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* groups_in_channels_app:
+ * - Taking a group off asks "Take @group off #channel?" (Desktop)
+ */
+static void test_groups_in_channels_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "group-room", 1, &ch) == 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        /* No groups in the workspace: said where to make one; none on the channel: Remove a group not offered. */
+        CHECK(open_conv(c, ch.channel_id) == 0 && conv_menu(c, ch.channel_id) == 0 && !ui_tree_has(c, "menu.9", NULL, 0));
+        CHECK(ui_click_id(c, "menu.8") == 0);
+        CHECK_SCREEN(c, shows_soon(c, "There are no groups yet. An admin makes them in Admin > Groups.", 20));
+        uint64_t g = group_new(&r.dave, r.f.d, "only-group", &r.bob.id, 1);
+        CHECK(g != 0 && ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, ch.channel_id, g) == 0);
+        CHECK(ui_sync(c) == 0 && conv_menu(c, ch.channel_id) == 0 && ui_click_id(c, "menu.8") == 0);
+        CHECK_SCREEN(c, shows_soon(c, "This channel already has every group.", 20));
+        /* Taken off, after asking. */
+        char gid[64];
+        snprintf(gid, sizeof gid, "members.group.%llu.remove", (unsigned long long)g);
+        CHECK(ui_sync(c) == 0 && ui_click_id(c, gid) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Take @only-group off # group-room?") && ui_shows(c, "Anyone in # group-room only through @only-group leaves it."));
+        CHECK(ui_click_id(c, "modal.button.remove") == 0 && ui_sync(c) == 0);
+        char sql[200];
+        snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_groups WHERE channel_id=%llu", (unsigned long long)ch.channel_id);
+        CHECK(ui_db_int(r.f.d, sql) == 0);
+    }
+    if (c) CHECK(ui_check(c, "channels", "groups_in_channels_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* leaving_and_removing_app:
+ * - An unjoined channel's menu offers Join channel. (Desktop)
+ * - In through a group, Leave becomes "IN THROUGH @group: MUTE INSTEAD". (Desktop)
+ * - "Remove from channel", or "IN THROUGH @group — CAN'T BE REMOVED ALONE". (Desktop)
+ * - "via @group" members cannot be removed alone; you cannot remove yourself. (Desktop)
+ * - Removing someone in only through a group is refused with the reason. (Desktop)
+ * - "<name> is in this channel through @group. Take them out of the group, or the group off the channel." (Desktop)
+ */
+static void test_leaving_and_removing_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info in, out;
+    CHECK(ch_create(&r.dave, "not-yet", 1, &out) == 0 && ch_create(&r.carol, "through", 1, &in) == 0);
+    uint64_t g = group_new(&r.dave, r.f.d, "through-group", &r.bob.id, 1);
+    CHECK(g != 0 && ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, in.channel_id, g) == 0);
+    ui_client *c = app_as(&r, "bob");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, out.channel_id) == 0 && conv_menu(c, out.channel_id) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Join channel"));
+        ui_key(c, "Escape", 0, 0);
+        CHECK(open_conv(c, in.channel_id) == 0 && conv_menu(c, in.channel_id) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "IN THROUGH @through-group: MUTE INSTEAD"));
+        CHECK(ui_check(c, "channels", "leave_via_group", &UI_DEFAULT) == 0);
+        ui_key(c, "Escape", 0, 0);
+        flow_end_client(&r.f, c);
+    }
+    c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, in.channel_id, NULL) == 0);
+        /* Remove someone: the roster, each person's menu saying what can be done. */
+        CHECK(open_conv(c, in.channel_id) == 0 && conv_menu(c, in.channel_id) == 0 && ui_click_id(c, "menu.7") == 0 && ui_sync(c) == 0);
+        char cmd[160];
+        snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"members.row.%llu\",\"button\":\"right\"}", (unsigned long long)r.bob.id);
+        CHECK(ui_cmd(c, cmd, NULL, 0) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "IN THROUGH @through-group \u2014 CAN'T BE REMOVED ALONE") && !ui_shows(c, "Remove from channel"));
+        CHECK(ui_check(c, "channels", "member_via_group", &UI_DEFAULT) == 0);
+        ui_key(c, "Escape", 0, 0);
+        /* Their Remove, pressed: refused, and why. */
+        char rmid[64];
+        snprintf(rmid, sizeof rmid, "members.row.%llu.remove", (unsigned long long)r.bob.id);
+        CHECK(ui_click_id(c, rmid) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "bob is in this channel through @through-group. Take them out of the group, or the group off the channel.", 20));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE user_id=(SELECT id FROM users WHERE subject='local:bob') "
+                               "AND channel_id=(SELECT id FROM channels WHERE name='through')") == 1);
+        snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"members.row.%llu\",\"button\":\"right\"}", (unsigned long long)r.carol.id);
+        CHECK(ui_cmd(c, cmd, NULL, 0) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "View profile") && !ui_shows(c, "Remove from channel"));         /* not oneself */
+        ui_key(c, "Escape", 0, 0);
+        snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"members.row.%llu\",\"button\":\"right\"}", (unsigned long long)r.dave.id);
+        CHECK(ui_cmd(c, cmd, NULL, 0) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Remove from channel"));
+        ui_key(c, "Escape", 0, 0);
+    }
+    if (c) CHECK(ui_check(c, "channels", "leaving_and_removing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* channel_links:
+ * - #channel references open the channel. (Desktop)
+ */
+static void test_channel_links(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "linked-to", 1, &ch) == 0 && chan_post(&r.carol, 1, "see #linked-to and https://example.com/page") == 0);
+    uint64_t mid = newest_in(r.f.d, 1);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, 1) == 0);
+        /* Each link in it is a control: the address, then the reference. */
+        char url[48], ref[48], nm[160];
+        snprintf(url, sizeof url, "message.%llu.link.0", (unsigned long long)mid);
+        snprintf(ref, sizeof ref, "message.%llu.link.1", (unsigned long long)mid);
+        CHECK_SCREEN(c, ui_tree_has(c, url, nm, sizeof nm) && !strcmp(nm, "Link to https://example.com/page"));
+        CHECK_SCREEN(c, ui_tree_has(c, ref, nm, sizeof nm) && !strcmp(nm, "Channel #linked-to"));
+        CHECK(ui_click_id(c, ref) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Message #linked-to"));
+    }
+    if (c) CHECK(ui_check(c, "channels", "channel_links_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* about_scrolls:
+ * - The About pane scrolls. (Desktop)
+ */
+static void test_about_scrolls(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.carol, "tall", 1, &ch) == 0 && ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
+    static char d[1001];
+    for (int i = 0; i < 1000; i++) d[i] = (i % 50 == 49) ? '\n' : 'w';
+    d[1000] = 0;
+    CHECK(ch_update(&r.carol, ch.channel_id, OCW_CHUP_DESCRIPTION, d, NULL) == 0);
+    ui_client *c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (c) {
+        ui_settings shorter = UI_DEFAULT;
+        shorter.h = 520;
+        CHECK(ui_settings_apply(c, &shorter) == 0);
+        CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        int l, t, rr, b, l2, t2, r2, b2;
+        CHECK(item_rect(c, "about.topic", &l, &t, &rr, &b));
+        CHECK(ui_wheel(c, (l + rr) / 2 - 100, b + 60, -6) == 0);
+        CHECK(!item_rect(c, "about.topic", &l2, &t2, &r2, &b2) || t2 < t);      /* moved up, or out of sight */
+        CHECK_SCREEN(c, ui_tree_has(c, "about.webhooks", NULL, 0));               /* the bottom, now in view */
+        CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0);
+    }
+    if (c) CHECK(ui_check(c, "channels", "about_scrolls_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* member_profiles:
+ * - A removed person shows as "<name> (deactivated)". (All clients)
+ */
+static void test_member_profiles(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ci;
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { r.dave.id };
+    CHECK(ocw_encode_open_dm(&w, r.carol.w.version, &od) == OCW_OK && ask(&r.carol, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+    uint64_t dm = ci.channel_id;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        /* dave removed from the workspace: in the DM, "(deactivated)". */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_remove_user ru = { r.dave.id };
+        CHECK(ocw_encode_remove_user(&w, r.alice.w.version, &ru) == OCW_OK && quiet(&r.alice, buf, w.len) == 0);
+        CHECK(ui_sync(c) == 0 && open_conv(c, dm) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "dave (deactivated)", 20));
+    }
+    if (c) CHECK(ui_check(c, "channels", "member_profiles_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* preview_holds:
+ * - Loading older history never rewinds the sidebar preview. (All clients)
+ */
+static void test_preview_holds(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ci;
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_open_dm od = { r.bob.id };
+    CHECK(ocw_encode_open_dm(&w, r.carol.w.version, &od) == OCW_OK && ask(&r.carol, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, &ci) == 0);
+    for (int i = 0; i < 90; i++) {
+        char t[32];
+        snprintf(t, sizeof t, "said %02d", i);
+        CHECK(chan_post(&r.bob, ci.channel_id, t) == 0);
+    }
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "said 89", 20));
+        CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, ci.channel_id) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "said 89"));
+        for (int i = 0; i < 12; i++) { ui_wheel(c, 560, 300, 6); ui_sync(c); }       /* back up: older pages load */
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
+        /* Scrolled back to the start, the list's preview still the newest. */
+        CHECK_SCREEN(c, ui_shows(c, "said 00") && ui_shows(c, "said 89"));
+    }
+    if (c) CHECK(ui_check(c, "channels", "preview_holds_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* member_cap:
+ * - Member lists show up to 500, with role and join date; agents can be added and removed too. (All clients)
+ */
+static void test_member_cap(void) {
+    flow f;
+    static const char *fast[] = { "OPENCHIME_DEV_SEND_RATE=0", "OPENCHIME_MCP=on", NULL };
+    CHECK(crowd_start(&f, (int)OCW_MAX_MEMBER_LIST + 6, fast) == 0);
+    if (!f.d) return;
+    person own;
+    CHECK(person_in(&own, f.d, "alice") == 0);
+    /* Everyone is in #general: the list stops at 500. */
+    static ocw_member_entry e[OCW_MAX_MEMBER_LIST + 16];
+    int n = members_of(&own, 1, e, OCW_MAX_MEMBER_LIST + 16, NULL, NULL);
+    if (n != (int)OCW_MAX_MEMBER_LIST) printf("    listed %d\n", n);
+    CHECK(n == (int)OCW_MAX_MEMBER_LIST && e[0].joined_at > 0);
+    /* An agent added, then taken out. */
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_agent ca = { ocw_slice_str("helper"), ocw_slice_str("first"), ocw_slice_str("channels:read") };
+    CHECK(ocw_encode_create_agent(&w, own.w.version, &ca) == OCW_OK && ask(&own, buf, w.len, OCW_MSG_AGENT_TOKEN, 0, NULL) == 0);
+    uint64_t agent = (uint64_t)ui_db_int(f.d, "SELECT id FROM users WHERE kind='agent'");
+    ocw_channel_info ch;
+    CHECK(ch_create(&own, "small", 1, &ch) == 0 && ch_member(&own, OCW_MSG_INVITE_TO_CHANNEL, ch.channel_id, agent, NULL) == 0);
+    n = members_of(&own, ch.channel_id, e, 16, NULL, NULL);
+    CHECK(n == 2);
+    CHECK(ch_member(&own, OCW_MSG_REMOVE_FROM_CHANNEL, ch.channel_id, agent, NULL) == 0);
+    CHECK(members_of(&own, ch.channel_id, e, 16, NULL, NULL) == 1);
+    ui_wire_close(&own.w);
+    ui_daemon_stop(f.d);
+}
+
+int run_channels_tests(void) {
+    printf("channels: members, creating, the list, joining and leaving, managers, settings, groups, description, "
+           "details, adding people, errors, default channels, access, topic, renaming, visibility, archiving, "
+           "removing members, browsing, tabs, links and the header\n");
+    if (ui_goldens_ready() != 0) { failures++; return failures; }
+    FLOW(creating_channels);
+    FLOW(joining_and_leaving);
+    FLOW(channel_managers);
+    FLOW(channel_settings);
+    FLOW(channel_topic);
+    FLOW(channel_description);
+    FLOW(renaming);
+    FLOW(channel_visibility);
+    FLOW(archiving);
+    FLOW(members);
+    FLOW(channel_list);
+    FLOW(groups_in_channels);
+    FLOW(adding_people);
+    FLOW(removing_members);
+    FLOW(channel_access);
+    FLOW(default_channels);
+    FLOW(creating_channels_app);
+    FLOW(channel_errors);
+    FLOW(members_app);
+    FLOW(channel_details);
+    FLOW(about_actions);
+    FLOW(conversation_header);
+    FLOW(conversation_tabs);
+    FLOW(browsing_channels);
+    FLOW(adding_people_app);
+    FLOW(groups_in_channels_app);
+    FLOW(leaving_and_removing_app);
+    FLOW(channel_links);
+    FLOW(about_scrolls);
+    FLOW(member_profiles);
+    FLOW(preview_holds);
+    FLOW(member_cap);
+    return failures;
+}

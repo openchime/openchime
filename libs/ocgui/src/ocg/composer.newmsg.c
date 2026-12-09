@@ -579,6 +579,7 @@ void ocg_composer_draw_newmsg(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         float lw = ocg_draw_text_width(lab, ocg_draw_ui());
         ocg_draw_text(rt, lab, ocg_draw_ui(), ocg_draw_rf(chk.right + OCG_UIS(8), cy0, chk.right + OCG_UIS(8) + lw + 2, cy0 + OCG_UIS(26)), OCG_COL_TEXT);
         g_nm_e2e_r = ocg_draw_rf(chk.left, cy0, chk.right + OCG_UIS(8) + lw, cy0 + OCG_UIS(26));
+        ocg_draw_control("newmsg.e2e", g_nm_e2e ? "End-to-end encrypted, on" : "End-to-end encrypted, off", g_nm_e2e_r);
         ocg_draw_text(rt, "Only your device and the one of theirs that accepts can read it.", ocg_draw_meta(),
                   ocg_draw_rf(g_nm_e2e_r.right + OCG_UIS(14), cy0, tobox.right, cy0 + OCG_UIS(26)), OCG_COL_MUTED);
         toh += OCG_UIS(36);
@@ -632,6 +633,8 @@ void ocg_composer_draw_newmsg(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             float rx = ocg_composer_row_x(edbox.left) + OCG_COMPOSER_PITCH * (float)(e2e ? i - 1 : i);
             ocg_rectf b = ocg_draw_rf(rx, cy, rx + sq, cy + sq);
             *HIT[i] = b;
+            /* Emoji and Mention are published with the pane (access.c); Attach is not, so here. */
+            if (i == 0) ocg_draw_control("newmsg.attach", "Attach a file", b);
             int hot = ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
             if (hot) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
             ocg_draw_lucide(rt, IC[i], ocg_composer_glyph(b),

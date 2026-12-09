@@ -90,14 +90,18 @@ static int sr_look(int y, int m, int d, int *on, void *ctx) {
     return day == g_sr_cal.start || day == g_sr_cal.end ? 2 : 0;
 }
 
+static int g_sr_showing;   /* sr_fields_show is writing the fields */
+
 /* The fields, from the days picked. */
 static void sr_fields_show(void) {
+    g_sr_showing = 1;
     for (int k = 0; k < 2; k++) {
         if (!ocg_field_sr_edit()[k]) continue;
         char t[16];
         oca_summary_day_text(k ? g_sr_cal.end : g_sr_cal.start, t, sizeof t);
         ocg_field_set(ocg_field_sr_edit()[k], t);
     }
+    g_sr_showing = 0;
 }
 
 /* What was typed into the fields, taken as the days picked where it is one. */
@@ -129,7 +133,10 @@ static int sr_key(ocg_field *f, int key, int ctrl, int shift) {
     return 0;
 }
 
-static void sr_changed(ocg_field *f) { (void)f; sr_fields_read(); }
+/* Not while sr_fields_show writes the picked days in: the start written
+ * first would be read with the end not yet written, and the end just picked
+ * cleared (the second pick lost). */
+static void sr_changed(ocg_field *f) { (void)f; if (!g_sr_showing) sr_fields_read(); }
 
 static void sumrange_open(ocg_window *hwnd, uint64_t cid) {
     oca_sumcal_init(&g_sr_cal, (uint64_t)ocg_ui_app_time() * 1000u);
@@ -322,6 +329,7 @@ static float sum_rich(ocg_gfx *rt, const char *s, ocg_fmtw *fmt, float x, float 
                          : ocg_draw_rf(0, 0, 0, 0);
     }
     st_draw(ocg_draw_st(), l, 0, 0, rgb, 1.0f);
+    ocg_draw_drawn_add(s, ocg_draw_rf(x, y, x + w, y + mt.h));   /* readable, as text ocg_draw_text draws is */
     if (ocg_draw_cap_tex()) {
         float sc = ocg_gfx_scale(rt);
         ocg_gfx_rect dst = { x + ocg_draw_cap_dx(), y + ocg_draw_cap_dy(), (float)ocg_draw_cap_w() / sc, (float)ocg_draw_cap_h() / sc };

@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 54** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 55** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
+> made `SYNC` wait for the work done off the writer too, both answered only by
+> a daemon with its test hooks on (§5.16s). Version
 > 54 added `SYNC` and `SYNC_DONE`, a test harness's barrier, answered only by a
 > daemon with its test hooks on (§5.16s). Version
 > 53 appended `channel_id` (u64) to `SEARCH`, after `cursor_rank`: a search
@@ -2071,8 +2074,8 @@ it is three steps:
 2. **`ATTACH_MEDIA_SET`** with `media_kind` `2` (protocol 39). After the kind
    byte come `{ title: str, language: str, text: str }` in place of a video's
    facts: the title (1 to 120 bytes), the language (at most 16 bytes of `a`–`z`,
-   `0`–`9`, `+`, `#`, `-`; empty for plain), and the text's first 64 KiB, for
-   search. Answered `ATTACH_MEDIA_OK`, or `UNKNOWN_ATTACHMENT` as for a video,
+   `0`–`9`, `+`, `#`, `-`; empty for plain), and the text's first 65,535
+   bytes (the most a `str` carries), for search. Answered `ATTACH_MEDIA_OK`, or `UNKNOWN_ATTACHMENT` as for a video,
    `MEDIA_TOO_LARGE` past 1 MiB, and `MEDIA_INVALID` for an upload that is not
    `text/plain`, already sent, untitled, a language outside those characters, or
    text that is not UTF-8.
@@ -3841,7 +3844,7 @@ OpenChime services, or one central did not answer, gets
 **`RELEASE_NOTES_UNAVAILABLE` 3088**; the client then offers the notes page.
 New frames: no version bump.
 
-### 5.16s A test harness's barrier ([TESTING.md](./TESTING.md) §2.2c)
+### 5.16s A test harness's barrier and clock ([TESTING.md](./TESTING.md) §2.2c)
 
 A test that drives a client against a real daemon ends each step on the
 daemon's word that it has finished, never on a time.
@@ -3863,12 +3866,51 @@ next. Work the daemon starts on its own -- the timed sweeps a test runs with
 answered only once it is done. A second `SYNC` before the first is answered
 replaces it: only the later token is answered.
 
-It is answered only by the harness and test builds of the daemon, with their
-test hooks on (`OPENCHIME_DEV_TEST_HOOKS`, off by default, [CONFIG.md](./CONFIG.md)); the
-daemon that ships has no such setting, and to it, as to a daemon with the hooks
-off, `SYNC` is a type it does not know, and refused as one (§8).
-Work done off the writer -- a link's preview, a push to a phone -- is not
-waited for.
+From version 55, `SYNC` also waits for the work done off the writer: a
+transfer, a link's preview, a push to a phone, an export, a rendering, a
+summary, a recording's transcript. The daemon counts each such piece of work
+from when it is handed over until its result is taken in (or it ends with
+none), across all connections, and `SYNC_DONE` follows once the count is zero
+as well. Work that waits for a time on the clock is not counted while it
+waits: the `CLOCK_ADVANCE` that brings its time starts it again.
+
+The daemon's clocks are the harness's too. A harness daemon holds both its
+clocks, the wall clock and the monotonic one, from its start
+(`OPENCHIME_HARNESS_WALL_MS`), so nothing it times moves unless a test moves
+it:
+
+```
+CLOCK_ADVANCE (0x015E), C → S
+  token  u64     non-zero, the test's name for this step
+  ms     u64     how far to move both clocks
+
+CLOCK_ADVANCE_DONE (0x015F), S → C
+  token  u64     as sent
+```
+
+On `CLOCK_ADVANCE` the daemon moves both clocks by `ms`, then at once runs
+every timed sweep whose interval has passed on the moved clock, and none whose
+interval has not, and wakes every thread asleep until a time the clock has now
+passed (the certificate worker, the address report, the invitation fetch, the
+invitation mail, the export, speech, summary and recording workers, the relay
+keys' refresh, the blob cache, the sign-in providers' refresh). It answers
+`CLOCK_ADVANCE_DONE` once each woken thread has looked at the clock again and
+everything that started is done: writer jobs, the work off the writer, and
+the frames they send and fan out, as `SYNC` counts them. A worker whose
+work dials back into the daemon itself -- the certificate worker, which a CA
+validates by connecting to the daemon's own listener -- is not counted, so the
+answer cannot wait on the loop that sends it; a test that needs its result
+follows with a further `SYNC` or `CLOCK_ADVANCE` until it shows. A test moves
+the clock in steps chosen for what it asserts: past a timer to see it fire,
+short of it to see that it does not. A zero `ms` moves nothing, runs any
+sweep already due, and is answered as a barrier, as `SYNC` is. It is taken
+before the connection signs in, so a test's clock connection never signs in.
+
+Both frames are answered only by the harness and test builds of the daemon,
+with their test hooks on (`OPENCHIME_DEV_TEST_HOOKS`, off by default, and
+read only in development mode, [CONFIG.md](./CONFIG.md)). The daemon that ships has no such setting, and to it, as to
+a daemon with the hooks off, `SYNC` and `CLOCK_ADVANCE` are types it does not
+know, and refused as such (§8).
 
 ## 6. Reconnect backfill (resolves REQ-101)
 
@@ -4079,7 +4121,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3017` | `CHANNEL_EXISTS`      | channel    | no    | `CREATE_CHANNEL` name already taken, compared case-insensitively (REQ-040). |
 | `3018` | `TOO_MANY_PINS`       | channel    | no    | The channel already holds 100 pins (REQ-230, ARCH-90). |
 | `3019` | `CHANNEL_ARCHIVED`    | channel    | no    | The channel is archived and read-only (REQ-035). Returned by `SEND`, `SEND_REPLY`, `UPLOAD_BEGIN`, `CREATE_WEBHOOK`, `EDIT_POLL` and free-talk voice input, and by `EDIT`, `DELETE`, `REACT` and a vote in a closed encrypted DM. A webhook post into an archived channel is refused with HTTP `403`, not an `ERROR` frame. |
-| `3020` | `INVALID_MESSAGE`     | messaging  | no    | Nothing to send — an empty body on a scheduled message (REQ-224). |
+| `3020` | `INVALID_MESSAGE`     | messaging  | no    | Nothing to send — an empty or blank body on a send or reply with no files, forward or poll, on an edit, or on a scheduled message (REQ-224). |
 | `3021` | `MEDIA_INVALID`       | attachment | no    | `ATTACH_MEDIA_SET` refused: kind, bounds, type, already sent, or poster (§5.14a). |
 | `3022` | `MEDIA_TOO_LARGE`     | attachment | no    | The video exceeds the workspace's video cap, `WORKSPACE_INFO`'s `max_video_size` (§5.14a). |
 | `3023` | `NOT_RENDERABLE`      | read-aloud | no    | The message has nothing to say aloud (§5.14b, REQ-294). |
@@ -4126,6 +4168,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3086` | `WEBHOOK_EVENT` | admin | no    | An outgoing webhook named an event it may not select (§5.15a). |
 | `3087` | `WEBHOOK_UNVERIFIED` | admin | no    | The endpoint did not answer the `url_verification` check (§5.15a). |
 | `3088` | `RELEASE_NOTES_UNAVAILABLE` | client | no | The box is not connected to the OpenChime services, or central did not answer (§5.16r). |
+| `3089` | `EMOJI_LIMIT` | emoji | no | An `ADD_EMOJI` when the workspace already holds 512 custom emoji. |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -4455,6 +4498,8 @@ message type takes a value this table does not hold.
 | `0x015B` | `RELEASE_NOTES` | S → C | central's answer: status and body (§5.16r) |
 | `0x015C` | `SYNC` | C → S | a test harness's barrier, test hooks only (§5.16s) |
 | `0x015D` | `SYNC_DONE` | S → C | everything sent before it is done (§5.16s) |
+| `0x015E` | `CLOCK_ADVANCE` | C → S | a test harness's clock step, test hooks only (§5.16s) |
+| `0x015F` | `CLOCK_ADVANCE_DONE` | S → C | the step taken and everything it started done (§5.16s) |
 
 ## 10. Connection state machine
 

@@ -350,6 +350,10 @@ typedef struct conn_s {
      * SYNC_DONE once the connection's earlier work is done (ocd_nl_sync_try). */
     uint64_t     sync_token;
     uint8_t      sync_pending;
+    /* A test harness's CLOCK_ADVANCE waiting (test hooks): its token, answered
+     * with CLOCK_ADVANCE_DONE once what the advance brought due is done. */
+    uint64_t     clock_token;
+    uint8_t      clock_pending;
 } conn;
 
 /* Scratch for encoding one outgoing frame; net thread only, so a single static
@@ -953,6 +957,11 @@ int ocd_nl_frame_summary_detach(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
 int ocd_nl_frame_summary_open(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
 int ocd_nl_frame_harness_sync(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* CLOCK_ADVANCE (netloop.harness.c): the clocks moved, the sweeps run, and the
+ * answer left to ocd_nl_sync_try. */
+int ocd_nl_frame_clock_advance_harness(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_rbuf p);
+#endif
 #endif
 int ocd_nl_frame_todo_add(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_transfer_cancel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -1024,6 +1033,10 @@ void ocd_nl_encode_presence(uint8_t *buf, size_t cap, size_t *outlen, uint64_t u
 void ocd_nl_expire_snoozes(int ep, conn **conns);
 void ocd_nl_fanout_actions(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_fanout_members(int ep, conn **conns, const uint64_t *m, size_t n, uint64_t except_uid, const uint8_t *buf, size_t len);
+/* As ocd_nl_fanout_members, but skipping one connection -- the one that asked,
+ * answered on its own -- and not the rest of that person's: their other
+ * devices hear what they did. */
+void ocd_nl_fanout_members_but(int ep, conn **conns, const uint64_t *m, size_t n, const conn *except, const uint8_t *buf, size_t len);
 void ocd_nl_fanout_polls(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_fanout_thread_meta(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_fanout_todos(int ep, conn **conns, const ocd_dbres *r);

@@ -867,6 +867,15 @@ int ocg_msgtext_tables_uncovered(uint64_t mid, const oct_rt_spoiler *sv, size_t 
     return kept;
 }
 
+static int msg_expanded(uint64_t mid);
+/* Folded away because its author is muted, and not revealed here: what the
+ * screen shows in its place is "Message from a muted person", and so is what is
+ * read aloud (access.c), or a screen reader spoke what the fold hides. */
+int ocg_msgtext_muted_fold(const oca_model *m, const oca_msg *msg) {
+    return m && msg && !msg->deleted && ocg_msgtext_msg_has_body(msg) && !msg_expanded(msg->message_id) &&
+           oca_model_is_muted_user(m, msg->author_id);
+}
+
 static int msg_expanded(uint64_t mid) {
     for (int i = 0; i < g_n_expanded; i++) if (g_expanded[i] == mid) return 1;
     return 0;
@@ -1749,7 +1758,14 @@ static float todo_card_h(const oca_todo_view *t) {
     return POLL_TOP + OCG_LINE_H + (float)t->total * TODO_ROW_H + OCG_LINE_H + OCG_UIS(4.0f);
 }
 
-static void todo_hit(ocg_rectf r, uint64_t mid, uint64_t cid, int task) {
+static void todo_hit(ocg_rectf r, uint64_t mid, uint64_t cid, int task, const char *name) {
+    {   /* As a control, named for what pressing it does: a task by its name and
+         * state, Add a task, Rename. */
+        char aid[64];
+        if (task >= 0) snprintf(aid, sizeof aid, "todo.%llu.task.%d", (unsigned long long)mid, task);
+        else snprintf(aid, sizeof aid, "todo.%llu.%s", (unsigned long long)mid, task == -1 ? "add" : "rename");
+        ocg_draw_control(aid, name, r);
+    }
     if (g_n_todohits >= (int)(sizeof g_todohits / sizeof g_todohits[0])) return;
     g_todohits[g_n_todohits].r = r; g_todohits[g_n_todohits].mid = mid;
     g_todohits[g_n_todohits].cid = cid; g_todohits[g_n_todohits].task = task;
@@ -2204,6 +2220,11 @@ static void draw_snippet_card(ocg_gfx *rt, const oca_msg *msg, const oca_attachm
                   ocg_draw_rf(x, y, card.right, y + OCG_LINE_H), OCG_COL_FAINT);
         if (!ocg_draw_preview()) ocg_msgtext_snip_want(at->id);
     }
+    {   /* The card, as a control: pressed, it opens the whole snippet. */
+        char aid[64];
+        snprintf(aid, sizeof aid, "snippet.%llu", (unsigned long long)at->id);
+        ocg_draw_control(aid, "Open the snippet", card);
+    }
     if (g_n_snip_hits < (int)(sizeof g_snip_hits / sizeof g_snip_hits[0])) {
         g_snip_hits[g_n_snip_hits].r = card;
         g_snip_hits[g_n_snip_hits].aid = at->id;
@@ -2349,6 +2370,10 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
             ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(ix, ly, right, ly + OCG_LINE_H), OCG_COL_MUTED);
         }
         if (g_n_fwd_hits < 32) {
+            /* The card, as a control: it goes to the message it quotes. */
+            char aid[48];
+            snprintf(aid, sizeof aid, "forward.%llu", (unsigned long long)f->src_message);
+            ocg_draw_control(aid, "Go to the forwarded message", ocg_draw_rf(tx, by, right, by + card_h));
             g_fwd_hits[g_n_fwd_hits].r = ocg_draw_rf(tx, by, right, by + card_h);
             g_fwd_hits[g_n_fwd_hits].chan = f->src_channel;
             g_fwd_hits[g_n_fwd_hits].mid  = f->src_message;
@@ -2448,7 +2473,7 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
         if (mine) {
             ocg_rectf lr = ocg_draw_rf(cr - rw, ly, cr, ly + OCG_LINE_H);
             ocg_draw_text(rt, "Rename", ocg_draw_meta(), lr, OCG_COL_ACCENT);
-            todo_hit(lr, msg->message_id, chan, -2);
+            todo_hit(lr, msg->message_id, chan, -2, "Rename list");
         }
         ly += OCG_LINE_H;
         unsigned done = 0;
@@ -2474,7 +2499,11 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
             if (k->desc && k->desc[0] && nx + nw + OCG_UIS(10.0f) < nr)
                 ocg_draw_text(rt, k->desc, ocg_draw_meta(), ocg_draw_rf(nx + nw + OCG_UIS(10.0f), row.top, nr, row.bottom), OCG_COL_FAINT);
             if (who[0]) ocg_draw_text(rt, who, ocg_draw_meta(), ocg_draw_rf(cr - ww, row.top, cr, row.bottom), OCG_COL_MUTED);
-            todo_hit(ocg_draw_rf(box.left - 2, row.top, nr, row.bottom), msg->message_id, chan, (int)i);
+            {
+                char tn[200];
+                snprintf(tn, sizeof tn, "%s, %s", k->name ? k->name : "", k->done ? (who[0] ? who : "done") : "not done");
+                todo_hit(ocg_draw_rf(box.left - 2, row.top, nr, row.bottom), msg->message_id, chan, (int)i, tn);
+            }
             ly += TODO_ROW_H;
         }
         const char *add = "Add a task";
@@ -2482,7 +2511,7 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
         ocg_rectf ar = ocg_draw_rf(tx, ly, tx + aw, ly + OCG_LINE_H);
         if (t->total < OCW_TODO_MAX_TASKS) {
             ocg_draw_text(rt, add, ocg_draw_meta(), ar, OCG_COL_ACCENT);
-            todo_hit(ar, msg->message_id, chan, -1);
+            todo_hit(ar, msg->message_id, chan, -1, "Add a task");
         }
         char tally[48];
         snprintf(tally, sizeof tally, "%u of %u done", done, (unsigned)t->total);
@@ -2542,6 +2571,9 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 g_thumb_hits[g_n_thumb_hits].mid = msg->message_id;
                 g_thumb_hits[g_n_thumb_hits].ix = i;
                 g_n_thumb_hits++;
+                char aid[64];   /* as a control (REQ-290): pressed, it plays */
+                snprintf(aid, sizeof aid, "message.%llu.video.%llu", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+                ocg_draw_control(aid, at->filename[0] ? at->filename : "video message", area);
             }
             if (g_thumb_hover == at->id && g_n_thumb_dl < 32) {
                 float bs = 26;
@@ -2552,6 +2584,9 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 g_thumb_dl[g_n_thumb_dl].attach_ix = i;
                 g_thumb_dl[g_n_thumb_dl].mid = msg->message_id;
                 g_n_thumb_dl++;
+                char aid[72];
+                snprintf(aid, sizeof aid, "message.%llu.video.%llu.download", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+                ocg_draw_control(aid, "Download", db);
             }
             by += THUMB_H + 6.0f;
             continue;
@@ -2604,6 +2639,9 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 g_thumb_hits[g_n_thumb_hits].mid = msg->message_id;
                 g_thumb_hits[g_n_thumb_hits].ix = -1;
                 g_n_thumb_hits++;
+                char aid[64];   /* as a control (REQ-290): pressed, it opens larger */
+                snprintf(aid, sizeof aid, "message.%llu.image.%llu", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+                ocg_draw_control(aid, at->filename[0] ? at->filename : "image", g_thumb_hits[g_n_thumb_hits - 1].r);
             }
             /* Hover toolbar, top-right of the image: save, and a kebab for the
              * rest. Outside the decoded-bitmap branch on purpose — it acts on
@@ -2629,6 +2667,11 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 g_thumb_dl[g_n_thumb_dl].attach_ix = -(i + 1);   /* negative = kebab */
                 g_thumb_dl[g_n_thumb_dl].mid = msg->message_id;
                 g_n_thumb_dl++;
+                char aid[72];
+                snprintf(aid, sizeof aid, "message.%llu.image.%llu.download", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+                ocg_draw_control(aid, "Download", db);
+                snprintf(aid, sizeof aid, "message.%llu.image.%llu.more", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+                ocg_draw_control(aid, "More actions", kb);
             }
             by += THUMB_H + 6.0f;
             continue;
@@ -2674,6 +2717,13 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
         snprintf(line, sizeof line, "%u %s", msg->reply_count, msg->reply_count == 1 ? "reply" : "replies");
         ocg_rectf row = ocg_draw_rf(tx - OCG_UIS(6.0f), by + OCG_UIS(2.0f), x0 + content_w + OCG_AVA + 12, by + REPLY_ROW_H - OCG_UIS(2.0f));
         int hov = ocg_draw_in_rect(row, ocg_draw_mouse_x(), ocg_draw_mouse_y()) && !ocg_ui_pointer_blocked();
+        {   /* The row, as a control: what it says, and that it opens the thread. */
+            char aid[48], an[128], when[48] = "";
+            if (msg->last_reply_at) oca_model_time_text(m, (int64_t)msg->last_reply_at, OCT_RT_TIME_SHORT, when, sizeof when);
+            snprintf(aid, sizeof aid, "message.%llu.thread", (unsigned long long)msg->message_id);
+            snprintf(an, sizeof an, "%s%s%s, view thread", line, when[0] ? ", last reply " : "", when);
+            ocg_draw_control(aid, an, row);
+        }
         if (hov) ocg_draw_fill_round(rt, row, OCG_R_CONTROL, OCG_COL_HOVER);
         float ic = OCG_UIS(16.0f), iy = row.top + ((row.bottom - row.top) - ic) / 2;
         float lx = row.left + OCG_UIS(6.0f);
@@ -2735,6 +2785,13 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                            ocg_draw_rf(cx + 4, top, cx + 22, top + ch), ocg_draw_emoji_s());
             ocg_draw_text(rt, cnt, ocg_draw_meta(), ocg_draw_rf(cx + 24, top, ocg_draw_chip.right - 4, top + ch),
                       mine ? OCG_COL_TEXT : OCG_COL_MUTED);
+            {   /* The chip, as a control: the emoji, how many, and what pressing does. */
+                char aid[64], an[96];
+                snprintf(aid, sizeof aid, "message.%llu.reaction.%d", (unsigned long long)msg->message_id, i);
+                snprintf(an, sizeof an, "%s %u, %s", msg->reactions[i].emoji, msg->reactions[i].count,
+                         mine ? "yours: press to take it back" : "press to react");
+                ocg_draw_control(aid, an, ocg_draw_chip);
+            }
             /* Hit-box so a chip can be clicked: +1, or undo if it is already
                yours. The direction is `mine`, exactly as the message menu
                computes it — one rule, two entry points. */
@@ -2846,6 +2903,13 @@ static void draw_call_event(ocg_gfx *rt, const oca_model *m, const oca_msg *msg,
             char when[24];
             ocg_ui_rel_time(msg->server_time, when, sizeof when);
             snprintf(line, sizeof line, "%s", when);
+            /* Over, and not in the history this app holds: it is asked for,
+             * once per call, so the card can say who took part and for how long. */
+            static uint64_t hist_asked;
+            if (!live && msg->call_id && hist_asked != msg->call_id && ocg_ui_client()) {
+                hist_asked = msg->call_id;
+                oca_client_call_history(ocg_ui_client(), 0);
+            }
         }
         float lx = x, ly = card.bottom - OCG_UIS(22);
         if (nf) lx += ocg_msgtext_call_faces(rt, m, faces, nf, lx, ly) + OCG_UIS(8);
@@ -3030,6 +3094,12 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
                 draw_day_sep(rt, msgs[first + i].server_time, reg, y);
                 if (capture && g_n_sephits < (int)(sizeof g_sephits / sizeof g_sephits[0])) {
                     g_sephits[g_n_sephits].r = ocg_draw_rf(reg.left, y, reg.right, y + SEP_H);
+                    /* The divider, as a control: it opens Jump to date, as a click on it does. */
+                    char aid[32], lbl[64], nm[96];
+                    ocg_ui_day_label(msgs[first + i].server_time, lbl, sizeof lbl);
+                    snprintf(aid, sizeof aid, "datesep.%d", g_n_sephits);
+                    snprintf(nm, sizeof nm, "%s, jump to a date", lbl);
+                    ocg_draw_control(aid, nm, g_sephits[g_n_sephits].r);
                     g_sephits[g_n_sephits++].ms = msgs[first + i].server_time;
                 }
             }
@@ -3328,6 +3398,9 @@ uint64_t ocg_msgtext_unread_from(void) { return g_unread_from; }
 void     ocg_msgtext_unread_from_set(uint64_t v) { g_unread_from = v; }
 uint64_t ocg_msgtext_unread_chan(void) { return g_unread_chan; }
 void     ocg_msgtext_unread_chan_set(uint64_t v) { g_unread_chan = v; }
+static uint64_t g_unread_hold;
+uint64_t ocg_msgtext_unread_hold(void) { return g_unread_hold; }
+void     ocg_msgtext_unread_hold_set(uint64_t v) { g_unread_hold = v; }
 uint64_t ocg_msgtext_sel_a_mid(void) { return g_sel_a_mid; }
 void     ocg_msgtext_sel_a_mid_set(uint64_t v) { g_sel_a_mid = v; }
 uint64_t ocg_msgtext_sel_f_mid(void) { return g_sel_f_mid; }

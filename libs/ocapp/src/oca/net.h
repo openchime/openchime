@@ -44,8 +44,17 @@ typedef struct {
  * root vouches for it and `trusted_fp` (what the person trusted, or NULL) is not
  * it. It is described in `seen`. */
 #define OCA_PROBE_UNTRUSTED   (-3)
-int oca_net_probe_ex(const char *workspace, const char *host, int port, const unsigned char *trusted_fp,
-                    oca_signin_source *out, int max, oca_cert_seen *seen);
+/* The workspace published a fingerprint (`published`, its hex as the
+ * `.well-known` document gives it, else NULL or "") and the certificate is
+ * not that one: refused, never put to the person to trust. */
+#define OCA_PROBE_UNPUBLISHED (-4)
+#define OCA_UNPUBLISHED_SENTENCE "this workspace publishes the certificate its server should present, and the " \
+                                 "server presented a different one: the connection was refused"
+/* How long a probe waits for the workspace, handshake and answer together,
+ * before it is unreachable. */
+#define OCA_PROBE_DEADLINE_MS 8000
+int oca_net_probe_ex(const char *workspace, const char *host, int port, const char *published,
+                    const unsigned char *trusted_fp, oca_signin_source *out, int max, oca_cert_seen *seen);
 
 /* What a probe makes of a daemon's answer to its HELLO -- `answer`, the
  * WELCOME (or REJECT) and the AUTH_CHALLENGE as they came -- with no connection:

@@ -53,6 +53,10 @@ static void *fs_open(const char *base_dir, const void *unused) {
     (void)unused;
     if (!base_dir || !*base_dir) return NULL;
     if (mkdir(base_dir, 0700) != 0 && errno != EEXIST) return NULL;
+    /* Already there: it must be a directory. A file of that name would open
+     * and then fail every upload, where the start should have said so. */
+    struct stat sb;
+    if (stat(base_dir, &sb) != 0 || !S_ISDIR(sb.st_mode)) return NULL;
     fs_store *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     size_t n = strlen(base_dir);

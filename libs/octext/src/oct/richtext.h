@@ -210,6 +210,10 @@ typedef struct oct_rt_clock {
     int     time24;     /* 24-hour clock, else 12-hour with AM/PM */
     int     utc;
     int64_t now_ms;
+    /* The reader's offset at any moment, when set: a line with several times
+     * (an excerpt, a message's spoken name) is then right for each one across
+     * a daylight-saving change, where `tz_min` is one moment's. */
+    int   (*tz_at)(int64_t ms);
 } oct_rt_clock;
 
 enum { OCT_RT_TIME_SHORT = 0,   /* "15:00" today, else "Fri 30 Oct, 15:00", or

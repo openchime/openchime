@@ -145,6 +145,11 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         ocw_channel_info ci; CHINFO(ci, r->ch_peer, r->ch_joined);
         ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);
         ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+        /* What the person did is theirs on every device: a channel created
+         * or joined, a DM opened, one left. Their other devices are given it
+         * too (an UPDATE's fan-out below already reaches them). */
+        if (!r->ch_fanout)
+            ocd_nl_send_to_user(ep, conns, actor, c->conn_id, ocd_nl_enc, w.len);
     }
     /* An UPDATE_CHANNEL (ARCH-93) changes what EVERY member's sidebar should
      * say, so its CHANNEL_INFO fans out rather than only acking the actor. */
@@ -153,7 +158,9 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         ocw_channel_info ci; CHINFO(ci, 0, 1);
         ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);
         size_t len = w.len;
-        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, actor, ocd_nl_enc, len);
+        /* Every member's connections but the one that asked: the person's
+         * other devices too, which were left as they were. */
+        ocd_nl_fanout_members_but(ep, conns, r->members, r->n_members, c, ocd_nl_enc, len);
     }
     /* Push the (now-member) channel to the target: an INVITE (regular channel)
      * or the peer of a new DM. For a DM the peer, from the target's view, is
@@ -170,11 +177,11 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
      * (REQ-309), none included, so a client never holds one without the
      * other. */
     if (r->ch_kind == OCW_CHANNEL_KIND) {
-        uint8_t gbuf[16 + 8 * OCW_MAX_CHANNEL_GROUPS];
+        uint8_t gbuf[OCW_HEADER_SIZE + 8 + 2 + 8 * OCW_MAX_CHANNEL_GROUPS];   /* header, channel, count, ids */
         size_t gl = ocd_nl_encode_channel_groups(gbuf, sizeof gbuf, r->channel_id, r->ch_groups, r->n_ch_groups);
         if (gl) {
             if (c && ocd_nl_find_by_id(conns, r->conn_id)) ocd_nl_send_bytes(ep, conns, c->fd, gbuf, gl);
-            if (r->ch_fanout) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, actor, gbuf, gl);
+            if (r->ch_fanout) ocd_nl_fanout_members_but(ep, conns, r->members, r->n_members, c, gbuf, gl);
             if (r->push_user_id) ocd_nl_send_to_user(ep, conns, r->push_user_id, 0, gbuf, gl);
         }
     }
@@ -278,7 +285,7 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
      * CHANNEL_INFO. */
     for (size_t k = 0; k < r->n_chlist && ocd_nl_find_by_id(conns, r->conn_id); k++) {
         if (r->chlist[k].kind != OCW_CHANNEL_KIND) continue;
-        uint8_t gbuf[16 + 8 * OCW_MAX_CHANNEL_GROUPS];
+        uint8_t gbuf[OCW_HEADER_SIZE + 8 + 2 + 8 * OCW_MAX_CHANNEL_GROUPS];   /* header, channel, count, ids */
         size_t gl = ocd_nl_encode_channel_groups(gbuf, sizeof gbuf, r->chlist[k].channel_id,
                                           r->chlist[k].groups, r->chlist[k].n_groups);
         if (gl) ocd_nl_send_bytes(ep, conns, c->fd, gbuf, gl);
@@ -291,7 +298,6 @@ void ocd_nl_result_channel_description(int ep, conn **conns, ocd_dbwriter *dbw, 
     /* The asker always; with ch_fanout, every other connected member too --
      * the same split CHANNEL_INFO makes for UPDATE_CHANNEL (ARCH-93). */
     conn *c = ocd_nl_find_by_id(conns, r->conn_id);
-    uint64_t actor = c ? c->user_id : 0;
     ocw_channel_description cd = {
         r->channel_id, { r->body, r->body ? r->body_len : 0 } };
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
@@ -299,5 +305,5 @@ void ocd_nl_result_channel_description(int ep, conn **conns, ocd_dbwriter *dbw, 
     size_t len = w.len;
     if (c) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, len);
     if (r->ch_fanout)
-        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, actor, ocd_nl_enc, len);
+        ocd_nl_fanout_members_but(ep, conns, r->members, r->n_members, c, ocd_nl_enc, len);
 }

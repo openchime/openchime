@@ -800,6 +800,9 @@ ocd_dbres *ocd_dbw_process_invite_channel(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
     r->push_user_id = j->target_user_id;
+    /* Every member told too, so a member list open elsewhere takes them in. */
+    r->ch_fanout = 1;
+    ocd_dbw_load_members(db, j->channel_id, r);
     return r;
 }
 

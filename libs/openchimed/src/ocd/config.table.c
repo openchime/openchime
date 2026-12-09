@@ -138,6 +138,20 @@ const ocd_cfg_row ocd_cfg_table[] = {
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)   /* the test harness's barrier: never in what ships */
     BOOL("OPENCHIME_DEV_TEST_HOOKS", OCD_CFG_DEV, G_DEV, "off", "Answer a test harness's SYNC barrier (PROTOCOL.md §5.16s, TESTING.md §2.2c): every earlier frame of a connection done and sent. Off, SYNC is refused as unknown.", dev.test_hooks),
 #endif
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)   /* the harness's stand-ins: never in what ships */
+    BOOL("OPENCHIME_DEV_HARNESS_SPEECH", OCD_CFG_DEV, G_DEV, "off", "The harness and test builds only: read-aloud and voice input use the harness's fixed engines (a tone a segment; the phrases OPENCHIME_DEV_HARNESS_STT_SAY names) in place of the built-in models, their data checked in OPENCHIME_DEV_HARNESS_SPEECH_DATA as the models' is.", harness.speech),
+    STR("OPENCHIME_DEV_HARNESS_SPEECH_DATA", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: the fixed engines' data directory, its manifest naming version `harness-1` and the files `voice.bin` (read-aloud) and `model.bin` (voice input) with their SHA-256s.", F(harness.speech_data), NULL, 0, 0),
+    STR("OPENCHIME_DEV_HARNESS_STT_SAY", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: what the fixed recognizer hears, one phrase an utterance, `|` between, in turn and then again from the first.", F(harness.stt_say), NULL, 0, 0),
+    STR("OPENCHIME_DEV_HARNESS_SUMMARY_ORIGIN", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: where the local summary model is fetched, in place of the pinned release (http to loopback allowed), ending in `/`.", F(harness.summary_origin), NULL, 0, 0),
+    STR("OPENCHIME_DEV_HARNESS_SUMMARY_PINS", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: a file of the pins the fetched model is checked against, in place of the release's: a line `file <name> <saved as> <sha256> <max bytes>` a file, and `pack <sha256>` for summary.bin.", F(harness.summary_pins), NULL, 0, 0),
+    STR("OPENCHIME_DEV_HARNESS_RESOLVE", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: `name=address,…`, names the daemon's outbound fetches (link previews, AI clients' documents) resolve so, in place of DNS; every other name is not found. The address still goes through every check a resolved one does.", F(harness.resolve), NULL, 0, 0),
+    CLIENT("OPENCHIME_DEV_HARNESS_WALL_MS", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: the wall clock, in milliseconds since the epoch, a driven client holds from its start, before anything it does at start reads the time."),
+    CLIENT("OPENCHIME_DEV_HARNESS_KEYRING", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: `off` starts a driven client on a machine with no keyring, so nothing it would store is kept."),
+    CLIENT("OPENCHIME_DEV_HARNESS_CLIENT_CA", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: a PEM file a driven client takes as the system's trusted roots, as an organization installs its own CA."),
+    CLIENT("OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE", OCD_CFG_DEV, G_DEV, "Clients, the harness build only: `name=host:port,…`, the workspace names a driven client finds, each as its SRV record would give it; no other name is found, and DNS is never asked."),
+    STR("OPENCHIME_DEV_HARNESS_WEB", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: the folder whose web/ the web client's files are read from, in place of the one beside the executable.", F(harness.web), NULL, 0, 0),
+    STR("OPENCHIME_DEV_HARNESS_LOAD", OCD_CFG_DEV, G_DEV, NULL, "The harness and test builds only: the machine's load as the summaries' gate reads it, `cpu=<percent>,mem=<available MB>,net=<bytes a second>`, in place of /proc.", F(harness.load), NULL, 0, 0),
+#endif
 #ifdef OC_HARNESS
     U64("OPENCHIME_HARNESS_WALL_MS", OCD_CFG_DEV, G_DEV, "0", 0, INT64_MAX, "The harness build only: hold the wall clock at this instant (milliseconds since 1970), so every time the daemon stores and sends is the same on every run; 0 lets it run.", dev.harness_wall_ms),
 #endif

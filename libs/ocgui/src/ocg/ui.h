@@ -486,10 +486,6 @@ int ocg_ui_dm_index_view(void);
  * set. */
 uint64_t ocg_ui_now_ms(void);
 time_t   ocg_ui_app_time(void);
-/* Held from now on, at `ocg_ui_wall_ms` on the wall clock; the monotonic clock where
- * it was held already, else clear of 0, which several timers mean "never". */
-void ocg_ui_clock_hold(uint64_t ocg_ui_wall_ms);
-void ocg_ui_clock_advance(uint64_t ms);
 void ocg_ui_invalidate(void);
 /* UTF-8 <-> UTF-16 (the composer's unit). ocg_ui_to_w returns the unit count without
  * the terminator; ocg_ui_to_u8 the byte count without it. Both always terminate. */

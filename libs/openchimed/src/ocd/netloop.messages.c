@@ -45,6 +45,20 @@ void ocd_nl_fanout_members(int ep, conn **conns, const uint64_t *m, size_t n,
     }
 }
 
+void ocd_nl_fanout_members_but(int ep, conn **conns, const uint64_t *m, size_t n,
+                               const conn *except, const uint8_t *buf, size_t len) {
+    uint64_t gen = ++ocd_nl_fan_gen;
+    for (size_t i = 0; i < n; i++) {
+        for (conn *c = ocd_nl_user_head(m[i]), *next; c; c = next) {
+            next = c->u_next;
+            if (c == except || c->fan_gen == gen) continue;
+            if (ocd_nl_fan_only && !ocd_nl_pdm_conn_bound(ocd_nl_fan_only, c->conn_id)) continue;
+            c->fan_gen = gen;
+            ocd_nl_send_bytes(ep, conns, c->fd, buf, len);
+        }
+    }
+}
+
 /* A parent's THREAD_META to every member, after a reply to it was posted or
  * deleted (REQ-060): the count, the last reply's time and the repliers, so an
  * open transcript keeps them without a reload. */
@@ -145,7 +159,7 @@ void ocd_nl_fanout_todos(int ep, conn **conns, const ocd_dbres *r) {
  * result: 0 keep the connection, -1 (buffer full) -> caller closes. */
 int ocd_nl_reject_send_rate(conn *c, const uint8_t idem[OCD_IDEM_LEN]) {
     uint8_t tmp[96]; ocw_wbuf w; ocw_wbuf_init(&w, tmp, sizeof tmp);
-    ocw_slice ctx = { idem, OCD_IDEM_LEN };
+    ocw_slice ctx = { idem, idem ? OCD_IDEM_LEN : 0 };   /* none for a frame that carries no key */
     ocw_error e = { OCW_ERR_SEND_RATE_LIMITED, 0, ctx, ocw_slice_str("send rate exceeded") };
     ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
     return ocd_nl_out_append(c, tmp, w.len);
@@ -655,7 +669,8 @@ void ocd_nl_result_edit_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
     for (int i = 0; i < 8; i++) ctx[i] = (uint8_t)(r->message_id >> (56 - 8 * i));
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice cs = { ctx, sizeof ctx };
-    ocw_error e = { r->err_code, 0, cs, ocw_slice_str("edit/delete rejected") };
+    /* Which one was refused, as the other refusals say theirs. */
+    ocw_error e = { r->err_code, 0, cs, ocw_slice_str(r->type == OCD_RES_DELETE_ERR ? "delete rejected" : "edit rejected") };
     ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
     ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
 }

@@ -272,6 +272,15 @@ static void channel_change_notice(sqlite3 *db, const ocd_job *j, const char *wha
     free(who);
 }
 
+/* Everyone still in `channel_id` told its state (CHANNEL_INFO, fanned out),
+ * so a member list open elsewhere follows a join, a leave or a removal: they
+ * went to the person who acted alone, and every other open list stayed as it
+ * was until its channel was opened again. */
+static void members_told(sqlite3 *db, uint64_t channel_id, ocd_dbres *r) {
+    r->ch_fanout = 1;
+    ocd_dbw_load_members(db, channel_id, r);
+}
+
 /* Is `user_id` a manager of `channel_id` (REQ-036b)? */
 static int is_channel_manager(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
     sqlite3_stmt *st = NULL;
@@ -658,13 +667,15 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
          * of conversations (CALLS.md §1). */
         "FROM channels c WHERE c.call_id IS NULL AND ( "
         "  (c.kind='channel' AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1))) "
-        "  OR (c.kind='dm' AND EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) "
+        "  OR (c.kind='dm' AND EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) ) "
         /* An archived channel is hidden from the default list unless you are a
          * member of it (REQ-035) — hidden, not deleted: a member keeps the way
          * back in, and its history stays searchable for everyone who could read
-         * it before. */
+         * it before. Of the whole list: AND binds tighter than OR, and inside
+         * the parentheses above it held for DMs alone, so an archived public
+         * channel stayed in everyone's list. */
         "  AND (c.archived_at_ms IS NULL "
-        "       OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) ) "
+        "       OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) "
         "ORDER BY c.id;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
     /* ?2 is the preview length. An unbound parameter is NULL, and
@@ -744,8 +755,10 @@ ocd_dbres *ocd_dbw_process_join_channel(sqlite3 *db, const ocd_job *j) {
     if (!ocd_dbw_named_channel_exists(db, j->channel_id, &is_public)) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
     }
+    /* A private channel one is not in is no channel at all to them: "forbidden"
+     * told a stranger it existed. */
     if (!is_public && !ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
-        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
     }
     /* A visitor reaches only its own conversation (SCHEMA.md §3bj). */
     if (ocd_dbw_user_is_visitor(db, j->user_id)) {
@@ -754,6 +767,7 @@ ocd_dbres *ocd_dbw_process_join_channel(sqlite3 *db, const ocd_job *j) {
     ocd_dbw_add_membership(db, j->channel_id, j->user_id);
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
+    members_told(db, j->channel_id, r);
     return r;
 }
 
@@ -777,6 +791,7 @@ ocd_dbres *ocd_dbw_process_leave_channel(sqlite3 *db, const ocd_job *j) {
 
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);   /* ch_joined now 0 */
+    members_told(db, j->channel_id, r);
     return r;
 }
 
@@ -810,6 +825,7 @@ ocd_dbres *ocd_dbw_process_remove_channel(sqlite3 *db, const ocd_job *j) {
         r->type = OCD_RES_CHANNEL_INFO;
         ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
         ocd_dbw_fill_briefs(db, r);
+        members_told(db, j->channel_id, r);
         return r;
     }
     if (ocd_dbw_membership_sync(db, j->channel_id, j->target_user_id, 0) < 0) {
@@ -823,6 +839,7 @@ ocd_dbres *ocd_dbw_process_remove_channel(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
     ocd_dbw_fill_briefs(db, r);
+    members_told(db, j->channel_id, r);
     return r;
 }
 

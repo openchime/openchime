@@ -813,6 +813,12 @@ int ocd_nl_on_web_page(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     int rc = -1;
     ocd_job *j = NULL;
     char norm[OCD_PW_NORM_MAX];
+    /* A demo's sign-up takes central's signed invitation and nothing else: one
+     * that is not one is refused as such, not asked for a password the demo's
+     * page has no field for. */
+    if (kind == OCD_PAGE_SIGNUP && !w->demo && ocd_config_get()->mode == OCD_MODE_DEMO) {
+        pg.err = OCD_PERR_INVITE_INVALID; goto show;
+    }
     if ((kind == OCD_PAGE_SIGNUP && !w->demo) || kind == OCD_PAGE_PASSWORD) {
         const char *np = pass;
         if (strcmp(np, confirm) != 0) { pg.err = OCD_PERR_PW_MISMATCH; goto show; }

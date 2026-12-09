@@ -9,6 +9,7 @@
 #include "ocg/history.h"
 #include "ocg/modal.h"
 #include "ocg/msgtext.h"
+#include "ocg/platform.h"
 #include "ocg/ui.h"
 
 static uint64_t   g_sv_aid;
@@ -355,6 +356,63 @@ uint64_t ocg_transcript_chanref_under(int x, int y) {
     return r < 0 ? 0 : chanref_at(r, x, y);
 }
 
+/* One link of a message row, published where its first character is drawn
+ * (body bytes `start`, `len`, the text before `lead` being an action's name). */
+static void publish_link(const ocg_msgrow *row, ocg_mlay_ent *l, size_t lead, size_t start, size_t len,
+                         const char *name, int k, ocg_rectf vis) {
+    st_rect a = st_hit_pos(l->lay, lead + start, false), b = st_hit_pos(l->lay, lead + start + len - 1, true);
+    float x0 = row->bx + a.x, y0 = row->by + a.y, x1 = row->bx + (b.y == a.y ? b.x + b.w : a.x + a.w);
+    ocg_rectf r = ocg_draw_rf(x0, y0, x1 > x0 + 1 ? x1 : x0 + a.w, y0 + a.h);
+    float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    if (cx < vis.left || cx > vis.right || cy < vis.top || cy > vis.bottom) return;
+    char aid[64];
+    snprintf(aid, sizeof aid, "message.%llu.link.%d", (unsigned long long)row->mid, k);
+    ocg_draw_control(aid, name, r);
+}
+
+void ocg_transcript_publish_links(ocg_rectf vis) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_ui_sel() || ocg_ui_any_overlay(m) || !ocg_ui_transcript_shell()) return;
+    const oca_channel *c = oca_model_channel((oca_model *)m, ocg_ui_sel());
+    for (int ri = 0; c && ri < ocg_history_n_msgrows(); ri++) {
+        const ocg_msgrow *row = &ocg_history_msgrows()[ri];
+        const oca_msg *msg = ocg_ui_find_msg(c, row->mid);
+        if (!msg || msg->deleted) continue;
+        const char *u8 = ocg_msgtext_body_text(msg);
+        size_t blen = u8 ? strlen(u8) : 0, lead = ocg_msgtext_body_lead(msg);
+        if (!blen || lead > blen) continue;
+        ocg_mlay_ent *l = ocg_msgtext_body_layout(msg, row->cw);
+        if (!l || l->ntab) continue;      /* a table's cells are hit through the pointer alone */
+        const char *t = u8 + lead;
+        size_t tl = blen - lead;
+        int k = 0;
+        oct_rt_span sp[OCT_RT_MAX];
+        size_t n = oct_rt_scan(t, tl, sp, OCT_RT_MAX);
+        if (n > OCT_RT_MAX) n = OCT_RT_MAX;
+        for (size_t i = 0; i < n; i++) {
+            size_t off, al;
+            char name[300];
+            if (sp[i].style == OCT_RT_LABELLED && oct_rt_target(t, tl, &sp[i], &off, &al))
+                snprintf(name, sizeof name, "Link to %.*s", (int)(al < 240 ? al : 240), t + off);
+            else if (sp[i].style & OCT_RT_LINK)
+                snprintf(name, sizeof name, "Link to %.*s", (int)(sp[i].len < 240 ? sp[i].len : 240), t + sp[i].start);
+            else continue;
+            if (ocg_msgtext_pos_covered(msg, lead + sp[i].start)) continue;
+            publish_link(row, l, lead, sp[i].start, sp[i].len, name, k++, vis);
+        }
+        oct_chanref cr[OCT_CHANREF_MAX];
+        n = oct_chanref_scan(t, tl, cr, OCT_CHANREF_MAX);
+        if (n > OCT_CHANREF_MAX) n = OCT_CHANREF_MAX;
+        for (size_t i = 0; i < n; i++) {
+            if (ocg_msgtext_pos_in_link(t, tl, cr[i].start) || !ocg_msgtext_chanref_resolve(cr[i].name)) continue;
+            if (ocg_msgtext_pos_covered(msg, lead + cr[i].start)) continue;
+            char name[120];
+            snprintf(name, sizeof name, "Channel #%s", cr[i].name);
+            publish_link(row, l, lead, cr[i].start, cr[i].len, name, k++, vis);
+        }
+    }
+}
+
 int ocg_transcript_link_under(int x, int y, char *out, size_t cap) {
     int r;
     if (out && cap) out[0] = 0;
@@ -370,7 +428,7 @@ void ocg_transcript_link_open(const char *url) {
      * the system: it names a message, not a page (MARKDOWN.md §4, ARCH-96). */
     if (!SDL_strncasecmp(url, "openchime://", 12)) { ocg_ui_permalink_follow(ocg_bars_main(), url); return; }
     if (SDL_strncasecmp(url, "http://", 7) && SDL_strncasecmp(url, "https://", 8)) return;
-    SDL_OpenURL(url);
+    ocg_plat_open_link(url);
 }
 
 void ocg_transcript_link_open_labelled(ocg_window *hwnd, const char *url) {

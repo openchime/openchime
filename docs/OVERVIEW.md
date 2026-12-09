@@ -65,6 +65,7 @@ the map behind it.
 | [WEB.md](./details/WEB.md) | The graphical client compiled for the browser and served by the daemon. | ARCH-74, 80; REQ-200 |
 | [TLS.md](./details/TLS.md) | TLS: the library, how clients trust a daemon, where its certificate comes from, load balancers. | ARCH-10, 34, 51; REQ-180, 183 |
 | [VENDORS.md](./details/VENDORS.md) | Every third-party component, how it is pinned, and its licence. | ARCH-20, 51, 75, 87 |
+| [FEATURES.md](./details/FEATURES.md) | Everything the product does, area by area and feature by feature: each behaviour, where it applies, and the nightly flow that asserts it or why none does. | ARCH-48 |
 
 **Features**
 

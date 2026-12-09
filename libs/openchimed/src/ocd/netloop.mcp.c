@@ -2,6 +2,7 @@
  * (MCP.md, AUTH.md §8.13). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/harness.h"
 
 static const char *mcp_action(const mcp_req *m);
 
@@ -714,6 +715,14 @@ static int oa_host_public(const char *url) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_socktype = SOCK_STREAM;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* The harness's resolver, as the preview fetcher's (unfurl.c). */
+    char mapped[128], mport[16];
+    int hr = ocd_harness_resolve(host, mapped, sizeof mapped, mport, sizeof mport);
+    if (hr == 0) return 0;
+    if (hr == 2) return 1;
+    if (hr == 1) { snprintf(host, sizeof host, "%s", mapped); hints.ai_flags = AI_NUMERICHOST; }
+#endif
     if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return 0;
     int ok = 1;
     for (struct addrinfo *a = res; a; a = a->ai_next) if (!ocd_unfurl_addr_public(a->ai_addr)) ok = 0;
@@ -756,6 +765,7 @@ static void *oa_fetch_main(void *arg) {
         ocd_dbwriter_submit(f->dbw, j);
     }
     free(f);
+    OCD_HARNESS_WORK_END();                 /* what it found is with the writer */
     pthread_mutex_lock(&g_oa_fetch_mu);
     g_oa_fetching--;
     pthread_cond_broadcast(&g_oa_fetch_cv);
@@ -780,6 +790,7 @@ static int oa_fetch_start(ocd_dbwriter *dbw, uint64_t conn_id, const char *url) 
         snprintf(f->url, sizeof f->url, "%s", url);
         /* The test seam fetches on the caller's thread: what it found is with
          * the writer when this returns. */
+        OCD_HARNESS_WORK_BEGIN();            /* until it has handed the writer what it found (harness.h) */
         if (ocd_nl_seam) { oa_fetch_main(f); return 0; }
         if (pthread_attr_init(&at) == 0) {
             pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
@@ -788,6 +799,7 @@ static int oa_fetch_start(ocd_dbwriter *dbw, uint64_t conn_id, const char *url) 
         }
     }
     if (!started) {
+        if (f) OCD_HARNESS_WORK_END();
         free(f);
         pthread_mutex_lock(&g_oa_fetch_mu);
         g_oa_fetching--;

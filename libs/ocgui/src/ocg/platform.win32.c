@@ -299,6 +299,7 @@ int ocg_plat_open_privacy_settings(int microphone) {
     return SDL_OpenURL(microphone ? "ms-settings:privacy-microphone" : "ms-settings:privacy-webcam") ? 1 : 0;
 }
 int ocg_plat_open_signin(const char *url) { return SDL_OpenURL(url) ? 1 : 0; }
+int ocg_plat_open_link(const char *url) { return SDL_OpenURL(url) ? 1 : 0; }
 int ocg_plat_signin_result(char *out, size_t cap) { (void)out; (void)cap; return 0; }
 
 int ocg_plat_handoff(const char *kind, const char *payload) {
@@ -521,6 +522,8 @@ static HICON badge_icon(int count, uint32_t disc) {
     DeleteObject(dib); DeleteDC(mem);
     return ic;
 }
+
+void ocg_plat_flash(SDL_Window *w) { SDL_FlashWindow(w, SDL_FLASH_UNTIL_FOCUSED); }
 
 int ocg_plat_badge(SDL_Window *w, int count, uint32_t rgb) {
     HWND h = hwnd_of(w);

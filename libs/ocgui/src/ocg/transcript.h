@@ -47,6 +47,9 @@ uint64_t ocg_transcript_chanref_under(int x, int y);
 /* The link under the pointer anywhere in the transcript: 1 for a bare address,
  * 2 for a labelled link (its address in `out`), or 0. */
 int ocg_transcript_link_under(int x, int y, char *out, size_t cap);
+/* Every link and #channel reference in the messages shown within `vis`, as a
+ * control (message.<id>.link.<k>): pressed, it opens as a click on it does. */
+void ocg_transcript_publish_links(ocg_rectf vis);
 /* Hand it to the shell. The scheme set is enforced in the PARSER (only http and
  * https produce a span), which is what keeps a message from pointing this call
  * at `file://` or anything else the OS would happily open — so the check lives

@@ -39,6 +39,7 @@ static ocg_rectf g_retry_btn;              /* banner action hit-box */
 static int  g_banner_on;                     /* banner drawn this frame (arms the hit-box) */
 
 static int  g_banner_action;           /* what the banner's button does (FBA_*) */
+static char g_banner_label[64];        /* ... and what it says */
 
 static ocg_rectf g_top_clear;      /* the field's clear button, while it holds text */
 
@@ -229,6 +230,7 @@ static void draw_dms_header(ocg_gfx *rt, float x0, float w) {
     float bh = OCG_UIS(30), by = (OCG_EMOJI_HEADER_H - bh) / 2, right = x0 + w - OCG_UIS(16);
     g_dms_new_btn = ocg_draw_rf(right - ocg_msgtext_call_button_w("New message", OCP_ICON_SQUARE_PEN), by, right, by + bh);
     ocg_msgtext_call_button(rt, g_dms_new_btn, OCP_ICON_SQUARE_PEN, "New message", 0, 0);
+    ocg_draw_control("dms.new", "New message", g_dms_new_btn);
     ocg_draw_text(rt, "Direct messages", ocg_draw_title(), ocg_draw_rf(tx, 0, g_dms_new_btn.left - OCG_UIS(12), OCG_EMOJI_HEADER_H), OCG_COL_TEXT);
 }
 
@@ -345,6 +347,11 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
         ocg_draw_text(rt, mc, ocg_draw_meta(), ocg_draw_rf(g_memchip.left + 25, g_memchip.top,
                                       g_memchip.right, g_memchip.bottom), mcol);
     g_members_btn = ocg_draw_rf(0, 0, 0, 0);   /* superseded by the chip */
+    {   /* the chip, as a screen reader finds it: what it counts, and whether the pane is open */
+        char nm[64];
+        snprintf(nm, sizeof nm, "Members%s%s%s", mc[0] ? ", " : "", mc, ocg_ui_show_members() ? ", shown" : "");
+        ocg_draw_control("header.members", nm, g_memchip);
+    }
 
     float statr = g_memchip.left - 12;
     /* Add people, beside the count it changes: the members pane opens with the
@@ -447,6 +454,11 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
         float bw = ocg_draw_text_width(lbl, ocg_draw_meta()) + OCG_UIS(22);
         g_unread_jump = ocg_draw_rf(statr - bw, 14, statr, OCG_EMOJI_HEADER_H - 14);
         ocg_draw_fill_round(rt, g_unread_jump, OCG_R_PILL, OCG_COL_DANGER);
+        {   /* As a control (REQ-290): it was drawn and clickable and absent from the tree. */
+            char an[64];
+            snprintf(an, sizeof an, "%d new: go to the first unread", ocg_composer_unread_count());
+            ocg_draw_control("header.unread", an, g_unread_jump);
+        }
         ocg_draw_meta()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, lbl, ocg_draw_meta(), g_unread_jump, OCG_COL_ON_ACCENT);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
@@ -524,6 +536,12 @@ float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w)
          * which is how a tab reads as a tab rather than as a button. */
         if (on) ocg_draw_fill(rt, ocg_draw_rf(r.left + 4, r.bottom - 2, r.right - 4, r.bottom), OCG_COL_ACCENT);
         g_tab_r[i] = r;
+        {   /* A tab a screen reader reaches and presses, named in full even as an icon. */
+            static const char *const AID[OCG_TAB_COUNT] = { "tab.messages", "tab.files", "tab.pins", "tab.about" };
+            char nm[64];
+            snprintf(nm, sizeof nm, "%s%s", TABS[i].label, on ? ", selected" : "");
+            ocg_draw_control(AID[i], nm, r);
+        }
         tx = r.right + 4;
     }
     return OCG_TABBAR_H;
@@ -556,6 +574,7 @@ float ocg_header_draw_banner(ocg_gfx *rt, const oca_model *m, float x0, float w,
     }
     ocg_draw_text(rt, b->text, ocg_draw_meta(), ocg_draw_rf(x0 + 38, r.top, text_right, r.bottom), accent);
     g_banner_action = b->action_id;
+    snprintf(g_banner_label, sizeof g_banner_label, "%s", b->action);
     g_banner_on = 1;
     return BANNER_H;
 }
@@ -566,6 +585,7 @@ ocg_rectf ocg_header_retry_btn(void) { return g_retry_btn; }
 int  ocg_header_banner_on(void) { return g_banner_on; }
 void ocg_header_banner_on_set(int on) { g_banner_on = on; }
 int  ocg_header_banner_action(void) { return g_banner_action; }
+const char *ocg_header_banner_label(void) { return g_banner_label; }
 ocg_rectf ocg_header_top_clear(void) { return g_top_clear; }
 ocg_rectf ocg_header_top_help(void) { return g_top_help; }
 ocg_rectf ocg_header_dms_new_btn(void) { return g_dms_new_btn; }

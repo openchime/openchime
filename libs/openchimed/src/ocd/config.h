@@ -217,6 +217,18 @@ typedef struct {
         int         test_hooks;         /* OPENCHIME_DEV_TEST_HOOKS (harness and test builds): answer SYNC */
         uint64_t    harness_wall_ms;    /* OPENCHIME_HARNESS_WALL_MS (harness build): the wall clock held there */
     } dev;
+    /* The harness's stand-ins (harness and test builds, TESTING.md §2.2c):
+     * OPENCHIME_DEV_HARNESS_*. Zero and NULL in every other build. */
+    struct {
+        int         speech;             /* OPENCHIME_DEV_HARNESS_SPEECH: the fixed read-aloud and voice-input engines */
+        const char *speech_data;        /* OPENCHIME_DEV_HARNESS_SPEECH_DATA: their data directory */
+        const char *stt_say;            /* OPENCHIME_DEV_HARNESS_STT_SAY: what the fixed recognizer hears, '|' between */
+        const char *summary_origin;     /* OPENCHIME_DEV_HARNESS_SUMMARY_ORIGIN: where the local model is fetched */
+        const char *summary_pins;       /* OPENCHIME_DEV_HARNESS_SUMMARY_PINS: what it is checked against */
+        const char *resolve;            /* OPENCHIME_DEV_HARNESS_RESOLVE: name=address,... for the outbound resolver */
+        const char *load;               /* OPENCHIME_DEV_HARNESS_LOAD: the machine's load as the summary gate reads it */
+        const char *web;                /* OPENCHIME_DEV_HARNESS_WEB: the folder the web client's files are looked for in */
+    } harness;
 } ocd_config;
 
 /* Why a load stopped, as a kind and the names involved -- what a test or a

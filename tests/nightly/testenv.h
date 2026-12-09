@@ -51,7 +51,7 @@ static inline const char *oc_test_path(char *out, size_t cap, const char *dir, c
  * the port back should, and one that cannot retries on EADDRINUSE. -1 if
  * none. */
 static inline int oc_test_free_port(void) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);

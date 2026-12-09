@@ -11,6 +11,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "ocd/harness.h"
 #include "ocn/sock.h"   /* ocn_connect_any */
 #include "ocn/tls.h"
 #include "oct/url.h"    /* oct_url_authority, oct_url_hostheader */
@@ -183,6 +184,18 @@ int ocd_https_resp_set(ocd_https_resp *r, int status, const char *headers,
     r->status = status;
     return 0;
 }
+/* Dial `host` on `port`: in the harness, a name its resolver maps is dialled
+ * at the address it maps to (harness.h), the name still the one TLS checks. */
+static int hc_connect(const char *host, const char *port) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    char a[128], p[16];
+    int hr = ocd_harness_resolve(host, a, sizeof a, p, sizeof p);
+    if (hr == 0) return -1;
+    if (hr >= 1) return ocn_connect_any(a, atoi(hr == 2 ? p : port), OCN_CONNECT_PER_ADDR_MS);
+#endif
+    return ocn_connect_any(host, atoi(port), OCN_CONNECT_PER_ADDR_MS);
+}
+
 int ocd_https_request(const char *method, const char *url, const char *ctype,
                      const void *body, size_t body_len, const char *extra,
                      int timeout_ms, ocd_https_resp *r, char *err, size_t errcap) {
@@ -230,7 +243,7 @@ int ocd_https_request(const char *method, const char *url, const char *ctype,
     }
 
     hconn c; memset(&c, 0, sizeof c);
-    c.fd = ocn_connect_any(host, atoi(port), OCN_CONNECT_PER_ADDR_MS);
+    c.fd = hc_connect(host, port);
     if (c.fd < 0) { free(head); fail(err, errcap, "could not connect to %s:%s", host, port); return -1; }
     struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
     setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -362,7 +375,7 @@ static int get_open(const char *url, int timeout_ms, hconn *c, int *have_cli, ch
             return 0;
         }
     }
-    c->fd = ocn_connect_any(host, atoi(port), OCN_CONNECT_PER_ADDR_MS);
+    c->fd = hc_connect(host, port);
     if (c->fd < 0) { fail(err, errcap, "could not connect to %s:%s", host, port); return -1; }
     struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
     setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);

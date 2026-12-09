@@ -67,6 +67,10 @@ int   ocg_plat_nav_go(int delta);
  * default browser and keeps running; a page IS the browser and goes there
  * itself, to be served again with the result. 1 when the platform did. */
 int   ocg_plat_open_signin(const char *url);
+/* A link from a message (an http or https address) in the default browser:
+ * through the platform, so the harness's driver stands in for the browser and
+ * a test never opens one on the desktop. 1 when the platform did. */
+int   ocg_plat_open_link(const char *url);
 /* The result this process was started with, if any: the token the sign-in
  * page sent back (`?token=` on a page's address, taken and stripped), into
  * `out`. 1 when there was one. A desktop has none: its listener hears it. */
@@ -163,6 +167,9 @@ int   ocg_plat_window_capture_exclude(SDL_Window *w, int on);
 void  ocg_plat_window_click_through(SDL_Window *w, int on);
 /* The taskbar/dock badge: 0 clears, -1 a plain dot, n the count. 1 when applied. */
 int   ocg_plat_badge(SDL_Window *w, int count, uint32_t rgb);   /* rgb: the disc's colour */
+/* The taskbar entry flashed until the window is focused: for a mention, a
+ * keyword, a priority person or a DM when the window is behind. */
+void  ocg_plat_flash(SDL_Window *w);
 /* Upload progress on the taskbar button: total 0 clears. */
 void  ocg_plat_progress(SDL_Window *w, uint64_t done, uint64_t total);
 /* The rectangle on screen of a share source ("screen:N", "window:HEX"), in
@@ -190,6 +197,12 @@ int   ocg_plat_pick_save(SDL_Window *owner, const char *suggested, char *out, si
 void  ocg_plat_file_saved(const char *path);
 /* The certificate viewer the platform's administrators know. 0 when there is none. */
 int   ocg_plat_view_certificate(SDL_Window *owner, const uint8_t *der, size_t len);
+/* Whether there is one: Windows' own; Linux and the browser have none to open. */
+#if defined(_WIN32)
+#define OCG_PLAT_CERT_VIEWER 1
+#else
+#define OCG_PLAT_CERT_VIEWER 0
+#endif
 /* Start with the desktop session. */
 int   ocg_plat_autostart_get(void);
 void  ocg_plat_autostart_set(int on);
@@ -255,6 +268,72 @@ st_ctx *ocg_plat_text_create(const st_sink *sink);
 void ocg_web_handoff(const char *kind, const char *payload);
 void ocg_web_ime(int commit, const char *utf8);
 void ocg_web_paste(const char *text, const char *html, uint8_t *img, int img_len, const char *ext);
+#endif
+
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+/* ---- the harness's desktop (TESTING.md §2.2c) ---------------------------------
+ *
+ * In the harness build, driven (--harness), the client asks nothing of the
+ * person's desktop: the tray, the taskbar's badge and progress, sounds, start
+ * at login, the openchime:// registration, the browser, the file pickers, the
+ * clipboard, the idle time and the desktop's reduced-motion, contrast and
+ * light settings are answered here instead. Each call is recorded, in order,
+ * as one JSON object ({"what":...}), for the driver's `platform` command to
+ * read; what each answers is what the driver set with `platform_set`. */
+void ocg_plat_harness_on(int on);
+int  ocg_plat_harness_active(void);
+/* Append one event, `json` a whole object. */
+void ocg_plat_harness_record(const char *json);
+/* One event {"what":`what`, then the members `fmt` makes}, `fmt` and its
+ * arguments printf's ("\"count\":%d"), or "" for none. A string member's
+ * value is passed through ocg_plat_harness_esc first. */
+void ocg_plat_harness_event(const char *what, const char *fmt, ...);
+/* `s` as the inside of a JSON string, in `out` (always terminated); `out`. */
+const char *ocg_plat_harness_esc(const char *s, char *out, size_t cap);
+/* Every event so far as a JSON array, into `out`; its length, or -1 when it
+ * does not fit. */
+int  ocg_plat_harness_events(char *out, size_t cap);
+void ocg_plat_harness_clear(void);
+/* What a stub answers: `key` set to `value` (a string the stub reads). Keys:
+ * pick_files (paths, '\n' between; "" cancels), pick_save (a path; "" cancels),
+ * clipboard_text, clipboard_files, clipboard_html, clipboard_image (a file whose
+ * bytes are the picture), idle_ms, reduce_motion, high_contrast, prefers_light
+ * ("0" or "1"), autostart ("0" or "1"), browser ("fail": opening a link fails).
+ * 1 when the key is one of these. */
+int  ocg_plat_harness_set(const char *key, const char *value);
+/* The answer set for `key`, or NULL when none is. */
+const char *ocg_plat_harness_answer(const char *key);
+
+/* Each stand-in, as the platform's function calls it when the harness is
+ * active: recorded, and answered from what the driver set. */
+int      ocg_plat_harness_badge(int count, uint32_t rgb);
+void     ocg_plat_harness_flash(void);
+void     ocg_plat_harness_progress(uint64_t done, uint64_t total);
+int      ocg_plat_harness_browser(const char *url);
+/* How many addresses the app has asked the browser to open, since it started. */
+unsigned ocg_plat_harness_browser_opens(void);
+int      ocg_plat_harness_tray(const char *tooltip);
+void     ocg_plat_harness_tray_done(void);
+int      ocg_plat_harness_pick_files(const char *filter, int multi, char *out, size_t cap);
+int      ocg_plat_harness_pick_save(const char *suggested, char *out, size_t cap);
+void     ocg_plat_harness_file_saved(const char *path);
+int      ocg_plat_harness_autostart_get(void);
+void     ocg_plat_harness_autostart_set(int on);
+void     ocg_plat_harness_url_scheme(const char *scheme);
+void     ocg_plat_harness_sound(const char *name);
+uint32_t ocg_plat_harness_idle_ms(void);
+/* reduce_motion, high_contrast or prefers_light: 0 or 1 as set, -1 unset. */
+int      ocg_plat_harness_desktop(const char *key);
+void     ocg_plat_harness_clipboard_set(const char *utf8);
+char    *ocg_plat_harness_clipboard_files(void);
+char    *ocg_plat_harness_clipboard_html(void);
+uint8_t *ocg_plat_harness_clipboard_image(size_t *len, char ext[8]);
+/* The driven client's clock (`clock {set_ms}` and `{advance_ms}`): held at
+ * `wall_ms` with the media clock held beside it, and each step moving both,
+ * so the synthetic devices, the recorder, the player and the call engine move
+ * only with the driver's steps. */
+void     ocg_plat_harness_clock_hold(uint64_t wall_ms);
+void     ocg_plat_harness_clock_advance(uint64_t ms);
 #endif
 
 #endif /* OCG_PLATFORM_H */

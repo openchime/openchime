@@ -313,10 +313,7 @@ static int post(acme *a, const char *url, const char *payload, ocd_https_resp *r
     return -1;
 }
 
-static void nap(int ms) {
-    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
-    nanosleep(&ts, NULL);
-}
+static void nap(int ms) { ocs_clock_sleep_ms((uint64_t)(ms > 0 ? ms : 0)); }
 
 /* POST-as-GET `url` until its "status" leaves pending/processing, or POLLS
  * tries. The final object in `d` over `r` (freed by the caller). */

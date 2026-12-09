@@ -429,6 +429,10 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
             ocg_msgtext_unread_chan_set(chan);
             ocg_msgtext_unread_from_set(prev);
             ocg_composer_unread_count_set(uc ? uc->unread : 0);
+            /* And it stays unread while you are in it: being on screen at the
+             * end marks a conversation read on the next tick, which undid this
+             * at once and put the server's position back. */
+            ocg_msgtext_unread_hold_set(chan);
         }
         ocg_feedback_confirm("Marked unread.");
     } else if (cmd == 106) {

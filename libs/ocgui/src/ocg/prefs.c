@@ -11,6 +11,7 @@
 #include "ocg/menu.h"
 #include "ocg/modal.h"
 #include "ocg/msgtext.h"
+#include "ocg/platform.h"
 #include "ocg/reactions.h"
 #include "ocg/ui.h"
 
@@ -1068,6 +1069,9 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
             float bw = ocg_draw_text_width(lbl, ocg_draw_meta()) + 22;
             g_receipts_hit = ocg_draw_rf(body.left + 20, y0 + 24, body.left + 20 + bw, y0 + 50);
             ocg_draw_chip_r(rt, g_receipts_hit, lbl, m->share_receipts);
+            /* As a control (REQ-290): drawn and clickable, and absent from the tree. */
+            ocg_draw_control("prefs.receipts", m->share_receipts ? "Share my read receipts, on" : "Share my read receipts, off",
+                             g_receipts_hit);
         }
         body.top = y0 + 60;
     }
@@ -1239,6 +1243,52 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
     }
     for (int i = 0; i < g_n_notify_hits; i++)
         g_notify_hits[i].r = hit_visible(g_notify_hits[i].r, reg);
+
+    /* Each of them, as a control (REQ-290), where it was painted: the whole
+     * sheet -- levels, lists, who may DM, the schedule -- was drawn and
+     * clickable and absent from the tree. The receipts switch publishes itself. */
+    {
+        static const char *const MODES[4] = { "Any time", "Every day", "Weekdays", "Custom" };
+        static const char *const MAID[4]  = { "off", "everyday", "weekdays", "custom" };
+        static const char *const DAYN[7]  = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+        char aid[64], nm[160];
+        if (g_notify_kw_btn.right > g_notify_kw_btn.left)       ocg_draw_control("notify.keywords", "Edit my keywords", g_notify_kw_btn);
+        if (g_notify_vip_btn.right > g_notify_vip_btn.left)     ocg_draw_control("notify.priority", "Edit priority people", g_notify_vip_btn);
+        if (g_notify_mute_btn.right > g_notify_mute_btn.left)   ocg_draw_control("notify.muted", "Edit muted people", g_notify_mute_btn);
+        if (g_notify_block_btn.right > g_notify_block_btn.left) ocg_draw_control("notify.blocked", "Edit blocked people", g_notify_block_btn);
+        if (g_notify_dmpriv_btn.right > g_notify_dmpriv_btn.left)
+            ocg_draw_control("notify.dmprivacy", m && m->dm_privacy == OCW_DM_PRIVACY_NOBODY ? "Allow anyone" : "Allow nobody", g_notify_dmpriv_btn);
+        for (int i = 0; i < 4; i++) {
+            if (g_sched_mode_hit[i].right <= g_sched_mode_hit[i].left) continue;
+            snprintf(aid, sizeof aid, "notify.schedule.%s", MAID[i]);
+            snprintf(nm, sizeof nm, "Schedule: %s%s", MODES[i], m && m->dnd_mode == i ? ", selected" : "");
+            ocg_draw_control(aid, nm, g_sched_mode_hit[i]);
+        }
+        if (g_sched_default_hit.right > g_sched_default_hit.left) ocg_draw_control("notify.schedule.default", "Use the workspace default", g_sched_default_hit);
+        if (g_sched_base_hit[0].right > g_sched_base_hit[0].left) ocg_draw_control("notify.schedule.from", "Allowed from", g_sched_base_hit[0]);
+        if (g_sched_base_hit[1].right > g_sched_base_hit[1].left) ocg_draw_control("notify.schedule.to", "Allowed until", g_sched_base_hit[1]);
+        for (int d = 0; d < 7; d++) {
+            if (g_sched_day_chk[d].right > g_sched_day_chk[d].left) {
+                snprintf(aid, sizeof aid, "notify.day.%d", d);
+                snprintf(nm, sizeof nm, "%s", DAYN[d]);
+                ocg_draw_control(aid, nm, g_sched_day_chk[d]);
+            }
+            for (int k = 0; k < 2; k++) {
+                if (g_sched_day_hit[d][k].right <= g_sched_day_hit[d][k].left) continue;
+                snprintf(aid, sizeof aid, "notify.day.%d.%s", d, k ? "to" : "from");
+                snprintf(nm, sizeof nm, "%s %s", DAYN[d], k ? "until" : "from");
+                ocg_draw_control(aid, nm, g_sched_day_hit[d][k]);
+            }
+        }
+        for (int i = 0; i < g_n_notify_hits; i++) {
+            if (g_notify_hits[i].r.right <= g_notify_hits[i].r.left) continue;
+            const oca_channel *lc = (m && g_notify_hits[i].cid) ? oca_model_channel((oca_model *)m, g_notify_hits[i].cid) : NULL;
+            snprintf(aid, sizeof aid, "notify.level.%llu.%d", (unsigned long long)g_notify_hits[i].cid, (int)g_notify_hits[i].level);
+            snprintf(nm, sizeof nm, "%s%s: %s", g_notify_hits[i].cid ? "#" : "Default for all channels",
+                     g_notify_hits[i].cid ? (lc && lc->name ? lc->name : "conversation") : "", g_notify_levels[g_notify_hits[i].level]);
+            ocg_draw_control(aid, nm, g_notify_hits[i].r);
+        }
+    }
 }
 
 void ocg_prefs_nav_conversation(ocg_window *hwnd, int delta, int unread_only) {
@@ -1578,8 +1628,13 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
     static const char *ENTERS[2]  = { "Send the message", "Start a new line" };
 
     if (g_pref_cat == OCG_PC_APPEARANCE) {
+        /* The platform by its name, as notifications' row says it: "Windows"
+         * was said on Linux and on the web too. */
+        const char *tpn = ocg_plat_name();
         y = pref_row(rt, body, y, PREF_ROW_THEME, "Theme",
-                     "System follows the Windows theme.", THEMES, 3, ocg_theme_mode());
+                     !strcmp(tpn, "win32") ? "System follows the Windows theme."
+                     : !strcmp(tpn, "web") ? "System follows the browser's theme."
+                     : "System follows the desktop's theme.", THEMES, 3, ocg_theme_mode());
         static const char *CONTRASTS[3] = { "Off", "On", "Follow system" };
         y = pref_row(rt, body, y, PREF_ROW_CONTRAST, "High contrast",
                      "Stronger colours, in light and dark; the colour scheme does not apply. "
@@ -1688,9 +1743,15 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         /* WHERE, then how much. Two questions, because they are two questions:
          * a person who wants Windows' own notifications and a person who wants
          * a preview are not answering the same thing. */
-        static const char *DELIV[3] = { "Windows", "OpenChime", "Off" };
+        /* The platform's own centre, by its name: "Windows" was offered on
+         * Linux and on the web as well. */
+        const char *pn = ocg_plat_name();
+        int win = !strcmp(pn, "win32"), web = !strcmp(pn, "web");
+        const char *DELIV[3] = { win ? "Windows" : web ? "Browser" : "System", "OpenChime", "Off" };
         y = pref_row(rt, body, y, PREF_ROW_DELIVER, "Show notifications with",
-                     "Windows' notification centre, or OpenChime's own window.",
+                     win ? "Windows' notification centre, or OpenChime's own window."
+                         : web ? "The browser's notifications, or OpenChime's own window."
+                               : "Your desktop's notifications, or OpenChime's own window.",
                      DELIV, 3, g_pref_deliver);
         static const char *NOTIF[3] = { "Off", "Count", "Preview" };
         y = pref_row(rt, body, y, PREF_ROW_NOTIFY, "Desktop notifications",
@@ -1720,7 +1781,7 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         y = pref_row(rt, body, y, PREF_ROW_MINTRAY, "Minimise to tray",
                      "Minimising hides the window instead of leaving it on the taskbar.",
                      ONOFF2, 2, g_pref_min_tray ? 1 : 0);
-        y = pref_row(rt, body, y, PREF_ROW_STARTUP, "Start with Windows",
+        y = pref_row(rt, body, y, PREF_ROW_STARTUP, !strcmp(ocg_plat_name(), "win32") ? "Start with Windows" : "Start at login",
                      "Sign in and start receiving messages when you sign in.",
                      ONOFF2, 2, startup_enabled() ? 1 : 0);
         /* Reset ends the category it belongs to. "Advanced" held this and a DPI

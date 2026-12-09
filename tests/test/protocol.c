@@ -1588,6 +1588,20 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out.title, "deploy.sh") && slice_eq_str(out.language, "shell") &&
               slice_eq_str(out.text, "echo hi\n"));
     }
+    {   /* As much text as the index takes goes, and round-trips; a byte more is refused. */
+        static char big[OCW_SNIPPET_INDEX_MAX + 1];
+        memset(big, 'a', sizeof big);
+        ocw_attach_media_set in; memset(&in, 0, sizeof in);
+        in.attachment_id = 82; in.media_kind = OCW_MEDIA_SNIPPET;
+        in.title = ocw_slice_str("big.txt"); in.language = ocw_slice_str("");
+        in.text = (ocw_slice){ (const uint8_t *)big, OCW_SNIPPET_INDEX_MAX };
+        ROUNDTRIP(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_ATTACH_MEDIA_SET, h, p);
+        ocw_attach_media_set out;
+        CHECK(ocw_decode_attach_media_set(&p, &out) == OCW_OK && out.text.len == OCW_SNIPPET_INDEX_MAX);
+        in.text.len = OCW_SNIPPET_INDEX_MAX + 1;
+        ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &in) != OCW_OK);
+    }
     {   /* ...and carried on a message with them, beside an ordinary file. */
         ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0} };
         in.n_attach = 2;
@@ -1669,7 +1683,7 @@ static void test_admin_frames(void) {
 /* A test harness's barrier (54): the token crosses both ways intact, and a
  * frame cut short is refused. */
 static void test_sync_frames(void) {
-    CHECK(OCW_PROTOCOL_VERSION == 54);
+    CHECK(OCW_PROTOCOL_VERSION >= 54);
     {
         ocw_sync in = { 0xA1B2C3D4E5F60718ull };
         ROUNDTRIP(ocw_encode_sync(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SYNC, h, p);
@@ -1691,6 +1705,34 @@ static void test_sync_frames(void) {
         CHECK(ocw_parse_frame(fr, w2.len, &h2, &p2) == OCW_OK);
         p2.len -= 1;
         CHECK(ocw_decode_sync(&p2, &out) == OCW_E_MALFORMED);
+    }
+}
+
+/* A test harness's clock (55): the token and the advance cross intact, the
+ * answer carries the token back, and a frame cut short is refused. */
+static void test_clock_advance_frames(void) {
+    CHECK(OCW_PROTOCOL_VERSION == 55);
+    {
+        ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
+        ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
+        ocw_clock_advance_harness out = { 0, 0 };
+        CHECK(ocw_decode_clock_advance_harness(&p, &out) == OCW_OK && out.token == in.token && out.ms == 86400000ull);
+    }
+    {
+        ocw_sync in = { 9 };
+        ROUNDTRIP(ocw_encode_clock_advance_done_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE_DONE, h, p);
+        ocw_sync out = { 0 };
+        CHECK(ocw_decode_sync(&p, &out) == OCW_OK && out.token == 9);
+    }
+    {
+        ocw_clock_advance_harness in = { 7, 1000 };
+        uint8_t fr[64];
+        ocw_wbuf w2; ocw_wbuf_init(&w2, fr, sizeof fr);
+        CHECK(ocw_encode_clock_advance_harness(&w2, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
+        ocw_header h2; ocw_rbuf p2; ocw_clock_advance_harness out;
+        CHECK(ocw_parse_frame(fr, w2.len, &h2, &p2) == OCW_OK);
+        p2.len -= 1;
+        CHECK(ocw_decode_clock_advance_harness(&p2, &out) == OCW_E_MALFORMED);
     }
 }
 
@@ -3917,6 +3959,7 @@ int run_protocol_tests(void) {
     test_admin_frames();
     test_search_frames();
     test_sync_frames();
+    test_clock_advance_frames();
     test_presence_frames();
     test_attachment_frames();
     test_file_frames();
