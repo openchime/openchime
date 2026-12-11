@@ -387,11 +387,17 @@ static void call_cmd(oca_client *c, int type, uint64_t call_id, const uint64_t *
 
 void oca_client_call_start(oca_client *c, uint64_t from_channel, const char *subject,
                           const uint64_t *invite, int n) {
+    oca_client_call_start_thread(c, from_channel, 0, subject, invite, n);
+}
+
+void oca_client_call_start_thread(oca_client *c, uint64_t from_channel, uint64_t root, const char *subject,
+                                 const uint64_t *invite, int n) {
     if (!c || !subject) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_START);
     if (!cmd) return;
     if (!(cmd->body = strdup(subject))) { oca_cmd_free(cmd); return; }
     cmd->channel_id = from_channel;
+    cmd->message_id = root;      /* the call's message goes in this thread (REQ-304) */
     if (n > (int)OCW_MAX_CALL_INVITES) n = (int)OCW_MAX_CALL_INVITES;
     for (int i = 0; invite && i < n; i++) cmd->uids[cmd->n_uids++] = invite[i];
     c->model.call_pending = 1;

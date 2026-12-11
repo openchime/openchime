@@ -1806,6 +1806,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     e->participant = tr.participant;
                     e->also_channel = tr.also_channel;
                     e->broadcast_stored = tr.broadcast_stored;
+                    e->msg_kind = tr.kind;       /* a call's card in a thread (REQ-304) */
+                    e->call_id = tr.call_id;
                     slice_into(e->via, sizeof e->via, tr.via);
                     e->body = body_for_ui(ctx, tr.channel_id, tr.body);
                     oca_queue_push(out, e);

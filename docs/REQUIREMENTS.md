@@ -1334,7 +1334,8 @@ where one exists.
 - **REQ-304.** A call started from a conversation has left **one message** there,
   a call event rather than a message (ARCH-90), not searched, not read aloud and
   not notifying, which says what the call is about and follows it — Join while
-  it runs, its page after. A call the user was asked to and missed has been
+  it runs, its page after. A call started from a thread has left that message
+  in the thread, as a reply, and none in the conversation's main scroll. A call the user was asked to and missed has been
   listed as **missed** in their history; missed-call lines stored before have
   still read as they did.
 - **REQ-305.** A call has held at most **ten** people (`OCD_CALL_MAX`); a join

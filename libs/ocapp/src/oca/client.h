@@ -580,6 +580,10 @@ uint32_t oca_client_stt_send(oca_client *c, uint8_t mode, uint64_t channel_id, u
  * is in, `call_error` for a refusal. */
 void oca_client_call_start(oca_client *c, uint64_t from_channel, const char *subject,
                           const uint64_t *invite, int n);
+/* As oca_client_call_start, from a thread: its message is a reply to `root`,
+ * a top-level message of `from_channel` (REQ-304). */
+void oca_client_call_start_thread(oca_client *c, uint64_t from_channel, uint64_t root, const char *subject,
+                                 const uint64_t *invite, int n);
 void oca_client_call_join(oca_client *c, uint64_t call_id);
 /* Start (on) or stop recording the call (CALLS.md §8), where the daemon
  * offers it; the model's `call.recording` follows CALL_STATE. */

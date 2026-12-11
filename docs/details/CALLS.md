@@ -40,8 +40,11 @@ the history and on its page.
   id: a client draws it as the call's **summary card** (§2), which follows the call — who
   is in it and **Join** (**Open** once you are in it) while it runs; who took part, for how
   long, the recording's **Play** and **Details** after. It notifies nobody (the invitation
-  does that) and is edited in place as the call goes. A call started from the Calls panel
-  posts nothing anywhere.
+  does that) and is edited in place as the call goes. A call started from a thread
+  (`CALL_START`'s `from_thread`) posts that message in the thread, as a reply to its
+  root, and nothing in the main scroll; the thread pane's call button starts one, with
+  the thread's people asked and its first message as the subject. A call started from
+  the Calls panel posts nothing anywhere.
 - **The call's chat.** Every call has a conversation of its own, made with it: a DM in
   kind, marked with the call's id, its members the call's invitees and participants. No
   conversation list shows it; it is reached from the call view and the call's page.

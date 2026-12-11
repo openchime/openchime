@@ -1054,6 +1054,38 @@ static int both_advance(room *r, ui_client *a, ui_client *b, uint64_t ms) {
     return ui_advance(r->f.d, cs, b ? 2 : 1, ms, 100);
 }
 
+/* thread_call_app:
+ * - A call can be started from a thread, and its card stays in the thread. (Desktop)
+ */
+static void test_thread_call_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(chan_post(&r.bob, 1, "launch plan review") == 0);
+    uint64_t root = newest_in(r.f.d, 1);
+    CHECK(chan_reply(&r.dave, 1, root, 0, "I can make it") == 0);
+    ui_client *c = caller(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64], q[200];
+        snprintf(id, sizeof id, "message.%llu.thread", (unsigned long long)root);
+        CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "thread.call", NULL, 0));
+        /* The picker: the thread's root as its subject, its people asked. */
+        CHECK(ui_click_id(c, "thread.call") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "New call") && ui_shows(c, "People \xC2\xB7 asking 2 of 9") && ui_shows(c, "launch plan review") && ui_tree_has(c, "call.pick.chip.2", NULL, 0) && ui_tree_has(c, "call.pick.chip.3", NULL, 0));
+        CHECK(ui_check(c, "calls", "thread_call_pick", &UI_DEFAULT) == 0);
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        /* Its card: a reply to the root, and none in the channel. */
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE kind=1 AND parent_id=%llu", (unsigned long long)root);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE kind=1 AND parent_id IS NULL AND channel_id=1") == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls WHERE subject='launch plan review'") == 1);
+    }
+    room_close(&r);
+}
+
 /* new_call_app:
  * - New call previews the camera and microphone. (Desktop)
  * - New call says "The call holds N people, you among them." (Desktop)
@@ -1952,6 +1984,7 @@ int run_calls_tests(void) {
     printf("calls: starting, joining, inviting, leaving, recording, the call view\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
     FLOW(starting_a_call);
+    FLOW(thread_call_app);
     FLOW(joining_a_call);
     FLOW(inviting_people);
     FLOW(leaving_a_call);

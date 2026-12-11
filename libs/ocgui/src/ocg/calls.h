@@ -139,6 +139,8 @@ void ocg_calls_pdm_cmd(ocg_window *hwnd, int cmd);
  * sent; a refusal or an end said. */
 void ocg_calls_pdm_tick(ocg_window *hwnd);
 void ocg_calls_call_cmd(ocg_window *hwnd, int cmd);
+/* Start a call from a thread (REQ-304): the picker, with the thread's people. */
+void ocg_calls_call_start_thread(ocg_window *hwnd, uint64_t ch, uint64_t root);
 /* A click in the call's parts of the window; 1 if it was one. */
 int ocg_calls_call_click(ocg_window *hwnd, int x, int y);
 /* Push to talk in a call: the chord that dictates outside one (CALLS.md §2). */

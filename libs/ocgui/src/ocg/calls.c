@@ -2325,10 +2325,13 @@ static int call_candidates(const oca_model *m, const oca_channel *c, uint64_t *o
  * `ch` (0: from anywhere else) with its subject, or to invite more to the call
  * one is in. `cand` are the suggestions, the first `room` of them asked; then
  * those called lately. Starting, the camera and microphone are previewed. */
+static uint64_t g_cpick_thread;   /* started from a thread: its root (REQ-304), else 0 */
+
 static void call_pick_open(ocg_window *hwnd, uint64_t ch, int invite, const uint64_t *cand, int n, int room) {
     const oca_model *m = ocg_ui_model();
     ocg_ui_modal_enter(hwnd, ocg_ui_cpick_open_ref());
     g_cpick_from = ch;
+    g_cpick_thread = 0;                /* a thread's start sets it after */
     g_cpick_invite = invite;
     g_cpick_msg[0] = '\0';
     g_cpick_n = n < OCG_CC_MAX_PICK ? n : OCG_CC_MAX_PICK;
@@ -2394,6 +2397,39 @@ void ocg_calls_call_start_here(ocg_window *hwnd, uint64_t ch) {
     call_subject_suggest(m, ch, subject, sizeof subject);
     oca_client_call_start(ocg_ui_client(), ch, subject, cand, n < room ? n : room);
     ocg_calls_call_open_view(hwnd, 0);
+}
+
+/* From a thread (REQ-304): the picker, its subject the root's first line and
+ * the thread's people ticked, the most recent first, as many as the call
+ * holds; the call's message goes in the thread. */
+void ocg_calls_call_start_thread(ocg_window *hwnd, uint64_t ch, uint64_t root) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ch || !root) return;
+    if (oca_model_call_from(m, ch)) { ocg_calls_call_join_here(hwnd, ch); return; }
+    const oca_channel *c = oca_model_channel((oca_model *)m, ch);
+    const oca_msg *rm = c ? ocg_ui_find_msg(c, root) : NULL;
+    uint64_t cand[OCG_CC_MAX_PICK];
+    int n = 0;
+    for (size_t i = m->n_thread_msgs + 1; i-- > 0 && n < OCG_CC_MAX_PICK; ) {
+        uint64_t u = i == 0 ? (rm ? rm->author_id : 0) : m->thread_msgs[i - 1].author_id;
+        int dup = !u || u == m->user_id;
+        for (int k = 0; k < n && !dup; k++) dup = cand[k] == u;
+        if (!dup) cand[n++] = u;
+    }
+    int room = (m->call_max ? m->call_max : 10) - 1;
+    call_pick_open(hwnd, ch, 0, cand, n, room);
+    g_cpick_thread = root;
+    if (g_cpick_subject) {
+        char subject[OCW_CALL_SUBJECT_MAX + 1] = "";
+        const char *b = rm && rm->body ? rm->body : "";
+        size_t k = strcspn(b, "\n");
+        if (k > OCW_CALL_SUBJECT_MAX) k = OCW_CALL_SUBJECT_MAX;
+        while (k > 0 && ((unsigned char)b[k] & 0xC0) == 0x80) k--;   /* not inside a character */
+        memcpy(subject, b, k); subject[k] = '\0';
+        if (!subject[0]) call_subject_suggest(m, ch, subject, sizeof subject);
+        ocg_field_set(g_cpick_subject, subject);
+        ocg_field_select_all(g_cpick_subject);
+    }
 }
 
 void ocg_calls_call_start_confirmed(ocg_window *hwnd, uint64_t ch) {
@@ -3033,6 +3069,9 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         else ocg_calls_call_start_here(hwnd, ocg_ui_sel());
         break;
     case OCG_CC_PLUS: call_open_conv_menu(hwnd); return;
+    case OCG_CC_THREAD:
+        if (m->thread_open) ocg_calls_call_start_thread(hwnd, m->thread_channel, m->thread_parent);
+        break;
     case OCG_CC_OPEN:
         if (in || call_back_here(m)) ocg_calls_call_open_view(hwnd, m->call.call_id);
         break;
@@ -3057,7 +3096,10 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         ocg_ui_close_overlays();                                   /* the preview lets the devices go first */
         call_take_microphone(hwnd);
         call_claim();
-        oca_client_call_start(ocg_ui_client(), from, subject, uids, n);
+        uint64_t root = g_cpick_thread;
+        g_cpick_thread = 0;
+        if (root) oca_client_call_start_thread(ocg_ui_client(), from, root, subject, uids, n);
+        else      oca_client_call_start(ocg_ui_client(), from, subject, uids, n);
         ocg_calls_call_open_view(hwnd, 0);                            /* the call's own id comes with it */
         break;
     }

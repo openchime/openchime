@@ -348,7 +348,7 @@ int oca_callsig_command(oca_callsig *cs, const oca_cmd *c, oca_store *store, con
             rc = ocw_encode_call_join(&w, OCW_PROTOCOL_VERSION, &cj);
         } else {
             ocw_call_start st = { c->channel_id, ocw_slice_str(c->body ? c->body : ""), {0}, codecs,
-                                 c->n_uids, c->uids };
+                                 c->n_uids, c->uids, c->message_id /* the thread's root, or 0 */ };
             memcpy(st.device_key, cs->pk, OCW_CALL_DEVICE_KEY_LEN);
             rc = ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &st);
         }

@@ -3342,6 +3342,7 @@ Each behaviour is marked with where it applies:
 - The hint line shows device failures, "Sharing stopped…", or "Muted. Hold Ctrl+Shift+Space to talk; Ctrl+Shift+M to unmute." *(Desktop)* — `calls/call_view_app`
 - Mute is announced "Muted" or "Unmuted". *(Desktop)* — `calls/call_view_app`
 - The header phone opens your call, joins the conversation's, or starts one: "Open the call", "Join the call", "Start a call". *(Desktop)* — `calls/new_call_app`
+- A call can be started from a thread, and its card stays in the thread. *(Desktop)* — `calls/thread_call_app`
 - Mute's tooltip says whether you are muted, with Ctrl+Shift+M. *(Desktop)* — `calls/call_view_app`
 - The header call button is outlined to start, or filled with the count in a call, green when yours. *(Desktop)* — `calls/new_call_app`
 

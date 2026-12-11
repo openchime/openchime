@@ -6561,7 +6561,7 @@ static int read_type(client *c, uint16_t type, ocw_header *hdr, ocw_rbuf *p) {
 static int call_start(client *c, uint64_t from, const char *subject, uint8_t key,
                       const uint64_t *inv, uint16_t ninv) {
     uint8_t buf[768]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_call_start cs = { from, ocw_slice_str(subject), {0}, OCW_CALL_CODEC_VP9, ninv, inv };
+    ocw_call_start cs = { from, ocw_slice_str(subject), {0}, OCW_CALL_CODEC_VP9, ninv, inv, 0 };
     memset(cs.device_key, key, OCW_CALL_DEVICE_KEY_LEN);
     if (ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &cs) != OCW_OK) return -1;
     return send_frame(c, buf, w.len);
@@ -7039,6 +7039,62 @@ static int next_roster_count(client *c) {
  * not asked see that and nothing of the call, and may not join it; when the
  * call ends the message says so. A start from a conversation its starter
  * cannot read is refused. */
+/* A call from a thread (REQ-304): its card a reply there, as THREAD_REPLY
+ * with the call, and nothing in the main scroll; a root of another
+ * conversation, or a reply, is refused and makes no call. */
+static int call_start_thread(client *c, uint64_t from, uint64_t root, const char *subject, uint8_t key) {
+    uint8_t buf[768]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_start cs = { from, ocw_slice_str(subject), {0}, OCW_CALL_CODEC_VP9, 0, NULL, root };
+    memset(cs.device_key, key, OCW_CALL_DEVICE_KEY_LEN);
+    if (ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &cs) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+static void test_call_from_thread(void) {
+    client a, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+    uint8_t buf[512]; ocw_wbuf w;
+    ocw_send sm; memset(&sm, 0, sizeof sm);
+    sm.channel_id = ch; memset(sm.idem, 0x5A, OCW_IDEM_SIZE);
+    sm.body = ocw_slice_str("the launch plan");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sm) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    ocw_send_ack ack; memset(&ack, 0, sizeof ack);
+    CHECK(read_type(&a, OCW_MSG_SEND_ACK, &hdr, &p) == 0 && ocw_decode_send_ack(&p, &ack) == OCW_OK);
+    const uint64_t root = ack.message_id;
+    CHECK(root != 0);
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls;");
+    long long calls0 = main_db_int(q);
+    /* From the thread: carol gets a reply, a call's card, under the root. */
+    CHECK(call_start_thread(&a, ch, root, "launch plan", 0xA1) == 0);
+    ocw_thread_reply tr; memset(&tr, 0, sizeof tr);
+    CHECK(read_type(&c, OCW_MSG_THREAD_REPLY, &hdr, &p) == 0 && ocw_decode_thread_reply(&p, &tr) == OCW_OK);
+    CHECK(tr.parent_id == root && tr.channel_id == ch && tr.kind == OCW_MSG_KIND_CALL && tr.call_id != 0 && tr.author_id == ua);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE call_id=%llu AND kind=1 AND parent_id=%llu;",
+             (unsigned long long)tr.call_id, (unsigned long long)root);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE call_id=%llu AND parent_id IS NULL;", (unsigned long long)tr.call_id);
+    CHECK(main_db_int(q) == 0);                                                  /* none in the main scroll */
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, tr.call_id) == 0);
+    /* A reply is no root; nor is a root of another conversation. */
+    uint16_t code = 0;
+    CHECK(call_start_thread(&a, ch, tr.message_id, "again", 0xA2) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_UNKNOWN_MESSAGE);
+    CHECK(call_start_thread(&a, ch, 987654321ull, "nowhere", 0xA3) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_UNKNOWN_MESSAGE);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM calls;");
+    CHECK(main_db_int(q) == calls0 + 1);
+    client_close(&c);
+    client_close(&a);
+}
+
 static void test_call_message(void) {
     client a, b, c;
     CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
@@ -8465,7 +8521,7 @@ static void test_call_udp_vertical(void) {
 
     /* alice starts -> CALL_JOINED with the real UDP port + a 16-byte token. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_call_start cs = { 0, ocw_slice_str("standup"), {0}, OCW_CALL_CODEC_VP9, 1, &ub };
+    ocw_call_start cs = { 0, ocw_slice_str("standup"), {0}, OCW_CALL_CODEC_VP9, 1, &ub, 0 };
     CHECK(ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &cs) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     CHECK(read_type(&a, OCW_MSG_CALL_JOINED, &hdr, &p) == 0);
@@ -10301,7 +10357,7 @@ static void test_auth_begin(void) {
         CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
         ocw_header hdr; ocw_rbuf p; uint8_t buf[128]; ocw_wbuf w;
         ocw_wbuf_init(&w, buf, sizeof buf);
-        ocw_call_start cs = { 0, ocw_slice_str("standup"), {0}, OCW_CALL_CODEC_VP9, 0, NULL };
+        ocw_call_start cs = { 0, ocw_slice_str("standup"), {0}, OCW_CALL_CODEC_VP9, 0, NULL, 0 };
         CHECK(ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &cs) == OCW_OK && send_frame(&a, buf, w.len) == 0);
         CHECK(read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0);
         ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_CALL_UNAVAILABLE);
@@ -10641,6 +10697,7 @@ int run_netloop_tests(void) {
         ocd_netloop_set_call_grace_ms(300);
         test_call_vertical();
         test_call_message();
+        test_call_from_thread();
         test_call_chat();
         test_search_conversation_scope_vertical();
         test_sync_barrier();

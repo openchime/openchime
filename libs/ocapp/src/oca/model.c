@@ -3411,6 +3411,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             if (m->n_thread_msgs > before) {
                 msg_set_action(&m->thread_msgs[m->n_thread_msgs - 1], e);
                 m->thread_msgs[m->n_thread_msgs - 1].broadcast_stored = e->broadcast_stored;   /* REQ-221 */
+                m->thread_msgs[m->n_thread_msgs - 1].kind = e->msg_kind;   /* a call's card in a thread (REQ-304) */
+                m->thread_msgs[m->n_thread_msgs - 1].call_id = e->call_id;
                 snprintf(m->thread_msgs[m->n_thread_msgs - 1].via, sizeof m->thread_msgs[0].via, "%s", e->via);
             }
         }

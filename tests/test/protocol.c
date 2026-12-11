@@ -2221,11 +2221,11 @@ static void test_call_frames(void) {
         /* A start: the conversation it is started from, the subject, the
          * starter's key and codecs, and who is asked. */
         uint64_t inv[3] = { 20, 30, 40 };
-        ocw_call_start in = { 7, ocw_slice_str("Q3 pricing review"), {0}, OCW_CALL_CODEC_VP9, 3, inv };
+        ocw_call_start in = { 7, ocw_slice_str("Q3 pricing review"), {0}, OCW_CALL_CODEC_VP9, 3, inv, 555 };
         memset(in.device_key, 0x5C, OCW_CALL_DEVICE_KEY_LEN);
         ROUNDTRIP(ocw_encode_call_start(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_START, h, p);
         ocw_call_start out; uint64_t got[4];
-        CHECK(ocw_decode_call_start(&p, &out, got, 4) == OCW_OK && out.from_channel == 7);
+        CHECK(ocw_decode_call_start(&p, &out, got, 4) == OCW_OK && out.from_channel == 7 && out.from_thread == 555);
         CHECK(out.subject.len == 17 && memcmp(out.subject.ptr, "Q3 pricing review", 17) == 0);
         CHECK(out.device_key[0] == 0x5C && out.device_key[31] == 0x5C);
         CHECK(out.n_invite == 3 && got[0] == 20 && got[2] == 40 && out.codecs == OCW_CALL_CODEC_VP9);
@@ -3297,10 +3297,12 @@ static void test_connection_frames(void) {
     }
     {
         ocw_thread_reply in = { .message_id = 10, .channel_id = 7, .parent_id = 9, .author_id = 42, .server_time = 1,
-                               .reply_count = 1, .body = ocw_slice_str("ok"), .via = ocw_slice_str("Desk AI") };
+                               .reply_count = 1, .body = ocw_slice_str("ok"), .via = ocw_slice_str("Desk AI"),
+                               .kind = OCW_MSG_KIND_CALL, .call_id = 77 };
         ROUNDTRIP(ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_THREAD_REPLY, h, p);
         ocw_thread_reply out = {0};
         CHECK(ocw_decode_thread_reply(&p, &out) == OCW_OK && slice_eq_str(out.via, "Desk AI") && slice_eq_str(out.body, "ok"));
+        CHECK(out.kind == OCW_MSG_KIND_CALL && out.call_id == 77);   /* 58: a call's card in a thread */
     }
 }
 

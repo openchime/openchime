@@ -415,6 +415,9 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         if (tm && tm->thread_open && !ocg_ui_modal_open() && ocg_thread_thr_date_btn().right > ocg_thread_thr_date_btn().left && n < OCG_ACC_MAX)
             acc_push(items, &n, OCG_ACC_BUTTON, "thread.jumpdate", "Jump to date in this thread",
                      ocg_thread_thr_date_btn(), OCG_ATOK(OCG_AT_THRDATE, 0));
+        if (tm && tm->thread_open && !ocg_ui_modal_open() && ocg_thread_thr_call_btn().right > ocg_thread_thr_call_btn().left && n < OCG_ACC_MAX)
+            acc_push(items, &n, OCG_ACC_BUTTON, "thread.call", "Start a call from this thread",
+                     ocg_thread_thr_call_btn(), OCG_ATOK(OCG_AT_MENU, OCG_CC_THREAD));
     }
 
     /* The banner's button (Retry now): a control, as the toasts' are, so a

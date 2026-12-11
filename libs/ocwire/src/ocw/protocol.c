@@ -985,6 +985,8 @@ ocw_result ocw_encode_thread_reply(ocw_wbuf *w, uint16_t version, const ocw_thre
     ocw_w_u8(w, m->participant ? 1u : 0u);
     ocw_w_u8(w, m->broadcast_stored ? 1u : 0u);
     ocw_w_u8(w, m->also_channel ? 1u : 0u);
+    ocw_w_u8(w, m->kind);
+    ocw_w_u64(w, m->call_id);
     ocw_w_str(w, m->via);
     ocw_w_lstr(w, m->body);
     /* Optional trailing attachment metadata (REQ-140), as on BROADCAST. */
@@ -2297,6 +2299,7 @@ static void r_u64s(ocw_rbuf *p, uint16_t *count, uint64_t *v, uint16_t cap) {
 ocw_result ocw_encode_call_start(ocw_wbuf *w, uint16_t version, const ocw_call_start *m) {
     size_t off = frame_begin(w, version, OCW_MSG_CALL_START);
     ocw_w_u64(w, m->from_channel);
+    ocw_w_u64(w, m->from_thread);
     ocw_w_str(w, m->subject);
     w_raw(w, m->device_key, OCW_CALL_DEVICE_KEY_LEN);
     ocw_w_u8(w, m->codecs);
@@ -2577,6 +2580,7 @@ ocw_result ocw_encode_call_video_sub(ocw_wbuf *w, uint16_t version, const ocw_ca
 
 ocw_result ocw_decode_call_start(ocw_rbuf *p, ocw_call_start *m, uint64_t *invite, uint16_t cap) {
     m->from_channel = ocw_r_u64(p);
+    m->from_thread = ocw_r_u64(p);
     m->subject = ocw_r_str(p);
     r_raw(p, m->device_key, OCW_CALL_DEVICE_KEY_LEN);
     m->codecs = ocw_r_u8(p);
@@ -4228,6 +4232,8 @@ ocw_result ocw_decode_thread_reply(ocw_rbuf *p, ocw_thread_reply *m) {
     if (m->broadcast_stored > 1) return OCW_E_MALFORMED;   /* a flag, nothing else */
     m->also_channel = ocw_r_u8(p);
     if (m->also_channel > 1) return OCW_E_MALFORMED;
+    m->kind = ocw_r_u8(p);
+    m->call_id = ocw_r_u64(p);
     m->via = ocw_r_str(p);
     m->body = ocw_r_lstr(p);
     m->n_attach = 0;

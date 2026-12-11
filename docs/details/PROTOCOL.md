@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 57** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 58** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 58 put `from_thread` (u64) in `CALL_START` after `from_channel`, and `kind` (u8)
+> and `call_id` (u64) in `THREAD_REPLY` after `also_channel`: a call started from a
+> thread leaves its card there (REQ-304). Version
 > 57 gave `SEARCH`'s `has_mask` four more filters: a reaction, pinned, in a
 > thread, saved (REQ-081). Version
 > 56 added `SET_SEARCH_EXCLUDE` and `SEARCH_EXCLUDED`, the conversations a person
@@ -3404,14 +3407,18 @@ ten (`OCD_CALL_MAX`; in development mode `OPENCHIME_DEV_CALL_MAX` sets it, 2 to
 32), announced on `WORKSPACE_INFO` as `call_max`, and counts participants plus
 invitations not yet taken or declined.
 
-**`CALL_START` (C → S), `0x00AE`** `{ from_channel: u64, subject: str,
+**`CALL_START` (C → S), `0x00AE`** `{ from_channel: u64, from_thread: u64 (since version 58), subject: str,
 device_key: 32 bytes, codecs: u8, n: u16, n × { user_id: u64 } }` — start a call
 and join it. `subject` is required: blank, or longer than 200 bytes, is refused
 with `ERROR CALL_SUBJECT` (3075). `from_channel` is the conversation the call is
 started from, `0` for none; the starter must be able to read it (else
 `ERROR NOT_A_MEMBER`), and it then gets **one message** about the call — a
 `BROADCAST` of kind `1` with the call's `call_id`, authored by the starter, whose
-body reads "alice started a call: Q3 pricing review" — which notifies nobody;
+body reads "alice started a call: Q3 pricing review" — which notifies nobody.
+With `from_thread` (a top-level message of `from_channel`; anything else is
+refused with `UNKNOWN_MESSAGE` and no call is made) that message is a reply to it
+instead, sent as a `THREAD_REPLY` with `kind` 1 and the `call_id`, and nothing is
+put in the main scroll;
 when the call is renamed or ends the daemon rewrites that body (a `MSG_EDITED`
 to the conversation's members) and once it is over it says how long the call
 lasted. The users named are asked, those of them with an account that is on and

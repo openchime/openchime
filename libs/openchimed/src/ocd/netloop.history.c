@@ -414,7 +414,8 @@ void ocd_nl_result_thread(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
                                .participant = (uint8_t)(in_thread != 0),
                                .body        = body,
                                .broadcast_stored = m->broadcast_stored,   /* REQ-221 */
-                               .via = ocw_slice_str(m->via ? m->via : "") };
+                               .via = ocw_slice_str(m->via ? m->via : ""),
+                               .kind = m->kind, .call_id = m->call_id };    /* a call's card (REQ-304) */
         tr.n_attach = ocd_nl_fill_attach_entries(tr.attach, m->attach, m->n_attach);
         ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &tr);
         ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);

@@ -682,7 +682,7 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
 
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
-        "SELECT id, author_id, created_at_ms, body FROM messages "
+        "SELECT id, author_id, created_at_ms, body, kind, COALESCE(call_id,0) FROM messages "
         "WHERE parent_id=?1 "
         /* Not a reply a block withheld from this reader, as backfill leaves it out. */
         "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=messages.id) "
@@ -700,6 +700,8 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
         m->channel_id  = j->channel_id;
         m->author_id   = (uint64_t)sqlite3_column_int64(st, 1);
         m->server_time = (uint64_t)sqlite3_column_int64(st, 2);
+        m->kind        = (uint8_t)sqlite3_column_int(st, 4);      /* a call's card in a thread (REQ-304) */
+        m->call_id     = (uint64_t)sqlite3_column_int64(st, 5);
         const void *b = sqlite3_column_blob(st, 3);
         int blen = sqlite3_column_bytes(st, 3);
         if (b && blen > 0) { m->body = malloc((size_t)blen); if (m->body) { memcpy(m->body, b, (size_t)blen); m->body_len = (size_t)blen; } }

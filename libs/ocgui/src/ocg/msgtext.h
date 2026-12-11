@@ -66,6 +66,7 @@ enum { OCG_CC_MUTE = 2100, OCG_CC_LEAVE, OCG_CC_END, OCG_CC_JOIN, OCG_CC_DECLINE
         * shown, not on the call view's), the call view's settings and side panel,
         * and a missed call's Call back; a Calls row's own Join. */
        OCG_CC_BANNER_JOIN, OCG_CC_BANNER_DECLINE, OCG_CC_SETTINGS, OCG_CC_CHAT, OCG_CC_CALLBACK,
+       OCG_CC_THREAD,   /* the thread pane's call button (REQ-304) */
        OCG_CC_ROWJOIN0 = 2190,
        OCG_CC_MIC0 = 2200, OCG_CC_SPK0 = 2220, OCG_CC_CONV0 = 2240, OCG_CC_VOLDN0 = 2300, OCG_CC_VOLUP0 = 2340,
        OCG_CC_ROW0 = 2380, OCG_CC_PICK0 = 2420,

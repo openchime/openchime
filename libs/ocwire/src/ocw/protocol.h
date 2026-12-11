@@ -290,8 +290,12 @@
  *
  * 57: SEARCH's has_mask carries four more filters (REQ-081): 0x10 a reaction,
  * 0x20 pinned, 0x40 in a thread, 0x80 saved by the searcher. The layout is
- * unchanged; a daemon that did not know them would have ignored them. */
-#define OCW_PROTOCOL_VERSION 57u
+ * unchanged; a daemon that did not know them would have ignored them.
+ *
+ * 58: a call started from a thread (REQ-304). CALL_START carries `from_thread`
+ * after `from_channel`; THREAD_REPLY carries `kind` and `call_id` after
+ * `also_channel`, so a call's card in a thread is one. */
+#define OCW_PROTOCOL_VERSION 58u
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -1525,7 +1529,10 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t parent_id; u
                  /* The AI client the reply was posted through (AUTH.md §8.13),
                   * empty for none: after `also_channel`, ahead of the body
                   * (version 51). */
-                 ocw_slice via; } ocw_thread_reply;
+                 ocw_slice via;
+                 /* As of protocol 58: the reply's kind (OCW_MSG_KIND_*) and, for a
+                  * call's message, its call -- after also_channel on the wire. */
+                 uint8_t kind; uint64_t call_id; } ocw_thread_reply;
 typedef struct { uint64_t channel_id; uint64_t parent_id; } ocw_list_thread;
 /* THREAD is the terminator of a LIST_THREAD response: the daemon streams the
  * replies as THREAD_REPLY frames (each self-framed, so a 64KB body is fine),
@@ -2001,7 +2008,11 @@ typedef struct { uint64_t user_id; uint8_t slot; uint8_t device_key[OCW_CALL_DEV
  * about it and nothing else; 0 from Calls home. The starter joins it at once,
  * with its device key and the codecs it can decode, as CALL_JOIN would. */
 typedef struct { uint64_t from_channel; ocw_slice subject; uint8_t device_key[OCW_CALL_DEVICE_KEY_LEN];
-                 uint8_t codecs; uint16_t n_invite; const uint64_t *invite; } ocw_call_start;
+                 uint8_t codecs; uint16_t n_invite; const uint64_t *invite;
+                 /* As of protocol 58: a thread's root in from_channel (0 for none),
+                  * where the call's message goes, as a reply. On the wire it
+                  * follows from_channel. */
+                 uint64_t from_thread; } ocw_call_start;
 /* Join a call this user is invited to, or rejoin it. */
 typedef struct { uint64_t call_id; uint8_t device_key[OCW_CALL_DEVICE_KEY_LEN]; uint8_t codecs; } ocw_call_join;
 typedef struct { uint64_t call_id; } ocw_call_leave;

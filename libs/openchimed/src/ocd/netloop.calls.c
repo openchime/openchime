@@ -776,6 +776,7 @@ int ocd_nl_frame_call_start_2(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
     if (!j) return -1;
     j->user_id = c->user_id;
     j->channel_id = cs.from_channel;
+    j->parent_id = cs.from_channel ? cs.from_thread : 0;   /* from a thread: its root (REQ-304) */
     j->gen = c->call_gen;
     memcpy(j->call_key, cs.device_key, OCW_CALL_DEVICE_KEY_LEN);
     j->call_codecs = cs.codecs;
@@ -1140,7 +1141,18 @@ void ocd_nl_result_call_started(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
      * message does, notifying nobody; then the call is held here and its
      * starter put in it -- unless the starter went, or started or joined
      * something else, meanwhile: then nobody is in it and it ends at once. */
-    if (r->message_id) {
+    if (r->message_id && r->parent_id) {
+        /* From a thread (REQ-304): a reply there, a call's card, and nothing in
+         * the channel's main scroll. */
+        ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        ocw_thread_reply tr = { .message_id = r->message_id, .channel_id = r->channel_id, .parent_id = r->parent_id,
+                               .author_id = r->author_id, .server_time = r->server_time, .reply_count = r->reply_count,
+                               .body = { r->body, r->body_len }, .via = ocw_slice_str(""),
+                               .kind = OCW_MSG_KIND_CALL, .call_id = r->call_id };
+        ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &tr);
+        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, w.len);
+        ocd_nl_fanout_actions(ep, conns, r);
+    } else if (r->message_id) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_slice body = { r->body, r->body_len };
         ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_CALL,

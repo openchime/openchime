@@ -17,6 +17,7 @@ static ocg_rectf g_dnew_btn;
 static uint64_t g_later_chan;
 
 static ocg_rectf     g_thr_date_btn;
+static ocg_rectf     g_thr_call_btn;   /* start a call from this thread (REQ-304) */
 
 static ocg_remhits g_remhits[64];
 
@@ -665,6 +666,16 @@ void ocg_thread_draw_thread(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_lucide(rt, OCP_ICON_CALENDAR, ocg_draw_rf(cx - ic / 2, cy - ic / 2, cx + ic / 2, cy + ic / 2),
                     hot ? OCG_COL_TEXT : OCG_COL_MUTED);
     }
+    /* A call from this thread, beside it: its card stays here (REQ-304). */
+    g_thr_call_btn = ocg_draw_rf(reg.right - 100, reg.top + 5, reg.right - 76, reg.top + 29);
+    {
+        int hot = ocg_draw_in_rect(g_thr_call_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+        if (hot) ocg_draw_fill_round(rt, g_thr_call_btn, OCG_R_CONTROL, OCG_COL_HOVER);
+        float ic = OCG_UIS(16.0f), cx = (g_thr_call_btn.left + g_thr_call_btn.right) / 2,
+              cy = (g_thr_call_btn.top + g_thr_call_btn.bottom) / 2;
+        ocg_draw_lucide(rt, OCP_ICON_PHONE, ocg_draw_rf(cx - ic / 2, cy - ic / 2, cx + ic / 2, cy + ic / 2),
+                    hot ? OCG_COL_TEXT : OCG_COL_MUTED);
+    }
     const oca_channel *pc = oca_model_channel((oca_model *)m, m->thread_channel);
     const oca_msg *parent = ocg_ui_find_msg(pc, m->thread_parent);
     float top = body.top + 6;
@@ -711,6 +722,7 @@ ocg_rectf ocg_thread_dnew_btn(void) { return g_dnew_btn; }
 uint64_t ocg_thread_later_chan(void) { return g_later_chan; }
 void     ocg_thread_later_chan_set(uint64_t cid) { g_later_chan = cid; }
 ocg_rectf ocg_thread_thr_date_btn(void) { return g_thr_date_btn; }
+ocg_rectf ocg_thread_thr_call_btn(void) { return g_thr_call_btn; }
 const ocg_remhits *ocg_thread_remhits(void) { return g_remhits; }
 int ocg_thread_n_remhits(void) { return g_n_remhits; }
 int  ocg_thread_threads_unread(void) { return g_threads_unread; }

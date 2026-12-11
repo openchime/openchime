@@ -163,6 +163,20 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
         r->err_code = OCW_ERR_NOT_A_MEMBER;
         return r;
     }
+    /* From a thread (REQ-304): its root, a top-level message of that
+     * conversation and not deleted; anything else is no thread to call from. */
+    if (j->parent_id) {
+        sqlite3_stmt *rs = NULL;
+        int root_ok = 0;
+        if (sqlite3_prepare_v2(db, "SELECT 1 FROM messages WHERE id=?1 AND channel_id=?2 AND parent_id IS NULL "
+                                   "AND deleted_at_ms IS NULL;", -1, &rs, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(rs, 1, (sqlite3_int64)j->parent_id);
+            sqlite3_bind_int64(rs, 2, (sqlite3_int64)j->channel_id);
+            root_ok = sqlite3_step(rs) == SQLITE_ROW;
+        }
+        sqlite3_finalize(rs);
+        if (!root_ok) { r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
+    }
     r->err_code = OCW_ERR_INTERNAL;
     uint64_t ts = dbw_now_ms();
     if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) return r;
@@ -216,7 +230,8 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
     if (ok && j->channel_id) {
         st = NULL;
         ok = text && sqlite3_prepare_v2(db,
-            "INSERT INTO messages(channel_id, author_id, body, created_at_ms, kind, call_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6);",
+            "INSERT INTO messages(channel_id, author_id, body, created_at_ms, kind, call_id, parent_id) "
+            "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);",
             -1, &st, NULL) == SQLITE_OK;
         if (ok) {
             sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
@@ -225,6 +240,8 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
             sqlite3_bind_int64(st, 4, (sqlite3_int64)ts);
             sqlite3_bind_int  (st, 5, (int)OCW_MSG_KIND_CALL);
             sqlite3_bind_int64(st, 6, (sqlite3_int64)call);
+            if (j->parent_id) sqlite3_bind_int64(st, 7, (sqlite3_int64)j->parent_id);   /* a reply in that thread */
+            else              sqlite3_bind_null (st, 7);
             ok = sqlite3_step(st) == SQLITE_DONE;
         }
         sqlite3_finalize(st);
@@ -252,6 +269,16 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
          * message frame does (ARCH-115). */
         ocd_dbw_append_action(db, r, r->message_id, j->channel_id, 1);
         ocd_dbw_load_members(db, j->channel_id, r);
+        if (j->parent_id) {   /* a reply: its thread, and how many replies it has now */
+            r->parent_id = j->parent_id;
+            sqlite3_stmt *cs = NULL;
+            if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM messages WHERE parent_id=?1 AND deleted_at_ms IS NULL;",
+                                   -1, &cs, NULL) == SQLITE_OK) {
+                sqlite3_bind_int64(cs, 1, (sqlite3_int64)j->parent_id);
+                if (sqlite3_step(cs) == SQLITE_ROW) r->reply_count = (uint32_t)sqlite3_column_int(cs, 0);
+            }
+            sqlite3_finalize(cs);
+        }
     }
     free(text);
     return r;
