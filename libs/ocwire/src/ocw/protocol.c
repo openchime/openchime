@@ -6354,3 +6354,58 @@ ocw_result ocw_decode_set_closed(ocw_rbuf *p, ocw_set_closed *m) {
     if (m->closed > 1) return OCW_E_MALFORMED;
     return r_done(p);
 }
+
+/* ---- A DM turned into a private channel (protocol 74) ---- */
+
+ocw_result ocw_encode_propose_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_propose_dm_conversion *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_PROPOSE_DM_CONVERSION);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_str(w, m->name);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_propose_dm_conversion(ocw_rbuf *p, ocw_propose_dm_conversion *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->name = ocw_r_str(p);
+    if (m->name.len > OCW_MAX_CHANNEL_NAME) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+ocw_result ocw_encode_answer_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_answer_dm_conversion *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_ANSWER_DM_CONVERSION);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u8(w, m->agree ? 1 : 0);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_answer_dm_conversion(ocw_rbuf *p, ocw_answer_dm_conversion *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->agree = ocw_r_u8(p);
+    if (m->agree > 1) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+ocw_result ocw_encode_withdraw_dm_conversion(ocw_wbuf *w, uint16_t version, uint64_t channel_id) {
+    size_t off = frame_begin(w, version, OCW_MSG_WITHDRAW_DM_CONVERSION);
+    ocw_w_u64(w, channel_id);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_withdraw_dm_conversion(ocw_rbuf *p, uint64_t *channel_id) {
+    *channel_id = ocw_r_u64(p);
+    return r_done(p);
+}
+ocw_result ocw_encode_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_dm_conversion *m) {
+    if (m->count > OCW_MAX_GROUP_DM + 1) return OCW_E_MALFORMED;
+    size_t off = frame_begin(w, version, OCW_MSG_DM_CONVERSION);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->proposed_by);
+    ocw_w_str(w, m->name);
+    ocw_w_u16(w, m->count);
+    for (uint16_t i = 0; i < m->count; i++) ocw_w_u64(w, m->agreed[i]);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_dm_conversion(ocw_rbuf *p, ocw_dm_conversion *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->proposed_by = ocw_r_u64(p);
+    m->name = ocw_r_str(p);
+    m->count = ocw_r_u16(p);
+    if (m->count > OCW_MAX_GROUP_DM + 1 || m->name.len > OCW_MAX_CHANNEL_NAME) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < m->count; i++) m->agreed[i] = ocw_r_u64(p);
+    return r_done(p);
+}

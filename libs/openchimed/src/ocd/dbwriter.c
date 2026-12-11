@@ -290,6 +290,9 @@ void ocd_dbres_free(ocd_dbres *r) {
     if (!r) return;
     for (size_t i = 0; i < r->n_bm; i++) { free(r->bm_rows[i].title); free(r->bm_rows[i].address); }
     free(r->bm_rows);
+    free(r->dmc.name);
+    for (size_t i = 0; i < r->n_dmc_pending; i++) free(r->dmc_pending[i].name);
+    free(r->dmc_pending);
     free(r->dest_members);
     free(r->usage);
     free(r->mu_ids);
@@ -773,6 +776,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_CREATE_CHANNEL) return ocd_dbw_process_create_channel(w->db, j);
     if (j->type == OCD_JOB_SET_BOOKMARK || j->type == OCD_JOB_REMOVE_BOOKMARK || j->type == OCD_JOB_MOVE_BOOKMARK)
         return ocd_dbw_process_bookmarks(w->db, j);
+    if (j->type == OCD_JOB_DMCONV_PROPOSE || j->type == OCD_JOB_DMCONV_ANSWER || j->type == OCD_JOB_DMCONV_WITHDRAW)
+        return ocd_dbw_process_dm_conversion(w->db, j);
     if (j->type == OCD_JOB_JOIN_CHANNEL)   return ocd_dbw_process_join_channel(w->db, j);
     if (j->type == OCD_JOB_LEAVE_CHANNEL)  return ocd_dbw_process_leave_channel(w->db, j);
     if (j->type == OCD_JOB_CHANNEL_VISITED) return ocd_dbw_process_channel_visited(w->db, j);

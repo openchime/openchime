@@ -597,6 +597,19 @@ void oca_client_close_search(oca_client *c) {
     oca_model_close_search(&c->model);
 }
 
+static void dmconv_cmd(oca_client *c, uint64_t channel_id, uint8_t op, const char *name) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_DMCONV);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->op = op;
+    if (name) { cmd->body = strndup(name, OCW_MAX_CHANNEL_NAME); if (!cmd->body) { oca_cmd_free(cmd); return; } }
+    oca_queue_push(&c->cmds, cmd);
+}
+void oca_client_dmconv_propose(oca_client *c, uint64_t channel_id, const char *name) { dmconv_cmd(c, channel_id, 0, name ? name : ""); }
+void oca_client_dmconv_answer(oca_client *c, uint64_t channel_id, int agree) { dmconv_cmd(c, channel_id, agree ? 1 : 2, NULL); }
+void oca_client_dmconv_withdraw(oca_client *c, uint64_t channel_id) { dmconv_cmd(c, channel_id, 3, NULL); }
+
 void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public) {
     oca_client_create_channel_with(c, name, is_public, NULL, NULL);
 }

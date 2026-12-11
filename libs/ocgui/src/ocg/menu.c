@@ -171,8 +171,12 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
                 OCG_MI_ITEM_D(3, "Leave channel");
             }
         } else if (!c->e2e) {
-            /* A DM or group DM: out of the sidebar until a message comes or it is opened. */
+            /* A DM or group DM: out of the sidebar until a message comes or it
+             * is opened; and, with someone else in it, everyone agreeing, a
+             * private channel. */
             OCG_MI_SEP();
+            if ((c->n_peers || c->peer_id != m->user_id) && !c->dmc_proposer)
+                OCG_MI_ITEM(79, "Turn into a channel\xE2\x80\xA6");
             OCG_MI_ITEM(78, "Close conversation");
         }
     }

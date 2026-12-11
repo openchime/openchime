@@ -233,6 +233,55 @@ void ocd_nl_result_channel_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
 }
 
+/* DM_CONVERSION for `d` into ocd_nl_enc; its length, 0 when it would not encode. */
+static size_t dmconv_encode(const struct ocd_dmconv *d) {
+    static ocw_dm_conversion m;
+    memset(&m, 0, sizeof m);
+    m.channel_id = d->channel_id;
+    m.proposed_by = d->proposer;
+    m.name = ocw_slice_str(d->name ? d->name : "");
+    for (uint16_t i = 0; i < d->n && i < OCW_MAX_GROUP_DM + 1; i++) m.agreed[m.count++] = d->agreed[i];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    return ocw_encode_dm_conversion(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? w.len : 0;
+}
+
+/* The three frames of a DM's conversion: one job each. */
+int ocd_nl_frame_dm_conversion(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen;
+    ocd_job *j = NULL;
+    if (hdr.msg_type == OCW_MSG_PROPOSE_DM_CONVERSION) {
+        ocw_propose_dm_conversion m;
+        if (ocw_decode_propose_dm_conversion(&p, &m) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_DMCONV_PROPOSE, c->conn_id))) return -1;
+        j->channel_id = m.channel_id;
+        j->ch_name = ocd_nl_slice_dup(m.name);
+        if (!j->ch_name) { ocd_job_free(j); return -1; }
+    } else if (hdr.msg_type == OCW_MSG_ANSWER_DM_CONVERSION) {
+        ocw_answer_dm_conversion m;
+        if (ocw_decode_answer_dm_conversion(&p, &m) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_DMCONV_ANSWER, c->conn_id))) return -1;
+        j->channel_id = m.channel_id; j->dmc_agree = m.agree;
+    } else {
+        uint64_t cid = 0;
+        if (ocw_decode_withdraw_dm_conversion(&p, &cid) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_DMCONV_WITHDRAW, c->conn_id))) return -1;
+        j->channel_id = cid;
+    }
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+/* The proposal as it is now, to every member; when it was converted, the
+ * channel's state too, as any channel change is told. */
+void ocd_nl_result_dmconv(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    size_t len = dmconv_encode(&r->dmc);
+    if (len) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, len);
+    if (r->dmc_converted) ocd_nl_result_channel_info(ep, conns, dbw, r);
+}
+
 void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     (void)dbw;
     ocw_wbuf w;
@@ -312,6 +361,11 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         size_t gl = ocd_nl_encode_channel_groups(gbuf, sizeof gbuf, r->chlist[k].channel_id,
                                           r->chlist[k].groups, r->chlist[k].n_groups);
         if (gl) ocd_nl_send_bytes(ep, conns, c->fd, gbuf, gl);
+    }
+    /* And each proposal waiting in their DMs, so Agree and Decline can show. */
+    for (size_t k = 0; k < r->n_dmc_pending && ocd_nl_find_by_id(conns, r->conn_id); k++) {
+        size_t len = dmconv_encode(&r->dmc_pending[k]);
+        if (len) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, len);
     }
 }
 

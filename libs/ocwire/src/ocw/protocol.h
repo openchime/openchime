@@ -342,8 +342,11 @@
  * patterns that turn text into links (MARKDOWN.md §4). New frames.
  *
  * 73: a DM closed (SET_CLOSED, CONVERSATION_CLOSED, 0x0176..0x0177), and each
- * CHANNEL_LIST entry ends with `closed`. */
-#define OCW_PROTOCOL_VERSION 73u
+ * CHANNEL_LIST entry ends with `closed`.
+ *
+ * 74: a DM turned into a private channel by its people's agreement
+ * (PROPOSE/ANSWER/WITHDRAW_DM_CONVERSION, DM_CONVERSION, 0x0178..0x017B). */
+#define OCW_PROTOCOL_VERSION 74u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -881,6 +884,12 @@ typedef enum {
     /* A DM or group DM put out of one person's sidebar until a message comes. */
     OCW_MSG_SET_CLOSED              = 0x0176, /* C->S {channel_id, closed} */
     OCW_MSG_CONVERSATION_CLOSED     = 0x0177, /* S->C {channel_id, closed}, to the person's connections */
+
+    /* A DM or group DM turned into a private channel, everyone in it agreeing. */
+    OCW_MSG_PROPOSE_DM_CONVERSION   = 0x0178, /* C->S {channel_id, name} */
+    OCW_MSG_ANSWER_DM_CONVERSION    = 0x0179, /* C->S {channel_id, agree} */
+    OCW_MSG_WITHDRAW_DM_CONVERSION  = 0x017A, /* C->S {channel_id} */
+    OCW_MSG_DM_CONVERSION           = 0x017B, /* S->C {channel_id, proposed_by (0 none), name, count, agreed...} */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1478,6 +1487,7 @@ typedef struct { uint64_t channel_id; uint8_t closed; } ocw_set_closed;
 ocw_result ocw_encode_set_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m);
 ocw_result ocw_encode_conversation_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m);
 ocw_result ocw_decode_set_closed(ocw_rbuf *r, ocw_set_closed *m);   /* either frame */
+
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; uint64_t server_time;
                  uint64_t pinned_by; uint64_t pinned_at; ocw_slice body;
                  /* The first attachment's filename, or empty. An attachment-only
@@ -1759,6 +1769,19 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                  uint8_t post_policy;   /* as CHANNEL_INFO's; 71 */
                  /* As of protocol 73: put out of this person's sidebar (a DM). */
                  uint8_t closed; } ocw_channel_list_entry;
+/* A DM's conversion to a private channel (protocol 74). */
+typedef struct { uint64_t channel_id; ocw_slice name; } ocw_propose_dm_conversion;
+typedef struct { uint64_t channel_id; uint8_t agree; } ocw_answer_dm_conversion;
+typedef struct { uint64_t channel_id; uint64_t proposed_by; ocw_slice name;
+                 uint16_t count; uint64_t agreed[OCW_MAX_GROUP_DM + 1]; } ocw_dm_conversion;
+ocw_result ocw_encode_propose_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_propose_dm_conversion *m);
+ocw_result ocw_decode_propose_dm_conversion(ocw_rbuf *r, ocw_propose_dm_conversion *m);
+ocw_result ocw_encode_answer_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_answer_dm_conversion *m);
+ocw_result ocw_decode_answer_dm_conversion(ocw_rbuf *r, ocw_answer_dm_conversion *m);
+ocw_result ocw_encode_withdraw_dm_conversion(ocw_wbuf *w, uint16_t version, uint64_t channel_id);
+ocw_result ocw_decode_withdraw_dm_conversion(ocw_rbuf *r, uint64_t *channel_id);
+ocw_result ocw_encode_dm_conversion(ocw_wbuf *w, uint16_t version, const ocw_dm_conversion *m);
+ocw_result ocw_decode_dm_conversion(ocw_rbuf *r, ocw_dm_conversion *m);
 typedef struct { uint64_t user_id; } ocw_open_dm;
 /* Incoming-webhook management (REQ-170). CREATE_WEBHOOK asks for a token scoped
  * to a channel; WEBHOOK_INFO returns the id + the raw 32-byte token (shown once,

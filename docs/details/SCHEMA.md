@@ -2867,3 +2867,27 @@ ALTER TABLE channel_members ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
 any new message in it, a thread reply included, and for the opener by
 `OPEN_DM`/`OPEN_GROUP_DM` ([PROTOCOL.md](./PROTOCOL.md) §5.12). *Read* by
 `CHANNEL_LIST`. Every row before this reads `0`.
+
+## 3cu. Migration 0108 — a DM turned into a private channel (REQ-400)
+
+```sql
+CREATE TABLE dm_conversions (
+  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),
+  proposed_by   INTEGER NOT NULL,
+  name          TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE TABLE dm_conversion_votes (
+  channel_id    INTEGER NOT NULL REFERENCES channels(id),
+  user_id       INTEGER NOT NULL,
+  agreed_at_ms  INTEGER NOT NULL,
+  PRIMARY KEY (channel_id, user_id)
+);
+```
+
+One proposal waiting per DM, and who has agreed to it, the proposer first.
+*Written* by `PROPOSE_DM_CONVERSION` and `ANSWER_DM_CONVERSION`; *cleared* by a
+decline, a withdrawal, or the conversion itself, which in the same step makes
+the row in `channels` a private channel (`kind='channel'`, its name,
+`is_public=0`, `dm_key` NULL, `created_by` the proposer) and the proposer its
+first manager ([PROTOCOL.md](./PROTOCOL.md) §5.12).

@@ -1538,7 +1538,8 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_FOLLOW_THREADS,
        /* global action launcher (Ctrl-K) — replaces the remaining slash commands */
        ACT_NEWCHAN, ACT_NEWDM, ACT_SEARCH, ACT_NICK, ACT_AWAY, ACT_ONLINE, ACT_DND, ACT_PASSWD, ACT_RECEIPTS,
-       ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_CLOSE_CONV, ACT_INVITE, ACT_PROFILE, ACT_UPLOAD,
+       ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_CLOSE_CONV, ACT_DMCONV_PROPOSE, ACT_DMCONV_AGREE, ACT_DMCONV_DECLINE,
+       ACT_DMCONV_WITHDRAW, ACT_INVITE, ACT_PROFILE, ACT_UPLOAD,
        ACT_STORAGE, ACT_AUDIT, ACT_ALERTS, ACT_WORKSPACES, ACT_HELP, ACT_LOGOUT, ACT_SECURITY,
        /* summaries (REQ-310): ask, pick the span, or go back to the open one */
        ACT_SUMMARIZE, ACT_SUM_UNREAD, ACT_SUM_TODAY, ACT_SUM_WEEK, ACT_SUM_DAILY, ACT_SUM_RANGE, ACT_SUM_BACK,
@@ -1959,6 +1960,11 @@ static uint64_t tui_parse_day(const char *s) {
 /* `e2e`: the channel is an encrypted DM, whose session is in `state`.
  * `in_thread`: one of its threads is open, so its replies can be jumped in. */
 static int g_menu_is_dm;   /* the conversation the actions are for is a DM: it closes, rather than leaves */
+/* The DM the actions are for, when they are for one: its proposal to become a
+ * private channel, to answer or withdraw, or to make. */
+static const oca_channel *g_menu_dm;
+static uint64_t g_menu_me;
+static char g_dmc_label[3][OCW_MAX_CHANNEL_NAME + 48];
 static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state, int follow_threads,
                                int in_thread) {
     g_nmenu = 0;
@@ -1980,6 +1986,24 @@ static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state
                                               ACT_FOLLOW_THREADS };
     g_menu[g_nmenu++] = (menuitem){ "Webhooks",            ACT_WEBHOOKS };
     g_menu[g_nmenu++] = (menuitem){ "Create webhook",      ACT_WEBHOOK_CREATE };
+    if (g_menu_dm && !e2e) {   /* a DM: everyone agreeing, a private channel */
+        const oca_channel *d = g_menu_dm;
+        if (!d->dmc_proposer) {
+            if (d->n_peers || d->peer_id != g_menu_me) g_menu[g_nmenu++] = (menuitem){ "Turn into a channel", ACT_DMCONV_PROPOSE };
+        } else if (d->dmc_proposer == g_menu_me) {
+            snprintf(g_dmc_label[2], sizeof g_dmc_label[2], "Withdraw the proposal for #%s", d->dmc_name);
+            g_menu[g_nmenu++] = (menuitem){ g_dmc_label[2], ACT_DMCONV_WITHDRAW };
+        } else {
+            int agreed = 0;
+            for (uint8_t i = 0; i < d->dmc_n; i++) if (d->dmc_agreed[i] == g_menu_me) agreed = 1;
+            if (!agreed) {
+                snprintf(g_dmc_label[0], sizeof g_dmc_label[0], "Agree to make this #%s", d->dmc_name);
+                snprintf(g_dmc_label[1], sizeof g_dmc_label[1], "Decline #%s", d->dmc_name);
+                g_menu[g_nmenu++] = (menuitem){ g_dmc_label[0], ACT_DMCONV_AGREE };
+                g_menu[g_nmenu++] = (menuitem){ g_dmc_label[1], ACT_DMCONV_DECLINE };
+            }
+        }
+    }
     if (g_menu_is_dm && !e2e) g_menu[g_nmenu++] = (menuitem){ "Close conversation", ACT_CLOSE_CONV };   /* until a message comes */
     else if (joined) g_menu[g_nmenu++] = (menuitem){ "Leave",  ACT_LEAVE };
 }
@@ -4420,7 +4444,7 @@ int main(int argc, char **argv) {
     enum { PROMPT_NONE = 0, PROMPT_NEWCHAN, PROMPT_SEARCH, PROMPT_NICK, PROMPT_UPLOAD,
            PROMPT_DND, PROMPT_WEBHOOK, PROMPT_INVITE, PROMPT_DATE, PROMPT_MOVE, PROMPT_REMIND, PROMPT_PFVALUE, PROMPT_OOO,
            PROMPT_TODO_MARK, PROMPT_TODO_ADD, PROMPT_TODO_RENAME, PROMPT_AGENT_NAME, PROMPT_AGENT_TOKEN,
-           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC };
+           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_DMCONV };
     /* A new channel's name, kept while its topic is asked for. */
     static char newchan_name[OCW_MAX_CHANNEL_NAME + 1];
     /* A move into a private channel (REQ-053): y/N, naming who will no longer
@@ -5059,6 +5083,7 @@ int main(int argc, char **argv) {
                 else if (k == PROMPT_NICK    && *v) oca_client_set_display_name(cl, v);
                 else if (k == PROMPT_WEBHOOK && *v) oca_client_create_webhook(cl, act_cid, v);
                 else if (k == PROMPT_CONN_CODE && *v) oca_client_connection_code(cl, v);
+                else if (k == PROMPT_DMCONV && *v && act_cid) oca_client_dmconv_propose(cl, act_cid, v);
                 else if (k == PROMPT_AGENT_NAME && *v) {   /* then its first token's name */
                     snprintf(g_agt_name, sizeof g_agt_name, "%s", v);
                     prompt_kind = PROMPT_AGENT_TOKEN; prompt_title = "Its first token's name (where it is used, such as CI)";
@@ -5637,6 +5662,13 @@ int main(int argc, char **argv) {
                     else if (id == ACT_PREFS)   { oca_client_toggle_prefs(cl, 1); }
                     else if (id == ACT_LEAVE)   { if (act_cid) oca_client_leave_channel(cl, act_cid); }
                     else if (id == ACT_CLOSE_CONV) { if (act_cid) oca_client_set_closed(cl, act_cid, 1); }
+                    else if (id == ACT_DMCONV_PROPOSE) {
+                        prompt_kind = PROMPT_DMCONV; prompt_title = "The channel's name (everyone here is asked to agree)";
+                        tk_input_init(&prompt_input, 0, "name");
+                    }
+                    else if (id == ACT_DMCONV_AGREE)    { if (act_cid) oca_client_dmconv_answer(cl, act_cid, 1); }
+                    else if (id == ACT_DMCONV_DECLINE)  { if (act_cid) oca_client_dmconv_answer(cl, act_cid, 0); }
+                    else if (id == ACT_DMCONV_WITHDRAW) { if (act_cid) oca_client_dmconv_withdraw(cl, act_cid); }
                     else if (id == ACT_WEBHOOKS){ if (act_cid) oca_client_webhooks(cl, act_cid); }
                     else if (id == ACT_INVITE)  {
                         if (invite_prompt(cl, invite_note, sizeof invite_note, &invite_note2)) {
@@ -5805,6 +5837,8 @@ int main(int argc, char **argv) {
                     } else if (focus < mm->n_channels) {                     /* channel action menu */
                         const oca_channel *mc = &mm->channels[focus];
                         g_menu_is_dm = mc->kind == OCW_CHANNEL_KIND_DM;
+                        g_menu_dm = mc->kind == OCW_CHANNEL_KIND_DM ? mc : NULL;
+                        g_menu_me = mm->user_id;
                         menu_build_channel(mc->joined, oca_model_summarize_available(mm), mc->e2e, e2e_state(mm, mc),
                                            mc->follow_threads,
                                            mm->thread_open && mm->thread_channel == mc->channel_id);

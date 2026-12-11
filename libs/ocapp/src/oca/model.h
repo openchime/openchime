@@ -311,6 +311,13 @@ typedef struct {
     /* A DM this person closed: out of the sidebar until a message comes or
      * they open it (CHANNEL_LIST, CONVERSATION_CLOSED). */
     uint8_t  closed;
+
+    /* A DM proposed to become a private channel (DM_CONVERSION): who proposed
+     * it (0 when none waits), the name, and who has agreed. */
+    uint64_t dmc_proposer;
+    char     dmc_name[OCW_MAX_CHANNEL_NAME + 1];
+    uint64_t dmc_agreed[OCW_MAX_GROUP_DM + 1];
+    uint8_t  dmc_n;
 } oca_channel;
 
 /* `dnd` is a SECOND AXIS beside status, not a status value (REQ-122): a person
@@ -1436,6 +1443,9 @@ void oca_model_files_asked(oca_model *m, int search, uint64_t channel_id);
  * name or title. Returns how many. */
 size_t oca_model_search_channels(const oca_model *m, const char *q, size_t *out, size_t cap);
 size_t oca_model_search_people(const oca_model *m, const char *q, size_t *out, size_t cap);
+
+/* Has `user_id` agreed to the proposal waiting in `channel_id`? */
+int oca_model_dmconv_agreed(const oca_model *m, uint64_t channel_id, uint64_t user_id);
 
 /* Saved items / activity (REQ-231/139). */
 void oca_model_saved_begin(oca_model *m);

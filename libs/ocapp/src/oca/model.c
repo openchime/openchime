@@ -3222,6 +3222,16 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         if (cc) cc->closed = e->op ? 1 : 0;
         break;
     }
+    case OCA_EV_DMCONV: {
+        oca_channel *c = oca_model_channel(m, e->channel_id);
+        if (!c) break;
+        c->dmc_proposer = e->user_id;
+        snprintf(c->dmc_name, sizeof c->dmc_name, "%s", (e->user_id && e->body) ? e->body : "");
+        c->dmc_n = 0;
+        for (size_t k = 0; e->user_id && k < e->n_ids && k < sizeof c->dmc_agreed / sizeof c->dmc_agreed[0]; k++)
+            c->dmc_agreed[c->dmc_n++] = e->ids[k];
+        break;
+    }
     case OCA_EV_PIN: {
         /* Mark the message in the transcript. Arriving for a message we have not
          * loaded is normal (backfill order, or another client's pin far up the
@@ -4953,5 +4963,11 @@ int oca_model_may_post(const oca_model *m, uint64_t channel_id) {
     for (size_t i = 0; i < m->n_users; i++)
         if (m->users[i].user_id == m->user_id && m->users[i].role >= OCW_ROLE_ADMIN) return 1;
     for (uint16_t i = 0; i < c->n_managers; i++) if (c->managers[i] == m->user_id) return 1;
+    return 0;
+}
+
+int oca_model_dmconv_agreed(const oca_model *m, uint64_t channel_id, uint64_t user_id) {
+    const oca_channel *c = m ? oca_model_channel((oca_model *)m, channel_id) : NULL;
+    for (uint8_t i = 0; c && c->dmc_proposer && i < c->dmc_n; i++) if (c->dmc_agreed[i] == user_id) return 1;
     return 0;
 }

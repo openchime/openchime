@@ -832,6 +832,11 @@ ocg_rectf ocg_composer_ftray_reminder_rect(void);
 
 /* Hold the people picker's list back until something is typed (1), or not. */
 void ocg_composer_tgt_quiet_set(int v);
+
+/* A DM's waiting proposal to become a private channel, above the composer,
+ * with Agree and Decline, or Withdraw for its proposer; and their clicks. */
+void ocg_composer_dmconv_draw(ocg_gfx *rt);
+int  ocg_composer_dmconv_click(float x, float y);
 /* The option's words: the channel by name, or "this conversation" for a DM. */
 void ocg_composer_also_label(const oca_model *m, char *out, size_t cap);
 void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h);

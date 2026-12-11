@@ -1754,6 +1754,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         return 1;
     }
     if (ocg_composer_ftray_click(hwnd, x, y)) return 1;
+    if (ocg_composer_dmconv_click(x, y)) return 1;   /* a DM's proposal: Agree, Decline, Withdraw */
     if (ocg_draw_in_rect(ocg_composer_attach_btn(), x, y)) { ocg_composer_upload_file(hwnd); return 1; }
     if (ocg_draw_in_rect(ocg_composer_video_btn(), x, y)) { ocg_composer_vm_command(hwnd, OCG_VMC_OPEN); return 1; }
     /* Hold the microphone to talk: the press opens it, the release closes it.

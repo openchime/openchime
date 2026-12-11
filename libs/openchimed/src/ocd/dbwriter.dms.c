@@ -533,3 +533,206 @@ ocd_dbres *ocd_dbw_process_add_to_dm(sqlite3 *db, const ocd_job *j) {
 /* Not a person: a visitor, an agent or a bot. None of them is in a DM, a
  * group DM or a user group. */
 int ocd_dbw_user_not_person(sqlite3 *db, uint64_t uid) { return !ocd_dbw_user_kind_is(db, uid, "human"); }
+
+/* ---- A DM turned into a private channel (REQ-400) ----------------------
+ *
+ * Any participant proposes a name; everyone in the conversation agrees, the
+ * proposer by proposing; one decline, or the proposer's withdrawal, ends it.
+ * Each step is said in the conversation, whatever the workspace's notices are
+ * set to: they are its own record. The answer is the state as it now is, for
+ * every member; with the channel's state when it has just been converted. */
+
+static void dmc_clear(sqlite3 *db, uint64_t cid) {
+    sqlite3_stmt *st = NULL;
+    const char *q[2] = { "DELETE FROM dm_conversion_votes WHERE channel_id=?1;", "DELETE FROM dm_conversions WHERE channel_id=?1;" };
+    for (int i = 0; i < 2; i++) {
+        if (sqlite3_prepare_v2(db, q[i], -1, &st, NULL) == SQLITE_OK) { sqlite3_bind_int64(st, 1, (sqlite3_int64)cid); sqlite3_step(st); }
+        sqlite3_finalize(st);
+    }
+}
+
+/* The proposal waiting in `cid` onto `d`: 1 when there is one. */
+static int dmc_load(sqlite3 *db, uint64_t cid, struct ocd_dmconv *d) {
+    sqlite3_stmt *st = NULL;
+    int found = 0;
+    memset(d, 0, sizeof *d);
+    d->channel_id = cid;
+    if (sqlite3_prepare_v2(db, "SELECT proposed_by, name FROM dm_conversions WHERE channel_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            d->proposer = (uint64_t)sqlite3_column_int64(st, 0);
+            d->name = strdup((const char *)sqlite3_column_text(st, 1));
+            found = 1;
+        }
+    }
+    sqlite3_finalize(st);
+    if (!found) return 0;
+    if (sqlite3_prepare_v2(db, "SELECT user_id FROM dm_conversion_votes WHERE channel_id=?1 ORDER BY agreed_at_ms, user_id;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        while (sqlite3_step(st) == SQLITE_ROW && d->n < 9) d->agreed[d->n++] = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    return 1;
+}
+
+static int dmc_count(sqlite3 *db, const char *sql, uint64_t cid) {
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    return n;
+}
+
+static int dmc_name_taken(sqlite3 *db, const char *name) {
+    sqlite3_stmt *st = NULL;
+    int taken = 0;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM channels WHERE kind='channel' AND lower(name)=lower(?1);", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, name, -1, SQLITE_STATIC);
+        taken = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    return taken;
+}
+
+static void dmc_vote(sqlite3 *db, uint64_t cid, uint64_t uid) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO dm_conversion_votes(channel_id, user_id, agreed_at_ms) VALUES(?1, ?2, ?3);",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)uid);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
+static void dmc_say(sqlite3 *db, uint64_t cid, uint64_t uid, const char *what) {
+    char *who = ocd_dbw_audit_name_of(db, uid);
+    ocd_dbw_notice_channel(db, cid, "@%s %s", who ? who : "someone", what);
+    free(who);
+}
+
+/* Everyone agreed: a private channel now, in one step, keeping all it holds. */
+static int dmc_convert(sqlite3 *db, uint64_t cid, const struct ocd_dmconv *d) {
+    sqlite3_exec(db, "SAVEPOINT dmconv;", NULL, NULL, NULL);
+    sqlite3_stmt *st = NULL;
+    int ok = sqlite3_prepare_v2(db, "UPDATE channels SET kind='channel', name=?2, is_public=0, dm_key=NULL, created_by=?3 "
+                                    "WHERE id=?1 AND kind='dm';", -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_text (st, 2, d->name, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)d->proposer);
+        ok = sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) == 1;
+    }
+    sqlite3_finalize(st);
+    if (ok && sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO channel_managers(channel_id, user_id, granted_by, granted_at_ms) "
+                                     "VALUES(?1, ?2, ?2, ?3);", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)d->proposer);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    if (ok) dmc_clear(db, cid);
+    sqlite3_exec(db, ok ? "RELEASE dmconv;" : "ROLLBACK TO dmconv; RELEASE dmconv;", NULL, NULL, NULL);
+    return ok;
+}
+
+ocd_dbres *ocd_dbw_process_dm_conversion(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->channel_id = j->channel_id;
+    r->type = OCD_RES_CHANNEL_ERR;
+    uint64_t cid = j->channel_id, me = j->user_id;
+    if (!ocd_dbw_channel_exists(db, cid, NULL) || !ocd_dbw_is_member(db, cid, me)) { r->err_code = OCW_ERR_NOT_A_MEMBER; return r; }
+    if (ocd_dbw_named_channel_exists(db, cid, NULL)) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }   /* a channel already */
+    if (ocd_dbw_channel_is_e2e(db, cid)) { r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    int members = dmc_count(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", cid);
+    struct ocd_dmconv d;
+    int waiting = dmc_load(db, cid, &d);
+    if (j->type == OCD_JOB_DMCONV_PROPOSE) {
+        size_t nlen = j->ch_name ? strlen(j->ch_name) : 0;
+        if (members < 2) { free(d.name); r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }   /* a DM with oneself */
+        if (waiting) { free(d.name); r->err_code = OCW_ERR_FORBIDDEN; return r; }            /* one at a time */
+        if (nlen == 0 || nlen > OCW_MAX_CHANNEL_NAME) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }
+        if (dmc_name_taken(db, j->ch_name)) { r->err_code = OCW_ERR_CHANNEL_EXISTS; return r; }
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, "INSERT INTO dm_conversions(channel_id, proposed_by, name, created_at_ms) VALUES(?1, ?2, ?3, ?4);",
+                               -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)me);
+            sqlite3_bind_text (st, 3, j->ch_name, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)dbw_now_ms());
+            sqlite3_step(st);
+        }
+        sqlite3_finalize(st);
+        dmc_vote(db, cid, me);
+        char what[OCW_MAX_CHANNEL_NAME + 48];
+        snprintf(what, sizeof what, "proposed turning this into #%s", j->ch_name);
+        dmc_say(db, cid, me, what);
+    } else if (j->type == OCD_JOB_DMCONV_WITHDRAW) {
+        if (!waiting) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }
+        if (d.proposer != me) { free(d.name); r->err_code = OCW_ERR_FORBIDDEN; return r; }
+        free(d.name);
+        dmc_clear(db, cid);
+        dmc_say(db, cid, me, "withdrew the proposal");
+    } else {
+        if (!waiting) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }
+        if (!j->dmc_agree) {
+            free(d.name);
+            dmc_clear(db, cid);
+            dmc_say(db, cid, me, "declined, so the proposal is withdrawn");
+        } else {
+            dmc_vote(db, cid, me);
+            dmc_say(db, cid, me, "agreed");
+            int agreed = dmc_count(db, "SELECT COUNT(*) FROM dm_conversion_votes v JOIN channel_members m "
+                                       "ON m.channel_id=v.channel_id AND m.user_id=v.user_id WHERE v.channel_id=?1;", cid);
+            if (agreed >= members) {
+                /* Everyone: made a channel now, unless its name was taken meanwhile. */
+                if (dmc_name_taken(db, d.name)) {
+                    dmc_clear(db, cid);
+                    char what[OCW_MAX_CHANNEL_NAME + 64];
+                    snprintf(what, sizeof what, "#%s is taken now, so the proposal is withdrawn.", d.name);
+                    ocd_dbw_notice_channel(db, cid, "%s", what);
+                } else if (dmc_convert(db, cid, &d)) {
+                    ocd_dbw_notice_channel(db, cid, "This conversation is now #%s.", d.name);
+                    r->dmc_converted = 1;
+                }
+            }
+            free(d.name);
+        }
+    }
+    r->type = OCD_RES_DMCONV;
+    dmc_load(db, cid, &r->dmc);
+    r->dmc.channel_id = cid;
+    if (r->dmc_converted) {
+        ocd_dbw_load_channel_info(db, cid, me, r);
+        r->ch_fanout = 1;
+    }
+    ocd_dbw_load_members(db, cid, r);
+    return r;
+}
+
+void ocd_dbw_dmconv_pending(sqlite3 *db, uint64_t user_id, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    size_t cap = 0;
+    if (sqlite3_prepare_v2(db, "SELECT d.channel_id FROM dm_conversions d JOIN channel_members m "
+                               "ON m.channel_id=d.channel_id AND m.user_id=?1;", -1, &st, NULL) != SQLITE_OK) { sqlite3_finalize(st); return; }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)user_id);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        if (r->n_dmc_pending == cap) {
+            size_t nc = cap ? cap * 2 : 4;
+            struct ocd_dmconv *g = realloc(r->dmc_pending, nc * sizeof *g);
+            if (!g) break;
+            r->dmc_pending = g; cap = nc;
+        }
+        uint64_t cid = (uint64_t)sqlite3_column_int64(st, 0);
+        if (dmc_load(db, cid, &r->dmc_pending[r->n_dmc_pending])) r->n_dmc_pending++;
+    }
+    sqlite3_finalize(st);
+}

@@ -897,6 +897,63 @@ static int conv_rows(ui_client *c, uint64_t *ids, int cap) {
     return n;
 }
 
+/* What a dialog's first field holds, typed fresh. */
+static int field_type_d(ui_client *c, const char *text) {
+    for (int i = 0; i < 80; i++) ui_key(c, "Backspace", 0, 0);
+    return ui_text(c, text);
+}
+
+/* dm_to_channel_app:
+ * - A DM or group DM can be turned into a private channel from its menu, by a name, once everyone in it agrees; one decline ends the proposal. (Desktop)
+ * - A waiting proposal shows above the composer, with Agree and Decline, or Withdraw for whoever proposed it. (Desktop)
+ */
+static void test_dm_to_channel_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info dm;
+    CHECK(dm_with(&r.bob, r.carol.id, &dm) == 0 && chan_post(&r.bob, dm.channel_id, "we keep talking about the launch") == 0);
+    ui_client *c = app_as(&r, "carol");
+    ui_client *b = app_as(&r, "bob");
+    CHECK(c && b);
+    if (c && b) {
+        char nm[300], q[200];
+        snprintf(q, sizeof q, "SELECT kind='channel' AND name='launch-crew' AND is_public=0 FROM channels WHERE id=%llu",
+                 (unsigned long long)dm.channel_id);
+        CHECK(open_conv(c, dm.channel_id) == 0 && open_conv(b, dm.channel_id) == 0);
+        /* Carol proposes from its menu. */
+        CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.79", nm, sizeof nm) && strstr(nm, "Turn into a channel"));
+        CHECK(ui_click_id(c, "menu.79") == 0 && ui_sync(c) == 0 && field_type_d(c, "launch-crew") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        /* Bob sees it with Agree and Decline; she with Withdraw. */
+        for (int k = 0; k < 40 && !ui_tree_has(b, "dmconv.agree", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "dmconv.proposal", nm, sizeof nm) && strstr(nm, "#launch-crew") && strstr(nm, "1 of 2 agreed") &&
+                        ui_tree_has(b, "dmconv.decline", NULL, 0));
+        CHECK(ui_check(b, "direct", "dm_to_channel_proposed", &UI_DEFAULT) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "dmconv.withdraw", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "dmconv.withdraw", NULL, 0) && !ui_tree_has(c, "dmconv.agree", NULL, 0));
+        /* He declines: it ends, said in the conversation. */
+        CHECK(ui_click_id(b, "dmconv.decline") == 0 && ui_sync(b) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(c, "dmconv.withdraw", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, !ui_tree_has(c, "dmconv.withdraw", NULL, 0));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%declined, so the proposal is withdrawn%'") == 1);
+        /* Again; he agrees: a private channel, its history with it. */
+        CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.79") == 0 && ui_sync(c) == 0 &&
+              field_type_d(c, "launch-crew") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(b, "dmconv.agree", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK(ui_click_id(b, "dmconv.agree") == 0 && ui_sync(b) == 0);
+        long long v = 0;
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK(v == 1);
+        for (int k = 0; k < 40 && !ui_shows(c, "This conversation is now #launch-crew."); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_shows(c, "This conversation is now #launch-crew.") && !ui_tree_has(c, "dmconv.proposal", NULL, 0));
+        CHECK(ui_check(c, "direct", "dm_to_channel_done", &UI_DEFAULT) == 0);
+    }
+    if (c) CHECK(ui_check(c, "direct", "dm_to_channel_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* close_conversation_app:
  * - A DM or group DM can be closed from its menu: it leaves your sidebar, on every device, and nobody else's. (Desktop)
  * - A new message in it, or opening it from the DMs view, brings it back. (Desktop)
@@ -1487,6 +1544,7 @@ int run_direct_tests(void) {
     FLOW(encrypted_devices);
     FLOW(encrypted_rules);
     FLOW(dms_view);
+    FLOW(dm_to_channel_app);
     FLOW(close_conversation_app);
     FLOW(group_titles);
     FLOW(new_direct_message);

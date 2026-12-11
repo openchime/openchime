@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 73** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 74** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 74 added `PROPOSE_DM_CONVERSION`, `ANSWER_DM_CONVERSION`,
+> `WITHDRAW_DM_CONVERSION` and `DM_CONVERSION`: a DM made a private channel when
+> everyone in it agrees (REQ-400, §5.12). Version
 > 73 added `SET_CLOSED` and `CONVERSATION_CLOSED` and appended `closed` to each
 > `CHANNEL_LIST` entry: a DM closed for one person (REQ-399, §5.12). Version
 > 72 added `SET_LINKIFIER` and `LINKIFIERS`, the workspace's linkifiers
@@ -1782,6 +1785,26 @@ archive it), an end-to-end DM with `FORBIDDEN`, and one the sender is not in wit
 opens it again for whoever had closed it: clients take the message itself as the
 word. `OPEN_DM` or `OPEN_GROUP_DM` for it opens it too, and its opener's other
 connections get `CONVERSATION_CLOSED` with `closed` 0.
+**Turning a DM into a private channel (REQ-400).** Any participant of a DM or
+group DM, not an end-to-end one nor a DM with oneself, may propose a name:
+**`PROPOSE_DM_CONVERSION` (C → S), `0x0178`** `{ channel_id: u64, name: str }`,
+a channel's name (1 to 64 bytes) not taken; the proposer counts as agreeing,
+and one proposal waits at a time (`FORBIDDEN` for a second). The others answer
+with **`ANSWER_DM_CONVERSION` (C → S), `0x0179`** `{ channel_id: u64, agree: u8 }`;
+the proposer may take it back with **`WITHDRAW_DM_CONVERSION` (C → S),
+`0x017A`** `{ channel_id: u64 }`. One decline, or a withdrawal, ends it. Each
+step is said in the conversation by the workspace's sender ("@ana proposed
+turning this into #name", "@ben agreed", "@cy declined, so the proposal is
+withdrawn", "@ana withdrew the proposal"), whatever its channel-change notices
+are set to. When everyone has agreed the conversation becomes, in one step, a
+private channel of that name: its history, pins and threads kept, its key as a
+DM cleared (the same people opening a DM again get a new one), its proposer its
+creator and first manager; "This conversation is now #name." is said and every
+member gets `CHANNEL_INFO`. A name taken meanwhile withdraws the proposal
+instead. What is waiting is told with **`DM_CONVERSION` (S → C), `0x017B`**
+`{ channel_id: u64, proposed_by: u64, name: str, count: u16, count × agreed: u64 }`
+(`proposed_by` 0: none) to every member on each change, and to a person for
+each one waiting after their `CHANNEL_LIST`.
 ### 5.13 Presence and typing (REQ-120, REQ-121)
 
 Presence and typing are **ephemeral real-time state**, never persisted. Presence
@@ -4757,6 +4780,10 @@ order: after sign-in, after `PROFILE_FIELDS`, always (empty when there are
 none), and to everyone on a change.
 | `0x0176` | `SET_CLOSED` | C → S | a DM closed for the sender, or opened again (§5.12) |
 | `0x0177` | `CONVERSATION_CLOSED` | S → C | that, to every connection of theirs (§5.12) |
+| `0x0178` | `PROPOSE_DM_CONVERSION` | C → S | a DM proposed to become a private channel (§5.12) |
+| `0x0179` | `ANSWER_DM_CONVERSION` | C → S | agreed or declined (§5.12) |
+| `0x017A` | `WITHDRAW_DM_CONVERSION` | C → S | taken back by its proposer (§5.12) |
+| `0x017B` | `DM_CONVERSION` | S → C | the proposal waiting, or none (§5.12) |
 
 ## 10. Connection state machine
 

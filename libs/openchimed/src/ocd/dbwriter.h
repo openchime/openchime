@@ -513,7 +513,12 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* SET_CLOSED: channel_id, conv_close; the caller's alone. OCD_RES_CONV_CLOSED
         * (user_id, channel_id, conv_close) to all their connections, or
         * OCD_RES_CHANNEL_ERR. Write. */
-       OCD_JOB_SET_CLOSED = 300 };
+       OCD_JOB_SET_CLOSED = 300,
+       /* A DM turned into a private channel: proposed (ch_name the name),
+        * answered (dmc_agree), withdrawn. OCD_RES_DMCONV (the state now, to
+        * its members; with the channel's state when it was converted) or
+        * OCD_RES_CHANNEL_ERR. Write. */
+       OCD_JOB_DMCONV_PROPOSE = 301, OCD_JOB_DMCONV_ANSWER = 302, OCD_JOB_DMCONV_WITHDRAW = 303 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -1026,6 +1031,7 @@ typedef struct ocd_job {
     /* LIST_FILES: a search over names and types (heap; "" or NULL for none). */
     char          *files_name;
     uint8_t        conv_close;   /* SET_CLOSED: 1 closes, 0 opens */
+    uint8_t        dmc_agree;   /* DMCONV_ANSWER: 1 agrees, 0 declines */
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
@@ -1278,7 +1284,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_REMINDERS = 178, OCD_RES_REMINDER_ERR = 179,
        OCD_RES_DELETED_FILES = 180, OCD_RES_RESTORE_FILE_ERR = 181,
        OCD_RES_LINKIFIERS = 182, OCD_RES_LINKIFIER_ERR = 183,
-       OCD_RES_CONV_CLOSED = 184 };
+       OCD_RES_CONV_CLOSED = 184,
+       OCD_RES_DMCONV = 185 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2177,6 +2184,14 @@ typedef struct ocd_dbres {
      * the opener's conversation was closed and is open again, to tell their
      * other connections. */
     uint8_t                 conv_close, conv_reopened;
+
+    /* A DM's conversion: who proposed it (0 none waiting), to what name (heap),
+     * who has agreed; converted when it is a channel now. CHANNEL_LIST: the
+     * ones waiting in this person's DMs, each so (heap). */
+    struct ocd_dmconv { uint64_t channel_id, proposer; char *name; uint16_t n; uint64_t agreed[9]; }
+                            dmc, *dmc_pending;
+    size_t                  n_dmc_pending;
+    uint8_t                 dmc_converted;
 } ocd_dbres;
 
 typedef struct ocd_dbwriter ocd_dbwriter;

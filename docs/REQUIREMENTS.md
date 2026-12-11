@@ -473,6 +473,12 @@ where one exists.
 - **REQ-050.** Every message has belonged to exactly one channel or one
   direct-message conversation, has recorded its author, and has recorded a
   server-assigned timestamp distinct from any client-supplied send time.
+- **REQ-400.** A DM or group DM has been able to become a private channel
+  when everyone in it agrees: any of them proposes a name, the others agree or
+  decline, and one decline ends it. Its history, pins and threads have stayed
+  with it, its proposer has been its first manager, and each step has been said
+  in the conversation. An end-to-end DM has not been turned into a channel
+  ([PROTOCOL.md](./details/PROTOCOL.md) §5.12).
 - **REQ-051.** A user has been able to edit their own message after sending
   it. An edited message has carried a visible "edited" marker and has
   retained its original send timestamp and position in history. The workspace's

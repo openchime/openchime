@@ -713,6 +713,12 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_PROPOSE_DM_CONVERSION || hdr.msg_type == OCW_MSG_ANSWER_DM_CONVERSION ||
+            hdr.msg_type == OCW_MSG_WITHDRAW_DM_CONVERSION) {
+            int rc = ocd_nl_frame_dm_conversion(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_PIN) {
             int rc = ocd_nl_frame_pin(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1704,6 +1710,9 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_BOOKMARK_ERR:
         ocd_nl_result_bookmark_err(ep, conns, dbw, r);
+        break;
+    case OCD_RES_DMCONV:
+        ocd_nl_result_dmconv(ep, conns, dbw, r);
         break;
     case OCD_RES_OUTWH_DONE:
         break;   /* a webhook turned off has told its owners and admins already */

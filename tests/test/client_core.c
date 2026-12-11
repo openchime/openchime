@@ -6745,6 +6745,43 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* A DM's conversion: the proposal kept on the conversation as DM_CONVERSION
+ * says, cleared when it says none; the three calls' frames. */
+static void test_dm_conversion_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    sc_feed_channel(s, 30, "", OCW_CHANNEL_KIND_DM, ERIK);
+    sc_step(s);
+    static ocw_dm_conversion dc;
+    memset(&dc, 0, sizeof dc);
+    dc.channel_id = 30; dc.proposed_by = ERIK; dc.name = ocw_slice_str("design-crew"); dc.count = 1; dc.agreed[0] = ERIK;
+    FEED_STEP(s, ocw_encode_dm_conversion, &dc);
+    const oca_channel *c = oca_model_channel((oca_model *)m, 30);
+    CHECK(c && c->dmc_proposer == ERIK && !strcmp(c->dmc_name, "design-crew") && c->dmc_n == 1);
+    CHECK(oca_model_dmconv_agreed(m, 30, ERIK) && !oca_model_dmconv_agreed(m, 30, DANA));
+    /* The calls: agree, decline, withdraw, propose. */
+    oca_client_dmconv_answer(s->cl, 30, 1);
+    oca_client_dmconv_answer(s->cl, 30, 0);
+    oca_client_dmconv_withdraw(s->cl, 30);
+    oca_client_dmconv_propose(s->cl, 30, "crew");
+    sc_step(s);
+    ocw_rbuf p; ocw_answer_dm_conversion an; uint64_t cid = 0; ocw_propose_dm_conversion pr;
+    CHECK(sc_read(s, OCW_MSG_ANSWER_DM_CONVERSION, &p) && ocw_decode_answer_dm_conversion(&p, &an) == OCW_OK && an.agree == 1);
+    CHECK(sc_read(s, OCW_MSG_ANSWER_DM_CONVERSION, &p) && ocw_decode_answer_dm_conversion(&p, &an) == OCW_OK && an.agree == 0);
+    CHECK(sc_read(s, OCW_MSG_WITHDRAW_DM_CONVERSION, &p) && ocw_decode_withdraw_dm_conversion(&p, &cid) == OCW_OK && cid == 30);
+    CHECK(sc_read(s, OCW_MSG_PROPOSE_DM_CONVERSION, &p) && ocw_decode_propose_dm_conversion(&p, &pr) == OCW_OK &&
+          slice_is(pr.name, "crew"));
+    /* None waiting now. */
+    memset(&dc, 0, sizeof dc);
+    dc.channel_id = 30; dc.name = ocw_slice_str("");
+    FEED_STEP(s, ocw_encode_dm_conversion, &dc);
+    c = oca_model_channel((oca_model *)m, 30);
+    CHECK(c && c->dmc_proposer == 0 && !oca_model_dmconv_agreed(m, 30, ERIK));
+    sc_stop(s);
+}
+
 /* May I post here: everywhere, but in a channel kept to its managers and
  * admins, where a member may not unless a manager of it; an owner may. */
 static void test_may_post(void) {
@@ -9068,6 +9105,7 @@ int run_client_core_tests(void) {
     test_preview_frames();
     test_video_frames();
     test_multi_file_frames();
+    test_dm_conversion_model();
     test_may_post();
     test_admin_bulk();
     test_search_kinds();

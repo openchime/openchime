@@ -2249,6 +2249,24 @@ static const char MIGRATION_0107[] =
      * (or they open it): theirs alone, beside their membership. */
     "ALTER TABLE channel_members ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;";
 
+
+static const char MIGRATION_0108[] =
+    /* A DM or group DM proposed to become a private channel, and who has
+     * agreed: one proposal at a time per conversation, gone when it is
+     * converted, declined or withdrawn. */
+    "CREATE TABLE dm_conversions ("
+    "  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),"
+    "  proposed_by   INTEGER NOT NULL,"
+    "  name          TEXT NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE TABLE dm_conversion_votes ("
+    "  channel_id    INTEGER NOT NULL REFERENCES channels(id),"
+    "  user_id       INTEGER NOT NULL,"
+    "  agreed_at_ms  INTEGER NOT NULL,"
+    "  PRIMARY KEY (channel_id, user_id)"
+    ");";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2357,6 +2375,7 @@ const ocd_migration ocd_migrations[] = {
     { 105, MIGRATION_0105 },
     { 106, MIGRATION_0106 },
     { 107, MIGRATION_0107 },
+    { 108, MIGRATION_0108 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

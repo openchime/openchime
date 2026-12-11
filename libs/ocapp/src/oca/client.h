@@ -191,6 +191,13 @@ void oca_client_list_bookmarks(oca_client *c, uint64_t channel_id);
 void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address);
 void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id);
 void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, uint16_t position);
+
+/* A DM or group DM turned into a private channel when everyone in it agrees:
+ * propose a name, agree or decline, withdraw one's own proposal. What is
+ * waiting comes back as DM_CONVERSION, on the channel (dmc_*). */
+void oca_client_dmconv_propose(oca_client *c, uint64_t channel_id, const char *name);
+void oca_client_dmconv_answer(oca_client *c, uint64_t channel_id, int agree);
+void oca_client_dmconv_withdraw(oca_client *c, uint64_t channel_id);
 void oca_client_join_channel(oca_client *c, uint64_t channel_id);
 void oca_client_leave_channel(oca_client *c, uint64_t channel_id);
 /* I opened a joined channel, at `now_ms`: told to the daemon (CHANNEL_VISITED)

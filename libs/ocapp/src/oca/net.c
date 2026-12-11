@@ -1763,6 +1763,22 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_DM_CONVERSION) {
+            static ocw_dm_conversion dc;
+            if (ocw_decode_dm_conversion(&p, &dc) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_DMCONV);
+                if (e) {
+                    e->channel_id = dc.channel_id;
+                    e->user_id = dc.proposed_by;
+                    e->body = malloc(dc.name.len + 1);
+                    if (e->body) { if (dc.name.len) memcpy(e->body, dc.name.ptr, dc.name.len); e->body[dc.name.len] = '\0'; }
+                    if (dc.count && (e->ids = calloc(dc.count, sizeof *e->ids)) != NULL) {
+                        for (uint16_t k = 0; k < dc.count; k++) e->ids[k] = dc.agreed[k];
+                        e->n_ids = dc.count;
+                    }
+                    oca_queue_push(to_ui, e);
+                }
+            }
         } else if (hdr.msg_type == OCW_MSG_CONVERSATION_CLOSED) {
             ocw_set_closed cc;
             if (ocw_decode_set_closed(&p, &cc) == OCW_OK) {
@@ -4562,6 +4578,16 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                 rc = ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &m);
             } else if (c->op == 2) { ocw_remove_bookmark m = { c->channel_id, c->message_id }; rc = ocw_encode_remove_bookmark(&w, OCW_PROTOCOL_VERSION, &m); }
             else { ocw_move_bookmark m = { c->channel_id, c->message_id, c->bm_position }; rc = ocw_encode_move_bookmark(&w, OCW_PROTOCOL_VERSION, &m); }
+            if (rc == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_DMCONV) {
+            uint8_t buf[64 + OCW_MAX_CHANNEL_NAME]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_result rc = OCW_E_MALFORMED;
+            if (c->op == 0) { ocw_propose_dm_conversion m = { c->channel_id, ocw_slice_str(c->body ? c->body : "") };
+                              rc = ocw_encode_propose_dm_conversion(&w, OCW_PROTOCOL_VERSION, &m); }
+            else if (c->op == 3) rc = ocw_encode_withdraw_dm_conversion(&w, OCW_PROTOCOL_VERSION, c->channel_id);
+            else { ocw_answer_dm_conversion m = { c->channel_id, (uint8_t)(c->op == 1) };
+                   rc = ocw_encode_answer_dm_conversion(&w, OCW_PROTOCOL_VERSION, &m); }
             if (rc == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_PIN) {

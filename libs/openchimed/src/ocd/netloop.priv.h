@@ -1165,6 +1165,10 @@ void ocd_nl_result_alt_text_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
 int ocd_nl_frame_bookmarks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 void ocd_nl_result_bookmarks(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_bookmark_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+
+/* A DM's conversion: netloop.channels.c. */
+int ocd_nl_frame_dm_conversion(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_dmconv(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_pins(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_poll(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_poll_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

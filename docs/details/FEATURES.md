@@ -1153,6 +1153,8 @@ Each behaviour is marked with where it applies:
 - The DMs view's sidebar shows only DMs. *(Desktop)* — `direct/dms_view`
 - A DM or group DM can be closed from its menu: it leaves your sidebar, on every device, and nobody else's. *(Desktop)* — `direct/close_conversation_app`
 - A new message in it, or opening it from the DMs view, brings it back. *(Desktop)* — `direct/close_conversation_app`
+- A DM or group DM can be turned into a private channel from its menu, by a name, once everyone in it agrees; one decline ends the proposal. *(Desktop)* — `direct/dm_to_channel_app`
+- A waiting proposal shows above the composer, with Agree and Decline, or Withdraw for whoever proposed it. *(Desktop)* — `direct/dm_to_channel_app`
 
 ### Starting a DM
 

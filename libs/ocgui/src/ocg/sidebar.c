@@ -788,6 +788,11 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         }
         ocg_feedback_confirm("Conversation closed. A new message brings it back.");
         break; }
+    case 79: {   /* a DM made a private channel, once everyone in it agrees */
+        ocg_text_field f[1] = { { OCG_FF_TEXT, "Channel name", "Lower-case, no spaces. Everyone in the conversation is asked to agree.", "" } };
+        if (ocg_modal_form_dialog(hwnd, "Turn into a channel", f, 1) && f[0].value[0])
+            oca_client_dmconv_propose(ocg_ui_client(), cid, f[0].value);
+        break; }
     case 4:  ocg_ui_close_overlays(); oca_client_webhooks(ocg_ui_client(), cid); break;
     case 5: {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Webhook label",

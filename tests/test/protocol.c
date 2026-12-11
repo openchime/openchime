@@ -1784,6 +1784,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 71);
     CHECK(OCW_PROTOCOL_VERSION >= 72);
     CHECK(OCW_PROTOCOL_VERSION >= 73);
+    CHECK(OCW_PROTOCOL_VERSION >= 74);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -2764,6 +2765,29 @@ static void test_attachment_frames(void) {
         ocw_move_bookmark ma = { 7, 3, 0 }, mb;
         ROUNDTRIP(ocw_encode_move_bookmark(&w, OCW_PROTOCOL_VERSION, &ma), OCW_MSG_MOVE_BOOKMARK, h, p);
         CHECK(ocw_decode_move_bookmark(&p, &mb) == OCW_OK && mb.bookmark_id == 3 && mb.position == 0);
+    }
+    {   /* A DM turned into a private channel (74). */
+        ocw_propose_dm_conversion a = { 9, ocw_slice_str("design-crew") }, b;
+        ROUNDTRIP(ocw_encode_propose_dm_conversion(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_PROPOSE_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_propose_dm_conversion(&p, &b) == OCW_OK && b.channel_id == 9 && slice_eq_str(b.name, "design-crew"));
+    }
+    {
+        ocw_answer_dm_conversion a = { 9, 1 }, b;
+        ROUNDTRIP(ocw_encode_answer_dm_conversion(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_ANSWER_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_answer_dm_conversion(&p, &b) == OCW_OK && b.channel_id == 9 && b.agree == 1);
+    }
+    {
+        uint64_t cid = 0;
+        ROUNDTRIP(ocw_encode_withdraw_dm_conversion(&w, OCW_PROTOCOL_VERSION, 9), OCW_MSG_WITHDRAW_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_withdraw_dm_conversion(&p, &cid) == OCW_OK && cid == 9);
+    }
+    {
+        static ocw_dm_conversion a, b;
+        memset(&a, 0, sizeof a);
+        a.channel_id = 9; a.proposed_by = 2; a.name = ocw_slice_str("design-crew"); a.count = 2; a.agreed[0] = 2; a.agreed[1] = 4;
+        ROUNDTRIP(ocw_encode_dm_conversion(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_DM_CONVERSION, h, p);
+        CHECK(ocw_decode_dm_conversion(&p, &b) == OCW_OK && b.channel_id == 9 && b.proposed_by == 2 && b.count == 2 &&
+              b.agreed[1] == 4 && slice_eq_str(b.name, "design-crew"));
     }
     {
         ocw_upload_ready in = { 99, OCW_ATTACH_CHUNK_SIZE, 262144 };

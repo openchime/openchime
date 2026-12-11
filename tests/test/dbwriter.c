@@ -13240,6 +13240,112 @@ static void test_close_conversation(void) {
     ocd_dbwriter_stop(w);
     cleanup_db(path);
 }
+static int64_t raw_num(const char *path, const char *sql, uint64_t id);   /* below */
+
+/* A DM turned into a private channel: proposed, agreed by all, converted with
+ * its history; one decline or a withdrawal ends a proposal; one at a time; a
+ * taken name refused; never an end-to-end DM or a DM with oneself; the pair
+ * opening a DM again gets a new one. */
+static ocd_dbres *dmc_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t ch, const char *name, int agree) {
+    ocd_job *j = ocd_job_new(type, 81);
+    j->user_id = uid; j->channel_id = ch; j->dmc_agree = (uint8_t)agree;
+    if (name) j->ch_name = strdup(name);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static uint64_t dmc_group(ocd_dbwriter *w, uint64_t a, uint64_t b, uint64_t c) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OPEN_GROUP_DM, 1);
+    j->user_id = a; j->group_uids[0] = b; j->group_uids[1] = c; j->n_group_uids = 2;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    uint64_t id = (r && r->type == OCD_RES_CHANNEL_INFO) ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    return id;
+}
+
+static void test_dm_conversion(void) {
+    const char *path = tdb("dmconv.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ana = reg(w, "dc-ana", "pw", OCW_ROLE_MEMBER), ben = reg(w, "dc-ben", "pw", OCW_ROLE_MEMBER);
+    uint64_t cy = reg(w, "dc-cy", "pw", OCW_ROLE_MEMBER), out = reg(w, "dc-out", "pw", OCW_ROLE_MEMBER);
+    uint64_t gdm = dmc_group(w, ana, ben, cy);
+    CHECK(gdm != 0);
+    CHECK(send_id(w, ben, gdm, "kept history") != 0);
+    /* Proposed: ana agrees by proposing; one at a time; someone not in it is refused. */
+    ocd_dbres *r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "design-crew", 0);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.proposer == ana && r->dmc.n == 1 && r->dmc.agreed[0] == ana &&
+          r->n_members == 3 && !r->dmc_converted && r->dmc.name && !strcmp(r->dmc.name, "design-crew"));
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ben, gdm, "other", 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, out, gdm, NULL, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_NOT_A_MEMBER);
+    ocd_dbres_free(r);
+    /* A decline ends it, said in the conversation. */
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, cy, gdm, NULL, 0);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.proposer == 0);
+    ocd_dbres_free(r);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT) LIKE '%declined, so the proposal is withdrawn%'", gdm) == 1);
+    /* Withdrawn by its proposer alone. */
+    ocd_dbres_free(dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "design-crew", 0));
+    r = dmc_job(w, OCD_JOB_DMCONV_WITHDRAW, ben, gdm, NULL, 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_WITHDRAW, ana, gdm, NULL, 0);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.proposer == 0);
+    ocd_dbres_free(r);
+    /* A taken name is refused. */
+    ocd_dbres_free(create_channel(w, out, "taken-name", 1));
+    r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "taken-name", 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_CHANNEL_EXISTS);
+    ocd_dbres_free(r);
+    /* Everyone agrees: a private channel, its history kept, the proposer its manager. */
+    ocd_dbres_free(dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "design-crew", 0));
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, ben, gdm, NULL, 1);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.n == 2 && !r->dmc_converted);
+    ocd_dbres_free(r);
+    r = dmc_job(w, OCD_JOB_DMCONV_ANSWER, cy, gdm, NULL, 1);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc_converted && r->dmc.proposer == 0 && r->ch_kind == OCW_CHANNEL_KIND &&
+          r->ch_is_public == 0 && r->ch_name && !strcmp(r->ch_name, "design-crew") && r->ch_fanout && r->n_members == 3);
+    ocd_dbres_free(r);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='kept history'", gdm) == 1);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM channel_managers WHERE channel_id=?1", gdm) == 1);
+    CHECK(raw_num(path, "SELECT dm_key IS NULL FROM channels WHERE id=?1", gdm) == 1);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM dm_conversions WHERE channel_id=?1", gdm) == 0);
+    /* A channel now: nothing more to propose; the same three open a new DM. */
+    r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, gdm, "again", 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    uint64_t again = dmc_group(w, ana, ben, cy);
+    CHECK(again != 0 && again != gdm);
+    /* Never a DM with oneself; never an end-to-end DM. */
+    {
+        ocd_job *jd = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        jd->user_id = ana; jd->target_user_id = ana;
+        ocd_dbwriter_submit(w, jd);
+        ocd_dbres *d = wait_result(w);
+        uint64_t notes = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, notes, "notes", 0);
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+        ocd_dbres_free(r);
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[120];
+        snprintf(sql, sizeof sql, "UPDATE channels SET e2e=1 WHERE id=%llu;", (unsigned long long)again);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        r = dmc_job(w, OCD_JOB_DMCONV_PROPOSE, ana, again, "secret", 0);
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
 /* One number from the file, by a query with one id bound. */
 static int64_t raw_num(const char *path, const char *sql, uint64_t id) {
     sqlite3 *raw = NULL;
@@ -16268,6 +16374,7 @@ int run_dbwriter_tests(void) {
     test_visitor_mention_typing();
     test_edit_delete();
     test_channels();
+    test_dm_conversion();
     test_close_conversation();
     test_post_policy();
     test_last_seen_admin_only();

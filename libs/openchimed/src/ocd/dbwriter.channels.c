@@ -800,6 +800,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
 
     r->chlist = arr;
     r->n_chlist = n;
+    ocd_dbw_dmconv_pending(db, j->user_id, r);   /* proposals waiting in their DMs, said after the list */
     return r;
 }
 

@@ -3416,6 +3416,80 @@ void ocg_composer_hint_draw(ocg_gfx *rt) {
                                     r.bottom - OCG_UIS(5.0f)), OCG_COL_TEXT);
 }
 
+/* ---- A DM's proposal to become a private channel, above the composer ---- */
+
+static ocg_rectf g_dmc_btn[3];   /* Agree, Decline, Withdraw */
+
+void ocg_composer_dmconv_draw(ocg_gfx *rt) {
+    for (int k = 0; k < 3; k++) g_dmc_btn[k] = ocg_draw_rf(0, 0, 0, 0);
+    if (ocg_composer_cmp_hint_anchor.right <= ocg_composer_cmp_hint_anchor.left || ocg_composer_cmp_hint_below) return;
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = m && ocg_ui_sel() ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
+    if (!c || c->kind != OCW_CHANNEL_KIND_DM || !c->dmc_proposer) return;
+    const char *who = oca_model_user_name((oca_model *)m, c->dmc_proposer);
+    int everyone = c->n_peers ? c->n_peers : 2;
+    char say[300];
+    snprintf(say, sizeof say, "%s proposed turning this into #%s. %u of %d agreed.",
+             c->dmc_proposer == m->user_id ? "You" : (who && who[0] ? who : "Someone"), c->dmc_name, (unsigned)c->dmc_n, everyone);
+    /* Above the hint when there is one, as it sits above the box. */
+    float above = 0;
+    if (g_cmp_hint[0] || ocg_composer_ooo_note[0]) {
+        const char *hs = g_cmp_hint[0] ? g_cmp_hint : ocg_composer_ooo_note;
+        above = ocg_draw_text_height(hs, ocg_draw_meta_w(), ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(40.0f)) + OCG_UIS(14.0f);
+    }
+    /* As tall as the sentence needs beside its buttons: it wraps, never cut. */
+    float btnw = 0;
+    {
+        static const char *const L[3] = { "Agree", "Decline", "Withdraw" };
+        int mine = c->dmc_proposer == m->user_id, ans = !mine && !oca_model_dmconv_agreed(m, c->channel_id, m->user_id);
+        for (int k = 0; k < 3; k++)
+            if ((k == 2 && mine) || (k < 2 && ans)) btnw += ocg_draw_text_width(L[k], ocg_draw_meta()) + OCG_UIS(26.0f);
+    }
+    float tw = ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(48.0f) - btnw;
+    float th = ocg_draw_text_height(say, ocg_draw_meta_w(), tw > OCG_UIS(60.0f) ? tw : OCG_UIS(60.0f));
+    float h = th + OCG_UIS(22.0f) > OCG_UIS(40.0f) ? th + OCG_UIS(22.0f) : OCG_UIS(40.0f);
+    ocg_rectf r = ocg_draw_rf(ocg_composer_cmp_hint_anchor.left, ocg_composer_cmp_hint_anchor.top - above - h - OCG_UIS(4.0f),
+                              ocg_composer_cmp_hint_anchor.right, ocg_composer_cmp_hint_anchor.top - above - OCG_UIS(4.0f));
+    ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_INPUT);
+    ocg_draw_stroke_round(rt, r, OCG_R_CONTROL, OCG_COL_ACCENT, 1.0f);
+    static const char *const BL[3] = { "Agree", "Decline", "Withdraw" };
+    static const char *const BA[3] = { "dmconv.agree", "dmconv.decline", "dmconv.withdraw" };
+    int show[3] = { 0, 0, 0 };
+    if (c->dmc_proposer == m->user_id) show[2] = 1;
+    else if (!oca_model_dmconv_agreed(m, c->channel_id, m->user_id)) show[0] = show[1] = 1;
+    float bx = r.right - OCG_UIS(8.0f);
+    for (int k = 2; k >= 0; k--) {
+        if (!show[k]) continue;
+        float bw = ocg_draw_text_width(BL[k], ocg_draw_meta()) + OCG_UIS(20.0f);
+        float my = (r.top + r.bottom) / 2;
+        g_dmc_btn[k] = ocg_draw_rf(bx - bw, my - OCG_UIS(13.0f), bx, my + OCG_UIS(13.0f));
+        int hot = ocg_draw_in_rect(g_dmc_btn[k], ocg_draw_mouse_x(), ocg_draw_mouse_y());
+        ocg_draw_fill_round(rt, g_dmc_btn[k], OCG_R_CONTROL, k == 0 ? OCG_COL_ACCENT : hot ? OCG_COL_HOVER : OCG_COL_BASE);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, BL[k], ocg_draw_meta(), ocg_draw_rf(g_dmc_btn[k].left, g_dmc_btn[k].top + OCG_UIS(4.0f), g_dmc_btn[k].right,
+                      g_dmc_btn[k].bottom), k == 0 ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        ocg_draw_control(BA[k], BL[k], g_dmc_btn[k]);
+        bx = g_dmc_btn[k].left - OCG_UIS(6.0f);
+    }
+    ocg_draw_lucide(rt, OCP_ICON_INFO, ocg_draw_rf(r.left + OCG_UIS(10.0f), r.top + OCG_UIS(12.0f), r.left + OCG_UIS(26.0f), r.top + OCG_UIS(28.0f)),
+                    OCG_COL_ACCENT);
+    ocg_rectf tr = ocg_draw_rf(r.left + OCG_UIS(34.0f), r.top + OCG_UIS(11.0f), bx - OCG_UIS(6.0f), r.bottom - OCG_UIS(5.0f));
+    ocg_draw_text(rt, say, ocg_draw_meta_w(), tr, OCG_COL_TEXT);
+    ocg_draw_control("dmconv.proposal", say, tr);
+}
+
+int ocg_composer_dmconv_click(float x, float y) {
+    for (int k = 0; k < 3; k++) {
+        if (!ocg_draw_in_rect(g_dmc_btn[k], x, y)) continue;
+        if (!ocg_ui_client() || !ocg_ui_sel()) return 1;
+        if (k == 2) oca_client_dmconv_withdraw(ocg_ui_client(), ocg_ui_sel());
+        else        oca_client_dmconv_answer(ocg_ui_client(), ocg_ui_sel(), k == 0);
+        return 1;
+    }
+    return 0;
+}
+
 /* This component's state, as the other components reach it. */
 int ocg_composer_pref_richtext(void) { return g_pref_richtext; }
 void ocg_composer_pref_richtext_set(int v) { g_pref_richtext = v; }
