@@ -687,7 +687,7 @@ float ocg_calls_draw_e2e_strip(ocg_gfx *rt, const oca_model *m, float x0, float 
         snprintf(head, sizeof head, "%s's device key has changed", who);
         y += e2e_notice(rt, x0, w, y, OCG_COL_DANGER, head,
                         "This can mean they signed in again, or that someone is in the middle. Compare the "
-                        "safety number with them in person or on a call before you trust it. Nothing you "
+                        "safety words with them in person or on a call before you trust it. Nothing you "
                         "type is sent until then.",
                         "Compare and trust", PD_TRUST, "pdm.trust", NULL, 0, NULL);
     } else if (v->state == OCA_PDM_EV_ENDED) {
@@ -2741,12 +2741,12 @@ void ocg_calls_pdm_cmd(ocg_window *hwnd, int cmd) {
     const oca_channel *c = ocg_ui_sel() ? oca_model_channel(m, ocg_ui_sel()) : NULL;
     oca_pdm_view *v = c && c->e2e ? oca_model_pdm(m, c->channel_id) : NULL;
     if (!v) return;
-    char body[400], rows[80];
-    /* The twelve groups as three rows of four, as they are compared aloud. */
+    char body[480], rows[80];
+    /* The seven words as two rows, four and three, as they are read aloud. */
     {
         size_t o = 0; int g = 0;
         for (const char *p = v->safety; *p && o + 2 < sizeof rows; p++) {
-            if (*p == ' ') { rows[o++] = (++g % 4 == 0) ? '\n' : ' '; continue; }
+            if (*p == ' ') { rows[o++] = (++g == 4) ? '\n' : ' '; continue; }
             rows[o++] = *p;
         }
         rows[o] = '\0';
@@ -2760,15 +2760,15 @@ void ocg_calls_pdm_cmd(ocg_window *hwnd, int cmd) {
         ocg_composer_layout_composer(hwnd);
         break;
     case OCG_PD_SAFETY:
-        snprintf(body, sizeof body, "%s\n\nThe same twelve groups should show on %s's device. Compare them in "
-                 "person or on a call: if they match, no one is in the middle.", rows,
-                 oca_model_user_name(m, v->peer));
-        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_SAFETY, v->id, "Safety number", body, "Done");
+        snprintf(body, sizeof body, "%s\n\nThe same seven words should show on %s's device. Compare every "
+                 "word, in person or on a call, not only the first few: if they all match, no one is in the middle.",
+                 rows, oca_model_user_name(m, v->peer));
+        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_SAFETY, v->id, "Safety words", body, "Done");
         break;
     case PD_TRUST:
-        snprintf(body, sizeof body, "%s\n\nTrust this key only if %s's device shows the same number.",
-                 rows, oca_model_user_name(m, v->peer));
-        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_TRUST, v->id, "Compare the safety number", body, "They match: trust");
+        snprintf(body, sizeof body, "%s\n\nTrust this key only if %s's device shows the same seven words, "
+                 "every one of them.", rows, oca_model_user_name(m, v->peer));
+        ocg_modal_confirm_open(hwnd, OCG_CONF_PDM_TRUST, v->id, "Compare the safety words", body, "They match: trust");
         break;
     }
     ocg_ui_invalidate();

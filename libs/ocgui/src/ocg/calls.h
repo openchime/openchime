@@ -19,7 +19,7 @@
 #include "ocg/toasts.h"
 
 /* Encrypted DMs (PRIVATE-DM.md): an ordinary DM, shown as one, whose session's
- * controls (accept, decline, trust, the safety number, end, put away) are call
+ * controls (accept, decline, trust, the safety words, end, put away) are call
  * buttons (ocg_msgtext_call_btn_add) in a command range of their own, so they are clicked,
  * spoken and scripted as a call's are. Accept and decline name an invitation by
  * its index in m->pdms; the rest act on the conversation shown. One asked for

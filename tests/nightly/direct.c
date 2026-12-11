@@ -13,6 +13,7 @@
 #include <signal.h>
 
 #include "ocw/protocol.h"
+#include "oca/pdm.h"   /* the EFF list the safety words are drawn from */
 
 /* ==== Encrypted DMs on the wire ======================================================== */
 
@@ -645,28 +646,38 @@ static void test_group_messages(void) {
 
 
 
-/* The groups of five digits a safety number card shows (the item whose text
- * starts with them, up to its first blank line), as one string: how many. */
-static int safety_digits(ui_client *c, char *out, size_t cap) {
+/* The safety words a safety card shows (the item whose text is the words, up
+ * to its first blank line), as one string: how many, or -1 when one is not on
+ * the EFF list. */
+static int safety_words(ui_client *c, char *out, size_t cap) {
     char *t = ui_tree(c);
     out[0] = 0;
-    int groups = 0;
-    for (const char *p = t; p && (p = strstr(p, "\"name\":\"")); ) {
+    int words = 0;
+    const char *hit = t ? strstr(t, "The same seven words") : NULL;
+    const char *p = hit;
+    while (p && p > t && strncmp(p, "\"name\":\"", 8) != 0) p--;
+    if (p && hit && !strncmp(p, "\"name\":\"", 8)) {
         p += 8;
-        if (!(p[0] >= '0' && p[0] <= '9' && p[5] == ' ')) continue;
         const char *e = strstr(p, "\\n\\n");
-        if (!e) break;
         size_t at = 0;
-        for (const char *q = p; q < e; ) {
-            int d = 0;
-            while (q + d < e && q[d] >= '0' && q[d] <= '9') d++;
-            if (d == 5) { groups++; at += (size_t)snprintf(out + at, cap - at, "%.5s ", q); }
-            q += d ? d : 1;
+        while (e && p < e) {
+            if (*p == ' ') { p++; continue; }
+            if (!strncmp(p, "\\n", 2)) { p += 2; continue; }
+            const char *q = p;
+            while (q < e && *q != ' ' && strncmp(q, "\\n", 2) != 0) q++;
+            size_t n = (size_t)(q - p);
+            int known = 0;
+            for (int i = 0; i < OCA_EFF_WORDS && !known; i++)
+                known = strlen(oca_eff_words[i]) == n && !memcmp(oca_eff_words[i], p, n);
+            if (!known) { words = -1; break; }
+            words++;
+            at += (size_t)snprintf(out + at, cap - at, "%.*s ", (int)n, p);
+            if (at >= cap) break;
+            p = q;
         }
-        break;
     }
     free(t);
-    return groups;
+    return words;
 }
 
 /* encrypted_app:
@@ -683,19 +694,19 @@ static int safety_digits(ui_client *c, char *out, size_t cap) {
  * - An invitation reads "<name> asks for an end-to-end encrypted conversation", with "Accept on this device" and "Decline". (Desktop)
  * - The other person's devices are invited, and accept or decline; a repeated invitation shows once. (All clients)
  * - States read "Encrypted end to end on another device", "Waiting for <name> to accept…", "<name>'s device key has changed" with "Compare and trust", and "Encrypted end to end, only on this device, while OpenChime is open". (Desktop)
- * - The app shows invited, opening, open with a safety number, key changed, or ended with the reason. (All clients)
+ * - The app shows invited, opening, open with its safety words, key changed, or ended with the reason. (All clients)
  * - Messages, replies and edits are encrypted before leaving the device. (All clients)
- * - Encrypted DM headers have End and Safety number. (Desktop)
- * - Both devices show the same safety number of 12 five-digit groups. (All clients)
- * - The safety number shows twelve groups in three rows: "Compare them in person or on a call…". (Desktop)
- * - The safety number card has Done. (Desktop)
+ * - Encrypted DM headers have End and Safety words. (Desktop)
+ * - Both devices show the same seven safety words, from the EFF large wordlist. (All clients)
+ * - The safety words show in two rows: "Compare every word, in person or on a call…". (Desktop)
+ * - The safety words card has Done. (Desktop)
  * - The encrypted composer offers only Emoji, @ and Insert a time, and no Send later. (Desktop)
  * - Encrypted DMs show no preview in the channel list. (All clients)
  * - Closing tells the other side; quitting closes every encrypted DM. (All clients)
  * - End notices read "This encrypted conversation was ended.", "You accepted it on another device.", "The other device went away…", "The invitation was declined." and others. (Desktop)
  * - Encrypted DMs offer no server-reading features; an ended one offers no reply, reaction, edit or delete. (All clients)
  * - An ended encrypted DM can be put away or forgotten. (Desktop)
- * - Encrypted DM controls (accept, decline, trust, safety number, end, put away) work by click, screen reader and automation. (Desktop)
+ * - Encrypted DM controls (accept, decline, trust, safety words, end, put away) work by click, screen reader and automation. (Desktop)
  */
 static void test_encrypted_app(void) {
     room r;
@@ -737,12 +748,12 @@ static void test_encrypted_app(void) {
         CHECK(ui_click_id(b, "composer") == 0 && ui_text(b, "an answer, sealed") == 0 && ui_key(b, "Return", 0, 0) == 0 && ui_sync(b) == 0);
         CHECK_SCREEN(c, shows_soon_with(c, b, "an answer, sealed", 40));
         CHECK(said(r.f.d, 0, "an answer, sealed") == 0);
-        /* The same safety number on both: twelve groups of five. */
+        /* The same safety words on both: seven, each on the list. */
         char sc[200], sb[200];
         CHECK(ui_click_id(c, "pdm.safety") == 0 && ui_sync(c) == 0 && ui_click_id(b, "pdm.safety") == 0 && ui_sync(b) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "Compare them in person or on a call") && ui_tree_has(c, "modal.button.done", NULL, 0));
-        CHECK(ui_check(c, "direct", "safety_number", &UI_DEFAULT) == 0);
-        CHECK(safety_digits(c, sc, sizeof sc) == 12 && safety_digits(b, sb, sizeof sb) == 12 && !strcmp(sc, sb));
+        CHECK_SCREEN(c, ui_shows(c, "Compare every word, in person or on a call") && ui_tree_has(c, "modal.button.done", NULL, 0));
+        CHECK(ui_check(c, "direct", "safety_words", &UI_DEFAULT) == 0);
+        CHECK(safety_words(c, sc, sizeof sc) == 7 && safety_words(b, sb, sizeof sb) == 7 && !strcmp(sc, sb));
         CHECK(ui_click_id(c, "modal.button.done") == 0 && ui_click_id(b, "modal.button.done") == 0 && ui_sync(c) == 0);
         /* No preview of it in the list. */
         uint64_t id = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM channels WHERE e2e=1");
@@ -801,10 +812,10 @@ static int sealed_to(ui_client *c, const char *who, const char *text) {
  * - An encrypted DM that cannot be opened says "Couldn't start an encrypted conversation with <name>. They may not be signed in.", saying nothing of why. (Desktop)
  * - An invitation notifies "Encrypted conversation: <name> asks for an end-to-end encrypted conversation.", honouring notification settings. (Desktop)
  * - Encrypted DMs held by another of your devices are hidden here. (All clients)
- * - Encrypted sends wait for an open session: "This encrypted conversation is not on this device.", "Compare the safety number and trust the new key first.", "This encrypted conversation has ended.", "Waiting for the other device." (Desktop)
+ * - Encrypted sends wait for an open session: "This encrypted conversation is not on this device.", "Compare the safety words and trust the new key first.", "This encrypted conversation has ended.", "Waiting for the other device." (Desktop)
  * - Voice input is not offered in an encrypted conversation. (All clients)
  * - If the other device's key changed, nothing is sent until you trust it. (All clients)
- * - A changed key asks "Compare the safety number" with "They match: trust". (Desktop)
+ * - A changed key asks "Compare the safety words" with "They match: trust". (Desktop)
  */
 static void test_encrypted_devices(void) {
     room r;
@@ -865,9 +876,9 @@ static void test_encrypted_devices(void) {
             CHECK(ui_check(c, "direct", "key_changed", &UI_DEFAULT) == 0);
             CHECK_SCREEN(b2, !ui_shows(b2, "third try"));                                  /* nothing sent before trust */
             CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "held back") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, shows_soon(c, "Compare the safety number and trust the new key first.", 20));
+            CHECK_SCREEN(c, shows_soon(c, "Compare the safety words and trust the new key first.", 20));
             CHECK(ui_click_id(c, "pdm.trust") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, ui_shows(c, "Compare the safety number") && ui_shows(c, "They match: trust"));
+            CHECK_SCREEN(c, ui_shows(c, "Compare the safety words") && ui_shows(c, "They match: trust"));
             CHECK(ui_click_id(c, "modal.button.they match: trust") == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, shows_soon(c, "Encrypted end to end, only on this device, while OpenChime is open", 40));
             CHECK_SCREEN(b2, shows_soon_with(b2, c, "third try", 40));                      /* sent once trusted */

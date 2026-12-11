@@ -72,7 +72,7 @@ int ocx_noise_xx_read(ocx_noise_hs *hs, const uint8_t *msg, size_t msg_len,
 
 /* What a finished handshake hands on: the two transport ciphers of §5.2 Split
  * (`send` is this side's), the peer's static public key, the handshake hash
- * (which binds everything said, and both safety numbers derive from it), and what
+ * (which binds everything said, and both devices' safety words derive from it), and what
  * the private DM's Double Ratchet starts from: a root key, a third HKDF output of
  * the final chaining key, and the responder's handshake ephemeral as Bob's first
  * ratchet key (its private half on the responder, its public half on the

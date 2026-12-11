@@ -34,7 +34,7 @@ name, `pdm` (private DM).
   start a new one. What was said is readable on the two devices while they run, and by
   nobody afterwards: not the daemon, not the two people, not anyone who later takes
   either device.
-- **Verified by the people.** Each side shows a safety number; two people who compare it
+- **Verified by the people.** Each side shows its safety words; two people who compare them
   in person or on a call know no one is in the middle. The first key is trusted; a later
   change is shown as a warning, and nothing more is sent until the person trusts it.
 - **Text only.** No files, and nothing that would carry the text out of the conversation
@@ -141,10 +141,17 @@ A Double Ratchet (the Signal specification, revision 4) started from the handsha
   conversation can read it." The texts are wiped when the conversation is put away or
   the app closes.
 
-## 5. The safety number
+## 5. The safety words
 
-SHA-256 over both static public keys and both user ids, in a fixed order, shown as 12 groups
-of 5 digits; it is the same on both devices. The client keeps a 16-byte fingerprint of the
+SHA-256 over both static public keys and both user ids, in a fixed order (the lower user id
+first), twice -- with a leading byte 0 and then 1 -- for a 64-byte digest. From it, seven
+words of the EFF large wordlist (7,776 words, `external/eff-wordlist/`, compiled into the
+client core): the digest is read 13 bits at a time, most significant first, and each value
+below 7,776 is a word while any other is passed over, so no word is likelier than another.
+Seven words are about 90 bits, the same on both devices. The handshake (Noise XX) has no
+commitment step, so someone in the middle can try keys offline until the words match: the
+words are kept at 80 bits or more for that reason, which is why there are seven and not the
+four a commitment-based scheme shows, and why the dialog asks people to compare every word. The client keeps a 16-byte fingerprint of the
 other device's key for each person it has had an encrypted DM with, in the credential store
 beside its own key (credential blob version 4, at most 16 peers, bounded to fit the Windows
 credential blob), which is how a later key change is noticed. Nothing else about an
@@ -159,7 +166,7 @@ conversation is open. While the box is ticked, New message's draft is not saved 
 server.
 
 **Win32 and web.** The encrypted DM opens in the normal conversation view, with a lock in
-its header and its sidebar row, "Safety number" and "End" buttons, and a status strip:
+its header and its sidebar row, "Safety words" and "End" buttons, and a status strip:
 waiting for the other device, open, the key changed (with "Compare and trust"), or ended
 (with "Put away", which wipes and removes it). An invitation is a strip with "Accept on
 this device" and "Decline". Not offered in it: attach, video, voice input, Send later, the
@@ -167,7 +174,7 @@ Files and Pins tabs, the pin, forward, copy link and save menu items, read aloud
 summarize. Files dropped or pasted into it are refused.
 
 **Terminal.** An encrypted DM is a normal DM row with a lock, with a status line for its
-state and safety number; Ctrl+K offers accept, decline, trust the new key, end and forget.
+state and safety words; Ctrl+K offers accept, decline, trust the new key, end and forget.
 
 ## 7. Not offered
 

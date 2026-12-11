@@ -382,7 +382,7 @@ clock at, and, in the nightly folder only, the waits) and `testenv.h`.
   a fresh sign-in sent nothing of it. `client_core`'s `test_pdm_frames` opens one
   between two stepped clients, the test relaying their frames as the daemon
   would: refused to oneself; nothing on the peer until it accepts; the same
-  safety number on both; the channel a DM marked `e2e` on both; text both ways,
+  safety words on both; the channel a DM marked `e2e` on both; text both ways,
   sealed, the sender reading its own; an edit, a reaction and a delete as in
   any DM; closed, nothing sent after it, and forgotten with its text; and a
   declined invitation. `test_pdm_tick` ends a session at its time or message

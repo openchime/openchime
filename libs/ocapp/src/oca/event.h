@@ -426,7 +426,7 @@ enum {
     OCA_EV_SUMMARY_READY,
     /* PDM: an encrypted DM's session (PRIVATE-DM.md, libs/ocapp/src/oca/pdm.h).
      * `channel_id` is the DM's channel, `user_id` the other person, `pdm_kind`
-     * what happened, `pdm_safety` the safety number, `pdm_reason` why it ended.
+     * what happened, `pdm_safety` the safety words, `pdm_reason` why it ended.
      * What is said in it comes as in any DM (OCA_EV_MESSAGE and the rest). */
     OCA_EV_PDM,
     /* PROFILE_FIELDS: the workspace's own profile fields, `pfs[0..n_pfs)`
@@ -482,7 +482,7 @@ typedef struct { uint64_t id; uint8_t kind; uint16_t position;
 enum {
     OCA_PDM_EV_INVITED = 1,   /* someone asks for one; accept or decline */
     OCA_PDM_EV_OPENING,       /* this device asked; waiting for the other device */
-    OCA_PDM_EV_OPEN,          /* the handshake is done: `pdm_safety` is the safety number */
+    OCA_PDM_EV_OPEN,          /* the handshake is done: `pdm_safety` is the safety words */
     OCA_PDM_EV_KEY_CHANGED,   /* done, but the other device's key is not the one remembered;
                                 nothing is sent until the person trusts it (OCA_CMD_PDM_TRUST) */
     OCA_PDM_EV_ENDED = 7,     /* ended, `pdm_reason` an OCW_PDM_END_* */

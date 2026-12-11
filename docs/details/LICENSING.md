@@ -42,8 +42,11 @@ constrains the choice above. All are permissive but two: Mozilla's CA roots are
 MPL-2.0, whose copyleft reaches only the file itself, and which names the GNU
 licences as ones its files may be combined under; and LAME, the MP3 encoder a
 daemon built with the video export links (ARCH-135), is LGPL-2.0-**or-later**,
-which the "or later" makes compatible here as it does libsecret's. Two
-consequences worth stating:
+which the "or later" makes compatible here as it does libsecret's. One is
+data under an attribution licence: the EFF large wordlist, which the clients
+show safety words from, is CC BY 3.0 US, used unchanged with its attribution
+(by the Electronic Frontier Foundation) beside it in `external/eff-wordlist/`.
+Two consequences worth stating:
 
 - Apache-2.0 is compatible with AGPL-3.0 but **not** with GPL-2.0 — while
   mbedTLS is linked, GPL-2.0 is not an available licence for this project.

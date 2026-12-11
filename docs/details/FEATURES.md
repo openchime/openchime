@@ -1015,8 +1015,8 @@ Each behaviour is marked with where it applies:
 - A person can open an encrypted DM where the server offers it. *(All clients)* — `direct/encrypted_app`
 - The other person's devices are invited, and accept or decline; a repeated invitation shows once. *(All clients)* — `direct/encrypted_app`
 - A device holding 16 encrypted DMs declines new ones. *(All clients)* — not asserted: the daemon refuses a person's 17th first (16 per person, asserted by `direct/pdm_capacity`), so no device is ever offered one; the client's own cap is held by the fast suite (tests/test/client_core.c)
-- The app shows invited, opening, open with a safety number, key changed, or ended with the reason. *(All clients)* — `direct/encrypted_app`
-- Both devices show the same safety number of 12 five-digit groups. *(All clients)* — `direct/encrypted_app`
+- The app shows invited, opening, open with its safety words, key changed, or ended with the reason. *(All clients)* — `direct/encrypted_app`
+- Both devices show the same seven safety words, from the EFF large wordlist. *(All clients)* — `direct/encrypted_app`
 - If the other device's key changed, nothing is sent until you trust it. *(All clients)* — `direct/encrypted_devices`
 - Up to 16 peers' key fingerprints are remembered per workspace. *(All clients)* — not asserted: a 17th peer needs 17 people each to finish a handshake with one device: the fast suite holds the cap (tests/test/client_core.c), and `direct/encrypted_devices` asserts a remembered key at work (a changed one stops the send)
 - An encrypted message's text is at most 16384 bytes. *(All clients)* — not asserted: the message box holds 4,000 characters, about 12 KB of text, so only a message of large tables passes the cap; the seal's cap is held by the fast suite (tests/test/client_core.c, test_pdm_tick), and the box says so, keeping the words, when one does
@@ -1032,28 +1032,28 @@ Each behaviour is marked with where it applies:
 - Forgetting an ended encrypted DM wipes its text; keys and texts are wiped on exit; only fingerprints are stored. *(All clients)* — `direct/encrypted_rules`
 - Encrypted DMs offer no server-reading features; an ended one offers no reply, reaction, edit or delete. *(All clients)* — `direct/encrypted_app`
 - Encrypted DMs start with a Noise handshake the server relays but cannot read, authenticating both devices with forward secrecy. *(All clients)* — not asserted: inside the cryptography, below anything a client shows or sends: held by the fast suite's Noise test vectors and handshake rules (tests/test/pdm_crypto.c); that the server relays it unread is asserted by `direct/pdm_routing`
-- Safety numbers come from the handshake, binding everything said in it. *(All clients)* — not asserted: the same twelve groups on both devices is asserted by `direct/encrypted_app`; that they come from the handshake's transcript is inside the cryptography (tests/test/pdm_crypto.c, tests/test/client_core.c)
+- Safety words come from the handshake, binding everything said in it. *(All clients)* — not asserted: the same seven words on both devices is asserted by `direct/encrypted_app`; that they come from the handshake's transcript is inside the cryptography (tests/test/pdm_crypto.c, tests/test/client_core.c)
 - Every message has its own key, wiped after use; a stolen key stops working after the next reply each way. *(All clients)* — not asserted: inside the ratchet, in memory: held by the fast suite (tests/test/pdm_crypto.c, test_ratchet and test_wipe)
 - Messages arriving out of order are still read, up to 256 behind. *(All clients)* — not asserted: the daemon relays in order, so nothing in a run reorders them: held by the fast suite (tests/test/pdm_crypto.c, test_ratchet and test_ratchet_skip_limit)
 - A forged or replayed message changes nothing. *(All clients)* — not asserted: a forgery needs the keys the devices hold in memory: held by the fast suite (tests/test/pdm_crypto.c, test_noise_rules and test_ratchet)
 - Encryption state is kept only in memory. *(All clients)* — `direct/encrypted_rules`
-- Encrypted sends wait for an open session: "This encrypted conversation is not on this device.", "Compare the safety number and trust the new key first.", "This encrypted conversation has ended.", "Waiting for the other device." *(Desktop)* — `direct/encrypted_devices`
+- Encrypted sends wait for an open session: "This encrypted conversation is not on this device.", "Compare the safety words and trust the new key first.", "This encrypted conversation has ended.", "Waiting for the other device." *(Desktop)* — `direct/encrypted_devices`
 - The encrypted composer offers only Emoji, @ and Insert a time, and no Send later. *(Desktop)* — `direct/encrypted_app`
-- Encrypted DM controls (accept, decline, trust, safety number, end, put away) work by click, screen reader and automation. *(Desktop)* — `direct/encrypted_app`
+- Encrypted DM controls (accept, decline, trust, safety words, end, put away) work by click, screen reader and automation. *(Desktop)* — `direct/encrypted_app`
 - End notices read "This encrypted conversation was ended.", "You accepted it on another device.", "The other device went away…", "The invitation was declined." and others. *(Desktop)* — `direct/encrypted_app`
 - An invitation reads "<name> asks for an end-to-end encrypted conversation", with "Accept on this device" and "Decline". *(Desktop)* — `direct/encrypted_app`
 - States read "Encrypted end to end on another device", "Waiting for <name> to accept…", "<name>'s device key has changed" with "Compare and trust", and "Encrypted end to end, only on this device, while OpenChime is open". *(Desktop)* — `direct/encrypted_app`
 - An ended encrypted DM can be put away or forgotten. *(Desktop)* — `direct/encrypted_app`
-- The safety number shows twelve groups in three rows: "Compare them in person or on a call…". *(Desktop)* — `direct/encrypted_app`
-- A changed key asks "Compare the safety number" with "They match: trust". *(Desktop)* — `direct/encrypted_devices`
+- The safety words show in two rows: "Compare every word, in person or on a call…". *(Desktop)* — `direct/encrypted_app`
+- A changed key asks "Compare the safety words" with "They match: trust". *(Desktop)* — `direct/encrypted_devices`
 - An encrypted DM that cannot be opened says "Couldn't start an encrypted conversation with <name>. They may not be signed in.", saying nothing of why. *(Desktop)* — `direct/encrypted_devices`
 - An encrypted DM opens as soon as its conversation exists. *(Desktop)* — `direct/encrypted_app`
 - An invitation notifies "Encrypted conversation: <name> asks for an end-to-end encrypted conversation.", honouring notification settings. *(Desktop)* — `direct/encrypted_devices`
 - Text typed in New message is sent once the encrypted DM opens. *(Desktop)* — `direct/encrypted_app`
-- Encrypted DM headers have End and Safety number. *(Desktop)* — `direct/encrypted_app`
-- The safety number card has Done. *(Desktop)* — `direct/encrypted_app`
+- Encrypted DM headers have End and Safety words. *(Desktop)* — `direct/encrypted_app`
+- The safety words card has Done. *(Desktop)* — `direct/encrypted_app`
 - In the browser, encrypted DMs warn that the code is served by the workspace. *(Web)* — not tested: the browser client is not in the nightly yet
-- The status line shows an encrypted DM's state, safety number, key change, end reason, and invitation. *(Terminal)* — not tested: the terminal client is not in the nightly yet
+- The status line shows an encrypted DM's state, safety words, key change, end reason, and invitation. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Encrypted DM actions: trust the new key, end, forget. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - The launcher accepts or declines a waiting invitation. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Forgetting an encrypted DM wipes its text. *(Terminal)* — not tested: the terminal client is not in the nightly yet

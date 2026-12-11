@@ -242,7 +242,7 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     const oca_channel *c = ocg_ui_sel() ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
     char title[160] = "OpenChime";
     if (c) ocg_ui_channel_label(m, c, title, sizeof title);
-    /* An encrypted DM (PRIVATE-DM.md): a lock before its name, its safety number
+    /* An encrypted DM (PRIVATE-DM.md): a lock before its name, its safety words
      * and End on the right, and nothing that reads its text on the server. */
     const oca_pdm_view *pv = c && c->e2e ? oca_model_pdm((oca_model *)m, c->channel_id) : NULL;
     int e2e = c && c->e2e;
@@ -307,7 +307,7 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     if (c && c->kind != OCW_CHANNEL_KIND_DM) right_used += OCG_UIS(42);  /* Add people */
     if (c && !e2e && oca_model_summarize_available(m))               /* Summarize */
         right_used += OCG_UIS(38) + ocg_draw_text_width("Summarize", ocg_draw_meta()) + OCG_UIS(12);
-    if (pv && pv->safety[0]) right_used += ocg_msgtext_call_button_w("Safety number", OCP_ICON_SHIELD) + OCG_UIS(8);
+    if (pv && pv->safety[0]) right_used += ocg_msgtext_call_button_w("Safety words", OCP_ICON_SHIELD) + OCG_UIS(8);
     if (pv && pv->state != OCA_PDM_EV_ENDED) right_used += ocg_msgtext_call_button_w("End", -1) + OCG_UIS(8);
     /* Back and forward, ahead of the title, as a browser's: dimmed while there
      * is nowhere to go. The title starts after them. */
@@ -433,7 +433,7 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
         g_sum_hdr_btn = ocg_draw_rf(0, 0, 0, 0);
     }
 
-    /* An encrypted DM's own two: End while it is going, and its safety number. */
+    /* An encrypted DM's own two: End while it is going, and its safety words. */
     if (pv && pv->state != OCA_PDM_EV_ENDED) {
         float bh = OCG_UIS(30), by = (OCG_EMOJI_HEADER_H - bh) / 2;
         ocg_rectf b = ocg_draw_rf(statr - ocg_msgtext_call_button_w("End", -1), by, statr, by + bh);
@@ -443,9 +443,9 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     }
     if (pv && pv->safety[0]) {
         float bh = OCG_UIS(30), by = (OCG_EMOJI_HEADER_H - bh) / 2;
-        ocg_rectf b = ocg_draw_rf(statr - ocg_msgtext_call_button_w("Safety number", OCP_ICON_SHIELD), by, statr, by + bh);
-        ocg_msgtext_call_button(rt, b, OCP_ICON_SHIELD, "Safety number", 0, 0);
-        ocg_msgtext_call_btn_add(b, OCG_PD_SAFETY, "pdm.safety", "Safety number");
+        ocg_rectf b = ocg_draw_rf(statr - ocg_msgtext_call_button_w("Safety words", OCP_ICON_SHIELD), by, statr, by + bh);
+        ocg_msgtext_call_button(rt, b, OCP_ICON_SHIELD, "Safety words", 0, 0);
+        ocg_msgtext_call_btn_add(b, OCG_PD_SAFETY, "pdm.safety", "Safety words");
         statr = b.left - OCG_UIS(8);
     }
 

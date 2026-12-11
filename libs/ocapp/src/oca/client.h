@@ -603,7 +603,7 @@ void oca_client_call_detail(oca_client *c, uint64_t call_id, uint32_t line_from)
  * oca_client_open_dm(.., 1). What comes of each session is told as OCA_EV_PDM and
  * kept in the model (oca_model_pdm); what is said goes as in any DM. Accept or
  * decline an invitation on this device; end one; and trust the other device's
- * changed key (after comparing the safety number). */
+ * changed key (after comparing the safety words). */
 void oca_client_pdm_accept(oca_client *c, uint64_t pdm_id);
 void oca_client_pdm_decline(oca_client *c, uint64_t pdm_id);
 void oca_client_pdm_close(oca_client *c, uint64_t pdm_id);

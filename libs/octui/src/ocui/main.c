@@ -810,9 +810,9 @@ static void e2e_status(oca_model *m, const oca_channel *c, char *out, size_t cap
         snprintf(out, cap, "Encrypted: waiting for %s to accept on their device.", who);
     else if (v->state == OCA_PDM_EV_OPEN)
         snprintf(out, cap, "Encrypted end to end on this device; gone when it ends or OpenChime closes. "
-                 "Safety number: %s", v->safety);
+                 "Safety words: %s", v->safety);
     else if (v->state == OCA_PDM_EV_KEY_CHANGED) {
-        snprintf(out, cap, "%s's device key changed. Compare the safety number %s, then trust it to go on "
+        snprintf(out, cap, "%s's device key changed. Compare every one of the safety words %s, then trust it to go on "
                  "(Ctrl+K).", who, v->safety);
         *fg = TK_RED | TK_BOLD;
     } else if (v->state == OCA_PDM_EV_ENDED) {
@@ -2170,7 +2170,7 @@ static void e2e_watch(oca_model *m, size_t *focus) {
             snprintf(g_e2e_note, sizeof g_e2e_note, "%s asks for an end-to-end encrypted conversation: accept on "
                      "this device or decline (Ctrl+K).", who);
         else if (v->state == OCA_PDM_EV_KEY_CHANGED)
-            snprintf(g_e2e_note, sizeof g_e2e_note, "%s's device key changed: compare the safety number.", who);
+            snprintf(g_e2e_note, sizeof g_e2e_note, "%s's device key changed: compare the safety words.", who);
         else if (v->state == OCA_PDM_EV_ENDED)
             snprintf(g_e2e_note, sizeof g_e2e_note, "The encrypted conversation with %s ended (%s).", who,
                      e2e_end_text(v->reason));

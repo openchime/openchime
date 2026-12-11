@@ -1587,7 +1587,7 @@ where one exists.
   the daemon has carried and stored its messages as ciphertext and never been able to
   read them, every message has had its own key, nothing readable of it has been kept
   once either app closed or it ended, its channel has been closed when it ended and
-  deleted a day later, and each side has been shown a safety number and warned when
+  deleted a day later, and each side has been shown its safety words and warned when
   the other device's key changed. In an encrypted DM, the server's features that read
   messages (search, mentions, keywords, previews and excerpts, link previews,
   summaries, read-aloud, voice input, forwards) have not applied, and files,

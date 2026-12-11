@@ -123,8 +123,8 @@ static void finish(oca_pdm_sess *s, uint8_t wire, uint8_t reason, oca_pdm_write 
     sess_free(s);
 }
 
-void oca_pdm_safety_number(uint64_t user_a, const uint8_t pk_a[32], uint64_t user_b, const uint8_t pk_b[32],
-                          char out[OCA_PDM_SAFETY_LEN]) {
+void oca_pdm_safety_words(uint64_t user_a, const uint8_t pk_a[32], uint64_t user_b, const uint8_t pk_b[32],
+                         char out[OCA_PDM_SAFETY_LEN]) {
     /* In a fixed order, so both devices compute the same: the lower user id first. */
     uint8_t in[1 + 2 * (8 + 32)], dg[64];
     const uint8_t *k1 = pk_a, *k2 = pk_b;
@@ -135,11 +135,25 @@ void oca_pdm_safety_number(uint64_t user_a, const uint8_t pk_a[32], uint64_t use
     memcpy(in + 49, k2, 32);
     in[0] = 0; mbedtls_sha256(in, sizeof in, dg, 0);
     in[0] = 1; mbedtls_sha256(in, sizeof in, dg + 32, 0);
+    /* Each word is the next 13 bits of the digest, most significant first, kept
+     * when below the list's 7,776 and passed over otherwise: no word likelier
+     * than another. The 512 bits hold 39 draws, and seven are needed; a digest
+     * that ran out (about one in 10^20) would start again from its own hash. */
     size_t n = 0;
-    for (int g = 0; g < 12; g++) {
-        uint64_t v = 0;
-        for (int i = 0; i < 5; i++) v = v << 8 | dg[g * 5 + i];
-        n += (size_t)snprintf(out + n, OCA_PDM_SAFETY_LEN - n, g ? " %05u" : "%05u", (unsigned)(v % 100000));
+    int words = 0;
+    out[0] = '\0';
+    while (words < OCA_PDM_SAFETY_WORDS) {
+        for (int bit = 0; bit + 13 <= 512 && words < OCA_PDM_SAFETY_WORDS; bit += 13) {
+            unsigned v = 0;
+            for (int k = 0; k < 13; k++) {
+                int b = bit + k;
+                v = v << 1 | ((dg[b >> 3] >> (7 - (b & 7))) & 1u);
+            }
+            if (v >= OCA_EFF_WORDS) continue;
+            n += (size_t)snprintf(out + n, OCA_PDM_SAFETY_LEN - n, words ? " %s" : "%s", oca_eff_words[v]);
+            words++;
+        }
+        if (words < OCA_PDM_SAFETY_WORDS) mbedtls_sha256(dg, sizeof dg, dg, 0);   /* never in practice */
     }
 }
 
@@ -249,14 +263,14 @@ char *oca_pdm_unseal(oca_pdm *d, uint64_t channel_id, const uint8_t *body, size_
     return pt ? pt : strdup(OCA_PDM_UNREADABLE);
 }
 
-/* The session can be used: said, with its safety number, or held when the other
+/* The session can be used: said, with its safety words, or held when the other
  * device's key is not the one remembered for this person. */
 static void announce(oca_pdm *d, oca_pdm_sess *s, oca_queue *to_ui) {
     uint8_t dg[32], fp[OCA_STORE_PEER_FP];
     mbedtls_sha256(s->peer_pk, sizeof s->peer_pk, dg, 0);
     memcpy(fp, dg, sizeof fp);
     char safety[OCA_PDM_SAFETY_LEN];
-    oca_pdm_safety_number(d->self, d->pk, s->peer, s->peer_pk, safety);
+    oca_pdm_safety_words(d->self, d->pk, s->peer, s->peer_pk, safety);
     int known = oca_store_peer_check(d->store, d->workspace[0] ? d->workspace : NULL, s->peer, fp);
     s->state = known == 2 ? S_HELD : S_OPEN;
     emit(to_ui, s->state == S_HELD ? OCA_PDM_EV_KEY_CHANGED : OCA_PDM_EV_OPEN, s->id, s->peer, NULL, 0, 0, safety);
@@ -399,7 +413,7 @@ void oca_pdm_command(oca_pdm *d, const oca_cmd *c, oca_pdm_write write, void *wc
         oca_store_peer_accept(d->store, d->workspace[0] ? d->workspace : NULL, s->peer, dg);
         s->state = S_OPEN;
         char safety[OCA_PDM_SAFETY_LEN];
-        oca_pdm_safety_number(d->self, d->pk, s->peer, s->peer_pk, safety);
+        oca_pdm_safety_words(d->self, d->pk, s->peer, s->peer_pk, safety);
         emit(to_ui, OCA_PDM_EV_OPEN, s->id, s->peer, NULL, 0, 0, safety);
         return;
     }

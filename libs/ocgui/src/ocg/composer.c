@@ -2878,7 +2878,7 @@ void ocg_composer_send(void) {
             const oca_pdm_view *v = oca_model_pdm((oca_model *)m, c->channel_id);
             if (!v || v->state != OCA_PDM_EV_OPEN) {
                 ocg_composer_hint(!v ? "This encrypted conversation is not on this device."
-                              : v->state == OCA_PDM_EV_KEY_CHANGED ? "Compare the safety number and trust the new key first."
+                              : v->state == OCA_PDM_EV_KEY_CHANGED ? "Compare the safety words and trust the new key first."
                               : v->state == OCA_PDM_EV_ENDED ? "This encrypted conversation has ended."
                               : "Waiting for the other device.", 1);
                 return;

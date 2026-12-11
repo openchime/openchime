@@ -49,6 +49,7 @@ build/.linux_pkgs: FORCE
 GEN := build/gen
 GEN_SRC_openchimed := $(GEN)/webapp_res.c $(GEN)/pw_common.c $(GEN)/callrec_font.c
 GEN_SRC_ocnet      := $(GEN)/ca_roots.c
+GEN_SRC_ocapp      := $(GEN)/eff_words.c
 # The test builds (F_GEN_SRC_openchimed) embed a stand-in for the web client's
 # loader, so a test build never waits on Emscripten: the suites serve the page
 # and a loader, and make their own wasm where they serve one.

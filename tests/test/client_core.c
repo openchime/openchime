@@ -1737,6 +1737,37 @@ static void test_call_camera_resume(void) {
     oca_model_free(&m);
 }
 
+/* The safety words of an encrypted DM (PRIVATE-DM.md §5): seven words of the EFF
+ * list, the same from either end, different when a key or an id differs, and
+ * for fixed inputs the sequence a second implementation of the derivation gave,
+ * so it cannot drift. */
+static int on_list(const char *w, size_t n) {
+    for (int i = 0; i < OCA_EFF_WORDS; i++)
+        if (strlen(oca_eff_words[i]) == n && !memcmp(oca_eff_words[i], w, n)) return 1;
+    return 0;
+}
+static void test_pdm_safety_words(void) {
+    uint8_t k1[32], k2[32], k3[32];
+    memset(k1, 0x11, 32); memset(k2, 0x22, 32); memset(k3, 0x23, 32);
+    char a[OCA_PDM_SAFETY_LEN], b[OCA_PDM_SAFETY_LEN], c[OCA_PDM_SAFETY_LEN], d[OCA_PDM_SAFETY_LEN];
+    oca_pdm_safety_words(7, k1, 9, k2, a);
+    oca_pdm_safety_words(9, k2, 7, k1, b);
+    CHECK(!strcmp(a, b));
+    CHECK(!strcmp(a, "lurk brought snaking presuming recolor gallantly steering"));
+    int words = 0;
+    for (const char *p = a; *p; ) {
+        const char *e = strchr(p, ' ');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        CHECK(on_list(p, n));
+        words++;
+        p += n + (e ? 1 : 0);
+    }
+    CHECK(words == OCA_PDM_SAFETY_WORDS);
+    oca_pdm_safety_words(7, k1, 9, k3, c);      /* the other key differs */
+    oca_pdm_safety_words(7, k1, 10, k2, d);     /* the other id differs */
+    CHECK(strcmp(a, c) != 0 && strcmp(a, d) != 0);
+}
+
 /* Out of a private channel: what was loaded goes and it is forgotten (out of
  * the lists); added again, it is back. A public one left stays readable. */
 static void test_private_left(void) {
@@ -8140,8 +8171,7 @@ static int pdm_fan_send(stc *from, uint64_t author, uint64_t id, uint64_t mid, s
 
 /* An encrypted DM between two clients, the test relaying for the daemon:
  * opening one with oneself is refused, and said; asked and accepted, the
- * handshake is carried and both have the same safety number, twelve groups of
- * five digits; its channel is a DM with the other, marked e2e, on both; text
+ * handshake is carried and both have the same seven safety words; its channel is a DM with the other, marked e2e, on both; text
  * goes out sealed and is read on both -- the sender its own, kept, not
  * opened -- and an edit, a reaction and a delete work as in any DM; closed,
  * the other is told, nothing more is sent, and both forget it with its text;
@@ -8187,8 +8217,12 @@ static void test_pdm_frames(void) {
     CHECK(pdm_relay(a, OCW_MSG_PDM_HS, b));      /* the last of the handshake */
     CHECK(pdm_relay(a, OCW_MSG_PDM_SEND, b));    /* the opener's first, empty, message */
     CHECK(pdm_of(ma, ERIK)->state == OCA_PDM_EV_OPEN && pdm_of(mb, DANA)->state == OCA_PDM_EV_OPEN);
-    /* The same safety number, twelve groups of five digits, on both. */
-    CHECK(strlen(pdm_of(ma, ERIK)->safety) == 71);
+    /* The same safety words, seven, on both. */
+    {
+        int spaces = 0;
+        for (const char *p = pdm_of(ma, ERIK)->safety; *p; p++) spaces += *p == ' ';
+        CHECK(pdm_of(ma, ERIK)->safety[0] && spaces == OCA_PDM_SAFETY_WORDS - 1);
+    }
     CHECK(strcmp(pdm_of(ma, ERIK)->safety, pdm_of(mb, DANA)->safety) == 0);
     /* Its channel: a DM with the other, marked e2e, on both. */
     {
@@ -8542,6 +8576,7 @@ int run_client_core_tests(void) {
     test_private_left();
     test_offline_draft();
     test_call_camera_resume();
+    test_pdm_safety_words();
     test_workspace_settings_model();
     test_change_windows_model();
     test_broadcast_model();

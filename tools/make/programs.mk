@@ -30,6 +30,10 @@ $(GEN)/pw_common.txt: $(PW_LIST) tools/make/programs.mk
 $(GEN)/pw_common.c: $(GEN)/pw_common.txt tools/build/pw_common.sh
 	@mkdir -p $(@D)
 	tools/build/pw_common.sh $@ $<
+# The EFF large wordlist, the client core's safety words (PRIVATE-DM.md §5).
+$(GEN)/eff_words.c: external/eff-wordlist/eff_large_wordlist.txt tools/build/eff_words.sh tools/make/programs.mk
+	@mkdir -p $(@D)
+	tools/build/eff_words.sh $@ $<
 $(GEN)/callrec_font.c: external/fonts/NotoSans-Regular.ttf tools/build/embed_res.sh
 	@mkdir -p $(@D)
 	tools/build/embed_res.sh $@ ocd_callrec_font=external/fonts/NotoSans-Regular.ttf
