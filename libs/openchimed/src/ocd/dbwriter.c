@@ -474,6 +474,46 @@ int ocd_dbw_demo;
 /* The public, unarchived channels OPENCHIME_DEFAULT_CHANNELS names, by name:
  * `user_id` joins each (a new member); with `report` set, each name that
  * matches none is said in the log instead (once, at start). */
+/* The workspace's sidebar folders (REQ-234), each "Name: #a #b", resolved to
+ * the ids of the public, unarchived channels they name and told to clients as
+ * "Name:id,id"; each name that is no such channel said in the log, once. */
+static void resolve_sidebar_folders(sqlite3 *db) {
+    const ocd_config *cfg = ocd_config_get();
+    for (int k = 0; k < OCD_SIDEBAR_FOLDERS; k++) {
+        const char *spec = cfg->sidebar_folder[k];
+        const char *colon = spec[0] ? strchr(spec, ':') : NULL;
+        if (!colon) { ocd_config_sidebar_folder_set(k, ""); continue; }
+        char out[1024];
+        const char *a = spec, *b = colon;
+        while (a < b && *a == ' ') a++;
+        while (b > a && b[-1] == ' ') b--;
+        size_t at = (size_t)snprintf(out, sizeof out, "%.*s:", (int)(b - a), a);
+        int n = 0;
+        for (const char *p = colon + 1; *p && n < OCD_SIDEBAR_FOLDER_CHANNELS; ) {
+            while (*p == ' ' || *p == ',') p++;
+            if (!*p) break;
+            const char *e = p;
+            while (*e && *e != ' ' && *e != ',') e++;
+            const char *nm = *p == '#' ? p + 1 : p;
+            char name[OCW_MAX_CHANNEL_NAME + 1];
+            snprintf(name, sizeof name, "%.*s", (int)(e - nm), nm);
+            p = e;
+            sqlite3_stmt *st = NULL;
+            uint64_t cid = 0;
+            sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE kind='channel' AND name=?1 AND is_public=1 "
+                                   "AND archived_at_ms IS NULL;", -1, &st, NULL);
+            sqlite3_bind_text(st, 1, name, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) cid = (uint64_t)sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+            if (!cid) { fprintf(stderr, "openchimed: OPENCHIME_SIDEBAR_FOLDER_%d: no public channel named %s; it is skipped\n", k + 1, name); continue; }
+            int w = snprintf(out + at, sizeof out - at, "%s%llu", n ? "," : "", (unsigned long long)cid);
+            if (w <= 0 || (size_t)w >= sizeof out - at) break;
+            at += (size_t)w; n++;
+        }
+        ocd_config_sidebar_folder_set(k, n ? out : "");
+    }
+}
+
 static void join_default_channels(sqlite3 *db, uint64_t user_id, int report) {
     const char *list = ocd_config_get()->default_channels;
     if (!list || !list[0]) return;
@@ -2023,6 +2063,7 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
     if (schema_before < 60) index_mentions(w->db);
     join_default_channels(w->db, 0, 1);   /* a default channel that is not one, said once */
     resolve_pinned_channels(w->db);       /* the pins, as ids clients can find */
+    resolve_sidebar_folders(w->db);       /* the workspace's folders, as ids clients can find */
     notice_report(w->db);
     receipts_start(w->db);
     /* An encrypted DM's keys were on its two devices, joined through the daemon

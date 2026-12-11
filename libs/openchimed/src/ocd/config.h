@@ -76,6 +76,13 @@ typedef enum {
 /* A direct connection (AUTH.md §8.5), from OPENCHIME_OIDC_CONNECT_<n>:
  * `label=…;issuer=…;client_id=…;secret_file=…;subject=sub|oid;redirect=127.0.0.1|localhost`. */
 #define OCD_OIDC_MAX_CONNECT 4
+/* Workspace sidebar folders (REQ-234): how many, how many channels each, the
+ * longest name, and the longest a folder's setting may be. */
+#define OCD_SIDEBAR_FOLDERS          16
+#define OCD_SIDEBAR_FOLDER_CHANNELS  64
+#define OCD_SIDEBAR_FOLDER_NAME      32
+#define OCD_SIDEBAR_FOLDER_SPEC      (OCD_SIDEBAR_FOLDER_NAME + OCD_SIDEBAR_FOLDER_CHANNELS * 66 + 8)
+
 typedef struct {
     char label[64];
     char issuer[256];
@@ -127,6 +134,10 @@ typedef struct {
     const char *workspace_address;      /* OPENCHIME_MANAGED_ADDRESS; "" ⇒ clients keep what they dialled */
     const char *default_channels;       /* OPENCHIME_DEFAULT_CHANNELS: public channel names a new member joins */
     const char *pinned_channels;        /* OPENCHIME_PINNED_CHANNELS: public channel names pinned for everyone */
+
+    /* OPENCHIME_SIDEBAR_FOLDER_<n>: "Name: #a #b", a folder in everyone's
+     * sidebar; "" for none. Told to clients resolved (ocd_config_sidebar_folder_set). */
+    char        sidebar_folder[OCD_SIDEBAR_FOLDERS][OCD_SIDEBAR_FOLDER_SPEC];
     const char *edit_window;            /* OPENCHIME_EDIT_WINDOW: "" always, "never", or seconds */
     const char *delete_window;          /* OPENCHIME_DELETE_WINDOW: the same, for an author's own delete */
 
@@ -305,5 +316,9 @@ void ocd_config_print_reference(void *out /* FILE* */);
 /* The packaged environment file, from the registry: every operator row,
  * commented, at its default. */
 void ocd_config_print_env_template(void *out /* FILE* */);
+
+/* Folder `i` (0-based) as clients are told it, "Name:id,id,...", once the
+ * writer has resolved its channels at start; "" when it has none. */
+void ocd_config_sidebar_folder_set(int i, const char *resolved);
 
 #endif /* OCD_CONFIG_H */

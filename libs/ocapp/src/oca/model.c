@@ -4331,6 +4331,12 @@ void oca_sidebar_opts_encode(const oca_sidebar_opts *o, char *out, size_t cap) {
         size_t at3 = strlen(out);
         if (at3 + 8 < cap) snprintf(out + at3, cap - at3, ";ro:1");
     }
+    /* The workspace's folders this person collapsed, by number: ahead of the
+     * custom sections for the same reason. */
+    if (o->folder_collapsed) {
+        size_t at5 = strlen(out);
+        if (at5 + 12 < cap) snprintf(out + at5, cap - at5, ";fc:%u", (unsigned)o->folder_collapsed);
+    }
     /* Custom sections, one ";u:" run each: name|sort,filter,collapsed|ids.
      * Appended for the same reason as everything above — an older client parses the
      * prefix it knows and ignores this. */
@@ -4538,6 +4544,8 @@ void oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s) {
     {   /* Unreads only, looked for only AHEAD of the custom sections (see encode). */
         const char *ro = strstr(s, ";ro:"), *u0 = strstr(s, ";u:");
         o->unreads_only = (uint8_t)(ro && (!u0 || ro < u0) && atoi(ro + 4) ? 1 : 0);
+        const char *fc = strstr(s, ";fc:");
+        o->folder_collapsed = (uint16_t)(fc && (!u0 || fc < u0) ? strtoul(fc + 4, NULL, 10) & 0xFFFFu : 0);
     }
     /* Custom sections. Parsed positionally within each ";u:" run; a malformed run is
      * skipped rather than aborting the whole setting, so one bad section cannot cost
@@ -4683,6 +4691,36 @@ int oca_sb_custom_index(int section) {
     return (i < (int)OCA_SB_CUSTOM_MAX) ? i : -1;
 }
 
+int oca_sb_folder_index(int section) {
+    if (section < OCA_SB_FOLDER_BASE) return -1;
+    int i = section - OCA_SB_FOLDER_BASE;
+    return (i < (int)OCA_SB_FOLDER_MAX) ? i : -1;
+}
+
+int oca_model_sidebar_folders(const oca_model *m, oca_sb_folder *out, int cap) {
+    int n = 0;
+    for (int k = 1; m && out && k <= (int)OCA_SB_FOLDER_MAX && n < cap; k++) {
+        char key[32], v[1024];
+        snprintf(key, sizeof key, "sidebar_folder_%d", k);
+        if (!oca_model_workspace_setting(m, key, v, sizeof v)) continue;
+        char *colon = strchr(v, ':');
+        if (!colon || colon == v) continue;
+        oca_sb_folder *f = &out[n];
+        memset(f, 0, sizeof *f);
+        snprintf(f->name, sizeof f->name, "%.*s", (int)(colon - v), v);
+        for (char *p = colon + 1; *p && f->n_ids < OCA_SB_FOLDER_IDS; ) {
+            char *end = NULL;
+            unsigned long long id = strtoull(p, &end, 10);
+            if (end == p) break;
+            if (id) f->ids[f->n_ids++] = (uint64_t)id;
+            p = *end == ',' ? end + 1 : end;
+        }
+        f->number = (uint8_t)k;
+        if (f->n_ids) n++;
+    }
+    return n;
+}
+
 uint8_t oca_sb_sort_of(const oca_sidebar_opts *o, int section) {
     if (!o) return OCA_SB_SORT_AZ;
     int ci = oca_sb_custom_index(section);
@@ -4699,6 +4737,8 @@ uint8_t oca_sb_collapsed_of(const oca_sidebar_opts *o, int section) {
     if (!o) return 0;
     int ci = oca_sb_custom_index(section);
     if (ci >= 0) return o->custom[ci].collapsed;
+    int fi = oca_sb_folder_index(section);
+    if (fi >= 0) return (uint8_t)((o->folder_collapsed >> fi) & 1u);
     return (section >= 0 && section < OCA_SB_SECTIONS) ? o->collapsed[section] : 0;
 }
 void oca_sb_set_sort(oca_sidebar_opts *o, int section, uint8_t v) {
@@ -4718,6 +4758,8 @@ void oca_sb_set_collapsed(oca_sidebar_opts *o, int section, uint8_t v) {
     v = v ? 1 : 0;
     int ci = oca_sb_custom_index(section);
     if (ci >= 0) { if (ci < o->n_custom) o->custom[ci].collapsed = v; return; }
+    int fi = oca_sb_folder_index(section);
+    if (fi >= 0) { if (v) o->folder_collapsed |= (uint16_t)(1u << fi); else o->folder_collapsed &= (uint16_t)~(1u << fi); return; }
     if (section >= 0 && section < OCA_SB_SECTIONS) o->collapsed[section] = v;
 }
 
@@ -4807,6 +4849,12 @@ void oca_model_dm_title(const oca_model *m, const oca_channel *c, char *out, siz
     sb_label(m, c, out, cap);
 }
 
+/* A workspace folder's rows, in the operator's order (their position in `at`). */
+static int sb_pos_cmp(const void *va, const void *vb) {
+    const sb_tmp *a = va, *b = vb;
+    return a->at < b->at ? -1 : a->at > b->at;
+}
+
 size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
                         oca_sidebar_row *out, size_t cap) {
     if (!m || !o || !out || cap == 0) return 0;
@@ -4832,17 +4880,22 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
                 p = *end == ',' ? end + 1 : end;
             }
     }
-    int order[OCA_SB_SECTIONS + OCA_SB_CUSTOM_MAX];
+    int order[OCA_SB_SECTIONS + OCA_SB_CUSTOM_MAX + OCA_SB_FOLDER_MAX];
     int n_order = 0;
     if (n_pins) order[n_order++] = OCA_SB_PINNED;
     order[n_order++] = OCA_SB_STARRED;
     for (int i = 0; i < o->n_custom; i++) order[n_order++] = OCA_SB_CUSTOM_BASE + i;
+    /* The workspace's folders (REQ-234), after the person's own sections. */
+    static oca_sb_folder folders[OCA_SB_FOLDER_MAX];
+    int n_folders = oca_model_sidebar_folders(m, folders, (int)OCA_SB_FOLDER_MAX);
+    for (int i = 0; i < n_folders; i++) order[n_order++] = OCA_SB_FOLDER_BASE + i;
     order[n_order++] = OCA_SB_CHANNELS;
     order[n_order++] = OCA_SB_DMS;
 
     for (int oi = 0; oi < n_order; oi++) {
         int sec = order[oi];
         int cidx = oca_sb_custom_index(sec);
+        int fidx = oca_sb_folder_index(sec);
         /* Collect this section's rows, with the timestamp alongside for sorting. */
         sb_tmp *tmp = calloc(m->n_channels + 1, sizeof *tmp);
         size_t tn = 0, total = 0;
@@ -4859,6 +4912,12 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             if (sec == OCA_SB_PINNED) {
                 if (pin < 0) continue;
             } else if (pin >= 0) continue;   /* pinned: there alone, before any other rule */
+            /* The first of the workspace's folders it is in, and where: a public
+             * channel only, and only when the person has not placed it themselves. */
+            int folder = -1, fpos = 0;
+            for (int fi = 0; fi < n_folders && folder < 0 && !is_dm && c->is_public; fi++)
+                for (uint8_t k = 0; k < folders[fi].n_ids; k++)
+                    if (folders[fi].ids[k] == c->channel_id) { folder = fi; fpos = k; break; }
             /* A conversation appears ONCE. Starred lifts it out of everything; a
              * custom section lifts it out of Channels/DMs. Starred wins when it is
              * in both, because two lift-it-out rules need a precedence. */
@@ -4868,8 +4927,10 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
                 if (!starred) continue;
             } else if (cidx >= 0) {
                 if (starred || inbox != cidx) continue;
+            } else if (fidx >= 0) {
+                if (starred || inbox >= 0 || folder != fidx) continue;
             } else {
-                if (starred || inbox >= 0) continue;
+                if (starred || inbox >= 0 || folder >= 0) continue;
                 if ((sec == OCA_SB_DMS) != is_dm) continue;
             }
             /* A named channel the user has not joined is browsable, not listed. */
@@ -4908,7 +4969,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
                 } else if (!c->joined) continue;
             }
 
-            tmp[tn].at = sec == OCA_SB_PINNED ? (uint64_t)pin : c->last_message_at;
+            tmp[tn].at = sec == OCA_SB_PINNED ? (uint64_t)pin : fidx >= 0 ? (uint64_t)fpos : c->last_message_at;
             tmp[tn].row.is_header  = 0;
             tmp[tn].row.section    = (uint8_t)sec;
             tmp[tn].row.channel_id = c->channel_id;
@@ -4925,6 +4986,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
         }
 
         if (tn > 1 && sec == OCA_SB_PINNED) qsort(tmp, tn, sizeof *tmp, sb_pin_cmp);   /* the workspace's order */
+        else if (tn > 1 && fidx >= 0) qsort(tmp, tn, sizeof *tmp, sb_pos_cmp);   /* the folder's own order */
         else if (tn > 1) { g_sb_sort = oca_sb_sort_of(o, sec); qsort(tmp, tn, sizeof *tmp, sb_cmp); }
 
         /* Starred vanishes entirely when nothing is starred. It is the one
@@ -4939,6 +5001,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
          * unread/active filter, and a section disappearing because you typed in
          * the filter would be a different behaviour — and a confusing one. */
         if ((sec == OCA_SB_STARRED || sec == OCA_SB_PINNED) && total == 0) { free(tmp); continue; }
+        if (fidx >= 0 && total == 0) { free(tmp); continue; }   /* a folder with nothing of yours in it */
 
         /* Header first — a collapsed or empty section must stay openable. */
         if (n < cap) {
@@ -4949,6 +5012,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             snprintf(h->label, sizeof h->label, "%s",
                      cidx >= 0             ? o->custom[cidx].name :
                      sec == OCA_SB_PINNED   ? "Pinned" :
+                     fidx >= 0             ? folders[fidx].name :
                      sec == OCA_SB_STARRED  ? "Starred" :
                      sec == OCA_SB_CHANNELS ? "Channels" : "Direct messages");
             h->section_total = (int)total;

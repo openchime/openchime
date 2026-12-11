@@ -3215,6 +3215,62 @@ static void test_closed_sidebar(void) {
     oca_model_free(&m);
 }
 
+/* The workspace's sidebar folders (REQ-234): after the person's own sections,
+ * in their number's order, each channel in the operator's order and once;
+ * starred and a person's own section win; a folder with nothing of the
+ * person's is not drawn; a collapsed one kept through the options' encoding. */
+static void sb_chan(oca_model *m, uint64_t id, const char *name, int pub) {
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CHANNEL; e.channel_id = id; e.status = 1; e.op = OCW_CHANNEL_KIND;
+    e.is_public = (uint8_t)pub; e.body = strdup(name); e.server_time = 100 + id;
+    oca_model_apply(m, &e); free(e.body);
+}
+static int sb_header_at(const oca_sidebar_row *rows, size_t n, const char *label) {
+    for (size_t i = 0; i < n; i++) if (rows[i].is_header && !strcmp(rows[i].label, label)) return (int)i;
+    return -1;
+}
+static void test_sidebar_folders(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    sb_chan(&m, 10, "builds", 1); sb_chan(&m, 11, "deploys", 1); sb_chan(&m, 12, "general", 1);
+    sb_chan(&m, 13, "design", 1); sb_chan(&m, 14, "starred-one", 1); sb_chan(&m, 15, "mine", 1);
+    oca_ev e; memset(&e, 0, sizeof e); e.type = OCA_EV_WORKSPACE_SETTINGS;
+    /* Folder 3 before folder 7, whatever order they come in; 99 is a channel this
+     * person does not have; folder 9's only channel is one too. */
+    e.body = strdup("sidebar_folder_7\x1f" "Design:13\x1e" "sidebar_folder_3\x1f" "Engineering:11,99,10,14,15\x1e"
+                    "sidebar_folder_9\x1f" "Elsewhere:99\x1e");
+    oca_model_apply(&m, &e); free(e.body);
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    CHECK(oca_sidebar_toggle_star(&o, 14) == 1);
+    int mine = oca_sidebar_section_add(&o, "Mine");
+    CHECK(mine >= 0 && oca_sidebar_assign(&o, 15, mine));
+    oca_sidebar_row rows[32];
+    size_t n = oca_model_sidebar(&m, &o, rows, 32);
+    int st = sb_header_at(rows, n, "Starred"), my = sb_header_at(rows, n, "Mine");
+    int en = sb_header_at(rows, n, "Engineering"), de = sb_header_at(rows, n, "Design"), ch = sb_header_at(rows, n, "Channels");
+    CHECK(st >= 0 && my > st && en > my && de > en && ch > de && sb_header_at(rows, n, "Elsewhere") < 0);
+    /* Engineering: deploys then builds, its own order; the starred and placed ones not in it. */
+    CHECK(en >= 0 && rows[en].section_total == 2 && rows[en].section == OCA_SB_FOLDER_BASE + 0 &&
+          rows[en + 1].channel_id == 11 && rows[en + 2].channel_id == 10 && rows[en + 3].is_header);
+    CHECK(de >= 0 && rows[de + 1].channel_id == 13 && rows[de].section == OCA_SB_FOLDER_BASE + 1);
+    /* Channels holds only what no folder does. */
+    CHECK(ch >= 0 && rows[ch].section_total == 1 && rows[ch + 1].channel_id == 12);
+    /* Collapsed: its header alone, and the choice kept through the options. */
+    oca_sb_set_collapsed(&o, OCA_SB_FOLDER_BASE + 0, 1);
+    n = oca_model_sidebar(&m, &o, rows, 32);
+    en = sb_header_at(rows, n, "Engineering");
+    CHECK(en >= 0 && rows[en + 1].is_header && !strcmp(rows[en + 1].label, "Design"));
+    char enc[512];
+    oca_sidebar_opts_encode(&o, enc, sizeof enc);
+    oca_sidebar_opts o2; oca_sidebar_opts_defaults(&o2);
+    oca_sidebar_opts_parse(&o2, enc);
+    CHECK(oca_sb_collapsed_of(&o2, OCA_SB_FOLDER_BASE + 0) == 1 && oca_sb_collapsed_of(&o2, OCA_SB_FOLDER_BASE + 1) == 0);
+    /* Read back in number order, a folder with nothing at all left out. */
+    oca_sb_folder fs[OCA_SB_FOLDER_MAX];
+    CHECK(oca_model_sidebar_folders(&m, fs, (int)OCA_SB_FOLDER_MAX) == 3 && fs[0].number == 3 && fs[0].n_ids == 5);
+    oca_model_free(&m);
+}
+
 static void test_sidebar(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 1;
@@ -9078,6 +9134,7 @@ int run_client_core_tests(void) {
     test_groups_model();
     test_chanmem_overlap();
     test_sidebar();
+    test_sidebar_folders();
     test_closed_sidebar();
     test_sidebar_pinned();
     test_search_target();

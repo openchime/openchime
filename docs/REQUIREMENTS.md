@@ -2377,6 +2377,11 @@ keeps to its own share of the free space and gives it back under pressure
   in its order, to the top of everyone's sidebar (`OPENCHIME_PINNED_CHANNELS`): a
   pinned channel is shown there alone, above Starred; a person may close the group
   but not remove it or unpin.
+  Beside a person's own sections, the workspace has been able to give **everyone the same
+  folders**: up to 16, each of up to 64 public channels, set by whoever runs it
+  (ARCH-127), below each person's own sections and above Channels. A person has
+  been able to collapse a folder but not hide or change it; a channel they starred
+  or put in a section of their own has stayed there.
 - **REQ-235.** A user has been able to **mark a message (or a whole conversation)
   as unread**, moving their read marker back so the conversation re-surfaces as
   unread for later attention, without altering anyone else's state. This has been

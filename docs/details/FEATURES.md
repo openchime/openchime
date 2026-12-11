@@ -4581,6 +4581,8 @@ Each behaviour is marked with where it applies:
 - The terminal keeps its own sidebar arrangement. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Section headers show collapse, count, sort and filter. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Sidebar arrangement and colours apply once they arrive from the server. *(Terminal)* — not tested: the terminal client is not in the nightly yet
+- The workspace's folders (OPENCHIME_SIDEBAR_FOLDER_<n>) are in everyone's sidebar below their own sections, holding the channels they name in that order. *(Desktop)* — `shell/sidebar_folders_app`
+- A folder collapses with a click and stays collapsed for that person; it has no menu and cannot be hidden. *(Desktop)* — `shell/sidebar_folders_app`
 
 ### Forms
 

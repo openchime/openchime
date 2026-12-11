@@ -158,6 +158,41 @@ int ocd_cfg_parse_token_prefix(ocd_config *c, const ocd_cfg_row *r, const char *
     return 0;
 }
 
+/* A workspace sidebar folder (REQ-234): "Name: #a #b #c". Its number is the
+ * setting's own; a name that is empty, too long or holds no channels stops the
+ * boot, as any malformed setting does. */
+int ocd_cfg_parse_sidebar_folder(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *spec, char *err, size_t errcap) {
+    (void)r;
+    const char *num = name + strlen(name);
+    while (num > name && num[-1] >= '0' && num[-1] <= '9') num--;
+    int n = atoi(num);
+    if (n < 1 || n > OCD_SIDEBAR_FOLDERS) return fail(err, errcap, name, spec, "the folder's number is 1 to 16");
+    const char *colon = strchr(spec, ':');
+    if (!colon) return fail(err, errcap, name, spec, "it is \"Name: #channel #channel\"");
+    const char *a = spec, *b = colon;
+    while (a < b && *a == ' ') a++;
+    while (b > a && b[-1] == ' ') b--;
+    if (b == a) return fail(err, errcap, name, spec, "the folder has no name");
+    if ((size_t)(b - a) > OCD_SIDEBAR_FOLDER_NAME) return fail(err, errcap, name, spec, "the folder's name is over 32 bytes");
+    int channels = 0;
+    for (const char *p = colon + 1; *p; ) {
+        while (*p == ' ' || *p == ',') p++;
+        if (!*p) break;
+        channels++;
+        while (*p && *p != ' ' && *p != ',') p++;
+    }
+    if (!channels) return fail(err, errcap, name, spec, "the folder names no channels");
+    if (channels > OCD_SIDEBAR_FOLDER_CHANNELS) return fail(err, errcap, name, spec, "a folder holds at most 64 channels");
+    if (strlen(spec) >= OCD_SIDEBAR_FOLDER_SPEC) return fail(err, errcap, name, spec, "too long");
+    snprintf(c->sidebar_folder[n - 1], OCD_SIDEBAR_FOLDER_SPEC, "%s", spec);
+    return 0;
+}
+
+static char g_folder_res[OCD_SIDEBAR_FOLDERS][1024];
+void ocd_config_sidebar_folder_set(int i, const char *resolved) {
+    if (i >= 0 && i < OCD_SIDEBAR_FOLDERS) snprintf(g_folder_res[i], sizeof g_folder_res[i], "%s", resolved ? resolved : "");
+}
+
 /* A direct connection (AUTH.md §8.5). Anything not understood stops the boot:
  * a typo in how people sign in must not quietly become nobody signing in. */
 int ocd_cfg_parse_connect(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *spec, char *err, size_t errcap) {
@@ -843,6 +878,13 @@ int ocd_config_visible(size_t i, char *key, size_t kcap, char *val, size_t vcap)
         /* The pins as ids, which a client can find, rather than the names typed. */
         if (!strcmp(r->name, "OPENCHIME_PINNED_CHANNELS")) snprintf(val, vcap, "%s", g_pinned_ids);
         else row_value(&g_cfg, r, val, vcap);
+        return 1;
+    }
+    /* Then the sidebar folders, each its own setting, as resolved at start. */
+    for (int k = 0; k < OCD_SIDEBAR_FOLDERS; k++) {
+        if (!g_folder_res[k][0] || n++ != i) continue;
+        snprintf(key, kcap, "sidebar_folder_%d", k + 1);
+        snprintf(val, vcap, "%s", g_folder_res[k]);
         return 1;
     }
     return 0;

@@ -1227,6 +1227,18 @@ enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_PINNED = 
 #define OCA_SB_CUSTOM_IDS   32u
 #define OCA_SB_CUSTOM_BASE  16
 #define OCA_SB_NAME_MAX     32
+/* The workspace's sidebar folders (REQ-234), set by its operator and told on
+ * WORKSPACE_SETTINGS as sidebar_folder_<n> = "Name:id,id": sections numbered
+ * from OCA_SB_FOLDER_BASE in folder order, after the person's own sections. */
+#define OCA_SB_FOLDER_BASE  24
+#define OCA_SB_FOLDER_MAX   16u
+#define OCA_SB_FOLDER_IDS   64u
+/* The folder a section number is (0-based), or -1. */
+int oca_sb_folder_index(int section);
+/* The folders the workspace set, in order: each one's name, channel ids and
+ * how many; their count. */
+typedef struct { char name[OCA_SB_NAME_MAX + 1]; uint64_t ids[OCA_SB_FOLDER_IDS]; uint8_t n_ids; uint8_t number; } oca_sb_folder;
+int oca_model_sidebar_folders(const oca_model *m, oca_sb_folder *out, int cap);
 enum { OCA_SB_SORT_AZ = 0, OCA_SB_SORT_RECENT, OCA_SB_SORT_UNREAD };
 enum { OCA_SB_FILTER_ALL = 0, OCA_SB_FILTER_UNREAD, OCA_SB_FILTER_ACTIVE };
 
@@ -1258,6 +1270,9 @@ typedef struct {
      * read: reading the channel you are in must not make it vanish from under
      * you. View state set by the frontend on each build; never persisted. */
     uint64_t keep_id;
+    /* The workspace's folders a person has collapsed: bit n-1 for folder n.
+     * A folder can be collapsed but not hidden. Persisted with the rest. */
+    uint16_t folder_collapsed;
 } oca_sidebar_opts;
 
 /* Per-section sort / filter / collapse, for BOTH kinds of section. A frontend must

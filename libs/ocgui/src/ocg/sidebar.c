@@ -443,7 +443,8 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
                 snprintf(nm, sizeof nm, "%s, %s", r->label, oca_sb_collapsed_of(ocg_menu_sb(), r->section) ? "collapsed" : "expanded");
                 ocg_draw_control(aid, nm, ocg_draw_rf(sx0 + 6, ry, sx1 - 30, ry + OCG_ROW_H));
             }
-            if (g_sb_hover_sec == r->section || g_sb_menu_sec == r->section) {
+            /* A workspace folder has no menu: it is the operator's, collapsed by a click. */
+            if ((g_sb_hover_sec == r->section || g_sb_menu_sec == r->section) && oca_sb_folder_index(r->section) < 0) {
                 g_sb_kebab = ocg_draw_rf(sx1 - 26, ry + 4, sx1 - 6, ry + OCG_ROW_H - 4);
                 ocg_draw_meta()->align = ST_ALIGN_CENTER;
                 ocg_draw_text(rt, "\xE2\x8B\xAF", ocg_draw_meta(), g_sb_kebab, OCG_COL_MUTED);

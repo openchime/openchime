@@ -62,6 +62,7 @@ int ocd_cfg_parse_s3(ocd_config *c, const ocd_cfg_row *r, const char *name, cons
 int ocd_cfg_parse_s3_file(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_summary(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_connect(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
+int ocd_cfg_parse_sidebar_folder(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_token_prefix(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_trusted_proxies(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_allowed_networks(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);

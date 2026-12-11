@@ -1119,6 +1119,47 @@ static void test_window_app(void) {
     }
 }
 
+
+/* sidebar_folders_app:
+ * - The workspace's folders (OPENCHIME_SIDEBAR_FOLDER_<n>) are in everyone's sidebar below their own sections, holding the channels they name in that order. (Desktop)
+ * - A folder collapses with a click and stays collapsed for that person; it has no menu and cannot be hidden. (Desktop)
+ */
+static void test_sidebar_folders_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info b, d;
+    CHECK(ch_create(&r.alice, "builds", 1, &b) == 0 && ch_create(&r.alice, "deploys", 1, &d) == 0);
+    CHECK(ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, b.channel_id, NULL) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, d.channel_id, NULL) == 0);
+    /* The operator sets the folder; the daemon reads it as it starts. */
+    static const char *const env[] = { "OPENCHIME_SIDEBAR_FOLDER_1=Engineering: #deploys #builds", NULL };
+    CHECK(ui_daemon_restart(r.f.d, env) == 0 && room_back(&r) == 0);
+    char nm[200], bid[48], did[48];
+    snprintf(bid, sizeof bid, "conv.%llu", (unsigned long long)b.channel_id);
+    snprintf(did, sizeof did, "conv.%llu", (unsigned long long)d.channel_id);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        for (int k = 0; k < 40 && !ui_tree_has(c, "sidebar.section.24", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        int ft = 0, ct = 0, bt = 0, dt = 0, l, rr, bb;
+        CHECK_SCREEN(c, ui_tree_has(c, "sidebar.section.24", nm, sizeof nm) && !strcmp(nm, "Engineering, expanded") &&
+                        item_rect(c, "sidebar.section.24", &l, &ft, &rr, &bb) && item_rect(c, "sidebar.section.0", &l, &ct, &rr, &bb) &&
+                        item_rect(c, did, &l, &dt, &rr, &bb) && item_rect(c, bid, &l, &bt, &rr, &bb) &&
+                        ft < dt && dt < bt && bt < ct);                    /* deploys then builds, above Channels */
+        CHECK(ui_check(c, "shell", "sidebar_folder", &UI_DEFAULT) == 0);
+        /* Collapsed with a click: the header alone; still so after the app restarts. */
+        CHECK(ui_click_id(c, "sidebar.section.24") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "sidebar.section.24", nm, sizeof nm) && !strcmp(nm, "Engineering, collapsed") &&
+                        !ui_tree_has(c, bid, NULL, 0) && !ui_tree_has(c, did, NULL, 0));
+        for (int k = 0; k < 20; k++) { ui_clock_advance(c, 100); ui_sync(c); }   /* the setting, saved */
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "sidebar.section.24", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "sidebar.section.24", nm, sizeof nm) && !strcmp(nm, "Engineering, collapsed"));
+    }
+    if (c) CHECK(ui_check(c, "shell", "sidebar_folders_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 int run_shell_tests(void) {
     printf("shell: navigation, sidebar, palette, keyboard, preferences, appearance\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
@@ -1134,5 +1175,6 @@ int run_shell_tests(void) {
     FLOW(help_app);
     FLOW(dialogs_app);
     FLOW(window_app);
+    FLOW(sidebar_folders_app);
     return failures;
 }

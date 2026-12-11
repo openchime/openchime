@@ -11993,6 +11993,49 @@ static int is_in(const char *path, uint64_t cid, uint64_t uid) {
              (unsigned long long)uid);
     return e2e_scalar(path, sql, cid) == 1;
 }
+/* OPENCHIME_SIDEBAR_FOLDER_<n> (REQ-234): resolved at start to the public,
+ * unarchived channels it names, in its order, the others skipped; told to
+ * clients as sidebar_folder_<n> = "Name:id,id"; a folder naming none is not told. */
+static int visible(const char *key, char *val, size_t cap) {
+    char k[64];
+    for (size_t i = 0; ocd_config_visible(i, k, sizeof k, val, cap); i++) if (!strcmp(k, key)) return 1;
+    return 0;
+}
+static void test_sidebar_folders(void) {
+    const char *path = tdb("folders.db");
+    cleanup_db(path);
+    char err[256], v[1024];
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "sf-owner", "pw", OCW_ROLE_OWNER);
+    ocd_dbres *cr = create_channel(w, owner, "builds", 1);
+    uint64_t builds = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    cr = create_channel(w, owner, "deploys", 1);
+    uint64_t deploys = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    cr = create_channel(w, owner, "hidden", 0);
+    ocd_dbres_free(cr);
+    CHECK(builds && deploys);
+    ocd_dbwriter_stop(w);
+    setenv("OPENCHIME_SIDEBAR_FOLDER_2", "Engineering: #deploys, hidden #nowhere #builds", 1);
+    setenv("OPENCHIME_SIDEBAR_FOLDER_5", "Empty: #nowhere", 1);
+    CHECK(ocd_config_load(err, sizeof err) == 0);
+    w = start_db(path);                                   /* resolved as it starts */
+    char want[96];
+    snprintf(want, sizeof want, "Engineering:%llu,%llu", (unsigned long long)deploys, (unsigned long long)builds);
+    CHECK(visible("sidebar_folder_2", v, sizeof v) && !strcmp(v, want));
+    CHECK(!visible("sidebar_folder_5", v, sizeof v) && !visible("sidebar_folder_1", v, sizeof v));
+    unsetenv("OPENCHIME_SIDEBAR_FOLDER_2");
+    unsetenv("OPENCHIME_SIDEBAR_FOLDER_5");
+    CHECK(ocd_config_load(err, sizeof err) == 0);
+    ocd_dbwriter_stop(w);
+    w = start_db(path);
+    CHECK(!visible("sidebar_folder_2", v, sizeof v));    /* gone with its setting */
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_default_channels(void) {
     const char *path = tdb("defchan.db");
     cleanup_db(path);
@@ -16472,6 +16515,7 @@ int run_dbwriter_tests(void) {
     test_default_quiet_hours();
     test_read_receipts();
     test_default_channels();
+    test_sidebar_folders();
     test_spoiler_excerpts();
     test_spoiler_hidden();
     test_search_orders();
