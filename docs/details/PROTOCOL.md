@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 63** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 64** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 64 added a channel's bookmarks: `LIST_BOOKMARKS`, `BOOKMARKS`, `SET_BOOKMARK`,
+> `REMOVE_BOOKMARK`, `MOVE_BOOKMARK` and the error `INVALID_BOOKMARK` (REQ-397,
+> §5.7b). Version
 > 63 appended `topic` and `description` to `CREATE_CHANNEL`, so a channel is
 > made with them (REQ-396, §5.7). Version
 > 62 appended `last_visit` (u64) and `may_leave` (u8) to each `CHANNEL_LIST`
@@ -1032,6 +1035,34 @@ channel, or a change of visibility by a non-admin), `CHANNEL_EXISTS` (the new na
 taken — the same unique-name rule as create, §5.7), or `INVALID_CHANNEL` (empty
 or oversized name, oversized topic, or **any of these attempted on a DM** — a DM
 has no name to rename and archiving one is a different feature).
+
+### 5.7b A channel's bookmarks (REQ-397)
+
+A channel's standing links, in order, shown beside its tabs. A bookmark is a
+title (1 to 80 bytes) and an address (at most 2048 bytes): an `http` or `https`
+address, the whole of it one link as [MARKDOWN.md](./MARKDOWN.md) §4 makes one, or an OpenChime
+permalink; a message or a file is bookmarked by its permalink. At most 32 a
+channel. Any member of the channel lists them; its managers, admins and owners
+change them; nobody does while it is archived; a DM has none.
+
+1. **`LIST_BOOKMARKS` (C → S), `0x0168`** `{ channel_id: u64 }` — answered by
+   `BOOKMARKS`. A non-member is refused `NOT_A_MEMBER`, a DM `INVALID_CHANNEL`.
+2. **`BOOKMARKS` (S → C), `0x0169`** `{ channel_id: u64, count: u16, count ×
+   (id: u64, title: str, address: str) }` — the whole list, in order: to whoever
+   listed it, and after every change to every connected member.
+3. **`SET_BOOKMARK` (C → S), `0x016A`** `{ channel_id: u64, bookmark_id: u64,
+   title: str, address: str }` — `bookmark_id` 0 adds one at the end; any other
+   edits that one.
+4. **`REMOVE_BOOKMARK` (C → S), `0x016B`** `{ channel_id: u64, bookmark_id: u64 }`
+   — the rest close the gap.
+5. **`MOVE_BOOKMARK` (C → S), `0x016C`** `{ channel_id: u64, bookmark_id: u64,
+   position: u16 }` — to `position`, counted from 0, past the end meaning last.
+
+A change by anyone but a manager of the channel, an admin or an owner is
+refused `FORBIDDEN`; in an archived channel `CHANNEL_ARCHIVED`; a title or
+address out of bounds, an address that is not one of the two kinds, a 33rd
+bookmark or one that is not there, `INVALID_BOOKMARK`. Each refusal's `context`
+is the channel id.
 
 ### 5.8 Tenant administration (REQ-030, REQ-033)
 
@@ -4249,6 +4280,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3088` | `RELEASE_NOTES_UNAVAILABLE` | client | no | The box is not connected to the OpenChime services, or central did not answer (§5.16r). |
 | `3089` | `EMOJI_LIMIT` | emoji | no | An `ADD_EMOJI` when the workspace already holds 512 custom emoji. |
 | `3091` | `DM_EXISTS` | messaging | no | An `ADD_TO_DM` whose new set of people already has a conversation; the context is its id (u64), to open instead. |
+| `3095` | `INVALID_BOOKMARK` | channel | no | A bookmark's title or address out of bounds or not a link, a 33rd, or one not there (§5.7b). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -4586,6 +4618,11 @@ message type takes a value this table does not hold.
 | `0x0163` | `SET_ALT_TEXT` | C → S | an image's description, changed by its uploader (§5.14g) |
 | `0x0164` | `ALT_TEXT` | S → C | an image's description as it now is, to the message's readers (§5.14g) |
 | `0x0165` | `CHANNEL_VISITED` | C → S | I opened this channel: its last visit, for tidying up |
+| `0x0168` | `LIST_BOOKMARKS` | C → S | a channel's bookmarks, asked for (§5.7b) |
+| `0x0169` | `BOOKMARKS` | S → C | a channel's bookmarks, the whole list in order (§5.7b) |
+| `0x016A` | `SET_BOOKMARK` | C → S | a bookmark added or edited (§5.7b) |
+| `0x016B` | `REMOVE_BOOKMARK` | C → S | a bookmark removed (§5.7b) |
+| `0x016C` | `MOVE_BOOKMARK` | C → S | a bookmark moved (§5.7b) |
 
 ## 10. Connection state machine
 

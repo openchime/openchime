@@ -234,6 +234,7 @@ ocd_dbres *ocd_dbw_process_attach_finalize(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_attach_lookup(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_attach_media_set(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_alt_text(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_bookmarks(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_audit_query(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_auth(ocd_dbwriter *w, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_auth_step(ocd_dbwriter *w, const ocd_job *j);

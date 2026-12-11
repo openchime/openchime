@@ -800,6 +800,9 @@ Each behaviour is marked with where it applies:
 - A taken name says "a channel of that name already exists"; an invalid one "that is not a valid channel name". *(All clients)* — `channels/creating_channels_app`
 - Create a channel asks a lower-case name with no spaces, Public or Private, and an optional topic and description. *(Desktop)* — `channels/creating_channels_app`
 - A channel just made opens with Add people showing, with Skip; text typed in a dialog never reaches what is behind it. *(Desktop)* — `channels/creating_channels_app`
+- Create a channel asks a lower-case name with no spaces, and Public or Private. *(Desktop)* — `channels/creating_channels_app`
+- A channel's bookmarks sit beside its tabs; its managers, admins and owners add, edit, move and remove them, and everyone in it sees each change. *(Desktop)* — `channels/bookmarks_app`
+- A bookmark opens a web address after saying where it goes, and a permalink in the app. *(Desktop)* — `channels/bookmarks_app`
 - A new public channel is announced "@who created #name." in the channel OPENCHIME_NOTICE_CHANNEL_CREATED names. *(Operator)* — `channels/creating_channels`
 
 ### Channel list

@@ -1523,7 +1523,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_REMIND_AT, ACT_REMIND_CLEAR,
        /* blocks and DM privacy: block or unblock a person, who may start a DM
         * with me, my blocked people (each an Unblock), and an admin's list */
-       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_LISTEN,
+       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_LISTEN, ACT_BOOKMARKS,
        ACT_UNBLOCK0, ACT_UNBLOCK_LAST = ACT_UNBLOCK0 + 27,
        /* a member's profile, the workspace's own fields with it */
        ACT_PROFILE_OF,
@@ -1917,6 +1917,7 @@ static const tk_pal_item g_launcher_items[] = {
     { "Channel", "Leave this channel",  NULL, NULL, ACT_LEAVE },
     { "Channel", "Notifications",       NULL, NULL, ACT_PREFS },
     { "Channel", "Channel webhooks",    NULL, NULL, ACT_WEBHOOKS },
+    { "Channel", "Bookmarks",           NULL, NULL, ACT_BOOKMARKS },
     { "Channel", "Upload a file",       NULL, NULL, ACT_UPLOAD },
     { "Messages","Search messages",     NULL, "Ctrl+F", ACT_SEARCH },
     { "Messages","Read new messages aloud", NULL, "Ctrl+L", ACT_LISTEN },
@@ -2300,6 +2301,26 @@ static void dmp_open(tk_palette *p, const oca_model *m) {
     dmp_title();
     p->title = g_dmp_title;
     tk_palette_set(p, g_dmp_items, n);
+}
+
+/* "Bookmarks": the channel's, title and address, in order. An http or https
+ * one opens in the browser; a permalink is shown by its address, as the
+ * terminal shows a link in a message. */
+static tk_pal_item g_bmp_items[OCW_MAX_BOOKMARKS];
+static char        g_bmp_addr[OCW_MAX_BOOKMARKS][OCW_MAX_BOOKMARK_ADDRESS + 1];
+static char        g_bmp_title[OCW_MAX_BOOKMARKS][OCW_MAX_BOOKMARK_TITLE + 1];
+static int bmp_open(tk_palette *p, const oca_model *m, uint64_t cid) {
+    const oca_channel *c = oca_model_channel((oca_model *)m, cid);
+    int n = 0;
+    for (uint16_t i = 0; c && i < c->n_bookmarks && n < (int)OCW_MAX_BOOKMARKS; i++) {
+        snprintf(g_bmp_title[n], sizeof g_bmp_title[n], "%s", c->bookmarks[i].title);
+        snprintf(g_bmp_addr[n], sizeof g_bmp_addr[n], "%s", c->bookmarks[i].address ? c->bookmarks[i].address : "");
+        g_bmp_items[n] = (tk_pal_item){ "Bookmarks", g_bmp_title[n], g_bmp_addr[n], NULL, n };
+        n++;
+    }
+    p->title = "Bookmarks";
+    tk_palette_set(p, g_bmp_items, n);
+    return n;
 }
 
 /* Where the title's Summarize was drawn (x1 0: not drawn). */
@@ -4334,6 +4355,8 @@ int main(int argc, char **argv) {
     tk_palette launcher; tk_palette_init(&launcher, "Commands");
     /* "New direct message": the people picker (a tk_palette, as the launcher). */
     int dmpick_open = 0;
+    int bmpick_open = 0;
+    tk_palette bmpick; tk_palette_init(&bmpick, "Bookmarks");
     tk_palette dmpick; tk_palette_init(&dmpick, "New direct message");
 
     while (running) {
@@ -4575,6 +4598,7 @@ int main(int argc, char **argv) {
         }
         if (launcher_open) tk_palette_draw(&launcher, tk_term_width(), tk_term_height());
         if (dmpick_open) tk_palette_draw(&dmpick, tk_term_width(), tk_term_height());
+        if (bmpick_open) tk_palette_draw(&bmpick, tk_term_width(), tk_term_height());
         if (picker_open) draw_picker(eq, esel);
         if (profile_open) draw_profile(oca_client_model(cl), profile_uid, tk_term_width(), tk_term_height());
         if (switcher_open) draw_switcher(wsel);
@@ -5094,6 +5118,18 @@ int main(int argc, char **argv) {
             }
             continue;
         }
+        if (bmpick_open) {                     /* the channel's bookmarks */
+            tk_result br = tk_palette_handle(&bmpick, &ev);
+            if (br == TK_CANCEL) bmpick_open = 0;
+            else if (br == TK_SELECT) {
+                int k = tk_palette_selected_id(&bmpick);
+                bmpick_open = 0;
+                if (k >= 0 && k < (int)OCW_MAX_BOOKMARKS &&
+                    (!strncmp(g_bmp_addr[k], "https://", 8) || !strncmp(g_bmp_addr[k], "http://", 7)))
+                    ocui_browser_open(g_bmp_addr[k]);
+            }
+            continue;
+        }
         if (dmpick_open) {                     /* new DM: pick a person, Space for encrypted */
             if (ev.key == TK_KEY_SPACE || (ev.type == TK_EVENT_KEY && !ev.key && ev.ch == ' ')) {
                 g_dmp_e2e = !g_dmp_e2e;
@@ -5121,6 +5157,7 @@ int main(int argc, char **argv) {
                 launcher_open = 0;
                 if      (id == ACT_NEWCHAN) { prompt_kind = PROMPT_NEWCHAN; prompt_title = "New channel"; tk_input_init(&prompt_input, 0, "name"); }
                 else if (id == ACT_NEWDM)   { dmp_open(&dmpick, oca_client_model(cl)); dmpick_open = 1; }
+                else if (id == ACT_BOOKMARKS) { if (act_cid && bmp_open(&bmpick, oca_client_model(cl), act_cid)) bmpick_open = 1; }
                 else if (e2e_act(cl, id, act_cid, &focus)) {}
                 else if (id == ACT_OOO) {
                     ooo_err = NULL;
@@ -5487,6 +5524,7 @@ int main(int argc, char **argv) {
                     /* global launcher actions */
                     else if (id == ACT_NEWCHAN) { prompt_kind = PROMPT_NEWCHAN; prompt_title = "New channel"; tk_input_init(&prompt_input, 0, "name"); }
                     else if (id == ACT_NEWDM)   { dmp_open(&dmpick, oca_client_model(cl)); dmpick_open = 1; }
+                else if (id == ACT_BOOKMARKS) { if (act_cid && bmp_open(&bmpick, oca_client_model(cl), act_cid)) bmpick_open = 1; }
                     else if (e2e_act(cl, id, act_cid, &focus)) panel = 0;
                     else if (id == ACT_SEARCH)  { prompt_kind = PROMPT_SEARCH; prompt_title = "Search messages"; tk_input_init(&prompt_input, 0, "query"); }
                     else if (id == ACT_NICK)    { prompt_kind = PROMPT_NICK; prompt_title = "Change display name"; tk_input_init(&prompt_input, 0, "new name"); }

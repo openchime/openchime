@@ -216,6 +216,8 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->alt);
     free(j->ch_topic);
     free(j->ch_descr);
+    free(j->bm_title);
+    free(j->bm_address);
     free(j->cs_client_type);
     free(j->cs_key);
     free(j->cs_value);
@@ -283,6 +285,8 @@ void ocd_dbw_append_action(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t cha
 
 void ocd_dbres_free(ocd_dbres *r) {
     if (!r) return;
+    for (size_t i = 0; i < r->n_bm; i++) { free(r->bm_rows[i].title); free(r->bm_rows[i].address); }
+    free(r->bm_rows);
     free(r->dest_members);
     free(r->usage);
     free(r->mu_ids);
@@ -652,7 +656,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_LIST_WEBHOOKS || type == OCD_JOB_LIST_NOTIFY_PREFS ||
            /* Read-only, so it goes to the reader thread (ARCH-66) like every other
             * list. Its three siblings — revoke, set-state, rotate — write. */
-           type == OCD_JOB_LIST_INVITES || type == OCD_JOB_GET_PROFILE ||
+           type == OCD_JOB_LIST_INVITES || type == OCD_JOB_GET_PROFILE || type == OCD_JOB_LIST_BOOKMARKS ||
            type == OCD_JOB_LIST_FILE_CHANNELS || type == OCD_JOB_LIST_SESSIONS ||
            type == OCD_JOB_LIST_EMOJI || type == OCD_JOB_GET_CHANNEL_DESCRIPTION ||
            type == OCD_JOB_LIST_CLIENT_SETTINGS ||
@@ -700,6 +704,7 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_STT_PREP)       return ocd_dbw_process_stt_prep(rdb, j);
     if (j->type == OCD_JOB_LIST_WEBHOOKS)  return ocd_dbw_process_list_webhooks(rdb, j);
     if (j->type == OCD_JOB_LIST_INVITES)   return ocd_dbw_process_list_invites(rdb, j);
+    if (j->type == OCD_JOB_LIST_BOOKMARKS) return ocd_dbw_process_bookmarks(rdb, j);
     if (j->type == OCD_JOB_GET_PROFILE)    return ocd_dbw_process_get_profile(rdb, j);
     if (j->type == OCD_JOB_LIST_FILE_CHANNELS) return ocd_dbw_process_list_file_channels(rdb, j);
     if (j->type == OCD_JOB_LIST_SESSIONS)  return ocd_dbw_process_list_sessions(rdb, j);
@@ -751,6 +756,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_DELETE)        return ocd_dbw_process_delete(w, j);
     if (j->type == OCD_JOB_RESTORE)       return ocd_dbw_process_restore(w, j);
     if (j->type == OCD_JOB_CREATE_CHANNEL) return ocd_dbw_process_create_channel(w->db, j);
+    if (j->type == OCD_JOB_SET_BOOKMARK || j->type == OCD_JOB_REMOVE_BOOKMARK || j->type == OCD_JOB_MOVE_BOOKMARK)
+        return ocd_dbw_process_bookmarks(w->db, j);
     if (j->type == OCD_JOB_JOIN_CHANNEL)   return ocd_dbw_process_join_channel(w->db, j);
     if (j->type == OCD_JOB_LEAVE_CHANNEL)  return ocd_dbw_process_leave_channel(w->db, j);
     if (j->type == OCD_JOB_CHANNEL_VISITED) return ocd_dbw_process_channel_visited(w->db, j);

@@ -313,9 +313,16 @@
  * up channels not visited in a while.
  *
  * 63: CREATE_CHANNEL appends `topic` and `description`, each "" for none, so
- * a channel is made with them. */
-#define OCW_PROTOCOL_VERSION 63u
+ * a channel is made with them.
+ *
+ * 64: a channel's bookmarks: LIST_BOOKMARKS, BOOKMARKS, SET_BOOKMARK,
+ * REMOVE_BOOKMARK, MOVE_BOOKMARK (0x0168..0x016C), and INVALID_BOOKMARK. */
+#define OCW_PROTOCOL_VERSION 64u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
+/* A channel's bookmarks: how many, and how long a title and an address. */
+#define OCW_MAX_BOOKMARKS        32u
+#define OCW_MAX_BOOKMARK_TITLE   80u    /* bytes */
+#define OCW_MAX_BOOKMARK_ADDRESS 2048u  /* bytes */
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -819,6 +826,13 @@ typedef enum {
     /* I opened this channel: stamps `last_visit_ms`, at most once an hour a
      * channel; nothing is answered (protocol 62). */
     OCW_MSG_CHANNEL_VISITED         = 0x0165, /* C->S, a channel_ref */
+
+    /* A channel's bookmarks: its standing links, under its header. */
+    OCW_MSG_LIST_BOOKMARKS          = 0x0168, /* C->S {channel_id} */
+    OCW_MSG_BOOKMARKS               = 0x0169, /* S->C {channel_id, count, (id, title, address)...} */
+    OCW_MSG_SET_BOOKMARK            = 0x016A, /* C->S {channel_id, bookmark_id (0 adds), title, address} */
+    OCW_MSG_REMOVE_BOOKMARK         = 0x016B, /* C->S {channel_id, bookmark_id} */
+    OCW_MSG_MOVE_BOOKMARK           = 0x016C, /* C->S {channel_id, bookmark_id, position} */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -956,6 +970,7 @@ typedef enum {
     OCW_ERR_RELEASE_NOTES_UNAVAILABLE = 3088, /* the box is not connected to the OpenChime services, or central did not answer */
     OCW_ERR_EMOJI_LIMIT         = 3089, /* the workspace already holds OCW_MAX_CUSTOM_EMOJI custom emoji (REQ-072) */
     OCW_ERR_DM_EXISTS           = 3091, /* ADD_TO_DM: those people already have a conversation; its id is the context */
+    OCW_ERR_INVALID_BOOKMARK    = 3095, /* a bookmark's title or address out of bounds or not a link, or a channel at its cap */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1383,6 +1398,23 @@ typedef struct { uint64_t message_id, dest_channel_id, dest_parent_id; uint8_t l
 typedef struct { uint64_t message_id, from_channel, to_channel, to_parent; uint32_t count; } ocw_message_moved;
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t user_id; uint8_t op; uint64_t pinned_at; } ocw_pin_updated;
 typedef struct { uint64_t channel_id; } ocw_list_pins;
+/* A channel's bookmarks (protocol 64). */
+typedef struct { uint64_t channel_id; } ocw_list_bookmarks;
+typedef struct { uint64_t id; ocw_slice title, address; } ocw_bookmark;
+typedef struct { uint64_t channel_id; uint16_t n; ocw_bookmark items[OCW_MAX_BOOKMARKS]; } ocw_bookmarks;
+typedef struct { uint64_t channel_id, bookmark_id; ocw_slice title, address; } ocw_set_bookmark;
+typedef struct { uint64_t channel_id, bookmark_id; } ocw_remove_bookmark;
+typedef struct { uint64_t channel_id, bookmark_id; uint16_t position; } ocw_move_bookmark;
+ocw_result ocw_encode_list_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_list_bookmarks *m);
+ocw_result ocw_decode_list_bookmarks(ocw_rbuf *r, ocw_list_bookmarks *m);
+ocw_result ocw_encode_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_bookmarks *m);
+ocw_result ocw_decode_bookmarks(ocw_rbuf *r, ocw_bookmarks *m);
+ocw_result ocw_encode_set_bookmark(ocw_wbuf *w, uint16_t version, const ocw_set_bookmark *m);
+ocw_result ocw_decode_set_bookmark(ocw_rbuf *r, ocw_set_bookmark *m);
+ocw_result ocw_encode_remove_bookmark(ocw_wbuf *w, uint16_t version, const ocw_remove_bookmark *m);
+ocw_result ocw_decode_remove_bookmark(ocw_rbuf *r, ocw_remove_bookmark *m);
+ocw_result ocw_encode_move_bookmark(ocw_wbuf *w, uint16_t version, const ocw_move_bookmark *m);
+ocw_result ocw_decode_move_bookmark(ocw_rbuf *r, ocw_move_bookmark *m);
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; uint64_t server_time;
                  uint64_t pinned_by; uint64_t pinned_at; ocw_slice body;
                  /* The first attachment's filename, or empty. An attachment-only

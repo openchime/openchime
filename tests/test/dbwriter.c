@@ -9583,6 +9583,97 @@ static ocd_dbres *chan_group(ocd_dbwriter *w, uint64_t actor, uint64_t ch, uint6
     return wait_result(w);
 }
 
+/* A channel's bookmarks: one job, its answer. */
+static ocd_dbres *bm_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t ch, uint64_t id, uint16_t pos,
+                         const char *title, const char *addr) {
+    ocd_job *j = ocd_job_new(type, 77);
+    j->user_id = uid; j->channel_id = ch; j->bm_id = id; j->bm_position = pos;
+    if (title) j->bm_title = strdup(title);
+    if (addr) j->bm_address = strdup(addr);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* The error a bookmark job was answered with, or 0 for the list. */
+static uint16_t bm_err(ocd_dbres *r) {
+    uint16_t e = !r ? 1 : r->type == OCD_RES_BOOKMARK_ERR ? r->err_code : r->type == OCD_RES_BOOKMARKS ? 0 : 1;
+    ocd_dbres_free(r);
+    return e;
+}
+
+/* A channel's bookmarks: who may change them, what they may hold, their order. */
+static void test_bookmarks(void) {
+    const char *path = tdb("bookmarks.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "bm-owner", "pw", OCW_ROLE_OWNER), admin = reg(w, "bm-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t mgr = reg(w, "bm-mgr", "pw", OCW_ROLE_MEMBER), mem = reg(w, "bm-mem", "pw", OCW_ROLE_MEMBER);
+    uint64_t out = reg(w, "bm-out", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "handbook", 0);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ch);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, admin));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, owner, ch, mgr));
+    /* A manager, an admin and an owner add; the list comes back whole, in order, to the members. */
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, mgr, ch, 0, 0, "Design", "https://example.com/design")) == 0);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, admin, ch, 0, 0, "Plan", "openchime://harness/c/1/m/1")) == 0);
+    r = bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "Board", "http://example.com/board");
+    CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == 3 && r->ch_fanout && r->n_members == 4);
+    uint64_t b0 = r && r->n_bm == 3 ? r->bm_rows[0].id : 0, b2 = r && r->n_bm == 3 ? r->bm_rows[2].id : 0;
+    CHECK(r && r->n_bm == 3 && !strcmp(r->bm_rows[0].title, "Design") && !strcmp(r->bm_rows[1].title, "Plan") &&
+          !strcmp(r->bm_rows[2].address, "http://example.com/board"));
+    ocd_dbres_free(r);
+    /* Edited, moved to the front, removed: the gap closes. */
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, mgr, ch, b0, 0, "Design doc", "https://example.com/design")) == 0);
+    r = bm_job(w, OCD_JOB_MOVE_BOOKMARK, admin, ch, b2, 0, NULL, NULL);
+    CHECK(r && r->n_bm == 3 && r->bm_rows[0].id == b2 && !strcmp(r->bm_rows[1].title, "Design doc"));
+    ocd_dbres_free(r);
+    r = bm_job(w, OCD_JOB_REMOVE_BOOKMARK, owner, ch, b0, 0, NULL, NULL);
+    CHECK(r && r->n_bm == 2 && r->bm_rows[0].id == b2 && !strcmp(r->bm_rows[1].title, "Plan"));
+    ocd_dbres_free(r);
+    /* Any member reads them; nobody else, and only those three change them. */
+    r = bm_job(w, OCD_JOB_LIST_BOOKMARKS, mem, ch, 0, 0, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == 2 && !r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(bm_err(bm_job(w, OCD_JOB_LIST_BOOKMARKS, out, ch, 0, 0, NULL, NULL)) == OCW_ERR_NOT_A_MEMBER);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, mem, ch, 0, 0, "Mine", "https://example.com")) == OCW_ERR_FORBIDDEN);
+    CHECK(bm_err(bm_job(w, OCD_JOB_REMOVE_BOOKMARK, mem, ch, b2, 0, NULL, NULL)) == OCW_ERR_FORBIDDEN);
+    /* Only links: no script, mail or file address; titles 1 to 80 bytes. */
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "x", "javascript:alert(1)")) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "x", "mailto:a@example.com")) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "x", "file:///etc/passwd")) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "", "https://example.com")) == OCW_ERR_INVALID_BOOKMARK);
+    char t81[82]; memset(t81, 't', 81); t81[81] = '\0';
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, t81, "https://example.com")) == OCW_ERR_INVALID_BOOKMARK);
+    t81[80] = '\0';
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, t81, "https://example.com/80")) == 0);
+    /* 32 at most. */
+    for (int k = 3; k < (int)OCW_MAX_BOOKMARKS; k++) {
+        char a[64]; snprintf(a, sizeof a, "https://example.com/%d", k);
+        CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "More", a)) == 0);
+    }
+    CHECK(bm_err(bm_job(w, OCD_JOB_SET_BOOKMARK, owner, ch, 0, 0, "One too many", "https://example.com/33")) == OCW_ERR_INVALID_BOOKMARK);
+    /* A DM has none; an archived channel takes no change, but is still read. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        j->user_id = owner; j->target_user_id = mem;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        CHECK(bm_err(bm_job(w, OCD_JOB_LIST_BOOKMARKS, owner, dm, 0, 0, NULL, NULL)) == OCW_ERR_INVALID_CHANNEL);
+    }
+    ocd_dbres_free(chan_update(w, owner, ch, OCW_CHUP_ARCHIVE, ""));
+    CHECK(bm_err(bm_job(w, OCD_JOB_REMOVE_BOOKMARK, owner, ch, b2, 0, NULL, NULL)) == OCW_ERR_CHANNEL_ARCHIVED);
+    CHECK(bm_err(bm_job(w, OCD_JOB_LIST_BOOKMARKS, mem, ch, 0, 0, NULL, NULL)) == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static ocd_dbres *chan_member_op(ocd_dbwriter *w, int type, uint64_t actor, uint64_t ch, uint64_t target) {
     ocd_job *j = ocd_job_new(type, 703);
     j->user_id = actor; j->channel_id = ch; j->target_user_id = target;
@@ -10798,6 +10889,10 @@ static void test_e2e_dms(void) {
         snprintf(sql, sizeof sql, "UPDATE channels SET archived_at_ms = archived_at_ms - 90000000 WHERE id=%llu;",
                  (unsigned long long)ch);
         CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        /* A bookmark on it, as a channel would have, goes with the purge too. */
+        snprintf(sql, sizeof sql, "INSERT INTO channel_bookmarks(channel_id,title,address,position,created_by,created_at_ms) "
+                                  "VALUES(%llu,'t','https://example.com',0,1,1);", (unsigned long long)ch);
+        CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
         sqlite3_close(db);
     }
     w = start_db(path);
@@ -10814,6 +10909,7 @@ static void test_e2e_dms(void) {
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channels WHERE id=?1;", ch) == 0);
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == 0);
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", ch) == 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channel_bookmarks WHERE channel_id=?1;", ch) == 0);
     CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM channels WHERE id=?1;", ch2) == 1);
     ocd_dbwriter_stop(w);
     cleanup_db(path);
@@ -15501,6 +15597,7 @@ int run_dbwriter_tests(void) {
     test_edit_delete();
     test_channels();
     test_create_channel_details();
+    test_bookmarks();
     test_dm();
     test_attachments();
     test_alt_text();

@@ -2734,3 +2734,25 @@ writes nothing, so switching back and forth does not write every time.
 *Read* by `CHANNEL_LIST`, which reports it as `last_visit`, the join time when
 it is `0`, beside `may_leave` (the row's `direct`), so a client can offer to
 tidy up channels not opened for a month. Every row before this reads `0`.
+
+## 3cm. Migration 0100 — a channel's bookmarks (REQ-397)
+
+```sql
+CREATE TABLE channel_bookmarks (
+  id            INTEGER PRIMARY KEY,
+  channel_id    INTEGER NOT NULL REFERENCES channels(id),
+  title         TEXT NOT NULL,
+  address       TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  created_by    INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX channel_bookmarks_by_channel ON channel_bookmarks(channel_id, position);
+```
+
+A channel's standing links, in `position` order from 0 with no gaps: a removal
+or a move renumbers the rest. *Written* by `SET_BOOKMARK`, `REMOVE_BOOKMARK` and
+`MOVE_BOOKMARK` ([PROTOCOL.md](./PROTOCOL.md) §5.7b), by a manager of the
+channel, an admin or an owner. *Read* by `LIST_BOOKMARKS` and sent whole after
+every change. Kept by channel alone, with no `message_id`, so purging a channel
+removes its bookmarks with everything else it holds.

@@ -2,6 +2,7 @@
  * them, joining and leaving, their managers and groups, and the read cursor. */
 
 #include "ocd/dbwriter.priv.h"
+#include "oct/url.h"
 
 /* Does a *named channel* (kind='channel', not a DM) exist? The channel-
  * management ops (join/leave/invite/remove) operate only on named channels;
@@ -921,5 +922,143 @@ ocd_dbres *ocd_dbw_process_set_read_cursor(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_OWN_READ_CURSOR;
     r->user_id = j->user_id;
     r->message_id = j->message_id;
+    return r;
+}
+
+/* ---- A channel's bookmarks ---------------------------------------------
+ *
+ * Its standing links, in order under its header: a titled http or https
+ * address, or an OpenChime permalink (a message or a file is bookmarked by its
+ * permalink). Any member reads them; its managers, admins and owners change
+ * them, and nobody does while it is archived. A DM has none. Every change is
+ * answered with the whole list, to every connected member. */
+
+/* An address a bookmark may hold: the whole of it one link MARKDOWN.md §4 makes. */
+static int bm_address_ok(const char *a) {
+    size_t n = strlen(a);
+    if (n == 0 || n > OCW_MAX_BOOKMARK_ADDRESS) return 0;
+    return oct_url_len(a, n, 0) == n || oct_url_permalink_len(a, n, 0) == n;
+}
+
+static void bm_load(sqlite3 *db, uint64_t cid, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    r->bm_rows = calloc(OCW_MAX_BOOKMARKS, sizeof *r->bm_rows);
+    r->n_bm = 0;
+    if (!r->bm_rows) return;
+    if (sqlite3_prepare_v2(db, "SELECT id, title, address FROM channel_bookmarks WHERE channel_id=?1 "
+                               "ORDER BY position, id LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_int(st, 2, (int)OCW_MAX_BOOKMARKS);
+        while (sqlite3_step(st) == SQLITE_ROW && r->n_bm < OCW_MAX_BOOKMARKS) {
+            struct ocd_bookmark_row *b = &r->bm_rows[r->n_bm];
+            b->id = (uint64_t)sqlite3_column_int64(st, 0);
+            b->title = strdup((const char *)sqlite3_column_text(st, 1));
+            b->address = strdup((const char *)sqlite3_column_text(st, 2));
+            if (!b->title || !b->address) { free(b->title); free(b->address); break; }
+            r->n_bm++;
+        }
+    }
+    sqlite3_finalize(st);
+}
+
+/* The channel's bookmark ids, in order: `ids` holds OCW_MAX_BOOKMARKS. */
+static size_t bm_ids(sqlite3 *db, uint64_t cid, uint64_t *ids) {
+    sqlite3_stmt *st = NULL;
+    size_t n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT id FROM channel_bookmarks WHERE channel_id=?1 ORDER BY position, id;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        while (sqlite3_step(st) == SQLITE_ROW && n < OCW_MAX_BOOKMARKS) ids[n++] = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    return n;
+}
+
+/* Positions 0..n-1 in the order of `ids`: no gaps, after a removal or a move. */
+static void bm_renumber(sqlite3 *db, const uint64_t *ids, size_t n) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE channel_bookmarks SET position=?1 WHERE id=?2;", -1, &st, NULL) != SQLITE_OK) return;
+    for (size_t i = 0; i < n; i++) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)i);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)ids[i]);
+        sqlite3_step(st);
+        sqlite3_reset(st);
+    }
+    sqlite3_finalize(st);
+}
+
+ocd_dbres *ocd_dbw_process_bookmarks(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->channel_id = j->channel_id;
+    r->type = OCD_RES_BOOKMARK_ERR;
+    if (!ocd_dbw_channel_exists(db, j->channel_id, NULL)) { r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
+    if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }   /* a DM */
+    if (!ocd_dbw_is_member(db, j->channel_id, j->user_id)) { r->err_code = OCW_ERR_NOT_A_MEMBER; return r; }
+    if (j->type == OCD_JOB_LIST_BOOKMARKS) {
+        bm_load(db, j->channel_id, r);
+        r->type = OCD_RES_BOOKMARKS;
+        return r;
+    }
+    uint8_t role = OCW_ROLE_MEMBER;
+    ocd_dbw_user_role(db, j->user_id, &role);
+    if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
+        r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    if (ocd_dbw_channel_is_archived(db, j->channel_id)) { r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
+    uint64_t ids[OCW_MAX_BOOKMARKS];
+    size_t n = bm_ids(db, j->channel_id, ids), at = n;
+    for (size_t i = 0; i < n; i++) if (ids[i] == j->bm_id) at = i;
+    sqlite3_stmt *st = NULL;
+    if (j->type == OCD_JOB_SET_BOOKMARK) {
+        const char *t = j->bm_title ? j->bm_title : "", *a = j->bm_address ? j->bm_address : "";
+        size_t tl = strlen(t);
+        if (tl == 0 || tl > OCW_MAX_BOOKMARK_TITLE || !bm_address_ok(a) ||
+            (j->bm_id == 0 && n >= OCW_MAX_BOOKMARKS) || (j->bm_id != 0 && at == n)) {
+            r->err_code = OCW_ERR_INVALID_BOOKMARK; return r;
+        }
+        if (j->bm_id == 0) {
+            sqlite3_prepare_v2(db, "INSERT INTO channel_bookmarks(channel_id, title, address, position, created_by, created_at_ms) "
+                                   "VALUES(?1, ?2, ?3, ?4, ?5, ?6);", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_text (st, 2, t, -1, SQLITE_STATIC);
+            sqlite3_bind_text (st, 3, a, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)n);
+            sqlite3_bind_int64(st, 5, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 6, (sqlite3_int64)dbw_now_ms());
+        } else {
+            sqlite3_prepare_v2(db, "UPDATE channel_bookmarks SET title=?1, address=?2 WHERE id=?3 AND channel_id=?4;",
+                               -1, &st, NULL);
+            sqlite3_bind_text (st, 1, t, -1, SQLITE_STATIC);
+            sqlite3_bind_text (st, 2, a, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->bm_id);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)j->channel_id);
+        }
+        int rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    } else {
+        if (at == n) { r->err_code = OCW_ERR_INVALID_BOOKMARK; return r; }
+        uint64_t moved = ids[at];
+        memmove(&ids[at], &ids[at + 1], (n - at - 1) * sizeof ids[0]);
+        n--;
+        if (j->type == OCD_JOB_REMOVE_BOOKMARK) {
+            sqlite3_prepare_v2(db, "DELETE FROM channel_bookmarks WHERE id=?1;", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)moved);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        } else {
+            size_t to = j->bm_position > n ? n : j->bm_position;
+            memmove(&ids[to + 1], &ids[to], (n - to) * sizeof ids[0]);
+            ids[to] = moved;
+            n++;
+        }
+        bm_renumber(db, ids, n);
+    }
+    bm_load(db, j->channel_id, r);
+    r->type = OCD_RES_BOOKMARKS;
+    r->ch_fanout = 1;
+    ocd_dbw_load_members(db, j->channel_id, r);
     return r;
 }

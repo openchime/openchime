@@ -6037,3 +6037,88 @@ ocw_result ocw_decode_emoji_list(ocw_rbuf *p, ocw_emoji_entry *entries, uint16_t
     }
     return r_done(p);
 }
+
+/* ---- A channel's bookmarks (protocol 64) ---- */
+
+ocw_result ocw_encode_list_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_list_bookmarks *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_LIST_BOOKMARKS);
+    ocw_w_u64(w, m->channel_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_list_bookmarks(ocw_rbuf *p, ocw_list_bookmarks *m) {
+    m->channel_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_bookmarks *m) {
+    if (m->n > OCW_MAX_BOOKMARKS) return OCW_E_MALFORMED;
+    size_t off = frame_begin(w, version, OCW_MSG_BOOKMARKS);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u16(w, m->n);
+    for (uint16_t i = 0; i < m->n; i++) {
+        ocw_w_u64(w, m->items[i].id);
+        ocw_w_str(w, m->items[i].title);
+        ocw_w_str(w, m->items[i].address);
+    }
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_bookmarks(ocw_rbuf *p, ocw_bookmarks *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->n = ocw_r_u16(p);
+    if (m->n > OCW_MAX_BOOKMARKS) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < m->n; i++) {
+        m->items[i].id = ocw_r_u64(p);
+        m->items[i].title = ocw_r_str(p);
+        m->items[i].address = ocw_r_str(p);
+        if (m->items[i].title.len > OCW_MAX_BOOKMARK_TITLE || m->items[i].address.len > OCW_MAX_BOOKMARK_ADDRESS)
+            return OCW_E_MALFORMED;
+    }
+    return r_done(p);
+}
+
+ocw_result ocw_encode_set_bookmark(ocw_wbuf *w, uint16_t version, const ocw_set_bookmark *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_BOOKMARK);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->bookmark_id);
+    ocw_w_str(w, m->title);
+    ocw_w_str(w, m->address);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_set_bookmark(ocw_rbuf *p, ocw_set_bookmark *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->bookmark_id = ocw_r_u64(p);
+    m->title = ocw_r_str(p);
+    m->address = ocw_r_str(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_remove_bookmark(ocw_wbuf *w, uint16_t version, const ocw_remove_bookmark *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_REMOVE_BOOKMARK);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->bookmark_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_remove_bookmark(ocw_rbuf *p, ocw_remove_bookmark *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->bookmark_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_move_bookmark(ocw_wbuf *w, uint16_t version, const ocw_move_bookmark *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_MOVE_BOOKMARK);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->bookmark_id);
+    ocw_w_u16(w, m->position);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_move_bookmark(ocw_rbuf *p, ocw_move_bookmark *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->bookmark_id = ocw_r_u64(p);
+    m->position = ocw_r_u16(p);
+    return r_done(p);
+}

@@ -843,6 +843,53 @@ static void test_channel_managers_vertical(void) {
     client_close(&b);
 }
 
+/* A channel's bookmarks over the wire: a change reaches every connected
+ * member as the whole list; a member lists them; a non-member is refused. */
+static void test_bookmarks_fanout(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0 && seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cch = { ocw_slice_str("marks-room"), 1, {0}, {0} };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    static ocw_channel_info info;
+    CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
+    uint64_t cid = info.channel_id;
+    /* bob, not in it, may not list them. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_bookmarks lb = { cid };
+    CHECK(ocw_encode_list_bookmarks(&w, OCW_PROTOCOL_VERSION, &lb) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    { ocw_error e; CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_NOT_A_MEMBER); }
+    /* In it, he hears alice's change as the whole list, as she does. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_ref jr = { cid };
+    CHECK(ocw_encode_join_channel(&w, OCW_PROTOCOL_VERSION, &jr) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_bookmark sb = { cid, 0, ocw_slice_str("Design"), ocw_slice_str("https://example.com/design") };
+    CHECK(ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &sb) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    static ocw_bookmarks bm;
+    CHECK(read_type(&a, OCW_MSG_BOOKMARKS, &hdr, &p) == 0 && ocw_decode_bookmarks(&p, &bm) == OCW_OK && bm.n == 1);
+    CHECK(read_type(&b, OCW_MSG_BOOKMARKS, &hdr, &p) == 0 && ocw_decode_bookmarks(&p, &bm) == OCW_OK &&
+          bm.channel_id == cid && bm.n == 1 && bm.items[0].title.len == 6 && !memcmp(bm.items[0].title.ptr, "Design", 6));
+    /* And lists them himself; he may not change them. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_bookmarks(&w, OCW_PROTOCOL_VERSION, &lb) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_BOOKMARKS, &hdr, &p) == 0 && ocw_decode_bookmarks(&p, &bm) == OCW_OK && bm.n == 1);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_remove_bookmark rb = { cid, bm.items[0].id };
+    CHECK(ocw_encode_remove_bookmark(&w, OCW_PROTOCOL_VERSION, &rb) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    { ocw_error e; CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_FORBIDDEN); }
+    client_close(&a);
+    client_close(&b);
+}
+
 static void test_channels_vertical(void) {
     client a, b, cc;
     CHECK(seam_open(&a) == 0);
@@ -10669,6 +10716,7 @@ int run_netloop_tests(void) {
         test_edit_delete_vertical();
         test_channels_vertical();
         test_channel_managers_vertical();
+        test_bookmarks_fanout();
         test_threads_vertical();
         test_thread_meta_vertical();
         test_action_vertical();

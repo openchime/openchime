@@ -719,6 +719,86 @@ static void test_default_channels(void) {
 /* ==== The app ======================================================================== */
 
 /* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
+static long long bm_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
+    long long n = ui_db_int(d, sql);
+    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 1); n = ui_db_int(d, sql); }
+    return n;
+}
+
+/* A right-click on a control, by its id. */
+static int rclick_id(ui_client *c, const char *id) {
+    char cmd[160];
+    snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"%s\",\"button\":\"right\"}", id);
+    return ui_cmd(c, cmd, NULL, 0);
+}
+
+/* bookmarks_app:
+ * - A channel's bookmarks sit beside its tabs; its managers, admins and owners add, edit, move and remove them, and everyone in it sees each change. (Desktop)
+ * - A bookmark opens a web address after saying where it goes, and a permalink in the app. (Desktop)
+ */
+static void test_bookmarks_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *a = app_as(&r, "alice");
+    ui_client *b = app_as(&r, "bob");
+    CHECK(a && b);
+    if (a && b) {
+        char nm[200];
+        CHECK(open_conv(a, 1) == 0 && open_conv(b, 1) == 0);
+        /* A narrow pane first, the members beside it: the list behind one pill. */
+        /* Nobody's yet: alice, the owner, may add; bob may not. */
+        CHECK_SCREEN(a, ui_tree_has(a, "bookmark.add", nm, sizeof nm) && !strcmp(nm, "Add a bookmark"));
+        CHECK_SCREEN(b, !ui_tree_has(b, "bookmark.add", NULL, 0) && !ui_tree_has(b, "bookmark.0", NULL, 0));
+        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "Add a bookmark") && ui_shows(a, "Address"));
+        CHECK(field_type(a, "Design doc") == 0 && ui_key(a, "Tab", 0, 0) == 0 && ui_text(a, "https://example.com/design") == 0 &&
+              ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Design doc' AND address='https://example.com/design'", 1) == 1);
+        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "The plan") == 0 &&
+              ui_key(a, "Tab", 0, 0) == 0 && ui_text(a, "openchime:///c/1") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 2) == 2);
+        /* With the members beside the conversation there is no room for chips: one pill names them, and lists them. */
+        for (int k = 0; k < 40 && !ui_tree_has(b, "bookmark.more", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "bookmark.more", nm, sizeof nm) && !strcmp(nm, "Bookmarks: 2"));
+        CHECK(ui_check(b, "channels", "bookmarks_narrow", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(b, "bookmark.more") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "menu.100", nm, sizeof nm) && !strcmp(nm, "Design doc") && ui_tree_has(b, "menu.101", NULL, 0));
+        CHECK(ui_key(b, "Escape", 0, 0) == 0 && ui_sync(b) == 0);
+        /* The members put away: room for the chips. */
+        CHECK(ui_click_id(a, "header.members") == 0 && ui_click_id(b, "header.members") == 0 && ui_sync(a) == 0 && ui_sync(b) == 0);
+        /* Bob sees them, in order. */
+        for (int k = 0; k < 40 && !ui_tree_has(b, "bookmark.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: Design doc") &&
+                        ui_tree_has(b, "bookmark.1", nm, sizeof nm) && !strcmp(nm, "Bookmark: The plan"));
+        CHECK(ui_check(b, "channels", "bookmarks_bar", &UI_DEFAULT) == 0);
+        /* Alice moves the plan first. */
+        CHECK(rclick_id(a, "bookmark.1") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "menu.4", nm, sizeof nm) && !strcmp(nm, "Move left") && ui_tree_has(a, "menu.6", NULL, 0));
+        CHECK(ui_check(a, "channels", "bookmarks_menu", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(a, "menu.4") == 0 && ui_sync(a) == 0);
+        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='The plan' AND position=0", 1) == 1);
+        for (int k = 0; k < 40 && !(ui_tree_has(b, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: The plan")); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: The plan"));
+        /* Bob's menu: open and copy, nothing to change. */
+        CHECK(rclick_id(b, "bookmark.1") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "menu.1", NULL, 0) && !ui_tree_has(b, "menu.3", NULL, 0) && !ui_tree_has(b, "menu.6", NULL, 0));
+        CHECK(ui_key(b, "Escape", 0, 0) == 0 && ui_sync(b) == 0);
+        /* A web address says where it goes before it opens. */
+        CHECK(ui_click_id(b, "bookmark.1") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_shows(b, "Open this link?") && ui_shows(b, "example.com"));
+        CHECK(ui_click_id(b, "modal.button.cancel") == 0 && ui_sync(b) == 0);
+        /* Removed: gone for both. */
+        CHECK(rclick_id(a, "bookmark.1") == 0 && ui_sync(a) == 0 && ui_click_id(a, "menu.6") == 0 && ui_sync(a) == 0);
+        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 1) == 1);
+        for (int k = 0; k < 40 && ui_tree_has(b, "bookmark.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "bookmark.0", NULL, 0) && !ui_tree_has(b, "bookmark.1", NULL, 0));
+    }
+    if (a) CHECK(ui_check(a, "channels", "bookmarks_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
 static long long db_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
     long long n = ui_db_int(d, sql);
     for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 1); n = ui_db_int(d, sql); }
@@ -1543,6 +1623,7 @@ int run_channels_tests(void) {
     FLOW(channel_access);
     FLOW(default_channels);
     FLOW(creating_channels_app);
+    FLOW(bookmarks_app);
     FLOW(channel_errors);
     FLOW(members_app);
     FLOW(channel_details);

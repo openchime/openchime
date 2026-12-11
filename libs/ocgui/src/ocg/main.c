@@ -1452,6 +1452,17 @@ static int on_click(ocg_window *hwnd, int x, int y) {
      * stale list is worse than a moment's load. */
     for (int t = 0; t < OCG_TAB_COUNT; t++)
         if (ocg_draw_in_rect(ocg_header_tab_r()[t], x, y)) { ocg_ui_select_tab(t); return 1; }
+    {   /* The channel's bookmarks: a chip opens; "+N" lists the rest; + adds. */
+        int nb = 0;
+        const ocg_bm_chip *bc = ocg_header_bm_chips(&nb);
+        for (int i = 0; i < nb; i++)
+            if (ocg_draw_in_rect(bc[i].r, x, y)) { ocg_dispatch_bookmark_open(hwnd, bc[i].ix); return 1; }
+        if (ocg_draw_in_rect(ocg_header_bm_more(), x, y)) {
+            ocg_dispatch_bookmark_menu(hwnd, -1, ocg_header_bm_more().left, ocg_header_bm_more().bottom + 4);
+            return 1;
+        }
+        if (ocg_draw_in_rect(ocg_header_bm_add(), x, y)) { ocg_dispatch_bookmark_edit(hwnd, -1); return 1; }
+    }
     /* The header's Summarize: its spans, in a menu under it (REQ-310). */
     if (ocg_draw_in_rect(ocg_header_sum_hdr_btn(), x, y) && ocg_ui_sel()) {
         ocg_summary_sum_menu_open(ocg_header_sum_hdr_btn(), ocg_ui_sel());
@@ -5641,6 +5652,12 @@ static void on_rclick(ocg_window *hwnd, int x, int y) {
     const oca_model *m = ocg_ui_model();
     if (!m) return;
     if (y < 0) return;                   /* the top bar has no menu of its own */
+    {   /* A bookmark's menu: open, copy, and for those who may, edit, move, remove. */
+        int nb = 0;
+        const ocg_bm_chip *bc = ocg_header_bm_chips(&nb);
+        for (int i = 0; i < nb; i++)
+            if (ocg_draw_in_rect(bc[i].r, (float)x, (float)y)) { ocg_dispatch_bookmark_menu(hwnd, bc[i].ix, (float)x, (float)y); return; }
+    }
     /* A rail view: hide it (never Home), or arrange the rail in Preferences. */
     if ((float)x < OCG_RAIL_W) {
         for (int i = 0; i < ocg_sidebar_n_navrows(); i++)

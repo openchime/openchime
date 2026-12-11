@@ -6740,6 +6740,53 @@ static void test_create_channel_frame(void) {
     sc_stop(s);
 }
 
+/* A channel's bookmarks: asked for once as it is first opened; each list
+ * replaces the one before; changes go as their frames. */
+static void test_bookmarks_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    oca_client_backfill(s->cl, 1);
+    sc_step(s);
+    ocw_rbuf p;
+    ocw_list_bookmarks lb;
+    CHECK(sc_read(s, OCW_MSG_LIST_BOOKMARKS, &p) && ocw_decode_list_bookmarks(&p, &lb) == OCW_OK && lb.channel_id == 1);
+    sc_drop(s);
+    oca_client_backfill(s->cl, 1);                       /* once */
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_LIST_BOOKMARKS) == 0);
+    static ocw_bookmarks bl;
+    memset(&bl, 0, sizeof bl);
+    bl.channel_id = 1; bl.n = 2;
+    bl.items[0].id = 5; bl.items[0].title = ocw_slice_str("Design"); bl.items[0].address = ocw_slice_str("https://example.com/d");
+    bl.items[1].id = 6; bl.items[1].title = ocw_slice_str("Board"); bl.items[1].address = ocw_slice_str("https://example.com/b");
+    FEED_STEP(s, ocw_encode_bookmarks, &bl);
+    const oca_channel *ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->bookmarks_known && ch->n_bookmarks == 2 && ch->bookmarks[1].id == 6 &&
+          !strcmp(ch->bookmarks[0].title, "Design") && !strcmp(ch->bookmarks[1].address, "https://example.com/b"));
+    bl.n = 1; bl.items[0] = bl.items[1];
+    FEED_STEP(s, ocw_encode_bookmarks, &bl);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_bookmarks == 1 && ch->bookmarks[0].id == 6);
+    bl.n = 0;
+    FEED_STEP(s, ocw_encode_bookmarks, &bl);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_bookmarks == 0 && ch->bookmarks_known);
+    /* Changes, as frames. */
+    sc_drop(s);
+    oca_client_set_bookmark(s->cl, 1, 0, "Plan", "https://example.com/p");
+    oca_client_move_bookmark(s->cl, 1, 6, 0);
+    oca_client_remove_bookmark(s->cl, 1, 6);
+    sc_step(s);
+    ocw_set_bookmark sb; ocw_move_bookmark mb; ocw_remove_bookmark rb;
+    CHECK(sc_read(s, OCW_MSG_SET_BOOKMARK, &p) && ocw_decode_set_bookmark(&p, &sb) == OCW_OK && sb.bookmark_id == 0 &&
+          slice_is(sb.title, "Plan") && slice_is(sb.address, "https://example.com/p"));
+    CHECK(sc_read(s, OCW_MSG_MOVE_BOOKMARK, &p) && ocw_decode_move_bookmark(&p, &mb) == OCW_OK && mb.bookmark_id == 6 && mb.position == 0);
+    CHECK(sc_read(s, OCW_MSG_REMOVE_BOOKMARK, &p) && ocw_decode_remove_bookmark(&p, &rb) == OCW_OK && rb.bookmark_id == 6);
+    sc_stop(s);
+}
+
 static void test_multi_file_frames(void) {
     stc *s = sc_start();
     if (!s) return;
@@ -8830,6 +8877,7 @@ int run_client_core_tests(void) {
     test_multi_file_frames();
     test_alt_text_frames();
     test_create_channel_frame();
+    test_bookmarks_model();
     test_agent_frames();
     test_mcp_frames();
     test_webhook_frames();

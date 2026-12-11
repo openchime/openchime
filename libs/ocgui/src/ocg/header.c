@@ -476,6 +476,92 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     (void)statr;
 }
 
+/* ---- A channel's bookmarks, beside the tabs ---- */
+
+static ocg_bm_chip g_bm[OCW_MAX_BOOKMARKS];
+static int         g_n_bm;
+static ocg_rectf   g_bm_more_r, g_bm_add_r;
+
+const ocg_bm_chip *ocg_header_bm_chips(int *n) { if (n) *n = g_n_bm; return g_bm; }
+ocg_rectf ocg_header_bm_more(void) { return g_bm_more_r; }
+ocg_rectf ocg_header_bm_add(void) { return g_bm_add_r; }
+
+int ocg_header_bm_may_edit(const oca_model *m, const oca_channel *c) {
+    if (!m || !c || c->kind != OCW_CHANNEL_KIND || c->e2e) return 0;
+    if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) return 1;
+    for (uint16_t i = 0; i < c->n_managers; i++) if (c->managers[i] == m->user_id) return 1;
+    return 0;
+}
+
+/* From `left` to `right` on the tab row: as many chips as fit, then "+N", then +. */
+static void bm_draw(ocg_gfx *rt, const oca_model *m, const oca_channel *c, float left, float right) {
+    g_n_bm = 0;
+    g_bm_more_r = g_bm_add_r = ocg_draw_rf(0, 0, 0, 0);
+    if (!c || c->kind != OCW_CHANNEL_KIND || c->e2e) return;
+    int edit = ocg_header_bm_may_edit(m, c), n = c->n_bookmarks;
+    if (!n && !edit) return;
+    float top = OCG_EMOJI_HEADER_H + OCG_UIS(8), bot = OCG_EMOJI_HEADER_H + OCG_TABBAR_H - OCG_UIS(8);
+    float addw = edit ? OCG_UIS(28) : 0, morew = OCG_UIS(40), gap = OCG_UIS(4);
+    if (n) ocg_draw_fill(rt, ocg_draw_rf(left - 6, top + 2, left - 5, bot - 2), OCG_COL_BORDER);   /* apart from the tabs */
+    float x = left;
+    int shown = 0;
+    for (int i = 0; i < n; i++) {
+        char lbl[OCW_MAX_BOOKMARK_TITLE + 8];
+        snprintf(lbl, sizeof lbl, "%s", c->bookmarks[i].title);
+        float tw = ocg_draw_text_width(lbl, ocg_draw_meta());
+        if (tw > OCG_UIS(140)) tw = OCG_UIS(140);
+        float cw = OCG_UIS(26) + tw + OCG_UIS(10);
+        float room = right - addw - (i + 1 < n ? morew + gap : 0);
+        if (x + cw > room) break;
+        ocg_rectf r = ocg_draw_rf(x, top, x + cw, bot);
+        int hov = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(r, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y());
+        ocg_draw_fill_round(rt, r, OCG_R_CONTROL, hov ? OCG_COL_HOVER : OCG_COL_BASE);
+        ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(r.left + 6, r.top + 4, r.left + 20, r.bottom - 4), OCG_COL_MUTED);
+        ocg_draw_text(rt, lbl, ocg_draw_meta(), ocg_draw_rf(r.left + OCG_UIS(26), r.top + 2, r.right - 4, r.bottom), OCG_COL_TEXT);
+        g_bm[g_n_bm].r = r; g_bm[g_n_bm].ix = i; g_n_bm++;
+        char aid[32], nm[OCW_MAX_BOOKMARK_TITLE + 160];
+        snprintf(aid, sizeof aid, "bookmark.%d", i);
+        snprintf(nm, sizeof nm, "Bookmark: %s", c->bookmarks[i].title);
+        ocg_draw_control(aid, nm, r);
+        x = r.right + gap;
+        shown++;
+    }
+    if (shown < n) {
+        /* "+N" after the chips that fit; with none fitting (a narrow pane),
+         * the bookmarks named as such, so the pill says what it holds. */
+        char more[32];
+        if (shown) snprintf(more, sizeof more, "+%d", n - shown);
+        else       snprintf(more, sizeof more, "%d bookmark%s", n, n == 1 ? "" : "s");
+        float mw = shown ? morew : OCG_UIS(26) + ocg_draw_text_width(more, ocg_draw_meta()) + OCG_UIS(10);
+        if (!shown && x + mw > right - addw) {   /* no room for the words: the mark and the count */
+            snprintf(more, sizeof more, "%d", n);
+            mw = OCG_UIS(26) + ocg_draw_text_width(more, ocg_draw_meta()) + OCG_UIS(10);
+        }
+        g_bm_more_r = ocg_draw_rf(x, top, x + mw, bot);
+        ocg_draw_fill_round(rt, g_bm_more_r, OCG_R_CONTROL, OCG_COL_HOVER);
+        if (shown) {
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, more, ocg_draw_meta(), ocg_draw_rf(g_bm_more_r.left, g_bm_more_r.top + 2, g_bm_more_r.right, g_bm_more_r.bottom), OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        } else {
+            ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(g_bm_more_r.left + 6, g_bm_more_r.top + 4, g_bm_more_r.left + 20, g_bm_more_r.bottom - 4), OCG_COL_MUTED);
+            ocg_draw_text(rt, more, ocg_draw_meta(), ocg_draw_rf(g_bm_more_r.left + OCG_UIS(26), g_bm_more_r.top + 2, g_bm_more_r.right - 4, g_bm_more_r.bottom), OCG_COL_TEXT);
+        }
+        char nm[48];
+        if (shown) snprintf(nm, sizeof nm, "%d more bookmarks", n - shown);
+        else       snprintf(nm, sizeof nm, "Bookmarks: %d", n);
+        ocg_draw_control("bookmark.more", nm, g_bm_more_r);
+        x = g_bm_more_r.right + gap;
+    }
+    if (edit) {
+        g_bm_add_r = ocg_draw_rf(x, top, x + OCG_UIS(24), bot);
+        int hov = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(g_bm_add_r, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y());
+        if (hov) ocg_draw_fill_round(rt, g_bm_add_r, OCG_R_CONTROL, OCG_COL_HOVER);
+        ocg_draw_lucide(rt, OCP_ICON_PLUS, ocg_draw_rf(g_bm_add_r.left + 4, g_bm_add_r.top + 4, g_bm_add_r.right - 4, g_bm_add_r.bottom - 4), OCG_COL_MUTED);
+        ocg_draw_control("bookmark.add", "Add a bookmark", g_bm_add_r);
+    }
+}
+
 float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w) {
     for (int i = 0; i < OCG_TAB_COUNT; i++) g_tab_r[i] = ocg_draw_rf(0, 0, 0, 0);
     if (!ocg_ui_sel() || !oca_model_channel((oca_model *)m, ocg_ui_sel())) return 0;
@@ -547,6 +633,7 @@ float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w)
         }
         tx = r.right + 4;
     }
+    bm_draw(rt, m, tc, tx + 8, x0 + w - 16);
     return OCG_TABBAR_H;
 }
 

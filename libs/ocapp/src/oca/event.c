@@ -9,6 +9,8 @@ oca_ev *oca_ev_new(int type) {
 }
 void oca_ev_free(oca_ev *e) {
     if (!e) return;
+    for (uint16_t i = 0; e->bms && i < e->n_bms; i++) free(e->bms[i].address);
+    free(e->bms);
     free(e->body);
     free(e->topic);
     free(e->preview);

@@ -31,6 +31,13 @@
  * never taken for a download or fetch of the same video, whose tag is the id. */
 #define OCA_EXPORT_TAG(attachment_id) ((uint64_t)(attachment_id) | (1ull << 63))
 
+/* One of a channel's bookmarks: its standing links, in order under its header. */
+typedef struct {
+    uint64_t id;
+    char     title[OCW_MAX_BOOKMARK_TITLE + 1];
+    char    *address;   /* heap */
+} oca_bookmark;
+
 typedef enum {
     OCA_CERR_OTHER = 0,          /* anything not named below */
     OCA_CERR_REFUSED,            /* the daemon refused a request (err_code says which) */
@@ -470,6 +477,7 @@ enum {
     OCA_EV_OUTWH_BEGIN,
     OCA_EV_OUTWH_ROW,
     OCA_EV_ALT_TEXT,        /* ALT_TEXT: channel/message, parent_id the attachment, body the description */
+    OCA_EV_BOOKMARKS,       /* BOOKMARKS: channel_id, bms/n_bms the whole list (heap, taken by the model) */
     OCA_EV_WELCOMED         /* the workspace answered the HELLO: signing in now */
 };
 
@@ -646,6 +654,9 @@ typedef struct {
     /* SETTINGS_BEGIN: how many SETTING events follow it, so the model knows
      * when the snapshot is whole. */
     uint16_t n_settings;
+    /* BOOKMARKS: the list (heap; the model takes it). */
+    oca_bookmark *bms;
+    uint16_t      n_bms;
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);
@@ -906,6 +917,7 @@ enum {
     OCA_CMD_SET_OUTWH,
     OCA_CMD_DELETE_OUTWH,
     OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */
+    OCA_CMD_BOOKMARK,       /* a channel's bookmarks: `op` 0 list, 1 set, 2 remove, 3 move; message_id the bookmark */
     OCA_CMD_QUIT
 };
 
@@ -984,6 +996,9 @@ typedef struct {
     uint64_t block_user_id;
     /* POST_FILES: each file's description (heap), NULL for none. */
     char    *alts[OCW_MAX_ATTACH];
+
+    /* BOOKMARK (move): where to. */
+    uint16_t bm_position;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

@@ -496,7 +496,12 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * members) or OCD_RES_ALT_TEXT_ERR. Write. */
        OCD_JOB_SET_ALT_TEXT = 288,
        /* CHANNEL_VISITED: stamp channel_members.last_visit_ms; no answer. */
-       OCD_JOB_CHANNEL_VISITED = 290 };
+       OCD_JOB_CHANNEL_VISITED = 290,
+       /* A channel's bookmarks: listed (read), set (bm_id 0 adds), removed,
+        * moved. OCD_RES_BOOKMARKS (bm_rows; ch_fanout and members after a
+        * change) or OCD_RES_BOOKMARK_ERR. */
+       OCD_JOB_LIST_BOOKMARKS = 291, OCD_JOB_SET_BOOKMARK = 292, OCD_JOB_REMOVE_BOOKMARK = 293,
+       OCD_JOB_MOVE_BOOKMARK = 294 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -989,6 +994,11 @@ typedef struct ocd_job {
 
     /* CREATE_CHANNEL: the topic and description it is made with (heap; "" for none). */
     char          *ch_topic, *ch_descr;
+
+    /* A channel's bookmarks: which, where to, and its title and address (heap). */
+    uint64_t       bm_id;
+    uint16_t       bm_position;
+    char          *bm_title, *bm_address;
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
@@ -1235,7 +1245,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
         * when it turned its webhook off). */
        OCD_RES_OUTWH_CHECK = 165, OCD_RES_OUTWH_SECRET = 166, OCD_RES_OUTWH_LIST = 167,
        OCD_RES_OUTWH_ERR = 168, OCD_RES_OUTWH_DUE = 169, OCD_RES_OUTWH_DONE = 170,
-       OCD_RES_ALT_TEXT = 172, OCD_RES_ALT_TEXT_ERR = 173 };
+       OCD_RES_ALT_TEXT = 172, OCD_RES_ALT_TEXT_ERR = 173,
+       OCD_RES_BOOKMARKS = 174, OCD_RES_BOOKMARK_ERR = 175 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2099,6 +2110,9 @@ typedef struct ocd_dbres {
     size_t                  n_owh_rows;
     ocd_outwh_due           *owh_due;
     size_t                  n_owh_due;
+    /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */
+    struct ocd_bookmark_row { uint64_t id; char *title, *address; } *bm_rows;
+    size_t                  n_bm;
 } ocd_dbres;
 
 typedef struct ocd_dbwriter ocd_dbwriter;

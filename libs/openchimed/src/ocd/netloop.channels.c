@@ -327,3 +327,76 @@ void ocd_nl_result_channel_description(int ep, conn **conns, ocd_dbwriter *dbw, 
     if (r->ch_fanout)
         ocd_nl_fanout_members_but(ep, conns, r->members, r->n_members, c, ocd_nl_enc, len);
 }
+
+/* ---- A channel's bookmarks: four frames, one job each ---- */
+
+int ocd_nl_frame_bookmarks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen;
+    ocd_job *j = NULL;
+    if (hdr.msg_type == OCW_MSG_LIST_BOOKMARKS) {
+        ocw_list_bookmarks m;
+        if (ocw_decode_list_bookmarks(&p, &m) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_LIST_BOOKMARKS, c->conn_id))) return -1;
+        j->channel_id = m.channel_id;
+    } else if (hdr.msg_type == OCW_MSG_SET_BOOKMARK) {
+        ocw_set_bookmark m;
+        if (ocw_decode_set_bookmark(&p, &m) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_SET_BOOKMARK, c->conn_id))) return -1;
+        j->channel_id = m.channel_id; j->bm_id = m.bookmark_id;
+        /* Past its bound the writer refuses it; a copy no longer than that is enough to. */
+        ocw_slice t = m.title, a = m.address;
+        if (t.len > OCW_MAX_BOOKMARK_TITLE + 1) t.len = OCW_MAX_BOOKMARK_TITLE + 1;
+        if (a.len > OCW_MAX_BOOKMARK_ADDRESS + 1) a.len = OCW_MAX_BOOKMARK_ADDRESS + 1;
+        j->bm_title = ocd_nl_slice_dup(t);
+        j->bm_address = ocd_nl_slice_dup(a);
+        if (!j->bm_title || !j->bm_address) { ocd_job_free(j); return -1; }
+    } else if (hdr.msg_type == OCW_MSG_REMOVE_BOOKMARK) {
+        ocw_remove_bookmark m;
+        if (ocw_decode_remove_bookmark(&p, &m) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_REMOVE_BOOKMARK, c->conn_id))) return -1;
+        j->channel_id = m.channel_id; j->bm_id = m.bookmark_id;
+    } else {
+        ocw_move_bookmark m;
+        if (ocw_decode_move_bookmark(&p, &m) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_MOVE_BOOKMARK, c->conn_id))) return -1;
+        j->channel_id = m.channel_id; j->bm_id = m.bookmark_id; j->bm_position = m.position;
+    }
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+/* The whole list: to whoever asked, or after a change to every connected member. */
+void ocd_nl_result_bookmarks(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    static ocw_bookmarks b;
+    memset(&b, 0, sizeof b);
+    b.channel_id = r->channel_id;
+    for (size_t i = 0; i < r->n_bm && i < OCW_MAX_BOOKMARKS; i++) {
+        b.items[b.n].id = r->bm_rows[i].id;
+        b.items[b.n].title = ocw_slice_str(r->bm_rows[i].title);
+        b.items[b.n].address = ocw_slice_str(r->bm_rows[i].address);
+        b.n++;
+    }
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_bookmarks(&w, OCW_PROTOCOL_VERSION, &b) != OCW_OK) return;
+    if (r->ch_fanout) { ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, w.len); return; }
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (c) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
+void ocd_nl_result_bookmark_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    uint8_t ctx[8];
+    for (int i = 0; i < 8; i++) ctx[i] = (uint8_t)(r->channel_id >> (56 - 8 * i));
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_slice cs = { ctx, sizeof ctx };
+    ocw_error e = { r->err_code, 0, cs, ocw_slice_str("bookmark refused") };
+    ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
+    ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}

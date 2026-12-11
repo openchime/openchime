@@ -183,6 +183,14 @@ void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public
 /* ...made with its topic and description (either NULL or "" for none). */
 void oca_client_create_channel_with(oca_client *c, const char *name, int is_public,
                                     const char *topic, const char *description);
+
+/* A channel's bookmarks: listed (also asked once when the channel is first
+ * opened), set (`id` 0 adds at the end), removed, moved to `position`. The
+ * answer, and every later change, comes as the channel's whole list. */
+void oca_client_list_bookmarks(oca_client *c, uint64_t channel_id);
+void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address);
+void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id);
+void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, uint16_t position);
 void oca_client_join_channel(oca_client *c, uint64_t channel_id);
 void oca_client_leave_channel(oca_client *c, uint64_t channel_id);
 /* I opened a joined channel, at `now_ms`: told to the daemon (CHANNEL_VISITED)

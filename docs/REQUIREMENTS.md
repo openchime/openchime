@@ -307,6 +307,12 @@ where one exists.
   then opens with Add people showing, as Slack's does, so the people it is for
   can be added straight away, or the step skipped
   ([PROTOCOL.md](./details/PROTOCOL.md) §5.7).
+- **REQ-397.** A channel has kept its standing links as bookmarks, in order,
+  beside its tabs: up to 32 titled web addresses or permalinks to a message or
+  a file. Everyone in the channel has seen them and every change to them; its
+  managers, admins and owners have added, edited, moved and removed them, and
+  nobody has while it is archived. A web address has said where it goes before
+  it opens ([PROTOCOL.md](./details/PROTOCOL.md) §5.7b).
 - **REQ-034.** Each channel has carried an optional human-set **topic/
   description** — a short line shown in the channel header — set by a channel
   member. It is metadata on the channel, distinct from the channel name

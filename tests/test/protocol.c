@@ -1758,6 +1758,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 61);   /* profile fields' sections since 61 */
     CHECK(OCW_PROTOCOL_VERSION >= 62);
     CHECK(OCW_PROTOCOL_VERSION >= 63);
+    CHECK(OCW_PROTOCOL_VERSION >= 64);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -2702,6 +2703,42 @@ static void test_attachment_frames(void) {
         ROUNDTRIP(ocw_encode_alt_text(&w, OCW_PROTOCOL_VERSION, &ta), OCW_MSG_ALT_TEXT, h, p);
         CHECK(ocw_decode_alt_text(&p, &tb) == OCW_OK && tb.channel_id == 7 && tb.message_id == 8 && tb.attachment_id == 41 &&
               slice_eq_str(tb.alt, "A cat"));
+    }
+    {   /* A channel's bookmarks (64). */
+        ocw_list_bookmarks la = { 7 }, lb;
+        ROUNDTRIP(ocw_encode_list_bookmarks(&w, OCW_PROTOCOL_VERSION, &la), OCW_MSG_LIST_BOOKMARKS, h, p);
+        CHECK(ocw_decode_list_bookmarks(&p, &lb) == OCW_OK && lb.channel_id == 7);
+    }
+    {
+        static ocw_bookmarks ba, bb;
+        memset(&ba, 0, sizeof ba);
+        ba.channel_id = 7; ba.n = 2;
+        ba.items[0].id = 1; ba.items[0].title = ocw_slice_str("Design doc"); ba.items[0].address = ocw_slice_str("https://example.com/design");
+        ba.items[1].id = 2; ba.items[1].title = ocw_slice_str("The plan"); ba.items[1].address = ocw_slice_str("openchime://ws/c/7/m/42");
+        ROUNDTRIP(ocw_encode_bookmarks(&w, OCW_PROTOCOL_VERSION, &ba), OCW_MSG_BOOKMARKS, h, p);
+        CHECK(ocw_decode_bookmarks(&p, &bb) == OCW_OK && bb.channel_id == 7 && bb.n == 2 && bb.items[1].id == 2 &&
+              slice_eq_str(bb.items[0].title, "Design doc") && slice_eq_str(bb.items[1].address, "openchime://ws/c/7/m/42"));
+        /* Cut short: refused, not read past its end. */
+        ocw_wbuf w2; uint8_t b2[512]; ocw_wbuf_init(&w2, b2, sizeof b2);
+        CHECK(ocw_encode_bookmarks(&w2, OCW_PROTOCOL_VERSION, &ba) == OCW_OK);
+        ocw_rbuf r2; ocw_rbuf_init(&r2, b2 + OCW_HEADER_SIZE, w2.len - OCW_HEADER_SIZE - 5);
+        CHECK(ocw_decode_bookmarks(&r2, &bb) != OCW_OK);
+    }
+    {
+        ocw_set_bookmark sa = { 7, 0, ocw_slice_str("Dashboard"), ocw_slice_str("https://example.com/d") }, sb;
+        ROUNDTRIP(ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &sa), OCW_MSG_SET_BOOKMARK, h, p);
+        CHECK(ocw_decode_set_bookmark(&p, &sb) == OCW_OK && sb.channel_id == 7 && sb.bookmark_id == 0 &&
+              slice_eq_str(sb.title, "Dashboard") && slice_eq_str(sb.address, "https://example.com/d"));
+    }
+    {
+        ocw_remove_bookmark ra = { 7, 3 }, rb;
+        ROUNDTRIP(ocw_encode_remove_bookmark(&w, OCW_PROTOCOL_VERSION, &ra), OCW_MSG_REMOVE_BOOKMARK, h, p);
+        CHECK(ocw_decode_remove_bookmark(&p, &rb) == OCW_OK && rb.channel_id == 7 && rb.bookmark_id == 3);
+    }
+    {
+        ocw_move_bookmark ma = { 7, 3, 0 }, mb;
+        ROUNDTRIP(ocw_encode_move_bookmark(&w, OCW_PROTOCOL_VERSION, &ma), OCW_MSG_MOVE_BOOKMARK, h, p);
+        CHECK(ocw_decode_move_bookmark(&p, &mb) == OCW_OK && mb.bookmark_id == 3 && mb.position == 0);
     }
     {
         ocw_upload_ready in = { 99, OCW_ATTACH_CHUNK_SIZE, 262144 };

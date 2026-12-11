@@ -2169,6 +2169,21 @@ static const char MIGRATION_0099[] =
      * visit, read as the join time. */
     "ALTER TABLE channel_members ADD COLUMN last_visit_ms INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0100[] =
+    /* A channel's bookmarks: its standing links, shown under its header.
+     * Kept by channel alone (no message_id), so purging a channel removes them
+     * with everything else it holds. */
+    "CREATE TABLE channel_bookmarks ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  channel_id    INTEGER NOT NULL REFERENCES channels(id),"
+    "  title         TEXT NOT NULL,"
+    "  address       TEXT NOT NULL,"
+    "  position      INTEGER NOT NULL,"
+    "  created_by    INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX channel_bookmarks_by_channel ON channel_bookmarks(channel_id, position);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2269,6 +2284,7 @@ const ocd_migration ocd_migrations[] = {
     { 97, MIGRATION_0097 },
     { 98, MIGRATION_0098 },
     { 99, MIGRATION_0099 },
+    { 100, MIGRATION_0100 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

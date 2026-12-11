@@ -298,6 +298,11 @@ typedef struct {
     uint64_t managers[OCW_MAX_CHANNEL_MANAGERS];
     uint16_t n_managers;
     uint8_t  managers_known;
+    /* Its bookmarks, in order (heap; NULL with none), from BOOKMARKS, which
+     * carries the whole list each time; `bookmarks_known` once one has come. */
+    oca_bookmark *bookmarks;
+    uint16_t      n_bookmarks;
+    uint8_t       bookmarks_known;
 } oca_channel;
 
 /* `dnd` is a SECOND AXIS beside status, not a status value (REQ-122): a person

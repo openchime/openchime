@@ -1778,6 +1778,20 @@ the first argument or after `--open`; the web client takes it as `?open=`
 ([WEB.md](./WEB.md)). One that arrives before there is anything to open it into waits until
 the workspace is signed in.
 
+### A channel's bookmarks (REQ-397)
+
+A channel's bookmarks sit on its tab row, after the tabs and a thin rule, as
+Slack has them: a chip each, in order, opening a web address through the same
+"Open this link?" check a labelled link takes, and a permalink in the app.
+Those that do not fit are behind "+N"; when none fits (the members pane beside
+a narrow conversation) one pill holds them all, named "N bookmarks", or with
+the count alone. A chip's menu (a right-click) has Open and Copy address, and
+for its managers, admins and owners Edit, Move left, Move right and Remove; +
+after them adds one, for those alone. The core asks for a channel's list once,
+as it is first opened; every change after that comes by itself, whole. The
+terminal client lists them under "Bookmarks" in the launcher, opening a web
+address in the browser and showing a permalink by its address.
+
 ### Two standing UI rules
 
 **No "…" on a command.** Not in menus, not on buttons, not in cue banners. The

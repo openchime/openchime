@@ -97,6 +97,12 @@ void ocg_dispatch_main_open_conversation_at(ocg_window *hwnd, uint64_t chan, uin
 /* Follow one. Returns 0 with a toast when it cannot, rather than failing quietly:
  * a link that does nothing is indistinguishable from a broken app. */
 int ocg_dispatch_main_permalink_follow(ocg_window *hwnd, const char *text);
+/* A channel's bookmarks: open the one at `ix` (a link through the labelled-link
+ * check, a permalink in the app); ask for a new one (`ix` -1) or edit it; the
+ * chip menu, and "+N"'s list, at x, y. */
+void ocg_dispatch_bookmark_open(ocg_window *hwnd, int ix);
+void ocg_dispatch_bookmark_edit(ocg_window *hwnd, int ix);
+void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y);
 /* Run a command from a menu row by the menu's KIND. A context menu's numbers are
  * its own, so 21 means Edit on a message and a notification level in a dropdown;
  * the click and the automation invoke both come through here so they cannot mean

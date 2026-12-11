@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 99);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute */
+    CHECK(ocd_schema_version(db) == 100);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -502,6 +502,18 @@ static void test_profile_kinds_0098(void) {
     sqlite3_close(db);
 }
 
+/* A channel's bookmarks (0100), from 0099: the table, empty. */
+static void test_bookmarks_0100(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 99, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 100, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 100);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channel_bookmarks;") == 0);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM pragma_table_info('channel_bookmarks') WHERE name='message_id';") == 0);
+    sqlite3_close(db);
+}
+
 static void test_outgoing_webhooks_0092(void) {
     sqlite3 *db = open_mem();
     char *err = NULL;
@@ -754,6 +766,7 @@ int run_migrate_tests(void) {
     test_alt_text_0097();
     test_profile_kinds_0098();
     test_channel_visits_0099();
+    test_bookmarks_0100();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

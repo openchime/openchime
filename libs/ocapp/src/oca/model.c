@@ -50,7 +50,15 @@ static void text_wipe(char *t) {
     if (t) { volatile char *v = t; for (size_t k = 0; v[k]; k++) v[k] = 0; }
 }
 
+static void bookmarks_free(oca_channel *c) {
+    for (uint16_t i = 0; i < c->n_bookmarks; i++) free(c->bookmarks[i].address);
+    free(c->bookmarks);
+    c->bookmarks = NULL;
+    c->n_bookmarks = 0;
+}
+
 static void channel_free(oca_channel *c) {
+    bookmarks_free(c);
     if (c->e2e) for (size_t i = 0; i < c->n_msgs; i++) text_wipe(c->msgs[i].body);
     for (size_t i = 0; i < c->n_msgs; i++) msg_free(&c->msgs[i]);
     free(c->msgs);
@@ -3067,6 +3075,19 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         for (size_t i = 0; i < m->n_thread_msgs; i++)
             if (m->thread_msgs[i].message_id == e->message_id) msg_set_alt(&m->thread_msgs[i], e);
         break;
+    case OCA_EV_BOOKMARKS: {
+        /* The whole list, replacing what was there. */
+        oca_channel *c = oca_model_channel(m, e->channel_id);
+        if (!c) break;
+        bookmarks_free(c);
+        c->bookmarks_known = 1;
+        if (!e->n_bms || !e->bms) break;
+        c->bookmarks = e->bms;           /* taken from the event */
+        c->n_bookmarks = e->n_bms;
+        ((oca_ev *)e)->bms = NULL;
+        ((oca_ev *)e)->n_bms = 0;
+        break;
+    }
     case OCA_EV_PIN: {
         /* Mark the message in the transcript. Arriving for a message we have not
          * loaded is normal (backfill order, or another client's pin far up the
