@@ -3101,6 +3101,12 @@ Each behaviour is marked with where it applies:
 - Before joining a recorded call: "This call is being recorded." "Everyone in it is told it is." "Nothing of yours is sent until you join." with Join and Cancel. *(Desktop)* — `calls/recording_app`
 - The recorder shows as the mark, not a tile. *(Desktop)* — `calls/recording_app`
 - Play on a call card plays "Recording of <subject>.mp4". *(Desktop)* — `calls/recording_app`
+- Anyone in a call can start its transcript from the call's settings, "Transcribe the call", and stop it for everyone. *(Desktop)* — `calls/transcript_app`
+- The others are asked "Allow your speech to be transcribed?", with Allow and Don't; only the speech of those who allow it is sent. *(Desktop)* — `calls/transcript_app`
+- The call says whose speech is transcribed: "Transcribing: <names>". *(Desktop)* — `calls/transcript_app`
+- Each participant can stop their own speech being transcribed, "Stop transcribing me", or allow it later. *(Desktop)* — `calls/transcript_app`
+- When it stops, the transcript is posted in the call's chat by whoever started it, each line with when it was said and who said it. *(All clients)* — `calls/transcript_app`
+- Where summaries are on, the posted transcript carries notes on it first. *(All clients)* — not asserted: tests/test/summary.c.
 - Record toggles recording; the mark's Stop stops it. *(Desktop)* — `calls/recording_app`
 - Joining a recorded call confirms "Joined. This call is being recorded". *(Desktop)* — not asserted: Said when the held state is left by its own Join; every join the app makes goes through pre-join, whose Join already acknowledges the recording, so the held state is not reached from the desktop (calls/recording_app shows the pre-join's notice).
 - Recordings are deleted after the configured number of days. *(Operator)* — `compliance/recording_retention`

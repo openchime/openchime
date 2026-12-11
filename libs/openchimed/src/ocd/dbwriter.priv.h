@@ -251,6 +251,7 @@ ocd_dbres *ocd_dbw_process_call_history(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_call_log(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_call_transcript(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_transcript_post(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_cancel_scheduled(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_channel_group(sqlite3 *db, const ocd_job *j, int add);
 ocd_dbres *ocd_dbw_process_channel_manager(sqlite3 *db, const ocd_job *j, int grant);

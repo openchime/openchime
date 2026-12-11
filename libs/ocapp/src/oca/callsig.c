@@ -434,6 +434,11 @@ int oca_callsig_command(oca_callsig *cs, const oca_cmd *c, oca_store *store, con
         rc = ocw_encode_call_share(&w, OCW_PROTOCOL_VERSION, &sh);
         break;
     }
+    case OCA_CMD_CALL_TRANSCRIBE: {
+        ocw_call_transcribe tr = { c->call_id, c->op };
+        rc = ocw_encode_call_transcribe(&w, OCW_PROTOCOL_VERSION, &tr);
+        break;
+    }
     case OCA_CMD_CALL_CAMERA: {
         ocw_call_camera cm = { c->call_id, c->op ? 1 : 0 };
         if (cs->in_call && cs->call_id == c->call_id) cs->cam_on = c->op ? 1 : 0;   /* kept across a loss */
@@ -660,6 +665,24 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
         if (ocw_decode_call_delete(p, &d) != OCW_OK) return -1;
         oca_ev *e = oca_ev_new(OCA_EV_CALL_DELETED);
         if (e) { e->call_id = d.call_id; e->op = d.what; e->message_id = d.id; oca_queue_push(to_ui, e); }
+        return 1;
+    }
+    case OCW_MSG_CALL_TRANSCRIPTION: {
+        uint64_t who[OCW_MAX_CALL_PARTICIPANTS];
+        ocw_call_transcription t;
+        if (ocw_decode_call_transcription(p, &t, who, OCW_MAX_CALL_PARTICIPANTS) != OCW_OK) return -1;
+        oca_ev *e = oca_ev_new(OCA_EV_CALL_TRANSCRIPTION);
+        if (e && (e->call = calloc(1, sizeof *e->call))) {
+            e->call_id = t.call_id;
+            e->call->call_id = t.call_id;
+            e->call->tr_on = t.on;
+            e->call->tr_by = t.by;
+            e->call->n_tr_consent = t.count;
+            memcpy(e->call->tr_consent, who, t.count * sizeof who[0]);
+            oca_queue_push(to_ui, e);
+        } else {
+            oca_ev_free(e);
+        }
         return 1;
     }
     case OCW_MSG_CALL_STATE: {

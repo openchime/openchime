@@ -296,6 +296,15 @@ kernel gives it CPU only when nothing else wants it. It holds the engine, loaded
 on first use and unloaded after `SUM_UNLOAD_IDLE_MS` without work. One model call
 at a time, computing on one thread.
 
+**A call's notes before anything.** A call's transcript waits on its notes to be
+posted ([CALLS.md](./CALLS.md) §8.5): its lines, "Name: text", are queued in memory with
+the worker (`ocd_sum_worker_call_notes`) and taken ahead of requests and idle work. They
+are read as a conversation's lines are, cut where a prompt is full, and each part's notes
+are written with the notes prompt and read back by the same checks; the notes go back
+through the sink one line each, "(kind) topic: fact", to be posted with the transcript.
+None are stored. When the model fails, or the worker stops with one waiting, the
+transcript is posted without them.
+
 **Requests first.** A SUMMARIZE with no stored answer is a row of
 `summary_requests` ([SCHEMA.md](./SCHEMA.md) §3ax), its asker's, not their connection's:
 `queued` until the worker takes it, `running` while it is made, deleted when it

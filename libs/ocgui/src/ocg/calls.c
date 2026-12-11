@@ -17,6 +17,7 @@
 #include "ocg/feedback.h"
 #include "ocg/toasts.h"
 #include "ocg/ui.h"
+#include "ocvo/calltr.h"
 
 #define CC_MAX_DEV   16
 
@@ -54,6 +55,7 @@ static const char *cam_error_text(int err);
 static void share_open_picker(ocg_window *hwnd);
 static int share_begin(ocg_window *hwnd, const char *id, const char *name);
 static void share_tick(ocg_window *hwnd);
+static void tr_tick(ocg_window *hwnd, const oca_model *m);
 
 static occ_call_engine *g_call_engine;       /* one: there is one microphone */
 
@@ -1487,6 +1489,17 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_msgtext_call_duration(m->call.started_at, dur, sizeof dur);
         snprintf(sub, sizeof sub, "In the call \u00B7 %s \u00B7 %u %s \u00B7 end-to-end encrypted", dur,
                  (unsigned)m->call.n_parts, m->call.n_parts == 1 ? "person" : "people");
+        /* Transcribed (REQ-306): said to everyone in it, with whose speech is taken. */
+        if (m->call.tr_on) {
+            size_t n = strlen(sub);
+            snprintf(sub + n, sizeof sub - n, " \u00B7 Transcribing: ");
+            for (int i = 0; i < m->call.n_tr_consent; i++) {
+                const char *tn = oca_model_user_name(m, m->call.tr_consent[i]);
+                n = strlen(sub);
+                snprintf(sub + n, sizeof sub - n, "%s%s", i ? ", " : "", (tn && tn[0]) ? tn : "someone");
+            }
+            if (!m->call.n_tr_consent) { n = strlen(sub); snprintf(sub + n, sizeof sub - n, "nobody yet"); }
+        }
     } else if (v) {
         const char *st = oca_model_user_name(m, v->starter);
         snprintf(sub, sizeof sub, "Call started by %s \u00B7 %u in it", (st && st[0]) ? st : "someone",
@@ -1586,6 +1599,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                         : m->call_error == OCW_ERR_NOT_A_MEMBER ? "You cannot join a call in a conversation you cannot read."
                         : m->call_error == OCW_ERR_CALLS_RESTRICTED ? "Only some people can start a call from this channel."
                         : m->call_error == OCW_ERR_SHARE_LIMIT ? "Four people are sharing already. You can share once one of them stops."
+                        : m->call_error == OCW_ERR_STT_UNAVAILABLE ? "Transcription is unavailable on this server right now."
                         : "The call could not be joined.";
         ocg_draw_text(rt, why, ocg_draw_meta(), ocg_draw_rf(body.left + 24, body.top + 6, body.right - 24, body.top + 26), OCG_COL_DANGER);
     }
@@ -1976,7 +1990,10 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         char cam[160];
         snprintf(cam, sizeof cam, "%s", g_ncams ? g_cams[0].name : "No camera");
         for (int i = 0; i < g_ncams; i++) if (ocg_ui_hash32(g_cams[i].id) == ocg_prefs_cam_h()) snprintf(cam, sizeof cam, "%s", g_cams[i].name);
-        float pw = OCG_UIS(360), ph = bh * 4 + OCG_UIS(10) * 3 + OCG_UIS(52);
+        /* A call's transcript (REQ-306), where the daemon can hear speech:
+         * start or stop it, and allow or refuse your own while it runs. */
+        int tr_rows = oca_model_stt_available(m) ? (m->call.tr_on ? 2 : 1) : 0;
+        float pw = OCG_UIS(360), ph = bh * (4 + tr_rows) + OCG_UIS(10) * (3 + tr_rows) + OCG_UIS(52);
         float px = setb.left;
         if (px + pw > body.right - 24) px = body.right - 24 - pw;
         if (px < body.left + 24) px = body.left + 24;
@@ -2010,6 +2027,24 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(nsl, -1), yy + bh);
         ocg_msgtext_call_button(rt, b, -1, nsl, ocg_prefs_call_ns(), 0);
         ocg_msgtext_call_btn_add(b, OCG_CC_NS, "call.noise", nsl);
+        if (tr_rows) {
+            const char *tl = m->call.tr_on ? "Stop transcribing" : "Transcribe the call";
+            yy += bh + OCG_UIS(10);
+            b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(tl, -1), yy + bh);
+            ocg_msgtext_call_button(rt, b, -1, tl, m->call.tr_on, 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_TRANSCRIBE, "call.transcribe", m->call.tr_on ? "Transcription: on. Stop it for everyone"
+                                                                                   : "Transcription: off. Transcribe the call");
+        }
+        if (tr_rows == 2) {
+            int me = 0;
+            for (int i = 0; i < m->call.n_tr_consent; i++) if (m->call.tr_consent[i] == m->user_id) me = 1;
+            const char *ml = me ? "Stop transcribing me" : "Transcribe me too";
+            yy += bh + OCG_UIS(10);
+            b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(ml, -1), yy + bh);
+            ocg_msgtext_call_button(rt, b, -1, ml, me, 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_TRANSCRIBE_ME, "call.transcribe.me", me ? "Your speech: transcribed. Stop it"
+                                                                                       : "Your speech: not transcribed. Allow it");
+        }
         if (ocg_toasts_toast_floor() > panel.top - OCG_UIS(8)) ocg_toasts_toast_floor_set(panel.top - OCG_UIS(8));
     }
     /* The usual hint, whatever route the audio takes: the route is the call's
@@ -3129,6 +3164,7 @@ void ocg_calls_call_tick(ocg_window *hwnd) {
         }
     }
     if (m) share_tick(hwnd);
+    tr_tick(hwnd, m);
     if (m) cam_tick();
     /* Out of the call, no picture of anyone is kept. */
     if (!ocg_ui_call_here(m) && g_cam_pics_held) cam_pics_clear();
@@ -3556,6 +3592,20 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         call_pick_open(hwnd, c ? c->channel_id : 0, 1, keep, k, 0);
         break;
     }
+    case OCG_CC_TRANSCRIBE: {
+        const oca_model *tm = ocg_ui_model();
+        if (tm && ocg_ui_call_here(tm))
+            oca_client_call_transcribe(ocg_ui_client(), tm->call.call_id, tm->call.tr_on ? OCW_TRANSCRIBE_STOP : OCW_TRANSCRIBE_START);
+        break;
+    }
+    case OCG_CC_TRANSCRIBE_ME: {
+        const oca_model *tm = ocg_ui_model();
+        if (!tm || !ocg_ui_call_here(tm) || !tm->call.tr_on) break;
+        int me = 0;
+        for (int i = 0; i < tm->call.n_tr_consent; i++) if (tm->call.tr_consent[i] == tm->user_id) me = 1;
+        oca_client_call_transcribe(ocg_ui_client(), tm->call.call_id, me ? OCW_TRANSCRIBE_REFUSE : OCW_TRANSCRIBE_ALLOW);
+        break;
+    }
     case OCG_CC_NS:
         ocg_prefs_call_ns_set(!ocg_prefs_call_ns());
         if (g_call_engine) occ_call_engine_set_noise_suppression(g_call_engine, ocg_prefs_call_ns());
@@ -3808,6 +3858,58 @@ void ocg_calls_share_end(int tell) {
 }
 
 /* Once a tick, from ocg_calls_call_tick: what the engine and the daemon say about sharing. */
+/* A call's transcript (REQ-306, CALLS.md §8.5): this device's part in it. Its
+ * speech goes while it consents and not a frame longer; someone else's start
+ * asks it once a run; and each start and stop is said. */
+static ocvo_calltr *g_tr;
+static uint64_t     g_tr_call;
+
+static void tr_send(void *ctx, uint8_t mode, uint64_t ch, uint64_t root, const int16_t *pcm, size_t n) {
+    oca_client_stt_send((oca_client *)ctx, mode, ch, root, pcm, n);
+}
+
+static void tr_heard(void *ctx, const int16_t *frame) { ocvo_calltr_frame(ctx, frame); }
+
+static void tr_stop_local(void) {
+    if (!g_tr) return;
+    if (g_call_engine) occ_call_engine_set_heard(g_call_engine, NULL, NULL);   /* no frame reaches it after */
+    ocvo_calltr_free(g_tr);
+    g_tr = NULL;
+    g_tr_call = 0;
+}
+
+static void tr_tick(ocg_window *hwnd, const oca_model *m) {
+    static int was_on, asked;
+    int in = m && ocg_ui_call_here(m) && ocg_ui_call_client() == ocg_ui_client();
+    int on = in && m->call.tr_on, mine = 0;
+    for (int i = 0; on && i < m->call.n_tr_consent; i++) if (m->call.tr_consent[i] == m->user_id) mine = 1;
+    if (mine && g_call_engine && (!g_tr || g_tr_call != m->call.call_id)) {
+        tr_stop_local();
+        g_tr = ocvo_calltr_new(tr_send, ocg_ui_call_client(), m->call.call_id, m->stt_max_ms);
+        if (g_tr) {
+            g_tr_call = m->call.call_id;
+            occ_call_engine_set_heard(g_call_engine, tr_heard, g_tr);
+        }
+    } else if (!mine && g_tr) {
+        tr_stop_local();
+    }
+    if (on != was_on) {
+        ocg_a11y_announce(on ? "This call is being transcribed" : "Transcription stopped");
+        was_on = on;
+        asked = 0;
+    }
+    if (on && !mine && !asked && m->call.tr_by != m->user_id && !ocg_ui_modal_open()) {
+        asked = 1;
+        const char *bn = oca_model_user_name(m, m->call.tr_by);
+        char body[400];
+        snprintf(body, sizeof body, "%s started transcribing this call. If you allow it, what you say from now on is "
+                 "written down, and the transcript is posted in the call's chat when it stops. Speech of anyone who "
+                 "does not allow it is never sent.", (bn && bn[0]) ? bn : "Someone");
+        ocg_modal_confirm_open(hwnd, OCG_CONF_CALL_TRANSCRIBE, m->call.call_id, "Allow your speech to be transcribed?", body,
+                               "Allow");
+    }
+}
+
 static void share_tick(ocg_window *hwnd) {
     const oca_model *m = ocg_ui_model();
     int in = ocg_ui_call_here(m);

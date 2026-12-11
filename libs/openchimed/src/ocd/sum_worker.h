@@ -70,8 +70,15 @@ typedef struct {
  * whatever the store said. It returns 0, 1 if refused because a message
  * changed meanwhile (the worker builds again), or -1. Runs on the worker's
  * thread. */
+/* A call's transcript to take notes on (CALLS.md §8.5): which call, who told
+ * it, and where the told part starts -- handed back with the notes. */
+typedef struct { uint64_t call_id, by; uint32_t from_ms; } ocd_sum_call;
 typedef struct {
     int  (*store)(void *ctx, const ocd_sum_answer *a, ocd_sum_new *nodes, int n);
+    /* The notes on a call's transcript (ocd_sum_worker_call_notes): one line
+     * each, "- (kind) topic: fact"; NULL when none could be made. NULL: notes
+     * are not taken. Runs on the worker's thread. */
+    void (*call_notes)(void *ctx, const ocd_sum_call *who, const char *notes);
     /* Mark queued request `row` running: 1, or 0 when it is no longer queued
      * (its connection closed). NULL: requests are not taken from the queue. */
     int  (*take)(void *ctx, int64_t row);
@@ -123,6 +130,10 @@ void ocd_sum_worker_stop(ocd_sum_worker *w);
 /* A request was added to the queue (summary_requests, by the writer): the
  * worker takes it next, stopping any idle work in progress to do so. */
 void ocd_sum_worker_wake(ocd_sum_worker *w);
+/* Notes on a call's transcript, `lines` "Name: text" one to a line (copied):
+ * made before any request or idle work, and handed to the sink's call_notes.
+ * Any thread. 0 when queued; -1 when the sink takes no notes, or out of memory. */
+int  ocd_sum_worker_call_notes(ocd_sum_worker *w, const ocd_sum_call *who, const char *lines);
 /* The running request in row `row` was cancelled by its asker: it stops at its
  * next pause (the gate) and nothing of it is answered. Any thread. */
 void ocd_sum_worker_cancel(ocd_sum_worker *w, int64_t row);

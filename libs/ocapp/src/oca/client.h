@@ -706,6 +706,9 @@ void oca_client_call_share(oca_client *c, uint64_t call_id, int on);
  * whose cameras are on (oca_call_view.camera); the media engine sends once it
  * marks this device's. */
 void oca_client_call_camera(oca_client *c, uint64_t call_id, int on);
+/* A call's transcript (REQ-306, CALLS.md §8.5): `action` OCW_TRANSCRIBE_START,
+ * _STOP, _ALLOW or _REFUSE; the state comes back in the model's call.tr_*. */
+void oca_client_call_transcribe(oca_client *c, uint64_t call_id, uint8_t action);
 /* Whose cameras the relay sends this client: every one (`all`), or the `n`
  * users named -- what the call view shows (REQ-160). */
 void oca_client_call_video_sub(oca_client *c, uint64_t call_id, int all, const uint64_t *users, int n);

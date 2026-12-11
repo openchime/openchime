@@ -382,8 +382,13 @@
  * 83: several people share screens at once (REQ-161, CALLS.md §6): CALL_STATE
  * lists every sharer after rec_by, `sharer` the one who began last;
  * CALL_SHARE_SUB (0x0186) chooses whose share the relay sends a viewer; and
- * SHARE_LIMIT (3100) refuses a fifth. Layout change and a new frame. */
-#define OCW_PROTOCOL_VERSION 83u
+ * SHARE_LIMIT (3100) refuses a fifth. Layout change and a new frame.
+ *
+ * 84: CALL_TRANSCRIBE and CALL_TRANSCRIPTION (0x0187, 0x0188), a call's
+ * transcription and who consents to it, and STT_BEGIN's mode
+ * OCW_STT_MODE_CALL, a consenting participant's speech for the call's
+ * transcript (REQ-306). New frames and a new mode. */
+#define OCW_PROTOCOL_VERSION 84u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -940,6 +945,11 @@ typedef enum {
     OCW_MSG_SET_FILE_FOLDER         = 0x0183, /* C->S, make, rename, delete or move one */
     OCW_MSG_FILE_FOLDER_ITEM        = 0x0184, /* C->S, a file put in a folder or taken out */
     OCW_MSG_FILE_FOLDERS            = 0x0185, /* S->C, all my folders, to every connection of mine */
+
+    /* A call's transcript (protocol 84, REQ-306): started, consented to and
+     * stopped by its participants, and its state told to each of them. */
+    OCW_MSG_CALL_TRANSCRIBE         = 0x0187, /* C->S, start, stop, allow or refuse */
+    OCW_MSG_CALL_TRANSCRIPTION      = 0x0188, /* S->C, whether it runs, who started it, who consents */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -2430,6 +2440,17 @@ typedef struct { uint64_t call_id; uint8_t on; } ocw_call_camera;
 /* Whose cameras the relay sends this participant: every one (`all` = 1, and
  * `users` empty), or the `count` named. A join starts at every one. */
 typedef struct { uint64_t call_id; uint8_t all; uint16_t count; const uint64_t *users; } ocw_call_video_sub;
+/* A call's transcript (REQ-306, CALLS.md §8.5): `action` one of these. A start
+ * consents for its sender; anyone in the call may stop it; allowing and
+ * refusing are each participant's own. */
+#define OCW_TRANSCRIBE_STOP   0u
+#define OCW_TRANSCRIBE_START  1u
+#define OCW_TRANSCRIBE_ALLOW  2u
+#define OCW_TRANSCRIBE_REFUSE 3u
+typedef struct { uint64_t call_id; uint8_t action; } ocw_call_transcribe;
+/* Whether it runs, who started it (0 when it does not), and the participants
+ * whose speech is transcribed. */
+typedef struct { uint64_t call_id; uint8_t on; uint64_t by; uint16_t count; const uint64_t *consent; } ocw_call_transcription;
 /* CALL_MEDIA (PROTOCOL.md §5.17): the relay's UDP datagram, carried over the
  * connection instead. Client to server it is {seq, stream, ct} -- no token: the
  * connection is authenticated and in one call -- and server to client
@@ -2694,6 +2715,7 @@ typedef struct { uint64_t connection_id; uint8_t all; } ocw_revoke_connection;
 #define OCW_STT_MODE_TRANSCRIPT 2u /* a video message's transcript: the words come back, nothing is posted */
 /* A video message's transcript: lines of "<start ms>\t<text>", at most this. */
 #define OCW_TRANSCRIPT_MAX  65535u
+#define OCW_STT_MODE_CALL   3u   /* a call's transcript: `channel_id` names the call (protocol 84) */
 typedef struct { ocw_slice model_version; ocw_slice lang; uint32_t max_segment_ms; } ocw_stt_info;
 typedef struct { uint32_t segment_id; uint8_t mode; uint64_t channel_id; uint64_t thread_root;
                  uint8_t idem[OCW_IDEM_SIZE]; uint32_t sample_count; } ocw_stt_begin;
@@ -3181,6 +3203,8 @@ ocw_result ocw_encode_call_media_down(ocw_wbuf *w, uint16_t version, const ocw_c
 ocw_result ocw_encode_call_camera(ocw_wbuf *w, uint16_t version, const ocw_call_camera *m);
 ocw_result ocw_encode_call_video_sub(ocw_wbuf *w, uint16_t version, const ocw_call_video_sub *m);
 ocw_result ocw_encode_call_share_sub(ocw_wbuf *w, uint16_t version, const ocw_call_share_sub *m);
+ocw_result ocw_encode_call_transcribe(ocw_wbuf *w, uint16_t version, const ocw_call_transcribe *m);
+ocw_result ocw_encode_call_transcription(ocw_wbuf *w, uint16_t version, const ocw_call_transcription *m);
 ocw_result ocw_encode_upload_begin(ocw_wbuf *w, uint16_t version, const ocw_upload_begin *m);
 ocw_result ocw_encode_upload_ready(ocw_wbuf *w, uint16_t version, const ocw_upload_ready *m);
 ocw_result ocw_encode_upload_chunk(ocw_wbuf *w, uint16_t version, const ocw_upload_chunk *m);
@@ -3476,6 +3500,8 @@ ocw_result ocw_decode_call_camera(ocw_rbuf *p, ocw_call_camera *m);
 /* `users` has room for `cap`; more is malformed. */
 ocw_result ocw_decode_call_video_sub(ocw_rbuf *p, ocw_call_video_sub *m, uint64_t *users, uint16_t cap);
 ocw_result ocw_decode_call_share_sub(ocw_rbuf *p, ocw_call_share_sub *m);
+ocw_result ocw_decode_call_transcribe(ocw_rbuf *p, ocw_call_transcribe *m);
+ocw_result ocw_decode_call_transcription(ocw_rbuf *p, ocw_call_transcription *m, uint64_t *consent, uint16_t cap);
 ocw_result ocw_decode_upload_begin(ocw_rbuf *p, ocw_upload_begin *m);
 ocw_result ocw_decode_upload_ready(ocw_rbuf *p, ocw_upload_ready *m);
 ocw_result ocw_decode_upload_chunk(ocw_rbuf *p, ocw_upload_chunk *m);

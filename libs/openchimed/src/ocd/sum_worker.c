@@ -72,6 +72,8 @@ typedef struct {
 } ref;
 
 typedef struct { int64_t channel, at; } change;
+/* A call's transcript waiting for its notes. */
+typedef struct call_notes { ocd_sum_call who; char *lines; struct call_notes *next; } call_notes;
 typedef struct { int64_t channel, start, end; int tz; } period_key;
 typedef struct { int64_t channel, cursor, first; } backfill;
 
@@ -100,6 +102,7 @@ struct ocd_sum_worker {
     uint64_t          last_used;
     int               idle_left, ready, threaded;
     uint32_t          wakes;          /* wakes not yet looked at, each counted as work (harness.h); under mu */
+    call_notes       *notes;          /* transcripts waiting for notes, oldest first; under mu */
 };
 
 static ocd_sum_worker *g_worker;
@@ -1459,9 +1462,92 @@ int ocd_sum_worker_step(ocd_sum_worker *w, uint64_t now_ms) {
     return rc;
 }
 
+/* Notes on a call's transcript: its lines as the model reads messages, cut
+ * where a prompt is full, each part's notes read back as "(kind) topic: fact".
+ * The notes (heap), or NULL. */
+static char *call_notes_make(ocd_sum_worker *w, const char *text) {
+    build b;
+    build_init(&b, &w->cfg, w->db, w->version, &w->engine, &w->gate, &w->stopping, NULL, 0);
+    snprintf(b.where, sizeof b.where, "a call");
+    ocd_sum_buf out = {0};
+    ocd_sum_lines l = {0};
+    int ok = 1, made = 0;
+    const char *p = text;
+    while (ok && *p) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n) {
+            char *line = strndup(p, n);
+            int64_t ref = l.n + 1;
+            ok = line && ocd_sum_lines_add(&l, line, 0, NULL, &ref, 1) == 0;
+            free(line);
+        }
+        p += n + (e ? 1 : 0);
+        /* Full, or at the end: this part's notes. */
+        if (ok && l.n && (!*p || ocd_sum_lines_tokens(&l) >= w->cfg.threshold)) {
+            uint32_t tokens = 0, cpu = 0;
+            char *body = take_notes(&b, "call notes", "A call's transcript, one line for each thing a person said.", &l,
+                                    &tokens, &cpu);
+            ocd_sum_lines nl = {0};
+            if (body && ocd_sum_notes_lines(body, NULL, &nl) == 0) {
+                for (int i = 0; i < nl.n; i++) {
+                    ocd_sum_buf_puts(&out, "- ");
+                    ocd_sum_buf_puts(&out, nl.v[i].text);
+                    ocd_sum_buf_puts(&out, "\n");
+                    made++;
+                }
+            } else if (!body) {
+                fprintf(stderr, "summary: a call's notes could not be made: %s\n", b.err);
+                ok = 0;
+            }
+            ocd_sum_lines_free(&nl);
+            free(body);
+            ocd_sum_lines_free(&l);
+            memset(&l, 0, sizeof l);
+        }
+    }
+    ocd_sum_lines_free(&l);
+    build_done(&b);
+    if (!ok || !made || out.oom) { ocd_sum_buf_free(&out); return NULL; }
+    while (out.n && out.p[out.n - 1] == '\n') out.p[--out.n] = '\0';
+    return out.p;
+}
+
+int ocd_sum_worker_call_notes(ocd_sum_worker *w, const ocd_sum_call *who, const char *lines) {
+    if (!w || !w->cfg.sink.call_notes || !who || !lines) return -1;
+    call_notes *n = calloc(1, sizeof *n);
+    if (!n || !(n->lines = strdup(lines))) { free(n); return -1; }
+    n->who = *who;
+    pthread_mutex_lock(&w->mu);
+    call_notes **pp = &w->notes;
+    while (*pp) pp = &(*pp)->next;
+    *pp = n;
+    pthread_mutex_unlock(&w->mu);
+    ocd_sum_worker_wake(w);
+    return 0;
+}
+
 static int step(ocd_sum_worker *w, uint64_t now_ms) {
     if (!w || w->stopping) return 0;
     char err[600];
+    /* A call's notes first: its transcript waits on them to be told. */
+    pthread_mutex_lock(&w->mu);
+    call_notes *cn = w->notes;
+    if (cn) w->notes = cn->next;
+    pthread_mutex_unlock(&w->mu);
+    if (cn) {
+        uint64_t t0 = mono_ms();
+        char *notes = call_notes_make(w, cn->lines);
+        fprintf(stderr, "summary: a call's notes %s after %llus\n", notes ? "made" : "not made",
+                (unsigned long long)((mono_ms() - t0) / 1000));
+        w->cfg.sink.call_notes(w->cfg.sink.ctx, &cn->who, notes);
+        free(notes);
+        free(cn->lines);
+        free(cn);
+        w->last_used = mono_ms();
+        __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);   /* look again: more may wait */
+        return 1;
+    }
     pthread_mutex_lock(&w->mu);
     if (w->n_changes) w->idle_left = 1;
     pthread_mutex_unlock(&w->mu);
@@ -1590,6 +1676,14 @@ void ocd_sum_worker_stop(ocd_sum_worker *w) {
     free(w->changes);
     free(w->asked);
     free(w->fill);
+    /* Transcripts still waiting are told without notes. */
+    while (w->notes) {
+        call_notes *n = w->notes;
+        w->notes = n->next;
+        if (w->cfg.sink.call_notes) w->cfg.sink.call_notes(w->cfg.sink.ctx, &n->who, NULL);
+        free(n->lines);
+        free(n);
+    }
     free(w);
 }
 

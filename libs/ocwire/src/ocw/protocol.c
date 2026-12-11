@@ -2728,6 +2728,22 @@ ocw_result ocw_encode_call_video_sub(ocw_wbuf *w, uint16_t version, const ocw_ca
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_call_transcribe(ocw_wbuf *w, uint16_t version, const ocw_call_transcribe *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CALL_TRANSCRIBE);
+    ocw_w_u64(w, m->call_id);
+    ocw_w_u8(w, m->action);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_call_transcription(ocw_wbuf *w, uint16_t version, const ocw_call_transcription *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CALL_TRANSCRIPTION);
+    ocw_w_u64(w, m->call_id);
+    ocw_w_u8(w, m->on);
+    ocw_w_u64(w, m->by);
+    w_u64s(w, m->count, m->consent);
+    return frame_end(w, off);
+}
+
 ocw_result ocw_decode_call_start(ocw_rbuf *p, ocw_call_start *m, uint64_t *invite, uint16_t cap) {
     m->from_channel = ocw_r_u64(p);
     m->from_thread = ocw_r_u64(p);
@@ -3034,6 +3050,22 @@ ocw_result ocw_decode_call_video_sub(ocw_rbuf *p, ocw_call_video_sub *m, uint64_
     m->count = 0;
     m->users = users;
     r_u64s(p, &m->count, users, cap);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_call_transcribe(ocw_rbuf *p, ocw_call_transcribe *m) {
+    m->call_id = ocw_r_u64(p);
+    m->action = ocw_r_u8(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_call_transcription(ocw_rbuf *p, ocw_call_transcription *m, uint64_t *consent, uint16_t cap) {
+    m->call_id = ocw_r_u64(p);
+    m->on = ocw_r_u8(p);
+    m->by = ocw_r_u64(p);
+    m->count = 0;
+    m->consent = consent;
+    r_u64s(p, &m->count, consent, cap);
     return r_done(p);
 }
 

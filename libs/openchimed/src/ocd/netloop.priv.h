@@ -417,6 +417,8 @@ typedef struct stt_pend {
     char           **names;        /* the conversation's members, for mentions */
     size_t           n_names;
     char            *text;         /* STT_AT_POST: the words being posted */
+    uint64_t         user_id;      /* OCW_STT_MODE_CALL: the speaker, and when */
+    uint64_t         heard_ms;     /* the segment ended (its last chunk came) */
     int              stage;
     struct stt_pend *next;
 } stt_pend;
@@ -484,6 +486,18 @@ typedef struct {
     uint64_t  rec_id;              /* ...the recording's row */
     uint64_t  rec_by;              /* who started it */
     int       rec_pending;         /* a start asked for, its row not yet made */
+    /* Its transcript (REQ-306, CALLS.md §8.5): whether a run is on, and stopping
+     * while what was said before the stop is still being heard; who started
+     * it; who consents, whose speech alone is taken; every line heard in the
+     * call (heap; the store is replaced with all of them at each run's end);
+     * and where this run began, by line and by ms into the call. */
+    uint8_t   tr_on, tr_stopping;
+    uint64_t  tr_by;
+    uint64_t  tr_consent[OCW_MAX_CALL_PARTICIPANTS];
+    int       tr_n_consent;
+    ocd_transcript_line *tr_lines;
+    size_t    tr_n, tr_cap, tr_run_first;
+    uint32_t  tr_from_ms;
 } call_t;
 
 /* A creation waiting on its endpoint check: what the writer checked, and who
@@ -848,6 +862,16 @@ int ocd_nl_frame_call_key(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, cons
 int ocd_nl_frame_call_leave(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_media(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_record(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_call_transcribe(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* A call's transcript (CALLS.md §8.5): whether `user_id` on `conn_id` may send
+ * speech for call `call_id` now; a line heard for it; and a segment of it
+ * that will never be heard (its connection went), after which a stopping run
+ * may be told. */
+int  ocd_nl_call_tr_may_send(uint64_t conn_id, uint64_t user_id, uint64_t call_id);
+void ocd_nl_call_tr_heard(uint64_t call_id, uint64_t speaker, uint64_t heard_ms, size_t samples, const char *text);
+void ocd_nl_call_tr_settle(uint64_t call_id);
+/* Segments of call `call_id` still on their way to words. */
+size_t ocd_nl_stt_for_call(uint64_t call_id);
 int ocd_nl_frame_call_share(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_start(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_start_2(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -1203,6 +1227,7 @@ void ocd_nl_result_read_cursor(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
 void ocd_nl_result_read_receipts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_rec_people(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_recording_done(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_transcript_lines(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_recording_started(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_recordings_pending(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_reminder_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

@@ -538,7 +538,14 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        OCD_JOB_LIST_FILE_FOLDERS = 308, OCD_JOB_SET_FILE_FOLDER = 309, OCD_JOB_FILE_FOLDER_ITEM = 310,
        /* SCIM provisioning (scim.h, AUTH.md §8.14): one request, its route and
         * what its body says in `scim` (heap); answered OCD_RES_SCIM. */
-       OCD_JOB_SCIM = 311 };
+       OCD_JOB_SCIM = 311,
+       /* A call's transcript told (REQ-306, CALLS.md §8.5): its lines from
+        * tr_from (ms into the call) on, as "Name: text", answered
+        * OCD_RES_TRANSCRIPT_LINES for the summary worker's notes when
+        * tr_want_notes; else posted in the call's chat as user_id, with
+        * tr_notes (heap, may be NULL) above them, answered
+        * OCD_RES_TRANSCRIPT_POSTED. Nothing when there are no lines. Write. */
+       OCD_JOB_TRANSCRIPT_POST = 320 };
 
 /* A SCIM request as the net loop parsed it. */
 typedef struct { ocd_scim_route route; ocd_scim_user user; } ocd_scim_job;
@@ -1020,6 +1027,11 @@ typedef struct ocd_job {
     char          *tr_lang;
     struct ocd_transcript_line *tr_lines;
     size_t         n_tr_lines;
+    /* TRANSCRIPT_POST: where the told part starts, whether notes are wanted
+     * first, and the notes (heap). */
+    uint32_t       tr_from;
+    uint8_t        tr_want_notes;
+    char          *tr_notes;
     /* ALERT_* (REQ-263): heap strings; the entry acknowledged. */
     char          *alert_key, *alert_message;
     uint64_t       alert_id;
@@ -1338,7 +1350,11 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        /* A SCIM answer: scim_status and the JSON in body; with scim_fanout, an
         * account deactivated or brought back, as USER_UPDATED (user_id, role,
         * disabled), for its connections and every roster. */
-       OCD_RES_SCIM = 191 };
+       OCD_RES_SCIM = 191,
+       /* TRANSCRIPT_POST: the lines for notes (body, NUL-terminated; call_id,
+        * author_id the poster, tr_from); the message posted, as
+        * RECORDING_DONE's. */
+       OCD_RES_TRANSCRIPT_LINES = 200, OCD_RES_TRANSCRIPT_POSTED = 201 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2169,6 +2185,7 @@ typedef struct ocd_dbres {
     uint8_t                 call_key[OCW_CALL_DEVICE_KEY_LEN];
     uint8_t                 call_codecs;
     uint64_t                call_id;         /* OCD_RES_CALL_STARTED, OCD_RES_CALL_EVENT */
+    uint32_t                tr_from;         /* OCD_RES_TRANSCRIPT_LINES: where the told part starts */
     char                   *call_subject;    /* OCD_RES_CALL_STARTED: the subject, heap */
     uint8_t                *frame;           /* OCD_RES_CALL_FRAME: the encoded answer, heap */
     size_t                  frame_len;
@@ -2559,9 +2576,15 @@ void       ocd_dbres_free(ocd_dbres *r);
 
 /* The daemon's transcript function (CALLS.md §1): store the transcript of call
  * `call_id`, replacing any it had -- its language (NULL for none) and `n`
- * lines, copied -- searchable by the call's people. What makes transcripts
- * calls it; nothing does yet. Returns 0 when queued for the writer. */
+ * lines, copied -- searchable by the call's people. A transcribed call's run
+ * calls it as it stops (CALLS.md §8.5). Returns 0 when queued for the writer. */
 int ocd_dbwriter_call_transcript(ocd_dbwriter *w, uint64_t call_id, const char *language,
                                 const ocd_transcript_line *lines, size_t n);
+
+/* A call's transcript told from `from_ms` on (CALLS.md §8.5): its lines for
+ * notes first when `want_notes`, else posted in the call's chat as `by` with
+ * `notes` (copied; NULL for none). Any thread. 0 when queued. */
+int ocd_dbwriter_transcript_post(ocd_dbwriter *w, uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                const char *notes);
 
 #endif /* OCD_DBWRITER_H */

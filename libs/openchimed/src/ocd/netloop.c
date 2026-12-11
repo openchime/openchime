@@ -1217,7 +1217,8 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
              hdr.msg_type == OCW_MSG_CALL_INVITE || hdr.msg_type == OCW_MSG_CALL_SUBJECT ||
              hdr.msg_type == OCW_MSG_CALL_RECORD ||
              hdr.msg_type == OCW_MSG_CALL_SHARE || hdr.msg_type == OCW_MSG_CALL_KEY ||
-             hdr.msg_type == OCW_MSG_CALL_CAMERA || hdr.msg_type == OCW_MSG_CALL_VIDEO_SUB) &&
+             hdr.msg_type == OCW_MSG_CALL_CAMERA || hdr.msg_type == OCW_MSG_CALL_VIDEO_SUB ||
+             hdr.msg_type == OCW_MSG_CALL_TRANSCRIBE) &&
             !ocd_nl_win_ok(&c->call_rl, CALL_RATE_MAX, CALL_RATE_MS)) {
             int rc = ocd_nl_frame_call_start(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1290,6 +1291,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if (hdr.msg_type == OCW_MSG_CALL_VIDEO_SUB) {
             int rc = ocd_nl_frame_call_video_sub(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_CALL_TRANSCRIBE) {
+            int rc = ocd_nl_frame_call_transcribe(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
@@ -1921,7 +1927,11 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         ocd_nl_result_recordings_pending(ep, conns, dbw, r);
         break;
     case OCD_RES_RECORDING_DONE:
+    case OCD_RES_TRANSCRIPT_POSTED:
         ocd_nl_result_recording_done(ep, conns, dbw, r);
+        break;
+    case OCD_RES_TRANSCRIPT_LINES:
+        ocd_nl_result_transcript_lines(ep, conns, dbw, r);
         break;
     case OCD_RES_CALL_FRAME:
         ocd_nl_result_call_frame(ep, conns, dbw, r);
@@ -2067,7 +2077,11 @@ void ocd_nl_loop_state_free(conn **conns) {
     free(ocd_nl_enc); ocd_nl_enc = NULL;
     free(ocd_nl_enc_participant); ocd_nl_enc_participant = NULL;
     /* A call still open when the loop stops: its invitees go with it. */
-    for (int i = 0; ocd_nl_calls && i < MAX_CALLS; i++) free(ocd_nl_calls[i].invitees);
+    for (int i = 0; ocd_nl_calls && i < MAX_CALLS; i++) {
+        free(ocd_nl_calls[i].invitees);
+        for (size_t k = 0; k < ocd_nl_calls[i].tr_n; k++) free(ocd_nl_calls[i].tr_lines[k].text);
+        free(ocd_nl_calls[i].tr_lines);
+    }
     free(ocd_nl_calls); ocd_nl_calls = NULL;
     if (ocd_nl_pdms) { for (int i = 0; i < PDM_MAX; i++) if (ocd_nl_pdms[i].id) ocd_nl_pdm_free(&ocd_nl_pdms[i]); }
     free(ocd_nl_pdms); ocd_nl_pdms = NULL;

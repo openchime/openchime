@@ -1844,6 +1844,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 81);
     CHECK(OCW_PROTOCOL_VERSION >= 82);
     CHECK(OCW_PROTOCOL_VERSION >= 83);
+    CHECK(OCW_PROTOCOL_VERSION >= 84);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -2440,6 +2441,28 @@ static void test_call_frames(void) {
         ocw_call_key_for out;
         CHECK(ocw_decode_call_key_for(&p, &out) == OCW_OK && out.sender == 10 && out.epoch == 6);
         CHECK(out.call_id == 99 && out.sealed.len == OCW_CALL_SEALED_LEN && out.sealed.ptr[5] == 9);
+    }
+    {
+        ocw_call_transcribe in = { 9, OCW_TRANSCRIBE_ALLOW };
+        ROUNDTRIP(ocw_encode_call_transcribe(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_TRANSCRIBE, h, p);
+        ocw_call_transcribe out;
+        CHECK(ocw_decode_call_transcribe(&p, &out) == OCW_OK && out.call_id == 9 && out.action == OCW_TRANSCRIBE_ALLOW);
+    }
+    {
+        uint64_t who[3] = { 4, 5, 6 }, got[3];
+        ocw_call_transcription in = { 9, 1, 4, 3, who };
+        ROUNDTRIP(ocw_encode_call_transcription(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_TRANSCRIPTION, h, p);
+        ocw_call_transcription out;
+        CHECK(ocw_decode_call_transcription(&p, &out, got, 3) == OCW_OK && out.call_id == 9 && out.on == 1 && out.by == 4 &&
+              out.count == 3 && got[0] == 4 && got[2] == 6);
+    }
+    {
+        /* More consenting than the reader holds is malformed. */
+        uint64_t who[3] = { 4, 5, 6 }, got[2];
+        ocw_call_transcription in = { 9, 1, 4, 3, who };
+        ROUNDTRIP(ocw_encode_call_transcription(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_TRANSCRIPTION, h, p);
+        ocw_call_transcription out;
+        CHECK(ocw_decode_call_transcription(&p, &out, got, 2) != OCW_OK);
     }
     {
         ocw_call_share in = { 7, 1 };

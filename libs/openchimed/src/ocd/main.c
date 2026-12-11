@@ -508,6 +508,11 @@ static int sum_sink_take(void *ctx, int64_t row) {
     return ocd_dbwriter_sum_take(((sum_up *)ctx)->db, row);
 }
 
+/* A call's notes made (or not): its transcript told with them. */
+static void sum_sink_call_notes(void *ctx, const ocd_sum_call *who, const char *notes) {
+    ocd_dbwriter_transcript_post(((sum_up *)ctx)->db, who->call_id, who->by, who->from_ms, 0, notes);
+}
+
 static int sum_net_bytes(uint64_t *bytes) {
     ocd_netloop_stats st;
     ocd_netloop_stats_get(&st);
@@ -547,6 +552,7 @@ static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
     cfg.engine = e;
     cfg.sink.store = sum_sink_store;
     cfg.sink.take = sum_sink_take;
+    cfg.sink.call_notes = sum_sink_call_notes;
     cfg.sink.ctx = u;
     cfg.background = 1;
     cfg.probe = sum_probe();

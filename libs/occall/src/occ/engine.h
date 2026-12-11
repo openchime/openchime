@@ -64,6 +64,13 @@ int     occ_call_engine_react(occ_call_engine *e, int index);
 int     occ_call_engine_react_self(occ_call_engine *e);
 int64_t occ_call_engine_hand_at(const occ_call_engine *e);
 void  occ_call_engine_set_mute(occ_call_engine *e, int muted);
+/* What this device's microphone gives the call, for its transcript (CALLS.md
+ * §9): each 20 ms frame (OCM_VOICE_FRAME samples at 16 kHz) after the echo
+ * canceller and noise suppression, or NULL for one the call does not send
+ * (muted). Called on the capture thread; `fn` NULL stops it, and once this
+ * returns no call to the one before is in progress. */
+typedef void (*occ_heard_fn)(void *ctx, const int16_t *frame);
+void  occ_call_engine_set_heard(occ_call_engine *e, occ_heard_fn fn, void *ctx);
 int   occ_call_engine_muted(const occ_call_engine *e);
 void  occ_call_engine_set_ptt(occ_call_engine *e, int held);
 /* The recording gate (CALLS.md §8). A device that comes into a call already

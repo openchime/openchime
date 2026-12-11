@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 83** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 84** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 84 added `CALL_TRANSCRIBE` and `CALL_TRANSCRIPTION`, a call's transcript, and
+> `STT_BEGIN`'s mode `3`, a consenting participant's speech for it (REQ-306,
+> §5.17). Version
 > 83 let several people share screens at once: `CALL_STATE` lists every sharer
 > after `rec_by`, `CALL_SHARE_SUB` chooses whose share a viewer is sent, and
 > `SHARE_LIMIT` refuses a fifth (REQ-161). Version
@@ -2252,6 +2255,10 @@ input is not offered, which is the `stt` capability's to say.
    to talk, `1` free talk, `2` a video message's transcript (protocol 82,
    [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b: the words come back as in push to talk and nothing is
    posted); `thread_root` `0` for the channel itself. In free talk the
+   to talk, `1` free talk, `3` a call's transcript (protocol 84: `channel_id` is the
+   call's id, and only a participant consenting to its transcript may send one,
+   else `ERROR FORBIDDEN`; the words come back as push to talk's do); `thread_root`
+   `0` for the channel itself. In free talk the
    target is checked with the post access `SEND` uses once `STT_END` arrives, before
    recognition; `STT_BEGIN` itself checks no access.
    16 kHz mono signed 16-bit little-endian PCM follows.
@@ -4029,6 +4036,17 @@ timeline. Not a participant: `ERROR NOT_IN_CALL`.
 or every one with `0`, where a participant starts, and starts again on a
 rejoin. A client sends the share it shows ([CALLS.md](./CALLS.md) §6). Not a participant:
 `ERROR NOT_IN_CALL`.
+**`CALL_TRANSCRIBE` (C → S), `0x0187`** `{ call_id: u64, action: u8 }` (protocol
+56) — a call's transcript (REQ-306, [CALLS.md](./CALLS.md) §8.5): `action` `1` starts
+it, consenting for the sender; `0` stops it for everyone; `2` allows the sender's own
+speech to be taken; `3` refuses it. A start where voice input is off is refused
+`STT_UNAVAILABLE`; in an encrypted conversation's call, `FORBIDDEN`. Not a
+participant: `ERROR NOT_IN_CALL`.
+
+**`CALL_TRANSCRIPTION` (S → C), `0x0188`** `{ call_id: u64, on: u8, by: u64, n: u16,
+n × { user_id: u64 } }` (protocol 84) — whether the call is transcribed, who started
+it, and whose speech is taken; to every participant on each change, to a joiner
+while it is on, and once with `on = 0` when it stops.
 
 **`CALL_VIDEO_SUB` (C → S), `0x00AD`** `{ call_id: u64, all: u8, n: u16,
 n × { user_id: u64 } }` — whose cameras the relay sends this participant: every
@@ -4715,6 +4733,8 @@ message type takes a value this table does not hold.
 | `0x00AC` | `CALL_CAMERA` | C → S | turn this participant's camera on or off in the call (REQ-160) |
 | `0x00AD` | `CALL_VIDEO_SUB` | C → S | whose cameras the relay sends this participant (REQ-160) |
 | `0x0186` | `CALL_SHARE_SUB` | C → S | whose shared screen the relay sends this participant (REQ-161) |
+| `0x0187` | `CALL_TRANSCRIBE` | C → S | start, stop, allow or refuse a call's transcript (REQ-306) |
+| `0x0188` | `CALL_TRANSCRIPTION` | S → C | whether a call is transcribed, by whom, and whose speech is taken (REQ-306) |
 | `0x00AE` | `CALL_START` | C → S | start a call with a subject and invitees, from a conversation or none, and join it ([CALLS.md](./CALLS.md) §1) |
 | `0x00AF` | `CALL_SUBJECT` | C → S | rename the call ([CALLS.md](./CALLS.md) §1) |
 | `0x00B0` | `REGISTER_DEVICE_TOKEN` | C → S | register a mobile push token (REQ-132) |

@@ -87,6 +87,8 @@ enum { OCG_CC_MUTE = 2100, OCG_CC_LEAVE, OCG_CC_END, OCG_CC_JOIN, OCG_CC_DECLINE
        OCG_CC_SHARE_DRAW,
        /* Several sharing (REQ-161): show one of the others' screens. */
        OCG_CC_SHAREPICK0, OCG_CC_SHAREPICK_LAST = OCG_CC_SHAREPICK0 + 3,
+       /* A call's transcript (REQ-306): start or stop it; allow or refuse your own speech. */
+       OCG_CC_TRANSCRIBE, OCG_CC_TRANSCRIBE_ME,
        OCG_CC_LAST = 2549 };
 /* Signals in a call (CALLS.md §5.8): Raise hand, the React menu, Be right back,
  * and the six reactions; routed to the call view as its other commands are. */

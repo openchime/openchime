@@ -3,6 +3,7 @@
  * its own act, driven frame by frame with a fake engine and a fake clock. */
 
 #include "oca/callsig.h"
+#include "oca/model.h"
 #include "check.h"
 
 #include <stdlib.h>
@@ -390,12 +391,49 @@ static void test_share_watch(void) {
     oca_callsig_destroy(&cs);
 }
 
+/* A call's transcript (REQ-306, CALLS.md §8.5): the command goes out as
+ * CALL_TRANSCRIBE; CALL_TRANSCRIPTION becomes the model's call.tr_*, for the
+ * call this client is in only, and leaving forgets it. */
+static void test_transcription(void) {
+    oca_queue q; oca_queue_init(&q);
+    oca_callsig cs;
+    setup(&cs, &q, 1000);
+    oca_model m; oca_model_init(&m);
+    oca_ev *je = oca_ev_new(OCA_EV_CALL_JOINED);
+    if (je && (je->call = calloc(1, sizeof *je->call))) { je->call->call_id = CALL; oca_model_apply(&m, je); }
+    oca_ev_free(je);
+    { oca_cmd c; memset(&c, 0, sizeof c); c.type = OCA_CMD_CALL_TRANSCRIBE; c.call_id = CALL; c.op = OCW_TRANSCRIBE_START;
+      CHECK(oca_callsig_command(&cs, &c, NULL, NULL, fake_write, NULL, &q) == 0); }
+    CHECK(g_sent[OCW_MSG_CALL_TRANSCRIBE] == 1);
+    uint64_t who[2] = { ME, BOB };
+    for (int other = 0; other < 2; other++) {
+        ocw_call_transcription t = other ? (ocw_call_transcription){ CALL + 1, 0, 0, 0, who }
+                                         : (ocw_call_transcription){ CALL, 1, ME, 2, who };
+        uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_call_transcription(&w, OCW_PROTOCOL_VERSION, &t) == OCW_OK);
+        feed(&cs, &q, buf, w.len);
+        oca_ev *e;
+        while ((e = oca_queue_try_pop(&q)) != NULL) { oca_model_apply(&m, e); oca_ev_free(e); }
+        if (other) CHECK(m.call.tr_on == 1 && m.call.n_tr_consent == 2);      /* another call's: not this one's */
+        else CHECK(m.call.tr_on == 1 && m.call.tr_by == ME && m.call.n_tr_consent == 2 && m.call.tr_consent[1] == BOB);
+    }
+    oca_ev *le = oca_ev_new(OCA_EV_CALL_LEFT);
+    if (le) { le->call_id = CALL; oca_model_apply(&m, le); }
+    oca_ev_free(le);
+    CHECK(m.call.tr_on == 0 && m.call.n_tr_consent == 0);
+    oca_model_free(&m);
+    oca_callsig_destroy(&cs);
+    drain(&q);
+    oca_queue_destroy(&q);
+}
+
 int run_callsig_tests(void) {
     printf("test_callsig: getting back into a call -- after a reconnect, a sweep or a moved path; "
            "given up when the call is over, unreported or refused; a full call and a failing path tried again "
            "on a backoff with no overall limit; the camera restored; not after a leave, a quit or a move to another device\n");
     test_reconnect();
     test_in_session();
+    test_transcription();
     test_backoff();
     test_share_watch();
     return failures;

@@ -230,6 +230,10 @@ struct occ_call_engine {
 
     /* The newest decoded frame of someone else's share, for the frontend. */
     ocs_mutex  view_mu;
+    /* heard_mu: the transcript's tap on the microphone (occ_call_engine_set_heard). */
+    ocs_mutex  heard_mu;
+    occ_heard_fn heard;
+    void      *heard_ctx;
     ocm_frame    view;
     uint32_t    view_seq, view_frame_no;
 
@@ -710,6 +714,10 @@ static void *capture_main(void *arg) {
         atomic_store(&e->mic_frame, f);
         int open = (!atomic_load(&e->muted) || atomic_load(&e->ptt)) && !atomic_load(&e->rec_gate);
         atomic_store(&e->speaking, open && lvl > SPEAK_LEVEL);
+        /* The transcript hears what the call sends, and nothing while muted. */
+        ocs_mutex_lock(&e->heard_mu);
+        if (e->heard) e->heard(e->heard_ctx, open ? frame : NULL);
+        ocs_mutex_unlock(&e->heard_mu);
         if (!open) {
             int64_t t = now_ms();
             if (t - last_state >= 1000) {
@@ -1712,6 +1720,7 @@ occ_call_engine *occ_call_engine_new(const occ_call_engine_opts *o) {
     ocs_mutex_init(&e->mu);
     ocs_mutex_init(&e->share_mu);
     ocs_mutex_init(&e->view_mu);
+    ocs_mutex_init(&e->heard_mu);
     occ_share_rx_init(&e->srx, 0);
     occ_strokes_clear(&e->strokes);
     e->draw_allowed = 1;
@@ -1720,6 +1729,7 @@ occ_call_engine *occ_call_engine_new(const occ_call_engine_opts *o) {
     if (occ_share_tx_init(&e->stx, 0) != 0 || occ_share_tx_init_camera(&e->ctx, 0) != 0) {
         occ_share_tx_free(&e->stx);
         ocs_mutex_destroy(&e->view_mu); ocs_mutex_destroy(&e->share_mu); ocs_mutex_destroy(&e->mu);
+        ocs_mutex_destroy(&e->heard_mu);
         free(e);
         return NULL;
     }
@@ -1738,6 +1748,7 @@ void occ_call_engine_free(occ_call_engine *e) {
     ocv_frame_free(&e->self_view);
     for (int i = 0; i < MAX_PEERS; i++) ocv_frame_free(&e->cam_view[i].f);
     ocs_mutex_destroy(&e->view_mu);
+    ocs_mutex_destroy(&e->heard_mu);
     ocs_mutex_destroy(&e->share_mu);
     ocs_mutex_destroy(&e->mu);
     free(e);
@@ -1855,6 +1866,14 @@ int occ_call_engine_camera_frame(occ_call_engine *e, uint64_t user, ocm_frame *d
     }
     ocs_mutex_unlock(&e->view_mu);
     return rc;
+}
+
+void occ_call_engine_set_heard(occ_call_engine *e, occ_heard_fn fn, void *ctx) {
+    if (!e) return;
+    ocs_mutex_lock(&e->heard_mu);
+    e->heard = fn;
+    e->heard_ctx = ctx;
+    ocs_mutex_unlock(&e->heard_mu);
 }
 
 void occ_call_engine_set_mute(occ_call_engine *e, int muted) { atomic_store(&e->muted, muted ? 1 : 0); }

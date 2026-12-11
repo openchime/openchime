@@ -2845,6 +2845,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_STT_ERROR:
         m->stt_answered++;
         if (e->op == OCW_STT_MODE_TRANSCRIPT) { vm_stt_put(m, e->count, ""); break; }   /* answered, with nothing */
+        /* A call's transcript says nothing to the composer: its own view does. */
+        if (e->op == OCW_STT_MODE_CALL) break;
         m->stt_error_code = (uint16_t)e->size;
         m->stt_error_seq++;
         break;
@@ -4307,6 +4309,13 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         memcpy(m->call.away, e->call->away, e->call->n_parts * sizeof e->call->away[0]);
         memcpy(m->call.camera, e->call->camera, e->call->n_parts * sizeof e->call->camera[0]);
         memcpy(m->call.recorder, e->call->recorder, e->call->n_parts * sizeof e->call->recorder[0]);
+        break;
+    case OCA_EV_CALL_TRANSCRIPTION:
+        if (!e->call || !m->in_call || e->call->call_id != m->call.call_id) break;
+        m->call.tr_on = e->call->tr_on;
+        m->call.tr_by = e->call->tr_by;
+        m->call.n_tr_consent = e->call->n_tr_consent;
+        memcpy(m->call.tr_consent, e->call->tr_consent, e->call->n_tr_consent * sizeof e->call->tr_consent[0]);
         break;
     case OCA_EV_CALL_LEFT:
         if ((m->in_call || m->call_rejoining) && m->call.call_id == e->call_id) {

@@ -2343,8 +2343,8 @@ nothing else's; what is kept is what happened.
   it.
 - **`call_transcripts`** and **`call_transcript_lines`** — at most one transcript a
   call: lines of speaker, start and end (milliseconds from the call's start) and
-  text, indexed by `call_transcripts_fts` for search. Nothing makes a transcript
-  yet; the daemon's transcript function stores one.
+  text, indexed by `call_transcripts_fts` for search. A transcribed call's lines
+  are stored here whenever a run of it stops ([CALLS.md](./CALLS.md) §8.5).
 - **`channels.call_id`** — the call's chat is a conversation the call owns: a
   `kind='dm'` channel with no `dm_key`, marked with its call (at most one per
   call), its members the call's invitees. Messaging, history, files and search

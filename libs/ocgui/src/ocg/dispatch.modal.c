@@ -63,6 +63,12 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     case OCG_CONF_WEBHOOK_DELETE: oca_client_delete_webhook(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_CALL_START: ocg_calls_call_start_confirmed(hwnd, ocg_modal_confirm_id()); break;
     case OCG_CONF_FOLDER_DELETE: ocg_files_folder_delete(ocg_modal_confirm_id()); break;
+    case OCG_CONF_CALL_TRANSCRIBE: {
+        const oca_model *cm = ocg_ui_call_client() ? oca_client_model(ocg_ui_call_client()) : NULL;
+        if (cm && cm->in_call && cm->call.call_id == ocg_modal_confirm_id() && cm->call.tr_on)
+            oca_client_call_transcribe(ocg_ui_call_client(), ocg_modal_confirm_id(), OCW_TRANSCRIBE_ALLOW);
+        break;
+    }
     case OCG_CONF_CALL_END: {
         const oca_model *cm = ocg_ui_model();
         if (cm && ocg_ui_call_here(cm) && cm->call.call_id == ocg_modal_confirm_id()) oca_client_call_end(ocg_ui_client(), ocg_modal_confirm_id());
@@ -358,6 +364,10 @@ static const ocg_modal_spec *modal_current(void) {
             sp.buttons[0] = (ocg_mbtn){ "Later", OCG_MB_NORMAL, OCG_MODAL_CANCEL };
             sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
         } else if (ocg_modal_confirm_act() == OCG_CONF_PDM_TRUST) {
+            sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
+        } else if (ocg_modal_confirm_act() == OCG_CONF_CALL_TRANSCRIBE) {
+            /* Not allowing is no less an answer than allowing. */
+            sp.buttons[0] = (ocg_mbtn){ "Don't", OCG_MB_NORMAL, OCG_MODAL_CANCEL };
             sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
         }
         if (ocg_modal_confirm_act() == OCG_CONF_CERT_TRUST) {

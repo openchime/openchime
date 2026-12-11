@@ -1420,6 +1420,88 @@ static void test_remote_ungated(void) {
     drop_db(path);
 }
 
+/* Notes on a call's transcript (CALLS.md §8.5): made before anything else the
+ * worker has, from the lines as the model reads messages, and handed to the
+ * sink one line a note -- or NULL when the model fails, or the worker stops
+ * with a transcript still waiting. A sink that takes no notes is refused. */
+static int g_cn_fail;
+static char *g_cn_prompt;
+static int cn_run(void *h, const char *system, const char *user, const char *grammar, int max_out,
+                  ocd_sum_gate_fn gate, void *gctx, char **out, ocd_sum_run_stats *st, char *err, size_t cap) {
+    (void)h; (void)system; (void)grammar; (void)max_out; (void)gate; (void)gctx;
+    if (st) memset(st, 0, sizeof *st);
+    free(g_cn_prompt);
+    g_cn_prompt = strdup(user);
+    if (g_cn_fail) { snprintf(err, cap, "stub failure"); return -1; }
+    *out = strdup("- [1] decision | Shipping | They ship on Friday.\n- [2] action | Docs | The notes get written.\n");
+    return *out ? 0 : -1;
+}
+typedef struct { int told; uint64_t call; char notes[512]; int none; } cnsink;
+static void cn_notes(void *ctx, const ocd_sum_call *who, const char *notes) {
+    cnsink *k = ctx;
+    k->told++;
+    k->call = who->call_id;
+    k->none = notes == NULL;
+    snprintf(k->notes, sizeof k->notes, "%s", notes ? notes : "");
+}
+static int cn_store(void *ctx, const ocd_sum_answer *a, ocd_sum_new *nodes, int n) {
+    (void)ctx; (void)a; (void)nodes; (void)n;
+    return 0;
+}
+
+static void test_call_notes(void) {
+    char pathb[320];
+    const char *path = db_at("callnotes.db", pathb, sizeof pathb);
+    drop_db(path);
+    sqlite3 *db = fresh_db(path);
+    CHECK(db != NULL);
+    if (!db) return;
+    static ocd_sum_engine eng = { NULL, "notes", q_open, q_close, cn_run, 1 };
+    eng.ctx = &eng;
+    static ocd_sum_probe quiet = { q_cpu, q_mem, q_net, q_now, NULL };
+    cnsink k = {0};
+    ocd_sum_worker_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.db_path = path;
+    cfg.engine = &eng;
+    cfg.probe = &quiet;
+    cfg.sink.store = cn_store;
+    cfg.sink.ctx = &k;
+    char err[256] = "";
+    ocd_sum_worker *w = ocd_sum_worker_new(&cfg, err, sizeof err);
+    CHECK(w != NULL);
+    if (!w) { sqlite3_close(db); return; }
+    ocd_sum_call who = { 77, 10, 0 };
+    const char *lines = "alice: We ship on Friday.\nbob: I will write the notes.\n";
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == -1);              /* this sink takes none */
+    ocd_sum_worker_stop(w);
+
+    cfg.sink.call_notes = cn_notes;
+    w = ocd_sum_worker_new(&cfg, err, sizeof err);
+    CHECK(w != NULL);
+    if (!w) { sqlite3_close(db); return; }
+    g_cn_fail = 0;
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == 0);
+    CHECK(ocd_sum_worker_step(w, ocs_clock_mono_ms()) == 1);
+    CHECK(k.told == 1 && k.call == 77 && !k.none);
+    CHECK(!strcmp(k.notes, "- (decision) Shipping: They ship on Friday.\n- (action) Docs: The notes get written."));
+    CHECK(g_cn_prompt && strstr(g_cn_prompt, "alice: We ship on Friday.") && strstr(g_cn_prompt, "bob: I will write the notes."));
+    /* The model fails: no notes, and the transcript is still told. */
+    g_cn_fail = 1;
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == 0);
+    CHECK(ocd_sum_worker_step(w, ocs_clock_mono_ms()) == 1);
+    CHECK(k.told == 2 && k.none);
+    /* Stopped with one waiting: told without notes. */
+    g_cn_fail = 0;
+    CHECK(ocd_sum_worker_call_notes(w, &who, lines) == 0);
+    ocd_sum_worker_stop(w);
+    CHECK(k.told == 3 && k.none);
+    free(g_cn_prompt);
+    g_cn_prompt = NULL;
+    sqlite3_close(db);
+    drop_db(path);
+}
+
 /* Integration posts are summarized under the name they sign with; what a client
  * is sent carries the span's count, who posted (most first, an integration as
  * id 0) and the messages the details cite. Call events and deleted messages are
@@ -1790,6 +1872,7 @@ int run_summary_tests(void) {
     test_requeue_at_start();
     test_notice_prune();
     test_client_body();
+    test_call_notes();
     test_cloud();
     oc_test_rmtree(g_dir);
     return failures;

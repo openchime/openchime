@@ -94,6 +94,17 @@ void ocd_nl_sum_conn_closed(uint64_t conn_id) {
     if (j) ocd_dbwriter_submit(ocd_nl_call_dbw, j);
 }
 
+/* A call's transcript, its lines read (CALLS.md §8.5): to the summary worker for
+ * notes, which hands them to the writer to be told with; told without notes
+ * when the worker takes none. */
+void ocd_nl_result_transcript_lines(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)ep; (void)conns;
+    ocd_sum_call who = { r->call_id, r->author_id, r->tr_from };
+    ocd_sum_worker *sw = sum_worker();
+    if (sw && r->body && ocd_sum_worker_call_notes(sw, &who, (const char *)r->body) == 0) return;
+    ocd_dbwriter_transcript_post(dbw, r->call_id, r->author_id, r->tr_from, 0, NULL);
+}
+
 int ocd_nl_frame_summarize(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)frame; (void)flen; (void)hdr;

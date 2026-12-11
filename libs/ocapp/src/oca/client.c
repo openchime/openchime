@@ -487,6 +487,15 @@ void oca_client_call_share(oca_client *c, uint64_t call_id, int on) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_call_transcribe(oca_client *c, uint64_t call_id, uint8_t action) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_TRANSCRIBE);
+    if (!cmd) return;
+    cmd->call_id = call_id;
+    cmd->op = action;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_call_camera(oca_client *c, uint64_t call_id, int on) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_CAMERA);

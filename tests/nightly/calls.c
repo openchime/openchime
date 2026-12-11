@@ -1881,6 +1881,66 @@ static void test_hands_app(void) {
     room_close(&r);
 }
 
+/* transcript_app:
+ * - Anyone in a call can start its transcript from the call's settings, "Transcribe the call", and stop it for everyone. (Desktop)
+ * - The others are asked "Allow your speech to be transcribed?", with Allow and Don't; only the speech of those who allow it is sent. (Desktop)
+ * - The call says whose speech is transcribed: "Transcribing: <names>". (Desktop)
+ * - Each participant can stop their own speech being transcribed, "Stop transcribing me", or allow it later. (Desktop)
+ * - When it stops, the transcript is posted in the call's chat by whoever started it, each line with when it was said and who said it. (All clients)
+ */
+static void test_transcript_app(void) {
+    room r;
+    char data[256], e1[320];
+    CHECK(speech_data(data, sizeof data) == 0);
+    snprintf(e1, sizeof e1, "OPENCHIME_DEV_HARNESS_SPEECH_DATA=%s", data);
+    const char *env[] = { "OPENCHIME_DEV_HARNESS_SPEECH=on", e1, "OPENCHIME_DEV_HARNESS_STT_SAY=we ship on friday", NULL };
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) { oc_test_rmtree(data); return; }
+    char nm[200];
+    ui_client *c = caller(&r, "carol");
+    ui_client *b = caller(&r, "bob");
+    CHECK(c && b);
+    if (c && b && in_a_call(&r, c, b) == 0) {
+        /* The harness's microphone is a steady tone, which noise suppression
+         * takes for noise: off, so it is heard as speech. */
+        CHECK(ui_click_id(b, "call.settings") == 0 && ui_sync(b) == 0 && ui_click_id(b, "call.noise") == 0 &&
+              ui_click_id(b, "call.settings") == 0 && ui_sync(b) == 0);
+        /* carol starts it from the call's settings; she is transcribed, and bob is asked. */
+        CHECK(ui_click_id(c, "call.settings") == 0 && ui_sync(c) == 0 && ui_click_id(c, "call.noise") == 0 && ui_sync(c) == 0);
+        CHECK(ui_tree_has(c, "call.transcribe", nm, sizeof nm) && !strcmp(nm, "Transcription: off. Transcribe the call"));
+        CHECK(ui_click_id(c, "call.transcribe") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Transcribing: carol"));
+        CHECK_SCREEN(b, ui_shows(b, "Allow your speech to be transcribed?") && ui_tree_has(b, "modal.button.allow", NULL, 0) &&
+                        ui_tree_has(b, "modal.button.don't", NULL, 0));
+        CHECK(ui_check(b, "calls", "transcript_ask", &UI_DEFAULT) == 0);
+        /* bob allows: both are transcribed, and both are heard. */
+        CHECK(ui_click_id(b, "modal.button.allow") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 3000) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Transcribing: carol, bob"));
+        CHECK(ui_check(c, "calls", "transcript_on", &UI_DEFAULT) == 0);
+        /* Each pauses -- muted, nothing is sent -- which ends what they said. */
+        CHECK(ui_click_id(c, "call.mute") == 0 && ui_click_id(b, "call.mute") == 0 && ui_sync(c) == 0 && ui_sync(b) == 0);
+        CHECK(both_advance(&r, c, b, 1500) == 0);
+        CHECK(ui_click_id(c, "call.mute") == 0 && ui_click_id(b, "call.mute") == 0 && ui_sync(c) == 0 && ui_sync(b) == 0);
+        CHECK(both_advance(&r, c, b, 1000) == 0);
+        /* bob stops his own; carol's goes on. */
+        CHECK(ui_click_id(b, "call.settings") == 0 && ui_sync(b) == 0);
+        CHECK(ui_tree_has(b, "call.transcribe.me", nm, sizeof nm) && !strcmp(nm, "Your speech: transcribed. Stop it"));
+        CHECK(ui_click_id(b, "call.transcribe.me") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Transcribing: carol") && !ui_shows(c, "Transcribing: carol, bob"));
+        /* carol stops it for everyone: it is told in the call's chat, as hers. */
+        CHECK(ui_tree_has(c, "call.transcribe", nm, sizeof nm) && !strcmp(nm, "Transcription: on. Stop it for everyone"));
+        CHECK(ui_click_id(c, "call.transcribe") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 1500) == 0);
+        CHECK_SCREEN(b, !ui_shows(b, "Transcribing:"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN channels ch ON ch.id=m.channel_id JOIN users u ON u.id=m.author_id "
+                               "WHERE ch.call_id IS NOT NULL AND u.display_name='carol' AND CAST(m.body AS TEXT) LIKE "
+                               "'**Notes and transcript of %' AND CAST(m.body AS TEXT) LIKE '%carol: we ship on friday%';") == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM call_transcript_lines WHERE text='we ship on friday';") >= 2);
+        CHECK(ui_check(c, "calls", "transcript_posted", &UI_DEFAULT) == 0);   /* in the call's chat */
+    }
+    room_close(&r);
+    oc_test_rmtree(data);
+}
+
 /* rejoining_app:
  * - A call survives a front-door failover if everyone returns within the grace period. (Server)
  * - Rejoining the same call, for example after an address change, keeps the person's place in its history. (All clients)
@@ -2339,6 +2399,7 @@ int run_calls_tests(void) {
     FLOW(call_settings_app);
     FLOW(call_page_app);
     FLOW(camera_share_app);
+    FLOW(transcript_app);
     FLOW(share_drawing_app);
     FLOW(hands_app);
     FLOW(rejoining_app);

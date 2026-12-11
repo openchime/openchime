@@ -1865,8 +1865,8 @@ static const char MIGRATION_0087[] =
     "CREATE INDEX idx_call_recs_call ON call_recordings(call_id);"
     "CREATE INDEX idx_call_recs_state ON call_recordings(state);"
     /* A call's transcript, made by the system: lines of speaker, start, end
-     * (from the call's start) and text, indexed for search. Nothing makes one
-     * yet; the place for it is here. */
+     * (from the call's start) and text, indexed for search; a transcribed call's
+     * (CALLS.md §8.5). */
     "CREATE TABLE call_transcripts ("
     "  id            INTEGER PRIMARY KEY,"
     "  call_id       INTEGER NOT NULL UNIQUE REFERENCES calls(id),"

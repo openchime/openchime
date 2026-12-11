@@ -78,6 +78,11 @@ existing TLS connection — 32 KB per second of speech.
   text, and every member gets the usual `BROADCAST`. No text travels back to the
   client to be re-sent.
 - **Push to talk:** the text comes back to the speaker's connection only.
+- **A call's transcript** (mode `call`, protocol 84): the target is the call, by its id in
+  `channel_id`; the segments come from the call engine rather than a microphone of their
+  own, the words go back to the speaker as push to talk's do, and the daemon keeps them as
+  a line of the call's transcript ([CALLS.md](./CALLS.md) §8.5). Only a participant who
+  consents to it at that moment may send one.
 - `STT_TEXT` closes every segment: its text and the posted `message_id` (0 in push to
   talk, or when nothing was said). Segments are answered and posted in the order
   sent; the client may send the next while earlier ones are still being recognized.

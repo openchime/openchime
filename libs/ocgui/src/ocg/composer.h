@@ -58,6 +58,8 @@ enum { OCG_CONF_NONE = 0, OCG_CONF_WEBHOOK_DELETE, OCG_CONF_WEBHOOK_ROTATE, OCG_
        /* A call started in a channel asks first, saying how many it will ring;
         * End for everyone asks before it ends the call (CALLS.md §2). */
        OCG_CONF_CALL_START, OCG_CONF_CALL_END,
+       /* Someone started transcribing the call: allow your speech, or don't (REQ-306). */
+       OCG_CONF_CALL_TRANSCRIBE,
        OCG_CONF_MESSAGE_MOVE,
        OCG_CONF_SNIPPET_PASTE,
        OCG_CONF_PFIELD_DELETE,

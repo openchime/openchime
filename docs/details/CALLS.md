@@ -993,7 +993,39 @@ the call when recording starts is not held back; they see the mark.
 A call may have a **transcript**: lines, each with who said it and when, stored through the
 daemon's transcript function (`ocd_dbwriter_call_transcript`) and indexed for search. It is
 on the call's page, a page of lines at a time, and found by search, for the call's invitees
-and nobody else. Nothing in this daemon makes one yet; the store is there for what will.
+and nobody else.
+
+**Made with its people's consent** (REQ-306). Anyone in a call, where the daemon offers
+voice input (`stt`), starts a transcript from the call's settings, **Transcribe the call**,
+and consents by doing so; anyone in the call stops it, for everyone. Each of the others is
+asked **"Allow your speech to be transcribed?"**, with **Allow** and **Don't**, once a run;
+each may stop their own later (**Stop transcribing me**) or allow it after all. The call's
+subtitle says to everyone whose speech is taken: "Transcribing: Ana, Ben". A consent goes
+with its giver when they leave; a rejoin is asked again.
+
+- `CALL_TRANSCRIBE {call, action}` starts, stops, allows or refuses; the daemon keeps who
+  consents and sends `CALL_TRANSCRIPTION {call, on, by, who}` to every participant on each
+  change, and to a joiner. A call in an encrypted conversation is not transcribed.
+- **Only consenting speech is taken.** A consenting device cuts what its call engine sends
+  into utterances with voice input's segmenter (`libs/ocvoice/src/ocvo/calltr.c`) and sends each as a
+  voice-input segment in mode `call`, naming the call ([VOICE-INPUT.md](./VOICE-INPUT.md) §5). The engine
+  hands the segmenter each frame the call sends, after its echo canceller, and nothing
+  while muted (`occ_call_engine_set_heard`). A device that does not consent sends
+  nothing, and the daemon refuses a segment from anyone not consenting at that moment
+  (`FORBIDDEN`). The call's media stay sealed (§5.5): what is transcribed is what each
+  consenting person sent of their own, over their connection.
+- The daemon hears each segment as voice input does ([VOICE-INPUT.md](./VOICE-INPUT.md) §6) and keeps the
+  words as a line of the call's transcript — its speaker, and when it was said, from when
+  its last chunk came less its length — and sends them back to the speaker.
+- **Told when it stops.** A stop waits for what was said before it to be heard; then
+  every line of the call is stored, and this run's are posted as one message in the
+  call's chat, from whoever started it, as a recording is: "Notes and transcript of
+  <subject>", the notes, then each line "m:ss Name: text". A long message folds in the
+  clients until opened ([CLIENT.md](./CLIENT.md) "Long messages"); past what a message holds it is
+  cut at a line, saying search finds the rest. Where summaries are on, the summary
+  worker writes the notes first, from the lines as it reads a conversation
+  ([SUMMARIES.md](./SUMMARIES.md) §5), ahead of any other work; where they are off, or the notes cannot be
+  made, it is posted without them. The call ending stops it, with what was heard by then.
 
 ### 8.6 Deleting
 
@@ -1018,3 +1050,13 @@ recording past `OPENCHIME_CALL_RECORDING_DAYS` is deleted by the storage pass.
   not counted toward the cap, the recording's row and spool, and an empty one failed.
 - `tests/test/dbwriter.c`: a recording made and failed in the database, the list a start
   resumes, and the retention.
+- `tests/test/netloop.c`: a transcript — refused to someone not in the call, nobody's
+  speech taken before a start, the start and each consent told to everyone, a refused
+  person's speech refused, the stop telling every line with who said it and when in the
+  call's chat as its starter, stored and indexed, and a second run telling only its own.
+- `tests/test/summary.c`: a call's notes made first, one line a note; none when the model
+  fails or the worker stops.
+- `tests/test/voice.c`, `tests/test/client_core.c` and `tests/test/callsig.c`: a consenting
+  device's utterances sent as the call's and nothing said while muted; the engine's frames
+  handed over, and none while muted or once taken away; the frames and the model.
+- `tests/nightly/calls.c` (`transcript_app`): the whole of it in the desktop client.

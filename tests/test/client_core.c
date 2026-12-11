@@ -9376,6 +9376,82 @@ static void test_call_relay_family(void) {
     occ_call_set_resolver(NULL, NULL);
 }
 
+/* The call engine's tap for a call's transcript (CALLS.md §8.5): every frame
+ * the call sends reaches it, as the call sends it; while muted, only word
+ * that a frame was not sent; and none once it is taken away. */
+static pthread_mutex_t g_hd_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_hd_cv = PTHREAD_COND_INITIALIZER;
+static int g_hd_frames, g_hd_quiet, g_hd_odd;
+static void hd_source(void *ctx, int16_t *pcm, int n) {
+    (void)ctx;
+    for (int i = 0; i < n; i++) pcm[i] = (int16_t)(i & 1 ? 3000 : -3000);
+}
+static void hd_sink(void *ctx, const int16_t *pcm, int n) { (void)ctx; (void)pcm; (void)n; }
+static void hd_heard(void *ctx, const int16_t *frame) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hd_mu);
+    if (frame) g_hd_frames++; else g_hd_quiet++;
+    if (frame && frame[0] == 0 && frame[1] == 0) g_hd_odd++;     /* nothing came through */
+    pthread_cond_broadcast(&g_hd_cv);
+    pthread_mutex_unlock(&g_hd_mu);
+}
+/* Until the engine has told `quiet` frames not sent, or `frames` sent ones:
+ * an outcome either way, so no wait is timed. */
+static void hd_wait(int frames, int quiet) {
+    pthread_mutex_lock(&g_hd_mu);
+    while (g_hd_frames < frames && g_hd_quiet < quiet) pthread_cond_wait(&g_hd_cv, &g_hd_mu);
+    pthread_mutex_unlock(&g_hd_mu);
+}
+
+static void test_call_engine_heard(void) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof a;
+    CHECK(s >= 0 && bind(s, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(s, (struct sockaddr *)&a, &al) == 0);
+    occ_call_engine_opts o;
+    memset(&o, 0, sizeof o);
+    o.source = hd_source;
+    o.sink = hd_sink;
+    occ_call_engine *e = occ_call_engine_new(&o);
+    CHECK(e != NULL);
+    if (!e || s < 0) { if (s >= 0) close(s); return; }
+    const occ_call_media *md = occ_call_engine_media();
+    static const uint8_t tok[16] = { 1, 2, 3 };
+    g_hd_frames = g_hd_quiet = g_hd_odd = 0;
+    occ_call_engine_set_heard(e, hd_heard, NULL);
+    CHECK(md->start(e, "127.0.0.1", ntohs(a.sin_port), tok, sizeof tok, 42, 0) == 0);
+    hd_wait(3, 1 << 30);
+    pthread_mutex_lock(&g_hd_mu);
+    CHECK(g_hd_frames >= 3 && g_hd_quiet == 0);
+    int base = g_hd_frames;
+    pthread_mutex_unlock(&g_hd_mu);
+    /* Muted: told within a few frames, and from the first frame not sent on,
+     * no sent one follows. */
+    occ_call_engine_set_mute(e, 1);
+    hd_wait(base + 50, 1);
+    pthread_mutex_lock(&g_hd_mu);
+    CHECK(g_hd_quiet >= 1);
+    int sent = g_hd_frames;
+    pthread_mutex_unlock(&g_hd_mu);
+    hd_wait(sent + 1, 4);
+    pthread_mutex_lock(&g_hd_mu);
+    CHECK(g_hd_quiet >= 4 && g_hd_frames == sent && g_hd_odd == 0);
+    pthread_mutex_unlock(&g_hd_mu);
+    /* Taken away: nothing more, though the call goes on. */
+    occ_call_engine_set_heard(e, NULL, NULL);
+    pthread_mutex_lock(&g_hd_mu);
+    int was = g_hd_frames + g_hd_quiet;
+    pthread_mutex_unlock(&g_hd_mu);
+    occ_call_engine_set_mute(e, 0);
+    md->stop(e);
+    CHECK(g_hd_frames + g_hd_quiet == was);
+    occ_call_engine_free(e);
+    close(s);
+}
+
 int run_client_core_tests(void) {
     printf("test_client_core: sidebar, resolve, .well-known metadata, a published fingerprint, last-error, secret-routing, connect+auth, channel-list, send round-trip, unread (what a badge counts), thread-reply notices, backfill, attachments, webhooks, client-settings, profile, seen-by, catch-up, channel description, persisted store, v3 workspace upgrade, workspace book, cached history, session reconnect, offline outbox, a channel list past one frame\n");
     if (oc_test_mkdtemp("client_core", g_dir, sizeof g_dir) != 0) {
@@ -9384,6 +9460,7 @@ int run_client_core_tests(void) {
     }
 
     test_group_dm_title();
+    test_call_engine_heard();
     test_missed_calls_model();
     test_audio_pref_check();
     test_last_reactable();

@@ -15,6 +15,8 @@
 #include "check.h"
 #include "ocv/processor.h"
 #include "ocvo/segmenter.h"
+#include "ocvo/calltr.h"
+#include "ocw/protocol.h"
 #include "testenv.h"
 #include "tts/ttskit.model.h"
 
@@ -388,9 +390,49 @@ static void test_committed_voice(void) {
     CHECK(fixtures == 1);
 }
 
+/* A call's transcript from this device (calltr.h): each utterance the call
+ * sends goes out as the call's, and what is said while muted -- frames the
+ * call does not send -- never does. */
+static int g_ct_sent, g_ct_ms[8];
+static uint8_t g_ct_mode;
+static uint64_t g_ct_call;
+static void ct_send(void *ctx, uint8_t mode, uint64_t channel_id, uint64_t thread_root, const int16_t *pcm, size_t samples) {
+    (void)ctx; (void)thread_root; (void)pcm;
+    g_ct_mode = mode;
+    g_ct_call = channel_id;
+    if (g_ct_sent < 8) g_ct_ms[g_ct_sent] = (int)(samples * 1000 / RATE);
+    g_ct_sent++;
+}
+
+static void test_calltr(void) {
+    int16_t *pcm = malloc((size_t)RATE * 20 * sizeof *pcm);
+    CHECK(pcm != NULL);
+    if (!pcm) return;
+    size_t n = 0;
+    quiet(pcm, &n, 1000);
+    voiced(pcm, &n, 1500, 140, 6000);           /* said */
+    quiet(pcm, &n, 1500);
+    size_t muted_from = n;
+    voiced(pcm, &n, 1500, 140, 6000);           /* said while muted */
+    size_t muted_to = n;
+    quiet(pcm, &n, 1500);
+    CHECK(ocvo_calltr_new(ct_send, NULL, 0, 30000) == NULL);   /* no call */
+    ocvo_calltr *t = ocvo_calltr_new(ct_send, NULL, 991, 30000);
+    CHECK(t != NULL);
+    g_ct_sent = 0;
+    for (size_t at = 0; t && at + OCVO_SEG_FRAME <= n; at += OCVO_SEG_FRAME)
+        ocvo_calltr_frame(t, at >= muted_from && at < muted_to ? NULL : pcm + at);
+    CHECK(g_ct_sent == 1 && ocvo_calltr_sent(t) == 1);
+    CHECK(g_ct_mode == OCW_STT_MODE_CALL && g_ct_call == 991);
+    CHECK(g_ct_ms[0] >= 1500 && g_ct_ms[0] < 2500);
+    ocvo_calltr_free(t);
+    free(pcm);
+}
+
 int run_voice_tests(void) {
     printf("test_voice: segmenter (free talk, the cap, push to talk), ERLE harness (converged, 100 ppm drift, double-talk), the committed voice.bin on one fixture\n");
     test_segmenter();
+    test_calltr();
     test_segment_starts();
     test_erle();
     test_committed_voice();

@@ -1434,7 +1434,13 @@ where one exists.
   it — readable by the daemon from the epoch it joined at to the one it left
   at, and shown to everyone in the call — and someone joining a recorded call
   has sent nothing until they acknowledged "This call is being recorded."
-  (ARCH-136).
+  (ARCH-136). A participant has also been able to **transcribe** a call: each
+  of the others has been asked "Allow your speech to be transcribed?", and only
+  the speech of those who allowed it has gone, from their own device, to their
+  workspace's recognizer — never the call's media, and never anyone else's
+  speech — with whose speech is taken shown to everyone in the call. When it
+  stopped, its transcript has been posted in the call's chat, with notes where
+  summaries are on (ARCH-113, [CALLS.md](./details/CALLS.md) §8.5).
 
 ### 6.3 Video — camera video and screenshare in calls, and video messages
 

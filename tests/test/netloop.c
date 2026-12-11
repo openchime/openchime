@@ -9281,6 +9281,115 @@ static void test_call_share_relay(void) {
     client_close(&c); client_close(&b); client_close(&a);
 }
 
+/* A call's transcript (REQ-306, CALLS.md §8.5). */
+static int call_transcribe(client *c, uint64_t call_id, uint8_t action) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_transcribe m = { call_id, action };
+    if (ocw_encode_call_transcribe(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
+/* The next CALL_TRANSCRIPTION `c` is sent: on, by, and who consents (sorted
+ * into `who`, at most 8). -1 if none comes. */
+static int read_transcription(client *c, ocw_call_transcription *t, uint64_t *who) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_CALL_TRANSCRIPTION, &hdr, &p) != 0) return -1;
+    if (ocw_decode_call_transcription(&p, t, who, 8) != OCW_OK) return -1;
+    for (int i = 0; i < t->count; i++)
+        for (int k = i + 1; k < t->count; k++) if (who[k] < who[i]) { uint64_t x = who[i]; who[i] = who[k]; who[k] = x; }
+    return 0;
+}
+
+/* Anyone in a call starts its transcript and consents by it; the others are
+ * asked and each allows or refuses; only consenting speech is taken, as lines
+ * of the call's transcript; the stop tells it, every line with who said it and
+ * when, in the call's chat, stored and found by search. */
+static void test_call_transcript(void) {
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd;
+    ocw_call_transcription t;
+    uint64_t who[8];
+    uint16_t code = 0;
+    char text[128];
+    uint64_t one[1] = { ub };
+    const uint64_t ch = start_call(&a, 0, 0xA1, one, 1, &jd, parts);
+    CHECK(ch != 0);
+    CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0);
+
+    /* carol is not in the call; nobody's speech is taken before a start. */
+    CHECK(call_transcribe(&c, ch, OCW_TRANSCRIBE_START) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+    stt_send(&b, 501, OCW_STT_MODE_CALL, ch, 0, 0x51, 16000, 1, 1);
+    CHECK(stt_await(&b, 501, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_FORBIDDEN);
+
+    /* alice starts it: both are told, she alone consents. bob's speech is
+     * still not taken. */
+    CHECK(call_transcribe(&a, ch, OCW_TRANSCRIBE_START) == 0);
+    CHECK(read_transcription(&a, &t, who) == 0 && t.call_id == ch && t.on == 1 && t.by == ua && t.count == 1 && who[0] == ua);
+    CHECK(read_transcription(&b, &t, who) == 0 && t.on == 1 && t.count == 1);
+    stt_send(&b, 502, OCW_STT_MODE_CALL, ch, 0, 0x52, 16000, 1, 2);
+    CHECK(stt_await(&b, 502, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_FORBIDDEN);
+
+    /* bob allows: both consent, and each one's words come back to them. */
+    CHECK(call_transcribe(&b, ch, OCW_TRANSCRIBE_ALLOW) == 0);
+    CHECK(read_transcription(&a, &t, who) == 0 && t.count == 2 && who[0] == (ua < ub ? ua : ub));
+    pass_ms(2000);
+    stt_send(&a, 503, OCW_STT_MODE_CALL, ch, 0, 0x53, 16000, 1, 7);
+    uint64_t mid = 1;
+    CHECK(stt_await(&a, 503, text, sizeof text, &mid, NULL, NULL, 0) == 1 && !strcmp(text, "segment 7 at bob") && mid == 0);
+    pass_ms(3000);
+    stt_send(&b, 504, OCW_STT_MODE_CALL, ch, 0, 0x54, 16000, 1, 8);
+    CHECK(stt_await(&b, 504, text, sizeof text, NULL, NULL, NULL, 0) == 1 && !strcmp(text, "segment 8 at bob"));
+
+    /* bob refuses again: his speech is not taken from then on. */
+    CHECK(call_transcribe(&b, ch, OCW_TRANSCRIBE_REFUSE) == 0);
+    CHECK(read_transcription(&a, &t, who) == 0 && t.count == 1 && who[0] == ua);
+    stt_send(&b, 505, OCW_STT_MODE_CALL, ch, 0, 0x55, 16000, 1, 9);
+    CHECK(stt_await(&b, 505, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_FORBIDDEN);
+
+    /* bob stops it: off for both, and told in the call's chat. */
+    CHECK(call_transcribe(&b, ch, OCW_TRANSCRIBE_STOP) == 0);
+    CHECK(read_transcription(&a, &t, who) == 0 && t.on == 0 && t.count == 0);
+    char bodies[2048] = "";
+    read_broadcasts(&b, 1, bodies, sizeof bodies);
+    CHECK(strstr(bodies, "**Notes and transcript of ") != NULL);
+    CHECK(strstr(bodies, "0:01 alice: segment 7 at bob\n0:04 bob: segment 8 at bob\n") != NULL);
+    CHECK(strstr(bodies, "segment 9") == NULL && strstr(bodies, "**Notes**") == NULL);   /* no summaries here */
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_transcript_lines l JOIN call_transcripts t ON t.id=l.transcript_id "
+                          "WHERE t.call_id=%llu;", (unsigned long long)ch);
+    CHECK(main_db_int(q) == 2);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_transcript_lines WHERE speaker=%llu AND text='segment 8 at bob';",
+             (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.call_id=%llu "
+                          "AND m.author_id=%llu;", (unsigned long long)ch, (unsigned long long)ua);
+    CHECK(main_db_int(q) == 1);                                    /* told as alice, who started it */
+
+    /* A second run tells only what was said in it; the store keeps all. */
+    CHECK(call_transcribe(&b, ch, OCW_TRANSCRIBE_START) == 0);
+    CHECK(read_transcription(&b, &t, who) == 0 && t.on == 1 && t.by == ub);
+    stt_send(&b, 506, OCW_STT_MODE_CALL, ch, 0, 0x56, 16000, 1, 10);
+    CHECK(stt_await(&b, 506, NULL, 0, NULL, NULL, NULL, 0) == 1);
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, ch) == 0);             /* the end tells it */
+    bodies[0] = '\0';
+    read_broadcasts(&b, 1, bodies, sizeof bodies);
+    CHECK(strstr(bodies, "bob: segment 10 at bob") != NULL && strstr(bodies, "segment 7") == NULL);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_transcript_lines l JOIN call_transcripts t ON t.id=l.transcript_id "
+                          "WHERE t.call_id=%llu;", (unsigned long long)ch);
+    CHECK(main_db_int(q) == 3);
+    client_close(&c);
+    client_close(&b);
+    client_close(&a);
+}
+
 /* The roster `c` is sent next, its count; -1 if none comes in the read timeout. */
 static int next_roster(client *c, ocw_call_roster *ro, ocw_call_part *parts) {
     ocw_header hdr; ocw_rbuf p;
@@ -11613,6 +11722,7 @@ int run_netloop_tests(void) {
         test_display_name_limits();
         test_call_state_audience();
         test_call_share();
+        test_call_transcript();
         test_call_share_relay();
         test_call_share_cap();
         test_call_camera();

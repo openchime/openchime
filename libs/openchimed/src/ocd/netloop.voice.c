@@ -131,6 +131,26 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     while (ocd_nl_stt && ocd_stt_worker_next_result(ocd_nl_stt, &res)) {
         stt_pend *x = stt_find(res.req_id);
         conn *c = x ? ocd_nl_find_by_id(conns, x->conn_id) : NULL;
+        if (x && x->mode == OCW_STT_MODE_CALL) {
+            /* A call's transcript (CALLS.md §8.5): the words are a line of it,
+             * kept though their speaker has gone since, and go back to the
+             * speaker as push to talk's do. A stopping run may be told now. */
+            uint64_t call = x->channel_id;
+            uint32_t sid = x->segment_id;
+            if (res.ok) ocd_nl_call_tr_heard(call, x->user_id, x->heard_ms, x->samples, res.text);
+            else fprintf(stderr, "stt: %s\n", res.reason);
+            stt_unlink(x);
+            if (c) {
+                if (res.ok) stt_send_text(ep, conns, c, sid, 0, res.text ? res.text : "");
+                else if (stt_refuse(c, sid, OCW_ERR_STT_UNAVAILABLE, "recognition failed") == 0) {
+                    ocd_nl_flush_out(c);
+                    ocd_nl_update_interest(ep, c);
+                }
+            }
+            free(res.text);
+            ocd_nl_call_tr_settle(call);
+            continue;
+        }
         if (!x || !c) {
             if (x) stt_unlink(x);
             free(res.text);
@@ -423,13 +443,25 @@ static void stt_append(stt_pend *x) {
 }
 
 /* A connection closed: whatever it had waiting is dropped, audio included. A
- * segment already with the worker comes back to nobody and is freed then. */
+ * segment already with the worker comes back to nobody and is freed then --
+ * but for a call's transcript, which keeps its words (CALLS.md §8.5). */
 void ocd_nl_stt_drop_conn(uint64_t conn_id) {
     for (stt_pend **pp = &ocd_nl_stt_pend; *pp;) {
         stt_pend *x = *pp;
-        if (x->conn_id == conn_id) { *pp = x->next; ocd_nl_stt_free(x); }
+        if (x->conn_id == conn_id && !(x->mode == OCW_STT_MODE_CALL && x->stage == STT_AT_WORKER)) {
+            *pp = x->next;
+            uint64_t call = x->mode == OCW_STT_MODE_CALL ? x->channel_id : 0;
+            ocd_nl_stt_free(x);
+            if (call) ocd_nl_call_tr_settle(call);
+        }
         else pp = &x->next;
     }
+}
+
+size_t ocd_nl_stt_for_call(uint64_t call_id) {
+    size_t n = 0;
+    for (stt_pend *p = ocd_nl_stt_pend; p; p = p->next) if (p->mode == OCW_STT_MODE_CALL && p->channel_id == call_id) n++;
+    return n;
 }
 
 /* Voice input (REQ-296-300, ARCH-112): one segment of speech, uploaded
@@ -443,14 +475,19 @@ int ocd_nl_frame_stt_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
     const char *why = "";
     if (!ocd_nl_stt) { refuse = OCW_ERR_STT_UNAVAILABLE; why = "voice input is off"; }
     else if (c->stt_up.active || sb.sample_count == 0 ||
-             (sb.mode != OCW_STT_MODE_PTT && sb.mode != OCW_STT_MODE_FREE && sb.mode != OCW_STT_MODE_TRANSCRIPT) ||
-             (sb.mode == OCW_STT_MODE_FREE && sb.channel_id == 0)) {
+             (sb.mode != OCW_STT_MODE_PTT && sb.mode != OCW_STT_MODE_FREE && sb.mode != OCW_STT_MODE_TRANSCRIPT &&
+              sb.mode != OCW_STT_MODE_CALL) ||
+             ((sb.mode == OCW_STT_MODE_FREE || sb.mode == OCW_STT_MODE_CALL) && sb.channel_id == 0)) {
         refuse = OCW_ERR_TRANSFER_PROTOCOL; why = "bad segment";
+    }
+    else if (sb.mode == OCW_STT_MODE_CALL && !ocd_nl_call_tr_may_send(c->conn_id, c->user_id, sb.channel_id)) {
+        /* Only a consenting participant's speech, while the call is transcribed. */
+        refuse = OCW_ERR_FORBIDDEN; why = "this call is not transcribing your speech";
     }
     else if (sb.sample_count > (uint32_t)OCD_STT_MAX_SECS * OCW_STT_RATE) {
         refuse = OCW_ERR_SEGMENT_TOO_LONG; why = "segment too long";
     }
-    else if (sb.channel_id && ocd_nl_pdm_find(sb.channel_id)) {
+    else if (sb.mode != OCW_STT_MODE_CALL && sb.channel_id && ocd_nl_pdm_find(sb.channel_id)) {
         refuse = OCW_ERR_FORBIDDEN; why = "voice input is not offered in an encrypted conversation";
     }
     else if (stt_waiting(c->conn_id) >= STT_WAIT_MAX || !stt_rate_ok(c)) {
@@ -520,12 +557,14 @@ int ocd_nl_frame_stt_end(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const
     memcpy(x->idem, c->stt_up.idem, OCW_IDEM_SIZE);
     x->pcm = c->stt_up.pcm;
     x->samples = c->stt_up.samples;
+    x->user_id = c->user_id;
+    x->heard_ms = ocd_nl_wall_ms();
     memset(&c->stt_up, 0, sizeof c->stt_up);
     stt_append(x);
-    if (x->channel_id == 0) {
-        /* Push to talk with no conversation yet (the New message pane):
-         * nothing to check and nobody to mention, so straight to the
-         * worker. */
+    if (x->channel_id == 0 || x->mode == OCW_STT_MODE_CALL) {
+        /* Push to talk with no conversation yet (the New message pane), or a
+         * call's transcript, checked when it began: nothing to check and
+         * nobody to mention, so straight to the worker. */
         x->stage = STT_AT_WORKER;
         int16_t *pcm = x->pcm;
         x->pcm = NULL;

@@ -161,6 +161,12 @@ typedef struct {
     uint64_t sharer;      /* who began sharing a screen last, 0 for nobody (REQ-161) */
     uint8_t  n_sharers;   /* everyone sharing, in the order they began */
     uint64_t sharers[OCW_MAX_CALL_SHARERS];
+    /* Its transcript (REQ-306, CALLS.md §8.5), for the call this client is in:
+     * on, who started it, and whose speech is taken. */
+    uint8_t  tr_on;
+    uint64_t tr_by;
+    uint16_t n_tr_consent;
+    uint64_t tr_consent[OCW_MAX_CALL_PARTICIPANTS];
 } oca_call_view;
 
 /* A call as the history lists it (CALLS.md §1), as this user saw it: one row
@@ -438,6 +444,9 @@ enum {
     OCA_EV_CALL_ERROR,
     OCA_EV_CALL_REJOINING,
     OCA_EV_CALL_LOST,
+    /* CALL_TRANSCRIPTION: the call's transcript on or off, and who consents
+     * (`call`'s tr_* fields; call_id). */
+    OCA_EV_CALL_TRANSCRIPTION,
     /* CALL_HISTORY: a page of this user's calls (`call_hist`), newest first.
      * CALL_PAGE: one call's page (`call_page`). CALL_DELETED: an admin deleted
      * call_id's transcript (op OCW_CALL_DEL_TRANSCRIPT) or its recording
@@ -925,6 +934,7 @@ enum {
     OCA_CMD_CALL_START,
     OCA_CMD_CALL_SUBJECT,
     OCA_CMD_CALL_RECORD,
+    OCA_CMD_CALL_TRANSCRIBE,  /* call_id, op OCW_TRANSCRIBE_* (REQ-306) */
     OCA_CMD_CALL_HISTORY,
     OCA_CMD_CALL_DETAIL,
     OCA_CMD_CALL_DELETE,
