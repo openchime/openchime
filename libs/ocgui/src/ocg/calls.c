@@ -1690,14 +1690,17 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     int cols = 1;
     if (np > 0 && stage_w > 0 && stage_h > 0) {
         float best = 0;
-        for (int c = 1; c <= np; c++) {
+        /* Two people always side by side, as Slack and Zoom show them: on a
+         * narrow stage (the chat open) one column would win, stacking them. */
+        for (int c = np == 2 ? 2 : 1; c <= np; c++) {
             int rows = (np + c - 1) / c;
             float cw = (stage_w - gap * (float)(c - 1)) / (float)c;
             float chh = (stage_h - gap * (float)(rows - 1)) / (float)rows;
             float w = cw < chh * 1.25f ? cw : chh * 1.25f;        /* five wide to four high */
             if (w > best) { best = w; cols = c; }
         }
-        if (best > OCG_UIS(140)) {
+        /* Two, below the usual floor, still fit side by side. */
+        if (best > OCG_UIS(140) || (np == 2 && best > 0)) {
             cardw = best > OCG_UIS(420) ? OCG_UIS(420) : best;
             cardh = cardw / 1.25f;
         }

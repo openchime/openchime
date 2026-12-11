@@ -2008,6 +2008,53 @@ static void test_recording_app(void) {
     room_close(&r);
 }
 
+/* Where the text `name` is drawn: its left and top from the tree. 1 when found. */
+static int name_at(ui_client *c, const char *name, int *l, int *t) {
+    char key[160];
+    snprintf(key, sizeof key, "\"name\":\"%s\"", name);
+    char *tr = ui_tree(c);
+    const char *p = tr ? strstr(tr, key) : NULL;
+    int ok = 0;
+    if (p) {
+        const char *lp = strstr(p, "\"l\":"), *tp = strstr(p, "\"t\":");
+        if (lp && tp) { *l = atoi(lp + 4); *t = atoi(tp + 4); ok = 1; }
+    }
+    free(tr);
+    return ok;
+}
+
+/* two_people_app:
+ * - Two people in a call sit side by side, with the chat open or not. (Desktop)
+ */
+static void test_two_people_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    char nm[200];
+    ui_client *c = caller(&r, "carol");
+    ui_client *b = caller(&r, "bob");
+    CHECK(c && b);
+    if (c && b) {
+        CHECK(open_conv(c, 1) == 0 && open_conv(b, 1) == 0);
+        CHECK(ui_click_id(c, "header.call") == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.start the call") == 0 && ui_sync(c) == 0);
+        CHECK(both_advance(&r, c, b, 300) == 0);
+        CHECK(ui_click_id(b, "call.banner.join") == 0 && ui_sync(b) == 0 && ui_click_id(b, "modal.button.join") == 0 && ui_sync(b) == 0);
+        CHECK(both_advance(&r, c, b, 5000) == 0);
+        for (int pass = 0; pass < 2; pass++) {
+            /* First with the chat beside the call, the narrow stage; then without. */
+            CHECK_SCREEN(c, ui_tree_has(c, "call.chat", nm, sizeof nm) && !strcmp(nm, pass ? "Show chat" : "Hide chat"));
+            int l1 = 0, t1 = 0, l2 = 0, t2 = 0;
+            CHECK_SCREEN(c, name_at(c, "carol (you)", &l1, &t1) && name_at(c, "bob", &l2, &t2));
+            CHECK(t1 == t2 && l1 < l2);                                             /* level, left and right */
+            CHECK(ui_check(c, "calls", pass ? "two_people_wide" : "two_people_chat", &UI_DEFAULT) == 0);
+            if (!pass) CHECK(ui_click_id(c, "call.chat") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 300) == 0);
+        }
+        CHECK(ui_click_id(b, "call.leave") == 0 && ui_sync(b) == 0);
+        CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0);
+    }
+    room_close(&r);
+}
+
 /* call_cards_app:
  * - Call events show as centred lines with a call summary card. (Desktop)
  * - Call participants show as up to three overlapping faces. (Desktop)
@@ -2162,6 +2209,7 @@ int run_calls_tests(void) {
     FLOW(call_capacity);
     FLOW(new_call_app);
     FLOW(call_view_app);
+    FLOW(two_people_app);
     FLOW(banner_prejoin_app);
     FLOW(calls_home_app);
     FLOW(call_errors_app);

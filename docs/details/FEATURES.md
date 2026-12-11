@@ -3380,6 +3380,7 @@ Each behaviour is marked with where it applies:
 - People's pictures are discarded after a call. *(Desktop)* — not asserted: What the app keeps in memory after a call ends, which nothing on screen or on the wire shows.
 - Self-view cycles shown, small, hidden; announced and remembered. *(Desktop)* — `calls/call_view_app`
 - Switching Speaker and Grid view is announced and remembered. *(Desktop)* — `calls/call_view_app`
+- Two people in a call sit side by side, with the chat open or not. *(Desktop)* — `calls/two_people_app`
 
 ### Call banner
 
