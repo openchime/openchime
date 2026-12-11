@@ -2044,6 +2044,7 @@ static int on_tick(ocg_window *hwnd) {
             ocg_admin_members_tick();             /* a bulk change's next member */
             ocg_toasts_nt_tick();               /* the notification window expires on this tick too */
             ocg_calls_call_tick(hwnd);         /* a start waiting on a member list */
+            if (oca_focus_expired(ocg_ui_focus(), ocg_ui_wall_ms())) ocg_ui_command(hwnd, OCG_CMD_FOCUS_END);   /* focus's time up */
             ocg_composer_bc_tick();               /* and a broadcast send (REQ-221) */
             ocg_about_whatsnew_tick();         /* What's new: the release notes, once they are in */
             ocg_calls_pdm_tick(hwnd);          /* private DMs: invitations, arrivals, endings */

@@ -2703,6 +2703,7 @@ Each behaviour is marked with where it applies:
 
 - A person can set a status with an emoji, text and an end time. *(All clients)* — `presence/status`
 - In a call, your status shows 📞 "In a call" unless you set one; it clears when you leave. It can be turned off. *(Desktop)* — `calls/call_status_app`
+- Focus pauses notifications for 30 minutes, 1 or 2 hours, or until ended, shows 🎧 "Focusing", and puts your status back after. *(Desktop)* — `presence/focus_app`
 - An expired status shows as no status. *(All clients)* — `presence/status`
 - Clearing a status's text clears it; status changes are audited. *(All clients)* — `presence/status`
 - An expired status arrives empty. *(All clients)* — `presence/status`

@@ -366,6 +366,56 @@ static void test_typing_app(void) {
     room_close(&r);
 }
 
+/* focus_app:
+ * - Focus pauses notifications for 30 minutes, 1 or 2 hours, or until ended, shows 🎧 "Focusing", and puts your status back after. (Desktop)
+ */
+static void carol_status(ui_daemon *d, char *out, size_t cap) {
+    out[0] = '\0';
+    ui_db(d, "SELECT COALESCE(status_text,'') FROM users WHERE subject='local:carol'", out, cap);
+    out[strcspn(out, "\r\n")] = '\0';
+}
+
+static long long carol_paused(ui_daemon *d) {
+    return ui_db_int(d, "SELECT COALESCE(dnd_until_ms,0) FROM users WHERE subject='local:carol'");
+}
+
+static int focus_30(ui_client *c) {
+    return ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.2653") == 0 && ui_sync(c) == 0 &&
+           ui_click_id(c, "form.0.0") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
+static void test_focus_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(set_status(&r.carol, "\xF0\x9F\x8D\x94", "Lunch", 0) == 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char st[96];
+        CHECK(open_conv(c, 1) == 0);
+        /* Thirty minutes: paused, "Focusing", said in the top bar. */
+        CHECK(focus_30(c) == 0);
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, !strcmp(st, "Focusing") && carol_paused(r.f.d) > 0 && shows_soon(c, "Focusing \xC2\xB7 30 min left", 20) &&
+                        ui_tree_has(c, "focus.end", NULL, 0));
+        CHECK(ui_check(c, "presence", "focusing", &UI_DEFAULT) == 0);
+        /* End focus: the pause over, "Lunch" back. */
+        CHECK(ui_click_id(c, "focus.end") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, !strcmp(st, "Lunch") && carol_paused(r.f.d) == 0 && !ui_tree_has(c, "focus.end", NULL, 0));
+        /* Again, and its time runs out: the same. */
+        CHECK(focus_30(c) == 0);
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Focusing")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(!strcmp(st, "Focusing"));
+        CHECK(flow_advance(&r.f, 31 * 60000, 60000) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && (carol_status(r.f.d, st, sizeof st), strcmp(st, "Lunch")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, !strcmp(st, "Lunch") && !ui_tree_has(c, "focus.end", NULL, 0));
+    }
+    if (c) CHECK(ui_check(c, "presence", "focus_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* status_app:
  * - Set and clear status and out of office. (Desktop)
  * - "Set a status" has Clear status, Cancel and Save. (Desktop)
@@ -467,6 +517,7 @@ int run_presence_tests(void) {
     FLOW(presence_app);
     FLOW(typing_app);
     FLOW(status_app);
+    FLOW(focus_app);
     FLOW(ooo_app);
     return failures;
 }

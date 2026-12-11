@@ -933,6 +933,9 @@ void  ocg_ui_sidebar_save(void) {
     snprintf(v, sizeof v, "%d", (int)(g_side_pts + 0.5f));
     if (ocg_ui_client()) oca_client_set_setting(ocg_ui_client(), OCG_SIDEBAR_SETTING_KEY, v);
 }
+
+static oca_focus g_focus;
+oca_focus *ocg_ui_focus(void) { return &g_focus; }
 int ocg_ui_form_open(void) { return g_form_open; }
 void ocg_ui_form_open_set(int v) { g_form_open = v; }
 int *ocg_ui_form_open_ref(void) { return &g_form_open; }

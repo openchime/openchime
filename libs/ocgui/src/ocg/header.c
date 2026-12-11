@@ -46,6 +46,8 @@ static char g_banner_label[64];        /* ... and what it says */
 
 static ocg_rectf g_top_clear;      /* the field's clear button, while it holds text */
 
+static ocg_rectf g_focus_end_btn;  /* the top bar's End focus, while focusing */
+
 static ocg_rectf g_top_help;
 
 static ocg_rectf g_dms_new_btn;       /* the DMs list's header: New message */
@@ -82,6 +84,7 @@ int ocg_header_topbar_click(ocg_window *hwnd, int x, int y) {
     if (ocg_draw_in_rect(g_hist_list_btn, x, y)) { ocg_history_recent_menu_open(g_hist_list_btn.left, 4); return 1; }
     if (ocg_draw_in_rect(g_top_clear, x, y))     { ocg_header_topbar_clear(hwnd); return 1; }
     if (ocg_draw_in_rect(g_top_help, x, y))      { ocg_header_topbar_help_open(); return 1; }
+    if (ocg_draw_in_rect(g_focus_end_btn, x, y)) { ocg_ui_command(hwnd, OCG_CMD_FOCUS_END); return 1; }
     return 1;
 }
 
@@ -91,6 +94,25 @@ void ocg_header_draw_topbar(ocg_gfx *rt, const oca_model *m, float W) {
     topbar_hist_buttons(rt, OCG_RAIL_W + OCG_UIS(8));
     topbar_field_draw(rt, m, W);
     topbar_help_draw(rt, W);
+    /* Focusing: said, with how long is left and End focus, left of Help. */
+    g_focus_end_btn = ocg_draw_rf(0, 0, 0, 0);
+    const oca_focus *fo = ocg_ui_focus();
+    if (fo->active) {
+        char line[64];
+        uint64_t now = ocg_ui_wall_ms();
+        if (fo->until_ms > now) snprintf(line, sizeof line, "Focusing \xC2\xB7 %llu min left",
+                                         (unsigned long long)((fo->until_ms - now + 59999) / 60000));
+        else snprintf(line, sizeof line, "Focusing");
+        float bh = OCG_UIS(24), by = -OCG_TOPBAR_H + (OCG_TOPBAR_H - bh) / 2;
+        float ew = ocg_draw_text_width("End focus", ocg_draw_meta()) + 20;
+        float right = g_top_help.left > 0 ? g_top_help.left - 10 : W - 50;
+        g_focus_end_btn = ocg_draw_rf(right - ew, by, right, by + bh);
+        ocg_draw_chip_r(rt, g_focus_end_btn, "End focus", 0);
+        ocg_draw_control("focus.end", "End focus", g_focus_end_btn);
+        float lw = ocg_draw_text_width(line, ocg_draw_meta());
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(g_focus_end_btn.left - 10 - lw, by, g_focus_end_btn.left - 6, by + bh),
+                      OCG_COL_RAIL_ICON);
+    }
 }
 
 /* The view's search: messages in a conversation (limited to it) or anywhere

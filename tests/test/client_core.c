@@ -13,6 +13,7 @@
 #include "testsignin.h" /* the sign-in page's markers, read off what a browser tab is told */
 #include "oca/model.h"
 #include "oca/emoticon.h"
+#include "oca/focus.h"
 #include "oca/smartpunct.h"
 #include "oct/richtext.h"     /* time tokens: oct_rt_time_token, oct_rt_clock */
 #include "oca/store.h"       /* to assert the persisted token/pin */
@@ -490,6 +491,22 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* Focus: started over a status, ended to put it back; a status changed during
+ * it left alone; run out on time; until turned off, never. */
+static void test_focus(void) {
+    oca_focus f = { 0 };
+    oca_focus_start(&f, 30, 1000, "\xF0\x9F\x8D\x94", "Lunch", 99);
+    CHECK(f.active && f.until_ms == 1000 + 30 * 60000u && !strcmp(f.prev_text, "Lunch") && f.prev_expires == 99);
+    CHECK(!oca_focus_expired(&f, 1000 + 29 * 60000u) && oca_focus_expired(&f, 1000 + 30 * 60000u));
+    CHECK(oca_focus_end(&f, OCA_FOCUS_TEXT) == 1 && !f.active);         /* still "Focusing": put back */
+    oca_focus_start(&f, 60, 0, "", "", 0);
+    CHECK(oca_focus_end(&f, "In a meeting") == 0);                      /* changed meanwhile: left */
+    oca_focus_start(&f, 0, 5000, "", "Lunch", 0);
+    CHECK(f.until_ms == 0 && !oca_focus_expired(&f, 5000 + 7ull * 86400000u));   /* until turned off */
+    oca_focus_start(&f, 30, 0, OCA_FOCUS_EMOJI, OCA_FOCUS_TEXT, 0);       /* again, during: keeps the first's */
+    CHECK(!strcmp(f.prev_text, "Lunch"));
+}
+
 /* The automatic "In a call" status: set on joining with none of your own,
  * cleared on leaving only when it is still the automatic one. */
 static void test_auto_status_call(void) {
@@ -9606,6 +9623,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_focus();
     test_auto_status_call();
     test_read_upto();
     test_sidebar_options();

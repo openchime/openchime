@@ -574,6 +574,13 @@ void ocg_ui_command(ocg_window *w, int cmd);
 /* Delete your newest message in the conversation, as its Delete does: Ctrl+Z
  * in an empty message box. */
 #define OCG_CMD_UNSEND_LAST 2650
+
+/* Focus mode (oca/focus.h): its state, the app's for as long as it runs, and
+ * the commands that start it (asking how long) and end it. */
+#include "oca/focus.h"
+oca_focus *ocg_ui_focus(void);
+#define OCG_CMD_FOCUS      2653
+#define OCG_CMD_FOCUS_END  2654
 void ocg_ui_command_kind(ocg_window *w, int kind, int cmd);
 void ocg_ui_pump_once(void);
 /* A confirm dialog answered yes: its action, which main.c runs. */

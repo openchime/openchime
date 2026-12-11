@@ -621,6 +621,38 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_composer_layout_composer(hwnd);
         ocg_ui_invalidate();
         break;
+    case OCG_CMD_FOCUS: {                              /* Focus...: how long, then start */
+        if (ocg_ui_focus()->active) { ocg_ui_command(hwnd, OCG_CMD_FOCUS_END); break; }
+        ocg_text_field f[1] = { { OCG_FF_CHOICE, "Focus for", "30 minutes|1 hour|2 hours|Until I turn it off", "0" } };
+        if (!ocg_modal_form_dialog(hwnd, "Focus", f, 1)) break;
+        static const uint32_t MINS[4] = { 30, 60, 120, 0 };
+        int k = atoi(f[0].value);
+        if (k < 0 || k > 3) break;
+        const oca_model *fm = ocg_ui_model();
+        const char *em = "", *tx = ""; uint64_t ex = 0;
+        for (size_t i = 0; fm && i < fm->n_users; i++)
+            if (fm->users[i].user_id == fm->user_id) { em = fm->users[i].status_emoji; tx = fm->users[i].status_text; ex = fm->users[i].status_expires; break; }
+        oca_focus_start(ocg_ui_focus(), MINS[k], ocg_ui_wall_ms(), em, tx, ex);
+        oca_client_set_snooze(ocg_ui_client(), MINS[k] ? MINS[k] : OCA_FOCUS_FOREVER_MIN);
+        oca_client_set_status(ocg_ui_client(), OCA_FOCUS_EMOJI, OCA_FOCUS_TEXT, ocg_ui_focus()->until_ms);
+        ocg_ui_invalidate();
+        break; }
+    case OCG_CMD_FOCUS_END: {                          /* End focus, or its time up */
+        const oca_model *fm = ocg_ui_model();
+        const char *tx = "";
+        for (size_t i = 0; fm && i < fm->n_users; i++)
+            if (fm->users[i].user_id == fm->user_id) { tx = fm->users[i].status_text; break; }
+        if (!ocg_ui_focus()->active) break;
+        int back = oca_focus_end(ocg_ui_focus(), tx);
+        oca_client_set_snooze(ocg_ui_client(), 0);
+        if (back) {
+            /* The earlier status, as it was -- unless its own end has passed meanwhile. */
+            uint64_t pe = ocg_ui_focus()->prev_expires;
+            if (pe && pe <= ocg_ui_wall_ms()) oca_client_set_status(ocg_ui_client(), "", "", 0);
+            else oca_client_set_status(ocg_ui_client(), ocg_ui_focus()->prev_emoji, ocg_ui_focus()->prev_text, pe);
+        }
+        ocg_ui_invalidate();
+        break; }
     case 2600:                                         /* DRAFT_CMD_OPEN */
         if (!g_dmenu_cid) ocg_composer_open_new_message(hwnd);
         else { ocg_ui_select_channel(g_dmenu_cid); ocg_ui_view_set(OCG_VIEW_HOME); }
@@ -1423,6 +1455,7 @@ void ocg_dispatch_open_profile_menu(ocg_window *hwnd) {
     } else {
         mi_subitem(SUBCMD_PAUSE, "Pause notifications");
     }
+    OCG_MI_ITEM(OCG_CMD_FOCUS, ocg_ui_focus()->active ? "End focus" : "Focus\xE2\x80\xA6");
     OCG_MI_SEP();
     OCG_MI_ITEM(65, "Profile");
     OCG_MI_ITEM(70, "Preferences  (Ctrl+,)");
