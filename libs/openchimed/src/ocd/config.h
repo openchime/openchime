@@ -218,6 +218,11 @@ typedef struct {
      * exact origins separated by spaces or commas; the public channel its
      * chats land in, by name; and the user group answering them, by handle. */
     struct { int enabled; const char *origins, *channel, *answerers; } widget;
+    /* Send-time data-loss prevention (REQ-277, DLP.md): the endpoint content
+     * goes to before it is stored; `url` NULL is off. `central` once validated:
+     * the endpoint is at OPENCHIME_ENROLL_URL's origin and the enrollment key
+     * signs. `failure` 0 closed, 1 open; `e2e` 0 allow, 1 refuse. */
+    struct { const char *url, *secret, *ca; int failure, timeout_ms, file_timeout_ms, max_file_mb, e2e, central; } dlp;
     int retention_days;                 /* OPENCHIME_RETENTION_DAYS: messages older are deleted (REQ-250); 0 keeps them */
     int legal_hold;                     /* OPENCHIME_LEGAL_HOLD: retention and reclaiming suspended, originals kept (REQ-252) */
     int file_recovery_days;             /* OPENCHIME_FILE_RECOVERY_DAYS: a deleted message's files kept to restore (REQ-052) */
@@ -332,5 +337,8 @@ void ocd_config_print_env_template(void *out /* FILE* */);
 /* Folder `i` (0-based) as clients are told it, "Name:id,id,...", once the
  * writer has resolved its channels at start; "" when it has none. */
 void ocd_config_sidebar_folder_set(int i, const char *resolved);
+
+/* Whether two http(s) URLs share an origin: scheme, host (any case) and port. */
+int ocd_cfg_same_origin(const char *a, const char *b);
 
 #endif /* OCD_CONFIG_H */

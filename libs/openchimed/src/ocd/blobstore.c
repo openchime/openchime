@@ -242,6 +242,24 @@ ocd_blob_writer *ocd_blob_put_begin(ocd_blobstore *bs, const char *key, uint64_t
     return pw;
 }
 
+ocd_blob_writer *ocd_blob_put_begin_held(ocd_blobstore *bs, const char *key, uint64_t size_hint) {
+    if (!bs) return NULL;
+    if (bs->be != &ocd_blob_backend_cache) return ocd_blob_put_begin(bs, key, size_hint);
+    void *w = ocd_blob_cache_put_begin_held(bs->store, key, size_hint);
+    if (!w) return NULL;
+    ocd_blob_writer *pw = calloc(1, sizeof *pw);
+    if (!pw) { bs->be->put_abort(w); return NULL; }
+    pw->be = bs->be;
+    pw->w = w;
+    return pw;
+}
+
+int ocd_blob_release(ocd_blobstore *bs, const char *key) {
+    if (!bs) return -1;
+    if (bs->be != &ocd_blob_backend_cache) return 0;
+    return ocd_blob_cache_release(bs->store, key);
+}
+
 int ocd_blob_put_chunk(ocd_blob_writer *w, const void *data, size_t len) {
     return (w && w->be) ? w->be->put_chunk(w->w, data, len) : -1;
 }

@@ -1622,6 +1622,8 @@ void ocd_dbwriter_set_factor_key(ocd_dbwriter *w, const uint8_t *key32) {
     else memset(w->factor_key, 0, sizeof w->factor_key);
 }
 
+const char *ocd_dbwriter_db_path(ocd_dbwriter *w) { return w ? w->db_path : NULL; }
+
 const char *ocd_dbwriter_relay_origin(ocd_dbwriter *w) {
     return w->relay_origin ? w->relay_origin : "";
 }
@@ -2068,6 +2070,7 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
 #endif
     ocd_dbwriter *w = calloc(1, sizeof *w);
     if (!w) return NULL;
+    w->db_path = path ? strdup(path) : NULL;
     pthread_mutex_init(&w->keys_mu, NULL);
     w->evfd = -1;
     w->auth_methods = OCW_AUTH_LOCAL | OCW_AUTH_SESSION;  /* local mode by default */
@@ -2262,6 +2265,7 @@ void ocd_dbwriter_stop(ocd_dbwriter *w) {
     for (ocd_dbres *r = w->res_head; r; ) { ocd_dbres *n = r->next; ocd_dbres_free(r); r = n; }
     free(w->oidc_issuer); free(w->oidc_audience);
     free(w->oidc_pubkey_pem); free(w->oidc_keyset_pem); free(w->relay_origin);
+    free(w->db_path);
     free(w->seen_jti);
     ocd_local_issuer_close(w->local_iss);
     ocd_join_rules_free(w->join_rules);

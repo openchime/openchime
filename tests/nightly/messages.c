@@ -8,6 +8,7 @@
 #include "roomkit.h"
 #include "stubcentral.h"
 #include "stubsummary.h"
+#include "stubweb.h"       /* the DLP endpoint's stand-in */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1262,6 +1263,50 @@ static void test_history_app(void) {
     room_close(&r);
 }
 
+/* dlp_refused_app:
+ * - A message the workspace's content check refuses is not sent; the composer says "Not sent:" and why, and keeps the text to change and send again. (Desktop) — `messages/dlp_refused_app`
+ * - When content checking is unavailable, the composer says "Not sent: content checking is unavailable, try again" and keeps the text. (Desktop) — `messages/dlp_refused_app`
+ * - A message the check allows is sent as written. (All clients) — `messages/dlp_refused_app`
+ */
+static void test_dlp_refused_app(void) {
+    room r;
+    stub_web *web = stub_web_start(1);
+    CHECK(web != NULL);
+    if (!web) return;
+    static char ca[500], dca[520], res[200], url[200];
+    snprintf(ca, sizeof ca, "OPENCHIME_EXTRA_CA=%s", stub_web_ca(web));
+    snprintf(dca, sizeof dca, "OPENCHIME_DLP_CA=%s", stub_web_ca(web));
+    snprintf(res, sizeof res, "OPENCHIME_DEV_HARNESS_RESOLVE=dlp.example.test=driver:127.0.0.1:%d", stub_web_port(web));
+    snprintf(url, sizeof url, "OPENCHIME_DLP_URL=https://dlp.example.test/scan");
+    const char *env[] = { ca, dca, res, url, "OPENCHIME_DLP_SECRET=a-secret-of-at-least-16", "OPENCHIME_DLP_FAILURE=closed", NULL };
+    stub_web_route(web, "/scan", 200, "application/json", NULL,
+                   "{\"version\":1,\"verdict\":\"block\",\"reason\":\"Customer account numbers can't be posted here\"}", 0);
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) { stub_web_stop(web); return; }
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, 1) == 0);
+        /* Refused: said at the composer, the words kept there. */
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "account 4411-0937") == 0 && ui_key(c, "Return", 0, 0) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Not sent: Customer account numbers can't be posted here", 40) &&
+                        ui_composer_has(c, "account 4411-0937"));
+        CHECK(said(r.f.d, 1, "account 4411-0937") == 0);
+        /* Unavailable: said, and kept. */
+        stub_web_route(web, "/scan", 503, "text/plain", NULL, "down", 0);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Not sent: content checking is unavailable, try again", 40) &&
+                        ui_composer_has(c, "account 4411-0937"));
+        /* Changed and allowed: sent as written, the box empty. */
+        stub_web_route(web, "/scan", 200, "application/json", NULL, "{\"version\":1,\"verdict\":\"allow\"}", 0);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "a", 1, 0) == 0 && ui_key(c, "Backspace", 0, 0) == 0 && ui_text(c, "Sending the account by phone") == 0 &&
+              ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 40));
+        CHECK_SCREEN(c, said(r.f.d, 1, "Sending the account by phone") == 1 && !ui_composer_has(c, "Sending the account by phone"));
+    }
+    room_close(&r);
+    stub_web_stop(web);
+}
+
 /* offline_app:
  * - Offline, loaded history stays readable; otherwise "Nothing loaded for this conversation yet. It appears once you are back online." (Desktop)
  * - Sending offline keeps the message in the box: "You are offline. Your message stays here; send it once you are back." (Desktop)
@@ -2099,6 +2144,7 @@ int run_messages_tests(void) {
     FLOW(permalinks_app);
     FLOW(history_app);
     FLOW(offline_app);
+    FLOW(dlp_refused_app);
     FLOW(jump_date_app);
     FLOW(message_focus_app);
     FLOW(display_app);

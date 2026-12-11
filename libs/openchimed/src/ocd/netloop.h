@@ -325,6 +325,8 @@ void ocd_netloop_seam_relay_traffic(ocd_netloop_test *t, ocd_relay_traffic *out)
  * recordings waiting -- and what they posted delivered, until none has anything
  * left to do. How many things they did. */
 size_t ocd_netloop_seam_work(ocd_netloop_test *t);
+/* The content checks with the DLP workers now (DLP.md): a lane's first only. */
+int ocd_netloop_seam_dlp_queued(ocd_netloop_test *t);
 /* The first connection's feed, output and take, as above. */
 int ocd_netloop_seam_feed(ocd_netloop_test *t, const uint8_t *data, size_t len);
 const uint8_t *ocd_netloop_seam_output(const ocd_netloop_test *t, size_t *len);

@@ -233,6 +233,10 @@ static void slice_to_buf(ocw_slice sl, char *out, size_t cap) {
 
 /* An error for the frontend: its sentence, what it is about (oca_client_err)
  * and the daemon's code it answers (0 if none). */
+/* The longest "Not sent: <reason>" said for a content check's refusal: its
+ * reason is at most 200 characters (DLP.md). */
+#define OCA_DLP_SAY_MAX 1024
+
 static void push_err_ex(oca_queue *to_ui, oca_client_err kind, uint16_t code, const char *msg) {
     oca_ev *e = oca_ev_new(OCA_EV_ERROR);
     if (e) { e->body = strdup(msg); e->err_kind = (uint8_t)kind; e->err_code = code; oca_queue_push(to_ui, e); }
@@ -3428,6 +3432,28 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     stt_where(ctx, e->count, e);
                     oca_queue_push(to_ui, e);
                 }
+            } else if ((err.code == OCW_ERR_DLP_BLOCKED || err.code == OCW_ERR_DLP_UNAVAILABLE) &&
+                       err.context.len == OCW_IDEM_SIZE) {
+                /* A send the workspace's content check refused (DLP.md): it
+                 * leaves the outbox -- resent, it would only be refused again
+                 * -- and its text goes back to its composer, to change and send. */
+                oca_ev *e = oca_ev_new(OCA_EV_SEND_REFUSED);
+                if (e) {
+                    char say[OCA_DLP_SAY_MAX];
+                    if (err.code == OCW_ERR_DLP_BLOCKED && err.message.len)
+                        snprintf(say, sizeof say, "Not sent: %.*s", (int)err.message.len, (const char *)err.message.ptr);
+                    else snprintf(say, sizeof say, "%s", ocw_error_text(err.code));
+                    e->preview = strdup(say);
+                    e->err_code = err.code;
+                    for (size_t i = 0; ctx && ctx->obox && i < ctx->obox->n; i++) {
+                        if (memcmp(ctx->obox->v[i].idem, err.context.ptr, OCW_IDEM_SIZE) != 0) continue;
+                        e->channel_id = ctx->obox->v[i].channel_id;
+                        e->body = ctx->obox->v[i].body ? strdup(ctx->obox->v[i].body) : NULL;
+                        break;
+                    }
+                    oca_queue_push(to_ui, e);
+                }
+                if (ctx && ctx->obox) obox_remove(ctx->obox, err.context.ptr);
             } else if (err.code == OCW_ERR_RELEASE_NOTES_UNAVAILABLE) {
                 /* The daemon could not get them: the card offers the page. */
                 oca_ev *e = oca_ev_new(OCA_EV_RELEASE_NOTES);
@@ -3456,6 +3482,12 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                  * read as what they are -- "this file was reclaimed", "the
                  * server is out of space" -- not as a bug (REQ-215/216). */
                 const char *t = ocw_error_text(err.code);
+                /* A content check's refusal says the workspace's reason (DLP.md). */
+                char said[OCA_DLP_SAY_MAX];
+                if (err.code == OCW_ERR_DLP_BLOCKED && err.message.len) {
+                    snprintf(said, sizeof said, "Not sent: %.*s", (int)err.message.len, (const char *)err.message.ptr);
+                    t = said;
+                }
                 push_err_ex(to_ui, OCA_CERR_REFUSED, err.code, t ? t : "the workspace refused that");
                 /* An error ABOUT THE TRANSFER aborts it; abandon the local file.
                  *
@@ -3479,6 +3511,9 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     err.code == OCW_ERR_ATTACHMENT_GONE      ||
                     err.code == OCW_ERR_UNKNOWN_ATTACHMENT   ||
                     err.code == OCW_ERR_STORAGE_FULL         ||
+                    /* A file the workspace's content check refused (DLP.md). */
+                    err.code == OCW_ERR_DLP_BLOCKED          ||
+                    err.code == OCW_ERR_DLP_UNAVAILABLE      ||
                     /* A video message refused at ATTACH_MEDIA_SET (REQ-164). */
                     (ctx && ctx->xfer->mode == 3 &&
                      (err.code == OCW_ERR_MEDIA_INVALID || err.code == OCW_ERR_MEDIA_TOO_LARGE)) ||

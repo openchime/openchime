@@ -182,6 +182,12 @@ int  ocn_tls_client_init_ex(ocn_tls_client *c, const uint8_t *pin, const char **
  * ocn_tls_conn_set_hostname() before the handshake, or the hostname is not
  * checked. Returns 0 on success, negative on failure. */
 int  ocn_tls_client_init_ca(ocn_tls_client *c);
+/* ocn_tls_client_init_ca with `pem` (`len` bytes, PEM certificates) as the only
+ * roots: the built-in ones and OPENCHIME_EXTRA_CA are not trusted. For a peer
+ * whose trust anchor the operator names (a DLP endpoint's OPENCHIME_DLP_CA).
+ * Hostname checking as ocn_tls_client_init_ca. 0, or negative when no
+ * certificate in `pem` parses. */
+int  ocn_tls_client_init_anchor(ocn_tls_client *c, const char *pem, size_t len);
 /* ocn_tls_client_init_ca for an app: the host's store as well (ocn_tls_set_os_roots),
  * where an organisation installs its own CA, as the app's connection trusts it. */
 int  ocn_tls_client_init_system(ocn_tls_client *c);

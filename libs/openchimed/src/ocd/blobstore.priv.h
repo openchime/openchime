@@ -21,6 +21,10 @@ void *ocd_blob_cache_open(const char *base_dir, const ocd_s3_config *s3, int thr
 void  ocd_blob_cache_step(void *store, uint64_t now);
 void  ocd_blob_cache_set_policy(void *store, const ocd_blob_cache_policy *p);
 void  ocd_blob_cache_get_stats(void *store, ocd_blob_cache_stats *out);
+/* The cache's held writes (ocd_blob_put_begin_held): staged on disk or refused,
+ * never streamed straight through; published unqueued until released. */
+void *ocd_blob_cache_put_begin_held(void *store, const char *key, uint64_t size_hint);
+int   ocd_blob_cache_release(void *store, const char *key);
 
 
 #endif /* OCD_BLOBSTORE_PRIV_H */

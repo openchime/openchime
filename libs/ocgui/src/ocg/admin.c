@@ -1866,7 +1866,8 @@ static void draw_blocks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
 }
 
 static const char *admin_audit_family(uint8_t f) {
-    return f == 1 ? "admin" : f == 2 ? "account" : f == 3 ? "security" : f == 4 ? "moderation" : "";
+    return f == 1 ? "admin" : f == 2 ? "account" : f == 3 ? "security" : f == 4 ? "moderation" :
+           f == 5 ? "MCP" : f == 6 ? "content check" : "";
 }
 
 void ocg_admin_draw_audit(ocg_gfx *rt, const oca_model *m, ocg_rectf reg, int embedded) {

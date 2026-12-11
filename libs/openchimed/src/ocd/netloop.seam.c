@@ -2,6 +2,7 @@
  * builds (OC_TEST_SEAMS). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/dlp.h"
 #include "ocd/widget.h"
 #include "ocd/harness.h"
 
@@ -165,6 +166,10 @@ static int seam_deliver(ocd_netloop_test *t) {
         any = 1;
         ocd_nl_deliver_callrec_results(t->dbw);
     }
+    if (ocd_nl_dlp && seam_drain_counter(ocd_nl_dlp_fd)) {
+        any = 1;
+        ocd_nl_dlp_deliver(t->ep, t->conns, t->dbw);
+    }
     /* Release notes: the worker set now taken up, as the loop takes it up at the
      * top of a turn, and what it fetched sent to whoever asked. */
     if (ocd_nl_rn_held && seam_drain_counter(ocd_nl_rn_fd)) any = 1;
@@ -290,6 +295,8 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
         if (ok && ocd_nl_tts_engine && cfg->tts.enabled)
             ocd_nl_tts = ocd_tts_worker_new(ocd_nl_tts_engine, ocd_nl_blobs, (size_t)OCD_TTS_QUEUE,
                                       (unsigned)OCD_TTS_IDLE_SECS * 1000u);
+        /* Data-loss prevention's workers, stepped (DLP.md). */
+        if (ok) ocd_nl_dlp_start(dbw, 0);
         if (ok && ocd_nl_export_codecs && cfg->export_h264.enabled) {
             char tmp_dir[1100];
             snprintf(tmp_dir, sizeof tmp_dir, "%s/export", cfg->data_dir ? cfg->data_dir : ".");
@@ -632,10 +639,16 @@ size_t ocd_netloop_seam_work(ocd_netloop_test *t) {
         if (ocd_nl_stt) n += ocd_stt_worker_step(ocd_nl_stt, now);
         if (ocd_nl_export) n += ocd_export_worker_step(ocd_nl_export, now);
         if (ocd_nl_callrec) n += ocd_callrec_worker_step(ocd_nl_callrec, now);
+        n += ocd_nl_dlp_step();
         seam_settle(t);
         if (!n) return total;
         total += n;
     }
+}
+
+int ocd_netloop_seam_dlp_queued(ocd_netloop_test *t) {
+    (void)t;
+    return ocd_nl_dlp ? ocd_dlp_pending(ocd_nl_dlp) : 0;
 }
 
 void ocd_netloop_seam_stop(ocd_netloop_test *t) {
@@ -644,6 +657,7 @@ void ocd_netloop_seam_stop(ocd_netloop_test *t) {
         conn *c = seam_conn_of(t, t->sc[i]);
         if (c) ocd_nl_conn_close(t->ep, t->conns, c->fd);
     }
+    ocd_nl_dlp_stop(t->ep, t->conns, t->dbw);   /* what waits for a content check, refused */
     if (t->ep >= 0) seam_settle(t);   /* what their jobs still owe, delivered to nobody */
     for (int fd = 0; t->conns && fd < NETLOOP_MAX_FD; fd++)
         if (t->conns[fd]) ocd_nl_conn_close(t->ep, t->conns, fd);

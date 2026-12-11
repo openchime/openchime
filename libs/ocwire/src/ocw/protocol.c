@@ -1895,6 +1895,10 @@ const char *ocw_error_text(uint16_t code) {
         return "a channel can follow at most 10 feeds";
     case OCW_ERR_FEED_INVALID:
         return "a feed's address must start with http:// or https://, and a channel follows each feed once";
+    case OCW_ERR_DLP_BLOCKED:
+        return "Not sent: this workspace's content check refused it";
+    case OCW_ERR_DLP_UNAVAILABLE:
+        return "Not sent: content checking is unavailable, try again";
     case OCW_ERR_EMOJI_ALIAS_LIMIT:
         return "that emoji has kept as many old names as it can: add it again under the new name instead";
     case OCW_ERR_EXPORT_UNAVAILABLE:

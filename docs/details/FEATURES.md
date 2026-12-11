@@ -22,7 +22,7 @@ Each behaviour is marked with where it applies:
 - [Workspaces and connecting](#workspaces-and-connecting) (16 features)
 - [Channels](#channels) (22 features)
 - [Direct and group messages, encrypted DMs](#direct-and-group-messages-encrypted-dms) (7 features)
-- [Messages: send, edit, delete, forward, move, delivery](#messages-send-edit-delete-forward-move-delivery) (22 features)
+- [Messages: send, edit, delete, forward, move, delivery](#messages-send-edit-delete-forward-move-delivery) (23 features)
 - [Composer and formatting](#composer-and-formatting) (20 features)
 - [Threads](#threads) (5 features)
 - [Reactions and emoji](#reactions-and-emoji) (4 features)
@@ -1407,6 +1407,19 @@ Each behaviour is marked with where it applies:
 - A message delivered twice shows once; attachments, replies and search hits too. *(All clients)* — `messages/offline_app`
 - Quitting with unsent messages asks "Unsent messages … Quitting now will discard them." *(Desktop)* — not asserted: a native dialog (SDL_ShowMessageBox) the headless harness cannot show or answer
 - Sending offline keeps the message in the box: "You are offline. Your message stays here; send it once you are back." *(Desktop)* — `messages/offline_app`
+
+### Content checks at send
+
+- A message the workspace's content check refuses is not sent; the composer says "Not sent:" and why, and keeps the text to change and send again. *(Desktop)* — `messages/dlp_refused_app`
+- When content checking is unavailable, the composer says "Not sent: content checking is unavailable, try again" and keeps the text. *(Desktop)* — `messages/dlp_refused_app`
+- A message the check allows is sent as written. *(All clients)* — `messages/dlp_refused_app`
+- With `OPENCHIME_DLP_URL` set, every message, reply, edit, poll, task, scheduled message, webhook post, widget message, voice post and call transcript is checked before it is stored, and what the endpoint answers -- allow, replace, block -- is what is stored. *(Operator)* — not asserted: tests/test/netloop.c, against the stand-in endpoint in tests/test/dlp_endpoint.h
+- A replaced message is the endpoint's text everywhere: its mentions, search and previews come from it, and the original is stored nowhere. *(Server)* — not asserted: tests/test/netloop.c
+- A file is checked after its bytes are in and before the upload is confirmed; refused, its bytes are deleted and the uploader told why; nothing is made from it before its verdict. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dlp.c
+- No verdict -- no answer in time, an error, an answer that is not one -- refuses the content (`OPENCHIME_DLP_FAILURE=closed`, the default) or stores it unscanned (`open`), after one retry; either way it is logged and audited. *(Operator)* — not asserted: tests/test/netloop.c and tests/test/dlp.c
+- Encrypted DMs are sent unscanned and audited, or refused, as `OPENCHIME_DLP_E2E` says. *(Operator)* — not asserted: tests/test/netloop.c
+- Requests follow the documented, versioned contract and are signed with the operator's secret, or the enrollment key at the OpenChime services. *(Server)* — not asserted: tests/test/dlp.c
+- Every decision but allow is in its own audit family, "content check", without what was written. *(Server)* — not asserted: tests/test/dbwriter.c and tests/test/netloop.c
 
 ### Message display
 

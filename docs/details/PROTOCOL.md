@@ -4678,6 +4678,8 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3104` | `SEARCH_QUERY` | messaging | no | A search channel's query empty, over 512 bytes, finding no words, or a scope not known (§5.7c). |
 | `3150` | `FEED_LIMIT` | channel | no | An 11th feed for a channel (§5.7d). |
 | `3151` | `FEED_INVALID` | channel | no | A feed address that is not http(s) with a host, one already followed, or a feed not in the channel (§5.7d). |
+| `3152` | `DLP_BLOCKED` | the send's idempotency token, or the upload's id | no | The workspace's content check refused it ([DLP.md](./DLP.md)); the message is the check's reason, shown as "Not sent: <reason>". Nothing was stored; the client keeps the text. |
+| `3153` | `DLP_UNAVAILABLE` | as `DLP_BLOCKED` | no | Content checking could not be done, so it was not sent ([DLP.md](./DLP.md) §5); a resend with the same token is one message. |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing

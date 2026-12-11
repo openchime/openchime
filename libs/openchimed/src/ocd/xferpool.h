@@ -66,6 +66,7 @@ typedef enum {
     OCD_XFER_PREVIEW,     /* read the original at key, make its previews and store
                           * them (ARCH-137); its result comes back whatever
                           * conn_id is, since it belongs to no connection */
+    OCD_XFER_RELEASE,     /* ocd_blob_release(key): a held upload, allowed (DLP.md) */
 } ocd_xfer_op;
 
 /* A preview job's input and output (OCD_XFER_PREVIEW). The worker reads the
@@ -96,6 +97,7 @@ typedef struct ocd_xfer_job {
 
     char      *key;            /* OPEN_*: heap, freed with the job              */
     uint64_t   size_hint;      /* OPEN_W: declared object size                  */
+    int        held;           /* OPEN_W: kept from the store until released (ocd_blob_put_begin_held) */
 
     /* WRITE: bytes to store (heap, owned by the job — the caller's frame buffer
      * is reused before the worker runs). READ: the buffer the worker fills. */

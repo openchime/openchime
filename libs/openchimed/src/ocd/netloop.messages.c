@@ -224,7 +224,7 @@ int ocd_nl_frame_send(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const ui
      * quoting a channel the sender cannot read. */
     j->src_channel = s.src_channel;
     j->src_message = s.src_message;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -240,7 +240,7 @@ int ocd_nl_frame_edit(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const ui
     j->channel_id = e.channel_id;
     j->message_id = e.message_id;
     if (ocd_job_set_body(j, e.body.ptr, e.body.len) != 0) return -1;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "edit", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -338,7 +338,7 @@ int ocd_nl_frame_post_poll(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         if (!(j->poll_opts[0] = calloc(1, 1))) { ocd_job_free(j); return -1; }
         j->n_poll_opts = 1;
     }
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -391,7 +391,9 @@ int ocd_nl_frame_todo_add(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, cons
         if (!j->todo_name) { ocd_job_free(j); return -1; }
     }
     j->user_id = c->user_id;
-    ocd_dbwriter_submit(dbw, j);
+    /* A task's words are content; marking one done is not. */
+    if (j->type == OCD_JOB_TODO_MARK) ocd_dbwriter_submit(dbw, j);
+    else ocd_nl_submit_content(ep, conns, dbw, j, "edit", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -416,7 +418,7 @@ int ocd_nl_frame_edit_poll(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         t[e.options[i].len] = '\0';
         j->poll_opts[j->n_poll_opts++] = t;
     }
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "edit", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -472,7 +474,7 @@ int ocd_nl_frame_send_reply(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
     uint16_t na = sr.n_attach > OCW_MAX_ATTACH ? OCW_MAX_ATTACH : sr.n_attach;
     for (uint16_t i = 0; i < na; i++) j->attach_ids[i] = sr.attach_ids[i];
     j->n_attach = na;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     return FRAME_NEXT;
 }
 

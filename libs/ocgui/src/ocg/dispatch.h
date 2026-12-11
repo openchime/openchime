@@ -225,6 +225,8 @@ void ocg_dispatch_keyring_tick(const oca_model *m);
 /* Someone this person invited has joined: "Dana Lee joined. Say hello?", its
  * Message opening the DM. Once for each (oca_model.invitee_joined_seq). */
 void ocg_dispatch_invitee_tick(const oca_model *m);
+/* A refused send's text back in its composer, and why said there (DLP.md). */
+void ocg_dispatch_refused_tick(const oca_model *m);
 #define OCG_FBA_SAY_HELLO 1200
 void ocg_dispatch_main_picker_open(ocg_window *hwnd, uint64_t mid);
 void ocg_dispatch_main_picker_close(ocg_window *hwnd);

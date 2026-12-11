@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -599,6 +600,19 @@ static int scan_unknown(char *err, size_t errcap) {
 }
 
 /* The rules that span rows, and the values derived from them. */
+int ocd_cfg_same_origin(const char *a, const char *b) {
+    char ha[256], pa[8], hb[256], pb[8];
+    int ta = !strncmp(a, "https://", 8), tb = !strncmp(b, "https://", 8);
+    if (ta != tb) return 0;
+    const char *ra = a + (ta ? 8 : (!strncmp(a, "http://", 7) ? 7 : 0));
+    const char *rb = b + (tb ? 8 : (!strncmp(b, "http://", 7) ? 7 : 0));
+    snprintf(pa, sizeof pa, ta ? "443" : "80");
+    snprintf(pb, sizeof pb, tb ? "443" : "80");
+    if (oct_url_authority(ra, strcspn(ra, "/?#"), ha, sizeof ha, pa, sizeof pa) != 0 ||
+        oct_url_authority(rb, strcspn(rb, "/?#"), hb, sizeof hb, pb, sizeof pb) != 0) return 0;
+    return !strcasecmp(ha, hb) && !strcmp(pa, pb);
+}
+
 static int validate(ocd_config *c, char *err, size_t errcap) {
     /* The deployment model (ARCH-76): what the box was started with says it. */
     int ticket = c->enroll.ticket && *c->enroll.ticket;
@@ -688,6 +702,26 @@ static int validate(ocd_config *c, char *err, size_t errcap) {
     if (c->push.url && !oct_url_transport_ok(c->push.url)) {
         snprintf(err, errcap, "OPENCHIME_PUSH_URL=%s: must be https (plain http is for loopback only)", c->push.url);
         return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_PUSH_URL", NULL);
+    }
+
+    /* Data-loss prevention (DLP.md): an endpoint at central's origin is signed
+     * with the enrollment key; any other with the operator's secret. */
+    c->dlp.central = 0;
+    if (c->dlp.url && !c->dlp.url[0]) c->dlp.url = NULL;
+    if (c->dlp.url) {
+        if (!oct_url_transport_ok(c->dlp.url)) {
+            snprintf(err, errcap, "OPENCHIME_DLP_URL=%s: must be https (plain http is for loopback only)", c->dlp.url);
+            return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_DLP_URL", NULL);
+        }
+        c->dlp.central = c->enroll.url && ocd_cfg_same_origin(c->dlp.url, c->enroll.url);
+        size_t sl = c->dlp.secret ? strlen(c->dlp.secret) : 0;
+        if (!c->dlp.central && sl < 16) {
+            snprintf(err, errcap, sl ? "OPENCHIME_DLP_SECRET: at least 16 characters"
+                                     : "OPENCHIME_DLP_URL=%s: an endpoint that is not at OPENCHIME_ENROLL_URL's origin needs OPENCHIME_DLP_SECRET",
+                     c->dlp.url);
+            return fault(sl ? OCD_CFGF_BAD_VALUE : OCD_CFGF_NEEDS, sl ? "OPENCHIME_DLP_SECRET" : "OPENCHIME_DLP_URL",
+                         sl ? NULL : "OPENCHIME_DLP_SECRET");
+        }
     }
 
     /* The certificate's source: central on a managed box, else self, unless

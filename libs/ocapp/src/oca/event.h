@@ -565,7 +565,10 @@ enum {
     OCA_EV_CONV_CLOSED,     /* CONVERSATION_CLOSED: channel_id, op 1 closed / 0 open */
     OCA_EV_DMCONV,          /* DM_CONVERSION: channel_id, user_id the proposer (0 none), body the name, ids/n_ids who agreed */
     OCA_EV_RECAP,           /* RECAP (REQ-310): ids/n_ids the channels, recap_time, recap_days, tz_offset_min */
-    OCA_EV_WELCOMED         /* the workspace answered the HELLO: signing in now */
+    OCA_EV_WELCOMED,        /* the workspace answered the HELLO: signing in now */
+    OCA_EV_SEND_REFUSED     /* a send the workspace's content check refused (DLP.md): channel_id, body the
+                             * text as written (heap, to put back in the composer; NULL when unknown),
+                             * preview the sentence to show (heap), err_code DLP_BLOCKED or DLP_UNAVAILABLE */
 };
 
 /* A workspace profile field (OCA_EV_PROFILE_FIELDS: `text` the label), or a

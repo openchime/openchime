@@ -109,6 +109,17 @@ void ocd_nl_stt_posted(int ep, conn **conns, const ocd_dbres *r) {
     stt_unlink(x);
 }
 
+void ocd_nl_stt_replaced(uint64_t conn_id, const uint8_t idem[OCD_IDEM_LEN], const char *text, size_t len) {
+    stt_pend *x = conn_id ? stt_posting(conn_id, idem) : NULL;
+    if (!x) return;
+    char *t = malloc(len + 1);
+    if (!t) return;
+    memcpy(t, text, len);
+    t[len] = '\0';
+    free(x->text);
+    x->text = t;
+}
+
 /* A free-talk post was refused by the send path (archived meanwhile, rate,
  * membership): told as a refusal of the segment. Returns 1 if it was one. */
 int ocd_nl_stt_post_failed(int ep, conn **conns, conn *c, const ocd_dbres *r) {
@@ -199,7 +210,7 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
         memcpy(j->idem, x->idem, OCD_IDEM_LEN);
         x->text = text;
         x->stage = STT_AT_POST;
-        ocd_dbwriter_submit(dbw, j);
+        ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
     }
 }
 

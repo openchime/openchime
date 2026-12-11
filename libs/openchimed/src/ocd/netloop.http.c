@@ -314,7 +314,7 @@ static int webhook_post(const ocd_http_req *req, uint64_t conn_id, ocd_dbwriter 
         return -1;
     }
     free(text);                /* the job holds its own copy */
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(-1, NULL, dbw, j, "webhook", conn_id);
     return 0;
 }
 

@@ -178,8 +178,9 @@ int ocd_nl_on_widget(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     return 0;
 }
 
-/* A visitor's post: the chat's root, or a reply in it. */
-static int wg_post(ocd_dbwriter *dbw, uint64_t visitor, uint64_t channel, uint64_t root, const char *text) {
+/* A visitor's post: the chat's root, or a reply in it. What the visitor wrote
+ * is scanned (DLP.md); the opening the widget writes itself (`scan` 0) is not. */
+static int wg_post_as(ocd_dbwriter *dbw, uint64_t visitor, uint64_t channel, uint64_t root, const char *text, int scan) {
     ocd_job *j = ocd_job_new(root ? OCD_JOB_SEND_REPLY : OCD_JOB_SEND, 0);
     if (!j) return -1;
     if (ocd_job_set_body(j, (const uint8_t *)text, strlen(text)) != 0) { free(j); return -1; }
@@ -188,8 +189,13 @@ static int wg_post(ocd_dbwriter *dbw, uint64_t visitor, uint64_t channel, uint64
     j->channel_id = channel;
     j->parent_id = root;
     if (ocd_rand_bytes(j->idem, OCD_IDEM_LEN) != 0) { ocd_job_free(j); return -1; }
-    ocd_dbwriter_submit(dbw, j);
+    if (scan) ocd_nl_submit_content(-1, NULL, dbw, j, "widget", ocd_nl_dlp_lane_visitor(visitor));
+    else ocd_dbwriter_submit(dbw, j);
     return 0;
+}
+
+static int wg_post(ocd_dbwriter *dbw, uint64_t visitor, uint64_t channel, uint64_t root, const char *text) {
+    return wg_post_as(dbw, visitor, channel, root, text, 1);
 }
 
 /* A visitor's message (`*text`, taken): a reply in its chat, or -- its first
@@ -204,7 +210,7 @@ static int wg_send_text(ocd_dbwriter *dbw, wg_req *w, char **text) {
              h && *h ? (h[0] == '@' ? h + 1 : h) : "");
     f->visitor = w->visitor; f->channel = w->channel; f->text = *text; *text = NULL;
     f->next = g_firsts; g_firsts = f;
-    return wg_post(dbw, w->visitor, w->channel, 0, opening);
+    return wg_post_as(dbw, w->visitor, w->channel, 0, opening, 0);
 }
 
 static void wg_poll_job(ocd_dbwriter *dbw, uint64_t conn_id, uint64_t visitor, uint64_t after) {

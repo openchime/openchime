@@ -15,8 +15,11 @@ all of its data, and it depends on nothing the project operates unless you turn
 a service on: sign-in through the project's relay, mobile push, invitation
 mail, or a name and certificate under the service's domain. **Managed**, the
 project runs the same daemon and those services for you. In both, no service
-the project operates is ever in the message path: the services carry identity,
-notification, discovery and provisioning metadata, never what people say.
+the project operates is in the message path: the services carry identity,
+notification, discovery and provisioning metadata, never what people say. The
+one exception is a managed workspace that turns on send-time data-loss
+prevention with the services as its endpoint ([DLP.md](./docs/details/DLP.md));
+a self-hosted operator points it at an endpoint of their own.
 
 To run it, start with [installing](./docs/details/INSTALLING.md) the daemon and
 the clients, then [configuring](./docs/details/CONFIG.md) it — the daemon is

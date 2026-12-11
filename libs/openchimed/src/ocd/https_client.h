@@ -65,6 +65,43 @@ int ocd_https_download(const char *url, const char *path, uint64_t max_bytes, in
                       const volatile int *stop, unsigned char sha256[32], char *err, size_t errcap);
 
 
+/* --- a kept connection -------------------------------------------------------
+ *
+ * POSTs to one origin over a connection kept open between them, for a worker
+ * that calls the same endpoint again and again within a short budget (the DLP
+ * endpoint, DLP.md): no handshake per request. A connection the far end closed
+ * while idle is found on the next request and opened again once, which is no
+ * failure of that request. Every wait is bounded by the request's deadline, on
+ * the real clock (ocs_clock_real_ns). Not thread-safe: one per worker. */
+typedef struct ocd_https_keep ocd_https_keep;
+
+/* Why a kept request failed (`*cause`). */
+enum { OCD_HTTPS_CONNECT = 1,   /* not connected: refused, unresolved, unroutable */
+       OCD_HTTPS_TLS,           /* the handshake failed: an untrusted, expired or misnamed certificate */
+       OCD_HTTPS_TIMEOUT,       /* the deadline passed: connecting, handshaking, sending or reading */
+       OCD_HTTPS_IO,            /* reset, closed mid-answer, cut short, or longer than it said */
+       OCD_HTTPS_TOO_LARGE };   /* the answer is over `resp_max` */
+
+/* `anchor_pem` (`anchor_len` bytes, copied): the only roots trusted, or NULL
+ * for the built-in ones and OPENCHIME_EXTRA_CA. `resp_max`: the most body an
+ * answer may have (0: 1 MiB). NULL when out of memory. */
+ocd_https_keep *ocd_https_keep_new(const char *anchor_pem, size_t anchor_len, size_t resp_max);
+/* POST `body` to `url` with the `extra` header lines (each ending "\r\n"; may
+ * be NULL), answered by `deadline_ns` (real clock). 0 with `r` filled (free it
+ * with ocd_https_resp_free), or -1 with `*cause` and `err`. A test's hook
+ * (below) answers it as any request. */
+int  ocd_https_keep_post(ocd_https_keep *k, const char *url, const char *ctype, const void *body, size_t body_len,
+                        const char *extra, uint64_t deadline_ns, ocd_https_resp *r, int *cause, char *err, size_t errcap);
+/* `stop(ctx)` is asked between waits; once it answers non-zero the request
+ * under way ends as a timeout would. NULL: never. */
+void ocd_https_keep_set_stop(ocd_https_keep *k, int (*stop)(void *ctx), void *ctx);
+/* Connections made so far. */
+uint32_t ocd_https_keep_connects(const ocd_https_keep *k);
+/* Close the kept connection, if any; the next request opens one. */
+void ocd_https_keep_drop(ocd_https_keep *k);
+void ocd_https_keep_free(ocd_https_keep *k);
+
+
 /* --- the hook a test installs in place of the network ------------------------
  *
  * Every outgoing HTTP request the daemon makes -- this client's, the download

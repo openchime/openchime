@@ -53,6 +53,9 @@ void ocd_nl_xfer_reset(conn_xfer *x) {
     if (x->sha) { mbedtls_sha256_free(x->sha); free(x->sha); x->sha = NULL; }
     free(x->dl_filename);
     free(x->dl_mime);
+    free(x->up_name);
+    free(x->up_mime);
+    free(x->up_key);
 
     /* `in_flight` must SURVIVE the reset. It describes the connection, not the
      * transfer: a job is still out with a worker, and the memset below would
@@ -598,6 +601,11 @@ int ocd_nl_frame_upload_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
     j->mime     = ub.mime.len     ? strndup((const char *)ub.mime.ptr, ub.mime.len)         : strdup("");
     j->alt      = ocd_nl_slice_dup(ocw_mime_is_image(ub.mime) ? ub.alt : ocw_slice_str(""));
     if (!j->filename || !j->mime || !j->alt) { return -1; }
+    /* What its content check names (DLP.md), kept until the transfer ends. */
+    free(c->xfer.up_name); free(c->xfer.up_mime);
+    c->xfer.up_channel = ub.channel_id;
+    c->xfer.up_name = strdup(j->filename);
+    c->xfer.up_mime = strdup(j->mime);
     ocd_nl_xfer_submit(dbw, &c->xfer, j);
     c->xfer.state = XFER_UP_AWAIT_CREATE;
     c->xfer.declared_size = ub.total_size;
@@ -829,6 +837,10 @@ void ocd_nl_result_attach_created(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
     }
     j->size_hint = r->att_size;
     j->attachment_id = r->attachment_id;
+    /* With DLP on, held back from the store until its check allows it. */
+    j->held = ocd_nl_dlp_on();
+    free(x->up_key);
+    x->up_key = strdup(j->key);
     x->attachment_id = r->attachment_id;
     x->declared_size = r->att_size;
     x->received = 0;
@@ -1170,8 +1182,9 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
             fj->attachment_id = x->attachment_id;
             fj->att_size = x->received;
             memcpy(fj->att_sha256, x->digest, 32);
-            ocd_nl_xfer_submit(dbw, x, fj);
             x->state = XFER_UP_AWAIT_FINAL;
+            /* Its content checked first, when DLP is on (DLP.md). */
+            if (!ocd_nl_dlp_upload(ep, conns, dbw, c, fj)) ocd_nl_xfer_submit(dbw, x, fj);
         }
         break;
 
@@ -1257,6 +1270,7 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
     case OCD_XFER_ABORT:
     case OCD_XFER_CLOSE:
     case OCD_XFER_DELETE:
+    case OCD_XFER_RELEASE:
     case OCD_XFER_PREVIEW:                       /* belongs to no connection */
         break;                                  /* submitted fire-and-forget */
     }

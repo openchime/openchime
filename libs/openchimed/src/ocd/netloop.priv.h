@@ -220,6 +220,10 @@ typedef struct {
      * upload's create, answered after the next UPLOAD_BEGIN, is otherwise the
      * next upload's (REQ-140); its row stays unlinked, for the storage sweep. */
     uint32_t         gen;
+    /* An upload's channel, name, type and storage key, for its DLP scan
+     * (DLP.md): heap, freed when the transfer ends. */
+    uint64_t         up_channel;
+    char            *up_name, *up_mime, *up_key;
 } conn_xfer;
 
 /* A page's post, kept while the writer checks it: what the answer needs. */
@@ -501,6 +505,7 @@ typedef struct {
     int       tr_n_consent;
     ocd_transcript_line *tr_lines;
     size_t    tr_n, tr_cap, tr_run_first;
+    size_t    tr_checked;        /* lines before it passed a content check (DLP.md) */
     uint32_t  tr_from_ms;
 } call_t;
 
@@ -1328,6 +1333,43 @@ void ocd_nl_user_unlink(conn *c);
 void ocd_nl_web_result(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_xfer_reset(conn_xfer *x);
 void ocd_nl_xfer_submit(ocd_dbwriter *dbw, const conn_xfer *x, ocd_job *j);
+
+/* Send-time data-loss prevention (netloop.dlp.c, DLP.md). */
+struct ocd_dlp;
+extern __thread struct ocd_dlp *ocd_nl_dlp;
+extern __thread int ocd_nl_dlp_fd;
+/* Start the workers when OPENCHIME_DLP_URL is set (`threaded` 0: stepped, the
+ * seam's). 0, or -1 when they could not start. */
+int  ocd_nl_dlp_start(ocd_dbwriter *dbw, int threaded);
+/* Whether DLP is on. */
+int  ocd_nl_dlp_on(void);
+/* Submit `j` (taken), content someone wrote, as `event`: straight to the writer
+ * when DLP is off, else held in `lane` for its verdict. */
+void ocd_nl_submit_content(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, const char *event, uint64_t lane);
+/* Submit `j` (taken) once every job before it in `lane` is through. */
+void ocd_nl_submit_after(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, uint64_t lane);
+/* An upload's finalize (`fin`, taken when 1 is returned) held for its file's
+ * verdict; 0 when DLP is off and the caller submits it. */
+int  ocd_nl_dlp_upload(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_job *fin);
+/* The lanes of what has no connection. */
+uint64_t ocd_nl_dlp_lane_call(uint64_t call_id);
+uint64_t ocd_nl_dlp_lane_visitor(uint64_t visitor);
+/* Verdicts waiting, applied. */
+void ocd_nl_dlp_deliver(int ep, conn **conns, ocd_dbwriter *dbw);
+/* The seam's: the stepped workers run. How many scans. */
+size_t ocd_nl_dlp_step(void);
+/* Stop the workers and refuse what still waits. */
+void ocd_nl_dlp_stop(int ep, conn **conns, ocd_dbwriter *dbw);
+/* Jobs held. */
+int  ocd_nl_dlp_pending(void);
+/* Voice input: a free-talk segment's text, replaced by DLP, is what it is told back as. */
+void ocd_nl_stt_replaced(uint64_t conn_id, const uint8_t idem[OCD_IDEM_LEN], const char *text, size_t len);
+/* A call's transcript checked (DLP.md): its lines [from, n), the ones the
+ * check saw, stored (`stored`) -- as `texts` when replaced, NULL when as they
+ * were -- and so checked; or refused and dropped. A later run, which stores
+ * every line the call keeps, then never stores what was refused or the
+ * original of what was replaced, nor asks about a line twice. */
+void ocd_nl_call_tr_checked(uint64_t call_id, size_t from, size_t n, char *const *texts, int stored);
 
 /* The test seam (netloop.h, ocd_netloop_seam_*): while one runs, there are no
  * I/O threads, and what would be handed to them is kept for the caller. It is

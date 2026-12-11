@@ -1075,6 +1075,7 @@ typedef struct ocd_job {
     char          *tr_lang;
     struct ocd_transcript_line *tr_lines;
     size_t         n_tr_lines;
+    size_t         tr_checked; /* CALL_TRANSCRIPT: lines before it already passed a content check (DLP.md); the writer ignores it */
     /* TRANSCRIPT_POST: where the told part starts, whether notes are wanted
      * first, and the notes (heap). */
     uint32_t       tr_from;
@@ -1634,7 +1635,11 @@ enum { OCD_AUDIT_ADMIN = 1, OCD_AUDIT_ACCOUNT = 2,
        /* What reached the MCP surface (REQ-325): one row per tool call. Kept
         * 365 days whatever the other families' age, so heavy reading cannot
         * push their entries out. */
-       OCD_AUDIT_MCP = 5 };
+       OCD_AUDIT_MCP = 5,
+       /* Send-time data-loss prevention's decisions (REQ-277, DLP.md):
+        * dlp.replace, dlp.block, dlp.failure, dlp.unscanned_e2e -- who, where
+        * and what was decided, never what was written. */
+       OCD_AUDIT_DLP = 6 };
 #define OCD_AUDIT_MCP_KEEP_MS (365ull * 24 * 60 * 60 * 1000)
 
 enum { OCD_RECLAIM_NONE = 0, OCD_RECLAIM_ORPHAN = 1,
@@ -2529,6 +2534,9 @@ uint8_t     ocd_dbwriter_auth_methods(ocd_dbwriter *w);
 /* Local accounts sign in in the browser, on the daemon's pages (AUTH.md §8.10):
  * its issuer is ready. */
 int         ocd_dbwriter_local_browser(ocd_dbwriter *w);
+/* The database's path, as the writer opened it: for a worker's own read-only
+ * connection. */
+const char *ocd_dbwriter_db_path(ocd_dbwriter *w);
 const char *ocd_dbwriter_relay_origin(ocd_dbwriter *w);
 const char *ocd_dbwriter_oidc_audience(ocd_dbwriter *w);
 
@@ -2679,11 +2687,18 @@ void       ocd_dbres_free(ocd_dbres *r);
  * calls it as it stops (CALLS.md §8.5). Returns 0 when queued for the writer. */
 int ocd_dbwriter_call_transcript(ocd_dbwriter *w, uint64_t call_id, const char *language,
                                 const ocd_transcript_line *lines, size_t n);
+/* The same as a job, not submitted: for the loop, which holds it for its
+ * content check (DLP.md) first. NULL when out of memory. */
+ocd_job *ocd_dbwriter_call_transcript_job(uint64_t call_id, const char *language,
+                                         const ocd_transcript_line *lines, size_t n);
 
 /* A call's transcript told from `from_ms` on (CALLS.md §8.5): its lines for
  * notes first when `want_notes`, else posted in the call's chat as `by` with
  * `notes` (copied; NULL for none). Any thread. 0 when queued. */
 int ocd_dbwriter_transcript_post(ocd_dbwriter *w, uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
                                 const char *notes);
+/* The same as a job, not submitted (ocd_dbwriter_call_transcript_job's reason). */
+ocd_job *ocd_dbwriter_transcript_post_job(uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                         const char *notes);
 
 #endif /* OCD_DBWRITER_H */

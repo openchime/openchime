@@ -68,6 +68,7 @@ typedef struct {
 
 struct ocd_dbwriter {
     sqlite3        *db;                       /* the single write connection (ARCH-5) */
+    char           *db_path;                  /* as opened: for others' read-only connections */
     pthread_t       thread;                   /* writer */
     pthread_mutex_t mu;
     pthread_cond_t  cv;                       /* wakes the writer */

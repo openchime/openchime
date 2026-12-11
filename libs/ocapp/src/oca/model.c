@@ -582,6 +582,7 @@ void oca_model_free(oca_model *m) {
     lks_free(m);
     free(m->tasks); m->tasks = NULL; m->n_tasks = m->cap_tasks = 0;
     free(m->rn_body); m->rn_body = NULL; m->rn_ready = 0;
+    free(m->refused_text); m->refused_text = NULL;
     free(m->my_conns); m->my_conns = NULL; m->n_my_conns = 0;
     free(m->all_conns); m->all_conns = NULL; m->n_all_conns = 0;
     free(m->call_hist);
@@ -4592,6 +4593,21 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->device_expires_ms = oca_model_now_ms() + (uint64_t)e->count * 1000u;
             m->device_seq++;
             set_status(m, "Waiting for the code to be entered…");
+        }
+        break;
+    case OCA_EV_SEND_REFUSED:
+        /* Not sent, and not to be resent: said, and the text kept for its composer. */
+        free(m->refused_text);
+        m->refused_text = e->body;
+        e->body = NULL;
+        m->refused_channel = e->channel_id;
+        m->refused_seq++;
+        if (e->preview) {
+            set_status(m, e->preview);
+            snprintf(m->last_error, sizeof m->last_error, "%s", e->preview);
+            m->last_error_kind = OCA_CERR_REFUSED;
+            m->last_error_code = e->err_code;
+            m->error_seq++;
         }
         break;
     case OCA_EV_ERROR:

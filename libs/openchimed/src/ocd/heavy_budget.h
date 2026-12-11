@@ -28,6 +28,11 @@ enum {
     OCD_HEAVY_EXPORT,      /* a compatible copy someone asked for */
     OCD_HEAVY_CALLREC,     /* a call's recording, rendered after it */
     OCD_HEAVY_SUMMARY,     /* summaries, idle work */
+    /* A file's scan for data-loss prevention (DLP.md): its body. Last because
+     * the streams before it are counted on the wire (OCW_HEAVY_STREAMS), not
+     * because it waits on idle work: an ask that fits is granted whatever waits
+     * above it. */
+    OCD_HEAVY_DLP,
     OCD_HEAVY_STREAMS
 };
 

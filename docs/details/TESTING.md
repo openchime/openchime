@@ -844,7 +844,7 @@ time, and the total.
 | Workspaces and connecting | `workspaces` | 15 | 152 | 9 | 22 | the browser and terminal clients |
 | Channels | `channels` | 34 | 146 | 4 | 4 | the terminal client |
 | Direct and group messages, encrypted DMs | `direct` | 13 | 130 | 15 | 8 | the terminal client; limits a 4,000-character box or 17 people cannot reach |
-| Messages: send, edit, delete, forward, move, delivery | `messages` | 22 | 176 | 11 | 26 | the terminal client |
+| Messages: send, edit, delete, forward, move, delivery | `messages` | 23 | 179 | 18 | 26 | the terminal client |
 | Composer and formatting | `composer` | 22 | 221 | 1 | 19 | the terminal and browser clients |
 | Threads | `threads` | 8 | 60 | 1 | 5 | the terminal client |
 | Reactions and emoji | `reactions` | 8 | 83 | 1 | 4 | the terminal client |

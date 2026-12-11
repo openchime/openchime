@@ -2443,6 +2443,16 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         }
     }
 
+    /* Send-time data-loss prevention (DLP.md): its workers, beside the transfer
+     * pool because they read uploads from the same store. */
+    ocd_nl_dlp_start(dbw, 1);
+    if (ocd_nl_dlp_fd >= 0) {
+        struct epoll_event dev;
+        memset(&dev, 0, sizeof dev);
+        dev.events = EPOLLIN; dev.data.fd = ocd_nl_dlp_fd;
+        epoll_ctl(ep, EPOLL_CTL_ADD, ocd_nl_dlp_fd, &dev);
+    }
+
     /* Per-webhook rate limit (REQ-170); best-effort — if allocation fails the
      * endpoint still works, just unthrottled. */
     ocd_nl_webhook_rl = ocd_ratelimit_new(WEBHOOK_RATE_MAX, WEBHOOK_RATE_WINDOW, 1024);
@@ -2660,6 +2670,12 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
                 ocd_nl_deliver_tts_results(ep, conns, dbw);
                 continue;
             }
+            if (ocd_nl_dlp_fd >= 0 && fd == ocd_nl_dlp_fd) {
+                uint64_t cnt;
+                while (read(ocd_nl_dlp_fd, &cnt, sizeof cnt) > 0) { /* drain the counter */ }
+                ocd_nl_dlp_deliver(ep, conns, dbw);
+                continue;
+            }
             if (fd == xfd) {
                 uint64_t cnt;
                 while (read(xfd, &cnt, sizeof cnt) > 0) { /* drain the counter */ }
@@ -2724,6 +2740,10 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         }
     }
 
+    /* What waits for a content check is refused, before the connections it
+     * would answer close (DLP.md). */
+    if (ocd_nl_dlp_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_dlp_fd, NULL);
+    ocd_nl_dlp_stop(ep, conns, dbw);
     for (int fd = 0; fd < NETLOOP_MAX_FD; fd++)
         if (conns[fd]) ocd_nl_conn_close(ep, conns, fd);
     /* Stop the workers before the store they borrow; this also drains any

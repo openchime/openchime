@@ -4462,6 +4462,7 @@ int main(int argc, char **argv) {
     uint64_t move_ask_mid = 0, move_ask_to = 0;
     char move_ask_text[400] = "";
     uint32_t reminder_seen = 0;               /* the model's reminder_seq, told (REQ-283) */
+    uint32_t refused_seen = 0;                /* the model's refused_seq, put back */
     const char *ooo_err = NULL;               /* why the out-of-office prompt asks again */
     int await_invite = 0;   /* open the roster on the invitation once it is made */
     /* The invite prompt's explanation, which names the provider, and what was
@@ -4641,6 +4642,18 @@ int main(int argc, char **argv) {
                 snprintf(g_closed_note, sizeof g_closed_note, "Reminder: a message you saved in #%s.", rc->name);
             else
                 snprintf(g_closed_note, sizeof g_closed_note, "Reminder: a message you saved.");
+        }
+        /* A send the workspace's content check refused (DLP.md): said on the
+         * status line, and its text back in the composer when that is the
+         * conversation shown and nothing new has been typed. */
+        if (m->refused_seq != refused_seen) {
+            refused_seen = m->refused_seq;
+            if (m->refused_text && clen == 0 && focus < m->n_channels &&
+                m->channels[focus].channel_id == m->refused_channel) {
+                snprintf(composer, sizeof composer, "%s", m->refused_text);
+                clen = strlen(composer);
+            }
+            snprintf(g_closed_note, sizeof g_closed_note, "%s", m->last_error);
         }
         g_tsnip_cl = cl;
         tui_snip_tick();

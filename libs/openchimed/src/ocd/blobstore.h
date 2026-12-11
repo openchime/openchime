@@ -99,6 +99,16 @@ int  ocd_blob_put_chunk(ocd_blob_writer *w, const void *data, size_t len); /* 0 
 int  ocd_blob_put_commit(ocd_blob_writer *w);   /* fsync + publish; 0 ok, <0 err. Frees w. */
 void ocd_blob_put_abort(ocd_blob_writer *w);    /* discard staged bytes. Frees w. */
 
+/* A write held back from the store behind a cache (S3): staged and published
+ * on disk as any, but not queued for the store until ocd_blob_release -- for
+ * an upload whose content check has not answered (DLP.md), which must never
+ * reach the store before it is allowed. With no room on disk to stage it, NULL
+ * (it is never streamed straight to the store). On a store with no cache, the
+ * same as ocd_blob_put_begin, and releasing does nothing. */
+ocd_blob_writer *ocd_blob_put_begin_held(ocd_blobstore *bs, const char *key, uint64_t size_hint);
+/* A held blob, committed, now queued for the store. 0, or -1. */
+int ocd_blob_release(ocd_blobstore *bs, const char *key);
+
 /* Streaming read. `*size_out` (if non-NULL) receives the total blob size.
  * NULL with errno ENOENT when there is no such blob; another errno when the
  * store could not be read. */

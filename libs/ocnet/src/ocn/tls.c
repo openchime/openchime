@@ -559,6 +559,24 @@ int ocn_tls_client_init_ca(ocn_tls_client *c) {
     return 0;
 }
 
+int ocn_tls_client_init_anchor(ocn_tls_client *c, const char *pem, size_t len) {
+    int rc = ocn_tls_client_init_ex(c, NULL, NULL);   /* no pin, no ALPN */
+    if (rc != 0) return rc;
+    c->ca_mode = 1;
+    if (!pem || !len) return -1;
+    /* mbedTLS reads PEM only with its terminating NUL counted. */
+    unsigned char *z = malloc(len + 1);
+    if (!z) return -1;
+    memcpy(z, pem, len);
+    z[len] = '\0';
+    rc = mbedtls_x509_crt_parse(&c->ca, z, len + 1);
+    free(z);
+    if (rc != 0) return -1;
+    mbedtls_ssl_conf_ca_chain(&c->conf, &c->ca, NULL);
+    mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    return 0;
+}
+
 int ocn_tls_client_init_system(ocn_tls_client *c) {
     int rc = ocn_tls_client_init_ex(c, NULL, NULL);   /* no pin, no ALPN */
     if (rc != 0) return rc;

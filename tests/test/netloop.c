@@ -56,6 +56,9 @@
 #include "ocd/jwt.h"           /* ocd_base64url_encode */
 #include "wa_fixture.h"    /* a passkey, as a browser's authenticator answers */
 #include "fakehttp.h"      /* the servers the daemon calls out to, answered in place */
+#include "testpki.h"       /* the DLP stand-in's certificate */
+#include "dlp_endpoint.h"  /* the DLP stand-in (DLP.md) */
+#include "preview_samples.h" /* an image to upload */
 #include <mbedtls/base64.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/ctr_drbg.h>
@@ -12480,6 +12483,682 @@ static void env_put_back(const env_saved *e) {
     if (e->had) setenv(e->name, e->was, 1); else unsetenv(e->name);
 }
 
+/* ---- send-time data-loss prevention (REQ-277, docs/details/DLP.md) -----------
+ * The daemon end to end against the stand-in endpoint (dlp_endpoint.h): each
+ * way content is stored, allowed, replaced and blocked; every failure under
+ * either policy; the order of a connection's messages; encrypted DMs; uploads. */
+
+static dlp_endpoint g_dlpe;
+static char g_dlp_dir[600], g_dlp_cert[700], g_dlp_key[700], g_dlp_root[700];
+
+#define DLP_SECRET "a-secret-of-at-least-16"
+
+/* The stand-in up, its root trusted, and a daemon of the test's own with DLP
+ * on: `failure` and `e2e` as OPENCHIME_DLP_FAILURE and OPENCHIME_DLP_E2E say,
+ * a message given `timeout_ms`. 0, or -1. */
+static int dlp_up(daemon_t *own, const char *db, const char *failure, const char *e2e, int timeout_ms) {
+    if (!g_dlp_dir[0]) {
+        testpki p;
+        char chain[8192], key[1024];
+        snprintf(g_dlp_dir, sizeof g_dlp_dir, "%s/dlp", g_dir);
+        ocs_mkdir(g_dlp_dir);
+        if (testpki_init(&p) != 0 || testpki_leaf(&p, "dlp.test", 0, chain, sizeof chain, key, sizeof key) != 0 ||
+            testpki_save(g_dlp_dir, "dlp.crt", chain, g_dlp_cert, sizeof g_dlp_cert) != 0 ||
+            testpki_save(g_dlp_dir, "dlp.key", key, g_dlp_key, sizeof g_dlp_key) != 0 ||
+            testpki_save(g_dlp_dir, "root.pem", p.pem, g_dlp_root, sizeof g_dlp_root) != 0) { g_dlp_dir[0] = '\0'; return -1; }
+        testpki_free(&p);
+    }
+    if (dlpe_start(&g_dlpe, g_dlp_cert, g_dlp_key, "/scan", DLP_SECRET, NULL, NULL) != 0) return -1;
+    char map[120], t[16];
+    snprintf(map, sizeof map, "dlp.test=driver:127.0.0.1:%d", g_dlpe.port);
+    snprintf(t, sizeof t, "%d", timeout_ms);
+    setenv("OPENCHIME_DEV_HARNESS_RESOLVE", map, 1);
+    setenv("OPENCHIME_DLP_URL", "https://dlp.test/scan", 1);
+    setenv("OPENCHIME_DLP_SECRET", DLP_SECRET, 1);
+    setenv("OPENCHIME_DLP_CA", g_dlp_root, 1);
+    setenv("OPENCHIME_DLP_FAILURE", failure, 1);
+    setenv("OPENCHIME_DLP_E2E", e2e, 1);
+    setenv("OPENCHIME_DLP_TIMEOUT_MS", t, 1);
+    setenv("OPENCHIME_DLP_FILE_TIMEOUT_MS", "2000", 1);
+    setenv("OPENCHIME_DLP_MAX_FILE_MB", "1", 1);
+    if (g_audio_udp >= 0) ocd_netloop_set_audio(g_audio_udp, g_audio_port);
+    return own_fresh(own, db);
+}
+
+static void dlp_down(daemon_t *own) {
+    static const char *names[] = { "OPENCHIME_DEV_HARNESS_RESOLVE", "OPENCHIME_DLP_URL", "OPENCHIME_DLP_SECRET",
+                                   "OPENCHIME_DLP_CA", "OPENCHIME_DLP_FAILURE", "OPENCHIME_DLP_E2E",
+                                   "OPENCHIME_DLP_TIMEOUT_MS", "OPENCHIME_DLP_FILE_TIMEOUT_MS", "OPENCHIME_DLP_MAX_FILE_MB",
+                                   "OPENCHIME_WIDGET", "OPENCHIME_WIDGET_ORIGINS", "OPENCHIME_WIDGET_CHANNEL" };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) unsetenv(names[i]);
+    own_end(own);
+    CHECK(dlpe_violations(&g_dlpe) == 0);          /* every request kept the contract */
+    dlpe_stop(&g_dlpe);
+}
+
+static int dlp_send(client *c, uint64_t ch, uint64_t parent, const char *body, uint8_t fill) {
+    uint8_t buf[2048]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    if (parent) {
+        ocw_send_reply s; memset(&s, 0, sizeof s);
+        s.channel_id = ch; s.parent_id = parent; memset(s.idem, fill, sizeof s.idem); s.body = ocw_slice_str(body);
+        if (ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &s) != OCW_OK) return -1;
+    } else {
+        ocw_send s; memset(&s, 0, sizeof s);
+        s.channel_id = ch; memset(s.idem, fill, sizeof s.idem); s.body = ocw_slice_str(body);
+        if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) != OCW_OK) return -1;
+    }
+    return send_frame(c, buf, w.len);
+}
+
+/* The sender's answer: its SEND_ACK's message id, or 0 and the ERROR's code,
+ * words and context. */
+static uint64_t dlp_answer(client *c, uint16_t *code, char *msg, size_t cap, uint8_t *ctx, size_t *ctxlen) {
+    ocw_header hdr; ocw_rbuf p;
+    *code = 0;
+    if (msg && cap) msg[0] = '\0';
+    for (int i = 0; i < 16; i++) {
+        if (read_frame(c, &hdr, &p) != 0) return 0;
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) {
+            ocw_send_ack ack;
+            return ocw_decode_send_ack(&p, &ack) == OCW_OK ? ack.message_id : 0;
+        }
+        if (hdr.msg_type == OCW_MSG_ERROR) {
+            ocw_error er;
+            if (ocw_decode_error(&p, &er) != OCW_OK) return 0;
+            *code = er.code;
+            if (msg && cap) snprintf(msg, cap, "%.*s", (int)er.message.len, (const char *)er.message.ptr);
+            if (ctx && ctxlen) { *ctxlen = er.context.len; memcpy(ctx, er.context.ptr, er.context.len < 32 ? er.context.len : 32); }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* The next BROADCAST `c` is sent: its body, and its id. */
+static uint64_t dlp_heard(client *c, char *out, size_t cap) {
+    ocw_header hdr; ocw_rbuf p; ocw_broadcast b;
+    out[0] = '\0';
+    if (read_type(c, OCW_MSG_BROADCAST, &hdr, &p) != 0 || ocw_decode_broadcast(&p, &b) != OCW_OK) return 0;
+    snprintf(out, cap, "%.*s", (int)b.body.len, (const char *)b.body.ptr);
+    return b.message_id;
+}
+
+/* How many audit rows of the DLP family name `action`; with `stored` >= 0,
+ * only those of that outcome. And none of them carries the SSN. */
+static int dlp_audits(const char *action, int stored) {
+    char q[300];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM audit_log WHERE family=6 AND action='%s'%s%s;", action,
+             stored >= 0 ? " AND outcome=" : "", stored >= 0 ? (stored ? "1" : "0") : "");
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE instr(COALESCE(detail,''),'6789') OR "
+                      "instr(COALESCE(target,''),'6789');") == 0);
+    return main_db_int(q);
+}
+
+/* Whether `needle` is anywhere in the daemon's database: every table's every
+ * text or blob value, the search index's own tables among them. */
+static int dlp_db_holds(const char *needle) {
+    if (g_d && g_d->t) ocd_netloop_seam_pump(g_d->t);
+    sqlite3 *db = NULL;
+    int found = 0;
+    if (sqlite3_open_v2(tpath(g_d->db), &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) { sqlite3_close(db); return -1; }
+    sqlite3_busy_timeout(db, 5000);
+    sqlite3_stmt *tl = NULL;
+    sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table';", -1, &tl, NULL);
+    while (tl && sqlite3_step(tl) == SQLITE_ROW && !found) {
+        char q[300];
+        snprintf(q, sizeof q, "SELECT * FROM \"%s\";", (const char *)sqlite3_column_text(tl, 0));
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, q, -1, &st, NULL) != SQLITE_OK) { sqlite3_finalize(st); continue; }
+        while (sqlite3_step(st) == SQLITE_ROW && !found)
+            for (int i = 0; i < sqlite3_column_count(st); i++) {
+                int ty = sqlite3_column_type(st, i);
+                if (ty != SQLITE_TEXT && ty != SQLITE_BLOB) continue;
+                const void *v = sqlite3_column_blob(st, i);
+                int n = sqlite3_column_bytes(st, i);
+                if (v && n && memmem(v, (size_t)n, needle, strlen(needle))) { found = 1; break; }
+            }
+        sqlite3_finalize(st);
+    }
+    sqlite3_finalize(tl);
+    sqlite3_close(db);
+    return found;
+}
+
+/* The latest request the endpoint was sent holds `piece`. */
+static int dlp_asked(const char *piece) {
+    seam_work(g_d);                                /* what waits for a verdict, asked */
+    char *b = dlpe_last_body(&g_dlpe);
+    int ok = b && strstr(b, piece) != NULL;
+    if (!ok) printf("    the last request: %s\n", b ? b : "(none)");
+    free(b);
+    return ok;
+}
+
+static void dlp_script(const char *body) { dlpe_script s = { .body = body }; dlpe_script_add(&g_dlpe, s); }
+
+#define DLP_SSN "123-45-6789"
+#define BLOCK_NO "{\"version\":1,\"verdict\":\"block\",\"reason\":\"that is not allowed here\"}"
+
+/* Every way someone's words are stored, each allowed, replaced and blocked. */
+static void test_dlp_paths(void) {
+    daemon_t own;
+    setenv("OPENCHIME_WIDGET", "on", 1);
+    setenv("OPENCHIME_WIDGET_ORIGINS", "https://dlp-shop.test", 1);
+    setenv("OPENCHIME_WIDGET_CHANNEL", "general", 1);
+    if (dlp_up(&own, "itest_dlp_paths.db", "closed", "allow", 2000) != 0) { CHECK(0); return; }
+    client a, b;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && seam_open(&b) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+    char heard[2048], msg[512], q[512];
+    uint16_t code = 0;
+    uint8_t ctx[32]; size_t ctxlen = 0;
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[2048]; ocw_wbuf w;
+
+    /* A send allowed: as written, everywhere; asked about once, as the contract says. */
+    CHECK(dlp_send(&a, ch, 0, "lunch at noon?", 0x01) == 0);
+    uint64_t m1 = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+    CHECK(m1 != 0 && dlp_heard(&b, heard, sizeof heard) == m1 && !strcmp(heard, "lunch at noon?"));
+    CHECK(dlpe_requests(&g_dlpe) == 1 && dlp_asked("\"event\":\"send\"") && dlp_asked("\"text\":\"lunch at noon?\"") &&
+          dlp_asked("\"kind\":\"public\"") && dlp_asked("\"workspace\":"));
+
+    /* Replaced: the endpoint's text is the message, its mention is bob's, and
+     * the original is in no table, no frame and no index. */
+    CHECK(dlp_send(&a, ch, 0, "my SSN is " DLP_SSN ", @bob", 0x02) == 0);
+    uint64_t m2 = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+    CHECK(m2 != 0 && dlp_heard(&b, heard, sizeof heard) == m2 && !strcmp(heard, "my SSN is [redacted SSN], @bob"));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM mentions WHERE message_id=%llu AND user_id=%llu;",
+             (unsigned long long)m2, (unsigned long long)ub);
+    CHECK(main_db_int(q) == 1);
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH '\"6789\"';") == 0);
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'redacted';") == 1);
+    CHECK(dlp_db_holds(DLP_SSN) == 0);
+    CHECK(dlp_audits("dlp.replace", 1) == 1);
+
+    /* Blocked: the sender told why, with its token; nothing stored, nothing sent on. */
+    dlp_script(BLOCK_NO);
+    CHECK(dlp_send(&a, ch, 0, "the merger is on", 0x03) == 0);
+    CHECK(dlp_answer(&a, &code, msg, sizeof msg, ctx, &ctxlen) == 0 && code == OCW_ERR_DLP_BLOCKED);
+    CHECK(!strcmp(msg, "that is not allowed here") && ctxlen == OCW_IDEM_SIZE && ctx[0] == 0x03);
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%merger%';") == 0);
+    CHECK(dlp_audits("dlp.block", 0) == 1);
+    CHECK(dlp_send(&a, ch, 0, "never mind", 0x04) == 0);
+    CHECK(dlp_answer(&a, &code, NULL, 0, NULL, NULL) != 0);
+    CHECK(dlp_heard(&b, heard, sizeof heard) && !strcmp(heard, "never mind"));    /* the blocked one never reached bob */
+
+    /* A reply: its thread named, replaced the same way. */
+    CHECK(dlp_send(&a, ch, m1, "reply " DLP_SSN, 0x05) == 0);
+    uint64_t r1 = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+    CHECK(r1 != 0 && dlp_asked("\"thread_root\":"));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND parent_id=%llu AND CAST(body AS TEXT)='reply [redacted SSN]';",
+             (unsigned long long)r1, (unsigned long long)m1);
+    CHECK(main_db_int(q) == 1);
+    dlp_script(BLOCK_NO);
+    CHECK(dlp_send(&a, ch, m1, "blocked reply", 0x06) == 0);
+    CHECK(dlp_answer(&a, &code, NULL, 0, NULL, NULL) == 0 && code == OCW_ERR_DLP_BLOCKED);
+
+    /* An edit: the new body replaced; blocked, the old body stays. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_edit e = { ch, m1, ocw_slice_str("edited " DLP_SSN) };
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_MSG_EDITED, &hdr, &p) == 0);
+    { ocw_msg_edited me; CHECK(ocw_decode_msg_edited(&p, &me) == OCW_OK && me.body.len == 21 && !memcmp(me.body.ptr, "edited [redacted SSN]", 21)); }
+    CHECK(dlp_asked("\"event\":\"edit\""));
+    dlp_script(BLOCK_NO);
+    ocw_edit e2 = { ch, m1, ocw_slice_str("edited again") };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_edit(&w, OCW_PROTOCOL_VERSION, &e2) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_DLP_BLOCKED);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT) LIKE 'edited [redacted SSN]%%';", (unsigned long long)m1);
+    CHECK(main_db_int(q) == 1);
+
+    /* A poll: its question and its options scanned together. */
+    ocw_post_poll pp; memset(&pp, 0, sizeof pp);
+    pp.channel_id = ch; memset(pp.idem, 0x07, sizeof pp.idem);
+    pp.question = ocw_slice_str("Whose SSN is " DLP_SSN "?"); pp.n_options = 2;
+    pp.options[0] = ocw_slice_str(DLP_SSN " is mine"); pp.options[1] = ocw_slice_str("not mine");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_post_poll(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    uint64_t poll = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+    CHECK(poll != 0);
+    CHECK(dlp_heard(&b, heard, sizeof heard) == poll && !strcmp(heard, "Whose SSN is [redacted SSN]?"));
+    CHECK(read_type(&b, OCW_MSG_POLL, &hdr, &p) == 0);
+    { static ocw_poll_msg pm; CHECK(ocw_decode_poll(&p, &pm) == OCW_OK && pm.n_options == 2 &&
+        pm.options[0].label.len == 22 && !memcmp(pm.options[0].label.ptr, "[redacted SSN] is mine", 22)); }
+    /* ...and its options edited. */
+    ocw_edit_poll ep; memset(&ep, 0, sizeof ep);
+    ep.channel_id = ch; ep.message_id = poll; ep.n_options = 2;
+    ep.options[0] = ocw_slice_str("yes"); ep.options[1] = ocw_slice_str("no, " DLP_SSN);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_edit_poll(&w, OCW_PROTOCOL_VERSION, &ep) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_POLL, &hdr, &p) == 0);
+    { static ocw_poll_msg pm; CHECK(ocw_decode_poll(&p, &pm) == OCW_OK && pm.n_options == 2 &&
+        pm.options[1].label.len == 18 && !memcmp(pm.options[1].label.ptr, "no, [redacted SSN]", 18)); }
+    CHECK(dlp_asked("\"text\":\"\"") && dlp_asked("\"event\":\"edit\""));
+
+    /* A to-do list's task and its title. */
+    CHECK(dlp_send(&a, ch, 0, "/todo Payroll\n- Check the forms", 0x08) == 0);
+    uint64_t list = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+    CHECK(list != 0 && dlp_heard(&b, heard, sizeof heard) == list);
+    ocw_todo_add ta = { ch, list, ocw_slice_str("File " DLP_SSN), ocw_slice_str("for " DLP_SSN " too") };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_todo_add(&w, OCW_PROTOCOL_VERSION, &ta) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(dlp_asked("\"extra_text\":[\"for " DLP_SSN " too\"]"));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM todo_tasks WHERE message_id=%llu AND name='File [redacted SSN]' AND "
+                          "description='for [redacted SSN] too';", (unsigned long long)list);
+    CHECK(main_db_int(q) == 1);
+    ocw_todo_rename tr = { ch, list, ocw_slice_str("Payroll " DLP_SSN) };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_todo_rename(&w, OCW_PROTOCOL_VERSION, &tr) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(dlp_asked("\"text\":\"Payroll " DLP_SSN "\""));
+    CHECK(dlp_db_holds(DLP_SSN) == 0);
+
+    /* A scheduled message: scanned when scheduled and when changed, as that is
+     * when its text is stored. */
+    ocw_schedule_message sm = { ch, 0, OC_TEST_WALL_MS + 3600000ull, ocw_slice_str("later: " DLP_SSN) };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_schedule_message(&w, OCW_PROTOCOL_VERSION, &sm) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_SCHEDULED, &hdr, &p) == 0);
+    CHECK(dlp_asked("\"event\":\"schedule\""));
+    CHECK(main_db_int("SELECT COUNT(*) FROM scheduled_messages WHERE body='later: [redacted SSN]';") == 1);
+    int sid = main_db_int("SELECT id FROM scheduled_messages WHERE body='later: [redacted SSN]';");
+    ocw_update_scheduled us = { (uint64_t)sid, OC_TEST_WALL_MS + 7200000ull, ocw_slice_str("even later: " DLP_SSN) };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_update_scheduled(&w, OCW_PROTOCOL_VERSION, &us) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_SCHEDULED, &hdr, &p) == 0);
+    CHECK(main_db_int("SELECT COUNT(*) FROM scheduled_messages WHERE body='even later: [redacted SSN]';") == 1);
+    dlp_script(BLOCK_NO);
+    ocw_schedule_message sm2 = { ch, 0, OC_TEST_WALL_MS + 3600000ull, ocw_slice_str("never stored") };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_schedule_message(&w, OCW_PROTOCOL_VERSION, &sm2) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_DLP_BLOCKED);
+    CHECK(main_db_int("SELECT COUNT(*) FROM scheduled_messages WHERE body='never stored';") == 0);
+
+    /* A webhook's post: its channel and label from its token; blocked, 403 and why. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_webhook cw = { ch, ocw_slice_str("ci") };
+    CHECK(ocw_encode_create_webhook(&w, OCW_PROTOCOL_VERSION, &cw) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_WEBHOOK_INFO, &hdr, &p) == 0);
+    ocw_webhook_info wi; CHECK(ocw_decode_webhook_info(&p, &wi) == OCW_OK && wi.token.len == 64);
+    char hex[65]; memcpy(hex, wi.token.ptr, 64); hex[64] = '\0';
+    for (int k = 0; k < 2; k++) {
+        if (k) dlp_script(BLOCK_NO);
+        client h;
+        CHECK(http_seam_open(&h) == 0);
+        const char *hb = k ? "{\"text\":\"the deploy key\"}" : "{\"text\":\"build for " DLP_SSN "\"}";
+        char req[512], resp[512];
+        int rn = snprintf(req, sizeof req, "POST /webhook/%s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                          "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", hex, strlen(hb), hb);
+        CHECK(send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0);
+        if (!k) {
+            CHECK(dlp_heard(&b, heard, sizeof heard) && !strcmp(heard, "build for [redacted SSN]"));
+            CHECK(dlp_asked("\"event\":\"webhook\"") && dlp_asked("\"name\":\"ci\""));
+        }
+        seam_work(g_d);                                 /* its verdict */
+        http_read_response(&h, resp, sizeof resp);
+        CHECK(!strncmp(resp, k ? "HTTP/1.1 403" : "HTTP/1.1 200", 12));
+        if (k) CHECK(strstr(resp, "blocked: that is not allowed here") != NULL);
+        if (strncmp(resp, k ? "HTTP/1.1 403" : "HTTP/1.1 200", 12)) printf("    webhook answered: %.200s\n", resp);
+        client_close(&h);
+    }
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%deploy key%';") == 0);
+
+    /* Voice input's free talk: the words posted are the endpoint's, and the
+     * speaker is told back what was posted; blocked, the segment is refused. */
+    dlp_script("{\"version\":1,\"verdict\":\"replace\",\"text\":\"[spoken words removed]\"}");
+    stt_send(&a, 31, OCW_STT_MODE_FREE, ch, 0, 0x31, 8000, 1, 7);
+    char said[256]; uint64_t vm = 0;
+    CHECK(stt_await(&a, 31, said, sizeof said, &vm, &code, NULL, 0) == 1 && vm != 0 && !strcmp(said, "[spoken words removed]"));
+    CHECK(dlp_heard(&b, heard, sizeof heard) == vm && !strcmp(heard, "[spoken words removed]"));
+    dlp_script(BLOCK_NO);
+    stt_send(&a, 32, OCW_STT_MODE_FREE, ch, 0, 0x32, 8000, 1, 8);
+    CHECK(stt_await(&a, 32, NULL, 0, NULL, &code, NULL, 0) == 0 && code == OCW_ERR_DLP_BLOCKED);
+
+    /* A call's transcript: its lines are what was said, checked before they
+     * are stored; the post that tells them follows them. */
+    ocw_call_part parts[32]; ocw_call_joined jd; ocw_call_transcription t; uint64_t who[8];
+    uint64_t one[1] = { ub };
+    const uint64_t call = start_call(&a, 0, 0xA1, one, 1, &jd, parts);
+    CHECK(call != 0 && join_call(&b, call, 0xB2, &jd, parts) == 0);
+    CHECK(call_transcribe(&a, call, OCW_TRANSCRIBE_START) == 0);
+    CHECK(read_transcription(&a, &t, who) == 0 && t.on == 1);
+    stt_send(&a, 41, OCW_STT_MODE_CALL, call, 0, 0x41, 16000, 1, 7);
+    CHECK(stt_await(&a, 41, NULL, 0, NULL, NULL, NULL, 0) == 1);
+    dlp_script("{\"version\":1,\"verdict\":\"replace\",\"text\":\"\",\"extra_text\":[\"[line removed]\"]}");
+    CHECK(call_transcribe(&a, call, OCW_TRANSCRIBE_STOP) == 0);
+    char bodies[2048] = "";
+    read_broadcasts(&b, 1, bodies, sizeof bodies);
+    CHECK(strstr(bodies, "alice: [line removed]") != NULL && strstr(bodies, "segment 7") == NULL);
+    CHECK(dlp_asked("\"event\":\"transcript\"") && dlp_asked("\"extra_text\":[\"segment 7 at bob\"]"));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_transcript_lines WHERE text='segment 7 at bob';");
+    CHECK(main_db_int(q) == 0);
+    /* Blocked: no line stored, and so nothing told. */
+    CHECK(read_transcription(&a, &t, who) == 0 && t.on == 0);   /* the first run's end */
+    CHECK(call_transcribe(&a, call, OCW_TRANSCRIBE_START) == 0);
+    CHECK(read_transcription(&a, &t, who) == 0 && t.on == 1);
+    stt_send(&a, 42, OCW_STT_MODE_CALL, call, 0, 0x42, 16000, 1, 9);
+    CHECK(stt_await(&a, 42, NULL, 0, NULL, NULL, NULL, 0) == 1);
+    dlp_script(BLOCK_NO);
+    int told = main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Notes and transcript%';");
+    CHECK(call_transcribe(&a, call, OCW_TRANSCRIBE_STOP) == 0);
+    seam_work(g_d);
+    CHECK(main_db_int("SELECT COUNT(*) FROM call_transcript_lines WHERE text LIKE 'segment 9%';") == 0);
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Notes and transcript%';") == told);
+    /* A third run, allowed, stores every line the call keeps: the first run's
+     * as replaced, never its original, and the second's refused lines not at all. */
+    CHECK(read_transcription(&a, &t, who) == 0 && t.on == 0);
+    CHECK(call_transcribe(&a, call, OCW_TRANSCRIBE_START) == 0);
+    CHECK(read_transcription(&a, &t, who) == 0 && t.on == 1);
+    stt_send(&a, 43, OCW_STT_MODE_CALL, call, 0, 0x43, 16000, 1, 11);
+    CHECK(stt_await(&a, 43, NULL, 0, NULL, NULL, NULL, 0) == 1);
+    CHECK(call_transcribe(&a, call, OCW_TRANSCRIBE_STOP) == 0);
+    seam_work(g_d);
+    CHECK(dlp_asked("\"extra_text\":[\"segment 11 at bob\"]"));       /* the first run's line passed already */
+    CHECK(main_db_int("SELECT COUNT(*) FROM call_transcript_lines WHERE text='segment 11 at bob';") == 1);
+    CHECK(main_db_int("SELECT COUNT(*) FROM call_transcript_lines WHERE text='[line removed]';") == 1);
+    CHECK(main_db_int("SELECT COUNT(*) FROM call_transcript_lines WHERE text LIKE 'segment 7%' OR text LIKE 'segment 9%';") == 0);
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, call) == 0);
+    /* A widget visitor's message: scanned; the chat's opening, the widget's own words, not. */
+    pass_ms(61000);                                     /* the widget's minute limits, past */
+    char tok[65] = ""; uint64_t vis = 0;
+    {   /* A site of its own: the suite's other site has spent its allowance under the held clock. */
+        static char sr[4096];
+        CHECK(wg_call("10.9.0.1", "POST", "/widget/v1/session", "https://dlp-shop.test", NULL, "{}", sr, sizeof sr) == 201);
+        const char *tp = strstr(sr, "\"token\":\""), *vp = strstr(sr, "\"visitor\":");
+        if (tp && vp) { snprintf(tok, sizeof tok, "%.64s", tp + 9); vis = strtoull(vp + 10, NULL, 10); }
+    }
+    int before = dlpe_requests(&g_dlpe);
+    char resp[4096];
+    int wst = wg_call("10.9.0.2", "POST", "/widget/v1/send", "https://dlp-shop.test", tok,
+                      "{\"type\":\"message\",\"text\":\"my order, SSN " DLP_SSN "\"}", resp, sizeof resp);
+    CHECK(wst == 202);
+    if (wst != 202) printf("    widget answered %d: %.200s\n", wst, resp);
+    seam_work(g_d);
+    CHECK(dlpe_requests(&g_dlpe) == before + 1 && dlp_asked("\"event\":\"widget\""));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE author_id=%llu AND CAST(body AS TEXT)='my order, SSN [redacted SSN]';",
+             (unsigned long long)vis);
+    CHECK(main_db_int(q) == 1);
+
+    CHECK(dlp_audits("dlp.block", 0) >= 6);
+    client_close(&b);
+    client_close(&a);
+    dlp_down(&own);
+}
+
+/* The failure policy, every way: closed refuses and stores nothing; open posts
+ * unscanned; both log and audit. A resend after a refusal is one message; a
+ * connection's messages keep their order; stopping refuses what waits. */
+static void test_dlp_failures(void) {
+    for (int open = 0; open < 2; open++) {
+        daemon_t own;
+        if (dlp_up(&own, open ? "itest_dlp_open.db" : "itest_dlp_closed.db", open ? "open" : "closed", "allow", 300) != 0) {
+            CHECK(0); return;
+        }
+        client a, b;
+        CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && seam_open(&b) == 0 && do_handshake(&b) == 0);
+        uint64_t ua = 0, ub = 0;
+        CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+        const uint64_t ch = OCD_DEFAULT_CHANNEL;
+        char heard[512], msg[256];
+        uint16_t code = 0;
+        /* Each failure, twice (the call and its retry), under this policy. */
+        struct { dlpe_script s; const char *cause; } f[] = {
+            { { .status = 500, .body = "oops" }, "status" },
+            { { .status = 429, .body = "slow down", .headers = "Retry-After: 5\r\n" }, "status" },
+            { { .body = "{\"verdict\":\"maybe\"}" }, "malformed" },
+            { { .body = "{\"verdict\":\"block\"}" }, "malformed" },             /* a block with no reason is no verdict */
+            { { .body = "{\"verdict\":\"replace\",\"text\":\"\"}" }, "malformed" },
+            { { .body = "{\"version\":7,\"verdict\":\"allow\"}" }, "malformed" },
+            { { .no_answer = 1 }, "io" },
+            { { .reset = 1 }, "io" },
+            { { .delay_ms = 400 }, "timeout" },
+        };
+        for (size_t i = 0; i < sizeof f / sizeof f[0]; i++) {
+            dlpe_reset_seen(&g_dlpe);                    /* a retry not made leaves no answer behind */
+            dlpe_script_add(&g_dlpe, f[i].s);
+            dlpe_script_add(&g_dlpe, f[i].s);
+            char body[64];
+            snprintf(body, sizeof body, "message %zu", i);
+            CHECK(dlp_send(&a, ch, 0, body, (uint8_t)(0x40 + i)) == 0);
+            uint64_t mid = dlp_answer(&a, &code, msg, sizeof msg, NULL, NULL);
+            char q[200];
+            snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='%s';", body);
+            if (open) {
+                CHECK(mid != 0 && dlp_heard(&b, heard, sizeof heard) == mid && !strcmp(heard, body));
+                CHECK(main_db_int(q) == 1);
+            } else {
+                CHECK(mid == 0 && code == OCW_ERR_DLP_UNAVAILABLE);
+                CHECK(!strcmp(msg, "Not sent: content checking is unavailable, try again"));
+                CHECK(main_db_int(q) == 0);
+            }
+            snprintf(q, sizeof q, "SELECT COUNT(*) FROM audit_log WHERE family=6 AND action='dlp.failure' AND outcome=%d AND "
+                                  "instr(detail,'cause=%s');", open, f[i].cause);
+            CHECK(main_db_int(q) >= 1);
+            if (main_db_int(q) < 1) printf("    failure %zu (%s) not audited\n", i, f[i].cause);
+        }
+        if (!open) {
+            /* A resend with the same token once the endpoint answers: one message. */
+            dlpe_reset_seen(&g_dlpe);
+            dlpe_script bad = { .status = 503, .body = "down" };
+            dlpe_script_add(&g_dlpe, bad); dlpe_script_add(&g_dlpe, bad);
+            CHECK(dlp_send(&a, ch, 0, "try me again", 0x77) == 0);
+            CHECK(dlp_answer(&a, &code, NULL, 0, NULL, NULL) == 0 && code == OCW_ERR_DLP_UNAVAILABLE);
+            CHECK(dlp_send(&a, ch, 0, "try me again", 0x77) == 0);
+            CHECK(dlp_answer(&a, &code, NULL, 0, NULL, NULL) != 0);
+            CHECK(dlp_heard(&b, heard, sizeof heard) && !strcmp(heard, "try me again"));
+            CHECK(dlp_send(&a, ch, 0, "try me again", 0x77) == 0);   /* and once more: deduplicated */
+            dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+            CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='try me again';") == 1);
+
+            /* Order: the second is asked about only once the first is answered, and stored after it. */
+            dlpe_reset_seen(&g_dlpe);
+            dlpe_script slow = { .delay_ms = 150 };
+            dlpe_script_add(&g_dlpe, slow);
+            CHECK(dlp_send(&a, ch, 0, "first in line", 0x81) == 0 && dlp_send(&a, ch, 0, "second in line", 0x82) == 0);
+            uint64_t o1 = dlp_answer(&a, &code, NULL, 0, NULL, NULL), o2 = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+            CHECK(o1 != 0 && o2 > o1);
+            CHECK(dlp_heard(&b, heard, sizeof heard) == o1 && !strcmp(heard, "first in line"));
+            CHECK(dlp_heard(&b, heard, sizeof heard) == o2 && !strcmp(heard, "second in line"));
+            pthread_mutex_lock(&g_dlpe.mu);
+            int ordered = g_dlpe.n_bodies == 2 && strstr(g_dlpe.bodies[0], "first in line") && strstr(g_dlpe.bodies[1], "second in line");
+            pthread_mutex_unlock(&g_dlpe.mu);
+            CHECK(ordered);
+
+            /* One check in flight per connection: its second waits for its first,
+             * while another person's goes to the workers beside it. */
+            g_workers_held = 1;
+            CHECK(dlp_send(&a, ch, 0, "lane one", 0x84) == 0 && dlp_send(&a, ch, 0, "lane two", 0x85) == 0);
+            CHECK(dlp_send(&b, ch, 0, "other lane", 0x86) == 0);
+            ocd_netloop_seam_pump(own.t);
+            CHECK(ocd_netloop_seam_dlp_queued(own.t) == 2);
+            g_workers_held = 0;
+            CHECK(dlp_answer(&a, &code, NULL, 0, NULL, NULL) != 0 && dlp_answer(&a, &code, NULL, 0, NULL, NULL) != 0);
+            CHECK(dlp_answer(&b, &code, NULL, 0, NULL, NULL) != 0);
+            for (int k = 0; k < 3; k++) dlp_heard(&b, heard, sizeof heard);
+
+            /* Stopping with a message waiting: refused, nothing stored half-way. */
+            g_workers_held = 1;
+            CHECK(dlp_send(&a, ch, 0, "caught at the stop", 0x83) == 0);
+            ocd_netloop_seam_pump(own.t);
+            ocd_netloop_seam_stop(own.t);
+            own.t = NULL;
+            g_workers_held = 0;
+            sqlite3 *db = NULL;
+            int stored = -1, audited = -1;
+            if (sqlite3_open_v2(tpath(own.db), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+                sqlite3_stmt *st = NULL;
+                if (sqlite3_prepare_v2(db, "SELECT (SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='caught at the stop'), "
+                                           "(SELECT COUNT(*) FROM audit_log WHERE family=6 AND instr(detail,'cause=stopped'));",
+                                       -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+                    stored = sqlite3_column_int(st, 0);
+                    audited = sqlite3_column_int(st, 1);
+                }
+                sqlite3_finalize(st);
+            }
+            sqlite3_close(db);
+            CHECK(stored == 0 && audited == 1);
+        }
+        client_close(&b);
+        client_close(&a);
+        dlp_down(&own);
+    }
+}
+
+/* Encrypted DMs: nothing the daemon can read, so sent unscanned and audited
+ * (allow) or refused (refuse); the endpoint is never asked. */
+static void test_dlp_e2e(void) {
+    for (int refuse = 0; refuse < 2; refuse++) {
+        daemon_t own;
+        if (dlp_up(&own, refuse ? "itest_dlp_e2e_r.db" : "itest_dlp_e2e_a.db", "closed", refuse ? "refuse" : "allow", 1000) != 0) {
+            CHECK(0); return;
+        }
+        client a, b;
+        CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && seam_open(&b) == 0 && do_handshake(&b) == 0);
+        uint64_t ua = 0, ub = 0;
+        CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(pdm_frame_send(&a, OCW_MSG_PDM_OPEN, ub, 0x11, 32) == 0);
+        CHECK(read_type(&a, OCW_MSG_PDM_OPENED, &hdr, &p) == 0);
+        ocw_pdm_opened op; CHECK(ocw_decode_pdm_opened(&p, &op) == OCW_OK);
+        uint64_t id = op.pdm_id;
+        CHECK(read_type(&b, OCW_MSG_PDM_INVITE, &hdr, &p) == 0);
+        CHECK(pdm_frame_send(&b, OCW_MSG_PDM_HS, id, 0x22, 96) == 0);
+        CHECK(read_type(&a, OCW_MSG_PDM_HS_FOR, &hdr, &p) == 0);
+        int before = dlpe_requests(&g_dlpe);
+        CHECK(pdm_say(&a, id, "oc-e2e:1:c2VhbGVk", 0x51) == 0);
+        char said[256];
+        uint16_t code = 0;
+        if (refuse) {
+            CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_DLP_UNAVAILABLE);
+            CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='oc-e2e:1:c2VhbGVk';") == 0);
+        } else {
+            CHECK(pdm_heard(&b, said, sizeof said) == 0 && !strcmp(said, "oc-e2e:1:c2VhbGVk"));
+        }
+        CHECK(dlpe_requests(&g_dlpe) == before);
+        CHECK(dlp_audits("dlp.unscanned_e2e", refuse ? 0 : 1) == 1);
+        client_close(&b);
+        client_close(&a);
+        dlp_down(&own);
+    }
+}
+
+/* An upload, checked after its bytes are in and before UPLOAD_OK: allowed, it
+ * is finalized and its preview made; blocked, its bytes go and the uploader is
+ * told, no preview ever begun; too large, the failure policy. */
+static int dlp_upload(client *c, const char *name, const char *mime, const uint8_t *data, size_t n, uint64_t *aid,
+                      uint16_t *code, char *msg, size_t cap) {
+    uint8_t *fbuf = malloc(OCW_MAX_FRAME_SIZE);
+    if (!fbuf) return -1;
+    ocw_header hdr; ocw_rbuf p; ocw_wbuf w;
+    ocw_upload_begin ub = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str(name), ocw_slice_str(mime), n, 0, {0} };
+    memset(ub.idem, (int)(n & 0xFF), OCW_IDEM_SIZE);
+    ub.idem[0] = (uint8_t)name[0];
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    int rc = -1;
+    *code = 0;
+    if (ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &ub) != OCW_OK || send_frame(c, fbuf, w.len) != 0) goto out;
+    if (read_frame(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_UPLOAD_READY) goto out;
+    ocw_upload_ready rd; memset(&rd, 0, sizeof rd);
+    if (ocw_decode_upload_ready(&p, &rd) != OCW_OK) goto out;
+    *aid = rd.attachment_id;
+    size_t step = rd.chunk_size ? rd.chunk_size : 65536;
+    for (size_t off = 0, seq = 0; off < n; off += step, seq++) {
+        size_t len = n - off < step ? n - off : step;
+        ocw_upload_chunk uc = { rd.attachment_id, (uint32_t)seq, { data + off, len } };
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        if (ocw_encode_upload_chunk(&w, OCW_PROTOCOL_VERSION, &uc) != OCW_OK || send_frame(c, fbuf, w.len) != 0) goto out;
+        if (read_frame(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_UPLOAD_ACK) goto out;
+    }
+    ocw_upload_end ue = { rd.attachment_id };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_upload_end(&w, OCW_PROTOCOL_VERSION, &ue) != OCW_OK || send_frame(c, fbuf, w.len) != 0) goto out;
+    if (read_frame(c, &hdr, &p) != 0) goto out;
+    if (hdr.msg_type == OCW_MSG_UPLOAD_OK) rc = 0;
+    else if (hdr.msg_type == OCW_MSG_ERROR) {
+        ocw_error er;
+        if (ocw_decode_error(&p, &er) == OCW_OK) {
+            *code = er.code;
+            if (msg) snprintf(msg, cap, "%.*s", (int)er.message.len, (const char *)er.message.ptr);
+            uint64_t ctx = 0;
+            for (size_t i = 0; i < er.context.len && i < 8; i++) ctx = (ctx << 8) | er.context.ptr[i];
+            rc = er.context.len == 8 && ctx == rd.attachment_id ? 1 : -1;
+        }
+    }
+out:
+    free(fbuf);
+    return rc;
+}
+
+/* Whether attachment `aid`'s bytes are in the blob store. */
+static int dlp_blob_there(uint64_t aid) {
+    char q[200];
+    snprintf(q, sizeof q, "SELECT storage_key FROM attachments WHERE id=%llu;", (unsigned long long)aid);
+    sqlite3 *db = NULL;
+    char key[200] = "";
+    if (sqlite3_open_v2(tpath(g_d->db), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, q, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0))
+            snprintf(key, sizeof key, "%s", (const char *)sqlite3_column_text(st, 0));
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    if (!key[0]) return 0;
+    char path[1600];
+    snprintf(path, sizeof path, "%s/%s", ocd_config_get()->blob_dir, key);
+    return access(path, F_OK) == 0;
+}
+
+static void test_dlp_uploads(void) {
+    daemon_t own;
+    if (dlp_up(&own, "itest_dlp_files.db", "closed", "allow", 1000) != 0) { CHECK(0); return; }
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t aid = 0;
+    uint16_t code = 0;
+    char msg[256], q[256];
+    /* Allowed: finalized; the request carried its name, type, size and bytes. */
+    const char *clean = "the quarterly numbers";
+    CHECK(dlp_upload(&a, "q.txt", "text/plain", (const uint8_t *)clean, strlen(clean), &aid, &code, msg, sizeof msg) == 0);
+    CHECK(dlp_asked("\"kind\":\"file\"") && dlp_asked("\"name\":\"q.txt\"") && dlp_asked("\"content_base64\":\"dGhlIHF1YXJ0ZXJseSBudW1iZXJz\""));
+    CHECK(dlp_blob_there(aid) == 1);
+    /* Blocked: told why, with the upload's id; its bytes gone. */
+    const char *dirty = "employee " DLP_SSN " payroll";
+    CHECK(dlp_upload(&a, "p.txt", "text/plain", (const uint8_t *)dirty, strlen(dirty), &aid, &code, msg, sizeof msg) == 1);
+    CHECK(code == OCW_ERR_DLP_BLOCKED && strstr(msg, "Social Security") != NULL);
+    seam_work(g_d);
+    CHECK(dlp_blob_there(aid) == 0);
+    CHECK(dlp_audits("dlp.block", 0) == 1);
+    /* An image: its preview is made only once it is allowed. */
+    size_t pn = 0;
+    uint8_t *png = sample_png(640, 480, 0, &pn);
+    CHECK(png != NULL);
+    if (png) {
+        dlpe_script blk = { .body = BLOCK_NO };
+        dlpe_script_add(&g_dlpe, blk);
+        CHECK(dlp_upload(&a, "x.png", "image/png", png, pn, &aid, &code, msg, sizeof msg) == 1 && code == OCW_ERR_DLP_BLOCKED);
+        seam_work(g_d);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu;", (unsigned long long)aid);
+        CHECK(main_db_int(q) == 0);
+        CHECK(dlp_upload(&a, "y.png", "image/png", png, pn, &aid, &code, msg, sizeof msg) == 0);
+        seam_work(g_d);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu;", (unsigned long long)aid);
+        CHECK(main_db_int(q) > 0);
+        free(png);
+    }
+    /* Over OPENCHIME_DLP_MAX_FILE_MB (1 MB here): the failure policy, the endpoint never asked. */
+    size_t big = 1024 * 1024 + 1;
+    uint8_t *bb = calloc(1, big);
+    int before = dlpe_requests(&g_dlpe);
+    CHECK(bb && dlp_upload(&a, "big.bin", "application/octet-stream", bb, big, &aid, &code, msg, sizeof msg) == 1);
+    CHECK(code == OCW_ERR_DLP_UNAVAILABLE && dlpe_requests(&g_dlpe) == before);
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE family=6 AND instr(detail,'cause=file_too_large');") == 1);
+    free(bb);
+    client_close(&a);
+    dlp_down(&own);
+}
+
 int run_netloop_tests(void) {
     printf("test_netloop: the loop through its seam -- sign-in, the message verticals, channels, threads, calls, "
            "presence, rate limits, the output cap, admission, the pages and HTTP routes -- on a held clock\n");
@@ -12589,6 +13268,10 @@ int run_netloop_tests(void) {
         test_call_state_audience();
         test_call_share();
         test_call_transcript();
+        test_dlp_paths();
+        test_dlp_failures();
+        test_dlp_e2e();
+        test_dlp_uploads();
         test_call_share_relay();
         test_call_share_cap();
         test_call_camera();

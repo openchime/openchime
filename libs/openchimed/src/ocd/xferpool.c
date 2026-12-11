@@ -136,7 +136,8 @@ static void run_preview(ocd_blobstore *bs, ocd_xfer_job *j) {
 static void run_job(ocd_blobstore *bs, ocd_xfer_job *j) {
     switch (j->op) {
     case OCD_XFER_OPEN_W:
-        j->bw = ocd_blob_put_begin(bs, j->key, j->size_hint);
+        j->bw = j->held ? ocd_blob_put_begin_held(bs, j->key, j->size_hint)
+                        : ocd_blob_put_begin(bs, j->key, j->size_hint);
         j->rc = j->bw ? 0 : -1;
         break;
     case OCD_XFER_WRITE:
@@ -179,6 +180,9 @@ static void run_job(ocd_blobstore *bs, ocd_xfer_job *j) {
         break;
     case OCD_XFER_PREVIEW:
         run_preview(bs, j);
+        break;
+    case OCD_XFER_RELEASE:
+        j->rc = ocd_blob_release(bs, j->key);
         break;
     }
 }
@@ -261,7 +265,7 @@ static void release_owned(ocd_xfer_job *j) {
         if (j->br) ocd_blob_get_close(j->br);
         break;
     case OCD_XFER_WRITE: case OCD_XFER_READ:
-    case OCD_XFER_DELETE: case OCD_XFER_PREVIEW:
+    case OCD_XFER_DELETE: case OCD_XFER_PREVIEW: case OCD_XFER_RELEASE:
         break;                      /* holds no handle to release */
     }
     ocd_xfer_job_free(j);

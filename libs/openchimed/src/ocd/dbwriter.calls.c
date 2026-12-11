@@ -956,33 +956,47 @@ ocd_dbres *ocd_dbw_process_recording_done(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
-int ocd_dbwriter_call_transcript(ocd_dbwriter *w, uint64_t call_id, const char *language,
-                                const ocd_transcript_line *lines, size_t n) {
+ocd_job *ocd_dbwriter_call_transcript_job(uint64_t call_id, const char *language,
+                                         const ocd_transcript_line *lines, size_t n) {
     ocd_job *j = ocd_job_new(OCD_JOB_CALL_TRANSCRIPT, 0);
-    if (!j) return -1;
+    if (!j) return NULL;
     j->call_id = call_id;
     j->tr_lang = strdup(language ? language : "");
     j->tr_lines = n ? calloc(n, sizeof *j->tr_lines) : NULL;
-    if (!j->tr_lang || (n && !j->tr_lines)) { ocd_job_free(j); return -1; }
+    if (!j->tr_lang || (n && !j->tr_lines)) { ocd_job_free(j); return NULL; }
     for (size_t i = 0; i < n; i++) {
         j->tr_lines[i] = lines[i];
         j->tr_lines[i].text = strdup(lines[i].text ? lines[i].text : "");
         j->n_tr_lines = i + 1;
-        if (!j->tr_lines[i].text) { ocd_job_free(j); return -1; }
+        if (!j->tr_lines[i].text) { ocd_job_free(j); return NULL; }
     }
+    return j;
+}
+
+int ocd_dbwriter_call_transcript(ocd_dbwriter *w, uint64_t call_id, const char *language,
+                                const ocd_transcript_line *lines, size_t n) {
+    ocd_job *j = ocd_dbwriter_call_transcript_job(call_id, language, lines, n);
+    if (!j) return -1;
     ocd_dbwriter_submit(w, j);
     return 0;
 }
 
-int ocd_dbwriter_transcript_post(ocd_dbwriter *w, uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
-                                const char *notes) {
+ocd_job *ocd_dbwriter_transcript_post_job(uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                         const char *notes) {
     ocd_job *j = ocd_job_new(OCD_JOB_TRANSCRIPT_POST, 0);
-    if (!j) return -1;
+    if (!j) return NULL;
     j->call_id = call_id;
     j->user_id = by;
     j->tr_from = from_ms;
     j->tr_want_notes = want_notes ? 1 : 0;
     j->tr_notes = notes && *notes ? strdup(notes) : NULL;
+    return j;
+}
+
+int ocd_dbwriter_transcript_post(ocd_dbwriter *w, uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
+                                const char *notes) {
+    ocd_job *j = ocd_dbwriter_transcript_post_job(call_id, by, from_ms, want_notes, notes);
+    if (!j) return -1;
     ocd_dbwriter_submit(w, j);
     return 0;
 }

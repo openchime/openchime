@@ -2785,9 +2785,27 @@ messages (author name, ARCH-74).*
   - **The webhook sees everything before anyone else does**, including DMs. That is
     the most sensitive egress in the product and needs its own scope, its own audit
     family, and TLS with a pinned or operator-supplied trust anchor.
-  - **Edits and attachments.** An edit is a new send and goes through the same path;
-    file CONTENT scanning is a different problem (size, binary formats) and is
-    **out of scope** — recorded rather than silently omitted.
+  - **Edits and attachments.** An edit is a new send and goes through the same path.
+    A file's content is checked too, after its bytes are in and before the upload
+    is confirmed, up to a size the operator sets; nothing is made from it (a copy
+    in the object store, a preview) before its verdict, and a larger file falls
+    under the failure policy.
+  - **Every way words are stored.** Besides a message, a reply and an edit: a
+    poll, a to-do list's tasks, voice input's free talk, a scheduled message
+    (when it is scheduled or changed), an incoming webhook's post, a web widget
+    visitor's message, and a call's transcript before its lines are stored. An
+    encrypted DM cannot be read and is sent unscanned and audited, or refused,
+    as the operator chooses. A feed's items, which come from outside, are not
+    checked.
+  - **Who receives it.** A self-hosted workspace's endpoint is the operator's
+    own, signed with their secret, so its content goes to no third party. A
+    managed workspace's may be the OpenChime services': the one place a service
+    the project operates is in the message path, and only while DLP is on.
+
+  **Decided** (ARCH-141, [DLP.md](./details/DLP.md)): fail closed by default; a
+  message's budget 1 s (at most 5 s), a file's 10 s, files to 25 MB; one retry
+  inside the budget; the endpoint's API documented as a versioned contract, so
+  an operator can build their own.
 
 - **REQ-360.** A team has been able to **move its history into OpenChime, and an
   operator to take a portable copy out** (ARCH-124). The export has been a

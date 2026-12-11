@@ -1685,6 +1685,22 @@ void ocg_dispatch_invitee_tick(const oca_model *m) {
     ocg_feedback_action(t, "Message", OCG_FBA_SAY_HELLO);
 }
 
+/* A send the workspace's content check refused (DLP.md): said at the composer,
+ * and its text put back there to change and send again, when that composer is
+ * the one shown and holds nothing new. Kept per model, as the toast above. */
+static const oca_model *g_refused_m;
+static uint32_t         g_refused_seen;
+
+void ocg_dispatch_refused_tick(const oca_model *m) {
+    if (!m) return;
+    if (m != g_refused_m) { g_refused_m = m; g_refused_seen = m->refused_seq; return; }
+    if (m->refused_seq == g_refused_seen) return;
+    g_refused_seen = m->refused_seq;
+    if (m->refused_text && m->refused_channel && m->refused_channel == ocg_ui_sel() && ocg_composer_ed_len() == 0)
+        ocg_composer_ed_set_md(m->refused_text);
+    ocg_composer_hint(m->last_error, 1);
+}
+
 void ocg_dispatch_keyring_tick(const oca_model *m) {
     if (!m) return;
     int at = -1, free_at = -1;

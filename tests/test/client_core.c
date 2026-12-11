@@ -7712,6 +7712,40 @@ static void test_invitee_joined_model(void) {
     sc_stop(s);
 }
 
+/* A send the workspace's content check refused (DLP.md): it leaves the
+ * outbox, never to be resent; its text and channel are kept for the composer,
+ * and the reason said. Unavailable says to try again. */
+static void test_send_refused_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t seq0 = m->refused_seq;
+    oca_client_send(s->cl, 1, "the merger is on");
+    sc_step(s);
+    ocw_rbuf p; ocw_send snd;
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK);
+    CHECK(oca_client_outbox_pending(s->cl) == 1);
+    uint8_t idem[OCW_IDEM_SIZE];
+    memcpy(idem, snd.idem, OCW_IDEM_SIZE);
+    ocw_error er = { OCW_ERR_DLP_BLOCKED, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("that is not allowed here") };
+    FEED_STEP(s, ocw_encode_error, &er);
+    CHECK(oca_client_outbox_pending(s->cl) == 0);
+    CHECK(m->refused_seq == seq0 + 1 && m->refused_channel == 1 && m->refused_text && !strcmp(m->refused_text, "the merger is on"));
+    CHECK(!strcmp(m->last_error, "Not sent: that is not allowed here") && m->last_error_code == OCW_ERR_DLP_BLOCKED);
+    CHECK(!channel_has_body(m, 1, "the merger is on"));
+    oca_client_send(s->cl, 1, "second try");
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK);
+    memcpy(idem, snd.idem, OCW_IDEM_SIZE);
+    ocw_error un = { OCW_ERR_DLP_UNAVAILABLE, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("ignored") };
+    FEED_STEP(s, ocw_encode_error, &un);
+    CHECK(oca_client_outbox_pending(s->cl) == 0);
+    CHECK(m->refused_seq == seq0 + 2 && !strcmp(m->refused_text, "second try"));
+    CHECK(!strcmp(m->last_error, "Not sent: content checking is unavailable, try again"));
+    sc_stop(s);
+}
+
 /* A channel's bookmarks: asked for once as it is first opened; each list
  * replaces the one before; changes go as their frames. */
 static void test_bookmarks_model(void) {
@@ -10037,6 +10071,7 @@ int run_client_core_tests(void) {
     test_create_channel_frame();
     test_bookmarks_model();
     test_invitee_joined_model();
+    test_send_refused_model();
     test_directory_filters();
     test_file_access_model();
     test_channel_feeds_model();

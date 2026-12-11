@@ -249,8 +249,17 @@ static void tr_tell(call_t *c) {
     c->tr_n_consent = 0;
     if (!told || !ocd_nl_call_dbw) return;
     const char *lang = ocd_nl_stt_engine && ocd_nl_stt_engine->lang ? ocd_nl_stt_engine->lang : NULL;
-    if (ocd_dbwriter_call_transcript(ocd_nl_call_dbw, c->call_id, lang, c->tr_lines, c->tr_n) != 0) return;
-    ocd_dbwriter_transcript_post(ocd_nl_call_dbw, c->call_id, c->tr_by, c->tr_from_ms, ocd_nl_sum_offered(), NULL);
+    /* The lines are what was said: checked before they are stored (DLP.md),
+     * and the post that tells them waits behind them in the call's lane. */
+    ocd_job *tj = ocd_dbwriter_call_transcript_job(c->call_id, lang, c->tr_lines, c->tr_n);
+    if (!tj) return;
+    tj->user_id = c->tr_by;              /* who has it heard, for the check alone */
+    tj->tr_checked = c->tr_checked;      /* the lines checked before: not asked about again */
+    uint64_t lane = ocd_nl_dlp_lane_call(c->call_id);
+    ocd_nl_submit_content(-1, NULL, ocd_nl_call_dbw, tj, "transcript", lane);
+    ocd_nl_submit_after(-1, NULL, ocd_nl_call_dbw,
+                        ocd_dbwriter_transcript_post_job(c->call_id, c->tr_by, c->tr_from_ms, ocd_nl_sum_offered(), NULL),
+                        lane);
 }
 
 int ocd_nl_call_tr_may_send(uint64_t conn_id, uint64_t user_id, uint64_t call_id) {
@@ -282,6 +291,31 @@ void ocd_nl_call_tr_heard(uint64_t call_id, uint64_t speaker, uint64_t heard_ms,
     l->start_ms = (uint32_t)start;
     l->end_ms = (uint32_t)end;
     l->text = t;
+}
+
+void ocd_nl_call_tr_checked(uint64_t call_id, size_t from, size_t n, char *const *texts, int stored) {
+    call_t *c = call_find(call_id);
+    if (!c) return;
+    if (n > c->tr_n) n = c->tr_n;
+    if (from > n) from = n;
+    if (stored) {
+        /* Replaced: what is kept is the endpoint's, so no later run stores the original. */
+        for (size_t i = from; texts && i < n; i++) {
+            char *t = strdup(texts[i - from] ? texts[i - from] : "");
+            if (!t) continue;
+            free(c->tr_lines[i].text);
+            c->tr_lines[i].text = t;
+        }
+        if (n > c->tr_checked) c->tr_checked = n;
+        return;
+    }
+    /* Refused: those lines go, so no later run stores them either. */
+    size_t k = n - from;
+    for (size_t i = from; i < n; i++) free(c->tr_lines[i].text);
+    memmove(c->tr_lines + from, c->tr_lines + n, (c->tr_n - n) * sizeof *c->tr_lines);
+    c->tr_n -= k;
+    if (c->tr_run_first > from) c->tr_run_first = c->tr_run_first - from > k ? c->tr_run_first - k : from;
+    if (c->tr_checked > from) c->tr_checked = from;
 }
 
 void ocd_nl_call_tr_settle(uint64_t call_id) {
@@ -508,6 +542,7 @@ static void call_finish(int ep, conn **conns, call_t *c, uint8_t reason) {
     tr_lines_free(c->tr_lines, c->tr_n);
     c->tr_lines = NULL;
     c->tr_n = c->tr_cap = c->tr_run_first = 0;
+    c->tr_checked = 0;
     c->rec_pending = 0;
     call_t done = *c;
     c->call_id = 0;

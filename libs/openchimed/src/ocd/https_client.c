@@ -79,7 +79,8 @@ static int hwrite(hconn *c, const void *buf, size_t len) {
             if (st != OCN_TLS_OK || n == 0) return -1;
             sent += n;
         } else {
-            ssize_t n = send(c->fd, p + sent, len - sent, 0);
+            ssize_t n = send(c->fd, p + sent, len - sent, MSG_NOSIGNAL);
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;   /* a kept, non-blocking one */
             if (n <= 0) return -1;
             sent += (size_t)n;
         }
@@ -106,9 +107,12 @@ static long hread(hconn *c, void *buf, size_t cap) {
             return st == OCN_TLS_OK ? (long)n : -1;
         }
     }
-    if (hwait(c, POLLIN) != 0) return -1;
-    ssize_t n = recv(c->fd, buf, cap, 0);
-    return n < 0 ? -1 : (long)n;
+    for (;;) {
+        if (hwait(c, POLLIN) != 0) return -1;
+        ssize_t n = recv(c->fd, buf, cap, 0);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;   /* a kept, non-blocking one */
+        return n < 0 ? -1 : (long)n;
+    }
 }
 
 /* See https_client.h. Content-Length or the last chunk ends a response rather
@@ -174,6 +178,299 @@ int ocd_https_resp_parse(const char *buf, size_t len, ocd_https_resp *r, char *e
 }
 
 
+
+/* --- a kept connection ------------------------------------------------------ */
+
+static int hc_connect_ms(const char *host, const char *port, int per_addr_ms);
+
+struct ocd_https_keep {
+    char           *anchor;       /* the only roots trusted; NULL: the built-in ones */
+    size_t          anchor_len;
+    size_t          resp_max;
+    hconn           c;            /* the connection, while `open` */
+    int             open, have_cli;
+    char            origin[400];  /* scheme://host:port it is open to */
+    uint32_t        connects;
+    int           (*stop)(void *ctx);   /* asked between waits; NULL: never */
+    void           *stop_ctx;
+};
+
+static int keep_never_stop(void *ctx) { (void)ctx; return 0; }
+
+void ocd_https_keep_set_stop(ocd_https_keep *k, int (*stop)(void *ctx), void *ctx) {
+    if (!k) return;
+    k->stop = stop;
+    k->stop_ctx = ctx;
+}
+
+static void keep_arm(ocd_https_keep *k, uint64_t deadline_ns) {
+    k->c.deadline_ns = deadline_ns;
+    k->c.stop = k->stop ? k->stop : keep_never_stop;
+    k->c.stop_ctx = k->stop_ctx;
+    k->c.stopped = 0;
+}
+
+ocd_https_keep *ocd_https_keep_new(const char *anchor_pem, size_t anchor_len, size_t resp_max) {
+    ocd_https_keep *k = calloc(1, sizeof *k);
+    if (!k) return NULL;
+    if (anchor_pem && anchor_len) {
+        if (!(k->anchor = malloc(anchor_len))) { free(k); return NULL; }
+        memcpy(k->anchor, anchor_pem, anchor_len);
+        k->anchor_len = anchor_len;
+    }
+    k->resp_max = resp_max ? resp_max : RESP_MAX;
+    k->c.fd = -1;
+    return k;
+}
+
+void ocd_https_keep_drop(ocd_https_keep *k) {
+    if (!k || !k->open) return;
+    if (k->c.tls) ocn_tls_conn_free(&k->c.conn);
+    if (k->have_cli) ocn_tls_client_free(&k->c.cli);
+    if (k->c.fd >= 0) close(k->c.fd);
+    memset(&k->c, 0, sizeof k->c);
+    k->c.fd = -1;
+    k->open = k->have_cli = 0;
+    k->origin[0] = '\0';
+}
+
+void ocd_https_keep_free(ocd_https_keep *k) {
+    if (!k) return;
+    ocd_https_keep_drop(k);
+    free(k->anchor);
+    free(k);
+}
+
+uint32_t ocd_https_keep_connects(const ocd_https_keep *k) { return k ? k->connects : 0; }
+
+/* Open `host`:`port` within the deadline: connect, then the handshake against
+ * the anchor or the built-in roots, the host's name checked. 0, or -1 with
+ * `*cause` and `err`. */
+static int keep_open(ocd_https_keep *k, int tls, const char *host, const char *port, uint64_t deadline_ns,
+                     int *cause, char *err, size_t errcap) {
+    uint64_t now = ocs_clock_real_ns();
+    if (now >= deadline_ns) { *cause = OCD_HTTPS_TIMEOUT; fail(err, errcap, "no time left to connect"); return -1; }
+    uint64_t left_ms = (deadline_ns - now) / 1000000u;
+    int per = left_ms < OCN_CONNECT_PER_ADDR_MS ? (int)left_ms + 1 : OCN_CONNECT_PER_ADDR_MS;
+    memset(&k->c, 0, sizeof k->c);
+    keep_arm(k, deadline_ns);
+    k->c.fd = hc_connect_ms(host, port, per);
+    if (k->c.fd < 0) {
+        *cause = ocs_clock_real_ns() >= deadline_ns ? OCD_HTTPS_TIMEOUT : OCD_HTTPS_CONNECT;
+        fail(err, errcap, "could not connect to %s:%s", host, port);
+        return -1;
+    }
+    k->connects++;
+    k->open = 1;
+    /* Non-blocking: every wait is hwait's, bounded by the deadline, never a
+     * read or a handshake that sits in the kernel past it. */
+    int fl = fcntl(k->c.fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(k->c.fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+        *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "could not set up the connection");
+        return -1;
+    }
+    if (!tls) return 0;
+    k->have_cli = (k->anchor ? ocn_tls_client_init_anchor(&k->c.cli, k->anchor, k->anchor_len)
+                             : ocn_tls_client_init_ca(&k->c.cli)) == 0;
+    if (!k->have_cli || ocn_tls_conn_init(&k->c.conn, &k->c.cli.conf, k->c.fd) != 0 ||
+        (k->c.tls = 1, ocn_tls_conn_set_hostname(&k->c.conn, host) != 0)) {
+        *cause = OCD_HTTPS_TLS; fail(err, errcap, "TLS setup failed");
+        return -1;
+    }
+    for (short want = 0;;) {
+        if (want && hwait(&k->c, want) != 0) {
+            *cause = OCD_HTTPS_TIMEOUT; fail(err, errcap, "TLS handshake with %s timed out", host);
+            return -1;
+        }
+        ocn_tls_status st = ocn_tls_handshake(&k->c.conn);
+        if (st == OCN_TLS_OK) return 0;
+        if (st == OCN_TLS_WANT_READ) { want = POLLIN; continue; }
+        if (st == OCN_TLS_WANT_WRITE) { want = POLLOUT; continue; }
+        *cause = OCD_HTTPS_TLS;
+        fail(err, errcap, "TLS handshake with %s failed%s", host,
+             ocn_tls_conn_cert_rejected(&k->c.conn) ? " (certificate not trusted)" : "");
+        return -1;
+    }
+}
+
+/* Where a whole response ends in `buf` (`len` bytes, NUL-terminated): its
+ * length, 0 while it is not whole, (size_t)-1 when it can never be framed on a
+ * kept connection (no Content-Length and not chunked: only a close ends it). */
+static size_t keep_framed(const char *buf, size_t len) {
+    const char *end = strstr(buf, "\r\n\r\n");
+    if (!end) return 0;
+    size_t hlen = (size_t)(end - buf) + 4;
+    for (const char *p = strstr(buf, "\r\n"); p && p < end; p = strstr(p + 2, "\r\n")) {
+        const char *h = p + 2;
+        if (!strncasecmp(h, "Content-Length:", 15)) {
+            unsigned long long cl = strtoull(h + 15, NULL, 10);
+            return len - hlen >= cl ? hlen + (size_t)cl : 0;
+        }
+        if (!strncasecmp(h, "Transfer-Encoding:", 18)) {
+            const char *eol = strstr(h, "\r\n");
+            char v[64];
+            snprintf(v, sizeof v, "%.*s", (int)(eol - h - 18), h + 18);
+            if (!strcasestr(v, "chunked")) continue;
+            /* Walk the chunks: each size line, its bytes and CRLF; the last is 0. */
+            size_t at = hlen;
+            for (;;) {
+                const char *nl = memchr(buf + at, '\n', len - at);
+                if (!nl) return 0;
+                unsigned long sz = strtoul(buf + at, NULL, 16);
+                at = (size_t)(nl - buf) + 1;
+                if (sz == 0) {
+                    /* Trailers, then the blank line. */
+                    for (;;) {
+                        const char *tl = memchr(buf + at, '\n', len - at);
+                        if (!tl) return 0;
+                        size_t line = (size_t)(tl - (buf + at));
+                        at = (size_t)(tl - buf) + 1;
+                        if (line == 0 || (line == 1 && buf[at - 2] == '\r')) return at;
+                    }
+                }
+                if (len - at < sz + 2) return 0;
+                at += sz + 2;
+            }
+        }
+    }
+    return (size_t)-1;
+}
+
+int ocd_https_keep_post(ocd_https_keep *k, const char *url, const char *ctype, const void *body, size_t body_len,
+                       const char *extra, uint64_t deadline_ns, ocd_https_resp *r, int *cause, char *err, size_t errcap) {
+    int dummy;
+    if (!cause) cause = &dummy;
+    *cause = 0;
+    memset(r, 0, sizeof *r);
+    if (!k || !url) { *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "no address"); return -1; }
+    int tls;
+    char host[256], port[8], hosthdr[300];
+    const char *p = url;
+    if (!strncmp(p, "https://", 8)) { tls = 1; p += 8; snprintf(port, sizeof port, "443"); }
+    else if (!strncmp(p, "http://", 7)) { tls = 0; p += 7; snprintf(port, sizeof port, "80"); }
+    else { *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "not an http(s) URL"); return -1; }
+    size_t alen = strcspn(p, "/?#");
+    if (oct_url_authority(p, alen, host, sizeof host, port, sizeof port) != 0) {
+        *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "bad address"); return -1;
+    }
+    const char *path = p[alen] ? p + alen : "/";
+    if (!tls && strcmp(host, "127.0.0.1") && strcmp(host, "::1") && strcmp(host, "localhost")) {
+        *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "refusing plain http to %s", host); return -1;
+    }
+    int def = (tls && !strcmp(port, "443")) || (!tls && !strcmp(port, "80"));
+    if (oct_url_hostheader(host, def ? NULL : port, hosthdr, sizeof hosthdr) != 0) {
+        *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "bad host"); return -1;
+    }
+    size_t hcap = 1024 + (extra ? strlen(extra) : 0);
+    char *head = malloc(hcap);
+    if (!head) { *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "out of memory"); return -1; }
+    int n = snprintf(head, hcap, "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: openchimed\r\nAccept: */*\r\n"
+                     "Connection: keep-alive\r\n%s%s%sContent-Length: %zu\r\n%s\r\n",
+                     path, hosthdr, ctype ? "Content-Type: " : "", ctype ? ctype : "", ctype ? "\r\n" : "",
+                     body ? body_len : 0, extra ? extra : "");
+    if (n < 0 || (size_t)n >= hcap) { free(head); *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "request too long"); return -1; }
+    {
+        ocd_https_req rq = { "POST", url, head, body, body ? body_len : 0 };
+        int h = ocd_https_seam_ask(&rq, r, err, errcap);
+        if (h != 1) {
+            free(head);
+            if (h != 0) *cause = OCD_HTTPS_CONNECT;
+            return h;
+        }
+    }
+    char origin[400];
+    snprintf(origin, sizeof origin, "%s://%s:%s", tls ? "https" : "http", host, port);
+    if (k->open && strcmp(origin, k->origin) != 0) ocd_https_keep_drop(k);
+    int rc = -1;
+    char *buf = NULL;
+    /* A kept connection the far end closed while it was idle fails the first
+     * write or the first read with nothing read: that is no failure of this
+     * request, which goes again once on a new connection. */
+    /* A kept connection the far end closed while it was idle shows as
+     * readable (its close, or TLS's close_notify): opened again before the
+     * request, which is no failure of it. One closed while the request is
+     * under way is a failure. */
+    if (k->open) {
+        struct pollfd pf = { k->c.fd, POLLIN, 0 };
+        if (poll(&pf, 1, 0) != 0 || (k->c.tls && ocn_tls_pending(&k->c.conn))) ocd_https_keep_drop(k);
+    }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        int reused = k->open;
+        if (!k->open) {
+            if (keep_open(k, tls, host, port, deadline_ns, cause, err, errcap) != 0) { ocd_https_keep_drop(k); goto out; }
+            snprintf(k->origin, sizeof k->origin, "%s", origin);
+        }
+        keep_arm(k, deadline_ns);
+        if (hwrite(&k->c, head, (size_t)n) != 0 || (body && body_len && hwrite(&k->c, body, body_len) != 0)) {
+            int timed = ocs_clock_real_ns() >= deadline_ns;
+            ocd_https_keep_drop(k);
+            if (reused && !timed) continue;
+            *cause = timed ? OCD_HTTPS_TIMEOUT : OCD_HTTPS_IO;
+            fail(err, errcap, timed ? "sending timed out" : "could not send");
+            goto out;
+        }
+        size_t cap = 16384, len = 0;
+        free(buf);
+        buf = malloc(cap + 1);
+        if (!buf) { ocd_https_keep_drop(k); *cause = OCD_HTTPS_IO; fail(err, errcap, "out of memory"); goto out; }
+        buf[0] = '\0';
+        int closed = 0;
+        size_t whole = 0;
+        for (;;) {
+            if (len == cap) {
+                if (cap >= k->resp_max + 4096) { ocd_https_keep_drop(k); *cause = OCD_HTTPS_TOO_LARGE; fail(err, errcap, "response too large"); goto out; }
+                char *nb = realloc(buf, cap * 2 + 1);
+                if (!nb) { ocd_https_keep_drop(k); *cause = OCD_HTTPS_IO; fail(err, errcap, "out of memory"); goto out; }
+                buf = nb; cap *= 2;
+            }
+            long got = hread(&k->c, buf + len, cap - len);
+            if (got < 0) {
+                int timed = ocs_clock_real_ns() >= deadline_ns;
+                ocd_https_keep_drop(k);
+                (void)reused;
+                *cause = timed ? OCD_HTTPS_TIMEOUT : OCD_HTTPS_IO;
+                fail(err, errcap, timed ? "no answer in time" : "reading the answer failed");
+                goto out;
+            }
+            if (got == 0) { closed = 1; break; }
+            len += (size_t)got;
+            buf[len] = '\0';
+            whole = keep_framed(buf, len);
+            if (whole && whole != (size_t)-1) break;
+        }
+        if (closed && len == 0) {
+            ocd_https_keep_drop(k);
+            *cause = OCD_HTTPS_IO; fail(err, errcap, "closed without an answer"); goto out;
+        }
+        if (closed) {
+            ocd_https_keep_drop(k);
+            whole = keep_framed(buf, len);
+            if (whole == (size_t)-1) whole = len;                /* framed by the close */
+            else if (whole == 0) { *cause = OCD_HTTPS_IO; fail(err, errcap, "answer cut short"); goto out; }
+        }
+        if (whole != len) {
+            /* Bytes past the answer: nothing else was asked for. */
+            ocd_https_keep_drop(k);
+            *cause = OCD_HTTPS_IO; fail(err, errcap, "answer longer than it said"); goto out;
+        }
+        if (ocd_https_resp_parse(buf, len, r, err, errcap) != 0) { ocd_https_keep_drop(k); *cause = OCD_HTTPS_IO; goto out; }
+        if (r->body_len > k->resp_max) {
+            ocd_https_resp_free(r); memset(r, 0, sizeof *r);
+            ocd_https_keep_drop(k); *cause = OCD_HTTPS_TOO_LARGE; fail(err, errcap, "response too large"); goto out;
+        }
+        char conn_h[32];
+        if (ocd_https_header(r, "Connection", conn_h, sizeof conn_h) && !strcasecmp(conn_h, "close")) ocd_https_keep_drop(k);
+        rc = 0;
+        goto out;
+    }
+    *cause = OCD_HTTPS_IO;
+    fail(err, errcap, "the connection was closed");
+out:
+    free(buf);
+    free(head);
+    return rc;
+}
+
 /* --- the hook --------------------------------------------------------------- */
 #ifdef OC_TEST_SEAMS
 
@@ -222,14 +519,18 @@ int ocd_https_resp_set(ocd_https_resp *r, int status, const char *headers,
 }
 /* Dial `host` on `port`: in the harness, a name its resolver maps is dialled
  * at the address it maps to (harness.h), the name still the one TLS checks. */
-static int hc_connect(const char *host, const char *port) {
+static int hc_connect_ms(const char *host, const char *port, int per_addr_ms) {
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     char a[128], p[16];
     int hr = ocd_harness_resolve(host, a, sizeof a, p, sizeof p);
     if (hr == 0) return -1;
-    if (hr >= 1) return ocn_connect_any(a, atoi(hr == 2 ? p : port), OCN_CONNECT_PER_ADDR_MS);
+    if (hr >= 1) return ocn_connect_any(a, atoi(hr == 2 ? p : port), per_addr_ms);
 #endif
-    return ocn_connect_any(host, atoi(port), OCN_CONNECT_PER_ADDR_MS);
+    return ocn_connect_any(host, atoi(port), per_addr_ms);
+}
+
+static int hc_connect(const char *host, const char *port) {
+    return hc_connect_ms(host, port, OCN_CONNECT_PER_ADDR_MS);
 }
 
 int ocd_https_request(const char *method, const char *url, const char *ctype,

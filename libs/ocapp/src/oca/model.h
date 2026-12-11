@@ -1076,6 +1076,12 @@ typedef struct {
      * the daemon's OCW_ERR_* code: what a frontend decides by, never the text. */
     uint8_t  last_error_kind;
     uint16_t last_error_code;
+    /* The last send the workspace's content check refused (DLP.md): its channel,
+     * the text as written (heap; NULL unknown), and a counter that moves each
+     * time, so a frontend puts the text back in that channel's composer once. */
+    uint64_t refused_channel;
+    char    *refused_text;
+    uint32_t refused_seq;
     /* A browser sign-in is waiting (AUTH.md §8.1): the URL to open, and a counter
      * that moves each time one starts, so a frontend opens each URL once. Empty
      * again once the sign-in ends either way. */

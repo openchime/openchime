@@ -15742,6 +15742,53 @@ static void test_mcp_audit(void) {
     cleanup_db(path);
 }
 
+/* Data-loss prevention's decisions in their own audit family (REQ-277,
+ * DLP.md): an owner reads them by that family alone; each names the event,
+ * the request and, for a failure, its cause -- never what was written. */
+static void test_dlp_audit(void) {
+    const char *path = tdb("dlp_audit.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t owner = reg(w, "dlp-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob = reg(w, "dlp-bob", "pw", OCW_ROLE_MEMBER);
+    static const struct { const char *action; int stored; const char *detail; } rows[] = {
+        { "dlp.replace", 1, "event=send request=0123456789abcdef0123456789abcdef" },
+        { "dlp.block", 0, "event=upload request=fedcba9876543210fedcba9876543210" },
+        { "dlp.failure", 0, "event=edit request=00112233445566778899aabbccddeeff cause=timeout" },
+        { "dlp.unscanned_e2e", 1, "event=send" },
+    };
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        ocd_job *j = ocd_job_new(OCD_JOB_MCP_AUDIT, 0);
+        j->user_id = bob;
+        j->mcp_family = OCD_AUDIT_DLP;
+        j->mcp_outcome = (uint8_t)rows[i].stored;
+        j->mcp_action = strdup(rows[i].action);
+        j->mcp_target = strdup("channel 1");
+        j->mcp_detail = strdup(rows[i].detail);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    ocd_dbres *r = audit_q(w, owner, 0, 50, OCD_AUDIT_DLP, 0, NULL);
+    CHECK(r && r->type == OCD_RES_AUDIT_PAGE && r->n_audit == 4);
+    for (size_t i = 0; r && i < r->n_audit; i++) {
+        const ocd_audit_row *a = &r->audit[i];
+        CHECK(a->family == OCD_AUDIT_DLP && a->actor_id == bob && a->actor_name && !strcmp(a->actor_name, "dlp-bob"));
+        CHECK(a->target && !strcmp(a->target, "channel 1") && a->detail && !strncmp(a->detail, "event=", 6));
+        int k = -1;
+        for (size_t x = 0; x < sizeof rows / sizeof rows[0]; x++) if (a->action && !strcmp(a->action, rows[x].action)) k = (int)x;
+        CHECK(k >= 0 && a->outcome == rows[k].stored);
+    }
+    ocd_dbres_free(r);
+    /* Its own: no other family's filter shows it. */
+    r = audit_q(w, owner, 0, 50, OCD_AUDIT_SECURITY, 0, NULL);
+    CHECK(r && r->n_audit == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_retention_off(void) {
     const char *path = tdb("ret_off.db");
     cleanup_db(path);
@@ -17472,6 +17519,7 @@ int run_dbwriter_tests(void) {
     test_search_conversation_scope();
     test_call_recordings();
     test_mcp_audit();
+    test_dlp_audit();
     test_retention_off();
     test_retention_boundary();
     test_retention_linked_rows();

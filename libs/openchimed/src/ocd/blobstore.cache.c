@@ -77,7 +77,7 @@ typedef struct cache {
     unsigned             seq;    /* fetch staging names */
 } cache;
 
-typedef struct { const ocd_blob_backend *be; void *h; cache *c; char key[256]; uint64_t bytes; } cache_writer;
+typedef struct { const ocd_blob_backend *be; void *h; cache *c; char key[256]; uint64_t bytes; int held; } cache_writer;
 typedef struct { const ocd_blob_backend *be; void *h; } cache_reader;
 
 static uint64_t now_ms(void) { return ocs_clock_wall_ms(); }
@@ -186,11 +186,48 @@ static void count_queued(cache *c, uint64_t bytes, int pending) {
     pthread_mutex_unlock(&c->mu);
 }
 
+void *ocd_blob_cache_put_begin_held(void *store, const char *key, uint64_t size_hint) {
+    cache *c = store;
+    if (!c || !ocd_blob_key_ok(key) || strlen(key) >= sizeof ((cache_writer *)0)->key) return NULL;
+    pthread_mutex_lock(&c->mu);
+    uint64_t floor = c->pol.floor_bytes;
+    pthread_mutex_unlock(&c->mu);
+    /* Held means staged here: with no room for it, it is refused rather than
+     * sent to the store before its check (DLP.md). */
+    uint64_t avail = avail_bytes(c);
+    if (avail != UINT64_MAX && avail < floor + size_hint) return NULL;
+    cache_writer *w = calloc(1, sizeof *w);
+    if (!w) return NULL;
+    w->c = c;
+    w->held = 1;
+    snprintf(w->key, sizeof w->key, "%s", key);
+    w->be = &ocd_blob_backend_fs;
+    w->h = w->be->put_begin(c->fs, key, size_hint);
+    if (!w->h) { free(w); return NULL; }
+    return w;
+}
+
+int ocd_blob_cache_release(void *store, const char *key) {
+    cache *c = store;
+    if (!c || !ocd_blob_key_ok(key)) return -1;
+    char path[1400];
+    struct stat sb;
+    if (path_of(path, sizeof path, c->base, key, "") != 0 || stat(path, &sb) != 0) return -1;
+    if (queue_add(c, key, "put") != 0) return -1;
+    queue_drop(c, key, "del");
+    count_queued(c, (uint64_t)sb.st_size, 1);
+    wake(c);
+    return 0;
+}
+
 static int cache_put_commit(void *wv) {
     cache_writer *w = wv;
     if (!w) return -1;
     int rc;
-    if (w->be == &ocd_blob_backend_fs) {
+    if (w->held) {
+        /* Published, not queued: ocd_blob_cache_release queues it. */
+        rc = w->be->put_commit(w->h);
+    } else if (w->be == &ocd_blob_backend_fs) {
         /* Queued before it is published: a crash between the two leaves an
          * entry with no blob, which the uploader drops, never a blob the store
          * will not be sent. */

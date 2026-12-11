@@ -1155,6 +1155,10 @@ typedef enum {
     OCW_ERR_SEARCH_QUERY        = 3104, /* the query is empty, too long, or not one search reads */
     OCW_ERR_FEED_LIMIT          = 3150, /* the channel already follows OCW_MAX_CHANNEL_FEEDS feeds */
     OCW_ERR_FEED_INVALID        = 3151, /* not an http(s) address of at most OCW_FEED_URL_MAX bytes, already followed, or no such feed */
+    /* Send-time data-loss prevention (REQ-277, DLP.md): non-fatal, the
+     * refused send's idempotency token or upload's id as the context. */
+    OCW_ERR_DLP_BLOCKED         = 3152, /* the workspace's content check refused it; the message is its reason */
+    OCW_ERR_DLP_UNAVAILABLE     = 3153, /* content checking could not be done, so it was not sent */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not

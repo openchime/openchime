@@ -44,7 +44,7 @@ int ocd_nl_frame_schedule_message(int ep, conn **conns, conn *c, ocd_dbwriter *d
     if (bl) { j->body = malloc(bl); if (!j->body) return -1;
               memcpy(j->body, sm.body.ptr, bl); }
     j->body_len = bl;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "schedule", c->conn_id);
     return FRAME_NEXT;
 }
 
@@ -82,7 +82,7 @@ int ocd_nl_frame_update_scheduled(int ep, conn **conns, conn *c, ocd_dbwriter *d
     if (bl) { j->body = malloc(bl); if (!j->body) return -1;
               memcpy(j->body, us.body.ptr, bl); }
     j->body_len = bl;
-    ocd_dbwriter_submit(dbw, j);
+    ocd_nl_submit_content(ep, conns, dbw, j, "schedule", c->conn_id);
     return FRAME_NEXT;
 }
 
