@@ -1943,6 +1943,35 @@ set. Consequences worth knowing before touching it:
   written ([MARKDOWN.md](./MARKDOWN.md) §5), so its message box is already
   what the conversation will show.
 
+### Spelling
+
+The message box checks spelling as you write, in English: American and British
+spellings both, from SCOWL's word lists to size 60 (`external/scowl/`, about
+124,000 words), which the build compiles into the client
+(`tools/build/spell_words.sh`). The checker is our own, `libs/octext/src/oct/spell.c`:
+a binary search per word, so a whole 4,000-character message is checked on every
+edit. It is not in the terminal client.
+
+- **What is checked.** Words of letters, with apostrophes inside them; one in
+  title case or all capitals as its lower case. Never a word with a digit or an
+  underscore, one letter alone, an @mention, a #channel, an `:emoji:` shortcode,
+  or anything in code, a link or a time token. Words of another script are not
+  English's to judge.
+- **The underline.** A dotted red line under each unknown word once the caret
+  has left it, so a word is not flagged while it is being typed. Each is a
+  control named for the word (`composer.spell.<n>`).
+- **The menu.** Right-clicking an underlined word offers up to five known words
+  within two edits of it (a letter added, removed or changed, or two swapped),
+  nearest first, then a word of the same letters, then the commoner; then "Add
+  to dictionary" and "Ignore". A suggestion replaces the word as one edit, so
+  Ctrl+Z puts it back. Ignore lasts until the app closes.
+- **Your own dictionary.** At most 1,000 words (and 9,000 bytes), kept in the
+  client settings `spell.words.0` to `spell.words.19`, one word to a line: a
+  setting holds 512 bytes, so the list is spread over as many as it needs. Like
+  every client setting it follows you to your other desktop clients.
+- **Turning it off.** Preferences › Messages › Check spelling, the client
+  setting `spell` (`on`, the default, or `off`).
+
 ### Replies also sent to the channel (REQ-062)
 
 While the composer replies in a thread, an **Also send to #channel** check box

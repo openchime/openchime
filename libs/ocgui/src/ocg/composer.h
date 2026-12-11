@@ -195,6 +195,20 @@ void ocg_composer_pref_enter_newline_set(int v);
  * (compose.emoticons, a setting of its own: the terminal client reads it too). */
 int ocg_composer_pref_emoticons(void);
 void ocg_composer_pref_emoticons_set(int v);
+
+/* Spellcheck (CLIENT.md, "Spelling"): the message box underlines each unknown
+ * word once the caret has left it; right-clicking one offers its suggestions,
+ * "Add to dictionary" and "Ignore". On unless "Check spelling" is turned off
+ * (the client setting `spell`). The person's own dictionary is the settings
+ * spell.words.0 to .19, its words one to a line: _load reads them, and adding
+ * a word writes them. */
+enum { OCG_SPELL_WORDS_KEYS = 20 };
+int  ocg_composer_pref_spell(void);
+void ocg_composer_pref_spell_set(int v);
+void ocg_composer_spell_load(const oca_model *m);
+/* A right-click at (x, y): 1 when it was on an underlined word, whose menu is open. */
+int  ocg_composer_spell_menu(ocg_window *hwnd, float x, float y);
+void ocg_composer_spell_menu_run(ocg_window *hwnd, int cmd);
 void ocg_composer_draft_sent_cid_set(uint64_t v);
 ocg_wch *ocg_composer_draft_sent(void);
 int ocg_composer_draft_dirty(void);

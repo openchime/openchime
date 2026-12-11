@@ -5703,6 +5703,9 @@ static void on_rclick(ocg_window *hwnd, int x, int y) {
         for (int i = 0; i < nb; i++)
             if (ocg_draw_in_rect(bc[i].r, (float)x, (float)y)) { ocg_dispatch_bookmark_menu(hwnd, bc[i].ix, (float)x, (float)y); return; }
     }
+
+    /* An underlined word in the message box: its suggestions. */
+    if (ocg_composer_spell_menu(hwnd, (float)x, (float)y)) return;
     /* A rail view: hide it (never Home), or arrange the rail in Preferences. */
     if ((float)x < OCG_RAIL_W) {
         for (int i = 0; i < ocg_sidebar_n_navrows(); i++)

@@ -1453,6 +1453,68 @@ static void test_formulas_app(void) {
     room_close(&r);
 }
 
+/* spelling_app:
+ * - The message box underlines each word it does not know, in English, with a dotted red line once the caret has left it. Never words with digits, mentions, channels, emoji, code or links. (Desktop)
+ * - Right-clicking an underlined word offers up to five suggestions, "Add to dictionary" and "Ignore"; a suggestion replaces the word, and Ctrl+Z puts it back. (Desktop)
+ * - "Add to dictionary" keeps the word in your own dictionary, synced to your other desktop clients; "Ignore" stops flagging it until the app closes. (Desktop)
+ * - Preferences > Messages > Check spelling turns it off and on; it is on at first. (Desktop)
+ */
+static void test_spelling_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char bx[200], nm[120];
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0);
+        /* The word, underlined once the caret has moved on. */
+        CHECK(ui_text(c, "teh") == 0 && ui_sync(c) == 0 && !ui_tree_has(c, "composer.spell.0", NULL, 0));
+        CHECK(ui_text(c, " quick brown fox") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "composer.spell.0", nm, sizeof nm) && !strcmp(nm, "teh") &&
+                        !ui_tree_has(c, "composer.spell.1", NULL, 0));
+        CHECK(ui_check(c, "composer", "spelling", &UI_DEFAULT) == 0);
+        /* Its menu: "the" first; chosen, it replaces the word; undone, it is back. */
+        CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"composer.spell.0\",\"button\":\"right\"}", NULL, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.0", nm, sizeof nm) && !strcmp(nm, "the") && ui_tree_has(c, "menu.10", NULL, 0) &&
+                        ui_tree_has(c, "menu.11", NULL, 0));
+        CHECK(ui_click_id(c, "menu.0") == 0 && ui_sync(c) == 0);
+        CHECK_BOX(c, !strcmp(box(c, bx, sizeof bx), "the quick brown fox"));
+        CHECK(!ui_tree_has(c, "composer.spell.0", NULL, 0));
+        CHECK(ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
+        CHECK_BOX(c, !strcmp(box(c, bx, sizeof bx), "teh quick brown fox"));
+        box_clear(c);
+        /* Never checked: digits, mentions, channels, emoji, code, links. */
+        CHECK(ui_text(c, "abc123 @zorbl #frobz :blorp: `qwzx` https://example.com/qwzxv ok") == 0 && ui_sync(c) == 0);
+        CHECK(!ui_tree_has(c, "composer.spell.0", NULL, 0));
+        box_clear(c);
+        /* Add to dictionary: known from then on, and kept as a setting. */
+        CHECK(ui_text(c, "zorblax and more") == 0 && ui_sync(c) == 0 && ui_tree_has(c, "composer.spell.0", NULL, 0));
+        CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"composer.spell.0\",\"button\":\"right\"}", NULL, 0) == 0 && ui_sync(c) == 0 &&
+              ui_click_id(c, "menu.10") == 0 && ui_sync(c) == 0);
+        CHECK(!ui_tree_has(c, "composer.spell.0", NULL, 0));
+        char v[200] = "";
+        for (int i = 0; i < 40 && !strstr(v, "zorblax"); i++) {
+            ui_clock_advance(c, 50); ui_sync(c);
+            ui_db(r.f.d, "SELECT value FROM client_settings WHERE key='spell.words.0'", v, sizeof v);
+        }
+        CHECK(strstr(v, "zorblax") != NULL);
+        box_clear(c);
+        /* Ignore: not flagged again while the app is open. */
+        CHECK(ui_text(c, "qwfpgj and more") == 0 && ui_sync(c) == 0 && ui_tree_has(c, "composer.spell.0", NULL, 0));
+        CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"composer.spell.0\",\"button\":\"right\"}", NULL, 0) == 0 && ui_sync(c) == 0 &&
+              ui_click_id(c, "menu.11") == 0 && ui_sync(c) == 0);
+        CHECK(!ui_tree_has(c, "composer.spell.0", NULL, 0));
+        box_clear(c);
+        /* Turned off, nothing is underlined. */
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.messages") == 0 &&
+              ui_click_id(c, "prefs.spell.0") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "teh quick fox") == 0 && ui_sync(c) == 0);
+        CHECK(!ui_tree_has(c, "composer.spell.0", NULL, 0));
+    }
+    room_close(&r);
+}
+
 /* spoilers_more_app:
  * - Copying across a hidden spoiler copies "[spoiler]" or "[spoiler: Label]". (Desktop)
  * - Under a covered spoiler, tables, links, channels, custom emoji and times stay hidden and inert. (Desktop)
@@ -1894,6 +1956,7 @@ int run_composer_tests(void) {
     FLOW(paste_media_app);
     FLOW(wide_held_app);
     FLOW(toolbar_app);
+    FLOW(spelling_app);
     FLOW(formulas_app);
     return failures;
 }

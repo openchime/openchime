@@ -17,6 +17,7 @@
 #include "ocg/msgtext.h"
 #include "ocg/feedback.h"
 #include "ocg/ui.h"
+#include "oct/spell.h"
 
 /* The formatting toolbar on top, then attach, emoji, the text ocg_field
  * and send on the bottom row. The box grows downward as the message wraps, to
@@ -128,6 +129,19 @@ static int g_pref_richtext  = 1;
 static int g_pref_enter_newline = 0;
 
 static int g_pref_emoticons = 0;
+
+/* Spellcheck: on unless turned off; the unknown words the layout's text has,
+ * by byte; the words ignored until the app closes; the word a menu is for. */
+static int g_pref_spell = 1;
+enum { SPELL_MISS_MAX = 64, SPELL_IGNORE_MAX = 64 };
+typedef struct { size_t at, len; char word[OCT_SPELL_WORD_MAX]; } spell_miss;
+typedef struct { size_t at, len; char word[OCT_SPELL_WORD_MAX];
+                 char sug[OCT_SPELL_SUGGEST_MAX][OCT_SPELL_WORD_MAX]; int n_sug; } spell_menu;
+static spell_miss g_spm[SPELL_MISS_MAX];
+static int  g_n_spm;
+static char g_sp_ignored[SPELL_IGNORE_MAX][OCT_SPELL_WORD_MAX];
+static int  g_n_sp_ignored;
+static spell_menu g_sp_menu;
 
 static uint64_t g_draft_sent_cid;
 
@@ -1757,6 +1771,25 @@ static st_layout *ed_layout(float w) {
             }
         }
     }
+    /* The unknown words, for the draw to underline (the one the caret is in
+     * excepted, which is still being typed). */
+    g_n_spm = 0;
+    if (g_pref_spell && bytes) {
+        oct_spell_miss mm[SPELL_MISS_MAX];
+        size_t nm = oct_spell_scan(u8, bytes, mm, SPELL_MISS_MAX);
+        if (nm > SPELL_MISS_MAX) nm = SPELL_MISS_MAX;
+        for (size_t i = 0; i < nm; i++) {
+            if (mm[i].len >= OCT_SPELL_WORD_MAX) continue;
+            char wd[OCT_SPELL_WORD_MAX];
+            memcpy(wd, u8 + mm[i].start, mm[i].len); wd[mm[i].len] = 0;
+            int ign = 0;
+            for (int k = 0; k < g_n_sp_ignored && !ign; k++) ign = !strcmp(g_sp_ignored[k], wd);
+            if (ign) continue;
+            g_spm[g_n_spm].at = mm[i].start; g_spm[g_n_spm].len = mm[i].len;
+            memcpy(g_spm[g_n_spm].word, wd, mm[i].len + 1);
+            g_n_spm++;
+        }
+    }
     g_ed_layout_w = w;
     return g_ed_layout;
 }
@@ -2738,6 +2771,26 @@ void ocg_composer_ed_draw(ocg_gfx *rt, ocg_rectf box) {
         }
     }
 
+    /* Unknown words: a dotted red line under each, once the caret has left it.
+     * Each is a control a screen reader can find, named for the word. */
+    for (int k = 0, shown = 0; k < g_n_spm && !g_ed_comp_len; k++) {
+        size_t cb = ed_b(g_ed_caret);
+        if (ocg_composer_ed_focused() && !ed_has_sel() && cb >= g_spm[k].at && cb <= g_spm[k].at + g_spm[k].len) continue;
+        st_rect hm[4];
+        int got = st_hit_range(tl, g_spm[k].at, g_spm[k].len, hm, 4);
+        if (got > 4) got = 4;
+        for (int i = 0; i < got; i++) {
+            float y = oy + hm[i].y + hm[i].h - 2.0f;
+            for (float x = ox + hm[i].x; x < ox + hm[i].x + hm[i].w - 1.0f; x += 3.5f)
+                ocg_draw_fill(rt, ocg_draw_rf(x, y - 0.5f, x + 2.0f, y + 1.5f), OCG_COL_DANGER);
+            if (i == 0) {
+                char aid[32];
+                snprintf(aid, sizeof aid, "composer.spell.%d", shown++);
+                ocg_draw_control(aid, g_spm[k].word, ocg_draw_rf(ox + hm[i].x, oy + hm[i].y, ox + hm[i].x + hm[i].w, oy + hm[i].y + hm[i].h));
+            }
+        }
+    }
+
     /* The composition string is underlined, the convention every IME user reads
      * as "not committed yet". */
     if (g_ed_comp_len) {
@@ -3500,6 +3553,91 @@ void ocg_composer_pref_richtext_set(int v) { g_pref_richtext = v; }
 int ocg_composer_pref_enter_newline(void) { return g_pref_enter_newline; }
 void ocg_composer_pref_enter_newline_set(int v) { g_pref_enter_newline = v; }
 int ocg_composer_pref_emoticons(void) { return g_pref_emoticons; }
+int ocg_composer_pref_spell(void) { return g_pref_spell; }
+void ocg_composer_pref_spell_set(int v) {
+    if (g_pref_spell != (v ? 1 : 0)) { g_pref_spell = v ? 1 : 0; ocg_composer_ed_invalidate_layout(); }
+}
+
+void ocg_composer_spell_load(const oca_model *m) {
+    static char list[OCG_SPELL_WORDS_KEYS * 512];
+    size_t o = 0;
+    list[0] = 0;
+    for (int i = 0; m && i < OCG_SPELL_WORDS_KEYS; i++) {
+        char key[32];
+        snprintf(key, sizeof key, "spell.words.%d", i);
+        const char *v = oca_model_setting(m, key);
+        if (!v || !v[0]) continue;
+        o += (size_t)snprintf(list + o, sizeof list - o, "%s%s", o ? "\n" : "", v);
+        if (o >= sizeof list) break;
+    }
+    oct_spell_personal_load(list);
+    ocg_composer_ed_invalidate_layout();
+}
+
+/* The dictionary into its settings: whole words, at most 511 bytes a key. */
+static void spell_save(void) {
+    static char all[OCT_SPELL_PERSONAL_BYTES + 1];
+    size_t n = oct_spell_personal_save(all, sizeof all), at = 0;
+    for (int i = 0; i < OCG_SPELL_WORDS_KEYS; i++) {
+        char key[32], v[512];
+        size_t take = n - at < sizeof v - 1 ? n - at : sizeof v - 1;
+        if (at + take < n) while (take > 0 && all[at + take] != '\n') take--;
+        memcpy(v, all + at, take); v[take] = 0;
+        at += take;
+        if (at < n && all[at] == '\n') at++;
+        snprintf(key, sizeof key, "spell.words.%d", i);
+        const char *had = ocg_ui_model() ? oca_model_setting(ocg_ui_model(), key) : NULL;
+        if (strcmp(had ? had : "", v)) oca_client_set_setting(ocg_ui_client(), key, v);
+    }
+}
+
+int ocg_composer_spell_menu(ocg_window *hwnd, float x, float y) {
+    (void)hwnd;
+    if (!g_n_spm || !g_ed_layout || !ocg_draw_in_rect(g_ed_box, x, y)) return 0;
+    size_t b = ed_b(ed_hit(x, y));
+    for (int k = 0; k < g_n_spm; k++) {
+        if (b < g_spm[k].at || b > g_spm[k].at + g_spm[k].len) continue;
+        g_sp_menu.at = g_spm[k].at; g_sp_menu.len = g_spm[k].len;
+        memcpy(g_sp_menu.word, g_spm[k].word, sizeof g_sp_menu.word);
+        g_sp_menu.n_sug = oct_spell_suggest(g_spm[k].word, g_spm[k].len, g_sp_menu.sug, OCT_SPELL_SUGGEST_MAX);
+        ocg_menu_n_mi_set(0);
+        for (int i = 0; i < g_sp_menu.n_sug; i++) OCG_MI_ITEM(i, g_sp_menu.sug[i]);
+        if (!g_sp_menu.n_sug) OCG_MI_ITEM_D(9, "No suggestions");
+        OCG_MI_SEP();
+        OCG_MI_ITEM(10, "Add to dictionary");
+        OCG_MI_ITEM(11, "Ignore");
+        ocg_ui_menu_set(OCG_MENU_SPELL); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1);
+        ocg_menu_target_set(0); ocg_menu_target2_set(0);
+        ocg_menu_w_set(OCG_UIS(220));
+        ocg_menu_x_set(x); ocg_menu_y_set(y);
+        return 1;
+    }
+    return 0;
+}
+
+void ocg_composer_spell_menu_run(ocg_window *hwnd, int cmd) {
+    /* The word must still be where it was: the text may have changed under the menu. */
+    size_t a = g_sp_menu.at, n = g_sp_menu.len;
+    char cur[OCT_SPELL_WORD_MAX] = "";
+    int ia = ed_u16(a), ib = ed_u16(a + n);
+    if (ia >= 0 && ib <= g_ed_len && ib > ia && ib - ia < OCT_SPELL_WORD_MAX)
+        ocg_ui_to_u8n(g_ed + ia, ib - ia, cur, sizeof cur);
+    if (strcmp(cur, g_sp_menu.word)) return;
+    if (cmd >= 0 && cmd < g_sp_menu.n_sug) {
+        ocg_wch w[OCT_SPELL_WORD_MAX];
+        ocg_ui_to_w(g_sp_menu.sug[cmd], w, OCT_SPELL_WORD_MAX);
+        ed_replace_range(ia, ib, w);                     /* undoable, as any edit */
+        ocg_composer_ed_invalidate_layout();
+        ocg_composer_ed_changed(hwnd);
+    } else if (cmd == 10) {
+        if (oct_spell_personal_add(g_sp_menu.word, strlen(g_sp_menu.word))) spell_save();
+        ocg_composer_ed_invalidate_layout();
+    } else if (cmd == 11) {
+        if (g_n_sp_ignored < SPELL_IGNORE_MAX) snprintf(g_sp_ignored[g_n_sp_ignored++], OCT_SPELL_WORD_MAX, "%s", g_sp_menu.word);
+        ocg_composer_ed_invalidate_layout();
+    }
+    ocg_ui_invalidate();
+}
 void ocg_composer_pref_emoticons_set(int v) { g_pref_emoticons = v; }
 void ocg_composer_draft_sent_cid_set(uint64_t v) { g_draft_sent_cid = v; }
 ocg_wch *ocg_composer_draft_sent(void) { return g_draft_sent; }

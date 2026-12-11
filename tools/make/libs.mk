@@ -51,6 +51,7 @@ GEN_SRC_openchimed := $(GEN)/webapp_res.c $(GEN)/pw_common.c $(GEN)/callrec_font
 GEN_SRC_ocnet      := $(GEN)/ca_roots.c
 GEN_SRC_ocapp      := $(GEN)/eff_words.c
 GEN_SRC_ocgui      := $(GEN)/help_table.c
+GEN_SRC_octext     := $(GEN)/spell_words.c
 # The test builds (F_GEN_SRC_openchimed) embed a stand-in for the web client's
 # loader, so a test build never waits on Emscripten: the suites serve the page
 # and a loader, and make their own wasm where they serve one.
@@ -58,6 +59,16 @@ TEST_GEN_SRC_openchimed := $(GEN)/webapp_res_test.c $(GEN)/pw_common.c $(GEN)/ca
 $(GEN)/ca_roots.c: external/ca-roots/cacert.pem tools/build/embed_res.sh tools/make/libs.mk
 	@mkdir -p $(@D)
 	tools/build/embed_res.sh $@ ocn_ca_roots_pem=external/ca-roots/cacert.pem
+# The words spellcheck knows (oct/spell.h): SCOWL's English, American and
+# British lists to size 60, as published (external/scowl/), derived by
+# tools/build/spell_words.sh and compiled in.
+SCOWL_LISTS := $(sort $(wildcard external/scowl/final/*))
+$(GEN)/spell_words.txt: $(SCOWL_LISTS) tools/build/spell_words.sh
+	@mkdir -p $(@D)
+	tools/build/spell_words.sh $@ $(SCOWL_LISTS)
+$(GEN)/spell_words.c: $(GEN)/spell_words.txt tools/build/embed_res.sh
+	@mkdir -p $(@D)
+	tools/build/embed_res.sh $@ oct_spell_words=$(GEN)/spell_words.txt
 
 # --- Which sources a flavour compiles -------------------------------------------
 oc_tag  = $(patsubst .%,%,$(suffix $(basename $(notdir $(1)))))

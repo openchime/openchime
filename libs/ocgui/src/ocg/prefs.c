@@ -19,6 +19,7 @@
 /* The preferred microphone and speaker: "<hash of the id>|<name>". */
 #define PREF_MIC_SETTING_KEY "audio.pref_mic"
 #define PREF_SPK_SETTING_KEY "audio.pref_spk"
+#define SPELL_SETTING_KEY     "spell"
 
 #define local_utc_offset_min() ocs_utc_offset_min()
 
@@ -41,7 +42,7 @@ enum { PREF_ROW_THEME = 0, PREF_ROW_TIME, PREF_ROW_MEMBERS, PREF_ROW_DAYSEP,
        PREF_ROW_NOTIFY, PREF_ROW_QUICK, PREF_ROW_ACCENT, PREF_ROW_TEXTSIZE,
        PREF_ROW_DENSITY, PREF_ROW_RESET,
        PREF_ROW_EDITOR, PREF_ROW_FLASH, PREF_ROW_TOASTPOS, PREF_ROW_EMOTICONS,
-       PREF_ROW_ENTER, PREF_ROW_FONT };
+       PREF_ROW_ENTER, PREF_ROW_FONT, PREF_ROW_SPELL };
 
 /* Accessibility's rows: what each message says to a screen reader. */
 enum { PREF_ROW_SAY_SENDER = 120, PREF_ROW_SAY_TIME, PREF_ROW_SAY_REACTIONS,
@@ -73,6 +74,7 @@ typedef struct {
     int  richtext;
     int  enter_newline;
     int  emoticons;
+    int  spell;
     int  flash;
     int  toastpos;
     oca_spoken_opts spoken;
@@ -240,6 +242,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_EDITOR, "editor" },       { PREF_ROW_ENTER, "enter" },
     { PREF_ROW_EMOTICONS, "emoticons" }, { PREF_ROW_DELIVER, "deliver" },
     { PREF_ROW_PREF_MIC, "prefmic" }, { PREF_ROW_PREF_SPK, "prefspk" },
+    { PREF_ROW_SPELL, "spell" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
@@ -272,6 +275,7 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_ENTER:   ocg_composer_pref_enter_newline_set(v ? 1 : 0); break;
     case PREF_ROW_NOTIFY:  g_pref_notify = v; break;
     case PREF_ROW_EMOTICONS: ocg_composer_pref_emoticons_set(v ? 1 : 0); break;
+    case PREF_ROW_SPELL:   ocg_composer_pref_spell_set(v ? 1 : 0); break;
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
     case PREF_ROW_TOASTPOS: g_pref_toastpos = v; break;
     case PREF_ROW_SAY_SENDER: case PREF_ROW_SAY_TIME: case PREF_ROW_SAY_REACTIONS:
@@ -622,6 +626,7 @@ void ocg_prefs_save(void) {
     }
     oca_client_set_setting(ocg_ui_client(), OCG_PREFS_SETTING_KEY, enc);
     oca_client_set_setting(ocg_ui_client(), EMOTICONS_SETTING_KEY, ocg_composer_pref_emoticons() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), SPELL_SETTING_KEY, ocg_composer_pref_spell() ? "on" : "off");
 }
 
 void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name) {
@@ -656,6 +661,9 @@ void ocg_prefs_load(const oca_model *m) {
     ocg_prefs_load_audio_prefs(m);
     const char *ev = m ? oca_model_setting(m, EMOTICONS_SETTING_KEY) : NULL;
     ocg_composer_pref_emoticons_set(oca_emoticon_setting_on(ev));
+    const char *sv = m ? oca_model_setting(m, SPELL_SETTING_KEY) : NULL;
+    ocg_composer_pref_spell_set(!(sv && !strcmp(sv, "off")));    /* on unless turned off */
+    ocg_composer_spell_load(m);
     const char *v = m ? oca_model_setting(m, OCG_PREFS_SETTING_KEY) : NULL;
     if (!v || !v[0]) return;
     int t = ocg_theme_mode(), h = ocg_ui_pref_time24(), mm = g_pref_members, d = ocg_msgtext_pref_daysep();
@@ -766,6 +774,7 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.richtext = ocg_composer_pref_richtext();
     g_prefs_snap.enter_newline = ocg_composer_pref_enter_newline();
     g_prefs_snap.emoticons = ocg_composer_pref_emoticons();
+    g_prefs_snap.spell = ocg_composer_pref_spell();
     g_prefs_snap.spoken   = g_pref_spoken;
     g_prefs_snap.announce_new = g_pref_announce_new;
     g_prefs_snap.alt_remind = ocg_ui_pref_alt_remind();
@@ -794,6 +803,7 @@ void ocg_prefs_restore(void) {
     ocg_composer_pref_richtext_set(g_prefs_snap.richtext);
     ocg_composer_pref_enter_newline_set(g_prefs_snap.enter_newline);
     ocg_composer_pref_emoticons_set(g_prefs_snap.emoticons);
+    ocg_composer_pref_spell_set(g_prefs_snap.spell);
     g_pref_spoken = g_prefs_snap.spoken;
     g_pref_announce_new = g_prefs_snap.announce_new;
     ocg_ui_pref_alt_remind_set(g_prefs_snap.alt_remind);
@@ -1780,6 +1790,10 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
                      "Typed faces such as :) and <3 become emoji when a space "
                      "follows them, and when you send. Never inside code.",
                      ONOFF, 2, ocg_composer_pref_emoticons());
+        y = pref_row(rt, body, y, PREF_ROW_SPELL, "Check spelling",
+                     "Underlines words it does not know, in English, as you "
+                     "write. Right-click one for suggestions.",
+                     ONOFF, 2, ocg_composer_pref_spell());
         /* The quick reactions: six slots you click, each opening the emoji
          * picker for that slot. A typed list of shortcodes asked people to
          * remember names and separators and showed them nothing until the menu

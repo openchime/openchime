@@ -1682,6 +1682,10 @@ Each behaviour is marked with where it applies:
 - The formatting toolbar is hidden in plain-text mode. *(Desktop)* — `composer/rich_paste_app`
 - Formatting icons are grouped inline then block; those that do not fit a narrow composer hide but keep their shortcuts. *(Desktop)* — `composer/box_app`
 - Video message appears only with a camera; icons drop off on narrow windows so Send stays. *(Desktop)* — `composer/toolbar_app`
+- The message box underlines each word it does not know, in English, with a dotted red line once the caret has left it. Never words with digits, mentions, channels, emoji, code or links. *(Desktop)* — `composer/spelling_app`
+- Right-clicking an underlined word offers up to five suggestions, "Add to dictionary" and "Ignore"; a suggestion replaces the word, and Ctrl+Z puts it back. *(Desktop)* — `composer/spelling_app`
+- "Add to dictionary" keeps the word in your own dictionary, synced to your other desktop clients; "Ignore" stops flagging it until the app closes. *(Desktop)* — `composer/spelling_app`
+- Preferences > Messages > Check spelling turns it off and on; it is on at first. *(Desktop)* — `composer/spelling_app`
 - Action buttons highlight on hover and show tooltips. *(Desktop)* — `composer/box_app`
 
 ### Pasting

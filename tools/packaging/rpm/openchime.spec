@@ -23,7 +23,8 @@ Summary:        OpenChime chat client
 # libspng (BSD, two clauses); libvpx, Opus, speexdsp, libfvad and libwebp
 # (BSD, three clauses); libjpeg-turbo (IJG, BSD three clauses and zlib);
 # utf8proc, jsmn, QR Code generator, stb and miniz (MIT); miniaudio (MIT-0,
-# or public domain); the Lucide icons (ISC); Mozilla's CA roots (MPL-2.0); and
+# or public domain); the Lucide icons (ISC); Mozilla's CA roots (MPL-2.0);
+# SCOWL's word list (its own permissive notice, external/scowl/Copyright); and
 # SDL3 (zlib).
 License:        AGPL-3.0-or-later AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND IJG AND MIT AND MIT-0 AND ISC AND MPL-2.0 AND Zlib
 URL:            https://openchime.io

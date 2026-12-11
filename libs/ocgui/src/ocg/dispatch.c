@@ -277,6 +277,7 @@ void ocg_dispatch_menu_run_kind(ocg_window *hwnd, int kind, int cmd) {
     else if (kind == OCG_MENU_CHANNEL) ocg_sidebar_channel_menu_run(hwnd, cmd);
     else if (kind == OCG_MENU_THUMB)   ocg_messagemenu_thumb_menu_run(hwnd, cmd);
     else if (kind == OCG_MENU_BOOKMARK) bookmark_menu_run(hwnd, cmd);
+    else if (kind == OCG_MENU_SPELL)   ocg_composer_spell_menu_run(hwnd, cmd);
     else                           ocg_ui_command(hwnd, cmd);
 }
 
