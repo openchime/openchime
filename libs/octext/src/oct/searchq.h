@@ -30,6 +30,12 @@
 #define OCT_SQ_HAS_LINK  0x02u
 #define OCT_SQ_HAS_IMAGE 0x04u
 #define OCT_SQ_HAS_VIDEO 0x08u   /* any video attachment, a video message among them (REQ-165) */
+/* Beyond attachments (REQ-081): `has:reaction`, `has:pin`, `is:thread` (a reply,
+ * or a root with replies) and `is:saved` (saved by the searcher). */
+#define OCT_SQ_HAS_REACTION 0x10u
+#define OCT_SQ_HAS_PIN      0x20u
+#define OCT_SQ_IS_THREAD    0x40u
+#define OCT_SQ_IS_SAVED     0x80u
 
 typedef struct {
     char     text[OCT_SQ_TEXT_MAX];      /* what is left for FTS; may be empty */
@@ -38,6 +44,9 @@ typedef struct {
     unsigned has;                       /* OCT_SQ_HAS_* mask; 0 = no constraint */
     char     before[16];                /* YYYY-MM-DD as typed ("" = none) */
     char     after[16];
+    /* `during:` as typed (YYYY, YYYY-MM or YYYY-MM-DD), which set `after` and
+     * `before` to its first and last day; "" = none. */
+    char     during[16];
     uint8_t  n_filters;                 /* how many operators were recognised */
 } oct_searchq;
 

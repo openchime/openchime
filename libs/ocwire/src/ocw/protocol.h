@@ -286,8 +286,12 @@
  *
  * 56: SET_SEARCH_EXCLUDE and SEARCH_EXCLUDED (0x0161, 0x0162): conversations a
  * person leaves out of their search, kept on the daemon and told to all their
- * connections. New frames. */
-#define OCW_PROTOCOL_VERSION 56u
+ * connections. New frames.
+ *
+ * 57: SEARCH's has_mask carries four more filters (REQ-081): 0x10 a reaction,
+ * 0x20 pinned, 0x40 in a thread, 0x80 saved by the searcher. The layout is
+ * unchanged; a daemon that did not know them would have ignored them. */
+#define OCW_PROTOCOL_VERSION 57u
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the

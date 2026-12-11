@@ -2327,6 +2327,7 @@ Each behaviour is marked with where it applies:
 ### Search filters
 
 - Filters: from:, in:, has: (file, link, image, video), before:, after:, on:, with quoted values. *(All clients)* — `search/filters`
+- Filters also: has:reaction, has:pin, is:thread, is:saved, and during: a year, month or day. *(All clients)* — `search/filters`
 - A query is never rejected; unknown has: values become search text. *(All clients)* — `search/words`
 - Dates mean your local day; before 1970 is refused. *(All clients)* — `search/panel_app`
 - The client shows how it read the query. *(Desktop)* — `search/panel_app`

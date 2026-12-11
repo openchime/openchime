@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 56** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 57** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 57 gave `SEARCH`'s `has_mask` four more filters: a reaction, pinned, in a
+> thread, saved (REQ-081). Version
 > 56 added `SET_SEARCH_EXCLUDE` and `SEARCH_EXCLUDED`, the conversations a person
 > leaves out of their search. Version
 > 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
@@ -1604,7 +1606,7 @@ Implemented with a SQLite FTS5 index over message bodies (ARCH-15, [SCHEMA.md](.
 | `before_id`   | u64  | **Keyset paging cursor** — the id of the last row of the page before; `0` for the first page. Newest first, the next page is the lower ids; oldest first, the higher ones; by relevance, the rows after (`cursor_rank`, `before_id`). Not an offset, so a message posted mid-paging cannot make a row repeat or vanish. |
 | `from_name`   | str  | `from:` — restrict to one author. Empty for no constraint. |
 | `in_channel`  | str  | `in:` — restrict to one channel. Empty for no constraint. |
-| `has_mask`    | u8   | `has:` — bitmask, `0x01` file, `0x02` link, `0x04` image, `0x08` video. `0` for no constraint. |
+| `has_mask`    | u8   | `has:` and `is:` — bitmask, `0x01` file, `0x02` link, `0x04` image, `0x08` video, and since version 57 `0x10` a reaction, `0x20` pinned, `0x40` in a thread (a reply, or a root with replies), `0x80` saved by the searcher. `0` for no constraint. |
 | `after_ms`    | u64  | `after:` — lower time bound, ms since epoch UTC. `0` for none. |
 | `before_ms`   | u64  | `before:` — upper time bound. `0` for none. |
 | `sort`        | u8   | `0` newest first (by id, descending), `1` oldest first (by id, ascending), `2` by relevance (best match first, ties by id ascending). Relevance with no `query` text falls back to newest first: nothing ranks a filters-only search. Since protocol 28. |

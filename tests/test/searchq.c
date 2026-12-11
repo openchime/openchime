@@ -179,6 +179,34 @@ static void test_set(void) {
     CHECK(oct_searchq_set("deploy", "sort", "x", out, sizeof out) == -1);
 }
 
+/* has:reaction, has:pin, is:thread, is:saved and during: (REQ-081): read,
+ * said back, and kept when the panel changes another filter. */
+static void test_searchq_more(void) {
+    oct_searchq q;
+    oct_searchq_parse("has:reactions is:thread plan", &q);
+    CHECK(q.has == (OCT_SQ_HAS_REACTION | OCT_SQ_IS_THREAD) && !strcmp(q.text, "plan") && q.n_filters == 2);
+    oct_searchq_parse("has:pinned is:saved", &q);
+    CHECK(q.has == (OCT_SQ_HAS_PIN | OCT_SQ_IS_SAVED));
+    oct_searchq_parse("is:nonsense", &q);
+    CHECK(q.has == 0 && !strcmp(q.text, "is:nonsense"));
+    oct_searchq_parse("during:2024-02", &q);
+    CHECK(!strcmp(q.after, "2024-02-01") && !strcmp(q.before, "2024-02-29") && !strcmp(q.during, "2024-02"));
+    oct_searchq_parse("during:2026", &q);
+    CHECK(!strcmp(q.after, "2026-01-01") && !strcmp(q.before, "2026-12-31"));
+    oct_searchq_parse("during:2026-03-04", &q);
+    CHECK(!strcmp(q.after, "2026-03-04") && !strcmp(q.before, "2026-03-04"));
+    oct_searchq_parse("during:2026-13", &q);
+    CHECK(!q.after[0] && !strcmp(q.text, "during:2026-13"));
+    char d[200];
+    oct_searchq_parse("has:pin from:alice during:2026-05", &q);
+    oct_searchq_describe(&q, d, sizeof d);
+    CHECK(!strcmp(d, "from:alice has:pin during:2026-05"));
+    char out[256];
+    CHECK(oct_searchq_set("is:saved during:2026 plan", "has", "file", out, sizeof out) == 0);
+    CHECK(!strcmp(out, "has:file is:saved during:2026 plan"));
+    CHECK(oct_searchq_set("during:2026 plan", "after", "2026-02-01", out, sizeof out) == 0 && !strcmp(out, "after:2026-02-01 plan"));
+}
+
 int run_searchq_tests(void) {
     failures = 0;
     test_plain();
@@ -186,6 +214,7 @@ int run_searchq_tests(void) {
     test_not_swallowed();
     test_describe();
     test_set();
+    test_searchq_more();
     printf("test_searchq: plain text, operators, quoting, unknown values kept, describe round-trip, the panel's writer\n");
     return failures;
 }

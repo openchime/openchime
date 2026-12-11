@@ -4,6 +4,7 @@
  * writer runs inline: no thread of its own, its readers' or its auth pool's,
  * every job done on the test's thread when the test runs it. */
 
+#include "oct/searchq.h"
 #include "ocd/auth.h"       /* ocd_sha256, to re-derive an invitation's id */
 #include "ocs/clock.h"
 #include "ocd/config.h"     /* OCD_DEPLOY_* */
@@ -4946,6 +4947,85 @@ static void test_search_excluded(void) {
     r = search_exclude(w, alice, 999999, 1);                              /* no such conversation */
     CHECK(r && r->type == OCD_RES_SEARCH_EXCLUDED && r->se_n == 0);
     ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* has:reaction, has:pin, is:thread and is:saved (REQ-081): each exactly its
+ * messages, alone and together, with from: and with a period. */
+static void test_search_more_operators(void) {
+    const char *path = tdb("searchmore.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "so-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "so-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob);
+    uint8_t idem[OCD_IDEM_LEN];
+    uint64_t m[5];
+    for (int i = 0; i < 5; i++) {
+        memset(idem, 0xE0 + i, sizeof idem);
+        m[i] = send_msg(w, i == 2 || i == 3 ? bob : alice, idem, "quartz note");
+        CHECK(m[i] != 0);
+    }
+    uint64_t reply = 0;
+    {
+        memset(idem, 0xEA, sizeof idem);
+        ocd_job *j = ocd_job_new(OCD_JOB_SEND_REPLY, 170);
+        j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->parent_id = m[2];
+        memcpy(j->idem, idem, OCD_IDEM_LEN);
+        ocd_job_set_body(j, "quartz reply", 12);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_REPLY_OK);
+        reply = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+    }
+    for (int k = 0; k < 2; k++) {   /* reactions on m0 and m2 */
+        ocd_job *j = ocd_job_new(OCD_JOB_REACT, 171);
+        j->user_id = bob; j->channel_id = OCD_DEFAULT_CHANNEL; j->message_id = k ? m[2] : m[0];
+        j->react_op = OCW_REACT_ADD; j->emoji = strdup("\xF0\x9F\x91\x8D");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_PIN, 172);
+        j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->message_id = m[1]; j->pin_op = OCW_PIN_ADD;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_SAVE_ITEM, 173);
+        j->user_id = alice; j->message_id = m[3]; j->save_op = OCW_SAVE_ADD;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+#define HITS(who, from, has, a, b) ({ ocd_dbres *r_ = search_f(w, (who), "quartz", (from), NULL, (has), 0, (a), (b), 50); \
+                                      size_t n_ = r_ ? r_->n_search : 99; ocd_dbres_free(r_); n_; })
+#define HAS_ID(who, has, id) ({ ocd_dbres *r_ = search_f(w, (who), "quartz", NULL, NULL, (has), 0, 0, 0, 50); int f_ = 0; \
+                                for (size_t i_ = 0; r_ && i_ < r_->n_search; i_++) f_ |= r_->search[i_].message_id == (id); \
+                                ocd_dbres_free(r_); f_; })
+    CHECK(HITS(alice, NULL, 0, 0, 0) == 6);
+    CHECK(HITS(alice, NULL, OCT_SQ_HAS_REACTION, 0, 0) == 2 && HAS_ID(alice, OCT_SQ_HAS_REACTION, m[0]) && HAS_ID(alice, OCT_SQ_HAS_REACTION, m[2]));
+    CHECK(HITS(alice, NULL, OCT_SQ_HAS_PIN, 0, 0) == 1 && HAS_ID(alice, OCT_SQ_HAS_PIN, m[1]));
+    CHECK(HITS(alice, "so-alice", OCT_SQ_HAS_PIN, 0, 0) == 1 && HITS(alice, "so-bob", OCT_SQ_HAS_PIN, 0, 0) == 0);
+    CHECK(HITS(alice, NULL, OCT_SQ_IS_THREAD, 0, 0) == 2 && HAS_ID(alice, OCT_SQ_IS_THREAD, m[2]) && HAS_ID(alice, OCT_SQ_IS_THREAD, reply));
+    CHECK(HITS(alice, NULL, OCT_SQ_IS_SAVED, 0, 0) == 1 && HAS_ID(alice, OCT_SQ_IS_SAVED, m[3]));
+    CHECK(HITS(bob, NULL, OCT_SQ_IS_SAVED, 0, 0) == 0);                                     /* her save, not his */
+    CHECK(HITS(alice, NULL, OCT_SQ_IS_THREAD | OCT_SQ_HAS_REACTION, 0, 0) == 1 && HAS_ID(alice, OCT_SQ_IS_THREAD | OCT_SQ_HAS_REACTION, m[2]));
+    {   /* during: this year holds them all; one long past, none */
+        oct_searchq q;
+        char now_y[24], during[32];
+        time_t t = ocs_clock_wall_s(); struct tm tv; localtime_r(&t, &tv);   /* the test's held clock */
+        snprintf(now_y, sizeof now_y, "%04d", tv.tm_year + 1900);
+        snprintf(during, sizeof during, "during:%s", now_y);
+        oct_searchq_parse(during, &q);
+        CHECK(HITS(alice, NULL, OCT_SQ_HAS_REACTION, oct_day_start_ms(q.after), oct_day_end_ms(q.before)) == 2);
+        oct_searchq_parse("during:1999-04", &q);
+        CHECK(HITS(alice, NULL, 0, oct_day_start_ms(q.after), oct_day_end_ms(q.before)) == 0);
+    }
+#undef HITS
+#undef HAS_ID
     ocd_dbwriter_stop(w);
     cleanup_db(path);
 }
@@ -14881,6 +14961,7 @@ int run_dbwriter_tests(void) {
     test_search();
     test_search_filters_and_paging();
     test_search_excluded();
+    test_search_more_operators();
     test_edit_windows();
     test_broadcast_rules();
     test_broadcast_stored();

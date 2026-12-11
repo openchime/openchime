@@ -874,6 +874,20 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
         k += snprintf(sql + k, sizeof sql - (size_t)k,
                       " AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id "
                       "            AND a.mime LIKE 'video/%%') ");
+    /* Beyond attachments (REQ-081): a reaction, a pin, a thread, saved by me. */
+    if (j->sq_has & 0x10u)   /* has:reaction */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND EXISTS(SELECT 1 FROM reactions rx WHERE rx.message_id=m.id) ");
+    if (j->sq_has & 0x20u)   /* has:pin */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND EXISTS(SELECT 1 FROM pins pn WHERE pn.message_id=m.id) ");
+    if (j->sq_has & 0x40u)   /* is:thread: a reply, or a root with a reply */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND (m.parent_id IS NOT NULL OR EXISTS(SELECT 1 FROM messages tr "
+                      "      WHERE tr.parent_id=m.id AND tr.deleted_at_ms IS NULL)) ");
+    if (j->sq_has & 0x80u)   /* is:saved, by the searcher */
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND EXISTS(SELECT 1 FROM saved_items sv WHERE sv.message_id=m.id AND sv.user_id=?2) ");
     if (j->sq_has & 0x02u)   /* link: cheap and honest — a substring, not a parser */
         /* CAST, because a message body is stored as a BLOB (sqlite3_bind_blob in
          * ocd_dbw_process_send: the bytes are UTF-8 and we never let SQLite reinterpret

@@ -167,6 +167,7 @@ static void test_words(void) {
  * - Filters: from, in, a single conversation, has:file, has:image, has:video, has:link, after and before. (All clients)
  * - Filters: from:, in:, has: (file, link, image, video), before:, after:, on:, with quoted values. (All clients)
  * - Search covers channels you can read, and leaves out deleted messages, call events, encrypted DMs and blocked people. (All clients)
+ * - Filters also: has:reaction, has:pin, is:thread, is:saved, and during: a year, month or day. (All clients)
  */
 static void test_filters(void) {
     room r;
@@ -223,6 +224,24 @@ static void test_filters(void) {
     n = find(&r.carol, &q, ids, NULL, NULL, 64, NULL);
     CHECK(n >= 1 && has_id(ids, n, with_doc));
     memset(&q, 0, sizeof q); q.has_mask = OCT_SQ_HAS_VIDEO;
+    CHECK(find(&r.carol, &q, ids, NULL, NULL, 64, NULL) == 0);
+    /* has:reaction and has:pin: a reaction on dave's, a pin on the link. */
+    {
+        static uint8_t buf[256]; ocw_wbuf w;
+        ocw_react rx = { 1, g_dave, ocw_slice_str("\xF0\x9F\x91\x8D"), OCW_REACT_ADD };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_react(&w, r.bob.w.version, &rx) == OCW_OK && answer(&r.bob, buf, w.len) == 0);
+        ocw_pin pn = { 1, link, OCW_PIN_ADD };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_pin(&w, r.bob.w.version, &pn) == OCW_OK && answer(&r.bob, buf, w.len) == 0);
+    }
+    memset(&q, 0, sizeof q); q.has_mask = OCT_SQ_HAS_REACTION;
+    CHECK(find(&r.carol, &q, ids, NULL, NULL, 64, NULL) == 1 && ids[0] == g_dave);
+    memset(&q, 0, sizeof q); q.has_mask = OCT_SQ_HAS_PIN;
+    CHECK(find(&r.carol, &q, ids, NULL, NULL, 64, NULL) == 1 && ids[0] == link);
+    memset(&q, 0, sizeof q); q.has_mask = OCT_SQ_HAS_PIN | OCT_SQ_HAS_REACTION;
+    CHECK(find(&r.carol, &q, ids, NULL, NULL, 64, NULL) == 0);
+    memset(&q, 0, sizeof q); q.has_mask = OCT_SQ_IS_SAVED;
     CHECK(find(&r.carol, &q, ids, NULL, NULL, 64, NULL) == 0);
     /* after and before. */
     memset(&q, 0, sizeof q); q.query = ocw_slice_str("release"); q.after_ms = UI_T0 + 86400000ull;
