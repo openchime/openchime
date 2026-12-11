@@ -3077,6 +3077,13 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->n_search_excluded = (uint16_t)n;
         break;
     }
+    case OCA_EV_FILE_ACCESS:
+        m->file_access_id = e->message_id;
+        m->file_access_channel = e->channel_id;
+        m->file_access_kind = e->op;
+        snprintf(m->file_access_name, sizeof m->file_access_name, "%s", e->body ? e->body : "");
+        m->file_access_members = e->fa_members;
+        break;
     case OCA_EV_FILE_FOLDERS: {
         uint16_t n = e->n_folders < OCW_MAX_FILE_FOLDERS ? e->n_folders : (uint16_t)OCW_MAX_FILE_FOLDERS;
         for (uint16_t i = 0; i < n && e->folders; i++) m->file_folders[i] = e->folders[i];

@@ -73,6 +73,9 @@ const char *const ocg_files_fs_label[OCG_FS_SCOPES] = { "All", "Shared by you", 
 const char *const ocg_files_fsort_label[OCG_FSORT_SORTS] = { "Recently shared", "Name", "Largest" };
 
 static ocg_filerows g_filerows[64];
+/* The file whose details show in place of its uploader, size and date: who can
+ * see it (REQ-143). 0 for none. */
+static uint64_t g_details_id;
 
 static int g_n_filerows;
 
@@ -255,6 +258,11 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
             snprintf(at.mime, sizeof at.mime, "%s", f->mime);
             ocg_transcript_file_view_open(hwnd, &at);
             ocg_ui_invalidate();
+            return 1;
+        }
+        if (ocg_draw_in_rect(g_filerows[i].info, (float)x, (float)y)) {
+            g_details_id = g_details_id == f->id ? 0 : f->id;
+            if (g_details_id && ocg_ui_client()) oca_client_file_access(ocg_ui_client(), f->id);
             return 1;
         }
         if (ocg_draw_in_rect(g_filerows[i].dl, (float)x, (float)y)) {
@@ -534,8 +542,24 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
         snprintf(sub, sizeof sub, "%s%s \u00B7 %s \u00B7 %s%s", chan,
                  (who && who[0]) ? who : "someone", sz, when,
                  f->reclaimed ? "  \u00B7 no longer stored" : "");
-        ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(row.left + 52, y + 24, text_r, y + 42),
-                  OCG_COL_FAINT);
+        /* Its details: where it was shared and how many can see it (REQ-143). */
+        int details = g_details_id == f->id && !f->reclaimed;
+        if (details) {
+            if (m->file_access_id != f->id) snprintf(sub, sizeof sub, "Loading\u2026");
+            else if (m->file_access_kind == OCW_CHANNEL_KIND_DM)
+                snprintf(sub, sizeof sub, "Shared in a direct message \u00B7 %u %s can see it",
+                         (unsigned)m->file_access_members, m->file_access_members == 1 ? "person" : "people");
+            else
+                snprintf(sub, sizeof sub, "Shared in #%s \u00B7 %u %s can see it", m->file_access_name,
+                         (unsigned)m->file_access_members, m->file_access_members == 1 ? "person" : "people");
+        }
+        ocg_rectf subr = ocg_draw_rf(row.left + 52, y + 24, text_r, y + 42);
+        ocg_draw_text(rt, sub, ocg_draw_meta(), subr, details ? OCG_COL_MUTED : OCG_COL_FAINT);
+        if (details) {
+            char aid[48];
+            snprintf(aid, sizeof aid, "file.row.%llu.access", (unsigned long long)f->id);
+            ocg_draw_control(aid, sub, subr);
+        }
 
         if (!f->reclaimed) {
             ocg_rectf dl = ocg_draw_rf(row.right - 86, y + 12, row.right - 12, y + 34);
@@ -574,12 +598,28 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
                 snprintf(ran, sizeof ran, "View %s raw", f->filename[0] ? f->filename : "file");
                 ocg_draw_control(raid, ran, raw);
             }
+            /* Details: who can see it (REQ-143). */
+            const char *il = details ? "Hide details" : "Details";
+            float iw = ocg_draw_text_width(il, ocg_draw_meta()) + 24;
+            float ir = (raw.right > raw.left ? raw.left : add.right > add.left ? add.left : dl.left) - 8;
+            ocg_rectf info = ocg_draw_rf(ir - iw, dl.top, ir, dl.bottom);
+            ocg_draw_stroke_round(rt, info, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, il, ocg_draw_meta(), info, OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            {
+                char iid[48], in[200];
+                snprintf(iid, sizeof iid, "file.row.%llu.details", (unsigned long long)f->id);
+                snprintf(in, sizeof in, "%s of %s", il, f->filename[0] ? f->filename : "file");
+                ocg_draw_control(iid, in, info);
+            }
             if (g_n_filerows < (int)(sizeof g_filerows / sizeof g_filerows[0])) {
                 g_filerows[g_n_filerows].row = row;
                 g_filerows[g_n_filerows].dl  = dl;
                 g_filerows[g_n_filerows].raw = raw;
                 g_filerows[g_n_filerows].ix  = (int)i;
                 g_filerows[g_n_filerows].add = add;
+                g_filerows[g_n_filerows].info = info;
                 g_n_filerows++;
             }
             char aid[48], an[200];   /* as a control (REQ-290) */

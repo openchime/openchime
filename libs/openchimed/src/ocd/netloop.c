@@ -817,6 +817,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_FILE_ACCESS) {
+            int rc = ocd_nl_frame_file_access(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SEND_REPLY) {
             int rc = ocd_nl_frame_send_reply(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1628,6 +1633,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_FEED_ERR:
     case OCD_RES_FEEDS_DUE:
         ocd_nl_result_channel_feeds(ep, conns, dbw, r);
+        break;
+    case OCD_RES_FILE_ACCESS:
+    case OCD_RES_FILE_ACCESS_ERR:
+        ocd_nl_result_file_access(ep, conns, dbw, r);
         break;
     case OCD_RES_CHANNEL_DESCRIPTION:
         ocd_nl_result_channel_description(ep, conns, dbw, r);

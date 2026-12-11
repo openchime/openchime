@@ -411,8 +411,11 @@
  * kind.
  *
  * 90: a channel's RSS and Atom feeds: LIST_CHANNEL_FEEDS, SET_CHANNEL_FEED and
- * CHANNEL_FEEDS (0x01C0..0x01C2), and FEED_LIMIT and FEED_INVALID. New frames. */
-#define OCW_PROTOCOL_VERSION 90u
+ * CHANNEL_FEEDS (0x01C0..0x01C2), and FEED_LIMIT and FEED_INVALID. New frames.
+ *
+ * 91: FILE_ACCESS and FILE_ACCESS_INFO (0x01C3, 0x01C4): who can see a file,
+ * as the members of the conversation it was posted in. New frames. */
+#define OCW_PROTOCOL_VERSION 91u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -986,6 +989,9 @@ typedef enum {
     OCW_MSG_LIST_CHANNEL_FEEDS      = 0x01C0, /* C->S, a channel's feeds */
     OCW_MSG_SET_CHANNEL_FEED        = 0x01C1, /* C->S, a feed added or removed */
     OCW_MSG_CHANNEL_FEEDS           = 0x01C2, /* S->C, a channel's feeds: to the asker, and on a change to its members */
+    /* Who can see a file (REQ-143). */
+    OCW_MSG_FILE_ACCESS             = 0x01C3, /* C->S {attachment_id} */
+    OCW_MSG_FILE_ACCESS_INFO        = 0x01C4, /* S->C, where it was posted and how many can read it there */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1827,6 +1833,12 @@ typedef struct { uint8_t op; uint64_t channel_id; uint64_t feed_id; ocw_slice ur
 typedef struct { uint64_t feed_id; ocw_slice url; ocw_slice title; uint64_t added_by; uint8_t paused;
                  uint64_t last_ok_ms; } ocw_channel_feed_entry;
 typedef struct { uint64_t channel_id; uint16_t n; const ocw_channel_feed_entry *entries; } ocw_channel_feeds;
+/* Who can see a file (REQ-143): the conversation it was posted in -- its id,
+ * kind (OCW_CHANNEL_KIND or OCW_CHANNEL_KIND_DM) and name ("" for a DM) -- and
+ * how many people are members of it. A forward does not share the file, so
+ * only that one conversation is named. */
+typedef struct { uint64_t attachment_id; } ocw_file_access;
+typedef struct { uint64_t attachment_id, channel_id; uint8_t kind; ocw_slice name; uint32_t members; } ocw_file_access_info;
 typedef struct {
     uint64_t attachment_id, channel_id, message_id, uploader_id;
     uint64_t size, created_at;
@@ -3040,6 +3052,8 @@ ocw_result ocw_encode_file_folders(ocw_wbuf *w, uint16_t version, const ocw_file
 ocw_result ocw_encode_list_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_list_channel_feeds *m);
 ocw_result ocw_encode_set_channel_feed(ocw_wbuf *w, uint16_t version, const ocw_set_channel_feed *m);
 ocw_result ocw_encode_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_channel_feeds *m);
+ocw_result ocw_encode_file_access(ocw_wbuf *w, uint16_t version, const ocw_file_access *m);
+ocw_result ocw_encode_file_access_info(ocw_wbuf *w, uint16_t version, const ocw_file_access_info *m);
 ocw_result ocw_encode_file_entry(ocw_wbuf *w, uint16_t version, const ocw_file_entry *m);
 ocw_result ocw_encode_files(ocw_wbuf *w, uint16_t version, const ocw_files *m);
 ocw_result ocw_encode_reactions(ocw_wbuf *w, uint16_t version, const ocw_reactions *m);
@@ -3480,6 +3494,8 @@ ocw_result ocw_decode_set_channel_feed(ocw_rbuf *p, ocw_set_channel_feed *m);
 /* At most `cap` entries into `out` (their slices point into the frame); a
  * frame with more than OCW_MAX_CHANNEL_FEEDS, or than `cap`, is malformed. */
 ocw_result ocw_decode_channel_feeds(ocw_rbuf *p, uint64_t *channel_id, ocw_channel_feed_entry *out, uint16_t cap, uint16_t *n);
+ocw_result ocw_decode_file_access(ocw_rbuf *p, ocw_file_access *m);
+ocw_result ocw_decode_file_access_info(ocw_rbuf *p, ocw_file_access_info *m);
 ocw_result ocw_decode_file_entry(ocw_rbuf *p, ocw_file_entry *m);
 ocw_result ocw_decode_files(ocw_rbuf *p, ocw_files *m);
 ocw_result ocw_decode_reactions(ocw_rbuf *p, ocw_reaction_entry *entries, uint16_t cap, uint16_t *out_count, uint64_t *out_message_id);

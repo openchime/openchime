@@ -451,6 +451,38 @@ void ocd_nl_result_file_folders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     }
 }
 
+/* Who can see a file (REQ-143): asked, and answered to the asker alone. */
+int ocd_nl_frame_file_access(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_file_access fa;
+    if (ocw_decode_file_access(&p, &fa) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_FILE_ACCESS, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->attachment_id = fa.attachment_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_file_access(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_result rc;
+    if (r->type == OCD_RES_FILE_ACCESS_ERR) {
+        ocw_error e = { r->err_code, 0, { NULL, 0 }, ocw_slice_str("file access refused") };
+        rc = ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
+    } else {
+        ocw_file_access_info fi = { r->attachment_id, r->channel_id, r->fa_kind,
+                                    ocw_slice_str(r->fa_name ? r->fa_name : ""), r->fa_members };
+        rc = ocw_encode_file_access_info(&w, OCW_PROTOCOL_VERSION, &fi);
+    }
+    if (rc == OCW_OK) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
 int ocd_nl_frame_list_file_channels(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr; (void)p;

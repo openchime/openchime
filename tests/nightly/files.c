@@ -1383,6 +1383,42 @@ static void test_file_folders_app(void) {
     room_close(&r);
 }
 
+/* file_access_app:
+ * - A file's Details in the Files view say where it was shared and how many people can see it there; a forward does not count. (Desktop)
+ */
+static void test_file_access_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    uint64_t pdf = 0;
+    CHECK(upload_bytes(&r.bob, 1, "contract.pdf", "application/pdf", "%PDF-1.4 x", 10, &pdf) == 0 &&
+          post_with(&r.bob, 1, "the contract", &pdf, 1) == 0);
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64], nm[300];
+        long long members = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members WHERE channel_id=1");
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "contract.pdf", 40));
+        snprintf(id, sizeof id, "file.row.%llu.details", (unsigned long long)pdf);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "file.row.%llu.access", (unsigned long long)pdf);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Shared in")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        char want[120];
+        snprintf(want, sizeof want, "Shared in #general · %lld %s can see it", members, members == 1 ? "person" : "people");
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, want));
+        CHECK(ui_check(c, "files", "file_access_details", &UI_DEFAULT) == 0);
+        /* Hidden again: the uploader, size and date. */
+        snprintf(id, sizeof id, "file.row.%llu.details", (unsigned long long)pdf);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Hide details"));
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "file.row.%llu.access", (unsigned long long)pdf);
+        CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));
+    }
+    if (c) CHECK(ui_check(c, "files", "file_access_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* image_app:
  * - Hovering an image shows Download and a menu: View full size, Save image as, Copy filename. (Desktop)
  * - The image toolbar stays while the pointer is on the image or toolbar. (Desktop)
@@ -1622,5 +1658,6 @@ int run_files_tests(void) {
     FLOW(lightbox_app);
     FLOW(recently_deleted_app);
     FLOW(file_folders_app);
+    FLOW(file_access_app);
     return failures;
 }

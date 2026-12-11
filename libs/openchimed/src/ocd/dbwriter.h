@@ -571,7 +571,11 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * (feed_posts), from the feed worker; write, answered with its posts and,
         * when the list changed, OCD_RES_CHANNEL_FEEDS. */
        OCD_JOB_LIST_CHANNEL_FEEDS = 342, OCD_JOB_SET_CHANNEL_FEED = 343, OCD_JOB_FEEDS_DUE = 344,
-       OCD_JOB_FEED_STORE = 345 };
+       OCD_JOB_FEED_STORE = 345,
+       /* FILE_ACCESS (REQ-143): attachment_id, for user_id, who must be able
+        * to read it; answered OCD_RES_FILE_ACCESS (channel_id, fa_kind,
+        * fa_name, fa_members) or OCD_RES_FILE_ACCESS_ERR. Read. */
+       OCD_JOB_FILE_ACCESS = 346 };
 /* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
 enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
 /* Failed fetches in a row that pause a feed. */
@@ -1414,7 +1418,9 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
         * CHANNEL_INFO and SEARCH_CHANNEL_INFO, to `members`. */
        OCD_RES_SEARCH_CHANNEL = 220,
        /* A channel's feeds (feeds), a refusal (err_code), the feeds due (feed_due). */
-       OCD_RES_CHANNEL_FEEDS = 221, OCD_RES_FEED_ERR = 222, OCD_RES_FEEDS_DUE = 223 };
+       OCD_RES_CHANNEL_FEEDS = 221, OCD_RES_FEED_ERR = 222, OCD_RES_FEEDS_DUE = 223,
+       /* FILE_ACCESS's answer, and its refusal (err_code). */
+       OCD_RES_FILE_ACCESS = 224, OCD_RES_FILE_ACCESS_ERR = 225 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2372,6 +2378,11 @@ typedef struct ocd_dbres {
 
     /* OCD_RES_FILE_FOLDERS: the person's folders, in order; names heap.
      * fld_push: a change, for every connection of user_id's, not the asker's alone. */
+    /* OCD_RES_FILE_ACCESS: the conversation a file was posted in -- its kind
+     * (OCW_CHANNEL_KIND*), its name (heap; "" for a DM) -- and its members. */
+    uint8_t                 fa_kind;
+    char                   *fa_name;
+    uint32_t                fa_members;
     struct ocd_folder_row { uint64_t id; char *name; uint16_t position, count; } *folders;
     size_t                  n_folders;
     uint8_t                 fld_push;

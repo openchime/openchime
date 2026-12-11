@@ -937,6 +937,7 @@ void ocd_nl_result_channel_feeds(int ep, conn **conns, ocd_dbwriter *dbw, ocd_db
 void ocd_nl_feeds_tick(ocd_dbwriter *dbw);
 extern __thread int      ocd_nl_feeds_taking;
 extern __thread uint64_t ocd_nl_feeds_last_take;
+int ocd_nl_frame_file_access(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_groups(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_invites(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_members(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -1185,6 +1186,7 @@ void ocd_nl_result_export_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
 void ocd_nl_result_file_channels(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_file_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_file_folders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_file_access(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_found_at_time(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_group_changed(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_group_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

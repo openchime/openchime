@@ -1872,6 +1872,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 84);
     CHECK(OCW_PROTOCOL_VERSION >= 89);
     CHECK(OCW_PROTOCOL_VERSION >= 90);   /* channel feeds since 90 */
+    CHECK(OCW_PROTOCOL_VERSION >= 91);   /* FILE_ACCESS since 91 */
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3099,6 +3100,19 @@ static void test_file_frames(void) {
         CHECK(ocw_decode_channel_feeds(&p, &ch, out, 4, &n) == OCW_OK && ch == 7 && n == 2 &&
               out[0].feed_id == 3 && slice_eq_str(out[0].title, "A news") && out[0].last_ok_ms == 1751200500000ull &&
               out[1].paused == 1 && out[1].added_by == 12 && out[1].title.len == 0);
+    }
+    {   /* Who can see a file (REQ-143). */
+        ocw_file_access in = { 41 };
+        ROUNDTRIP(ocw_encode_file_access(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_ACCESS, h, p);
+        ocw_file_access out;
+        CHECK(ocw_decode_file_access(&p, &out) == OCW_OK && out.attachment_id == 41);
+    }
+    {
+        ocw_file_access_info in = { 41, 7, OCW_CHANNEL_KIND, ocw_slice_str("design"), 12 };
+        ROUNDTRIP(ocw_encode_file_access_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_ACCESS_INFO, h, p);
+        ocw_file_access_info out;
+        CHECK(ocw_decode_file_access_info(&p, &out) == OCW_OK && out.attachment_id == 41 && out.channel_id == 7 &&
+              out.kind == OCW_CHANNEL_KIND && slice_eq_str(out.name, "design") && out.members == 12);
     }
     {
         ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report"), 9, 11 };

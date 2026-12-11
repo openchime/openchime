@@ -14867,6 +14867,77 @@ static void test_file_folders(void) {
     cleanup_db(path);
 }
 
+/* Who can see a file: asked by `uid`. */
+static ocd_dbres *file_access(ocd_dbwriter *w, uint64_t uid, uint64_t aid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FILE_ACCESS, 242);
+    j->user_id = uid; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* Who can see a file (REQ-143): the conversation it was posted in, with its
+ * members' count, told to anyone who can read the file -- a member, or anyone
+ * where the channel is public -- and refused to anyone else; a DM by its kind,
+ * with no name; an unknown file refused as unknown. */
+static void test_file_access(void) {
+    const char *path = tdb("file_access.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "fa-ann", "pw", OCW_ROLE_MEMBER), ben = reg(w, "fa-ben", "pw", OCW_ROLE_MEMBER);
+    uint64_t cy = reg(w, "fa-cy", "pw", OCW_ROLE_MEMBER);
+    CHECK(ann && ben && cy);
+    ocd_dbres *r = create_channel(w, ann, "fa-team", 1);
+    uint64_t team = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, ann, "fa-secret", 0);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(team && secret);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, ann, team, ben));
+    folder_file(w, path, ann, team, 9101);
+    folder_file(w, path, ann, secret, 9102);
+    /* In the public channel: its two members, to a member and to someone not in it. */
+    r = file_access(w, ben, 9101);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->attachment_id == 9101 && r->channel_id == team &&
+          r->fa_kind == OCW_CHANNEL_KIND && r->fa_name && !strcmp(r->fa_name, "fa-team") && r->fa_members == 2);
+    ocd_dbres_free(r);
+    r = file_access(w, cy, 9101);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->fa_members == 2);
+    ocd_dbres_free(r);
+    /* In the private one: its one member, and nobody else is told anything. */
+    r = file_access(w, ann, 9102);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->channel_id == secret && r->fa_members == 1);
+    ocd_dbres_free(r);
+    r = file_access(w, ben, 9102);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS_ERR && r->err_code == OCW_ERR_FORBIDDEN && !r->fa_name && !r->fa_members);
+    ocd_dbres_free(r);
+    /* In a DM: its kind, no name, its two people. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 343);
+        j->user_id = ann; j->target_user_id = ben;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        CHECK(dm);
+        folder_file(w, path, ann, dm, 9103);
+        r = file_access(w, ben, 9103);
+        CHECK(r && r->type == OCD_RES_FILE_ACCESS && r->channel_id == dm && r->fa_kind == OCW_CHANNEL_KIND_DM &&
+              r->fa_name && !r->fa_name[0] && r->fa_members == 2);
+        ocd_dbres_free(r);
+        r = file_access(w, cy, 9103);
+        CHECK(r && r->type == OCD_RES_FILE_ACCESS_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+        ocd_dbres_free(r);
+    }
+    r = file_access(w, ann, 999999);
+    CHECK(r && r->type == OCD_RES_FILE_ACCESS_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+
 static void test_snippets(void) {
     const char *path = tdb("snippets.db");
     cleanup_db(path);
@@ -17473,6 +17544,7 @@ int run_dbwriter_tests(void) {
     test_todo_items();
     test_snippets();
     test_file_folders();
+    test_file_access();
     test_audio_clip_media();
     test_custom_emoji();
     test_emoji_rename();

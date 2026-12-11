@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 90** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 91** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 91 added `FILE_ACCESS` and `FILE_ACCESS_INFO`, who can see a file (REQ-143,
+> §5.9b). Version
 > 90 added `LIST_CHANNEL_FEEDS`, `SET_CHANNEL_FEED` and `CHANNEL_FEEDS`, a
 > channel's RSS and Atom feeds, with the errors `FEED_LIMIT` and `FEED_INVALID`
 > (REQ-403, §5.7d). Version
@@ -1587,6 +1589,20 @@ Refusals are non-fatal `ERROR`s to the asker: `FOLDER_LIMIT` (a cap reached),
 
 Both lists are refreshed on open and never cached — a client holds nothing on
 disk (ARCH-88), and both change from other clients.
+
+**Who can see a file** (REQ-143, since version 91): the members of the
+conversation it was posted in. A forward carries the message, not the file's
+sharing, so the conversations it was forwarded into are not counted.
+
+- **`FILE_ACCESS` (C → S), `0x01C3`** `{ attachment_id: u64 }`: answered with
+  `FILE_ACCESS_INFO`, to the asker.
+- **`FILE_ACCESS_INFO` (S → C), `0x01C4`** `{ attachment_id: u64, channel_id:
+  u64, kind: u8, name: str, members: u32 }`: the conversation it was posted in,
+  its kind (`0` a channel, `1` a DM) and name (`""` for a DM), and how many
+  people are members of it.
+
+A file the asker cannot read is refused with the non-fatal `FORBIDDEN`; one
+that is not on a message, or whose bytes are gone, `UNKNOWN_ATTACHMENT`.
 
 ### 5.9c Saved items and the activity feed (REQ-231, REQ-139, ARCH-95)
 
@@ -5025,6 +5041,8 @@ message type takes a value this table does not hold.
 | `0x01C0` | `LIST_CHANNEL_FEEDS` | C → S | a channel's feeds (§5.7d) |
 | `0x01C1` | `SET_CHANNEL_FEED` | C → S | a feed added or removed (§5.7d) |
 | `0x01C2` | `CHANNEL_FEEDS` | S → C | a channel's feeds, whole: to the asker, and on a change to its members (§5.7d) |
+| `0x01C3` | `FILE_ACCESS` | C → S | (REQ-143), who can see a file |
+| `0x01C4` | `FILE_ACCESS_INFO` | S → C | (REQ-143), where it was posted and how many people are there |
 
 ### Reminders for people and channels (REQ-283)
 

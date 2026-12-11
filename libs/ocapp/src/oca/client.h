@@ -383,6 +383,10 @@ void oca_client_list_folder_files(oca_client *c, uint64_t folder_id);
 void oca_client_file_folder(oca_client *c, uint8_t op, uint64_t folder_id, const char *name, uint16_t position);
 void oca_client_folder_item(oca_client *c, uint8_t op, uint64_t folder_id, uint64_t attachment_id);
 void oca_client_close_files(oca_client *c);
+/* Who can see a file (REQ-143): the conversation it was posted in and how many
+ * people are in it, into the model's file_access_*; refused (an ERROR) when
+ * this person cannot read the file. */
+void oca_client_file_access(oca_client *c, uint64_t attachment_id);
 
 void oca_client_list_reactions(oca_client *c, uint64_t channel_id, uint64_t message_id);
 void oca_client_close_reactions(oca_client *c);

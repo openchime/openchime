@@ -1210,6 +1210,14 @@ typedef struct {
     oca_file_folder file_folders[OCW_MAX_FILE_FOLDERS];
     uint16_t  n_file_folders;
     uint32_t  folders_seq;
+
+    /* Who can see a file (REQ-143), the last one asked about: the
+     * conversation it was posted in, its kind and name ("" for a DM), and how
+     * many people are in it. file_access_id 0 until an answer has come. */
+    uint64_t  file_access_id, file_access_channel;
+    uint8_t   file_access_kind;
+    char      file_access_name[OCW_MAX_CHANNEL_NAME + 1];
+    uint32_t  file_access_members;
 } oca_model;
 
 /* The bulk actions (oca_client_admin_bulk). */

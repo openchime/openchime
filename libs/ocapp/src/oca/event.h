@@ -300,6 +300,7 @@ enum {
     OCA_EV_SEARCH_EXCLUDED, /* a SEARCH_EXCLUDED frame: what I leave out of search, in `ids`/`n_ids` */
     OCA_EV_BLOCKS,          /* a BLOCKS frame: whom I block (`ids`/`n_ids`), my DM privacy in `status` */
     OCA_EV_FILE_FOLDERS,    /* a FILE_FOLDERS frame: all my folders, in `folders`/`n_folders` (REQ-143) */
+    OCA_EV_FILE_ACCESS,     /* FILE_ACCESS_INFO: message_id the file, channel_id where it was posted, op its kind, body its name, fa_members */
     OCA_EV_BLOCK_LIST,      /* a BLOCK_LIST: per block, blocker, blocked and since, three to an entry in `ids` */
     OCA_EV_THREAD_SUMMARY,  /* one aggregated thread (REQ-062): a list entry AND the push */
     OCA_EV_THREADS_END,     /* the thread list's terminator */
@@ -718,6 +719,7 @@ typedef struct {
     uint64_t *ids;        /* heap; CHANNEL_VIA_GROUP */
     size_t    n_ids;
     oca_file_folder *folders;   /* heap; FILE_FOLDERS */
+    uint32_t         fa_members; /* FILE_ACCESS: the members of the conversation a file was posted in */
     uint16_t  n_folders;
     uint8_t  user_system; /* USER: the workspace's own sender (OCW_USER_SYSTEM), not a person */
     uint8_t  user_agent;  /* USER: an agent (OCW_USER_AGENT), not a person */
@@ -902,6 +904,7 @@ enum {
     OCA_CMD_SET_AVATAR,           /* message_id = attachment id, 0 clears */
     OCA_CMD_SET_FILE_FOLDER,      /* REQ-143: folder_op on folder_id, name in body, folder_position */
     OCA_CMD_FILE_FOLDER_ITEM,     /* REQ-143: folder_op, folder_id, the file in message_id */
+    OCA_CMD_FILE_ACCESS,          /* REQ-143: who can see the file in message_id */
     OCA_CMD_OPEN_GROUP_DM,        /* REQ-056: gids[0..n_gids) */
     OCA_CMD_ADD_EMOJI,            /* REQ-072: body = name, message_id = attachment */
     OCA_CMD_DELETE_EMOJI,         /* REQ-072: body = name */

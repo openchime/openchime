@@ -318,6 +318,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_client_settings(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_drafts(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_file_folders(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_file_access(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_file_folder(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_file_folder_item(sqlite3 *db, const ocd_job *j);
 /* A channel's feeds (dbwriter.feeds.c, REQ-403). */

@@ -2996,6 +2996,7 @@ Each behaviour is marked with where it applies:
 - The Files view's column has "My folders" above the channels, with New folder: "Keep files together in folders only you see." *(Desktop)* — `files/file_folders_app`
 - A file's "Add to folder" lists the folders and New folder; in a folder, "Remove" takes it out. *(Desktop)* — `files/file_folders_app`
 - A folder shows its files as a channel does, with Rename and Delete folder; empty, "Nothing in this folder yet." *(Desktop)* — `files/file_folders_app`
+- A file's Details in the Files view say where it was shared and how many people can see it there; a forward does not count. *(Desktop)* — `files/file_access_app`
 - The left column picks all files or a channel. *(Desktop)* — `files/files_view_app`
 - Each row has Download; clicking it jumps to the message it was shared in. *(Desktop)* — `files/files_view_app`
 - A text file up to 5 MB has View raw: the whole text, line-numbered, with Copy, Download and Close. *(Desktop)* — `files/files_view_app`

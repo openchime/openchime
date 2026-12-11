@@ -1139,3 +1139,43 @@ ocd_dbres *ocd_dbw_process_file_folder_item(sqlite3 *db, const ocd_job *j) {
     r->fld_push = 1;
     return r;
 }
+
+/* Who can see a file (REQ-143): the members of the conversation it was
+ * posted in, which is everyone who can read it there. A forward carries the
+ * message, not the file's sharing, so it is not counted. Only someone who can
+ * read the file is told; to anyone else it is refused as attach_lookup
+ * refuses it, so nothing is learned of a file one cannot see. */
+ocd_dbres *ocd_dbw_process_file_access(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->attachment_id = j->attachment_id;
+    r->type = OCD_RES_FILE_ACCESS_ERR;
+    sqlite3_stmt *st = NULL;
+    uint64_t cid = 0;
+    if (sqlite3_prepare_v2(db, "SELECT channel_id FROM attachments WHERE id=?1 AND sha256 IS NOT NULL "
+                               "AND message_id IS NOT NULL AND reclaimed_at_ms = 0;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+        if (sqlite3_step(st) == SQLITE_ROW) cid = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    if (!cid) { r->err_code = OCW_ERR_UNKNOWN_ATTACHMENT; return r; }
+    if (!ocd_dbw_channel_read_access(db, cid, j->user_id)) { r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    if (sqlite3_prepare_v2(db, "SELECT kind, COALESCE(name,''), (SELECT COUNT(*) FROM channel_members WHERE channel_id=?1) "
+                               "FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *kind = (const char *)sqlite3_column_text(st, 0);
+            int dm = kind && !strcmp(kind, "dm");
+            r->fa_kind = dm ? OCW_CHANNEL_KIND_DM : OCW_CHANNEL_KIND;
+            r->fa_name = strdup(dm ? "" : (const char *)sqlite3_column_text(st, 1));
+            r->fa_members = (uint32_t)sqlite3_column_int64(st, 2);
+            r->channel_id = cid;
+            r->type = OCD_RES_FILE_ACCESS;
+        } else {
+            r->err_code = OCW_ERR_UNKNOWN_ATTACHMENT;
+        }
+    }
+    sqlite3_finalize(st);
+    return r;
+}

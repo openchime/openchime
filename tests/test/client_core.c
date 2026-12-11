@@ -7555,6 +7555,28 @@ static void test_channel_feeds_model(void) {
     sc_stop(s);
 }
 
+/* Who can see a file (REQ-143): asked as its frame; the answer kept in the model. */
+static void test_file_access_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    oca_client_file_access(s->cl, 41);
+    sc_step(s);
+    ocw_rbuf p;
+    ocw_file_access fa;
+    CHECK(sc_read(s, OCW_MSG_FILE_ACCESS, &p) && ocw_decode_file_access(&p, &fa) == OCW_OK && fa.attachment_id == 41);
+    ocw_file_access_info fi = { 41, 7, OCW_CHANNEL_KIND, ocw_slice_str("design"), 12 };
+    FEED_STEP(s, ocw_encode_file_access_info, &fi);
+    CHECK(m->file_access_id == 41 && m->file_access_channel == 7 && m->file_access_kind == OCW_CHANNEL_KIND &&
+          !strcmp(m->file_access_name, "design") && m->file_access_members == 12);
+    ocw_file_access_info dm = { 42, 9, OCW_CHANNEL_KIND_DM, ocw_slice_str(""), 2 };
+    FEED_STEP(s, ocw_encode_file_access_info, &dm);
+    CHECK(m->file_access_id == 42 && m->file_access_kind == OCW_CHANNEL_KIND_DM && !m->file_access_name[0] &&
+          m->file_access_members == 2);
+    sc_stop(s);
+}
+
 /* A channel's bookmarks: asked for once as it is first opened; each list
  * replaces the one before; changes go as their frames. */
 static void test_bookmarks_model(void) {
@@ -9879,6 +9901,7 @@ int run_client_core_tests(void) {
     test_alt_text_frames();
     test_create_channel_frame();
     test_bookmarks_model();
+    test_file_access_model();
     test_channel_feeds_model();
     test_agent_frames();
     test_mcp_frames();

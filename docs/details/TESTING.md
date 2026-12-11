@@ -855,7 +855,7 @@ time, and the total.
 | Notifications, mute, block, do-not-disturb, email, push | `notifications` | 18 | 178 | 25 | 12 | the terminal client; Windows-only behaviours; the desktop's own notification service |
 | Presence, status, typing | `presence` | 7 | 40 | 1 | 6 | the terminal client; the desktop's idle monitor |
 | People, profiles, groups | `people` | 9 | 87 | 1 | 4 | the terminal client |
-| Files, images, previews | `files` | 12 | 133 | 10 | 5 | the terminal client; a decode or a store failure no test file causes |
+| Files, images, previews | `files` | 13 | 134 | 10 | 5 | the terminal client; a decode or a store failure no test file causes |
 | Calls: audio, video, screen sharing, recording | `calls` | 30 | 244 | 95 | 10 | inside the recorder, the relay's UDP path, the call keys and the media engine, which a flow sees only as a call that works; the unit suites |
 | Video messages | `video_messages` | 8 | 70 | 39 | 5 | inside the export worker, the encoder and the player, which a flow sees as a valid video that plays; the unit suites |
 | Read-aloud | `read_aloud` | 7 | 65 | 44 | 1 | the built-in voice's pronunciation and data, replaced by the fixed engine; the unit suites |

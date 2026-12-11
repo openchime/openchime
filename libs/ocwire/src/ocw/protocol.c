@@ -1028,6 +1028,22 @@ ocw_result ocw_encode_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_cha
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_file_access(ocw_wbuf *w, uint16_t version, const ocw_file_access *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_FILE_ACCESS);
+    ocw_w_u64(w, m->attachment_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_file_access_info(ocw_wbuf *w, uint16_t version, const ocw_file_access_info *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_FILE_ACCESS_INFO);
+    ocw_w_u64(w, m->attachment_id);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u8(w, m->kind);
+    ocw_w_str(w, m->name);
+    ocw_w_u32(w, m->members);
+    return frame_end(w, off);
+}
+
 ocw_result ocw_encode_file_entry(ocw_wbuf *w, uint16_t version, const ocw_file_entry *m) {
     size_t off = frame_begin(w, version, OCW_MSG_FILE_ENTRY);
     ocw_w_u64(w, m->attachment_id);
@@ -4551,6 +4567,20 @@ ocw_result ocw_decode_channel_feeds(ocw_rbuf *p, uint64_t *channel_id, ocw_chann
         out[i].last_ok_ms = ocw_r_u64(p);
     }
     *n = k;
+    return r_done(p);
+}
+
+ocw_result ocw_decode_file_access(ocw_rbuf *p, ocw_file_access *m) {
+    m->attachment_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_file_access_info(ocw_rbuf *p, ocw_file_access_info *m) {
+    m->attachment_id = ocw_r_u64(p);
+    m->channel_id    = ocw_r_u64(p);
+    m->kind          = ocw_r_u8(p);
+    m->name          = ocw_r_str(p);
+    m->members       = ocw_r_u32(p);
     return r_done(p);
 }
 

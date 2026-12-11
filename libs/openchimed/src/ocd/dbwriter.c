@@ -361,6 +361,7 @@ void ocd_dbres_free(ocd_dbres *r) {
         free(r->owh_due[i].url); free(r->owh_due[i].event_id); free(r->owh_due[i].payload);
     }
     free(r->owh_due);
+    free(r->fa_name);
     for (size_t i = 0; i < r->n_folders; i++) free(r->folders[i].name);
     free(r->folders);
     for (size_t i = 0; i < r->n_feeds; i++) { free(r->feeds[i].url); free(r->feeds[i].title); }
@@ -732,6 +733,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_LIST_REACTIONS || type == OCD_JOB_LIST_PINS ||
            type == OCD_JOB_LIST_MEMBERS || type == OCD_JOB_LIST_FILES || type == OCD_JOB_LIST_FILE_FOLDERS ||
            type == OCD_JOB_LIST_CHANNEL_FEEDS ||
+           type == OCD_JOB_FILE_ACCESS ||
            type == OCD_JOB_LIST_SAVED || type == OCD_JOB_LIST_THREAD ||
            type == OCD_JOB_TYPING || type == OCD_JOB_ATTACH_LOOKUP ||
            type == OCD_JOB_LIST_WEBHOOKS || type == OCD_JOB_LIST_NOTIFY_PREFS ||
@@ -772,6 +774,7 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_LIST_FILES)     return ocd_dbw_process_list_files(rdb, j);
     if (j->type == OCD_JOB_LIST_FILE_FOLDERS) return ocd_dbw_process_list_file_folders(rdb, j);
     if (j->type == OCD_JOB_LIST_CHANNEL_FEEDS) return ocd_dbw_process_list_channel_feeds(rdb, j);
+    if (j->type == OCD_JOB_FILE_ACCESS)    return ocd_dbw_process_file_access(rdb, j);
     if (j->type == OCD_JOB_LIST_SAVED)     return ocd_dbw_process_list_saved(rdb, j);
     if (j->type == OCD_JOB_LIST_THREAD)    return ocd_dbw_process_list_thread(rdb, j);
     if (j->type == OCD_JOB_TYPING)         return ocd_dbw_process_typing(rdb, j);

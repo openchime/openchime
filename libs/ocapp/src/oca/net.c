@@ -2273,6 +2273,18 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             oca_ev *e = oca_ev_new(OCA_EV_SEARCH_EXCLUDED);
             if (e) { e->ids = ids; e->n_ids = n; oca_queue_push(to_ui, e); }
             else free(ids);
+        } else if (hdr.msg_type == OCW_MSG_FILE_ACCESS_INFO) {
+            ocw_file_access_info fi;
+            if (ocw_decode_file_access_info(&p, &fi) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_FILE_ACCESS);
+            if (e) {
+                e->message_id = fi.attachment_id;
+                e->channel_id = fi.channel_id;
+                e->op = fi.kind;
+                e->fa_members = fi.members;
+                e->body = strndup((const char *)fi.name.ptr, fi.name.len < OCW_MAX_CHANNEL_NAME ? fi.name.len : OCW_MAX_CHANNEL_NAME);
+                oca_queue_push(to_ui, e);
+            }
         } else if (hdr.msg_type == OCW_MSG_FILE_FOLDERS) {
             static ocw_file_folder_entry fe[OCW_MAX_FILE_FOLDERS];
             uint16_t n = 0;
@@ -4857,6 +4869,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[160]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_file_folder sf = { c->folder_op, c->folder_id, ocw_slice_str(c->body ? c->body : ""), c->folder_position };
             if (ocw_encode_set_file_folder(&w, OCW_PROTOCOL_VERSION, &sf) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_FILE_ACCESS) {
+            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_file_access fa = { c->message_id };
+            if (ocw_encode_file_access(&w, OCW_PROTOCOL_VERSION, &fa) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_FILE_FOLDER_ITEM) {
