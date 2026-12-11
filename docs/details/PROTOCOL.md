@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 88** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 89** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 89 added search channels: `CREATE_SEARCH_CHANNEL`, `SET_SEARCH_QUERY` and
+> `SEARCH_CHANNEL_INFO`, and a channel's kind `2` (§5.7c). Version
 > 88 appended `draft_id` and `name` to `SET_DRAFT`, and `name` to `DRAFT`: named
 > drafts beside the composer's, with the error `TOO_MANY_DRAFTS` (REQ-223). Version
 > 87 added `GET_CHANNEL_INFO`, one channel's `CHANNEL_INFO` read by the asker
@@ -1166,6 +1168,29 @@ refused `FORBIDDEN`; in an archived channel `CHANNEL_ARCHIVED`; a title or
 address out of bounds, an address that is not one of the two kinds, a 33rd
 bookmark or one that is not there, `INVALID_BOOKMARK`. Each refusal's `context`
 is the channel id.
+
+### 5.7c Search channels (protocol 89, REQ-401, REQ-402)
+
+A channel whose contents are what its query finds ([SEARCH-CHANNELS.md](./SEARCH-CHANNELS.md)).
+Its `CHANNEL_INFO` and `CHANNEL_LIST` entry carry kind `2`; it is read through the
+history frames unchanged, each match sent as its own message at its top level.
+
+**`CREATE_SEARCH_CHANNEL` (C → S), `0x018A`** `{ name: str, query: str, scope: u8 }`
+— `scope` `0` public channels only, `1` also the maker's private channels and DMs;
+an empty name takes the query. Answered to every member with `CHANNEL_INFO` and
+`SEARCH_CHANNEL_INFO`; refused `SEARCH_QUERY` or `SEARCH_LIMIT`.
+
+**`SET_SEARCH_QUERY` (C → S), `0x018B`** `{ channel_id: u64, query: str }` — its
+maker only (else `FORBIDDEN`); a notice in it says so, and its members are sent
+`SEARCH_CHANNEL_INFO`.
+
+**`SEARCH_CHANNEL_INFO` (S → C), `0x018C`** `{ channel_id: u64, query: str, scope: u8,
+creator_id: u64 }` — when one is made or its query changes, and for each one a
+member holds after their `CHANNEL_LIST`.
+
+A message or reply stored that a query finds is sent into that search channel as a
+`BROADCAST`. Posting into one is refused `SEARCH_CHANNEL`, as are rename, topic,
+visibility and archive; inviting into a personal one is refused `SEARCH_PERSONAL`.
 
 ### 5.8 Tenant administration (REQ-030, REQ-033)
 
@@ -4589,6 +4614,10 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3098` | `FOLDER_LIMIT` | files | no | A 51st file folder, or a 501st file in one (REQ-143). |
 | `3099` | `UNKNOWN_FOLDER` | files | no | No such file folder of the asker's, or a folder name blank or over 64 bytes (REQ-143). |
 | `3100` | `SHARE_LIMIT` | calls | no | A `CALL_SHARE` start when four people in the call are sharing already (REQ-161). |
+| `3101` | `SEARCH_CHANNEL` | messaging | no | A post, reply, rename, topic, visibility change or archive in a search channel (§5.7c). |
+| `3102` | `SEARCH_PERSONAL` | messaging | no | `INVITE_TO_CHANNEL` into a personal search channel (§5.7c). |
+| `3103` | `SEARCH_LIMIT` | messaging | no | `CREATE_SEARCH_CHANNEL` when its maker holds 20 already (§5.7c). |
+| `3104` | `SEARCH_QUERY` | messaging | no | A search channel's query empty, over 512 bytes, finding no words, or a scope not known (§5.7c). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -5008,6 +5037,9 @@ none), and to everyone on a change.
 | `0x0184` | `FILE_FOLDER_ITEM` | C → S | (REQ-143), a file put in a folder or taken out |
 | `0x0185` | `FILE_FOLDERS` | S → C | (REQ-143), all my folders, to every connection of mine |
 | `0x0189` | `GET_CHANNEL_INFO` | C → S | one channel's `CHANNEL_INFO`, to the asker alone (§5.4) |
+| `0x018A` | `CREATE_SEARCH_CHANNEL` | C → S | a search channel: a name, a query and a scope (§5.7c) |
+| `0x018B` | `SET_SEARCH_QUERY` | C → S | a search channel's new query, by its maker (§5.7c) |
+| `0x018C` | `SEARCH_CHANNEL_INFO` | S → C | a search channel's query, scope and maker (§5.7c) |
 
 ## 10. Connection state machine
 

@@ -2274,6 +2274,9 @@ static void sidebar_label(const oca_model *m, const oca_channel *c, char *buf, s
         const char *lock = c->e2e ? "\xf0\x9f\x94\x92 " : "";   /* 🔒 */
         if (c->peer_id == m->user_id && pn[0]) snprintf(buf, cap, "%s %s%s  you", dot, lock, pn);
         else snprintf(buf, cap, "%s %s%s", dot, lock, pn[0] ? pn : "dm");
+    } else if (c->kind == OCW_CHANNEL_KIND_SEARCH) {
+        /* A search channel: what its query finds (SEARCH-CHANNELS.md). */
+        snprintf(buf, cap, "? %s", c->name ? c->name : "…");
     } else if (c->is_public) {
         snprintf(buf, cap, "# %s", c->name ? c->name : "…");
     } else {
@@ -6062,6 +6065,12 @@ int main(int argc, char **argv) {
                     char conv[COMPOSER_CAP * 2];
                     const char *body = composer;
                     if (oca_emoticon_send(emoticons_on(mm), composer, clen, conv, sizeof conv) > 0) body = conv;
+                    const oca_channel *sch = oca_model_channel((oca_model *)mm, cid);
+                    if (!mm->thread_open && sch && sch->kind == OCW_CHANNEL_KIND_SEARCH) {
+                        /* Read-only: it shows what its search finds. The text is kept. */
+                        snprintf(g_bc_note, sizeof g_bc_note, "This channel shows what its search finds, so it takes no messages.");
+                        continue;
+                    }
                     /* Kept to its managers and admins: said, and not sent. */
                     if (!oca_model_may_post(mm, mm->thread_open ? mm->thread_channel : cid)) {
                         snprintf(g_bc_note, sizeof g_bc_note, "Only this channel's managers and admins can post here.");

@@ -1121,6 +1121,51 @@ ocw_result ocw_encode_create_channel(ocw_wbuf *w, uint16_t version, const ocw_cr
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_create_search_channel(ocw_wbuf *w, uint16_t version, const ocw_create_search_channel *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CREATE_SEARCH_CHANNEL);
+    ocw_w_str(w, m->name);
+    ocw_w_str(w, m->query);
+    ocw_w_u8(w, m->scope);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_set_search_query(ocw_wbuf *w, uint16_t version, const ocw_set_search_query *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_SEARCH_QUERY);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_str(w, m->query);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_search_channel_info(ocw_wbuf *w, uint16_t version, const ocw_search_channel_info *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SEARCH_CHANNEL_INFO);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_str(w, m->query);
+    ocw_w_u8(w, m->scope);
+    ocw_w_u64(w, m->creator_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_create_search_channel(ocw_rbuf *p, ocw_create_search_channel *m) {
+    m->name = ocw_r_str(p);
+    m->query = ocw_r_str(p);
+    m->scope = ocw_r_u8(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_set_search_query(ocw_rbuf *p, ocw_set_search_query *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->query = ocw_r_str(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_search_channel_info(ocw_rbuf *p, ocw_search_channel_info *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->query = ocw_r_str(p);
+    m->scope = ocw_r_u8(p);
+    m->creator_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
 ocw_result ocw_encode_update_channel(ocw_wbuf *w, uint16_t version, const ocw_update_channel *m) {
     size_t off = frame_begin(w, version, OCW_MSG_UPDATE_CHANNEL);
     ocw_w_u64(w, m->channel_id);

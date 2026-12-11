@@ -891,6 +891,12 @@ int ocd_nl_frame_channel_add_manager(int ep, conn **conns, conn *c, ocd_dbwriter
 int ocd_nl_frame_client_ack(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_connection_code(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_agent(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* Search channels (netloop.search.c, SEARCH-CHANNELS.md). */
+int  ocd_nl_frame_create_search_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int  ocd_nl_frame_set_search_query(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_search_channel(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_search_list_infos(int ep, conn **conns, conn *c, const ocd_dbres *r);
+void ocd_nl_search_hits_fanout(int ep, conn **conns, const ocd_dbres *r);
 int ocd_nl_frame_create_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_group(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_outgoing_webhook(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

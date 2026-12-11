@@ -674,8 +674,8 @@ where one exists.
 - **REQ-080.** Full-text search has covered the complete message history
   visible to the searching user (i.e., channels they are a member of, per
   REQ-031), with no retention cutoff, implemented via SQLite FTS5 (ARCH-15).
-  A search has been able to be **limited to one conversation** -- a channel, a
-  DM or a group DM, by its id -- under the same read rule, and a graphical
+  A search has been able to be **limited to one conversation** — a channel, a
+  DM or a group DM, by its id — under the same read rule, and a graphical
   client has offered one always-present search field that limits itself to the
   open conversation and can widen to everywhere.
 - **REQ-081.** Search has accepted **structured operators** that scope a query —
@@ -2436,6 +2436,21 @@ keeps to its own share of the free space and gives it back under pressure
   (ARCH-127), below each person's own sections and above Channels. A person has
   been able to collapse a folder but not hide or change it; a channel they starred
   or put in a section of their own has stayed there.
+- **REQ-401.** A user has been able to **save a search as a channel**: from the
+  search screen, a channel that sits in the channel list beside public and
+  private channels, with its own icon, showing what its query finds (REQ-080,
+  REQ-081), history included, and gaining each new match as it is posted. It
+  has been one of two scopes, fixed when it was made: **public**, matching
+  public channels only and open to members added as to any channel, or
+  **personal**, matching also its maker's private channels and DMs and holding
+  its maker alone. A person has held at most 20 ([SEARCH-CHANNELS.md](./details/SEARCH-CHANNELS.md)).
+- **REQ-402.** A search channel's contents have been **derived, never stored**:
+  reading it has run its query, so edits, deletes and tombstones have been
+  reflected as search reflects them. It has been **read-only** — no message has
+  been posted into it, and it has not been renamed, re-scoped or archived — and
+  its maker alone has changed its query, the change said in it to everyone in
+  it. Nothing about a conversation its members cannot read has been disclosed by
+  it, not even that one exists. Its unread badge has been off by default.
 - **REQ-235.** A user has been able to **mark a message (or a whole conversation)
   as unread**, moving their read marker back so the conversation re-surfaces as
   unread for later attention, without altering anyone else's state. This has been
@@ -2979,7 +2994,7 @@ feature.*
   the island model (ARCH-4/REQ-040); federation between tenants is a separate
   deployment concern (ARCH-76), not an in-product shared-channel feature.
   Reaffirmed on 2026-10-31: shared channels would reopen the island model
-  (ARCH-4, REQ-040) -- one daemon trusting another, identities from a foreign
+  (ARCH-4, REQ-040) — one daemon trusting another, identities from a foreign
   workspace, and a question of where each copy of a message is stored.
 - **REQ-275.** *(Excluded by decision)* A **first-party bot that acts or posts on
   its own** has not been provided: nothing in the product posts, invites or

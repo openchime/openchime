@@ -319,6 +319,9 @@ void ocd_dbres_free(ocd_dbres *r) {
     }
     free(r->elist);
     free(r->body);
+    free(r->sc_query);
+    for (size_t i = 0; i < r->n_sc_hits; i++) { free(r->sc_hits[i].query); free(r->sc_hits[i].members); }
+    free(r->sc_hits);
     free(r->pk_creds);
     /* 53's profile strings, alongside every other heap field. */
     free(r->st_emoji); free(r->st_text); free(r->pf_title); free(r->pf_tz);
@@ -945,6 +948,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_TRANSCRIPT_POST) return ocd_dbw_process_transcript_post(w->db, j);
     if (j->type == OCD_JOB_WIDGET_SESSION) return ocd_dbw_process_widget_session(w->db, j);
     if (j->type == OCD_JOB_WIDGET_POLL)    return ocd_dbw_process_widget_poll(w->db, j);
+    if (j->type == OCD_JOB_CREATE_SEARCH_CHANNEL) return ocd_dbw_process_create_search_channel(w->db, j);
+    if (j->type == OCD_JOB_SET_SEARCH_QUERY)      return ocd_dbw_process_set_search_query(w->db, j);
     if (j->type == OCD_JOB_RECORDING_START) return ocd_dbw_process_recording_start(w->db, j);
     if (j->type == OCD_JOB_RECORDING_STOP)  return ocd_dbw_process_recording_stop(w->db, j);
     if (j->type == OCD_JOB_RECORDING_DONE)  return ocd_dbw_process_recording_done(w->db, j);

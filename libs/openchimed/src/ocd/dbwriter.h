@@ -554,7 +554,13 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * the widget's JSON, answered OCD_RES_WIDGET_MESSAGES. Read. A visitor's
         * own posts are SEND (the thread's root) and SEND_REPLY with `widget`
         * set, which hold it to its own thread. */
-       OCD_JOB_WIDGET_SESSION = 330, OCD_JOB_WIDGET_POLL = 331 };
+       OCD_JOB_WIDGET_SESSION = 330, OCD_JOB_WIDGET_POLL = 331,
+       /* Search channels (SEARCH-CHANNELS.md). CREATE: a channel of kind
+        * 'search' named ch_name, its query `body` and its scope sc_scope,
+        * for user_id. SET_QUERY: channel_id's query, by its creator, a notice
+        * in it saying so. Both answered OCD_RES_SEARCH_CHANNEL, or
+        * OCD_RES_CHANNEL_ERR. Write. */
+       OCD_JOB_CREATE_SEARCH_CHANNEL = 340, OCD_JOB_SET_SEARCH_QUERY = 341 };
 
 /* A SCIM request as the net loop parsed it. */
 typedef struct { ocd_scim_route route; ocd_scim_user user; } ocd_scim_job;
@@ -1045,6 +1051,7 @@ typedef struct ocd_job {
     uint8_t        wg_token[32];
     char          *wg_origin;
     uint64_t       wg_after;
+    uint8_t        sc_scope;       /* CREATE_SEARCH_CHANNEL: OCW_SEARCH_SCOPE_* */
     char          *tr_lang;
     struct ocd_transcript_line *tr_lines;
     size_t         n_tr_lines;
@@ -1378,7 +1385,10 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_TRANSCRIPT_LINES = 200, OCD_RES_TRANSCRIPT_POSTED = 201,
        /* WIDGET_SESSION's and WIDGET_POLL's answers: the messages one JSON
         * object a line in `body` (message_id the last one's id, 0 for none). */
-       OCD_RES_WIDGET_SESSION = 210, OCD_RES_WIDGET_MESSAGES = 211 };
+       OCD_RES_WIDGET_SESSION = 210, OCD_RES_WIDGET_MESSAGES = 211,
+       /* A search channel made or its query changed: ch_* and sc_* for
+        * CHANNEL_INFO and SEARCH_CHANNEL_INFO, to `members`. */
+       OCD_RES_SEARCH_CHANNEL = 220 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1906,6 +1916,15 @@ typedef struct ocd_dbres {
     /* CHANNEL_INFO: who made the channel (0 unknown) and its managers
      * (REQ-036b), heap, at most OCW_MAX_CHANNEL_MANAGERS. */
     uint64_t       ch_creator;
+    /* Search channels (SEARCH-CHANNELS.md): one's query (heap), scope and
+     * creator; and a list of them (heap), each with its members (heap) when a
+     * message just posted matches it, or as a channel list names them. */
+    char          *sc_query;
+    uint8_t        sc_scope;
+    uint64_t       sc_creator;
+    struct ocd_sc_hit { uint64_t channel_id; char *query; uint8_t scope; uint64_t creator;
+                        uint64_t *members; size_t n_members; } *sc_hits;
+    size_t         n_sc_hits;
     uint64_t      *ch_managers;
     uint16_t       n_ch_managers;
 

@@ -404,6 +404,8 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
             ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
         }
     }
+    /* And each search channel's query (SEARCH-CHANNELS.md). */
+    ocd_nl_search_list_infos(ep, conns, ocd_nl_find_by_id(conns, r->conn_id), r);
 }
 
 void ocd_nl_result_channel_description(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {

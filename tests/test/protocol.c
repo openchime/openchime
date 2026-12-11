@@ -1870,6 +1870,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 82);
     CHECK(OCW_PROTOCOL_VERSION >= 83);
     CHECK(OCW_PROTOCOL_VERSION >= 84);
+    CHECK(OCW_PROTOCOL_VERSION >= 89);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -2503,6 +2504,26 @@ static void test_call_frames(void) {
         ROUNDTRIP(ocw_encode_call_transcription(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_TRANSCRIPTION, h, p);
         ocw_call_transcription out;
         CHECK(ocw_decode_call_transcription(&p, &out, got, 2) != OCW_OK);
+    }
+    {
+        ocw_create_search_channel in = { ocw_slice_str("releases"), ocw_slice_str("release OR ship"), OCW_SEARCH_SCOPE_PERSONAL };
+        ROUNDTRIP(ocw_encode_create_search_channel(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CREATE_SEARCH_CHANNEL, h, p);
+        ocw_create_search_channel out;
+        CHECK(ocw_decode_create_search_channel(&p, &out) == OCW_OK && slice_eq_str(out.name, "releases") &&
+              slice_eq_str(out.query, "release OR ship") && out.scope == OCW_SEARCH_SCOPE_PERSONAL);
+    }
+    {
+        ocw_set_search_query in = { 41, ocw_slice_str("invoice") };
+        ROUNDTRIP(ocw_encode_set_search_query(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_SEARCH_QUERY, h, p);
+        ocw_set_search_query out;
+        CHECK(ocw_decode_set_search_query(&p, &out) == OCW_OK && out.channel_id == 41 && slice_eq_str(out.query, "invoice"));
+    }
+    {
+        ocw_search_channel_info in = { 41, ocw_slice_str("invoice"), OCW_SEARCH_SCOPE_PUBLIC, 6 };
+        ROUNDTRIP(ocw_encode_search_channel_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SEARCH_CHANNEL_INFO, h, p);
+        ocw_search_channel_info out;
+        CHECK(ocw_decode_search_channel_info(&p, &out) == OCW_OK && out.channel_id == 41 && slice_eq_str(out.query, "invoice") &&
+              out.scope == OCW_SEARCH_SCOPE_PUBLIC && out.creator_id == 6);
     }
     {
         ocw_call_share in = { 7, 1 };

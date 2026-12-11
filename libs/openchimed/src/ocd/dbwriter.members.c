@@ -483,7 +483,7 @@ void ocd_dbw_fill_briefs(sqlite3 *db, ocd_dbres *r) {
             const unsigned char *kn = sqlite3_column_text(st, 0);
             const unsigned char *nm = sqlite3_column_text(st, 1);
             const unsigned char *tp = sqlite3_column_text(st, 4);
-            b->kind = (kn && strcmp((const char *)kn, "dm") == 0) ? OCW_CHANNEL_KIND_DM : OCW_CHANNEL_KIND;
+            b->kind = ocd_dbw_kind_code((const char *)kn);
             b->name = strdup(nm ? (const char *)nm : "");
             b->is_public = (uint8_t)(sqlite3_column_int(st, 2) != 0);
             b->created_at = (uint64_t)sqlite3_column_int64(st, 3);
@@ -802,7 +802,15 @@ ocd_dbres *ocd_dbw_process_invite_channel(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
 
-    if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) {
+    /* A search channel takes members as a channel does -- but a personal one,
+     * which reads its creator's own conversations, its creator alone. */
+    int sc_scope = -1;
+    int search = ocd_dbw_search_channel(db, j->channel_id, NULL, 0, &sc_scope, NULL) &&
+                 ocd_dbw_is_member(db, j->channel_id, j->user_id);
+    if (search && sc_scope == OCW_SEARCH_SCOPE_PERSONAL) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_SEARCH_PERSONAL; return r;
+    }
+    if (!search && !ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
     }
     if (!ocd_dbw_is_member(db, j->channel_id, j->user_id)) {

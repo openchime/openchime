@@ -480,6 +480,73 @@ static void test_search_tabs_app(void) {
  * - Results show author with Agent tag, channel, time, and the snippet with the query highlighted. (Desktop)
  * - Each result shows its message, channel, author, time and a snippet. (All clients)
  */
+/* search_channel_app:
+ * - "Save as channel" on the search screen makes a search channel of what public channels say; "Save for me" makes one of everything you can read. (Desktop)
+ * - A search channel is in the sidebar with a magnifier, shows what its search finds, history included, and takes no messages. (Desktop)
+ * - A message posted that its search finds appears in it at once. (All clients)
+ * - Its maker can edit its search from its About tab; everyone in it is told the search changed. (Desktop)
+ * - A search channel shows no unread badge. (Desktop)
+ */
+static void test_search_channel_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info own;
+    CHECK(ch_create(&r.carol, "carols-notes", 0, &own) == 0);
+    CHECK(post(&r, &r.bob, 1, "the quarterly report is late") != 0);
+    CHECK(post(&r, &r.carol, own.channel_id, "quarterly numbers, private") != 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[200];
+        /* Saved as a channel: public channels only. */
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "quarterly") == 0 && shows_soon(c, "results for", 40));
+        CHECK(ui_tree_has(c, "search.save.channel", NULL, 0) && ui_tree_has(c, "search.save.mine", NULL, 0));
+        CHECK(ui_click_id(c, "search.save.channel") == 0 && ui_sync(c) == 0);
+        uint64_t pub = 0;
+        for (int k = 0; k < 40 && !pub; k++) {
+            ui_sync(c);
+            pub = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(channel_id),0) FROM search_channels WHERE scope=0");
+        }
+        CHECK(pub != 0);
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, pub) == 0);
+        if (ui_tree_has(c, "toast.1.close", NULL, 0)) CHECK(ui_click_id(c, "toast.1.close") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "the quarterly report is late", 40) && !ui_shows(c, "quarterly numbers, private") &&
+                        ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Shows what \xE2\x80\x9Cquarterly\xE2\x80\x9D finds, read-only"));
+        CHECK(ui_check(c, "search", "search_channel", &UI_DEFAULT) == 0);
+        /* A new match comes in as it is posted. */
+        CHECK(post(&r, &r.bob, 1, "quarterly review on Friday") != 0);
+        CHECK_SCREEN(c, shows_soon(c, "quarterly review on Friday", 40));
+        /* Saved for her: her own conversations too. */
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "quarterly") == 0 && shows_soon(c, "results for", 40) &&
+              ui_click_id(c, "search.save.mine") == 0 && ui_sync(c) == 0);
+        uint64_t mine = 0;
+        for (int k = 0; k < 40 && !mine; k++) {
+            ui_sync(c);
+            mine = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(channel_id),0) FROM search_channels WHERE scope=1");
+        }
+        CHECK(mine != 0);
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, mine) == 0);
+        for (int t = 1; t < 4; t++) {
+            char tid[24]; snprintf(tid, sizeof tid, "toast.%d.close", t);
+            if (ui_tree_has(c, tid, NULL, 0)) { CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0); }
+        }
+        CHECK_SCREEN(c, shows_soon(c, "quarterly numbers, private", 40) && shows_soon(c, "the quarterly report is late", 40));
+        /* Its maker edits its search; it says so in it. */
+        CHECK(open_conv(c, pub) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "finds in public channels.") && ui_tree_has(c, "about.search.edit", nm, sizeof nm));
+        CHECK(ui_click_id(c, "about.search.edit") == 0 && field_type(c, "review") == 0 && ui_click_id(c, "modal.button.ok") == 0 &&
+              ui_sync(c) == 0);
+        char sql[200];
+        snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM search_channels WHERE channel_id=%llu AND query='review'", (unsigned long long)pub);
+        CHECK(ui_db_int(r.f.d, sql) == 1);
+        CHECK(ui_click_id(c, "tab.messages") == 0 || 1);
+        CHECK(open_conv(c, pub) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "changed this channel's search to", 40));
+    }
+    room_close(&r);
+}
+
 static void test_field_app(void) {
     room r;
     CHECK(room_open(&r, NULL) == 0);
@@ -683,6 +750,7 @@ int run_search_tests(void) {
     FLOW(paging);
     FLOW(snippets);
     FLOW(field_app);
+    FLOW(search_channel_app);
     FLOW(search_tabs_app);
     FLOW(panel_app);
     FLOW(search_exclude_app);

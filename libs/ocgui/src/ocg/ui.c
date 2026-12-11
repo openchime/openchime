@@ -401,6 +401,8 @@ void ocg_ui_channel_label(const oca_model *m, const oca_channel *c, char *out, s
     } else if (c->kind == OCW_CHANNEL_KIND_DM) {
         const char *pn = oca_model_user_name(m, c->peer_id);
         snprintf(out, cap, "@ %s", (pn && pn[0]) ? pn : "dm");
+    } else if (c->kind == OCW_CHANNEL_KIND_SEARCH) {
+        snprintf(out, cap, "\xF0\x9F\x94\x8D %s", c->name ? c->name : "search");   /* a magnifier: what a search finds */
     } else {
         snprintf(out, cap, "%s %s", c->is_public ? "#" : "\xF0\x9F\x94\x92", /* # or lock */
                  c->name ? c->name : "channel");

@@ -1311,6 +1311,17 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_SEARCH_CHANNEL_INFO) {
+            ocw_search_channel_info si;
+            if (ocw_decode_search_channel_info(&p, &si) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_SEARCH_CHANNEL_INFO);
+            if (e) {
+                e->channel_id = si.channel_id;
+                e->body = slice_dup(si.query);
+                e->op = si.scope;
+                e->user_id = si.creator_id;
+                oca_queue_push(to_ui, e);
+            }
         } else if (hdr.msg_type == OCW_MSG_CHANNEL_INFO) {
             ocw_channel_info ci;
             if (ocw_decode_channel_info(&p, &ci) == OCW_OK) {
@@ -4594,6 +4605,18 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             s.cursor_rank = c->rank;
             s.channel_id  = sq.in[0] ? 0 : c->channel_id;   /* one conversation; a typed in: wins (53) */
             if (ocw_encode_search(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_CREATE_SEARCH_CHANNEL && c->body2) {
+            uint8_t buf[OCW_SEARCH_QUERY_MAX + 256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_create_search_channel sc = { ocw_slice_str(c->body ? c->body : ""), ocw_slice_str(c->body2), c->op };
+            if (ocw_encode_create_search_channel(&w, OCW_PROTOCOL_VERSION, &sc) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_SEARCH_QUERY && c->body) {
+            uint8_t buf[OCW_SEARCH_QUERY_MAX + 64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_search_query sq = { c->channel_id, ocw_slice_str(c->body) };
+            if (ocw_encode_set_search_query(&w, OCW_PROTOCOL_VERSION, &sq) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_CREATE_CHANNEL && c->body) {

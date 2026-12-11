@@ -178,7 +178,12 @@ uint64_t oca_client_cmds_sent(oca_client *c);
 
 /* Channel management: create a public channel, join / leave one. The server
  * answers with a CHANNEL_INFO that folds into the channel list. */
-void oca_client_create_channel(oca_client *c, const char *name);          /* public */
+void oca_client_create_channel(oca_client *c, const char *name);
+/* A search channel (SEARCH-CHANNELS.md): made from a search, named `name` (empty:
+ * its query), in `scope` (OCW_SEARCH_SCOPE_*); its query changed, by its
+ * creator. */
+void oca_client_create_search_channel(oca_client *c, const char *name, const char *query, uint8_t scope);
+void oca_client_set_search_query(oca_client *c, uint64_t channel_id, const char *query);          /* public */
 void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public);
 /* ...made with its topic and description (either NULL or "" for none). */
 void oca_client_create_channel_with(oca_client *c, const char *name, int is_public,

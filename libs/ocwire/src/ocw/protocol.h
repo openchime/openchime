@@ -403,8 +403,13 @@
  *
  * 88: SET_DRAFT carries `draft_id` (u64) and `name` (str) after `body`, and
  * DRAFT `name` (str) after `body`: named drafts beside the composer's
- * (REQ-223). Fields appended to fixed layouts. */
-#define OCW_PROTOCOL_VERSION 88u
+ * (REQ-223). Fields appended to fixed layouts.
+ *
+ * 89: CREATE_SEARCH_CHANNEL, SET_SEARCH_QUERY and SEARCH_CHANNEL_INFO (0x018A to
+ * 0x018C), and a channel's kind OCW_CHANNEL_KIND_SEARCH: a conversation whose
+ * contents are what its query matches (SEARCH-CHANNELS.md). New frames and a new
+ * kind. */
+#define OCW_PROTOCOL_VERSION 89u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -970,6 +975,10 @@ typedef enum {
     /* One channel's CHANNEL_INFO, to the asker alone: who made it and who
      * manages it, which CHANNEL_LIST does not carry (REQ-036b). */
     OCW_MSG_GET_CHANNEL_INFO        = 0x0189, /* C->S {channel_id} */
+    /* Search channels (protocol 89, SEARCH-CHANNELS.md). */
+    OCW_MSG_CREATE_SEARCH_CHANNEL   = 0x018A, /* C->S, a name, a query and a scope */
+    OCW_MSG_SET_SEARCH_QUERY        = 0x018B, /* C->S, the creator's new query */
+    OCW_MSG_SEARCH_CHANNEL_INFO     = 0x018C, /* S->C, a search channel's query, scope and creator */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1116,6 +1125,13 @@ typedef enum {
     OCW_ERR_UNKNOWN_FOLDER      = 3099, /* no such folder of yours, or a name blank or over OCW_FOLDER_NAME_MAX */
     OCW_ERR_SHARE_LIMIT         = 3100, /* OCW_MAX_CALL_SHARERS people are sharing screens in the call already (REQ-161) */
     OCW_ERR_TOO_MANY_DRAFTS     = 3090, /* the conversation already holds OCW_MAX_NAMED_DRAFTS named drafts (REQ-223) */
+    /* Search channels (protocol 89, SEARCH-CHANNELS.md): one is read-only, and
+     * managed only as itself; a personal one has its creator alone; a person
+     * holds at most OCW_MAX_SEARCH_CHANNELS. */
+    OCW_ERR_SEARCH_CHANNEL      = 3101, /* not done to a search channel: a post, an archive, a rename... */
+    OCW_ERR_SEARCH_PERSONAL     = 3102, /* a personal search channel takes no second member */
+    OCW_ERR_SEARCH_LIMIT        = 3103, /* the creator holds OCW_MAX_SEARCH_CHANNELS already */
+    OCW_ERR_SEARCH_QUERY        = 3104, /* the query is empty, too long, or not one search reads */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1280,6 +1296,7 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* Channel kind (SCHEMA.md channels.kind) and the name cap for CREATE_CHANNEL. */
 #define OCW_CHANNEL_KIND    0u   /* a named channel */
 #define OCW_CHANNEL_KIND_DM 1u   /* a direct-message conversation (reserved) */
+#define OCW_CHANNEL_KIND_SEARCH 2u /* a search channel: what its query matches (protocol 89) */
 #define OCW_MAX_CHANNEL_NAME 64u /* channel-name length cap (bytes) */
 #define OCW_MAX_DISPLAY_NAME 48u /* display-name length cap (bytes), self-service rename */
 
@@ -1835,6 +1852,14 @@ typedef struct {
 /* `topic` and `description` as of protocol 63: "" for none (OCW_MAX_TOPIC,
  * OCW_MAX_DESCRIPTION). */
 typedef struct { ocw_slice name; uint8_t is_public; ocw_slice topic, description; } ocw_create_channel;
+/* A search channel (protocol 89): `scope` one of these, fixed at creation. */
+#define OCW_SEARCH_SCOPE_PUBLIC   0u   /* public channels only: it may take members */
+#define OCW_SEARCH_SCOPE_PERSONAL 1u   /* also its creator's private channels and DMs: its creator alone */
+#define OCW_MAX_SEARCH_CHANNELS   20u  /* that one person holds */
+#define OCW_SEARCH_QUERY_MAX      512u /* bytes of a query */
+typedef struct { ocw_slice name; ocw_slice query; uint8_t scope; } ocw_create_search_channel;
+typedef struct { uint64_t channel_id; ocw_slice query; } ocw_set_search_query;
+typedef struct { uint64_t channel_id; ocw_slice query; uint8_t scope; uint64_t creator_id; } ocw_search_channel_info;
 typedef struct { uint64_t channel_id; uint8_t op; ocw_slice value; } ocw_update_channel;
 
 /* Saved items (REQ-231) — private, so SAVED_UPDATED goes to the actor only.
@@ -2995,6 +3020,9 @@ ocw_result ocw_encode_list_thread(ocw_wbuf *w, uint16_t version, const ocw_list_
 ocw_result ocw_encode_thread(ocw_wbuf *w, uint16_t version, const ocw_thread *m);
 ocw_result ocw_encode_thread_meta(ocw_wbuf *w, uint16_t version, const ocw_thread_meta *m);
 ocw_result ocw_encode_create_channel(ocw_wbuf *w, uint16_t version, const ocw_create_channel *m);
+ocw_result ocw_encode_create_search_channel(ocw_wbuf *w, uint16_t version, const ocw_create_search_channel *m);
+ocw_result ocw_encode_set_search_query(ocw_wbuf *w, uint16_t version, const ocw_set_search_query *m);
+ocw_result ocw_encode_search_channel_info(ocw_wbuf *w, uint16_t version, const ocw_search_channel_info *m);
 ocw_result ocw_encode_update_channel(ocw_wbuf *w, uint16_t version, const ocw_update_channel *m);
 ocw_result ocw_encode_save_item(ocw_wbuf *w, uint16_t version, const ocw_save_item *m);
 ocw_result ocw_encode_saved_updated(ocw_wbuf *w, uint16_t version, const ocw_saved_updated *m);
@@ -3426,6 +3454,9 @@ ocw_result ocw_decode_thread_reply(ocw_rbuf *p, ocw_thread_reply *m);
 ocw_result ocw_decode_list_thread(ocw_rbuf *p, ocw_list_thread *m);
 ocw_result ocw_decode_thread(ocw_rbuf *p, ocw_thread *m);
 ocw_result ocw_decode_thread_meta(ocw_rbuf *p, ocw_thread_meta *m);
+ocw_result ocw_decode_create_search_channel(ocw_rbuf *p, ocw_create_search_channel *m);
+ocw_result ocw_decode_set_search_query(ocw_rbuf *p, ocw_set_search_query *m);
+ocw_result ocw_decode_search_channel_info(ocw_rbuf *p, ocw_search_channel_info *m);
 ocw_result ocw_decode_create_channel(ocw_rbuf *p, ocw_create_channel *m);
 ocw_result ocw_decode_update_channel(ocw_rbuf *p, ocw_update_channel *m);
 ocw_result ocw_decode_save_item(ocw_rbuf *p, ocw_save_item *m);

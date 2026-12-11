@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* --- Embedded migrations ------------------------------------------------ */
 
@@ -2389,6 +2390,67 @@ static const char MIGRATION_0118[] =
     "CREATE UNIQUE INDEX idx_drafts_conv ON drafts(user_id, channel_id, thread_root) "
     "  WHERE channel_id IS NOT NULL AND name = '';";
 
+static const char MIGRATION_0119[] =
+    /* Search channels (SEARCH-CHANNELS.md): a third kind of conversation, whose
+     * contents are what its query matches, never stored. SQLite cannot widen a
+     * CHECK in place, so `channels` is rebuilt -- new table, copy, drop, rename
+     * -- with every column, index and default it has now, foreign keys off
+     * around it (OCD_MIGRATE_REBUILD) and checked before it commits. The three
+     * search-index triggers on `messages` read `channels`, so they are made
+     * again after it, as they were. A search channel's query, its scope -- 0
+     * public channels only, 1 also its creator's private channels and DMs --
+     * and its creator are a row of `search_channels`. */
+    OCD_MIGRATE_REBUILD "channels\n"
+    "DROP TRIGGER messages_fts_ai;"
+    "DROP TRIGGER messages_fts_ad;"
+    "DROP TRIGGER messages_fts_au;"
+    "CREATE TABLE channels_new ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  kind          TEXT NOT NULL CHECK (kind IN ('channel','dm','search')),"
+    "  name          TEXT,"
+    "  is_public     INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0,1)),"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  dm_key        TEXT,"
+    "  topic         TEXT,"
+    "  archived_at_ms INTEGER,"
+    "  description   TEXT,"
+    "  e2e           INTEGER NOT NULL DEFAULT 0,"
+    "  created_by    INTEGER REFERENCES users(id),"
+    "  call_id       INTEGER REFERENCES calls(id),"
+    "  post_policy   INTEGER NOT NULL DEFAULT 0,"
+    "  call_policy   INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "INSERT INTO channels_new(id, kind, name, is_public, created_at_ms, dm_key, topic, archived_at_ms, description, e2e, "
+    "  created_by, call_id, post_policy, call_policy) SELECT id, kind, name, is_public, created_at_ms, dm_key, topic, "
+    "  archived_at_ms, description, e2e, created_by, call_id, post_policy, call_policy FROM channels;"
+    "DROP TABLE channels;"
+    "ALTER TABLE channels_new RENAME TO channels;"
+    "CREATE UNIQUE INDEX idx_channels_dm_key ON channels(dm_key) WHERE dm_key IS NOT NULL;"
+    "CREATE UNIQUE INDEX idx_channels_name ON channels(lower(name)) WHERE kind='channel';"
+    "CREATE INDEX idx_channels_archived ON channels(archived_at_ms);"
+    "CREATE UNIQUE INDEX idx_channels_call ON channels(call_id) WHERE call_id IS NOT NULL;"
+    "CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages "
+    "  WHEN (SELECT e2e FROM channels WHERE id=new.channel_id) IS NOT 1 BEGIN"
+    "  INSERT INTO messages_fts(rowid, body) VALUES (new.id, oc_unspoiled(new.body));"
+    "END;"
+    "CREATE TRIGGER messages_fts_ad AFTER DELETE ON messages "
+    "  WHEN (SELECT e2e FROM channels WHERE id=old.channel_id) IS NOT 1 BEGIN"
+    "  INSERT INTO messages_fts(messages_fts, rowid, body) VALUES('delete', old.id, oc_unspoiled(old.body));"
+    "END;"
+    "CREATE TRIGGER messages_fts_au AFTER UPDATE ON messages "
+    "  WHEN (SELECT e2e FROM channels WHERE id=new.channel_id) IS NOT 1 BEGIN"
+    "  INSERT INTO messages_fts(messages_fts, rowid, body) VALUES('delete', old.id, oc_unspoiled(old.body));"
+    "  INSERT INTO messages_fts(rowid, body) VALUES (new.id, oc_unspoiled(new.body));"
+    "END;"
+    "CREATE TABLE search_channels ("
+    "  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),"
+    "  query         TEXT NOT NULL,"
+    "  scope         INTEGER NOT NULL CHECK (scope IN (0,1)),"
+    "  created_by    INTEGER NOT NULL REFERENCES users(id),"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_search_channels_creator ON search_channels(created_by);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2508,6 +2570,7 @@ const ocd_migration ocd_migrations[] = {
     { 116, MIGRATION_0116 },
     { 117, MIGRATION_0117 },
     { 118, MIGRATION_0118 },
+    { 119, MIGRATION_0119 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 
@@ -2637,10 +2700,42 @@ int ocd_migrate(sqlite3 *db, const ocd_migration *set, int n, char **errmsg) {
             }
         }
 
+        /* A table rebuilt (OCD_MIGRATE_REBUILD): its old self is dropped while
+         * rows still refer to it, which foreign keys forbid. They are off for
+         * that migration alone -- a pragma that cannot change inside a
+         * transaction -- and checked whole before it commits. */
+        int rebuild = strncmp(set[i].sql, OCD_MIGRATE_REBUILD, sizeof OCD_MIGRATE_REBUILD - 1) == 0;
+        int fk_was = 0;
+        if (rebuild) {
+            sqlite3_stmt *fs = NULL;
+            if (sqlite3_prepare_v2(db, "PRAGMA foreign_keys;", -1, &fs, NULL) == SQLITE_OK && sqlite3_step(fs) == SQLITE_ROW)
+                fk_was = sqlite3_column_int(fs, 0);
+            sqlite3_finalize(fs);
+            if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=OFF;", NULL, NULL, NULL);
+        }
+
         rc = sqlite3_exec(db, "BEGIN;", NULL, NULL, errmsg);
-        if (rc != SQLITE_OK) return rc;
+        if (rc != SQLITE_OK) { if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL); return rc; }
 
         rc = sqlite3_exec(db, set[i].sql, NULL, NULL, errmsg);
+        if (rc == SQLITE_OK && rebuild) {
+            /* Every row that refers to the rebuilt table still finds it. */
+            char tbl[64] = "";
+            const char *tn = set[i].sql + sizeof OCD_MIGRATE_REBUILD - 1;
+            size_t tl = strcspn(tn, "\n");
+            if (tl < sizeof tbl) { memcpy(tbl, tn, tl); tbl[tl] = '\0'; }
+            sqlite3_stmt *ck = NULL;
+            if (!tbl[0] || sqlite3_prepare_v2(db, "SELECT 1 FROM pragma_foreign_key_check WHERE \"parent\"=?1 LIMIT 1;",
+                                              -1, &ck, NULL) != SQLITE_OK) rc = SQLITE_ERROR;
+            else {
+                sqlite3_bind_text(ck, 1, tbl, -1, SQLITE_STATIC);
+                if (sqlite3_step(ck) == SQLITE_ROW) {
+                    rc = SQLITE_CONSTRAINT;
+                    if (errmsg) *errmsg = sqlite3_mprintf("migration %d left a row referring to no %s", set[i].version, tbl);
+                }
+            }
+            sqlite3_finalize(ck);
+        }
         if (rc == SQLITE_OK) {
             char *ins = sqlite3_mprintf(
                 "INSERT INTO schema_version(version) VALUES(%d);", set[i].version);
@@ -2650,10 +2745,12 @@ int ocd_migrate(sqlite3 *db, const ocd_migration *set, int n, char **errmsg) {
 
         if (rc != SQLITE_OK) {
             sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL); /* leave db at `cur` */
+            if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
             return rc;
         }
 
         rc = sqlite3_exec(db, "COMMIT;", NULL, NULL, errmsg);
+        if (fk_was) sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL);
         if (rc != SQLITE_OK) return rc;
         cur = set[i].version;
     }

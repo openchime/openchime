@@ -233,7 +233,7 @@ int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, 
     if (sqlite3_step(st) == SQLITE_ROW) {
         const unsigned char *kn = sqlite3_column_text(st, 0);
         const unsigned char *nm = sqlite3_column_text(st, 1);
-        r->ch_kind       = (kn && strcmp((const char *)kn, "dm") == 0) ? OCW_CHANNEL_KIND_DM : OCW_CHANNEL_KIND;
+        r->ch_kind       = ocd_dbw_kind_code((const char *)kn);
         r->ch_name       = strdup(nm ? (const char *)nm : "");
         r->ch_is_public  = (uint8_t)(sqlite3_column_int(st, 2) != 0);
         r->ch_created_at = (uint64_t)sqlite3_column_int64(st, 3);
@@ -397,13 +397,21 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db, "SELECT kind FROM channels WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
-    int exists = 0, is_dm = 0;
+    int exists = 0, is_dm = 0, is_search = 0;
     if (sqlite3_step(st) == SQLITE_ROW) {
         const unsigned char *kn = sqlite3_column_text(st, 0);
         exists = 1; is_dm = (kn && strcmp((const char *)kn, "dm") == 0);
+        is_search = (kn && strcmp((const char *)kn, "search") == 0);
     }
     sqlite3_finalize(st);
     if (!exists) { r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
+    /* A search channel is changed by its query alone (SEARCH-CHANNELS.md): no
+     * rename, topic, visibility or archive. */
+    if (is_search) {
+        r->type = OCD_RES_CHANNEL_ERR;
+        r->err_code = ocd_dbw_is_member(db, j->channel_id, j->user_id) ? OCW_ERR_SEARCH_CHANNEL : OCW_ERR_UNKNOWN_CHANNEL;
+        return r;
+    }
     /* A DM has no name to rename, no topic worth setting, and archiving one is
      * "close the conversation" — a different feature (REQ-235-adjacent), not
      * this one. */
@@ -762,7 +770,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
          * of conversations (CALLS.md §1). */
         "FROM channels c WHERE c.call_id IS NULL AND ( "
         "  (c.kind='channel' AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1))) "
-        "  OR (c.kind='dm' AND EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) ) "
+        "  OR (c.kind IN ('dm','search') AND EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1)) ) "
         /* An archived channel is hidden from the default list unless you are a
          * member of it (REQ-035) — hidden, not deleted: a member keeps the way
          * back in, and its history stays searchable for everyone who could read
@@ -788,7 +796,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         arr[n].name       = strdup(nm ? (const char *)nm : "");
         arr[n].is_public  = (uint8_t)(sqlite3_column_int(st, 2) != 0);
         arr[n].joined     = (uint8_t)(sqlite3_column_int(st, 3) != 0);
-        arr[n].kind       = (kn && strcmp((const char *)kn, "dm") == 0) ? OCW_CHANNEL_KIND_DM : OCW_CHANNEL_KIND;
+        arr[n].kind       = ocd_dbw_kind_code((const char *)kn);
         arr[n].last_message_at = (uint64_t)sqlite3_column_int64(st, 5);
         arr[n].unread          = (uint32_t)sqlite3_column_int64(st, 6);
         arr[n].peer_id         = (uint64_t)sqlite3_column_int64(st, 7);
@@ -843,6 +851,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
     r->chlist = arr;
     r->n_chlist = n;
     ocd_dbw_dmconv_pending(db, j->user_id, r);   /* proposals waiting in their DMs, said after the list */
+    ocd_dbw_search_list(db, j->user_id, r);   /* each search channel's query, told beside the list */
     return r;
 }
 
@@ -879,7 +888,9 @@ ocd_dbres *ocd_dbw_process_leave_channel(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
 
-    if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) {
+    /* A search channel is left as any channel is (SEARCH-CHANNELS.md). */
+    if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL) &&
+        !(ocd_dbw_search_channel(db, j->channel_id, NULL, 0, NULL, NULL) && ocd_dbw_is_member(db, j->channel_id, j->user_id))) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
     }
     /* In only through a group, a leave would change nothing: the group keeps

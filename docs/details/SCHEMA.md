@@ -682,9 +682,9 @@ degrading.
 CREATE TABLE mentions (
   message_id INTEGER NOT NULL REFERENCES messages(id),
   channel_id INTEGER NOT NULL REFERENCES channels(id),
-  user_id    INTEGER REFERENCES users(id),   -- NULL for a broadcast audience
-  kind       INTEGER NOT NULL,               -- 0 user, 1 here, 2 channel, 3 everyone
-  span_start INTEGER NOT NULL,               -- byte offset of '@' in the body
+  user_id    INTEGER REFERENCES users(id),   — NULL for a broadcast audience
+  kind       INTEGER NOT NULL,               — 0 user, 1 here, 2 channel, 3 everyone
+  span_start INTEGER NOT NULL,               — byte offset of '@' in the body
   span_len   INTEGER NOT NULL,
   created_at_ms INTEGER NOT NULL);
 ```
@@ -717,7 +717,7 @@ member's messages, and the conversations they were in, all stay.
 CREATE TABLE pins (
   message_id    INTEGER PRIMARY KEY REFERENCES messages(id),
   channel_id    INTEGER NOT NULL REFERENCES channels(id),
-  pinned_by     INTEGER REFERENCES users(id),   -- nullable: the pin outlives the pinner
+  pinned_by     INTEGER REFERENCES users(id),   — nullable: the pin outlives the pinner
   created_at_ms INTEGER NOT NULL);
 CREATE INDEX idx_pins_channel ON pins(channel_id, created_at_ms DESC);
 ```
@@ -915,7 +915,7 @@ you choose one), which the original primary key could not express:
 CREATE TABLE drafts (
   id          INTEGER PRIMARY KEY,
   user_id     INTEGER NOT NULL REFERENCES users(id),
-  channel_id  INTEGER REFERENCES channels(id),   -- NULL = unaddressed
+  channel_id  INTEGER REFERENCES channels(id),   — NULL = unaddressed
   thread_root INTEGER NOT NULL DEFAULT 0,
   recipients  TEXT    NOT NULL DEFAULT '',
   body        TEXT    NOT NULL,
@@ -1228,7 +1228,7 @@ members as `CHANNEL_DESCRIPTION` when it changes ([PROTOCOL.md](./PROTOCOL.md)).
 
 `local_credentials.version` (INTEGER, `NOT NULL DEFAULT 0`) and
 `credential_version_seq`, one row (`id` 1) holding the next version to give out.
-Every write of a credential -- an account's first password, a changed one --
+Every write of a credential — an account's first password, a changed one --
 takes `next` and moves it up by one in the same transaction, so versions only
 rise and none is ever given twice. Rows written before this migration are 0,
 which the counter never gives.
@@ -1291,8 +1291,8 @@ CREATE TABLE acme_account (
 );
 CREATE TABLE tls_certificate (
   id            INTEGER PRIMARY KEY CHECK (id = 1),
-  source        TEXT NOT NULL,        -- 'acme' | 'central'
-  names         TEXT NOT NULL,        -- comma-separated
+  source        TEXT NOT NULL,        — 'acme' | 'central'
+  names         TEXT NOT NULL,        — comma-separated
   chain_pem     TEXT NOT NULL,
   key_pem       TEXT NOT NULL,
   issued_at_ms  INTEGER NOT NULL,
@@ -1507,7 +1507,7 @@ same question of its excerpt, which then keeps only the action text.
 CREATE TABLE summary_nodes (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   channel_id     INTEGER NOT NULL,
-  kind           INTEGER NOT NULL CHECK (kind IN (0,1,2,3)),  -- chunk, thread, section, period
+  kind           INTEGER NOT NULL CHECK (kind IN (0,1,2,3)),  — chunk, thread, section, period
   ikey           TEXT NOT NULL,
   root_id        INTEGER,
   first_msg_id   INTEGER,
@@ -1525,7 +1525,7 @@ CREATE INDEX idx_sum_nodes_period ON summary_nodes(channel_id, kind, start_ms, e
 CREATE TABLE summary_inputs (
   parent_id    INTEGER NOT NULL REFERENCES summary_nodes(id) ON DELETE CASCADE,
   ord          INTEGER NOT NULL,
-  child_kind   INTEGER NOT NULL CHECK (child_kind IN (0,1)),  -- a message, a node
+  child_kind   INTEGER NOT NULL CHECK (child_kind IN (0,1)),  — a message, a node
   child_id     INTEGER NOT NULL,
   child_stamp  INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (parent_id, ord));
@@ -1722,11 +1722,11 @@ created `IF NOT EXISTS` in `ident` with its columns unchanged, its rows copied
 from `main` only when the `ident` table is empty, and the `main` table dropped:
 
 ```sql
-CREATE TABLE IF NOT EXISTS ident.server_identity (...);   -- as 0008
-CREATE TABLE IF NOT EXISTS ident.enrollment (...);        -- as 0017
-CREATE TABLE IF NOT EXISTS ident.acme_account (...);      -- as 0049
-CREATE TABLE IF NOT EXISTS ident.tls_certificate (...);   -- as 0049
-CREATE TABLE IF NOT EXISTS ident.local_issuer (...);      -- as 0050
+CREATE TABLE IF NOT EXISTS ident.server_identity (...);   — as 0008
+CREATE TABLE IF NOT EXISTS ident.enrollment (...);        — as 0017
+CREATE TABLE IF NOT EXISTS ident.acme_account (...);      — as 0049
+CREATE TABLE IF NOT EXISTS ident.tls_certificate (...);   — as 0049
+CREATE TABLE IF NOT EXISTS ident.local_issuer (...);      — as 0050
 CREATE TABLE IF NOT EXISTS ident.factor_key (
   id            INTEGER PRIMARY KEY CHECK (id = 1),
   key           BLOB NOT NULL CHECK (length(key) = 32),
@@ -3048,3 +3048,30 @@ an empty value clearing it to NULL. *Read* beside the name, so it rides the
 roster (`USER_LIST`) as well as `PROFILE_INFO`, and by `VOICE_PREVIEW_GET` with a
 `user_id`, which speaks it. Nullable: absent is "not said". Every row before
 this reads NULL.
+
+## 3de. Migration 0119 — search channels ([SEARCH-CHANNELS.md](./SEARCH-CHANNELS.md))
+
+`channels.kind` admits `'search'`. SQLite cannot widen a CHECK in place, so the
+table is rebuilt — made anew with every column, index and default it had, copied,
+the old one dropped and the new one renamed — with foreign keys off for this
+migration alone and every reference to `channels` checked before it commits
+(`OCD_MIGRATE_REBUILD`). The three triggers on `messages` that keep the search index
+read `channels`, so they are dropped first and made again as they were.
+
+```sql
+CREATE TABLE search_channels (
+  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id),
+  query         TEXT NOT NULL,
+  scope         INTEGER NOT NULL CHECK (scope IN (0,1)),
+  created_by    INTEGER NOT NULL REFERENCES users(id),
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_search_channels_creator ON search_channels(created_by);
+```
+
+One row a search channel: its query as typed, its scope — `0` public channels
+only, `1` also its creator's private channels and DMs, fixed when it is made — and
+its creator. Its `channels` row is `kind = 'search'`, `is_public = 0`, and its
+members are `channel_members` rows as any channel's. *Written* when one is made,
+and its query by its creator. *Read* by a page or a backfill of it, and by every
+message stored, which is asked of each query whose scope could hold it.

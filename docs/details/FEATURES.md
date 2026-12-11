@@ -2331,6 +2331,12 @@ Each behaviour is marked with where it applies:
 
 ### Searching
 
+- "Save as channel" on the search screen makes a search channel of what public channels say; "Save for me" makes one of everything you can read. *(Desktop)* — `search/search_channel_app`
+- A search channel is in the sidebar with a magnifier, shows what its search finds, history included, and takes no messages. *(Desktop)* — `search/search_channel_app`
+- A message posted that its search finds appears in it at once. *(All clients)* — `search/search_channel_app`
+- Its maker can edit its search from its About tab; everyone in it is told the search changed. *(Desktop)* — `search/search_channel_app`
+- A search channel shows no unread badge. *(Desktop)* — `search/search_channel_app`
+- A personal search channel takes no second member, a search channel takes no archive or rename, and a person holds at most 20. *(Server)* — not asserted: tests/test/netloop.c drives each refusal over the wire
 - Search is kept in step with every send, edit and delete. *(Server)* — `search/words`
 - A snippet's title and first 64 KiB are searchable. *(Server)* — `search/snippets`
 - Search takes words plus from:person, in:channel, has:kind, after and before dates, and a sort order. *(All clients)* — `search/filters`

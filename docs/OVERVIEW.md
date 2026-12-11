@@ -60,6 +60,7 @@ the map behind it.
 |---|---|---|
 | [PROTOCOL.md](./details/PROTOCOL.md) | The binary wire protocol, byte by byte: framing, the handshake, every message type and error code. | ARCH-6–10, 30, 41–47, 54; REQ-090–111 |
 | [SCHEMA.md](./details/SCHEMA.md) | The SQLite schema, migration by migration, and how migrations run. | ARCH-2, 27, 49, 50 |
+| [SEARCH-CHANNELS.md](./details/SEARCH-CHANNELS.md) | Search channels: a channel of what a query finds, its two scopes, how it is read and matched live, and what it refuses. | ARCH-140; REQ-401–402 |
 | [CONFIG.md](./details/CONFIG.md) | Every setting the daemon reads, its command line and build switches. Its settings table is generated from the daemon's registry. | ARCH-26, 76 |
 | [CLIENT.md](./details/CLIENT.md) | The client: the shared core, the terminal client, the portable graphical client and the rules its surfaces keep. | ARCH-11, 61–65, 74–83, 88, 92–109; REQ-012–015, 260–269, 290 |
 | [WEB.md](./details/WEB.md) | The graphical client compiled for the browser and served by the daemon. | ARCH-74, 80; REQ-200 |

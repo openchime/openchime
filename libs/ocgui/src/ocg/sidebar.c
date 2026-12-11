@@ -529,9 +529,16 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
                                      oca_model_dnd_of(m, r->peer_id));
                 }
             } else {
+                if (r->is_search) {
+                    /* A search channel: its own icon (SEARCH-CHANNELS.md). */
+                    float cy = ry + OCG_ROW_H / 2;
+                    ocg_draw_lucide(rt, OCP_ICON_SEARCH, ocg_draw_rf(sx0 + 12, cy - OCG_UIS(7), sx0 + 12 + OCG_UIS(14), cy + OCG_UIS(7)),
+                                    selected ? OCG_COL_TEXT : OCG_INK_ON(OCG_TH_FAINT, row_surface));
+                } else {
                 const char *mark = r->is_private ? "\xF0\x9F\x94\x92" : "#";
                 ocg_draw_text(rt, mark, ocg_draw_ui(), ocg_draw_rf(sx0 + 12, ry, sx0 + 34, ry + OCG_ROW_H),
                           selected ? OCG_COL_TEXT : OCG_INK_ON(OCG_TH_FAINT, row_surface));
+                }
             }
             /* A muted conversation's label is the faint tier, and on a hovered
              * or selected row that tier was under the floor (2.81:1 and worse).

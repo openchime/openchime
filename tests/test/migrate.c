@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 118);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts */
+    CHECK(ocd_schema_version(db) == 119);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -565,6 +565,41 @@ static void test_file_folders_0113(void) {
     sqlite3_close(db);
 }
 
+/* 0119 rebuilds `channels` to admit search channels: on a database with rows
+ * in it, foreign keys on as the writer has them, every row and every
+ * reference survives, the search index still follows messages, a search
+ * channel may be made, and foreign keys are on again afterwards. */
+static void test_search_channels_0119(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(sqlite3_exec(db, "PRAGMA foreign_keys=ON;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 118, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms,topic,created_by,post_policy,call_policy) VALUES(7,'channel','general',1,1,'all',1,1,2);"
+        "INSERT INTO channels(id,kind,dm_key,created_at_ms) VALUES(8,'dm','1:2',2);"
+        "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES(7,1,3);"
+        "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms) VALUES(11,7,1,'release notes ready',4);",
+        NULL, NULL, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 119, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 119);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channels;") == 2);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channels WHERE id=7 AND name='general' AND topic='all' AND created_by=1;") == 1);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channels WHERE id=7 AND post_policy=1 AND call_policy=2;") == 1);   /* kept through the rebuild */
+    CHECK(scalar(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=7;") == 1);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'release';") == 1);
+    CHECK(sqlite3_exec(db, "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms) VALUES(12,7,1,'second release',5);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'release';") == 2);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(id,kind,name,created_at_ms) VALUES(9,'search','releases',6);"
+                           "INSERT INTO search_channels(channel_id,query,scope,created_by,created_at_ms) VALUES(9,'release',0,1,6);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(id,kind,name,created_at_ms) VALUES(10,'other','x',6);", NULL, NULL, NULL) != SQLITE_OK);
+    CHECK(scalar(db, "PRAGMA foreign_keys;") == 1);
+    CHECK(sqlite3_exec(db, "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES(99,1,3);", NULL, NULL, NULL) != SQLITE_OK);
+    sqlite3_close(db);
+}
+
 static void test_timed_mute_0093(void) {
     sqlite3 *db = open_mem();
     char *err = NULL;
@@ -995,6 +1030,7 @@ int run_migrate_tests(void) {
     test_file_folders_0113();
     test_pronunciation_0117();
     test_named_drafts_0118();
+    test_search_channels_0119();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

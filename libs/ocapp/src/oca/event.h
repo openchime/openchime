@@ -441,6 +441,8 @@ enum {
      * its own act -- the connection, a sweep, a moved media path -- and getting
      * back in; a JOINED ends it, or LOST, which says it could not be done
      * (PROTOCOL.md §5.17). */
+    /* SEARCH_CHANNEL_INFO: channel_id's query (body), scope (op), creator (user_id). */
+    OCA_EV_SEARCH_CHANNEL_INFO,
     OCA_EV_CALL_STATE,
     OCA_EV_CALL_JOINED,
     OCA_EV_CALL_ROSTER,
@@ -779,6 +781,10 @@ enum {
     OCA_CMD_REPLY,          /* reply in a thread: `message_id` = parent, body=text */
     OCA_CMD_SEARCH,         /* full-text search: body = query */
     OCA_CMD_CREATE_CHANNEL,  /* create a public channel: body = name */
+    /* A search channel (SEARCH-CHANNELS.md): made, body = name, body2 =
+     * query, op = OCW_SEARCH_SCOPE_*; its query changed, channel_id, body. */
+    OCA_CMD_CREATE_SEARCH_CHANNEL,
+    OCA_CMD_SET_SEARCH_QUERY,
     OCA_CMD_JOIN_CHANNEL,    /* join `channel_id` */
     OCA_CMD_LEAVE_CHANNEL,   /* leave `channel_id` */
     OCA_CMD_CHANNEL_VISITED, /* I opened `channel_id` (CHANNEL_VISITED) */

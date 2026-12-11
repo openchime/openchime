@@ -2962,6 +2962,11 @@ void ocg_composer_send(void) {
             ocg_composer_hint("This channel is archived, so it is read-only.", 1);
             return;
         }
+        /* A search channel shows what its search matches: it takes no message. */
+        if (c && c->kind == OCW_CHANNEL_KIND_SEARCH) {
+            ocg_composer_hint("This channel shows what its search finds, so it takes no messages.", 1);
+            return;
+        }
         /* Kept to its managers and admins: said, not sent to be refused. */
         if (c && c->kind == OCW_CHANNEL_KIND && !oca_model_may_post(m, c->channel_id)) {
             ocg_composer_hint("Only this channel's managers and admins can post here.", 1);
@@ -3102,6 +3107,8 @@ void ocg_composer_cue(const oca_model *m, char *out, size_t cap) {
     /* Say why, not just that it is disabled (REQ-035). */
     else if (c && c->archived) snprintf(out, cap, "#%s is archived, read-only",
                                         c->name ? c->name : "this channel");
+    else if (c && c->kind == OCW_CHANNEL_KIND_SEARCH)
+                               snprintf(out, cap, "Shows what \u201c%s\u201d finds, read-only", c->sc_query);
     else if (c && c->kind == OCW_CHANNEL_KIND && !oca_model_may_post(m, c->channel_id))
         snprintf(out, cap, "Only this channel's managers and admins can post here.");
     else if (m && m->thread_open) snprintf(out, cap, "Reply");

@@ -1080,6 +1080,9 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
         root = (uint64_t)sqlite3_column_int64(st, 0);
     sqlite3_finalize(st);
 
+    if (ocd_dbw_search_channel(db, j->channel_id, NULL, 0, NULL, NULL) && ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_SEARCH_CHANNEL; return r;
+    }
     /* A reply is a post: where only managers and admins post, so it is here.
      * Before the access check, which joins a public channel's poster. */
     if (!j->widget && !ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
@@ -1172,6 +1175,7 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     thread_stats(db, root, &count, &r->thread_last_reply_at);
     r->n_repliers = ocd_dbw_thread_repliers(db, root, r->repliers);
     ocd_dbw_reopen_closed(db, j->channel_id);   /* a message: open again for whoever closed it */
+    ocd_dbw_search_hits(db, r, mid, j->channel_id);   /* a reply matches as a message does */
     r->type = OCD_RES_REPLY_OK;
     r->message_id = mid;
     r->server_time = ts;
@@ -1892,6 +1896,10 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
         r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
     }
+    /* A search channel takes no message: it is a lens (SEARCH-CHANNELS.md). */
+    if (ocd_dbw_search_channel(db, j->channel_id, NULL, 0, NULL, NULL) && ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_SEARCH_CHANNEL; return r;
+    }
     /* Where only managers and admins post (its post_policy), nobody else does.
      * Before the access check, which joins a public channel's poster. */
     if (!j->widget && !ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
@@ -1979,6 +1987,7 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     ocd_dbw_sum_purge_msg(db, mid);
     ocd_dbw_reopen_closed(db, j->channel_id);   /* a message: open again for whoever closed it */
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    ocd_dbw_search_hits(db, r, mid, j->channel_id);   /* the search channels it lands in, live */
 
     r->type = OCD_RES_SEND_OK;
     r->message_id = mid;

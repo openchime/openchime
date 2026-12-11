@@ -202,7 +202,7 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     char line[320];
 
     snprintf(line, sizeof line, "%s%s", c->kind == OCW_CHANNEL_KIND_DM ? "@ " :
-             (c->is_public ? "# " : "\U0001F512 "), c->name ? c->name : "");
+             (c->kind == OCW_CHANNEL_KIND_SEARCH ? "\U0001F50D " : c->is_public ? "# " : "\U0001F512 "), c->name ? c->name : "");
     /* Channel properties, where all of this is in one place (chprops.h). */
     g_props = ocg_draw_rf(0, 0, 0, 0);
     if (c->kind != OCW_CHANNEL_KIND_DM) {
@@ -360,7 +360,27 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     }
     y += 16;
 
-    if (c->kind != OCW_CHANNEL_KIND_DM && ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) {
+    /* A search channel (SEARCH-CHANNELS.md): what it searches and where, and
+     * for its creator, the search to change; nothing else of a channel's. */
+    if (c->kind == OCW_CHANNEL_KIND_SEARCH) {
+        g_rename = g_visibility = g_archive = g_hooks = ocg_draw_rf(0, 0, 0, 0);
+        snprintf(line, sizeof line, "Shows what \u201c%s\u201d finds in %s.", c->sc_query,
+                 c->sc_scope == OCW_SEARCH_SCOPE_PERSONAL ? "everything its maker can read" : "public channels");
+        ocg_draw_text(rt, line, ocg_draw_ui(), ocg_draw_rf(x, y, x + w, y + 22), OCG_COL_TEXT);
+        y += 30;
+        if (c->sc_creator == m->user_id) {
+            float bw = ocg_draw_text_width("Edit search", ocg_draw_meta()) + 32;
+            ocg_rectf b = ocg_draw_rf(x, y, x + bw, y + 28);
+            if (ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+            ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, "Edit search", ocg_draw_meta(), b, OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("about.search.edit", "Edit search", b);
+            g_rename = b;
+            y += 36;
+        }
+    } else if (c->kind != OCW_CHANNEL_KIND_DM && ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) {
         ocg_draw_fill(rt, ocg_draw_rf(x, y, x + w, y + 1), OCG_COL_BORDER);
         y += 18;
         ocg_draw_text(rt, "ADMIN", ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_FAINT);

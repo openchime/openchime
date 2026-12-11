@@ -878,7 +878,7 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
  * matches their id-form mentions, `<@U42>`, which FTS5 indexes as the token
  * `u42` (REQ-221): ("ada" OR "u42"). Returns the token count (0 = nothing to
  * search). */
-static int build_fts_query(sqlite3 *db, const char *in, size_t inlen, char *out, size_t outcap) {
+int ocd_dbw_build_fts_query(sqlite3 *db, const char *in, size_t inlen, char *out, size_t outcap) {
     size_t o = 0; int tokens = 0; size_t i = 0;
     sqlite3_stmt *who = NULL;
     if (db) sqlite3_prepare_v2(db,
@@ -931,7 +931,7 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
 
     char fts[1024];
     int have_text = (j->body && j->body_len > 0 &&
-                     build_fts_query(db, (const char *)j->body, j->body_len, fts, sizeof fts) != 0);
+                     ocd_dbw_build_fts_query(db, (const char *)j->body, j->body_len, fts, sizeof fts) != 0);
     /* filters alone are a valid search — "everything alice posted in #design"
      * needs no words. Only a query with NEITHER text nor filters is empty. */
     int have_filter = (j->sq_from && j->sq_from[0]) || (j->sq_in && j->sq_in[0]) ||
@@ -1299,6 +1299,9 @@ ocd_dbres *ocd_dbw_process_mark_all_read(sqlite3 *db, const ocd_job *j) {
  * bounded by BACKFILL_MAX total (REQ-101, PROTOCOL.md §6). A request with no
  * cursors (count=0) sends every member channel its newest page, as a cursor of
  * 0 would; a non-empty list covers only the channels it names. */
+static size_t search_rows(sqlite3 *db, uint64_t chan, uint64_t user, uint64_t before, uint64_t after, size_t lim,
+                          ocd_replay_msg **arrp, size_t *np, size_t *capp);   /* below */
+
 ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -1346,6 +1349,15 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
     for (size_t ci = 0; ci < ncurs && n < BACKFILL_MAX; ci++) {
         uint64_t ch = curs[ci].channel_id;
         if (!ocd_dbw_channel_read_access(db, ch, j->user_id)) continue;
+        if (ocd_dbw_search_channel(db, ch, NULL, 0, NULL, NULL)) {
+            /* A search channel: what its query finds (SEARCH-CHANNELS.md) --
+             * after the cursor, or its newest page for a client holding none. */
+            uint64_t aft = curs[ci].after_message_id;
+            if (aft) search_rows(db, ch, j->user_id, 0, aft, BACKFILL_MAX - n, &arr, &n, &cap);
+            else search_rows(db, ch, j->user_id, (uint64_t)INT64_MAX, 0,
+                             BACKFILL_TAIL < BACKFILL_MAX - n ? BACKFILL_TAIL : BACKFILL_MAX - n, &arr, &n, &cap);
+            continue;
+        }
 
         /* A cursor of 0 means "I hold no history" — a client that keeps no local
          * state (ARCH-88). Such a client wants the channel's NEWEST page, so
@@ -1550,6 +1562,8 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
         else chan = j->channel_id;
     }
     if (!ocd_dbw_channel_read_access(db, chan, j->user_id)) return r;
+    /* A search channel's page is what its query matches (SEARCH-CHANNELS.md). */
+    if (ocd_dbw_search_channel(db, chan, NULL, 0, NULL, NULL)) return ocd_dbw_search_channel_page(db, j, r);
 
     uint16_t lim = j->search_limit;
     if (lim == 0 || lim > BACKFILL_TAIL) lim = BACKFILL_TAIL;
@@ -1688,6 +1702,91 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
     fill_replay_reminders(db, r, j->user_id);   /* REQ-283 */
     fill_replay_todos(db, r);
     fill_replay_calls(db, r);
+    return r;
+}
+
+/* A search channel's rows (SEARCH-CHANNELS.md): its own notices, and what its
+ * query matches within its scope -- public channels, and for a personal one
+ * what its creator may read -- never a deleted message, an encrypted DM's or
+ * a call's chat's, each shown as the search channel's own, at the top level.
+ * The newest `lim` older than `before` (a page), or when `after` is set those
+ * newer than it, oldest first; appended ascending to *arr. How many. */
+static size_t search_rows(sqlite3 *db, uint64_t chan, uint64_t user, uint64_t before, uint64_t after, size_t lim,
+                          ocd_replay_msg **arrp, size_t *np, size_t *capp) {
+    char q[OCW_SEARCH_QUERY_MAX + 1], fts[1024];
+    int scope = 0;
+    uint64_t creator = 0;
+    if (!ocd_dbw_search_channel(db, chan, q, sizeof q, &scope, &creator)) return 0;
+    if (ocd_dbw_build_fts_query(db, q, strlen(q), fts, sizeof fts) == 0) fts[0] = '\0';
+#define SC_WHERE \
+        "   WHERE m.deleted_at_ms IS NULL AND (" \
+        "     m.channel_id=?1" \
+        "     OR (?5<>'' AND m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?5)" \
+        "         AND m.channel_id IN (SELECT c.id FROM channels c WHERE c.e2e=0 AND c.call_id IS NULL AND (" \
+        "             (c.kind='channel' AND c.is_public=1)" \
+        "             OR (?6=1 AND c.kind IN ('channel','dm') AND EXISTS(" \
+        "                 SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=?7))))))" \
+        HIST_NOT_WITHHELD
+    static const char PAGE[] =
+        "SELECT id, author_id, created_at_ms, body, author_name, kind, collapsed FROM ("
+        HIST_COLS SC_WHERE " AND m.id<?2 ORDER BY m.id DESC LIMIT ?3) ORDER BY id;";
+    static const char AFTER[] =
+        "SELECT id, author_id, created_at_ms, body, author_name, kind, collapsed FROM ("
+        HIST_COLS SC_WHERE " AND m.id>?2 ORDER BY m.id ASC LIMIT ?3) ORDER BY id;";
+#undef SC_WHERE
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, after ? AFTER : PAGE, -1, &st, NULL) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)chan);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)(after ? after : before));
+    sqlite3_bind_int64(st, 3, (sqlite3_int64)lim);
+    sqlite3_bind_int64(st, 4, (sqlite3_int64)user);
+    sqlite3_bind_text(st, 5, fts, -1, SQLITE_STATIC);
+    sqlite3_bind_int(st, 6, scope);
+    sqlite3_bind_int64(st, 7, (sqlite3_int64)creator);
+    size_t got = 0;
+    while (*arrp && sqlite3_step(st) == SQLITE_ROW) {
+        if (*np == *capp) {
+            size_t nc = *capp ? *capp * 2 : 16;
+            ocd_replay_msg *g = realloc(*arrp, nc * sizeof *g);
+            if (!g) break;
+            *arrp = g; *capp = nc;
+        }
+        ocd_replay_msg *m = &(*arrp)[*np];
+        memset(m, 0, sizeof *m);
+        m->message_id  = (uint64_t)sqlite3_column_int64(st, 0);
+        m->channel_id  = chan;                 /* shown as the search channel's own */
+        m->author_id   = (uint64_t)sqlite3_column_int64(st, 1);
+        m->server_time = (uint64_t)sqlite3_column_int64(st, 2);
+        const void *b = sqlite3_column_blob(st, 3);
+        int blen = sqlite3_column_bytes(st, 3);
+        if (b && blen > 0) {
+            m->body = malloc((size_t)blen);
+            if (m->body) { memcpy(m->body, b, (size_t)blen); m->body_len = (size_t)blen; }
+        }
+        const char *an = (const char *)sqlite3_column_text(st, 4);
+        if (an && an[0]) m->author_name = strdup(an);
+        m->kind      = (uint8_t)sqlite3_column_int(st, 5);
+        m->collapsed = (uint8_t)sqlite3_column_int(st, 6);
+        m->via       = message_via(db, m->message_id);
+        m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
+        ocd_dbw_load_message_attachments(db, m->message_id, m->attach, &m->n_attach);
+        (*np)++;
+        got++;
+    }
+    sqlite3_finalize(st);
+    return got;
+}
+
+ocd_dbres *ocd_dbw_search_channel_page(sqlite3 *db, const ocd_job *j, ocd_dbres *r) {
+    uint16_t lim = j->search_limit;
+    if (lim == 0 || lim > BACKFILL_TAIL) lim = BACKFILL_TAIL;
+    uint64_t before = j->message_id && !j->hist_around ? j->message_id : (uint64_t)INT64_MAX;
+    size_t n = 0, cap = 16;
+    ocd_replay_msg *arr = malloc(cap * sizeof *arr);
+    search_rows(db, j->channel_id, j->user_id, before, 0, lim, &arr, &n, &cap);
+    r->replay = arr;
+    r->n_replay = n;
+    r->truncated = (uint8_t)(n >= lim);
     return r;
 }
 

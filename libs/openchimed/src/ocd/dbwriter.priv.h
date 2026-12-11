@@ -263,6 +263,20 @@ int  ocd_dbw_widget_access(sqlite3 *db, const ocd_job *j, uint64_t root);
 /* A visitor's chat began at `root`: its session's thread, followed by the
  * answering group's members. In the send's transaction. */
 void ocd_dbw_widget_rooted(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t root, uint64_t ts);
+/* Search channels (dbwriter.search.c, SEARCH-CHANNELS.md). The FTS5 match a
+ * typed search is read as (its tokens' count, 0 for none); a channels row's
+ * kind as the wire's; whether `ch` is a search channel, and its query, scope
+ * and creator; its page of what the query matches (in dbwriter.history.c, as
+ * any channel's page is made); the search channels message `mid`, just posted
+ * in `channel`, lands in, into r->sc_hits; and the two jobs. */
+int        ocd_dbw_build_fts_query(sqlite3 *db, const char *in, size_t inlen, char *out, size_t outcap);
+uint8_t    ocd_dbw_kind_code(const char *kind);
+int        ocd_dbw_search_channel(sqlite3 *db, uint64_t ch, char *query, size_t qcap, int *scope, uint64_t *creator);
+ocd_dbres *ocd_dbw_search_channel_page(sqlite3 *db, const ocd_job *j, ocd_dbres *r);
+void       ocd_dbw_search_hits(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t channel);
+void       ocd_dbw_search_list(sqlite3 *db, uint64_t user, ocd_dbres *r);
+ocd_dbres *ocd_dbw_process_create_search_channel(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_set_search_query(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_cancel_scheduled(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_channel_group(sqlite3 *db, const ocd_job *j, int add);
 ocd_dbres *ocd_dbw_process_channel_manager(sqlite3 *db, const ocd_job *j, int grant);

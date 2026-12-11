@@ -269,7 +269,12 @@ typedef struct {
     uint64_t last_visit;
     uint8_t  may_leave;
     uint8_t  history_requested; /* a backfill has been asked for (once per open) */
-    uint8_t  kind;             /* OCW_CHANNEL_KIND / _DM */
+    uint8_t  kind;             /* OCW_CHANNEL_KIND / _DM / _SEARCH */
+    /* A search channel (SEARCH-CHANNELS.md): its query, its scope
+     * (OCW_SEARCH_SCOPE_*) and who made it, as SEARCH_CHANNEL_INFO said. */
+    char     sc_query[OCW_SEARCH_QUERY_MAX + 1];
+    uint8_t  sc_scope;
+    uint64_t sc_creator;
     uint8_t  is_public;        /* 1 public, 0 private/DM (REQ-031) */
     uint64_t peer_id;          /* DM: the other participant (for the title) */
     /* GROUP DM (REQ-056): every participant, including you. n_peers is 0 for a
@@ -1226,6 +1231,9 @@ int oca_snippet_offer(const char *text, size_t len);
 
 /* Find a channel by id, or NULL. */
 oca_channel *oca_model_channel(oca_model *m, uint64_t channel_id);
+/* Whether `ch` is a search channel: shown as its query's matches, and taking
+ * no message (SEARCH-CHANNELS.md). */
+int oca_model_is_search_channel(oca_model *m, uint64_t channel_id);
 
 /* User groups (REQ-307-309). A group by id or by @handle (without case), or
  * NULL; whether a person is in it; and, for someone in the channel ONLY through
@@ -1384,6 +1392,7 @@ typedef struct {
     uint64_t channel_id;     /* 0 on a header */
     char     label[96];      /* rendered: "general", or a DM peer's name */
     uint8_t  is_private;     /* draw a lock */
+    uint8_t  is_search;      /* a search channel: draw a magnifier, and no unread badge */
     uint8_t  is_self;        /* the self-DM: render the name, then a dimmed "you" */
     uint64_t peer_id;        /* DM only: lets a frontend draw an avatar + presence
                               * instead of a bare "@" marker, as Slack does */

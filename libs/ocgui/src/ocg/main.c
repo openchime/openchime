@@ -1579,6 +1579,14 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         const oca_channel *ac = am ? oca_model_channel((oca_model *)am, ocg_ui_sel()) : NULL;
         if (ac && ocg_draw_in_rect(ocg_about_topic(), x, y))      { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_TOPIC); return 1; }
         if (ac && ocg_draw_in_rect(ocg_about_desc(), x, y))       { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_DESC); return 1; }
+        if (ac && ac->kind == OCW_CHANNEL_KIND_SEARCH && ocg_draw_in_rect(ocg_about_rename(), x, y)) {
+            /* A search channel's creator changes what it searches (SEARCH-CHANNELS.md). */
+            ocg_text_field f[1] = { { OCG_FF_TEXT, "Search", "Everyone in the channel sees what the new search finds, and is told it changed.", "" } };
+            snprintf(f[0].value, sizeof f[0].value, "%s", ac->sc_query);
+            if (ocg_modal_form_dialog(hwnd, "Edit search", f, 1) && f[0].value[0])
+                oca_client_set_search_query(ocg_ui_client(), ocg_ui_sel(), f[0].value);
+            return 1;
+        }
         if (ac && ocg_draw_in_rect(ocg_about_rename(), x, y))     { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_RENAME); return 1; }
         if (ac && ocg_draw_in_rect(ocg_about_hooks(), x, y))      { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_HOOKS); return 1; }
         if (ac && ocg_draw_in_rect(ocg_about_visibility(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_VISIBILITY); return 1; }
@@ -1841,6 +1849,14 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                         if (q[0]) oca_client_search_in(ocg_ui_client(), q, ocg_search_sort(), mm->search_scope);
                         ocg_ui_invalidate();
                     }
+                    return 1;
+                }
+            /* The query saved as a search channel (SEARCH-CHANNELS.md). */
+            for (int k = 0; mm->search_open && mm->search_query[0] && k < 2; k++)
+                if (ocg_draw_in_rect(ocg_search_srch_save(k), x, y)) {
+                    oca_client_create_search_channel(ocg_ui_client(), "", mm->search_query,
+                                                     k ? OCW_SEARCH_SCOPE_PERSONAL : OCW_SEARCH_SCOPE_PUBLIC);
+                    ocg_feedback_confirm(k ? "Saved for you: it is in your channels." : "Saved as a channel: it is in your channels.");
                     return 1;
                 }
             /* "Search everywhere": the same query, no longer limited. */

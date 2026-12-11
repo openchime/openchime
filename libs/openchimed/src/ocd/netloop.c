@@ -603,6 +603,16 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_CREATE_SEARCH_CHANNEL) {
+            int rc = ocd_nl_frame_create_search_channel(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
+        if (hdr.msg_type == OCW_MSG_SET_SEARCH_QUERY) {
+            int rc = ocd_nl_frame_set_search_query(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_CREATE_CHANNEL) {
             int rc = ocd_nl_frame_create_channel(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1464,6 +1474,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_SEND_OK:
         ocd_nl_result_send_ok(ep, conns, dbw, r);
+        ocd_nl_search_hits_fanout(ep, conns, r);
+        break;
+    case OCD_RES_SEARCH_CHANNEL:
+        ocd_nl_result_search_channel(ep, conns, dbw, r);
         break;
     case OCD_RES_SEND_ERR:
         ocd_nl_result_send_err(ep, conns, dbw, r);
@@ -1616,6 +1630,7 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_REPLY_OK:
         result_reply_ok(ep, conns, dbw, r);
+        ocd_nl_search_hits_fanout(ep, conns, r);
         break;
     case OCD_RES_REPLY_ERR:
         result_reply_err(ep, conns, dbw, r);

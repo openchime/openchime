@@ -2114,6 +2114,11 @@ static void group_drop(oca_model *m, uint64_t group_id) {
     }
 }
 
+int oca_model_is_search_channel(oca_model *m, uint64_t channel_id) {
+    const oca_channel *ch = m ? oca_model_channel(m, channel_id) : NULL;
+    return ch && ch->kind == OCW_CHANNEL_KIND_SEARCH;
+}
+
 oca_channel *oca_model_channel(oca_model *m, uint64_t channel_id) {
     for (size_t i = 0; i < m->n_channels; i++)
         if (m->channels[i].channel_id == channel_id) return &m->channels[i];
@@ -2828,6 +2833,15 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_SERVER_BUILD:
         snprintf(m->server_build, sizeof m->server_build, "%s", e->body ? e->body : "");
         break;
+    case OCA_EV_SEARCH_CHANNEL_INFO: {
+        oca_channel *ch = oca_model_channel(m, e->channel_id);
+        if (!ch) break;
+        snprintf(ch->sc_query, sizeof ch->sc_query, "%s", e->body ? e->body : "");
+        ch->sc_scope = e->op;
+        ch->sc_creator = e->user_id;
+        ch->kind = OCW_CHANNEL_KIND_SEARCH;
+        break;
+    }
     case OCA_EV_CHANNEL: {
         oca_channel *c = channel_ensure(m, e->channel_id);
         if (c) {
@@ -5282,7 +5296,11 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             tmp[tn].row.section    = (uint8_t)sec;
             tmp[tn].row.channel_id = c->channel_id;
             snprintf(tmp[tn].row.label, sizeof tmp[tn].row.label, "%s", label);
-            tmp[tn].row.is_private = (uint8_t)(!is_dm && !c->is_public);
+            tmp[tn].row.is_private = (uint8_t)(!is_dm && !c->is_public && c->kind != OCW_CHANNEL_KIND_SEARCH);
+            /* A search channel's badge is off: a broad query would light it
+             * for everything (SEARCH-CHANNELS.md). */
+            tmp[tn].row.is_search  = (uint8_t)(c->kind == OCW_CHANNEL_KIND_SEARCH);
+            if (tmp[tn].row.is_search) sb_unread = 0;
             /* Slack renders the self-DM as "Dana Example  you" — the account
              * name, with a dimmed tag after it. The core flags it; each frontend
              * draws the tag in its own dim style. */

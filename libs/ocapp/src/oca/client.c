@@ -665,6 +665,27 @@ void oca_client_create_channel_with(oca_client *c, const char *name, int is_publ
 
 /* CREATE_CHANNEL has always carried is_public on the wire; this facade dropped
  * it and hardcoded public. Kept as the public-channel shorthand. */
+void oca_client_create_search_channel(oca_client *c, const char *name, const char *query, uint8_t scope) {
+    if (!c || !query || !query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CREATE_SEARCH_CHANNEL);
+    if (!cmd) return;
+    cmd->body = strdup(name ? name : "");
+    cmd->body2 = strdup(query);
+    cmd->op = scope;
+    if (!cmd->body || !cmd->body2) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_set_search_query(oca_client *c, uint64_t channel_id, const char *query) {
+    if (!c || !query || !query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_SEARCH_QUERY);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->body = strdup(query);
+    if (!cmd->body) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_create_channel(oca_client *c, const char *name) {
     oca_client_create_channel_ex(c, name, 1);
 }

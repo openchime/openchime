@@ -72,6 +72,7 @@ static uint8_t  g_top_kind = OCA_ST_MESSAGES;
 static uint64_t g_top_scope;
 
 static ocg_rectf    g_srch_widen;           /* "Search everywhere", in a scoped search's results */
+static ocg_rectf    g_srch_save[2];         /* "Save as channel", "Save for me" (SEARCH-CHANNELS.md) */
 
 static ocg_rectf  g_sf_r[OCG_SF_N];
 
@@ -522,6 +523,29 @@ void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     body.top += 10;
     body.top = sf_panel_draw(rt, body);
     g_srch_widen = ocg_draw_rf(0, 0, 0, 0);
+    g_srch_save[0] = g_srch_save[1] = ocg_draw_rf(0, 0, 0, 0);
+    if (m->search_query[0]) {
+        /* The query as a place: a channel of what it finds in public channels,
+         * which others may join, or one of what it finds anywhere you can
+         * read, yours alone (SEARCH-CHANNELS.md). */
+        static const char *const SL[2] = { "Save as channel", "Save for me" };
+        static const char *const SN[2] = { "Save as a channel: what public channels say", "Save for me: what I can read anywhere" };
+        static const char *const SID[2] = { "search.save.channel", "search.save.mine" };
+        float x = body.right - 16;
+        for (int k = 1; k >= 0; k--) {
+            float bw = ocg_draw_text_width(SL[k], ocg_draw_meta()) + 16;
+            g_srch_save[k] = ocg_draw_rf(x - bw, body.top, x, body.top + 20);
+            int hot = ocg_draw_in_rect(g_srch_save[k], ocg_draw_mouse_x(), ocg_draw_mouse_y());
+            ocg_draw_fill_round(rt, g_srch_save[k], OCG_R_CONTROL, hot ? OCG_COL_HOVER : OCG_COL_INPUT);
+            ocg_draw_stroke_round(rt, g_srch_save[k], OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, SL[k], ocg_draw_meta(), g_srch_save[k], OCG_COL_TEXT);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            ocg_draw_control(SID[k], SN[k], g_srch_save[k]);
+            x = g_srch_save[k].left - 6;
+        }
+        if (!m->search_scope) body.top += 26;
+    }
     if (m->search_scope && m->search_query[0]) {
         const char *wl = "Search everywhere";
         float ww = ocg_draw_text_width(wl, ocg_draw_meta()) + 16;
@@ -693,6 +717,7 @@ uint8_t  ocg_search_top_kind(void) { return g_top_kind; }
 void     ocg_search_top_kind_set(uint8_t kind) { g_top_kind = kind; }
 void     ocg_search_top_scope_set(uint64_t scope) { g_top_scope = scope; }
 ocg_rectf ocg_search_srch_widen(void) { return g_srch_widen; }
+ocg_rectf ocg_search_srch_save(int k) { return g_srch_save[k ? 1 : 0]; }
 const ocg_rectf *ocg_search_sf_r(void) { return g_sf_r; }
 int  ocg_search_sf_focus(void) { return g_sf_focus; }
 void ocg_search_sf_focus_set(int i) { g_sf_focus = i; }

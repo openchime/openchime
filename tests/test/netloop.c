@@ -6398,6 +6398,197 @@ static uint64_t mcp_seed(client *a, const char *text, uint8_t tag) {
     return ack.message_id;
 }
 
+/* Search channels (SEARCH-CHANNELS.md). */
+static int read_error(client *c, uint16_t *code);   /* below */
+static int main_db_int(const char *sql);           /* below */
+static uint64_t sc_channel(client *c, const char *name, int is_public) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str(name), (uint8_t)is_public, {0}, {0} };
+    if (ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) != OCW_OK || send_frame(c, buf, w.len) != 0) return 0;
+    if (read_type(c, OCW_MSG_CHANNEL_INFO, &hdr, &p) != 0) return 0;
+    static ocw_channel_info ci;
+    return ocw_decode_channel_info(&p, &ci) == OCW_OK ? ci.channel_id : 0;
+}
+
+static uint64_t sc_post(client *c, uint64_t ch, const char *text, uint8_t tag) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send s = {0}; s.channel_id = ch; memset(s.idem, tag, OCW_IDEM_SIZE); s.body = ocw_slice_str(text);
+    if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) != OCW_OK || send_frame(c, buf, w.len) != 0) return 0;
+    if (read_type(c, OCW_MSG_SEND_ACK, &hdr, &p) != 0) return 0;
+    ocw_send_ack ack;
+    return ocw_decode_send_ack(&p, &ack) == OCW_OK ? ack.message_id : 0;
+}
+
+/* A search channel made: its id, and the scope its SEARCH_CHANNEL_INFO said;
+ * 0 and the refusal's code in *code. */
+static uint64_t sc_make(client *c, const char *name, const char *query, uint8_t scope, uint16_t *code) {
+    uint8_t buf[1024]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_search_channel m = { ocw_slice_str(name), ocw_slice_str(query), scope };
+    *code = 0;
+    if (ocw_encode_create_search_channel(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK || send_frame(c, buf, w.len) != 0) return 0;
+    for (int i = 0; i < 16; i++) {
+        if (read_frame_raw(c, &hdr, &p) != 0) return 0;
+        if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error e; if (ocw_decode_error(&p, &e) == OCW_OK) *code = e.code; return 0; }
+        if (hdr.msg_type == OCW_MSG_CHANNEL_INFO) {
+            static ocw_channel_info ci;
+            if (ocw_decode_channel_info(&p, &ci) != OCW_OK || ci.kind != OCW_CHANNEL_KIND_SEARCH) return 0;
+            if (read_type(c, OCW_MSG_SEARCH_CHANNEL_INFO, &hdr, &p) != 0) return 0;
+            ocw_search_channel_info si;
+            if (ocw_decode_search_channel_info(&p, &si) != OCW_OK || si.channel_id != ci.channel_id || si.scope != scope ||
+                si.query.len != strlen(query) || memcmp(si.query.ptr, query, si.query.len)) return 0;
+            return ci.channel_id;
+        }
+    }
+    return 0;
+}
+
+/* A page of `ch`: its bodies, a line each, oldest first. */
+static void sc_page(client *c, uint64_t ch, char *out, size_t cap) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    out[0] = '\0';
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_history_request hr = { ch, 0, 50 };
+    CHECK(ocw_encode_history_request(&w, OCW_PROTOCOL_VERSION, &hr) == OCW_OK && send_frame(c, buf, w.len) == 0);
+    for (int i = 0; i < 128; i++) {
+        if (read_frame_raw(c, &hdr, &p) != 0) break;
+        if (hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+        ocw_broadcast bc;
+        if (hdr.msg_type == OCW_MSG_BROADCAST && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.channel_id == ch) {
+            size_t n = strlen(out);
+            snprintf(out + n, cap - n, "%.*s\n", (int)bc.body.len, (const char *)bc.body.ptr);
+        }
+    }
+}
+
+/* A search channel's contents are what its query matches -- public channels
+ * for a public one, and its creator's own conversations too for a personal
+ * one -- read as a page, history included, each new match sent in as it is
+ * posted; it takes no message, no archive, and no second member when
+ * personal; its creator alone changes its query, which says so in it; and a
+ * person holds twenty. */
+static void test_search_channels(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_search.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) return;
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    CHECK(ocd_dbwriter_register_local(dbw2, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    client a, b;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    uint16_t code = 0;
+    static char page[16384];
+    uint64_t ops = sc_channel(&b, "ops", 1), secret = sc_channel(&a, "secret", 0);
+    CHECK(ops && secret);
+    CHECK(sc_post(&b, ops, "release candidate one", 0x31) != 0);
+    CHECK(sc_post(&a, secret, "release of the secret plan", 0x32) != 0);
+    CHECK(sc_post(&b, ops, "lunch at noon", 0x33) != 0);
+
+    /* Public: what public channels hold, history included; nothing private. */
+    uint64_t pub = sc_make(&a, "Releases", "release", OCW_SEARCH_SCOPE_PUBLIC, &code);
+    CHECK(pub != 0);
+    sc_page(&a, pub, page, sizeof page);
+    CHECK(strstr(page, "release candidate one\n") && !strstr(page, "secret") && !strstr(page, "lunch"));
+    /* A client holding nothing of it is given it as any channel is, by backfill. */
+    { uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+      ocw_cursor cur = { pub, 0 };
+      ocw_backfill_request req = { 1, &cur };
+      CHECK(ocw_encode_backfill_request(&w, OCW_PROTOCOL_VERSION, &req) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+      int found = 0;
+      for (int i = 0; i < 32 && !found; i++) {
+          if (read_frame_raw(&a, &hdr, &p) != 0 || hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+          ocw_broadcast bc;
+          if (hdr.msg_type == OCW_MSG_BROADCAST && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.channel_id == pub &&
+              bc.body.len == 21 && !memcmp(bc.body.ptr, "release candidate one", 21)) found = 1;
+      }
+      CHECK(found); }
+    /* Personal: the creator's own conversations as well. */
+    uint64_t mine = sc_make(&a, "", "release", OCW_SEARCH_SCOPE_PERSONAL, &code);
+    CHECK(mine != 0);
+    sc_page(&a, mine, page, sizeof page);
+    CHECK(strstr(page, "release candidate one\n") && strstr(page, "release of the secret plan\n"));
+
+    /* A new match is sent into both, as it is posted. */
+    uint64_t m2 = sc_post(&b, ops, "release two is out", 0x34);
+    CHECK(m2 != 0);
+    int in_pub = 0, in_mine = 0;
+    for (int i = 0; i < 16 && !(in_pub && in_mine); i++) {
+        if (read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) != 0) break;
+        ocw_broadcast bc;
+        if (ocw_decode_broadcast(&p, &bc) != OCW_OK || bc.message_id != m2) continue;
+        in_pub |= bc.channel_id == pub;
+        in_mine |= bc.channel_id == mine;
+    }
+    CHECK(in_pub && in_mine);
+
+    /* It takes no message, and no archive. */
+    CHECK(sc_post(&a, pub, "into the lens", 0x35) == 0);
+    { uint8_t buf[256]; ocw_wbuf w;
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      ocw_send s = {0}; s.channel_id = pub; memset(s.idem, 0x36, OCW_IDEM_SIZE); s.body = ocw_slice_str("again");
+      CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+      CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_SEARCH_CHANNEL);
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      ocw_update_channel uc = { pub, OCW_CHUP_ARCHIVE, ocw_slice_str("") };
+      CHECK(ocw_encode_update_channel(&w, OCW_PROTOCOL_VERSION, &uc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+      CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_SEARCH_CHANNEL);
+      /* A personal one, no second member; a public one takes bob. */
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      ocw_channel_member_op op = { mine, ub };
+      CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &op) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+      CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_SEARCH_PERSONAL);
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      op.channel_id = pub;
+      CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &op) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+      CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0); }
+    char q[256];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu;", (unsigned long long)pub);
+    CHECK(main_db_int(q) == 2);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu;", (unsigned long long)mine);
+    CHECK(main_db_int(q) == 1);
+    sc_page(&b, pub, page, sizeof page);                               /* bob reads what alice does */
+    CHECK(strstr(page, "release candidate one\n") && strstr(page, "release two is out\n") && !strstr(page, "secret"));
+
+    /* Only its creator changes its query; the change is said in it, to both. */
+    { uint8_t buf[256]; ocw_wbuf w;
+      ocw_wbuf_init(&w, buf, sizeof buf);
+      ocw_set_search_query sq = { pub, ocw_slice_str("candidate") };
+      CHECK(ocw_encode_set_search_query(&w, OCW_PROTOCOL_VERSION, &sq) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+      CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+      CHECK(send_frame(&a, buf, w.len) == 0);
+      CHECK(read_type(&b, OCW_MSG_SEARCH_CHANNEL_INFO, &hdr, &p) == 0);
+      ocw_search_channel_info si;
+      CHECK(ocw_decode_search_channel_info(&p, &si) == OCW_OK && si.channel_id == pub && si.query.len == 9);
+      CHECK(read_type(&a, OCW_MSG_SEARCH_CHANNEL_INFO, &hdr, &p) == 0); }                /* alice too */
+    sc_page(&b, pub, page, sizeof page);
+    CHECK(strstr(page, "release candidate one\n") && !strstr(page, "release two") &&
+          strstr(page, "changed this channel's search to \"candidate\""));
+
+    /* A query that is nothing is refused; and twenty is the most one person holds. */
+    CHECK(sc_make(&a, "x", "   ", OCW_SEARCH_SCOPE_PUBLIC, &code) == 0 && code == OCW_ERR_SEARCH_QUERY);
+    for (int i = 0; i < 18; i++) CHECK(sc_make(&a, "more", "lunch", OCW_SEARCH_SCOPE_PERSONAL, &code) != 0);
+    CHECK(sc_make(&a, "one too many", "lunch", OCW_SEARCH_SCOPE_PERSONAL, &code) == 0 && code == OCW_ERR_SEARCH_LIMIT);
+
+    /* Signing in, its members are told each one's query. */
+    client b2;
+    CHECK(seam_open(&b2) == 0 && do_handshake(&b2) == 0 && do_auth(&b2, "bob", "pw-bob", &ub) == 0);
+    { uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+      CHECK(ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&b2, buf, w.len) == 0);
+      CHECK(read_type(&b2, OCW_MSG_SEARCH_CHANNEL_INFO, &hdr, &p) == 0);
+      ocw_search_channel_info si;
+      CHECK(ocw_decode_search_channel_info(&p, &si) == OCW_OK && si.channel_id == pub && si.creator_id == ua); }
+    client_close(&b2);
+    client_close(&b);
+    client_close(&a);
+    own_end(&own);
+}
+
 /* The web widget (WEB-WIDGET.md): one request as a site's page sends it,
  * from `source`; its status, and the whole response in `resp`. */
 #define WG_SITE "https://shop.test"
@@ -12130,6 +12321,7 @@ int run_netloop_tests(void) {
         test_agent_vertical();
         test_mcp_off();
         test_mcp_wire();
+        test_search_channels();
         test_widget_off();
         test_widget_wire();
         test_scim_off();

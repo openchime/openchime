@@ -44,6 +44,12 @@ void ocd_migrate_functions(sqlite3 *db);
  * registers ocd_migrate_functions. */
 int ocd_migrate(sqlite3 *db, const ocd_migration *set, int n, char **errmsg);
 
+/* A migration that rebuilds a table -- makes it anew, copies it, drops the old
+ * one and renames the new -- begins with this and the table's name on its
+ * line: foreign keys are off while it runs, and every reference to that table
+ * is checked before it commits. */
+#define OCD_MIGRATE_REBUILD "-- rebuilds "
+
 /* Returned by ocd_migrate_default for a database whose schema version is above
  * the newest migration this daemon has: written by a newer daemon, so refused
  * rather than run on. Not an SQLite result code. */

@@ -46,6 +46,8 @@ uint8_t  ocg_search_top_kind(void);
 void     ocg_search_top_kind_set(uint8_t kind);
 void     ocg_search_top_scope_set(uint64_t scope);
 ocg_rectf ocg_search_srch_widen(void);
+/* "Save as channel" (0, public scope) and "Save for me" (1, personal). */
+ocg_rectf ocg_search_srch_save(int k);
 const ocg_rectf *ocg_search_sf_r(void);             /* OCG_SF_N of them */
 int  ocg_search_sf_focus(void);
 void ocg_search_sf_focus_set(int i);
