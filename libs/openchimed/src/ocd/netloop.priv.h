@@ -1125,6 +1125,8 @@ void ocd_nl_result_member_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
 void ocd_nl_result_message_moved(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_move_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_muted_users(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_search_excluded(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_frame_set_search_exclude(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 void ocd_nl_result_notice(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_notify_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_notify_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

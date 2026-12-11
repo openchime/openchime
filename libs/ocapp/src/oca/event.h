@@ -226,6 +226,7 @@ enum {
     OCA_EV_SCHEDULE,        /* a SCHEDULE frame: the recurring allowed-hours schedule (REQ-136) */
     OCA_EV_ALERT_PREFS,     /* an ALERT_PREFS frame: my keywords + priority people (REQ-135) */
     OCA_EV_MUTED_USERS,     /* a MUTED_USERS frame: everyone I have muted, in `ids`/`n_ids` */
+    OCA_EV_SEARCH_EXCLUDED, /* a SEARCH_EXCLUDED frame: what I leave out of search, in `ids`/`n_ids` */
     OCA_EV_BLOCKS,          /* a BLOCKS frame: whom I block (`ids`/`n_ids`), my DM privacy in `status` */
     OCA_EV_BLOCK_LIST,      /* a BLOCK_LIST: per block, blocker, blocked and since, three to an entry in `ids` */
     OCA_EV_THREAD_SUMMARY,  /* one aggregated thread (REQ-062): a list entry AND the push */
@@ -686,6 +687,7 @@ enum {
     OCA_CMD_SET_KEYWORDS,    /* replace my keyword list (REQ-135), carried in cmd->list */
     OCA_CMD_SET_PRIORITY,    /* replace my priority-people list (REQ-135) */
     OCA_CMD_SET_USER_MUTE,   /* mute or unmute one person, for me (mute_user_id, op) */
+    OCA_CMD_SET_SEARCH_EXCLUDE, /* leave channel_id out of my search (op 1) or put it back */
     OCA_CMD_SET_BLOCK,       /* block or unblock one person (block_user_id, op) */
     OCA_CMD_SET_DM_PRIVACY,  /* who may start a new DM with me (op) */
     OCA_CMD_LIST_BLOCKS,     /* owner/admin: every block in the workspace */

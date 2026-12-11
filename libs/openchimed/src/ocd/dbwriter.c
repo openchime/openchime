@@ -281,6 +281,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->dest_members);
     free(r->usage);
     free(r->mu_ids);
+    free(r->se_ids);
     free(r->bl_ids);
     free(r->blk_entries);
     free(r->alert_rows);
@@ -836,6 +837,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_SET_KEYWORDS)    return ocd_dbw_process_set_keywords(w->db, j);
     if (j->type == OCD_JOB_SET_PRIORITY)    return ocd_dbw_process_set_priority(w->db, j);
     if (j->type == OCD_JOB_SET_USER_MUTE)   return ocd_dbw_process_set_user_mute(w->db, j);
+    if (j->type == OCD_JOB_SET_SEARCH_EXCLUDE) return ocd_dbw_process_set_search_exclude(w->db, j);
     if (j->type == OCD_JOB_SET_BLOCK)       return ocd_dbw_process_set_block(w->db, j);
     if (j->type == OCD_JOB_SET_DM_PRIVACY)  return ocd_dbw_process_set_dm_privacy(w->db, j);
     if (j->type == OCD_JOB_SET_SNOOZE)      return ocd_dbw_process_set_snooze(w->db, j);

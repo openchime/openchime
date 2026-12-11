@@ -25,6 +25,8 @@ int ocg_search_n_searchrows(void);
 /* Webhook-overlay row hit-boxes (row -> webhook id, for delete). */
 /* Per-row action buttons: enable/disable, rotate, delete. */
 ocg_rectf ocg_search_srch_more_btn(void);
+ocg_rectf ocg_search_excluded_btn(void);              /* "N conversations left out of search" */
+void      ocg_search_excluded_open(ocg_window *hwnd);   /* the list, to put them back */
 /* The order search results come in (OC_SEARCH_*), chosen in the search pane and
  * kept for the next search; the three choices' hit-boxes, as drawn. */
 uint8_t ocg_search_sort(void);

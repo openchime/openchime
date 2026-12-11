@@ -633,7 +633,9 @@ where one exists.
 - **REQ-081.** Search has accepted **structured operators** that scope a query —
   at minimum `from:<user>`, `in:<channel>`, `has:<file|link|image|video>`, and a date
   range (`before:`/`after:`/`on:`) — combined with free-text terms, all still
-  bounded to history the searcher may read (REQ-031).
+  bounded to history the searcher may read (REQ-031). A person has been able to
+  leave conversations out of their own search, on every device of theirs; naming
+  one with `in:`, or searching within it, has still searched it.
 
 ---
 

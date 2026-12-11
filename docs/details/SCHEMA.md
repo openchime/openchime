@@ -2618,3 +2618,21 @@ row whose instant has passed and sends each affected person their
 `NOTIFY_PREFS`, which reports a passed instant as unmuted, and by the push
 collector, which treats a muted row whose instant has passed as unmuted even
 before the sweep has run. Every row before this reads `0`.
+
+## 3cg. Migration 0094 — conversations left out of search (REQ-081)
+
+```sql
+CREATE TABLE search_excluded (
+  user_id       INTEGER NOT NULL REFERENCES users(id),
+  channel_id    INTEGER NOT NULL REFERENCES channels(id),
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (user_id, channel_id)
+);
+```
+
+A conversation a person leaves out of their own search. *Written* by
+`SET_SEARCH_EXCLUDE` ([PROTOCOL.md](./PROTOCOL.md)): a row added for a conversation they can read,
+at most 256 a person, or removed. *Kept* when they leave the channel, so it holds
+again if they rejoin. *Read* by every search of theirs, which leaves these
+conversations out unless the search names one with `in:` or is scoped to it, and
+sent to them as `SEARCH_EXCLUDED`.

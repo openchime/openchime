@@ -2023,6 +2023,11 @@ int oca_model_is_priority(const oca_model *m, uint64_t user_id) {
     return 0;
 }
 
+int oca_model_search_excluded(const oca_model *m, uint64_t channel_id) {
+    for (uint16_t i = 0; m && i < m->n_search_excluded; i++) if (m->search_excluded[i] == channel_id) return 1;
+    return 0;
+}
+
 int oca_model_is_muted_user(const oca_model *m, uint64_t user_id) {
     if (!m || !user_id) return 0;
     for (uint16_t i = 0; i < m->n_muted_users; i++)
@@ -2668,6 +2673,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         for (size_t i = 0; i < n; i++) m->muted_users[i] = e->ids[i];
         m->n_muted_users = (uint16_t)n;
         m->muted_seq++;
+        break;
+    }
+    case OCA_EV_SEARCH_EXCLUDED: {
+        size_t n = e->n_ids < OCW_MAX_SEARCH_EXCLUDED ? e->n_ids : OCW_MAX_SEARCH_EXCLUDED;
+        for (size_t i = 0; i < n; i++) m->search_excluded[i] = e->ids[i];
+        m->n_search_excluded = (uint16_t)n;
         break;
     }
     case OCA_EV_BLOCKS: {

@@ -1771,6 +1771,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (mm && x > OCG_RAIL_W + OCG_SIDEBAR_W) {
             for (int k = 0; mm->search_open && k < OCG_SF_AFTER; k++)   /* the filters panel */
                 if (ocg_draw_in_rect(ocg_search_sf_r()[k], x, y)) { ocg_search_sf_activate(hwnd, k); return 1; }
+            if (mm->search_open && ocg_draw_in_rect(ocg_search_excluded_btn(), x, y)) {
+                ocg_search_excluded_open(hwnd);
+                return 1;
+            }
             if (mm->search_open && ocg_draw_in_rect(ocg_search_srch_more_btn(), x, y)) {
                 /* The next page continues from the last hit shown, in the order
                  * the hits are in (the core keeps the cursor). */

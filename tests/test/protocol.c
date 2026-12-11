@@ -1710,8 +1710,29 @@ static void test_sync_frames(void) {
 
 /* A test harness's clock (55): the token and the advance cross intact, the
  * answer carries the token back, and a frame cut short is refused. */
+/* Search exclusions (56): one set and the list, and a list too long refused. */
+static void test_search_exclude_frames(void) {
+    ocw_wbuf w; ocw_header h; ocw_rbuf p;
+    static uint8_t buf[OCW_MAX_FRAME_SIZE];
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_search_exclude in = { 77, 1 }, out = { 0, 0 };
+    CHECK(ocw_encode_set_search_exclude(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &p) == OCW_OK && h.msg_type == OCW_MSG_SET_SEARCH_EXCLUDE);
+    CHECK(ocw_decode_set_search_exclude(&p, &out) == OCW_OK && out.channel_id == 77 && out.on == 1);
+    static const uint64_t ids[3] = { 3, 9, 12 };
+    ocw_search_excluded se = { 3, ids };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_search_excluded(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &p) == OCW_OK && h.msg_type == OCW_MSG_SEARCH_EXCLUDED);
+    uint64_t got[OCW_MAX_SEARCH_EXCLUDED]; uint16_t n = 0;
+    CHECK(ocw_decode_search_excluded(&p, got, &n) == OCW_OK && n == 3 && got[0] == 3 && got[2] == 12);
+    ocw_search_excluded big = { (uint16_t)(OCW_MAX_SEARCH_EXCLUDED + 1), ids };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_search_excluded(&w, OCW_PROTOCOL_VERSION, &big) == OCW_E_OVERFLOW);
+}
+
 static void test_clock_advance_frames(void) {
-    CHECK(OCW_PROTOCOL_VERSION == 55);
+    CHECK(OCW_PROTOCOL_VERSION >= 55);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3960,6 +3981,7 @@ int run_protocol_tests(void) {
     test_search_frames();
     test_sync_frames();
     test_clock_advance_frames();
+    test_search_exclude_frames();
     test_presence_frames();
     test_attachment_frames();
     test_file_frames();

@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 55** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 56** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 56 added `SET_SEARCH_EXCLUDE` and `SEARCH_EXCLUDED`, the conversations a person
+> leaves out of their search. Version
 > 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
 > made `SYNC` wait for the work done off the writer too, both answered only by
 > a daemon with its test hooks on (§5.16s). Version
@@ -2287,7 +2289,8 @@ identity — there is nothing an add/remove pair could name. **`ALERT_PREFS`
 (S → C), `0x00D0`** `{ n_terms: u8, terms…, n_people: u8, people… }` returns both.
 
 *One request, all of it.* `LIST_NOTIFY_PREFS` answers with `NOTIFY_PREFS`, then
-`SNOOZE`, `SCHEDULE`, `ALERT_PREFS` and `MUTED_USERS`, in that order — so a client
+`SNOOZE`, `SCHEDULE`, `ALERT_PREFS`, `MUTED_USERS`, `BLOCKS` and (since version 56)
+`SEARCH_EXCLUDED`, in that order — so a client
 never has to assemble its notification settings from five round trips or decide
 what to show while half of them are outstanding. Both clients ask for it as soon
 as they are signed in.
@@ -2308,6 +2311,16 @@ The muted person is sent nothing and sees no change. **`MUTED_USERS` (S → C),
 and in the `LIST_NOTIFY_PREFS` answer. A client shows a muted person's messages,
 and their rows in a who-reacted list (`REACTIONS`, which still names them),
 folded to one line until revealed, one at a time, on that device alone.
+
+**`SET_SEARCH_EXCLUDE` (C → S), `0x0161`** `{ channel_id: u64, on: u8 }` (since
+version 56) — leave a conversation out of my search (`on` 1), or put it back
+(REQ-081). Only one I can read is left out, at most `OCW_MAX_SEARCH_EXCLUDED`
+(256); anything else changes nothing. Leaving a channel keeps it left out, so it
+holds again on rejoining. A search leaves these conversations out unless it
+names one with `in:` or is scoped to it with `channel_id`.
+**`SEARCH_EXCLUDED` (S → C), `0x0162`** `{ count: u16, count × u64 }` — every
+conversation I leave out: answering `SET_SEARCH_EXCLUDE`, to every connection of
+mine, and in the `LIST_NOTIFY_PREFS` answer.
 
 *Why separate frames.* `NOTIFY_PREFS` ends in a repeated list, so anything added
 to its fixed part shifts every entry after the first — the repeated-list trap that
@@ -4500,6 +4513,8 @@ message type takes a value this table does not hold.
 | `0x015D` | `SYNC_DONE` | S → C | everything sent before it is done (§5.16s) |
 | `0x015E` | `CLOCK_ADVANCE` | C → S | a test harness's clock step, test hooks only (§5.16s) |
 | `0x015F` | `CLOCK_ADVANCE_DONE` | S → C | the step taken and everything it started done (§5.16s) |
+| `0x0161` | `SET_SEARCH_EXCLUDE` | C → S | leave a conversation out of my search, or put it back (REQ-081) |
+| `0x0162` | `SEARCH_EXCLUDED` | S → C | to my connections: what I leave out of search, on change and with `LIST_NOTIFY_PREFS` |
 
 ## 10. Connection state machine
 

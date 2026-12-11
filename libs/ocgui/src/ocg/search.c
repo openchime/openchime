@@ -16,6 +16,49 @@ static ocg_searchrows g_searchrows[128];
 static int g_n_searchrows;
 
 static ocg_rectf g_srch_more_btn;   /* next page of search results */
+static ocg_rectf g_srch_excl_btn;   /* "N conversations left out of search" (REQ-081) */
+
+/* How many are left out, said after the results, where it opens the list to put
+ * them back. Its height, or 0 when none are. */
+static float excluded_line(ocg_gfx *rt, const oca_model *m, float x, float y, float right) {
+    g_srch_excl_btn = ocg_draw_rf(0, 0, 0, 0);
+    if (!m->n_search_excluded) return 0;
+    char line[96];
+    snprintf(line, sizeof line, m->n_search_excluded == 1 ? "1 conversation left out of search"
+                                                         : "%u conversations left out of search",
+             (unsigned)m->n_search_excluded);
+    float w = ocg_draw_text_width(line, ocg_draw_meta()) + 4;
+    if (x + w > right) w = right - x;
+    g_srch_excl_btn = ocg_draw_rf(x, y, x + w, y + 22);
+    ocg_draw_text(rt, line, ocg_draw_meta(), g_srch_excl_btn, OCG_COL_ACCENT);
+    ocg_draw_control("search.excluded", line, g_srch_excl_btn);
+    return 28;
+}
+
+ocg_rectf ocg_search_excluded_btn(void) { return g_srch_excl_btn; }
+
+/* The conversations left out, each ticked; unticking one and OK puts it back. */
+void ocg_search_excluded_open(ocg_window *hwnd) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !m->n_search_excluded || !ocg_ui_client()) return;
+    static char labels[OCG_FORM_MAX_FIELDS][96];
+    uint64_t ids[OCG_FORM_MAX_FIELDS];
+    ocg_text_field f[OCG_FORM_MAX_FIELDS];
+    memset(f, 0, sizeof f);
+    int n = 0;
+    for (uint16_t i = 0; i < m->n_search_excluded && n < OCG_FORM_MAX_FIELDS; i++) {
+        const oca_channel *c = oca_model_channel((oca_model *)m, m->search_excluded[i]);
+        if (c) ocg_ui_channel_label(m, c, labels[n], sizeof labels[n]);
+        else   snprintf(labels[n], sizeof labels[n], "A conversation you have left");
+        ids[n] = m->search_excluded[i];
+        f[n].kind = OCG_FF_CHECK; f[n].label = labels[n]; f[n].hint = "Left out of search";
+        snprintf(f[n].value, sizeof f[n].value, "1");
+        n++;
+    }
+    if (!ocg_modal_form_dialog(hwnd, "Left out of search", f, n)) return;
+    for (int k = 0; k < n; k++)
+        if (f[k].value[0] != '1') oca_client_set_search_exclude(ocg_ui_client(), ids[k], 0);
+}
 
 static uint8_t g_sort;
 
@@ -393,14 +436,19 @@ void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         }
     }
 
-    if (m->n_search == 0) { g_srch_max = g_srch_scroll = 0; return; }
+    if (m->n_search == 0) {
+        g_srch_max = g_srch_scroll = 0;
+        excluded_line(rt, m, body.left + 20, body.top + 6, body.right - 16);   /* why it may be empty */
+        return;
+    }
 
     float rowh = OCG_UIS(54);
     float visible = body.bottom - body.top;
     /* The "Load more" button is CONTENT, so its height belongs in the total: without
      * it the scroll stopped at the last row and the button sat permanently just past
      * the fold — drawn, and unreachable. */
-    float total = (float)m->n_search * rowh + 12 + (m->search_truncated ? 42.0f : 0.0f);
+    float total = (float)m->n_search * rowh + 12 + (m->search_truncated ? 42.0f : 0.0f) +
+                  (m->n_search_excluded ? 28.0f : 0.0f);
     g_srch_max = total > visible ? total - visible : 0;
     if (g_srch_scroll > g_srch_max) g_srch_scroll = g_srch_max;
     if (g_srch_scroll < 0) g_srch_scroll = 0;
@@ -472,6 +520,7 @@ void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_control("search.more", "Load more results", b);   /* as a control (REQ-290) */
         y += bh + 12;
     }
+    if (y < body.bottom) y += excluded_line(rt, m, body.left + 20, y + 4, body.right - 16);
     if (g_srch_max > 0.5f) {
         float track_h = visible - 8, thumb_h = visible / total * track_h;
         if (thumb_h < 30) thumb_h = 30;

@@ -765,6 +765,11 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         break;
     case 1:  oca_client_join_channel(ocg_ui_client(), cid); break;
     case 2:  oca_client_mark_read(ocg_ui_client(), cid); break;
+    case 77: {   /* out of my search, or back in (REQ-081) */
+        int out = !oca_model_search_excluded(m, cid);
+        oca_client_set_search_exclude(ocg_ui_client(), cid, out);
+        ocg_feedback_confirm(out ? "Left out of your search. Search with in: to look here." : "Back in your search.");
+        break; }
     case 3:  oca_client_leave_channel(ocg_ui_client(), cid); break;
     case 4:  ocg_ui_close_overlays(); oca_client_webhooks(ocg_ui_client(), cid); break;
     case 5: {

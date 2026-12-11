@@ -366,6 +366,53 @@ static void fill_muted_users(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
     r->mu_have = 1;
 }
 
+/* The conversations `uid` leaves out of their search (REQ-081), as
+ * SEARCH_EXCLUDED carries them: read with the alert preferences at sign-in, as
+ * the muted people are. */
+static void fill_search_excluded(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    r->se_ids = calloc(OCW_MAX_SEARCH_EXCLUDED, sizeof *r->se_ids);
+    if (!r->se_ids) return;
+    sqlite3_prepare_v2(db, "SELECT channel_id FROM search_excluded WHERE user_id=? ORDER BY channel_id;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+    while (r->se_n < OCW_MAX_SEARCH_EXCLUDED && sqlite3_step(st) == SQLITE_ROW)
+        r->se_ids[r->se_n++] = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    r->se_have = 1;
+}
+
+/* Leave a conversation out of the asker's search, or put it back
+ * (SET_SEARCH_EXCLUDE): one they can read, at most OCW_MAX_SEARCH_EXCLUDED.
+ * Anything else changes nothing. Answered with the whole list, to every
+ * connection of theirs. */
+ocd_dbres *ocd_dbw_process_set_search_exclude(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_SEARCH_EXCLUDED;
+    r->user_id = j->user_id;
+    sqlite3_stmt *st = NULL;
+    if (j->mute_on && j->channel_id && ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) {
+        sqlite3_prepare_v2(db,
+            "INSERT OR IGNORE INTO search_excluded(user_id, channel_id, created_at_ms) "
+            "SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM search_excluded WHERE user_id=?1) < ?4;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+        sqlite3_bind_int(st, 4, (int)OCW_MAX_SEARCH_EXCLUDED);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    } else if (!j->mute_on && j->channel_id) {
+        sqlite3_prepare_v2(db, "DELETE FROM search_excluded WHERE user_id=?1 AND channel_id=?2;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    fill_search_excluded(db, j->user_id, r);
+    return r;
+}
+
 /* Mute or unmute one person, for the asker alone (SET_USER_MUTE). Muting
  * yourself, the workspace's own sender or nobody is refused by doing nothing;
  * the muted person is told nothing. Answered with the whole list, to every
@@ -421,6 +468,7 @@ static void fill_alert_prefs(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
         r->al_people[r->al_n_people++] = (uint64_t)sqlite3_column_int64(st, 0);
     sqlite3_finalize(st);
     fill_muted_users(db, uid, r);
+    fill_search_excluded(db, uid, r);   /* the conversations left out of their search */
     ocd_dbw_fill_blocks(db, uid, r);   /* whom I block, and who may start a DM with me */
 }
 

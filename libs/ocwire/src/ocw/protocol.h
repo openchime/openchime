@@ -282,8 +282,12 @@
  * whose time has come and wakes every timed wait, and answers once everything
  * that started is done. SYNC, in the harness build, also waits for the work
  * done off the writer. Only with the test hooks enabled, and only in the
- * harness and test builds. New frames, and SYNC's answer comes later. */
-#define OCW_PROTOCOL_VERSION 55u
+ * harness and test builds. New frames, and SYNC's answer comes later.
+ *
+ * 56: SET_SEARCH_EXCLUDE and SEARCH_EXCLUDED (0x0161, 0x0162): conversations a
+ * person leaves out of their search, kept on the daemon and told to all their
+ * connections. New frames. */
+#define OCW_PROTOCOL_VERSION 56u
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -776,6 +780,9 @@ typedef enum {
      * test hooks on, once what the advance brought due is done. */
     OCW_MSG_CLOCK_ADVANCE           = 0x015E, /* C->S, a token and the ms to move */
     OCW_MSG_CLOCK_ADVANCE_DONE      = 0x015F, /* S->C, the same token */
+    /* Conversations left out of my search (REQ-081), mine alone, on every device. */
+    OCW_MSG_SET_SEARCH_EXCLUDE      = 0x0161, /* C->S, leave one out, or put it back */
+    OCW_MSG_SEARCH_EXCLUDED         = 0x0162, /* S->C, to my connections: all I left out, at sign-in and on change */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -2653,6 +2660,15 @@ ocw_result ocw_decode_set_user_mute(ocw_rbuf *r, ocw_set_user_mute *m);
 ocw_result ocw_encode_muted_users(ocw_wbuf *w, uint16_t version, const ocw_muted_users *m);
 /* Into `ids`, which holds OCW_MAX_MUTED_USERS; a frame with more is refused. */
 ocw_result ocw_decode_muted_users(ocw_rbuf *r, uint64_t *ids, uint16_t *out_n);
+/* Search exclusions (REQ-081): SET_SEARCH_EXCLUDE, and the whole list. */
+#define OCW_MAX_SEARCH_EXCLUDED 256u
+typedef struct { uint64_t channel_id; uint8_t on; } ocw_set_search_exclude;
+typedef struct { uint16_t count; const uint64_t *ids; } ocw_search_excluded;
+ocw_result ocw_encode_set_search_exclude(ocw_wbuf *w, uint16_t version, const ocw_set_search_exclude *m);
+ocw_result ocw_decode_set_search_exclude(ocw_rbuf *r, ocw_set_search_exclude *m);
+ocw_result ocw_encode_search_excluded(ocw_wbuf *w, uint16_t version, const ocw_search_excluded *m);
+/* Into `ids`, which holds OCW_MAX_SEARCH_EXCLUDED; a frame with more is refused. */
+ocw_result ocw_decode_search_excluded(ocw_rbuf *r, uint64_t *ids, uint16_t *out_n);
 ocw_result ocw_encode_set_block(ocw_wbuf *w, uint16_t version, const ocw_set_block *m);
 ocw_result ocw_decode_set_block(ocw_rbuf *r, ocw_set_block *m);
 ocw_result ocw_encode_blocks(ocw_wbuf *w, uint16_t version, const ocw_blocks *m);

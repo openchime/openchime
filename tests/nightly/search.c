@@ -443,6 +443,48 @@ static void test_field_app(void) {
     room_close(&r);
 }
 
+/* search_exclude_app:
+ * - A conversation can be left out of your search, on every device; in: still searches it. (All clients)
+ */
+static void test_search_exclude_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info al;
+    CHECK(ch_create(&r.bob, "alerts", 1, &al) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, al.channel_id, NULL) == 0);
+    uint64_t z = post(&r, &r.bob, al.channel_id, "zebra outage paged");
+    CHECK(z != 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char rid[64];
+        snprintf(rid, sizeof rid, "search.result.%llu", (unsigned long long)z);
+        /* Left out, from its menu. */
+        CHECK(open_conv(c, 1) == 0 && conv_menu(c, al.channel_id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.77", NULL, 0) && ui_shows(c, "Exclude from search"));
+        CHECK(ui_click_id(c, "menu.77") == 0 && ui_sync(c) == 0);
+        char q[160];
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM search_excluded WHERE channel_id=%llu", (unsigned long long)al.channel_id);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        /* Searching everywhere: nothing, and why. */
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "zebra") == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "search.excluded", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, ui_shows(c, "1 conversation left out of search") && !ui_tree_has(c, rid, NULL, 0));
+        CHECK(ui_check(c, "search", "left_out", &UI_DEFAULT) == 0);
+        /* Put back from that list: found. */
+        CHECK(ui_click_id(c, "search.excluded") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Left out of search") && ui_tree_has(c, "form.0", NULL, 0));
+        CHECK(ui_click_id(c, "form.0") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, q) == 0);
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_click_id(c, "rail.later") == 0 && search_for(c, "zebra") == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, rid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, ui_tree_has(c, rid, NULL, 0) && !ui_tree_has(c, "search.excluded", NULL, 0));
+    }
+    room_close(&r);
+}
+
 /* panel_app:
  * - Search has a filter panel, "More" for the next page, and three sort buttons that rerun it. (Desktop)
  * - Filters write their operator into the query and search again; too long says "That filter does not fit the search. Shorten the words first." (Desktop)
@@ -540,5 +582,6 @@ int run_search_tests(void) {
     FLOW(snippets);
     FLOW(field_app);
     FLOW(panel_app);
+    FLOW(search_exclude_app);
     return failures;
 }

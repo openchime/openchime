@@ -2017,6 +2017,14 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             oca_ev *e = oca_ev_new(OCA_EV_MUTED_USERS);
             if (e) { e->ids = ids; e->n_ids = n; oca_queue_push(to_ui, e); }
             else free(ids);
+        } else if (hdr.msg_type == OCW_MSG_SEARCH_EXCLUDED) {
+            uint64_t *ids = calloc(OCW_MAX_SEARCH_EXCLUDED, sizeof *ids);
+            uint16_t n = 0;
+            if (!ids) return -1;
+            if (ocw_decode_search_excluded(&p, ids, &n) != OCW_OK) { free(ids); return -1; }
+            oca_ev *e = oca_ev_new(OCA_EV_SEARCH_EXCLUDED);
+            if (e) { e->ids = ids; e->n_ids = n; oca_queue_push(to_ui, e); }
+            else free(ids);
         } else if (hdr.msg_type == OCW_MSG_BLOCKS) {
             uint64_t *ids = calloc(OCW_MAX_BLOCKS, sizeof *ids);
             uint16_t n = 0; uint8_t priv = 0;
@@ -4569,6 +4577,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_priority sp = { c->n_pri_people, c->pri_people };
             if (ocw_encode_set_priority(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_SEARCH_EXCLUDE) {
+            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_search_exclude se = { c->channel_id, c->op };
+            if (ocw_encode_set_search_exclude(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SET_USER_MUTE) {

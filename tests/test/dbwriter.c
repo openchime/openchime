@@ -4892,6 +4892,64 @@ static ocd_dbres *search_f(ocd_dbwriter *w, uint64_t uid, const char *text,
     return wait_result(w);
 }
 
+/* A conversation left out of search (REQ-081): gone from a plain search, there
+ * with in: or the scope, the searcher's alone, back once included; the list
+ * comes with every change. */
+static ocd_dbres *search_exclude(ocd_dbwriter *w, uint64_t uid, uint64_t ch, int on) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_SEARCH_EXCLUDE, 160);
+    j->user_id = uid; j->channel_id = ch; j->mute_on = (uint8_t)on;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_search_excluded(void) {
+    const char *path = tdb("searchx.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "sx-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "sx-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob);
+    uint8_t idem[OCD_IDEM_LEN];
+    memset(idem, 0xD1, sizeof idem);
+    CHECK(send_msg(w, bob, idem, "zebra crossing alert"));
+    ocd_dbres *r = search_f(w, alice, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);
+    ocd_dbres_free(r);
+    r = search_exclude(w, alice, OCD_DEFAULT_CHANNEL, 1);
+    CHECK(r && r->type == OCD_RES_SEARCH_EXCLUDED && r->se_have && r->se_n == 1 && r->se_ids[0] == OCD_DEFAULT_CHANNEL);
+    ocd_dbres_free(r);
+    r = search_f(w, alice, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 0);                                         /* left out */
+    ocd_dbres_free(r);
+    r = search_f(w, alice, "zebra", NULL, "general", 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);                                         /* named with in: */
+    ocd_dbres_free(r);
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_SEARCH, 161);
+        j->user_id = alice; j->search_limit = 50; j->sq_channel = OCD_DEFAULT_CHANNEL;
+        ocd_job_set_body(j, "zebra", 5);
+        ocd_dbwriter_submit(w, j);
+        r = wait_result(w);
+        CHECK(r && r->n_search == 1);                                     /* scoped to it */
+        ocd_dbres_free(r);
+    }
+    r = search_f(w, bob, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);                                         /* hers alone */
+    ocd_dbres_free(r);
+    r = search_exclude(w, alice, OCD_DEFAULT_CHANNEL, 0);
+    CHECK(r && r->type == OCD_RES_SEARCH_EXCLUDED && r->se_have && r->se_n == 0);
+    ocd_dbres_free(r);
+    r = search_f(w, alice, "zebra", NULL, NULL, 0, 0, 0, 0, 50);
+    CHECK(r && r->n_search == 1);                                         /* back */
+    ocd_dbres_free(r);
+    r = search_exclude(w, alice, 999999, 1);                              /* no such conversation */
+    CHECK(r && r->type == OCD_RES_SEARCH_EXCLUDED && r->se_n == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_search_filters_and_paging(void) {
     const char *path = tdb("searchf.db");
     cleanup_db(path);
@@ -14733,6 +14791,7 @@ int run_dbwriter_tests(void) {
     test_badge_matches_evaluator();
     test_search();
     test_search_filters_and_paging();
+    test_search_excluded();
     test_edit_windows();
     test_broadcast_rules();
     test_broadcast_stored();

@@ -858,6 +858,11 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
      * not a search: it needs text or a filter, as before. */
     if (j->sq_channel)
         k += snprintf(sql + k, sizeof sql - (size_t)k, " AND m.channel_id = ?10 ");
+    /* What the searcher leaves out (REQ-081), unless the search names the
+     * conversation: `in:` it, or scoped to it, always searches it. */
+    if (!(j->sq_in && j->sq_in[0]) && !j->sq_channel)
+        k += snprintf(sql + k, sizeof sql - (size_t)k,
+                      " AND m.channel_id NOT IN (SELECT se.channel_id FROM search_excluded se WHERE se.user_id=?2) ");
     if (j->sq_has & 0x01u)   /* file: any attachment */
         k += snprintf(sql + k, sizeof sql - (size_t)k,
                       " AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id) ");
@@ -947,6 +952,7 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
             "   AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members cm "
             "        WHERE cm.channel_id=m.channel_id AND cm.user_id=?2)) "
             "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id) "
+            "   AND m.channel_id NOT IN (SELECT se.channel_id FROM search_excluded se WHERE se.user_id=?2) "
             " ORDER BY m.id DESC LIMIT ?3;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_text(st, 1, fts, -1, SQLITE_STATIC);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);

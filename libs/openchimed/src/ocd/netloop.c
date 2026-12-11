@@ -1029,6 +1029,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_SET_SEARCH_EXCLUDE) {
+            int rc = ocd_nl_frame_set_search_exclude(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SET_USER_MUTE) {
             int rc = ocd_nl_frame_set_user_mute(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1714,6 +1719,9 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_MUTED_USERS:
         ocd_nl_result_muted_users(ep, conns, dbw, r);
+        break;
+    case OCD_RES_SEARCH_EXCLUDED:
+        ocd_nl_result_search_excluded(ep, conns, dbw, r);
         break;
     case OCD_RES_BLOCKS:
         ocd_nl_result_blocks(ep, conns, dbw, r);

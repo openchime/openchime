@@ -2098,6 +2098,17 @@ static const char MIGRATION_0093[] =
      * of `muted` stays as it was. */
     "ALTER TABLE notification_prefs ADD COLUMN muted_until_ms INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0094[] =
+    /* Conversations a person leaves out of their search (REQ-081): theirs
+     * alone, kept here so every device of theirs searches the same. Leaving a
+     * channel keeps the row, so it holds again on rejoining. */
+    "CREATE TABLE search_excluded ("
+    "  user_id       INTEGER NOT NULL REFERENCES users(id),"
+    "  channel_id    INTEGER NOT NULL REFERENCES channels(id),"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (user_id, channel_id)"
+    ");";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2192,6 +2203,7 @@ const ocd_migration ocd_migrations[] = {
     { 91, MIGRATION_0091 },
     { 92, MIGRATION_0092 },
     { 93, MIGRATION_0093 },
+    { 94, MIGRATION_0094 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

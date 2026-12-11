@@ -2284,6 +2284,7 @@ Each behaviour is marked with where it applies:
 - Every client parses search the same way. *(All clients)* — not asserted: One parser (libs/octext, searchq) is linked by every client and the daemon, and the unit suite tests it; the terminal client is not in the nightly yet to show the second.
 - after: and before: dates mean local midnight. *(All clients)* — `search/panel_app`
 - Search covers the current conversation unless in: is typed. *(All clients)* — `search/field_app`
+- A conversation can be left out of your search, on every device; in: still searches it. *(All clients)* — `search/search_exclude_app`
 - An empty search does nothing. *(All clients)* — `search/field_app`
 - The search field says "Search #name", "Search <names>", "Search messages", "Search files" or "Search people", by where you are. *(All clients)* — `search/field_app`
 

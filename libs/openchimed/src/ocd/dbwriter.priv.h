@@ -377,6 +377,7 @@ ocd_dbres *ocd_dbw_process_set_status(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_thread_follow(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_tz_offset(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_user_mute(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_set_search_exclude(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_webhook_state(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_setup_invite(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j);

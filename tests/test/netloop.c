@@ -6406,6 +6406,9 @@ static void read_notify_tail(client *c) {
     CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_BLOCKS);
     { uint64_t ids[OCW_MAX_BLOCKS]; uint16_t n = 0; uint8_t priv = 0;
       CHECK(ocw_decode_blocks(&p, &priv, ids, &n) == OCW_OK); }
+    CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SEARCH_EXCLUDED);   /* 56 */
+    { uint64_t ids[OCW_MAX_SEARCH_EXCLUDED]; uint16_t n = 0;
+      CHECK(ocw_decode_search_excluded(&p, ids, &n) == OCW_OK); }
 }
 
 static void test_notify_prefs_vertical(void) {

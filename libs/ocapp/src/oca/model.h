@@ -773,6 +773,9 @@ typedef struct {
      * folded away until revealed, which is each frontend's own view state. */
     uint64_t  muted_users[OCW_MAX_MUTED_USERS];
     uint16_t  n_muted_users;
+    /* The conversations I leave out of my search (REQ-081), as the daemon holds them. */
+    uint64_t  search_excluded[OCW_MAX_SEARCH_EXCLUDED];
+    uint16_t  n_search_excluded;
     uint32_t  muted_seq;          /* moves with every change */
     /* Whom I block and who may start a DM with me (BLOCKS), as the daemon last
      * said; `blocks_seq` moves with every change. `block_list` is the
@@ -1521,6 +1524,8 @@ int oca_model_keyword_hit(const oca_model *m, const char *body, size_t len,
 int oca_model_is_priority(const oca_model *m, uint64_t user_id);
 /* Have I muted `user_id`? */
 int oca_model_is_muted_user(const oca_model *m, uint64_t user_id);
+/* Is this conversation left out of my search? (REQ-081) */
+int oca_model_search_excluded(const oca_model *m, uint64_t channel_id);
 /* Do I block `user_id`? */
 int oca_model_is_blocked(const oca_model *m, uint64_t user_id);
 

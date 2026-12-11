@@ -353,6 +353,9 @@ void oca_client_set_priority(oca_client *c, const uint64_t *people, uint8_t n);
 void oca_client_set_user_mute(oca_client *c, uint64_t user_id, int on);
 /* Block (`on`) or unblock one person, for me alone; never told to them. The
  * answer is the whole list (the model's `blocks`). */
+/* Leave a conversation out of my search, or put it back (REQ-081): answered
+ * with the whole list, to every device of mine. */
+void oca_client_set_search_exclude(oca_client *c, uint64_t channel_id, int on);
 void oca_client_set_block(oca_client *c, uint64_t user_id, int on);
 /* Who may start a new direct conversation with me: anyone (0) or nobody (1). */
 void oca_client_set_dm_privacy(oca_client *c, int nobody);

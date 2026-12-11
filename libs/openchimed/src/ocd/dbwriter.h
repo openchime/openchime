@@ -320,6 +320,10 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* SET_USER_MUTE: mute (mute_on 1) or unmute target_user_id for user_id
         * alone. Answered OCD_RES_MUTED_USERS to every connection of user_id. */
        OCD_JOB_SET_USER_MUTE = 154,
+       /* SET_SEARCH_EXCLUDE (REQ-081): channel_id left out of user_id's search
+        * (mute_on 1) or put back. Answered OCD_RES_SEARCH_EXCLUDED to every
+        * connection of user_id. */
+       OCD_JOB_SET_SEARCH_EXCLUDE = 289,
        /* Blocks and DM privacy. SET_BLOCK blocks (block_on 1) or unblocks
         * target_user_id for user_id; SET_DM_PRIVACY sets user_id's dm_privacy
         * (OCW_DM_PRIVACY_*). Both answered OCD_RES_BLOCKS to every connection of
@@ -1142,6 +1146,7 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_USAGE = 128, OCD_RES_USAGE_ERR = 129,
        /* Everyone user_id has muted (mu_ids), to every connection of theirs. */
        OCD_RES_MUTED_USERS = 130,
+       OCD_RES_SEARCH_EXCLUDED = 171,   /* se_ids: what user_id leaves out of search */
        /* Whom user_id blocks (bl_ids) and their dm_privacy (bl_privacy), to every
         * connection of theirs; the workspace's blocks (blk_entries) to an admin,
         * or why not (err_code). */
@@ -1857,6 +1862,11 @@ typedef struct ocd_dbres {
     uint64_t           *mu_ids;        /* heap */
     uint16_t            mu_n;
     uint8_t             mu_have;
+    /* OCD_RES_SEARCH_EXCLUDED, and with the alert preferences at sign-in: the
+     * conversations user_id leaves out of their search (REQ-081). */
+    uint64_t           *se_ids;        /* heap */
+    uint16_t            se_n;
+    uint8_t             se_have;
     /* OCD_RES_BLOCKS, and with the alert preferences: whom user_id blocks and who
      * may start a DM with them. `bl_have` once read, so an empty list is sent. */
     uint64_t           *bl_ids;        /* heap */

@@ -229,6 +229,20 @@ int ocd_nl_frame_set_user_mute(int ep, conn **conns, conn *c, ocd_dbwriter *dbw,
     return FRAME_NEXT;
 }
 
+int ocd_nl_frame_set_search_exclude(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_set_search_exclude se;
+    if (ocw_decode_set_search_exclude(&p, &se) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_SEARCH_EXCLUDE, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = se.channel_id;
+    j->mute_on = se.on ? 1 : 0;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
 int ocd_nl_frame_set_priority(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
@@ -344,6 +358,13 @@ void ocd_nl_result_notify_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         if (ocw_encode_blocks(&w, OCW_PROTOCOL_VERSION, &bl) == OCW_OK)
             ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len);
     }
+    if (r->se_have) {
+        /* And what they leave out of their search (REQ-081). */
+        ocw_search_excluded se = { r->se_n, r->se_ids };
+        ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        if (ocw_encode_search_excluded(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK)
+            ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len);
+    }
 }
 
 void ocd_nl_result_schedule(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
@@ -370,6 +391,16 @@ void ocd_nl_result_muted_users(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     ocw_muted_users mu = { r->mu_n, r->mu_ids };
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     if (ocw_encode_muted_users(&w, OCW_PROTOCOL_VERSION, &mu) == OCW_OK)
+        ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len);
+}
+
+void ocd_nl_result_search_excluded(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    /* To every connection of theirs: left out on one device, left out on all. */
+    ocw_search_excluded se = { r->se_n, r->se_ids };
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_search_excluded(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK)
         ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len);
 }
 

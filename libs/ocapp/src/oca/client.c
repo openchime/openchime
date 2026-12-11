@@ -1048,6 +1048,15 @@ void oca_client_set_user_mute(oca_client *c, uint64_t user_id, int on) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_set_search_exclude(oca_client *c, uint64_t channel_id, int on) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_SEARCH_EXCLUDE);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->op = (uint8_t)(on ? 1 : 0);
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_set_block(oca_client *c, uint64_t user_id, int on) {
     if (!c || !user_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_BLOCK);

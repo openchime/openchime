@@ -2106,6 +2106,35 @@ ocw_result ocw_decode_muted_users(ocw_rbuf *r, uint64_t *ids, uint16_t *out_n) {
     return r_done(r);
 }
 
+ocw_result ocw_encode_set_search_exclude(ocw_wbuf *w, uint16_t version, const ocw_set_search_exclude *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_SEARCH_EXCLUDE);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u8(w, m->on ? 1 : 0);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_set_search_exclude(ocw_rbuf *r, ocw_set_search_exclude *m) {
+    m->channel_id = ocw_r_u64(r);
+    m->on = ocw_r_u8(r);
+    return r_done(r);
+}
+
+ocw_result ocw_encode_search_excluded(ocw_wbuf *w, uint16_t version, const ocw_search_excluded *m) {
+    if (m->count > OCW_MAX_SEARCH_EXCLUDED) return OCW_E_OVERFLOW;
+    size_t off = frame_begin(w, version, OCW_MSG_SEARCH_EXCLUDED);
+    ocw_w_u16(w, m->count);
+    for (uint16_t i = 0; i < m->count; i++) ocw_w_u64(w, m->ids[i]);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_search_excluded(ocw_rbuf *r, uint64_t *ids, uint16_t *out_n) {
+    uint16_t n = ocw_r_u16(r);
+    if (n > OCW_MAX_SEARCH_EXCLUDED) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < n; i++) ids[i] = ocw_r_u64(r);
+    *out_n = n;
+    return r_done(r);
+}
+
 ocw_result ocw_encode_set_block(ocw_wbuf *w, uint16_t version, const ocw_set_block *m) {
     size_t off = frame_begin(w, version, OCW_MSG_SET_BLOCK);
     ocw_w_u64(w, m->blocked_id);
