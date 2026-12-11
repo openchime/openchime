@@ -4480,6 +4480,15 @@ void oca_sidebar_opts_encode(const oca_sidebar_opts *o, char *out, size_t cap) {
         size_t at5 = strlen(out);
         if (at5 + 12 < cap) snprintf(out + at5, cap - at5, ";fc:%u", (unsigned)o->folder_collapsed);
     }
+    /* The display options, ahead of the custom sections for the same reason:
+     * set, each says so; the Private channels section's sort, filter and
+     * collapse beside them. */
+    if (o->hide_muted || o->private_apart || o->mentions_first) {
+        size_t at4 = strlen(out);
+        if (at4 + 40 < cap)
+            snprintf(out + at4, cap - at4, ";ho:%u,%u,%u;p:%u,%u,%u", o->hide_muted, o->private_apart, o->mentions_first,
+                     o->sort[OCA_SB_PRIVATE], o->filter[OCA_SB_PRIVATE], o->collapsed[OCA_SB_PRIVATE]);
+    }
     /* Custom sections, one ";u:" run each: name|sort,filter,collapsed|ids.
      * Appended for the same reason as everything above — an older client parses the
      * prefix it knows and ignores this. */
@@ -4689,6 +4698,18 @@ void oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s) {
         o->unreads_only = (uint8_t)(ro && (!u0 || ro < u0) && atoi(ro + 4) ? 1 : 0);
         const char *fc = strstr(s, ";fc:");
         o->folder_collapsed = (uint16_t)(fc && (!u0 || fc < u0) ? strtoul(fc + 4, NULL, 10) & 0xFFFFu : 0);
+        /* The display options, and the Private channels section's own; none:
+         * all off, as for a string written before them. */
+        const char *ho = strstr(s, ";ho:"), *pp = strstr(s, ";p:");
+        unsigned hm = 0, pa = 0, mf = 0, ps = 0, pf = 0, pc = 0;
+        if (ho && (!u0 || ho < u0)) sscanf(ho, ";ho:%u,%u,%u", &hm, &pa, &mf);
+        if (pp && (!u0 || pp < u0)) sscanf(pp, ";p:%u,%u,%u", &ps, &pf, &pc);
+        o->hide_muted = (uint8_t)(hm ? 1 : 0);
+        o->private_apart = (uint8_t)(pa ? 1 : 0);
+        o->mentions_first = (uint8_t)(mf ? 1 : 0);
+        o->sort[OCA_SB_PRIVATE] = (uint8_t)(ps <= OCA_SB_SORT_UNREAD ? ps : 0);
+        o->filter[OCA_SB_PRIVATE] = (uint8_t)(pf <= OCA_SB_FILTER_ACTIVE ? pf : 0);
+        o->collapsed[OCA_SB_PRIVATE] = (uint8_t)(pc ? 1 : 0);
     }
     /* Custom sections. Parsed positionally within each ";u:" run; a malformed run is
      * skipped rather than aborting the whole setting, so one bad section cannot cost
@@ -5033,6 +5054,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
     int n_folders = oca_model_sidebar_folders(m, folders, (int)OCA_SB_FOLDER_MAX);
     for (int i = 0; i < n_folders; i++) order[n_order++] = OCA_SB_FOLDER_BASE + i;
     order[n_order++] = OCA_SB_CHANNELS;
+    if (o->private_apart) order[n_order++] = OCA_SB_PRIVATE;
     order[n_order++] = OCA_SB_DMS;
 
     for (int oi = 0; oi < n_order; oi++) {
@@ -5075,7 +5097,13 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             } else {
                 if (starred || inbox >= 0 || folder >= 0) continue;
                 if ((sec == OCA_SB_DMS) != is_dm) continue;
+                /* Private channels apart: theirs, and not Channels'. */
+                int priv = !is_dm && !c->is_public;
+                if (sec == OCA_SB_PRIVATE && !priv) continue;
+                if (sec == OCA_SB_CHANNELS && o->private_apart && priv) continue;
             }
+            /* Hide muted: out, but the one open. */
+            if (o->hide_muted && c->muted && c->channel_id != o->keep_id) continue;
             /* A named channel the user has not joined is browsable, not listed. */
             if (!is_dm && (!c->name || !c->name[0])) continue;
             total++;
@@ -5131,6 +5159,23 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
         if (tn > 1 && sec == OCA_SB_PINNED) qsort(tmp, tn, sizeof *tmp, sb_pin_cmp);   /* the workspace's order */
         else if (tn > 1 && fidx >= 0) qsort(tmp, tn, sizeof *tmp, sb_pos_cmp);   /* the folder's own order */
         else if (tn > 1) { g_sb_sort = oca_sb_sort_of(o, sec); qsort(tmp, tn, sizeof *tmp, sb_cmp); }
+        /* Mentions first: those with something about you to the front, each
+         * group in the section's own order. Not where the workspace set the
+         * order: its pins and its folders. */
+        if (o->mentions_first && tn > 1 && sec != OCA_SB_PINNED && fidx < 0) {
+            sb_tmp *re = malloc(tn * sizeof *re);
+            if (re) {
+                size_t k = 0;
+                for (int pass = 0; pass < 2; pass++)
+                    for (size_t i = 0; i < tn; i++) {
+                        const oca_channel *pc = oca_model_channel((oca_model *)m, tmp[i].row.channel_id);
+                        int about = pc && !pc->muted && pc->priority_unread > 0;
+                        if (about == (pass == 0)) re[k++] = tmp[i];
+                    }
+                memcpy(tmp, re, tn * sizeof *re);
+                free(re);
+            }
+        }
 
         /* Starred vanishes entirely when nothing is starred. It is the one
          * section that is purely DERIVED — it exists because you starred
@@ -5143,7 +5188,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
          * `total` and not `tn`: tn is what survived the find box and the
          * unread/active filter, and a section disappearing because you typed in
          * the filter would be a different behaviour — and a confusing one. */
-        if ((sec == OCA_SB_STARRED || sec == OCA_SB_PINNED) && total == 0) { free(tmp); continue; }
+        if ((sec == OCA_SB_STARRED || sec == OCA_SB_PINNED || sec == OCA_SB_PRIVATE) && total == 0) { free(tmp); continue; }
         if (fidx >= 0 && total == 0) { free(tmp); continue; }   /* a folder with nothing of yours in it */
 
         /* Header first — a collapsed or empty section must stay openable. */
@@ -5157,6 +5202,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
                      sec == OCA_SB_PINNED   ? "Pinned" :
                      fidx >= 0             ? folders[fidx].name :
                      sec == OCA_SB_STARRED  ? "Starred" :
+                     sec == OCA_SB_PRIVATE  ? "Private channels" :
                      sec == OCA_SB_CHANNELS ? "Channels" : "Direct messages");
             h->section_total = (int)total;
         }

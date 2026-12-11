@@ -1258,7 +1258,10 @@ int      oca_model_mentions_me_in(const oca_model *m, uint8_t broadcast_stored,
  * order on SCREEN is decided by the builder, not by this numbering. */
 /* OCA_SB_PINNED: the workspace's pins (pinned_channels), first on screen,
  * for everyone; a person may close it but not remove it or unpin. */
-enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_PINNED = 3, OCA_SB_SECTIONS = 4 };
+/* PRIVATE: private channels in a section of their own, with the private_apart
+ * option on; numbered after the others so no saved choice shifts. */
+enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_PINNED = 3, OCA_SB_PRIVATE = 4,
+       OCA_SB_SECTIONS = 5 };
 #define OCA_SB_STARRED_MAX 32u
 
 /* User-defined sections (REQ-234's other half). A custom section is a NAME
@@ -1315,6 +1318,11 @@ typedef struct {
      * unread, on top of its own filter — the sidebar collapsed to what wants
      * attention. Persisted with the rest. */
     uint8_t  unreads_only;
+    /* Hide muted: muted conversations are left out, but the open one.
+     * Private apart: private channels in a section of their own.
+     * Mentions first: within each section, conversations with something unread
+     * that is about you come first. All persisted with the rest. */
+    uint8_t  hide_muted, private_apart, mentions_first;
     /* The conversation open right now, which unreads-only KEEPS even once it is
      * read: reading the channel you are in must not make it vanish from under
      * you. View state set by the frontend on each build; never persisted. */

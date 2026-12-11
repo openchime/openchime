@@ -184,6 +184,63 @@ static int new_section(ui_client *c, const char *name) {
     return ui_text(c, name) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
+/* sidebar_options_app:
+ * - Sections can hide muted conversations, put private channels apart, and list mentions first. (Desktop)
+ */
+static int sb_top(ui_client *c, uint64_t ch) {
+    char id[40]; int l = 0, t = -1, rr = 0, b = 0;
+    snprintf(id, sizeof id, "conv.%llu", (unsigned long long)ch);
+    return item_rect(c, id, &l, &t, &rr, &b) ? t : -1;
+}
+
+static void test_sidebar_options_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info muted, secret, ping;
+    CHECK(ch_create(&r.carol, "mutedroom", 1, &muted) == 0 && ch_create(&r.carol, "secretroom", 0, &secret) == 0 &&
+          ch_create(&r.carol, "zz-ping", 1, &ping) == 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, ping.channel_id, NULL) == 0 && chan_post(&r.bob, ping.channel_id, "@carol look") == 0);
+    {
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_set_mute sm = { muted.channel_id, 1, 0 };
+        CHECK(ocw_encode_set_mute(&w, r.carol.w.version, &sm) == OCW_OK && quiet(&r.carol, buf, w.len) == 0);
+    }
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64], conv[40];
+        CHECK(open_conv(c, 1) == 0);
+        snprintf(conv, sizeof conv, "conv.%llu", (unsigned long long)muted.channel_id);
+        CHECK_SCREEN(c, ui_tree_has(c, conv, NULL, 0));
+        /* Hide muted: mutedroom gone. */
+        CHECK(section_id(c, "Channels", id, sizeof id) && right_click(c, id) == 0 && ui_sync(c) == 0 &&
+              menu_id_named(c, "Hide muted", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, conv, NULL, 0));
+        /* Private channels apart: secretroom under its own heading. */
+        CHECK(section_id(c, "Channels", id, sizeof id) && right_click(c, id) == 0 && ui_sync(c) == 0 &&
+              menu_id_named(c, "Private channels apart", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        {
+            int l = 0, t = 0, rr = 0, b = 0, ph = -1;
+            CHECK_SCREEN(c, section_id(c, "Private channels", id, sizeof id));
+            if (item_rect(c, id, &l, &t, &rr, &b)) ph = t;
+            CHECK(ph >= 0 && sb_top(c, secret.channel_id) > ph);
+        }
+        /* Mentions first: zz-ping above general, A-Z or not. */
+        CHECK(sb_top(c, ping.channel_id) > sb_top(c, 1));
+        CHECK(section_id(c, "Channels", id, sizeof id) && right_click(c, id) == 0 && ui_sync(c) == 0 &&
+              menu_id_named(c, "Mentions first", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, sb_top(c, ping.channel_id) >= 0 && sb_top(c, ping.channel_id) < sb_top(c, 1));
+        CHECK(ui_check(c, "shell", "sidebar_options", &UI_DEFAULT) == 0);
+        /* The menu says which are on. */
+        CHECK(section_id(c, "Channels", id, sizeof id) && right_click(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, menu_id_named(c, "\xE2\x9C\x93 Hide muted", id, sizeof id) && menu_id_named(c, "\xE2\x9C\x93 Mentions first", id, sizeof id));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0);
+    }
+    if (c) CHECK(ui_check(c, "shell", "sidebar_options_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* pinned_app:
  * - A workspace can pin up to 12 public channels to the top of everyone's sidebar. (Desktop)
  */
@@ -1264,6 +1321,7 @@ int run_shell_tests(void) {
     if (ui_goldens_ready() != 0) { failures++; return failures; }
     FLOW(sidebar_app);
     FLOW(sections_app);
+    FLOW(sidebar_options_app);
     FLOW(pinned_app);
     FLOW(rail_and_menus_app);
     FLOW(keyboard_app);

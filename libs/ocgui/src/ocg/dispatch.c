@@ -1193,6 +1193,11 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                     if (ocg_modal_form_dialog(hwnd, "Rename section", f, 1) && f[0].value[0])
                         oca_sidebar_section_rename(ocg_menu_sb(), ci, f[0].value);
                 }
+            } else if (slot >= 9 && slot <= 11) {       /* the display options, whichever menu */
+                oca_sidebar_opts *so = ocg_menu_sb();
+                if (slot == 9)       so->hide_muted = (uint8_t)!so->hide_muted;
+                else if (slot == 10) so->private_apart = (uint8_t)!so->private_apart;
+                else                 so->mentions_first = (uint8_t)!so->mentions_first;
             } else if (slot == 8) {                     /* remove */
                 int ci = oca_sb_custom_index(sec);
                 /* No confirmation: a section is a view, its conversations return to

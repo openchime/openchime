@@ -4628,6 +4628,7 @@ Each behaviour is marked with where it applies:
 - An empty section says "No matches", "All caught up" or "Empty". *(Desktop)* — `shell/sidebar_app`
 - Sections sort A–Z, Recent activity or Unread first, and filter All, Unread only, Joined only or Online only. *(Desktop)* — `shell/sections_app`
 - A workspace can pin up to 12 public channels to the top of everyone's sidebar. *(Desktop)* — `shell/pinned_app`
+- Sections can hide muted conversations, put private channels apart, and list mentions first. *(Desktop)* — `shell/sidebar_options_app`
 - Custom sections can be renamed or removed. *(Desktop)* — `shell/sections_app`
 - A full section says "That section is full (32)." *(Desktop)* — `shell/sections_app`
 - Starring is capped: "Starred is full (32)." *(Desktop)* — `shell/sections_app`

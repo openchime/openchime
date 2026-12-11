@@ -3338,6 +3338,65 @@ static void test_sidebar_folders(void) {
     oca_model_free(&m);
 }
 
+/* The sidebar's display options: hide muted, private channels apart, mentions
+ * first; saved with the rest, and read back. */
+static int sb_index(const oca_sidebar_row *rows, size_t n, const char *label, int section) {
+    for (size_t i = 0; i < n; i++)
+        if (!rows[i].is_header && rows[i].section == section && !strcmp(rows[i].label, label)) return (int)i;
+    return -1;
+}
+
+static void test_sidebar_options(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    sb_chan(&m, 10, "zulu", 1);
+    sb_chan(&m, 11, "alpha", 0);    /* private */
+    sb_chan(&m, 13, "mid", 1);      /* muted */
+    sb_chan(&m, 14, "beta", 1);
+    oca_model_channel(&m, 13)->muted = 1;
+    oca_channel *z = oca_model_channel(&m, 10);
+    z->unread = 1; z->priority_unread = 1;      /* something about you in zulu */
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    oca_sidebar_row rows[16];
+    size_t n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "alpha", OCA_SB_CHANNELS) == 1 && sb_index(rows, n, "mid", OCA_SB_CHANNELS) >= 0);
+    /* Hide muted: mid gone, but kept while it is the one open. */
+    o.hide_muted = 1;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "mid", OCA_SB_CHANNELS) < 0 && sb_index(rows, n, "zulu", OCA_SB_CHANNELS) >= 0);
+    o.keep_id = 13;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "mid", OCA_SB_CHANNELS) >= 0);
+    o.keep_id = 0; o.hide_muted = 0;
+    /* Private apart: alpha under "Private channels", after Channels, before DMs. */
+    o.private_apart = 1;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    int ph = -1, ch = -1;
+    for (size_t i = 0; i < n; i++) {
+        if (rows[i].is_header && rows[i].section == OCA_SB_PRIVATE) ph = (int)i;
+        if (rows[i].is_header && rows[i].section == OCA_SB_CHANNELS) ch = (int)i;
+    }
+    CHECK(ph > ch && ch >= 0 && !strcmp(rows[ph].label, "Private channels"));
+    CHECK(sb_index(rows, n, "alpha", OCA_SB_PRIVATE) == ph + 1 && sb_index(rows, n, "alpha", OCA_SB_CHANNELS) < 0);
+    o.private_apart = 0;
+    /* Mentions first: zulu to the top of Channels, the rest A-Z. */
+    o.mentions_first = 1;
+    n = oca_model_sidebar(&m, &o, rows, 16);
+    CHECK(sb_index(rows, n, "zulu", OCA_SB_CHANNELS) == 1 && sb_index(rows, n, "alpha", OCA_SB_CHANNELS) == 2);
+    /* Saved and read back; a string from before them reads them off. */
+    o.hide_muted = 1; o.private_apart = 1; o.sort[OCA_SB_PRIVATE] = OCA_SB_SORT_RECENT;
+    char enc[1024];
+    oca_sidebar_opts_encode(&o, enc, sizeof enc);
+    oca_sidebar_opts back; oca_sidebar_opts_defaults(&back);
+    oca_sidebar_opts_parse(&back, enc);
+    CHECK(back.hide_muted == 1 && back.private_apart == 1 && back.mentions_first == 1 && back.sort[OCA_SB_PRIVATE] == OCA_SB_SORT_RECENT);
+    oca_sidebar_opts old; oca_sidebar_opts_defaults(&old);
+    old.hide_muted = 1;
+    oca_sidebar_opts_parse(&old, "c:0,0,0;d:0,0,0;ro:1");
+    CHECK(old.hide_muted == 0 && old.private_apart == 0 && old.mentions_first == 0 && old.unreads_only == 1);
+    oca_model_free(&m);
+}
+
 static void test_sidebar(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 1;
@@ -9528,6 +9587,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_sidebar_options();
     test_smart_punct();
     test_channel_prefixes();
     test_activity_from();

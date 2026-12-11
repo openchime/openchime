@@ -641,7 +641,8 @@ void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec) {
         OCG_MI_SECTION(up);
     } else {
         OCG_MI_SECTION(sec == OCA_SB_CHANNELS ? "CHANNELS" :
-                   sec == OCA_SB_DMS ? "DIRECT MESSAGES" : sec == OCA_SB_PINNED ? "PINNED" : "STARRED");
+                   sec == OCA_SB_DMS ? "DIRECT MESSAGES" : sec == OCA_SB_PINNED ? "PINNED" :
+                   sec == OCA_SB_PRIVATE ? "PRIVATE CHANNELS" : "STARRED");
     }
     OCG_MI_ITEM(SEC_CMD(sec, 0), oca_sb_collapsed_of(ocg_menu_sb(), sec) ? "Expand" : "Collapse");
     if (sec == OCA_SB_PINNED) {   /* the workspace's order, not to be sorted or filtered */
@@ -666,6 +667,18 @@ void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec) {
         char lbl[72];
         snprintf(lbl, sizeof lbl, "%s%s", oca_sb_filter_of(ocg_menu_sb(), sec) == i ? "\xE2\x9C\x93 " : "    ", FILTERS[i]);
         OCG_MI_ITEM(SEC_CMD(sec, 4 + i), lbl);
+    }
+    /* The sidebar's display options, the same in every section's menu. */
+    OCG_MI_SEP();
+    OCG_MI_SECTION("SHOW");
+    {
+        static const char *SHOWS[3] = { "Hide muted", "Private channels apart", "Mentions first" };
+        const uint8_t on[3] = { ocg_menu_sb()->hide_muted, ocg_menu_sb()->private_apart, ocg_menu_sb()->mentions_first };
+        for (int i = 0; i < 3; i++) {
+            char lbl[72];
+            snprintf(lbl, sizeof lbl, "%s%s", on[i] ? "\xE2\x9C\x93 " : "    ", SHOWS[i]);
+            OCG_MI_ITEM(SEC_CMD(sec, 9 + i), lbl);
+        }
     }
     /* A user-defined section can be renamed and removed; the built-ins cannot,
      * which is why these two live here rather than in the shared block above. */
