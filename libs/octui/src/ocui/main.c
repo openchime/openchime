@@ -56,6 +56,7 @@
 #include "ocp/secret.h" /* OS keyring for the session token */
 #include "ocui/config.h"     /* machine-local prefs (mouse, panels, time) */
 #include "ocui/browser.h"    /* the pages a terminal cannot show */
+#include "ocui/listen.h"     /* reading new messages aloud */
 #include "ocs/env.h"        /* the development inputs */
 #include "oca/emoticon.h"   /* typed emoticons (compose.emoticons) */
 #include "ocw/protocol.h"   /* OCW_PRESENCE_*, OCW_SESSION_TOKEN_LEN */
@@ -769,6 +770,49 @@ static void build_rows(rows_t *r, const oca_model *m, const oca_channel *ch, uin
  * the launcher offers to accept or decline (0: none); and what was last said of
  * each session, so each change is said once. */
 static char     g_e2e_note[200];
+
+/* Reading new messages aloud (listen.h): one conversation at a time, the one on
+ * screen in the active workspace, read through its client. */
+static ocui_listen g_listen;
+static oca_client *g_listen_cl;
+
+static void     lsn_listen(void *c, uint64_t ch, int on) { oca_client_listen(c, ch, on); }
+static void     lsn_done(void *c) { oca_client_listen_done(c); }
+static void     lsn_mark_read(void *c, uint64_t ch) { oca_client_mark_read(c, ch); }
+static unsigned lsn_queued(void *c) { return oca_model_listen_queued(oca_client_model(c)); }
+static int      lsn_busy(void *c) { const oca_model *m = oca_client_model(c); return m->listen_fetching || m->listen_ready; }
+static uint64_t lsn_take(void *c, uint8_t **mp4, size_t *len) {
+    return oca_model_listen_take_audio((oca_model *)oca_client_model(c), mp4, len);
+}
+static int      lsn_unread(void *c, uint64_t ch) {
+    const oca_channel *lc = oca_model_channel((oca_model *)oca_client_model(c), ch);
+    return lc && lc->unread;
+}
+
+/* The conversation on screen, or 0. */
+static uint64_t listen_cid(oca_client *cl, size_t focus) {
+    const oca_model *m = oca_client_model(cl);
+    return focus < m->n_channels ? m->channels[focus].channel_id : 0;
+}
+
+/* Ctrl+L, or the action: on for the conversation on screen, or off again. */
+static void listen_toggle(oca_client *cl, size_t focus) {
+    if (g_listen.on) { ocui_listen_set(&g_listen, 0, 0); return; }
+    ocui_listen_src src = { cl, lsn_listen, lsn_done, lsn_mark_read, lsn_queued, lsn_busy, lsn_take, lsn_unread };
+    char keep[sizeof g_listen.status];
+    snprintf(keep, sizeof keep, "%s", g_listen.status);
+    ocui_listen_init(&g_listen, &ocui_player_ocv, &src);
+    snprintf(g_listen.status, sizeof g_listen.status, "%s", keep);
+    g_listen_cl = cl;
+    ocui_listen_set(&g_listen, listen_cid(cl, focus), 1);
+}
+
+/* Once a loop: another workspace in front stops it; otherwise it plays on. */
+static void listen_tick(oca_client *cl, size_t focus) {
+    if (!g_listen.on) return;
+    if (cl != g_listen_cl) { ocui_listen_set(&g_listen, 0, 0); return; }
+    ocui_listen_tick(&g_listen, listen_cid(cl, focus));
+}
 static char     g_bc_note[200];     /* a broadcast mention's note or question (REQ-221) */
 static char     g_bc_ask[1024];     /* the text the question was about: a second Enter on it sends */
 static uint64_t g_e2e_invite;
@@ -1275,6 +1319,7 @@ static void draw_help(int W, int H) {
         { "Tab · Esc",  "move between the panes and the composer" },
         { "Ctrl+K · :", "action menu: reach everything" },
         { "Ctrl+F",     "search messages" },
+        { "Ctrl+L",     "read new messages aloud here; again to stop" },
         { "Ctrl+W",     "switch workspace" },
         { "Ctrl+R",     "reconnect" },
         { "Ctrl+Q",     "quit" },
@@ -1478,7 +1523,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_REMIND_AT, ACT_REMIND_CLEAR,
        /* blocks and DM privacy: block or unblock a person, who may start a DM
         * with me, my blocked people (each an Unblock), and an admin's list */
-       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS,
+       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_LISTEN,
        ACT_UNBLOCK0, ACT_UNBLOCK_LAST = ACT_UNBLOCK0 + 27,
        /* a member's profile, the workspace's own fields with it */
        ACT_PROFILE_OF,
@@ -1871,6 +1916,7 @@ static const tk_pal_item g_launcher_items[] = {
     { "Channel", "Channel webhooks",    NULL, NULL, ACT_WEBHOOKS },
     { "Channel", "Upload a file",       NULL, NULL, ACT_UPLOAD },
     { "Messages","Search messages",     NULL, "Ctrl+F", ACT_SEARCH },
+    { "Messages","Read new messages aloud", NULL, "Ctrl+L", ACT_LISTEN },
     { "You",     "New direct message",  NULL, NULL, ACT_NEWDM },
     { "You",     "Calls",               NULL, NULL, ACT_CALLS },
     { "You",     "Set away",            NULL, NULL, ACT_AWAY },
@@ -2548,6 +2594,11 @@ static void render(oca_client *cl, size_t focus, const char *composer,
             char pl[220];
             snprintf(pl, sizeof pl, "   \xf0\x9f\x94\x92 %s", g_e2e_note);
             sx = tk_text(sx, H - 3, W, pl, th->accent, TK_DEFAULT);
+        }
+        if (ocui_listen_status(&g_listen)[0]) {
+            char ll[120];
+            snprintf(ll, sizeof ll, "   %s", ocui_listen_status(&g_listen));
+            sx = tk_text(sx, H - 3, W, ll, th->accent, TK_DEFAULT);
         }
         if (g_closed_note[0]) {
             char cl2[sizeof g_closed_note + 4];
@@ -4322,6 +4373,7 @@ int main(int argc, char **argv) {
             g_sb_loaded = 0;
         }
         cl = g_ws[g_active].cl;
+        listen_tick(cl, focus);
 
         const oca_model *m = oca_client_model(cl);
         /* Fold the active workspace's synced sidebar prefs in once they land, so
@@ -5081,6 +5133,7 @@ int main(int argc, char **argv) {
                 else if (id == ACT_ALERTS)  { oca_client_srvalerts_list(cl); alerts_open = 1; asel = 0; }
                 else if (id == ACT_BLOCKS_ADMIN) { oca_client_list_blocks(cl); blocks_open = 1; }
                 else if (id == ACT_CALLS) { oca_client_call_history(cl, 0); calls_open = 1; csel = 0; }
+                else if (id == ACT_LISTEN) listen_toggle(cl, focus);
                 else if (id == ACT_DMPRIV)
                     oca_client_set_dm_privacy(cl, oca_client_model(cl)->dm_privacy != OCW_DM_PRIVACY_NOBODY);
                 else if (id == ACT_BLOCKED) {
@@ -5268,6 +5321,7 @@ int main(int argc, char **argv) {
                         oca_client_set_dm_privacy(cl, oca_client_model(cl)->dm_privacy != OCW_DM_PRIVACY_NOBODY);
                     else if (id == ACT_BLOCKS_ADMIN) { oca_client_list_blocks(cl); blocks_open = 1; }
                     else if (id == ACT_CALLS) { oca_client_call_history(cl, 0); calls_open = 1; csel = 0; }
+                    else if (id == ACT_LISTEN) listen_toggle(cl, focus);
                     else if (id == ACT_BLOCKED) {
                         menu_build_blocked(oca_client_model(cl));
                         action_menu.sel = action_menu.top = 0;
@@ -5469,6 +5523,10 @@ int main(int argc, char **argv) {
             act_cid = focus < mm->n_channels ? mm->channels[focus].channel_id : 0;
             tk_palette_set(&launcher, g_launcher_now, launcher_build(mm, act_cid));
             launcher_open = 1;
+            continue;
+        }
+        if (ev.key == TK_KEY_CTRL_L) {         /* read new messages aloud here, or stop */
+            listen_toggle(cl, focus);
             continue;
         }
         if (ev.key == TK_KEY_CTRL_F) {         /* search dialog (tuikit) — replaces /search */

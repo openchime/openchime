@@ -264,7 +264,8 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
 - **Video messages** (`libs/ocav/src/ocv/`, ARCH-110). The media library —
   capture, the audio device layer, VP9 and Opus, the restricted MP4 writer and
   reader, the recorder and the player — is kept out of `CORE_SRC`, so a frontend
-  that records nothing (the TUI) links no codec. `oca_client_post_video` takes the
+  links it for what it does: the TUI records nothing, and links the player and the
+  audio device layer to read messages aloud ([READ-ALOUD.md](./READ-ALOUD.md) §7). `oca_client_post_video` takes the
   recorder's MP4 and poster (in memory: ARCH-88) and runs one queued job: upload
   the poster, upload the video, `ATTACH_MEDIA_SET`, then `SEND` or `SEND_REPLY`;
   `OCA_EV_MEDIA_POSTED` says it went. `oca_client_fetch_media` fetches a video into
@@ -299,7 +300,7 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
   cameras it drew, when that changed ([CALLS.md](./CALLS.md) §2, §7). The audio is the
   engine's (`libs/occall/src/occ/`, linked by the GUI (Win32 and web) and the tests),
   plugged in with `oca_client_set_call_media` behind the `occ_call_media` seam, so
-  the TUI links no codec. See [CALLS.md](./CALLS.md) and [AUDIO.md](./AUDIO.md).
+  the TUI links no call engine. See [CALLS.md](./CALLS.md) and [AUDIO.md](./AUDIO.md).
 
 **Headless-testable.** `tests/test/client_core.c` starts the daemon's netloop
 in-process (like the itest) and drives real `oca_client`s against it — connect +
@@ -324,8 +325,9 @@ model; translate input to intents }, stop.
   **notcurses is rejected on licensing** — it hard-depends on libunistring
   (LGPL); termbox2 + utf8proc keep the whole client permissive. **The TUI is
   text-only and never renders graphics — no images, ever.** Built on the host
-  like the daemon (`make build/openchime-tui`), with no dependency beyond termbox2, utf8proc
-  and the vendored mbedTLS except an optional link to libsecret-1 (and its glib stack) where
+  like the daemon (`make build/openchime-tui`), with no dependency beyond termbox2, utf8proc,
+  the vendored mbedTLS and, for reading aloud, the media library with miniaudio, Opus and
+  libvpx (`libs/ocav/`), except an optional link to libsecret-1 (and its glib stack) where
   `pkg-config` finds it, for the keyring. The widget/
   formatting layer above termbox2 is the in-tree **`tuikit`** toolbox (ARCH-83,
   [TUIKIT.md](./TUIKIT.md)): panels, modal lists, a command palette, text

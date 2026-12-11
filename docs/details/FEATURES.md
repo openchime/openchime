@@ -3648,6 +3648,7 @@ Each behaviour is marked with where it applies:
 - The talking-mode button lights with the count queued; not in encrypted DMs. *(Desktop)* — `read_aloud/talking_mode_app`
 - Talking mode toggles for the conversation on screen: "Reading new messages aloud" and "Stopped reading aloud". *(Desktop)* — `read_aloud/talking_mode_app`
 - Leaving the conversation stops talking mode. *(Desktop)* — `read_aloud/talking_mode_app`
+- Ctrl+L or "Read new messages aloud" turns talking mode on or off for the conversation on screen, with a status line ("Reading aloud: on, 3 queued"); moving away stops it; "No audio device" when nothing can play. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its loop is checked by tests/test/tui_listen.c
 - New messages play one after another; ones that cannot play are skipped. *(Desktop)* — `read_aloud/talking_mode_app`
 - Once everything queued is heard, the conversation is marked read. *(Desktop)* — `read_aloud/talking_mode_app`
 

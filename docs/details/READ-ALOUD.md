@@ -222,6 +222,11 @@ Full layouts in [PROTOCOL.md](./PROTOCOL.md) §5.14b.
 - **The listen queue** in the client core: messages that arrive in the listened-to
   conversation, other than one's own, are queued (at most 64, dropping the oldest) and
   fetched and played in order, skipping any answered `NOT_RENDERABLE` or `TTS_UNAVAILABLE`.
+- **Terminal:** Ctrl+L, or "Read new messages aloud" in the action menu (Ctrl+K), turns
+  talking mode on or off for the conversation on screen, with the GUI's rules; its state is
+  a status line rewritten on each change ("Reading aloud: on, 3 queued"), and a machine
+  with no audio device says "No audio device" and turns it off
+  (`libs/octui/src/ocui/listen.c`, played through the same player).
 - **GUI:** a read-aloud toggle in the conversation header, showing how many messages are
   queued, turned off when the listener leaves the conversation; the message being spoken
   is banded in the transcript; the voice picker in

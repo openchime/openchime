@@ -58,6 +58,7 @@ typedef struct tk_event {
 #define TK_KEY_BACKSPACE  0x08
 #define TK_KEY_TAB        0x09
 #define TK_KEY_CTRL_K     0x0b
+#define TK_KEY_CTRL_L     0x0c
 #define TK_KEY_ENTER      0x0d
 #define TK_KEY_CTRL_O     0x0f
 #define TK_KEY_CTRL_Q     0x11
