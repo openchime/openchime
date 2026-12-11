@@ -1871,6 +1871,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 83);
     CHECK(OCW_PROTOCOL_VERSION >= 84);
     CHECK(OCW_PROTOCOL_VERSION >= 89);
+    CHECK(OCW_PROTOCOL_VERSION >= 90);   /* channel feeds since 90 */
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3074,6 +3075,31 @@ static void test_attachment_frames(void) {
  * caller left off, the terminator says whether more remain. */
 static void test_file_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 85);   /* LIST_FILES' uploader_id since 85 */
+    {   /* A channel's feeds (REQ-403). */
+        ocw_list_channel_feeds in = { 7 };
+        ROUNDTRIP(ocw_encode_list_channel_feeds(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_CHANNEL_FEEDS, h, p);
+        ocw_list_channel_feeds out;
+        CHECK(ocw_decode_list_channel_feeds(&p, &out) == OCW_OK && out.channel_id == 7);
+    }
+    {
+        ocw_set_channel_feed in = { OCW_FEED_ADD, 7, 0, ocw_slice_str("https://news.example.test/rss.xml") };
+        ROUNDTRIP(ocw_encode_set_channel_feed(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_CHANNEL_FEED, h, p);
+        ocw_set_channel_feed out;
+        CHECK(ocw_decode_set_channel_feed(&p, &out) == OCW_OK && out.op == OCW_FEED_ADD && out.channel_id == 7 &&
+              slice_eq_str(out.url, "https://news.example.test/rss.xml"));
+    }
+    {
+        ocw_channel_feed_entry e[2] = {
+            { 3, ocw_slice_str("https://a.example.test/feed"), ocw_slice_str("A news"), 11, 0, 1751200500000ull },
+            { 4, ocw_slice_str("https://b.example.test/atom"), ocw_slice_str(""), 12, 1, 0 },
+        };
+        ocw_channel_feeds in = { 7, 2, e };
+        ROUNDTRIP(ocw_encode_channel_feeds(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_FEEDS, h, p);
+        ocw_channel_feed_entry out[4]; uint16_t n = 0; uint64_t ch = 0;
+        CHECK(ocw_decode_channel_feeds(&p, &ch, out, 4, &n) == OCW_OK && ch == 7 && n == 2 &&
+              out[0].feed_id == 3 && slice_eq_str(out[0].title, "A news") && out[0].last_ok_ms == 1751200500000ull &&
+              out[1].paused == 1 && out[1].added_by == 12 && out[1].title.len == 0);
+    }
     {
         ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report"), 9, 11 };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);

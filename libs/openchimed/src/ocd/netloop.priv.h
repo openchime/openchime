@@ -931,6 +931,12 @@ int ocd_nl_frame_list_emoji(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
 int ocd_nl_frame_list_file_channels(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_file_folders(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* A channel's feeds (netloop.feeds.c, REQ-403). */
+int ocd_nl_frame_channel_feeds(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_channel_feeds(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_feeds_tick(ocd_dbwriter *dbw);
+extern __thread int      ocd_nl_feeds_taking;
+extern __thread uint64_t ocd_nl_feeds_last_take;
 int ocd_nl_frame_list_groups(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_invites(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_members(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

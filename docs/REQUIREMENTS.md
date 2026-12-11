@@ -1752,6 +1752,18 @@ where one exists.
   webhooks: one set of event names and payloads, following the common
   chat-platform convention, and one `v0=` HMAC-SHA-256 signature over the
   timestamp and body ([plans/APPS.md](./plans/APPS.md) §5, ARCH-131).
+- **REQ-403.** A channel has been able to **follow RSS 2.0 and Atom 1.0
+  feeds**, built into the daemon rather than as an app: its managers, admins and
+  owners have added and removed up to 10 feeds a channel, audited
+  (`channel.feed`), and every member has seen the list on the channel's About
+  tab. Each feed has been fetched every 15 minutes (`OPENCHIME_FEED_INTERVAL_MIN`,
+  5 to 1440) through the same gate as link previews -- public addresses only, a
+  5-second bound and a 2 MiB cap -- asking with the last answer's `ETag` and
+  `Last-Modified`. Each new item has been posted to the channel under the feed's
+  title: its title, its link and up to 300 characters of its summary as plain
+  text, oldest first; the first fetch has posted only the newest, and one fetch
+  at most 5, the rest counted as "and N more". A feed that has failed 10 times
+  in a row has been paused, with one notice in the channel.
 - **REQ-174.** The system has offered **workflow automation** — declarative
   triggers (a message match, a schedule, a form submission) driving actions (post
   a message, call a webhook) — so common routines could run without an external

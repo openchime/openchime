@@ -46,8 +46,12 @@ ocg_rectf ocg_about_props(void);     /* "Channel properties…": opens the dialo
  * archive or unarchive it. Each asks what it must first (a form, a confirm). */
 enum { OCG_ABOUT_ACT_TOPIC = 1, OCG_ABOUT_ACT_DESC, OCG_ABOUT_ACT_RENAME, OCG_ABOUT_ACT_HOOKS,
        OCG_ABOUT_ACT_VISIBILITY, OCG_ABOUT_ACT_ARCHIVE, OCG_ABOUT_ACT_POST_POLICY,
-       OCG_ABOUT_ACT_CALL_POLICY };
+       OCG_ABOUT_ACT_CALL_POLICY, OCG_ABOUT_ACT_FEED_ADD };
 void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act);
+/* The channel's feeds (REQ-403): "Add a feed", for those who may; and a
+ * feed's "Remove" at (x, y) pressed -- 1 when one was. */
+ocg_rectf ocg_about_feed_add(void);
+int ocg_about_feed_remove_at(const oca_channel *ac, float x, float y);
 
 /* The one line Copy puts on the clipboard. */
 void ocg_about_text(const oca_model *m, char *out, size_t cap);

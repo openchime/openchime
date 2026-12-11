@@ -48,6 +48,7 @@
 #include "ocd/export_worker.h" /* where a copy is stored */
 #include "ocd/release_notes.h" /* the clients' release notes (PROTOCOL.md §5.16r) */
 #include "ocd/blobstore.h"
+#include "ocd/feed_worker.h"  /* a channel's feeds, fetched by a stub */
 #include "ocm/mp4.h"
 #include <errno.h>
 #include <mbedtls/sha256.h>
@@ -96,6 +97,7 @@ static daemon_t *g_d;
  * relying party. NULL when the test has none. */
 static ocd_sum_worker           *g_sum_wk;
 static ocd_release_notes_worker *g_rn_wk;
+static ocd_feed_worker          *g_feed_wk;   /* stepped in seam_work */
 static ocd_oidcrp               *g_rp;
 /* Set while a test holds every worker where it is, to see what the loop does
  * while their work is under way. */
@@ -306,6 +308,7 @@ static void seam_work(daemon_t *d) {
         }
         if (g_rn_wk) n += (size_t)ocd_release_notes_step(g_rn_wk, ocs_clock_wall_ms());
         if (g_rp) n += (size_t)ocd_oidcrp_step(g_rp);
+        if (g_feed_wk) n += (size_t)ocd_feed_worker_step(g_feed_wk);
         if (!n) return;
     }
 }
@@ -899,6 +902,167 @@ static void test_bookmarks_fanout(void) {
     { ocw_error e; CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_FORBIDDEN); }
     client_close(&a);
     client_close(&b);
+}
+
+/* The stub feed server: what the next fetch answers (status 0: no answer),
+ * and what each fetch asked for. */
+static struct {
+    int  status;
+    char body[8192];
+    char etag[64];
+    int  fetches;
+    char last_url[256];
+    char last_extra[512];
+} g_feed_srv;
+
+static int stub_feed_fetch(void *ctx, const char *url, const char *extra, ocd_public_resp *out) {
+    (void)ctx;
+    g_feed_srv.fetches++;
+    snprintf(g_feed_srv.last_url, sizeof g_feed_srv.last_url, "%s", url);
+    snprintf(g_feed_srv.last_extra, sizeof g_feed_srv.last_extra, "%s", extra ? extra : "");
+    if (!g_feed_srv.status) return -1;
+    memset(out, 0, sizeof *out);
+    out->status = g_feed_srv.status;
+    snprintf(out->etag, sizeof out->etag, "%s", g_feed_srv.etag);
+    if (g_feed_srv.status == 200) {
+        out->body = strdup(g_feed_srv.body);
+        out->len = strlen(g_feed_srv.body);
+    }
+    return 0;
+}
+
+/* The stub's feed: items `from`..`to`, the newest first. */
+static void feed_serve(int from, int to) {
+    size_t o = (size_t)snprintf(g_feed_srv.body, sizeof g_feed_srv.body,
+                                "<rss version=\"2.0\"><channel><title>Example news</title>");
+    for (int i = to; i >= from; i--)
+        o += (size_t)snprintf(g_feed_srv.body + o, sizeof g_feed_srv.body - o,
+                              "<item><title>Post %d</title><link>https://news.example.test/%d</link>"
+                              "<guid>id-%d</guid></item>", i, i, i);
+    snprintf(g_feed_srv.body + o, sizeof g_feed_srv.body - o, "</channel></rss>");
+    g_feed_srv.status = 200;
+    snprintf(g_feed_srv.etag, sizeof g_feed_srv.etag, "\"v%d\"", to);
+}
+
+/* The next BROADCAST `c` is sent: its body into `body`, the name it is under into `name`. */
+static int read_post(client *c, char *body, size_t bcap, char *name, size_t ncap) {
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_BROADCAST, &hdr, &p) != 0) return -1;
+    ocw_broadcast bc;
+    if (ocw_decode_broadcast(&p, &bc) != OCW_OK) return -1;
+    snprintf(body, bcap, "%.*s", (int)bc.body.len, (const char *)bc.body.ptr);
+    snprintf(name, ncap, "%.*s", (int)bc.author_name.len, (const char *)bc.author_name.ptr);
+    return 0;
+}
+
+/* A channel's feed over the wire: an owner adds it and every member hears the
+ * list; the loop takes it when due and the worker fetches it, asking with the
+ * last answer's validators; the first poll posts the newest item, under the
+ * feed's title; a later one the new items, at most five and the rest counted;
+ * ten failures in a row pause it, with one notice and the list told again. */
+/* The clock moved on `ms`, the sweeps run, and what they handed the workers done. */
+static void feed_pass(uint64_t ms) { pass_ms(ms); seam_work(g_d); }
+
+static void test_channel_feed_vertical(void) {
+    memset(&g_feed_srv, 0, sizeof g_feed_srv);
+    g_feed_wk = ocd_feed_worker_new(g_d->dbw, stub_feed_fetch, NULL);
+    CHECK(g_feed_wk != NULL);
+    ocd_netloop_set_feed_worker(g_feed_wk);
+    client a, b;
+    CHECK(seam_open(&a) == 0 && seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cch = { ocw_slice_str("feeds-room"), 1, {0}, {0} };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    static ocw_channel_info info;
+    CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
+    uint64_t cid = info.channel_id;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_ref jr = { cid };
+    CHECK(ocw_encode_join_channel(&w, OCW_PROTOCOL_VERSION, &jr) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+
+    /* bob, a member, may not add one. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_channel_feed sf = { OCW_FEED_ADD, cid, 0, ocw_slice_str("https://news.example.test/rss.xml") };
+    CHECK(ocw_encode_set_channel_feed(&w, OCW_PROTOCOL_VERSION, &sf) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    { ocw_error e; CHECK(ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_FORBIDDEN); }
+    /* alice adds it: both hear the list, untitled until it is fetched. */
+    feed_serve(1, 3);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_set_channel_feed(&w, OCW_PROTOCOL_VERSION, &sf) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    ocw_channel_feed_entry fe[OCW_MAX_CHANNEL_FEEDS]; uint16_t n = 0; uint64_t ch = 0;
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_FEEDS, &hdr, &p) == 0);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_FEEDS, &hdr, &p) == 0 &&
+          ocw_decode_channel_feeds(&p, &ch, fe, OCW_MAX_CHANNEL_FEEDS, &n) == OCW_OK && ch == cid && n == 1 &&
+          fe[0].title.len == 0 && fe[0].added_by == ua && !fe[0].paused);
+
+    /* The first poll: the newest item alone, under the feed's title. */
+    feed_pass(0);
+    char body[512], name[128];
+    CHECK(read_post(&b, body, sizeof body, name, sizeof name) == 0 &&
+          !strcmp(body, "Post 3\nhttps://news.example.test/3") && !strcmp(name, "Example news"));
+    CHECK(g_feed_srv.fetches == 1 && !strcmp(g_feed_srv.last_url, "https://news.example.test/rss.xml") &&
+          g_feed_srv.last_extra[0] == '\0');
+    /* The list, titled now (asked for, after whatever was told). */
+    ocw_list_channel_feeds lf = { cid };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_channel_feeds(&w, OCW_PROTOCOL_VERSION, &lf) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_FEEDS, &hdr, &p) == 0 &&
+          ocw_decode_channel_feeds(&p, &ch, fe, OCW_MAX_CHANNEL_FEEDS, &n) == OCW_OK && n == 1 &&
+          fe[0].title.len == 12 && !memcmp(fe[0].title.ptr, "Example news", 12));
+
+    /* Not again before its interval (the loop asks once a minute). */
+    feed_pass(14ull * 60000);
+    CHECK(g_feed_srv.fetches == 1);
+    /* Unchanged (304): asked with the validator it had, and nothing posted. */
+    g_feed_srv.status = 304;
+    feed_pass(60000);
+    CHECK(g_feed_srv.fetches == 2 && strstr(g_feed_srv.last_extra, "If-None-Match: \"v3\"\r\n") != NULL);
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == -1);
+
+    /* Seven new items: the five newest, oldest first, and the other two counted. */
+    feed_serve(1, 10);
+    feed_pass(15ull * 60000);
+    CHECK(g_feed_srv.fetches == 3);
+    for (int i = 6; i <= 10; i++) {
+        char want[64]; snprintf(want, sizeof want, "Post %d\n", i);
+        CHECK(read_post(&b, body, sizeof body, name, sizeof name) == 0 && !strncmp(body, want, strlen(want)) &&
+              !strcmp(name, "Example news"));
+    }
+    CHECK(read_post(&b, body, sizeof body, name, sizeof name) == 0 && !strcmp(body, "\xE2\x80\xA6" "and 2 more."));
+
+    /* Ten failures in a row: paused, with one notice, and the list says so. */
+    g_feed_srv.status = 0;
+    for (int k = 0; k < OCD_FEED_FAILURES_MAX; k++) feed_pass(15ull * 60000);
+    CHECK(g_feed_srv.fetches == 3 + OCD_FEED_FAILURES_MAX);
+    CHECK(read_post(&b, body, sizeof body, name, sizeof name) == 0 && strstr(body, "paused") && name[0] == '\0');
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_channel_feeds(&w, OCW_PROTOCOL_VERSION, &lf) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    for (int k = 0; k < 2 && !(n == 1 && fe[0].paused); k++)   /* the list as told, then as asked for */
+        CHECK(read_type(&b, OCW_MSG_CHANNEL_FEEDS, &hdr, &p) == 0 &&
+              ocw_decode_channel_feeds(&p, &ch, fe, OCW_MAX_CHANNEL_FEEDS, &n) == OCW_OK);
+    CHECK(n == 1 && fe[0].paused == 1);
+    feed_pass(15ull * 60000);
+    CHECK(g_feed_srv.fetches == 3 + OCD_FEED_FAILURES_MAX);   /* not fetched again */
+    CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == -1);
+
+    /* Removed by alice: both hear the empty list. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_channel_feed rf = { OCW_FEED_REMOVE, cid, fe[0].feed_id, ocw_slice_str("") };
+    CHECK(ocw_encode_set_channel_feed(&w, OCW_PROTOCOL_VERSION, &rf) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_FEEDS, &hdr, &p) == 0 &&
+          ocw_decode_channel_feeds(&p, &ch, fe, OCW_MAX_CHANNEL_FEEDS, &n) == OCW_OK && n == 0);
+    client_close(&a);
+    client_close(&b);
+    ocd_netloop_set_feed_worker(NULL);
+    ocd_feed_worker_stop(g_feed_wk);
+    g_feed_wk = NULL;
 }
 
 static void test_channels_vertical(void) {
@@ -12364,6 +12528,7 @@ int run_netloop_tests(void) {
         test_channels_vertical();
         test_channel_managers_vertical();
         test_bookmarks_fanout();
+        test_channel_feed_vertical();
         test_threads_vertical();
         test_thread_meta_vertical();
         test_action_vertical();

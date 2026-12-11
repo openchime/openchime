@@ -408,8 +408,11 @@
  * 89: CREATE_SEARCH_CHANNEL, SET_SEARCH_QUERY and SEARCH_CHANNEL_INFO (0x018A to
  * 0x018C), and a channel's kind OCW_CHANNEL_KIND_SEARCH: a conversation whose
  * contents are what its query matches (SEARCH-CHANNELS.md). New frames and a new
- * kind. */
-#define OCW_PROTOCOL_VERSION 89u
+ * kind.
+ *
+ * 90: a channel's RSS and Atom feeds: LIST_CHANNEL_FEEDS, SET_CHANNEL_FEED and
+ * CHANNEL_FEEDS (0x01C0..0x01C2), and FEED_LIMIT and FEED_INVALID. New frames. */
+#define OCW_PROTOCOL_VERSION 90u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -979,6 +982,10 @@ typedef enum {
     OCW_MSG_CREATE_SEARCH_CHANNEL   = 0x018A, /* C->S, a name, a query and a scope */
     OCW_MSG_SET_SEARCH_QUERY        = 0x018B, /* C->S, the creator's new query */
     OCW_MSG_SEARCH_CHANNEL_INFO     = 0x018C, /* S->C, a search channel's query, scope and creator */
+    /* A channel's feeds (REQ-403). */
+    OCW_MSG_LIST_CHANNEL_FEEDS      = 0x01C0, /* C->S, a channel's feeds */
+    OCW_MSG_SET_CHANNEL_FEED        = 0x01C1, /* C->S, a feed added or removed */
+    OCW_MSG_CHANNEL_FEEDS           = 0x01C2, /* S->C, a channel's feeds: to the asker, and on a change to its members */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1132,6 +1139,8 @@ typedef enum {
     OCW_ERR_SEARCH_PERSONAL     = 3102, /* a personal search channel takes no second member */
     OCW_ERR_SEARCH_LIMIT        = 3103, /* the creator holds OCW_MAX_SEARCH_CHANNELS already */
     OCW_ERR_SEARCH_QUERY        = 3104, /* the query is empty, too long, or not one search reads */
+    OCW_ERR_FEED_LIMIT          = 3150, /* the channel already follows OCW_MAX_CHANNEL_FEEDS feeds */
+    OCW_ERR_FEED_INVALID        = 3151, /* not an http(s) address of at most OCW_FEED_URL_MAX bytes, already followed, or no such feed */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1801,6 +1810,23 @@ typedef struct { uint8_t op; uint64_t folder_id; uint64_t attachment_id; } ocw_f
 /* One folder: its id, name, place and how many of its files the person can read now. */
 typedef struct { uint64_t folder_id; ocw_slice name; uint16_t position; uint16_t count; } ocw_file_folder_entry;
 typedef struct { uint16_t n; const ocw_file_folder_entry *entries; } ocw_file_folders;
+
+/* A channel's RSS and Atom feeds (REQ-403): at most OCW_MAX_CHANNEL_FEEDS,
+ * each an http(s) address of at most OCW_FEED_URL_MAX bytes. Its managers,
+ * admins and owners add and remove them; every member sees them. */
+#define OCW_MAX_CHANNEL_FEEDS 10u
+#define OCW_FEED_URL_MAX      2048u
+#define OCW_FEED_TITLE_MAX    200u
+#define OCW_FEED_REMOVE 0u
+#define OCW_FEED_ADD    1u
+typedef struct { uint64_t channel_id; } ocw_list_channel_feeds;
+/* ADD: channel_id and url; REMOVE: channel_id and feed_id. */
+typedef struct { uint8_t op; uint64_t channel_id; uint64_t feed_id; ocw_slice url; } ocw_set_channel_feed;
+/* One feed: its title once a fetch has said it (empty before), who added it,
+ * whether it is paused after failing, and when it last answered (0 never). */
+typedef struct { uint64_t feed_id; ocw_slice url; ocw_slice title; uint64_t added_by; uint8_t paused;
+                 uint64_t last_ok_ms; } ocw_channel_feed_entry;
+typedef struct { uint64_t channel_id; uint16_t n; const ocw_channel_feed_entry *entries; } ocw_channel_feeds;
 typedef struct {
     uint64_t attachment_id, channel_id, message_id, uploader_id;
     uint64_t size, created_at;
@@ -3011,6 +3037,9 @@ ocw_result ocw_encode_list_file_folders(ocw_wbuf *w, uint16_t version);
 ocw_result ocw_encode_set_file_folder(ocw_wbuf *w, uint16_t version, const ocw_set_file_folder *m);
 ocw_result ocw_encode_file_folder_item(ocw_wbuf *w, uint16_t version, const ocw_file_folder_item *m);
 ocw_result ocw_encode_file_folders(ocw_wbuf *w, uint16_t version, const ocw_file_folders *m);
+ocw_result ocw_encode_list_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_list_channel_feeds *m);
+ocw_result ocw_encode_set_channel_feed(ocw_wbuf *w, uint16_t version, const ocw_set_channel_feed *m);
+ocw_result ocw_encode_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_channel_feeds *m);
 ocw_result ocw_encode_file_entry(ocw_wbuf *w, uint16_t version, const ocw_file_entry *m);
 ocw_result ocw_encode_files(ocw_wbuf *w, uint16_t version, const ocw_files *m);
 ocw_result ocw_encode_reactions(ocw_wbuf *w, uint16_t version, const ocw_reactions *m);
@@ -3446,6 +3475,11 @@ ocw_result ocw_decode_set_file_folder(ocw_rbuf *p, ocw_set_file_folder *m);
 ocw_result ocw_decode_file_folder_item(ocw_rbuf *p, ocw_file_folder_item *m);
 /* At most `cap` entries into `out`, their count in `*n`; a frame with more is malformed. */
 ocw_result ocw_decode_file_folders(ocw_rbuf *p, ocw_file_folder_entry *out, uint16_t cap, uint16_t *n);
+ocw_result ocw_decode_list_channel_feeds(ocw_rbuf *p, ocw_list_channel_feeds *m);
+ocw_result ocw_decode_set_channel_feed(ocw_rbuf *p, ocw_set_channel_feed *m);
+/* At most `cap` entries into `out` (their slices point into the frame); a
+ * frame with more than OCW_MAX_CHANNEL_FEEDS, or than `cap`, is malformed. */
+ocw_result ocw_decode_channel_feeds(ocw_rbuf *p, uint64_t *channel_id, ocw_channel_feed_entry *out, uint16_t cap, uint16_t *n);
 ocw_result ocw_decode_file_entry(ocw_rbuf *p, ocw_file_entry *m);
 ocw_result ocw_decode_files(ocw_rbuf *p, ocw_files *m);
 ocw_result ocw_decode_reactions(ocw_rbuf *p, ocw_reaction_entry *entries, uint16_t cap, uint16_t *out_count, uint64_t *out_message_id);

@@ -1840,6 +1840,30 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_CHANNEL_FEEDS) {
+            ocw_channel_feed_entry fe[OCW_MAX_CHANNEL_FEEDS];
+            uint16_t nf = 0; uint64_t fch = 0;
+            if (ocw_decode_channel_feeds(&p, &fch, fe, OCW_MAX_CHANNEL_FEEDS, &nf) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_CHANNEL_FEEDS);
+                if (e) {
+                    e->channel_id = fch;
+                    if (nf) e->feeds = calloc(nf, sizeof *e->feeds);
+                    for (uint16_t i = 0; e->feeds && i < nf; i++) {
+                        oca_feed *f = &e->feeds[e->n_feeds];
+                        f->id = fe[i].feed_id;
+                        snprintf(f->title, sizeof f->title, "%.*s", (int)fe[i].title.len, (const char *)fe[i].title.ptr);
+                        f->added_by = fe[i].added_by;
+                        f->paused = fe[i].paused;
+                        f->last_ok_ms = fe[i].last_ok_ms;
+                        f->url = malloc(fe[i].url.len + 1);
+                        if (!f->url) break;
+                        memcpy(f->url, fe[i].url.ptr, fe[i].url.len);
+                        f->url[fe[i].url.len] = '\0';
+                        e->n_feeds++;
+                    }
+                    oca_queue_push(to_ui, e);
+                }
+            }
         } else if (hdr.msg_type == OCW_MSG_DM_CONVERSION) {
             static ocw_dm_conversion dc;
             if (ocw_decode_dm_conversion(&p, &dc) == OCW_OK) {
@@ -4735,6 +4759,17 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                 rc = ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &m);
             } else if (c->op == 2) { ocw_remove_bookmark m = { c->channel_id, c->message_id }; rc = ocw_encode_remove_bookmark(&w, OCW_PROTOCOL_VERSION, &m); }
             else { ocw_move_bookmark m = { c->channel_id, c->message_id, c->bm_position }; rc = ocw_encode_move_bookmark(&w, OCW_PROTOCOL_VERSION, &m); }
+            if (rc == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_CHANNEL_FEED) {
+            uint8_t buf[64 + OCW_FEED_URL_MAX + 8]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_result rc;
+            if (c->op == 0) { ocw_list_channel_feeds m = { c->channel_id }; rc = ocw_encode_list_channel_feeds(&w, OCW_PROTOCOL_VERSION, &m); }
+            else {
+                ocw_set_channel_feed m = { c->op == 1 ? OCW_FEED_ADD : OCW_FEED_REMOVE, c->channel_id, c->message_id,
+                                           ocw_slice_str(c->op == 1 && c->body ? c->body : "") };
+                rc = ocw_encode_set_channel_feed(&w, OCW_PROTOCOL_VERSION, &m);
+            }
             if (rc == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_DMCONV) {

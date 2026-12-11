@@ -40,6 +40,29 @@ void ocd_unfurler_fetch(ocd_unfurler *u, uint64_t channel_id, uint64_t message_i
 
 void ocd_unfurler_stop(ocd_unfurler *u);
 
+/* One GET of a public address on the web, through the same gate a preview's
+ * fetch goes through: every address the name resolves to is checked public
+ * (ocd_unfurl_addr_public), redirects are followed and checked again, at most
+ * three, and the whole of it is bounded by `timeout_ms`. `accept` is the
+ * Accept header; `extra` more header lines, each ending "\r\n" (may be NULL).
+ * Over HTTPS `tls` (an ocn_tls_client, ocn/tls.h) verifies the server, and
+ * NULL refuses https://. 0 with `r`
+ * filled for any status but a redirect -- its body cut to `max_body` bytes,
+ * `truncated` when there was more -- or -1 when no answer came. Free it with
+ * ocd_public_resp_free. */
+typedef struct {
+    int    status;
+    char   ctype[128];
+    char   etag[256];
+    char   last_modified[128];
+    char  *body;          /* heap, NUL-terminated */
+    size_t len;
+    int    truncated;
+} ocd_public_resp;
+int  ocd_public_get(void *tls, const char *url, const char *accept, const char *extra,
+                    size_t max_body, int timeout_ms, ocd_public_resp *r);
+void ocd_public_resp_free(ocd_public_resp *r);
+
 /* ---- exposed for testing ---- */
 
 /* The SSRF gate's per-address verdict: 1 when `sa` is publicly routable, 0 for

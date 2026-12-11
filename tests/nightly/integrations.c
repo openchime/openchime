@@ -480,6 +480,71 @@ static uint64_t post_and_fetch(room *r, person *p, const char *text) {
     return m;
 }
 
+/* feeds:
+ * - A channel's managers, admins and owners add and remove its RSS and Atom feeds on its About tab. (Desktop)
+ * - The About tab lists a channel's feeds, by title once fetched, to every member; only those who may change them have Add and Remove. (Desktop)
+ * - A feed's first fetch posts only its newest item, under the feed's title: its title and its link. (Server)
+ */
+static void test_feeds(void) {
+    room r;
+    stub_web *web = NULL;
+    CHECK(web_room(&r, &web, NULL) == 0);
+    if (!r.f.d) { if (web) stub_web_stop(web); return; }
+    stub_web_route(web, "/rss.xml", 200, "application/rss+xml", NULL,
+        "<rss version=\"2.0\"><channel><title>Example news</title>"
+        "<item><title>Second story</title><link>https://news.example.test/2</link><guid>s2</guid></item>"
+        "<item><title>First story</title><link>https://news.example.test/1</link><guid>s1</guid></item>"
+        "</channel></rss>", 0);
+    char url[200];
+    snprintf(url, sizeof url, "https://news.example.test:%d/rss.xml", stub_web_port(web));
+    ocw_channel_info ch;
+    CHECK(ch_create(&r.bob, "headlines", 1, &ch) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0 &&
+          ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, ch.channel_id, NULL) == 0);
+    ui_client *b = app_as(&r, "alice");
+    ui_client *c = app_as(&r, "carol");
+    CHECK(b && c);
+    if (b && c) {
+        char nm[300];
+        /* Alice, the owner, sees none yet, and the button to add one. */
+        CHECK(open_conv(b, ch.channel_id) == 0 && ui_click_id(b, "tab.about") == 0 && ui_sync(b) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(b, "about.feeds.none", nm, sizeof nm); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_shows(b, "This channel follows no RSS or Atom feeds.") && ui_tree_has(b, "about.feeds.add", NULL, 0));
+        CHECK(ui_click_id(b, "about.feeds.add") == 0);
+        CHECK_SCREEN(b, ui_shows(b, "An RSS or Atom feed's address"));
+        CHECK(field_type(b, url) == 0 && ui_click_id(b, "modal.button.ok") == 0 && ui_sync(b) == 0);
+        /* Fetched: its newest item alone, under its title. */
+        long long n = 0;
+        for (int k = 0; k < 60 && (n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE author_name='Example news'")) < 1; k++) {
+            ui_clock_advance(b, 1000); ui_sync(b);
+        }
+        CHECK(n == 1);
+        CHECK(db_is(r.f.d, "SELECT CAST(body AS TEXT) FROM messages WHERE author_name='Example news'",
+                    "Second story\nhttps://news.example.test/2"));
+        CHECK(stub_web_count(web, "/rss.xml") == 1);
+        for (int k = 0; k < 40 && !(ui_tree_has(b, "about.feed.0", nm, sizeof nm) && strstr(nm, "Example news")); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "about.feed.0", nm, sizeof nm) && !strcmp(nm, "Example news") &&
+                        ui_tree_has(b, "about.feed.0.remove", NULL, 0));
+        /* Carol sees the feed and what it posted, and has no buttons. */
+        CHECK(open_conv(c, ch.channel_id) == 0);
+        for (int k = 0; k < 40 && !ui_shows(c, "Second story"); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_shows(c, "Second story") && ui_shows(c, "Example news") && !ui_shows(c, "First story"));
+        CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "about.feed.0", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "about.feed.0", nm, sizeof nm) && !strcmp(nm, "Example news") &&
+                        !ui_tree_has(c, "about.feed.0.remove", NULL, 0) && !ui_tree_has(c, "about.feeds.add", NULL, 0));
+        /* Alice removes it. */
+        CHECK(ui_click_id(b, "about.feed.0.remove") == 0 && ui_sync(b) == 0);
+        long long left = -1;
+        for (int k = 0; k < 40 && (left = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_feeds")) != 0; k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK(left == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "about.feeds.none", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "about.feeds.none", NULL, 0));
+    }
+    if (b) CHECK(ui_check(b, "integrations", "feeds_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+    stub_web_stop(web);
+}
+
 /* link_previews:
  * - Links in a message get a preview with a title and description, fetched after sending. (Server)
  * - Links in sent or edited messages get previews when previews are on. (Server)
@@ -2301,6 +2366,7 @@ int run_integrations_tests(void) {
     FLOW(webhooks_in);
     FLOW(webhooks_out);
     FLOW(link_previews);
+    FLOW(feeds);
     FLOW(agents);
     FLOW(mcp_endpoint);
     FLOW(mcp_tools);

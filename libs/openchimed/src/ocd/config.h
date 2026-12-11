@@ -234,6 +234,7 @@ typedef struct {
     /* Development mode only (OPENCHIME_DEV_*). In any other mode these are the
      * constants and the variables refuse the start. */
     int call_max;                       /* OCD_CALL_MAX unless OPENCHIME_DEV_CALL_MAX */
+    int feed_interval_min;              /* OPENCHIME_FEED_INTERVAL_MIN: a channel's feeds are fetched so often */
     int file_page;                      /* the wire's maximum unless OPENCHIME_DEV_FILE_PAGE */
     int max_conns_per_ip;               /* OCD_MAX_CONNS_PER_IP unless OPENCHIME_DEV_CONNS_PER_IP */
     int send_rate_max;                  /* sends per 3 s per connection; 30 unless OPENCHIME_DEV_SEND_RATE (0: no cap) */

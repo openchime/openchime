@@ -315,6 +315,20 @@ void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, u
     bookmark_cmd(c, 3, channel_id, id, NULL, NULL, position);
 }
 
+static void feed_cmd(oca_client *c, uint8_t op, uint64_t channel_id, uint64_t id, const char *url) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CHANNEL_FEED);
+    if (!cmd) return;
+    cmd->op = op;
+    cmd->channel_id = channel_id;
+    cmd->message_id = id;
+    if (op == 1 && !(cmd->body = strndup(url ? url : "", OCW_FEED_URL_MAX + 1))) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+void oca_client_list_channel_feeds(oca_client *c, uint64_t channel_id) { feed_cmd(c, 0, channel_id, 0, NULL); }
+void oca_client_add_channel_feed(oca_client *c, uint64_t channel_id, const char *url) { feed_cmd(c, 1, channel_id, 0, url); }
+void oca_client_remove_channel_feed(oca_client *c, uint64_t channel_id, uint64_t feed_id) { feed_cmd(c, 2, channel_id, feed_id, NULL); }
+
 void oca_client_backfill(oca_client *c, uint64_t channel_id) {
     if (!c) return;
     /* Ask at most once per channel; a known channel gets its flag set, an

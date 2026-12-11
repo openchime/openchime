@@ -11,6 +11,8 @@ void oca_ev_free(oca_ev *e) {
     if (!e) return;
     for (uint16_t i = 0; e->bms && i < e->n_bms; i++) free(e->bms[i].address);
     free(e->bms);
+    for (uint16_t i = 0; e->feeds && i < e->n_feeds; i++) free(e->feeds[i].url);
+    free(e->feeds);
     free(e->body);
     free(e->topic);
     free(e->draft_name);

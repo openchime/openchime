@@ -320,6 +320,13 @@ ocd_dbres *ocd_dbw_process_list_drafts(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_file_folders(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_file_folder(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_file_folder_item(sqlite3 *db, const ocd_job *j);
+/* A channel's feeds (dbwriter.feeds.c, REQ-403). */
+ocd_dbres *ocd_dbw_process_list_channel_feeds(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_set_channel_feed(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_feeds_due(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_feed_store(sqlite3 *db, const ocd_job *j);
+/* Is `user_id` a manager of `channel_id`, an admin or an owner? */
+int ocd_dbw_may_manage_channel(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
 ocd_dbres *ocd_dbw_process_list_emoji(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_file_channels(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j);
@@ -491,6 +498,7 @@ size_t ocd_dbw_run(ocd_dbwriter *w);
 uint64_t *ocd_dbw_ids_of(sqlite3 *db, const char *sql, uint64_t a, size_t *n_out);
 uint64_t ocd_dbw_group_by_handle(sqlite3 *db, const char *handle);
 uint64_t ocd_dbw_notice_post(sqlite3 *db, uint64_t channel_id, const char *body, size_t len);
+uint64_t ocd_dbw_notice_post_as(sqlite3 *db, uint64_t channel_id, const char *name, const char *body, size_t len);
 uint64_t ocd_dbw_snooze_until(sqlite3 *db, uint64_t uid);
 uint8_t ocd_dbw_broadcast_stored(sqlite3 *db, uint64_t mid);
 uint8_t ocd_dbw_get_role(sqlite3 *db, uint64_t uid);

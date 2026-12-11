@@ -997,6 +997,37 @@ ocw_result ocw_encode_file_folders(ocw_wbuf *w, uint16_t version, const ocw_file
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_list_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_list_channel_feeds *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_LIST_CHANNEL_FEEDS);
+    ocw_w_u64(w, m->channel_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_set_channel_feed(ocw_wbuf *w, uint16_t version, const ocw_set_channel_feed *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_CHANNEL_FEED);
+    ocw_w_u8(w, m->op);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->feed_id);
+    ocw_w_str(w, m->url);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_channel_feeds *m) {
+    if (m->n > OCW_MAX_CHANNEL_FEEDS) return OCW_E_TOO_LARGE;
+    size_t off = frame_begin(w, version, OCW_MSG_CHANNEL_FEEDS);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u16(w, m->n);
+    for (uint16_t i = 0; i < m->n; i++) {
+        ocw_w_u64(w, m->entries[i].feed_id);
+        ocw_w_str(w, m->entries[i].url);
+        ocw_w_str(w, m->entries[i].title);
+        ocw_w_u64(w, m->entries[i].added_by);
+        ocw_w_u8(w, m->entries[i].paused);
+        ocw_w_u64(w, m->entries[i].last_ok_ms);
+    }
+    return frame_end(w, off);
+}
+
 ocw_result ocw_encode_file_entry(ocw_wbuf *w, uint16_t version, const ocw_file_entry *m) {
     size_t off = frame_begin(w, version, OCW_MSG_FILE_ENTRY);
     ocw_w_u64(w, m->attachment_id);
@@ -1837,6 +1868,10 @@ const char *ocw_error_text(uint16_t code) {
         return "you can have 50 folders, of up to 500 files each";
     case OCW_ERR_UNKNOWN_FOLDER:
         return "no such folder, or a folder name that is blank or longer than 64 bytes";
+    case OCW_ERR_FEED_LIMIT:
+        return "a channel can follow at most 10 feeds";
+    case OCW_ERR_FEED_INVALID:
+        return "a feed's address must start with http:// or https://, and a channel follows each feed once";
     case OCW_ERR_EMOJI_ALIAS_LIMIT:
         return "that emoji has kept as many old names as it can: add it again under the new name instead";
     case OCW_ERR_EXPORT_UNAVAILABLE:
@@ -4485,6 +4520,35 @@ ocw_result ocw_decode_file_folders(ocw_rbuf *p, ocw_file_folder_entry *out, uint
         out[i].name      = ocw_r_str(p);
         out[i].position  = ocw_r_u16(p);
         out[i].count     = ocw_r_u16(p);
+    }
+    *n = k;
+    return r_done(p);
+}
+
+ocw_result ocw_decode_list_channel_feeds(ocw_rbuf *p, ocw_list_channel_feeds *m) {
+    m->channel_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_set_channel_feed(ocw_rbuf *p, ocw_set_channel_feed *m) {
+    m->op         = ocw_r_u8(p);
+    m->channel_id = ocw_r_u64(p);
+    m->feed_id    = ocw_r_u64(p);
+    m->url        = ocw_r_str(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_channel_feeds(ocw_rbuf *p, uint64_t *channel_id, ocw_channel_feed_entry *out, uint16_t cap, uint16_t *n) {
+    *channel_id = ocw_r_u64(p);
+    uint16_t k = ocw_r_u16(p);
+    if (k > OCW_MAX_CHANNEL_FEEDS || k > cap) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < k; i++) {
+        out[i].feed_id    = ocw_r_u64(p);
+        out[i].url        = ocw_r_str(p);
+        out[i].title      = ocw_r_str(p);
+        out[i].added_by   = ocw_r_u64(p);
+        out[i].paused     = ocw_r_u8(p);
+        out[i].last_ok_ms = ocw_r_u64(p);
     }
     *n = k;
     return r_done(p);

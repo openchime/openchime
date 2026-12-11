@@ -232,6 +232,7 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
     ocd_nl_stt_pend = NULL;
     ocd_nl_export_waits = NULL; ocd_nl_export_fresh = NULL; ocd_nl_export_req_seq = 0;
     ocd_nl_owh_taking = 0; ocd_nl_owh_last_take = 0; ocd_nl_owh_fd = -1;
+    ocd_nl_feeds_taking = 0; ocd_nl_feeds_last_take = 0;
     ocd_nl_rn_held = NULL; ocd_nl_rn_fd = -1;
     ocd_nl_callrec_fd = -1;
     ocd_nl_relay = NULL;

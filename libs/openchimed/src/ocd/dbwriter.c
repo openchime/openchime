@@ -201,6 +201,9 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->agent_name); free(j->token_name); free(j->token_scopes); free(j->token_from);
     free(j->owh_url); free(j->owh_events); free(j->owh_reason);
     free(j->fld_name);
+    free(j->feed_url); free(j->feed_title); free(j->feed_etag); free(j->feed_lm); free(j->feed_last_item);
+    for (int i = 0; j->feed_posts && i < j->feed_n_posts; i++) free(j->feed_posts[i]);
+    free(j->feed_posts);
     free(j->mcp_query); free(j->mcp_from); free(j->mcp_action); free(j->mcp_target); free(j->mcp_detail);
     free(j->scim);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
@@ -360,6 +363,12 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->owh_due);
     for (size_t i = 0; i < r->n_folders; i++) free(r->folders[i].name);
     free(r->folders);
+    for (size_t i = 0; i < r->n_feeds; i++) { free(r->feeds[i].url); free(r->feeds[i].title); }
+    free(r->feeds);
+    for (size_t i = 0; i < r->n_feed_due; i++) {
+        free(r->feed_due[i].url); free(r->feed_due[i].etag); free(r->feed_due[i].last_modified); free(r->feed_due[i].last_item);
+    }
+    free(r->feed_due);
     for (size_t i = 0; i < r->n_mcp_chans; i++) free(r->mcp_chans[i].name);
     free(r->mcp_chans);
     for (size_t i = 0; i < r->n_mcp_rows; i++) {
@@ -722,6 +731,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_LIST_CHANNELS || type == OCD_JOB_LIST_USERS ||
            type == OCD_JOB_LIST_REACTIONS || type == OCD_JOB_LIST_PINS ||
            type == OCD_JOB_LIST_MEMBERS || type == OCD_JOB_LIST_FILES || type == OCD_JOB_LIST_FILE_FOLDERS ||
+           type == OCD_JOB_LIST_CHANNEL_FEEDS ||
            type == OCD_JOB_LIST_SAVED || type == OCD_JOB_LIST_THREAD ||
            type == OCD_JOB_TYPING || type == OCD_JOB_ATTACH_LOOKUP ||
            type == OCD_JOB_LIST_WEBHOOKS || type == OCD_JOB_LIST_NOTIFY_PREFS ||
@@ -761,6 +771,7 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_GET_CHANNEL_INFO)        return ocd_dbw_process_get_channel_info(rdb, j);
     if (j->type == OCD_JOB_LIST_FILES)     return ocd_dbw_process_list_files(rdb, j);
     if (j->type == OCD_JOB_LIST_FILE_FOLDERS) return ocd_dbw_process_list_file_folders(rdb, j);
+    if (j->type == OCD_JOB_LIST_CHANNEL_FEEDS) return ocd_dbw_process_list_channel_feeds(rdb, j);
     if (j->type == OCD_JOB_LIST_SAVED)     return ocd_dbw_process_list_saved(rdb, j);
     if (j->type == OCD_JOB_LIST_THREAD)    return ocd_dbw_process_list_thread(rdb, j);
     if (j->type == OCD_JOB_TYPING)         return ocd_dbw_process_typing(rdb, j);
@@ -899,6 +910,9 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_LIST_DRAFTS)    return ocd_dbw_process_list_drafts(w->db, j);
     if (j->type == OCD_JOB_SET_FILE_FOLDER)  return ocd_dbw_process_set_file_folder(w->db, j);
     if (j->type == OCD_JOB_FILE_FOLDER_ITEM) return ocd_dbw_process_file_folder_item(w->db, j);
+    if (j->type == OCD_JOB_SET_CHANNEL_FEED) return ocd_dbw_process_set_channel_feed(w->db, j);
+    if (j->type == OCD_JOB_FEEDS_DUE)      return ocd_dbw_process_feeds_due(w->db, j);
+    if (j->type == OCD_JOB_FEED_STORE)     return ocd_dbw_process_feed_store(w->db, j);
     if (j->type == OCD_JOB_REMOVE_USER)    return ocd_dbw_process_remove_user(w->db, j);
     if (j->type == OCD_JOB_REDEEM)         return ocd_dbw_process_redeem(w, j);
     if (j->type == OCD_JOB_REACT)          return ocd_dbw_process_react(w->db, j);
@@ -1018,17 +1032,25 @@ static uint64_t workspace_sender(sqlite3 *db) {
  * connected. It is stored without mentions: a notice notifies nobody, and no
  * unread count includes it. The message id, or 0. */
 uint64_t ocd_dbw_notice_post(sqlite3 *db, uint64_t channel_id, const char *body, size_t len) {
+    return ocd_dbw_notice_post_as(db, channel_id, NULL, body, len);
+}
+
+/* As ocd_dbw_notice_post, under `name` in place of the workspace's (a feed's
+ * title, REQ-403) when it is not NULL. */
+uint64_t ocd_dbw_notice_post_as(sqlite3 *db, uint64_t channel_id, const char *name, const char *body, size_t len) {
     uint64_t sys = workspace_sender(db);
     if (!sys || !channel_id || !body) return 0;
     if (len > OCW_MAX_BODY_SIZE) len = (size_t)ocd_dbw_utf8_prefix_len(body, OCW_MAX_BODY_SIZE);
     uint64_t ts = dbw_now_ms();
     sqlite3_stmt *st = NULL;
-    sqlite3_prepare_v2(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms) VALUES(?,?,?,?);",
+    sqlite3_prepare_v2(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms, author_name) VALUES(?,?,?,?,?);",
                        -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)sys);
     sqlite3_bind_blob(st, 3, body, (int)len, SQLITE_STATIC);
     sqlite3_bind_int64(st, 4, (sqlite3_int64)ts);
+    if (name && name[0]) sqlite3_bind_text(st, 5, name, -1, SQLITE_TRANSIENT);
+    else                 sqlite3_bind_null(st, 5);
     int ok = sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
     if (!ok) return 0;
@@ -1036,6 +1058,7 @@ uint64_t ocd_dbw_notice_post(sqlite3 *db, uint64_t channel_id, const char *body,
     ocd_dbres *r = calloc(1, sizeof *r);
     if (r) {
         r->type = OCD_RES_NOTICE;
+        r->author_name = (name && name[0]) ? strdup(name) : NULL;
         r->message_id = mid;
         r->channel_id = channel_id;
         r->author_id = sys;

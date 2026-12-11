@@ -180,6 +180,7 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_PREVIEW_EXPANDED_PX` | `1600` | The longer side, in pixels, of the expanded preview: the one the image viewer shows. The original is always kept and sent when asked for. Integer 256..4096. |
 | `OPENCHIME_PREVIEW_MAX_BYTES` | `33554432` | The largest image, in bytes, the daemon decodes to make a preview; a larger one gets none and is sent whole. 32 MiB by default. Integer 1048576..209715200. |
 | `OPENCHIME_PREVIEW_MAX_PIXELS` | `50000000` | The most pixels (width times height, read from the image's header before anything is decoded) an image may have to be previewed; a larger one gets none. This is what stops a decompression bomb. 50 megapixels by default. Integer 1000000..268435456. |
+| `OPENCHIME_FEED_INTERVAL_MIN` | `15` | How often, in minutes, each RSS or Atom feed a channel follows is fetched for new items. Integer 5..1440. |
 | `OPENCHIME_PREVIEW_TIMEOUT_MS` | `5000` | How long, in milliseconds, making one image's previews may take before it is given up and the image gets none. Integer 100..60000. |
 | `OPENCHIME_DATA_DIR` | `/data` | Where the daemon keeps everything: `openchime.db`, `identity/`, `blobs/`, `cert.pem`, `key.pem`, `summary/`. The packages set `/var/lib/openchime`. |
 | `OPENCHIME_PORT` | `8443` | The TLS port the protocol, the web client and the sign-in pages are served on, and the UDP port calls use (443 for a real deployment, ARCH-54). Integer 1..65535. |

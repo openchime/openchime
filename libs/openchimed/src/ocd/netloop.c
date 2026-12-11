@@ -801,6 +801,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_LIST_CHANNEL_FEEDS || hdr.msg_type == OCW_MSG_SET_CHANNEL_FEED) {
+            int rc = ocd_nl_frame_channel_feeds(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_LIST_FILES) {
             int rc = ocd_nl_frame_list_files(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1619,6 +1624,11 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_FOLDER_ERR:
         ocd_nl_result_file_folders(ep, conns, dbw, r);
         break;
+    case OCD_RES_CHANNEL_FEEDS:
+    case OCD_RES_FEED_ERR:
+    case OCD_RES_FEEDS_DUE:
+        ocd_nl_result_channel_feeds(ep, conns, dbw, r);
+        break;
     case OCD_RES_CHANNEL_DESCRIPTION:
         ocd_nl_result_channel_description(ep, conns, dbw, r);
         break;
@@ -2152,6 +2162,7 @@ void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_
     ocd_nl_call_recorders_tick();
     ocd_nl_widget_tick(ep, conns);
     ocd_nl_owh_tick(ep, conns, dbw);
+    ocd_nl_feeds_tick(dbw);
     ocd_nl_deliver_release_notes(ep, conns);
     if (__atomic_exchange_n(&ocd_nl_sum_failed_pending, 0, __ATOMIC_ACQ_REL)) {
         ocd_job *j = ocd_job_new(OCD_JOB_SUMMARY_FAIL, 0);
@@ -2366,6 +2377,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     ocd_nl_callrec_fd = -1;
     /* The outgoing webhooks' worker wakes the loop when it finishes one. */
     ocd_nl_owh_taking = 0; ocd_nl_owh_last_take = 0;
+    ocd_nl_feeds_taking = 0; ocd_nl_feeds_last_take = 0;
     ocd_nl_rn_held = NULL; ocd_nl_rn_fd = -1;
     ocd_nl_rn_sync(ep);
     ocd_nl_owh_fd = ocd_webhooks_out_eventfd(__atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE));

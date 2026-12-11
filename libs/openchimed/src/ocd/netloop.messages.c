@@ -812,6 +812,7 @@ void ocd_nl_result_notice(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
     ocw_slice body = { r->body, r->body_len };
     ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE,
                        body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+    b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");   /* a feed's title (REQ-403) */
     ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
     size_t blen = w.len;
     ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);

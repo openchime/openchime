@@ -3075,3 +3075,33 @@ its creator. Its `channels` row is `kind = 'search'`, `is_public = 0`, and its
 members are `channel_members` rows as any channel's. *Written* when one is made,
 and its query by its creator. *Read* by a page or a backfill of it, and by every
 message stored, which is asked of each query whose scope could hold it.
+## 3df. Migration 0120 — a channel's feeds (REQ-403)
+
+```sql
+CREATE TABLE channel_feeds (
+  id             INTEGER PRIMARY KEY,
+  channel_id     INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  url            TEXT NOT NULL,
+  title          TEXT NOT NULL DEFAULT '',
+  added_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  added_at_ms    INTEGER NOT NULL,
+  etag           TEXT NOT NULL DEFAULT '',
+  last_modified  TEXT NOT NULL DEFAULT '',
+  last_item_id   TEXT NOT NULL DEFAULT '',
+  last_polled_ms INTEGER NOT NULL DEFAULT 0,
+  last_ok_ms     INTEGER NOT NULL DEFAULT 0,
+  failures       INTEGER NOT NULL DEFAULT 0,
+  paused         INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(channel_id, url)
+);
+CREATE INDEX channel_feeds_due ON channel_feeds(paused, last_polled_ms);
+```
+
+The RSS and Atom feeds a channel follows, at most 10. *Written* by
+`SET_CHANNEL_FEED` ([PROTOCOL.md](./PROTOCOL.md) §5.7c); by the loop's take of
+the feeds due, which stamps `last_polled_ms`; and by each fetch's outcome: its
+validators (`etag`, `last_modified`), the feed's `title`, the id of its newest
+item (`last_item_id`, the point the next fetch posts from), `last_ok_ms`, and
+`failures` in a row, ten of which set `paused`. *Read* by `LIST_CHANNEL_FEEDS`
+and by the take, which passes over paused feeds and those in archived
+channels. *Deleted* by `SET_CHANNEL_FEED` and with the channel.

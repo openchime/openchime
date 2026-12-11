@@ -314,6 +314,11 @@ typedef struct {
     oca_bookmark *bookmarks;
     uint16_t      n_bookmarks;
     uint8_t       bookmarks_known;
+    /* The RSS and Atom feeds it follows (REQ-403; heap, NULL with none), from
+     * CHANNEL_FEEDS, the whole list each time; `feeds_known` once one has come. */
+    oca_feed     *feeds;
+    uint16_t      n_feeds;
+    uint8_t       feeds_known;
 
     /* Who may post here (OCW_POST_*), from CHANNEL_INFO and CHANNEL_LIST. */
     uint8_t  post_policy;

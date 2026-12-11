@@ -138,6 +138,11 @@ static void preauth_seeds(void) {
         "{\"kty\":\"RSA\",\"kid\":\"r1\",\"n\":\"sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1Wl\",\"e\":\"AQAB\"}]}";
     seed_str("json", "claims", claims);
     seed_str("json", "jwks", jwks);
+    seed_str("feed", "rss", "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>News &amp; notes</title>"
+             "<item><title>Two</title><link>https://a.example/2</link><guid>2</guid><description><![CDATA[<p>x</p>]]></description></item>"
+             "<item><title>One</title><link>https://a.example/1</link></item></channel></rss>");
+    seed_str("feed", "atom", "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Blog</title><entry><title>A</title><id>tag:a</id>"
+             "<link rel=\"alternate\" href=\"https://b.example/a?x=1&amp;y=2\"/><summary>&#x2014;</summary></entry></feed>");
     seed_str("json", "nested", "[{\"a\":[1,2,{\"b\":null}],\"c\":true,\"d\":\"\\ud83d\\ude00\\n\\\"\"},-0.5e3,18446744073709551615]");
 
     /* A "none" attestation, and a P-256 COSE key, as a browser makes them. */

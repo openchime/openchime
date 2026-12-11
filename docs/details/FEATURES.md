@@ -41,7 +41,7 @@ Each behaviour is marked with where it applies:
 - [Summaries](#summaries) (11 features)
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
-- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (10 features)
+- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (11 features)
 - [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (4 features)
 - [Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades](#running-the-server-settings-command-line-storage-tls-relay-central-services-limits-logs-upgrades) (39 features)
 - [Packaging, installing and releasing](#packaging-installing-and-releasing) (7 features)
@@ -5150,6 +5150,13 @@ Each behaviour is marked with where it applies:
 - Link preview cards show a bar, title and description. *(Desktop)* — `integrations/link_previews_more`
 - If HTTPS cannot be set up, https previews are disabled and logged. *(Operator)* — not asserted: no setting makes the previews' TLS client fail: an OPENCHIME_EXTRA_CA that is not PEM certificates stops the daemon at start as a configuration error, and the built-in roots always parse
 - Link previews are always on. *(Operator)* — `integrations/link_previews`
+
+### Channel feeds
+
+- A channel's managers, admins and owners add and remove its RSS and Atom feeds on its About tab. *(Desktop)* — `integrations/feeds`
+- The About tab lists a channel's feeds, by title once fetched, to every member; only those who may change them have Add and Remove. *(Desktop)* — `integrations/feeds`
+- A feed's first fetch posts only its newest item, under the feed's title: its title and its link. *(Server)* — `integrations/feeds`
+- Each feed is fetched every 15 minutes (OPENCHIME_FEED_INTERVAL_MIN), through the link previews' public-address gate, asking only for what changed; at most 5 new items are posted a time, the rest counted; ten failures in a row pause it, with one notice. *(Server)* — not asserted: 15 minutes and ten failures of the harness's clock make a long flow for what the unit suites (`feed`, `dbwriter`, `netloop`) assert on a held clock
 
 ### AI clients
 

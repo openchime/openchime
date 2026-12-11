@@ -2451,6 +2451,29 @@ static const char MIGRATION_0119[] =
     ");"
     "CREATE INDEX idx_search_channels_creator ON search_channels(created_by);";
 
+static const char MIGRATION_0120[] =
+    /* A channel's RSS and Atom feeds (REQ-403): what each is, what the last
+     * fetch said of it (its validators, its newest item), when it was last
+     * fetched and answered, and how many fetches in a row have failed; ten
+     * pause it. A channel's go with it. */
+    "CREATE TABLE channel_feeds ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  channel_id     INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,"
+    "  url            TEXT NOT NULL,"
+    "  title          TEXT NOT NULL DEFAULT '',"
+    "  added_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,"
+    "  added_at_ms    INTEGER NOT NULL,"
+    "  etag           TEXT NOT NULL DEFAULT '',"
+    "  last_modified  TEXT NOT NULL DEFAULT '',"
+    "  last_item_id   TEXT NOT NULL DEFAULT '',"
+    "  last_polled_ms INTEGER NOT NULL DEFAULT 0,"
+    "  last_ok_ms     INTEGER NOT NULL DEFAULT 0,"
+    "  failures       INTEGER NOT NULL DEFAULT 0,"
+    "  paused         INTEGER NOT NULL DEFAULT 0,"
+    "  UNIQUE(channel_id, url)"
+    ");"
+    "CREATE INDEX channel_feeds_due ON channel_feeds(paused, last_polled_ms);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2571,6 +2594,7 @@ const ocd_migration ocd_migrations[] = {
     { 117, MIGRATION_0117 },
     { 118, MIGRATION_0118 },
     { 119, MIGRATION_0119 },
+    { 120, MIGRATION_0120 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

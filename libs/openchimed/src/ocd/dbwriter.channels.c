@@ -1170,3 +1170,9 @@ int ocd_dbw_may_call(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
     ocd_dbw_user_role(db, user_id, &role);
     return ocd_role_can_moderate(role) || is_channel_manager(db, channel_id, user_id);
 }
+
+int ocd_dbw_may_manage_channel(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
+    uint8_t role = OCW_ROLE_MEMBER;
+    ocd_dbw_user_role(db, user_id, &role);
+    return ocd_role_can_moderate(role) || is_channel_manager(db, channel_id, user_id);
+}

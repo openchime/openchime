@@ -43,6 +43,7 @@
 #include "ocd/push.h"
 #include "ocd/relaykeys.h"
 #include "ocd/unfurl.h"
+#include "ocd/feed_worker.h"
 #include "ocn/tls.h"
 #include "ocd/totp.h"
 #include "ocd/tts_data.h"   /* the beside-the-binary data lookup: speech data and the web client's wasm */
@@ -1099,6 +1100,10 @@ int main(int argc, char **argv) {
     ocd_unfurler *unfurler = ocd_unfurler_start(db);
     if (unfurler) ocd_netloop_set_unfurler(unfurler);
     else fprintf(stderr, "openchimed: unfurl worker failed to start\n");
+    /* Channels' feeds (REQ-403): fetched through the same gate. */
+    ocd_feed_worker *feeds = ocd_feed_worker_start(db, NULL, NULL);
+    if (feeds) ocd_netloop_set_feed_worker(feeds);
+    else fprintf(stderr, "openchimed: feed worker failed to start\n");
 
     /* First-run bootstrap (REQ-024, local mode only): if there is no owner yet
      * and none was provisioned via OPENCHIME_DEMO_USERS, mint a one-time owner
@@ -1282,6 +1287,7 @@ int main(int argc, char **argv) {
     free(svc.privkey);
     free(svc.audience);
     ocd_unfurler_stop(unfurler);
+    ocd_feed_worker_stop(feeds);
     ocd_oidcrp_stop(rp);
     ocd_relaykeys_stop(relay_keys);
     ocn_tls_server_free(&tls);

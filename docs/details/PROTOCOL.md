@@ -228,8 +228,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 89** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 90** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 90 added `LIST_CHANNEL_FEEDS`, `SET_CHANNEL_FEED` and `CHANNEL_FEEDS`, a
+> channel's RSS and Atom feeds, with the errors `FEED_LIMIT` and `FEED_INVALID`
+> (REQ-403, §5.7d). Version
 > 89 added search channels: `CREATE_SEARCH_CHANNEL`, `SET_SEARCH_QUERY` and
 > `SEARCH_CHANNEL_INFO`, and a channel's kind `2` (§5.7c). Version
 > 88 appended `draft_id` and `name` to `SET_DRAFT`, and `name` to `DRAFT`: named
@@ -1191,6 +1194,31 @@ member holds after their `CHANNEL_LIST`.
 A message or reply stored that a query finds is sent into that search channel as a
 `BROADCAST`. Posting into one is refused `SEARCH_CHANNEL`, as are rename, topic,
 visibility and archive; inviting into a personal one is refused `SEARCH_PERSONAL`.
+
+### 5.7d A channel's feeds (REQ-403)
+
+The RSS and Atom feeds a channel follows: at most 10, each an `http` or `https`
+address of at most 2048 bytes, followed once. Any member of the channel lists
+them; its managers, admins and owners add and remove them; a DM has none. What
+a feed posts arrives as a `BROADCAST` whose `author_name` is the feed's title.
+
+1. **`LIST_CHANNEL_FEEDS` (C → S), `0x01C0`** `{ channel_id: u64 }` — answered
+   by `CHANNEL_FEEDS`. A non-member is refused `NOT_A_MEMBER`.
+2. **`SET_CHANNEL_FEED` (C → S), `0x01C1`** `{ op: u8, channel_id: u64,
+   feed_id: u64, url: str }` — `op` 1 adds `url` (`feed_id` ignored), 0 removes
+   `feed_id` (`url` ignored).
+3. **`CHANNEL_FEEDS` (S → C), `0x01C2`** `{ channel_id: u64, n: u16, n ×
+   (feed_id: u64, url: str, title: str, added_by: u64, paused: u8,
+   last_ok_ms: u64) }` — the whole list, in the order the feeds were added: to
+   whoever listed it, and to every connected member after a change, after a
+   fetch that titles a feed, and when a feed is paused or answers again.
+   `title` is empty until a fetch has given one; `last_ok_ms` is 0 until a
+   fetch has answered.
+
+A change by anyone but a manager of the channel, an admin or an owner, or in a
+DM, is refused `FORBIDDEN`; an address that is not `http`/`https` with a host,
+one the channel already follows, or a `feed_id` not in the channel,
+`FEED_INVALID`; an 11th feed, `FEED_LIMIT`.
 
 ### 5.8 Tenant administration (REQ-030, REQ-033)
 
@@ -4618,6 +4646,8 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3102` | `SEARCH_PERSONAL` | messaging | no | `INVITE_TO_CHANNEL` into a personal search channel (§5.7c). |
 | `3103` | `SEARCH_LIMIT` | messaging | no | `CREATE_SEARCH_CHANNEL` when its maker holds 20 already (§5.7c). |
 | `3104` | `SEARCH_QUERY` | messaging | no | A search channel's query empty, over 512 bytes, finding no words, or a scope not known (§5.7c). |
+| `3150` | `FEED_LIMIT` | channel | no | An 11th feed for a channel (§5.7d). |
+| `3151` | `FEED_INVALID` | channel | no | A feed address that is not http(s) with a host, one already followed, or a feed not in the channel (§5.7d). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -4992,6 +5022,9 @@ message type takes a value this table does not hold.
 | `0x018A` | `CREATE_SEARCH_CHANNEL` | C → S | a search channel: a name, a query and a scope (§5.7c) |
 | `0x018B` | `SET_SEARCH_QUERY` | C → S | a search channel's new query, by its maker (§5.7c) |
 | `0x018C` | `SEARCH_CHANNEL_INFO` | S → C | a search channel's query, scope and maker (§5.7c) |
+| `0x01C0` | `LIST_CHANNEL_FEEDS` | C → S | a channel's feeds (§5.7d) |
+| `0x01C1` | `SET_CHANNEL_FEED` | C → S | a feed added or removed (§5.7d) |
+| `0x01C2` | `CHANNEL_FEEDS` | S → C | a channel's feeds, whole: to the asker, and on a change to its members (§5.7d) |
 
 ### Reminders for people and channels (REQ-283)
 

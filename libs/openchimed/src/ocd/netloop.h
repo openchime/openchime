@@ -178,6 +178,9 @@ void ocd_netloop_set_ready(void (*ready)(void *ctx), void *ctx);
  * default) disables unfurls; there is no switch. */
 struct ocd_unfurler;
 void ocd_netloop_set_unfurler(struct ocd_unfurler *u);
+/* The worker that fetches channels' feeds (feed_worker.h, REQ-403); NULL none. */
+struct ocd_feed_worker;
+void ocd_netloop_set_feed_worker(struct ocd_feed_worker *w);
 
 /* Wire read-aloud's synthesis engine (REQ-291-295, ARCH-111). The daemon passes
  * the voice model built into it; a test passes a stub. Call before

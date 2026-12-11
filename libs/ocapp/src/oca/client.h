@@ -197,6 +197,12 @@ void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, co
 void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id);
 void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, uint16_t position);
 
+/* A channel's RSS and Atom feeds (REQ-403): listed, added by address, removed
+ * by id. The answer, and every later change, comes as the channel's whole list. */
+void oca_client_list_channel_feeds(oca_client *c, uint64_t channel_id);
+void oca_client_add_channel_feed(oca_client *c, uint64_t channel_id, const char *url);
+void oca_client_remove_channel_feed(oca_client *c, uint64_t channel_id, uint64_t feed_id);
+
 /* A DM or group DM turned into a private channel when everyone in it agrees:
  * propose a name, agree or decline, withdraw one's own proposal. What is
  * waiting comes back as DM_CONVERSION, on the channel (dmc_*). */

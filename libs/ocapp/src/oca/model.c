@@ -52,6 +52,13 @@ static void text_wipe(char *t) {
     if (t) { volatile char *v = t; for (size_t k = 0; v[k]; k++) v[k] = 0; }
 }
 
+static void feeds_free(oca_channel *c) {
+    for (uint16_t i = 0; i < c->n_feeds; i++) free(c->feeds[i].url);
+    free(c->feeds);
+    c->feeds = NULL;
+    c->n_feeds = 0;
+}
+
 static void bookmarks_free(oca_channel *c) {
     for (uint16_t i = 0; i < c->n_bookmarks; i++) free(c->bookmarks[i].address);
     free(c->bookmarks);
@@ -76,6 +83,7 @@ static int files_route(oca_model *m, uint64_t ch, int end) {
 
 static void channel_free(oca_channel *c) {
     bookmarks_free(c);
+    feeds_free(c);
     if (c->e2e) for (size_t i = 0; i < c->n_msgs; i++) text_wipe(c->msgs[i].body);
     for (size_t i = 0; i < c->n_msgs; i++) msg_free(&c->msgs[i]);
     free(c->msgs);
@@ -3492,6 +3500,19 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         c->n_bookmarks = e->n_bms;
         ((oca_ev *)e)->bms = NULL;
         ((oca_ev *)e)->n_bms = 0;
+        break;
+    }
+    case OCA_EV_CHANNEL_FEEDS: {
+        /* The whole list, replacing what was there. */
+        oca_channel *c = oca_model_channel(m, e->channel_id);
+        if (!c) break;
+        feeds_free(c);
+        c->feeds_known = 1;
+        if (!e->n_feeds || !e->feeds) break;
+        c->feeds = e->feeds;             /* taken from the event */
+        c->n_feeds = e->n_feeds;
+        ((oca_ev *)e)->feeds = NULL;
+        ((oca_ev *)e)->n_feeds = 0;
         break;
     }
     case OCA_EV_CONV_CLOSED: {

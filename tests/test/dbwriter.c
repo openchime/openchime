@@ -10187,6 +10187,216 @@ static void test_bookmarks(void) {
     cleanup_db(path);
 }
 
+static int64_t e2e_scalar(const char *path, const char *sql, uint64_t arg);   /* below */
+
+/* A channel's feeds: one job, its answer. */
+static ocd_dbres *feed_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t ch, uint8_t op, uint64_t id, const char *url) {
+    ocd_job *j = ocd_job_new(type, 78);
+    j->user_id = uid; j->channel_id = ch; j->feed_op = op; j->feed_id = id;
+    if (url) j->feed_url = strdup(url);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* The error a feed job was answered with, or 0 for the list. */
+static uint16_t feed_err(ocd_dbres *r) {
+    uint16_t e = !r ? 1 : r->type == OCD_RES_FEED_ERR ? r->err_code : r->type == OCD_RES_CHANNEL_FEEDS ? 0 : 1;
+    ocd_dbres_free(r);
+    return e;
+}
+
+/* The feeds due now, taking at most `limit`: their ids into `ids`, their count. */
+static size_t feeds_due(ocd_dbwriter *w, uint16_t limit, uint64_t *ids) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FEEDS_DUE, 0);
+    j->feed_limit = limit;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    size_t n = r && r->type == OCD_RES_FEEDS_DUE ? r->n_feed_due : 0;
+    for (size_t i = 0; i < n; i++) ids[i] = r->feed_due[i].id;
+    ocd_dbres_free(r);
+    return n;
+}
+
+/* A fetch's outcome stored, as the worker hands it over; what the writer
+ * answered drained. */
+static void feed_store(ocd_dbwriter *w, uint64_t id, uint8_t outcome, const char *title, const char *last,
+                       const char *const *posts, int n_posts, int more) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FEED_STORE, 0);
+    j->feed_id = id;
+    j->feed_outcome = outcome;
+    if (title) j->feed_title = strdup(title);
+    if (last) j->feed_last_item = strdup(last);
+    if (n_posts) {
+        j->feed_posts = calloc((size_t)n_posts, sizeof *j->feed_posts);
+        for (int i = 0; i < n_posts; i++) j->feed_posts[i] = strdup(posts[i]);
+        j->feed_n_posts = n_posts;
+    }
+    j->feed_more = more;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r;
+    while ((r = wait_result(w)) != NULL) ocd_dbres_free(r);
+}
+
+/* The newest message in a channel: its body and the name it is under ("" none). */
+static void newest_message(const char *path, uint64_t ch, char *body, size_t bcap, char *name, size_t ncap) {
+    sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+    body[0] = name[0] = '\0';
+    if (raw_open(path, &db) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "SELECT CAST(body AS TEXT), COALESCE(author_name,'') FROM messages WHERE channel_id=?1 "
+                               "ORDER BY id DESC LIMIT 1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)ch);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            snprintf(body, bcap, "%s", (const char *)sqlite3_column_text(st, 0));
+            snprintf(name, ncap, "%s", (const char *)sqlite3_column_text(st, 1));
+        }
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+}
+
+/* A channel's feeds: a manager, an admin or an owner adds and removes them,
+ * audited; any member reads them; an http(s) address only, each once, ten at
+ * most; never in a DM. */
+static void test_channel_feeds(void) {
+    const char *path = tdb("feeds.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "fd-owner", "pw", OCW_ROLE_OWNER), admin = reg(w, "fd-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t mgr = reg(w, "fd-mgr", "pw", OCW_ROLE_MEMBER), mem = reg(w, "fd-mem", "pw", OCW_ROLE_MEMBER);
+    uint64_t out = reg(w, "fd-out", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "newsroom", 0);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ch);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, admin));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, owner, ch, mgr));
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mgr, ch, OCW_FEED_ADD, 0, "https://a.example.test/rss")) == 0);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, admin, ch, OCW_FEED_ADD, 0, "http://b.example.test/atom")) == 0);
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://c.example.test/feed");
+    CHECK(r && r->type == OCD_RES_CHANNEL_FEEDS && r->n_feeds == 3 && r->ch_fanout && r->n_members == 4);
+    uint64_t f0 = r && r->n_feeds == 3 ? r->feeds[0].id : 0;
+    CHECK(r && r->n_feeds == 3 && !strcmp(r->feeds[0].url, "https://a.example.test/rss") && r->feeds[0].added_by == mgr &&
+          !strcmp(r->feeds[2].url, "https://c.example.test/feed") && r->feeds[2].title[0] == '\0' && !r->feeds[2].paused);
+    ocd_dbres_free(r);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.feed' AND outcome=1;", 0) == 3);
+    /* A member reads them and changes nothing; one not in it does neither. */
+    r = feed_job(w, OCD_JOB_LIST_CHANNEL_FEEDS, mem, ch, 0, 0, NULL);
+    CHECK(r && r->type == OCD_RES_CHANNEL_FEEDS && r->n_feeds == 3 && !r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(feed_err(feed_job(w, OCD_JOB_LIST_CHANNEL_FEEDS, out, ch, 0, 0, NULL)) == OCW_ERR_NOT_A_MEMBER);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mem, ch, OCW_FEED_ADD, 0, "https://d.example.test/")) == OCW_ERR_FORBIDDEN);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mem, ch, OCW_FEED_REMOVE, f0, NULL)) == OCW_ERR_FORBIDDEN);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, out, ch, OCW_FEED_ADD, 0, "https://d.example.test/")) == OCW_ERR_FORBIDDEN);
+    /* An http(s) address with a host, followed once. */
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "ftp://d.example.test/f")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "javascript:alert(1)")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://:8443/feed")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://me@d.example.test/f")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://d.example.test/a b")) == OCW_ERR_FEED_INVALID);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://a.example.test/rss")) == OCW_ERR_FEED_INVALID);
+    /* Removed by id, audited; an id not in the channel is refused. */
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mgr, ch, OCW_FEED_REMOVE, f0, NULL);
+    CHECK(r && r->type == OCD_RES_CHANNEL_FEEDS && r->n_feeds == 2 && r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, mgr, ch, OCW_FEED_REMOVE, f0, NULL)) == OCW_ERR_FEED_INVALID);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.feed' AND outcome=1;", 0) == 4);
+    /* Ten at most. */
+    for (int k = 2; k < (int)OCW_MAX_CHANNEL_FEEDS; k++) {
+        char u[64]; snprintf(u, sizeof u, "https://more.example.test/%d", k);
+        CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, u)) == 0);
+    }
+    CHECK(feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://eleven.example.test/")) == OCW_ERR_FEED_LIMIT);
+    /* A DM follows none. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        j->user_id = owner; j->target_user_id = mem;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        CHECK(dm && feed_err(feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, dm, OCW_FEED_ADD, 0, "https://dm.example.test/")) == OCW_ERR_FORBIDDEN);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* Polling: a feed is due when added and then once an interval (15 minutes by
+ * default); its new items are posted under its title, oldest first, and the
+ * rest counted; ten failures in a row pause it, with one notice, and a paused
+ * feed is not fetched again. */
+static void test_channel_feed_polling(void) {
+    const char *path = tdb("feedpoll.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "fp-owner", "pw", OCW_ROLE_OWNER);
+    ocd_dbres *r = create_channel(w, owner, "headlines", 0);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ch);
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://news.example.test/rss");
+    uint64_t fid = r && r->n_feeds == 1 ? r->feeds[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(fid);
+    uint64_t ids[8];
+    CHECK(feeds_due(w, 8, ids) == 1 && ids[0] == fid);
+    CHECK(feeds_due(w, 8, ids) == 0);                    /* taken: not again until the interval is up */
+    ocs_clock_advance(15ull * 60000 - 1);
+    CHECK(feeds_due(w, 8, ids) == 0);
+    ocs_clock_advance(1);
+    CHECK(feeds_due(w, 8, ids) == 1);
+    /* What it found: posted under its title, oldest first, then the count of the rest. */
+    int64_t before = e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch);
+    const char *posts[2] = { "Post 4\nhttps://news.example.test/4", "Post 5\nhttps://news.example.test/5" };
+    feed_store(w, fid, OCD_FEED_OK, "Example news", "id-5", posts, 2, 3);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 3);
+    char body[256], name[128];
+    newest_message(path, ch, body, sizeof body, name, sizeof name);
+    CHECK(!strcmp(body, "\xE2\x80\xA6" "and 3 more.") && !strcmp(name, "Example news"));
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND author_name='Example news' "
+                           "AND CAST(body AS TEXT) LIKE 'Post 4%';", ch) == 1);
+    CHECK(e2e_scalar(path, "SELECT (SELECT id FROM messages WHERE CAST(body AS TEXT) LIKE 'Post 4%') < "
+                           "(SELECT id FROM messages WHERE CAST(body AS TEXT) LIKE 'Post 5%');", 0) == 1);
+    r = feed_job(w, OCD_JOB_LIST_CHANNEL_FEEDS, owner, ch, 0, 0, NULL);
+    CHECK(r && r->n_feeds == 1 && !strcmp(r->feeds[0].title, "Example news") && r->feeds[0].last_ok_ms != 0);
+    ocd_dbres_free(r);
+    CHECK(e2e_scalar(path, "SELECT last_item_id='id-5' FROM channel_feeds WHERE id=?1;", fid) == 1);
+    /* Unchanged: nothing posted, the last item kept. */
+    feed_store(w, fid, OCD_FEED_UNCHANGED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 3);
+    CHECK(e2e_scalar(path, "SELECT last_item_id='id-5' FROM channel_feeds WHERE id=?1;", fid) == 1);
+    /* Nine failures leave it running; the tenth pauses it, with one notice. */
+    for (int k = 0; k < OCD_FEED_FAILURES_MAX - 1; k++) feed_store(w, fid, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT paused FROM channel_feeds WHERE id=?1;", fid) == 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 3);
+    feed_store(w, fid, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT paused FROM channel_feeds WHERE id=?1;", fid) == 1);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 4);
+    newest_message(path, ch, body, sizeof body, name, sizeof name);
+    CHECK(strstr(body, "Example news") && strstr(body, "paused") && name[0] == '\0');
+    feed_store(w, fid, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1;", ch) == before + 4);
+    ocs_clock_advance(60ull * 60000);
+    CHECK(feeds_due(w, 8, ids) == 0);
+    /* A success before the tenth starts the count again. */
+    r = feed_job(w, OCD_JOB_SET_CHANNEL_FEED, owner, ch, OCW_FEED_ADD, 0, "https://other.example.test/atom");
+    uint64_t g = 0;
+    for (size_t i = 0; r && i < r->n_feeds; i++) if (!r->feeds[i].paused) g = r->feeds[i].id;
+    ocd_dbres_free(r);
+    CHECK(g);
+    for (int k = 0; k < OCD_FEED_FAILURES_MAX - 1; k++) feed_store(w, g, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    feed_store(w, g, OCD_FEED_UNCHANGED, NULL, NULL, NULL, 0, 0);
+    feed_store(w, g, OCD_FEED_FAILED, NULL, NULL, NULL, 0, 0);
+    CHECK(e2e_scalar(path, "SELECT failures FROM channel_feeds WHERE id=?1;", g) == 1);
+    CHECK(e2e_scalar(path, "SELECT paused FROM channel_feeds WHERE id=?1;", g) == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static ocd_dbres *chan_member_op(ocd_dbwriter *w, int type, uint64_t actor, uint64_t ch, uint64_t target) {
     ocd_job *j = ocd_job_new(type, 703);
     j->user_id = actor; j->channel_id = ch; j->target_user_id = target;
@@ -17244,6 +17454,8 @@ int run_dbwriter_tests(void) {
     test_last_seen_admin_only();
     test_create_channel_details();
     test_bookmarks();
+    test_channel_feeds();
+    test_channel_feed_polling();
     test_dm();
     test_attachments();
     test_alt_text();

@@ -40,6 +40,14 @@ static ocg_rectf g_callpol;   /* who may start calls: the button that changes it
 
 static ocg_rectf g_desc;       /* "Edit description" (REQ-034) */
 
+/* The channel's feeds (REQ-403): "Add a feed", and each feed's "Remove", for
+ * those who may change them; the channel they were last asked for. */
+static ocg_rectf g_feed_add;
+static ocg_rectf g_feed_rm[OCW_MAX_CHANNEL_FEEDS];
+static uint64_t  g_feed_rm_id[OCW_MAX_CHANNEL_FEEDS];
+static int       g_n_feed_rm;
+static uint64_t  g_about_feeds_asked;
+
 /* The channel the description was last ASKED for, so the About asks once per
  * channel rather than once per frame. */
 static uint64_t g_about_desc_asked;
@@ -358,6 +366,68 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             y += 36;
         }
     }
+    /* FEEDS (REQ-403): the RSS and Atom feeds it follows, asked for once per
+     * channel; its managers, admins and owners add and remove them. */
+    g_feed_add = ocg_draw_rf(0, 0, 0, 0);
+    g_n_feed_rm = 0;
+    if (c->kind == OCW_CHANNEL_KIND && !c->e2e) {
+        if (!c->feeds_known && g_about_feeds_asked != ocg_ui_sel() && ocg_ui_client()) {
+            oca_client_list_channel_feeds(ocg_ui_client(), ocg_ui_sel());
+            g_about_feeds_asked = ocg_ui_sel();
+        }
+        int may = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
+        for (uint16_t k = 0; k < c->n_managers && !may; k++) if (c->managers[k] == m->user_id) may = 1;
+        y += 8;
+        ocg_draw_text(rt, "FEEDS", ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_FAINT);
+        y += 22;
+        if (!c->n_feeds) {
+            const char *none = c->feeds_known ? "This channel follows no RSS or Atom feeds." : "Loading\u2026";
+            ocg_draw_text(rt, none, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_FAINT);
+            ocg_draw_control("about.feeds.none", none, ocg_draw_rf(x, y, x + w, y + 20));
+            y += 24;
+        }
+        for (uint16_t i = 0; i < c->n_feeds && i < OCW_MAX_CHANNEL_FEEDS; i++) {
+            const oca_feed *f = &c->feeds[i];
+            const char *rl = "Remove";
+            float rw = may ? ocg_draw_text_width(rl, ocg_draw_meta()) + 24 : 0;
+            float tw = w - (may ? rw + 12 : 0);
+            char name[OCW_FEED_TITLE_MAX + 16];
+            snprintf(name, sizeof name, "%s%s", f->title[0] ? f->title : (f->url ? f->url : ""), f->paused ? " (paused)" : "");
+            ocg_draw_text(rt, name, ocg_draw_ui(), ocg_draw_rf(x, y, x + tw, y + 22), f->paused ? OCG_COL_NOTICE : OCG_COL_TEXT);
+            ocg_draw_text(rt, f->url ? f->url : "", ocg_draw_meta(), ocg_draw_rf(x, y + 22, x + tw, y + 42), OCG_COL_FAINT);
+            {
+                char aid[32];
+                snprintf(aid, sizeof aid, "about.feed.%u", (unsigned)i);
+                ocg_draw_control(aid, name, ocg_draw_rf(x, y, x + tw, y + 42));
+            }
+            if (may) {
+                ocg_rectf b = ocg_draw_rf(x + tw + 12, y + 6, x + w, y + 34);
+                if (ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+                ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, rl, ocg_draw_meta(), b, OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                char aid[40];
+                snprintf(aid, sizeof aid, "about.feed.%u.remove", (unsigned)i);
+                ocg_draw_control(aid, rl, b);
+                g_feed_rm[g_n_feed_rm] = b;
+                g_feed_rm_id[g_n_feed_rm++] = f->id;
+            }
+            y += 48;
+        }
+        if (may && c->n_feeds < OCW_MAX_CHANNEL_FEEDS) {
+            const char *bl = "Add a feed";
+            float bw = ocg_draw_text_width(bl, ocg_draw_meta()) + 32;
+            g_feed_add = ocg_draw_rf(x, y, x + bw, y + 28);
+            if (ocg_draw_in_rect(g_feed_add, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, g_feed_add, OCG_R_CONTROL, OCG_COL_HOVER);
+            ocg_draw_stroke_round(rt, g_feed_add, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, bl, ocg_draw_meta(), g_feed_add, OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("about.feeds.add", bl, g_feed_add);
+            y += 36;
+        }
+    }
     y += 16;
 
     /* A search channel (SEARCH-CHANNELS.md): what it searches and where, and
@@ -557,9 +627,27 @@ void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act) {
         }
         break;
     }
+    case OCG_ABOUT_ACT_FEED_ADD: {   /* a feed to follow (REQ-403) */
+        ocg_text_field f[1] = { { OCG_FF_TEXT, "Feed address",
+                                  "An RSS or Atom feed's address, starting https:// or http://. New items are posted here.", "" } };
+        if (ocg_modal_form_dialog(hwnd, "Add a feed", f, 1) && f[0].value[0])
+            oca_client_add_channel_feed(ocg_ui_client(), ac->channel_id, f[0].value);
+        break;
+    }
     default: break;
     }
 }
+
+int ocg_about_feed_remove_at(const oca_channel *ac, float x, float y) {
+    if (!ac || !ocg_ui_client()) return 0;
+    for (int i = 0; i < g_n_feed_rm; i++)
+        if (ocg_draw_in_rect(g_feed_rm[i], x, y)) {
+            oca_client_remove_channel_feed(ocg_ui_client(), ac->channel_id, g_feed_rm_id[i]);
+            return 1;
+        }
+    return 0;
+}
+ocg_rectf ocg_about_feed_add(void) { return g_feed_add; }
 
 /* This component's state, as the other components reach it. */
 const ocg_wn_links *ocg_about_wn_links(void) { return g_wn_links; }

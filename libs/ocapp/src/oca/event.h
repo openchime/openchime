@@ -39,6 +39,16 @@ typedef struct {
     char    *address;   /* heap */
 } oca_bookmark;
 
+/* One of the RSS or Atom feeds a channel follows (REQ-403). */
+typedef struct {
+    uint64_t id;
+    char    *url;       /* heap */
+    char     title[OCW_FEED_TITLE_MAX + 1];   /* "" until it has been fetched */
+    uint64_t added_by;
+    uint8_t  paused;    /* after failing ten times in a row */
+    uint64_t last_ok_ms;
+} oca_feed;
+
 typedef enum {
     OCA_CERR_OTHER = 0,          /* anything not named below */
     OCA_CERR_REFUSED,            /* the daemon refused a request (err_code says which) */
@@ -549,6 +559,7 @@ enum {
     OCA_EV_OUTWH_ROW,
     OCA_EV_ALT_TEXT,        /* ALT_TEXT: channel/message, parent_id the attachment, body the description */
     OCA_EV_BOOKMARKS,       /* BOOKMARKS: channel_id, bms/n_bms the whole list (heap, taken by the model) */
+    OCA_EV_CHANNEL_FEEDS,   /* CHANNEL_FEEDS: channel_id, feeds/n_feeds the whole list (heap, taken by the model) */
     OCA_EV_CONV_CLOSED,     /* CONVERSATION_CLOSED: channel_id, op 1 closed / 0 open */
     OCA_EV_DMCONV,          /* DM_CONVERSION: channel_id, user_id the proposer (0 none), body the name, ids/n_ids who agreed */
     OCA_EV_RECAP,           /* RECAP (REQ-310): ids/n_ids the channels, recap_time, recap_days, tz_offset_min */
@@ -745,6 +756,9 @@ typedef struct {
     /* BOOKMARKS: the list (heap; the model takes it). */
     oca_bookmark *bms;
     uint16_t      n_bms;
+    /* CHANNEL_FEEDS: the list (heap; the model takes it). */
+    oca_feed     *feeds;
+    uint16_t      n_feeds;
 
     /* USER (USER_LIST): their address, and when last seen (0 unless an admin's). */
     char     ul_email[255];
@@ -1041,6 +1055,7 @@ enum {
     OCA_CMD_DELETE_OUTWH,
     OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */
     OCA_CMD_BOOKMARK,       /* a channel's bookmarks: `op` 0 list, 1 set, 2 remove, 3 move; message_id the bookmark */
+    OCA_CMD_CHANNEL_FEED,   /* a channel's feeds: `op` 0 list, 1 add (body the address), 2 remove (message_id the feed) */
     OCA_CMD_SET_CLOSED,     /* a DM out of my sidebar (op 1) or back (0) */
     OCA_CMD_DMCONV,         /* a DM's conversion: op 0 propose (body the name), 1 agree, 2 decline, 3 withdraw */
     OCA_CMD_RECAP_SET,      /* the daily recap, whole: recap_ch/recap_n, recap_time, recap_days, tz_offset_min */

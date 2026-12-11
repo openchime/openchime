@@ -560,7 +560,23 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * for user_id. SET_QUERY: channel_id's query, by its creator, a notice
         * in it saying so. Both answered OCD_RES_SEARCH_CHANNEL, or
         * OCD_RES_CHANNEL_ERR. Write. */
-       OCD_JOB_CREATE_SEARCH_CHANNEL = 340, OCD_JOB_SET_SEARCH_QUERY = 341 };
+       OCD_JOB_CREATE_SEARCH_CHANNEL = 340, OCD_JOB_SET_SEARCH_QUERY = 341,
+       /* A channel's feeds (REQ-403). LIST: a channel's, to a reader of it;
+        * read. SET: feed_op (OCW_FEED_*) of feed_url, or of feed_id, by a
+        * manager, an admin or an owner; write. Both answered
+        * OCD_RES_CHANNEL_FEEDS (a change with ch_fanout, for its members), or
+        * OCD_RES_FEED_ERR. DUE: at most feed_limit feeds whose time has come,
+        * marked fetched now, answered OCD_RES_FEEDS_DUE; write. STORE: a
+        * fetch's outcome (feed_outcome, OCD_FEED_*) and the items to post
+        * (feed_posts), from the feed worker; write, answered with its posts and,
+        * when the list changed, OCD_RES_CHANNEL_FEEDS. */
+       OCD_JOB_LIST_CHANNEL_FEEDS = 342, OCD_JOB_SET_CHANNEL_FEED = 343, OCD_JOB_FEEDS_DUE = 344,
+       OCD_JOB_FEED_STORE = 345 };
+/* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
+enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
+/* Failed fetches in a row that pause a feed. */
+#define OCD_FEED_FAILURES_MAX 10
+
 
 /* A SCIM request as the net loop parsed it. */
 typedef struct { ocd_scim_route route; ocd_scim_user user; } ocd_scim_job;
@@ -1113,6 +1129,14 @@ typedef struct ocd_job {
     uint64_t       fld_id;
     char          *fld_name;
     uint64_t       files_folder_id;
+
+    /* A channel's feeds (OCD_JOB_*FEED*). Strings and feed_posts heap. */
+    uint8_t        feed_op, feed_outcome;
+    uint16_t       feed_limit;
+    uint64_t       feed_id;
+    char          *feed_url, *feed_title, *feed_etag, *feed_lm, *feed_last_item;
+    char         **feed_posts;          /* oldest first */
+    int            feed_n_posts, feed_more;
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
@@ -1388,7 +1412,9 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_WIDGET_SESSION = 210, OCD_RES_WIDGET_MESSAGES = 211,
        /* A search channel made or its query changed: ch_* and sc_* for
         * CHANNEL_INFO and SEARCH_CHANNEL_INFO, to `members`. */
-       OCD_RES_SEARCH_CHANNEL = 220 };
+       OCD_RES_SEARCH_CHANNEL = 220,
+       /* A channel's feeds (feeds), a refusal (err_code), the feeds due (feed_due). */
+       OCD_RES_CHANNEL_FEEDS = 221, OCD_RES_FEED_ERR = 222, OCD_RES_FEEDS_DUE = 223 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2349,6 +2375,13 @@ typedef struct ocd_dbres {
     struct ocd_folder_row { uint64_t id; char *name; uint16_t position, count; } *folders;
     size_t                  n_folders;
     uint8_t                 fld_push;
+
+    /* OCD_RES_CHANNEL_FEEDS: a channel's feeds (strings heap); OCD_RES_FEEDS_DUE:
+     * the feeds to fetch now. */
+    struct ocd_feed_row { uint64_t id, added_by, last_ok_ms; char *url, *title; uint8_t paused; } *feeds;
+    size_t                  n_feeds;
+    struct ocd_feed_due_row { uint64_t id; char *url, *etag, *last_modified, *last_item; } *feed_due;
+    size_t                  n_feed_due;
 } ocd_dbres;
 
 typedef struct ocd_dbwriter ocd_dbwriter;

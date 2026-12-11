@@ -7515,6 +7515,46 @@ static void test_create_channel_frame(void) {
     sc_stop(s);
 }
 
+/* A channel's feeds (REQ-403): each list replaces the one before; asking,
+ * adding and removing go as their frames. */
+static void test_channel_feeds_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_channel_feed_entry e[2] = {
+        { 3, ocw_slice_str("https://a.example.test/rss"), ocw_slice_str("A news"), 11, 0, 1751200500000ull },
+        { 4, ocw_slice_str("https://b.example.test/atom"), ocw_slice_str(""), 12, 1, 0 },
+    };
+    ocw_channel_feeds cf = { 1, 2, e };
+    FEED_STEP(s, ocw_encode_channel_feeds, &cf);
+    const oca_channel *ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->feeds_known && ch->n_feeds == 2 && ch->feeds[0].id == 3 && !strcmp(ch->feeds[0].title, "A news") &&
+          !strcmp(ch->feeds[1].url, "https://b.example.test/atom") && ch->feeds[1].paused == 1 && ch->feeds[1].added_by == 12 &&
+          ch->feeds[0].last_ok_ms == 1751200500000ull);
+    cf.n = 1; cf.entries = &e[1];
+    FEED_STEP(s, ocw_encode_channel_feeds, &cf);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_feeds == 1 && ch->feeds[0].id == 4);
+    cf.n = 0;
+    FEED_STEP(s, ocw_encode_channel_feeds, &cf);
+    ch = oca_model_channel((oca_model *)m, 1);
+    CHECK(ch && ch->n_feeds == 0 && ch->feeds_known);
+    sc_drop(s);
+    oca_client_list_channel_feeds(s->cl, 1);
+    oca_client_add_channel_feed(s->cl, 1, "https://c.example.test/feed");
+    oca_client_remove_channel_feed(s->cl, 1, 4);
+    sc_step(s);
+    ocw_rbuf p;
+    ocw_list_channel_feeds lf; ocw_set_channel_feed sf;
+    CHECK(sc_read(s, OCW_MSG_LIST_CHANNEL_FEEDS, &p) && ocw_decode_list_channel_feeds(&p, &lf) == OCW_OK && lf.channel_id == 1);
+    CHECK(sc_read(s, OCW_MSG_SET_CHANNEL_FEED, &p) && ocw_decode_set_channel_feed(&p, &sf) == OCW_OK && sf.op == OCW_FEED_ADD &&
+          sf.channel_id == 1 && slice_is(sf.url, "https://c.example.test/feed"));
+    CHECK(sc_read(s, OCW_MSG_SET_CHANNEL_FEED, &p) && ocw_decode_set_channel_feed(&p, &sf) == OCW_OK && sf.op == OCW_FEED_REMOVE &&
+          sf.channel_id == 1 && sf.feed_id == 4);
+    sc_stop(s);
+}
+
 /* A channel's bookmarks: asked for once as it is first opened; each list
  * replaces the one before; changes go as their frames. */
 static void test_bookmarks_model(void) {
@@ -9839,6 +9879,7 @@ int run_client_core_tests(void) {
     test_alt_text_frames();
     test_create_channel_frame();
     test_bookmarks_model();
+    test_channel_feeds_model();
     test_agent_frames();
     test_mcp_frames();
     test_webhook_frames();

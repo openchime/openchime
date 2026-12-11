@@ -474,26 +474,27 @@ struct ocd_unfurler {
     struct uf_job { struct uf_job *next; uint64_t channel_id, message_id; char *url; } *head, *tail;
 };
 
-/* GET one URL, following up to UF_MAX_REDIRECTS, each hop re-gated. On success
- * the response body (headers stripped) is in *out, heap, *out_len set. */
-static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
-                  char **out, size_t *out_len) {
+/* GET one URL, following up to UF_MAX_REDIRECTS, each hop re-gated
+ * (ocd_public_get, unfurl.h). */
+static int pub_get(ocn_tls_client *tls, int tls_ok, const char *url, size_t url_len, const char *accept,
+                   const char *extra, size_t cap, uint64_t deadline, ocd_public_resp *r) {
+    memset(r, 0, sizeof *r);
     char cur[UF_MAX_URL];
     if (url_len >= sizeof cur) return -1;
     memcpy(cur, url, url_len); cur[url_len] = '\0';
-
-    uint64_t deadline = uf_now_ms() + UF_DEADLINE_MS;
+    /* The head has room of its own beyond the body's cap. */
+    size_t bufcap = cap + 16384;
 
     for (int hop = 0; hop <= UF_MAX_REDIRECTS; hop++) {
         uf_url loc;
         if (uf_parse_url(cur, strlen(cur), &loc) != 0) return -1;
-        if (loc.use_tls && !u->tls_ok) return -1;
+        if (loc.use_tls && !tls_ok) return -1;
 
         uf_conn c = { .fd = -1 };
         c.fd = uf_connect(&loc);
         if (c.fd < 0) return -1;
         if (loc.use_tls) {
-            if (ocn_tls_conn_init(&c.conn, &u->tls.conf, c.fd) != 0) { close(c.fd); return -1; }
+            if (ocn_tls_conn_init(&c.conn, &tls->conf, c.fd) != 0) { close(c.fd); return -1; }
             if (ocn_tls_conn_set_hostname(&c.conn, loc.host) != 0) { ocn_tls_conn_free(&c.conn); close(c.fd); return -1; }
             for (;;) {
                 ocn_tls_status st = ocn_tls_handshake(&c.conn);
@@ -509,7 +510,7 @@ static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
         /* HTTP/1.0 on purpose: it forbids chunked transfer coding, so the body
          * arrives as plain bytes until close and needs no de-chunker for
          * whatever an arbitrary server would otherwise send. */
-        char req[UF_MAX_URL + 512];
+        char req[UF_MAX_URL + 1024];
         int is_default = (loc.use_tls && strcmp(loc.port, "443") == 0) ||
                          (!loc.use_tls && strcmp(loc.port, "80") == 0);
         char hosthdr[300];
@@ -519,19 +520,21 @@ static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
         int rn = snprintf(req, sizeof req,
                           "GET %s HTTP/1.0\r\n"
                           "Host: %s\r\n"
-                          "User-Agent: openchimed-unfurl\r\n"
-                          "Accept: text/html\r\n"
+                          "User-Agent: openchimed\r\n"
+                          "Accept: %s\r\n"
+                          "%s"
                           "Connection: close\r\n\r\n",
-                          loc.path, hosthdr);
+                          loc.path, hosthdr, accept, extra ? extra : "");
         if (rn <= 0 || (size_t)rn >= sizeof req ||
             uf_write(&c, req, (size_t)rn, deadline) != 0) { uf_close(&c); return -1; }
 
-        char *buf = malloc(UF_MAX_BODY + 1);
+        char *buf = malloc(bufcap + 1);
         if (!buf) { uf_close(&c); return -1; }
         size_t got = 0;
+        int full = 0;
         for (;;) {
-            if (got >= UF_MAX_BODY) break;                     /* the cap IS the page */
-            long n = uf_read(&c, buf + got, UF_MAX_BODY - got, deadline);
+            if (got >= bufcap) { full = 1; break; }
+            long n = uf_read(&c, buf + got, bufcap - got, deadline);
             if (n <= 0) break;
             got += (size_t)n;
         }
@@ -564,21 +567,51 @@ static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
             }
             continue;
         }
-        if (status != 200) { free(buf); return -1; }
-
-        char ctype[128];
-        if (!uf_header(buf, hdr_end, "content-type", ctype, sizeof ctype) ||
-            ci_find(ctype, strlen(ctype), 0, "text/html") == (size_t)-1) {
-            free(buf); return -1;
-        }
-
+        r->status = status;
+        uf_header(buf, hdr_end, "content-type", r->ctype, sizeof r->ctype);
+        uf_header(buf, hdr_end, "etag", r->etag, sizeof r->etag);
+        uf_header(buf, hdr_end, "last-modified", r->last_modified, sizeof r->last_modified);
         size_t body_at = hdr_end + 4;
-        memmove(buf, buf + body_at, got - body_at);
-        *out = buf;
-        *out_len = got - body_at;
+        size_t bl = got - body_at;
+        r->truncated = full || bl > cap;
+        if (bl > cap) bl = cap;
+        memmove(buf, buf + body_at, bl);
+        buf[bl] = '\0';
+        r->body = buf;
+        r->len = bl;
         return 0;
     }
     return -1;
+}
+
+int ocd_public_get(void *tls, const char *url, const char *accept, const char *extra,
+                   size_t max_body, int timeout_ms, ocd_public_resp *r) {
+    if (!url || !accept || !r) return -1;
+    return pub_get(tls, tls != NULL, url, strlen(url), accept, extra, max_body,
+                   uf_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : UF_DEADLINE_MS), r);
+}
+
+void ocd_public_resp_free(ocd_public_resp *r) {
+    if (!r) return;
+    free(r->body);
+    r->body = NULL;
+    r->len = 0;
+}
+
+/* A page for its preview: a 200, of type text/html; at most UF_MAX_BODY bytes
+ * of it, the cap being the page. Its body in *out (heap). */
+static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
+                  char **out, size_t *out_len) {
+    ocd_public_resp r;
+    if (pub_get(&u->tls, u->tls_ok, url, url_len, "text/html", NULL, UF_MAX_BODY,
+                uf_now_ms() + UF_DEADLINE_MS, &r) != 0) return -1;
+    if (r.status != 200 || ci_find(r.ctype, strlen(r.ctype), 0, "text/html") == (size_t)-1) {
+        ocd_public_resp_free(&r);
+        return -1;
+    }
+    *out = r.body;
+    *out_len = r.len;
+    return 0;
 }
 
 static void uf_do(ocd_unfurler *u, struct uf_job *job) {
