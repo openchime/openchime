@@ -839,6 +839,7 @@ enum {
     OCA_CMD_MARK_READ,       /* CLIENT_ACK: read `channel_id` up to `message_id` (drives seen-by) */
     OCA_CMD_MARK_ALL_READ,   /* MARK_ALL_READ: every membership, in one frame; no fields */
     OCA_CMD_GET_CHANNEL_DESCRIPTION, /* ask for `channel_id`'s description (REQ-034) */
+    OCA_CMD_GET_CHANNEL_INFO,        /* ask for `channel_id`'s CHANNEL_INFO: creator and managers */
     OCA_CMD_STORAGE_STATUS,  /* ask for the storage usage report (owner/admin) */
     OCA_CMD_USAGE,           /* ask for the usage figures over `usage_days` days (owner/admin) */
     OCA_CMD_SRVALERTS_LIST,  /* ask for the daemon's critical failures (owner/admin) */

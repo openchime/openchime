@@ -11344,6 +11344,56 @@ static void test_groups_vertical(void) {
     CHECK(ocw_encode_leave_channel(&w, OCW_PROTOCOL_VERSION, &lc) == OCW_OK && send_frame(&b, buf, w.len) == 0);
     CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_MEMBER_VIA_GROUP);
 
+    /* GET_CHANNEL_INFO: who made it and who manages it, read by someone in it
+     * through the group, to that connection alone, and he is still in through
+     * the group after; refused to someone who may not read it; a public
+     * channel's given to anyone. */
+    {
+        client b2, x;
+        uint64_t ub2 = 0, ux = 0;
+        CHECK(seam_open(&b2) == 0 && do_handshake(&b2) == 0 && do_auth(&b2, "carol", "pw", &ub2) == 0);
+        while (read_frame_or_quiet(&b2, &hdr, &p) == 1) {}
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_get_channel_info gi = { ch };
+        CHECK(ocw_encode_get_channel_info(&w, OCW_PROTOCOL_VERSION, &gi) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+        CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+        ocw_channel_info gci; CHECK(ocw_decode_channel_info(&p, &gci) == OCW_OK);
+        CHECK(gci.channel_id == ch && gci.creator_id == ua && gci.joined == 1);
+        int other = 0;
+        while (read_frame_or_quiet(&b2, &hdr, &p) == 1) if (hdr.msg_type == OCW_MSG_CHANNEL_INFO) other = 1;
+        CHECK(!other);                                                   /* his other device: nothing */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_list_members(&w, OCW_PROTOCOL_VERSION, &lm) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_VIA_GROUP, &hdr, &p) == 0);
+        {
+            uint64_t vids[OCW_MAX_MEMBER_LIST]; ocw_channel_via_group cv;
+            CHECK(ocw_decode_channel_via_group(&p, &cv, vids, OCW_MAX_MEMBER_LIST) == OCW_OK);
+            CHECK(cv.count == 1 && cv.user_ids[0] == ub);               /* still through the group */
+        }
+        CHECK(seam_open(&x) == 0 && do_handshake(&x) == 0 && do_auth(&x, "bob", "pw-bob", &ux) == 0);
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_get_channel_info(&w, OCW_PROTOCOL_VERSION, &gi) == OCW_OK && send_frame(&x, buf, w.len) == 0);
+        CHECK(read_error(&x, &code) == 0 && code == OCW_ERR_UNKNOWN_CHANNEL);   /* private, not his */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_create_channel oc = { ocw_slice_str("openroom"), 1, {0}, {0} };
+        CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &oc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+        ocw_channel_info oci; CHECK(ocw_decode_channel_info(&p, &oci) == OCW_OK);
+        ocw_get_channel_info go = { oci.channel_id };
+        while (read_frame_or_quiet(&x, &hdr, &p) == 1) {}                  /* the channel's own news first */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_get_channel_info(&w, OCW_PROTOCOL_VERSION, &go) == OCW_OK && send_frame(&x, buf, w.len) == 0);
+        ocw_channel_info xci; memset(&xci, 0, sizeof xci);
+        int got = 0;
+        for (int k = 0; k < 64 && !got; k++) {
+            if (read_type(&x, OCW_MSG_CHANNEL_INFO, &hdr, &p) != 0) break;
+            if (ocw_decode_channel_info(&p, &xci) == OCW_OK && xci.channel_id == oci.channel_id) got = 1;
+        }
+        CHECK(got && xci.creator_id == ua && xci.joined == 0);          /* public: his to read */
+        client_close(&x);
+        client_close(&b2);
+    }
+
     /* Out of the group: out of the channel, and told. */
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_group_members_op(&w, OCW_PROTOCOL_VERSION, OCW_MSG_GROUP_REMOVE_MEMBERS, &op) == OCW_OK);

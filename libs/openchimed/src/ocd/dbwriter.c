@@ -728,6 +728,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_LIST_INVITES || type == OCD_JOB_GET_PROFILE || type == OCD_JOB_LIST_BOOKMARKS ||
            type == OCD_JOB_LIST_FILE_CHANNELS || type == OCD_JOB_LIST_SESSIONS ||
            type == OCD_JOB_LIST_EMOJI || type == OCD_JOB_GET_CHANNEL_DESCRIPTION ||
+           type == OCD_JOB_GET_CHANNEL_INFO ||
            type == OCD_JOB_LIST_CLIENT_SETTINGS ||
            type == OCD_JOB_CALL_AUTH || type == OCD_JOB_CALL_HISTORY || type == OCD_JOB_CALL_DETAIL ||
            type == OCD_JOB_RECORDINGS_PENDING || type == OCD_JOB_REC_PEOPLE ||
@@ -753,6 +754,7 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_LIST_PINS)      return ocd_dbw_process_list_pins(rdb, j);
     if (j->type == OCD_JOB_LIST_MEMBERS)   return ocd_dbw_process_list_members(rdb, j);
     if (j->type == OCD_JOB_GET_CHANNEL_DESCRIPTION) return ocd_dbw_process_get_channel_description(rdb, j);
+    if (j->type == OCD_JOB_GET_CHANNEL_INFO)        return ocd_dbw_process_get_channel_info(rdb, j);
     if (j->type == OCD_JOB_LIST_FILES)     return ocd_dbw_process_list_files(rdb, j);
     if (j->type == OCD_JOB_LIST_FILE_FOLDERS) return ocd_dbw_process_list_file_folders(rdb, j);
     if (j->type == OCD_JOB_LIST_SAVED)     return ocd_dbw_process_list_saved(rdb, j);

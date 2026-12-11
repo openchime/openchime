@@ -285,6 +285,9 @@ void oca_client_update_channel(oca_client *c, uint64_t channel_id, uint8_t op, c
  * model's `description`, with `description_known` set. Setting one is
  * oca_client_update_channel with OCW_CHUP_DESCRIPTION, and every member is told. */
 void oca_client_get_channel_description(oca_client *c, uint64_t channel_id);
+/* One channel's CHANNEL_INFO, read: who made it and who manages it, folded in
+ * as any CHANNEL_INFO is (managers_known). */
+void oca_client_get_channel_info(oca_client *c, uint64_t channel_id);
 
 /* Save/unsave a message (REQ-231, ARCH-95). Private: only you ever sees it, so
  * nothing is fanned out and the ack comes back to you alone. */

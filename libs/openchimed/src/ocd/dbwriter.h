@@ -216,7 +216,7 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * A write, and on the writer for the same reason CLIENT_ACK is. */
        OCD_JOB_MARK_ALL_READ = 105,
        /* A channel's long-form description (REQ-034). A read, on the reader. */
-       OCD_JOB_GET_CHANNEL_DESCRIPTION = 106,
+       OCD_JOB_GET_CHANNEL_DESCRIPTION = 106, OCD_JOB_GET_CHANNEL_INFO = 332,
        /* A managed workspace's first boot: create #general with a welcome
         * topic and description (ch_name carries the workspace's name). Write,
         * setup-time only. */
@@ -1883,6 +1883,7 @@ typedef struct ocd_dbres {
     /* CHANNEL_INFO from an UPDATE_CHANNEL fans to every member, not just the
      * actor: a rename or archive changes what everyone's sidebar should say. */
     uint8_t        ch_fanout;
+    uint8_t        ch_reply_only;   /* GET_CHANNEL_INFO: to the asking connection alone */
     uint64_t       ch_peer;         /* DM (ch_kind=1): the other participant's id (0 = not a DM) */
     /* GROUP DM (REQ-056): every participant, including the actor. Empty for a
      * channel and for a 1:1 DM, whose other participant is ch_peer. Carried so a

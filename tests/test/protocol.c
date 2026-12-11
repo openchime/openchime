@@ -720,6 +720,11 @@ static void test_failed_frame_rolls_back(void) {
  * a decode error. */
 static void test_channel_description_frames(void) {
     {
+        ocw_get_channel_info gi = { 4343 }, go = { 0 };
+        ROUNDTRIP(ocw_encode_get_channel_info(&w, OCW_PROTOCOL_VERSION, &gi), OCW_MSG_GET_CHANNEL_INFO, h, p);
+        CHECK(ocw_decode_get_channel_info(&p, &go) == OCW_OK && go.channel_id == 4343);
+    }
+    {
         ocw_get_channel_description in = { 4242 };
         ROUNDTRIP(ocw_encode_get_channel_description(&w, OCW_PROTOCOL_VERSION, &in),
                   OCW_MSG_GET_CHANNEL_DESCRIPTION, h, p);

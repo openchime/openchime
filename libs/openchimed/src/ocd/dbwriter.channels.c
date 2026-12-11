@@ -54,6 +54,23 @@ ocd_dbres *ocd_dbw_process_get_channel_description(sqlite3 *db, const ocd_job *j
     return r;
 }
 
+/* One channel's CHANNEL_INFO, read for the asker alone (GET_CHANNEL_INFO): who
+ * made it and manages it with the rest. Refused as the description is to
+ * someone who may not read the channel. */
+ocd_dbres *ocd_dbw_process_get_channel_info(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->channel_id = j->channel_id;
+    if (!ocd_dbw_channel_read_access(db, j->channel_id, j->user_id) ||
+        !ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r)) {
+        r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r;
+    }
+    r->type = OCD_RES_CHANNEL_INFO;
+    r->ch_reply_only = 1;
+    return r;
+}
+
 /* Is `user_id` in a group that `channel_id` has? */
 int ocd_dbw_member_via_group(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
     sqlite3_stmt *st = NULL;

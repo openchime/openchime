@@ -289,6 +289,7 @@ ocd_dbres *ocd_dbw_process_find_at_time(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_fire_scheduled(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_get_channel_description(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_get_channel_info(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_get_profile(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_group_members(sqlite3 *db, const ocd_job *j, int add);
 ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j);

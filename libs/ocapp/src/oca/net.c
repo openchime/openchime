@@ -5056,6 +5056,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             if (ocw_encode_get_channel_description(&w, OCW_PROTOCOL_VERSION, &gd) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
+        if (c->type == OCA_CMD_GET_CHANNEL_INFO) {
+            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_get_channel_info gi = { c->channel_id };
+            if (ocw_encode_get_channel_info(&w, OCW_PROTOCOL_VERSION, &gi) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
         if (c->type == OCA_CMD_SUMMARIZE) {
             uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_summarize sm = { c->req_id, c->channel_id, c->scope, c->start_ms, c->end_ms,

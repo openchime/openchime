@@ -6087,6 +6087,17 @@ ocw_result ocw_encode_get_channel_description(ocw_wbuf *w, uint16_t version,
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_get_channel_info(ocw_wbuf *w, uint16_t version, const ocw_get_channel_info *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_GET_CHANNEL_INFO);
+    ocw_w_u64(w, m->channel_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_get_channel_info(ocw_rbuf *p, ocw_get_channel_info *m) {
+    m->channel_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
 ocw_result ocw_encode_channel_description(ocw_wbuf *w, uint16_t version,
                                         const ocw_channel_description *m) {
     size_t off = frame_begin(w, version, OCW_MSG_CHANNEL_DESCRIPTION);

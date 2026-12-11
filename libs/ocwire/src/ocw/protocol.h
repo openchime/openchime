@@ -396,8 +396,11 @@
  * 86: how a name is said (REQ-240). SET_PROFILE, PROFILE_INFO and each USER_LIST
  * entry end with `pronunciation`, at most OCW_MAX_PRONUNCIATION bytes; and
  * VOICE_PREVIEW_GET ends with `user_id`: not 0, the daemon speaks that person's
- * pronunciation in the voice named rather than the preview sentence. */
-#define OCW_PROTOCOL_VERSION 86u
+ * pronunciation in the voice named rather than the preview sentence.
+ *
+ * 87: GET_CHANNEL_INFO (0x0189), one channel's CHANNEL_INFO -- its creator and
+ * managers among the rest -- read by the asker alone. A new frame. */
+#define OCW_PROTOCOL_VERSION 87u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -960,6 +963,9 @@ typedef enum {
      * stopped by its participants, and its state told to each of them. */
     OCW_MSG_CALL_TRANSCRIBE         = 0x0187, /* C->S, start, stop, allow or refuse */
     OCW_MSG_CALL_TRANSCRIPTION      = 0x0188, /* S->C, whether it runs, who started it, who consents */
+    /* One channel's CHANNEL_INFO, to the asker alone: who made it and who
+     * manages it, which CHANNEL_LIST does not carry (REQ-036b). */
+    OCW_MSG_GET_CHANNEL_INFO        = 0x0189, /* C->S {channel_id} */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -3099,6 +3105,10 @@ typedef struct { uint64_t channel_id; ocw_slice description; } ocw_channel_descr
 ocw_result ocw_encode_get_channel_description(ocw_wbuf *w, uint16_t version,
                                             const ocw_get_channel_description *m);
 ocw_result ocw_decode_get_channel_description(ocw_rbuf *r, ocw_get_channel_description *m);
+/* GET_CHANNEL_INFO: answered with one CHANNEL_INFO, to this connection. */
+typedef struct { uint64_t channel_id; } ocw_get_channel_info;
+ocw_result ocw_encode_get_channel_info(ocw_wbuf *w, uint16_t version, const ocw_get_channel_info *m);
+ocw_result ocw_decode_get_channel_info(ocw_rbuf *r, ocw_get_channel_info *m);
 ocw_result ocw_encode_channel_description(ocw_wbuf *w, uint16_t version,
                                         const ocw_channel_description *m);
 ocw_result ocw_decode_channel_description(ocw_rbuf *r, ocw_channel_description *m);

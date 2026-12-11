@@ -43,6 +43,7 @@ static ocg_rectf g_desc;       /* "Edit description" (REQ-034) */
 /* The channel the description was last ASKED for, so the About asks once per
  * channel rather than once per frame. */
 static uint64_t g_about_desc_asked;
+static uint64_t g_about_info_asked;   /* the channel whose CHANNEL_INFO was asked for */
 
 static ocg_rectf g_visibility;
 
@@ -317,11 +318,19 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_MUTED);
         y += 22;
     }
+    /* Who made it and who manages it are not on the channel list: asked for
+     * here, once per channel, as the description is (GET_CHANNEL_INFO). */
+    if (c->kind != OCW_CHANNEL_KIND_DM && !c->managers_known && g_about_info_asked != ocg_ui_sel() && ocg_ui_client()) {
+        oca_client_get_channel_info(ocg_ui_client(), ocg_ui_sel());
+        g_about_info_asked = ocg_ui_sel();
+    }
     if (c->created_at) {
         time_t t = (time_t)(c->created_at / 1000);
         struct tm tv; char when[40] = "";
         if (ocs_localtime_r(&t, &tv)) strftime(when, sizeof when, "%d %b %Y", &tv);
-        snprintf(line, sizeof line, "Created %s", when);
+        const char *by = (c->managers_known && c->creator_id) ? oca_model_user_name((oca_model *)m, c->creator_id) : NULL;
+        if (by && by[0]) snprintf(line, sizeof line, "Created by %s, %s", by, when);
+        else             snprintf(line, sizeof line, "Created %s", when);
         ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_MUTED);
         y += 22;
     }

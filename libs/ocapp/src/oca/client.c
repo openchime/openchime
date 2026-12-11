@@ -352,6 +352,14 @@ void oca_client_get_channel_description(oca_client *c, uint64_t channel_id) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_get_channel_info(oca_client *c, uint64_t channel_id) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_GET_CHANNEL_INFO);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_mark_all_read(oca_client *c) {
     if (!c) return;
     /* Locally first, so the sidebar clears on the click rather than on the

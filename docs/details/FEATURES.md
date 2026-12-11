@@ -970,6 +970,7 @@ Each behaviour is marked with where it applies:
 - Archive asks first, saying the channel "becomes read-only…"; Unarchive acts at once. *(Desktop)* — `channels/about_actions`
 - Sending in an archived channel says "This channel is archived, so it is read-only." *(Desktop)* — `channels/about_actions`
 - Archiving makes a channel read-only and hidden from non-members, still searchable and undoable. *(Desktop)* — `channels/about_actions`
+- A channel's About names who created it. *(Desktop)* — `channels/about_actions`
 
 ### Removing members
 

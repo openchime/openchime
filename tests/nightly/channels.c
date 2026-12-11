@@ -1137,9 +1137,10 @@ static void test_channel_details(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_shows(c, "Created by carol, 01 Jan 2026"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
         CHECK_SCREEN(c, ui_shows(c, "No topic set.") && ui_tree_has(c, "about.topic", NULL, 0) && ui_shows(c, "No description yet.") &&
                         ui_tree_has(c, "about.description", NULL, 0) && ui_shows(c, "Add a description") && ui_shows(c, "2 members") &&
-                        ui_shows(c, "Created 01 Jan 2026") && ui_shows(c, "# detailed") && !ui_tree_has(c, "about.rename", NULL, 0));
+                        ui_shows(c, "Created by carol, 01 Jan 2026") && ui_shows(c, "# detailed") && !ui_tree_has(c, "about.rename", NULL, 0));
         CHECK(ui_check(c, "channels", "about_member", &UI_DEFAULT) == 0);
         flow_end_client(&r.f, c);
     }
@@ -1169,6 +1170,7 @@ static void test_channel_details(void) {
  * - Archiving makes a channel read-only and hidden from non-members, still searchable and undoable. (Desktop)
  * - Sending in an archived channel says "This channel is archived, so it is read-only." (Desktop)
  * - Create and Rename suggest the workspace's name prefixes, each explained; choosing one starts the name with it. (Desktop)
+ * - A channel's About names who created it. (Desktop)
  */
 static void test_about_actions(void) {
     room r;
@@ -1181,6 +1183,9 @@ static void test_about_actions(void) {
     CHECK(c != NULL);
     if (!c) { room_close(&r); return; }
     CHECK(open_conv(c, id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+    /* Who made it, though he joined before the app knew: asked for, and said. */
+    for (int k = 0; k < 40 && !ui_shows(c, "Created by carol"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+    CHECK_SCREEN(c, ui_shows(c, "Created by carol"));
     /* Topic: set, then cleared with nothing. */
     CHECK(ui_click_id(c, "about.topic") == 0);
     CHECK_SCREEN(c, ui_shows(c, "Leave empty to clear it"));

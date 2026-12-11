@@ -125,6 +125,19 @@ int ocd_nl_frame_get_channel_description(int ep, conn **conns, conn *c, ocd_dbwr
     return FRAME_NEXT;
 }
 
+int ocd_nl_frame_get_channel_info(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_get_channel_info gi;
+    if (ocw_decode_get_channel_info(&p, &gi) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_GET_CHANNEL_INFO, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = gi.channel_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
 void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     (void)dbw;
     ocw_wbuf w;
@@ -167,7 +180,7 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         /* What the person did is theirs on every device: a channel created
          * or joined, a DM opened, one left. Their other devices are given it
          * too (an UPDATE's fan-out below already reaches them). */
-        if (!r->ch_fanout)
+        if (!r->ch_fanout && !r->ch_reply_only)   /* a read is the asker's alone */
             ocd_nl_send_to_user(ep, conns, actor, c->conn_id, ocd_nl_enc, w.len);
     }
     /* An UPDATE_CHANNEL (ARCH-93) changes what EVERY member's sidebar should

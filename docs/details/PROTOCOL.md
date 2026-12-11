@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 86** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 87** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 87 added `GET_CHANNEL_INFO`, one channel's `CHANNEL_INFO` read by the asker
+> alone (§5.4). Version
 > 86 appended `pronunciation` (str) to `SET_PROFILE`, `PROFILE_INFO` and each
 > `USER_LIST` entry, how a name is said, and `user_id` (u64) to
 > `VOICE_PREVIEW_GET`, which then speaks it (REQ-240). Version
@@ -770,6 +772,14 @@ nothing, so idle re-acks are silent. One naming the receiving user is that
 user's own position moved by `SET_READ_CURSOR` (REQ-235), from this device or
 another: the client puts its read position there, backwards included, and counts
 its unread badge again.
+
+**`GET_CHANNEL_INFO` (C → S), `0x0189`** `{ channel_id: u64 }` (since version
+87) — one channel's `CHANNEL_INFO`, as a change to it would send it, with its
+`creator_id` and `managers` (REQ-036b), which `CHANNEL_LIST` does not carry.
+It is answered to the asking connection alone, not the person's other devices,
+and gated as `GET_CHANNEL_DESCRIPTION` is below: a public channel's to anyone in
+the workspace, a private one's or a DM's to its members, and `UNKNOWN_CHANNEL`
+to anyone else. Asking changes nothing, a membership through a group included.
 
 **`GET_CHANNEL_DESCRIPTION` (C → S), `0x008C`** `{ channel_id: u64 }` and
 **`CHANNEL_DESCRIPTION` (S → C), `0x008D`** `{ channel_id: u64, description:
@@ -4995,6 +5005,7 @@ none), and to everyone on a change.
 | `0x0183` | `SET_FILE_FOLDER` | C → S | (REQ-143), make, rename, delete or move one |
 | `0x0184` | `FILE_FOLDER_ITEM` | C → S | (REQ-143), a file put in a folder or taken out |
 | `0x0185` | `FILE_FOLDERS` | S → C | (REQ-143), all my folders, to every connection of mine |
+| `0x0189` | `GET_CHANNEL_INFO` | C → S | one channel's `CHANNEL_INFO`, to the asker alone (§5.4) |
 
 ## 10. Connection state machine
 
