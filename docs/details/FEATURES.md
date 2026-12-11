@@ -3182,9 +3182,8 @@ Each behaviour is marked with where it applies:
 
 ### Screen sharing
 
-- Only one person can share a screen at a time. *(All clients)* — `calls/screen_sharing`
-- A sharer who leaves stops sharing. *(All clients)* — `calls/screen_sharing`
-- Starting to share takes over from the current sharer. *(All clients)* — `calls/screen_sharing`
+- Up to four people can share their screens at once, each beside the others; the call names everyone sharing, the newest last. *(All clients)* — `calls/screen_sharing`
+- A sharer who leaves stops sharing; the others' shares go on. *(All clients)* — `calls/screen_sharing`
 - Sharing on and off is shown in the call's timeline. *(All clients)* — `calls/screen_sharing`
 - A shared screen sends frames only when it changes. *(All clients)* — not asserted: How the screen share is sent (frame rate, size, bitrate), which the nightly sees only as the shared picture arriving (calls/camera_share_app); the sender's pacing is not observable from the app or the daemon.
 - One person shares at a time; frames go only once the server names you. *(All clients)* — not asserted: How the screen share is sent (frame rate, size, bitrate), which the nightly sees only as the shared picture arriving (calls/camera_share_app); the sender's pacing is not observable from the app or the daemon.
@@ -3207,7 +3206,9 @@ Each behaviour is marked with where it applies:
 - The share picker lists screens and windows, or "Nothing here can be shared". *(Desktop)* — `calls/camera_share_app`
 - Starting is announced "You are sharing your screen"; failure says "Screen sharing could not start." *(Desktop)* — `calls/camera_share_app`
 - Stopping is announced "You stopped sharing". *(Desktop)* — `calls/camera_share_app`
-- Taken over: "<name> is sharing now, so your screen is no longer shared." *(Desktop)* — `calls/camera_share_app`
+- Others sharing at the same time are seen on the stage while your own is shared. *(Desktop)* — `calls/camera_share_app`
+- With several others sharing, a choice of whose screen to see, the newest shown at first; choosing one shows it. *(Desktop)* — `calls/camera_share_app`
+- A fifth person who starts sharing is told that four are sharing already. *(All clients)* — not asserted: tests/test/netloop.c.
 - "Screen sharing stopped." when the source goes; the border follows a moved window. *(Desktop)* — not asserted: Real capture on Linux goes through the desktop portal and PipeWire; the nightly's capture is the synthetic one (OPENCHIME_DEV_CAPTURE), which has no portal, window or border.
 - "<name> started sharing their screen" is announced, with a toast when the call is not on screen. *(Desktop)* — `calls/camera_share_app`
 - Full screen shows "<name>'s screen" with Exit full screen. *(Desktop)* — `calls/camera_share_app`

@@ -158,7 +158,9 @@ typedef struct {
     uint8_t  camera[OCW_MAX_CALL_PARTICIPANTS]; /* camera on (OCW_CALL_PART_CAMERA, REQ-160) */
     uint8_t  recorder[OCW_MAX_CALL_PARTICIPANTS]; /* the Recorder (OCW_CALL_PART_RECORDER, CALLS.md §8) */
     uint64_t invited[OCW_MAX_CALL_INVITES];
-    uint64_t sharer;      /* who is sharing a screen, 0 for nobody (REQ-161) */
+    uint64_t sharer;      /* who began sharing a screen last, 0 for nobody (REQ-161) */
+    uint8_t  n_sharers;   /* everyone sharing, in the order they began */
+    uint64_t sharers[OCW_MAX_CALL_SHARERS];
 } oca_call_view;
 
 /* A call as the history lists it (CALLS.md §1), as this user saw it: one row
@@ -919,6 +921,7 @@ enum {
     OCA_CMD_CALL_SHARE,
     OCA_CMD_CALL_CAMERA,
     OCA_CMD_CALL_VIDEO_SUB,
+    OCA_CMD_CALL_SHARE_WATCH,   /* call_id; uids[0] the share to show, 0 the newest (REQ-161) */
     OCA_CMD_CALL_START,
     OCA_CMD_CALL_SUBJECT,
     OCA_CMD_CALL_RECORD,

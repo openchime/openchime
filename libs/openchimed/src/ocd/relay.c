@@ -43,6 +43,7 @@ typedef struct participant {
     int      sub_all;                /* it receives every camera... */
     int      n_subs;                 /* ...or these users' */
     uint64_t subs[OCW_MAX_CALL_PARTICIPANTS];
+    uint64_t share_sub;              /* whose share it receives; 0 every one */
 } participant;
 
 struct ocd_relay {
@@ -194,6 +195,7 @@ int ocd_relay_authorize(ocd_relay *r, uint64_t call_id, uint64_t user_id, uint64
     p->camera = 0;
     p->sub_all = 1;
     p->n_subs = 0;
+    p->share_sub = 0;
     if (call_link(r, p) != 0) { drop(r, p); return -1; }
     if (conn_id) ocd_idmap_put(&r->by_conn, conn_id, p);   /* one call per connection */
     return 0;
@@ -267,7 +269,7 @@ static int wants_camera(const participant *e, uint64_t user) {
 static void forward(ocd_relay *r, participant *me, uint16_t seq, uint8_t stream,
                     const uint8_t *payload, size_t plen, int injected) {
     if (plen > OCD_AUDIO_MAX_PACKET - OCD_AUDIO_S2C_HDR || stream >= OCW_CALL_STREAMS) return;
-    int camera = stream == OCW_CALL_STREAM_CAMERA;
+    int camera = stream == OCW_CALL_STREAM_CAMERA, share = stream == OCW_CALL_STREAM_SHARE;
     if (plen && camera && !me->camera) return;
     /* The Recorder takes everything that is relayed in its call, every camera
      * that is on included -- but not what it said itself. */
@@ -289,6 +291,7 @@ static void forward(ocd_relay *r, participant *me, uint16_t seq, uint8_t stream,
          e && k < OCW_MAX_CALL_PARTICIPANTS; e = plen ? e->c_next : NULL) {
         if (plen && e == me) continue;
         if (plen && camera && !wants_camera(e, me->user_id)) continue;
+        if (plen && share && e->share_sub && e->share_sub != me->user_id) continue;   /* another's share */
         if (e->tcp) {
             if (r->hooks.tcp_send) r->hooks.tcp_send(r->ctx, e->conn_id, me->user_id, seq, stream, payload, plen);
             continue;
@@ -338,6 +341,13 @@ int ocd_relay_set_camera(ocd_relay *r, uint64_t conn_id, int on) {
     participant *p = r && conn_id ? ocd_idmap_get(&r->by_conn, conn_id) : NULL;
     if (!p) return -1;
     p->camera = on ? 1 : 0;
+    return 0;
+}
+
+int ocd_relay_share_subscribe(ocd_relay *r, uint64_t conn_id, uint64_t sharer) {
+    participant *p = r ? ocd_idmap_get(&r->by_conn, conn_id) : NULL;
+    if (!p) return -1;
+    p->share_sub = sharer;
     return 0;
 }
 

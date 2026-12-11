@@ -2617,6 +2617,16 @@ ocw_result ocw_encode_call_state(ocw_wbuf *w, uint16_t version, const ocw_call_s
     w_u64s(w, m->n_invited, m->invited);
     ocw_w_u64(w, m->sharer);
     ocw_w_u64(w, m->rec_by);
+    uint8_t ns = m->n_sharers < OCW_MAX_CALL_SHARERS ? m->n_sharers : OCW_MAX_CALL_SHARERS;
+    ocw_w_u8(w, ns);
+    for (uint8_t i = 0; i < ns; i++) ocw_w_u64(w, m->sharers[i]);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_call_share_sub(ocw_wbuf *w, uint16_t version, const ocw_call_share_sub *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CALL_SHARE_SUB);
+    ocw_w_u64(w, m->call_id);
+    ocw_w_u64(w, m->sharer);
     return frame_end(w, off);
 }
 
@@ -2911,6 +2921,15 @@ ocw_result ocw_decode_call_state(ocw_rbuf *p, ocw_call_state *m, uint64_t *parts
     r_u64s(p, &m->n_invited, invited, icap);
     m->sharer = ocw_r_u64(p);
     m->rec_by = ocw_r_u64(p);
+    m->n_sharers = ocw_r_u8(p);
+    if (m->n_sharers > OCW_MAX_CALL_SHARERS) return OCW_E_MALFORMED;
+    for (uint8_t i = 0; i < m->n_sharers; i++) m->sharers[i] = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_call_share_sub(ocw_rbuf *p, ocw_call_share_sub *m) {
+    m->call_id = ocw_r_u64(p);
+    m->sharer = ocw_r_u64(p);
     return r_done(p);
 }
 

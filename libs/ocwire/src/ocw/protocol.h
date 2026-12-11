@@ -377,8 +377,13 @@
  * 82: a video message's transcript (VIDEO-MESSAGES.md §10b): a video entry and
  * ATTACH_MEDIA_SET for a video carry `transcript_id` after `poster_id`, and
  * ATTACH_MEDIA_SET its text, for search; STT_BEGIN takes OCW_STT_MODE_TRANSCRIPT.
- * Layout changes. */
-#define OCW_PROTOCOL_VERSION 82u
+ * Layout changes.
+ *
+ * 83: several people share screens at once (REQ-161, CALLS.md §6): CALL_STATE
+ * lists every sharer after rec_by, `sharer` the one who began last;
+ * CALL_SHARE_SUB (0x0186) chooses whose share the relay sends a viewer; and
+ * SHARE_LIMIT (3100) refuses a fifth. Layout change and a new frame. */
+#define OCW_PROTOCOL_VERSION 83u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -603,6 +608,7 @@ typedef enum {
     OCW_MSG_CALL_MEDIA       = 0x00AB, /* both ways: a media packet over the connection, when UDP cannot reach the relay */
     OCW_MSG_CALL_CAMERA      = 0x00AC, /* C->S, turn this participant's camera on or off in the call (REQ-160) */
     OCW_MSG_CALL_VIDEO_SUB   = 0x00AD, /* C->S, whose cameras the relay sends this participant (REQ-160) */
+    OCW_MSG_CALL_SHARE_SUB   = 0x0186, /* C->S, whose shared screen the relay sends this participant (REQ-161) */
     OCW_MSG_CALL_START       = 0x00AE, /* C->S, start a call with a subject and invitees, and join it (CALLS.md §1) */
     OCW_MSG_CALL_SUBJECT     = 0x00AF, /* C->S, rename the call (CALLS.md §1) */
     OCW_MSG_REGISTER_DEVICE_TOKEN   = 0x00B0, /* C->S, register a mobile push token (REQ-132) */
@@ -1078,6 +1084,7 @@ typedef enum {
     OCW_ERR_CALLS_RESTRICTED    = 3097, /* a call started from a channel whose call policy the starter does not meet */
     OCW_ERR_FOLDER_LIMIT        = 3098, /* OCW_MAX_FILE_FOLDERS folders, or OCW_MAX_FOLDER_FILES files in one */
     OCW_ERR_UNKNOWN_FOLDER      = 3099, /* no such folder of yours, or a name blank or over OCW_FOLDER_NAME_MAX */
+    OCW_ERR_SHARE_LIMIT         = 3100, /* OCW_MAX_CALL_SHARERS people are sharing screens in the call already (REQ-161) */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -2363,6 +2370,7 @@ typedef struct { uint64_t user_id; uint8_t slot; uint8_t device_key[OCW_CALL_DEV
  * and authenticated as the SFrame metadata (CALLS.md §5.4): the relay reads it
  * to decide who gets a camera's packets, and cannot change it unnoticed.
  * Audio carries the state and control packets too. */
+#define OCW_MAX_CALL_SHARERS   4u   /* screens shared at once in a call (REQ-161) */
 #define OCW_CALL_STREAM_AUDIO  0u
 #define OCW_CALL_STREAM_SHARE  1u
 #define OCW_CALL_STREAM_CAMERA 2u
@@ -2402,14 +2410,20 @@ typedef struct { uint64_t call_id; ocw_slice subject; uint64_t starter; uint64_t
                  uint64_t from_channel; uint64_t chat_channel; uint8_t flags;
                  uint8_t ended; uint16_t n_parts; const uint64_t *parts;
                  uint16_t n_invited; const uint64_t *invited; uint64_t sharer;
-                 uint64_t rec_by; } ocw_call_state;   /* rec_by: who started the recording going on, 0 none */
+                 uint64_t rec_by;     /* who started the recording going on, 0 none */
+                 /* As of protocol 83: everyone sharing a screen, in the order they
+                  * began, `sharer` the last of them (REQ-161). */
+                 uint8_t n_sharers; uint64_t sharers[OCW_MAX_CALL_SHARERS]; } ocw_call_state;
 /* ocw_call_state.flags: the call is being recorded (CALLS.md §8). */
 #define OCW_CALL_STATE_RECORDING 0x01u
 /* Start (on = 1) or stop recording the call; anyone in it may (CALLS.md §8). */
 typedef struct { uint64_t call_id; uint8_t on; } ocw_call_record;
-/* Start (on = 1) or stop sharing a screen. One sharer at a time: a start takes
- * over from whoever was sharing (REQ-161). */
+/* Start (on = 1) or stop sharing a screen. Up to OCW_MAX_CALL_SHARERS share at
+ * once; another start is refused with SHARE_LIMIT (REQ-161). */
 typedef struct { uint64_t call_id; uint8_t on; } ocw_call_share;
+/* Whose shared screen the relay sends this participant: `sharer`, or every
+ * one with 0, which is where a participant starts (REQ-161). */
+typedef struct { uint64_t call_id; uint64_t sharer; } ocw_call_share_sub;
 /* Turn this participant's camera on (1) or off (0); the roster carries it as
  * OCW_CALL_PART_CAMERA (REQ-160). */
 typedef struct { uint64_t call_id; uint8_t on; } ocw_call_camera;
@@ -3166,6 +3180,7 @@ ocw_result ocw_encode_call_media_up(ocw_wbuf *w, uint16_t version, const ocw_cal
 ocw_result ocw_encode_call_media_down(ocw_wbuf *w, uint16_t version, const ocw_call_media_pkt *m);
 ocw_result ocw_encode_call_camera(ocw_wbuf *w, uint16_t version, const ocw_call_camera *m);
 ocw_result ocw_encode_call_video_sub(ocw_wbuf *w, uint16_t version, const ocw_call_video_sub *m);
+ocw_result ocw_encode_call_share_sub(ocw_wbuf *w, uint16_t version, const ocw_call_share_sub *m);
 ocw_result ocw_encode_upload_begin(ocw_wbuf *w, uint16_t version, const ocw_upload_begin *m);
 ocw_result ocw_encode_upload_ready(ocw_wbuf *w, uint16_t version, const ocw_upload_ready *m);
 ocw_result ocw_encode_upload_chunk(ocw_wbuf *w, uint16_t version, const ocw_upload_chunk *m);
@@ -3460,6 +3475,7 @@ ocw_result ocw_decode_call_media_down(ocw_rbuf *p, ocw_call_media_pkt *m);
 ocw_result ocw_decode_call_camera(ocw_rbuf *p, ocw_call_camera *m);
 /* `users` has room for `cap`; more is malformed. */
 ocw_result ocw_decode_call_video_sub(ocw_rbuf *p, ocw_call_video_sub *m, uint64_t *users, uint16_t cap);
+ocw_result ocw_decode_call_share_sub(ocw_rbuf *p, ocw_call_share_sub *m);
 ocw_result ocw_decode_upload_begin(ocw_rbuf *p, ocw_upload_begin *m);
 ocw_result ocw_decode_upload_ready(ocw_rbuf *p, ocw_upload_ready *m);
 ocw_result ocw_decode_upload_chunk(ocw_rbuf *p, ocw_upload_chunk *m);

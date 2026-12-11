@@ -91,6 +91,12 @@ int  ocd_relay_set_camera(ocd_relay *r, uint64_t conn_id, int on);
  * participant starts with every one. 0, or -1 if the connection is no
  * participant or `n` is too many. */
 int  ocd_relay_subscribe(ocd_relay *r, uint64_t conn_id, int all, const uint64_t *users, int n);
+/* Whose shared screen the participant on connection `conn_id` receives:
+ * `sharer`'s, or every one with 0 -- where a participant starts (REQ-161). A
+ * share's packets on OCW_CALL_STREAM_SHARE are its frames only (its viewers'
+ * control packets travel on the audio stream), so this filters nothing else.
+ * 0, or -1 if the connection is no participant. */
+int  ocd_relay_share_subscribe(ocd_relay *r, uint64_t conn_id, uint64_t sharer);
 void ocd_relay_revoke(ocd_relay *r, const uint8_t *token, size_t len);
 
 /* Call `call_id` is being recorded (1) or no longer (0): while it is, each of

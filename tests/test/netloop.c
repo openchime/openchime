@@ -8946,6 +8946,13 @@ static int wait_sharer(client *c, uint64_t call_id, uint64_t sharer, ocw_call_st
     return -1;
 }
 
+static int call_share_sub(client *c, uint64_t call_id, uint64_t sharer) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_call_share_sub m = { call_id, sharer };
+    if (ocw_encode_call_share_sub(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return -1;
+    return send_frame(c, buf, w.len);
+}
+
 static int call_camera(client *c, uint64_t call_id, int on) {
     uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_call_camera m = { call_id, (uint8_t)on };
@@ -9081,9 +9088,10 @@ static void test_call_camera(void) {
 }
 
 /* Screen sharing's signalling (REQ-161): each participant's codecs on the
- * roster; a share named on CALL_STATE; a start taking over from the sharer; a
- * stop from someone not sharing changing nothing; a sharer who leaves or
- * disconnects no longer sharing; and someone outside the call refused. */
+ * roster; several sharers at once on CALL_STATE, in the order they began,
+ * `sharer` the last; a stop taking out only its own; a stop from someone not
+ * sharing changing nothing; a sharer who leaves or disconnects no longer
+ * sharing; and someone outside the call refused. */
 static void test_call_share(void) {
     client a, b, c;
     CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
@@ -9104,30 +9112,37 @@ static void test_call_share(void) {
     CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0 && jd.count == 2);
     CHECK(parts[0].codecs == OCW_CALL_CODEC_VP9 && parts[1].codecs == OCW_CALL_CODEC_VP9);
 
-    /* carol is not in the call: she cannot share into it. */
+    /* carol is not in the call: she cannot share into it, nor choose a share. */
     CHECK(call_share(&c, ch, 1) == 0);
+    CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
+    CHECK(call_share_sub(&c, ch, ua) == 0);
     CHECK(read_error(&c, &code) == 0 && code == OCW_ERR_NOT_IN_CALL);
 
     /* alice shares; everyone told, carol too (she is asked). */
     CHECK(call_share(&a, ch, 1) == 0);
-    CHECK(wait_sharer(&b, call_id, ua, &st) == 0 && !st.ended);
+    CHECK(wait_sharer(&b, call_id, ua, &st) == 0 && !st.ended && st.n_sharers == 1 && st.sharers[0] == ua);
     CHECK(wait_sharer(&c, call_id, ua, &st) == 0);
-    /* bob takes over; alice learns she is no longer sharing. */
+    /* bob shares too: both are sharing, bob the last to begin. */
     CHECK(call_share(&b, ch, 1) == 0);
-    CHECK(wait_sharer(&a, call_id, ub, &st) == 0);
-    /* alice's stop is not bob's: nothing changes, so the next state anyone sees
-     * is bob's own stop. */
+    CHECK(wait_sharer(&a, call_id, ub, &st) == 0 && st.n_sharers == 2 && st.sharers[0] == ua && st.sharers[1] == ub);
+    /* Sharing again changes nothing; carol's stop (she shares nothing) neither.
+     * alice's stop leaves bob's. */
+    CHECK(call_share(&a, ch, 1) == 0);
     CHECK(call_share(&a, ch, 0) == 0);
-    CHECK(call_share(&b, ch, 0) == 0);
     { uint64_t sp[32], si[32];
-      CHECK(read_state(&c, &st, sp, si) == 0 && st.sharer == ub);      /* the take-over */
-      CHECK(read_state(&c, &st, sp, si) == 0 && st.sharer == 0 && st.n_parts == 2); }
+      CHECK(read_state(&c, &st, sp, si) == 0 && st.n_sharers == 2);   /* bob's start */
+      CHECK(read_state(&c, &st, sp, si) == 0 && st.n_sharers == 1 && st.sharers[0] == ub && st.sharer == ub); }
+    CHECK(call_share(&b, ch, 0) == 0);
+    CHECK(wait_sharer(&a, call_id, 0, &st) == 0 && st.n_sharers == 0);
 
-    /* A sharer who leaves stops sharing. */
+    /* A sharer who leaves stops sharing; another's share goes on. */
+    CHECK(call_share(&a, ch, 1) == 0);
     CHECK(call_share(&b, ch, 1) == 0);
-    CHECK(wait_sharer(&a, call_id, ub, &st) == 0);
+    CHECK(wait_sharer(&a, call_id, ub, &st) == 0 && st.n_sharers == 2);
     CHECK(call_simple(&b, OCW_MSG_CALL_LEAVE, ch) == 0);
-    CHECK(wait_sharer(&a, call_id, 0, &st) == 0 && st.n_parts == 1);
+    CHECK(wait_sharer(&a, call_id, ua, &st) == 0 && st.n_parts == 1 && st.n_sharers == 1);
+    CHECK(call_share(&a, ch, 0) == 0);
+    CHECK(wait_sharer(&a, call_id, 0, &st) == 0);
     /* ...and so does one who disconnects. */
     CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0);
     CHECK(call_share(&b, ch, 1) == 0);
@@ -9148,12 +9163,123 @@ static void test_call_share(void) {
     CHECK(main_db_int(q) == 3);
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='share_off';",
              (unsigned long long)ch);
-    CHECK(main_db_int(q) == 4);   /* alice's taken over, bob's stopped, left, disconnected */
+    CHECK(main_db_int(q) == 5);   /* alice's and bob's stops, bob left, alice's stop, bob disconnected */
     CHECK(call_simple(&a, OCW_MSG_CALL_END, ch) == 0);
     client_close(&c);
     client_close(&a);
 }
 
+/* At most four share at once (REQ-161): a fifth is refused with
+ * SHARE_LIMIT and nothing changes; once one stops, the fifth may. */
+static void test_call_share_cap(void) {
+    /* Five in the call: this daemon's own limit, the run's put back after. */
+    const char *was = getenv("OPENCHIME_DEV_CALL_MAX");
+    char saved[16];
+    snprintf(saved, sizeof saved, "%s", was ? was : "");
+    setenv("OPENCHIME_DEV_CALL_MAX", "5", 1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_sharecap.db") == 0);
+    if (!own.dbw) { if (saved[0]) setenv("OPENCHIME_DEV_CALL_MAX", saved, 1); else unsetenv("OPENCHIME_DEV_CALL_MAX"); return; }
+    static const char *const NAMES[5] = { "s1", "s2", "s3", "s4", "s5" };
+    uint64_t uid[5];
+    client cl[5];
+    for (int i = 0; i < 5; i++) {
+        uid[i] = ocd_dbwriter_register_local(own.dbw, NAMES[i], "pw-share", i ? OCW_ROLE_MEMBER : OCW_ROLE_OWNER, PW_KIB);
+        CHECK(uid[i] != 0);
+    }
+    for (int i = 0; i < 5; i++) {
+        uint64_t got = 0;
+        CHECK(seam_open(&cl[i]) == 0 && do_handshake(&cl[i]) == 0 && do_auth(&cl[i], NAMES[i], "pw-share", &got) == 0);
+    }
+    ocw_call_part parts[32]; ocw_call_joined jd; ocw_call_state st;
+    const uint64_t ch = start_call(&cl[0], 0, 0x11, uid + 1, 4, &jd, parts);
+    CHECK(ch != 0);
+    for (int i = 1; i < 5; i++) CHECK(join_call(&cl[i], ch, (uint8_t)(0x11 + i), &jd, parts) == 0);
+    for (int i = 0; i < 4; i++) {
+        CHECK(call_share(&cl[i], ch, 1) == 0);
+        CHECK(wait_sharer(&cl[4], ch, uid[i], &st) == 0 && st.n_sharers == i + 1);
+    }
+    uint16_t code = 0;
+    CHECK(call_share(&cl[4], ch, 1) == 0);
+    CHECK(read_error(&cl[4], &code) == 0 && code == OCW_ERR_SHARE_LIMIT);
+    CHECK(call_share(&cl[0], ch, 0) == 0);
+    CHECK(wait_sharer(&cl[4], ch, uid[3], &st) == 0 && st.n_sharers == 3);
+    CHECK(call_share(&cl[4], ch, 1) == 0);
+    CHECK(wait_sharer(&cl[0], ch, uid[4], &st) == 0 && st.n_sharers == 4 && st.sharers[3] == uid[4]);
+    CHECK(call_simple(&cl[0], OCW_MSG_CALL_END, ch) == 0);
+    for (int i = 0; i < 5; i++) client_close(&cl[i]);
+    if (saved[0]) setenv("OPENCHIME_DEV_CALL_MAX", saved, 1); else unsetenv("OPENCHIME_DEV_CALL_MAX");
+    own_end(&own);
+    db_unlink("itest_sharecap.db");
+}
+
+/* Several shares relayed (REQ-161): a viewer that chose nobody has every
+ * share; one that chose a sharer has that share alone, the others' voices
+ * still reaching it; and choosing every one again brings them all back. */
+static void test_call_share_relay(void) {
+    uint16_t audio_port = g_audio_port;
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd; ocw_call_state st;
+    uint8_t atok[OCD_AUDIO_TOKEN_RAND], btok[OCD_AUDIO_TOKEN_RAND], ctok[OCD_AUDIO_TOKEN_RAND];
+    uint64_t both[2] = { ub, uc };
+    const uint64_t ch = start_call(&a, 0, 0xA1, both, 2, &jd, parts);
+    CHECK(ch != 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(atok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0);
+    memcpy(btok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(join_call(&c, ch, 0xC3, &jd, parts) == 0);
+    memcpy(ctok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(call_share(&a, ch, 1) == 0 && call_share(&b, ch, 1) == 0);
+    CHECK(wait_sharer(&c, ch, ub, &st) == 0 && st.n_sharers == 2);
+
+    struct sockaddr_in relay; memset(&relay, 0, sizeof relay);
+    relay.sin_family = AF_INET; relay.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    relay.sin_port = htons(audio_port);
+    int sa = mk_udp_client(), sb = mk_udp_client(), sc = mk_udp_client();
+    uint64_t sender; uint16_t seq; char body[64];
+    udp_send_audio(sa, &relay, atok, 0, NULL);
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) >= 0);
+    udp_send_audio(sb, &relay, btok, 0, NULL);
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) >= 0);
+    udp_send_audio(sc, &relay, ctok, 0, NULL);
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) >= 0);
+
+    /* carol chose nobody: both shares reach her. */
+    udp_send_stream(sa, &relay, atok, OCD_AUDIO_TOKEN_RAND, 1, OCW_CALL_STREAM_SHARE, "scrA1");
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) == 5 && sender == ua && g_udp_stream == OCW_CALL_STREAM_SHARE);
+    udp_send_stream(sb, &relay, btok, OCD_AUDIO_TOKEN_RAND, 2, OCW_CALL_STREAM_SHARE, "scrB1");
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) == 5 && sender == ub && g_udp_stream == OCW_CALL_STREAM_SHARE);
+    /* carol chooses alice's. Her own camera going on is the sign the daemon has
+     * her choice: it handles her frames in order. Then bob's share does not
+     * reach her, and his voice does; alice's share does. */
+    CHECK(call_share_sub(&c, ch, ua) == 0);
+    CHECK(call_camera(&c, ch, 1) == 0);
+    CHECK(roster_camera(&c, uc, NULL, NULL) == 1);
+    udp_send_stream(sb, &relay, btok, OCD_AUDIO_TOKEN_RAND, 3, OCW_CALL_STREAM_SHARE, "scrB2");
+    udp_send_audio(sb, &relay, btok, 4, "words");
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) == 5 && sender == ub && seq == 4 && g_udp_stream == OCW_CALL_STREAM_AUDIO);
+    udp_send_stream(sa, &relay, atok, OCD_AUDIO_TOKEN_RAND, 5, OCW_CALL_STREAM_SHARE, "scrA2");
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) == 5 && sender == ua && seq == 5 && g_udp_stream == OCW_CALL_STREAM_SHARE);
+    /* alice, who chose nobody, still has bob's. */
+    udp_send_stream(sb, &relay, btok, OCD_AUDIO_TOKEN_RAND, 6, OCW_CALL_STREAM_SHARE, "scrB3");
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) >= 0 && sender == ub);
+    /* Every one again: bob's reaches carol. */
+    CHECK(call_share_sub(&c, ch, 0) == 0);
+    CHECK(call_camera(&c, ch, 0) == 0);
+    CHECK(roster_camera(&c, uc, NULL, NULL) == 0);
+    udp_send_stream(sb, &relay, btok, OCD_AUDIO_TOKEN_RAND, 7, OCW_CALL_STREAM_SHARE, "scrB4");
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) == 5 && sender == ub && seq == 7);
+    CHECK(call_simple(&a, OCW_MSG_CALL_END, ch) == 0);
+    close(sa); close(sb); close(sc);
+    client_close(&c); client_close(&b); client_close(&a);
+}
 
 /* The roster `c` is sent next, its count; -1 if none comes in the read timeout. */
 static int next_roster(client *c, ocw_call_roster *ro, ocw_call_part *parts) {
@@ -11487,6 +11613,8 @@ int run_netloop_tests(void) {
         test_display_name_limits();
         test_call_state_audience();
         test_call_share();
+        test_call_share_relay();
+        test_call_share_cap();
         test_call_camera();
         test_call_udp_vertical();
         test_call_rejoin_grace();

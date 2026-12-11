@@ -197,8 +197,9 @@ invitation), which opens the pre-join screen.
 its length — or who is sharing a screen — and the recording mark while it is recorded, with
 Mute (and its tooltip), Leave, and a way back to the call view.
 
-**Sharing a screen** (REQ-161): anyone in the call can share a screen or a window, one
-person at a time — starting a share takes over from whoever was sharing. The others see it
+**Sharing a screen** (REQ-161): anyone in the call can share a screen or a window, up to
+four at once. Each viewer sees one of the shares — the newest until they choose another
+from the names above the stage, when more than one is shared. The others see it
 on the call view's stage, fitted, or full screen, or at actual size, with each person in the
 call under it by face and name and the ring on whoever is speaking; the sharer's view says
 "You're sharing", with **Stop sharing** on that banner, and a bar and a green frame around
@@ -258,7 +259,8 @@ The engine is [AUDIO.md](./AUDIO.md)'s design, in `libs/occall/src/occ/`:
   `CALL_ROSTER` to the others: the participants and the epoch, on every change.
 - `CALL_INVITE`, `CALL_DECLINE`, `CALL_END` (the starter only), `CALL_LEAVE`;
   `CALL_SUBJECT {call, subject}` renames it.
-- `CALL_SHARE {call, on}` — start or stop sharing a screen; one sharer at a time.
+- `CALL_SHARE {call, on}` — start or stop sharing a screen; up to four at once.
+- `CALL_SHARE_SUB {call, sharer}` — whose share the relay sends this participant (§6).
 - `CALL_CAMERA {call, on}` — turn this participant's camera on or off; the roster
   marks whose are on (§7.5).
 - `CALL_VIDEO_SUB {call, all, users}` — whose cameras the relay sends this
@@ -496,7 +498,7 @@ tiers. It buys **parity, not differentiation**.
 | One participant shares a screen or window; the others view it | A camera — that is §7, and may run beside a share |
 | View-only for the viewers | Remote control of the sharer's machine |
 | Screen audio is **not** captured; voice rides the call's audio | Recording the share |
-| **One sharer at a time**; starting a share takes over from whoever was sharing | Simultaneous shares / picture-in-picture grids |
+| **Up to four sharers at once**; each viewer sees the one they choose, the newest at first | Remote control — it would hand the sharer's machine to someone else |
 | | Drawing on someone's share |
 
 Sharing is part of every call: there is no switch to turn it off. What bounds its
@@ -679,11 +681,21 @@ smooth.
   (`OCW_CALL_CODEC_VP9` = 1); `CALL_JOINED` and `CALL_ROSTER` carry each
   participant's. Every client decodes VP9, so it is VP9; another codec is a
   new bit, used only when everyone has it.
-- `CALL_SHARE {channel, on}` starts or stops sharing. The daemon keeps **one
-  sharer per call**: a start takes over. Someone not in the call is refused
-  (`NOT_IN_CALL`); a stop from someone not sharing changes nothing.
-- `CALL_STATE` carries `sharer` (0 for nobody), so Calls home, the call
-  view and every participant know who is sharing.
+- `CALL_SHARE {channel, on}` starts or stops sharing. The daemon keeps **up
+  to four sharers per call**, in the order they began; a fifth is refused with
+  `SHARE_LIMIT`. Someone not in the call is refused (`NOT_IN_CALL`); a stop from
+  someone not sharing, or a second start, changes nothing.
+- `CALL_STATE` carries everyone sharing and `sharer`, the newest (0 for
+  nobody), so Calls home, the call view and every participant know who is
+  sharing. A recording shows the newest share.
+- **Which share a viewer sees.** The client core shows the share the viewer
+  chose while that person shares, else the newest that is not its own. When
+  that changes it tells the engine, which asks the new sharer for a keyframe
+  at once, and sends `CALL_SHARE_SUB {call, sharer}`, after which the relay
+  sends that participant that share alone. The share stream carries only a
+  share's frames (its viewers' NACKs, keyframe requests and reports travel on
+  the audio stream), so the relay filters it by stream and sender alone, as it
+  does cameras. A participant starts with every share, and again on a rejoin.
 - A sharer who leaves, disconnects, is swept by the relay, or rejoins stops
   sharing.
 
@@ -733,8 +745,10 @@ cross into the app's media layer (`libs/ocav/`) and are encoded there, so the wi
   between them — dana shares the synthetic screen and erik decodes it at its size
   with rising frame numbers; the relay carries only SFrame; 10% loss at the tap
   costs NACKs and resends, not the picture; faye joins late and has a picture
-  within seconds; erik takes over, which stops dana's; erik stops and the picture
-  goes.
+  within seconds; erik stops and the picture goes.
+- `tests/test/netloop.c`: two sharers at once, each viewer receiving only the
+  share it chose; a leaving sharer removed; the cap of four.
+- `tests/test/callsig.c`: which share is shown, and each change told once.
 
 
 ### 6.10 Drawing on a share

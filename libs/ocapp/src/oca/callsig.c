@@ -170,10 +170,39 @@ static void media_stop(oca_callsig *cs) {
     ocs_mutex_unlock(&cs->mu);
 }
 
+/* The share this device shows (REQ-161): the viewer's choice while that
+ * person shares, else whoever began sharing last who is not this device; 0 for
+ * none. A change tells the engine, which starts the new share from a keyframe,
+ * and the relay, which then sends this device that share alone. The engine is
+ * also told whether this device is among the sharers: its own share goes out
+ * only once it is. */
+static void watch_update(oca_callsig *cs, oca_callsig_write write, void *wctx) {
+    uint64_t want = 0;
+    int self = 0;
+    for (int i = 0; i < cs->n_sharers; i++) {
+        if (cs->sharers[i] == cs->self_user) { self = 1; continue; }
+        if (cs->sharers[i] == cs->watch_pref) want = cs->watch_pref;
+    }
+    for (int i = cs->n_sharers - 1; !want && i >= 0; i--)
+        if (cs->sharers[i] != cs->self_user) want = cs->sharers[i];
+    ocs_mutex_lock(&cs->mu);
+    if (cs->media && cs->media->sharing) cs->media->sharing(cs->mctx, self);
+    if (want != cs->watching && cs->media && cs->media->sharer) cs->media->sharer(cs->mctx, want);
+    ocs_mutex_unlock(&cs->mu);
+    if (want == cs->watching) return;
+    cs->watching = want;
+    if (!write || !cs->in_call) return;
+    ocw_call_share_sub ss = { cs->call_id, want };
+    uint8_t buf[48]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_call_share_sub(&w, OCW_PROTOCOL_VERSION, &ss) == OCW_OK) write(wctx, buf, w.len);
+}
+
 static void leave_local(oca_callsig *cs, oca_queue *to_ui) {
     if (!cs->in_call) return;
     uint64_t call = cs->call_id;
     media_stop(cs);
+    cs->n_sharers = 0;
+    cs->watching = cs->watch_pref = 0;
     cs->in_call = 0;
     cs->n = 0;
     cs->call_id = 0;
@@ -411,6 +440,12 @@ int oca_callsig_command(oca_callsig *cs, const oca_cmd *c, oca_store *store, con
         rc = ocw_encode_call_camera(&w, OCW_PROTOCOL_VERSION, &cm);
         break;
     }
+    case OCA_CMD_CALL_SHARE_WATCH:
+        /* The viewer chose a share to watch, or the newest (0). */
+        if (!cs->in_call || cs->call_id != c->call_id) return 0;
+        cs->watch_pref = c->n_uids ? c->uids[0] : 0;
+        watch_update(cs, write, wctx);
+        return 0;
     case OCA_CMD_CALL_VIDEO_SUB: {
         ocw_call_video_sub vs = { c->call_id, c->op ? 1 : 0, c->op ? 0 : c->n_uids, c->uids };
         rc = ocw_encode_call_video_sub(&w, OCW_PROTOCOL_VERSION, &vs);
@@ -650,6 +685,8 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
             v->n_parts = st.n_parts;
             v->n_invited = st.n_invited;
             v->sharer = st.ended ? 0 : st.sharer;
+            v->n_sharers = st.ended ? 0 : st.n_sharers;
+            memcpy(v->sharers, st.sharers, sizeof v->sharers);
             memcpy(v->parts, parts, st.n_parts * sizeof parts[0]);
             memcpy(v->invited, inv, st.n_invited * sizeof inv[0]);
             oca_queue_push(to_ui, e);
@@ -657,9 +694,9 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
             oca_ev_free(e);
         }
         if (cs->in_call && st.call_id == cs->call_id && !st.ended) {
-            ocs_mutex_lock(&cs->mu);
-            if (cs->media && cs->media->sharer) cs->media->sharer(cs->mctx, st.sharer);
-            ocs_mutex_unlock(&cs->mu);
+            cs->n_sharers = st.n_sharers;
+            memcpy(cs->sharers, st.sharers, sizeof cs->sharers);
+            watch_update(cs, write, wctx);
         }
         /* Ended for everyone -- by its starter, or its last participant left. */
         if (st.ended && cs->in_call && st.call_id == cs->call_id) leave_local(cs, to_ui);

@@ -197,16 +197,38 @@ static int call_invited(const call_t *c, uint64_t user_id) {
     return -1;
 }
 
+/* Whether connection `conn_id` is sharing a screen in the call (REQ-161). */
+static int call_sharing(const call_t *c, uint64_t conn_id) {
+    for (int k = 0; conn_id && k < c->n_sharers; k++) if (c->sharers[k] == conn_id) return 1;
+    return 0;
+}
+
+/* It stops sharing, the others keeping their order: 1 when it was. */
+static int call_unshare(call_t *c, uint64_t conn_id) {
+    for (int k = 0; conn_id && k < c->n_sharers; k++)
+        if (c->sharers[k] == conn_id) {
+            memmove(&c->sharers[k], &c->sharers[k + 1], (size_t)(c->n_sharers - k - 1) * sizeof c->sharers[0]);
+            c->n_sharers--;
+            return 1;
+        }
+    return 0;
+}
+
 /* Take participant `idx` out of the list; a sharer who goes stops sharing. */
 static void call_remove_part(call_t *c, int idx) {
-    if (c->parts[idx].conn_id == c->sharer_conn) c->sharer_conn = 0;
+    call_unshare(c, c->parts[idx].conn_id);
     c->parts[idx] = c->parts[--c->n];
 }
 
-/* Who is sharing, by user; 0 for nobody. */
-static uint64_t call_sharer(const call_t *c) {
-    for (int k = 0; k < c->n; k++) if (c->parts[k].conn_id == c->sharer_conn) return c->parts[k].user_id;
+/* The user on connection `conn_id`; 0 for none. */
+static uint64_t call_user_of_conn(const call_t *c, uint64_t conn_id) {
+    for (int k = 0; conn_id && k < c->n; k++) if (c->parts[k].conn_id == conn_id) return c->parts[k].user_id;
     return 0;
+}
+
+/* Who began sharing last, by user; 0 for nobody. */
+static uint64_t call_sharer(const call_t *c) {
+    return c->n_sharers ? call_user_of_conn(c, c->sharers[c->n_sharers - 1]) : 0;
 }
 
 static void call_uninvite(call_t *c, uint64_t user_id) {
@@ -253,8 +275,12 @@ size_t ocd_nl_call_encode_state(const call_t *c, int ended, uint8_t *buf, size_t
                          c->chat_channel, (uint8_t)(!ended && c->rec ? OCW_CALL_STATE_RECORDING : 0),
                          (uint8_t)(ended ? 1 : 0),
                          (uint16_t)(ended ? 0 : np), parts, (uint16_t)(ended ? 0 : c->n_inv), c->invited,
-                         ended || !c->sharer_conn ? 0 : call_sharer(c),
-                         !ended && c->rec ? c->rec_by : 0 };
+                         ended ? 0 : call_sharer(c),
+                         !ended && c->rec ? c->rec_by : 0, 0, { 0 } };
+    for (int k = 0; !ended && k < c->n_sharers; k++) {
+        uint64_t u = call_user_of_conn(c, c->sharers[k]);
+        if (u) st.sharers[st.n_sharers++] = u;
+    }
     ocw_wbuf w; ocw_wbuf_init(&w, buf, cap);
     return ocw_encode_call_state(&w, OCW_PROTOCOL_VERSION, &st) == OCW_OK ? w.len : 0;
 }
@@ -278,7 +304,8 @@ static void call_send_users(int ep, const uint64_t *uids, size_t n, uint64_t gen
  * nothing it does can change the lists or the call while they are walked. */
 static void call_send_state(int ep, conn **conns, const call_t *c, int ended) {
     (void)conns;
-    if (c->rec && !ended) ocd_callrec_sharer(c->rec, c->sharer_conn ? call_sharer(c) : 0, ocd_nl_wall_ms());
+    /* A recording shows the share that began last (CALLS.md §8). */
+    if (c->rec && !ended) ocd_callrec_sharer(c->rec, call_sharer(c), ocd_nl_wall_ms());
     uint8_t buf[1536];
     size_t len = ocd_nl_call_encode_state(c, ended, buf, sizeof buf);
     if (!len) return;
@@ -417,7 +444,7 @@ static void call_finish(int ep, conn **conns, call_t *c, uint8_t reason) {
 static void call_drop_tell(int ep, conn **conns, call_t *c, int idx, uint64_t tell_conn) {
     audio_revoke(c->parts[idx].token);
     call_log(c, OCD_CALL_LOG_LEAVE, c->parts[idx].user_id);
-    if (c->parts[idx].conn_id && c->parts[idx].conn_id == c->sharer_conn)
+    if (call_sharing(c, c->parts[idx].conn_id))
         call_log_event(c, OCW_CALL_EV_SHARE_OFF, c->parts[idx].user_id);
     if (c->parts[idx].camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, c->parts[idx].user_id);
     if (c->rec) ocd_callrec_presence(c->rec, c->parts[idx].user_id, 0, ocd_nl_wall_ms());
@@ -451,8 +478,8 @@ void ocd_nl_call_conn_closed(int ep, conn **conns, uint64_t conn_id) {
     if (!c) return;
     call_part *pt = &c->parts[idx];
     audio_revoke(pt->token);
-    int was_sharer = c->sharer_conn == conn_id;
-    if (was_sharer) { c->sharer_conn = 0; call_log_event(c, OCW_CALL_EV_SHARE_OFF, pt->user_id); }
+    int was_sharer = call_unshare(c, conn_id);
+    if (was_sharer) call_log_event(c, OCW_CALL_EV_SHARE_OFF, pt->user_id);
     if (pt->camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, pt->user_id);
     pt->conn_id = 0;
     pt->camera = 0;                  /* a rejoin turns it on again if it wants */
@@ -677,7 +704,7 @@ static void call_join_conn(int ep, conn **conns, call_t *c, conn *jc, const uint
     int same_stay = 0;
     if (prev == c) {
         audio_revoke(c->parts[idx].token);
-        if (c->parts[idx].conn_id == c->sharer_conn) call_log_event(c, OCW_CALL_EV_SHARE_OFF, uid);
+        if (call_sharing(c, c->parts[idx].conn_id)) call_log_event(c, OCW_CALL_EV_SHARE_OFF, uid);
         if (c->parts[idx].camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, uid);
         call_remove_part(c, idx);
         same_stay = 1;
@@ -695,7 +722,7 @@ static void call_join_conn(int ep, conn **conns, call_t *c, conn *jc, const uint
     if (k >= 0) {
         moved_from = c->parts[k].conn_id;   /* 0 for a held seat: nobody to tell */
         audio_revoke(c->parts[k].token);
-        if (c->parts[k].conn_id && c->parts[k].conn_id == c->sharer_conn)
+        if (call_sharing(c, c->parts[k].conn_id))
             call_log_event(c, OCW_CALL_EV_SHARE_OFF, uid);
         if (c->parts[k].camera) call_log_event(c, OCW_CALL_EV_CAMERA_OFF, uid);
         call_remove_part(c, k);
@@ -1037,9 +1064,9 @@ int ocd_nl_frame_call_video_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
 int ocd_nl_frame_call_share(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)dbw; (void)frame; (void)flen; (void)hdr;
-    /* Start or stop sharing a screen (REQ-161). One sharer at a time: a
-     * start takes over from whoever was sharing, who learns it from the
-     * CALL_STATE that follows. A stop from someone not sharing is a no-op. */
+    /* Start or stop sharing a screen (REQ-161). Up to OCW_MAX_CALL_SHARERS at
+     * once, each beside the others; a start past them is refused with
+     * SHARE_LIMIT. Starting again, or stopping when not sharing, is a no-op. */
     ocw_call_share sh;
     if (ocw_decode_call_share(&p, &sh) != OCW_OK) return -1;
     int idx;
@@ -1048,17 +1075,37 @@ int ocd_nl_frame_call_share(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
         send_call_error(ep, c, OCW_ERR_NOT_IN_CALL, "not in this call");
         return FRAME_NEXT;
     }
-    uint64_t was = cc->sharer_conn;
-    if (sh.on) cc->sharer_conn = c->conn_id;
-    else if (cc->sharer_conn == c->conn_id) cc->sharer_conn = 0;
-    if (cc->sharer_conn != was) {
-        if (was) {
-            for (int k = 0; k < cc->n; k++)
-                if (cc->parts[k].conn_id == was) call_log_event(cc, OCW_CALL_EV_SHARE_OFF, cc->parts[k].user_id);
+    int changed = 0;
+    if (sh.on && !call_sharing(cc, c->conn_id)) {
+        if (cc->n_sharers >= (int)OCW_MAX_CALL_SHARERS) {
+            send_call_error(ep, c, OCW_ERR_SHARE_LIMIT, "four people are sharing already");
+            return FRAME_NEXT;
         }
-        if (cc->sharer_conn) call_log_event(cc, OCW_CALL_EV_SHARE_ON, c->user_id);
-        call_send_state(ep, conns, cc, 0);
+        cc->sharers[cc->n_sharers++] = c->conn_id;
+        call_log_event(cc, OCW_CALL_EV_SHARE_ON, c->user_id);
+        changed = 1;
+    } else if (!sh.on && call_unshare(cc, c->conn_id)) {
+        call_log_event(cc, OCW_CALL_EV_SHARE_OFF, c->user_id);
+        changed = 1;
     }
+    if (changed) call_send_state(ep, conns, cc, 0);
+    return FRAME_NEXT;
+}
+
+int ocd_nl_frame_call_share_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)conns; (void)dbw; (void)frame; (void)flen; (void)hdr;
+    /* Whose shared screen the relay sends this participant (REQ-161): the
+     * one its view shows, or every one. */
+    ocw_call_share_sub ss;
+    if (ocw_decode_call_share_sub(&p, &ss) != OCW_OK) return -1;
+    int idx;
+    call_t *cc = call_of_conn(c->conn_id, &idx);
+    if (!cc || cc->call_id != ss.call_id) {
+        send_call_error(ep, c, OCW_ERR_NOT_IN_CALL, "not in this call");
+        return FRAME_NEXT;
+    }
+    if (ocd_nl_relay) ocd_relay_share_subscribe(ocd_nl_relay, c->conn_id, ss.sharer);
     return FRAME_NEXT;
 }
 

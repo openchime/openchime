@@ -1464,8 +1464,11 @@ where one exists.
   alone was admitted for its cheaper content profile; that exclusion is
   reversed.*
 - **REQ-161.** A participant in a call has been able to **share a screen or
-  window** to the other participants, view-only, one sharer at a time: starting
-  a share takes over from whoever was sharing. Screenshare has ridden the
+  window** to the other participants, view-only. **Up to four have shared at
+  once**, each beside the others; a fifth has been told that four are sharing.
+  Each viewer has **chosen whose share to see**, the newest shown until they
+  chose, and the relay has sent each viewer only that one, so the load stays
+  bounded. Screenshare has ridden the
   existing server-relay media path on a stream of its own (ARCH-73/86): the relay forwards the
   encoded payload opaquely exactly as it forwards Opus, inside the call's
   end-to-end encryption, so no server-side codec has existed and no transcoding
@@ -1476,9 +1479,11 @@ where one exists.
   the viewers receive, within a ceiling of 2.5 Mbit/s; sharing has been part of
   every call, with no switch to turn it off. The sharer has seen that they are
   sharing and a way to stop, and a frame around what is shared; the viewers have
-  seen it fitted, full screen or at actual size. Remote control, recording the
-  share, the computer's sound, drawing on a share and simultaneous sharers have
-  all been out of scope of a call; a camera beside a share is REQ-160, and a
+  seen it fitted, full screen or at actual size. Remote control has been out of
+  scope: it would hand a participant the sharer's machine, which no consent in a
+  call can make safe, and it is not a screen to watch but a second desktop.
+  Recording a share separately, the computer's sound and drawing on a share have
+  been out of scope of a call too; a camera beside a share is REQ-160, and a
   *recorded* screen is a video message (REQ-162). A **text-only frontend has been
   permanently exempt** (ARCH-75 — the TUI renders no graphics). [CALLS.md](./details/CALLS.md) §6
   is the design.

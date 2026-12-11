@@ -202,7 +202,8 @@ struct occ_call_engine {
     /* Screen sharing (REQ-161, CALLS.md §6). share_mu guards all of it and is taken
      * before mu, never after. */
     ocs_mutex  share_mu;
-    uint64_t    sharer;            /* who the daemon says is sharing, 0 nobody */
+    uint64_t    sharer;            /* whose share this device shows, 0 none (REQ-161) */
+    int         self_listed;       /* the daemon lists this device among the sharers */
     int         share_want;        /* this device asked to share */
     int         share_confirmed;   /* ...and the daemon named it */
     int         share_taken;       /* someone else took over */
@@ -272,8 +273,9 @@ static void m_rx_tcp(void *ctx, uint64_t sender, uint16_t seq, uint8_t stream, c
 
 static int m_lost(void *ctx);
 
+static void m_sharing(void *ctx, int on);
 static const occ_call_media MEDIA = { m_start, m_roster, m_tx_key, m_rx_key, m_stop, m_sharer, OCW_CALL_CODEC_VP9,
-                                     m_tcp, m_rx_tcp, m_lost };
+                                     m_tcp, m_rx_tcp, m_lost, m_sharing };
 const occ_call_media *occ_call_engine_media(void) { return &MEDIA; }
 
 static uint64_t kid_of(uint32_t epoch, uint8_t slot) { return ((uint64_t)epoch << 8) | slot; }
@@ -507,7 +509,7 @@ static void on_packet(occ_call_engine *e, const uint8_t *pkt, size_t n) {
         ocs_mutex_lock(&e->share_mu);
         if (occ_share_ctl_pkt(pt + 1, ptlen - 1) == OCC_CALLPKT_CAMERA) {
             if (e->cam_confirmed) occ_share_tx_control(&e->ctx, sender, pt + 1, ptlen - 1, now_ms(), share_emit, e);
-        } else if (e->share_confirmed && e->sharer == e->self_user) {
+        } else if (e->share_confirmed) {
             occ_share_tx_control(&e->stx, sender, pt + 1, ptlen - 1, now_ms(), share_emit, e);
         }
         ocs_mutex_unlock(&e->share_mu);
@@ -1351,7 +1353,8 @@ static void *view_main(void *arg) {
 static void m_sharer(void *ctx, uint64_t user) {
     occ_call_engine *e = ctx;
     ocs_mutex_lock(&e->share_mu);
-    if (user != e->sharer) {
+    int changed = user != e->sharer;
+    if (changed) {
         e->sharer = user;
         occ_share_rx_free(&e->srx);
         occ_share_rx_init(&e->srx, user);
@@ -1359,14 +1362,30 @@ static void m_sharer(void *ctx, uint64_t user) {
         e->draw_allowed = 1;
         e->draw_state_ms = 0;
         e->draw_who = 0;
+        if (user) e->srx.plis++;                  /* the keyframe asked for below */
         e->rx_gen++;
         e->report_ms = 0;
     }
+    ocs_mutex_unlock(&e->share_mu);
+    if (!changed) return;
+    view_clear(e);
+    /* Another share to show: from its next keyframe, asked for now rather
+     * than after a wait for one (CALLS.md §6.5). */
+    if (user) {
+        uint8_t pkt[OCC_SHARE_CTL_MAX];
+        size_t n = occ_share_ctl_pli(pkt, OCC_CALLPKT_VIDEO, user);
+        if (n) share_emit(e, pkt, n);
+    }
+}
+
+static void m_sharing(void *ctx, int on) {
+    occ_call_engine *e = ctx;
+    ocs_mutex_lock(&e->share_mu);
+    e->self_listed = on;
     if (e->share_want) {
-        if (user == e->self_user) {
-            e->share_confirmed = 1;
-        } else if (e->share_confirmed) {
-            /* Someone took over (one sharer at a time): this device stops. */
+        if (on) e->share_confirmed = 1;
+        else if (e->share_confirmed) {
+            /* The daemon no longer lists it: this device stops. */
             e->share_confirmed = 0;
             e->share_want = 0;
             e->share_taken = 1;
@@ -1374,7 +1393,6 @@ static void m_sharer(void *ctx, uint64_t user) {
         }
     }
     ocs_mutex_unlock(&e->share_mu);
-    view_clear(e);
 }
 
 /* --- the seam's calls ------------------------------------------------------------- */
@@ -1735,7 +1753,7 @@ int occ_call_engine_share_start(occ_call_engine *e, const char *device_id, int m
     e->share_want = 1;
     e->share_taken = 0;
     e->share_error = 0;
-    e->share_confirmed = e->sharer == e->self_user && e->self_user != 0;
+    e->share_confirmed = e->self_listed;
     e->share_w = e->share_h = 0;
     atomic_store(&e->share_stop, 0);
     int rc = ocs_thread_create(&e->th_share, share_main, e);

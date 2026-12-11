@@ -338,9 +338,31 @@ static void share_frame_update(void) {
     g_share_tw = g_share_tex ? w : 0; g_share_th = g_share_tex ? h : 0;
 }
 
-/* Someone else is sharing in the call this client is in: who, else 0. */
+/* Whose share this client chose to see (REQ-161), 0 for whoever began last. */
+static uint64_t g_share_pick;
+
+/* Whether this client's own screen is among those shared. */
+static int share_self(const oca_model *m) {
+    for (int i = 0; ocg_ui_call_here(m) && i < m->call.n_sharers; i++) if (m->call.sharers[i] == m->user_id) return 1;
+    return 0;
+}
+
+/* The others sharing, in the order they began; how many. */
+static int share_others(const oca_model *m, uint64_t *out) {
+    int n = 0;
+    for (int i = 0; ocg_ui_call_here(m) && i < m->call.n_sharers; i++)
+        if (m->call.sharers[i] != m->user_id) out[n++] = m->call.sharers[i];
+    return n;
+}
+
+/* The share shown: the one chosen while that person shares, else whoever
+ * began last who is not this client -- the rule the core tells the engine and
+ * the relay by (oca_client_call_watch_share). 0 for none. */
 static uint64_t share_other(const oca_model *m) {
-    return ocg_ui_call_here(m) && m->call.sharer && m->call.sharer != m->user_id ? m->call.sharer : 0;
+    uint64_t o[OCW_MAX_CALL_SHARERS];
+    int n = share_others(m, o);
+    for (int i = 0; i < n; i++) if (o[i] == g_share_pick) return g_share_pick;
+    return n ? o[n - 1] : 0;
 }
 
 /* The picture in `box`: fitted, or one screen pixel to one pixel and scrolled. */
@@ -746,15 +768,19 @@ void ocg_calls_draw_call_strip(ocg_gfx *rt, const oca_model *m, float h) {
         ocg_msgtext_call_button(rt, g_cstrip_leave, OCP_ICON_PHONE_OFF, "Leave", 0, 1);
         return;
     }
-    if (m->call.sharer == m->user_id) {
+    uint64_t others[OCW_MAX_CALL_SHARERS];
+    int n_others = share_others(m, others);
+    if (share_self(m) && !n_others) {
         snprintf(line, sizeof line, "%s  \u00B7  You're sharing", lbl);
-    } else if (m->call.sharer) {
-        const char *sn = oca_model_user_name(m, m->call.sharer);
-        snprintf(line, sizeof line, "%s  \u00B7  %s is sharing", lbl, (sn && sn[0]) ? sn : "Someone");
+    } else if (n_others) {
+        const char *sn = oca_model_user_name(m, share_other(m));
+        int more = n_others - 1 + share_self(m);
+        if (more) snprintf(line, sizeof line, "%s  \u00B7  %s and %d more are sharing", lbl, (sn && sn[0]) ? sn : "Someone", more);
+        else      snprintf(line, sizeof line, "%s  \u00B7  %s is sharing", lbl, (sn && sn[0]) ? sn : "Someone");
     } else {
         snprintf(line, sizeof line, "%s  \u00B7  %s", lbl, dur);
     }
-    ocg_draw_lucide(rt, m->call.sharer ? OCP_ICON_SCREEN_SHARE : OCP_ICON_PHONE,
+    ocg_draw_lucide(rt, m->call.n_sharers ? OCP_ICON_SCREEN_SHARE : OCP_ICON_PHONE,
                 ocg_draw_rf(x0 + OCG_UIS(8), g_cstrip.top + OCG_UIS(8), x0 + OCG_UIS(24), g_cstrip.top + OCG_UIS(24)), OCG_COL_ONLINE);
     ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x0 + OCG_UIS(30), g_cstrip.top + 2, x1 - 8, g_cstrip.top + OCG_UIS(30)), OCG_COL_TEXT);
     int muted = g_call_engine && occ_call_engine_muted(g_call_engine);
@@ -1559,6 +1585,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                         : m->call_error == OCW_ERR_CALL_UNAVAILABLE ? "Calls are unavailable on this server right now."
                         : m->call_error == OCW_ERR_NOT_A_MEMBER ? "You cannot join a call in a conversation you cannot read."
                         : m->call_error == OCW_ERR_CALLS_RESTRICTED ? "Only some people can start a call from this channel."
+                        : m->call_error == OCW_ERR_SHARE_LIMIT ? "Four people are sharing already. You can share once one of them stops."
                         : "The call could not be joined.";
         ocg_draw_text(rt, why, ocg_draw_meta(), ocg_draw_rf(body.left + 24, body.top + 6, body.right - 24, body.top + 26), OCG_COL_DANGER);
     }
@@ -1634,7 +1661,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     /* Sharing a screen (REQ-161). Your own share is said, not shown: a picture
      * of it would contain itself, smaller, for ever. */
     uint64_t other = share_other(m);
-    if (in && m->call.sharer == m->user_id) {
+    if (in && share_self(m)) {
         ocg_rectf ban = ocg_draw_rf(body.left + 24, body.top + 30, body.right - 24, body.top + 30 + OCG_UIS(56));
         ocg_draw_fill_round(rt, ban, OCG_R_CONTROL, OCG_COL_SELECT);
         ocg_draw_lucide(rt, OCP_ICON_SCREEN_SHARE, ocg_draw_rf(ban.left + OCG_UIS(14), ban.top + OCG_UIS(16), ban.left + OCG_UIS(38),
@@ -1682,7 +1709,28 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         const char *al = g_share_actual ? "Fit to window" : "Actual size";
         ocg_rectf ab = ocg_draw_rf(body.right - 24 - ocg_msgtext_call_button_w(al, -1), ty, body.right - 24, ty + th);
         ocg_rectf fb = ocg_draw_rf(ab.left - 8 - ocg_msgtext_call_button_w("Full screen", OCP_ICON_MAXIMIZE), ty, ab.left - 8, ty + th);
-        ocg_draw_text(rt, sl, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, ty, fb.left - 8, ty + th), OCG_COL_TEXT);
+        uint64_t sh[OCW_MAX_CALL_SHARERS];
+        int nsh = share_others(m, sh);
+        if (nsh > 1) {
+            /* Several sharing: a choice of whose screen to see, the one shown
+             * marked (REQ-161). */
+            float px = body.left + 24;
+            for (int i = 0; i < nsh; i++) {
+                const char *pn = oca_model_user_name(m, sh[i]);
+                char pl[96], pname[120], aid[32];
+                snprintf(pl, sizeof pl, "%s", (pn && pn[0]) ? pn : "Someone");
+                float pw = ocg_msgtext_call_button_w(pl, OCP_ICON_SCREEN_SHARE);
+                if (px + pw > fb.left - 8) break;
+                ocg_rectf pb = ocg_draw_rf(px, ty, px + pw, ty + th);
+                ocg_msgtext_call_button(rt, pb, OCP_ICON_SCREEN_SHARE, pl, sh[i] == other, 0);
+                snprintf(pname, sizeof pname, "%s's screen%s", pl, sh[i] == other ? ", shown" : "");
+                snprintf(aid, sizeof aid, "call.share.pick.%d", i);
+                ocg_msgtext_call_btn_add(pb, OCG_CC_SHAREPICK0 + i, aid, pname);
+                px = pb.right + 8;
+            }
+        } else {
+            ocg_draw_text(rt, sl, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, ty, fb.left - 8, ty + th), OCG_COL_TEXT);
+        }
         ocg_msgtext_call_button(rt, fb, OCP_ICON_MAXIMIZE, "Full screen", 0, 0);
         ocg_msgtext_call_btn_add(fb, OCG_CC_SHARE_FULL, "call.share.fullscreen", "Full screen");
         ocg_msgtext_call_button(rt, ab, -1, al, g_share_actual, 0);
@@ -3034,6 +3082,11 @@ void ocg_calls_call_tick(ocg_window *hwnd) {
         g_call_err_seq = m->call_error_seq;
         g_call_err_at = ocg_ui_now_ms();
         if (m->call_error == OCW_ERR_CALL_FULL) ocg_a11y_announce("The call is full");
+        if (m->call_error == OCW_ERR_SHARE_LIMIT && g_share_on) {
+            /* Refused at the cap: this share never began (REQ-161). */
+            ocg_calls_share_end(0);
+            ocg_feedback_failed("Four people are sharing already. You can share once one of them stops.");
+        }
     }
     /* Someone else's hand going up is said, once a raising (CALLS.md §5.8). */
     if (m && g_call_engine && ocg_ui_call_here(m)) {
@@ -3574,6 +3627,18 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         g_share_actual = !g_share_actual;
         g_share_sx = g_share_sy = 0;
         break;
+    case OCG_CC_SHAREPICK0: case OCG_CC_SHAREPICK0 + 1: case OCG_CC_SHAREPICK0 + 2: case OCG_CC_SHAREPICK_LAST: {
+        /* Another's screen to see: the core tells the engine and the relay. */
+        const oca_model *pm = ocg_ui_model();
+        uint64_t sh[OCW_MAX_CALL_SHARERS];
+        int nsh = pm ? share_others(pm, sh) : 0, k = cmd - OCG_CC_SHAREPICK0;
+        if (k < nsh) {
+            g_share_pick = sh[k];
+            oca_client_call_watch_share(ocg_ui_client(), pm->call.call_id, sh[k]);
+            ocg_ui_invalidate();
+        }
+        break;
+    }
     case OCG_CC_CAMERA:
         cam_set(!g_cam_on);
         break;
@@ -3759,12 +3824,9 @@ static void share_tick(ocg_window *hwnd) {
         if (!in) {
             ocg_calls_share_end(0);                              /* the call is over for this device */
         } else if (st.share_taken) {
-            /* Someone took over: one sharer at a time. */
-            const char *sn = oca_model_user_name(m, m->call.sharer);
-            char t[160];
-            snprintf(t, sizeof t, "%s is sharing now, so your screen is no longer shared.", (sn && sn[0]) ? sn : "Someone");
+            /* The daemon no longer lists this share. */
             ocg_calls_share_end(0);
-            ocg_feedback_confirm(t);
+            ocg_feedback_confirm("Your screen is no longer shared.");
         } else if (st.share_state == 0) {
             ocg_calls_share_end(1);                              /* the source went away, or never opened */
             g_share_err_until = ocg_ui_now_ms() + 8000;
@@ -3773,6 +3835,18 @@ static void share_tick(ocg_window *hwnd) {
             ocg_bars_shareborder_place();                       /* a shared window moves */
         }
     }
+    /* The share shown changed: its picture starts over. */
+    static uint64_t shown_seen;
+    uint64_t shown = in ? share_other(m) : 0;
+    if (shown != shown_seen) {
+        share_tex_drop();
+        g_share_full = 0;
+        g_share_actual = 0;
+        g_share_sx = g_share_sy = 0;
+        shown_seen = shown;
+        ocg_ui_invalidate();
+    }
+    if (!in) g_share_pick = 0;
     uint64_t sharer = in ? m->call.sharer : 0;
     if (sharer != g_share_seen) {
         if (sharer && sharer != m->user_id) {

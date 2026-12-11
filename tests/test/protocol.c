@@ -1843,6 +1843,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 80);
     CHECK(OCW_PROTOCOL_VERSION >= 81);
     CHECK(OCW_PROTOCOL_VERSION >= 82);
+    CHECK(OCW_PROTOCOL_VERSION >= 83);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -2404,7 +2405,8 @@ static void test_call_frames(void) {
     }
     {
         uint64_t parts[2] = { 10, 20 }, inv[1] = { 30 };
-        ocw_call_state in = { 99, ocw_slice_str("standup"), 10, 1751200500000ull, 7, 8, OCW_CALL_STATE_RECORDING, 1, 2, parts, 1, inv, 20, 10 };
+        ocw_call_state in = { 99, ocw_slice_str("standup"), 10, 1751200500000ull, 7, 8, OCW_CALL_STATE_RECORDING, 1, 2, parts, 1, inv, 20, 10,
+                              2, { 10, 20, 0, 0 } };
         ROUNDTRIP(ocw_encode_call_state(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_STATE, h, p);
         ocw_call_state out; uint64_t gp[4], gi[4];
         CHECK(ocw_decode_call_state(&p, &out, gp, 4, gi, 4) == OCW_OK);
@@ -2413,6 +2415,13 @@ static void test_call_frames(void) {
         CHECK(out.subject.len == 7 && memcmp(out.subject.ptr, "standup", 7) == 0);
         CHECK(out.n_parts == 2 && gp[1] == 20 && out.n_invited == 1 && gi[0] == 30);
         CHECK(out.sharer == 20 && out.rec_by == 10);
+        /* Everyone sharing (protocol 83), in the order they began. */
+        CHECK(out.n_sharers == 2 && out.sharers[0] == 10 && out.sharers[1] == 20);
+    }
+    {
+        ocw_call_share_sub in = { 99, 20 };
+        ROUNDTRIP(ocw_encode_call_share_sub(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_SHARE_SUB, h, p);
+        ocw_call_share_sub out; CHECK(ocw_decode_call_share_sub(&p, &out) == OCW_OK && out.call_id == 99 && out.sharer == 20);
     }
     {
         uint8_t s1[OCW_CALL_SEALED_LEN], s2[OCW_CALL_SEALED_LEN];

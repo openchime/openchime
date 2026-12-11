@@ -709,6 +709,10 @@ void oca_client_call_camera(oca_client *c, uint64_t call_id, int on);
 /* Whose cameras the relay sends this client: every one (`all`), or the `n`
  * users named -- what the call view shows (REQ-160). */
 void oca_client_call_video_sub(oca_client *c, uint64_t call_id, int all, const uint64_t *users, int n);
+/* Show `sharer`'s shared screen, or with 0 whoever began sharing last
+ * (REQ-161): the engine starts it from a keyframe and the relay sends this
+ * device that share alone. */
+void oca_client_call_watch_share(oca_client *c, uint64_t call_id, uint64_t sharer);
 /* Where the audio goes (callsig.h): a frontend that does calls plugs in its
  * media engine before offering them. NULL removes it; on return nothing is
  * calling into the old one. */

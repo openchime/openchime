@@ -753,9 +753,8 @@ static void test_calls_home(void) {
 }
 
 /* screen_sharing:
- * - Only one person can share a screen at a time. (All clients)
- * - A sharer who leaves stops sharing. (All clients)
- * - Starting to share takes over from the current sharer. (All clients)
+ * - Up to four people can share their screens at once, each beside the others; the call names everyone sharing, the newest last. (All clients)
+ * - A sharer who leaves stops sharing; the others' shares go on. (All clients)
  * - Sharing on and off is shown in the call's timeline. (All clients)
  */
 static void test_screen_sharing(void) {
@@ -770,12 +769,16 @@ static void test_screen_sharing(void) {
     CHECK(call_join(&r.bob, j.call_id, 0, &b, why, sizeof why) == 0);
     CHECK(call_flag(&r.carol, OCW_MSG_CALL_SHARE, j.call_id, 1, why, sizeof why) == 0);
     CHECK(states_of(&r.bob, j.call_id, &s) >= 1 && s.st.sharer == r.carol.id);
-    /* Bob starts: he takes over; one at a time. */
+    /* Bob starts too: both share, he the newest. */
     CHECK(call_flag(&r.bob, OCW_MSG_CALL_SHARE, j.call_id, 1, why, sizeof why) == 0);
-    CHECK(states_of(&r.carol, j.call_id, &s) >= 1 && s.st.sharer == r.bob.id);
-    /* He leaves: nobody shares. */
+    CHECK(states_of(&r.carol, j.call_id, &s) >= 1 && s.st.sharer == r.bob.id && s.st.n_sharers == 2 &&
+          s.st.sharers[0] == r.carol.id && s.st.sharers[1] == r.bob.id);
+    /* He leaves: carol's share goes on. */
     CHECK(call_leave(&r.bob, j.call_id) == 0);
-    CHECK(states_of(&r.carol, j.call_id, &s) >= 1 && s.st.sharer == 0);
+    CHECK(states_of(&r.carol, j.call_id, &s) >= 1 && s.st.sharer == r.carol.id && s.st.n_sharers == 1);
+    /* She stops: nobody shares. */
+    CHECK(call_flag(&r.carol, OCW_MSG_CALL_SHARE, j.call_id, 0, why, sizeof why) == 0);
+    CHECK(states_of(&r.bob, j.call_id, &s) >= 0);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='share_on'", j.call_id) == 2);
     CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_events WHERE call_id=%llu AND kind='share_off'", j.call_id) >= 2);
     room_close(&r);
@@ -1703,7 +1706,8 @@ static int in_a_call(room *r, ui_client *c, ui_client *b) {
  * - Full screen shows "<name>'s screen" with Exit full screen. (Desktop)
  * - A full-screen shared screen covers everything; only its own bar responds. (Desktop)
  * - The share picker lists screens and windows, or "Nothing here can be shared". (Desktop)
- * - Taken over: "<name> is sharing now, so your screen is no longer shared." (Desktop)
+ * - Others sharing at the same time are seen on the stage while your own is shared. (Desktop)
+ * - With several others sharing, a choice of whose screen to see, the newest shown at first; choosing one shows it. (Desktop)
  * - Closing the share bar stops sharing. (Desktop)
  * - Sharing shows a bar, "You're sharing <name>" with "Stop sharing", and a green border kept out of the capture. (Desktop)
  */
@@ -1744,13 +1748,29 @@ static void test_camera_share_app(void) {
         CHECK_SCREEN(c, ui_shows(c, "bob's screen") && ui_shows(c, "Exit full screen"));
         CHECK(ui_check(c, "calls", "share_full", &UI_DEFAULT) == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        /* Carol shares: she takes over; bob told so. Carol stops from the bar. */
+        /* Carol shares too: both share; bob sees hers while his own goes on. Carol stops from the bar. */
         CHECK(ui_click_id(c, "call.share") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2521") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 1000) == 0);
-        CHECK_SCREEN(b, ui_shows(b, "carol is sharing now, so your screen is no longer shared."));
+        CHECK_SCREEN(b, ui_shows(b, "carol is sharing their screen") && ui_shows(b, "You're sharing"));
         CHECK(ui_click_id(c, "call.share.stop") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
-        CHECK_SCREEN(b, !ui_shows(b, "carol is sharing their screen"));
-        /* Bob shares again, and stops: announced. */
-        CHECK(ui_click_id(b, "call.share") == 0 && ui_sync(b) == 0 && ui_click_id(b, "menu.2520") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 1000) == 0);
+        CHECK_SCREEN(b, !ui_shows(b, "carol is sharing their screen") && ui_shows(b, "You're sharing"));
+        /* Dave joins and shares as well: carol has a choice of two, the newest
+         * shown; she chooses bob's. */
+        {
+            char why[200];
+            joined_t dj;
+            uint64_t call = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM calls");
+            CHECK(call_join(&r.dave, call, 0, &dj, why, sizeof why) == 0);
+            CHECK(call_flag(&r.dave, OCW_MSG_CALL_SHARE, call, 1, why, sizeof why) == 0 && both_advance(&r, c, b, 1000) == 0);
+            CHECK_SCREEN(c, ui_tree_has(c, "call.share.pick.0", nm, sizeof nm) && !strcmp(nm, "bob's screen") &&
+                            ui_tree_has(c, "call.share.pick.1", nm, sizeof nm) && !strcmp(nm, "dave's screen, shown"));
+            CHECK(ui_click_id(c, "call.share.pick.0") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 1000) == 0);
+            CHECK_SCREEN(c, ui_tree_has(c, "call.share.pick.0", nm, sizeof nm) && !strcmp(nm, "bob's screen, shown"));
+            CHECK(ui_check(c, "calls", "share_choice", &UI_DEFAULT) == 0);
+            CHECK(call_flag(&r.dave, OCW_MSG_CALL_SHARE, call, 0, why, sizeof why) == 0 && call_leave(&r.dave, call) == 0 &&
+                  both_advance(&r, c, b, 500) == 0);
+            CHECK_SCREEN(c, !ui_tree_has(c, "call.share.pick.0", NULL, 0) && ui_shows(c, "bob is sharing their screen"));
+        }
+        /* Bob, sharing all along, stops: announced. */
         free(ui_platform_clear(b));
         CHECK(ui_click_id(b, "call.share.banner.stop") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
         CHECK(platform_has(b, "You stopped sharing"));

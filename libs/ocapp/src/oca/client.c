@@ -507,6 +507,15 @@ void oca_client_call_video_sub(oca_client *c, uint64_t call_id, int all, const u
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_call_watch_share(oca_client *c, uint64_t call_id, uint64_t sharer) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_CALL_SHARE_WATCH);
+    if (!cmd) return;
+    cmd->call_id = call_id;
+    if (sharer) cmd->uids[cmd->n_uids++] = sharer;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_call_invite(oca_client *c, uint64_t call_id, const uint64_t *uids, int n) {
     if (n > 0) call_cmd(c, OCA_CMD_CALL_INVITE, call_id, uids, n);
 }

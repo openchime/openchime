@@ -4239,6 +4239,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->call.started_at = e->call->started_at;
             m->call.n_invited = e->call->n_invited;
             m->call.sharer = e->call->sharer;
+            m->call.n_sharers = e->call->n_sharers;
+            memcpy(m->call.sharers, e->call->sharers, sizeof m->call.sharers);
             m->call.from_channel = e->call->from_channel;
             m->call.chat_channel = e->call->chat_channel;
             m->call.recording = e->call->recording;

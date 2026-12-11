@@ -35,9 +35,9 @@ typedef struct {
                    const uint8_t key[OCC_CALL_KEY_LEN]);
     /* Out of the call. */
     void (*stop)(void *ctx);
-    /* Who in this call is sharing a screen now, 0 for nobody (REQ-161): an
-     * engine sends its share only once the daemon names it, stops when someone
-     * takes over, and shows only the sharer's. */
+    /* Whose shared screen this device shows, 0 for none (REQ-161): of everyone
+     * sharing, the one the viewer chose, or whoever began last. An engine
+     * starts showing it from a keyframe, which it asks the sharer for. */
     void (*sharer)(void *ctx, uint64_t user);
     /* The video codecs it can decode, OCW_CALL_CODEC_* bits, told on joining. */
     uint8_t codecs;
@@ -54,6 +54,10 @@ typedef struct {
      * most likely moved to an address the relay will not take for this token,
      * and the core rejoins for a fresh one. NULL in an engine that cannot tell. */
     int  (*lost)(void *ctx);
+    /* Whether the daemon lists this device among those sharing (REQ-161): an
+     * engine sends its share only once it does, and stops when it no longer
+     * does. NULL in an engine that never shares. */
+    void (*sharing)(void *ctx, int on);
 } occ_call_media;
 
 #endif

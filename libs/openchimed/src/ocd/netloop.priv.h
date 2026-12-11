@@ -477,8 +477,9 @@ typedef struct {
     uint64_t *invitees;            /* heap: everyone ever asked, the starter first --
                                     * who may join, and who is told about the call */
     size_t    n_invitees, cap_invitees;
-    uint64_t  sharer_conn;         /* the participant sharing a screen, 0 for none; one
-                                    * at a time (REQ-161) */
+    uint64_t  sharers[OCW_MAX_CALL_SHARERS];   /* the participants sharing a screen, by
+                                    * connection, in the order they began (REQ-161) */
+    int       n_sharers;
     ocd_callrec *rec;               /* its Recorder while it is being recorded (CALLS.md §8) */
     uint64_t  rec_id;              /* ...the recording's row */
     uint64_t  rec_by;              /* who started it */
@@ -851,6 +852,7 @@ int ocd_nl_frame_call_share(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
 int ocd_nl_frame_call_start(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_start_2(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_subject(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_call_share_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_call_video_sub(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_cancel_scheduled(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_channel_add_group(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

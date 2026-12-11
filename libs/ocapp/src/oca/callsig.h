@@ -84,6 +84,13 @@ typedef struct {
     uint64_t joined_at;                   /* when this device last got in */
     int      cam_on;                      /* this device's camera, as last told the daemon */
     uint64_t state_wait_ms;               /* a test's shorter bound; 0 = the default */
+
+    /* Screens shared in the call (REQ-161): everyone sharing, in the order they
+     * began; the one this device shows -- the viewer's choice while it shares,
+     * else the newest that is not this device's -- and that choice. */
+    uint64_t sharers[OCW_MAX_CALL_SHARERS];
+    uint8_t  n_sharers;
+    uint64_t watching, watch_pref;
     uint64_t now_ms;                      /* the clock, as last told (lost, authed, tick) */
 } oca_callsig;
 

@@ -35,7 +35,12 @@ static void f_tx(void *c, uint32_t e, uint8_t s, const uint8_t *k) { (void)c; (v
 static void f_rx(void *c, uint64_t u, uint8_t s, uint32_t e, const uint8_t *k) { (void)c; (void)u; (void)s; (void)e; (void)k; }
 static void f_stop(void *c) { (void)c; g_stopped++; }
 static int  f_lost(void *c) { (void)c; return g_path_lost; }
-static const occ_call_media FAKE = { f_start, f_roster, f_tx, f_rx, f_stop, NULL, 0, NULL, NULL, f_lost };
+/* The share it is told to show, and whether its own is listed. */
+static uint64_t g_shown;
+static int g_shown_calls, g_listed;
+static void f_sharer(void *c, uint64_t u) { (void)c; g_shown = u; g_shown_calls++; }
+static void f_sharing(void *c, int on) { (void)c; g_listed = on; }
+static const occ_call_media FAKE = { f_start, f_roster, f_tx, f_rx, f_stop, f_sharer, 0, NULL, NULL, f_lost, f_sharing };
 
 /* The events callsig raised since the last look, by type; freed. */
 static int g_ev[OCA_EV_CALL_LOST + 1];
@@ -83,7 +88,7 @@ static void roster(oca_callsig *cs, oca_queue *q, const ocw_call_part *parts, ui
 static void state(oca_callsig *cs, oca_queue *q, uint64_t call_id, int ended) {
     uint64_t parts[2] = { ME, BOB };
     ocw_call_state st = { call_id, ocw_slice_str("standup"), ME, 1, CH, CH + 1, 0, (uint8_t)ended, (uint16_t)(ended ? 0 : 2),
-                         parts, 0, NULL, 0, 0 };
+                         parts, 0, NULL, 0, 0, 0, { 0 } };
     uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_call_state(&w, OCW_PROTOCOL_VERSION, &st) == OCW_OK);
     feed(cs, q, buf, w.len);
@@ -337,6 +342,54 @@ static void test_backoff(void) {
     oca_queue_destroy(&q);
 }
 
+/* CALL_STATE naming `n` sharers, in the order they began. */
+static void state_sharing(oca_callsig *cs, oca_queue *q, uint64_t call_id, const uint64_t *who, int n) {
+    uint64_t parts[3] = { ME, BOB, BOB + 1 };
+    ocw_call_state st = { call_id, ocw_slice_str("standup"), ME, 1, CH, CH + 1, 0, 0, 3, parts, 0, NULL,
+                         n ? who[n - 1] : 0, 0, (uint8_t)n, { 0 } };
+    for (int i = 0; i < n; i++) st.sharers[i] = who[i];
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_call_state(&w, OCW_PROTOCOL_VERSION, &st) == OCW_OK);
+    feed(cs, q, buf, w.len);
+}
+
+static void watch(oca_callsig *cs, oca_queue *q, uint64_t sharer) {
+    oca_cmd *c = oca_cmd_new(OCA_CMD_CALL_SHARE_WATCH);
+    c->call_id = CALL;
+    if (sharer) c->uids[c->n_uids++] = sharer;
+    (void)oca_callsig_command(cs, c, NULL, NULL, fake_write, NULL, q);
+    oca_cmd_free(c);
+}
+
+/* Which share is shown (REQ-161): the newest that is not this device's; the
+ * viewer's choice while that person shares, then the newest again; each
+ * change told to the engine and to the relay once; and the engine told
+ * whether this device's own share is listed. */
+static void test_share_watch(void) {
+    oca_callsig cs; oca_queue q; oca_queue_init(&q);
+    setup(&cs, &q, 1000);
+    g_shown = 0; g_shown_calls = 0; g_listed = 0;
+    const uint64_t C = BOB + 1;
+    uint64_t one[1] = { BOB }, two[2] = { BOB, C }, mine[3] = { BOB, C, ME };
+    state_sharing(&cs, &q, CALL, one, 1);
+    CHECK(g_shown == BOB && g_sent[OCW_MSG_CALL_SHARE_SUB] == 1 && !g_listed);
+    state_sharing(&cs, &q, CALL, two, 2);                     /* the newest */
+    CHECK(g_shown == C && g_sent[OCW_MSG_CALL_SHARE_SUB] == 2);
+    watch(&cs, &q, BOB);                                      /* the viewer's choice */
+    CHECK(g_shown == BOB && g_sent[OCW_MSG_CALL_SHARE_SUB] == 3);
+    state_sharing(&cs, &q, CALL, mine, 3);                    /* this device shares too: listed, shown unchanged */
+    CHECK(g_listed && g_shown == BOB && g_sent[OCW_MSG_CALL_SHARE_SUB] == 3);
+    uint64_t without_bob[2] = { C, ME };
+    state_sharing(&cs, &q, CALL, without_bob, 2);              /* BOB stopped: the newest that is not this device's */
+    CHECK(g_shown == C && g_sent[OCW_MSG_CALL_SHARE_SUB] == 4);
+    uint64_t only_me[1] = { ME };
+    state_sharing(&cs, &q, CALL, only_me, 1);                  /* nobody else's to show */
+    CHECK(g_shown == 0 && g_listed && g_sent[OCW_MSG_CALL_SHARE_SUB] == 5);
+    state_sharing(&cs, &q, CALL, NULL, 0);
+    CHECK(!g_listed && g_sent[OCW_MSG_CALL_SHARE_SUB] == 5);
+    oca_callsig_destroy(&cs);
+}
+
 int run_callsig_tests(void) {
     printf("test_callsig: getting back into a call -- after a reconnect, a sweep or a moved path; "
            "given up when the call is over, unreported or refused; a full call and a failing path tried again "
@@ -344,5 +397,6 @@ int run_callsig_tests(void) {
     test_reconnect();
     test_in_session();
     test_backoff();
+    test_share_watch();
     return failures;
 }

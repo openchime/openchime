@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 82** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 83** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 83 let several people share screens at once: `CALL_STATE` lists every sharer
+> after `rec_by`, `CALL_SHARE_SUB` chooses whose share a viewer is sent, and
+> `SHARE_LIMIT` refuses a fifth (REQ-161). Version
 > 82 put `transcript_id` after `poster_id` in a video's attachment entry and in
 > `ATTACH_MEDIA_SET`, with its text for search, and added the transcript mode of
 > `STT_BEGIN` ([VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b). Version
@@ -3826,12 +3829,13 @@ and every invitee is told by `CALL_STATE`. A blank subject, or one longer than
 
 **`CALL_STATE` (S → C), `0x00A7`** `{ call_id: u64, subject: str, starter: u64,
 started_at: u64, from_channel: u64, chat_channel: u64, flags: u8, ended: u8, np:
-u16, np × { user_id: u64 }, ni: u16, ni × { user_id: u64 }, sharer: u64, rec_by: u64 }` — a call
+u16, np × { user_id: u64 }, ni: u16, ni × { user_id: u64 }, sharer: u64, rec_by: u64,
+ns: u8, ns × { user_id: u64 } }` (the sharers as of protocol 83) — a call
 as Calls home lists it: its subject, the conversation it was started from (`0`
 none), its own chat (below), `flags` bit 0 set while it is being recorded, who is
 in it (the people: never the Recorder), who
-is asked and has not yet joined or declined, who is sharing a screen (`0`
-nobody), and who started the recording going on (`0` while it is not recorded). Sent to the call's **invitees — the starter and every participant among
+is asked and has not yet joined or declined, who began sharing a screen last (`0`
+nobody), everyone sharing in the order they began (at most four), and who started the recording going on (`0` while it is not recorded). Sent to the call's **invitees — the starter and every participant among
 them — and to nobody else**, on every change to its subject, participants,
 invitations or sharer, and at sign-in, after `SNOOZE`, once for each running
 call the user is asked to. `ended = 1` is the last word on a call.
@@ -3986,10 +3990,10 @@ and a client closing on purpose sends `CALL_LEAVE` first so no seat is held for
 it.
 
 **`CALL_SHARE` (C → S), `0x00AA`** `{ call_id: u64, on: u8 }` — start
-(`on = 1`) or stop sharing a screen in the call (REQ-161). **One sharer per
-call**: a start takes over from whoever was sharing, who learns it from the
-`CALL_STATE` that follows and stops. A stop from someone not sharing changes
-nothing. Not a participant: `ERROR NOT_IN_CALL`. A sharer who leaves,
+(`on = 1`) or stop sharing a screen in the call (REQ-161). **Up to four
+share at once**, in the order they began; a start past them is refused with
+`ERROR SHARE_LIMIT`. A second start, or a stop from someone not sharing,
+changes nothing. Not a participant: `ERROR NOT_IN_CALL`. A sharer who leaves,
 disconnects, is swept by the relay or rejoins is no longer the sharer. Each
 change is a `CALL_STATE`, and on the call's timeline.
 
@@ -4019,6 +4023,12 @@ participant's camera on (`on = 1`) or off in the call (REQ-160). The relay
 carries its camera stream only while it is on, and a change is a `CALL_ROSTER`
 to every participant, marking it `CAMERA`, in the same epoch, and on the call's
 timeline. Not a participant: `ERROR NOT_IN_CALL`.
+
+**`CALL_SHARE_SUB` (C → S), `0x0186`** `{ call_id: u64, sharer: u64 }` (protocol
+56) — whose shared screen the relay sends this participant: `sharer`'s alone,
+or every one with `0`, where a participant starts, and starts again on a
+rejoin. A client sends the share it shows ([CALLS.md](./CALLS.md) §6). Not a participant:
+`ERROR NOT_IN_CALL`.
 
 **`CALL_VIDEO_SUB` (C → S), `0x00AD`** `{ call_id: u64, all: u8, n: u16,
 n × { user_id: u64 } }` — whose cameras the relay sends this participant: every
@@ -4527,6 +4537,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3097` | `CALLS_RESTRICTED` | calls | no | A `CALL_START` from a channel whose call policy the starter does not meet (REQ-301). |
 | `3098` | `FOLDER_LIMIT` | files | no | A 51st file folder, or a 501st file in one (REQ-143). |
 | `3099` | `UNKNOWN_FOLDER` | files | no | No such file folder of the asker's, or a folder name blank or over 64 bytes (REQ-143). |
+| `3100` | `SHARE_LIMIT` | calls | no | A `CALL_SHARE` start when four people in the call are sharing already (REQ-161). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -4699,10 +4710,11 @@ message type takes a value this table does not hold.
 | `0x00A7` | `CALL_STATE` | S → C | a call as Calls home lists it, to its invitees, on every change and at sign-in (REQ-303) |
 | `0x00A8` | `CALL_KEY` | C → S | a participant's media key, sealed to each other participant (ARCH-113) |
 | `0x00A9` | `CALL_KEY_FOR` | S → C | one sealed media key, from its sender |
-| `0x00AA` | `CALL_SHARE` | C → S | start or stop sharing a screen in the call; a start takes over (REQ-161) |
+| `0x00AA` | `CALL_SHARE` | C → S | start or stop sharing a screen in the call; up to four at once (REQ-161) |
 | `0x00AB` | `CALL_MEDIA` | both | call media over the connection when UDP cannot reach the relay (`calls-tcp`) |
 | `0x00AC` | `CALL_CAMERA` | C → S | turn this participant's camera on or off in the call (REQ-160) |
 | `0x00AD` | `CALL_VIDEO_SUB` | C → S | whose cameras the relay sends this participant (REQ-160) |
+| `0x0186` | `CALL_SHARE_SUB` | C → S | whose shared screen the relay sends this participant (REQ-161) |
 | `0x00AE` | `CALL_START` | C → S | start a call with a subject and invitees, from a conversation or none, and join it ([CALLS.md](./CALLS.md) §1) |
 | `0x00AF` | `CALL_SUBJECT` | C → S | rename the call ([CALLS.md](./CALLS.md) §1) |
 | `0x00B0` | `REGISTER_DEVICE_TOKEN` | C → S | register a mobile push token (REQ-132) |
