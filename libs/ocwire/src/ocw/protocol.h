@@ -399,8 +399,12 @@
  * pronunciation in the voice named rather than the preview sentence.
  *
  * 87: GET_CHANNEL_INFO (0x0189), one channel's CHANNEL_INFO -- its creator and
- * managers among the rest -- read by the asker alone. A new frame. */
-#define OCW_PROTOCOL_VERSION 87u
+ * managers among the rest -- read by the asker alone. A new frame.
+ *
+ * 88: SET_DRAFT carries `draft_id` (u64) and `name` (str) after `body`, and
+ * DRAFT `name` (str) after `body`: named drafts beside the composer's
+ * (REQ-223). Fields appended to fixed layouts. */
+#define OCW_PROTOCOL_VERSION 88u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1111,6 +1115,7 @@ typedef enum {
     OCW_ERR_FOLDER_LIMIT        = 3098, /* OCW_MAX_FILE_FOLDERS folders, or OCW_MAX_FOLDER_FILES files in one */
     OCW_ERR_UNKNOWN_FOLDER      = 3099, /* no such folder of yours, or a name blank or over OCW_FOLDER_NAME_MAX */
     OCW_ERR_SHARE_LIMIT         = 3100, /* OCW_MAX_CALL_SHARERS people are sharing screens in the call already (REQ-161) */
+    OCW_ERR_TOO_MANY_DRAFTS     = 3090, /* the conversation already holds OCW_MAX_NAMED_DRAFTS named drafts (REQ-223) */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -2278,12 +2283,20 @@ typedef struct { uint8_t notify_default;
 /* Synced client settings bucket (the daemon-side layer of the client config). */
 /* `recipients` is a comma-separated user-id list, used only when channel_id is 0
  * — a draft written before it was addressed (REQ-229, ARCH-101 as amended). */
+/* `name` makes it a NAMED draft (REQ-223), one of up to OCW_MAX_NAMED_DRAFTS a
+ * conversation keeps beside its composer's; `draft_id` names one to replace,
+ * or with an empty body to delete, 0 for a new one. The composer's own draft
+ * has no name. */
+#define OCW_MAX_NAMED_DRAFTS 10
+#define OCW_DRAFT_NAME_MAX   80
 typedef struct { uint64_t channel_id; uint64_t thread_root;
-                 ocw_slice recipients; ocw_slice body; } ocw_set_draft;
+                 ocw_slice recipients; ocw_slice body;
+                 uint64_t draft_id; ocw_slice name; } ocw_set_draft;
 /* `id` distinguishes UNADDRESSED drafts from each other: they all have
  * channel_id 0, so the conversation key cannot tell them apart. */
 typedef struct { uint64_t id; uint64_t channel_id; uint64_t thread_root;
-                 uint64_t updated_ms; ocw_slice recipients; ocw_slice body; } ocw_draft;
+                 uint64_t updated_ms; ocw_slice recipients; ocw_slice body;
+                 ocw_slice name; } ocw_draft;   /* name: a named draft's, "" the composer's */
 
 enum { OCW_SCHED_PENDING = 0, OCW_SCHED_SENT = 1, OCW_SCHED_FAILED = 2, OCW_SCHED_GONE = 3 };
 typedef struct { uint64_t channel_id; uint64_t thread_root;

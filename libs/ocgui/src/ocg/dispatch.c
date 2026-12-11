@@ -75,6 +75,8 @@ static uint64_t g_dmenu_cid;
 
 static uint64_t g_dmenu_root;
 
+static uint64_t g_dmenu_did;
+
 int ocg_dispatch_sidebar_kind(void) {
     /* NONE first, and it is the reason this enum starts there: Later and Admin
      * have no second column at all, and defaulting them to CHANNELS put the
@@ -659,7 +661,8 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         else { ocg_ui_select_channel(g_dmenu_cid); ocg_ui_view_set(OCG_VIEW_HOME); }
         break;
     case 2601:                                         /* DRAFT_CMD_DELETE */
-        ocg_dispatch_draft_delete_ask(hwnd, g_dmenu_cid, g_dmenu_root);
+        if (g_dmenu_did) ocg_dispatch_named_draft_delete(g_dmenu_cid, g_dmenu_did);
+        else ocg_dispatch_draft_delete_ask(hwnd, g_dmenu_cid, g_dmenu_root);
         break;
     case 900: case 901: case 902: case 903: case 904: ocg_files_file_filter_set(cmd - 900); break;
     case OCG_FOLDER_CMD_NEW: ocg_files_folder_cmd(hwnd, cmd); break;
@@ -1805,4 +1808,11 @@ void ocg_dispatch_todo_dialog(ocg_window *hwnd, uint64_t id) {
         else remind = local_day_at(1, 9);
     }
     oca_client_set_todo(ocg_ui_client(), t ? OCW_TODO_EDIT : OCW_TODO_ADD, id, f[0].value, due, remind);
+}
+void     ocg_dispatch_dmenu_did_set(uint64_t did) { g_dmenu_did = did; }
+
+void ocg_dispatch_named_draft_delete(uint64_t cid, uint64_t did) {
+    if (!ocg_ui_client() || !cid || !did) return;
+    oca_client_set_named_draft(ocg_ui_client(), cid, did, "Draft", "");
+    ocg_feedback_confirm("Named draft deleted.");
 }

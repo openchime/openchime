@@ -2192,8 +2192,23 @@ static void test_notify_frames(void) {
  * body at the cap has to survive intact — a draft silently truncated on the
  * wire is worse than one refused. */
 static void test_draft_frames(void) {
+    CHECK(OCW_PROTOCOL_VERSION >= 88);   /* named drafts since 88 */
+    {   /* a named draft (REQ-223): its id and its name cross */
+        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("later"), 42, ocw_slice_str("plan") };
+        ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
+        ocw_set_draft out;
+        CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
+        CHECK(out.draft_id == 42 && out.name.len == 4 && !memcmp(out.name.ptr, "plan", 4));
+    }
     {
-        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("half a thought") };
+        ocw_draft din = { 42, 7, 0, 5, ocw_slice_str(""), ocw_slice_str("later"), ocw_slice_str("plan") };
+        ROUNDTRIP(ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &din), OCW_MSG_DRAFT, h, p);
+        ocw_draft dout;
+        CHECK(ocw_decode_draft(&p, &dout) == OCW_OK);
+        CHECK(dout.id == 42 && dout.name.len == 4 && !memcmp(dout.name.ptr, "plan", 4));
+    }
+    {
+        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("half a thought"), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
@@ -2201,14 +2216,14 @@ static void test_draft_frames(void) {
         CHECK(out.body.len == 14 && memcmp(out.body.ptr, "half a thought", 14) == 0);
     }
     {   /* the delete form */
-        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str("") };
+        ocw_set_draft in = { 7, 0, ocw_slice_str(""), ocw_slice_str(""), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 7 && out.body.len == 0);
     }
     {   /* thread_root carried, though no client writes one yet (ARCH-101) */
-        ocw_set_draft in = { 7, 4242, ocw_slice_str(""), ocw_slice_str("x") };
+        ocw_set_draft in = { 7, 4242, ocw_slice_str(""), ocw_slice_str("x"), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);
@@ -2222,7 +2237,7 @@ static void test_draft_frames(void) {
         static char big[OCW_DRAFT_BODY_MAX];
         memset(big, 'x', sizeof big);
         ocw_slice bs = { (const uint8_t *)big, sizeof big };
-        ocw_draft in = { 5, 9, 0, 1234567890123ULL, ocw_slice_str(""), bs };
+        ocw_draft in = { 5, 9, 0, 1234567890123ULL, ocw_slice_str(""), bs, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_DRAFT, h, p);
         ocw_draft out;
         CHECK(ocw_decode_draft(&p, &out) == OCW_OK);
@@ -2232,7 +2247,7 @@ static void test_draft_frames(void) {
     }
     {   /* UNADDRESSED (REQ-229): no channel, a recipient list instead, and an
          * id that is the only thing telling two of them apart. */
-        ocw_set_draft in = { 0, 0, ocw_slice_str("2,3"), ocw_slice_str("to nobody yet") };
+        ocw_set_draft in = { 0, 0, ocw_slice_str("2,3"), ocw_slice_str("to nobody yet"), 0, ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_DRAFT, h, p);
         ocw_set_draft out;
         CHECK(ocw_decode_set_draft(&p, &out) == OCW_OK);

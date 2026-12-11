@@ -1441,6 +1441,19 @@ void oca_client_set_draft(oca_client *c, uint64_t channel_id, uint64_t thread_ro
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_set_named_draft(oca_client *c, uint64_t channel_id, uint64_t draft_id,
+                               const char *name, const char *body) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_DRAFT);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->message_id = 0;
+    cmd->draft_id = draft_id;
+    cmd->body  = strdup(body ? body : "");                       /* empty deletes */
+    cmd->body3 = strdup(name && name[0] ? name : "Draft");
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_schedule(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                         uint64_t send_at_ms, const char *body) {
     if (!c || !channel_id || !body || !body[0]) return;

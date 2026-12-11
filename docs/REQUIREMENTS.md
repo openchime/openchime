@@ -2311,6 +2311,14 @@ keeps to its own share of the free space and gives it back under pressure
   make a channel look like it wants attention. The hub Slack pairs this with is **REQ-228** — the Drafts,
   scheduled & sent pane, reached from the Home sidebar rather than the rail,
   which is not where Slack puts it.
+
+  **Beside it, up to ten NAMED drafts a conversation.** Text can be set aside
+  under a name from the send button's menu, which empties the box, and loaded
+  back from the same menu, which takes it out of the list (its text is the
+  composer's again, and what was in the box is set aside as "Earlier"). Sending
+  clears the composer's draft only; named drafts stay until loaded or deleted.
+  They are listed in the Drafts pane under their names. Not in threads, New
+  message or the terminal client.
 - **REQ-224.** A user has been able to **schedule a message** for future delivery
   to a channel or DM, or as a **reply in a thread** (it fires into that thread, not
   the channel, and fails with a reason if the message it answers was deleted); the

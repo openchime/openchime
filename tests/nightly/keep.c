@@ -465,7 +465,7 @@ static void test_saved(void) {
 
 static int set_draft(person *p, uint64_t ch, uint64_t root, const char *recipients, const char *body) {
     uint8_t buf[20000]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_draft sd = { ch, root, ocw_slice_str(recipients), ocw_slice_str(body) };
+    ocw_set_draft sd = { ch, root, ocw_slice_str(recipients), ocw_slice_str(body), 0, ocw_slice_str("") };
     return ocw_encode_set_draft(&w, p->w.version, &sd) == OCW_OK ? answer(p, buf, w.len, NULL, 0) : -1;
 }
 
@@ -856,6 +856,7 @@ static void test_send_later_app(void) {
  * - Deleting a draft says "Draft deleted." with Undo: "Draft restored." (Desktop)
  * - Sent lists your messages newest first. (Desktop)
  * - Sent groups your messages by day, or "Nothing sent yet". (Desktop)
+ * - A conversation keeps up to ten named drafts beside the composer's, saved and loaded from the send button's menu. (Desktop)
  */
 /* reminders_app:
  * - Later lists my reminders, soonest first, with New reminder, Edit and Delete. (Desktop)
@@ -870,6 +871,17 @@ static int pick_named(ui_client *c, int field, const char *name) {
         snprintf(id, sizeof id, "form.%d.%d", field, k);
         if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
         if (!strncmp(nm, name, strlen(name))) return ui_click_id(c, id) == 0 && ui_sync(c) == 0 ? 0 : -1;
+    }
+    return -1;
+}
+
+/* The Drafts row whose Delete is named `want`, clicked; -1 when there is none. */
+static int click_draft_delete(ui_client *c, const char *want) {
+    for (int i = 0; i < 12; i++) {
+        char id[32], nm[200];
+        snprintf(id, sizeof id, "drafts.delete.%d", i);
+        if (!ui_tree_has(c, id, nm, sizeof nm)) return -1;
+        if (strstr(nm, want)) return ui_click_id(c, id) == 0 && ui_sync(c) == 0 ? 0 : -1;
     }
     return -1;
 }
@@ -913,6 +925,15 @@ static void test_reminders_app(void) {
     room_close(&r);
 }
 
+/* Whether `sql` counts `want` within a few synced frames. */
+static int db_count_soon(ui_daemon *d, ui_client *c, const char *sql, long long want) {
+    for (int i = 0; i < 20; i++) {
+        if (ui_db_int(d, sql) == want) return 1;
+        ui_sync(c); ui_clock_advance(c, 1);
+    }
+    return ui_db_int(d, sql) == want;
+}
+
 static void test_drafts_app(void) {
     room r;
     CHECK(room_open(&r, NULL) == 0);
@@ -947,7 +968,7 @@ static void test_drafts_app(void) {
         CHECK(open_conv(c, side.channel_id) == 0);
         {
             uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_set_draft sd = { side.channel_id, 0, ocw_slice_str(""), ocw_slice_str("from my phone") };
+            ocw_set_draft sd = { side.channel_id, 0, ocw_slice_str(""), ocw_slice_str("from my phone"), 0, ocw_slice_str("") };
             CHECK(ocw_encode_set_draft(&w, r.carol.w.version, &sd) == OCW_OK && answer(&r.carol, buf, w.len, NULL, 0) == 0);
         }
         CHECK_BOX(c, ui_composer_has(c, "from my phone") || (open_conv(c, 1) == 0 && open_conv(c, side.channel_id) == 0 && ui_composer_has(c, "from my phone")));
@@ -980,6 +1001,44 @@ static void test_drafts_app(void) {
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "Up", 0, 0) == 0 && ui_text(c, "!") == 0 && flow_advance(&r.f, 3000, 500) == 0 && ui_sync(c) == 0);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1") == 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
+        /* Named drafts (REQ-223): set aside from the send button's menu under a
+         * name, the box emptied; loaded back with other text in the box, which is
+         * kept as "Earlier"; the Drafts view says the name. */
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "the friday plan") == 0 &&
+              ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "DRAFTS HERE") && ui_tree_has(c, "menu.310", NULL, 0));
+        CHECK(ui_click_id(c, "menu.310") == 0 && ui_sync(c) == 0 && ui_text(c, "Friday") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && synced_soon(c, 20));
+        CHECK_SCREEN(c, shows_soon(c, "Saved as a named draft.", 20) && !ui_composer_has(c, "friday plan"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Friday' AND body='the friday plan'") == 1);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "something else") == 0 &&
+              ui_click_id(c, "composer.schedule") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Friday"));
+        CHECK(ui_check(c, "keep", "named_drafts", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "menu.320") == 0 && synced_soon(c, 20));
+        CHECK_BOX(c, ui_composer_has(c, "the friday plan") && !ui_composer_has(c, "something else"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Friday'") == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='Earlier' AND body='something else'") == 1);
+        CHECK(ui_click_id(c, "shelf.drafts") == 0 && ui_click_id(c, "drafts.tab.drafts") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Named draft: Earlier", 20));
+        /* Deleted from its row, by its own id: the composer's draft stays. */
+        CHECK(click_draft_delete(c, "named draft Earlier") == 0);
+        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name<>''", 0));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND name='' AND body='the friday plan'") == 1);
+        CHECK(click_draft_delete(c, "Delete draft in # general") == 0);
+        CHECK(db_count_soon(r.f.d, c, "SELECT COUNT(*) FROM drafts WHERE channel_id=1", 0));
+        for (int k = 0; k < 6; k++) {   /* the toasts dismissed, so the flow goes on as before */
+            char *tr = ui_tree(c); const char *t = tr ? strstr(tr, "\"id\":\"toast.") : NULL; char tid[48] = "";
+            while (t && !tid[0]) {
+                const char *b = t + 6, *e = strchr(b, '"');
+                if (e && e - b > 6 && !strncmp(e - 6, ".close", 6)) snprintf(tid, sizeof tid, "%.*s", (int)(e - b), b);
+                t = strstr(t + 6, "\"id\":\"toast.");
+            }
+            free(tr);
+            if (!tid[0]) break;
+            CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0);
+        }
+        CHECK_SCREEN(c, !ui_shows(c, "Draft deleted.") && !ui_shows(c, "Named draft deleted."));
         /* A New message draft, unaddressed: "New message (no recipients yet)"; reopened from its row. */
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0 && ui_click_id(c, "newmsg.message") == 0 &&
               ui_text(c, "to someone, someday") == 0 && flow_advance(&r.f, 2500, 500) == 0 && ui_sync(c) == 0);

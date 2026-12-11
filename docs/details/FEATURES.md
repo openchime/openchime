@@ -2236,6 +2236,7 @@ Each behaviour is marked with where it applies:
 - Open a draft's conversation, or New message for an unaddressed draft. *(Desktop)* — `keep/drafts_app`
 - Deleting a draft says "Draft deleted." with Undo: "Draft restored." *(Desktop)* — `keep/drafts_app`
 - Switching conversation saves the old draft and restores the new one's. *(Desktop)* — `keep/drafts_app`
+- A conversation keeps up to ten named drafts beside the composer's, saved and loaded from the send button's menu. *(Desktop)* — `keep/drafts_app`
 - A pencil marks a conversation with a draft. *(Desktop)* — `keep/drafts_app`
 - Later lists my reminders, soonest first, with New reminder, Edit and Delete. *(Desktop)* — `keep/reminders_app`
 - A reminder is for me, another person or a channel, at a time, once, daily, on weekdays, weekly or monthly. *(Desktop)* — `keep/reminders_app`

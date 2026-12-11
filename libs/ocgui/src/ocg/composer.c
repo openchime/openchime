@@ -444,7 +444,7 @@ void ocg_composer_draft_flush(uint64_t cid) {
         const oca_model *dm = ocg_ui_model();
         int stored = 0;
         if (dm) for (size_t i = 0; i < dm->n_drafts; i++)
-            if (dm->drafts[i].channel_id == cid && dm->drafts[i].thread_root == 0) { stored = 1; break; }
+            if (dm->drafts[i].channel_id == cid && dm->drafts[i].thread_root == 0 && !dm->drafts[i].name) { stored = 1; break; }
         if (!stored) { g_draft_sent_cid = cid; g_draft_sent[0] = 0; g_draft_dirty = 0; return; }
     }
     /* Compared as the ocg_field holds it, written as it would be sent: each table

@@ -544,7 +544,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 return 1;
             }
             if (ocg_thread_dtab() == OCG_DTAB_DRAFTS && ocg_draw_in_rect(ocg_activity_listrows()[i].act, x, y)) {
-                ocg_dispatch_draft_delete_ask(hwnd, ocg_activity_listrows()[i].cid, ocg_activity_listrows()[i].root);
+                if (ocg_activity_listrows()[i].did)
+                    ocg_dispatch_named_draft_delete(ocg_activity_listrows()[i].cid, ocg_activity_listrows()[i].did);
+                else ocg_dispatch_draft_delete_ask(hwnd, ocg_activity_listrows()[i].cid, ocg_activity_listrows()[i].root);
                 return 1;
             }
             if (ocg_draw_in_rect(ocg_activity_listrows()[i].row, x, y)) {
@@ -1809,7 +1811,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     }
     /* A disabled half still CONSUMES the click — it is a button, and a button
      * you can see is not a hole through to whatever is behind it. */
-    if (ocg_draw_in_rect(ocg_composer_sched_btn(), x, y)) { if (ocg_composer_ready()) ocg_composer_sched_menu_open(x, y); return 1; }
+    if (ocg_draw_in_rect(ocg_composer_sched_btn(), x, y)) { if (ocg_composer_ready() || ocg_composer_named_here()) ocg_composer_sched_menu_open(x, y); return 1; }
     if (ocg_draw_in_rect(ocg_composer_send_btn(), x, y))   { ocg_composer_send(); return 1; }
     /* Overlay row clicks (main area only). */
     {
@@ -3342,7 +3344,7 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
         }
         {   /* Send split-button hover, same reasoning as above: two
              * rects, asked every move, kept out of the surface hover machine. */
-            int sh2 = (ocg_ui_pointer_blocked() || !ocg_composer_ready()) ? 0
+            int sh2 = (ocg_ui_pointer_blocked() || !(ocg_composer_ready() || ocg_composer_named_here())) ? 0
                     : ocg_draw_in_rect(ocg_composer_send_btn(),  (float)mx, (float)my) ? 1
                     : ocg_draw_in_rect(ocg_composer_sched_btn(), (float)mx, (float)my) ? 2 : 0;
             if (sh2 != ocg_composer_send_hover()) { ocg_composer_send_hover_set(sh2); ocg_ui_invalidate(); }
@@ -3842,6 +3844,7 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             if ((int)arg < ocg_activity_n_listrows() && ocg_ui_view() == OCG_VIEW_DRAFTS && ocg_thread_dtab() == OCG_DTAB_DRAFTS) {
                 ocg_dispatch_dmenu_cid_set(ocg_activity_listrows()[arg].cid);
                 ocg_dispatch_dmenu_root_set(ocg_activity_listrows()[arg].root);
+                ocg_dispatch_dmenu_did_set(ocg_activity_listrows()[arg].did);
                 ocg_ui_command(hwnd, kind == OCG_AT_DRAFTDEL ? DRAFT_CMD_DELETE : DRAFT_CMD_OPEN);
             }
             break;
@@ -4057,7 +4060,7 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
                                     (ocg_composer_nm_sched().top + ocg_composer_nm_sched().bottom) / 2);
                 else   /* as a click says it: invoked, it said nothing */
                     ocg_composer_hint("Choose who this is for, and write something to send.", 0);
-            } else if (ocg_composer_ready())
+            } else if (ocg_composer_ready() || ocg_composer_named_here())
                 ocg_composer_sched_menu_open((ocg_composer_sched_btn().left + ocg_composer_sched_btn().right) / 2,
                                 (ocg_composer_sched_btn().top + ocg_composer_sched_btn().bottom) / 2);
             break;
@@ -5835,6 +5838,7 @@ static void on_rclick(ocg_window *hwnd, int x, int y) {
             if (ocg_draw_in_rect(ocg_activity_listrows()[i].row, (float)x, (float)y)) {
                 ocg_dispatch_dmenu_cid_set(ocg_activity_listrows()[i].cid);
                 ocg_dispatch_dmenu_root_set(ocg_activity_listrows()[i].root);
+                ocg_dispatch_dmenu_did_set(ocg_activity_listrows()[i].did);
                 ocg_menu_n_mi_set(0);
                 OCG_MI_SECTION("DRAFT");
                 OCG_MI_ITEM(DRAFT_CMD_OPEN, "Open");

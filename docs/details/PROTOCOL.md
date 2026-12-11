@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 87** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 88** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 88 appended `draft_id` and `name` to `SET_DRAFT`, and `name` to `DRAFT`: named
+> drafts beside the composer's, with the error `TOO_MANY_DRAFTS` (REQ-223). Version
 > 87 added `GET_CHANNEL_INFO`, one channel's `CHANNEL_INFO` read by the asker
 > alone (§5.4). Version
 > 86 appended `pronunciation` (str) to `SET_PROFILE`, `PROFILE_INFO` and each

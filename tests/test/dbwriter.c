@@ -2829,6 +2829,17 @@ static ocd_dbres *set_draft(ocd_dbwriter *w, uint64_t uid, uint64_t cid,
     return wait_result(w);
 }
 
+/* A NAMED draft (REQ-223): `id` 0 a new one; an empty body deletes `id`. */
+static ocd_dbres *set_named_draft(ocd_dbwriter *w, uint64_t uid, uint64_t cid, uint64_t id,
+                                  const char *name, const char *body) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_DRAFT, 900);
+    j->user_id = uid; j->channel_id = cid; j->draft_id = id;
+    j->draft_name = strdup(name ? name : "");
+    if (body && *body) ocd_job_set_body(j, body, strlen(body));
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
 static ocd_dbres *list_drafts(ocd_dbwriter *w, uint64_t uid) {
     ocd_job *j = ocd_job_new(OCD_JOB_LIST_DRAFTS, 901);
     j->user_id = uid;
@@ -2990,6 +3001,62 @@ static void test_drafts(void) {
     }
     r = list_drafts(w, bob); CHECK(r && r->n_drafts == 0); ocd_dbres_free(r);
 
+    /* NAMED drafts (REQ-223): rows of their own beside the composer's, by id;
+     * replaced and deleted by id; ten a conversation at most; and a send takes
+     * the composer's draft alone. */
+    {
+        r = set_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "in the box"); ocd_dbres_free(r);
+        uint64_t ids[OCW_MAX_NAMED_DRAFTS];
+        for (int k = 0; k < (int)OCW_MAX_NAMED_DRAFTS; k++) {
+            char nm[16], body[32];
+            snprintf(nm, sizeof nm, "plan %d", k); snprintf(body, sizeof body, "set aside %d", k);
+            r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, nm, body);
+            CHECK(r && r->type == OCD_RES_DRAFT && r->draft.id != 0 && r->draft.name && !strcmp(r->draft.name, nm));
+            ids[k] = r ? r->draft.id : 0;
+            ocd_dbres_free(r);
+        }
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "one too many", "x");
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_TOO_MANY_DRAFTS);
+        ocd_dbres_free(r);
+        /* The composer's draft is still its own, written over as ever. */
+        r = set_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "in the box, changed"); ocd_dbres_free(r);
+        r = list_drafts(w, alice);
+        int named = 0, plain = 0;
+        for (size_t i = 0; r && i < r->n_drafts; i++) {
+            if (r->drafts[i].channel_id != OCD_DEFAULT_CHANNEL) continue;
+            if (r->drafts[i].name[0]) named++;
+            else { plain++; CHECK(!strcmp(r->drafts[i].body, "in the box, changed")); }
+        }
+        CHECK(named == (int)OCW_MAX_NAMED_DRAFTS && plain == 1);
+        ocd_dbres_free(r);
+        /* Replaced by id, deleted by id. */
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, ids[0], "plan 0", "set aside again");
+        CHECK(r && r->type == OCD_RES_DRAFT && r->draft.id == ids[0]); ocd_dbres_free(r);
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, ids[1], "plan 1", "");
+        CHECK(r && r->type == OCD_RES_DRAFT && r->draft.id == ids[1] && r->draft.body[0] == '\0'); ocd_dbres_free(r);
+        /* bob cannot touch alice's by its id. */
+        r = set_named_draft(w, bob, OCD_DEFAULT_CHANNEL, ids[2], "plan 2", ""); ocd_dbres_free(r);
+        /* Sent: the composer's draft goes, the named ones stay. */
+        uint8_t idem[OCD_IDEM_LEN]; memset(idem, 0x5d, sizeof idem);
+        CHECK(send_msg(w, alice, idem, "in the box, changed") != 0);
+        r = list_drafts(w, alice);
+        named = plain = 0;
+        int saw0 = 0, saw1 = 0, saw2 = 0;
+        for (size_t i = 0; r && i < r->n_drafts; i++) {
+            if (r->drafts[i].channel_id != OCD_DEFAULT_CHANNEL) continue;
+            if (!r->drafts[i].name[0]) { plain++; continue; }
+            named++;
+            if (r->drafts[i].id == ids[0]) saw0 = !strcmp(r->drafts[i].body, "set aside again");
+            if (r->drafts[i].id == ids[1]) saw1 = 1;
+            if (r->drafts[i].id == ids[2]) saw2 = 1;
+        }
+        CHECK(plain == 0 && named == (int)OCW_MAX_NAMED_DRAFTS - 1 && saw0 && !saw1 && saw2);
+        ocd_dbres_free(r);
+        /* Room again for one more. */
+        r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "after all", "y");
+        CHECK(r && r->type == OCD_RES_DRAFT); ocd_dbres_free(r);
+    }
+
     /* A body over the cap is TRUNCATED, not refused: the client cannot type one
      * that long, so a frame this size is a bug or a probe, and losing the tail
      * of it is better than losing the draft. */
@@ -3000,7 +3067,13 @@ static void test_drafts(void) {
         CHECK(r && r->type == OCD_RES_DRAFT);
         ocd_dbres_free(r);
         r = list_drafts(w, alice);
-        CHECK(r && r->n_drafts == 1 && strlen(r->drafts[0].body) == OCW_DRAFT_BODY_MAX);
+        {   /* the composer's, among the named ones */
+            int found = 0;
+            for (size_t i = 0; r && i < r->n_drafts; i++)
+                if (r->drafts[i].channel_id == OCD_DEFAULT_CHANNEL && !r->drafts[i].name[0])
+                    found = strlen(r->drafts[i].body) == OCW_DRAFT_BODY_MAX;
+            CHECK(found);
+        }
         ocd_dbres_free(r);
     }
 

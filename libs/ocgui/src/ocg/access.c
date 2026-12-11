@@ -697,7 +697,7 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.send",
                  ocg_composer_ed_len() ? "Send" : "Send, nothing to send", ocg_composer_send_btn(), OCG_ATOK(OCG_AT_SEND, 0));
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.schedule",
-                 ocg_composer_ready() ? "Send later" : "Send later, nothing to schedule",
+                 ocg_composer_ready() ? "Send later" : ocg_composer_named_here() ? "Send later, named drafts" : "Send later, nothing to schedule",
                  ocg_composer_sched_btn(), OCG_ATOK(OCG_AT_SCHEDMENU, 0));
         static const char *FMT_AID[OCG_FMT_COUNT] = {
             "bold", "italic", "strike", "code", "quote", "bullets", "numbers", "table"
@@ -952,11 +952,17 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
                 const oca_channel *c = ocg_activity_listrows()[i].cid ? oca_model_channel((oca_model *)m, ocg_activity_listrows()[i].cid) : NULL;
                 if (c) ocg_ui_channel_label(m, c, where, sizeof where);
                 snprintf(aid, sizeof aid, "drafts.row.%d", i);
-                snprintf(nm, sizeof nm, "Draft %s %s", ocg_activity_listrows()[i].root ? "reply in" : "in",
-                         where[0] ? where : "a new message");
+                /* A named draft (REQ-223) is called by its name. */
+                const char *dname = NULL;
+                for (size_t k = 0; ocg_activity_listrows()[i].did && k < m->n_drafts; k++)
+                    if (m->drafts[k].name && m->drafts[k].id == ocg_activity_listrows()[i].did) dname = m->drafts[k].name;
+                char kind[OCW_DRAFT_NAME_MAX + 24];
+                if (dname) snprintf(kind, sizeof kind, "named draft %s", dname); else snprintf(kind, sizeof kind, "draft");
+                snprintf(nm, sizeof nm, "%s%s %s %s", dname ? "Named draft " : "Draft", dname ? dname : "",
+                         ocg_activity_listrows()[i].root ? "reply in" : "in", where[0] ? where : "a new message");
                 acc_push(items, &n, OCG_ACC_LISTITEM, aid, nm, ocg_activity_listrows()[i].row, OCG_ATOK(OCG_AT_DRAFTROW, (uint64_t)i));
                 snprintf(aid, sizeof aid, "drafts.delete.%d", i);
-                snprintf(nm, sizeof nm, "Delete draft %s %s", ocg_activity_listrows()[i].root ? "reply in" : "in",
+                snprintf(nm, sizeof nm, "Delete %s %s %s", kind, ocg_activity_listrows()[i].root ? "reply in" : "in",
                          where[0] ? where : "a new message");
                 acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, ocg_activity_listrows()[i].act, OCG_ATOK(OCG_AT_DRAFTDEL, (uint64_t)i));
             }

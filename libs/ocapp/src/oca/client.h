@@ -466,6 +466,11 @@ void oca_client_set_client_type(oca_client *c, const char *client_type);
 void oca_client_set_setting(oca_client *c, const char *key, const char *value);
 /* Drafts (REQ-223, ARCH-101). `thread_root` is 0 for the channel itself; an
  * empty or NULL body deletes the draft. */
+/* A NAMED draft (REQ-223) in a conversation, beside its composer's: `draft_id`
+ * 0 a new one (the server answers with its id, to every device of yours), or
+ * the one to write over; an empty `body` deletes it. */
+void oca_client_set_named_draft(oca_client *c, uint64_t channel_id, uint64_t draft_id,
+                               const char *name, const char *body);
 void oca_client_set_draft(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                          const char *body);
 void oca_client_list_drafts(oca_client *c);

@@ -611,7 +611,7 @@ void oca_model_free(oca_model *m) {
     free(m->chanmem);
     for (size_t i = 0; i < m->n_saved; i++) free(m->saved[i].body);
     free(m->saved);
-    for (size_t i = 0; i < m->n_drafts; i++) { free(m->drafts[i].body); free(m->drafts[i].recipients); }
+    for (size_t i = 0; i < m->n_drafts; i++) { free(m->drafts[i].body); free(m->drafts[i].recipients); free(m->drafts[i].name); }
     free(m->drafts);
     for (size_t i = 0; i < m->n_scheds; i++) free(m->scheds[i].body);
     free(m->scheds);
@@ -651,11 +651,59 @@ static void setting_upsert(oca_model *m, const char *key, const char *value) {
 
 /* --- drafts (REQ-223, ARCH-101) ------------------------------------------ */
 
+/* The composer's draft for a conversation: never a named one. */
 static oca_draft_view *draft_find(oca_model *m, uint64_t cid, uint64_t root) {
     for (size_t i = 0; i < m->n_drafts; i++)
-        if (m->drafts[i].channel_id == cid && m->drafts[i].thread_root == root)
+        if (m->drafts[i].channel_id == cid && m->drafts[i].thread_root == root && !m->drafts[i].name)
             return &m->drafts[i];
     return NULL;
+}
+
+/* A named draft (REQ-223), by the server's id: written over, or gone with an
+ * empty body. */
+static void named_draft_apply(oca_model *m, uint64_t id, uint64_t cid, uint64_t root, uint64_t updated_ms,
+                              const char *body, const char *name) {
+    oca_draft_view *d = NULL;
+    for (size_t i = 0; i < m->n_drafts; i++)
+        if (m->drafts[i].name && m->drafts[i].id == id) { d = &m->drafts[i]; break; }
+    if (!body || !body[0]) {
+        if (!d) return;
+        free(d->body); free(d->recipients); free(d->name);
+        *d = m->drafts[--m->n_drafts];
+        return;
+    }
+    if (!d) {
+        if (m->n_drafts == m->cap_drafts) {
+            size_t nc = m->cap_drafts ? m->cap_drafts * 2 : 8;
+            oca_draft_view *g = realloc(m->drafts, nc * sizeof *g);
+            if (!g) return;
+            m->drafts = g; m->cap_drafts = nc;
+        }
+        d = &m->drafts[m->n_drafts++];
+        memset(d, 0, sizeof *d);
+        d->id = id; d->channel_id = cid; d->thread_root = root;
+    }
+    free(d->body); d->body = strdup(body);
+    free(d->name); d->name = strdup(name && name[0] ? name : "Draft");
+    d->updated_ms = updated_ms;
+    d->gen = m->draft_gen;
+    d->offline = 0;
+}
+
+size_t oca_model_named_drafts(const oca_model *m, uint64_t channel_id, const oca_draft_view **out, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; m && i < m->n_drafts; i++) {
+        const oca_draft_view *d = &m->drafts[i];
+        if (!d->name || d->channel_id != channel_id) continue;
+        if (out && n < cap) {
+            /* Newest first: insert in order. */
+            size_t at = n;
+            while (at > 0 && out[at - 1]->updated_ms < d->updated_ms) { out[at] = out[at - 1]; at--; }
+            out[at] = d;
+        }
+        n++;
+    }
+    return n;
 }
 
 /* Upsert, or remove when the body is empty — the daemon reports a deletion as a
@@ -667,6 +715,7 @@ static void draft_apply(oca_model *m, uint64_t cid, uint64_t root,
         if (!d) return;
         free(d->body);
         free(d->recipients);
+        free(d->name);
         *d = m->drafts[--m->n_drafts];            /* dense; order is not meaningful */
         return;
     }
@@ -678,7 +727,8 @@ static void draft_apply(oca_model *m, uint64_t cid, uint64_t root,
             m->drafts = g; m->cap_drafts = nc;
         }
         d = &m->drafts[m->n_drafts++];
-        d->channel_id = cid; d->thread_root = root; d->body = NULL; d->recipients = NULL;
+        memset(d, 0, sizeof *d);
+        d->channel_id = cid; d->thread_root = root;
     }
     free(d->body);
     d->body = strdup(body);
@@ -698,7 +748,7 @@ const char *oca_model_draft(const oca_model *m, uint64_t channel_id, uint64_t th
 
 int oca_model_has_draft(const oca_model *m, uint64_t channel_id) {
     for (size_t i = 0; i < m->n_drafts; i++)
-        if (m->drafts[i].channel_id == channel_id) return 1;
+        if (m->drafts[i].channel_id == channel_id && !m->drafts[i].name) return 1;
     return 0;
 }
 
@@ -3975,7 +4025,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         if (m->settings_due && --m->settings_due == 0) m->settings_synced = 1;
         break;
     case OCA_EV_DRAFT:
-        draft_apply(m, e->channel_id, e->message_id, e->server_time, e->body, e->topic);
+        if (e->draft_name) named_draft_apply(m, e->draft_id, e->channel_id, e->message_id, e->server_time, e->body, e->draft_name);
+        else draft_apply(m, e->channel_id, e->message_id, e->server_time, e->body, e->topic);
         break;
     case OCA_EV_THREAD_SUMMARY:
         thread_apply(m, e);
@@ -4011,6 +4062,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             if (m->drafts[i].gen != m->draft_gen) {
                 free(m->drafts[i].body);
                 free(m->drafts[i].recipients);
+                free(m->drafts[i].name);
                 m->drafts[i] = m->drafts[--m->n_drafts];
             }
         }

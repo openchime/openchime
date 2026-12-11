@@ -497,6 +497,10 @@ typedef struct {
      * sign-in brings cannot know it. Kept through that one list (the save
      * queued behind it reaches the server after), and the next decides. */
     uint8_t  offline;
+    /* A NAMED draft (REQ-223): the server's id and its name; 0 and NULL for
+     * the composer's own, which is the one a conversation shows in its box. */
+    uint64_t id;
+    char    *name;
 } oca_draft_view;
 
 /* One thread in the aggregated view (REQ-062). `gen` is the sync generation, as
@@ -1591,6 +1595,10 @@ size_t oca_model_tidy_candidates(const oca_model *m, uint64_t now_ms, uint64_t *
 void oca_model_use_linkifiers(const oca_model *m);
 /* The draft for a conversation, or NULL. `thread_root` is 0 for the channel. */
 const char *oca_model_draft(const oca_model *m, uint64_t channel_id, uint64_t thread_root);
+/* The conversation's named drafts (REQ-223), newest first: up to `cap` of
+ * them into `out` (pointers into the model, good until it next changes).
+ * Returns how many there are. */
+size_t oca_model_named_drafts(const oca_model *m, uint64_t channel_id, const oca_draft_view **out, size_t cap);
 /* Does this channel hold any draft? (the sidebar marker) */
 int         oca_model_has_draft(const oca_model *m, uint64_t channel_id);
 /* A full LIST is starting: bump the generation so oc_model_drafts_end can drop

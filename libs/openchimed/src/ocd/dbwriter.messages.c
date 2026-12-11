@@ -1792,7 +1792,7 @@ static char *lookup_display_name(sqlite3 *db, uint64_t user_id) {
 static void drop_draft(sqlite3 *db, uint64_t user_id, uint64_t channel_id, uint64_t thread_root) {
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
-        "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=?;", -1, &st, NULL);
+        "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=? AND name='';", -1, &st, NULL);   /* the composer's: named ones stay */
     sqlite3_bind_int64(st, 1, (sqlite3_int64)user_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)channel_id);
     sqlite3_bind_int64(st, 3, (sqlite3_int64)thread_root);

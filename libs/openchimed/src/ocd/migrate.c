@@ -2379,6 +2379,16 @@ static const char MIGRATION_0117[] =
      * rides USER_LIST too. Nullable: absent is "not said". */
     "ALTER TABLE users ADD COLUMN pronunciation TEXT;";
 
+/* 0118: named drafts (REQ-223), up to ten a conversation beside its composer's.
+ * The composer's draft has no name, and the unique index that keeps one per
+ * conversation now covers it alone: a named draft is a row of its own, found
+ * by its id. */
+static const char MIGRATION_0118[] =
+    "ALTER TABLE drafts ADD COLUMN name TEXT NOT NULL DEFAULT '';"
+    "DROP INDEX idx_drafts_conv;"
+    "CREATE UNIQUE INDEX idx_drafts_conv ON drafts(user_id, channel_id, thread_root) "
+    "  WHERE channel_id IS NOT NULL AND name = '';";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2497,6 +2507,7 @@ const ocd_migration ocd_migrations[] = {
     { 115, MIGRATION_0115 },
     { 116, MIGRATION_0116 },
     { 117, MIGRATION_0117 },
+    { 118, MIGRATION_0118 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

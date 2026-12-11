@@ -107,6 +107,12 @@ int ocd_nl_frame_set_draft(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         size_t rl = sd.recipients.len < 160 ? sd.recipients.len : 160;
         j->recipients = strndup((const char *)sd.recipients.ptr, rl);
     }
+    /* A named draft (REQ-223): its id, and its name, cut to the cap. */
+    j->draft_id = sd.draft_id;
+    if (sd.name.len) {
+        size_t nl = sd.name.len < OCW_DRAFT_NAME_MAX ? sd.name.len : OCW_DRAFT_NAME_MAX;
+        j->draft_name = strndup((const char *)sd.name.ptr, nl);
+    }
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
 }
@@ -192,11 +198,15 @@ void ocd_nl_result_draft(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
     ocw_draft d = { r->draft.id, r->draft.channel_id, r->draft.thread_root,
                    r->draft.updated_ms,
                    ocw_slice_str(r->draft.recipients ? r->draft.recipients : ""),
-                   ocw_slice_str(r->draft.body ? r->draft.body : "") };
+                   ocw_slice_str(r->draft.body ? r->draft.body : ""),
+                   ocw_slice_str(r->draft.name ? r->draft.name : "") };
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &d);
     size_t len = w.len;
-    ocd_nl_send_to_user(ep, conns, r->user_id, r->conn_id, ocd_nl_enc, len);
+    /* A named draft goes to the device that wrote it too: the server gave it
+     * its id, which that device needs to load, replace or delete it. */
+    int named = r->draft.name && r->draft.name[0];
+    ocd_nl_send_to_user(ep, conns, r->user_id, named ? 0 : r->conn_id, ocd_nl_enc, len);
 }
 
 void ocd_nl_result_drafts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
@@ -210,7 +220,8 @@ void ocd_nl_result_drafts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
         ocw_draft d = { r->drafts[i].id, r->drafts[i].channel_id,
                        r->drafts[i].thread_root, r->drafts[i].updated_ms,
                        ocw_slice_str(r->drafts[i].recipients ? r->drafts[i].recipients : ""),
-                       ocw_slice_str(r->drafts[i].body ? r->drafts[i].body : "") };
+                       ocw_slice_str(r->drafts[i].body ? r->drafts[i].body : ""),
+                       ocw_slice_str(r->drafts[i].name ? r->drafts[i].name : "") };
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         if (ocw_encode_draft(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK)
             ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);

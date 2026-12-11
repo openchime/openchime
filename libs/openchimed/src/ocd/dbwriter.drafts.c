@@ -56,12 +56,62 @@ ocd_dbres *ocd_dbw_process_set_draft(sqlite3 *db, const ocd_job *j) {
         r->draft.thread_root = 0;
         r->draft.updated_ms = now;
         r->draft.recipients = strdup(j->recipients ? j->recipients : "");
+        r->draft.name = strdup("");
         r->draft.body = blen ? strndup((const char *)j->body, blen) : strdup("");
+        return r;
+    }
+    if (j->draft_name || j->draft_id) {
+        /* A NAMED draft (REQ-223): a row of its own, found by its id, up to
+         * OCW_MAX_NAMED_DRAFTS a conversation; the composer's is untouched. */
+        uint64_t id = j->draft_id;
+        if (!blen) {
+            sqlite3_prepare_v2(db, "DELETE FROM drafts WHERE id=? AND user_id=? AND name<>'';", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+            sqlite3_step(st); sqlite3_finalize(st);
+        } else if (id) {
+            sqlite3_prepare_v2(db, "UPDATE drafts SET body=?, name=?, updated_ms=? WHERE id=? AND user_id=? AND name<>'';",
+                               -1, &st, NULL);
+            sqlite3_bind_text (st, 1, (const char *)j->body, (int)blen, SQLITE_TRANSIENT);
+            sqlite3_bind_text (st, 2, j->draft_name && j->draft_name[0] ? j->draft_name : "Draft", -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)now);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)id);
+            sqlite3_bind_int64(st, 5, (sqlite3_int64)j->user_id);
+            sqlite3_step(st); sqlite3_finalize(st);
+        } else {
+            sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=? AND name<>'';",
+                               -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->parent_id);
+            int have = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0;
+            sqlite3_finalize(st);
+            if (have >= (int)OCW_MAX_NAMED_DRAFTS) { r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_TOO_MANY_DRAFTS; return r; }
+            sqlite3_prepare_v2(db,
+                "INSERT INTO drafts (user_id, channel_id, thread_root, body, name, updated_ms) VALUES (?,?,?,?,?,?);",
+                -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->parent_id);
+            sqlite3_bind_text (st, 4, (const char *)j->body, (int)blen, SQLITE_TRANSIENT);
+            sqlite3_bind_text (st, 5, j->draft_name[0] ? j->draft_name : "Draft", -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(st, 6, (sqlite3_int64)now);
+            sqlite3_step(st); sqlite3_finalize(st);
+            id = (uint64_t)sqlite3_last_insert_rowid(db);
+        }
+        r->type = OCD_RES_DRAFT;
+        r->draft.id          = id;
+        r->draft.channel_id  = j->channel_id;
+        r->draft.thread_root = j->parent_id;
+        r->draft.updated_ms  = now;
+        r->draft.recipients  = strdup("");
+        r->draft.body = blen ? strndup((const char *)j->body, blen) : strdup("");
+        r->draft.name = strdup(j->draft_name && j->draft_name[0] ? j->draft_name : "Draft");
         return r;
     }
     if (blen == 0) {
         sqlite3_prepare_v2(db,
-            "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=?;",
+            "DELETE FROM drafts WHERE user_id=? AND channel_id=? AND thread_root=? AND name='';",
             -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
@@ -77,7 +127,7 @@ ocd_dbres *ocd_dbw_process_set_draft(sqlite3 *db, const ocd_job *j) {
              * UNIQUE constraint" and every upsert fails. It did — silently, from
              * the daemon's side, which is why the integration test hung waiting
              * for a reply that was never coming rather than failing. */
-            "ON CONFLICT(user_id, channel_id, thread_root) WHERE channel_id IS NOT NULL "
+            "ON CONFLICT(user_id, channel_id, thread_root) WHERE channel_id IS NOT NULL AND name = '' "
             "DO UPDATE SET body=excluded.body, updated_ms=excluded.updated_ms;", -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
@@ -93,6 +143,7 @@ ocd_dbres *ocd_dbw_process_set_draft(sqlite3 *db, const ocd_job *j) {
     r->draft.updated_ms  = now;
     r->draft.recipients  = strdup("");
     r->draft.body = blen ? strndup((const char *)j->body, blen) : strdup("");
+    r->draft.name = strdup("");
     return r;
 }
 
@@ -119,7 +170,7 @@ ocd_dbres *ocd_dbw_process_list_drafts(sqlite3 *db, const ocd_job *j) {
         /* LEFT JOINs, and the test allows a NULL channel: an UNADDRESSED draft
          * (REQ-229) belongs to no conversation yet, so an inner join would hide
          * exactly the drafts the New Message pane depends on. */
-        "SELECT d.channel_id, d.thread_root, d.body, d.updated_ms, d.id, d.recipients "
+        "SELECT d.channel_id, d.thread_root, d.body, d.updated_ms, d.id, d.recipients, d.name "
         "FROM drafts d "
         "LEFT JOIN channel_members m ON m.channel_id = d.channel_id AND m.user_id = d.user_id "
         "LEFT JOIN channels c ON c.id = d.channel_id "
@@ -142,6 +193,8 @@ ocd_dbres *ocd_dbw_process_list_drafts(sqlite3 *db, const ocd_job *j) {
         r->drafts[r->n_drafts].updated_ms  = (uint64_t)sqlite3_column_int64(st, 3);
         r->drafts[r->n_drafts].id          = (uint64_t)sqlite3_column_int64(st, 4);
         r->drafts[r->n_drafts].recipients  = strdup(rc2 ? (const char *)rc2 : "");
+        {   const unsigned char *nm = sqlite3_column_text(st, 6);
+            r->drafts[r->n_drafts].name = strdup(nm ? (const char *)nm : ""); }
         r->n_drafts++;
     }
     sqlite3_finalize(st);

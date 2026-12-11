@@ -897,6 +897,8 @@ typedef struct ocd_job {
     uint64_t       sched_at_ms; /* SCHEDULE / UPDATE_SCHEDULED: when to send */
     uint8_t        act_filter;  /* LIST_ACTIVITY: OCW_ACTF_* (REQ-139) */
     char          *recipients;  /* SET_DRAFT with no channel (REQ-229); heap */
+    uint64_t       draft_id;    /* SET_DRAFT: a named draft to replace or delete, 0 a new one */
+    char          *draft_name;  /* SET_DRAFT: a named draft's name, NULL the composer's; heap */
     uint8_t        idem[OCD_IDEM_LEN];
     uint8_t       *body;      /* heap (SEND / EDIT new body) */
     size_t         body_len;
@@ -1572,7 +1574,7 @@ typedef struct { uint64_t channel_id; uint8_t level; uint8_t muted; uint8_t foll
 /* One row in a CLIENT_SETTINGS result: a synced key/value. */
 typedef struct { char *key; char *value; } ocd_client_setting_row;
 typedef struct { uint64_t id, channel_id, thread_root, updated_ms;
-                 char *recipients, *body; } ocd_draft_row;
+                 char *recipients, *body, *name; } ocd_draft_row;   /* name: "" the composer's */
 /* One scheduled message (REQ-224). `state` is OCW_SCHED_*; `fail_reason` is set
  * only when the sweep could not deliver it, and is what the author is shown. */
 typedef struct { uint64_t id, channel_id, thread_root, send_at_ms, created_ms;

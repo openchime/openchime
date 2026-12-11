@@ -1713,6 +1713,13 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         if (e->topic) { memcpy(e->topic, d.recipients.ptr, d.recipients.len);
                                         e->topic[d.recipients.len] = '\0'; }
                     }
+                    /* A named draft (REQ-223): its own, by id. */
+                    if (d.name.len) {
+                        e->draft_id = d.id;
+                        e->draft_name = malloc(d.name.len + 1);
+                        if (e->draft_name) { memcpy(e->draft_name, d.name.ptr, d.name.len);
+                                             e->draft_name[d.name.len] = '\0'; }
+                    }
                     oca_queue_push(to_ui, e);
                 }
             }
@@ -5004,7 +5011,8 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
              * (REQ-229); empty for the ordinary channel case. */
             ocw_set_draft sd = { c->channel_id, c->message_id,
                                 ocw_slice_str(c->body2 ? c->body2 : ""),
-                                ocw_slice_str(c->body ? c->body : "") };
+                                ocw_slice_str(c->body ? c->body : ""),
+                                c->draft_id, ocw_slice_str(c->body3 ? c->body3 : "") };   /* named (REQ-223) */
             if (ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &sd) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }

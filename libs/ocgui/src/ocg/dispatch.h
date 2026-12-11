@@ -85,6 +85,9 @@ uint64_t ocg_dispatch_dmenu_cid(void);
 void     ocg_dispatch_dmenu_cid_set(uint64_t cid);
 uint64_t ocg_dispatch_dmenu_root(void);
 void     ocg_dispatch_dmenu_root_set(uint64_t root);
+void     ocg_dispatch_dmenu_did_set(uint64_t did);       /* a named draft's id (REQ-223), 0 the composer's */
+/* Delete a named draft (REQ-223) by its id: the server answers every device. */
+void     ocg_dispatch_named_draft_delete(uint64_t cid, uint64_t did);
 
 int ocg_dispatch_sidebar_kind(void);
 /* Whether to PAINT the shell chrome. During sign-in that is true only when a

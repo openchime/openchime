@@ -1675,7 +1675,7 @@ static void test_drafts_vertical(void) {
     /* Device A writes a draft; device B is told, and A is NOT — echoing it back
      * to the writer is how a client overwrites the composer being typed in. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_draft sd = { 1, 0, ocw_slice_str(""), ocw_slice_str("half a thought") };
+    ocw_set_draft sd = { 1, 0, ocw_slice_str(""), ocw_slice_str("half a thought"), 0, ocw_slice_str("") };
     CHECK(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &sd) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
 
@@ -1696,7 +1696,7 @@ static void test_drafts_vertical(void) {
 
     /* Deleting arrives as the same frame with an empty body. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_draft del = { 1, 0, ocw_slice_str(""), ocw_slice_str("") };
+    ocw_set_draft del = { 1, 0, ocw_slice_str(""), ocw_slice_str(""), 0, ocw_slice_str("") };
     CHECK(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &del) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DRAFT);
@@ -1705,7 +1705,7 @@ static void test_drafts_vertical(void) {
     /* And SENDING clears it server-side: write one, send a message, and the
      * list comes back empty without anyone asking it to. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_draft again = { 1, 0, ocw_slice_str(""), ocw_slice_str("about to send") };
+    ocw_set_draft again = { 1, 0, ocw_slice_str(""), ocw_slice_str("about to send"), 0, ocw_slice_str("") };
     CHECK(ocw_encode_set_draft(&w, OCW_PROTOCOL_VERSION, &again) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     CHECK(read_frame_raw(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_DRAFT);

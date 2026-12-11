@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 117);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation */
+    CHECK(ocd_schema_version(db) == 118);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -632,6 +632,31 @@ static void test_profile_kinds_0098(void) {
     sqlite3_close(db);
 }
 
+/* Named drafts (0118), from 0117: the composer's draft keeps its row with no
+ * name, still one a conversation; named ones are rows beside it. */
+static void test_named_drafts_0118(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 117, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO drafts(user_id,channel_id,thread_root,body,updated_ms) VALUES(1,7,0,'in the box',1);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 118, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 118);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM drafts WHERE channel_id=7 AND name='';") == 1);
+    /* Named ones beside it... */
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO drafts(user_id,channel_id,thread_root,body,name,updated_ms) VALUES(1,7,0,'a','plan',2);"
+        "INSERT INTO drafts(user_id,channel_id,thread_root,body,name,updated_ms) VALUES(1,7,0,'b','plan 2',3);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    /* ...and still one composer's draft a conversation. */
+    CHECK(sqlite3_exec(db, "INSERT INTO drafts(user_id,channel_id,thread_root,body,updated_ms) VALUES(1,7,0,'again',4);",
+                       NULL, NULL, NULL) != SQLITE_OK);
+    sqlite3_close(db);
+}
+
 /* A channel's bookmarks (0100), from 0099: the table, empty. */
 static void test_bookmarks_0100(void) {
     sqlite3 *db = open_mem();
@@ -969,6 +994,7 @@ int run_migrate_tests(void) {
     test_call_policy_0112();
     test_file_folders_0113();
     test_pronunciation_0117();
+    test_named_drafts_0118();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

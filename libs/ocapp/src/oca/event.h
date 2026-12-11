@@ -757,6 +757,11 @@ typedef struct {
     /* RECAP (REQ-310): the minute of the day and the days (bit 0 Sunday). */
     uint16_t recap_time;
     uint8_t  recap_days;
+
+    /* DRAFT: a named draft's id and name (REQ-223); 0 and NULL for the
+     * composer's. */
+    uint64_t draft_id;
+    char    *draft_name;   /* heap */
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);
@@ -1128,6 +1133,10 @@ typedef struct {
     uint8_t  folder_op;
     uint16_t folder_position;
     uint64_t files_uploader;    /* LIST_FILES: one person's files only, 0 anyone's */
+
+    /* SET_DRAFT: a named draft's id, 0 a new one; its name rides in body3
+     * (REQ-223). */
+    uint64_t draft_id;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

@@ -618,6 +618,15 @@ Business, product, and scope decisions live in [REQUIREMENTS.md](./REQUIREMENTS.
   whatever conversation had just been left — and entering the pane on an empty
   field deleted that conversation's draft outright.
 
+  **NAMED drafts are rows of their own (REQ-223).** A `name` column, `''` for
+  the composer's draft; the partial unique index that keeps one draft per
+  conversation covers only the unnamed row, and a named one is found by its id,
+  up to ten a conversation, refused past that with its own reason. `SET_DRAFT`
+  carries the id and the name, and the server's answer to a named write goes to
+  the device that made it too, since that device needs the id it was given; the
+  composer's draft still goes only to the user's other devices. A send deletes
+  the unnamed row alone.
+
   **A draft is stored on the daemon in its own `drafts` table, keyed on the conversation, with its own ops** — not in the `client_settings` bucket. The bucket was the obvious cheap answer and is the wrong one twice over. It is keyed `(user_id, client_type, key)` and **partitioned per frontend by design**, so a draft written in the Win32 GUI would be invisible in the TUI — the opposite of REQ-223's "synced across that user's devices". And its own schema notes describe its contents as "single-user, low-contention **prefs**": a draft is the one thing we would put there that the user typed as a *message*, and it is the higher-contention case the bucket says it is not for.
 
   **`thread_root` is in the key from the start, defaulting to 0** (the channel itself). The thread pane shares the one composer, which is why `main_is_conversation()` treats an open thread as a conversation, so the client sends 0. The dimension is there because the costs are asymmetric: one column, against a migration on a table of user content plus a change to two wire ops that shipped clients already speak. Thread drafts then become a client-only change with no server work.

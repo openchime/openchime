@@ -269,8 +269,11 @@ void ocg_thread_draw_drafts(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             float dw = ocg_draw_text_width("Delete", ocg_draw_meta()) + OCG_UIS(24);
             ocg_rectf del = ocg_draw_rf(row.right - dw - OCG_UIS(12), row.top + OCG_UIS(8), row.right - OCG_UIS(12), row.top + OCG_UIS(32));
             ocg_rectf trow = ocg_draw_rf(row.left, row.top, del.left - OCG_UIS(6), row.bottom);
+            /* A named draft (REQ-223) says its name under the text. */
+            char dnote[OCW_DRAFT_NAME_MAX + 24] = "";
+            if (dv->name) snprintf(dnote, sizeof dnote, "Named draft: %s", dv->name);
             ocg_msgtext_draw_msgish_row(rt, m, trow, dv->channel_id, dv->body, dwhen[0] ? dwhen : NULL,
-                            OCP_ICON_SQUARE_PEN, OCG_COL_MUTED, NULL);
+                            OCP_ICON_SQUARE_PEN, OCG_COL_MUTED, dnote[0] ? dnote : NULL);
             {
                 int hot = ocg_draw_in_rect(del, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y()) && !ocg_ui_pointer_blocked();
                 if (hot) ocg_draw_fill_round(rt, del, OCG_R_CONTROL, OCG_COL_HOVER);
@@ -290,6 +293,7 @@ void ocg_thread_draw_drafts(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                  * hoverable. Key both sides on the channel id. */
                 ocg_activity_listrows()[ocg_activity_n_listrows()].mid = dv->channel_id;
                 ocg_activity_listrows()[ocg_activity_n_listrows()].cid = dv->channel_id;
+                ocg_activity_listrows()[ocg_activity_n_listrows()].did = dv->name ? dv->id : 0;
                 ocg_activity_n_listrows_set(ocg_activity_n_listrows() + 1);
             }
             y += rowh;

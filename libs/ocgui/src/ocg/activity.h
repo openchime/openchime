@@ -18,7 +18,8 @@ typedef struct { ocg_rectf r; uint64_t cid; } ocg_browse_rows;
 enum { OCG_OVL_AUDIT = 1, OCG_OVL_WEB, OCG_OVL_REACT, OCG_OVL_NOTIFY, OCG_OVL_KEYS, OCG_OVL_LATER, OCG_OVL_FILES, OCG_OVL_BROWSE, OCG_OVL_INVITES, OCG_OVL_SESSIONS, OCG_OVL_PREFS, OCG_OVL_WSMGR, OCG_OVL_GROUPS, OCG_OVL_ALERTS, OCG_OVL_EMOJI, OCG_OVL_SNIPPET, OCG_OVL_SOURCE, OCG_OVL_MEMBERS };
 
 /* Rows of the two per-user views, so a click can jump to the message. */
-typedef struct { ocg_rectf row, act; uint64_t mid, cid, root; } ocg_listrows;
+/* `did`: on a Drafts row, a named draft's id (REQ-223), 0 the composer's. */
+typedef struct { ocg_rectf row, act; uint64_t mid, cid, root, did; } ocg_listrows;
 
 /* Activity lives in the SECOND column and the conversation stays in the main one
  * (ARCH-94): the list is navigation, and clicking an item should show you the

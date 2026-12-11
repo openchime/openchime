@@ -1984,6 +1984,44 @@ static void test_pdm_safety_words(void) {
     CHECK(strcmp(a, c) != 0 && strcmp(a, d) != 0);
 }
 
+/* Named drafts (REQ-223) are kept by id beside the composer's draft: one
+ * arriving does not overwrite the composer's, the composer's does not
+ * overwrite them, they list newest first, an empty body removes one, and a
+ * list that no longer mentions one drops it. */
+static void named_ev(oca_model *m, uint64_t id, uint64_t cid, uint64_t at, const char *name, const char *body) {
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_DRAFT; e.channel_id = cid; e.server_time = at;
+    e.body = (char *)body; e.draft_id = id; e.draft_name = (char *)name;
+    oca_model_apply(m, &e);
+}
+static void test_named_drafts(void) {
+    oca_model m; oca_model_init(&m);
+    m.authed = 1;
+    oca_model_draft_local(&m, 5, 0, "in the box");
+    named_ev(&m, 41, 5, 100, "plan", "set aside");
+    named_ev(&m, 42, 5, 200, "later", "for later");
+    named_ev(&m, 43, 6, 300, "elsewhere", "other room");
+    CHECK(oca_model_draft(&m, 5, 0) && !strcmp(oca_model_draft(&m, 5, 0), "in the box"));
+    const oca_draft_view *l[10];
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 2);
+    CHECK(l[0]->id == 42 && !strcmp(l[0]->name, "later") && l[1]->id == 41 && !strcmp(l[1]->body, "set aside"));
+    oca_model_draft_local(&m, 5, 0, "changed in the box");
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 2 && !strcmp(l[1]->body, "set aside"));
+    named_ev(&m, 41, 5, 400, "plan", "set aside again");    /* replaced by id */
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 2 && l[0]->id == 41 && !strcmp(l[0]->body, "set aside again"));
+    named_ev(&m, 42, 5, 500, "later", "");                  /* deleted by id */
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 1 && l[0]->id == 41);
+    CHECK(oca_model_draft(&m, 5, 0) && !strcmp(oca_model_draft(&m, 5, 0), "changed in the box"));
+    /* A list that names only 43 drops 41; the composer's was written signed in, so it goes too. */
+    oca_model_drafts_begin(&m);
+    named_ev(&m, 43, 6, 300, "elsewhere", "other room");
+    oca_ev e; memset(&e, 0, sizeof e); e.type = OCA_EV_DRAFTS_END;
+    oca_model_apply(&m, &e);
+    CHECK(oca_model_named_drafts(&m, 5, l, 10) == 0 && oca_model_named_drafts(&m, 6, l, 10) == 1);
+    CHECK(!oca_model_has_draft(&m, 6));                     /* a named one is not the composer's */
+    oca_model_free(&m);
+}
+
 /* Out of a private channel: what was loaded goes and it is forgotten (out of
  * the lists); added again, it is back. A public one left stays readable. */
 static void test_private_left(void) {
@@ -9695,6 +9733,7 @@ int run_client_core_tests(void) {
     test_threads_order();
     test_private_left();
     test_offline_draft();
+    test_named_drafts();
     test_call_camera_resume();
     test_pdm_safety_words();
     test_workspace_settings_model();

@@ -226,6 +226,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->cs_key);
     free(j->cs_value);
     free(j->recipients);
+    free(j->draft_name);
     free(j->pf_name);
     free(j->pf_section);
     free(j->rem_text);
@@ -470,8 +471,8 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->cs_client_type);
     for (size_t i = 0; i < r->n_cslist; i++) { free(r->cslist[i].key); free(r->cslist[i].value); }
     free(r->cslist);
-    free(r->draft.body); free(r->draft.recipients);
-    for (size_t i = 0; i < r->n_drafts; i++) { free(r->drafts[i].body); free(r->drafts[i].recipients); }
+    free(r->draft.body); free(r->draft.recipients); free(r->draft.name);
+    for (size_t i = 0; i < r->n_drafts; i++) { free(r->drafts[i].body); free(r->drafts[i].recipients); free(r->drafts[i].name); }
     free(r->drafts);
     free(r->sched.body); free(r->sched.fail_reason);
     for (size_t i = 0; i < r->n_scheds; i++) { free(r->scheds[i].body); free(r->scheds[i].fail_reason); }

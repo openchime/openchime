@@ -1783,6 +1783,7 @@ const char *ocw_error_text(uint16_t code) {
     case OCW_ERR_INVALID_OUT_OF_OFFICE:
         return "out of office needs an end after its start, and a message of at most 280 bytes";
     case OCW_ERR_DM_EXISTS: return "those people already have a conversation together: it is open instead";
+    case OCW_ERR_TOO_MANY_DRAFTS: return "this conversation already keeps ten named drafts";
     case OCW_ERR_EMOJI_LIMIT:
         return "this workspace already has 512 custom emoji: delete one before adding another";
     case OCW_ERR_CALLS_RESTRICTED:
@@ -1890,6 +1891,8 @@ ocw_result ocw_encode_set_draft(ocw_wbuf *w, uint16_t version, const ocw_set_dra
     ocw_w_u64(w, m->thread_root);
     ocw_w_str(w, m->recipients);
     ocw_w_str(w, m->body);
+    ocw_w_u64(w, m->draft_id);
+    ocw_w_str(w, m->name);
     return frame_end(w, off);
 }
 
@@ -1906,6 +1909,7 @@ ocw_result ocw_encode_draft(ocw_wbuf *w, uint16_t version, const ocw_draft *m) {
     ocw_w_u64(w, m->updated_ms);
     ocw_w_str(w, m->recipients);
     ocw_w_str(w, m->body);
+    ocw_w_str(w, m->name);
     return frame_end(w, off);
 }
 
@@ -1920,6 +1924,8 @@ ocw_result ocw_decode_set_draft(ocw_rbuf *p, ocw_set_draft *m) {
     m->thread_root = ocw_r_u64(p);
     m->recipients  = ocw_r_str(p);
     m->body        = ocw_r_str(p);
+    m->draft_id    = ocw_r_u64(p);
+    m->name        = ocw_r_str(p);
     return r_done(p);
 }
 
@@ -1930,6 +1936,7 @@ ocw_result ocw_decode_draft(ocw_rbuf *p, ocw_draft *m) {
     m->updated_ms  = ocw_r_u64(p);
     m->recipients  = ocw_r_str(p);
     m->body        = ocw_r_str(p);
+    m->name        = ocw_r_str(p);
     return r_done(p);
 }
 

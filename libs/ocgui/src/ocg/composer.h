@@ -606,6 +606,10 @@ int ocg_composer_ed_ime(ocg_window *hwnd, const char *comp);
  * by an automation invoke, because two copies of a menu's items are two things
  * to keep in step — and the automation route exists to exercise the real one. */
 void ocg_composer_sched_menu_open(float x, float y);
+/* How many named drafts (REQ-223) the conversation on screen keeps, when its
+ * own composer is the one in use (not a thread, New message or an encrypted
+ * DM); 0 otherwise. The send button's menu offers them. */
+int  ocg_composer_named_here(void);
 void ocg_composer_ac_close(void);
 /* Composer autocomplete. The candidate list is rebuilt from the text up
  * to the caret on every change; the popover renders above the composer and the

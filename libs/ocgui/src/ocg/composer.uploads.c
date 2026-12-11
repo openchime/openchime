@@ -901,7 +901,8 @@ void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h) {
         /* Two strokes, not the "\u25BE" glyph: the glyph is a solid triangle
          * that sits off the optical centre of its em box, and next to a line
          * icon it reads as a different family. */
-        uint32_t cc2 = has_text ? OCG_COL_ON_ACCENT : OCG_COL_FAINT;
+        /* Lit with named drafts to load (REQ-223), with nothing to send. */
+        uint32_t cc2 = has_text ? OCG_COL_ON_ACCENT : ocg_composer_named_here() ? OCG_COL_MUTED : OCG_COL_FAINT;
         float ccx = (ocg_composer_sched_btn().left + ocg_composer_sched_btn().right) / 2 + 0.5f;
         float ccy = (cy + cy + sq) / 2, d = 3.2f;
         if (!no_sched) {

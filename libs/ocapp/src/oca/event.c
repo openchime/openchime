@@ -13,6 +13,7 @@ void oca_ev_free(oca_ev *e) {
     free(e->bms);
     free(e->body);
     free(e->topic);
+    free(e->draft_name);
     free(e->preview);
     free(e->call);
     free(e->call_hist);
