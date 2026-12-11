@@ -188,6 +188,14 @@ static uint64_t g_chan_down;
 
 static int      g_sbar_drag;        /* dragging the scrollbar thumb */
 
+static int      g_side_drag;        /* dragging the sidebar's edge */
+
+static ocg_rectf side_strip(void) {
+    ocg_rectf s = { 0, 0, 0, 0 };
+    ocg_ui_sidebar_strip(&s.left, &s.top, &s.right, &s.bottom);
+    return s;
+}
+
 static float    g_sbar_grab;        /* cursor offset within the thumb at grab */
 
 static int   g_sb_settings_pending;   /* waiting for the synced prefs after auth */
@@ -2733,6 +2741,7 @@ static int on_tick(ocg_window *hwnd) {
              * carries them. */
             if (g_prefs_pending && m->settings_synced && !oca_model_setting(m, OCG_PREFS_SETTING_KEY)) {
                 ocg_prefs_load_audio_prefs(m);   /* their own settings, kept without the rest */
+                ocg_prefs_load_sidebar(m);       /* its own setting, kept without the rest */
                 g_prefs_pending = 0;
                 ocg_prefs_read_set(1);
                 if (ocg_prefs_save_held()) { ocg_prefs_save_held_set(0); ocg_prefs_save(); }
@@ -3075,6 +3084,11 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
 
 static int on_dblclk(ocg_window *hwnd, int mx, int my) {
     if (my < 0) return on_click(hwnd, mx, my);   /* the top bar: a second press */
+    if (!ocg_ui_any_overlay(ocg_ui_model()) && ocg_draw_in_rect(side_strip(), (float)mx, (float)my)) {
+        g_side_drag = 0;                         /* the edge, twice: back to 250 */
+        ocg_ui_command(hwnd, OCG_CMD_SIDEBAR_RESET);
+        return 0;
+    }
     if (ocg_composer_pastechoice_click(hwnd, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
     if (ocg_field_fields_mouse(3, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         g_dbl_ms = ocg_ui_now_ms(); g_dbl_x = mx; g_dbl_y = my;
@@ -3123,6 +3137,11 @@ static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
     if (ocg_tour_open() && !ocg_ui_modal_open() && !ocg_ui_pal_open() && ocg_tour_click((float)mx, (float)my)) return 0;   /* the tour is in front */
     ocg_search_sf_focus_set(-1);                    /* a press anywhere: the panel lets the keys go */
     if (!ocg_ui_pointer_blocked() && ocg_calls_draw_down((float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }   /* drawing on a share */
+    if (!ocg_ui_any_overlay(ocg_ui_model()) && ocg_draw_in_rect(side_strip(), (float)mx, (float)my)) {
+        g_side_drag = 1;                            /* the sidebar's edge: resize it */
+        SDL_CaptureMouse(true);
+        return 0;
+    }
     if (ocg_composer_pastechoice_click(hwnd, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
     if (ocg_field_fields_mouse(0, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* The members pane's picker keeps the keys only while the pointer stays
@@ -3175,6 +3194,13 @@ static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
 
 static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
     if (ocg_calls_draw_move((float)mx, (float)my)) return 0;
+    if (g_side_drag) {                              /* live, as the edge moves */
+        ocg_ui_sidebar_pts_set(((float)mx - OCG_RAIL_W) / (ocg_ui_shell_scale() > 0 ? ocg_ui_shell_scale() : 1.0f));
+        ocg_messagemenu_cursor_want(3);
+        ocg_composer_layout_composer(hwnd);
+        ocg_ui_invalidate();
+        return 0;
+    }
     if (ocg_field_fields_mouse(1, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* Hand over a link, I-BEAM over the composer's text: the ocg_field is a
          * custom control, so nothing else will ever ask for the text cursor —
@@ -3186,7 +3212,8 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
             ((ocg_ui_main_is_conversation() && ocg_draw_in_rect(ocg_composer_ed_box(), (float)mx, (float)my)) ||
              (ocg_ui_view() == OCG_VIEW_NEWMSG && (ocg_draw_in_rect(ocg_composer_nm_ed(), (float)mx, (float)my) ||
                                         ocg_draw_in_rect(ocg_composer_tgt_box(), (float)mx, (float)my))));
-        ocg_messagemenu_cursor_want(g_link_hover[0] || g_chan_hover ? 2 : over_text ? 1 : 0);
+        int over_edge = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(side_strip(), (float)mx, (float)my);
+        ocg_messagemenu_cursor_want(over_edge ? 3 : g_link_hover[0] || g_chan_hover ? 2 : over_text ? 1 : 0);
         /* Recorded before anything consumes the message, so shared chrome can ask
          * where the pointer is without every widget tracking its own hover. */
         if (mx != ocg_draw_mouse_x() || ocg_draw_mouse_y() != my) {
@@ -3476,6 +3503,13 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
 
 static int on_lbutton_up(ocg_window *hwnd, int mx, int my) {
     if (ocg_calls_draw_up()) return 0;
+    if (g_side_drag) {                              /* the width chosen: kept */
+        g_side_drag = 0;
+        SDL_CaptureMouse(false);
+        ocg_ui_sidebar_save();
+        ocg_ui_invalidate();
+        return 0;
+    }
     if (ocg_field_fields_mouse(2, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         if (ocg_composer_dict_hold() == OCG_DH_MOUSE) { ocg_composer_dict_ptt_up(hwnd, OCG_DH_MOUSE); return 0; }
         if (ocg_composer_ed_dragging()) { ocg_composer_ed_mouse_up(); ocg_ui_invalidate(); return 0; }
@@ -5329,6 +5363,7 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     }
     if (!m) return;
     ocg_ui_ensure_selection(m);
+    ocg_ui_sidebar_window_set(W, H);              /* the sidebar keeps the conversation's room */
     if (ocg_ui_scene_dy() > 0) ocg_header_draw_topbar(rt, m, W + ocg_ui_scene_inset());   /* above the scene's zero, the frame's width */
     ocg_sidebar_draw_rail(rt, m, H + ocg_ui_scene_inset());
 

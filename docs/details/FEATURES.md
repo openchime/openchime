@@ -4379,6 +4379,7 @@ Each behaviour is marked with where it applies:
 - Views share a header bar with title and subtitle. *(Desktop)* — not asserted: The golden frames'.
 - Panes have a title and ✕. *(Desktop)* — not asserted: The golden frames'; closing by ✕ is asserted in shell/window_app (the members pane).
 - Three columns: navigation, the conversation and people; settings open as dialogs. *(Desktop)* — not asserted: The golden frames'.
+- The sidebar is resized by dragging its edge, 180 to 480 points; double-click puts it back; the width is kept. *(Desktop)* — `shell/window_app`
 - A channel is selected when the list arrives, and replaced if it vanishes. *(Desktop)* — not asserted: Every flow starts on the channel selected when the list arrives; a vanishing channel is the channels suite's.
 - The terminal client shows a header, Channels, Messages and Members panels, a status line, a composer and key hints. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Emoji and wide characters keep their width. *(Terminal)* — not tested: the terminal client is not in the nightly yet

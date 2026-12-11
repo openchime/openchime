@@ -72,7 +72,13 @@
 
 #define OCG_RAIL_W      OCG_UISW(70.0f)     /* pixel-matched to the Slack rail reference */
 
-#define OCG_SIDEBAR_W   OCG_UISW(250.0f)
+/* The sidebar's width: a person's to drag (ocg_ui_sidebar_pts), in unscaled
+ * points, 250 unless changed. */
+#define OCG_SIDEBAR_W   OCG_UISW(ocg_ui_sidebar_pts())
+#define OCG_SIDEBAR_PTS_DEFAULT 250.0f
+#define OCG_SIDEBAR_PTS_MIN     180.0f
+#define OCG_SIDEBAR_PTS_MAX     480.0f
+#define OCG_CMD_SIDEBAR_RESET   2651   /* the width back to 250, saved */
 
 /* The right-hand CONTEXT pane. It holds what is true about *people* in this
  * conversation — the member list, and a person's card when you open one. Your
@@ -255,6 +261,18 @@ void ocg_ui_text_scale_set(float v);
  * nothing. So widths use a scale CAPPED against the window — never below 1.0,
  * since that is the design size. */
 float ocg_ui_shell_scale(void);
+/* The sidebar's width in points: what was chosen, held to 180..480, and
+ * narrower still when the conversation would be left under 360 points of the
+ * window last painted (ocg_ui_sidebar_window_set). */
+float ocg_ui_sidebar_pts(void);
+void  ocg_ui_sidebar_pts_set(float pts);
+void  ocg_ui_sidebar_window_set(float w, float h);
+/* The strip over the sidebar's right edge that resizes it: 6 points across,
+ * the window's height below the top bar. 0 while a dialog covers it. */
+int   ocg_ui_sidebar_strip(float *l, float *t, float *r, float *b);
+/* The chosen width as the client setting `sidebar_width`: saved, and read. */
+#define OCG_SIDEBAR_SETTING_KEY "sidebar_width"
+void  ocg_ui_sidebar_save(void);
 int ocg_ui_form_open(void);
 int *ocg_ui_form_open_ref(void);
 void ocg_ui_form_open_set(int v);

@@ -562,6 +562,12 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         const oca_msg *em = ocg_ui_newest_editable(um);
         if (em) ocg_messagemenu_delete(um->thread_open ? um->thread_channel : ocg_ui_sel(), em->message_id);
         break; }
+    case OCG_CMD_SIDEBAR_RESET:                        /* the sidebar's edge, double-clicked or pressed */
+        ocg_ui_sidebar_pts_set(OCG_SIDEBAR_PTS_DEFAULT);
+        ocg_ui_sidebar_save();
+        ocg_composer_layout_composer(hwnd);
+        ocg_ui_invalidate();
+        break;
     case 2600:                                         /* DRAFT_CMD_OPEN */
         if (!g_dmenu_cid) ocg_composer_open_new_message(hwnd);
         else { ocg_ui_select_channel(g_dmenu_cid); ocg_ui_view_set(OCG_VIEW_HOME); }

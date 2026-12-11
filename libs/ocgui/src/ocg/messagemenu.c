@@ -505,15 +505,16 @@ void ocg_messagemenu_msg_menu_react(int idx) {
 }
 
 void ocg_messagemenu_cursor_want(int kind) {
-    static SDL_Cursor *cur[3];
+    static SDL_Cursor *cur[4];
     static int have;
     if (!have) {
         cur[0] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
         cur[1] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
         cur[2] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+        cur[3] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_EW_RESIZE);   /* the sidebar's edge */
         have = 1;
     }
-    if (kind < 0 || kind > 2 || kind == g_cursor_kind)
+    if (kind < 0 || kind > 3 || kind == g_cursor_kind)
         return;
     if (cur[kind])
         SDL_SetCursor(cur[kind]);

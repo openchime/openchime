@@ -1063,6 +1063,7 @@ static int platform_has(ui_client *c, const char *what) {
  * - Announcements are polite or assertive. (All clients)
  * - Every toast and banner is spoken, failures assertively. (Desktop)
  * - The header has back and forward buttons. (Desktop)
+ * - The sidebar is resized by dragging its edge, 180 to 480 points; double-click puts it back; the width is kept. (Desktop)
  * - Back and forward dim when there is nowhere to go. (Desktop)
  * - Each conversation or thread you visit is recorded, up to 100; going somewhere new drops the forward list. (All clients)
  * - Back and forward restore the view, conversation, thread and scroll, skipping conversations you left. (All clients)
@@ -1164,6 +1165,28 @@ static void test_window_app(void) {
             for (int k = 0; k < 30 && !ui_shows(c, "Recent places"); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
             CHECK_SCREEN(c, ui_shows(c, "Ctrl+Shift+Y") && ui_shows(c, "Recent places"));
             CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
+        }
+        /* The sidebar's edge: dragged 100 right, 350 wide; kept over a restart;
+         * double-clicked, 250; dragged far left, 180. The edge's place says
+         * the width: the rail is 70. */
+        {
+            int l = 0, t = 0, rr = 0, b = 0;
+            CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b));
+            int mid = (l + rr) / 2, y = (t + b) / 2;
+            CHECK(mid >= 318 && mid <= 322);                                   /* 70 + 250 */
+            CHECK(ui_drag(c, mid, y, mid + 100, y) == 0 && ui_sync(c) == 0);
+            CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 418 && (l + rr) / 2 <= 422);
+            CHECK(ui_check(c, "shell", "sidebar_wide", &UI_DEFAULT) == 0);
+            CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
+            for (int k = 0; k < 40 && !item_rect(c, "sidebar.resize", &l, &t, &rr, &b); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            CHECK_SCREEN(c, item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 418 && (l + rr) / 2 <= 422);
+            CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"sidebar.resize\",\"clicks\":2,\"fx\":0.5,\"fy\":0.5}", NULL, 0) == 0 && ui_sync(c) == 0);
+            CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 318 && (l + rr) / 2 <= 322);
+            mid = (l + rr) / 2;
+            CHECK(ui_drag(c, mid, y, 80, y) == 0 && ui_sync(c) == 0);
+            CHECK(item_rect(c, "sidebar.resize", &l, &t, &rr, &b) && (l + rr) / 2 >= 248 && (l + rr) / 2 <= 252);   /* 70 + 180 */
+            CHECK(ui_cmd(c, "{\"cmd\":\"click\",\"id\":\"sidebar.resize\",\"clicks\":2,\"fx\":0.5,\"fy\":0.5}", NULL, 0) == 0 && ui_sync(c) == 0);
+            CHECK(open_conv(c, 1) == 0);
         }
         /* The side pane: members; a person's card, Back to members; ✕ closes it. */
         CHECK(open_conv(c, 1) == 0);

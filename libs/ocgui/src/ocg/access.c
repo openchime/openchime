@@ -472,6 +472,13 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* The two icon-only membership buttons, named as their tooltips are. */
     if (ocg_header_addppl_btn().right > ocg_header_addppl_btn().left && n < OCG_ACC_MAX)
         acc_push(items, &n, OCG_ACC_BUTTON, "header.addpeople", "Add people", ocg_header_addppl_btn(), OCG_ATOK(OCG_AT_ADDPPL, 0));
+    /* The sidebar's edge: dragged, it resizes; pressed, it goes back to 250. */
+    {
+        ocg_rectf strip = { 0, 0, 0, 0 };
+        if (ocg_ui_sidebar_strip(&strip.left, &strip.top, &strip.right, &strip.bottom) && n < OCG_ACC_MAX)
+            acc_push(items, &n, OCG_ACC_BUTTON, "sidebar.resize", "Sidebar width, drag to resize; double-click to reset",
+                     strip, OCG_ATOK(OCG_AT_MENU, OCG_CMD_SIDEBAR_RESET));
+    }
     if (ocg_header_hist_back_btn().right > ocg_header_hist_back_btn().left && n < OCG_ACC_MAX)
         acc_push(items, &n, OCG_ACC_BUTTON, "header.back", "Back", ocg_header_hist_back_btn(), OCG_ATOK(OCG_AT_HIST, 0));
     if (ocg_header_hist_fwd_btn().right > ocg_header_hist_fwd_btn().left && n < OCG_ACC_MAX)

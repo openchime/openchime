@@ -672,8 +672,16 @@ void ocg_prefs_load_audio_prefs(const oca_model *m) {
     }
 }
 
+/* The sidebar's width, its own setting, whether or not the rest are stored;
+ * none: as it is. */
+void ocg_prefs_load_sidebar(const oca_model *m) {
+    const char *sw = m ? oca_model_setting(m, OCG_SIDEBAR_SETTING_KEY) : NULL;
+    if (sw && sw[0]) ocg_ui_sidebar_pts_set((float)atof(sw));
+}
+
 void ocg_prefs_load(const oca_model *m) {
     ocg_prefs_load_audio_prefs(m);
+    ocg_prefs_load_sidebar(m);
     const char *ev = m ? oca_model_setting(m, EMOTICONS_SETTING_KEY) : NULL;
     ocg_composer_pref_emoticons_set(oca_emoticon_setting_on(ev));
     const char *sv = m ? oca_model_setting(m, SPELL_SETTING_KEY) : NULL;

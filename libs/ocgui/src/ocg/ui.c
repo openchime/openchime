@@ -897,6 +897,42 @@ void ocg_ui_dpi_set(unsigned v) { g_dpi = v; }
 float ocg_ui_text_scale(void) { return g_text_scale; }
 void ocg_ui_text_scale_set(float v) { g_text_scale = v; }
 float ocg_ui_shell_scale(void) { return g_shell_scale; }
+
+static float g_side_pts = OCG_SIDEBAR_PTS_DEFAULT;   /* the chosen width, points */
+static float g_side_win, g_side_winh;                 /* the window's size as last painted (scaled) */
+
+float ocg_ui_sidebar_pts(void) {
+    float p = g_side_pts;
+    if (p < OCG_SIDEBAR_PTS_MIN) p = OCG_SIDEBAR_PTS_MIN;
+    if (p > OCG_SIDEBAR_PTS_MAX) p = OCG_SIDEBAR_PTS_MAX;
+    /* The conversation keeps 360 points of the window, beside the rail and the
+     * members pane when it shows. */
+    float sc = g_shell_scale > 0 ? g_shell_scale : 1.0f;
+    if (g_side_win > 0) {
+        float room = g_side_win / sc - 70.0f - (g_show_members ? 300.0f : 0.0f) - 360.0f;
+        if (p > room) p = room;
+    }
+    if (p < 120.0f) p = 120.0f;
+    return p;
+}
+void  ocg_ui_sidebar_pts_set(float pts) {
+    if (pts < OCG_SIDEBAR_PTS_MIN) pts = OCG_SIDEBAR_PTS_MIN;
+    if (pts > OCG_SIDEBAR_PTS_MAX) pts = OCG_SIDEBAR_PTS_MAX;
+    g_side_pts = pts;
+}
+void  ocg_ui_sidebar_window_set(float w, float h) { g_side_win = w; g_side_winh = h; }
+int ocg_ui_sidebar_strip(float *l, float *t, float *r, float *b) {
+    *l = *t = *r = *b = 0;
+    if (!ocg_ui_client() || !ocg_ui_model() || ocg_ui_window_is_covered() || g_side_winh <= 0) return 0;
+    float x = OCG_RAIL_W + OCG_SIDEBAR_W, half = OCG_UISW(3.0f);
+    *l = x - half; *r = x + half; *b = g_side_winh;
+    return 1;
+}
+void  ocg_ui_sidebar_save(void) {
+    char v[16];
+    snprintf(v, sizeof v, "%d", (int)(g_side_pts + 0.5f));
+    if (ocg_ui_client()) oca_client_set_setting(ocg_ui_client(), OCG_SIDEBAR_SETTING_KEY, v);
+}
 int ocg_ui_form_open(void) { return g_form_open; }
 void ocg_ui_form_open_set(int v) { g_form_open = v; }
 int *ocg_ui_form_open_ref(void) { return &g_form_open; }
