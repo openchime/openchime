@@ -518,7 +518,11 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * answered (dmc_agree), withdrawn. OCD_RES_DMCONV (the state now, to
         * its members; with the channel's state when it was converted) or
         * OCD_RES_CHANNEL_ERR. Write. */
-       OCD_JOB_DMCONV_PROPOSE = 301, OCD_JOB_DMCONV_ANSWER = 302, OCD_JOB_DMCONV_WITHDRAW = 303 };
+       OCD_JOB_DMCONV_PROPOSE = 301, OCD_JOB_DMCONV_ANSWER = 302, OCD_JOB_DMCONV_WITHDRAW = 303,
+       /* SET_TODO (REQ-231): todo_op on todo_id (0 to add), body the text,
+        * todo_due_ms and remind_at_ms; answered OCD_RES_TODO, to the person's
+        * every connection, or LIST_ERR. */
+       OCD_JOB_SET_TODO = 304 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -800,6 +804,9 @@ typedef struct ocd_job {
     char          *todo_name, *todo_desc;   /* heap */
     uint16_t       todo_task;
     uint8_t        todo_done;
+    /* SET_TODO: the op (OCW_TODO_*), the item (0 to add), its due time. */
+    uint8_t        todo_op;
+    uint64_t       todo_id, todo_due_ms;
     /* SET_WEBHOOK_STATE's desired state. Its own field rather than reusing
      * one of the *_op flags above: a reader should not have to know that "save_op"
      * secretly means "disabled" for a different job type. */
@@ -1285,7 +1292,10 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_DELETED_FILES = 180, OCD_RES_RESTORE_FILE_ERR = 181,
        OCD_RES_LINKIFIERS = 182, OCD_RES_LINKIFIER_ERR = 183,
        OCD_RES_CONV_CLOSED = 184,
-       OCD_RES_DMCONV = 185 };
+       OCD_RES_DMCONV = 185,
+       /* One to-do item changed (OCD_JOB_SET_TODO): `todo_item`, for every
+        * connection of user_id. */
+       OCD_RES_TODO_ITEM = 186 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1388,7 +1398,15 @@ typedef struct {
     char    *body, *attach_name;   /* heap */
     uint8_t  action;               /* body is the action text (REQ-058) */
     uint64_t remind_at;            /* its reminder (REQ-283), 0 for none */
+    uint64_t done_at;              /* checked off, 0 not */
 } ocd_saved_row;
+
+/* One to-do item (REQ-231). */
+typedef struct {
+    uint64_t id, due_ms, remind_at_ms, done_at_ms, created_at_ms;
+    char    *text;                 /* heap */
+    uint8_t  deleted;
+} ocd_todo_row;
 
 /* One activity item (REQ-139). `text` is the message body for a mention or a
  * reply, and the emoji for a reaction. */
@@ -1597,6 +1615,7 @@ typedef struct {
     uint8_t  saved;
     uint64_t saved_at;
     uint64_t remind_at;   /* the saved item's reminder (REQ-283), 0 for none */
+    uint64_t saved_done_at;   /* when it was checked off (REQ-231), 0 not */
     /* Folded away by the REQUESTING user, likewise private to them: the net
      * thread replays it as a COLLAPSED_UPDATED down this connection. */
     uint8_t  collapsed;
@@ -1874,6 +1893,15 @@ typedef struct ocd_dbres {
     uint64_t         remind_at;     /* SAVED_OK and REMINDER_DUE: the reminder, 0 for none */
     ocd_saved_row    *slist;
     size_t           n_slist;
+    /* To-do items (REQ-231): with SAVED_LIST every one open and those done in
+     * the last 30 days; OCD_RES_TODO the one that changed. Heap texts. */
+    ocd_todo_row     *todos;
+    size_t           n_todos;
+    ocd_todo_row     todo_item;
+    /* REMINDER_DUE for a to-do item: its id is message_id, its text here (heap). */
+    uint8_t          todo_reminder;
+    char            *todo_text;
+    uint64_t         saved_done_at;   /* SAVED_OK: when it was checked off, 0 not */
     ocd_activity_row *alist;
     size_t           n_alist;
     uint64_t         activity_seen;

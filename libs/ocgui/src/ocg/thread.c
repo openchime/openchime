@@ -413,8 +413,61 @@ void ocg_thread_draw_drafts(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_draw_ovl_end(rt, body);
 }
 
+/* ---- To-do (REQ-231): saved messages and my own to-dos, open and done ---- */
+
+static ocg_todo_hit g_todo_hits[128];
+static int          g_n_todo_hits;
+static ocg_rectf    g_todo_new_btn;
+
+typedef struct { int task; size_t ix; uint64_t sort; } todo_row;
+
+/* Open: what has a due time first, soonest first; then the newest. */
+static int open_order(const void *a, const void *b) {
+    const todo_row *x = a, *y = b;
+    int xd = x->sort >> 63, yd = y->sort >> 63;
+    if (xd != yd) return xd ? -1 : 1;
+    uint64_t xs = x->sort & ~(1ull << 63), ys = y->sort & ~(1ull << 63);
+    if (xd) return xs < ys ? -1 : xs > ys;
+    return xs > ys ? -1 : xs < ys;
+}
+static int done_order(const void *a, const void *b) {
+    const todo_row *x = a, *y = b;
+    return x->sort > y->sort ? -1 : x->sort < y->sort;
+}
+
+static void when_text(uint64_t ms, char *out, size_t cap) {
+    time_t t = (time_t)(ms / 1000);
+    struct tm tv;
+    out[0] = '\0';
+    if (ocs_localtime_r(&t, &tv)) strftime(out, cap, "%a %d %b %H:%M", &tv);
+}
+
+static void todo_hit_add(ocg_rectf r, int what, int task, uint64_t id, uint64_t cid, int done) {
+    if (g_n_todo_hits >= (int)(sizeof g_todo_hits / sizeof g_todo_hits[0])) return;
+    g_todo_hits[g_n_todo_hits++] = (ocg_todo_hit){ r, what, task, id, cid, done };
+}
+
+static void draw_check(ocg_gfx *rt, ocg_rectf b, int on) {
+    if (on) ocg_draw_fill_round(rt, b, OCG_UIS(4.0f), OCG_COL_ACCENT);
+    ocg_draw_stroke_round(rt, b, OCG_UIS(4.0f), on ? OCG_COL_ACCENT : OCG_COL_MUTED, 1.4f);
+    if (on) {
+        ocg_gfx_line(rt, b.left + OCG_UIS(4), b.top + OCG_UIS(9), b.left + OCG_UIS(8), b.top + OCG_UIS(13), 1.8f, OCG_COL_ON_ACCENT, 1.0f);
+        ocg_gfx_line(rt, b.left + OCG_UIS(8), b.top + OCG_UIS(13), b.right - OCG_UIS(4), b.top + OCG_UIS(5), 1.8f, OCG_COL_ON_ACCENT, 1.0f);
+    }
+}
+
+static float row_button(ocg_gfx *rt, float right, float y, const char *label, int lit) {
+    float w = ocg_draw_text_width(label, ocg_draw_meta()) + 24;
+    ocg_rectf r = ocg_draw_rf(right - w, y + 14, right, y + 38);
+    ocg_draw_stroke_round(rt, r, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_meta()->align = ST_ALIGN_CENTER;
+    ocg_draw_text(rt, label, ocg_draw_meta(), r, lit ? OCG_COL_TEXT : OCG_COL_MUTED);
+    ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    return w;
+}
+
 void ocg_thread_draw_later(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
-    char title[96] = "Later";
+    char title[96] = "To-do";
     if (g_later_chan) {
         const oca_channel *c = oca_model_channel((oca_model *)m, g_later_chan);
         if (c && c->kind == OCW_CHANNEL_KIND_DM) {
@@ -424,105 +477,157 @@ void ocg_thread_draw_later(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             snprintf(title, sizeof title, "Saved in #%s", (c && c->name[0]) ? c->name : "channel");
         }
     }
-    ocg_rectf body = ocg_msgtext_view_header(rt, reg, title, "Messages you saved. Only you can see this.");
+    ocg_rectf body = ocg_msgtext_view_header(rt, reg, title, "Saved messages and your own to-dos. Only you can see this.");
     ocg_activity_n_listrows_set(0);
-    /* My reminders, for me and for others (REQ-283), above what I saved. */
-    if (!g_later_chan) body.top = ocg_reminders_draw_section(rt, m, body.left, body.right, body.top);
-    if (m->saved_loading) { ocg_draw_overlay_empty(rt, body, "Loading\u2026"); return; }
-    if (m->n_saved == 0) {
-        ocg_draw_overlay_empty(rt, body, "Nothing saved. Use \u22EF \u2192 Save for later on any message.");
-        return;
-    }
-    /* Scrolling via the shared overlay offset — the same helper the audit,
-     * webhook, reaction, notify and shortcut panes use. A private offset here would
-     * have been a sixth copy of a solved problem. */
-    float rowh = OCG_UIS(56.0f);
-    int shown_total = 0;
-    for (size_t i = 0; i < m->n_saved; i++)
-        if (!g_later_chan || m->saved[i].channel_id == g_later_chan) shown_total++;
-    if (shown_total == 0) {
-        ocg_draw_overlay_empty(rt, body, "Nothing saved in this conversation.");
-        return;
-    }
-    ocg_draw_ovl_use(OCG_OVL_LATER);
-    float y = ocg_draw_ovl_begin(rt, body, (float)shown_total * rowh + 16);
     g_n_remhits = 0;
+    g_n_todo_hits = 0;
+    g_todo_new_btn = ocg_draw_rf(0, 0, 0, 0);
+    if (m->saved_loading) { ocg_draw_overlay_empty(rt, body, "Loading\u2026"); return; }
+    /* New to-do, above the lists; not in a conversation's saved view. */
+    if (!g_later_chan) {
+        const char *nl = "New to-do";
+        float w = ocg_draw_text_width(nl, ocg_draw_ui()) + 32;
+        g_todo_new_btn = ocg_draw_rf(body.left + 24, body.top + 12, body.left + 24 + w, body.top + 42);
+        int hot = ocg_draw_in_rect(g_todo_new_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+        ocg_draw_fill_round(rt, g_todo_new_btn, OCG_R_CONTROL, hot ? OCG_COL_ACCENT_DIM : OCG_COL_ACCENT);
+        ocg_draw_ui()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, nl, ocg_draw_ui(), ocg_draw_rf(g_todo_new_btn.left, g_todo_new_btn.top + 1, g_todo_new_btn.right, g_todo_new_btn.bottom), OCG_COL_ON_ACCENT);
+        ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        ocg_draw_control("todo.new", nl, g_todo_new_btn);
+        body.top += 52;
+    }
+    /* My reminders, for me and for others (REQ-283), above the lists. */
+    if (!g_later_chan) body.top = ocg_reminders_draw_section(rt, m, body.left, body.right, body.top);
+    /* The rows: saved messages (in this conversation, when one is chosen) and,
+     * in the whole view, my to-dos; open, then done. */
+    static todo_row open_rows[OCW_MAX_SAVED + OCW_TODO_OPEN_MAX + 200], done_rows[OCW_MAX_SAVED + OCW_TODO_OPEN_MAX + 200];
+    size_t n_open = 0, n_done = 0;
     for (size_t i = 0; i < m->n_saved; i++) {
         const oca_saved_view *sv = &m->saved[i];
         if (g_later_chan && sv->channel_id != g_later_chan) continue;
-        if (y + rowh < body.top) { y += rowh; continue; }     /* above the view */
-        if (y > body.bottom) break;
-        ocg_rectf row = ocg_draw_rf(body.left + 12, y, body.right - 12, y + 52);
-        if (ocg_activity_listrow_hover() == sv->message_id) ocg_draw_fill_round(rt, row, OCG_R_CONTROL, OCG_COL_HOVER);
-        ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(row.left + 12, y + 8, row.left + 32, y + 28),
-                    OCG_COL_MUTED);
-
-        const char *who = oca_model_user_name((oca_model *)m, sv->author_id);
-        const oca_channel *ch = oca_model_channel((oca_model *)m, sv->channel_id);
-        char head[220], when[24];
-        ocg_ui_rel_time(sv->saved_at, when, sizeof when);
-        snprintf(head, sizeof head, "%s%s%s \u00B7 saved %s",
-                 (who && who[0]) ? who : "someone",
-                 (ch && ch->name && ch->name[0]) ? " in #" : "",
-                 (ch && ch->name && ch->name[0]) ? ch->name : "", when);
-        ocg_draw_text(rt, head, ocg_draw_ui(), ocg_draw_rf(row.left + 40, y + 4, row.right - 110, y + 24), OCG_COL_TEXT);
-        char prev[200];
-        if (sv->body && sv->body[0])       oca_model_line(m, sv->author_id, NULL, sv->action, sv->body, prev, sizeof prev);
-        else if (sv->attach_name[0])       snprintf(prev, sizeof prev, "\U0001F4CE %s", sv->attach_name);
-        else                               prev[0] = '\0';
-        ocg_draw_text(rt, prev, ocg_draw_meta(), ocg_draw_rf(row.left + 40, y + 24, row.right - 110, y + 46),
-                  OCG_COL_FAINT);
-
-        ocg_rectf rm = ocg_draw_rf(row.right - 96, y + 14, row.right - 16, y + 38);
-        ocg_draw_stroke_round(rt, rm, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
-        ocg_draw_meta()->align = ST_ALIGN_CENTER;
-        ocg_draw_text(rt, "Remove", ocg_draw_meta(), rm, OCG_COL_MUTED);
-        /* Its reminder (REQ-283): when, or the offer of one. */
-        char rlbl[48] = "Remind me";
-        if (sv->remind_at) {
-            time_t rt_s = (time_t)(sv->remind_at / 1000);
-            struct tm rtv;
-            if (ocs_localtime_r(&rt_s, &rtv)) strftime(rlbl, sizeof rlbl, "%a %H:%M", &rtv);
+        if (sv->done_at) done_rows[n_done++] = (todo_row){ 0, i, sv->done_at };
+        else             open_rows[n_open++] = (todo_row){ 0, i, sv->saved_at };
+    }
+    for (size_t i = 0; !g_later_chan && i < m->n_tasks; i++) {
+        const oca_task_view *t = &m->tasks[i];
+        if (t->done_at) done_rows[n_done++] = (todo_row){ 1, i, t->done_at };
+        else            open_rows[n_open++] = (todo_row){ 1, i, t->due_at ? (t->due_at | (1ull << 63)) : t->created_at };
+    }
+    qsort(open_rows, n_open, sizeof *open_rows, open_order);
+    qsort(done_rows, n_done, sizeof *done_rows, done_order);
+    if (!n_open && !n_done) {
+        ocg_draw_overlay_empty(rt, body, g_later_chan ? "Nothing saved in this conversation."
+                                                      : "Nothing to do. Save a message with \u22EF \u2192 Save for later, or add a to-do.");
+        return;
+    }
+    float rowh = OCG_UIS(56.0f), secth = OCG_UIS(30.0f);
+    ocg_draw_ovl_use(OCG_OVL_LATER);
+    float y = ocg_draw_ovl_begin(rt, body, (float)(n_open + n_done) * rowh + 2 * secth + 16);
+    for (int part = 0; part < 2; part++) {
+        todo_row *rows = part ? done_rows : open_rows;
+        size_t n = part ? n_done : n_open;
+        char sect[32];
+        snprintf(sect, sizeof sect, "%s \u00B7 %zu", part ? "DONE" : "OPEN", n);
+        if (y + secth >= body.top && y <= body.bottom)
+            ocg_draw_text(rt, sect, ocg_draw_meta(), ocg_draw_rf(body.left + 24, y + 8, body.right - 20, y + 26), OCG_COL_FAINT);
+        y += secth;
+        for (size_t k = 0; k < n; k++) {
+            if (y + rowh < body.top) { y += rowh; continue; }
+            if (y > body.bottom) break;
+            ocg_rectf row = ocg_draw_rf(body.left + 12, y, body.right - 12, y + 52);
+            ocg_rectf chk = ocg_draw_rf(row.left + 12, y + 10, row.left + 12 + OCG_UIS(18), y + 10 + OCG_UIS(18));
+            char aid[64], an[200];
+            if (!rows[k].task) {
+                const oca_saved_view *sv = &m->saved[rows[k].ix];
+                if (ocg_activity_listrow_hover() == sv->message_id) ocg_draw_fill_round(rt, row, OCG_R_CONTROL, OCG_COL_HOVER);
+                draw_check(rt, chk, sv->done_at != 0);
+                const char *who = oca_model_user_name((oca_model *)m, sv->author_id);
+                const oca_channel *ch = oca_model_channel((oca_model *)m, sv->channel_id);
+                char head[220], when[24];
+                ocg_ui_rel_time(sv->saved_at, when, sizeof when);
+                snprintf(head, sizeof head, "%s%s%s \u00B7 saved %s", (who && who[0]) ? who : "someone",
+                         (ch && ch->name && ch->name[0]) ? " in #" : "", (ch && ch->name && ch->name[0]) ? ch->name : "", when);
+                ocg_draw_text(rt, head, ocg_draw_ui(), ocg_draw_rf(row.left + 40, y + 4, row.right - 190, y + 24),
+                              sv->done_at ? OCG_COL_MUTED : OCG_COL_TEXT);
+                char prev[200];
+                if (sv->body && sv->body[0]) oca_model_line(m, sv->author_id, NULL, sv->action, sv->body, prev, sizeof prev);
+                else if (sv->attach_name[0]) snprintf(prev, sizeof prev, "\U0001F4CE %s", sv->attach_name);
+                else prev[0] = '\0';
+                ocg_draw_text(rt, prev, ocg_draw_meta(), ocg_draw_rf(row.left + 40, y + 24, row.right - 190, y + 46), OCG_COL_FAINT);
+                float rw0 = row_button(rt, row.right - 16, y, "Remove", 0);
+                ocg_rectf rm = ocg_draw_rf(row.right - 16 - rw0, y + 14, row.right - 16, y + 38);
+                /* Its reminder (REQ-283): when, or the offer of one. */
+                char rlbl[48] = "Remind me";
+                if (sv->remind_at) when_text(sv->remind_at, rlbl, sizeof rlbl);
+                float rw = ocg_draw_text_width(rlbl, ocg_draw_meta()) + 36;
+                ocg_rectf rr = ocg_draw_rf(rm.left - 8 - rw, y + 14, rm.left - 8, y + 38);
+                ocg_draw_stroke_round(rt, rr, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_lucide(rt, OCP_ICON_BELL, ocg_draw_rf(rr.left + 8, y + 19, rr.left + 22, y + 33), sv->remind_at ? OCG_COL_ACCENT : OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, rlbl, ocg_draw_meta(), ocg_draw_rf(rr.left + 18, rr.top, rr.right, rr.bottom), sv->remind_at ? OCG_COL_TEXT : OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                snprintf(aid, sizeof aid, "later.%llu", (unsigned long long)sv->message_id);
+                snprintf(an, sizeof an, "Saved message in %s%s: go to it", ch && ch->kind != OCW_CHANNEL_KIND_DM ? "#" : "",
+                         ch && ch->name ? ch->name : "a conversation");
+                ocg_draw_control(aid, an, row);
+                snprintf(aid, sizeof aid, "later.%llu.check", (unsigned long long)sv->message_id);
+                ocg_draw_control(aid, sv->done_at ? "Done: mark not done" : "Mark done", chk);
+                snprintf(aid, sizeof aid, "later.%llu.remind", (unsigned long long)sv->message_id);
+                snprintf(an, sizeof an, sv->remind_at ? "Reminder %s" : "%s", rlbl);
+                ocg_draw_control(aid, an, rr);
+                snprintf(aid, sizeof aid, "later.%llu.remove", (unsigned long long)sv->message_id);
+                ocg_draw_control(aid, "Remove from Later", rm);
+                todo_hit_add(chk, OCG_TODO_HIT_CHECK, 0, sv->message_id, sv->channel_id, sv->done_at != 0);
+                if (g_n_remhits < (int)(sizeof g_remhits / sizeof g_remhits[0]))
+                    g_remhits[g_n_remhits++] = (ocg_remhits){ rr, sv->message_id, sv->channel_id, sv->remind_at };
+                if (ocg_activity_n_listrows() < OCG_ACTIVITY_LISTROWS_MAX) {
+                    ocg_activity_listrows()[ocg_activity_n_listrows()].row = row;
+                    ocg_activity_listrows()[ocg_activity_n_listrows()].act = rm;
+                    ocg_activity_listrows()[ocg_activity_n_listrows()].mid = sv->message_id;
+                    ocg_activity_listrows()[ocg_activity_n_listrows()].cid = sv->channel_id;
+                    ocg_activity_n_listrows_set(ocg_activity_n_listrows() + 1);
+                }
+            } else {
+                const oca_task_view *t = &m->tasks[rows[k].ix];
+                draw_check(rt, chk, t->done_at != 0);
+                ocg_draw_text(rt, t->text, ocg_draw_ui(), ocg_draw_rf(row.left + 40, y + 4, row.right - 190, y + 24),
+                              t->done_at ? OCG_COL_MUTED : OCG_COL_TEXT);
+                char sub[160] = "", dt[40];
+                if (t->due_at) { when_text(t->due_at, dt, sizeof dt); snprintf(sub, sizeof sub, "Due %s", dt); }
+                if (t->remind_at) {
+                    when_text(t->remind_at, dt, sizeof dt);
+                    size_t at = strlen(sub);
+                    snprintf(sub + at, sizeof sub - at, "%sReminder %s", at ? " \u00B7 " : "", dt);
+                }
+                if (!sub[0]) snprintf(sub, sizeof sub, "To-do");
+                ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(row.left + 40, y + 24, row.right - 190, y + 46),
+                              t->due_at && !t->done_at && t->due_at < (uint64_t)ocs_clock_wall_ms() ? OCG_COL_DANGER : OCG_COL_FAINT);
+                float dw = row_button(rt, row.right - 16, y, "Delete", 0);
+                ocg_rectf del = ocg_draw_rf(row.right - 16 - dw, y + 14, row.right - 16, y + 38);
+                float ew = row_button(rt, del.left - 8, y, "Edit", 1);
+                ocg_rectf ed = ocg_draw_rf(del.left - 8 - ew, y + 14, del.left - 8, y + 38);
+                snprintf(aid, sizeof aid, "todo.%llu", (unsigned long long)t->id);
+                snprintf(an, sizeof an, "%s%s", t->text, t->done_at ? ", done" : "");
+                ocg_draw_control(aid, an, ocg_draw_rf(row.left + 40, y + 4, ed.left - 8, y + 46));
+                snprintf(aid, sizeof aid, "todo.%llu.check", (unsigned long long)t->id);
+                ocg_draw_control(aid, t->done_at ? "Done: mark not done" : "Mark done", chk);
+                snprintf(aid, sizeof aid, "todo.%llu.edit", (unsigned long long)t->id);
+                ocg_draw_control(aid, "Edit", ed);
+                snprintf(aid, sizeof aid, "todo.%llu.delete", (unsigned long long)t->id);
+                ocg_draw_control(aid, "Delete", del);
+                todo_hit_add(chk, OCG_TODO_HIT_CHECK, 1, t->id, 0, t->done_at != 0);
+                todo_hit_add(ed, OCG_TODO_HIT_EDIT, 1, t->id, 0, t->done_at != 0);
+                todo_hit_add(del, OCG_TODO_HIT_DELETE, 1, t->id, 0, t->done_at != 0);
+            }
+            y += rowh;
         }
-        float rw = ocg_draw_text_width(rlbl, ocg_draw_meta()) + 36;
-        ocg_rectf rr = ocg_draw_rf(rm.left - 8 - rw, y + 14, rm.left - 8, y + 38);
-        ocg_draw_stroke_round(rt, rr, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
-        ocg_draw_lucide(rt, OCP_ICON_BELL, ocg_draw_rf(rr.left + 8, y + 19, rr.left + 22, y + 33),
-                    sv->remind_at ? OCG_COL_ACCENT : OCG_COL_MUTED);
-        ocg_draw_text(rt, rlbl, ocg_draw_meta(), ocg_draw_rf(rr.left + 18, rr.top, rr.right, rr.bottom),
-                  sv->remind_at ? OCG_COL_TEXT : OCG_COL_MUTED);
-        ocg_draw_meta()->align = ST_ALIGN_LEFT;
-        {   /* The row, its reminder and Remove, as controls (REQ-290). */
-            char aid[64], an[160];
-            const oca_channel *lc = oca_model_channel((oca_model *)m, sv->channel_id);
-            snprintf(aid, sizeof aid, "later.%llu", (unsigned long long)sv->message_id);
-            snprintf(an, sizeof an, "Saved message in %s%s: go to it", lc && lc->kind != OCW_CHANNEL_KIND_DM ? "#" : "",
-                     lc && lc->name ? lc->name : "a conversation");
-            ocg_draw_control(aid, an, row);
-            snprintf(aid, sizeof aid, "later.%llu.remind", (unsigned long long)sv->message_id);
-            snprintf(an, sizeof an, sv->remind_at ? "Reminder %s" : "%s", rlbl);
-            ocg_draw_control(aid, an, rr);
-            snprintf(aid, sizeof aid, "later.%llu.remove", (unsigned long long)sv->message_id);
-            ocg_draw_control(aid, "Remove from Later", rm);
-        }
-        if (g_n_remhits < (int)(sizeof g_remhits / sizeof g_remhits[0])) {
-            g_remhits[g_n_remhits].r = rr;
-            g_remhits[g_n_remhits].mid = sv->message_id;
-            g_remhits[g_n_remhits].cid = sv->channel_id;
-            g_remhits[g_n_remhits++].at = sv->remind_at;
-        }
-
-        if (ocg_activity_n_listrows() < OCG_ACTIVITY_LISTROWS_MAX) {
-            ocg_activity_listrows()[ocg_activity_n_listrows()].row = row;
-            ocg_activity_listrows()[ocg_activity_n_listrows()].act = rm;
-            ocg_activity_listrows()[ocg_activity_n_listrows()].mid = sv->message_id;
-            ocg_activity_listrows()[ocg_activity_n_listrows()].cid = sv->channel_id;
-            ocg_activity_n_listrows_set(ocg_activity_n_listrows() + 1);
-        }
-        y += rowh;
     }
     ocg_draw_ovl_end(rt, body);
 }
+
+const ocg_todo_hit *ocg_thread_todo_hits(void) { return g_todo_hits; }
+int ocg_thread_n_todo_hits(void) { return g_n_todo_hits; }
+ocg_rectf ocg_thread_todo_new_btn(void) { return g_todo_new_btn; }
 
 void ocg_thread_draw_stub_view(ocg_gfx *rt, ocg_rectf reg,
                            const char *title, const char *sub) {

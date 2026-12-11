@@ -128,6 +128,10 @@ void ocd_nl_result_reminder_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_activity_entry ae = { OCW_ACT_REMINDER, r->message_id, r->channel_id, 0, r->server_time,
                              { NULL, 0 }, 0 };
+    if (r->todo_reminder) {   /* a to-do item's: its id and its text */
+        ae.kind = OCW_ACT_TODO; ae.channel_id = 0;
+        ae.text = ocw_slice_str(r->todo_text ? r->todo_text : "");
+    }
     if (ocw_encode_activity_entry(&w, OCW_PROTOCOL_VERSION, &ae) != OCW_OK) return;
     size_t len = w.len;
     for (conn *t = ocd_nl_user_head(r->user_id), *next; t; t = next) {

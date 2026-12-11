@@ -10,6 +10,8 @@
 /* A row's key: its message, or for a summary notice the notice marked by the
  * top bit, so the two kinds of id never meet in the selection or the hover. */
 #define OCG_ACT_NOTICE_BIT (1ull << 63)
+/* A row's key for a reminder on one of my to-dos (REQ-231): its id, marked. */
+#define OCG_ACT_TODO_BIT   (1ull << 62)
 
 typedef struct { ocg_rectf r; uint64_t cid; } ocg_browse_rows;
 

@@ -169,14 +169,17 @@ static void fill_replay_actions(sqlite3 *db, ocd_dbres *r) {
  * SAVED_UPDATED it turns into carries them rather than reading as none. */
 static void fill_replay_reminders(sqlite3 *db, ocd_dbres *r, uint64_t viewer) {
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT COALESCE(remind_at_ms,0) FROM saved_items WHERE user_id=?1 AND message_id=?2;",
+    if (sqlite3_prepare_v2(db, "SELECT COALESCE(remind_at_ms,0), COALESCE(done_at_ms,0) FROM saved_items WHERE user_id=?1 AND message_id=?2;",
                            -1, &st, NULL) != SQLITE_OK) return;
     for (size_t i = 0; i < r->n_replay; i++) {
         if (!r->replay[i].saved) continue;
         sqlite3_reset(st);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)viewer);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)r->replay[i].message_id);
-        if (sqlite3_step(st) == SQLITE_ROW) r->replay[i].remind_at = (uint64_t)sqlite3_column_int64(st, 0);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            r->replay[i].remind_at = (uint64_t)sqlite3_column_int64(st, 0);
+            r->replay[i].saved_done_at = (uint64_t)sqlite3_column_int64(st, 1);
+        }
     }
     sqlite3_finalize(st);
 }
@@ -284,6 +287,15 @@ ocd_dbres *ocd_dbw_process_save_item(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
         if (sqlite3_step(st) == SQLITE_ROW) r->saved_at = (uint64_t)sqlite3_column_int64(st, 0);
         sqlite3_finalize(st);
+    } else if (j->save_op == OCW_SAVE_DONE || j->save_op == OCW_SAVE_UNDONE) {
+        /* Checked off, or back (REQ-231): an item kept, its reminder with it,
+         * though a done one's does not fire. Only one that is saved. */
+        sqlite3_prepare_v2(db, "UPDATE saved_items SET done_at_ms=?3 WHERE user_id=?1 AND message_id=?2;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
+        if (j->save_op == OCW_SAVE_DONE) sqlite3_bind_int64(st, 3, (sqlite3_int64)now); else sqlite3_bind_null(st, 3);
+        sqlite3_step(st); sqlite3_finalize(st);
+        if (!sqlite3_changes(db)) { r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
     } else {
         sqlite3_prepare_v2(db, "DELETE FROM saved_items WHERE user_id=? AND message_id=?;",
                            -1, &st, NULL);
@@ -291,7 +303,118 @@ ocd_dbres *ocd_dbw_process_save_item(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
         sqlite3_step(st); sqlite3_finalize(st);
     }
+    if (j->save_op != OCW_SAVE_REMOVE) {
+        /* The item's whole state, as SAVED_UPDATED carries it. */
+        sqlite3_prepare_v2(db, "SELECT created_at_ms, COALESCE(remind_at_ms,0), COALESCE(done_at_ms,0) FROM saved_items "
+                               " WHERE user_id=? AND message_id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            r->saved_at = (uint64_t)sqlite3_column_int64(st, 0);
+            r->remind_at = (uint64_t)sqlite3_column_int64(st, 1);
+            r->saved_done_at = (uint64_t)sqlite3_column_int64(st, 2);
+        }
+        sqlite3_finalize(st);
+    }
     r->type = OCD_RES_SAVED_OK;
+    return r;
+}
+
+/* ---- to-do items (REQ-231) ---- */
+
+#define TODO_DONE_KEPT_MS (30ull * 24 * 60 * 60 * 1000)   /* done ones listed for 30 days */
+
+static void todo_row_load(sqlite3_stmt *st, ocd_todo_row *t) {
+    t->id = (uint64_t)sqlite3_column_int64(st, 0);
+    const unsigned char *tx = sqlite3_column_text(st, 1);
+    t->text = strdup(tx ? (const char *)tx : "");
+    t->due_ms = (uint64_t)sqlite3_column_int64(st, 2);
+    t->remind_at_ms = (uint64_t)sqlite3_column_int64(st, 3);
+    t->done_at_ms = (uint64_t)sqlite3_column_int64(st, 4);
+    t->created_at_ms = (uint64_t)sqlite3_column_int64(st, 5);
+}
+#define TODO_COLS "id, text, COALESCE(due_ms,0), COALESCE(remind_at_ms,0), COALESCE(done_at_ms,0), created_at_ms"
+
+/* A person's to-dos: every one open, and those done in the last 30 days. */
+void ocd_dbw_todos_of(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
+    sqlite3_stmt *st = NULL;
+    size_t cap = OCW_TODO_OPEN_MAX + 200, n = 0;
+    ocd_todo_row *arr = calloc(cap, sizeof *arr);
+    if (!arr) return;
+    if (sqlite3_prepare_v2(db, "SELECT " TODO_COLS " FROM todo_items WHERE user_id=?1 AND (done_at_ms IS NULL OR done_at_ms >= ?2) "
+                               " ORDER BY created_at_ms DESC, id DESC;", -1, &st, NULL) == SQLITE_OK) {
+        uint64_t now = dbw_now_ms();
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)(now > TODO_DONE_KEPT_MS ? now - TODO_DONE_KEPT_MS : 0));
+        while (n < cap && sqlite3_step(st) == SQLITE_ROW) todo_row_load(st, &arr[n++]);
+        sqlite3_finalize(st);
+    }
+    r->todos = arr; r->n_todos = n;
+}
+
+/* SET_TODO: add, edit, delete, done or not done one of the asker's own. */
+ocd_dbres *ocd_dbw_process_set_todo(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->user_id = j->user_id;
+    r->type = OCD_RES_LIST_ERR;
+    r->err_code = OCW_ERR_INVALID_MESSAGE;
+    uint64_t now = dbw_now_ms(), id = j->todo_id;
+    sqlite3_stmt *st = NULL;
+    int needs_text = j->todo_op == OCW_TODO_ADD || j->todo_op == OCW_TODO_EDIT;
+    size_t tl = j->body ? j->body_len : 0;
+    const char *text = (const char *)j->body;
+    if (needs_text && (tl == 0 || tl > OCW_TODO_TEXT_MAX)) return r;
+    if (j->todo_op == OCW_TODO_ADD) {
+        sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM todo_items WHERE user_id=? AND done_at_ms IS NULL;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        int open = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0;
+        sqlite3_finalize(st);
+        if (open >= (int)OCW_TODO_OPEN_MAX) { r->err_code = OCW_ERR_TODO_FULL; return r; }
+        sqlite3_prepare_v2(db, "INSERT INTO todo_items(user_id, text, due_ms, remind_at_ms, created_at_ms) "
+                               "VALUES(?1, ?2, NULLIF(?3,0), NULLIF(?4,0), ?5);", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_text(st, 2, text, (int)tl, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)j->todo_due_ms);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)j->remind_at_ms);
+        sqlite3_bind_int64(st, 5, (sqlite3_int64)now);
+        int ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+        if (!ok) { r->err_code = OCW_ERR_INTERNAL; return r; }
+        id = (uint64_t)sqlite3_last_insert_rowid(db);
+    } else {
+        /* Only one's own: anyone else's reads as not there. */
+        sqlite3_prepare_v2(db, "SELECT 1 FROM todo_items WHERE id=? AND user_id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        int mine = sqlite3_step(st) == SQLITE_ROW;
+        sqlite3_finalize(st);
+        if (!mine) { r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
+        const char *sql = j->todo_op == OCW_TODO_EDIT
+            ? "UPDATE todo_items SET text=?2, due_ms=NULLIF(?3,0), remind_at_ms=NULLIF(?4,0), "
+              " reminded_at_ms=CASE WHEN COALESCE(remind_at_ms,0)=?4 THEN reminded_at_ms ELSE NULL END WHERE id=?1;"
+            : j->todo_op == OCW_TODO_DONE   ? "UPDATE todo_items SET done_at_ms=?5 WHERE id=?1;"
+            : j->todo_op == OCW_TODO_UNDONE ? "UPDATE todo_items SET done_at_ms=NULL WHERE id=?1;"
+            : j->todo_op == OCW_TODO_DELETE ? "DELETE FROM todo_items WHERE id=?1;" : NULL;
+        if (!sql) return r;
+        sqlite3_prepare_v2(db, sql, -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        if (j->todo_op == OCW_TODO_EDIT) {
+            sqlite3_bind_text(st, 2, text, (int)tl, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->todo_due_ms);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)j->remind_at_ms);
+        }
+        if (j->todo_op == OCW_TODO_DONE) sqlite3_bind_int64(st, 5, (sqlite3_int64)now);
+        sqlite3_step(st); sqlite3_finalize(st);
+    }
+    r->type = OCD_RES_TODO_ITEM;
+    r->todo_item.id = id;
+    if (j->todo_op == OCW_TODO_DELETE) { r->todo_item.deleted = 1; r->todo_item.text = strdup(""); return r; }
+    sqlite3_prepare_v2(db, "SELECT " TODO_COLS " FROM todo_items WHERE id=?;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+    if (sqlite3_step(st) == SQLITE_ROW) todo_row_load(st, &r->todo_item);
+    sqlite3_finalize(st);
     return r;
 }
 
@@ -309,9 +432,11 @@ ocd_dbres *ocd_dbw_process_list_saved(sqlite3 *db, const ocd_job *j) {
         "SELECT s.message_id, m.channel_id, m.author_id, m.created_at_ms, s.created_at_ms, substr(m.body,1+COALESCE((SELECT ac.text_start FROM actions ac WHERE ac.message_id=m.id),0)), "
         "       (SELECT a.filename FROM attachments a WHERE a.message_id = m.id ORDER BY a.id LIMIT 1), "
         "       EXISTS(SELECT 1 FROM actions ac WHERE ac.message_id=m.id), "
-        "       COALESCE(s.remind_at_ms, 0) "
+        "       COALESCE(s.remind_at_ms, 0), COALESCE(s.done_at_ms, 0) "
         "  FROM saved_items s JOIN messages m ON m.id = s.message_id "
         " WHERE s.user_id=?1 AND m.deleted_at_ms IS NULL "
+        /* Done ones for 30 days (REQ-231), then they leave the list, kept. */
+        "   AND (s.done_at_ms IS NULL OR s.done_at_ms >= ?3) "
         /* Still gated on membership: leaving a channel should not keep leaking
          * its messages through your saved list. */
         "   AND EXISTS(SELECT 1 FROM channel_members cm "
@@ -319,6 +444,10 @@ ocd_dbres *ocd_dbw_process_list_saved(sqlite3 *db, const ocd_job *j) {
         " ORDER BY s.created_at_ms DESC LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
     sqlite3_bind_int(st, 2, (int)OCW_MAX_SAVED);
+    {
+        uint64_t now = dbw_now_ms();
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)(now > TODO_DONE_KEPT_MS ? now - TODO_DONE_KEPT_MS : 0));
+    }
 
     ocd_saved_row *arr = calloc(OCW_MAX_SAVED, sizeof *arr);
     size_t n = 0;
@@ -334,10 +463,12 @@ ocd_dbres *ocd_dbw_process_list_saved(sqlite3 *db, const ocd_job *j) {
         arr[n].attach_name = an ? strdup((const char *)an) : NULL;
         arr[n].action = (uint8_t)(sqlite3_column_int(st, 7) != 0);
         arr[n].remind_at = (uint64_t)sqlite3_column_int64(st, 8);
+        arr[n].done_at = (uint64_t)sqlite3_column_int64(st, 9);
         n++;
     }
     sqlite3_finalize(st);
     r->slist = arr; r->n_slist = n;
+    ocd_dbw_todos_of(db, j->user_id, r);   /* and their to-dos, with them (REQ-231) */
     return r;
 }
 
@@ -480,13 +611,20 @@ ocd_dbres *ocd_dbw_process_list_activity(sqlite3 *db, const ocd_job *j) {
         "   WHERE s.user_id = ?1 AND s.reminded_at_ms IS NOT NULL AND m.deleted_at_ms IS NULL "
         "     AND EXISTS(SELECT 1 FROM channel_members cm "
         "                 WHERE cm.channel_id = m.channel_id AND cm.user_id = ?1) "
+        "  UNION ALL "
+        /* --- reminders on my to-do items that fired (REQ-283): the item's id
+         * and text, at the moment it fired; gone with the item --- */
+        "  SELECT 6, t.id, 0, 0, t.reminded_at_ms, t.text, 0 "
+        "    FROM todo_items t WHERE t.user_id = ?1 AND t.reminded_at_ms IS NOT NULL "
         /* A person I muted mentions, reacts and replies to nobody's feed of mine;
          * my own reminders stay, whoever wrote the message they are on. */
-        /* What a block withheld from me -- a mention, a reply -- is not mine to see. */
-        ") act_all WHERE (kind = 5 OR actor_id NOT IN (SELECT mu.muted_id FROM muted_users mu WHERE mu.user_id = ?1)) "
-        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm "
+        /* What a block withheld from me -- a mention, a reply -- is not mine to see,
+         * nor what is below my history floor; a to-do item is no message,
+         * whatever its id. */
+        ") act_all WHERE (kind IN (5, 6) OR actor_id NOT IN (SELECT mu.muted_id FROM muted_users mu WHERE mu.user_id = ?1)) "
+        "  AND (kind = 6 OR (NOT EXISTS(SELECT 1 FROM withheld_messages wm "
         "                  WHERE wm.user_id = ?1 AND wm.message_id = act_all.message_id) "
-        "  AND" OCD_SQL_ABOVE_FLOOR("?1", "act_all.message_id")
+        "  AND" OCD_SQL_ABOVE_FLOOR("?1", "act_all.message_id") ")) "
         "  ORDER BY at DESC LIMIT ?3;";
 
     sqlite3_prepare_v2(db, SQL, -1, &st, NULL);

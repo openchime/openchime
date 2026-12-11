@@ -13762,6 +13762,147 @@ static void test_reminders(void) {
     cleanup_db(path);
 }
 
+/* To-do (REQ-231): a saved message checked off and back, its reminder not
+ * fired while done; only one that is saved; done ones listed for 30 days. */
+static void test_saved_done(void) {
+    const char *path = tdb("saved_done.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "sd-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "sd-bob", "pw", OCW_ROLE_MEMBER);
+    uint8_t idem[OCD_IDEM_LEN];
+    memset(idem, 0x71, sizeof idem);
+    uint64_t mid = send_msg(w, bob, idem, "review the deck");
+    memset(idem, 0x72, sizeof idem);
+    uint64_t other = send_msg(w, bob, idem, "not saved");
+    uint64_t now = held_now();
+    ocd_dbres_free(remind(w, alice, mid, now - 1));            /* saved, its reminder due */
+    ocd_dbres *r = save_item(w, alice, mid, OCW_SAVE_DONE);
+    CHECK(r && r->type == OCD_RES_SAVED_OK && r->save_op == OCW_SAVE_DONE && r->saved_done_at == now &&
+          r->remind_at == now - 1 && r->saved_at != 0);
+    ocd_dbres_free(r);
+    CHECK(fired_for(fire_reminders(w), alice, mid) == 0);      /* done: it does not fire */
+    r = list_saved(w, alice);
+    CHECK(r && r->n_slist == 1 && r->slist[0].done_at == now);
+    ocd_dbres_free(r);
+    r = save_item(w, alice, other, OCW_SAVE_DONE);              /* not saved: nothing to check off */
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    /* Done 31 days ago: kept, but no longer listed. */
+    clock_ahead(31ull * 24 * 3600 * 1000);
+    r = list_saved(w, alice);
+    CHECK(r && r->n_slist == 0);
+    ocd_dbres_free(r);
+    CHECK(raw_count(path, "SELECT COUNT(*) FROM saved_items WHERE done_at_ms IS NOT NULL;") == 1);
+    /* Not done again: listed, and its reminder fires once more when set. */
+    r = save_item(w, alice, mid, OCW_SAVE_UNDONE);
+    CHECK(r && r->type == OCD_RES_SAVED_OK && r->saved_done_at == 0);
+    ocd_dbres_free(r);
+    r = list_saved(w, alice);
+    CHECK(r && r->n_slist == 1 && r->slist[0].done_at == 0);
+    ocd_dbres_free(r);
+    clock_ahead(0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* To-do items (REQ-231, REQ-283): added, edited, done and not, deleted; told
+ * whole each time; another person's is not there to them; text from 1 to 500
+ * bytes; no more than 500 open; listed with saved items, done ones for 30
+ * days; a reminder fires once, not while done, into activity. */
+static ocd_dbres *todo_job(ocd_dbwriter *w, uint64_t uid, uint8_t op, uint64_t id, const char *text, uint64_t due, uint64_t remind) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_TODO, 71);
+    j->user_id = uid; j->todo_op = op; j->todo_id = id; j->todo_due_ms = due; j->remind_at_ms = remind;
+    if (text) { j->body_len = strlen(text); j->body = malloc(j->body_len + 1); memcpy(j->body, text, j->body_len + 1); }
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_todo_items(void) {
+    const char *path = tdb("todo_items.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "td-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "td-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t now = held_now(), day = 24ull * 3600 * 1000;
+    ocd_dbres *r = todo_job(w, alice, OCW_TODO_ADD, 0, "Send the report", now + day, now + 3600000);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && r->user_id == alice && r->todo_item.id != 0 &&
+          !strcmp(r->todo_item.text, "Send the report") && r->todo_item.due_ms == now + day &&
+          r->todo_item.remind_at_ms == now + 3600000 && r->todo_item.created_at_ms == now && !r->todo_item.deleted);
+    uint64_t id = r ? r->todo_item.id : 0;
+    ocd_dbres_free(r);
+    /* Edited: its text and due time; a reminder moved fires afresh. */
+    r = todo_job(w, alice, OCW_TODO_EDIT, id, "Send the Q3 report", now + 2 * day, now - 1);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && !strcmp(r->todo_item.text, "Send the Q3 report") && r->todo_item.due_ms == now + 2 * day);
+    ocd_dbres_free(r);
+    /* Its reminder fires once, into her activity with its text. */
+    r = fire_reminders(w);
+    int fired = 0;
+    for (ocd_dbres *t = r; t; t = t->next)
+        if (t->type == OCD_RES_REMINDER_DUE && t->todo_reminder && t->user_id == alice && t->message_id == id &&
+            t->todo_text && !strcmp(t->todo_text, "Send the Q3 report")) fired++;
+    ocd_dbres_free(r);
+    CHECK(fired == 1);
+    CHECK(fired_for(fire_reminders(w), alice, id) == 0);
+    CHECK(activity_has(w, alice, OCW_ACT_TODO, id) && !activity_has(w, bob, OCW_ACT_TODO, id));
+    /* Bob cannot touch it; empty and over-long text refused. */
+    r = todo_job(w, bob, OCW_TODO_DONE, id, NULL, 0, 0);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    r = todo_job(w, alice, OCW_TODO_ADD, 0, "", 0, 0);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+    ocd_dbres_free(r);
+    char longtext[OCW_TODO_TEXT_MAX + 2];
+    memset(longtext, 'x', sizeof longtext - 1); longtext[sizeof longtext - 1] = 0;
+    r = todo_job(w, alice, OCW_TODO_ADD, 0, longtext, 0, 0);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_INVALID_MESSAGE);
+    ocd_dbres_free(r);
+    /* Done; a reminder set on a done one does not fire. */
+    r = todo_job(w, alice, OCW_TODO_DONE, id, NULL, 0, 0);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && r->todo_item.done_at_ms == now);
+    ocd_dbres_free(r);
+    uint64_t id2 = 0;
+    r = todo_job(w, alice, OCW_TODO_ADD, 0, "Book the room", 0, now - 1);
+    id2 = r ? r->todo_item.id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(todo_job(w, alice, OCW_TODO_DONE, id2, NULL, 0, 0));
+    CHECK(fired_for(fire_reminders(w), alice, id2) == 0);
+    /* Listed with saved items; done ones for 30 days only. */
+    r = list_saved(w, alice);
+    CHECK(r && r->n_todos == 2);
+    ocd_dbres_free(r);
+    clock_ahead(31 * day);
+    ocd_dbres_free(todo_job(w, alice, OCW_TODO_UNDONE, id2, NULL, 0, 0));
+    r = list_saved(w, alice);
+    CHECK(r && r->n_todos == 1 && r->todos[0].id == id2 && r->todos[0].done_at_ms == 0);
+    ocd_dbres_free(r);
+    r = list_saved(w, bob);
+    CHECK(r && r->n_todos == 0);
+    ocd_dbres_free(r);
+    /* Deleted: told as gone, and gone. */
+    r = todo_job(w, alice, OCW_TODO_DELETE, id2, NULL, 0, 0);
+    CHECK(r && r->type == OCD_RES_TODO_ITEM && r->todo_item.id == id2 && r->todo_item.deleted);
+    ocd_dbres_free(r);
+    CHECK(raw_count(path, "SELECT COUNT(*) FROM todo_items;") == 1);
+    /* No more than 500 open. */
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[200];
+        snprintf(sql, sizeof sql, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<%u) "
+                 "INSERT INTO todo_items(user_id,text,created_at_ms) SELECT %llu,'x',1 FROM n;",
+                 OCW_TODO_OPEN_MAX, (unsigned long long)bob);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+        r = todo_job(w, bob, OCW_TODO_ADD, 0, "one more", 0, 0);
+        CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_TODO_FULL);
+        ocd_dbres_free(r);
+    }
+    clock_ahead(0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 /* Snippets (REQ-226): a finished text/plain upload marked one, with its title
  * and language; refused past 1 MiB, unfinished, someone else's, or not text;
  * found by title and by body on the first page of a search, only where it can
@@ -16484,6 +16625,8 @@ int run_dbwriter_tests(void) {
     test_find_at_time();
     test_move_message();
     test_reminders();
+    test_saved_done();
+    test_todo_items();
     test_snippets();
     test_audio_clip_media();
     test_custom_emoji();

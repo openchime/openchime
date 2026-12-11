@@ -815,6 +815,19 @@ void oca_client_move_message(oca_client *c, uint64_t message_id, uint64_t dest_c
     cmd->parent_id = dest_parent; cmd->op = leave_marker ? 1 : 0;
     oca_queue_push(&c->cmds, cmd);
 }
+void oca_client_saved_done(oca_client *c, uint64_t message_id, int done) {
+    oca_client_save_item(c, message_id, done ? OCW_SAVE_DONE : OCW_SAVE_UNDONE);
+}
+
+void oca_client_set_todo(oca_client *c, uint8_t op, uint64_t id, const char *text, uint64_t due_ms, uint64_t remind_ms) {
+    if (!c || (op != OCW_TODO_ADD && !id)) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_TODO);
+    if (!cmd) return;
+    cmd->op = op; cmd->message_id = id; cmd->server_time = due_ms; cmd->remind_at = remind_ms;
+    if (text) { cmd->body = strndup(text, OCW_TODO_TEXT_MAX); if (!cmd->body) { oca_cmd_free(cmd); return; } }
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_list_saved(oca_client *c) {
     if (!c) return;
     oca_model_saved_begin(&c->model);

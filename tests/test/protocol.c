@@ -1151,12 +1151,13 @@ static void test_action_frames(void) {
     }
     {
         ocw_saved_msg in = { 1001, 7, 42, 5, 6, ocw_slice_str("is away"), ocw_slice_str("a.txt"), 1,
-                            1746230400000ull };
+                            1746230400000ull, 1746240000000ull };
         ROUNDTRIP(ocw_encode_saved_msg(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SAVED_MSG, h, p);
         ocw_saved_msg out;
         CHECK(ocw_decode_saved_msg(&p, &out) == OCW_OK);
         CHECK(out.action == 1 && slice_eq_str(out.body, "is away") && slice_eq_str(out.attach_name, "a.txt"));
         CHECK(out.remind_at_ms == 1746230400000ull);   /* its reminder (REQ-283) */
+        CHECK(out.done_at_ms == 1746240000000ull);     /* checked off (REQ-231) */
     }
     {   /* A reminder asked for, and told to every device (REQ-283). */
         ocw_save_item in = { 1001, OCW_SAVE_ADD, 1746230400000ull };
@@ -1166,11 +1167,37 @@ static void test_action_frames(void) {
               out.op == OCW_SAVE_ADD && out.remind_at_ms == 1746230400000ull);
     }
     {
-        ocw_saved_updated in = { 1001, OCW_SAVE_ADD, 6, 1746230400000ull };
+        ocw_saved_updated in = { 1001, OCW_SAVE_DONE, 6, 1746230400000ull, 1746240000000ull };
         ROUNDTRIP(ocw_encode_saved_updated(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SAVED_UPDATED, h, p);
         ocw_saved_updated out;
-        CHECK(ocw_decode_saved_updated(&p, &out) == OCW_OK && out.message_id == 1001 &&
-              out.saved_at == 6 && out.remind_at_ms == 1746230400000ull);
+        CHECK(ocw_decode_saved_updated(&p, &out) == OCW_OK && out.message_id == 1001 && out.op == OCW_SAVE_DONE &&
+              out.saved_at == 6 && out.remind_at_ms == 1746230400000ull && out.done_at_ms == 1746240000000ull);
+    }
+    {   /* To-do items (REQ-231): SET_TODO, TODO_ITEM, TODOS; text past its cap refused. */
+        ocw_set_todo in = { OCW_TODO_ADD, 0, ocw_slice_str("Send the report"), 1746300000000ull, 1746290000000ull };
+        ROUNDTRIP(ocw_encode_set_todo(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_TODO, h, p);
+        ocw_set_todo out;
+        CHECK(ocw_decode_set_todo(&p, &out) == OCW_OK && out.op == OCW_TODO_ADD && out.id == 0 &&
+              slice_eq_str(out.text, "Send the report") && out.due_ms == 1746300000000ull && out.remind_at_ms == 1746290000000ull);
+    }
+    {
+        ocw_todo_item ti = { 77, ocw_slice_str("Send the report"), 1746300000000ull, 0, 1746310000000ull, 5, 0 };
+        ROUNDTRIP(ocw_encode_todo_item(&w, OCW_PROTOCOL_VERSION, &ti), OCW_MSG_TODO_ITEM, h, p);
+        ocw_todo_item to;
+        CHECK(ocw_decode_todo_item(&p, &to) == OCW_OK && to.id == 77 && slice_eq_str(to.text, "Send the report") &&
+              to.due_ms == 1746300000000ull && to.done_at_ms == 1746310000000ull && to.created_at_ms == 5 && !to.deleted);
+    }
+    {
+        ROUNDTRIP(ocw_encode_todos(&w, OCW_PROTOCOL_VERSION, 12), OCW_MSG_TODOS, h, p);
+        uint32_t cnt = 0;
+        CHECK(ocw_decode_todos(&p, &cnt) == OCW_OK && cnt == 12);
+    }
+    {
+        static char longtext[OCW_TODO_TEXT_MAX + 2];
+        memset(longtext, 'x', OCW_TODO_TEXT_MAX + 1); longtext[OCW_TODO_TEXT_MAX + 1] = 0;
+        ocw_set_todo big = { OCW_TODO_ADD, 0, ocw_slice_str(longtext), 0, 0 };
+        static uint8_t bb[1024]; ocw_wbuf bw; ocw_wbuf_init(&bw, bb, sizeof bb);
+        CHECK(ocw_encode_set_todo(&bw, OCW_PROTOCOL_VERSION, &big) != OCW_OK);
     }
     {
         ocw_activity_entry in = { 1, 1001, 7, 42, 5, ocw_slice_str("waves at @dana"), 1 };
@@ -1809,6 +1836,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 74);
     CHECK(OCW_PROTOCOL_VERSION >= 75);
     CHECK(OCW_PROTOCOL_VERSION >= 76);
+    CHECK(OCW_PROTOCOL_VERSION >= 77);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

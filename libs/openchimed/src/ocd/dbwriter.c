@@ -402,6 +402,10 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->plist);
     free(r->cmlist);
     for (size_t i = 0; i < r->n_slist; i++) { free(r->slist[i].body); free(r->slist[i].attach_name); }
+    for (size_t i = 0; i < r->n_todos; i++) free(r->todos[i].text);
+    free(r->todos);
+    free(r->todo_item.text);
+    free(r->todo_text);
     free(r->slist);
     for (size_t i = 0; i < r->n_alist; i++) free(r->alist[i].text);
     free(r->alist);
@@ -883,6 +887,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_CHANNEL_ADD_MANAGER)    return ocd_dbw_process_channel_manager(w->db, j, 1);
     if (j->type == OCD_JOB_CHANNEL_REMOVE_MANAGER) return ocd_dbw_process_channel_manager(w->db, j, 0);
     if (j->type == OCD_JOB_SAVE_ITEM)      return ocd_dbw_process_save_item(w->db, j);
+    if (j->type == OCD_JOB_SET_TODO)       return ocd_dbw_process_set_todo(w->db, j);
     if (j->type == OCD_JOB_SET_COLLAPSED)  return ocd_dbw_process_set_collapsed(w->db, j);
     if (j->type == OCD_JOB_FIND_AT_TIME)   return ocd_dbw_process_find_at_time(w->db, j);
     if (j->type == OCD_JOB_MOVE_MESSAGE)   return ocd_dbw_process_move_message(w->db, j);

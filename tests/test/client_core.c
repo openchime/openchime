@@ -6859,6 +6859,47 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* To-do (REQ-231): TODO_ITEM adds, replaces and removes the model's tasks; a
+ * saved item checked off on another device shows as done; a to-do's reminder
+ * come due is told once with its text; the calls' frames. */
+static void test_tasks_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_todo_item ti = { 7, ocw_slice_str("Send the report"), 1000, 0, 0, 5, 0 };
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    ti.id = 8; ti.text = ocw_slice_str("Book the room");
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    CHECK(m->n_tasks == 2 && m->tasks[0].id == 7 && !strcmp(m->tasks[0].text, "Send the report") && m->tasks[0].due_at == 1000);
+    ti.id = 7; ti.text = ocw_slice_str("Send the Q3 report"); ti.done_at_ms = 2000;      /* edited and done elsewhere */
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    CHECK(m->n_tasks == 2 && !strcmp(m->tasks[0].text, "Send the Q3 report") && m->tasks[0].done_at == 2000);
+    ti.id = 8; ti.deleted = 1;
+    FEED_STEP(s, ocw_encode_todo_item, &ti);
+    CHECK(m->n_tasks == 1 && m->tasks[0].id == 7);
+    /* A reminder on one, come due: told with its text. */
+    uint32_t seq = m->reminder_seq;
+    ocw_activity_entry ae = { OCW_ACT_TODO, 7, 0, 0, 3000, ocw_slice_str("Send the Q3 report"), 0 };
+    FEED_STEP(s, ocw_encode_activity_entry, &ae);
+    CHECK(m->reminder_seq == seq + 1 && m->reminder_todo == 7 && m->reminder_mid == 0 &&
+          !strcmp(m->reminder_todo_text, "Send the Q3 report"));
+    /* The calls: add, done, a saved message checked off. */
+    oca_client_set_todo(s->cl, OCW_TODO_ADD, 0, "Call the plumber", 4000, 3500);
+    oca_client_set_todo(s->cl, OCW_TODO_DONE, 7, NULL, 0, 0);
+    oca_client_saved_done(s->cl, 900, 1);
+    sc_step(s);
+    ocw_rbuf p; ocw_set_todo st; ocw_save_item si;
+    CHECK(sc_read(s, OCW_MSG_SET_TODO, &p) && ocw_decode_set_todo(&p, &st) == OCW_OK && st.op == OCW_TODO_ADD &&
+          st.id == 0 && slice_is(st.text, "Call the plumber") && st.due_ms == 4000 && st.remind_at_ms == 3500);
+    CHECK(sc_read(s, OCW_MSG_SET_TODO, &p) && ocw_decode_set_todo(&p, &st) == OCW_OK && st.op == OCW_TODO_DONE && st.id == 7);
+    CHECK(sc_read(s, OCW_MSG_SAVE_ITEM, &p) && ocw_decode_save_item(&p, &si) == OCW_OK && si.message_id == 900 && si.op == OCW_SAVE_DONE);
+    /* A listing starts afresh: the tasks go, and come back with it. */
+    oca_client_list_saved(s->cl);
+    CHECK(m->n_tasks == 0);
+    sc_stop(s);
+}
+
 /* HEAVY_QUEUED and USAGE's heavy work: a waiting render or export is kept on
  * the model, its sequence moving each time; USAGE's budget, what is held and
  * what waits per stream reach the Usage tab's view. */
@@ -9245,6 +9286,7 @@ int run_client_core_tests(void) {
     test_video_frames();
     test_audio_clip_frames();
     test_multi_file_frames();
+    test_tasks_model();
     test_heavy_queued_model();
     test_dm_conversion_model();
     test_may_post();

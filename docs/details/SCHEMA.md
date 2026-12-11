@@ -2891,3 +2891,27 @@ decline, a withdrawal, or the conversion itself, which in the same step makes
 the row in `channels` a private channel (`kind='channel'`, its name,
 `is_public=0`, `dm_key` NULL, `created_by` the proposer) and the proposer its
 first manager ([PROTOCOL.md](./PROTOCOL.md) §5.12).
+
+## 3cv. Migration 0109 — to-do (REQ-231, REQ-283)
+
+```sql
+ALTER TABLE saved_items ADD COLUMN done_at_ms INTEGER;
+CREATE TABLE todo_items (
+  id             INTEGER PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id),
+  text           TEXT NOT NULL,
+  due_ms         INTEGER,
+  remind_at_ms   INTEGER,
+  reminded_at_ms INTEGER,
+  done_at_ms     INTEGER,
+  created_at_ms  INTEGER NOT NULL
+);
+CREATE INDEX idx_todo_user ON todo_items(user_id, done_at_ms);
+CREATE INDEX idx_todo_remind ON todo_items(remind_at_ms) WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL;
+```
+
+A saved message checked off, and a person's own to-do items. *Written* by
+`SAVE_ITEM`'s ops done and not done, and by `SET_TODO`; *read* by `LIST_SAVED`,
+which lists done ones for 30 days, and by the reminder tick, which fires a
+reminder once (`reminded_at_ms`) and never one that is done. A to-do item's
+fired reminder is a row of `LIST_ACTIVITY` ([PROTOCOL.md](./PROTOCOL.md)).

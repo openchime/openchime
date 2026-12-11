@@ -1195,8 +1195,9 @@ where one exists.
   scanner: two copies of a notify rule will disagree, and the disagreement will
   be invisible — one side silently notifying where the other would not.
 - **REQ-283.** A user has been able to set a **reminder** — on a message ("remind
-  me about this" at a chosen time) and as a **due date on a saved item**
-  (REQ-231) — and has been notified when it came due, through the same notify
+  me about this" at a chosen time), as a **due date on a saved item** and on a
+  user's own to-do item (REQ-231) — and has been notified when it came due, unless
+  the item had been checked off, through the same notify
   path as everything else (REQ-281) and rendered by the same client surfaces
   (REQ-138/139). A reminder has been **private** to the user who set it, exactly
   as a saved item is, and has survived a client restart because it lives on the
@@ -2357,7 +2358,11 @@ keeps to its own share of the free space and gives it back under pressure
   has held at most 100, and pin state has survived a reconnect (ARCH-90).
 - **REQ-231.** A user has been able to **save (bookmark)** any message they can
   read into a private, personal list for later retrieval, visible only to them.
-  Leaving a channel has removed its messages from the list (ARCH-95).
+  Leaving a channel has removed its messages from the list (ARCH-95). The list
+  has been a **to-do list**: a saved message can be checked off as done and back,
+  and a user has kept **to-do items of their own** that are not messages (a text,
+  a due time, a reminder), no more than 500 open. Open items have been shown
+  first, those due soonest at the top; done ones for 30 days.
 - **REQ-232.** Every message has had a stable **permalink** — an addressable
   reference resolving to the message in its channel/thread — that a client could
   follow to **jump to that message** in context, loading surrounding history as

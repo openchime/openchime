@@ -1344,6 +1344,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                  * The conversation opens beside it, jumped to that message —
                  * fetch-around (ARCH-96) reaches it even years back. */
                 ocg_activity_act_selected_set(ocg_activity_listrows()[i].mid);
+                if (ocg_activity_listrows()[i].mid & OCG_ACT_TODO_BIT) {   /* a to-do's reminder: To-do */
+                    ocg_dispatch_view_go(hwnd, OCG_VIEW_LATER);
+                    return 1;
+                }
                 if (ocg_activity_listrows()[i].mid & OCG_ACT_NOTICE_BIT) {
                     /* A summary notice: opened beside its conversation. */
                     uint64_t id = ocg_activity_listrows()[i].mid & ~OCG_ACT_NOTICE_BIT;
@@ -1373,6 +1377,20 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 if (want != ocg_thread_later_chan()) { ocg_thread_later_chan_set(want); ocg_draw_ovl_scroll_set(0); }
                 return 1;
             }
+    /* To-do (REQ-231): New to-do, a checkbox, a to-do's Edit and Delete. */
+    if (ocg_ui_view() == OCG_VIEW_LATER) {
+        if (ocg_draw_in_rect(ocg_thread_todo_new_btn(), x, y)) { ocg_dispatch_todo_dialog(hwnd, 0); return 1; }
+        for (int i = 0; i < ocg_thread_n_todo_hits(); i++) {
+            const ocg_todo_hit *th = &ocg_thread_todo_hits()[i];
+            if (!ocg_draw_in_rect(th->r, x, y)) continue;
+            if (th->what == OCG_TODO_HIT_CHECK && !th->task) oca_client_saved_done(ocg_ui_client(), th->id, !th->done);
+            else if (th->what == OCG_TODO_HIT_CHECK)  oca_client_set_todo(ocg_ui_client(), th->done ? OCW_TODO_UNDONE : OCW_TODO_DONE, th->id, NULL, 0, 0);
+            else if (th->what == OCG_TODO_HIT_EDIT)   ocg_dispatch_todo_dialog(hwnd, th->id);
+            else if (th->what == OCG_TODO_HIT_DELETE) oca_client_set_todo(ocg_ui_client(), OCW_TODO_DELETE, th->id, NULL, 0, 0);
+            ocg_ui_invalidate();
+            return 1;
+        }
+    }
     /* A Later row's reminder: its menu (REQ-283). */
     if (ocg_ui_view() == OCG_VIEW_LATER && ocg_reminders_click(hwnd, x, y)) {   /* Later's Reminders (REQ-283) */
         if (ocg_ui_view() != OCG_VIEW_LATER) ocg_dispatch_view_go(hwnd, OCG_VIEW_LATER);   /* back to the list, after its form */
@@ -2655,8 +2673,10 @@ static int on_tick(ocg_window *hwnd) {
                 if (m->reminder_seq != rem_seen) {
                     rem_seen = m->reminder_seq;
                     const oca_channel *rc = oca_model_channel((oca_model *)m, m->reminder_channel);
-                    char note[160];
-                    if (rc && rc->kind != OCW_CHANNEL_KIND_DM && rc->name && rc->name[0])
+                    char note[OCW_TODO_TEXT_MAX + 40];
+                    if (m->reminder_todo)   /* one of my to-dos (REQ-231) */
+                        snprintf(note, sizeof note, "Reminder: %s", m->reminder_todo_text);
+                    else if (rc && rc->kind != OCW_CHANNEL_KIND_DM && rc->name && rc->name[0])
                         snprintf(note, sizeof note, "Reminder: a message you saved in #%s.", rc->name);
                     else
                         snprintf(note, sizeof note, "Reminder: a message you saved. It is in Activity.");

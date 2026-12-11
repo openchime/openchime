@@ -32,7 +32,8 @@ uint8_t ocg_activity_act_wire_filter(void) {
 }
 
 static uint64_t act_key(const oca_activity_view *a) {
-    return a->kind == OCW_ACT_SUMMARY ? (a->message_id | OCG_ACT_NOTICE_BIT) : a->message_id;
+    return a->kind == OCW_ACT_SUMMARY ? (a->message_id | OCG_ACT_NOTICE_BIT)
+         : a->kind == OCW_ACT_TODO    ? (a->message_id | OCG_ACT_TODO_BIT) : a->message_id;
 }
 
 static int act_passes(const oca_activity_view *a) {
@@ -93,6 +94,31 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
         if (a->at > m->activity_seen)
             ocg_draw_fill(rt, ocg_draw_rf(row.left, row.top + 6, row.left + 3, row.bottom - 6), OCG_COL_ACCENT);
 
+        if (a->kind == OCW_ACT_TODO) {
+            /* A reminder on one of my to-dos (REQ-231): the bell, and its text;
+             * clicking opens To-do. */
+            char when[24];
+            ocg_ui_rel_time(a->at, when, sizeof when);
+            ocg_draw_lucide(rt, OCP_ICON_BELL, ocg_draw_rf(row.left + 16, y + 10, row.left + 36, y + 30), OCG_COL_ACCENT);
+            ocg_draw_text(rt, "To-do reminder", ocg_draw_ui_b(), ocg_draw_rf(row.left + 46, y + 4, row.right - 56, y + 24), OCG_COL_TEXT);
+            ocg_draw_meta()->align = ST_ALIGN_RIGHT;
+            ocg_draw_text(rt, when, ocg_draw_meta(), ocg_draw_rf(row.left + 46, y + 6, row.right - 8, y + 24), OCG_COL_FAINT);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            ocg_draw_text(rt, a->text ? a->text : "", ocg_draw_meta_w(), ocg_draw_rf(row.left + 46, y + 26, row.right - 8, y + 72), OCG_COL_MUTED);
+            if (g_n_listrows < (int)(sizeof g_listrows / sizeof g_listrows[0])) {
+                g_listrows[g_n_listrows].row = row;
+                g_listrows[g_n_listrows].act = ocg_draw_rf(0, 0, 0, 0);
+                g_listrows[g_n_listrows].mid = a->message_id | OCG_ACT_TODO_BIT;
+                g_listrows[g_n_listrows].cid = 0;
+                g_n_listrows++;
+            }
+            char aid[48], an[OCW_TODO_TEXT_MAX + 40];
+            snprintf(aid, sizeof aid, "activity.item.%llu.%d", (unsigned long long)a->message_id, (int)a->kind);
+            snprintf(an, sizeof an, "To-do reminder: %s", a->text ? a->text : "");
+            ocg_draw_control(aid, an, row);
+            y += OCG_UIS(78);
+            continue;
+        }
         if (a->kind == OCW_ACT_SUMMARY) {
             /* A summary the reader asked for, made while they were away: the
              * sparkles, where, and which span; clicking opens it. */

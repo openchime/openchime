@@ -1625,6 +1625,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 oca_ev *e = oca_ev_new(OCA_EV_SAVED_UPDATED);
                 if (e) { e->message_id = su.message_id; e->op = su.op;
                          e->pinned_at = su.saved_at; e->remind_at = su.remind_at_ms;
+                         e->done_at = su.done_at_ms;
                          oca_queue_push(to_ui, e); }
             }
         } else if (hdr.msg_type == OCW_MSG_COLLAPSED_UPDATED) {
@@ -1642,6 +1643,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     e->author_id = sm.author_id;   e->server_time = sm.server_time;
                     e->pinned_at = sm.saved_at;
                     e->remind_at = sm.remind_at_ms;   /* REQ-283 */
+                    e->done_at = sm.done_at_ms;       /* REQ-231 */
                     e->action = sm.action;   /* REQ-058 */
                     size_t an = sm.attach_name.len < sizeof e->author_name - 1
                               ? sm.attach_name.len : sizeof e->author_name - 1;
@@ -1709,6 +1711,21 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 oca_ev *e = oca_ev_new(OCA_EV_DRAFTS_END);
                 if (e) { e->count = dl.count; oca_queue_push(to_ui, e); }
             }
+        } else if (hdr.msg_type == OCW_MSG_TODO_ITEM) {
+            ocw_todo_item ti;
+            if (ocw_decode_todo_item(&p, &ti) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_TODO_ITEM);
+                if (e) {
+                    e->message_id = ti.id; e->due_at = ti.due_ms; e->remind_at = ti.remind_at_ms;
+                    e->done_at = ti.done_at_ms; e->server_time = ti.created_at_ms; e->op = ti.deleted;
+                    e->body = malloc(ti.text.len + 1);
+                    if (e->body) { if (ti.text.len) memcpy(e->body, ti.text.ptr, ti.text.len); e->body[ti.text.len] = '\0'; }
+                    oca_queue_push(to_ui, e);
+                }
+            }
+        } else if (hdr.msg_type == OCW_MSG_TODOS) {
+            uint32_t cnt = 0;
+            (void)ocw_decode_todos(&p, &cnt);   /* the end of a listing: nothing more to do */
         } else if (hdr.msg_type == OCW_MSG_SAVED) {
             ocw_saved sv;
             if (ocw_decode_saved(&p, &sv) == OCW_OK) {
@@ -4662,6 +4679,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_save_item si = { c->message_id, c->op, c->op ? c->server_time : 0 };
             if (ocw_encode_save_item(&w, OCW_PROTOCOL_VERSION, &si) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_TODO) {
+            uint8_t buf[64 + OCW_TODO_TEXT_MAX]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_todo st = { c->op, c->message_id, ocw_slice_str(c->body ? c->body : ""), c->server_time, c->remind_at };
+            if (ocw_encode_set_todo(&w, OCW_PROTOCOL_VERSION, &st) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SET_COLLAPSED) {

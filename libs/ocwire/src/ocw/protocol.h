@@ -353,8 +353,13 @@
  *
  * 76: HEAVY_QUEUED (0x017C), a read-aloud render or an export waiting for the
  * daemon's memory; USAGE gains the heavy work's budget, what it holds and what
- * waits per stream, appended. */
-#define OCW_PROTOCOL_VERSION 76u
+ * waits per stream, appended.
+ *
+ * 77: To-do (REQ-231, REQ-283): SAVE_ITEM's ops done and not done;
+ * SAVED_UPDATED and SAVED_MSG gain `done_at_ms`, appended; SET_TODO, TODO_ITEM
+ * and TODOS (0x017D-0x017F), a person's free-standing to-do items; OCW_ACT_TODO,
+ * a to-do's reminder come due. */
+#define OCW_PROTOCOL_VERSION 77u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -899,6 +904,9 @@ typedef enum {
     OCW_MSG_WITHDRAW_DM_CONVERSION  = 0x017A, /* C->S {channel_id} */
     OCW_MSG_DM_CONVERSION           = 0x017B, /* S->C {channel_id, proposed_by (0 none), name, count, agreed...} */
     OCW_MSG_HEAVY_QUEUED            = 0x017C, /* S->C, a render or export waiting for memory */
+    OCW_MSG_SET_TODO                = 0x017D, /* C->S, add, edit, delete, done or not done one of my to-dos */
+    OCW_MSG_TODO_ITEM               = 0x017E, /* S->C, one of my to-dos (streamed, or one changed) */
+    OCW_MSG_TODOS                   = 0x017F, /* S->C, the end of my to-dos, and their number */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1220,6 +1228,8 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* Saved-item op (REQ-231) and activity kinds (REQ-139), ARCH-95. */
 #define OCW_SAVE_REMOVE 0u
 #define OCW_SAVE_ADD    1u
+#define OCW_SAVE_DONE   2u   /* a saved message checked off (its reminder kept, not fired) */
+#define OCW_SAVE_UNDONE 3u
 #define OCW_ACT_MENTION  0u   /* someone named me */
 #define OCW_ACT_REACTION 1u   /* someone reacted to something I wrote */
 #define OCW_ACT_REPLY    2u   /* someone replied in a thread I started */
@@ -1230,6 +1240,9 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* A reminder I set on a saved message, come due (REQ-283): message_id is the
  * message, created_at the moment it fired. Mine alone. */
 #define OCW_ACT_REMINDER 5u
+/* A reminder on one of my to-do items, come due: message_id is the item's id,
+ * channel_id 0, text its text. Mine alone. */
+#define OCW_ACT_TODO     6u
 #define OCW_MAX_SAVED    200u
 #define OCW_MAX_ACTIVITY 200u
 
@@ -1710,12 +1723,36 @@ typedef struct { uint64_t channel_id; uint8_t op; ocw_slice value; } ocw_update_
  * op ADD it is set (a reminder on an unsaved message saves it), and 0 clears
  * it; REMOVE takes the reminder with the item. */
 typedef struct { uint64_t message_id; uint8_t op; uint64_t remind_at_ms; } ocw_save_item;
-typedef struct { uint64_t message_id; uint8_t op; uint64_t saved_at; uint64_t remind_at_ms; } ocw_saved_updated;
+typedef struct { uint64_t message_id; uint8_t op; uint64_t saved_at; uint64_t remind_at_ms;
+                 uint64_t done_at_ms; } ocw_saved_updated;   /* done_at_ms 0: not done */
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id;
                  uint64_t server_time; uint64_t saved_at; ocw_slice body;
                  ocw_slice attach_name;
                  uint8_t action;   /* as ocw_pinned_msg's (REQ-058) */
-                 uint64_t remind_at_ms; } ocw_saved_msg;
+                 uint64_t remind_at_ms;
+                 uint64_t done_at_ms; } ocw_saved_msg;
+
+/* To-do items (REQ-231): a person's own, not a message. SET_TODO's `id` is 0 to
+ * add; `text` (1 to OCW_TODO_TEXT_MAX bytes) for add and edit; `due_ms` and
+ * `remind_at_ms` (0: none) for add and edit. Each change is told to all of the
+ * person's connections as TODO_ITEM (`deleted` 1 for one gone); at sign-in all
+ * open ones and those done in the last 30 days, then TODOS with their number. */
+#define OCW_TODO_ADD    1u
+#define OCW_TODO_EDIT   2u
+#define OCW_TODO_DELETE 3u
+#define OCW_TODO_DONE   4u
+#define OCW_TODO_UNDONE 5u
+#define OCW_TODO_TEXT_MAX  500u
+#define OCW_TODO_OPEN_MAX  500u
+typedef struct { uint8_t op; uint64_t id; ocw_slice text; uint64_t due_ms; uint64_t remind_at_ms; } ocw_set_todo;
+typedef struct { uint64_t id; ocw_slice text; uint64_t due_ms; uint64_t remind_at_ms; uint64_t done_at_ms;
+                 uint64_t created_at_ms; uint8_t deleted; } ocw_todo_item;
+ocw_result ocw_encode_set_todo(ocw_wbuf *w, uint16_t version, const ocw_set_todo *m);
+ocw_result ocw_decode_set_todo(ocw_rbuf *p, ocw_set_todo *m);
+ocw_result ocw_encode_todo_item(ocw_wbuf *w, uint16_t version, const ocw_todo_item *m);
+ocw_result ocw_decode_todo_item(ocw_rbuf *p, ocw_todo_item *m);
+ocw_result ocw_encode_todos(ocw_wbuf *w, uint16_t version, uint32_t count);
+ocw_result ocw_decode_todos(ocw_rbuf *p, uint32_t *count);
 typedef struct { uint32_t count; } ocw_saved;
 /* Collapsed messages: one person's, on every device of theirs. SET_COLLAPSED
  * folds a message away (on 1) or opens it (on 0); COLLAPSED_UPDATED says so to

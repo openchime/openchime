@@ -295,6 +295,14 @@ void oca_client_history_around(oca_client *c, uint64_t channel_id, uint64_t mess
 void oca_client_find_at_time(oca_client *c, uint64_t channel_id, uint64_t parent_id, uint64_t at_ms);
 
 void oca_client_save_item(oca_client *c, uint64_t message_id, uint8_t op);
+/* Check a saved message off, or back (REQ-231): it stays saved; every device is
+ * told (SAVED_UPDATED), and a done one's reminder does not fire. */
+void oca_client_saved_done(oca_client *c, uint64_t message_id, int done);
+/* My to-do items (REQ-231), not messages: add (`id` 0), edit, delete, done or
+ * not (`op` OCW_TODO_*); `text` for add and edit, 1 to OCW_TODO_TEXT_MAX bytes;
+ * `due_ms` and `remind_ms` 0 for none. The model's tasks follow when the
+ * daemon answers, on every device. */
+void oca_client_set_todo(oca_client *c, uint8_t op, uint64_t id, const char *text, uint64_t due_ms, uint64_t remind_ms);
 /* Remind me of a message at `at_ms` (REQ-283), saving it if it is not; 0
  * clears the reminder and leaves it saved. Every device of mine is told
  * (SAVED_UPDATED); when it comes due the model's reminder_seq moves on. */

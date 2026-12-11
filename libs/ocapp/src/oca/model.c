@@ -545,6 +545,7 @@ void oca_model_free(oca_model *m) {
     free(m->dfiles); m->dfiles = NULL; m->n_dfiles = 0;
     oct_rt_linkifiers_set(NULL, 0);
     lks_free(m);
+    free(m->tasks); m->tasks = NULL; m->n_tasks = m->cap_tasks = 0;
     free(m->rn_body); m->rn_body = NULL; m->rn_ready = 0;
     free(m->my_conns); m->my_conns = NULL; m->n_my_conns = 0;
     free(m->all_conns); m->all_conns = NULL; m->n_all_conns = 0;
@@ -1261,6 +1262,7 @@ void oca_model_close_saved(oca_model *m) {
 void oca_model_saved_begin(oca_model *m) {
     oca_model_close_saved(m);
     m->saved_open = 1; m->saved_loading = 1;
+    m->n_tasks = 0;            /* listed again with them, whole */
 }
 /* One thread from the server: a list entry and the follow/read push are the same
  * frame, so this both inserts and replaces (the shape draft_apply uses). */
@@ -2969,6 +2971,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         sv->author_id  = e->author_id;  sv->server_time = e->server_time;
         sv->saved_at   = e->pinned_at;
         sv->remind_at  = e->remind_at;   /* REQ-283 */
+        sv->done_at    = e->done_at;     /* REQ-231 */
         sv->body = e->body ? strdup(e->body) : NULL;
         sv->action = e->action;   /* REQ-058 */
         snprintf(sv->attach_name, sizeof sv->attach_name, "%s", e->author_name);
@@ -3168,17 +3171,53 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
                     m->n_saved--;
                     break;
                 }
-        /* A reminder set, changed or cleared (REQ-283) on any device. */
-        if (e->op == 1)
+        /* A reminder set, changed or cleared (REQ-283), or the item checked off
+         * or back (REQ-231), on any device. */
+        if (e->op != 0)
             for (size_t i = 0; i < m->n_saved; i++)
-                if (m->saved[i].message_id == e->message_id) { m->saved[i].remind_at = e->remind_at; break; }
+                if (m->saved[i].message_id == e->message_id) {
+                    m->saved[i].remind_at = e->remind_at;
+                    m->saved[i].done_at = e->done_at;
+                    break;
+                }
         break;
+    case OCA_EV_TODO_ITEM: {
+        /* One of my to-dos, listed or changed on any device: replaced, added, or gone. */
+        size_t at = m->n_tasks;
+        for (size_t i = 0; i < m->n_tasks; i++) if (m->tasks[i].id == e->message_id) { at = i; break; }
+        if (e->op) {
+            if (at < m->n_tasks) { memmove(&m->tasks[at], &m->tasks[at + 1], (m->n_tasks - at - 1) * sizeof *m->tasks); m->n_tasks--; }
+            break;
+        }
+        if (at == m->n_tasks) {
+            if (m->n_tasks == m->cap_tasks) {
+                size_t nc = m->cap_tasks ? m->cap_tasks * 2 : 16;
+                oca_task_view *g = realloc(m->tasks, nc * sizeof *g);
+                if (!g) break;
+                m->tasks = g; m->cap_tasks = nc;
+            }
+            m->n_tasks++;
+        }
+        oca_task_view *t = &m->tasks[at];
+        t->id = e->message_id; t->due_at = e->due_at; t->remind_at = e->remind_at;
+        t->done_at = e->done_at; t->created_at = e->server_time;
+        snprintf(t->text, sizeof t->text, "%s", e->body ? e->body : "");
+        break;
+    }
     case OCA_EV_ACTIVITY: {
         /* A reminder that comes due while connected arrives as one entry, not
          * as part of a list: the frontend is told, once (REQ-283). */
         if (e->status == OCW_ACT_REMINDER && !(m->activity_open && m->activity_loading)) {
             m->reminder_mid = e->message_id;
             m->reminder_channel = e->channel_id;
+            m->reminder_todo = 0;
+            m->reminder_seq++;
+            break;
+        }
+        if (e->status == OCW_ACT_TODO && !(m->activity_open && m->activity_loading)) {
+            m->reminder_mid = m->reminder_channel = 0;      /* a to-do's: its id and text */
+            m->reminder_todo = e->message_id;
+            snprintf(m->reminder_todo_text, sizeof m->reminder_todo_text, "%s", e->body ? e->body : "");
             m->reminder_seq++;
             break;
         }

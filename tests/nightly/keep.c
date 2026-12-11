@@ -609,8 +609,8 @@ static void test_pins_app(void) {
 /* later_app:
  * - Save for later says "Saved to Later." (Desktop)
  * - Saved messages show a band and a bookmark. (Desktop)
- * - Later reads "Messages you saved. Only you can see this.", per conversation or all. (Desktop)
- * - Empty: "Nothing saved. Use ⋯ → Save for later on any message." (Desktop)
+ * - Later reads "Saved messages and your own to-dos. Only you can see this.", per conversation or all. (Desktop)
+ * - Empty: "Nothing to do. Save a message with ⋯ → Save for later, or add a to-do." (Desktop)
  * - Rows show author, place, when saved, preview, Remove and the reminder ("Remind me" or its time). (Desktop)
  * - Later lists channels with saved items, newest first: "Channels appear here once you save something in them." (Desktop)
  * - Later filters by channel. (Desktop)
@@ -633,7 +633,8 @@ static void test_later_app(void) {
     if (c) {
         char nm[200], id[64];
         CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "Messages you saved. Only you can see this.") && ui_shows(c, "Nothing saved. Use \xE2\x8B\xAF \xE2\x86\x92 Save for later on any message.") &&
+        CHECK_SCREEN(c, ui_shows(c, "Saved messages and your own to-dos. Only you can see this.") &&
+                        ui_shows(c, "Nothing to do. Save a message with \xE2\x8B\xAF \xE2\x86\x92 Save for later, or add a to-do.") &&
                         ui_shows(c, "Channels appear here once you save something in them."));
         /* Saved from the menu: said; the band and bookmark. */
         CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0);
@@ -676,6 +677,69 @@ static void test_later_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items") == 0);
     }
     if (c) CHECK(ui_check(c, "keep", "later_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* todo_app:
+ * - To-do lists saved messages and your own to-dos together, open then done, each with a checkbox. (Desktop)
+ * - "New to-do" adds one, with a due day and a reminder to choose. (Desktop)
+ * - A to-do shows its due time and reminder; it can be edited or deleted. (Desktop)
+ * - Checked off, a saved message or a to-do moves to Done, kept there for 30 days; unchecked, it is open again. (Desktop)
+ */
+static void test_todo_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(chan_post(&r.bob, 1, "check the deck") == 0);
+    uint64_t m = newest_in(r.f.d, 1);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[200], id[64], tid[64];
+        /* A message saved; then To-do lists it, open. */
+        CHECK(open_conv(c, 1) == 0 && lands_soon(c, m, 40) && msg_menu(c, m) == 0 && ui_click_id(c, "menu.104") == 0 && synced_soon(c, 20));
+        CHECK(ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "later.%llu.check", (unsigned long long)m);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_shows(c, "To-do") && ui_shows(c, "OPEN \xC2\xB7 1") && ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Mark done") &&
+                        ui_tree_has(c, "todo.new", NULL, 0));
+        /* New to-do: "Send the report", due tomorrow. */
+        CHECK(ui_click_id(c, "todo.new") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "New to-do") && ui_tree_has(c, "modal.button.ok", NULL, 0));
+        /* Typed in the first field; Tab to Due, and the arrows to Tomorrow; Enter. */
+        CHECK(ui_text(c, "Send the report") == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_key(c, "Right", 0, 0) == 0 &&
+              ui_key(c, "Right", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "form.1.2", nm, sizeof nm) && strstr(nm, "selected"));
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        uint64_t t = 0;
+        for (int k = 0; k < 40 && !(t = (uint64_t)ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM todo_items WHERE text='Send the report' AND due_ms IS NOT NULL")); k++) ui_sync(c);
+        CHECK(t != 0);
+        snprintf(tid, sizeof tid, "todo.%llu", (unsigned long long)t);
+        for (int k = 0; k < 40 && !ui_tree_has(c, tid, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_tree_has(c, tid, nm, sizeof nm) && !strcmp(nm, "Send the report") && ui_shows(c, "Due ") && ui_shows(c, "OPEN \xC2\xB7 2"));
+        CHECK(ui_check(c, "keep", "todo_open", &UI_DEFAULT) == 0);
+        /* Both checked off: under Done. */
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items WHERE done_at_ms IS NOT NULL"); k++) ui_sync(c);
+        snprintf(tid, sizeof tid, "todo.%llu.check", (unsigned long long)t);
+        CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items WHERE done_at_ms IS NOT NULL"); k++) ui_sync(c);
+        for (int k = 0; k < 40 && !ui_shows(c, "DONE \xC2\xB7 2"); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_shows(c, "DONE \xC2\xB7 2") && ui_shows(c, "OPEN \xC2\xB7 0") && ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Done: mark not done"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM saved_items WHERE done_at_ms IS NOT NULL") == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items WHERE done_at_ms IS NOT NULL") == 1);
+        CHECK(ui_check(c, "keep", "todo_done", &UI_DEFAULT) == 0);
+        /* Unchecked: open again; deleted: gone. */
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_shows(c, "OPEN \xC2\xB7 1"); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_shows(c, "OPEN \xC2\xB7 1") && ui_shows(c, "DONE \xC2\xB7 1"));
+        snprintf(tid, sizeof tid, "todo.%llu.delete", (unsigned long long)t);
+        CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items"); k++) ui_sync(c);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items") == 0);
+        CHECK_SCREEN(c, !ui_shows(c, "Send the report") && ui_shows(c, "DONE \xC2\xB7 0"));
+    }
+    if (c) CHECK(ui_check(c, "keep", "todo_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -935,6 +999,7 @@ int run_keep_tests(void) {
     FLOW(drafts);
     FLOW(pins_app);
     FLOW(later_app);
+    FLOW(todo_app);
     FLOW(send_later_app);
     FLOW(drafts_app);
     FLOW(reminders_app);

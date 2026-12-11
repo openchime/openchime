@@ -342,6 +342,8 @@ enum {
                               level), count = how many moved */
     OCA_EV_SAVED_MSG,       /* one saved item (streamed) */
     OCA_EV_SAVED_END,       /* the saved list is complete: count */
+    OCA_EV_TODO_ITEM,       /* one to-do (REQ-231): message_id its id, body its text, due_at, remind_at, done_at,
+                             * server_time when made, op 1 when deleted */
     /* Drafts (REQ-223). One draft — a list entry AND the device-sync push, which
      * the model folds identically: channel_id, message_id = thread root,
      * server_time = updated_ms, body (empty means it is gone). END completes a
@@ -552,6 +554,8 @@ typedef struct {
     uint64_t parent_id;    /* THREAD_REPLY: the parent message this replies to */
     uint64_t to_channel;   /* MESSAGE_MOVED: the channel it went to */
     uint64_t remind_at;    /* SAVED_UPDATED, SAVED_MSG: the reminder (REQ-283), 0 for none */
+    uint64_t done_at;      /* SAVED_UPDATED, SAVED_MSG, TODO_ITEM: checked off (REQ-231), 0 not */
+    uint64_t due_at;       /* TODO_ITEM: its due time, 0 none */
     uint64_t server_time;
     uint8_t  status;       /* PRESENCE: online/away/offline; CHANNEL: joined flag */
     uint8_t  is_public;    /* CHANNEL: 1 public, 0 private/DM */
@@ -753,6 +757,7 @@ enum {
     OCA_CMD_UPDATE_CHANNEL, /* set topic / rename / archive / unarchive `channel_id`:
                               op = OCW_CHUP_*, body = the new topic or name (REQ-034/035/036) */
     OCA_CMD_SAVE_ITEM,      /* save/unsave `message_id`: op = add/remove (REQ-231) */
+    OCA_CMD_SET_TODO,       /* one of my to-dos: op OCW_TODO_*, message_id its id, body its text, server_time due, remind_at */
     OCA_CMD_SET_COLLAPSED,  /* fold `message_id` away for me (op 1) or open it (op 0) */
     OCA_CMD_FIND_AT_TIME,   /* the message at `server_time` (ms) in `channel_id`, in the thread
                               `message_id` or its main scroll (0) */
@@ -1069,6 +1074,7 @@ typedef struct {
 
     /* BOOKMARK (move): where to. */
     uint16_t bm_position;
+    uint64_t remind_at;            /* SET_TODO: the reminder, 0 none */
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

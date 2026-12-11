@@ -1607,3 +1607,46 @@ uint64_t ocg_dispatch_dmenu_cid(void) { return g_dmenu_cid; }
 void     ocg_dispatch_dmenu_cid_set(uint64_t cid) { g_dmenu_cid = cid; }
 uint64_t ocg_dispatch_dmenu_root(void) { return g_dmenu_root; }
 void     ocg_dispatch_dmenu_root_set(uint64_t root) { g_dmenu_root = root; }
+
+/* A day `days` from today's, at `hour`:00 local time, in ms. */
+static uint64_t local_day_at(int days, int hour) {
+    time_t now = (time_t)(ocs_clock_wall_ms() / 1000);
+    struct tm tv;
+    if (!ocs_localtime_r(&now, &tv)) return 0;
+    tv.tm_mday += days; tv.tm_hour = hour; tv.tm_min = 0; tv.tm_sec = 0; tv.tm_isdst = -1;
+    time_t t = mktime(&tv);
+    return t > 0 ? (uint64_t)t * 1000 : 0;
+}
+
+void ocg_dispatch_todo_dialog(ocg_window *hwnd, uint64_t id) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_ui_client()) return;
+    const oca_task_view *t = NULL;
+    for (size_t i = 0; id && i < m->n_tasks; i++) if (m->tasks[i].id == id) t = &m->tasks[i];
+    if (id && !t) return;
+    /* Due at 17:00 of the day; reminded at 9:00 of the due day (of tomorrow
+     * with none), or in an hour. An edit offers to keep what it has. */
+    ocg_text_field f[3] = {
+        { OCG_FF_TEXT, "To-do", "", "" },
+        { OCG_FF_CHOICE, "Due", t ? "As it is|None|Today|Tomorrow|Next Monday" : "None|Today|Tomorrow|Next Monday", "0" },
+        { OCG_FF_CHOICE, "Remind me", t ? "As it is|None|At 9:00 on the due day|In an hour" : "None|At 9:00 on the due day|In an hour", "0" },
+    };
+    if (t) snprintf(f[0].value, sizeof f[0].value, "%s", t->text);
+    if (!ocg_modal_form_dialog(hwnd, t ? "Edit to-do" : "New to-do", f, 3) || !f[0].value[0]) return;
+    int dc = atoi(f[1].value) - (t ? 1 : 0), rc = atoi(f[2].value) - (t ? 1 : 0);
+    uint64_t due = t ? t->due_at : 0, remind = t ? t->remind_at : 0;
+    if (dc >= 0) {
+        time_t now = (time_t)(ocs_clock_wall_ms() / 1000);
+        struct tm tv;
+        int to_monday = ocs_localtime_r(&now, &tv) ? (8 - tv.tm_wday) % 7 : 7;
+        if (!to_monday) to_monday = 7;
+        due = dc == 0 ? 0 : local_day_at(dc == 1 ? 0 : dc == 2 ? 1 : to_monday, 17);
+    }
+    if (rc >= 0) {
+        if (rc == 0) remind = 0;
+        else if (rc == 2) remind = ocs_clock_wall_ms() + 3600000ull;
+        else if (due) remind = due - 8ull * 3600000ull;                /* 9:00 on the day it is due at 17:00 */
+        else remind = local_day_at(1, 9);
+    }
+    oca_client_set_todo(ocg_ui_client(), t ? OCW_TODO_EDIT : OCW_TODO_ADD, id, f[0].value, due, remind);
+}

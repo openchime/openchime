@@ -465,7 +465,15 @@ typedef struct {
     char     attach_name[128];
     uint8_t  action;               /* body is an action's text (REQ-058) */
     uint64_t remind_at;            /* its reminder (REQ-283), 0 for none */
+    uint64_t done_at;              /* checked off (REQ-231), 0 not */
 } oca_saved_view;
+
+/* One of my to-do items (REQ-231): not a message, and not one of a message's
+ * to-do lists (oca_todo_view): a task of my own. */
+typedef struct {
+    uint64_t id, due_at, remind_at, done_at, created_at;
+    char     text[OCW_TODO_TEXT_MAX + 1];
+} oca_task_view;
 
 /* One draft (REQ-223, ARCH-101). Keyed by the conversation, not by time: there
  * is exactly one per (channel, thread root), which is why a write replaces
@@ -654,6 +662,14 @@ typedef struct {
      * (oca_msg.remind_at) and saved row; oca_model_reminder finds one. */
     uint32_t  reminder_seq;
     uint64_t  reminder_mid, reminder_channel;
+    /* A reminder on one of my to-do items, come due: it and its text; the
+     * same sequence moves (reminder_mid 0 then). */
+    uint64_t  reminder_todo;
+    char      reminder_todo_text[OCW_TODO_TEXT_MAX + 1];
+    /* My to-do items (REQ-231), listed with saved items and kept up to date
+     * by every change on any device: open ones and those done in 30 days. */
+    oca_task_view *tasks;
+    size_t    n_tasks, cap_tasks;
     oca_reactor_row *reactors;
     size_t    n_reactors, cap_reactors;
     /* The open "who voted" view (REQ-225), on the who-reacted pattern: the

@@ -2267,6 +2267,24 @@ static const char MIGRATION_0108[] =
     "  PRIMARY KEY (channel_id, user_id)"
     ");";
 
+static const char MIGRATION_0109[] =
+    /* To-do (REQ-231, REQ-283): a saved message can be checked off, and a
+     * person keeps to-do items of their own that are not messages, each with a
+     * due time and a reminder that fires once, as a saved item's does. */
+    "ALTER TABLE saved_items ADD COLUMN done_at_ms INTEGER;"
+    "CREATE TABLE todo_items ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  user_id        INTEGER NOT NULL REFERENCES users(id),"
+    "  text           TEXT NOT NULL,"
+    "  due_ms         INTEGER,"
+    "  remind_at_ms   INTEGER,"
+    "  reminded_at_ms INTEGER,"
+    "  done_at_ms     INTEGER,"
+    "  created_at_ms  INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_todo_user ON todo_items(user_id, done_at_ms);"
+    "CREATE INDEX idx_todo_remind ON todo_items(remind_at_ms) WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2376,6 +2394,7 @@ const ocd_migration ocd_migrations[] = {
     { 106, MIGRATION_0106 },
     { 107, MIGRATION_0107 },
     { 108, MIGRATION_0108 },
+    { 109, MIGRATION_0109 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

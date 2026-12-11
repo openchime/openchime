@@ -112,6 +112,9 @@ void ocg_dispatch_menu_run_kind(ocg_window *hwnd, int kind, int cmd);
  * the palette's "Go to" entries with it, so a view hidden from the rail is
  * reached exactly as it would have been. Entering a report view fetches it. */
 void ocg_dispatch_view_go(ocg_window *hwnd, int act);
+/* A to-do of my own (REQ-231): a new one (`id` 0), or one edited: its text,
+ * when it is due and when to remind me, chosen in a dialog. */
+void ocg_dispatch_todo_dialog(ocg_window *hwnd, uint64_t id);
 /* Read the window's placement into the globals. Returns 1 if it changed.
  * Separate from saving because it runs on every move and resize event
  * (SDL_EVENT_WINDOW_MOVED, on_size), mid-drag included; the save waits for

@@ -497,7 +497,9 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
                     /* A form opened from Admin -- renaming an emoji, a group's
                      * details -- is about the list it was opened from, and
                      * leaves you on it, as a confirmation there does. */
-                    ocg_ui_view() == OCG_VIEW_ADMIN;
+                    ocg_ui_view() == OCG_VIEW_ADMIN ||
+                    /* And a to-do's, from To-do (REQ-231): about that list. */
+                    ocg_ui_view() == OCG_VIEW_LATER;
     int prev_view = ocg_ui_view();
     /* A modal covers the window; it is not about the profile beside it. Edit
      * profile is opened FROM your own card, and saving it should leave that card

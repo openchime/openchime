@@ -372,6 +372,8 @@ ocd_dbres *ocd_dbw_process_revoke_invite(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_revoke_session(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_rotate_webhook(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_save_item(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_set_todo(sqlite3 *db, const ocd_job *j);
+void       ocd_dbw_todos_of(sqlite3 *db, uint64_t uid, ocd_dbres *r);
 ocd_dbres *ocd_dbw_process_schedule(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_security(ocd_dbwriter *w, const ocd_job *j);

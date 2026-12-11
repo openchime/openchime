@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 76** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 77** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 77 added to-do: `SAVE_ITEM`'s ops done and not done, `done_at_ms` appended to
+> `SAVED_UPDATED` and `SAVED_MSG`, `SET_TODO`, `TODO_ITEM` and `TODOS`, and the
+> activity kind `OCW_ACT_TODO` (REQ-231, REQ-283). Version
 > 76 added `HEAVY_QUEUED`, a read-aloud render or an export waiting for the
 > daemon's memory, and appended the heavy work's memory to `USAGE` (§5.14d). Version
 > 75 added the audio clip, `media_kind` `3`, with its length alone on an
@@ -1460,7 +1463,10 @@ Both are **per-user** surfaces, and neither fans out to anyone else.
 **`SAVE_ITEM` (client → server), msg_type `0x0062`** `{ message_id: u64, op: u8, remind_at_ms: u64 }`
 (`1` save, `0` unsave). You may save anything in a channel you are a member of
 (`NOT_A_MEMBER` otherwise, even for a public channel you can read; `FORBIDDEN`
-in an encrypted DM); a tombstone cannot be saved. Replies **`SAVED_UPDATED` (`0x0063`)** `{ message_id, op, saved_at, remind_at_ms: u64 }` **to
+in an encrypted DM); a tombstone cannot be saved. Op `2` checks a saved message
+off as done and `3` makes it not done again (protocol 77, REQ-231): it stays
+saved, its reminder kept but not fired while done; a message not saved is
+refused `UNKNOWN_MESSAGE`. Replies **`SAVED_UPDATED` (`0x0063`)** `{ message_id, op, saved_at, remind_at_ms: u64, done_at_ms: u64 }` **to
 each of the actor's connections and nobody else's** — a personal bookmark has no
 one else to announce it to, and their other devices show it. Saving twice
 reports the **original** `saved_at`, so a list ordered by when you saved does not
@@ -1486,6 +1492,24 @@ attachment's name, like a pin — a saved message is
 usually far outside loaded history — and, last, an `action` byte (REQ-058,
 §5.16l): `1` when the message is an action, its body then being the action text, then its reminder, `0` for none. Entries whose channel you have since left are
 omitted: leaving a channel must stop it leaking through your saved list.
+Each entry ends with `done_at_ms: u64`, `0` when not done; one done more than
+30 days ago is no longer listed, though it stays saved.
+
+**To-do items (REQ-231, protocol 77).** A person's own, not messages, private as
+saved items are. **`SET_TODO` (C → S, `0x017D`)** `{ op: u8, id: u64, text: str,
+due_ms: u64, remind_at_ms: u64 }`: op `1` adds one (`id` 0), `2` edits its text,
+due time and reminder, `3` deletes it, `4` checks it off and `5` makes it not done.
+`text` is 1 to 500 bytes (`INVALID_MESSAGE` otherwise); `due_ms` and
+`remind_at_ms` are `0` for none; no more than 500 may be open (`TODO_FULL`);
+another person's id reads as not there (`UNKNOWN_MESSAGE`). Each change is told
+to **every connection of the person** as **`TODO_ITEM` (S → C, `0x017E`)** `{ id:
+u64, text: str, due_ms: u64, remind_at_ms: u64, done_at_ms: u64, created_at_ms:
+u64, deleted: u8 }`, `deleted` 1 for one gone. `LIST_SAVED` is answered, after
+`SAVED`, with a `TODO_ITEM` for each open one and each done in the last 30 days,
+newest first, then **`TODOS` (S → C, `0x017F`)** `{ count: u32 }`. A to-do's
+reminder fires as a saved item's does, once and not while done: an
+`ACTIVITY_ENTRY` of kind `6` (`OCW_ACT_TODO`: `message_id` the item's id,
+`channel_id` 0, `text` its text), push, and a row in `LIST_ACTIVITY`.
 
 **`SET_COLLAPSED` (client → server), msg_type `0x0117`** `{ message_id: u64, on: u8 }`
 folds a message away for you (`1`), or opens it again (`0`). A message in a
@@ -4812,6 +4836,9 @@ none), and to everyone on a change.
 | `0x017A` | `WITHDRAW_DM_CONVERSION` | C → S | taken back by its proposer (§5.12) |
 | `0x017B` | `DM_CONVERSION` | S → C | the proposal waiting, or none (§5.12) |
 | `0x017C` | `HEAVY_QUEUED` | S → C | a render or export waiting for the daemon's memory (§5.14d) |
+| `0x017D` | `SET_TODO` | C → S | add, edit, delete, done or not done one of my to-dos |
+| `0x017E` | `TODO_ITEM` | S → C | one of my to-dos: listed, or changed on any device |
+| `0x017F` | `TODOS` | S → C | the end of my to-dos, and their number |
 
 ## 10. Connection state machine
 

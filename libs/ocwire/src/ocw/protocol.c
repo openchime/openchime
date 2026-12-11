@@ -1072,6 +1072,7 @@ ocw_result ocw_encode_saved_updated(ocw_wbuf *w, uint16_t version, const ocw_sav
     size_t off = frame_begin(w, version, OCW_MSG_SAVED_UPDATED);
     ocw_w_u64(w, m->message_id); ocw_w_u8(w, m->op); ocw_w_u64(w, m->saved_at);
     ocw_w_u64(w, m->remind_at_ms);
+    ocw_w_u64(w, m->done_at_ms);
     return frame_end(w, off);
 }
 ocw_result ocw_encode_list_saved(ocw_wbuf *w, uint16_t version) {
@@ -1085,6 +1086,26 @@ ocw_result ocw_encode_saved_msg(ocw_wbuf *w, uint16_t version, const ocw_saved_m
     ocw_w_str(w, m->body); ocw_w_str(w, m->attach_name);
     ocw_w_u8(w, m->action);
     ocw_w_u64(w, m->remind_at_ms);
+    ocw_w_u64(w, m->done_at_ms);
+    return frame_end(w, off);
+}
+ocw_result ocw_encode_set_todo(ocw_wbuf *w, uint16_t version, const ocw_set_todo *m) {
+    if (m->text.len > OCW_TODO_TEXT_MAX) return OCW_E_TOO_LARGE;
+    size_t off = frame_begin(w, version, OCW_MSG_SET_TODO);
+    ocw_w_u8(w, m->op); ocw_w_u64(w, m->id); ocw_w_str(w, m->text);
+    ocw_w_u64(w, m->due_ms); ocw_w_u64(w, m->remind_at_ms);
+    return frame_end(w, off);
+}
+ocw_result ocw_encode_todo_item(ocw_wbuf *w, uint16_t version, const ocw_todo_item *m) {
+    if (m->text.len > OCW_TODO_TEXT_MAX) return OCW_E_TOO_LARGE;
+    size_t off = frame_begin(w, version, OCW_MSG_TODO_ITEM);
+    ocw_w_u64(w, m->id); ocw_w_str(w, m->text); ocw_w_u64(w, m->due_ms); ocw_w_u64(w, m->remind_at_ms);
+    ocw_w_u64(w, m->done_at_ms); ocw_w_u64(w, m->created_at_ms); ocw_w_u8(w, m->deleted);
+    return frame_end(w, off);
+}
+ocw_result ocw_encode_todos(ocw_wbuf *w, uint16_t version, uint32_t count) {
+    size_t off = frame_begin(w, version, OCW_MSG_TODOS);
+    ocw_w_u32(w, count);
     return frame_end(w, off);
 }
 ocw_result ocw_encode_saved(ocw_wbuf *w, uint16_t version, const ocw_saved *m) {
@@ -4386,6 +4407,7 @@ ocw_result ocw_decode_save_item(ocw_rbuf *p, ocw_save_item *m) {
 ocw_result ocw_decode_saved_updated(ocw_rbuf *p, ocw_saved_updated *m) {
     m->message_id = ocw_r_u64(p); m->op = ocw_r_u8(p); m->saved_at = ocw_r_u64(p);
     m->remind_at_ms = ocw_r_u64(p);
+    m->done_at_ms = ocw_r_u64(p);
     return r_done(p);
 }
 ocw_result ocw_decode_saved_msg(ocw_rbuf *p, ocw_saved_msg *m) {
@@ -4394,6 +4416,23 @@ ocw_result ocw_decode_saved_msg(ocw_rbuf *p, ocw_saved_msg *m) {
     m->body = ocw_r_str(p); m->attach_name = ocw_r_str(p);
     m->action = ocw_r_u8(p);
     m->remind_at_ms = ocw_r_u64(p);
+    m->done_at_ms = ocw_r_u64(p);
+    return r_done(p);
+}
+ocw_result ocw_decode_set_todo(ocw_rbuf *p, ocw_set_todo *m) {
+    m->op = ocw_r_u8(p); m->id = ocw_r_u64(p); m->text = ocw_r_str(p);
+    m->due_ms = ocw_r_u64(p); m->remind_at_ms = ocw_r_u64(p);
+    if (m->text.len > OCW_TODO_TEXT_MAX) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+ocw_result ocw_decode_todo_item(ocw_rbuf *p, ocw_todo_item *m) {
+    m->id = ocw_r_u64(p); m->text = ocw_r_str(p); m->due_ms = ocw_r_u64(p); m->remind_at_ms = ocw_r_u64(p);
+    m->done_at_ms = ocw_r_u64(p); m->created_at_ms = ocw_r_u64(p); m->deleted = ocw_r_u8(p);
+    if (m->text.len > OCW_TODO_TEXT_MAX) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+ocw_result ocw_decode_todos(ocw_rbuf *p, uint32_t *count) {
+    *count = ocw_r_u32(p);
     return r_done(p);
 }
 ocw_result ocw_decode_saved(ocw_rbuf *p, ocw_saved *m) {

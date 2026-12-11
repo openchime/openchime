@@ -2146,8 +2146,8 @@ Each behaviour is marked with where it applies:
 - A saved row's reminder opens the reminder menu; its button unsaves; clicking it jumps to the message. *(Desktop)* — `keep/later_app`
 - Saved messages show a band and a bookmark. *(Desktop)* — `keep/later_app`
 - Save for later says "Saved to Later." *(Desktop)* — `keep/later_app`
-- Later reads "Messages you saved. Only you can see this.", per conversation or all. *(Desktop)* — `keep/later_app`
-- Empty: "Nothing saved. Use ⋯ → Save for later on any message." *(Desktop)* — `keep/later_app`
+- Later reads "Saved messages and your own to-dos. Only you can see this.", per conversation or all. *(Desktop)* — `keep/later_app`
+- Empty: "Nothing to do. Save a message with ⋯ → Save for later, or add a to-do." *(Desktop)* — `keep/later_app`
 - Rows show author, place, when saved, preview, Remove and the reminder ("Remind me" or its time). *(Desktop)* — `keep/later_app`
 - Later lists channels with saved items, newest first: "Channels appear here once you save something in them." *(Desktop)* — `keep/later_app`
 
@@ -2166,6 +2166,10 @@ Each behaviour is marked with where it applies:
 - Clearing says "Reminder cleared. The message stays saved."; a past time says "That is not a time to come…". *(Desktop)* — `keep/later_app`
 - A set reminder shows "REMINDER: <when>" and Clear reminder. *(Desktop)* — `keep/later_app`
 - Setting one says "Saved. You'll be reminded <when>." *(Desktop)* — `keep/later_app`
+- To-do lists saved messages and your own to-dos together, open then done, each with a checkbox. *(Desktop)* — `keep/todo_app`
+- "New to-do" adds one, with a due day and a reminder to choose. *(Desktop)* — `keep/todo_app`
+- A to-do shows its due time and reminder; it can be edited or deleted. *(Desktop)* — `keep/todo_app`
+- Checked off, a saved message or a to-do moves to Done, kept there for 30 days; unchecked, it is open again. *(Desktop)* — `keep/todo_app`
 - A saved message shows "⏰ Reminder for <when>". *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Remind me: In 20 minutes, In 1 hour, Tomorrow at 9:00, Next Monday at 9:00, At a time…, Clear reminder. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Typed times: "20m", "1h", "tomorrow", "monday", "14:30", "2026-05-03 14:30", "clear". *(Terminal)* — not tested: the terminal client is not in the nightly yet

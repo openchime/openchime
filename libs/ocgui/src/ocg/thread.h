@@ -39,6 +39,13 @@ ocg_rectf ocg_thread_thr_date_btn(void);
 ocg_rectf ocg_thread_thr_call_btn(void);   /* start a call from this thread (REQ-304) */
 ocg_rectf ocg_thread_thr_sum_btn(void);   /* Summarize thread, or empty */
 const ocg_remhits *ocg_thread_remhits(void);       /* ocg_thread_n_remhits() of them */
+/* The To-do view's rows (REQ-231): a checkbox, a to-do's Edit and Delete; for a
+ * saved message (task 0) `id` is the message and `cid` its conversation. */
+enum { OCG_TODO_HIT_CHECK = 1, OCG_TODO_HIT_EDIT, OCG_TODO_HIT_DELETE };
+typedef struct { ocg_rectf r; int what, task; uint64_t id, cid; int done; } ocg_todo_hit;
+const ocg_todo_hit *ocg_thread_todo_hits(void);    /* ocg_thread_n_todo_hits() of them */
+int ocg_thread_n_todo_hits(void);
+ocg_rectf ocg_thread_todo_new_btn(void);           /* "New to-do", or empty */
 int ocg_thread_n_remhits(void);
 int  ocg_thread_threads_unread(void);
 void ocg_thread_threads_unread_set(int on);

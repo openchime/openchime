@@ -336,6 +336,7 @@ ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
             "SELECT s.user_id, s.message_id, m.channel_id, s.created_at_ms, s.remind_at_ms "
             "  FROM saved_items s JOIN messages m ON m.id = s.message_id "
             " WHERE s.remind_at_ms IS NOT NULL AND s.reminded_at_ms IS NULL AND s.remind_at_ms <= ?1 "
+            "   AND s.done_at_ms IS NULL "                 /* checked off: it does not fire */
             "   AND m.deleted_at_ms IS NULL "
             "   AND EXISTS(SELECT 1 FROM channel_members cm "
             "               WHERE cm.channel_id = m.channel_id AND cm.user_id = s.user_id) "
@@ -355,7 +356,35 @@ ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
         }
         sqlite3_finalize(st);
     }
+    /* And to-do items' reminders (REQ-283), not done, as one each. */
+    if (sqlite3_prepare_v2(db,
+            "SELECT user_id, id, text, remind_at_ms FROM todo_items "
+            " WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL AND remind_at_ms <= ?1 AND done_at_ms IS NULL "
+            " ORDER BY remind_at_ms LIMIT 64;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)now);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            ocd_dbres *r = calloc(1, sizeof *r);
+            if (!r) break;
+            r->type = OCD_RES_REMINDER_DUE;
+            r->todo_reminder = 1;
+            r->user_id    = (uint64_t)sqlite3_column_int64(st, 0);
+            r->message_id = (uint64_t)sqlite3_column_int64(st, 1);
+            const unsigned char *tx = sqlite3_column_text(st, 2);
+            r->todo_text  = strdup(tx ? (const char *)tx : "");
+            r->remind_at  = (uint64_t)sqlite3_column_int64(st, 3);
+            r->server_time = now;
+            *tail = r; tail = &r->next;
+        }
+        sqlite3_finalize(st);
+    }
     for (ocd_dbres *r = head; r; r = r->next) {
+        if (r->todo_reminder) {
+            if (sqlite3_prepare_v2(db, "UPDATE todo_items SET reminded_at_ms=?2 WHERE id=?1;", -1, &st, NULL) != SQLITE_OK) break;
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)r->message_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)now);
+            sqlite3_step(st); sqlite3_finalize(st);
+            continue;
+        }
         if (sqlite3_prepare_v2(db, "UPDATE saved_items SET reminded_at_ms=?3 WHERE user_id=?1 AND message_id=?2;",
                                -1, &st, NULL) != SQLITE_OK) break;
         sqlite3_bind_int64(st, 1, (sqlite3_int64)r->user_id);
