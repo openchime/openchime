@@ -3345,6 +3345,7 @@ Each behaviour is marked with where it applies:
 - In a call view the composer sits in the Chat column. *(Desktop)* — `calls/call_view_app`
 - Opening a call or its page shows its chat beside it. *(Desktop)* — `calls/call_view_app`
 - The call view shows the conversation beside it when there is room. *(Desktop)* — `calls/call_view_app`
+- Two people in a call sit side by side; more fill a row before wrapping. *(Desktop)* — `calls/call_view_app`
 
 ### Call errors
 

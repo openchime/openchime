@@ -921,6 +921,11 @@ static void draw_call_card_body(ocg_gfx *rt, const oca_model *m, const occ_call_
     const char *nm = oca_model_user_name(m, uid);
     char name[80];
     snprintf(name, sizeof name, "%s%s", (nm && nm[0]) ? nm : "someone", me ? " (you)" : "");
+    {   /* The card, as a control (REQ-290): whose it is, and where. */
+        char aid[48];
+        snprintf(aid, sizeof aid, "call.card.%llu", (unsigned long long)uid);
+        ocg_draw_control(aid, name, card);
+    }
     if (draw_cam(rt, m, uid, card, big)) {
         /* The picture fills the card; the name and the volume sit on a band
          * across its foot, the ring goes round the card, the mute mark in its
@@ -1697,7 +1702,18 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             float cw = (stage_w - gap * (float)(c - 1)) / (float)c;
             float chh = (stage_h - gap * (float)(rows - 1)) / (float)rows;
             float w = cw < chh * 1.25f ? cw : chh * 1.25f;        /* five wide to four high */
-            if (w > best) { best = w; cols = c; }
+            /* Measured as drawn, capped; a tie goes to more columns, so two
+             * people sit side by side, not one above the other. */
+            if (w > OCG_UIS(420)) w = OCG_UIS(420);
+            if (w >= best) { best = w; cols = c; }
+        }
+        /* Two people face each other, left and right, as in a conversation,
+         * while each card can still be a fair size; stacked only on a stage
+         * too narrow for that. */
+        if (np == 2 && cols == 1) {
+            float cw = (stage_w - gap) / 2, w = cw < stage_h * 1.25f ? cw : stage_h * 1.25f;
+            if (w > OCG_UIS(420)) w = OCG_UIS(420);
+            if (w >= OCG_UIS(180)) { best = w; cols = 2; }
         }
         /* Two, below the usual floor, still fit side by side. */
         if (best > OCG_UIS(140) || (np == 2 && best > 0)) {

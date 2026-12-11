@@ -1252,6 +1252,7 @@ static void test_new_call_app(void) {
  * - In a call view the composer sits in the Chat column. (Desktop)
  * - Opening a call or its page shows its chat beside it. (Desktop)
  * - The call view shows the conversation beside it when there is room. (Desktop)
+ * - Two people in a call sit side by side; more fill a row before wrapping. (Desktop)
  * - Per-person volume moves in 25% steps. (Desktop)
  * - Per-person volume goes from 0 to 2x, remembered while the app runs, with a soft limiter. (All clients)
  * - Mute's tooltip says whether you are muted, with Ctrl+Shift+M. (Desktop)
@@ -1278,6 +1279,14 @@ static void test_call_view_app(void) {
         CHECK(ui_tree_has(c, "call.end", nm, sizeof nm) && ui_tree_has(c, "call.invite", NULL, 0) && ui_tree_has(c, "call.share", NULL, 0) &&
               ui_tree_has(c, "call.camera", NULL, 0) && ui_tree_has(c, "call.settings", NULL, 0) && !ui_tree_has(b, "call.end", NULL, 0));
         CHECK(ui_shows(c, "Ctrl+Shift+M mutes. Hold Ctrl+Shift+Space to talk while muted."));
+        {   /* Two people: side by side, not one above the other. */
+            char ca[48], cb[48];
+            int al, at, ar, ab, bl, bt, br, bb;
+            snprintf(ca, sizeof ca, "call.card.%llu", (unsigned long long)r.carol.id);
+            snprintf(cb, sizeof cb, "call.card.%llu", (unsigned long long)r.bob.id);
+            CHECK_SCREEN(c, item_rect(c, ca, &al, &at, &ar, &ab) && item_rect(c, cb, &bl, &bt, &br, &bb) &&
+                            at == bt && (bl >= ar || al >= br));
+        }
         CHECK(ui_check(c, "calls", "call_view", &UI_DEFAULT) == 0);                 /* the rings while the tone plays */
         /* Mute: said, announced; the hint. */
         free(ui_platform_clear(b));
