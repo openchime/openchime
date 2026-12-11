@@ -4254,6 +4254,8 @@ Each behaviour is marked with where it applies:
 - Errors while signed in show as failure toasts every time. *(Desktop)* — not asserted: Asserted wherever a failure is said (shell/sections_app "Starred is full (32).", summaries/notify_app).
 - A text file or snippet's menu offers "Summarize <name>" where summaries are on; its summary opens in the pane, titled with the file's name. *(Desktop)* — `summaries/file_app`
 - A text file of up to 1 MB can be summarized, from its text, the same way a conversation is; asked again, the stored summary answers. *(All clients)* — `summaries/file_app`
+- "Add to my daily recap" on a channel's menu puts it in the person's daily recap, which Preferences → Notifications → Per-conversation levels lists with its days and time; Edit sets them. *(Desktop)* — `summaries/daily_recap_app`
+- At the person's time on a chosen day, the daemon posts one "Daily recap" into their notes-to-self conversation, each chosen channel with something new by name and its summary. *(All clients)* — `summaries/daily_recap_app`
 - Toasts have an icon, an optional action like Undo or Retry, and ×. *(Desktop)* — `shell/dialogs_app`
 - Toasts stay clear of the composer and banners; with a dialog open they go bottom centre. *(Desktop)* — not asserted: Placement is the golden frames' (shell/toast, confirmation).
 - Hovering holds a toast; clicking it does nothing. *(Desktop)* — `shell/dialogs_app`

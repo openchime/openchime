@@ -1358,6 +1358,30 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_RECAP) {
+            ocw_recap rc;
+            if (ocw_decode_recap(&p, &rc) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_RECAP);
+                if (e) {
+                    e->recap_time = rc.time_min;
+                    e->recap_days = rc.days;
+                    e->tz_offset_min = rc.tz_offset_min;
+                    if (rc.count && (e->ids = calloc(rc.count, sizeof *e->ids)) != NULL) {
+                        for (uint8_t k = 0; k < rc.count; k++) e->ids[k] = rc.channels[k];
+                        e->n_ids = rc.count;
+                    }
+                    oca_queue_push(to_ui, e);
+                }
+                /* This machine's offset is not what the recap keeps (a move, a
+                 * change of the clocks): sent again, so it comes at the person's time. */
+                int off = ocs_utc_offset_min();
+                if (rc.count && off != rc.tz_offset_min && ctx && ctx->link) {
+                    rc.tz_offset_min = (int16_t)off;
+                    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+                    if (ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP_SET, &rc) == OCW_OK)
+                        (void)write_all(ctx->link, buf, w.len, ctx->stop);
+                }
+            }
         } else if (hdr.msg_type == OCW_MSG_SUMMARY_QUEUED) {
             ocw_summary_queued sq;
             if (ocw_decode_summary_queued(&p, &sq) == OCW_OK) {
@@ -4803,6 +4827,14 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_notify_pref sp = { c->channel_id, c->op };   /* op = level */
             if (ocw_encode_set_notify_pref(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_RECAP_SET) {
+            uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_recap rc; memset(&rc, 0, sizeof rc);
+            rc.time_min = c->recap_time; rc.days = c->recap_days; rc.tz_offset_min = c->tz_offset_min; rc.count = c->recap_n;
+            for (uint8_t i = 0; i < c->recap_n; i++) rc.channels[i] = c->recap_ch[i];
+            if (ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP_SET, &rc) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SET_SCHEDULE) {

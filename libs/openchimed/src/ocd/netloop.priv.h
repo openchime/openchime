@@ -968,6 +968,11 @@ int ocd_nl_frame_stt_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
 int ocd_nl_frame_stt_chunk(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_stt_end(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_summarize(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* The daily recap (REQ-310): netloop.summaries.c. */
+int  ocd_nl_frame_recap_set(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_recap(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_recap_queued(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_recap_signed_in(ocd_dbwriter *dbw, conn *c);
 int ocd_nl_frame_summary_detach(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_summary_open(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)

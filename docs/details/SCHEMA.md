@@ -2924,3 +2924,26 @@ ALTER TABLE summary_requests ADD COLUMN attachment_id INTEGER NOT NULL DEFAULT 0
 
 The file a request summarizes (`SUMMARIZE` scope 5), 0 for a conversation's
 span. Its summary is a `summary_nodes` row keyed `f:<attachment id>`.
+
+## 3cx. Migration 0111 — the daily recap (REQ-310)
+
+```sql
+CREATE TABLE recap_channels (user_id INTEGER NOT NULL REFERENCES users(id),
+                             channel_id INTEGER NOT NULL REFERENCES channels(id),
+                             PRIMARY KEY (user_id, channel_id));
+ALTER TABLE users ADD COLUMN recap_time_min INTEGER NOT NULL DEFAULT 480;
+ALTER TABLE users ADD COLUMN recap_days INTEGER NOT NULL DEFAULT 62;
+ALTER TABLE users ADD COLUMN recap_tz_min INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN recap_last_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE summary_requests ADD COLUMN recap_run INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE recap_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id),
+                         pending INTEGER NOT NULL, created_at_ms INTEGER NOT NULL);
+CREATE TABLE recap_parts (run_id INTEGER NOT NULL REFERENCES recap_runs(id), channel_id INTEGER NOT NULL,
+                          ok INTEGER NOT NULL, body TEXT, PRIMARY KEY (run_id, channel_id));
+```
+
+*Written* by `RECAP_SET` (the channels, the time, the days as bits from Sunday,
+the offset) and by the recap tick: `recap_last_ms` when a person's recap was due,
+a `recap_runs` row with the requests it queued (`summary_requests.recap_run`),
+each answer as a `recap_parts` row. *Cleared* when the run's last part is in and
+the recap posted ([SUMMARIES.md](./SUMMARIES.md) §7a).

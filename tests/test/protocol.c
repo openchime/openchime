@@ -1838,6 +1838,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 76);
     CHECK(OCW_PROTOCOL_VERSION >= 77);
     CHECK(OCW_PROTOCOL_VERSION >= 78);
+    CHECK(OCW_PROTOCOL_VERSION >= 79);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3240,6 +3241,32 @@ static void test_heavy_queued(void) {
     CHECK(ocw_decode_heavy_queued(&r, &out) == OCW_OK && out.kind == OCW_HEAVY_KIND_EXPORT && out.id == 0x1122334455667788ull);
 }
 
+/* RECAP_SET and RECAP: a daily recap round trips both ways, a negative offset
+ * included; too many channels, a time past the day or a day bit past Saturday
+ * refused. */
+static void test_recap_frames(void) {
+    uint8_t buf[512];
+    ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_recap in; memset(&in, 0, sizeof in);
+    in.time_min = 450; in.days = 0x3E; in.tz_offset_min = -300; in.count = 2; in.channels[0] = 11; in.channels[1] = 0x1122334455ull;
+    ocw_header h; ocw_rbuf r; ocw_recap out;
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP_SET, &in) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_RECAP_SET);
+    CHECK(ocw_decode_recap(&r, &out) == OCW_OK && out.time_min == 450 && out.days == 0x3E && out.tz_offset_min == -300 &&
+          out.count == 2 && out.channels[0] == 11 && out.channels[1] == 0x1122334455ull);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &in) == OCW_OK);
+    CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_RECAP);
+    ocw_recap bad = in;
+    bad.count = OCW_RECAP_MAX + 1;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &bad) != OCW_OK);
+    bad = in; bad.time_min = 1440;
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &bad) != OCW_OK);
+    bad = in; bad.days = 0x80;
+    CHECK(ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP, &bad) != OCW_OK);
+}
+
 /* SET_USER_MUTE and MUTED_USERS: one person muted or not, and the whole list
  * back, an empty one included; a list longer than the cap is refused. */
 static void test_user_mute_frames(void) {
@@ -4331,5 +4358,6 @@ int run_protocol_tests(void) {
     test_version_negotiation();
     test_heavy_queued();
     test_summarize_file();
+    test_recap_frames();
     return failures;
 }

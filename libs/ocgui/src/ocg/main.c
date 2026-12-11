@@ -771,6 +771,32 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             }
             /* Muted people, by display name: a name taken off is unmuted, a name
              * added is muted, each one at a time, as the daemon takes them. */
+            /* The daily recap's time and days (REQ-310); its channels are chosen
+             * from their menus. */
+            if (ocg_draw_in_rect(ocg_prefs_notify_recap_btn(), x, y)) {
+                const oca_model *km = ocg_ui_model();
+                if (!km) return 1;
+                ocg_text_field f[2] = {
+                    { OCG_FF_TEXT, "Time", "HH:MM, 24-hour, in your own time.", "" },
+                    { OCG_FF_CHOICE, "Days", "Weekdays|Every day|Weekends", "0" },
+                };
+                snprintf(f[0].value, sizeof f[0].value, "%02u:%02u", (unsigned)(km->recap_time / 60), (unsigned)(km->recap_time % 60));
+                f[1].value[0] = km->recap_days == 0x7F ? '1' : km->recap_days == 0x41 ? '2' : '0';
+                for (;;) {
+                    if (!ocg_modal_form_dialog(hwnd, "Daily recap", f, 2)) return 1;
+                    unsigned hh = 0, mm = 0;
+                    char extra = 0;
+                    if (sscanf(f[0].value, "%u:%u%c", &hh, &mm, &extra) == 2 && hh < 24 && mm < 60) {
+                        static const uint8_t DAYS[3] = { 0x3E, 0x7F, 0x41 };
+                        int di = atoi(f[1].value);
+                        if (di < 0 || di > 2) di = 0;
+                        oca_client_recap_set(ocg_ui_client(), (uint16_t)(hh * 60 + mm), DAYS[di], km->recap_ch, km->recap_n);
+                        ocg_feedback_confirm("Daily recap saved.");
+                        return 1;
+                    }
+                    ocg_modal_form_err_field_set(0);   /* said at the field; the form comes back for it */
+                }
+            }
             if (ocg_draw_in_rect(ocg_prefs_notify_mute_btn(), x, y)) {
                 const oca_model *km = ocg_ui_model();
                 ocg_text_field f[1] = { { OCG_FF_TEXT, "Muted people",

@@ -571,6 +571,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_RECAP_SET) {
+            int rc = ocd_nl_frame_recap_set(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SUMMARIZE) {
             int rc = ocd_nl_frame_summarize(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1544,6 +1549,12 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_REMINDER_DUE:
         ocd_nl_result_reminder_due(ep, conns, dbw, r);
+        break;
+    case OCD_RES_RECAP:
+        ocd_nl_result_recap(ep, conns, dbw, r);
+        break;
+    case OCD_RES_RECAP_QUEUED:
+        ocd_nl_result_recap_queued(ep, conns, dbw, r);
         break;
     case OCD_RES_COLLAPSED:
         ocd_nl_result_collapsed(ep, conns, dbw, r);

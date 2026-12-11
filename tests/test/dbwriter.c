@@ -11993,6 +11993,60 @@ static int is_in(const char *path, uint64_t cid, uint64_t uid) {
              (unsigned long long)uid);
     return e2e_scalar(path, sql, cid) == 1;
 }
+/* RECAP_SET (REQ-310): stored whole and told back; a private channel the
+ * person is not in, or a DM, refused with what was stored kept; RECAP_GET the same. */
+static ocd_dbres *recap_job(ocd_dbwriter *w, int type, uint64_t uid, const uint64_t *ch, int n, uint16_t t, uint8_t days) {
+    ocd_job *j = ocd_job_new(type, 77);
+    j->user_id = uid;
+    j->recap.time_min = t; j->recap.days = days; j->recap.tz_offset_min = -300; j->recap.count = (uint8_t)n;
+    for (int i = 0; i < n; i++) j->recap.channels[i] = ch[i];
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static void test_recap_set(void) {
+    const char *path = tdb("recap.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t me = reg(w, "rc-me", "pw", OCW_ROLE_MEMBER), other = reg(w, "rc-other", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *cr = create_channel(w, me, "rc-mine", 1);
+    uint64_t mine = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    cr = create_channel(w, other, "rc-secret", 0);
+    uint64_t secret = cr ? cr->channel_id : 0;
+    ocd_dbres_free(cr);
+    CHECK(mine && secret);
+    /* New: the defaults, nothing chosen. */
+    ocd_dbres *r = recap_job(w, OCD_JOB_RECAP_GET, me, NULL, 0, 0, 0);
+    CHECK(r && r->type == OCD_RES_RECAP && r->recap.count == 0 && r->recap.time_min == OCW_RECAP_DEFAULT_TIME &&
+          r->recap.days == OCW_RECAP_DEFAULT_DAYS);
+    ocd_dbres_free(r);
+    uint64_t one[1] = { mine };
+    r = recap_job(w, OCD_JOB_RECAP_SET, me, one, 1, 450, 0x02);
+    CHECK(r && r->type == OCD_RES_RECAP && r->recap_all && r->recap.count == 1 && r->recap.channels[0] == mine &&
+          r->recap.time_min == 450 && r->recap.days == 0x02 && r->recap.tz_offset_min == -300);
+    ocd_dbres_free(r);
+    uint64_t two[2] = { mine, secret };
+    r = recap_job(w, OCD_JOB_RECAP_SET, me, two, 2, 600, 0x7F);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN && r->channel_id == secret);
+    ocd_dbres_free(r);
+    ocd_job *dj = ocd_job_new(OCD_JOB_OPEN_DM, 78);
+    dj->user_id = me; dj->target_user_id = other;
+    ocd_dbwriter_submit(w, dj);
+    r = wait_result(w);
+    uint64_t dm = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t withdm[1] = { dm };
+    r = recap_job(w, OCD_JOB_RECAP_SET, me, withdm, 1, 600, 0x7F);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    r = recap_job(w, OCD_JOB_RECAP_GET, me, NULL, 0, 0, 0);   /* what was stored stands */
+    CHECK(r && r->recap.count == 1 && r->recap.time_min == 450 && r->recap.days == 0x02 && !r->recap_all);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 /* OPENCHIME_SIDEBAR_FOLDER_<n> (REQ-234): resolved at start to the public,
  * unarchived channels it names, in its order, the others skipped; told to
  * clients as sidebar_folder_<n> = "Name:id,id"; a folder naming none is not told. */
@@ -16658,6 +16712,7 @@ int run_dbwriter_tests(void) {
     test_default_quiet_hours();
     test_read_receipts();
     test_default_channels();
+    test_recap_set();
     test_sidebar_folders();
     test_spoiler_excerpts();
     test_spoiler_hidden();

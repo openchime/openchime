@@ -204,6 +204,7 @@ static ocg_rectf g_notify_kw_btn;
 static ocg_rectf g_notify_vip_btn;
 
 static ocg_rectf g_notify_mute_btn;
+static ocg_rectf g_notify_recap_btn;    /* the daily recap's Edit (REQ-310) */
 
 static ocg_rectf g_notify_block_btn;
 
@@ -1109,6 +1110,40 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
         body.top = y3 + dpblk + 10;
     }
 
+    /* The daily recap (REQ-310): the channels chosen from their menus, and
+     * when it comes; Edit sets the time and the days. Only where summaries are. */
+    g_notify_recap_btn = ocg_draw_rf(0, 0, 0, 0);
+    if (oca_model_summarize_available(m)) {
+        float y0 = body.top;
+        char line[600] = "", when[64];
+        for (uint8_t i = 0; i < m->recap_n; i++) {
+            const oca_channel *rc = oca_model_channel((oca_model *)m, m->recap_ch[i]);
+            if (!rc || !rc->name) continue;
+            size_t at = strlen(line);
+            snprintf(line + at, sizeof line - at, "%s#%s", at ? ", " : "", rc->name);
+        }
+        ocg_prefs_recap_when(m->recap_time, m->recap_days, when, sizeof when);
+        char text[700];
+        if (line[0]) snprintf(text, sizeof text, "%s \xC2\xB7 %s", line, when);
+        else snprintf(text, sizeof text, "None: add a channel from its menu, with Add to my daily recap. %s", when);
+        float er = body.right - OCG_UIS(140);
+        float th = ocg_draw_text_height(text, ocg_draw_meta_w(), er - (body.left + 20));
+        if (th < 20) th = 20;
+        ocg_draw_text(rt, "Daily recap", ocg_draw_ui_b(), ocg_draw_rf(body.left + 20, y0, er, y0 + 20), OCG_COL_TEXT);
+        ocg_rectf tr = ocg_draw_rf(body.left + 20, y0 + 18, er, y0 + 18 + th);
+        ocg_draw_text(rt, text, ocg_draw_meta_w(), tr, line[0] ? OCG_COL_MUTED : OCG_COL_FAINT);
+        ocg_draw_control("notify.recap.text", text, tr);
+        g_notify_recap_btn = ocg_draw_rf(body.right - OCG_UIS(120), y0 + 2, body.right - OCG_UIS(24), y0 + 28);
+        ocg_draw_fill_round(rt, g_notify_recap_btn, OCG_R_CONTROL, OCG_COL_INPUT);
+        ocg_draw_stroke_round(rt, g_notify_recap_btn, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "Edit", ocg_draw_meta(), g_notify_recap_btn, OCG_COL_TEXT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        float blk = 18 + th + 10;
+        ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y0 + blk, body.right - 20, y0 + blk + 1), OCG_COL_BORDER);
+        body.top = y0 + blk + 10;
+    }
+
     /* Read receipts (REQ-090): whether others see what I have read. Mine
      * alone -- theirs still show -- and nothing at all when the workspace has
      * them off, which this says instead of offering a switch that does nothing. */
@@ -1285,6 +1320,8 @@ void ocg_prefs_draw_notify_prefs(ocg_gfx *rt, const oca_model *m, ocg_rectf reg)
     g_notify_kw_btn  = hit_visible(g_notify_kw_btn,  reg);
     g_notify_vip_btn = hit_visible(g_notify_vip_btn, reg);
     g_notify_mute_btn = hit_visible(g_notify_mute_btn, reg);
+    g_notify_recap_btn = hit_visible(g_notify_recap_btn, reg);
+    if (g_notify_recap_btn.right > g_notify_recap_btn.left) ocg_draw_control("notify.recap", "Edit the daily recap", g_notify_recap_btn);
     g_notify_block_btn = hit_visible(g_notify_block_btn, reg);
     g_notify_dmpriv_btn = hit_visible(g_notify_dmpriv_btn, reg);
     for (int i = 0; i < 4; i++) g_sched_mode_hit[i] = hit_visible(g_sched_mode_hit[i], reg);
@@ -1967,6 +2004,21 @@ void ocg_prefs_nav_jump_set(int v) { g_nav_jump = v; }
 ocg_rectf ocg_prefs_notify_kw_btn(void) { return g_notify_kw_btn; }
 ocg_rectf ocg_prefs_notify_vip_btn(void) { return g_notify_vip_btn; }
 ocg_rectf ocg_prefs_notify_mute_btn(void) { return g_notify_mute_btn; }
+ocg_rectf ocg_prefs_notify_recap_btn(void) { return g_notify_recap_btn; }
+
+void ocg_prefs_recap_when(uint16_t time_min, uint8_t days, char *out, size_t cap) {
+    static const char *const D[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    char ds[40] = "";
+    if ((days & 0x7F) == 0x7F) snprintf(ds, sizeof ds, "Every day");
+    else if ((days & 0x7F) == 0x3E) snprintf(ds, sizeof ds, "Weekdays");
+    else if ((days & 0x7F) == 0x41) snprintf(ds, sizeof ds, "Weekends");
+    else if (!(days & 0x7F)) snprintf(ds, sizeof ds, "No days");
+    else for (int d = 0; d < 7; d++) if (days & (1u << d)) {
+        size_t at = strlen(ds);
+        snprintf(ds + at, sizeof ds - at, "%s%s", at ? " " : "", D[d]);
+    }
+    snprintf(out, cap, "%s at %02u:%02u", ds, (unsigned)(time_min / 60), (unsigned)(time_min % 60));
+}
 ocg_rectf ocg_prefs_notify_block_btn(void) { return g_notify_block_btn; }
 ocg_rectf ocg_prefs_notify_dmpriv_btn(void) { return g_notify_dmpriv_btn; }
 ocg_rectf ocg_prefs_sched_default_hit(void) { return g_sched_default_hit; }

@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 110);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries */
+    CHECK(ocd_schema_version(db) == 111);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -637,6 +637,19 @@ static void test_dm_conversions_0108(void) {
     sqlite3_close(db);
 }
 
+/* The daily recap (0111), from 0110: its tables empty, the person's defaults
+ * 08:00 Monday to Friday, and a summary request is no recap's. */
+static void test_recap_0111(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 110, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 111, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM recap_channels;") == 0 && scalar(db, "SELECT COUNT(*) FROM recap_runs;") == 0);
+    CHECK(scalar(db, "SELECT recap_time_min FROM users WHERE id=1;") == 480 && scalar(db, "SELECT recap_days FROM users WHERE id=1;") == 62);
+    sqlite3_close(db);
+}
+
 static void test_outgoing_webhooks_0092(void) {
     sqlite3 *db = open_mem();
     char *err = NULL;
@@ -899,6 +912,7 @@ int run_migrate_tests(void) {
     test_dm_conversions_0108();
     test_todo_items_0109();
     test_file_summaries_0110();
+    test_recap_0111();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

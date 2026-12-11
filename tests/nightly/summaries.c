@@ -551,6 +551,61 @@ static int summarize_menu(ui_client *c, const char *item) {
     return ui_click_id(c, id);
 }
 
+/* daily_recap_app:
+ * - "Add to my daily recap" on a channel's menu puts it in the person's daily recap, which Preferences → Notifications → Per-conversation levels lists with its days and time; Edit sets them. (Desktop)
+ * - At the person's time on a chosen day, the daemon posts one "Daily recap" into their notes-to-self conversation, each chosen channel with something new by name and its summary. (All clients)
+ */
+static void test_daily_recap_app(void) {
+    room r;
+    stub_summary *st;
+    CHECK(sum_room(&r, &st, NULL) == 0);
+    if (!r.f.d) { stub_summary_stop(st); return; }
+    CHECK(chan_post(&r.carol, 1, "Shall we launch on Friday?") == 0 && chan_post(&r.bob, 1, "Friday works for me.") == 0);
+    ui_client *c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[300];
+        /* From the channel's menu. */
+        CHECK(open_conv(c, 1) == 0 && conv_menu(c, 1) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.92", nm, sizeof nm) && strstr(nm, "Add to my daily recap"));
+        CHECK(ui_click_id(c, "menu.92") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM recap_channels") != 1; k++) step_c(&r, c, 100);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM recap_channels") == 1);
+        /* In Preferences: listed with its days and time; set to every day at 00:00, so it is due now. */
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
+              ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "#general")); k++) step_c(&r, c, 100);
+        CHECK_SCREEN(c, ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "#general") && strstr(nm, "Weekdays at 08:00"));
+        CHECK(ui_check(c, "summaries", "daily_recap_prefs", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "notify.recap") == 0 && ui_sync(c) == 0 && field_type(c, "00:00") == 0 &&
+              ui_click_id(c, "form.1.1") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "Every day at 00:00")); k++) step_c(&r, c, 100);
+        CHECK_SCREEN(c, ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "Every day at 00:00"));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        /* The daemon's tick: the recap is made and posted where only dave reads it. */
+        long long v = 0;
+        for (int k = 0; k < 120 && (v = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%#general%'")) != 1; k++)
+            step_c(&r, c, 1000);
+        CHECK(v == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN channels ch ON ch.id=m.channel_id WHERE ch.kind='dm' AND "
+                                "CAST(m.body AS TEXT) LIKE '**Daily recap**%' AND (SELECT COUNT(*) FROM channel_members cm "
+                                "WHERE cm.channel_id=ch.id)=1") == 1);
+        /* In dave's sidebar now, where it is opened. */
+        uint64_t self = (uint64_t)ui_db_int(r.f.d, "SELECT channel_id FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%'");
+        char conv[48];
+        snprintf(conv, sizeof conv, "conv.%llu", (unsigned long long)self);
+        for (int k = 0; k < 40 && !ui_tree_has(c, conv, NULL, 0); k++) step_c(&r, c, 200);
+        CHECK_SCREEN(c, ui_tree_has(c, conv, NULL, 0));
+        CHECK(open_conv(c, self) == 0);
+        for (int k = 0; k < 40 && !ui_shows(c, "Daily recap"); k++) step_c(&r, c, 200);
+        CHECK_SCREEN(c, ui_shows(c, "Daily recap") && ui_shows(c, "#general"));
+        CHECK(ui_check(c, "summaries", "daily_recap_posted", &UI_DEFAULT) == 0);
+    }
+    if (c) CHECK(ui_check(c, "summaries", "daily_recap_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+    stub_summary_stop(st);
+}
+
 /* thread_app:
  * - A thread pane offers Summarize thread where summaries are on; the summary opens in the summary pane, titled as the thread's. (Desktop)
  */
@@ -853,6 +908,7 @@ int run_summaries_tests(void) {
     FLOW(summary_app);
     FLOW(range_app);
     FLOW(notify_app);
+    FLOW(daily_recap_app);
     FLOW(thread_app);
     FLOW(file_app);
     return failures;

@@ -1640,7 +1640,12 @@ where one exists.
   they have cancelled it. A **text file or snippet** of up to 1 MB in a
   conversation they can read has been summarized the same way, from its text,
   through "Summarize" on its menu, its summary titled with the file's name and
-  kept for the next person who asks.
+  kept for the next person who asks. A user has also been able to have a **daily recap**:
+  up to 20 channels chosen from their menus, summarized at a time and on days of
+  their choosing, by their own clock, and posted as one message into their
+  notes-to-self conversation, each channel with something new by name with its
+  summary; nothing is posted when nothing is new, and a channel they have left is
+  skipped.
 - **REQ-311.** A summary has been **made recursively, from small pieces**: a
   span whose messages fit one prompt summarized from them directly; a larger one
   cut into chunks of whole messages (a whole thread where it fits) under one

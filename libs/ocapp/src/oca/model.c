@@ -24,6 +24,8 @@
 void oca_model_init(oca_model *m) {
     memset(m, 0, sizeof *m);
     m->share_receipts = 1;   /* the default, until the daemon says */
+    m->recap_time = OCW_RECAP_DEFAULT_TIME;
+    m->recap_days = OCW_RECAP_DEFAULT_DAYS;
 }
 
 static void msg_clear_unfurls(oca_msg *m) {
@@ -392,6 +394,11 @@ void oca_model_pdm_forget(oca_model *m, uint64_t id) {
             m->pdm_seq++;
             return;
         }
+}
+
+int oca_model_recap_has(const oca_model *m, uint64_t channel_id) {
+    for (uint8_t i = 0; m && i < m->recap_n; i++) if (m->recap_ch[i] == channel_id) return 1;
+    return 0;
 }
 
 int oca_model_workspace_setting(const oca_model *m, const char *key, char *out, size_t cap) {
@@ -3277,6 +3284,13 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->dmc_agreed[c->dmc_n++] = e->ids[k];
         break;
     }
+    case OCA_EV_RECAP:
+        m->recap_known = 1;
+        m->recap_time = e->recap_time;
+        m->recap_days = e->recap_days;
+        m->recap_n = 0;
+        for (size_t k = 0; k < e->n_ids && m->recap_n < OCW_RECAP_MAX; k++) m->recap_ch[m->recap_n++] = e->ids[k];
+        break;
     case OCA_EV_PIN: {
         /* Mark the message in the transcript. Arriving for a message we have not
          * loaded is normal (backfill order, or another client's pin far up the

@@ -525,6 +525,7 @@ enum {
     OCA_EV_BOOKMARKS,       /* BOOKMARKS: channel_id, bms/n_bms the whole list (heap, taken by the model) */
     OCA_EV_CONV_CLOSED,     /* CONVERSATION_CLOSED: channel_id, op 1 closed / 0 open */
     OCA_EV_DMCONV,          /* DM_CONVERSION: channel_id, user_id the proposer (0 none), body the name, ids/n_ids who agreed */
+    OCA_EV_RECAP,           /* RECAP (REQ-310): ids/n_ids the channels, recap_time, recap_days, tz_offset_min */
     OCA_EV_WELCOMED         /* the workspace answered the HELLO: signing in now */
 };
 
@@ -723,6 +724,10 @@ typedef struct {
 
     /* CHANNEL from CHANNEL_LIST: closed by this person (1), open (0), unsaid (2). */
     uint8_t  ch_closed;
+
+    /* RECAP (REQ-310): the minute of the day and the days (bit 0 Sunday). */
+    uint16_t recap_time;
+    uint8_t  recap_days;
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);
@@ -993,6 +998,7 @@ enum {
     OCA_CMD_BOOKMARK,       /* a channel's bookmarks: `op` 0 list, 1 set, 2 remove, 3 move; message_id the bookmark */
     OCA_CMD_SET_CLOSED,     /* a DM out of my sidebar (op 1) or back (0) */
     OCA_CMD_DMCONV,         /* a DM's conversion: op 0 propose (body the name), 1 agree, 2 decline, 3 withdraw */
+    OCA_CMD_RECAP_SET,      /* the daily recap, whole: recap_ch/recap_n, recap_time, recap_days, tz_offset_min */
     OCA_CMD_QUIT
 };
 
@@ -1075,6 +1081,11 @@ typedef struct {
     /* BOOKMARK (move): where to. */
     uint16_t bm_position;
     uint64_t remind_at;            /* SET_TODO: the reminder, 0 none */
+
+    /* RECAP_SET (REQ-310): the channels, the minute, the days. */
+    uint64_t recap_ch[OCW_RECAP_MAX];
+    uint8_t  recap_n, recap_days;
+    uint16_t recap_time;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

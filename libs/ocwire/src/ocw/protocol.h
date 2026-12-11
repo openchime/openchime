@@ -361,8 +361,12 @@
  * a to-do's reminder come due.
  *
  * 78: SUMMARIZE's scope OCW_SUM_FILE, a text file's summary, with
- * `attachment_id` appended (REQ-310). */
-#define OCW_PROTOCOL_VERSION 78u
+ * `attachment_id` appended (REQ-310).
+ *
+ * 79: RECAP_SET and RECAP (0x0180, 0x0181), a person's daily recap of chosen
+ * channels: the channels, the time, the days and their time-zone offset. New
+ * frames. */
+#define OCW_PROTOCOL_VERSION 79u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -910,6 +914,8 @@ typedef enum {
     OCW_MSG_SET_TODO                = 0x017D, /* C->S, add, edit, delete, done or not done one of my to-dos */
     OCW_MSG_TODO_ITEM               = 0x017E, /* S->C, one of my to-dos (streamed, or one changed) */
     OCW_MSG_TODOS                   = 0x017F, /* S->C, the end of my to-dos, and their number */
+    OCW_MSG_RECAP_SET               = 0x0180, /* C->S, a person's daily recap, whole */
+    OCW_MSG_RECAP                   = 0x0181, /* S->C, the same, as stored */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1611,6 +1617,18 @@ typedef struct { uint32_t req_id; uint64_t channel_id; uint8_t scope; uint64_t s
                  uint64_t thread_root; uint64_t attachment_id; } ocw_summarize;
 /* SUMMARY: status OCW_SUM_OK with the span summarized and the summary as JSON
  * (SUMMARIES.md §3) in body; otherwise body is a sentence saying why. */
+/* RECAP_SET / RECAP (REQ-310): the channels a person's daily recap covers, at
+ * most OCW_RECAP_MAX; the minute of the day it comes (0..1439) on the days whose
+ * bits are set (bit 0 Sunday .. bit 6 Saturday), in the person's local time by
+ * `tz_offset_min` (minutes east of UTC). RECAP_SET replaces what was stored. */
+#define OCW_RECAP_MAX       20
+#define OCW_RECAP_DEFAULT_TIME 480     /* 08:00 */
+#define OCW_RECAP_DEFAULT_DAYS 0x3Eu   /* Monday to Friday */
+typedef struct { uint16_t time_min; uint8_t days; int16_t tz_offset_min; uint8_t count;
+                 uint64_t channels[OCW_RECAP_MAX]; } ocw_recap;
+/* `type` is OCW_MSG_RECAP_SET or OCW_MSG_RECAP. */
+ocw_result ocw_encode_recap(ocw_wbuf *w, uint16_t version, uint16_t type, const ocw_recap *m);
+ocw_result ocw_decode_recap(ocw_rbuf *p, ocw_recap *m);
 enum { OCW_SUM_OK = 0, OCW_SUM_UNAVAILABLE = 1, OCW_SUM_FORBIDDEN = 2, OCW_SUM_FAILED = 3, OCW_SUM_CANCELLED = 4 };
 typedef struct { uint32_t req_id; uint8_t status; uint64_t summary_id; uint64_t channel_id;
                  uint64_t start_ms; uint64_t end_ms; ocw_slice version; ocw_slice body; } ocw_summary;

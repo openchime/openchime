@@ -379,6 +379,11 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_security(ocd_dbwriter *w, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_seed_demo(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j);
+/* The daily recap (REQ-310): dbwriter.recap.c. */
+ocd_dbres *ocd_dbw_process_recap_set(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_recap_get(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_recap_due(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_recap_answered(sqlite3 *db, int64_t run, uint64_t channel, int ok, const char *body);
 ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_sessions_seen(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_avatar(sqlite3 *db, const ocd_job *j);

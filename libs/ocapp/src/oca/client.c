@@ -1170,6 +1170,33 @@ void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t leve
  * notifications are ALLOWED; `days` applies only to OCW_DND_CUSTOM. The timezone
  * offset rides along because only this side knows it — the daemon would have to
  * carry tzdata into the thread that answers every push (ARCH-103). */
+void oca_client_recap_set(oca_client *c, uint16_t time_min, uint8_t days, const uint64_t *channels, uint8_t n) {
+    if (!c || n > OCW_RECAP_MAX || time_min > 1439) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_RECAP_SET);
+    if (!cmd) return;
+    cmd->recap_time = time_min;
+    cmd->recap_days = (uint8_t)(days & 0x7F);
+    cmd->tz_offset_min = (int16_t)ocs_utc_offset_min();
+    for (uint8_t i = 0; i < n && channels; i++) cmd->recap_ch[i] = channels[i];
+    cmd->recap_n = channels ? n : 0;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+int oca_client_recap_toggle(oca_client *c, uint64_t channel_id) {
+    if (!c || !channel_id) return -1;
+    const oca_model *m = &c->model;
+    uint64_t ch[OCW_RECAP_MAX];
+    uint8_t n = 0;
+    int had = 0;
+    for (uint8_t i = 0; i < m->recap_n; i++) {
+        if (m->recap_ch[i] == channel_id) { had = 1; continue; }
+        ch[n++] = m->recap_ch[i];
+    }
+    if (!had) { if (n >= OCW_RECAP_MAX) return -1; ch[n++] = channel_id; }
+    oca_client_recap_set(c, m->recap_time, m->recap_days, ch, n);
+    return !had;
+}
+
 void oca_client_set_schedule(oca_client *c, uint8_t mode, int16_t tz_offset_min,
                             uint16_t start_min, uint16_t end_min,
                             const ocw_schedule_day *days, uint8_t n_days) {

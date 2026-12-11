@@ -599,6 +599,30 @@ most. A pair is valid only for the prompt version it was made with: a new
 `SUM_PROMPT_VERSION` means new pairs. The base model's licence travels with the
 tuned file (Qwen3.5 is Apache 2.0).
 
+## 7a. The daily recap
+
+A person picks channels for a daily recap ("Add to my daily recap" on a
+channel's menu, up to 20), a time and days (Preferences → Notifications →
+Per-conversation levels; 08:00, Monday to Friday, until they change them). They
+are kept on the daemon (`recap_channels`, and the person's `recap_time_min`,
+`recap_days`, `recap_tz_min`, `recap_last_ms`; [SCHEMA.md](./SCHEMA.md) migration 0111), set
+whole by `RECAP_SET` and told by `RECAP` ([PROTOCOL.md](./PROTOCOL.md) §5.16m).
+The time is the person's local time by the offset their client sends; a client
+whose offset is not the one kept sends it again.
+
+On the scheduled-message tick (`OCD_JOB_RECAP_DUE`), when summaries are on, a
+person whose time has come on a chosen day and who has had no recap yet that
+local day gets one: an ordinary summary request (`summary_requests`, with
+`recap_run` set and no connection) for each chosen channel they are still in
+with messages since their last recap (the last 24 hours the first time, a week
+at most), queued as any other. Their last recap is then, whether or not
+anything was new. Each answer is kept as a part (`recap_parts`); when the run's
+last is in, one message is posted from the person into their notes-to-self
+conversation: "**Daily recap**", then each channel's name with its summary's
+overview and its topics' titles and text, or the reason its summary could not be
+made. The conversation's `CHANNEL_INFO` is sent to the person ahead of it, so it
+is in their sidebar.
+
 ## 8. Settings
 
 | Variable | Values |

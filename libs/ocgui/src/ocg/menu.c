@@ -127,6 +127,8 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
         OCG_MI_ITEM(77, oca_model_search_excluded(m, cid) ? "Include in search" : "Exclude from search");
         OCG_MI_ITEM(40, "Jump to date");
         if (oca_model_summarize_available(m)) OCG_MI_ITEM(23, "Summarize");   /* REQ-310 */
+        if (oca_model_summarize_available(m) && c->kind != OCW_CHANNEL_KIND_DM && c->joined)
+            OCG_MI_ITEM(92, oca_model_recap_has(m, cid) ? "Remove from my daily recap" : "Add to my daily recap");
         /* Notification levels FLATTENED out of a submenu, with the current
          * one ticked — the same reasoning as the member role: the useful part of a
          * three-way choice is seeing which one is set. */

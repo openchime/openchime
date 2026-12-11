@@ -400,6 +400,12 @@ int  oca_client_edit_poll(oca_client *c, uint64_t channel_id, uint64_t message_i
  * overlay (frontend view state; opening refreshes the sync). */
 void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t level);
 /* REQ-136: the recurring schedule, stating the hours notifications are ALLOWED. */
+/* The daily recap (REQ-310), set whole: the channels (at most OCW_RECAP_MAX),
+ * the minute of the day and the days (bit 0 Sunday), in this machine's local
+ * time, whose offset goes with it. */
+void oca_client_recap_set(oca_client *c, uint16_t time_min, uint8_t days, const uint64_t *channels, uint8_t n);
+/* A channel in or out of it, the rest kept: 1 added, 0 taken out, -1 full. */
+int  oca_client_recap_toggle(oca_client *c, uint64_t channel_id);
 void oca_client_set_schedule(oca_client *c, uint8_t mode, int16_t tz_offset_min,
                             uint16_t start_min, uint16_t end_min,
                             const ocw_schedule_day *days, uint8_t n_days);

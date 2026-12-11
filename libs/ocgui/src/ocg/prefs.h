@@ -195,6 +195,9 @@ const ocg_notify_hits *ocg_prefs_notify_hits(void);    /* ocg_prefs_n_notify_hit
 ocg_rectf ocg_prefs_notify_kw_btn(void);
 ocg_rectf ocg_prefs_notify_vip_btn(void);
 ocg_rectf ocg_prefs_notify_mute_btn(void);
+/* The daily recap's Edit (REQ-310), and its time and days said: "Weekdays at 08:00". */
+ocg_rectf ocg_prefs_notify_recap_btn(void);
+void ocg_prefs_recap_when(uint16_t time_min, uint8_t days, char *out, size_t cap);
 ocg_rectf ocg_prefs_notify_block_btn(void);
 /* The two Edit buttons on the notifications overlay (REQ-135). */
 ocg_rectf ocg_prefs_notify_dmpriv_btn(void);

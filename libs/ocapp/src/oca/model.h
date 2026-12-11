@@ -1158,6 +1158,14 @@ typedef struct {
         uint64_t awaiting_id;
         char     first_reason[160];
     } bulk;
+
+    /* The daily recap (REQ-310), as RECAP last said: `recap_known` once it
+     * has; else the defaults stand and nothing is chosen. */
+    uint8_t      recap_known;
+    uint16_t     recap_time;
+    uint8_t      recap_days;
+    uint8_t      recap_n;
+    uint64_t     recap_ch[OCW_RECAP_MAX];
 } oca_model;
 
 /* The bulk actions (oca_client_admin_bulk). */
@@ -1595,6 +1603,8 @@ void oca_model_format_duration(uint32_t ms, char *out, size_t cap);
 /* A workspace setting by key ("default_channels"), as the daemon told it,
  * into `out`; returns 1, or 0 (and "") when the daemon did not tell it. */
 int oca_model_workspace_setting(const oca_model *m, const char *key, char *out, size_t cap);
+/* Is `channel_id` in the person's daily recap (REQ-310)? */
+int oca_model_recap_has(const oca_model *m, uint64_t channel_id);
 /* Whether the workspace lets people connect their own AI clients
  * (OPENCHIME_MCP_CONNECTIONS, read-only): on unless it says off. */
 int oca_model_connections_on(const oca_model *m);

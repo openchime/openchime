@@ -26,6 +26,9 @@ void ocd_nl_maybe_fire_scheduled(ocd_dbwriter *dbw) {
     /* And timed mutes that have run out (REQ-137), on the same tick. */
     ocd_job *mj = ocd_job_new(OCD_JOB_EXPIRE_MUTES, 0);
     if (mj) ocd_dbwriter_submit(dbw, mj);
+    /* And daily recaps that have come due (REQ-310), on the same tick. */
+    ocd_job *rcj = ocd_job_new(OCD_JOB_RECAP_DUE, 0);
+    if (rcj) ocd_dbwriter_submit(dbw, rcj);
 }
 
 int ocd_nl_frame_schedule_message(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,

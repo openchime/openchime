@@ -820,6 +820,29 @@ ocw_result ocw_encode_summary(ocw_wbuf *w, uint16_t version, const ocw_summary *
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_recap(ocw_wbuf *w, uint16_t version, uint16_t type, const ocw_recap *m) {
+    if (m->count > OCW_RECAP_MAX || m->time_min > 1439 || (m->days & 0x80u) ||
+        (type != OCW_MSG_RECAP_SET && type != OCW_MSG_RECAP)) return OCW_E_MALFORMED;
+    size_t off = frame_begin(w, version, type);
+    ocw_w_u16(w, m->time_min);
+    ocw_w_u8(w, m->days);
+    ocw_w_u16(w, (uint16_t)m->tz_offset_min);
+    ocw_w_u8(w, m->count);
+    for (uint8_t i = 0; i < m->count; i++) ocw_w_u64(w, m->channels[i]);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_recap(ocw_rbuf *p, ocw_recap *m) {
+    memset(m, 0, sizeof *m);
+    m->time_min = ocw_r_u16(p);
+    m->days = ocw_r_u8(p);
+    m->tz_offset_min = (int16_t)ocw_r_u16(p);
+    m->count = ocw_r_u8(p);
+    if (m->count > OCW_RECAP_MAX || m->time_min > 1439 || (m->days & 0x80u)) return OCW_E_MALFORMED;
+    for (uint8_t i = 0; i < m->count; i++) m->channels[i] = ocw_r_u64(p);
+    return r_done(p);
+}
+
 ocw_result ocw_encode_summary_queued(ocw_wbuf *w, uint16_t version, const ocw_summary_queued *m) {
     size_t off = frame_begin(w, version, OCW_MSG_SUMMARY_QUEUED);
     ocw_w_u32(w, m->req_id);

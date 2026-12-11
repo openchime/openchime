@@ -1763,6 +1763,7 @@ void ocd_nl_result_auth_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     /* Its private DMs, and the invitations still open to it (PRIVATE-DM.md). */
     ocd_nl_pdm_attach(ep, conns, conns[fd]);
     if (!conns[fd]) return;
+    ocd_nl_recap_signed_in(dbw, conns[fd]);   /* its daily recap (REQ-310) */
 
     /* Presence (REQ-120): send the new client a snapshot of who is currently
      * online/away, then — if this is the user's first connection — announce

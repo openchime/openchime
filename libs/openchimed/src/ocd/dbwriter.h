@@ -522,7 +522,13 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* SET_TODO (REQ-231): todo_op on todo_id (0 to add), body the text,
         * todo_due_ms and remind_at_ms; answered OCD_RES_TODO, to the person's
         * every connection, or LIST_ERR. */
-       OCD_JOB_SET_TODO = 304 };
+       OCD_JOB_SET_TODO = 304,
+       /* The daily recap (REQ-310). RECAP_SET: `recap`, the whole; answered
+        * OCD_RES_RECAP to every connection of user_id, or CHANNEL_ERR.
+        * RECAP_GET: answered OCD_RES_RECAP to conn_id. RECAP_DUE, on the
+        * scheduled tick: queues the recaps due as summary requests; answered
+        * OCD_RES_RECAP_QUEUED. */
+       OCD_JOB_RECAP_SET = 305, OCD_JOB_RECAP_GET = 306, OCD_JOB_RECAP_DUE = 307 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -1012,6 +1018,8 @@ typedef struct ocd_job {
     int64_t        sum_row;
     uint64_t       sum_notice;
     char          *sum_version;
+    /* RECAP_SET (REQ-310): the recap, whole. */
+    ocw_recap      recap;
     struct ocd_sum_batch *sum_batch;
     /* SET_PROFILE_FIELD: OCW_PROFILE_FIELD_SET/DELETE, the kind, the position. */
     uint8_t        pfd_op, pfd_kind;
@@ -1296,7 +1304,10 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_DMCONV = 185,
        /* One to-do item changed (OCD_JOB_SET_TODO): `todo_item`, for every
         * connection of user_id. */
-       OCD_RES_TODO_ITEM = 186 };
+       OCD_RES_TODO_ITEM = 186,
+       /* The daily recap: `recap` for user_id (to every connection of theirs when
+        * recap_all, else to conn_id); RECAP_QUEUED: `recap_queued` requests made. */
+       OCD_RES_RECAP = 187, OCD_RES_RECAP_QUEUED = 188 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2164,6 +2175,11 @@ typedef struct ocd_dbres {
      * live to conn_id if it still watches, else told as SUMMARY_READY); a
      * cancelled one's running row (`sum_row`, for the worker to stop). */
     uint64_t                sum_notice, sum_user, sum_made_at;
+    /* OCD_RES_RECAP (REQ-310): the person's recap; recap_all: told to every
+     * connection of theirs. OCD_RES_RECAP_QUEUED: how many requests it made. */
+    ocw_recap               recap;
+    uint8_t                 recap_all;
+    int                     recap_queued;
     uint8_t                 sum_scope;
     uint64_t                sum_attachment;   /* SUMMARY_NEED of OCW_SUM_FILE: the file */
     int64_t                 sum_row;

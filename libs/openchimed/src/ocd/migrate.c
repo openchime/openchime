@@ -2290,6 +2290,35 @@ static const char MIGRATION_0110[] =
      * conversation's span). */
     "ALTER TABLE summary_requests ADD COLUMN attachment_id INTEGER NOT NULL DEFAULT 0;";
 
+
+static const char MIGRATION_0111[] =
+    /* The daily recap (REQ-310): the channels a person chose; their time, days,
+     * time-zone offset and last recap; the summary requests a recap queued; and
+     * each run's answers until the last is in. */
+    "CREATE TABLE recap_channels ("
+    "  user_id    INTEGER NOT NULL REFERENCES users(id),"
+    "  channel_id INTEGER NOT NULL REFERENCES channels(id),"
+    "  PRIMARY KEY (user_id, channel_id)"
+    ");"
+    "ALTER TABLE users ADD COLUMN recap_time_min INTEGER NOT NULL DEFAULT 480;"
+    "ALTER TABLE users ADD COLUMN recap_days INTEGER NOT NULL DEFAULT 62;"
+    "ALTER TABLE users ADD COLUMN recap_tz_min INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE users ADD COLUMN recap_last_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE summary_requests ADD COLUMN recap_run INTEGER NOT NULL DEFAULT 0;"
+    "CREATE TABLE recap_runs ("
+    "  id            INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  user_id       INTEGER NOT NULL REFERENCES users(id),"
+    "  pending       INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE TABLE recap_parts ("
+    "  run_id     INTEGER NOT NULL REFERENCES recap_runs(id),"
+    "  channel_id INTEGER NOT NULL,"
+    "  ok         INTEGER NOT NULL,"
+    "  body       TEXT,"
+    "  PRIMARY KEY (run_id, channel_id)"
+    ");";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2401,6 +2430,7 @@ const ocd_migration ocd_migrations[] = {
     { 108, MIGRATION_0108 },
     { 109, MIGRATION_0109 },
     { 110, MIGRATION_0110 },
+    { 111, MIGRATION_0111 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

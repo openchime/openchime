@@ -792,6 +792,11 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         break; }
     case 4:  ocg_chprops_open(hwnd, cid, OCG_CHP_INTEGRATIONS); break;   /* its webhooks, in Channel properties */
     case 90: ocg_chprops_open(hwnd, cid, OCG_CHP_ABOUT); break;
+    case 92: {   /* in or out of the daily recap (REQ-310) */
+        int rc = oca_client_recap_toggle(ocg_ui_client(), cid);
+        if (rc < 0) ocg_feedback_failed("The daily recap holds 20 channels at most.");
+        else ocg_feedback_confirm(rc ? "Added to your daily recap." : "Taken out of your daily recap.");
+        break; }
     case 5: {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Webhook label",
                             "Shown as the sender for messages posted through it.", "" } };

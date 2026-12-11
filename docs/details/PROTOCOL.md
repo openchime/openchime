@@ -221,8 +221,12 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 78** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 79** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 79 added `RECAP_SET` and `RECAP`, a person's daily recap (REQ-310, §5.16m). Version
+> 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
+> made `SYNC` wait for the work done off the writer too, both answered only by
+> a daemon with its test hooks on (§5.16s). Version
 > 78 added `SUMMARIZE`'s scope 6, a text file's summary, with `attachment_id`
 > appended (REQ-310). Version
 > 77 added to-do: `SAVE_ITEM`'s ops done and not done, `done_at_ms` appended to
@@ -276,9 +280,6 @@ type-specific payload. All multi-byte integers are **network byte order**
 > thread, saved (REQ-081). Version
 > 56 added `SET_SEARCH_EXCLUDE` and `SEARCH_EXCLUDED`, the conversations a person
 > leaves out of their search. Version
-> 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
-> made `SYNC` wait for the work done off the writer too, both answered only by
-> a daemon with its test hooks on (§5.16s). Version
 > 54 added `SYNC` and `SYNC_DONE`, a test harness's barrier, answered only by a
 > daemon with its test hooks on (§5.16s). Version
 > 53 appended `channel_id` (u64) to `SEARCH`, after `cursor_rank`: a search
@@ -3383,6 +3384,17 @@ status. The five frames are new, so no version bump; kind 4 is a new value in an
 existing field, which a client that does not know it shows as it shows any
 unknown kind.
 
+
+**The daily recap.** **`RECAP_SET` (C → S), `0x0180`** and **`RECAP` (S → C),
+`0x0181`** share one layout `{ time_min: u16, days: u8, tz_offset_min: i16,
+count: u8, count × channel_id: u64 }`: the minute of the day (0–1439) on the days
+whose bits are set (bit 0 Sunday to bit 6 Saturday), in the person's local time
+by `tz_offset_min` (minutes east of UTC), for up to 20 channels. `RECAP_SET`
+replaces what was kept; a channel that is not a channel, or one the person
+cannot read, is refused (`ERROR` `INVALID_CHANNEL` or `FORBIDDEN`, naming it)
+and what was kept stands. `RECAP` answers it to every connection of the person,
+and is sent at sign-in to someone who has channels chosen
+([SUMMARIES.md](./SUMMARIES.md) §7a).
 ### 5.16n Polls (REQ-225, ARCH-119)
 
 A poll is a message whose **body is its question**, with two to ten options fixed
@@ -4848,6 +4860,8 @@ none), and to everyone on a change.
 | `0x017D` | `SET_TODO` | C → S | add, edit, delete, done or not done one of my to-dos |
 | `0x017E` | `TODO_ITEM` | S → C | one of my to-dos: listed, or changed on any device |
 | `0x017F` | `TODOS` | S → C | the end of my to-dos, and their number |
+| `0x0180` | `RECAP_SET` | C → S | a person's daily recap, whole (§5.16m) |
+| `0x0181` | `RECAP` | S → C | the same, as kept (§5.16m) |
 
 ## 10. Connection state machine
 

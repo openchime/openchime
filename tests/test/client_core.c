@@ -6877,6 +6877,37 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* The daily recap (REQ-310): RECAP kept in the model; a channel toggled in and
+ * out sends the whole recap with this machine's offset; one told with another
+ * offset is sent back with this one's. */
+static ocw_result enc_recap(ocw_wbuf *w, uint16_t v, const ocw_recap *m) { return ocw_encode_recap(w, v, OCW_MSG_RECAP, m); }
+static void test_recap_core(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    CHECK(m->recap_time == OCW_RECAP_DEFAULT_TIME && m->recap_days == OCW_RECAP_DEFAULT_DAYS && m->recap_n == 0);
+    int off = ocs_utc_offset_min();
+    ocw_recap rc; memset(&rc, 0, sizeof rc);
+    rc.time_min = 420; rc.days = 0x02; rc.tz_offset_min = (int16_t)off; rc.count = 1; rc.channels[0] = 30;
+    FEED_STEP(s, enc_recap, &rc);
+    CHECK(m->recap_known && m->recap_time == 420 && m->recap_days == 0x02 && oca_model_recap_has(m, 30) && !oca_model_recap_has(m, 31));
+    CHECK(sc_count(s, OCW_MSG_RECAP_SET) == 0);            /* its offset is this machine's: nothing sent */
+    CHECK(oca_client_recap_toggle(s->cl, 31) == 1);
+    sc_step(s);
+    ocw_rbuf p; ocw_recap out;
+    CHECK(sc_read(s, OCW_MSG_RECAP_SET, &p) && ocw_decode_recap(&p, &out) == OCW_OK && out.count == 2 &&
+          out.channels[0] == 30 && out.channels[1] == 31 && out.time_min == 420 && out.days == 0x02 && out.tz_offset_min == off);
+    CHECK(oca_client_recap_toggle(s->cl, 30) == 0);        /* taken out, the rest kept */
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_RECAP_SET, &p) && ocw_decode_recap(&p, &out) == OCW_OK && out.count == 0);
+    /* Told with an offset that is not this machine's: sent back with it. */
+    rc.tz_offset_min = (int16_t)(off + 60);
+    FEED_STEP(s, enc_recap, &rc);
+    CHECK(sc_read(s, OCW_MSG_RECAP_SET, &p) && ocw_decode_recap(&p, &out) == OCW_OK && out.tz_offset_min == off && out.count == 1);
+    sc_stop(s);
+}
+
 /* To-do (REQ-231): TODO_ITEM adds, replaces and removes the model's tasks; a
  * saved item checked off on another device shows as done; a to-do's reminder
  * come due is told once with its text; the calls' frames. */
@@ -9304,6 +9335,7 @@ int run_client_core_tests(void) {
     test_video_frames();
     test_audio_clip_frames();
     test_multi_file_frames();
+    test_recap_core();
     test_tasks_model();
     test_heavy_queued_model();
     test_dm_conversion_model();

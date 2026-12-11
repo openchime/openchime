@@ -5410,6 +5410,124 @@ static void test_summary_file(void) {
     own_end(&own);
 }
 
+/* The daily recap (REQ-310), with the stub model and the held clock: three
+ * channels chosen, one quiet and one the person has left; on a day not chosen
+ * nothing; on a chosen day, at the time, one "Daily recap" in their
+ * notes-to-self conversation naming exactly the channel with something new;
+ * swept again the same day, nothing more. */
+static uint64_t recap_chan(client *c, const char *name) {
+    uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str(name), 1, {0}, {0} };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(c, buf, w.len) == 0);
+    for (int i = 0; i < 20; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return 0;
+        ocw_channel_info ci;
+        if (hdr.msg_type == OCW_MSG_CHANNEL_INFO && ocw_decode_channel_info(&p, &ci) == OCW_OK &&
+            ci.name.len == strlen(name) && !memcmp(ci.name.ptr, name, ci.name.len)) return ci.channel_id;
+    }
+    return 0;
+}
+static int recap_set(client *c, uint16_t time_min, uint8_t days, const uint64_t *chs, int n) {
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_recap rc; memset(&rc, 0, sizeof rc);
+    rc.time_min = time_min; rc.days = days; rc.count = (uint8_t)n;
+    for (int i = 0; i < n; i++) rc.channels[i] = chs[i];
+    if (ocw_encode_recap(&w, OCW_PROTOCOL_VERSION, OCW_MSG_RECAP_SET, &rc) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    for (int i = 0; i < 30; i++) {
+        ocw_header hdr; ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        ocw_recap back;
+        if (hdr.msg_type == OCW_MSG_RECAP && ocw_decode_recap(&p, &back) == OCW_OK)
+            return back.count == n && back.days == days && back.time_min == time_min ? 0 : -1;
+    }
+    return -1;
+}
+static long long recap_q(const char *sql) {
+    sqlite3 *db = NULL;
+    long long v = -1;
+    if (sqlite3_open(tpath("itest_recap.db"), &db) == SQLITE_OK) {
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return v;
+}
+static void test_daily_recap(void) {
+    setenv("OPENCHIME_SUMMARY", "local", 1);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_recap.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) { own_end(&own); unsetenv("OPENCHIME_SUMMARY"); return; }
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    g_sum_dbw = dbw2;
+    sum_stub stub = {0};
+    static ocd_sum_engine eng;
+    eng.ctx = &stub; eng.version = "stub"; eng.open = sstub_open; eng.close = sstub_close; eng.run = sstub_run;
+    static ocd_sum_probe quiet = { sq_cpu, sq_mem, sq_net, sq_now, NULL };
+    ocd_sum_worker_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    static char sum_db[700];
+    snprintf(sum_db, sizeof sum_db, "%s", tpath("itest_recap.db"));
+    cfg.db_path = sum_db; cfg.engine = &eng; cfg.probe = &quiet; cfg.sink.store = sq_store; cfg.sink.take = sq_take;
+    char err[256] = "";
+    ocd_sum_worker *wk = ocd_sum_worker_new(&cfg, err, sizeof err);
+    CHECK(wk != NULL);
+    ocd_netloop_set_summary(wk);
+    g_sum_wk = wk;
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t busy = recap_chan(&a, "recap-busy"), quiet_ch = recap_chan(&a, "recap-quiet"), left = recap_chan(&a, "recap-left");
+    CHECK(busy && quiet_ch && left);
+    CHECK(say_something(&a, busy, "The launch moved to Friday.", 0x31) != 0);
+    CHECK(say_something(&a, left, "Something in a channel I will leave.", 0x32) != 0);
+    {   /* and leaves the third */
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_channel_ref lr = { left };
+        CHECK(ocw_encode_leave_channel(&w, OCW_PROTOCOL_VERSION, &lr) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        seam_work(&own);
+    }
+    /* Today, by the daemon's clock at offset 0; the time already past. */
+    int64_t now = (int64_t)ocs_clock_wall_ms();
+    int today = (int)(((now / 86400000ll) % 7 + 4) % 7);
+    uint64_t chs[2] = { busy, quiet_ch };
+    CHECK(recap_set(&a, 0, (uint8_t)(0x7Fu & ~(1u << today)), chs, 2) == 0);   /* every day but today */
+    ocd_dbwriter_sweep_now(dbw2);
+    seam_work(&own);
+    CHECK(recap_q("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%'") == 0);
+    CHECK(recap_q("SELECT recap_last_ms FROM users WHERE id=1") == 0);
+    /* Today chosen, the left one with them: it is public, so still readable,
+     * but they are no longer in it, so it is skipped. */
+    uint64_t three[3] = { busy, quiet_ch, left };
+    CHECK(recap_set(&a, 0, (uint8_t)(1u << today), three, 3) == 0);
+    ocd_dbwriter_sweep_now(dbw2);
+    for (int i = 0; i < 10; i++) seam_work(&own);
+    CHECK(recap_q("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%'") == 1);
+    CHECK(recap_q("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%#recap-busy%' AND CAST(body AS TEXT) NOT LIKE '%#recap-quiet%' "
+                  "AND CAST(body AS TEXT) NOT LIKE '%#recap-left%'") == 1);
+    /* In their notes-to-self conversation: a DM whose only member is them. */
+    CHECK(recap_q("SELECT COUNT(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.kind='dm' AND "
+                  "CAST(m.body AS TEXT) LIKE '**Daily recap**%' AND (SELECT COUNT(*) FROM channel_members cm WHERE cm.channel_id=c.id)=1") == 1);
+    CHECK(recap_q("SELECT COUNT(*) FROM recap_runs") == 0 && recap_q("SELECT COUNT(*) FROM summary_requests") == 0);
+    /* Swept again the same day: nothing more. */
+    ocd_dbwriter_sweep_now(dbw2);
+    for (int i = 0; i < 5; i++) seam_work(&own);
+    CHECK(recap_q("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '**Daily recap**%'") == 1);
+    client_close(&a);
+    g_sum_wk = NULL;
+    ocd_netloop_set_summary(NULL);
+    own_end(&own);
+    ocd_sum_worker_stop(wk);
+    g_sum_dbw = NULL;
+    unsetenv("OPENCHIME_SUMMARY");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
 static void test_summaries(void) {
     daemon_t own;
     CHECK(own_begin(&own, "itest_sum.db") == 0);
@@ -11116,6 +11234,7 @@ int run_netloop_tests(void) {
         test_call_transports();
         ocd_netloop_set_call_grace_ms(0);
         test_summaries();
+        test_daily_recap();
         test_summary_file();
         test_direct_signin();
     }

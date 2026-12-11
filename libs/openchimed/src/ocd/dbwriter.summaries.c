@@ -277,9 +277,10 @@ ocd_dbres *ocd_dbw_process_summary_store(sqlite3 *db, const ocd_job *j) {
     uint64_t conn = 0, user = 0;
     uint32_t req = 0;
     int scope = 0, found = 0;
+    int64_t recap_run = 0;
     /* A build that failed is answered whatever became of its pieces. */
     if (a->request_id && (rc != 1 || !a->ok) &&
-        sqlite3_prepare_v2(db, "SELECT conn_id, req_id, user_id, scope FROM summary_requests WHERE id=?1;", -1, &st,
+        sqlite3_prepare_v2(db, "SELECT conn_id, req_id, user_id, scope, recap_run FROM summary_requests WHERE id=?1;", -1, &st,
                            NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)a->request_id);
         if (sqlite3_step(st) == SQLITE_ROW) {
@@ -287,11 +288,26 @@ ocd_dbres *ocd_dbw_process_summary_store(sqlite3 *db, const ocd_job *j) {
             req = (uint32_t)sqlite3_column_int64(st, 1);
             user = (uint64_t)sqlite3_column_int64(st, 2);
             scope = sqlite3_column_int(st, 3);
+            recap_run = sqlite3_column_int64(st, 4);
             found = 1;
         }
     }
     sqlite3_finalize(st);
     st = NULL;
+    if (found && recap_run) {
+        /* A daily recap's (REQ-310): out of the queue, kept as its part, and the
+         * recap posted once it is the last. Nobody watches it and no notice. */
+        if (sqlite3_prepare_v2(db, "DELETE FROM summary_requests WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)a->request_id);
+            sqlite3_step(st);
+        }
+        sqlite3_finalize(st);
+        st = NULL;
+        int ok = a->ok && rc == 0;
+        r = ocd_dbw_recap_answered(db, recap_run, (uint64_t)a->channel, ok,
+                                   ok ? a->body : (a->err ? a->err : "the summary could not be made"));
+        found = 0;
+    }
     if (found) {
         /* Answered: out of the queue, and kept as a notice -- seen at once if
          * its watcher is given it, told to its person otherwise. */
