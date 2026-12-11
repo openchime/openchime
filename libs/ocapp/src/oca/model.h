@@ -1625,6 +1625,14 @@ void oca_model_format_duration(uint32_t ms, char *out, size_t cap);
 int oca_model_workspace_setting(const oca_model *m, const char *key, char *out, size_t cap);
 /* Is `channel_id` in the person's daily recap (REQ-310)? */
 int oca_model_recap_has(const oca_model *m, uint64_t channel_id);
+
+
+/* The channel name prefixes a client suggests (`channel_prefixes`,
+ * "prefix:description,..."): at most OCA_CHANNEL_PREFIX_MAX, in order. A pair
+ * with no prefix, or a prefix over 20 characters, is skipped. Returns how many. */
+#define OCA_CHANNEL_PREFIX_MAX 8
+typedef struct { char prefix[24]; char desc[96]; } oca_channel_prefix;
+int oca_channel_prefixes_parse(const char *s, oca_channel_prefix *out, int max);
 /* Whether the workspace lets people connect their own AI clients
  * (OPENCHIME_MCP_CONNECTIONS, read-only): on unless it says off. */
 int oca_model_connections_on(const oca_model *m);

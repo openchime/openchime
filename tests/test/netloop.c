@@ -2360,12 +2360,15 @@ static void test_read_aloud_vertical(void) {
      * them there), read-only, with the configured values: the name, and the
      * default channels, empty here. */
     {
-        int name = 0, chans = 0;
+        int name = 0, chans = 0, prefixes = 0;
         for (int k = 0; k < g_auth_settings_n; k++) {
             if (!strcmp(g_auth_settings[k][0], "workspace_name")) name = 1;
             if (!strcmp(g_auth_settings[k][0], "default_channels")) chans = g_auth_settings[k][1][0] == '\0';
+            /* The name prefixes clients suggest, the default set. */
+            if (!strcmp(g_auth_settings[k][0], "channel_prefixes"))
+                prefixes = !strcmp(g_auth_settings[k][1], "help-:Questions and support,proj-:A project,team-:A team's own channel,ann-:Announcements,social-:Off-topic");
         }
-        CHECK(name && chans);
+        CHECK(name && chans && prefixes);
     }
 
     /* The capability is told at auth, with the stub's voices. */

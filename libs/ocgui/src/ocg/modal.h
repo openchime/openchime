@@ -44,6 +44,19 @@ typedef struct {
     char        value[1024];       /* in: initial; out: the result (OCG_FF_CHECK/CHOICE: "0".."n") */
 } ocg_text_field;
 
+/* Beginnings to suggest for text field `field`, "prefix:description,..." (a
+ * channel's name prefixes), as chips under it while its text starts with none
+ * of them; choosing one starts the text with it. Armed by the caller
+ * immediately before ocg_modal_form_dialog, as the photo column is, and
+ * disarmed by it on every way out. `list` is borrowed until then. */
+void ocg_modal_form_suggest_arm(int field, const char *list);
+
+/* A form hit whose `val` is at least this is a suggestion chip, the k-th. */
+#define OCG_FORM_SUGGEST_BASE 1000
+/* Field `field`'s text started with its k-th suggestion, any other it had
+ * taken off; the keyboard in it. */
+void ocg_modal_form_suggest(int field, int k);
+
 /* One hit-box per clickable non-text control: a checkbox, or one chip of a choice. */
 typedef struct { ocg_rectf r; int field, val; } ocg_form_hits;
 

@@ -1091,6 +1091,11 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         }
         for (int i = 0; i < ocg_modal_n_form_hits(); i++)
             if (ocg_draw_in_rect(ocg_modal_form_hits()[i].r, x, y)) {
+                if (ocg_modal_form_hits()[i].val >= OCG_FORM_SUGGEST_BASE) {   /* a suggestion: into the text */
+                    ocg_modal_form_suggest(ocg_modal_form_hits()[i].field, ocg_modal_form_hits()[i].val - OCG_FORM_SUGGEST_BASE);
+                    ocg_ui_invalidate();
+                    return 1;
+                }
                 snprintf(ocg_modal_form_f()[ocg_modal_form_hits()[i].field].value,
                          sizeof ocg_modal_form_f()[ocg_modal_form_hits()[i].field].value, "%d", ocg_modal_form_hits()[i].val);
                 ocg_modal_form_picked(ocg_modal_form_hits()[i].field, ocg_modal_form_hits()[i].val);

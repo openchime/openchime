@@ -811,6 +811,7 @@ Each behaviour is marked with where it applies:
 - A bookmark opens a web address after saying where it goes, and a permalink in the app. *(Desktop)* — `channels/bookmarks_app`
 - A channel can let only its managers and admins post; anyone else sees "Only this channel's managers and admins can post here." in place of the composer, and nothing is sent. *(Desktop)* — `channels/post_policy_app`
 - The About tab says who can post, with a button for its managers, admins and owners to change it. *(Desktop)* — `channels/post_policy_app`
+- Create and Rename suggest the workspace's name prefixes, each explained; choosing one starts the name with it. *(Desktop)* — `channels/creating_channels_app`, `channels/about_actions`
 - A new public channel is announced "@who created #name." in the channel OPENCHIME_NOTICE_CHANNEL_CREATED names. *(Operator)* — `channels/creating_channels`
 
 ### Channel list

@@ -963,7 +963,7 @@ static void print_group(FILE *out, const char *group, ocd_cfg_class cls) {
             const char *pct = strstr(r->name, "%d");
             snprintf(name, sizeof name, "%.*s<n>%s", (int)(pct - r->name), r->name, pct + 2);
         } else snprintf(name, sizeof name, "%s", r->name);
-        char dflt[80];
+        char dflt[256];   /* a whole default: a list of them runs past 80 */
         if (!r->dflt) snprintf(dflt, sizeof dflt, "*(unset)*");
         else if (!*r->dflt) snprintf(dflt, sizeof dflt, "*(empty)*");
         else snprintf(dflt, sizeof dflt, "`%s`", r->dflt);

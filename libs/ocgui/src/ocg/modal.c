@@ -5,6 +5,7 @@
 #include "ocg/draw.h"
 #include "ocg/field.h"
 #include "ocg/ui.h"
+#include "oca/model.h"   /* oca_channel_prefixes_parse: a field's suggestions */
 
 #define FORM_MULTI_MIN 5
 
@@ -89,6 +90,10 @@ static char       g_form_title[128];
 static ocg_text_field  *g_form_f;                           /* the CALLER's array */
 
 static int        g_form_n;
+
+/* The one text field with suggestions, and its list (ocg_modal_form_suggest_arm). */
+static int         g_form_suggest_field = -1;
+static const char *g_form_suggest;
 
 static ocg_rectf g_form_erect[OCG_FORM_MAX_FIELDS];     /* where the painter put each */
 
@@ -388,6 +393,36 @@ static float form_chip_w(const char *opt) {
     return ocg_draw_text_width(opt, ocg_draw_meta()) + FORM_CHIP_PAD_X;
 }
 
+/* Field `f`'s text as it stands: its editor's, while the form is open. */
+static const char *form_live_text(const ocg_text_field *f) {
+    if (g_form_f && f >= g_form_f && f < g_form_f + g_form_n && ocg_field_form_edit()[f - g_form_f])
+        return ocg_field_form_edit()[f - g_form_f]->buf;
+    return f->value;
+}
+
+/* The suggestions field `f` shows now: none once its text starts with one. */
+static int form_suggestions(const ocg_text_field *f, oca_channel_prefix *p) {
+    if (f->kind != OCG_FF_TEXT || !g_form_suggest || !g_form_suggest[0] || !g_form_f ||
+        f != g_form_f + g_form_suggest_field) return 0;
+    int n = oca_channel_prefixes_parse(g_form_suggest, p, OCA_CHANNEL_PREFIX_MAX);
+    const char *t = form_live_text(f);
+    for (int k = 0; k < n; k++)
+        if (!strncmp(t, p[k].prefix, strlen(p[k].prefix))) return 0;
+    return n;
+}
+
+/* The lines `n` suggestion chips wrap to in a row `w` wide. */
+static int form_suggest_rows(const oca_channel_prefix *p, int n, float w) {
+    int rows = 1;
+    float bx = 0;
+    for (int k = 0; k < n; k++) {
+        float bw = form_chip_w(p[k].prefix);
+        if (bx > 0 && bx + bw > w) { rows++; bx = 0; }
+        bx += bw + FORM_CHIP_GAP_X;
+    }
+    return rows;
+}
+
 float ocg_modal_form_rowh(const ocg_text_field *f, float w) {
     /* A check's hint is its description, under the label (an agent's scopes,
      * a webhook's events): measured here as the painter draws it. */
@@ -422,7 +457,12 @@ float ocg_modal_form_rowh(const ocg_text_field *f, float w) {
     float hint = (f->hint && f->hint[0]) ? form_hint_h(f->hint, w) : 0;
     if (f->kind == OCG_FF_MULTILINE)
         return FORM_BOX_TOP + form_multi_h(f, w) + hint + FORM_MULTI_GAP;
-    return FORM_BOX_TOP + FORM_BOX_H + hint + FORM_ROW_GAP;
+    oca_channel_prefix sp[OCA_CHANNEL_PREFIX_MAX];
+    int ns = form_suggestions(f, sp);
+    /* The hint's own gap above it, the chips' gap, their lines, and room
+     * under them before the next label. */
+    float chips = ns ? 2 * FORM_HINT_GAP + (float)(form_suggest_rows(sp, ns, w) - 1) * FORM_CHIP_PITCH + FORM_BOX_H + OCG_UIS(8.0f) : 0;
+    return FORM_BOX_TOP + FORM_BOX_H + hint + chips + FORM_ROW_GAP;
 }
 
 /* Each row's top below the body's, and the rows' whole height, as ocg_modal_draw_form
@@ -617,11 +657,35 @@ void ocg_modal_draw_form(ocg_gfx *rt, ocg_rectf body) {
             if (ocg_field_form_edit()[i])
                 ocg_field_draw(rt, ocg_field_form_edit()[i], ocg_draw_rf(box.left + FORM_TEXT_X, box.top + FORM_BOX_PAD_Y,
                                                   box.right - FORM_TEXT_X, box.bottom - FORM_BOX_PAD_Y), OCG_COL_TEXT);
+            float under = box.bottom;
             if (f->hint && f->hint[0]) {
                 float hint_bot = box.bottom + FORM_HINT_GAP + form_hint_h(f->hint, body.right - body.left);
                 ocg_draw_text(rt, f->hint, ocg_draw_meta_w(),
                           ocg_draw_rf(body.left, box.bottom + FORM_HINT_GAP, body.right, hint_bot),
                           i == g_form_err_field ? OCG_COL_DANGER : OCG_COL_FAINT);
+                under = hint_bot;
+            }
+            /* Its suggestions, one chip each, under the hint; each says what it
+             * is for to a screen reader. */
+            oca_channel_prefix sp[OCA_CHANNEL_PREFIX_MAX];
+            int ns = form_suggestions(f, sp);
+            float bx = body.left, cy = under + FORM_HINT_GAP;
+            for (int k = 0; k < ns; k++) {
+                float bw = form_chip_w(sp[k].prefix);
+                if (bx > body.left && bx + bw > body.right) { bx = body.left; cy += FORM_CHIP_PITCH; }
+                ocg_rectf b = ocg_draw_rf(bx, cy, bx + bw, cy + FORM_BOX_H);
+                ocg_draw_chip_r(rt, b, sp[k].prefix, 0);
+                if (g_n_form_hits < (int)(sizeof g_form_hits / sizeof g_form_hits[0])) {
+                    g_form_hits[g_n_form_hits].r = b;
+                    g_form_hits[g_n_form_hits].field = i;
+                    g_form_hits[g_n_form_hits].val = OCG_FORM_SUGGEST_BASE + k;
+                    g_n_form_hits++;
+                }
+                char aid[40], nm[160];
+                snprintf(aid, sizeof aid, "form.%d.suggest.%d", i, k);
+                snprintf(nm, sizeof nm, "Start with %s%s%s", sp[k].prefix, sp[k].desc[0] ? ": " : "", sp[k].desc);
+                ocg_draw_control(aid, nm, b);
+                bx = b.right + FORM_CHIP_GAP_X;
             }
         }
         y += rh;
@@ -965,7 +1029,7 @@ static int form_key(ocg_field *f, int key, int ctrl, int shift) {
 int ocg_modal_form_dialog(ocg_window *owner, const char *title, ocg_text_field *f, int n) {
     if (!owner || !f || n <= 0) return 0;
     if (n > OCG_FORM_MAX_FIELDS) n = OCG_FORM_MAX_FIELDS;
-    if (ocg_ui_form_open()) return 0;              /* one at a time; see the header */
+    if (ocg_ui_form_open()) { ocg_modal_form_suggest_arm(-1, NULL); return 0; }   /* one at a time; see the header */
 
     g_form_f = f; g_form_n = n;
     snprintf(g_form_title, sizeof g_form_title, "%s", title ? title : "");
@@ -1038,6 +1102,7 @@ int ocg_modal_form_dialog(ocg_window *owner, const char *title, ocg_text_field *
     g_form_f = NULL; g_form_n = 0;
     g_form_side.on = 0;
     g_form_side.up_btn = g_form_side.rm_btn = ocg_draw_rf(0, 0, 0, 0);
+    ocg_modal_form_suggest_arm(-1, NULL);
     ocg_field_focus_set(NULL);
     ocg_ui_layout_natives(owner);
     ocg_ui_invalidate();
@@ -1059,6 +1124,23 @@ const ocg_form_hits *ocg_modal_form_hits(void) { return g_form_hits; }
 ocg_form_side *ocg_modal_form_side(void) { return &g_form_side; }
 void ocg_modal_form_on_pick_set(void (*fn)(int field, int val)) { g_form_on_pick = fn; }
 void ocg_modal_form_picked(int field, int val) { if (g_form_on_pick) g_form_on_pick(field, val); }
+
+void ocg_modal_form_suggest_arm(int field, const char *list) { g_form_suggest_field = field; g_form_suggest = list; }
+
+void ocg_modal_form_suggest(int field, int k) {
+    if (!g_form_f || field < 0 || field >= g_form_n || !ocg_field_form_edit()[field]) return;
+    oca_channel_prefix sp[OCA_CHANNEL_PREFIX_MAX];
+    if (field != g_form_suggest_field) return;
+    int n = oca_channel_prefixes_parse(g_form_suggest, sp, OCA_CHANNEL_PREFIX_MAX);
+    if (k < 0 || k >= n) return;
+    const char *t = ocg_field_form_edit()[field]->buf;
+    for (int j = 0; j < n; j++)
+        if (!strncmp(t, sp[j].prefix, strlen(sp[j].prefix))) { t += strlen(sp[j].prefix); break; }
+    char out[1024];
+    snprintf(out, sizeof out, "%s%s", sp[k].prefix, t);
+    ocg_field_set(ocg_field_form_edit()[field], out);
+    ocg_field_focus_set(ocg_field_form_edit()[field]);
+}
 int         ocg_modal_form_focus(void) { return g_form_focus; }
 int         ocg_modal_form_action_field(void) { return g_form_action_field; }
 void        ocg_modal_form_action_field_set(int field) { g_form_action_field = field; }

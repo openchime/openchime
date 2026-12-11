@@ -864,6 +864,7 @@ static long long db_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long 
  * - Channel names are up to 64 bytes; an empty name does nothing. (All clients)
  * - A taken name says "a channel of that name already exists"; an invalid one "that is not a valid channel name". (All clients)
  * - A channel just made opens with Add people showing, with Skip; text typed in a dialog never reaches what is behind it. (Desktop)
+ * - Create and Rename suggest the workspace's name prefixes, each explained; choosing one starts the name with it. (Desktop)
  */
 static void test_creating_channels_app(void) {
     room r;
@@ -886,6 +887,20 @@ static void test_creating_channels_app(void) {
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "FROM-THE-APP") == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "a channel of that name already exists", 20));
+        /* The workspace's name prefixes, suggested and explained; one chosen
+         * starts the name, the rest typed after it. */
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && ui_sync(c) == 0);
+        {
+            char nm[160] = "", nm4[160] = "";
+            CHECK_SCREEN(c, ui_tree_has(c, "form.0.suggest.1", nm, sizeof nm) && !strcmp(nm, "Start with proj-: A project") &&
+                            ui_tree_has(c, "form.0.suggest.4", nm4, sizeof nm4) && !strcmp(nm4, "Start with social-: Off-topic"));
+        }
+        CHECK(ui_check(c, "channels", "create_prefixes", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "form.0.suggest.1") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "form.0.suggest.1", NULL, 0));          /* begun with one: no more suggested */
+        CHECK(ui_text(c, "apollo") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);   /* after it, not over it */
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels WHERE name='proj-apollo'") == 1);
+        n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels");
         char n65[66]; memset(n65, 'z', 65); n65[65] = 0;
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, n65) == 0 &&
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
@@ -1098,6 +1113,7 @@ static void test_channel_details(void) {
  * - Archive asks first, saying the channel "becomes read-only…"; Unarchive acts at once. (Desktop)
  * - Archiving makes a channel read-only and hidden from non-members, still searchable and undoable. (Desktop)
  * - Sending in an archived channel says "This channel is archived, so it is read-only." (Desktop)
+ * - Create and Rename suggest the workspace's name prefixes, each explained; choosing one starts the name with it. (Desktop)
  */
 static void test_about_actions(void) {
     room r;
@@ -1126,7 +1142,7 @@ static void test_about_actions(void) {
     }
     /* Rename: lower-case, no spaces; the same channel. */
     CHECK(ui_click_id(c, "about.rename") == 0);
-    CHECK_SCREEN(c, ui_shows(c, "lower") || ui_shows(c, "Lower"));
+    CHECK_SCREEN(c, (ui_shows(c, "lower") || ui_shows(c, "Lower")) && ui_tree_has(c, "form.0.suggest.0", NULL, 0));   /* the prefixes, suggested */
     CHECK(field_type(c, "acted-on-again") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
     char sql[160];
     snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channels WHERE id=%llu AND name='acted-on-again'", (unsigned long long)id);

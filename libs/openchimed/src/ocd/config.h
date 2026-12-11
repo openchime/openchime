@@ -127,6 +127,7 @@ typedef struct {
     int broadcast_large;                /* OPENCHIME_BROADCAST_LARGE: members from which the rule applies; 0 every channel */
     const char *welcome_message;        /* OPENCHIME_WELCOME_MESSAGE: "" ⇒ none is sent */
     const char *notice_member_joined;   /* OPENCHIME_NOTICE_MEMBER_JOINED: a public channel's name, or "" (off) */
+    const char *channel_prefixes;       /* OPENCHIME_CHANNEL_PREFIXES: "prefix:description,...", told to clients; "" (none) */
     const char *notice_channel_created; /* OPENCHIME_NOTICE_CHANNEL_CREATED: likewise */
     int notice_channel_changes;         /* OPENCHIME_NOTICE_CHANNEL_CHANGES: posted in the channel changed */
     const char *default_quiet_hours;    /* OPENCHIME_DEFAULT_QUIET_HOURS: "" ⇒ none (ocd_config_quiet_hours) */

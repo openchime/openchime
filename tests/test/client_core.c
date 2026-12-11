@@ -489,6 +489,21 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* The workspace's channel name prefixes, as the setting carries them. */
+static void test_channel_prefixes(void) {
+    oca_channel_prefix p[OCA_CHANNEL_PREFIX_MAX];
+    int n = oca_channel_prefixes_parse("help-:Questions and support,proj-:A project,team-:A team's own channel", p, OCA_CHANNEL_PREFIX_MAX);
+    CHECK(n == 3 && !strcmp(p[0].prefix, "help-") && !strcmp(p[0].desc, "Questions and support") &&
+          !strcmp(p[2].prefix, "team-") && !strcmp(p[2].desc, "A team's own channel"));
+    /* No prefix, or one over 20 characters: skipped. No description: kept, bare. */
+    n = oca_channel_prefixes_parse(":nothing,abcdefghijklmnopqrstu-:too long,ops-", p, OCA_CHANNEL_PREFIX_MAX);
+    CHECK(n == 1 && !strcmp(p[0].prefix, "ops-") && p[0].desc[0] == '\0');
+    /* At most eight; empty: none. */
+    n = oca_channel_prefixes_parse("a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9", p, OCA_CHANNEL_PREFIX_MAX);
+    CHECK(n == 8 && !strcmp(p[7].prefix, "h"));
+    CHECK(oca_channel_prefixes_parse("", p, OCA_CHANNEL_PREFIX_MAX) == 0 && oca_channel_prefixes_parse(NULL, p, OCA_CHANNEL_PREFIX_MAX) == 0);
+}
+
 /* Activity's From: a person's item for People, an agent's for Agents, the
  * workspace's own notice for Anyone alone. */
 static void user_ev(oca_model *m, uint64_t uid, const char *name, uint8_t agent, uint8_t system) {
@@ -9490,6 +9505,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_channel_prefixes();
     test_activity_from();
     test_audio_pref_check();
     test_last_reactable();

@@ -546,6 +546,8 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
             { OCG_FF_TEXT,   "Topic",        "Optional. One line in the channel's header.", "" },
             { OCG_FF_MULTILINE, "Description", "Optional. What the channel is for, on its About tab.", "" },
         };
+        static char prefixes[1024];   /* the workspace's name prefixes, suggested */
+        if (oca_model_workspace_setting(ocg_ui_model(), "channel_prefixes", prefixes, sizeof prefixes)) ocg_modal_form_suggest_arm(0, prefixes);
         if (ocg_modal_form_dialog(hwnd, "Create a channel", f, 4) && f[0].value[0]) {
             /* Then, as Slack does, it opens with Add people (ocg_members_created_tick). */
             oca_client_create_channel_with(ocg_ui_client(), f[0].value, atoi(f[1].value) == 0, f[2].value, f[3].value);

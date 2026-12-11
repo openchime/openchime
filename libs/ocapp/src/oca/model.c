@@ -401,6 +401,26 @@ int oca_model_recap_has(const oca_model *m, uint64_t channel_id) {
     return 0;
 }
 
+int oca_channel_prefixes_parse(const char *s, oca_channel_prefix *out, int max) {
+    int n = 0;
+    if (max > OCA_CHANNEL_PREFIX_MAX) max = OCA_CHANNEL_PREFIX_MAX;
+    while (s && *s && n < max) {
+        const char *end = strchr(s, ',');
+        size_t len = end ? (size_t)(end - s) : strlen(s);
+        const char *colon = memchr(s, ':', len);
+        size_t plen = colon ? (size_t)(colon - s) : len;
+        while (plen && s[0] == ' ') { s++; plen--; len--; }
+        if (plen && plen <= 20) {
+            snprintf(out[n].prefix, sizeof out[n].prefix, "%.*s", (int)plen, s);
+            if (colon) snprintf(out[n].desc, sizeof out[n].desc, "%.*s", (int)(len - plen - 1), colon + 1);
+            else out[n].desc[0] = '\0';
+            n++;
+        }
+        s = end ? end + 1 : NULL;
+    }
+    return n;
+}
+
 int oca_model_workspace_setting(const oca_model *m, const char *key, char *out, size_t cap) {
     if (out && cap) out[0] = '\0';
     if (!m || !key || !m->ws_settings) return 0;

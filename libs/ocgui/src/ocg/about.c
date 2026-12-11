@@ -463,6 +463,8 @@ void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act) {
     case OCG_ABOUT_ACT_RENAME: {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Channel name", "Lowercase, no spaces. The id does not change, so history and membership follow.", "" } };
         snprintf(f[0].value, sizeof f[0].value, "%s", ac->name ? ac->name : "");
+        static char prefixes[1024];   /* the workspace's name prefixes, suggested */
+        if (oca_model_workspace_setting(ocg_ui_model(), "channel_prefixes", prefixes, sizeof prefixes)) ocg_modal_form_suggest_arm(0, prefixes);
         if (ocg_modal_form_dialog(hwnd, "Rename channel", f, 1))
             oca_client_update_channel(ocg_ui_client(), ac->channel_id, OCW_CHUP_RENAME, f[0].value);
         break;
