@@ -1425,6 +1425,34 @@ static void test_to_field_app(void) {
     room_close(&r);
 }
 
+/* formulas_app:
+ * - $$…$$ in a line is a formula, typeset at the text's size on the line; lines between two lines of $$ are one shown centred on its own line. Fractions, sub- and superscripts, roots, Greek letters, common operators and relations, sums, products, integrals, {} and \left( … \right). (Desktop)
+ * - A formula outside the supported subset shows its source in the code font, as does a formula being written. (Desktop)
+ */
+static void test_formulas_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(chan_post(&r.bob, 1, "A circle's area is $$\\pi r^2$$, and the mean of two is $$\\frac{a+b}{2}$$ exactly.") == 0);
+    uint64_t inl = newest(r.f.d, 1);
+    CHECK(chan_post(&r.bob, 1, "Euler's identity:\n$$\n\\left( e^{i\\pi} \\right) + 1 = 0\n$$\nand a bound: $$\\sqrt[3]{x_1} \\leq \\sum_{k=0}^{n} \\alpha_k$$") == 0);
+    CHECK(chan_post(&r.bob, 1, "Not supported: $$\\begin{matrix} a \\end{matrix}$$, so its source shows.") == 0);
+    uint64_t last = newest(r.f.d, 1);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char bx[100];
+        CHECK(open_conv(c, 1) == 0 && lands_soon(c, last, 40));
+        CHECK(lands_soon(c, inl, 10));
+        CHECK(ui_check(c, "composer", "formulas", &UI_DEFAULT) == 0);
+        /* Written, it is its source. */
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "$$x^2$$") == 0 && ui_sync(c) == 0);
+        CHECK_BOX(c, !strcmp(box(c, bx, sizeof bx), "$$x^2$$"));
+        CHECK(ui_check(c, "composer", "formulas_writing", &UI_DEFAULT) == 0);
+    }
+    room_close(&r);
+}
+
 /* spoilers_more_app:
  * - Copying across a hidden spoiler copies "[spoiler]" or "[spoiler: Label]". (Desktop)
  * - Under a covered spoiler, tables, links, channels, custom emoji and times stay hidden and inert. (Desktop)
@@ -1866,5 +1894,6 @@ int run_composer_tests(void) {
     FLOW(paste_media_app);
     FLOW(wide_held_app);
     FLOW(toolbar_app);
+    FLOW(formulas_app);
     return failures;
 }

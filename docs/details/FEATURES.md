@@ -1604,6 +1604,8 @@ Each behaviour is marked with where it applies:
 - Under a covered spoiler, tables, links, channels, custom emoji and times stay hidden and inert. *(Desktop)* — `composer/spoilers_more_app`
 - Spoilers stay covered until this reader clicks one, and can be covered again; nothing is sent. *(Desktop)* — `composer/preview_spoilers_links_app`
 - Spoilers in table cells cover the cell without shifting it; covers read "Spoiler". *(Desktop)* — `composer/spoilers_more_app`
+- $$…$$ in a line is a formula, typeset at the text's size on the line; lines between two lines of $$ are one shown centred on its own line. Fractions, sub- and superscripts, roots, Greek letters, common operators and relations, sums, products, integrals, {} and \left( … \right). *(Desktop)* — `composer/formulas_app`
+- A formula outside the supported subset shows its source in the code font, as does a formula being written. *(Desktop)* — `composer/formulas_app`
 - Covers read "Spoiler" or "Spoiler: <label>"; clicking reveals. *(Desktop)* — `composer/preview_spoilers_links_app`
 - "Show spoilers" and "Hide spoilers" toggle all of a message's spoilers. *(Desktop)* — `composer/preview_spoilers_links_app`
 - Spoilers show "[spoiler]" until v reveals them, for this run. *(Terminal)* — not tested: the terminal client is not in the nightly yet
@@ -3726,6 +3728,7 @@ Each behaviour is marked with where it applies:
 ### Reading aloud
 
 - Code reads "Code block, N lines."; tables "Table, N rows."; links as their host. *(Server)* — `read_aloud/reading_aloud`
+- A formula reads "formula", and one on its own line is its own sentence. *(Server)* — `read_aloud/reading_aloud`
 - Times are read in full; spoilers are read as "spoiler", never their content. *(Server)* — `read_aloud/reading_aloud`
 - Mentions read as names; @here as "everyone here", @channel and @everyone as "everyone". *(Server)* — `read_aloud/reading_aloud`
 - Markup and emoji are dropped; quotes are introduced with "Quote:". *(Server)* — `read_aloud/reading_aloud`

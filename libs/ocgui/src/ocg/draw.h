@@ -311,6 +311,14 @@ void ocg_draw_lucide(ocg_gfx *rt, int id, ocg_rectf box, uint32_t rgb);
 float ocg_draw_textsize_mult(void);
 void ocg_draw_fmt_release(ocg_fmtw **f);
 void ocg_draw_fmts_release(void);                  /* every text format, at exit */
+
+/* Formulas (MARKDOWN.md §1f): how wide a piece of one is set in the message
+ * font at `size` (oct_math_layout's measure), and the laid-out formula drawn
+ * with its left edge at x and its baseline at y. Like a message body, its
+ * pieces are not words on screen for the accessibility tree: the message is
+ * read from its text, a formula as "formula". */
+float ocg_draw_math_measure(void *user, const char *utf8, float size, int italic);
+void  ocg_draw_math(ocg_gfx *rt, const void *box, float x, float y, uint32_t rgb);
 /* Build (or rebuild) every text format. Safe to call again: releases first, so a
  * text-size change is one call plus a relayout. */
 void ocg_draw_fonts_build(void);

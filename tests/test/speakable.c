@@ -23,6 +23,9 @@ static void test_speakable_all(void) {
     CHECK(said("this is *really* _important_ and ~not~ that", "this is really important and not that"));
     CHECK(said("run `make test` first", "run make test first"));
     CHECK(said("before\n```\nint x = 1;\nint y = 2;\nreturn x;\n```\nafter", "before. Code block, 3 lines. after"));
+    /* A formula is the word, never its source; one on its own line, a sentence. */
+    CHECK(said("the area is $$\\pi r^2$$ exactly", "the area is formula exactly"));
+    CHECK(said("Euler\n$$\ne^{i\\pi} + 1 = 0\n$$\nwhich is neat", "Euler. Formula. which is neat"));
     /* A table is announced and its cells skipped, mentions in them included. */
     CHECK(said("numbers\n| who | n |\n|---|--:|\n| @alice | 1 |\n| bob | 2 |\nthanks",
                "numbers. Table, 2 rows. thanks"));

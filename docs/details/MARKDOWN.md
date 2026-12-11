@@ -29,6 +29,7 @@ construct shows its source legibly.
 | Time | `<time:2026-10-30T15:00Z>` | A moment, shown to each reader in their own zone — see §1c. |
 | Spoiler | `>!hidden!<`, or ` ```spoiler Label ` … ` ``` ` | Covered until each reader chooses to see it — see §1d. |
 | Mention by id | `<@U42>`, or `<@U42\|label>` | A person named by their id, shown as their name — see §1e. |
+| Formula | `$$\frac{a}{b}$$`, or `$$` lines around one | Typeset in the desktop client — see §1f. |
 
 Emphasis nests (`*bold with _italic_ inside*`); code does not — everything inside
 a code span or block is literal, including other delimiters.
@@ -302,6 +303,52 @@ The composer still inserts `@name`.
 token, with the id in `user_id` and the label in `name`; `oct_mention_display`
 turns a body into what is shown.
 
+## 1f. Formulas
+
+A formula is written between `$$` and `$$` within a line, in the notation of
+TeX, the one people who write formulas already type:
+
+```
+The area is $$\pi r^2$$, and the mean is $$\frac{a+b}{2}$$.
+```
+
+Lines between a line of only `$$` and the next one are a formula shown on its
+own line, centred:
+
+```
+$$
+\left( e^{i\pi} \right) + 1 = 0
+$$
+```
+
+Inside it nothing else is markup: `_` and `*` are TeX's, not italic and bold.
+It is not recognised inside code, inline or fenced. A `$$` with no closing `$$`
+on its line, or with only white space before it, is text; so is a `$$` line
+with no closing line, or with nothing between.
+
+**The subset.** The desktop client typesets these, with a small typesetter of
+its own (`oct_math_layout`), at the message's text size:
+
+- `\frac{a}{b}`; superscripts `^` and subscripts `_`, of one character or a
+  `{group}`; `\sqrt{x}` and `\sqrt[n]{x}`;
+- Greek letters, `\alpha` to `\omega` and `\Gamma` to `\Omega`, with
+  `\varepsilon`, `\vartheta` and `\varphi`;
+- `\pm \times \cdot \leq \geq \neq \approx \infty \sum \int \prod` (and `\le`,
+  `\ge`, `\ne`);
+- grouping with `{}`, and `\left( … \right)` with `( ) [ ] |` or `.` (none),
+  which grow to what they enclose;
+- letters, digits, `+ - = < > * / , ; : ! ' ( ) [ ] | .`, and any other
+  character typed as itself, such as `π`.
+
+Anything else (an environment, `&`, `\\`, a command not listed) is outside the
+subset, and the formula shows its source, in the code font, rather than an
+error. So does every formula while it is being written.
+
+**Elsewhere.** The body keeps the source: it is what is stored, sent, searched
+and exported, and what a one-line excerpt shows. The terminal client shows it
+as typed (§5). Read aloud, a formula is "formula", and one on its own line is
+its own sentence.
+
 ## 2. When a delimiter is *not* markup
 
 The single most common failure of an in-band dialect is eating text somebody
@@ -491,7 +538,7 @@ and an underline is indistinguishable from a link in most renderings.
   exist to make long-form prose readable and neither survives a chat transcript;
   an image is an attachment.
 - **The TUI shows the source, not the formatting.** It does not parse the body:
-  bold, italic, code, links and tables appear with their delimiters, as typed
+  bold, italic, code, links, tables and formulas appear with their delimiters, as typed
   (in an action line or a search hit a table is flattened to its one-line
   summary, §1a). That stays
   readable because the delimiters are the ones people already type in plain

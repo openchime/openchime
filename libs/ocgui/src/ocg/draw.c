@@ -3,6 +3,7 @@
 
 #include "ocg/draw.h"
 #include "ocg/ui.h"
+#include "oct/mathlayout.h"
 
 #include <stdio.h>
 
@@ -612,6 +613,8 @@ void ocg_draw_lucide(ocg_gfx *rt, int id, ocg_rectf box, uint32_t rgb) {
     ocg_gfx_icon(rt, id, ocg_draw_gr(box), 2.0f, rgb, 1.0f);
 }
 
+static void mathf_release(void);
+
 static ocg_fmtw *mk_fmt_s(const char *family, float size, int wt,
                       int ta, int pa, int wrap, int italic,
                       float line_h, float baseline) {
@@ -693,6 +696,7 @@ void ocg_draw_fonts_build(void) {
                      &g_meta, &g_meta_w, &g_meta_r, &g_avatar, &g_micro,
                      &g_meta_i, &g_fmt_bold, &g_fmt_ital, &g_fmt_quote, &g_ui_w, &g_code, &g_code_w };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) ocg_draw_fmt_release(all[i]);
+    mathf_release();
     ocg_draw_txt_drop_all();
 
     /* Two weights in all chrome (ARCH-97). Bold 700 is markdown's, applied to a
@@ -1231,7 +1235,62 @@ ocg_fmtw *ocg_draw_fmt_quote(void) { return g_fmt_quote; }
 ocg_fmtw *ocg_draw_code(void) { return g_code; }
 ocg_fmtw *ocg_draw_code_w(void) { return g_code_w; }
 ocg_fmtw *ocg_draw_emoji_s(void) { return g_emoji_s; }
+/* Formats for formulas, by size and slant: a few sizes a page of them needs,
+ * kept until the fonts are built again. */
+enum { MATHF_MAX = 24 };
+static struct { float size; int italic; ocg_fmtw *f; unsigned stamp; } g_mathf[MATHF_MAX];
+static unsigned g_mathf_stamp;
+
+static void mathf_release(void) {
+    for (int i = 0; i < MATHF_MAX; i++) ocg_draw_fmt_release(&g_mathf[i].f);
+    memset(g_mathf, 0, sizeof g_mathf);
+}
+
+static ocg_fmtw *mathf(float size, int italic) {
+    size = (float)(int)(size * 4.0f + 0.5f) / 4.0f;
+    int slot = 0;
+    for (int i = 0; i < MATHF_MAX; i++) {
+        if (g_mathf[i].f && g_mathf[i].size == size && g_mathf[i].italic == italic) {
+            g_mathf[i].stamp = ++g_mathf_stamp;
+            return g_mathf[i].f;
+        }
+        if (!g_mathf[i].f) slot = i;
+        else if (g_mathf[slot].f && g_mathf[i].stamp < g_mathf[slot].stamp) slot = i;
+    }
+    ocg_draw_fmt_release(&g_mathf[slot].f);
+    float lh, bl;
+    pin_metrics(size, &lh, &bl);
+    g_mathf[slot].f = mk_fmt_s(ui_family(), size, 400, ST_ALIGN_LEFT, OCG_PARA_TOP, 0, italic, lh, bl);
+    g_mathf[slot].size = size; g_mathf[slot].italic = italic; g_mathf[slot].stamp = ++g_mathf_stamp;
+    return g_mathf[slot].f;
+}
+
+float ocg_draw_math_measure(void *user, const char *utf8, float size, int italic) {
+    (void)user;
+    ocg_fmtw *f = mathf(size, italic);
+    return f ? ocg_draw_text_width(utf8, f) : size * 0.5f * (float)strlen(utf8);
+}
+
+void ocg_draw_math(ocg_gfx *rt, const void *box, float x, float y, uint32_t rgb) {
+    const oct_math_box *b = box;
+    for (int i = 0; b && i < b->n; i++) {
+        const oct_math_item *it = &b->item[i];
+        if (it->kind == OCT_MATH_TEXT) {
+            ocg_fmtw *f = mathf(it->size, it->italic);
+            if (!f) continue;
+            float w = ocg_draw_text_width(it->text, f) + it->size;
+            ocg_rectf r = ocg_draw_rf(x + it->x, y + it->y - f->baseline, x + it->x + w, y + it->y - f->baseline + f->line_h);
+            txt_blit(rt, txt_get(it->text, f, w, rgb), r, f);
+        } else if (it->kind == OCT_MATH_RULE) {
+            ocg_draw_fill(rt, ocg_draw_rf(x + it->x, y + it->y, x + it->x + it->w, y + it->y + it->h), rgb);
+        } else if (it->kind == OCT_MATH_LINE) {
+            ocg_gfx_line(rt, x + it->x, y + it->y, x + it->x + it->w, y + it->y + it->h, it->size, rgb, 1.0f);
+        }
+    }
+}
+
 void ocg_draw_fmts_release(void) {
+    mathf_release();
     ocg_draw_fmt_release(&g_display); ocg_draw_fmt_release(&g_title); ocg_draw_fmt_release(&g_body);
     ocg_draw_fmt_release(&g_ui); ocg_draw_fmt_release(&g_ui_b); ocg_draw_fmt_release(&g_meta);
     ocg_draw_fmt_release(&g_meta_w); ocg_draw_fmt_release(&g_meta_r); ocg_draw_fmt_release(&g_avatar);

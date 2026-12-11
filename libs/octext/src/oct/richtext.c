@@ -55,7 +55,7 @@ typedef struct {
  * make one spoiler, and a closer of the other kind inside a block goes with it.
  * Nothing is kept but the list, so this cannot run out of memory: "none" from
  * oct_rt_spoilers always means none. */
-static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint16_t style) {
+static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint32_t style) {
     uint16_t kind = style & (OCT_RT_SPOILER | OCT_RT_SPOILER_BLOCK);
     if (style == OCT_RT_TABLE) c->sv_table_end = start + len;
     if (!kind || style != (OCT_RT_DELIM | kind)) return;
@@ -87,7 +87,7 @@ static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint16_t style) {
     c->sv_kind = 0;
 }
 
-static void emit(rt_ctx *c, size_t start, size_t len, uint16_t style) {
+static void emit(rt_ctx *c, size_t start, size_t len, uint32_t style) {
     if (len == 0) return;             /* an empty span is not a rendering */
     if (c->sv) { note_spoiler(c, start, len, style); return; }
     if (c->n < c->max) {
@@ -370,16 +370,36 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
      * against 5 us for ordinary prose. With it, that case is 5 us as well.
      * Indexed [delimiter][run length]. */
     int hopeless[3][3] = { { 0 } };
-    int hopeless_spoiler = 0;
+    int hopeless_spoiler = 0, hopeless_math = 0;
     if (depth > 6) return;            /* pathological nesting; the text still renders */
     while (i < e) {
         char ch = c->b[i];
-        uint16_t style = 0;
+        uint32_t style = 0;
         size_t d;
         int slot = 0;
 
         if (ch == '\\' && i + 1 < e && rt_escapable(c->b[i + 1])) {
             emit(c, i, 1, OCT_RT_DELIM);      /* the backslash is markup, not text */
+            i += 2;
+            continue;
+        }
+        /* A formula (MARKDOWN.md §1f): `$$` to the next `$$` on the line, with
+         * something other than white space between. Its source is one span,
+         * like code: nothing inside it is other markup. An unclosed `$$` is
+         * text, and so is every later one on the line. */
+        if (ch == '$' && i + 1 < e && c->b[i + 1] == '$') {
+            size_t j = RT_NONE;
+            if (!hopeless_math)
+                for (size_t q = i + 2; q + 1 < e; q++)
+                    if (c->b[q] == '$' && c->b[q + 1] == '$') { j = q; break; }
+            if (j == RT_NONE) hopeless_math = 1;
+            else if (!all_space(c->b, i + 2, j)) {
+                emit(c, i, 2, OCT_RT_DELIM | OCT_RT_MATH);
+                emit(c, i + 2, j - (i + 2), OCT_RT_MATH);
+                emit(c, j, 2, OCT_RT_DELIM | OCT_RT_MATH);
+                i = j + 2;
+                continue;
+            }
             i += 2;
             continue;
         }
@@ -466,10 +486,10 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
             size_t j = find_close(c, i + d, e, ch, d);
             if (j == RT_NONE) hopeless[slot][d] = 1;
             else {
-                emit(c, i, d, (uint16_t)(style | OCT_RT_DELIM));
+                emit(c, i, d, (style | OCT_RT_DELIM));
                 emit(c, i + d, j - (i + d), style);
                 scan_inline(c, i + d, j, depth + 1);
-                emit(c, j, d, (uint16_t)(style | OCT_RT_DELIM));
+                emit(c, j, d, (style | OCT_RT_DELIM));
                 i = j + d;
                 continue;
             }
@@ -662,11 +682,42 @@ static void scan_cells(rt_ctx *c, const oct_rt_table *t) {
 
 /* Everything between two fenced blocks, split into lines; a table where one
  * starts. */
+/* Is the line from `i` to `end` only `$$`, white space aside? */
+static int math_fence(rt_ctx *c, size_t i, size_t end) {
+    while (i < end && (c->b[i] == ' ' || c->b[i] == '\t')) i++;
+    while (end > i && (c->b[end - 1] == ' ' || c->b[end - 1] == '\t')) end--;
+    return end - i == 2 && c->b[i] == '$' && c->b[i + 1] == '$';
+}
+
 static void scan_text(rt_ctx *c, size_t s, size_t e) {
     size_t i = s;
     while (i < e) {
         size_t nl, end, after;
         oct_rt_table t;
+        /* A display formula (MARKDOWN.md §1f): a line of `$$`, the formula's
+         * lines, and a line of `$$`. Without its closing line, or with nothing
+         * between, the `$$` is text. */
+        nl = line_at(c, i, e, &end);
+        if (math_fence(c, i, end) && nl < e) {
+            size_t q = nl + 1, qnl, qend, close = RT_NONE, close_end = 0, close_nl = 0;
+            while (q < e) {
+                qnl = line_at(c, q, e, &qend);
+                if (math_fence(c, q, qend)) { close = q; close_end = qend; close_nl = qnl; break; }
+                q = qnl + 1;
+            }
+            if (close != RT_NONE && !all_space(c->b, nl + 1, close)) {
+                size_t cs = nl + 1, ce = close;
+                if (ce > cs && c->b[ce - 1] == '\n') ce--;
+                if (ce > cs && c->b[ce - 1] == '\r') ce--;
+                if (!c->tables_only) {
+                    emit(c, i, cs - i, OCT_RT_DELIM | OCT_RT_MATHBLOCK);
+                    emit(c, cs, ce - cs, OCT_RT_MATHBLOCK);
+                    emit(c, ce, close_end - ce, OCT_RT_DELIM | OCT_RT_MATHBLOCK);
+                }
+                i = close_nl + 1;
+                continue;
+            }
+        }
         if ((after = table_at(c, i, e, &t)) != 0) {
             if (c->tables_only) {
                 if (c->tn < c->tmax) c->tabs[c->tn] = t;

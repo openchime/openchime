@@ -37,7 +37,7 @@ static int in_code(const char *text, size_t len, size_t at) {
     size_t n = oct_rt_scan(text, len, sp, OCT_RT_MAX);
     if (n > OCT_RT_MAX) n = OCT_RT_MAX;
     for (size_t i = 0; i < n; i++)
-        if ((sp[i].style & (OCT_RT_CODE | OCT_RT_CODEBLOCK)) && at >= sp[i].start && at < sp[i].start + sp[i].len)
+        if ((sp[i].style & (OCT_RT_CODE | OCT_RT_CODEBLOCK | OCT_RT_MATH | OCT_RT_MATHBLOCK)) && at >= sp[i].start && at < sp[i].start + sp[i].len)
             return 1;
     int fenced = 0, ticks = 0;
     for (size_t i = 0; i < at && i < len; i++) {

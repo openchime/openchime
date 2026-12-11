@@ -9,6 +9,7 @@
 #include "ocg/menu.h"
 #include "ocg/reactions.h"
 #include "ocg/ui.h"
+#include "oct/mathlayout.h"
 
 #define REPLY_ROW_H OCG_UIS(26.0f)     /* the "N replies" row under a thread's parent */
 
@@ -74,7 +75,7 @@ enum { COLLAPSE_LINES = 25, COLLAPSE_CHARS = 3000, COLLAPSE_SHOW = 10, EXPANDED_
 enum { MLAY_CACHE = 96 };
 
 /* A piece of a layout's text to draw in a box: its bytes, and what it is. */
-typedef struct { size_t at, len; uint64_t aid; int64_t ms; } ibox_src;
+typedef struct { size_t at, len; uint64_t aid; int64_t ms; oct_math_box *math; int display; float cw; } ibox_src;
 
 #define TAB_PX    OCG_UIS(10.0f)    /* cell padding, across */
 
@@ -317,7 +318,7 @@ static unsigned g_act_next;
  * the positions they trade are the same text's. */
 /* A body with an id-form mention (<@U42>) as it is shown: each as '@' and the
  * person's name, before anything scans it, so it lays out, highlights, hit-
- * tests and copies as any @name (MARKDOWN.md §1e). Kept per message like an
+ * tests and copies as any @name (MARKDOWN.md §1f). Kept per message like an
  * action's line, and handed back unchanged while what it shows is the same, so
  * the pointer stays put; a rename changes what it shows, and so the layout's
  * signature, which hashes this text. */
@@ -861,7 +862,7 @@ void ocg_msgtext_apply_richtext(st_layout *lay, const char *u8, size_t blen, int
     n = oct_rt_scan(u8, blen, sp, OCT_RT_MAX);
     if (n > OCT_RT_MAX) n = OCT_RT_MAX;
     for (i = 0; i < n; i++) {
-        uint16_t st = sp[i].style;
+        uint32_t st = sp[i].style;
         size_t at = base + sp[i].start, len = sp[i].len;
         if (st & OCT_RT_DELIM) {
             /* A labelled link's `](address)` stays in view while it is being
@@ -882,7 +883,10 @@ void ocg_msgtext_apply_richtext(st_layout *lay, const char *u8, size_t blen, int
         if (st & OCT_RT_BOLD)   st_range_weight(lay, at, len, 700);
         if (st & OCT_RT_ITALIC) st_range_italic(lay, at, len, true);
         if (st & OCT_RT_STRIKE) st_range_strike(lay, at, len, true);
-        if (st & (OCT_RT_CODE | OCT_RT_CODEBLOCK))
+        /* A formula's source too: the body layout puts the formula itself in
+         * its place (ibox_place); while it is written, or outside the subset,
+         * the source is what shows (MARKDOWN.md §1f). */
+        if (st & (OCT_RT_CODE | OCT_RT_CODEBLOCK | OCT_RT_MATH | OCT_RT_MATHBLOCK))
             st_range_family(lay, at, len, rt_mono_family());
         /* A quote has no bar to draw in a range-only rendering, so it takes the
          * secondary text colour — the same "this is not my sentence" signal. */
@@ -998,7 +1002,14 @@ static int ibox_place(st_layout *lay, ibox_src *src, int n, ocg_ibox **out) {
     int nb = 0;
     for (int i = 0; i < n; i++) {
         int ok;
-        if (src[i].aid) {
+        if (src[i].math) {
+            /* A formula: as wide as it is set, or on its own line the width
+             * of the text, so nothing shares the line and it can be centred. */
+            const oct_math_box *mb = src[i].math;
+            float w = src[i].display && src[i].cw - 2.0f > mb->w ? src[i].cw - 2.0f : mb->w;
+            ok = st_range_box(lay, src[i].at, src[i].len, w, mb->ascent + mb->descent, mb->ascent, (uint32_t)nb + 1);
+            if (!ok) { free(src[i].math); src[i].math = NULL; continue; }
+        } else if (src[i].aid) {
             ok = st_range_box(lay, src[i].at, src[i].len, side, side, side * 0.85f, (uint32_t)nb + 1);
         } else {
             char tt[64];
@@ -1008,6 +1019,8 @@ static int ibox_place(st_layout *lay, ibox_src *src, int n, ocg_ibox **out) {
         if (!ok) continue;
         memset(&bx[nb].r, 0, sizeof bx[nb].r);
         bx[nb].aid = src[i].aid; bx[nb].ms = src[i].ms;
+        bx[nb].math = src[i].math; bx[nb].display = (uint8_t)src[i].display;
+        src[i].math = NULL;
         nb++;
     }
     /* Each rect to the box its id names, whatever order they come back in. One
@@ -1016,7 +1029,8 @@ static int ibox_place(st_layout *lay, ibox_src *src, int n, ocg_ibox **out) {
     for (int k = 0; k < nr; k++)
         if (ids[k] >= 1 && (int)ids[k] <= nb) { bx[ids[k] - 1].r = rs[k]; got[ids[k] - 1] = 1; }
     int kept = 0;
-    for (int i = 0; i < nb; i++) if (got[i]) bx[kept++] = bx[i];
+    for (int i = 0; i < nb; i++) { if (got[i]) bx[kept++] = bx[i]; else free(bx[i].math); }
+    for (int i = 0; i < n; i++) { free(src[i].math); src[i].math = NULL; }   /* any not placed */
     free(rs); free(ids); free(got);
     if (!kept) { free(bx); return 0; }
     *out = bx;
@@ -1099,6 +1113,7 @@ static void mlay_drop(ocg_mlay_ent *e) {
     if (e->tex) ocg_gfx_tex_destroy(e->tex);
     for (int k = 0; k < e->nspl; k++) free(e->spl[k].r);
     free(e->spl);
+    for (int k = 0; k < e->nbox; k++) free(e->box[k].math);
     free(e->box);
     memset(e, 0, sizeof *e);             /* the grids are g_tgrid's */
 }
@@ -1147,7 +1162,7 @@ static st_layout *tcell_lay(ocg_mcell *c, const char *b, float w, int align, int
     if (!lay) { if (sp != stack) free(sp); free(t); return NULL; }
     if (header) st_range_weight(lay, 0, n, 700);
     for (size_t i = 0; i < ns; i++) {
-        uint16_t st = sp[i].style;
+        uint32_t st = sp[i].style;
         size_t at = sp[i].start - c->start, len = sp[i].len;
         if (st == OCT_RT_BREAK) { if (len > 1) st_range_hide(lay, at + 1, len - 1); continue; }
         if (st & OCT_RT_DELIM) { st_range_hide(lay, at, len); continue; }
@@ -1158,7 +1173,7 @@ static st_layout *tcell_lay(ocg_mcell *c, const char *b, float w, int align, int
         if (st & OCT_RT_BOLD)   st_range_weight(lay, at, len, 700);
         if (st & OCT_RT_ITALIC) st_range_italic(lay, at, len, true);
         if (st & OCT_RT_STRIKE) st_range_strike(lay, at, len, true);
-        if (st & OCT_RT_CODE)   st_range_family(lay, at, len, rt_mono_family());
+        if (st & (OCT_RT_CODE | OCT_RT_MATH)) st_range_family(lay, at, len, rt_mono_family());
     }
     oct_mention mm[OCT_MENTION_MAX];
     size_t nm = oct_mention_scan(t, n, mm, OCT_MENTION_MAX);
@@ -1208,12 +1223,12 @@ static st_layout *tcell_lay(ocg_mcell *c, const char *b, float w, int align, int
     ibox_src *src = (ne || ns) ? malloc(((size_t)ne + ns) * sizeof *src) : NULL;
     for (int i = 0; src && i < ne; i++)
         if (!tcell_covered(c, runs[i].at))
-            src[nsrc++] = (ibox_src){ runs[i].at, runs[i].len, runs[i].aid, 0 };
+            src[nsrc++] = (ibox_src){ runs[i].at, runs[i].len, runs[i].aid, 0, NULL, 0, 0 };
     for (size_t i = 0; src && i < ns; i++) {
         int64_t ms = 0;
         if (sp[i].style != OCT_RT_TIME || tcell_covered(c, sp[i].start - c->start) ||
             !oct_rt_time_value(b, c->start + n, &sp[i], &ms)) continue;
-        src[nsrc++] = (ibox_src){ sp[i].start - c->start, sp[i].len, 0, ms };
+        src[nsrc++] = (ibox_src){ sp[i].start - c->start, sp[i].len, 0, ms, NULL, 0, 0 };
     }
     c->nbox = ibox_place(lay, src, nsrc, &c->box);
     free(src);
@@ -1742,7 +1757,7 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
         if (runs) { int got = ocg_emoji_runs(b, runs, ne); if (got < ne) ne = got; }
         else ne = 0;
         oct_rt_span tstack[OCT_RT_MAX], *tsp = tstack;
-        size_t nts = strstr(b, "<time:") ? oct_rt_scan(b, blen, tstack, OCT_RT_MAX) : 0;
+        size_t nts = strstr(b, "<time:") || strstr(b, "$$") ? oct_rt_scan(b, blen, tstack, OCT_RT_MAX) : 0;
         if (nts > OCT_RT_MAX) {
             oct_rt_span *all = malloc(nts * sizeof *all);
             if (all) { tsp = all; nts = oct_rt_scan(b, blen, all, nts); }
@@ -1757,13 +1772,31 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
             int hid = ocg_msgtext_in_tables(rts, nt, runs[i].at);
             for (size_t k = 0; k < nspv && !hid; k++)
                 hid = !best->spl[k].shown && runs[i].at >= spv[k].hidden && runs[i].at < spv[k].hidden + spv[k].hidden_len;
-            if (!hid) src[nsrc++] = (ibox_src){ lead + runs[i].at, runs[i].len, runs[i].aid, 0 };
+            if (!hid) src[nsrc++] = (ibox_src){ lead + runs[i].at, runs[i].len, runs[i].aid, 0, NULL, 0, 0 };
+        }
+        /* Formulas (MARKDOWN.md §1f), each laid out at the text's size; one
+         * outside the subset keeps its source, in the code font. Not in a
+         * table, nor in a covered spoiler, as above. */
+        for (size_t i = 0; src && i < nts; i++) {
+            if (tsp[i].style != OCT_RT_MATH && tsp[i].style != OCT_RT_MATHBLOCK) continue;
+            int hid = ocg_msgtext_in_tables(rts, nt, tsp[i].start);
+            for (size_t k = 0; k < nspv && !hid; k++)
+                hid = !best->spl[k].shown && tsp[i].start >= spv[k].hidden && tsp[i].start < spv[k].hidden + spv[k].hidden_len;
+            if (hid) continue;
+            oct_math_box *mb = malloc(sizeof *mb);
+            int display = tsp[i].style == OCT_RT_MATHBLOCK;
+            if (!mb) continue;
+            if (!oct_math_layout(b + tsp[i].start, tsp[i].len, ocg_draw_body()->size, display, ocg_draw_math_measure, NULL, mb)) {
+                free(mb);
+                continue;
+            }
+            src[nsrc++] = (ibox_src){ lead + tsp[i].start, tsp[i].len, 0, 0, mb, display, cw };
         }
         for (size_t i = 0; src && i < nts; i++) {
             int64_t ms = 0;
             if (tsp[i].style != OCT_RT_TIME || ocg_msgtext_in_tables(rts, nt, tsp[i].start) ||
                 !oct_rt_time_value(b, blen, &tsp[i], &ms)) continue;
-            src[nsrc++] = (ibox_src){ lead + tsp[i].start, tsp[i].len, 0, ms };
+            src[nsrc++] = (ibox_src){ lead + tsp[i].start, tsp[i].len, 0, ms, NULL, 0, 0 };
         }
         /* In a table drawn as text, past OCG_MTAB_MAX: as in the body, unless a
          * covered spoiler hides it, where its box would show through. */
@@ -1773,7 +1806,7 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
             for (size_t k = 0; k < nspv && !hid; k++)
                 hid = !best->spl[k].shown && ttk[i].start >= spv[k].hidden && ttk[i].start < spv[k].hidden + spv[k].hidden_len;
             if (hid || !oct_rt_time_value(b, blen, &ttk[i], &ms)) continue;
-            src[nsrc++] = (ibox_src){ lead + ttk[i].start, ttk[i].len, 0, ms };
+            src[nsrc++] = (ibox_src){ lead + ttk[i].start, ttk[i].len, 0, ms, NULL, 0, 0 };
         }
         free(ttk);
         best->nbox = ibox_place(lay, src, nsrc, &best->box);
@@ -2219,6 +2252,12 @@ float ocg_msgtext_body_draw(ocg_gfx *rt, const oca_msg *msg, ocg_mlay_ent *body,
         const st_rect *br = &body->box[i].r;
         float bty = mtab_down(body, br->y);
         ocg_rectf box = ocg_draw_rf(tx + br->x, by + bty, tx + br->x + br->w, by + bty + br->h);
+        if (body->box[i].math) {
+            const oct_math_box *mb = body->box[i].math;
+            float x = box.left + (body->box[i].display ? (box.right - box.left - mb->w) / 2 : 0);
+            ocg_draw_math(rt, mb, x, box.top + mb->ascent, msg->deleted ? OCG_COL_FAINT : OCG_COL_TEXT);
+            continue;
+        }
         if (!body->box[i].aid) {
             /* Not over a covered spoiler: the cover hides the time too. */
             int hidden = 0;

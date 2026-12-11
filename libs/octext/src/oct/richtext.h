@@ -60,13 +60,20 @@ enum {
                                  * the closing fence, both OCT_RT_DELIM |
                                  * OCT_RT_SPOILER_BLOCK; see oct_rt_spoilers */
 
-    OCT_RT_DELIM     = 0x8000    /* the delimiter bytes of the construct above */
+    OCT_RT_DELIM     = 0x8000,   /* the delimiter bytes of the construct above */
+
+    OCT_RT_MATH      = 0x10000,  /* $$x^2$$ within a line: a formula (MARKDOWN.md §1f),
+                                 * its source between two OCT_RT_DELIM | OCT_RT_MATH
+                                 * spans; nothing inside it is other markup */
+    OCT_RT_MATHBLOCK = 0x20000   /* lines between a line of `$$` and the next one: a
+                                 * formula shown on its own line, the two `$$` lines
+                                 * OCT_RT_DELIM | OCT_RT_MATHBLOCK */
 };
 
 typedef struct {
     size_t   start;   /* byte offset into the body */
     size_t   len;     /* bytes */
-    uint16_t style;   /* one OCT_RT_* construct, optionally | OCT_RT_DELIM */
+    uint32_t style;   /* one OCT_RT_* construct, optionally | OCT_RT_DELIM */
 } oct_rt_span;
 
 /* Per message. Generous for real use; a bound so a pathological body cannot

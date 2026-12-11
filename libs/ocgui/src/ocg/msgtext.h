@@ -126,6 +126,8 @@ typedef struct {
     st_rect  r;      /* where the layout put it */
     uint64_t aid;    /* a custom emoji's image, or 0 for a time */
     int64_t  ms;     /* a time token's moment (MARKDOWN.md §1c) */
+    void    *math;   /* a formula laid out (oct_math_box, MARKDOWN.md §1f), its own; or NULL */
+    uint8_t  display;/* the formula on its own line, centred in its box */
 } ocg_ibox;
 
 /* ---- tables in the transcript (REQ-220, ARCH-100, MARKDOWN.md §1a) --------

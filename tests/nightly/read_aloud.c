@@ -432,6 +432,7 @@ static int spoken_as(room *r, const char *body, const char *plain) {
 
 /* reading_aloud:
  * - Code reads "Code block, N lines."; tables "Table, N rows."; links as their host. (Server)
+ * - A formula reads "formula", and one on its own line is its own sentence. (Server)
  * - Times are read in full; spoilers are read as "spoiler", never their content. (Server)
  * - Mentions read as names; @here as "everyone here", @channel and @everyone as "everyone". (Server)
  * - Markup and emoji are dropped; quotes are introduced with "Quote:". (Server)
@@ -446,6 +447,8 @@ static void test_reading_aloud(void) {
     if (!r.f.d) return;
     CHECK(spoken_as(&r, "before\n```\nint x = 1;\nint y = 2;\nreturn x;\n```\nafter", "before. Code block, 3 lines. after"));
     CHECK(spoken_as(&r, "| a |\n|---|\n| 1 |", "Table, 1 row."));
+    CHECK(spoken_as(&r, "the area is $$\\pi r^2$$ exactly", "the area is formula exactly"));
+    CHECK(spoken_as(&r, "Euler\n$$\ne^{i\\pi} + 1 = 0\n$$\nwhich is neat", "Euler. Formula. which is neat"));
     CHECK(spoken_as(&r, "see https://www.github.com/openchime/openchime/pull/285 for it", "see github.com for it"));
     CHECK(spoken_as(&r, "the killer is >!the butler!< indeed", "the killer is spoiler indeed"));
     CHECK(spoken_as(&r, "@here standup in 5", "everyone here standup in 5"));

@@ -23,7 +23,7 @@ static size_t scan(const char *body) {
 /* Is there a span covering exactly `text` (its first occurrence in `body`) with
  * exactly `style`? Written against the text rather than an offset so a check
  * says what it means. */
-static int span_over(const char *body, const char *text, uint16_t style) {
+static int span_over(const char *body, const char *text, uint32_t style) {
     const char *p = strstr(body, text);
     size_t start, len, i, n;
     if (!p) return 0;
@@ -37,7 +37,7 @@ static int span_over(const char *body, const char *text, uint16_t style) {
 }
 
 /* How many spans carry `style` (ignoring delimiters)? */
-static int content_spans(const char *body, uint16_t style) {
+static int content_spans(const char *body, uint32_t style) {
     size_t n = scan(body), i;
     int k = 0;
     if (n > OCT_RT_MAX) n = OCT_RT_MAX;
@@ -129,6 +129,42 @@ static void test_code_suppresses(void) {
 
     /* A run of backticks is not an inline opener. */
     CHECK(content_spans("``x``", OCT_RT_CODE) == 0);
+}
+
+/* Formulas (MARKDOWN.md §1f): $$…$$ in a line, and between lines of $$. */
+static void test_math(void) {
+    CHECK(span_over("area $$\\pi r^2$$ here", "\\pi r^2", OCT_RT_MATH));
+    CHECK(span_over("area $$\\pi r^2$$ here", "$$", OCT_RT_MATH | OCT_RT_DELIM));
+    CHECK(scan("area $$\\pi r^2$$ here") == 3);
+    /* Nothing inside is other markup: no emphasis, no escape. */
+    CHECK(content_spans("$$a_i *b* c_j$$", OCT_RT_ITALIC) == 0);
+    CHECK(content_spans("$$a_i *b* c_j$$", OCT_RT_BOLD) == 0);
+    CHECK(span_over("$$a_i *b* c_j$$", "a_i *b* c_j", OCT_RT_MATH));
+    /* Not inside code, inline or fenced. */
+    CHECK(content_spans("`$$x$$`", OCT_RT_MATH) == 0);
+    CHECK(content_spans("```\n$$x$$\n```", OCT_RT_MATH) == 0);
+    CHECK(content_spans("```\n$$\nx\n$$\n```", OCT_RT_MATHBLOCK) == 0);
+    /* Unclosed, empty, or closing on another line: text, and what follows parses. */
+    CHECK(content_spans("costs $$5 and *more*", OCT_RT_MATH) == 0);
+    CHECK(content_spans("costs $$5 and *more*", OCT_RT_BOLD) == 1);
+    CHECK(content_spans("$$  $$", OCT_RT_MATH) == 0);
+    CHECK(content_spans("$$x\ny$$", OCT_RT_MATH) == 0);
+    /* Two on a line. */
+    CHECK(content_spans("$$a$$ and $$b$$", OCT_RT_MATH) == 2);
+
+    /* Display: the lines between two lines of $$, white space around them aside. */
+    const char *b = "Euler:\n$$\ne^{i\\pi} + 1 = 0\n$$\nafter *x*";
+    CHECK(span_over(b, "e^{i\\pi} + 1 = 0", OCT_RT_MATHBLOCK));
+    CHECK(span_over(b, "$$\n", OCT_RT_MATHBLOCK | OCT_RT_DELIM));
+    CHECK(content_spans(b, OCT_RT_BOLD) == 1);
+    CHECK(span_over("$$ \r\na\r\nb\r\n $$", "a\r\nb", OCT_RT_MATHBLOCK));
+    /* Without its closing line, or with nothing between: text. */
+    CHECK(content_spans("$$\nx = 1", OCT_RT_MATHBLOCK) == 0);
+    CHECK(content_spans("$$\n\n$$", OCT_RT_MATHBLOCK) == 0);
+    /* A one-line excerpt keeps the source. */
+    char out[64];
+    oct_rt_flatten("so $$x^2$$ then", strlen("so $$x^2$$ then"), out, sizeof out);
+    CHECK(strcmp(out, "so $$x^2$$ then") == 0);
 }
 
 static void test_code_block(void) {
@@ -1197,6 +1233,7 @@ int run_richtext_tests(void) {
     test_escapes();
     test_code_suppresses();
     test_code_block();
+    test_math();
     test_blocks();
     test_nesting();
     test_offsets_are_source_bytes();
@@ -1221,6 +1258,6 @@ int run_richtext_tests(void) {
     test_lexer();
     printf("test_richtext: emphasis, literal delimiters, escapes, code, fenced blocks, labelled links, "
            "quotes and lists, nesting, byte offsets, autolinking, truncation, tables and their cells and excerpts, "
-           "time tokens in every zone and however many, spoilers, the snippet lexer in eight languages\n");
+           "time tokens in every zone and however many, spoilers, formulas, the snippet lexer in eight languages\n");
     return failures;
 }
