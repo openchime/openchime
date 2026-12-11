@@ -3118,9 +3118,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         memcmp(err.message.ptr, "not invited to this call", 24) == 0)) {
                 /* A call request refused (REQ-150, REQ-305): the call view says
                  * why, in its own words, rather than a status line. */
-                oca_ev *e = oca_ev_new(OCA_EV_CALL_ERROR);
+                /* ...unless it refused a rejoin that will be tried again (a
+                 * full call): that is "reconnecting", not an error. */
+                int again = ctx->calls && oca_callsig_refused(ctx->calls, to_ui, err.code);
+                oca_ev *e = again ? NULL : oca_ev_new(OCA_EV_CALL_ERROR);
                 if (e) { e->size = err.code; oca_queue_push(to_ui, e); }
-                if (ctx->calls) oca_callsig_refused(ctx->calls, to_ui);
             } else {
                 /* The code's meaning, in this client's words: the server's own
                  * text is its to choose, and says less. The storage conditions

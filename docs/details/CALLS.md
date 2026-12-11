@@ -296,7 +296,14 @@ by anything but its own act stops its media — its token is dead — and rememb
 - **its media path moved:** the engine reports UDP that worked going quiet for 12 s ([AUDIO.md](./AUDIO.md)
   §4), and it rejoins for a fresh token, which the relay binds to the new address.
 
-It gives up 60 s after the loss, when the rejoin is refused, or after three rejoins in 60 s.
+The first rejoin goes at once, and each later one waits a delay doubling from 1 s to
+30 s (`OCA_CALLSIG_BACKOFF_*`), reset once the device has held its place for 30 s; the
+call view counts the wait down ("Reconnecting… next try in 8 s"). There is no overall
+limit: it stops when it is back in, when the call ends or is not reported within 5 s of
+signing in, or when the person leaves. A rejoin refused because the call is full is tried
+again on the same backoff, since a seat can open, and the refusal is not shown; any other
+refusal ends it. A camera that was on when it was lost is turned on again once back in
+(`CALL_CAMERA`); a screen share is not resumed.
 Leaving while getting back in stops it, and a client closing on purpose sends `CALL_LEAVE`
 first. Each rejoin is an ordinary join: a new epoch, new keys (§5.3). A participant whose
 network passes no UDP carries the same packets over its connection (`CALL_MEDIA`, offered
@@ -772,7 +779,8 @@ open.
   marking it (`CAMERA`, flags bit 1) **in the same epoch**: nobody came or went, so
   nobody rekeys — a client rekeys only on a new epoch.
 - A participant who leaves, loses the connection or rejoins has its camera off, as a
-  sharer stops sharing; turning it on again is another `CALL_CAMERA`.
+  sharer stops sharing; turning it on again is another `CALL_CAMERA`, which a client
+  sends by itself after a rejoin when its camera was on (§4).
 - A sender's frames go out only once the roster marks its camera on; until then the
   camera is open and is the preview.
 

@@ -1707,6 +1707,36 @@ static void test_offline_draft(void) {
     oca_model_free(&m);
 }
 
+/* Getting back into a call (PROTOCOL.md §5.17): the next try's time is kept
+ * while it waits, and cleared once back in; a rejoin that turned the camera
+ * back on bumps the sequence the frontend starts it again on, and one that did
+ * not leaves it. */
+static void test_call_camera_resume(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev e;
+    oca_call_view *v = calloc(1, sizeof *v);
+    v->call_id = 77; v->n_parts = 1; v->parts[0] = 1;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_JOINED; e.call_id = 77; e.call = v;
+    oca_model_apply(&m, &e);
+    CHECK(m.in_call && m.call_cam_seq == 0);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_REJOINING; e.call_id = 77; e.server_time = 0;
+    oca_model_apply(&m, &e);
+    CHECK(!m.in_call && m.call_rejoining == 77 && m.call_rejoin_next_ms == 0);
+    e.server_time = 123456;
+    oca_model_apply(&m, &e);
+    CHECK(m.call_rejoining == 77 && m.call_rejoin_next_ms == 123456);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_JOINED; e.call_id = 77; e.call = v; e.op = 1;
+    oca_model_apply(&m, &e);
+    CHECK(m.in_call && !m.call_rejoining && m.call_rejoin_next_ms == 0 && m.call_back_seq == 1 && m.call_cam_seq == 1);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_REJOINING; e.call_id = 77;
+    oca_model_apply(&m, &e);
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CALL_JOINED; e.call_id = 77; e.call = v; e.op = 0;
+    oca_model_apply(&m, &e);
+    CHECK(m.in_call && m.call_back_seq == 2 && m.call_cam_seq == 1);
+    free(v);
+    oca_model_free(&m);
+}
+
 /* Out of a private channel: what was loaded goes and it is forgotten (out of
  * the lists); added again, it is back. A public one left stays readable. */
 static void test_private_left(void) {
@@ -8511,6 +8541,7 @@ int run_client_core_tests(void) {
     test_threads_order();
     test_private_left();
     test_offline_draft();
+    test_call_camera_resume();
     test_workspace_settings_model();
     test_change_windows_model();
     test_broadcast_model();

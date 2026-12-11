@@ -3154,10 +3154,10 @@ Each behaviour is marked with where it applies:
 - Rejoining the same call, for example after an address change, keeps the person's place in its history. *(All clients)* — `calls/rejoining_app`
 - A participant whose address changes is dropped and rejoins with a fresh token. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
 - On a drop, call audio stops at once and the call is rejoined after signing back in. *(All clients)* — `calls/rejoining_app`
-- The app rejoins after a relay drop or lost connection, up to 3 times a minute, giving up after 60 seconds, reporting "rejoining", "lost" or "left". *(All clients)* — `calls/rejoining_app`
+- The app rejoins after a relay drop or lost connection, at once and then after 1, 2, 4… up to 30 seconds, until it is back in, the call ends or the person leaves, reporting "rejoining", "lost" or "left". *(All clients)* — `calls/rejoining_app`
 - After signing back in, a call not seen within 5 seconds is treated as over. *(All clients)* — not asserted: tests/test/callsig.c drives it frame by frame on a fake clock; in the nightly, a call that ended while away is told by the server first, so the 5-second fallback is not reached.
 - UDP that goes quiet for 12 seconds rejoins the call. *(All clients)* — not asserted: The relay's UDP path, below anything the app shows or the daemon stores; tests/test/netloop.c sends the relay crafted packets over UDP and asserts what it forwards. The nightly carries real audio, camera and screen between two apps through it (calls/camera_share_app).
-- Reconnecting shows "<subject> · Reconnecting to the call…" with Leave. *(Desktop)* — `calls/rejoining_app`
+- Reconnecting shows "<subject> · Reconnecting to the call…" with Leave, and "next try in <n> s" while a retry waits. *(Desktop)* — `calls/rejoining_app`
 - Reconnection is announced, then "Back in the call." or "Lost the call. Join it again from the channel." *(Desktop)* — `calls/rejoining_app`
 
 ### Call audio

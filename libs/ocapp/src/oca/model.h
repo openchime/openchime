@@ -1010,6 +1010,11 @@ typedef struct {
      * when it is given up -- each once, for a frontend to say so. */
     uint64_t     call_rejoining;
     uint32_t     call_back_seq, call_lost_seq;
+    /* While getting back in: when the next try goes (oca_model_now_ms), 0 when
+     * none is waiting on the backoff. `call_cam_seq` bumps when a rejoin turned
+     * this device's camera back on, for the frontend to start it again. */
+    uint64_t     call_rejoin_next_ms;
+    uint32_t     call_cam_seq;
     /* The call history (CALLS.md §1): the pages fetched so far, newest first
      * (heap, `n_call_hist` of them); `call_hist_more` while older ones are
      * there to ask for (oca_client_call_history with the oldest's start). */

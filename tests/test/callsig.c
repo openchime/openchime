@@ -166,20 +166,26 @@ static void test_reconnect(void) {
     CHECK(!cs.rj.on && g_ev[OCA_EV_CALL_LOST] == 1);
     oca_callsig_destroy(&cs);
 
-    /* No connection for the whole window: given up, even with none to send on. */
+    /* No connection for an hour: still getting back in -- there is no overall
+     * limit -- and in once it signs in and the call is there. */
     setup(&cs, &q, 1000);
     oca_callsig_lost(&cs, &q, 2000);
-    oca_callsig_tick(&cs, 2000 + OCA_CALLSIG_REJOIN_MS, NULL, NULL, &q);
+    for (uint64_t t = 2000; t <= 2000 + 3600000u; t += 60000u) oca_callsig_tick(&cs, t, NULL, NULL, &q);
     drain(&q);
-    CHECK(!cs.rj.on && g_ev[OCA_EV_CALL_LOST] == 1);
+    CHECK(cs.rj.on && g_ev[OCA_EV_CALL_LOST] == 0);
+    oca_callsig_authed(&cs, 3700000);
+    state(&cs, &q, CALL, 0);
+    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 1);
+    joined(&cs, &q, 3);
+    CHECK(cs.in_call && !cs.rj.on);
     oca_callsig_destroy(&cs);
 
-    /* The rejoin refused (the call filled meanwhile): given up. */
+    /* The rejoin refused for another reason than a full call: given up. */
     setup(&cs, &q, 1000);
     oca_callsig_lost(&cs, &q, 2000);
     oca_callsig_authed(&cs, 3000);
     state(&cs, &q, CALL, 0);
-    oca_callsig_refused(&cs, &q);
+    CHECK(oca_callsig_refused(&cs, &q, OCW_ERR_NOT_A_MEMBER) == 0);
     drain(&q);
     CHECK(!cs.rj.on && g_ev[OCA_EV_CALL_LOST] == 1);
     oca_callsig_destroy(&cs);
@@ -242,28 +248,101 @@ static void test_in_session(void) {
     oca_callsig_tick(&cs, 2100, fake_write, NULL, &q);
     CHECK(g_sent[OCW_MSG_CALL_JOIN] == 1);    /* a fresh path is not lost */
 
-    /* A path that keeps failing: three rejoins in the window, then given up. */
-    g_path_lost = 1; oca_callsig_tick(&cs, 3000, fake_write, NULL, &q); joined(&cs, &q, 4);
-    g_path_lost = 1; oca_callsig_tick(&cs, 4000, fake_write, NULL, &q); joined(&cs, &q, 5);
-    drain(&q);
-    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 3 && cs.in_call);
-    g_path_lost = 1; oca_callsig_tick(&cs, 5000, fake_write, NULL, &q);
-    drain(&q);
-    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 3 && !cs.in_call && !cs.rj.on && g_ev[OCA_EV_CALL_LOST] == 1);
-    /* ...the window counts from the first: once it has passed, one more is allowed. */
-    joined(&cs, &q, 6);
-    g_path_lost = 1; oca_callsig_tick(&cs, 2000 + OCA_CALLSIG_REJOIN_MS, fake_write, NULL, &q);
-    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 4);
     oca_callsig_destroy(&cs);
     drain(&q);   /* what is still queued is the test's to free */
     oca_queue_destroy(&q);
 }
 
+/* The backoff: a path that keeps failing is tried at 0, 1, 2, 4, 8, 16, 30
+ * and 30 s apart, never given up; held for 30 s, the next loss starts afresh. A
+ * full call is tried again on the same backoff, without a word to the person.
+ * The camera comes back on if it was on. */
+static void test_backoff(void) {
+    oca_callsig cs; oca_queue q; oca_queue_init(&q);
+    setup(&cs, &q, 1000);
+    static const uint64_t gaps[] = { 0, 1000, 2000, 4000, 8000, 16000, 30000, 30000 };
+    uint64_t t = 2000;
+    for (int k = 0; k < 8; k++) {
+        t += gaps[k];
+        if (k == 0) { g_path_lost = 1; oca_callsig_tick(&cs, t, fake_write, NULL, &q); }
+        else {
+            oca_callsig_tick(&cs, t - 1, fake_write, NULL, &q);          /* not yet */
+            CHECK(g_sent[OCW_MSG_CALL_JOIN] == k);
+            oca_callsig_tick(&cs, t, fake_write, NULL, &q);              /* due */
+        }
+        CHECK(g_sent[OCW_MSG_CALL_JOIN] == k + 1);
+        joined(&cs, &q, (uint32_t)(3 + k));                             /* in, briefly... */
+        g_path_lost = 1; oca_callsig_tick(&cs, t, fake_write, NULL, &q); /* ...and lost again */
+        CHECK(cs.rj.on);
+    }
+    drain(&q);
+    CHECK(g_ev[OCA_EV_CALL_LOST] == 0 && g_ev[OCA_EV_CALL_REJOINING] >= 8);
+    /* Back in and held 30 s: the next loss is tried at once. */
+    t += 30000; oca_callsig_tick(&cs, t, fake_write, NULL, &q);
+    joined(&cs, &q, 20);
+    oca_callsig_tick(&cs, t + OCA_CALLSIG_BACKOFF_HELD_MS, fake_write, NULL, &q);
+    int before = g_sent[OCW_MSG_CALL_JOIN];
+    g_path_lost = 1; oca_callsig_tick(&cs, t + OCA_CALLSIG_BACKOFF_HELD_MS, fake_write, NULL, &q);
+    CHECK(g_sent[OCW_MSG_CALL_JOIN] == before + 1);
+    oca_callsig_destroy(&cs);
+
+    /* The call full: tried again after the backoff, and the refusal kept from
+     * the person; then in. */
+    setup(&cs, &q, 1000);
+    oca_callsig_lost(&cs, &q, 2000);
+    oca_callsig_authed(&cs, 3000);
+    state(&cs, &q, CALL, 0);
+    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 1);
+    CHECK(oca_callsig_refused(&cs, &q, OCW_ERR_CALL_FULL) == 1);
+    drain(&q);
+    CHECK(cs.rj.on && g_ev[OCA_EV_CALL_LOST] == 0);
+    oca_callsig_tick(&cs, 3999, fake_write, NULL, &q);
+    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 1);
+    oca_callsig_tick(&cs, 4000, fake_write, NULL, &q);
+    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 2);
+    CHECK(oca_callsig_refused(&cs, &q, OCW_ERR_CALL_FULL) == 1);
+    oca_callsig_tick(&cs, 6000, fake_write, NULL, &q);
+    CHECK(g_sent[OCW_MSG_CALL_JOIN] == 3);
+    joined(&cs, &q, 3);
+    CHECK(cs.in_call && !cs.rj.on);
+    oca_callsig_destroy(&cs);
+
+    /* The camera on when lost: on again once back in, and the join says so. */
+    setup(&cs, &q, 1000);
+    { oca_cmd c; memset(&c, 0, sizeof c); c.type = OCA_CMD_CALL_CAMERA; c.call_id = CALL; c.op = 1;
+      CHECK(oca_callsig_command(&cs, &c, NULL, NULL, fake_write, NULL, &q) == 0); }
+    CHECK(g_sent[OCW_MSG_CALL_CAMERA] == 1);
+    g_path_lost = 1; oca_callsig_tick(&cs, 2000, fake_write, NULL, &q);
+    drain(&q);
+    joined(&cs, &q, 3);
+    CHECK(g_sent[OCW_MSG_CALL_CAMERA] == 2 && cs.cam_on);
+    {
+        int resumed = 0; oca_ev *e;
+        while ((e = oca_queue_try_pop(&q)) != NULL) { if (e->type == OCA_EV_CALL_JOINED && e->op == 1) resumed = 1; oca_ev_free(e); }
+        CHECK(resumed);
+    }
+    /* ...and turned off before a loss: it stays off. */
+    { oca_cmd c; memset(&c, 0, sizeof c); c.type = OCA_CMD_CALL_CAMERA; c.call_id = CALL; c.op = 0;
+      CHECK(oca_callsig_command(&cs, &c, NULL, NULL, fake_write, NULL, &q) == 0); }
+    g_path_lost = 1; oca_callsig_tick(&cs, 40000, fake_write, NULL, &q);
+    joined(&cs, &q, 4);
+    CHECK(g_sent[OCW_MSG_CALL_CAMERA] == 3 && !cs.cam_on);
+    {
+        int resumed = 0; oca_ev *e;
+        while ((e = oca_queue_try_pop(&q)) != NULL) { if (e->type == OCA_EV_CALL_JOINED && e->op == 1) resumed = 1; oca_ev_free(e); }
+        CHECK(!resumed);
+    }
+    oca_callsig_destroy(&cs);
+    drain(&q);
+    oca_queue_destroy(&q);
+}
+
 int run_callsig_tests(void) {
     printf("test_callsig: getting back into a call -- after a reconnect, a sweep or a moved path; "
-           "given up when the call is over, unreported, refused, or rejoined too often; not after a leave, "
-           "a quit or a move to another device\n");
+           "given up when the call is over, unreported or refused; a full call and a failing path tried again "
+           "on a backoff with no overall limit; the camera restored; not after a leave, a quit or a move to another device\n");
     test_reconnect();
     test_in_session();
+    test_backoff();
     return failures;
 }

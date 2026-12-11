@@ -3642,9 +3642,13 @@ lose their connection at once is therefore still there when they come back. A
 sharer that disconnects stops sharing at once.
 
 A participant whose connection goes, who leaves or who rejoins has its camera
-off; a rejoin turns it on again with `CALL_CAMERA`.
+off; a rejoin turns it on again with `CALL_CAMERA`, as a client does by itself when
+its camera was on.
 
-A client rejoins by itself ([CALLS.md](./CALLS.md) §4); a rejoin is an ordinary `CALL_JOIN`,
+A client rejoins by itself ([CALLS.md](./CALLS.md) §4): at once, then on a backoff
+doubling from 1 s to 30 s with no overall limit, retrying `ERROR CALL_FULL`
+since a seat can open and giving up on any other refusal or the call ending. A
+rejoin is an ordinary `CALL_JOIN`,
 and a client closing on purpose sends `CALL_LEAVE` first so no seat is held for
 it.
 

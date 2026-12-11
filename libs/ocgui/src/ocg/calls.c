@@ -286,6 +286,18 @@ static int call_back_here(const oca_model *m) {
     return m && m->call_rejoining && ocg_ui_call_client() == ocg_ui_client();
 }
 
+/* "Reconnecting to the call…", and when the next try waits on its backoff,
+ * how long: "… next try in 8 s" (PROTOCOL.md §5.17). */
+static void rejoin_line(const oca_model *m, char *out, size_t cap) {
+    uint64_t now = ocg_ui_now_ms();
+    if (m && m->call_rejoin_next_ms > now) {
+        unsigned secs = (unsigned)((m->call_rejoin_next_ms - now + 999) / 1000);
+        snprintf(out, cap, "Reconnecting\u2026 next try in %u s", secs);
+    } else {
+        snprintf(out, cap, "Reconnecting to the call\u2026");
+    }
+}
+
 static void share_tex_drop(void) {
     if (g_share_tex) ocg_gfx_tex_destroy(g_share_tex);
     g_share_tex = NULL;
@@ -564,7 +576,9 @@ void ocg_calls_draw_call_strip(ocg_gfx *rt, const oca_model *m, float h) {
     ocg_msgtext_call_duration(m->call.started_at, dur, sizeof dur);
     if (call_back_here(m)) {
         /* Nothing to mute while out: Leave alone, which stops getting back in. */
-        snprintf(line, sizeof line, "%s  \u00B7  Reconnecting to the call\u2026", lbl);
+        char rl[80];
+        rejoin_line(m, rl, sizeof rl);
+        snprintf(line, sizeof line, "%s  \u00B7  %s", lbl, rl);
         ocg_draw_lucide(rt, OCP_ICON_PHONE, ocg_draw_rf(x0 + OCG_UIS(8), g_cstrip.top + OCG_UIS(8), x0 + OCG_UIS(24), g_cstrip.top + OCG_UIS(24)),
                     OCG_COL_MUTED);
         ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x0 + OCG_UIS(30), g_cstrip.top + 2, x1 - 8, g_cstrip.top + OCG_UIS(30)), OCG_COL_MUTED);
@@ -1263,7 +1277,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     int back = !in && call_back_here(m) && g_call_view_id && m->call.call_id == g_call_view_id;
     snprintf(lbl, sizeof lbl, "%s", v && v->subject[0] ? v->subject : m->call_pending ? "Starting the call" : "Call");
     if (back) {
-        snprintf(sub, sizeof sub, "Reconnecting to the call\u2026");
+        rejoin_line(m, sub, sizeof sub);
     } else if (in) {
         char dur[16];
         ocg_msgtext_call_duration(m->call.started_at, dur, sizeof dur);
@@ -2524,6 +2538,30 @@ void ocg_calls_call_tick(ocg_window *hwnd) {
                 }
                 call_say(t);
             }
+        }
+    }
+    /* Back in after a rejoin that turned the camera on again (the daemon was
+     * told already): the engine opens it, and if it cannot, the daemon is told
+     * it is off after all. While a retry waits, the countdown is redrawn each
+     * second. */
+    {
+        static const oca_model *cam_m;
+        static uint32_t cam_seq;
+        if (m && m != cam_m) { cam_m = m; cam_seq = m->call_cam_seq; }
+        if (m && m->call_cam_seq != cam_seq) {
+            cam_seq = m->call_cam_seq;
+            if (ocg_ui_call_here(m) && g_call_engine && !g_cam_on) {
+                call_devices_refresh();
+                int w, h, fps;
+                ocg_plat_camera_limits(&w, &h, &fps);
+                if (occ_call_engine_camera_start(g_call_engine, cam_dev_id(), w, h, fps) == 0) g_cam_on = 1;
+                else oca_client_call_camera(ocg_ui_client(), m->call.call_id, 0);
+            }
+        }
+        static uint64_t shown_s;
+        if (call_back_here(m) && m->call_rejoin_next_ms) {
+            uint64_t s_now = ocg_ui_now_ms() / 1000;
+            if (s_now != shown_s) { shown_s = s_now; ocg_ui_invalidate(); }
         }
     }
     /* Joined from the pre-join screen: muted, and the camera on, as it chose. */

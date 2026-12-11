@@ -1625,8 +1625,8 @@ static void test_camera_share_app(void) {
  * - A call survives a front-door failover if everyone returns within the grace period. (Server)
  * - Rejoining the same call, for example after an address change, keeps the person's place in its history. (All clients)
  * - On a drop, call audio stops at once and the call is rejoined after signing back in. (All clients)
- * - The app rejoins after a relay drop or lost connection, up to 3 times a minute, giving up after 60 seconds, reporting "rejoining", "lost" or "left". (All clients)
- * - Reconnecting shows "<subject> · Reconnecting to the call…" with Leave. (Desktop)
+ * - The app rejoins after a relay drop or lost connection, at once and then after 1, 2, 4… up to 30 seconds, until it is back in, the call ends or the person leaves, reporting "rejoining", "lost" or "left". (All clients)
+ * - Reconnecting shows "<subject> · Reconnecting to the call…" with Leave, and "next try in <n> s" while a retry waits. (Desktop)
  * - Reconnection is announced, then "Back in the call." or "Lost the call. Join it again from the channel." (Desktop)
  * - A reconnecting participant's card dims with "Reconnecting…". (Desktop)
  * - With no call: "No call here — Start one, and everyone in the conversation is asked to join." with "Start a call". (Desktop)
@@ -1654,26 +1654,46 @@ static void test_rejoining_app(void) {
         proxy_error(&x, OCW_ERR_INTERNAL, 1);
         CHECK(ui_clock_advance(b, 10) == 0);
         CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 40) || ui_shows(b, "Back in the call."));
-        for (int k = 0; k < 100 && !ui_shows(b, "Back in the call."); k++) { ui_clock_advance(b, 500); ui_sync(b); }
+        /* In small steps: the backoff counts from this rejoin, and the next
+         * drop must come within its first second to be counted down. */
+        for (int k = 0; k < 1000 && !ui_shows(b, "Back in the call."); k++) { ui_clock_advance(b, 50); ui_sync(b); }
         CHECK_SCREEN(b, ui_shows(b, "Back in the call."));
         CHECK(platform_has(b, "Reconnecting to the call"));
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NULL", call) == 1);
         CHECK(q(r.f.d, "SELECT COUNT(*) FROM call_participants WHERE call_id=%llu", call) == stays);   /* the same stay */
         CHECK(ui_check(b, "calls", "rejoined", &UI_DEFAULT) == 0);
-        /* The way in gone: reconnecting, his card dimmed for carol; then lost. */
-        proxy_stop(&x);
+        /* Out again at once: the next try waits on its backoff, counted down. */
+        proxy_error(&x, OCW_ERR_INTERNAL, 1);
+        int counted = 0;
+        for (int k = 0; k < 200 && !counted; k++) {   /* inside the first second's wait */
+            ui_clock_advance(b, 4); ui_sync(b);
+            counted = ui_shows(b, "next try in");
+        }
+        CHECK_SCREEN(b, counted);
+        if (counted) CHECK(ui_check(b, "calls", "rejoin_countdown", &UI_DEFAULT) == 0);
+        for (int k = 0; k < 100 && !ui_shows(b, "Back in the call."); k++) { ui_clock_advance(b, 500); ui_sync(b); }
+        CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NULL", call) == 1);
+        CHECK(both_advance(&r, c, b, 1000) == 0);
+        /* Out once more, his card dimmed for carol, and the call ended while he
+         * is out: lost, said, when he is back. */
+        proxy_error(&x, OCW_ERR_INTERNAL, 1);
         CHECK(ui_clock_advance(b, 10) == 0);
         CHECK_SCREEN(b, shows_soon(b, "Reconnecting to the call\xE2\x80\xA6", 40));
         CHECK(ui_tree_has(b, "call.leave", NULL, 0));
         CHECK(ui_check(b, "calls", "rejoining", &UI_DEFAULT) == 0);
         CHECK(both_advance(&r, c, NULL, 1000) == 0);
         CHECK(ui_check(c, "calls", "rejoining_seen", &UI_DEFAULT) == 0);            /* his card dims, "Reconnecting…" */
-        for (int k = 0; k < 70 && !ui_shows(b, "Lost the call. Join it again from the channel."); k++) ui_clock_advance(b, 1000);
+        CHECK(ui_click_id(c, "call.end") == 0 && ui_sync(c) == 0);
+        if (ui_tree_has(c, "modal.button.end for everyone", NULL, 0)) CHECK(ui_click_id(c, "modal.button.end for everyone") == 0);
+        CHECK(both_advance(&r, c, NULL, 500) == 0);
+        CHECK(q(r.f.d, "SELECT COUNT(*) FROM calls WHERE id=%llu AND ended_at_ms IS NOT NULL", call) == 1);
+        for (int k = 0; k < 100 && !ui_shows(b, "Lost the call. Join it again from the channel."); k++) { ui_clock_advance(b, 500); ui_sync(b); }
         CHECK_SCREEN(b, ui_shows(b, "Lost the call. Join it again from the channel."));
         /* Its place, now: no call here, and the way to start one. */
         CHECK_SCREEN(b, ui_shows(b, "No call here") && ui_shows(b, "Start one, and everyone in the conversation is asked to join.") &&
                         ui_tree_has(b, "call.start", NULL, 0));
-    } else proxy_stop(&x);
+    }
+    proxy_stop(&x);
     if (c) CHECK(ui_check(c, "calls", "rejoining_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }

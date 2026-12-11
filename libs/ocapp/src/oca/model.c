@@ -3920,6 +3920,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             if (m->call_rejoining == e->call->call_id) m->call_back_seq++;
             m->call_rejoining = 0;
         }
+        m->call_rejoin_next_ms = 0;
+        if (e->op == 1) m->call_cam_seq++;              /* the camera comes back on */
         m->in_call = 1;
         m->call = *e->call;
         call_joined_note(m, e->call->call_id);
@@ -3939,6 +3941,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         /* Out, for now: the view of the call is kept, to say what is coming back. */
         m->in_call = 0;
         m->call_rejoining = e->call_id;
+        m->call_rejoin_next_ms = e->server_time;        /* the backoff's next try, or none */
         break;
     case OCA_EV_CALL_HISTORY:
         for (uint16_t i = 0; e->call_hist && i < e->call_hist->count; i++)
@@ -3955,6 +3958,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_CALL_LOST:
         if (m->call_rejoining == e->call_id) {
             m->call_rejoining = 0;
+            m->call_rejoin_next_ms = 0;
             memset(&m->call, 0, sizeof m->call);
             m->call_lost_seq++;
         }
@@ -3973,6 +3977,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         if ((m->in_call || m->call_rejoining) && m->call.call_id == e->call_id) {
             m->in_call = 0;
             m->call_rejoining = 0;
+            m->call_rejoin_next_ms = 0;
             memset(&m->call, 0, sizeof m->call);
         }
         break;
