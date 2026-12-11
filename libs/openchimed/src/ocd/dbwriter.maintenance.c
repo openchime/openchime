@@ -101,8 +101,33 @@ static void prune_audit(sqlite3 *db, uint64_t max_age_ms) {
  * leaves an orphaned blob (which the next orphan sweep collects) rather than a
  * live row pointing at bytes that are gone. That asymmetry is deliberate:
  * dangling metadata is a visible bug, a stray blob is merely wasted space. */
+int ocd_dbw_legal_hold;
+
+void ocd_dbw_hold_original(sqlite3 *db, uint64_t mid, const char *action, uint64_t by, uint64_t at) {
+    if (!ocd_dbw_legal_hold) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "INSERT INTO held_originals(original_id, channel_id, author_id, body, attachments, created_at_ms,"
+            "                           edited_at_ms, action, by_user, at_ms)"
+            " SELECT m.id, m.channel_id, m.author_id, m.body,"
+            "        (SELECT group_concat(a.id, ',') FROM (SELECT id FROM attachments WHERE message_id = m.id ORDER BY id) a),"
+            "        m.created_at_ms, m.edited_at_ms, ?2, ?3, ?4"
+            "   FROM messages m WHERE m.id = ?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        sqlite3_bind_text(st, 2, action, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)by);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)at);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 int ocd_dbw_reclaim_add(sqlite3 *db, ocd_dbres *r, size_t cap,
                        uint64_t aid, const char *key, uint64_t now, int reason) {
+    /* A legal hold (REQ-252) keeps every file: by age, under pressure, expired,
+     * or its call deleted. The orphan-blob sweep is not this: an orphan blob has
+     * no row to keep. */
+    if (ocd_dbw_legal_hold) return 0;
     if (r->n_reclaim >= cap) return 0;
     char *dup = key ? strdup(key) : NULL;
     if (!dup) return 0;
@@ -151,6 +176,7 @@ static void reclaim_poster_of(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t vi
  * the message that carried it showing it gone, and its row. Sixteen a pass.
  * (The space cap is kept at the start: at it, no recording starts.) */
 static void prune_recordings(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now, uint32_t days) {
+    if (ocd_dbw_legal_hold) return;                 /* a legal hold keeps them (REQ-252) */
     uint64_t keep = (uint64_t)days * 24ull * 60 * 60 * 1000;
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
@@ -209,8 +235,17 @@ static void aged_delete_named(sqlite3 *db) {
  * the orphan sweep. A forward of it elsewhere keeps its excerpt: that belongs
  * to the forward, which ages out by its own time. */
 static void purge_aged(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now, uint64_t keep_ms, uint32_t batch) {
-    if (!keep_ms) return;
+    if (!keep_ms || ocd_dbw_legal_hold) return;     /* a legal hold suspends retention (REQ-252) */
     const uint64_t cutoff = now > keep_ms ? now - keep_ms : 0;
+    /* What a hold kept goes by its message's own age, as the message would have. */
+    {
+        sqlite3_stmt *hs = NULL;
+        if (sqlite3_prepare_v2(db, "DELETE FROM held_originals WHERE created_at_ms < ?1;", -1, &hs, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(hs, 1, (sqlite3_int64)cutoff);
+            sqlite3_step(hs);
+        }
+        sqlite3_finalize(hs);
+    }
     uint64_t roots[256]; int nr = 0;
     if (batch == 0 || batch > 256) batch = 256;
     sqlite3_stmt *st = NULL;
@@ -331,7 +366,7 @@ static void aged_exec_id(sqlite3 *db, const char *sql, uint64_t id) {
  * At most `batch` calls a pass, and a call whose bytes would not fit what is
  * left of this pass's reclaim list waits for the next. */
 static void purge_aged_calls(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now, uint64_t keep_ms, uint32_t batch) {
-    if (!keep_ms) return;
+    if (!keep_ms || ocd_dbw_legal_hold) return;     /* a legal hold suspends retention (REQ-252) */
     const uint64_t cutoff = now > keep_ms ? now - keep_ms : 0;
     uint64_t calls[256]; int nc = 0;
     if (batch == 0 || batch > 256) batch = 256;

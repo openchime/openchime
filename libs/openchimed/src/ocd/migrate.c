@@ -2109,6 +2109,31 @@ static const char MIGRATION_0094[] =
     "  PRIMARY KEY (user_id, channel_id)"
     ");";
 
+/* 0095: a legal hold's kept originals (REQ-252). While the operator's hold is
+ * on, the message as it stood before a delete or an edit, kept here for
+ * compliance capture (REQ-345); no client frame reads it. `attachments` is
+ * the message's file ids then, comma-separated. The message is `original_id`,
+ * not `message_id`, so the sweeps that clear every table naming a message by
+ * that column (retention's, a channel purge's) do not take a held copy with
+ * it: retention removes a row by its message's creation time once the hold is
+ * lifted, and nothing else does. */
+static const char MIGRATION_0095[] =
+    "CREATE TABLE held_originals ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  original_id   INTEGER NOT NULL,"
+    "  channel_id    INTEGER NOT NULL,"
+    "  author_id     INTEGER NOT NULL,"
+    "  body          TEXT,"
+    "  attachments   TEXT,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  edited_at_ms  INTEGER,"
+    "  action        TEXT NOT NULL CHECK (action IN ('delete','edit')),"
+    "  by_user       INTEGER NOT NULL,"
+    "  at_ms         INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_held_originals_message ON held_originals(original_id);"
+    "CREATE INDEX idx_held_originals_age ON held_originals(created_at_ms);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2204,6 +2229,7 @@ const ocd_migration ocd_migrations[] = {
     { 92, MIGRATION_0092 },
     { 93, MIGRATION_0093 },
     { 94, MIGRATION_0094 },
+    { 95, MIGRATION_0095 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

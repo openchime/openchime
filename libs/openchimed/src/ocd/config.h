@@ -197,6 +197,7 @@ typedef struct {
     /* connections: people may connect their own AI clients (AUTH.md §8.13). */
     struct { int enabled; int per_minute; int burst; int connections; } mcp;
     int retention_days;                 /* OPENCHIME_RETENTION_DAYS: messages older are deleted (REQ-250); 0 keeps them */
+    int legal_hold;                     /* OPENCHIME_LEGAL_HOLD: retention and reclaiming suspended, originals kept (REQ-252) */
     /* Summaries (REQ-310, ARCH-116): OPENCHIME_SUMMARY is off, local or
      * cloud:<url>,<model>; OPENCHIME_SUMMARY_API_KEY is the hosted API's key. */
     struct { int mode; const char *url, *model, *api_key; } summary;

@@ -17,6 +17,7 @@
 static void auth_read_credential(ocd_dbwriter *w, sqlite3 *rdb, ocd_job *j);
 static void calls_close_stopped(sqlite3 *db);
 static void retention_audit(sqlite3 *db, int days);
+static void legal_hold_audit(sqlite3 *db, int on);
 static void maybe_prune_idem(ocd_dbwriter *w);
 static void owh_member(sqlite3 *db, uint64_t channel_id, uint64_t uid, int joined);
 static void index_mentions(sqlite3 *db);
@@ -2005,6 +2006,8 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
     /* A call open when the daemon stopped ended then (CALLS.md §1). */
     calls_close_stopped(w->db);
     retention_audit(w->db, ocd_config_get()->retention_days);
+    ocd_dbw_legal_hold = ocd_config_get()->legal_hold ? 1 : 0;
+    legal_hold_audit(w->db, ocd_dbw_legal_hold);
     if (local_issuer_load(w) != 0) {
         fprintf(stderr, "dbwriter: the local issuer could not be made\n");
         goto fail;
@@ -2324,6 +2327,23 @@ static void retention_audit(sqlite3 *db, int days) {
     char detail[64];
     snprintf(detail, sizeof detail, "old=%d new=%d", was, days);
     ocd_dbw_audit_log(db, OCD_AUDIT_ADMIN, "retention.change", 0, NULL, 0, "workspace", 1, detail);
+}
+
+/* Placing or lifting the legal hold is audited (REQ-252), as retention is: the
+ * operator's setting, compared at start with the newest `legal_hold.change`
+ * entry (none: off), one administrative entry when they differ. */
+static void legal_hold_audit(sqlite3 *db, int on) {
+    int was = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT detail FROM audit_log WHERE action = 'legal_hold.change' ORDER BY id DESC LIMIT 1;",
+                           -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+        const char *d = (const char *)sqlite3_column_text(st, 0);
+        was = d && strstr(d, "new=on") != NULL;
+    }
+    sqlite3_finalize(st);
+    if (was == on) return;
+    ocd_dbw_audit_log(db, OCD_AUDIT_ADMIN, "legal_hold.change", 0, NULL, 0, "workspace", 1,
+                      on ? "old=off new=on" : "old=on new=off");
 }
 
 /* Prune the idempotency map (ARCH-44) at most once per interval, dropping

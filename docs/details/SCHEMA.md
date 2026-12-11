@@ -2638,3 +2638,34 @@ at most 256 a person, or removed. *Kept* when they leave the channel, so it hold
 again if they rejoin. *Read* by every search of theirs, which leaves these
 conversations out unless the search names one with `in:` or is scoped to it, and
 sent to them as `SEARCH_EXCLUDED`.
+
+## 3ch. Migration 0095 — a legal hold's kept originals (REQ-252)
+
+```sql
+CREATE TABLE held_originals (
+  id            INTEGER PRIMARY KEY,
+  original_id   INTEGER NOT NULL,
+  channel_id    INTEGER NOT NULL,
+  author_id     INTEGER NOT NULL,
+  body          TEXT,
+  attachments   TEXT,
+  created_at_ms INTEGER NOT NULL,
+  edited_at_ms  INTEGER,
+  action        TEXT NOT NULL CHECK (action IN ('delete','edit')),
+  by_user       INTEGER NOT NULL,
+  at_ms         INTEGER NOT NULL
+);
+CREATE INDEX idx_held_originals_message ON held_originals(original_id);
+CREATE INDEX idx_held_originals_age ON held_originals(created_at_ms);
+```
+
+The message as it stood before a delete or an edit made while the legal hold
+(`OPENCHIME_LEGAL_HOLD`) was on: its id (`original_id`), channel, author,
+body, its files' ids then (comma-separated), its created and edited times, and
+which action, by whom and when. *Written* by `DELETE` and `EDIT` while the hold
+is on, before they change the message; nothing is written while it is off.
+*Read* by nothing a client can ask for: it is compliance capture's (REQ-345).
+The message is `original_id`, not `message_id`, so the sweeps that clear every
+table naming a message by that column -- retention's and a channel purge's --
+leave it. *Removed* by retention once the hold is lifted, by `created_at_ms`,
+the message's own age.

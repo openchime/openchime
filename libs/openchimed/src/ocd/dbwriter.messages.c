@@ -2063,6 +2063,7 @@ ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j) {
     /* One transaction: the body and the action it may make (REQ-058) change
      * together or not at all. */
     sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+    ocd_dbw_hold_original(db, j->message_id, "edit", j->user_id, ts);     /* a legal hold's copy (REQ-252) */
     sqlite3_prepare_v2(db,
         "UPDATE messages SET body=?, edited_at_ms=? WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_blob(st, 1, j->body, (int)j->body_len, SQLITE_STATIC);
@@ -2332,6 +2333,7 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
     uint64_t ts = dbw_now_ms();
     holds_purge(db, ts, w->restore_window_ms);
     hold_deleted(db, j->message_id, j->user_id, ts);   /* before anything below gives it up */
+    ocd_dbw_hold_original(db, j->message_id, "delete", j->user_id, ts);   /* a legal hold's copy (REQ-252) */
     sqlite3_stmt *st = NULL;
     int own = ocd_dbw_owh_txn_begin(db);   /* the tombstone and its webhooks' event together */
     sqlite3_prepare_v2(db,

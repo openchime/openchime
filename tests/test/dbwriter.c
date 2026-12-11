@@ -13737,6 +13737,110 @@ static void test_retention_calls(void) {
     cleanup_db(path);
 }
 
+/* A legal hold (REQ-252): while it is on, retention removes nothing, no file
+ * is reclaimed, and a delete or an edit keeps its message's original in
+ * held_originals while answering as it always does; lifted, retention takes
+ * the aged message and the copy kept of it. */
+static void test_legal_hold(void) {
+    const char *path = tdb("legal_hold.db");
+    cleanup_db(path);
+    setenv("OPENCHIME_LEGAL_HOLD", "on", 1);
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { unsetenv("OPENCHIME_LEGAL_HOLD"); ocd_config_load(NULL, 0); return; }
+    uint64_t own = reg(w, "hold-owner", "pw-owner", OCW_ROLE_OWNER);
+    uint64_t ada = reg(w, "hold-ada", "pw-ada", OCW_ROLE_MEMBER);
+    uint64_t aged = ret_msg(path, ada, 40 * RET_DAY, 0, "an old word");
+    uint64_t aged2 = ret_msg(path, ada, 41 * RET_DAY, 0, "older still");
+    char sql[1024];
+    unsigned long long old = (unsigned long long)(ret_now() - 40 * RET_DAY);
+    snprintf(sql, sizeof sql,
+             "INSERT INTO attachments(id,channel_id,uploader_id,message_id,storage_key,filename,mime,size,created_at_ms)"
+             " VALUES(951,%1$d,%2$llu,%3$llu,'hold_file','a.txt','text/plain',4,%4$llu);",
+             OCD_DEFAULT_CHANNEL, (unsigned long long)ada, (unsigned long long)aged, old);
+    ret_sql(path, sql);
+    /* Retention and reclaiming do nothing. */
+    for (int k = 0; k < 2; k++) {
+        ocd_dbres *r = ret_pass(w, 30, 8);
+        CHECK(r && r->n_reclaim == 0);
+        ocd_dbres_free(r);
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1;", aged) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id = 951 AND reclaimed_at_ms = 0 AND message_id = ?1;", aged) == 1);
+    /* A delete answers as ever, the message leaves history, and its original is
+     * kept with its file's id. */
+    ocd_dbres *r = do_delete(w, own, OCD_DEFAULT_CHANNEL, aged);
+    CHECK(r && r->type == OCD_RES_DELETE_OK);
+    ocd_dbres_free(r);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1 AND body IS NULL;", aged) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1 AND action = 'delete'"
+                          " AND CAST(body AS TEXT) = 'an old word' AND attachments = '951';", aged) == 1);
+    /* Its file, detached, is still not reclaimed. */
+    { ocd_dbres *p2 = ret_pass(w, 30, 8); CHECK(p2 && p2->n_reclaim == 0); ocd_dbres_free(p2); }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id = 951 AND reclaimed_at_ms = 0;", 0) == 1);
+    /* An edit shows its new body, and the old one is kept. */
+    uint64_t fresh = send_id(w, ada, OCD_DEFAULT_CHANNEL, "first thought");
+    CHECK(fresh != 0);
+    r = do_edit(w, ada, OCD_DEFAULT_CHANNEL, fresh, "second thought");
+    CHECK(r && r->type == OCD_RES_EDIT_OK && r->body_len == 14 && !memcmp(r->body, "second thought", 14));
+    ocd_dbres_free(r);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1 AND CAST(body AS TEXT) = 'second thought';", fresh) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1 AND action = 'edit'"
+                          " AND CAST(body AS TEXT) = 'first thought' AND edited_at_ms IS NULL;", fresh) == 1);
+    ocd_dbwriter_stop(w);
+
+    /* With the hold off, nothing is kept: the same edit keeps no copy. */
+    unsetenv("OPENCHIME_LEGAL_HOLD");
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    r = do_edit(w, ada, OCD_DEFAULT_CHANNEL, fresh, "third thought");
+    CHECK(r && r->type == OCD_RES_EDIT_OK);
+    ocd_dbres_free(r);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1;", fresh) == 1);
+    /* Lifted: retention takes the aged messages, and the copy kept of the one
+     * deleted, by its message's age; the recent copy stays. */
+    ocd_dbres_free(ret_pass(w, 30, 8));
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id = ?1;", aged2) == 0);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1;", aged) == 0);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM held_originals WHERE original_id = ?1;", fresh) == 1);
+    /* ...and reclaiming resumes. */
+    int reclaimed = 0;
+    for (int k = 0; k < 3 && !reclaimed; k++) {
+        ocd_dbres *p3 = ret_pass(w, 30, 8);
+        reclaimed = ret_count(path, "SELECT COUNT(*) FROM attachments WHERE id = 951 AND reclaimed_at_ms > 0;", 0) == 1;
+        ocd_dbres_free(p3);
+    }
+    CHECK(reclaimed);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* Placing and lifting the hold is audited at start, once a change. */
+static void test_legal_hold_audit(void) {
+    const char *path = tdb("legal_hold_audit.db");
+    cleanup_db(path);
+    const char *q = "SELECT COUNT(*) FROM audit_log WHERE action = 'legal_hold.change';";
+    ocd_dbwriter *w = start_db(path);
+    ocd_dbwriter_stop(w);
+    CHECK(ret_count(path, q, 0) == 0);                          /* off, never set */
+    setenv("OPENCHIME_LEGAL_HOLD", "on", 1);
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    w = start_db(path); ocd_dbwriter_stop(w);
+    w = start_db(path); ocd_dbwriter_stop(w);                   /* again, unchanged */
+    CHECK(ret_count(path, q, 0) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM audit_log WHERE action = 'legal_hold.change' AND family = 1"
+                          " AND actor_id IS NULL AND detail = 'old=off new=on';", 0) == 1);
+    unsetenv("OPENCHIME_LEGAL_HOLD");
+    CHECK(ocd_config_load(NULL, 0) == 0);
+    w = start_db(path); ocd_dbwriter_stop(w);
+    CHECK(ret_count(path, q, 0) == 2);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM audit_log WHERE detail = 'old=on new=off';", 0) == 1);
+    cleanup_db(path);
+}
+
 static void test_retention_audit(void) {
     const char *path = tdb("ret_audit.db");
     cleanup_db(path);
@@ -14938,6 +15042,8 @@ int run_dbwriter_tests(void) {
     test_retention_batch();
     test_retention_calls();
     test_retention_audit();
+    test_legal_hold();
+    test_legal_hold_audit();
     test_usage();
     test_muted_people();
     test_change_password();

@@ -208,6 +208,13 @@ int ocd_dbw_message_lookup(sqlite3 *db, uint64_t channel_id, uint64_t message_id
 int ocd_dbw_named_channel_exists(sqlite3 *db, uint64_t channel_id, uint8_t *is_public);
 int ocd_dbw_owh_txn_begin(sqlite3 *db);
 int ocd_dbw_reclaim_add(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t aid, const char *key, uint64_t now, int reason);
+/* The legal hold (REQ-252), as the writer started with it: while it is on,
+ * retention removes nothing, nothing is reclaimed, and a delete or an edit
+ * keeps its message's original in `held_originals` (ocd_dbw_hold_original). */
+extern int ocd_dbw_legal_hold;
+/* Keep message `mid`'s original before `action` ("delete", "edit") by `by` at
+ * `at` changes it, when the hold is on; nothing when it is off. */
+void ocd_dbw_hold_original(sqlite3 *db, uint64_t mid, const char *action, uint64_t by, uint64_t at);
 int ocd_dbw_user_disabled(sqlite3 *db, uint64_t uid);
 int ocd_dbw_user_is_visitor(sqlite3 *db, uint64_t uid);
 int ocd_dbw_user_kind_is(sqlite3 *db, uint64_t uid, const char *kind);

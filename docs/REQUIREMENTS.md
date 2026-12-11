@@ -2424,6 +2424,12 @@ messages (author name, ARCH-74).*
   The *export* and *DLP* halves are their own requirements — REQ-276 and
   REQ-277 — because they are different features with different risk: one reads,
   the other writes to other people's messages. Legal hold is this requirement.
+  **The hold is one switch for the whole workspace**, `OPENCHIME_LEGAL_HOLD`,
+  the operator's, placed and lifted by a restart and audited: while it is on,
+  retention removes nothing, no file is reclaimed, and the original of every
+  message deleted or edited is kept beside it, out of every client's reach,
+  for compliance capture (REQ-345). Holding one person or one channel is not
+  offered.
 
 - **REQ-253.** A tenant has been able to **provision and deprovision
   accounts via SCIM**, brokered as one of the **OpenChime services** (ARCH-76): the
