@@ -123,6 +123,7 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
         if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(90, "Channel properties\xE2\x80\xA6");
         if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(50, "Colour\xE2\x80\xA6");
         OCG_MI_ITEM(2, "Mark as read");
+        OCG_MI_ITEM(93, "Open in split");   /* beside the conversation open now */
         /* Out of my search, or back in (REQ-081). */
         OCG_MI_ITEM(77, oca_model_search_excluded(m, cid) ? "Include in search" : "Exclude from search");
         OCG_MI_ITEM(40, "Jump to date");

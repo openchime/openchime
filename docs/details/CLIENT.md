@@ -2007,6 +2007,19 @@ terminal client's are separate: the terminal client has its own **Colour**
 action in its channel menu and draws the mark as the 256-colour cell nearest
 each colour. Nothing is written before the account's settings have arrived.
 
+### Split view
+
+A second conversation can sit beside the one open now: "Open in split" on a
+conversation's menu, or Alt+click on its row in the sidebar. It takes the right of the conversation column, 40% of it,
+resizable between 30% and 60% by dragging its divider, and has its own header
+with Close, its own transcript and scroll position, and its own message box,
+where Enter sends to its conversation. It marks what it shows read, as the
+main pane does. F6 moves the keyboard between the two panes' message boxes.
+The window must be at least 1,100 points wide; narrower, the command says so
+and nothing opens. Opening a thread, from either pane, closes the split, and
+closing the thread does not bring it back. One split at a time
+(`libs/ocgui/src/ocg/split.c`).
+
 ### Closing a conversation (REQ-399)
 
 A DM's or group DM's menu, but an end-to-end one's, has "Close conversation":

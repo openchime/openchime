@@ -126,6 +126,7 @@ ocg_rectf   ocg_field_tp_panel(void);
 const ocg_rectf *ocg_field_tp_rows(void);       /* ocg_field_n_tp_rows() of them */
 int         ocg_field_n_tp_rows(void);
 ocg_field *ocg_field_find(void);
+void       ocg_field_split_set(ocg_field *f);   /* the split pane's message box (split.h) */
 void       ocg_field_find_set(ocg_field *f);
 ocg_field *ocg_field_efind(void);
 void       ocg_field_efind_set(ocg_field *f);

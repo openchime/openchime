@@ -718,6 +718,61 @@ static void test_default_channels(void) {
 
 /* ==== The app ======================================================================== */
 
+/* split_view_app:
+ * - "Open in split" on a conversation's menu, or Alt+click on its row, opens it in a second pane beside the one open now, with its own header, transcript and message box. (Desktop)
+ * - What is sent from the split pane goes to its conversation; the main pane's is unchanged. (Desktop)
+ * - Close on the split pane's header closes it. (Desktop)
+ */
+static void test_split_view_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info design;
+    CHECK(ch_create(&r.bob, "design", 1, &design) == 0 && ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, design.channel_id, NULL) == 0);
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a != NULL);
+    if (a) {
+        char nm[300], q[200];
+        CHECK(open_conv(a, 1) == 0);
+        /* From the menu. */
+        CHECK(conv_menu(a, design.channel_id) == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "menu.93", nm, sizeof nm) && !strcmp(nm, "Open in split"));
+        CHECK(ui_click_id(a, "menu.93") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "split.title", nm, sizeof nm) && !strcmp(nm, "#design") &&
+                        ui_tree_has(a, "split.close", NULL, 0) && ui_tree_has(a, "split.composer", NULL, 0));
+        /* Sent from it: into #design, and #general is as it was. */
+        long long general_before = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id=1");
+        CHECK(ui_click_id(a, "split.composer") == 0 && ui_text(a, "split hello") == 0 &&
+              ui_key(a, "Return", 0, 0) == 0 && ui_sync(a) == 0);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND CAST(body AS TEXT)='split hello'",
+                 (unsigned long long)design.channel_id);
+        long long n = 0;
+        for (int k = 0; k < 40 && (n = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(n == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id=1") == general_before);
+        {
+            snprintf(q, sizeof q, "SELECT id FROM messages WHERE CAST(body AS TEXT)='split hello'");
+            char mid[48];
+            snprintf(mid, sizeof mid, "split.message.%lld", ui_db_int(r.f.d, q));
+            for (int k = 0; k < 40 && !ui_tree_has(a, mid, nm, sizeof nm); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+            CHECK_SCREEN(a, ui_tree_has(a, mid, nm, sizeof nm) && strstr(nm, "split hello") && ui_tree_has(a, "split.title", NULL, 0));
+        }
+        CHECK(ui_check(a, "channels", "split_view_open", &UI_DEFAULT) == 0);
+        /* Closed. */
+        CHECK(ui_click_id(a, "split.close") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, !ui_tree_has(a, "split.title", NULL, 0));
+        /* Alt+click on its row opens it again. */
+        char row[48], cmd[200];
+        snprintf(row, sizeof row, "conv.%llu", (unsigned long long)design.channel_id);
+        snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"%s\",\"alt\":1,\"fx\":0.5,\"fy\":0.5}", row);
+        CHECK(ui_cmd(a, cmd, NULL, 0) == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "split.title", nm, sizeof nm) && !strcmp(nm, "#design"));
+        CHECK(ui_click_id(a, "split.close") == 0 && ui_sync(a) == 0);
+    }
+    if (a) CHECK(ui_check(a, "channels", "split_view_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* post_policy_app:
  * - A channel can let only its managers and admins post; anyone else sees "Only this channel's managers and admins can post here." in place of the composer, and nothing is sent. (Desktop)
  * - The About tab says who can post, with a button for its managers, admins and owners to change it. (Desktop)
@@ -1770,6 +1825,7 @@ int run_channels_tests(void) {
     FLOW(default_channels);
     FLOW(creating_channels_app);
     FLOW(post_policy_app);
+    FLOW(split_view_app);
     FLOW(bookmarks_app);
     FLOW(channel_errors);
     FLOW(members_app);

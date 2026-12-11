@@ -3,6 +3,7 @@
  * and the broadcast check. */
 
 #include "ocg/composer.h"
+#include "ocg/split.h"
 #include "oca/pdm.h"
 #include "oca/smartpunct.h"
 #include "ocg/composer.priv.h"
@@ -3183,6 +3184,7 @@ void ocg_composer_layout_composer(ocg_window *hwnd) {
     if (ocg_ui_view() == OCG_VIEW_CALL) { main_x = ocg_ui_call_chat_left((float)rc.right) + 1; members = 0; }
     /* Inside the composer box, between the attach (+) and send buttons. */
     float bx0 = main_x + 20, bx1 = (rc.right - members) - 20;
+    if (ocg_ui_view() != OCG_VIEW_CALL) bx1 = ocg_split_left(main_x, rc.right - members) - 20;   /* beside a split */
     /* The SAME call ocg_composer_draw_composer makes, so the rect ed_hit tests against is the
      * rect ocg_composer_ed_draw paints into — not a second derivation that has to be kept in
      * step by hand. See ocg_composer_geom(). */

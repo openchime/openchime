@@ -65,6 +65,7 @@ static int         g_n_tp_rows;
 static int         g_tp_rows_hover = -1;
 
 static ocg_field   *g_find;                 /* "Find a conversation" filter box */
+static ocg_field   *g_split_box;            /* the split pane's message box (split.h) */
 
 static ocg_field   *g_efind;                /* Admin > Custom emoji's search box */
 
@@ -652,15 +653,15 @@ int ocg_field_fields_mouse(int kind, float x, float y) {
     if (ocg_ui_te_open()) modal[nm++] = &g_te_field;
     for (int i = 0; i < OCW_POLL_MAX_OPTIONS; i++) if (g_pc_opt[i]) modal[nm++] = g_pc_opt[i];
     for (int i = 0; i < OCG_FORM_MAX_FIELDS && nm < 24 + OCG_FORM_MAX_FIELDS; i++) if (g_form_edit[i]) modal[nm++] = g_form_edit[i];
-    ocg_field *shell[10] = { g_pal_edit, g_pick_edit, g_srch, g_find, g_si_e_ws, g_si_e_user, g_efind,
-                         g_sf_date[0], g_sf_date[1], g_sf_date[2] };
+    ocg_field *shell[11] = { g_pal_edit, g_pick_edit, g_srch, g_find, g_si_e_ws, g_si_e_user, g_efind,
+                         g_sf_date[0], g_sf_date[1], g_sf_date[2], g_split_box };
     if (kind == 1 || kind == 2) {
         /* A drag or a release belongs to the ocg_field that took the press. */
         if (g_focus && g_focus->dragging) return field_mouse(g_focus, kind, x, y);
         return 0;
     }
     for (int i = 0; i < nm; i++) if (modal[i]->visible && field_mouse(modal[i], kind, x, y)) return 1;
-    for (int i = 0; i < 10; i++) if (shell[i] && shell[i]->visible && field_mouse(shell[i], kind, x, y)) return 1;
+    for (int i = 0; i < 11; i++) if (shell[i] && shell[i]->visible && field_mouse(shell[i], kind, x, y)) return 1;
     if (g_si_e_pass && g_si_e_pass->visible && field_mouse(g_si_e_pass, kind, x, y)) return 1;
     if (kind == 0 && g_focus) ocg_field_focus_set(NULL);
     return 0;
@@ -800,6 +801,7 @@ ocg_rectf   ocg_field_tp_panel(void) { return g_tp_panel; }
 const ocg_rectf *ocg_field_tp_rows(void) { return g_tp_rows; }
 int         ocg_field_n_tp_rows(void) { return g_n_tp_rows; }
 ocg_field *ocg_field_find(void) { return g_find; }
+void       ocg_field_split_set(ocg_field *f) { g_split_box = f; }
 void       ocg_field_find_set(ocg_field *f) { g_find = f; }
 ocg_field *ocg_field_efind(void) { return g_efind; }
 void       ocg_field_efind_set(ocg_field *f) { g_efind = f; }

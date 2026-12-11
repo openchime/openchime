@@ -18,6 +18,7 @@
 
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
+#include "ocg/split.h"
 #include "ocg/tour.h"
 #include "ocg/tidy.h"
 #include "ocg/versions.h"
@@ -1896,6 +1897,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                     oca_sb_set_collapsed(ocg_menu_sb(), ocg_shortcuts_rows()[i].sec,
                                         (uint8_t)!oca_sb_collapsed_of(ocg_menu_sb(), ocg_shortcuts_rows()[i].sec));
                     ocg_sidebar_opts_save();
+                } else if (ocg_ui_mod_down(OCG_KEY_ALT)) {
+                    /* Alt+click: beside the one open now, in a split (split.h). */
+                    ocg_split_open(hwnd, ocg_shortcuts_rows()[i].cid);
+                    ocg_composer_layout_composer(hwnd);
                 } else {
                     if (ocg_shortcuts_rows()[i].cid != ocg_ui_sel()) ocg_ui_select_channel(ocg_shortcuts_rows()[i].cid);
                     /* From a pane view (Threads, People, Drafts, New Message)
@@ -3033,6 +3038,8 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
             ocg_sidebar_sb_scroll_set(ocg_sidebar_sb_scroll() - dy);
             if (ocg_sidebar_sb_scroll() < 0) ocg_sidebar_sb_scroll_set(0);
             if (ocg_sidebar_sb_scroll() > maxs) ocg_sidebar_sb_scroll_set(maxs);
+        } else if (ocg_split_over((float)wpt.x, (float)wpt.y)) {
+            ocg_split_scroll(dy);
         } else if (wm && wm->thread_open) {
             ocg_msgtext_thr_scroll_set(ocg_msgtext_thr_scroll() + dy);
             if (ocg_msgtext_thr_scroll() < 0) ocg_msgtext_thr_scroll_set(0);
@@ -3143,6 +3150,11 @@ static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
         return 0;
     }
     if (ocg_composer_pastechoice_click(hwnd, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
+    if (!ocg_ui_pointer_blocked() && ocg_split_press((float)mx, (float)my)) {   /* the split pane's (split.h) */
+        ocg_composer_layout_composer(hwnd);
+        ocg_ui_invalidate();
+        return 0;
+    }
     if (ocg_field_fields_mouse(0, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* The members pane's picker keeps the keys only while the pointer stays
          * with it: a click anywhere else lets them go -- here, ahead of the
@@ -3200,6 +3212,14 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
         ocg_composer_layout_composer(hwnd);
         ocg_ui_invalidate();
         return 0;
+    }
+    {   /* The split's divider, dragged. */
+        ocg_irect rc; ocg_ui_client_rect(hwnd, &rc);
+        float cw = OCG_DIPF(rc.right - rc.left);
+        if (ocg_split_drag((float)mx, OCG_RAIL_W + OCG_SIDEBAR_W, cw - ocg_ui_members_w(cw))) {
+            ocg_composer_layout_composer(hwnd);
+            return 0;
+        }
     }
     if (ocg_field_fields_mouse(1, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* Hand over a link, I-BEAM over the composer's text: the ocg_field is a
@@ -3510,6 +3530,7 @@ static int on_lbutton_up(ocg_window *hwnd, int mx, int my) {
         ocg_ui_invalidate();
         return 0;
     }
+    if (ocg_split_release()) { ocg_composer_layout_composer(hwnd); ocg_ui_invalidate(); return 0; }
     if (ocg_field_fields_mouse(2, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         if (ocg_composer_dict_hold() == OCG_DH_MOUSE) { ocg_composer_dict_ptt_up(hwnd, OCG_DH_MOUSE); return 0; }
         if (ocg_composer_ed_dragging()) { ocg_composer_ed_mouse_up(); ocg_ui_invalidate(); return 0; }
@@ -4834,14 +4855,16 @@ static int harness_step(void) {
         } else if (!strcmp(cmd, "sync")) {
             if (!hs_sync()) snprintf(err, sizeof err, "sync: no connection");
         } else if (!strcmp(cmd, "click")) {
-            double bt = 1, n = 1, cc = 0, cs = 0;
+            double bt = 1, n = 1, cc = 0, cs = 0, ca = 0;
             ocg_harness_cmd_num(c, "clicks", &n);
+            ocg_harness_cmd_num(c, "alt", &ca);
             /* Ctrl or Shift held through it (`ctrl`, `shift`), as a Ctrl-click
              * selecting several conversations is. Only with a point of the
              * control (fx, fy): a press by a screen reader has no keys. */
             ocg_harness_cmd_num(c, "ctrl", &cc); ocg_harness_cmd_num(c, "shift", &cs);
             int mods_was = ocg_ui_event_mods();
-            if (cc != 0 || cs != 0) ocg_ui_event_mods_set((cc != 0 ? SDL_KMOD_LCTRL : 0) | (cs != 0 ? SDL_KMOD_LSHIFT : 0));
+            if (cc != 0 || cs != 0 || ca != 0)
+                ocg_ui_event_mods_set((cc != 0 ? SDL_KMOD_LCTRL : 0) | (cs != 0 ? SDL_KMOD_LSHIFT : 0) | (ca != 0 ? SDL_KMOD_LALT : 0));
             if (ocg_harness_cmd_str(c, "button", sv, sizeof sv)) bt = !strcmp(sv, "right") ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
             if (ocg_harness_cmd_str(c, "id", sv, sizeof sv)) {
                 int found = -1;
@@ -4860,7 +4883,7 @@ static int harness_step(void) {
             } else if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) {
                 hs_click_at(x, y, (int)bt, (int)n);
             } else snprintf(err, sizeof err, "click: id, or x and y");
-            if (cc != 0 || cs != 0) ocg_ui_event_mods_set(mods_was);
+            if (cc != 0 || cs != 0 || ca != 0) ocg_ui_event_mods_set(mods_was);
         } else if (!strcmp(cmd, "move")) {
             if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) hs_mouse(SDL_EVENT_MOUSE_MOTION, x, y, 0);
             else snprintf(err, sizeof err, "move: x and y");
@@ -5395,14 +5418,20 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
                 ocg_rectf below = ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, main_r, H - ocg_emoji_composer_h());
                 ocg_draw_overlay_empty(rt, below, "Pick a conversation, or start a new one.");
             } else {
-                draw_transcript(rt, m, ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, main_r, H - ocg_emoji_composer_h()));
+                /* A split takes the right of the column, under the header (split.h). */
+                int split = ocg_split_channel() && ocg_ui_main_is_conversation() && !m->thread_open;
+                float tr = split ? ocg_split_left(main_x, main_r) : main_r;
+                draw_transcript(rt, m, ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, tr, H - ocg_emoji_composer_h()));
+                if (split) ocg_split_draw(rt, m, ocg_draw_rf(tr, OCG_EMOJI_HEADER_H + th, main_r, H));
+                else if (m->thread_open && ocg_split_channel()) ocg_split_close();   /* a thread takes the column */
             }
         }
         /* ocg_ui_main_is_conversation(), not just the DM index: the editor (a RichEdit
          * then) hid itself under the Files/Pins/About tabs and search, but the
          * box, its buttons and the send arrow were still PAINTED there — an
          * input you cannot type into. One predicate now decides both. */
-        if (ocg_ui_main_is_conversation()) ocg_composer_draw_composer(rt, main_x, main_w, H);
+        if (ocg_ui_main_is_conversation())
+            ocg_composer_draw_composer(rt, main_x, ocg_split_left(main_x, main_r) - main_x, H);
         ocg_composer_draw_autocomplete(rt, main_x, main_w, H);
         if (!ocg_emoji_picker_floats())
             ocg_emoji_draw_emoji_picker(rt, main_x, main_w, H);

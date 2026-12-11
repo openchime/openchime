@@ -2,6 +2,7 @@
  * every frame (ARCH-99, REQ-269): each surface's items, their names, roles and
  * actions, and the focus. */
 
+#include "ocg/split.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
@@ -251,6 +252,29 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         it->kind = OCG_ACC_MESSAGE;
         it->id   = row->mid;
         snprintf(it->aid, sizeof it->aid, "reply.%llu", (unsigned long long)row->mid);
+        it->l = OCG_PX(row->left); it->r = OCG_PX(row->right);
+        it->t = OCG_PXY(row->top);  it->b = OCG_PXY(row->bot);
+        const char *who = msg->author_name[0] ? msg->author_name : oca_model_user_name(m, msg->author_id);
+        char when[24]; ocg_ui_rel_time(msg->server_time, when, sizeof when);
+        char said[1024] = "";
+        if (!msg->deleted) oca_model_msg_preview(m, msg, said, sizeof said);
+        if (ocg_msgtext_muted_fold(m, msg)) snprintf(said, sizeof said, "Message from a muted person");
+        oca_spoken_msg(ocg_prefs_pref_spoken(), who, when, said, msg->reactions, msg->n_reactions,
+                      msg->reply_count, msg->deleted, it->name, sizeof it->name);
+    }
+
+    /* The split pane's messages (split.h), read the same way: it draws them in
+     * the thread pane's list, which a split and a thread never share. */
+    const oca_channel *spc = m && !m->thread_open && ocg_split_channel() ? oca_model_channel((oca_model *)m, ocg_split_channel()) : NULL;
+    for (int i = 0; spc && i < ocg_msgtext_n_thrrows() && n < OCG_ACC_MAX; i++) {
+        const ocg_msgrow *row = &ocg_msgtext_thrrows()[i];
+        const oca_msg *msg = ocg_ui_find_msg(spc, row->mid);
+        if (!msg || row->bot <= row->top) continue;
+        ocg_acc_item *it = &items[n++];
+        memset(it, 0, sizeof *it);
+        it->kind = OCG_ACC_MESSAGE;
+        it->id   = row->mid;
+        snprintf(it->aid, sizeof it->aid, "split.message.%llu", (unsigned long long)row->mid);
         it->l = OCG_PX(row->left); it->r = OCG_PX(row->right);
         it->t = OCG_PXY(row->top);  it->b = OCG_PXY(row->bot);
         const char *who = msg->author_name[0] ? msg->author_name : oca_model_user_name(m, msg->author_id);

@@ -1,5 +1,6 @@
 /* Keyboard shortcuts: the table, their dispatch, and the shortcuts page. */
 
+#include "ocg/split.h"
 #include "ocg/shortcuts.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
@@ -340,6 +341,12 @@ static void accel_run(ocg_window *hwnd, int action) {
     case ACC_HIST_FWD:        ocg_history_hist_go( 1); break;
     case ACC_HIST_LIST:       ocg_history_recent_menu_open_at_button(); break;
     case ACC_FOCUS: {
+        /* With a split, between the two panes' message boxes. */
+        if (ocg_split_channel() && ocg_ui_main_is_conversation()) {
+            if (ocg_split_focused()) ocg_composer_ed_focus(hwnd);
+            else ocg_split_focus();
+            break;
+        }
         /* One toggle rather than an F6 handler in each control, which is how the
          * two ends drifted: the composer sent focus to the filter box even in the
          * views that have no filter box. Admin > Custom emoji has no composer:

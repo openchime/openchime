@@ -1,6 +1,7 @@
 /* The rail and the sidebar: workspaces, sections, channels and DMs, their
  * menus and colours. */
 
+#include "ocg/split.h"
 #include "ocg/sidebar.h"
 #include "ocg/chprops.h"
 #include "ocg/admin.h"
@@ -768,6 +769,7 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         break;
     case 1:  oca_client_join_channel(ocg_ui_client(), cid); break;
     case 2:  oca_client_mark_read(ocg_ui_client(), cid); break;
+    case 93: ocg_split_open(hwnd, cid); ocg_composer_layout_composer(hwnd); break;   /* split view */
     case 77: {   /* out of my search, or back in (REQ-081) */
         int out = !oca_model_search_excluded(m, cid);
         oca_client_set_search_exclude(ocg_ui_client(), cid, out);

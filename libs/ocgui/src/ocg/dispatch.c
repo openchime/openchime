@@ -3,6 +3,7 @@
  * or a link, changing workspace, the picker and the palette, closing what is
  * open, and the shared drafts. */
 
+#include "ocg/split.h"
 #include "ocg/tour.h"
 #include "ocg/help.h"
 #include "ocs/clock.h"
@@ -1412,6 +1413,7 @@ void ocg_dispatch_open_new_menu(ocg_window *hwnd) {
 }
 
 void ocg_dispatch_fields_create(void) {
+    ocg_split_fields_create();
     static ocg_field find, efind, srch, pal, pick, si[3], csubj, sfd[3];
     for (int i = 0; i < 3; i++) {
         ocg_field_init(&sfd[i], "YYYY-MM-DD", 0, 0);
