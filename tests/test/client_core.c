@@ -3173,6 +3173,48 @@ static void test_sidebar_pinned(void) {
     oca_model_free(&m);
 }
 
+/* A DM closed is out of the sidebar; a new message, a live thread reply or
+ * CONVERSATION_CLOSED with 0 brings it back; CHANNEL_INFO, which does not say,
+ * leaves it as it was. */
+static int sb_has_cid(const oca_model *m, uint64_t cid) {
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    oca_sidebar_row rows[16];
+    size_t n = oca_model_sidebar(m, &o, rows, 16);
+    for (size_t i = 0; i < n; i++) if (!rows[i].is_header && rows[i].channel_id == cid) return 1;
+    return 0;
+}
+
+static void test_closed_sidebar(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    oca_ev e;
+    memset(&e, 0, sizeof e);
+    e.type = OCA_EV_USER; e.user_id = 2; e.body = strdup("bob"); oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    memset(&e, 0, sizeof e);                       /* CHANNEL_LIST: closed */
+    e.type = OCA_EV_CHANNEL; e.channel_id = 12; e.status = 1; e.op = OCW_CHANNEL_KIND_DM; e.user_id = 2; e.ch_closed = 1;
+    oca_model_apply(&m, &e);
+    CHECK(!sb_has_cid(&m, 12));
+    e.ch_closed = 2;                               /* CHANNEL_INFO: unsaid, so still closed */
+    oca_model_apply(&m, &e);
+    CHECK(!sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);                       /* a new message */
+    e.type = OCA_EV_MESSAGE; e.channel_id = 12; e.message_id = 50; e.author_id = 2; e.server_time = 500; e.body = strdup("hi");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    CHECK(sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);                       /* closed from another device */
+    e.type = OCA_EV_CONV_CLOSED; e.channel_id = 12; e.op = 1; oca_model_apply(&m, &e);
+    CHECK(!sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);                       /* a live thread reply */
+    e.type = OCA_EV_THREAD_REPLY; e.channel_id = 12; e.parent_id = 50; e.message_id = 51; e.author_id = 2; e.body = strdup("re");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    CHECK(sb_has_cid(&m, 12));
+    memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CONV_CLOSED; e.channel_id = 12; e.op = 1; oca_model_apply(&m, &e);
+    e.op = 0; oca_model_apply(&m, &e);             /* opened on another device */
+    CHECK(sb_has_cid(&m, 12));
+    oca_model_free(&m);
+}
+
 static void test_sidebar(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 1;
@@ -8917,6 +8959,7 @@ int run_client_core_tests(void) {
     test_groups_model();
     test_chanmem_overlap();
     test_sidebar();
+    test_closed_sidebar();
     test_sidebar_pinned();
     test_search_target();
     test_timed_mute_model();

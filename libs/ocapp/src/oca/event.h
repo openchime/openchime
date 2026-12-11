@@ -516,6 +516,7 @@ enum {
     OCA_EV_OUTWH_ROW,
     OCA_EV_ALT_TEXT,        /* ALT_TEXT: channel/message, parent_id the attachment, body the description */
     OCA_EV_BOOKMARKS,       /* BOOKMARKS: channel_id, bms/n_bms the whole list (heap, taken by the model) */
+    OCA_EV_CONV_CLOSED,     /* CONVERSATION_CLOSED: channel_id, op 1 closed / 0 open */
     OCA_EV_WELCOMED         /* the workspace answered the HELLO: signing in now */
 };
 
@@ -709,6 +710,9 @@ typedef struct {
 
     /* CHANNEL: who may post there (OCW_POST_*). */
     uint8_t  ch_post_policy;
+
+    /* CHANNEL from CHANNEL_LIST: closed by this person (1), open (0), unsaid (2). */
+    uint8_t  ch_closed;
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);
@@ -975,6 +979,7 @@ enum {
     OCA_CMD_DELETE_OUTWH,
     OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */
     OCA_CMD_BOOKMARK,       /* a channel's bookmarks: `op` 0 list, 1 set, 2 remove, 3 move; message_id the bookmark */
+    OCA_CMD_SET_CLOSED,     /* a DM out of my sidebar (op 1) or back (0) */
     OCA_CMD_QUIT
 };
 

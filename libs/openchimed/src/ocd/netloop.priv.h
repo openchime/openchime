@@ -941,6 +941,9 @@ int ocd_nl_frame_set_dm_privacy(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
 int ocd_nl_frame_set_draft(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_email(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_keywords(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_set_closed(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_conv_closed(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_send_conv_closed(int ep, conn **conns, uint64_t uid, uint64_t channel_id, uint8_t closed, uint64_t except_conn);
 int ocd_nl_frame_set_mute(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_notify_default(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_set_notify_pref(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

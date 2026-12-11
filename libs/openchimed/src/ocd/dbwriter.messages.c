@@ -1171,6 +1171,7 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     uint32_t count = 0;
     thread_stats(db, root, &count, &r->thread_last_reply_at);
     r->n_repliers = ocd_dbw_thread_repliers(db, root, r->repliers);
+    ocd_dbw_reopen_closed(db, j->channel_id);   /* a message: open again for whoever closed it */
     r->type = OCD_RES_REPLY_OK;
     r->message_id = mid;
     r->server_time = ts;
@@ -1975,6 +1976,7 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     owh_message(db, mid, OWH_MSG_NEW);   /* queued with the message it carries */
 
     ocd_dbw_sum_purge_msg(db, mid);
+    ocd_dbw_reopen_closed(db, j->channel_id);   /* a message: open again for whoever closed it */
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
 
     r->type = OCD_RES_SEND_OK;

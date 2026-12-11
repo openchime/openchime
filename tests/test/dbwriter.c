@@ -13149,6 +13149,97 @@ static void test_post_policy(void) {
     ocd_dbwriter_stop(w);
     cleanup_db(path);
 }
+
+/* A DM closed: out of the closer's list alone; open again by any message, a
+ * thread reply too, or by opening it; never a channel, an end-to-end DM, or
+ * one the caller is not in. */
+static ocd_dbres *cc_job(ocd_dbwriter *w, uint64_t uid, uint64_t ch, int close) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_CLOSED, 71);
+    j->user_id = uid; j->channel_id = ch; j->conv_close = (uint8_t)close;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int cc_listed_closed(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_dbres *r = list_channels(w, uid);
+    int c = -1;
+    for (size_t i = 0; r && i < r->n_chlist; i++) if (r->chlist[i].channel_id == ch) c = r->chlist[i].closed;
+    ocd_dbres_free(r);
+    return c;
+}
+
+static ocd_dbres *cc_open_dm(ocd_dbwriter *w, uint64_t self, uint64_t other, int e2e) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+    j->user_id = self; j->target_user_id = other; j->e2e = (uint8_t)e2e;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *pp_send_cc(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 64);
+    j->user_id = uid; j->channel_id = ch;
+    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    ocd_job_set_body(j, body, strlen(body));
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_close_conversation(void) {
+    const char *path = tdb("closeconv.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "cc-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "cc-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "cc-carol", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = cc_open_dm(w, alice, bob, 0);
+    uint64_t dm = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(dm);
+    r = pp_send_cc(w, bob, dm, "hi");
+    uint64_t root = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    /* Closed for alice alone, and told to her. */
+    r = cc_job(w, alice, dm, 1);
+    CHECK(r && r->type == OCD_RES_CONV_CLOSED && r->user_id == alice && r->channel_id == dm && r->conv_close == 1);
+    ocd_dbres_free(r);
+    CHECK(cc_listed_closed(w, alice, dm) == 1 && cc_listed_closed(w, bob, dm) == 0);
+    /* A message from bob opens it again. */
+    ocd_dbres_free(pp_send_cc(w, bob, dm, "still there?"));
+    CHECK(cc_listed_closed(w, alice, dm) == 0);
+    /* So does a thread reply, her own included. */
+    ocd_dbres_free(cc_job(w, alice, dm, 1));
+    ocd_dbres_free(send_reply(w, alice, dm, root, "from my phone"));
+    CHECK(cc_listed_closed(w, alice, dm) == 0);
+    /* And opening it again, which tells her other devices. */
+    ocd_dbres_free(cc_job(w, alice, dm, 1));
+    r = cc_open_dm(w, alice, bob, 0);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == dm && r->conv_reopened == 1 && r->user_id == alice);
+    ocd_dbres_free(r);
+    CHECK(cc_listed_closed(w, alice, dm) == 0);
+    r = cc_open_dm(w, alice, bob, 0);                     /* open already: nothing to tell */
+    CHECK(r && r->conv_reopened == 0);
+    ocd_dbres_free(r);
+    /* Refused: a channel, one she is not in, an end-to-end DM. */
+    r = cc_job(w, alice, OCD_DEFAULT_CHANNEL, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    r = cc_job(w, carol, dm, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_NOT_A_MEMBER);
+    ocd_dbres_free(r);
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[200];
+        snprintf(sql, sizeof sql, "UPDATE channels SET e2e=1 WHERE id=%llu;", (unsigned long long)dm);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    r = cc_job(w, alice, dm, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
 /* One number from the file, by a query with one id bound. */
 static int64_t raw_num(const char *path, const char *sql, uint64_t id) {
     sqlite3 *raw = NULL;
@@ -16177,6 +16268,7 @@ int run_dbwriter_tests(void) {
     test_visitor_mention_typing();
     test_edit_delete();
     test_channels();
+    test_close_conversation();
     test_post_policy();
     test_last_seen_admin_only();
     test_create_channel_details();

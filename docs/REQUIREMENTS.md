@@ -991,6 +991,11 @@ where one exists.
   REQ-284 answers the finer question — a badge counts what would have notified,
   with the schedule and the pause left out — and mute remains the first thing it
   asks.
+- **REQ-399.** A user has been able to **close a DM or group DM**: it leaves
+  their sidebar, on every device of theirs and nobody else's, until anyone says
+  something in it again, a thread reply included, or they open it, from the DMs
+  view say. An end-to-end DM is not closed this way, and a channel is left or
+  archived instead ([PROTOCOL.md](./details/PROTOCOL.md) §5.12).
 - **REQ-385.** A user has been able to **mute a person**: what that person
   writes, their mentions of the user, their reactions and their thread replies
   have notified the user of nothing, counted toward none of the user's unread,

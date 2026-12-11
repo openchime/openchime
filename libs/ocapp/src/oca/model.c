@@ -2266,6 +2266,8 @@ static void message_arrived(oca_model *m, oca_ev *e, char **body, uint64_t paren
     /* The conversation's time, live: the lists order by it and show it, and a
      * message that came after the list was sent is newer than what it said. */
     if (c && e->server_time > c->last_message_at) c->last_message_at = e->server_time;
+    /* A new message opens a closed conversation again (the daemon has too). */
+    if (c && c->closed && e->message_id >= c->high_water) c->closed = 0;
     if (c && channel_append(c, e->author_id, e->author_name, e->message_id, e->server_time,
                             e->msg_kind, e->broadcast_stored, body)) {
         msg_set_action(&c->msgs[c->n_msgs - 1], e);
@@ -2671,6 +2673,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             free(c->topic);
             c->topic = (e->topic && e->topic[0]) ? strdup(e->topic) : NULL;
             c->post_policy = e->ch_post_policy;
+            if (e->ch_closed != 2) c->closed = e->ch_closed;   /* CHANNEL_LIST says; CHANNEL_INFO does not */
             if (e->ch_managers_known) {
                 c->creator_id = e->ch_creator;
                 c->n_managers = 0;
@@ -3214,6 +3217,11 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         ((oca_ev *)e)->n_bms = 0;
         break;
     }
+    case OCA_EV_CONV_CLOSED: {
+        oca_channel *cc = oca_model_channel(m, e->channel_id);
+        if (cc) cc->closed = e->op ? 1 : 0;
+        break;
+    }
     case OCA_EV_PIN: {
         /* Mark the message in the transcript. Arriving for a message we have not
          * loaded is normal (backfill order, or another client's pin far up the
@@ -3579,6 +3587,10 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     }
     case OCA_EV_THREAD_REPLY: {
         bump_reply_count(m, e->parent_id, e->count);   /* mark the parent in scroll */
+        if (!(m->thread_replay && e->parent_id == m->thread_parent)) {   /* a live reply opens it again */
+            oca_channel *rc = oca_model_channel(m, e->channel_id);
+            if (rc) rc->closed = 0;
+        }
         /* Also posted to the main scroll (REQ-062): a copy of the body for the
          * channel's, taken now, before the open thread takes this one. Live
          * replies only: a thread's replay is history, and the main scroll's own
@@ -4817,6 +4829,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
         for (size_t i = 0; tmp && i < m->n_channels; i++) {
             const oca_channel *c = &m->channels[i];
             if (c->forgotten) continue;   /* an encrypted DM put away (PRIVATE-DM.md), a private channel left */
+            if (c->closed) continue;      /* a DM closed, until a message or an open brings it back */
             if (c->call_id) continue;               /* a call's chat: reached from the call (CALLS.md §1) */
             int is_dm = (c->kind == OCW_CHANNEL_KIND_DM);
             int starred = oca_sidebar_is_starred(o, c->channel_id);

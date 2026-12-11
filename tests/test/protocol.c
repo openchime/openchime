@@ -1302,6 +1302,7 @@ static void test_channel_frames(void) {
               .is_public = 0, .joined = 1, .kind = OCW_CHANNEL_KIND_DM },
         };
         ents[0].post_policy = OCW_POST_MANAGERS;
+        ents[1].closed = 1;
         ocw_channel_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_channel_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_LIST, h, p);
         ocw_channel_list_entry out[2]; uint16_t n = 0;
@@ -1310,6 +1311,17 @@ static void test_channel_frames(void) {
         CHECK(out[0].channel_id == 1 && slice_eq_str(out[0].name, "general") && out[0].kind == OCW_CHANNEL_KIND);
         CHECK(out[1].channel_id == 9 && out[1].joined == 1 && out[1].kind == OCW_CHANNEL_KIND_DM);
         CHECK(out[0].post_policy == OCW_POST_MANAGERS && out[1].post_policy == OCW_POST_EVERYONE);   /* 56, both strides */
+        CHECK(out[0].closed == 0 && out[1].closed == 1);   /* 56, both strides */
+    }
+    {   /* A DM closed, and the word of it (73). */
+        ocw_set_closed a = { 9, 1 }, b;
+        ROUNDTRIP(ocw_encode_set_closed(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_SET_CLOSED, h, p);
+        CHECK(ocw_decode_set_closed(&p, &b) == OCW_OK && b.channel_id == 9 && b.closed == 1);
+    }
+    {
+        ocw_set_closed a = { 9, 0 }, b;
+        ROUNDTRIP(ocw_encode_conversation_closed(&w, OCW_PROTOCOL_VERSION, &a), OCW_MSG_CONVERSATION_CLOSED, h, p);
+        CHECK(ocw_decode_set_closed(&p, &b) == OCW_OK && b.channel_id == 9 && b.closed == 0);
     }
     {
         ocw_open_dm in = { 42 };
@@ -1771,6 +1783,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 70);
     CHECK(OCW_PROTOCOL_VERSION >= 71);
     CHECK(OCW_PROTOCOL_VERSION >= 72);
+    CHECK(OCW_PROTOCOL_VERSION >= 73);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

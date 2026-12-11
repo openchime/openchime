@@ -1959,6 +1959,16 @@ terminal client's are separate: the terminal client has its own **Colour**
 action in its channel menu and draws the mark as the 256-colour cell nearest
 each colour. Nothing is written before the account's settings have arrived.
 
+### Closing a conversation (REQ-399)
+
+A DM's or group DM's menu, but an end-to-end one's, has "Close conversation":
+it leaves the sidebar at once, the core marking it before the daemon answers,
+and if it was on screen the first channel the person is in takes its place.
+The sidebar (`oca_model_sidebar`) leaves out what is closed; the DMs view does
+not, and opening one from there opens it again. A message in it, or a live
+thread reply, brings it back; a history replay does not. The terminal client's
+actions offer the same, in place of Leave.
+
 ### Muting a conversation for a set time (REQ-137)
 
 A conversation's menu offers **Mute…** in both clients, which opens a menu of

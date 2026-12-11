@@ -2856,3 +2856,14 @@ an owner's or admin's, at most 50, each checked as every client will apply it;
 audited. *Read* at sign-in and after each change, as `LINKIFIERS`. A body is
 never rewritten by them.
 
+## 3ct. Migration 0107 — a DM closed (REQ-399)
+
+```sql
+ALTER TABLE channel_members ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
+```
+
+`1` when this member closed the DM or group DM: it is out of their sidebar.
+*Written* by `SET_CLOSED`, theirs alone; *cleared* for whoever had closed it by
+any new message in it, a thread reply included, and for the opener by
+`OPEN_DM`/`OPEN_GROUP_DM` ([PROTOCOL.md](./PROTOCOL.md) §5.12). *Read* by
+`CHANNEL_LIST`. Every row before this reads `0`.

@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 72** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 73** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 73 added `SET_CLOSED` and `CONVERSATION_CLOSED` and appended `closed` to each
+> `CHANNEL_LIST` entry: a DM closed for one person (REQ-399, §5.12). Version
 > 72 added `SET_LINKIFIER` and `LINKIFIERS`, the workspace's linkifiers
 > ([MARKDOWN.md](./MARKDOWN.md) §4), `LINKIFIERS` sent after sign-in. Version
 > 71 appended `post_policy` to `CHANNEL_INFO` and to each `CHANNEL_LIST` entry,
@@ -939,6 +941,7 @@ Each entry, in wire order:
 `preview` (str) · `preview_author` (u64) · `preview_action` (u8) · `n_peers` (u16)
 followed by `n_peers` × `u64` participant ids · `e2e` (u8, as `CHANNEL_INFO`'s) ·
 `post_policy` (u8, as `CHANNEL_INFO`'s, since version 71).
+`closed` (u8, since version 73: a DM this person closed, §5.12).
 `preview_action` is `1` when the
 newest message is an action (REQ-058, §5.16l): `preview` is then its action
 text, read beside `preview_author`. An encrypted DM's `preview` is always empty
@@ -1766,6 +1769,19 @@ and reject a DM id with `UNKNOWN_CHANNEL`.
 
 ---
 
+
+**Closing a DM (REQ-399).** A DM or group DM can be put out of one person's
+sidebar until someone says something in it. **`SET_CLOSED` (C → S), `0x0176`**
+`{ channel_id: u64, closed: u8 }` closes it (`1`) or opens it again (`0`) for the
+sender alone, and is answered by **`CONVERSATION_CLOSED` (S → C), `0x0177`**
+`{ channel_id: u64, closed: u8 }` to every one of their connections; nobody else
+is told, and nothing changes for them. It holds across a reconnect, as
+`CHANNEL_LIST`'s `closed`. A channel is refused with `INVALID_CHANNEL` (leave or
+archive it), an end-to-end DM with `FORBIDDEN`, and one the sender is not in with
+`NOT_A_MEMBER`. Any new message in it, top-level or a thread reply, from anyone,
+opens it again for whoever had closed it: clients take the message itself as the
+word. `OPEN_DM` or `OPEN_GROUP_DM` for it opens it too, and its opener's other
+connections get `CONVERSATION_CLOSED` with `closed` 0.
 ### 5.13 Presence and typing (REQ-120, REQ-121)
 
 Presence and typing are **ephemeral real-time state**, never persisted. Presence
@@ -4739,6 +4755,8 @@ an unknown id. On success every signed-in connection is sent `LINKIFIERS`.
 { `linkifier_id` (u64), `position` (u16), `pattern` (str), `address` (str) }, in
 order: after sign-in, after `PROFILE_FIELDS`, always (empty when there are
 none), and to everyone on a change.
+| `0x0176` | `SET_CLOSED` | C → S | a DM closed for the sender, or opened again (§5.12) |
+| `0x0177` | `CONVERSATION_CLOSED` | S → C | that, to every connection of theirs (§5.12) |
 
 ## 10. Connection state machine
 

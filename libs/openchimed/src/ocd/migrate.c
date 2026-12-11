@@ -2244,6 +2244,11 @@ static const char MIGRATION_0106[] =
     "  created_at_ms INTEGER NOT NULL"
     ");";
 
+static const char MIGRATION_0107[] =
+    /* A DM or group DM put out of one person's sidebar until a message comes
+     * (or they open it): theirs alone, beside their membership. */
+    "ALTER TABLE channel_members ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2351,6 +2356,7 @@ const ocd_migration ocd_migrations[] = {
     { 104, MIGRATION_0104 },
     { 105, MIGRATION_0105 },
     { 106, MIGRATION_0106 },
+    { 107, MIGRATION_0107 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

@@ -339,8 +339,11 @@
  * channel's posting is restricted by UPDATE_CHANNEL ops 7 and 8.
  *
  * 72: SET_LINKIFIER and LINKIFIERS (0x0174, 0x0175): the workspace's own
- * patterns that turn text into links (MARKDOWN.md §4). New frames. */
-#define OCW_PROTOCOL_VERSION 72u
+ * patterns that turn text into links (MARKDOWN.md §4). New frames.
+ *
+ * 73: a DM closed (SET_CLOSED, CONVERSATION_CLOSED, 0x0176..0x0177), and each
+ * CHANNEL_LIST entry ends with `closed`. */
+#define OCW_PROTOCOL_VERSION 73u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -874,6 +877,10 @@ typedef enum {
     /* Workspace linkifiers (MARKDOWN.md §4, protocol 72). */
     OCW_MSG_SET_LINKIFIER           = 0x0174, /* C->S, owner or admin: add, change or delete one */
     OCW_MSG_LINKIFIERS              = 0x0175, /* S->C, the list: after sign-in, and to everyone on a change */
+
+    /* A DM or group DM put out of one person's sidebar until a message comes. */
+    OCW_MSG_SET_CLOSED              = 0x0176, /* C->S {channel_id, closed} */
+    OCW_MSG_CONVERSATION_CLOSED     = 0x0177, /* S->C {channel_id, closed}, to the person's connections */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1465,6 +1472,12 @@ ocw_result ocw_encode_remove_bookmark(ocw_wbuf *w, uint16_t version, const ocw_r
 ocw_result ocw_decode_remove_bookmark(ocw_rbuf *r, ocw_remove_bookmark *m);
 ocw_result ocw_encode_move_bookmark(ocw_wbuf *w, uint16_t version, const ocw_move_bookmark *m);
 ocw_result ocw_decode_move_bookmark(ocw_rbuf *r, ocw_move_bookmark *m);
+
+/* SET_CLOSED and CONVERSATION_CLOSED (protocol 73). */
+typedef struct { uint64_t channel_id; uint8_t closed; } ocw_set_closed;
+ocw_result ocw_encode_set_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m);
+ocw_result ocw_encode_conversation_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m);
+ocw_result ocw_decode_set_closed(ocw_rbuf *r, ocw_set_closed *m);   /* either frame */
 typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; uint64_t server_time;
                  uint64_t pinned_by; uint64_t pinned_at; ocw_slice body;
                  /* The first attachment's filename, or empty. An attachment-only
@@ -1743,7 +1756,9 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                  * never; 0 when not a member. And 0 when I am in only through
                  * a group, so cannot leave it alone (protocol 62). */
                  uint64_t last_visit; uint8_t may_leave;
-                 uint8_t post_policy; } ocw_channel_list_entry;   /* as CHANNEL_INFO's; 71 */
+                 uint8_t post_policy;   /* as CHANNEL_INFO's; 71 */
+                 /* As of protocol 73: put out of this person's sidebar (a DM). */
+                 uint8_t closed; } ocw_channel_list_entry;
 typedef struct { uint64_t user_id; } ocw_open_dm;
 /* Incoming-webhook management (REQ-170). CREATE_WEBHOOK asks for a token scoped
  * to a channel; WEBHOOK_INFO returns the id + the raw 32-byte token (shown once,

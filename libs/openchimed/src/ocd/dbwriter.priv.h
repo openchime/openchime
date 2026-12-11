@@ -387,6 +387,9 @@ ocd_dbres *ocd_dbw_process_set_draft(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_email(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_keywords(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_mute(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_set_closed(sqlite3 *db, const ocd_job *j);
+/* A conversation open again for whoever had closed it: a message came. */
+void ocd_dbw_reopen_closed(sqlite3 *db, uint64_t channel_id);
 ocd_dbres *ocd_dbw_process_set_notify_default(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_notify_pref(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_out_of_office(sqlite3 *db, const ocd_job *j);

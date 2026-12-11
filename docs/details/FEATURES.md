@@ -1151,6 +1151,8 @@ Each behaviour is marked with where it applies:
 - Rows show presence, name or "(you)", time in accent when unread, and a preview with "You: ", or "No messages yet". *(Desktop)* — `direct/dms_view`
 - Empty: "No conversations yet. Use the compose button." *(Desktop)* — `direct/dms_view`
 - The DMs view's sidebar shows only DMs. *(Desktop)* — `direct/dms_view`
+- A DM or group DM can be closed from its menu: it leaves your sidebar, on every device, and nobody else's. *(Desktop)* — `direct/close_conversation_app`
+- A new message in it, or opening it from the DMs view, brings it back. *(Desktop)* — `direct/close_conversation_app`
 
 ### Starting a DM
 

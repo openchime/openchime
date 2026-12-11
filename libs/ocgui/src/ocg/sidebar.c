@@ -777,6 +777,17 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         ocg_feedback_confirm(out ? "Left out of your search. Search with in: to look here." : "Back in your search.");
         break; }
     case 3:  oca_client_leave_channel(ocg_ui_client(), cid); break;
+    case 78: {   /* close a DM: out of the sidebar, and off the screen if it was on it */
+        oca_client_set_closed(ocg_ui_client(), cid, 1);
+        if (ocg_ui_sel() == cid) {
+            uint64_t to = 0;
+            for (size_t i = 0; i < m->n_channels && !to; i++)
+                if (m->channels[i].kind == OCW_CHANNEL_KIND && m->channels[i].joined && !m->channels[i].archived &&
+                    !m->channels[i].call_id) to = m->channels[i].channel_id;
+            if (to) ocg_ui_select_channel(to);
+        }
+        ocg_feedback_confirm("Conversation closed. A new message brings it back.");
+        break; }
     case 4:  ocg_ui_close_overlays(); oca_client_webhooks(ocg_ui_client(), cid); break;
     case 5: {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Webhook label",

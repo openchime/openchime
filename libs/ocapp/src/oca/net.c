@@ -1230,6 +1230,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->last_visit = ents[i].last_visit;
                 e->may_leave = ents[i].may_leave;
                 e->ch_post_policy = ents[i].post_policy;
+                e->ch_closed = ents[i].closed;
                 e->status = ents[i].joined;
                 e->op = ents[i].kind;
                 e->is_public = ents[i].is_public;
@@ -1307,6 +1308,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     e->channel_id = ci.channel_id;
                     e->e2e = ci.e2e;
                     e->ch_post_policy = ci.post_policy;
+                    e->ch_closed = 2;                       /* CHANNEL_INFO does not say */
                     e->status = ci.joined;
                     e->op = ci.kind;
                     e->is_public = ci.is_public;
@@ -1760,6 +1762,12 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     }
                     oca_queue_push(to_ui, e);
                 }
+            }
+        } else if (hdr.msg_type == OCW_MSG_CONVERSATION_CLOSED) {
+            ocw_set_closed cc;
+            if (ocw_decode_set_closed(&p, &cc) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_CONV_CLOSED);
+                if (e) { e->channel_id = cc.channel_id; e->op = cc.closed; oca_queue_push(to_ui, e); }
             }
         } else if (hdr.msg_type == OCW_MSG_PIN_UPDATED) {
             ocw_pin_updated pu;
@@ -5158,6 +5166,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                                   ocw_slice_str(pf[2]), ocw_slice_str(pf[3]),
                                   ocw_slice_str(pf[4]), ocw_slice_str(pf[5]) };
             if (ocw_encode_set_profile(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_CLOSED) {
+            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_closed sc = { c->channel_id, c->op };
+            if (ocw_encode_set_closed(&w, OCW_PROTOCOL_VERSION, &sc) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SET_MUTE) {

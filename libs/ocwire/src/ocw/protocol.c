@@ -1237,6 +1237,7 @@ ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_chan
         ocw_w_u64(w, m->entries[i].last_visit);
         ocw_w_u8(w, m->entries[i].may_leave);
         ocw_w_u8(w, m->entries[i].post_policy);
+        ocw_w_u8(w, m->entries[i].closed);
     }
     return frame_end(w, off);
 }
@@ -4454,31 +4455,14 @@ ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries,
         uint8_t e2e = ocw_r_u8(p);
         uint64_t visit = ocw_r_u64(p);
         uint8_t may_leave = ocw_r_u8(p);
+        uint8_t post_policy = ocw_r_u8(p);
+        uint8_t closed = ocw_r_u8(p);
         if (i < cap) {
             entries[i].e2e = e2e;
             entries[i].last_visit = visit;
             entries[i].may_leave = may_leave;
-            entries[i].n_peers = np;
-            for (uint16_t k = 0; k < np; k++) entries[i].peers[k] = peers[k];
-            entries[i].channel_id = id;
-            entries[i].name = name;
-            entries[i].is_public = is_public;
-            entries[i].joined = joined;
-            entries[i].kind = kind;
-            entries[i].last_message_at = last_at;
-            entries[i].unread = unread;
-            entries[i].peer_id = peer;
-            entries[i].topic = topic;
-            entries[i].archived = archived;
-            entries[i].created_at = created;
-            entries[i].preview = prev;
-            entries[i].preview_author = prev_a;
-            entries[i].preview_action = prev_act;
-        }
-        uint8_t post_policy = ocw_r_u8(p);
-        if (i < cap) {
-            entries[i].e2e = e2e;
             entries[i].post_policy = post_policy;
+            entries[i].closed = closed;
             entries[i].n_peers = np;
             for (uint16_t k = 0; k < np; k++) entries[i].peers[k] = peers[k];
             entries[i].channel_id = id;
@@ -6347,5 +6331,26 @@ ocw_result ocw_decode_move_bookmark(ocw_rbuf *p, ocw_move_bookmark *m) {
     m->channel_id = ocw_r_u64(p);
     m->bookmark_id = ocw_r_u64(p);
     m->position = ocw_r_u16(p);
+    return r_done(p);
+}
+
+/* ---- A conversation closed (protocol 73) ---- */
+
+static ocw_result enc_closed(ocw_wbuf *w, uint16_t version, uint16_t type, const ocw_set_closed *m) {
+    size_t off = frame_begin(w, version, type);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u8(w, m->closed ? 1 : 0);
+    return frame_end(w, off);
+}
+ocw_result ocw_encode_set_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m) {
+    return enc_closed(w, version, OCW_MSG_SET_CLOSED, m);
+}
+ocw_result ocw_encode_conversation_closed(ocw_wbuf *w, uint16_t version, const ocw_set_closed *m) {
+    return enc_closed(w, version, OCW_MSG_CONVERSATION_CLOSED, m);
+}
+ocw_result ocw_decode_set_closed(ocw_rbuf *p, ocw_set_closed *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->closed = ocw_r_u8(p);
+    if (m->closed > 1) return OCW_E_MALFORMED;
     return r_done(p);
 }

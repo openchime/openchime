@@ -509,7 +509,11 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* Files a delete detached (REQ-052): listed, and one posted again. */
        OCD_JOB_LIST_DELETED_FILES = 297, OCD_JOB_RESTORE_FILE = 298,
        /* SET_LINKIFIER (MARKDOWN.md §4): owner or admin. */
-       OCD_JOB_SET_LINKIFIER = 299 };
+       OCD_JOB_SET_LINKIFIER = 299,
+       /* SET_CLOSED: channel_id, conv_close; the caller's alone. OCD_RES_CONV_CLOSED
+        * (user_id, channel_id, conv_close) to all their connections, or
+        * OCD_RES_CHANNEL_ERR. Write. */
+       OCD_JOB_SET_CLOSED = 300 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -1021,6 +1025,7 @@ typedef struct ocd_job {
 
     /* LIST_FILES: a search over names and types (heap; "" or NULL for none). */
     char          *files_name;
+    uint8_t        conv_close;   /* SET_CLOSED: 1 closes, 0 opens */
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
@@ -1272,7 +1277,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_MESSAGE_VERSIONS = 176, OCD_RES_MESSAGE_VERSIONS_ERR = 177,
        OCD_RES_REMINDERS = 178, OCD_RES_REMINDER_ERR = 179,
        OCD_RES_DELETED_FILES = 180, OCD_RES_RESTORE_FILE_ERR = 181,
-       OCD_RES_LINKIFIERS = 182, OCD_RES_LINKIFIER_ERR = 183 };
+       OCD_RES_LINKIFIERS = 182, OCD_RES_LINKIFIER_ERR = 183,
+       OCD_RES_CONV_CLOSED = 184 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1422,6 +1428,7 @@ typedef struct {
     char    *topic;      /* heap; NULL = none (REQ-034) */
     uint8_t  archived;   /* REQ-035 */
     uint8_t  post_policy;   /* OCW_POST_* */
+    uint8_t  closed;     /* a DM put out of this person's sidebar */
     uint64_t created_at;
     /* Sidebar ordering + badging for a client that caches nothing (ARCH-88):
      * the newest top-level message's time, and how many of them sit past this
@@ -2165,6 +2172,11 @@ typedef struct ocd_dbres {
     /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */
     struct ocd_bookmark_row { uint64_t id; char *title, *address; } *bm_rows;
     size_t                  n_bm;
+
+    /* CONV_CLOSED: closed (1) or open again (0). CHANNEL_INFO from an OPEN_DM:
+     * the opener's conversation was closed and is open again, to tell their
+     * other connections. */
+    uint8_t                 conv_close, conv_reopened;
 } ocd_dbres;
 
 typedef struct ocd_dbwriter ocd_dbwriter;

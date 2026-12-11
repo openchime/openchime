@@ -135,6 +135,20 @@ ocd_dbres *ocd_dbw_process_list_blocks(sqlite3 *db, const ocd_job *j) {
  * Idempotent — an existing DM is returned rather than a duplicate created.
  * Replies CHANNEL_INFO (kind=DM), pushed to the peer (not for a self-DM).
  * Messaging/backfill/search then work through the normal membership path. */
+/* Opened again by someone who had closed it: open for them. 1 when it was closed. */
+static int reopen_for(sqlite3 *db, uint64_t cid, uint64_t uid) {
+    sqlite3_stmt *st = NULL;
+    int was = 0;
+    if (sqlite3_prepare_v2(db, "UPDATE channel_members SET closed=0 WHERE channel_id=?1 AND user_id=?2 AND closed=1;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)uid);
+        was = sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db) > 0;
+    }
+    sqlite3_finalize(st);
+    return was;
+}
+
 ocd_dbres *ocd_dbw_process_open_dm(sqlite3 *db, const ocd_job *j) {
     if (j->e2e) return process_open_e2e_dm(db, j);
     ocd_dbres *r = calloc(1, sizeof *r);
@@ -214,6 +228,8 @@ ocd_dbres *ocd_dbw_process_open_dm(sqlite3 *db, const ocd_job *j) {
         sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
     }
 
+    r->conv_reopened = (uint8_t)reopen_for(db, cid, self);   /* opened again: not closed any more */
+    r->user_id = self;
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, cid, self, r);
     r->ch_peer = other;                      /* the DM's other participant (self for a self-DM) */
@@ -371,6 +387,8 @@ ocd_dbres *ocd_dbw_process_open_group_dm(sqlite3 *db, const ocd_job *j) {
         for (int i = 0; i < n; i++) ocd_dbw_add_membership(db, cid, ids[i]);
     }
 
+    r->conv_reopened = (uint8_t)reopen_for(db, cid, j->user_id);
+    r->user_id = j->user_id;
     r->type = OCD_RES_CHANNEL_INFO;
     ocd_dbw_load_channel_info(db, cid, j->user_id, r);
     /* peer 0 marks it as a group rather than a 1:1 — there is no single other

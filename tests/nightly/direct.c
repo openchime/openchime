@@ -897,6 +897,55 @@ static int conv_rows(ui_client *c, uint64_t *ids, int cap) {
     return n;
 }
 
+/* close_conversation_app:
+ * - A DM or group DM can be closed from its menu: it leaves your sidebar, on every device, and nobody else's. (Desktop)
+ * - A new message in it, or opening it from the DMs view, brings it back. (Desktop)
+ */
+static void test_close_conversation_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info dm;
+    CHECK(dm_with(&r.bob, r.carol.id, &dm) == 0 && chan_post(&r.bob, dm.channel_id, "lunch?") == 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char id[48], nm[200], q[200];
+        snprintf(id, sizeof id, "conv.%llu", (unsigned long long)dm.channel_id);
+        snprintf(q, sizeof q, "SELECT closed FROM channel_members m JOIN users u ON u.id=m.user_id "
+                              "WHERE m.channel_id=%llu AND u.subject='local:carol'", (unsigned long long)dm.channel_id);
+        CHECK(open_conv(c, dm.channel_id) == 0);
+        /* Its menu closes it: out of her sidebar, and she is moved off it. */
+        CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.78", nm, sizeof nm) && !strcmp(nm, "Close conversation"));
+        CHECK(ui_check(c, "direct", "close_menu", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "menu.78") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0) && ui_shows(c, "Conversation closed. A new message brings it back."));
+        long long v = -1;
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(v == 1);
+        CHECK(ui_check(c, "direct", "closed", &UI_DEFAULT) == 0);
+        /* Bob writes: back for her. */
+        CHECK(chan_post(&r.bob, dm.channel_id, "still on?") == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
+        CHECK(ui_db_int(r.f.d, q) == 0);
+        /* Closed again, then opened from the DMs view: back. */
+        CHECK(conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.78") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(v == 1);
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 0; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(v == 0);
+        CHECK(ui_click_id(c, "rail.home") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0));
+    }
+    if (c) CHECK(ui_check(c, "direct", "close_conversation_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* dms_view:
  * - "Direct messages" has a "New message" button. (Desktop)
  * - Empty: "No conversations yet. Use the compose button." (Desktop)
@@ -1438,6 +1487,7 @@ int run_direct_tests(void) {
     FLOW(encrypted_devices);
     FLOW(encrypted_rules);
     FLOW(dms_view);
+    FLOW(close_conversation_app);
     FLOW(group_titles);
     FLOW(new_direct_message);
     FLOW(newmsg_recipients);

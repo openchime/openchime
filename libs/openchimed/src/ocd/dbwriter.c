@@ -880,6 +880,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_SET_NOTIFY_PREF) return ocd_dbw_process_set_notify_pref(w->db, j);
     if (j->type == OCD_JOB_SET_CHANNEL_THREAD_FOLLOW) return ocd_dbw_process_set_channel_thread_follow(w->db, j);
     if (j->type == OCD_JOB_SET_MUTE)        return ocd_dbw_process_set_mute(w->db, j);
+    if (j->type == OCD_JOB_SET_CLOSED)      return ocd_dbw_process_set_closed(w->db, j);
     if (j->type == OCD_JOB_SET_NOTIFY_DEFAULT) return ocd_dbw_process_set_notify_default(w->db, j);
     if (j->type == OCD_JOB_SET_STATUS)      return ocd_dbw_process_set_status(w->db, j);
     if (j->type == OCD_JOB_SET_PROFILE)     return ocd_dbw_process_set_profile(w->db, j);

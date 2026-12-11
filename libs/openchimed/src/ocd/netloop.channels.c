@@ -274,6 +274,7 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
             e->topic = ocw_slice_str(cr->topic ? cr->topic : "");
             e->archived = cr->archived;
             e->post_policy = cr->post_policy;
+            e->closed = cr->closed;
             e->created_at = cr->created_at;
             e->preview = ocw_slice_str(cr->preview ? cr->preview : "");
             e->preview_author = cr->preview_author;

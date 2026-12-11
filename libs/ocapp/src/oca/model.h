@@ -307,6 +307,10 @@ typedef struct {
 
     /* Who may post here (OCW_POST_*), from CHANNEL_INFO and CHANNEL_LIST. */
     uint8_t  post_policy;
+
+    /* A DM this person closed: out of the sidebar until a message comes or
+     * they open it (CHANNEL_LIST, CONVERSATION_CLOSED). */
+    uint8_t  closed;
 } oca_channel;
 
 /* `dnd` is a SECOND AXIS beside status, not a status value (REQ-122): a person

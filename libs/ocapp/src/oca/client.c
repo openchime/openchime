@@ -1597,6 +1597,17 @@ void oca_client_rotate_webhook(oca_client *c, uint64_t webhook_id) {
 
 /* Mute (REQ-137). Independent of the notification level: the daemon keeps
  * them in separate columns for the same reason. */
+void oca_client_set_closed(oca_client *c, uint64_t channel_id, int closed) {
+    if (!c || !channel_id) return;
+    oca_channel *ch = oca_model_channel(&c->model, channel_id);
+    if (ch) ch->closed = closed ? 1 : 0;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_CLOSED);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->op = closed ? 1 : 0;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_set_mute(oca_client *c, uint64_t channel_id, int muted, uint32_t minutes) {
     if (!c || !channel_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_MUTE);

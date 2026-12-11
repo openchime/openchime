@@ -446,3 +446,29 @@ void ocd_nl_cache_schedule(conn **conns, uint64_t uid, const ocd_dbres *r) {
         for (uint8_t i = 0; i < c->sc_n_days; i++) c->sc_days[i] = r->sc_days[i];
     }
 }
+
+/* SET_CLOSED: a DM out of the sender's sidebar, or back in it. */
+int ocd_nl_frame_set_closed(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_set_closed sc;
+    if (ocw_decode_set_closed(&p, &sc) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_CLOSED, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id; j->channel_id = sc.channel_id; j->conv_close = sc.closed;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+/* CONVERSATION_CLOSED to every connection of the person: their sidebar is one. */
+void ocd_nl_send_conv_closed(int ep, conn **conns, uint64_t uid, uint64_t channel_id, uint8_t closed, uint64_t except_conn) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_closed m = { channel_id, closed };
+    if (ocw_encode_conversation_closed(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK)
+        ocd_nl_send_to_user(ep, conns, uid, except_conn, buf, w.len);
+}
+
+void ocd_nl_result_conv_closed(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocd_nl_send_conv_closed(ep, conns, r->user_id, r->channel_id, r->conv_close, 0);
+}

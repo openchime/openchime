@@ -170,6 +170,10 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
             } else {
                 OCG_MI_ITEM_D(3, "Leave channel");
             }
+        } else if (!c->e2e) {
+            /* A DM or group DM: out of the sidebar until a message comes or it is opened. */
+            OCG_MI_SEP();
+            OCG_MI_ITEM(78, "Close conversation");
         }
     }
     ocg_ui_menu_set(OCG_MENU_CHANNEL); g_headerblock = 0; g_hover = -1; g_w = 244;

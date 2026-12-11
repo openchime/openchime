@@ -595,3 +595,40 @@ ocd_dbres *ocd_dbw_process_prune_device_token(sqlite3 *db, const ocd_job *j) {
     }
     return NULL;   /* push_result_done queues nothing for NULL */
 }
+
+/* Close a DM or group DM for the caller alone, or open it again: it leaves
+ * their sidebar until a message comes or they open it. Not a channel (leave or
+ * archive it), not an end-to-end DM, and only one they are in. */
+ocd_dbres *ocd_dbw_process_set_closed(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->user_id = j->user_id;
+    r->channel_id = j->channel_id;
+    r->type = OCD_RES_CHANNEL_ERR;
+    if (!ocd_dbw_channel_exists(db, j->channel_id, NULL) || !ocd_dbw_is_member(db, j->channel_id, j->user_id)) {
+        r->err_code = OCW_ERR_NOT_A_MEMBER; return r;
+    }
+    if (ocd_dbw_named_channel_exists(db, j->channel_id, NULL)) { r->err_code = OCW_ERR_INVALID_CHANNEL; return r; }
+    if (ocd_dbw_channel_is_e2e(db, j->channel_id)) { r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    sqlite3_stmt *st = NULL;
+    sqlite3_prepare_v2(db, "UPDATE channel_members SET closed=?3 WHERE channel_id=?1 AND user_id=?2;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+    sqlite3_bind_int  (st, 3, j->conv_close ? 1 : 0);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    r->type = OCD_RES_CONV_CLOSED;
+    r->conv_close = j->conv_close ? 1 : 0;
+    return r;
+}
+
+void ocd_dbw_reopen_closed(sqlite3 *db, uint64_t channel_id) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE channel_members SET closed=0 WHERE channel_id=?1 AND closed=1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}

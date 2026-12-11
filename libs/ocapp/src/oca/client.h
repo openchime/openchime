@@ -523,6 +523,9 @@ void oca_client_rotate_webhook(oca_client *c, uint64_t webhook_id);
 /* Mute a conversation (REQ-137) for `minutes` from now, or until unmuted with
  * 0; `muted` 0 unmutes. The daemon resolves the end and ends it. */
 void oca_client_set_mute(oca_client *c, uint64_t channel_id, int muted, uint32_t minutes);
+/* Close a DM or group DM (out of my sidebar until a message comes or I open
+ * it), or open it again: at once here, and told to my other devices. */
+void oca_client_set_closed(oca_client *c, uint64_t channel_id, int closed);
 
 /* The global notification default (REQ-134): the level for every channel without a
  * per-channel override. The daemon answers with a full NOTIFY_PREFS sync. */

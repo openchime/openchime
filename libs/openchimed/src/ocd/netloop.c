@@ -963,6 +963,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_SET_CLOSED) {
+            int rc = ocd_nl_frame_set_closed(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SET_MUTE) {
             int rc = ocd_nl_frame_set_mute(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1446,6 +1451,11 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_CHANNEL_INFO:
         ocd_nl_result_channel_info(ep, conns, dbw, r);
+        /* A DM opened again by someone who had closed it: their other devices too. */
+        if (r->conv_reopened) ocd_nl_send_conv_closed(ep, conns, r->user_id, r->channel_id, 0, r->conn_id);
+        break;
+    case OCD_RES_CONV_CLOSED:
+        ocd_nl_result_conv_closed(ep, conns, dbw, r);
         break;
     case OCD_RES_CHANNEL_ERR:
         ocd_nl_result_channel_err(ep, conns, dbw, r);

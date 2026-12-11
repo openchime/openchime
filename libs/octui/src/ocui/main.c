@@ -1538,7 +1538,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_FOLLOW_THREADS,
        /* global action launcher (Ctrl-K) — replaces the remaining slash commands */
        ACT_NEWCHAN, ACT_NEWDM, ACT_SEARCH, ACT_NICK, ACT_AWAY, ACT_ONLINE, ACT_DND, ACT_PASSWD, ACT_RECEIPTS,
-       ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_INVITE, ACT_PROFILE, ACT_UPLOAD,
+       ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_CLOSE_CONV, ACT_INVITE, ACT_PROFILE, ACT_UPLOAD,
        ACT_STORAGE, ACT_AUDIT, ACT_ALERTS, ACT_WORKSPACES, ACT_HELP, ACT_LOGOUT, ACT_SECURITY,
        /* summaries (REQ-310): ask, pick the span, or go back to the open one */
        ACT_SUMMARIZE, ACT_SUM_UNREAD, ACT_SUM_TODAY, ACT_SUM_WEEK, ACT_SUM_DAILY, ACT_SUM_RANGE, ACT_SUM_BACK,
@@ -1958,6 +1958,7 @@ static uint64_t tui_parse_day(const char *s) {
 }
 /* `e2e`: the channel is an encrypted DM, whose session is in `state`.
  * `in_thread`: one of its threads is open, so its replies can be jumped in. */
+static int g_menu_is_dm;   /* the conversation the actions are for is a DM: it closes, rather than leaves */
 static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state, int follow_threads,
                                int in_thread) {
     g_nmenu = 0;
@@ -1979,7 +1980,8 @@ static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state
                                               ACT_FOLLOW_THREADS };
     g_menu[g_nmenu++] = (menuitem){ "Webhooks",            ACT_WEBHOOKS };
     g_menu[g_nmenu++] = (menuitem){ "Create webhook",      ACT_WEBHOOK_CREATE };
-    if (joined)  g_menu[g_nmenu++] = (menuitem){ "Leave",  ACT_LEAVE };
+    if (g_menu_is_dm && !e2e) g_menu[g_nmenu++] = (menuitem){ "Close conversation", ACT_CLOSE_CONV };   /* until a message comes */
+    else if (joined) g_menu[g_nmenu++] = (menuitem){ "Leave",  ACT_LEAVE };
 }
 /* The global action launcher (Ctrl-K / ':') — a tk_palette: incremental search,
  * sections, right-aligned key hints. Every action reachable without a command. */
@@ -5634,6 +5636,7 @@ int main(int argc, char **argv) {
                     else if (id == ACT_RECEIPTS) oca_client_set_read_receipts(cl, !oca_client_model(cl)->share_receipts);
                     else if (id == ACT_PREFS)   { oca_client_toggle_prefs(cl, 1); }
                     else if (id == ACT_LEAVE)   { if (act_cid) oca_client_leave_channel(cl, act_cid); }
+                    else if (id == ACT_CLOSE_CONV) { if (act_cid) oca_client_set_closed(cl, act_cid, 1); }
                     else if (id == ACT_WEBHOOKS){ if (act_cid) oca_client_webhooks(cl, act_cid); }
                     else if (id == ACT_INVITE)  {
                         if (invite_prompt(cl, invite_note, sizeof invite_note, &invite_note2)) {
@@ -5801,6 +5804,7 @@ int main(int argc, char **argv) {
                         sidebar_opts_save(cl);
                     } else if (focus < mm->n_channels) {                     /* channel action menu */
                         const oca_channel *mc = &mm->channels[focus];
+                        g_menu_is_dm = mc->kind == OCW_CHANNEL_KIND_DM;
                         menu_build_channel(mc->joined, oca_model_summarize_available(mm), mc->e2e, e2e_state(mm, mc),
                                            mc->follow_threads,
                                            mm->thread_open && mm->thread_channel == mc->channel_id);

@@ -410,6 +410,10 @@ void ocg_dispatch_main_select_channel(uint64_t cid) {
     ocg_composer_cmp_hint()[0] = '\0';                 /* the hint was about the conversation left */
     ocg_composer_bc_drop_box();                        /* and so was a send waiting on its size */
     if (ocg_ui_sel() && ocg_ui_sel() != cid) ocg_composer_draft_flush(ocg_ui_sel());   /* leaving writes it, if changed */
+    {   /* A closed DM opened: open again, here and on the person's other devices. */
+        const oca_channel *oc = ocg_ui_model() ? oca_model_channel((oca_model *)ocg_ui_model(), cid) : NULL;
+        if (oc && oc->closed) oca_client_set_closed(ocg_ui_client(), cid, 0);
+    }
     ocg_ui_close_overlays();
     ocg_msgtext_has_sel_set(0);                       /* drop any transcript text selection */
 
