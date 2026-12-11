@@ -4967,23 +4967,6 @@ message type takes a value this table does not hold.
 | `0x016E` | `MESSAGE_VERSIONS` | S → C | those versions, newest first |
 | `0x016F` | `SET_REMINDER` | C → S | add, change, delete or list one's reminders (REQ-283) |
 | `0x0170` | `REMINDERS` | S → C | the creator's reminders, whole |
-
-### Reminders for people and channels (REQ-283)
-
-**`SET_REMINDER` (C → S), `0x016F`** — `reminder_id` (u64; 0 adds), `op` (u8:
-0 set, 1 delete, 2 list), `target_user_id` (u64), `target_channel_id` (u64),
-`message_id` (u64, the message it is about, 0 none), `at_ms` (u64), `repeat`
-(u8: 0 once, 1 daily, 2 weekdays, 3 weekly, 4 monthly), `text` (lstr, 1–500
-bytes). Exactly one target: a member of the workspace (oneself included), or
-a channel the sender may post in. Refused with `INVALID_REMINDER` (3092) for
-no text or time, two targets or none, one that cannot be reminded, a repeat
-past 4, a reminder that is not the sender's, or a 101st.
-
-**`REMINDERS` (S → C), `0x0170`** — `count` (u16, at most 100), then `count` ×
-{ `reminder_id` (u64), `target_user_id` (u64), `target_channel_id` (u64),
-`message_id` (u64), `next_at_ms` (u64), `repeat` (u8), `text` (lstr) },
-soonest first: the creator's own, sent to each of their connections after
-every `SET_REMINDER` and whenever the sweep moves or removes one.
 | `0x0171` | `LIST_DELETED_FILES` | C → S | the files a delete took away that I may restore (REQ-052) |
 | `0x0172` | `DELETED_FILES` | S → C | those files, newest deletion first |
 | `0x0173` | `RESTORE_FILE` | C → S | one of them, posted again in its channel |
@@ -5040,6 +5023,23 @@ none), and to everyone on a change.
 | `0x018A` | `CREATE_SEARCH_CHANNEL` | C → S | a search channel: a name, a query and a scope (§5.7c) |
 | `0x018B` | `SET_SEARCH_QUERY` | C → S | a search channel's new query, by its maker (§5.7c) |
 | `0x018C` | `SEARCH_CHANNEL_INFO` | S → C | a search channel's query, scope and maker (§5.7c) |
+
+### Reminders for people and channels (REQ-283)
+
+**`SET_REMINDER` (C → S), `0x016F`** — `reminder_id` (u64; 0 adds), `op` (u8:
+0 set, 1 delete, 2 list), `target_user_id` (u64), `target_channel_id` (u64),
+`message_id` (u64, the message it is about, 0 none), `at_ms` (u64), `repeat`
+(u8: 0 once, 1 daily, 2 weekdays, 3 weekly, 4 monthly), `text` (lstr, 1–500
+bytes). Exactly one target: a member of the workspace (oneself included), or
+a channel the sender may post in. Refused with `INVALID_REMINDER` (3092) for
+no text or time, two targets or none, one that cannot be reminded, a repeat
+past 4, a reminder that is not the sender's, or a 101st.
+
+**`REMINDERS` (S → C), `0x0170`** — `count` (u16, at most 100), then `count` ×
+{ `reminder_id` (u64), `target_user_id` (u64), `target_channel_id` (u64),
+`message_id` (u64), `next_at_ms` (u64), `repeat` (u8), `text` (lstr) },
+soonest first: the creator's own, sent to each of their connections after
+every `SET_REMINDER` and whenever the sweep moves or removes one.
 
 ## 10. Connection state machine
 
