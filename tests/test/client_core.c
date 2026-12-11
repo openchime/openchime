@@ -3053,6 +3053,50 @@ static void test_search_target(void) {
     oca_model_free(&m);
 }
 
+/* The workspace's pins (pinned_channels): first, in its order, a channel once
+ * even when starred too, public only; closed and opened again through the
+ * options as they are stored. */
+static void test_sidebar_pinned(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    oca_ev e;
+    static const struct { uint64_t id; const char *name; uint8_t pub; } C[4] = {
+        { 20, "alpha", 1 }, { 21, "bravo", 1 }, { 22, "charlie", 1 }, { 23, "secret", 0 } };
+    for (int i = 0; i < 4; i++) {
+        memset(&e, 0, sizeof e);
+        e.type = OCA_EV_CHANNEL; e.channel_id = C[i].id; e.status = 1; e.op = OCW_CHANNEL_KIND;
+        e.is_public = C[i].pub; e.body = strdup(C[i].name); e.server_time = 100 + (uint64_t)i;
+        oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    }
+    memset(&e, 0, sizeof e); e.type = OCA_EV_WORKSPACE_SETTINGS;
+    e.body = strdup("pinned_channels\x1f" "22,23,20\x1e");   /* charlie, the private one, alpha */
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    oca_sidebar_opts o; oca_sidebar_opts_defaults(&o);
+    CHECK(oca_sidebar_toggle_star(&o, 20));                       /* alpha starred and pinned */
+    oca_sidebar_row rows[16];
+    size_t n = oca_model_sidebar(&m, &o, rows, 16);
+    /* Pinned: charlie, alpha (its order; the private one never). Then Channels: bravo, secret. */
+    CHECK(n >= 3 && rows[0].is_header && rows[0].section == OCA_SB_PINNED && !strcmp(rows[0].label, "Pinned"));
+    CHECK(n >= 3 && rows[1].channel_id == 22 && rows[2].channel_id == 20);
+    int alpha = 0, starred_hdr = 0, secret_pinned = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (rows[i].channel_id == 20) alpha++;
+        if (rows[i].is_header && rows[i].section == OCA_SB_STARRED) starred_hdr = 1;
+        if (rows[i].channel_id == 23 && rows[i].section == OCA_SB_PINNED) secret_pinned = 1;
+    }
+    CHECK(alpha == 1 && !starred_hdr && !secret_pinned);         /* once; Starred empty, so gone */
+    /* Closed: the header alone, and so after the options are stored and read back. */
+    oca_sb_set_collapsed(&o, OCA_SB_PINNED, 1);
+    char enc[2048];
+    oca_sidebar_opts_encode(&o, enc, sizeof enc);
+    oca_sidebar_opts back; oca_sidebar_opts_defaults(&back);
+    oca_sidebar_opts_parse(&back, enc);
+    CHECK(oca_sb_collapsed_of(&back, OCA_SB_PINNED) == 1);
+    n = oca_model_sidebar(&m, &back, rows, 16);
+    CHECK(n >= 2 && rows[0].section == OCA_SB_PINNED && rows[0].is_header && !(rows[1].section == OCA_SB_PINNED && !rows[1].is_header));
+    oca_model_free(&m);
+}
+
 static void test_sidebar(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 1;
@@ -8559,6 +8603,7 @@ int run_client_core_tests(void) {
     test_groups_model();
     test_chanmem_overlap();
     test_sidebar();
+    test_sidebar_pinned();
     test_search_target();
     test_timed_mute_model();
     test_rail_opts();

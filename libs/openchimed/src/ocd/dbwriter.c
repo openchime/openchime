@@ -476,6 +476,34 @@ static void join_default_channels(sqlite3 *db, uint64_t user_id, int report) {
     }
 }
 
+/* The public, unarchived channels OPENCHIME_PINNED_CHANNELS names, at most
+ * OCD_PINNED_MAX, in order: their ids are what clients are told; each name
+ * that matches none is said in the log, once, at start. */
+static void resolve_pinned_channels(sqlite3 *db) {
+    const char *list = ocd_config_get()->pinned_channels;
+    char buf[1024], ids[OCD_PINNED_MAX * 21 + 1] = "";
+    size_t at = 0;
+    int n = 0;
+    snprintf(buf, sizeof buf, "%s", list ? list : "");
+    for (char *save = NULL, *nm = strtok_r(buf, ",", &save); nm && n < OCD_PINNED_MAX; nm = strtok_r(NULL, ",", &save)) {
+        while (*nm == ' ' || *nm == '#') nm++;
+        size_t l = strlen(nm);
+        while (l && nm[l - 1] == ' ') nm[--l] = '\0';
+        if (!l) continue;
+        sqlite3_stmt *st = NULL;
+        uint64_t cid = 0;
+        sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE kind='channel' AND name=?1 AND is_public=1 "
+                               "AND archived_at_ms IS NULL;", -1, &st, NULL);
+        sqlite3_bind_text(st, 1, nm, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) cid = (uint64_t)sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+        if (!cid) { fprintf(stderr, "openchimed: OPENCHIME_PINNED_CHANNELS: no public channel named %s; it is skipped\n", nm); continue; }
+        int w = snprintf(ids + at, sizeof ids - at, "%s%llu", at ? "," : "", (unsigned long long)cid);
+        if (w > 0 && (size_t)w < sizeof ids - at) { at += (size_t)w; n++; }
+    }
+    ocd_config_pinned_ids_set(ids);
+}
+
 /* Notices (SCHEMA.md §3be): messages the workspace's own sender posts, each a
  * result of its own (OCD_RES_NOTICE) chained onto the job's answer by the
  * writer loop, so connected members see it arrive. */
@@ -1955,6 +1983,7 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
     }
     if (schema_before < 60) index_mentions(w->db);
     join_default_channels(w->db, 0, 1);   /* a default channel that is not one, said once */
+    resolve_pinned_channels(w->db);       /* the pins, as ids clients can find */
     notice_report(w->db);
     receipts_start(w->db);
     /* An encrypted DM's keys were on its two devices, joined through the daemon

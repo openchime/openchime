@@ -1117,7 +1117,9 @@ int      oca_model_mentions_me_in(const oca_model *m, uint8_t broadcast_stored,
  * top and REMOVED from their normal section, so a starred channel appears once. It
  * is last in the enum so the existing per-section arrays keep their indices — the
  * order on SCREEN is decided by the builder, not by this numbering. */
-enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_SECTIONS = 3 };
+/* OCA_SB_PINNED: the workspace's pins (pinned_channels), first on screen,
+ * for everyone; a person may close it but not remove it or unpin. */
+enum { OCA_SB_CHANNELS = 0, OCA_SB_DMS = 1, OCA_SB_STARRED = 2, OCA_SB_PINNED = 3, OCA_SB_SECTIONS = 4 };
 #define OCA_SB_STARRED_MAX 32u
 
 /* User-defined sections (REQ-234's other half). A custom section is a NAME

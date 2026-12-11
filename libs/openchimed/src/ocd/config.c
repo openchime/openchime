@@ -825,6 +825,9 @@ static void row_value(const ocd_config *c, const ocd_cfg_row *r, char *val, size
     }
 }
 
+static char g_pinned_ids[OCD_PINNED_MAX * 21 + 1];
+void ocd_config_pinned_ids_set(const char *ids) { snprintf(g_pinned_ids, sizeof g_pinned_ids, "%s", ids ? ids : ""); }
+
 int ocd_config_visible(size_t i, char *key, size_t kcap, char *val, size_t vcap) {
     size_t n = 0;
     for (const ocd_cfg_row *r = ocd_cfg_table; r->name; r++) {
@@ -837,7 +840,9 @@ int ocd_config_visible(size_t i, char *key, size_t kcap, char *val, size_t vcap)
         size_t k = 0;
         for (; nm[k] && k + 1 < kcap; k++) key[k] = (char)tolower((unsigned char)nm[k]);
         key[k] = '\0';
-        row_value(&g_cfg, r, val, vcap);
+        /* The pins as ids, which a client can find, rather than the names typed. */
+        if (!strcmp(r->name, "OPENCHIME_PINNED_CHANNELS")) snprintf(val, vcap, "%s", g_pinned_ids);
+        else row_value(&g_cfg, r, val, vcap);
         return 1;
     }
     return 0;

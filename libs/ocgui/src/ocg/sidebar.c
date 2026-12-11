@@ -303,6 +303,7 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
          * about people — showing a starred #channel there would contradict the whole
          * reason that view exists. */
         o.collapsed[OCA_SB_STARRED] = 1;
+        o.collapsed[OCA_SB_PINNED] = 1;    /* the workspace's pins are channels too */
     }
     /* Sized to what the model actually holds — a fixed 512 was a silent cap on
      * how many conversations could appear, which a busy workspace would hit
@@ -642,9 +643,14 @@ void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec) {
         OCG_MI_SECTION(up);
     } else {
         OCG_MI_SECTION(sec == OCA_SB_CHANNELS ? "CHANNELS" :
-                   sec == OCA_SB_DMS ? "DIRECT MESSAGES" : "STARRED");
+                   sec == OCA_SB_DMS ? "DIRECT MESSAGES" : sec == OCA_SB_PINNED ? "PINNED" : "STARRED");
     }
     OCG_MI_ITEM(SEC_CMD(sec, 0), oca_sb_collapsed_of(ocg_menu_sb(), sec) ? "Expand" : "Collapse");
+    if (sec == OCA_SB_PINNED) {   /* the workspace's order, not to be sorted or filtered */
+        ocg_ui_menu_set(OCG_MENU_SECTION); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1);
+        ocg_menu_x_set(OCG_RAIL_W + 24); ocg_menu_y_set(OCG_EMOJI_HEADER_H + 60); ocg_menu_w_set(236);
+        return;
+    }
     OCG_MI_SEP();
     OCG_MI_SECTION("SORT");
     static const char *SORTS[3] = { "A\xE2\x80\x93Z", "Recent activity", "Unread first" };

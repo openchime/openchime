@@ -184,6 +184,53 @@ static int new_section(ui_client *c, const char *name) {
     return ui_text(c, name) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
+/* pinned_app:
+ * - A workspace can pin up to 12 public channels to the top of everyone's sidebar. (Desktop)
+ */
+static int top_of(ui_client *c, const char *id) {
+    int l = 0, t = -1, rr = 0, b = 0;
+    return item_rect(c, id, &l, &t, &rr, &b) ? t : -1;
+}
+
+static void test_pinned_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info a, b, z;
+    CHECK(ch_create(&r.carol, "announce", 1, &a) == 0 && ch_create(&r.carol, "handbook", 1, &b) == 0 &&
+          ch_create(&r.carol, "zz-mine", 1, &z) == 0);
+    /* Pinned at start, in this order: handbook, then announce. */
+    static const char *const env[] = { "OPENCHIME_PINNED_CHANNELS=handbook,announce", NULL };
+    CHECK(ui_daemon_restart(r.f.d, env) == 0 && room_back(&r) == 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char pid[64], sid[64], ha[40], an[40], zz[40];
+        snprintf(ha, sizeof ha, "conv.%llu", (unsigned long long)b.channel_id);
+        snprintf(an, sizeof an, "conv.%llu", (unsigned long long)a.channel_id);
+        snprintf(zz, sizeof zz, "conv.%llu", (unsigned long long)z.channel_id);
+        CHECK(open_conv(c, 1) == 0);
+        for (int k = 0; k < 40 && !section_id(c, "Pinned", pid, sizeof pid); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(section_id(c, "Pinned", pid, sizeof pid) && section_id(c, "Channels", sid, sizeof sid));
+        /* Pinned first, in its order, above Channels; the rest below. */
+        CHECK(top_of(c, pid) < top_of(c, ha) && top_of(c, ha) < top_of(c, an) && top_of(c, an) < top_of(c, sid) &&
+              top_of(c, sid) < top_of(c, zz));
+        CHECK(ui_check(c, "shell", "pinned", &UI_DEFAULT) == 0);
+        /* Closed, and closed for her elsewhere too: it is kept with her sidebar. */
+        CHECK(ui_click_id(c, pid) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, ha, NULL, 0) && !ui_tree_has(c, an, NULL, 0));
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='sidebar' AND value LIKE '%;pc:1%'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        ui_client *c2 = app_as(&r, "carol");
+        CHECK(c2 != NULL);
+        if (c2) {
+            CHECK(open_conv(c2, 1) == 0);
+            for (int k = 0; k < 40 && !section_id(c2, "Pinned", pid, sizeof pid); k++) { ui_sync(c2); ui_clock_advance(c2, 1); }
+            CHECK_SCREEN(c2, section_id(c2, "Pinned", pid, sizeof pid) && !ui_tree_has(c2, ha, NULL, 0) && !ui_tree_has(c2, an, NULL, 0));
+        }
+    }
+    room_close(&r);
+}
+
 /* sections_app:
  * - Up to 8 custom sections of 32 conversations, with names up to 31 characters. (All clients)
  * - Deleting a section returns its conversations; a full section refuses more. (All clients)
@@ -1005,6 +1052,7 @@ int run_shell_tests(void) {
     if (ui_goldens_ready() != 0) { failures++; return failures; }
     FLOW(sidebar_app);
     FLOW(sections_app);
+    FLOW(pinned_app);
     FLOW(rail_and_menus_app);
     FLOW(keyboard_app);
     FLOW(prefs_app);

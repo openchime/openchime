@@ -126,6 +126,7 @@ typedef struct {
     int read_receipts;                  /* OPENCHIME_READ_RECEIPTS: 0 on, 1 off (REQ-090 seen-by) */
     const char *workspace_address;      /* OPENCHIME_MANAGED_ADDRESS; "" ⇒ clients keep what they dialled */
     const char *default_channels;       /* OPENCHIME_DEFAULT_CHANNELS: public channel names a new member joins */
+    const char *pinned_channels;        /* OPENCHIME_PINNED_CHANNELS: public channel names pinned for everyone */
     const char *edit_window;            /* OPENCHIME_EDIT_WINDOW: "" always, "never", or seconds */
     const char *delete_window;          /* OPENCHIME_DELETE_WINDOW: the same, for an author's own delete */
 
@@ -283,6 +284,10 @@ void ocd_config_report(void *out /* FILE* */);
 /* The workspace settings clients are told (OCD_CFG_VISIBLE rows), read-only: the
  * i-th one's key and effective value. Returns 1, or 0 past the last. */
 int ocd_config_visible(size_t i, char *key, size_t kcap, char *val, size_t vcap);
+/* OPENCHIME_PINNED_CHANNELS as clients are told it: the channels' ids,
+ * comma-separated, in order, resolved once at start (the writer's). */
+#define OCD_PINNED_MAX 12
+void ocd_config_pinned_ids_set(const char *ids);
 /* A message window's value (OPENCHIME_EDIT_WINDOW's form) in milliseconds: -1
  * for always, 0 for never, else the window. */
 int64_t ocd_config_window_ms(const char *v);

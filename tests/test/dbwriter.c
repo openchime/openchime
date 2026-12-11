@@ -2028,6 +2028,51 @@ static ocd_dbres *create_channel(ocd_dbwriter *w, uint64_t uid, const char *name
     return wait_result(w);
 }
 
+/* OPENCHIME_PINNED_CHANNELS: resolved at start to public, unarchived channels
+ * ids, in order, at most 12, and those are what clients are told. */
+static const char *told(const char *want, char *val, size_t cap) {
+    char key[64];
+    val[0] = '\0';
+    for (size_t i = 0; ocd_config_visible(i, key, sizeof key, val, cap); i++)
+        if (!strcmp(key, want)) return val;
+    val[0] = '\0';
+    return NULL;
+}
+
+static void test_pinned_channels(void) {
+    const char *path = tdb("pinned.db");
+    cleanup_db(path);
+    char cerr[256];
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t own = reg(w, "pin-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t ids[14] = { 0 };
+    for (int i = 0; i < 14; i++) {
+        char nm[16]; snprintf(nm, sizeof nm, "pin%d", i);
+        ocd_dbres *r = create_channel(w, own, nm, i == 1 ? 0 : 1);   /* pin1 private */
+        ids[i] = r ? r->channel_id : 0;
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    /* Restarted with pins: private and unknown names skipped, order kept, 12 at most. */
+    setenv("OPENCHIME_PINNED_CHANNELS", "pin3, pin1, #pin0, nosuch, pin2, pin4, pin5, pin6, pin7, pin8, pin9, pin10, pin11, pin12, pin13", 1);
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    w = start_db(path);
+    CHECK(w != NULL);
+    char want[512], got[512];
+    int at = 0;
+    const int order[12] = { 3, 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    for (int k = 0; k < 12; k++) at += snprintf(want + at, sizeof want - (size_t)at, "%s%llu", k ? "," : "", (unsigned long long)ids[order[k]]);
+    CHECK(told("pinned_channels", got, sizeof got) && !strcmp(got, want));
+    if (strcmp(got, want)) printf("    told \"%s\", wanted \"%s\"\n", got, want);
+    if (w) ocd_dbwriter_stop(w);
+    unsetenv("OPENCHIME_PINNED_CHANNELS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    ocd_config_pinned_ids_set("");
+    cleanup_db(path);
+}
+
 static ocd_dbres *list_channels(ocd_dbwriter *w, uint64_t uid) {
     ocd_job *j = ocd_job_new(OCD_JOB_LIST_CHANNELS, 91);
     j->user_id = uid;
@@ -14897,6 +14942,7 @@ int run_dbwriter_tests(void) {
     test_muted_people();
     test_change_password();
     test_groups_manage();
+    test_pinned_channels();
     test_groups_membership();
     test_groups_mentions();
     test_invite_by_address();

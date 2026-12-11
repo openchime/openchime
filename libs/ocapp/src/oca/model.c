@@ -4083,6 +4083,8 @@ void oca_sidebar_opts_encode(const oca_sidebar_opts *o, char *out, size_t cap) {
     if ((size_t)used < cap) {
         size_t at2 = strlen(out);
         if (at2 + 8 < cap) snprintf(out + at2, cap - at2, ";sc:%u", o->collapsed[OCA_SB_STARRED]);
+        size_t at4 = strlen(out);   /* the pins' group closed or open */
+        if (at4 + 8 < cap) snprintf(out + at4, cap - at4, ";pc:%u", o->collapsed[OCA_SB_PINNED]);
     }
     /* Before the custom-section runs, whose names are free text: a ";ro:" inside a
      * name must not be mistaken for this key, so the parser reads it from the part
@@ -4291,6 +4293,10 @@ void oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s) {
     }
     const char *cp = strstr(s, ";sc:");
     if (cp) o->collapsed[OCA_SB_STARRED] = (uint8_t)(atoi(cp + 4) ? 1 : 0);
+    {   /* ahead of the custom sections, whose names are free text */
+        const char *pc = strstr(s, ";pc:"), *u0 = strstr(s, ";u:");
+        if (pc && (!u0 || pc < u0)) o->collapsed[OCA_SB_PINNED] = (uint8_t)(atoi(pc + 4) ? 1 : 0);
+    }
     {   /* Unreads only, looked for only AHEAD of the custom sections (see encode). */
         const char *ro = strstr(s, ";ro:"), *u0 = strstr(s, ";u:");
         o->unreads_only = (uint8_t)(ro && (!u0 || ro < u0) && atoi(ro + 4) ? 1 : 0);
@@ -4405,6 +4411,11 @@ static int sb_cmp(const void *va, const void *vb) {
         if (au != bu) return bu - au;
     }
     return strcmp(a->row.label, b->row.label);   /* A-Z, and the tiebreak for both */
+}
+
+static int sb_pin_cmp(const void *va, const void *vb) {
+    const sb_tmp *a = va, *b = vb;
+    return a->at < b->at ? -1 : a->at > b->at;
 }
 
 int oca_sidebar_is_starred(const oca_sidebar_opts *o, uint64_t channel_id) {
@@ -4569,8 +4580,23 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
     /* Starred, then the user's own sections in their order, then Channels, then
      * DMs. Built as a list rather than a fixed array because the middle is now
      * variable-length. */
+    /* The workspace's pins, in its order (pinned_channels: ids). */
+    uint64_t pins[12];
+    int n_pins = 0;
+    {
+        char v[300] = "";
+        if (oca_model_workspace_setting(m, "pinned_channels", v, sizeof v))
+            for (char *p = v; *p && n_pins < 12; ) {
+                char *end = NULL;
+                unsigned long long id = strtoull(p, &end, 10);
+                if (end == p) break;
+                if (id) pins[n_pins++] = (uint64_t)id;
+                p = *end == ',' ? end + 1 : end;
+            }
+    }
     int order[OCA_SB_SECTIONS + OCA_SB_CUSTOM_MAX];
     int n_order = 0;
+    if (n_pins) order[n_order++] = OCA_SB_PINNED;
     order[n_order++] = OCA_SB_STARRED;
     for (int i = 0; i < o->n_custom; i++) order[n_order++] = OCA_SB_CUSTOM_BASE + i;
     order[n_order++] = OCA_SB_CHANNELS;
@@ -4589,10 +4615,17 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             int is_dm = (c->kind == OCW_CHANNEL_KIND_DM);
             int starred = oca_sidebar_is_starred(o, c->channel_id);
             int inbox = oca_sidebar_section_of(o, c->channel_id);   /* custom, or -1 */
+            int pin = -1;   /* its place among the pins: a public channel only */
+            for (int k = 0; k < n_pins && pin < 0 && !is_dm && c->is_public; k++) if (pins[k] == c->channel_id) pin = k;
+            if (sec == OCA_SB_PINNED) {
+                if (pin < 0) continue;
+            } else if (pin >= 0) continue;   /* pinned: there alone, before any other rule */
             /* A conversation appears ONCE. Starred lifts it out of everything; a
              * custom section lifts it out of Channels/DMs. Starred wins when it is
              * in both, because two lift-it-out rules need a precedence. */
-            if (sec == OCA_SB_STARRED) {
+            if (sec == OCA_SB_PINNED) {
+                /* the pins' own, taken above */
+            } else if (sec == OCA_SB_STARRED) {
                 if (!starred) continue;
             } else if (cidx >= 0) {
                 if (starred || inbox != cidx) continue;
@@ -4636,7 +4669,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
                 } else if (!c->joined) continue;
             }
 
-            tmp[tn].at = c->last_message_at;
+            tmp[tn].at = sec == OCA_SB_PINNED ? (uint64_t)pin : c->last_message_at;
             tmp[tn].row.is_header  = 0;
             tmp[tn].row.section    = (uint8_t)sec;
             tmp[tn].row.channel_id = c->channel_id;
@@ -4652,7 +4685,8 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             tn++;
         }
 
-        if (tn > 1) { g_sb_sort = oca_sb_sort_of(o, sec); qsort(tmp, tn, sizeof *tmp, sb_cmp); }
+        if (tn > 1 && sec == OCA_SB_PINNED) qsort(tmp, tn, sizeof *tmp, sb_pin_cmp);   /* the workspace's order */
+        else if (tn > 1) { g_sb_sort = oca_sb_sort_of(o, sec); qsort(tmp, tn, sizeof *tmp, sb_cmp); }
 
         /* Starred vanishes entirely when nothing is starred. It is the one
          * section that is purely DERIVED — it exists because you starred
@@ -4665,7 +4699,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
          * `total` and not `tn`: tn is what survived the find box and the
          * unread/active filter, and a section disappearing because you typed in
          * the filter would be a different behaviour — and a confusing one. */
-        if (sec == OCA_SB_STARRED && total == 0) { free(tmp); continue; }
+        if ((sec == OCA_SB_STARRED || sec == OCA_SB_PINNED) && total == 0) { free(tmp); continue; }
 
         /* Header first — a collapsed or empty section must stay openable. */
         if (n < cap) {
@@ -4675,6 +4709,7 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
             h->section = (uint8_t)sec;
             snprintf(h->label, sizeof h->label, "%s",
                      cidx >= 0             ? o->custom[cidx].name :
+                     sec == OCA_SB_PINNED   ? "Pinned" :
                      sec == OCA_SB_STARRED  ? "Starred" :
                      sec == OCA_SB_CHANNELS ? "Channels" : "Direct messages");
             h->section_total = (int)total;

@@ -1295,7 +1295,7 @@ void ocg_prefs_nav_conversation(ocg_window *hwnd, int delta, int unread_only) {
     const oca_model *m = ocg_ui_model();
     if (!m || !m->n_channels) return;
     oca_sidebar_opts o = (*ocg_menu_sb());
-    if (ocg_ui_view() == OCG_VIEW_DMS) { o.collapsed[OCA_SB_CHANNELS] = 1; o.collapsed[OCA_SB_STARRED] = 1; }
+    if (ocg_ui_view() == OCG_VIEW_DMS) { o.collapsed[OCA_SB_CHANNELS] = 1; o.collapsed[OCA_SB_STARRED] = 1; o.collapsed[OCA_SB_PINNED] = 1; }
     snprintf(o.find, sizeof o.find, "%s", g_find_filter);
     size_t cap = m->n_channels + OCA_SB_SECTIONS + 2;
     oca_sidebar_row *rows = malloc(cap * sizeof *rows);
