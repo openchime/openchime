@@ -589,6 +589,7 @@ static void test_profile_fields_app(void) {
  * - Empty: "No groups yet." or "Nobody in this group yet. Add people." (Desktop)
  * - A group deleted while open returns to the list. (Desktop)
  * - Group members are added and removed in batches; a group's name defaults to its handle. (All clients)
+ * - Members may create groups and manage the ones they made, unless the workspace turns it off; at most 10 a day each. (All clients)
  */
 static void test_groups_app(void) {
     room r;
@@ -652,8 +653,37 @@ static void test_groups_app(void) {
         CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && group_id(r.f.d, "ops"); k++) { ui_sync(c); }
         CHECK(group_id(r.f.d, "ops") == 0);
+        /* One of hers, for carol to look at but not change. */
+        CHECK(ui_click_id(c, "admin.groups.new") == 0 && ui_sync(c) == 0 && field_type(c, "leads") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !group_id(r.f.d, "leads"); k++) { ui_sync(c); }
+        CHECK(group_id(r.f.d, "leads") != 0);
     }
     if (c) CHECK(ui_check(c, "people", "groups_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    /* A member: Groups is hers too; she makes one, and may not change alice's. */
+    ui_client *m2 = app_as(&r, "carol");
+    CHECK(m2 != NULL);
+    if (m2) {
+        char id[64];
+        uint64_t leads = group_id(r.f.d, "leads");
+        CHECK(open_conv(m2, 1) == 0 && admin_tab(m2, "groups") == 0);
+        CHECK_SCREEN(m2, ui_tree_has(m2, "admin.groups.new", NULL, 0) && !ui_tree_has(m2, "admin.tab.audit", NULL, 0));
+        snprintf(id, sizeof id, "admin.group.%llu.edit", (unsigned long long)leads);
+        CHECK_SCREEN(m2, shows_soon(m2, "@leads", 20) && !ui_tree_has(m2, id, NULL, 0));
+        CHECK(ui_click_id(m2, "admin.groups.new") == 0 && ui_sync(m2) == 0 && field_type(m2, "runners") == 0 &&
+              ui_click_id(m2, "modal.button.ok") == 0 && ui_sync(m2) == 0);
+        for (int k = 0; k < 40 && !group_id(r.f.d, "runners"); k++) { ui_sync(m2); }
+        char q[160];
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM user_groups WHERE handle='runners' AND created_by=%llu", (unsigned long long)r.carol.id);
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        snprintf(id, sizeof id, "admin.group.%llu.edit", (unsigned long long)group_id(r.f.d, "runners"));
+        CHECK_SCREEN(m2, shows_soon(m2, "@runners", 20) && ui_tree_has(m2, id, NULL, 0));
+        CHECK(ui_check(m2, "people", "member_groups", &UI_DEFAULT) == 0);
+        /* Alice's group's people: seen, with no Add and no Remove. */
+        snprintf(id, sizeof id, "admin.group.%llu.people", (unsigned long long)leads);
+        CHECK(ui_click_id(m2, id) == 0 && ui_sync(m2) == 0);
+        CHECK_SCREEN(m2, ui_shows(m2, "Nobody in this group yet.") && !ui_tree_has(m2, "groups.add.people", NULL, 0) &&
+                         !ui_tree_has(m2, "groups.add.commit", NULL, 0));
+    }
     room_close(&r);
 }
 

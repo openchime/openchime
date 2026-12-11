@@ -828,8 +828,10 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         ocg_draw_text(rt, "A group is a set of people one @handle reaches. Give one to a channel "
                       "and everyone in it is in the channel.",
                   ocg_draw_meta(), ocg_draw_rf(bar.left, bar.top, bar.right - 140, bar.bottom), OCG_COL_FAINT);
-        g_grp_new_btn = ocg_draw_rf(bar.right - 120, bar.top, bar.right, bar.bottom);
-        grp_button(rt, g_grp_new_btn, "New group", 0, 0, 0);
+        if (ocg_ui_groups_may_create(m)) {
+            g_grp_new_btn = ocg_draw_rf(bar.right - 120, bar.top, bar.right, bar.bottom);
+            grp_button(rt, g_grp_new_btn, "New group", 0, 0, 0);
+        }
     } else {
         g_grp_back_btn = ocg_draw_rf(bar.left, bar.top, bar.left + 110, bar.bottom);
         grp_button(rt, g_grp_back_btn, "← All groups", 0, 0, 0);
@@ -841,7 +843,9 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     /* Add people: the picker, and Add to its right, dimmed until someone is
      * chosen. The list it drops floats over the members, so it is drawn last. */
     float pick_bottom = 0;
-    if (sel) {
+    /* Whose controls these are: a member's own group, or any to an admin. */
+    int manage = sel && ocg_ui_group_may_manage(m, sel->created_by);
+    if (sel && manage) {
         float ph = ocg_composer_tgt_draw(rt, ocg_draw_rf(bar.left, body.top, bar.right - 108, body.top + OCG_UIS(38)), ocg_composer_grp_pick_focus());
         ocg_composer_grp_add_btn_set(ocg_draw_rf(bar.right - 96, body.top, bar.right, body.top + OCG_UIS(38)));
         int can = ocg_composer_grp_pick_chosen() > 0, hot = can && ocg_draw_in_rect(ocg_composer_grp_add_btn(), ocg_draw_mouse_x(), ocg_draw_mouse_y());
@@ -869,8 +873,10 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
                      g->n_members == 1 ? "person" : "people");
             ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(body.left + 20, y + 20, body.right - 330, y + 40), OCG_COL_FAINT);
             grp_button(rt, ocg_draw_rf(body.right - 316, y + 8, body.right - 216, y + 34), "People", 0, g->id, GRP_ACT_MEMBERS);
-            grp_button(rt, ocg_draw_rf(body.right - 208, y + 8, body.right - 124, y + 34), "Edit", 0, g->id, GRP_ACT_RENAME);
-            grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Delete", 1, g->id, GRP_ACT_DELETE);
+            if (ocg_ui_group_may_manage(m, g->created_by)) {
+                grp_button(rt, ocg_draw_rf(body.right - 208, y + 8, body.right - 124, y + 34), "Edit", 0, g->id, GRP_ACT_RENAME);
+                grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Delete", 1, g->id, GRP_ACT_DELETE);
+            }
             ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
             y += rowh;
         }
@@ -878,8 +884,8 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         return;
     }
     if (sel->n_members == 0) {
-        ocg_draw_overlay_empty(rt, body, "Nobody in this group yet. Add people.");
-        ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
+        ocg_draw_overlay_empty(rt, body, manage ? "Nobody in this group yet. Add people." : "Nobody in this group yet.");
+        if (manage) ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
         return;
     }
     float y = ocg_draw_ovl_begin(rt, body, (float)sel->n_members * rowh + 8);
@@ -889,13 +895,14 @@ static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         const char *nm = oca_model_user_name((oca_model *)m, sel->members[i]);
         ocg_draw_text(rt, nm && nm[0] ? nm : "(unknown)", ocg_draw_ui(),
                   ocg_draw_rf(body.left + 20, y + 10, body.right - 130, y + 34), OCG_COL_TEXT);
-        grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Remove", 1,
-                   sel->members[i], GRP_ACT_REMOVE);
+        if (manage)
+            grp_button(rt, ocg_draw_rf(body.right - 116, y + 8, body.right - 20, y + 34), "Remove", 1,
+                       sel->members[i], GRP_ACT_REMOVE);
         ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + rowh - 1, body.right - 20, y + rowh), OCG_COL_BORDER);
         y += rowh;
     }
     ocg_draw_ovl_end(rt, body);
-    ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
+    if (manage) ocg_composer_tgt_list_draw(rt, m, pick_bottom, body.bottom, ocg_composer_grp_pick_focus());
 }
 
 /* The three texts of a group, asked for in one form. 1 if confirmed. */
@@ -924,7 +931,10 @@ int ocg_admin_groups_click(ocg_window *hwnd, const oca_model *m, int x, int y) {
     }
     if (ocg_draw_in_rect(g_grp_back_btn, x, y)) { ocg_composer_grp_pick_close(); ocg_composer_grp_sel_set(0); return 1; }
     /* Add people: its list floats over the member rows, so it is asked first. */
-    if (ocg_composer_grp_pick_click(x, y)) return 1;
+    {   /* Only on a group this person manages: elsewhere the picker is not drawn. */
+        const oca_group_view *open = ocg_composer_grp_sel() ? oca_model_group(m, ocg_composer_grp_sel()) : NULL;
+        if (open && ocg_ui_group_may_manage(m, open->created_by) && ocg_composer_grp_pick_click(x, y)) return 1;
+    }
     for (int i = 0; i < g_n_grpacts; i++) {
         if (!ocg_draw_in_rect(g_grpacts[i].r, x, y)) continue;
         const oca_group_view *g = oca_model_group(m, g_grpacts[i].act == GRP_ACT_REMOVE ? ocg_composer_grp_sel() : g_grpacts[i].id);
@@ -1506,7 +1516,9 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         int i = ORDER[k];
         /* A member reaches Admin only through the picker's Manage link, and is
          * shown the one tab it opens. */
-        if (!admin && i != OCG_ADM_EMOJI) { g_adm_tabs[i] = ocg_draw_rf(0, 0, 0, 0); continue; }
+        if (!admin && i != OCG_ADM_EMOJI && !(i == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m))) {
+            g_adm_tabs[i] = ocg_draw_rf(0, 0, 0, 0); continue;
+        }
         int on = (ocg_emoji_adm_tab() == i);
         float tw = 26 + ocg_draw_text_width(T[i].label, ocg_draw_ui()) + 16;
         if (tx + tw > right && tx > reg.left + 16) { tx = reg.left + 16; rowy += OCG_TABBAR_H; }
@@ -1521,6 +1533,8 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ty += bar - OCG_TABBAR_H;   /* the page below the last row */
     ocg_rectf body = ocg_draw_rf(reg.left, ty + OCG_TABBAR_H, reg.right, reg.bottom);
     if (ocg_emoji_adm_tab() == OCG_ADM_EMOJI) { draw_emoji_admin(rt, m, body); return; }
+    /* Groups, to a member where members make their own (REQ-307). */
+    if (!admin && ocg_emoji_adm_tab() == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m)) { draw_groups(rt, m, body); return; }
     if (!admin) {
         ocg_draw_overlay_empty(rt, body, "Admin only.");
         return;

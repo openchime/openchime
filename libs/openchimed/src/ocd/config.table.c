@@ -52,6 +52,10 @@ const ocd_cfg_row ocd_cfg_table[] = {
     { "OPENCHIME_READ_RECEIPTS", OCD_CFG_ENUM, OCD_CFG_OPERATOR, G_SET, "on",
       "Whether members see who has read a message (seen-by, REQ-090): `on`, or `off`, when no member's read position reaches anyone else. Each member may also stop sharing their own. Turned back on, reads from while it was off are never shown.",
       0, 0, "on|off", F(read_receipts), NULL, OCD_CFG_VISIBLE, 0 },
+    /* A BOOL a client is told (OCD_CFG_VISIBLE), written out: the macro has no flags. */
+    { "OPENCHIME_MEMBERS_CREATE_GROUPS", OCD_CFG_BOOL, OCD_CFG_OPERATOR, G_SET, "on",
+      "Whether any member may create a user group (REQ-307), and then rename it, change who is in it and delete it, as owners and admins may any group; at most 10 groups a person a day. Off, only owners and admins make and manage groups.",
+      0, 0, NULL, F(members_create_groups), NULL, OCD_CFG_VISIBLE, 0 },
     STR("OPENCHIME_DEMO_TERMS_URL", OCD_CFG_OPERATOR, G_SET, "", "The public demo's terms, linked beside its sign-up form (AUTH.md §8.12): a full https URL. Empty: the page names the terms without a link.", F(demo_terms_url), NULL, 0, 0),
     STR("OPENCHIME_WORKSPACE_NAME", OCD_CFG_OPERATOR, G_SET, "", "The workspace's display name, shown to clients; unset, a client derives one from the host.", F(workspace_name), NULL, OCD_CFG_VISIBLE, 0),
     /* An ENUM a client is told (OCD_CFG_VISIBLE), written out: the macro has no flags. */

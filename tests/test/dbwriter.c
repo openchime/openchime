@@ -10156,6 +10156,71 @@ static int has_change(const ocd_dbres *r, uint64_t ch, uint64_t uid, int joined)
 /* Managing groups: owners and admins only; handles follow the rule (what `@`
  * can name, and one namespace with people and the broadcast words, without
  * case); a rename cannot take a group's handle; everything is audited. */
+/* Members' own groups (REQ-307): by default a member makes one and manages it;
+ * another member may not touch it, an admin may; ten a day each; off, none. */
+static void test_member_groups(void) {
+    const char *path = tdb("mgroups.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    char cerr[256];
+    unsetenv("OPENCHIME_MEMBERS_CREATE_GROUPS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    uint64_t own = reg(w, "mg-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t adm = reg(w, "mg-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t ann = reg(w, "mg-ann", "pw", OCW_ROLE_MEMBER);
+    uint64_t ben = reg(w, "mg-ben", "pw", OCW_ROLE_MEMBER);
+    CHECK(own && adm && ann && ben);
+    uint64_t g = grp_create(w, ann, "runners");
+    CHECK(g != 0);
+    /* Hers: renamed, a member added, by her. */
+    ocd_dbres *r = grp_job(w, OCD_JOB_UPDATE_GROUP, ann, g, "runners", "Runners club", "");
+    CHECK(r && r->type == OCD_RES_GROUP_CHANGED);
+    ocd_dbres_free(r);
+    r = grp_members(w, ann, g, 1, &ben, 1);
+    CHECK(r && r->type != OCD_RES_GROUP_ERR);
+    ocd_dbres_free(r);
+    /* Not his: refused, every way. */
+    r = grp_job(w, OCD_JOB_UPDATE_GROUP, ben, g, "runners", "Mine now", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_members(w, ben, g, 0, &ben, 1);
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_job(w, OCD_JOB_DELETE_GROUP, ben, g, NULL, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* An admin's, as any group. */
+    r = grp_job(w, OCD_JOB_UPDATE_GROUP, adm, g, "runners", "Runners", "");
+    CHECK(r && r->type == OCD_RES_GROUP_CHANGED);
+    ocd_dbres_free(r);
+    /* Ten a day: she has made one, so nine more, then refused. */
+    for (int i = 0; i < 9; i++) {
+        char h[16]; snprintf(h, sizeof h, "team%d", i);
+        CHECK(grp_create(w, ann, h) != 0);
+    }
+    r = grp_job(w, OCD_JOB_CREATE_GROUP, ann, 0, "team9", "team9", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_SEND_RATE_LIMITED);
+    ocd_dbres_free(r);
+    /* Off: members make and manage none, not even their own; admins still do. */
+    setenv("OPENCHIME_MEMBERS_CREATE_GROUPS", "off", 1);
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    r = grp_job(w, OCD_JOB_CREATE_GROUP, ben, 0, "bens", "Bens", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_job(w, OCD_JOB_UPDATE_GROUP, ann, g, "runners", "Again", "");
+    CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = grp_job(w, OCD_JOB_DELETE_GROUP, own, g, NULL, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_GROUP_DELETED);
+    ocd_dbres_free(r);
+    unsetenv("OPENCHIME_MEMBERS_CREATE_GROUPS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 /* When each member last opened each channel (CHANNEL_VISITED), for tidying up:
  * the join time until the first visit; a visit within the hour after the last
  * stamped writes nothing; a person not in the channel stamps nothing; and
@@ -10233,9 +10298,15 @@ static void test_groups_manage(void) {
     uint64_t mem = reg(w, "member", "pw", OCW_ROLE_MEMBER);
     CHECK(own && mem);
 
+    /* Where members may not make groups, a member is refused. */
+    char cerr[256];
+    setenv("OPENCHIME_MEMBERS_CREATE_GROUPS", "off", 1);
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
     ocd_dbres *r = grp_job(w, OCD_JOB_CREATE_GROUP, mem, 0, "design", "Design", "");
     CHECK(r && r->type == OCD_RES_GROUP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
     ocd_dbres_free(r);
+    unsetenv("OPENCHIME_MEMBERS_CREATE_GROUPS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
     uint64_t g = grp_create(w, own, "design");
     CHECK(g != 0);
     static const char *const BAD[] = { "", "9lives", ".dot", "has space", "a@b",
@@ -17057,6 +17128,7 @@ int run_dbwriter_tests(void) {
     test_muted_people();
     test_change_password();
     test_groups_manage();
+    test_member_groups();
     test_pinned_channels();
     test_groups_membership();
     test_groups_mentions();

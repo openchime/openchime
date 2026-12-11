@@ -539,6 +539,11 @@ int  ocg_ui_contrast_on(void);
 const oca_model *ocg_ui_model(void);
 /* Our own tenant role (for gating admin actions); OCW_ROLE_MEMBER if unknown. */
 uint8_t ocg_ui_self_role(const oca_model *m);
+/* User groups (REQ-307), as the daemon decides them: owners and admins make and
+ * manage any; where the workspace lets members make groups
+ * (members_create_groups), a member makes them and manages those they made. */
+int ocg_ui_groups_may_create(const oca_model *m);
+int ocg_ui_group_may_manage(const oca_model *m, uint64_t created_by);
 const char *ocg_ui_role_label(uint8_t role);
 int ocg_ui_already_backfilled(uint64_t cid);
 /* Something is covering the MIDDLE column. Modals are not here: they cover the

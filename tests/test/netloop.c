@@ -11251,9 +11251,15 @@ static void test_groups_vertical(void) {
 
     ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_create_group cg = { ocw_slice_str("wirecrew"), ocw_slice_str("Wire crew"), ocw_slice_str("") };
+    /* A member, where members may not make groups: refused. */
+    char cerr[256];
+    setenv("OPENCHIME_MEMBERS_CREATE_GROUPS", "off", 1);
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
     CHECK(ocw_encode_create_group(&w, OCW_PROTOCOL_VERSION, &cg) == OCW_OK && send_frame(&b, buf, w.len) == 0);
     uint16_t code = 0;
     CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_FORBIDDEN);
+    unsetenv("OPENCHIME_MEMBERS_CREATE_GROUPS");
+    CHECK(ocd_config_load(cerr, sizeof cerr) == 0);
     CHECK(send_frame(&a, buf, w.len) == 0);
     uint64_t g = read_group_info(&a, "wirecrew", NULL);
     CHECK(g != 0 && read_group_info(&b, "wirecrew", NULL) == g);          /* everyone hears */

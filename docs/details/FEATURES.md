@@ -2780,6 +2780,7 @@ Each behaviour is marked with where it applies:
 - Limits: names 80, descriptions 500, 1024 members a group, 256 groups a workspace, 32 groups a channel. *(All clients)* — `people/groups`
 - Errors read "something already answers to that @name", unknown group, change the group instead, or invalid group. *(All clients)* — `people/groups`
 - Admins manage groups in Admin, Groups. *(Desktop)* — `people/groups_app`
+- Members may create groups and manage the ones they made, unless the workspace turns it off; at most 10 a day each. *(All clients)* — `people/groups_app`
 - The group picker offers people not yet in it, including you, never agents. *(Desktop)* — `people/groups_app`
 - Admin, Groups' picker adds chosen people with Add, or says "Choose who to add first." *(Desktop)* — `people/groups_app`
 - Groups: "A group is a set of people one @handle reaches…", each with handle, name, count, People, Edit and Delete. *(Desktop)* — `people/groups_app`

@@ -378,7 +378,7 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
                                                       "Blocks", "Profile fields", "Agents", "AI clients", "Webhooks", "Members", "Linkifiers" };
         int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
         for (int t = 0; t < OCG_ADM_COUNT && n < OCG_ACC_MAX; t++) {
-            if (!admin && t != OCG_ADM_EMOJI) continue;
+            if (!admin && t != OCG_ADM_EMOJI && !(t == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m))) continue;
             char aid[OCG_ACC_AID_MAX];
             snprintf(aid, sizeof aid, "admin.tab.%s", TABAID[t]);
             char tnm[48];

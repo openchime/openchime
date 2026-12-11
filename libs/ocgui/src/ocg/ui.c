@@ -355,6 +355,19 @@ uint8_t ocg_ui_self_role(const oca_model *m) {
     return OCW_ROLE_MEMBER;
 }
 
+int ocg_ui_groups_may_create(const oca_model *m) {
+    if (!m) return 0;
+    if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) return 1;
+    char v[8] = "";
+    return oca_model_workspace_setting(m, "members_create_groups", v, sizeof v) && !strcmp(v, "on");
+}
+
+int ocg_ui_group_may_manage(const oca_model *m, uint64_t created_by) {
+    if (!m) return 0;
+    if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) return 1;
+    return created_by && created_by == m->user_id && ocg_ui_groups_may_create(m);
+}
+
 const char *ocg_ui_role_label(uint8_t role) {
     return role == OCW_ROLE_OWNER ? "owner" : role == OCW_ROLE_ADMIN ? "admin" : "";
 }

@@ -2254,7 +2254,10 @@ keeps to its own share of the free space and gives it back under pressure
   left alone on purpose.
 - **REQ-307.** A workspace has had **user groups**: a named set of people with an
   `@handle` — `@design`, `@oncall`. Owners and admins have created, renamed and
-  deleted them and chosen who is in them; everyone has seen them, in the
+  deleted them and chosen who is in them; where the workspace allows it
+  (`OPENCHIME_MEMBERS_CREATE_GROUPS`, on unless turned off), any member has
+  created them too, at most 10 a day, and managed those they created;
+  everyone has seen them, in the
   composer, the directory and on a person's profile. A handle has been one
   namespace with people's names and the broadcast words: no group has taken a
   name someone answers to, and nobody has renamed themselves to a group's handle.

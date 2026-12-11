@@ -592,10 +592,27 @@ static ocd_dbres *group_changed(sqlite3 *db, const ocd_job *j, uint64_t group_id
     return r;
 }
 
-/* Owners and admins manage groups (REQ-307). */
-static int may_manage_groups(sqlite3 *db, uint64_t actor) {
-    return ocd_dbw_get_role(db, actor) >= OCW_ROLE_ADMIN && !ocd_dbw_user_disabled(db, actor);
+/* Owners and admins manage every group (REQ-307); where the workspace lets
+ * members make groups, a member manages the ones they made. `group_id` 0 asks
+ * whether the actor may create one. */
+static int may_manage_groups(sqlite3 *db, uint64_t actor, uint64_t group_id) {
+    if (ocd_dbw_user_disabled(db, actor)) return 0;
+    if (ocd_dbw_get_role(db, actor) >= OCW_ROLE_ADMIN) return 1;
+    if (!ocd_config_get()->members_create_groups || ocd_dbw_user_not_person(db, actor)) return 0;
+    if (!group_id) return 1;
+    sqlite3_stmt *st = NULL;
+    int mine = 0;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM user_groups WHERE id=? AND created_by=?;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)group_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)actor);
+        mine = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    return mine;
 }
+
+/* At most this many groups made by one person in any 24 hours (REQ-307). */
+#define GROUPS_PER_DAY 10
 
 /* Every group, whole, ordered by handle. A read. */
 ocd_dbres *ocd_dbw_process_list_groups(sqlite3 *db, const ocd_job *j) {
@@ -625,9 +642,20 @@ static uint16_t group_text_check(sqlite3 *db, const ocd_job *j, uint64_t except_
 }
 
 ocd_dbres *ocd_dbw_process_create_group(sqlite3 *db, const ocd_job *j) {
-    if (!may_manage_groups(db, j->user_id)) return group_err(j, OCW_ERR_FORBIDDEN);
+    if (!may_manage_groups(db, j->user_id, 0)) return group_err(j, OCW_ERR_FORBIDDEN);
     uint16_t bad = group_text_check(db, j, 0);
     if (bad) return group_err(j, bad);
+    {
+        sqlite3_stmt *st = NULL;
+        int64_t made = 0;
+        if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM user_groups WHERE created_by=? AND created_at_ms>?;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)(dbw_now_ms() - 86400000ull));
+            if (sqlite3_step(st) == SQLITE_ROW) made = sqlite3_column_int64(st, 0);
+        }
+        sqlite3_finalize(st);
+        if (made >= GROUPS_PER_DAY) return group_err(j, OCW_ERR_SEND_RATE_LIMITED);
+    }
     size_t have = 0;
     free(ocd_dbw_ids_of(db, "SELECT id FROM user_groups WHERE ?1 = ?1;", 0, &have));
     if (have >= OCW_MAX_GROUPS) return group_err(j, OCW_ERR_INVALID_GROUP);
@@ -648,7 +676,7 @@ ocd_dbres *ocd_dbw_process_create_group(sqlite3 *db, const ocd_job *j) {
 }
 
 ocd_dbres *ocd_dbw_process_update_group(sqlite3 *db, const ocd_job *j) {
-    if (!may_manage_groups(db, j->user_id)) return group_err(j, OCW_ERR_FORBIDDEN);
+    if (!may_manage_groups(db, j->user_id, j->group_id)) return group_err(j, OCW_ERR_FORBIDDEN);
     if (!ocd_dbw_group_exists(db, j->group_id)) return group_err(j, OCW_ERR_UNKNOWN_GROUP);
     uint16_t bad = group_text_check(db, j, j->group_id);
     if (bad) return group_err(j, bad);
@@ -669,7 +697,7 @@ ocd_dbres *ocd_dbw_process_update_group(sqlite3 *db, const ocd_job *j) {
  * membership it gave, in one transaction. Past mentions keep their people and
  * lose only the reference to a group that no longer exists. */
 ocd_dbres *ocd_dbw_process_delete_group(sqlite3 *db, const ocd_job *j) {
-    if (!may_manage_groups(db, j->user_id)) return group_err(j, OCW_ERR_FORBIDDEN);
+    if (!may_manage_groups(db, j->user_id, j->group_id)) return group_err(j, OCW_ERR_FORBIDDEN);
     if (!ocd_dbw_group_exists(db, j->group_id)) return group_err(j, OCW_ERR_UNKNOWN_GROUP);
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -709,7 +737,7 @@ ocd_dbres *ocd_dbw_process_delete_group(sqlite3 *db, const ocd_job *j) {
 /* Add or remove people. Each one added gains every channel the group is in,
  * and each one removed loses those it has only through it. */
 ocd_dbres *ocd_dbw_process_group_members(sqlite3 *db, const ocd_job *j, int add) {
-    if (!may_manage_groups(db, j->user_id)) return group_err(j, OCW_ERR_FORBIDDEN);
+    if (!may_manage_groups(db, j->user_id, j->group_id)) return group_err(j, OCW_ERR_FORBIDDEN);
     if (!ocd_dbw_group_exists(db, j->group_id)) return group_err(j, OCW_ERR_UNKNOWN_GROUP);
     if (add) {
         size_t have = 0;

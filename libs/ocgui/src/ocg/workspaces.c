@@ -159,6 +159,7 @@ void ocg_workspaces_open_ws_menu(ocg_window *hwnd) {
     OCG_MI_ITEM(OCG_ABOUT_CMD_WHATSNEW, "What's new");
     if (admin) { OCG_MI_SECTION("TOOLS & SETTINGS"); OCG_MI_ITEM(60, "Storage usage"); OCG_MI_ITEM(61, "Audit log");
                  OCG_MI_ITEM(87, "Groups"); }
+    else if (ocg_ui_groups_may_create(m)) OCG_MI_ITEM(87, "Groups");   /* members make their own (REQ-307) */
     OCG_MI_SEP();
     OCG_MI_ITEM(2, "Reconnect now");
     /* Plain "Sign out" is the profile menu's, like Preferences above; this menu

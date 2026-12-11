@@ -1012,7 +1012,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     }
     /* Revoke, in the Admin > Invites tab. Confirmed: the invite stops
      * working immediately and cannot be un-revoked, only re-minted. */
-    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_GROUPS && ocg_ui_model() && ocg_ui_self_role(ocg_ui_model()) >= OCW_ROLE_ADMIN &&
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_GROUPS && ocg_ui_model() &&
+        ocg_ui_groups_may_create(ocg_ui_model()) &&            /* admins, and members where allowed (REQ-307) */
         ocg_admin_groups_click(hwnd, ocg_ui_model(), x, y))
         return 1;
     /* Acknowledge, in Admin > Alerts (REQ-263): no confirmation -- it hides

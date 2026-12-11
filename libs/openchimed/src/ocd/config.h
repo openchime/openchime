@@ -132,6 +132,7 @@ typedef struct {
     int notice_channel_changes;         /* OPENCHIME_NOTICE_CHANNEL_CHANGES: posted in the channel changed */
     const char *default_quiet_hours;    /* OPENCHIME_DEFAULT_QUIET_HOURS: "" ⇒ none (ocd_config_quiet_hours) */
     int read_receipts;                  /* OPENCHIME_READ_RECEIPTS: 0 on, 1 off (REQ-090 seen-by) */
+    int members_create_groups;          /* OPENCHIME_MEMBERS_CREATE_GROUPS: members may make groups (REQ-307) */
     const char *workspace_address;      /* OPENCHIME_MANAGED_ADDRESS; "" ⇒ clients keep what they dialled */
     const char *default_channels;       /* OPENCHIME_DEFAULT_CHANNELS: public channel names a new member joins */
     const char *pinned_channels;        /* OPENCHIME_PINNED_CHANNELS: public channel names pinned for everyone */
