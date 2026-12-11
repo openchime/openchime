@@ -3420,6 +3420,7 @@ Each behaviour is marked with where it applies:
 - Self-view cycles shown, small, hidden; announced and remembered. *(Desktop)* — `calls/call_view_app`
 - Switching Speaker and Grid view is announced and remembered. *(Desktop)* — `calls/call_view_app`
 - Two people in a call sit side by side, with the chat open or not. *(Desktop)* — `calls/two_people_app`
+- A call's title and subtitle end where its header's buttons begin, a long subject shortened; when the buttons leave it too little room, as with the chat open in a small window, they take rows of their own under it. *(Desktop)* — `calls/header_title_app`
 
 ### Call banner
 

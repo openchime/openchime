@@ -1234,6 +1234,46 @@ static void test_new_call_app(void) {
     room_close(&r);
 }
 
+/* header_title_app:
+ * - A call's title and subtitle end where its header's buttons begin, a long subject shortened; when the buttons leave it too little room, as with the chat open in a small window, they take a row of their own under it. (Desktop)
+ */
+static void test_header_title_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    char why[64];
+    ui_client *c = caller(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        /* Bob starts it, with a long subject, asking carol; she joins from the banner. */
+        const char *subj = "The quarterly planning review for the whole platform team, every region";
+        uint64_t who[1] = { r.carol.id };
+        joined_t j;
+        CHECK(open_conv(c, 1) == 0 && call_start(&r.bob, 1, subj, who, 1, &j, why, sizeof why) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "call.banner.join", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_click_id(c, "call.banner.join") == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.join") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 30; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        char nm[200];
+        for (int k = 0; k < 40 && !(ui_tree_has(c, "call.title", nm, sizeof nm) && !strcmp(nm, subj)); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        int tl, tt, tr, tb, bl, bt, br, bb, cl2, ct2, cr2, cb2;
+        /* Too narrow beside it with the chat open: the buttons on their own row
+         * under the title, which keeps the width; none of them over it. */
+        CHECK_SCREEN(c, ui_tree_has(c, "call.title", nm, sizeof nm) && !strcmp(nm, subj) && ui_tree_has(c, "call.chat", nm, sizeof nm) &&
+                        !strcmp(nm, "Hide chat") && item_rect(c, "call.title", &tl, &tt, &tr, &tb) &&
+                        item_rect(c, "call.selfview", &bl, &bt, &br, &bb) && (tr <= bl || tb <= bt) && bl >= tl &&
+                        item_rect(c, "call.chat", &cl2, &ct2, &cr2, &cb2) && ct2 >= tb && bt >= tb);   /* all within the view */
+        /* Folded away, the chat gives the header its room: the buttons beside the title, which ends before them. */
+        CHECK(ui_click_id(c, "call.chat") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, item_rect(c, "call.title", &tl, &tt, &tr, &tb) && item_rect(c, "call.selfview", &bl, &bt, &br, &bb) &&
+                        tr <= bl && bt < tb);
+        CHECK(ui_check(c, "calls", "header_title_wide", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "call.chat") == 0 && ui_sync(c) == 0);
+        CHECK(ui_check(c, "calls", "header_title", &UI_DEFAULT) == 0);
+    }
+    if (c) CHECK(ui_check(c, "calls", "header_title_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* call_view_app:
  * - The call view updates continuously: duration, levels, speaking rings. (Desktop)
  * - A tile shows camera or picture, name with "(you)", a speaking ring and a muted badge. (Desktop)
@@ -2218,6 +2258,7 @@ int run_calls_tests(void) {
     FLOW(call_capacity);
     FLOW(new_call_app);
     FLOW(call_view_app);
+    FLOW(header_title_app);
     FLOW(two_people_app);
     FLOW(banner_prejoin_app);
     FLOW(calls_home_app);

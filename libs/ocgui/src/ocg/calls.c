@@ -1442,6 +1442,9 @@ static void call_page_region(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
 
 void ocg_calls_draw_call_page(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) { call_page_region(rt, m, reg); }
 
+/* One of the call view header's buttons, as it is laid out. */
+typedef struct { int on; const char *label; int icon; float w; } hdr_btn;
+
 void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     /* The buttons are the frame's (ocg_calls_call_rects_reset): the sidebar's Calls rows
      * drawn before this keep theirs. */
@@ -1465,50 +1468,85 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     } else {
         snprintf(sub, sizeof sub, "No call here right now");
     }
-    ocg_rectf body = ocg_msgtext_view_header(rt, reg, lbl, sub);
-    /* The call's chat beside it: shown by default, folded away here; and the
-     * call's page, a press away. */
-    if (oca_model_channel((oca_model *)m, ocg_ui_call_view_ch())) {
-        const char *cl = ocg_ui_call_chat_hidden() ? "Show chat" : "Hide chat";
-        float hh = body.top - reg.top, cw = ocg_msgtext_call_button_w(cl, OCP_ICON_MESSAGE);
-        ocg_rectf cb = ocg_draw_rf(reg.right - 24 - cw, reg.top + (hh - OCG_UIS(32)) / 2, reg.right - 24, reg.top + (hh + OCG_UIS(32)) / 2);
-        ocg_msgtext_call_button(rt, cb, OCP_ICON_MESSAGE, cl, !ocg_ui_call_chat_hidden(), 0);
-        ocg_msgtext_call_btn_add(cb, OCG_CC_CHAT, "call.chat", cl);
-        float pw = ocg_msgtext_call_button_w("Details", OCP_ICON_INFO);
-        ocg_rectf pb = ocg_draw_rf(cb.left - 10 - pw, cb.top, cb.left - 10, cb.bottom);
-        ocg_msgtext_call_button(rt, pb, OCP_ICON_INFO, "Details", 0, 0);
-        ocg_msgtext_call_btn_add(pb, OCG_CC_PAGE_OPEN, "call.page", "The call's page");
-        cb = pb;
-        /* Record (CALLS.md §8), in a call where the daemon records them. */
-        if (in && oca_model_has_capability(m, OCW_CAP_CALL_RECORDING)) {
-            const char *rl = m->call.recording ? "Stop recording" : "Record";
-            float rw = ocg_msgtext_call_button_w(rl, -1) + OCG_UIS(14);
-            ocg_rectf rb = ocg_draw_rf(cb.left - 10 - rw, cb.top, cb.left - 10, cb.bottom);
-            ocg_msgtext_call_button(rt, rb, -1, "", m->call.recording, 0);
-            ocg_draw_fill_round(rt, ocg_draw_rf(rb.left + OCG_UIS(12), (rb.top + rb.bottom) / 2 - OCG_UIS(5), rb.left + OCG_UIS(22),
-                              (rb.top + rb.bottom) / 2 + OCG_UIS(5)), OCG_UIS(5), OCG_REC_RED);
-            ocg_draw_text(rt, rl, ocg_draw_ui(), ocg_draw_rf(rb.left + OCG_UIS(28), rb.top, rb.right - 6, rb.bottom),
-                      m->call.recording ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
-            ocg_msgtext_call_btn_add(rb, OCG_CC_RECORD, "call.record", m->call.recording ? "Recording: on. Stop recording"
-                                                                          : "Recording: off. Record the call");
-            cb = rb;
-        }
-        /* The grid, or the speaker large (REQ-160): one click between them. */
+    /* The header's buttons, right to left: the chat, the page, and in a call
+     * Record, the layout and the self-view. Measured first: beside the title when
+     * they leave it a readable width, so it ends where they begin; otherwise on a
+     * row of their own under it, the title keeping the whole width. */
+    int has_buttons = oca_model_channel((oca_model *)m, ocg_ui_call_view_ch()) != NULL;
+    enum { HB_CHAT, HB_PAGE, HB_REC, HB_LAYOUT, HB_SELF, HB_N };
+    hdr_btn hb[HB_N];
+    memset(hb, 0, sizeof hb);
+    float total = 0;
+    if (has_buttons) {
+        hb[HB_CHAT] = (hdr_btn){ 1, ocg_ui_call_chat_hidden() ? "Show chat" : "Hide chat", OCP_ICON_MESSAGE, 0 };
+        hb[HB_PAGE] = (hdr_btn){ 1, "Details", OCP_ICON_INFO, 0 };
+        if (in && oca_model_has_capability(m, OCW_CAP_CALL_RECORDING))
+            hb[HB_REC] = (hdr_btn){ 1, m->call.recording ? "Stop recording" : "Record", -1, 0 };
         if (in) {
-            const char *ll = ocg_prefs_call_layout() ? "Grid view" : "Speaker view";
-            float lw = ocg_msgtext_call_button_w(ll, -1);
-            ocg_rectf lb = ocg_draw_rf(cb.left - 10 - lw, cb.top, cb.left - 10, cb.bottom);
-            ocg_msgtext_call_button(rt, lb, -1, ll, 0, 0);
-            ocg_msgtext_call_btn_add(lb, OCG_CC_LAYOUT, "call.layout", ocg_prefs_call_layout() ? "Layout: speaker. Switch to the grid"
-                                                                      : "Layout: grid. Switch to the speaker");
-            /* Self-view: among the others, small, or hidden. */
-            const char *sl = ocg_prefs_selfview() == 0 ? "Shrink self-view" : ocg_prefs_selfview() == 1 ? "Hide self-view" : "Show self-view";
-            float sw2 = ocg_msgtext_call_button_w(sl, -1);
-            ocg_rectf svb = ocg_draw_rf(lb.left - 10 - sw2, lb.top, lb.left - 10, lb.bottom);
-            ocg_msgtext_call_button(rt, svb, -1, sl, ocg_prefs_selfview() != 0, 0);
-            ocg_msgtext_call_btn_add(svb, OCG_CC_SELFVIEW, "call.selfview", ocg_prefs_selfview() == 0 ? "Self-view: shown. Shrink it"
-                                                          : ocg_prefs_selfview() == 1 ? "Self-view: small. Hide it"
-                                                                            : "Self-view: hidden. Show it");
+            hb[HB_LAYOUT] = (hdr_btn){ 1, ocg_prefs_call_layout() ? "Grid view" : "Speaker view", -1, 0 };
+            hb[HB_SELF] = (hdr_btn){ 1, ocg_prefs_selfview() == 0 ? "Shrink self-view" : ocg_prefs_selfview() == 1
+                                       ? "Hide self-view" : "Show self-view", -1, 0 };
+        }
+        for (int k = 0; k < HB_N; k++)
+            if (hb[k].on) { hb[k].w = ocg_msgtext_call_button_w(hb[k].label, hb[k].icon) + (k == HB_REC ? OCG_UIS(14) : 0);
+                            total += hb[k].w + (total > 0 ? 10 : 0); }
+    }
+    int below = has_buttons && reg.right - 24 - total - OCG_UIS(6) < reg.left + 20 + OCG_UIS(160);
+    float text_right = has_buttons && !below ? reg.right - 24 - total - OCG_UIS(6) : reg.right - 20;
+    ocg_rectf body = ocg_msgtext_view_header_to(rt, reg, lbl, sub, text_right);
+    ocg_draw_control("call.title", lbl, ocg_draw_rf(reg.left + 20, reg.top, text_right, reg.top + 34.0f));
+    if (has_buttons) {
+        float hh = body.top - reg.top;
+        float row_top = below ? body.top + OCG_UIS(8) : reg.top + (hh - OCG_UIS(32)) / 2;
+        if (below) {   /* rows of their own, as many as they need, the body below them */
+            int rows = 1;
+            float rx = reg.right - 24;
+            for (int k = 0; k < HB_N; k++) {
+                if (!hb[k].on) continue;
+                if (rx - hb[k].w < reg.left + 20 && rx < reg.right - 24) { rows++; rx = reg.right - 24; }
+                rx -= hb[k].w + 10;
+            }
+            float band = OCG_UIS(8) + (float)rows * OCG_UIS(40);
+            ocg_draw_fill(rt, ocg_draw_rf(reg.left, body.top, reg.right, body.top + band), OCG_COL_HEADER);
+            ocg_draw_fill(rt, ocg_draw_rf(reg.left, body.top + band - 1, reg.right, body.top + band), OCG_COL_BORDER);
+            body.top += band;
+        }
+        float x = reg.right - 24;
+        for (int k = 0; k < HB_N; k++) {
+            if (!hb[k].on) continue;
+            if (below && x - hb[k].w < reg.left + 20 && x < reg.right - 24) { x = reg.right - 24; row_top += OCG_UIS(40); }   /* the next row */
+            ocg_rectf b = ocg_draw_rf(x - hb[k].w, row_top, x, row_top + OCG_UIS(32));
+            x = b.left - 10;
+            switch (k) {
+            case HB_CHAT:
+                ocg_msgtext_call_button(rt, b, OCP_ICON_MESSAGE, hb[k].label, !ocg_ui_call_chat_hidden(), 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_CHAT, "call.chat", hb[k].label);
+                break;
+            case HB_PAGE:
+                ocg_msgtext_call_button(rt, b, OCP_ICON_INFO, "Details", 0, 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_PAGE_OPEN, "call.page", "The call's page");
+                break;
+            case HB_REC:   /* Record (CALLS.md §8), in a call where the daemon records them */
+                ocg_msgtext_call_button(rt, b, -1, "", m->call.recording, 0);
+                ocg_draw_fill_round(rt, ocg_draw_rf(b.left + OCG_UIS(12), (b.top + b.bottom) / 2 - OCG_UIS(5), b.left + OCG_UIS(22),
+                                  (b.top + b.bottom) / 2 + OCG_UIS(5)), OCG_UIS(5), OCG_REC_RED);
+                ocg_draw_text(rt, hb[k].label, ocg_draw_ui(), ocg_draw_rf(b.left + OCG_UIS(28), b.top, b.right - 6, b.bottom),
+                          m->call.recording ? OCG_COL_ON_ACCENT : OCG_COL_TEXT);
+                ocg_msgtext_call_btn_add(b, OCG_CC_RECORD, "call.record", m->call.recording ? "Recording: on. Stop recording"
+                                                                              : "Recording: off. Record the call");
+                break;
+            case HB_LAYOUT:   /* the grid, or the speaker large (REQ-160): one click between them */
+                ocg_msgtext_call_button(rt, b, -1, hb[k].label, 0, 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_LAYOUT, "call.layout", ocg_prefs_call_layout() ? "Layout: speaker. Switch to the grid"
+                                                                          : "Layout: grid. Switch to the speaker");
+                break;
+            default:          /* self-view: among the others, small, or hidden */
+                ocg_msgtext_call_button(rt, b, -1, hb[k].label, ocg_prefs_selfview() != 0, 0);
+                ocg_msgtext_call_btn_add(b, OCG_CC_SELFVIEW, "call.selfview", ocg_prefs_selfview() == 0 ? "Self-view: shown. Shrink it"
+                                                              : ocg_prefs_selfview() == 1 ? "Self-view: small. Hide it"
+                                                                                : "Self-view: hidden. Show it");
+                break;
+            }
         }
     }
 

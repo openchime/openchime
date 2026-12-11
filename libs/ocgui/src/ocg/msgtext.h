@@ -393,6 +393,9 @@ void  ocg_msgtext_n_snip_hits_set(int v);
 int ocg_msgtext_pos_in_link(const char *u8, size_t blen, size_t pos);
 uint64_t ocg_msgtext_chanref_resolve(const char *name);
 /* Shared chrome for the Activity and Later views: a title bar, then rows. */
+/* As ocg_msgtext_view_header, its title and subtitle ending at `text_right`
+ * (shortened with an ellipsis), for a header with buttons of its own there. */
+ocg_rectf ocg_msgtext_view_header_to(ocg_gfx *rt, ocg_rectf reg, const char *title, const char *sub, float text_right);
 ocg_rectf ocg_msgtext_view_header(ocg_gfx *rt, ocg_rectf reg, const char *title,
                                const char *sub);
 int ocg_msgtext_call_btn_add(ocg_rectf r, int cmd, const char *aid, const char *name);

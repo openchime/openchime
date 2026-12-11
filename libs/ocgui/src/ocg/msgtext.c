@@ -401,11 +401,17 @@ uint64_t ocg_msgtext_chanref_resolve(const char *name) {
 
 ocg_rectf ocg_msgtext_view_header(ocg_gfx *rt, ocg_rectf reg, const char *title,
                                const char *sub) {
+    return ocg_msgtext_view_header_to(rt, reg, title, sub, reg.right - 20);
+}
+
+ocg_rectf ocg_msgtext_view_header_to(ocg_gfx *rt, ocg_rectf reg, const char *title, const char *sub, float text_right) {
+    if (text_right > reg.right - 20) text_right = reg.right - 20;
+    if (text_right < reg.left + 60) text_right = reg.left + 60;    /* never nothing at all */
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top, reg.right, reg.top + OCG_EMOJI_HEADER_H), OCG_COL_HEADER);
-    ocg_draw_text(rt, title, ocg_draw_display(), ocg_draw_rf(reg.left + 20, reg.top, reg.right - 20,
+    ocg_draw_text(rt, title, ocg_draw_display(), ocg_draw_rf(reg.left + 20, reg.top, text_right,
                                    reg.top + (sub ? 34.0f : OCG_EMOJI_HEADER_H)), OCG_COL_TEXT);
     if (sub)
-        ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(reg.left + 20, reg.top + 30, reg.right - 20,
+        ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(reg.left + 20, reg.top + 30, text_right,
                                        reg.top + OCG_EMOJI_HEADER_H - 4), OCG_COL_FAINT);
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top + OCG_EMOJI_HEADER_H - 1, reg.right, reg.top + OCG_EMOJI_HEADER_H), OCG_COL_BORDER);
     return ocg_draw_rf(reg.left, reg.top + OCG_EMOJI_HEADER_H, reg.right, reg.bottom);
