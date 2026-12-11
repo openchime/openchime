@@ -1770,6 +1770,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 69);
     CHECK(OCW_PROTOCOL_VERSION >= 70);
     CHECK(OCW_PROTOCOL_VERSION >= 71);
+    CHECK(OCW_PROTOCOL_VERSION >= 72);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3873,6 +3874,24 @@ static void test_deleted_file_frames(void) {
     }
 }
 
+/* Workspace linkifiers (MARKDOWN.md §4), both ways. */
+static void test_linkifier_frames(void) {
+    {
+        ocw_set_linkifier in = { 5, 0, 2, ocw_slice_str("ENG-(\\d+)"), ocw_slice_str("https://t.example/{1}") }, out;
+        ROUNDTRIP(ocw_encode_set_linkifier(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_LINKIFIER, h, p);
+        CHECK(ocw_decode_set_linkifier(&p, &out) == OCW_OK && out.linkifier_id == 5 && out.position == 2 &&
+              slice_eq_str(out.pattern, "ENG-(\\d+)") && slice_eq_str(out.address, "https://t.example/{1}"));
+    }
+    {
+        ocw_linkifier_entry e[1] = { { 5, 2, ocw_slice_str("ENG-(\\d+)"), ocw_slice_str("https://t.example/{1}") } };
+        ocw_linkifiers in = { 1, e };
+        ROUNDTRIP(ocw_encode_linkifiers(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LINKIFIERS, h, p);
+        ocw_linkifier_entry out[OCW_MAX_LINKIFIERS]; uint16_t n = 0;
+        CHECK(ocw_decode_linkifiers(&p, out, OCW_MAX_LINKIFIERS, &n) == OCW_OK && n == 1 && out[0].linkifier_id == 5 &&
+              slice_eq_str(out[0].address, "https://t.example/{1}"));
+    }
+}
+
 static void test_profile_field_frames(void) {
     {
         ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage"), ocw_slice_str("Work") };
@@ -4188,6 +4207,7 @@ int run_protocol_tests(void) {
     test_reminder_frames();
     test_summarize_frames();
     test_deleted_file_frames();
+    test_linkifier_frames();
     test_out_of_office_frames();
     test_channel_manager_frames();
     test_emoji_rename_frames();

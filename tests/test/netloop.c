@@ -372,6 +372,7 @@ static int read_frame(client *c, ocw_header *hdr, ocw_rbuf *payload) {
             hdr->msg_type != OCW_MSG_GROUPS_END &&      /*   user list (REQ-307) */
             hdr->msg_type != OCW_MSG_ALERTS_SUMMARY &&  /* an owner's or admin's, at sign-in (REQ-263) */
             hdr->msg_type != OCW_MSG_PROFILE_FIELDS &&  /* the workspace's own, at sign-in and on a change */
+            hdr->msg_type != OCW_MSG_LINKIFIERS &&      /* likewise (MARKDOWN.md §4) */
             /* Every live message frame is followed by its ACTION (REQ-058,
              * ARCH-115); the action verticals read them with read_frame_raw. */
             hdr->msg_type != OCW_MSG_ACTION)
@@ -516,6 +517,12 @@ static int auth_with(client *c, const char *tok, const char *ver, uint64_t *user
     {
         ocw_profile_field pf[OCW_MAX_PROFILE_FIELDS]; uint8_t npf = 0;
         if (ocw_decode_profile_fields(&p, pf, &npf) != OCW_OK) return -1;
+    }
+    /* Then its linkifiers (MARKDOWN.md §4), always, empty when it has none. */
+    if (read_frame_raw(c, &hdr, &p) != 0 || hdr.msg_type != OCW_MSG_LINKIFIERS) return -1;
+    {
+        static ocw_linkifier_entry lk[OCW_MAX_LINKIFIERS]; uint16_t nlk = 0;
+        if (ocw_decode_linkifiers(&p, lk, OCW_MAX_LINKIFIERS, &nlk) != OCW_OK) return -1;
     }
     return 0;
 }

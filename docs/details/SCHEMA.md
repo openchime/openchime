@@ -2838,3 +2838,21 @@ ALTER TABLE channels ADD COLUMN post_policy INTEGER NOT NULL DEFAULT 0;
 `UPDATE_CHANNEL` ops 7 and 8 ([PROTOCOL.md](./PROTOCOL.md) §5.7a). *Read* by
 every post into the channel (`SEND`, `SEND_REPLY`, `MOVE_MESSAGE`), and sent
 with `CHANNEL_INFO` and `CHANNEL_LIST`. Every channel before this reads `0`.
+
+## 3cs. Migration 0106 — the workspace's linkifiers
+
+```sql
+CREATE TABLE linkifiers (
+  id            INTEGER PRIMARY KEY,
+  pattern       TEXT NOT NULL,
+  address       TEXT NOT NULL,
+  position      INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL);
+```
+
+Patterns that turn text into links ([MARKDOWN.md](./MARKDOWN.md) §4), in
+`position` order. *Written* by `SET_LINKIFIER` ([PROTOCOL.md](./PROTOCOL.md)),
+an owner's or admin's, at most 50, each checked as every client will apply it;
+audited. *Read* at sign-in and after each change, as `LINKIFIERS`. A body is
+never rewritten by them.
+

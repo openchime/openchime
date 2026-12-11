@@ -1475,6 +1475,7 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         { "AI clients", OCP_ICON_USER },
         { "Webhooks",  OCP_ICON_SEND },
         { "Members",   OCP_ICON_USER },
+        { "Linkifiers", OCP_ICON_AT },
     };
     /* Members first: the tab an admin comes for most. */
     static const int ORDER[OCG_ADM_COUNT] = { OCG_ADM_MEMBERS, OCG_ADM_STORAGE, OCG_ADM_AUDIT, OCG_ADM_INVITES, OCG_ADM_GROUPS,
@@ -1535,6 +1536,7 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     else if (ocg_emoji_adm_tab() == OCG_ADM_AGENTS)  draw_agents_admin(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_CONNECTIONS) draw_connections(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS) draw_webhooks_admin(rt, m, body);
+    else if (ocg_emoji_adm_tab() == OCG_ADM_LINKIFIERS) ocg_admin_draw_linkifiers(rt, m, body);
     else                              ocg_admin_draw_audit(rt, m, body, 1);
 }
 

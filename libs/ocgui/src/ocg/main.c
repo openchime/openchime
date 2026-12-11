@@ -961,6 +961,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_EMOJI)
         for (int i = 0; i < ocg_admin_n_emojirows(); i++)
             if (ocg_draw_in_rect(ocg_admin_emojirows()[i].r, x, y)) { ocg_admin_emoji_delete_ask(hwnd, ocg_admin_emojirows()[i].name); return 1; }
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_LINKIFIERS && ocg_ui_model() &&
+        ocg_ui_self_role(ocg_ui_model()) >= OCW_ROLE_ADMIN && ocg_admin_linkifiers_click(hwnd, ocg_ui_model(), x, y))
+        return 1;
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_PFIELDS && ocg_ui_model() && ocg_ui_self_role(ocg_ui_model()) >= OCW_ROLE_ADMIN &&
         ocg_admin_pfields_click(hwnd, ocg_ui_model(), x, y))
         return 1;
@@ -5260,6 +5263,7 @@ static void frame_draw(ocg_gfx *rt, float W, float H) {
  * shots alike). Caller wraps this in ocg_gfx_begin/ocg_gfx_end. */
 static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     ocg_draw_drawn_reset();              /* what this frame draws for reading, and nothing older (draw.h) */
+    oca_model_use_linkifiers(ocg_ui_model());   /* the open workspace's linkifiers, for its messages (MARKDOWN.md §4) */
     ocg_ui_shell_scale_update(W, H);   /* the shell's furniture is capped by the window */
     ocg_calls_call_rects_reset();         /* the call's hit-boxes, for the same reason as below */
     /* A ROW BELONGS TO THE FRAME THAT DREW IT. Both arrays are emptied here,

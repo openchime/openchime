@@ -312,4 +312,46 @@ char *oct_rt_local_times(const char *body, size_t len, const oct_rt_clock *clock
 /* oct_rt_flatten_at for no reader: time tokens in UTC, spoilers hidden. */
 size_t oct_rt_flatten(const char *body, size_t len, char *out, size_t cap);
 
+/* ---- workspace linkifiers (MARKDOWN.md §4) ------------------------------
+ *
+ * A pattern (oct/re.h) and an https template, such as `ENG-(\d+)` and
+ * `https://tracker.example/ENG-{1}`. Text a pattern matches, outside code,
+ * links and other constructs, becomes a link to the template with `{1}`..`{9}`
+ * filled from its groups. Applied when a body is read (oct_rt_scan), never
+ * stored. */
+#include "oct/re.h"
+#define OCT_LINKIFY_MAX           50
+#define OCT_LINKIFY_TEMPLATE_MAX  300
+
+typedef struct {
+    oct_re *re;
+    char    tmpl[OCT_LINKIFY_TEMPLATE_MAX + 1];
+} oct_linkifier;
+
+/* Whether `pattern` and `tmpl` make a linkifier: the pattern compiles, the
+ * template starts https://, is at most OCT_LINKIFY_TEMPLATE_MAX bytes, and
+ * names only groups the pattern has. 1, or 0 with the reason in `why`. */
+int oct_linkifier_check(const char *pattern, const char *tmpl, char *why, size_t why_cap);
+
+/* The linkifiers oct_rt_scan applies, in order, until set again; the list is
+ * the caller's and must outlive its use. NULL or 0 for none. */
+void oct_rt_linkifiers_set(const oct_linkifier *list, size_t n);
+
+/* Linkified spans added to `spans` (`n` of them, sorted by start, room for
+ * `max`): each match of a linkifier, in order of the list, that overlaps no
+ * code, link, time, table or earlier match, as an OCT_RT_LABELLED span with no
+ * delimiters. The new count, kept sorted. */
+size_t oct_rt_linkify(const char *body, size_t len, oct_rt_span *spans, size_t n, size_t max);
+
+/* The address a link span opens, into `out`: a bare link's own text, a
+ * labelled link's address, or a linkified span's expanded template. 1, or 0
+ * when `span` is none of them (or `out` too small). */
+int oct_rt_target_url(const char *body, size_t len, const oct_rt_span *span, char *out, size_t cap);
+
+/* `body` with each linkified match followed by its address in angle
+ * brackets, `ENG-42 <https://t.example/ENG-42>`, for a client that shows text
+ * as written (the terminal's): heap, NUL-terminated; NULL when nothing is
+ * linkified (or out of memory), the body then shown as it is. */
+char *oct_rt_linkified_text(const char *body, size_t len);
+
 #endif /* OCT_RICHTEXT_H */

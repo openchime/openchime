@@ -1766,6 +1766,64 @@ static void cu_check(ui_client *c, const cu_ids *m, int pass) {
  * - A file-only message previews as "🎥 Video message (m:ss)" or "📎 <filename>". (All clients)
  * - Durations show as m:ss, or h:mm:ss over an hour. (All clients)
  */
+/* linkifiers_app:
+ * - Admin, Linkifiers: owners and admins add, edit, reorder and delete patterns that turn text into links, and try them on a sample. (Desktop)
+ * - A message's text a linkifier matches is a link to its address, shown before it opens; code is left alone. (Desktop)
+ */
+static void test_linkifiers_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(chan_post(&r.bob, 1, "Fixed in ENG-42, not `ENG-7`.") == 0);
+    uint64_t mid = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE channel_id=1");
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[300], id[64];
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "sidebar.workspace") == 0 && ui_click_id(c, "menu.87") == 0 &&
+              ui_sync(c) == 0 && ui_click_id(c, "admin.tab.linkifiers") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "No linkifiers yet.") && ui_tree_has(c, "admin.linkifiers.new", NULL, 0));
+        /* A bad address is refused before it is sent. */
+        CHECK(ui_click_id(c, "admin.linkifiers.new") == 0 && ui_sync(c) == 0);
+        CHECK(field_type(c, "ENG-(\\d+)") == 0 && ui_key(c, "Tab", 0, 0) == 0 && field_type(c, "http://tracker.example/ENG-{1}") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM linkifiers") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Not saved: the address must start https://."));
+        for (unsigned t = 0; t < 64; t++) {   /* the toast closed, so nothing stands over what follows */
+            char tid[32];
+            snprintf(tid, sizeof tid, "toast.%u.close", t);
+            if (ui_tree_has(c, tid, NULL, 0)) { CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0); break; }
+        }
+        CHECK(ui_click_id(c, "admin.linkifiers.new") == 0 && ui_sync(c) == 0);
+        CHECK(field_type(c, "ENG-(\\d+)") == 0 && ui_key(c, "Tab", 0, 0) == 0 && field_type(c, "https://tracker.example/ENG-{1}") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM linkifiers") != 1; k++) ui_sync(c);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM linkifiers WHERE address='https://tracker.example/ENG-{1}'") == 1);
+        CHECK_SCREEN(c, shows_soon(c, "https://tracker.example/ENG-{1}", 20));
+        /* Try: what it makes of a sample. */
+        CHECK(ui_click_id(c, "admin.linkifiers.try") == 0 && ui_sync(c) == 0 && field_type(c, "see ENG-9") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "https://tracker.example/ENG-9", 20));
+        CHECK(ui_check(c, "messages", "linkifiers_admin", &UI_DEFAULT) == 0);
+        /* The message: ENG-42 links to its issue; the one in code does not. */
+        CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
+        int found = 0, coded = 0;
+        for (int tries = 0; tries < 40 && !found; tries++) {
+            for (int k = 0; k < 4; k++) {
+                snprintf(id, sizeof id, "message.%llu.link.%d", (unsigned long long)mid, k);
+                if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
+                if (strstr(nm, "https://tracker.example/ENG-42")) found = 1;
+                if (strstr(nm, "ENG-7")) coded = 1;
+            }
+            if (!found) ui_sync(c);
+        }
+        CHECK_SCREEN(c, found && !coded);
+        CHECK(ui_check(c, "messages", "linkifiers_message", &UI_DEFAULT) == 0);
+    }
+    if (c) CHECK(ui_check(c, "messages", "linkifiers_app_end", &UI_DEFAULT) == 0);
+    room_close(&r);
+}
+
 /* edit_history_app:
  * - An edited message's "(edited)" opens its earlier versions, newest first, each with when it was replaced. (Desktop)
  * - Each earlier version shows the words the next edit took out and put in. (Desktop)
@@ -1988,6 +2046,7 @@ int run_messages_tests(void) {
     FLOW(display_app);
     FLOW(error_words_app);
     FLOW(catch_up);
+    FLOW(linkifiers_app);
     FLOW(edit_history_app);
     return failures;
 }

@@ -2233,6 +2233,17 @@ static const char MIGRATION_0105[] =
      * managers, admins and owners (1). Changed by UPDATE_CHANNEL ops 7 and 8. */
     "ALTER TABLE channels ADD COLUMN post_policy INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0106[] =
+    /* The workspace's linkifiers (MARKDOWN.md §4): a pattern and the https
+     * address it links to, in order; at most 50. */
+    "CREATE TABLE linkifiers ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  pattern       TEXT NOT NULL,"
+    "  address       TEXT NOT NULL,"
+    "  position      INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2339,6 +2350,7 @@ const ocd_migration ocd_migrations[] = {
     { 103, MIGRATION_0103 },
     { 104, MIGRATION_0104 },
     { 105, MIGRATION_0105 },
+    { 106, MIGRATION_0106 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

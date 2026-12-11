@@ -1733,6 +1733,11 @@ void ocd_nl_result_auth_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
             ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);
         if (!conns[fd]) return;
     }
+    {   /* The workspace's linkifiers (MARKDOWN.md §4), always, empty when none. */
+        size_t ll = ocd_nl_linkifiers_frame(r);
+        if (ll) ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, ll);
+        if (!conns[fd]) return;
+    }
     /* Summaries made while they were away, not yet seen (REQ-310). */
     for (size_t i = 0; i < r->n_sum_notices && conns[fd]; i++) {
         const struct ocd_sum_notice_row *sn = &r->sum_notices[i];

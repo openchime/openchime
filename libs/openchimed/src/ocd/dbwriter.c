@@ -226,6 +226,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->pf_name);
     free(j->pf_section);
     free(j->rem_text);
+    free(j->lk_pattern); free(j->lk_address);
     free(j->pf_new_pw);
     free(j->device_token);
     free(j->unf_url);
@@ -338,6 +339,8 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->rem_rows);
     for (size_t i = 0; i < r->n_df_rows; i++) free(r->df_rows[i].name);
     free(r->df_rows);
+    for (size_t i = 0; i < r->n_lk_rows; i++) { free(r->lk_rows[i].pattern); free(r->lk_rows[i].address); }
+    free(r->lk_rows);
     for (size_t i = 0; i < r->n_owh_due; i++) {
         free(r->owh_due[i].url); free(r->owh_due[i].event_id); free(r->owh_due[i].payload);
     }
@@ -881,6 +884,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_SET_STATUS)      return ocd_dbw_process_set_status(w->db, j);
     if (j->type == OCD_JOB_SET_PROFILE)     return ocd_dbw_process_set_profile(w->db, j);
     if (j->type == OCD_JOB_SET_PROFILE_FIELD)       return ocd_dbw_process_set_profile_field(w->db, j);
+    if (j->type == OCD_JOB_SET_LINKIFIER)           return ocd_dbw_process_set_linkifier(w->db, j);
     if (j->type == OCD_JOB_SET_PROFILE_FIELD_VALUE) return ocd_dbw_process_set_profile_field_value(w->db, j);
     if (j->type == OCD_JOB_SET_OUT_OF_OFFICE) return ocd_dbw_process_set_out_of_office(w->db, j);
     if (j->type == OCD_JOB_SET_EMAIL)       return ocd_dbw_process_set_email(w->db, j);

@@ -988,6 +988,7 @@ static uint64_t mlay_sig(const oca_msg *msg) {
     h = (h ^ (uint64_t)(msg->collapsed ? 64 : 0) ^ (uint64_t)(msg_expanded(msg->message_id) ? 128 : 0)) * 1099511628211ull;
     const oca_model *km = ocg_ui_model();
     if (km && oca_model_is_muted_user(km, msg->author_id)) h = (h ^ 256u) * 1099511628211ull;   /* folded as muted */
+    if (km) h = (h ^ ((uint64_t)km->lks_seq << 20)) * 1099511628211ull;   /* the workspace's linkifiers, as told */
     if (km)
         for (uint8_t k = 0; k < km->n_kw_terms; k++)
             for (const char *t = km->kw_terms[k]; *t; t++)

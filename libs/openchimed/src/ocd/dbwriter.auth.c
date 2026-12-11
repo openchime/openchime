@@ -834,6 +834,7 @@ static ocd_dbres *process_auth_job(ocd_dbwriter *w, const ocd_job *j) {
     alerts_on_auth(db, r);
     notices_on_auth(db, uid, r);
     ocd_dbw_load_profile_fields(db, r);   /* the workspace's own fields, told at sign-in */
+    ocd_dbw_load_linkifiers(db, r);       /* and its linkifiers (MARKDOWN.md §4) */
     /* Do-not-disturb rides along, BOTH halves: the net thread keeps the FACT in
      * memory so presence fan-out can carry it, and it has no database of its
      * own. The pause is an instant (REQ-278); the schedule is a rule the net

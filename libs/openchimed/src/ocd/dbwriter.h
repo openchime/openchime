@@ -507,7 +507,9 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* SET_REMINDER (REQ-283): add, change, delete or list one's reminders. */
        OCD_JOB_SET_REMINDER = 296,
        /* Files a delete detached (REQ-052): listed, and one posted again. */
-       OCD_JOB_LIST_DELETED_FILES = 297, OCD_JOB_RESTORE_FILE = 298 };
+       OCD_JOB_LIST_DELETED_FILES = 297, OCD_JOB_RESTORE_FILE = 298,
+       /* SET_LINKIFIER (MARKDOWN.md §4): owner or admin. */
+       OCD_JOB_SET_LINKIFIER = 299 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -922,6 +924,11 @@ typedef struct ocd_job {
     uint8_t        rem_op, rem_repeat;
     uint64_t       rem_user, rem_channel, rem_message, rem_at;
     char          *rem_text;       /* heap */
+
+    /* SET_LINKIFIER: `message_id` is its id; op, position, pattern, address. */
+    uint8_t        lk_op;
+    uint16_t       lk_position;
+    char          *lk_pattern, *lk_address;   /* heap */
     char          *pf_new_pw;      /* heap */
 
     /* UNFURL_STORE (REQ-222): the fetched preview for one URL of message_id.
@@ -1264,7 +1271,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_BOOKMARKS = 174, OCD_RES_BOOKMARK_ERR = 175,
        OCD_RES_MESSAGE_VERSIONS = 176, OCD_RES_MESSAGE_VERSIONS_ERR = 177,
        OCD_RES_REMINDERS = 178, OCD_RES_REMINDER_ERR = 179,
-       OCD_RES_DELETED_FILES = 180, OCD_RES_RESTORE_FILE_ERR = 181 };
+       OCD_RES_DELETED_FILES = 180, OCD_RES_RESTORE_FILE_ERR = 181,
+       OCD_RES_LINKIFIERS = 182, OCD_RES_LINKIFIER_ERR = 183 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2147,6 +2155,11 @@ typedef struct ocd_dbres {
     /* DELETED_FILES (REQ-052): newest deletion first. */
     struct ocd_deleted_file { uint64_t id, channel_id, size, deleted_at, deleted_by, uploader; char *name; } *df_rows;
     size_t                  n_df_rows;
+
+    /* LINKIFIERS (MARKDOWN.md §4), in order: at sign-in, and on a change
+     * (`ch_fanout`, to everyone). */
+    struct ocd_linkifier_row { uint64_t id; uint16_t position; char *pattern, *address; } *lk_rows;
+    size_t                  n_lk_rows;
     ocd_outwh_due           *owh_due;
     size_t                  n_owh_due;
     /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */

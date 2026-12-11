@@ -943,6 +943,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_SET_LINKIFIER) {
+            int rc = ocd_nl_frame_set_linkifier(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SET_PROFILE_FIELD) {
             int rc = ocd_nl_frame_set_profile_field(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1737,6 +1742,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_GROUP_ERR:
         ocd_nl_result_group_err(ep, conns, dbw, r);
+        break;
+    case OCD_RES_LINKIFIERS:
+    case OCD_RES_LINKIFIER_ERR:
+        ocd_nl_result_linkifiers(ep, conns, dbw, r);
         break;
     case OCD_RES_PROFILE_FIELDS:
         ocd_nl_result_profile_fields(ep, conns, dbw, r);

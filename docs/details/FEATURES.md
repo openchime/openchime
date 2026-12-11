@@ -1254,6 +1254,10 @@ Each behaviour is marked with where it applies:
 - A deleted message shows "(message deleted)", faint. *(Desktop)* — `messages/edit_delete_app`
 - Deleting says "Message deleted." with Undo. *(Desktop)* — `messages/edit_delete_app`
 - Undo restores a deleted message. *(Desktop)* — `messages/edit_delete_app`
+- Admin, Linkifiers: owners and admins add, edit, reorder and delete patterns that turn text into links, and try them on a sample. *(Desktop)* — `messages/linkifiers_app`
+- A message's text a linkifier matches is a link to its address, shown before it opens; code is left alone. *(Desktop)* — `messages/linkifiers_app`
+- Linkifier patterns match in linear time; a pattern or address that cannot work is refused when saved. *(All clients)* — `re`, `richtext`, `dbwriter` `test_linkifiers`
+- A linkified match is followed by its address. *(Terminal)* — not tested in the nightly: the terminal client is not in it yet; `richtext` tests the text it shows
 - Deleted messages show "[message deleted]". *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Moving messages

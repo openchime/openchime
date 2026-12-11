@@ -5120,6 +5120,38 @@ ocw_result ocw_encode_reminders(ocw_wbuf *w, uint16_t version, const ocw_reminde
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_set_linkifier(ocw_wbuf *w, uint16_t version, const ocw_set_linkifier *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_LINKIFIER);
+    ocw_w_u64(w, m->linkifier_id);
+    ocw_w_u8(w, m->op);
+    ocw_w_u16(w, m->position);
+    ocw_w_str(w, m->pattern);
+    ocw_w_str(w, m->address);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_set_linkifier(ocw_rbuf *p, ocw_set_linkifier *m) {
+    m->linkifier_id = ocw_r_u64(p);
+    m->op = ocw_r_u8(p);
+    m->position = ocw_r_u16(p);
+    m->pattern = ocw_r_str(p);
+    m->address = ocw_r_str(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_linkifiers(ocw_wbuf *w, uint16_t version, const ocw_linkifiers *m) {
+    if (m->count > OCW_MAX_LINKIFIERS) return OCW_E_OVERFLOW;
+    size_t off = frame_begin(w, version, OCW_MSG_LINKIFIERS);
+    ocw_w_u16(w, m->count);
+    for (uint16_t i = 0; i < m->count; i++) {
+        ocw_w_u64(w, m->entries[i].linkifier_id);
+        ocw_w_u16(w, m->entries[i].position);
+        ocw_w_str(w, m->entries[i].pattern);
+        ocw_w_str(w, m->entries[i].address);
+    }
+    return frame_end(w, off);
+}
+
 ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw_message_version *out, uint16_t cap) {
     m->channel_id = ocw_r_u64(p);
     m->message_id = ocw_r_u64(p);
@@ -5144,6 +5176,19 @@ ocw_result ocw_decode_reminders(ocw_rbuf *p, ocw_reminder_entry *out, uint16_t c
         out[i].next_at_ms = ocw_r_u64(p);
         out[i].repeat = ocw_r_u8(p);
         out[i].text = ocw_r_str(p);
+    }
+    *count = n;
+    return r_done(p);
+}
+
+ocw_result ocw_decode_linkifiers(ocw_rbuf *p, ocw_linkifier_entry *out, uint16_t cap, uint16_t *count) {
+    uint16_t n = ocw_r_u16(p);
+    if (n > OCW_MAX_LINKIFIERS || n > cap) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < n && !p->underflow; i++) {
+        out[i].linkifier_id = ocw_r_u64(p);
+        out[i].position = ocw_r_u16(p);
+        out[i].pattern = ocw_r_str(p);
+        out[i].address = ocw_r_str(p);
     }
     *count = n;
     return r_done(p);

@@ -902,6 +902,9 @@ int ocd_nl_frame_set_reminder(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
 void ocd_nl_result_reminders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 int ocd_nl_frame_deleted_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 void ocd_nl_result_deleted_files(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_frame_set_linkifier(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_linkifiers(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+size_t ocd_nl_linkifiers_frame(const ocd_dbres *r);
 int ocd_nl_frame_logout(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_mark_all_read(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_mark_thread_read(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

@@ -67,7 +67,8 @@ enum { OCG_CONF_NONE = 0, OCG_CONF_WEBHOOK_DELETE, OCG_CONF_WEBHOOK_ROTATE, OCG_
        /* Channels not visited in a while: Tidy up, or Later (a month's snooze). */
        OCG_CONF_TIDY,
        /* An edited message's earlier versions (REQ-051): shown, nothing to do. */
-       OCG_CONF_VERSIONS };
+       OCG_CONF_VERSIONS,
+       OCG_CONF_LINKIFIER_DELETE };
 
 /* A send the broadcast check holds (REQ-221, ocg_composer_bc_gate), by the path it came
  * from: the composer, its Send later, the New message pane into a conversation

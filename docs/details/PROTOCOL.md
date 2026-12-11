@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 71** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 72** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 72 added `SET_LINKIFIER` and `LINKIFIERS`, the workspace's linkifiers
+> ([MARKDOWN.md](./MARKDOWN.md) §4), `LINKIFIERS` sent after sign-in. Version
 > 71 appended `post_policy` to `CHANNEL_INFO` and to each `CHANNEL_LIST` entry,
 > added `UPDATE_CHANNEL` ops 7 and 8 and the error `POSTING_RESTRICTED` (REQ-398,
 > §5.7a). Version
@@ -4720,6 +4722,23 @@ posted again in its channel as a new message by the person restoring it,
 answered as a `SEND` is (`SEND_ACK`, and the `BROADCAST` to the channel), with
 the send's own refusals. One they may not restore, or no longer kept, is
 refused `UNKNOWN_ATTACHMENT`.
+| `0x0174` | `SET_LINKIFIER` | C → S | owner or admin: add, change or delete a linkifier |
+| `0x0175` | `LINKIFIERS` | S → C | the workspace's linkifiers, in order: after sign-in, and to everyone on a change |
+
+### Linkifiers ([MARKDOWN.md](./MARKDOWN.md) §4)
+
+**`SET_LINKIFIER` (C → S), `0x0174`** — `linkifier_id` (u64; 0 adds), `op`
+(u8: 0 set, 1 delete), `position` (u16; 0 keeps its place, or puts a new one
+last), `pattern` (str, at most 200 bytes), `address` (str, at most 300). An
+owner's or admin's; anyone else is refused `FORBIDDEN`. Refused
+`INVALID_LINKIFIER` (3093) for a pattern that does not compile, an address
+that does not start `https://` or names a group the pattern lacks, a 51st, or
+an unknown id. On success every signed-in connection is sent `LINKIFIERS`.
+
+**`LINKIFIERS` (S → C), `0x0175`** — `count` (u16, at most 50), then `count` ×
+{ `linkifier_id` (u64), `position` (u16), `pattern` (str), `address` (str) }, in
+order: after sign-in, after `PROFILE_FIELDS`, always (empty when there are
+none), and to everyone on a change.
 
 ## 10. Connection state machine
 

@@ -1432,6 +1432,25 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_LINKIFIERS) {
+            static ocw_linkifier_entry le[OCW_MAX_LINKIFIERS];
+            uint16_t n = 0;
+            if (ocw_decode_linkifiers(&p, le, OCW_MAX_LINKIFIERS, &n) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_LINKIFIERS);
+                if (e) {
+                    e->lks = n ? calloc(n, sizeof *e->lks) : NULL;
+                    for (uint16_t i = 0; e->lks && i < n; i++) {
+                        oca_linkifier *o = &e->lks[i];
+                        o->id = le[i].linkifier_id; o->position = le[i].position;
+                        size_t a = le[i].pattern.len < sizeof o->pattern - 1 ? le[i].pattern.len : sizeof o->pattern - 1;
+                        size_t b = le[i].address.len < sizeof o->address - 1 ? le[i].address.len : sizeof o->address - 1;
+                        memcpy(o->pattern, le[i].pattern.ptr, a); o->pattern[a] = '\0';
+                        memcpy(o->address, le[i].address.ptr, b); o->address[b] = '\0';
+                    }
+                    e->n_lks = e->lks ? n : 0;
+                    oca_queue_push(to_ui, e);
+                }
+            }
         } else if (hdr.msg_type == OCW_MSG_CHANNEL_DESCRIPTION) {
             ocw_channel_description cd;
             if (ocw_decode_channel_description(&p, &cd) == OCW_OK) {
@@ -4451,6 +4470,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             ocw_result rr = c->type == OCA_CMD_RESTORE_FILE ? ocw_encode_restore_file(&w, OCW_PROTOCOL_VERSION, &rf)
                                                             : ocw_encode_list_deleted_files(&w, OCW_PROTOCOL_VERSION);
             if (rr == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_LINKIFIER) {
+            uint8_t buf[OCT_RE_PATTERN_MAX + OCT_LINKIFY_TEMPLATE_MAX + 64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_linkifier sl = { c->message_id, (uint8_t)c->op, c->uses,
+                                     ocw_slice_str(c->body ? c->body : ""), ocw_slice_str(c->body2 ? c->body2 : "") };
+            if (ocw_encode_set_linkifier(&w, OCW_PROTOCOL_VERSION, &sl) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_JOIN_CHANNEL || c->type == OCA_CMD_LEAVE_CHANNEL) {
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);

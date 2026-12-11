@@ -122,6 +122,9 @@ int ocg_admin_entry_tab(const oca_model *m);
 /* A click in Admin > Groups. 1 if it was one. */
 int ocg_admin_groups_click(ocg_window *hwnd, const oca_model *m, int x, int y);
 int ocg_admin_pfields_click(ocg_window *hwnd, const oca_model *m, int x, int y);
+/* Admin, Linkifiers (MARKDOWN.md §4). */
+void ocg_admin_draw_linkifiers(ocg_gfx *rt, const oca_model *m, ocg_rectf body);
+int  ocg_admin_linkifiers_click(ocg_window *hwnd, const oca_model *m, int x, int y);
 /* Rename `name` (REQ-072): the old name keeps showing the image. */
 void ocg_admin_emoji_rename_ask(ocg_window *hwnd, const char *name);
 /* Ask before deleting `name`: the messages that used it keep the shortcode. */

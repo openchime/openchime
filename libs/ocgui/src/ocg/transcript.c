@@ -2,6 +2,7 @@
  * testing in it. */
 
 #include "ocg/transcript.h"
+#include "oct/richtext.h"
 #include "ocg/activity.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -230,12 +231,11 @@ static int link_at(int ri, int x, int y, char *out, size_t cap) {
             for (i = 0; i < n; i++) {
                 size_t off, tl;
                 if (pos < sp[i].start || pos >= sp[i].start + sp[i].len) continue;
-                if (sp[i].style == OCT_RT_LABELLED && oct_rt_target(u8, blen, &sp[i], &off, &tl)) {
-                    if (out && cap) {
-                        size_t nb = tl < cap - 1 ? tl : cap - 1;
-                        memcpy(out, u8 + off, nb);
-                        out[nb] = 0;
-                    }
+                (void)off; (void)tl;
+                if (sp[i].style == OCT_RT_LABELLED) {   /* labelled, or a linkifier's: its address */
+                    char url[1024];
+                    if (!oct_rt_target_url(u8, blen, &sp[i], url, sizeof url)) continue;
+                    if (out && cap) snprintf(out, cap, "%s", url);
                     return 2;
                 }
                 if (sp[i].style == OCT_RT_LINK) {
@@ -265,14 +265,13 @@ static int link_at(int ri, int x, int y, char *out, size_t cap) {
     if (n > OCT_RT_MAX) n = OCT_RT_MAX;
     for (i = 0; i < n; i++) {
         size_t off, tl;
+        (void)off; (void)tl;
+        char url[1024];
         if (sp[i].style == OCT_RT_LABELLED && pos >= sp[i].start && pos < sp[i].start + sp[i].len &&
-            oct_rt_target(u8, blen, &sp[i], &off, &tl)) {
-            /* A labelled link: what it OPENS is the address, not the label. */
-            if (out && cap) {
-                size_t nb = tl < cap - 1 ? tl : cap - 1;
-                memcpy(out, u8 + off, nb);
-                out[nb] = 0;
-            }
+            oct_rt_target_url(u8, blen, &sp[i], url, sizeof url)) {
+            /* A labelled link, or a workspace linkifier's (MARKDOWN.md §4):
+             * what it OPENS is the address, not the text. */
+            if (out && cap) snprintf(out, cap, "%s", url);
             return 2;
         }
         if (!(sp[i].style & OCT_RT_LINK)) continue;
@@ -392,8 +391,10 @@ void ocg_transcript_publish_links(ocg_rectf vis) {
         for (size_t i = 0; i < n; i++) {
             size_t off, al;
             char name[300];
-            if (sp[i].style == OCT_RT_LABELLED && oct_rt_target(t, tl, &sp[i], &off, &al))
-                snprintf(name, sizeof name, "Link to %.*s", (int)(al < 240 ? al : 240), t + off);
+            char url[1024];
+            (void)off; (void)al;
+            if (sp[i].style == OCT_RT_LABELLED && oct_rt_target_url(t, tl, &sp[i], url, sizeof url))
+                snprintf(name, sizeof name, "Link to %.240s", url);
             else if (sp[i].style & OCT_RT_LINK)
                 snprintf(name, sizeof name, "Link to %.*s", (int)(sp[i].len < 240 ? sp[i].len : 240), t + sp[i].start);
             else continue;

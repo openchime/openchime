@@ -310,6 +310,9 @@ ocd_dbres *ocd_dbw_process_list_deleted_files(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_restore_file(sqlite3 *db, const ocd_job *j);
 /* RESTORE_FILE's send: link a file whoever uploaded it, while on. */
 void ocd_dbw_link_any_uploader(int on);
+ocd_dbres *ocd_dbw_process_set_linkifier(sqlite3 *db, const ocd_job *j);
+/* The workspace's linkifiers, in order, into `r` (sign-in, and every change). */
+void ocd_dbw_load_linkifiers(sqlite3 *db, ocd_dbres *r);
 ocd_dbres *ocd_dbw_process_load_enrollment(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_identity(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_tls_state(sqlite3 *db, const ocd_job *j);

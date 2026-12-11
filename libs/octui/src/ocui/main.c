@@ -523,12 +523,16 @@ static void append_msg_rows(rows_t *r, const oca_model *mdl, const oca_msg *m, u
         k.time24 = !(g_cfg && !g_cfg->time_24h);
         char *loc = oct_rt_local_times(src, strlen(src), &k);
         const char *shown = loc ? loc : src;
+        /* A workspace linkifier's match, with where it goes (MARKDOWN.md §4). */
+        char *linked = oct_rt_linkified_text(shown, strlen(shown));
+        if (linked) shown = linked;
         char *named = oca_model_mention_display(mdl, shown, strlen(shown));
         size_t body_first = r->n;
         /* A to-do list is drawn as its list, below; the "/todo" text that
          * made it is what a client without one shows. */
         if (!m->todo) wrap_push(r, named ? named : shown, TK_DEFAULT, width, 4);
         free(named);
+        free(linked);
         free(loc);
         free(cov);
         if (!tui_expanded(m->message_id)) {
@@ -4041,6 +4045,7 @@ static int await_auth(oca_client *cl, const char *host, char *why, size_t whycap
     uint32_t cert_seen = 0, cert_err = 0;     /* a certificate judged, and its refusal */
     for (int i = 0; i < 1200; i++) {          /* ~18s at 15ms per tick */
         oca_client_tick(cl);
+        oca_model_use_linkifiers(oca_client_model(cl));   /* this workspace's, for what is drawn (MARKDOWN.md §4) */
         const oca_model *m = oca_client_model(cl);
         if (m->authed) return AUTH_R_OK;
         if (m->cert_seq != cert_seen) {

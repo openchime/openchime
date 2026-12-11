@@ -379,6 +379,23 @@ as if it were markup.
 
 Recorded so the divergences are choices rather than drift.
 
+**Linkifiers are ours.** A workspace's owners and admins may define up to 50
+linkifiers: a pattern and an https address, such as `ENG-(\d+)` and
+`https://tracker.example/ENG-{1}`, `{1}` to `{9}` standing for the pattern's
+groups (escaped as they go into the address). Text a pattern matches becomes a
+link to that address in every client, applied when a message is shown and
+never stored, so a new or changed linkifier applies to every message already
+sent. Nothing inside code, a code block, a link, a time token or a table is
+matched; where two match the same text the first in the list wins, and
+matches never overlap. Like a labelled link, the text is not the address, so
+the reader sees the address before it opens; the terminal client shows it
+after the text, `ENG-42 <https://tracker.example/ENG-42>`. Patterns are a
+small regular-expression language of our own (`libs/octext/src/oct/re.h`:
+literals, `.`, `\d \w \s` and their negations, classes, `? * +`, `{m,n}`
+up to 50, groups 1 to 9 and `|`; at most 200 bytes), matched in time linear in
+the text, so no pattern can slow a client down; anything else is refused when
+it is saved. Zulip has these as "linkifiers"; Slack has nothing like them.
+
 **Lists are ours.** Slack's `mrkdwn` has **no list syntax** — its documentation
 says to "mimic list formatting with regular text and line breaks", and its
 toolbar produces lists that the API cannot express. REQ-220 asks for real ordered

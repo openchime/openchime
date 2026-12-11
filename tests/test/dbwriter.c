@@ -7756,6 +7756,69 @@ static void test_profile_field_kinds(void) {
     cleanup_db(path);
 }
 
+/* Workspace linkifiers (MARKDOWN.md §4): an owner's or admin's, checked
+ * before kept (a pattern that compiles, an https address naming only its
+ * groups), at most 50, the whole list for everyone after each change. */
+static ocd_dbres *lk_set(ocd_dbwriter *w, uint64_t uid, uint64_t id, uint8_t op, uint16_t pos, const char *pat, const char *addr) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_LINKIFIER, 83);
+    j->user_id = uid; j->message_id = id; j->lk_op = op; j->lk_position = pos;
+    j->lk_pattern = strdup(pat ? pat : ""); j->lk_address = strdup(addr ? addr : "");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static int lk_refused(ocd_dbres *r, uint16_t code) {   /* frees r */
+    int ok = r && r->type == OCD_RES_LINKIFIER_ERR && r->err_code == code;
+    ocd_dbres_free(r);
+    return ok;
+}
+static void test_linkifiers(void) {
+    const char *path = tdb("linkifiers.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t owner = reg(w, "lk-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t admin = reg(w, "lk-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t bob   = reg(w, "lk-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(lk_refused(lk_set(w, bob, 0, 0, 0, "ENG-(\\d+)", "https://t.example/{1}"), OCW_ERR_FORBIDDEN));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "ENG-(\\d+", "https://t.example/{1}"), OCW_ERR_INVALID_LINKIFIER));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "ENG-(\\d+)", "http://t.example/{1}"), OCW_ERR_INVALID_LINKIFIER));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "ENG-(\\d+)", "https://t.example/{2}"), OCW_ERR_INVALID_LINKIFIER));
+    ocd_dbres *r = lk_set(w, owner, 0, 0, 0, "ENG-(\\d+)", "https://t.example/{1}");
+    CHECK(r && r->type == OCD_RES_LINKIFIERS && r->ch_fanout == 1 && r->n_lk_rows == 1 && !strcmp(r->lk_rows[0].pattern, "ENG-(\\d+)"));
+    uint64_t eng = r && r->n_lk_rows ? r->lk_rows[0].id : 0;
+    ocd_dbres_free(r);
+    r = lk_set(w, admin, 0, 0, 0, "OPS-(\\d+)", "https://ops.example/{1}");
+    CHECK(r && r->type == OCD_RES_LINKIFIERS && r->n_lk_rows == 2 && r->lk_rows[1].position > r->lk_rows[0].position);
+    uint64_t ops = r && r->n_lk_rows == 2 ? r->lk_rows[1].id : 0;
+    ocd_dbres_free(r);
+    /* Reordered: OPS first. Changed: its address. */
+    r = lk_set(w, owner, ops, 0, 1, "OPS-(\\d+)", "https://ops.example/v2/{1}");
+    ocd_dbres_free(r);
+    r = lk_set(w, owner, eng, 0, 2, "ENG-(\\d+)", "https://t.example/{1}");
+    CHECK(r && r->n_lk_rows == 2 && r->lk_rows[0].id == ops && !strcmp(r->lk_rows[0].address, "https://ops.example/v2/{1}"));
+    ocd_dbres_free(r);
+    /* Deleted; an unknown one is refused. */
+    r = lk_set(w, owner, ops, 1, 0, NULL, NULL);
+    CHECK(r && r->type == OCD_RES_LINKIFIERS && r->n_lk_rows == 1 && r->lk_rows[0].id == eng);
+    ocd_dbres_free(r);
+    CHECK(lk_refused(lk_set(w, owner, ops, 1, 0, NULL, NULL), OCW_ERR_INVALID_LINKIFIER));
+    /* The cap: fifty, and no fifty-first. */
+    for (int i = 0; i < 49; i++) ocd_dbres_free(lk_set(w, owner, 0, 0, 0, "X-(\\d+)", "https://x.example/{1}"));
+    CHECK(lk_refused(lk_set(w, owner, 0, 0, 0, "Y-(\\d+)", "https://y.example/{1}"), OCW_ERR_INVALID_LINKIFIER));
+    /* Told at sign-in. */
+    {
+        char *tok = page_signin(w, 84, "lk-bob", "pw", NULL, NULL);
+        CHECK(tok != NULL);
+        r = tok ? token_auth(w, 84, tok, NULL) : NULL;
+        CHECK(r && r->n_lk_rows == 50);
+        ocd_dbres_free(r);
+        free(tok);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_profile_fields(void) {
     const char *path = tdb("profile_fields.db");
     cleanup_db(path);
@@ -16170,6 +16233,7 @@ int run_dbwriter_tests(void) {
     test_blocks_hold_changes();
     test_add_to_dm();
     test_profile_fields();
+    test_linkifiers();
     test_profile_field_kinds();
     test_out_of_office();
     test_channel_managers();

@@ -525,10 +525,22 @@ int oca_model_receipts_on(const oca_model *m) {
     return !oca_model_workspace_setting(m, "read_receipts", v, sizeof v) || strcmp(v, "off") != 0;
 }
 
+static void lks_free(oca_model *m) {
+    for (uint16_t i = 0; i < m->n_lks; i++) { oct_re_free(m->lk_compiled[i].re); m->lk_compiled[i].re = NULL; }
+    m->n_lks = 0;
+}
+
+void oca_model_use_linkifiers(const oca_model *m) {
+    if (m) oct_rt_linkifiers_set(m->lk_compiled, m->n_lks);
+    else oct_rt_linkifiers_set(NULL, 0);
+}
+
 void oca_model_free(oca_model *m) {
     oca_versions_free(m->versions); m->versions = NULL;
     free(m->reminders); m->reminders = NULL; m->n_reminders = 0;
     free(m->dfiles); m->dfiles = NULL; m->n_dfiles = 0;
+    oct_rt_linkifiers_set(NULL, 0);
+    lks_free(m);
     free(m->rn_body); m->rn_body = NULL; m->rn_ready = 0;
     free(m->my_conns); m->my_conns = NULL; m->n_my_conns = 0;
     free(m->all_conns); m->all_conns = NULL; m->n_all_conns = 0;
@@ -2688,6 +2700,17 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->n_dfiles = e->n_dfiles;
         e->dfiles = NULL;
         m->dfiles_seq++;
+        break;
+    case OCA_EV_LINKIFIERS:
+        lks_free(m);
+        for (uint16_t i = 0; i < e->n_lks && i < OCW_MAX_LINKIFIERS; i++) {
+            m->lks[i] = e->lks[i];
+            m->lk_compiled[i].re = oct_re_compile(e->lks[i].pattern, NULL, 0);   /* NULL: kept, never applied */
+            snprintf(m->lk_compiled[i].tmpl, sizeof m->lk_compiled[i].tmpl, "%s", e->lks[i].address);
+            m->n_lks++;
+        }
+        m->lks_seq++;
+        oca_model_use_linkifiers(m);
         break;
     case OCA_EV_CHANNEL_DESCRIPTION: {
         /* Both the answer to a fetch and the announcement of a change arrive as

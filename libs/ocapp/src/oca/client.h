@@ -313,6 +313,11 @@ void oca_client_reminder(oca_client *c, uint64_t id, uint8_t op, uint64_t to_use
 void oca_client_list_deleted_files(oca_client *c);
 void oca_client_restore_file(oca_client *c, uint64_t attachment_id);
 
+/* A workspace linkifier (MARKDOWN.md §4), an owner's or admin's: `op` 0 sets
+ * it (id 0 adds; `position` 0 keeps its place, or puts a new one last), 1
+ * deletes it. The list comes back to everyone. */
+void oca_client_set_linkifier(oca_client *c, uint64_t id, int op, uint16_t position, const char *pattern, const char *address);
+
 /* What involved you — mentions, reactions to your messages, replies under them
  * (REQ-139). Opening it stamps the seen watermark server-side. */
 /* `filter` is an OCW_ACTF_*: the original feed, or one of the three unread views. */

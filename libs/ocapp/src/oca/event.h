@@ -13,6 +13,7 @@
  * are wire types, and re-declaring them here would be a second definition to
  * keep in step (REQ-135/136). */
 #include "ocw/protocol.h"
+#include "oct/richtext.h"
 
 /* Storage usage, policy, and what maintenance has reclaimed (REQ-214/215),
  * carried on OCA_EV_STORAGE and folded into the model for the frontend to
@@ -77,6 +78,14 @@ typedef struct oca_deleted_file {
     uint64_t id, channel_id, size, deleted_at, deleted_by, uploader;
     char     name[256];
 } oca_deleted_file;
+
+/* A workspace linkifier (MARKDOWN.md §4), as told. */
+typedef struct oca_linkifier {
+    uint64_t id;
+    uint16_t position;
+    char     pattern[OCT_RE_PATTERN_MAX + 1];
+    char     address[OCT_LINKIFY_TEMPLATE_MAX + 1];
+} oca_linkifier;
 
 typedef struct {
     uint64_t total_bytes, avail_bytes, attach_bytes, attach_count;
@@ -424,6 +433,7 @@ enum {
     OCA_EV_MESSAGE_VERSIONS,  /* `versions`: an edited message's earlier versions (REQ-051) */
     OCA_EV_REMINDERS,         /* `rems`: the reminders I made (REQ-283), whole */
     OCA_EV_DELETED_FILES,     /* `dfiles`: the files I may restore (REQ-052) */
+    OCA_EV_LINKIFIERS,        /* `lks`: the workspace's linkifiers, whole */
     /* User groups (REQ-307-309). GROUP carries `group` whole; GROUP_DELETED names
      * message_id; GROUPS_END closes a list (count); CHANNEL_GROUPS gives a
      * channel's groups in `groups`/`n_groups`. */
@@ -675,6 +685,8 @@ typedef struct {
     uint16_t  n_rems;
     struct oca_deleted_file *dfiles;  /* heap; DELETED_FILES (REQ-052), `n_dfiles` of them */
     uint16_t  n_dfiles;
+    struct oca_linkifier *lks;        /* heap; LINKIFIERS (MARKDOWN.md §4), `n_lks` of them */
+    uint16_t  n_lks;
     uint8_t   n_pfs;
     /* USER and PROFILE_INFO: out of office (REQ-122), as stored. */
     uint64_t ooo_start, ooo_end;
@@ -722,6 +734,7 @@ enum {
     OCA_CMD_SET_REMINDER,    /* SET_REMINDER: message_id = its id, op, body = text (REQ-283) */
     OCA_CMD_LIST_DELETED_FILES, /* the files I may restore (REQ-052) */
     OCA_CMD_RESTORE_FILE,    /* `message_id` = the attachment to post again */
+    OCA_CMD_SET_LINKIFIER,   /* SET_LINKIFIER: message_id its id, op, count the position, body/body2 */
     OCA_CMD_LIST_USERS,      /* request the tenant roster */
     OCA_CMD_SET_PRESENCE,    /* set own presence: op = OCW_PRESENCE_ONLINE / _AWAY */
     OCA_CMD_OPEN_DM,         /* open/get a 1:1 DM with `channel_id` (reused as target user id) */

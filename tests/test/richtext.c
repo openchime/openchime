@@ -1124,8 +1124,74 @@ static void test_spoiler_hidden_text(void) {
     CHECK(oct_rt_open_spoiler("no markup at all", 16) == (size_t)-1);
 }
 
+/* Workspace linkifiers (MARKDOWN.md §4): a match becomes a link with its
+ * template's address, never inside code or another link, the first linkifier
+ * in the list winning where two match the same text, matches never
+ * overlapping; and a pattern or template that cannot work is refused. */
+static int linked(const char *body, const char *text, char *url, size_t cap) {
+    oct_rt_span sp[OCT_RT_MAX];
+    size_t n = oct_rt_scan(body, strlen(body), sp, OCT_RT_MAX);
+    for (size_t i = 0; i < n && i < OCT_RT_MAX; i++)
+        if (sp[i].style == OCT_RT_LABELLED && sp[i].len == strlen(text) && !memcmp(body + sp[i].start, text, sp[i].len))
+            return oct_rt_target_url(body, strlen(body), &sp[i], url, cap);
+    return 0;
+}
+static void test_linkifiers(void) {
+    static oct_linkifier L[3];
+    memset(L, 0, sizeof L);
+    L[0].re = oct_re_compile("ENG-(\\d+)", NULL, 0);
+    snprintf(L[0].tmpl, sizeof L[0].tmpl, "https://tracker.example/ENG-{1}");
+    L[1].re = oct_re_compile("([A-Z]+)-(\\d+)", NULL, 0);
+    snprintf(L[1].tmpl, sizeof L[1].tmpl, "https://other.example/{1}/{2}");
+    L[2].re = oct_re_compile("case (\\w+ \\w+)", NULL, 0);
+    snprintf(L[2].tmpl, sizeof L[2].tmpl, "https://cases.example/?q={1}");
+    CHECK(L[0].re && L[1].re && L[2].re);
+    oct_rt_linkifiers_set(L, 3);
+    char url[256];
+    CHECK(linked("fixed in ENG-42 today", "ENG-42", url, sizeof url) && !strcmp(url, "https://tracker.example/ENG-42"));
+    /* The first in the list wins; the second takes what the first does not. */
+    CHECK(linked("OPS-7 and ENG-9", "OPS-7", url, sizeof url) && !strcmp(url, "https://other.example/OPS/7"));
+    CHECK(linked("OPS-7 and ENG-9", "ENG-9", url, sizeof url) && !strcmp(url, "https://tracker.example/ENG-9"));
+    /* What the reader wrote is escaped into the address. */
+    CHECK(linked("see case foo bar", "case foo bar", url, sizeof url) && !strcmp(url, "https://cases.example/?q=foo%20bar"));
+    /* Not in code, a code block or another link. */
+    CHECK(!linked("`ENG-42`", "ENG-42", url, sizeof url));
+    CHECK(!linked("```\nENG-42\n```", "ENG-42", url, sizeof url));
+    CHECK(!linked("https://x.example/ENG-42", "ENG-42", url, sizeof url));
+    CHECK(linked("[ENG-42](https://y.example)", "ENG-42", url, sizeof url) && !strcmp(url, "https://y.example"));   /* its own */
+    /* A labelled link's address is still its own. */
+    {
+        const char *b = "[the doc](https://docs.example/a)";
+        oct_rt_span sp[OCT_RT_MAX];
+        size_t n = oct_rt_scan(b, strlen(b), sp, OCT_RT_MAX), got = 0;
+        for (size_t i = 0; i < n; i++)
+            if (sp[i].style == OCT_RT_LABELLED && oct_rt_target_url(b, strlen(b), &sp[i], url, sizeof url))
+                got = !strcmp(url, "https://docs.example/a");
+        CHECK(got);
+    }
+    /* As the terminal shows it: each match followed by where it goes. */
+    {
+        char *t = oct_rt_linkified_text("ENG-42 and `ENG-7`", strlen("ENG-42 and `ENG-7`"));
+        CHECK(t && !strcmp(t, "ENG-42 <https://tracker.example/ENG-42> and `ENG-7`"));
+        free(t);
+        CHECK(oct_rt_linkified_text("nothing here", 12) == NULL);
+    }
+    /* None set: plain text. */
+    oct_rt_linkifiers_set(NULL, 0);
+    CHECK(!linked("fixed in ENG-42 today", "ENG-42", url, sizeof url));
+    for (int i = 0; i < 3; i++) oct_re_free(L[i].re);
+    /* Checked before they are kept. */
+    char why[128];
+    CHECK(oct_linkifier_check("ENG-(\\d+)", "https://t.example/{1}", why, sizeof why) == 1);
+    CHECK(oct_linkifier_check("ENG-(\\d+)", "http://t.example/{1}", why, sizeof why) == 0);
+    CHECK(oct_linkifier_check("ENG-(\\d+)", "https://t.example/{2}", why, sizeof why) == 0);
+    CHECK(oct_linkifier_check("ENG-(\\d+", "https://t.example/{1}", why, sizeof why) == 0 && strstr(why, "pattern"));
+    CHECK(oct_linkifier_check("ENG", "https://t.example/{x}", why, sizeof why) == 0);
+}
+
 int run_richtext_tests(void) {
     failures = 0;
+    test_linkifiers();
     test_emphasis();
     test_not_markup();
     test_escapes();

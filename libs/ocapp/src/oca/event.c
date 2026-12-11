@@ -28,6 +28,7 @@ void oca_ev_free(oca_ev *e) {
     oca_versions_free(e->versions);
     free(e->rems);
     free(e->dfiles);
+    free(e->lks);
     free(e);
 }
 

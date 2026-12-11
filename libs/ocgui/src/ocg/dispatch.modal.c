@@ -89,6 +89,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     case OCG_CONF_CONN_REVOKE: oca_client_revoke_connection(ocg_ui_client(), ocg_modal_confirm_id(), 0); break;
     case OCG_CONF_CONN_REVOKE_ALL: oca_client_revoke_connection(ocg_ui_client(), ocg_modal_confirm_id(), 1); break;
     case OCG_CONF_OUTWH_DELETE: oca_client_delete_outgoing_webhook(ocg_ui_client(), ocg_modal_confirm_id()); break;
+    case OCG_CONF_LINKIFIER_DELETE: oca_client_set_linkifier(ocg_ui_client(), ocg_modal_confirm_id(), 1, 0, NULL, NULL); break;
     case OCG_CONF_CERT_TRUST: ocg_workspaces_cert_trust_run(ocg_bars_main()); break;
     case OCG_CONF_PDM_TRUST:  oca_client_pdm_trust(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_PDM_SAFETY: break;   /* shown, nothing to do */

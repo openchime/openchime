@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "oca/event.h"
+#include "oct/richtext.h"
 #include "oca/summary.h"
 
 /* One emoji's aggregate on a message: the running count and whether we reacted. */
@@ -797,6 +798,12 @@ typedef struct {
      * `pfields_seq` moves on every change. Each person's values, from the
      * PROFILE_INFO that carried them (heap, one row per person and field). */
     oca_pfield pfields[OCW_MAX_PROFILE_FIELDS];
+    /* The workspace's linkifiers (MARKDOWN.md §4), in order, and each compiled
+     * once as it is told, for oct_rt_linkifiers_set. */
+    oca_linkifier lks[OCW_MAX_LINKIFIERS];
+    oct_linkifier lk_compiled[OCW_MAX_LINKIFIERS];
+    uint16_t  n_lks;
+    uint32_t  lks_seq;
     uint8_t   n_pfields;
     uint32_t  pfields_seq;
     oca_pfvalue *pfvals;
@@ -1452,6 +1459,10 @@ const char *oca_model_setting(const oca_model *m, const char *key);
 #define OCA_TIDY_SNOOZE_MS (30ull * 24 * 3600 * 1000)
 #define OCA_TIDY_SNOOZE_KEY "tidy.snooze_until"
 size_t oca_model_tidy_candidates(const oca_model *m, uint64_t now_ms, uint64_t *out, size_t cap);
+
+/* Make this model's linkifiers the ones rich text applies (oct_rt_scan): a
+ * frontend calls it before it draws a workspace's messages. */
+void oca_model_use_linkifiers(const oca_model *m);
 /* The draft for a conversation, or NULL. `thread_root` is 0 for the channel. */
 const char *oca_model_draft(const oca_model *m, uint64_t channel_id, uint64_t thread_root);
 /* Does this channel hold any draft? (the sidebar marker) */

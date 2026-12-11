@@ -2304,3 +2304,13 @@ void oca_client_restore_file(oca_client *c, uint64_t attachment_id) {
     cmd->message_id = attachment_id;
     oca_queue_push(&c->cmds, cmd);
 }
+
+void oca_client_set_linkifier(oca_client *c, uint64_t id, int op, uint16_t position, const char *pattern, const char *address) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_LINKIFIER);
+    if (!cmd) return;
+    cmd->message_id = id; cmd->op = op; cmd->uses = position;   /* the position */
+    cmd->body = strdup(pattern ? pattern : "");
+    cmd->body2 = strdup(address ? address : "");
+    oca_queue_push(&c->cmds, cmd);
+}

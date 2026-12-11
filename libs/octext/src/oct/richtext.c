@@ -761,6 +761,9 @@ size_t oct_rt_scan(const char *body, size_t len, oct_rt_span *out, size_t max) {
     c.b = body; c.len = len; c.out = out; c.max = out ? max : 0;
     if (!body || len == 0) return 0;
     scan_body(&c);
+    /* Workspace linkifiers (MARKDOWN.md §4), after every construct of its
+     * own, in what room is left; counted only when there is room to count. */
+    if (c.n <= c.max && out) return oct_rt_linkify(body, len, out, c.n, c.max);
     return c.n;
 }
 

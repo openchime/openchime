@@ -336,8 +336,11 @@
  * (REQ-052). New frames.
  *
  * 71: CHANNEL_INFO and each CHANNEL_LIST entry end with `post_policy`; a
- * channel's posting is restricted by UPDATE_CHANNEL ops 7 and 8. */
-#define OCW_PROTOCOL_VERSION 71u
+ * channel's posting is restricted by UPDATE_CHANNEL ops 7 and 8.
+ *
+ * 72: SET_LINKIFIER and LINKIFIERS (0x0174, 0x0175): the workspace's own
+ * patterns that turn text into links (MARKDOWN.md §4). New frames. */
+#define OCW_PROTOCOL_VERSION 72u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -867,6 +870,10 @@ typedef enum {
     OCW_MSG_LIST_DELETED_FILES      = 0x0171, /* C->S, empty */
     OCW_MSG_DELETED_FILES           = 0x0172, /* S->C, those the asker may restore */
     OCW_MSG_RESTORE_FILE            = 0x0173, /* C->S, one of them, posted again */
+
+    /* Workspace linkifiers (MARKDOWN.md §4, protocol 72). */
+    OCW_MSG_SET_LINKIFIER           = 0x0174, /* C->S, owner or admin: add, change or delete one */
+    OCW_MSG_LINKIFIERS              = 0x0175, /* S->C, the list: after sign-in, and to everyone on a change */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1007,6 +1014,7 @@ typedef enum {
     OCW_ERR_INVALID_BOOKMARK    = 3095, /* a bookmark's title or address out of bounds or not a link, or a channel at its cap */
     OCW_ERR_INVALID_REMINDER    = 3092, /* a reminder with no text or time, a target that cannot be reminded, a bad repeat, or past the cap */
     OCW_ERR_POSTING_RESTRICTED  = 3096, /* a post where only the channel's managers and admins may post */
+    OCW_ERR_INVALID_LINKIFIER   = 3093, /* a linkifier whose pattern or address cannot work, past the cap, or unknown */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1831,6 +1839,15 @@ typedef struct { uint64_t attachment_id; uint64_t channel_id; ocw_slice filename
                  uint64_t deleted_at; uint64_t deleted_by; uint64_t uploader_id; } ocw_deleted_file;
 typedef struct { uint16_t count; const ocw_deleted_file *files; } ocw_deleted_files;
 typedef struct { uint64_t attachment_id; } ocw_restore_file;
+
+/* Workspace linkifiers (MARKDOWN.md §4): a pattern (oct/re.h, at most 200
+ * bytes) and an https address with {1}..{9} for its groups (at most 300).
+ * SET_LINKIFIER's `op`: 0 set (id 0 adds; `position` 0 keeps it, or puts a
+ * new one last), 1 delete. At most OCW_MAX_LINKIFIERS. */
+#define OCW_MAX_LINKIFIERS 50u
+typedef struct { uint64_t linkifier_id; uint8_t op; uint16_t position; ocw_slice pattern; ocw_slice address; } ocw_set_linkifier;
+typedef struct { uint64_t linkifier_id; uint16_t position; ocw_slice pattern; ocw_slice address; } ocw_linkifier_entry;
+typedef struct { uint16_t count; const ocw_linkifier_entry *entries; } ocw_linkifiers;
 typedef struct { uint64_t id; uint64_t first_ms; uint64_t last_ms; uint32_t count;
                  uint8_t current; uint8_t acked; ocw_slice key; ocw_slice message; } ocw_alert;
 typedef struct { uint16_t count; const ocw_alert *alerts; } ocw_alerts;
@@ -2746,6 +2763,8 @@ ocw_result ocw_encode_reminders(ocw_wbuf *w, uint16_t version, const ocw_reminde
 ocw_result ocw_encode_list_deleted_files(ocw_wbuf *w, uint16_t version);
 ocw_result ocw_encode_deleted_files(ocw_wbuf *w, uint16_t version, const ocw_deleted_files *m);
 ocw_result ocw_encode_restore_file(ocw_wbuf *w, uint16_t version, const ocw_restore_file *m);
+ocw_result ocw_encode_set_linkifier(ocw_wbuf *w, uint16_t version, const ocw_set_linkifier *m);
+ocw_result ocw_encode_linkifiers(ocw_wbuf *w, uint16_t version, const ocw_linkifiers *m);
 ocw_result ocw_encode_invite_to_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_remove_from_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_open_dm(ocw_wbuf *w, uint16_t version, const ocw_open_dm *m);
@@ -3148,6 +3167,8 @@ ocw_result ocw_decode_reminders(ocw_rbuf *p, ocw_reminder_entry *out, uint16_t c
 ocw_result ocw_decode_list_deleted_files(ocw_rbuf *p);
 ocw_result ocw_decode_deleted_files(ocw_rbuf *p, ocw_deleted_file *out, uint16_t cap, uint16_t *count);
 ocw_result ocw_decode_restore_file(ocw_rbuf *p, ocw_restore_file *m);
+ocw_result ocw_decode_set_linkifier(ocw_rbuf *p, ocw_set_linkifier *m);
+ocw_result ocw_decode_linkifiers(ocw_rbuf *p, ocw_linkifier_entry *out, uint16_t cap, uint16_t *count);
 ocw_result ocw_decode_invite_to_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_remove_from_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_open_dm(ocw_rbuf *p, ocw_open_dm *m);
