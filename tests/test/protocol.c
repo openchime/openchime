@@ -1193,7 +1193,8 @@ static void test_action_frames(void) {
             { .channel_id = 1, .name = ocw_slice_str("general"), .kind = OCW_CHANNEL_KIND,
               .preview = ocw_slice_str("is away"), .preview_author = 42, .preview_action = 1 },
             { .channel_id = 2, .name = ocw_slice_str("random"), .kind = OCW_CHANNEL_KIND,
-              .preview = ocw_slice_str("/me"), .preview_author = 43, .preview_action = 0 },
+              .preview = ocw_slice_str("/me"), .preview_author = 43, .preview_action = 0,
+              .last_visit = 1767225600000ull, .may_leave = 1 },
         };
         ocw_channel_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_channel_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_LIST, h, p);
@@ -1201,6 +1202,12 @@ static void test_action_frames(void) {
         CHECK(ocw_decode_channel_list(&p, out, 2, &n) == OCW_OK);
         CHECK(n == 2 && out[0].preview_action == 1 && out[0].preview_author == 42);
         CHECK(out[1].preview_action == 0 && slice_eq_str(out[1].preview, "/me"));
+        CHECK(out[1].last_visit == 1767225600000ull && out[1].may_leave == 1 && out[0].last_visit == 0 && out[0].may_leave == 0);
+    }
+    {   /* CHANNEL_VISITED: the channel, and nothing after it. */
+        ocw_channel_ref vin = { 77 }, vout = { 0 };
+        ROUNDTRIP(ocw_encode_channel_visited(&w, OCW_PROTOCOL_VERSION, &vin), OCW_MSG_CHANNEL_VISITED, h, p);
+        CHECK(ocw_decode_channel_visited(&p, &vout) == OCW_OK && vout.channel_id == 77);
     }
     {
         ocw_search_result_entry ents[1] = { { 1001, 7, 42, 5, ocw_slice_str("is away"), 1, 0, 0, 0 } };
@@ -1742,6 +1749,7 @@ static void test_clock_advance_frames(void) {
         CHECK(out.channel_id == 77 && out.history == OCW_DM_HISTORY_FROM_NOW && out.count == 2 && out.user_ids[1] == 6);
     }
     CHECK(OCW_PROTOCOL_VERSION >= 61);   /* profile fields' sections since 61 */
+    CHECK(OCW_PROTOCOL_VERSION >= 62);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

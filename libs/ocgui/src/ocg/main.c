@@ -19,6 +19,7 @@
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
 #include "ocg/tour.h"
+#include "ocg/tidy.h"
 #include "ocg/about.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
@@ -2008,6 +2009,7 @@ static int on_tick(ocg_window *hwnd) {
             ocg_composer_bc_tick();               /* and a broadcast send (REQ-221) */
             ocg_about_whatsnew_tick();         /* What's new: the release notes, once they are in */
             ocg_calls_pdm_tick(hwnd);          /* private DMs: invitations, arrivals, endings */
+            ocg_tidy_tick(hwnd);               /* channels not visited in a while: offered once */
             /* The call view's duration, levels and speaking rings move without
              * any event to repaint on. */
             if (ocg_ui_view() == OCG_VIEW_CALL || ocg_ui_call_here(ocg_ui_model())) ocg_ui_invalidate();

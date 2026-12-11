@@ -13,6 +13,7 @@
 #include "ocg/crash.h"
 #include "ocg/dms.h"
 #include "ocg/draw.h"
+#include "ocg/tidy.h"
 #include "ocg/emoji.h"
 #include "ocg/field.h"
 #include "ocg/files.h"
@@ -75,6 +76,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
         ocg_composer_snippet_compose(ocg_bars_main(), t);
         free(t);
         break; }
+    case OCG_CONF_TIDY: ocg_tidy_open(hwnd); break;
     case OCG_CONF_PFIELD_DELETE:
         oca_client_set_profile_field(ocg_ui_client(), ocg_modal_confirm_id(), OCW_PROFILE_FIELD_DELETE, 0, 0, "", "");
         break;
@@ -344,6 +346,9 @@ static const ocg_modal_spec *modal_current(void) {
         if (ocg_modal_confirm_act() == OCG_CONF_PDM_SAFETY) {
             sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
             sp.n_buttons = 1;
+        } else if (ocg_modal_confirm_act() == OCG_CONF_TIDY) {
+            sp.buttons[0] = (ocg_mbtn){ "Later", OCG_MB_NORMAL, OCG_MODAL_CANCEL };
+            sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
         } else if (ocg_modal_confirm_act() == OCG_CONF_PDM_TRUST) {
             sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_PRIMARY, OCG_MODAL_OK };
         }
@@ -550,6 +555,8 @@ void ocg_dispatch_main_modal_finish(int save) {
      * spec->commit so the action can take the window handle. */
     if (ocg_ui_form_open()) { ocg_modal_form_collect(save); ocg_ui_form_open_set(0); }
     if (save && ocg_ui_confirm_open()) { ocg_ui_confirm_open_set(0); ocg_ui_confirmed(ocg_bars_main()); }
+    /* Later, ✕, Esc or the scrim: the prompt sleeps for a month. */
+    if (!save && ocg_ui_confirm_open() && ocg_modal_confirm_act() == OCG_CONF_TIDY) ocg_tidy_later();
     /* A long paste not made a snippet is pasted as it would have been (REQ-226). */
     if (!save && ocg_ui_confirm_open() && ocg_modal_confirm_act() == OCG_CONF_SNIPPET_PASTE && ocg_composer_snip_paste()) {
         char *t = ocg_composer_snip_paste(); ocg_composer_snip_paste_set(NULL);

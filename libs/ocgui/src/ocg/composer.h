@@ -63,7 +63,9 @@ enum { OCG_CONF_NONE = 0, OCG_CONF_WEBHOOK_DELETE, OCG_CONF_WEBHOOK_ROTATE, OCG_
        OCG_CONF_PFIELD_DELETE,
        OCG_CONF_WS_FORGET_SET,
        /* Admin > Agents: remove an agent, revoke one of its tokens. */
-       OCG_CONF_AGENT_REMOVE, OCG_CONF_AGENT_REVOKE, OCG_CONF_CONN_REVOKE, OCG_CONF_CONN_REVOKE_ALL, OCG_CONF_OUTWH_DELETE };
+       OCG_CONF_AGENT_REMOVE, OCG_CONF_AGENT_REVOKE, OCG_CONF_CONN_REVOKE, OCG_CONF_CONN_REVOKE_ALL, OCG_CONF_OUTWH_DELETE,
+       /* Channels not visited in a while: Tidy up, or Later (a month's snooze). */
+       OCG_CONF_TIDY };
 
 /* A send the broadcast check holds (REQ-221, ocg_composer_bc_gate), by the path it came
  * from: the composer, its Send later, the New message pane into a conversation

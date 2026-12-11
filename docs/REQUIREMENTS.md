@@ -243,6 +243,14 @@ where one exists.
   have been able to read or post in a channel that is not public. Membership
   has been stored in the `channel_members` table, with `channels.is_public`
   gating read/post on non-public channels (ARCH-50).
+
+  **Tidying up.** The daemon has recorded when each member last opened each
+  channel, so it is the same on every device. A member with joined channels
+  not opened for 30 days has been offered, at most once a session, to tidy
+  them up: a list of those channels, all ticked, left or muted together. Later
+  has hidden the offer for 30 days. Only channels the member could leave have
+  been listed: no DMs, and none they are in only through a group
+  ([SCHEMA.md](./details/SCHEMA.md) §3cl).
 - **REQ-032.** A user has been able to edit or delete only their own
   messages, with one exception: an owner, admin or moderator (REQ-371) has been
   able to delete (not edit) any message in a channel they belong to, for

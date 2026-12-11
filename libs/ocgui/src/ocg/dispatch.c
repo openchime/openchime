@@ -5,6 +5,7 @@
 
 #include "ocg/tour.h"
 #include "ocg/help.h"
+#include "ocs/clock.h"
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
@@ -348,6 +349,7 @@ void ocg_dispatch_main_select_channel(uint64_t cid) {
             { ocg_ui_backfilled()[ocg_ui_n_backfilled()] = cid; ocg_ui_n_backfilled_set(ocg_ui_n_backfilled() + 1); }
     }
     oca_client_mark_read(ocg_ui_client(), cid);
+    oca_client_channel_visited(ocg_ui_client(), cid, ocs_clock_wall_ms());   /* for tidying up */
     /* This channel's own roster (REQ-031). Asked on every switch rather than
      * cached: membership changes from other clients, a client stores nothing
      * (ARCH-88), and the list is small. */

@@ -1542,6 +1542,9 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
         * revoked by Enter */
        ACT_CONN_APPROVE, ACT_CONN_MINE, ACT_CONN_ALL, ACT_CONN_LIFE30, ACT_CONN_LIFE90, ACT_CONN_LIFE365,
        ACT_CONN_LIFE0, ACT_CONN_DECLINE, ACT_CONN0, ACT_CONN_LAST = ACT_CONN0 + 23,
+       /* channels not visited in a while: the list, all of them left or
+        * muted, or one left */
+       ACT_TIDY, ACT_TIDY_LEAVE_ALL, ACT_TIDY_MUTE_ALL, ACT_TIDY0, ACT_TIDY_LAST = ACT_TIDY0 + 23,
        ACT_SUM_NOTICE0 };
 typedef struct { const char *label; int id; } menuitem;
 static menuitem g_menu[28];
@@ -1931,6 +1934,7 @@ static const tk_pal_item g_launcher_items[] = {
     { "You",     "Read-aloud voice",    NULL, NULL, ACT_VOICES },
     { "You",     "Deactivate account",  NULL, NULL, ACT_DEACTIVATE },
     { "You",     "Blocked people",      NULL, NULL, ACT_BLOCKED },
+    { "You",     "Tidy up channels",    NULL, NULL, ACT_TIDY },
     { "You",     "Who can start a DM with you (anyone/nobody)", NULL, NULL, ACT_DMPRIV },
     { "You",     "Approve an AI client", NULL, NULL, ACT_CONN_APPROVE },
     { "You",     "Your AI clients",     NULL, NULL, ACT_CONN_MINE },
@@ -2771,6 +2775,36 @@ static void menu_build_blocked(const oca_model *m) {
                  nm && nm[0] ? nm : "someone");
         g_menu[g_nmenu] = (menuitem){ g_unblock_labels[g_nmenu], ACT_UNBLOCK0 + g_nmenu };
         g_nmenu++;
+    }
+}
+
+/* Channels not visited in a while (oca_model_tidy_candidates), oldest first:
+ * leave or mute them all, or leave one. */
+static char g_tidy_labels[26][112];
+static uint64_t g_tidy_ids[24];
+static int g_n_tidy;
+static void menu_build_tidy(const oca_model *m) {
+    g_nmenu = 0;
+    size_t n = oca_model_tidy_candidates(m, ocs_clock_wall_ms(), g_tidy_ids, 24);
+    g_n_tidy = n > 24 ? 24 : (int)n;
+    if (!g_n_tidy) {
+        snprintf(g_tidy_labels[0], sizeof g_tidy_labels[0], "Nothing to tidy up: you have visited every channel this month");
+        g_menu[g_nmenu++] = (menuitem){ g_tidy_labels[0], 0 };
+        return;
+    }
+    snprintf(g_tidy_labels[0], sizeof g_tidy_labels[0], "Leave all %d", g_n_tidy);
+    g_menu[g_nmenu++] = (menuitem){ g_tidy_labels[0], ACT_TIDY_LEAVE_ALL };
+    snprintf(g_tidy_labels[1], sizeof g_tidy_labels[1], "Mute all %d", g_n_tidy);
+    g_menu[g_nmenu++] = (menuitem){ g_tidy_labels[1], ACT_TIDY_MUTE_ALL };
+    for (int i = 0; i < g_n_tidy; i++) {
+        const oca_channel *ch = oca_model_channel((oca_model *)m, g_tidy_ids[i]);
+        time_t t = (time_t)((ch ? ch->last_visit : 0) / 1000);
+        struct tm tv;
+        char day[40] = "";
+        if (ocs_localtime_r(&t, &tv)) strftime(day, sizeof day, "%x", &tv);
+        snprintf(g_tidy_labels[2 + i], sizeof g_tidy_labels[2 + i], "Leave #%.60s (last visited %s)",
+                 ch && ch->name ? ch->name : "channel", day);
+        g_menu[g_nmenu++] = (menuitem){ g_tidy_labels[2 + i], ACT_TIDY0 + i };
     }
 }
 
@@ -4470,6 +4504,7 @@ int main(int argc, char **argv) {
             uint64_t cid = m->channels[focus].channel_id;
             oca_client_backfill(cl, cid);
             if (cid != last_focus_cid) {
+                oca_client_channel_visited(cl, cid, ocs_clock_wall_ms());   /* for tidying up */
                 scroll = 0; msg_sel = -1; last_focus_cid = cid; g_hold_unread = 0;
                 /* A summary is of the conversation it was asked in, and only while
                  * you stay there (as Slack's are). */
@@ -5136,6 +5171,12 @@ int main(int argc, char **argv) {
                 else if (id == ACT_LISTEN) listen_toggle(cl, focus);
                 else if (id == ACT_DMPRIV)
                     oca_client_set_dm_privacy(cl, oca_client_model(cl)->dm_privacy != OCW_DM_PRIVACY_NOBODY);
+                else if (id == ACT_TIDY) {
+                    menu_build_tidy(oca_client_model(cl));
+                    action_menu.sel = action_menu.top = 0;
+                    act_title = "Tidy up channels";
+                    action_open = 1; tk_list_reset_filter(&action_menu);
+                }
                 else if (id == ACT_BLOCKED) {
                     menu_build_blocked(oca_client_model(cl));
                     action_menu.sel = action_menu.top = 0;
@@ -5312,6 +5353,17 @@ int main(int argc, char **argv) {
                     }
                     else if (id == ACT_BLOCK)       { if (act_uid) oca_client_set_block(cl, act_uid, 1); }
                     else if (id == ACT_UNBLOCK)     { if (act_uid) oca_client_set_block(cl, act_uid, 0); }
+                    else if (id == ACT_TIDY_LEAVE_ALL || id == ACT_TIDY_MUTE_ALL) {
+                        for (int k = 0; k < g_n_tidy; k++) {
+                            if (id == ACT_TIDY_MUTE_ALL) oca_client_set_mute(cl, g_tidy_ids[k], 1, 0);
+                            else oca_client_leave_channel(cl, g_tidy_ids[k]);
+                        }
+                        g_n_tidy = 0;
+                    }
+                    else if (id >= ACT_TIDY0 && id <= ACT_TIDY_LAST) {
+                        int k = id - ACT_TIDY0;
+                        if (k < g_n_tidy) oca_client_leave_channel(cl, g_tidy_ids[k]);
+                    }
                     else if (id >= ACT_UNBLOCK0 && id <= ACT_UNBLOCK_LAST) {
                         const oca_model *bm = oca_client_model(cl);
                         int k = id - ACT_UNBLOCK0;

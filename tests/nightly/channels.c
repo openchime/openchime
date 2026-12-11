@@ -1383,6 +1383,78 @@ static void test_preview_holds(void) {
 /* member_cap:
  * - Member lists show up to 500, with role and join date; agents can be added and removed too. (All clients)
  */
+/* tidy_app:
+ * - When joined channels have not been visited for 30 days, a prompt offers to tidy them up, at most once a session. (Desktop)
+ * - Tidy up lists them with their last visit, all ticked, and leaves or mutes the ticked ones. (Desktop)
+ * - Later hides the prompt for 30 days, on every device. (Desktop)
+ */
+static void test_tidy_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info a, b;
+    CHECK(ch_create(&r.alice, "old-news", 1, &a) == 0 && ch_create(&r.alice, "old-quiet", 1, &b) == 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, a.channel_id, NULL) == 0);
+    /* A month and a day on: neither opened since it was joined. */
+    const uint64_t days31 = 31ull * 24 * 3600 * 1000;
+    CHECK(ui_daemon_clock(r.f.d, days31) == 0);
+    r.f.now += days31;
+    /* Signed in; the prompt may stand over the composer the sign-in looks for. */
+    ui_client *c = named_client(&r.f, r.f.now);
+    CHECK(c != NULL);
+    if (c) (void)card_signin(c, r.f.d, "alice", "pw-alice-harness");
+    if (c) {
+        char nm[160];
+        CHECK_SCREEN(c, shows_soon(c, "You have some channels you haven't visited in a while. Ready to clean them up?", 60) &&
+                        ui_tree_has(c, "modal.button.later", NULL, 0));
+        CHECK(ui_check(c, "channels", "tidy_prompt", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.tidy up") == 0 && ui_sync(c) == 0);
+        /* Both listed and ticked, the oldest visit first; old-quiet unticked, Leave. */
+        int fq = -1, fn = -1;
+        for (int i = 0; i < 8; i++) {
+            char id[32];
+            snprintf(id, sizeof id, "form.%d", i);
+            if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
+            if (!strncmp(nm, "#old-news, on", 13)) fn = i;
+            if (!strncmp(nm, "#old-quiet, on", 14)) fq = i;
+        }
+        CHECK_SCREEN(c, fn >= 0 && fq >= 0 && ui_shows(c, "Last visited") && ui_shows(c, "Leave") && ui_shows(c, "Mute"));
+        CHECK(ui_check(c, "channels", "tidy_list", &UI_DEFAULT) == 0);
+        if (fq >= 0) {
+            char id[32];
+            snprintf(id, sizeof id, "form.%d", fq);
+            CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        }
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        char q[200];
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE user_id=%llu AND channel_id IN (%llu,%llu)",
+                 (unsigned long long)r.alice.id, (unsigned long long)a.channel_id, (unsigned long long)b.channel_id);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) ui_sync(c);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE user_id=%llu AND channel_id=%llu",
+                 (unsigned long long)r.alice.id, (unsigned long long)b.channel_id);
+        CHECK(ui_db_int(r.f.d, q) == 1);                  /* old-quiet kept; old-news left */
+        CHECK(!ui_shows(c, "Ready to clean them up?"));   /* not offered again this session */
+    }
+    if (c) CHECK(ui_check(c, "channels", "tidy_app_end", &UI_DEFAULT) == 0);
+    /* bob answers Later: a month's snooze, kept with his settings. */
+    /* Signed in; the prompt may stand over the composer the sign-in looks for. */
+    ui_client *cb = named_client(&r.f, r.f.now);
+    CHECK(cb != NULL);
+    if (cb) (void)card_signin(cb, r.f.d, "bob", "pw-bob-harness");
+    if (cb) {
+        CHECK_SCREEN(cb, shows_soon(cb, "Ready to clean them up?", 60));
+        CHECK(ui_click_id(cb, "modal.button.later") == 0 && ui_sync(cb) == 0);
+        char q[200];
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM client_settings WHERE user_id=%llu AND key='tidy.snooze_until' "
+                              "AND CAST(value AS INTEGER) > %llu", (unsigned long long)r.bob.id,
+                 (unsigned long long)(r.f.now + 29ull * 24 * 3600 * 1000));   /* about a month on */
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) ui_sync(cb);
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        CHECK_SCREEN(cb, !ui_shows(cb, "Ready to clean them up?"));
+    }
+    room_close(&r);
+}
+
 static void test_member_cap(void) {
     flow f;
     static const char *fast[] = { "OPENCHIME_DEV_SEND_RATE=0", "OPENCHIME_MCP=on", NULL };
@@ -1447,5 +1519,6 @@ int run_channels_tests(void) {
     FLOW(member_profiles);
     FLOW(preview_holds);
     FLOW(member_cap);
+    FLOW(tidy_app);
     return failures;
 }

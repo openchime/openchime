@@ -355,6 +355,42 @@ static void emoji_ev(oca_model *m, const char *name, uint64_t aid, const char *a
     free(e.body); free(e.topic);
 }
 
+/* Channels to tidy up: joined channels, not DMs or group DMs, not archived,
+ * that could be left, last visited more than thirty days ago; oldest first. */
+static void tidy_ch(oca_model *m, uint64_t id, uint8_t kind, uint8_t joined, uint8_t may_leave,
+                    uint8_t archived, uint64_t visit) {
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_CHANNEL; e.channel_id = id; e.op = kind; e.status = joined; e.is_public = 1;
+    e.archived = archived; e.visit_known = 1; e.last_visit = visit; e.may_leave = may_leave;
+    e.body = strdup("c");
+    oca_model_apply(m, &e);
+    free(e.body); free(e.topic);
+}
+static void test_tidy_candidates(void) {
+    oca_model m; oca_model_init(&m);
+    const uint64_t day = 24ull * 3600 * 1000, now = 100 * day;
+    tidy_ch(&m, 1, OCW_CHANNEL_KIND,    1, 1, 0, now - 31 * day);   /* yes */
+    tidy_ch(&m, 2, OCW_CHANNEL_KIND,    1, 1, 0, now - 29 * day);   /* visited this month */
+    tidy_ch(&m, 3, OCW_CHANNEL_KIND_DM, 1, 1, 0, now - 90 * day);   /* a DM */
+    tidy_ch(&m, 4, OCW_CHANNEL_KIND,    1, 0, 0, now - 90 * day);   /* in through a group */
+    tidy_ch(&m, 5, OCW_CHANNEL_KIND,    0, 0, 0, 0);                /* not joined */
+    tidy_ch(&m, 6, OCW_CHANNEL_KIND,    1, 1, 1, now - 90 * day);   /* archived */
+    tidy_ch(&m, 7, OCW_CHANNEL_KIND,    1, 1, 0, now - 60 * day);   /* yes, and older */
+    uint64_t ids[8] = { 0 };
+    CHECK(oca_model_tidy_candidates(&m, now, ids, 8) == 2 && ids[0] == 7 && ids[1] == 1);
+    CHECK(oca_model_tidy_candidates(&m, now, NULL, 0) == 2);   /* counted alone */
+    CHECK(m.visits_known == 1);
+    /* A group DM is a DM: left out with the rest. */
+    {
+        oca_ev g; memset(&g, 0, sizeof g);
+        g.type = OCA_EV_CHANNEL; g.channel_id = 8; g.op = OCW_CHANNEL_KIND_DM; g.status = 1; g.visit_known = 1;
+        g.last_visit = now - 90 * day; g.may_leave = 1; g.n_peers = 3; g.peers[0] = 1; g.peers[1] = 2; g.peers[2] = 3;
+        oca_model_apply(&m, &g);
+    }
+    CHECK(oca_model_tidy_candidates(&m, now, NULL, 0) == 2);
+    oca_model_free(&m);
+}
+
 static void test_emoji_aliases(void) {
     oca_model m; oca_model_init(&m);
     oca_ev b; memset(&b, 0, sizeof b); b.type = OCA_EV_EMOJI_BEGIN; oca_model_apply(&m, &b);
@@ -8805,6 +8841,7 @@ int run_client_core_tests(void) {
     test_cert_trust();
     test_out_of_office();
     test_device_client();
+    test_tidy_candidates();
     oc_test_rmtree(g_dir);
     return failures;
 }

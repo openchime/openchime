@@ -532,6 +532,10 @@ typedef struct {
                               (REQ-221) */
     uint8_t  archived;     /* CHANNEL: the channel is archived (REQ-035) */
     uint8_t  e2e;          /* CHANNEL: an encrypted DM (PRIVATE-DM.md) */
+    /* CHANNEL from CHANNEL_LIST (visit_known): when I last opened it, or
+     * joined it, and whether I could leave it (not only through a group). */
+    uint8_t  visit_known, may_leave;
+    uint64_t last_visit;
     uint8_t  ws_mode;      /* WORKSPACE_INFO: OCW_WS_MODE_* (a public demo, AUTH.md §8.12) */
     uint64_t created_at;   /* CHANNEL (from CHANNEL_INFO): when it was created */
     char    *preview;      /* heap; CHANNEL: newest message text (REQ-050 sidebar) */
@@ -661,6 +665,7 @@ enum {
     OCA_CMD_CREATE_CHANNEL,  /* create a public channel: body = name */
     OCA_CMD_JOIN_CHANNEL,    /* join `channel_id` */
     OCA_CMD_LEAVE_CHANNEL,   /* leave `channel_id` */
+    OCA_CMD_CHANNEL_VISITED, /* I opened `channel_id` (CHANNEL_VISITED) */
     OCA_CMD_LIST_CHANNELS,   /* refresh the channel list (discover new channels) */
     OCA_CMD_LIST_USERS,      /* request the tenant roster */
     OCA_CMD_SET_PRESENCE,    /* set own presence: op = OCW_PRESENCE_ONLINE / _AWAY */

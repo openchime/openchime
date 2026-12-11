@@ -45,6 +45,20 @@ int ocd_nl_frame_join_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
     return FRAME_NEXT;
 }
 
+/* CHANNEL_VISITED: stamped by the writer; nothing is answered. */
+int ocd_nl_frame_channel_visited(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_channel_ref cr;
+    if (ocw_decode_channel_visited(&p, &cr) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_CHANNEL_VISITED, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->channel_id = cr.channel_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
 int ocd_nl_frame_channel_add_manager(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen;
@@ -260,6 +274,8 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
             e->preview_author = cr->preview_author;
             e->preview_action = cr->preview_action;
             e->e2e = cr->e2e;
+            e->last_visit = cr->last_visit;
+            e->may_leave = cr->may_leave;
             e->n_peers = cr->n_peers;                     /* REQ-056 */
             for (uint16_t q = 0; q < cr->n_peers; q++) e->peers[q] = cr->peers[q];
         }

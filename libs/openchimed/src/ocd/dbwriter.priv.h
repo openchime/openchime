@@ -275,6 +275,7 @@ ocd_dbres *ocd_dbw_process_invite_channel(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_invite_user(ocd_dbwriter *w, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_join_channel(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_leave_channel(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_channel_visited(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_activity(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_blocks(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j);

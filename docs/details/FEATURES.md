@@ -822,6 +822,11 @@ Each behaviour is marked with where it applies:
 - An unjoined channel's menu offers Join channel. *(Desktop)* — `channels/leaving_and_removing_app`
 - In through a group, Leave becomes "IN THROUGH @group: MUTE INSTEAD". *(Desktop)* — `channels/leaving_and_removing_app`
 - Join a channel from its menu. *(Terminal)* — not tested: the terminal client is not in the nightly yet
+- When joined channels have not been visited for 30 days, a prompt offers to tidy them up, at most once a session. *(Desktop)* — `channels/tidy_app`
+- Tidy up lists them with their last visit, all ticked, and leaves or mutes the ticked ones. *(Desktop)* — `channels/tidy_app`
+- Later hides the prompt for 30 days, on every device. *(Desktop)* — `channels/tidy_app`
+- The daemon keeps when each member last opened each channel, at most once an hour. *(Server)* — `dbwriter` `test_channel_visits`
+- Tidy up channels in the action menu lists them: leave or mute all, or leave one. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its list is `client_core` `test_tidy_candidates`
 
 ### Channel managers
 

@@ -2163,6 +2163,12 @@ static const char MIGRATION_0098[] =
     "DROP TABLE profile_fields;"
     "ALTER TABLE profile_fields_new RENAME TO profile_fields;";
 
+static const char MIGRATION_0099[] =
+    /* When each member last opened each channel (CHANNEL_VISITED), so a client
+     * can offer to tidy up channels not visited in a while; 0 until the first
+     * visit, read as the join time. */
+    "ALTER TABLE channel_members ADD COLUMN last_visit_ms INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2262,6 +2268,7 @@ const ocd_migration ocd_migrations[] = {
     { 96, MIGRATION_0096 },
     { 97, MIGRATION_0097 },
     { 98, MIGRATION_0098 },
+    { 99, MIGRATION_0099 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

@@ -621,6 +621,16 @@ static void channel_op(oca_client *c, int type, uint64_t channel_id) {
 void oca_client_join_channel(oca_client *c, uint64_t channel_id)  { channel_op(c, OCA_CMD_JOIN_CHANNEL, channel_id); }
 void oca_client_leave_channel(oca_client *c, uint64_t channel_id) { channel_op(c, OCA_CMD_LEAVE_CHANNEL, channel_id); }
 
+void oca_client_channel_visited(oca_client *c, uint64_t channel_id, uint64_t now_ms) {
+    if (!c) return;
+    oca_channel *ch = oca_model_channel(&c->model, channel_id);
+    if (!ch || !ch->joined || ch->kind != OCW_CHANNEL_KIND) return;
+    /* The daemon keeps one an hour; asking more often would only be dropped. */
+    if (ch->last_visit && now_ms >= ch->last_visit && now_ms - ch->last_visit < 3600ull * 1000) return;
+    ch->last_visit = now_ms;
+    channel_op(c, OCA_CMD_CHANNEL_VISITED, channel_id);
+}
+
 void oca_client_list_channels(oca_client *c) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_CHANNELS);

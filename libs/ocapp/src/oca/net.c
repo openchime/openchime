@@ -1226,6 +1226,9 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 if (!e) continue;
                 e->channel_id = ents[i].channel_id;
                 e->e2e = ents[i].e2e;
+                e->visit_known = 1;
+                e->last_visit = ents[i].last_visit;
+                e->may_leave = ents[i].may_leave;
                 e->status = ents[i].joined;
                 e->op = ents[i].kind;
                 e->is_public = ents[i].is_public;
@@ -4339,6 +4342,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_create_channel cc = { ocw_slice_str(c->body), c->op };
             if (ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_CHANNEL_VISITED) {
+            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_channel_ref cr = { c->channel_id };
+            if (ocw_encode_channel_visited(&w, OCW_PROTOCOL_VERSION, &cr) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_JOIN_CHANNEL || c->type == OCA_CMD_LEAVE_CHANNEL) {

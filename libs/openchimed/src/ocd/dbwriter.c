@@ -751,6 +751,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_CREATE_CHANNEL) return ocd_dbw_process_create_channel(w->db, j);
     if (j->type == OCD_JOB_JOIN_CHANNEL)   return ocd_dbw_process_join_channel(w->db, j);
     if (j->type == OCD_JOB_LEAVE_CHANNEL)  return ocd_dbw_process_leave_channel(w->db, j);
+    if (j->type == OCD_JOB_CHANNEL_VISITED) return ocd_dbw_process_channel_visited(w->db, j);
     if (j->type == OCD_JOB_INVITE_CHANNEL) return ocd_dbw_process_invite_channel(w->db, j);
     if (j->type == OCD_JOB_AGENT_CREATE)   return ocd_dbw_process_agent_create(w->db, j);
     if (j->type == OCD_JOB_AGENT_REMOVE)   return ocd_dbw_process_agent_remove(w->db, j);

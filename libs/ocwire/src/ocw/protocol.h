@@ -305,8 +305,13 @@
  *
  * 61: SET_PROFILE_FIELD and each PROFILE_FIELDS entry carry `section` (str)
  * after `label`; profile fields may be a date or a person (REQ-240). Fields
- * appended to fixed layouts. */
-#define OCW_PROTOCOL_VERSION 61u
+ * appended to fixed layouts.
+ *
+ * 62: each CHANNEL_LIST entry gains `last_visit` (u64) and `may_leave` (u8),
+ * appended: when the person last opened it (CHANNEL_VISITED, 0x0165), or
+ * joined it, and whether they could leave it, so a client can offer to tidy
+ * up channels not visited in a while. */
+#define OCW_PROTOCOL_VERSION 62u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
@@ -807,6 +812,10 @@ typedef enum {
     /* An image's description, changed by its uploader, and the change told. */
     OCW_MSG_SET_ALT_TEXT            = 0x0163, /* C->S {attachment_id, alt} */
     OCW_MSG_ALT_TEXT                = 0x0164, /* S->C {channel_id, message_id, attachment_id, alt} */
+
+    /* I opened this channel: stamps `last_visit_ms`, at most once an hour a
+     * channel; nothing is answered (protocol 62). */
+    OCW_MSG_CHANNEL_VISITED         = 0x0165, /* C->S, a channel_ref */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1635,7 +1644,11 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                   * its action text, read "<preview_author> <preview>". */
                  uint8_t preview_action;
                  uint16_t n_peers; uint64_t peers[OCW_MAX_GROUP_DM + 1];
-                 uint8_t e2e; } ocw_channel_list_entry;   /* as CHANNEL_INFO's */
+                 uint8_t e2e;   /* as CHANNEL_INFO's */
+                 /* When I last opened it (CHANNEL_VISITED), or joined it when
+                 * never; 0 when not a member. And 0 when I am in only through
+                 * a group, so cannot leave it alone (protocol 62). */
+                 uint64_t last_visit; uint8_t may_leave; } ocw_channel_list_entry;
 typedef struct { uint64_t user_id; } ocw_open_dm;
 /* Incoming-webhook management (REQ-170). CREATE_WEBHOOK asks for a token scoped
  * to a channel; WEBHOOK_INFO returns the id + the raw 32-byte token (shown once,
@@ -2599,6 +2612,7 @@ ocw_result ocw_encode_deactivate_self(ocw_wbuf *w, uint16_t version);
 ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_channel_list *m);
 ocw_result ocw_encode_join_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
 ocw_result ocw_encode_leave_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
+ocw_result ocw_encode_channel_visited(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
 ocw_result ocw_encode_invite_to_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_remove_from_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_open_dm(ocw_wbuf *w, uint16_t version, const ocw_open_dm *m);
@@ -2991,6 +3005,7 @@ ocw_result ocw_decode_list_channels(ocw_rbuf *p);
 ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries, uint16_t cap, uint16_t *out_count);
 ocw_result ocw_decode_join_channel(ocw_rbuf *p, ocw_channel_ref *m);
 ocw_result ocw_decode_leave_channel(ocw_rbuf *p, ocw_channel_ref *m);
+ocw_result ocw_decode_channel_visited(ocw_rbuf *p, ocw_channel_ref *m);
 ocw_result ocw_decode_invite_to_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_remove_from_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_open_dm(ocw_rbuf *p, ocw_open_dm *m);

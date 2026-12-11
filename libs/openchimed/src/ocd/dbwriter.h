@@ -494,7 +494,9 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* SET_ALT_TEXT: attachment_id, alt; its uploader alone. OCD_RES_ALT_TEXT
         * (channel_id, message_id, attachment_id, body = the description,
         * members) or OCD_RES_ALT_TEXT_ERR. Write. */
-       OCD_JOB_SET_ALT_TEXT = 288 };
+       OCD_JOB_SET_ALT_TEXT = 288,
+       /* CHANNEL_VISITED: stamp channel_members.last_visit_ms; no answer. */
+       OCD_JOB_CHANNEL_VISITED = 290 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -1397,6 +1399,8 @@ typedef struct {
     uint64_t groups[OCW_MAX_CHANNEL_GROUPS];   /* the channel's groups (REQ-309) */
     uint16_t n_groups;
     uint8_t  e2e;              /* an encrypted DM (PRIVATE-DM.md) */
+    uint64_t last_visit;       /* last opened, or joined when never; 0 not a member */
+    uint8_t  may_leave;        /* a direct member, not only through a group */
 } ocd_channel_row;
 
 /* One row in a NOTIFY_PREFS result (REQ-130): a channel and its level. */

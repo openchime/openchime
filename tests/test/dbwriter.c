@@ -9577,6 +9577,73 @@ static int has_change(const ocd_dbres *r, uint64_t ch, uint64_t uid, int joined)
 /* Managing groups: owners and admins only; handles follow the rule (what `@`
  * can name, and one namespace with people and the broadcast words, without
  * case); a rename cannot take a group's handle; everything is audited. */
+/* When each member last opened each channel (CHANNEL_VISITED), for tidying up:
+ * the join time until the first visit; a visit within the hour after the last
+ * stamped writes nothing; a person not in the channel stamps nothing; and
+ * someone in only through a group cannot leave it, so the list says so. */
+static const ocd_channel_row *chrow(const ocd_dbres *r, uint64_t ch) {
+    for (size_t i = 0; r && i < r->n_chlist; i++) if (r->chlist[i].channel_id == ch) return &r->chlist[i];
+    return NULL;
+}
+static void visited(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_job *j = ocd_job_new(OCD_JOB_CHANNEL_VISITED, 93);
+    j->user_id = uid; j->channel_id = ch;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+}
+static uint64_t visit_of(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint8_t *may_leave) {
+    ocd_dbres *r = list_channels(w, uid);
+    const ocd_channel_row *row = chrow(r, ch);
+    uint64_t v = row ? row->last_visit : (uint64_t)-1;
+    if (may_leave) *may_leave = row ? row->may_leave : 0xFF;
+    ocd_dbres_free(r);
+    return v;
+}
+
+static void test_channel_visits(void) {
+    const char *path = tdb("channel_visits.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t owner = reg(w, "cv-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "cv-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "cv-carol", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "visits", 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO);
+    uint64_t ch = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, bob, ch));
+    uint8_t ml = 0;
+    /* Never visited: the join time; bob joined himself, so may leave. */
+    CHECK(visit_of(w, bob, ch, &ml) == HELD_MS && ml == 1);
+    move_clock(10 * 60 * 1000);
+    visited(w, bob, ch);
+    CHECK(visit_of(w, bob, ch, NULL) == HELD_MS + 10 * 60 * 1000);
+    move_clock(30 * 60 * 1000);                 /* within the hour: kept as it was */
+    visited(w, bob, ch);
+    CHECK(visit_of(w, bob, ch, NULL) == HELD_MS + 10 * 60 * 1000);
+    move_clock(31 * 60 * 1000);                 /* past it: stamped again */
+    visited(w, bob, ch);
+    CHECK(visit_of(w, bob, ch, NULL) == HELD_MS + 71 * 60 * 1000);
+    /* Not a member: nothing stamped, nothing to leave. */
+    visited(w, carol, ch);
+    CHECK(visit_of(w, carol, ch, &ml) == 0 && ml == 0);
+    CHECK(visit_of(w, owner, ch, NULL) == HELD_MS);   /* bob's visits are his alone */
+    /* In only through a group: listed, not leavable. */
+    r = create_channel(w, owner, "via-group", 0);
+    uint64_t gch = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t gid = grp_create(w, owner, "cvteam");
+    ocd_dbres_free(grp_members(w, owner, gid, 1, &carol, 1));
+    ocd_dbres_free(chan_group(w, owner, gch, gid, 1));
+    CHECK(visit_of(w, carol, gch, &ml) == held_now() && ml == 0);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+    hold_clock(0);
+}
+
 static void test_groups_manage(void) {
     const char *path = tdb("groups.db");
     cleanup_db(path);
@@ -15353,6 +15420,7 @@ int run_dbwriter_tests(void) {
     test_pinned_channels();
     test_groups_membership();
     test_groups_mentions();
+    test_channel_visits();
     test_invite_by_address();
     test_welcome_general();
     test_auth_and_send();

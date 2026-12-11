@@ -2720,3 +2720,17 @@ itself; both checked when the value is set, anything else refused with
 `INVALID_PROFILE_FIELD`. A person removed later keeps the value; the profile
 shows "Former member". *Read* as in §3bs, `PROFILE_FIELDS` carrying the
 section. Every row before this reads `''`.
+
+## 3cl. Migration 0099 — when a member last opened a channel (REQ-031)
+
+```sql
+ALTER TABLE channel_members ADD COLUMN last_visit_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+When this member last opened this channel, `0` until the first time.
+*Written* by `CHANNEL_VISITED` ([PROTOCOL.md](./PROTOCOL.md)), which a client
+sends as its person opens a channel; a visit within an hour of the one stored
+writes nothing, so switching back and forth does not write every time.
+*Read* by `CHANNEL_LIST`, which reports it as `last_visit`, the join time when
+it is `0`, beside `may_leave` (the row's `direct`), so a client can offer to
+tidy up channels not opened for a month. Every row before this reads `0`.

@@ -588,6 +588,30 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
 
 /* List the channels visible to the user: every public channel plus any private
  * channel they belong to, each flagged with whether they are a member. */
+/* CHANNEL_VISITED: the member opened the channel. Stamped at most once an hour
+ * a channel, so switching back and forth writes nothing; not a member, nothing.
+ * Nobody is answered: the stamp is read with the next CHANNEL_LIST. */
+#define OCD_VISIT_COALESCE_MS (60u * 60u * 1000u)
+ocd_dbres *ocd_dbw_process_channel_visited(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_OK;
+    int64_t now = (int64_t)dbw_now_ms();
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE channel_members SET last_visit_ms=?3 WHERE channel_id=?1 AND user_id=?2 "
+            "AND ?3 - last_visit_ms >= ?4;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 3, now);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)OCD_VISIT_COALESCE_MS);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    return r;
+}
+
 ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -662,7 +686,12 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         "  COALESCE((SELECT EXISTS(SELECT 1 FROM actions ac WHERE ac.message_id=x.id) FROM messages x "
         "     WHERE x.channel_id=c.id AND (x.parent_id IS NULL OR x.also_channel=1) AND x.deleted_at_ms IS NULL "
         "     ORDER BY x.id DESC LIMIT 1),0), "
-        "  c.e2e "
+        "  c.e2e, "
+        /* When I last opened it, or joined it when never; and whether I am in
+         * it myself rather than only through a group. */
+        "  COALESCE((SELECT CASE WHEN m.last_visit_ms > 0 THEN m.last_visit_ms ELSE m.joined_at_ms END "
+        "             FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), "
+        "  COALESCE((SELECT m.direct FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0) "
         /* A call's chat is the call's, reached from the call, and in no list
          * of conversations (CALLS.md §1). */
         "FROM channels c WHERE c.call_id IS NULL AND ( "
@@ -706,6 +735,8 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         arr[n].preview_author  = (uint64_t)sqlite3_column_int64(st, 12);
         arr[n].preview_action  = (uint8_t)(sqlite3_column_int(st, 13) != 0);
         arr[n].e2e             = (uint8_t)(sqlite3_column_int(st, 14) != 0);
+        arr[n].last_visit      = (uint64_t)sqlite3_column_int64(st, 15);
+        arr[n].may_leave       = (uint8_t)(sqlite3_column_int(st, 16) != 0);
         /* An encrypted DM's latest body is ciphertext: no preview of it. */
         if (arr[n].e2e) { free(arr[n].preview); arr[n].preview = NULL; arr[n].preview_action = 0; }
         arr[n].n_peers         = 0;

@@ -694,6 +694,28 @@ const char *oca_model_draft_recipients(const oca_model *m) {
     return d ? d->recipients : NULL;
 }
 
+size_t oca_model_tidy_candidates(const oca_model *m, uint64_t now_ms, uint64_t *out, size_t cap) {
+    size_t n = 0;
+    if (!m) return 0;
+    for (size_t i = 0; i < m->n_channels; i++) {
+        const oca_channel *c = &m->channels[i];
+        if (c->kind != OCW_CHANNEL_KIND || !c->joined || c->archived || c->call_id || !c->may_leave) continue;
+        if (!c->last_visit || now_ms < c->last_visit || now_ms - c->last_visit <= OCA_TIDY_AGE_MS) continue;
+        if (n < cap && out) {   /* oldest visit first: an insertion into what is kept */
+            size_t at = n;
+            while (at > 0) {
+                const oca_channel *p = oca_model_channel((oca_model *)m, out[at - 1]);
+                if (!p || p->last_visit <= c->last_visit) break;
+                out[at] = out[at - 1];
+                at--;
+            }
+            out[at] = c->channel_id;
+        }
+        n++;
+    }
+    return n;
+}
+
 const char *oca_model_setting(const oca_model *m, const char *key) {
     if (!key) return NULL;
     for (size_t i = 0; i < m->n_settings; i++)
@@ -2547,6 +2569,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->n_peers = e->n_peers > 9 ? 9 : e->n_peers;
             for (uint16_t k = 0; k < c->n_peers; k++) c->peers[k] = e->peers[k];
             if (e->server_time) c->last_message_at = e->server_time;
+            if (e->visit_known) { c->last_visit = e->last_visit; c->may_leave = e->may_leave; m->visits_known = 1; }
             if (e->count) {
                 c->srv_unread = e->count;
                 /* Before any backfill the server's count is all we know, so let

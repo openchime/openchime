@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 61** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 62** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 62 appended `last_visit` (u64) and `may_leave` (u8) to each `CHANNEL_LIST`
+> entry, and added `CHANNEL_VISITED` (REQ-031). Version
 > 61 appended `section` (str) to `SET_PROFILE_FIELD` and to each field in
 > `PROFILE_FIELDS`, after `label`, and added the `date` and `person` kinds
 > (REQ-240). Version
@@ -980,6 +982,16 @@ sidebar should say. `CHANNEL_INFO` therefore carries `topic` and `archived`.
 Op `6` is the exception: it sends **`CHANNEL_DESCRIPTION`** (§5.4), not
 `CHANNEL_INFO`, to the actor and every other member — the description does not
 ride the channel-state frame, so a sidebar has nothing to redraw.
+
+Each entry ends with **`last_visit`** (u64, ms): when I last opened the
+channel, as `CHANNEL_VISITED` stamped it, or when I joined it if never; 0 when
+I am not a member. Then **`may_leave`** (u8): 1 when I could leave it, 0 when
+I am not a member or am in only through a group. A client offers to tidy up
+joined channels not opened for 30 days from these two.
+
+**`CHANNEL_VISITED` (client → server), msg_type `0x0165`** — `channel_id`
+(u64): I opened this channel. The daemon stores the time for a member, at most
+once an hour a channel, and answers nothing; for anyone else it does nothing.
 
 `CHANNEL_LIST` entries also carry a **`preview`** (the newest top-level message,
 truncated to 120 bytes, tombstones skipped) and its **`preview_author`**. A client
@@ -4569,6 +4581,7 @@ message type takes a value this table does not hold.
 | `0x0162` | `SEARCH_EXCLUDED` | S → C | to my connections: what I leave out of search, on change and with `LIST_NOTIFY_PREFS` |
 | `0x0163` | `SET_ALT_TEXT` | C → S | an image's description, changed by its uploader (§5.14g) |
 | `0x0164` | `ALT_TEXT` | S → C | an image's description as it now is, to the message's readers (§5.14g) |
+| `0x0165` | `CHANNEL_VISITED` | C → S | I opened this channel: its last visit, for tidying up |
 
 ## 10. Connection state machine
 

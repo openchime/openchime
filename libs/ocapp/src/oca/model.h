@@ -258,6 +258,10 @@ typedef struct {
     uint64_t last_message_at;
     uint32_t srv_unread;
     uint8_t  joined;
+    /* When I last opened it, or joined it when never (CHANNEL_LIST); 0 not
+     * known. may_leave: 0 when I am in only through a group. */
+    uint64_t last_visit;
+    uint8_t  may_leave;
     uint8_t  history_requested; /* a backfill has been asked for (once per open) */
     uint8_t  kind;             /* OCW_CHANNEL_KIND / _DM */
     uint8_t  is_public;        /* 1 public, 0 private/DM (REQ-031) */
@@ -875,6 +879,7 @@ typedef struct {
     oca_setting *settings;
     size_t    n_settings, cap_settings;
     uint8_t   settings_synced;        /* a whole snapshot has arrived at least once */
+    uint8_t   visits_known;           /* a CHANNEL_LIST has said when channels were last visited */
     uint16_t  settings_due;           /* the entries of the snapshot still to come */
 
     /* Storage report (REQ-214). Owner/admin only, so it stays zeroed for a
@@ -1372,6 +1377,14 @@ void oca_model_close_sessions(oca_model *m);
 /* A synced setting's value by key, or NULL if the bucket has no such key. Valid
  * until the next CLIENT_SETTINGS frame folds in. */
 const char *oca_model_setting(const oca_model *m, const char *key);
+
+/* Channels to offer to tidy up: joined channels (no DM or group DM), not
+ * archived, that I could leave, last opened more than OCA_TIDY_AGE_MS before
+ * `now_ms`; their ids into `out`, oldest visit first. How many there are. */
+#define OCA_TIDY_AGE_MS    (30ull * 24 * 3600 * 1000)
+#define OCA_TIDY_SNOOZE_MS (30ull * 24 * 3600 * 1000)
+#define OCA_TIDY_SNOOZE_KEY "tidy.snooze_until"
+size_t oca_model_tidy_candidates(const oca_model *m, uint64_t now_ms, uint64_t *out, size_t cap);
 /* The draft for a conversation, or NULL. `thread_root` is 0 for the channel. */
 const char *oca_model_draft(const oca_model *m, uint64_t channel_id, uint64_t thread_root);
 /* Does this channel hold any draft? (the sidebar marker) */

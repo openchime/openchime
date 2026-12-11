@@ -1229,6 +1229,8 @@ ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_chan
             for (uint16_t k = 0; k < np; k++) ocw_w_u64(w, m->entries[i].peers[k]);
         }
         ocw_w_u8(w, m->entries[i].e2e);
+        ocw_w_u64(w, m->entries[i].last_visit);
+        ocw_w_u8(w, m->entries[i].may_leave);
     }
     return frame_end(w, off);
 }
@@ -3419,6 +3421,12 @@ ocw_result ocw_encode_leave_channel(ocw_wbuf *w, uint16_t version, const ocw_cha
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_channel_visited(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CHANNEL_VISITED);
+    ocw_w_u64(w, m->channel_id);
+    return frame_end(w, off);
+}
+
 ocw_result ocw_encode_invite_to_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m) {
     size_t off = frame_begin(w, version, OCW_MSG_INVITE_TO_CHANNEL);
     ocw_w_u64(w, m->channel_id);
@@ -4431,8 +4439,12 @@ ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries,
         uint64_t peers[OCW_MAX_GROUP_DM + 1];
         for (uint16_t k = 0; k < np; k++) peers[k] = ocw_r_u64(p);
         uint8_t e2e = ocw_r_u8(p);
+        uint64_t visit = ocw_r_u64(p);
+        uint8_t may_leave = ocw_r_u8(p);
         if (i < cap) {
             entries[i].e2e = e2e;
+            entries[i].last_visit = visit;
+            entries[i].may_leave = may_leave;
             entries[i].n_peers = np;
             for (uint16_t k = 0; k < np; k++) entries[i].peers[k] = peers[k];
             entries[i].channel_id = id;
@@ -4971,6 +4983,11 @@ ocw_result ocw_decode_join_channel(ocw_rbuf *p, ocw_channel_ref *m) {
 }
 
 ocw_result ocw_decode_leave_channel(ocw_rbuf *p, ocw_channel_ref *m) {
+    m->channel_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_channel_visited(ocw_rbuf *p, ocw_channel_ref *m) {
     m->channel_id = ocw_r_u64(p);
     return r_done(p);
 }
