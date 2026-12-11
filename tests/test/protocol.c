@@ -1260,11 +1260,18 @@ static void test_reaction_frames(void) {
 
 static void test_channel_frames(void) {
     {
-        ocw_create_channel in = { ocw_slice_str("engineering"), 0 };
+        ocw_create_channel in = { ocw_slice_str("engineering"), 0, ocw_slice_str("Builds and releases"), ocw_slice_str("Where we ship from.") };
         ROUNDTRIP(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CREATE_CHANNEL, h, p);
         ocw_create_channel out;
         CHECK(ocw_decode_create_channel(&p, &out) == OCW_OK);
         CHECK(slice_eq_str(out.name, "engineering") && out.is_public == 0);
+        CHECK(slice_eq_str(out.topic, "Builds and releases") && slice_eq_str(out.description, "Where we ship from."));
+    }
+    {   /* without them: both empty (63) */
+        ocw_create_channel in = { ocw_slice_str("ops"), 1, {0}, {0} };
+        ROUNDTRIP(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CREATE_CHANNEL, h, p);
+        ocw_create_channel out;
+        CHECK(ocw_decode_create_channel(&p, &out) == OCW_OK && out.topic.len == 0 && out.description.len == 0);
     }
     {
         ocw_channel_info in = { .channel_id = 5, .kind = OCW_CHANNEL_KIND,
@@ -1750,6 +1757,7 @@ static void test_clock_advance_frames(void) {
     }
     CHECK(OCW_PROTOCOL_VERSION >= 61);   /* profile fields' sections since 61 */
     CHECK(OCW_PROTOCOL_VERSION >= 62);
+    CHECK(OCW_PROTOCOL_VERSION >= 63);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

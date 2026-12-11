@@ -798,7 +798,8 @@ Each behaviour is marked with where it applies:
 - A new channel's name must be non-empty, within the length limit, and not taken ignoring case. *(All clients)* — `channels/creating_channels`
 - Channel names are up to 64 bytes; an empty name does nothing. *(All clients)* — `channels/creating_channels`, `channels/creating_channels_app`
 - A taken name says "a channel of that name already exists"; an invalid one "that is not a valid channel name". *(All clients)* — `channels/creating_channels_app`
-- Create a channel asks a lower-case name with no spaces, and Public or Private. *(Desktop)* — `channels/creating_channels_app`
+- Create a channel asks a lower-case name with no spaces, Public or Private, and an optional topic and description. *(Desktop)* — `channels/creating_channels_app`
+- A channel just made opens with Add people showing, with Skip; text typed in a dialog never reaches what is behind it. *(Desktop)* — `channels/creating_channels_app`
 - A new public channel is announced "@who created #name." in the channel OPENCHIME_NOTICE_CHANNEL_CREATED names. *(Operator)* — `channels/creating_channels`
 
 ### Channel list

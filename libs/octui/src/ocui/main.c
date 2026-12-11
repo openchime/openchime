@@ -4313,7 +4313,9 @@ int main(int argc, char **argv) {
     enum { PROMPT_NONE = 0, PROMPT_NEWCHAN, PROMPT_SEARCH, PROMPT_NICK, PROMPT_UPLOAD,
            PROMPT_DND, PROMPT_WEBHOOK, PROMPT_INVITE, PROMPT_DATE, PROMPT_MOVE, PROMPT_REMIND, PROMPT_PFVALUE, PROMPT_OOO,
            PROMPT_TODO_MARK, PROMPT_TODO_ADD, PROMPT_TODO_RENAME, PROMPT_AGENT_NAME, PROMPT_AGENT_TOKEN,
-           PROMPT_CONN_CODE };
+           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC };
+    /* A new channel's name, kept while its topic is asked for. */
+    static char newchan_name[OCW_MAX_CHANNEL_NAME + 1];
     /* A move into a private channel (REQ-053): y/N, naming who will no longer
      * see it, before it is sent. */
     uint64_t move_ask_mid = 0, move_ask_to = 0;
@@ -4921,7 +4923,12 @@ int main(int argc, char **argv) {
                 const char *v = tk_input_value(&prompt_input);
                 int k = prompt_kind;
                 prompt_kind = PROMPT_NONE;
-                if      (k == PROMPT_NEWCHAN && *v) oca_client_create_channel(cl, v);
+                if      (k == PROMPT_NEWCHAN && *v) {   /* then its topic, which may be left empty */
+                    snprintf(newchan_name, sizeof newchan_name, "%s", v);
+                    prompt_kind = PROMPT_NEWCHAN_TOPIC; prompt_title = "Topic (optional; Enter for none)";
+                    tk_input_init(&prompt_input, 0, "");
+                }
+                else if (k == PROMPT_NEWCHAN_TOPIC) oca_client_create_channel_with(cl, newchan_name, 1, v, "");
                 else if (k == PROMPT_SEARCH  && *v) oca_client_search(cl, v, g_search_sort);
                 else if (k == PROMPT_NICK    && *v) oca_client_set_display_name(cl, v);
                 else if (k == PROMPT_WEBHOOK && *v) oca_client_create_webhook(cl, act_cid, v);

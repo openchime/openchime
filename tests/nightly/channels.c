@@ -718,10 +718,18 @@ static void test_default_channels(void) {
 
 /* ==== The app ======================================================================== */
 
+/* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
+static long long db_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
+    long long n = ui_db_int(d, sql);
+    for (int k = 0; k < 100 && n != want; k++) { ui_sync(c); ui_clock_advance(c, 1); n = ui_db_int(d, sql); }
+    return n;
+}
+
 /* creating_channels_app:
- * - Create a channel asks a lower-case name with no spaces, and Public or Private. (Desktop)
+ * - Create a channel asks a lower-case name with no spaces, Public or Private, and an optional topic and description. (Desktop)
  * - Channel names are up to 64 bytes; an empty name does nothing. (All clients)
  * - A taken name says "a channel of that name already exists"; an invalid one "that is not a valid channel name". (All clients)
+ * - A channel just made opens with Add people showing, with Skip; text typed in a dialog never reaches what is behind it. (Desktop)
  */
 static void test_creating_channels_app(void) {
     room r;
@@ -749,6 +757,37 @@ static void test_creating_channels_app(void) {
               ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "that is not a valid channel name", 20));
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels") == n);
+        /* With its topic and description; then, as Slack does, it opens adding people. */
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "launch-day") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Topic") && ui_shows(c, "Description"));
+        /* Visibility, a choice, takes no text: what is typed there goes nowhere. */
+        CHECK(ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "stray") == 0 && ui_key(c, "Tab", 0, 0) == 0 &&
+              ui_text(c, "Ship on Friday") == 0 && ui_key(c, "Tab", 0, 0) == 0 &&
+              ui_text(c, "Everything about the launch.") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_shows(c, "stray"));
+        CHECK(ui_check(c, "channels", "create_dialog_details", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='launch-day' AND topic='Ship on Friday' "
+                                  "AND description='Everything about the launch.'", 1) == 1);
+        {
+            char nm[200];
+            for (int k = 0; k < 40 && !ui_tree_has(c, "members.add.cancel", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+            CHECK_SCREEN(c, ui_tree_has(c, "members.add.people", NULL, 0) && ui_tree_has(c, "members.add.cancel", nm, sizeof nm) && !strcmp(nm, "Skip"));
+            CHECK(ui_check(c, "channels", "create_add_people", &UI_DEFAULT) == 0);
+            CHECK(ui_text(c, "bob") == 0 && ui_sync(c) == 0);
+            CHECK(ui_click_id(c, "members.add.match.0") == 0 && ui_click_id(c, "members.add.commit") == 0 && ui_sync(c) == 0);
+            CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channel_members m JOIN channels c ON c.id=m.channel_id "
+                                         "WHERE c.name='launch-day'", 2) == 2);   /* carol, and bob added */
+            CHECK_SCREEN(c, shows_soon(c, "bob", 20));
+        }
+        /* Skipped: nobody added, and the pane as it always is. */
+        CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "quiet-corner") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "members.add.cancel", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_click_id(c, "members.add.cancel") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "members.add.people", NULL, 0));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM channel_members m JOIN channels c ON c.id=m.channel_id WHERE c.name='quiet-corner'") == 1);
     }
     if (c) CHECK(ui_check(c, "channels", "creating_channels_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

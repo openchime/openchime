@@ -1133,7 +1133,7 @@ static void test_reconnecting(void) {
             char nm[32];
             snprintf(nm, sizeof nm, "many-%03d", i);
             ocw_wbuf wb; ocw_wbuf_init(&wb, buf, sizeof buf);
-            ocw_create_channel cc = { ocw_slice_str(nm), 1 };
+            ocw_create_channel cc = { ocw_slice_str(nm), 1, {0}, {0} };
             ocw_header h; ocw_rbuf pp;
             if (ocw_encode_create_channel(&wb, w.version, &cc) == OCW_OK && ui_wire_send(&w, buf, wb.len) == 0 &&
                 ui_wire_until(&w, OCW_MSG_CHANNEL_INFO, fr, sizeof fr, &h, &pp) == OCW_MSG_CHANNEL_INFO) made++;

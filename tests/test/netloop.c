@@ -804,7 +804,7 @@ static void test_channel_managers_vertical(void) {
     uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
 
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cch = { ocw_slice_str("mgr-room"), 1 };
+    ocw_create_channel cch = { ocw_slice_str("mgr-room"), 1, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
@@ -861,7 +861,7 @@ static void test_channels_vertical(void) {
 
     /* alice creates a private channel and auto-joins. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cch = { ocw_slice_str("war-room"), 0 };
+    ocw_create_channel cch = { ocw_slice_str("war-room"), 0, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
@@ -1109,7 +1109,7 @@ static void test_thread_meta_vertical(void) {
 
     /* Alice's private channel, with Bob and Carol in it. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cch = { ocw_slice_str("repliers-room"), 0 };
+    ocw_create_channel cch = { ocw_slice_str("repliers-room"), 0, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
     ocw_channel_info info; CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
@@ -2387,7 +2387,7 @@ static void test_read_aloud_vertical(void) {
     uint8_t buf[256];
     ocw_wbuf w;
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cc = { ocw_slice_str("whisper"), 0 };
+    ocw_create_channel cc = { ocw_slice_str("whisper"), 0, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     ocw_header hdr;
@@ -2613,7 +2613,7 @@ static void test_voice_input_vertical(void) {
         uint8_t buf[256];
         ocw_wbuf w;
         ocw_wbuf_init(&w, buf, sizeof buf);
-        ocw_create_channel cc = { ocw_slice_str("hushed"), 0 };
+        ocw_create_channel cc = { ocw_slice_str("hushed"), 0, {0}, {0} };
         CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
         ocw_header hdr;
@@ -2630,7 +2630,7 @@ static void test_voice_input_vertical(void) {
         uint8_t buf[256];
         ocw_wbuf w;
         ocw_wbuf_init(&w, buf, sizeof buf);
-        ocw_create_channel cc = { ocw_slice_str("stilled"), 1 };
+        ocw_create_channel cc = { ocw_slice_str("stilled"), 1, {0}, {0} };
         CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
         ocw_header hdr;
@@ -2969,7 +2969,7 @@ static void test_move_message_live(void) {
     uint8_t buf[256]; ocw_wbuf w; ocw_header h; ocw_rbuf p;
 
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cch = { ocw_slice_str("move-room"), 0 };
+    ocw_create_channel cch = { ocw_slice_str("move-room"), 0, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &h, &p) == 0);
     ocw_channel_info info; CHECK(ocw_decode_channel_info(&p, &info) == OCW_OK);
@@ -5809,7 +5809,7 @@ static void test_mcp_wire(void) {
     CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cch = { ocw_slice_str("mcp-secret"), 0 };
+    ocw_create_channel cch = { ocw_slice_str("mcp-secret"), 0, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cch) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
     static ocw_channel_info info;
@@ -6756,7 +6756,7 @@ static void test_restore_wire(void) {
     uint64_t room = 0;
     {
         uint8_t cb[128]; ocw_wbuf cw; ocw_wbuf_init(&cw, cb, sizeof cb);
-        ocw_create_channel cc = { ocw_slice_str("undo-room"), 1 };
+        ocw_create_channel cc = { ocw_slice_str("undo-room"), 1, {0}, {0} };
         CHECK(ocw_encode_create_channel(&cw, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, cb, cw.len) == 0);
         ocw_channel_info ci;
         CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &ci) == OCW_OK);
@@ -7143,7 +7143,7 @@ static void test_call_message(void) {
 
     /* A conversation alice cannot read is no place to start one from. */
     uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cc = { ocw_slice_str("carolsvault"), 0 };
+    ocw_create_channel cc = { ocw_slice_str("carolsvault"), 0, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&c, buf, w.len) == 0);
     ocw_channel_info ci;
     CHECK(read_type(&c, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &ci) == OCW_OK);
@@ -9828,7 +9828,7 @@ static void test_groups_unasked(void) {
     CHECK(read_type(&a, OCW_MSG_GROUPS_END, &hdr, &p) == 0);      /* never asked for */
 
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cc = { ocw_slice_str("nogroups"), 1 };
+    ocw_create_channel cc = { ocw_slice_str("nogroups"), 1, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_CHANNEL_INFO);
     ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
@@ -9886,7 +9886,7 @@ static void test_groups_vertical(void) {
     CHECK(read_group_info(&b, "wirecrew", &nm) == g && nm == 1);
 
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel cc = { ocw_slice_str("crewroom"), 0 };
+    ocw_create_channel cc = { ocw_slice_str("crewroom"), 0, {0}, {0} };
     CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
     ocw_channel_info ci; CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);

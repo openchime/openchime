@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 62** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 63** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 63 appended `topic` and `description` to `CREATE_CHANNEL`, so a channel is
+> made with them (REQ-396, §5.7). Version
 > 62 appended `last_visit` (u64) and `may_leave` (u8) to each `CHANNEL_LIST`
 > entry, and added `CHANNEL_VISITED` (REQ-031). Version
 > 61 appended `section` (str) to `SET_PROFILE_FIELD` and to each field in
@@ -870,6 +872,8 @@ auto-joins; replies `CHANNEL_INFO`.
 |-------------|------|----------------------------------------------------------|
 | `name`      | str  | 1..64 bytes (`INVALID_CHANNEL` otherwise).               |
 | `is_public` | u8   | `1` public, `0` private.                                 |
+| `topic`     | str  | As of 63: at most 250 bytes, empty for none (`INVALID_CHANNEL` past it, and no channel is made). |
+| `description` | str | As of 63: at most 1,000 bytes, empty for none (the same). |
 
 **`LIST_CHANNELS` (client → server), msg_type `0x0052`** — empty payload;
 replies **`CHANNEL_LIST` (server → client), msg_type `0x0053`** with every

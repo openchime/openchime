@@ -715,6 +715,8 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         acc_push(items, &n, OCG_ACC_COMPOSER, "members.add.people", nm, ocg_composer_tgt_box(), OCG_ATOK(OCG_AT_GRPTO, 0));
         acc_push(items, &n, OCG_ACC_BUTTON, "members.add.commit",
                  ocg_composer_n_tgt_chip() ? "Add" : "Add, nobody chosen yet", ocg_composer_mem_pick_add(), OCG_ATOK(OCG_AT_GRPADD, 0));
+        acc_push(items, &n, OCG_ACC_BUTTON, "members.add.cancel", ocg_members_add_skips() ? "Skip" : "Cancel",
+                 ocg_composer_mem_pick_cancel(), 0);
         g_acc_layer = 1;
         for (int i = 0; i < ocg_composer_n_tgt() && n < OCG_ACC_MAX; i++) {
             char aid[OCG_ACC_AID_MAX];

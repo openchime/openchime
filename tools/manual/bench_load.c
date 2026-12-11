@@ -162,7 +162,7 @@ static void *run_worker(void *arg) {
          * round-trip is pure per-connection latency with no fan-out. */
         char cname[32]; snprintf(cname, sizeof cname, "bench-%d", W->idx);
         ocw_wbuf_init(&w, b, sizeof b);
-        ocw_create_channel cc = { ocw_slice_str(cname), 0 };
+        ocw_create_channel cc = { ocw_slice_str(cname), 0, {0}, {0} };
         if (ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) != OCW_OK ||
             write_all(&c.conn, b, w.len) != 0) {
             fprintf(stderr, "bench_load: sender %d: CREATE_CHANNEL not sent\n", W->idx);

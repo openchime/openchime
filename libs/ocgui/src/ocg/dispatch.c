@@ -445,12 +445,17 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (ocg_ui_pc_open()) ocg_composer_poll_compose_close_now();
         break;
     case 1: {   /* the wire has always carried is_public; now so does the UI. */
-        ocg_text_field f[2] = {
+        ocg_text_field f[4] = {
             { OCG_FF_TEXT,   "Channel name", "Lower-case, no spaces. Names are unique.", "" },
             { OCG_FF_CHOICE, "Visibility",   "Public|Private",                            "0" },
+            { OCG_FF_TEXT,   "Topic",        "Optional. One line in the channel's header.", "" },
+            { OCG_FF_MULTILINE, "Description", "Optional. What the channel is for, on its About tab.", "" },
         };
-        if (ocg_modal_form_dialog(hwnd, "Create a channel", f, 2) && f[0].value[0])
-            oca_client_create_channel_ex(ocg_ui_client(), f[0].value, atoi(f[1].value) == 0);
+        if (ocg_modal_form_dialog(hwnd, "Create a channel", f, 4) && f[0].value[0]) {
+            /* Then, as Slack does, it opens with Add people (ocg_members_created_tick). */
+            oca_client_create_channel_with(ocg_ui_client(), f[0].value, atoi(f[1].value) == 0, f[2].value, f[3].value);
+            ocg_members_await_created(f[0].value);
+        }
         break; }
     case OCG_CERT_CMD_COPY: ocg_workspaces_cert_q_copy(hwnd); break;
     case OCG_CERT_CMD_VIEW: ocg_workspaces_cert_q_view(hwnd); break;

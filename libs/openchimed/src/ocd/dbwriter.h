@@ -986,6 +986,9 @@ typedef struct ocd_job {
     uint64_t       owh_id, owh_delivery;
     /* ATTACH_CREATE, SET_ALT_TEXT: an image's description (heap; "" for none). */
     char          *alt;
+
+    /* CREATE_CHANNEL: the topic and description it is made with (heap; "" for none). */
+    char          *ch_topic, *ch_descr;
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md

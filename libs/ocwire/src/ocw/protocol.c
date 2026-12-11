@@ -1040,6 +1040,8 @@ ocw_result ocw_encode_create_channel(ocw_wbuf *w, uint16_t version, const ocw_cr
     size_t off = frame_begin(w, version, OCW_MSG_CREATE_CHANNEL);
     ocw_w_str(w, m->name);
     ocw_w_u8(w, m->is_public);
+    ocw_w_str(w, m->topic);
+    ocw_w_str(w, m->description);
     return frame_end(w, off);
 }
 
@@ -4324,6 +4326,8 @@ ocw_result ocw_decode_thread_meta(ocw_rbuf *p, ocw_thread_meta *m) {
 ocw_result ocw_decode_create_channel(ocw_rbuf *p, ocw_create_channel *m) {
     m->name = ocw_r_str(p);
     m->is_public = ocw_r_u8(p);
+    m->topic = ocw_r_str(p);
+    m->description = ocw_r_str(p);
     return r_done(p);
 }
 

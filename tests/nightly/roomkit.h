@@ -84,7 +84,7 @@ static inline int synced(person *p) {
 
 static inline int ch_create(person *p, const char *name, int pub, ocw_channel_info *info) {
     uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_create_channel c = { ocw_slice_str(name), (uint8_t)pub };
+    ocw_create_channel c = { ocw_slice_str(name), (uint8_t)pub, {0}, {0} };
     if (ocw_encode_create_channel(&w, p->w.version, &c) != OCW_OK) return -1;
     return ask(p, buf, w.len, OCW_MSG_CHANNEL_INFO, 0, info);
 }

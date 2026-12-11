@@ -310,8 +310,11 @@
  * 62: each CHANNEL_LIST entry gains `last_visit` (u64) and `may_leave` (u8),
  * appended: when the person last opened it (CHANNEL_VISITED, 0x0165), or
  * joined it, and whether they could leave it, so a client can offer to tidy
- * up channels not visited in a while. */
-#define OCW_PROTOCOL_VERSION 62u
+ * up channels not visited in a while.
+ *
+ * 63: CREATE_CHANNEL appends `topic` and `description`, each "" for none, so
+ * a channel is made with them. */
+#define OCW_PROTOCOL_VERSION 63u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
@@ -1574,7 +1577,9 @@ typedef struct {
     uint64_t message_id; uint32_t reply_count; uint64_t last_reply_at;
     uint8_t  n_repliers; uint64_t repliers[OCW_THREAD_REPLIERS_MAX];
 } ocw_thread_meta;
-typedef struct { ocw_slice name; uint8_t is_public; } ocw_create_channel;
+/* `topic` and `description` as of protocol 63: "" for none (OCW_MAX_TOPIC,
+ * OCW_MAX_DESCRIPTION). */
+typedef struct { ocw_slice name; uint8_t is_public; ocw_slice topic, description; } ocw_create_channel;
 typedef struct { uint64_t channel_id; uint8_t op; ocw_slice value; } ocw_update_channel;
 
 /* Saved items (REQ-231) — private, so SAVED_UPDATED goes to the actor only.

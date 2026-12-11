@@ -4339,8 +4339,9 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_CREATE_CHANNEL && c->body) {
-            uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_create_channel cc = { ocw_slice_str(c->body), c->op };
+            uint8_t buf[128 + OCW_MAX_CHANNEL_NAME + OCW_MAX_TOPIC + OCW_MAX_DESCRIPTION]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_create_channel cc = { ocw_slice_str(c->body), c->op, ocw_slice_str(c->body2 ? c->body2 : ""),
+                                      ocw_slice_str(c->body3 ? c->body3 : "") };
             if (ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }

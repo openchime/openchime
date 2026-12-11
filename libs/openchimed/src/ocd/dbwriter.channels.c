@@ -537,6 +537,12 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
     if (nlen == 0 || nlen > OCW_MAX_CHANNEL_NAME) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
     }
+    /* Its topic and description, made with it, held to the bounds setting
+     * them later is (UPDATE_CHANNEL). */
+    size_t tlen = j->ch_topic ? strlen(j->ch_topic) : 0, dlen = j->ch_descr ? strlen(j->ch_descr) : 0;
+    if (tlen > OCW_MAX_TOPIC || dlen > OCW_MAX_DESCRIPTION) {
+        r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
+    }
 
     /* Names are unique case-insensitively (migration 0020). Check first so the
      * caller gets a specific "that name is taken" rather than a generic internal
@@ -552,12 +558,15 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
     }
 
     sqlite3_prepare_v2(db,
-        "INSERT INTO channels(kind,name,is_public,created_at_ms,created_by) VALUES('channel',?,?,?,?);",
+        "INSERT INTO channels(kind,name,is_public,created_at_ms,created_by,topic,description) "
+        "VALUES('channel',?,?,?,?,?,?);",
         -1, &st, NULL);
     sqlite3_bind_text(st, 1, j->ch_name, (int)nlen, SQLITE_STATIC);
     sqlite3_bind_int64(st, 2, j->ch_is_public ? 1 : 0);
     sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
     sqlite3_bind_int64(st, 4, (sqlite3_int64)j->user_id);
+    if (tlen) sqlite3_bind_text(st, 5, j->ch_topic, (int)tlen, SQLITE_STATIC); else sqlite3_bind_null(st, 5);   /* none, as a cleared one is */
+    if (dlen) sqlite3_bind_text(st, 6, j->ch_descr, (int)dlen, SQLITE_STATIC); else sqlite3_bind_null(st, 6);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) {

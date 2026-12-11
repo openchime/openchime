@@ -94,6 +94,12 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role);
  * Remove someone all come here, the last without the picker -- a person's
  * Remove is on their row. */
 void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding);
+/* A channel asked to be made under `name`: once it arrives, it opens with Add
+ * people showing, whose Cancel reads Skip (as Slack does). */
+void ocg_members_await_created(const char *name);
+void ocg_members_created_tick(ocg_window *hwnd);
+/* Whether Add people's Cancel reads Skip: opened for a channel just made. */
+int ocg_members_add_skips(void);
 /* The people directory (REQ-289).
  *
  * Slack's shape: a full pane with a search ocg_field and a row per person — avatar,

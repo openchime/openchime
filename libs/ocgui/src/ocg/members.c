@@ -234,7 +234,48 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role) {
     g_await_invite = 1;
 }
 
+/* A channel just asked for: its name, the client asked, any channel of that
+ * name already there (not it), and when, so a refusal is not waited on forever. */
+static char        g_created_name[OCW_MAX_CHANNEL_NAME + 1];
+static oca_client *g_created_cl;
+static uint64_t    g_created_old, g_created_at, g_created_cid;
+
+static const oca_channel *created_find(const oca_model *m) {
+    for (size_t i = 0; m && i < m->n_channels; i++) {
+        const oca_channel *c = &m->channels[i];
+        if (c->kind == OCW_CHANNEL_KIND && c->joined && c->channel_id != g_created_old &&
+            !SDL_strcasecmp(c->name, g_created_name)) return c;
+    }
+    return NULL;
+}
+
+void ocg_members_await_created(const char *name) {
+    snprintf(g_created_name, sizeof g_created_name, "%s", name ? name : "");
+    g_created_cl = ocg_ui_client();
+    g_created_at = ocg_ui_now_ms();
+    g_created_old = 0;
+    const oca_channel *c = created_find(ocg_ui_model());
+    if (c) g_created_old = c->channel_id;
+}
+
+void ocg_members_created_tick(ocg_window *hwnd) {
+    if (!g_created_name[0]) return;
+    if (g_created_cl != ocg_ui_client() || ocg_ui_now_ms() - g_created_at > 30000) { g_created_name[0] = '\0'; return; }
+    if (ocg_ui_modal_open()) return;
+    const oca_channel *c = created_find(ocg_ui_model());
+    if (!c) return;
+    g_created_name[0] = '\0';
+    g_created_cid = c->channel_id;
+    ocg_members_open(hwnd, g_created_cid, 1);
+    ocg_composer_tgt_quiet_set(1);   /* Add and Skip in sight until someone is asked for */
+}
+
+int ocg_members_add_skips(void) {
+    return g_created_cid && ocg_composer_mem_mode() == OCG_MEM_ADDING && ocg_composer_mem_mode_cid() == g_created_cid;
+}
+
 void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding) {
+    ocg_composer_tgt_quiet_set(0);
     if (cid != ocg_ui_sel()) ocg_ui_select_channel(cid);
     if (!ocg_ui_transcript_shell()) ocg_ui_view_set(OCG_VIEW_HOME);
     ocg_ui_rp_push(OCG_RP_MEMBERS);
@@ -507,7 +548,7 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
         ocg_composer_mem_pick_add_set(ocg_draw_rf(x0 + 16, pick_bottom + 6, x0 + 16 + bw, pick_bottom + 32));
         ocg_draw_mem_button(rt, ocg_composer_mem_pick_add(), "Add", 0, ocg_composer_tgt_n_chosen() == 0);
         ocg_composer_mem_pick_cancel_set(ocg_draw_rf(x0 + 24 + bw, pick_bottom + 6, x0 + 24 + 2 * bw, pick_bottom + 32));
-        ocg_draw_mem_button(rt, ocg_composer_mem_pick_cancel(), "Cancel", 0, 0);
+        ocg_draw_mem_button(rt, ocg_composer_mem_pick_cancel(), ocg_members_add_skips() ? "Skip" : "Cancel", 0, 0);
         top = pick_bottom + 38;
     }
     /* The rule between groups and people: a gap above and below a 1px line,

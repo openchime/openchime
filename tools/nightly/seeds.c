@@ -218,7 +218,7 @@ static void session_seeds(void) {
     ocw_react react = { SESSION_CHANNEL, SESSION_FIRST_MSG, ocw_slice_str("thumbsup"), OCW_REACT_ADD };
     ocw_edit edit = { SESSION_CHANNEL, SESSION_FIRST_MSG, ocw_slice_str("hello again, edited") };
     ocw_delete del = { SESSION_CHANNEL, SESSION_FIRST_MSG };
-    ocw_create_channel cc = { ocw_slice_str("release-planning"), 1 };
+    ocw_create_channel cc = { ocw_slice_str("release-planning"), 1, {0}, {0} };
     static ocw_search search; memset(&search, 0, sizeof search);
     search.query = ocw_slice_str("hello"); search.limit = 20;
 

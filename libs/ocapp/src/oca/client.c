@@ -571,10 +571,18 @@ void oca_client_close_search(oca_client *c) {
 }
 
 void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public) {
+    oca_client_create_channel_with(c, name, is_public, NULL, NULL);
+}
+
+void oca_client_create_channel_with(oca_client *c, const char *name, int is_public,
+                                    const char *topic, const char *description) {
     if (!c || !name || !name[0]) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_CREATE_CHANNEL);
     if (!cmd) return;
     cmd->body = strdup(name);
+    cmd->body2 = strdup(topic ? topic : "");
+    cmd->body3 = strdup(description ? description : "");
+    if (!cmd->body || !cmd->body2 || !cmd->body3) { oca_cmd_free(cmd); return; }
     cmd->op = (uint8_t)(is_public ? 1 : 0);
     oca_queue_push(&c->cmds, cmd);
 }

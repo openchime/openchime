@@ -6722,6 +6722,21 @@ static void test_alt_text_frames(void) {
     FEED_STEP(s, ocw_encode_alt_text, &ta);
     if (pm) CHECK(strcmp(pm->attach[0].alt, "A grey cat asleep") == 0);
     unlink(txt);
+}
+
+/* A channel made with its topic and a description longer than a small frame. */
+static void test_create_channel_frame(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    char descr[OCW_MAX_DESCRIPTION + 1];
+    memset(descr, 'd', OCW_MAX_DESCRIPTION); descr[OCW_MAX_DESCRIPTION] = '\0';
+    oca_client_create_channel_with(s->cl, "launch", 0, "Ship on Friday", descr);
+    sc_step(s);
+    ocw_rbuf p; ocw_create_channel cc;
+    CHECK(sc_read(s, OCW_MSG_CREATE_CHANNEL, &p) && ocw_decode_create_channel(&p, &cc) == OCW_OK &&
+          slice_is(cc.name, "launch") && cc.is_public == 0 && slice_is(cc.topic, "Ship on Friday") &&
+          cc.description.len == OCW_MAX_DESCRIPTION);
     sc_stop(s);
 }
 
@@ -8814,6 +8829,7 @@ int run_client_core_tests(void) {
     test_video_frames();
     test_multi_file_frames();
     test_alt_text_frames();
+    test_create_channel_frame();
     test_agent_frames();
     test_mcp_frames();
     test_webhook_frames();

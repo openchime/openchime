@@ -180,6 +180,9 @@ uint64_t oca_client_cmds_sent(oca_client *c);
  * answers with a CHANNEL_INFO that folds into the channel list. */
 void oca_client_create_channel(oca_client *c, const char *name);          /* public */
 void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public);
+/* ...made with its topic and description (either NULL or "" for none). */
+void oca_client_create_channel_with(oca_client *c, const char *name, int is_public,
+                                    const char *topic, const char *description);
 void oca_client_join_channel(oca_client *c, uint64_t channel_id);
 void oca_client_leave_channel(oca_client *c, uint64_t channel_id);
 /* I opened a joined channel, at `now_ms`: told to the daemon (CHANNEL_VISITED)

@@ -2004,6 +2004,7 @@ static int on_tick(ocg_window *hwnd) {
                     oca_client_mark_read(ocg_ui_client(), ocg_ui_sel());
             }
             ocg_composer_ftray_tick(hwnd);        /* uploads in the composer's tray */
+            ocg_members_created_tick(hwnd);       /* a channel just made: opened, adding people */
             ocg_toasts_nt_tick();               /* the notification window expires on this tick too */
             ocg_calls_call_tick(hwnd);         /* a start waiting on a member list */
             ocg_composer_bc_tick();               /* and a broadcast send (REQ-221) */
@@ -4325,6 +4326,9 @@ static void handle_event(const SDL_Event *e) {
         if (g_claimed_text) { g_claimed_text = 0; return; }
         ocg_wsmgr_wsm_claim_text();
         if (ocg_field_focus()) { ocg_field_text_input(ocg_field_focus(), e->text.text); return; }
+        /* A dialog's text goes to its fields alone: with a choice of it focused,
+         * nothing behind it (the composer, or Add people) takes the keys. */
+        if (ocg_ui_modal_open()) return;
         ocg_wch w[64];
         int n = ocg_ui_to_w(e->text.text, w, 64);
         for (int i = 0; i < n; i++) ocg_composer_ed_char(hwnd, w[i]);
@@ -4332,6 +4336,7 @@ static void handle_event(const SDL_Event *e) {
     }
     case SDL_EVENT_TEXT_EDITING:
         if (ocg_field_focus()) { ocg_field_editing(ocg_field_focus(), e->edit.text); return; }
+        if (ocg_ui_modal_open()) return;
         ocg_composer_ed_ime(hwnd, e->edit.text);
         return;
     case SDL_EVENT_DROP_FILE:

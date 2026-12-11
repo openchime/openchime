@@ -3595,6 +3595,54 @@ static int list_has(ocd_dbres *r, uint64_t cid, int *joined_out) {
     return 0;
 }
 
+/* A channel made with its topic and description: both in its first
+ * CHANNEL_INFO's row, neither past its bound, and nothing made when one is. */
+static void test_create_channel_details(void) {
+    const char *path = tdb("chdetails.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "cd-alice", "pw", OCW_ROLE_MEMBER);
+    ocd_job *j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_is_public = 1; j->ch_name = strdup("launch");
+    j->ch_topic = strdup("Ship on Friday"); j->ch_descr = strdup("Everything about the launch.");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_topic && strcmp(r->ch_topic, "Ship on Friday") == 0);
+    uint64_t cid = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL; int ok = 0;
+        if (raw_open(path, &db) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT description FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+            ok = sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0) &&
+                 strcmp((const char *)sqlite3_column_text(st, 0), "Everything about the launch.") == 0;
+        }
+        sqlite3_finalize(st); sqlite3_close(db);
+        CHECK(ok);
+    }
+    /* Without them: none, as before. */
+    r = create_channel(w, alice, "plain", 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && (!r->ch_topic || !r->ch_topic[0]));
+    ocd_dbres_free(r);
+    /* Past a bound: refused, and no channel made. */
+    char longt[OCW_MAX_TOPIC + 2];
+    memset(longt, 't', sizeof longt - 1); longt[sizeof longt - 1] = '\0';
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_is_public = 1; j->ch_name = strdup("too-long");
+    j->ch_topic = strdup(longt); j->ch_descr = strdup("");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+    ocd_dbres_free(r);
+    r = create_channel(w, alice, "too-long", 1);   /* the name is still free */
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_channels(void) {
     const char *path = tdb("channels.db");
     cleanup_db(path);
@@ -15452,6 +15500,7 @@ int run_dbwriter_tests(void) {
     test_visitor_mention_typing();
     test_edit_delete();
     test_channels();
+    test_create_channel_details();
     test_dm();
     test_attachments();
     test_alt_text();

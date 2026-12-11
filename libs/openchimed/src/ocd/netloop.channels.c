@@ -16,6 +16,9 @@ int ocd_nl_frame_create_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
     if (!j->ch_name) return -1;
     if (cc.name.len) memcpy(j->ch_name, cc.name.ptr, cc.name.len);
     j->ch_name[cc.name.len] = '\0';
+    j->ch_topic = ocd_nl_slice_dup(cc.topic);          /* as of 63 */
+    j->ch_descr = ocd_nl_slice_dup(cc.description);
+    if (!j->ch_topic || !j->ch_descr) { ocd_job_free(j); return -1; }
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
 }

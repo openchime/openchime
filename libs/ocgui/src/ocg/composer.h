@@ -826,6 +826,9 @@ int ocg_composer_ftray_is_image(const ocg_ftray_chip *c);
 /* The reminder under the tray, or NULL when there is nothing to remind of. */
 const char *ocg_composer_ftray_reminder(void);
 ocg_rectf ocg_composer_ftray_reminder_rect(void);
+
+/* Hold the people picker's list back until something is typed (1), or not. */
+void ocg_composer_tgt_quiet_set(int v);
 /* The option's words: the channel by name, or "this conversation" for a DM. */
 void ocg_composer_also_label(const oca_model *m, char *out, size_t cap);
 void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h);

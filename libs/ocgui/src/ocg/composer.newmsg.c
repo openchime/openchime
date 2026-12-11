@@ -64,6 +64,10 @@ static uint64_t    g_nm_pending_when; /* 0 to send on arrival, else the schedule
 static ocg_rectf g_mem_pick_add;
 
 static ocg_rectf g_mem_pick_cancel;
+/* The picker's list held back until something is typed: opened for a channel
+ * just made, where it would cover Add and Skip before anyone was asked for. */
+static int g_tgt_quiet;
+void ocg_composer_tgt_quiet_set(int v) { g_tgt_quiet = v; }
 
 static uint64_t g_grp_sel;
 
@@ -357,6 +361,8 @@ void ocg_composer_tgt_list_draw(ocg_gfx *rt, const oca_model *m, float top, floa
     for (int i = 0; i < OCG_TGT_MAX; i++) g_tgt_rows[i] = ocg_draw_rf(0, 0, 0, 0);
     g_tgt_list = ocg_draw_rf(0, 0, 0, 0);
     if (!focused) return;
+    if (ocg_composer_tgt_q()->len) g_tgt_quiet = 0;
+    else if (g_tgt_quiet) return;                                    /* until something is typed */
     if (!ocg_composer_tgt_q()->len && g_n_tgt_chip) return;        /* nothing to choose yet */
     if (!g_n_tgt) return;
     float rowh = OCG_UIS(34), ly = top + OCG_UIS(4);

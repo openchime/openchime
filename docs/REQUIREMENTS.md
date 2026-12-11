@@ -302,6 +302,11 @@ where one exists.
   channel; owners and admins invite), so an upgrade has changed nothing.
   Clients have been told the three and offered only what a person may do; the
   daemon has refused the rest.
+- **REQ-396.** A channel has been made with its topic and description, both
+  optional, set in the step that makes it. In the desktop app the new channel
+  then opens with Add people showing, as Slack's does, so the people it is for
+  can be added straight away, or the step skipped
+  ([PROTOCOL.md](./details/PROTOCOL.md) §5.7).
 - **REQ-034.** Each channel has carried an optional human-set **topic/
   description** — a short line shown in the channel header — set by a channel
   member. It is metadata on the channel, distinct from the channel name
