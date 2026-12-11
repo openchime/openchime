@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 68** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 69** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 69 appended `last_seen` to each `USER_LIST` entry, for owners and admins
+> alone. Version
 > 68 appended `thread_root` to `SUMMARIZE`, for the thread scope (REQ-310).
 > Version
 > 67 added `SET_REMINDER` and `REMINDERS`, reminders for people and channels
@@ -1108,7 +1110,12 @@ Each entry, in wire order:
 `status_emoji` (str) · `status_text` (str) · `full_name` (str) ·
 `pronouns` (str) · `voice_id` (str) · `flags` (u8, since version 30) ·
 `ooo_start` (u64) · `ooo_end` (u64) · `ooo_message` (str) (the three since
-version 41).
+version 41) · `last_seen` (u64, since version 69).
+
+`last_seen` is when the person last used any of their sessions, in ms since
+the epoch, in the list an owner or an admin asks for (`LIST_USERS`): when each
+member was last around is an administrative fact. Every other list, and every
+list sent to anyone else, carries `0`.
 
 `ooo_*` is the person's **out of office** (`SET_OUT_OF_OFFICE`, §5.21), as
 stored: in force while `ooo_start` ≤ now < `ooo_end`, which the client decides,

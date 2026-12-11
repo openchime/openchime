@@ -3918,6 +3918,44 @@ static ocd_dbres *list_users(ocd_dbwriter *w, uint64_t actor) {
     return wait_result(w);
 }
 
+/* When each member was last around: the newest of their sessions, to an owner
+ * or an admin; 0 to a member. */
+static void test_last_seen_admin_only(void) {
+    const char *path = tdb("lastseen.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t own = reg(w, "ls-owner", "pw", OCW_ROLE_OWNER), adm = reg(w, "ls-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t mem = reg(w, "ls-member", "pw", OCW_ROLE_MEMBER);
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        char sql[400];
+        snprintf(sql, sizeof sql,
+                 "DELETE FROM sessions;"
+                 "INSERT INTO sessions(token_hash,user_id,created_at_ms,expires_at_ms,last_seen_ms) VALUES(x'01',%llu,1,9e15,5000);"
+                 "INSERT INTO sessions(token_hash,user_id,created_at_ms,expires_at_ms,last_seen_ms) VALUES(x'02',%llu,1,9e15,7000);",
+                 (unsigned long long)mem, (unsigned long long)mem);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    uint64_t askers[3] = { own, adm, mem };
+    for (int k = 0; k < 3; k++) {
+        ocd_dbres *r = list_users(w, askers[k]);
+        CHECK(r && r->type == OCD_RES_USER_LIST);
+        uint64_t seen = 1, other = 1;
+        for (size_t i = 0; r && i < r->n_ulist; i++) {
+            if (r->ulist[i].user_id == mem) seen = r->ulist[i].last_seen;
+            if (r->ulist[i].user_id == own) other = r->ulist[i].last_seen;
+        }
+        if (k < 2) CHECK(seen == 7000 && other == 0);   /* the newest; none for one never seen */
+        else       CHECK(seen == 0);                    /* not a member's to know */
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static uint16_t remove_user(ocd_dbwriter *w, uint64_t actor, uint64_t target) {
     ocd_job *j = ocd_job_new(OCD_JOB_REMOVE_USER, 97);
     j->user_id = actor; j->target_user_id = target;
@@ -15904,6 +15942,7 @@ int run_dbwriter_tests(void) {
     test_visitor_mention_typing();
     test_edit_delete();
     test_channels();
+    test_last_seen_admin_only();
     test_create_channel_details();
     test_bookmarks();
     test_dm();

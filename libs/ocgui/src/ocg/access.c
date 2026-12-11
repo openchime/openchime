@@ -344,13 +344,18 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* Admin's tabs, and Alerts' Acknowledge buttons, named for what they act on. */
     if (ocg_ui_view() == OCG_VIEW_ADMIN) {
         static const char *const TABAID[OCG_ADM_COUNT] = { "storage", "audit", "invites", "groups", "alerts", "emoji", "usage", "blocks",
-                                                       "profile-fields", "agents", "connections", "webhooks" };
+                                                       "profile-fields", "agents", "connections", "webhooks", "members" };
+        /* Named by their labels, as drawn. */
+        static const char *const TABNM[OCG_ADM_COUNT] = { "Storage", "Audit log", "Invites", "Groups", "Alerts", "Custom emoji", "Usage",
+                                                      "Blocks", "Profile fields", "Agents", "AI clients", "Webhooks", "Members" };
         int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
         for (int t = 0; t < OCG_ADM_COUNT && n < OCG_ACC_MAX; t++) {
             if (!admin && t != OCG_ADM_EMOJI) continue;
             char aid[OCG_ACC_AID_MAX];
             snprintf(aid, sizeof aid, "admin.tab.%s", TABAID[t]);
-            acc_push(items, &n, OCG_ACC_BUTTON, aid, TABAID[t], ocg_admin_adm_tabs()[t], OCG_ATOK(OCG_AT_ADMTAB, (uint64_t)t));
+            char tnm[48];
+            snprintf(tnm, sizeof tnm, "%s%s", TABNM[t], ocg_emoji_adm_tab() == t ? ", selected" : "");
+            acc_push(items, &n, OCG_ACC_BUTTON, aid, tnm, ocg_admin_adm_tabs()[t], OCG_ATOK(OCG_AT_ADMTAB, (uint64_t)t));
         }
         if (ocg_emoji_adm_tab() == OCG_ADM_ALERTS)
             for (int i = 0; i < ocg_admin_n_alertrows() && n < OCG_ACC_MAX; i++) {
@@ -372,6 +377,9 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             for (int i = 0; i < ocg_admin_n_whbtns() && n < OCG_ACC_MAX; i++)
                 acc_push(items, &n, OCG_ACC_BUTTON, ocg_admin_whbtns()[i].aid, ocg_admin_whbtns()[i].name, ocg_admin_whbtns()[i].r,
                          OCG_ATOK(OCG_AT_WEBHOOKBTN, (uint64_t)i));
+        if (ocg_emoji_adm_tab() == OCG_ADM_MEMBERS && ocg_field_efind() && ocg_field_efind()->visible && n < OCG_ACC_MAX)
+            acc_push(items, &n, OCG_ACC_BUTTON, "admin.members.search", "Find members by name or email",
+                     ocg_emoji_search_box(), OCG_ATOK(OCG_AT_EMOJIFIND, 0));
         if (ocg_emoji_adm_tab() == OCG_ADM_EMOJI) {
             if (ocg_field_efind() && ocg_field_efind()->visible && n < OCG_ACC_MAX)
                 acc_push(items, &n, OCG_ACC_BUTTON, "admin.emoji.search", "Search custom emoji",

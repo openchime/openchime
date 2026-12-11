@@ -2227,6 +2227,7 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
     while (arr && sqlite3_step(st) == SQLITE_ROW) {
         if (n == cap) { cap *= 2; ocd_user_row *g = realloc(arr, cap * sizeof *arr); if (!g) break; arr = g; }
         arr[n].user_id      = (uint64_t)sqlite3_column_int64(st, 0);
+        arr[n].last_seen    = 0;   /* LIST_USERS fills it for an owner or an admin alone */
         arr[n].role         = ocd_dbw_role_to_u8((const char *)sqlite3_column_text(st, 1));
         arr[n].disabled     = (uint8_t)(sqlite3_column_int(st, 2) != 0);
         arr[n].email        = strdup((const char *)sqlite3_column_text(st, 3));

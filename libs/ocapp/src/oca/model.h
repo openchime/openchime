@@ -350,6 +350,10 @@ typedef struct {
     /* An agent (USER_LIST's OCW_USER_AGENT): not a person; every surface that
      * names it tags it, and none shows its presence, status or local time. */
     uint8_t  agent;
+    /* Their address and when they were last around (USER_LIST): the last for
+     * an owner or an admin alone, 0 otherwise (the admin console's Members). */
+    char     email[255];
+    uint64_t last_seen;
 } oca_member;
 
 /* One token of an agent, as member administration lists it: never the token. */
@@ -1087,7 +1091,21 @@ typedef struct {
      * a frontend watches to say so. */
     uint64_t     pdm_refused_peer;
     uint32_t     pdm_refused_seq;
+    /* The admin console's bulk action: one per-member change sent at a time,
+     * each waiting for its answer (USER_UPDATED, or an error), counted. */
+    struct {
+        uint8_t  op;            /* OCA_BULK_*; 0 none */
+        uint8_t  role;          /* OCA_BULK_ROLE's */
+        uint8_t  running, awaiting;
+        uint64_t ids[512];
+        uint16_t n, next, ok, failed;
+        uint64_t awaiting_id;
+        char     first_reason[160];
+    } bulk;
 } oca_model;
+
+/* The bulk actions (oca_client_admin_bulk). */
+enum { OCA_BULK_NONE = 0, OCA_BULK_ROLE, OCA_BULK_DEACTIVATE, OCA_BULK_REACTIVATE };
 
 /* The private DM `id`, or NULL. */
 oca_pdm_view *oca_model_pdm(oca_model *m, uint64_t id);

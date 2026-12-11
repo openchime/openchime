@@ -3807,6 +3807,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     }
     case OCA_EV_USER_UPDATED: {
+        /* The answer a bulk action waits for: that one changed. */
+        if (m->bulk.awaiting && e->user_id == m->bulk.awaiting_id) { m->bulk.ok++; m->bulk.awaiting = 0; }
         /* Every connection is told now, so everyone's roster marks them; the
          * status line is the ack of whoever made the change, an owner or admin. */
         user_update_role(m, e->user_id, e->status, e->op);
@@ -3882,6 +3884,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
                 m->users[i].ooo_start = e->ooo_start;
                 m->users[i].ooo_end = e->ooo_end;
                 snprintf(m->users[i].ooo_message, sizeof m->users[i].ooo_message, "%s", e->ooo_message);
+                snprintf(m->users[i].email, sizeof m->users[i].email, "%s", e->ul_email);
+                m->users[i].last_seen = e->ul_last_seen;
                 break;
             }
         break;
@@ -4201,6 +4205,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         }
         break;
     case OCA_EV_ERROR:
+        /* ...or a refusal: that one was not changed, and the first reason kept. */
+        if (m->bulk.awaiting) {
+            m->bulk.failed++;
+            m->bulk.awaiting = 0;
+            if (!m->bulk.first_reason[0] && e->body) snprintf(m->bulk.first_reason, sizeof m->bulk.first_reason, "%s", e->body);
+        }
         m->signin_url[0] = '\0';
         m->device_url[0] = m->device_code[0] = m->device_fp[0] = '\0';
         if (e->body) {

@@ -115,6 +115,20 @@ ocd_dbres *ocd_dbw_process_list_users(sqlite3 *db, const ocd_job *j) {
     r->conn_id = j->conn_id;
     r->type = OCD_RES_USER_LIST;
     ocd_dbw_user_rows(db, 0, r);
+    /* When each was last around: an administrative fact, so to an owner or an
+     * admin, whose answer this is alone. */
+    uint8_t role = OCW_ROLE_MEMBER;
+    if (ocd_dbw_user_role(db, j->user_id, &role) && role >= OCW_ROLE_ADMIN && r->n_ulist) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT user_id, MAX(COALESCE(last_seen_ms, 0)) FROM sessions GROUP BY user_id;",
+                               -1, &st, NULL) == SQLITE_OK) {
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                uint64_t uid = (uint64_t)sqlite3_column_int64(st, 0), seen = (uint64_t)sqlite3_column_int64(st, 1);
+                for (size_t i = 0; i < r->n_ulist; i++) if (r->ulist[i].user_id == uid) { r->ulist[i].last_seen = seen; break; }
+            }
+        }
+        sqlite3_finalize(st);
+    }
     return r;
 }
 

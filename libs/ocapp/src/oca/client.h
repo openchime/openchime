@@ -488,6 +488,13 @@ void oca_client_reset_credential(oca_client *c, uint64_t user_id, int clear_step
 /* Bring a removed member back (owner/admin). A local account's reset link comes
  * with it, as the model's reset_token. */
 void oca_client_enable_user(oca_client *c, uint64_t user_id);
+/* A change to several members at once (OCA_BULK_ROLE to `role`, DEACTIVATE,
+ * REACTIVATE): each sent as its own per-member frame, so each meets that
+ * frame's rules, one at a time, the next once the last is answered. Progress
+ * and the count of changed and not changed in m->bulk. oca_client_admin_bulk_step
+ * sends the next: call it as the frontend ticks. */
+void oca_client_admin_bulk(oca_client *c, uint8_t op, uint8_t role, const uint64_t *ids, size_t n);
+void oca_client_admin_bulk_step(oca_client *c);
 
 /* Incoming-webhook management (REQ-170). Open the webhook overlay for a channel
  * (refreshes the list), close it, mint a webhook (the server answers with a

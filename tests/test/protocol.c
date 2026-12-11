@@ -1380,13 +1380,13 @@ static void test_admin_frames(void) {
               ocw_slice_str("Principal Engineer"), ocw_slice_str("America/New_York"),
               ocw_slice_str("\xf0\x9f\x8c\xb4"), ocw_slice_str("On holiday"),
               ocw_slice_str("Alice Liddell"), ocw_slice_str("she/her"), ocw_slice_str("expr-voice-2-f"), 0,
-              1000, 2000, ocw_slice_str("Back on the 3rd") },
+              1000, 2000, ocw_slice_str("Back on the 3rd"), 0 },
             /* Every string empty, which is the common case and the one where an
              * off-by-one in the stride is easiest to miss. */
             { 2, OCW_ROLE_MEMBER, 0, ocw_slice_str(""), ocw_slice_str("Bob"), 0,
               ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""),
               ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), OCW_USER_SYSTEM,
-              0, 0, ocw_slice_str("") },
+              0, 0, ocw_slice_str(""), 1751200500000ull },
         };
         ocw_user_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_user_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_USER_LIST, h, p);
@@ -1397,6 +1397,7 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out[0].pronouns, "she/her"));
         CHECK(slice_eq_str(out[0].title, "Principal Engineer"));
         CHECK(out[1].user_id == 2 && slice_eq_str(out[1].display_name, "Bob"));
+        CHECK(out[0].last_seen == 0 && out[1].last_seen == 1751200500000ull);   /* 69, on the second entry: the stride */
         CHECK(slice_eq_str(out[0].voice_id, "expr-voice-2-f"));
         CHECK(out[1].full_name.len == 0 && out[1].pronouns.len == 0 && out[1].voice_id.len == 0);
         /* The workspace's own sender is marked, on the entry after the first. */
@@ -1763,6 +1764,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 66);
     CHECK(OCW_PROTOCOL_VERSION >= 67);
     CHECK(OCW_PROTOCOL_VERSION >= 68);
+    CHECK(OCW_PROTOCOL_VERSION >= 69);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

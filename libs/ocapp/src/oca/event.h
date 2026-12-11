@@ -681,6 +681,10 @@ typedef struct {
     /* BOOKMARKS: the list (heap; the model takes it). */
     oca_bookmark *bms;
     uint16_t      n_bms;
+
+    /* USER (USER_LIST): their address, and when last seen (0 unless an admin's). */
+    char     ul_email[255];
+    uint64_t ul_last_seen;
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);

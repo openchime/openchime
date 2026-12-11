@@ -327,8 +327,10 @@
  * another person or a channel, once or repeating (REQ-283). New frames.
  *
  * 68: SUMMARIZE appends `thread_root` (u64) after `end_ms`, for the scope
- * OCW_SUM_THREAD: a thread, its root and every reply (REQ-310). */
-#define OCW_PROTOCOL_VERSION 68u
+ * OCW_SUM_THREAD: a thread, its root and every reply (REQ-310).
+ *
+ * 69: each USER_LIST entry ends with `last_seen`, for owners and admins alone. */
+#define OCW_PROTOCOL_VERSION 69u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -2473,7 +2475,10 @@ typedef struct { uint64_t user_id; uint8_t role; uint8_t disabled; ocw_slice ema
                  uint8_t flags;
                  /* As of protocol 41: out of office, as stored. In force while
                   * start <= now < end; the reader decides. */
-                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message; } ocw_user_list_entry;
+                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message;
+                 /* As of protocol 69: the newest of their sessions' last use,
+                  * to an owner or an admin; 0 to anyone else. */
+                 uint64_t last_seen; } ocw_user_list_entry;
 #define OCW_USER_SYSTEM 0x01u
 /* An agent (docs/details/MCP.md §3.1, §7): not a person, but an account a
  * token acts as; every surface that names it says so. A bit beside

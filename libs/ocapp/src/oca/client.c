@@ -1494,6 +1494,31 @@ void oca_client_reset_credential(oca_client *c, uint64_t user_id, int clear_step
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_admin_bulk(oca_client *c, uint8_t op, uint8_t role, const uint64_t *ids, size_t n) {
+    if (!c || !op || !ids || !n) return;
+    oca_model *m = &c->model;
+    memset(&m->bulk, 0, sizeof m->bulk);
+    if (n > sizeof m->bulk.ids / sizeof m->bulk.ids[0]) n = sizeof m->bulk.ids / sizeof m->bulk.ids[0];
+    m->bulk.op = op; m->bulk.role = role;
+    memcpy(m->bulk.ids, ids, n * sizeof *ids);
+    m->bulk.n = (uint16_t)n;
+    m->bulk.running = 1;
+    oca_client_admin_bulk_step(c);
+}
+
+void oca_client_admin_bulk_step(oca_client *c) {
+    if (!c) return;
+    oca_model *m = &c->model;
+    if (!m->bulk.running || m->bulk.awaiting) return;
+    if (m->bulk.next >= m->bulk.n) { m->bulk.running = 0; return; }
+    uint64_t uid = m->bulk.ids[m->bulk.next++];
+    m->bulk.awaiting = 1;
+    m->bulk.awaiting_id = uid;
+    if (m->bulk.op == OCA_BULK_ROLE)            oca_client_set_role(c, uid, m->bulk.role);
+    else if (m->bulk.op == OCA_BULK_DEACTIVATE) oca_client_remove_user(c, uid);
+    else                                        oca_client_enable_user(c, uid);
+}
+
 void oca_client_enable_user(oca_client *c, uint64_t user_id) {
     if (!c || !user_id) return;
     c->model.reset_token[0] = '\0';

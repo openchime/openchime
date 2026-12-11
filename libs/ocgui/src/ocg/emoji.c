@@ -54,7 +54,9 @@ static int      g_n_pick_tones;
 void ocg_emoji_layout_emoji_find(ocg_window *hwnd) {
     (void)hwnd;
     if (!ocg_field_efind()) return;
-    int want = (ocg_ui_view() == OCG_VIEW_ADMIN) && g_adm_tab == OCG_ADM_EMOJI && !ocg_ui_window_is_covered() &&
+    /* Custom emoji's find box, and the Members tab's: one box, one tab shown at a time. */
+    int want = (ocg_ui_view() == OCG_VIEW_ADMIN) && (g_adm_tab == OCG_ADM_EMOJI || g_adm_tab == OCG_ADM_MEMBERS) &&
+               !ocg_ui_window_is_covered() &&
                g_search_box.right > g_search_box.left;
     ocg_field_show(ocg_field_efind(), want);
 }

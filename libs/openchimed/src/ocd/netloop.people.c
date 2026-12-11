@@ -82,6 +82,7 @@ size_t ocd_nl_encode_user_list(const ocd_dbres *r) {
         ents[i].ooo_start = r->ulist[i].ooo_start;
         ents[i].ooo_end = r->ulist[i].ooo_end;
         ents[i].ooo_message = ocw_slice_str(r->ulist[i].ooo_message ? r->ulist[i].ooo_message : "");
+        ents[i].last_seen = r->ulist[i].last_seen;   /* 0 but in an admin's own LIST_USERS */
     }
     ocw_wbuf w;
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);

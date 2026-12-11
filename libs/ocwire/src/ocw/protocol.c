@@ -3471,6 +3471,7 @@ ocw_result ocw_encode_user_list(ocw_wbuf *w, uint16_t version, const ocw_user_li
         ocw_w_u64(w, m->entries[i].ooo_start);      /* REQ-122, as stored */
         ocw_w_u64(w, m->entries[i].ooo_end);
         ocw_w_str(w, m->entries[i].ooo_message);
+        ocw_w_u64(w, m->entries[i].last_seen);      /* 69: an admin's to see */
     }
     return frame_end(w, off);
 }
@@ -5139,7 +5140,9 @@ ocw_result ocw_decode_user_list(ocw_rbuf *p, ocw_user_list_entry *entries,
         uint64_t ooo_start = ocw_r_u64(p);
         uint64_t ooo_end = ocw_r_u64(p);
         ocw_slice ooo_msg = ocw_r_str(p);
+        uint64_t last_seen = ocw_r_u64(p);
         if (i < cap) {
+            entries[i].last_seen = last_seen;
             entries[i].ooo_start = ooo_start;
             entries[i].ooo_end = ooo_end;
             entries[i].ooo_message = ooo_msg;

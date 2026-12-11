@@ -565,6 +565,116 @@ static int tree_prefix(ui_client *c, const char *prefix, char *id, size_t cap) {
     return k != NULL;
 }
 
+/* A row's top in the tree, by id: -1 when absent. */
+static int row_top(ui_client *c, const char *id) {
+    int l, t, rr, b;
+    return item_rect(c, id, &l, &t, &rr, &b) ? t : -1;
+}
+
+/* The members table's result line: "" when there is none. */
+static const char *bulk_said(ui_client *c, char *nm, size_t cap) {
+    nm[0] = '\0';
+    for (int k = 0; k < 60; k++) {
+        if (ui_tree_has(c, "admin.members.result", nm, cap) && strstr(nm, "changed") && !strstr(nm, "Changing")) return nm;
+        ui_clock_advance(c, 100); ui_sync(c);
+    }
+    return nm;
+}
+
+/* members_app:
+ * - The admin console's Members tab lists everyone: name, email, role, status and last seen; each column sorts; the find box filters by name or email. (Desktop)
+ * - Members select by click, Ctrl, Shift and select-all, and change role, deactivate or reactivate together, each by its own rules; the tab says how many changed and why any did not. (Desktop)
+ * - The admin console's tabs wrap onto a second row when they do not fit, each keeping its label, so every tab can be reached. (Desktop)
+ */
+static void test_members_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a != NULL);
+    if (a) {
+        char nm[300], ra[48], rb[48], rc[48], rd[48];
+        snprintf(ra, sizeof ra, "admin.members.row.%llu", (unsigned long long)r.alice.id);
+        snprintf(rb, sizeof rb, "admin.members.row.%llu", (unsigned long long)r.bob.id);
+        snprintf(rc, sizeof rc, "admin.members.row.%llu", (unsigned long long)r.carol.id);
+        snprintf(rd, sizeof rd, "admin.members.row.%llu", (unsigned long long)r.dave.id);
+        CHECK(ui_click_id(a, "rail.admin") == 0 && ui_sync(a) == 0);
+        /* Every tab in the window, Members among them. */
+        static const char *const tabs[] = { "members", "storage", "audit", "invites", "groups", "alerts", "emoji", "usage", "blocks",
+                                            "profile-fields", "agents", "connections", "webhooks" };
+        int inside = 1;
+        for (int k = 0; k < 13; k++) {
+            char t[40]; int l, tp, rr, b;
+            snprintf(t, sizeof t, "admin.tab.%s", tabs[k]);
+            inside = inside && item_rect(a, t, &l, &tp, &rr, &b) && rr <= 1120 && rr > l;
+        }
+        CHECK_SCREEN(a, inside);
+        CHECK(ui_click_id(a, "admin.tab.members") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(a, rd, NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        /* Everyone, by name; her own last seen known, as an owner's. */
+        CHECK_SCREEN(a, ui_tree_has(a, ra, nm, sizeof nm) && strstr(nm, "Owner") && strstr(nm, "Active") && !strstr(nm, "Never"));
+        CHECK(ui_tree_has(a, rd, nm, sizeof nm) && strstr(nm, "Admin"));
+        CHECK(row_top(a, ra) < row_top(a, rb) && row_top(a, rb) < row_top(a, rc) && row_top(a, rc) < row_top(a, rd));
+        CHECK(ui_check(a, "admin", "members", &UI_DEFAULT) == 0);
+        /* Sorted again, reversed; by role, the owner first. */
+        CHECK(ui_click_id(a, "admin.members.sort.name") == 0 && ui_sync(a) == 0);
+        CHECK(row_top(a, rd) < row_top(a, ra));
+        CHECK(ui_click_id(a, "admin.members.sort.role") == 0 && ui_sync(a) == 0);
+        CHECK(row_top(a, ra) < row_top(a, rd) && row_top(a, rd) < row_top(a, rb));
+        CHECK(ui_click_id(a, "admin.members.sort.name") == 0 && ui_sync(a) == 0);
+        /* The find box: by name. */
+        CHECK(ui_click_id(a, "admin.members.search") == 0 && ui_text(a, "car") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, rc, NULL, 0) && !ui_tree_has(a, rb, NULL, 0));
+        for (int k = 0; k < 3; k++) ui_key(a, "Backspace", 0, 0);
+        CHECK(ui_sync(a) == 0 && ui_tree_has(a, rb, NULL, 0));
+        /* Bob, then carol with Ctrl: both made admins, each by SET_ROLE. */
+        CHECK(ui_click_id(a, rb) == 0 && ui_sync(a) == 0);
+        {
+            char cmd[160];
+            snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"%s\",\"fx\":0.5,\"fy\":0.5,\"ctrl\":1}", rc);
+            CHECK(ui_cmd(a, cmd, NULL, 0) == 0 && ui_sync(a) == 0);
+        }
+        CHECK_SCREEN(a, ui_shows(a, "2 selected"));
+        CHECK(ui_check(a, "admin", "members_selected", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(a, "admin.members.make_admin") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, strcmp(bulk_said(a, nm, sizeof nm), "2 changed.") == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE role='admin'") == 3);
+        /* Shift: the range from bob to dave. */
+        CHECK(ui_click_id(a, rb) == 0 && ui_sync(a) == 0);
+        {
+            char cmd[160];
+            snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"%s\",\"fx\":0.5,\"fy\":0.5,\"shift\":1}", rd);
+            CHECK(ui_cmd(a, cmd, NULL, 0) == 0 && ui_sync(a) == 0);
+        }
+        CHECK_SCREEN(a, ui_shows(a, "3 selected"));
+        /* All, with herself, made members: she is the last owner, and is kept. */
+        CHECK(ui_click_id(a, "admin.members.all") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "4 selected"));
+        CHECK(ui_click_id(a, "admin.members.make_member") == 0 && ui_sync(a) == 0);
+        bulk_said(a, nm, sizeof nm);
+        CHECK_SCREEN(a, !strncmp(nm, "3 changed, 1 not:", 17));
+        CHECK(ui_check(a, "admin", "members_refused", &UI_DEFAULT) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE role='owner'") == 1 &&
+              ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE role='admin'") == 0);
+        /* Carol deactivated, then back. */
+        CHECK(ui_click_id(a, "admin.members.all") == 0 && ui_sync(a) == 0 && ui_click_id(a, rc) == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "1 selected"));
+        CHECK(ui_click_id(a, "admin.members.deactivate") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, strcmp(bulk_said(a, nm, sizeof nm), "1 changed.") == 0);
+        char q[160];
+        snprintf(q, sizeof q, "SELECT disabled FROM users WHERE id=%llu", (unsigned long long)r.carol.id);
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        for (int k = 0; k < 20 && !(ui_tree_has(a, rc, nm, sizeof nm) && strstr(nm, "Deactivated")); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, ui_tree_has(a, rc, nm, sizeof nm) && strstr(nm, "Deactivated"));
+        CHECK(ui_click_id(a, "admin.members.reactivate") == 0 && ui_sync(a) == 0);
+        bulk_said(a, nm, sizeof nm);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 0; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(ui_db_int(r.f.d, q) == 0);
+    }
+    if (a) CHECK(ui_check(a, "admin", "members_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* console_app:
  * - Admin has tabs: Storage, Audit log, Invites, Groups, Alerts, Custom emoji, Usage, Blocks, Profile fields, Agents, AI clients, Webhooks. (Desktop)
  * - The admin view has tabs, including Usage. (Desktop)
@@ -664,5 +774,6 @@ int run_admin_tests(void) {
     FLOW(alerts);
     FLOW(blocks_audit_usage_storage);
     FLOW(console_app);
+    FLOW(members_app);
     return failures;
 }

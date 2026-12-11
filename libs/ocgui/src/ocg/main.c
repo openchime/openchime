@@ -1260,6 +1260,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         for (int i = 0; i < OCG_ADM_COUNT; i++)
             if (ocg_draw_in_rect(ocg_admin_adm_tabs()[i], x, y)) { ocg_admin_select(i); return 1; }
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_USAGE && ocg_admin_usage_click(x, y)) return 1;
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_MEMBERS && ocg_admin_members_click(x, y)) return 1;
     /* The Files view has no sidebar, so its clicks must be served before the
      * transcript-only guard below. */
     if (ocg_ui_view() == OCG_VIEW_FILES && ocg_files_click(hwnd, x, y)) return 1;
@@ -2036,6 +2037,7 @@ static int on_tick(ocg_window *hwnd) {
             }
             ocg_composer_ftray_tick(hwnd);        /* uploads in the composer's tray */
             ocg_members_created_tick(hwnd);       /* a channel just made: opened, adding people */
+            ocg_admin_members_tick();             /* a bulk change's next member */
             ocg_toasts_nt_tick();               /* the notification window expires on this tick too */
             ocg_calls_call_tick(hwnd);         /* a start waiting on a member list */
             ocg_composer_bc_tick();               /* and a broadcast send (REQ-221) */
@@ -4790,8 +4792,14 @@ static int harness_step(void) {
         } else if (!strcmp(cmd, "sync")) {
             if (!hs_sync()) snprintf(err, sizeof err, "sync: no connection");
         } else if (!strcmp(cmd, "click")) {
-            double bt = 1, n = 1;
+            double bt = 1, n = 1, cc = 0, cs = 0;
             ocg_harness_cmd_num(c, "clicks", &n);
+            /* Ctrl or Shift held through it (`ctrl`, `shift`), as a Ctrl-click
+             * selecting several conversations is. Only with a point of the
+             * control (fx, fy): a press by a screen reader has no keys. */
+            ocg_harness_cmd_num(c, "ctrl", &cc); ocg_harness_cmd_num(c, "shift", &cs);
+            int mods_was = ocg_ui_event_mods();
+            if (cc != 0 || cs != 0) ocg_ui_event_mods_set((cc != 0 ? SDL_KMOD_LCTRL : 0) | (cs != 0 ? SDL_KMOD_LSHIFT : 0));
             if (ocg_harness_cmd_str(c, "button", sv, sizeof sv)) bt = !strcmp(sv, "right") ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
             if (ocg_harness_cmd_str(c, "id", sv, sizeof sv)) {
                 int found = -1;
@@ -4810,6 +4818,7 @@ static int harness_step(void) {
             } else if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) {
                 hs_click_at(x, y, (int)bt, (int)n);
             } else snprintf(err, sizeof err, "click: id, or x and y");
+            if (cc != 0 || cs != 0) ocg_ui_event_mods_set(mods_was);
         } else if (!strcmp(cmd, "move")) {
             if (ocg_harness_cmd_num(c, "x", &x) && ocg_harness_cmd_num(c, "y", &y)) hs_mouse(SDL_EVENT_MOUSE_MOTION, x, y, 0);
             else snprintf(err, sizeof err, "move: x and y");

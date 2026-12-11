@@ -48,6 +48,10 @@ typedef struct { ocg_rectf actor, action, row; uint64_t actor_id; char action_na
 typedef struct { ocg_rectf r; int kind; uint64_t id; char aid[OCG_ACC_AID_MAX]; char name[96]; } ocg_whbtns;
 
 const ocg_rectf *ocg_admin_adm_tabs(void);              /* OCG_ADM_COUNT of them */
+/* The Members tab: its headers, rows, select-all and bulk buttons. 1 when the
+ * click was one of them. And its tick: the bulk action's next change. */
+int  ocg_admin_members_click(float x, float y);
+void ocg_admin_members_tick(void);
 const ocg_whbtns *ocg_admin_whbtns(void);               /* ocg_admin_n_whbtns() of them */
 int      ocg_admin_n_whbtns(void);
 const ocg_sess_rows *ocg_admin_sess_rows(void);         /* ocg_admin_n_sess_rows() of them */

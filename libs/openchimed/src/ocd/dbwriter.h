@@ -1519,6 +1519,9 @@ typedef struct {
     /* Out of office (REQ-122), as stored: the reader decides whether it is in force. */
     uint64_t ooo_start, ooo_end;
     char    *ooo_message;   /* heap; may be "" */
+    /* The newest of their sessions' last use: filled for LIST_USERS' answer
+     * to an owner or an admin alone, 0 in every list sent to others. */
+    uint64_t last_seen;
 } ocd_user_row;
 
 /* One message to replay on reconnect (rendered as a BROADCAST by the net thread),

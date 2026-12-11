@@ -6703,6 +6703,39 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* A bulk action: one per-member frame at a time, the next once the last is
+ * answered; changed and refused counted, the first reason kept. */
+static void test_admin_bulk(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint64_t ids[3] = { ERIK, FAYE, DANA };
+    oca_client_admin_bulk(s->cl, OCA_BULK_ROLE, OCW_ROLE_ADMIN, ids, 3);
+    sc_step(s);
+    ocw_rbuf p; ocw_set_role sr;
+    CHECK(sc_read(s, OCW_MSG_SET_ROLE, &p) && ocw_decode_set_role(&p, &sr) == OCW_OK && sr.user_id == ERIK && sr.role == OCW_ROLE_ADMIN);
+    oca_client_admin_bulk_step(s->cl);                   /* not answered yet: nothing more */
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_SET_ROLE) == 0);                 /* the first was read: no second yet */
+    { ocw_user_updated u = { ERIK, OCW_ROLE_ADMIN, 0 }; FEED_STEP(s, ocw_encode_user_updated, &u); }
+    CHECK(m->bulk.ok == 1 && !m->bulk.awaiting);
+    sc_drop(s);
+    oca_client_admin_bulk_step(s->cl);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SET_ROLE, &p) && ocw_decode_set_role(&p, &sr) == OCW_OK && sr.user_id == FAYE);
+    { ocw_error e = { OCW_ERR_FORBIDDEN, 0, { NULL, 0 }, ocw_slice_str("not allowed") }; FEED_STEP(s, ocw_encode_error, &e); }
+    CHECK(m->bulk.failed == 1 && m->bulk.first_reason[0]);
+    sc_drop(s);
+    oca_client_admin_bulk_step(s->cl);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SET_ROLE, &p) && ocw_decode_set_role(&p, &sr) == OCW_OK && sr.user_id == DANA);
+    { ocw_user_updated u = { DANA, OCW_ROLE_ADMIN, 0 }; FEED_STEP(s, ocw_encode_user_updated, &u); }
+    oca_client_admin_bulk_step(s->cl);
+    CHECK(m->bulk.ok == 2 && m->bulk.failed == 1 && !m->bulk.running);
+    sc_stop(s);
+}
+
 /* Search's other kinds: files by name into a list of their own, beside the
  * Files view's, even with both in flight or one refused; channels and people
  * matched from what the client holds, never one it may not see. */
@@ -8965,6 +8998,7 @@ int run_client_core_tests(void) {
     test_preview_frames();
     test_video_frames();
     test_multi_file_frames();
+    test_admin_bulk();
     test_search_kinds();
     test_alt_text_frames();
     test_create_channel_frame();

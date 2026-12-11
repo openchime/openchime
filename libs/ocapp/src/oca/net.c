@@ -1483,6 +1483,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->ooo_end = ue[i].ooo_end;
                 snprintf(e->ooo_message, sizeof e->ooo_message, "%.*s",
                          (int)ue[i].ooo_message.len, (const char *)ue[i].ooo_message.ptr);
+                snprintf(e->ul_email, sizeof e->ul_email, "%.*s", (int)ue[i].email.len, (const char *)ue[i].email.ptr);
+                e->ul_last_seen = ue[i].last_seen;
                 oca_queue_push(to_ui, e);
             }
         } else if (hdr.msg_type == OCW_MSG_PRESENCE_UPDATE) {

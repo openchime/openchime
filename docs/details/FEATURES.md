@@ -4844,6 +4844,9 @@ Each behaviour is marked with where it applies:
 - Members see only Custom emoji; other tabs say "Admin only." *(Desktop)* — not asserted: Members have no Admin on the rail (shell/rail_and_menus_app); Custom emoji is theirs by command, the reactions suite's.
 - Admin opens on Alerts while any is unacknowledged, otherwise the last tab. *(Desktop)* — not asserted: Needs an alert under the app (see Clicking an alert).
 - Each tab loads fresh when chosen. *(Desktop)* — `admin/console_app`
+- The admin console's Members tab lists everyone: name, email, role, status and last seen; each column sorts; the find box filters by name or email. *(Desktop)* — `admin/members_app`
+- Members select by click, Ctrl, Shift and select-all, and change role, deactivate or reactivate together, each by its own rules; the tab says how many changed and why any did not. *(Desktop)* — `admin/members_app`
+- The admin console's tabs wrap onto a second row when they do not fit, each keeping its label, so every tab can be reached. *(Desktop)* — `admin/members_app`
 - Storage usage and Audit log open as panes over Home; Groups and Custom emoji by command. *(Desktop)* — not asserted: The workspace menu offers them (menu.60, 61, 87: the shell suite's exploration); the tabs are asserted in admin/console_app.
 
 ## Integrations: HTTP API, MCP, agents, webhooks, link previews
