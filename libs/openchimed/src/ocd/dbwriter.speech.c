@@ -217,11 +217,24 @@ ocd_dbres *ocd_dbw_process_tts_preview(sqlite3 *db, const ocd_job *j) {
     r->message_id = 0;
     r->type = OCD_RES_TTS_ERR;
     r->err_code = OCW_ERR_NOT_RENDERABLE;
-    if (!j->tts_text || !j->tts_text[0]) return r;
+    /* A person's name (REQ-240): what they said it sounds like; none, nothing
+     * to render. */
+    char *said = NULL;
+    if (!j->tts_text && j->target_user_id) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT COALESCE(pronunciation,'') FROM users WHERE id=?;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->target_user_id);
+            if (sqlite3_step(st) == SQLITE_ROW) said = strdup((const char *)sqlite3_column_text(st, 0));
+        }
+        sqlite3_finalize(st);
+    }
+    const char *text = j->tts_text ? j->tts_text : said;
+    if (!text || !text[0]) { free(said); return r; }
     int voice = (int)j->tts_voice;
     r->tts_voice = (uint8_t)voice;
-    tts_handle_of(j->tts_text, strlen(j->tts_text), voice, r->tts_handle);
-    r->tts_text = strdup(j->tts_text);
+    tts_handle_of(text, strlen(text), voice, r->tts_handle);
+    r->tts_text = strdup(text);
+    free(said);
     if (!r->tts_text) { r->err_code = OCW_ERR_INTERNAL; return r; }
     r->type = OCD_RES_TTS_META;
     r->tts_warm = j->tts_warm;

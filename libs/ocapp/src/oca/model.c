@@ -3131,12 +3131,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         for (size_t i = 0; i < m->n_users; i++)
             if (m->users[i].user_id == e->user_id) { mem = &m->users[i]; break; }
         if (!mem) break;                 /* not in the roster: nothing to attach to */
-        const char *f[9] = { "", "", "", "", "", "", "", "", "" };
-        char buf[800];
+        const char *f[10] = { "", "", "", "", "", "", "", "", "", "" };
+        char buf[920];
         snprintf(buf, sizeof buf, "%s", e->body ? e->body : "");
         int nf = 0;
         f[nf++] = buf;
-        for (char *q = buf; *q && nf < 9; q++)
+        for (char *q = buf; *q && nf < 10; q++)
             if (*q == '\x1f') { *q = '\0'; f[nf++] = q + 1; }
         /* Each field is a bounded copy out of the 768-byte split buffer above,
          * so the precision states the destination's own bound rather than
@@ -3156,6 +3156,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         FOLD_FIELD(mem->pronouns,     f[6]);
         FOLD_FIELD(mem->phone,        f[7]);
         FOLD_FIELD(mem->voice_id,     f[8]);
+        FOLD_FIELD(mem->pronunciation, f[9]);
 #undef FOLD_FIELD
         mem->status_expires = e->server_time;
         mem->avatar_id      = e->message_id;
@@ -4100,6 +4101,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
                 snprintf(m->users[i].full_name, sizeof m->users[i].full_name, "%s", e->pf_full_name);
                 snprintf(m->users[i].pronouns, sizeof m->users[i].pronouns, "%s", e->pf_pronouns);
                 snprintf(m->users[i].voice_id, sizeof m->users[i].voice_id, "%s", e->pf_voice);
+                snprintf(m->users[i].pronunciation, sizeof m->users[i].pronunciation, "%s", e->pf_pronunciation);
                 m->users[i].ooo_start = e->ooo_start;
                 m->users[i].ooo_end = e->ooo_end;
                 snprintf(m->users[i].ooo_message, sizeof m->users[i].ooo_message, "%s", e->ooo_message);

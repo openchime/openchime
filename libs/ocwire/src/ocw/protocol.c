@@ -3189,6 +3189,7 @@ ocw_result ocw_encode_workspace_settings(ocw_wbuf *w, uint16_t version, const oc
 ocw_result ocw_encode_voice_preview_get(ocw_wbuf *w, uint16_t version, const ocw_voice_preview_get *m) {
     size_t off = frame_begin(w, version, OCW_MSG_VOICE_PREVIEW_GET);
     ocw_w_str(w, m->voice_id);
+    ocw_w_u64(w, m->user_id);
     return frame_end(w, off);
 }
 
@@ -3647,6 +3648,7 @@ ocw_result ocw_encode_user_list(ocw_wbuf *w, uint16_t version, const ocw_user_li
         ocw_w_u64(w, m->entries[i].ooo_end);
         ocw_w_str(w, m->entries[i].ooo_message);
         ocw_w_u64(w, m->entries[i].last_seen);      /* 69: an admin's to see */
+        ocw_w_str(w, m->entries[i].pronunciation);   /* 86 */
     }
     return frame_end(w, off);
 }
@@ -4895,6 +4897,7 @@ ocw_result ocw_decode_workspace_settings(ocw_rbuf *p, ocw_workspace_settings *m)
 
 ocw_result ocw_decode_voice_preview_get(ocw_rbuf *p, ocw_voice_preview_get *m) {
     m->voice_id = ocw_r_str(p);
+    m->user_id  = ocw_r_u64(p);
     return r_done(p);
 }
 
@@ -5480,8 +5483,10 @@ ocw_result ocw_decode_user_list(ocw_rbuf *p, ocw_user_list_entry *entries,
         uint64_t ooo_end = ocw_r_u64(p);
         ocw_slice ooo_msg = ocw_r_str(p);
         uint64_t last_seen = ocw_r_u64(p);
+        ocw_slice pron = ocw_r_str(p);
         if (i < cap) {
             entries[i].last_seen = last_seen;
+            entries[i].pronunciation = pron;
             entries[i].ooo_start = ooo_start;
             entries[i].ooo_end = ooo_end;
             entries[i].ooo_message = ooo_msg;
@@ -5851,6 +5856,7 @@ ocw_result ocw_encode_set_profile(ocw_wbuf *w, uint16_t version, const ocw_set_p
     ocw_w_str(w, m->phone);
     ocw_w_str(w, m->timezone);
     ocw_w_str(w, m->voice_id);
+    ocw_w_str(w, m->pronunciation);
     return frame_end(w, off);
 }
 
@@ -5861,6 +5867,7 @@ ocw_result ocw_decode_set_profile(ocw_rbuf *p, ocw_set_profile *m) {
     m->phone     = ocw_r_str(p);
     m->timezone  = ocw_r_str(p);
     m->voice_id  = ocw_r_str(p);
+    m->pronunciation = ocw_r_str(p);
     return r_done(p);
 }
 
@@ -5891,6 +5898,7 @@ ocw_result ocw_encode_profile_info(ocw_wbuf *w, uint16_t version, const ocw_prof
     ocw_w_u64(w, m->ooo_start);
     ocw_w_u64(w, m->ooo_end);
     ocw_w_str(w, m->ooo_message);
+    ocw_w_str(w, m->pronunciation);
     return frame_end(w, off);
 }
 
@@ -5982,6 +5990,7 @@ ocw_result ocw_decode_profile_info(ocw_rbuf *p, ocw_profile_info *m) {
     m->ooo_start      = ocw_r_u64(p);
     m->ooo_end        = ocw_r_u64(p);
     m->ooo_message    = ocw_r_str(p);
+    m->pronunciation  = ocw_r_str(p);
     return r_done(p);
 }
 

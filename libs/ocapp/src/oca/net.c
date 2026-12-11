@@ -933,12 +933,13 @@ static void begin_listen(disp_ctx *ctx, uint64_t message_id) {
 /* Ask to hear a voice say the audition sentence (REQ-292). The same download as a
  * message's speech, answered as message 0; a failure is simply no sample, since
  * the choice it would have helped with is still there to make. */
-static void begin_voice_preview(disp_ctx *ctx, const char *voice_id) {
+static void begin_voice_preview(disp_ctx *ctx, const char *voice_id, uint64_t user_id) {
     xfer_entry *x = ctx->xfer;
     memset(x, 0, sizeof *x);
     x->mode = 5; x->id = 0; x->buf_max = (size_t)OCW_MAX_ATTACHMENT_SIZE;
     uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_voice_preview_get vp = { ocw_slice_str(voice_id ? voice_id : "") };
+    /* With a person, their name as they say it is pronounced (REQ-240). */
+    ocw_voice_preview_get vp = { ocw_slice_str(voice_id ? voice_id : ""), user_id };
     if (ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &vp) != OCW_OK ||
         write_all(ctx->link, buf, w.len, ctx->stop) != 0)
         xfer_reset(x);
@@ -1009,7 +1010,7 @@ static void xq_start(disp_ctx *ctx) {
     } else if (c->type == OCA_CMD_LISTEN_FETCH) {
         begin_listen(ctx, c->message_id);
     } else if (c->type == OCA_CMD_VOICE_PREVIEW) {
-        begin_voice_preview(ctx, c->body);
+        begin_voice_preview(ctx, c->body, c->message_id);
     } else if (c->type == OCA_CMD_POST_FILES) {
         /* From the first file every time, a restart after a lost link included:
          * what an earlier connection finished was never posted, and the daemon
@@ -1553,6 +1554,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     size_t n2 = ue[i].voice_id.len < sizeof e->pf_voice - 1 ? ue[i].voice_id.len : sizeof e->pf_voice - 1;
                     if (n2) memcpy(e->pf_voice, ue[i].voice_id.ptr, n2);
                     e->pf_voice[n2] = '\0';
+                }
+                {
+                    size_t n2 = ue[i].pronunciation.len < sizeof e->pf_pronunciation - 1 ? ue[i].pronunciation.len : sizeof e->pf_pronunciation - 1;
+                    if (n2) memcpy(e->pf_pronunciation, ue[i].pronunciation.ptr, n2);
+                    e->pf_pronunciation[n2] = '\0';
                 }
                 e->user_system = (ue[i].flags & OCW_USER_SYSTEM) != 0;
                 e->user_agent = (ue[i].flags & OCW_USER_AGENT) != 0;
@@ -3227,11 +3233,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 size_t need = pi.display_name.len + pi.status_emoji.len +
                               pi.status_text.len + pi.title.len + pi.timezone.len +
                               pi.full_name.len + pi.pronouns.len + pi.phone.len +
-                              pi.voice_id.len + 18;
+                              pi.voice_id.len + pi.pronunciation.len + 20;
                 e->body = malloc(need);
                 if (e->body) {
                     int k = snprintf(e->body, need,
-                                     "%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s",
+                                     "%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s\x1f%.*s",
                                      (int)pi.display_name.len, (const char *)pi.display_name.ptr,
                                      (int)pi.status_emoji.len, (const char *)pi.status_emoji.ptr,
                                      (int)pi.status_text.len,  (const char *)pi.status_text.ptr,
@@ -3240,7 +3246,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                                      (int)pi.full_name.len,    (const char *)pi.full_name.ptr,
                                      (int)pi.pronouns.len,     (const char *)pi.pronouns.ptr,
                                      (int)pi.phone.len,        (const char *)pi.phone.ptr,
-                                     (int)pi.voice_id.len,     (const char *)pi.voice_id.ptr);
+                                     (int)pi.voice_id.len,     (const char *)pi.voice_id.ptr,
+                                     (int)pi.pronunciation.len, (const char *)pi.pronunciation.ptr);
                     (void)k;
                 }
                 /* The values for the workspace's own fields, beside the rest. */
@@ -3263,7 +3270,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             if (ctx->pp && ctx->pp->on && ctx->pp->me && pi.user_id == ctx->pp->me) {
                 uint8_t sbuf[1024]; ocw_wbuf sw; ocw_wbuf_init(&sw, sbuf, sizeof sbuf);
                 ocw_set_profile sp = { pi.full_name, pi.title, pi.pronouns, pi.phone, pi.timezone,
-                                      ocw_slice_str(ctx->pp->voice) };
+                                      ocw_slice_str(ctx->pp->voice), pi.pronunciation };
                 if (ocw_encode_set_profile(&sw, ctx->version, &sp) == OCW_OK &&
                     write_all(ctx->link, sbuf, sw.len, ctx->stop) == 0)
                     ctx->pp->on = 0;
@@ -5330,14 +5337,14 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
              * which is a thing they did. A sender that names fewer fields
              * than the frame has -- one that does not set a voice
              * (REQ-292) -- leaves the rest empty. */
-            char pb[512]; const char *pf[6] = { "", "", "", "", "", "" };
+            char pb[640]; const char *pf[7] = { "", "", "", "", "", "", "" };
             snprintf(pb, sizeof pb, "%s", c->body ? c->body : "");
             int np = 0; pf[np++] = pb;
-            for (char *q = pb; *q && np < 6; q++)
+            for (char *q = pb; *q && np < 7; q++)
                 if (*q == '\x1f') { *q = '\0'; pf[np++] = q + 1; }
             ocw_set_profile sp = { ocw_slice_str(pf[0]), ocw_slice_str(pf[1]),
                                   ocw_slice_str(pf[2]), ocw_slice_str(pf[3]),
-                                  ocw_slice_str(pf[4]), ocw_slice_str(pf[5]) };
+                                  ocw_slice_str(pf[4]), ocw_slice_str(pf[5]), ocw_slice_str(pf[6]) };
             if (ocw_encode_set_profile(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }

@@ -213,7 +213,8 @@ static void build_profile(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
         "       COALESCE(status_text,''), status_expires_ms, COALESCE(title,''), "
         "       COALESCE(timezone,''), COALESCE(avatar_attachment_id,0), role, "
         "       COALESCE(full_name,''), COALESCE(pronouns,''), COALESCE(phone,''), "
-        "       COALESCE(voice_id,''), ooo_start_ms, ooo_end_ms, ooo_message "
+        "       COALESCE(voice_id,''), ooo_start_ms, ooo_end_ms, ooo_message, "
+        "       COALESCE(pronunciation,'') "
         "  FROM users WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
     if (sqlite3_step(st) == SQLITE_ROW) {
@@ -253,6 +254,8 @@ static void build_profile(sqlite3 *db, uint64_t uid, ocd_dbres *r) {
         r->pf_ooo_end   = (uint64_t)sqlite3_column_int64(st, 14);
         const unsigned char *om = sqlite3_column_text(st, 15);
         r->pf_ooo_message = strdup(om ? (const char *)om : "");
+        const unsigned char *pn = sqlite3_column_text(st, 16);
+        r->pf_pronunciation = strdup(pn ? (const char *)pn : "");
     }
     sqlite3_finalize(st);
     load_profile_values(db, uid, r);
@@ -317,6 +320,9 @@ ocd_dbres *ocd_dbw_process_set_email(sqlite3 *db, const ocd_job *j) {
 }
 
 ocd_dbres *ocd_dbw_process_set_profile(sqlite3 *db, const ocd_job *j) {
+    /* How the name is said (REQ-240): a line beside it, not an essay. */
+    if (j->pf_pronunciation && strlen(j->pf_pronunciation) > OCW_MAX_PRONUNCIATION)
+        return profile_err(j, OCW_ERR_BODY_TOO_LARGE);
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
@@ -328,7 +334,8 @@ ocd_dbres *ocd_dbw_process_set_profile(sqlite3 *db, const ocd_job *j) {
         "UPDATE users SET full_name=?1, title=?2, pronouns=?3, phone=?4, timezone=?5, "
         /* An empty voice keeps the one in place: a client that does not know
          * about read-aloud sends nothing there, and must not clear it. */
-        "       voice_id=CASE WHEN ?7 = '' THEN voice_id ELSE ?7 END "
+        "       voice_id=CASE WHEN ?7 = '' THEN voice_id ELSE ?7 END, "
+        "       pronunciation=NULLIF(?8, '') "
         "  WHERE id=?6;", -1, &st, NULL);
     sqlite3_bind_text (st, 1, j->pf_full_name ? j->pf_full_name : "", -1, SQLITE_TRANSIENT);
     sqlite3_bind_text (st, 2, j->pf_title     ? j->pf_title     : "", -1, SQLITE_TRANSIENT);
@@ -337,6 +344,7 @@ ocd_dbres *ocd_dbw_process_set_profile(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_text (st, 5, j->pf_timezone  ? j->pf_timezone  : "", -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 6, (sqlite3_int64)j->user_id);
     sqlite3_bind_text (st, 7, j->pf_voice_id  ? j->pf_voice_id  : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text (st, 8, j->pf_pronunciation ? j->pf_pronunciation : "", -1, SQLITE_TRANSIENT);
     int own = ocd_dbw_owh_txn_begin(db);
     sqlite3_step(st);
     sqlite3_finalize(st);

@@ -2463,8 +2463,10 @@ keeps to its own share of the free space and gives it back under pressure
 messages (author name, ARCH-74).*
 
 - **REQ-240.** Each user has had a **profile** — full name, display name, avatar
-  image, title/role text, pronouns, phone, timezone, and the voice their messages are
-  read aloud in (REQ-292) — set by the user and shown wherever the user appears. Avatars have been stored as image assets in
+  image, title/role text, pronouns, phone, timezone, the voice their messages are
+  read aloud in (REQ-292), and how their name is pronounced, which the profile
+  card plays in that voice where the workspace reads aloud — set by the user and
+  shown wherever the user appears. Avatars have been stored as image assets in
   object storage (ARCH-17), not SQLite.
 
   Beside these fixed fields, a workspace has had **profile fields of its own** —

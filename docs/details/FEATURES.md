@@ -2794,6 +2794,7 @@ Each behaviour is marked with where it applies:
 - A person can view anyone's full profile, including their own. *(All clients)* — `people/profiles`
 - A person can set or clear their picture. *(All clients)* — `people/profiles`
 - A person can set their full name, title, pronouns, read-aloud voice, phone and time zone. *(All clients)* — `people/profiles`
+- A profile can say how the name is pronounced, and the card plays it in the person's voice. *(All clients)* — `read_aloud/name_app`
 - A person can change their email; an address over the length limit is refused. *(All clients)* — `people/profiles`
 - A person can change their display name; one over the limit is refused, never cut short. *(All clients)* — `people/profiles`
 - A person's own profile changes sync to all their devices. *(All clients)* — `people/profiles`

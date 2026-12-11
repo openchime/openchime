@@ -978,6 +978,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 else ocg_transcript_link_open(oca_model_profile_value(ocg_ui_model(), ocg_ui_profile_uid(), ocg_members_prof_link()[i].field_id));
                 return 1;
             }
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_say_btn(), x, y)) {
+        ocg_voice_name_say(ocg_ui_profile_uid());   /* how the name is said, in their voice */
+        return 1;
+    }
     if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_dm_btn(), x, y)) {
         uint64_t uid = ocg_ui_profile_uid();
         ocg_ui_close_overlays();

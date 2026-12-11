@@ -754,13 +754,15 @@ typedef struct ocd_job {
     char          *pf_phone;
     char          *pf_timezone;
     char          *pf_voice_id;   /* read-aloud's voice (REQ-292); "" keeps the current one */
+    char          *pf_pronunciation;   /* how the name is said (REQ-240); "" clears it */
 
     /* Read-aloud (ARCH-111). LOOKUP reads message_id + user_id and needs the
      * model version to find a rendering made by THIS model; STORE and TOUCH
      * carry what the render worker produced. `tts_text` on a result is the
      * speakable form the daemon will hand the worker. */
     char          *tts_model_version;
-    char          *tts_text;      /* TTS_PREVIEW: the sentence, said in tts_voice */
+    char          *tts_text;      /* TTS_PREVIEW: the sentence, said in tts_voice; NULL with
+                                   * target_user_id: that person's pronunciation (REQ-240) */
     char          *tts_voices;    /* the engine's voice ids, comma separated */
     char          *tts_lang;      /* the language it speaks; picks the voice rules */
     char          *tts_blob_key;
@@ -1644,6 +1646,7 @@ typedef struct {
     /* The voice this person is read aloud in (REQ-292). Everyone hears the same
      * one for the same author, so the roster carries it like a name decoration. */
     char    *voice_id;      /* heap; may be "" */
+    char    *pronunciation; /* heap; may be "": how the name is said (REQ-240) */
     uint8_t  flags;         /* OCW_USER_SYSTEM: the workspace's own sender */
     /* Out of office (REQ-122), as stored: the reader decides whether it is in force. */
     uint64_t ooo_start, ooo_end;
@@ -2104,6 +2107,7 @@ typedef struct ocd_dbres {
      * the pairing a reader relies on. */
     char                   *st_emoji, *st_text, *pf_title, *pf_tz;
     char                   *pf_full_name, *pf_pronouns, *pf_phone, *pf_voice_id;
+    char                   *pf_pronunciation;
     /* Out of office (REQ-122), as stored. */
     uint64_t                pf_ooo_start, pf_ooo_end;
     char                   *pf_ooo_message;

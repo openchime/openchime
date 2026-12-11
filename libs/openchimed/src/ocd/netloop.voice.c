@@ -621,7 +621,11 @@ int ocd_nl_frame_voice_preview_get(int ep, conn **conns, conn *c, ocd_dbwriter *
             }
         }
     }
-    const char *preview = ocd_nl_tts_engine && ocd_nl_tts_engine->preview ? ocd_nl_tts_engine->preview : "";
+    /* A person's name (REQ-240): their pronunciation, looked up by the writer,
+     * in the voice named, or the first when theirs is not one of these. */
+    if (vp.user_id && voice < 0 && ocd_nl_tts && ocd_nl_tts_engine && ocd_nl_tts_engine->voices > 0) voice = 0;
+    const char *preview = vp.user_id ? "name"
+                        : ocd_nl_tts_engine && ocd_nl_tts_engine->preview ? ocd_nl_tts_engine->preview : "";
     int refuse = voice < 0 || !preview[0] ? OCW_ERR_TTS_UNAVAILABLE
                : !audio_rate_ok(c) ? OCW_ERR_TTS_UNAVAILABLE : 0;
     if (refuse) {                              /* nothing in flight to disturb */
@@ -633,7 +637,8 @@ int ocd_nl_frame_voice_preview_get(int ep, conn **conns, conn *c, ocd_dbwriter *
     j->user_id = c->user_id;
     j->message_id = 0;
     j->tts_voice = (uint8_t)voice;
-    j->tts_text = strdup(preview);
+    j->tts_text = vp.user_id ? NULL : strdup(preview);
+    j->target_user_id = vp.user_id;
     j->tts_model_version = strdup(ocd_nl_tts_engine->version);
     tts_lookup_sent(j);
     ocd_nl_xfer_submit(dbw, &c->xfer, j);

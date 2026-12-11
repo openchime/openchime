@@ -20,6 +20,9 @@ void ocg_voice_preview_drop(void);
  * sample cuts off one still playing -- the voice worth hearing is the one just
  * chosen, not the one before it. */
 void ocg_voice_preview_tick(const oca_model *m);
+/* Hear how a person's name is said (REQ-240), in their voice: played as a
+ * voice's sample is, through the preview's player. */
+void ocg_voice_name_say(uint64_t uid);
 /* The Edit-profile form's voice ocg_field changed. Choosing is not hearing: the
  * sample plays when you ask for it, from the button beside the field, so picking
  * your way down a list of eight does not fire eight requests at a daemon that

@@ -3035,3 +3035,16 @@ the visitor's first message, which sets `thread_root` in the transaction that
 posts the root. *Read* when a token is presented (`seen_at_ms` is touched), when a
 visitor posts — its post must be that thread's, or the root while there is none —
 and when its thread is read for it.
+
+## 3dd. Migration 0117 — how a name is said (REQ-240)
+
+```sql
+ALTER TABLE users ADD COLUMN pronunciation TEXT;
+```
+
+How the person says their name, as they write it for a reader ("DAH-na LEE"),
+at most 100 bytes. *Written* by `SET_PROFILE` ([PROTOCOL.md](./PROTOCOL.md)),
+an empty value clearing it to NULL. *Read* beside the name, so it rides the
+roster (`USER_LIST`) as well as `PROFILE_INFO`, and by `VOICE_PREVIEW_GET` with a
+`user_id`, which speaks it. Nullable: absent is "not said". Every row before
+this reads NULL.

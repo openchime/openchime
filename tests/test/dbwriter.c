@@ -7041,6 +7041,62 @@ static void test_invites_and_webhook_lifecycle(void) {
  *
  * The interesting rule is EXPIRY: the daemon must stop reporting a status once it
  * lapses, whether or not the client that set it is still running. */
+/* How a name is said (REQ-240): stored with the profile and sent with it, on the
+ * roster too; one over 100 bytes refused; spoken as a preview is, in the voice
+ * asked, and nothing to render for someone who has not given one. */
+static void test_name_pronunciation(void) {
+    const char *path = tdb("pronounce.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t dana = reg(w, "pr-dana", "pw", OCW_ROLE_OWNER);
+    uint64_t lee = reg(w, "pr-lee", "pw", OCW_ROLE_MEMBER);
+    CHECK(dana && lee);
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_PROFILE, 1);
+    j->user_id = dana;
+    j->pf_pronunciation = strdup("DAH-na");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_INFO && r->pf_pronunciation && strcmp(r->pf_pronunciation, "DAH-na") == 0);
+    ocd_dbres_free(r);
+    /* The roster carries it. */
+    j = ocd_job_new(OCD_JOB_LIST_USERS, 2);
+    j->user_id = lee;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    int seen = 0;
+    for (size_t i = 0; r && i < r->n_ulist; i++)
+        if (r->ulist[i].user_id == dana && r->ulist[i].pronunciation && !strcmp(r->ulist[i].pronunciation, "DAH-na")) seen = 1;
+    CHECK(seen);
+    ocd_dbres_free(r);
+    /* Too long: refused, and what was there stays. */
+    char big[OCW_MAX_PRONUNCIATION + 2];
+    memset(big, 'a', sizeof big - 1); big[sizeof big - 1] = '\0';
+    j = ocd_job_new(OCD_JOB_SET_PROFILE, 3);
+    j->user_id = dana;
+    j->pf_pronunciation = strdup(big);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR && r->err_code == OCW_ERR_BODY_TOO_LARGE);
+    ocd_dbres_free(r);
+    /* Spoken: the name's text, in the voice asked. */
+    j = ocd_job_new(OCD_JOB_TTS_PREVIEW, 4);
+    j->user_id = lee; j->target_user_id = dana; j->tts_voice = 1;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_TTS_META && r->tts_text && strcmp(r->tts_text, "DAH-na") == 0 && r->tts_voice == 1);
+    ocd_dbres_free(r);
+    /* None given: nothing to render. */
+    j = ocd_job_new(OCD_JOB_TTS_PREVIEW, 5);
+    j->user_id = dana; j->target_user_id = lee;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_TTS_ERR && r->err_code == OCW_ERR_NOT_RENDERABLE);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_status_and_profile(void) {
     const char *path = tdb("status.db");
     cleanup_db(path);
@@ -17051,6 +17107,7 @@ int run_dbwriter_tests(void) {
     test_invite_created_at();
     test_shared_invite();
     test_status_and_profile();
+    test_name_pronunciation();
     test_collapsed();
     test_find_at_time();
     test_move_message();

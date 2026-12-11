@@ -2221,7 +2221,7 @@ static uint64_t fetch_preview(client *c, const char *voice_id, uint32_t *duratio
     uint8_t buf[128];
     ocw_wbuf w;
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_voice_preview_get vp = { ocw_slice_str(voice_id) };
+    ocw_voice_preview_get vp = { ocw_slice_str(voice_id), 0 };
     CHECK(ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &vp) == OCW_OK);
     CHECK(send_frame(c, buf, w.len) == 0);
     return read_audio(c, 0, duration_ms, code);
@@ -2495,7 +2495,7 @@ static void test_read_aloud_vertical(void) {
         ocw_wbuf w2;
         ocw_wbuf_init(&w2, two, sizeof two);
         ocw_audio_get ag = { mid2 };
-        ocw_voice_preview_get vp = { ocw_slice_str("test-voice-f") };
+        ocw_voice_preview_get vp = { ocw_slice_str("test-voice-f"), 0 };
         CHECK(ocw_encode_audio_get(&w2, OCW_PROTOCOL_VERSION, &ag) == OCW_OK);
         CHECK(ocw_encode_voice_preview_get(&w2, OCW_PROTOCOL_VERSION, &vp) == OCW_OK);
         CHECK(send_frame(&b, two, w2.len) == 0);
@@ -4803,7 +4803,7 @@ static void test_voice_input_absent(void) {
             ocw_audio_get ag = { mid };
             CHECK(ocw_encode_audio_get(&w, OCW_PROTOCOL_VERSION, &ag) == OCW_OK);
         } else {
-            ocw_voice_preview_get vp = { ocw_slice_str("test-voice-f") };
+            ocw_voice_preview_get vp = { ocw_slice_str("test-voice-f"), 0 };
             CHECK(ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &vp) == OCW_OK);
         }
         CHECK(send_frame(&a, buf, w.len) == 0);

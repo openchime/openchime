@@ -81,6 +81,7 @@ size_t ocd_nl_encode_user_list(const ocd_dbres *r) {
         ents[i].full_name = ocw_slice_str(r->ulist[i].full_name ? r->ulist[i].full_name : "");
         ents[i].pronouns = ocw_slice_str(r->ulist[i].pronouns ? r->ulist[i].pronouns : "");
         ents[i].voice_id = ocw_slice_str(r->ulist[i].voice_id ? r->ulist[i].voice_id : "");
+        ents[i].pronunciation = ocw_slice_str(r->ulist[i].pronunciation ? r->ulist[i].pronunciation : "");
         ents[i].flags = r->ulist[i].flags;
         ents[i].ooo_start = r->ulist[i].ooo_start;
         ents[i].ooo_end = r->ulist[i].ooo_end;

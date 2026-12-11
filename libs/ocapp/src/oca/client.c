@@ -229,6 +229,16 @@ uint32_t oca_client_stt_send(oca_client *c, uint8_t mode, uint64_t channel_id, u
     return id;
 }
 
+void oca_client_name_say(oca_client *c, uint64_t user_id, const char *voice_id) {
+    if (!c || !user_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_VOICE_PREVIEW);
+    if (!cmd) return;
+    cmd->message_id = user_id;                 /* the person whose name it is */
+    cmd->body = strdup(voice_id ? voice_id : "");
+    if (!cmd->body) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_voice_preview(oca_client *c, const char *voice_id) {
     if (!c || !voice_id || !*voice_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_VOICE_PREVIEW);
@@ -1944,18 +1954,20 @@ void oca_client_set_status(oca_client *c, const char *emoji, const char *text,
  * is encoded, so the two halves are read together. */
 void oca_client_set_profile(oca_client *c, const char *full_name, const char *title,
                            const char *pronouns, const char *phone,
-                           const char *timezone, const char *voice_id) {
+                           const char *timezone, const char *voice_id,
+                           const char *pronunciation) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_PROFILE);
     if (!cmd) return;
-    char packed[512];
+    char packed[640];
     /* An empty voice keeps the one in place (REQ-292), which is what a frontend
      * without a voice picker sends -- unlike the other fields, where empty is
      * the user clearing them. */
-    snprintf(packed, sizeof packed, "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s",
+    snprintf(packed, sizeof packed, "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s",
              full_name ? full_name : "", title ? title : "",
              pronouns ? pronouns : "", phone ? phone : "",
-             timezone ? timezone : "", voice_id ? voice_id : "");
+             timezone ? timezone : "", voice_id ? voice_id : "",
+             pronunciation ? pronunciation : "");
     cmd->body = strdup(packed);
     oca_queue_push(&c->cmds, cmd);
 }

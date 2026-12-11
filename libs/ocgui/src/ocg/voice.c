@@ -90,6 +90,8 @@ void ocg_voice_listen_tick(ocg_window *hwnd, const oca_model *m) {
     ocg_ui_invalidate();
 }
 
+static uint64_t g_name_asked_ms;   /* a name asked to be heard (REQ-240), when */
+
 void ocg_voice_preview_drop(void) {
     if (g_preview_player) ocv_player_close(g_preview_player);
     g_preview_player = NULL;
@@ -115,9 +117,14 @@ void ocg_voice_preview_tick(const oca_model *m) {
         g_preview_asked_ms = 0;
         ocg_feedback_failed("That voice could not be played just now.");
     }
+    if (g_name_asked_ms && !g_preview_player && ocg_ui_now_ms() - g_name_asked_ms > 12000) {
+        g_name_asked_ms = 0;
+        ocg_feedback_failed("That name could not be played just now.");
+    }
     uint8_t *mp4 = NULL;
     size_t len = 0;
     if (!m || !oca_model_preview_take_audio((oca_model *)m, &mp4, &len)) return;
+    g_name_asked_ms = 0;
     ocg_voice_preview_drop();
     g_preview_bytes = mp4;
     g_preview_player = ocv_player_open(mp4, len);
@@ -130,6 +137,17 @@ void ocg_voice_preview_tick(const oca_model *m) {
               (unsigned long long)(ocg_ui_now_ms() - g_preview_asked_ms));
         g_preview_asked_ms = 0;
     }
+}
+
+void ocg_voice_name_say(uint64_t uid) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_ui_client() || !uid) return;
+    const char *voice = "";
+    for (size_t i = 0; i < m->n_users; i++)
+        if (m->users[i].user_id == uid) { voice = m->users[i].voice_id; break; }
+    ocg_voice_preview_drop();
+    oca_client_name_say(ocg_ui_client(), uid, voice);
+    g_name_asked_ms = ocg_ui_now_ms();
 }
 
 void ocg_voice_profile_voice_picked(int field, int val) {

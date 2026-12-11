@@ -1423,13 +1423,13 @@ static void test_admin_frames(void) {
               ocw_slice_str("Principal Engineer"), ocw_slice_str("America/New_York"),
               ocw_slice_str("\xf0\x9f\x8c\xb4"), ocw_slice_str("On holiday"),
               ocw_slice_str("Alice Liddell"), ocw_slice_str("she/her"), ocw_slice_str("expr-voice-2-f"), 0,
-              1000, 2000, ocw_slice_str("Back on the 3rd"), 0 },
+              1000, 2000, ocw_slice_str("Back on the 3rd"), 0, ocw_slice_str("AL-iss LID-ell") },
             /* Every string empty, which is the common case and the one where an
              * off-by-one in the stride is easiest to miss. */
             { 2, OCW_ROLE_MEMBER, 0, ocw_slice_str(""), ocw_slice_str("Bob"), 0,
               ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""),
               ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), OCW_USER_SYSTEM,
-              0, 0, ocw_slice_str(""), 1751200500000ull },
+              0, 0, ocw_slice_str(""), 1751200500000ull, ocw_slice_str("") },
         };
         ocw_user_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_user_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_USER_LIST, h, p);
@@ -1448,6 +1448,8 @@ static void test_admin_frames(void) {
         /* Out of office, appended in protocol 41, read back on both entries. */
         CHECK(out[0].ooo_start == 1000 && out[0].ooo_end == 2000 && slice_eq_str(out[0].ooo_message, "Back on the 3rd"));
         CHECK(out[1].ooo_start == 0 && out[1].ooo_end == 0 && out[1].ooo_message.len == 0);
+        /* How the name is said, appended in protocol 86. */
+        CHECK(slice_eq_str(out[0].pronunciation, "AL-iss LID-ell") && out[1].pronunciation.len == 0);
     }
     {
         /* READ_RECEIPTS (REQ-090): set, ask, and nothing past ask. */
@@ -1471,7 +1473,8 @@ static void test_admin_frames(void) {
          * presence first and this frame could not be delivered at all. */
         ocw_set_profile in = { ocw_slice_str("Alice Liddell"), ocw_slice_str("Principal Engineer"),
                               ocw_slice_str("she/her"), ocw_slice_str("+1 555 0100"),
-                              ocw_slice_str("America/New_York"), ocw_slice_str("expr-voice-3-m") };
+                              ocw_slice_str("America/New_York"), ocw_slice_str("expr-voice-3-m"),
+                              ocw_slice_str("AL-iss LID-ell") };
         ROUNDTRIP(ocw_encode_set_profile(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_PROFILE, h, p);
         CHECK(h.msg_type != OCW_MSG_SET_PRESENCE);
         ocw_set_profile out;
@@ -1482,17 +1485,18 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out.phone, "+1 555 0100"));
         CHECK(slice_eq_str(out.timezone, "America/New_York"));
         CHECK(slice_eq_str(out.voice_id, "expr-voice-3-m"));
+        CHECK(slice_eq_str(out.pronunciation, "AL-iss LID-ell"));
     }
     {
         /* Every field empty: clearing the profile is a thing a user does, and
          * an all-empty frame must survive the round trip rather than truncate. */
         ocw_set_profile in = { ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""),
-                              ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str("") };
+                              ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str("") };
         ROUNDTRIP(ocw_encode_set_profile(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_PROFILE, h, p);
         ocw_set_profile out;
         CHECK(ocw_decode_set_profile(&p, &out) == OCW_OK);
         CHECK(out.full_name.len == 0 && out.title.len == 0 && out.pronouns.len == 0);
-        CHECK(out.phone.len == 0 && out.timezone.len == 0 && out.voice_id.len == 0);
+        CHECK(out.phone.len == 0 && out.timezone.len == 0 && out.voice_id.len == 0 && out.pronunciation.len == 0);
     }
     {
         /* PROFILE_INFO carries phone, which USER_LIST deliberately does not. */
@@ -1510,6 +1514,7 @@ static void test_admin_frames(void) {
         in.voice_id = ocw_slice_str("expr-voice-5-f");
         in.ooo_start = 1700000000000ull; in.ooo_end = 1700600000000ull;
         in.ooo_message = ocw_slice_str("Back Monday");
+        in.pronunciation = ocw_slice_str("AL-iss");
         ROUNDTRIP(ocw_encode_profile_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PROFILE_INFO, h, p);
         ocw_profile_info out;
         CHECK(ocw_decode_profile_info(&p, &out) == OCW_OK);
@@ -1520,6 +1525,7 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out.pronouns, "she/her"));
         CHECK(slice_eq_str(out.phone, "+1 555 0100"));
         CHECK(slice_eq_str(out.voice_id, "expr-voice-5-f"));
+        CHECK(slice_eq_str(out.pronunciation, "AL-iss"));
     }
     {
         ocw_set_role in = { 7, OCW_ROLE_ADMIN };
@@ -3815,10 +3821,10 @@ static void test_tts_frames(void) {
         CHECK(ocw_decode_capabilities(&pr, &out) != OCW_OK);
     }
     {
-        ocw_voice_preview_get in = { ocw_slice_str("expr-voice-5-f") };
+        ocw_voice_preview_get in = { ocw_slice_str("expr-voice-5-f"), 77 };
         ROUNDTRIP(ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_VOICE_PREVIEW_GET, h, p);
         ocw_voice_preview_get out;
-        CHECK(ocw_decode_voice_preview_get(&p, &out) == OCW_OK && slice_eq_str(out.voice_id, "expr-voice-5-f"));
+        CHECK(ocw_decode_voice_preview_get(&p, &out) == OCW_OK && slice_eq_str(out.voice_id, "expr-voice-5-f") && out.user_id == 77);
     }
     {
         ocw_stt_info in = { ocw_slice_str("en-US/recognizer/1"), ocw_slice_str("en-US"), 30000 };

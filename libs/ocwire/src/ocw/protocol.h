@@ -391,14 +391,20 @@
  *
  * 85: LIST_FILES carries `uploader_id` (u64) after `folder_id`: one person's
  * files only, 0 anyone's (a profile's View files). A field appended to a fixed
- * layout. */
-#define OCW_PROTOCOL_VERSION 85u
+ * layout.
+ *
+ * 86: how a name is said (REQ-240). SET_PROFILE, PROFILE_INFO and each USER_LIST
+ * entry end with `pronunciation`, at most OCW_MAX_PRONUNCIATION bytes; and
+ * VOICE_PREVIEW_GET ends with `user_id`: not 0, the daemon speaks that person's
+ * pronunciation in the voice named rather than the preview sentence. */
+#define OCW_PROTOCOL_VERSION 86u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
 #define OCW_MAX_BOOKMARK_TITLE   80u    /* bytes */
 #define OCW_MAX_BOOKMARK_ADDRESS 2048u  /* bytes */
 #define OCW_MAX_FILE_SEARCH 128u   /* bytes of LIST_FILES' `name` */
+#define OCW_MAX_PRONUNCIATION 100u
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -1960,7 +1966,10 @@ typedef struct { ocw_slice full_name; ocw_slice title; ocw_slice pronouns;
                  ocw_slice phone; ocw_slice timezone;
                  /* The voice this person is read aloud in (REQ-292): one of the
                   * ids TTS_INFO listed, or empty to keep the default. */
-                 ocw_slice voice_id; } ocw_set_profile;
+                 ocw_slice voice_id;
+                 /* As of protocol 86: how their name is said, as written for a
+                 * reader ("DAH-na LEE"); empty clears it. */
+                 ocw_slice pronunciation; } ocw_set_profile;
 /* An id, not bytes: the image goes up through the ordinary attachment
  * upload (REQ-140) and this points at the result, so dedup, size caps and the blob
  * store all keep working. 0 clears the avatar. */
@@ -2104,7 +2113,9 @@ typedef struct { uint64_t user_id; ocw_slice display_name; ocw_slice email;
                   * profile fields, those they filled. */
                  uint8_t n_fields; ocw_profile_field_value fields[OCW_MAX_PROFILE_FIELDS];
                  /* As of protocol 41: out of office, as on USER_LIST. */
-                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message; } ocw_profile_info;
+                 uint64_t ooo_start, ooo_end; ocw_slice ooo_message;
+                 /* As of protocol 86: how their name is said. */
+                 ocw_slice pronunciation; } ocw_profile_info;
 /* Out of office (REQ-122): apart from the custom status, which shows beside
  * it. `end_ms` 0, or a time already past, clears it; a message is at most
  * OCW_OOO_MESSAGE_MAX bytes. */
@@ -2620,9 +2631,10 @@ typedef struct { uint8_t count; ocw_slice keys[OCW_WS_SETTINGS_MAX]; ocw_slice v
 #define OCW_RECEIPTS_ASK 2u
 typedef struct { uint8_t share; } ocw_read_receipts;
 typedef struct { uint64_t message_id; } ocw_audio_get;
-/* Hear voice `voice_id` (an id TTS_INFO listed) say TTS_INFO's preview sentence.
- * Answered by AUDIO_INFO/AUDIO_CHUNK/AUDIO_END for message_id 0. */
-typedef struct { ocw_slice voice_id; } ocw_voice_preview_get;
+/* Hear voice `voice_id` (an id TTS_INFO listed) say TTS_INFO's preview sentence,
+ * or, with `user_id` (as of protocol 86), that person's name as they say it is
+ * pronounced. Answered by AUDIO_INFO/AUDIO_CHUNK/AUDIO_END for message_id 0. */
+typedef struct { ocw_slice voice_id; uint64_t user_id; } ocw_voice_preview_get;
 typedef struct { uint64_t message_id; uint32_t duration_ms; uint64_t total_size; } ocw_audio_info;
 typedef struct { uint64_t message_id; uint32_t seq; ocw_slice data; } ocw_audio_chunk;
 typedef struct { uint64_t message_id; } ocw_audio_end;
@@ -2755,7 +2767,9 @@ typedef struct { uint64_t user_id; uint8_t role; uint8_t disabled; ocw_slice ema
                  uint64_t ooo_start, ooo_end; ocw_slice ooo_message;
                  /* As of protocol 69: the newest of their sessions' last use,
                   * to an owner or an admin; 0 to anyone else. */
-                 uint64_t last_seen; } ocw_user_list_entry;
+                 uint64_t last_seen;
+                 /* As of protocol 86: how their name is said, read beside it. */
+                 ocw_slice pronunciation; } ocw_user_list_entry;
 #define OCW_USER_SYSTEM 0x01u
 /* An agent (docs/details/MCP.md §3.1, §7): not a person, but an account a
  * token acts as; every surface that names it says so. A bit beside

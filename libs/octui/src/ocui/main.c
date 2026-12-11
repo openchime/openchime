@@ -1476,7 +1476,7 @@ static void draw_profile(const oca_model *m, uint64_t uid, int W, int H) {
     const tk_theme *th = tk_theme_active();
     char idbuf[32];
     snprintf(idbuf, sizeof idbuf, "%llu", (unsigned long long)uid);
-    struct { const char *label, *value; } R[4 + 2 + 2 + OCW_MAX_PROFILE_FIELDS];
+    struct { const char *label, *value; } R[4 + 2 + 3 + OCW_MAX_PROFILE_FIELDS];
     static char lbl[OCW_MAX_PROFILE_FIELDS][OCW_PROFILE_FIELD_LABEL_MAX + 8];
     int n = 0;
     R[n].label = "Name";     R[n++].value = me[0] ? me : "(unknown)";
@@ -1485,6 +1485,7 @@ static void draw_profile(const oca_model *m, uint64_t uid, int W, int H) {
     if (!agent) { R[n].label = "Presence"; R[n++].value = pn; }   /* an agent has none */
     if (pm && pm->title[0])    { R[n].label = "Title";    R[n++].value = pm->title; }
     if (pm && pm->pronouns[0]) { R[n].label = "Pronouns"; R[n++].value = pm->pronouns; }
+    if (pm && pm->pronunciation[0]) { R[n].label = "Pronunciation"; R[n++].value = pm->pronunciation; }
     /* Out of office (REQ-122), while it is in force, and its message. */
     char oo[96];
     const oca_member *om = oca_model_ooo_active(m, uid, ocs_clock_wall_ms());

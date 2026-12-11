@@ -189,6 +189,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->pf_title);
     free(j->pf_pronouns);
     free(j->pf_voice_id);
+    free(j->pf_pronunciation);
     free(j->tts_model_version);
     free(j->tts_voices);
     free(j->tts_text);
@@ -321,6 +322,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     /* 53's profile strings, alongside every other heap field. */
     free(r->st_emoji); free(r->st_text); free(r->pf_title); free(r->pf_tz);
     free(r->pf_full_name); free(r->pf_pronouns); free(r->pf_phone); free(r->pf_voice_id);
+    free(r->pf_pronunciation);
     free(r->pfd); free(r->pfv);
     free(r->pf_ooo_message);
     free(r->tts_text); free(r->tts_blob_key);
@@ -434,6 +436,7 @@ void ocd_dbres_free(ocd_dbres *r) {
         free(r->ulist[i].title); free(r->ulist[i].timezone);
         free(r->ulist[i].status_emoji); free(r->ulist[i].status_text);
         free(r->ulist[i].full_name); free(r->ulist[i].pronouns); free(r->ulist[i].voice_id);
+        free(r->ulist[i].pronunciation);
         free(r->ulist[i].ooo_message);
     }
     free(r->ulist);
@@ -2296,7 +2299,7 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
         "       COALESCE(avatar_attachment_id,0), COALESCE(title,''), COALESCE(timezone,''), "
         "       COALESCE(status_emoji,''), COALESCE(status_text,''), status_expires_ms, "
         "       COALESCE(full_name,''), COALESCE(pronouns,''), COALESCE(voice_id,''), is_system, "
-        "       ooo_start_ms, ooo_end_ms, ooo_message, kind='agent' "
+        "       ooo_start_ms, ooo_end_ms, ooo_message, kind='agent', COALESCE(pronunciation,'') "
         "FROM users WHERE (?1 = 0 AND kind <> 'visitor') OR id = ?1 ORDER BY id;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)only);
     size_t cap = 8, n = 0;
@@ -2331,6 +2334,7 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
         arr[n].ooo_start    = (uint64_t)sqlite3_column_int64(st, 15);
         arr[n].ooo_end      = (uint64_t)sqlite3_column_int64(st, 16);
         arr[n].ooo_message  = strdup((const char *)sqlite3_column_text(st, 17));
+        arr[n].pronunciation = strdup((const char *)sqlite3_column_text(st, 19));
         n++;
     }
     sqlite3_finalize(st);

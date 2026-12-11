@@ -418,7 +418,7 @@ static void test_webhooks_out(void) {
     CHECK(ch_update(&r.alice, 1, OCW_CHUP_RENAME, "general-2", &ci) == 0);
     {
         uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-        ocw_set_profile sp = { ocw_slice_str("Carol C"), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str("") };
+        ocw_set_profile sp = { ocw_slice_str("Carol C"), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str("") };
         CHECK(ocw_encode_set_profile(&w, r.carol.w.version, &sp) == OCW_OK && quiet(&r.carol, buf, w.len) == 0);
     }
     deliver(&r, 3);

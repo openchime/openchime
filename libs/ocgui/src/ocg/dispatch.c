@@ -861,8 +861,16 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         /* The voice is only a ocg_field where the daemon speaks (REQ-295); against
          * one that does not, the form is the six it always was. */
         const oca_model *vm2 = ocg_ui_model();
-        int nfields = (vm2 && oca_model_tts_available(vm2)) ? 7 : 6;
-        if (nfields == 7) f[6].hint = ocg_prefs_voice_options(vm2);
+        int has_voice = vm2 && oca_model_tts_available(vm2);
+        int nfields = has_voice ? 7 : 6;
+        if (has_voice) f[6].hint = ocg_prefs_voice_options(vm2);
+        /* How the name is said (REQ-240), after the fields above so theirs keep
+         * their places. */
+        int pron_at = nfields++;
+        f[pron_at].kind = OCG_FF_TEXT;
+        f[pron_at].label = "Name pronunciation";
+        f[pron_at].hint = "How your name is said, for example DAH-na LEE.";
+        f[pron_at].value[0] = '\0';
         /* The whole profile, fresh, before the fields are filled: Save sends
          * every ocg_field back (SET_PROFILE replaces them all), so a phone this
          * device was never told would otherwise be saved as empty. Two seconds
@@ -889,7 +897,8 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                 f[5].hint = ocg_prefs_tz_options_for(pm2->users[i].timezone);
                 { int ti = ocg_prefs_tz_find(f[5].hint, pm2->users[i].timezone);
                   snprintf(f[5].value, sizeof f[5].value, "%d", ti < 0 ? 0 : ti); }
-                if (nfields == 7)
+                snprintf(f[pron_at].value, sizeof f[pron_at].value, "%s", pm2->users[i].pronunciation);
+                if (has_voice)
                     snprintf(f[6].value, sizeof f[6].value, "%d",
                              ocg_prefs_voice_index_of(pm2, pm2->users[i].voice_id));
                 had_name = pm2->users[i].name;
@@ -952,8 +961,8 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         }
         /* Hear each voice as it is picked, rather than choosing a name blind and
          * finding out on every message afterwards. */
-        ocg_modal_form_on_pick_set(nbuilt == 7 ? ocg_voice_profile_voice_picked : NULL);
-        if (nbuilt == 7) {
+        ocg_modal_form_on_pick_set(has_voice ? ocg_voice_profile_voice_picked : NULL);
+        if (has_voice) {
             ocg_modal_form_action_field_set(6);
             ocg_modal_form_action_label_set("Play");
             ocg_modal_form_action_busy_label_set("Playing\u2026");
@@ -972,8 +981,8 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         /* An empty voice keeps whatever is set, which is exactly what
          * "Automatic" means to the daemon: it picks, once, and that choice then
          * shows here as the voice it chose. */
-        const char *voice = nbuilt == 7 ? ocg_ui_voice_id_at(ocg_ui_model(), atoi(f[6].value)) : "";
-        oca_client_set_profile(ocg_ui_client(), f[0].value, f[2].value, f[3].value, f[4].value, tz, voice);
+        const char *voice = has_voice ? ocg_ui_voice_id_at(ocg_ui_model(), atoi(f[6].value)) : "";
+        oca_client_set_profile(ocg_ui_client(), f[0].value, f[2].value, f[3].value, f[4].value, tz, voice, f[pron_at].value);
         /* The workspace's fields are one value each on the wire: only those that
          * changed are sent, each answered by my whole profile. */
         for (int k = 0; k < npf; k++) {

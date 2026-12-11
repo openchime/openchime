@@ -5788,7 +5788,7 @@ static void test_second_device_frames(void) {
     const oca_model *m = sc_model(s);
     ocw_rbuf p;
 
-    oca_client_set_profile(s->cl, T_FULLNAME, "Engineer", "he/him", "", "Europe/Oslo", "");
+    oca_client_set_profile(s->cl, T_FULLNAME, "Engineer", "he/him", "", "Europe/Oslo", "", "");
     sc_step(s);
     ocw_set_profile sp;
     CHECK(sc_read(s, OCW_MSG_SET_PROFILE, &p) && ocw_decode_set_profile(&p, &sp) == OCW_OK);

@@ -295,7 +295,7 @@ static void test_groups(void) {
 
 static int set_profile(person *p, const char *full, const char *title, const char *pron, const char *phone, const char *tz, const char *voice) {
     uint8_t buf[1024]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_profile sp = { ocw_slice_str(full), ocw_slice_str(title), ocw_slice_str(pron), ocw_slice_str(phone), ocw_slice_str(tz), ocw_slice_str(voice) };
+    ocw_set_profile sp = { ocw_slice_str(full), ocw_slice_str(title), ocw_slice_str(pron), ocw_slice_str(phone), ocw_slice_str(tz), ocw_slice_str(voice), ocw_slice_str("") };
     return ocw_encode_set_profile(&w, p->w.version, &sp) == OCW_OK ? answer(p, buf, w.len) : -1;
 }
 

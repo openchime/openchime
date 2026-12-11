@@ -611,7 +611,8 @@ void oca_client_set_status(oca_client *c, const char *emoji, const char *text,
                           uint64_t expires_at);
 void oca_client_set_profile(oca_client *c, const char *full_name, const char *title,
                            const char *pronouns, const char *phone,
-                           const char *timezone, const char *voice_id);
+                           const char *timezone, const char *voice_id,
+                           const char *pronunciation);
 /* A member's whole profile, `user_id` 0 for mine; it arrives as PROFILE_INFO
  * (the model's users[], and for mine the phone too). */
 void oca_client_get_profile(oca_client *c, uint64_t user_id);
@@ -650,6 +651,10 @@ void oca_client_listen_done(oca_client *c);
  * The sample arrives in the model for oca_model_preview_take_audio; nothing
  * arrives if it cannot be had. Queued behind any transfer already running. */
 void oca_client_voice_preview(oca_client *c, const char *voice_id);
+/* Hear how a person's name is said (REQ-240), in voice `voice_id` (theirs; ""
+ * for the workspace's first): answered as a preview is, so the audio arrives
+ * through oca_model_preview_take_audio. */
+void oca_client_name_say(oca_client *c, uint64_t user_id, const char *voice_id);
 
 /* Voice input (REQ-296-300, ARCH-112): send one segment of 16 kHz mono speech
  * for `mode` (OCW_STT_MODE_PTT / _FREE) spoken into (channel_id, thread_root).

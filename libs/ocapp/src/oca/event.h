@@ -664,6 +664,7 @@ typedef struct {
     char     pf_full_name[64];
     char     pf_pronouns[32];
     char     pf_voice[32];   /* the voice this person is read aloud in (REQ-292) */
+    char     pf_pronunciation[104];   /* how their name is said (REQ-240), at most 100 bytes */
     /* PROFILE_INFO only — a phone number is not on the roster. */
     char     pf_phone[40];
     /* The recurring schedule (REQ-136) and the two alert lists (REQ-135). Inline

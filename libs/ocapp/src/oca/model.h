@@ -363,6 +363,7 @@ typedef struct {
     char     full_name[64];
     char     pronouns[32];
     char     voice_id[32];   /* read aloud in this voice (REQ-292); "" = not chosen yet */
+    char     pronunciation[104];   /* how their name is said (REQ-240): "DAH-na LEE"; "" = not given */
     /* Filled by PROFILE_INFO only, never by USER_LIST: a phone number reaches
      * the person who opened the card, not every roster fan-out. Empty until a
      * card is fetched, which is what "not on the roster" means here. */

@@ -2372,6 +2372,13 @@ static const char MIGRATION_0116[] =
     "  seen_at_ms    INTEGER NOT NULL"
     ");";
 
+static const char MIGRATION_0117[] =
+    /* How a person's name is said (REQ-240), as they write it for a reader
+     * ("DAH-na LEE"), at most 100 bytes; read aloud on request in their voice.
+     * Beside `pronouns` for the reason 0039 gives: read beside a name, so it
+     * rides USER_LIST too. Nullable: absent is "not said". */
+    "ALTER TABLE users ADD COLUMN pronunciation TEXT;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2489,6 +2496,7 @@ const ocd_migration ocd_migrations[] = {
     { 114, MIGRATION_0114 },
     { 115, MIGRATION_0115 },
     { 116, MIGRATION_0116 },
+    { 117, MIGRATION_0117 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

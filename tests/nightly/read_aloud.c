@@ -57,7 +57,7 @@ static int fetch(person *p, uint64_t mid, const char *voice, heard *h) {
     ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     memset(h, 0, sizeof *h);
     ocw_result er;
-    if (voice) { ocw_voice_preview_get g = { ocw_slice_str(voice) }; er = ocw_encode_voice_preview_get(&w, p->w.version, &g); }
+    if (voice) { ocw_voice_preview_get g = { ocw_slice_str(voice), 0 }; er = ocw_encode_voice_preview_get(&w, p->w.version, &g); }
     else       { ocw_audio_get g = { mid }; er = ocw_encode_audio_get(&w, p->w.version, &g); }
     if (er != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     for (int i = 0; i < 100000; i++) {
@@ -87,7 +87,7 @@ static long long renders(ui_daemon *d) { return ui_db_int(d, "SELECT COUNT(*) FR
 /* SET_PROFILE with `pronouns` and `voice` (the rest left empty): 0, or the ERROR's code. */
 static int profile(person *p, const char *pronouns, const char *voice) {
     uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_profile sp = { ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(pronouns), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(voice) };
+    ocw_set_profile sp = { ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(pronouns), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(voice), ocw_slice_str("") };
     return ocw_encode_set_profile(&w, p->w.version, &sp) == OCW_OK ? quiet(p, buf, w.len) : -1;
 }
 
@@ -274,7 +274,7 @@ static void test_voices(void) {
         ocw_download_begin dg = { att };
         CHECK(ocw_encode_download_begin(&w, r.carol.w.version, &dg) == OCW_OK && ui_wire_send(&r.carol.w, buf, w.len) == 0);
         ocw_wbuf_init(&w, buf, sizeof buf);
-        ocw_voice_preview_get g = { ocw_slice_str("harness-f") };
+        ocw_voice_preview_get g = { ocw_slice_str("harness-f"), 0 };
         CHECK(ocw_encode_voice_preview_get(&w, r.carol.w.version, &g) == OCW_OK && ui_wire_send(&r.carol.w, buf, w.len) == 0);
         int busy = 0, end = 0;
         uint64_t got = 0;
@@ -665,6 +665,59 @@ static void test_voice_settings_app(void) {
     speech_close(&r, data);
 }
 
+/* name_app:
+ * - A profile can say how the name is pronounced, and the card plays it in the person's voice. (All clients)
+ */
+static int say_name_set(person *p, const char *voice, const char *said) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_profile sp = { ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""), ocw_slice_str(""),
+                           ocw_slice_str(voice), ocw_slice_str(said) };
+    return ocw_encode_set_profile(&w, p->w.version, &sp) == OCW_OK ? quiet(p, buf, w.len) : -1;
+}
+
+static int card_of(room *r, ui_client *c, uint64_t uid) {
+    char aid[48];
+    if (ui_click_id(c, "rail.home") != 0 || ui_click_id(c, "shelf.people") != 0 || ui_sync(c) != 0) return -1;
+    snprintf(aid, sizeof aid, "people.row.%llu", (unsigned long long)uid);
+    for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+    (void)r;
+    return ui_click_id(c, aid) == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
+static void test_name_app(void) {
+    room r;
+    char data[256];
+    CHECK(speech_open(&r, data, sizeof data, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(say_name_set(&r.bob, "harness-m", "BOB-ee") == 0);
+    ui_client *c = listener_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[200];
+        CHECK(open_conv(c, 1) == 0 && card_of(&r, c, r.bob.id) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Pronounced BOB-ee") && ui_tree_has(c, "profile.say_name", nm, sizeof nm) && strstr(nm, "Hear how"));
+        CHECK(ui_check(c, "read_aloud", "name_pronounced", &UI_DEFAULT) == 0);
+        /* Play: spoken by the daemon, as a sample is. */
+        long long before = renders(r.f.d);
+        CHECK(ui_click_id(c, "profile.say_name") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 60 && renders(r.f.d) == before; k++) step(&r, c, 250);
+        CHECK(renders(r.f.d) > before);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:bob' AND pronunciation='BOB-ee'") == 1);
+    }
+    speech_close(&r, data);
+    /* No read-aloud: the line, and no button. */
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(say_name_set(&r.bob, "", "BOB-ee") == 0);
+    c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, 1) == 0 && card_of(&r, c, r.bob.id) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Pronounced BOB-ee") && !ui_tree_has(c, "profile.say_name", NULL, 0));
+    }
+    room_close(&r);
+}
+
 int run_read_aloud_tests(void) {
     printf("read_aloud: voices, listening, talking mode, diagnostics\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
@@ -675,5 +728,6 @@ int run_read_aloud_tests(void) {
     FLOW(diagnostics);
     FLOW(talking_mode_app);
     FLOW(voice_settings_app);
+    FLOW(name_app);
     return failures;
 }

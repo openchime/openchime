@@ -23,6 +23,7 @@ static int   g_chrome_hover;          /* small chrome buttons (gear/compose/…)
 static uint64_t g_mem_hover;          /* member-pane row under the pointer (uid) */
 
 static ocg_rectf g_prof_dm_btn;
+static ocg_rectf g_prof_say_btn;   /* "Play" beside how the name is said (REQ-240) */
 
 static ocg_rectf g_prof_files_btn;   /* View files: theirs, in the Files view */
 
@@ -777,6 +778,7 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         reg.top += 8 + bh;
     }
     g_prof_files_btn = ocg_draw_rf(0, 0, 0, 0);
+    g_prof_say_btn = ocg_draw_rf(0, 0, 0, 0);
     const char *nm = oca_model_user_name(m, ocg_ui_profile_uid());
     if (!nm || !nm[0]) nm = "user";
     float cx = (reg.left + reg.right) / 2, y = reg.top + 18;
@@ -964,6 +966,26 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                       OCG_COL_MUTED);
             y += 24; any = 1;
         }
+        /* How the name is said (REQ-240), and where the workspace reads aloud,
+         * Play: it in their voice. */
+        if (pm && pm->pronunciation[0]) {
+            char pl[140];
+            snprintf(pl, sizeof pl, "Pronounced %s", pm->pronunciation);
+            int say = oca_model_tts_available(m) != 0;
+            float right = say ? reg.right - 72 : reg.right - 16;
+            ocg_draw_text(rt, pl, ocg_draw_meta(), ocg_draw_rf(reg.left + 16, y + 4, right, y + 26), OCG_COL_MUTED);
+            if (say) {
+                g_prof_say_btn = ocg_draw_rf(reg.right - 64, y + 3, reg.right - 16, y + 25);
+                ocg_draw_stroke_round(rt, g_prof_say_btn, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, "Play", ocg_draw_meta(), g_prof_say_btn, OCG_COL_TEXT);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                char an[160];
+                snprintf(an, sizeof an, "Hear how %s is said", nm);
+                ocg_draw_control("profile.say_name", an, g_prof_say_btn);
+            }
+            y += 26; any = 1;
+        }
         if (pm && pm->timezone[0]) {
             ocg_draw_text(rt, pm->timezone, ocg_draw_meta(), ocg_draw_rf(reg.left + 16, y + 4, reg.right - 16, y + 26),
                       OCG_COL_FAINT);
@@ -1051,6 +1073,7 @@ uint64_t ocg_members_mem_hover(void) { return g_mem_hover; }
 void     ocg_members_mem_hover_set(uint64_t uid) { g_mem_hover = uid; }
 ocg_rectf ocg_members_prof_dm_btn(void) { return g_prof_dm_btn; }
 ocg_rectf ocg_members_prof_files_btn(void) { return g_prof_files_btn; }
+ocg_rectf ocg_members_prof_say_btn(void) { return g_prof_say_btn; }
 ocg_rectf ocg_members_prof_mute_btn(void) { return g_prof_mute_btn; }
 ocg_rectf ocg_members_prof_block_btn(void) { return g_prof_block_btn; }
 const ocg_prof_link *ocg_members_prof_link(void) { return g_prof_link; }

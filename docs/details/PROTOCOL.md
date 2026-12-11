@@ -228,8 +228,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 85** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 86** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 86 appended `pronunciation` (str) to `SET_PROFILE`, `PROFILE_INFO` and each
+> `USER_LIST` entry, how a name is said, and `user_id` (u64) to
+> `VOICE_PREVIEW_GET`, which then speaks it (REQ-240). Version
 > 85 appended `uploader_id` to `LIST_FILES`: one person's shared files. Version
 > 84 added `CALL_TRANSCRIBE` and `CALL_TRANSCRIPTION`, a call's transcript, and
 > `STT_BEGIN`'s mode `3`, a consenting participant's speech for it (REQ-306,
@@ -1174,7 +1177,8 @@ Each entry, in wire order:
 `status_emoji` (str) · `status_text` (str) · `full_name` (str) ·
 `pronouns` (str) · `voice_id` (str) · `flags` (u8, since version 30) ·
 `ooo_start` (u64) · `ooo_end` (u64) · `ooo_message` (str) (the three since
-version 41) · `last_seen` (u64, since version 69).
+version 41) · `last_seen` (u64, since version 69) · `pronunciation`
+(str, since version 86).
 
 `last_seen` is when the person last used any of their sessions, in ms since
 the epoch, in the list an owner or an admin asks for (`LIST_USERS`): when each
@@ -2227,8 +2231,11 @@ is full, or the connection has asked for more than 60 renderings in a minute,
 `FORBIDDEN` when the caller cannot read the channel, and
 `UNKNOWN_MESSAGE` for an id that is not there.
 
-**`VOICE_PREVIEW_GET` (C → S), `0x00E2`** `{ voice_id: str }` — "let me hear this
-voice before I choose it" (REQ-292). The daemon renders `TTS_INFO`'s `preview`
+**`VOICE_PREVIEW_GET` (C → S), `0x00E2`** `{ voice_id: str, user_id: u64 }` — "let me hear this
+voice before I choose it" (REQ-292), or, with `user_id` not 0 (since version 86),
+"let me hear how this person's name is said" (REQ-240): their `pronunciation`,
+in `voice_id` or the daemon's first voice when that is not one of its own, and
+`NOT_RENDERABLE` when they have given none. The daemon renders `TTS_INFO`'s `preview`
 sentence in that voice and answers with the same `AUDIO_INFO` / `AUDIO_CHUNK` /
 `AUDIO_END` sequence, carrying **`message_id` 0**, which no message has. There is
 no gate beyond being signed in: the sentence is the daemon's own, not anyone's
@@ -2917,13 +2924,17 @@ they follow is [EMAIL.md](./EMAIL.md) §2.
 
 **`SET_PROFILE` (C → S), `0x00D8`** — Set my profile: full name, title, pronouns, phone, timezone and the voice I am read aloud in. (REQ-240, REQ-292)
 
-    full_name (str), title (str), pronouns (str), phone (str), timezone (str), voice_id (str)
+    full_name (str), title (str), pronouns (str), phone (str), timezone (str), voice_id (str),
+    pronunciation (str, since version 86)
 
 The whole profile in one frame, because it is edited on one screen and
 committed by one button — a field-at-a-time wire would let Cancel mean "some of
 it stuck". An empty field CLEARS that column (except `voice_id`, where empty keeps the
 stored voice, so a client that knows nothing of read-aloud cannot clear it): the user deleted it, which is a
 thing they did, and is a different fact from never having set it.
+`pronunciation` is how the name is said, written for a reader ("DAH-na LEE"),
+at most 100 bytes (`OCW_MAX_PRONUNCIATION`); longer is refused with
+`BODY_TOO_LARGE` and nothing is saved.
 
 **`SET_AVATAR` (C → S), `0x0078`** — Point my avatar at an already-uploaded attachment, or clear it. (REQ-240; the image travels via the REQ-140 upload path)
 
@@ -2937,7 +2948,8 @@ thing they did, and is a different fact from never having set it.
 
     user_id (u64), display_name (str), email (str), status_emoji (str), status_text (str), status_expires (u64), title (str), timezone (str), avatar_id (u64), role (u8), full_name (str), pronouns (str), phone (str), voice_id (str),
     n_fields (u8), n_fields × { field_id (u64), value (str) },
-    ooo_start (u64), ooo_end (u64), ooo_message (str)
+    ooo_start (u64), ooo_end (u64), ooo_message (str),
+    pronunciation (str, since version 86)
 
 The list (protocol 40) is the person's values for the workspace's own
 profile fields, those they filled, at most 20; a client shows them in the order
