@@ -2073,7 +2073,23 @@ ocw_result ocw_encode_usage(ocw_wbuf *w, uint16_t version, const ocw_usage *m) {
         ocw_w_u8(w, m->channel[i].is_private);
         ocw_w_str(w, m->channel[i].name);
     }
+    ocw_w_u32(w, m->heavy_budget_mb);
+    ocw_w_u32(w, m->heavy_held_mb);
+    for (int i = 0; i < OCW_HEAVY_STREAMS; i++) ocw_w_u16(w, m->heavy_waiting[i]);
     return frame_end(w, off);
+}
+
+ocw_result ocw_encode_heavy_queued(ocw_wbuf *w, uint16_t version, const ocw_heavy_queued *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_HEAVY_QUEUED);
+    ocw_w_u8(w, m->kind);
+    ocw_w_u64(w, m->id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_heavy_queued(ocw_rbuf *p, ocw_heavy_queued *m) {
+    m->kind = ocw_r_u8(p);
+    m->id = ocw_r_u64(p);
+    return r_done(p);
 }
 
 ocw_result ocw_decode_usage(ocw_rbuf *r, ocw_usage *m, ocw_usage_day *days, ocw_usage_week *weeks,
@@ -2104,6 +2120,9 @@ ocw_result ocw_decode_usage(ocw_rbuf *r, ocw_usage *m, ocw_usage_day *days, ocw_
         channels[i].name       = ocw_r_str(r);
     }
     m->n_channels = n; m->channel = channels;
+    m->heavy_budget_mb = ocw_r_u32(r);
+    m->heavy_held_mb = ocw_r_u32(r);
+    for (int i = 0; i < OCW_HEAVY_STREAMS; i++) m->heavy_waiting[i] = ocw_r_u16(r);
     return r_done(r);
 }
 

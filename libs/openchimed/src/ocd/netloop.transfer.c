@@ -81,9 +81,34 @@ int ocd_nl_xfer_current(const conn_xfer *x, const ocd_dbres *r) { return r->gen 
 /* An export the worker finished (ARCH-135): record the copy, then start every
  * connection that was waiting for it. A waiter whose connection has gone, or
  * which moved on to something else, is simply dropped. */
+/* Exports waiting for memory, by attachment: someone who asks while one
+ * waits is told so too (heavy_budget.h). */
+#define EXPORT_QUEUED_MAX 32
+static uint64_t g_exp_queued[EXPORT_QUEUED_MAX];
+static int      g_n_exp_queued;
+
+static int export_queued_at(uint64_t aid) {
+    for (int i = 0; i < g_n_exp_queued; i++) if (g_exp_queued[i] == aid) return i;
+    return -1;
+}
+
 void ocd_nl_deliver_export_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     ocd_export_result res;
     while (ocd_nl_export && ocd_export_worker_next_result(ocd_nl_export, &res)) {
+        int qi = export_queued_at(res.attachment_id);
+        if (res.status == OCD_EXPORT_QUEUED) {
+            if (qi < 0 && g_n_exp_queued < EXPORT_QUEUED_MAX) g_exp_queued[g_n_exp_queued++] = res.attachment_id;
+            /* It waits for memory: each who asked is told, and keeps waiting. */
+            for (size_t i = 0; i < res.n_req; i++)
+                for (export_wait *wt = ocd_nl_export_waits; wt; wt = wt->next) {
+                    if (wt->req_id != res.req_ids[i]) continue;
+                    conn *c = ocd_nl_find_by_id(conns, wt->conn_id);
+                    if (c) ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_EXPORT, wt->attachment_id);
+                }
+            ocd_export_result_free(&res);
+            continue;
+        }
+        if (qi >= 0) g_exp_queued[qi] = g_exp_queued[--g_n_exp_queued];   /* done waiting */
         if (res.status == OCD_EXPORT_OK) {
             ocd_job *sj = ocd_job_new(OCD_JOB_EXPORT_STORE, 0);
             if (sj) {
@@ -132,6 +157,17 @@ void ocd_nl_deliver_export_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     }
 }
 
+/* HEAVY_QUEUED to `c`: what it asked for waits for the daemon's memory. */
+void ocd_nl_send_heavy_queued(int ep, conn **conns, conn *c, uint8_t kind, uint64_t id) {
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_heavy_queued m = { kind, id };
+    int fd = c->fd;
+    if (ocw_encode_heavy_queued(&w, OCW_PROTOCOL_VERSION, &m) != OCW_OK) return;
+    ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);
+    if (conns[fd]) { ocd_nl_flush_out(conns[fd]); ocd_nl_update_interest(ep, conns[fd]); }
+}
+
 /* A connection that goes away while its export is being made leaves no waiter
  * behind: the export still finishes and is cached, it simply has nobody to send to. */
 void ocd_nl_export_drop_waiters(uint64_t conn_id) {
@@ -143,9 +179,6 @@ void ocd_nl_export_drop_waiters(uint64_t conn_id) {
     }
 }
 
-/* While a read-aloud rendering runs no export starts (ARCH-135): the two
- * together would not fit in a managed box's memory. */
-int ocd_nl_export_gate(void *ctx) { (void)ctx; return ocd_nl_tts && ocd_tts_worker_rendering(ocd_nl_tts); }
 
 /* Fill an on-wire attachment-entry array from the DB's attachment metadata
  * (REQ-140). Returns the count written (capped at OCW_MAX_ATTACH). Shared by the
@@ -779,7 +812,7 @@ void ocd_nl_result_export_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     int fd = c->fd;
     export_wait *wt = ocd_nl_export ? calloc(1, sizeof *wt) : NULL;
     int rc = !wt ? -1 : ocd_export_worker_submit(ocd_nl_export, ++ocd_nl_export_req_seq, c->user_id, r->exp_attachment_id,
-                                                r->exp_src_key, r->exp_src_size);
+                                                r->exp_src_key, r->exp_src_size, r->exp_width, r->exp_height);
     if (rc < 0) {
         /* Not running, the person's three are in hand, or the queue is full. */
         free(wt);
@@ -793,6 +826,9 @@ void ocd_nl_result_export_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
     wt->next = ocd_nl_export_waits;
     ocd_nl_export_waits = wt;
     x->state = XFER_EXPORT_AWAIT_RENDER;
+    /* Joining an export that waits for memory: told so now. */
+    if (export_queued_at(r->exp_attachment_id) >= 0)
+        ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_EXPORT, r->exp_attachment_id);
 }
 
 void ocd_nl_result_export_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {

@@ -3837,6 +3837,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->storage_have = 1;
         set_status(m, "storage report updated");
         break;
+    case OCA_EV_HEAVY_QUEUED:
+        /* Something asked for waits for the daemon's memory: said once each. */
+        m->heavy_queued_kind = (uint8_t)e->status;
+        m->heavy_queued_id = e->message_id;
+        m->heavy_queued_seq++;
+        break;
     case OCA_EV_USAGE:
         if (!e->usage) break;
         m->usage = *e->usage;

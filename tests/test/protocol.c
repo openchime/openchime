@@ -1808,6 +1808,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 73);
     CHECK(OCW_PROTOCOL_VERSION >= 74);
     CHECK(OCW_PROTOCOL_VERSION >= 75);
+    CHECK(OCW_PROTOCOL_VERSION >= 76);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3165,7 +3166,7 @@ static void test_usage_frames(void) {
     ocw_usage_day days[3] = { { 20403, 4, 17 }, { 20404, 0, 0 }, { 20405, 6, 41 } };
     ocw_usage_week weeks[2] = { { 202645, 7 }, { 202646, 6 } };
     ocw_usage_channel ch[2] = { { 11, 30, 0, ocw_slice_str("general") }, { 12, 9, 1, ocw_slice_str("") } };
-    ocw_usage in = { 3, 3, days, 2, weeks, 2, ch };
+    ocw_usage in = { 3, 3, days, 2, weeks, 2, ch, 4096, 165, { 0, 2, 1, 0, 3 } };
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_usage(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
     CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_USAGE);
@@ -3180,20 +3181,34 @@ static void test_usage_frames(void) {
     CHECK(out.channel[0].channel_id == 11 && out.channel[0].messages == 30 && !out.channel[0].is_private &&
           slice_eq_str(out.channel[0].name, "general"));
     CHECK(out.channel[1].is_private && out.channel[1].name.len == 0);
+    CHECK(out.heavy_budget_mb == 4096 && out.heavy_held_mb == 165 && out.heavy_waiting[0] == 0 &&
+          out.heavy_waiting[1] == 2 && out.heavy_waiting[2] == 1 && out.heavy_waiting[4] == 3);
 
     /* More rows than the caps: refused at both ends. */
     static ocw_usage_day many[OCW_USAGE_MAX_DAYS + 1];
-    ocw_usage big = { 91, OCW_USAGE_MAX_DAYS + 1, many, 0, NULL, 0, NULL };
+    ocw_usage big = { 91, OCW_USAGE_MAX_DAYS + 1, many, 0, NULL, 0, NULL, 0, 0, { 0 } };
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_usage(&w, OCW_PROTOCOL_VERSION, &big) != OCW_OK);
-    /* An empty USAGE is 8 bytes of payload (days, then three counts); one whose
-     * day count is forged to 65535 is refused before a row is read. */
-    ocw_usage none = { 1, 0, NULL, 0, NULL, 0, NULL };
+    /* An empty USAGE is 26 bytes of payload (days, three counts, then the heavy
+     * work's 18); one whose day count is forged to 65535 is refused before a row
+     * is read. */
+    ocw_usage none = { 1, 0, NULL, 0, NULL, 0, NULL, 0, 0, { 0 } };
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_usage(&w, OCW_PROTOCOL_VERSION, &none) == OCW_OK);
-    buf[w.len - 6] = 0xFF; buf[w.len - 5] = 0xFF;
+    buf[w.len - 24] = 0xFF; buf[w.len - 23] = 0xFF;
     CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK);
     CHECK(ocw_decode_usage(&r, &out, od, ow, oc) == OCW_E_MALFORMED);
+}
+
+/* HEAVY_QUEUED: a render or an export waiting for memory, round trip. */
+static void test_heavy_queued(void) {
+    uint8_t buf[64];
+    ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_heavy_queued in = { OCW_HEAVY_KIND_EXPORT, 0x1122334455667788ull }, out = { 0, 0 };
+    CHECK(ocw_encode_heavy_queued(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
+    ocw_header h; ocw_rbuf r;
+    CHECK(ocw_parse_frame(buf, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_HEAVY_QUEUED);
+    CHECK(ocw_decode_heavy_queued(&r, &out) == OCW_OK && out.kind == OCW_HEAVY_KIND_EXPORT && out.id == 0x1122334455667788ull);
 }
 
 /* SET_USER_MUTE and MUTED_USERS: one person muted or not, and the whole list
@@ -4275,5 +4290,6 @@ int run_protocol_tests(void) {
     test_size_limits();
     test_malformed();
     test_version_negotiation();
+    test_heavy_queued();
     return failures;
 }

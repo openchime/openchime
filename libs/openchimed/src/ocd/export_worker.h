@@ -73,11 +73,14 @@ void ocd_export_worker_stop(ocd_export_worker *w);
 int ocd_export_worker_eventfd(ocd_export_worker *w);
 
 /* Ask for the copy of `attachment_id`, whose `src_size`-byte source is the
- * blob `src_key`, for `user_id`, answering `req_id`. 0: queued; 1: joined the
+ * blob `src_key`, `width` by `height` (0 when not known: the largest a video
+ * message may be), for `user_id`, answering `req_id`. 0: queued; 1: joined the
  * export of the same video already queued or running; -1: the queue is full or
- * the worker stopping; -2: this person already has OCD_EXPORT_PER_USER. */
+ * the worker stopping; -2: this person already has OCD_EXPORT_PER_USER. Its
+ * memory is asked of the heavy budget before it starts (heavy_budget.h); while
+ * it waits, a result of status OCD_EXPORT_QUEUED says so, once. */
 int ocd_export_worker_submit(ocd_export_worker *w, uint64_t req_id, uint64_t user_id, uint64_t attachment_id,
-                            const char *src_key, uint64_t src_size);
+                            const char *src_key, uint64_t src_size, uint32_t width, uint32_t height);
 
 /* The next finished export into `out`: 1 if there was one, 0 if none. Free
  * it with ocd_export_result_free. */

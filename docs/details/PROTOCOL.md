@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 75** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 76** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 76 added `HEAVY_QUEUED`, a read-aloud render or an export waiting for the
+> daemon's memory, and appended the heavy work's memory to `USAGE` (§5.14d). Version
 > 75 added the audio clip, `media_kind` `3`, with its length alone on an
 > attachment entry and in `ATTACH_MEDIA_SET` (REQ-273, §5.14a). Version
 > 74 added `PROPOSE_DM_CONVERSION`, `ANSWER_DM_CONVERSION`,
@@ -2230,6 +2232,15 @@ its bytes have been reclaimed; `UNKNOWN_ATTACHMENT` for an id that is not there 
 not yet sent; and `INTERNAL` when the transcode failed. A client sends it only when
 `CAPABILITIES` lists `h264-export`.
 
+
+**Waiting for memory.** A read-aloud render and an export ask the daemon's
+memory budget for heavy work first (ARCH-111, ARCH-135); while one waits,
+whoever asked for it is told so with **`HEAVY_QUEUED` (S → C), `0x017C`**
+`{ kind: u8, id: u64 }`, `kind` 1 a render (`id` the message, as `AUDIO_GET`
+named it) or 2 an export (`id` the attachment). It is sent once to each
+connection waiting when the job starts to wait, and at once to one that asks
+for it while it waits; the answer itself follows when it is made, as without
+it. Nothing is sent for voice input, recordings or summaries.
 ### 5.14e Snippets (REQ-226)
 
 A snippet is an **ordinary attachment** too: a `text/plain` upload of at most
@@ -2633,6 +2644,11 @@ anyone wrote:
     n_weeks (u16), then per ISO week, oldest first: week (u32), active (u32),
     n_channels (u16), then per channel, busiest first:
         channel_id (u64), messages (u32), is_private (u8), name (str)
+    heavy_budget_mb (u32), heavy_held_mb (u32), 5 × heavy_waiting (u16)
+
+The last three are the daemon's memory budget for heavy work and what of it is
+held now, in MiB, and how many jobs wait for it: voice input, read-aloud,
+exports, call recordings, summaries, in that order (ARCH-135).
 
 A `day` is days since the epoch in UTC; a `week` is an ISO week written `yyyyww`
 (`202645`), its members counted once over the days of it inside the period.
@@ -4795,6 +4811,7 @@ none), and to everyone on a change.
 | `0x0179` | `ANSWER_DM_CONVERSION` | C → S | agreed or declined (§5.12) |
 | `0x017A` | `WITHDRAW_DM_CONVERSION` | C → S | taken back by its proposer (§5.12) |
 | `0x017B` | `DM_CONVERSION` | S → C | the proposal waiting, or none (§5.12) |
+| `0x017C` | `HEAVY_QUEUED` | S → C | a render or export waiting for the daemon's memory (§5.14d) |
 
 ## 10. Connection state machine
 

@@ -99,6 +99,10 @@ typedef struct {
  * a private one the reader is not in: shown as "private channel". */
 typedef struct {
     uint16_t       days, n_days, n_weeks, n_channels;
+    /* The daemon's memory for heavy work (MiB), what it holds, and how many jobs
+     * wait per stream: voice input, read-aloud, exports, recordings, summaries. */
+    uint32_t       heavy_budget_mb, heavy_held_mb;
+    uint16_t       heavy_waiting[OCW_HEAVY_STREAMS];
     ocw_usage_day   day[OCW_USAGE_MAX_DAYS];     /* oldest first */
     ocw_usage_week  week[OCW_USAGE_MAX_WEEKS];   /* oldest first */
     struct {
@@ -311,7 +315,8 @@ enum {
     OCA_EV_PROFILE,         /* a PROFILE_UPDATED: user_id + body=display_name (own = the change ack) */
     OCA_EV_READ_CURSOR,     /* a READ_CURSOR: user_id read up to message_id in channel_id (seen-by) */
     OCA_EV_STORAGE,         /* a STORAGE_STATUS: usage + policy report (REQ-214) */
-    OCA_EV_USAGE,           /* a USAGE: the workspace's usage figures (REQ-043): `usage` */
+    OCA_EV_USAGE,
+    OCA_EV_HEAVY_QUEUED,    /* HEAVY_QUEUED: status the kind (OCW_HEAVY_KIND_*), message_id the id */           /* a USAGE: the workspace's usage figures (REQ-043): `usage` */
     OCA_EV_AUDIT_BEGIN,     /* an AUDIT_PAGE starts: clears the model's page */
     OCA_EV_AUDIT,           /* one audit entry (REQ-251) */
     OCA_EV_SRVALERTS,       /* an ALERTS_SUMMARY (REQ-263): count = unacknowledged, srvalert_current */

@@ -93,6 +93,10 @@ typedef struct {
     uint64_t             gap_ms;     /* OCD_SUM_GAP_MS, likewise */
     ocd_sum_trace_fn      trace;      /* NULL: none */
     void                *trace_ctx;
+    /* For each call's memory estimate (heavy_budget.h): the local model's
+     * bytes and its context's tokens; 0 for a hosted model. */
+    uint64_t             model_bytes;
+    uint32_t             ctx_tokens;
 } ocd_sum_worker_cfg;
 
 typedef struct ocd_sum_worker ocd_sum_worker;

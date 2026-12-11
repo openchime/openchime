@@ -957,7 +957,7 @@ The recording goes into the store and is a **message in the call's chat**, from 
 it — a video, played as a video message is (ARCH-110) — and on the call's page. Its state is
 `recording`, then `processing`, then `ready` (or `failed`, with why); the spool goes once
 it is made or cannot be. A daemon stopped while making one makes it again from the spool
-when it starts. Making one holds up to about 200 MB, and waits while read-aloud renders.
+when it starts. Making one holds up to about 200 MB, asked of the heavy work's memory budget first (ARCH-135, `OPENCHIME_HEAVY_MEMORY_MB`); it waits while that memory is held, behind voice input, read-aloud and exports.
 
 The recording's profile bounds it: 200,000 audio and video frames together, about 51
 minutes, and 256 MB.

@@ -588,10 +588,9 @@ static void call_rec_begin(int ep, conn **conns, call_t *c, uint64_t rec_id, uin
     call_send_state(ep, conns, c, 0);
 }
 
-/* No recording is made while read-aloud renders, as no export is (the two
- * together would not fit a managed box), nor while a test holds it. */
+/* No recording is made while a test holds it. Memory is the heavy budget's
+ * (heavy_budget.h), as for every heavy job. */
 static int callrec_gate(void *ctx) {
-    if (ocd_nl_export_gate(ctx)) return 1;
     (void)ctx;
     return __atomic_load_n(&ocd_nl_callrec_held, __ATOMIC_ACQUIRE);
 }

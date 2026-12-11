@@ -2590,6 +2590,18 @@ static int on_tick(ocg_window *hwnd) {
             }
             /* A token minted: shown once, in Admin > Agents. */
             if (m->agent_token[0]) { ocg_admin_agents_take_token(); ocg_ui_invalidate(); }
+            /* Something asked for waits for the server's memory: said once each time. */
+            {
+                static uint32_t heavy_seen;
+                if (m->heavy_queued_seq != heavy_seen) {
+                    heavy_seen = m->heavy_queued_seq;
+                    ocp_fb_show(ocg_feedback_fb(), OCP_FB_NOTICE, m->heavy_queued_kind == OCW_HEAVY_KIND_EXPORT
+                                ? "The server is busy: the compatible copy will be made when there is room."
+                                : "The server is busy: reading aloud will start when there is room.",
+                                NULL, 0, ocg_feedback_now());
+                    ocg_ui_invalidate();
+                }
+            }
             /* A webhook's secret: shown once, in Admin > Webhooks. */
             if (m->outwh_secret[0]) { ocg_admin_webhooks_take_secret(); ocg_ui_invalidate(); }
                         /* An inline image arrived: decode and cache it. */

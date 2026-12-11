@@ -6,6 +6,7 @@
 #include "ocs/clock.h"
 #include "ocd/callrec_worker.h"
 #include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -24,7 +25,7 @@
 #define GATE_POLL_MS 50
 #define WORKER_NICE  10
 
-typedef struct job { uint64_t rec_id; char *spool; struct job *next; } job;
+typedef struct job { uint64_t rec_id; char *spool; struct job *next; ocd_heavy_ask ask; } job;   /* ask: its memory (heavy_budget.h) */
 typedef struct result_node { ocd_callrec_result r; struct result_node *next; } result_node;
 
 struct ocd_callrec_worker {
@@ -156,6 +157,7 @@ static job *take(ocd_callrec_worker *w) {
 static void make_one(ocd_callrec_worker *w, job *j) {
     result_node *n = calloc(1, sizeof *n);
     if (n) { n->r.rec_id = j->rec_id; run_one(w, j, &n->r); }
+    ocd_heavy_release(ocd_heavy_global(), &j->ask);   /* every path: done with its memory */
     free(j->spool);
     free(j);
     pthread_mutex_lock(&w->mu);
@@ -168,6 +170,9 @@ static void make_one(ocd_callrec_worker *w, job *j) {
     pthread_mutex_unlock(&w->mu);
     if (n) { uint64_t one = 1; ssize_t rc = write(w->evfd, &one, sizeof one); (void)rc; }
 }
+
+static uint64_t estimate(void) { return ocd_heavy_est_callrec(OCD_CALLREC_WIDTH, OCD_CALLREC_HEIGHT); }
+static int quit(void *ctx) { return ((ocd_callrec_worker *)ctx)->stopping; }
 
 static void *run(void *arg) {
     ocd_callrec_worker *w = arg;
@@ -184,6 +189,14 @@ static void *run(void *arg) {
         if (w->stopping) { pthread_mutex_unlock(&w->mu); break; }
         job *j = take(w);
         pthread_mutex_unlock(&w->mu);
+        ocd_heavy *hb = ocd_heavy_global();     /* its memory first */
+        if (!ocd_heavy_ask_for(hb, &j->ask, OCD_HEAVY_CALLREC, estimate()) && !ocd_heavy_wait(hb, &j->ask, quit, w)) {
+            pthread_mutex_lock(&w->mu);
+            w->running = 0;
+            pthread_mutex_unlock(&w->mu);
+            free(j->spool); free(j); OCD_HARNESS_WORK_END();   /* its spool stays for the next start */
+            break;
+        }
         make_one(w, j);
     }
     return NULL;
@@ -196,6 +209,11 @@ size_t ocd_callrec_worker_step(ocd_callrec_worker *w, uint64_t now) {
     for (;;) {
         pthread_mutex_lock(&w->mu);
         int go = w->in_head && !w->held && !w->stopping && !(w->gate && w->gate(w->gate_ctx));
+        if (go) {                               /* its memory: not granted, it stays queued */
+            job *h = w->in_head;
+            ocd_heavy *hb = ocd_heavy_global();
+            go = h->ask.state ? ocd_heavy_granted(hb, &h->ask) : ocd_heavy_ask_for(hb, &h->ask, OCD_HEAVY_CALLREC, estimate());
+        }
         job *j = go ? take(w) : NULL;
         pthread_mutex_unlock(&w->mu);
         if (!j) break;
@@ -261,8 +279,13 @@ void ocd_callrec_worker_stop(ocd_callrec_worker *w) {
     w->stopping = 1;
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    ocd_heavy_wake(ocd_heavy_global());
     if (w->threaded) pthread_join(w->thread, NULL);
-    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free(j->spool); free(j); OCD_HARNESS_WORK_END(); }
+    for (job *j = w->in_head, *next; j; j = next) {
+        next = j->next;
+        ocd_heavy_release(ocd_heavy_global(), &j->ask);
+        free(j->spool); free(j); OCD_HARNESS_WORK_END();
+    }
     for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
     pthread_mutex_destroy(&w->mu);

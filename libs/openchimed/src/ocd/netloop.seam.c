@@ -287,7 +287,7 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
             snprintf(tmp_dir, sizeof tmp_dir, "%s/export", cfg->data_dir ? cfg->data_dir : ".");
             if (mkdir(tmp_dir, 0700) != 0 && errno != EEXIST)
                 fprintf(stderr, "export: cannot make %s: %s\n", tmp_dir, strerror(errno));
-            ocd_nl_export = ocd_export_worker_new(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, ocd_nl_export_gate, NULL);
+            ocd_nl_export = ocd_export_worker_new(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, NULL, NULL);
         }
     }
     ocd_nl_relay_ctx = (relay_ctx){ t->ep, t->conns };

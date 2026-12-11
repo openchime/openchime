@@ -765,6 +765,29 @@ static void test_console_app(void) {
     room_close(&r);
 }
 
+/* usage_heavy_app:
+ * - The Usage tab shows the heavy work's memory, what of it is in use, and what waits for it by kind. (Desktop)
+ * - OPENCHIME_HEAVY_MEMORY_MB sets the memory read-aloud, voice input, exports, call recordings and summaries may hold at once; 60% of the machine's by default, never under 256. (Operator)
+ */
+static void test_usage_heavy_app(void) {
+    static const char *env[] = { "OPENCHIME_HEAVY_MEMORY_MB=300", NULL };
+    room r;
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) return;
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a != NULL);
+    if (a) {
+        CHECK(ui_click_id(a, "rail.admin") == 0 && ui_sync(a) == 0);
+        CHECK(ui_click_id(a, "admin.tab.usage") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && !ui_shows(a, "of 300 MB in use"); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, ui_shows(a, "Heavy work's memory") && ui_shows(a, "0 of 300 MB in use") &&
+                        ui_shows(a, "Waiting for memory") && ui_shows(a, "nothing"));
+        CHECK(ui_check(a, "admin", "usage_heavy", &UI_DEFAULT) == 0);
+    }
+    if (a) CHECK(ui_check(a, "admin", "usage_heavy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 int run_admin_tests(void) {
     printf("admin: invitations, roles, removal, resets, alerts, blocks, audit, usage, storage, the console\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
@@ -774,6 +797,7 @@ int run_admin_tests(void) {
     FLOW(alerts);
     FLOW(blocks_audit_usage_storage);
     FLOW(console_app);
+    FLOW(usage_heavy_app);
     FLOW(members_app);
     return failures;
 }

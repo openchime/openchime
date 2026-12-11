@@ -3,6 +3,7 @@
 #include "ocs/clock.h"
 #include "ocd/tts_worker.h"
 #include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -19,6 +20,8 @@ typedef struct job {
     int         voice;
     char       *text;
     struct job *next;
+    ocd_heavy_ask ask;     /* its memory (heavy_budget.h) */
+    int         told;      /* whoever asked was told it waits */
 } job;
 
 typedef struct result_node {
@@ -44,6 +47,7 @@ struct ocd_tts_worker {
     int                  stopping;
     int                  engine_is_open; /* read under mu */
     int                  rendering;      /* read under mu: a render is running */
+    int                  mem_wait;       /* under mu: the next render waits for memory */
 
     int                  evfd;
 };
@@ -116,7 +120,7 @@ static job *take(ocd_tts_worker *w) {
  * the result. */
 static void render_one(ocd_tts_worker *w, job *j) {
     result_node *n = calloc(1, sizeof *n);
-    if (!n) { free(j->text); free(j); OCD_HARNESS_WORK_END(); return; }         /* no memory to report with */
+    if (!n) { ocd_heavy_release(ocd_heavy_global(), &j->ask); free(j->text); free(j); OCD_HARNESS_WORK_END(); return; }   /* no memory to report with */
     n->r.req_id = j->req_id;
     memcpy(n->r.handle, j->handle, 32);
 
@@ -170,9 +174,66 @@ static void render_one(ocd_tts_worker *w, job *j) {
         else if (n->r.status == OCD_TTS_FAILED) snprintf(n->r.reason, sizeof n->r.reason, "%.150s", err);
         free(mp4);
     }
+    ocd_heavy_release(ocd_heavy_global(), &j->ask);   /* every path: done with its memory */
     free(j->text);
     free(j);
     post(w, n);
+}
+
+/* Under mu: a QUEUED notice for `j`, once, onto the results; 1 when one was
+ * added (the caller wakes the net loop once the lock is let go). */
+static int queue_told_locked(ocd_tts_worker *w, job *j) {
+    if (j->told) return 0;
+    result_node *n = calloc(1, sizeof *n);
+    if (!n) return 0;
+    j->told = 1;
+    n->r.req_id = j->req_id;
+    memcpy(n->r.handle, j->handle, 32);
+    n->r.status = OCD_TTS_QUEUED;
+    OCD_HARNESS_WORK_BEGIN();                /* until it is taken, as a result is */
+    if (w->out_tail) w->out_tail->next = n; else w->out_head = n;
+    w->out_tail = n;
+    return 1;
+}
+
+static void wake_net(ocd_tts_worker *w) {
+    uint64_t one = 1;
+    ssize_t rc = write(w->evfd, &one, sizeof one);
+    (void)rc;
+}
+
+/* The next render waits for memory (`j`, taken or at the head), or no longer
+ * does: waiting, its asker and everyone queued behind it are told, as is
+ * anyone who asks meanwhile (ocd_tts_worker_submit). */
+static void set_mem_wait(ocd_tts_worker *w, job *j, int waiting) {
+    int told = 0;
+    pthread_mutex_lock(&w->mu);
+    w->mem_wait = waiting;
+    if (waiting) {
+        if (j) told |= queue_told_locked(w, j);
+        for (job *q = w->in_head; q; q = q->next) told |= queue_told_locked(w, q);
+    }
+    pthread_mutex_unlock(&w->mu);
+    if (told) wake_net(w);
+}
+
+static int quit(void *ctx) {
+    ocd_tts_worker *w = ctx;
+    pthread_mutex_lock(&w->mu);
+    int s = w->stopping;
+    pthread_mutex_unlock(&w->mu);
+    return s;
+}
+
+/* The oldest render, if its memory is granted; asked for the first time it is
+ * looked at, and its asker told when it must wait. The caller holds mu and has
+ * seen the queue is not empty; NULL leaves it queued. */
+static job *take_granted(ocd_tts_worker *w) {
+    job *j = w->in_head;
+    ocd_heavy *hb = ocd_heavy_global();
+    int ok = j->ask.state ? ocd_heavy_granted(hb, &j->ask)
+                          : ocd_heavy_ask_for(hb, &j->ask, OCD_HEAVY_TTS, ocd_heavy_est_tts(strlen(j->text)));
+    return ok ? take(w) : NULL;
 }
 
 static void *run(void *arg) {
@@ -196,6 +257,14 @@ static void *run(void *arg) {
         if (w->stopping) { pthread_mutex_unlock(&w->mu); break; }
         job *j = take(w);
         pthread_mutex_unlock(&w->mu);
+        /* Its memory first: waiting, whoever asked is told so. */
+        ocd_heavy *hb = ocd_heavy_global();
+        if (!ocd_heavy_ask_for(hb, &j->ask, OCD_HEAVY_TTS, ocd_heavy_est_tts(strlen(j->text)))) {
+            set_mem_wait(w, j, 1);
+            int got = ocd_heavy_wait(hb, &j->ask, quit, w);
+            set_mem_wait(w, NULL, 0);
+            if (!got) { free(j->text); free(j); OCD_HARNESS_WORK_END(); break; }
+        }
         render_one(w, j);
     }
     if (w->engine_h) close_engine(w);
@@ -207,8 +276,11 @@ size_t ocd_tts_worker_step(ocd_tts_worker *w, uint64_t now) {
     size_t done = 0;
     for (;;) {
         pthread_mutex_lock(&w->mu);
-        job *j = w->in_head && !w->stopping ? take(w) : NULL;
+        job *head = w->in_head && !w->stopping ? w->in_head : NULL;
+        job *j = head ? take_granted(w) : NULL;
         pthread_mutex_unlock(&w->mu);
+        if (head && !j) { set_mem_wait(w, head, 1); break; }   /* it waits for memory, queued */
+        if (j) set_mem_wait(w, NULL, 0);
         if (!j) break;
         render_one(w, j);
         w->last_ms = now;
@@ -261,9 +333,14 @@ void ocd_tts_worker_stop(ocd_tts_worker *w) {
     w->stopping = 1;
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    ocd_heavy_wake(ocd_heavy_global());      /* a render waiting for memory stops waiting */
     if (w->threaded) pthread_join(w->thread, NULL);
     else if (w->engine_h) close_engine(w);
-    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free(j->text); free(j); OCD_HARNESS_WORK_END(); }
+    for (job *j = w->in_head, *next; j; j = next) {
+        next = j->next;
+        ocd_heavy_release(ocd_heavy_global(), &j->ask);
+        free(j->text); free(j); OCD_HARNESS_WORK_END();
+    }
     for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
     pthread_mutex_destroy(&w->mu);
@@ -292,8 +369,10 @@ int ocd_tts_worker_submit(ocd_tts_worker *w, uint64_t req_id, const uint8_t hand
     w->in_tail = j;
     OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
     w->queued++;
+    int told = w->mem_wait && queue_told_locked(w, j);   /* asked while renders wait for memory */
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    if (told) wake_net(w);
     return 0;
 }
 

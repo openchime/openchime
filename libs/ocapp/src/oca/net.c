@@ -2418,6 +2418,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             oca_usage_view *v = e ? calloc(1, sizeof *v) : NULL;
             if (e && v) {
                 v->days = us.days; v->n_days = us.n_days; v->n_weeks = us.n_weeks; v->n_channels = us.n_channels;
+                v->heavy_budget_mb = us.heavy_budget_mb; v->heavy_held_mb = us.heavy_held_mb;
+                memcpy(v->heavy_waiting, us.heavy_waiting, sizeof v->heavy_waiting);
                 memcpy(v->day, us.day, (size_t)us.n_days * sizeof *v->day);
                 memcpy(v->week, us.week, (size_t)us.n_weeks * sizeof *v->week);
                 for (uint16_t i = 0; i < us.n_channels; i++) {
@@ -2432,6 +2434,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 free(v);
                 if (e) oca_ev_free(e);
             }
+        } else if (hdr.msg_type == OCW_MSG_HEAVY_QUEUED) {
+            ocw_heavy_queued hq;
+            if (ocw_decode_heavy_queued(&p, &hq) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_HEAVY_QUEUED);
+            if (e) { e->status = hq.kind; e->message_id = hq.id; oca_queue_push(ctx->to_ui, e); }
         } else if (hdr.msg_type == OCW_MSG_STORAGE_STATUS) {
             ocw_storage_status ss;
             if (ocw_decode_storage_status(&p, &ss) != OCW_OK) return -1;

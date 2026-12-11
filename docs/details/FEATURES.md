@@ -4865,6 +4865,8 @@ Each behaviour is marked with where it applies:
 - Members select by click, Ctrl, Shift and select-all, and change role, deactivate or reactivate together, each by its own rules; the tab says how many changed and why any did not. *(Desktop)* — `admin/members_app`
 - The admin console's tabs wrap onto a second row when they do not fit, each keeping its label, so every tab can be reached. *(Desktop)* — `admin/members_app`
 - Storage usage and Audit log open as panes over Home; Groups and Custom emoji by command. *(Desktop)* — not asserted: The workspace menu offers them (menu.60, 61, 87: the shell suite's exploration); the tabs are asserted in admin/console_app.
+- The Usage tab shows the heavy work's memory, what of it is in use, and what waits for it by kind. *(Desktop)* — `admin/usage_heavy_app`
+- OPENCHIME_HEAVY_MEMORY_MB sets the memory read-aloud, voice input, exports, call recordings and summaries may hold at once; 60% of the machine's by default, never under 256. *(Operator)* — `admin/usage_heavy_app`
 
 ## Integrations: HTTP API, MCP, agents, webhooks, link previews
 

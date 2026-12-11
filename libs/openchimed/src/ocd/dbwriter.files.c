@@ -698,7 +698,7 @@ ocd_dbres *ocd_dbw_process_export_lookup(sqlite3 *db, const ocd_job *j) {
 
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
-            "SELECT a.channel_id, a.storage_key, a.size, a.reclaimed_at_ms, m.kind"
+            "SELECT a.channel_id, a.storage_key, a.size, a.reclaimed_at_ms, m.kind, m.width, m.height"
             "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id"
             " WHERE a.id = ?1 AND a.sha256 IS NOT NULL AND a.message_id IS NOT NULL;", -1, &st, NULL) != SQLITE_OK)
         return r;
@@ -710,6 +710,8 @@ ocd_dbres *ocd_dbw_process_export_lookup(sqlite3 *db, const ocd_job *j) {
     uint64_t size = (uint64_t)sqlite3_column_int64(st, 2);
     int gone = sqlite3_column_int64(st, 3) != 0;
     int video = sqlite3_column_type(st, 4) != SQLITE_NULL && sqlite3_column_int(st, 4) == 1;
+    r->exp_width = (uint32_t)sqlite3_column_int(st, 5);
+    r->exp_height = (uint32_t)sqlite3_column_int(st, 6);
     sqlite3_finalize(st);
     if (!src_key) { r->err_code = OCW_ERR_INTERNAL; return r; }
     if (!ocd_dbw_channel_read_access(db, cid, j->user_id)) { free(src_key); r->err_code = OCW_ERR_FORBIDDEN; return r; }

@@ -203,6 +203,7 @@ typedef struct {
      * cloud:<url>,<model>; OPENCHIME_SUMMARY_API_KEY is the hosted API's key. */
     struct { int mode; const char *url, *model, *api_key; } summary;
     uint64_t max_video_size;            /* OPENCHIME_MAX_VIDEO_SIZE: a video message's cap, sent to clients (REQ-164) */
+    int      heavy_memory_mb;           /* OPENCHIME_HEAVY_MEMORY_MB: the heavy work's budget, 0 for 60% of the machine */
     /* Image previews (ARCH-137): made at upload unless turned off; each rung's
      * box (the longer side, px), and the decode's byte cap, pixel cap and time
      * limit. CONFIG.md, "Image previews". */

@@ -349,8 +349,12 @@
  *
  * 75: an audio clip (REQ-273), media_kind 3 (OCW_MEDIA_AUDIO_CLIP), its
  * duration_ms alone after the kind on an attachment entry and in
- * ATTACH_MEDIA_SET. */
-#define OCW_PROTOCOL_VERSION 75u
+ * ATTACH_MEDIA_SET.
+ *
+ * 76: HEAVY_QUEUED (0x017C), a read-aloud render or an export waiting for the
+ * daemon's memory; USAGE gains the heavy work's budget, what it holds and what
+ * waits per stream, appended. */
+#define OCW_PROTOCOL_VERSION 76u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -894,6 +898,7 @@ typedef enum {
     OCW_MSG_ANSWER_DM_CONVERSION    = 0x0179, /* C->S {channel_id, agree} */
     OCW_MSG_WITHDRAW_DM_CONVERSION  = 0x017A, /* C->S {channel_id} */
     OCW_MSG_DM_CONVERSION           = 0x017B, /* S->C {channel_id, proposed_by (0 none), name, count, agreed...} */
+    OCW_MSG_HEAVY_QUEUED            = 0x017C, /* S->C, a render or export waiting for memory */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -2166,12 +2171,27 @@ typedef struct { uint16_t days; } ocw_usage_req;
 typedef struct { uint32_t day; uint32_t active; uint32_t messages; } ocw_usage_day;
 typedef struct { uint32_t week; uint32_t active; } ocw_usage_week;
 typedef struct { uint64_t channel_id; uint32_t messages; uint8_t is_private; ocw_slice name; } ocw_usage_channel;
+/* The heavy work's streams, in the order USAGE counts what waits: voice input,
+ * read-aloud, exports, call recordings, summaries. */
+#define OCW_HEAVY_STREAMS 5
 typedef struct {
     uint16_t days;
     uint16_t n_days;      const ocw_usage_day     *day;      /* oldest first */
     uint16_t n_weeks;     const ocw_usage_week    *week;     /* oldest first */
     uint16_t n_channels;  const ocw_usage_channel *channel;  /* busiest first */
+    /* The daemon's memory budget for heavy work, what it holds now (MiB), and
+     * how many jobs wait for it, per stream. */
+    uint32_t heavy_budget_mb, heavy_held_mb;
+    uint16_t heavy_waiting[OCW_HEAVY_STREAMS];
 } ocw_usage;
+
+/* HEAVY_QUEUED: a job someone asked for waits for the daemon's memory. `kind`
+ * 1 a read-aloud render (`id` the message), 2 an export (`id` the attachment). */
+#define OCW_HEAVY_KIND_TTS    1u
+#define OCW_HEAVY_KIND_EXPORT 2u
+typedef struct { uint8_t kind; uint64_t id; } ocw_heavy_queued;
+ocw_result ocw_encode_heavy_queued(ocw_wbuf *w, uint16_t version, const ocw_heavy_queued *m);
+ocw_result ocw_decode_heavy_queued(ocw_rbuf *p, ocw_heavy_queued *m);
 
 /* Audit log paging (REQ-251). `before_ms` pages backwards from a timestamp
  * rather than by offset, so a boundary stays stable as new entries arrive;

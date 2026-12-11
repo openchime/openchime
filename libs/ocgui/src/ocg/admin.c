@@ -1760,6 +1760,24 @@ static void draw_usage(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     static uint32_t vals[OCW_USAGE_MAX_DAYS];
     static char labels[OCW_USAGE_MAX_DAYS][12];
     float y = body.top + 42;
+
+    /* The heavy work's memory, as it is now: the budget, what is held, and
+     * what waits for it, by stream. */
+    if (u->heavy_budget_mb) {
+        char held[80], waits[200] = "";
+        snprintf(held, sizeof held, "%u of %u MB in use", (unsigned)u->heavy_held_mb, (unsigned)u->heavy_budget_mb);
+        static const char *const WHAT[OCW_HEAVY_STREAMS] = { "voice input", "read-aloud", "export", "call recording", "summary" };
+        static const char *const WHATS[OCW_HEAVY_STREAMS] = { "voice input", "read-aloud", "exports", "call recordings", "summaries" };
+        for (int i = 0; i < OCW_HEAVY_STREAMS; i++) {
+            if (!u->heavy_waiting[i]) continue;
+            size_t at = strlen(waits);
+            snprintf(waits + at, sizeof waits - at, "%s%u %s", at ? ", " : "", (unsigned)u->heavy_waiting[i],
+                     u->heavy_waiting[i] == 1 ? WHAT[i] : WHATS[i]);
+        }
+        draw_kv(rt, body, &y, "Heavy work's memory", held, OCG_COL_TEXT);
+        draw_kv(rt, body, &y, "Waiting for memory", waits[0] ? waits : "nothing", waits[0] ? OCG_COL_NOTICE : OCG_COL_MUTED);
+        y += 10;
+    }
     int every = u->n_days > 45 ? 14 : u->n_days > 10 ? 7 : 1;
 
     for (int i = 0; i < u->n_days; i++) {

@@ -3,6 +3,7 @@
 #include "ocs/clock.h"
 #include "ocd/stt_worker.h"
 #include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 #include "ocd/config.h"
 
 #include <ctype.h>
@@ -20,6 +21,7 @@ typedef struct job {
     int16_t    *pcm;
     size_t      samples;
     struct job *next;
+    ocd_heavy_ask ask;     /* its memory (heavy_budget.h) */
 } job;
 
 typedef struct result_node {
@@ -142,7 +144,7 @@ static job *take(ocd_stt_worker *w) {
  * result. The segment's audio is freed here. */
 static void hear_one(ocd_stt_worker *w, job *j) {
     result_node *n = calloc(1, sizeof *n);
-    if (!n) { free(j->pcm); free(j); OCD_HARNESS_WORK_END(); return; }
+    if (!n) { ocd_heavy_release(ocd_heavy_global(), &j->ask); free(j->pcm); free(j); OCD_HARNESS_WORK_END(); return; }
     n->r.req_id = j->req_id;
 
     char err[256] = "";
@@ -183,10 +185,21 @@ static void hear_one(ocd_stt_worker *w, job *j) {
             snprintf(n->r.reason, sizeof n->r.reason, "%.150s", err[0] ? err : "recognition failed");
         }
     }
-    /* The audio is done with: freed here, never kept. */
+    /* The audio is done with: freed here, never kept; and its memory given back. */
+    ocd_heavy_release(ocd_heavy_global(), &j->ask);
     free(j->pcm);
     free(j);
     post(w, n);
+}
+
+static uint64_t estimate(const job *j) { return ocd_heavy_est_stt((uint32_t)(j->samples / 16)); }   /* 16 kHz */
+
+static int quit(void *ctx) {
+    ocd_stt_worker *w = ctx;
+    pthread_mutex_lock(&w->mu);
+    int s = w->stopping;
+    pthread_mutex_unlock(&w->mu);
+    return s;
 }
 
 static void *run(void *arg) {
@@ -209,6 +222,11 @@ static void *run(void *arg) {
         if (w->stopping) { pthread_mutex_unlock(&w->mu); break; }
         job *j = take(w);
         pthread_mutex_unlock(&w->mu);
+        ocd_heavy *hb = ocd_heavy_global();     /* its memory first */
+        if (!ocd_heavy_ask_for(hb, &j->ask, OCD_HEAVY_STT, estimate(j)) && !ocd_heavy_wait(hb, &j->ask, quit, w)) {
+            free(j->pcm); free(j); OCD_HARNESS_WORK_END();
+            break;
+        }
         hear_one(w, j);
     }
     if (w->engine_h) close_engine(w);
@@ -220,7 +238,13 @@ size_t ocd_stt_worker_step(ocd_stt_worker *w, uint64_t now) {
     size_t done = 0;
     for (;;) {
         pthread_mutex_lock(&w->mu);
-        job *j = w->in_head && !w->stopping ? take(w) : NULL;
+        job *j = NULL;
+        if (w->in_head && !w->stopping) {
+            job *h = w->in_head;                /* its memory: not granted, it stays queued */
+            ocd_heavy *hb = ocd_heavy_global();
+            int ok = h->ask.state ? ocd_heavy_granted(hb, &h->ask) : ocd_heavy_ask_for(hb, &h->ask, OCD_HEAVY_STT, estimate(h));
+            if (ok) j = take(w);
+        }
         pthread_mutex_unlock(&w->mu);
         if (!j) break;
         hear_one(w, j);
@@ -271,9 +295,14 @@ void ocd_stt_worker_stop(ocd_stt_worker *w) {
     w->stopping = 1;
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    ocd_heavy_wake(ocd_heavy_global());
     if (w->threaded) pthread_join(w->thread, NULL);
     else if (w->engine_h) close_engine(w);
-    for (job *j = w->in_head, *next; j; j = next) { next = j->next; free(j->pcm); free(j); OCD_HARNESS_WORK_END(); }
+    for (job *j = w->in_head, *next; j; j = next) {
+        next = j->next;
+        ocd_heavy_release(ocd_heavy_global(), &j->ask);
+        free(j->pcm); free(j); OCD_HARNESS_WORK_END();
+    }
     for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n->r.text); free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
     pthread_mutex_destroy(&w->mu);

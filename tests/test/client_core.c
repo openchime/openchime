@@ -6803,6 +6803,30 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* HEAVY_QUEUED and USAGE's heavy work: a waiting render or export is kept on
+ * the model, its sequence moving each time; USAGE's budget, what is held and
+ * what waits per stream reach the Usage tab's view. */
+static void test_heavy_queued_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t seq0 = m->heavy_queued_seq;
+    ocw_heavy_queued hq = { OCW_HEAVY_KIND_TTS, 4242 };
+    FEED_STEP(s, ocw_encode_heavy_queued, &hq);
+    CHECK(m->heavy_queued_seq == seq0 + 1 && m->heavy_queued_kind == OCW_HEAVY_KIND_TTS && m->heavy_queued_id == 4242);
+    hq.kind = OCW_HEAVY_KIND_EXPORT; hq.id = 77;
+    FEED_STEP(s, ocw_encode_heavy_queued, &hq);
+    CHECK(m->heavy_queued_seq == seq0 + 2 && m->heavy_queued_kind == OCW_HEAVY_KIND_EXPORT && m->heavy_queued_id == 77);
+    ocw_usage us; memset(&us, 0, sizeof us);
+    us.days = 7; us.heavy_budget_mb = 4096; us.heavy_held_mb = 170;
+    us.heavy_waiting[1] = 2; us.heavy_waiting[4] = 1;
+    FEED_STEP(s, ocw_encode_usage, &us);
+    CHECK(m->usage_have && m->usage.heavy_budget_mb == 4096 && m->usage.heavy_held_mb == 170 &&
+          m->usage.heavy_waiting[1] == 2 && m->usage.heavy_waiting[4] == 1 && m->usage.heavy_waiting[2] == 0);
+    sc_stop(s);
+}
+
 /* A DM's conversion: the proposal kept on the conversation as DM_CONVERSION
  * says, cleared when it says none; the three calls' frames. */
 static void test_dm_conversion_model(void) {
@@ -9164,6 +9188,7 @@ int run_client_core_tests(void) {
     test_video_frames();
     test_audio_clip_frames();
     test_multi_file_frames();
+    test_heavy_queued_model();
     test_dm_conversion_model();
     test_may_post();
     test_admin_bulk();

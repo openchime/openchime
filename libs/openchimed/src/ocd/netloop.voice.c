@@ -186,9 +186,32 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
 /* A render the worker finished: record it, then start every connection that was
  * waiting for that handle. A waiter whose connection has gone, or which moved on
  * to something else, is simply dropped. */
+/* Renders waiting for memory, by handle: a listener who comes while one waits
+ * is told so too (heavy_budget.h). */
+#define TTS_QUEUED_MAX 32
+static uint8_t g_tts_queued[TTS_QUEUED_MAX][32];
+static int     g_n_tts_queued;
+
+static int tts_queued_at(const uint8_t handle[32]) {
+    for (int i = 0; i < g_n_tts_queued; i++) if (!memcmp(g_tts_queued[i], handle, 32)) return i;
+    return -1;
+}
+
 void ocd_nl_deliver_tts_results(int ep, conn **conns, ocd_dbwriter *dbw) {
     ocd_tts_result res;
     while (ocd_nl_tts && ocd_tts_worker_next_result(ocd_nl_tts, &res)) {
+        int qi = tts_queued_at(res.handle);
+        if (res.status == OCD_TTS_QUEUED) {
+            if (qi < 0 && g_n_tts_queued < TTS_QUEUED_MAX) memcpy(g_tts_queued[g_n_tts_queued++], res.handle, 32);
+            /* It waits for memory: each listener waiting for it is told, and keeps waiting. */
+            for (tts_wait *wt = ocd_nl_tts_waits; wt; wt = wt->next) {
+                if (memcmp(wt->handle, res.handle, 32) != 0) continue;
+                conn *c = ocd_nl_find_by_id(conns, wt->conn_id);
+                if (c) ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_TTS, wt->message_id);
+            }
+            continue;
+        }
+        if (qi >= 0) memcpy(g_tts_queued[qi], g_tts_queued[--g_n_tts_queued], 32);   /* done waiting */
         if (res.status == OCD_TTS_OK) {
             ocd_job *sj = ocd_job_new(OCD_JOB_TTS_STORE, 0);
             if (sj) {
@@ -691,6 +714,8 @@ void ocd_nl_result_tts_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
     wait->next = ocd_nl_tts_waits;
     ocd_nl_tts_waits = wait;
     x->state = XFER_AUDIO_AWAIT_RENDER;
+    /* Joining a render that waits for memory: told so now. */
+    if (tts_queued_at(r->tts_handle) >= 0) ocd_nl_send_heavy_queued(ep, conns, c, OCW_HEAVY_KIND_TTS, r->message_id);
 }
 
 void ocd_nl_result_tts_stored(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {

@@ -14,6 +14,7 @@
 #include "ocs/clock.h"
 #include "ocd/callrec_render.h"   /* the stand-in codecs (CALLS.md §8) */
 #include "ocd/netloop.h"
+#include "ocd/heavy_budget.h"   /* the heavy work's memory */
 #include "ocd/enroll.h"        /* the address proof (AUTH.md §3.6) */
 #include "ocd/webapp.h"
 #include "ocd/webpages.h"     /* the pages' markers and error kinds */
@@ -4949,6 +4950,134 @@ static void export_wire(int mode) {
 static void test_export_off(void)       { export_wire(0); }   /* the setting off */
 static void test_export_no_codecs(void) { export_wire(1); }   /* on, no codecs */
 static void test_export_stub(void)      { export_wire(2); }   /* on, the stub codecs */
+
+/* The heavy work's memory budget over the wire (heavy_budget.h): with the
+ * budget held, a read-aloud render and an export each wait, and whoever asked
+ * is told HEAVY_QUEUED naming what they asked for; USAGE counts them; when the
+ * memory frees, the render is granted first and the export waits on, and each
+ * then arrives whole. */
+static int read_until(client *c, uint16_t type, ocw_rbuf *out) {
+    ocw_header hdr;
+    /* A worker's word is delivered by the pump after the step that made it:
+     * nothing yet, the loop runs again before giving up. */
+    for (int i = 0, idle = 0; i < 64 && idle < 4; i++) {
+        if (read_frame(c, &hdr, out) != 0) { idle++; seam_work(c->d); continue; }
+        if (hdr.msg_type == type) return 0;
+    }
+    return -1;
+}
+
+static void test_heavy_budget_wire(void) {
+    setenv("OPENCHIME_H264_EXPORT", "on", 1);
+    ocd_netloop_set_export(&ocd_export_stub_codecs);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    daemon_t own;
+    CHECK(daemon_start(&own, "itest_heavy.db") == 0);
+    if (!own.dbw) { ocd_netloop_set_export(NULL); unsetenv("OPENCHIME_H264_EXPORT"); return; }
+    g_d = &own;
+    uint64_t alice_id = ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    client a, b, c;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&c) == 0 && do_handshake(&c) == 0 && do_auth(&c, "alice", "pw-alice", &ua) == 0);
+    uint64_t mid = say_something(&a, OCD_DEFAULT_CHANNEL, "Read this when there is room.", 0x91);
+    /* A video message to export, 320 by 240. */
+    const uint64_t aid = 0x5151;
+    size_t len = 0;
+    uint8_t *src = NULL;
+    {
+        ocm_mp4_writer *mw = ocm_mp4_writer_open(320, 240);
+        uint8_t v[64], au[24];
+        memset(v, 0x5A, sizeof v); memset(au, 0x6B, sizeof au);
+        for (int i = 0; i < 12; i++) { ocm_mp4_write_video(mw, v, sizeof v, (int64_t)i * 33333, i == 0); ocm_mp4_write_audio(mw, au, sizeof au, 960); }
+        uint32_t ms;
+        CHECK(ocm_mp4_writer_finish(mw, &src, &len, &ms) == 0);
+    }
+    char blobs[700];
+    snprintf(blobs, sizeof blobs, "%s/blobs", tpath("data"));
+    ocd_blobstore *bs = ocd_blobstore_open(blobs, NULL);
+    if (bs && src) {
+        ocd_blob_writer *bw = ocd_blob_put_begin(bs, "0000000000005151", len);
+        CHECK(bw && ocd_blob_put_chunk(bw, src, len) == 0 && ocd_blob_put_commit(bw) == 0);
+    }
+    free(src);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(tpath("itest_heavy.db"), &db) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    char sql[600];
+    snprintf(sql, sizeof sql,
+             "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, filename, mime, size,"
+             " sha256, created_at_ms) VALUES(%llu, %d, %llu, %llu, '0000000000005151', 'v.mp4', 'video/mp4', %zu, x'00', 1);"
+             "INSERT INTO attachment_media(attachment_id, kind, duration_ms, width, height, poster_id, created_at_ms)"
+             " VALUES(%llu, 1, 400, 320, 240, NULL, 1);",
+             (unsigned long long)aid, OCD_DEFAULT_CHANNEL, (unsigned long long)mid, (unsigned long long)alice_id, len,
+             (unsigned long long)aid);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+
+    /* A budget each fits alone, the two not together, held whole meanwhile: a
+     * render of any text up to 4 KB, and half an export beside it. */
+    uint64_t need_exp = ocd_heavy_est_export(320, 240), budget = ocd_heavy_est_tts(4096) + need_exp / 2;
+    CHECK(need_exp > need_exp / 2 + 4096u * 300u);
+    ocd_heavy *hb = ocd_heavy_new(budget);
+    ocd_heavy_set_global(hb);
+    ocd_heavy_ask blocker;
+    CHECK(ocd_heavy_ask_for(hb, &blocker, OCD_HEAVY_CALLREC, budget) == 1);
+    uint8_t buf[64];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_audio_get ag = { mid };
+    CHECK(ocw_encode_audio_get(&w, OCW_PROTOCOL_VERSION, &ag) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_export_get eg = { aid };
+    CHECK(ocw_encode_export_get(&w, OCW_PROTOCOL_VERSION, &eg) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    /* Each is told it waits, naming what it asked for. */
+    ocw_rbuf p;
+    ocw_heavy_queued hq;
+    CHECK(read_until(&a, OCW_MSG_HEAVY_QUEUED, &p) == 0 && ocw_decode_heavy_queued(&p, &hq) == OCW_OK &&
+          hq.kind == OCW_HEAVY_KIND_TTS && hq.id == mid);
+    CHECK(read_until(&b, OCW_MSG_HEAVY_QUEUED, &p) == 0 && ocw_decode_heavy_queued(&p, &hq) == OCW_OK &&
+          hq.kind == OCW_HEAVY_KIND_EXPORT && hq.id == aid);
+    /* USAGE says so: the budget, what is held, one waiting in each. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_usage_req ur = { 7 };
+    CHECK(ocw_encode_usage_req(&w, OCW_PROTOCOL_VERSION, &ur) == OCW_OK && send_frame(&c, buf, w.len) == 0);
+    {
+        static ocw_usage_day od[OCW_USAGE_MAX_DAYS]; static ocw_usage_week ow[OCW_USAGE_MAX_WEEKS];
+        static ocw_usage_channel oc[OCW_USAGE_TOP_CHANNELS];
+        ocw_usage us;
+        CHECK(read_until(&c, OCW_MSG_USAGE, &p) == 0 && ocw_decode_usage(&p, &us, od, ow, oc) == OCW_OK);
+        CHECK(us.heavy_budget_mb == (uint32_t)(budget >> 20) && us.heavy_held_mb >= us.heavy_budget_mb &&
+              us.heavy_waiting[OCD_HEAVY_TTS] == 1 && us.heavy_waiting[OCD_HEAVY_EXPORT] == 1);
+    }
+    /* Someone else asks for the same speech while it waits: told at once. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_audio_get(&w, OCW_PROTOCOL_VERSION, &ag) == OCW_OK && send_frame(&c, buf, w.len) == 0);
+    CHECK(read_until(&c, OCW_MSG_HEAVY_QUEUED, &p) == 0 && ocw_decode_heavy_queued(&p, &hq) == OCW_OK &&
+          hq.kind == OCW_HEAVY_KIND_TTS && hq.id == mid);
+    /* Memory frees: the render is granted first; the export waits on. */
+    ocd_heavy_release(hb, &blocker);
+    ocd_heavy_status st;
+    ocd_heavy_status_get(hb, &st);
+    CHECK(st.waiting[OCD_HEAVY_TTS] == 0 && st.waiting[OCD_HEAVY_EXPORT] == 1);
+    uint16_t code = 0;
+    CHECK(read_audio(&a, mid, NULL, &code) > 0 && code == 0);
+    CHECK(read_audio(&c, mid, NULL, &code) > 0 && code == 0);
+    CHECK(read_export(&b, aid, NULL, &code) > 0 && code == 0);   /* then the export, once the render is done */
+    ocd_heavy_status_get(hb, &st);
+    CHECK(st.held == 0 && st.waiting[OCD_HEAVY_EXPORT] == 0);
+
+    sqlite3_close(db);
+    if (bs) ocd_blobstore_close(bs);
+    client_close(&a); client_close(&b); client_close(&c);
+    daemon_stop(&own);
+    g_d = NULL;
+    ocd_heavy_set_global(NULL);
+    ocd_heavy_free(hb);
+    ocd_netloop_set_export(NULL);
+    unsetenv("OPENCHIME_H264_EXPORT");
+}
 
 /* Summaries over the wire (REQ-310, ARCH-116): the "summarize" capability is
  * told only when the worker is wired; a SUMMARIZE is built by the worker (a stub
@@ -10928,6 +11057,7 @@ static int export_wire_tests(void) {
     test_export_off();
     test_export_no_codecs();
     test_export_stub();
+    test_heavy_budget_wire();
     if (had_data) setenv("OPENCHIME_DATA_DIR", saved_data, 1); else unsetenv("OPENCHIME_DATA_DIR");
     oc_test_rmtree(g_dir);
     g_dir[0] = '\0';

@@ -56,6 +56,7 @@ typedef enum {
     OCD_TTS_OK = 0,
     OCD_TTS_NOTHING,          /* no segment had anything to say */
     OCD_TTS_FAILED,           /* synthesis, encoding or storage failed */
+    OCD_TTS_QUEUED,           /* not a result: the render waits for memory (heavy_budget.h) */
 } ocd_tts_status;
 
 /* Render `text` in `voice` with an open engine: segment it, synthesize each

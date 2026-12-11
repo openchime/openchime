@@ -2258,7 +2258,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
             snprintf(tmp_dir, sizeof tmp_dir, "%s/export", cfg->data_dir ? cfg->data_dir : ".");
             if (mkdir(tmp_dir, 0700) != 0 && errno != EEXIST)
                 fprintf(stderr, "export: cannot make %s: %s\n", tmp_dir, strerror(errno));
-            ocd_nl_export = ocd_export_worker_start(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, ocd_nl_export_gate, NULL);
+            ocd_nl_export = ocd_export_worker_start(ocd_nl_export_codecs, ocd_nl_blobs, tmp_dir, NULL, NULL);
             if (!ocd_nl_export) {
                 fprintf(stderr, "export: cannot start the export worker; export is off\n");
             } else {

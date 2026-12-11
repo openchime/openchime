@@ -15,6 +15,7 @@
 #include "ocw/central.h"
 #include "ocd/tts_pack.h"
 #include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 #include "ocd/stt_check.h"
 #include "ocd/sum_check.h"
 #include "ocd/release_notes.h"
@@ -483,6 +484,7 @@ typedef struct {
     const char    *db_path;
     const ocd_config *cfg;          /* the hosted model's API, name and key */
     ocd_sum_worker *worker;
+    uint64_t       model_bytes;     /* the local model's size, for its memory estimate */
 } sum_up;
 
 static int sum_sink_store(void *ctx, const ocd_sum_answer *a, ocd_sum_new *nodes, int n) {
@@ -535,6 +537,8 @@ static void *sum_start(sum_up *u, const ocd_sum_engine *e, const char *what) {
     cfg.sink.ctx = u;
     cfg.background = 1;
     cfg.probe = sum_probe();
+    cfg.model_bytes = u->model_bytes;
+    cfg.ctx_tokens = u->model_bytes ? OCD_SUM_CTX_TOKENS : 0;
     u->worker = ocd_sum_worker_start(&cfg, err, sizeof err);
     if (!u->worker) return sum_off("openchimed: summaries are off: %s\n", err);
     ocd_netloop_set_summary(u->worker);
@@ -611,6 +615,8 @@ static void *sum_bring_up_steps(sum_up *u) {
         return sum_off("openchimed: summaries are off: the model did not load: %s\n", err);
     }
     e->close(h);
+    struct stat ms;
+    u->model_bytes = stat(path, &ms) == 0 && ms.st_size > 0 ? (uint64_t)ms.st_size : 0;
     snprintf(what, sizeof what, "local model %s", OCD_SUM_MODEL_NAME);
     return sum_start(u, e, what);
 }
@@ -1170,6 +1176,20 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* One memory budget for the heavy work, before any of it can start
+     * (heavy_budget.h). */
+    {
+        const char *from = "the machine's memory";
+        uint64_t mem = ocd_heavy_machine_bytes(&from);
+        uint64_t hb = ocd_heavy_budget_bytes(mem, (uint64_t)(cfg->heavy_memory_mb > 0 ? cfg->heavy_memory_mb : 0));
+        ocd_heavy *heavy = ocd_heavy_new(hb);
+        ocd_heavy_set_global(heavy);
+        if (cfg->heavy_memory_mb > 0)
+            fprintf(stderr, "openchimed: heavy work may hold %llu MiB at once (OPENCHIME_HEAVY_MEMORY_MB)\n", (unsigned long long)(hb >> 20));
+        else
+            fprintf(stderr, "openchimed: heavy work may hold %llu MiB at once, 60%% of %s (%llu MiB)\n",
+                    (unsigned long long)(hb >> 20), from, (unsigned long long)(mem >> 20));
+    }
     /* Summaries, when the operator turned them on (REQ-310): brought up beside
      * the loop, which serves meanwhile. */
     sum_up sumu;

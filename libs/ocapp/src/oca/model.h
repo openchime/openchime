@@ -955,6 +955,12 @@ typedef struct {
      * for the console's Usage tab; `usage_have` once one has come. */
     oca_usage_view usage;
     uint8_t   usage_have;
+    /* The last HEAVY_QUEUED: a read-aloud render (kind 1, a message) or an
+     * export (kind 2, an attachment) waits for the daemon's memory; the
+     * sequence moves with each, for the app to say it once. */
+    uint8_t   heavy_queued_kind;
+    uint64_t  heavy_queued_id;
+    uint32_t  heavy_queued_seq;
 
     /* The daemon's critical failures (REQ-263), owner/admin only. `srvalerts_have`
      * once a summary has come -- which only an owner's or admin's sign-in

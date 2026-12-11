@@ -2009,6 +2009,7 @@ typedef struct ocd_dbres {
     uint64_t                exp_attachment_id;
     char                   *exp_blob_key, *exp_src_key;
     uint64_t                exp_bytes, exp_src_size;
+    uint32_t                exp_width, exp_height;     /* the video's size, for its memory estimate */
     uint32_t                exp_duration_ms;
     uint8_t                 exp_cached;
     /* OCD_RES_TOKEN_LIST and OCD_RES_TOKEN_PRINCIPAL. */

@@ -5,6 +5,7 @@
 #include "ocs/clock.h"
 #include "ocd/sum_worker.h"
 #include "ocd/harness.h"
+#include "ocd/heavy_budget.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -253,11 +254,28 @@ static int ensure_engine(build *b) {
 /* `prompt`, its answer held to `grammar` and to `max_out` tokens. The answer
  * (heap), or NULL with b->err set. */
 /* One call to the engine, counted and logged. */
+/* Stop waiting for memory: the worker stops, or the asker cancelled. */
+static int heavy_quit(void *vctx) {
+    build *b = vctx;
+    if (*b->stopping) return 1;
+    return b->row && b->cancel && __atomic_load_n(b->cancel, __ATOMIC_ACQUIRE) == b->row;
+}
+
 static int call_engine(build *b, const char *prompt, const char *grammar, int max_out, char **raw,
                      ocd_sum_run_stats *st, char *err, size_t errcap) {
     const ocd_sum_engine *e = b->cfg->engine;
     memset(st, 0, sizeof *st);
+    /* Its memory first, as each heavy job asks (heavy_budget.h); summaries
+     * are granted last. A hosted model holds only the answer's working memory. */
+    ocd_heavy *hb = ocd_heavy_global();
+    ocd_heavy_ask ask;
+    uint64_t est = ocd_heavy_est_summary(b->cfg->model_bytes, b->cfg->ctx_tokens);
+    if (!ocd_heavy_ask_for(hb, &ask, OCD_HEAVY_SUMMARY, est) && !ocd_heavy_wait(hb, &ask, heavy_quit, b)) {
+        snprintf(err, errcap, "stopped");
+        return -1;
+    }
     int rc = e->run(*b->engine, ocd_sum_system, prompt, grammar, max_out, gate_fn, b, raw, st, err, errcap);
+    ocd_heavy_release(hb, &ask);
     b->calls++;
     return rc;
 }
@@ -1424,6 +1442,7 @@ void ocd_sum_worker_stop(ocd_sum_worker *w) {
     w->stopping = 1;
     pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&w->mu);
+    ocd_heavy_wake(ocd_heavy_global());      /* a call waiting for memory stops waiting */
     if (w->threaded) pthread_join(w->thread, NULL);
     while (w->wakes) { w->wakes--; OCD_HARNESS_WORK_END(); }
     if (w->engine) w->cfg.engine->close(w->engine);
