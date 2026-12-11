@@ -245,6 +245,44 @@ ocd_dbres *ocd_dbw_process_attach_media_set(sqlite3 *db, const ocd_job *j) {
         return r;
     }
 
+    if (j->media_kind == OCW_MEDIA_AUDIO_CLIP) {
+        /* An audio clip (REQ-273): the uploader's own finished audio/mp4, not
+         * yet on a message, with a duration in bounds and nothing else. */
+        if (j->media_duration_ms == 0 || j->media_duration_ms > OCW_MEDIA_MAX_DURATION_MS ||
+            j->media_width || j->media_height || j->media_poster_id) { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
+        sqlite3_stmt *st = NULL;
+        sqlite3_prepare_v2(db,
+            "SELECT uploader_id, message_id, sha256 IS NOT NULL, reclaimed_at_ms, mime, size "
+            "  FROM attachments WHERE id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+        int found = sqlite3_step(st) == SQLITE_ROW;
+        int mine   = found && (uint64_t)sqlite3_column_int64(st, 0) == j->user_id;
+        int linked = found && sqlite3_column_type(st, 1) != SQLITE_NULL;
+        int final  = found && sqlite3_column_int(st, 2);
+        int gone   = found && sqlite3_column_int64(st, 3) != 0;
+        const unsigned char *am = found ? sqlite3_column_text(st, 4) : NULL;
+        int is_m4a = am && strcmp((const char *)am, "audio/mp4") == 0;
+        uint64_t asz = found ? (uint64_t)sqlite3_column_int64(st, 5) : 0;
+        sqlite3_finalize(st);
+        if (!found || !mine || !final || gone) { r->err_code = OCW_ERR_UNKNOWN_ATTACHMENT; return r; }
+        if (linked || !is_m4a) { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
+        if (asz > j->att_size)  { r->err_code = OCW_ERR_MEDIA_TOO_LARGE; return r; }
+        sqlite3_prepare_v2(db,
+            "INSERT INTO attachment_media(attachment_id, kind, duration_ms, width, height, poster_id, created_at_ms) "
+            "VALUES(?1, ?2, ?3, 0, 0, NULL, ?4) "
+            "ON CONFLICT(attachment_id) DO UPDATE SET kind=?2, duration_ms=?3, width=0, height=0, poster_id=NULL;",
+            -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+        sqlite3_bind_int  (st, 2, (int)OCW_MEDIA_AUDIO_CLIP);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)j->media_duration_ms);
+        sqlite3_bind_int64(st, 4, (sqlite3_int64)dbw_now_ms());
+        int rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) { r->err_code = OCW_ERR_INTERNAL; return r; }
+        r->type = OCD_RES_MEDIA_OK;
+        return r;
+    }
+
     if (j->media_kind != OCW_MEDIA_VIDEO_MESSAGE ||
         j->media_duration_ms == 0 || j->media_duration_ms > OCW_MEDIA_MAX_DURATION_MS ||
         j->media_width < 2 || j->media_width > OCW_MEDIA_MAX_WIDTH || (j->media_width & 1) ||

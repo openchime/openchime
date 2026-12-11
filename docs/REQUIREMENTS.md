@@ -1515,6 +1515,16 @@ where one exists.
   own controls out of the picture where the system allows, recorded the computer's
   sound only when that was chosen, and ended, keeping what it had, when the window
   it recorded closed.
+- **REQ-273.** A user has been able to **record an audio clip** from the
+  composer, beside the video message, and send it into a channel, a DM or a
+  thread: the microphone alone, up to five minutes, reviewed before it is sent
+  (played, retaken, discarded), with the composer's text as its caption. It has
+  been made by the same recorder as a video message, in the same file format
+  with no picture (ARCH-110), and has played in the conversation from a compact
+  player: play and pause, a scrubber, the time and its length. The terminal
+  client has said "Audio clip, m:ss" and offered its download. This reverses an
+  earlier exclusion of clips; reading a message aloud (REQ-291–295) and speaking
+  one (REQ-296–300) are still not clips: nothing is recorded or posted.
 - **REQ-382.** A video message has been **exportable as a copy other players
   open**: H.264 video and MP3 audio in MP4, made by the workspace's own daemon on
   request, at the source's picture size, with picture and sound within a frame of
@@ -1581,8 +1591,8 @@ where one exists.
   from the speaker**, posted through the ordinary send path — by the daemon in free
   talk, by the user from the composer in push to talk — so authorship, permissions,
   rate limits, search, mentions, edit and delete have applied unchanged. No new
-  message type has existed, and no audio has been stored, attached or posted
-  (REQ-273).
+  message type has existed, and no audio has been stored, attached or posted;
+  an audio clip (REQ-273) is recorded and sent on purpose, not spoken here.
 - **REQ-298.** The client has decided **where an utterance ends** and
   the daemon **what was said**: the client has cut speech at pauses and sent each
   segment over the existing connection, and the daemon has recognized it itself, with
@@ -2884,15 +2894,6 @@ feature.*
   Pumble's sibling product Plaky occupies), out of scope. A to-do list posted
   as a message (REQ-388) is not one: it is a message with tasks, placed and
   permissioned as its message is, not a board or a record store.
-- **REQ-273.** *(Excluded by decision)* **Clips / asynchronous voice messages** (recording a short
-  audio-only clip posted into a conversation) have not been supported. Live audio
-  is REQ-150–152 and screenshare REQ-161. **Scoped by ARCH-110:** a recorded
-  *video* message is admitted (REQ-162–166); an audio-only clip stays excluded, so
-  there is one kind of recorded message and no second class of audio playback in a
-  channel. The exclusion is narrowed, not repealed. Reading a *text* message aloud
-  (REQ-291–295) is not a clip: nothing is recorded or posted, and the message is still
-  its text. Nor is speaking one (REQ-296–300): speech is the input, the message is its
-  text, and the audio is discarded once recognized.
 - **REQ-274.** *(Excluded by decision)* **Slack-Connect-style cross-organization shared channels and
   external DMs** have not been supported. Cross-tenant messaging is precluded by
   the island model (ARCH-4/REQ-040); federation between tenants is a separate

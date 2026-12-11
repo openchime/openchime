@@ -264,6 +264,15 @@ void  ocg_msgtext_n_home_set(int v);
 const ocg_call_btn *ocg_msgtext_call_btns(void);
 int   ocg_msgtext_n_call_btns(void);
 void  ocg_msgtext_n_call_btns_set(int v);
+/* An audio clip's player in a message (REQ-273): where its play button and
+ * scrubber were drawn. */
+typedef struct { ocg_rectf play, track; uint64_t aid; } ocg_clip_hit;
+/* What the playing clip is doing, told by its player each tick (0: none). */
+void ocg_msgtext_clip_state_set(uint64_t aid, uint32_t pos_ms, uint32_t dur_ms, int playing, int loading);
+/* A press at (x, y) on a clip's player: its attachment, and *seek the fraction
+ * along the scrubber, or -1 for play and pause. 1 when one was hit. */
+int ocg_msgtext_clip_hit(float x, float y, uint64_t *aid, float *seek);
+void ocg_msgtext_clip_hits_reset(void);   /* each frame, before drawing */
 const ocg_thumb_hits *ocg_msgtext_thumb_hits(void);
 int   ocg_msgtext_n_thumb_hits(void);
 const ocg_fwd_hits *ocg_msgtext_fwd_hits(void);

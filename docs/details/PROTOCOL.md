@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 74** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 75** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 75 added the audio clip, `media_kind` `3`, with its length alone on an
+> attachment entry and in `ATTACH_MEDIA_SET` (REQ-273, §5.14a). Version
 > 74 added `PROPOSE_DM_CONVERSION`, `ANSWER_DM_CONVERSION`,
 > `WITHDRAW_DM_CONVERSION` and `DM_CONVERSION`: a DM made a private channel when
 > everyone in it agrees (REQ-400, §5.12). Version
@@ -1436,8 +1438,8 @@ not sending it. Search pages the same way (§5.11).
 | `reclaimed`     | u8   | `1` when the bytes are gone (REQ-215/217); the row is kept so the loss is visible, but there is nothing to download. |
 | `filename`      | str  | As uploaded.                                          |
 | `mime`          | str  | Declared type; **type filtering is client-side over this**. |
-| `media_kind`    | u8   | `1` for a video message (§5.14a), else `0` — so the view can list it as video. |
-| `duration_ms`   | u32  | A video message's length; `0` otherwise.              |
+| `media_kind`    | u8   | `1` for a video message, `3` for an audio clip (§5.14a), else `0` — so the view can list it as video or audio. |
+| `duration_ms`   | u32  | A video message's or an audio clip's length; `0` otherwise. |
 
 **`channel_id` 0 means "every channel I am a member of"** — the same query with a
 membership filter instead of a channel filter, which is what makes a
@@ -1948,7 +1950,8 @@ media_kind }` — `reclaimed` is a `u8`, 1 when the blob has been reclaimed by a
 storage pressure so the row is a tombstone (REQ-215) and no download id is offered;
 `media_kind` is a `u8`, `0` for an ordinary file and `1` for a video message, in
 which case `{ duration_ms: u32, width: u16, height: u16, poster_id: u64 }` follow
-(§5.14a); any other kind is a malformed frame — so every
+(§5.14a); `2` a snippet, its title and language following; `3` an audio clip,
+`{ duration_ms: u32 }` alone following; any other kind is a malformed frame — so every
 reader — live or via backfill (§6) — sees the attachment through the one message
 model, with no attachment-specific delivery path. Thread replies work the same
 way: `SEND_REPLY` carries the id list and `THREAD_REPLY` the metadata, live and
@@ -2023,6 +2026,14 @@ is deleted.
 The media row then rides every attachment entry — `BROADCAST`, `THREAD_REPLY`,
 backfill, history and `LIST_THREAD` — and `FILE_ENTRY` (§5.9b). Search matches any
 video attachment with `has:video` (§5.11).
+
+**An audio clip (REQ-273)** is the MP4 alone, `mime` `audio/mp4`, then
+`ATTACH_MEDIA_SET` with `media_kind` `3` and its `duration_ms`; `width`, `height`
+and `poster_id` are `0` and on the wire as for any kind, and anything else in
+them is `MEDIA_INVALID`. The rules are a video's otherwise: the caller's own
+finalized, unreclaimed, unsent upload (`UNKNOWN_ATTACHMENT`), a length of 1 ms
+to 300 000 ms, the workspace's video cap (`MEDIA_TOO_LARGE`). On an attachment
+entry its `duration_ms` alone follows the kind.
 
 ### 5.14b Capabilities, workspace settings and read-aloud (REQ-291–295, ARCH-111)
 

@@ -277,6 +277,8 @@ static void test_recording_app(void) {
         free(ui_platform_clear(c));
         CHECK(record_one(&r, c, "Here is how it looks", 3) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Video message sent.", 40));
+        CHECK(ui_say(c, NULL, "next") && step(&r, c, 500) == 0);        /* the caption left the box */
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='next'") == 1);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media m JOIN attachments a ON a.id=m.attachment_id "
                                 "WHERE a.mime='video/mp4' AND m.duration_ms BETWEEN 2500 AND 5000 AND m.width % 2 = 0 AND m.height % 2 = 0 "
                                 "AND m.width <= 1920 AND m.height <= 1080 AND m.poster_id IS NOT NULL AND a.filename LIKE 'carol-video-%.mp4'") == 1);
@@ -287,6 +289,75 @@ static void test_recording_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "Video message \xC2\xB7 0:0", 40));
         CHECK(ui_check(c, "video_messages", "video_line", &UI_DEFAULT) == 0);
     }
+    room_close(&r);
+}
+
+/* audio_clip_app:
+ * - "Record an audio clip" beside "Record a video message" records the microphone alone, with its level and the time; Stop leads to review: play, retake, discard, send. (Desktop)
+ * - An audio clip is stored as an audio-only MP4 named "<Name>-audio-<timestamp>.m4a", with its length and no picture. (All clients)
+ * - Sending shows "Sending audio clip…", then "Audio clip sent."; the composer's text is its caption. (Desktop)
+ * - In the conversation an audio clip is a compact player: play and pause, a scrubber, the time and its length. (Desktop)
+ */
+static void test_audio_clip_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    char nm[200], id[80], sk[96];
+    ui_client *c = recorder_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, 1) == 0);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "Have a listen") == 0);
+        /* Open: its title, Record and Cancel, the microphone; no camera, no quality. */
+        CHECK(ui_click_id(c, "composer.audio") == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Record an audio clip") && ui_tree_has(c, "rec.record", NULL, 0) && ui_tree_has(c, "rec.mic", NULL, 0) &&
+                        ui_shows(c, "Up to 5 minutes") && !ui_tree_has(c, "rec.camera", NULL, 0) && !ui_tree_has(c, "rec.quality", NULL, 0));
+        CHECK(ui_check(c, "video_messages", "audio_recorder_open", &UI_DEFAULT) == 0);
+        /* Recording: the time; stopped, the review. */
+        CHECK(ui_click_id(c, "rec.record") == 0 && ui_sync(c) == 0 && step(&r, c, 6000) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "vm.audio.status", nm, sizeof nm) && !strcmp(nm, "Recording  0:03 / 5:00") && ui_tree_has(c, "rec.stop", NULL, 0));
+        CHECK(ui_check(c, "video_messages", "audio_recorder_recording", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "rec.stop") == 0 && ui_sync(c) == 0 && step(&r, c, 1500) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Review your audio clip") && ui_tree_has(c, "rec.send", NULL, 0) && ui_tree_has(c, "rec.retake", NULL, 0) &&
+                        ui_tree_has(c, "rec.discard", NULL, 0) && ui_tree_has(c, "player.play", nm, sizeof nm) && !strcmp(nm, "Play"));
+        CHECK(ui_click_id(c, "player.play") == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);   /* plays it back */
+        CHECK_SCREEN(c, ui_tree_has(c, "vm.audio.status", nm, sizeof nm) && !strncmp(nm, "0:01 / 0:0", 10));
+        /* Sent: said, stored as an audio-only MP4 with its length and no picture, the caption with it. */
+        long long before = ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media");
+        CHECK(ui_click_id(c, "rec.send") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media") == before; k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        CHECK_SCREEN(c, shows_soon(c, "Audio clip sent.", 40));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media m JOIN attachments a ON a.id=m.attachment_id "
+                                "WHERE m.kind=3 AND a.mime='audio/mp4' AND m.duration_ms BETWEEN 2500 AND 5000 AND m.width=0 AND m.height=0 "
+                                "AND m.poster_id IS NULL AND a.filename LIKE 'carol-audio-%.m4a'") == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments WHERE mime='image/jpeg'") == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='Have a listen'") == 1);
+        /* The box is empty again: what is typed next is sent alone. */
+        CHECK(ui_say(c, NULL, "next") && step(&r, c, 500) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='next'") == 1);
+        CHECK(step(&r, c, 8000) == 0);                                  /* the toast gone */
+        /* Its player in the conversation: its length; pressed, it plays and the time moves; again, it pauses. */
+        uint64_t att = (uint64_t)ui_db_int(r.f.d, "SELECT attachment_id FROM attachment_media");
+        uint64_t mid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", att);
+        snprintf(id, sizeof id, "message.%llu.audio.%llu", (unsigned long long)mid, (unsigned long long)att);
+        snprintf(sk, sizeof sk, "%s.seek", id);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Play audio clip, 0:0", 20) && ui_tree_has(c, sk, NULL, 0));
+        CHECK(ui_check(c, "video_messages", "audio_clip_line", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Pause", 5)); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(step(&r, c, 1000) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Pause audio clip, 0:01 / 0:0", 28));
+        CHECK(ui_check(c, "video_messages", "audio_clip_playing", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Play audio clip, 0:01 / 0:0", 27));
+        /* The scrubber: pressed at its start, back to the beginning; halfway, to its middle. */
+        CHECK(ui_click_at(c, sk, 0.0, 0.5) == 0 && ui_sync(c) == 0 && step(&r, c, 100) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Play audio clip, 0:0", 20) && !strchr(nm, '/'));
+        CHECK(ui_click_at(c, sk, 0.5, 0.5) == 0 && ui_sync(c) == 0 && step(&r, c, 100) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strncmp(nm, "Play audio clip, 0:01 / 0:0", 27));
+    }
+    if (c) CHECK(ui_check(c, "video_messages", "audio_clip_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -610,5 +681,6 @@ int run_video_messages_tests(void) {
     FLOW(screen_recording_app);
     FLOW(recorder_denied_app);
     FLOW(five_minutes_app);
+    FLOW(audio_clip_app);
     return failures;
 }

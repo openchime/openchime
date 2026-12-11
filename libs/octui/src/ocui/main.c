@@ -587,6 +587,12 @@ static void append_msg_rows(rows_t *r, const oca_model *mdl, const oca_msg *m, u
                 p = e + 1;
             }
             continue;
+        } else if (a->media_kind == OCW_MEDIA_AUDIO_CLIP) {
+            /* An audio clip (REQ-273): what it is and how long; it plays in
+             * the desktop client, and Enter's actions download it. */
+            char d[16];
+            oca_model_format_duration(a->duration_ms, d, sizeof d);
+            snprintf(al, sizeof al, "    \xf0\x9f\x8e\x99 Audio clip, %s #%llu", d, (unsigned long long)a->id);
         } else if (a->media_kind == OCW_MEDIA_VIDEO_MESSAGE) {
             /* A video message (REQ-165). A terminal plays nothing (ARCH-75): say
              * what it is and how long, and keep the download. */

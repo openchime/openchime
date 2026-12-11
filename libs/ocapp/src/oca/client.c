@@ -2129,6 +2129,27 @@ void oca_client_fetch_image(oca_client *c, uint64_t attachment_id, uint8_t rung)
     oca_queue_push(&c->cmds, cmd);
 }
 
+/* A recording's name that says whose and when, unique per recording, so a
+ * saved copy does not overwrite the last one: "<DisplayName>-<what>-<YYYYMMDDHHMMSS>".
+ * The name keeps letters, digits, '-' and '_'; anything else becomes '-'.
+ * Heap; NULL when out of memory. */
+static char *recording_name(oca_client *c, const char *what, const char *nobody) {
+    const char *who = oca_model_user_name(&c->model, c->model.user_id);
+    char safe[64]; size_t k = 0;
+    for (const char *p = who ? who : ""; *p && k + 1 < sizeof safe; p++) {
+        unsigned char ch = (unsigned char)*p;
+        safe[k++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '-';
+    }
+    safe[k] = '\0';
+    char stamp[16] = "";
+    time_t now = ocs_clock_wall_s(); struct tm lt;
+    if (ocs_localtime_r(&now, &lt)) strftime(stamp, sizeof stamp, "%Y%m%d%H%M%S", &lt);
+    char base[112];
+    if (safe[0]) snprintf(base, sizeof base, "%s-%s-%s", safe, what, stamp);
+    else         snprintf(base, sizeof base, "%s-%s", nobody, stamp);
+    return strdup(base);
+}
+
 uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                               uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
                               uint32_t duration_ms, uint16_t width, uint16_t height,
@@ -2141,28 +2162,30 @@ uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thre
     cmd->message_id = thread_root;
     cmd->also_channel = (thread_root && also_channel) ? 1 : 0;
     cmd->body = strdup(caption ? caption : "");
-    /* A name that says whose and when, unique per recording, so a saved copy
-     * does not overwrite the last one: "<DisplayName>-video-<YYYYMMDDHHMMSS>".
-     * The name keeps letters, digits, '-' and '_'; anything else becomes '-'. */
-    {
-        const char *who = oca_model_user_name(&c->model, c->model.user_id);
-        char safe[64]; size_t k = 0;
-        for (const char *p = who ? who : ""; *p && k + 1 < sizeof safe; p++) {
-            unsigned char ch = (unsigned char)*p;
-            safe[k++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '-';
-        }
-        safe[k] = '\0';
-        char stamp[16] = "";
-        time_t now = ocs_clock_wall_s(); struct tm lt;
-        if (ocs_localtime_r(&now, &lt)) strftime(stamp, sizeof stamp, "%Y%m%d%H%M%S", &lt);
-        char base[96];
-        snprintf(base, sizeof base, "%s-video-%s", safe[0] ? safe : "video-message", stamp);
-        cmd->body2 = strdup(base);             /* the uploads add .mp4 and .jpg */
-    }
+    cmd->body2 = recording_name(c, "video", "video-message");   /* the uploads add .mp4 and .jpg */
     cmd->blob = video;   cmd->blob_len = video_len;
     cmd->blob2 = poster; cmd->blob2_len = poster_len;
     cmd->duration_ms = duration_ms;
     cmd->media_w = width; cmd->media_h = height;
+    uint64_t tag = cmd->xfer_tag;
+    oca_queue_push(&c->cmds, cmd);
+    return tag;
+}
+
+uint64_t oca_client_post_audio_clip(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                    uint8_t *mp4, size_t len, uint32_t duration_ms, const char *caption,
+                                    int also_channel) {
+    oca_cmd *cmd = (c && channel_id && mp4 && len && duration_ms && duration_ms <= OCW_MEDIA_MAX_DURATION_MS)
+                ? oca_cmd_new(OCA_CMD_POST_AUDIO_CLIP) : NULL;
+    if (!cmd) { free(mp4); return 0; }
+    cmd->xfer_tag = next_xfer_tag();
+    cmd->channel_id = channel_id;
+    cmd->message_id = thread_root;
+    cmd->also_channel = (thread_root && also_channel) ? 1 : 0;
+    cmd->body = strdup(caption ? caption : "");
+    cmd->body2 = recording_name(c, "audio", "audio-clip");   /* the upload adds .m4a */
+    cmd->blob = mp4; cmd->blob_len = len;
+    cmd->duration_ms = duration_ms;
     uint64_t tag = cmd->xfer_tag;
     oca_queue_push(&c->cmds, cmd);
     return tag;

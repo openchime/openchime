@@ -270,9 +270,11 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
   the poster, upload the video, `ATTACH_MEDIA_SET`, then `SEND` or `SEND_REPLY`;
   `OCA_EV_MEDIA_POSTED` says it went. `oca_client_fetch_media` fetches a video into
   memory under the attachment ceiling rather than the 8 MiB inline one.
+  `oca_client_post_audio_clip` is its audio clip (REQ-273): the recorder's
+  audio-only MP4 uploaded, `ATTACH_MEDIA_SET` with its length, then the message.
   `oca_model_msg_preview` is the one-line summary of a message — its text, or
-  "🎥 Video message (m:ss)" — for sidebars and notifications. See
-  [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md).
+  "🎥 Video message (m:ss)", or "🎙 Audio clip (m:ss)" — for sidebars and
+  notifications. See [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md).
 - **Voice input** (`libs/ocvoice/src/ocvo/`, ARCH-112). The dictation
   session, the libfvad segmenter and the speexdsp echo canceller, over the media
   library's device layer — linked by the GUI (Win32 and web) and the tests. Segments go to the daemon

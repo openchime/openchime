@@ -806,6 +806,14 @@ uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thre
  * or 0 if nothing was queued. */
 uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                                 const char *title, const char *language, const char *text);
+/* An audio clip (REQ-273): the recorder's audio-only MP4 (`mp4`, heap, owned by
+ * the core from here, freed when refused) and its length, uploaded as
+ * "<who>-audio-<when>.m4a", marked one, and posted with `caption` as its
+ * message, in the thread `thread_root` when not 0 (`also_channel` as for a
+ * video). The transfer's tag, 0 when refused. */
+uint64_t oca_client_post_audio_clip(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                    uint8_t *mp4, size_t len, uint32_t duration_ms, const char *caption,
+                                    int also_channel);
 /* Fetch a video message into memory for playing (REQ-165): like
  * oca_client_fetch_attachment, under the attachment ceiling rather than the
  * inline one, with progress. Returns the tag (the attachment id). */

@@ -851,6 +851,7 @@ enum {
      * language, channel_id, message_id = a thread root or 0. Uploaded as
      * text/plain, marked OCW_MEDIA_SNIPPET, then posted, as a video message. */
     OCA_CMD_POST_SNIPPET,
+    OCA_CMD_POST_AUDIO_CLIP,   /* an audio clip (REQ-273): blob the MP4, duration_ms, body the caption */
     /* Post files as ONE message (REQ-140): paths = the local files (or, with
      * mem, the names of in-memory items), body = the
      * text (may be empty), message_id = a thread root or 0. Uploads each in

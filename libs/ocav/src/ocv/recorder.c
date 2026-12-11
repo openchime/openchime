@@ -136,6 +136,9 @@ struct ocv_recorder {
     /* Opened with ocv_recorder_open_stepped: no threads, the caller takes the
      * turns (ocv_recorder_step); each part once it has stopped for good. */
     int           stepped, cap_done, inset_done, enc_done;
+    /* An audio clip: the microphone alone, timed by the 20 ms blocks written. */
+    int           audio_only, audio_thread_only;   /* the encode thread alone runs */
+    uint32_t      a_blocks;
 };
 
 static uint32_t cap_from_env(uint32_t cap) {
@@ -268,6 +271,9 @@ static void pump_audio(ocv_recorder *r, ocm_opusenc *oe, enc_ctx *e, int16_t *ac
             int n = ocm_opusenc_encode(oe, acc, pkt, sizeof pkt);
             if (n < 0 || ocm_mp4_write_audio(e->mp4, pkt, (size_t)n, OCM_OPUS_FRAME) != 0) e->failed = 1;
             *acc_n = 0;
+            r->a_blocks++;
+            /* An audio clip stops at its cap here, not a block past it. */
+            if (r->audio_only && (uint64_t)r->a_blocks * 20 >= r->cap_ms) break;
         }
     }
     if (flush && *acc_n > 0) {
@@ -275,6 +281,7 @@ static void pump_audio(ocv_recorder *r, ocm_opusenc *oe, enc_ctx *e, int16_t *ac
         int n = ocm_opusenc_encode(oe, acc, pkt, sizeof pkt);
         if (n < 0 || ocm_mp4_write_audio(e->mp4, pkt, (size_t)n, OCM_OPUS_FRAME) != 0) e->failed = 1;
         *acc_n = 0;
+        r->a_blocks++;
     }
 }
 
@@ -381,11 +388,57 @@ static int encode_fail(ocv_recorder *r) {
 /* One turn of the encoder: start the encoders when recording has just started,
  * else encode the next queued frame and the audio up to it, and finish the
  * file once a stop, the length cap or the byte budget says so. */
+/* An audio clip's turn: the microphone's blocks since the start, timed by
+ * themselves, until a stop, the cap or the byte budget; then the file. */
+static int encode_turn_audio(ocv_recorder *r) {
+    enc_state *s = &r->enc;
+    if (!s->recording) {
+        ocs_mutex_unlock(&r->mu);
+        s->oe = ocm_opusenc_open();
+        s->e.r = r;
+        s->e.mp4 = ocm_mp4_writer_open_audio(OCM_OPUS_RATE);
+        if (!s->oe || !s->e.mp4) return encode_fail(r);
+        r->t0_us = ocv_media_clock_us();       /* what was said before Record is not kept */
+        r->a_blocks = 0;
+        s->acc_n = 0;
+        s->recording = 1;
+        return ENC_AGAIN;
+    }
+    int finishing = r->stop_requested;
+    ocs_mutex_unlock(&r->mu);
+    uint32_t before = r->a_blocks;
+    pump_audio(r, s->oe, &s->e, s->acc, &s->acc_n, 0);
+    if (s->e.failed) return encode_fail(r);
+    uint32_t elapsed = r->a_blocks * 20;
+    ocs_mutex_lock(&r->mu); r->elapsed_ms = elapsed; ocs_mutex_unlock(&r->mu);
+    if (elapsed >= r->cap_ms || ocm_mp4_writer_bytes(s->e.mp4) >= r->max_bytes) {
+        finishing = 1;
+        ocs_mutex_lock(&r->mu); r->stop_requested = 1; ocs_mutex_unlock(&r->mu);
+    }
+    if (!finishing) return r->a_blocks != before ? ENC_AGAIN : ENC_WAIT;
+    ocs_mutex_lock(&r->mu);
+    if (r->state == OCV_REC_RECORDING) r->state = OCV_REC_FINISHING;
+    ocs_mutex_unlock(&r->mu);
+    if (elapsed < r->cap_ms) pump_audio(r, s->oe, &s->e, s->acc, &s->acc_n, 1);
+    if (s->e.failed || r->a_blocks == 0) return encode_fail(r);   /* stopped before any sound */
+    ocv_rec_result res = {0};
+    int rc = ocm_mp4_writer_finish(s->e.mp4, &res.video, &res.video_len, &res.duration_ms);
+    s->e.mp4 = NULL;
+    if (rc != 0) return encode_fail(r);
+    ocs_mutex_lock(&r->mu);
+    r->result = res;
+    r->state = OCV_REC_DONE;
+    ocs_cond_signal(&r->cv);
+    ocs_mutex_unlock(&r->mu);
+    return ENC_END;
+}
+
 static int encode_turn(ocv_recorder *r) {
     enc_state *s = &r->enc;
     ocs_mutex_lock(&r->mu);
     if (r->quit) { ocs_mutex_unlock(&r->mu); return ENC_END; }
     if (r->state != OCV_REC_RECORDING && r->state != OCV_REC_FINISHING) { ocs_mutex_unlock(&r->mu); return ENC_IDLE; }
+    if (r->audio_only) return encode_turn_audio(r);   /* it unlocks */
 
     if (!s->recording) {
         /* Recording just started. */
@@ -548,6 +601,24 @@ static ocv_recorder *recorder_open(const ocv_recorder_opts *opts, int *err, int 
     r->want_h = want_h;
     r->max_bytes = o.max_bytes;
 
+    if (o.audio_only) {
+        /* An audio clip: the microphone, required, and nothing else. */
+        r->audio_only = 1;
+        int aerr = 0;
+        r->mic = ocv_audio_capture_open(o.mic_id, OCM_OPUS_RATE, 1, &aerr);
+        if (!r->mic) {
+            *err = aerr == OCV_AUDIO_DENIED ? OCV_REC_MIC_DENIED : aerr == OCV_AUDIO_BUSY ? OCV_REC_MIC_BUSY : OCV_REC_MIC_NODEVICE;
+            ocv_recorder_close(r);
+            return NULL;
+        }
+        r->has_audio = 1;
+        r->state = OCV_REC_PREVIEW;
+        if (stepped) { r->stepped = 1; r->cap_done = 1; *err = OCV_REC_OK; return r; }
+        if (ocs_thread_create(&r->enc_thread, encode_main, r) != 0) { *err = OCV_REC_FAILED; ocv_recorder_close(r); return NULL; }
+        r->audio_thread_only = 1;
+        *err = OCV_REC_OK;
+        return r;
+    }
     int cerr;
     r->screen = o.screen_id && *o.screen_id;
     r->corner = o.corner >= OCV_CORNER_BR && o.corner <= OCV_CORNER_TL ? o.corner : OCV_CORNER_BR;
@@ -723,6 +794,7 @@ void ocv_recorder_status(ocv_recorder *r, ocv_rec_status *st) {
     st->screen = r->screen;
     st->computer_sound = r->loop != NULL;
     st->source_gone = r->source_gone;
+    st->audio_only = r->audio_only;
     ocs_mutex_unlock(&r->mu);
 }
 
@@ -736,7 +808,7 @@ int ocv_recorder_take(ocv_recorder *r, ocv_rec_result *out) {
 
 void ocv_recorder_close(ocv_recorder *r) {
     if (!r) return;
-    if (r->threads_started || r->inset_started) {
+    if (r->threads_started || r->inset_started || r->audio_thread_only) {
         ocs_mutex_lock(&r->mu);
         r->quit = 1;
         ocs_cond_signal(&r->cv);
@@ -745,6 +817,7 @@ void ocv_recorder_close(ocv_recorder *r) {
             ocs_thread_join(r->cap_thread);
             ocs_thread_join(r->enc_thread);
         }
+        if (r->audio_thread_only) ocs_thread_join(r->enc_thread);
         if (r->inset_started) ocs_thread_join(r->inset_thread);
     }
     encode_end(r);

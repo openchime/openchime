@@ -325,6 +325,11 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 ocg_ui_invalidate();
                 return 1;
             }
+    /* An audio clip's player: play and pause, or a place along it (REQ-273). */
+    if (!ocg_ui_modal_open() && !ocg_ui_menu()) {
+        uint64_t caid = 0; float cseek = -1;
+        if (ocg_msgtext_clip_hit((float)x, (float)y, &caid, &cseek)) { ocg_composer_clip_press(caid, cseek); return 1; }
+    }
     /* A snippet's card opens it whole (REQ-226). */
     if (!ocg_ui_modal_open() && !ocg_ui_menu())
         for (int i = 0; i < ocg_msgtext_n_snip_hits(); i++)
@@ -1757,6 +1762,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_composer_dmconv_click(x, y)) return 1;   /* a DM's proposal: Agree, Decline, Withdraw */
     if (ocg_draw_in_rect(ocg_composer_attach_btn(), x, y)) { ocg_composer_upload_file(hwnd); return 1; }
     if (ocg_draw_in_rect(ocg_composer_video_btn(), x, y)) { ocg_composer_vm_command(hwnd, OCG_VMC_OPEN); return 1; }
+    if (ocg_draw_in_rect(ocg_composer_audio_btn(), x, y)) { ocg_composer_vm_command(hwnd, OCG_VMC_OPEN_AUDIO); return 1; }
     /* Hold the microphone to talk: the press opens it, the release closes it.
      * SDL captures the mouse while a button is down, so the release arrives here
      * wherever the pointer has gone; capturing it again ourselves fought that. */
@@ -2610,6 +2616,7 @@ static int on_tick(ocg_window *hwnd) {
             /* A fetch that never came back — a reclaimed or oversized image.
              * Mark it so the transcript stops asking on every frame. */
             ocg_composer_vm_tick(hwnd, m);
+            ocg_composer_clip_tick();
             ocg_voice_listen_tick(hwnd, m);            /* talking mode (ARCH-111) */
             ocg_composer_dict_tick(hwnd, m);              /* voice input (REQ-296) */
             ocg_voice_preview_tick(m);                 /* a voice being chosen (REQ-292) */
@@ -5555,6 +5562,7 @@ static void main_paint(ocg_window *hwnd) {
     ocg_msgtext_n_morehits_set(0);
     ocg_msgtext_n_sephits_set(0);
     ocg_msgtext_n_snip_hits_set(0);
+    ocg_msgtext_clip_hits_reset();
     ocg_msgtext_n_todohits_set(0);
     render_scene(rt, m, W, H);
     frame_draw(rt, W, H);

@@ -1024,6 +1024,12 @@ static void xq_start(disp_ctx *ctx) {
         char sname[OCW_SNIPPET_TITLE_MAX + 8];
         snprintf(sname, sizeof sname, "%s.txt", (c->body2 && c->body2[0]) ? c->body2 : "snippet");
         begin_upload(ctx, c->channel_id, sname, "text/plain", c->blob, c->blob_len, 5, NULL);
+    } else if (c->type == OCA_CMD_POST_AUDIO_CLIP) {
+        /* An audio clip (REQ-273): its file, then its length, then the message. */
+        ctx->xq->vstage = 0; ctx->xq->vposter = ctx->xq->vvideo = 0;
+        char aname[128];
+        snprintf(aname, sizeof aname, "%s.m4a", c->body2 ? c->body2 : "audio-clip");
+        begin_upload(ctx, c->channel_id, aname, "audio/mp4", c->blob, c->blob_len, 6, NULL);
     }
 }
 
@@ -2543,6 +2549,25 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     }
                     continue;
                 }
+                if (x->purpose == 6) {
+                    /* An audio clip is up: mark it one; ATTACH_MEDIA_OK posts it. */
+                    xqueue *q = ctx->xq;
+                    oca_cmd *job = q->active;
+                    q->vvideo = x->id;
+                    xfer_reset(x);
+                    uint8_t af[32]; ocw_wbuf aw; ocw_wbuf_init(&aw, af, sizeof af);
+                    ocw_attach_media_set ms; memset(&ms, 0, sizeof ms);
+                    ms.attachment_id = q->vvideo; ms.media_kind = OCW_MEDIA_AUDIO_CLIP; ms.duration_ms = job->duration_ms;
+                    if (ocw_encode_attach_media_set(&aw, OCW_PROTOCOL_VERSION, &ms) == OCW_OK &&
+                        write_all(ctx->link, af, aw.len, ctx->stop) == 0) {
+                        x->mode = 3;
+                        x->id = q->vvideo;
+                        q->vstage = 2;
+                    } else {
+                        xfer_notice(ctx, 2, "audio clip: could not send");
+                    }
+                    continue;
+                }
                 if (x->purpose == 5) {
                     /* A snippet's text is up: mark it one, with its first bytes
                      * for search; ATTACH_MEDIA_OK posts it as for a video. */
@@ -2687,10 +2712,12 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         e->parent_id = job->message_id;
                         oca_queue_push(ctx->to_ui, e);
                     }
-                    xfer_notice(ctx, 1, job->type == OCA_CMD_POST_SNIPPET ? "snippet posted" : "video message sent");
+                    xfer_notice(ctx, 1, job->type == OCA_CMD_POST_SNIPPET ? "snippet posted"
+                                        : job->type == OCA_CMD_POST_AUDIO_CLIP ? "audio clip sent" : "video message sent");
                 } else {
                     xfer_notice(ctx, 2, job->type == OCA_CMD_POST_SNIPPET ? "snippet: could not send"
-                                                                         : "video message: could not send");
+                                        : job->type == OCA_CMD_POST_AUDIO_CLIP ? "audio clip: could not send"
+                                        : "video message: could not send");
                 }
                 xfer_reset(ctx->xfer);
             }
@@ -3327,7 +3354,10 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                                         : "The copy could not be made");
                 if (ctx && ctx->xfer->mode == 3 && about_transfer) {
                     int snip = ctx->xq->active && ctx->xq->active->type == OCA_CMD_POST_SNIPPET;
-                    xfer_notice(ctx, 2, err.code == OCW_ERR_MEDIA_TOO_LARGE
+                    int clip = ctx->xq->active && ctx->xq->active->type == OCA_CMD_POST_AUDIO_CLIP;
+                    if (clip) xfer_notice(ctx, 2, err.code == OCW_ERR_MEDIA_TOO_LARGE ? "audio clip: larger than this server accepts"
+                                                                                       : "audio clip refused by the server");
+                    else xfer_notice(ctx, 2, err.code == OCW_ERR_MEDIA_TOO_LARGE
                                         ? (snip ? "snippet: larger than 1 MB"
                                                 : "video message: larger than this server accepts")
                                         : (snip ? "snippet refused by the server"
@@ -5317,7 +5347,8 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             (c->type == OCA_CMD_POST_FILES && c->n_paths) ||
             (c->type == OCA_CMD_DOWNLOAD && c->body) || (c->type == OCA_CMD_EXPORT && c->body) ||
             (c->type == OCA_CMD_POST_VIDEO && c->blob && c->blob2) ||
-            (c->type == OCA_CMD_POST_SNIPPET && c->blob && c->blob_len)) {
+            (c->type == OCA_CMD_POST_SNIPPET && c->blob && c->blob_len) ||
+            (c->type == OCA_CMD_POST_AUDIO_CLIP && c->blob && c->blob_len)) {
             xq_add(&n->xq, c);             /* owned by the queue now */
             continue;
         }

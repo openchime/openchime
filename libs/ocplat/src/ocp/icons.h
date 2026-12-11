@@ -57,6 +57,7 @@ enum {
     OCP_ICON_CHEVRON_UP,
     OCP_ICON_PERSON_ADD,
     OCP_ICON_GROUP_ADD,
+    OCP_ICON_VOICEMAIL,     /* an audio clip: record one (REQ-273) */
     OCP_ICON_COUNT
 };
 

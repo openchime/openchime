@@ -803,6 +803,12 @@ void ocg_ui_ws_mode_line(const oca_model *m, char *out, size_t cap) {
     else        snprintf(out, cap, "%s", cap_dn);
 }
 
+int ocg_ui_have_mic(void) {
+    static int have = -1;
+    if (have < 0) { ocv_audio_device d[1]; have = ocv_audio_list(1, d, 1) > 0; }
+    return have;
+}
+
 int ocg_ui_have_camera(void) {
     if (g_have_camera < 0) { ocv_capture_device d[1]; g_have_camera = ocv_capture_list(d, 1) > 0; }
     return g_have_camera;

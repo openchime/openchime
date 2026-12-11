@@ -104,7 +104,7 @@ enum {
 
 /* The ACTION row's tooltips, on the same dwell: which button the pointer rests
  * on (ACT_*, -1 none) and since when. */
-enum { OCG_ACT_ATTACH = 0, OCG_ACT_VIDEO, OCG_ACT_EMOJI, OCG_ACT_MENTION, OCG_ACT_MIC, OCG_ACT_FREETALK, OCG_ACT_SEND,
+enum { OCG_ACT_ATTACH = 0, OCG_ACT_VIDEO, OCG_ACT_AUDIO, OCG_ACT_EMOJI, OCG_ACT_MENTION, OCG_ACT_MIC, OCG_ACT_FREETALK, OCG_ACT_SEND,
        OCG_ACT_SCHEDULE, OCG_ACT_NM_ATTACH, OCG_ACT_NM_EMOJI, OCG_ACT_NM_MENTION, OCG_ACT_NM_SEND, OCG_ACT_NM_SCHEDULE,
        OCG_ACT_TIME,
        OCG_ACT_COUNT };
@@ -410,6 +410,17 @@ int ocg_composer_dict_hold(void);
 int ocg_composer_vm_quality(void);
 void ocg_composer_vm_quality_set(int v);
 ocg_rectf ocg_composer_video_btn(void);
+/* An audio clip played in its message (REQ-273): a press on its play button
+ * (seek < 0) or along its scrubber (seek 0..1); the tick that tells msgtext
+ * what it is doing; stopping it. */
+/* What the box held was sent: it, and the conversation's draft, are emptied. */
+void ocg_composer_sent_clear(void);
+void ocg_composer_clip_press(uint64_t aid, float seek);
+void ocg_composer_clip_tick(void);
+void ocg_composer_clip_stop(void);
+ocg_rectf ocg_composer_audio_btn(void);
+ocg_rectf *ocg_composer_audio_btn_ref(void);
+void ocg_composer_audio_btn_set(ocg_rectf r);
 ocg_rectf *ocg_composer_video_btn_ref(void);
 void ocg_composer_video_btn_set(ocg_rectf r);
 /* Voice input (REQ-296-300, ARCH-112): the microphone button (hold to talk), the

@@ -409,6 +409,8 @@ static void w_attach_entry(ocw_wbuf *w, const ocw_attach_entry *a) {
     } else if (a->media_kind == OCW_MEDIA_SNIPPET) {
         ocw_w_str(w, a->title);
         ocw_w_str(w, a->language);
+    } else if (a->media_kind == OCW_MEDIA_AUDIO_CLIP) {
+        ocw_w_u32(w, a->duration_ms);
     }
     if (ocw_mime_is_image(a->mime)) ocw_w_str(w, a->alt);   /* an image's description (60) */
 }
@@ -431,6 +433,8 @@ static ocw_result r_attach_entry(ocw_rbuf *p, ocw_attach_entry *a) {
         a->title = ocw_r_str(p);
         a->language = ocw_r_str(p);
         if (a->title.len > OCW_SNIPPET_TITLE_MAX || a->language.len > OCW_SNIPPET_LANG_MAX) return OCW_E_MALFORMED;
+    } else if (a->media_kind == OCW_MEDIA_AUDIO_CLIP) {
+        a->duration_ms = ocw_r_u32(p);
     } else if (a->media_kind != OCW_MEDIA_NONE) {
         return OCW_E_MALFORMED;               /* a kind this version does not define */
     }
@@ -624,6 +628,10 @@ ocw_result ocw_encode_attach_media_set(ocw_wbuf *w, uint16_t version, const ocw_
         ocw_w_str(w, m->title);
         ocw_w_str(w, m->language);
         ocw_w_str(w, m->text);
+        return frame_end(w, off);
+    }
+    if (m->media_kind == OCW_MEDIA_AUDIO_CLIP) {
+        ocw_w_u32(w, m->duration_ms);
         return frame_end(w, off);
     }
     ocw_w_u32(w, m->duration_ms);
@@ -3932,6 +3940,11 @@ ocw_result ocw_decode_attach_media_set(ocw_rbuf *p, ocw_attach_media_set *m) {
         m->text     = ocw_r_str(p);
         if (m->title.len > OCW_SNIPPET_TITLE_MAX || m->language.len > OCW_SNIPPET_LANG_MAX ||
             m->text.len > OCW_SNIPPET_INDEX_MAX) return OCW_E_MALFORMED;
+        return r_done(p);
+    }
+    if (m->media_kind == OCW_MEDIA_AUDIO_CLIP) {
+        m->duration_ms = ocw_r_u32(p);
+        m->width = m->height = 0; m->poster_id = 0;
         return r_done(p);
     }
     m->duration_ms   = ocw_r_u32(p);

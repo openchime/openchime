@@ -3572,6 +3572,10 @@ Each behaviour is marked with where it applies:
 - Computer sound is captured separately from the microphone. *(Desktop)* — not asserted: Inside the recorder's encoding, which the nightly sees as a valid video message made and played (video_messages/recording_app, screen_recording_app, player_app); no suite decodes a recording frame by frame.
 - In the browser there are no bars; the call view and recorder carry the controls. *(Web)* — not tested: the browser client is not in the nightly yet
 - In the browser, computer sound is the shared tab's or system's sound. *(Web)* — not tested: the browser client is not in the nightly yet
+- "Record an audio clip" beside "Record a video message" records the microphone alone, with its level and the time; Stop leads to review: play, retake, discard, send. *(Desktop)* — `video_messages/audio_clip_app`
+- An audio clip is stored as an audio-only MP4 named "<Name>-audio-<timestamp>.m4a", with its length and no picture. *(All clients)* — `video_messages/audio_clip_app`
+- Sending shows "Sending audio clip…", then "Audio clip sent."; the composer's text is its caption. *(Desktop)* — `video_messages/audio_clip_app`
+- In the conversation an audio clip is a compact player: play and pause, a scrubber, the time and its length. *(Desktop)* — `video_messages/audio_clip_app`
 
 ## Read-aloud
 

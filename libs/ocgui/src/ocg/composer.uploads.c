@@ -688,7 +688,10 @@ void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h) {
      * a camera, since a button that can only fail is worse than none. */
     int vcam = ocg_ui_have_camera();
     ocg_composer_video_btn_set(vcam ? ACT_AT(1) : ocg_draw_rf(0, 0, 0, 0));
-    int vk = vcam ? 1 : 0;
+    /* Record an audio clip (REQ-273) beside it, where there is a microphone. */
+    int vmic = ocg_ui_have_mic();
+    ocg_composer_audio_btn_set(vmic ? ACT_AT(1 + vcam) : ocg_draw_rf(0, 0, 0, 0));
+    int vk = (vcam ? 1 : 0) + (vmic ? 1 : 0);
     ocg_composer_emoji_btn_set(ACT_AT(1 + vk));
 
     /* Mention. The '@' trigger already worked when typed; ARCH-82 says the GUI
@@ -759,6 +762,7 @@ void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h) {
      * would hear it): emoji and @ only. */
     if (ocg_ui_conv_is_e2e()) {
         ocg_composer_attach_btn_set(ocg_draw_rf(0, 0, 0, 0)); ocg_composer_video_btn_set(ocg_draw_rf(0, 0, 0, 0));
+        ocg_composer_audio_btn_set(ocg_draw_rf(0, 0, 0, 0));
         ocg_composer_mic_btn_set(ocg_draw_rf(0, 0, 0, 0)); ocg_composer_freetalk_btn_set(ocg_draw_rf(0, 0, 0, 0));
         ocg_composer_emoji_btn_set(ACT_AT(0));
         ocg_composer_at_btn_set(ACT_AT(1));
@@ -769,6 +773,7 @@ void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h) {
     if (ocg_composer_time_btn().right > left_limit) ocg_composer_time_btn_set(ocg_draw_rf(0, 0, 0, 0));
     if (ocg_composer_freetalk_btn().right > left_limit) ocg_composer_freetalk_btn_set(ocg_draw_rf(0, 0, 0, 0));
     if (ocg_composer_mic_btn().right > left_limit) ocg_composer_mic_btn_set(ocg_draw_rf(0, 0, 0, 0));
+    if (ocg_composer_audio_btn().right > left_limit) ocg_composer_audio_btn_set(ocg_draw_rf(0, 0, 0, 0));
     if (ocg_composer_video_btn().right > left_limit) ocg_composer_video_btn_set(ocg_draw_rf(0, 0, 0, 0));
     if (ocg_composer_attach_btn().right > left_limit) ocg_composer_attach_btn_set(ocg_draw_rf(0, 0, 0, 0));
     if (ocg_composer_emoji_btn().right > left_limit) ocg_composer_emoji_btn_set(ocg_draw_rf(0, 0, 0, 0));
@@ -776,13 +781,15 @@ void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h) {
      * the pointer is on, before the icons are drawn over it. */
     if (!ocg_ui_pointer_blocked()) {
         const ocg_rectf *cb[] = { ocg_composer_attach_btn_ref(), ocg_composer_video_btn_ref(), ocg_composer_emoji_btn_ref(), ocg_composer_at_btn_ref(),
-                              ocg_composer_mic_btn_ref(), ocg_composer_freetalk_btn_ref() };
-        for (int i = 0; i < 6; i++)
+                              ocg_composer_mic_btn_ref(), ocg_composer_freetalk_btn_ref(), ocg_composer_audio_btn_ref() };
+        for (int i = 0; i < 7; i++)
             if (cb[i]->right > cb[i]->left && ocg_draw_in_rect(*cb[i], (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y()))
                 ocg_draw_fill_round(rt, *cb[i], OCG_R_CONTROL, OCG_COL_HOVER);
     }
     if (ocg_composer_video_btn().right > ocg_composer_video_btn().left)
         ocg_draw_lucide(rt, OCP_ICON_VIDEO, ocg_composer_glyph(ocg_composer_video_btn()), OCG_COL_MUTED);
+    if (ocg_composer_audio_btn().right > ocg_composer_audio_btn().left)
+        ocg_draw_lucide(rt, OCP_ICON_VOICEMAIL, ocg_composer_glyph(ocg_composer_audio_btn()), OCG_COL_MUTED);
     if (ocg_composer_attach_btn().right > ocg_composer_attach_btn().left)
         ocg_draw_lucide(rt, OCP_ICON_PLUS, ocg_composer_glyph(ocg_composer_attach_btn()), OCG_COL_MUTED);
     /* A monochrome line icon, not a colour glyph: this is chrome, and it sat next

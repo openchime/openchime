@@ -6629,6 +6629,64 @@ static int video_name_is(const char *name, const char *ext) {
     return strcmp(d + 14, ext) == 0;
 }
 
+/* An audio clip (REQ-273): its MP4 up as audio/mp4 named "<who>-audio-<when>.m4a",
+ * marked an audio clip with its length alone, posted in its thread; what comes
+ * back is said as an audio clip with its length; a clip past the length cap
+ * is refused before anything goes out. */
+static void test_audio_clip_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    const size_t AN = 2500;
+    uint8_t *clip = malloc(AN), copy[2500];
+    CHECK(clip != NULL);
+    if (!clip) { sc_stop(s); return; }
+    for (size_t k = 0; k < AN; k++) clip[k] = (uint8_t)(k * 7u + 3u);
+    memcpy(copy, clip, AN);
+    uint8_t *toolong = malloc(10);
+    CHECK(oca_client_post_audio_clip(s->cl, 1, 0, toolong, 10, OCW_MEDIA_MAX_DURATION_MS + 1, "", 0) == 0);
+    uint64_t tag = oca_client_post_audio_clip(s->cl, 1, 900, clip, AN, 42000, "listen", 0);
+    CHECK(tag != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 81, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(!strcmp(mime, "audio/mp4") && len == AN && got && !memcmp(got, copy, AN));
+    const char *a = strstr(name, "-audio-");
+    CHECK(a && a != name && strlen(a) == 7 + 14 + 4 && !strcmp(a + 21, ".m4a"));
+    free(got);
+    ocw_rbuf p; ocw_attach_media_set ms;
+    CHECK(sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p) && ocw_decode_attach_media_set(&p, &ms) == OCW_OK &&
+          ms.attachment_id == 81 && ms.media_kind == OCW_MEDIA_AUDIO_CLIP && ms.duration_ms == 42000 &&
+          ms.width == 0 && ms.height == 0 && ms.poster_id == 0);
+    ocw_attach_media_ok mo = { 81 };
+    FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    ocw_send_reply sr;
+    CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.parent_id == 900 &&
+          sr.n_attach == 1 && sr.attach_ids[0] == 81 && slice_is(sr.body, "listen"));
+    CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0);   /* the refused one never went out */
+    sc_step(s);
+    CHECK(m->media_posted_tag == tag);
+    /* What comes back: said as an audio clip, with its length. */
+    ocw_attach_entry at; memset(&at, 0, sizeof at);
+    at.id = 81; at.filename = ocw_slice_str("dana-audio-20261202093000.m4a"); at.mime = ocw_slice_str("audio/mp4");
+    at.size = AN; at.media_kind = OCW_MEDIA_AUDIO_CLIP; at.duration_ms = 42000;
+    at.title = at.language = ocw_slice_str("");
+    sc_feed_files_msg(s, 121, "", &at, 1);
+    sc_step(s);
+    const oca_msg *am = NULL;
+    for (size_t i = 0; i < m->n_channels; i++)
+        for (size_t j = 0; m->channels[i].channel_id == 1 && j < m->channels[i].n_msgs; j++)
+            if (m->channels[i].msgs[j].n_attach && m->channels[i].msgs[j].attach[0].media_kind == OCW_MEDIA_AUDIO_CLIP)
+                am = &m->channels[i].msgs[j];
+    CHECK(am && am->attach[0].duration_ms == 42000);
+    if (am) {
+        char prev[96];
+        oca_model_msg_preview(m, am, prev, sizeof prev);
+        CHECK(strstr(prev, "Audio clip (0:42)") != NULL);
+    }
+    sc_stop(s);
+}
+
 /* Video messages (REQ-162/165): a post asked for while another transfer
  * runs waits its turn in the queue rather than being refused as busy -- the
  * poster up, then the video, then its media facts, then the message; the
@@ -9104,6 +9162,7 @@ int run_client_core_tests(void) {
     test_file_paging_frames();
     test_preview_frames();
     test_video_frames();
+    test_audio_clip_frames();
     test_multi_file_frames();
     test_dm_conversion_model();
     test_may_post();

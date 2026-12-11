@@ -357,6 +357,10 @@ void oca_model_msg_preview(const oca_model *m, const oca_msg *msg, char *out, si
         char d[16];
         oca_model_format_duration(a->duration_ms, d, sizeof d);
         snprintf(out, cap, "\xF0\x9F\x8E\xA5 Video message (%s)", d);
+    } else if (a->media_kind == OCW_MEDIA_AUDIO_CLIP) {
+        char d[16];
+        oca_model_format_duration(a->duration_ms, d, sizeof d);
+        snprintf(out, cap, "\xF0\x9F\x8E\x99 Audio clip (%s)", d);
     } else {
         snprintf(out, cap, "\xF0\x9F\x93\x8E %s", a->filename);
     }

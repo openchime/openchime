@@ -345,8 +345,12 @@
  * CHANNEL_LIST entry ends with `closed`.
  *
  * 74: a DM turned into a private channel by its people's agreement
- * (PROPOSE/ANSWER/WITHDRAW_DM_CONVERSION, DM_CONVERSION, 0x0178..0x017B). */
-#define OCW_PROTOCOL_VERSION 74u
+ * (PROPOSE/ANSWER/WITHDRAW_DM_CONVERSION, DM_CONVERSION, 0x0178..0x017B).
+ *
+ * 75: an audio clip (REQ-273), media_kind 3 (OCW_MEDIA_AUDIO_CLIP), its
+ * duration_ms alone after the kind on an attachment entry and in
+ * ATTACH_MEDIA_SET. */
+#define OCW_PROTOCOL_VERSION 75u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1305,7 +1309,8 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* `media_kind` is OCW_MEDIA_NONE for an ordinary file. For OCW_MEDIA_VIDEO_MESSAGE
  * the four fields after it are on the wire too (REQ-165, ARCH-110); otherwise
  * they are absent and read as zero. */
-/* For OCW_MEDIA_SNIPPET, `title` and `language` follow instead (REQ-226). */
+/* For OCW_MEDIA_SNIPPET, `title` and `language` follow instead (REQ-226). For
+ * OCW_MEDIA_AUDIO_CLIP, `duration_ms` alone (REQ-273). */
 typedef struct {
     uint64_t id;
     ocw_slice filename;
@@ -1329,6 +1334,9 @@ typedef struct {
  * OCW_SNIPPET_INDEX_MAX of them come with ATTACH_MEDIA_SET to be searchable. */
 #define OCW_MEDIA_SNIPPET          2u
 #define OCW_SNIPPET_MAX_SIZE       (1024u * 1024u)
+/* An audio clip (REQ-273): a recorded voice message, Opus in an audio-only MP4
+ * (ARCH-110), with its duration and no size or poster. */
+#define OCW_MEDIA_AUDIO_CLIP       3u
 #define OCW_SNIPPET_TITLE_MAX      120u
 #define OCW_SNIPPET_LANG_MAX       16u
 /* The most a `str` carries (its length is two bytes). 65,536 could not be

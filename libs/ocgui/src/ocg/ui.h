@@ -679,6 +679,8 @@ int ocg_ui_rail_opts_save(const oca_model *m);
 void ocg_ui_ws_display_name(const oca_model *m, char *out, size_t cap);
 void ocg_ui_ws_mode_line(const oca_model *m, char *out, size_t cap);
 int ocg_ui_have_camera(void);
+/* A microphone to record from: an audio clip's button shows only then. */
+int ocg_ui_have_mic(void);
 /* Does this tab exist for this conversation?
  *
  * Pins and Files are genuinely right for a DM — the daemon's pin and file paths

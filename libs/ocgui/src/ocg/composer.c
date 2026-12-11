@@ -321,14 +321,14 @@ static const char *const g_fmt_chord[OCG_FMT_COUNT] = {
 };
 
 static const char *const g_act_name[OCG_ACT_COUNT] = {
-    "Attach a file", "Record a video message", "Emoji", "Mention someone", "Hold to talk",
+    "Attach a file", "Record a video message", "Record an audio clip", "Emoji", "Mention someone", "Hold to talk",
     "Free talk", "Send", "Send later",
     "Attach a file", "Emoji", "Mention someone", "Send", "Send later",
     "Insert a time"
 };
 
 static const char *const g_act_chord[OCG_ACT_COUNT] = {
-    "", "", "", "@", "Ctrl+Shift+Space", "Ctrl+Shift+T", "Enter", "",
+    "", "", "", "", "@", "Ctrl+Shift+Space", "Ctrl+Shift+T", "Enter", "",
     "", "", "@", "Enter", "",
     ""
 };
@@ -343,6 +343,7 @@ static int         g_nm_to_focus = 1;      /* the To: ocg_field owns the keys fi
 ocg_wch       ocg_composer_nm_saved[OCG_DRAFT_TEXT_MAX];  /* the text the draft holds */
 
 static ocg_rectf g_video_btn;                 /* composer: record a video message */
+static ocg_rectf g_audio_btn;                 /* composer: record an audio clip (REQ-273) */
 
 static ocg_rectf g_mic_btn;
 
@@ -2967,10 +2968,12 @@ void ocg_composer_send(void) {
      * the send's own transaction (REQ-223); this keeps our own model in step
      * without waiting to be told, since we are not told — a draft is never
      * echoed to the connection that wrote it. */
-    {
-        const oca_model *sm2 = ocg_ui_model();
-        if (sm2) oca_model_draft_local((oca_model *)sm2, ocg_ui_sel(), 0, "");
-    }
+    ocg_composer_sent_clear();
+}
+
+void ocg_composer_sent_clear(void) {
+    const oca_model *sm2 = ocg_ui_model();
+    if (sm2) oca_model_draft_local((oca_model *)sm2, ocg_ui_sel(), 0, "");
     g_draft_sent_cid = ocg_ui_sel(); g_draft_sent[0] = 0; g_draft_dirty = 0;
     ocg_composer_ed_clear();
     ocg_draw_preview_set(0);                         /* sent: back to an empty field */
@@ -3056,7 +3059,7 @@ int ocg_composer_refit(ocg_window *hwnd) {
  * them is Send, which posts to sel: in the New message pane a click on blank
  * space filed the message you were addressing into the channel you had left. */
 static void composer_btns_clear(void) {
-    g_send_btn = g_sched_btn = g_attach_btn = g_video_btn = ocg_draw_rf(0, 0, 0, 0);
+    g_send_btn = g_sched_btn = g_attach_btn = g_video_btn = g_audio_btn = ocg_draw_rf(0, 0, 0, 0);
     g_emoji_btn = g_at_btn = ocg_draw_rf(0, 0, 0, 0);
     g_mic_btn = g_freetalk_btn = ocg_draw_rf(0, 0, 0, 0);
 }
@@ -3213,6 +3216,7 @@ ocg_rectf ocg_composer_act_rect(int i) {
     switch (i) {
     case OCG_ACT_ATTACH:      return g_attach_btn;
     case OCG_ACT_VIDEO:       return g_video_btn;
+    case OCG_ACT_AUDIO:       return g_audio_btn;
     case OCG_ACT_EMOJI:       return g_emoji_btn;
     case OCG_ACT_MENTION:     return g_at_btn;
     case OCG_ACT_MIC:         return g_mic_btn;
@@ -3563,6 +3567,9 @@ ocg_tfield *ocg_composer_tgt_q(void) { return &g_tgt_q; }
 int ocg_composer_nm_to_focus(void) { return g_nm_to_focus; }
 void ocg_composer_nm_to_focus_set(int v) { g_nm_to_focus = v; }
 ocg_rectf ocg_composer_video_btn(void) { return g_video_btn; }
+ocg_rectf ocg_composer_audio_btn(void) { return g_audio_btn; }
+void ocg_composer_audio_btn_set(ocg_rectf r) { g_audio_btn = r; }
+ocg_rectf *ocg_composer_audio_btn_ref(void) { return &g_audio_btn; }
 void ocg_composer_video_btn_set(ocg_rectf r) { g_video_btn = r; }
 ocg_rectf *ocg_composer_video_btn_ref(void) { return &g_video_btn; }
 ocg_rectf ocg_composer_mic_btn(void) { return g_mic_btn; }

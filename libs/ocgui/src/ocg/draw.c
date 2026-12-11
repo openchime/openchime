@@ -920,6 +920,8 @@ void ocg_draw_file_badge_named(ocg_gfx *rt, const char *filename, const char *mi
     uint32_t col = 0x5B6270;                       /* generic */
     if (media_kind == OCW_MEDIA_VIDEO_MESSAGE ||
         strncmp(mime, "video/", 6) == 0)             { col = 0xE0701A; snprintf(tag, sizeof tag, "VID"); }
+    else if (media_kind == OCW_MEDIA_AUDIO_CLIP ||
+             strncmp(mime, "audio/", 6) == 0)        { col = 0x0E9F8E; snprintf(tag, sizeof tag, "AUD"); }   /* audio clips (REQ-273) */
     else if (ocg_draw_mime_is_image(mime))                   { col = 0x8B5CF6; snprintf(tag, sizeof tag, "IMG"); }
     else if (ext && !SDL_strcasecmp(ext, ".pdf"))       { col = 0xD64545; snprintf(tag, sizeof tag, "PDF"); }
     else if (ext && (!SDL_strcasecmp(ext, ".doc") || !SDL_strcasecmp(ext, ".docx")))

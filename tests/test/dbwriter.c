@@ -13794,6 +13794,55 @@ static int search_finds(ocd_dbwriter *w, uint64_t uid, const char *q, uint64_t m
     ocd_dbres_free(r);
     return found;
 }
+/* An audio clip (REQ-273): the uploader's finished audio/mp4 marked one with
+ * its duration, and the message carrying it says so; refused with a size or a
+ * poster, a duration out of bounds, another's upload, the wrong type, or past
+ * the cap. */
+static int clip_mark(ocd_dbwriter *w, uint64_t user, uint64_t aid, uint32_t dur, uint64_t cap, uint16_t width, uint64_t poster) {
+    ocd_job *j = ocd_job_new(OCD_JOB_ATTACH_MEDIA_SET, 67);
+    j->user_id = user; j->attachment_id = aid; j->att_size = cap;
+    j->media_kind = OCW_MEDIA_AUDIO_CLIP; j->media_duration_ms = dur; j->media_width = width; j->media_poster_id = poster;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    int out = !r ? -9999 : r->type == OCD_RES_MEDIA_OK ? 0 : (int)r->err_code;
+    ocd_dbres_free(r);
+    return out;
+}
+static void test_audio_clip_media(void) {
+    const char *path = tdb("audioclip.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ana = reg(w, "ac-ana", "pw", OCW_ROLE_MEMBER), ben = reg(w, "ac-ben", "pw", OCW_ROLE_MEMBER);
+    snip_row(path, 9101, ana, OCD_DEFAULT_CHANNEL, "audio/mp4", 9000, 1);
+    snip_row(path, 9102, ana, OCD_DEFAULT_CHANNEL, "video/mp4", 9000, 1);
+    snip_row(path, 9103, ana, OCD_DEFAULT_CHANNEL, "audio/mp4", 90000, 1);
+    CHECK(clip_mark(w, ana, 9101, 0, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9101, OCW_MEDIA_MAX_DURATION_MS + 1, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9101, 42000, 50000, 640, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9101, 42000, 50000, 0, 9102) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ben, 9101, 42000, 50000, 0, 0) == OCW_ERR_UNKNOWN_ATTACHMENT);
+    CHECK(clip_mark(w, ana, 9102, 42000, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    CHECK(clip_mark(w, ana, 9103, 42000, 50000, 0, 0) == OCW_ERR_MEDIA_TOO_LARGE);
+    CHECK(clip_mark(w, ana, 9101, 42000, 50000, 0, 0) == 0);
+    CHECK(snip_num(path, "SELECT kind*1000000 + duration_ms + (poster_id IS NULL) FROM attachment_media WHERE attachment_id=?1", 9101) ==
+          3 * 1000000 + 42000 + 1);
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 68);
+    j->user_id = ana; j->channel_id = OCD_DEFAULT_CHANNEL;
+    memset(j->idem, 0x97, OCD_IDEM_LEN);
+    ocd_job_set_body(j, "", 0);
+    j->attach_ids[0] = 9101; j->n_attach = 1;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->n_attach == 1 && r->attach[0].media_kind == OCW_MEDIA_AUDIO_CLIP &&
+          r->attach[0].duration_ms == 42000 && r->attach[0].poster_id == 0);
+    ocd_dbres_free(r);
+    /* On a message, not marked again. */
+    CHECK(clip_mark(w, ana, 9101, 1000, 50000, 0, 0) == OCW_ERR_MEDIA_INVALID);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_snippets(void) {
     const char *path = tdb("snippets.db");
     cleanup_db(path);
@@ -16393,6 +16442,7 @@ int run_dbwriter_tests(void) {
     test_move_message();
     test_reminders();
     test_snippets();
+    test_audio_clip_media();
     test_custom_emoji();
     test_emoji_rename();
     test_group_dm();

@@ -28,6 +28,8 @@
 enum { SNIP_CACHE = 16, SNIP_PREVIEW = 5 };
 
 #define SNIP_CARD_H (OCG_LINE_H * (SNIP_PREVIEW + 1) + OCG_UIS(14.0f))   /* title, then the first lines */
+#define CLIP_CARD_H OCG_UIS(44.0f)    /* an audio clip's player (REQ-273) */
+#define CLIP_CARD_W OCG_UIS(340.0f)
 
 typedef struct { uint64_t id; char *text; size_t len; } snip;
 
@@ -605,6 +607,84 @@ void ocg_msgtext_draw_msgish_row(ocg_gfx *rt, const oca_model *m, ocg_rectf row,
     if (note && note[0])
         ocg_draw_text(rt, note, ocg_draw_meta(), ocg_draw_rf(row.left + 42, row.top + 42, row.right - 10, row.top + 58),
                   OCG_COL_AWAY);
+}
+
+/* ---- audio clips (REQ-273) ----------------------------------------------------
+ * A compact player in the message: play and pause, a scrubber, the time. The
+ * player itself is the composer's (one clip plays at a time); this draws what
+ * it says and records where a press lands. */
+static int is_clip(const oca_attachment *a) {
+    return a && !a->reclaimed && a->media_kind == OCW_MEDIA_AUDIO_CLIP;
+}
+
+static struct { uint64_t aid; uint32_t pos_ms, dur_ms; int playing, loading; } g_clip;
+static ocg_clip_hit g_clip_hits[16];
+static int g_n_clip_hits;
+
+void ocg_msgtext_clip_hits_reset(void) { g_n_clip_hits = 0; }
+
+void ocg_msgtext_clip_state_set(uint64_t aid, uint32_t pos_ms, uint32_t dur_ms, int playing, int loading) {
+    g_clip.aid = aid; g_clip.pos_ms = pos_ms; g_clip.dur_ms = dur_ms; g_clip.playing = playing; g_clip.loading = loading;
+}
+
+int ocg_msgtext_clip_hit(float x, float y, uint64_t *aid, float *seek) {
+    for (int i = 0; i < g_n_clip_hits; i++) {
+        if (ocg_draw_in_rect(g_clip_hits[i].play, x, y)) { *aid = g_clip_hits[i].aid; *seek = -1.0f; return 1; }
+        ocg_rectf t = g_clip_hits[i].track;
+        if (ocg_draw_in_rect(t, x, y) && t.right > t.left) {
+            *aid = g_clip_hits[i].aid;
+            float f = (x - t.left) / (t.right - t.left);
+            *seek = f < 0 ? 0 : f > 1 ? 1 : f;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void draw_clip_card(ocg_gfx *rt, const oca_msg *msg, const oca_attachment *at, ocg_rectf box) {
+    ocg_draw_fill_round(rt, box, OCG_R_CONTROL, OCG_COL_INPUT);
+    ocg_draw_stroke_round(rt, box, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    int mine = g_clip.aid == at->id;
+    int playing = mine && g_clip.playing, loading = mine && g_clip.loading;
+    uint32_t dur = mine && g_clip.dur_ms ? g_clip.dur_ms : at->duration_ms;
+    uint32_t pos = mine ? g_clip.pos_ms : 0;
+    float cy = (box.top + box.bottom) / 2, r = OCG_UIS(14.0f);
+    ocg_rectf play = ocg_draw_rf(box.left + OCG_UIS(8.0f), cy - r, box.left + OCG_UIS(8.0f) + 2 * r, cy + r);
+    int hot = ocg_draw_in_rect(play, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+    ocg_gfx_ellipse(rt, (play.left + play.right) / 2, cy, r, r, hot ? OCG_COL_ACCENT_DIM : OCG_COL_ACCENT, 1.0f);
+    float g = OCG_UIS(7.0f), gx = (play.left + play.right) / 2 + (playing ? 0 : OCG_UIS(1.5f));
+    ocg_draw_lucide(rt, playing ? OCP_ICON_PAUSE : OCP_ICON_PLAY, ocg_draw_rf(gx - g, cy - g, gx + g, cy + g), OCG_COL_ON_ACCENT);
+    char p[16], d[16], t[40];
+    oca_model_format_duration(pos, p, sizeof p);
+    oca_model_format_duration(dur, d, sizeof d);
+    if (loading) snprintf(t, sizeof t, "Loading\xE2\x80\xA6");
+    else if (mine && (pos || playing)) snprintf(t, sizeof t, "%s / %s", p, d);
+    else snprintf(t, sizeof t, "%s", d);
+    float tw = ocg_draw_text_width("00:00 / 00:00", ocg_draw_meta());
+    ocg_rectf tr = ocg_draw_rf(box.right - OCG_UIS(10.0f) - tw, cy - OCG_UIS(9.0f), box.right - OCG_UIS(10.0f), cy + OCG_UIS(11.0f));
+    ocg_draw_meta()->align = ST_ALIGN_RIGHT;
+    ocg_draw_text(rt, t, ocg_draw_meta(), tr, OCG_COL_MUTED);
+    ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    ocg_rectf track = ocg_draw_rf(play.right + OCG_UIS(12.0f), cy - OCG_UIS(8.0f), tr.left - OCG_UIS(10.0f), cy + OCG_UIS(8.0f));
+    ocg_rectf bar = ocg_draw_rf(track.left, cy - OCG_UIS(2.0f), track.right, cy + OCG_UIS(2.0f));
+    ocg_draw_fill_round(rt, bar, OCG_UIS(2.0f), OCG_COL_BORDER);
+    float f = dur ? (float)pos / (float)dur : 0;
+    if (f > 1) f = 1;
+    float kx = bar.left + (bar.right - bar.left) * f;
+    if (f > 0) ocg_draw_fill_round(rt, ocg_draw_rf(bar.left, bar.top, kx, bar.bottom), OCG_UIS(2.0f), OCG_COL_ACCENT);
+    if (mine) ocg_gfx_ellipse(rt, kx, cy, OCG_UIS(5.0f), OCG_UIS(5.0f), OCG_COL_ACCENT, 1.0f);
+    if (g_n_clip_hits < 16) {
+        g_clip_hits[g_n_clip_hits].play = play;
+        g_clip_hits[g_n_clip_hits].track = track;
+        g_clip_hits[g_n_clip_hits].aid = at->id;
+        g_n_clip_hits++;
+    }
+    char id[80], nm[80];   /* as controls (REQ-290) */
+    snprintf(id, sizeof id, "message.%llu.audio.%llu", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+    snprintf(nm, sizeof nm, "%s audio clip, %s", playing ? "Pause" : "Play", t);
+    ocg_draw_control(id, nm, play);
+    snprintf(id, sizeof id, "message.%llu.audio.%llu.seek", (unsigned long long)msg->message_id, (unsigned long long)at->id);
+    ocg_draw_control(id, "Position", track);
 }
 
 int ocg_msgtext_is_video_msg(const oca_attachment *a) {
@@ -1820,6 +1900,8 @@ float ocg_msgtext_msg_height(const oca_msg *msg, float content_w, int grouped,
          * transcript jumps under the reader the moment one decodes. */
         if (is_snippet(&msg->attach[i]))
             thumbs += SNIP_CARD_H + 6.0f;         /* its title and first lines (REQ-226) */
+        else if (is_clip(&msg->attach[i]))
+            thumbs += CLIP_CARD_H + 6.0f;         /* its player (REQ-273) */
         else if (!msg->attach[i].reclaimed && (ocg_draw_mime_is_image(msg->attach[i].mime) || ocg_msgtext_is_video_msg(&msg->attach[i])))
             thumbs += THUMB_H + 6.0f + OCG_LINE_H;   /* + the filename line above it */
         else
@@ -2562,6 +2644,13 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
             if (right - tx > OCG_UIS(560.0f)) right = tx + OCG_UIS(560.0f);
             draw_snippet_card(rt, msg, at, ocg_draw_rf(tx, by + 3, right, by + 3 + SNIP_CARD_H));
             by += SNIP_CARD_H + 6.0f;
+            continue;
+        }
+        if (is_clip(at)) {
+            float right = tx + CLIP_CARD_W, lim = x0 + content_w + OCG_AVA + 12;
+            if (right > lim) right = lim;
+            draw_clip_card(rt, msg, at, ocg_draw_rf(tx, by + 3, right, by + 3 + CLIP_CARD_H));
+            by += CLIP_CARD_H + 6.0f;
             continue;
         }
         if (ocg_msgtext_is_video_msg(at)) {

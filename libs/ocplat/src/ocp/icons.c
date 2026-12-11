@@ -1327,6 +1327,23 @@ static const ocp_icon_seg SEG_GROUP_ADD[] = {
     { 76, 22.500f, 4.000f, 0.000f, 0.000f, 0.000f, 0.000f },
 };
 
+static const ocp_icon_seg SEG_VOICEMAIL[] = {
+    { 77, 10.000f, 12.000f, 0.000f, 0.000f, 0.000f, 0.000f },
+    { 67, 10.000f, 14.209f, 8.209f, 16.000f, 6.000f, 16.000f },
+    { 67, 3.791f, 16.000f, 2.000f, 14.209f, 2.000f, 12.000f },
+    { 67, 2.000f, 9.791f, 3.791f, 8.000f, 6.000f, 8.000f },
+    { 67, 8.209f, 8.000f, 10.000f, 9.791f, 10.000f, 12.000f },
+    { 90, 0.000f, 0.000f, 0.000f, 0.000f, 0.000f, 0.000f },
+    { 77, 22.000f, 12.000f, 0.000f, 0.000f, 0.000f, 0.000f },
+    { 67, 22.000f, 14.209f, 20.209f, 16.000f, 18.000f, 16.000f },
+    { 67, 15.791f, 16.000f, 14.000f, 14.209f, 14.000f, 12.000f },
+    { 67, 14.000f, 9.791f, 15.791f, 8.000f, 18.000f, 8.000f },
+    { 67, 20.209f, 8.000f, 22.000f, 9.791f, 22.000f, 12.000f },
+    { 90, 0.000f, 0.000f, 0.000f, 0.000f, 0.000f, 0.000f },
+    { 77, 6.000f, 16.000f, 0.000f, 0.000f, 0.000f, 0.000f },
+    { 76, 18.000f, 16.000f, 0.000f, 0.000f, 0.000f, 0.000f },
+};
+
 const ocp_icon ocp_icons[OCP_ICON_COUNT] = {
     [OCP_ICON_HOME] = { SEG_HOME, 29 },
     [OCP_ICON_DMS] = { SEG_DMS, 22 },
@@ -1375,4 +1392,5 @@ const ocp_icon ocp_icons[OCP_ICON_COUNT] = {
     [OCP_ICON_CHEVRON_UP] = { SEG_CHEVRON_UP, 3 },
     [OCP_ICON_PERSON_ADD] = { SEG_PERSON_ADD, 28 },
     [OCP_ICON_GROUP_ADD] = { SEG_GROUP_ADD, 40 },
+    [OCP_ICON_VOICEMAIL] = { SEG_VOICEMAIL, 14 },
 };

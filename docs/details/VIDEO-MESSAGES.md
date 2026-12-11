@@ -10,7 +10,8 @@ REQ-162–166), [PROTOCOL.md](./PROTOCOL.md) (§5.14a), [SCHEMA.md](./SCHEMA.md)
 A video message is **a file, not a stream.** Nothing here involves a call, the
 audio relay or any real-time path; screenshare in a call is a different design
 ([CALLS.md](./CALLS.md) §6), and a recorded screen is a video message like any other. A camera in a call is a stream, not a file
-([CALLS.md](./CALLS.md) §7, REQ-160); an audio-only clip stays excluded (REQ-273).
+([CALLS.md](./CALLS.md) §7, REQ-160). An **audio clip** (REQ-273) is the same
+recorder with no camera: §1a.
 
 ---
 
@@ -37,6 +38,23 @@ audio relay or any real-time path; screenshare in a call is a different design
 
 The text-only client shows `[video message m:ss, open in the desktop client]` and the download action; it never
 plays media (ARCH-75).
+
+## 1a. Audio clips
+
+- **Record** from the composer's voicemail button, beside the camera's, where
+  there is a microphone. The card shows the microphone picker, a level meter
+  and, recording, the time against the same 5:00 cap; there is no preview, size
+  or source to choose.
+- **Review** as for a video: play, retake, discard, send; the composer's text is
+  the caption. Sending says "Sending audio clip…", then "Audio clip sent.".
+- **The file** is the recorder's audio-only mode (`ocv_recorder_opts.audio_only`):
+  Opus in the §5 profile with one audio track and no video track, no poster,
+  uploaded as `audio/mp4` named `<Name>-audio-<YYYYMMDDHHMMSS>.m4a`, then
+  marked with `ATTACH_MEDIA_SET` kind `3` and its length alone ([PROTOCOL.md](./PROTOCOL.md) §5.14a).
+- **Play** from a compact player in the message: play and pause, a scrubber, the
+  time and its length; one clip plays at a time, and recording stops it.
+- **Find** it: previews say "🎙 Audio clip (m:ss)"; the Files view badges it
+  `AUD`. The text-only client shows `🎙 Audio clip, m:ss #id` and the download action.
 
 ## 2. Format
 

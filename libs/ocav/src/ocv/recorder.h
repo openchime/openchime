@@ -1,4 +1,6 @@
-/* Recording a video message (REQ-162, ARCH-110, docs/details/VIDEO-MESSAGES.md §4): a
+/* Recording a video message (REQ-162, ARCH-110, docs/details/VIDEO-MESSAGES.md §4), or
+ * with `audio_only` an audio clip (REQ-273): the microphone alone, Opus in an
+ * audio-only MP4, no poster. For a video message: a
  * camera -- or a screen or window, with the camera in a box -- and a microphone
  * and the computer's sound in, a VP9 + Opus MP4 and a JPEG poster out, both in
  * memory, since a client writes no files (ARCH-88).
@@ -40,6 +42,8 @@ enum {
     OCV_REC_SCREEN_DENIED   = -7,
     OCV_REC_SCREEN_UNSUPPORTED = -8,
     OCV_REC_SCREEN_GONE     = -9,
+    /* An audio clip: no microphone to record. */
+    OCV_REC_MIC_NODEVICE    = -10,
 };
 
 typedef enum {
@@ -64,6 +68,9 @@ typedef struct {
     int         with_camera;
     int         corner;
     int         computer_sound;
+    /* An audio clip: no camera or screen; the microphone required. The result
+     * has no poster and no size. */
+    int         audio_only;
 } ocv_recorder_opts;
 
 typedef struct {
@@ -79,11 +86,12 @@ typedef struct {
     int          screen;             /* recording a screen or window */
     int          computer_sound;     /* the computer's sound is being recorded */
     int          source_gone;        /* the window closed; what came before was kept */
+    int          audio_only;         /* recording an audio clip */
 } ocv_rec_status;
 
 typedef struct {
-    uint8_t *video;   size_t video_len;    /* the MP4 */
-    uint8_t *poster;  size_t poster_len;   /* the JPEG */
+    uint8_t *video;   size_t video_len;    /* the MP4 (an audio clip's too) */
+    uint8_t *poster;  size_t poster_len;   /* the JPEG; none for an audio clip */
     uint32_t duration_ms;
     int      width, height;
 } ocv_rec_result;

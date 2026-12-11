@@ -68,6 +68,9 @@ typedef struct {
     char     language[OCW_SNIPPET_LANG_MAX + 1];
     /* An image's description, for a reader who cannot see it; "" for none. */
     char     alt[OCW_ALT_TEXT_MAX + 1];
+
+    /* An audio clip (REQ-273): media_kind OCW_MEDIA_AUDIO_CLIP with its length
+     * alone; its bytes are an audio-only MP4. */
 } oca_attachment;
 
 /* One link preview under a message (REQ-222, ARCH-105): the daemon's fetched

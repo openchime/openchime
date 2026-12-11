@@ -1618,6 +1618,28 @@ static void test_admin_frames(void) {
         CHECK(slice_eq_str(out.title, "deploy.sh") && slice_eq_str(out.language, "shell") &&
               slice_eq_str(out.text, "echo hi\n"));
     }
+    {   /* An audio clip (REQ-273): its duration alone, marked and on a message. */
+        ocw_attach_media_set in; memset(&in, 0, sizeof in);
+        in.attachment_id = 83; in.media_kind = OCW_MEDIA_AUDIO_CLIP; in.duration_ms = 42000;
+        ROUNDTRIP(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_ATTACH_MEDIA_SET, h, p);
+        ocw_attach_media_set out;
+        CHECK(ocw_decode_attach_media_set(&p, &out) == OCW_OK && out.attachment_id == 83 &&
+              out.media_kind == OCW_MEDIA_AUDIO_CLIP && out.duration_ms == 42000 && out.poster_id == 0 && out.width == 0);
+    }
+    {
+        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        in.n_attach = 2;
+        in.attach[0].id = 83; in.attach[0].filename = ocw_slice_str("audio-clip.m4a");
+        in.attach[0].mime = ocw_slice_str("audio/mp4"); in.attach[0].size = 9000;
+        in.attach[0].media_kind = OCW_MEDIA_AUDIO_CLIP; in.attach[0].duration_ms = 42000;
+        in.attach[1].id = 84; in.attach[1].filename = ocw_slice_str("a.txt");
+        in.attach[1].mime = ocw_slice_str("text/plain"); in.attach[1].size = 1;
+        ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
+        ocw_broadcast out;
+        CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && out.n_attach == 2 &&
+              out.attach[0].media_kind == OCW_MEDIA_AUDIO_CLIP && out.attach[0].duration_ms == 42000 &&
+              out.attach[0].poster_id == 0 && out.attach[1].id == 84 && out.attach[1].media_kind == OCW_MEDIA_NONE);
+    }
     {   /* As much text as the index takes goes, and round-trips; a byte more is refused. */
         static char big[OCW_SNIPPET_INDEX_MAX + 1];
         memset(big, 'a', sizeof big);
@@ -1785,6 +1807,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 72);
     CHECK(OCW_PROTOCOL_VERSION >= 73);
     CHECK(OCW_PROTOCOL_VERSION >= 74);
+    CHECK(OCW_PROTOCOL_VERSION >= 75);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
