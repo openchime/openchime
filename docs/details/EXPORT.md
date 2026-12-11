@@ -3,7 +3,8 @@
 How a workspace's history leaves a daemon as files, and the shape another
 daemon reads back in (REQ-360). This document is the format, version 1; the
 decision, the alternatives rejected and how an import maps people are
-ARCH-124. The commands that write and read it are not built yet.
+ARCH-124. `openchimed --export DIR` writes it ([CONFIG.md](./CONFIG.md), "Command line");
+nothing reads it back yet.
 
 An export is for **moving a team**: out of OpenChime, into it from another
 product by way of a converter, or from one daemon to another. It is not
@@ -64,6 +65,10 @@ One JSON object:
 | `exported_ms` | When the export began. | derived: the clock |
 | `daemon` | The build id of the daemon that wrote it, as `openchimed --version` prints it. | derived: the binary |
 | `files` | One entry per `.jsonl` file, keyed by its name: `{"count": N, "sha256": "<hex>"}`, the number of records and the SHA-256 of the file's bytes. | derived: computed over the files written |
+
+An export that failed part way is left as far as it got, with
+`"incomplete": true` in its manifest and `files` naming only the files written
+in full; a reader refuses it. A complete export has no `incomplete` field.
 
 A reader checks each file against its count and digest before it trusts any of
 it. The attachments' bytes are checked by their own digests (§3.6), not here.
@@ -201,6 +206,16 @@ chat, so its bytes are in `attachments.jsonl` and `attachments/` like any other.
 
 A call's people and transcript are exported with it however few of them are
 still members of anything: the record is the call's, not the channel's.
+
+### 3.8 How it is written
+
+`openchimed --export DIR` writes the folder from the daemon's own database and
+file store, and refuses a DIR that is not new or empty. It reads one snapshot,
+on a read-only connection, so it can run beside a live daemon and the files
+agree with each other. Every file it makes is readable by its owner only, and
+it writes nothing anywhere else. A file whose bytes the store cannot give back
+(and that was not reclaimed) stops the export rather than being written as
+gone.
 
 ## 4. What is never exported
 

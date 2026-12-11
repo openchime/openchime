@@ -20,6 +20,7 @@
 #include "ocd/release_notes.h"
 #include "ocd/audio.h"
 #include "ocw/build_id.h"   /* OCW_BUILD_ID */
+#include "ocd/wsexport.h"
 #include "ocd/certs.h"
 #include "ocd/config.h"
 #include "ocd/sum_fetch.h"
@@ -676,6 +677,13 @@ int main(int argc, char **argv) {
         printf("openchimed: the configuration is complete; the daemon would start in %s mode\n",
                ocd_mode_name(ocd_config_get()->mode));
         return 0;
+    }
+    /* The workspace's history as files (wsexport.h, docs/details/EXPORT.md):
+     * read from this configuration's database and file store, beside a running
+     * daemon or not, into a folder that is new or empty. */
+    if (argc >= 2 && strcmp(argv[1], "--export") == 0) {
+        if (argc != 3) { fprintf(stderr, "usage: openchimed --export DIR\n"); return 2; }
+        return ocd_wsexport_cli(argv[2]);
     }
     /* Whether this daemon would run on the database at PATH, read-only and
      * writing nothing: the image's entrypoint asks before Litestream starts,
