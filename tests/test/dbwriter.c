@@ -10482,6 +10482,95 @@ static const struct ocd_replay_todo *todo_of(const ocd_dbres *r, uint64_t mid) {
     return NULL;
 }
 
+/* Whether `who` is in a result's fan-out. */
+static int fans_to(const ocd_dbres *r, uint64_t who) {
+    for (size_t i = 0; r && i < r->n_members; i++) if (r->members[i] == who) return 1;
+    return 0;
+}
+
+/* A block holds back every later change to a message it withheld, not only the
+ * send: an edit, a link preview, a vote and a poll edit, the to-do list, a
+ * reaction, a pin, a deletion and a restore reach everyone else in the
+ * conversation and never the member it was withheld from, while the block
+ * stands and after it is lifted (SCHEMA.md §3br). */
+static void test_blocks_hold_changes(void) {
+    const char *path = tdb("blocks_hold.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "bh-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "bh-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "bh-carol", "pw", OCW_ROLE_MEMBER);
+    uint64_t dave  = reg(w, "bh-dave",  "pw", OCW_ROLE_MEMBER);
+    CHECK(owner && bob && carol && dave);
+    ocd_dbres *r = open_group(w, carol, bob, dave);
+    uint64_t gdm = (r && r->type == OCD_RES_CHANNEL_INFO) ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(gdm != 0);
+    r = set_block(w, bob, carol, 1); ocd_dbres_free(r);
+
+    /* carol writes a link, a poll and a to-do list: withheld from bob. */
+    int reached = 1;
+    uint64_t link = send_fanout(w, carol, gdm, "see https://example.com/x", bob, &reached);
+    CHECK(link && !reached);
+    static const char *const opts[] = { "Tea", "Coffee" };
+    r = post_poll(w, carol, gdm, 0, "Which?", opts, 2, 0, 0);
+    uint64_t poll = r ? r->message_id : 0;
+    CHECK(poll && !fans_to(r, bob));
+    ocd_dbres_free(r);
+    r = todo_send(w, carol, gdm, "/todo Errands");
+    uint64_t list = r ? r->message_id : 0;
+    CHECK(list && !fans_to(r, bob));
+    ocd_dbres_free(r);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM withheld_messages WHERE user_id=?1;", bob) == 3);
+
+    for (int round = 0; round < 2; round++) {
+        /* The fan-out of each change: carol and dave, never bob. */
+#define HOLDS(expr, want_type) do { ocd_dbres *x_ = (expr); \
+            CHECK(x_ && x_->type == (want_type)); \
+            CHECK(fans_to(x_, carol) && fans_to(x_, dave) && !fans_to(x_, bob)); \
+            ocd_dbres_free(x_); } while (0)
+        HOLDS(do_edit(w, carol, gdm, link, round ? "see https://example.com/x once more" : "see https://example.com/x again"),
+              OCD_RES_EDIT_OK);
+        {
+            ocd_job *j = ocd_job_new(OCD_JOB_UNFURL_STORE, 0);
+            j->channel_id = gdm; j->message_id = link;
+            j->unf_url = strdup("https://example.com/x");
+            j->unf_title = strdup("Example X");
+            j->unf_descr = strdup("About X");
+            ocd_dbwriter_submit(w, j);
+            HOLDS(wait_result(w), OCD_RES_UNFURL_STORED);
+        }
+        uint8_t pick = (uint8_t)round;
+        HOLDS(vote(w, dave, gdm, poll, &pick, 1), OCD_RES_POLL);
+        /* With votes cast only its deadline may move: that is the change. */
+        HOLDS(edit_poll(w, carol, gdm, poll, opts, 2, 0, 4102444800000ULL + (uint64_t)round * 60000ULL), OCD_RES_POLL_EDITED);
+        HOLDS(todo_add(w, dave, gdm, list, round ? "Post" : "Milk", ""), OCD_RES_TODO);
+        HOLDS(todo_mark(w, dave, gdm, list, 0, (uint8_t)(round == 0)), OCD_RES_TODO);
+        HOLDS(todo_rename(w, carol, gdm, list, round ? "Chores" : "Shopping"), OCD_RES_TODO);
+        HOLDS(react(w, dave, gdm, link, "thumbsup", round == 0 ? OCW_REACT_ADD : OCW_REACT_REMOVE), OCD_RES_REACTION_OK);
+        HOLDS(pin(w, dave, gdm, link, round == 0 ? OCW_PIN_ADD : OCW_PIN_REMOVE), OCD_RES_PIN_OK);
+        HOLDS(do_delete(w, carol, gdm, list), OCD_RES_DELETE_OK);
+        {
+            ocd_job *j = ocd_job_new(OCD_JOB_RESTORE, 9);
+            j->user_id = carol; j->channel_id = gdm; j->message_id = list;
+            ocd_dbwriter_submit(w, j);
+            HOLDS(wait_result(w), OCD_RES_RESTORE_OK);
+        }
+#undef HOLDS
+        /* bob's backfill never carries them. */
+        r = backfill(w, bob, gdm, 0);
+        CHECK(r && r->type == OCD_RES_BACKFILL_OK);
+        for (size_t i = 0; r && i < r->n_replay; i++)
+            CHECK(r->replay[i].message_id != link && r->replay[i].message_id != poll && r->replay[i].message_id != list);
+        ocd_dbres_free(r);
+        /* Then the block is lifted: what was withheld stays withheld. */
+        if (round == 0) { r = set_block(w, bob, carol, 0); CHECK(r && r->type == OCD_RES_BLOCKS && r->bl_n == 0); ocd_dbres_free(r); }
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_todos(void) {
     const char *path = tdb("todos.db");
     cleanup_db(path);
@@ -14807,6 +14896,7 @@ int run_dbwriter_tests(void) {
     test_remove_user_integrations();
     test_remove_keeps_history();
     test_blocks();
+    test_blocks_hold_changes();
     test_profile_fields();
     test_out_of_office();
     test_channel_managers();

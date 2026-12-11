@@ -2068,7 +2068,9 @@ stored and reaches its other members, but not the blocker: the send writes a
 `withheld_messages` row for the blocker, and the fan-out, push, backfill,
 history, an opened thread, the thread list's and every other unread count,
 activity, search (messages and snippets), pins and files all leave those
-messages out for that reader. The rows outlive the block, so lifting it brings back nothing that was
+messages out for that reader. So does the fan-out of every later change to
+such a message: an edit, a link preview, a vote or poll edit, a change to its
+to-do list, a reaction, a pin, a deletion and a restore. The rows outlive the block, so lifting it brings back nothing that was
 withheld. Channels are untouched: there, muting a person is the tool. The
 workspace's own sender cannot be blocked.
 

@@ -382,6 +382,28 @@ static void load_thread_participation(sqlite3 *db, uint64_t root_id, ocd_dbres *
     r->member_participant = flags;
 }
 
+/* A change to message `mid` (an edit, a preview, a vote, a poll edit, its
+ * to-do list, a reaction, a pin, a deletion, a restore): whoever it was
+ * withheld from when it was sent is taken out of the fan-out in r->members.
+ * Withholding follows the message, not the block, so this holds after the
+ * block is lifted too (SCHEMA.md §3br). */
+static void drop_withheld(sqlite3 *db, uint64_t mid, ocd_dbres *r) {
+    if (!r->members || !r->n_members || !mid) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2;",
+                           -1, &st, NULL) != SQLITE_OK) { sqlite3_finalize(st); return; }
+    size_t keep = 0;
+    for (size_t i = 0; i < r->n_members; i++) {
+        sqlite3_reset(st);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)r->members[i]);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)mid);
+        if (sqlite3_step(st) == SQLITE_ROW) continue;
+        r->members[keep++] = r->members[i];
+    }
+    sqlite3_finalize(st);
+    r->n_members = keep;
+}
+
 /* A message `author` just wrote in `channel_id`: when that is a direct
  * conversation, every member who blocks the author is taken out of the fan-out
  * in r->members, and the message is recorded as withheld from them. */
@@ -706,6 +728,7 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
 
     r->type = OCD_RES_PIN_OK;
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -776,6 +799,7 @@ ocd_dbres *ocd_dbw_process_react(sqlite3 *db, const ocd_job *j) {
     r->react_op = j->react_op;
     r->react_count = count;
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     /* Whoever has muted someone who reacted with this emoji is sent the count
      * without them (SET_USER_MUTE): a muted person's reactions stay out of the chips
      * they see, as their messages stay out of the badges. */
@@ -878,6 +902,7 @@ ocd_dbres *ocd_dbw_process_vote(sqlite3 *db, const ocd_job *j) {
     r->user_id = j->user_id;
     ocd_dbw_append_poll(db, r, j->message_id, j->channel_id, j->user_id);
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -959,6 +984,7 @@ ocd_dbres *ocd_dbw_process_edit_poll(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_POLL_EDITED;
     ocd_dbw_append_poll(db, r, j->message_id, j->channel_id, 0);
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2070,6 +2096,7 @@ ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j) {
     ocd_dbw_append_action(db, r, j->message_id, j->channel_id, 1);
     if (j->body_len) { r->body = malloc(j->body_len); if (r->body) { memcpy(r->body, j->body, j->body_len); r->body_len = j->body_len; } }
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2131,6 +2158,7 @@ ocd_dbres *ocd_dbw_process_unfurl_store(sqlite3 *db, const ocd_job *j) {
     r->unf_title = strdup(j->unf_title);
     r->unf_descr = strdup(j->unf_descr ? j->unf_descr : "");
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2267,6 +2295,7 @@ ocd_dbres *ocd_dbw_process_restore(ocd_dbwriter *w, const ocd_job *j) {
     ocd_dbw_append_action(db, r, j->message_id, j->channel_id, 1);
     ocd_dbw_append_todo(db, r, j->message_id);   /* its list, as it stood when deleted */
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2390,6 +2419,7 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
         }
     }
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
@@ -2501,6 +2531,7 @@ ocd_dbres *ocd_dbw_process_todo(sqlite3 *db, const ocd_job *j) {
     r->user_id = j->user_id;
     ocd_dbw_append_todo(db, r, j->message_id);
     ocd_dbw_load_members(db, j->channel_id, r);
+    drop_withheld(db, j->message_id, r);           /* not to whoever it was withheld from */
     return r;
 }
 
