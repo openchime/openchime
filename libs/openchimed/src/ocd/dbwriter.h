@@ -503,7 +503,9 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        OCD_JOB_LIST_BOOKMARKS = 291, OCD_JOB_SET_BOOKMARK = 292, OCD_JOB_REMOVE_BOOKMARK = 293,
        OCD_JOB_MOVE_BOOKMARK = 294,
        /* GET_MESSAGE_VERSIONS: an edited message's earlier versions (REQ-051). */
-       OCD_JOB_MESSAGE_VERSIONS = 295 };
+       OCD_JOB_MESSAGE_VERSIONS = 295,
+       /* SET_REMINDER (REQ-283): add, change, delete or list one's reminders. */
+       OCD_JOB_SET_REMINDER = 296 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -913,6 +915,11 @@ typedef struct ocd_job {
      * The password page uses pf_new_pw. */
     char          *pf_name;        /* heap */
     char          *pf_section;     /* SET_PROFILE_FIELD: the field's section, heap; NULL none */
+
+    /* SET_REMINDER (REQ-283): `message_id` is the reminder's id (0 adds). */
+    uint8_t        rem_op, rem_repeat;
+    uint64_t       rem_user, rem_channel, rem_message, rem_at;
+    char          *rem_text;       /* heap */
     char          *pf_new_pw;      /* heap */
 
     /* UNFURL_STORE (REQ-222): the fetched preview for one URL of message_id.
@@ -1252,7 +1259,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_OUTWH_ERR = 168, OCD_RES_OUTWH_DUE = 169, OCD_RES_OUTWH_DONE = 170,
        OCD_RES_ALT_TEXT = 172, OCD_RES_ALT_TEXT_ERR = 173,
        OCD_RES_BOOKMARKS = 174, OCD_RES_BOOKMARK_ERR = 175,
-       OCD_RES_MESSAGE_VERSIONS = 176, OCD_RES_MESSAGE_VERSIONS_ERR = 177 };
+       OCD_RES_MESSAGE_VERSIONS = 176, OCD_RES_MESSAGE_VERSIONS_ERR = 177,
+       OCD_RES_REMINDERS = 178, OCD_RES_REMINDER_ERR = 179 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2120,6 +2128,11 @@ typedef struct ocd_dbres {
     /* MESSAGE_VERSIONS (REQ-051): newest first. */
     struct ocd_version_row { uint64_t replaced_at; uint8_t *body; size_t len; } *mv_rows;
     size_t                  n_mv_rows;
+
+    /* REMINDERS (REQ-283): the creator's own, soonest first. */
+    struct ocd_reminder_row { uint64_t id, target_user, target_channel, message_id, next_at;
+                              uint8_t repeat; char *text; } *rem_rows;
+    size_t                  n_rem_rows;
     ocd_outwh_due           *owh_due;
     size_t                  n_owh_due;
     /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */

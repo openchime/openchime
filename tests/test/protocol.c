@@ -1761,6 +1761,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 64);
     CHECK(OCW_PROTOCOL_VERSION >= 65);
     CHECK(OCW_PROTOCOL_VERSION >= 66);
+    CHECK(OCW_PROTOCOL_VERSION >= 67);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3808,6 +3809,32 @@ static void test_message_version_frames(void) {
     }
 }
 
+/* Reminders (REQ-283), both ways; more than the most is refused. */
+static void test_reminder_frames(void) {
+    {
+        ocw_set_reminder in = { 4, OCW_REMINDER_SET, 0, 7, 99, 1767225600000ull, OCW_REPEAT_WEEKDAYS, ocw_slice_str("standup") };
+        ROUNDTRIP(ocw_encode_set_reminder(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_REMINDER, h, p);
+        ocw_set_reminder out;
+        CHECK(ocw_decode_set_reminder(&p, &out) == OCW_OK && out.reminder_id == 4 && out.target_channel_id == 7 &&
+              out.message_id == 99 && out.at_ms == 1767225600000ull && out.repeat == OCW_REPEAT_WEEKDAYS &&
+              slice_eq_str(out.text, "standup"));
+    }
+    {
+        ocw_reminder_entry e[2] = { { 1, 3, 0, 0, 5000, OCW_REPEAT_NONE, ocw_slice_str("call") },
+                                   { 2, 0, 7, 0, 6000, OCW_REPEAT_MONTHLY, ocw_slice_str("invoices") } };
+        ocw_reminders in = { 2, e };
+        ROUNDTRIP(ocw_encode_reminders(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_REMINDERS, h, p);
+        ocw_reminder_entry out[OCW_MAX_REMINDERS]; uint16_t n = 0;
+        CHECK(ocw_decode_reminders(&p, out, OCW_MAX_REMINDERS, &n) == OCW_OK && n == 2 && out[1].target_channel_id == 7 &&
+              out[1].repeat == OCW_REPEAT_MONTHLY && slice_eq_str(out[0].text, "call"));
+    }
+    {
+        ocw_reminders too = { OCW_MAX_REMINDERS + 1, NULL };
+        ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_reminders(&w, OCW_PROTOCOL_VERSION, &too) == OCW_E_OVERFLOW);
+    }
+}
+
 static void test_profile_field_frames(void) {
     {
         ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage"), ocw_slice_str("Work") };
@@ -4120,6 +4147,7 @@ int run_protocol_tests(void) {
     test_block_frames();
     test_profile_field_frames();
     test_message_version_frames();
+    test_reminder_frames();
     test_out_of_office_frames();
     test_channel_manager_frames();
     test_emoji_rename_frames();

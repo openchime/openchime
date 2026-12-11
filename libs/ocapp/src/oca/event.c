@@ -26,6 +26,7 @@ void oca_ev_free(oca_ev *e) {
     free(e->usage);
     free(e->pfs);
     oca_versions_free(e->versions);
+    free(e->rems);
     free(e);
 }
 

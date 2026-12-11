@@ -2196,6 +2196,10 @@ Each behaviour is marked with where it applies:
 - Deleting a draft says "Draft deleted." with Undo: "Draft restored." *(Desktop)* — `keep/drafts_app`
 - Switching conversation saves the old draft and restores the new one's. *(Desktop)* — `keep/drafts_app`
 - A pencil marks a conversation with a draft. *(Desktop)* — `keep/drafts_app`
+- Later lists my reminders, soonest first, with New reminder, Edit and Delete. *(Desktop)* — `keep/reminders_app`
+- A reminder is for me, another person or a channel, at a time, once, daily, on weekdays, weekly or monthly. *(Desktop)* — `keep/reminders_app`
+- "Remind someone…" on a message starts one with its text. *(Desktop)* — not tested: the message menu's other entries are tested elsewhere
+- A reminder for someone else or a channel is posted by the workspace's sender; repeats follow the creator's time zone; one whose target left is removed and its creator told. *(Server)* — `dbwriter` `test_reminders_for_others`
 
 ## Unread and read state
 

@@ -1196,6 +1196,18 @@ where one exists.
   message and in Saved (in 20 minutes, in 1 hour, tomorrow at 9:00, next Monday
   at 9:00, or a chosen time); the terminal client offers the same choices in
   its message menu, with the chosen time typed.
+
+  **For others, and repeating.** A user has also been able to set a reminder
+  for another member of the workspace, or for a channel they may post in, and
+  to have any reminder repeat: daily, on weekdays, weekly or monthly, in their
+  own time zone (a monthly one on a day the month lacks falls to its last
+  day). These are not private: when one comes due the workspace's own sender
+  posts "Reminder from @name: …" to that person directly or in that channel, as
+  the workspace's other notices are posted. A reminder whose person has left,
+  or whose channel can no longer be posted in, is removed and its creator told.
+  At most 100 a person ([SCHEMA.md](./details/SCHEMA.md) §3co). The desktop
+  client lists them at the top of Later, with New reminder, Edit and Delete,
+  and offers "Remind someone…" on a message.
 - **REQ-284.** What the **unread badge counts** has been defined
   rather than left implicit: a conversation's badge has counted the messages that
   **would have notified** the user under their settings (REQ-130/134/135/137) —

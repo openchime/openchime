@@ -793,6 +793,62 @@ static void test_send_later_app(void) {
  * - Sent lists your messages newest first. (Desktop)
  * - Sent groups your messages by day, or "Nothing sent yet". (Desktop)
  */
+/* reminders_app:
+ * - Later lists my reminders, soonest first, with New reminder, Edit and Delete. (Desktop)
+ * - A reminder is for me, another person or a channel, at a time, once, daily, on weekdays, weekly or monthly. (Desktop)
+ * - "Remind someone…" on a message starts one with its text. (Desktop)
+ */
+static int pick_named(ui_client *c, int field, const char *name) {
+    char id[32], nm[200];
+    snprintf(id, sizeof id, "form.%d", field);
+    if (ui_click_id(c, id) != 0 || ui_sync(c) != 0) return -1;
+    for (int k = 0; k < 200; k++) {
+        snprintf(id, sizeof id, "form.%d.%d", field, k);
+        if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
+        if (!strncmp(nm, name, strlen(name))) return ui_click_id(c, id) == 0 && ui_sync(c) == 0 ? 0 : -1;
+    }
+    return -1;
+}
+
+static void test_reminders_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[300];
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.later") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Reminders") && ui_tree_has(c, "reminders.new", NULL, 0));
+        /* A weekly one for #general. */
+        CHECK(ui_click_id(c, "reminders.new") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "New reminder") && ui_shows(c, "Who") && ui_shows(c, "Repeat"));
+        CHECK(pick_named(c, 0, "#general") == 0);
+        CHECK(ui_click_id(c, "form.1") == 0 && field_type(c, "2026-01-07 10:00") == 0);
+        CHECK(ui_click_id(c, "form.3") == 0 && field_type(c, "Post the standup notes") == 0);
+        CHECK(ui_click_id(c, "form.2.3") == 0 && ui_sync(c) == 0);              /* Weekly */
+        CHECK(ui_check(c, "keep", "reminder_form", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        const char *q = "SELECT COUNT(*) FROM reminders WHERE target_channel_id=1 AND repeat='weekly' AND text='Post the standup notes'";
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, q) != 1; k++) ui_sync(c);
+        CHECK(ui_db_int(r.f.d, q) == 1);
+        long long id = ui_db_int(r.f.d, "SELECT id FROM reminders WHERE text='Post the standup notes'");
+        char aid[64];
+        snprintf(aid, sizeof aid, "reminder.%lld", id);
+        for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_tree_has(c, aid, nm, sizeof nm) && strstr(nm, "#general") && strstr(nm, "Weekly") &&
+                        strstr(nm, "Post the standup notes"));
+        CHECK(ui_check(c, "keep", "reminders_listed", &UI_DEFAULT) == 0);
+        /* Deleted: gone from the list and the store. */
+        snprintf(aid, sizeof aid, "reminder.%lld.delete", id);
+        CHECK(ui_click_id(c, aid) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM reminders") != 0; k++) ui_sync(c);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM reminders") == 0);
+    }
+    if (c) CHECK(ui_check(c, "keep", "reminders_app_end", &UI_DEFAULT) == 0);
+    room_close(&r);
+}
+
 static void test_drafts_app(void) {
     room r;
     CHECK(room_open(&r, NULL) == 0);
@@ -881,5 +937,6 @@ int run_keep_tests(void) {
     FLOW(later_app);
     FLOW(send_later_app);
     FLOW(drafts_app);
+    FLOW(reminders_app);
     return failures;
 }

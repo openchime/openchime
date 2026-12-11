@@ -299,6 +299,11 @@ void oca_client_set_collapsed(oca_client *c, uint64_t message_id, int on);
 void oca_client_move_message(oca_client *c, uint64_t message_id, uint64_t dest_channel,
                             uint64_t dest_parent, int leave_marker);
 void oca_client_list_saved(oca_client *c);
+/* Reminders (REQ-283): `op` OCW_REMINDER_SET (id 0 adds), _DELETE or _LIST;
+ * for `to_user` or `to_channel`, about `message_id` (0 for none), at `at_ms`,
+ * repeating by OCW_REPEAT_*. The list comes back as the model's reminders. */
+void oca_client_reminder(oca_client *c, uint64_t id, uint8_t op, uint64_t to_user, uint64_t to_channel,
+                             uint64_t message_id, uint64_t at_ms, uint8_t repeat, const char *text);
 
 /* What involved you — mentions, reactions to your messages, replies under them
  * (REQ-139). Opening it stamps the seen watermark server-side. */

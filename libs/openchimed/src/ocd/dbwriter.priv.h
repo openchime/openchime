@@ -300,6 +300,11 @@ ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_users(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_webhooks(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_message_versions(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_set_reminder(sqlite3 *db, const ocd_job *j);
+void ocd_dbw_fire_due_reminders(sqlite3 *db, uint64_t now, ocd_dbres ***tail);
+/* A repeating reminder's next time after `at`, in a zone `tz_min` minutes
+ * east of UTC, its monthly day `anchor_day`; `at` for none. */
+uint64_t ocd_dbw_reminder_next(uint64_t at, uint8_t repeat, int tz_min, int anchor_day);
 ocd_dbres *ocd_dbw_process_load_enrollment(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_identity(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_tls_state(sqlite3 *db, const ocd_job *j);

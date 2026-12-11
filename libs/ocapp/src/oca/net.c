@@ -1393,6 +1393,25 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 } else if (e) oca_ev_free(e);
             }
+        } else if (hdr.msg_type == OCW_MSG_REMINDERS) {
+            static ocw_reminder_entry re[OCW_MAX_REMINDERS];
+            uint16_t n = 0;
+            if (ocw_decode_reminders(&p, re, OCW_MAX_REMINDERS, &n) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_REMINDERS);
+                if (e) {
+                    e->rems = n ? calloc(n, sizeof *e->rems) : NULL;
+                    for (uint16_t i = 0; e->rems && i < n; i++) {
+                        oca_reminder *o = &e->rems[i];
+                        o->id = re[i].reminder_id; o->target_user = re[i].target_user_id;
+                        o->target_channel = re[i].target_channel_id; o->message_id = re[i].message_id;
+                        o->next_at = re[i].next_at_ms; o->repeat = re[i].repeat;
+                        size_t l = re[i].text.len < OCW_REMINDER_TEXT_MAX ? re[i].text.len : OCW_REMINDER_TEXT_MAX;
+                        memcpy(o->text, re[i].text.ptr, l); o->text[l] = '\0';
+                    }
+                    e->n_rems = e->rems ? n : 0;
+                    oca_queue_push(to_ui, e);
+                }
+            }
         } else if (hdr.msg_type == OCW_MSG_CHANNEL_DESCRIPTION) {
             ocw_channel_description cd;
             if (ocw_decode_channel_description(&p, &cd) == OCW_OK) {
@@ -4395,6 +4414,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_get_message_versions g = { c->channel_id, c->message_id };
             if (ocw_encode_get_message_versions(&w, OCW_PROTOCOL_VERSION, &g) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_REMINDER) {
+            uint8_t buf[OCW_REMINDER_TEXT_MAX + 128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_reminder sr = { c->message_id, (uint8_t)c->op, c->uids[0], c->channel_id, c->parent_id,
+                                    c->start_ms, c->scope, ocw_slice_str(c->body ? c->body : "") };
+            if (ocw_encode_set_reminder(&w, OCW_PROTOCOL_VERSION, &sr) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_JOIN_CHANNEL || c->type == OCA_CMD_LEAVE_CHANNEL) {

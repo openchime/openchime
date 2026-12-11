@@ -1356,6 +1356,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 return 1;
             }
     /* A Later row's reminder: its menu (REQ-283). */
+    if (ocg_ui_view() == OCG_VIEW_LATER && ocg_reminders_click(hwnd, x, y)) {   /* Later's Reminders (REQ-283) */
+        if (ocg_ui_view() != OCG_VIEW_LATER) ocg_dispatch_view_go(hwnd, OCG_VIEW_LATER);   /* back to the list, after its form */
+        return 1;
+    }
     if (ocg_ui_view() == OCG_VIEW_LATER)
         for (int i = 0; i < ocg_thread_n_remhits(); i++)
             if (ocg_draw_in_rect(ocg_thread_remhits()[i].r, x, y)) {

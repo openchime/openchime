@@ -5025,6 +5025,48 @@ ocw_result ocw_encode_message_versions(ocw_wbuf *w, uint16_t version, const ocw_
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_set_reminder(ocw_wbuf *w, uint16_t version, const ocw_set_reminder *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_REMINDER);
+    ocw_w_u64(w, m->reminder_id);
+    ocw_w_u8(w, m->op);
+    ocw_w_u64(w, m->target_user_id);
+    ocw_w_u64(w, m->target_channel_id);
+    ocw_w_u64(w, m->message_id);
+    ocw_w_u64(w, m->at_ms);
+    ocw_w_u8(w, m->repeat);
+    ocw_w_str(w, m->text);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_set_reminder(ocw_rbuf *p, ocw_set_reminder *m) {
+    m->reminder_id = ocw_r_u64(p);
+    m->op = ocw_r_u8(p);
+    m->target_user_id = ocw_r_u64(p);
+    m->target_channel_id = ocw_r_u64(p);
+    m->message_id = ocw_r_u64(p);
+    m->at_ms = ocw_r_u64(p);
+    m->repeat = ocw_r_u8(p);
+    m->text = ocw_r_str(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_reminders(ocw_wbuf *w, uint16_t version, const ocw_reminders *m) {
+    if (m->count > OCW_MAX_REMINDERS) return OCW_E_OVERFLOW;
+    size_t off = frame_begin(w, version, OCW_MSG_REMINDERS);
+    ocw_w_u16(w, m->count);
+    for (uint16_t i = 0; i < m->count; i++) {
+        const ocw_reminder_entry *e = &m->entries[i];
+        ocw_w_u64(w, e->reminder_id);
+        ocw_w_u64(w, e->target_user_id);
+        ocw_w_u64(w, e->target_channel_id);
+        ocw_w_u64(w, e->message_id);
+        ocw_w_u64(w, e->next_at_ms);
+        ocw_w_u8(w, e->repeat);
+        ocw_w_str(w, e->text);
+    }
+    return frame_end(w, off);
+}
+
 ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw_message_version *out, uint16_t cap) {
     m->channel_id = ocw_r_u64(p);
     m->message_id = ocw_r_u64(p);
@@ -5035,6 +5077,22 @@ ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw
         out[i].body = ocw_r_str(p);
     }
     m->versions = out;
+    return r_done(p);
+}
+
+ocw_result ocw_decode_reminders(ocw_rbuf *p, ocw_reminder_entry *out, uint16_t cap, uint16_t *count) {
+    uint16_t n = ocw_r_u16(p);
+    if (n > OCW_MAX_REMINDERS || n > cap) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < n && !p->underflow; i++) {
+        out[i].reminder_id = ocw_r_u64(p);
+        out[i].target_user_id = ocw_r_u64(p);
+        out[i].target_channel_id = ocw_r_u64(p);
+        out[i].message_id = ocw_r_u64(p);
+        out[i].next_at_ms = ocw_r_u64(p);
+        out[i].repeat = ocw_r_u8(p);
+        out[i].text = ocw_r_str(p);
+    }
+    *count = n;
     return r_done(p);
 }
 

@@ -225,6 +225,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->recipients);
     free(j->pf_name);
     free(j->pf_section);
+    free(j->rem_text);
     free(j->pf_new_pw);
     free(j->device_token);
     free(j->unf_url);
@@ -333,6 +334,8 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->owh_rows);
     for (size_t i = 0; i < r->n_mv_rows; i++) free(r->mv_rows[i].body);
     free(r->mv_rows);
+    for (size_t i = 0; i < r->n_rem_rows; i++) free(r->rem_rows[i].text);
+    free(r->rem_rows);
     for (size_t i = 0; i < r->n_owh_due; i++) {
         free(r->owh_due[i].url); free(r->owh_due[i].event_id); free(r->owh_due[i].payload);
     }
@@ -809,6 +812,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_INVITE_USER)    return ocd_dbw_process_invite_user(w, j);
     if (j->type == OCD_JOB_FIRE_SCHEDULED)    return ocd_dbw_process_fire_scheduled(w->db, j);
     if (j->type == OCD_JOB_FIRE_REMINDERS)    return ocd_dbw_process_fire_reminders(w->db, j);
+    if (j->type == OCD_JOB_SET_REMINDER)      return ocd_dbw_process_set_reminder(w->db, j);
     if (j->type == OCD_JOB_EXPIRE_MUTES)      return ocd_dbw_process_expire_mutes(w->db, j);
     if (j->type == OCD_JOB_SCHEDULE)          return ocd_dbw_process_schedule(w->db, j);
     if (j->type == OCD_JOB_LIST_SCHEDULED)    return ocd_dbw_process_list_scheduled(w->db, j);

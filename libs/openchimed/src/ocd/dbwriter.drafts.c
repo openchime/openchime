@@ -364,6 +364,9 @@ ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
         sqlite3_step(st); sqlite3_finalize(st);
     }
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    /* Reminders for people and channels (REQ-283), each posted by the
+     * workspace's own sender in a transaction of its own. */
+    ocd_dbw_fire_due_reminders(db, now, &tail);
     if (!head) {                                /* nothing due: a benign no-op */
         head = calloc(1, sizeof *head);
         if (head) head->type = OCD_RES_REMINDER_DUE;

@@ -2197,6 +2197,25 @@ static const char MIGRATION_0101[] =
     ");"
     "CREATE INDEX message_versions_msg ON message_versions(message_id, id);";
 
+static const char MIGRATION_0102[] =
+    /* Reminders for oneself, another person or a channel, once or repeating
+     * (REQ-283). `anchor_day` is the day of the month a monthly one keeps,
+     * falling to the month's last when it has fewer. */
+    "CREATE TABLE reminders ("
+    "  id                INTEGER PRIMARY KEY,"
+    "  creator_id        INTEGER NOT NULL REFERENCES users(id),"
+    "  target_user_id    INTEGER NOT NULL DEFAULT 0,"
+    "  target_channel_id INTEGER NOT NULL DEFAULT 0,"
+    "  text              TEXT NOT NULL,"
+    "  message_id        INTEGER NOT NULL DEFAULT 0,"
+    "  next_at_ms        INTEGER NOT NULL,"
+    "  repeat            TEXT NOT NULL DEFAULT 'none' CHECK (repeat IN ('none','daily','weekdays','weekly','monthly')),"
+    "  anchor_day        INTEGER NOT NULL DEFAULT 1,"
+    "  created_at_ms     INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX reminders_due ON reminders(next_at_ms);"
+    "CREATE INDEX reminders_creator ON reminders(creator_id);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2299,6 +2318,7 @@ const ocd_migration ocd_migrations[] = {
     { 99, MIGRATION_0099 },
     { 100, MIGRATION_0100 },
     { 101, MIGRATION_0101 },
+    { 102, MIGRATION_0102 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

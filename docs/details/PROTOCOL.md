@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 66** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 67** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 67 added `SET_REMINDER` and `REMINDERS`, reminders for people and channels
+> (REQ-283). Version
 > 66 appended `name` to `LIST_FILES`: a search over file names and types, for
 > search's Files tab (§5.9b). Version
 > 65 added `GET_MESSAGE_VERSIONS` and `MESSAGE_VERSIONS`, an edited message's
@@ -4648,6 +4650,25 @@ message type takes a value this table does not hold.
 | `0x016C` | `MOVE_BOOKMARK` | C → S | a bookmark moved (§5.7b) |
 | `0x016D` | `GET_MESSAGE_VERSIONS` | C → S | an edited message's earlier versions (REQ-051) |
 | `0x016E` | `MESSAGE_VERSIONS` | S → C | those versions, newest first |
+| `0x016F` | `SET_REMINDER` | C → S | add, change, delete or list one's reminders (REQ-283) |
+| `0x0170` | `REMINDERS` | S → C | the creator's reminders, whole |
+
+### Reminders for people and channels (REQ-283)
+
+**`SET_REMINDER` (C → S), `0x016F`** — `reminder_id` (u64; 0 adds), `op` (u8:
+0 set, 1 delete, 2 list), `target_user_id` (u64), `target_channel_id` (u64),
+`message_id` (u64, the message it is about, 0 none), `at_ms` (u64), `repeat`
+(u8: 0 once, 1 daily, 2 weekdays, 3 weekly, 4 monthly), `text` (lstr, 1–500
+bytes). Exactly one target: a member of the workspace (oneself included), or
+a channel the sender may post in. Refused with `INVALID_REMINDER` (3092) for
+no text or time, two targets or none, one that cannot be reminded, a repeat
+past 4, a reminder that is not the sender's, or a 101st.
+
+**`REMINDERS` (S → C), `0x0170`** — `count` (u16, at most 100), then `count` ×
+{ `reminder_id` (u64), `target_user_id` (u64), `target_channel_id` (u64),
+`message_id` (u64), `next_at_ms` (u64), `repeat` (u8), `text` (lstr) },
+soonest first: the creator's own, sent to each of their connections after
+every `SET_REMINDER` and whenever the sweep moves or removes one.
 
 ## 10. Connection state machine
 

@@ -2775,3 +2775,30 @@ anyone who may read the message, and never while it is deleted. Not in the
 search index, and nothing in it notifies or counts unread. A delete that keeps
 a hold (`deleted_holds`, §3aq) keeps the versions with it, so a restore brings
 them back; when the hold is purged, or a delete keeps none, they are deleted.
+
+## 3co. Migration 0102 — reminders for people and channels (REQ-283)
+
+```sql
+CREATE TABLE reminders (
+  id                INTEGER PRIMARY KEY,
+  creator_id        INTEGER NOT NULL REFERENCES users(id),
+  target_user_id    INTEGER NOT NULL DEFAULT 0,
+  target_channel_id INTEGER NOT NULL DEFAULT 0,
+  text              TEXT NOT NULL,
+  message_id        INTEGER NOT NULL DEFAULT 0,
+  next_at_ms        INTEGER NOT NULL,
+  repeat            TEXT NOT NULL DEFAULT 'none'
+                    CHECK (repeat IN ('none','daily','weekdays','weekly','monthly')),
+  anchor_day        INTEGER NOT NULL DEFAULT 1,
+  created_at_ms     INTEGER NOT NULL);
+```
+
+A reminder for a person (`target_user_id`, the creator included) or a channel
+(`target_channel_id`), never both. *Written* by `SET_REMINDER`
+([PROTOCOL.md](./PROTOCOL.md)), its creator's alone; `anchor_day` is the day
+of the month, in the creator's zone, a monthly one keeps. *Fired* by the
+reminder sweep (`OCD_JOB_FIRE_REMINDERS`): the workspace's own sender posts it,
+then a repeating one moves to its next time in the creator's zone
+(`users.tz_offset_min`) and a one-off is deleted; one whose target can no
+longer be reached is deleted and its creator told. *Read* by `REMINDERS`.
+

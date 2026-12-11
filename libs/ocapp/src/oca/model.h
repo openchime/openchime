@@ -715,6 +715,11 @@ typedef struct {
      * lists refreshed on open — a client caches nothing (ARCH-88). */
     uint8_t   saved_open, saved_loading;
     oca_saved_view *saved;
+    /* The reminders I made (REQ-283), soonest first; `reminders_seq` moves
+     * with each list. */
+    oca_reminder *reminders;
+    uint16_t  n_reminders;
+    uint32_t  reminders_seq;
     size_t    n_saved, cap_saved;
     /* Drafts (REQ-223). Always loaded — the sidebar marks conversations that
      * hold one — so unlike `saved` this has no open/close, only a generation

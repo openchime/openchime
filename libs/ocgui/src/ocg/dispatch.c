@@ -295,7 +295,8 @@ void ocg_dispatch_view_go(ocg_window *hwnd, int act) {
                              oca_client_list_files(ocg_ui_client(), 0);
                              oca_client_list_file_channels(ocg_ui_client()); }
     if (act == OCG_VIEW_ACTIVITY) oca_client_list_activity(ocg_ui_client(), ocg_activity_act_wire_filter());
-    if (act == OCG_VIEW_LATER)  { ocg_thread_later_chan_set(0); oca_client_list_saved(ocg_ui_client()); }
+    if (act == OCG_VIEW_LATER)  { ocg_thread_later_chan_set(0); oca_client_list_saved(ocg_ui_client());
+                                  oca_client_reminder(ocg_ui_client(), 0, OCW_REMINDER_LIST, 0, 0, 0, 0, 0, NULL); }
 }
 
 int ocg_dispatch_geom_capture(ocg_window *hwnd) {

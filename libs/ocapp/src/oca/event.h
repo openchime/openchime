@@ -64,6 +64,14 @@ typedef struct oca_versions {
 } oca_versions;
 void oca_versions_free(oca_versions *v);
 
+/* A reminder I made (REQ-283): for me or another person (`target_user`) or a
+ * channel (`target_channel`), next at `next_at`, repeating by OCW_REPEAT_*. */
+typedef struct oca_reminder {
+    uint64_t id, target_user, target_channel, message_id, next_at;
+    uint8_t  repeat;
+    char     text[OCW_REMINDER_TEXT_MAX + 1];
+} oca_reminder;
+
 typedef struct {
     uint64_t total_bytes, avail_bytes, attach_bytes, attach_count;
     uint64_t rec_orphan, rec_expired, rec_evicted, last_reclaim_ms;
@@ -408,6 +416,7 @@ enum {
      * The answer to a fetch and the announcement of a change are one frame. */
     OCA_EV_CHANNEL_DESCRIPTION,
     OCA_EV_MESSAGE_VERSIONS,  /* `versions`: an edited message's earlier versions (REQ-051) */
+    OCA_EV_REMINDERS,         /* `rems`: the reminders I made (REQ-283), whole */
     /* User groups (REQ-307-309). GROUP carries `group` whole; GROUP_DELETED names
      * message_id; GROUPS_END closes a list (count); CHANNEL_GROUPS gives a
      * channel's groups in `groups`/`n_groups`. */
@@ -655,6 +664,8 @@ typedef struct {
     int64_t  rank;                   /* SEARCH_RESULT: the row's relevance (protocol.h, ocw_search) */
     oca_ev_pf *pfs;                   /* heap; PROFILE_FIELDS, and PROFILE_INFO's values */
     struct oca_versions *versions;    /* heap; MESSAGE_VERSIONS (REQ-051) */
+    struct oca_reminder *rems;        /* heap; REMINDERS (REQ-283), `n_rems` of them */
+    uint16_t  n_rems;
     uint8_t   n_pfs;
     /* USER and PROFILE_INFO: out of office (REQ-122), as stored. */
     uint64_t ooo_start, ooo_end;
@@ -692,6 +703,7 @@ enum {
     OCA_CMD_CHANNEL_VISITED, /* I opened `channel_id` (CHANNEL_VISITED) */
     OCA_CMD_LIST_CHANNELS,   /* refresh the channel list (discover new channels) */
     OCA_CMD_MESSAGE_VERSIONS, /* `channel_id`'s `message_id`: its earlier versions (REQ-051) */
+    OCA_CMD_SET_REMINDER,    /* SET_REMINDER: message_id = its id, op, body = text (REQ-283) */
     OCA_CMD_LIST_USERS,      /* request the tenant roster */
     OCA_CMD_SET_PRESENCE,    /* set own presence: op = OCW_PRESENCE_ONLINE / _AWAY */
     OCA_CMD_OPEN_DM,         /* open/get a 1:1 DM with `channel_id` (reused as target user id) */

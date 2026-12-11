@@ -217,6 +217,7 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
         OCG_MI_ITEM(104, "Save for later");
         /* Reminders (REQ-283): on a saved message, which this saves. */
         if (!msg->deleted) OCG_MI_ITEM(114, (msg->saved && msg->remind_at) ? "Reminder\xE2\x80\xA6" : "Remind me\xE2\x80\xA6");
+        if (!msg->deleted) OCG_MI_ITEM(124, "Remind someone\xE2\x80\xA6");   /* another person or a channel (REQ-283) */
     }
     OCG_MI_ITEM(20,  "Copy text");
     /* The body as stored, unrendered: anyone's message, not a deleted one. */
@@ -470,6 +471,8 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
          * is where you remove one. */
         oca_client_save_item(ocg_ui_client(), mid, OCW_SAVE_ADD);
         ocg_feedback_confirm("Saved to Later.");
+    } else if (cmd == 124) {
+        ocg_reminders_form(hwnd, NULL, mid, msg->body ? msg->body : "");
     } else if (cmd == 114) {
         ocg_reminders_menu_open(hwnd, mid, chan, ocg_menu_x(), ocg_menu_y(), msg->saved ? msg->remind_at : 0);
     } else if (cmd == 103) {

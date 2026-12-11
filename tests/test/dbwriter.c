@@ -13170,6 +13170,116 @@ static int raw_count(const char *path, const char *sql) {
     sqlite3_close(raw);
     return n;
 }
+/* Reminders for people and channels (REQ-283): refused when they cannot be
+ * kept; posted by the workspace's own sender when due; a weekdays one over a
+ * Friday comes back on Monday, a monthly one on the 31st on the next month's
+ * last day, both in the creator's own zone; one whose person left is removed
+ * and its creator told. */
+static ocd_dbres *set_rem(ocd_dbwriter *w, uint64_t uid, uint64_t id, uint8_t op, uint64_t to_user, uint64_t to_ch,
+                          uint64_t at, uint8_t repeat, const char *text) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_REMINDER, 66);
+    j->user_id = uid; j->message_id = id; j->rem_op = op; j->rem_user = to_user; j->rem_channel = to_ch;
+    j->rem_at = at; j->rem_repeat = repeat; j->rem_text = text ? strdup(text) : NULL;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static int rem_ok(ocd_dbres *r, size_t want) {   /* frees r */
+    int ok = r && r->type == OCD_RES_REMINDERS && r->n_rem_rows == want;
+    ocd_dbres_free(r);
+    return ok;
+}
+static int rem_refused(ocd_dbres *r) {   /* frees r */
+    int ok = r && r->type == OCD_RES_REMINDER_ERR && r->err_code == OCW_ERR_INVALID_REMINDER;
+    ocd_dbres_free(r);
+    return ok;
+}
+static void fire_all(ocd_dbwriter *w) {
+    ocd_dbres_free(fire_reminders(w));
+    for (ocd_dbres *x; (x = next_answer(w)) != NULL;) ocd_dbres_free(x);
+}
+static long long rem_next(const char *path, const char *text) {
+    char q[200];
+    snprintf(q, sizeof q, "SELECT COALESCE((SELECT next_at_ms FROM reminders WHERE text='%s'),0);", text);
+    return (long long)e2e_scalar(path, q, 0);
+}
+static int notice_has(const char *path, uint64_t cid, const char *want) {
+    int n = 0;
+    char *got = last_notice(path, cid, &n);
+    int ok = got && strstr(got, want);
+    if (!ok) printf("  notice in %llu: \"%s\"\n", (unsigned long long)cid, got ? got : "");
+    free(got);
+    return ok;
+}
+static void test_reminders_for_others(void) {
+    const char *path = tdb("reminders.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);                         /* Thursday 1 January 2026, 00:00 UTC */
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t owner = reg(w, "rm-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t ana   = reg(w, "rm-ana",   "pw", OCW_ROLE_MEMBER);
+    uint64_t bob   = reg(w, "rm-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "rm-carol", "pw", OCW_ROLE_MEMBER);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL, M = 60000, H = 3600000, D = 86400000;
+    {   /* ana is five hours behind UTC */
+        ocd_job *j = ocd_job_new(OCD_JOB_SET_TZ_OFFSET, 67);
+        j->user_id = ana; j->tz_offset_min = -300;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    /* Refused: no text, two targets, none, a bad repeat, a channel she may not post in. */
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, 0, HELD_MS + M, OCW_REPEAT_NONE, "")));
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, ch, HELD_MS + M, OCW_REPEAT_NONE, "x")));
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, 0, 0, HELD_MS + M, OCW_REPEAT_NONE, "x")));
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, 0, HELD_MS + M, 9, "x")));
+    ocd_dbres *r = create_channel(w, owner, "rm-private", 0);
+    uint64_t priv = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(rem_refused(set_rem(w, ana, 0, OCW_REMINDER_SET, 0, priv, HELD_MS + M, OCW_REPEAT_NONE, "x")));
+    /* Kept: a person, a channel, weekdays and monthly for herself, someone who will leave. */
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, bob, 0, HELD_MS + M, OCW_REPEAT_NONE, "call the vendor"), 1));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, 0, ch, HELD_MS + M, OCW_REPEAT_WEEKLY, "standup notes"), 2));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, ana, 0, HELD_MS + 1 * D + 14 * H, OCW_REPEAT_WEEKDAYS, "timesheet"), 3));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, ana, 0, HELD_MS + 30 * D + 14 * H, OCW_REPEAT_MONTHLY, "invoices"), 4));
+    CHECK(rem_ok(set_rem(w, ana, 0, OCW_REMINDER_SET, carol, 0, HELD_MS + 2 * M, OCW_REPEAT_NONE, "return the keys"), 5));
+    /* Someone else's is not hers to change; the list is her own alone. */
+    CHECK(rem_refused(set_rem(w, bob, (uint64_t)rem_next(path, "x") + 1, OCW_REMINDER_DELETE, 0, 0, 0, 0, NULL)));
+    CHECK(rem_ok(set_rem(w, bob, 0, OCW_REMINDER_LIST, 0, 0, 0, 0, NULL), 0));
+    {
+        ocd_job *rm = ocd_job_new(OCD_JOB_REMOVE_USER, 68);
+        rm->user_id = owner; rm->target_user_id = carol;
+        ocd_dbwriter_submit(w, rm);
+        ocd_dbres_free(wait_result(w));
+    }
+    /* Due: bob told directly, the channel in the channel; carol's goes, and ana hears why. */
+    move_clock(3 * M);
+    fire_all(w);
+    CHECK(notice_has(path, notice_dm_of(path, bob), "Reminder from @rm-ana: call the vendor"));
+    CHECK(notice_has(path, ch, "Reminder from @rm-ana: standup notes"));
+    CHECK(notice_has(path, notice_dm_of(path, ana), "the person it was for has left"));
+    CHECK(rem_next(path, "call the vendor") == 0 && rem_next(path, "return the keys") == 0);
+    CHECK(rem_next(path, "standup notes") == (long long)(HELD_MS + 7 * D + M));
+    /* Friday 09:00 hers: fired, then Monday 09:00 hers. */
+    move_clock(1 * D + 14 * H + M);
+    fire_all(w);
+    CHECK(notice_has(path, notice_dm_of(path, ana), "timesheet"));
+    CHECK(rem_next(path, "timesheet") == (long long)(HELD_MS + 4 * D + 14 * H));
+    /* The 31st: fired, then 28 February. */
+    move_clock(30 * D + 14 * H + M);
+    fire_all(w);
+    CHECK(rem_next(path, "invoices") == (long long)(HELD_MS + 58 * D + 14 * H));
+    /* Deleted: gone from her list. */
+    r = set_rem(w, ana, 0, OCW_REMINDER_LIST, 0, 0, 0, 0, NULL);
+    uint64_t inv = 0;
+    for (size_t i = 0; r && i < r->n_rem_rows; i++) if (r->rem_rows[i].text && !strcmp(r->rem_rows[i].text, "invoices")) inv = r->rem_rows[i].id;
+    ocd_dbres_free(r);
+    CHECK(inv && rem_ok(set_rem(w, ana, inv, OCW_REMINDER_DELETE, 0, 0, 0, 0, NULL), 2));
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+    hold_clock(0);
+}
+
 static void test_reminders(void) {
     const char *path = tdb("remind.db");
     cleanup_db(path);
@@ -15833,6 +15943,7 @@ int run_dbwriter_tests(void) {
     test_broadcast_rules();
     test_broadcast_stored();
     test_notices();
+    test_reminders_for_others();
     test_welcome_message();
     test_default_quiet_hours();
     test_read_receipts();

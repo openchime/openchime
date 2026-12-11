@@ -2241,3 +2241,14 @@ void oca_client_sync(oca_client *c, uint64_t token) {
     cmd->message_id = token;
     oca_queue_push(&c->cmds, cmd);
 }
+
+void oca_client_reminder(oca_client *c, uint64_t id, uint8_t op, uint64_t to_user, uint64_t to_channel,
+                             uint64_t message_id, uint64_t at_ms, uint8_t repeat, const char *text) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_REMINDER);
+    if (!cmd) return;
+    cmd->message_id = id; cmd->op = op; cmd->uids[0] = to_user; cmd->n_uids = 1; cmd->channel_id = to_channel;
+    cmd->parent_id = message_id; cmd->start_ms = at_ms; cmd->scope = repeat;
+    cmd->body = strdup(text ? text : "");
+    oca_queue_push(&c->cmds, cmd);
+}

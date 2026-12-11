@@ -1,6 +1,7 @@
 /* Threads: the thread pane, the threads, drafts and later views, pins and poll
  * voters. */
 
+#include "ocg/reminders.h"
 #include "ocg/thread.h"
 #include "ocg/activity.h"
 #include "ocg/draw.h"
@@ -423,6 +424,8 @@ void ocg_thread_draw_later(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     }
     ocg_rectf body = ocg_msgtext_view_header(rt, reg, title, "Messages you saved. Only you can see this.");
     ocg_activity_n_listrows_set(0);
+    /* My reminders, for me and for others (REQ-283), above what I saved. */
+    if (!g_later_chan) body.top = ocg_reminders_draw_section(rt, m, body.left, body.right, body.top);
     if (m->saved_loading) { ocg_draw_overlay_empty(rt, body, "Loading\u2026"); return; }
     if (m->n_saved == 0) {
         ocg_draw_overlay_empty(rt, body, "Nothing saved. Use \u22EF \u2192 Save for later on any message.");

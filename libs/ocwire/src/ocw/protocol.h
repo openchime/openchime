@@ -321,8 +321,11 @@
  * 65: GET_MESSAGE_VERSIONS and MESSAGE_VERSIONS (0x016D, 0x016E): what an
  * edited message said before (REQ-051). New frames.
  *
- * 66: LIST_FILES appends `name`, a search over file names and types. */
-#define OCW_PROTOCOL_VERSION 66u
+ * 66: LIST_FILES appends `name`, a search over file names and types.
+ *
+ * 67: SET_REMINDER and REMINDERS (0x016F, 0x0170): reminders for oneself,
+ * another person or a channel, once or repeating (REQ-283). New frames. */
+#define OCW_PROTOCOL_VERSION 67u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -843,6 +846,10 @@ typedef enum {
     /* An edited message's earlier versions (REQ-051, protocol 65). */
     OCW_MSG_GET_MESSAGE_VERSIONS    = 0x016D, /* C->S, a channel and a message */
     OCW_MSG_MESSAGE_VERSIONS        = 0x016E, /* S->C, its earlier versions, newest first */
+
+    /* Reminders for oneself, another person or a channel (REQ-283, protocol 67). */
+    OCW_MSG_SET_REMINDER            = 0x016F, /* C->S, add, change, delete or list */
+    OCW_MSG_REMINDERS               = 0x0170, /* S->C, the creator's own, whole */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -981,6 +988,7 @@ typedef enum {
     OCW_ERR_EMOJI_LIMIT         = 3089, /* the workspace already holds OCW_MAX_CUSTOM_EMOJI custom emoji (REQ-072) */
     OCW_ERR_DM_EXISTS           = 3091, /* ADD_TO_DM: those people already have a conversation; its id is the context */
     OCW_ERR_INVALID_BOOKMARK    = 3095, /* a bookmark's title or address out of bounds or not a link, or a channel at its cap */
+    OCW_ERR_INVALID_REMINDER    = 3092, /* a reminder with no text or time, a target that cannot be reminded, a bad repeat, or past the cap */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1765,6 +1773,26 @@ typedef struct { uint64_t channel_id; uint64_t message_id; } ocw_get_message_ver
 typedef struct { uint64_t replaced_at; ocw_slice body; } ocw_message_version;
 typedef struct { uint64_t channel_id; uint64_t message_id; uint16_t count;
                  const ocw_message_version *versions; } ocw_message_versions;
+
+/* Reminders (REQ-283): for oneself, another person (`target_user_id`) or a
+ * channel (`target_channel_id`), at `at_ms`, once or repeating; optionally
+ * about a message. SET_REMINDER's `op`: set (id 0 adds), delete, or list
+ * (nothing changes). Each is answered by REMINDERS, the creator's own. */
+#define OCW_REMINDER_SET      0u
+#define OCW_REMINDER_DELETE   1u
+#define OCW_REMINDER_LIST     2u
+#define OCW_REPEAT_NONE       0u
+#define OCW_REPEAT_DAILY      1u
+#define OCW_REPEAT_WEEKDAYS   2u
+#define OCW_REPEAT_WEEKLY     3u
+#define OCW_REPEAT_MONTHLY    4u
+#define OCW_MAX_REMINDERS     100u
+#define OCW_REMINDER_TEXT_MAX 500u
+typedef struct { uint64_t reminder_id; uint8_t op; uint64_t target_user_id; uint64_t target_channel_id;
+                 uint64_t message_id; uint64_t at_ms; uint8_t repeat; ocw_slice text; } ocw_set_reminder;
+typedef struct { uint64_t reminder_id; uint64_t target_user_id; uint64_t target_channel_id;
+                 uint64_t message_id; uint64_t next_at_ms; uint8_t repeat; ocw_slice text; } ocw_reminder_entry;
+typedef struct { uint16_t count; const ocw_reminder_entry *entries; } ocw_reminders;
 typedef struct { uint64_t id; uint64_t first_ms; uint64_t last_ms; uint32_t count;
                  uint8_t current; uint8_t acked; ocw_slice key; ocw_slice message; } ocw_alert;
 typedef struct { uint16_t count; const ocw_alert *alerts; } ocw_alerts;
@@ -2672,6 +2700,8 @@ ocw_result ocw_encode_leave_channel(ocw_wbuf *w, uint16_t version, const ocw_cha
 ocw_result ocw_encode_channel_visited(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
 ocw_result ocw_encode_get_message_versions(ocw_wbuf *w, uint16_t version, const ocw_get_message_versions *m);
 ocw_result ocw_encode_message_versions(ocw_wbuf *w, uint16_t version, const ocw_message_versions *m);
+ocw_result ocw_encode_set_reminder(ocw_wbuf *w, uint16_t version, const ocw_set_reminder *m);
+ocw_result ocw_encode_reminders(ocw_wbuf *w, uint16_t version, const ocw_reminders *m);
 ocw_result ocw_encode_invite_to_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_remove_from_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_open_dm(ocw_wbuf *w, uint16_t version, const ocw_open_dm *m);
@@ -3068,6 +3098,9 @@ ocw_result ocw_decode_channel_visited(ocw_rbuf *p, ocw_channel_ref *m);
 ocw_result ocw_decode_get_message_versions(ocw_rbuf *p, ocw_get_message_versions *m);
 /* Up to `cap` versions into `out` (their bodies point into the frame); more is malformed. */
 ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw_message_version *out, uint16_t cap);
+ocw_result ocw_decode_set_reminder(ocw_rbuf *p, ocw_set_reminder *m);
+/* Up to `cap` entries into `out` (text pointing into the frame); more is malformed. */
+ocw_result ocw_decode_reminders(ocw_rbuf *p, ocw_reminder_entry *out, uint16_t cap, uint16_t *count);
 ocw_result ocw_decode_invite_to_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_remove_from_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_open_dm(ocw_rbuf *p, ocw_open_dm *m);
