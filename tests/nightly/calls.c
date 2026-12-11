@@ -1339,6 +1339,39 @@ static void test_call_status_app(void) {
     room_close(&r);
 }
 
+/* How many pairs of the drawn items `ids` overlap on `c`'s screen (an item
+ * not drawn is skipped), each named as it is found. */
+static int overlaps(ui_client *c, const char *const *ids, int n) {
+    int l[16], t[16], rr[16], bb[16], on[16], bad = 0;
+    for (int i = 0; i < n && i < 16; i++) on[i] = item_rect(c, ids[i], &l[i], &t[i], &rr[i], &bb[i]);
+    for (int i = 0; i < n && i < 16; i++)
+        for (int k = i + 1; k < n && k < 16; k++)
+            if (on[i] && on[k] && l[i] < rr[k] && l[k] < rr[i] && t[i] < bb[k] && t[k] < bb[i]) {
+                printf("    %s and %s overlap\n", ids[i], ids[k]);
+                bad++;
+            }
+    return bad;
+}
+
+/* The call view's header and bar on `c`: nothing overlaps, the title keeps
+ * what the header's icons leave it, and Leave stops short of End. */
+static int call_layout_clear(ui_client *c) {
+    static const char *const H[] = { "call.title", "call.chat", "call.page", "call.record", "call.layout", "call.selfview" };
+    static const char *const B[] = { "call.mute", "call.camera", "call.share", "call.invite", "call.settings", "call.leave", "call.end" };
+    int l, t, rr, bb, ll, lt, lr, lb, el, et, er, eb;
+    int ok = overlaps(c, H, 6) == 0 && overlaps(c, B, 7) == 0;
+    if (!item_rect(c, "call.title", &l, &t, &rr, &bb) || rr - l <= 0) { printf("    the title has %d px\n", rr - l); ok = 0; }   /* what the icons leave */
+    if (!item_rect(c, "call.leave", &ll, &lt, &lr, &lb) || !item_rect(c, "call.end", &el, &et, &er, &eb) || lr >= el) {
+        printf("    Leave ends at %d, End starts at %d\n", lr, el);
+        ok = 0;
+    }
+    if (!ok) {   /* where each one is, to see why */
+        for (int i = 0; i < 6; i++) if (item_rect(c, H[i], &l, &t, &rr, &bb)) printf("    %s: %d..%d\n", H[i], l, rr);
+        for (int i = 0; i < 7; i++) if (item_rect(c, B[i], &l, &t, &rr, &bb)) printf("    %s: %d..%d\n", B[i], l, rr);
+    }
+    return ok;
+}
+
 /* call_view_app:
  * - The call view updates continuously: duration, levels, speaking rings. (Desktop)
  * - A tile shows camera or picture, name with "(you)", a speaking ring and a muted badge. (Desktop)
@@ -1363,6 +1396,8 @@ static void test_call_status_app(void) {
  * - Mute's tooltip says whether you are muted, with Ctrl+Shift+M. (Desktop)
  * - Quitting the app leaves any call. (All clients)
  * - Each person's volume can be set from 0 to 200%, spoken as "Quieter" or "Louder". (Desktop)
+ * - The call header's title and its buttons never overlap: the title is cut short, and the buttons shrink to icons first. (Desktop)
+ * - Leave and End for everyone sit side by side, never overlapping. (Desktop)
  */
 static void test_call_view_app(void) {
     room r;
@@ -1393,6 +1428,16 @@ static void test_call_view_app(void) {
                             at == bt && (bl >= ar || al >= br));
         }
         CHECK(ui_check(c, "calls", "call_view", &UI_DEFAULT) == 0);                 /* the rings while the tone plays */
+        /* Header and bar clear of each other, here and in a narrower window. */
+        CHECK_SCREEN(c, call_layout_clear(c));
+        {
+            ui_settings narrow = UI_DEFAULT;
+            narrow.w = 900;
+            CHECK(ui_settings_apply(c, &narrow) == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, call_layout_clear(c));
+            CHECK(ui_check(c, "calls", "call_view_narrow", &narrow) == 0);
+            CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_sync(c) == 0);
+        }
         /* Mute: said, announced; the hint. */
         free(ui_platform_clear(b));
         CHECK(ui_click_id(b, "call.mute") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);

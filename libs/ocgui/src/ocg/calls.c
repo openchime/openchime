@@ -1894,9 +1894,18 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (ocg_toasts_toast_floor() > row1 - OCG_UIS(30)) ocg_toasts_toast_floor_set(row1 - OCG_UIS(30));   /* ...the bar's hint */
     float rx = body.right - 24;
     ocg_rectf endb = ocg_draw_rf(0, 0, 0, 0);
+    const char *end_label = "End for everyone";
     if (m->call.starter == m->user_id) {
-        endb = ocg_draw_rf(rx - ocg_msgtext_call_button_w("End for everyone", -1), by, rx, by + bh);
-        rx = endb.left - OCG_UIS(40);                /* a gap, not a neighbour */
+        /* The shortest the row before it can be -- Mute, the four as icons,
+         * Leave -- decides End's label before anything is laid out: when that
+         * row does not fit beside "End for everyone" and its gap, End says only
+         * "End", so the row never runs under it. */
+        float iw = OCG_UIS(46), mw = ocg_msgtext_call_button_w(muted ? "Unmute" : "Mute", OCP_ICON_MIC);
+        float shortest = mw + 10 + iw + 10 + iw + 10 + iw + 10 + iw + 10 + ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
+        float gap = OCG_UIS(40);
+        if (x + shortest > rx - ocg_msgtext_call_button_w(end_label, -1) - gap) { end_label = "End"; gap = OCG_UIS(16); }
+        endb = ocg_draw_rf(rx - ocg_msgtext_call_button_w(end_label, -1), by, rx, by + bh);
+        rx = endb.left - gap;                         /* a gap, not a neighbour */
     }
 
     b = ocg_draw_rf(x, by, x + ocg_msgtext_call_button_w(muted ? "Unmute" : "Mute", OCP_ICON_MIC), by + bh);
@@ -1915,6 +1924,11 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
      * for a screen reader. Leave always says what it does. */
     float icon_w = OCG_UIS(46);
     float leave_w = ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
+    /* Last, Leave itself: when even the shortest row -- Mute, four icons and
+     * Leave -- does not fit before End, Leave is its icon too, named Leave
+     * for a screen reader, rather than running under End. */
+    int leave_icon = x + icon_w + 10 + icon_w + 10 + icon_w + 10 + icon_w + 10 + leave_w > rx;
+    if (leave_icon) leave_w = icon_w;
     float inv_w = ocg_msgtext_call_button_w("Invite", OCP_ICON_USER_PLUS), set_w = ocg_msgtext_call_button_w("Settings", OCP_ICON_SETTINGS);
     /* React always (CALLS.md §5.8), and Raise hand beside it when everything
      * still fits with only icons; its menu holds Raise hand too, so it is never
@@ -1967,14 +1981,11 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_msgtext_call_btn_add(b, OCG_CC_SETTINGS, "call.settings", g_call_settings ? "Settings: open" : "Settings");
     ocg_rectf setb = b;
     x = b.right + 10;
-    b = ocg_draw_rf(x, by, x + ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF), by + bh);
-    ocg_msgtext_call_button(rt, b, OCP_ICON_PHONE_OFF, "Leave", 0, 1);
+    b = ocg_draw_rf(x, by, x + leave_w, by + bh);
+    ocg_msgtext_call_button(rt, b, OCP_ICON_PHONE_OFF, leave_icon ? "" : "Leave", 0, 1);
     ocg_msgtext_call_btn_add(b, OCG_CC_LEAVE, "call.leave", "Leave");
     if (endb.right > endb.left) {
-        /* Still short: End says only that, keeping a gap from Leave. */
-        const char *el = "End for everyone";
-        if (b.right + OCG_UIS(16) > endb.left) { el = "End"; endb.left = endb.right - ocg_msgtext_call_button_w(el, -1); }
-        ocg_msgtext_call_button(rt, endb, -1, el, 0, 2);
+        ocg_msgtext_call_button(rt, endb, -1, end_label, 0, 2);
         ocg_msgtext_call_btn_add(endb, OCG_CC_END, "call.end", "End for everyone");
     }
 

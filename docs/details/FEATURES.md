@@ -3457,6 +3457,7 @@ Each behaviour is marked with where it applies:
 - A reconnecting participant's card dims with "Reconnecting…". *(Desktop)* — `calls/rejoining_app`
 - The call header reads the subject or "Starting the call", then "In the call · duration · N people · end-to-end encrypted", "Reconnecting to the call…", or "No call here right now". *(Desktop)* — `calls/call_view_app`
 - Buttons: Show or Hide chat, Details, Record or Stop recording, Grid or Speaker view, and the self-view size. *(Desktop)* — `calls/call_view_app`
+- Leave and End for everyone sit side by side, never overlapping. *(Desktop)* — `calls/call_view_app`
 - Your self card is left out when self-view is small or hidden. *(Desktop)* — `calls/call_view_app`
 - Speaker view shows the speaker large and others in a strip; Grid view sizes cards to fill the stage. *(Desktop)* — `calls/call_view_app`
 - A small self-view sits in the stage corner. *(Desktop)* — `calls/call_view_app`
