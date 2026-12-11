@@ -2808,6 +2808,7 @@ Each behaviour is marked with where it applies:
 - Link fields on a profile open in the browser. *(Desktop)* — `people/fields_app`
 - Message opens a DM with the person. *(Desktop)* — `people/profile_app`
 - Dialogs opened from your profile card keep it showing. *(Desktop)* — `people/profile_app`
+- Your own card can be previewed as others see it: no buttons, with "This is how others see your profile" and Close. *(Desktop)* — `people/profile_app`
 - Profiles open only for people in the workspace: "That person is not in this workspace." *(Desktop)* — not asserted: Reached only for an id the roster lacks; the workspace sends every member, removed ones included (people/directory_app shows a removed one), so nothing a flow can choose opens it.
 - A card shows the picture, name and "Active · role"; agents show only the tag. *(Desktop)* — `people/directory_app`
 - Others' cards have Message, Mute and Block. *(Desktop)* — `people/directory_app`

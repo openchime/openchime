@@ -34,6 +34,13 @@ static int g_n_prof_link;
 
 static ocg_selfcard_btn g_selfcard_btn[8];
 
+/* Your own card as others see it: without its own buttons, under a bar that
+ * says so. On for the person whose card it was turned on in; any other card
+ * ends it. */
+static int g_prof_preview;
+static uint64_t g_prof_drawn_uid;     /* whose card was drawn last */
+static ocg_rectf g_prof_preview_btn, g_prof_preview_close;
+
 static int g_n_selfcard_btn;
 
 static int g_await_invite;      /* show the minted invite token once it arrives */
@@ -744,6 +751,29 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
 static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     g_n_selfcard_btn = 0;
     g_n_prof_link = 0;
+    g_prof_preview_btn = g_prof_preview_close = ocg_draw_rf(0, 0, 0, 0);
+    if (ocg_ui_profile_uid() != g_prof_drawn_uid || ocg_ui_profile_uid() != m->user_id) g_prof_preview = 0;
+    g_prof_drawn_uid = ocg_ui_profile_uid();
+    if (g_prof_preview) {
+        /* The bar, at the top, with its way out. The pane is narrow, so the
+         * sentence wraps, and the bar is as tall as it needs. */
+        static const char said[] = "This is how others see your profile";
+        float cw = ocg_draw_text_width("Close", ocg_draw_meta()) + 20;
+        float tl = reg.left + 22, tr = reg.right - 18 - cw - 8;
+        float th = ocg_draw_text_height(said, ocg_draw_meta_w(), tr - tl);
+        float bh = th + 16 > 32 ? th + 16 : 32;
+        ocg_rectf bar = ocg_draw_rf(reg.left + 12, reg.top + 8, reg.right - 12, reg.top + 8 + bh);
+        ocg_draw_fill_round(rt, bar, OCG_R_CONTROL, OCG_COL_INPUT);
+        float cy = (bar.top + bar.bottom) / 2;
+        g_prof_preview_close = ocg_draw_rf(bar.right - 6 - cw, cy - 11, bar.right - 6, cy + 11);
+        ocg_draw_stroke_round(rt, g_prof_preview_close, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "Close", ocg_draw_meta(), g_prof_preview_close, OCG_COL_TEXT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        ocg_draw_control("profile.preview.close", "Close", g_prof_preview_close);
+        ocg_draw_text(rt, said, ocg_draw_meta_w(), ocg_draw_rf(tl, cy - th / 2, tr, cy + th / 2), OCG_COL_MUTED);
+        reg.top += 8 + bh;
+    }
     const char *nm = oca_model_user_name(m, ocg_ui_profile_uid());
     if (!nm || !nm[0]) nm = "user";
     float cx = (reg.left + reg.right) / 2, y = reg.top + 18;
@@ -818,6 +848,11 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             ocg_draw_control("profile.block", oca_model_is_blocked(m, ocg_ui_profile_uid()) ? "Unblock" : "Block", g_prof_block_btn);
             y += 38;
         } else g_prof_block_btn = ocg_draw_rf(0, 0, 0, 0);
+    } else if (g_prof_preview) {
+        /* Previewing: none of your own buttons, as nobody else has them. */
+        g_prof_dm_btn = ocg_draw_rf(0, 0, 0, 0);
+        g_prof_mute_btn = ocg_draw_rf(0, 0, 0, 0);
+        g_prof_block_btn = ocg_draw_rf(0, 0, 0, 0);
     } else {
         g_prof_dm_btn = ocg_draw_rf(0, 0, 0, 0);
         g_prof_mute_btn = ocg_draw_rf(0, 0, 0, 0);
@@ -864,6 +899,19 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                     g_selfcard_btn[g_n_selfcard_btn].cmd = B[bi].cmd;
                     g_n_selfcard_btn++;
                 }
+                y += 34;
+            }
+            if (gi == 0) {
+                /* What the others see: this card without these buttons. */
+                ocg_rectf b = ocg_draw_rf(reg.left + 24, y, reg.right - 24, y + 28);
+                int hov = ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+                if (hov) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+                ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, "Preview as others see it", ocg_draw_meta(), b, hov ? OCG_COL_TEXT : OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                ocg_draw_control("profile.preview", "Preview as others see it", b);
+                g_prof_preview_btn = b;
                 y += 34;
             }
             y += 8;
@@ -993,6 +1041,9 @@ ocg_rectf ocg_members_prof_block_btn(void) { return g_prof_block_btn; }
 const ocg_prof_link *ocg_members_prof_link(void) { return g_prof_link; }
 int ocg_members_n_prof_link(void) { return g_n_prof_link; }
 const ocg_selfcard_btn *ocg_members_selfcard_btn(void) { return g_selfcard_btn; }
+ocg_rectf ocg_members_prof_preview_btn(void) { return g_prof_preview_btn; }
+ocg_rectf ocg_members_prof_preview_close(void) { return g_prof_preview_close; }
+void ocg_members_prof_preview_set(int on) { g_prof_preview = on ? 1 : 0; }
 int ocg_members_n_selfcard_btn(void) { return g_n_selfcard_btn; }
 int  ocg_members_await_invite(void) { return g_await_invite; }
 void ocg_members_await_invite_set(int on) { g_await_invite = on; }

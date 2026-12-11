@@ -668,6 +668,7 @@ static void test_groups_app(void) {
  * - A person can upload an image as their picture in one step ("photo updated"). (All clients)
  * - Message opens a DM with the person. (Desktop)
  * - A profile card can mute or block the person, explaining what it does. (Desktop)
+ * - Your own card can be previewed as others see it: no buttons, with "This is how others see your profile" and Close. (Desktop)
  */
 static void test_profile_app(void) {
     room r;
@@ -681,6 +682,14 @@ static void test_profile_app(void) {
         char nm[200];
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.65") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "selfcard.53", NULL, 0) && ui_tree_has(c, "selfcard.31", NULL, 0) && ui_tree_has(c, "selfcard.54", NULL, 0));
+        /* As others see it: the bar, her title, none of her own buttons; Close brings them back. */
+        CHECK(ui_click_id(c, "profile.preview") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "This is how others see your profile") && ui_shows(c, "Engineer") &&
+                        ui_tree_has(c, "profile.preview.close", NULL, 0) &&
+                        !ui_tree_has(c, "selfcard.53", NULL, 0) && !ui_tree_has(c, "selfcard.31", NULL, 0) && !ui_tree_has(c, "profile.preview", NULL, 0));
+        CHECK(ui_check(c, "people", "self_preview", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "profile.preview.close") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "selfcard.53", NULL, 0) && !ui_shows(c, "This is how others see your profile"));
         /* Edit profile: the latest loaded; its fields; Save changes only what changed; the card still showing. */
         CHECK(set_profile(&r.carol, "Carol Jones", "Engineer", "", "", "Antarctica/Troll", "") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "selfcard.53") == 0 && ui_sync(c) == 0);

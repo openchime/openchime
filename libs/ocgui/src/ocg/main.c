@@ -918,6 +918,17 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 }
         }
     }
+    /* Your card as others see it, and back. */
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_preview_btn(), x, y)) {
+        ocg_members_prof_preview_set(1);
+        ocg_ui_invalidate();
+        return 1;
+    }
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_preview_close(), x, y)) {
+        ocg_members_prof_preview_set(0);
+        ocg_ui_invalidate();
+        return 1;
+    }
     /* The self card's action buttons — dispatch the moved-off-menu commands. */
     if (ocg_ui_profile_uid() && ocg_ui_model() && ocg_ui_profile_uid() == ocg_ui_model()->user_id)
         for (int i = 0; i < ocg_members_n_selfcard_btn(); i++)

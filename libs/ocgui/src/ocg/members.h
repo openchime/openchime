@@ -41,6 +41,11 @@ const ocg_prof_link *ocg_members_prof_link(void);        /* ocg_members_n_prof_l
 int ocg_members_n_prof_link(void);
 const ocg_selfcard_btn *ocg_members_selfcard_btn(void);  /* ocg_members_n_selfcard_btn() of them */
 int ocg_members_n_selfcard_btn(void);
+/* Your own card as others see it (Preview as others see it): its button, the
+ * bar's Close, and turning it on or off. */
+ocg_rectf ocg_members_prof_preview_btn(void);
+ocg_rectf ocg_members_prof_preview_close(void);
+void ocg_members_prof_preview_set(int on);
 int  ocg_members_await_invite(void);
 void ocg_members_await_invite_set(int on);
 ocg_rectf ocg_members_rp_back(void);
