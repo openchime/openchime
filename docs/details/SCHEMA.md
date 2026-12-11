@@ -2960,3 +2960,29 @@ channel before this reads `0`. *Written* by `UPDATE_CHANNEL` ops 9 to 11
 owner. *Read* by `CALL_START` from the channel, which it refuses with
 `CALLS_RESTRICTED` when the starter does not meet it, and carried on
 `CHANNEL_INFO` and `CHANNEL_LIST`. A DM's is never read.
+
+## 3cz. Migration 0113 — a person's own file folders (REQ-143)
+
+```sql
+CREATE TABLE file_folders (
+  id        INTEGER PRIMARY KEY,
+  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  position  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX file_folders_user ON file_folders(user_id, position);
+CREATE TABLE file_folder_items (
+  folder_id     INTEGER NOT NULL REFERENCES file_folders(id) ON DELETE CASCADE,
+  attachment_id INTEGER NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+  added_at_ms   INTEGER NOT NULL,
+  PRIMARY KEY (folder_id, attachment_id)
+) WITHOUT ROWID;
+CREATE INDEX file_folder_items_attachment ON file_folder_items(attachment_id);
+```
+
+A person's folders, in their order (`position`, numbered `0..` again after each
+delete or move), and the files in each; a file may be in several. *Written* by
+`SET_FILE_FOLDER` and `FILE_FOLDER_ITEM` ([PROTOCOL.md](./PROTOCOL.md)), at most
+50 folders a person and 500 rows a folder. *Read* by `LIST_FILE_FOLDERS` and
+`LIST_FILES` by folder, which list and count only the files the person can read
+now. *Deleted* with the folder, the person or the attachment.

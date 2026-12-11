@@ -369,8 +369,11 @@
  *
  * 80: CHANNEL_INFO and each CHANNEL_LIST entry end with `call_policy`; who may
  * start a call from a channel is set by UPDATE_CHANNEL ops 9 to 11, and a
- * CALL_START it does not allow is refused CALLS_RESTRICTED. */
-#define OCW_PROTOCOL_VERSION 80u
+ * CALL_START it does not allow is refused CALLS_RESTRICTED.
+ *
+ * 81: a person's own file folders: LIST_FILE_FOLDERS, SET_FILE_FOLDER,
+ * FILE_FOLDER_ITEM and FILE_FOLDERS; LIST_FILES ends with `folder_id`. */
+#define OCW_PROTOCOL_VERSION 81u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -920,6 +923,12 @@ typedef enum {
     OCW_MSG_TODOS                   = 0x017F, /* S->C, the end of my to-dos, and their number */
     OCW_MSG_RECAP_SET               = 0x0180, /* C->S, a person's daily recap, whole */
     OCW_MSG_RECAP                   = 0x0181, /* S->C, the same, as stored */
+
+    /* A person's own file folders (REQ-143). */
+    OCW_MSG_LIST_FILE_FOLDERS       = 0x0182, /* C->S, my folders */
+    OCW_MSG_SET_FILE_FOLDER         = 0x0183, /* C->S, make, rename, delete or move one */
+    OCW_MSG_FILE_FOLDER_ITEM        = 0x0184, /* C->S, a file put in a folder or taken out */
+    OCW_MSG_FILE_FOLDERS            = 0x0185, /* S->C, all my folders, to every connection of mine */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1062,6 +1071,8 @@ typedef enum {
     OCW_ERR_POSTING_RESTRICTED  = 3096, /* a post where only the channel's managers and admins may post */
     OCW_ERR_INVALID_LINKIFIER   = 3093, /* a linkifier whose pattern or address cannot work, past the cap, or unknown */
     OCW_ERR_CALLS_RESTRICTED    = 3097, /* a call started from a channel whose call policy the starter does not meet */
+    OCW_ERR_FOLDER_LIMIT        = 3098, /* OCW_MAX_FILE_FOLDERS folders, or OCW_MAX_FOLDER_FILES files in one */
+    OCW_ERR_UNKNOWN_FOLDER      = 3099, /* no such folder of yours, or a name blank or over OCW_FOLDER_NAME_MAX */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1703,7 +1714,27 @@ typedef struct { uint64_t channel_id; uint32_t count; } ocw_members;
  * mid-paging cannot make a row repeat or vanish. */
 /* `name` (protocol 66): only files whose name or type contains it, ignoring
  * case; "" for every file. */
-typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; ocw_slice name; } ocw_list_files;
+/* `folder_id` (protocol 81), when not 0: the files in that folder of the
+ * asker's, `channel_id` then ignored. */
+typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; ocw_slice name; uint64_t folder_id; } ocw_list_files;
+
+/* A person's own file folders (REQ-143): at most OCW_MAX_FILE_FOLDERS of at
+ * most OCW_MAX_FOLDER_FILES files each, named in at most OCW_FOLDER_NAME_MAX
+ * bytes. Personal: nobody else sees them. */
+#define OCW_MAX_FILE_FOLDERS  50u
+#define OCW_MAX_FOLDER_FILES  500u
+#define OCW_FOLDER_NAME_MAX   64u
+#define OCW_FOLDER_CREATE 1u   /* name; folder_id ignored; it goes last */
+#define OCW_FOLDER_RENAME 2u   /* folder_id, name */
+#define OCW_FOLDER_DELETE 3u   /* folder_id; its files stay where they were shared */
+#define OCW_FOLDER_MOVE   4u   /* folder_id to place `position` (0 first) */
+typedef struct { uint8_t op; uint64_t folder_id; ocw_slice name; uint16_t position; } ocw_set_file_folder;
+#define OCW_FOLDER_ITEM_REMOVE 0u
+#define OCW_FOLDER_ITEM_ADD    1u
+typedef struct { uint8_t op; uint64_t folder_id; uint64_t attachment_id; } ocw_file_folder_item;
+/* One folder: its id, name, place and how many of its files the person can read now. */
+typedef struct { uint64_t folder_id; ocw_slice name; uint16_t position; uint16_t count; } ocw_file_folder_entry;
+typedef struct { uint16_t n; const ocw_file_folder_entry *entries; } ocw_file_folders;
 typedef struct {
     uint64_t attachment_id, channel_id, message_id, uploader_id;
     uint64_t size, created_at;
@@ -2858,6 +2889,10 @@ ocw_result ocw_encode_list_members(ocw_wbuf *w, uint16_t version, const ocw_list
 ocw_result ocw_encode_member_entry(ocw_wbuf *w, uint16_t version, const ocw_member_entry *m);
 ocw_result ocw_encode_members(ocw_wbuf *w, uint16_t version, const ocw_members *m);
 ocw_result ocw_encode_list_files(ocw_wbuf *w, uint16_t version, const ocw_list_files *m);
+ocw_result ocw_encode_list_file_folders(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_set_file_folder(ocw_wbuf *w, uint16_t version, const ocw_set_file_folder *m);
+ocw_result ocw_encode_file_folder_item(ocw_wbuf *w, uint16_t version, const ocw_file_folder_item *m);
+ocw_result ocw_encode_file_folders(ocw_wbuf *w, uint16_t version, const ocw_file_folders *m);
 ocw_result ocw_encode_file_entry(ocw_wbuf *w, uint16_t version, const ocw_file_entry *m);
 ocw_result ocw_encode_files(ocw_wbuf *w, uint16_t version, const ocw_files *m);
 ocw_result ocw_encode_reactions(ocw_wbuf *w, uint16_t version, const ocw_reactions *m);
@@ -3279,6 +3314,10 @@ ocw_result ocw_decode_list_members(ocw_rbuf *p, ocw_list_members *m);
 ocw_result ocw_decode_member_entry(ocw_rbuf *p, ocw_member_entry *m);
 ocw_result ocw_decode_members(ocw_rbuf *p, ocw_members *m);
 ocw_result ocw_decode_list_files(ocw_rbuf *p, ocw_list_files *m);
+ocw_result ocw_decode_set_file_folder(ocw_rbuf *p, ocw_set_file_folder *m);
+ocw_result ocw_decode_file_folder_item(ocw_rbuf *p, ocw_file_folder_item *m);
+/* At most `cap` entries into `out`, their count in `*n`; a frame with more is malformed. */
+ocw_result ocw_decode_file_folders(ocw_rbuf *p, ocw_file_folder_entry *out, uint16_t cap, uint16_t *n);
 ocw_result ocw_decode_file_entry(ocw_rbuf *p, ocw_file_entry *m);
 ocw_result ocw_decode_files(ocw_rbuf *p, ocw_files *m);
 ocw_result ocw_decode_reactions(ocw_rbuf *p, ocw_reaction_entry *entries, uint16_t cap, uint16_t *out_count, uint64_t *out_message_id);

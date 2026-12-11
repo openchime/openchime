@@ -7,6 +7,7 @@
 #include "ocg/emoji.h"
 #include "ocg/history.h"
 #include "ocg/menu.h"
+#include "ocg/modal.h"
 #include "ocg/ui.h"
 
 static void open_files_menu(int which);
@@ -72,6 +73,84 @@ static int g_n_filerows;
 
 static uint64_t g_hover_filerow;
 
+/* My own file folders (REQ-143): the one open in place of a channel, its rows
+ * in the left column, and the controls about them. */
+static uint64_t  g_file_folder;
+static ocg_rectf g_folder_rows[OCW_MAX_FILE_FOLDERS];
+static uint64_t  g_folder_row_id[OCW_MAX_FILE_FOLDERS];
+static int       g_n_folder_rows;
+static ocg_rectf g_folder_new, g_folder_rename, g_folder_delete;
+static uint32_t  g_folder_seen_seq;
+
+static const oca_file_folder *folder_of(const oca_model *m, uint64_t id) {
+    for (uint16_t i = 0; m && i < m->n_file_folders; i++) if (m->file_folders[i].id == id) return &m->file_folders[i];
+    return NULL;
+}
+
+/* A name asked for, for a new folder or a rename; 1 when one was given. */
+static int folder_name_dialog(ocg_window *hwnd, const char *title, char *out, size_t cap, const char *now) {
+    ocg_text_field f[1] = { { OCG_FF_TEXT, "Name", "Up to 64 characters. Only you see your folders.", "" } };
+    snprintf(f[0].value, sizeof f[0].value, "%s", now ? now : "");
+    if (!ocg_modal_form_dialog(hwnd, title, f, 1)) return 0;
+    snprintf(out, cap, "%s", f[0].value);
+    return out[0] != 0;
+}
+
+static void open_folder(uint64_t id) {
+    g_file_folder = id;
+    g_file_deleted = 0;
+    g_file_chan = 0;
+    g_folder_seen_seq = ocg_ui_model() ? ocg_ui_model()->folders_seq : 0;
+    ocg_ui_filelist_from_view_set(1);
+    if (ocg_ui_client()) oca_client_list_folder_files(ocg_ui_client(), id);
+}
+
+static void open_all_files(void) {
+    g_file_folder = 0;
+    g_file_deleted = 0;
+    g_file_chan = 0;
+    ocg_ui_filelist_from_view_set(1);
+    if (ocg_ui_client()) oca_client_list_files(ocg_ui_client(), 0);
+}
+
+/* "Add to folder": my folders, and a new one. The file is the menu's target. */
+static void open_folder_menu(uint64_t attachment_id, ocg_rectf at) {
+    const oca_model *m = ocg_ui_model();
+    ocg_menu_n_mi_set(0);
+    OCG_MI_SECTION("ADD TO FOLDER");
+    for (uint16_t i = 0; m && i < m->n_file_folders; i++)
+        OCG_MI_ITEM(OCG_FOLDER_CMD_ADD + i, m->file_folders[i].name);
+    OCG_MI_ITEM(OCG_FOLDER_CMD_NEW, "New folder\xE2\x80\xA6");
+    ocg_ui_menu_set(OCG_MENU_SECTION); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(220);
+    ocg_menu_target_set(attachment_id); ocg_menu_target2_set(0);
+    ocg_menu_x_set(at.right - 220 > 0 ? at.right - 220 : at.left);
+    ocg_menu_y_set(at.bottom + 4);
+    ocg_ui_invalidate();
+}
+
+void ocg_files_folder_cmd(ocg_window *hwnd, int cmd) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_ui_client()) return;
+    if (cmd == OCG_FOLDER_CMD_NEW) {
+        char nm[OCW_FOLDER_NAME_MAX + 1];
+        if (folder_name_dialog(hwnd, "New folder", nm, sizeof nm, ""))
+            oca_client_file_folder(ocg_ui_client(), OCW_FOLDER_CREATE, 0, nm, 0);
+        return;
+    }
+    int k = cmd - OCG_FOLDER_CMD_ADD;
+    if (k < 0 || k >= m->n_file_folders) return;
+    oca_client_folder_item(ocg_ui_client(), OCW_FOLDER_ITEM_ADD, m->file_folders[k].id, ocg_menu_target());
+    char said[120];
+    snprintf(said, sizeof said, "Added to %s.", m->file_folders[k].name);
+    ocg_feedback_confirm(said);
+}
+
+void ocg_files_folder_delete(uint64_t folder_id) {
+    if (!folder_id || !ocg_ui_client()) return;
+    oca_client_file_folder(ocg_ui_client(), OCW_FOLDER_DELETE, folder_id, "", 0);
+    if (g_file_folder == folder_id) open_all_files();
+}
+
 void ocg_files_view_sync(void) {
     if (ocg_ui_view() == OCG_VIEW_FILES || !ocg_ui_filelist_from_view()) return;
     ocg_ui_filelist_from_view_set(0);
@@ -96,11 +175,30 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
     if (ocg_draw_in_rect(g_file_scope_btn, (float)x, (float)y)) { open_files_menu(2); return 1; }
     if (ocg_ui_view() == OCG_VIEW_FILES) {
         if (ocg_draw_in_rect(g_file_up_btn, (float)x, (float)y)) { ocg_ui_command(hwnd, 7); return 1; }
+        /* My folders (REQ-143): a new one, one opened, the open one renamed or deleted. */
+        if (ocg_draw_in_rect(g_folder_new, (float)x, (float)y)) { ocg_files_folder_cmd(hwnd, OCG_FOLDER_CMD_NEW); return 1; }
+        for (int i = 0; i < g_n_folder_rows; i++)
+            if (ocg_draw_in_rect(g_folder_rows[i], (float)x, (float)y)) { open_folder(g_folder_row_id[i]); return 1; }
+        const oca_file_folder *of = folder_of(ocg_ui_model(), g_file_folder);
+        if (of && ocg_draw_in_rect(g_folder_rename, (float)x, (float)y)) {
+            char nm[OCW_FOLDER_NAME_MAX + 1];
+            uint64_t id = of->id;
+            if (folder_name_dialog(hwnd, "Rename folder", nm, sizeof nm, of->name))
+                oca_client_file_folder(ocg_ui_client(), OCW_FOLDER_RENAME, id, nm, 0);
+            return 1;
+        }
+        if (of && ocg_draw_in_rect(g_folder_delete, (float)x, (float)y)) {
+            char body[200];
+            snprintf(body, sizeof body, "Delete the folder \u201C%s\u201D? The files in it stay where they were shared.", of->name);
+            ocg_modal_confirm_open(hwnd, OCG_CONF_FOLDER_DELETE, of->id, "Delete folder?", body, "Delete folder");
+            return 1;
+        }
         /* The left column. "All files" and a channel are the same kind of
          * click: both re-ask the daemon, which is why the count and the list
          * can never drift from each other. */
         if (ocg_draw_in_rect(g_fdel_row, (float)x, (float)y)) {
             g_file_deleted = 1;
+            g_file_folder = 0;
             if (ocg_ui_client()) oca_client_list_deleted_files(ocg_ui_client());
             return 1;
         }
@@ -116,8 +214,9 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
             if (ocg_draw_in_rect(g_fchan_rows[i], (float)x, (float)y)) {
                 uint64_t want = (i == 0) ? 0 : g_fchan[i - 1].id;
                 if (g_file_deleted) { g_file_deleted = 0; g_file_chan = want + 1; }   /* asked again below */
-                if (want != g_file_chan) {
+                if (want != g_file_chan || g_file_folder) {
                     g_file_chan = want;
+                    g_file_folder = 0;
                     ocg_ui_filelist_from_view_set(1);
                     if (ocg_ui_client()) oca_client_list_files(ocg_ui_client(), want);
                 }
@@ -128,6 +227,13 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
     for (int i = 0; i < g_n_filerows && fm; i++) {
         if ((size_t)g_filerows[i].ix >= fm->n_files) continue;
         const oca_file_view *f = &fm->files[g_filerows[i].ix];
+        if (ocg_draw_in_rect(g_filerows[i].add, (float)x, (float)y)) {
+            if (g_file_folder && ocg_ui_view() == OCG_VIEW_FILES)       /* in a folder: out of it */
+                oca_client_folder_item(ocg_ui_client(), OCW_FOLDER_ITEM_REMOVE, g_file_folder, f->id);
+            else
+                open_folder_menu(f->id, g_filerows[i].add);
+            return 1;
+        }
         if (ocg_draw_in_rect(g_filerows[i].dl, (float)x, (float)y)) {
             oca_attachment at = { f->id, {0}, {0}, f->size, f->reclaimed, f->media_kind, f->duration_ms, 0, 0, 0,
                                  {0}, {0}, {0} };
@@ -347,7 +453,7 @@ static float draw_file_filters(ocg_gfx *rt, ocg_rectf body, int full) {
  * Files view. `show_channel` adds which channel each file came from — essential
  * across channels, noise inside one. */
 static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
-                           float y, int show_channel) {
+                           float y, int show_channel, int in_view) {
     files_build_order(m);
     g_n_filerows = 0;
     /* Scrolling, through the offset five other panes already share. The
@@ -398,10 +504,27 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
             ocg_draw_meta()->align = ST_ALIGN_CENTER;
             ocg_draw_text(rt, "Download", ocg_draw_meta(), dl, OCG_COL_MUTED);
             ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            /* Into one of my folders, or in a folder, out of it (REQ-143): in the Files view. */
+            ocg_rectf add = ocg_draw_rf(0, 0, 0, 0);
+            if (in_view) {
+                const char *al = g_file_folder ? "Remove" : "Add to folder";
+                float aw = ocg_draw_text_width(al, ocg_draw_meta()) + 24;
+                add = ocg_draw_rf(dl.left - 8 - aw, dl.top, dl.left - 8, dl.bottom);
+                ocg_draw_stroke_round(rt, add, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, al, ocg_draw_meta(), add, OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                char aid[48], an[200];
+                snprintf(aid, sizeof aid, "file.row.%llu.folder", (unsigned long long)f->id);
+                if (g_file_folder) snprintf(an, sizeof an, "Remove %s from this folder", f->filename[0] ? f->filename : "file");
+                else               snprintf(an, sizeof an, "Add %s to a folder", f->filename[0] ? f->filename : "file");
+                ocg_draw_control(aid, an, add);
+            }
             if (g_n_filerows < (int)(sizeof g_filerows / sizeof g_filerows[0])) {
                 g_filerows[g_n_filerows].row = row;
                 g_filerows[g_n_filerows].dl  = dl;
                 g_filerows[g_n_filerows].ix  = (int)i;
+                g_filerows[g_n_filerows].add = add;
                 g_n_filerows++;
             }
             char aid[48], an[200];   /* as a control (REQ-290) */
@@ -452,14 +575,53 @@ void ocg_files_draw_filelist(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         return;
     }
     float y = draw_file_filters(rt, body, 0);
-    draw_file_rows(rt, m, body, y, 0);
+    draw_file_rows(rt, m, body, y, 0, 0);
+}
+
+/* "MY FOLDERS" (REQ-143), under "All files": New folder, then each with its count. */
+static float draw_folder_rows(ocg_gfx *rt, const oca_model *m, float y, float h) {
+    g_n_folder_rows = 0;
+    ocg_draw_text(rt, "MY FOLDERS", ocg_draw_meta(), ocg_draw_rf(OCG_RAIL_W + 16, y, OCG_RAIL_W + OCG_SIDEBAR_W - 40, y + 20),
+              OCG_COL_FAINT);
+    g_folder_new = ocg_draw_rf(OCG_RAIL_W + OCG_SIDEBAR_W - 34, y - 2, OCG_RAIL_W + OCG_SIDEBAR_W - 12, y + 20);
+    if (ocg_draw_in_rect(g_folder_new, ocg_draw_mouse_x(), ocg_draw_mouse_y()))
+        ocg_draw_fill_round(rt, g_folder_new, OCG_R_CONTROL, OCG_COL_HOVER);
+    ocg_draw_lucide(rt, OCP_ICON_PLUS, ocg_draw_rf(g_folder_new.left + 4, g_folder_new.top + 4, g_folder_new.right - 4, g_folder_new.bottom - 4),
+                    OCG_COL_MUTED);
+    ocg_draw_control("files.folder.new", "New folder", g_folder_new);
+    y += 22;
+    for (uint16_t i = 0; i < m->n_file_folders && y < h - 80; i++) {
+        const oca_file_folder *f = &m->file_folders[i];
+        ocg_rectf r = ocg_draw_rf(OCG_RAIL_W + 8, y, OCG_RAIL_W + OCG_SIDEBAR_W - 8, y + 28);
+        int on = g_file_folder == f->id;
+        if (on) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_SELECT);
+        ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(r.left + 10, y + 7, r.left + 24, y + 21), on ? OCG_COL_TEXT : OCG_COL_MUTED);
+        ocg_draw_text(rt, f->name, ocg_draw_ui(), ocg_draw_rf(r.left + 32, y + 3, r.right - 44, y + 25), on ? OCG_COL_TEXT : OCG_COL_MUTED);
+        char cnt[16]; snprintf(cnt, sizeof cnt, "%u", (unsigned)f->count);
+        ocg_draw_meta()->align = ST_ALIGN_RIGHT;
+        ocg_draw_text(rt, cnt, ocg_draw_meta(), ocg_draw_rf(r.right - 40, y + 5, r.right - 10, y + 25), OCG_COL_FAINT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        char aid[48], an[120];
+        snprintf(aid, sizeof aid, "files.folder.%llu", (unsigned long long)f->id);
+        snprintf(an, sizeof an, "%s, %u file%s", f->name, (unsigned)f->count, f->count == 1 ? "" : "s");
+        ocg_draw_control(aid, an, r);
+        g_folder_rows[g_n_folder_rows] = r;
+        g_folder_row_id[g_n_folder_rows++] = f->id;
+        y = r.bottom + 2;
+    }
+    if (!m->n_file_folders) {
+        ocg_draw_text(rt, "Keep files together in folders only you see.", ocg_draw_meta_w(),
+                      ocg_draw_rf(OCG_RAIL_W + 16, y, OCG_RAIL_W + OCG_SIDEBAR_W - 12, y + 40), OCG_COL_FAINT);
+        y += 40;
+    }
+    return y + 8;
 }
 
 void ocg_files_draw_chan_column(ocg_gfx *rt, const oca_model *m, float h,
                              const char *title, const char *all_label, int all_icon,
                              const ocg_gui_chan_count *census, int n_census,
                              uint64_t sel, ocg_rectf *rows, int *n_rows,
-                             const char *empty_hint, const char *foot)
+                             const char *empty_hint, const char *foot, int folders)
 {
     ocg_draw_sidebar_surface(rt, h);
     ocg_draw_text(rt, title, ocg_draw_display(), ocg_draw_rf(OCG_RAIL_W + 16, 0, OCG_RAIL_W + OCG_SIDEBAR_W - 12, OCG_EMOJI_HEADER_H),
@@ -476,6 +638,8 @@ void ocg_files_draw_chan_column(ocg_gfx *rt, const oca_model *m, float h,
         rows[(*n_rows)++] = r;
         y = r.bottom + 8;
     }
+    if (folders) y = draw_folder_rows(rt, m, y, h);
+    else { g_n_folder_rows = 0; g_folder_new = ocg_draw_rf(0, 0, 0, 0); }
     ocg_draw_text(rt, "CHANNELS", ocg_draw_meta(), ocg_draw_rf(OCG_RAIL_W + 16, y, OCG_RAIL_W + OCG_SIDEBAR_W - 12, y + 20),
               OCG_COL_FAINT);
     y += 22;
@@ -513,10 +677,10 @@ void ocg_files_draw_chan_column(ocg_gfx *rt, const oca_model *m, float h,
 void ocg_files_draw_files_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
     files_index(m);
     ocg_files_draw_chan_column(rt, m, h, "Files", "All files", OCP_ICON_FILE,
-                     g_fchan, g_n_fchan, g_file_deleted ? UINT64_MAX : g_file_chan,   /* neither, in Recently deleted */
+                     g_fchan, g_n_fchan, g_file_deleted || g_file_folder ? UINT64_MAX : g_file_chan,   /* neither, in a folder or Recently deleted */
                      g_fchan_rows, &g_n_fchan_rows,
                      "Channels appear here once something is shared in them.",
-                     NULL);   /* the census is exact now, so no caveat to state */
+                     NULL, 1);   /* the census is exact now, so no caveat to state */
     /* Recently deleted (REQ-052), at the foot: files a delete took away,
      * while they can still be posted again. */
     g_fdel_row = ocg_draw_rf(OCG_RAIL_W + 8, h - 40, OCG_RAIL_W + OCG_SIDEBAR_W - 8, h - 10);
@@ -578,8 +742,20 @@ static void draw_deleted(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
 void ocg_files_draw_files_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top, reg.right, reg.top + OCG_EMOJI_HEADER_H), OCG_COL_HEADER);
     char title[96] = "All files";
-    if (g_file_deleted) snprintf(title, sizeof title, "Recently deleted");
-    else if (g_file_chan) {
+    /* An open folder: gone (deleted elsewhere), back to all files; changed, its
+     * files asked for again, since what is in it is what changed. */
+    const oca_file_folder *of = g_file_folder ? folder_of(m, g_file_folder) : NULL;
+    if (g_file_folder && m->folders_seq != g_folder_seen_seq) {
+        g_folder_seen_seq = m->folders_seq;
+        if (!of) open_all_files();
+        else if (ocg_ui_client()) oca_client_list_folder_files(ocg_ui_client(), g_file_folder);
+    }
+    g_folder_rename = g_folder_delete = ocg_draw_rf(0, 0, 0, 0);
+    if (g_file_deleted) {
+        snprintf(title, sizeof title, "Recently deleted");
+    } else if (of) {
+        snprintf(title, sizeof title, "%s", of->name);
+    } else if (g_file_chan) {
         const oca_channel *c = oca_model_channel((oca_model *)m, g_file_chan);
         snprintf(title, sizeof title, "Files in #%s", (c && c->name[0]) ? c->name : "channel");
     }
@@ -591,6 +767,22 @@ void ocg_files_draw_files_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_draw_fill_round(rt, g_file_up_btn, OCG_R_CONTROL, OCG_COL_ACCENT);
     ocg_draw_meta()->align = ST_ALIGN_CENTER;
     ocg_draw_text(rt, "Upload", ocg_draw_meta(), g_file_up_btn, OCG_COL_ON_ACCENT);
+    if (of) {   /* the open folder's own two */
+        const char *lb[2] = { "Rename", "Delete folder" };
+        ocg_rectf *out[2] = { &g_folder_rename, &g_folder_delete };
+        static const char *const aid[2] = { "files.folder.rename", "files.folder.delete" };
+        float x = g_file_up_btn.left - 10;
+        for (int k = 0; k < 2; k++) {
+            float bw = ocg_draw_text_width(lb[k], ocg_draw_meta()) + 28;
+            ocg_rectf b = ocg_draw_rf(x - bw, g_file_up_btn.top, x, g_file_up_btn.bottom);
+            if (ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+            ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_text(rt, lb[k], ocg_draw_meta(), b, k ? OCG_COL_DANGER : OCG_COL_MUTED);
+            ocg_draw_control(aid[k], lb[k], b);
+            *out[k] = b;
+            x = b.left - 8;
+        }
+    }
     ocg_draw_meta()->align = ST_ALIGN_LEFT;
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top + OCG_EMOJI_HEADER_H - 1, reg.right, reg.top + OCG_EMOJI_HEADER_H), OCG_COL_BORDER);
     ocg_rectf body = ocg_draw_rf(reg.left, reg.top + OCG_EMOJI_HEADER_H, reg.right, reg.bottom);
@@ -603,12 +795,13 @@ void ocg_files_draw_files_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     float y = draw_file_filters(rt, body, 1);
     if (m->n_files == 0) {
         ocg_draw_overlay_empty(rt, ocg_draw_rf(body.left, y, body.right, body.bottom),
-                      g_file_chan ? "Nothing shared in this channel yet."
-                                  : "No files shared anywhere you can see yet.");
+                      of ? "Nothing in this folder yet. Add a file to it from its Add to folder button."
+                      : g_file_chan ? "Nothing shared in this channel yet."
+                                    : "No files shared anywhere you can see yet.");
         g_n_forder = 0;
         return;
     }
-    draw_file_rows(rt, m, body, y, !g_file_chan);
+    draw_file_rows(rt, m, body, y, !g_file_chan, 1);
 }
 
 /* This component's state, as the other components reach it. */
@@ -616,7 +809,7 @@ int  ocg_files_file_filter(void) { return g_file_filter; }
 void ocg_files_file_filter_set(int kind) { g_file_filter = kind; }
 void ocg_files_file_scope_set(int scope) { g_file_scope = scope; }
 const ocg_rectf *ocg_files_file_scopes(void) { return g_file_scopes; }
-void ocg_files_file_chan_set(uint64_t cid) { g_file_chan = cid; }
+void ocg_files_file_chan_set(uint64_t cid) { g_file_chan = cid; g_file_folder = 0; }
 int  ocg_files_file_sort(void) { return g_file_sort; }
 void ocg_files_file_sort_set(int sort) { g_file_sort = sort; }
 char *ocg_files_file_q(void) { return g_file_q; }

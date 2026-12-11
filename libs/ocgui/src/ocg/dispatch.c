@@ -482,6 +482,10 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         }
         return;
     }
+    if (cmd >= OCG_FOLDER_CMD_ADD && cmd < OCG_FOLDER_CMD_ADD + (int)OCW_MAX_FILE_FOLDERS) {
+        ocg_files_folder_cmd(hwnd, cmd);       /* a file into one of my folders (REQ-143) */
+        return;
+    }
     switch (cmd) {
     case 88:     /* REQ-310: the header's Summarize menu, from the palette too */
         if (ocg_ui_sel()) {
@@ -557,6 +561,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_dispatch_draft_delete_ask(hwnd, g_dmenu_cid, g_dmenu_root);
         break;
     case 900: case 901: case 902: case 903: case 904: ocg_files_file_filter_set(cmd - 900); break;
+    case OCG_FOLDER_CMD_NEW: ocg_files_folder_cmd(hwnd, cmd); break;
     case 950: case 951: case 952: case 953: case 954: case 955: case 956: case 957:
     case 970: case 971: case 972: case 973: case 974: case 975: case 976: case 977:
         ocg_composer_vm_pick_device(hwnd, cmd < 970, cmd < 970 ? cmd - 950 : cmd - 970);

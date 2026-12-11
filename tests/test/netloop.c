@@ -7262,6 +7262,64 @@ static void test_restore_wire(void) {
     client_close(&a);
 }
 
+/* A person's own file folders over the wire (REQ-143): the list goes to the
+ * connection that asks; a change goes to every connection of theirs; a refusal
+ * to the asker alone, and the connection goes on; a folder's files are listed
+ * as a channel's are. */
+static void test_file_folders_vertical(void) {
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0); CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0); CHECK(do_auth(&b, "alice", "pw-alice", &ub) == 0);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    ocw_file_folder_entry e[OCW_MAX_FILE_FOLDERS]; uint16_t n = 99;
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_file_folders(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_FILE_FOLDERS &&
+          ocw_decode_file_folders(&p, e, OCW_MAX_FILE_FOLDERS, &n) == OCW_OK && n == 0);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_file_folder sf = { OCW_FOLDER_CREATE, 0, ocw_slice_str("Wire folder"), 0 };
+    CHECK(ocw_encode_set_file_folder(&w, OCW_PROTOCOL_VERSION, &sf) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    for (int k = 0; k < 2; k++) {
+        client *t = k ? &b : &a;
+        n = 0;
+        CHECK(read_frame_raw(t, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_FILE_FOLDERS &&
+              ocw_decode_file_folders(&p, e, OCW_MAX_FILE_FOLDERS, &n) == OCW_OK && n == 1 &&
+              e[0].name.len == 11 && !memcmp(e[0].name.ptr, "Wire folder", 11) && e[0].count == 0);
+    }
+    const uint64_t fid = n ? e[0].folder_id : 0;
+
+    /* No such file: refused, to a, and a goes on. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_file_folder_item fi = { OCW_FOLDER_ITEM_ADD, fid, 987654 };
+    CHECK(ocw_encode_file_folder_item(&w, OCW_PROTOCOL_VERSION, &fi) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    uint16_t code = 0;
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_UNKNOWN_ATTACHMENT);
+
+    /* The folder's files: none, and the answer ends as a channel's does. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_list_files lf = { 0, 0, 0, {0}, fid };
+    CHECK(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &lf) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    ocw_files fl;
+    CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_FILES && ocw_decode_files(&p, &fl) == OCW_OK &&
+          fl.count == 0 && fl.more == 0);
+
+    /* Deleted, from b: both are told. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_file_folder del = { OCW_FOLDER_DELETE, fid, ocw_slice_str(""), 0 };
+    CHECK(ocw_encode_set_file_folder(&w, OCW_PROTOCOL_VERSION, &del) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    for (int k = 0; k < 2; k++) {
+        client *t = k ? &b : &a;
+        n = 99;
+        CHECK(read_frame_raw(t, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_FILE_FOLDERS &&
+              ocw_decode_file_folders(&p, e, OCW_MAX_FILE_FOLDERS, &n) == OCW_OK && n == 0);
+    }
+    client_close(&b);
+    client_close(&a);
+}
+
 /* A start overtaken before its row is made (CALLS.md §1): the writer is held,
  * and alice sends a START, then a LEAVE. Released, the start's answer finds it
  * overtaken: nobody is put in that call, its row is ended at once as left, and
@@ -11193,6 +11251,7 @@ int run_netloop_tests(void) {
         test_dm_vertical();
         test_block_vertical();
         test_drafts_vertical();
+        test_file_folders_vertical();
         test_presence_typing();
         test_fanout_limits();
         test_presence_dnd();

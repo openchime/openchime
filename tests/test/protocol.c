@@ -1841,6 +1841,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 78);
     CHECK(OCW_PROTOCOL_VERSION >= 79);
     CHECK(OCW_PROTOCOL_VERSION >= 80);
+    CHECK(OCW_PROTOCOL_VERSION >= 81);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -2979,19 +2980,51 @@ static void test_attachment_frames(void) {
  * caller left off, the terminator says whether more remain. */
 static void test_file_frames(void) {
     {
-        ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report") };
+        ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report"), 9 };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
-        CHECK(out.channel_id == 7 && out.before_ms == 1751200500000ull && out.before_id == 42);
+        CHECK(out.channel_id == 7 && out.before_ms == 1751200500000ull && out.before_id == 42 && out.folder_id == 9);
         CHECK(slice_eq_str(out.name, "Report"));   /* 66: a search by name */
     }
+    {   /* A person's own folders (REQ-143). */
+        ROUNDTRIP(ocw_encode_list_file_folders(&w, OCW_PROTOCOL_VERSION), OCW_MSG_LIST_FILE_FOLDERS, h, p);
+    }
+    {
+        ocw_set_file_folder in = { OCW_FOLDER_MOVE, 5, ocw_slice_str("Contracts"), 3 };
+        ROUNDTRIP(ocw_encode_set_file_folder(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_FILE_FOLDER, h, p);
+        ocw_set_file_folder out;
+        CHECK(ocw_decode_set_file_folder(&p, &out) == OCW_OK && out.op == OCW_FOLDER_MOVE && out.folder_id == 5 &&
+              slice_eq_str(out.name, "Contracts") && out.position == 3);
+    }
+    {
+        ocw_file_folder_item in = { OCW_FOLDER_ITEM_ADD, 5, 77 };
+        ROUNDTRIP(ocw_encode_file_folder_item(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_FOLDER_ITEM, h, p);
+        ocw_file_folder_item out;
+        CHECK(ocw_decode_file_folder_item(&p, &out) == OCW_OK && out.op == OCW_FOLDER_ITEM_ADD && out.folder_id == 5 &&
+              out.attachment_id == 77);
+    }
+    {
+        ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Contracts"), 0, 12 }, { 8, ocw_slice_str("Design"), 1, 0 } };
+        ocw_file_folders in = { 2, e };
+        ROUNDTRIP(ocw_encode_file_folders(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_FOLDERS, h, p);
+        ocw_file_folder_entry out[4]; uint16_t n = 0;
+        CHECK(ocw_decode_file_folders(&p, out, 4, &n) == OCW_OK && n == 2 && out[0].folder_id == 5 && out[0].count == 12 &&
+              slice_eq_str(out[1].name, "Design") && out[1].position == 1);
+    }
+    {   /* More than the cap is refused on both sides. */
+        static ocw_file_folder_entry e[OCW_MAX_FILE_FOLDERS + 1];
+        for (unsigned i = 0; i <= OCW_MAX_FILE_FOLDERS; i++) { e[i].folder_id = i + 1; e[i].name = ocw_slice_str("f"); }
+        ocw_file_folders in = { (uint16_t)(OCW_MAX_FILE_FOLDERS + 1), e };
+        uint8_t big[4096]; ocw_wbuf bw; ocw_wbuf_init(&bw, big, sizeof big);
+        CHECK(ocw_encode_file_folders(&bw, OCW_PROTOCOL_VERSION, &in) == OCW_E_TOO_LARGE);
+    }
     {   /* The first page asks with no cursor. */
-        ocw_list_files in = { 0, 0, 0, {0} };
+        ocw_list_files in = { 0, 0, 0, {0}, 0 };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
-        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0 && out.name.len == 0);
+        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0 && out.name.len == 0 && out.folder_id == 0);
     }
     {
         ocw_file_entry in = { 11, 7, 22, 33, 4096, 1751200500000ull, 1,

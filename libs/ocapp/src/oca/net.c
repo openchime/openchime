@@ -2221,6 +2221,24 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             oca_ev *e = oca_ev_new(OCA_EV_SEARCH_EXCLUDED);
             if (e) { e->ids = ids; e->n_ids = n; oca_queue_push(to_ui, e); }
             else free(ids);
+        } else if (hdr.msg_type == OCW_MSG_FILE_FOLDERS) {
+            static ocw_file_folder_entry fe[OCW_MAX_FILE_FOLDERS];
+            uint16_t n = 0;
+            if (ocw_decode_file_folders(&p, fe, OCW_MAX_FILE_FOLDERS, &n) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_FILE_FOLDERS);
+            if (e) {
+                e->folders = calloc(n ? n : 1, sizeof *e->folders);
+                for (uint16_t i = 0; e->folders && i < n; i++) {
+                    e->folders[i].id = fe[i].folder_id;
+                    snprintf(e->folders[i].name, sizeof e->folders[i].name, "%.*s",
+                             (int)(fe[i].name.len < OCW_FOLDER_NAME_MAX ? fe[i].name.len : OCW_FOLDER_NAME_MAX),
+                             (const char *)fe[i].name.ptr);
+                    e->folders[i].position = fe[i].position;
+                    e->folders[i].count = fe[i].count;
+                }
+                e->n_folders = e->folders ? n : 0;
+                oca_queue_push(to_ui, e);
+            }
         } else if (hdr.msg_type == OCW_MSG_BLOCKS) {
             uint64_t *ids = calloc(OCW_MAX_BLOCKS, sizeof *ids);
             uint16_t n = 0; uint8_t priv = 0;
@@ -4294,6 +4312,10 @@ static int conn_auth(oca_net *n, net_conn *k, int reconnecting,
         ocw_wbuf_init(&lw, lb, sizeof lb);
         if (ocw_encode_list_drafts(&lw, OCW_PROTOCOL_VERSION) == OCW_OK)
             (void)write_all(&k->link, lb, lw.len, &n->stop);
+        /* And my file folders (REQ-143): the Files view's column starts with them. */
+        ocw_wbuf_init(&lw, lb, sizeof lb);
+        if (ocw_encode_list_file_folders(&lw, OCW_PROTOCOL_VERSION) == OCW_OK)
+            (void)write_all(&k->link, lb, lw.len, &n->stop);
         /* And anything waiting to be sent (REQ-224): the pane counts them and
          * a failure needs surfacing whether or not anyone opens it. */
         ocw_wbuf_init(&lw, lb, sizeof lb);
@@ -4741,9 +4763,21 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             if (ocw_encode_list_members(&w, OCW_PROTOCOL_VERSION, &lm) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
+        if (c->type == OCA_CMD_SET_FILE_FOLDER) {
+            uint8_t buf[160]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_file_folder sf = { c->folder_op, c->folder_id, ocw_slice_str(c->body ? c->body : ""), c->folder_position };
+            if (ocw_encode_set_file_folder(&w, OCW_PROTOCOL_VERSION, &sf) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_FILE_FOLDER_ITEM) {
+            uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_file_folder_item fi = { c->folder_op, c->folder_id, c->message_id };
+            if (ocw_encode_file_folder_item(&w, OCW_PROTOCOL_VERSION, &fi) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
         if (c->type == OCA_CMD_LIST_FILES) {
             uint8_t buf[64 + OCW_MAX_FILE_SEARCH]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_list_files lf = { c->channel_id, c->server_time, c->message_id, ocw_slice_str(c->body ? c->body : "") };
+            ocw_list_files lf = { c->channel_id, c->server_time, c->message_id, ocw_slice_str(c->body ? c->body : ""), c->folder_id };
             if (ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &lf) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }

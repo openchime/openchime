@@ -2324,6 +2324,25 @@ static const char MIGRATION_0112[] =
      * and every channel there was; 1 its managers, admins and owners; 2 nobody. */
     "ALTER TABLE channels ADD COLUMN call_policy INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0113[] =
+    /* A person's own file folders (REQ-143): theirs alone, in their order, and
+     * the files in each -- an attachment may be in several. A folder's rows go
+     * with it, and an attachment's with the attachment. */
+    "CREATE TABLE file_folders ("
+    "  id        INTEGER PRIMARY KEY,"
+    "  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+    "  name      TEXT NOT NULL,"
+    "  position  INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX file_folders_user ON file_folders(user_id, position);"
+    "CREATE TABLE file_folder_items ("
+    "  folder_id     INTEGER NOT NULL REFERENCES file_folders(id) ON DELETE CASCADE,"
+    "  attachment_id INTEGER NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,"
+    "  added_at_ms   INTEGER NOT NULL,"
+    "  PRIMARY KEY (folder_id, attachment_id)"
+    ") WITHOUT ROWID;"
+    "CREATE INDEX file_folder_items_attachment ON file_folder_items(attachment_id);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2437,6 +2456,7 @@ const ocd_migration ocd_migrations[] = {
     { 110, MIGRATION_0110 },
     { 111, MIGRATION_0111 },
     { 112, MIGRATION_0112 },
+    { 113, MIGRATION_0113 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

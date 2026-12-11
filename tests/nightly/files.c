@@ -198,7 +198,7 @@ static int preview_of(person *p, uint64_t att, uint8_t rung, uint32_t *wd, uint3
 static int files_of(person *p, uint64_t ch, uint64_t before_ms, uint64_t before_id, ocw_file_entry *e, char (*names)[64], int cap, int *more) {
     static uint8_t buf[64], fr[OCW_MAX_FRAME_SIZE];
     ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_list_files lf = { ch, before_ms, before_id, {0} };
+    ocw_list_files lf = { ch, before_ms, before_id, {0}, 0 };
     synced(p);
     if (ocw_encode_list_files(&w, p->w.version, &lf) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
@@ -1257,6 +1257,80 @@ static void test_files_view_app(void) {
     room_close(&r);
 }
 
+/* file_folders_app:
+ * - A person keeps files in folders of their own, up to 50 of 500 files each, which nobody else sees. (REQ-143)
+ * - The Files view's column has "My folders" above the channels, with New folder: "Keep files together in folders only you see." (Desktop)
+ * - A file's "Add to folder" lists the folders and New folder; in a folder, "Remove" takes it out. (Desktop)
+ * - A folder shows its files as a channel does, with Rename and Delete folder; empty, "Nothing in this folder yet." (Desktop)
+ */
+static void test_file_folders_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    uint64_t pdf = 0, txt = 0;
+    CHECK(upload_bytes(&r.bob, 1, "contract.pdf", "application/pdf", "%PDF-1.4 x", 10, &pdf) == 0 &&
+          post_with(&r.bob, 1, "the contract", &pdf, 1) == 0);
+    ui_daemon_clock(r.f.d, 1000);
+    CHECK(upload_bytes(&r.bob, 1, "notes.txt", "text/plain", "notes", 5, &txt) == 0 &&
+          post_with(&r.bob, 1, "notes", &txt, 1) == 0);
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64];
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "contract.pdf", 40) && ui_shows(c, "MY FOLDERS") &&
+                        ui_shows(c, "Keep files together in folders only you see."));
+        /* A new folder. */
+        CHECK(ui_click_id(c, "files.folder.new") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "New folder"));
+        CHECK(ui_text(c, "Contracts") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        long long fid = 0;
+        for (int k = 0; k < 40 && (fid = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE name='Contracts'")) <= 0; k++) {
+            ui_clock_advance(c, 100); ui_sync(c);
+        }
+        CHECK(fid > 0);
+        snprintf(id, sizeof id, "files.folder.%lld", fid);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0) && !ui_shows(c, "Keep files together in folders only you see."));
+        /* The contract, into it from its row. */
+        char rowid[64];
+        snprintf(rowid, sizeof rowid, "file.row.%llu.folder", (unsigned long long)pdf);
+        CHECK(ui_click_id(c, rowid) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "ADD TO FOLDER") && ui_tree_has(c, "menu.3700", NULL, 0) && ui_tree_has(c, "menu.3799", NULL, 0));
+        CHECK(ui_check(c, "files", "folder_menu", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "menu.3700") == 0 && ui_sync(c) == 0);
+        long long n = -1;
+        for (int k = 0; k < 40 && (n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folder_items")) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(n == 1);
+        /* Opened: the contract alone, its count 1. */
+        char nm[200];
+        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "1 file")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "contract.pdf", 40) && !ui_shows(c, "notes.txt") &&
+                        ui_tree_has(c, "files.folder.rename", NULL, 0) && ui_tree_has(c, "files.folder.delete", NULL, 0));
+        CHECK_SCREEN(c, ui_tree_has(c, rowid, nm, sizeof nm) && strstr(nm, "Remove contract.pdf"));
+        CHECK(ui_check(c, "files", "folder_open", &UI_DEFAULT) == 0);
+        /* Out again: the folder is empty, and says so. */
+        CHECK(ui_click_id(c, rowid) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Nothing in this folder yet.", 40));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folder_items") == 0);
+        /* Renamed, then deleted: back to all files, the files where they were. */
+        CHECK(ui_click_id(c, "files.folder.rename") == 0 && ui_sync(c) == 0);
+        CHECK(ui_text(c, "Signed") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Signed")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Signed"));
+        CHECK(ui_click_id(c, "files.folder.delete") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "The files in it stay where they were shared."));
+        CHECK(ui_click_id(c, "modal.button.delete folder") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "notes.txt", 40) && shows_soon(c, "All files", 40));
+        for (int k = 0; k < 40 && ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM file_folders") == 0);
+    }
+    if (c) CHECK(ui_check(c, "files", "file_folders_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* image_app:
  * - Hovering an image shows Download and a menu: View full size, Save image as, Copy filename. (Desktop)
  * - The image toolbar stays while the pointer is on the image or toolbar. (Desktop)
@@ -1495,5 +1569,6 @@ int run_files_tests(void) {
     FLOW(image_app);
     FLOW(lightbox_app);
     FLOW(recently_deleted_app);
+    FLOW(file_folders_app);
     return failures;
 }

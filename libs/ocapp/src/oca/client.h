@@ -356,6 +356,15 @@ void oca_client_list_files_more(oca_client *c);
  * next page, as list_files_more. */
 void oca_client_search_files(oca_client *c, const char *query);
 void oca_client_search_files_more(oca_client *c);
+
+/* My own file folders (REQ-143). The files in one, listed and paged as a
+ * channel's are (the model's file list, filelist_folder set); a folder made,
+ * renamed, deleted or moved (OCW_FOLDER_*: name for the first two, position
+ * for the last); a file put in one or taken out (OCW_FOLDER_ITEM_*). Every
+ * change brings FILE_FOLDERS, to every connection of mine. */
+void oca_client_list_folder_files(oca_client *c, uint64_t folder_id);
+void oca_client_file_folder(oca_client *c, uint8_t op, uint64_t folder_id, const char *name, uint16_t position);
+void oca_client_folder_item(oca_client *c, uint8_t op, uint64_t folder_id, uint64_t attachment_id);
 void oca_client_close_files(oca_client *c);
 
 void oca_client_list_reactions(oca_client *c, uint64_t channel_id, uint64_t message_id);

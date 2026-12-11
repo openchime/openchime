@@ -731,6 +731,7 @@ typedef struct {
     size_t    n_chanmem_via;
     uint8_t   filelist_open, filelist_loading;
     uint64_t  filelist_channel;      /* 0 = the workspace-wide view */
+    uint64_t  filelist_folder;       /* a folder of mine listed in its place; 0 none (REQ-143) */
     oca_file_view *files;
     size_t    n_files, cap_files;
     /* The daemon stopped at a page boundary and more remain (REQ-143): what a
@@ -1170,6 +1171,12 @@ typedef struct {
     uint8_t      recap_days;
     uint8_t      recap_n;
     uint64_t     recap_ch[OCW_RECAP_MAX];
+
+    /* My own file folders (REQ-143), in order, as the daemon last said; each
+     * change brings them all again. folders_seq counts each arrival. */
+    oca_file_folder file_folders[OCW_MAX_FILE_FOLDERS];
+    uint16_t  n_file_folders;
+    uint32_t  folders_seq;
 } oca_model;
 
 /* The bulk actions (oca_client_admin_bulk). */

@@ -5418,6 +5418,7 @@ static void test_signin_frames(void) {
     }
     CHECK(sc_count(s, OCW_MSG_LIST_CHANNELS) == 1 && sc_count(s, OCW_MSG_LIST_USERS) == 1);
     CHECK(sc_count(s, OCW_MSG_LIST_DRAFTS) == 1 && sc_count(s, OCW_MSG_LIST_SCHEDULED) == 1);
+    CHECK(sc_count(s, OCW_MSG_LIST_FILE_FOLDERS) == 1);      /* my folders (REQ-143), every sign-in */
     {
         /* A cold client has no cursor: the daemon resumes from its read positions. */
         ocw_cursor cur[4]; uint16_t nc = 99;
@@ -6550,6 +6551,55 @@ static void sc_feed_file(stc *s, uint64_t aid, uint64_t created) {
     fe.size = 1; fe.created_at = created;
     fe.filename = ocw_slice_str("page.bin"); fe.mime = ocw_slice_str("application/octet-stream");
     FEED(s, ocw_encode_file_entry, &fe);
+}
+
+/* My file folders (REQ-143): FILE_FOLDERS replaces the model's whole; a
+ * change asked for goes as SET_FILE_FOLDER or FILE_FOLDER_ITEM; a folder's
+ * files are asked for by folder, and its "more" carries the folder too. */
+static void test_file_folder_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_rbuf p;
+    ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Contracts"), 0, 2 }, { 8, ocw_slice_str("Design"), 1, 0 } };
+    ocw_file_folders ff = { 2, e };
+    FEED_STEP(s, ocw_encode_file_folders, &ff);
+    CHECK(m->n_file_folders == 2 && m->file_folders[0].id == 5 && !strcmp(m->file_folders[0].name, "Contracts") &&
+          m->file_folders[0].count == 2 && m->file_folders[1].position == 1);
+    ocw_file_folders one = { 1, &e[1] };
+    FEED_STEP(s, ocw_encode_file_folders, &one);
+    CHECK(m->n_file_folders == 1 && m->file_folders[0].id == 8);
+
+    oca_client_file_folder(s->cl, OCW_FOLDER_RENAME, 8, "Design reviews", 0);
+    sc_step(s);
+    ocw_set_file_folder sf;
+    CHECK(sc_read(s, OCW_MSG_SET_FILE_FOLDER, &p) && ocw_decode_set_file_folder(&p, &sf) == OCW_OK &&
+          sf.op == OCW_FOLDER_RENAME && sf.folder_id == 8 && sf.name.len == 14 && !memcmp(sf.name.ptr, "Design reviews", 14));
+    oca_client_folder_item(s->cl, OCW_FOLDER_ITEM_ADD, 8, 77);
+    sc_step(s);
+    ocw_file_folder_item fi;
+    CHECK(sc_read(s, OCW_MSG_FILE_FOLDER_ITEM, &p) && ocw_decode_file_folder_item(&p, &fi) == OCW_OK &&
+          fi.op == OCW_FOLDER_ITEM_ADD && fi.folder_id == 8 && fi.attachment_id == 77);
+
+    ocw_list_files lf;
+    oca_client_list_folder_files(s->cl, 8);
+    sc_step(s);
+    CHECK(m->filelist_open && m->filelist_folder == 8);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK &&
+          lf.folder_id == 8 && lf.channel_id == 0 && lf.before_ms == 0);
+    sc_feed_file(s, 4, 4000);
+    ocw_files fe = { 0, 1, 1 };
+    FEED_STEP(s, ocw_encode_files, &fe);
+    CHECK(m->n_files == 1 && m->files_more == 1);
+    oca_client_list_files_more(s->cl);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK &&
+          lf.folder_id == 8 && lf.before_ms == 4000 && lf.before_id == 4);
+    /* A channel's list after it is not the folder's. */
+    oca_client_list_files(s->cl, 1);
+    CHECK(m->filelist_folder == 0);
+    sc_stop(s);
 }
 
 /* The files list pages (REQ-143): the first page says there are more, the
@@ -9362,6 +9412,7 @@ int run_client_core_tests(void) {
     test_logout_frames();
     test_upload_frames();
     test_file_paging_frames();
+    test_file_folder_frames();
     test_preview_frames();
     test_video_frames();
     test_may_call();

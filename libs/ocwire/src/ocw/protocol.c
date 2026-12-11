@@ -952,6 +952,42 @@ ocw_result ocw_encode_list_files(ocw_wbuf *w, uint16_t version, const ocw_list_f
     ocw_w_u64(w, m->before_ms);
     ocw_w_u64(w, m->before_id);
     ocw_w_str(w, m->name);
+    ocw_w_u64(w, m->folder_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_list_file_folders(ocw_wbuf *w, uint16_t version) {
+    size_t off = frame_begin(w, version, OCW_MSG_LIST_FILE_FOLDERS);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_set_file_folder(ocw_wbuf *w, uint16_t version, const ocw_set_file_folder *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_FILE_FOLDER);
+    ocw_w_u8(w, m->op);
+    ocw_w_u64(w, m->folder_id);
+    ocw_w_str(w, m->name);
+    ocw_w_u16(w, m->position);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_file_folder_item(ocw_wbuf *w, uint16_t version, const ocw_file_folder_item *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_FILE_FOLDER_ITEM);
+    ocw_w_u8(w, m->op);
+    ocw_w_u64(w, m->folder_id);
+    ocw_w_u64(w, m->attachment_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_file_folders(ocw_wbuf *w, uint16_t version, const ocw_file_folders *m) {
+    if (m->n > OCW_MAX_FILE_FOLDERS) return OCW_E_TOO_LARGE;
+    size_t off = frame_begin(w, version, OCW_MSG_FILE_FOLDERS);
+    ocw_w_u16(w, m->n);
+    for (uint16_t i = 0; i < m->n; i++) {
+        ocw_w_u64(w, m->entries[i].folder_id);
+        ocw_w_str(w, m->entries[i].name);
+        ocw_w_u16(w, m->entries[i].position);
+        ocw_w_u16(w, m->entries[i].count);
+    }
     return frame_end(w, off);
 }
 
@@ -1745,6 +1781,10 @@ const char *ocw_error_text(uint16_t code) {
         return "this workspace already has 512 custom emoji: delete one before adding another";
     case OCW_ERR_CALLS_RESTRICTED:
         return "only some people may start a call from this channel";
+    case OCW_ERR_FOLDER_LIMIT:
+        return "you can have 50 folders, of up to 500 files each";
+    case OCW_ERR_UNKNOWN_FOLDER:
+        return "no such folder, or a folder name that is blank or longer than 64 bytes";
     case OCW_ERR_EMOJI_ALIAS_LIMIT:
         return "that emoji has kept as many old names as it can: add it again under the new name instead";
     case OCW_ERR_EXPORT_UNAVAILABLE:
@@ -4302,6 +4342,35 @@ ocw_result ocw_decode_list_files(ocw_rbuf *p, ocw_list_files *m) {
     m->before_id  = ocw_r_u64(p);
     m->name       = ocw_r_str(p);
     if (m->name.len > OCW_MAX_FILE_SEARCH) return OCW_E_MALFORMED;
+    m->folder_id  = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_set_file_folder(ocw_rbuf *p, ocw_set_file_folder *m) {
+    m->op        = ocw_r_u8(p);
+    m->folder_id = ocw_r_u64(p);
+    m->name      = ocw_r_str(p);
+    m->position  = ocw_r_u16(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_file_folder_item(ocw_rbuf *p, ocw_file_folder_item *m) {
+    m->op            = ocw_r_u8(p);
+    m->folder_id     = ocw_r_u64(p);
+    m->attachment_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_file_folders(ocw_rbuf *p, ocw_file_folder_entry *out, uint16_t cap, uint16_t *n) {
+    uint16_t k = ocw_r_u16(p);
+    if (k > OCW_MAX_FILE_FOLDERS || k > cap) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < k; i++) {
+        out[i].folder_id = ocw_r_u64(p);
+        out[i].name      = ocw_r_str(p);
+        out[i].position  = ocw_r_u16(p);
+        out[i].count     = ocw_r_u16(p);
+    }
+    *n = k;
     return r_done(p);
 }
 

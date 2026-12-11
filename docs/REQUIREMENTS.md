@@ -1330,6 +1330,12 @@ where one exists.
   that were shared with them) — building on the attachment metadata already
   stored (REQ-140, [SCHEMA.md](./details/SCHEMA.md) migration 0009). A channel with thousands of files
   has been browsable past the first page (ARCH-91, [PROTOCOL.md](./details/PROTOCOL.md) `LIST_FILES`).
+  A user has been able to keep files in **folders of their own** — at most 50,
+  of 500 files each, which nobody else sees — and to browse a folder as a
+  channel's files are. A file has been able to be in several folders. Only a
+  file the user can read has gone into one, and a file they can no longer read
+  (they left its conversation, or its message was deleted) has been neither
+  listed nor counted there.
 - **REQ-390.** The daemon has made **previews** of an uploaded JPEG, PNG or WebP,
   once, when its upload finished: an **inline** rung for the timeline and an
   **expanded** rung for the image viewer, each scaled down with its aspect kept

@@ -371,8 +371,73 @@ int ocd_nl_frame_list_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
     j->files_before_id = lf.before_id;
     j->files_name = ocd_nl_slice_dup(lf.name);      /* as of 66 */
     if (!j->files_name) { ocd_job_free(j); return -1; }
+    j->files_folder_id = lf.folder_id;   /* a folder of mine (REQ-143), in place of the channel */
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
+}
+
+/* A person's own file folders (REQ-143): the list, a change to one, a file in
+ * or out. */
+int ocd_nl_frame_file_folders(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen;
+    ocd_job *j = NULL;
+    if (hdr.msg_type == OCW_MSG_LIST_FILE_FOLDERS) {
+        j = ocd_job_new(OCD_JOB_LIST_FILE_FOLDERS, c->conn_id);
+    } else if (hdr.msg_type == OCW_MSG_SET_FILE_FOLDER) {
+        ocw_set_file_folder sf;
+        if (ocw_decode_set_file_folder(&p, &sf) != OCW_OK) return -1;
+        j = ocd_job_new(OCD_JOB_SET_FILE_FOLDER, c->conn_id);
+        if (!j) return -1;
+        j->fld_op = sf.op; j->fld_id = sf.folder_id; j->fld_position = sf.position;
+        /* One over the cap is kept, so the writer refuses it rather than this cutting it to fit. */
+        size_t nl = sf.name.len < OCW_FOLDER_NAME_MAX + 1 ? sf.name.len : OCW_FOLDER_NAME_MAX + 1;
+        j->fld_name = strndup((const char *)sf.name.ptr, nl);
+        if (sf.name.len && memchr(sf.name.ptr, 0, nl)) { free(j->fld_name); j->fld_name = strdup(""); }
+    } else {
+        ocw_file_folder_item fi;
+        if (ocw_decode_file_folder_item(&p, &fi) != OCW_OK) return -1;
+        j = ocd_job_new(OCD_JOB_FILE_FOLDER_ITEM, c->conn_id);
+        if (!j) return -1;
+        j->fld_op = fi.op; j->fld_id = fi.folder_id; j->attachment_id = fi.attachment_id;
+    }
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_file_folders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (r->type == OCD_RES_FOLDER_ERR) {
+        conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+        if (!c) return;
+        ocw_error e = { r->err_code, 0, { NULL, 0 }, ocw_slice_str("file folder refused") };
+        if (ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+        return;
+    }
+    ocw_file_folder_entry e[OCW_MAX_FILE_FOLDERS];
+    uint16_t n = 0;
+    for (size_t i = 0; i < r->n_folders && n < OCW_MAX_FILE_FOLDERS; i++, n++) {
+        e[n].folder_id = r->folders[i].id;
+        e[n].name = ocw_slice_str(r->folders[i].name ? r->folders[i].name : "");
+        e[n].position = r->folders[i].position;
+        e[n].count = r->folders[i].count;
+    }
+    ocw_file_folders ff = { n, e };
+    if (ocw_encode_file_folders(&w, OCW_PROTOCOL_VERSION, &ff) != OCW_OK) return;
+    if (!r->fld_push) {   /* the list, to the connection that asked */
+        conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+        if (c) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+        return;
+    }
+    /* A change: every connection of theirs, the asker's among them. */
+    for (conn *t = ocd_nl_user_head(r->user_id), *next; t; t = next) {
+        next = t->u_next;
+        ocd_nl_send_bytes(ep, conns, t->fd, ocd_nl_enc, w.len);
+    }
 }
 
 int ocd_nl_frame_list_file_channels(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,

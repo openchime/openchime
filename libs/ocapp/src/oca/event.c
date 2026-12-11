@@ -21,6 +21,7 @@ void oca_ev_free(oca_ev *e) {
     free(e->poll);
     oca_todo_view_free(e->todo);
     free(e->ids);
+    free(e->folders);
     free(e->der);
     free(e->srvalert);
     free(e->usage);

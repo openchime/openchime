@@ -2953,6 +2953,10 @@ Each behaviour is marked with where it applies:
 - Files list up to 200 a page, with uploader, size, type, video length, and reclaimed files marked. *(All clients)* — `files/files_list`
 - File counts per channel, up to 128 channels. *(All clients)* — `files/files_list`
 - "Load more" fetches more files; "Loading…" while it comes. *(Desktop)* — `files/files_view_app`
+- A person keeps files in folders of their own, up to 50 of 500 files each, which nobody else sees. *(Server)* — `files/file_folders_app`
+- The Files view's column has "My folders" above the channels, with New folder: "Keep files together in folders only you see." *(Desktop)* — `files/file_folders_app`
+- A file's "Add to folder" lists the folders and New folder; in a folder, "Remove" takes it out. *(Desktop)* — `files/file_folders_app`
+- A folder shows its files as a channel does, with Rename and Delete folder; empty, "Nothing in this folder yet." *(Desktop)* — `files/file_folders_app`
 - The left column picks all files or a channel. *(Desktop)* — `files/files_view_app`
 - Each row has Download; clicking it jumps to the message it was shared in. *(Desktop)* — `files/files_view_app`
 - Menus filter by type (All, Images, Video, Documents, Other), sort (Recently shared, Name, Largest), and who shared it. *(Desktop)* — `files/files_view_app`

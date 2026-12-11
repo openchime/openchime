@@ -14162,6 +14162,198 @@ static void test_audio_clip_media(void) {
     cleanup_db(path);
 }
 
+/* A person's own file folders (REQ-143): made, renamed, moved and deleted by
+ * their owner alone; a file they can read put in and taken out, once each, in
+ * as many folders as they like; listed and counted only while they can read
+ * it; and at most 50 folders of 500 files. */
+static ocd_dbres *folder_set(ocd_dbwriter *w, uint64_t uid, uint8_t op, uint64_t id, const char *name, uint16_t pos) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_FILE_FOLDER, 131);
+    j->user_id = uid; j->fld_op = op; j->fld_id = id; j->fld_position = pos;
+    j->fld_name = strdup(name ? name : "");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static ocd_dbres *folder_item(ocd_dbwriter *w, uint64_t uid, uint8_t op, uint64_t id, uint64_t aid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_FILE_FOLDER_ITEM, 131);
+    j->user_id = uid; j->fld_op = op; j->fld_id = id; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static ocd_dbres *folder_list(ocd_dbwriter *w, uint64_t uid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILE_FOLDERS, 132);
+    j->user_id = uid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static ocd_dbres *folder_files(ocd_dbwriter *w, uint64_t uid, uint64_t folder) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILES, 241);
+    j->user_id = uid; j->files_folder_id = folder;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+/* The count of folder `id` in a folders answer; -1 when it is not there. */
+static int folder_count(const ocd_dbres *r, uint64_t id) {
+    for (size_t i = 0; r && i < r->n_folders; i++) if (r->folders[i].id == id) return r->folders[i].count;
+    return -1;
+}
+/* A file `aid` shared by `user` in `channel`, on a message of its own. */
+static void folder_file(ocd_dbwriter *w, const char *path, uint64_t user, uint64_t channel, uint64_t aid) {
+    snip_row(path, aid, user, channel, "application/pdf", 10, 1);
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 68);
+    j->user_id = user; j->channel_id = channel;
+    memset(j->idem, (int)(aid & 0xFF), OCD_IDEM_LEN);
+    ocd_job_set_body(j, "here", 4);
+    j->attach_ids[0] = aid; j->n_attach = 1;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+}
+
+static void test_file_folders(void) {
+    const char *path = tdb("file_folders.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "ff-ann", "pw", OCW_ROLE_MEMBER), ben = reg(w, "ff-ben", "pw", OCW_ROLE_MEMBER);
+    CHECK(ann && ben);
+    ocd_dbres *r = create_channel(w, ann, "ff-team", 1);
+    uint64_t team = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, ann, "ff-secret", 0);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(team && secret);
+    folder_file(w, path, ann, team, 9001);
+    folder_file(w, path, ann, team, 9002);
+    folder_file(w, path, ann, secret, 9003);
+
+    /* None to start; one made, told to all of hers. */
+    r = folder_list(w, ann);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->n_folders == 0 && !r->fld_push);
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "Contracts", 0);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->fld_push && r->user_id == ann && r->n_folders == 1 &&
+          !strcmp(r->folders[0].name, "Contracts") && r->folders[0].count == 0);
+    uint64_t contracts = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    /* A blank name, and one over 64 bytes, are refused. */
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "   ", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    char longn[OCW_FOLDER_NAME_MAX + 2];
+    memset(longn, 'n', sizeof longn - 1); longn[sizeof longn - 1] = 0;
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, longn, 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+
+    /* Two files in, the first twice: counted once. */
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, contracts, 9001);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->fld_push && folder_count(r, contracts) == 1);
+    ocd_dbres_free(r);
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, contracts, 9001);
+    CHECK(folder_count(r, contracts) == 1);
+    ocd_dbres_free(r);
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, contracts, 9003);
+    CHECK(folder_count(r, contracts) == 2);
+    ocd_dbres_free(r);
+    r = folder_files(w, ann, contracts);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 2);
+    ocd_dbres_free(r);
+
+    /* Not ben's: he cannot change it, put a file in it or list it. */
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, contracts, 9002);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    r = folder_set(w, ben, OCW_FOLDER_RENAME, contracts, "Mine", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, contracts);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_FOLDER);
+    ocd_dbres_free(r);
+    /* His own folder takes only what he can read: not a private channel's he is not in. */
+    r = folder_set(w, ben, OCW_FOLDER_CREATE, 0, "Reading", 0);
+    uint64_t reading = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, team));
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, reading, 9003);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, reading, 9001);       /* the same file, in his folder too */
+    CHECK(folder_count(r, reading) == 1);
+    ocd_dbres_free(r);
+    /* His list is his alone. */
+    r = folder_list(w, ben);
+    CHECK(r && r->n_folders == 1 && r->folders[0].id == reading);
+    ocd_dbres_free(r);
+
+    /* Ben leaves the channel: the file is neither listed nor counted; back, it is. */
+    ocd_dbres_free(chan_ref(w, OCD_JOB_LEAVE_CHANNEL, ben, team));
+    r = folder_list(w, ben);
+    CHECK(folder_count(r, reading) == 0);
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, reading);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 0);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, team));
+    r = folder_list(w, ben);
+    CHECK(folder_count(r, reading) == 1);
+    ocd_dbres_free(r);
+
+    /* Taken out. */
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_REMOVE, contracts, 9003);
+    CHECK(folder_count(r, contracts) == 1);
+    ocd_dbres_free(r);
+
+    /* A second folder, moved first, renamed; the first deleted, its file still shared. */
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "Design", 0);
+    uint64_t design = r && r->n_folders == 2 ? r->folders[1].id : 0;
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_MOVE, design, "", 0);
+    CHECK(r && r->n_folders == 2 && r->folders[0].id == design && r->folders[0].position == 0 &&
+          r->folders[1].id == contracts && r->folders[1].position == 1);
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_RENAME, design, "Design reviews", 0);
+    CHECK(r && r->n_folders == 2 && !strcmp(r->folders[0].name, "Design reviews"));
+    ocd_dbres_free(r);
+    r = folder_set(w, ann, OCW_FOLDER_DELETE, contracts, "", 0);
+    CHECK(r && r->n_folders == 1 && r->folders[0].id == design && r->folders[0].position == 0);
+    ocd_dbres_free(r);
+    r = list_files(w, ann, team);
+    CHECK(r && r->n_flist == 2);
+    ocd_dbres_free(r);
+
+    /* At most 50 folders. */
+    for (int i = 0; i < 49; i++) {
+        char nm[16]; snprintf(nm, sizeof nm, "f%d", i);
+        ocd_dbres_free(folder_set(w, ann, OCW_FOLDER_CREATE, 0, nm, 0));
+    }
+    r = folder_set(w, ann, OCW_FOLDER_CREATE, 0, "one too many", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FOLDER_LIMIT);
+    ocd_dbres_free(r);
+    /* And 500 files in one. */
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        sqlite3_busy_timeout(raw, 5000);
+        char sql[600];
+        snprintf(sql, sizeof sql,
+                 "WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM k WHERE n<%u) "
+                 "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, filename, mime, size, created_at_ms) "
+                 "SELECT 20000+n, %llu, NULL, %llu, printf('%%016x', 20000+n), 'f', 'text/plain', 1, 1 FROM k;"
+                 "INSERT INTO file_folder_items(folder_id, attachment_id, added_at_ms) SELECT %llu, id, 1 FROM attachments WHERE id>20000;",
+                 OCW_MAX_FOLDER_FILES, (unsigned long long)team, (unsigned long long)ann, (unsigned long long)design);
+        CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    r = folder_item(w, ann, OCW_FOLDER_ITEM_ADD, design, 9002);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FOLDER_LIMIT);
+    ocd_dbres_free(r);
+
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_snippets(void) {
     const char *path = tdb("snippets.db");
     cleanup_db(path);
@@ -16763,6 +16955,7 @@ int run_dbwriter_tests(void) {
     test_saved_done();
     test_todo_items();
     test_snippets();
+    test_file_folders();
     test_audio_clip_media();
     test_custom_emoji();
     test_emoji_rename();

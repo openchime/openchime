@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 80** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 81** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 81 appended `folder_id` to `LIST_FILES` and added `LIST_FILE_FOLDERS`,
+> `SET_FILE_FOLDER`, `FILE_FOLDER_ITEM` and `FILE_FOLDERS`, a person's own file
+> folders, with the errors `FOLDER_LIMIT` and `UNKNOWN_FOLDER` (REQ-143). Version
 > 80 appended `call_policy` to `CHANNEL_INFO` and to each `CHANNEL_LIST` entry,
 > added `UPDATE_CHANNEL` ops 9 to 11 and the error `CALLS_RESTRICTED` (REQ-301). Version
 > 79 added `RECAP_SET` and `RECAP`, a person's daily recap (REQ-310, §5.16m). Version
@@ -1425,7 +1428,7 @@ discover who is in a private channel you were never invited to
 (`NOT_A_MEMBER`). `LIST_FILES` and `LIST_PINS` follow the same rule.
 
 **`LIST_FILES` (client → server), msg_type `0x003D`**
-`{ channel_id: u64, before_ms: u64, before_id: u64, name: str }` streams
+`{ channel_id: u64, before_ms: u64, before_id: u64, name: str, folder_id: u64 }` streams
 **`FILE_ENTRY` (`0x003E`)** newest-first, then **`FILES` (`0x003F`)**
 `{ channel_id, count: u32, more: u8 }`.
 
@@ -1464,6 +1467,36 @@ workspace-wide files view free rather than a second op.
 
 Pending uploads (`message_id` NULL, §5.14) are **excluded**: an upload that never
 reached a message was never shared with anyone.
+
+**`folder_id`** (since version 81), when not `0`, lists the files in that folder
+of the asker's in place of a channel's (`channel_id` is then ignored), paged the
+same way and filtered as the workspace-wide form is: only files on a message, in
+a conversation the asker is in, not withheld from them. A folder that is not
+theirs is refused with the non-fatal `UNKNOWN_FOLDER`.
+
+**A person's own file folders** (REQ-143, since version 81). Personal: nobody
+else sees them. At most 50 folders (`OCW_MAX_FILE_FOLDERS`) of 500 files
+(`OCW_MAX_FOLDER_FILES`), each named in 1 to 64 bytes (`OCW_FOLDER_NAME_MAX`),
+not blank and without control characters.
+
+- **`LIST_FILE_FOLDERS` (C → S), `0x0182`** `{}`: answered with
+  `FILE_FOLDERS`, to the asker. A client asks at sign-in, as for drafts.
+- **`SET_FILE_FOLDER` (C → S), `0x0183`** `{ op: u8, folder_id: u64, name:
+  str, position: u16 }`. `op` `1` create (`name`; it goes last), `2` rename
+  (`folder_id`, `name`), `3` delete (`folder_id`; its files stay where they
+  were shared), `4` move (`folder_id` to `position`, `0` first; the rest keep
+  their order).
+- **`FILE_FOLDER_ITEM` (C → S), `0x0184`** `{ op: u8, folder_id: u64,
+  attachment_id: u64 }`. `op` `1` puts a file the person can read in the
+  folder (again is a no-op), `0` takes it out.
+- **`FILE_FOLDERS` (S → C), `0x0185`** `{ n: u16, n × { folder_id: u64,
+  name: str, position: u16, count: u16 } }`: all the person's folders, in
+  order; `count` is of the files in each they can read now. After any change,
+  to every connection of theirs, the asker's among them.
+
+Refusals are non-fatal `ERROR`s to the asker: `FOLDER_LIMIT` (a cap reached),
+`UNKNOWN_FOLDER` (no such folder of theirs, or a bad name) and
+`UNKNOWN_ATTACHMENT` (a file they cannot read).
 
 Both lists are refreshed on open and never cached — a client holds nothing on
 disk (ARCH-88), and both change from other clients.
@@ -4461,6 +4494,8 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3095` | `INVALID_BOOKMARK` | channel | no | A bookmark's title or address out of bounds or not a link, a 33rd, or one not there (§5.7b). |
 | `3096` | `POSTING_RESTRICTED` | messaging | no | A post where only the channel's managers and admins may post (§5.7a). |
 | `3097` | `CALLS_RESTRICTED` | calls | no | A `CALL_START` from a channel whose call policy the starter does not meet (REQ-301). |
+| `3098` | `FOLDER_LIMIT` | files | no | A 51st file folder, or a 501st file in one (REQ-143). |
+| `3099` | `UNKNOWN_FOLDER` | files | no | No such file folder of the asker's, or a folder name blank or over 64 bytes (REQ-143). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -4530,7 +4565,7 @@ message type takes a value this table does not hold.
 | `0x003A` | `LIST_MEMBERS` | C → S | (REQ-031), a channel's members |
 | `0x003B` | `MEMBER_ENTRY` | S → C | one channel member (streamed) |
 | `0x003C` | `MEMBERS` | S → C | terminator of a LIST_MEMBERS response |
-| `0x003D` | `LIST_FILES` | C → S | (REQ-143), files in a channel (0 = everywhere) |
+| `0x003D` | `LIST_FILES` | C → S | (REQ-143), files in a channel (0 = everywhere), or in a folder of mine |
 | `0x003E` | `FILE_ENTRY` | S → C | one shared file (streamed) |
 | `0x003F` | `FILES` | S → C | terminator of a LIST_FILES response, saying whether more remain |
 | `0x0040` | `LIST_USERS` | C → S | tenant user enumeration |
@@ -4872,6 +4907,10 @@ none), and to everyone on a change.
 | `0x017F` | `TODOS` | S → C | the end of my to-dos, and their number |
 | `0x0180` | `RECAP_SET` | C → S | a person's daily recap, whole (§5.16m) |
 | `0x0181` | `RECAP` | S → C | the same, as kept (§5.16m) |
+| `0x0182` | `LIST_FILE_FOLDERS` | C → S | (REQ-143), my file folders |
+| `0x0183` | `SET_FILE_FOLDER` | C → S | (REQ-143), make, rename, delete or move one |
+| `0x0184` | `FILE_FOLDER_ITEM` | C → S | (REQ-143), a file put in a folder or taken out |
+| `0x0185` | `FILE_FOLDERS` | S → C | (REQ-143), all my folders, to every connection of mine |
 
 ## 10. Connection state machine
 

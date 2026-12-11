@@ -528,7 +528,13 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * RECAP_GET: answered OCD_RES_RECAP to conn_id. RECAP_DUE, on the
         * scheduled tick: queues the recaps due as summary requests; answered
         * OCD_RES_RECAP_QUEUED. */
-       OCD_JOB_RECAP_SET = 305, OCD_JOB_RECAP_GET = 306, OCD_JOB_RECAP_DUE = 307 };
+       OCD_JOB_RECAP_SET = 305, OCD_JOB_RECAP_GET = 306, OCD_JOB_RECAP_DUE = 307,
+       /* A person's own file folders (REQ-143). LIST: theirs, answered
+        * OCD_RES_FILE_FOLDERS to the asker; read. SET: fld_op (OCW_FOLDER_*) on
+        * fld_id with fld_name and fld_position; ITEM: fld_op (OCW_FOLDER_ITEM_*)
+        * of attachment_id in fld_id; both write, answered OCD_RES_FILE_FOLDERS
+        * with fld_push for all the person's connections, or OCD_RES_FOLDER_ERR. */
+       OCD_JOB_LIST_FILE_FOLDERS = 308, OCD_JOB_SET_FILE_FOLDER = 309, OCD_JOB_FILE_FOLDER_ITEM = 310 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -1048,6 +1054,14 @@ typedef struct ocd_job {
     char          *files_name;
     uint8_t        conv_close;   /* SET_CLOSED: 1 closes, 0 opens */
     uint8_t        dmc_agree;   /* DMCONV_ANSWER: 1 agrees, 0 declines */
+
+    /* File folders (OCD_JOB_*_FILE_FOLDER*). fld_name heap. LIST_FILES:
+     * files_folder_id, a folder of the asker's, in place of the channel. */
+    uint8_t        fld_op;
+    uint16_t       fld_position;
+    uint64_t       fld_id;
+    char          *fld_name;
+    uint64_t       files_folder_id;
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
@@ -1307,7 +1321,9 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_TODO_ITEM = 186,
        /* The daily recap: `recap` for user_id (to every connection of theirs when
         * recap_all, else to conn_id); RECAP_QUEUED: `recap_queued` requests made. */
-       OCD_RES_RECAP = 187, OCD_RES_RECAP_QUEUED = 188 };
+       OCD_RES_RECAP = 187, OCD_RES_RECAP_QUEUED = 188,
+       /* A person's file folders (folders), and a refusal (err_code). */
+       OCD_RES_FILE_FOLDERS = 189, OCD_RES_FOLDER_ERR = 190 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2241,6 +2257,12 @@ typedef struct ocd_dbres {
                             dmc, *dmc_pending;
     size_t                  n_dmc_pending;
     uint8_t                 dmc_converted;
+
+    /* OCD_RES_FILE_FOLDERS: the person's folders, in order; names heap.
+     * fld_push: a change, for every connection of user_id's, not the asker's alone. */
+    struct ocd_folder_row { uint64_t id; char *name; uint16_t position, count; } *folders;
+    size_t                  n_folders;
+    uint8_t                 fld_push;
 } ocd_dbres;
 
 typedef struct ocd_dbwriter ocd_dbwriter;

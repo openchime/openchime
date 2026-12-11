@@ -794,6 +794,12 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_LIST_FILE_FOLDERS || hdr.msg_type == OCW_MSG_SET_FILE_FOLDER ||
+            hdr.msg_type == OCW_MSG_FILE_FOLDER_ITEM) {
+            int rc = ocd_nl_frame_file_folders(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SEND_REPLY) {
             int rc = ocd_nl_frame_send_reply(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1573,6 +1579,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_FILE_LIST:
         ocd_nl_result_file_list(ep, conns, dbw, r);
+        break;
+    case OCD_RES_FILE_FOLDERS:
+    case OCD_RES_FOLDER_ERR:
+        ocd_nl_result_file_folders(ep, conns, dbw, r);
         break;
     case OCD_RES_CHANNEL_DESCRIPTION:
         ocd_nl_result_channel_description(ep, conns, dbw, r);

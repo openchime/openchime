@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 112);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy */
+    CHECK(ocd_schema_version(db) == 113);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -540,6 +540,31 @@ static void test_call_policy_0112(void) {
     sqlite3_close(db);
 }
 
+/* File folders (0113), from 0112: the two tables are made; a folder's files
+ * go with it, and with their attachment. */
+static void test_file_folders_0113(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 112, &err) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 113, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 113);
+    CHECK(sqlite3_exec(db,
+        "PRAGMA foreign_keys=ON;"
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO attachments(id,channel_id,uploader_id,storage_key,filename,mime,size,created_at_ms) VALUES(3,7,1,'k3','a','text/plain',1,1);"
+        "INSERT INTO attachments(id,channel_id,uploader_id,storage_key,filename,mime,size,created_at_ms) VALUES(4,7,1,'k4','b','text/plain',1,1);"
+        "INSERT INTO file_folders(id,user_id,name,position) VALUES(10,1,'Contracts',0);"
+        "INSERT INTO file_folders(id,user_id,name,position) VALUES(11,1,'Design',1);"
+        "INSERT INTO file_folder_items(folder_id,attachment_id,added_at_ms) VALUES(10,3,1),(10,4,1),(11,3,1);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "DELETE FROM file_folders WHERE id=10;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM file_folder_items;") == 1);
+    CHECK(sqlite3_exec(db, "DELETE FROM attachments WHERE id=3;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM file_folder_items;") == 0);
+    sqlite3_close(db);
+}
+
 static void test_timed_mute_0093(void) {
     sqlite3 *db = open_mem();
     char *err = NULL;
@@ -927,6 +952,7 @@ int run_migrate_tests(void) {
     test_file_summaries_0110();
     test_recap_0111();
     test_call_policy_0112();
+    test_file_folders_0113();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

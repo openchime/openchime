@@ -235,6 +235,14 @@ typedef struct {
     uint16_t cap;                /* entries in `tasks` */
     oca_todo_task_view *tasks;
 } oca_todo_view;
+
+/* One of a person's own file folders (REQ-143), as FILE_FOLDERS says it. */
+typedef struct {
+    uint64_t id;
+    char     name[OCW_FOLDER_NAME_MAX + 1];
+    uint16_t position;
+    uint16_t count;        /* the files in it they can read now */
+} oca_file_folder;
 void oca_todo_view_free(oca_todo_view *t);
 
 /* net thread -> UI thread */
@@ -273,6 +281,7 @@ enum {
     OCA_EV_MUTED_USERS,     /* a MUTED_USERS frame: everyone I have muted, in `ids`/`n_ids` */
     OCA_EV_SEARCH_EXCLUDED, /* a SEARCH_EXCLUDED frame: what I leave out of search, in `ids`/`n_ids` */
     OCA_EV_BLOCKS,          /* a BLOCKS frame: whom I block (`ids`/`n_ids`), my DM privacy in `status` */
+    OCA_EV_FILE_FOLDERS,    /* a FILE_FOLDERS frame: all my folders, in `folders`/`n_folders` (REQ-143) */
     OCA_EV_BLOCK_LIST,      /* a BLOCK_LIST: per block, blocker, blocked and since, three to an entry in `ids` */
     OCA_EV_THREAD_SUMMARY,  /* one aggregated thread (REQ-062): a list entry AND the push */
     OCA_EV_THREADS_END,     /* the thread list's terminator */
@@ -678,6 +687,8 @@ typedef struct {
     uint16_t n_groups;
     uint64_t *ids;        /* heap; CHANNEL_VIA_GROUP */
     size_t    n_ids;
+    oca_file_folder *folders;   /* heap; FILE_FOLDERS */
+    uint16_t  n_folders;
     uint8_t  user_system; /* USER: the workspace's own sender (OCW_USER_SYSTEM), not a person */
     uint8_t  user_agent;  /* USER: an agent (OCW_USER_AGENT), not a person */
     uint8_t  msg_kind;    /* MESSAGE: OCW_MSG_KIND_* (a call event, REQ-304) */
@@ -846,6 +857,8 @@ enum {
     OCA_CMD_REVOKE_SESSION,       /* sign one of your sessions out: message_id = its id */
     OCA_CMD_SET_NOTIFY_DEFAULT,   /* REQ-134: op = level */
     OCA_CMD_SET_AVATAR,           /* message_id = attachment id, 0 clears */
+    OCA_CMD_SET_FILE_FOLDER,      /* REQ-143: folder_op on folder_id, name in body, folder_position */
+    OCA_CMD_FILE_FOLDER_ITEM,     /* REQ-143: folder_op, folder_id, the file in message_id */
     OCA_CMD_OPEN_GROUP_DM,        /* REQ-056: gids[0..n_gids) */
     OCA_CMD_ADD_EMOJI,            /* REQ-072: body = name, message_id = attachment */
     OCA_CMD_DELETE_EMOJI,         /* REQ-072: body = name */
@@ -1087,6 +1100,13 @@ typedef struct {
     uint64_t recap_ch[OCW_RECAP_MAX];
     uint8_t  recap_n, recap_days;
     uint16_t recap_time;
+
+    /* LIST_FILES: a folder of mine in place of the channel (REQ-143). SET_FILE_FOLDER,
+     * FILE_FOLDER_ITEM: the op, the folder, the place; the name in `body`, the
+     * file in `message_id`. */
+    uint64_t folder_id;
+    uint8_t  folder_op;
+    uint16_t folder_position;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

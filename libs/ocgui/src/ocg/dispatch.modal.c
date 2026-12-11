@@ -62,6 +62,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     switch (ocg_modal_confirm_act()) {
     case OCG_CONF_WEBHOOK_DELETE: oca_client_delete_webhook(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_CALL_START: ocg_calls_call_start_confirmed(hwnd, ocg_modal_confirm_id()); break;
+    case OCG_CONF_FOLDER_DELETE: ocg_files_folder_delete(ocg_modal_confirm_id()); break;
     case OCG_CONF_CALL_END: {
         const oca_model *cm = ocg_ui_model();
         if (cm && ocg_ui_call_here(cm) && cm->call.call_id == ocg_modal_confirm_id()) oca_client_call_end(ocg_ui_client(), ocg_modal_confirm_id());
@@ -499,7 +500,9 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
                      * leaves you on it, as a confirmation there does. */
                     ocg_ui_view() == OCG_VIEW_ADMIN ||
                     /* And a to-do's, from To-do (REQ-231): about that list. */
-                    ocg_ui_view() == OCG_VIEW_LATER;
+                    ocg_ui_view() == OCG_VIEW_LATER ||
+                    /* And a folder's, from Files (REQ-143): about the files there. */
+                    ocg_ui_view() == OCG_VIEW_FILES;
     int prev_view = ocg_ui_view();
     /* A modal covers the window; it is not about the profile beside it. Edit
      * profile is opened FROM your own card, and saving it should leave that card

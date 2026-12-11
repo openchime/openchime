@@ -909,11 +909,41 @@ void oca_client_list_files_more(oca_client *c) {
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
     if (!cmd) return;
     cmd->channel_id = m->filelist_channel;
+    cmd->folder_id = m->filelist_folder;
     cmd->server_time = last->created_at;
     cmd->message_id = last->id;
     m->filelist_loading = 1;           /* the entries append; the list stays */
     oca_model_files_asked(m, 0, m->filelist_channel);
     oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_list_folder_files(oca_client *c, uint64_t folder_id) {
+    if (!c || !folder_id) return;
+    oca_model_filelist_begin(&c->model, 0);
+    c->model.filelist_folder = folder_id;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
+    if (!cmd) return;
+    cmd->folder_id = folder_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+static void folder_cmd(oca_client *c, int type, uint8_t op, uint64_t folder_id, const char *name,
+                       uint16_t position, uint64_t attachment_id) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(type);
+    if (!cmd) return;
+    cmd->folder_op = op; cmd->folder_id = folder_id; cmd->folder_position = position;
+    cmd->message_id = attachment_id;
+    if (name) cmd->body = strdup(name);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_file_folder(oca_client *c, uint8_t op, uint64_t folder_id, const char *name, uint16_t position) {
+    folder_cmd(c, OCA_CMD_SET_FILE_FOLDER, op, folder_id, name, position, 0);
+}
+
+void oca_client_folder_item(oca_client *c, uint8_t op, uint64_t folder_id, uint64_t attachment_id) {
+    if (folder_id && attachment_id) folder_cmd(c, OCA_CMD_FILE_FOLDER_ITEM, op, folder_id, NULL, 0, attachment_id);
 }
 
 void oca_client_close_files(oca_client *c) {

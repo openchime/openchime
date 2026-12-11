@@ -1253,6 +1253,7 @@ void oca_model_close_filelist(oca_model *m) {
     m->files_more = 0;
     m->filelist_open = m->filelist_loading = 0;
     m->filelist_channel = 0;
+    m->filelist_folder = 0;
 }
 
 void oca_model_filelist_begin(oca_model *m, uint64_t channel_id) {
@@ -2851,6 +2852,13 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         size_t n = e->n_ids < OCW_MAX_SEARCH_EXCLUDED ? e->n_ids : OCW_MAX_SEARCH_EXCLUDED;
         for (size_t i = 0; i < n; i++) m->search_excluded[i] = e->ids[i];
         m->n_search_excluded = (uint16_t)n;
+        break;
+    }
+    case OCA_EV_FILE_FOLDERS: {
+        uint16_t n = e->n_folders < OCW_MAX_FILE_FOLDERS ? e->n_folders : (uint16_t)OCW_MAX_FILE_FOLDERS;
+        for (uint16_t i = 0; i < n && e->folders; i++) m->file_folders[i] = e->folders[i];
+        m->n_file_folders = e->folders ? n : 0;
+        m->folders_seq++;
         break;
     }
     case OCA_EV_BLOCKS: {
