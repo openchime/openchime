@@ -860,6 +860,30 @@ static void test_tables_app(void) {
     room_close(&r);
 }
 
+/* colors_app:
+ * - A hex colour (#3366ff or #f80) shows a swatch of it before the code. (Desktop)
+ */
+static void test_colors_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    const char *said = "Brand colour is #3366ff, accent #f80, not #12345";
+    CHECK(chan_post(&r.bob, 1, said) == 0);
+    uint64_t m = newest(r.f.d, 1);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[300];
+        CHECK(open_conv(c, 1) == 0 && lands_soon(c, m, 40));
+        CHECK(ui_check(c, "composer", "colors", &UI_DEFAULT) == 0);     /* two swatches, none for #12345 */
+        /* The text is as typed: said, and copied. */
+        CHECK(strstr(msg_name_up(c, m, nm, sizeof nm), "#3366ff, accent #f80, not #12345") != NULL);
+        CHECK(msg_menu(c, m) == 0 && ui_click_id(c, "menu.20") == 0 && ui_sync(c) == 0);
+        CHECK(strstr(copied(c, nm, sizeof nm), said) != NULL);
+    }
+    room_close(&r);
+}
+
 /* times_app:
  * - Insert a time picks a date and time and inserts a token each reader sees in their own zone. (Desktop)
  * - For times, the card says "Each reader sees <when> in their own time". (Desktop)
@@ -1991,6 +2015,7 @@ int run_composer_tests(void) {
     FLOW(broadcast_app);
     FLOW(tables_app);
     FLOW(times_app);
+    FLOW(colors_app);
     FLOW(rich_paste_app);
     FLOW(markdown_app);
     FLOW(box_app);

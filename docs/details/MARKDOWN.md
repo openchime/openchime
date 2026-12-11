@@ -349,6 +349,19 @@ and exported, and what a one-line excerpt shows. The terminal client shows it
 as typed (§5). Read aloud, a formula is "formula", and one on its own line is
 its own sentence.
 
+## 1g. Colours
+
+A hex colour, `#` and exactly three or six hex digits (`#f80`, `#3366ff`, either
+case), is a **colour**: the desktop client draws a small square of it just before
+the `#`, and the text stays as typed, so it is what is copied, searched and read
+aloud. It counts only when no letter, digit, `_` or `#` is just before or just
+after it: `#12345`, `#3366ffaa`, `x#abc` and `#abcg` are text, and so is a
+channel's name such as `#general`. Not inside code, a link or a link's label,
+nor in a table. Three digits are each doubled: `#f80` is `#ff8800`. The scanner
+reports it as one `OCT_RT_COLOR` span with no delimiter
+(`libs/octext/src/oct/richtext.h`, `oct_rt_color_value`); the terminal client
+shows it as text.
+
 ## 2. When a delimiter is *not* markup
 
 The single most common failure of an in-band dialect is eating text somebody

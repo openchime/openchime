@@ -1516,6 +1516,7 @@ Each behaviour is marked with where it applies:
 - Insert a time picks a date and time and inserts a token each reader sees in their own zone. *(Desktop)* — `composer/times_app`
 - For times, the card says "Each reader sees <when> in their own time". *(Desktop)* — `composer/times_app`
 - Times show in accent with a dotted underline; hovering shows the full date, time and zone. *(Desktop)* — `composer/times_app`
+- A hex colour (#3366ff or #f80) shows a swatch of it before the code. *(Desktop)* — `composer/colors_app`
 - Times update when the clock preference, zone or day changes. *(Desktop)* — `composer/times_app`
 
 ### Broadcast mentions

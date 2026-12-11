@@ -65,9 +65,12 @@ enum {
     OCT_RT_MATH      = 0x10000,  /* $$x^2$$ within a line: a formula (MARKDOWN.md §1f),
                                  * its source between two OCT_RT_DELIM | OCT_RT_MATH
                                  * spans; nothing inside it is other markup */
-    OCT_RT_MATHBLOCK = 0x20000   /* lines between a line of `$$` and the next one: a
+    OCT_RT_MATHBLOCK = 0x20000,  /* lines between a line of `$$` and the next one: a
                                  * formula shown on its own line, the two `$$` lines
                                  * OCT_RT_DELIM | OCT_RT_MATHBLOCK */
+    OCT_RT_COLOR     = 0x40000   /* `#3366ff` or `#f80`: a hex colour, the whole of
+                                 * it, which a frontend may show a swatch of
+                                 * (oct_rt_color_value); no delimiter span */
 };
 
 typedef struct {
@@ -132,6 +135,10 @@ typedef struct {
  *     with no brackets of its own. Anything else is literal text, in which the
  *     bare address still autolinks. Because the label can say anything, a
  *     frontend shows the address before opening one (MARKDOWN.md §4).
+ *   - `#` and exactly three or six hex digits is a colour (MARKDOWN.md §1g): one
+ *     OCT_RT_COLOR span over it all, when no letter, digit, `_` or `#` is just
+ *     before or just after it. Not inside code, a link or a link's label, so
+ *     `#general` and an address's `#fragment` stay what they are.
  *
 
  * Anything unmatched or ambiguous degrades to its literal source: an unclosed
@@ -203,6 +210,10 @@ size_t oct_rt_scan_cell(const char *body, size_t off, size_t len, oct_rt_span *o
 /* The moment an OCT_RT_TIME span from oct_rt_scan over the same `body` names, in
  * Unix milliseconds. Returns 1, or 0 when `span` is not a time token. */
 int oct_rt_time_value(const char *body, size_t len, const oct_rt_span *span, int64_t *ms);
+
+/* The colour an OCT_RT_COLOR span names, as 0xRRGGBB; `#abc` is 0xaabbcc.
+ * Returns 1, or 0 when `span` is no colour of `body`. */
+int oct_rt_color_value(const char *body, size_t len, const oct_rt_span *span, uint32_t *rgb);
 
 /* The token for `ms` (whole minutes; seconds are written when not zero) into
  * `out`, NUL-terminated. Returns its length, or 0 if `cap` is too small. */

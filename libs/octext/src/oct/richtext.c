@@ -44,7 +44,8 @@ typedef struct {
     /* oct_rt_spoilers: what emit is told goes straight into this list, not spans. */
     oct_rt_spoiler *sv;
     size_t      sv_max, sv_n;
-    uint16_t    sv_kind;     /* the spoiler open now, or 0 */
+    uint32_t    sv_kind;     /* the spoiler open now, or 0 */
+    int         in_label;    /* inside a labelled link's label: no colour */
     size_t      sv_start, sv_hidden, sv_table_end;
     int         sv_cell, sv_extra;
     uint32_t    cols;        /* scan_cells: the table's columns */
@@ -56,7 +57,7 @@ typedef struct {
  * Nothing is kept but the list, so this cannot run out of memory: "none" from
  * oct_rt_spoilers always means none. */
 static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint32_t style) {
-    uint16_t kind = style & (OCT_RT_SPOILER | OCT_RT_SPOILER_BLOCK);
+    uint32_t kind = style & (OCT_RT_SPOILER | OCT_RT_SPOILER_BLOCK);
     if (style == OCT_RT_TABLE) c->sv_table_end = start + len;
     if (!kind || style != (OCT_RT_DELIM | kind)) return;
     if (!c->sv_kind) {
@@ -85,6 +86,38 @@ static void note_spoiler(rt_ctx *c, size_t start, size_t len, uint32_t style) {
     }
     c->sv_n++;
     c->sv_kind = 0;
+}
+
+static int rt_hex(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+static int rt_wordish(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '#';
+}
+
+/* `#` at `i` and exactly 3 or 6 hex digits, nothing word-like either side
+ * (MARKDOWN.md §1g): its length, or 0. */
+static size_t color_len(const char *b, size_t e, size_t i) {
+    if (i > 0 && rt_wordish(b[i - 1])) return 0;
+    size_t n = 0;
+    while (i + 1 + n < e && n < 7 && rt_hex(b[i + 1 + n])) n++;
+    if (n != 3 && n != 6) return 0;
+    if (i + 1 + n < e && rt_wordish(b[i + 1 + n])) return 0;
+    return 1 + n;
+}
+
+int oct_rt_color_value(const char *body, size_t len, const oct_rt_span *span, uint32_t *rgb) {
+    if (!body || !span || span->style != OCT_RT_COLOR || span->start + span->len > len) return 0;
+    if (color_len(body, span->start + span->len, span->start) != span->len) return 0;
+    uint32_t v = 0;
+    for (size_t k = 1; k < span->len; k++) {
+        char ch = body[span->start + k];
+        uint32_t d = (uint32_t)(ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10);
+        v = (v << 4) | d;
+        if (span->len == 4) v = (v << 4) | d;          /* #abc: each digit twice */
+    }
+    if (rgb) *rgb = v;
+    return 1;
 }
 
 static void emit(rt_ctx *c, size_t start, size_t len, uint32_t style) {
@@ -407,6 +440,11 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
             size_t L = br_len(c, i, e);
             if (L) { emit(c, i, L, OCT_RT_BREAK); i += L; continue; }
         }
+        /* A hex colour is one span too (MARKDOWN.md §1g). */
+        if (ch == '#' && !c->in_label) {
+            size_t L = color_len(c->b, e, i);
+            if (L) { emit(c, i, L, OCT_RT_COLOR); i += L; continue; }
+        }
         /* A time token is one span, like a URL: nothing inside it is markup. */
         if (ch == '<') {
             size_t L = time_len(c->b, e, i, NULL);
@@ -432,7 +470,10 @@ static void scan_inline(rt_ctx *c, size_t s, size_t e, int depth) {
             if (L && !spoiler_leaves(c, i + 1, k, e)) {
                 emit(c, i, 1, OCT_RT_DELIM | OCT_RT_LABELLED);
                 emit(c, i + 1, k - i - 1, OCT_RT_LABELLED);
+                int was = c->in_label;
+                c->in_label = 1;
                 scan_inline(c, i + 1, k, depth + 1);
+                c->in_label = was;
                 emit(c, k, i + L - k, OCT_RT_DELIM | OCT_RT_LABELLED);
                 i += L;
                 continue;

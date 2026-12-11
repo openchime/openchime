@@ -120,7 +120,8 @@ enum { OCG_MORE_HITS = 32 };
 typedef struct { ocg_rectf r; uint64_t mid; int kind; } ocg_morehits;
 
 /* ---- inline boxes ------------------------------------------------------------
- * Custom emoji (REQ-072) and time tokens (MARKDOWN.md §1c) are drawn into boxes
+ * Custom emoji (REQ-072), time tokens (MARKDOWN.md §1c) and colours' swatches
+ * (§1g, a box over the `#` alone, drawn as the square and the `#`) are drawn into boxes
  * the layout reserves for them (ARCH-106), every one the text has: a square for
  * an emoji, and for a time a box as wide as its text in this reader's zone,
  * which the draw pass writes in. One id sequence for both, in the order they
@@ -133,7 +134,9 @@ typedef struct {
     void    *math;   /* a formula laid out (oct_math_box, MARKDOWN.md §1f), its own; or NULL */
     uint8_t  display;/* the formula on its own line, centred in its box */
     uint8_t  cut;    /* the cut end of a long link, drawn "…" (Show long links shortened) */
+    uint32_t rgb;    /* a colour's swatch (MARKDOWN.md §1g): OCG_IBOX_COLOR | 0xRRGGBB, or 0 */
 } ocg_ibox;
+#define OCG_IBOX_COLOR 0x1000000u
 
 /* Show long links shortened (Preferences > Messages, the short_links
  * setting): a bare link over OCG_MSGTEXT_SHORT_LINK characters is drawn as its

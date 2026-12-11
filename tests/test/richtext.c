@@ -46,6 +46,31 @@ static int content_spans(const char *body, uint32_t style) {
     return k;
 }
 
+/* A hex colour: # and 3 or 6 hex digits, alone; not in code or a link; its value. */
+static void test_rt_color(void) {
+    CHECK(span_over("use #abc here", "#abc", OCT_RT_COLOR));
+    CHECK(span_over("brand #3366FF.", "#3366FF", OCT_RT_COLOR));
+    CHECK(span_over("*#f80*", "#f80", OCT_RT_COLOR));
+    CHECK(content_spans("not #12345", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not #3366ffaa", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not x#abc", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not #abcg", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not ##abc", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("not `#abc`", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("```\n#abc\n```", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("see #general", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("[#abc](https://example.com)", OCT_RT_COLOR) == 0);
+    CHECK(content_spans("https://example.com/#abc", OCT_RT_COLOR) == 0);
+    const char *b = "a #abc and #3366FF";
+    size_t n = scan(b);
+    uint32_t v[2] = { 0, 0 }; int k = 0;
+    for (size_t i = 0; i < n && i < OCT_RT_MAX; i++)
+        if (g_sp[i].style == OCT_RT_COLOR && k < 2) CHECK(oct_rt_color_value(b, strlen(b), &g_sp[i], &v[k++]));
+    CHECK(k == 2 && v[0] == 0xaabbccu && v[1] == 0x3366ffu);
+    oct_rt_span bad = { 0, 1, OCT_RT_BOLD };
+    CHECK(!oct_rt_color_value(b, strlen(b), &bad, &v[0]));
+}
+
 static void test_emphasis(void) {
     CHECK(span_over("say *bold* now", "bold", OCT_RT_BOLD));
     CHECK(span_over("say *bold* now", "*", OCT_RT_BOLD | OCT_RT_DELIM));
@@ -1256,6 +1281,7 @@ int run_richtext_tests(void) {
     test_spoiler_cell_excerpt();
     test_spoiler_hidden_text();
     test_lexer();
+    test_rt_color();
     printf("test_richtext: emphasis, literal delimiters, escapes, code, fenced blocks, labelled links, "
            "quotes and lists, nesting, byte offsets, autolinking, truncation, tables and their cells and excerpts, "
            "time tokens in every zone and however many, spoilers, formulas, the snippet lexer in eight languages\n");
