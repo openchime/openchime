@@ -12,6 +12,10 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #define MAXB 65536u
 
@@ -296,10 +300,41 @@ static void test_client_parse(void) {
     CHECK(ocd_https_resp_parse("HTTP/1.1 200 OK\r\n", 17, &r, err, sizeof err) == -1);
 }
 
+/* A stop that lets the request go on `go` times, then says to stop. */
+static int g_stop_asked, g_stop_go;
+static int stop_after(void *ctx) { (void)ctx; return g_stop_asked++ >= g_stop_go; }
+
+/* A stoppable request to a server that takes the connection and never
+ * answers (a loopback listener nobody accepts on, its backlog holding the
+ * connection) ends when it is told to stop, while it waits for the answer --
+ * not when its timeout runs out. */
+static void test_client_stopped(void) {
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = 0;
+    socklen_t al = sizeof a;
+    CHECK(l >= 0 && bind(l, (struct sockaddr *)&a, sizeof a) == 0 && listen(l, 4) == 0 &&
+          getsockname(l, (struct sockaddr *)&a, &al) == 0);
+    char url[64], err[160] = "";
+    snprintf(url, sizeof url, "http://127.0.0.1:%u/v1/chat/completions", (unsigned)ntohs(a.sin_port));
+    ocd_https_resp r;
+    /* Asked before connecting and before sending (ready at once), then while
+     * it waits for the answer: there it stops. */
+    g_stop_asked = 0; g_stop_go = 2;
+    CHECK(ocd_https_request_stop("POST", url, "application/json", "{}", 2, NULL, 600000, stop_after, NULL, &r, err, sizeof err) == -1);
+    CHECK(!strcmp(err, "stopped") && g_stop_asked == 3);          /* contract: the read's wait asked, and stopped */
+    /* Told to stop before it starts: nothing is sent. */
+    g_stop_asked = 0; g_stop_go = 0;
+    CHECK(ocd_https_request_stop("POST", url, "application/json", "{}", 2, NULL, 600000, stop_after, NULL, &r, err, sizeof err) == -1);
+    CHECK(!strcmp(err, "stopped") && g_stop_asked == 1);
+    close(l);
+}
+
 int run_http_tests(void) {
     printf("test_http: request line, headers, body framing, partial input, size limits,\n");
     printf("           refusals, the router, the response writer,\n");
-    printf("           a static route's gzip copy and ETag, the client's reading of a response\n");
+    printf("           a static route's gzip copy and ETag, the client's reading of a response,\n");
+    printf("           a request stopped while it waits\n");
     test_parse_json();
     test_parse_plain();
     test_ws_parse();
@@ -313,6 +348,7 @@ int run_http_tests(void) {
     test_writer();
     test_static_answers();
     test_client_complete();
+    test_client_stopped();
     test_client_parse();
     return failures;
 }

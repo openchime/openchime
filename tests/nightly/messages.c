@@ -2004,11 +2004,9 @@ static void test_catch_up(void) {
         }
         stub_summary_until_waiting(st);
         int asked = stub_summary_count(st);
-        /* Gone at once, the request still held: a lost connection, as a crash
-         * or a network loses it. (Stopped cleanly, the daemon would wait for
-         * the held request first.) */
-        kill(r.f.d->pid, SIGKILL);
-        ui_daemon_end(r.f.d);
+        /* Stopped while the request is still held: the daemon gives the request
+         * up and exits cleanly, and the app has lost its connection. */
+        CHECK(ui_daemon_end(r.f.d) == 0);
         stub_summary_hold(st, 0);
         CHECK_SCREEN(c, shows_soon(c, "Connection lost: reconnecting in", 60));
         CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && room_back(&r) == 0);

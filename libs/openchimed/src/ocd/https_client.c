@@ -1,6 +1,7 @@
 #include "ocd/https_client.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #include "ocd/harness.h"
+#include "ocs/clock.h"  /* ocs_clock_real_ns: a network wait is on the real clock */
 #include "ocn/sock.h"   /* ocn_connect_any */
 #include "ocn/tls.h"
 #include "oct/url.h"    /* oct_url_authority, oct_url_hostheader */
@@ -35,11 +37,41 @@ typedef struct {
     ocn_tls_conn   conn;
     char          *mem;          /* a hooked answer, read instead of the connection */
     size_t         mem_len, mem_off;
+    /* With `stop`, every wait is made in slices, `stop` asked between them,
+     * until `deadline_ns` (real time); `stopped` once it answered non-zero. */
+    int          (*stop)(void *ctx);
+    void          *stop_ctx;
+    uint64_t       deadline_ns;
+    int            stopped;
 } hconn;
+
+/* The longest one slice of a stoppable wait: how long a stop can wait. */
+#define STOP_SLICE_MS 250
+
+/* Until the connection is ready for `events` (POLLIN, POLLOUT): 0; -1 when the
+ * time ran out, it failed, or `stop` said to stop (`stopped` set). Without
+ * `stop` it returns at once, and the socket's own timeout bounds the wait. A
+ * read needs no wait while TLS already holds bytes. */
+static int hwait(hconn *c, short events) {
+    if (!c->stop || c->mem) return 0;
+    for (;;) {
+        if ((events & POLLIN) && c->tls && ocn_tls_pending(&c->conn)) return 0;
+        if (c->stop(c->stop_ctx)) { c->stopped = 1; return -1; }
+        uint64_t now = ocs_clock_real_ns();
+        if (now >= c->deadline_ns) return -1;
+        uint64_t left_ms = (c->deadline_ns - now) / 1000000u;
+        int slice = left_ms < STOP_SLICE_MS ? (int)left_ms + 1 : STOP_SLICE_MS;
+        struct pollfd pf = { c->fd, events, 0 };
+        int r = poll(&pf, 1, slice);
+        if (r > 0) return 0;
+        if (r < 0 && errno != EINTR) return -1;
+    }
+}
 
 static int hwrite(hconn *c, const void *buf, size_t len) {
     const char *p = buf; size_t sent = 0;
     while (sent < len) {
+        if (hwait(c, POLLOUT) != 0) return -1;
         if (c->tls) {
             size_t n = 0;
             ocn_tls_status st = ocn_tls_write(&c->conn, p + sent, len - sent, &n);
@@ -63,14 +95,18 @@ static long hread(hconn *c, void *buf, size_t cap) {
         return (long)n;
     }
     if (c->tls) {
+        short want = POLLIN;
         for (;;) {
+            if (hwait(c, want) != 0) return -1;
             size_t n = 0;
             ocn_tls_status st = ocn_tls_read(&c->conn, buf, cap, &n);
-            if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) continue;
+            if (st == OCN_TLS_WANT_READ) { want = POLLIN; continue; }
+            if (st == OCN_TLS_WANT_WRITE) { want = POLLOUT; continue; }
             if (st == OCN_TLS_CLOSED) return 0;
             return st == OCN_TLS_OK ? (long)n : -1;
         }
     }
+    if (hwait(c, POLLIN) != 0) return -1;
     ssize_t n = recv(c->fd, buf, cap, 0);
     return n < 0 ? -1 : (long)n;
 }
@@ -199,6 +235,13 @@ static int hc_connect(const char *host, const char *port) {
 int ocd_https_request(const char *method, const char *url, const char *ctype,
                      const void *body, size_t body_len, const char *extra,
                      int timeout_ms, ocd_https_resp *r, char *err, size_t errcap) {
+    return ocd_https_request_stop(method, url, ctype, body, body_len, extra, timeout_ms, NULL, NULL, r, err, errcap);
+}
+
+int ocd_https_request_stop(const char *method, const char *url, const char *ctype,
+                          const void *body, size_t body_len, const char *extra,
+                          int timeout_ms, int (*stop)(void *ctx), void *stop_ctx,
+                          ocd_https_resp *r, char *err, size_t errcap) {
     memset(r, 0, sizeof *r);
     int tls;
     char host[256], port[8], hosthdr[300];
@@ -243,6 +286,9 @@ int ocd_https_request(const char *method, const char *url, const char *ctype,
     }
 
     hconn c; memset(&c, 0, sizeof c);
+    c.stop = stop; c.stop_ctx = stop_ctx;
+    c.deadline_ns = ocs_clock_real_ns() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 0) * 1000000u;
+    if (stop && stop(stop_ctx)) { free(head); fail(err, errcap, "stopped"); return -1; }
     c.fd = hc_connect(host, port);
     if (c.fd < 0) { free(head); fail(err, errcap, "could not connect to %s:%s", host, port); return -1; }
     struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
@@ -257,10 +303,12 @@ int ocd_https_request(const char *method, const char *url, const char *ctype,
         }
         c.tls = 1;
         if (ocn_tls_conn_set_hostname(&c.conn, host) != 0) { fail(err, errcap, "TLS setup failed"); goto out; }
-        for (;;) {
+        for (short want = 0;;) {
+            if (want && hwait(&c, want) != 0) { fail(err, errcap, c.stopped ? "stopped" : "TLS handshake with %s timed out", host); goto out; }
             ocn_tls_status st = ocn_tls_handshake(&c.conn);
             if (st == OCN_TLS_OK) break;
-            if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) continue;
+            if (st == OCN_TLS_WANT_READ) { want = POLLIN; continue; }
+            if (st == OCN_TLS_WANT_WRITE) { want = POLLOUT; continue; }
             fail(err, errcap, "TLS handshake with %s failed%s", host,
                  ocn_tls_conn_cert_rejected(&c.conn) ? " (certificate not trusted)" : "");
             goto out;
@@ -269,7 +317,9 @@ int ocd_https_request(const char *method, const char *url, const char *ctype,
 
     if (hwrite(&c, head, (size_t)n) != 0 ||
         (body && body_len && hwrite(&c, body, body_len) != 0)) {
-        fail(err, errcap, "could not send to %s", host); goto out;
+        if (c.stopped) fail(err, errcap, "stopped");
+        else fail(err, errcap, "could not send to %s", host);
+        goto out;
     }
 
     size_t cap = 16384, len = 0;
@@ -283,7 +333,11 @@ int ocd_https_request(const char *method, const char *url, const char *ctype,
             buf = nb; cap *= 2;
         }
         long got = hread(&c, buf + len, cap - len);
-        if (got < 0) { fail(err, errcap, "read from %s failed", host); goto out; }
+        if (got < 0) {
+            if (c.stopped) fail(err, errcap, "stopped");
+            else fail(err, errcap, "read from %s failed", host);
+            goto out;
+        }
         if (got == 0) break;
         len += (size_t)got;
         buf[len] = '\0';

@@ -153,8 +153,12 @@ static int request(cloud_engine *e, const char *system, const char *user, int ma
     for (int try = 0; ; try++) {
         ocd_https_resp_free(&r);
         memset(&r, 0, sizeof r);
-        int sent = ocd_https_request("POST", e->url, "application/json", b.p, b.n, e->auth[0] ? e->auth : NULL,
-                                    SUM_CLOUD_TIMEOUT_MS, &r, herr, sizeof herr) == 0;
+        /* Stoppable while it waits: the gate is asked between short slices, so a
+         * daemon told to stop, or an asker who cancels, is not held for the
+         * request's ten minutes. */
+        int sent = ocd_https_request_stop("POST", e->url, "application/json", b.p, b.n, e->auth[0] ? e->auth : NULL,
+                                         SUM_CLOUD_TIMEOUT_MS, gate, gctx, &r, herr, sizeof herr) == 0;
+        if (!sent && !strcmp(herr, "stopped")) { snprintf(err, errcap, "stopped"); *fail = OCD_SUM_FAIL_STOPPED; goto done; }
         if (sent && r.status == 200) break;
         if (sent) snprintf(err, errcap, "the model server answered %d: %.200s", r.status, r.body ? r.body : "");
         else snprintf(err, errcap, "the model server could not be reached: %s", herr);

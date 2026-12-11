@@ -31,6 +31,15 @@ int ocd_https_request(const char *method, const char *url, const char *ctype,
                      const void *body, size_t body_len, const char *extra,
                      int timeout_ms, ocd_https_resp *r, char *err, size_t errcap);
 
+/* The same, stoppable: each wait to read or write is made in slices of at most
+ * 250 ms, `stop(stop_ctx)` asked before each, within the same `timeout_ms`.
+ * When it answers non-zero the request ends: -1, with `err` "stopped". `stop`
+ * NULL is ocd_https_request. */
+int ocd_https_request_stop(const char *method, const char *url, const char *ctype,
+                          const void *body, size_t body_len, const char *extra,
+                          int timeout_ms, int (*stop)(void *ctx), void *stop_ctx,
+                          ocd_https_resp *r, char *err, size_t errcap);
+
 /* The value of response header `name` (case-insensitive), trimmed, into `out`;
  * 1 if present, 0 if not. */
 int ocd_https_header(const ocd_https_resp *r, const char *name, char *out, size_t cap);

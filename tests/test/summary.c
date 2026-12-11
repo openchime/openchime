@@ -7,6 +7,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include "check.h"
 #include "testenv.h"
@@ -1627,6 +1630,42 @@ static int only_standard(const oct_json *d) {
 #define REASONED "{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"length\"}]," \
                  "\"usage\":{\"completion_tokens\":16,\"completion_tokens_details\":{\"reasoning_tokens\":16}}}"
 
+/* A gate that lets the run start, then says to stop. */
+static int g_gate_asked;
+static int gate_second(void *ctx) { (void)ctx; return g_gate_asked++ >= 1; }
+
+/* A hosted model that takes the request and never answers (a loopback
+ * listener nobody accepts on): the run ends as stopped when its gate says so
+ * while it waits, not after the request's ten minutes. */
+static void test_cloud_stopped(void) {
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = 0;
+    socklen_t al = sizeof a;
+    CHECK(l >= 0 && bind(l, (struct sockaddr *)&a, sizeof a) == 0 && listen(l, 4) == 0 &&
+          getsockname(l, (struct sockaddr *)&a, &al) == 0);
+    char url[64], err[300] = "";
+    snprintf(url, sizeof url, "http://127.0.0.1:%u/v1/", (unsigned)ntohs(a.sin_port));
+    /* Opened over the fake API (its one-line prompt answered), then run
+     * against the silent listener. */
+    static fake_api f;
+    ocd_https_seam_set_hook(fake_api_hook, &f);
+    const ocd_sum_engine *e = ocd_sum_cloud_engine(url, "m-1", "");
+    f.answer = PLAIN_OK;
+    fake_api_one(&f);
+    void *h = e->open(e->ctx, err, sizeof err);
+    CHECK(h != NULL);
+    ocd_https_seam_set_hook(NULL, NULL);
+    char *out = NULL;
+    ocd_sum_run_stats st;
+    g_gate_asked = 0;
+    int rc = h ? e->run(h, "sys", "user", NULL, 100, gate_second, NULL, &out, &st, err, sizeof err) : 0;
+    CHECK(rc != 0 && st.fail == OCD_SUM_FAIL_STOPPED && !strcmp(err, "stopped") && g_gate_asked >= 2);
+    free(out);
+    if (h) e->close(h);
+    close(l);
+}
+
 static void test_cloud(void) {
     static fake_api f;
     const char *url = "https://models.test/v1/";
@@ -1874,6 +1913,7 @@ int run_summary_tests(void) {
     test_client_body();
     test_call_notes();
     test_cloud();
+    test_cloud_stopped();
     oc_test_rmtree(g_dir);
     return failures;
 }
