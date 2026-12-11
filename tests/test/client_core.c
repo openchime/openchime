@@ -6703,6 +6703,33 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* May I post here: everywhere, but in a channel kept to its managers and
+ * admins, where a member may not unless a manager of it; an owner may. */
+static void test_may_post(void) {
+    for (int as_owner = 0; as_owner < 2; as_owner++) {
+        stc *s = as_owner ? sc_start() : sc_start_as(ERIK, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) return;
+        sc_drop(s);
+        const oca_model *m = sc_model(s);
+        static ocw_channel_info ci;
+        memset(&ci, 0, sizeof ci);
+        ci.channel_id = 60; ci.kind = OCW_CHANNEL_KIND; ci.name = ocw_slice_str("announcements");
+        ci.is_public = 1; ci.joined = 1; ci.topic = ocw_slice_str("");
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_post(m, 60));                         /* everyone, to start */
+        ci.post_policy = OCW_POST_MANAGERS;
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_post(m, 60) == as_owner);             /* the owner may; a member not */
+        CHECK(oca_model_may_post(m, 1));                          /* elsewhere, as before */
+        if (!as_owner) {                                          /* made its manager: may */
+            ci.n_managers = 1; ci.managers[0] = ERIK;
+            FEED_STEP(s, ocw_encode_channel_info, &ci);
+            CHECK(oca_model_may_post(m, 60));
+        }
+        sc_stop(s);
+    }
+}
+
 /* A bulk action: one per-member frame at a time, the next once the last is
  * answered; changed and refused counted, the first reason kept. */
 static void test_admin_bulk(void) {
@@ -8998,6 +9025,7 @@ int run_client_core_tests(void) {
     test_preview_frames();
     test_video_frames();
     test_multi_file_frames();
+    test_may_post();
     test_admin_bulk();
     test_search_kinds();
     test_alt_text_frames();

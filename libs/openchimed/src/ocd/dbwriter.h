@@ -1327,7 +1327,7 @@ typedef struct ocd_group_row {
  * says of it, the groups it has, and its members after the change. */
 typedef struct ocd_chan_brief {
     uint64_t  channel_id, created_at;
-    uint8_t   kind, is_public, archived;
+    uint8_t   kind, is_public, archived, post_policy;
     uint8_t   groups_changed;   /* its groups changed: tell every member */
     char     *name, *topic;     /* heap */
     uint64_t  groups[OCW_MAX_CHANNEL_GROUPS];
@@ -1413,6 +1413,7 @@ typedef struct {
     uint8_t  kind;       /* OCW_CHANNEL_KIND / OCW_CHANNEL_KIND_DM */
     char    *topic;      /* heap; NULL = none (REQ-034) */
     uint8_t  archived;   /* REQ-035 */
+    uint8_t  post_policy;   /* OCW_POST_* */
     uint64_t created_at;
     /* Sidebar ordering + badging for a client that caches nothing (ARCH-88):
      * the newest top-level message's time, and how many of them sit past this
@@ -1748,6 +1749,7 @@ typedef struct ocd_dbres {
     uint64_t       ch_created_at;
     char          *ch_topic;        /* heap; NULL = none (REQ-034) */
     uint8_t        ch_archived;     /* REQ-035 */
+    uint8_t        ch_post_policy;  /* OCW_POST_*: who may post */
     /* CHANNEL_INFO from an UPDATE_CHANNEL fans to every member, not just the
      * actor: a rename or archive changes what everyone's sidebar should say. */
     uint8_t        ch_fanout;

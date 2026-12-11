@@ -1566,6 +1566,11 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             }
             return 1;
         }
+        if (ac && ocg_draw_in_rect(ocg_about_post_policy(), x, y)) {
+            oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(),
+                                      ac->post_policy == OCW_POST_MANAGERS ? OCW_CHUP_POST_EVERYONE : OCW_CHUP_POST_MANAGERS, "");
+            return 1;
+        }
         if (ac && ocg_draw_in_rect(ocg_about_archive(), x, y)) {
             if (ac->archived) {
                 oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_UNARCHIVE, "");

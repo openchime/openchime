@@ -2743,8 +2743,17 @@ static void render(oca_client *cl, size_t focus, const char *composer,
         }
     }
 
-    /* Composer (row H-2). Editing an existing message shows a distinct prompt. */
+    /* Composer (row H-2). Editing an existing message shows a distinct prompt.
+     * In a channel kept to its managers and admins, for anyone else, the
+     * sentence stands where the prompt would. */
     tk_fill(H - 2, 0, W, TK_DEFAULT);
+    {
+        uint64_t pcid = m->thread_open ? m->thread_channel : (focus < m->n_channels ? m->channels[focus].channel_id : 0);
+        if (pcid && !editing && !oca_model_may_post(m, pcid)) {
+            tk_text(0, H - 2, W, "Only this channel's managers and admins can post here.", th->muted, TK_DEFAULT);
+            goto composer_done;
+        }
+    }
     int cx = editing ? tk_text(0, H - 2, W, "\xe2\x9c\x8e edit \xe2\x80\xba ", TK_YELLOW | TK_BOLD, TK_DEFAULT)
                      : tk_text(0, H - 2, W, "\xe2\x80\xba ", TK_GREEN | TK_BOLD, TK_DEFAULT);   /* › */
     if (m->thread_open && g_also_chan && !editing) {
@@ -2756,6 +2765,7 @@ static void render(oca_client *cl, size_t focus, const char *composer,
     }
     cx = tk_text(cx, H - 2, W, composer, TK_DEFAULT, TK_DEFAULT);
     if (cx < W) tk_term_set_cell(cx, H - 2, ' ', TK_DEFAULT, TK_REVERSE);   /* cursor */
+composer_done:;
 
     /* Context keybinding hint bar (row H-1), per focused panel — generated from
      * tuikit tk_binding tables (tk_help_footer) so the hints can't drift from the
@@ -6002,6 +6012,11 @@ int main(int argc, char **argv) {
                     char conv[COMPOSER_CAP * 2];
                     const char *body = composer;
                     if (oca_emoticon_send(emoticons_on(mm), composer, clen, conv, sizeof conv) > 0) body = conv;
+                    /* Kept to its managers and admins: said, and not sent. */
+                    if (!oca_model_may_post(mm, mm->thread_open ? mm->thread_channel : cid)) {
+                        snprintf(g_bc_note, sizeof g_bc_note, "Only this channel's managers and admins can post here.");
+                        continue;
+                    }
                     if (mm->thread_open) oca_client_reply(cl, mm->thread_channel, mm->thread_parent, body,
                                                          g_also_for == mm->thread_parent && g_also_chan);
                     else                 oca_client_send(cl, cid, body);

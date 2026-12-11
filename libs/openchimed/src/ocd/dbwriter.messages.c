@@ -545,6 +545,8 @@ ocd_dbres *ocd_dbw_process_move_message(sqlite3 *db, const ocd_job *j) {
         if (pp) { r->err_code = OCW_ERR_CANNOT_MOVE; return r; }
     }
     if (src == j->channel_id && parent == j->parent_id) { r->err_code = OCW_ERR_CANNOT_MOVE; return r; }
+    /* Moving into a channel posts there: its posting policy holds. */
+    if (!ocd_dbw_may_post(db, j->channel_id, j->user_id)) { r->err_code = OCW_ERR_POSTING_RESTRICTED; return r; }
     /* Last, as it is the one check that writes: a public destination joins the
      * mover, as a send there would. */
     int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
@@ -1078,6 +1080,11 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
         root = (uint64_t)sqlite3_column_int64(st, 0);
     sqlite3_finalize(st);
 
+    /* A reply is a post: where only managers and admins post, so it is here.
+     * Before the access check, which joins a public channel's poster. */
+    if (!ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_POSTING_RESTRICTED; return r;
+    }
     int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
     if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
         r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
@@ -1883,6 +1890,11 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
 
     if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
         r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
+    }
+    /* Where only managers and admins post (its post_policy), nobody else does.
+     * Before the access check, which joins a public channel's poster. */
+    if (!ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_POSTING_RESTRICTED; return r;
     }
     int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
     if (acc == CH_UNKNOWN) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }

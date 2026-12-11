@@ -144,6 +144,7 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         (dst).peer_id    = (peer);                                               \
         (dst).topic      = ocw_slice_str(r->ch_topic ? r->ch_topic : "");         \
         (dst).archived   = r->ch_archived;                                       \
+        (dst).post_policy = r->ch_post_policy;                                   \
         (dst).n_peers    = r->n_ch_peers;                                        \
         (dst).e2e        = r->ch_e2e;                                            \
         for (uint16_t pi = 0; pi < r->n_ch_peers; pi++)                          \
@@ -272,6 +273,7 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
             e->peer_id = cr->peer_id;
             e->topic = ocw_slice_str(cr->topic ? cr->topic : "");
             e->archived = cr->archived;
+            e->post_policy = cr->post_policy;
             e->created_at = cr->created_at;
             e->preview = ocw_slice_str(cr->preview ? cr->preview : "");
             e->preview_author = cr->preview_author;

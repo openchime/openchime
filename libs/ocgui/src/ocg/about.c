@@ -31,6 +31,7 @@ static ocg_rectf g_topic;
 static ocg_rectf g_rename;
 
 static ocg_rectf g_archive;
+static ocg_rectf g_postpol;   /* who may post: the button that changes it */
 
 static ocg_rectf g_hooks;
 
@@ -172,7 +173,7 @@ void ocg_about_draw_about_app(ocg_gfx *rt, ocg_rectf reg) {
 }
 
 void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
-    g_topic = g_rename = g_archive = g_hooks = ocg_draw_rf(0, 0, 0, 0);
+    g_topic = g_rename = g_archive = g_hooks = g_postpol = ocg_draw_rf(0, 0, 0, 0);
     g_desc = ocg_draw_rf(0, 0, 0, 0);
     g_visibility = ocg_draw_rf(0, 0, 0, 0);
     const oca_channel *c = oca_model_channel((oca_model *)m, ocg_ui_sel());
@@ -264,6 +265,29 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_control("about.description", lbl, g_desc);
         ocg_draw_meta()->align = ST_ALIGN_LEFT;
         y += 44;
+    }
+
+    /* Who may post here, and for those who may change it, the button. */
+    if (c->kind == OCW_CHANNEL_KIND) {
+        int kept = c->post_policy == OCW_POST_MANAGERS;
+        const char *pl = kept ? "Only its managers and admins can post here." : "Everyone in it can post here.";
+        ocg_draw_text(rt, pl, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_MUTED);
+        ocg_draw_control("about.post_policy.state", pl, ocg_draw_rf(x, y, x + w, y + 20));
+        y += 24;
+        int may = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
+        for (uint16_t k = 0; k < c->n_managers && !may; k++) if (c->managers[k] == m->user_id) may = 1;
+        if (may) {
+            const char *bl = kept ? "Let everyone post" : "Let only managers and admins post";
+            float bw = ocg_draw_text_width(bl, ocg_draw_meta()) + 32;
+            g_postpol = ocg_draw_rf(x, y, x + bw, y + 28);
+            if (ocg_draw_in_rect(g_postpol, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, g_postpol, OCG_R_CONTROL, OCG_COL_HOVER);
+            ocg_draw_stroke_round(rt, g_postpol, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, bl, ocg_draw_meta(), g_postpol, OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("about.post_policy", bl, g_postpol);
+            y += 36;
+        }
     }
 
     /* Facts worth having in one place, none of which needed a new query. */
@@ -385,6 +409,7 @@ float ocg_about_max(void) { return g_max; }
 ocg_rectf ocg_about_topic(void) { return g_topic; }
 ocg_rectf ocg_about_rename(void) { return g_rename; }
 ocg_rectf ocg_about_archive(void) { return g_archive; }
+ocg_rectf ocg_about_post_policy(void) { return g_postpol; }
 ocg_rectf ocg_about_hooks(void) { return g_hooks; }
 ocg_rectf ocg_about_desc(void) { return g_desc; }
 ocg_rectf ocg_about_visibility(void) { return g_visibility; }

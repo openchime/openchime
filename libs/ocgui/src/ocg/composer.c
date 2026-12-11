@@ -2201,7 +2201,10 @@ void ocg_composer_ed_changed(ocg_window *hwnd) {
             /* In a thread when the box replies in one (ocg_composer_send), so it
              * shows in that thread's pane and not in the main scroll (REQ-121). */
             const oca_model *tm = ocg_ui_model();
-            if (tm && tm->thread_open) oca_client_typing(ocg_ui_client(), tm->thread_channel, tm->thread_parent);
+            /* Not where they may not post: nothing they type will be said. */
+            uint64_t tcid = tm && tm->thread_open ? tm->thread_channel : ocg_ui_sel();
+            if (tm && !oca_model_may_post(tm, tcid)) {}
+            else if (tm && tm->thread_open) oca_client_typing(ocg_ui_client(), tm->thread_channel, tm->thread_parent);
             else oca_client_typing(ocg_ui_client(), ocg_ui_sel(), 0);
             g_last_typing = now;
         }
@@ -2867,6 +2870,11 @@ void ocg_composer_send(void) {
             ocg_composer_hint("This channel is archived, so it is read-only.", 1);
             return;
         }
+        /* Kept to its managers and admins: said, not sent to be refused. */
+        if (c && c->kind == OCW_CHANNEL_KIND && !oca_model_may_post(m, c->channel_id)) {
+            ocg_composer_hint("Only this channel's managers and admins can post here.", 1);
+            return;
+        }
         /* The workspace's own DM (its welcome): nobody reads a reply. */
         if (c && c->kind == OCW_CHANNEL_KIND_DM && oca_model_is_workspace_sender(m, c->peer_id)) {
             ocg_composer_hint("Messages from the workspace take no replies.", 1);
@@ -3000,6 +3008,8 @@ void ocg_composer_cue(const oca_model *m, char *out, size_t cap) {
     /* Say why, not just that it is disabled (REQ-035). */
     else if (c && c->archived) snprintf(out, cap, "#%s is archived, read-only",
                                         c->name ? c->name : "this channel");
+    else if (c && c->kind == OCW_CHANNEL_KIND && !oca_model_may_post(m, c->channel_id))
+        snprintf(out, cap, "Only this channel's managers and admins can post here.");
     else if (m && m->thread_open) snprintf(out, cap, "Reply");
     else if (!c)               snprintf(out, cap, "Message");
     else if (c->kind == OCW_CHANNEL_KIND_DM) {

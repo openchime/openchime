@@ -718,6 +718,60 @@ static void test_default_channels(void) {
 
 /* ==== The app ======================================================================== */
 
+/* post_policy_app:
+ * - A channel can let only its managers and admins post; anyone else sees "Only this channel's managers and admins can post here." in place of the composer, and nothing is sent. (Desktop)
+ * - The About tab says who can post, with a button for its managers, admins and owners to change it. (Desktop)
+ */
+static void test_post_policy_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info an;
+    CHECK(ch_create(&r.bob, "announcements", 1, &an) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, an.channel_id, NULL) == 0 &&
+          ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, an.channel_id, NULL) == 0);
+    ui_client *c = app_as(&r, "carol");
+    ui_client *a = app_as(&r, "alice");
+    CHECK(c && a);
+    if (c && a) {
+        char nm[300], q[200];
+        const char *sent = "Only this channel's managers and admins can post here.";
+        CHECK(open_conv(c, an.channel_id) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && !strstr(nm, sent));
+        /* Bob, who made it and runs it, keeps posting to its managers and admins. */
+        CHECK(ch_update(&r.bob, an.channel_id, OCW_CHUP_POST_MANAGERS, "", NULL) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, sent)); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, sent));
+        CHECK(ui_check(c, "channels", "post_policy_member", &UI_DEFAULT) == 0);
+        /* What she types is not sent, and she is told why. */
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "hello there") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, sent));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='hello there'") == 0);
+        /* About says so; she has no button. */
+        CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "about.post_policy.state", nm, sizeof nm) && strstr(nm, "Only its managers and admins") &&
+                        !ui_tree_has(c, "about.post_policy", NULL, 0));
+        /* Alice, the owner, lets everyone post again from About. */
+        CHECK(open_conv(a, an.channel_id) == 0 && ui_click_id(a, "tab.about") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "about.post_policy", nm, sizeof nm) && !strcmp(nm, "Let everyone post"));
+        CHECK_SCREEN(a, !ui_shows(a, "carol is typing"));                 /* nothing she types is said, so neither is that */
+        CHECK(ui_check(a, "channels", "post_policy_about", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(a, "about.post_policy") == 0 && ui_sync(a) == 0);
+        snprintf(q, sizeof q, "SELECT post_policy FROM channels WHERE id=%llu", (unsigned long long)an.channel_id);
+        long long pp = -1;
+        for (int k = 0; k < 40 && (pp = ui_db_int(r.f.d, q)) != 0; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(pp == 0);
+        /* Carol posts. */
+        CHECK(ui_click_id(c, "tab.messages") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, sent); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        long long n = 0;
+        for (int k = 0; k < 40 && (n = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='hello there'")) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(n == 1);
+    }
+    if (c) CHECK(ui_check(c, "channels", "post_policy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
 static long long bm_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
     long long n = ui_db_int(d, sql);
@@ -1623,6 +1677,7 @@ int run_channels_tests(void) {
     FLOW(channel_access);
     FLOW(default_channels);
     FLOW(creating_channels_app);
+    FLOW(post_policy_app);
     FLOW(bookmarks_app);
     FLOW(channel_errors);
     FLOW(members_app);

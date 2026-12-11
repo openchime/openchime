@@ -107,6 +107,7 @@ int ocg_composer_ready(void) {
     const oca_model *cm = ocg_ui_model();
     const oca_channel *cc = cm && ocg_ui_sel() ? oca_model_channel((oca_model *)cm, ocg_ui_sel()) : NULL;
     if (cc && cc->archived) return 0;
+    if (cc && cc->kind == OCW_CHANNEL_KIND && !oca_model_may_post(cm, cc->channel_id)) return 0;   /* its managers' and admins' */
     return ocg_composer_ed_len() > 0 || (!ocg_composer_edit_msg() && ocg_composer_ftray_waiting());
 }
 

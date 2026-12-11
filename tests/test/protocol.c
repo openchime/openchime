@@ -1277,13 +1277,14 @@ static void test_channel_frames(void) {
         ocw_channel_info in = { .channel_id = 5, .kind = OCW_CHANNEL_KIND,
                                .name = ocw_slice_str("engineering"),
                                .is_public = 0, .joined = 1,
-                               .created_at = 1751200500000ull, .peer_id = 0 };
+                               .created_at = 1751200500000ull, .peer_id = 0, .post_policy = OCW_POST_MANAGERS };
         ROUNDTRIP(ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_INFO, h, p);
         ocw_channel_info out;
         CHECK(ocw_decode_channel_info(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 5 && out.kind == OCW_CHANNEL_KIND);
         CHECK(slice_eq_str(out.name, "engineering"));
         CHECK(out.is_public == 0 && out.joined == 1 && out.created_at == 1751200500000ull);
+        CHECK(out.post_policy == OCW_POST_MANAGERS);   /* 71 */
     }
     {
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
@@ -1300,6 +1301,7 @@ static void test_channel_frames(void) {
             { .channel_id = 9, .name = ocw_slice_str(""),
               .is_public = 0, .joined = 1, .kind = OCW_CHANNEL_KIND_DM },
         };
+        ents[0].post_policy = OCW_POST_MANAGERS;
         ocw_channel_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_channel_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_LIST, h, p);
         ocw_channel_list_entry out[2]; uint16_t n = 0;
@@ -1307,6 +1309,7 @@ static void test_channel_frames(void) {
         CHECK(n == 2);
         CHECK(out[0].channel_id == 1 && slice_eq_str(out[0].name, "general") && out[0].kind == OCW_CHANNEL_KIND);
         CHECK(out[1].channel_id == 9 && out[1].joined == 1 && out[1].kind == OCW_CHANNEL_KIND_DM);
+        CHECK(out[0].post_policy == OCW_POST_MANAGERS && out[1].post_policy == OCW_POST_EVERYONE);   /* 56, both strides */
     }
     {
         ocw_open_dm in = { 42 };
@@ -1766,6 +1769,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 68);
     CHECK(OCW_PROTOCOL_VERSION >= 69);
     CHECK(OCW_PROTOCOL_VERSION >= 70);
+    CHECK(OCW_PROTOCOL_VERSION >= 71);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

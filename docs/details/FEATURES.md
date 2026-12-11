@@ -803,6 +803,8 @@ Each behaviour is marked with where it applies:
 - Create a channel asks a lower-case name with no spaces, and Public or Private. *(Desktop)* — `channels/creating_channels_app`
 - A channel's bookmarks sit beside its tabs; its managers, admins and owners add, edit, move and remove them, and everyone in it sees each change. *(Desktop)* — `channels/bookmarks_app`
 - A bookmark opens a web address after saying where it goes, and a permalink in the app. *(Desktop)* — `channels/bookmarks_app`
+- A channel can let only its managers and admins post; anyone else sees "Only this channel's managers and admins can post here." in place of the composer, and nothing is sent. *(Desktop)* — `channels/post_policy_app`
+- The About tab says who can post, with a button for its managers, admins and owners to change it. *(Desktop)* — `channels/post_policy_app`
 - A new public channel is announced "@who created #name." in the channel OPENCHIME_NOTICE_CHANNEL_CREATED names. *(Operator)* — `channels/creating_channels`
 
 ### Channel list

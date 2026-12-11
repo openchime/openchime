@@ -363,6 +363,13 @@ where one exists.
   archived and unarchived the channel (REQ-035/036); its visibility (REQ-036a)
   has stayed with owners and admins, and its topic, description, membership and
   webhooks with every member, as before (ARCH-134).
+- **REQ-398.** A channel has been able to let only its managers, admins and
+  owners post in it, as an announcements channel needs, set and lifted by the
+  same people who rename it. Anyone else's message, thread reply or message
+  moved into it has been refused; reactions and pins have not, nor has a post
+  through an incoming webhook. A person who may not post has been told so in
+  place of the composer, and nothing they typed has been sent or shown as
+  typing ([PROTOCOL.md](./details/PROTOCOL.md) §5.7a).
 - **REQ-037.** A deployment has been able to admit **guest accounts** — users
   restricted to one channel (single-channel guest) or an explicit set
   (multi-channel guest) rather than the whole tenant — created and scoped by an

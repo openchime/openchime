@@ -2228,6 +2228,11 @@ static const char MIGRATION_0104[] =
     "ALTER TABLE attachments ADD COLUMN detached_at_ms INTEGER NOT NULL DEFAULT 0;"
     "ALTER TABLE attachments ADD COLUMN detached_by INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0105[] =
+    /* Who may post in a channel: everyone (0, every channel there is), or its
+     * managers, admins and owners (1). Changed by UPDATE_CHANNEL ops 7 and 8. */
+    "ALTER TABLE channels ADD COLUMN post_policy INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2333,6 +2338,7 @@ const ocd_migration ocd_migrations[] = {
     { 102, MIGRATION_0102 },
     { 103, MIGRATION_0103 },
     { 104, MIGRATION_0104 },
+    { 105, MIGRATION_0105 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

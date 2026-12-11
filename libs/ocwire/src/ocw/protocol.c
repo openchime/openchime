@@ -1169,6 +1169,7 @@ ocw_result ocw_encode_channel_info(ocw_wbuf *w, uint16_t version, const ocw_chan
         ocw_w_u16(w, nm);
         for (uint16_t i = 0; i < nm; i++) ocw_w_u64(w, m->managers[i]);
     }
+    ocw_w_u8(w, m->post_policy);
     return frame_end(w, off);
 }
 
@@ -1235,6 +1236,7 @@ ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_chan
         ocw_w_u8(w, m->entries[i].e2e);
         ocw_w_u64(w, m->entries[i].last_visit);
         ocw_w_u8(w, m->entries[i].may_leave);
+        ocw_w_u8(w, m->entries[i].post_policy);
     }
     return frame_end(w, off);
 }
@@ -4418,6 +4420,7 @@ ocw_result ocw_decode_channel_info(ocw_rbuf *p, ocw_channel_info *m) {
     m->n_managers = ocw_r_u16(p);
     if (m->n_managers > OCW_MAX_CHANNEL_MANAGERS) return OCW_E_MALFORMED;
     for (uint16_t i = 0; i < m->n_managers; i++) m->managers[i] = ocw_r_u64(p);
+    m->post_policy = ocw_r_u8(p);
     return r_done(p);
 }
 
@@ -4455,6 +4458,27 @@ ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries,
             entries[i].e2e = e2e;
             entries[i].last_visit = visit;
             entries[i].may_leave = may_leave;
+            entries[i].n_peers = np;
+            for (uint16_t k = 0; k < np; k++) entries[i].peers[k] = peers[k];
+            entries[i].channel_id = id;
+            entries[i].name = name;
+            entries[i].is_public = is_public;
+            entries[i].joined = joined;
+            entries[i].kind = kind;
+            entries[i].last_message_at = last_at;
+            entries[i].unread = unread;
+            entries[i].peer_id = peer;
+            entries[i].topic = topic;
+            entries[i].archived = archived;
+            entries[i].created_at = created;
+            entries[i].preview = prev;
+            entries[i].preview_author = prev_a;
+            entries[i].preview_action = prev_act;
+        }
+        uint8_t post_policy = ocw_r_u8(p);
+        if (i < cap) {
+            entries[i].e2e = e2e;
+            entries[i].post_policy = post_policy;
             entries[i].n_peers = np;
             for (uint16_t k = 0; k < np; k++) entries[i].peers[k] = peers[k];
             entries[i].channel_id = id;

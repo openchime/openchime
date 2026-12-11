@@ -13005,6 +13005,87 @@ static ocd_dbres *move_msg(ocd_dbwriter *w, uint64_t uid, uint64_t mid, uint64_t
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
 }
+
+/* A channel's posting policy: set by its managers, admins and owners; while
+ * it holds, a member's send, reply and move into it are refused, theirs are
+ * not; it rides CHANNEL_INFO; a DM has none. */
+static int64_t raw_num(const char *path, const char *sql, uint64_t id);   /* below */
+static ocd_dbres *pp_send(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 64);
+    j->user_id = uid; j->channel_id = ch;
+    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    ocd_job_set_body(j, body, strlen(body));
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_post_policy(void) {
+    const char *path = tdb("postpolicy.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t own = reg(w, "pp-owner", "pw", OCW_ROLE_OWNER), mgr = reg(w, "pp-mgr", "pw", OCW_ROLE_MEMBER);
+    uint64_t mem = reg(w, "pp-mem", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, own, "announcements", 1);
+    uint64_t ch = r ? r->channel_id : 0;
+    CHECK(r && r->ch_post_policy == OCW_POST_EVERYONE);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, own, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, own, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, own, ch, mgr));
+    r = pp_send(w, mem, ch, "before");                 /* everyone, to start with */
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    uint64_t mid = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    /* A member may not restrict it; a manager may, and every member is told. */
+    r = chan_update(w, mem, ch, OCW_CHUP_POST_MANAGERS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = chan_update(w, mgr, ch, OCW_CHUP_POST_MANAGERS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_post_policy == OCW_POST_MANAGERS && r->ch_fanout);
+    ocd_dbres_free(r);
+    CHECK(raw_num(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.post_policy' AND channel_id=?1", ch) == 1);
+    /* Now: the member's send, reply and move refused; the manager's and the owner's not. */
+    r = pp_send(w, mem, ch, "no");
+    CHECK(r && r->type == OCD_RES_SEND_ERR && r->err_code == OCW_ERR_POSTING_RESTRICTED);
+    ocd_dbres_free(r);
+    r = send_reply(w, mem, ch, mid, "no");
+    CHECK(r && r->type == OCD_RES_REPLY_ERR && r->err_code == OCW_ERR_POSTING_RESTRICTED);
+    ocd_dbres_free(r);
+    r = pp_send(w, mem, OCD_DEFAULT_CHANNEL, "from general");
+    uint64_t gm = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    r = move_msg(w, mem, gm, ch, 0, 0);
+    CHECK(r && r->err_code == OCW_ERR_POSTING_RESTRICTED);
+    ocd_dbres_free(r);
+    r = pp_send(w, mgr, ch, "manager");
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+    r = pp_send(w, own, ch, "owner");
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+    /* Open again: the member posts. */
+    r = chan_update(w, own, ch, OCW_CHUP_POST_EVERYONE, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_post_policy == OCW_POST_EVERYONE);
+    ocd_dbres_free(r);
+    r = pp_send(w, mem, ch, "after");
+    CHECK(r && r->type == OCD_RES_SEND_OK);
+    ocd_dbres_free(r);
+    /* A DM has no policy. */
+    {
+        ocd_job *jd = ocd_job_new(OCD_JOB_OPEN_DM, 342);
+        jd->user_id = own; jd->target_user_id = mem;
+        ocd_dbwriter_submit(w, jd);
+        ocd_dbres *d = wait_result(w);
+        uint64_t dm = d ? d->channel_id : 0;
+        ocd_dbres_free(d);
+        r = chan_update(w, own, dm, OCW_CHUP_POST_MANAGERS, "");
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_INVALID_CHANNEL);
+        ocd_dbres_free(r);
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
 /* One number from the file, by a query with one id bound. */
 static int64_t raw_num(const char *path, const char *sql, uint64_t id) {
     sqlite3 *raw = NULL;
@@ -16033,6 +16114,7 @@ int run_dbwriter_tests(void) {
     test_visitor_mention_typing();
     test_edit_delete();
     test_channels();
+    test_post_policy();
     test_last_seen_admin_only();
     test_create_channel_details();
     test_bookmarks();

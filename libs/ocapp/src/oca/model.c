@@ -2658,6 +2658,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             }
             free(c->topic);
             c->topic = (e->topic && e->topic[0]) ? strdup(e->topic) : NULL;
+            c->post_policy = e->ch_post_policy;
             if (e->ch_managers_known) {
                 c->creator_id = e->ch_creator;
                 c->n_managers = 0;
@@ -4907,4 +4908,14 @@ uint32_t oca_minutes_until_local(int now_hour, int now_min, int hh, int mm, int 
     int delta = (hh * 60 + mm) - (now_hour * 60 + now_min);
     if (force_tomorrow || delta <= 0) delta += 24 * 60;
     return (uint32_t)delta;
+}
+
+int oca_model_may_post(const oca_model *m, uint64_t channel_id) {
+    if (!m) return 0;
+    const oca_channel *c = oca_model_channel((oca_model *)m, channel_id);
+    if (!c || c->post_policy != OCW_POST_MANAGERS) return 1;
+    for (size_t i = 0; i < m->n_users; i++)
+        if (m->users[i].user_id == m->user_id && m->users[i].role >= OCW_ROLE_ADMIN) return 1;
+    for (uint16_t i = 0; i < c->n_managers; i++) if (c->managers[i] == m->user_id) return 1;
+    return 0;
 }

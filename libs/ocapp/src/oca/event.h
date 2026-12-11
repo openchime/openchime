@@ -694,6 +694,9 @@ typedef struct {
     /* USER (USER_LIST): their address, and when last seen (0 unless an admin's). */
     char     ul_email[255];
     uint64_t ul_last_seen;
+
+    /* CHANNEL: who may post there (OCW_POST_*). */
+    uint8_t  ch_post_policy;
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);

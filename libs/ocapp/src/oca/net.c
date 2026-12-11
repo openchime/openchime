@@ -1229,6 +1229,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->visit_known = 1;
                 e->last_visit = ents[i].last_visit;
                 e->may_leave = ents[i].may_leave;
+                e->ch_post_policy = ents[i].post_policy;
                 e->status = ents[i].joined;
                 e->op = ents[i].kind;
                 e->is_public = ents[i].is_public;
@@ -1305,6 +1306,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 if (e) {
                     e->channel_id = ci.channel_id;
                     e->e2e = ci.e2e;
+                    e->ch_post_policy = ci.post_policy;
                     e->status = ci.joined;
                     e->op = ci.kind;
                     e->is_public = ci.is_public;

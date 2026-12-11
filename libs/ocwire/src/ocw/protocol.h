@@ -333,8 +333,11 @@
  *
  * 70: LIST_DELETED_FILES, DELETED_FILES and RESTORE_FILE (0x0171-0x0173): files
  * a delete detached, kept OPENCHIME_FILE_RECOVERY_DAYS and posted again
- * (REQ-052). New frames. */
-#define OCW_PROTOCOL_VERSION 70u
+ * (REQ-052). New frames.
+ *
+ * 71: CHANNEL_INFO and each CHANNEL_LIST entry end with `post_policy`; a
+ * channel's posting is restricted by UPDATE_CHANNEL ops 7 and 8. */
+#define OCW_PROTOCOL_VERSION 71u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1003,6 +1006,7 @@ typedef enum {
     OCW_ERR_DM_EXISTS           = 3091, /* ADD_TO_DM: those people already have a conversation; its id is the context */
     OCW_ERR_INVALID_BOOKMARK    = 3095, /* a bookmark's title or address out of bounds or not a link, or a channel at its cap */
     OCW_ERR_INVALID_REMINDER    = 3092, /* a reminder with no text or time, a target that cannot be reminded, a bad repeat, or past the cap */
+    OCW_ERR_POSTING_RESTRICTED  = 3096, /* a post where only the channel's managers and admins may post */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1221,6 +1225,12 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
  * ANNOUNCED on CHANNEL_DESCRIPTION rather than CHANNEL_INFO, and never rides the
  * channel list (ARCH-93): see OCW_MSG_GET_CHANNEL_DESCRIPTION. */
 #define OCW_CHUP_DESCRIPTION 6u /* any member, as for the topic */
+/* Who may post (protocol 71): its managers, admins and owners alone, or
+ * everyone again. By a manager of the channel, an admin or an owner. */
+#define OCW_CHUP_POST_MANAGERS 7u
+#define OCW_CHUP_POST_EVERYONE 8u
+#define OCW_POST_EVERYONE 0u
+#define OCW_POST_MANAGERS 1u
 #define OCW_MAX_TOPIC      250u /* bytes; Slack's cap, and a topic is one header line */
 /* Room for a purpose, a few norms and the links a channel keeps coming back to,
  * and small enough that one of them is never a question for the frame budget. */
@@ -1699,7 +1709,9 @@ typedef struct { uint64_t channel_id; uint8_t kind; ocw_slice name; uint8_t is_p
                  /* As of protocol 42: who made the channel (0 when unknown, and
                   * for a DM), and its managers (REQ-036b). */
                  uint64_t creator_id;
-                 uint16_t n_managers; uint64_t managers[OCW_MAX_CHANNEL_MANAGERS]; } ocw_channel_info;
+                 uint16_t n_managers; uint64_t managers[OCW_MAX_CHANNEL_MANAGERS];
+                 /* As of protocol 71: who may post, OCW_POST_*. */
+                 uint8_t post_policy; } ocw_channel_info;
 typedef struct { uint64_t channel_id; } ocw_channel_ref;                       /* JOIN / LEAVE */
 typedef struct { uint64_t channel_id; uint64_t user_id; } ocw_channel_member_op; /* INVITE / REMOVE */
 /* CHANNEL_LIST entry. `last_message_at`/`unread` were added 2026-07-27 so a
@@ -1722,7 +1734,8 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                  /* When I last opened it (CHANNEL_VISITED), or joined it when
                  * never; 0 when not a member. And 0 when I am in only through
                  * a group, so cannot leave it alone (protocol 62). */
-                 uint64_t last_visit; uint8_t may_leave; } ocw_channel_list_entry;
+                 uint64_t last_visit; uint8_t may_leave;
+                 uint8_t post_policy; } ocw_channel_list_entry;   /* as CHANNEL_INFO's; 71 */
 typedef struct { uint64_t user_id; } ocw_open_dm;
 /* Incoming-webhook management (REQ-170). CREATE_WEBHOOK asks for a token scoped
  * to a channel; WEBHOOK_INFO returns the id + the raw 32-byte token (shown once,

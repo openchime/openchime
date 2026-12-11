@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 70** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 71** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 71 appended `post_policy` to `CHANNEL_INFO` and to each `CHANNEL_LIST` entry,
+> added `UPDATE_CHANNEL` ops 7 and 8 and the error `POSTING_RESTRICTED` (REQ-398,
+> §5.7a). Version
 > 70 added `LIST_DELETED_FILES`, `DELETED_FILES` and `RESTORE_FILE`, files a
 > delete took away (REQ-052). Version
 > 69 appended `last_seen` to each `USER_LIST` entry, for owners and admins
@@ -888,6 +891,7 @@ msg_type `0x0051`** describing the channel and the caller's membership:
 | `e2e`        | u8   | `1` for an encrypted DM (§5.19, [PRIVATE-DM.md](./PRIVATE-DM.md)), whose message bodies the daemon cannot read; `0` otherwise. |
 | `creator_id` | u64  | Who created the channel (since version 42); `0` when not known — every channel made before then, and every DM. |
 | `n_managers` | u16  | The channel's managers (since version 42, REQ-036b), then that many `u64` ids, at most 64. `0` when it has none. |
+| `post_policy` | u8  | Who may post (since version 71, REQ-398): `0` everyone, `1` its managers, admins and owners alone. `0` for a DM. |
 
 Failures are non-fatal `ERROR` frames carrying the `channel_id` (8 bytes,
 big-endian) in `context`: `UNKNOWN_CHANNEL`, `NOT_A_MEMBER`, `FORBIDDEN`,
@@ -931,7 +935,8 @@ Each entry, in wire order:
 `kind` (u8 — `0` channel, `1` DM) · `last_message_at` (u64) · `unread` (u32) ·
 `peer_id` (u64) · `topic` (str) · `archived` (u8) · `created_at` (u64) ·
 `preview` (str) · `preview_author` (u64) · `preview_action` (u8) · `n_peers` (u16)
-followed by `n_peers` × `u64` participant ids · `e2e` (u8, as `CHANNEL_INFO`'s).
+followed by `n_peers` × `u64` participant ids · `e2e` (u8, as `CHANNEL_INFO`'s) ·
+`post_policy` (u8, as `CHANNEL_INFO`'s, since version 71).
 `preview_action` is `1` when the
 newest message is an action (REQ-058, §5.16l): `preview` is then its action
 text, read beside `preview_author`. An encrypted DM's `preview` is always empty
@@ -995,7 +1000,7 @@ exists is never rewritten, and a self-hosted daemon creates it bare.
 | Field        | Type | Notes                                                    |
 |--------------|------|----------------------------------------------------------|
 | `channel_id` | u64  | The channel to change.                                   |
-| `op`         | u8   | `0` set-topic · `1` rename · `2` archive · `3` unarchive · `4` make private · `5` make public · `6` set description (§5.4). |
+| `op`         | u8   | `0` set-topic · `1` rename · `2` archive · `3` unarchive · `4` make private · `5` make public · `6` set description (§5.4) · `7` let only managers and admins post · `8` let everyone post (since version 71). |
 | `value`      | str  | The new topic (≤250 bytes, empty clears it), name (≤64) or description (≤1,000). Ignored for archive/unarchive and private/public. |
 
 One frame for every verb because they all mutate one row and all fan out the same
@@ -1012,6 +1017,16 @@ demo is — and a member's attempt is `FORBIDDEN`.
 On success the daemon replies **`CHANNEL_INFO`** to the actor and **fans the same
 frame to every other member** — a rename or archive changes what everyone's
 sidebar should say. `CHANNEL_INFO` therefore carries `topic` and `archived`.
+Ops `7` and `8` set who may post (REQ-398): its managers, admins and owners
+alone, or everyone again, the value ignored. They are a manager of the
+channel's, an admin's or an owner's, as a rename is (`FORBIDDEN` otherwise); a
+DM has none (`INVALID_CHANNEL`). Every member is told with `CHANNEL_INFO`, the
+channel says who changed it, and it is audited (`channel.post_policy`). While
+only managers and admins may post, anyone else's `SEND` (and so a poll),
+`SEND_REPLY`, and `MOVE_MESSAGE` into the channel is refused with the
+non-fatal **`POSTING_RESTRICTED` (3096)**; reactions, pins and the rest are not,
+and nor is a post through an incoming webhook, which no member makes.
+
 Op `6` is the exception: it sends **`CHANNEL_DESCRIPTION`** (§5.4), not
 `CHANNEL_INFO`, to the actor and every other member — the description does not
 ride the channel-state frame, so a sidebar has nothing to redraw.
@@ -4322,6 +4337,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3089` | `EMOJI_LIMIT` | emoji | no | An `ADD_EMOJI` when the workspace already holds 512 custom emoji. |
 | `3091` | `DM_EXISTS` | messaging | no | An `ADD_TO_DM` whose new set of people already has a conversation; the context is its id (u64), to open instead. |
 | `3095` | `INVALID_BOOKMARK` | channel | no | A bookmark's title or address out of bounds or not a link, a 33rd, or one not there (§5.7b). |
+| `3096` | `POSTING_RESTRICTED` | messaging | no | A post where only the channel's managers and admins may post (§5.7a). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing

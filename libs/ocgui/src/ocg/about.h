@@ -34,6 +34,7 @@ float ocg_about_max(void);
 ocg_rectf ocg_about_topic(void);
 ocg_rectf ocg_about_rename(void);
 ocg_rectf ocg_about_archive(void);
+ocg_rectf ocg_about_post_policy(void);   /* who may post: its button, for those who may change it */
 ocg_rectf ocg_about_hooks(void);
 ocg_rectf ocg_about_desc(void);
 ocg_rectf ocg_about_visibility(void);

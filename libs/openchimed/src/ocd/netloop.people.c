@@ -39,7 +39,7 @@ void ocd_nl_deliver_membership(int ep, conn **conns, const ocd_dbres *r) {
         ci.channel_id = b->channel_id; ci.kind = b->kind;
         ci.name = ocw_slice_str(b->name ? b->name : "");
         ci.is_public = b->is_public; ci.joined = mc->joined; ci.created_at = b->created_at;
-        ci.topic = ocw_slice_str(b->topic ? b->topic : ""); ci.archived = b->archived;
+        ci.topic = ocw_slice_str(b->topic ? b->topic : ""); ci.archived = b->archived; ci.post_policy = b->post_policy;
         ocw_wbuf w; ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         if (ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci) != OCW_OK) continue;
         ocd_nl_send_to_user(ep, conns, mc->user_id, 0, ocd_nl_enc, w.len);

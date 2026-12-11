@@ -303,6 +303,9 @@ typedef struct {
     oca_bookmark *bookmarks;
     uint16_t      n_bookmarks;
     uint8_t       bookmarks_known;
+
+    /* Who may post here (OCW_POST_*), from CHANNEL_INFO and CHANNEL_LIST. */
+    uint8_t  post_policy;
 } oca_channel;
 
 /* `dnd` is a SECOND AXIS beside status, not a status value (REQ-122): a person
@@ -1409,6 +1412,10 @@ void oca_model_close_summary(oca_model *m);
 /* A channel's own member roster (REQ-031) and shared files (REQ-143). */
 void oca_model_chanmem_begin(oca_model *m, uint64_t channel_id);
 void oca_model_filelist_begin(oca_model *m, uint64_t channel_id);
+/* May this person post in `channel_id`? Everywhere they may, but in a channel
+ * kept to its managers and admins (post_policy), where they must be one: an
+ * owner or an admin of the workspace, or a manager of the channel. */
+int oca_model_may_post(const oca_model *m, uint64_t channel_id);
 void oca_model_close_filelist(oca_model *m);
 /* A files list asked for: which list (1 search's) and the channel (0 every one). */
 void oca_model_files_asked(oca_model *m, int search, uint64_t channel_id);

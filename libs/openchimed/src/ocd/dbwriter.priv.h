@@ -198,6 +198,7 @@ int ocd_dbw_actor_manages(sqlite3 *db, uint64_t uid);
 int ocd_dbw_call_exec(sqlite3 *db, const char *sql, int n, const sqlite3_int64 *v, int text_at, const char *text);
 int ocd_dbw_channel_exists(sqlite3 *db, uint64_t channel_id, uint8_t *is_public);
 int ocd_dbw_channel_is_archived(sqlite3 *db, uint64_t channel_id);
+int ocd_dbw_may_post(sqlite3 *db, uint64_t channel_id, uint64_t user_id);   /* its post_policy */
 int ocd_dbw_channel_is_e2e(sqlite3 *db, uint64_t channel_id);
 int ocd_dbw_channel_post_access(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
 int ocd_dbw_channel_read_access(sqlite3 *db, uint64_t channel_id, uint64_t user_id);

@@ -2828,3 +2828,13 @@ attaches it again. *Read* by the storage pass, whose orphan sweep leaves such
 a file, and a video's poster with it, for `OPENCHIME_FILE_RECOVERY_DAYS` after
 it was detached; and by `LIST_DELETED_FILES`. Every row before this reads `0`.
 
+## 3cr. Migration 0105 — who may post in a channel (REQ-398)
+
+```sql
+ALTER TABLE channels ADD COLUMN post_policy INTEGER NOT NULL DEFAULT 0;
+```
+
+`0` everyone may post; `1` its managers, admins and owners alone. *Written* by
+`UPDATE_CHANNEL` ops 7 and 8 ([PROTOCOL.md](./PROTOCOL.md) §5.7a). *Read* by
+every post into the channel (`SEND`, `SEND_REPLY`, `MOVE_MESSAGE`), and sent
+with `CHANNEL_INFO` and `CHANNEL_LIST`. Every channel before this reads `0`.
