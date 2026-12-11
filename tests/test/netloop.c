@@ -11820,9 +11820,15 @@ static void test_http_stack(void) {
     }
 
     /* The daemon, started once the web client is loaded: its routes join the
-     * sites when the loop starts. */
+     * sites when the loop starts. With SCIM on as well, its route beside them:
+     * neither takes the other's place. */
+    setenv("OPENCHIME_SCIM_TOKEN", SCIM_TOKEN, 1);
     daemon_t own;
     CHECK(own_seam(&own) == 0);
+    {
+        static char sr[4096];
+        CHECK(scim_call("GET", "/scim/v2/ServiceProviderConfig", SCIM_TOKEN, NULL, sr, sizeof sr) == 200);
+    }
 
 
     static char resp[8192];
@@ -11950,6 +11956,7 @@ static void test_http_stack(void) {
 
     unsetenv("OPENCHIME_DEV_CONNS_PER_IP");
     own_end(&own);
+    unsetenv("OPENCHIME_SCIM_TOKEN");
 }
 
 /* Send AUTH_BEGIN; on AUTH_REDIRECT copy the URL out and return 0, on ERROR

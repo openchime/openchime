@@ -177,7 +177,6 @@ void ocd_nl_sites_init(void) {
         };
         for (size_t i = 0; i < sizeof OA_ROUTES / sizeof OA_ROUTES[0]; i++) g_tls_routes[nt++] = OA_ROUTES[i];
     }
-    for (size_t i = 0; i < na && i < 8; i++) g_tls_routes[nt + i] = app[i];
     /* SCIM provisioning (AUTH.md §8.14), when its token is set: every method,
      * each answered by ocd_nl_on_scim. Unset, /scim/ is no route: 404. */
     if (ocd_config_get()->scim_token) {
@@ -185,6 +184,8 @@ void ocd_nl_sites_init(void) {
             { NULL, OCD_SCIM_PREFIX, 1, OCD_HTTP_LOOP, OCD_SCIM_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL };
         g_tls_routes[nt++] = SCIM_ROUTE;
     }
+    /* The app routes last: after every fixed one, so none is written over. */
+    for (size_t i = 0; i < na && i < 8; i++) g_tls_routes[nt + i] = app[i];
     ocd_nl_tls_site.routes = g_tls_routes; ocd_nl_tls_site.n = nt + (na < 8 ? na : 8); ocd_nl_tls_site.fallback = NULL;
     ocd_nl_health_site.routes = HEALTH_ROUTES; ocd_nl_health_site.n = sizeof HEALTH_ROUTES / sizeof HEALTH_ROUTES[0];
     ocd_nl_landing_publish();
