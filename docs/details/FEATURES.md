@@ -983,8 +983,11 @@ Each behaviour is marked with where it applies:
 ### Browsing channels
 
 - Clicking an unjoined channel in the directory joins it; a joined one opens it. *(Desktop)* — `channels/browsing_channels`
-- "Browse channels" lists every public channel. *(Desktop)* — `channels/browsing_channels`
-- Browse lists public channels, unjoined first, with topic and Join or Open; or "No public channels yet." *(Desktop)* — `channels/browsing_channels`
+- "Browse channels" opens the directory's Channels tab, listing every public channel and the private ones you are in. *(Desktop)* — `channels/browsing_channels`
+- The Channels tab lists each channel with its member count, topic and Join or Open. *(Desktop)* — `channels/browsing_channels`
+- The directory has tabs People, Channels and Groups, sharing the search; the rail's People opens People, and "Browse channels" opens Channels. *(Desktop)* — `channels/directory_app`
+- Channels filter to public, or the private ones you are in, to member or not, to archived or not, and sort by name, latest activity or members. *(Desktop)* — `channels/directory_app`
+- People filter by role, account state (for owners and admins), title and time zone, and sort by name or recently active; groups sort by name or size. *(Desktop)* — `channels/directory_app`
 
 ### Conversation tabs
 

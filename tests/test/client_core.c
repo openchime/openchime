@@ -10,6 +10,7 @@
 #include "oca/transcript.h"
 #include "oca/wdiff.h"
 #include "oca/client.h"     /* the core facade under test */
+#include "oca/directory.h"  /* the directory's filters */
 #include "testsignin.h" /* the sign-in page's markers, read off what a browser tab is told */
 #include "oca/model.h"
 #include "oca/emoticon.h"
@@ -7432,8 +7433,13 @@ static void test_search_kinds(void) {
         e[0].is_public = 1; e[0].joined = 0;      /* public, not joined: may join */
         e[1].is_public = 1; e[1].joined = 1;
         e[2].is_public = 0; e[2].joined = 0;      /* private, not in it */
+        e[1].member_count = 17;
         ocw_channel_list l = { 3, e };
         FEED_STEP(s, ocw_encode_channel_list, &l);
+    }
+    {   /* Each channel's member count, from the list (protocol 92). */
+        const oca_channel *rc = oca_model_channel((oca_model *)m, 41);
+        CHECK(rc && rc->member_count == 17);
     }
     size_t ix[8];
     size_t n = oca_model_search_channels(m, "LAUNCH", ix, 8);
@@ -7575,6 +7581,118 @@ static void test_file_access_model(void) {
     CHECK(m->file_access_id == 42 && m->file_access_kind == OCW_CHANNEL_KIND_DM && !m->file_access_name[0] &&
           m->file_access_members == 2);
     sc_stop(s);
+}
+
+/* The directory's filters and sorts, over a model of five people, five
+ * channels and three groups: each filter keeps only what it says, each sort
+ * orders as it says, and a DM, an agent and a call's chat are never listed. */
+static void test_directory_filters(void) {
+    static oca_model m;
+    memset(&m, 0, sizeof m);
+    static oca_member users[6];
+    memset(users, 0, sizeof users);
+    struct { uint64_t id; const char *name, *title, *tz; uint8_t role, disabled, agent; uint64_t seen; } U[6] = {
+        { 1, "Ada",   "Engineer",        "Europe/London", OCW_ROLE_OWNER,  0, 0, 500 },
+        { 2, "bea",   "Senior engineer", "America/Denver", OCW_ROLE_MEMBER, 0, 0, 900 },
+        { 3, "Cal",   "Designer",        "Europe/London", OCW_ROLE_ADMIN,  0, 0, 100 },
+        { 4, "Dee",   "Engineer",        "Asia/Tokyo",    OCW_ROLE_MEMBER, 1, 0, 700 },
+        { 5, "Eve",   "",                "",              OCW_ROLE_MEMBER, 0, 0, 0 },
+        { 6, "Robot", "Engineer",        "Europe/London", OCW_ROLE_MEMBER, 0, 1, 999 },
+    };
+    for (int i = 0; i < 6; i++) {
+        users[i].user_id = U[i].id; users[i].role = U[i].role; users[i].disabled = U[i].disabled; users[i].agent = U[i].agent;
+        users[i].last_seen = U[i].seen;
+        snprintf(users[i].name, sizeof users[i].name, "%s", U[i].name);
+        snprintf(users[i].title, sizeof users[i].title, "%s", U[i].title);
+        snprintf(users[i].timezone, sizeof users[i].timezone, "%s", U[i].tz);
+    }
+    m.users = users; m.n_users = 6;
+    static oca_channel ch[7];
+    memset(ch, 0, sizeof ch);
+    struct { uint64_t id; const char *name; uint8_t kind, pub, joined, archived; uint32_t members; uint64_t last; uint64_t call; } C[7] = {
+        { 10, "general",  OCW_CHANNEL_KIND, 1, 1, 0, 40, 300, 0 },
+        { 11, "design",   OCW_CHANNEL_KIND, 1, 0, 0, 12, 900, 0 },
+        { 12, "secret",   OCW_CHANNEL_KIND, 0, 1, 0, 3,  500, 0 },
+        { 13, "old-news", OCW_CHANNEL_KIND, 1, 1, 1, 25, 100, 0 },
+        { 14, "Budget",   OCW_CHANNEL_KIND, 0, 1, 0, 8,  800, 0 },
+        { 15, "ada-bea",  OCW_CHANNEL_KIND_DM, 0, 1, 0, 2, 999, 0 },
+        { 16, "call-chat", OCW_CHANNEL_KIND, 0, 1, 0, 4, 999, 77 },
+    };
+    for (int i = 0; i < 7; i++) {
+        ch[i].channel_id = C[i].id; ch[i].name = (char *)C[i].name; ch[i].kind = C[i].kind; ch[i].is_public = C[i].pub;
+        ch[i].joined = C[i].joined; ch[i].archived = C[i].archived; ch[i].member_count = C[i].members;
+        ch[i].last_message_at = C[i].last; ch[i].call_id = C[i].call;
+    }
+    m.channels = ch; m.n_channels = 7;
+    static oca_group_view g[3];
+    memset(g, 0, sizeof g);
+    static oca_group_view *gp[3];
+    const char *gn[3] = { "Platform", "design-team", "Ops" };
+    uint16_t gs[3] = { 4, 9, 4 };
+    for (int i = 0; i < 3; i++) {
+        g[i].id = (uint64_t)(20 + i); g[i].n_members = gs[i];
+        snprintf(g[i].name, sizeof g[i].name, "%s", gn[i]);
+        snprintf(g[i].handle, sizeof g[i].handle, "%s", gn[i]);
+        gp[i] = &g[i];
+    }
+    m.groups = gp; m.n_groups = 3;
+
+    size_t ix[8]; uint64_t ids[8];
+    /* People: by name, the agent left out. */
+    oca_dir_people p = { -1, OCA_DIR_ANY_STATE, NULL, NULL, NULL, OCA_DIR_BY_NAME };
+    size_t n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 5 && ix[0] == 0 && ix[1] == 1 && ix[2] == 2 && ix[3] == 3 && ix[4] == 4);
+    /* By role; by state; by title; by time zone; by name. */
+    p.role = OCW_ROLE_MEMBER;
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 3 && ix[0] == 1 && ix[1] == 3 && ix[2] == 4);
+    p.role = -1; p.state = OCA_DIR_DEACTIVATED;
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 1 && ix[0] == 3);
+    p.state = OCA_DIR_ACTIVE; p.title = "engineer";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 2 && ix[0] == 0 && ix[1] == 1);
+    p.title = NULL; p.tz = "Europe/London";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 2 && ix[0] == 0 && ix[1] == 2);
+    p.tz = NULL; p.q = "e";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 2 && ix[0] == 1 && ix[1] == 4);   /* bea and Eve; Dee is deactivated */
+    /* Recently active first. */
+    p.q = NULL; p.state = OCA_DIR_ANY_STATE; p.sort = OCA_DIR_BY_ACTIVE;
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 5 && ix[0] == 1 && ix[1] == 3 && ix[2] == 0 && ix[3] == 2 && ix[4] == 4);
+
+    /* Channels: by name, never a DM or a call's chat; archived left out by default. */
+    oca_dir_channels c = { OCA_DIR_ANY, OCA_DIR_ANY, OCA_DIR_LIVE, NULL, OCA_DIR_BY_NAME };
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 4 && ids[0] == 14 && ids[1] == 11 && ids[2] == 10 && ids[3] == 12);
+    /* Private ones you are in, by members. */
+    c.vis = OCA_DIR_PRIVATE; c.sort = OCA_DIR_BY_MEMBERS;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 2 && ids[0] == 14 && ids[1] == 12);
+    /* Public, not a member. */
+    c.vis = OCA_DIR_PUBLIC; c.member = OCA_DIR_NOT_MEMBER; c.sort = OCA_DIR_BY_NAME;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 1 && ids[0] == 11);
+    /* Archived only; either, by latest activity. */
+    c.vis = OCA_DIR_ANY; c.member = OCA_DIR_ANY; c.archived = OCA_DIR_ARCHIVED;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 1 && ids[0] == 13);
+    c.archived = OCA_DIR_EITHER; c.sort = OCA_DIR_BY_ACTIVE;
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 5 && ids[0] == 11 && ids[1] == 14 && ids[2] == 12 && ids[3] == 10 && ids[4] == 13);
+    c.sort = OCA_DIR_BY_MEMBERS; c.q = "e";
+    n = oca_dir_filter_channels(&m, &c, ids, 8);
+    CHECK(n == 5 && ids[0] == 10 && ids[1] == 13 && ids[2] == 11 && ids[3] == 14 && ids[4] == 12);
+
+    /* Groups: by name; by size, the largest first; by a part of the name. */
+    n = oca_dir_filter_groups(&m, NULL, OCA_DIR_BY_NAME, ix, 8);
+    CHECK(n == 3 && ix[0] == 1 && ix[1] == 2 && ix[2] == 0);
+    n = oca_dir_filter_groups(&m, NULL, OCA_DIR_BY_MEMBERS, ix, 8);
+    CHECK(n == 3 && ix[0] == 1 && ix[1] == 2 && ix[2] == 0);
+    n = oca_dir_filter_groups(&m, "PLAT", OCA_DIR_BY_NAME, ix, 8);
+    CHECK(n == 1 && ix[0] == 0);
 }
 
 /* A channel's bookmarks: asked for once as it is first opened; each list
@@ -9901,6 +10019,7 @@ int run_client_core_tests(void) {
     test_alt_text_frames();
     test_create_channel_frame();
     test_bookmarks_model();
+    test_directory_filters();
     test_file_access_model();
     test_channel_feeds_model();
     test_agent_frames();

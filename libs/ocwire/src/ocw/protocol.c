@@ -1427,6 +1427,7 @@ ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_chan
         ocw_w_u8(w, m->entries[i].post_policy);
         ocw_w_u8(w, m->entries[i].closed);
         ocw_w_u8(w, m->entries[i].call_policy);
+        ocw_w_u32(w, m->entries[i].member_count);
     }
     return frame_end(w, off);
 }
@@ -4838,7 +4839,9 @@ ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries,
         uint8_t post_policy = ocw_r_u8(p);
         uint8_t closed = ocw_r_u8(p);
         uint8_t call_policy = ocw_r_u8(p);
+        uint32_t member_count = ocw_r_u32(p);
         if (i < cap) {
+            entries[i].member_count = member_count;
             entries[i].e2e = e2e;
             entries[i].last_visit = visit;
             entries[i].may_leave = may_leave;

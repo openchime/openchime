@@ -8359,6 +8359,12 @@ static void test_call_policy(void) {
     for (size_t i = 0; r && i < r->n_chlist; i++)
         if (r->chlist[i].channel_id == ch) seen = r->chlist[i].call_policy == OCW_CALLS_NOBODY;
     CHECK(seen);
+    /* ...and its member count (protocol 92). */
+    int64_t members = rm_count(path, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", ch);
+    seen = 0;
+    for (size_t i = 0; r && i < r->n_chlist; i++)
+        if (r->chlist[i].channel_id == ch) seen = members > 0 && r->chlist[i].member_count == (uint32_t)members;
+    CHECK(seen);
     ocd_dbres_free(r);
 
     /* Everyone again. */

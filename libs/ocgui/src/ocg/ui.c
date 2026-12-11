@@ -133,7 +133,6 @@ static int        g_sv_open;
 
 static int   g_src_open;
 
-static int       g_browse_open;
 
 static int      g_sessions_open;   /* REQ-182 */
 
@@ -868,7 +867,7 @@ void ocg_ui_human_bytes(uint64_t b, char *out, size_t cap) {
 
 int ocg_ui_modal_open(void) {
     return g_prefs_open || g_keys_open || g_about_open || g_wsmgr_open || g_notify_open ||
-           g_browse_open || g_confirm_open || g_sessions_open || g_form_open ||
+           g_confirm_open || g_sessions_open || g_form_open ||
            g_status_open || g_sch_open || g_sr_open || g_jc_open || g_pc_open || g_te_open || g_sv_open ||
            g_src_open || g_wsu_open || g_cpick_open || g_pj_open || g_chprops_open;
 }
@@ -1030,9 +1029,6 @@ int *ocg_ui_sv_open_ref(void) { return &g_sv_open; }
 int ocg_ui_src_open(void) { return g_src_open; }
 void ocg_ui_src_open_set(int v) { g_src_open = v; }
 int *ocg_ui_src_open_ref(void) { return &g_src_open; }
-int ocg_ui_browse_open(void) { return g_browse_open; }
-void ocg_ui_browse_open_set(int v) { g_browse_open = v; }
-int *ocg_ui_browse_open_ref(void) { return &g_browse_open; }
 int ocg_ui_sessions_open(void) { return g_sessions_open; }
 void ocg_ui_sessions_open_set(int v) { g_sessions_open = v; }
 int *ocg_ui_sessions_open_ref(void) { return &g_sessions_open; }

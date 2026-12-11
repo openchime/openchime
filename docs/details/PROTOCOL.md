@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 91** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 92** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 92 appended `member_count` to each `CHANNEL_LIST` entry, for the directory.
+> Version
 > 91 added `FILE_ACCESS` and `FILE_ACCESS_INFO`, who can see a file (REQ-143,
 > §5.9b). Version
 > 90 added `LIST_CHANNEL_FEEDS`, `SET_CHANNEL_FEED` and `CHANNEL_FEEDS`, a
@@ -1000,7 +1002,8 @@ Each entry, in wire order:
 followed by `n_peers` × `u64` participant ids · `e2e` (u8, as `CHANNEL_INFO`'s) ·
 `post_policy` (u8, as `CHANNEL_INFO`'s, since version 71).
 `closed` (u8, since version 73: a DM this person closed, §5.12).
-`call_policy` (u8, as `CHANNEL_INFO`'s; since version 80).
+`call_policy` (u8, as `CHANNEL_INFO`'s; since version 80), then
+`member_count` (u32, how many members the channel has; since version 92).
 `preview_action` is `1` when the
 newest message is an action (REQ-058, §5.16l): `preview` is then its action
 text, read beside `preview_author`. An encrypted DM's `preview` is always empty

@@ -1243,6 +1243,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->ch_post_policy = ents[i].post_policy;
                 e->ch_closed = ents[i].closed;
                 e->ch_call_policy = ents[i].call_policy;
+                e->ch_members_known = 1;
+                e->ch_members = ents[i].member_count;
                 e->status = ents[i].joined;
                 e->op = ents[i].kind;
                 e->is_public = ents[i].is_public;

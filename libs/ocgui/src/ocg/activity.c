@@ -22,9 +22,7 @@ static ocg_rectf g_act_from_r[OCA_ACT_FROM_COUNT];
 
 static uint64_t g_act_selected;
 
-static ocg_browse_rows g_browse_rows[64];
 
-static int       g_n_browse_rows;
 
 uint8_t ocg_activity_act_wire_filter(void) {
     switch (g_act_filter) {
@@ -252,61 +250,6 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
     }
 }
 
-void ocg_activity_draw_browse(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
-    g_n_browse_rows = 0;
-    if (!m) return;
-    int n_public = 0;
-    for (size_t i = 0; i < m->n_channels; i++)
-        if (m->channels[i].kind != OCW_CHANNEL_KIND_DM && m->channels[i].is_public) n_public++;
-    if (!n_public) {
-        ocg_draw_overlay_empty(rt, body, "No public channels yet.");
-        return;
-    }
-    float rowh = OCG_UIS(54.0f);
-    ocg_draw_ovl_use(OCG_OVL_BROWSE);
-    float y = ocg_draw_ovl_begin(rt, body, (float)n_public * rowh + 12);
-    for (int pass = 0; pass < 2; pass++) {
-        for (size_t i = 0; i < m->n_channels; i++) {
-            const oca_channel *c = &m->channels[i];
-            if (c->kind == OCW_CHANNEL_KIND_DM || !c->is_public) continue;
-            if ((pass == 0) == (c->joined != 0)) continue;    /* unjoined first */
-            if (y + rowh < body.top) { y += rowh; continue; }
-            if (y > body.bottom) break;
-            char nm[128]; snprintf(nm, sizeof nm, "#%s", c->name[0] ? c->name : "channel");
-            ocg_draw_text(rt, nm, ocg_draw_ui_b(), ocg_draw_rf(body.left + 8, y + 6, body.right - 130, y + 26),
-                      OCG_COL_TEXT);
-            ocg_draw_text(rt, (c->topic && c->topic[0]) ? c->topic : "No topic set.", ocg_draw_meta(),
-                      ocg_draw_rf(body.left + 8, y + 26, body.right - 130, y + 46), OCG_COL_FAINT);
-            ocg_rectf b = ocg_draw_rf(body.right - 110, y + 12, body.right - 8, y + 40);
-            int hot = ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
-            if (c->joined) {
-                ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_HOVER : OCG_COL_INPUT);
-                ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
-            } else {
-                ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_ACCENT_DIM : OCG_COL_ACCENT);
-            }
-            ocg_draw_ui()->align = ST_ALIGN_CENTER;
-            ocg_draw_text(rt, c->joined ? "Open" : "Join", ocg_draw_ui(), ocg_draw_rf(b.left, b.top + 1, b.right, b.bottom),
-                      c->joined ? OCG_COL_TEXT : OCG_COL_ON_ACCENT);
-            ocg_draw_ui()->align = ST_ALIGN_LEFT;
-            {   /* Join or Open, a control a screen reader presses */
-                char aid[48], bn[160];
-                snprintf(aid, sizeof aid, "browse.%llu", (unsigned long long)c->channel_id);
-                snprintf(bn, sizeof bn, "%s %s", c->joined ? "Open" : "Join", nm);
-                ocg_draw_control(aid, bn, b);
-            }
-            if (g_n_browse_rows < 64) {
-                g_browse_rows[g_n_browse_rows].r = b;
-                g_browse_rows[g_n_browse_rows].cid = c->channel_id;
-                g_n_browse_rows++;
-            }
-            ocg_draw_fill(rt, ocg_draw_rf(body.left + 8, y + rowh - 1, body.right - 8, y + rowh), OCG_COL_BORDER);
-            y += rowh;
-        }
-    }
-    ocg_draw_ovl_end(rt, body);
-}
-
 /* This component's state, as the other components reach it. */
 ocg_listrows *ocg_activity_listrows(void) { return g_listrows; }
 int  ocg_activity_n_listrows(void) { return g_n_listrows; }
@@ -319,5 +262,3 @@ int  ocg_activity_act_from(void) { return g_act_from; }
 const ocg_rectf *ocg_activity_act_from_r(void) { return g_act_from_r; }
 const ocg_rectf *ocg_activity_act_filters(void) { return g_act_filters; }
 void ocg_activity_act_selected_set(uint64_t id) { g_act_selected = id; }
-const ocg_browse_rows *ocg_activity_browse_rows(void) { return g_browse_rows; }
-int ocg_activity_n_browse_rows(void) { return g_n_browse_rows; }

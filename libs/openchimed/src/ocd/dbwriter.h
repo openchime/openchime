@@ -1605,6 +1605,7 @@ typedef struct {
      * acked, 0 when none -- sent after the list so a client that keeps nothing
      * between runs (ARCH-88) starts from where the person left off (ARCH-45). */
     uint64_t read_upto;
+    uint32_t member_count;          /* its members (CHANNEL_LIST, protocol 92) */
 } ocd_channel_row;
 
 /* One row in a NOTIFY_PREFS result (REQ-130): a channel and its level. */

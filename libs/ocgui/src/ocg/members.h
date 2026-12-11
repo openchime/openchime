@@ -121,6 +121,13 @@ int ocg_members_add_skips(void);
  * (REQ-289): before that a client knew nothing about anyone but itself, and a
  * directory would have been a list of names. */
 void ocg_members_draw_directory(ocg_gfx *rt, const oca_model *m, ocg_rectf reg);
+/* The directory's tabs (CLIENT.md, "The directory"). */
+enum { OCG_DIR_PEOPLE = 0, OCG_DIR_CHANNELS = 1, OCG_DIR_GROUPS = 2 };
+void ocg_members_dir_tab_set(int tab);
+int  ocg_members_dir_tab(void);
+/* A press in the directory: a tab, a filter or sort, a channel's Join or
+ * Open. 1 when it was one. */
+int  ocg_members_dir_click(ocg_window *hwnd, float x, float y);
 /* Close the profile, if one is open. "Which profile is showing" is two
  * variables, the pane's mode and the user id, and they change together or not
  * at all: clearing the id alone left the pane in profile mode drawing user 0 --

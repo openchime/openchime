@@ -348,6 +348,7 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
             e->last_visit = cr->last_visit;
             e->may_leave = cr->may_leave;
             e->call_policy = cr->call_policy;
+            e->member_count = cr->member_count;
             e->n_peers = cr->n_peers;                     /* REQ-056 */
             for (uint16_t q = 0; q < cr->n_peers; q++) e->peers[q] = cr->peers[q];
         }

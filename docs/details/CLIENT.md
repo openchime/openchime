@@ -1797,6 +1797,28 @@ the first argument or after `--open`; the web client takes it as `?open=`
 ([WEB.md](./WEB.md)). One that arrives before there is anything to open it into waits until
 the workspace is signed in.
 
+### The directory
+
+People, channels and user groups are one view, the Directory, with a tab for
+each (People, Channels, Groups) and one search across them: the top bar's
+field. The rail's People and the People command open it on People; "Browse
+channels" on Channels. Each tab's filters and sort are buttons that step
+through their values, applied in the client to what it already holds, by
+`oca_dir_filter_people`, `oca_dir_filter_channels` and `oca_dir_filter_groups`
+(`libs/ocapp/src/oca/directory.c`):
+
+- People by role; by account state, active or deactivated, for owners and
+  admins (others see only active accounts); by title and by time zone, each
+  stepping through the values the roster holds; sorted by name or by most
+  recently active. Agents are not listed.
+- Channels: public, or private ones you are in; member or not; archived or
+  not; sorted by name, latest activity or members -- each channel's member
+  count rides `CHANNEL_LIST` ([PROTOCOL.md](./PROTOCOL.md), since version 92). Each has Join, or
+  Open when you are in it; joining keeps you in the directory.
+- Groups by name or by size.
+
+DMs and calls' chats are never listed.
+
 ### A channel's bookmarks (REQ-397)
 
 A channel's bookmarks sit on its tab row, after the tabs and a thin rule, as

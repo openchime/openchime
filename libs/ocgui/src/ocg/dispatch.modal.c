@@ -193,7 +193,6 @@ void ocg_dispatch_draw_modal(ocg_gfx *rt, const oca_model *m, float W, float H) 
     else if (ocg_ui_about_open())  ocg_about_draw_about_app(rt, body);
     else if (ocg_ui_wsmgr_open())  ocg_wsmgr_draw_wsmgr(rt, body);
     else if (ocg_ui_notify_open()) ocg_prefs_draw_notify_prefs(rt, m, body);
-    else if (ocg_ui_browse_open()) ocg_activity_draw_browse(rt, m, body);
     else if (ocg_ui_confirm_open()) draw_confirm(rt, body);
     else if (ocg_ui_sessions_open()) ocg_admin_draw_sessions(rt, m, body);
     else if (ocg_ui_status_open()) ocg_status_draw_status_body(rt, body);
@@ -423,12 +422,6 @@ static const ocg_modal_spec *modal_current(void) {
         sp.size = OCG_MODAL_LG;
         sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 1;
-    } else if (ocg_ui_browse_open()) {
-        sp.title = "Browse channels";
-        sp.subtitle = "Every public channel in this workspace.";
-        sp.size = OCG_MODAL_LG;
-        sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
-        sp.n_buttons = 1;
     } else if (ocg_ui_about_open() && ocg_about_article() >= 0 && (size_t)ocg_about_article() < ocg_help_n) {
         /* A help article: its title, its text, the way back to the others. */
         sp.title = ocg_help_articles[ocg_about_article()].title;
@@ -533,7 +526,7 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
      * (ocg_composer_modal_stack()). Read before ocg_ui_close_overlays() clears it. */
     int *opener = ocg_ui_prefs_open() ? ocg_ui_prefs_open_ref() : ocg_ui_keys_open() ? ocg_ui_keys_open_ref() :
                   ocg_ui_wsmgr_open() ? ocg_ui_wsmgr_open_ref() : ocg_ui_notify_open() ? ocg_ui_notify_open_ref() :
-                  ocg_ui_browse_open() ? ocg_ui_browse_open_ref() : ocg_ui_sessions_open() ? ocg_ui_sessions_open_ref() :
+                  ocg_ui_sessions_open() ? ocg_ui_sessions_open_ref() :
                   ocg_ui_pc_open() ? ocg_ui_pc_open_ref() : ocg_ui_chprops_open() ? ocg_ui_chprops_open_ref() : NULL;
     if (opener == flag) opener = NULL;
     /* The poll card asks the broadcast confirmation over itself (ocg_composer_bc_gate) and
@@ -609,7 +602,7 @@ void ocg_dispatch_main_modal_finish(int save) {
     }
     if (save) { if (s->commit) s->commit(); }
     else      { if (s->restore) s->restore(); }
-    ocg_ui_prefs_open_set(0); ocg_ui_keys_open_set(0); ocg_ui_about_open_set(0); ocg_ui_wsmgr_open_set(0); ocg_ui_notify_open_set(0); ocg_ui_browse_open_set(0);
+    ocg_ui_prefs_open_set(0); ocg_ui_keys_open_set(0); ocg_ui_about_open_set(0); ocg_ui_wsmgr_open_set(0); ocg_ui_notify_open_set(0);
     ocg_ui_confirm_open_set(0); ocg_ui_sessions_open_set(0); ocg_ui_status_open_set(0); ocg_ui_sch_open_set(0); ocg_ui_sr_open_set(0); ocg_ui_pc_open_set(0);
     ocg_ui_jc_open_set(0);
     if (ocg_ui_cpick_open()) { ocg_ui_cpick_open_set(0); ocg_calls_newcall_closed(); }

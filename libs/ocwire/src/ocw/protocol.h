@@ -414,8 +414,11 @@
  * CHANNEL_FEEDS (0x01C0..0x01C2), and FEED_LIMIT and FEED_INVALID. New frames.
  *
  * 91: FILE_ACCESS and FILE_ACCESS_INFO (0x01C3, 0x01C4): who can see a file,
- * as the members of the conversation it was posted in. New frames. */
-#define OCW_PROTOCOL_VERSION 91u
+ * as the members of the conversation it was posted in. New frames.
+ *
+ * 92: each CHANNEL_LIST entry ends with `member_count` (u32), the channel's
+ * members, for the directory's sort by size. Appended. */
+#define OCW_PROTOCOL_VERSION 92u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -2003,7 +2006,8 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                  uint8_t post_policy;   /* as CHANNEL_INFO's; 71 */
                  /* As of protocol 73: put out of this person's sidebar (a DM). */
                  uint8_t closed;
-                 uint8_t call_policy; } ocw_channel_list_entry;   /* as CHANNEL_INFO's; 80 */
+                 uint8_t call_policy;   /* as CHANNEL_INFO's; 80 */
+                 uint32_t member_count; } ocw_channel_list_entry;   /* its members; 92 */
 /* A DM's conversion to a private channel (protocol 74). */
 typedef struct { uint64_t channel_id; ocw_slice name; } ocw_propose_dm_conversion;
 typedef struct { uint64_t channel_id; uint8_t agree; } ocw_answer_dm_conversion;

@@ -1334,6 +1334,7 @@ static void test_channel_frames(void) {
               .is_public = 0, .joined = 1, .kind = OCW_CHANNEL_KIND_DM },
         };
         ents[0].post_policy = OCW_POST_MANAGERS;
+        ents[0].member_count = 40;
         ents[1].closed = 1;
         ocw_channel_list in = { 2, ents };
         ROUNDTRIP(ocw_encode_channel_list(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_LIST, h, p);
@@ -1341,6 +1342,7 @@ static void test_channel_frames(void) {
         CHECK(ocw_decode_channel_list(&p, out, 2, &n) == OCW_OK);
         CHECK(n == 2);
         CHECK(out[0].call_policy == OCW_CALLS_NOBODY && out[1].call_policy == OCW_CALLS_EVERYONE);
+        CHECK(out[0].member_count == 40 && out[1].member_count == 0);   /* since 92 */
         CHECK(out[0].channel_id == 1 && slice_eq_str(out[0].name, "general") && out[0].kind == OCW_CHANNEL_KIND);
         CHECK(out[1].channel_id == 9 && out[1].joined == 1 && out[1].kind == OCW_CHANNEL_KIND_DM);
         CHECK(out[0].post_policy == OCW_POST_MANAGERS && out[1].post_policy == OCW_POST_EVERYONE);   /* 56, both strides */

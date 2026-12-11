@@ -1053,25 +1053,6 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 oca_client_revoke_session(ocg_ui_client(), ocg_admin_sess_rows()[i].sid);
                 return 1;
             }
-    if (ocg_ui_browse_open()) {
-        for (int i = 0; i < ocg_activity_n_browse_rows(); i++)
-            if (ocg_draw_in_rect(ocg_activity_browse_rows()[i].r, x, y)) {
-                uint64_t cid = ocg_activity_browse_rows()[i].cid;
-                const oca_model *bm = ocg_ui_model();
-                const oca_channel *bc = bm ? oca_model_channel((oca_model *)bm, cid) : NULL;
-                if (bc && !bc->joined) {
-                    /* Join and stay: the directory is a place you browse, so it does
-                     * not close under you on the first join. */
-                    oca_client_join_channel(ocg_ui_client(), cid);
-                } else {
-                    ocg_ui_modal_finish(1);          /* Open means leave the directory */
-                    ocg_ui_view_set(OCG_VIEW_HOME);
-                    ocg_ui_select_channel(cid);
-                    ocg_composer_layout_composer(hwnd);
-                }
-                return 1;
-            }
-    }
     if (ocg_ui_form_open()) {
         /* An open list claims EVERY click while it is up, exactly as the emoji
          * picker does over the status card: a row picks, and anything else
@@ -1346,6 +1327,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
      * drawn, hoverable, and its shelf/conversation handlers live further down.
      * The unscoped swallow made the whole sidebar dead in this view. */
     if (ocg_ui_view() == OCG_VIEW_DIRECTORY && (float)x > OCG_RAIL_W + OCG_SIDEBAR_W) {
+        if (ocg_members_dir_click(hwnd, (float)x, (float)y)) return 1;
         for (int i = 0; i < ocg_activity_n_listrows(); i++)
             if (ocg_draw_in_rect(ocg_activity_listrows()[i].row, x, y)) {
                 ocg_members_profile_open(ocg_activity_listrows()[i].mid);

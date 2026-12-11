@@ -392,12 +392,6 @@ void ocg_ui_sv_open_set(int v);
 int ocg_ui_src_open(void);
 int *ocg_ui_src_open_ref(void);
 void ocg_ui_src_open_set(int v);
-/* The channel directory (REQ-038). No daemon work: LIST_CHANNELS already
- * returns every PUBLIC channel plus a `joined` flag — the client simply never gave
- * you a place to see them together. */
-int ocg_ui_browse_open(void);
-int *ocg_ui_browse_open_ref(void);
-void ocg_ui_browse_open_set(int v);
 int ocg_ui_sessions_open(void);
 int *ocg_ui_sessions_open_ref(void);
 void ocg_ui_sessions_open_set(int v);

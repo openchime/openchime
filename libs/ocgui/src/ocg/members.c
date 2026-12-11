@@ -13,6 +13,7 @@
 #include "ocg/thread.h"
 #include "ocg/feedback.h"
 #include "ocg/ui.h"
+#include "oca/directory.h"
 
 typedef struct { ocg_rectf rm; uint64_t uid; } memrm;
 
@@ -317,72 +318,87 @@ void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding) {
         ocg_feedback_confirm("Widen the window to show the channel's members.");
 }
 
-/* Does this person match what was typed? Name, title and status, because those
- * are the three things visible in the row — searching over a ocg_field the row does
- * not show makes a match look like a bug. Disabled accounts are out: a directory
- * is who you can reach. */
-/* `removed_too`: an owner's or admin's People pane lists removed members as
- * well, for bringing one back. */
-static int dir_matches(const oca_member *u, const char *lower_needle, int removed_too) {
-    if (u->disabled && !removed_too) return 0;
-    if (!lower_needle || !lower_needle[0]) return 1;
-    char hay[256];
-    snprintf(hay, sizeof hay, "%s %s %s", u->name, u->title, u->status_text);
-    for (char *c = hay; *c; c++) *c = (char)tolower((unsigned char)*c);
-    return strstr(hay, lower_needle) != NULL;
+/* The directory (CLIENT.md, "The directory"): People, Channels and Groups,
+ * one search -- the top bar's, its text in g_dir_filter -- across all three,
+ * and each tab's filters and sort, applied by the client core (oca/directory.h)
+ * to what the client already holds. */
+static int g_dir_tab;                     /* OCG_DIR_PEOPLE, _CHANNELS, _GROUPS */
+static int g_dir_role = -1, g_dir_state, g_dir_title = -1, g_dir_tz = -1, g_dir_psort;
+static int g_dir_vis, g_dir_member, g_dir_arch, g_dir_csort, g_dir_gsort;
+static ocg_rectf g_dir_tabs[3];
+static struct { ocg_rectf r; int which; } g_dir_btns[8];
+static int g_n_dir_btns;
+static struct { ocg_rectf r; uint64_t cid; } g_dir_chan_btns[64];
+static int g_n_dir_chan_btns;
+
+/* The distinct non-empty values of a person's field, in first-seen order:
+ * what the title and time-zone filters step through. */
+static int distinct_of(const oca_model *m, int tz, const char **out, int cap) {
+    int n = 0;
+    for (size_t i = 0; i < m->n_users && n < cap; i++) {
+        const char *v = tz ? m->users[i].timezone : m->users[i].title;
+        if (!v[0] || m->users[i].agent) continue;
+        int dup = 0;
+        for (int k = 0; k < n && !dup; k++) dup = !strcmp(out[k], v);
+        if (!dup) out[n++] = v;
+    }
+    return n;
 }
 
-void ocg_members_draw_directory(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
-    ocg_rectf body = ocg_msgtext_view_header(rt, reg, "People",
-                                   "Everyone in this workspace.");
-    ocg_activity_n_listrows_set(0);
-    /* The search is the top bar's field, its text in g_dir_filter. */
-    body.top += 8;
+/* One filter or sort button, "Label: value"; clicking steps to the next value. */
+static float dir_button(ocg_gfx *rt, float x, float y, const char *aid, const char *label, const char *value, int which) {
+    char t[160];
+    snprintf(t, sizeof t, "%s: %s", label, value);
+    float w = ocg_draw_text_width(t, ocg_draw_meta()) + 24;
+    ocg_rectf b = ocg_draw_rf(x, y, x + w, y + 26);
+    if (ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+    ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_meta()->align = ST_ALIGN_CENTER;
+    ocg_draw_text(rt, t, ocg_draw_meta(), b, OCG_COL_MUTED);
+    ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    ocg_draw_control(aid, t, b);
+    if (g_n_dir_btns < 8) { g_dir_btns[g_n_dir_btns].r = b; g_dir_btns[g_n_dir_btns].which = which; g_n_dir_btns++; }
+    return w + 8;
+}
 
-    char filter[80];
-    snprintf(filter, sizeof filter, "%s", g_dir_filter);
-    for (char *c = filter; *c; c++) *c = (char)tolower((unsigned char)*c);
+enum { DB_ROLE = 1, DB_STATE, DB_TITLE, DB_TZ, DB_PSORT, DB_VIS, DB_MEMBER, DB_ARCH, DB_CSORT, DB_GSORT };
 
-    /* The groups (REQ-307), above the people: what each @handle reaches, by
-     * its size. Filtered by the same search, on the handle. */
-    {
-        char gl[512] = "";
-        size_t used = 0;
-        for (size_t i = 0; i < m->n_groups && used < sizeof gl - 1; i++) {
-            const oca_group_view *g = m->groups[i];
-            char lh[OCW_GROUP_HANDLE_MAX + 1];
-            snprintf(lh, sizeof lh, "%s", g->handle);
-            for (char *c = lh; *c; c++) *c = (char)tolower((unsigned char)*c);
-            if (filter[0] && !strstr(lh, filter)) continue;
-            int w = snprintf(gl + used, sizeof gl - used, "%s@%s (%u)", used ? "   " : "", g->handle,
-                             (unsigned)g->n_members);
-            if (w < 0) break;
-            used += (size_t)w;
-        }
-        if (gl[0]) {
-            ocg_draw_text(rt, "GROUPS", ocg_draw_meta(), ocg_draw_rf(body.left + 24, body.top, body.right - 24, body.top + 18),
-                      OCG_COL_FAINT);
-            ocg_draw_text(rt, gl, ocg_draw_meta_w(), ocg_draw_rf(body.left + 24, body.top + 18, body.right - 24, body.top + 56),
-                      OCG_COL_MUTED);
-            body.top += 60;
-        }
+static void draw_people(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    const char *titles[32], *tzs[32];
+    int nt = distinct_of(m, 0, titles, 32), nz = distinct_of(m, 1, tzs, 32);
+    if (g_dir_title >= nt) g_dir_title = -1;
+    if (g_dir_tz >= nz) g_dir_tz = -1;
+    int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
+    float x = body.left + 24, y = body.top;
+    static const char *const ROLE[] = { "Any", "Owner", "Admin", "Member" };
+    static const int ROLE_V[] = { -1, OCW_ROLE_OWNER, OCW_ROLE_ADMIN, OCW_ROLE_MEMBER };
+    int ri = 0;
+    for (int k = 0; k < 4; k++) if (ROLE_V[k] == g_dir_role) ri = k;
+    x += dir_button(rt, x, y, "dir.people.role", "Role", ROLE[ri], DB_ROLE);
+    if (admin) {
+        static const char *const ST[] = { "Any", "Active", "Deactivated" };
+        x += dir_button(rt, x, y, "dir.people.state", "Account", ST[g_dir_state], DB_STATE);
     }
+    x += dir_button(rt, x, y, "dir.people.title", "Title", g_dir_title < 0 ? "Any" : titles[g_dir_title], DB_TITLE);
+    x += dir_button(rt, x, y, "dir.people.tz", "Time zone", g_dir_tz < 0 ? "Any" : tzs[g_dir_tz], DB_TZ);
+    dir_button(rt, x, y, "dir.people.sort", "Sort", g_dir_psort == OCA_DIR_BY_ACTIVE ? "Recently active" : "Name", DB_PSORT);
+    body.top += 38;
 
+    oca_dir_people f = { g_dir_role, admin ? g_dir_state : OCA_DIR_ACTIVE, g_dir_title < 0 ? NULL : titles[g_dir_title],
+                         g_dir_tz < 0 ? NULL : tzs[g_dir_tz], g_dir_filter, g_dir_psort };
+    static size_t ix[4096];
+    size_t shown = oca_dir_filter_people(m, &f, ix, sizeof ix / sizeof ix[0]);
     const float ROWH2 = OCG_UIS(56.0f);
-    size_t shown = 0;
-    int removed_too = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
-    for (size_t i = 0; i < m->n_users; i++) if (dir_matches(&m->users[i], filter, removed_too)) shown++;
     if (!shown) {
-        ocg_draw_text(rt, filter[0] ? "Nobody by that name." : "The roster is empty.",
+        ocg_draw_text(rt, g_dir_filter[0] ? "Nobody by that name." : "Nobody matches these filters.",
                   ocg_draw_meta(), ocg_draw_rf(body.left + 24, body.top + 8, body.right - 24, body.top + 30),
                   OCG_COL_FAINT);
         return;
     }
     ocg_draw_ovl_use(OCG_OVL_LATER);
-    float y = ocg_draw_ovl_begin(rt, body, (float)shown * ROWH2 + 16);
-    for (size_t i = 0; i < m->n_users; i++) {
-        const oca_member *u = &m->users[i];
-        if (!dir_matches(u, filter, removed_too)) continue;
+    y = ocg_draw_ovl_begin(rt, body, (float)shown * ROWH2 + 16);
+    for (size_t k = 0; k < shown; k++) {
+        const oca_member *u = &m->users[ix[k]];
         if (y + ROWH2 < body.top) { y += ROWH2; continue; }
         if (y > body.bottom) break;
         ocg_rectf row = ocg_draw_rf(body.left + 16, y, body.right - 16, y + ROWH2 - 4);
@@ -435,9 +451,188 @@ void ocg_members_draw_directory(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) 
             ocg_activity_listrows()[ocg_activity_n_listrows()].cid = 0;
             ocg_activity_n_listrows_set(ocg_activity_n_listrows() + 1);
         }
+        {
+            char aid[48];
+            snprintf(aid, sizeof aid, "dir.person.%llu", (unsigned long long)u->user_id);
+            ocg_draw_control(aid, u->name[0] ? u->name : "user", row);
+        }
         y += ROWH2;
     }
     ocg_draw_ovl_end(rt, body);
+}
+
+static void draw_channels(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    float x = body.left + 24, y = body.top;
+    static const char *const VIS[] = { "Any", "Public", "Private, you're in" };
+    static const char *const MEM[] = { "Any", "Member", "Not a member" };
+    static const char *const ARC[] = { "Not archived", "Archived", "Either" };
+    static const char *const SRT[] = { "Name", "Latest activity", "Members" };
+    x += dir_button(rt, x, y, "dir.channels.vis", "Visibility", VIS[g_dir_vis], DB_VIS);
+    x += dir_button(rt, x, y, "dir.channels.member", "Membership", MEM[g_dir_member], DB_MEMBER);
+    x += dir_button(rt, x, y, "dir.channels.archived", "Archived", ARC[g_dir_arch], DB_ARCH);
+    dir_button(rt, x, y, "dir.channels.sort", "Sort", SRT[g_dir_csort], DB_CSORT);
+    body.top += 38;
+    oca_dir_channels f = { g_dir_vis, g_dir_member, g_dir_arch, g_dir_filter, g_dir_csort };
+    static uint64_t ids[1024];
+    size_t n = oca_dir_filter_channels(m, &f, ids, sizeof ids / sizeof ids[0]);
+    if (!n) {
+        ocg_draw_text(rt, "No channel matches these filters.", ocg_draw_meta(),
+                      ocg_draw_rf(body.left + 24, body.top + 8, body.right - 24, body.top + 30), OCG_COL_FAINT);
+        return;
+    }
+    float rowh = OCG_UIS(54.0f);
+    ocg_draw_ovl_use(OCG_OVL_BROWSE);
+    y = ocg_draw_ovl_begin(rt, body, (float)n * rowh + 12);
+    for (size_t i = 0; i < n; i++) {
+        const oca_channel *c = oca_model_channel((oca_model *)m, ids[i]);
+        if (!c) continue;
+        if (y + rowh < body.top) { y += rowh; continue; }
+        if (y > body.bottom) break;
+        char nm[128], sub[256];
+        snprintf(nm, sizeof nm, "%s%s%s", c->is_public ? "#" : "\xF0\x9F\x94\x92 ", c->name ? c->name : "channel",
+                 c->archived ? "  (archived)" : "");
+        snprintf(sub, sizeof sub, "%u member%s%s%s", (unsigned)c->member_count, c->member_count == 1 ? "" : "s",
+                 c->topic && c->topic[0] ? " \xC2\xB7 " : "", c->topic && c->topic[0] ? c->topic : "");
+        ocg_draw_text(rt, nm, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, y + 6, body.right - 130, y + 26), OCG_COL_TEXT);
+        ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(body.left + 24, y + 26, body.right - 130, y + 46), OCG_COL_FAINT);
+        {
+            char aid[48];
+            snprintf(aid, sizeof aid, "dir.channel.%llu", (unsigned long long)c->channel_id);
+            char an[400];
+            snprintf(an, sizeof an, "%s, %s", nm, sub);
+            ocg_draw_control(aid, an, ocg_draw_rf(body.left + 24, y + 6, body.right - 130, y + 46));
+        }
+        ocg_rectf b = ocg_draw_rf(body.right - 110, y + 12, body.right - 24, y + 40);
+        int hot = ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+        if (c->joined) {
+            ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_HOVER : OCG_COL_INPUT);
+            ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        } else {
+            ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_ACCENT_DIM : OCG_COL_ACCENT);
+        }
+        ocg_draw_ui()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, c->joined ? "Open" : "Join", ocg_draw_ui(), ocg_draw_rf(b.left, b.top + 1, b.right, b.bottom),
+                      c->joined ? OCG_COL_TEXT : OCG_COL_ON_ACCENT);
+        ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        {
+            char aid[48], bn[160];
+            snprintf(aid, sizeof aid, "dir.channel.%llu.open", (unsigned long long)c->channel_id);
+            snprintf(bn, sizeof bn, "%s %s", c->joined ? "Open" : "Join", nm);
+            ocg_draw_control(aid, bn, b);
+        }
+        if (g_n_dir_chan_btns < 64) { g_dir_chan_btns[g_n_dir_chan_btns].r = b; g_dir_chan_btns[g_n_dir_chan_btns].cid = c->channel_id; g_n_dir_chan_btns++; }
+        ocg_draw_fill(rt, ocg_draw_rf(body.left + 24, y + rowh - 1, body.right - 24, y + rowh), OCG_COL_BORDER);
+        y += rowh;
+    }
+    ocg_draw_ovl_end(rt, body);
+}
+
+static void draw_groups(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    dir_button(rt, body.left + 24, body.top, "dir.groups.sort", "Sort", g_dir_gsort == OCA_DIR_BY_MEMBERS ? "Size" : "Name", DB_GSORT);
+    body.top += 38;
+    static size_t ix[512];
+    size_t n = oca_dir_filter_groups(m, g_dir_filter, g_dir_gsort, ix, sizeof ix / sizeof ix[0]);
+    if (!n) {
+        ocg_draw_text(rt, "No group matches.", ocg_draw_meta(),
+                      ocg_draw_rf(body.left + 24, body.top + 8, body.right - 24, body.top + 30), OCG_COL_FAINT);
+        return;
+    }
+    float rowh = OCG_UIS(48.0f);
+    ocg_draw_ovl_use(OCG_OVL_GROUPS);
+    float y = ocg_draw_ovl_begin(rt, body, (float)n * rowh + 12);
+    for (size_t i = 0; i < n; i++) {
+        const oca_group_view *g = m->groups[ix[i]];
+        if (y + rowh < body.top) { y += rowh; continue; }
+        if (y > body.bottom) break;
+        char nm[160], sub[96];
+        snprintf(nm, sizeof nm, "@%s", g->handle);
+        snprintf(sub, sizeof sub, "%s \xC2\xB7 %u member%s", g->name, (unsigned)g->n_members, g->n_members == 1 ? "" : "s");
+        ocg_draw_text(rt, nm, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, y + 4, body.right - 24, y + 24), OCG_COL_TEXT);
+        ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(body.left + 24, y + 24, body.right - 24, y + 42), OCG_COL_FAINT);
+        char aid[48], an[300];
+        snprintf(aid, sizeof aid, "dir.group.%llu", (unsigned long long)g->id);
+        snprintf(an, sizeof an, "%s, %s", nm, sub);
+        ocg_draw_control(aid, an, ocg_draw_rf(body.left + 24, y + 4, body.right - 24, y + 42));
+        y += rowh;
+    }
+    ocg_draw_ovl_end(rt, body);
+}
+
+void ocg_members_draw_directory(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
+    ocg_rectf body = ocg_msgtext_view_header(rt, reg, "Directory",
+                                   "Everyone, every channel and every group in this workspace.");
+    ocg_activity_n_listrows_set(0);
+    g_n_dir_btns = 0;
+    g_n_dir_chan_btns = 0;
+    /* The tabs. */
+    static const char *const TAB[3] = { "People", "Channels", "Groups" };
+    static const char *const TID[3] = { "dir.tab.people", "dir.tab.channels", "dir.tab.groups" };
+    float x = body.left + 24;
+    for (int t = 0; t < 3; t++) {
+        float w = ocg_draw_text_width(TAB[t], ocg_draw_ui()) + 28;
+        g_dir_tabs[t] = ocg_draw_rf(x, body.top + 4, x + w, body.top + 34);
+        if (t == g_dir_tab) ocg_draw_fill(rt, ocg_draw_rf(g_dir_tabs[t].left, g_dir_tabs[t].bottom - 2, g_dir_tabs[t].right, g_dir_tabs[t].bottom), OCG_COL_ACCENT);
+        ocg_draw_ui()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, TAB[t], t == g_dir_tab ? ocg_draw_ui_b() : ocg_draw_ui(), g_dir_tabs[t],
+                      t == g_dir_tab ? OCG_COL_TEXT : OCG_COL_MUTED);
+        ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        char an[48];
+        snprintf(an, sizeof an, "%s%s", TAB[t], t == g_dir_tab ? ", selected" : "");
+        ocg_draw_control(TID[t], an, g_dir_tabs[t]);
+        x = g_dir_tabs[t].right + 6;
+    }
+    ocg_draw_fill(rt, ocg_draw_rf(body.left + 24, body.top + 34, body.right - 24, body.top + 35), OCG_COL_BORDER);
+    body.top += 46;
+    if (g_dir_tab == OCG_DIR_CHANNELS) draw_channels(rt, m, body);
+    else if (g_dir_tab == OCG_DIR_GROUPS) draw_groups(rt, m, body);
+    else draw_people(rt, m, body);
+}
+
+void ocg_members_dir_tab_set(int tab) { g_dir_tab = tab >= 0 && tab <= OCG_DIR_GROUPS ? tab : OCG_DIR_PEOPLE; }
+int  ocg_members_dir_tab(void) { return g_dir_tab; }
+
+int ocg_members_dir_click(ocg_window *hwnd, float x, float y) {
+    for (int t = 0; t < 3; t++)
+        if (ocg_draw_in_rect(g_dir_tabs[t], x, y)) { g_dir_tab = t; ocg_ui_invalidate(); return 1; }
+    const oca_model *m = ocg_ui_model();
+    for (int i = 0; m && i < g_n_dir_btns; i++) {
+        if (!ocg_draw_in_rect(g_dir_btns[i].r, x, y)) continue;
+        const char *vals[32];
+        switch (g_dir_btns[i].which) {
+        case DB_ROLE: {
+            static const int ROLE_V[] = { -1, OCW_ROLE_OWNER, OCW_ROLE_ADMIN, OCW_ROLE_MEMBER };
+            int k = 0;
+            for (int q = 0; q < 4; q++) if (ROLE_V[q] == g_dir_role) k = q;
+            g_dir_role = ROLE_V[(k + 1) % 4];
+            break; }
+        case DB_STATE: g_dir_state = (g_dir_state + 1) % 3; break;
+        case DB_TITLE: { int n = distinct_of(m, 0, vals, 32); g_dir_title = g_dir_title + 1 >= n ? -1 : g_dir_title + 1; break; }
+        case DB_TZ:    { int n = distinct_of(m, 1, vals, 32); g_dir_tz = g_dir_tz + 1 >= n ? -1 : g_dir_tz + 1; break; }
+        case DB_PSORT: g_dir_psort = g_dir_psort == OCA_DIR_BY_ACTIVE ? OCA_DIR_BY_NAME : OCA_DIR_BY_ACTIVE; break;
+        case DB_VIS:    g_dir_vis = (g_dir_vis + 1) % 3; break;
+        case DB_MEMBER: g_dir_member = (g_dir_member + 1) % 3; break;
+        case DB_ARCH:   g_dir_arch = (g_dir_arch + 1) % 3; break;
+        case DB_CSORT:  g_dir_csort = (g_dir_csort + 1) % 3; break;
+        case DB_GSORT:  g_dir_gsort = g_dir_gsort == OCA_DIR_BY_MEMBERS ? OCA_DIR_BY_NAME : OCA_DIR_BY_MEMBERS; break;
+        default: break;
+        }
+        ocg_ui_invalidate();
+        return 1;
+    }
+    for (int i = 0; m && i < g_n_dir_chan_btns; i++) {
+        if (!ocg_draw_in_rect(g_dir_chan_btns[i].r, x, y)) continue;
+        uint64_t cid = g_dir_chan_btns[i].cid;
+        const oca_channel *c = oca_model_channel((oca_model *)m, cid);
+        if (c && !c->joined) {
+            oca_client_join_channel(ocg_ui_client(), cid);   /* join and stay: the directory is for browsing */
+        } else {
+            ocg_ui_view_set(OCG_VIEW_HOME);
+            ocg_ui_select_channel(cid);
+            ocg_composer_layout_composer(hwnd);
+        }
+        return 1;
+    }
+    return 0;
 }
 
 void ocg_members_profile_close(void) {

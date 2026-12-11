@@ -1327,8 +1327,8 @@ static void test_conversation_tabs(void) {
 }
 
 /* browsing_channels:
- * - "Browse channels" lists every public channel. (Desktop)
- * - Browse lists public channels, unjoined first, with topic and Join or Open; or "No public channels yet." (Desktop)
+ * - "Browse channels" opens the directory's Channels tab, listing every public channel and the private ones you are in. (Desktop)
+ * - The Channels tab lists each channel with its member count, topic and Join or Open. (Desktop)
  * - Clicking an unjoined channel in the directory joins it; a joined one opens it. (Desktop)
  */
 static void test_browsing_channels(void) {
@@ -1342,19 +1342,19 @@ static void test_browsing_channels(void) {
     CHECK(c != NULL);
     if (c) {
         char ja[48], jb[48], jp[48];
-        snprintf(ja, sizeof ja, "browse.%llu", (unsigned long long)a.channel_id);
-        snprintf(jb, sizeof jb, "browse.%llu", (unsigned long long)b.channel_id);
-        snprintf(jp, sizeof jp, "browse.%llu", (unsigned long long)p.channel_id);
+        snprintf(ja, sizeof ja, "dir.channel.%llu.open", (unsigned long long)a.channel_id);
+        snprintf(jb, sizeof jb, "dir.channel.%llu.open", (unsigned long long)b.channel_id);
+        snprintf(jp, sizeof jp, "dir.channel.%llu.open", (unsigned long long)p.channel_id);
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.9") == 0);
-        CHECK_SCREEN(c, ui_shows(c, "Join #to-browse") && ui_shows(c, "Open #already-in") && ui_shows(c, "worth a look") &&
+        CHECK_SCREEN(c, ui_tree_has(c, "dir.tab.channels", NULL, 0) && ui_shows(c, "Join #to-browse") &&
+                        ui_shows(c, "Open #already-in") && ui_shows(c, "worth a look") &&
                         !ui_tree_has(c, jp, NULL, 0) && ui_shows(c, "Open #general"));
         {
-            char *t = ui_tree(c);
-            const char *pa = t ? strstr(t, ja) : NULL, *pb = t ? strstr(t, jb) : NULL;
-            CHECK(pa && pb && pa < pb);                                       /* unjoined first */
-            free(t);
+            char nm[200], id[48];
+            snprintf(id, sizeof id, "dir.channel.%llu", (unsigned long long)b.channel_id);
+            CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "1 member"));
         }
-        CHECK(ui_check(c, "channels", "browse", &UI_DEFAULT) == 0);
+        CHECK(ui_check(c, "channels", "browse_directory", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, ja) == 0 && ui_sync(c) == 0);
         char sql[200];
         snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu",
@@ -1365,6 +1365,58 @@ static void test_browsing_channels(void) {
         CHECK_SCREEN(c, shows_soon(c, "Message #to-browse", 20));
     }
     if (c) CHECK(ui_check(c, "channels", "browsing_channels_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* directory_app:
+ * - The directory has tabs People, Channels and Groups, sharing the search; the rail's People opens People, and "Browse channels" opens Channels. (Desktop)
+ * - Channels filter to public, or the private ones you are in, to member or not, to archived or not, and sort by name, latest activity or members. (Desktop)
+ * - People filter by role, account state (for owners and admins), title and time zone, and sort by name or recently active; groups sort by name or size. (Desktop)
+ */
+static void test_directory_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info big, small, pub;
+    CHECK(ch_create(&r.alice, "big-private", 0, &big) == 0 && ch_create(&r.alice, "small-private", 0, &small) == 0 &&
+          ch_create(&r.alice, "open-room", 1, &pub) == 0);
+    CHECK(ch_ref(&r.bob, OCW_MSG_JOIN_CHANNEL, pub.channel_id, NULL) == 0);
+    /* bob and carol into the big one, by its maker. */
+    CHECK(ch_member(&r.alice, OCW_MSG_INVITE_TO_CHANNEL, big.channel_id, r.bob.id, NULL) == 0 &&
+          ch_member(&r.alice, OCW_MSG_INVITE_TO_CHANNEL, big.channel_id, r.carol.id, NULL) == 0);
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a != NULL);
+    if (a) {
+        char nm[300];
+        CHECK(ui_click_id(a, "shelf.people") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "dir.tab.people", nm, sizeof nm) && strstr(nm, "selected") &&
+                        ui_tree_has(a, "dir.tab.channels", NULL, 0) && ui_tree_has(a, "dir.tab.groups", NULL, 0));
+        CHECK(ui_click_id(a, "dir.tab.channels") == 0 && ui_sync(a) == 0);
+        /* Private ones I'm in, by members: the big one first. */
+        CHECK(ui_click_id(a, "dir.channels.vis") == 0 && ui_click_id(a, "dir.channels.vis") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "dir.channels.vis", nm, sizeof nm) && strstr(nm, "Private, you're in"));
+        for (int k = 0; k < 2; k++) CHECK(ui_click_id(a, "dir.channels.sort") == 0);
+        CHECK(ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "dir.channels.sort", nm, sizeof nm) && strstr(nm, "Members"));
+        char idb[48], ids[48], idp[48];
+        snprintf(idb, sizeof idb, "dir.channel.%llu", (unsigned long long)big.channel_id);
+        snprintf(ids, sizeof ids, "dir.channel.%llu", (unsigned long long)small.channel_id);
+        snprintf(idp, sizeof idp, "dir.channel.%llu", (unsigned long long)pub.channel_id);
+        for (int k = 0; k < 40 && !ui_tree_has(a, idb, NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, ui_tree_has(a, idb, nm, sizeof nm) && strstr(nm, "3 members") && ui_tree_has(a, ids, NULL, 0) &&
+                        !ui_tree_has(a, idp, NULL, 0));
+        {
+            char *t = ui_tree(a);
+            const char *pb = t ? strstr(t, idb) : NULL, *ps = t ? strstr(t, ids) : NULL;
+            CHECK(pb && ps && pb < ps);                       /* the most members first */
+            free(t);
+        }
+        CHECK(ui_check(a, "channels", "directory_channels", &UI_DEFAULT) == 0);
+        /* Groups: its tab. */
+        CHECK(ui_click_id(a, "dir.tab.groups") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "dir.groups.sort", NULL, 0));
+    }
+    if (a) CHECK(ui_check(a, "channels", "directory_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1839,6 +1891,7 @@ int run_channels_tests(void) {
     FLOW(conversation_header);
     FLOW(conversation_tabs);
     FLOW(browsing_channels);
+    FLOW(directory_app);
     FLOW(adding_people_app);
     FLOW(groups_in_channels_app);
     FLOW(leaving_and_removing_app);

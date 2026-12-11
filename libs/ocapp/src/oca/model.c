@@ -2892,6 +2892,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->archived = e->archived;
             if (e->e2e) c->e2e = 1;
             c->call_policy = e->ch_call_policy;
+            if (e->ch_members_known) c->member_count = e->ch_members;
             if (e->created_at) c->created_at = e->created_at;
             if (e->preview) {
                 preview_set(m, c->preview, sizeof c->preview, e->preview);

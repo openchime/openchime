@@ -765,7 +765,8 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         "             FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), "
         "  COALESCE((SELECT m.direct FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), c.post_policy, COALESCE((SELECT m3.closed FROM channel_members m3 WHERE m3.channel_id=c.id AND m3.user_id=?1), 0), c.call_policy , "
         "  COALESCE((SELECT dc.message_id FROM delivery_cursors dc "
-        "             WHERE dc.user_id=?1 AND dc.channel_id=c.id),0) "
+        "             WHERE dc.user_id=?1 AND dc.channel_id=c.id),0), "
+        "  (SELECT COUNT(*) FROM channel_members mc WHERE mc.channel_id=c.id) "
         /* A call's chat is the call's, reached from the call, and in no list
          * of conversations (CALLS.md §1). */
         "FROM channels c WHERE c.call_id IS NULL AND ( "
@@ -815,6 +816,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         arr[n].closed          = (uint8_t)(sqlite3_column_int(st, 18) != 0);
         arr[n].call_policy     = (uint8_t)sqlite3_column_int(st, 19);
         arr[n].read_upto       = (uint64_t)sqlite3_column_int64(st, 20);
+        arr[n].member_count    = (uint32_t)sqlite3_column_int64(st, 21);
         /* An encrypted DM's latest body is ciphertext: no preview of it. */
         if (arr[n].e2e) { free(arr[n].preview); arr[n].preview = NULL; arr[n].preview_action = 0; }
         arr[n].n_peers         = 0;

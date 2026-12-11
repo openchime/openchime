@@ -13,8 +13,6 @@
 /* A row's key for a reminder on one of my to-dos (REQ-231): its id, marked. */
 #define OCG_ACT_TODO_BIT   (1ull << 62)
 
-typedef struct { ocg_rectf r; uint64_t cid; } ocg_browse_rows;
-
 enum { OCG_OVL_AUDIT = 1, OCG_OVL_WEB, OCG_OVL_REACT, OCG_OVL_NOTIFY, OCG_OVL_KEYS, OCG_OVL_LATER, OCG_OVL_FILES, OCG_OVL_BROWSE, OCG_OVL_INVITES, OCG_OVL_SESSIONS, OCG_OVL_PREFS, OCG_OVL_WSMGR, OCG_OVL_GROUPS, OCG_OVL_ALERTS, OCG_OVL_EMOJI, OCG_OVL_SNIPPET, OCG_OVL_SOURCE, OCG_OVL_MEMBERS };
 
 /* Rows of the two per-user views, so a click can jump to the message. */
@@ -48,16 +46,11 @@ void ocg_activity_act_from_set(int from);
 int  ocg_activity_act_from(void);
 const ocg_rectf *ocg_activity_act_from_r(void);        /* OCA_ACT_FROM_COUNT of them */
 void ocg_activity_act_selected_set(uint64_t id);
-const ocg_browse_rows *ocg_activity_browse_rows(void);  /* ocg_activity_n_browse_rows() of them */
-int ocg_activity_n_browse_rows(void);
 
 /* Which question the server is being asked for the current tab. The first four
  * tabs are one server answer filtered here (they are all "what involved me");
  * the last three are different QUERIES, so changing to one re-asks. */
 uint8_t ocg_activity_act_wire_filter(void);
 void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h);
-/* The channel directory (REQ-038). Unjoined channels first: what you can act on is
- * the reason you opened this, and the ones you are already in are in the sidebar. */
-void ocg_activity_draw_browse(ocg_gfx *rt, const oca_model *m, ocg_rectf body);
 
 #endif /* OCG_ACTIVITY_H */

@@ -337,6 +337,9 @@ typedef struct {
     /* Who may start a call from it (OCW_CALLS_*, REQ-301), from CHANNEL_INFO
      * and CHANNEL_LIST. */
     uint8_t  call_policy;
+    /* How many members it has, from CHANNEL_LIST (protocol 92); 0 until a
+     * list has said. */
+    uint32_t member_count;
 } oca_channel;
 
 /* `dnd` is a SECOND AXIS beside status, not a status value (REQ-122): a person

@@ -296,6 +296,7 @@ void ocg_dispatch_view_go(ocg_window *hwnd, int act) {
         if (am && am->audit_open)   oca_client_toggle_audit(ocg_ui_client(), 0);
     }
     ocg_ui_view_set(act); ocg_composer_layout_composer(hwnd);
+    if (act == OCG_VIEW_DIRECTORY) ocg_members_dir_tab_set(OCG_DIR_PEOPLE);
     if (act == OCG_VIEW_ADMIN) ocg_admin_select(ocg_admin_entry_tab(ocg_ui_model()));
     if (act == OCG_VIEW_FILES) { ocg_files_file_chan_set(0); ocg_ui_filelist_from_view_set(1);
                              oca_client_list_files_from(ocg_ui_client(), 0, ocg_files_from_next_take());
@@ -347,7 +348,6 @@ void ocg_dispatch_main_close_overlays(void) {
     const oca_model *mm = ocg_ui_model();
     if (!ocg_dispatch_modal_entering) ocg_composer_n_modal_stack_set(0);
     ocg_ui_prefs_open_set(0);
-    ocg_ui_browse_open_set(0);
     ocg_ui_sessions_open_set(0);
     ocg_members_profile_close();
     ocg_ui_notify_open_set(0);
@@ -705,7 +705,12 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     case 1000: ocg_field_show_and_focus(hwnd); break;
     case 1001: ocg_ui_app_quit(hwnd); break;
     case 8:  ocg_palette_open(hwnd); break;                    /* */
-    case 9:  ocg_ui_modal_enter(hwnd, ocg_ui_browse_open_ref()); break;     /* REQ-038 */
+    case 9:  /* Browse channels (REQ-038): the directory's Channels tab */
+        ocg_ui_close_overlays();
+        ocg_dispatch_view_go(hwnd, OCG_VIEW_DIRECTORY);
+        ocg_members_dir_tab_set(OCG_DIR_CHANNELS);
+        oca_client_list_channels(ocg_ui_client());
+        break;
     /* Pausing notifications (REQ-278). Presets are durations, as Slack's
      * are; "until tomorrow" resolves against the LOCAL clock here, which is the
      * whole reason the wire carries minutes rather than an instant. */
@@ -1093,6 +1098,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     case 75:  /* The people directory (REQ-289). */
         ocg_ui_close_overlays();
         ocg_ui_view_set(OCG_VIEW_DIRECTORY);
+        ocg_members_dir_tab_set(OCG_DIR_PEOPLE);
         oca_client_list_users(ocg_ui_client());
         break;
     case 50:  /* The schedule lives in the Notifications overlay now (REQ-136),
