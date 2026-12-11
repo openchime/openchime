@@ -244,6 +244,11 @@ void ocg_prefs_contrast_apply(void);
  * so a terminal and a window can keep different sidebar shapes. */
 void ocg_prefs_save(void);
 void ocg_prefs_load(const oca_model *m);
+/* The preferred microphone (capture 1) or speaker (0): a hash of its
+ * id (0 for none) and its name; set, it is saved at once. */
+void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name);
+void ocg_prefs_audio_pref_set(int capture, uint32_t hash, const char *name);
+void ocg_prefs_load_audio_prefs(const oca_model *m);
 void ocg_prefs_snapshot(void);
 void ocg_prefs_restore(void);
 /* The seven days as the model holds them, with the ones it has no row for filled

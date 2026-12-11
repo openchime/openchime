@@ -2688,6 +2688,7 @@ static int on_tick(ocg_window *hwnd) {
              * are any, and then a save asked for in the meantime, which now
              * carries them. */
             if (g_prefs_pending && m->settings_synced && !oca_model_setting(m, OCG_PREFS_SETTING_KEY)) {
+                ocg_prefs_load_audio_prefs(m);   /* their own settings, kept without the rest */
                 g_prefs_pending = 0;
                 ocg_prefs_read_set(1);
                 if (ocg_prefs_save_held()) { ocg_prefs_save_held_set(0); ocg_prefs_save(); }
@@ -2810,6 +2811,7 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_ui_invalidate();
                 return 0;
             }
+            ocg_calls_device_due_show(hwnd);                          /* a device card the call's poll found due */
             if (ocg_members_await_invite() && m->invite_token[0]) {   /* show the invitation once */
                 ocg_members_await_invite_set(0);
                 ocg_workspaces_show_invitation(hwnd, m);

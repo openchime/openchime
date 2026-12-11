@@ -544,6 +544,9 @@ void ocg_ui_channel_label(const oca_model *m, const oca_channel *c, char *out, s
 void ocg_ui_ensure_selection(const oca_model *m);
 /* Set once by main() before anything runs; a feature asks for a command or a
  * turn of the event loop through these. */
+/* The preferred microphone checked before voice input, routed to the
+ * calls component, which voice input does not include. */
+#define OCG_CMD_DEVICE_CHECK_MIC 2656
 void ocg_ui_command(ocg_window *w, int cmd);
 void ocg_ui_command_kind(ocg_window *w, int kind, int cmd);
 void ocg_ui_pump_once(void);

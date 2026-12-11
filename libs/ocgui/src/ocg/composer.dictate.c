@@ -99,6 +99,7 @@ static int dict_start(ocg_window *hwnd, uint8_t mode) {
     if (mode == OCW_STT_MODE_FREE ? !ocg_composer_dict_free_offered() : !ocg_composer_dict_offered()) return 0;
     uint64_t ch, root;
     dict_target(&ch, &root);
+    ocg_ui_command(hwnd, OCG_CMD_DEVICE_CHECK_MIC);   /* the preferred microphone, asked about first */
     /* The microphone chosen for video messages, when one was: it is the same
      * device a person picked to be heard through. */
     const char *mic = ocg_composer_vm_nmics && ocg_composer_vm_mic < ocg_composer_vm_nmics ? ocg_composer_vm_mics[ocg_composer_vm_mic].id : NULL;

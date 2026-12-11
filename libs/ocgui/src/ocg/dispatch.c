@@ -798,6 +798,9 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_ui_view_set(OCG_VIEW_ADMIN); ocg_composer_layout_composer(hwnd);
         ocg_admin_select(OCG_ADM_GROUPS);
         break;
+    case OCG_CMD_DEVICE_CHECK_MIC:   /* before voice input: the preferred microphone */
+        ocg_calls_device_check(hwnd, 0);
+        break;
     case 94:   /* Admin > Custom emoji (REQ-072), which a member is shown too */
         ocg_admin_emoji_manage_open(hwnd);
         break;
@@ -1362,6 +1365,8 @@ void ocg_dispatch_main_toast_action_run(int action) {
     } else if (action == OCG_FBA_UNDO_DELETE && ocg_messagemenu_undo_delete()->mid && ocg_ui_client()) {
         oca_client_restore_message(ocg_ui_client(), ocg_messagemenu_undo_delete()->cid, ocg_messagemenu_undo_delete()->mid);
         ocg_messagemenu_undo_delete()->cid = ocg_messagemenu_undo_delete()->mid = 0;
+    } else if (action == OCG_FBA_DEVICE || action == OCG_FBA_DEVICE + 1) {
+        ocg_calls_device_notice_act(ocg_bars_main(), action - OCG_FBA_DEVICE);   /* */
     } else if (action >= OCG_FBA_SUMMARY && action < OCG_FBA_SUMMARY + 8 && ocg_ui_client()) {
         /* A summary notice: View opens it; Try again asks for its span anew. */
         const oca_summary_notice n = g_sum_toasts[action - OCG_FBA_SUMMARY];

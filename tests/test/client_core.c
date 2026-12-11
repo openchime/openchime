@@ -422,6 +422,16 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* A preferred device: none, as preferred, gone, or there but not in use. */
+static void test_audio_pref_check(void) {
+    const uint32_t here[3] = { 11, 22, 33 };
+    CHECK(oca_audio_pref_check(0, here, 3, 11) == OCA_APREF_NONE);
+    CHECK(oca_audio_pref_check(22, here, 3, 22) == OCA_APREF_OK);
+    CHECK(oca_audio_pref_check(44, here, 3, 11) == OCA_APREF_ABSENT);
+    CHECK(oca_audio_pref_check(44, NULL, 0, 0) == OCA_APREF_ABSENT);
+    CHECK(oca_audio_pref_check(33, here, 3, 11) == OCA_APREF_NOT_SELECTED);
+}
+
 static void test_missed_calls_model(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 5;
@@ -8597,6 +8607,7 @@ int run_client_core_tests(void) {
 
     test_group_dm_title();
     test_missed_calls_model();
+    test_audio_pref_check();
     test_last_reactable();
     test_snippet_offer();
     test_action_pairing();

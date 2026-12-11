@@ -1,6 +1,7 @@
 /* The composer: recording, playing and sending a video message (REQ-160-165). */
 
 #include "ocg/composer.h"
+#include "ocg/platform.h"
 #include "ocg/composer.priv.h"
 #include "ocg/bars.h"
 #include "ocg/crash.h"
@@ -190,7 +191,7 @@ void ocg_composer_rec_open_devices(ocg_window *hwnd) {
     ocv_recorder_opts o = {0};
     g_vm_ncams = ocv_capture_list(g_vm_cams, 8);
     if (g_vm_ncams < 0) g_vm_ncams = 0;
-    ocg_composer_vm_nmics = ocv_audio_list(1, ocg_composer_vm_mics, 8);
+    ocg_composer_vm_nmics = ocg_plat_audio_list(1, ocg_composer_vm_mics, 8);
     if (ocg_composer_vm_nmics < 0) ocg_composer_vm_nmics = 0;
     g_vm_nscreens = ocv_capture_list_screens(g_vm_screens, 24);
     if (g_vm_nscreens < 0) g_vm_nscreens = 0;

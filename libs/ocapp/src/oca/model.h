@@ -1294,6 +1294,10 @@ void oca_model_badge(const oca_model *m, const oca_channel *c, int *count, int *
 
 /* Clear a channel's unread count and advance its read marker to high_water. */
 void oca_model_mark_read(oca_model *m, uint64_t channel_id);
+/* A preferred audio device (a hash of its id; 0 for none), the devices present
+ * (their hashes) and the one selected: whether to ask (the card a frontend shows). */
+enum { OCA_APREF_NONE = 0, OCA_APREF_OK, OCA_APREF_ABSENT, OCA_APREF_NOT_SELECTED };
+int oca_audio_pref_check(uint32_t pref, const uint32_t *present, int n, uint32_t selected);
 /* Minutes from a local time (`now_hour`:`now_min`) to `hh`:`mm`: later today, or
  * tomorrow when that has passed or `force_tomorrow` is set. "Until tomorrow"
  * in the pause and mute menus is (9, 0, force_tomorrow 1): 09:00 the next day.

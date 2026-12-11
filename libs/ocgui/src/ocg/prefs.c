@@ -16,6 +16,9 @@
 #include "ocg/ui.h"
 
 #define EMOTICONS_SETTING_KEY "compose.emoticons"
+/* The preferred microphone and speaker: "<hash of the id>|<name>". */
+#define PREF_MIC_SETTING_KEY "audio.pref_mic"
+#define PREF_SPK_SETTING_KEY "audio.pref_spk"
 
 #define local_utc_offset_min() ocs_utc_offset_min()
 
@@ -23,6 +26,13 @@
  * with the full width of the card, is more readable than four ellipsised
  * characters. */
 #define NOTIFY_LABEL_MIN OCG_UIS(96.0f)
+
+/* System's "Preferred microphone" and "Preferred speaker". */
+enum { PREF_ROW_PREF_MIC = 190, PREF_ROW_PREF_SPK = 191 };
+static uint32_t g_pref_dev_h[2];          /* [1] microphone, [0] speaker; 0 = none */
+static char     g_pref_dev_name[2][256];
+static ocv_audio_device g_pref_devs[2][4];   /* the rows' choices, as last drawn */
+static int      g_pref_ndevs[2];
 
 enum { PREF_ROW_DELIVER = 90, PREF_ROW_SNDMUTE = 91,
        PREF_ROW_CLOSE = 92, PREF_ROW_MINTRAY = 93, PREF_ROW_STARTUP = 94 };
@@ -224,6 +234,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_TIME, "time" },           { PREF_ROW_DAYSEP, "daysep" },
     { PREF_ROW_EDITOR, "editor" },       { PREF_ROW_ENTER, "enter" },
     { PREF_ROW_EMOTICONS, "emoticons" }, { PREF_ROW_DELIVER, "deliver" },
+    { PREF_ROW_PREF_MIC, "prefmic" }, { PREF_ROW_PREF_SPK, "prefspk" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
@@ -241,6 +252,12 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
      * restart to see is indistinguishable from one that did nothing. */
     case PREF_ROW_MEMBERS: g_pref_members = v; ocg_ui_show_members_set(v); ocg_composer_layout_composer(hwnd); break;
     case PREF_ROW_DAYSEP:  ocg_msgtext_pref_daysep_set(v); break;
+    case PREF_ROW_PREF_MIC: case PREF_ROW_PREF_SPK: {   /* saved at once: it is about this machine's devices */
+        int cap = row == PREF_ROW_PREF_MIC;
+        if (v <= 0) ocg_prefs_audio_pref_set(cap, 0, "");
+        else if (v - 1 < g_pref_ndevs[cap])
+            ocg_prefs_audio_pref_set(cap, ocg_ui_hash32(g_pref_devs[cap][v - 1].id), g_pref_devs[cap][v - 1].name);
+        break; }
     case PREF_ROW_EDITOR:
         ocg_composer_pref_richtext_set(v ? 1 : 0);
         ocg_composer_ed_mode_changed();        /* drawn a different way, and measured against a different baseline */
@@ -601,7 +618,36 @@ void ocg_prefs_save(void) {
     oca_client_set_setting(ocg_ui_client(), EMOTICONS_SETTING_KEY, ocg_composer_pref_emoticons() ? "on" : "off");
 }
 
+void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name) {
+    int c = capture ? 1 : 0;
+    if (hash) *hash = g_pref_dev_h[c];
+    if (name) *name = g_pref_dev_name[c];
+}
+
+void ocg_prefs_audio_pref_set(int capture, uint32_t hash, const char *name) {
+    int c = capture ? 1 : 0;
+    g_pref_dev_h[c] = hash;
+    snprintf(g_pref_dev_name[c], sizeof g_pref_dev_name[c], "%s", hash && name ? name : "");
+    if (!ocg_ui_client()) return;
+    char v[300];
+    if (hash) snprintf(v, sizeof v, "%u|%s", hash, g_pref_dev_name[c]); else v[0] = '\0';
+    oca_client_set_setting(ocg_ui_client(), c ? PREF_MIC_SETTING_KEY : PREF_SPK_SETTING_KEY, v);
+}
+
+/* The preferred devices: their own settings, read whether or not the rest are. */
+void ocg_prefs_load_audio_prefs(const oca_model *m) {
+    for (int c = 0; c < 2; c++) {
+        const char *v = m ? oca_model_setting(m, c ? PREF_MIC_SETTING_KEY : PREF_SPK_SETTING_KEY) : NULL;
+        g_pref_dev_h[c] = 0; g_pref_dev_name[c][0] = '\0';
+        if (!v || !v[0]) continue;
+        const char *bar = strchr(v, '|');
+        g_pref_dev_h[c] = (uint32_t)strtoul(v, NULL, 10);
+        snprintf(g_pref_dev_name[c], sizeof g_pref_dev_name[c], "%s", bar ? bar + 1 : "");
+    }
+}
+
 void ocg_prefs_load(const oca_model *m) {
+    ocg_prefs_load_audio_prefs(m);
     const char *ev = m ? oca_model_setting(m, EMOTICONS_SETTING_KEY) : NULL;
     ocg_composer_pref_emoticons_set(oca_emoticon_setting_on(ev));
     const char *v = m ? oca_model_setting(m, OCG_PREFS_SETTING_KEY) : NULL;
@@ -1787,6 +1833,30 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         /* Reset ends the category it belongs to. "Advanced" held this and a DPI
          * override and nothing else; the override had no business being a
          * user-facing setting, and one button is not a category. The app manages DPI from what Windows reports (ARCH-97). */
+        /* The preferred devices: None, or one of those here now. One
+         * preferred but not here is shown as itself, chosen. */
+        for (int cap = 1; cap >= 0; cap--) {
+            static char lbl[2][6][96];
+            static const char *opts[2][6];
+            int n = ocg_plat_audio_list(cap, g_pref_devs[cap], 4);
+            g_pref_ndevs[cap] = n < 0 ? 0 : n;
+            int k = 0, cur = 0;
+            snprintf(lbl[cap][k], sizeof lbl[cap][k], "None"); opts[cap][k] = lbl[cap][k]; k++;
+            for (int i = 0; i < g_pref_ndevs[cap]; i++) {
+                snprintf(lbl[cap][k], sizeof lbl[cap][k], "%s", g_pref_devs[cap][i].name);
+                opts[cap][k] = lbl[cap][k];
+                if (g_pref_dev_h[cap] && ocg_ui_hash32(g_pref_devs[cap][i].id) == g_pref_dev_h[cap]) cur = k;
+                k++;
+            }
+            if (g_pref_dev_h[cap] && cur == 0) {   /* preferred, not here */
+                snprintf(lbl[cap][k], sizeof lbl[cap][k], "%s (not here)", g_pref_dev_name[cap]);
+                opts[cap][k] = lbl[cap][k]; cur = k; k++;
+            }
+            y = pref_row(rt, body, y, cap ? PREF_ROW_PREF_MIC : PREF_ROW_PREF_SPK,
+                         cap ? "Preferred microphone" : "Preferred speaker",
+                         "Asked about before a call or voice input when it is missing or not in use. Kept for this kind of device.",
+                         opts[cap], k, cur);
+        }
         static const char *RESET1[1] = { "Reset" };
         y = pref_row(rt, body, y, PREF_ROW_RESET, "Reset preferences",
                      "Back to the defaults; applied on Save.", RESET1, 1, -1);

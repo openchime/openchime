@@ -1086,6 +1086,64 @@ static void test_thread_call_app(void) {
     room_close(&r);
 }
 
+/* preferred_device_app:
+ * - A preferred microphone and speaker are remembered per platform, and you are asked before a call or voice input when they are missing or not in use. (Desktop)
+ */
+static void test_preferred_device_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = caller(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(ui_platform_set(c, "audio_inputs", "hs=Headset;tt=Test tone") == 0);
+        /* The headset preferred, in Preferences > System. */
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 &&
+              ui_click_id(c, "prefs.cat.system") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 20 && !ui_tree_has(c, "prefs.prefmic.1", NULL, 0); k++) { ui_wheel(c, 640, 420, -3); ui_sync(c); }
+        CHECK(ui_click_id(c, "prefs.prefmic.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='audio.pref_mic' AND value LIKE '%|Headset'") != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='audio.pref_mic' AND value LIKE '%|Headset'") == 1);
+        /* Taken away: starting a call asks, naming both; carrying on starts it. */
+        CHECK(ui_platform_set(c, "audio_inputs", "tt=Test tone") == 0);
+        CHECK(ui_click_id(c, "header.call") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Your preferred microphone") && ui_shows(c, "Headset is not here. In use: Test tone.") &&
+                        ui_shows(c, "Continue with Test tone") && ui_shows(c, "Make Test tone my preference"));
+        CHECK(ui_check(c, "calls", "preferred_device", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);              /* Continue, the first choice */
+        CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") != 1; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") == 1);
+        /* Back during the call: asked again, and switched to. */
+        CHECK(ui_platform_set(c, "audio_inputs", "hs=Headset;tt=Test tone") == 0);
+        /* A notice during a call, not a card: it would stop the call view. */
+        for (int k = 0; k < 10 && !ui_shows(c, "is here, but"); k++) { ui_clock_advance(c, 1000); ui_sync(c); }
+        CHECK_SCREEN(c, ui_shows(c, "Your preferred microphone, Headset, is here, but Test tone is in use.") && ui_shows(c, "Switch"));
+        CHECK(ui_check(c, "calls", "preferred_device_back", &UI_DEFAULT) == 0);
+        {
+            char aid[64] = "";
+            char *t = ui_tree(c);
+            const char *p = t ? strstr(t, "\"id\":\"toast.") : NULL;
+            for (; p; p = strstr(p + 1, "\"id\":\"toast.")) {
+                const char *e = strchr(p + 6, '"');
+                if (e && e - (p + 6) > 7 && !strncmp(e - 7, ".action", 7)) { snprintf(aid, sizeof aid, "%.*s", (int)(e - (p + 6)), p + 6); break; }
+            }
+            free(t);
+            CHECK(aid[0] && ui_click_id(c, aid) == 0 && ui_sync(c) == 0);              /* Switch */
+        }
+        for (int k = 0; k < 5; k++) { ui_clock_advance(c, 1000); ui_sync(c); }
+        /* In use now: the call's microphone menu has the headset ticked. */
+        {
+            char nm[200];
+            if (!ui_tree_has(c, "call.mic", NULL, 0)) CHECK(ui_click_id(c, "call.settings") == 0 && ui_sync(c) == 0);
+            CHECK(ui_click_id(c, "call.mic") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, ui_tree_has(c, "menu.2200", nm, sizeof nm) && strstr(nm, "\xE2\x9C\x93 Headset"));
+            CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        }
+    }
+    room_close(&r);
+}
+
 /* new_call_app:
  * - New call previews the camera and microphone. (Desktop)
  * - New call says "The call holds N people, you among them." (Desktop)
@@ -2034,6 +2092,7 @@ int run_calls_tests(void) {
     if (ui_goldens_ready() != 0) { failures++; return failures; }
     FLOW(starting_a_call);
     FLOW(thread_call_app);
+    FLOW(preferred_device_app);
     FLOW(joining_a_call);
     FLOW(inviting_people);
     FLOW(leaving_a_call);

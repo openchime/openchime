@@ -1850,6 +1850,14 @@ oca_channel *oca_model_channel(oca_model *m, uint64_t channel_id) {
     return NULL;
 }
 
+int oca_audio_pref_check(uint32_t pref, const uint32_t *present, int n, uint32_t selected) {
+    if (!pref) return OCA_APREF_NONE;
+    int here = 0;
+    for (int i = 0; present && i < n && !here; i++) here = present[i] == pref;
+    if (!here) return OCA_APREF_ABSENT;
+    return selected == pref ? OCA_APREF_OK : OCA_APREF_NOT_SELECTED;
+}
+
 void oca_model_mark_read(oca_model *m, uint64_t channel_id) {
     oca_channel *c = oca_model_channel(m, channel_id);
     if (!c) return;

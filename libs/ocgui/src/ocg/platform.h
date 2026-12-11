@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <SDL3/SDL.h>
 #include "st/sdltext.h"
+#include "ocv/audio_dev.h"   /* ocv_audio_device, for ocg_plat_audio_list */
 
 /* ---- the process ----------------------------------------------------------- */
 
@@ -269,6 +270,10 @@ void ocg_web_handoff(const char *kind, const char *payload);
 void ocg_web_ime(int commit, const char *utf8);
 void ocg_web_paste(const char *text, const char *html, uint8_t *img, int img_len, const char *ext);
 #endif
+
+/* The audio devices (ocv_audio_list), or under the harness its own list
+ * (`audio_inputs`, `audio_outputs`), so a device can come and go in a flow. */
+int  ocg_plat_audio_list(int capture, ocv_audio_device *out, int cap);
 
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
 /* ---- the harness's desktop (TESTING.md §2.2c) ---------------------------------

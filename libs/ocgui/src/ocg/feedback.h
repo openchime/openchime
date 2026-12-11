@@ -34,5 +34,7 @@ uint32_t ocg_feedback_confirm(const char *text);
 uint32_t ocg_feedback_failed(const char *text);
 uint32_t ocg_feedback_progress(const char *text);
 uint32_t ocg_feedback_undo(const char *text, int action);
+/* A preferred device's notice during a call: its action, by device. */
+#define OCG_FBA_DEVICE  1100   /* + 1 microphone, + 0 speaker */
 
 #endif /* OCG_FEEDBACK_H */

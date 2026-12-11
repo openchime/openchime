@@ -4,6 +4,7 @@
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
 #include "ocg/platform.h"
 #include "ocs/clock.h"
+#include "ocv/audio_dev.h"
 #include "ocv/media.h"
 
 #include <stdarg.h>
@@ -18,6 +19,7 @@ static size_t g_len, g_cap;
 static const char *const KEYS[] = {
     "pick_files", "pick_save", "clipboard_text", "clipboard_files", "clipboard_html", "clipboard_image",
     "idle_ms", "reduce_motion", "high_contrast", "prefers_light", "autostart", "browser",
+    "audio_inputs", "audio_outputs",
 };
 enum { NKEYS = sizeof KEYS / sizeof KEYS[0] };
 static char *g_answer[NKEYS];
@@ -86,6 +88,28 @@ int ocg_plat_harness_set(const char *key, const char *value) {
             return 1;
         }
     return 0;
+}
+
+/* The audio devices, as the platform has them -- or, under the harness, as
+ * `audio_inputs` / `audio_outputs` say ("id=Name;id=Name", empty for none), so
+ * a flow can take a device away and bring it back. */
+int ocg_plat_audio_list(int capture, ocv_audio_device *out, int cap) {
+    const char *a = g_on ? ocg_plat_harness_answer(capture ? "audio_inputs" : "audio_outputs") : NULL;
+    if (!a) return ocv_audio_list(capture, out, cap);
+    int n = 0;
+    for (const char *p = a; *p && n < cap; ) {
+        const char *semi = strchr(p, ';'), *end = semi ? semi : p + strlen(p);
+        const char *eq = memchr(p, '=', (size_t)(end - p));
+        if (eq) {
+            memset(&out[n], 0, sizeof out[n]);
+            snprintf(out[n].id, sizeof out[n].id, "%.*s", (int)(eq - p), p);
+            snprintf(out[n].name, sizeof out[n].name, "%.*s", (int)(end - eq - 1), eq + 1);
+            out[n].is_default = n == 0;
+            n++;
+        }
+        p = semi ? semi + 1 : end;
+    }
+    return n;
 }
 
 const char *ocg_plat_harness_answer(const char *key) {
@@ -245,4 +269,10 @@ void ocg_plat_harness_clock_advance(uint64_t ms) {
     ocs_clock_advance(ms);
     if (ms) ocv_media_clock_advance_us((int64_t)ms * 1000);
 }
+#endif
+
+#if !(defined(OC_HARNESS) || defined(OC_TEST_SEAMS))
+#include "ocg/platform.h"
+/* Outside the harness: the devices as the platform has them. */
+int ocg_plat_audio_list(int capture, ocv_audio_device *out, int cap) { return ocv_audio_list(capture, out, cap); }
 #endif

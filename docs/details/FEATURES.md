@@ -3346,6 +3346,7 @@ Each behaviour is marked with where it applies:
 - Mute is announced "Muted" or "Unmuted". *(Desktop)* — `calls/call_view_app`
 - The header phone opens your call, joins the conversation's, or starts one: "Open the call", "Join the call", "Start a call". *(Desktop)* — `calls/new_call_app`
 - A call can be started from a thread, and its card stays in the thread. *(Desktop)* — `calls/thread_call_app`
+- A preferred microphone and speaker are remembered per platform, and you are asked before a call or voice input when they are missing or not in use. *(Desktop)* — `calls/preferred_device_app`
 - Mute's tooltip says whether you are muted, with Ctrl+Shift+M. *(Desktop)* — `calls/call_view_app`
 - The header call button is outlined to start, or filled with the count in a call, green when yours. *(Desktop)* — `calls/new_call_app`
 

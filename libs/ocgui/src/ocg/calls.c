@@ -5,6 +5,7 @@
 #include "ocg/calls.h"
 #include "ocg/bars.h"
 #include "ocg/composer.h"
+#include "ocg/platform.h"
 #include "ocg/draw.h"
 #include "ocg/field.h"
 #include "ocg/menu.h"
@@ -1837,7 +1838,7 @@ static void newcall_preview_open(void) {
     for (int i = 0; i < nc; i++) if (ocg_ui_hash32(cams[i].id) == ocg_prefs_cam_h()) o.camera_id = cams[i].id;
     if (nc > 0 && !o.camera_id) o.camera_id = cams[0].id;
     ocv_audio_device mics[8];
-    int nm = ocv_audio_list(1, mics, 8);
+    int nm = ocg_plat_audio_list(1, mics, 8);
     for (int i = 0; i < nm; i++) if (ocg_ui_hash32(mics[i].id) == ocg_prefs_call_mic_h()) o.mic_id = mics[i].id;
     if (nm > 0 && !o.mic_id) o.mic_id = mics[0].id;
     o.height = 360;
@@ -2211,9 +2212,9 @@ void ocg_calls_draw_prejoin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
 }
 
 static void call_devices_refresh(void) {
-    g_call_nmics = ocv_audio_list(1, g_call_mics, CC_MAX_DEV);
+    g_call_nmics = ocg_plat_audio_list(1, g_call_mics, CC_MAX_DEV);
     if (g_call_nmics < 0) g_call_nmics = 0;
-    g_call_nspks = ocv_audio_list(0, g_call_spks, CC_MAX_DEV);
+    g_call_nspks = ocg_plat_audio_list(0, g_call_spks, CC_MAX_DEV);
     if (g_call_nspks < 0) g_call_nspks = 0;
     g_ncams = ocv_capture_list(g_cams, CC_MAX_DEV);
     if (g_ncams < 0) g_ncams = 0;
@@ -2323,6 +2324,9 @@ static const char *call_dev_id(const ocv_audio_device *d, int n, uint32_t h) {
     return NULL;
 }
 
+/* What the call's engine opened, by hash ([1] microphone, [0] speaker); 0 before. */
+static uint32_t g_dev_open_h[2];              /* what the call's engine opened, by hash; 0 before */
+
 static void call_engine_ensure(void) {
     if (g_call_engine) return;
     call_devices_refresh();
@@ -2331,11 +2335,133 @@ static void call_engine_ensure(void) {
     o.mic_id = call_dev_id(g_call_mics, g_call_nmics, ocg_prefs_call_mic_h());
     o.speaker_id = call_dev_id(g_call_spks, g_call_nspks, ocg_prefs_call_spk_h());
     o.noise_suppression = ocg_prefs_call_ns();
+    /* What it opens, by hash: the chosen device, or the default. */
+    g_dev_open_h[1] = o.mic_id ? ocg_ui_hash32(o.mic_id) : g_call_nmics ? ocg_ui_hash32(g_call_mics[0].id) : 0;
+    g_dev_open_h[0] = o.speaker_id ? ocg_ui_hash32(o.speaker_id) : g_call_nspks ? ocg_ui_hash32(g_call_spks[0].id) : 0;
     g_call_engine = occ_call_engine_new(&o);
 }
 
 /* The engine serves one client at a time -- there is one microphone. Joining
  * from another workspace leaves the call this one was in first. */
+/* ---- The preferred microphone and speaker ------------------------
+ * A preference missing, or there but not in use, is asked about before a call
+ * or voice input, and when it changes during a call: switch to it, carry on
+ * with the one in use this session, or make that one the preference. A pause,
+ * never a block. */
+static int      g_dev_session_ok[2];          /* [1] microphone, [0] speaker */
+static int      g_dev_last[2];                /* the last answer during a call */
+static uint64_t g_dev_poll_ms;
+static int      g_dev_due;                    /* bit 1 microphone, bit 0 speaker: a card to show */
+
+static int dev_state(int cap, uint32_t *sel_out, int *pref_at, char *cur_name, size_t cn) {
+    uint32_t pref = 0; const char *pname = "";
+    ocg_prefs_audio_pref(cap, &pref, &pname);
+    call_devices_refresh();
+    const ocv_audio_device *d = cap ? g_call_mics : g_call_spks;
+    int n = cap ? g_call_nmics : g_call_nspks;
+    uint32_t hs[CC_MAX_DEV], sel = cap ? ocg_prefs_call_mic_h() : ocg_prefs_call_spk_h();
+    int sel_here = 0, cur = -1;
+    *pref_at = -1;
+    for (int i = 0; i < n && i < CC_MAX_DEV; i++) {
+        hs[i] = ocg_ui_hash32(d[i].id);
+        if (hs[i] == sel) { sel_here = 1; cur = i; }
+        if (hs[i] == pref) *pref_at = i;
+    }
+    if (!sel_here) {
+        /* None chosen here: what the call opened, while there is one; else the
+         * default, which a call would open. */
+        uint32_t open = ocg_ui_call_here(ocg_ui_model()) ? g_dev_open_h[cap] : 0;
+        sel = n > 0 ? hs[0] : 0; cur = n > 0 ? 0 : -1;
+        for (int i = 0; open && i < n && i < CC_MAX_DEV; i++) if (hs[i] == open) { sel = open; cur = i; }
+    }
+    snprintf(cur_name, cn, "%s", cur >= 0 ? d[cur].name : "none");
+    *sel_out = sel;
+    return oca_audio_pref_check(pref, hs, n < CC_MAX_DEV ? n : CC_MAX_DEV, sel);
+}
+
+/* Asks, when it should, about one device; 1 always: the call goes on. */
+static int dev_ask(ocg_window *hwnd, int cap, int state, uint32_t sel, int pref_at, const char *cur) {
+    if (state != OCA_APREF_ABSENT && state != OCA_APREF_NOT_SELECTED) return 1;
+    uint32_t pref = 0; const char *pname = "";
+    ocg_prefs_audio_pref(cap, &pref, &pname);
+    const char *what = cap ? "microphone" : "speaker";
+    static char label[400], opts[400];
+    (void)what;
+    if (state == OCA_APREF_ABSENT) snprintf(label, sizeof label, "%s is not here. In use: %s.", pname, cur);
+    else                           snprintf(label, sizeof label, "%s is here. In use: %s.", pname, cur);
+    int sw = state == OCA_APREF_NOT_SELECTED && pref_at >= 0;
+    if (sw) snprintf(opts, sizeof opts, "Switch to %s|Continue with %s|Make %s my preference", pname, cur, cur);
+    else    snprintf(opts, sizeof opts, "Continue with %s|Make %s my preference", cur, cur);
+    ocg_text_field f[1] = { { OCG_FF_CHOICE, label, opts, "0" } };
+    if (!ocg_modal_form_dialog(hwnd, cap ? "Your preferred microphone" : "Your preferred speaker", f, 1)) { g_dev_session_ok[cap] = 1; return 1; }
+    int v = atoi(f[0].value) - (sw ? 0 : 1);
+    if (v == 0 && sw) ocg_calls_call_cmd(hwnd, (cap ? OCG_CC_MIC0 : OCG_CC_SPK0) + pref_at);   /* switch, live too */
+    else if (v == 1) g_dev_session_ok[cap] = 1;                                                 /* this session */
+    else if (v == 2) ocg_prefs_audio_pref_set(cap, sel, cur);                                    /* the new preference */
+    return 1;
+}
+
+void ocg_calls_device_check(ocg_window *hwnd, int speaker_too) {
+    for (int cap = 1; cap >= (speaker_too ? 0 : 1); cap--) {
+        if (g_dev_session_ok[cap]) continue;
+        uint32_t sel = 0; int at = -1; char cur[256];
+        int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+        g_dev_last[cap] = st;
+        dev_ask(hwnd, cap, st, sel, at, cur);
+    }
+}
+
+/* During a call, every few seconds: a preferred device gone, or back while
+ * another is in use, is asked about again. */
+static void dev_poll(ocg_window *hwnd) {
+    uint64_t now = ocg_ui_now_ms();
+    if (now - g_dev_poll_ms < 3000) return;
+    g_dev_poll_ms = now;
+    for (int cap = 1; cap >= 0; cap--) {
+        uint32_t sel = 0; int at = -1; char cur[256];
+        int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+        int was = g_dev_last[cap];
+        g_dev_last[cap] = st;
+        if (st != was && (st == OCA_APREF_ABSENT || st == OCA_APREF_NOT_SELECTED)) g_dev_due |= 1 << cap;
+    }
+    (void)hwnd;
+}
+
+/* During a call a dialog would stop the call view, so a change is a notice
+ * with one action: Switch when the preferred device is back, Make it my
+ * preference when it is gone and another is in use. */
+static int g_dev_notice_state[2];
+
+void ocg_calls_device_due_show(ocg_window *hwnd) {
+    (void)hwnd;
+    for (int cap = 1; cap >= 0; cap--) {
+        if (!(g_dev_due & (1 << cap))) continue;
+        g_dev_due &= ~(1 << cap);
+        uint32_t sel = 0, pref = 0; int at = -1; char cur[256]; const char *pname = "";
+        int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+        ocg_prefs_audio_pref(cap, &pref, &pname);
+        g_dev_last[cap] = st;
+        g_dev_notice_state[cap] = st;
+        char text[400];
+        const char *what = cap ? "microphone" : "speaker";
+        if (st == OCA_APREF_NOT_SELECTED) {
+            snprintf(text, sizeof text, "Your preferred %s, %s, is here, but %s is in use.", what, pname, cur);
+            ocp_fb_show(ocg_feedback_fb(), OCP_FB_NOTICE, text, "Switch", OCG_FBA_DEVICE + cap, ocg_feedback_now());
+        } else if (st == OCA_APREF_ABSENT) {
+            snprintf(text, sizeof text, "Your preferred %s, %s, is not here. %s is in use.", what, pname, cur);
+            ocp_fb_show(ocg_feedback_fb(), OCP_FB_NOTICE, text, "Make it my preference", OCG_FBA_DEVICE + cap, ocg_feedback_now());
+        }
+    }
+}
+
+void ocg_calls_device_notice_act(ocg_window *hwnd, int cap) {
+    uint32_t sel = 0; int at = -1; char cur[256];
+    int st = dev_state(cap, &sel, &at, cur, sizeof cur);
+    if (st == OCA_APREF_NOT_SELECTED && at >= 0) ocg_calls_call_cmd(hwnd, (cap ? OCG_CC_MIC0 : OCG_CC_SPK0) + at);
+    else if (st == OCA_APREF_ABSENT) ocg_prefs_audio_pref_set(cap, sel, cur);
+    g_dev_last[cap] = dev_state(cap, &sel, &at, cur, sizeof cur);
+}
+
 static void call_claim(void) {
     call_engine_ensure();
     if (!g_call_engine || !ocg_ui_client()) return;
@@ -2410,6 +2536,7 @@ static void call_take_microphone(ocg_window *hwnd) {
 /* Join call `id`. A recorded one shows its notice first (CALLS.md §8): its
  * Join joins, and says the recording was seen. */
 static void call_join_id(ocg_window *hwnd, uint64_t id, int seen) {
+    ocg_calls_device_check(hwnd, 1);   /* the preferred devices, asked about first */
     const oca_model *m = ocg_ui_model();
     if (!ocg_ui_client() || !id || !m) return;
     /* Every join goes through the pre-join screen; its Join comes back here. */
@@ -2452,6 +2579,9 @@ static int call_candidates(const oca_model *m, const oca_channel *c, uint64_t *o
 static uint64_t g_cpick_thread;   /* started from a thread: its root (REQ-304), else 0 */
 
 static void call_pick_open(ocg_window *hwnd, uint64_t ch, int invite, const uint64_t *cand, int n, int room) {
+    /* A new call's devices, asked about before its picker: a card cannot
+     * open over the picker as it closes. */
+    if (!invite) ocg_calls_device_check(hwnd, 1);
     const oca_model *m = ocg_ui_model();
     ocg_ui_modal_enter(hwnd, ocg_ui_cpick_open_ref());
     g_cpick_from = ch;
@@ -2564,6 +2694,7 @@ void ocg_calls_call_start_confirmed(ocg_window *hwnd, uint64_t ch) {
 
 void ocg_calls_call_tick(ocg_window *hwnd) {
     const oca_model *m = ocg_ui_model();
+    if (m && ocg_ui_call_here(m) && !ocg_ui_modal_open()) dev_poll(hwnd);   /* */
     if (g_call_start_pending && m && m->chanmem_channel == g_call_start_pending && !m->chanmem_loading)
         ocg_calls_call_start_here(hwnd, g_call_start_pending);
     /* The talk key held when the call ended lets go of nothing. */
