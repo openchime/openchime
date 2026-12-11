@@ -2792,6 +2792,12 @@ typedef struct { uint8_t role; ocw_slice email; uint16_t uses; } ocw_invite_user
  * The daemon refuses INVITE_USER with any other email; a client asks first, so
  * the person hears it before anything is sent. */
 int ocw_email_plausible(const char *s);
+/* Several addresses typed or pasted at once (Invite people): split on commas,
+ * semicolons, white space and new lines, `Name <addr>` read as `addr`, empty
+ * pieces and repeats (case-insensitively) dropped, into `out`. Returns how many,
+ * at most `max`; `max + 1` when there are more; or -1 with the first piece that
+ * is no plausible address copied into `bad` (`bad_cap` bytes). */
+int ocw_invite_addresses(const char *text, char (*out)[256], int max, char *bad, size_t bad_cap);
 typedef struct { uint64_t user_id; } ocw_remove_user;
 /* An administrator's reset of a local account (AUTH.md §2): `clear_factors` 1
  * also turns its second step off when the link is used. The answer carries the

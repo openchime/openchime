@@ -1464,7 +1464,32 @@ static void set_signin_provider(oca_model *m, const char *ids) {
     snprintf(m->signin_provider, sizeof m->signin_provider, "%s", out);
 }
 
+void oca_model_invite_batch_begin(oca_model *m, int n) {
+    m->invite_batch_n = n < 0 ? 0 : n > OCA_INVITE_BATCH_MAX ? OCA_INVITE_BATCH_MAX : n;
+    m->invite_batch_asked = m->invite_batch_answered = 0;
+}
+int oca_model_invite_batch_done(const oca_model *m) {
+    return m->invite_batch_n > 0 && m->invite_batch_answered >= m->invite_batch_n;
+}
+int oca_model_invite_batch_created(const oca_model *m) {
+    int k = 0;
+    for (int i = 0; i < m->invite_batch_answered; i++) k += m->invite_batch_ok[i];
+    return k;
+}
+void oca_model_invite_batch_end(oca_model *m) { m->invite_batch_n = m->invite_batch_asked = m->invite_batch_answered = 0; }
+
+/* An answer to the batch's next unanswered address: created, or refused with what was said. */
+static int batch_answer(oca_model *m, int ok, const char *why) {
+    if (m->invite_batch_n <= 0 || m->invite_batch_answered >= m->invite_batch_asked) return 0;
+    int i = m->invite_batch_answered++;
+    m->invite_batch_ok[i] = (uint8_t)(ok != 0);
+    snprintf(m->invite_batch_why[i], sizeof m->invite_batch_why[i], "%s", ok ? "" : (why && why[0] ? why : "refused"));
+    return 1;
+}
+
 void oca_model_invite_asked(oca_model *m, const char *email) {
+    if (m->invite_batch_n > 0 && m->invite_batch_asked < m->invite_batch_n)
+        snprintf(m->invite_batch_addr[m->invite_batch_asked++], sizeof m->invite_batch_addr[0], "%s", email ? email : "");
     snprintf(m->invite_asked_email, sizeof m->invite_asked_email, "%s", email ? email : "");
     /* The last invitation is spent the moment another is asked for: a frontend
      * waiting for the answer must not take the old one for it. */
@@ -1554,6 +1579,41 @@ size_t oca_model_invitation_text(const oca_model *m, const char *address, const 
     }
     if (n < 0) { out[0] = '\0'; return 0; }
     return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
+size_t oca_model_invitation_batch_text(const oca_model *m, const char *address, char *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    if (!oca_model_invite_batch_done(m)) return 0;
+    const char *name = m->workspace_name[0] ? m->workspace_name : NULL;
+    const char *role = m->invite_role == OCW_ROLE_OWNER ? "owner"
+                     : m->invite_role == OCW_ROLE_ADMIN ? "admin" : "member";
+    size_t o = 0;
+#define PUT(...) do { if (o < cap) { int k_ = snprintf(out + o, cap - o, __VA_ARGS__); if (k_ > 0) o += (size_t)k_; } } while (0)
+    PUT("You are invited to join %s%s%s on OpenChime, as %s %s.\n\n"
+        "Workspace: %s\n"
+        "Sign in: open the workspace in the OpenChime app, continue in your browser, and "
+        "sign in as the address you were invited at. That address must be able to sign in with %s.\n",
+        name ? "the " : "", name ? name : "this workspace", name ? " workspace" : "",
+        m->invite_role == OCW_ROLE_MEMBER ? "a" : "an", role,
+        address && address[0] ? address : "(the address you were given)",
+        m->signin_provider[0] ? m->signin_provider : "this workspace's sign-in provider");
+    int first = 1;
+    for (int i = 0; i < m->invite_batch_answered; i++) {
+        if (!m->invite_batch_ok[i]) continue;
+        PUT("%s%s", first ? "\nInvited: " : ", ", m->invite_batch_addr[i]);
+        first = 0;
+    }
+    if (!first) PUT("\n");
+    first = 1;
+    for (int i = 0; i < m->invite_batch_answered; i++) {
+        if (m->invite_batch_ok[i]) continue;
+        PUT("%s%s (%s)", first ? "Not invited: " : ", ", m->invite_batch_addr[i], m->invite_batch_why[i]);
+        first = 0;
+    }
+    if (!first) PUT("\n");
+#undef PUT
+    return o < cap ? o : cap - 1;
 }
 
 size_t oca_model_reset_text(const oca_model *m, const char *address, const char *link, char *out, size_t cap) {
@@ -4052,6 +4112,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         snprintf(m->reset_token, sizeof m->reset_token, "%s", e->body ? e->body : "");
         break;
     case OCA_EV_INVITE:
+        batch_answer(m, 1, NULL);
         snprintf(m->invite_token, sizeof m->invite_token, "%s", e->body ? e->body : "");
         m->invite_role = e->op;
         m->invite_expires = e->server_time;
@@ -4441,6 +4502,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->bulk.awaiting = 0;
             if (!m->bulk.first_reason[0] && e->body) snprintf(m->bulk.first_reason, sizeof m->bulk.first_reason, "%s", e->body);
         }
+        batch_answer(m, 0, e->body);
         m->signin_url[0] = '\0';
         m->device_url[0] = m->device_code[0] = m->device_fp[0] = '\0';
         if (e->body) {

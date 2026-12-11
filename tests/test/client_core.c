@@ -491,6 +491,31 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* Several invited at once: each answer paired with its address in order,
+ * created or refused, and one text naming both. */
+static void test_invite_batch(void) {
+    oca_model m; oca_model_init(&m);
+    oca_model_invite_batch_begin(&m, 2);
+    oca_model_invite_asked(&m, "a@example.test");
+    oca_model_invite_asked(&m, "b@example.test");
+    CHECK(!oca_model_invite_batch_done(&m));
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_INVITE; e.body = (char *)"0000"; e.op = OCW_ROLE_MEMBER;
+    oca_model_apply(&m, &e);
+    memset(&e, 0, sizeof e);
+    e.type = OCA_EV_ERROR; e.body = (char *)"admin op rejected";
+    oca_model_apply(&m, &e);
+    CHECK(oca_model_invite_batch_done(&m) && oca_model_invite_batch_created(&m) == 1);
+    char t[2000];
+    CHECK(oca_model_invitation_batch_text(&m, "ws.example.test", t, sizeof t) > 0);
+    CHECK(strstr(t, "Invited: a@example.test\n") && strstr(t, "Not invited: b@example.test (admin op rejected)"));
+    CHECK(strstr(t, "the address you were invited at"));
+    /* An answer after the batch is not taken for one of it. */
+    oca_model_invite_batch_end(&m);
+    CHECK(!oca_model_invite_batch_done(&m));
+    oca_model_free(&m);
+}
+
 /* Away when idle: over the time, away; input, back; off, never; a manual away
  * left alone. */
 static void test_idle_presence(void) {
@@ -9635,6 +9660,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_invite_batch();
     test_idle_presence();
     test_focus();
     test_auto_status_call();

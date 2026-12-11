@@ -47,6 +47,7 @@ static ocg_rectf g_prof_preview_btn, g_prof_preview_close;
 static int g_n_selfcard_btn;
 
 static int g_await_invite;      /* show the minted invite token once it arrives */
+static int g_await_batch;       /* several invited: show the one result once all are answered */
 
 /* How many may use a token (REQ-026), as the form's choice: one person, as an
  * invitation always was, or a link to pass around. A shared one makes members
@@ -214,12 +215,15 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role) {
     const char *prov = oca_model_signin_provider(m);
     char hint[320];
     snprintf(hint, sizeof hint,
-             "The invitation is bound to this address, which must be able to sign in with %s.%s",
+             "One or more addresses, separated by commas or new lines, up to 50. Each invitation is "
+             "bound to its address, which must be able to sign in with %s.%s",
              prov[0] ? prov : "this workspace's sign-in provider",
              by_token ? " Leave it empty to make an invite token for a password "
                         "account instead." : "");
-    ocg_text_field f[2] = { { OCG_FF_TEXT, "Email address", hint, "" },
+    ocg_text_field f[2] = { { OCG_FF_TEXT, "Email addresses", hint, "" },
                       { OCG_FF_SELECT, "Who can use a token", g_invite_uses_opts, "0" } };
+    int n_addrs = 0;
+    char (*addr_list)[256] = NULL;
     for (;;) {
         if (!ocg_modal_form_dialog(hwnd, role == OCW_ROLE_ADMIN ? "Invite people as admin" : "Invite people",
                          f, ask_uses ? 2 : 1)) return;
@@ -231,17 +235,30 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role) {
             memmove(v, b, n);
             v[n] = '\0';
         }
+        /* Several at once: each checked, a bad one named, at most 50. */
+        static char addrs[OCA_INVITE_BATCH_MAX][256];
+        char bad[96], badmsg[160];
+        n_addrs = f[0].value[0] ? ocw_invite_addresses(f[0].value, addrs, OCA_INVITE_BATCH_MAX, bad, sizeof bad) : 0;
+        if (n_addrs < 0) snprintf(badmsg, sizeof badmsg, "\u201c%.80s\u201d does not look like an email address.", bad);
         const char *why = (!f[0].value[0] && !by_token) ? "An email address is needed to invite someone here."
-                        : (f[0].value[0] && !ocw_email_plausible(f[0].value))
-                          ? "That does not look like an email address." : NULL;
-        if (!why) break;
+                        : n_addrs > OCA_INVITE_BATCH_MAX ? "Invite at most 50 people at a time."
+                        : n_addrs < 0 ? badmsg : NULL;
+        if (!why) { addr_list = addrs; break; }
         /* Said at the field, and the form asked again with what was typed: a
          * problem with a value belongs on the value (REQ-263). */
         f[0].hint = why;
         ocg_modal_form_err_field_set(0);
     }
-    oca_client_invite(ocg_ui_client(), role, f[0].value, ask_uses ? g_invite_uses[atoi(f[1].value) & 3] : 1);
-    g_await_invite = 1;
+    uint16_t uses = ask_uses ? g_invite_uses[atoi(f[1].value) & 3] : 1;
+    if (n_addrs <= 1) {   /* one, or a token: as it always was */
+        oca_client_invite(ocg_ui_client(), role, n_addrs == 1 ? addr_list[0] : f[0].value, uses);
+        g_await_invite = 1;
+        return;
+    }
+    /* Several: one INVITE_USER each, and one result once all are answered. */
+    oca_model_invite_batch_begin((oca_model *)m, n_addrs);
+    for (int i = 0; i < n_addrs; i++) oca_client_invite(ocg_ui_client(), role, addr_list[i], uses);
+    g_await_batch = 1;
 }
 
 /* A channel just asked for: its name, the client asked, any channel of that
@@ -283,6 +300,8 @@ void ocg_members_created_tick(ocg_window *hwnd) {
 int ocg_members_add_skips(void) {
     return g_created_cid && ocg_composer_mem_mode() == OCG_MEM_ADDING && ocg_composer_mem_mode_cid() == g_created_cid;
 }
+int  ocg_members_await_batch(void) { return g_await_batch; }
+void ocg_members_await_batch_set(int on) { g_await_batch = on; }
 
 void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding) {
     ocg_composer_tgt_quiet_set(0);

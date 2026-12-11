@@ -6,6 +6,7 @@
 #include "ocw/protocol.h"
 
 #include <string.h>
+#include <strings.h>
 
 /* --- Buffers ------------------------------------------------------------ */
 
@@ -5547,6 +5548,49 @@ int ocw_email_plausible(const char *s) {
         label++;
     }
     return labels >= 2;
+}
+
+int ocw_invite_addresses(const char *text, char (*out)[256], int max, char *bad, size_t bad_cap) {
+    int n = 0;
+    if (bad && bad_cap) bad[0] = '\0';
+    if (!text) return 0;
+    const char *p = text;
+    for (;;) {
+        /* The next piece: up to a separator, or a whole `Name <addr>`, whose
+         * name may hold spaces. */
+        while (*p == ',' || *p == ';' || *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (!*p) break;
+        const char *a = p, *e;
+        const char *lt = NULL;
+        for (e = p; *e && *e != ',' && *e != ';' && *e != '\n' && *e != '\r'; e++)
+            if (*e == '<') { lt = e; break; }
+        if (lt) {
+            const char *gt = strchr(lt, '>');
+            if (gt) { a = lt + 1; e = gt; p = gt + 1; }
+            else { a = lt; for (e = lt; *e && *e != ',' && *e != ';' && *e != ' ' && *e != '\n'; e++) {} p = e; }
+        } else {
+            for (e = p; *e && *e != ',' && *e != ';' && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n'; e++) {}
+            p = e;
+        }
+        while (a < e && (*a == ' ' || *a == '\t')) a++;
+        size_t len = (size_t)(e - a);
+        while (len && (a[len - 1] == ' ' || a[len - 1] == '\t')) len--;
+        if (!len) continue;
+        char one[256];
+        int fits = len < sizeof one;
+        size_t cl = fits ? len : sizeof one - 1;
+        memcpy(one, a, cl); one[cl] = '\0';
+        if (!fits || !ocw_email_plausible(one)) {
+            if (bad && bad_cap) { size_t bl = len < bad_cap - 1 ? len : bad_cap - 1; memcpy(bad, a, bl); bad[bl] = '\0'; }
+            return -1;
+        }
+        int dup = 0;
+        for (int k = 0; k < n && k < max && !dup; k++) dup = strcasecmp(out[k], one) == 0;
+        if (dup) continue;
+        if (n < max) memcpy(out[n], one, cl + 1);
+        n++;
+    }
+    return n > max ? max + 1 : n;
 }
 
 ocw_result ocw_decode_invite_user(ocw_rbuf *p, ocw_invite_user *m) {

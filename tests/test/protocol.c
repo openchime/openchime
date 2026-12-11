@@ -1796,6 +1796,20 @@ static void test_sync_frames(void) {
 
 /* A test harness's clock (55): the token and the advance cross intact, the
  * answer carries the token back, and a frame cut short is refused. */
+/* Several addresses at once (Invite people): split, repeats dropped, a named
+ * one read, a bad piece named, more than the most said. */
+static void test_invite_addresses(void) {
+    char out[50][256], bad[64];
+    int n = ocw_invite_addresses("a@example.test, b@example.test; A@example.test\nDana Lee <d@example.test>", out, 50, bad, sizeof bad);
+    CHECK(n == 3 && !strcmp(out[0], "a@example.test") && !strcmp(out[1], "b@example.test") && !strcmp(out[2], "d@example.test"));
+    CHECK(ocw_invite_addresses(" ,; \n", out, 50, bad, sizeof bad) == 0);
+    CHECK(ocw_invite_addresses("a@example.test, not-an-address", out, 50, bad, sizeof bad) == -1 && !strcmp(bad, "not-an-address"));
+    char many[51 * 24] = "";
+    for (int i = 0; i < 51; i++) { char one[24]; snprintf(one, sizeof one, "p%d@example.test,", i); strcat(many, one); }
+    CHECK(ocw_invite_addresses(many, out, 50, bad, sizeof bad) == 51);
+    CHECK(ocw_invite_addresses("one@example.test", out, 50, bad, sizeof bad) == 1 && !strcmp(out[0], "one@example.test"));
+}
+
 /* Search exclusions (56): one set and the list, and a list too long refused. */
 static void test_search_exclude_frames(void) {
     ocw_wbuf w; ocw_header h; ocw_rbuf p;
@@ -4398,6 +4412,7 @@ int run_protocol_tests(void) {
     test_search_frames();
     test_sync_frames();
     test_clock_advance_frames();
+    test_invite_addresses();
     test_search_exclude_frames();
     test_presence_frames();
     test_attachment_frames();

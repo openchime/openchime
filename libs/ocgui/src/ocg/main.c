@@ -2898,6 +2898,10 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_members_await_invite_set(0);
                 ocg_workspaces_show_invitation(hwnd, m);
             }
+            if (ocg_members_await_batch() && oca_model_invite_batch_done(m)) {   /* several: one result */
+                ocg_members_await_batch_set(0);
+                ocg_workspaces_show_invitations(hwnd, m);
+            }
             if (ocg_members_await_reset() && m->reset_token[0]) {      /* show the reset once */
                 ocg_members_await_reset_set(0);
                 ocg_workspaces_show_reset(hwnd, m);

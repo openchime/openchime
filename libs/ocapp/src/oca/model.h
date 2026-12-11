@@ -462,6 +462,7 @@ typedef struct {
 
 /* One outstanding invite (REQ-026). No token: only its SHA-256 is stored
  * server-side, so there is nothing to carry. */
+#define OCA_INVITE_BATCH_MAX 50   /* Invite people: at most this many at once */
 typedef struct { uint64_t invite_id, expires_at, created_by; uint8_t role;
                  uint16_t uses, used; } oca_invite_row;   /* uses 0 = no limit */
 
@@ -906,6 +907,13 @@ typedef struct {
      * one asked for but not answered yet: INVITE_CREATED does not repeat it. */
     char      invite_email[256];
     char      invite_asked_email[256];
+    /* Several invited at once (Invite people): the addresses in the order
+     * asked, and each answer paired with the next one unanswered -- a
+     * connection's requests are answered in order. */
+    int       invite_batch_n, invite_batch_asked, invite_batch_answered;
+    char      invite_batch_addr[OCA_INVITE_BATCH_MAX][256];
+    uint8_t   invite_batch_ok[OCA_INVITE_BATCH_MAX];
+    char      invite_batch_why[OCA_INVITE_BATCH_MAX][96];
     /* How the workspace signs people in, from AUTH_CHALLENGE: one bit per
      * source kind, 1u << OCW_SOURCE_*. 0 until a connection has said. */
     uint32_t  signin_kinds;
@@ -1896,6 +1904,14 @@ const char *oca_model_signin_provider(const oca_model *m);
 /* Note the address an invite is being asked for ("" or NULL for a token), so the
  * INVITE_CREATED that answers it is read as that invitation. */
 void oca_model_invite_asked(oca_model *m, const char *email);
+/* A batch of `n` invitations about to be asked for, one oca_client_invite each:
+ * done when every one is answered, created or refused. The text to send is
+ * one for all of them, listing who was invited and who was not, and why. */
+void   oca_model_invite_batch_begin(oca_model *m, int n);
+int    oca_model_invite_batch_done(const oca_model *m);
+int    oca_model_invite_batch_created(const oca_model *m);
+void   oca_model_invite_batch_end(oca_model *m);
+size_t oca_model_invitation_batch_text(const oca_model *m, const char *address, char *out, size_t cap);
 /* The invitation to hand the invited person, for the last INVITE_CREATED: the
  * workspace's name and `address` (what people type to reach it), how to sign in
  * -- the provider and the invited address, or the token for a local account --

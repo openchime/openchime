@@ -235,6 +235,7 @@ void ocg_workspaces_show_secret(ocg_window *owner, const char *title, const char
  * from, and already on the clipboard, as ocg_workspaces_show_secret does for a bare token. The
  * clipboard gets CRLF line ends, which is what a Windows paste target expects. */
 void ocg_workspaces_show_invitation(ocg_window *owner, const oca_model *m);
+void ocg_workspaces_show_invitations(ocg_window *owner, const oca_model *m);   /* several at once */
 /* A reset, to send its person: the workspace and the code they enter in their
  * own app, which opens the page through its own connection -- and the page's
  * link too where a browser anywhere can reach it. A link through this client's

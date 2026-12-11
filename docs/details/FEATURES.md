@@ -4768,6 +4768,7 @@ Each behaviour is marked with where it applies:
 - Each invite reads "Invite as <role>" or "Invite link, N of M used", with its expiry, creator and Revoke. *(Desktop)* — `admin/console_app`
 - Empty: "No invites outstanding. Workspace menu → Invite people." *(Desktop)* — `admin/console_app`
 - Invite people as member or admin. *(Desktop)* — `admin/console_app`
+- Invite people takes several addresses at once, up to 50, and shows one invitation for all. *(Desktop)* — `signin/invite_many_app`
 - Password workspaces mint a link for One person, Up to 5, Up to 25, or Anyone with the link until it expires. *(Desktop)* — `admin/console_app`
 - Provider workspaces invite an email address; leaving it empty makes a link where links exist. *(Desktop)* — not asserted: Needs a provider (OIDC) sign-in workspace, which the harness daemon is not; the address-bound path is tests/test/dbwriter.c's (invitations spent by a verified address).
 - Admin invitations are single-use. *(Desktop)* — not asserted: Asserted on the wire: an admin link for three is refused (admin/invitations); the dialog offers no uses for an admin invitation.

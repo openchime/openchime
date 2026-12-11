@@ -49,6 +49,8 @@ ocg_rectf ocg_members_prof_preview_btn(void);
 ocg_rectf ocg_members_prof_preview_close(void);
 void ocg_members_prof_preview_set(int on);
 int  ocg_members_await_invite(void);
+int  ocg_members_await_batch(void);          /* several invited, awaiting their answers */
+void ocg_members_await_batch_set(int on);
 void ocg_members_await_invite_set(int on);
 ocg_rectf ocg_members_rp_back(void);
 ocg_rectf ocg_members_rp_close(void);

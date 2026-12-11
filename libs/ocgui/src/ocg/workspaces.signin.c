@@ -840,6 +840,27 @@ void ocg_workspaces_show_invitation(ocg_window *owner, const oca_model *m) {
                      : m->invite_uses == 1 ? "Invite created" : "Invite link created", f, 1);
 }
 
+/* Several invited at once: one invitation for all of them, copied, naming who
+ * was invited and who was not. */
+void ocg_workspaces_show_invitations(ocg_window *owner, const oca_model *m) {
+    int made = oca_model_invite_batch_created(m);
+    ocg_text_field f[1] = { { OCG_FF_MULTILINE, "Invitation, copied to your clipboard", "", "" } };
+    if (!oca_model_invitation_batch_text(m, ocg_workspaces_cur_ws(), f[0].value, sizeof f[0].value)) return;
+    oca_model_invite_batch_end((oca_model *)m);
+    char crlf[2 * sizeof f[0].value]; size_t o = 0;
+    for (const char *q = f[0].value; *q && o + 2 < sizeof crlf; q++) {
+        if (*q == '\n') crlf[o++] = '\r';
+        crlf[o++] = *q;
+    }
+    crlf[o] = '\0';
+    ocg_ui_copy_to_clipboard(owner, crlf);
+    f[0].hint = "Send it to the people you invited. Nothing else is needed: signing in as their "
+                "address uses the invitation.";
+    char title[64];
+    snprintf(title, sizeof title, made == 1 ? "Invitation created for 1 person" : "Invitations created for %d people", made);
+    ocg_modal_form_dialog(owner, title, f, 1);
+}
+
 void ocg_workspaces_show_reset(ocg_window *owner, const oca_model *m) {
     char link[1200] = "";
     if (oca_client_pages_direct(ocg_ui_client())) {

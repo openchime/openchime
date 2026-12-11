@@ -3177,6 +3177,57 @@ static void saved_sign_ins_moved(void) {
     stub_central_stop(cen);
 }
 
+/* invite_many_app:
+ * - Invite people takes several addresses at once, up to 50, and shows one invitation for all. (Desktop)
+ */
+static void test_invite_many_app(void) {
+    stub_idp *idp = stub_idp_start("harness-client");
+    CHECK(idp != NULL);
+    if (!idp) return;
+    static char buf[8][600];
+    flow f;
+    CHECK(flow_start(&f, sso_env(buf, idp, NULL, NULL, "local")) == 0);
+    if (f.d) {
+        ui_client *a = flow_client(&f, "alice");
+        CHECK(a != NULL);
+        if (a) {
+            char id[64];
+            /* Her role arrives with the roster: until then the menu is a member's. */
+            for (int k = 0; k < 40; k++) {
+                CHECK(ui_click_id(a, "sidebar.workspace") == 0 && ui_sync(a) == 0);
+                if (menu_id_named(a, "Invite people as member", id, sizeof id)) break;
+                ui_key(a, "Escape", 0, 0); ui_sync(a); ui_clock_advance(a, 1);
+            }
+            CHECK(menu_id_named(a, "Invite people as member", id, sizeof id) && ui_click_id(a, id) == 0 && ui_sync(a) == 0);
+            CHECK_SCREEN(a, ui_shows(a, "Email addresses"));
+            /* Two, one repeated: two invitations, one result naming both. */
+            CHECK(ui_text(a, "a@example.test, b@example.test; a@example.test") == 0 &&
+                  ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+            for (int k = 0; k < 40 && !ui_shows(a, "Invitations created for 2 people"); k++) { ui_sync(a); ui_clock_advance(a, 1); }
+            CHECK(ui_db_int(f.d, "SELECT COUNT(*) FROM invites WHERE email IN ('a@example.test','b@example.test')") == 2);
+            CHECK_SCREEN(a, ui_shows(a, "Invitations created for 2 people"));
+            {   /* copied: what the platform was handed */
+                const char *pl = ui_platform(a);
+                CHECK(pl && strstr(pl, "clipboard_set") && strstr(pl, "Invited: a@example.test, b@example.test") &&
+                      strstr(pl, "the address you were invited at"));
+            }
+            CHECK(ui_check(a, "signin", "invitations_created", &UI_DEFAULT) == 0);
+            CHECK(ui_key(a, "Escape", 0, 0) == 0 && ui_sync(a) == 0);
+            /* A bad one: asked again, naming it. */
+            CHECK(ui_click_id(a, "sidebar.workspace") == 0 && ui_sync(a) == 0);
+            CHECK(menu_id_named(a, "Invite people as member", id, sizeof id) && ui_click_id(a, id) == 0 && ui_sync(a) == 0);
+            CHECK(ui_text(a, "a@example.test, not-an-address") == 0 &&
+                  ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+            CHECK_SCREEN(a, ui_shows(a, "\xE2\x80\x9Cnot-an-address\xE2\x80\x9D does not look like an email address."));
+            CHECK(ui_check(a, "signin", "invite_bad_address", &UI_DEFAULT) == 0);
+            CHECK(ui_click_id(a, "modal.button.cancel") == 0 && ui_sync(a) == 0);
+            CHECK(ui_db_int(f.d, "SELECT COUNT(*) FROM invites WHERE email IS NOT NULL") == 2);
+        }
+    }
+    if (f.d) flow_end(&f);
+    stub_idp_stop(idp);
+}
+
 int run_signin_tests(void) {
     printf("signin: sessions, password and browser sign-in, the card, device codes, passkeys, the demo, single "
            "sign-on, the pages, sign-up, passwords, two-step sign-in, resets, errors, signing out, closing an "
@@ -3204,5 +3255,6 @@ int run_signin_tests(void) {
     FLOW(email_code_sign_in);
     FLOW(recovery_codes);
     FLOW(saved_sign_ins);
+    FLOW(invite_many_app);
     return failures;
 }
