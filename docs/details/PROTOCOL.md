@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 67** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 68** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 68 appended `thread_root` to `SUMMARIZE`, for the thread scope (REQ-310).
+> Version
 > 67 added `SET_REMINDER` and `REMINDERS`, reminders for people and channels
 > (REQ-283). Version
 > 66 appended `name` to `LIST_FILES`: a search over file names and types, for
@@ -3172,9 +3174,14 @@ UNAVAILABLE.
 
 **`SUMMARIZE` (C → S), `0x00FD`** — summarize a channel or DM the person can read.
 
-    req_id (u32), channel_id (u64), scope (u8), start_ms (u64), end_ms (u64)
+    req_id (u32), channel_id (u64), scope (u8), start_ms (u64), end_ms (u64), thread_root (u64)
 
-`scope` 0 **unread** (from the message last read to now), 4 **today** (the
+`scope` 5 **thread** (protocol 68): the thread `thread_root` starts, its root
+and every reply, and nothing else of the conversation; refused `FAILED` for a
+root that is not a top-level message the reader can read, or one with no
+replies. Its stored summary is the thread's own, never the answer to a span,
+and spans from the root to the newest reply, so a new reply makes it again.
+`thread_root` is 0 for the other scopes. `scope` 0 **unread** (from the message last read to now), 4 **today** (the
 reader's today, up to now), 3 **since yesterday** (the reader's yesterday and
 today, up to now), 1 **last 7 days** (the reader's last seven days, today
 included), 2 **custom range** (`[start_ms, end_ms)`; ignored otherwise). Days

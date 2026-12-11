@@ -125,6 +125,7 @@ int ocd_nl_frame_summarize(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
     j->sum_scope = sm.scope;
     j->sum_start = sm.start_ms;
     j->sum_end = sm.end_ms;
+    j->sum_root = sm.scope == OCW_SUM_THREAD ? sm.thread_root : 0;
     /* While summaries come up there is no version yet: nothing stored
      * is found, and the request is queued for the worker. */
     j->sum_version = strdup(sw ? ocd_sum_worker_version(sw) : "");
@@ -225,6 +226,7 @@ void ocd_nl_result_summary_need(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     j->sum_end = (uint64_t)r->sum_end;
     j->sum_tz = r->sum_tz;
     j->sum_scope = r->sum_scope;
+    j->sum_root = r->sum_root;
     ocd_dbwriter_submit(dbw, j);
 }
 

@@ -121,7 +121,7 @@ static void test_message_retention(void) {
     long long renders = ui_db_int(r.f.d, "SELECT COUNT(*) FROM rendered_audio");      /* the message's, and the voices' auditions */
     {   /* summarized */
         ocw_wbuf_init(&w, buf, sizeof buf);
-        ocw_summarize m = { 77, 1, OCW_SUM_TODAY, 0, 0 };
+        ocw_summarize m = { 77, 1, OCW_SUM_TODAY, 0, 0, 0 };
         CHECK(ocw_encode_summarize(&w, r.dave.w.version, &m) == OCW_OK && ui_wire_send(&r.dave.w, buf, w.len) == 0);
         static uint8_t fr[OCW_MAX_FRAME_SIZE];
         ocw_header h; ocw_rbuf rr;

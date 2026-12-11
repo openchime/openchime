@@ -16,6 +16,7 @@ channel or DM the person can read, over one of five spans ([PROTOCOL.md](./PROTO
 | Since yesterday | The reader's yesterday and today, up to now |
 | Last 7 days | The last seven of the reader's days, today included |
 | Custom date range | `[start_ms, end_ms)` as given |
+| Thread | A thread's root and every reply, from its pane; kept as a period node with the thread's `root_id`, from the root to the newest reply, so it answers only for that thread and a new reply makes it again |
 
 Days are the reader's, by the time-zone offset their client reports
 (`users.tz_offset_min`). The answer is the summary as JSON (§3); a summary not

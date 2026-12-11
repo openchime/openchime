@@ -427,6 +427,13 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             ocg_calls_call_cmd(hwnd, OCG_CC_THREAD);
             return 1;
         }
+
+        /* The thread pane's Summarize thread (REQ-310). */
+        if (!ocg_ui_dm_compose() && pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_sum_btn(), x, y)) {
+            ocg_summary_thread_start(hwnd, pm->thread_channel, pm->thread_parent);
+            ocg_ui_invalidate();
+            return 1;
+        }
         /* The thread pane's Jump to date: the choices, for this thread. */
         if (!ocg_ui_dm_compose() && pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_date_btn(), x, y)) {
             ocg_jumpcal_jump_menu_open(hwnd, pm->thread_channel, pm->thread_parent,

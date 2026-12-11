@@ -1762,6 +1762,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 65);
     CHECK(OCW_PROTOCOL_VERSION >= 66);
     CHECK(OCW_PROTOCOL_VERSION >= 67);
+    CHECK(OCW_PROTOCOL_VERSION >= 68);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3835,6 +3836,14 @@ static void test_reminder_frames(void) {
     }
 }
 
+/* SUMMARIZE (REQ-310) both ways, a thread's root after the span. */
+static void test_summarize_frames(void) {
+    ocw_summarize in = { 7, 3, OCW_SUM_THREAD, 0, 0, 4242 }, out;
+    ROUNDTRIP(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SUMMARIZE, h, p);
+    CHECK(ocw_decode_summarize(&p, &out) == OCW_OK && out.req_id == 7 && out.channel_id == 3 &&
+          out.scope == OCW_SUM_THREAD && out.thread_root == 4242);
+}
+
 static void test_profile_field_frames(void) {
     {
         ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage"), ocw_slice_str("Work") };
@@ -4148,6 +4157,7 @@ int run_protocol_tests(void) {
     test_profile_field_frames();
     test_message_version_frames();
     test_reminder_frames();
+    test_summarize_frames();
     test_out_of_office_frames();
     test_channel_manager_frames();
     test_emoji_rename_frames();

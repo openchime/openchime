@@ -4958,6 +4958,7 @@ typedef struct {
     int    stopped;                 /* runs that stopped at the gate */
     void (*during)(void *ctx);
     void  *ctx;
+    char   prompt[8192];            /* everything the last run was asked, for what went in */
 } sum_stub;
 /* The stub model's overview, as summary_doc_ok expects it back. */
 #define STUB_OVERVIEW "The ship date was set."
@@ -4965,9 +4966,10 @@ static void *sstub_open(void *ctx, char *err, size_t cap) { (void)err; (void)cap
 static void sstub_close(void *h) { (void)h; }
 static int sstub_run(void *h, const char *system, const char *user, const char *grammar, int max_out,
                      ocd_sum_gate_fn gate, void *gctx, char **out, ocd_sum_run_stats *st, char *err, size_t cap) {
-    (void)system; (void)user; (void)max_out; (void)err; (void)cap;
+    (void)max_out; (void)err; (void)cap;
     sum_stub *s = h;
     s->calls++;
+    snprintf(s->prompt, sizeof s->prompt, "%s\n%s", system ? system : "", user ? user : "");
     if (s->during) {
         void (*during)(void *) = s->during;
         s->during = NULL;
@@ -5125,7 +5127,7 @@ static int summarize_await(client *c, uint32_t req, uint8_t scope, ocw_summary *
     uint8_t buf[128];
     ocw_wbuf w;
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, scope, 0, 0 };
+    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, scope, 0, 0, 0 };
     if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &sm) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
     for (int i = 0; i < 50; i++) {
         ocw_header hdr;
@@ -5135,6 +5137,42 @@ static int summarize_await(client *c, uint32_t req, uint8_t scope, ocw_summary *
         if (ocw_decode_summary(&p, out) != OCW_OK || out->req_id != req) return -1;
         snprintf(body, cap, "%.*s", (int)out->body.len, (const char *)out->body.ptr);
         return 0;
+    }
+    return -1;
+}
+
+/* A thread's summary (OCW_SUM_THREAD): its root and every reply. */
+static int summarize_thread_await(client *c, uint32_t req, uint64_t root, ocw_summary *out, char *body, size_t cap) {
+    uint8_t buf[128];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, OCW_SUM_THREAD, 0, 0, root };
+    if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &sm) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    for (int i = 0; i < 50; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type != OCW_MSG_SUMMARY) continue;
+        if (ocw_decode_summary(&p, out) != OCW_OK || out->req_id != req) return -1;
+        snprintf(body, cap, "%.*s", (int)out->body.len, (const char *)out->body.ptr);
+        return 0;
+    }
+    return -1;
+}
+static int reply_to(client *c, uint64_t root, uint8_t tag, const char *text) {
+    uint8_t buf[512];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send_reply r;
+    memset(&r, 0, sizeof r);
+    r.channel_id = OCD_DEFAULT_CHANNEL; r.parent_id = root; r.body = ocw_slice_str(text);
+    memset(r.idem, tag, OCW_IDEM_SIZE);
+    if (ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &r) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    for (int i = 0; i < 20; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) return 0;
     }
     return -1;
 }
@@ -5228,6 +5266,30 @@ static void test_summaries(void) {
     CHECK(sm.status == OCW_SUM_OK && sm.summary_id != first);
     CHECK(stub.calls > calls);
 
+    /* A thread (REQ-310): with no replies, refused; with them, made from its
+     * root and replies alone, not the rest of the channel; asked again, from
+     * the store; a new reply makes it again. Never the answer to a span. */
+    {
+        CHECK(summarize_thread_await(&a, 20, mid, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_FAILED);
+        CHECK(reply_to(&a, mid, 0x61, "Bob will bring the zucchini bread.") == 0);
+        int c0 = stub.calls;
+        CHECK(summarize_thread_await(&a, 21, mid, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_OK);
+        CHECK(stub.calls > c0 && strstr(stub.prompt, "zucchini") && strstr(stub.prompt, "Monday") &&
+              !strstr(stub.prompt, "notes go out"));
+        CHECK(strstr(body, "\"count\":2"));   /* its root and its reply: the thread's alone */
+        uint64_t thread_sum = sm.summary_id;
+        int c1 = stub.calls;
+        CHECK(summarize_thread_await(&a, 22, mid, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_OK &&
+              sm.summary_id == thread_sum && stub.calls == c1);
+        CHECK(summarize_await(&a, 23, OCW_SUM_WEEK, &sm, body, sizeof body) == 0 && sm.summary_id != thread_sum);
+        CHECK(reply_to(&a, mid, 0x62, "And the quince jam.") == 0);
+        int c2 = stub.calls;
+        CHECK(summarize_thread_await(&a, 24, mid, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_OK &&
+              sm.summary_id != thread_sum && stub.calls > c2 && strstr(stub.prompt, "quince"));
+        /* An unknown root is refused. */
+        CHECK(summarize_thread_await(&a, 25, 987654, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_FAILED);
+    }
+
     /* The queue (summary_requests): while the model is busy with one request,
      * a second is told it has one ahead of it; then it is made, and told so,
      * and answered. */
@@ -5244,8 +5306,8 @@ static void test_summaries(void) {
         CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s2) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
         uint64_t now_ms = ocs_clock_wall_ms();
-        ocw_summarize q1 = { 30, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull, now_ms + 86400000ull };
-        ocw_summarize q2 = { 31, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull + 1000, now_ms + 86400000ull };
+        ocw_summarize q1 = { 30, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull, now_ms + 86400000ull, 0 };
+        ocw_summarize q2 = { 31, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull + 1000, now_ms + 86400000ull, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q1) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
@@ -5320,7 +5382,7 @@ static void test_summaries(void) {
         CHECK(do_auth(&a2, "alice", "pw-alice", &ua) == 0);
         uint64_t now_ms = ocs_clock_wall_ms(), day = 86400000ull;
         int c0 = stub.calls;
-        ocw_summarize q = { 50, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 3 * day, now_ms + day + 7 };
+        ocw_summarize q = { 50, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 3 * day, now_ms + day + 7, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
@@ -5398,7 +5460,7 @@ static void test_summaries(void) {
         /* Another made unwatched, its connection then gone: told at the next
          * sign-in, until dismissed. */
         c0 = stub.calls;
-        ocw_summarize q2 = { 52, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 4 * day, now_ms + day + 7 };
+        ocw_summarize q2 = { 52, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 4 * day, now_ms + day + 7, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q2) == OCW_OK);
         CHECK(send_frame(&a2, buf, w.len) == 0);
@@ -5439,8 +5501,8 @@ static void test_summaries(void) {
         /* Cancelled while being made, and while waiting behind it. */
         c0 = stub.calls;
         int stopped = stub.stopped;
-        ocw_summarize q3 = { 60, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 5 * day, now_ms + day + 7 };
-        ocw_summarize q4 = { 61, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 6 * day, now_ms + day + 7 };
+        ocw_summarize q3 = { 60, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 5 * day, now_ms + day + 7, 0 };
+        ocw_summarize q4 = { 61, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 6 * day, now_ms + day + 7, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q3) == OCW_OK);
         CHECK(send_frame(&a2, buf, w.len) == 0);
@@ -5474,7 +5536,7 @@ static void test_summaries(void) {
 
     /* A channel the reader cannot read is refused. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_summarize no = { 10, 999999, OCW_SUM_WEEK, 0, 0 };
+    ocw_summarize no = { 10, 999999, OCW_SUM_WEEK, 0, 0, 0 };
     CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &no) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     int refused = 0;
@@ -5518,7 +5580,7 @@ static void test_summaries(void) {
     g_sum_wk = NULL;
     ocd_netloop_summary_starting();
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_summarize wait = { 13, OCD_DEFAULT_CHANNEL, OCW_SUM_UNREAD, 0, 0 };
+    ocw_summarize wait = { 13, OCD_DEFAULT_CHANNEL, OCW_SUM_UNREAD, 0, 0, 0 };
     CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &wait) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     int queued = 0;

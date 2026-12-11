@@ -2802,3 +2802,15 @@ then a repeating one moves to its next time in the creator's zone
 (`users.tz_offset_min`) and a one-off is deleted; one whose target can no
 longer be reached is deleted and its creator told. *Read* by `REMINDERS`.
 
+## 3cp. Migration 0103 — a summary of a thread (REQ-310)
+
+```sql
+ALTER TABLE summary_requests ADD COLUMN root_id INTEGER NOT NULL DEFAULT 0;
+```
+
+The thread a queued summary request is for (`SUMMARIZE`'s thread scope,
+[PROTOCOL.md](./PROTOCOL.md)), 0 for a span of the conversation. The summary
+the worker makes of it is a period node (`summary_nodes.kind` 3) carrying that
+`root_id`; a span's period has none, and each is found only by its own kind
+of request. Every row before this reads `0`.
+

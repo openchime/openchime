@@ -238,6 +238,9 @@ void oca_client_close_pins(oca_client *c);
  * tells this person when it is made. Offer it only where
  * oca_model_summarize_available. */
 uint32_t oca_client_summarize(oca_client *c, uint64_t channel_id, uint8_t scope, uint64_t start_ms, uint64_t end_ms);
+/* A thread's summary (REQ-310): its root `root` and every reply, opened as the
+ * other summaries are. The request's id, or 0. */
+uint32_t oca_client_summarize_thread(oca_client *c, uint64_t channel_id, uint64_t root);
 void     oca_client_close_summary(oca_client *c);
 /* Ask again for the open summary that was not made, over the same span: the new
  * request id, or 0 when there is nothing to retry (none open, still waiting,

@@ -1538,6 +1538,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_STORAGE, ACT_AUDIT, ACT_ALERTS, ACT_WORKSPACES, ACT_HELP, ACT_LOGOUT, ACT_SECURITY,
        /* summaries (REQ-310): ask, pick the span, or go back to the open one */
        ACT_SUMMARIZE, ACT_SUM_UNREAD, ACT_SUM_TODAY, ACT_SUM_WEEK, ACT_SUM_DAILY, ACT_SUM_RANGE, ACT_SUM_BACK,
+       ACT_SUM_THREAD,   /* the open thread (REQ-310) */
        /* encrypted DMs (PRIVATE-DM.md): an invitation, and the one in focus */
        ACT_PDM_ACCEPT, ACT_PDM_DECLINE, ACT_PDM_TRUST, ACT_PDM_CLOSE, ACT_PDM_FORGET,
        /* polls (REQ-225): who voted, and an option pressed */
@@ -2106,8 +2107,10 @@ static void menu_build_voices(const oca_model *m) {
 }
 
 /* The spans a summary can cover (PROTOCOL.md SUMMARIZE). */
+static uint64_t g_sum_thread_cid, g_sum_thread_root;   /* the thread open when the spans were offered */
 static void menu_build_summary_span(void) {
     g_nmenu = 0;
+    if (g_sum_thread_root) g_menu[g_nmenu++] = (menuitem){ "This thread", ACT_SUM_THREAD };
     g_menu[g_nmenu++] = (menuitem){ "Unread",            ACT_SUM_UNREAD };
     g_menu[g_nmenu++] = (menuitem){ "Today",             ACT_SUM_TODAY };
     g_menu[g_nmenu++] = (menuitem){ "Since yesterday",   ACT_SUM_DAILY };
@@ -4744,7 +4747,7 @@ int main(int argc, char **argv) {
                 if (g_sumbtn_x1 && ev.y == g_sumbtn_y && ev.x >= g_sumbtn_x0 && ev.x < g_sumbtn_x1 &&
                     focus < mm->n_channels) {                       /* the title's Summarize */
                     act_cid = mm->channels[focus].channel_id;
-                    menu_build_summary_span();
+                    g_sum_thread_root = 0; menu_build_summary_span();
                     action_menu.sel = action_menu.top = 0;   /* the spans start at the first */
                     act_title = "Summarize";
                     action_open = 1; tk_list_reset_filter(&action_menu);
@@ -5315,7 +5318,7 @@ int main(int argc, char **argv) {
                     oca_client_set_setting(cl, EMOTICONS_SETTING_KEY, emoticons_on(oca_client_model(cl)) ? "off" : "on");
                 else if (id == ACT_LOGOUT)  { oca_client_logout(cl, OCW_LOGOUT_THIS); logging_out = 1; }
                 else if (id == ACT_SUMMARIZE && act_cid) {
-                    menu_build_summary_span();
+                    g_sum_thread_root = 0; menu_build_summary_span();
                     action_menu.sel = action_menu.top = 0;   /* the spans start at the first */
                     act_title = "Summarize";
                     action_open = 1; tk_list_reset_filter(&action_menu);
@@ -5642,6 +5645,11 @@ int main(int argc, char **argv) {
                     }
                     /* summaries: the span, then the summary */
                     else if (id == ACT_SUMMARIZE) {
+                        {   /* A thread open: offered first, as "This thread". */
+                            const oca_model *tm = oca_client_model(cl);
+                            g_sum_thread_cid = tm->thread_open ? tm->thread_channel : 0;
+                            g_sum_thread_root = tm->thread_open ? tm->thread_parent : 0;
+                        }
                         menu_build_summary_span();
                         action_menu.sel = action_menu.top = 0;   /* the spans start at the first */
                         act_title = "Summarize";
@@ -5653,6 +5661,9 @@ int main(int argc, char **argv) {
                         if (oca_client_summarize(cl, act_cid, sc, 0, 0)) { summary_ui = 1; ssel = 0; }
                     }
                     else if (id == ACT_SUM_RANGE) cal_open(act_cid);
+                    else if (id == ACT_SUM_THREAD && g_sum_thread_root) {
+                        if (oca_client_summarize_thread(cl, g_sum_thread_cid, g_sum_thread_root)) { summary_ui = 1; ssel = 0; }
+                    }
                     else if (id >= ACT_SUM_NOTICE0) {
                         /* A summary made while you were away: opened in its own
                          * conversation, which is selected first. */

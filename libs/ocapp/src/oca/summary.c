@@ -362,6 +362,7 @@ const char *oca_summary_scope_name(uint8_t scope) {
     case OCW_SUM_TODAY:  return "Today";
     case OCW_SUM_DAILY:  return "Since yesterday";
     case OCW_SUM_WEEK:   return "Last 7 days";
+    case OCW_SUM_THREAD: return "Thread";
     default:            return "Custom date range";
     }
 }
@@ -393,6 +394,7 @@ void oca_summary_wait_title(uint8_t scope, uint64_t start_ms, uint64_t end_ms, c
     case OCW_SUM_TODAY:  snprintf(span, sizeof span, "today"); break;
     case OCW_SUM_DAILY:  snprintf(span, sizeof span, "since yesterday"); break;
     case OCW_SUM_WEEK:   snprintf(span, sizeof span, "the last 7 days"); break;
+    case OCW_SUM_THREAD: snprintf(span, sizeof span, "a thread"); break;
     default:            oca_summary_dates(start_ms, end_ms, span, sizeof span); break;
     }
     snprintf(out, cap, "Summarizing %s in %s", span, where ? where : "this conversation");

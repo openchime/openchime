@@ -324,8 +324,11 @@
  * 66: LIST_FILES appends `name`, a search over file names and types.
  *
  * 67: SET_REMINDER and REMINDERS (0x016F, 0x0170): reminders for oneself,
- * another person or a channel, once or repeating (REQ-283). New frames. */
-#define OCW_PROTOCOL_VERSION 67u
+ * another person or a channel, once or repeating (REQ-283). New frames.
+ *
+ * 68: SUMMARIZE appends `thread_root` (u64) after `end_ms`, for the scope
+ * OCW_SUM_THREAD: a thread, its root and every reply (REQ-310). */
+#define OCW_PROTOCOL_VERSION 68u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1516,9 +1519,12 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; o
  * OCW_SUM_UNREAD (from the reader's place to now), OCW_SUM_TODAY (today so far),
  * OCW_SUM_DAILY (since yesterday: yesterday and today so far), OCW_SUM_WEEK (the
  * last seven days, today included), OCW_SUM_RANGE ([start_ms, end_ms)). Days are
- * the reader's, by their time zone. req_id is echoed on the answer. */
-enum { OCW_SUM_UNREAD = 0, OCW_SUM_WEEK = 1, OCW_SUM_RANGE = 2, OCW_SUM_DAILY = 3, OCW_SUM_TODAY = 4 };
-typedef struct { uint32_t req_id; uint64_t channel_id; uint8_t scope; uint64_t start_ms; uint64_t end_ms; } ocw_summarize;
+ * the reader's, by their time zone. OCW_SUM_THREAD: the thread `thread_root`
+ * starts, its root and every reply (protocol 68). req_id is echoed on the answer. */
+enum { OCW_SUM_UNREAD = 0, OCW_SUM_WEEK = 1, OCW_SUM_RANGE = 2, OCW_SUM_DAILY = 3, OCW_SUM_TODAY = 4,
+       OCW_SUM_THREAD = 5 };
+typedef struct { uint32_t req_id; uint64_t channel_id; uint8_t scope; uint64_t start_ms; uint64_t end_ms;
+                 uint64_t thread_root; } ocw_summarize;
 /* SUMMARY: status OCW_SUM_OK with the span summarized and the summary as JSON
  * (SUMMARIES.md §3) in body; otherwise body is a sentence saying why. */
 enum { OCW_SUM_OK = 0, OCW_SUM_UNAVAILABLE = 1, OCW_SUM_FORBIDDEN = 2, OCW_SUM_FAILED = 3, OCW_SUM_CANCELLED = 4 };

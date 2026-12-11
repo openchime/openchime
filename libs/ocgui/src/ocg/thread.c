@@ -20,6 +20,8 @@ static uint64_t g_later_chan;
 static ocg_rectf     g_thr_date_btn;
 static ocg_rectf     g_thr_call_btn;   /* start a call from this thread (REQ-304) */
 
+static ocg_rectf     g_thr_sum_btn;    /* Summarize thread (REQ-310), where summaries are offered */
+
 static ocg_remhits g_remhits[64];
 
 static int       g_n_remhits;
@@ -680,6 +682,18 @@ void ocg_thread_draw_thread(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                     hot ? OCG_COL_TEXT : OCG_COL_MUTED);
     }
     const oca_channel *pc = oca_model_channel((oca_model *)m, m->thread_channel);
+    /* Summarize this thread (REQ-310): beside the call, only where the
+     * daemon summarizes and the conversation is not encrypted. */
+    if (oca_model_summarize_available(m) && pc && !pc->e2e && m->n_thread_msgs) {
+        g_thr_sum_btn = ocg_draw_rf(g_thr_call_btn.left - 28, reg.top + 5, g_thr_call_btn.left - 4, reg.top + 29);
+        int hot = ocg_draw_in_rect(g_thr_sum_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+        if (hot) ocg_draw_fill_round(rt, g_thr_sum_btn, OCG_R_CONTROL, OCG_COL_HOVER);
+        float ic = OCG_UIS(16.0f), cx = (g_thr_sum_btn.left + g_thr_sum_btn.right) / 2,
+              cy = (g_thr_sum_btn.top + g_thr_sum_btn.bottom) / 2;
+        ocg_draw_lucide(rt, OCP_ICON_SPARKLES, ocg_draw_rf(cx - ic / 2, cy - ic / 2, cx + ic / 2, cy + ic / 2),
+                        hot ? OCG_COL_TEXT : OCG_COL_MUTED);
+        ocg_draw_control("thread.summarize", "Summarize thread", g_thr_sum_btn);
+    } else g_thr_sum_btn = ocg_draw_rf(0, 0, 0, 0);
     const oca_msg *parent = ocg_ui_find_msg(pc, m->thread_parent);
     float top = body.top + 6;
     if (parent) {
@@ -724,6 +738,7 @@ const ocg_rectf *ocg_thread_dtab_hit(void) { return g_dtab_hit; }
 ocg_rectf ocg_thread_dnew_btn(void) { return g_dnew_btn; }
 uint64_t ocg_thread_later_chan(void) { return g_later_chan; }
 void     ocg_thread_later_chan_set(uint64_t cid) { g_later_chan = cid; }
+ocg_rectf ocg_thread_thr_sum_btn(void) { return g_thr_sum_btn; }
 ocg_rectf ocg_thread_thr_date_btn(void) { return g_thr_date_btn; }
 ocg_rectf ocg_thread_thr_call_btn(void) { return g_thr_call_btn; }
 const ocg_remhits *ocg_thread_remhits(void) { return g_remhits; }

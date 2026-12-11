@@ -919,6 +919,7 @@ static int summary_send(oca_client *c) {
     cmd->channel_id = m->summary_channel;
     cmd->req_id = m->summary_req;
     cmd->scope = m->summary_scope;
+    cmd->message_id = m->summary_scope == OCW_SUM_THREAD ? m->summary_root : 0;   /* the thread */
     cmd->start_ms = m->summary_scope == OCW_SUM_RANGE ? m->summary_start : 0;
     cmd->end_ms = m->summary_scope == OCW_SUM_RANGE ? m->summary_end : 0;
     oca_queue_push(&c->cmds, cmd);
@@ -943,7 +944,19 @@ uint32_t oca_client_summary_retry(oca_client *c) {
     if (!m->summary_open || m->summary_loading || m->summary_status == OCW_SUM_OK ||
         m->summary_status == OCW_SUM_FORBIDDEN)
         return 0;
+    if (m->summary_scope == OCW_SUM_THREAD) return oca_client_summarize_thread(c, m->summary_channel, m->summary_root);
     return oca_client_summarize(c, m->summary_channel, m->summary_scope, m->summary_start, m->summary_end);
+}
+
+uint32_t oca_client_summarize_thread(oca_client *c, uint64_t channel_id, uint64_t root) {
+    if (!c || !channel_id || !root) return 0;
+    summary_leave(c, OCA_CMD_SUMMARY_DETACH);
+    if (++c->next_req == 0) c->next_req = 1;
+    uint32_t req = c->next_req;
+    oca_model_summary_begin(&c->model, channel_id, OCW_SUM_THREAD, 0, 0, req);
+    c->model.summary_root = root;
+    if (summary_send(c) != 0) { oca_model_close_summary(&c->model); return 0; }
+    return req;
 }
 
 /* The open summary's request, told to the daemon by `type` (DETACH or

@@ -54,7 +54,7 @@ static uint32_t g_req = 500;
 static int sum_send(person *p, uint16_t type, uint32_t req, uint64_t ch, uint8_t scope, uint64_t a, uint64_t b) {
     uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_result er;
-    if (type == OCW_MSG_SUMMARIZE) { ocw_summarize m = { req, ch, scope, a, b }; er = ocw_encode_summarize(&w, p->w.version, &m); }
+    if (type == OCW_MSG_SUMMARIZE) { ocw_summarize m = { req, ch, scope, a, b, 0 }; er = ocw_encode_summarize(&w, p->w.version, &m); }
     else { ocw_summary_req m = { req }; er = ocw_encode_summary_req(&w, p->w.version, type, &m); }
     return er == OCW_OK ? ui_wire_send(&p->w, buf, w.len) : -1;
 }
@@ -551,6 +551,37 @@ static int summarize_menu(ui_client *c, const char *item) {
     return ui_click_id(c, id);
 }
 
+/* thread_app:
+ * - A thread pane offers Summarize thread where summaries are on; the summary opens in the summary pane, titled as the thread's. (Desktop)
+ */
+static void test_thread_app(void) {
+    room r;
+    stub_summary *st;
+    CHECK(sum_room(&r, &st, NULL) == 0);
+    if (!r.f.d) { stub_summary_stop(st); return; }
+    CHECK(chan_post(&r.carol, 1, "Shall we launch on Friday?") == 0);
+    uint64_t root = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE channel_id=1 AND parent_id IS NULL");
+    CHECK(chan_reply(&r.bob, 1, root, 0, "Friday works for me.") == 0);
+    ui_client *c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64];
+        CHECK(open_conv(c, 1) == 0);
+        snprintf(id, sizeof id, "message.%llu.thread", (unsigned long long)root);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 50); }
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "thread.summarize", NULL, 0));
+        CHECK(ui_click_id(c, "thread.summarize") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 60 && !ui_shows(c, "Summary of a thread in #general"); k++) step_c(&r, c, 100);
+        CHECK_SCREEN(c, ui_shows(c, "Summary of a thread in #general"));
+        CHECK(ui_check(c, "summaries", "thread_summary", &UI_DEFAULT) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_nodes WHERE kind=3 AND root_id IS NOT NULL") >= 1);
+    }
+    if (c) CHECK(ui_check(c, "summaries", "thread_app_end", &UI_DEFAULT) == 0);
+    room_close(&r);
+    stub_summary_stop(st);
+}
+
 /* summary_app:
  * - The header's Summarize button opens a menu of spans. (Desktop)
  * - The Summarize menu offers unread, today, daily, past week and a custom range. (Desktop)
@@ -776,5 +807,6 @@ int run_summaries_tests(void) {
     FLOW(summary_app);
     FLOW(range_app);
     FLOW(notify_app);
+    FLOW(thread_app);
     return failures;
 }

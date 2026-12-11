@@ -75,7 +75,7 @@ ocd_dbres *ocd_dbw_process_summary_queue(sqlite3 *db, const ocd_job *j) {
     if (sqlite3_prepare_v2(db,
             "UPDATE summary_requests SET conn_id=?1, req_id=?2 WHERE id=(SELECT id FROM summary_requests "
             "WHERE user_id=?3 AND channel_id=?4 AND scope=?5 AND tz_offset_min=?6 AND start_ms=?7 "
-            "AND (scope<>?9 OR end_ms=?8) ORDER BY id LIMIT 1);", -1, &st, NULL) == SQLITE_OK) {
+            "AND (scope<>?9 OR end_ms=?8) AND root_id=?10 ORDER BY id LIMIT 1);", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
         sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
@@ -85,13 +85,14 @@ ocd_dbres *ocd_dbw_process_summary_queue(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 7, (sqlite3_int64)j->sum_start);
         sqlite3_bind_int64(st, 8, (sqlite3_int64)j->sum_end);
         sqlite3_bind_int(st, 9, OCW_SUM_RANGE);
+        sqlite3_bind_int64(st, 10, (sqlite3_int64)j->sum_root);
         if (sqlite3_step(st) == SQLITE_DONE) joined = sqlite3_changes(db) == 1;
     }
     sqlite3_finalize(st);
     st = NULL;
     if (!joined && sqlite3_prepare_v2(db,
             "INSERT INTO summary_requests (conn_id, req_id, user_id, channel_id, scope, start_ms, end_ms, "
-            "tz_offset_min, created_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9);", -1, &st, NULL) == SQLITE_OK) {
+            "tz_offset_min, created_at_ms, root_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10);", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
         sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
@@ -101,6 +102,7 @@ ocd_dbres *ocd_dbw_process_summary_queue(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 7, (sqlite3_int64)j->sum_end);
         sqlite3_bind_int(st, 8, j->sum_tz);
         sqlite3_bind_int64(st, 9, (sqlite3_int64)dbw_now_ms());
+        sqlite3_bind_int64(st, 10, (sqlite3_int64)j->sum_root);
         sqlite3_step(st);
     }
     sqlite3_finalize(st);
@@ -399,6 +401,48 @@ ocd_dbres *ocd_dbw_process_summary_lookup(sqlite3 *rdb, const ocd_job *j) {
     sqlite3_finalize(st);
     const int64_t day = 86400000;
     int64_t today = ocd_sum_day_start(now, tz), start = 0, end = 0;
+    if (j->sum_scope == OCW_SUM_THREAD) {
+        /* A thread: from its root to its newest reply, which a new reply moves,
+         * so a stored summary of it is out of date the moment one comes. */
+        int64_t root_at = 0, last = 0, replies = 0;
+        if (sqlite3_prepare_v2(rdb,
+                "SELECT r.created_at_ms, (SELECT COUNT(*) FROM messages x WHERE x.parent_id=r.id AND x.deleted_at_ms IS NULL), "
+                "(SELECT MAX(x.created_at_ms) FROM messages x WHERE x.parent_id=r.id AND x.deleted_at_ms IS NULL) "
+                "FROM messages r WHERE r.id=?1 AND r.channel_id=?2 AND r.parent_id IS NULL AND r.deleted_at_ms IS NULL "
+                "AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=r.id);",
+                -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->sum_root);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                root_at = sqlite3_column_int64(st, 0);
+                replies = sqlite3_column_int64(st, 1);
+                last = sqlite3_column_int64(st, 2);
+            }
+        }
+        sqlite3_finalize(st);
+        if (!root_at || !replies) return sum_answer(j->conn_id, j->sum_req, OCW_SUM_FAILED, j->channel_id);
+        start = root_at; end = last + 1;
+        int64_t id = 0;
+        char *body = NULL, version[160] = "";
+        int found = ocd_sum_find_thread(rdb, (int64_t)j->channel_id, (int64_t)j->sum_root, start, end,
+                                        j->sum_version ? j->sum_version : "", 1, &id, &body, version, sizeof version);
+        if (found && !ocd_sum_body_readable(body)) { free(body); body = NULL; found = 0; }
+        ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_OK, j->channel_id);
+        if (r) {
+            r->sum_start = start; r->sum_end = end; r->sum_tz = 0; r->sum_root = j->sum_root;
+            if (found) {
+                r->sum_id = (uint64_t)id;
+                ocd_sum_people_root((int64_t)j->sum_root);
+                r->sum_body = ocd_sum_client_body(rdb, body, (int64_t)j->channel_id, start, end);
+                ocd_sum_people_root(0);
+                r->sum_version = strdup(version);
+                if (!r->sum_body) r->sum_status = OCW_SUM_FAILED;
+            } else { r->type = OCD_RES_SUMMARY_NEED; r->sum_scope = j->sum_scope; }
+        }
+        free(body);
+        return r;
+    }
     switch (j->sum_scope) {
     case OCW_SUM_WEEK:
         start = today - 6 * day; end = today + day;

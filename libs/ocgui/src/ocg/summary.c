@@ -397,7 +397,7 @@ void ocg_summary_draw_summary_pane(ocg_gfx *rt, const oca_model *m, ocg_rectf re
          * that was not made says why, and, unless it was refused, offers to
          * ask again. */
         char line[200];
-        snprintf(line, sizeof line, "Summary of %s", where);
+        snprintf(line, sizeof line, m->summary_scope == OCW_SUM_THREAD ? "Summary of a thread in %s" : "Summary of %s", where);
         float h = ocg_draw_text_height(line, ocg_draw_title(), w);
         ocg_draw_text(rt, line, ocg_draw_title(), ocg_draw_rf(x, y, x + w, y + h), OCG_COL_TEXT);
         y += h + 2;
@@ -433,7 +433,7 @@ void ocg_summary_draw_summary_pane(ocg_gfx *rt, const oca_model *m, ocg_rectf re
         }
     } else {
         char line[200];
-        snprintf(line, sizeof line, "Summary of %s", where);
+        snprintf(line, sizeof line, m->summary_scope == OCW_SUM_THREAD ? "Summary of a thread in %s" : "Summary of %s", where);
         float h = ocg_draw_text_height(line, ocg_draw_title(), w);
         ocg_draw_text(rt, line, ocg_draw_title(), ocg_draw_rf(x, y, x + w, y + h), OCG_COL_TEXT);
         y += h + 2;
@@ -695,6 +695,17 @@ void ocg_summary_hit_run(ocg_window *hwnd, int i) {
         ocg_history_jump_deadline_set(ocg_ui_now_ms() + 1500);
     }
     ocg_ui_invalidate();
+}
+
+/* A thread's summary (REQ-310), shown in the summary pane as the others are. */
+void ocg_summary_thread_start(ocg_window *hwnd, uint64_t cid, uint64_t root) {
+    const oca_model *m = ocg_ui_model();
+    if (!ocg_ui_client() || !m || !cid || !root || !oca_model_summarize_available(m)) return;
+    if (oca_client_summarize_thread(ocg_ui_client(), cid, root)) {
+        g_sum_scroll = 0;
+        ocg_ui_rp_push(OCG_RP_SUMMARY);
+        ocg_composer_layout_composer(hwnd);
+    }
 }
 
 void ocg_summary_summarize_start(ocg_window *hwnd, uint64_t cid, uint8_t scope, uint64_t rs, uint64_t re) {

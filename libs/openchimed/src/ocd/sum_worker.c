@@ -29,6 +29,7 @@ typedef struct req {
     int         tz;
     int64_t     row;              /* summary_requests.id, 0 for idle work */
     volatile int64_t *cancel;     /* the row its asker cancelled (ocd_sum_worker_cancel) */
+    int64_t     root;             /* a thread's summary (OCW_SUM_THREAD): its root; 0 a span */
 } req;
 
 /* One build: the connection, the engine, the gate and the nodes made so far. */
@@ -54,6 +55,7 @@ typedef struct {
     int      reasks;              /* answers that ran away (hit their rail) and were asked once more */
     int64_t       row;            /* the request's row, 0 for idle work */
     volatile int64_t *cancel;     /* stops it when it holds `row` */
+    int64_t       root;           /* a thread's summary: that thread alone */
 } build;
 
 /* A summary: a stored node, or one made in this build. */
@@ -720,13 +722,14 @@ static int build_chunk(build *b, const ocd_sum_window *w, const ocd_sum_chunk *c
  * starts at the quiet gap before `start`, so it makes the same chunks every cut
  * there makes. */
 static int load_cut(build *b, int64_t start, int64_t end, ocd_sum_window *w, ocd_sum_cut *cut) {
-    int64_t from = ocd_sum_anchor(b->db, b->channel, start, b->cfg->gap_ms);
-    if (ocd_sum_load_window(b->db, b->channel, from, end, w) != 0) {
+    int64_t from = b->root ? 0 : ocd_sum_anchor(b->db, b->channel, start, b->cfg->gap_ms);
+    if ((b->root ? ocd_sum_load_thread(b->db, b->channel, b->root, w)
+                 : ocd_sum_load_window(b->db, b->channel, from, end, w)) != 0) {
         snprintf(b->err, sizeof b->err, "reading the channel failed");
         return -1;
     }
-    if (!strcmp(w->channel, "direct message")) snprintf(b->where, sizeof b->where, "a direct message");
-    else snprintf(b->where, sizeof b->where, "#%s", w->channel);
+    if (!strcmp(w->channel, "direct message")) snprintf(b->where, sizeof b->where, b->root ? "a thread in a direct message" : "a direct message");
+    else snprintf(b->where, sizeof b->where, b->root ? "a thread in #%s" : "#%s", w->channel);
     if (ocd_sum_cut_build(w->msgs, w->n, b->cfg->threshold, b->cfg->gap_ms, cut) != 0) {
         ocd_sum_window_free(w);
         snprintf(b->err, sizeof b->err, "out of memory");
@@ -788,7 +791,8 @@ static int build_period(build *b, int64_t start, int64_t end, int tz, ref *out) 
     memset(out, 0, sizeof *out);
     char *body = NULL;
     int64_t id;
-    if (ocd_sum_find_period(b->db, b->channel, start, end, tz, b->version, 0, &id, &body, NULL, 0)) {
+    if (b->root ? ocd_sum_find_thread(b->db, b->channel, b->root, start, end, b->version, 0, &id, &body, NULL, 0)
+                : ocd_sum_find_period(b->db, b->channel, start, end, tz, b->version, 0, &id, &body, NULL, 0)) {
         out->id = id; out->body = body; out->start_ms = start; out->end_ms = end;
         return 0;
     }
@@ -800,6 +804,7 @@ static int build_period(build *b, int64_t start, int64_t end, int tz, ref *out) 
     ocd_sum_new pp;
     memset(&pp, 0, sizeof pp);
     pp.kind = OCD_SUM_KIND_PERIOD;
+    pp.root_id = b->root;      /* a thread's own: never a span's answer */
     pp.start_ms = start;
     pp.end_ms = end;
     pp.tz_offset_min = tz;
@@ -860,7 +865,7 @@ static int build_period(build *b, int64_t start, int64_t end, int tz, ref *out) 
         /* Its span and zone too: two spans over the same messages are two
          * periods. */
         uint64_t h = fnv(FNV_START, pp.ikey, strlen(pp.ikey));
-        int64_t span[3] = { start, end, tz };
+        int64_t span[4] = { start, end, tz, b->root };
         h = fnv(h, span, sizeof span);
         snprintf(pp.ikey, sizeof pp.ikey, "p:%016llx:%d", (unsigned long long)h, n_in);
         pp.tokens_in = tok;
@@ -952,6 +957,7 @@ static int run_build(const ocd_sum_worker_cfg *cfg, sqlite3 *db, const char *ver
         build b;
         build_init(&b, cfg, db, version, engine, gate, stopping, yield, r->channel);
         b.row = r->row;
+        b.root = r->root;
         b.cancel = r->cancel;
         ref top;
         ocd_sum_answer a;
@@ -983,7 +989,9 @@ static int run_build(const ocd_sum_worker_cfg *cfg, sqlite3 *db, const char *ver
             build_done(&b);
             return -1;
         }
+        ocd_sum_people_root(r->root);   /* a thread's posters, not the channel's */
         char *client = ocd_sum_client_body(db, top.body, r->channel, r->start_ms, r->end_ms);
+        ocd_sum_people_root(0);
         a.ok = client != NULL;
         a.body = client;
         a.err = client ? NULL : "out of memory";
@@ -1054,7 +1062,7 @@ int ocd_sum_build_keep(const ocd_sum_worker_cfg *cfg, void **engine, int64_t cha
     char version[160];
     ocd_sum_version(cfg->engine, cfg->threshold, cfg->gap_ms, version, sizeof version);
     volatile int stopping = 0;
-    req r = { 0, 0, channel, start_ms, end_ms, tz_offset_min, 0, NULL };
+    req r = { 0, 0, channel, start_ms, end_ms, tz_offset_min, 0, NULL, 0 };
     int rc = run_build(cfg, db, version, engine, NULL, &stopping, NULL, &r, err, errcap);
     sqlite3_close(db);
     return rc;
@@ -1184,7 +1192,7 @@ static int next_request(ocd_sum_worker *w, req *out) {
     sqlite3_stmt *st = NULL;
     int got = 0;
     if (sqlite3_prepare_v2(w->db,
-            "SELECT id, conn_id, req_id, channel_id, start_ms, end_ms, tz_offset_min FROM summary_requests "
+            "SELECT id, conn_id, req_id, channel_id, start_ms, end_ms, tz_offset_min, root_id FROM summary_requests "
             "WHERE state='queued' ORDER BY id LIMIT 1;", -1, &st, NULL) == SQLITE_OK &&
         sqlite3_step(st) == SQLITE_ROW) {
         memset(out, 0, sizeof *out);
@@ -1195,6 +1203,7 @@ static int next_request(ocd_sum_worker *w, req *out) {
         out->start_ms = sqlite3_column_int64(st, 4);
         out->end_ms = sqlite3_column_int64(st, 5);
         out->tz = sqlite3_column_int(st, 6);
+        out->root = sqlite3_column_int64(st, 7);
         got = 1;
     }
     sqlite3_finalize(st);
@@ -1238,7 +1247,7 @@ static int idle_step(ocd_sum_worker *w, void **engine) {
             free(body);
             continue;
         }
-        req r = { 0, 0, k->channel, k->start, k->end, k->tz, 0, NULL };
+        req r = { 0, 0, k->channel, k->start, k->end, k->tz, 0, NULL, 0 };
         int rc = run_build(&w->cfg, w->db, v, engine, &w->gate, &w->stopping, &w->pending, &r, err, sizeof err);
         if (rc != 0 && !yielded(w, rc)) {
             if (!w->stopping) fprintf(stderr, "summary: channel %lld, background: %s\n", (long long)k->channel, err);
@@ -1258,7 +1267,7 @@ static int idle_step(ocd_sum_worker *w, void **engine) {
         sqlite3_bind_text(st, 1, v, -1, SQLITE_STATIC);
         if (sqlite3_step(st) == SQLITE_ROW) {
             req r = { 0, 0, sqlite3_column_int64(st, 0), sqlite3_column_int64(st, 1), sqlite3_column_int64(st, 2),
-                      sqlite3_column_int(st, 3), 0, NULL };
+                      sqlite3_column_int(st, 3), 0, NULL, 0 };
             sqlite3_finalize(st);
             st = NULL;
             int rc = run_build(&w->cfg, w->db, v, engine, &w->gate, &w->stopping, &w->pending, &r, err, sizeof err);
@@ -1327,7 +1336,7 @@ static int step(ocd_sum_worker *w, uint64_t now_ms) {
     }
     if (r) {
         /* Someone is waiting: build now (the gate still pauses it). */
-        remember_period(w, r);
+        if (!r->root) remember_period(w, r);   /* a thread is not a span to keep fresh */
         r->cancel = &w->cancel_row;
         uint64_t t0 = mono_ms();
         fprintf(stderr, "summary: request %lld started: channel %lld, %lld..%lld\n", (long long)r->row,

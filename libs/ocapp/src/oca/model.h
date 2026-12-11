@@ -663,6 +663,7 @@ typedef struct {
     uint64_t  summary_notice;    /* opened from this notice (SUMMARY_OPEN), 0 when asked */
     uint64_t  summary_channel;
     uint64_t  summary_start, summary_end;   /* the span: asked for, then as covered */
+    uint64_t  summary_root;      /* OCW_SUM_THREAD: the thread's root */
     char     *summary_error;
     oca_summary_view summary;
     /* Summaries made while their asker was not watching, not yet opened or

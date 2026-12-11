@@ -981,6 +981,7 @@ typedef struct ocd_job {
     uint32_t       sum_req;
     uint8_t        sum_scope;
     uint64_t       sum_start, sum_end;
+    uint64_t       sum_root;       /* OCW_SUM_THREAD: the thread's root */
     int            sum_tz;
     int64_t        sum_row;
     uint64_t       sum_notice;
@@ -2092,6 +2093,7 @@ typedef struct ocd_dbres {
     uint8_t                 sum_status;
     uint64_t                sum_id;
     int64_t                 sum_start, sum_end;
+    uint64_t                sum_root;   /* OCW_SUM_THREAD: the thread's root */
     int                     sum_tz;
     char                   *sum_body, *sum_version;
     /* Every request waiting on a summary, and how many are ahead of it (0: it

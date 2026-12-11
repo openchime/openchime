@@ -4816,7 +4816,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
         }
         if (c->type == OCA_CMD_SUMMARIZE) {
             uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_summarize sm = { c->req_id, c->channel_id, c->scope, c->start_ms, c->end_ms };
+            ocw_summarize sm = { c->req_id, c->channel_id, c->scope, c->start_ms, c->end_ms, c->scope == OCW_SUM_THREAD ? c->message_id : 0 };
             if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &sm) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }

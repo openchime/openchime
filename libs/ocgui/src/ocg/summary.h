@@ -85,6 +85,7 @@ void ocg_summary_draw_summary_float(ocg_gfx *rt, const oca_model *m, float W, fl
 void ocg_summary_hit_run(ocg_window *hwnd, int i);
 /* Ask for a summary of `cid` over `scope` (REQ-310), and open the pane beside
  * the conversation so its citations can be gone to. */
+void ocg_summary_thread_start(ocg_window *hwnd, uint64_t cid, uint64_t root);
 void ocg_summary_summarize_start(ocg_window *hwnd, uint64_t cid, uint8_t scope, uint64_t rs, uint64_t re);
 /* Open a summary notice (REQ-310): in its conversation, the summary as it was
  * made, in the pane beside it. */

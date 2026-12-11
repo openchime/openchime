@@ -2216,6 +2216,11 @@ static const char MIGRATION_0102[] =
     "CREATE INDEX reminders_due ON reminders(next_at_ms);"
     "CREATE INDEX reminders_creator ON reminders(creator_id);";
 
+static const char MIGRATION_0103[] =
+    /* A summary of a thread (REQ-310): the request names the thread's root, 0
+     * for a span of the conversation. */
+    "ALTER TABLE summary_requests ADD COLUMN root_id INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2319,6 +2324,7 @@ const ocd_migration ocd_migrations[] = {
     { 100, MIGRATION_0100 },
     { 101, MIGRATION_0101 },
     { 102, MIGRATION_0102 },
+    { 103, MIGRATION_0103 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

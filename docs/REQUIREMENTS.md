@@ -1584,6 +1584,9 @@ where one exists.
   read, from a Summarize button in its header, over one of five spans: what they
   have not read, today, since yesterday, the last seven days, and a range of days
   they pick on a calendar. Days have been the reader's own, by their time zone.
+  A **thread** has been summarizable on its own, too, from its pane: its root
+  and every reply, and nothing else of the conversation; a new reply makes
+  its summary again.
   Any span with a message in it has been summarized, however short. A summary
   has kept to one standard whatever it covers, sized to the span: about a word
   to every ten of the span's, between 100 and 600, and never longer than the

@@ -37,6 +37,7 @@ void     ocg_thread_later_chan_set(uint64_t cid);
 /* The thread pane's "Jump to date" button, as drawn. */
 ocg_rectf ocg_thread_thr_date_btn(void);
 ocg_rectf ocg_thread_thr_call_btn(void);   /* start a call from this thread (REQ-304) */
+ocg_rectf ocg_thread_thr_sum_btn(void);   /* Summarize thread, or empty */
 const ocg_remhits *ocg_thread_remhits(void);       /* ocg_thread_n_remhits() of them */
 int ocg_thread_n_remhits(void);
 int  ocg_thread_threads_unread(void);

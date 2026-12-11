@@ -3976,6 +3976,9 @@ Each behaviour is marked with where it applies:
 - The summary pane scrolls; hovering shows message counts, posters and "More detail". *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the golden summary_app_end.
 - Hovering a citation shows its author, channel or thread, up to four lines and when. *(Desktop)* — not asserted: The pane over a two-line summary has none of the longer parts or a hover the harness can hold; its topic toggle, citation and footer are asserted in summaries/summary_app, its frame the golden summary_app_end.
 - A summary pane closes when you leave its conversation. *(Desktop)* — `summaries/summary_app`
+- A thread pane offers Summarize thread where summaries are on; the summary opens in the summary pane, titled as the thread's. *(Desktop)* — `summaries/thread_app`
+- A thread is summarized from its root and replies alone, from the store until a new reply comes. *(Server)* — `netloop` `test_summaries`
+- The summarize menu offers "This thread" while a thread is open. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Summaries show dates, counts, overview, topics and details with citations. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Selecting a detail shows each cited message under it. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Summaries list "Needs attention", "More topics" and "AI-generated summarization may be inaccurate." *(Terminal)* — not tested: the terminal client is not in the nightly yet
