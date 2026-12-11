@@ -2246,6 +2246,7 @@ Each behaviour is marked with where it applies:
 - Mark all read moves every conversation to its newest message. *(All clients)* — `unread/mark_all_read`
 - Mark all read clears at once, in one request. *(All clients)* — `unread/mark_all_read`
 - Mark all read says "Marked N conversations read." or "Nothing unread." *(All clients)* — `unread/badges_app`
+- Mark all read can ask first: "Mark N conversations as read?" *(Desktop)* — `unread/badges_app`
 
 ### Read position
 
@@ -2257,6 +2258,7 @@ Each behaviour is marked with where it applies:
 - The first visit to a conversation after a start shows "New" above what arrived while the app was closed. *(Desktop)* — `unread/divider_app`
 - A person can mark a thread's replies read up to a message, or all. *(All clients)* — `unread/thread_read`
 - Opening a conversation marks it read. *(All clients)* — `unread/read_position`, `unread/divider_app`
+- With "Leave what I haven't seen unread", opening a conversation marks read only what has been on screen. *(Desktop)* — `unread/divider_app`
 - The conversation on screen, scrolled to the end in the front window, is marked read; not while editing or previewing. *(Desktop)* — `unread/divider_app`
 
 ### Read receipts

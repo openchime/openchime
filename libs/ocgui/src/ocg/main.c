@@ -2031,8 +2031,9 @@ static int on_tick(ocg_window *hwnd) {
              * counted itself unread under the reader's eyes, and the row went
              * bold with a number while they were in it. */
             if (ocg_msgtext_unread_hold() && ocg_msgtext_unread_hold() != ocg_ui_sel()) ocg_msgtext_unread_hold_set(0);   /* left it */
+            if (ocg_dispatch_win_front(hwnd)) ocg_dispatch_read_tick();   /* what has been on screen, read */
             if (ocg_ui_sel() && ocg_ui_transcript_shell() && ocg_history_scroll() == 0 && !ocg_composer_edit_msg() && !ocg_draw_preview() &&
-                ocg_msgtext_unread_hold() != ocg_ui_sel() && ocg_dispatch_win_front(hwnd)) {
+                ocg_msgtext_unread_hold() != ocg_ui_sel() && !ocg_dispatch_read_holding(ocg_ui_sel()) && ocg_dispatch_win_front(hwnd)) {
                 const oca_model *vm = ocg_ui_model();
                 const oca_channel *vc = vm && vm->authed ? oca_model_channel((oca_model *)vm, ocg_ui_sel()) : NULL;
                 if (vc && vc->unread > 0 && vc->high_water > vc->read_marker)
@@ -2747,6 +2748,7 @@ static int on_tick(ocg_window *hwnd) {
             if (g_prefs_pending && m->settings_synced && !oca_model_setting(m, OCG_PREFS_SETTING_KEY)) {
                 ocg_prefs_load_audio_prefs(m);   /* their own settings, kept without the rest */
                 ocg_prefs_load_sidebar(m);       /* its own setting, kept without the rest */
+                ocg_prefs_load_read(m);          /* their own settings, kept without the rest */
                 g_prefs_pending = 0;
                 ocg_prefs_read_set(1);
                 if (ocg_prefs_save_held()) { ocg_prefs_save_held_set(0); ocg_prefs_save(); }

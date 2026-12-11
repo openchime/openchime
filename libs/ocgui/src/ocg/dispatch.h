@@ -130,6 +130,11 @@ void ocg_dispatch_main_close_overlays(void);
  * question asked before every delete (feedback.h). */
 void ocg_dispatch_draft_delete_ask(ocg_window *hwnd, uint64_t cid, uint64_t root);
 void ocg_dispatch_main_select_channel(uint64_t cid);
+/* "Leave what I haven't seen unread": each tick, opening at the first unread
+ * and moving the read position to what has been on screen; and whether `cid`
+ * is still being taken there, when nothing is to be marked read at its end. */
+void ocg_dispatch_read_tick(void);
+int  ocg_dispatch_read_holding(uint64_t cid);
 void ocg_dispatch_main_call_forget(oca_client *c);
 /* Ask `uid` for an encrypted DM (New message, with its box ticked), and send
  * `text` into it once it is open. */

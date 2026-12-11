@@ -490,6 +490,14 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* The read position from what has been on screen: forward only. */
+static void test_read_upto(void) {
+    const uint64_t on[] = { 41, 43, 42 };
+    CHECK(oca_read_upto(on, 3, 40) == 43);      /* the newest seen */
+    CHECK(oca_read_upto(on, 3, 50) == 50);      /* never back */
+    CHECK(oca_read_upto(NULL, 0, 7) == 7);      /* nothing on screen: as it was */
+}
+
 /* Smart punctuation as typed: the replacement for what is typed at the caret. */
 static void test_smart_punct(void) {
     char out[16]; size_t st = 99;
@@ -9587,6 +9595,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_read_upto();
     test_sidebar_options();
     test_smart_punct();
     test_channel_prefixes();

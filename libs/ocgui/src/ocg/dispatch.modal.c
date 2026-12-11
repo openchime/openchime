@@ -78,6 +78,13 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
                               ocg_sidebar_await_webhook_set(1); break;
     case OCG_CONF_INVITE_REVOKE:  oca_client_revoke_invite(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_DEACTIVATE_SELF: oca_client_deactivate_self(ocg_ui_client()); break;
+    case OCG_CONF_MARK_ALL: {     /* asked, and answered: as Mark all read does at once */
+        int n = (int)ocg_modal_confirm_id();
+        oca_client_mark_all_read(ocg_ui_client());
+        char msg[64];
+        snprintf(msg, sizeof msg, "Marked %d conversation%s read.", n, n == 1 ? "" : "s");
+        ocg_feedback_confirm(msg);
+        break; }
     case OCG_CONF_EMOJI_DELETE:   oca_client_delete_emoji(ocg_ui_client(), ocg_admin_confirm_emoji()); break;
     case OCG_CONF_MESSAGE_MOVE:   ocg_palette_move_send(ocg_modal_confirm_id(), ocg_palette_move_to()); break;
     case OCG_CONF_SNIPPET_PASTE: {         /* REQ-226: the paste, as a snippet */

@@ -404,6 +404,51 @@ void ocg_dispatch_draft_delete_ask(ocg_window *hwnd, uint64_t cid, uint64_t root
     ocg_dispatch_draft_delete(cid, root);
 }
 
+/* "Leave what I haven't seen unread" (Preferences > Messages): the
+ * conversation opened, where its unread began, whether it has been taken
+ * there yet, and the read position last sent. */
+static uint64_t g_rm_cid, g_rm_from, g_rm_sent;
+static int      g_rm_jumped;
+
+int ocg_dispatch_read_holding(uint64_t cid) { return g_rm_cid && g_rm_cid == cid; }
+
+void ocg_dispatch_read_tick(void) {
+    const oca_model *m = ocg_ui_model();
+    if (!m || !ocg_prefs_read_mode() || !ocg_ui_client()) return;
+    uint64_t sel = ocg_ui_sel();
+    const oca_channel *c = sel ? oca_model_channel((oca_model *)m, sel) : NULL;
+    if (!c) return;
+    if (g_rm_cid && g_rm_cid != sel) g_rm_cid = 0;            /* left it */
+    if (g_rm_cid == sel) {
+        if (!g_rm_jumped) {
+            /* To the first unread, once its history is here. */
+            uint64_t first = 0;
+            for (size_t i = 0; i < c->n_msgs && !first; i++)
+                if (c->msgs[i].message_id > g_rm_from && !c->msgs[i].parent_id) first = c->msgs[i].message_id;
+            if (!first) return;
+            ocg_history_jump_mid_set(first);
+            ocg_history_jump_deadline_set(ocg_ui_now_ms() + 1500);
+            ocg_history_hist_jump(sel, first);
+            g_rm_jumped = 1;
+            return;
+        }
+        if (ocg_history_jump_mid()) return;                   /* still on its way */
+        g_rm_cid = 0;                                         /* there: from now, what is seen is read */
+    }
+    if (!ocg_ui_transcript_shell() || ocg_composer_edit_msg() || ocg_draw_preview()) return;
+    /* The messages wholly on screen, and the read position to the newest of them. */
+    uint64_t on[OCG_HISTORY_MSGROWS_MAX];
+    size_t n = 0;
+    ocg_rectf reg = ocg_history_msglist_reg();
+    for (int i = 0; i < ocg_history_n_msgrows() && n < OCG_HISTORY_MSGROWS_MAX; i++) {
+        const ocg_msgrow *r = &ocg_history_msgrows()[i];
+        if (r->mid && r->top >= reg.top - 0.5f && r->bot <= reg.bottom + 0.5f) on[n++] = r->mid;
+    }
+    uint64_t base = c->read_marker > g_rm_sent ? c->read_marker : g_rm_sent;
+    uint64_t upto = oca_read_upto(on, n, base);
+    if (upto > base) { oca_client_set_read_cursor(ocg_ui_client(), sel, upto); g_rm_sent = upto; }
+}
+
 void ocg_dispatch_main_select_channel(uint64_t cid) {
     if (!ocg_ui_client() || !cid) return;
     ocg_crash_crumb("select_channel %llu", (unsigned long long)cid);
@@ -441,7 +486,14 @@ void ocg_dispatch_main_select_channel(uint64_t cid) {
         if (ocg_ui_n_backfilled() < OCG_UI_BACKFILLED_MAX)
             { ocg_ui_backfilled()[ocg_ui_n_backfilled()] = cid; ocg_ui_n_backfilled_set(ocg_ui_n_backfilled() + 1); }
     }
-    oca_client_mark_read(ocg_ui_client(), cid);
+    /* "Leave what I haven't seen unread": nothing marked on the way in; it
+     * opens at the first unread, and what comes on screen is read (the tick). */
+    if (ocg_prefs_read_mode() && sc && sc->unread > 0 && sc->high_water > sc->read_marker) {
+        g_rm_cid = cid; g_rm_from = sc->read_marker; g_rm_jumped = 0; g_rm_sent = sc->read_marker;
+    } else {
+        g_rm_cid = 0;
+        oca_client_mark_read(ocg_ui_client(), cid);
+    }
     oca_client_channel_visited(ocg_ui_client(), cid, ocs_clock_wall_ms());   /* for tidying up */
     /* This channel's own roster (REQ-031). Asked on every switch rather than
      * cached: membership changes from other clients, a client stores nothing
@@ -1025,6 +1077,12 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
             int an = 0, adot = 0;
             oca_model_badge(m, &m->channels[i], &an, &adot);
             if (an || adot) n++;
+        }
+        if (n && ocg_prefs_confirm_all()) {   /* asked first: the answer clears them (OCG_CONF_MARK_ALL) */
+            char q[80];
+            snprintf(q, sizeof q, "Mark %d conversation%s as read?", n, n == 1 ? "" : "s");
+            ocg_modal_confirm_open(hwnd, OCG_CONF_MARK_ALL, (uint64_t)n, "Mark all as read", q, "Mark read");
+            break;
         }
         if (n) oca_client_mark_all_read(ocg_ui_client());
         char msg[64];

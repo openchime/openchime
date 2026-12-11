@@ -66,6 +66,13 @@ static int set_cursor(person *p, uint64_t ch, uint64_t mid) {
     return ocw_encode_set_read_cursor(&w, p->w.version, &sc) == OCW_OK ? answer(p, buf, w.len) : -1;
 }
 
+/* A choice in Preferences > Messages, made and saved: `id` scrolled to first. */
+static int messages_pref(ui_client *c, const char *id) {
+    if (ui_click_id(c, "rail.you") != 0 || ui_click_id(c, "menu.70") != 0 || ui_click_id(c, "prefs.cat.messages") != 0) return -1;
+    for (int k = 0; k < 30 && !ui_tree_has(c, id, NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+    return ui_click_id(c, id) == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
 static long long cursor_of(ui_daemon *d, uint64_t user, uint64_t ch) {
     return qk(d, "SELECT COALESCE((SELECT message_id FROM delivery_cursors WHERE user_id=%llu AND channel_id=%llu),0)", user, ch);
 }
@@ -400,6 +407,7 @@ static const char *conv_name(ui_client *c, uint64_t ch, char *nm, size_t cap) {
  * - Badges count only what is about you; other unread is bold. (Desktop)
  * - Other unread shows as a dot; a muted conversation shows neither. (All clients)
  * - Mark all read says "Marked N conversations read." or "Nothing unread." (All clients)
+ * - Mark all read can ask first: "Mark N conversations as read?" (Desktop)
  * - Before history loads, the server's unread count fills the badge. (All clients)
  * - The Threads badge counts unread replies, rising at once except for muted people. (All clients)
  * - Next and previous unread skip read conversations. (Desktop)
@@ -450,8 +458,16 @@ static void test_badges_app(void) {
         /* Back in #general; more arrives in the two she has read. */
         CHECK(open_conv(c, 1) == 0 && chan_post(&r.bob, plain.channel_id, "more talk") == 0 && chan_post(&r.bob, quiet.channel_id, "@carol again") == 0);
         for (int k = 0; k < 40 && strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet, 1 for you"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        /* Asked first, when she wants it: Cancel leaves them; Mark read clears them. */
+        CHECK(messages_pref(c, "prefs.confirmall.1") == 0);
+        CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Mark 2 conversations as read?", 20) && ui_tree_has(c, "modal.button.cancel", NULL, 0));
+        CHECK(ui_check(c, "unread", "mark_all_asked", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0);
+        CHECK(!strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet, 1 for you"));
         /* Shift+Esc: everything read, said with the count; again: nothing. */
         CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "modal.button.mark read") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Marked 2 conversations read.", 20));
         CHECK(!strcmp(conv_name(c, quiet.channel_id, nm, sizeof nm), "quiet"));
         CHECK(ui_key(c, "Escape", 0, 1) == 0 && ui_sync(c) == 0);
@@ -463,6 +479,7 @@ static void test_badges_app(void) {
 
 /* divider_app:
  * - Opening a conversation marks it read. (All clients)
+ * - With "Leave what I haven't seen unread", opening a conversation marks read only what has been on screen. (Desktop)
  * - Opening a conversation keeps "New" where the read marker was, then marks it read. (Desktop)
  * - A red "New" rule marks the first unread message. (Desktop)
  * - The header's "N new ↑" goes to the first unread message. (Desktop)
@@ -548,6 +565,21 @@ static void test_divider_app(void) {
         for (int k = 0; k < 40 && cursor_of(r.f.d, r.carol.id, S) != (long long)newest_in(r.f.d, S); k++) { ui_sync(c); ui_clock_advance(c, 1); ui_sync(c); }
         CHECK(cursor_of(r.f.d, r.carol.id, S) == (long long)newest_in(r.f.d, S));
         (void)id;
+        /* "Leave what I haven't seen unread": fifty unread in #long; opened,
+         * read only as far as the screen showed; at its end, all of it. */
+        CHECK(messages_pref(c, "prefs.readmode.1") == 0);
+        ocw_channel_info lg;
+        CHECK(ch_create(&r.bob, "long", 1, &lg) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, lg.channel_id, NULL) == 0);
+        for (int k = 0; k < 50; k++) { char t[32]; snprintf(t, sizeof t, "long %d", k); CHECK(chan_post(&r.bob, lg.channel_id, t) == 0); }
+        uint64_t last = newest_in(r.f.d, lg.channel_id);
+        CHECK(ui_sync(c) == 0 && open_conv(c, lg.channel_id) == 0);
+        for (int k = 0; k < 40; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        long long part = cursor_of(r.f.d, r.carol.id, lg.channel_id);
+        CHECK_SCREEN(c, part > 0 && part < (long long)last && ui_shows(c, "long 0"));
+        for (int k = 0; k < 60 && cursor_of(r.f.d, r.carol.id, lg.channel_id) != (long long)last; k++) {
+            ui_wheel(c, 560, 400, -10); ui_sync(c); ui_clock_advance(c, 1); ui_sync(c);
+        }
+        CHECK(cursor_of(r.f.d, r.carol.id, lg.channel_id) == (long long)last);
     }
     if (c) CHECK(ui_check(c, "unread", "divider_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

@@ -2435,14 +2435,18 @@ keeps to its own share of the free space and gives it back under pressure
   between unread conversations by keyboard), so a returning user has found the
   first thing they had not seen without scrolling. This has been derived
   client-side from the per-user read cursor (REQ-090/235); no server change is
-  required.
+  required. A person has been able to choose what opening a conversation does
+  to it: mark it all read, or leave unread what has not yet been on their
+  screen, the read cursor following what they have seen.
 - **REQ-237.** A client has offered **aggregate unread views** — an "all unreads"
   surface showing unread messages across every conversation in one place, and an
   **unreads-only** sidebar mode hiding read conversations — so triaging a backlog
   has not meant opening each channel.
 - **REQ-238.** A user has been able to **mark all as read** — clearing unread
   state across the workspace, or catching up channel-by-channel — advancing every
-  read cursor to the latest message in one action (REQ-090/235).
+  read cursor to the latest message in one action (REQ-090/235). A person who
+  wants a moment's thought has been able to have it ask first, saying how many
+  conversations it will clear.
 - **REQ-389.** A user has been able to **collapse a message** — fold it away to
   one line in the transcript, and expand it again — for themselves alone. What
   they collapsed has stayed collapsed on every device they use, and has been

@@ -2017,6 +2017,11 @@ int oca_audio_pref_check(uint32_t pref, const uint32_t *present, int n, uint32_t
     if (!here) return OCA_APREF_ABSENT;
     return selected == pref ? OCA_APREF_OK : OCA_APREF_NOT_SELECTED;
 }
+uint64_t oca_read_upto(const uint64_t *visible, size_t n, uint64_t current) {
+    uint64_t hi = current;
+    for (size_t i = 0; visible && i < n; i++) if (visible[i] > hi) hi = visible[i];
+    return hi;
+}
 
 void oca_model_mark_read(oca_model *m, uint64_t channel_id) {
     oca_channel *c = oca_model_channel(m, channel_id);

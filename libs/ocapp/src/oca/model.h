@@ -1460,6 +1460,11 @@ void oca_model_mark_read(oca_model *m, uint64_t channel_id);
  * (their hashes) and the one selected: whether to ask (the card a frontend shows). */
 enum { OCA_APREF_NONE = 0, OCA_APREF_OK, OCA_APREF_ABSENT, OCA_APREF_NOT_SELECTED };
 int oca_audio_pref_check(uint32_t pref, const uint32_t *present, int n, uint32_t selected);
+
+/* "Leave what I haven't seen unread": the read position from the message ids
+ * wholly on screen -- the highest of them when it is past `current`, else
+ * `current`. Never back. */
+uint64_t oca_read_upto(const uint64_t *visible, size_t n, uint64_t current);
 /* Minutes from a local time (`now_hour`:`now_min`) to `hh`:`mm`: later today, or
  * tomorrow when that has passed or `force_tomorrow` is set. "Until tomorrow"
  * in the pause and mute menus is (9, 0, force_tomorrow 1): 09:00 the next day.

@@ -23,6 +23,8 @@
 #define SPELL_SETTING_KEY     "spell"
 #define SMART_PUNCT_SETTING_KEY "smart_punct"
 #define SHORT_LINKS_SETTING_KEY "short_links"
+#define READ_MODE_SETTING_KEY "read_mode"
+#define CONFIRM_ALL_SETTING_KEY "confirm_mark_all"
 
 #define local_utc_offset_min() ocs_utc_offset_min()
 
@@ -39,6 +41,11 @@ static ocv_audio_device g_pref_devs[2][4];   /* the rows' choices, as last drawn
 static int      g_pref_ndevs[2];
 /* Messages' Smart punctuation and Show long links shortened. */
 enum { PREF_ROW_SMART_PUNCT = 140, PREF_ROW_SHORT_LINKS };
+/* Messages' "When I open a conversation" and "Ask before marking everything read". */
+enum { PREF_ROW_READ_MODE = 150, PREF_ROW_CONFIRM_ALL };
+
+static int g_pref_read_mode;      /* 1: leave what has not been on screen unread */
+static int g_pref_confirm_all;    /* 1: Mark all read asks first */
 
 enum { PREF_ROW_DELIVER = 90, PREF_ROW_SNDMUTE = 91,
        PREF_ROW_CLOSE = 92, PREF_ROW_MINTRAY = 93, PREF_ROW_STARTUP = 94 };
@@ -81,6 +88,7 @@ typedef struct {
     int  emoticons;
     int  spell;
     int  smart_punct, short_links;
+    int  read_mode, confirm_all;
     int  flash;
     int  toastpos;
     oca_spoken_opts spoken;
@@ -254,6 +262,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_PREF_MIC, "prefmic" }, { PREF_ROW_PREF_SPK, "prefspk" },
     { PREF_ROW_SPELL, "spell" },
     { PREF_ROW_SMART_PUNCT, "smartpunct" }, { PREF_ROW_SHORT_LINKS, "shortlinks" },
+    { PREF_ROW_READ_MODE, "readmode" },  { PREF_ROW_CONFIRM_ALL, "confirmall" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
@@ -289,6 +298,8 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_SPELL:   ocg_composer_pref_spell_set(v ? 1 : 0); break;
     case PREF_ROW_SMART_PUNCT: ocg_composer_pref_smart_punct_set(v ? 1 : 0); break;
     case PREF_ROW_SHORT_LINKS: ocg_msgtext_pref_short_links_set(v ? 1 : 0); ocg_ui_invalidate(); break;
+    case PREF_ROW_READ_MODE: g_pref_read_mode = v ? 1 : 0; break;
+    case PREF_ROW_CONFIRM_ALL: g_pref_confirm_all = v ? 1 : 0; break;
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
     case PREF_ROW_TOASTPOS: g_pref_toastpos = v; break;
     case PREF_ROW_SAY_SENDER: case PREF_ROW_SAY_TIME: case PREF_ROW_SAY_REACTIONS:
@@ -642,6 +653,8 @@ void ocg_prefs_save(void) {
     oca_client_set_setting(ocg_ui_client(), SPELL_SETTING_KEY, ocg_composer_pref_spell() ? "on" : "off");
     oca_client_set_setting(ocg_ui_client(), SMART_PUNCT_SETTING_KEY, ocg_composer_pref_smart_punct() ? "on" : "off");
     oca_client_set_setting(ocg_ui_client(), SHORT_LINKS_SETTING_KEY, ocg_msgtext_pref_short_links() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), READ_MODE_SETTING_KEY, g_pref_read_mode ? "seen" : "all");
+    oca_client_set_setting(ocg_ui_client(), CONFIRM_ALL_SETTING_KEY, g_pref_confirm_all ? "on" : "off");
 }
 
 void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name) {
@@ -679,9 +692,21 @@ void ocg_prefs_load_sidebar(const oca_model *m) {
     if (sw && sw[0]) ocg_ui_sidebar_pts_set((float)atof(sw));
 }
 
+/* How opening marks read, and whether Mark all read asks: each its own
+ * setting, read whether or not the rest are stored. */
+void ocg_prefs_load_read(const oca_model *m) {
+    const char *rm = m ? oca_model_setting(m, READ_MODE_SETTING_KEY) : NULL;
+    const char *ca = m ? oca_model_setting(m, CONFIRM_ALL_SETTING_KEY) : NULL;
+    g_pref_read_mode = rm && !strcmp(rm, "seen");
+    g_pref_confirm_all = ca && !strcmp(ca, "on");
+}
+int  ocg_prefs_read_mode(void) { return g_pref_read_mode; }
+int  ocg_prefs_confirm_all(void) { return g_pref_confirm_all; }
+
 void ocg_prefs_load(const oca_model *m) {
     ocg_prefs_load_audio_prefs(m);
     ocg_prefs_load_sidebar(m);
+    ocg_prefs_load_read(m);
     const char *ev = m ? oca_model_setting(m, EMOTICONS_SETTING_KEY) : NULL;
     ocg_composer_pref_emoticons_set(oca_emoticon_setting_on(ev));
     const char *sv = m ? oca_model_setting(m, SPELL_SETTING_KEY) : NULL;
@@ -803,6 +828,8 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.spell = ocg_composer_pref_spell();
     g_prefs_snap.smart_punct = ocg_composer_pref_smart_punct();
     g_prefs_snap.short_links = ocg_msgtext_pref_short_links();
+    g_prefs_snap.read_mode = g_pref_read_mode;
+    g_prefs_snap.confirm_all = g_pref_confirm_all;
     g_prefs_snap.spoken   = g_pref_spoken;
     g_prefs_snap.announce_new = g_pref_announce_new;
     g_prefs_snap.alt_remind = ocg_ui_pref_alt_remind();
@@ -834,6 +861,8 @@ void ocg_prefs_restore(void) {
     ocg_composer_pref_spell_set(g_prefs_snap.spell);
     ocg_composer_pref_smart_punct_set(g_prefs_snap.smart_punct);
     ocg_msgtext_pref_short_links_set(g_prefs_snap.short_links);
+    g_pref_read_mode = g_prefs_snap.read_mode;
+    g_pref_confirm_all = g_prefs_snap.confirm_all;
     g_pref_spoken = g_prefs_snap.spoken;
     g_pref_announce_new = g_prefs_snap.announce_new;
     ocg_ui_pref_alt_remind_set(g_prefs_snap.alt_remind);
@@ -1834,6 +1863,13 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         y = pref_row(rt, body, y, PREF_ROW_SHORT_LINKS, "Show long links shortened",
                      "A link over 40 characters is drawn cut with \xE2\x80\xA6; it opens and copies whole.",
                      ONOFF, 2, ocg_msgtext_pref_short_links());
+        static const char *READM[2] = { "Mark it all read", "Leave what I haven't seen unread" };
+        y = pref_row(rt, body, y, PREF_ROW_READ_MODE, "When I open a conversation",
+                     "Either everything in it is read, or only what has been on your screen; the rest stays unread.",
+                     READM, 2, g_pref_read_mode);
+        y = pref_row(rt, body, y, PREF_ROW_CONFIRM_ALL, "Ask before marking everything read",
+                     "Mark all read asks first, saying how many conversations it will clear.",
+                     ONOFF, 2, g_pref_confirm_all);
         /* The quick reactions: six slots you click, each opening the emoji
          * picker for that slot. A typed list of shortcodes asked people to
          * remember names and separators and showed them nothing until the menu
