@@ -504,6 +504,9 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
     int keep_view = (flag == ocg_ui_confirm_open_ref()) || (flag == ocg_ui_sch_open_ref()) || (flag == ocg_ui_sr_open_ref()) ||
                     (flag == ocg_ui_jc_open_ref()) || (flag == ocg_ui_pc_open_ref()) || (flag == ocg_ui_wsu_open_ref()) ||
                     (flag == ocg_ui_cpick_open_ref()) || (flag == ocg_ui_pj_open_ref()) ||
+                    /* A snippet's or a file's whole text is about what it was
+                     * opened from: View raw in the Files view leaves you there. */
+                    (flag == ocg_ui_sv_open_ref()) ||
                     ocg_ui_view() == OCG_VIEW_SIGNIN ||
                     /* A form opened from Admin -- renaming an emoji, a group's
                      * details -- is about the list it was opened from, and

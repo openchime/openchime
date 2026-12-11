@@ -13,6 +13,12 @@
 #include "ocg/msgtext.h"
 
 uint64_t   ocg_transcript_sv_aid(void);
+int        ocg_transcript_sv_is_file(void);   /* the viewer shows a file (View raw), not a snippet */
+/* View raw: the snippet viewer on a shared text file, plain, under its name. */
+#define OCG_TRANSCRIPT_VIEW_RAW_MAX (5u * 1024u * 1024u)
+void ocg_transcript_file_view_open(ocg_window *hwnd, const oca_attachment *at);
+/* Whether a file can be viewed so: text, JSON or XML, still stored, 5 MiB or less. */
+int  ocg_transcript_file_viewable(const char *mime, uint64_t size, int reclaimed);
 char      *ocg_transcript_sv_title(void);
 char      *ocg_transcript_sv_file(void);
 int        ocg_transcript_sv_lang(void);

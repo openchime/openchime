@@ -8,6 +8,7 @@
 #include "ocg/history.h"
 #include "ocg/menu.h"
 #include "ocg/modal.h"
+#include "ocg/transcript.h"
 #include "ocg/ui.h"
 
 static void open_files_menu(int which);
@@ -232,6 +233,15 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
                 oca_client_folder_item(ocg_ui_client(), OCW_FOLDER_ITEM_REMOVE, g_file_folder, f->id);
             else
                 open_folder_menu(f->id, g_filerows[i].add);
+            return 1;
+        }
+        if (ocg_draw_in_rect(g_filerows[i].raw, (float)x, (float)y)) {
+            oca_attachment at = { f->id, {0}, {0}, f->size, f->reclaimed, f->media_kind, f->duration_ms, 0, 0, 0, 0,
+                                 {0}, {0}, {0} };
+            snprintf(at.filename, sizeof at.filename, "%s", f->filename);
+            snprintf(at.mime, sizeof at.mime, "%s", f->mime);
+            ocg_transcript_file_view_open(hwnd, &at);
+            ocg_ui_invalidate();
             return 1;
         }
         if (ocg_draw_in_rect(g_filerows[i].dl, (float)x, (float)y)) {
@@ -461,8 +471,17 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
      * which told you the rows existed and still refused to reach them. */
     float rowh = OCG_UIS(50.0f);
     ocg_rectf list = ocg_draw_rf(body.left, y, body.right, body.bottom);
-    ocg_draw_ovl_use(OCG_OVL_FILES);
-    y = ocg_draw_ovl_begin(rt, list, (float)g_n_forder * rowh + 16);
+    /* Under View raw's viewer the list is drawn at its top without taking the
+     * one scroll offset the app keeps (ocg_draw_ovl_use): the viewer on top
+     * needs it, and two lists using it in one frame reset each other. */
+    int under_viewer = ocg_ui_sv_open();
+    if (under_viewer) {
+        ocg_gfx_clip_push(rt, ocg_draw_gr(list));
+        y = list.top + 6;
+    } else {
+        ocg_draw_ovl_use(OCG_OVL_FILES);
+        y = ocg_draw_ovl_begin(rt, list, (float)g_n_forder * rowh + 16);
+    }
     for (int oi = 0; oi < g_n_forder; oi++) {
         size_t i = (size_t)g_forder[oi];
         const oca_file_view *f = &m->files[i];
@@ -472,7 +491,14 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
         if (g_hover_filerow == f->id) ocg_draw_fill_round(rt, row, OCG_R_CONTROL, OCG_COL_HOVER);
 
         ocg_draw_file_badge(rt, f, ocg_draw_rf(row.left + 8, y + 8, row.left + 42, y + 38));
-        ocg_draw_text(rt, f->filename, ocg_draw_ui(), ocg_draw_rf(row.left + 52, y + 4, row.right - 100, y + 24),
+        /* The name and details stop short of the buttons: Download, Add to
+         * folder in the Files view, and View raw when the file offers it. */
+        float text_r = row.right - 100;
+        if (in_view && !f->reclaimed)
+            text_r -= ocg_draw_text_width(g_file_folder ? "Remove" : "Add to folder", ocg_draw_meta()) + 32;
+        if (ocg_transcript_file_viewable(f->mime, f->size, f->reclaimed))
+            text_r -= ocg_draw_text_width("View raw", ocg_draw_meta()) + 26;
+        ocg_draw_text(rt, f->filename, ocg_draw_ui(), ocg_draw_rf(row.left + 52, y + 4, text_r, y + 24),
                   f->reclaimed ? OCG_COL_FAINT : OCG_COL_TEXT);
 
         /* Uploader, size, date — and the channel when this list spans them. A
@@ -495,7 +521,7 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
         snprintf(sub, sizeof sub, "%s%s \u00B7 %s \u00B7 %s%s", chan,
                  (who && who[0]) ? who : "someone", sz, when,
                  f->reclaimed ? "  \u00B7 no longer stored" : "");
-        ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(row.left + 52, y + 24, row.right - 100, y + 42),
+        ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(row.left + 52, y + 24, text_r, y + 42),
                   OCG_COL_FAINT);
 
         if (!f->reclaimed) {
@@ -520,9 +546,25 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
                 else               snprintf(an, sizeof an, "Add %s to a folder", f->filename[0] ? f->filename : "file");
                 ocg_draw_control(aid, an, add);
             }
+            /* View raw, before them, on a text file small enough to hold. */
+            ocg_rectf raw = ocg_draw_rf(0, 0, 0, 0);
+            if (ocg_transcript_file_viewable(f->mime, f->size, f->reclaimed)) {
+                float rw = ocg_draw_text_width("View raw", ocg_draw_meta()) + 20;
+                float rr = add.right > add.left ? add.left : dl.left;
+                raw = ocg_draw_rf(rr - 6 - rw, dl.top, rr - 6, dl.bottom);
+                ocg_draw_stroke_round(rt, raw, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, "View raw", ocg_draw_meta(), raw, OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                char raid[48], ran[200];
+                snprintf(raid, sizeof raid, "file.row.%llu.raw", (unsigned long long)f->id);
+                snprintf(ran, sizeof ran, "View %s raw", f->filename[0] ? f->filename : "file");
+                ocg_draw_control(raid, ran, raw);
+            }
             if (g_n_filerows < (int)(sizeof g_filerows / sizeof g_filerows[0])) {
                 g_filerows[g_n_filerows].row = row;
                 g_filerows[g_n_filerows].dl  = dl;
+                g_filerows[g_n_filerows].raw = raw;
                 g_filerows[g_n_filerows].ix  = (int)i;
                 g_filerows[g_n_filerows].add = add;
                 g_n_filerows++;
@@ -534,7 +576,8 @@ static void draw_file_rows(ocg_gfx *rt, const oca_model *m, ocg_rectf body,
         }
         y += rowh;
     }
-    ocg_draw_ovl_end(rt, list);
+    if (under_viewer) ocg_gfx_clip_pop(rt);
+    else ocg_draw_ovl_end(rt, list);
     if (!g_n_forder && m->n_files) {
         char none[160];
         if (g_file_q[0]) snprintf(none, sizeof none, "No file here is named like “%s”.", g_file_q);

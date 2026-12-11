@@ -10,8 +10,9 @@
 #include "ocg/history.h"
 #include "ocg/menu.h"
 
-/* add: "Add to folder", or in a folder "Remove" (REQ-143); zero where not drawn. */
-typedef struct { ocg_rectf row, dl; int ix; ocg_rectf add; } ocg_filerows;
+/* add: "Add to folder", or in a folder "Remove" (REQ-143); raw: View raw;
+ * each zero where not drawn. */
+typedef struct { ocg_rectf row, dl, raw; int ix; ocg_rectf add; } ocg_filerows;
 
 /* Scope is a separate axis from type — Slack splits them the same way, because
  * "spreadsheets" and "things I shared" are different questions. */

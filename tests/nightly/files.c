@@ -1145,6 +1145,7 @@ static void test_tray_send_app(void) {
  * - Download asks where to save under the file's name. (Desktop)
  * - Save-as opens in Downloads with the suggested name; on Windows it asks before overwriting. (Desktop)
  * - A finished download reveals the saved file. (Desktop)
+ * - A text file up to 5 MB has View raw: the whole text, line-numbered, with Copy, Download and Close. (Desktop)
  */
 static void test_files_view_app(void) {
     room r;
@@ -1240,6 +1241,42 @@ static void test_files_view_app(void) {
             size_t n = 0; char *got = read_file(save, &n);
             CHECK(got && n == 9 && !memcmp(got, "0123456789abcdef", 9));
             free(got);
+        }
+        /* View raw: on a text file's row, not a picture's; the whole text,
+         * line-numbered, under its name; Copy copies all of it. */
+        {
+            char id[64];
+            static char text[32768], got[32768];
+            size_t tl = 0;
+            for (int k = 1; k <= 2000; k++) tl += (size_t)snprintf(text + tl, sizeof text - tl, "line %d\n", k);
+            uint64_t longid = 0;
+            CHECK(upload_bytes(&r.bob, 1, "long.txt", "text/plain", text, tl, &longid) == 0 && post_with(&r.bob, 1, "long.txt", &longid, 1) == 0);
+            CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, shows_soon(c, "long.txt", 40));
+            snprintf(id, sizeof id, "file.row.%llu.raw", (unsigned long long)ids[0]);
+            CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));
+            snprintf(id, sizeof id, "file.row.%llu.raw", (unsigned long long)longid);
+            CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+            for (int k = 0; k < 60 && !ui_shows(c, "line 1"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            CHECK_SCREEN(c, ui_shows(c, "long.txt") && ui_shows(c, "line 1") && !ui_shows(c, "line 2000") &&
+                            ui_tree_has(c, "modal.button.copy", NULL, 0) && ui_tree_has(c, "modal.button.download", NULL, 0) &&
+                            ui_tree_has(c, "modal.button.close", NULL, 0));
+            CHECK(ui_check(c, "files", "view_raw", &UI_DEFAULT) == 0);
+            for (int k = 0; k < 400 && !ui_shows(c, "line 2000"); k++) { ui_wheel(c, 560, 420, -10); ui_sync(c); }
+            CHECK_SCREEN(c, ui_shows(c, "line 2000"));
+            CHECK(ui_click_id(c, "modal.button.copy") == 0 && ui_sync(c) == 0);
+            /* The harness keeps the first 4 KB of what is copied, cut where
+             * it falls: its whole lines, byte for byte from the file's start. */
+            CHECK_SCREEN(c, shows_soon(c, "Copied.", 20) && strlen(copied(c, got, sizeof got)) > 3000);
+            {
+                char *nl = strrchr(got, '\n');
+                if (nl) nl[1] = '\0';
+                CHECK(nl && strlen(got) > 3000 && !strncmp(got, text, strlen(got)));
+            }
+            CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
+            /* The list as it was, all of it. */
+            CHECK(ui_click_id(c, "files.loadmore") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, shows_soon(c, "readme.txt", 120));
         }
         /* A row: to the message it was shared in. */
         {

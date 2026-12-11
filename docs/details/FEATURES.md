@@ -2970,6 +2970,7 @@ Each behaviour is marked with where it applies:
 - A folder shows its files as a channel does, with Rename and Delete folder; empty, "Nothing in this folder yet." *(Desktop)* — `files/file_folders_app`
 - The left column picks all files or a channel. *(Desktop)* — `files/files_view_app`
 - Each row has Download; clicking it jumps to the message it was shared in. *(Desktop)* — `files/files_view_app`
+- A text file up to 5 MB has View raw: the whole text, line-numbered, with Copy, Download and Close. *(Desktop)* — `files/files_view_app`
 - Menus filter by type (All, Images, Video, Documents, Other), sort (Recently shared, Name, Largest), and who shared it. *(Desktop)* — `files/files_view_app`
 - Files filter by type, sharer, channel and name. *(Desktop)* — `files/files_view_app`
 - The filter row adapts to the window's width. *(Desktop)* — `files/files_view_app`

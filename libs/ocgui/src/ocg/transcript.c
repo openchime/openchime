@@ -19,6 +19,8 @@ static char       g_sv_title[OCW_SNIPPET_TITLE_MAX + 1];
 
 static char       g_sv_file[128];
 
+static int        g_sv_is_file;   /* the viewer shows a shared text file, not a snippet (View raw) */
+
 static int        g_sv_lang;
 
 static oct_lex_tok *g_sv_toks;
@@ -37,17 +39,35 @@ void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at
     snprintf(g_sv_title, sizeof g_sv_title, "%s", at->title[0] ? at->title : at->filename);
     snprintf(g_sv_file, sizeof g_sv_file, "%s", at->filename);
     g_sv_lang = oct_lex_language(at->language);
+    g_sv_is_file = 0;
     free(g_sv_toks); g_sv_toks = NULL; g_sv_ntoks = 0;
     ocg_msgtext_snip_want(at->id);
     ocg_ui_modal_enter(hwnd, ocg_ui_sv_open_ref());
     ocg_draw_ovl_use(OCG_OVL_SNIPPET);
 }
 
+void ocg_transcript_file_view_open(ocg_window *hwnd, const oca_attachment *at) {
+    if (!at) return;
+    /* The snippet's viewer, on a file: its whole text, plain, under its name,
+     * fetched into memory as a snippet's is. */
+    oca_attachment a = *at;
+    a.title[0] = '\0';
+    a.language[0] = '\0';
+    ocg_transcript_snippet_view_open(hwnd, &a);
+    g_sv_is_file = 1;
+}
+
+int ocg_transcript_file_viewable(const char *mime, uint64_t size, int reclaimed) {
+    if (reclaimed || !mime || size > OCG_TRANSCRIPT_VIEW_RAW_MAX) return 0;
+    return !strncmp(mime, "text/", 5) || !strcmp(mime, "application/json") || !strcmp(mime, "application/xml");
+}
+
 void ocg_transcript_draw_snippet_view(ocg_gfx *rt, ocg_rectf body) {
     size_t len = 0;
     const char *text = ocg_msgtext_snip_text(g_sv_aid, &len);
     if (!text) {
-        ocg_draw_text(rt, ocg_app_snip_failed(g_sv_aid) ? "This snippet could not be loaded." : "Loading\xE2\x80\xA6",
+        ocg_draw_text(rt, ocg_app_snip_failed(g_sv_aid) ? (g_sv_is_file ? "This file could not be loaded." : "This snippet could not be loaded.")
+                                                    : "Loading\xE2\x80\xA6",
                   ocg_draw_ui(), ocg_draw_rf(body.left + 16, body.top + 8, body.right - 16, body.top + 32), OCG_COL_MUTED);
         return;
     }
@@ -562,6 +582,7 @@ void ocg_transcript_copy_selection(ocg_window *hwnd) {
 
 /* This component's state, as the other components reach it. */
 uint64_t   ocg_transcript_sv_aid(void) { return g_sv_aid; }
+int        ocg_transcript_sv_is_file(void) { return g_sv_is_file; }
 char      *ocg_transcript_sv_title(void) { return g_sv_title; }
 char      *ocg_transcript_sv_file(void) { return g_sv_file; }
 int        ocg_transcript_sv_lang(void) { return g_sv_lang; }
