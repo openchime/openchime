@@ -3073,6 +3073,7 @@ static int on_dblclk(ocg_window *hwnd, int mx, int my) {
 
 static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
     ocg_search_sf_focus_set(-1);                    /* a press anywhere: the panel lets the keys go */
+    if (!ocg_ui_pointer_blocked() && ocg_calls_draw_down((float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }   /* drawing on a share */
     if (ocg_composer_pastechoice_click(hwnd, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
     if (ocg_field_fields_mouse(0, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* The members pane's picker keeps the keys only while the pointer stays
@@ -3124,6 +3125,7 @@ static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
+    if (ocg_calls_draw_move((float)mx, (float)my)) return 0;
     if (ocg_field_fields_mouse(1, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         /* Hand over a link, I-BEAM over the composer's text: the ocg_field is a
          * custom control, so nothing else will ever ask for the text cursor —
@@ -3426,6 +3428,7 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_lbutton_up(ocg_window *hwnd, int mx, int my) {
+    if (ocg_calls_draw_up()) return 0;
     if (ocg_field_fields_mouse(2, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
         if (ocg_composer_dict_hold() == OCG_DH_MOUSE) { ocg_composer_dict_ptt_up(hwnd, OCG_DH_MOUSE); return 0; }
         if (ocg_composer_ed_dragging()) { ocg_composer_ed_mouse_up(); ocg_ui_invalidate(); return 0; }

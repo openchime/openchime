@@ -8,6 +8,7 @@
 #ifndef OCC_ENGINE_H
 #define OCC_ENGINE_H
 
+#include "occ/share.h"   /* occ_stroke */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -82,6 +83,23 @@ void  occ_call_engine_share_stop(occ_call_engine *e);
  * and `*frame_no` (the sharer's frame number) updated; 0 if nothing new; -1 once
  * the share has gone, so the frontend stops showing it. */
 int   occ_call_engine_share_frame(occ_call_engine *e, ocm_frame *dst, uint32_t *seq, uint32_t *frame_no);
+/* Drawing on a share (CALLS.md §6.10). A viewer's stroke `stroke`, `n` points of
+ * it (at most OCC_STROKE_MAX_PTS) in the share's normalised coordinates, in
+ * `colour`: kept here and sent; -1 when nobody else is sharing or the sharer
+ * has drawing off. */
+int      occ_call_engine_stroke_send(occ_call_engine *e, uint32_t stroke, uint8_t colour,
+                                     const uint16_t *x, const uint16_t *y, int n);
+/* As the sharer: allow drawing, or not (which clears every stroke); said to
+ * everyone now and every OCC_STROKE_STATE_MS while sharing. On by default. */
+void     occ_call_engine_set_drawing(occ_call_engine *e, int allowed);
+/* Whether drawing is allowed on the share in front of this device: the
+ * sharer's say as heard, or this device's own when it is the sharer. */
+int      occ_call_engine_drawing(occ_call_engine *e);
+/* The strokes to draw now, at most `cap`, faded ones gone; `*now` the clock
+ * occ_stroke_alpha is to be asked with. */
+int      occ_call_engine_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now);
+/* For the sharer: who drew last, while that stroke still shows; else 0. */
+uint64_t occ_call_engine_drawer(occ_call_engine *e);
 
 /* Send this device's camera (REQ-160, CALLS.md §7): `device_id` from
  * ocv_capture_list (NULL or "" for the default), at most max_w×max_h and max_fps

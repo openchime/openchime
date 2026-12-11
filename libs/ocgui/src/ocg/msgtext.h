@@ -82,6 +82,8 @@ enum { OCG_CC_MUTE = 2100, OCG_CC_LEAVE, OCG_CC_END, OCG_CC_JOIN, OCG_CC_DECLINE
        OCG_CC_PJ_MIC, OCG_CC_PJ_CAM,
        /* Stop recording, on the recording mark; self-view full, small or hidden. */
        OCG_CC_REC_STOP, OCG_CC_SELFVIEW,
+       /* The sharer's Allow drawing (CALLS.md §6.10). */
+       OCG_CC_SHARE_DRAW,
        OCG_CC_LAST = 2549 };
 
 enum { OCG_CH_MORE = 3100, OCG_CH_TMORE, OCG_CH_PAGE_JOIN, OCG_CH_FILTER0, OCG_CH_BACK = OCG_CH_FILTER0 + 3, OCG_CH_OPENFULL,

@@ -209,6 +209,14 @@ struct occ_call_engine {
     int64_t     report_ms;
     uint32_t    view_errors;
 
+    /* Drawing on the share (CALLS.md §6.10), under share_mu. */
+    occ_strokes strokes;
+    int         draw_allowed;      /* the sharer's say, as last heard; on until told */
+    int         draw_mine;         /* as the sharer: whether drawing is allowed */
+    int64_t     draw_state_ms;     /* when this sharer last said so */
+    uint64_t    draw_who;          /* who last drew, for the sharer */
+    int64_t     draw_who_ms;
+
     /* The newest decoded frame of someone else's share, for the frontend. */
     ocs_mutex  view_mu;
     ocm_frame    view;
@@ -455,6 +463,26 @@ static void on_packet(occ_call_engine *e, const uint8_t *pkt, size_t n) {
         cam_rx *c = cam_of(e, sender);
         if (c && c->on) occ_share_rx_put(&c->rx, pt + 1, ptlen - 1, now_ms());
         ocs_mutex_unlock(&e->share_mu);
+    } else if (pt[0] == OCC_CALLPKT_STROKE) {
+        /* Drawing on the share: the sharer's say on it, or a viewer's stroke. */
+        occ_stroke_pkt sp;
+        if (occ_stroke_decode(pt, ptlen, &sp) == 0) {
+            ocs_mutex_lock(&e->share_mu);
+            if (sp.sharer && sp.sharer == e->sharer) {
+                if (sender == e->sharer && (sp.flags & OCC_STROKE_STATE)) {
+                    if (e->sharer != e->self_user) e->draw_allowed = (sp.flags & OCC_STROKE_ALLOW) != 0;
+                    if (!e->draw_allowed || (sp.flags & OCC_STROKE_CLEAR)) occ_strokes_clear(&e->strokes);
+                } else if (sp.n && sender != e->sharer) {
+                    int allowed = e->sharer == e->self_user ? e->draw_mine : e->draw_allowed;
+                    if (allowed) {
+                        occ_strokes_add(&e->strokes, sender, &sp, (uint64_t)now_ms());
+                        e->draw_who = sender;
+                        e->draw_who_ms = now_ms();
+                    }
+                }
+            }
+            ocs_mutex_unlock(&e->share_mu);
+        }
     } else if (pt[0] == OCC_CALLPKT_CONTROL) {
         ocs_mutex_lock(&e->share_mu);
         if (occ_share_ctl_pkt(pt + 1, ptlen - 1) == OCC_CALLPKT_CAMERA) {
@@ -1214,8 +1242,21 @@ static void *view_main(void *arg) {
         for (int i = 0; cd && i < MAX_PEERS; i++) cam_view_one(e, i, &cd[i], t);
         ocs_mutex_lock(&e->share_mu);
         uint64_t sharer = e->sharer;
+        /* This device's share: its say on drawing, every OCC_STROKE_STATE_MS, so
+         * whoever joins later hears it. */
+        uint8_t dpkt[OCC_STROKE_PKT_MAX];
+        size_t dn = 0;
+        if (sharer && sharer == e->self_user && e->share_confirmed && t - e->draw_state_ms >= OCC_STROKE_STATE_MS) {
+            occ_stroke_pkt sp;
+            memset(&sp, 0, sizeof sp);
+            sp.sharer = sharer;
+            sp.flags = (uint8_t)(OCC_STROKE_STATE | (e->draw_mine ? OCC_STROKE_ALLOW : 0));
+            dn = occ_stroke_encode(&sp, dpkt, sizeof dpkt);
+            e->draw_state_ms = t;
+        }
         if (!sharer || sharer == e->self_user) {
             ocs_mutex_unlock(&e->share_mu);
+            if (dn) send_pt(e, dpkt, dn);
             if (dec) { ocm_vp9dec_close(dec); dec = NULL; }
             continue;
         }
@@ -1288,6 +1329,10 @@ static void m_sharer(void *ctx, uint64_t user) {
         e->sharer = user;
         occ_share_rx_free(&e->srx);
         occ_share_rx_init(&e->srx, user);
+        occ_strokes_clear(&e->strokes);        /* another share: nothing drawn on it yet */
+        e->draw_allowed = 1;
+        e->draw_state_ms = 0;
+        e->draw_who = 0;
         e->rx_gen++;
         e->report_ms = 0;
     }
@@ -1344,6 +1389,9 @@ static void forget_share(occ_call_engine *e) {
     e->share_want = e->share_confirmed = 0;
     occ_share_rx_free(&e->srx);
     occ_share_rx_init(&e->srx, 0);
+    occ_strokes_clear(&e->strokes);
+    e->draw_allowed = 1;
+    e->draw_who = 0;
     e->rx_gen++;
     e->share_fps_now = 0;
     /* And the cameras: this device's is off -- a rejoin or a new call starts
@@ -1606,6 +1654,7 @@ static void call_timers(occ_call_engine *e) {
 
 occ_call_engine *occ_call_engine_new(const occ_call_engine_opts *o) {
     occ_call_engine *e = calloc(1, sizeof *e);
+    if (e) { e->draw_allowed = 1; e->draw_mine = 1; }
     if (!e) return NULL;
     call_timers(e);
     if (o) e->opts = *o;
@@ -1618,6 +1667,9 @@ occ_call_engine *occ_call_engine_new(const occ_call_engine_opts *o) {
     ocs_mutex_init(&e->share_mu);
     ocs_mutex_init(&e->view_mu);
     occ_share_rx_init(&e->srx, 0);
+    occ_strokes_clear(&e->strokes);
+    e->draw_allowed = 1;
+    e->draw_who = 0;
     e->sub_all = 1;
     if (occ_share_tx_init(&e->stx, 0) != 0 || occ_share_tx_init_camera(&e->ctx, 0) != 0) {
         occ_share_tx_free(&e->stx);
@@ -1896,4 +1948,72 @@ void occ_call_engine_stats(occ_call_engine *e, occ_call_stats *out) {
                 out->peers[k].cam_height = e->cam_view[i].height;
             }
     ocs_mutex_unlock(&e->view_mu);
+}
+
+/* ---- drawing on the share (CALLS.md §6.10) ---------------------------------------- */
+
+int occ_call_engine_stroke_send(occ_call_engine *e, uint32_t stroke, uint8_t colour,
+                                const uint16_t *x, const uint16_t *y, int n) {
+    if (!e || n <= 0 || n > OCC_STROKE_MAX_PTS) return -1;
+    occ_stroke_pkt sp;
+    memset(&sp, 0, sizeof sp);
+    uint8_t pkt[OCC_STROKE_PKT_MAX];
+    ocs_mutex_lock(&e->share_mu);
+    if (!e->sharer || e->sharer == e->self_user || !e->draw_allowed) { ocs_mutex_unlock(&e->share_mu); return -1; }
+    sp.sharer = e->sharer;
+    sp.stroke = stroke;
+    sp.colour = (uint8_t)(colour % OCC_STROKE_COLOURS);
+    sp.n = (uint8_t)n;
+    for (int i = 0; i < n; i++) { sp.x[i] = x[i]; sp.y[i] = y[i]; }
+    occ_strokes_add(&e->strokes, e->self_user, &sp, (uint64_t)now_ms());   /* one's own, at once */
+    size_t len = occ_stroke_encode(&sp, pkt, sizeof pkt);
+    ocs_mutex_unlock(&e->share_mu);
+    return len && send_pt(e, pkt, len) ? 0 : -1;
+}
+
+void occ_call_engine_set_drawing(occ_call_engine *e, int allowed) {
+    if (!e) return;
+    uint8_t pkt[OCC_STROKE_PKT_MAX];
+    size_t len = 0;
+    ocs_mutex_lock(&e->share_mu);
+    e->draw_mine = allowed ? 1 : 0;
+    if (!allowed) occ_strokes_clear(&e->strokes);
+    if (e->sharer && e->sharer == e->self_user && e->share_confirmed) {
+        occ_stroke_pkt sp;
+        memset(&sp, 0, sizeof sp);
+        sp.sharer = e->sharer;
+        sp.flags = (uint8_t)(OCC_STROKE_STATE | (allowed ? OCC_STROKE_ALLOW : OCC_STROKE_CLEAR));
+        len = occ_stroke_encode(&sp, pkt, sizeof pkt);
+        e->draw_state_ms = now_ms();
+    }
+    ocs_mutex_unlock(&e->share_mu);
+    if (len) send_pt(e, pkt, len);
+}
+
+int occ_call_engine_drawing(occ_call_engine *e) {
+    if (!e) return 0;
+    ocs_mutex_lock(&e->share_mu);
+    int on = e->sharer && e->sharer == e->self_user ? e->draw_mine : e->draw_allowed;
+    ocs_mutex_unlock(&e->share_mu);
+    return on;
+}
+
+int occ_call_engine_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now) {
+    if (!e || !out || cap <= 0) return 0;
+    uint64_t t = (uint64_t)now_ms();
+    if (now) *now = t;
+    ocs_mutex_lock(&e->share_mu);
+    occ_strokes_expire(&e->strokes, t);
+    int n = e->strokes.n < cap ? e->strokes.n : cap;
+    memcpy(out, e->strokes.s, (size_t)n * sizeof *out);
+    ocs_mutex_unlock(&e->share_mu);
+    return n;
+}
+
+uint64_t occ_call_engine_drawer(occ_call_engine *e) {
+    if (!e) return 0;
+    ocs_mutex_lock(&e->share_mu);
+    uint64_t who = e->draw_who && now_ms() - e->draw_who_ms < OCC_STROKE_FADE_MS ? e->draw_who : 0;
+    ocs_mutex_unlock(&e->share_mu);
+    return who;
 }

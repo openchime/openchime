@@ -714,6 +714,35 @@ cross into the app's media layer (`libs/ocav/`) and are encoded there, so the wi
   within seconds; erik takes over, which stops dana's; erik stops and the picture
   goes.
 
+
+### 6.10 Drawing on a share
+
+A viewer draws on the share it sees with the pointer (`libs/ocgui/src/ocg/calls.c`), and each
+stroke goes to everyone in the call as a stroke packet, `OCC_CALLPKT_STROKE` (5), inside SFrame
+like every call packet, so the relay forwards what it cannot read (`libs/occall/src/occ/share.h`):
+
+```
+type(u8)=5 sharer(u64) stroke(u32) flags(u8) colour(u8) n(u8) n × { x(u16) y(u16) }
+```
+
+- **Points** are in the shared picture's coordinates scaled to 0..65535, so a stroke lands in
+  the same place at any size, fitted or at actual size; at most 32 to a packet, sent as the
+  stroke is drawn, each batch carrying on from the last point.
+- **A stroke** is its drawer's (the SFrame sender) and its number; every receiver joins its
+  batches and draws it in the drawer's colour -- one of eight, by the drawer's place in the
+  call -- fading to nothing over 3 seconds from its last point (`occ_strokes`). Strokes on
+  another share, or before the share changed, are dropped.
+- **The sharer's say.** Flags `STATE` with or without `ALLOW`: whether drawing is allowed, on
+  by default, sent when it changes and every 2 seconds while sharing, so a viewer who joins
+  later hears it; turning it off clears every stroke (`CLEAR`). With it off a viewer's drawing
+  is refused ("Drawing is off: the sharer turned it off") and strokes that still arrive are
+  ignored. It is the call's own business, so it travels in the call's packets and the daemon
+  holds nothing of it.
+- **The sharer** is shown no picture of their own screen, so the banner says who is drawing
+  ("bob is drawing on it.") while their stroke shows. Drawing the strokes over the sharer's
+  own screen is the Windows overlay's, a separate piece of work; a sharer on the web has no
+  preview to draw them in.
+
 ## 7. Camera video
 
 Each person in a call may turn their camera on, and the others see it, each on their own

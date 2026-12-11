@@ -74,6 +74,11 @@ float    ocg_calls_share_sy(void);
 void     ocg_calls_share_sy_set(float y);
 ocg_gfx_tex *ocg_calls_share_tex(void);
 ocg_rectf       ocg_calls_share_stage(void);
+/* Drawing on someone else's share with the pointer (CALLS.md §6.10): a press,
+ * a move and a release over the picture; 1 when it was theirs. */
+int             ocg_calls_draw_down(float x, float y);
+int             ocg_calls_draw_move(float x, float y);
+int             ocg_calls_draw_up(void);
 void     ocg_calls_share_pick_pending_set(int on);
 ocg_rectf       ocg_calls_home_list(void);
 int ocg_calls_nc_btn_from(void);

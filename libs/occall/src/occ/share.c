@@ -468,3 +468,65 @@ int occ_cam_sync(uint32_t aframe, int voice, uint32_t played, int64_t held_ms) {
     if (ahead > 0) return held_ms >= OCC_CAM_HOLD_MS ? OCC_CAM_SHOW : OCC_CAM_HOLD;
     return -ahead * 20 > OCC_CAM_LATE_MS ? OCC_CAM_DROP : OCC_CAM_SHOW;
 }
+
+/* ---- drawing on a shared screen ------------------------------------------------- */
+
+size_t occ_stroke_encode(const occ_stroke_pkt *s, uint8_t *out, size_t cap) {
+    if (!s || s->n > OCC_STROKE_MAX_PTS) return 0;
+    size_t need = 1 + 8 + 4 + 3 + 4u * s->n;
+    if (cap < need) return 0;
+    out[0] = OCC_CALLPKT_STROKE;
+    put64(out + 1, s->sharer);
+    put32(out + 9, s->stroke);
+    out[13] = s->flags;
+    out[14] = (uint8_t)(s->colour % OCC_STROKE_COLOURS);
+    out[15] = s->n;
+    for (int i = 0; i < s->n; i++) { put16(out + 16 + 4 * i, s->x[i]); put16(out + 18 + 4 * i, s->y[i]); }
+    return need;
+}
+
+int occ_stroke_decode(const uint8_t *pt, size_t len, occ_stroke_pkt *s) {
+    if (!pt || len < 16 || pt[0] != OCC_CALLPKT_STROKE) return -1;
+    uint8_t n = pt[15];
+    if (n > OCC_STROKE_MAX_PTS || len != 16 + 4u * n || pt[14] >= OCC_STROKE_COLOURS) return -1;
+    memset(s, 0, sizeof *s);
+    s->sharer = get64(pt + 1);
+    s->stroke = get32(pt + 9);
+    s->flags  = pt[13];
+    s->colour = pt[14];
+    s->n      = n;
+    for (int i = 0; i < n; i++) { s->x[i] = (uint16_t)get16(pt + 16 + 4 * i); s->y[i] = (uint16_t)get16(pt + 18 + 4 * i); }
+    return 0;
+}
+
+void occ_strokes_clear(occ_strokes *m) { m->n = 0; }
+
+void occ_strokes_expire(occ_strokes *m, uint64_t now_ms) {
+    int k = 0;
+    for (int i = 0; i < m->n; i++)
+        if (now_ms < m->s[i].last_ms + OCC_STROKE_FADE_MS) { if (k != i) m->s[k] = m->s[i]; k++; }
+    m->n = k;
+}
+
+void occ_strokes_add(occ_strokes *m, uint64_t user, const occ_stroke_pkt *p, uint64_t now_ms) {
+    if (!p->n) return;
+    occ_stroke *s = NULL;
+    for (int i = 0; i < m->n; i++) if (m->s[i].user == user && m->s[i].id == p->stroke) { s = &m->s[i]; break; }
+    if (!s) {
+        if (m->n == OCC_STROKES_MAX) {           /* full: the one that has waited longest goes */
+            int old = 0;
+            for (int i = 1; i < m->n; i++) if (m->s[i].last_ms < m->s[old].last_ms) old = i;
+            m->s[old] = m->s[--m->n];
+        }
+        s = &m->s[m->n++];
+        s->user = user; s->id = p->stroke; s->colour = p->colour; s->n = 0;
+    }
+    for (int i = 0; i < p->n && s->n < OCC_STROKE_PTS_MAX; i++) { s->x[s->n] = p->x[i]; s->y[s->n] = p->y[i]; s->n++; }
+    s->last_ms = now_ms;
+}
+
+float occ_stroke_alpha(const occ_stroke *s, uint64_t now_ms) {
+    if (now_ms <= s->last_ms) return 1.0f;
+    uint64_t age = now_ms - s->last_ms;
+    return age >= OCC_STROKE_FADE_MS ? 0.0f : 1.0f - (float)age / (float)OCC_STROKE_FADE_MS;
+}

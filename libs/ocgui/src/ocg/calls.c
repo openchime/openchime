@@ -209,6 +209,19 @@ static uint64_t g_cam_sub[OCW_MAX_CALL_PARTICIPANTS];
 static uint64_t g_share_seen;            /* the sharer last told about */
 
 static ocg_rectf    g_share_stage;
+static ocg_rectf    g_share_pic;          /* where the picture itself is drawn: what strokes map onto */
+
+/* Drawing on the share (CALLS.md §6.10): the stroke being drawn, its points not
+ * yet sent, and when "Drawing is off" was last said to someone who tried. */
+static int      g_draw_on;
+static uint32_t g_draw_id;
+static uint16_t g_draw_x[OCC_STROKE_MAX_PTS], g_draw_y[OCC_STROKE_MAX_PTS];
+static int      g_draw_n;
+static uint64_t g_draw_off_ms;
+/* The palette, by the drawer's place in the call. */
+static const uint32_t DRAW_COLOURS[OCC_STROKE_COLOURS] = {
+    0xFF4D4D, 0xFFB020, 0x3DDC84, 0x33B5FF, 0xB46CFF, 0xFF6EC7, 0x00D1C1, 0xFFFFFF,
+};
 
 static uint64_t g_share_err_until;      /* say that sharing failed until then */
 
@@ -358,7 +371,99 @@ static void draw_share_stage(ocg_gfx *rt, ocg_rectf box) {
     }
     ocg_gfx_clip_push(rt, ocg_draw_gr(box));
     ocg_gfx_tex_draw(rt, g_share_tex, ocg_draw_gr(ocg_draw_rf(x, y, x + dw, y + dh)), 0.0f, 1.0f);
+    g_share_pic = ocg_draw_rf(x, y, x + dw, y + dh);
+    /* What is drawn on it, each stroke in its drawer's colour, fading. */
+    if (g_call_engine) {
+        static occ_stroke st[OCC_STROKES_MAX];
+        uint64_t now = 0;
+        int n = occ_call_engine_strokes(g_call_engine, st, OCC_STROKES_MAX, &now);
+        for (int i = 0; i < n; i++) {
+            float a = occ_stroke_alpha(&st[i], now);
+            if (a <= 0) continue;
+            uint32_t col = DRAW_COLOURS[st[i].colour % OCC_STROKE_COLOURS];
+            for (int k = 1; k < st[i].n; k++) {
+                float x0 = x + dw * st[i].x[k - 1] / 65535.0f, y0 = y + dh * st[i].y[k - 1] / 65535.0f;
+                float x1 = x + dw * st[i].x[k] / 65535.0f,     y1 = y + dh * st[i].y[k] / 65535.0f;
+                ocg_gfx_line(rt, x0, y0, x1, y1, OCG_UIS(3), col, a);
+            }
+        }
+        if (n) ocg_ui_invalidate();                 /* fading: drawn again until gone */
+        /* How to draw on it, or that the sharer has turned drawing off -- said
+         * plainly, for a while, to someone who just tried. A label on the
+         * picture's corner, where the pointer is when it matters. */
+        int dr = occ_call_engine_drawing(g_call_engine);
+        int tried = !dr && g_draw_off_ms && ocg_ui_now_ms() - g_draw_off_ms < 3000;
+        const char *hint = dr ? "Draw on it with the pointer" : tried ? "Drawing is off: the sharer turned it off" : "Drawing is off";
+        if (tried) ocg_ui_invalidate();
+        float hw = ocg_draw_text_width(hint, ocg_draw_meta()) + OCG_UIS(16);
+        ocg_rectf hp = ocg_draw_rf(box.left + OCG_UIS(8), box.top + OCG_UIS(8), box.left + OCG_UIS(8) + hw, box.top + OCG_UIS(30));
+        ocg_draw_fill_round_a(rt, hp, OCG_R_CONTROL, OCG_COL_BASE, 0.75f);
+        ocg_draw_text(rt, hint, ocg_draw_meta(), ocg_draw_rf(hp.left + OCG_UIS(8), hp.top + OCG_UIS(3), hp.right, hp.bottom),
+                      tried ? OCG_COL_AWAY : OCG_COL_TEXT);
+    }
     ocg_gfx_clip_pop(rt);
+}
+
+/* This device's colour: its place among the call's people, round the palette. */
+static uint8_t draw_colour(const oca_model *m) {
+    for (uint16_t i = 0; m && i < m->call.n_parts; i++)
+        if (m->call.parts[i] == m->user_id) return (uint8_t)(i % OCC_STROKE_COLOURS);
+    return 0;
+}
+
+static void draw_flush(void) {
+    if (g_draw_n && g_call_engine)
+        occ_call_engine_stroke_send(g_call_engine, g_draw_id, draw_colour(ocg_ui_model()), g_draw_x, g_draw_y, g_draw_n);
+    /* The next batch carries on from the last point, so the line has no gap. */
+    if (g_draw_n) { g_draw_x[0] = g_draw_x[g_draw_n - 1]; g_draw_y[0] = g_draw_y[g_draw_n - 1]; g_draw_n = 1; }
+}
+
+static int draw_point(float px, float py) {
+    float w = g_share_pic.right - g_share_pic.left, h = g_share_pic.bottom - g_share_pic.top;
+    if (w <= 0 || h <= 0) return 0;
+    float fx = (px - g_share_pic.left) / w, fy = (py - g_share_pic.top) / h;
+    if (fx < 0) fx = 0;
+    if (fx > 1) fx = 1;
+    if (fy < 0) fy = 0;
+    if (fy > 1) fy = 1;
+    uint16_t nx = (uint16_t)(fx * 65535.0f + 0.5f), ny = (uint16_t)(fy * 65535.0f + 0.5f);
+    if (g_draw_n && g_draw_x[g_draw_n - 1] == nx && g_draw_y[g_draw_n - 1] == ny) return 1;
+    g_draw_x[g_draw_n] = nx; g_draw_y[g_draw_n] = ny; g_draw_n++;
+    if (g_draw_n == OCC_STROKE_MAX_PTS) draw_flush();
+    return 1;
+}
+
+int ocg_calls_draw_down(float x, float y) {
+    const oca_model *m = ocg_ui_model();
+    if (!g_call_engine || !share_other(m) || !g_share_tex || !ocg_draw_in_rect(g_share_pic, x, y)) return 0;
+    if (!occ_call_engine_drawing(g_call_engine)) {
+        g_draw_off_ms = ocg_ui_now_ms();
+        ocg_a11y_announce("Drawing is off");
+        ocg_ui_invalidate();
+        return 1;
+    }
+    g_draw_on = 1;
+    g_draw_id++;
+    g_draw_n = 0;
+    draw_point(x, y);
+    return 1;
+}
+
+int ocg_calls_draw_move(float x, float y) {
+    if (!g_draw_on) return 0;
+    draw_point(x, y);
+    ocg_ui_invalidate();
+    return 1;
+}
+
+int ocg_calls_draw_up(void) {
+    if (!g_draw_on) return 0;
+    if (g_draw_n == 1) { g_draw_x[1] = g_draw_x[0]; g_draw_y[1] = g_draw_y[0]; g_draw_n = 2; }   /* a dot */
+    if (g_draw_n > 1) draw_flush();
+    g_draw_on = 0;
+    g_draw_n = 0;
+    ocg_ui_invalidate();
+    return 1;
 }
 
 static void cam_pic_drop(cam_pic_t *p) {
@@ -1415,10 +1520,29 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_rectf sb = ocg_draw_rf(ban.right - OCG_UIS(12) - sw, ban.top + OCG_UIS(10), ban.right - OCG_UIS(12), ban.bottom - OCG_UIS(10));
         ocg_msgtext_call_button(rt, sb, OCP_ICON_SCREEN_SHARE_OFF, "Stop sharing", 0, 1);
         ocg_msgtext_call_btn_add(sb, OCG_CC_SHARE_STOP, "call.share.banner.stop", "Stop sharing");
+        /* Whether the others may draw on it (CALLS.md §6.10): on until turned off. */
+        int dr = g_call_engine ? occ_call_engine_drawing(g_call_engine) : 1;
+        float dw2 = ocg_msgtext_call_button_w("Allow drawing", OCP_ICON_SQUARE_PEN);
+        ocg_rectf db = ocg_draw_rf(sb.left - 8 - dw2, sb.top, sb.left - 8, sb.bottom);
+        ocg_msgtext_call_button(rt, db, OCP_ICON_SQUARE_PEN, "Allow drawing", dr, 0);
+        ocg_msgtext_call_btn_add(db, OCG_CC_SHARE_DRAW, "call.share.drawing", dr ? "Allow drawing: on" : "Allow drawing: off");
+        sb.left = db.left;
         ocg_draw_text(rt, yl, ocg_draw_ui_b(), ocg_draw_rf(ban.left + OCG_UIS(50), ban.top + OCG_UIS(6), sb.left - 12, ban.top + OCG_UIS(30)),
                   OCG_COL_TEXT);
-        ocg_draw_text(rt, "Everyone in the call can see it.", ocg_draw_meta(),
-                  ocg_draw_rf(ban.left + OCG_UIS(50), ban.top + OCG_UIS(28), sb.left - 12, ban.bottom - 4), OCG_COL_MUTED);
+        {   /* Who is drawing on it, while their stroke shows: the sharer sees no
+             * picture of their own screen here, so this is how they know. */
+            uint64_t who = g_call_engine ? occ_call_engine_drawer(g_call_engine) : 0;
+            char dl[160];
+            if (who) {
+                const char *wn = oca_model_user_name(m, who);
+                snprintf(dl, sizeof dl, "%s is drawing on it.", wn && wn[0] ? wn : "Someone");
+                ocg_ui_invalidate();
+            } else {
+                snprintf(dl, sizeof dl, "Everyone in the call can see it.");
+            }
+            ocg_draw_text(rt, dl, ocg_draw_meta(),
+                      ocg_draw_rf(ban.left + OCG_UIS(50), ban.top + OCG_UIS(28), sb.left - 12, ban.bottom - 4), OCG_COL_MUTED);
+        }
         gy += OCG_UIS(66);
     }
     if (other) {
@@ -3114,6 +3238,13 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         break;
     case OCG_CC_SHARE_FULL:
         g_share_full = share_other(m) ? !g_share_full : 0;
+        break;
+    case OCG_CC_SHARE_DRAW:
+        if (g_call_engine) {
+            int on = !occ_call_engine_drawing(g_call_engine);
+            occ_call_engine_set_drawing(g_call_engine, on);
+            ocg_a11y_announce(on ? "Drawing allowed" : "Drawing turned off");
+        }
         break;
     case OCG_CC_SHARE_ACTUAL:
         g_share_actual = !g_share_actual;

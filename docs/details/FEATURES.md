@@ -3129,6 +3129,9 @@ Each behaviour is marked with where it applies:
 - The share viewer shows "Waiting for the picture…", then fits the screen or shows it actual size with scrolling. *(Desktop)* — `calls/camera_share_app`
 - Your own share is announced, not shown: "You're sharing <name>" "Everyone in the call can see it." with Stop sharing. *(Desktop)* — `calls/camera_share_app`
 - Someone's share takes the stage: "<name> is sharing their screen", with Full screen and Actual size or Fit to window; tiles below. *(Desktop)* — `calls/camera_share_app`
+- Viewers draw on a shared screen with the pointer; each stroke reaches everyone in the call, in the drawer's colour, and fades after 3 seconds. *(Desktop)* — `calls/share_drawing_app`
+- The sharer is told who is drawing: "<name> is drawing on it." *(Desktop)* — `calls/share_drawing_app`
+- The sharer's "Allow drawing" turns drawing off for everyone, and clears it; a viewer then sees "Drawing is off". *(Desktop)* — `calls/share_drawing_app`
 - The share picker lists screens and windows, or "Nothing here can be shared". *(Desktop)* — `calls/camera_share_app`
 - Starting is announced "You are sharing your screen"; failure says "Screen sharing could not start." *(Desktop)* — `calls/camera_share_app`
 - Stopping is announced "You stopped sharing". *(Desktop)* — `calls/camera_share_app`
