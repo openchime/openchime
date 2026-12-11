@@ -9,6 +9,7 @@
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
+#include "ocg/chprops.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
 #include "ocg/bars.h"
@@ -1050,6 +1051,12 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
                  "included, which signs you out. You can add any of them again by "
                  "entering its address.", what);
         ocg_modal_confirm_open(hwnd, OCG_CONF_WS_FORGET_ALL, 0, "Remove all workspaces?", body, "Remove all");
+        break; }
+    case OCG_CHP_CMD_COPY: {               /* Channel properties' footer: the channel's id */
+        char t[32];
+        snprintf(t, sizeof t, "%llu", (unsigned long long)ocg_chprops_cid());
+        ocg_ui_copy_to_clipboard(hwnd, t);
+        ocg_feedback_confirm("Channel ID copied.");
         break; }
     case OCG_ABOUT_CMD_COPY: {
         char t[256];

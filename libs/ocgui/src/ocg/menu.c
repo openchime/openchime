@@ -120,6 +120,7 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
                 OCG_MI_ITEM(299, sl);
             }
         }
+        if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(90, "Channel properties\xE2\x80\xA6");
         if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(50, "Colour\xE2\x80\xA6");
         OCG_MI_ITEM(2, "Mark as read");
         /* Out of my search, or back in (REQ-081). */
@@ -500,3 +501,11 @@ void  ocg_menu_sub_anchor_top_set(float y) { g_sub_anchor_top = y; }
 ocg_rectf ocg_menu_sub_panel(void) { return g_sub_panel; }
 const ocg_subrows *ocg_menu_subrows(void) { return g_subrows; }
 int   ocg_menu_n_subrows(void) { return g_n_subrows; }
+
+void ocg_menu_sb_save(void) {
+    if (!ocg_ui_client()) return;
+    /* Up to 32 starred channel ids: a truncated setting would drop stars silently. */
+    char enc[512];
+    oca_sidebar_opts_encode(&g_sb, enc, sizeof enc);
+    oca_client_set_setting(ocg_ui_client(), OCG_MENU_SB_KEY, enc);
+}

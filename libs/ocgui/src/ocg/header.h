@@ -27,6 +27,8 @@
 
 oca_chan_colors *ocg_header_colors(void);
 ocg_rectf ocg_header_retry_btn(void);
+/* The channel's name in its header, which opens Channel properties. */
+ocg_rectf ocg_header_name_btn(void);
 int  ocg_header_banner_on(void);
 void ocg_header_banner_on_set(int on);
 int  ocg_header_banner_action(void);

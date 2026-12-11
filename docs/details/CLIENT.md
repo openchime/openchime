@@ -1069,8 +1069,25 @@ never one above, so there is no cycle (`tools/policy/structure.sh` checks it):
 |---|---|
 | The platform | `platform`, `gfx`, `theme`, `typeface`, `motion`, `a11y`, `keys`, `harness` |
 | The base | `ui` (the shared state, the scale, the clock, invalidation, and the hooks below), `crash`, `draw` (primitives, text, glyphs, icons, avatars, the image cache), `field`, `history`, `feedback`, `menu`, `modal` (the frame, forms, confirm), `reactions`, `emoji`, `msgtext` (a message laid out and drawn, for every view that shows messages) |
-| The features | `composer` (and its parts: dictation, New message, the poll composer, send later, the table editor, the upload tray, video messages), `calls`, `bars`, `transcript`, `thread`, `sidebar`, `header`, `palette`, `search`, `members`, `dms`, `files`, `activity`, `summary`, `status`, `reminders`, `jumpcal`, `prefs`, `shortcuts`, `about`, `admin`, `messagemenu`, `voice`, `lightbox`, `notify`, `toasts`, `workspaces` (and `workspaces.signin`), `wsmgr` -- a feature uses another only one way: never one that uses it |
+| The features | `composer` (and its parts: dictation, New message, the poll composer, send later, the table editor, the upload tray, video messages), `calls`, `bars`, `transcript`, `thread`, `sidebar`, `header`, `palette`, `search`, `members`, `dms`, `files`, `activity`, `summary`, `status`, `reminders`, `jumpcal`, `prefs`, `shortcuts`, `about`, `chprops`, `admin`, `messagemenu`, `voice`, `lightbox`, `notify`, `toasts`, `workspaces` (and `workspaces.signin`), `wsmgr` -- a feature uses another only one way: never one that uses it |
 | The program | `access`: the window's accessibility tree, published after every frame (ARCH-99); `dispatch` (and `dispatch.modal`): what only the program may do -- the command dispatch, the modal frame's dispatch, opening a conversation, changing workspace -- registered by `main()`; and `main.c`: `main()`, the loop, the inbox and the window's events, the click and key dispatch, `paint()`, and the test harness |
+
+**Channel properties** (`chprops`) is a channel's details and settings in one
+dialog, opened by clicking the channel's name in its header, from the About
+tab's "Channel properties…", or from the channel menu ("Channel properties…";
+"Webhooks" opens it on Integrations). A DM opens
+none. Its header has the star, the notification level and Start a call; its
+tabs are About (name, topic, description, who created it and who manages it,
+Leave), Members (the roster, searched, with Add people and each person's
+Remove), Integrations (the channel's webhooks) and Settings (visibility and
+archive); its footer copies the channel's id. A change is offered only to
+whoever the daemon lets make it, and only to a member of the channel: the topic
+and description to any member, rename and archive to a manager of the channel,
+an admin or an owner, visibility to an admin or an owner. Its actions are the
+About tab's (`ocg_about_act`); a form or a confirm opened from it is drawn in
+its place and gives it back when it closes. Left and Right move between its
+tabs, Tab and Shift+Tab between its controls, Enter or Space presses the one
+reached; the search box takes the keys once it is clicked.
 
 A feature that needs something only `main.c` can do -- open another feature's dialog,
 run a command, change the conversation, quit -- calls the base's entry point for it

@@ -83,6 +83,7 @@ static int g_pref_time24    = 1;   /* 24-hour timestamps */
 static int   g_menu;                     /* which menu is open (OCG_MENU_NONE = none) */
 
 static int    g_wsu_open;
+static int    g_chprops_open;      /* Channel properties (chprops.h) */
 
 static int   g_pref_motion = OCG_MOTION_SYSTEM;
 
@@ -856,7 +857,7 @@ int ocg_ui_modal_open(void) {
     return g_prefs_open || g_keys_open || g_about_open || g_wsmgr_open || g_notify_open ||
            g_browse_open || g_confirm_open || g_sessions_open || g_form_open ||
            g_status_open || g_sch_open || g_sr_open || g_jc_open || g_pc_open || g_te_open || g_sv_open ||
-           g_src_open || g_wsu_open || g_cpick_open || g_pj_open;
+           g_src_open || g_wsu_open || g_cpick_open || g_pj_open || g_chprops_open;
 }
 
 const char *ocg_ui_store_path(void) {
@@ -925,6 +926,9 @@ void ocg_ui_menu_set(int v) { g_menu = v; }
 int ocg_ui_wsu_open(void) { return g_wsu_open; }
 void ocg_ui_wsu_open_set(int v) { g_wsu_open = v; }
 int *ocg_ui_wsu_open_ref(void) { return &g_wsu_open; }
+int ocg_ui_chprops_open(void) { return g_chprops_open; }
+void ocg_ui_chprops_open_set(int v) { g_chprops_open = v; }
+int *ocg_ui_chprops_open_ref(void) { return &g_chprops_open; }
 int ocg_ui_pref_motion(void) { return g_pref_motion; }
 void ocg_ui_pref_motion_set(int v) { g_pref_motion = v; }
 int ocg_ui_pref_contrast(void) { return g_pref_contrast; }

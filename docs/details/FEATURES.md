@@ -928,6 +928,12 @@ Each behaviour is marked with where it applies:
 - About, Set topic says "Leave empty to clear it". *(Desktop)* — `channels/about_actions`
 - About shows the topic or "No topic set." with "Set topic". *(Desktop)* — `channels/channel_details`
 
+### Channel properties
+
+- Clicking a channel's name in its header opens Channel properties: the star, notifications and Start a call, then About, Members, Integrations and Settings, and the channel's id to copy. *(Desktop)* — `channels/properties_app`
+- About shows the topic, description, who created the channel and who manages it; Settings its visibility and archive. Each change is offered only to whoever may make it. *(Desktop)* — `channels/properties_app`
+- Left and Right move between its tabs, Tab between its controls, Enter presses one; the Members tab searches the roster. *(Desktop)* — `channels/properties_app`
+
 ### Renaming
 
 - Only an owner, admin or channel manager can rename a channel. *(All clients)* — `channels/renaming`

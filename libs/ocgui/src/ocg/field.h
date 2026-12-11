@@ -76,6 +76,8 @@ ocg_field **ocg_field_form_edit(void);          /* OCG_FORM_MAX_FIELDS of them *
 int  ocg_field_ed_focus(void);
 void ocg_field_ed_focus_set(int on);
 ocg_field *ocg_field_wsm_q(void);
+/* Channel properties' member search, a modal field as the filter box is. */
+void ocg_field_chp_q_set(ocg_field *f);
 void       ocg_field_wsm_q_set(ocg_field *f);
 /* New call's subject and people search: clicked into, as any field is. */
 void       ocg_field_cpick_set(ocg_field *subject, ocg_field *q);

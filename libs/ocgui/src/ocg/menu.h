@@ -38,6 +38,9 @@ void  ocg_menu_n_quick_set(int n);
 int        ocg_menu_port(void);
 void       ocg_menu_port_set(int port);
 oca_sidebar_opts *ocg_menu_sb(void);
+/* The sidebar's options (stars and sections), saved as the "sidebar" setting. */
+#define OCG_MENU_SB_KEY "sidebar"
+void ocg_menu_sb_save(void);
 const struct ocg_menuitem *ocg_menu_mi(void);   /* ocg_menu_n_mi() of them */
 int   ocg_menu_n_mi(void);
 void  ocg_menu_n_mi_set(int n);

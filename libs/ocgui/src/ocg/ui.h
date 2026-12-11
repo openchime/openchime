@@ -299,6 +299,10 @@ void ocg_ui_menu_set(int v);
 int ocg_ui_wsu_open(void);
 int *ocg_ui_wsu_open_ref(void);
 void ocg_ui_wsu_open_set(int v);
+/* Channel properties: a channel's details and settings in one dialog (chprops.h). */
+int ocg_ui_chprops_open(void);
+int *ocg_ui_chprops_open_ref(void);
+void ocg_ui_chprops_open_set(int v);
 /* Reduce motion (REQ-269, motion.h): Off, On, or Follow system, the default.
  * The system's answer is read at start and whenever the window gains focus. */
 int ocg_ui_pref_motion(void);

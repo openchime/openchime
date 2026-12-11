@@ -5,6 +5,7 @@
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
+#include "ocg/chprops.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
 #include "ocg/bars.h"
@@ -190,6 +191,7 @@ void ocg_dispatch_draw_modal(ocg_gfx *rt, const oca_model *m, float W, float H) 
     else if (ocg_ui_pc_open())     ocg_composer_draw_poll_compose(rt, body);
     else if (ocg_ui_te_open())     ocg_composer_draw_table_editor(rt, body);
     else if (ocg_ui_sv_open())     ocg_transcript_draw_snippet_view(rt, body);
+    else if (ocg_ui_chprops_open()) ocg_chprops_draw(rt, m, body);
     else if (ocg_ui_src_open())    ocg_transcript_draw_source_view(rt, body);
     else if (ocg_ui_form_open() && ocg_modal_form_side()->on) {
         /* Two columns: the fields get everything left of the photo column. The
@@ -421,6 +423,14 @@ static const ocg_modal_spec *modal_current(void) {
         sp.buttons[0] = (ocg_mbtn){ "Open on openchime.io", OCG_MB_NORMAL, OCG_WN_CMD_OPEN };
         sp.buttons[1] = (ocg_mbtn){ "Close", OCG_MB_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 2;
+    } else if (ocg_ui_chprops_open() && !ocg_ui_form_open() && !ocg_ui_confirm_open()) {
+        /* Channel properties: its id in the footer to copy, and Close. */
+        sp.title = ocg_chprops_title();
+        sp.subtitle = ocg_chprops_subtitle();
+        sp.size = OCG_MODAL_LG;
+        sp.buttons[0] = (ocg_mbtn){ "Copy channel ID", OCG_MB_NORMAL,  OCG_CHP_CMD_COPY };
+        sp.buttons[1] = (ocg_mbtn){ "Close",           OCG_MB_PRIMARY, OCG_MODAL_OK };
+        sp.n_buttons = 2;
     } else if (ocg_ui_sv_open()) {
         /* A snippet (REQ-226): its title, the whole text, copy and save. */
         sp.title = ocg_transcript_sv_title();
@@ -498,11 +508,14 @@ void ocg_dispatch_main_modal_enter(ocg_window *hwnd, int *flag) {
     int *opener = ocg_ui_prefs_open() ? ocg_ui_prefs_open_ref() : ocg_ui_keys_open() ? ocg_ui_keys_open_ref() :
                   ocg_ui_wsmgr_open() ? ocg_ui_wsmgr_open_ref() : ocg_ui_notify_open() ? ocg_ui_notify_open_ref() :
                   ocg_ui_browse_open() ? ocg_ui_browse_open_ref() : ocg_ui_sessions_open() ? ocg_ui_sessions_open_ref() :
-                  ocg_ui_pc_open() ? ocg_ui_pc_open_ref() : NULL;
+                  ocg_ui_pc_open() ? ocg_ui_pc_open_ref() : ocg_ui_chprops_open() ? ocg_ui_chprops_open_ref() : NULL;
     if (opener == flag) opener = NULL;
     /* The poll card asks the broadcast confirmation over itself (ocg_composer_bc_gate) and
      * comes back under it: put away here, since ocg_dispatch_main_close_overlays() leaves it. */
     if (opener == ocg_ui_pc_open_ref()) { ocg_ui_pc_open_set(0); ocg_composer_pc_fields_hide(); }
+    /* Channel properties too: a form or a confirm opened from it is drawn in its
+     * place, and it comes back when that one closes (chprops.h). */
+    if (opener == ocg_ui_chprops_open_ref()) { ocg_ui_chprops_open_set(0); ocg_chprops_closed(); }
     ocg_dispatch_modal_entering = 1;
     /* The jump calendar opened over a thread is about that thread: it stays. */
     ocg_dispatch_modal_keep_thread = (flag == ocg_ui_jc_open_ref()) && ocg_jumpcal_jc_parent();
@@ -578,6 +591,7 @@ void ocg_dispatch_main_modal_finish(int save) {
     ocg_ui_wsu_open_set(0);
     ocg_ui_te_open_set(0);
     ocg_ui_sv_open_set(0);
+    if (ocg_ui_chprops_open()) { ocg_ui_chprops_open_set(0); ocg_chprops_closed(); }
     if (ocg_ui_src_open()) { ocg_ui_src_open_set(0); free(ocg_transcript_src_text()); ocg_transcript_src_text_set(NULL); }
     if (te_was) ocg_composer_te_closed();
     if (ocg_ui_view() == OCG_VIEW_SIGNIN) ocg_ui_layout_signin(ocg_bars_main());   /* its fields, back */

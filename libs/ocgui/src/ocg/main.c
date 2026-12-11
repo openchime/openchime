@@ -22,6 +22,7 @@
 #include "ocg/tidy.h"
 #include "ocg/versions.h"
 #include "ocg/about.h"
+#include "ocg/chprops.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
 #include "ocg/admin.h"
@@ -622,6 +623,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if ((ocg_ui_cpick_open() || ocg_ui_pj_open()) && ocg_calls_newcall_click(hwnd, x, y)) return 1;
         if (ocg_ui_pc_open() && ocg_composer_poll_compose_click(hwnd, x, y)) return 1;
         if (ocg_ui_te_open() && ocg_composer_te_click(hwnd, x, y)) return 1;
+        if (ocg_ui_chprops_open() && !ocg_ui_form_open() && !ocg_ui_confirm_open() && ocg_chprops_click(hwnd, x, y)) return 1;
         if (ocg_ui_notify_open()) {
             /* The time dropdown is above everything else in this overlay, so it
              * gets the click first — otherwise a row underneath it takes one that
@@ -1522,79 +1524,14 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_tab() == OCG_TAB_ABOUT && ocg_ui_sel()) {
         const oca_model *am = ocg_ui_model();
         const oca_channel *ac = am ? oca_model_channel((oca_model *)am, ocg_ui_sel()) : NULL;
-        if (ac && ocg_draw_in_rect(ocg_about_topic(), x, y)) {
-            ocg_text_field f[1] = { { OCG_FF_TEXT, "Topic", "Shown in the channel header. Leave empty to clear it.", "" } };
-            if (ac->topic) snprintf(f[0].value, sizeof f[0].value, "%s", ac->topic);
-            if (ocg_modal_form_dialog(hwnd, "Set channel topic", f, 1))
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_TOPIC, f[0].value);
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_desc(), x, y)) {
-            /* Enter is a new line here; Ctrl+Enter saves (OCG_FF_MULTILINE). */
-            ocg_text_field f[1] = { { OCG_FF_MULTILINE, "Description",
-                                "Enter for a new line, Ctrl+Enter to save.", "" } };
-            if (ac->description) snprintf(f[0].value, sizeof f[0].value, "%s", ac->description);
-            if (ocg_modal_form_dialog(hwnd, "Channel description", f, 1))
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_DESCRIPTION, f[0].value);
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_rename(), x, y)) {
-            ocg_text_field f[1] = { { OCG_FF_TEXT, "Channel name", "Lowercase, no spaces. The id does not change, so history and membership follow.", "" } };
-            snprintf(f[0].value, sizeof f[0].value, "%s", ac->name ? ac->name : "");
-            if (ocg_modal_form_dialog(hwnd, "Rename channel", f, 1))
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_RENAME, f[0].value);
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_hooks(), x, y)) {
-            ocg_ui_close_overlays();
-            /* The list draws where the transcript does; on the About tab the
-             * page would be drawn over it, and the list never seen. */
-            ocg_ui_tab_set(OCG_TAB_MESSAGES);
-            oca_client_webhooks(ocg_ui_client(), ocg_ui_sel());
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_visibility(), x, y)) {
-            char t[400];
-            if (ac->is_public) {
-                snprintf(t, sizeof t,
-                         "Make #%s private?\n\nOnly its members will be able to read it. Anyone "
-                         "who was browsing it without joining loses access, and it disappears "
-                         "from the channel directory. Nothing is deleted, and you can make it "
-                         "public again.", ac->name ? ac->name : "");
-                ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_PRIVATE, ocg_ui_sel(), "Make private?", t, "Make private");
-            } else {
-                /* The dangerous direction gets the danger wording. "You can change it
-                 * back" is true and irrelevant: the history has been read by then. */
-                snprintf(t, sizeof t,
-                         "Make #%s public?\n\nEveryone in this workspace will be able to read it, "
-                         "INCLUDING EVERYTHING ALREADY SAID IN IT, from before it was "
-                         "public. Making it private again does not undo that.",
-                         ac->name ? ac->name : "");
-                ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_PUBLIC, ocg_ui_sel(), "Make public?", t, "Make public");
-            }
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_post_policy(), x, y)) {
-            oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(),
-                                      ac->post_policy == OCW_POST_MANAGERS ? OCW_CHUP_POST_EVERYONE : OCW_CHUP_POST_MANAGERS, "");
-            return 1;
-        }
-        if (ac && ocg_draw_in_rect(ocg_about_archive(), x, y)) {
-            if (ac->archived) {
-                oca_client_update_channel(ocg_ui_client(), ocg_ui_sel(), OCW_CHUP_UNARCHIVE, "");
-            } else {
-                /* Reversible, but it changes the channel for everyone — worth a
-                 * confirm, unlike the topic. */
-                ocg_wch q[320]; char t[240];
-                snprintf(t, sizeof t,
-                         "Archive #%s?\n\nIt becomes read-only and disappears from the sidebar of "
-                         "anyone who is not a member. History stays searchable, and you can "
-                         "unarchive it later.", ac->name ? ac->name : "");
-                (void)q;
-                ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_ARCHIVE, ocg_ui_sel(), "Archive channel?", t, "Archive");
-            }
-            return 1;
-        }
+        if (ac && ocg_draw_in_rect(ocg_about_topic(), x, y))      { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_TOPIC); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_desc(), x, y))       { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_DESC); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_rename(), x, y))     { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_RENAME); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_hooks(), x, y))      { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_HOOKS); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_visibility(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_VISIBILITY); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_post_policy(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_POST_POLICY); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_archive(), x, y))    { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_ARCHIVE); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_props(), x, y))      { ocg_chprops_open(hwnd, ac->channel_id, OCG_CHP_ABOUT); return 1; }
     }
     /* A muted person's reaction in the who-reacted pane: Show, this one (SET_USER_MUTE). */
     {
@@ -1667,6 +1604,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         }
     }
     /* Members toggle. */
+    if (ocg_draw_in_rect(ocg_header_name_btn(), x, y) && ocg_ui_sel()) { ocg_chprops_open(hwnd, ocg_ui_sel(), OCG_CHP_ABOUT); return 1; }
     if (ocg_draw_in_rect(ocg_header_members_btn(), x, y)) {
         ocg_ui_show_members_set(!ocg_ui_show_members());
         ocg_composer_layout_composer(hwnd);
@@ -3579,6 +3517,7 @@ static int on_key_down(ocg_window *hwnd, int wp) {
         /* Esc and Enter both go to ocg_dispatch_modal_key, so cancel-vs-commit is decided in
          * one place rather than by whichever handler saw the key first. */
         if (ocg_wsmgr_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
+        if (ocg_ui_chprops_open() && !ocg_ui_form_open() && !ocg_ui_confirm_open() && ocg_chprops_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
         if (ocg_ui_modal_open() && (wp == OCG_KEY_ESCAPE || wp == OCG_KEY_RETURN) && ocg_dispatch_modal_key(hwnd, wp)) {
             ocg_ui_invalidate(); return 0;
         }

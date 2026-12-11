@@ -38,6 +38,14 @@ ocg_rectf ocg_about_post_policy(void);   /* who may post: its button, for those 
 ocg_rectf ocg_about_hooks(void);
 ocg_rectf ocg_about_desc(void);
 ocg_rectf ocg_about_visibility(void);
+ocg_rectf ocg_about_props(void);     /* "Channel properties…": opens the dialog (chprops.h) */
+
+/* The About tab's actions on `ac`, which Channel properties uses too: set the
+ * topic, the description, rename, open its webhooks, change its visibility,
+ * archive or unarchive it. Each asks what it must first (a form, a confirm). */
+enum { OCG_ABOUT_ACT_TOPIC = 1, OCG_ABOUT_ACT_DESC, OCG_ABOUT_ACT_RENAME, OCG_ABOUT_ACT_HOOKS,
+       OCG_ABOUT_ACT_VISIBILITY, OCG_ABOUT_ACT_ARCHIVE, OCG_ABOUT_ACT_POST_POLICY };
+void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act);
 
 /* The one line Copy puts on the clipboard. */
 void ocg_about_text(const oca_model *m, char *out, size_t cap);

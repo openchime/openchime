@@ -4,6 +4,8 @@
 #include "ocg/draw.h"
 #include "ocg/help.h"
 #include "ocg/msgtext.h"
+#include "ocg/composer.h"
+#include "ocg/modal.h"
 #include "ocg/ui.h"
 
 /* A help article in the card instead (help.h), or -1. */
@@ -42,6 +44,8 @@ static ocg_rectf g_desc;       /* "Edit description" (REQ-034) */
 static uint64_t g_about_desc_asked;
 
 static ocg_rectf g_visibility;
+
+static ocg_rectf g_props;      /* "Channel properties…" */
 
 /* About OpenChime: the client's build, the daemon's, and the protocol between
  * them -- what a person reporting a problem is asked for first. A build is the
@@ -175,6 +179,7 @@ void ocg_about_draw_about_app(ocg_gfx *rt, ocg_rectf reg) {
 void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     g_topic = g_rename = g_archive = g_hooks = g_postpol = ocg_draw_rf(0, 0, 0, 0);
     g_desc = ocg_draw_rf(0, 0, 0, 0);
+    g_props = ocg_draw_rf(0, 0, 0, 0);
     g_visibility = ocg_draw_rf(0, 0, 0, 0);
     const oca_channel *c = oca_model_channel((oca_model *)m, ocg_ui_sel());
     if (!c) { ocg_draw_overlay_empty(rt, reg, "No channel."); return; }
@@ -196,7 +201,20 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
 
     snprintf(line, sizeof line, "%s%s", c->kind == OCW_CHANNEL_KIND_DM ? "@ " :
              (c->is_public ? "# " : "\U0001F512 "), c->name ? c->name : "");
-    ocg_draw_text(rt, line, ocg_draw_display(), ocg_draw_rf(x, y, x + w, y + 30), OCG_COL_TEXT);
+    /* Channel properties, where all of this is in one place (chprops.h). */
+    g_props = ocg_draw_rf(0, 0, 0, 0);
+    if (c->kind != OCW_CHANNEL_KIND_DM) {
+        const char *pl = "Channel properties\xE2\x80\xA6";
+        float pw = ocg_draw_text_width(pl, ocg_draw_meta()) + 32;
+        g_props = ocg_draw_rf(x + w - pw, y + 1, x + w, y + 29);
+        if (ocg_draw_in_rect(g_props, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, g_props, OCG_R_CONTROL, OCG_COL_HOVER);
+        ocg_draw_stroke_round(rt, g_props, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, pl, ocg_draw_meta(), g_props, OCG_COL_MUTED);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        ocg_draw_control("about.properties", "Channel properties", g_props);
+    }
+    ocg_draw_text(rt, line, ocg_draw_display(), ocg_draw_rf(x, y, x + w - (g_props.right > g_props.left ? g_props.right - g_props.left + 8 : 0), y + 30), OCG_COL_TEXT);
     y += 34;
 
     if (c->archived) {
@@ -397,6 +415,85 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_gfx_clip_pop(rt);
 }
 
+/* The About tab's actions, which Channel properties uses too (chprops.h). */
+void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act) {
+    if (!ac || !ocg_ui_client()) return;
+    switch (act) {
+    case OCG_ABOUT_ACT_TOPIC: {
+        ocg_text_field f[1] = { { OCG_FF_TEXT, "Topic", "Shown in the channel header. Leave empty to clear it.", "" } };
+        if (ac->topic) snprintf(f[0].value, sizeof f[0].value, "%s", ac->topic);
+        if (ocg_modal_form_dialog(hwnd, "Set channel topic", f, 1))
+            oca_client_update_channel(ocg_ui_client(), ac->channel_id, OCW_CHUP_TOPIC, f[0].value);
+        break;
+    }
+    case OCG_ABOUT_ACT_DESC: {
+        /* Enter is a new line here; Ctrl+Enter saves (OCG_FF_MULTILINE). */
+        ocg_text_field f[1] = { { OCG_FF_MULTILINE, "Description",
+                            "Enter for a new line, Ctrl+Enter to save.", "" } };
+        if (ac->description) snprintf(f[0].value, sizeof f[0].value, "%s", ac->description);
+        if (ocg_modal_form_dialog(hwnd, "Channel description", f, 1))
+            oca_client_update_channel(ocg_ui_client(), ac->channel_id, OCW_CHUP_DESCRIPTION, f[0].value);
+        break;
+    }
+    case OCG_ABOUT_ACT_RENAME: {
+        ocg_text_field f[1] = { { OCG_FF_TEXT, "Channel name", "Lowercase, no spaces. The id does not change, so history and membership follow.", "" } };
+        snprintf(f[0].value, sizeof f[0].value, "%s", ac->name ? ac->name : "");
+        if (ocg_modal_form_dialog(hwnd, "Rename channel", f, 1))
+            oca_client_update_channel(ocg_ui_client(), ac->channel_id, OCW_CHUP_RENAME, f[0].value);
+        break;
+    }
+    case OCG_ABOUT_ACT_HOOKS: {
+        ocg_ui_close_overlays();
+        /* The list draws where the transcript does; on the About tab the
+         * page would be drawn over it, and the list never seen. */
+        ocg_ui_tab_set(OCG_TAB_MESSAGES);
+        oca_client_webhooks(ocg_ui_client(), ac->channel_id);
+        break;
+    }
+    case OCG_ABOUT_ACT_VISIBILITY: {
+        char t[400];
+        if (ac->is_public) {
+            snprintf(t, sizeof t,
+                     "Make #%s private?\n\nOnly its members will be able to read it. Anyone "
+                     "who was browsing it without joining loses access, and it disappears "
+                     "from the channel directory. Nothing is deleted, and you can make it "
+                     "public again.", ac->name ? ac->name : "");
+            ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_PRIVATE, ac->channel_id, "Make private?", t, "Make private");
+        } else {
+            /* The dangerous direction gets the danger wording. "You can change it
+             * back" is true and irrelevant: the history has been read by then. */
+            snprintf(t, sizeof t,
+                     "Make #%s public?\n\nEveryone in this workspace will be able to read it, "
+                     "INCLUDING EVERYTHING ALREADY SAID IN IT, from before it was "
+                     "public. Making it private again does not undo that.",
+                     ac->name ? ac->name : "");
+            ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_PUBLIC, ac->channel_id, "Make public?", t, "Make public");
+        }
+        break;
+    }
+    case OCG_ABOUT_ACT_ARCHIVE: {
+        if (ac->archived) {
+            oca_client_update_channel(ocg_ui_client(), ac->channel_id, OCW_CHUP_UNARCHIVE, "");
+        } else {
+            /* Reversible, but it changes the channel for everyone — worth a
+             * confirm, unlike the topic. */
+            char t[240];
+            snprintf(t, sizeof t,
+                     "Archive #%s?\n\nIt becomes read-only and disappears from the sidebar of "
+                     "anyone who is not a member. History stays searchable, and you can "
+                     "unarchive it later.", ac->name ? ac->name : "");
+            ocg_modal_confirm_open(hwnd, OCG_CONF_CHANNEL_ARCHIVE, ac->channel_id, "Archive channel?", t, "Archive");
+        }
+        break;
+    }
+    case OCG_ABOUT_ACT_POST_POLICY:   /* who may post: everyone, or its managers and admins (REQ-398) */
+        oca_client_update_channel(ocg_ui_client(), ac->channel_id,
+                                  ac->post_policy == OCW_POST_MANAGERS ? OCW_CHUP_POST_EVERYONE : OCW_CHUP_POST_MANAGERS, "");
+        break;
+    default: break;
+    }
+}
+
 /* This component's state, as the other components reach it. */
 const ocg_wn_links *ocg_about_wn_links(void) { return g_wn_links; }
 int ocg_about_n_wn_links(void) { return g_n_wn_links; }
@@ -413,3 +510,4 @@ ocg_rectf ocg_about_post_policy(void) { return g_postpol; }
 ocg_rectf ocg_about_hooks(void) { return g_hooks; }
 ocg_rectf ocg_about_desc(void) { return g_desc; }
 ocg_rectf ocg_about_visibility(void) { return g_visibility; }
+ocg_rectf ocg_about_props(void) { return g_props; }

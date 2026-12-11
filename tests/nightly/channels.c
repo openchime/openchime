@@ -1655,6 +1655,82 @@ static void test_member_cap(void) {
     ui_daemon_stop(f.d);
 }
 
+
+/* properties_app:
+ * - Clicking a channel's name in its header opens Channel properties: the star, notifications and Start a call, then About, Members, Integrations and Settings, and the channel's id to copy. (Desktop)
+ * - About shows the topic, description, who created the channel and who manages it; Settings its visibility and archive. Each change is offered only to whoever may make it. (Desktop)
+ * - Left and Right move between its tabs, Tab between its controls, Enter presses one; the Members tab searches the roster. (Desktop)
+ */
+static void test_properties_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info ci;
+    CHECK(ch_create(&r.bob, "launch", 1, &ci) == 0);
+    uint64_t ch = ci.channel_id;
+    CHECK(ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, ch, &ci) == 0 && ci.joined);
+    char nm[300];
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        /* A member: the dialog, its tabs, who made it and who runs it; nothing she may not change. */
+        CHECK(open_conv(c, ch) == 0 && ui_click_id(c, "header.name") == 0 && ui_sync(c) == 0);
+        /* A change to the channel tells its members its state, its creator and managers with it. */
+        CHECK(ch_update(&r.bob, ch, OCW_CHUP_TOPIC, "Shipping Friday", &ci) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "chprops.tab.about", nm, sizeof nm) && strstr(nm, "selected") &&
+                        ui_tree_has(c, "chprops.tab.members", NULL, 0) && ui_tree_has(c, "chprops.tab.integrations", NULL, 0) &&
+                        ui_tree_has(c, "chprops.tab.settings", NULL, 0) && ui_tree_has(c, "chprops.star", NULL, 0) &&
+                        ui_tree_has(c, "chprops.notify.all", NULL, 0) && ui_shows(c, "Channel ID"));
+        for (int k = 0; k < 40 && !(ui_tree_has(c, "chprops.managers", nm, sizeof nm) && strstr(nm, "bob")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "chprops.managers", nm, sizeof nm) && strstr(nm, "bob") &&
+                        ui_tree_has(c, "chprops.created", nm, sizeof nm) && strstr(nm, "bob") &&
+                        ui_tree_has(c, "chprops.topic", NULL, 0) && !ui_tree_has(c, "chprops.rename", NULL, 0));
+        CHECK(ui_check(c, "channels", "properties_member", &UI_DEFAULT) == 0);
+        /* Tab reaches its first control, the star; Enter presses it. */
+        CHECK(ui_key(c, "Tab", 0, 0) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "chprops.star", nm, sizeof nm) && !strncmp(nm, "Starred", 7) && ui_tree_has(c, "chprops.tab.about", NULL, 0));
+        CHECK(ui_key(c, "Right", 0, 0) == 0 && ui_key(c, "Right", 0, 0) == 0 && ui_key(c, "Right", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "chprops.tab.settings", nm, sizeof nm) && strstr(nm, "selected") &&
+                        !ui_tree_has(c, "chprops.visibility", NULL, 0) && !ui_tree_has(c, "chprops.archive", NULL, 0));
+        /* Members: the roster, searched. */
+        CHECK(ui_click_id(c, "chprops.tab.members") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "chprops.members.add", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        char bid[64];
+        snprintf(bid, sizeof bid, "chprops.members.%llu", (unsigned long long)r.bob.id);
+        for (int k = 0; k < 40 && !ui_tree_has(c, bid, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, bid, nm, sizeof nm) && strstr(nm, "manager"));
+        CHECK(ui_click_id(c, "chprops.members.search") == 0 && ui_text(c, "car") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, bid, NULL, 0));
+        CHECK(ui_check(c, "channels", "properties_members", &UI_DEFAULT) == 0);
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "chprops.tab.about", NULL, 0));
+    }
+    CHECK(ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, ch, &ci) == 0 && ci.joined);   /* a change is a member's */
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a != NULL);
+    if (a) {
+        /* The owner: every change offered; a rename from About. */
+        CHECK(open_conv(a, ch) == 0 && ui_click_id(a, "header.name") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "chprops.rename", NULL, 0));
+        CHECK(ui_click_id(a, "chprops.tab.settings") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "chprops.visibility", nm, sizeof nm) && !strcmp(nm, "Make private") &&
+                        ui_tree_has(a, "chprops.archive", NULL, 0));
+        CHECK(ui_check(a, "channels", "properties_settings", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(a, "chprops.tab.about") == 0 && ui_sync(a) == 0 && ui_click_id(a, "chprops.rename") == 0 && ui_sync(a) == 0);
+        CHECK(field_type(a, "launch-day") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        char q[160];
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channels WHERE id=%llu AND name='launch-day'", (unsigned long long)ch);
+        long long v = 0;
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(v == 1);
+        /* Back in the dialog it was renamed from, with the new name. */
+        for (int k = 0; k < 40 && !ui_shows(a, "launch-day"); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, ui_tree_has(a, "chprops.tab.about", NULL, 0) && ui_shows(a, "launch-day"));
+    }
+    if (a) CHECK(ui_check(a, "channels", "properties_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 int run_channels_tests(void) {
     printf("channels: members, creating, the list, joining and leaving, managers, settings, groups, description, "
            "details, adding people, errors, default channels, access, topic, renaming, visibility, archiving, "
@@ -1695,5 +1771,6 @@ int run_channels_tests(void) {
     FLOW(preview_holds);
     FLOW(member_cap);
     FLOW(tidy_app);
+    FLOW(properties_app);
     return failures;
 }

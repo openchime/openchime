@@ -2,6 +2,7 @@
  * menus and colours. */
 
 #include "ocg/sidebar.h"
+#include "ocg/chprops.h"
 #include "ocg/admin.h"
 #include "ocg/calls.h"
 #include "ocg/dms.h"
@@ -614,12 +615,7 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
 }
 
 void ocg_sidebar_opts_save(void) {
-    if (!ocg_ui_client()) return;
-    /* Bigger than the old 64: the encoding now carries up to 32 starred channel ids
-     *, and a truncated setting would silently drop stars. */
-    char enc[512];
-    oca_sidebar_opts_encode(ocg_menu_sb(), enc, sizeof enc);
-    oca_client_set_setting(ocg_ui_client(), OCG_SB_SETTING_KEY, enc);
+    ocg_menu_sb_save();
 }
 
 void ocg_sidebar_opts_load(const oca_model *m) {
@@ -793,7 +789,8 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         if (ocg_modal_form_dialog(hwnd, "Turn into a channel", f, 1) && f[0].value[0])
             oca_client_dmconv_propose(ocg_ui_client(), cid, f[0].value);
         break; }
-    case 4:  ocg_ui_close_overlays(); oca_client_webhooks(ocg_ui_client(), cid); break;
+    case 4:  ocg_chprops_open(hwnd, cid, OCG_CHP_INTEGRATIONS); break;   /* its webhooks, in Channel properties */
+    case 90: ocg_chprops_open(hwnd, cid, OCG_CHP_ABOUT); break;
     case 5: {
         ocg_text_field f[1] = { { OCG_FF_TEXT, "Webhook label",
                             "Shown as the sender for messages posted through it.", "" } };

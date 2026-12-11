@@ -29,6 +29,8 @@
 
 #define UNREAD_CHIP_W OCG_UIS(70)
 
+static ocg_rectf g_name_btn;      /* the channel's name: Channel properties */
+
 static void topbar_field_draw(ocg_gfx *rt, const oca_model *m, float W);
 static void topbar_help_draw(ocg_gfx *rt, float W);
 static void topbar_hist_buttons(ocg_gfx *rt, float x);
@@ -326,6 +328,18 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
     }
     float title_r = x0 + w - right_used - OCG_UIS(12);
     if (title_r < tx + OCG_UIS(60)) title_r = tx + OCG_UIS(60);   /* never nothing at all */
+    /* A channel's name opens Channel properties (chprops.h); a DM's opens nothing. */
+    g_name_btn = ocg_draw_rf(0, 0, 0, 0);
+    if (c && c->kind != OCW_CHANNEL_KIND_DM) {
+        float nw = ocg_draw_text_width(title, ocg_draw_display()) + OCG_UIS(8);
+        float nr = tx + nw < title_r ? tx + nw : title_r;
+        g_name_btn = (typing[0] || topic) ? ocg_draw_rf(tx - 4, 6, nr, 34) : ocg_draw_rf(tx - 4, OCG_UIS(10), nr, OCG_EMOJI_HEADER_H - OCG_UIS(10));
+        if (ocg_draw_in_rect(g_name_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y()) && !ocg_ui_pointer_blocked())
+            ocg_draw_fill_round(rt, g_name_btn, OCG_R_CONTROL, OCG_COL_HOVER);
+        char nm[200];
+        snprintf(nm, sizeof nm, "%s, channel properties", title);
+        ocg_draw_control("header.name", nm, g_name_btn);
+    }
 
     if (typing[0]) {
         ocg_draw_text(rt, title, ocg_draw_display(), ocg_draw_rf(tx, 6, title_r, 34), OCG_COL_TEXT);
@@ -672,6 +686,7 @@ float ocg_header_draw_banner(ocg_gfx *rt, const oca_model *m, float x0, float w,
 /* This component's state, as the other components reach it. */
 oca_chan_colors *ocg_header_colors(void) { return &g_colors; }
 ocg_rectf ocg_header_retry_btn(void) { return g_retry_btn; }
+ocg_rectf ocg_header_name_btn(void) { return g_name_btn; }
 int  ocg_header_banner_on(void) { return g_banner_on; }
 void ocg_header_banner_on_set(int on) { g_banner_on = on; }
 int  ocg_header_banner_action(void) { return g_banner_action; }
