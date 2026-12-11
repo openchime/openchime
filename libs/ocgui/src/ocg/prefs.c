@@ -62,6 +62,49 @@ static int g_pref_away_idle = 2;     /* an index into AWAY_MINS: 10 minutes */
 enum { PREF_ROW_DELIVER = 90, PREF_ROW_SNDMUTE = 91,
        PREF_ROW_CLOSE = 92, PREF_ROW_MINTRAY = 93, PREF_ROW_STARTUP = 94 };
 
+/* THE SYSTEM'S OWN SOUNDS, named rather than shipped (REQ-138). The system has
+ * notification sounds a person has already chosen how to hear, and both
+ * surfaces ask for one by name -- a notification by its event, the app's own
+ * window and the call ring through the platform's player -- so nothing is
+ * bundled, and a person who quietened their system is followed. The names are
+ * the system's own events, so "a message" and "a mention" differ the way the
+ * system already tells them apart. Per event, because a cue is only useful if
+ * it distinguishes. Owned here, with the choices, since Preferences is where
+ * they are chosen; the notifications and the call ring read them. */
+static const struct { const char *label, *alias; } g_sound[OCG_SNDV_COUNT] = {
+    { "Default",  "Notification.Default"  },
+    { "Message",  "Notification.IM"       },
+    { "Mail",     "Notification.Mail"     },
+    { "Reminder", "Notification.Reminder" },
+    { "Silent",   NULL                    },
+};
+static const char *const g_sound_labels[OCG_SNDV_COUNT] = { "Default", "Message", "Mail", "Reminder", "Silent" };
+static const int g_snd_default[OCG_OCSND_COUNT] = { OCG_SNDV_IM, OCG_SNDV_REMINDER, OCG_SNDV_MAIL, OCG_SNDV_DEFAULT };
+static int g_snd_choice[OCG_OCSND_COUNT] = { OCG_SNDV_IM, OCG_SNDV_REMINDER, OCG_SNDV_MAIL, OCG_SNDV_DEFAULT };
+static ocg_rectf g_snd_play[OCG_OCSND_COUNT];   /* each sound row's Play, where drawn */
+
+int        *ocg_prefs_snd_choice(void) { return g_snd_choice; }
+const char *ocg_prefs_sound_label(int v) { return v >= 0 && v < OCG_SNDV_COUNT ? g_sound[v].label : ""; }
+const char *ocg_prefs_sound_alias(int v) { return v >= 0 && v < OCG_SNDV_COUNT ? g_sound[v].alias : NULL; }
+int ocg_prefs_snd_play_click(float x, float y) {
+    for (int i = 0; i < OCG_OCSND_COUNT; i++)
+        if (ocg_draw_in_rect(g_snd_play[i], x, y)) {
+            /* The choice as it stands, muted or not: asked for, so heard. Silent
+             * plays nothing. */
+            const char *alias = ocg_prefs_sound_alias(g_snd_choice[i]);
+            if (alias) ocg_plat_sound(alias);
+            return 1;
+        }
+    return 0;
+}
+
+int         ocg_prefs_snd_default(int event) { return event >= 0 && event < OCG_OCSND_COUNT ? g_snd_default[event] : OCG_SNDV_DEFAULT; }
+
+/* A sound per event (REQ-138), one row each, in OCG_OCSND_* order: the row
+ * less PREF_ROW_SND_FIRST is the event. */
+enum { PREF_ROW_SND_FIRST = 95, PREF_ROW_SND_MESSAGE = PREF_ROW_SND_FIRST, PREF_ROW_SND_PRIORITY,
+       PREF_ROW_SND_DM, PREF_ROW_SND_CALL };
+
 enum { PREF_ROW_THEME = 0, PREF_ROW_TIME, PREF_ROW_MEMBERS, PREF_ROW_DAYSEP,
        PREF_ROW_NOTIFY, PREF_ROW_QUICK, PREF_ROW_ACCENT, PREF_ROW_TEXTSIZE,
        PREF_ROW_DENSITY, PREF_ROW_RESET,
@@ -111,6 +154,7 @@ typedef struct {
     int  motion;
     int  contrast;
     oca_rail_opts rail;       /* the Navigation group (rail_opts_*) */
+    int  snd[OCG_OCSND_COUNT];   /* the sound per event (REQ-138) */
 } prefs_snap;
 
 static void scheme_set(int scheme);
@@ -154,7 +198,7 @@ static int g_win_h;
 
 static int g_win_max;
 
-static ocg_pref_hits g_pref_hits[32];
+static ocg_pref_hits g_pref_hits[64];   /* every chip on the busiest page, Notifications, with room */
 
 static int g_n_pref_hits;
 
@@ -280,6 +324,8 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_STATUS_CALL, "statuscall" },
     { PREF_ROW_AWAY_IDLE, "awayidle" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
+    { PREF_ROW_SND_MESSAGE, "snd.message" }, { PREF_ROW_SND_PRIORITY, "snd.priority" },
+    { PREF_ROW_SND_DM, "snd.dm" },           { PREF_ROW_SND_CALL, "snd.call" },
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
     { PREF_ROW_STARTUP, "startup" },     { PREF_ROW_RESET, "reset" },
@@ -326,6 +372,9 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
         break;
     case PREF_ROW_DELIVER: g_pref_deliver = v; break;
     case PREF_ROW_SNDMUTE: g_snd_muted = v; break;
+    case PREF_ROW_SND_MESSAGE: case PREF_ROW_SND_PRIORITY: case PREF_ROW_SND_DM: case PREF_ROW_SND_CALL:
+        if (v >= 0 && v < OCG_SNDV_COUNT) ocg_prefs_snd_choice()[row - PREF_ROW_SND_FIRST] = v;
+        break;
     case PREF_ROW_CLOSE:   g_pref_close = v; break;
     case PREF_ROW_MINTRAY: g_pref_min_tray = v; break;
     /* Applied immediately, not on Save: it is a registry fact rather
@@ -665,6 +714,10 @@ void ocg_prefs_save(void) {
         /* ...and High contrast: Off, On or Follow system. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";H:%d", ocg_ui_pref_contrast());
+        /* ...and the sound for each event (REQ-138), in OCG_OCSND_* order. */
+        at = strlen(enc);
+        const int *snd = ocg_prefs_snd_choice();
+        snprintf(enc + at, sizeof enc - at, ";P:%d,%d,%d,%d", snd[0], snd[1], snd[2], snd[3]);
     }
     oca_client_set_setting(ocg_ui_client(), OCG_PREFS_SETTING_KEY, enc);
     oca_client_set_setting(ocg_ui_client(), EMOTICONS_SETTING_KEY, ocg_composer_pref_emoticons() ? "on" : "off");
@@ -814,6 +867,13 @@ void ocg_prefs_load(const oca_model *m) {
             else if (k == 'A') an = val ? 1 : 0;
             else if (k == 'D') ar = val ? 1 : 0;
             else if (k == 'F') font = (val < 0 || val >= OCG_TYPEFACE_COUNT) ? OCG_TYPEFACE_DEFAULT : val;
+            else if (k == 'P') {
+                /* A sound outside the table is that event's own default. */
+                int v4[OCG_OCSND_COUNT];
+                if (sscanf(p + 2, "%d,%d,%d,%d", &v4[0], &v4[1], &v4[2], &v4[3]) == OCG_OCSND_COUNT)
+                    for (int i = 0; i < OCG_OCSND_COUNT; i++)
+                        ocg_prefs_snd_choice()[i] = (v4[i] >= 0 && v4[i] < OCG_SNDV_COUNT) ? v4[i] : ocg_prefs_snd_default(i);
+            }
             else if (k == 'b') {
                 /* The missed calls already seen, and the history asked for, so
                  * those missed while away are marked. */
@@ -883,6 +943,7 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.dpi      = ocg_ui_dpi();
     snprintf(g_prefs_snap.quick, sizeof g_prefs_snap.quick, "%s", ocg_reactions_quick_names());
     g_prefs_snap.rail = (*ocg_ui_rail());
+    for (int i = 0; i < OCG_OCSND_COUNT; i++) g_prefs_snap.snd[i] = ocg_prefs_snd_choice()[i];
 }
 
 void ocg_prefs_restore(void) {
@@ -922,6 +983,7 @@ void ocg_prefs_restore(void) {
     snprintf(ocg_reactions_quick_names(), OCG_REACTIONS_QUICK_NAMES_CAP, "%s", g_prefs_snap.quick);
     ocg_reactions_quick_rebuild();
     (*ocg_ui_rail()) = g_prefs_snap.rail;
+    for (int i = 0; i < OCG_OCSND_COUNT; i++) ocg_prefs_snd_choice()[i] = g_prefs_snap.snd[i];
     /* Text size, zoom and DPI each cost a font-table rebuild, so restore them
      * through the one path that knows that — and only when they actually moved. */
     if (ocg_ui_dpi() != g_prefs_snap.dpi) ocg_prefs_dpi_set(ocg_bars_main(), g_prefs_snap.dpi);
@@ -1539,11 +1601,18 @@ static float pref_row(ocg_gfx *rt, ocg_rectf body, float y, int row,
      * edge. A fixed inset (it was `body.right - 210`) clipped the hint mid-word the
      * moment a row had four choices instead of two — "use zoom f", "not t". The
      * chip row's width is knowable; a magic number is not. */
+    /* A label that will not fit beside its chips is not cut to "New mess...":
+     * the chips go on a line of their own under it, right-aligned as ever, and
+     * the hint under them. */
+    float chips_w = 0;
+    for (int i = 0; i < n_opts; i++) chips_w += ocg_draw_text_width(opts[i], ocg_draw_meta()) + 26 + (i ? 6 : 0);
+    int stacked = ocg_draw_text_width(label, ocg_draw_ui_b()) > (body.right - 24 - chips_w - 12) - (body.left + 24);
+    float cy = stacked ? y + 28 : y;          /* the chips' line */
     float bx = body.right - 24;
     float chips_left = body.right - 24;
     for (int i = n_opts - 1; i >= 0; i--) {
         float w = ocg_draw_text_width(opts[i], ocg_draw_meta()) + 26;
-        ocg_rectf b = ocg_draw_rf(bx - w, y + 2, bx, y + 28);
+        ocg_rectf b = ocg_draw_rf(bx - w, cy + 2, bx, cy + 28);
         int on = (i == cur);
         ocg_draw_chip_r(rt, b, opts[i], on);
         if (g_n_pref_hits < (int)(sizeof g_pref_hits / sizeof g_pref_hits[0])) {
@@ -1558,7 +1627,7 @@ static float pref_row(ocg_gfx *rt, ocg_rectf body, float y, int row,
         bx = b.left - 6;
         chips_left = b.left;
     }
-    ocg_draw_text(rt, label, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, y, chips_left - 12, y + 22), OCG_COL_TEXT);
+    ocg_draw_text(rt, label, ocg_draw_ui_b(), ocg_draw_rf(body.left + 24, y, stacked ? body.right - 24 : chips_left - 12, y + 22), OCG_COL_TEXT);
     /* The hint runs the FULL width, BELOW the chips, and wraps.
      *
      * It used to share the label's line box -- capped at the chips' left edge
@@ -1576,10 +1645,10 @@ static float pref_row(ocg_gfx *rt, ocg_rectf body, float y, int row,
         float hw = (body.right - 24) - (body.left + 24);
         hint_h = ocg_draw_text_height(hint, ocg_draw_meta_w(), hw);
         ocg_draw_text(rt, hint, ocg_draw_meta_w(),
-                  ocg_draw_rf(body.left + 24, y + 30, body.right - 24, y + 30 + hint_h),
+                  ocg_draw_rf(body.left + 24, cy + 30, body.right - 24, cy + 30 + hint_h),
                   OCG_COL_FAINT);
     }
-    float rule = y + 30 + hint_h + 8;
+    float rule = cy + 30 + hint_h + 8;
     ocg_draw_fill(rt, ocg_draw_rf(body.left + 24, rule, body.right - 24, rule + 1), OCG_COL_BORDER);
     return rule + 15;
 }
@@ -1751,7 +1820,7 @@ static float pref_accent_row(ocg_gfx *rt, ocg_rectf body, float y) {
 }
 
 void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
-    g_n_pref_hits = 0;
+    g_n_pref_hits = 0; memset(g_snd_play, 0, sizeof g_snd_play);
     for (int i = 0; i < 6; i++) g_quick_tile[i] = g_quick_clear[i] = ocg_draw_rf(0, 0, 0, 0);
 
     /* The category column. Inside the frame's content rect, with its own right
@@ -2000,6 +2069,31 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         y = pref_row(rt, body, y, PREF_ROW_SNDMUTE, "Notification sound",
                      "Muting keeps your per-event choices; it just stops playing them.",
                      MUTEV, 2, g_snd_muted);
+        {
+            static const char *const SNDROW[OCG_OCSND_COUNT][2] = {
+                { "New message",     "A message that notifies you." },
+                { "Priority person", "A mention, a keyword or a priority person." },
+                { "Direct message",  "A message in a direct conversation." },
+                { "Call",            "A call starting." },
+            };
+            static const char *const SNDAID[OCG_OCSND_COUNT] = { "message", "priority", "dm", "call" };
+            for (int i = 0; i < OCG_OCSND_COUNT; i++) {
+                /* Play, after the row's name: hear the choice before keeping it. */
+                float top = y, lw = ocg_draw_text_width(SNDROW[i][0], ocg_draw_ui_b());
+                float pw = ocg_draw_text_width("Play", ocg_draw_meta()) + 20;
+                g_snd_play[i] = ocg_draw_rf(body.left + 24 + lw + 10, top, body.left + 24 + lw + 10 + pw, top + 22);
+                y = pref_row(rt, body, y, PREF_ROW_SND_FIRST + i, SNDROW[i][0], SNDROW[i][1],
+                             g_sound_labels, OCG_SNDV_COUNT, ocg_prefs_snd_choice()[i]);
+                ocg_draw_stroke_round(rt, g_snd_play[i], OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                ocg_draw_text(rt, "Play", ocg_draw_meta(), g_snd_play[i], OCG_COL_MUTED);
+                ocg_draw_meta()->align = ST_ALIGN_LEFT;
+                char aid[40], nm[64];
+                snprintf(aid, sizeof aid, "prefs.snd.%s.play", SNDAID[i]);
+                snprintf(nm, sizeof nm, "Play the %s sound", SNDROW[i][0]);
+                ocg_draw_control(aid, nm, g_snd_play[i]);
+            }
+        }
         static const char *FLASHV[3] = { "Never", "When idle", "Always" };
         y = pref_row(rt, body, y, PREF_ROW_FLASH, "Flash the taskbar",
                      "For a mention, a keyword, a priority person or a DM.",

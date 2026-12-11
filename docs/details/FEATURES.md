@@ -2651,7 +2651,8 @@ Each behaviour is marked with where it applies:
 
 - Notification sound: On (default) or Muted, keeping per-event choices. *(Desktop)* — `notifications/own_window_app`
 - Sounds use Windows system sounds and stay silent when you silenced them. *(Desktop)* — not asserted: Windows only: the nightly drives the Linux build.
-- Message, priority, direct message and call each have a sound: Default, Message, Mail, Reminder or Silent. *(Desktop)* — not asserted: Not so: no setting chooses a sound per event; each has a fixed one (openchime/openchime#461). Muting all sounds is shown (notifications/own_window_app).
+- Message, priority, direct message and call each have a sound: Default, Message, Mail, Reminder or Silent. *(Desktop)* — `notifications/own_window_app`
+- Each sound has Play beside it, which plays the chosen sound once. *(Desktop)* — `notifications/own_window_app`
 - Muting sounds silences every event and keeps their choices. *(Desktop)* — `notifications/own_window_app`
 - At most one sound per conversation every 5 seconds. *(Desktop)* — `notifications/desktop_app`
 - The system plays the sound, obeying its quiet settings, where it can. *(Desktop)* — `notifications/own_window_app`

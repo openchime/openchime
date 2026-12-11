@@ -930,10 +930,18 @@ static int last_sound(const char *pl) {
     const char *sd = strstr(k, "\"sound\":");
     return sd ? atoi(sd + 8) : -1;
 }
-/* A Preferences choice made and saved: `id` in the Notifications category. */
-static int pref_choose(ui_client *c, const char *id) {
-    return ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
-           ui_click_id(c, id) == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0 ? 0 : -1;
+/* Notifications' Preferences open, scrolled until `id` is on screen: 0, or -1
+ * when it never comes into view. */
+static int prefs_reach(ui_client *c, const char *id) {
+    if (ui_click_id(c, "rail.you") != 0 || ui_click_id(c, "menu.70") != 0 || ui_click_id(c, "prefs.cat.notifications") != 0) return -1;
+    /* Down first, then up: the page keeps where it was scrolled to. */
+    for (int k = 0; k < 60 && !ui_tree_has(c, id, NULL, 0); k++) { ui_wheel(c, 560, 500, k < 30 ? -3 : 3); ui_sync(c); }
+    return ui_tree_has(c, id, NULL, 0) ? 0 : -1;
+}
+/* A Preferences choice made and saved: `id` in the Notifications category,
+ * wherever on the page it is. */
+static int pref_choose_far(ui_client *c, const char *id) {
+    return prefs_reach(c, id) == 0 && ui_click_id(c, id) == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
 /* desktop_app:
@@ -992,15 +1000,15 @@ static void test_desktop_app(void) {
         CHECK(ui_platform_set(c, "idle_ms", "5000") == 0 && flow_advance(&r.f, 6000, 1000) == 0);
         CHECK(post(&r, &r.bob, side.channel_id, "@carol again") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "\"what\":\"notify\"") && !strstr(pl, "\"what\":\"flash\"")); free(pl);
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.flash.2") == 0 && ui_platform_set(c, "focus", "0") == 0 && flow_advance(&r.f, 6000, 1000) == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.flash.2") == 0 && ui_platform_set(c, "focus", "0") == 0 && flow_advance(&r.f, 6000, 1000) == 0);
         free(asked(c));
         CHECK(post(&r, &r.bob, side.channel_id, "@carol always") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "\"what\":\"flash\"")); free(pl);
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.flash.0") == 0 && ui_platform_set(c, "focus", "0") == 0 && flow_advance(&r.f, 6000, 1000) == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.flash.0") == 0 && ui_platform_set(c, "focus", "0") == 0 && flow_advance(&r.f, 6000, 1000) == 0);
         free(asked(c));
         CHECK(post(&r, &r.bob, side.channel_id, "@carol never") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "\"what\":\"notify\"") && !strstr(pl, "\"what\":\"flash\"")); free(pl);
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.flash.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.flash.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
         /* Her own, and one deleted before it could show: nothing. */
         free(asked(c));
         CHECK(post(&r, &r.carol, side.channel_id, "my own words") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
@@ -1037,15 +1045,15 @@ static void test_desktop_app(void) {
         pl = asked(c); CHECK(pl && count_of_str(pl, "\"what\":\"notify\"") == 0); free(pl);
         CHECK(schedule(&r.carol, OCW_DND_OFF, 0, 0, 0, 0, NULL) == 0 && ui_sync(c) == 0);
         /* Count: "N new messages" without the words; Off: nothing. */
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.notify.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.notify.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
         free(asked(c));
         CHECK(post(&r, &r.bob, side.channel_id, "counted, not shown") != 0 && flow_advance(&r.f, 6000, 1000) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "new message") && !strstr(pl, "counted, not shown")); free(pl);
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.notify.0") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.notify.0") == 0 && ui_platform_set(c, "focus", "0") == 0);
         free(asked(c));
         CHECK(post(&r, &r.bob, side.channel_id, "notifications off") != 0 && flow_advance(&r.f, 6000, 1000) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && count_of_str(pl, "\"what\":\"notify\"") == 0); free(pl);
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.notify.2") == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.notify.2") == 0);
         /* In front, on #side: nothing for it. Then read elsewhere: withdrawn. */
         CHECK(open_conv(c, side.channel_id) == 0);
         free(asked(c));
@@ -1145,8 +1153,7 @@ static void test_actions_app(void) {
 
 /* The notifications sheet open: Preferences, Notifications, its levels. */
 static int sheet_open(ui_client *c) {
-    return ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
-           ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0 ? 0 : -1;
+    return prefs_reach(c, "prefs.levels.0") == 0 && ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 static long long carol_col(room *r, const char *col) {
     char sql[160];
@@ -1295,6 +1302,8 @@ static void test_mute_app(void) {
  * - Where the system cannot show one, OpenChime's own window does. (Desktop)
  * - When the system cannot notify, OpenChime falls back without failing. (Desktop)
  * - The system plays the sound, obeying its quiet settings, where it can. (Desktop)
+ * - Message, priority, direct message and call each have a sound: Default, Message, Mail, Reminder or Silent. (Desktop)
+ * - Each sound has Play beside it, which plays the chosen sound once. (Desktop)
  */
 static void test_own_window_app(void) {
     room r;
@@ -1308,7 +1317,7 @@ static void test_own_window_app(void) {
     CHECK(c != NULL);
     if (c) {
         char *pl;
-        CHECK(open_conv(c, 1) == 0 && pref_choose(c, "prefs.deliver.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(open_conv(c, 1) == 0 && pref_choose_far(c, "prefs.deliver.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
         free(asked(c));
         /* Four conversations: three shown, the newest last, no system notification, a sound by name. */
         for (int i = 0; i < 4; i++) { char t[32]; snprintf(t, sizeof t, "hello in %s", names[i]); CHECK(post(&r, &r.bob, ch[i].channel_id, t) != 0); CHECK(flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0); }
@@ -1332,22 +1341,67 @@ static void test_own_window_app(void) {
         CHECK(flow_advance(&r.f, 9000, 500) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "\"channels\":[]")); free(pl);
         /* Sounds muted: shown, silent. */
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.sound.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.sound.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
         free(asked(c));
         CHECK(post(&r, &r.bob, ch[0].channel_id, "quietly") != 0 && flow_advance(&r.f, 6000, 1000) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && strstr(pl, "quietly") && !strstr(pl, "\"what\":\"sound\"")); free(pl);
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.sound.0") == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.sound.0") == 0);
         /* Off: nothing at all. */
-        CHECK(pref_choose(c, "prefs.deliver.2") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(pref_choose_far(c, "prefs.deliver.2") == 0 && ui_platform_set(c, "focus", "0") == 0);
         free(asked(c));
         CHECK(post(&r, &r.bob, ch[1].channel_id, "nobody told") != 0 && flow_advance(&r.f, 6000, 1000) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && !strstr(pl, "nobody told") && !strstr(pl, "\"what\":\"sound\"")); free(pl);
         /* The system's, but it cannot notify: OpenChime's own window does, the app carrying on. */
-        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose(c, "prefs.deliver.0") == 0 && ui_platform_set(c, "notify_caps", "0") == 0);
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.deliver.0") == 0 && ui_platform_set(c, "notify_caps", "0") == 0);
         CHECK(ui_platform_set(c, "focus", "0") == 0);
         free(asked(c));
         CHECK(post(&r, &r.bob, ch[2].channel_id, "fallen back") != 0 && flow_advance(&r.f, 6000, 1000) == 0 && ui_sync(c) == 0);
         pl = asked(c); CHECK(pl && (strstr(pl, "\"body\":\"fallen back\"") != NULL)); free(pl);
+        /* A sound per event: Mail for a new message, Reminder for a direct one.
+         * The system's notifications carry them (OCP_OSN_SOUND_MAIL 2,
+         * _REMINDER 3)... */
+        ocw_channel_info di;
+        CHECK(dm_with(&r.bob, r.carol.id, &di) == 0);
+        CHECK(ui_platform_set(c, "notify_caps", "0x1f") == 0 && ui_platform_set(c, "focus", "1") == 0);
+        CHECK(pref_choose_far(c, "prefs.snd.message.2") == 0 && pref_choose_far(c, "prefs.snd.dm.3") == 0);
+        CHECK(ui_platform_set(c, "focus", "0") == 0 && flow_advance(&r.f, 6000, 1000) == 0);
+        free(asked(c));
+        CHECK(post(&r, &r.bob, ch[3].channel_id, "by mail") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
+        pl = asked(c); CHECK(pl && strstr(pl, "by mail") && last_sound(pl) == 2); free(pl);
+        CHECK(post(&r, &r.bob, di.channel_id, "just you") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
+        pl = asked(c); CHECK(pl && strstr(pl, "just you") && last_sound(pl) == 3); free(pl);
+        /* ...and OpenChime's own window plays them by name. */
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.deliver.1") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(flow_advance(&r.f, 6000, 1000) == 0);
+        free(asked(c));
+        CHECK(post(&r, &r.bob, ch[0].channel_id, "mail again") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
+        pl = asked(c); CHECK(pl && strstr(pl, "mail again") && strstr(pl, "\"what\":\"sound\",\"name\":\"Notification.Mail\"")); free(pl);
+        CHECK(post(&r, &r.bob, di.channel_id, "you again") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
+        pl = asked(c); CHECK(pl && strstr(pl, "you again") && strstr(pl, "\"what\":\"sound\",\"name\":\"Notification.Reminder\"")); free(pl);
+        /* Silent: shown, nothing played. */
+        CHECK(ui_platform_set(c, "focus", "1") == 0 && pref_choose_far(c, "prefs.snd.message.4") == 0 && ui_platform_set(c, "focus", "0") == 0);
+        CHECK(flow_advance(&r.f, 6000, 1000) == 0);
+        free(asked(c));
+        CHECK(post(&r, &r.bob, ch[1].channel_id, "hush") != 0 && flow_advance(&r.f, 1000, 250) == 0 && ui_sync(c) == 0);
+        pl = asked(c); CHECK(pl && strstr(pl, "hush") && !strstr(pl, "\"what\":\"sound\"")); free(pl);
+        /* Kept: a new start of the app shows both choices. */
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
+        {
+            char nm[96] = "", nd[96] = "";
+            CHECK(prefs_reach(c, "prefs.snd.dm.3") == 0);
+            CHECK_SCREEN(c, ui_tree_has(c, "prefs.snd.message.4", nm, sizeof nm) && !strcmp(nm, "New message: Silent, selected") &&
+                            ui_tree_has(c, "prefs.snd.dm.3", nd, sizeof nd) && !strcmp(nd, "Direct message: Reminder, selected"));
+            CHECK(ui_check(c, "notifications", "sounds", &UI_DEFAULT) == 0);
+            /* Play: the row's chosen sound, once, by name; Silent's, nothing. */
+            free(asked(c));
+            CHECK(ui_click_id(c, "prefs.snd.dm.play") == 0 && ui_sync(c) == 0);
+            char *pl = asked(c);
+            CHECK(pl && count_of_str(pl, "\"what\":\"sound\",\"name\":\"Notification.Reminder\"") == 1 && count_of_str(pl, "\"what\":\"sound\"") == 1);
+            free(pl);
+            CHECK(ui_click_id(c, "prefs.snd.message.play") == 0 && ui_sync(c) == 0);
+            pl = asked(c); CHECK(pl && !strstr(pl, "\"what\":\"sound\"")); free(pl);
+            CHECK(ui_click_id(c, "modal.button.cancel") == 0 && ui_sync(c) == 0);
+        }
     }
     if (c) CHECK(ui_check(c, "notifications", "own_window_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

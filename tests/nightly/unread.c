@@ -585,6 +585,13 @@ static void test_divider_app(void) {
     room_close(&r);
 }
 
+/* Preferences > Notifications' "levels" button, scrolled to: the sound rows
+ * above it take more than the page shows. 0, or -1 when it never shows. */
+static int prefs_levels_reach(ui_client *c) {
+    for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.levels.0", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+    return ui_tree_has(c, "prefs.levels.0", NULL, 0) ? 0 : -1;
+}
+
 /* receipts_app:
  * - Notification settings have a switch for sharing read receipts. (Desktop)
  * - "Share my read receipts", or "Off for this workspace: nobody sees who has read what." (Desktop)
@@ -612,7 +619,7 @@ static void test_receipts_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "+2", 40));
         CHECK(ui_check(c, "unread", "seen_by", &UI_DEFAULT) == 0);
         /* The switch, in Notifications: on; off, and stored. */
-        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
         char nm[96];
         CHECK_SCREEN(c, ui_tree_has(c, "prefs.receipts", nm, sizeof nm) && !strcmp(nm, "Share my read receipts, on"));
         CHECK(ui_click_id(c, "prefs.receipts") == 0 && ui_sync(c) == 0);
@@ -638,7 +645,7 @@ static void test_receipts_off_app(void) {
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "composer") == 0 && ui_text(c, "who has seen this") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
         CHECK(ack(&r.bob, 1, newest_in(r.f.d, 1)) == 0 && flow_advance(&r.f, 2000, 500) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "Seen by"));
-        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Off for this workspace: nobody sees who has read what.") && !ui_tree_has(c, "prefs.receipts", NULL, 0));
         CHECK(ui_key(c, "Escape", 0, 0) == 0);
     }

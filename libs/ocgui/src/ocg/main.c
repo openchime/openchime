@@ -1160,6 +1160,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (ocg_prefs_pref_cat() == OCG_PC_AICLIENTS)
             for (int i = 0; i < ocg_draw_n_agtbtns(); i++)
                 if (ocg_draw_in_rect(ocg_draw_agtbtns()[i].r, x, y)) { ocg_admin_agents_press(hwnd, ocg_draw_agtbtns()[i].kind, ocg_draw_agtbtns()[i].id); return 1; }
+        if (ocg_prefs_snd_play_click(x, y)) return 1;   /* a sound row's Play */
         for (int i = 0; i < ocg_prefs_n_pref_hits(); i++) {
             if (!ocg_draw_in_rect(ocg_prefs_pref_hits()[i].r, x, y)) continue;
             ocg_prefs_pref_choose(hwnd, ocg_prefs_pref_hits()[i].row, ocg_prefs_pref_hits()[i].val);

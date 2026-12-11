@@ -4011,7 +4011,7 @@ void ocg_calls_draw_share_full(ocg_gfx *rt, const oca_model *m, float W, float H
 
 void ocg_calls_notify_call(const char *title, const char *body, const char *source,
                         uint64_t ws_slot, uint64_t channel_id) {
-    int snd = ocg_prefs_snd_muted() ? OCG_SNDV_SILENT : ocg_notify_snd_choice()[OCG_OCSND_CALL];
+    int snd = ocg_prefs_snd_muted() ? OCG_SNDV_SILENT : ocg_prefs_snd_choice()[OCG_OCSND_CALL];
     if (ocg_prefs_pref_deliver() == OCG_DELIVER_OS && (ocp_osn_caps() & OCP_OSN_CAP_ACTIONS)) {
         char tag[64], grp[64], arg[96], ja[96], da[96];
         snprintf(tag, sizeof tag, "call%llu", (unsigned long long)channel_id);

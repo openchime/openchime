@@ -558,6 +558,13 @@ static int cap_has(const ocw_capabilities *caps, const char *name) {
     return 0;
 }
 
+/* Preferences > Notifications' "levels" button, scrolled to: the sound rows
+ * above it take more than the page shows. 0, or -1 when it never shows. */
+static int prefs_levels_reach(ui_client *c) {
+    for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.levels.0", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+    return ui_tree_has(c, "prefs.levels.0", NULL, 0) ? 0 : -1;
+}
+
 /* workspace_information:
  * - After sign-in the client learns the workspace's name, mode, user cap, call size limit, video size limit and email address name. (All clients)
  * - After sign-in the client receives the workspace settings marked visible to clients, read-only. (All clients)
@@ -599,8 +606,7 @@ static void test_workspace_information(void) {
         CHECK(card_signin(c, f.d, "carol", "pw-carol-harness") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.workspace", nm, sizeof nm) && strstr(nm, "Harness Team"));
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_tree_has(c, "menu.76", NULL, 0));       /* AI clients */
-        CHECK(ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
-              ui_click_id(c, "prefs.levels.0") == 0);                        /* the notifications sheet */
+        CHECK(ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0);                        /* the notifications sheet */
         CHECK_SCREEN(c, ui_shows_scrolled(c, "Share my read receipts", 20));
         CHECK(ui_check(c, "workspaces", "receipts_on", &UI_DEFAULT) == 0);
     }
@@ -616,8 +622,7 @@ static void test_workspace_information(void) {
         CHECK(card_signin(c, f.d, "carol", "pw-carol-harness") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "sidebar.workspace", nm, sizeof nm) && strstr(nm, "harness") && !strstr(nm, "Harness"));
         CHECK(ui_click_id(c, "rail.you") == 0 && !ui_tree_has(c, "menu.76", NULL, 0));
-        CHECK(ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
-              ui_click_id(c, "prefs.levels.0") == 0);                        /* the notifications sheet */
+        CHECK(ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && prefs_levels_reach(c) == 0 && ui_click_id(c, "prefs.levels.0") == 0);                        /* the notifications sheet */
         CHECK_SCREEN(c, ui_shows_scrolled(c, "Off for this workspace: nobody sees who has read what.", 20) &&
                         !ui_shows(c, "Share my read receipts"));
         CHECK(ui_check(c, "workspaces", "receipts_off", &UI_DEFAULT) == 0);

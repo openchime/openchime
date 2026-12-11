@@ -166,6 +166,17 @@ int  ocg_prefs_pref_min_tray(void);
 int  ocg_prefs_close_to_tray_told(void);
 void ocg_prefs_close_to_tray_told_set(int v);
 int  ocg_prefs_snd_muted(void);
+/* The sound each event plays (REQ-138), OCG_OCSND_COUNT of them, OCG_SNDV_*:
+ * chosen in Preferences, read by the notifications and the call ring. A
+ * sound's name as offered, the system sound it is (NULL: Silent), and each
+ * event's own before anyone chooses. */
+int        *ocg_prefs_snd_choice(void);
+const char *ocg_prefs_sound_label(int v);
+const char *ocg_prefs_sound_alias(int v);
+int         ocg_prefs_snd_default(int event);
+/* A sound row's Play pressed at (x, y): its chosen sound played once. 1 when
+ * it was one. */
+int         ocg_prefs_snd_play_click(float x, float y);
 int  ocg_prefs_pref_flash(void);
 /* SYSTEM is where the application behaves as an application rather than as a
  * chat surface: what the close button does, whether it starts with Windows.
