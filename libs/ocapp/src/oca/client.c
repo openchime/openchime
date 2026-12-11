@@ -2242,6 +2242,14 @@ uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thre
                               uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
                               uint32_t duration_ms, uint16_t width, uint16_t height,
                               const char *caption, int also_channel) {
+    return oca_client_post_video_t(c, channel_id, thread_root, video, video_len, poster, poster_len,
+                                   duration_ms, width, height, caption, also_channel, NULL);
+}
+
+uint64_t oca_client_post_video_t(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
+                                uint32_t duration_ms, uint16_t width, uint16_t height,
+                                const char *caption, int also_channel, const char *transcript) {
     oca_cmd *cmd = (c && channel_id && video && video_len && poster && poster_len)
                 ? oca_cmd_new(OCA_CMD_POST_VIDEO) : NULL;
     if (!cmd) { free(video); free(poster); return 0; }
@@ -2255,6 +2263,7 @@ uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thre
     cmd->blob2 = poster; cmd->blob2_len = poster_len;
     cmd->duration_ms = duration_ms;
     cmd->media_w = width; cmd->media_h = height;
+    if (transcript && transcript[0] && strlen(transcript) <= OCW_TRANSCRIPT_MAX) cmd->body3 = strdup(transcript);
     uint64_t tag = cmd->xfer_tag;
     oca_queue_push(&c->cmds, cmd);
     return tag;

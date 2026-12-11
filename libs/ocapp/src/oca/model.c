@@ -571,6 +571,7 @@ void oca_model_free(oca_model *m) {
     free(m->listen_ready);
     free(m->preview_ready);
     for (uint8_t i = 0; i < m->n_stt_words; i++) free(m->stt_words[i].text);
+    for (uint8_t i = 0; i < m->n_vm_stt; i++) free(m->vm_stt[i].text);
     m->n_stt_words = 0;
     for (uint8_t i = 0; i < m->n_fetched; i++) free(m->fetched[i].data);
     for (size_t i = 0; i < m->n_channels; i++) channel_free(&m->channels[i]);
@@ -1723,6 +1724,7 @@ static void msg_add_attach(oca_msg *msg, const oca_ev *e) {
     a->duration_ms = e->duration_ms;
     a->width = e->media_w; a->height = e->media_h;
     a->poster_id = e->poster_id;
+    a->transcript_id = e->transcript_id;
     /* A snippet's (REQ-226): the title in the spare heap slot, the language in
      * the short one. */
     snprintf(a->title, sizeof a->title, "%s", (e->media_kind == OCW_MEDIA_SNIPPET && e->topic) ? e->topic : "");
@@ -2591,6 +2593,32 @@ static void call_chat_mark(oca_model *m, uint64_t chat, uint64_t call_id) {
     if (c->kind != OCW_CHANNEL_KIND_DM) c->kind = OCW_CHANNEL_KIND_DM;
 }
 
+/* A transcript segment's words, by its id; the oldest dropped when full. */
+static void vm_stt_put(oca_model *m, uint32_t seg, const char *text) {
+    for (uint8_t i = 0; i < m->n_vm_stt; i++)
+        if (m->vm_stt[i].segment_id == seg) { free(m->vm_stt[i].text); m->vm_stt[i].text = strdup(text); return; }
+    if (m->n_vm_stt == OCA_VM_SEGMENTS_MAX) {
+        free(m->vm_stt[0].text);
+        memmove(&m->vm_stt[0], &m->vm_stt[1], (OCA_VM_SEGMENTS_MAX - 1) * sizeof m->vm_stt[0]);
+        m->n_vm_stt--;
+    }
+    m->vm_stt[m->n_vm_stt].segment_id = seg;
+    m->vm_stt[m->n_vm_stt].text = strdup(text);
+    m->n_vm_stt++;
+}
+
+int oca_model_transcript_seg(const oca_model *m, uint32_t segment_id, const char **text) {
+    for (uint8_t i = 0; m && i < m->n_vm_stt; i++)
+        if (m->vm_stt[i].segment_id == segment_id) { if (text) *text = m->vm_stt[i].text ? m->vm_stt[i].text : ""; return 1; }
+    if (text) *text = NULL;
+    return 0;
+}
+
+void oca_model_transcript_forget(oca_model *m) {
+    for (uint8_t i = 0; m && i < m->n_vm_stt; i++) free(m->vm_stt[i].text);
+    if (m) m->n_vm_stt = 0;
+}
+
 void oca_model_apply(oca_model *m, oca_ev *e) {
     switch (e->type) {
     case OCA_EV_CONNECTED:
@@ -2793,6 +2821,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     case OCA_EV_STT_TEXT:
         m->stt_answered++;
+        /* A video message's transcript: each segment's words kept by its id
+         * until the recording is posted (VIDEO-MESSAGES.md §10b). */
+        if (e->op == OCW_STT_MODE_TRANSCRIPT) {
+            vm_stt_put(m, e->count, e->body ? e->body : "");
+            break;
+        }
         /* Free talk's words are already a message, arriving as a BROADCAST like
          * any other; only push to talk's are the composer's to take. */
         if (e->op == OCW_STT_MODE_PTT && e->body && e->body[0]) {
@@ -2810,6 +2844,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     case OCA_EV_STT_ERROR:
         m->stt_answered++;
+        if (e->op == OCW_STT_MODE_TRANSCRIPT) { vm_stt_put(m, e->count, ""); break; }   /* answered, with nothing */
         m->stt_error_code = (uint16_t)e->size;
         m->stt_error_seq++;
         break;

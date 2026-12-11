@@ -10,6 +10,7 @@
 #include "ocg/reactions.h"
 #include "ocg/ui.h"
 #include "oct/mathlayout.h"
+#include "oca/transcript.h"
 
 #define REPLY_ROW_H OCG_UIS(26.0f)     /* the "N replies" row under a thread's parent */
 
@@ -648,6 +649,35 @@ int ocg_msgtext_clip_hit(float x, float y, uint64_t *aid, float *seek) {
     return 0;
 }
 
+/* Video messages whose transcript is open under them, by the video's id. */
+enum { TS_OPEN_MAX = 32, TS_LINES_MAX = 200 };
+static uint64_t g_ts_open[TS_OPEN_MAX];
+static int      g_n_ts_open;
+static struct { ocg_rectf r; uint64_t vid; } g_ts_hits[32];
+static int      g_n_ts_hits;
+
+static int ts_is_open(uint64_t vid) {
+    for (int i = 0; i < g_n_ts_open; i++) if (g_ts_open[i] == vid) return 1;
+    return 0;
+}
+
+int ocg_msgtext_transcript_click(float x, float y) {
+    for (int i = 0; i < g_n_ts_hits; i++) {
+        if (!ocg_draw_in_rect(g_ts_hits[i].r, x, y)) continue;
+        uint64_t vid = g_ts_hits[i].vid;
+        int k = 0;
+        while (k < g_n_ts_open && g_ts_open[k] != vid) k++;
+        if (k < g_n_ts_open) g_ts_open[k] = g_ts_open[--g_n_ts_open];
+        else {
+            if (g_n_ts_open == TS_OPEN_MAX) { memmove(g_ts_open, g_ts_open + 1, sizeof g_ts_open[0] * (TS_OPEN_MAX - 1)); g_n_ts_open--; }
+            g_ts_open[g_n_ts_open++] = vid;
+        }
+        ocg_ui_invalidate();
+        return 1;
+    }
+    return 0;
+}
+
 static void draw_clip_card(ocg_gfx *rt, const oca_msg *msg, const oca_attachment *at, ocg_rectf box) {
     ocg_draw_fill_round(rt, box, OCG_R_CONTROL, OCG_COL_INPUT);
     ocg_draw_stroke_round(rt, box, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
@@ -692,6 +722,17 @@ static void draw_clip_card(ocg_gfx *rt, const oca_msg *msg, const oca_attachment
     ocg_draw_control(id, nm, play);
     snprintf(id, sizeof id, "message.%llu.audio.%llu.seek", (unsigned long long)msg->message_id, (unsigned long long)at->id);
     ocg_draw_control(id, "Position", track);
+}
+
+/* How many lines an open transcript shows: its lines, or one while it comes. */
+static int ts_lines_shown(const oca_attachment *a) {
+    if (!a->transcript_id || !ts_is_open(a->id)) return 0;
+    size_t tl = 0;
+    const char *tt = ocg_msgtext_snip_text(a->transcript_id, &tl);
+    if (!tt) return 1;
+    oca_tline ln[TS_LINES_MAX];
+    size_t n = oca_transcript_parse(tt, tl, ln, TS_LINES_MAX);
+    return n ? (int)n : 1;
 }
 
 int ocg_msgtext_is_video_msg(const oca_attachment *a) {
@@ -1941,8 +1982,12 @@ float ocg_msgtext_msg_height(const oca_msg *msg, float content_w, int grouped,
             thumbs += SNIP_CARD_H + 6.0f;         /* its title and first lines (REQ-226) */
         else if (is_clip(&msg->attach[i]))
             thumbs += CLIP_CARD_H + 6.0f;         /* its player (REQ-273) */
-        else if (!msg->attach[i].reclaimed && (ocg_draw_mime_is_image(msg->attach[i].mime) || ocg_msgtext_is_video_msg(&msg->attach[i])))
+        else if (!msg->attach[i].reclaimed && (ocg_draw_mime_is_image(msg->attach[i].mime) || ocg_msgtext_is_video_msg(&msg->attach[i]))) {
             thumbs += THUMB_H + 6.0f + OCG_LINE_H;   /* + the filename line above it */
+            /* A video message's transcript: its row, and its lines when open. */
+            if (ocg_msgtext_is_video_msg(&msg->attach[i]) && msg->attach[i].transcript_id)
+                thumbs += OCG_LINE_H * (float)(1 + ts_lines_shown(&msg->attach[i]));
+        }
         else
             extra++;
     }
@@ -2757,6 +2802,42 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 ocg_draw_control(aid, "Download", db);
             }
             by += THUMB_H + 6.0f;
+            /* Its transcript (VIDEO-MESSAGES.md §10b): a row that opens its
+             * lines, each with when it is said. */
+            if (at->transcript_id) {
+                int open = ts_is_open(at->id);
+                const char *lbl = open ? "Hide transcript \xE2\x96\xBE" : "Transcript \xE2\x96\xB8";
+                float lw = ocg_draw_text_width(lbl, ocg_draw_meta()) + OCG_UIS(8);
+                ocg_rectf tr = ocg_draw_rf(tx, by, tx + lw, by + OCG_LINE_H);
+                ocg_draw_text(rt, lbl, ocg_draw_meta(), tr, OCG_COL_ACCENT);
+                if (g_n_ts_hits < 32) { g_ts_hits[g_n_ts_hits].r = tr; g_ts_hits[g_n_ts_hits].vid = at->id; g_n_ts_hits++; }
+                char aid[64];
+                snprintf(aid, sizeof aid, "message.%llu.transcript", (unsigned long long)msg->message_id);
+                ocg_draw_control(aid, open ? "Hide transcript" : "Transcript", tr);
+                by += OCG_LINE_H;
+                if (open) {
+                    size_t tl = 0;
+                    const char *tt = ocg_msgtext_snip_text(at->transcript_id, &tl);
+                    oca_tline ln[TS_LINES_MAX];
+                    size_t n = tt ? oca_transcript_parse(tt, tl, ln, TS_LINES_MAX) : 0;
+                    if (!tt) ocg_msgtext_snip_want(at->transcript_id);
+                    if (!n) {
+                        ocg_draw_text(rt, tt ? "Nothing was said" : "Loading the transcript\xE2\x80\xA6", ocg_draw_meta(),
+                                      ocg_draw_rf(tx, by, x0 + content_w + OCG_AVA + 12, by + OCG_LINE_H), OCG_COL_MUTED);
+                        by += OCG_LINE_H;
+                    }
+                    for (size_t k = 0; k < n; k++) {
+                        char when[16], row[600];
+                        oca_model_format_duration(ln[k].start_ms, when, sizeof when);
+                        snprintf(row, sizeof row, "%s  %.*s", when, (int)(ln[k].len < 560 ? ln[k].len : 560), ln[k].text);
+                        ocg_rectf rr = ocg_draw_rf(tx, by, x0 + content_w + OCG_AVA + 12, by + OCG_LINE_H);
+                        ocg_draw_text(rt, row, ocg_draw_meta(), rr, OCG_COL_TEXT);
+                        snprintf(aid, sizeof aid, "message.%llu.transcript.%zu", (unsigned long long)msg->message_id, k);
+                        ocg_draw_control(aid, row, rr);
+                        by += OCG_LINE_H;
+                    }
+                }
+            }
             continue;
         }
         if (!at->reclaimed && ocg_draw_mime_is_image(at->mime)) {
@@ -3251,7 +3332,7 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
     g_n_hrx = 0;
     g_hrx_mid = 0;
     if (capture) {
-        ocg_history_n_msgrows_set(0); g_n_thumb_hits = 0; g_n_thumb_dl = 0; g_n_fwd_hits = 0;
+        ocg_history_n_msgrows_set(0); g_n_thumb_hits = 0; g_n_ts_hits = 0; g_n_thumb_dl = 0; g_n_fwd_hits = 0;
         /* The surface these rows belong to. A row's own rect may start above it
          * or end below it -- that is what scrolling IS -- so the tree publishes
          * the part that lands on the transcript (ocg_access_a11y_publish_scene). */

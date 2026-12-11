@@ -1109,7 +1109,8 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
      * messages' alone, since those filters and cursors are the messages'. */
     if (arr && have_text && !have_filter && !j->sq_channel && !j->message_id && n < lim &&
         sqlite3_prepare_v2(db,
-            "SELECT m.id, m.channel_id, m.author_id, m.created_at_ms, md.title "
+            "SELECT m.id, m.channel_id, m.author_id, m.created_at_ms, md.title, md.kind, "
+            "       snippet(snippets_fts, 1, '', '', ' ... ', 10) "
             "  FROM snippets_fts s JOIN attachments a ON a.id = s.rowid "
             "  JOIN attachment_media md ON md.attachment_id = a.id "
             "  JOIN messages m ON m.id = a.message_id "
@@ -1138,7 +1139,11 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
             m->server_time = (uint64_t)sqlite3_column_int64(st, 3);
             const char *tt = (const char *)sqlite3_column_text(st, 4);
             char line[OCW_SNIPPET_TITLE_MAX + 16];
-            int ll = snprintf(line, sizeof line, "Snippet: %s", tt ? tt : "");
+            /* A video message's words are its transcript's: the hit says so. */
+            int video = sqlite3_column_int(st, 5) == OCW_MEDIA_VIDEO_MESSAGE;
+            const char *sn = (const char *)sqlite3_column_text(st, 6);
+            int ll = video ? snprintf(line, sizeof line, "Video message, in transcript: %.80s", sn ? sn : "")
+                           : snprintf(line, sizeof line, "Snippet: %s", tt ? tt : "");
             if (ll > 0) {
                 m->body = malloc((size_t)ll);
                 if (m->body) { memcpy(m->body, line, (size_t)ll); m->body_len = (size_t)ll; }

@@ -128,6 +128,9 @@ struct ocv_recorder {
     int           stepped_down;
     int           has_audio;
     ocv_rec_result result;
+    /* The microphone at 16 kHz, as it is encoded: for the transcript. */
+    int16_t      *speech;
+    size_t        speech_n, speech_cap;
 
     enc_state     enc;
 
@@ -248,6 +251,24 @@ static void emit_video(void *ctx, const ocm_packet *p) {
     if (ocm_mp4_write_video(e->mp4, p->data, p->len, p->pts_us, p->keyframe) != 0) e->failed = 1;
 }
 
+/* One 20 ms block of microphone audio at OCM_OPUS_RATE, kept at a third of the
+ * rate -- each three samples averaged -- for the transcript. Past the
+ * recording's cap there is nothing to keep. */
+static void keep_speech(ocv_recorder *r, const int16_t *block) {
+    enum { SPEECH_BLOCK = OCM_OPUS_FRAME / 3 };
+    if (r->speech_n + SPEECH_BLOCK > r->speech_cap) {
+        size_t cap = r->speech_cap ? r->speech_cap * 2 : (size_t)16000 * 60;
+        size_t most = (size_t)16 * ((size_t)r->cap_ms + 2000);
+        if (cap > most) cap = most;
+        if (cap < r->speech_n + SPEECH_BLOCK) return;
+        int16_t *n = realloc(r->speech, cap * sizeof *n);
+        if (!n) return;
+        r->speech = n; r->speech_cap = cap;
+    }
+    for (int i = 0; i < SPEECH_BLOCK; i++)
+        r->speech[r->speech_n++] = (int16_t)(((int)block[3 * i] + block[3 * i + 1] + block[3 * i + 2]) / 3);
+}
+
 /* Encode every whole 20 ms block of microphone audio waiting (a flush pads and
  * encodes the remainder too). Samples from before the first video frame are
  * discarded, so both tracks start at t0. */
@@ -268,6 +289,7 @@ static void pump_audio(ocv_recorder *r, ocm_opusenc *oe, enc_ctx *e, int16_t *ac
         memcpy(acc + *acc_n, buf + skip, (got - skip) * sizeof *acc);
         *acc_n += got - skip;
         if (*acc_n == OCM_OPUS_FRAME) {
+            keep_speech(r, acc);
             int n = ocm_opusenc_encode(oe, acc, pkt, sizeof pkt);
             if (n < 0 || ocm_mp4_write_audio(e->mp4, pkt, (size_t)n, OCM_OPUS_FRAME) != 0) e->failed = 1;
             *acc_n = 0;
@@ -278,6 +300,7 @@ static void pump_audio(ocv_recorder *r, ocm_opusenc *oe, enc_ctx *e, int16_t *ac
     }
     if (flush && *acc_n > 0) {
         memset(acc + *acc_n, 0, (OCM_OPUS_FRAME - *acc_n) * sizeof *acc);
+        keep_speech(r, acc);
         int n = ocm_opusenc_encode(oe, acc, pkt, sizeof pkt);
         if (n < 0 || ocm_mp4_write_audio(e->mp4, pkt, (size_t)n, OCM_OPUS_FRAME) != 0) e->failed = 1;
         *acc_n = 0;
@@ -357,6 +380,7 @@ static void pump_mix(ocv_recorder *r, ocm_opusenc *oe, enc_ctx *e, int flush) {
         mix_take(&r->loop_s, t, loop);
         if (r->mic_s.dev && r->loop_s.dev && r->proc_state)
             r->proc->process(r->proc_state, mic, loop, OCM_OPUS_FRAME);
+        if (r->mic_s.dev) keep_speech(r, mic);          /* the person, not the computer's sound */
         for (int i = 0; i < OCM_OPUS_FRAME; i++) {
             int v = (r->mic_s.dev ? mic[i] : 0) + loop[i];
             mix[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -541,6 +565,7 @@ static int encode_turn(ocv_recorder *r) {
         }
         /* The track's declared size: what recording started at. */
         encode_size(r->width, r->height, r->want_h, &res.width, &res.height);
+        if (r->speech_n) { res.speech = r->speech; res.speech_samples = r->speech_n; r->speech = NULL; r->speech_n = r->speech_cap = 0; }
         ocs_mutex_lock(&r->mu);
         r->result = res;
         r->state = OCV_REC_DONE;
@@ -831,6 +856,7 @@ void ocv_recorder_close(ocv_recorder *r) {
     ocv_frame_free(&r->latest);
     for (int i = 0; i < QUEUE_FRAMES; i++) ocv_frame_free(&r->pool[i]);
     ocv_rec_result_free(&r->result);
+    free(r->speech);
     ocs_mutex_destroy(&r->mu);
     ocs_cond_destroy(&r->cv);
     free(r);
@@ -838,7 +864,7 @@ void ocv_recorder_close(ocv_recorder *r) {
 
 void ocv_rec_result_free(ocv_rec_result *res) {
     if (!res) return;
-    free(res->video); free(res->poster);
+    free(res->video); free(res->poster); free(res->speech);
     memset(res, 0, sizeof *res);
 }
 

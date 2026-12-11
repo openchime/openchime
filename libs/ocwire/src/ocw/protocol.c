@@ -406,6 +406,7 @@ static void w_attach_entry(ocw_wbuf *w, const ocw_attach_entry *a) {
         ocw_w_u16(w, a->width);
         ocw_w_u16(w, a->height);
         ocw_w_u64(w, a->poster_id);
+        ocw_w_u64(w, a->transcript_id);
     } else if (a->media_kind == OCW_MEDIA_SNIPPET) {
         ocw_w_str(w, a->title);
         ocw_w_str(w, a->language);
@@ -422,13 +423,14 @@ static ocw_result r_attach_entry(ocw_rbuf *p, ocw_attach_entry *a) {
     a->size = ocw_r_u64(p);
     a->reclaimed = ocw_r_u8(p);
     a->media_kind = ocw_r_u8(p);
-    a->duration_ms = 0; a->width = a->height = 0; a->poster_id = 0;
+    a->duration_ms = 0; a->width = a->height = 0; a->poster_id = 0; a->transcript_id = 0;
     a->title.ptr = a->language.ptr = NULL; a->title.len = a->language.len = 0;
     if (a->media_kind == OCW_MEDIA_VIDEO_MESSAGE) {
         a->duration_ms = ocw_r_u32(p);
         a->width = ocw_r_u16(p);
         a->height = ocw_r_u16(p);
         a->poster_id = ocw_r_u64(p);
+        a->transcript_id = ocw_r_u64(p);
     } else if (a->media_kind == OCW_MEDIA_SNIPPET) {
         a->title = ocw_r_str(p);
         a->language = ocw_r_str(p);
@@ -638,6 +640,8 @@ ocw_result ocw_encode_attach_media_set(ocw_wbuf *w, uint16_t version, const ocw_
     ocw_w_u16(w, m->width);
     ocw_w_u16(w, m->height);
     ocw_w_u64(w, m->poster_id);
+    ocw_w_u64(w, m->transcript_id);
+    ocw_w_str(w, m->transcript);
     return frame_end(w, off);
 }
 
@@ -4041,6 +4045,7 @@ ocw_result ocw_decode_attach_media_set(ocw_rbuf *p, ocw_attach_media_set *m) {
     m->media_kind    = ocw_r_u8(p);
     m->title.ptr = m->language.ptr = m->text.ptr = NULL;
     m->title.len = m->language.len = m->text.len = 0;
+    m->transcript_id = 0; m->transcript.ptr = NULL; m->transcript.len = 0;
     if (m->media_kind == OCW_MEDIA_SNIPPET) {
         m->duration_ms = 0; m->width = m->height = 0; m->poster_id = 0;
         m->title    = ocw_r_str(p);
@@ -4059,6 +4064,9 @@ ocw_result ocw_decode_attach_media_set(ocw_rbuf *p, ocw_attach_media_set *m) {
     m->width         = ocw_r_u16(p);
     m->height        = ocw_r_u16(p);
     m->poster_id     = ocw_r_u64(p);
+    m->transcript_id = ocw_r_u64(p);
+    m->transcript    = ocw_r_str(p);
+    if (m->transcript.len > OCW_TRANSCRIPT_MAX) return OCW_E_MALFORMED;
     return r_done(p);
 }
 

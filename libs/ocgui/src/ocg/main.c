@@ -307,6 +307,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS && !ocg_ui_modal_open())
         for (int i = 0; i < ocg_admin_n_whbtns(); i++)
             if (ocg_draw_in_rect(ocg_admin_whbtns()[i].r, x, y)) { ocg_admin_webhooks_press(hwnd, ocg_admin_whbtns()[i].kind, ocg_admin_whbtns()[i].id); return 1; }
+    /* A video message's transcript opens, or folds, under it. */
+    if (!ocg_ui_modal_open() && ocg_msgtext_transcript_click((float)x, (float)y)) return 1;
     /* A spoiler is revealed, or covered again, by a click on it. */
     if (!ocg_ui_modal_open())
         for (int i = 0; i < ocg_msgtext_n_splhits(); i++)

@@ -332,11 +332,41 @@ ocd_dbres *ocd_dbw_process_attach_media_set(sqlite3 *db, const ocd_job *j) {
     sqlite3_finalize(st);
     if (!poster_ok) { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
 
+    /* Its transcript (VIDEO-MESSAGES.md §10b), when it has one: held to the
+     * poster's rules -- the caller's own finished upload to the same channel,
+     * on no message and no one else's media -- as text/plain within the cap,
+     * and its text, sent beside it for search, whole UTF-8 within the cap. */
+    if (j->media_transcript_id) {
+        if (j->media_transcript_id == j->attachment_id || j->media_transcript_id == j->media_poster_id ||
+            !j->snip_text || j->snip_text_len > OCW_TRANSCRIPT_MAX || !utf8_whole(j->snip_text, j->snip_text_len)) {
+            r->err_code = OCW_ERR_MEDIA_INVALID; return r;
+        }
+        sqlite3_prepare_v2(db,
+            "SELECT channel_id, uploader_id, message_id, sha256 IS NOT NULL, reclaimed_at_ms, mime, size, "
+            "       EXISTS(SELECT 1 FROM attachment_media WHERE attachment_id=?1 OR poster_id=?1) "
+            "  FROM attachments WHERE id=?1;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->media_transcript_id);
+        found = sqlite3_step(st) == SQLITE_ROW;
+        int text_ok = found &&
+            (uint64_t)sqlite3_column_int64(st, 0) == vch &&
+            (uint64_t)sqlite3_column_int64(st, 1) == j->user_id &&
+            sqlite3_column_type(st, 2) == SQLITE_NULL &&
+            sqlite3_column_int(st, 3) &&
+            sqlite3_column_int64(st, 4) == 0 &&
+            sqlite3_column_text(st, 5) && strcmp((const char *)sqlite3_column_text(st, 5), "text/plain") == 0 &&
+            (uint64_t)sqlite3_column_int64(st, 6) <= OCW_TRANSCRIPT_MAX &&
+            sqlite3_column_int(st, 7) == 0;
+        sqlite3_finalize(st);
+        if (!text_ok) { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
+    }
+
+    sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
     sqlite3_prepare_v2(db,
-        "INSERT INTO attachment_media(attachment_id, kind, duration_ms, width, height, poster_id, created_at_ms) "
-        "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) "
+        "INSERT INTO attachment_media(attachment_id, kind, duration_ms, width, height, poster_id, created_at_ms, "
+        "  transcript_id) "
+        "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
         "ON CONFLICT(attachment_id) DO UPDATE SET kind=?2, duration_ms=?3, width=?4, height=?5, "
-        "  poster_id=?6;", -1, &st, NULL);
+        "  poster_id=?6, transcript_id=?8;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
     sqlite3_bind_int  (st, 2, (int)j->media_kind);
     sqlite3_bind_int64(st, 3, (sqlite3_int64)j->media_duration_ms);
@@ -344,9 +374,40 @@ ocd_dbres *ocd_dbw_process_attach_media_set(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_int  (st, 5, (int)j->media_height);
     sqlite3_bind_int64(st, 6, (sqlite3_int64)j->media_poster_id);
     sqlite3_bind_int64(st, 7, (sqlite3_int64)dbw_now_ms());
-    int rc = sqlite3_step(st);
+    if (j->media_transcript_id) sqlite3_bind_int64(st, 8, (sqlite3_int64)j->media_transcript_id);
+    else sqlite3_bind_null(st, 8);
+    int ok = sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
-    if (rc != SQLITE_DONE) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    /* Its words in snippets_fts under the video's id, as a snippet's are, the
+     * line times left out; they go when the video's message does. */
+    if (ok) {
+        sqlite3_prepare_v2(db, "DELETE FROM snippets_fts WHERE rowid=?1;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+        sqlite3_step(st); sqlite3_finalize(st);
+    }
+    if (ok && j->media_transcript_id && j->snip_text_len) {
+        char *words = malloc(j->snip_text_len + 1);
+        size_t o = 0;
+        for (const char *p = j->snip_text; words && p < j->snip_text + j->snip_text_len;) {
+            const char *e = memchr(p, '\n', (size_t)(j->snip_text + j->snip_text_len - p));
+            const char *le = e ? e : j->snip_text + j->snip_text_len;
+            const char *tab = memchr(p, '\t', (size_t)(le - p));
+            const char *w = tab ? tab + 1 : p;
+            if (le > w) { memcpy(words + o, w, (size_t)(le - w)); o += (size_t)(le - w); words[o++] = ' '; }
+            p = e ? e + 1 : le;
+        }
+        if (!words) ok = 0;
+        else {
+            sqlite3_prepare_v2(db, "INSERT INTO snippets_fts(rowid, title, body) VALUES(?1, '', ?2);", -1, &st, NULL);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+            sqlite3_bind_text (st, 2, words, (int)o, SQLITE_STATIC);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+            sqlite3_finalize(st);
+            free(words);
+        }
+    }
+    sqlite3_exec(db, ok ? "COMMIT;" : "ROLLBACK;", NULL, NULL, NULL);
+    if (!ok) { r->err_code = OCW_ERR_INTERNAL; return r; }
     r->type = OCD_RES_MEDIA_OK;
     return r;
 }
@@ -373,7 +434,7 @@ ocd_dbres *ocd_dbw_process_attach_lookup(sqlite3 *db, const ocd_job *j) {
         "  a.message_id IS NOT NULL OR a.uploader_id=?2"
         "  OR EXISTS(SELECT 1 FROM users WHERE avatar_attachment_id=a.id)"
         "  OR EXISTS(SELECT 1 FROM attachment_media am JOIN attachments v ON v.id=am.attachment_id"
-        "            WHERE am.poster_id=a.id AND v.message_id IS NOT NULL)"
+        "            WHERE (am.poster_id=a.id OR am.transcript_id=a.id) AND v.message_id IS NOT NULL)"
         "  OR EXISTS(SELECT 1 FROM custom_emoji WHERE attachment_id=a.id)"
         "  OR EXISTS(SELECT 1 FROM call_recordings WHERE attachment_id=a.id));", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);

@@ -197,6 +197,7 @@ uint16_t ocd_nl_fill_attach_entries(ocw_attach_entry *out, const ocd_attach_meta
         out[i].width = att[i].width;
         out[i].height = att[i].height;
         out[i].poster_id = att[i].poster_id;
+        out[i].transcript_id = att[i].transcript_id;
         out[i].title = ocw_slice_str(att[i].title ? att[i].title : "");
         out[i].language = ocw_slice_str(att[i].language ? att[i].language : "");
         out[i].alt = ocw_slice_str(att[i].alt ? att[i].alt : "");
@@ -342,6 +343,15 @@ int ocd_nl_frame_attach_media_set(int ep, conn **conns, conn *c, ocd_dbwriter *d
     j->media_width = ms.width;
     j->media_height = ms.height;
     j->media_poster_id = ms.poster_id;
+    if (ms.media_kind == OCW_MEDIA_VIDEO_MESSAGE && ms.transcript_id) {
+        /* Its transcript: the upload, and its text for search. */
+        j->media_transcript_id = ms.transcript_id;
+        j->snip_text = malloc(ms.transcript.len + 1);
+        if (!j->snip_text) { ocd_job_free(j); return -1; }
+        if (ms.transcript.len) memcpy(j->snip_text, ms.transcript.ptr, ms.transcript.len);
+        j->snip_text[ms.transcript.len] = '\0';
+        j->snip_text_len = ms.transcript.len;
+    }
     if (ms.media_kind == OCW_MEDIA_SNIPPET) {
         j->att_size = OCW_SNIPPET_MAX_SIZE;
         j->snip_title = ocd_nl_slice_dup(ms.title);

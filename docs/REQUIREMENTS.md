@@ -1513,7 +1513,11 @@ where one exists.
   card in the conversation with its poster, a play mark and its duration, opening
   a player with play and pause, seeking, volume and download. Previews name it
   ("Video message", with its length) wherever a message is summarised, the Files
-  view lists it as video, and search finds it with `has:video`. A text-only
+  view lists it as video, and search finds it with `has:video`. Where the
+  workspace offers voice input, a video message has had a **transcript**, made
+  through the workspace's own recognizer before it was sent: under the card as
+  its timed lines, over the video as **captions** while it plays (on by default,
+  turned off with CC), and searchable by its words ([VIDEO-MESSAGES.md](./details/VIDEO-MESSAGES.md) §10b). A text-only
   frontend has shown that a video message is there and offered the download
   (ARCH-75).
 - **REQ-166.** Recording has been **consented to and visible**. A

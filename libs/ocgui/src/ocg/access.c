@@ -565,7 +565,7 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         static const char *VMID[] = { "", "composer.video", "rec.record", "rec.stop", "rec.discard",
                                       "rec.retake", "rec.send", "rec.privacy", "player.play",
                                       "player.mute", "player.download", "player.export", "vm.close", "rec.camera", "rec.mic",
-                                      "rec.quality", "rec.source", "rec.corner", "rec.computersound", "composer.audio" };
+                                      "rec.quality", "rec.source", "rec.corner", "rec.computersound", "composer.audio", "player.captions" };
         for (int i = 0; i < ocg_composer_n_vm_btns(); i++) {
             int cmd = ocg_composer_vm_btns()[i].cmd;
             const char *aid = (cmd > 0 && cmd < (int)(sizeof VMID / sizeof VMID[0])) ? VMID[cmd] : "vm.button";

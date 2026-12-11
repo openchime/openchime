@@ -2999,3 +2999,17 @@ other account. *Written* by SCIM's `POST`, `PUT` and `PATCH`; *read* by its
 answers and by a `GET /Users` filtered on `externalId`. The account itself
 needs no other column: it is a row like any, its `subject` `scim:<address>`
 and `email` the address, until its first verified sign-in adds its identity.
+
+## 3db. Migration 0115 — a video message's transcript (REQ-165)
+
+```sql
+ALTER TABLE attachment_media ADD COLUMN transcript_id INTEGER REFERENCES attachments(id);
+CREATE INDEX attachment_media_transcript ON attachment_media(transcript_id);
+```
+
+A video message's transcript ([VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b): a `text/plain` upload of its
+timed lines, `NULL` for none. *Written* by `ATTACH_MEDIA_SET`, held to the
+poster's rules; its words, without the times, go into `snippets_fts` under the
+video's id. *Read* into a video's attachment entry. It is kept as the poster
+is: readable by whoever may read the video once the video is on a message, and
+collected with the video by the storage sweep, never on its own account.

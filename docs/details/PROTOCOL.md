@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 81** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 82** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 82 put `transcript_id` after `poster_id` in a video's attachment entry and in
+> `ATTACH_MEDIA_SET`, with its text for search, and added the transcript mode of
+> `STT_BEGIN` ([VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b). Version
 > 81 appended `folder_id` to `LIST_FILES` and added `LIST_FILE_FOLDERS`,
 > `SET_FILE_FOLDER`, `FILE_FOLDER_ITEM` and `FILE_FOLDERS`, a person's own file
 > folders, with the errors `FOLDER_LIMIT` and `UNKNOWN_FOLDER` (REQ-143). Version
@@ -2067,7 +2070,9 @@ poster. Posting it is four steps, all on frames that already exist but one:
 1. Upload the poster JPEG (`UPLOAD_BEGIN` … `UPLOAD_OK`).
 2. Upload the MP4, `mime` `video/mp4`.
 3. **`ATTACH_MEDIA_SET` (C → S), `0x00DA`** `{ attachment_id: u64, media_kind: u8,
-   duration_ms: u32, width: u16, height: u16, poster_id: u64 }`, answered by
+   duration_ms: u32, width: u16, height: u16, poster_id: u64, transcript_id: u64,
+   transcript: str }` (the last two as of protocol 82: the transcript's upload, `0`
+   for none, and its text for search, at most 65 535 bytes), answered by
    **`ATTACH_MEDIA_OK` (S → C), `0x00DB`** `{ attachment_id: u64 }`, or an `ERROR`.
 4. `SEND` (or `SEND_REPLY`) with the video's id in the attachment list. The poster
    is **not** listed; the media row names it.
@@ -2080,7 +2085,10 @@ most `MAX_ATTACHMENT_SIZE`, and sent to clients as `WORKSPACE_INFO`'s
 `1`; the duration is `0` or over 300 000 ms; either dimension is odd, under 2, or
 over 1920×1080; the video is not `video/mp4` or has already been sent; or the
 poster is not a finalized, unsent `image/jpeg` of at most 1 MiB uploaded by the
-same user **to the same channel**, or is itself a video message. A second
+same user **to the same channel**, or is itself a video message; or a
+transcript is not, by the same rules, a `text/plain` upload of at most 65 535
+bytes, or its text is not whole UTF-8. A video's attachment entry carries
+`transcript_id` after `poster_id` (protocol 82). A second
 `ATTACH_MEDIA_SET` before the `SEND` replaces the first.
 
 **The duration is the client's report.** The daemon links no codec and cannot
@@ -2238,7 +2246,9 @@ input is not offered, which is the `stt` capability's to say.
 
 1. **`STT_BEGIN` (C → S), `0x00E4`** `{ segment_id: u32, mode: u8, channel_id: u64,
    thread_root: u64, idempotency_token: 16B, sample_count: u32 }` — `mode` `0` push
-   to talk, `1` free talk; `thread_root` `0` for the channel itself. In free talk the
+   to talk, `1` free talk, `2` a video message's transcript (protocol 82,
+   [VIDEO-MESSAGES.md](./VIDEO-MESSAGES.md) §10b: the words come back as in push to talk and nothing is
+   posted); `thread_root` `0` for the channel itself. In free talk the
    target is checked with the post access `SEND` uses once `STT_END` arrives, before
    recognition; `STT_BEGIN` itself checks no access.
    16 kHz mono signed 16-bit little-endian PCM follows.

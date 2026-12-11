@@ -162,10 +162,10 @@ static void reclaim_poster_of(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t vi
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
             "SELECT a.id, a.storage_key FROM attachment_media m "
-            "  JOIN attachments a ON a.id = m.poster_id "
+            "  JOIN attachments a ON a.id = m.poster_id OR a.id = m.transcript_id "
             " WHERE m.attachment_id=?1 AND a.reclaimed_at_ms = 0;", -1, &st, NULL) != SQLITE_OK) return;
     sqlite3_bind_int64(st, 1, (sqlite3_int64)video_id);
-    if (sqlite3_step(st) == SQLITE_ROW)
+    while (sqlite3_step(st) == SQLITE_ROW)   /* its poster, and its transcript */
         ocd_dbw_reclaim_add(db, r, cap, (uint64_t)sqlite3_column_int64(st, 0),
                     (const char *)sqlite3_column_text(st, 1), now, reason);
     sqlite3_finalize(st);
@@ -427,6 +427,8 @@ static void purge_aged_calls(sqlite3 *db, ocd_dbres *r, size_t cap, uint64_t now
                          " JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1);", call);
         aged_exec_id(db, "DELETE FROM attachment_media WHERE attachment_id IN (SELECT a.id FROM attachments a"
                          " JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1) OR poster_id IN"
+                         " (SELECT a.id FROM attachments a JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1)"
+                         " OR transcript_id IN"
                          " (SELECT a.id FROM attachments a JOIN channels c ON c.id = a.channel_id WHERE c.call_id = ?1);", call);
         uint64_t chats[8]; int nch = 0;
         if (sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE call_id = ?1;", -1, &st, NULL) == SQLITE_OK) {
@@ -645,6 +647,13 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
             /* ...or kept to be restored, with its video (REQ-052) */
             "                         OR (v.detached_at_ms > 0 AND v.detached_at_ms >= ?3)) "
             "                    AND v.reclaimed_at_ms = 0) "
+            /* A transcript, the same: in use while its video is. */
+            "  AND id NOT IN (SELECT m.transcript_id FROM attachment_media m "
+            "                   JOIN attachments v ON v.id = m.attachment_id "
+            "                  WHERE m.transcript_id IS NOT NULL "
+            "                    AND (v.message_id IS NOT NULL "
+            "                         OR (v.detached_at_ms > 0 AND v.detached_at_ms >= ?3)) "
+            "                    AND v.reclaimed_at_ms = 0) "
             "ORDER BY created_at_ms ASC LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
         uint64_t cutoff = (now > j->maint_grace_ms) ? now - j->maint_grace_ms : 0;
         sqlite3_bind_int64(st, 1, (sqlite3_int64)cutoff);
@@ -677,6 +686,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
                  * its video (reclaim_poster_of), so a video is never left
                  * showing a blank still. */
                 "  AND id NOT IN (SELECT poster_id FROM attachment_media WHERE poster_id IS NOT NULL) "
+                "  AND id NOT IN (SELECT transcript_id FROM attachment_media WHERE transcript_id IS NOT NULL) "
                 "ORDER BY created_at_ms ASC LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
             uint64_t cutoff = (now > j->maint_max_age_ms) ? now - j->maint_max_age_ms : 0;
             sqlite3_bind_int64(st, 1, (sqlite3_int64)cutoff);
@@ -712,6 +722,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
                  * its video (reclaim_poster_of), so a video is never left
                  * showing a blank still. */
                 "  AND id NOT IN (SELECT poster_id FROM attachment_media WHERE poster_id IS NOT NULL) "
+                "  AND id NOT IN (SELECT transcript_id FROM attachment_media WHERE transcript_id IS NOT NULL) "
                 "ORDER BY created_at_ms ASC LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
             uint64_t cutoff = (now > j->maint_grace_ms) ? now - j->maint_grace_ms : 0;
             sqlite3_bind_int64(st, 1, (sqlite3_int64)cutoff);

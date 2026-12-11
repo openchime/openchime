@@ -3545,6 +3545,10 @@ Each behaviour is marked with where it applies:
 - While recording, the window title reads "● Recording - OpenChime". *(Desktop)* — not asserted: The title is the operating system's, outside the app's frame and tree, which are what the harness reads.
 - The recorder lists cameras, microphones, screens and windows; a vanished window falls back to the camera. *(Desktop)* — `video_messages/screen_recording_app`
 - Recordings are capped at the workspace's video size. *(Desktop)* — not asserted: The test pattern compresses too well to reach even the 1 MiB floor in a recording of sensible length; the server's cap is asserted on the wire (video_messages/media_rules) and the recording's own five-minute stop in video_messages/five_minutes_app.
+- A video message recorded where the workspace offers voice input gets a transcript, made through its recognizer before it is sent. *(Desktop)* — `video_messages/transcript_app`
+- "Transcript" under a video message opens its lines, each with when it is said. *(Desktop)* — `video_messages/transcript_app`
+- A playing video message shows the line being said as a caption; CC turns captions off and on, on at first. *(Desktop)* — `video_messages/transcript_app`
+- Search finds a video message by a word in its transcript, and says it was found there. *(All clients)* — not asserted: tests/test/video_media.c.
 - Opening the recorder stops voice input. *(Desktop)* — `voice_input/dictation_app`
 - The composer's text becomes the caption, checked for broadcasts; it goes into the open thread. *(Desktop)* — `video_messages/recording_app`
 - Sending shows "Sending video message…", then "Video message sent." or the reason. *(Desktop)* — `video_messages/recording_app`

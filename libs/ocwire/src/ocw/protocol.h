@@ -372,8 +372,13 @@
  * CALL_START it does not allow is refused CALLS_RESTRICTED.
  *
  * 81: a person's own file folders: LIST_FILE_FOLDERS, SET_FILE_FOLDER,
- * FILE_FOLDER_ITEM and FILE_FOLDERS; LIST_FILES ends with `folder_id`. */
-#define OCW_PROTOCOL_VERSION 81u
+ * FILE_FOLDER_ITEM and FILE_FOLDERS; LIST_FILES ends with `folder_id`.
+ *
+ * 82: a video message's transcript (VIDEO-MESSAGES.md §10b): a video entry and
+ * ATTACH_MEDIA_SET for a video carry `transcript_id` after `poster_id`, and
+ * ATTACH_MEDIA_SET its text, for search; STT_BEGIN takes OCW_STT_MODE_TRANSCRIPT.
+ * Layout changes. */
+#define OCW_PROTOCOL_VERSION 82u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1374,6 +1379,7 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t width, height;
     uint64_t poster_id;
+    uint64_t transcript_id;     /* a video message's transcript, a text upload; 0 for none */
     ocw_slice title, language;
     /* As of protocol 60: an image's description (mime image/...), "" for none. */
     ocw_slice alt;
@@ -1406,9 +1412,12 @@ typedef struct {
 
 /* For OCW_MEDIA_SNIPPET the video fields are absent and `title`, `language` and
  * `text` (the body's first OCW_SNIPPET_INDEX_MAX bytes, for search) follow. */
+/* For OCW_MEDIA_VIDEO_MESSAGE, `transcript_id` (0 for none) and the
+ * transcript's text, for search, follow `poster_id`. */
 typedef struct { uint64_t attachment_id; uint8_t media_kind; uint32_t duration_ms;
                  uint16_t width, height; uint64_t poster_id;
-                 ocw_slice title, language, text; } ocw_attach_media_set;
+                 ocw_slice title, language, text;
+                 uint64_t transcript_id; ocw_slice transcript; } ocw_attach_media_set;
 typedef struct { uint64_t attachment_id; } ocw_attach_media_ok;
 
 typedef struct { uint16_t min_version; uint16_t max_version; ocw_slice client_info; } ocw_hello;
@@ -2668,6 +2677,9 @@ typedef struct { uint64_t connection_id; uint8_t all; } ocw_revoke_connection;
 #define OCW_STT_RATE        16000u
 #define OCW_STT_MODE_PTT    0u   /* push to talk: the words come back */
 #define OCW_STT_MODE_FREE   1u   /* free talk: the daemon posts them */
+#define OCW_STT_MODE_TRANSCRIPT 2u /* a video message's transcript: the words come back, nothing is posted */
+/* A video message's transcript: lines of "<start ms>\t<text>", at most this. */
+#define OCW_TRANSCRIPT_MAX  65535u
 typedef struct { ocw_slice model_version; ocw_slice lang; uint32_t max_segment_ms; } ocw_stt_info;
 typedef struct { uint32_t segment_id; uint8_t mode; uint64_t channel_id; uint64_t thread_root;
                  uint8_t idem[OCW_IDEM_SIZE]; uint32_t sample_count; } ocw_stt_begin;

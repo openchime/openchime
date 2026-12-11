@@ -150,7 +150,7 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
         if (text) ocd_stt_mentions(res.text, (const char *const *)x->names, x->n_names, text, cap);
         free(res.text);
         if (!text) { uint32_t sid = x->segment_id; stt_unlink(x); (void)stt_refuse(c, sid, OCW_ERR_INTERNAL, "out of memory"); continue; }
-        if (x->mode == OCW_STT_MODE_PTT || !text[0]) {
+        if (x->mode == OCW_STT_MODE_PTT || x->mode == OCW_STT_MODE_TRANSCRIPT || !text[0]) {
             stt_send_text(ep, conns, c, x->segment_id, 0, text);
             free(text);
             stt_unlink(x);
@@ -443,7 +443,7 @@ int ocd_nl_frame_stt_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
     const char *why = "";
     if (!ocd_nl_stt) { refuse = OCW_ERR_STT_UNAVAILABLE; why = "voice input is off"; }
     else if (c->stt_up.active || sb.sample_count == 0 ||
-             (sb.mode != OCW_STT_MODE_PTT && sb.mode != OCW_STT_MODE_FREE) ||
+             (sb.mode != OCW_STT_MODE_PTT && sb.mode != OCW_STT_MODE_FREE && sb.mode != OCW_STT_MODE_TRANSCRIPT) ||
              (sb.mode == OCW_STT_MODE_FREE && sb.channel_id == 0)) {
         refuse = OCW_ERR_TRANSFER_PROTOCOL; why = "bad segment";
     }

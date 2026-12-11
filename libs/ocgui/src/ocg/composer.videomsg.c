@@ -15,6 +15,8 @@
 #include "ocg/msgtext.h"
 #include "ocg/feedback.h"
 #include "ocg/ui.h"
+#include "oca/transcript.h"
+#include "ocvo/segmenter.h"
 
 #define VM_CACHE_N     8
 
@@ -29,6 +31,15 @@ static char         g_rec_detail[200];
 static ocv_player   *g_vplayer;
 
 static uint64_t     g_vplay_aid;              /* the video message being played (0 = a review) */
+static uint64_t     g_vplay_tid;              /* its transcript, for captions (VIDEO-MESSAGES.md §10b), or 0 */
+
+/* Captions over a playing video message: on unless turned off (the client
+ * setting vm_captions). */
+static int vm_captions_on(void) {
+    const oca_model *m = ocg_ui_model();
+    const char *v = m ? oca_model_setting(m, "vm_captions") : NULL;
+    return !(v && !strcmp(v, "off"));
+}
 
 static char         g_vplay_name[128];
 
@@ -62,6 +73,64 @@ static uint64_t     g_vm_post_tag;            /* the last send, for its outcome 
 static int          g_vm_audio;               /* the card records an audio clip (REQ-273) */
 
 static int          g_vm_post_audio;          /* the last send was an audio clip */
+
+/* The recording's transcript in the making (VIDEO-MESSAGES.md §10b): each speech
+ * segment sent to the workspace's recognizer, and where it began; a send
+ * waits for their words, up to TS_WAIT_MS. */
+enum { TS_SEGMENTS = 128, TS_WAIT_MS = 15000 };
+static uint32_t g_ts_seg[TS_SEGMENTS], g_ts_start[TS_SEGMENTS];
+static int      g_ts_n;
+static uint64_t g_ts_send_since;            /* a send waiting on them, since; 0 for none */
+
+static void ts_reset(void) {
+    g_ts_n = 0;
+    g_ts_send_since = 0;
+    if (ocg_ui_model()) oca_model_transcript_forget((oca_model *)ocg_ui_model());
+}
+
+/* The take's speech, cut into segments the recognizer takes, each sent in
+ * transcript mode. Nothing is sent where the workspace has no recognizer. */
+static void ts_begin(void) {
+    const oca_model *m = ocg_ui_model();
+    ts_reset();
+    if (!m || !oca_model_stt_available(m) || !ocg_composer_rec_res.speech || !ocg_ui_client()) return;
+    size_t cap = (size_t)(m->stt_max_ms ? m->stt_max_ms : 30000) * 16;
+    ocvo_segmenter *sg = ocvo_seg_new(0, cap, 2);
+    if (!sg) return;
+    const int16_t *pcm = ocg_composer_rec_res.speech;
+    size_t n = ocg_composer_rec_res.speech_samples;
+    for (size_t at = 0; at + OCVO_SEG_FRAME <= n || at == n; at += OCVO_SEG_FRAME) {
+        int ready = at + OCVO_SEG_FRAME <= n ? ocvo_seg_push(sg, pcm + at) : ocvo_seg_finish(sg);
+        if (ready) {
+            size_t len = 0;
+            uint64_t start = 0;
+            int16_t *seg = ocvo_seg_take_at(sg, &len, &start);
+            if (seg && g_ts_n < TS_SEGMENTS) {
+                uint32_t id = oca_client_stt_send(ocg_ui_client(), OCW_STT_MODE_TRANSCRIPT, ocg_ui_sel(), 0, seg, len);
+                if (id) { g_ts_seg[g_ts_n] = id; g_ts_start[g_ts_n] = (uint32_t)(start / 16); g_ts_n++; }
+            }
+            free(seg);
+        }
+        if (at == n) break;
+    }
+    ocvo_seg_free(sg);
+}
+
+/* Whether every segment has its words. */
+static int ts_ready(const oca_model *m) {
+    for (int i = 0; i < g_ts_n; i++) if (!oca_model_transcript_seg(m, g_ts_seg[i], NULL)) return 0;
+    return 1;
+}
+
+/* The transcript from the words come back; NULL when there is none. */
+static char *ts_build(const oca_model *m) {
+    if (!g_ts_n || !m) return NULL;
+    const char *texts[TS_SEGMENTS];
+    for (int i = 0; i < g_ts_n; i++) { texts[i] = NULL; oca_model_transcript_seg(m, g_ts_seg[i], &texts[i]); }
+    char *out = malloc(OCW_TRANSCRIPT_MAX + 1);
+    if (out && !oca_transcript_build(g_ts_start, texts, (size_t)g_ts_n, out, OCW_TRANSCRIPT_MAX + 1)) { free(out); out = NULL; }
+    return out;
+}
 
 static uint32_t     g_vm_fb;                  /* its progress toast, until it ends (feedback.h) */
 
@@ -174,10 +243,11 @@ static void vm_update_away(ocg_window *hwnd) {
 
 void ocg_composer_vm_close(ocg_window *hwnd) {
     vm_player_close();
+    ts_reset();
     if (ocg_bars_rec()) { ocv_recorder_close(ocg_bars_rec()); ocg_bars_rec_set(NULL); }
     ocv_rec_result_free(&ocg_composer_rec_res);
     ocg_ui_vm_set(OCG_VM_CLOSED); ocg_bars_rec_phase_set(OCG_REC_PREVIEW); g_rec_err = 0;
-    g_vplay_aid = 0; g_vplay_loading = 0;
+    g_vplay_aid = 0; g_vplay_tid = 0; g_vplay_loading = 0;
     vm_update_away(hwnd);
     vm_set_title(hwnd, 0);
     ocg_ui_invalidate();
@@ -262,6 +332,8 @@ void ocg_composer_vm_open_player(ocg_window *hwnd, const oca_attachment *at) {
     clip_close();
     ocg_ui_vm_set(OCG_VM_PLAY);
     g_vplay_aid = at->id;
+    g_vplay_tid = at->transcript_id;
+    if (g_vplay_tid) ocg_msgtext_snip_want(g_vplay_tid);   /* its words, for captions */
     snprintf(g_vplay_name, sizeof g_vplay_name, "%s", at->filename);
     ocg_field_focus_set(NULL);
     size_t n = 0;
@@ -357,6 +429,13 @@ int ocg_composer_vm_take_bytes(uint64_t id, uint8_t *d, size_t n) {
 
 void ocg_composer_vm_send(ocg_window *hwnd) {
     if (!ocg_composer_rec_res.video || !ocg_ui_client() || !ocg_ui_sel()) return;
+    /* Its words still coming: the send waits for them a little (the tick
+     * sends it), so the message goes with its transcript. */
+    if (g_ts_n && !ts_ready(ocg_ui_model()) &&
+        (!g_ts_send_since || ocg_ui_now_ms() - g_ts_send_since < TS_WAIT_MS)) {
+        if (!g_ts_send_since) { g_ts_send_since = ocg_ui_now_ms(); g_vm_fb = ocg_feedback_progress("Transcribing\xE2\x80\xA6"); }
+        return;
+    }
     char cap[8192] = "";
     {
         char *md = ocg_composer_ed_len() > 0 ? ocg_composer_ed_md_all() : NULL;
@@ -382,19 +461,25 @@ void ocg_composer_vm_send(ocg_window *hwnd) {
         ocg_composer_rec_res.video = NULL;            /* the core owns it now */
         if (cap[0]) ocg_composer_sent_clear();   /* the caption, and its draft */
         g_vm_fb = ocg_feedback_progress("Sending audio clip\xE2\x80\xA6");
+        ts_reset();
         ocg_composer_vm_close(hwnd);
         return;
     }
     g_vm_post_audio = 0;
-    g_vm_post_tag = oca_client_post_video(ocg_ui_client(), pch, proot,
+    char *transcript = ts_build(ocg_ui_model());
+    g_vm_post_tag = oca_client_post_video_t(ocg_ui_client(), pch, proot,
                                          ocg_composer_rec_res.video, ocg_composer_rec_res.video_len,
                                          ocg_composer_rec_res.poster, ocg_composer_rec_res.poster_len,
                                          ocg_composer_rec_res.duration_ms, (uint16_t)ocg_composer_rec_res.width,
-                                         (uint16_t)ocg_composer_rec_res.height, cap, proot ? ocg_composer_also_chan() : 0);
+                                         (uint16_t)ocg_composer_rec_res.height, cap, proot ? ocg_composer_also_chan() : 0,
+                                         transcript);
+    free(transcript);
+    ts_reset();
     ocg_composer_also_chan_set(0);                                  /* per send (REQ-062) */
     ocg_composer_rec_res.video = ocg_composer_rec_res.poster = NULL;        /* the core owns them now */
     if (cap[0]) ocg_composer_sent_clear();   /* the caption, and its draft */
-    g_vm_fb = ocg_feedback_progress("Sending video message\xE2\x80\xA6");
+    if (g_vm_fb) ocp_fb_update(ocg_feedback_fb(), g_vm_fb, OCP_FB_PROGRESS, "Sending video message\xE2\x80\xA6", ocg_feedback_now());
+    else g_vm_fb = ocg_feedback_progress("Sending video message\xE2\x80\xA6");
     ocg_composer_vm_close(hwnd);
 }
 
@@ -435,6 +520,7 @@ void ocg_composer_vm_command(ocg_window *hwnd, int cmd) {
     case OCG_VMC_CLOSE:    ocg_composer_vm_close(hwnd); break;
     case OCG_VMC_RETAKE:
         vm_player_close();
+        ts_reset();
         ocv_rec_result_free(&ocg_composer_rec_res);
         ocg_composer_rec_open_devices(hwnd);
         break;
@@ -552,6 +638,9 @@ void ocg_composer_vm_command(ocg_window *hwnd, int cmd) {
             if (st.state == OCV_PLAYER_PLAYING) ocv_player_pause(g_vplayer); else ocv_player_play(g_vplayer);
         }
         break;
+    case OCG_VMC_CAPTIONS:
+        if (ocg_ui_client()) oca_client_set_setting(ocg_ui_client(), "vm_captions", vm_captions_on() ? "off" : "on");
+        break;
     case OCG_VMC_MUTE:
         g_vm_muted = !g_vm_muted;
         if (g_vplayer) ocv_player_volume(g_vplayer, g_vm_muted ? 0.0f : g_vm_volume);
@@ -591,6 +680,9 @@ void ocg_composer_vm_tick(ocg_window *hwnd, const oca_model *m) {
         }
     }
     if (ocg_ui_vm() != OCG_VM_REC) return;
+    /* A send waiting on the transcript: sent once its words are in, or the wait is over. */
+    if (g_ts_send_since && m && (ts_ready(m) || ocg_ui_now_ms() - g_ts_send_since >= TS_WAIT_MS))
+        ocg_composer_vm_send(hwnd);
     if (ocg_bars_rec_phase() == OCG_REC_COUNTDOWN && ocg_ui_now_ms() - ocg_bars_rec_count_at() >= 3000) {
         if (ocg_bars_rec() && ocv_recorder_start(ocg_bars_rec()) == 0) { ocg_bars_rec_phase_set(OCG_REC_RECORDING); vm_set_title(hwnd, 1); }
         else ocg_bars_rec_phase_set(OCG_REC_PREVIEW);
@@ -604,6 +696,7 @@ void ocg_composer_vm_tick(ocg_window *hwnd, const oca_model *m) {
             ocv_recorder_close(ocg_bars_rec()); ocg_bars_rec_set(NULL);
             ocg_composer_vm_tex_drop();
             g_vplayer = ocv_player_open(ocg_composer_rec_res.video, ocg_composer_rec_res.video_len);
+            ts_begin();                       /* its words, while it is reviewed */
             ocg_bars_rec_phase_set(OCG_REC_REVIEW);
             vm_set_title(hwnd, 0);
         } else if (st.state == OCV_REC_ERROR) {
@@ -1069,6 +1162,42 @@ void ocg_composer_draw_video_overlay(ocg_gfx *rt, const oca_model *m, float W, f
         g_vm_btns[g_n_vm_btns].r = dlr; g_vm_btns[g_n_vm_btns].cmd = OCG_VMC_DOWNLOAD;
         snprintf(g_vm_btns[g_n_vm_btns].label, sizeof g_vm_btns[0].label, "Download");
         g_n_vm_btns++;
+    }
+    /* Captions (VIDEO-MESSAGES.md §10b): the transcript's line at this moment,
+     * over the bottom of the picture, and CC beside the volume to turn them
+     * off and on. */
+    if (g_vplay_tid) {
+        ocg_rectf ccr = ocg_draw_rf(mur.left - OCG_UIS(8) - isz, dlr.top, mur.left - OCG_UIS(8), dlr.bottom);
+        int on = vm_captions_on();
+        if (on) ocg_draw_fill_round(rt, ccr, OCG_UIS(4), 0x606060);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "CC", ocg_draw_meta(), ocg_draw_rf(ccr.left, icy - OCG_UIS(9), ccr.right, icy + OCG_UIS(11)), on ? 0xFFFFFF : 0x909090);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        if (g_n_vm_btns < OCG_VM_MAX_BTNS) {
+            g_vm_btns[g_n_vm_btns].r = ccr; g_vm_btns[g_n_vm_btns].cmd = OCG_VMC_CAPTIONS;
+            snprintf(g_vm_btns[g_n_vm_btns].label, sizeof g_vm_btns[0].label, "Captions: %s", on ? "on" : "off");
+            g_n_vm_btns++;
+        }
+        mur = ccr;                                   /* the time sits left of it */
+        size_t tl = 0;
+        const char *tt = on ? ocg_msgtext_snip_text(g_vplay_tid, &tl) : NULL;
+        if (on && !tt) ocg_msgtext_snip_want(g_vplay_tid);   /* one fetch at a time: asked again until it comes */
+        oca_tline lines[256];
+        size_t nl = tt ? oca_transcript_parse(tt, tl, lines, 256) : 0;
+        int at = nl ? oca_transcript_line_at(lines, nl, ps.position_ms) : -1;
+        if (at >= 0) {
+            char cap[512];
+            snprintf(cap, sizeof cap, "%.*s", (int)(lines[at].len < 500 ? lines[at].len : 500), lines[at].text);
+            float cw = ocg_draw_text_width(cap, ocg_draw_ui()) + OCG_UIS(24), maxw = (vbox.right - vbox.left) * 0.8f;
+            if (cw > maxw) cw = maxw;
+            float cx = (vbox.left + vbox.right) / 2;
+            ocg_rectf cb = ocg_draw_rf(cx - cw / 2, vbox.bottom - OCG_UIS(36), cx + cw / 2, vbox.bottom - OCG_UIS(4));
+            ocg_draw_fill_round_a(rt, cb, OCG_UIS(4), 0x000000, 0.72f);
+            ocg_draw_ui()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, cap, ocg_draw_ui(), ocg_draw_rf(cb.left + OCG_UIS(8), cb.top + OCG_UIS(6), cb.right - OCG_UIS(8), cb.bottom - OCG_UIS(6)), 0xFFFFFF);
+            ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("player.caption", cap, cb);
+        }
     }
     char p[16], d[16], t[40];
     oca_model_format_duration(ps.position_ms, p, sizeof p);

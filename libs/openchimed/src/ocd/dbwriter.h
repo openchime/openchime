@@ -941,6 +941,7 @@ typedef struct ocd_job {
     uint32_t       media_duration_ms;
     uint16_t       media_width, media_height;
     uint64_t       media_poster_id;
+    uint64_t       media_transcript_id;   /* a video message's transcript upload; its text in snip_text */
     /* ...or, for a snippet (REQ-226), its title, language and the first bytes
      * of its text for search. All heap. */
     char          *snip_title, *snip_lang;
@@ -1627,6 +1628,7 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t width, height;
     uint64_t poster_id;
+    uint64_t transcript_id;      /* a video message's transcript upload, or 0 */
     char    *title, *language;   /* heap; a snippet's (REQ-226), else NULL */
     char    *alt;                /* heap; an image's description, "" for none */
 } ocd_attach_meta;

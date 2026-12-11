@@ -55,7 +55,7 @@ static void test_wire(void) {
     in.attach[1].id = 71; in.attach[1].filename = ocw_slice_str("Video message.mp4");
     in.attach[1].mime = ocw_slice_str("video/mp4"); in.attach[1].size = 123456;
     in.attach[1].media_kind = OCW_MEDIA_VIDEO_MESSAGE; in.attach[1].duration_ms = 10033;
-    in.attach[1].width = 1280; in.attach[1].height = 720; in.attach[1].poster_id = 69;
+    in.attach[1].width = 1280; in.attach[1].height = 720; in.attach[1].poster_id = 69; in.attach[1].transcript_id = 73;
     in.attach[2].id = 72; in.attach[2].filename = ocw_slice_str("b.png");
     in.attach[2].mime = ocw_slice_str("image/png"); in.attach[2].size = 20; in.attach[2].reclaimed = 1;
     ocw_wbuf_init(&w, buf, sizeof buf);
@@ -68,7 +68,8 @@ static void test_wire(void) {
     CHECK(out.n_attach == 3);
     CHECK(out.attach[0].media_kind == OCW_MEDIA_NONE && out.attach[0].poster_id == 0);
     CHECK(out.attach[1].media_kind == OCW_MEDIA_VIDEO_MESSAGE && out.attach[1].duration_ms == 10033);
-    CHECK(out.attach[1].width == 1280 && out.attach[1].height == 720 && out.attach[1].poster_id == 69);
+    CHECK(out.attach[1].width == 1280 && out.attach[1].height == 720 && out.attach[1].poster_id == 69 &&
+          out.attach[1].transcript_id == 73);
     CHECK(out.attach[2].id == 72 && out.attach[2].size == 20 && out.attach[2].reclaimed == 1);
 
     /* An unknown media kind is malformed, not guessed at. */
@@ -97,7 +98,8 @@ static void test_wire(void) {
     }
 
     /* ATTACH_MEDIA_SET / OK and FILE_ENTRY. */
-    ocw_attach_media_set ms = { 71, OCW_MEDIA_VIDEO_MESSAGE, 299999, 640, 360, 69, {0}, {0}, {0} };
+    ocw_attach_media_set ms = { 71, OCW_MEDIA_VIDEO_MESSAGE, 299999, 640, 360, 69, {0}, {0}, {0},
+                                72, ocw_slice_str("0\thello there\n1800\tand again\n") };
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &ms) == OCW_OK);
     CHECK(ocw_parse_frame(buf, w.len, &h, &p) == OCW_OK && h.msg_type == OCW_MSG_ATTACH_MEDIA_SET);
@@ -105,6 +107,8 @@ static void test_wire(void) {
     CHECK(ocw_decode_attach_media_set(&p, &mso) == OCW_OK);
     CHECK(mso.attachment_id == 71 && mso.media_kind == 1 && mso.duration_ms == 299999 &&
           mso.width == 640 && mso.height == 360 && mso.poster_id == 69);
+    /* Its transcript (protocol 82): the upload's id, and the text for search. */
+    CHECK(mso.transcript_id == 72 && mso.transcript.len == 29 && !memcmp(mso.transcript.ptr, "0\thello there\n1800\tand again\n", 29));
 
     ocw_attach_media_ok mo = { 71 };
     ocw_wbuf_init(&w, buf, sizeof buf);
@@ -176,6 +180,41 @@ static int media_set(ocd_dbwriter *w, uint64_t user, uint64_t aid, uint8_t kind,
     int out = !r ? -9999 : r->type == OCD_RES_MEDIA_OK ? 0 : (int)r->err_code;
     if (r) ocd_dbres_free(r);
     return out;
+}
+
+/* media_set with a transcript: its upload and its text. */
+static int media_set_t(ocd_dbwriter *w, uint64_t user, uint64_t aid, uint64_t poster, uint64_t transcript,
+                       const char *text, size_t text_len) {
+    ocd_job *j = ocd_job_new(OCD_JOB_ATTACH_MEDIA_SET, 9);
+    j->user_id = user; j->attachment_id = aid; j->att_size = 5000000;
+    j->media_kind = OCW_MEDIA_VIDEO_MESSAGE; j->media_duration_ms = 4000;
+    j->media_width = 640; j->media_height = 360; j->media_poster_id = poster;
+    j->media_transcript_id = transcript;
+    j->snip_text = malloc(text_len + 1);
+    memcpy(j->snip_text, text, text_len); j->snip_text[text_len] = 0;
+    j->snip_text_len = text_len;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    int out = !r ? -9999 : r->type == OCD_RES_MEDIA_OK ? 0 : (int)r->err_code;
+    if (r) ocd_dbres_free(r);
+    return out;
+}
+
+/* A search as `user`: how many hits, the first's message and words. */
+static size_t search_for(ocd_dbwriter *w, uint64_t user, const char *q, uint64_t *mid, char *body, size_t cap) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SEARCH, 15);
+    j->user_id = user; j->search_limit = 50;
+    ocd_job_set_body(j, q, strlen(q));
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    size_t n = r && r->type == OCD_RES_SEARCH ? r->n_search : 0;
+    if (mid) *mid = n ? r->search[0].message_id : 0;
+    if (body && cap) {
+        body[0] = 0;
+        if (n && r->search[0].body) snprintf(body, cap, "%.*s", (int)r->search[0].body_len, (const char *)r->search[0].body);
+    }
+    if (r) ocd_dbres_free(r);
+    return n;
 }
 
 static ocd_dbres *send_with(ocd_dbwriter *w, uint64_t user, uint8_t tag, const char *body, uint64_t aid) {
@@ -305,6 +344,53 @@ static void test_daemon(void) {
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_SEARCH && r->n_search == 1 && r->search[0].message_id == mid);
     if (r) ocd_dbres_free(r);
+
+    /* A transcript (VIDEO-MESSAGES.md §10b): held to the poster's rules, its
+     * words found by search, saying so, and its upload readable by the
+     * members as the poster is. */
+    {
+        const char *T = "0\thello there\n1800\tplanetary alignment tonight\n";
+        put_attachment(db, 140, alice, OCD_DEFAULT_CHANNEL, "video/mp4", 1000, 1, 0);
+        put_attachment(db, 141, alice, OCD_DEFAULT_CHANNEL, "image/jpeg", 1000, 1, 0);
+        put_attachment(db, 142, alice, OCD_DEFAULT_CHANNEL, "text/plain", 60, 1, 0);
+        put_attachment(db, 143, alice, OCD_DEFAULT_CHANNEL, "image/png", 60, 1, 0);
+        put_attachment(db, 144, bob,   OCD_DEFAULT_CHANNEL, "text/plain", 60, 1, 0);
+        CHECK(media_set_t(w, alice, 140, 141, 143, T, strlen(T)) == OCW_ERR_MEDIA_INVALID);   /* not text */
+        CHECK(media_set_t(w, alice, 140, 141, 144, T, strlen(T)) == OCW_ERR_MEDIA_INVALID);   /* not hers */
+        CHECK(media_set_t(w, alice, 140, 141, 141, T, strlen(T)) == OCW_ERR_MEDIA_INVALID);   /* the poster */
+        CHECK(media_set_t(w, alice, 140, 141, 142, "\xff\xfe", 2) == OCW_ERR_MEDIA_INVALID);  /* not UTF-8 */
+        CHECK(media_set_t(w, alice, 140, 141, 142, T, strlen(T)) == 0);
+        r = send_with(w, alice, 0x34, "with words", 140);
+        uint64_t mid3 = r ? r->message_id : 0;
+        CHECK(r && r->type == OCD_RES_SEND_OK && r->n_attach == 1 && r->attach[0].transcript_id == 142);
+        if (r) ocd_dbres_free(r);
+        uint64_t hit = 0;
+        char said[200];
+        CHECK(search_for(w, bob, "planetary", &hit, said, sizeof said) == 1 && hit == mid3);
+        CHECK(strstr(said, "in transcript") != NULL && strstr(said, "planetary") != NULL);
+        CHECK(search_for(w, bob, "1800", NULL, NULL, 0) == 0);            /* the line times are not words */
+        /* bob may read the transcript, as he may the poster. */
+        j = ocd_job_new(OCD_JOB_ATTACH_LOOKUP, 16);
+        j->user_id = bob; j->attachment_id = 142;
+        ocd_dbwriter_submit(w, j);
+        r = wait_result(w);
+        CHECK(r && r->type != OCD_RES_ATTACH_ERR);
+        if (r) ocd_dbres_free(r);
+        /* Deleted, its words are no longer found, and the sweep takes the upload with the video. */
+        j = ocd_job_new(OCD_JOB_DELETE, 17);
+        j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->message_id = mid3;
+        ocd_dbwriter_submit(w, j);
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_DELETE_OK);
+        if (r) ocd_dbres_free(r);
+        CHECK(search_for(w, bob, "planetary", NULL, NULL, 0) == 0);
+        /* Old, and detached long enough ago that it is no longer kept to be restored (REQ-052). */
+        exec(db, "UPDATE attachments SET created_at_ms = created_at_ms - 400 * 86400000, "
+                 "detached_at_ms = CASE WHEN detached_at_ms > 0 THEN detached_at_ms - 400 * 86400000 ELSE 0 END "
+                 "WHERE id IN (140, 141, 142);");
+        run_maint(w, DAY, 0, 0);
+        CHECK(reclaimed(db, 140) == 1 && reclaimed(db, 141) == 1 && reclaimed(db, 142) == 1);
+    }
 
     /* The poster's lifetime. Everything below is old enough to be swept. */
     exec(db, "UPDATE attachments SET created_at_ms = created_at_ms - 400 * 86400000;");

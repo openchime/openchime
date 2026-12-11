@@ -7,6 +7,7 @@
  * is driven frame by frame, with no UI and no daemon. */
 
 #include "ocs/clock.h"
+#include "oca/transcript.h"
 #include "oca/wdiff.h"
 #include "oca/client.h"     /* the core facade under test */
 #include "testsignin.h" /* the sign-in page's markers, read off what a browser tab is told */
@@ -7810,6 +7811,92 @@ static void sc_feed_heard(stc *s, uint32_t seg, uint64_t posted, const char *tex
     FEED_STEP(s, ocw_encode_stt_text, &st);
 }
 
+/* A video message's transcript (VIDEO-MESSAGES.md §10b): each segment of the
+ * recording's speech goes to the recognizer in transcript mode, its words come
+ * back by segment -- neither the composer's nor posted -- and with their start
+ * times become the transcript, which is uploaded after the video as a text
+ * file and named, with its words, in the video's media facts. Read back, it is
+ * its lines, and the caption at a time is the line then. */
+static void test_vm_transcript_frames(void) {
+    /* The transcript's form. */
+    uint32_t at[3] = { 0, 1800, 4200 };
+    const char *said[3] = { "  hello there ", "", "and\tagain\n" };
+    char t[256];
+    size_t tn = oca_transcript_build(at, said, 3, t, sizeof t);
+    CHECK(tn == strlen(t) && !strcmp(t, "0\thello there\n4200\tand again\n"));
+    CHECK(oca_transcript_build(at, said, 3, t, 20) == 14 && !strcmp(t, "0\thello there\n"));   /* whole lines only */
+    oca_tline ln[8];
+    const char *T = "0\thello there\nnot a line\n4200\tand again\n";
+    CHECK(oca_transcript_parse(T, strlen(T), ln, 8) == 2 && ln[1].start_ms == 4200 && ln[1].len == 9 &&
+          !memcmp(ln[1].text, "and again", 9));
+    CHECK(oca_transcript_line_at(ln, 2, 0) == 0 && oca_transcript_line_at(ln, 2, 4199) == 0 &&
+          oca_transcript_line_at(ln, 2, 4200) == 1 && oca_transcript_line_at(ln, 2, 4200 + OCA_CAPTION_MAX_MS + 1) == -1);
+
+    stc *s = sc_start();
+    if (!s) return;
+    const oca_model *m = sc_model(s);
+    static const char *const caps[] = { OCW_CAP_STT };
+    sc_feed_caps(s, caps, 1);
+    ocw_stt_info si = { ocw_slice_str(CORE_STT_VERSION), ocw_slice_str(CORE_STT_LANG), 30000 };
+    FEED_STEP(s, ocw_encode_stt_info, &si);
+    sc_drop(s);
+    /* Two segments in transcript mode: their words come back by segment, for
+     * no composer, and nothing is posted. */
+    stt_say(s->cl, OCW_STT_MODE_TRANSCRIPT, 1, 1, 5);
+    stt_say(s->cl, OCW_STT_MODE_TRANSCRIPT, 1, 1, 6);
+    sc_step(s);
+    uint32_t a = sc_stt_read(s, OCW_STT_MODE_TRANSCRIPT, 1, 1), b = sc_stt_read(s, OCW_STT_MODE_TRANSCRIPT, 1, 1);
+    CHECK(a && b && a != b);
+    const char *w = NULL;
+    CHECK(!oca_model_transcript_seg(m, a, &w));
+    sc_feed_heard(s, a, 0, "hello there");
+    sc_feed_heard(s, b, 0, "and again");
+    CHECK(oca_model_transcript_seg(m, a, &w) && !strcmp(w, "hello there"));
+    CHECK(oca_model_transcript_seg(m, b, &w) && !strcmp(w, "and again"));
+    char *words = NULL;
+    CHECK(!oca_model_stt_take_words((oca_model *)m, 1, 0, &words));
+    CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+
+    /* Posted with it: poster, video, the transcript as a text file, then the
+     * media facts naming it with its words, then the message. */
+    const char *ts[2] = { "hello there", "and again" };
+    uint32_t st2[2] = { 0, 1800 };
+    tn = oca_transcript_build(st2, ts, 2, t, sizeof t);
+    uint8_t *video = malloc(2000), *poster = malloc(200);
+    if (!video || !poster) { free(video); free(poster); sc_stop(s); return; }
+    memset(video, 7, 2000); memset(poster, 8, 200);
+    uint64_t tag = oca_client_post_video_t(s->cl, 1, 0, video, 2000, poster, 200, 4000, 640, 360, "", 0, t);
+    CHECK(tag != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 91, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    free(got);
+    CHECK(sc_serve_upload(s, 92, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    free(got);
+    CHECK(sc_serve_upload(s, 93, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(!strcmp(mime, "text/plain") && video_name_is(name, ".txt") && got && len == tn && !memcmp(got, t, tn));
+    free(got);
+    ocw_rbuf p; ocw_attach_media_set ms;
+    CHECK(sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p) && ocw_decode_attach_media_set(&p, &ms) == OCW_OK);
+    CHECK(ms.attachment_id == 92 && ms.poster_id == 91 && ms.transcript_id == 93 && ms.transcript.len == tn &&
+          !memcmp(ms.transcript.ptr, t, tn));
+    ocw_attach_media_ok mo = { 92 };
+    FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    ocw_send snd;
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK && snd.n_attach == 1 && snd.attach_ids[0] == 92);
+    /* What comes back names the transcript. */
+    ocw_attach_entry ae; memset(&ae, 0, sizeof ae);
+    ae.id = 92; ae.filename = ocw_slice_str("v.mp4"); ae.mime = ocw_slice_str("video/mp4"); ae.size = 2000;
+    ae.media_kind = OCW_MEDIA_VIDEO_MESSAGE; ae.duration_ms = 4000; ae.width = 640; ae.height = 360;
+    ae.poster_id = 91; ae.transcript_id = 93; ae.title = ae.language = ocw_slice_str("");
+    sc_feed_files_msg(s, 130, "", &ae, 1);
+    sc_step(s);
+    const oca_msg *vm = channel_video(m, 1);
+    CHECK(vm && vm->attach[0].transcript_id == 93);
+    oca_model_transcript_forget((oca_model *)m);
+    CHECK(!oca_model_transcript_seg(m, a, &w));
+    sc_stop(s);
+}
+
 /* Voice input (REQ-296-300, ARCH-112): offered with its limits; push to
  * talk sends the segment and the words come back for the composer they were
  * spoken into, nothing posted; words for another conversation wait for it;
@@ -9415,6 +9502,7 @@ int run_client_core_tests(void) {
     test_file_folder_frames();
     test_preview_frames();
     test_video_frames();
+    test_vm_transcript_frames();
     test_may_call();
     test_audio_clip_frames();
     test_multi_file_frames();

@@ -75,6 +75,62 @@ static int run_segments(ocvo_segmenter *s, const int16_t *pcm, size_t n, int fin
     return got;
 }
 
+/* Where each segment began, in ms from the first sample pushed. */
+static int run_starts(ocvo_segmenter *s, const int16_t *pcm, size_t n, int *start_ms, int max) {
+    int got = 0;
+    for (size_t at = 0; at + OCVO_SEG_FRAME <= n; at += OCVO_SEG_FRAME) {
+        if (ocvo_seg_push(s, pcm + at)) {
+            size_t len;
+            uint64_t start = 0;
+            int16_t *seg = ocvo_seg_take_at(s, &len, &start);
+            if (seg && got < max) start_ms[got++] = (int)(start * 1000 / RATE);
+            free(seg);
+        }
+    }
+    if (ocvo_seg_finish(s)) {
+        size_t len;
+        uint64_t start = 0;
+        int16_t *seg = ocvo_seg_take_at(s, &len, &start);
+        if (seg && got < max) start_ms[got++] = (int)(start * 1000 / RATE);
+        free(seg);
+    }
+    return got;
+}
+
+/* A transcript's times (VIDEO-MESSAGES.md): each segment says where it began
+ * -- its pre-roll included -- in free talk, at a cap's cut, and at the end. */
+static void test_segment_starts(void) {
+    int16_t *pcm = malloc((size_t)RATE * 30 * sizeof *pcm);
+    CHECK(pcm != NULL);
+    if (!pcm) return;
+    int st[8];
+    size_t n = 0;
+    quiet(pcm, &n, 2000);
+    voiced(pcm, &n, 1000, 120, 3000);      /* speech from 2.0 s */
+    quiet(pcm, &n, 1500);
+    voiced(pcm, &n, 1000, 200, 3000);      /* from 4.5 s */
+    quiet(pcm, &n, 300);                   /* and the end, mid-quiet */
+    ocvo_segmenter *s = ocvo_seg_new(0, (size_t)RATE * 30, 2);
+    int got = run_starts(s, pcm, n, st, 8);
+    CHECK(got == 2);
+    /* The pre-roll is 300 ms, and opening takes 60 ms of speech. */
+    CHECK(got >= 1 && st[0] >= 1600 && st[0] <= 2000);
+    CHECK(got >= 2 && st[1] >= 4100 && st[1] <= 4500);
+    ocvo_seg_free(s);
+    /* A cap's cut: the next segment begins where the cut was. */
+    n = 0;
+    quiet(pcm, &n, 300);
+    voiced(pcm, &n, 6000, 120, 3000);
+    quiet(pcm, &n, 400);
+    voiced(pcm, &n, 3000, 120, 3000);
+    quiet(pcm, &n, 1200);
+    s = ocvo_seg_new(0, (size_t)RATE * 8, 2);
+    got = run_starts(s, pcm, n, st, 8);
+    CHECK(got == 2 && st[0] < 300 && st[1] >= 6300 && st[1] <= 6800);
+    ocvo_seg_free(s);
+    free(pcm);
+}
+
 static void test_segmenter(void) {
     int before = failures;
     int16_t *pcm = malloc((size_t)RATE * 60 * sizeof *pcm);
@@ -335,6 +391,7 @@ static void test_committed_voice(void) {
 int run_voice_tests(void) {
     printf("test_voice: segmenter (free talk, the cap, push to talk), ERLE harness (converged, 100 ppm drift, double-talk), the committed voice.bin on one fixture\n");
     test_segmenter();
+    test_segment_starts();
     test_erle();
     test_committed_voice();
     return failures;

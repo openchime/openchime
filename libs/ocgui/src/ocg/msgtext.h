@@ -445,6 +445,9 @@ int ocg_app_snip_failed(uint64_t id);
 void ocg_msgtext_snip_store(uint64_t id, uint8_t *d, size_t n);
 /* Ask for a snippet's text, unless it is here, asked for, or known lost. */
 void ocg_msgtext_snip_want(uint64_t id);
+/* A video message's transcript under it (VIDEO-MESSAGES.md §10b): a click on
+ * its "Transcript" row opens or folds its lines. 1 when the click was one. */
+int  ocg_msgtext_transcript_click(float x, float y);
 const char *ocg_msgtext_body_text(const oca_msg *msg);
 /* Bytes of ocg_msgtext_body_text that are the actor's name and the space after it: the
  * markup in an action is the author's, not the name's, so the scanners start

@@ -827,6 +827,13 @@ uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thre
                               uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
                               uint32_t duration_ms, uint16_t width, uint16_t height,
                               const char *caption, int also_channel);
+/* The same with its transcript (transcript.h; NULL or "" for none), uploaded
+ * after the video as a text file and named in its media facts, its words for
+ * search (VIDEO-MESSAGES.md §10b). */
+uint64_t oca_client_post_video_t(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
+                                uint32_t duration_ms, uint16_t width, uint16_t height,
+                                const char *caption, int also_channel, const char *transcript);
 /* Post a snippet (REQ-226): `text` (copied; at most OCW_SNIPPET_MAX_SIZE) as a
  * text/plain attachment with a title and a language (lexer.h names; "" for
  * none), into the channel or the thread `thread_root`. Returns the job's tag,

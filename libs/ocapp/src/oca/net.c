@@ -39,8 +39,8 @@ typedef struct {
     oca_cmd  **q;
     size_t    n, cap;
     oca_cmd   *active;          /* the job running now, or NULL */
-    uint8_t   vstage;          /* POST_VIDEO: 0 poster, 1 video, 2 ATTACH_MEDIA_SET sent */
-    uint64_t  vposter, vvideo; /* POST_VIDEO: the two finished uploads */
+    uint8_t   vstage;          /* POST_VIDEO: 0 poster, 1 video, 3 transcript, 2 ATTACH_MEDIA_SET sent */
+    uint64_t  vposter, vvideo, vtranscript; /* POST_VIDEO: the finished uploads */
     uint8_t   ffile;           /* POST_FILES: the file uploading now */
     uint64_t  fids[OCW_MAX_ATTACH]; /* POST_FILES: the finished uploads, in order */
     uint64_t  progress_ms;     /* when the last progress tick went out */
@@ -672,6 +672,7 @@ static void push_attachments(oca_queue *to_ui, uint64_t channel_id, uint64_t mes
         e->media_w     = att[i].width;
         e->media_h     = att[i].height;
         e->poster_id   = att[i].poster_id;
+        e->transcript_id = att[i].transcript_id;
         size_t fn = att[i].filename.len < sizeof e->author_name - 1 ? att[i].filename.len : 0;
         /* filename in body (heap, may be long), mime in author_name (bounded). */
         e->body = malloc(att[i].filename.len + 1);
@@ -1013,7 +1014,7 @@ static void xq_start(disp_ctx *ctx) {
         ctx->xq->ffile = 0;
         files_next(ctx);
     } else if (c->type == OCA_CMD_POST_VIDEO) {
-        ctx->xq->vstage = 0; ctx->xq->vposter = ctx->xq->vvideo = 0;
+        ctx->xq->vstage = 0; ctx->xq->vposter = ctx->xq->vvideo = ctx->xq->vtranscript = 0;
         char pname[128];
         snprintf(pname, sizeof pname, "%s.jpg", c->body2 ? c->body2 : "video-message");
         begin_upload(ctx, c->channel_id, pname, "image/jpeg", c->blob2, c->blob2_len, 3, NULL);
@@ -2598,14 +2599,25 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         snprintf(vname, sizeof vname, "%s.mp4", job->body2 ? job->body2 : "video-message");
                         begin_upload(ctx, job->channel_id, vname, "video/mp4",
                                      job->blob, job->blob_len, 3, NULL);
-                    } else {
+                    } else if (q->vstage == 1 && job->body3 && job->body3[0]) {
+                        /* Its transcript next (VIDEO-MESSAGES.md §10b), as a text file. */
                         q->vvideo = x->id;
                         xfer_reset(x);
-                        uint8_t mf[64]; ocw_wbuf mw; ocw_wbuf_init(&mw, mf, sizeof mf);
+                        q->vstage = 3;
+                        char tname[128];
+                        snprintf(tname, sizeof tname, "%s.txt", job->body2 ? job->body2 : "video-message");
+                        begin_upload(ctx, job->channel_id, tname, "text/plain",
+                                     (const uint8_t *)job->body3, strlen(job->body3), 3, NULL);
+                    } else {
+                        if (q->vstage == 3) q->vtranscript = x->id; else q->vvideo = x->id;
+                        xfer_reset(x);
+                        static uint8_t mf[OCW_MAX_FRAME_SIZE];
+                        ocw_wbuf mw; ocw_wbuf_init(&mw, mf, sizeof mf);
                         ocw_attach_media_set ms; memset(&ms, 0, sizeof ms);
                         ms.attachment_id = q->vvideo; ms.media_kind = OCW_MEDIA_VIDEO_MESSAGE;
                         ms.duration_ms = job->duration_ms;
                         ms.width = job->media_w; ms.height = job->media_h; ms.poster_id = q->vposter;
+                        if (q->vtranscript) { ms.transcript_id = q->vtranscript; ms.transcript = ocw_slice_str(job->body3); }
                         if (ocw_encode_attach_media_set(&mw, OCW_PROTOCOL_VERSION, &ms) == OCW_OK &&
                             write_all(ctx->link, mf, mw.len, ctx->stop) == 0) {
                             x->mode = 3;

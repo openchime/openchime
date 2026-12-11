@@ -94,6 +94,10 @@ typedef struct {
     uint8_t *poster;  size_t poster_len;   /* the JPEG; none for an audio clip */
     uint32_t duration_ms;
     int      width, height;
+    /* The microphone alone, at 16 kHz mono, on the video's timeline from its
+     * first frame: what a transcript is made from (VIDEO-MESSAGES.md). NULL
+     * when nothing was recorded from a microphone. */
+    int16_t *speech;  size_t speech_samples;
 } ocv_rec_result;
 
 typedef struct ocv_recorder ocv_recorder;

@@ -1842,6 +1842,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 79);
     CHECK(OCW_PROTOCOL_VERSION >= 80);
     CHECK(OCW_PROTOCOL_VERSION >= 81);
+    CHECK(OCW_PROTOCOL_VERSION >= 82);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

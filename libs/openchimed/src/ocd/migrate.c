@@ -2350,6 +2350,13 @@ static const char MIGRATION_0114[] =
      * its first sign-in binds an identity to it. */
     "ALTER TABLE users ADD COLUMN scim_external_id TEXT;";
 
+static const char MIGRATION_0115[] =
+    /* A video message's transcript (VIDEO-MESSAGES.md §10b): a text upload of
+     * its lines, kept as its poster is -- shared while its video is, collected
+     * with it -- and its words in snippets_fts under the video's id. */
+    "ALTER TABLE attachment_media ADD COLUMN transcript_id INTEGER REFERENCES attachments(id);"
+    "CREATE INDEX attachment_media_transcript ON attachment_media(transcript_id);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2465,6 +2472,7 @@ const ocd_migration ocd_migrations[] = {
     { 112, MIGRATION_0112 },
     { 113, MIGRATION_0113 },
     { 114, MIGRATION_0114 },
+    { 115, MIGRATION_0115 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

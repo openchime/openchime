@@ -2747,7 +2747,7 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
         "SELECT a.id, a.filename, a.mime, a.size, a.reclaimed_at_ms, "
-        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language, a.alt_text "
+        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language, a.alt_text, m.transcript_id "
         "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id "
         " WHERE a.message_id=? ORDER BY a.id LIMIT ?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -2769,6 +2769,7 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
         a->width       = (uint16_t)sqlite3_column_int(st, 7);
         a->height      = (uint16_t)sqlite3_column_int(st, 8);
         a->poster_id   = (uint64_t)sqlite3_column_int64(st, 9);
+        a->transcript_id = (uint64_t)sqlite3_column_int64(st, 13);
         /* A snippet's title and language (REQ-226). */
         const unsigned char *tt = sqlite3_column_text(st, 10), *lg = sqlite3_column_text(st, 11);
         a->title    = (a->media_kind == OCW_MEDIA_SNIPPET && tt) ? strdup((const char *)tt) : NULL;

@@ -26,6 +26,7 @@ typedef struct { char id[32]; char label[32]; char lang[16]; } oca_voice;
  * listener who has fallen this far behind a busy channel is not going to catch
  * up by hearing every one. */
 #define OCA_STT_WORDS_MAX 16
+#define OCA_VM_SEGMENTS_MAX 128
 #define OCA_LISTEN_QUEUE_MAX 64
 
 typedef struct { char emoji[40]; uint32_t count; uint8_t mine; } oca_reaction;
@@ -62,6 +63,7 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t width, height;
     uint64_t poster_id;
+    uint64_t transcript_id;   /* its transcript, a text upload (VIDEO-MESSAGES.md §10b), or 0 */
     /* A snippet (REQ-226): media_kind OCW_MEDIA_SNIPPET, its title and its
      * language (lexer.h's name, "" for plain); its text is the download. */
     char     title[OCW_SNIPPET_TITLE_MAX + 1];
@@ -592,6 +594,10 @@ typedef struct {
      * order spoken. Owned here until the frontend takes them. */
     struct { char *text; uint64_t channel_id, thread_root; } stt_words[OCA_STT_WORDS_MAX];
     uint8_t  n_stt_words;
+    /* A video message's transcript in the making (VIDEO-MESSAGES.md §10b): the
+     * recognizer's answer to each segment sent in OCW_STT_MODE_TRANSCRIPT. */
+    struct { uint32_t segment_id; char *text; } vm_stt[OCA_VM_SEGMENTS_MAX];
+    uint8_t  n_vm_stt;
     /* Segments answered, and the last one refused and why, for the frontend to
      * say so once. */
     uint32_t stt_answered;
@@ -1900,6 +1906,12 @@ uint8_t         oca_model_summarize_available(const oca_model *m);
  * malloc'd string the caller frees, or 0 if none are waiting. Words for another
  * conversation stay until asked for there. */
 int             oca_model_stt_take_words(oca_model *m, uint64_t channel_id, uint64_t thread_root, char **text);
+/* A video message's transcript in the making: whether the recognizer has
+ * answered segment `segment_id` (sent in OCW_STT_MODE_TRANSCRIPT), with its
+ * words in *text ("" for none, or a refusal); and forgetting them all once
+ * the recording is posted or dropped. */
+int             oca_model_transcript_seg(const oca_model *m, uint32_t segment_id, const char **text);
+void            oca_model_transcript_forget(oca_model *m);
 uint8_t         oca_model_tts_voice_count(const oca_model *m);
 const oca_voice *oca_model_tts_voice(const oca_model *m, uint8_t i);
 const char     *oca_model_tts_preview(const oca_model *m);

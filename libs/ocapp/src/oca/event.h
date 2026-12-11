@@ -669,6 +669,7 @@ typedef struct {
     uint32_t duration_ms;
     uint16_t media_w, media_h;
     uint64_t poster_id;
+    uint64_t transcript_id;   /* a video message's transcript upload, or 0 */
     /* XFER / MEDIA_POSTED: which queued transfer (the tag its command carried),
      * and bytes moved of the total. */
     uint64_t xfer_tag, xfer_done, xfer_total;

@@ -73,6 +73,66 @@ static int media_set(person *p, uint64_t att, uint32_t dur, uint16_t w, uint16_t
     return -1;
 }
 
+/* transcript_app:
+ * - A video message recorded where the workspace offers voice input gets a transcript, made through its recognizer before it is sent. (Desktop)
+ * - "Transcript" under a video message opens its lines, each with when it is said. (Desktop)
+ * - A playing video message shows the line being said as a caption; CC turns captions off and on, on at first. (Desktop)
+ */
+static void test_transcript_app(void) {
+    room r;
+    char data[256], nm[300], id[96];
+    static const char *env[6];
+    static char e1[300];
+    CHECK(speech_data(data, sizeof data) == 0);
+    snprintf(e1, sizeof e1, "OPENCHIME_DEV_HARNESS_SPEECH_DATA=%s", data);
+    env[0] = "OPENCHIME_DEV_HARNESS_SPEECH=on"; env[1] = e1;
+    env[2] = "OPENCHIME_DEV_HARNESS_STT_SAY=a planetary alignment tonight"; env[3] = NULL;
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) { oc_test_rmtree(data); return; }
+    ui_client *c = recorder_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, 1) == 0 && record_one(&r, c, NULL, 4) == 0);
+        uint64_t att = (uint64_t)ui_db_int(r.f.d, "SELECT attachment_id FROM attachment_media WHERE transcript_id IS NOT NULL");
+        CHECK(att != 0);
+        uint64_t mid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", att);
+        /* Under it: Transcript, which opens its line. */
+        snprintf(id, sizeof id, "message.%llu.transcript", (unsigned long long)mid);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Transcript"));
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "message.%llu.transcript.0", (unsigned long long)mid);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "0:00") && strstr(nm, "a planetary alignment tonight"));
+        {   /* the "sent" notice closed, so the lines under the video show */
+            char *t = ui_tree(c), tid[48] = "";
+            const char *k = t ? strstr(t, "\"toast.") : NULL;
+            const char *e = k ? strstr(k + 1, ".close\"") : NULL;
+            if (k && e && (size_t)(e + 6 - (k + 1)) < sizeof tid) snprintf(tid, sizeof tid, "%.*s", (int)(e + 6 - (k + 1)), k + 1);
+            free(t);
+            if (tid[0]) CHECK(ui_click_id(c, tid) == 0 && ui_sync(c) == 0);
+        }
+        CHECK(ui_check(c, "video_messages", "transcript_open", &UI_DEFAULT) == 0);
+        /* Played: the line as a caption; CC off takes it away, and on brings it back. */
+        snprintf(id, sizeof id, "message.%llu.video.%llu", (unsigned long long)mid, (unsigned long long)att);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && step(&r, c, 1000) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "player.caption", NULL, 0); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "player.caption", nm, sizeof nm) && !strcmp(nm, "a planetary alignment tonight") &&
+                        ui_tree_has(c, "player.captions", nm, sizeof nm) && !strcmp(nm, "Captions: on"));
+        CHECK(ui_check(c, "video_messages", "caption", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "player.captions") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(c, "player.caption", NULL, 0); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        CHECK_SCREEN(c, !ui_tree_has(c, "player.caption", NULL, 0) && ui_tree_has(c, "player.captions", nm, sizeof nm) &&
+                        !strcmp(nm, "Captions: off"));
+        CHECK(ui_click_id(c, "player.captions") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "player.captions", nm, sizeof nm); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        for (int k = 0; k < 40 && (!ui_tree_has(c, "player.captions", nm, sizeof nm) || strcmp(nm, "Captions: on")); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+        CHECK(!strcmp(nm, "Captions: on"));
+    }
+    room_close(&r);
+    oc_test_rmtree(data);
+}
+
 /* media_rules:
  * - A video message's size is capped by the configured maximum video size. (Server)
  * - A video message is an MP4 with a length, even dimensions within limits, and a poster. (All clients)
@@ -681,6 +741,7 @@ int run_video_messages_tests(void) {
     FLOW(screen_recording_app);
     FLOW(recorder_denied_app);
     FLOW(five_minutes_app);
+    FLOW(transcript_app);
     FLOW(audio_clip_app);
     return failures;
 }

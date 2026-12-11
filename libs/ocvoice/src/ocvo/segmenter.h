@@ -43,6 +43,9 @@ int ocvo_seg_finish(ocvo_segmenter *s);
 /* The ready segment: malloc'd samples the caller frees, and their count; NULL
  * when none is ready. */
 int16_t *ocvo_seg_take(ocvo_segmenter *s, size_t *samples);
+/* The same, with where the segment began: its first sample's place among all
+ * the samples pushed, counting from 0 -- a transcript's line time. */
+int16_t *ocvo_seg_take_at(ocvo_segmenter *s, size_t *samples, uint64_t *start_sample);
 
 /* Whether the detector heard speech in the last frame (the live mark). */
 int ocvo_seg_speaking(const ocvo_segmenter *s);
