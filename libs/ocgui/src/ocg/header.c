@@ -60,6 +60,8 @@ static ocg_rectf g_hist_back_btn;
 
 static ocg_rectf g_hist_fwd_btn;
 
+static ocg_rectf g_hist_list_btn;   /* History: the recent places */
+
 static ocg_rectf g_tab_r[OCG_TAB_COUNT];  /* tab hit-boxes */
 
 static ocg_rectf g_memchip;           /* header member-count chip */
@@ -77,6 +79,7 @@ int ocg_header_topbar_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_menu()) { ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1); ocg_menu_submenu_close(); ocg_ui_invalidate(); return 1; }
     if (ocg_draw_in_rect(g_hist_back_btn, x, y)) { ocg_history_hist_go(-1); ocg_ui_invalidate(); return 1; }
     if (ocg_draw_in_rect(g_hist_fwd_btn, x, y))  { ocg_history_hist_go( 1); ocg_ui_invalidate(); return 1; }
+    if (ocg_draw_in_rect(g_hist_list_btn, x, y)) { ocg_history_recent_menu_open(g_hist_list_btn.left, 4); return 1; }
     if (ocg_draw_in_rect(g_top_clear, x, y))     { ocg_header_topbar_clear(hwnd); return 1; }
     if (ocg_draw_in_rect(g_top_help, x, y))      { ocg_header_topbar_help_open(); return 1; }
     return 1;
@@ -213,6 +216,13 @@ static void topbar_hist_buttons(ocg_gfx *rt, float x) {
         ocg_draw_text(rt, ar, ocg_draw_ui(), ocg_draw_rf(ax, b.top, b.right, b.bottom),
                   can ? OCG_COL_RAIL_ICON : OCG_COL_FAINT);
     }
+    /* History: where you have been, to go straight back to one. */
+    g_hist_list_btn = ocg_draw_rf(g_hist_fwd_btn.right + OCG_UIS(2), by, g_hist_fwd_btn.right + OCG_UIS(2) + bs, by + bs);
+    ocg_history_list_btn_x_set(g_hist_list_btn.left);   /* where Ctrl+Shift+Y opens the list */
+    if (ocg_draw_in_rect(g_hist_list_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y()))
+        ocg_draw_fill_round_a(rt, g_hist_list_btn, OCG_R_CONTROL, 0xFFFFFF, 0.12f);
+    ocg_draw_lucide(rt, OCP_ICON_CHEVRON_DOWN, ocg_draw_rf(g_hist_list_btn.left + 6, g_hist_list_btn.top + 6,
+                                                   g_hist_list_btn.right - 6, g_hist_list_btn.bottom - 6), OCG_COL_RAIL_ICON);
 }
 
 /* Back and forward, ahead of a header's title, as a browser's: dimmed while
@@ -701,6 +711,7 @@ ocg_rectf ocg_header_members_btn(void) { return g_members_btn; }
 ocg_rectf ocg_header_addppl_btn(void) { return g_addppl_btn; }
 ocg_rectf ocg_header_hist_back_btn(void) { return g_hist_back_btn; }
 ocg_rectf ocg_header_hist_fwd_btn(void) { return g_hist_fwd_btn; }
+ocg_rectf ocg_header_hist_list_btn(void) { return g_hist_list_btn; }
 const ocg_rectf *ocg_header_tab_r(void) { return g_tab_r; }
 ocg_rectf ocg_header_memchip(void) { return g_memchip; }
 void      ocg_header_memchip_set(ocg_rectf r) { g_memchip = r; }

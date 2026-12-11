@@ -476,6 +476,8 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         acc_push(items, &n, OCG_ACC_BUTTON, "header.back", "Back", ocg_header_hist_back_btn(), OCG_ATOK(OCG_AT_HIST, 0));
     if (ocg_header_hist_fwd_btn().right > ocg_header_hist_fwd_btn().left && n < OCG_ACC_MAX)
         acc_push(items, &n, OCG_ACC_BUTTON, "header.forward", "Forward", ocg_header_hist_fwd_btn(), OCG_ATOK(OCG_AT_HIST, 1));
+    if (ocg_header_hist_list_btn().right > ocg_header_hist_list_btn().left && n < OCG_ACC_MAX)
+        acc_push(items, &n, OCG_ACC_BUTTON, "header.history", "Recent places", ocg_header_hist_list_btn(), OCG_ATOK(OCG_AT_HIST, 2));
     /* The search results' filters panel, each control by its operator. */
     {
         const oca_model *am = ocg_ui_model();

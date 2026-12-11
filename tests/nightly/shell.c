@@ -1066,6 +1066,7 @@ static int platform_has(ui_client *c, const char *what) {
  * - Back and forward dim when there is nowhere to go. (Desktop)
  * - Each conversation or thread you visit is recorded, up to 100; going somewhere new drops the forward list. (All clients)
  * - Back and forward restore the view, conversation, thread and scroll, skipping conversations you left. (All clients)
+ * - History, beside Back and Forward, and Ctrl+Shift+Y list the 15 places you were most recently, each once, with how long ago; choosing one goes there. (Desktop)
  * - Every side pane has one ✕ that closes it. (Desktop)
  * - The right pane's Back returns to the member list; Close hides it. (Desktop)
  * - The side pane shows members, a profile, reactions, votes or a summary, with back and ×. (Desktop)
@@ -1127,6 +1128,42 @@ static void test_window_app(void) {
             CHECK(ui_click_id(c, "header.back") == 0 && ui_sync(c) == 0 && open_conv(c, ops.channel_id) == 0);
             CHECK(ui_click_id(c, "header.forward") == 0 && ui_sync(c) == 0);
             CHECK_SCREEN(c, ui_shows(c, "# ops"));
+            /* Recent places: a thread in #general too, then back in #ops. The
+             * list, newest first, each place once, not #ops itself. The toast
+             * the pointer left held open earlier goes first: it lies over the
+             * thread's link. */
+            for (int k = 1; k < 9; k++) {
+                char cl[32]; snprintf(cl, sizeof cl, "toast.%d.close", k);
+                if (ui_tree_has(c, cl, NULL, 0)) ui_click_id(c, cl);
+            }
+            CHECK(ui_move(c, 5, 400) == 0 && ui_sync(c) == 0);
+            CHECK(chan_post(&r.bob, 1, "a thread to visit") == 0);
+            uint64_t root = newest_in(r.f.d, 1);
+            CHECK(chan_reply(&r.bob, 1, root, 0, "its reply") == 0);
+            char thr[48];
+            snprintf(thr, sizeof thr, "message.%llu.thread", (unsigned long long)root);
+            CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40));
+            for (int k = 0; k < 40 && !ui_tree_has(c, thr, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            CHECK(ui_click_id(c, thr) == 0 && ui_sync(c) == 0);
+            for (int k = 0; k < 40 && !tree_has_prefix(c, "reply."); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            CHECK_SCREEN(c, tree_has_prefix(c, "reply."));                      /* the thread open: a place */
+            CHECK(open_conv(c, ops.channel_id) == 0);
+            CHECK(ui_click_id(c, "header.history") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, name_has(c, "menu.2770", "Thread in # general \xC2\xB7 now") && name_has(c, "menu.2771", "# general") &&
+                            name_has(c, "menu.2772", "# dev") && !ui_tree_has(c, "menu.2773", NULL, 0));
+            CHECK(ui_check(c, "shell", "history_menu", &UI_DEFAULT) == 0);
+            /* The oldest: there, and the history whole: Forward walks back to #ops. */
+            CHECK(ui_click_id(c, "menu.2772") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, ui_shows(c, "# dev"));
+            for (int k = 0; k < 5 && !ui_shows(c, "# ops"); k++) { CHECK(ui_click_id(c, "header.forward") == 0 && ui_sync(c) == 0); }
+            CHECK_SCREEN(c, ui_shows(c, "# ops"));
+            /* Ctrl+Shift+Y opens it too; the shortcuts sheet names it. */
+            CHECK(ui_key(c, "Y", 1, 1) == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, ui_tree_has(c, "menu.2770", NULL, 0));
+            CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_key(c, "/", 1, 0) == 0 && ui_sync(c) == 0);
+            for (int k = 0; k < 30 && !ui_shows(c, "Recent places"); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+            CHECK_SCREEN(c, ui_shows(c, "Ctrl+Shift+Y") && ui_shows(c, "Recent places"));
+            CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
         }
         /* The side pane: members; a person's card, Back to members; ✕ closes it. */
         CHECK(open_conv(c, 1) == 0);

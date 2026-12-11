@@ -46,7 +46,7 @@ enum { ACC_NONE = 0, ACC_PALETTE, ACC_SEARCH, ACC_KEYS,
        ACC_NAV_PREV, ACC_NAV_NEXT, ACC_NAV_PREV_UNREAD, ACC_NAV_NEXT_UNREAD,
        ACC_FOCUS, ACC_PREFS, ACC_LISTEN, ACC_PTT, ACC_FREETALK, ACC_QUIT, ACC_CALL_MUTE, ACC_CALL_SHARE, ACC_CALL_HAND,
        ACC_MARK_ALL_READ, ACC_TOAST_ACTION, ACC_HIST_BACK, ACC_HIST_FWD, ACC_PREVIEW, ACC_JUMP_DATE,
-       ACC_NEW_CALL, ACC_REACT_LAST };
+       ACC_NEW_CALL, ACC_REACT_LAST, ACC_HIST_LIST };
 
 #define AM_CTRL  1u
 
@@ -93,6 +93,7 @@ static const shortcuts_entry g_shortcuts[] = {
     /* Back and forward through the places you have been, as a browser's. */
     { AM_ALT,             OCG_KEY_LEFT,    ACC_HIST_BACK, "Alt+Left / Alt+Right", "Back / forward to where you were" },
     { AM_ALT,             OCG_KEY_RIGHT,   ACC_HIST_FWD,  NULL, NULL },
+    { AM_CTRL | AM_SHIFT, 'Y',        ACC_HIST_LIST, "Ctrl+Shift+Y",     "Recent places" },
     { AM_CTRL,            'K',        ACC_PALETTE, "Ctrl+K",           "Command palette" },
     { AM_CTRL,            'F',        ACC_SEARCH,  "Ctrl+F",           "Search messages" },
     { AM_CTRL,            OCG_KEY_SLASH,   ACC_KEYS,    "Ctrl+/",           "This list" },
@@ -337,6 +338,7 @@ static void accel_run(ocg_window *hwnd, int action) {
     case ACC_NAV_NEXT_UNREAD: ocg_prefs_nav_conversation(hwnd,  1, 1); break;
     case ACC_HIST_BACK:       ocg_history_hist_go(-1); break;
     case ACC_HIST_FWD:        ocg_history_hist_go( 1); break;
+    case ACC_HIST_LIST:       ocg_history_recent_menu_open_at_button(); break;
     case ACC_FOCUS: {
         /* One toggle rather than an F6 handler in each control, which is how the
          * two ends drifted: the composer sent focus to the filter box even in the

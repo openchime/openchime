@@ -48,6 +48,7 @@ ocg_rectf ocg_header_addppl_btn(void);
 ocg_rectf ocg_header_hist_back_btn(void);
 /* Back and forward (navigation history), at the header's left. */
 ocg_rectf ocg_header_hist_fwd_btn(void);
+ocg_rectf ocg_header_hist_list_btn(void);       /* History: the recent places */
 const ocg_rectf *ocg_header_tab_r(void);           /* OCG_TAB_COUNT of them */
 /* The channel's bookmarks, beside the tabs, as Slack has them: a chip each
  * (`n` shown, each with its index into the channel's list), "+N" for the rest

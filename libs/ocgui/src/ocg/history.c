@@ -3,6 +3,7 @@
 #include "ocg/history.h"
 #include "ocg/crash.h"
 #include "ocg/draw.h"
+#include "ocg/menu.h"
 #include "ocg/ui.h"
 
 /* ---- navigation history: back and forward -----------------------------------
@@ -25,7 +26,7 @@
  * browser's own Back and Forward come back here by sequence number. */
 #define HIST_MAX 100
 
-typedef struct { uint64_t cid, thread, mid; uint32_t seq; int view; } hist_place;
+typedef struct { uint64_t cid, thread, mid; uint32_t seq; int view; uint64_t at; } hist_place;   /* at: last current, ms */
 
 static float    g_scroll;           /* px scrolled up from the bottom of the transcript */
 
@@ -83,6 +84,7 @@ static void hist_push(hist_place p) {
         g_hist_n--;
     }
     p.seq = ++g_hist_seq;
+    p.at = ocg_ui_now_ms();
     g_hist[g_hist_n++] = p;
     g_hist_pos = g_hist_n - 1;
     ocg_plat_nav_push(p.seq, g_hist_n == 1);
@@ -106,6 +108,7 @@ void ocg_history_hist_track(void) {
         return;
     }
     if (!same) { hist_push(h); return; }
+    cur->at = ocg_ui_now_ms();   /* still here: "how long ago" counts from when you left */
     /* Fresh while current, from rows drawn for THIS conversation, and not while
      * a jump is still on its way to where it is going. */
     if (!g_jump_mid && g_msglist_drawn && g_msglist_cid == h.cid) cur->mid = hist_top_mid();
@@ -163,6 +166,79 @@ void ocg_history_hist_go(int d) {
 void ocg_history_hist_goto_seq(uint32_t seq) {
     for (int i = 0; i < g_hist_n; i++)
         if (g_hist[i].seq == seq) { if (i != g_hist_pos) hist_restore(i); return; }
+}
+
+/* ---- Recent places: History, and Ctrl+Shift+Y ------------------------------
+ * The same history, read newest first: each place once, at its newest visit,
+ * the current one and any you left or that is gone left out. A row goes there
+ * as Back would, through hist_restore, and the history stays whole. */
+#define RECENT_MAX 15
+static int g_recent_idx[RECENT_MAX];   /* the menu's rows, as indexes into g_hist */
+
+static int place_listable(const oca_model *m, const hist_place *p) {
+    return p->cid && oca_model_channel((oca_model *)m, p->cid) != NULL;
+}
+
+int ocg_history_recent(int *idx, int max) {
+    const oca_model *m = ocg_ui_model();
+    int n = 0;
+    if (!m) return 0;
+    for (int i = g_hist_n - 1; i >= 0 && n < max; i--) {
+        if (i == g_hist_pos) continue;
+        const hist_place *p = &g_hist[i];
+        if (!place_listable(m, p)) continue;
+        if (g_hist_pos >= 0 && hist_same(p, &g_hist[g_hist_pos])) continue;   /* where you are */
+        int seen = 0;
+        for (int k = 0; k < n && !seen; k++) seen = hist_same(&g_hist[idx[k]], p);
+        if (!seen) idx[n++] = i;
+    }
+    return n;
+}
+
+static void ago_text(uint64_t then, char *out, size_t cap) {
+    uint64_t now = ocg_ui_now_ms(), d = now > then ? (now - then) / 1000 : 0;
+    if (d < 60)          snprintf(out, cap, "now");
+    else if (d < 3600)   snprintf(out, cap, "%llu min", (unsigned long long)(d / 60));
+    else if (d < 86400)  snprintf(out, cap, "%llu h", (unsigned long long)(d / 3600));
+    else                 snprintf(out, cap, "%llu d", (unsigned long long)(d / 86400));
+}
+
+void ocg_history_recent_menu_open(float x, float y) {
+    const oca_model *m = ocg_ui_model();
+    if (!m) return;
+    int n = ocg_history_recent(g_recent_idx, RECENT_MAX);
+    ocg_menu_n_mi_set(0);
+    static char labels[RECENT_MAX][160];
+    for (int k = 0; k < n; k++) {
+        const hist_place *p = &g_hist[g_recent_idx[k]];
+        const oca_channel *c = oca_model_channel((oca_model *)m, p->cid);
+        char where[128], ago[24];
+        ocg_ui_channel_label(m, c, where, sizeof where);
+        ago_text(p->at, ago, sizeof ago);
+        if (p->thread) snprintf(labels[k], sizeof labels[k], "Thread in %s \xC2\xB7 %s", where, ago);
+        else           snprintf(labels[k], sizeof labels[k], "%s \xC2\xB7 %s", where, ago);
+        OCG_MI_ITEM(OCG_HISTORY_CMD_BASE + k, labels[k]);
+    }
+    if (!n) OCG_MI_ITEM(0, "Nowhere else yet");
+    ocg_ui_menu_set(OCG_MENU_HISTORY); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1);
+    ocg_menu_target_set(0); ocg_menu_target2_set(0);
+    ocg_menu_w_set(OCG_UIS(300));
+    ocg_menu_x_set(x); ocg_menu_y_set(y);
+    ocg_ui_invalidate();
+}
+
+static float g_list_btn_x;
+void ocg_history_list_btn_x_set(float x) { g_list_btn_x = x; }
+void ocg_history_recent_menu_open_at_button(void) { ocg_history_recent_menu_open(g_list_btn_x, 4); }
+
+void ocg_history_recent_menu_run(int cmd) {
+    int k = cmd - OCG_HISTORY_CMD_BASE;
+    if (k < 0 || k >= RECENT_MAX) return;
+    int idx = g_recent_idx[k];
+    if (idx < 0 || idx >= g_hist_n || idx == g_hist_pos) return;
+    /* As Back: the browser moves its own history, a desktop restores at once. */
+    if (ocg_plat_nav_go(idx - g_hist_pos)) return;
+    hist_restore(idx);
 }
 
 void ocg_history_hist_reset(void) {

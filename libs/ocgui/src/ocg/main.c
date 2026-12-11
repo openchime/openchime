@@ -3684,7 +3684,10 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
                 ocg_feedback_confirm("Choose who to add first.");
             break;
         case OCG_AT_ADDPPL:    if (ocg_ui_sel()) ocg_members_open(hwnd, ocg_ui_sel(), 1); break;
-        case OCG_AT_HIST:      ocg_history_hist_go(arg ? 1 : -1); break;
+        case OCG_AT_HIST:
+            if (arg == 2) ocg_history_recent_menu_open(ocg_header_hist_list_btn().left, 4);   /* History */
+            else ocg_history_hist_go(arg ? 1 : -1);
+            break;
         case OCG_AT_GRPPLUS:   if (ocg_ui_sel() && ocg_ui_model()) ocg_admin_channel_group_pick(hwnd, ocg_ui_model(), ocg_ui_sel(), 1); break;
         case OCG_AT_MEMADDPPL: if (ocg_ui_sel()) ocg_members_open(hwnd, ocg_ui_sel(), 1); break;
         case OCG_AT_VIDEO:     ocg_composer_vm_command(hwnd, (int)arg); break;

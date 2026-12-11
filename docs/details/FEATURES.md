@@ -4361,6 +4361,7 @@ Each behaviour is marked with where it applies:
 - Back and forward restore the view, conversation, thread and scroll, skipping conversations you left. *(All clients)* — `shell/window_app`
 - Switching workspace starts a new history. *(All clients)* — not asserted: Needs two signed-in workspaces in one app with history in each; workspaces/switching_workspaces switches them.
 - The header has back and forward buttons. *(Desktop)* — `shell/window_app`
+- History, beside Back and Forward, and Ctrl+Shift+Y list the 15 places you were most recently, each once, with how long ago; choosing one goes there. *(Desktop)* — `shell/window_app`
 - Mouse side buttons go back and forward. *(Desktop)* — not asserted: Needs the pointer's side buttons, which the harness does not send.
 - Back and forward dim when there is nowhere to go. *(Desktop)* — `shell/window_app`
 - Next and previous conversation step through the sidebar, wrapping and honouring the filter. *(Desktop)* — `shell/keyboard_app`
