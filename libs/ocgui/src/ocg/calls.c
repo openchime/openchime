@@ -2937,7 +2937,26 @@ void ocg_calls_call_start_confirmed(ocg_window *hwnd, uint64_t ch) {
     g_call_start_ok = 0;
 }
 
+/* The automatic "In a call" status (oca_auto_status_call): as this client
+ * joins and leaves a call, set it when there is no status of the person's own,
+ * and clear only the one set here. */
+static void auto_status_tick(const oca_model *m) {
+    static int was_in, auto_set;
+    if (!m || !ocg_ui_client() || !m->authed) return;
+    int in = m->in_call != 0;
+    if (in == was_in) return;
+    was_in = in;
+    const char *em = "", *tx = "";
+    for (size_t i = 0; i < m->n_users; i++)
+        if (m->users[i].user_id == m->user_id) { em = m->users[i].status_emoji; tx = m->users[i].status_text; break; }
+    int act = oca_auto_status_call(in, em, tx, ocg_prefs_status_in_call(), auto_set);
+    if (act == OCA_AUTO_STATUS_SET) { oca_client_set_status(ocg_ui_client(), OCA_AUTO_STATUS_EMOJI, OCA_AUTO_STATUS_TEXT, 0); auto_set = 1; }
+    else if (act == OCA_AUTO_STATUS_CLEAR) { oca_client_set_status(ocg_ui_client(), "", "", 0); auto_set = 0; }
+    else if (!in) auto_set = 0;
+}
+
 void ocg_calls_call_tick(ocg_window *hwnd) {
+    auto_status_tick(ocg_ui_model());
     const oca_model *m = ocg_ui_model();
     if (m && ocg_ui_call_here(m) && !ocg_ui_modal_open()) dev_poll(hwnd);   /* */
     if (g_call_start_pending && m && m->chanmem_channel == g_call_start_pending && !m->chanmem_loading)

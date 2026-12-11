@@ -2023,6 +2023,14 @@ uint64_t oca_read_upto(const uint64_t *visible, size_t n, uint64_t current) {
     return hi;
 }
 
+int oca_auto_status_call(int joined, const char *own_emoji, const char *own_text, int setting_on, int auto_set) {
+    int has_own = (own_emoji && own_emoji[0]) || (own_text && own_text[0]);
+    if (joined) return setting_on && !has_own ? OCA_AUTO_STATUS_SET : OCA_AUTO_STATUS_NONE;
+    /* Leaving: only the one this client set, and only if it is still that. */
+    if (auto_set && own_text && !strcmp(own_text, OCA_AUTO_STATUS_TEXT)) return OCA_AUTO_STATUS_CLEAR;
+    return OCA_AUTO_STATUS_NONE;
+}
+
 void oca_model_mark_read(oca_model *m, uint64_t channel_id) {
     oca_channel *c = oca_model_channel(m, channel_id);
     if (!c) return;

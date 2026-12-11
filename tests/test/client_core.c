@@ -490,6 +490,17 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* The automatic "In a call" status: set on joining with none of your own,
+ * cleared on leaving only when it is still the automatic one. */
+static void test_auto_status_call(void) {
+    CHECK(oca_auto_status_call(1, "", "", 1, 0) == OCA_AUTO_STATUS_SET);
+    CHECK(oca_auto_status_call(1, "\xF0\x9F\x8D\x94", "Lunch", 1, 0) == OCA_AUTO_STATUS_NONE);   /* her own: left */
+    CHECK(oca_auto_status_call(1, "", "", 0, 0) == OCA_AUTO_STATUS_NONE);                            /* turned off */
+    CHECK(oca_auto_status_call(0, OCA_AUTO_STATUS_EMOJI, OCA_AUTO_STATUS_TEXT, 1, 1) == OCA_AUTO_STATUS_CLEAR);
+    CHECK(oca_auto_status_call(0, "", "Back soon", 1, 1) == OCA_AUTO_STATUS_NONE);  /* changed during the call: left */
+    CHECK(oca_auto_status_call(0, OCA_AUTO_STATUS_EMOJI, OCA_AUTO_STATUS_TEXT, 1, 0) == OCA_AUTO_STATUS_NONE);   /* another device's */
+}
+
 /* The read position from what has been on screen: forward only. */
 static void test_read_upto(void) {
     const uint64_t on[] = { 41, 43, 42 };
@@ -9595,6 +9606,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_auto_status_call();
     test_read_upto();
     test_sidebar_options();
     test_smart_punct();

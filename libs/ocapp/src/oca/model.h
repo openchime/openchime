@@ -1465,6 +1465,16 @@ int oca_audio_pref_check(uint32_t pref, const uint32_t *present, int n, uint32_t
  * wholly on screen -- the highest of them when it is past `current`, else
  * `current`. Never back. */
 uint64_t oca_read_upto(const uint64_t *visible, size_t n, uint64_t current);
+
+/* The automatic "In a call" status: what to do as this client joins (`joined`
+ * 1) or leaves (0) a call, given the person's own status now, whether they
+ * want it (`setting_on`), and whether this client set the one showing
+ * (`auto_set`). OCA_AUTO_STATUS_SET: set 📞 "In a call"; _CLEAR: clear it;
+ * _NONE: leave the status alone. */
+enum { OCA_AUTO_STATUS_NONE = 0, OCA_AUTO_STATUS_SET, OCA_AUTO_STATUS_CLEAR };
+#define OCA_AUTO_STATUS_EMOJI "\xF0\x9F\x93\x9E"
+#define OCA_AUTO_STATUS_TEXT  "In a call"
+int oca_auto_status_call(int joined, const char *own_emoji, const char *own_text, int setting_on, int auto_set);
 /* Minutes from a local time (`now_hour`:`now_min`) to `hh`:`mm`: later today, or
  * tomorrow when that has passed or `force_tomorrow` is set. "Until tomorrow"
  * in the pause and mute menus is (9, 0, force_tomorrow 1): 09:00 the next day.

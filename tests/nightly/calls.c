@@ -1277,6 +1277,68 @@ static void test_header_title_app(void) {
     room_close(&r);
 }
 
+/* call_status_app:
+ * - In a call, your status shows 📞 "In a call" unless you set one; it clears when you leave. It can be turned off. (Desktop)
+ */
+static void status_of(ui_daemon *d, char *out, size_t cap) {
+    out[0] = '\0';
+    ui_db(d, "SELECT COALESCE(status_text,'') FROM users WHERE subject='local:carol'", out, cap);
+    out[strcspn(out, "\r\n")] = '\0';   /* the row's line end */
+}
+
+static int call_in_and_out(room *r, ui_client *c) {
+    if (ui_click_id(c, "header.call") != 0 || ui_sync(c) != 0 || ui_click_id(c, "modal.button.start the call") != 0 || ui_sync(c) != 0) return -1;
+    return both_advance(r, c, NULL, 3000);
+}
+
+static void test_call_status_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = caller(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char st[96];
+        CHECK(open_conv(c, 1) == 0);
+        /* No status of hers: the call shows it; leaving clears it. */
+        CHECK(call_in_and_out(&r, c) == 0);
+        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), strcmp(st, "In a call")); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, !strcmp(st, "In a call"));
+        CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0 && both_advance(&r, c, NULL, 2000) == 0);
+        for (int k = 0; k < 40 && (status_of(r.f.d, st, sizeof st), st[0]); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, st[0] == '\0');
+        /* Her own: kept through a call. */
+        {
+            uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_status ss = { ocw_slice_str("\xF0\x9F\x8D\x94"), ocw_slice_str("Lunch"), 0 };
+            CHECK(ocw_encode_set_status(&w, r.carol.w.version, &ss) == OCW_OK && quiet(&r.carol, buf, w.len) == 0 && ui_sync(c) == 0);
+        }
+        /* Set on another device: the app has it from the roster it signs in to. */
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
+        CHECK(open_conv(c, 1) == 0 && call_in_and_out(&r, c) == 0);
+        status_of(r.f.d, st, sizeof st);
+        CHECK(!strcmp(st, "Lunch"));
+        CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0 && both_advance(&r, c, NULL, 2000) == 0);
+        status_of(r.f.d, st, sizeof st);
+        CHECK(!strcmp(st, "Lunch"));
+        /* Turned off: a call sets nothing. */
+        {
+            uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_status ss = { ocw_slice_str(""), ocw_slice_str(""), 0 };
+            CHECK(ocw_encode_set_status(&w, r.carol.w.version, &ss) == OCW_OK && quiet(&r.carol, buf, w.len) == 0 && ui_sync(c) == 0);
+        }
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.statuscall.0", NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+        CHECK(ui_click_id(c, "prefs.statuscall.0") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        CHECK(open_conv(c, 1) == 0 && call_in_and_out(&r, c) == 0);
+        status_of(r.f.d, st, sizeof st);
+        CHECK(st[0] == '\0');
+        CHECK(ui_click_id(c, "call.leave") == 0 && ui_sync(c) == 0);
+    }
+    if (c) CHECK(ui_check(c, "calls", "call_status_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* call_view_app:
  * - The call view updates continuously: duration, levels, speaking rings. (Desktop)
  * - A tile shows camera or picture, name with "(you)", a speaking ring and a muted badge. (Desktop)
@@ -2391,6 +2453,7 @@ int run_calls_tests(void) {
     FLOW(call_capacity);
     FLOW(new_call_app);
     FLOW(call_view_app);
+    FLOW(call_status_app);
     FLOW(header_title_app);
     FLOW(two_people_app);
     FLOW(banner_prejoin_app);

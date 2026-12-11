@@ -259,6 +259,8 @@ void ocg_prefs_load_sidebar(const oca_model *m);   /* the sidebar's width alone 
 void ocg_prefs_load_read(const oca_model *m);   /* read_mode and confirm_mark_all alone */
 int  ocg_prefs_read_mode(void);       /* 1: opening leaves what has not been on screen unread */
 int  ocg_prefs_confirm_all(void);     /* 1: Mark all read asks first */
+void ocg_prefs_load_status_call(const oca_model *m);   /* status_in_call alone */
+int  ocg_prefs_status_in_call(void);   /* 1: a call shows "In a call" as your status */
 void ocg_prefs_snapshot(void);
 void ocg_prefs_restore(void);
 /* The seven days as the model holds them, with the ones it has no row for filled
