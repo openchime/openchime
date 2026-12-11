@@ -4218,6 +4218,7 @@ Each behaviour is marked with where it applies:
 - The rail has view buttons, More, the workspace switcher, a New menu and the profile menu. *(Desktop)* — `shell/rail_and_menus_app`
 - Right-clicking a rail item offers "Hide from navigation" (not Home) and "Customize navigation…". *(Desktop)* — `shell/rail_and_menus_app`
 - Navigation lists the rail's views with a show checkbox and Move up and down; Home stays first "(always shown)". *(Desktop)* — `shell/rail_and_menus_app`
+- A Move up or Move down that cannot move is still listed for a screen reader, as unavailable. *(Desktop)* — `shell/rail_and_menus_app`
 - Admin is listed only for admins and owners. *(Desktop)* — `shell/rail_and_menus_app`
 - Hidden views remain in the command palette (Ctrl+K); changes apply at once. *(Desktop)* — `shell/rail_and_menus_app`
 - "Customize navigation…" opens Preferences at Navigation. *(Desktop)* — `shell/rail_and_menus_app`

@@ -189,6 +189,9 @@ const ocg_rectf *ocg_prefs_nav_up(void);
  * and not movable; Admin is listed only for an admin. Changes apply to the rail
  * at once and, like every row here, persist on Save and revert on Cancel. */
 const ocg_rectf *ocg_prefs_nav_dn(void);
+/* Whether each drawn Move up / Move down can move (OCA_RAIL_MAX of them). */
+const int *ocg_prefs_nav_up_on(void);
+const int *ocg_prefs_nav_dn_on(void);
 void ocg_prefs_nav_jump_set(int v);
 const ocg_notify_hits *ocg_prefs_notify_hits(void);    /* ocg_prefs_n_notify_hits() of them */
 /* The two Edit buttons on the notifications overlay (REQ-135). */

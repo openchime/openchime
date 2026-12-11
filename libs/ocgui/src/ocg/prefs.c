@@ -197,6 +197,10 @@ static ocg_rectf g_nav_up[OCA_RAIL_MAX];
 
 static ocg_rectf g_nav_dn[OCA_RAIL_MAX];
 
+/* Whether each drawn Move up / Move down can move: one that cannot is drawn
+ * dimmed, and published switched off rather than left out. */
+static int g_nav_up_on[OCA_RAIL_MAX], g_nav_dn_on[OCA_RAIL_MAX];
+
 static int   g_nav_jump;   /* "Customize navigation…": scroll to the group once */
 
 static ocg_notify_hits g_notify_hits[128];
@@ -1531,7 +1535,10 @@ void ocg_prefs_nav_pref_act(int j, int kind) {
 
 static float pref_nav_group(ocg_gfx *rt, ocg_rectf body, float y) {
     const oca_model *m = ocg_ui_model();
-    for (int j = 0; j < OCA_RAIL_MAX; j++) g_nav_show[j] = g_nav_up[j] = g_nav_dn[j] = ocg_draw_rf(0, 0, 0, 0);
+    for (int j = 0; j < OCA_RAIL_MAX; j++) {
+        g_nav_show[j] = g_nav_up[j] = g_nav_dn[j] = ocg_draw_rf(0, 0, 0, 0);
+        g_nav_up_on[j] = g_nav_dn_on[j] = 0;
+    }
     if (!ocg_ui_rail()->n) {                                   /* not read yet: the table's order */
         const char *names[OCG_RAIL_N_ITEMS];
         ocg_ui_rail_names(names);
@@ -1581,8 +1588,8 @@ static float pref_nav_group(ocg_gfx *rt, ocg_rectf body, float y) {
                 ocg_draw_text(rt, B[b].t, ocg_draw_meta(), B[b].r, B[b].on ? OCG_COL_TEXT : OCG_COL_FAINT);
                 ocg_draw_meta()->align = ST_ALIGN_LEFT;
             }
-            if (can_up) g_nav_up[j] = up;
-            if (can_dn) g_nav_dn[j] = dn;
+            g_nav_up[j] = up; g_nav_up_on[j] = can_up;
+            g_nav_dn[j] = dn; g_nav_dn_on[j] = can_dn;
         }
         y += rowh;
     }
@@ -2043,6 +2050,8 @@ const ocg_rectf *ocg_prefs_pref_cats(void) { return g_pref_cats; }
 const ocg_rectf *ocg_prefs_nav_show(void) { return g_nav_show; }
 const ocg_rectf *ocg_prefs_nav_up(void) { return g_nav_up; }
 const ocg_rectf *ocg_prefs_nav_dn(void) { return g_nav_dn; }
+const int *ocg_prefs_nav_up_on(void) { return g_nav_up_on; }
+const int *ocg_prefs_nav_dn_on(void) { return g_nav_dn_on; }
 const ocg_rectf *ocg_prefs_sched_mode_hit(void) { return g_sched_mode_hit; }
 const ocg_rectf *ocg_prefs_sched_base_hit(void) { return g_sched_base_hit; }
 const ocg_rectf *ocg_prefs_sched_day_chk(void) { return g_sched_day_chk; }

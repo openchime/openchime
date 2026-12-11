@@ -321,6 +321,20 @@ static void test_sections_app(void) {
     room_close(&r);
 }
 
+/* The views Navigation lists, in its order, by their show boxes' ids
+ * (prefs.nav.<view>.show), into `v`: how many. */
+static int nav_views(ui_client *c, char v[][24], int cap) {
+    char *t = ui_tree(c);
+    int n = 0;
+    for (const char *p = t; p && n < cap && (p = strstr(p, "\"id\":\"prefs.nav.")) != NULL; p++) {
+        const char *b = p + 16, *e = strchr(b, '"');
+        if (!e || e - b < 6 || strncmp(e - 5, ".show", 5) != 0) continue;
+        snprintf(v[n++], 24, "%.*s", (int)(e - 5 - b), b);
+    }
+    free(t);
+    return n;
+}
+
 /* rail_and_menus_app:
  * - Each channel can have one of 8 personal colours, synced and private, up to 64 channels. (All clients)
  * - Channel colours sync across devices. (Desktop)
@@ -345,6 +359,7 @@ static void test_sections_app(void) {
  * - The profile menu shows your presence and "notifications paused", and your status or "Update your status". (Desktop)
  * - The sidebar has an unread chip. (Desktop)
  * - The shelf has Threads with a count, "Drafts, scheduled & sent" with a count, amber after a failed schedule, and People. (Desktop)
+ * - A Move up or Move down that cannot move is still listed for a screen reader, as unavailable. (Desktop)
  */
 static void test_rail_and_menus_app(void) {
     room r;
@@ -406,6 +421,30 @@ static void test_rail_and_menus_app(void) {
         CHECK(menu_id_named(c, "Customize navigation", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "(always shown)") && ui_tree_has(c, "prefs.nav.files.show", NULL, 0) && ui_tree_has(c, "prefs.nav.later.up", NULL, 0));
         CHECK(ui_check(c, "shell", "navigation_prefs", &UI_DEFAULT) == 0);
+        /* Every view's three controls listed; a move that cannot happen listed as
+         * unavailable, the first view's up and the last's down, and no other;
+         * pressed, nothing moves. */
+        {
+            char v[16][24], w[16][24], aid[64], nm[160];
+            int nv = nav_views(c, v, 16), bad = 0;
+            CHECK(nv >= 2);
+            for (int i = 0; i < nv; i++) {
+                for (int k = 0; k < 2; k++) {
+                    snprintf(aid, sizeof aid, "prefs.nav.%s.%s", v[i], k ? "down" : "up");
+                    int ends = 0, want = (k == 0 && i == 0) || (k == 1 && i == nv - 1);
+                    if (!ui_tree_has(c, aid, nm, sizeof nm)) { bad++; printf("    %s missing\n", aid); continue; }
+                    size_t l = strlen(nm);
+                    ends = l > 13 && !strcmp(nm + l - 13, ", unavailable");
+                    if (ends != want) { bad++; printf("    %s reads \"%s\"\n", aid, nm); }
+                }
+            }
+            CHECK_SCREEN(c, bad == 0);
+            snprintf(aid, sizeof aid, "prefs.nav.%s.up", v[0]);
+            CHECK(ui_click_id(c, aid) == 0 && ui_sync(c) == 0);
+            int nw = nav_views(c, w, 16), same = nw == nv;
+            for (int i = 0; same && i < nv; i++) same = !strcmp(v[i], w[i]);
+            CHECK_SCREEN(c, same);
+        }
         CHECK(ui_click_id(c, "prefs.nav.files.show") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "prefs.nav.later.up") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);

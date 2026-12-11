@@ -1235,9 +1235,11 @@ modal_items:
                     char aid[OCG_ACC_AID_MAX], label[96];
                     snprintf(aid, sizeof aid, "prefs.nav.%s.%s", ocg_ui_rail()->v[j].name, K[k]);
                     const char *vl = ocg_prefs_nav_label(ocg_ui_rail()->v[j].name);
+                    /* A move that cannot happen is listed switched off: no invoke token (a11y.h). */
+                    int on = k == 0 || (k == 1 ? ocg_prefs_nav_up_on()[j] : ocg_prefs_nav_dn_on()[j]);
                     if (k == 0) snprintf(label, sizeof label, "Show %s on the rail, %s", vl, ocg_ui_rail()->v[j].shown ? "on" : "off");
-                    else        snprintf(label, sizeof label, "Move %s %s", vl, k == 1 ? "up" : "down");
-                    acc_push(items, &n, OCG_ACC_BUTTON, aid, label, *R[k], OCG_ATOK(OCG_AT_NAVPREF, (uint64_t)(j * 4 + k)));
+                    else        snprintf(label, sizeof label, "Move %s %s%s", vl, k == 1 ? "up" : "down", on ? "" : ", unavailable");
+                    acc_push(items, &n, OCG_ACC_BUTTON, aid, label, *R[k], on ? OCG_ATOK(OCG_AT_NAVPREF, (uint64_t)(j * 4 + k)) : 0);
                 }
             }
             for (int i = 0; i < OCG_QUICK_SLOTS && n < OCG_ACC_MAX; i++) {
