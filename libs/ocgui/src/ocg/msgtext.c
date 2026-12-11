@@ -76,7 +76,7 @@ enum { COLLAPSE_LINES = 25, COLLAPSE_CHARS = 3000, COLLAPSE_SHOW = 10, EXPANDED_
 enum { MLAY_CACHE = 96 };
 
 /* A piece of a layout's text to draw in a box: its bytes, and what it is. */
-typedef struct { size_t at, len; uint64_t aid; int64_t ms; oct_math_box *math; int display; float cw; } ibox_src;
+typedef struct { size_t at, len; uint64_t aid; int64_t ms; oct_math_box *math; int display; float cw; uint8_t cut; } ibox_src;
 
 #define TAB_PX    OCG_UIS(10.0f)    /* cell padding, across */
 
@@ -201,6 +201,8 @@ static float    g_sbar_track_top;   /* track origin + travel range, for drag map
 static float    g_sbar_travel;
 
 static int g_pref_daysep    = 1;   /* date dividers in the transcript */
+
+static int g_pref_short_links = 0;   /* Show long links shortened (msgtext.h) */
 
 static ocg_msgrow g_thrrows[200];
 
@@ -1052,6 +1054,8 @@ static int ibox_place(st_layout *lay, ibox_src *src, int n, ocg_ibox **out) {
             if (!ok) { free(src[i].math); src[i].math = NULL; continue; }
         } else if (src[i].aid) {
             ok = st_range_box(lay, src[i].at, src[i].len, side, side, side * 0.85f, (uint32_t)nb + 1);
+        } else if (src[i].cut) {
+            ok = st_range_box(lay, src[i].at, src[i].len, ocg_draw_text_width("\xE2\x80\xA6", ocg_draw_body()) + 2.0f, lh, base, (uint32_t)nb + 1);
         } else {
             char tt[64];
             oca_model_time_text(ocg_ui_model(), src[i].ms, OCT_RT_TIME_SHORT, tt, sizeof tt);
@@ -1059,7 +1063,7 @@ static int ibox_place(st_layout *lay, ibox_src *src, int n, ocg_ibox **out) {
         }
         if (!ok) continue;
         memset(&bx[nb].r, 0, sizeof bx[nb].r);
-        bx[nb].aid = src[i].aid; bx[nb].ms = src[i].ms;
+        bx[nb].aid = src[i].aid; bx[nb].ms = src[i].ms; bx[nb].cut = src[i].cut;
         bx[nb].math = src[i].math; bx[nb].display = (uint8_t)src[i].display;
         src[i].math = NULL;
         nb++;
@@ -1127,6 +1131,7 @@ static uint64_t mlay_sig(const oca_msg *msg) {
         h = (h ^ shown) * 1099511628211ull;
     }
     h = (h ^ (uint64_t)(msg->collapsed ? 64 : 0) ^ (uint64_t)(msg_expanded(msg->message_id) ? 128 : 0)) * 1099511628211ull;
+    h = (h ^ (uint64_t)(g_pref_short_links ? 256 : 0)) * 1099511628211ull;   /* links drawn whole or cut */
     const oca_model *km = ocg_ui_model();
     if (km && oca_model_is_muted_user(km, msg->author_id)) h = (h ^ 256u) * 1099511628211ull;   /* folded as muted */
     if (km) h = (h ^ ((uint64_t)km->lks_seq << 20)) * 1099511628211ull;   /* the workspace's linkifiers, as told */
@@ -1264,12 +1269,12 @@ static st_layout *tcell_lay(ocg_mcell *c, const char *b, float w, int align, int
     ibox_src *src = (ne || ns) ? malloc(((size_t)ne + ns) * sizeof *src) : NULL;
     for (int i = 0; src && i < ne; i++)
         if (!tcell_covered(c, runs[i].at))
-            src[nsrc++] = (ibox_src){ runs[i].at, runs[i].len, runs[i].aid, 0, NULL, 0, 0 };
+            src[nsrc++] = (ibox_src){ runs[i].at, runs[i].len, runs[i].aid, 0, NULL, 0, 0, 0 };
     for (size_t i = 0; src && i < ns; i++) {
         int64_t ms = 0;
         if (sp[i].style != OCT_RT_TIME || tcell_covered(c, sp[i].start - c->start) ||
             !oct_rt_time_value(b, c->start + n, &sp[i], &ms)) continue;
-        src[nsrc++] = (ibox_src){ sp[i].start - c->start, sp[i].len, 0, ms, NULL, 0, 0 };
+        src[nsrc++] = (ibox_src){ sp[i].start - c->start, sp[i].len, 0, ms, NULL, 0, 0, 0 };
     }
     c->nbox = ibox_place(lay, src, nsrc, &c->box);
     free(src);
@@ -1798,7 +1803,7 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
         if (runs) { int got = ocg_emoji_runs(b, runs, ne); if (got < ne) ne = got; }
         else ne = 0;
         oct_rt_span tstack[OCT_RT_MAX], *tsp = tstack;
-        size_t nts = strstr(b, "<time:") || strstr(b, "$$") ? oct_rt_scan(b, blen, tstack, OCT_RT_MAX) : 0;
+        size_t nts = (strstr(b, "<time:") || strstr(b, "$$") || (g_pref_short_links && strstr(b, "http"))) ? oct_rt_scan(b, blen, tstack, OCT_RT_MAX) : 0;
         if (nts > OCT_RT_MAX) {
             oct_rt_span *all = malloc(nts * sizeof *all);
             if (all) { tsp = all; nts = oct_rt_scan(b, blen, all, nts); }
@@ -1813,7 +1818,7 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
             int hid = ocg_msgtext_in_tables(rts, nt, runs[i].at);
             for (size_t k = 0; k < nspv && !hid; k++)
                 hid = !best->spl[k].shown && runs[i].at >= spv[k].hidden && runs[i].at < spv[k].hidden + spv[k].hidden_len;
-            if (!hid) src[nsrc++] = (ibox_src){ lead + runs[i].at, runs[i].len, runs[i].aid, 0, NULL, 0, 0 };
+            if (!hid) src[nsrc++] = (ibox_src){ lead + runs[i].at, runs[i].len, runs[i].aid, 0, NULL, 0, 0, 0 };
         }
         /* Formulas (MARKDOWN.md §1f), each laid out at the text's size; one
          * outside the subset keeps its source, in the code font. Not in a
@@ -1831,13 +1836,26 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
                 free(mb);
                 continue;
             }
-            src[nsrc++] = (ibox_src){ lead + tsp[i].start, tsp[i].len, 0, 0, mb, display, cw };
+            src[nsrc++] = (ibox_src){ lead + tsp[i].start, tsp[i].len, 0, 0, mb, display, cw, 0 };
         }
         for (size_t i = 0; src && i < nts; i++) {
             int64_t ms = 0;
             if (tsp[i].style != OCT_RT_TIME || ocg_msgtext_in_tables(rts, nt, tsp[i].start) ||
                 !oct_rt_time_value(b, blen, &tsp[i], &ms)) continue;
-            src[nsrc++] = (ibox_src){ lead + tsp[i].start, tsp[i].len, 0, ms, NULL, 0, 0 };
+            src[nsrc++] = (ibox_src){ lead + tsp[i].start, tsp[i].len, 0, ms, NULL, 0, 0, 0 };
+        }
+        /* A long bare link, shortened: its end a box the draw pass writes "…"
+         * in. The bytes stay where they are, so selecting, copying and
+         * pressing the link read the whole address. Not in a table or under a
+         * covered spoiler, as for the other boxes. */
+        for (size_t i = 0; src && g_pref_short_links && i < nts; i++) {
+            if (tsp[i].style != OCT_RT_LINK || tsp[i].len <= OCG_MSGTEXT_SHORT_LINK) continue;
+            size_t cut = tsp[i].start + OCG_MSGTEXT_SHORT_LINK - 1;
+            if (((unsigned char)b[cut] & 0xC0) == 0x80 || ocg_msgtext_in_tables(rts, nt, tsp[i].start)) continue;
+            int hid = 0;
+            for (size_t k = 0; k < nspv && !hid; k++)
+                hid = !best->spl[k].shown && tsp[i].start >= spv[k].hidden && tsp[i].start < spv[k].hidden + spv[k].hidden_len;
+            if (!hid) src[nsrc++] = (ibox_src){ lead + cut, tsp[i].start + tsp[i].len - cut, 0, 0, NULL, 0, 0, 1 };
         }
         /* In a table drawn as text, past OCG_MTAB_MAX: as in the body, unless a
          * covered spoiler hides it, where its box would show through. */
@@ -1847,7 +1865,7 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
             for (size_t k = 0; k < nspv && !hid; k++)
                 hid = !best->spl[k].shown && ttk[i].start >= spv[k].hidden && ttk[i].start < spv[k].hidden + spv[k].hidden_len;
             if (hid || !oct_rt_time_value(b, blen, &ttk[i], &ms)) continue;
-            src[nsrc++] = (ibox_src){ lead + ttk[i].start, ttk[i].len, 0, ms, NULL, 0, 0 };
+            src[nsrc++] = (ibox_src){ lead + ttk[i].start, ttk[i].len, 0, ms, NULL, 0, 0, 0 };
         }
         free(ttk);
         best->nbox = ibox_place(lay, src, nsrc, &best->box);
@@ -2301,6 +2319,10 @@ float ocg_msgtext_body_draw(ocg_gfx *rt, const oca_msg *msg, ocg_mlay_ent *body,
             const oct_math_box *mb = body->box[i].math;
             float x = box.left + (body->box[i].display ? (box.right - box.left - mb->w) / 2 : 0);
             ocg_draw_math(rt, mb, x, box.top + mb->ascent, msg->deleted ? OCG_COL_FAINT : OCG_COL_TEXT);
+            continue;
+        }
+        if (body->box[i].cut) {   /* a long link's cut end */
+            ocg_draw_text(rt, "\xE2\x80\xA6", ocg_draw_body(), box, OCG_COL_ACCENT);
             continue;
         }
         if (!body->box[i].aid) {
@@ -3724,3 +3746,6 @@ uint64_t *ocg_msgtext_home_ids(void) { return g_home_ids; }
 uint64_t *ocg_msgtext_snip_failed(void) { return g_snip_failed; }
 uint64_t *ocg_msgtext_hist_exhausted(void) { return g_hist_exhausted; }
 const ocg_todohits *ocg_msgtext_todohits(void) { return g_todohits; }
+
+int  ocg_msgtext_pref_short_links(void) { return g_pref_short_links; }
+void ocg_msgtext_pref_short_links_set(int v) { g_pref_short_links = v ? 1 : 0; }

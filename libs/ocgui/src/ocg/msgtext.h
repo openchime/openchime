@@ -132,7 +132,16 @@ typedef struct {
     int64_t  ms;     /* a time token's moment (MARKDOWN.md §1c) */
     void    *math;   /* a formula laid out (oct_math_box, MARKDOWN.md §1f), its own; or NULL */
     uint8_t  display;/* the formula on its own line, centred in its box */
+    uint8_t  cut;    /* the cut end of a long link, drawn "…" (Show long links shortened) */
 } ocg_ibox;
+
+/* Show long links shortened (Preferences > Messages, the short_links
+ * setting): a bare link over OCG_MSGTEXT_SHORT_LINK characters is drawn as its
+ * first OCG_MSGTEXT_SHORT_LINK - 1 and "…". Display only: the message, its
+ * selection, copy and the link's address are unchanged. */
+#define OCG_MSGTEXT_SHORT_LINK 40
+int  ocg_msgtext_pref_short_links(void);
+void ocg_msgtext_pref_short_links_set(int v);
 
 /* ---- tables in the transcript (REQ-220, ARCH-100, MARKDOWN.md §1a) --------
  * A pipe table is drawn as a grid, never as its pipes. The body keeps ONE

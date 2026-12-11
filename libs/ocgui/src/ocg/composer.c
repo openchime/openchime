@@ -4,6 +4,7 @@
 
 #include "ocg/composer.h"
 #include "oca/pdm.h"
+#include "oca/smartpunct.h"
 #include "ocg/composer.priv.h"
 #include "ocg/bars.h"
 #include "ocg/crash.h"
@@ -142,6 +143,8 @@ static int  g_n_spm;
 static char g_sp_ignored[SPELL_IGNORE_MAX][OCT_SPELL_WORD_MAX];
 static int  g_n_sp_ignored;
 static spell_menu g_sp_menu;
+
+static int g_pref_smart_punct = 0;   /* Preferences > Messages, the smart_punct setting */
 
 static uint64_t g_draft_sent_cid;
 
@@ -2298,6 +2301,29 @@ static void ed_emoticon_at_caret(void) {
     ed_insert_n(w, wn);
 }
 
+/* Smart punctuation (smartpunct.h): when typing `ch` at the caret makes a
+ * quote curly or an ASCII spelling typographic, `ch` goes in as typed, then the
+ * replacement as an edit of its own, so Ctrl+Z puts back what was typed.
+ * Returns 1 when it did, and the caller is done with the character. */
+static int ed_smart_punct(ocg_window *hwnd, ocg_wch ch) {
+    if (!g_pref_smart_punct || ed_has_sel()) return 0;
+    static char text[OCG_ED_MAX * 4 + 1], head[OCG_ED_MAX * 4 + 1];
+    int len = ocg_ui_to_u8n(g_ed, g_ed_len, text, sizeof text);
+    int caret = ocg_ui_to_u8n(g_ed, g_ed_caret, head, sizeof head);
+    size_t start = 0;
+    char out[16];
+    if (!oca_smart_punct_typed(1, text, (size_t)len, (size_t)caret, (unsigned)ch, &start, out, sizeof out)) return 0;
+    int back = caret - (int)start;          /* what it takes before the caret is ASCII: bytes are units */
+    ocg_wch s[2] = { ch, 0 }, w[8];
+    int wn = ocg_ui_to_w(out, w, 8);
+    ocg_composer_ed_insert(s);
+    ocg_composer_ed_begin_edit();
+    ed_delete_range(g_ed_caret - back - 1, g_ed_caret);
+    ed_insert_n(w, wn);
+    ocg_composer_ed_changed(hwnd);
+    return 1;
+}
+
 int ocg_composer_ed_char(ocg_window *hwnd, ocg_wch ch) {
     /* The group's Add people ocg_field keeps every character while it has the
      * keys: the composer is off screen, and must not collect them. */
@@ -2315,6 +2341,7 @@ int ocg_composer_ed_char(ocg_window *hwnd, ocg_wch ch) {
     if (ch < 0x20 && ch != u'\n') return 1;  /* control chars: eaten, not inserted */
     if (ocg_composer_ed_tab_reserved(ch)) ch = 0xFFFD;    /* a table's character is never typed */
     if (ch == u' ' && !ed_has_sel()) ed_emoticon_at_caret();
+    if (ed_smart_punct(hwnd, ch)) return 1;
     ocg_wch s[2] = { ch, 0 };
     if (!ed_has_sel() && g_pref_richtext) {
         if (ch == u' ' || ch == u'\n') {
@@ -3648,6 +3675,8 @@ void ocg_composer_spell_menu_run(ocg_window *hwnd, int cmd) {
     }
     ocg_ui_invalidate();
 }
+int ocg_composer_pref_smart_punct(void) { return g_pref_smart_punct; }
+void ocg_composer_pref_smart_punct_set(int v) { g_pref_smart_punct = v ? 1 : 0; }
 void ocg_composer_pref_emoticons_set(int v) { g_pref_emoticons = v; }
 void ocg_composer_draft_sent_cid_set(uint64_t v) { g_draft_sent_cid = v; }
 ocg_wch *ocg_composer_draft_sent(void) { return g_draft_sent; }

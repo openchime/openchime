@@ -19,6 +19,11 @@ const char *oca_emoticon_before(const char *text, size_t len, size_t caret, size
  * bytes) cannot hold the result, in which case nothing is converted. */
 int oca_emoticon_convert(const char *in, size_t len, char *out, size_t cap);
 
+/* Whether byte `at` of `text` lies in code: inside a code span or block, or
+ * past a fence or a backtick not yet closed (text still being typed). Shared
+ * with the composer's other as-you-type conversions (smartpunct.h). */
+int oca_text_in_code(const char *text, size_t len, size_t at);
+
 /* Whether a person's compose.emoticons value (NULL where it was never set) turns
  * the conversion on: off unless it says "on". */
 int oca_emoticon_setting_on(const char *value);

@@ -2,6 +2,7 @@
  * schedule, appearance and theme, AI connections, and the sidebar's options. */
 
 #include "ocg/prefs.h"
+#include "oca/smartpunct.h"   /* oca_smart_punct_setting_on */
 #include "ocg/activity.h"
 #include "ocg/bars.h"
 #include "ocg/composer.h"
@@ -20,6 +21,8 @@
 #define PREF_MIC_SETTING_KEY "audio.pref_mic"
 #define PREF_SPK_SETTING_KEY "audio.pref_spk"
 #define SPELL_SETTING_KEY     "spell"
+#define SMART_PUNCT_SETTING_KEY "smart_punct"
+#define SHORT_LINKS_SETTING_KEY "short_links"
 
 #define local_utc_offset_min() ocs_utc_offset_min()
 
@@ -34,6 +37,8 @@ static uint32_t g_pref_dev_h[2];          /* [1] microphone, [0] speaker; 0 = no
 static char     g_pref_dev_name[2][256];
 static ocv_audio_device g_pref_devs[2][4];   /* the rows' choices, as last drawn */
 static int      g_pref_ndevs[2];
+/* Messages' Smart punctuation and Show long links shortened. */
+enum { PREF_ROW_SMART_PUNCT = 140, PREF_ROW_SHORT_LINKS };
 
 enum { PREF_ROW_DELIVER = 90, PREF_ROW_SNDMUTE = 91,
        PREF_ROW_CLOSE = 92, PREF_ROW_MINTRAY = 93, PREF_ROW_STARTUP = 94 };
@@ -75,6 +80,7 @@ typedef struct {
     int  enter_newline;
     int  emoticons;
     int  spell;
+    int  smart_punct, short_links;
     int  flash;
     int  toastpos;
     oca_spoken_opts spoken;
@@ -247,6 +253,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_EMOTICONS, "emoticons" }, { PREF_ROW_DELIVER, "deliver" },
     { PREF_ROW_PREF_MIC, "prefmic" }, { PREF_ROW_PREF_SPK, "prefspk" },
     { PREF_ROW_SPELL, "spell" },
+    { PREF_ROW_SMART_PUNCT, "smartpunct" }, { PREF_ROW_SHORT_LINKS, "shortlinks" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
@@ -280,6 +287,8 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_NOTIFY:  g_pref_notify = v; break;
     case PREF_ROW_EMOTICONS: ocg_composer_pref_emoticons_set(v ? 1 : 0); break;
     case PREF_ROW_SPELL:   ocg_composer_pref_spell_set(v ? 1 : 0); break;
+    case PREF_ROW_SMART_PUNCT: ocg_composer_pref_smart_punct_set(v ? 1 : 0); break;
+    case PREF_ROW_SHORT_LINKS: ocg_msgtext_pref_short_links_set(v ? 1 : 0); ocg_ui_invalidate(); break;
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
     case PREF_ROW_TOASTPOS: g_pref_toastpos = v; break;
     case PREF_ROW_SAY_SENDER: case PREF_ROW_SAY_TIME: case PREF_ROW_SAY_REACTIONS:
@@ -631,6 +640,8 @@ void ocg_prefs_save(void) {
     oca_client_set_setting(ocg_ui_client(), OCG_PREFS_SETTING_KEY, enc);
     oca_client_set_setting(ocg_ui_client(), EMOTICONS_SETTING_KEY, ocg_composer_pref_emoticons() ? "on" : "off");
     oca_client_set_setting(ocg_ui_client(), SPELL_SETTING_KEY, ocg_composer_pref_spell() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), SMART_PUNCT_SETTING_KEY, ocg_composer_pref_smart_punct() ? "on" : "off");
+    oca_client_set_setting(ocg_ui_client(), SHORT_LINKS_SETTING_KEY, ocg_msgtext_pref_short_links() ? "on" : "off");
 }
 
 void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name) {
@@ -668,6 +679,9 @@ void ocg_prefs_load(const oca_model *m) {
     const char *sv = m ? oca_model_setting(m, SPELL_SETTING_KEY) : NULL;
     ocg_composer_pref_spell_set(!(sv && !strcmp(sv, "off")));    /* on unless turned off */
     ocg_composer_spell_load(m);
+    /* Smart punctuation and shortened links: each its own setting, off unless "on". */
+    ocg_composer_pref_smart_punct_set(oca_smart_punct_setting_on(m ? oca_model_setting(m, SMART_PUNCT_SETTING_KEY) : NULL));
+    ocg_msgtext_pref_short_links_set(oca_smart_punct_setting_on(m ? oca_model_setting(m, SHORT_LINKS_SETTING_KEY) : NULL));
     const char *v = m ? oca_model_setting(m, OCG_PREFS_SETTING_KEY) : NULL;
     if (!v || !v[0]) return;
     int t = ocg_theme_mode(), h = ocg_ui_pref_time24(), mm = g_pref_members, d = ocg_msgtext_pref_daysep();
@@ -779,6 +793,8 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.enter_newline = ocg_composer_pref_enter_newline();
     g_prefs_snap.emoticons = ocg_composer_pref_emoticons();
     g_prefs_snap.spell = ocg_composer_pref_spell();
+    g_prefs_snap.smart_punct = ocg_composer_pref_smart_punct();
+    g_prefs_snap.short_links = ocg_msgtext_pref_short_links();
     g_prefs_snap.spoken   = g_pref_spoken;
     g_prefs_snap.announce_new = g_pref_announce_new;
     g_prefs_snap.alt_remind = ocg_ui_pref_alt_remind();
@@ -808,6 +824,8 @@ void ocg_prefs_restore(void) {
     ocg_composer_pref_enter_newline_set(g_prefs_snap.enter_newline);
     ocg_composer_pref_emoticons_set(g_prefs_snap.emoticons);
     ocg_composer_pref_spell_set(g_prefs_snap.spell);
+    ocg_composer_pref_smart_punct_set(g_prefs_snap.smart_punct);
+    ocg_msgtext_pref_short_links_set(g_prefs_snap.short_links);
     g_pref_spoken = g_prefs_snap.spoken;
     g_pref_announce_new = g_prefs_snap.announce_new;
     ocg_ui_pref_alt_remind_set(g_prefs_snap.alt_remind);
@@ -1801,6 +1819,13 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
                      "Underlines words it does not know, in English, as you "
                      "write. Right-click one for suggestions.",
                      ONOFF, 2, ocg_composer_pref_spell());
+        y = pref_row(rt, body, y, PREF_ROW_SMART_PUNCT, "Smart punctuation",
+                     "Quotes become curly, -- an em dash, ... an ellipsis, and -> <- => arrows, "
+                     "as you type. Ctrl+Z takes one back. Never inside code.",
+                     ONOFF, 2, ocg_composer_pref_smart_punct());
+        y = pref_row(rt, body, y, PREF_ROW_SHORT_LINKS, "Show long links shortened",
+                     "A link over 40 characters is drawn cut with \xE2\x80\xA6; it opens and copies whole.",
+                     ONOFF, 2, ocg_msgtext_pref_short_links());
         /* The quick reactions: six slots you click, each opening the emoji
          * picker for that slot. A typed list of shortcodes asked people to
          * remember names and separators and showed them nothing until the menu

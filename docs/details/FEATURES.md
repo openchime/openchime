@@ -1541,6 +1541,8 @@ Each behaviour is marked with where it applies:
 - Undo restores a converted emoticon. *(Desktop)* — `composer/autocomplete_app`
 - The last emoticon converts on send. *(Desktop)* — `composer/autocomplete_app`
 - Emoticons On turns :) and <3 into emoji on space or send, never in code. *(Desktop)* — `composer/autocomplete_app`
+- Smart punctuation, off by default, turns quotes, --, ..., ->, <- and => into their typographic forms as you type; Ctrl+Z takes one back. Never inside code. *(Desktop)* — `composer/smart_punct_app`
+- Show long links shortened, off by default, draws a bare link over 40 characters cut with "…"; it opens and copies whole. *(Desktop)* — `composer/smart_punct_app`
 - "Emoticons: turn on/off" shares the desktop's setting, off by default. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Emoticons convert on Space and send. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 

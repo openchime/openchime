@@ -1871,6 +1871,52 @@ static void test_wide_held_app(void) {
     room_close(&r);
 }
 
+/* smart_punct_app:
+ * - Smart punctuation, off by default, turns quotes, --, ..., ->, <- and => into their typographic forms as you type; Ctrl+Z takes one back. Never inside code. (Desktop)
+ * - Show long links shortened, off by default, draws a bare link over 40 characters cut with "…"; it opens and copies whole. (Desktop)
+ */
+static void test_smart_punct_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        static const char typed[] = "\"a\" -- b... ->";
+        CHECK(open_conv(c, 1) == 0);
+        /* Off, as everyone starts: typed as typed. */
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, typed) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_composer_has(c, "-- b... ->"));          /* the tree escapes the quotes */
+        CHECK(field_type(c, "") == 0);
+        /* Both on. */
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.messages") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.shortlinks.1", NULL, 0); k++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+        CHECK(ui_click_id(c, "prefs.smartpunct.1") == 0 && ui_click_id(c, "prefs.shortlinks.1") == 0 &&
+              ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        /* Typed again: “a” — b… →; Ctrl+Z puts the arrow back as typed. */
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, typed) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_composer_has(c, "\xE2\x80\x9C" "a" "\xE2\x80\x9D \xE2\x80\x94 b\xE2\x80\xA6 \xE2\x86\x92"));
+        CHECK(ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_composer_has(c, "b\xE2\x80\xA6 ->"));
+        /* Not in code. */
+        CHECK(field_type(c, "`a -- b`") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_composer_has(c, "`a -- b`"));
+        /* A long link, sent: drawn cut, its address whole in the message and in a copy. */
+        /* Typed in two: one text event carries at most 63 bytes. */
+        CHECK(field_type(c, "see https://example.com/a/very/long/path/that/goe") == 0 && ui_text(c, "s/on/and/on/for/a/while/until/it/is/far/too/long/x") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        uint64_t mid = newest_in(r.f.d, 1);
+        CHECK(said(r.f.d, 1, "https://example.com/a/very/long/path/that/goes/on/and/on/for/a/while/until/it/is/far/too/long/x") == 1);
+        CHECK(ui_check(c, "composer", "short_link", &UI_DEFAULT) == 0);
+        {
+            char nm[600] = "";
+            CHECK(msg_menu(c, mid) == 0 && ui_click_id(c, "menu.20") == 0 && ui_sync(c) == 0);
+            CHECK(!strcmp(copied(c, nm, sizeof nm), "see https://example.com/a/very/long/path/that/goes/on/and/on/for/a/while/until/it/is/far/too/long/x"));
+        }
+    }
+    if (c) CHECK(ui_check(c, "composer", "smart_punct_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* toolbar_app:
  * - Action buttons: Attach a file, Record a video message, Emoji, Mention someone, Hold to talk (Ctrl+Shift+Space), Free talk (Ctrl+Shift+T), Send, Send later, Insert a time. (Desktop)
  * - Video message appears only with a camera; icons drop off on narrow windows so Send stays. (Desktop)
@@ -1956,6 +2002,7 @@ int run_composer_tests(void) {
     FLOW(paste_media_app);
     FLOW(wide_held_app);
     FLOW(toolbar_app);
+    FLOW(smart_punct_app);
     FLOW(spelling_app);
     FLOW(formulas_app);
     return failures;

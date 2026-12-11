@@ -13,6 +13,7 @@
 #include "testsignin.h" /* the sign-in page's markers, read off what a browser tab is told */
 #include "oca/model.h"
 #include "oca/emoticon.h"
+#include "oca/smartpunct.h"
 #include "oct/richtext.h"     /* time tokens: oct_rt_time_token, oct_rt_clock */
 #include "oca/store.h"       /* to assert the persisted token/pin */
 #include "oca/resolve.h"     /* workspace resolution (REQ-010/011) */
@@ -489,6 +490,28 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* Smart punctuation as typed: the replacement for what is typed at the caret. */
+static void test_smart_punct(void) {
+    char out[16]; size_t st = 99;
+    CHECK(oca_smart_punct_typed(0, "say ", 4, 4, '"', &st, out, sizeof out) == 0);                    /* off */
+    CHECK(oca_smart_punct_typed(1, "say ", 4, 4, '"', &st, out, sizeof out) == 1 && st == 4 && !strcmp(out, "\xE2\x80\x9C"));
+    CHECK(oca_smart_punct_typed(1, "say \xE2\x80\x9Chi", 9, 9, '"', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x9D"));
+    CHECK(oca_smart_punct_typed(1, "", 0, 0, '\'', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x98"));
+    CHECK(oca_smart_punct_typed(1, "it", 2, 2, '\'', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x99"));   /* it’s */
+    CHECK(oca_smart_punct_typed(1, "(", 1, 1, '"', &st, out, sizeof out) == 1 && !strcmp(out, "\xE2\x80\x9C"));
+    CHECK(oca_smart_punct_typed(1, "a -", 3, 3, '-', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x80\x94"));
+    CHECK(oca_smart_punct_typed(1, "b..", 3, 3, '.', &st, out, sizeof out) == 1 && st == 1 && !strcmp(out, "\xE2\x80\xA6"));
+    CHECK(oca_smart_punct_typed(1, "b.", 2, 2, '.', &st, out, sizeof out) == 0);                     /* two dots: not yet */
+    CHECK(oca_smart_punct_typed(1, "x -", 3, 3, '>', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x86\x92"));
+    CHECK(oca_smart_punct_typed(1, "x <", 3, 3, '-', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x86\x90"));
+    CHECK(oca_smart_punct_typed(1, "x =", 3, 3, '>', &st, out, sizeof out) == 1 && st == 2 && !strcmp(out, "\xE2\x87\x92"));
+    CHECK(oca_smart_punct_typed(1, "plain", 5, 5, 'x', &st, out, sizeof out) == 0);
+    /* Never in code: an open backtick, a closed span, a fence. */
+    CHECK(oca_smart_punct_typed(1, "`a -", 4, 4, '-', &st, out, sizeof out) == 0);
+    CHECK(oca_smart_punct_typed(1, "```\nsay ", 8, 8, '"', &st, out, sizeof out) == 0);
+    CHECK(oca_smart_punct_setting_on("on") && !oca_smart_punct_setting_on("off") && !oca_smart_punct_setting_on(NULL));
+}
+
 /* The workspace's channel name prefixes, as the setting carries them. */
 static void test_channel_prefixes(void) {
     oca_channel_prefix p[OCA_CHANNEL_PREFIX_MAX];
@@ -9505,6 +9528,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_smart_punct();
     test_channel_prefixes();
     test_activity_from();
     test_audio_pref_check();

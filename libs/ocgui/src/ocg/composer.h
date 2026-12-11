@@ -196,6 +196,9 @@ void ocg_composer_pref_enter_newline_set(int v);
 /* Typed emoticons become emoji as a space follows them and on send
  * (compose.emoticons, a setting of its own: the terminal client reads it too). */
 int ocg_composer_pref_emoticons(void);
+/* Smart punctuation as typed (Preferences > Messages; smartpunct.h). */
+int  ocg_composer_pref_smart_punct(void);
+void ocg_composer_pref_smart_punct_set(int v);
 void ocg_composer_pref_emoticons_set(int v);
 
 /* Spellcheck (CLIENT.md, "Spelling"): the message box underlines each unknown
