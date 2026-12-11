@@ -21,6 +21,7 @@
 
 #include "oca/resolve.h"
 #include "oca/dialmap.h"
+#include "oca/store.h"
 #include "ocd/config.h"
 #include "ocd/dbwriter.h"
 #include "ocd/harness.h"
@@ -410,6 +411,24 @@ static void test_keyring(void) {
           strstr(out, "{\"what\":\"secret_put\",\"account\":\"ws-a\",\"ok\":0}") != NULL);
     ocp_secret_harness_refuse_writes(0);
     CHECK(ocp_secret_put(s, "ws-a", v1, sizeof v1) == 1);
+    /* The client's store over it says whether a sign-in and a trusted
+     * certificate were kept: 0 while the keyring refuses, 1 once it takes them. */
+    {
+        oca_store *st = oca_store_open(dir);
+        CHECK(st != NULL);
+        if (st) {
+            uint8_t tok[OCW_SESSION_TOKEN_LEN], pin[OCN_TLS_FINGERPRINT_LEN];
+            memset(tok, 7, sizeof tok); memset(pin, 8, sizeof pin);
+            oca_store_set_secret(st, s);
+            ocp_secret_harness_refuse_writes(1);
+            CHECK(oca_store_save_session(st, "ws-c", tok, 0, "carol") == 0);    /* contract: refused, said */
+            CHECK(oca_store_save_pin(st, "ws-c", pin) == 0);
+            ocp_secret_harness_refuse_writes(0);
+            CHECK(oca_store_save_session(st, "ws-c", tok, 0, "carol") == 1);
+            CHECK(oca_store_save_pin(st, "ws-c", pin) == 1);
+            oca_store_close(st);
+        }
+    }
     ocp_secret_free(s);
     ocp_secret_harness_clear();
     oc_test_rmtree(dir);

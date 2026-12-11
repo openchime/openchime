@@ -2579,6 +2579,7 @@ static int on_tick(ocg_window *hwnd) {
             ocg_composer_clip_tick();
             ocg_voice_listen_tick(hwnd, m);            /* talking mode (ARCH-111) */
             ocg_composer_dict_tick(hwnd, m);              /* voice input (REQ-296) */
+            ocg_dispatch_keyring_tick(m);                 /* a sign-in the keyring did not keep */
             ocg_voice_preview_tick(m);                 /* a voice being chosen (REQ-292) */
             /* Transfers queue in the core, so a thumbnail waiting behind a video
              * download is late, not lost: the clock only runs while nothing

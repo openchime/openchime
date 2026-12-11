@@ -428,6 +428,10 @@ enum {
     /* A segment refused: count = segment id, op = mode, status = the reason
      * code (it does not fit a uint8_t, so it rides `size`). */
     OCA_EV_STT_ERROR,
+    /* The keyring refused to keep this workspace's sign-in or the certificate
+     * the person trusted: they will be asked again at the next launch. Raised
+     * once a run per workspace. */
+    OCA_EV_KEYRING_REFUSED,
     /* Calls (REQ-150, REQ-301-305, CALLS.md §1). STATE: a call for Calls
      * home, in `call` (ended set when it is over). JOINED: this client is in
      * the call in `call`. ROSTER: that call's participants changed. LEFT: this

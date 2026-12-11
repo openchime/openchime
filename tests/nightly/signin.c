@@ -2510,6 +2510,7 @@ static void test_email_code_sign_in(void) {
  * - Without a reachable Secret Service, nothing is stored. (Desktop)
  * - Nothing is written to disk: the session, trusted fingerprint, call key, DM keys and workspace list live in the OS credential store. (All clients)
  * - Saved entries under an older address are moved once to the workspace name, never overwriting. (All clients)
+ * - A failed save to the credential store is reported. (All clients)
  */
 static void test_saved_sign_ins(void) {
     saved_sign_ins_moved();
@@ -2537,8 +2538,18 @@ static void test_saved_sign_ins(void) {
     /* Reopened: no session, the certificate not asked again. */
     CHECK(ui_client_restart(c, &UI_DEFAULT, UI_T0) == 0 && ui_sync(c) == 0);
     CHECK(ui_shows(c, "Sign in to") && !ui_tree_has(c, "modal.button.trust and connect", NULL, 0));
-    /* Remember me on: signed back in silently at the next launch. */
-    CHECK_SCREEN(c, card_signin(c, f.d, "carol", "pw-carol-harness") == 0);   /* nothing was kept to start from */
+    /* A keyring that refuses to keep it: said once, and the next launch asks
+     * again. */
+    static const char refused[] = "Your sign-in could not be saved to this computer's keyring. "
+                                  "You will be asked to sign in again next time.";
+    CHECK(ui_platform_set(c, "keyring_writes", "refuse") == 0);
+    CHECK_SCREEN(c, card_signin(c, f.d, "carol", "pw-carol-harness") == 0 && shows_soon(c, refused, 20));
+    CHECK(ui_check(c, "signin", "keyring_refused", &UI_DEFAULT) == 0);
+    CHECK(ui_client_restart(c, &UI_DEFAULT, UI_T0) == 0 && ui_sync(c) == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Sign in to") && !ui_shows(c, refused));
+    /* Remember me on, the keyring taking it: nothing said; signed back in
+     * silently at the next launch. */
+    CHECK_SCREEN(c, card_signin(c, f.d, "carol", "pw-carol-harness") == 0 && !ui_shows(c, refused));
     CHECK_SCREEN(c, ui_client_restart(c, &UI_DEFAULT, UI_T0) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "composer", NULL, 0));
     /* No keyring at all: nothing kept; the certificate asked again, and again
      * after signing in once more. */

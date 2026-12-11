@@ -603,6 +603,9 @@ typedef struct {
     uint32_t stt_answered;
     uint32_t stt_error_seq;
     uint16_t stt_error_code;
+    /* How many times the keyring refused to keep a sign-in or a trusted
+     * certificate (OCA_EV_KEYRING_REFUSED), for the frontend to say so once each. */
+    uint32_t keyring_refused_seq;
     oca_channel      *channels;
     size_t           n_channels, cap_channels;
     oca_presence_row *presence;

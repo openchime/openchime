@@ -1524,6 +1524,32 @@ void ocg_dispatch_main_toast_action_run(int action) {
     }
 }
 
+/* A refusal of the keyring's, said once for each one the workspace's model
+ * counts: its sign-in or trusted certificate was not kept, so the person will
+ * be asked again at the next launch. Kept per model, so switching between
+ * workspaces neither repeats one nor loses one. */
+#define KEYRING_TOLD_MAX 16
+static struct { const oca_model *m; uint32_t seen; } g_keyring_told[KEYRING_TOLD_MAX];
+
+void ocg_dispatch_keyring_tick(const oca_model *m) {
+    if (!m) return;
+    int at = -1, free_at = -1;
+    for (int i = 0; i < KEYRING_TOLD_MAX; i++) {
+        if (g_keyring_told[i].m == m) { at = i; break; }
+        if (!g_keyring_told[i].m && free_at < 0) free_at = i;
+    }
+    if (at < 0) {
+        if (!m->keyring_refused_seq || free_at < 0) return;
+        at = free_at;
+        g_keyring_told[at].m = m;
+        g_keyring_told[at].seen = 0;
+    }
+    if (m->keyring_refused_seq == g_keyring_told[at].seen) return;
+    g_keyring_told[at].seen = m->keyring_refused_seq;
+    ocg_feedback_failed("Your sign-in could not be saved to this computer's keyring. "
+                        "You will be asked to sign in again next time.");
+}
+
 void ocg_dispatch_main_picker_open(ocg_window *hwnd, uint64_t mid) {
     (void)hwnd;
     ocg_emoji_usage_load(ocg_ui_model());

@@ -524,7 +524,7 @@ Each behaviour is marked with where it applies:
 - A saved session signs back in silently at launch; an expired one is not used. *(All clients)* — `signin/saved_sign_ins`
 - With Remember me off, nothing is kept except the certificate trust. *(All clients)* — `signin/saved_sign_ins`
 - A saved session can only sign in as the account that saved it. *(All clients)* — `signin/saved_sign_ins`
-- A failed save to the credential store is reported. *(All clients)* — not asserted: the desktop app does not report it: the store returns the failure, and no caller looks at it
+- A failed save to the credential store is reported. *(All clients)* — `signin/saved_sign_ins`
 - Saved entries under an older address are moved once to the workspace name, never overwriting. *(All clients)* — `signin/saved_sign_ins`
 - Remember me is a checkbox, clickable on its label. *(Desktop)* — `signin/saved_sign_ins`
 - The desktop and terminal clients share one credential store per machine. *(Desktop)* — not asserted: the terminal client is not in the nightly yet

@@ -211,6 +211,9 @@ void ocg_dispatch_main_toast_action_perform(char *p2);
  * it was, here and on the daemon. */
 void ocg_dispatch_main_toast_action_run(int action);
 /* Open the picker for the composer (mid == 0) or for reacting to a message. */
+/* Says, once each, that the keyring refused this model's workspace's sign-in
+ * or trusted certificate (OCA_EV_KEYRING_REFUSED). Called every frame. */
+void ocg_dispatch_keyring_tick(const oca_model *m);
 void ocg_dispatch_main_picker_open(ocg_window *hwnd, uint64_t mid);
 void ocg_dispatch_main_picker_close(ocg_window *hwnd);
 void ocg_dispatch_main_picker_choose(ocg_window *hwnd, const char *emoji);

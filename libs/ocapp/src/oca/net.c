@@ -66,6 +66,9 @@ typedef struct net_step net_step;
 struct oca_net {
     ocs_thread   thread;
     prof_pending  pp;
+    /* The keyring's refusal has been told this run: told once, not at every
+     * reconnect. Net-thread only. */
+    int           keyring_refused_told;
     /* How many sends are queued on THIS connection, published by its own net
      * thread for the UI thread to read (obox_publish). One per oca_net: a global
      * made every signed-in workspace report whichever thread published last. */
@@ -4271,8 +4274,11 @@ static int conn_auth(oca_net *n, net_conn *k, int reconnecting,
         if (ok.session_token.len == OCW_SESSION_TOKEN_LEN) {   /* fresh token (first auth) */
             memcpy(sess, ok.session_token.ptr, OCW_SESSION_TOKEN_LEN);
             *have_sess = 1;
-            if (cs && cs->store)   /* persist it so a relaunch reconnects silently */
-                oca_store_save_session(cs->store, cs->workspace, sess, ok.session_expiry, "");
+            if (cs && cs->store &&   /* persist it so a relaunch reconnects silently */
+                !oca_store_save_session(cs->store, cs->workspace, sess, ok.session_expiry, "") && !n->keyring_refused_told) {
+                n->keyring_refused_told = 1;
+                push_simple(n->to_ui, OCA_EV_KEYRING_REFUSED, 0);
+            }
         }
         push_simple(n->to_ui, OCA_EV_CONNECTED, ok.user_id);
         push_simple(n->to_ui, OCA_EV_AUTH_OK, ok.user_id);
@@ -5649,7 +5655,10 @@ static void run_before(oca_net *n, net_run *r) {
     if (atomic_exchange(&n->trust_pending, 0)) {
         memcpy(r->cs.pin, n->trust_fp, sizeof r->cs.pin);
         r->cs.have_pin = 1;
-        if (r->cs.pins) oca_store_save_pin(r->cs.pins, r->workspace, r->cs.pin);
+        if (r->cs.pins && !oca_store_save_pin(r->cs.pins, r->workspace, r->cs.pin) && !n->keyring_refused_told) {
+            n->keyring_refused_told = 1;
+            push_simple(n->to_ui, OCA_EV_KEYRING_REFUSED, 0);
+        }
         r->reach_notified = 0;
     }
 }

@@ -2842,6 +2842,9 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             e->body = NULL;                               /* the model owns it now */
         }
         break;
+    case OCA_EV_KEYRING_REFUSED:
+        m->keyring_refused_seq++;
+        break;
     case OCA_EV_STT_ERROR:
         m->stt_answered++;
         if (e->op == OCW_STT_MODE_TRANSCRIPT) { vm_stt_put(m, e->count, ""); break; }   /* answered, with nothing */

@@ -242,10 +242,10 @@ int oca_store_load_session(oca_store *s, const char *workspace,
     return 1;
 }
 
-static void save_session_unlocked(oca_store *s, const char *workspace,
+static int save_session_unlocked(oca_store *s, const char *workspace,
                            const uint8_t token[OCW_SESSION_TOKEN_LEN], uint64_t expiry,
                            const char *account) {
-    if (!s || !workspace || !s->secret) return;     /* never persisted elsewhere */
+    if (!s || !workspace || !s->secret) return 1;   /* never persisted elsewhere: nothing refused */
     uint8_t b[SEC_BLOB];
     sec_load(s, workspace, b);                      /* keep any pin already stored */
     b[1] |= SEC_HAS_TOKEN;
@@ -259,15 +259,16 @@ static void save_session_unlocked(oca_store *s, const char *workspace,
         b[1] |= SEC_HAS_OWNER;
         snprintf(SEC_OWN(b), SEC_OWNER, "%s", account);
     }
-    sec_store(s, workspace, b);
+    return sec_store(s, workspace, b);
 }
 
-void oca_store_save_session(oca_store *s, const char *workspace,
-                           const uint8_t token[OCW_SESSION_TOKEN_LEN], uint64_t expiry,
-                           const char *account) {
+int oca_store_save_session(oca_store *s, const char *workspace,
+                          const uint8_t token[OCW_SESSION_TOKEN_LEN], uint64_t expiry,
+                          const char *account) {
     rmw_lock();
-    save_session_unlocked(s, workspace, token, expiry, account);
+    int ok = save_session_unlocked(s, workspace, token, expiry, account);
     rmw_unlock();
+    return ok;
 }
 
 static void clear_session_unlocked(oca_store *s, const char *workspace) {
@@ -349,22 +350,23 @@ int oca_store_load_pin(oca_store *s, const char *workspace,
     return 1;
 }
 
-static void save_pin_unlocked(oca_store *s, const char *workspace,
+static int save_pin_unlocked(oca_store *s, const char *workspace,
                        const uint8_t pin[OCN_TLS_FINGERPRINT_LEN]) {
-    if (s && workspace && !s->secret) { uint8_t p[OCN_TLS_FINGERPRINT_LEN]; memcpy(p, pin, sizeof p); mem_pin(workspace, p, 1, 0); return; }
-    if (!s || !workspace || !s->secret) return;
+    if (s && workspace && !s->secret) { uint8_t p[OCN_TLS_FINGERPRINT_LEN]; memcpy(p, pin, sizeof p); mem_pin(workspace, p, 1, 0); return 1; }
+    if (!s || !workspace || !s->secret) return 1;
     uint8_t b[SEC_BLOB];
     sec_load(s, workspace, b);
     b[1] |= SEC_HAS_PIN;
     memcpy(SEC_PIN(b), pin, OCN_TLS_FINGERPRINT_LEN);
-    sec_store(s, workspace, b);
+    return sec_store(s, workspace, b);
 }
 
-void oca_store_save_pin(oca_store *s, const char *workspace,
-                       const uint8_t pin[OCN_TLS_FINGERPRINT_LEN]) {
+int oca_store_save_pin(oca_store *s, const char *workspace,
+                      const uint8_t pin[OCN_TLS_FINGERPRINT_LEN]) {
     rmw_lock();
-    save_pin_unlocked(s, workspace, pin);
+    int ok = save_pin_unlocked(s, workspace, pin);
     rmw_unlock();
+    return ok;
 }
 
 static void clear_pin_unlocked(oca_store *s, const char *workspace) {
