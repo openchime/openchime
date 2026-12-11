@@ -4970,22 +4970,6 @@ message type takes a value this table does not hold.
 | `0x0171` | `LIST_DELETED_FILES` | C → S | the files a delete took away that I may restore (REQ-052) |
 | `0x0172` | `DELETED_FILES` | S → C | those files, newest deletion first |
 | `0x0173` | `RESTORE_FILE` | C → S | one of them, posted again in its channel |
-
-### Recently deleted files (REQ-052)
-
-**`LIST_DELETED_FILES` (C → S), `0x0171`** — empty. Answered by
-**`DELETED_FILES` (S → C), `0x0172`**: `count` (u16, at most 200), then `count`
-× { `attachment_id` (u64), `channel_id` (u64), `filename` (str), `size` (u64),
-`deleted_at` (u64, ms), `deleted_by` (u64), `uploader_id` (u64) }, newest
-deletion first. These are the files a person's `DELETE` detached, still within
-`OPENCHIME_FILE_RECOVERY_DAYS`, that the asker uploaded or deleted (or any, for
-an owner or admin), in channels they can read.
-
-**`RESTORE_FILE` (C → S), `0x0173`** — `attachment_id` (u64), one of those:
-posted again in its channel as a new message by the person restoring it,
-answered as a `SEND` is (`SEND_ACK`, and the `BROADCAST` to the channel), with
-the send's own refusals. One they may not restore, or no longer kept, is
-refused `UNKNOWN_ATTACHMENT`.
 | `0x0174` | `SET_LINKIFIER` | C → S | owner or admin: add, change or delete a linkifier |
 | `0x0175` | `LINKIFIERS` | S → C | the workspace's linkifiers, in order: after sign-in, and to everyone on a change |
 
@@ -5040,6 +5024,22 @@ past 4, a reminder that is not the sender's, or a 101st.
 `message_id` (u64), `next_at_ms` (u64), `repeat` (u8), `text` (lstr) },
 soonest first: the creator's own, sent to each of their connections after
 every `SET_REMINDER` and whenever the sweep moves or removes one.
+
+### Recently deleted files (REQ-052)
+
+**`LIST_DELETED_FILES` (C → S), `0x0171`** — empty. Answered by
+**`DELETED_FILES` (S → C), `0x0172`**: `count` (u16, at most 200), then `count`
+× { `attachment_id` (u64), `channel_id` (u64), `filename` (str), `size` (u64),
+`deleted_at` (u64, ms), `deleted_by` (u64), `uploader_id` (u64) }, newest
+deletion first. These are the files a person's `DELETE` detached, still within
+`OPENCHIME_FILE_RECOVERY_DAYS`, that the asker uploaded or deleted (or any, for
+an owner or admin), in channels they can read.
+
+**`RESTORE_FILE` (C → S), `0x0173`** — `attachment_id` (u64), one of those:
+posted again in its channel as a new message by the person restoring it,
+answered as a `SEND` is (`SEND_ACK`, and the `BROADCAST` to the channel), with
+the send's own refusals. One they may not restore, or no longer kept, is
+refused `UNKNOWN_ATTACHMENT`.
 
 ## 10. Connection state machine
 
