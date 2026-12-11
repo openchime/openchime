@@ -444,9 +444,13 @@ const ocd_http_route *ocd_http_route_find(const ocd_http_site *site, const ocd_h
 static const char *reason(int status) {
     switch (status) {
     case 200: return "OK";
+    case 201: return "Created";
+    case 202: return "Accepted";
+    case 204: return "No Content";
     case 302: return "Found";
     case 303: return "See Other";
     case 400: return "Bad Request";
+    case 401: return "Unauthorized";
     case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";

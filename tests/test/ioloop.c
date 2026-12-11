@@ -18,6 +18,7 @@
  * rest on the turns after; and the WebSocket transport, the browser client's. */
 
 #include "ocd/ioloop.h"
+#include "ocd/config.h"
 #include "ocd/netloop.h"   /* ocd_netloop_stats: what each turn read */
 #include "ocs/clock.h"
 #include "ocw/framebuf.h"
@@ -756,6 +757,75 @@ static void test_ioloop_websocket(void) {
     ocs_clock_release();
 }
 
+/* The web widget's WebSocket (WEB-WIDGET.md): refused 403 from a site not
+ * allowed; from one allowed, OPENED as the widget's, carrying the site; a text
+ * message reaches the loop whole; what the loop sends goes out as a text
+ * frame; a binary frame ends it. */
+static const ocd_http_route WT_ROUTES[] = {
+    { "GET", "/widget/v1/ws", 0, OCD_HTTP_WS_TEXT, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+static const ocd_http_site WT_SITE = { WT_ROUTES, 1, NULL };
+
+static void test_ioloop_widget_ws(void) {
+    setenv("OPENCHIME_WIDGET_ORIGINS", "https://shop.test", 1);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    ocn_tls_server srv;
+    CHECK(ocn_tls_server_init(&srv, g_cert, g_key) == 0);
+    ocd_ioloop *io = ocd_ioloop_start(0, &srv, NULL, &T_SITE, &WT_SITE);
+    CHECK(io != NULL);
+    if (io) {
+        static const char UP[] = "GET /widget/v1/ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: %s\r\n\r\n";
+        char up[400];
+        static uint8_t rb[4096];
+        int ws = -1, sfd = -1;
+        CHECK(plain_open(io, 81, &ws, &sfd) == 0);
+        int n = snprintf(up, sizeof up, UP, "https://evil.test");
+        CHECK(send(ws, up, (size_t)n, 0) == n && settle(io) == 0);
+        size_t got = plain_take(ws, rb, sizeof rb - 1);
+        rb[got] = 0;
+        CHECK(strncmp((char *)rb, "HTTP/1.1 403 ", 13) == 0);
+        close(ws);
+        CHECK(plain_open(io, 82, &ws, &sfd) == 0);
+        n = snprintf(up, sizeof up, UP, "https://shop.test");
+        CHECK(send(ws, up, (size_t)n, 0) == n);
+        ocd_io_event *e = take_kind(io, OCD_IO_OPENED);
+        CHECK(e && e->conn_id == 82 && e->http == 2 && e->len == 17 && memcmp(e->data, "https://shop.test", 17) == 0);
+        ocd_io_event_free(e);
+        got = plain_take(ws, rb, sizeof rb - 1);
+        rb[got] = 0;
+        CHECK(strncmp((char *)rb, "HTTP/1.1 101 ", 13) == 0);
+        /* A masked text message reaches the loop whole. */
+        static const char MSG[] = "{\"type\":\"typing\"}";
+        uint8_t fr[64]; size_t fl = 0;
+        fr[fl++] = 0x81; fr[fl++] = (uint8_t)(0x80 | (sizeof MSG - 1));
+        uint8_t mask[4] = { 9, 8, 7, 6 };
+        memcpy(fr + fl, mask, 4); fl += 4;
+        for (size_t i = 0; i < sizeof MSG - 1; i++) fr[fl++] = (uint8_t)MSG[i] ^ mask[i & 3];
+        CHECK(send(ws, fr, fl, 0) == (ssize_t)fl);
+        e = take_kind(io, OCD_IO_FRAME);
+        CHECK(e && e->conn_id == 82 && e->len == sizeof MSG - 1 && memcmp(e->data, MSG, sizeof MSG - 1) == 0);
+        ocd_io_event_free(e);
+        /* The loop's answer goes out as one unmasked text frame. */
+        static const char OUT[] = "{\"type\":\"ready\",\"visitor\":7}\n";
+        CHECK(ocd_ioloop_send(io, 82, sfd, (const uint8_t *)OUT, sizeof OUT - 1, 0) == 0 && settle(io) == 0);
+        got = plain_take(ws, rb, sizeof rb);
+        CHECK(got == 2 + sizeof OUT - 1 && rb[0] == 0x81 && rb[1] == sizeof OUT - 1 && memcmp(rb + 2, OUT, sizeof OUT - 1) == 0);
+        /* A binary frame is not the widget's: the connection ends. */
+        uint8_t bin[8] = { 0x82, 0x82, 1, 2, 3, 4, 0, 0 };
+        CHECK(send(ws, bin, 8, 0) == 8);
+        CHECK(finished(io, 82, sfd));
+        close(ws);
+        ocd_ioloop_stop(io);
+    }
+    ocn_tls_server_free(&srv);
+    ocs_clock_release();
+    unsetenv("OPENCHIME_WIDGET_ORIGINS");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
 int run_ioloop_tests(void) {
     printf("test_ioloop: the I/O threads' work, stepped -- the negotiated protocol, frames in order both ways, "
            "pause, written reports, close_after, a peer's close, stale commands, HTTP and its deadlines, "
@@ -769,6 +839,7 @@ int run_ioloop_tests(void) {
     test_ioloop_all();
     test_ioloop_read_budget();
     test_ioloop_websocket();
+    test_ioloop_widget_ws();
     oc_test_rmtree(g_dir);
     return failures;
 }

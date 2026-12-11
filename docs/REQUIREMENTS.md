@@ -1878,9 +1878,10 @@ where one exists.
   air-gapped, in every deployment model (ARCH-76).
 - **REQ-375.** A **web visitor** has been a principal of its own: a `users` row
   of kind `visitor` under the `visitor:` subject namespace, someone outside the
-  workspace who writes in through the embeddable widget. Its **membership has
-  been its only authority**, and it has reached nothing but its own
-  conversation. A visitor has **not counted against the registered-user cap**
+  workspace who writes in through the embeddable widget. Its **session has
+  been its only authority**: its chat has been one thread in the channel a
+  workspace's widget lands in, which it has reached and nothing else, though
+  it has been a member of nothing ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3). A visitor has **not counted against the registered-user cap**
   ([AUTH.md](./details/AUTH.md) §2), which has counted people only. It has been absent from the
   directory and roster (REQ-289), and from presence and typing. Nobody has been
   able to open a DM or group DM with it, invite it to a channel or add it to a

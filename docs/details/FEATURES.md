@@ -5034,6 +5034,16 @@ Each behaviour is marked with where it applies:
 - Empty: "No webhooks yet…". *(Desktop)* — `integrations/webhooks_app`
 - Outgoing webhooks need the factor key, which encrypts their secrets; without it none are delivered. *(Operator)* — `integrations/webhooks_out_limits`
 
+### Web widget
+
+- A website the operator allows can embed a chat whose visitors write in without an account; off, every `/widget/` path answers 404. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A request from a site not allowed, or from none, is refused 403 and told nothing more; an allowed site is answered with its CORS headers. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A visitor's session is made with a token shown once, which resumes it later; only the token's hash is kept. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A visitor's first message opens a thread in the widget channel, "Chat with a visitor (from <site>) @<group>", notifying the answering group, whose members follow it. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- Every reply in that thread reaches the visitor, pushed over its WebSocket or answering its poll, held up to 25 seconds. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A visitor reaches nothing but its own thread, and is a member of nothing. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A visitor's message is at most 4,000 characters; 30 requests a minute from one address, 600 from one site and 10 messages a minute from one visitor, then 429 with when to come back. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+
 ### OAuth for AI clients
 
 - OAuth client registrations and sign-in starts are limited to 20 per source per minute. *(Server)* — `integrations/oauth`

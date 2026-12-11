@@ -409,6 +409,8 @@ void ocd_nl_conn_close(int ep, conn **conns, int fd) {
     if (c->web) { ocx_e2e_wipe(c->web, sizeof *c->web); free(c->web); }
     ocd_nl_mcp_req_free(c->mcp);
     ocd_nl_oa_req_free(c->oa);
+    ocd_nl_widget_req_free(c->wg);
+    c->wg = NULL;
     ocd_nl_flush_out(c);   /* what was staged goes, if the socket takes it now */
     if (ocd_nl_seam) ocd_nl_seam_closed(c);
     else
@@ -1438,6 +1440,8 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     if (r->conn_id && ocd_nl_mcp_result(ep, conns, dbw, r)) return;
     if (r->conn_id && ocd_nl_oa_result(ep, conns, dbw, r)) return;
     if (r->type == OCD_RES_SCIM) { ocd_nl_result_scim(ep, conns, dbw, r); return; }
+    if (r->conn_id && ocd_nl_widget_result(ep, conns, dbw, r)) return;
+    ocd_nl_widget_after(ep, conns, dbw, r);
     /* Somebody joined -- by invitation, a first sign-in, an account made on the
      * pages: everyone connected learns them now, not at their next LIST_USERS.
      * Before the answer, so the newcomer's own first connection, not signed in
@@ -2110,6 +2114,7 @@ void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_
     ocd_nl_expire_snoozes(ep, conns);
     ocd_nl_pdm_expire(ep, conns);
     ocd_nl_call_recorders_tick();
+    ocd_nl_widget_tick(ep, conns);
     ocd_nl_owh_tick(ep, conns, dbw);
     ocd_nl_deliver_release_notes(ep, conns);
     if (__atomic_exchange_n(&ocd_nl_sum_failed_pending, 0, __ATOMIC_ACQ_REL)) {
@@ -2993,6 +2998,15 @@ void ocd_nl_on_io_event(int ep, conn **conns, ocd_dbwriter *dbw, ocd_io_event *e
         return;
     case OCD_IO_OPENED:
         c->state = CONN_ESTABLISHED;
+        if (e->http == 2) {
+            /* The web widget's WebSocket (WEB-WIDGET.md): its frames are the
+             * widget's JSON, never the protocol. */
+            c->http = 0;
+            c->widget_ws = 1;
+            ocd_nl_widget_ws_opened(ep, conns, c, e->data, e->len);
+            ocd_io_event_free(e);
+            return;
+        }
         c->http = e->http;
         if (!e->http && e->len && e->len < sizeof c->ws_host) {
             memcpy(c->ws_host, e->data, e->len); c->ws_host[e->len] = '\0';
@@ -3001,6 +3015,12 @@ void ocd_nl_on_io_event(int ep, conn **conns, ocd_dbwriter *dbw, ocd_io_event *e
         return;
     case OCD_IO_FRAME:
         if (c->http) { ocd_io_event_free(e); return; }
+        if (c->widget_ws) {
+            int wr = ocd_nl_widget_ws_frame(ep, conns, c, dbw, e->data, e->len);
+            ocd_io_event_free(e);
+            if (wr < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); }
+            return;
+        }
         if (c->fq_tail) c->fq_tail->next = e; else c->fq_head = e;
         c->fq_tail = e;
         if (ocd_nl_drain_frames(ep, conns, c, dbw) < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); return; }

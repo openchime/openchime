@@ -1082,10 +1082,10 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
 
     /* A reply is a post: where only managers and admins post, so it is here.
      * Before the access check, which joins a public channel's poster. */
-    if (!ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
+    if (!j->widget && !ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
         r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_POSTING_RESTRICTED; return r;
     }
-    int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
+    int acc = j->widget ? ocd_dbw_widget_access(db, j, root) : ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
     if (!j->n_attach && !j->src_message && !j->n_poll_opts && body_blank(db, j)) {
         r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_INVALID_MESSAGE; return r;
     }
@@ -1894,10 +1894,10 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     }
     /* Where only managers and admins post (its post_policy), nobody else does.
      * Before the access check, which joins a public channel's poster. */
-    if (!ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
+    if (!j->widget && !ocd_dbw_may_post(db, j->channel_id, j->user_id)) {
         r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_POSTING_RESTRICTED; return r;
     }
-    int acc = ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
+    int acc = j->widget ? ocd_dbw_widget_access(db, j, 0) : ocd_dbw_channel_post_access(db, j->channel_id, j->user_id);
     if (acc == CH_UNKNOWN) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
     if (acc == CH_DENIED)  { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER;   return r; }
     if (acc == CH_ARCHIVED){ r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
@@ -1974,6 +1974,7 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
      * leave the sent text sitting in the composer of every other device. */
     drop_draft(db, j->user_id, j->channel_id, 0);
     owh_message(db, mid, OWH_MSG_NEW);   /* queued with the message it carries */
+    if (j->widget) ocd_dbw_widget_rooted(db, j->widget, j->channel_id, mid, ts);   /* a visitor's chat begins */
 
     ocd_dbw_sum_purge_msg(db, mid);
     ocd_dbw_reopen_closed(db, j->channel_id);   /* a message: open again for whoever closed it */

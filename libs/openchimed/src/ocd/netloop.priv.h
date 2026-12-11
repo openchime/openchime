@@ -321,6 +321,9 @@ typedef struct conn_s {
     struct web_req *web;         /* a sign-in page's post awaiting its check (AUTH.md §8.10) */
     struct mcp_req *mcp;         /* an MCP request awaiting the writer (docs/details/MCP.md) */
     struct oa_req *oa;           /* an OAuth request awaiting the writer (AUTH.md §8.13) */
+    struct wg_req *wg;           /* a web widget request awaiting the writer (WEB-WIDGET.md) */
+    int          widget_ws;      /* the web widget's WebSocket: its frames are the widget's JSON;
+                                  * 2 once its session is known */
     int          groups_sent;    /* this session's groups have followed its user list (REQ-307) */
     /* The indexes (below): where this connection sits in the live list, its
      * neighbours among its user's connections once authenticated, and the last
@@ -717,6 +720,9 @@ typedef struct {
     size_t       hlen, hcap, need;
     const ocd_http_route *route;
     int          http_done;
+    /* The web widget's WebSocket, upgraded: each feed one text message, and
+     * what the loop writes left as it wrote it (JSON, a line an object). */
+    int          ws_text;
     uint8_t     *out;
     size_t       out_len, out_cap;
 } seam_conn;
@@ -1226,6 +1232,20 @@ void ocd_nl_result_reactions(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
 void ocd_nl_result_read_cursor(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_read_receipts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_rec_people(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* The web widget (netloop.widget.c, WEB-WIDGET.md): a request for one of its
+ * paths (0 keep, -1 close); the writer's answers to one, 1 when consumed; what
+ * every result is also looked at for (a visitor's chat begun, a reply in a
+ * chat); a closing connection's request let go; and the polls whose time ran
+ * out, answered empty. */
+int  ocd_nl_on_widget(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int  ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_widget_after(int ep, conn **conns, ocd_dbwriter *dbw, const ocd_dbres *r);
+void ocd_nl_widget_req_free(struct wg_req *w);
+void ocd_nl_widget_tick(int ep, conn **conns);
+/* The widget's WebSocket: opened from the site `origin` (its limits counted),
+ * and each message the visitor sends (-1 to close). */
+void ocd_nl_widget_ws_opened(int ep, conn **conns, conn *c, const uint8_t *origin, size_t n);
+int  ocd_nl_widget_ws_frame(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *data, size_t len);
 void ocd_nl_result_recording_done(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_transcript_lines(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_recording_started(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

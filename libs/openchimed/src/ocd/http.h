@@ -89,7 +89,10 @@ typedef enum {
     OCD_HTTP_WS,       /* a WebSocket upgrade: from here the connection carries the
                        * binary protocol in WebSocket frames (ioloop.c), for the
                        * browser client, which has no socket of its own */
-    OCD_HTTP_REDIRECT  /* a 302 to `body` (the Location), answered on the I/O thread */
+    OCD_HTTP_REDIRECT, /* a 302 to `body` (the Location), answered on the I/O thread */
+    OCD_HTTP_WS_TEXT   /* the web widget's WebSocket (WEB-WIDGET.md): JSON in text frames,
+                       * each message reported to the loop whole, from a site
+                       * OPENCHIME_WIDGET_ORIGINS allows (else 403) */
 } ocd_http_kind;
 
 typedef struct {

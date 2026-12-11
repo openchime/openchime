@@ -239,6 +239,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->call_subject);
     free(j->call_spool);
     free(j->tr_lang);
+    free(j->wg_origin);
     for (size_t i = 0; i < j->n_tr_lines; i++) free(j->tr_lines[i].text);
     free(j->tr_lines);
     free(j->tr_notes);
@@ -936,6 +937,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_CALL_DELETE)     return ocd_dbw_process_call_delete(w->db, j);
     if (j->type == OCD_JOB_CALL_TRANSCRIPT) return ocd_dbw_process_call_transcript(w->db, j);
     if (j->type == OCD_JOB_TRANSCRIPT_POST) return ocd_dbw_process_transcript_post(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_SESSION) return ocd_dbw_process_widget_session(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_POLL)    return ocd_dbw_process_widget_poll(w->db, j);
     if (j->type == OCD_JOB_RECORDING_START) return ocd_dbw_process_recording_start(w->db, j);
     if (j->type == OCD_JOB_RECORDING_STOP)  return ocd_dbw_process_recording_stop(w->db, j);
     if (j->type == OCD_JOB_RECORDING_DONE)  return ocd_dbw_process_recording_done(w->db, j);

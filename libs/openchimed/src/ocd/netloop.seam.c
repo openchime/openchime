@@ -2,6 +2,7 @@
  * builds (OC_TEST_SEAMS). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/widget.h"
 #include "ocd/harness.h"
 
 __thread size_t    ocd_nl_n_tts_out, ocd_nl_cap_tts_out;
@@ -458,6 +459,24 @@ static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *ch
     if (s->hlen < s->need) return;
     const ocd_http_route *rt = s->route;
     if (ocd_http_parse(s->hin, s->hlen, rt->max_body, &req) != 1) { seam_http_refuse(t, s, 400, NULL); return; }
+    if (rt->kind == OCD_HTTP_WS_TEXT) {
+        /* The widget's, as the I/O thread upgrades it: only from an allowed
+         * site; then OPENED as the widget's, carrying the site. */
+        if (!req.origin || req.origin_len >= 256 ||
+            !ocd_widget_origin_allowed(ocd_config_get()->widget.origins, req.origin, req.origin_len)) {
+            seam_http_refuse(t, s, 403, NULL); return;
+        }
+        static const char UP[] = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        (void)seam_out(s, (const uint8_t *)UP, sizeof UP - 1);
+        ocd_io_event *e = seam_event(s, OCD_IO_OPENED, (const uint8_t *)req.origin, req.origin_len);
+        free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+        s->http_done = 1;
+        s->http = 0;
+        s->ws_text = 1;
+        if (e) e->http = 2;
+        seam_post(t, s, e);
+        return;
+    }
     if (rt->kind == OCD_HTTP_WS) { seam_http_refuse(t, s, 400, NULL); return; }   /* no WebSocket here */
     if (rt->kind == OCD_HTTP_STATIC) {
         ocd_http_static_pick p;
@@ -504,6 +523,12 @@ int ocd_netloop_seam_feed_to(ocd_netloop_test *t, uint64_t id, const uint8_t *da
     while (len && !s->closed) {
         size_t n = len < OCW_READ_CHUNK ? len : OCW_READ_CHUNK;
         if (s->http) { seam_http_bytes(t, s, data, n); data += n; len -= n; seam_settle(t); continue; }
+        if (s->ws_text) {                       /* the widget's: one message a feed */
+            seam_post(t, s, seam_event(s, OCD_IO_FRAME, data, len));
+            len = 0;
+            seam_settle(t);
+            continue;
+        }
         if (ocw_framebuf_push(&s->fb, data, n) != 0) { ocd_nl_conn_close(t->ep, t->conns, s->fd); break; }
         data += n; len -= n;
         const uint8_t *frame; size_t flen; int r = 0;

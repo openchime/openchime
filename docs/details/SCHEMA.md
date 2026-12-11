@@ -3013,3 +3013,25 @@ poster's rules; its words, without the times, go into `snippets_fts` under the
 video's id. *Read* into a video's attachment entry. It is kept as the poster
 is: readable by whoever may read the video once the video is on a message, and
 collected with the video by the storage sweep, never on its own account.
+
+## 3dc. Migration 0116 — the web widget's sessions ([WEB-WIDGET.md](./WEB-WIDGET.md))
+
+```sql
+CREATE TABLE widget_sessions (
+  user_id       INTEGER PRIMARY KEY REFERENCES users(id),
+  token_hash    BLOB NOT NULL UNIQUE,
+  origin        TEXT NOT NULL,
+  thread_root   INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL,
+  seen_at_ms    INTEGER NOT NULL
+);
+```
+
+One row a web visitor (`users.kind = 'visitor'`): the SHA-256 of its token, which
+is shown to the visitor once and never kept; the site it came from; and the
+thread its chat lives in, `0` until its first message. *Written* by the widget's
+session request, which makes the visitor and the row in one transaction, and by
+the visitor's first message, which sets `thread_root` in the transaction that
+posts the root. *Read* when a token is presented (`seen_at_ms` is touched), when a
+visitor posts — its post must be that thread's, or the root while there is none —
+and when its thread is read for it.

@@ -545,7 +545,16 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * tr_want_notes; else posted in the call's chat as user_id, with
         * tr_notes (heap, may be NULL) above them, answered
         * OCD_RES_TRANSCRIPT_POSTED. Nothing when there are no lines. Write. */
-       OCD_JOB_TRANSCRIPT_POST = 320 };
+       OCD_JOB_TRANSCRIPT_POST = 320,
+       /* The web widget (WEB-WIDGET.md). SESSION: a visitor made (wg_create,
+        * its token's hash wg_token and its site wg_origin) or found by its
+        * token's hash; answered OCD_RES_WIDGET_SESSION (author_id the visitor,
+        * 0 for an unknown token; message_id its thread, 0 before it wrote).
+        * Write. POLL: the visitor user_id's thread after message wg_after, as
+        * the widget's JSON, answered OCD_RES_WIDGET_MESSAGES. Read. A visitor's
+        * own posts are SEND (the thread's root) and SEND_REPLY with `widget`
+        * set, which hold it to its own thread. */
+       OCD_JOB_WIDGET_SESSION = 330, OCD_JOB_WIDGET_POLL = 331 };
 
 /* A SCIM request as the net loop parsed it. */
 typedef struct { ocd_scim_route route; ocd_scim_user user; } ocd_scim_job;
@@ -1024,6 +1033,13 @@ typedef struct ocd_job {
     uint8_t        call_del_what;
     uint64_t       call_del_id;
     /* CALL_TRANSCRIPT: the language (heap) and the lines (heap, each text heap). */
+    /* The web widget: a visitor's own post (the visitor, set by the loop's
+     * widget path alone), and WIDGET_SESSION's and WIDGET_POLL's fields. */
+    uint64_t       widget;
+    uint8_t        wg_create;
+    uint8_t        wg_token[32];
+    char          *wg_origin;
+    uint64_t       wg_after;
     char          *tr_lang;
     struct ocd_transcript_line *tr_lines;
     size_t         n_tr_lines;
@@ -1354,7 +1370,10 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        /* TRANSCRIPT_POST: the lines for notes (body, NUL-terminated; call_id,
         * author_id the poster, tr_from); the message posted, as
         * RECORDING_DONE's. */
-       OCD_RES_TRANSCRIPT_LINES = 200, OCD_RES_TRANSCRIPT_POSTED = 201 };
+       OCD_RES_TRANSCRIPT_LINES = 200, OCD_RES_TRANSCRIPT_POSTED = 201,
+       /* WIDGET_SESSION's and WIDGET_POLL's answers: the messages one JSON
+        * object a line in `body` (message_id the last one's id, 0 for none). */
+       OCD_RES_WIDGET_SESSION = 210, OCD_RES_WIDGET_MESSAGES = 211 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {

@@ -161,6 +161,13 @@ carrying the same frames:
 
 ---
 
+### 1.3 The web widget's endpoint
+
+The web widget ([WEB-WIDGET.md](./WEB-WIDGET.md)) is not this protocol: a site's visitor
+speaks JSON over `/widget/v1/` on the same port, HTTP or a WebSocket of text
+messages, and never signs in here. Its requests and frames are [WEB-WIDGET.md](./WEB-WIDGET.md)
+§4–§5; off (`OPENCHIME_WIDGET`), none of its paths is served.
+
 ## 2. Frame format
 
 Every frame on the wire is a fixed 8-byte header followed by a

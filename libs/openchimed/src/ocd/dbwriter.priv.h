@@ -252,6 +252,17 @@ ocd_dbres *ocd_dbw_process_call_log(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_call_transcript(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_transcript_post(sqlite3 *db, const ocd_job *j);
+
+/* The web widget (dbwriter.widget.c). */
+ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_widget_poll(sqlite3 *db, const ocd_job *j);
+/* Where a visitor's post (j->widget) may go: CH_OK for the root of its chat in
+ * the widget channel, once, and then for replies in that thread alone
+ * (`root` the reply's thread, 0 for a root); CH_ARCHIVED; else CH_DENIED. */
+int  ocd_dbw_widget_access(sqlite3 *db, const ocd_job *j, uint64_t root);
+/* A visitor's chat began at `root`: its session's thread, followed by the
+ * answering group's members. In the send's transaction. */
+void ocd_dbw_widget_rooted(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t root, uint64_t ts);
 ocd_dbres *ocd_dbw_process_cancel_scheduled(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_channel_group(sqlite3 *db, const ocd_job *j, int add);
 ocd_dbres *ocd_dbw_process_channel_manager(sqlite3 *db, const ocd_job *j, int grant);

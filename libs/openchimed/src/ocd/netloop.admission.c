@@ -83,6 +83,8 @@ void ocd_nl_close_unauthed(int ep, conn **conns) {
         conn *c = ocd_nl_live[i];
         /* A test harness's clock, unsigned in, is the one exception while its
          * advance is answered: it is the advance that made it old. */
-        if (c && !c->authed && !c->http && !c->clock_pending && now - c->accepted_ms >= limit) ocd_nl_conn_close(ep, conns, c->fd);
+        /* So is a web widget's WebSocket once its session is known (widget_ws 2). */
+        if (c && !c->authed && !c->http && !c->clock_pending && c->widget_ws != 2 && now - c->accepted_ms >= limit)
+            ocd_nl_conn_close(ep, conns, c->fd);
     }
 }

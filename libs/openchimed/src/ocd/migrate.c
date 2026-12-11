@@ -2357,6 +2357,21 @@ static const char MIGRATION_0115[] =
     "ALTER TABLE attachment_media ADD COLUMN transcript_id INTEGER REFERENCES attachments(id);"
     "CREATE INDEX attachment_media_transcript ON attachment_media(transcript_id);";
 
+
+static const char MIGRATION_0116[] =
+    /* The web widget's visitors (WEB-WIDGET.md): each a users row of kind
+     * 'visitor' with a session of its own -- its token's SHA-256 (the token is
+     * shown once and never kept), the site it came from, and the thread its
+     * chat lives in once it has written (0 before). */
+    "CREATE TABLE widget_sessions ("
+    "  user_id       INTEGER PRIMARY KEY REFERENCES users(id),"
+    "  token_hash    BLOB NOT NULL UNIQUE,"
+    "  origin        TEXT NOT NULL,"
+    "  thread_root   INTEGER NOT NULL DEFAULT 0,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  seen_at_ms    INTEGER NOT NULL"
+    ");";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2473,6 +2488,7 @@ const ocd_migration ocd_migrations[] = {
     { 113, MIGRATION_0113 },
     { 114, MIGRATION_0114 },
     { 115, MIGRATION_0115 },
+    { 116, MIGRATION_0116 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

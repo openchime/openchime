@@ -2,6 +2,7 @@
  * REQ-170). */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/widget.h"
 
 static const ocd_http_route TLS_ROUTES[] = {
     { "GET",  WS_PATH, 0, OCD_HTTP_WS, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
@@ -87,7 +88,7 @@ static landing_kept *g_landing_kept;
  * wasm is beside the binary (webapp.h) -- on the TLS port only, where the
  * sign-in pages it chains to live; the health port stays health and the
  * development page's WebSocket, nothing a person signs in through in the clear. */
-static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 18];
+static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 26];
 
 /* Queue an HTTP/1.1 response (Connection: close) into the output buffer, in the
  * shape every answer of the stack has (http.h). */
@@ -141,6 +142,21 @@ void ocd_nl_sites_init(void) {
     memcpy(g_tls_routes, TLS_ROUTES, sizeof TLS_ROUTES);
     /* The MCP endpoint, when it is on (docs/details/MCP.md): POST only, so a GET
      * or DELETE of it is answered 405 by the I/O thread. Off, it is not a route. */
+    /* The web widget, when it is on (WEB-WIDGET.md): off, none of its paths
+     * is a route, and each answers 404. A browser asks OPTIONS before a
+     * cross-site POST, and before a GET that carries a token. */
+    if (ocd_config_get()->widget.enabled) {
+        static const ocd_http_route WG_ROUTES[] = {
+            { "POST",    OCD_WIDGET_PREFIX "session", 0, OCD_HTTP_LOOP, OCD_WIDGET_BODY_MAX, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "OPTIONS", OCD_WIDGET_PREFIX "session", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "POST",    OCD_WIDGET_PREFIX "send", 0, OCD_HTTP_LOOP, OCD_WIDGET_BODY_MAX, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "OPTIONS", OCD_WIDGET_PREFIX "send", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",     OCD_WIDGET_PREFIX "poll", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "OPTIONS", OCD_WIDGET_PREFIX "poll", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",     OCD_WIDGET_PREFIX "ws", 0, OCD_HTTP_WS_TEXT, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+        };
+        for (size_t i = 0; i < sizeof WG_ROUTES / sizeof WG_ROUTES[0]; i++) g_tls_routes[nt++] = WG_ROUTES[i];
+    }
     if (ocd_config_get()->mcp.enabled) {
         static const ocd_http_route MCP_ROUTE =
             { "POST", MCP_PATH, 0, OCD_HTTP_LOOP, MCP_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL };
@@ -389,5 +405,8 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
     if (req.path_len >= sizeof OCD_SCIM_PREFIX - 1 && memcmp(req.path, OCD_SCIM_PREFIX, sizeof OCD_SCIM_PREFIX - 1) == 0)
         return ocd_nl_on_scim(c, &req, dbw);
     if (ocd_config_get()->mcp.enabled && ocd_nl_is_oauth_path(&req)) return ocd_nl_on_oauth(c, &req, dbw);
+    if (ocd_config_get()->widget.enabled && req.path_len >= sizeof OCD_WIDGET_PREFIX - 1 &&
+        memcmp(req.path, OCD_WIDGET_PREFIX, sizeof OCD_WIDGET_PREFIX - 1) == 0)
+        return ocd_nl_on_widget(c, &req, dbw);
     return ocd_nl_on_web_page(c, &req, dbw);
 }
