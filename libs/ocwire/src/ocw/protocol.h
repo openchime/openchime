@@ -417,8 +417,11 @@
  * as the members of the conversation it was posted in. New frames.
  *
  * 92: each CHANNEL_LIST entry ends with `member_count` (u32), the channel's
- * members, for the directory's sort by size. Appended. */
-#define OCW_PROTOCOL_VERSION 92u
+ * members, for the directory's sort by size. Appended.
+ *
+ * 93: INVITEE_JOINED (0x01C5), to an inviter's connections: someone their
+ * invitation brought in has joined. A new frame. */
+#define OCW_PROTOCOL_VERSION 93u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -995,6 +998,8 @@ typedef enum {
     /* Who can see a file (REQ-143). */
     OCW_MSG_FILE_ACCESS             = 0x01C3, /* C->S {attachment_id} */
     OCW_MSG_FILE_ACCESS_INFO        = 0x01C4, /* S->C, where it was posted and how many can read it there */
+    /* Someone your invitation brought in has joined (protocol 93). */
+    OCW_MSG_INVITEE_JOINED          = 0x01C5, /* S->C {user_id}, to the inviter's connections */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1841,6 +1846,8 @@ typedef struct { uint64_t channel_id; uint16_t n; const ocw_channel_feed_entry *
  * how many people are members of it. A forward does not share the file, so
  * only that one conversation is named. */
 typedef struct { uint64_t attachment_id; } ocw_file_access;
+/* INVITEE_JOINED: the person who joined; their roster row comes as a USER_LIST. */
+typedef struct { uint64_t user_id; } ocw_invitee_joined;
 typedef struct { uint64_t attachment_id, channel_id; uint8_t kind; ocw_slice name; uint32_t members; } ocw_file_access_info;
 typedef struct {
     uint64_t attachment_id, channel_id, message_id, uploader_id;
@@ -3057,6 +3064,7 @@ ocw_result ocw_encode_list_channel_feeds(ocw_wbuf *w, uint16_t version, const oc
 ocw_result ocw_encode_set_channel_feed(ocw_wbuf *w, uint16_t version, const ocw_set_channel_feed *m);
 ocw_result ocw_encode_channel_feeds(ocw_wbuf *w, uint16_t version, const ocw_channel_feeds *m);
 ocw_result ocw_encode_file_access(ocw_wbuf *w, uint16_t version, const ocw_file_access *m);
+ocw_result ocw_encode_invitee_joined(ocw_wbuf *w, uint16_t version, const ocw_invitee_joined *m);
 ocw_result ocw_encode_file_access_info(ocw_wbuf *w, uint16_t version, const ocw_file_access_info *m);
 ocw_result ocw_encode_file_entry(ocw_wbuf *w, uint16_t version, const ocw_file_entry *m);
 ocw_result ocw_encode_files(ocw_wbuf *w, uint16_t version, const ocw_files *m);
@@ -3499,6 +3507,7 @@ ocw_result ocw_decode_set_channel_feed(ocw_rbuf *p, ocw_set_channel_feed *m);
  * frame with more than OCW_MAX_CHANNEL_FEEDS, or than `cap`, is malformed. */
 ocw_result ocw_decode_channel_feeds(ocw_rbuf *p, uint64_t *channel_id, ocw_channel_feed_entry *out, uint16_t cap, uint16_t *n);
 ocw_result ocw_decode_file_access(ocw_rbuf *p, ocw_file_access *m);
+ocw_result ocw_decode_invitee_joined(ocw_rbuf *p, ocw_invitee_joined *m);
 ocw_result ocw_decode_file_access_info(ocw_rbuf *p, ocw_file_access_info *m);
 ocw_result ocw_decode_file_entry(ocw_rbuf *p, ocw_file_entry *m);
 ocw_result ocw_decode_files(ocw_rbuf *p, ocw_files *m);

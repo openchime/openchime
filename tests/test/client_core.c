@@ -7695,6 +7695,23 @@ static void test_directory_filters(void) {
     CHECK(n == 1 && ix[0] == 0);
 }
 
+/* Someone this person invited has joined (protocol 93): the model keeps who,
+ * and counts each, for the frontend's one "say hello" each. */
+static void test_invitee_joined_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t seq0 = m->invitee_joined_seq;
+    ocw_invitee_joined ij = { 77 };
+    FEED_STEP(s, ocw_encode_invitee_joined, &ij);
+    CHECK(m->invitee_joined_user == 77 && m->invitee_joined_seq == seq0 + 1);
+    ij.user_id = 78;
+    FEED_STEP(s, ocw_encode_invitee_joined, &ij);
+    CHECK(m->invitee_joined_user == 78 && m->invitee_joined_seq == seq0 + 2);
+    sc_stop(s);
+}
+
 /* A channel's bookmarks: asked for once as it is first opened; each list
  * replaces the one before; changes go as their frames. */
 static void test_bookmarks_model(void) {
@@ -10019,6 +10036,7 @@ int run_client_core_tests(void) {
     test_alt_text_frames();
     test_create_channel_frame();
     test_bookmarks_model();
+    test_invitee_joined_model();
     test_directory_filters();
     test_file_access_model();
     test_channel_feeds_model();

@@ -3078,6 +3078,10 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->n_search_excluded = (uint16_t)n;
         break;
     }
+    case OCA_EV_INVITEE_JOINED:
+        m->invitee_joined_user = e->user_id;
+        m->invitee_joined_seq++;
+        break;
     case OCA_EV_FILE_ACCESS:
         m->file_access_id = e->message_id;
         m->file_access_channel = e->channel_id;

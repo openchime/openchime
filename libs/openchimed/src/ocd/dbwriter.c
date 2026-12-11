@@ -1250,6 +1250,12 @@ static void writer_job(ocd_dbwriter *w, ocd_job *j) {
     if (ocd_dbw_joined_uid && r && !r->ulist) {
         ocd_dbw_user_rows(w->db, ocd_dbw_joined_uid, r);
         r->joined = r->n_ulist != 0;
+        sqlite3_stmt *ib = NULL;
+        if (r->joined && sqlite3_prepare_v2(w->db, "SELECT COALESCE(invited_by,0) FROM users WHERE id=?1;", -1, &ib, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(ib, 1, (sqlite3_int64)ocd_dbw_joined_uid);
+            if (sqlite3_step(ib) == SQLITE_ROW) r->joined_inviter = (uint64_t)sqlite3_column_int64(ib, 0);
+        }
+        sqlite3_finalize(ib);
     }
     for (ocd_dbres *q = r; q; q = q->next) q->gen = j->gen;
     uint64_t done_conn = j->conn_id;

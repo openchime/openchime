@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 92** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 93** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 93 added `INVITEE_JOINED`, telling an inviter that the person their invitation
+> brought in has joined. Version
 > 92 appended `member_count` to each `CHANNEL_LIST` entry, for the directory.
 > Version
 > 91 added `FILE_ACCESS` and `FILE_ACCESS_INFO`, who can see a file (REQ-143,
@@ -1343,6 +1345,15 @@ account with the invite's role and ends with the token the client presents on
 expired or consumed token, or a taken username, shows the form again,
 non-disclosing by design. (`0x0047 REDEEM_INVITE` once carried this in a frame;
 the number is retired.)
+
+**`INVITEE_JOINED` (server → client), msg_type `0x01C5`** (since version 93)
+`{ user_id: u64 }` — someone an invitation of this person's brought in has
+joined: an account made on the sign-up page with their invitation, or at a
+first sign-in by an invitation bound to the person's address. Sent to each of
+the inviter's connections, after the `USER_LIST` of one that tells everyone the
+newcomer's row. The daemon keeps who invited each account (`users.invited_by`,
+[SCHEMA.md](./SCHEMA.md) §3dg); the first-run setup token and every other way
+in invites nobody.
 
 **`RESET_CREDENTIAL` (client → server), msg_type `0x001D`** `{ user_id: u64, clear_factors: u8 }`
 — an owner or admin makes a one-time link for a local account ([AUTH.md](./AUTH.md) §2). Who
@@ -5046,6 +5057,7 @@ message type takes a value this table does not hold.
 | `0x01C2` | `CHANNEL_FEEDS` | S → C | a channel's feeds, whole: to the asker, and on a change to its members (§5.7d) |
 | `0x01C3` | `FILE_ACCESS` | C → S | (REQ-143), who can see a file |
 | `0x01C4` | `FILE_ACCESS_INFO` | S → C | (REQ-143), where it was posted and how many people are there |
+| `0x01C5` | `INVITEE_JOINED` | S → C | someone your invitation brought in has joined |
 
 ### Reminders for people and channels (REQ-283)
 

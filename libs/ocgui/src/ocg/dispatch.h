@@ -222,6 +222,10 @@ void ocg_dispatch_main_toast_action_run(int action);
 /* Says, once each, that the keyring refused this model's workspace's sign-in
  * or trusted certificate (OCA_EV_KEYRING_REFUSED). Called every frame. */
 void ocg_dispatch_keyring_tick(const oca_model *m);
+/* Someone this person invited has joined: "Dana Lee joined. Say hello?", its
+ * Message opening the DM. Once for each (oca_model.invitee_joined_seq). */
+void ocg_dispatch_invitee_tick(const oca_model *m);
+#define OCG_FBA_SAY_HELLO 1200
 void ocg_dispatch_main_picker_open(ocg_window *hwnd, uint64_t mid);
 void ocg_dispatch_main_picker_close(ocg_window *hwnd);
 void ocg_dispatch_main_picker_choose(ocg_window *hwnd, const char *emoji);

@@ -581,6 +581,76 @@ static const char *bulk_said(ui_client *c, char *nm, size_t cap) {
     return nm;
 }
 
+/* The id of a toast's action `name` (named "<name>: <the toast>"), into `id`: 1 when one shows. */
+static int toast_action_id(ui_client *c, const char *name, char *id, size_t cap) {
+    char *t = ui_tree(c);
+    int found = 0;
+    for (const char *p = t; p && !found && (p = strstr(p, "\"id\":\"toast.")); p++) {
+        const char *e = strchr(p + 6, '"');
+        const char *nm = strstr(p, "\"name\":\"");
+        if (!e || !nm || strncmp(e - 7, ".action", 7)) continue;
+        if (!strncmp(nm + 8, name, strlen(name)) && nm[8 + strlen(name)] == ':') { snprintf(id, cap, "%.*s", (int)(e - (p + 6)), p + 6); found = 1; }
+    }
+    free(t);
+    return found;
+}
+
+/* getting_started_app:
+ * - An owner or admin sees "Set up your workspace" at the foot of the sidebar, its steps ticking themselves, with how many are done; it can be put away for good. (Desktop)
+ * - A channel with no messages yet offers Add people, Add a description and Add a bookmark. (Desktop)
+ * - When someone you invited joins, "<name> joined. Say hello?" offers Message, which opens a DM with them. (Desktop)
+ */
+static void test_getting_started_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a != NULL);
+    if (a) {
+        char nm[300];
+        for (int k = 0; k < 40 && !ui_tree_has(a, "checklist", nm, sizeof nm); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, ui_tree_has(a, "checklist", nm, sizeof nm) && strstr(nm, "Set up your workspace") &&
+                        ui_tree_has(a, "checklist.step.0", nm, sizeof nm) && strstr(nm, "not done"));
+        /* She makes a channel: its step ticks. */
+        ocw_channel_info ch;
+        CHECK(ch_create(&r.alice, "launch-plans", 1, &ch) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(a, "checklist.step.0", nm, sizeof nm) && strstr(nm, ", done")); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, ui_tree_has(a, "checklist.step.0", nm, sizeof nm) && strstr(nm, "Create a channel, done"));
+        /* Empty, it offers what to set up first. */
+        CHECK(open_conv(a, ch.channel_id) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "empty.add_people", NULL, 0) && ui_tree_has(a, "empty.description", NULL, 0) &&
+                        ui_tree_has(a, "empty.bookmark", NULL, 0));
+        CHECK(ui_check(a, "admin", "getting_started_new_channel", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(a, "empty.description") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "Channel description"));
+        CHECK(ui_key(a, "Escape", 0, 0) == 0 && ui_sync(a) == 0);
+        /* Someone she invites joins: she is asked to say hello, and Message opens the DM. */
+        char tok[160], why[256];
+        ocw_invite_created ic;
+        CHECK(invite(&r.alice, OCW_ROLE_MEMBER, NULL, 1, tok, sizeof tok, &ic, why, sizeof why) == 0);
+        int su = signup(r.f.d, tok, "dana", why, sizeof why);
+        if (su != 0) printf("    sign-up refused: %s\n", why);
+        CHECK(su == 0);
+        char act[48] = "";
+        for (int k = 0; k < 40 && !toast_action_id(a, "Message", act, sizeof act); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, act[0] && ui_shows(a, "dana joined. Say hello?"));
+        CHECK(ui_check(a, "admin", "getting_started_hello", &UI_DEFAULT) == 0);
+        CHECK(act[0] && ui_click_id(a, act) == 0 && ui_sync(a) == 0);
+        long long dm = 0;
+        for (int k = 0; k < 40 && (dm = ui_db_int(r.f.d, "SELECT COUNT(*) FROM channels c WHERE c.kind='dm' AND "
+                     "EXISTS(SELECT 1 FROM channel_members m JOIN users u ON u.id=m.user_id WHERE m.channel_id=c.id AND u.subject='local:dana')")) < 1; k++) {
+            ui_clock_advance(a, 100); ui_sync(a);
+        }
+        CHECK(dm == 1);
+        /* Put away: gone, and for good. */
+        CHECK(ui_click_id(a, "checklist.dismiss") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(a, "checklist", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, !ui_tree_has(a, "checklist", NULL, 0));
+    }
+    if (a) CHECK(ui_check(a, "admin", "getting_started_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* members_app:
  * - The admin console's Members tab lists everyone: name, email, role, status and last seen; each column sorts; the find box filters by name or email. (Desktop)
  * - Members select by click, Ctrl, Shift and select-all, and change role, deactivate or reactivate together, each by its own rules; the tab says how many changed and why any did not. (Desktop)
@@ -799,5 +869,6 @@ int run_admin_tests(void) {
     FLOW(console_app);
     FLOW(usage_heavy_app);
     FLOW(members_app);
+    FLOW(getting_started_app);
     return failures;
 }

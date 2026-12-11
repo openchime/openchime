@@ -300,6 +300,7 @@ enum {
     OCA_EV_SEARCH_EXCLUDED, /* a SEARCH_EXCLUDED frame: what I leave out of search, in `ids`/`n_ids` */
     OCA_EV_BLOCKS,          /* a BLOCKS frame: whom I block (`ids`/`n_ids`), my DM privacy in `status` */
     OCA_EV_FILE_FOLDERS,    /* a FILE_FOLDERS frame: all my folders, in `folders`/`n_folders` (REQ-143) */
+    OCA_EV_INVITEE_JOINED,  /* INVITEE_JOINED: user_id, someone this person's invitation brought in */
     OCA_EV_FILE_ACCESS,     /* FILE_ACCESS_INFO: message_id the file, channel_id where it was posted, op its kind, body its name, fa_members */
     OCA_EV_BLOCK_LIST,      /* a BLOCK_LIST: per block, blocker, blocked and since, three to an entry in `ids` */
     OCA_EV_THREAD_SUMMARY,  /* one aggregated thread (REQ-062): a list entry AND the push */

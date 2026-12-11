@@ -486,9 +486,31 @@ static int invite_for_email(sqlite3 *db, const char *email, uint8_t *role) {
     return found;
 }
 
-/* Every open invite for the address is spent at once: the person has joined. */
-static void consume_email_invite(sqlite3 *db, const char *email) {
+/* `uid` joined by `by`'s invitation: kept, so the inviter is told (writer_job). */
+static void mark_invited(sqlite3 *db, uint64_t uid, uint64_t by) {
+    if (!uid || !by || by == UINT64_MAX) return;
     sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE users SET invited_by=?2 WHERE id=?1 AND invited_by IS NULL;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)by);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
+/* Every open invite for the address is spent at once: the person has joined,
+ * by the invitation of whoever made the newest of them, if anyone did. */
+static void consume_email_invite(sqlite3 *db, const char *email, uint64_t uid) {
+    sqlite3_stmt *st = NULL;
+    uint64_t by = 0;
+    if (sqlite3_prepare_v2(db, "SELECT COALESCE(created_by,0) FROM invites WHERE email = lower(?1) AND consumed_at_ms IS NULL "
+                               "ORDER BY expires_at_ms DESC LIMIT 1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, email, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW) by = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    mark_invited(db, uid, by);
+    st = NULL;
     sqlite3_prepare_v2(db,
         "UPDATE invites SET consumed_at_ms=?2 WHERE email = lower(?1) AND consumed_at_ms IS NULL;",
         -1, &st, NULL);
@@ -643,7 +665,7 @@ static ocd_dbres *oidc_admit(ocd_dbwriter *w, const ocd_job *j, ocd_dbres *r, co
         ocd_dbw_audit_actor(db, OCD_AUDIT_SECURITY, "auth.subject_linked", uid, uid, NULL, 1, detail);
     }
     if (uid && invited) {
-        consume_email_invite(db, claims->email);
+        consume_email_invite(db, claims->email, uid);
         if (invited_role != OCW_ROLE_MEMBER) set_role(db, uid, invited_role);
     }
     if (uid && verdict == OCD_JOIN_OWNER && !ocd_dbw_user_disabled(db, uid) &&
@@ -1789,6 +1811,7 @@ static ocd_dbres *process_redeem_job(ocd_dbwriter *w, const ocd_job *j) {
      * signed in, with an ID token like a sign-in's. Two distinct actions
      * (REQ-251), not one "invite consumed": a bootstrap has no inviting actor
      * to name (mint_invite's created_by is NULL), an ordinary invite always does. */
+    mark_invited(db, uid, created_by);
     if (created_by) ocd_dbw_audit_actor(db, OCD_AUDIT_ACCOUNT, "invite.redeem", uid, 0, NULL, 1, "via=browser");
     else            ocd_dbw_audit_log(db, OCD_AUDIT_ACCOUNT, "user.bootstrap", 0, NULL, uid, user, 1, "via=browser");
     return web_finish(w, j, r, uid);

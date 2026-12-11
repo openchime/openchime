@@ -10891,6 +10891,13 @@ static void test_admin_vertical(void) {
         CHECK(je[0].user_id == unh && je[0].role == OCW_ROLE_MEMBER && !je[0].disabled &&
               je[0].display_name.len == 7 && memcmp(je[0].display_name.ptr, "newhire", 7) == 0);
     }
+    /* ...and, having made the invitation, is told the person it brought has
+     * joined (INVITEE_JOINED), after their roster row. */
+    {
+        CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_INVITEE_JOINED);
+        ocw_invitee_joined ij;
+        CHECK(ocw_decode_invitee_joined(&p, &ij) == OCW_OK && ij.user_id == unh);
+    }
 
     /* Owner promotes the new hire to admin: owner acks, the hire is pushed the
      * new role on their live connection. */
@@ -10941,16 +10948,18 @@ static void test_admin_vertical(void) {
         CHECK(ocw_encode_invite_user(&w, OCW_PROTOCOL_VERSION, &ia) == OCW_OK);
         CHECK(send_frame(&owner, buf, w.len) == 0);
         /* The owner, connected all along, is told of each newcomer as they are
-         * made (a USER_LIST of one each); then the refusal. */
-        int rosters = 0, refused = 0;
-        for (int i = 0; i < 4 && !refused; i++) {
+         * made (a USER_LIST of one each), and, having made the invitation, that
+         * each joined (INVITEE_JOINED); then the refusal. */
+        int rosters = 0, joined = 0, refused = 0;
+        for (int i = 0; i < 6 && !refused; i++) {
             CHECK(read_frame(&owner, &hdr, &p) == 0);
             if (hdr.msg_type == OCW_MSG_USER_LIST) { rosters++; continue; }
+            if (hdr.msg_type == OCW_MSG_INVITEE_JOINED) { joined++; continue; }
             CHECK(hdr.msg_type == OCW_MSG_ERROR);
             ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN && !er.fatal);
             refused = 1;
         }
-        CHECK(rosters == 2 && refused);
+        CHECK(rosters == 2 && joined == 2 && refused);
 
         /* Accounts made from one address are limited to ten an hour (AUTH.md
          * §2): on an invite anyone may use, the sign-ups from here stop at the
@@ -10973,9 +10982,10 @@ static void test_admin_vertical(void) {
             if (!stopped) printf("    sign-up %d refused: %s\n", i, why);
         }
         CHECK(stopped && made >= 1 && made <= 10);
-        for (int i = 0; i < 12; i++) {   /* the owner heard of each; nothing else waits */
+        for (int i = 0; i < 12; i++) {   /* the owner heard of each, and that they joined; nothing else waits */
             if (made-- <= 0) break;
             CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_USER_LIST);
+            CHECK(read_frame(&owner, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_INVITEE_JOINED);
         }
     }
 

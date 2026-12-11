@@ -3077,6 +3077,12 @@ static void test_attachment_frames(void) {
 /* The files list and its paging cursor (REQ-143): the request carries where the
  * caller left off, the terminator says whether more remain. */
 static void test_file_frames(void) {
+    {   /* Someone your invitation brought in has joined (protocol 93). */
+        ocw_invitee_joined in = { 1234 };
+        ROUNDTRIP(ocw_encode_invitee_joined(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_INVITEE_JOINED, h, p);
+        ocw_invitee_joined out;
+        CHECK(ocw_decode_invitee_joined(&p, &out) == OCW_OK && out.user_id == 1234);
+    }
     CHECK(OCW_PROTOCOL_VERSION >= 85);   /* LIST_FILES' uploader_id since 85 */
     {   /* A channel's feeds (REQ-403). */
         ocw_list_channel_feeds in = { 7 };

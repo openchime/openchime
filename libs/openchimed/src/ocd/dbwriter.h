@@ -1995,6 +1995,9 @@ typedef struct ocd_dbres {
      * one member's row, which the loop sends everyone connected as a USER_LIST
      * of one, so every roster gains them without asking (PROTOCOL.md §5.8). */
     uint8_t         joined;
+    /* With `joined`: who invited them (users.invited_by), 0 for nobody; that
+     * member's connections are told INVITEE_JOINED. */
+    uint64_t        joined_inviter;
 
     /* Reactions (REQ-070/071). REACTION_OK: emoji + op + aggregate count for the
      * fan-out (message_id/channel_id/user_id above, members for the recipients).

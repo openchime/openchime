@@ -2029,6 +2029,26 @@ terminal client's are separate: the terminal client has its own **Colour**
 action in its channel menu and draws the mark as the 256-colour cell nearest
 each colour. Nothing is written before the account's settings have arrived.
 
+### Getting started
+
+A new workspace and a new channel say what to set up next, from what the
+client already knows (`libs/ocapp/src/oca/onboarding.c`,
+`libs/ocgui/src/ocg/checklist.c`):
+
+- **The workspace checklist.** An owner or an admin sees "Set up your
+  workspace" at the foot of the sidebar, with five steps that tick
+  themselves -- create a channel, invite someone (someone else is here), post a
+  message, set your profile picture, turn on notifications on this device --
+  and how many are done ("3 of 5"). A step once ticked stays ticked; × puts the
+  checklist away for good; it goes when all five are done. Both are kept in the
+  workspace's client setting `ws_checklist`, so every device agrees.
+- **A new channel's cards.** A channel with no messages yet shows, under "No
+  messages yet", cards for Add people, Add a description and Add a bookmark,
+  each opening the action it names; they go with its first message.
+- **Saying hello.** When someone this person invited joins (`INVITEE_JOINED`,
+  [PROTOCOL.md](./PROTOCOL.md)), a notice says "Dana Lee joined. Say hello?",
+  and its Message opens a DM with them.
+
 ### Split view
 
 A second conversation can sit beside the one open now: "Open in split" on a

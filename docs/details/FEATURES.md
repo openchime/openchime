@@ -4952,6 +4952,9 @@ Each behaviour is marked with where it applies:
 - The admin console's Members tab lists everyone: name, email, role, status and last seen; each column sorts; the find box filters by name or email. *(Desktop)* — `admin/members_app`
 - Members select by click, Ctrl, Shift and select-all, and change role, deactivate or reactivate together, each by its own rules; the tab says how many changed and why any did not. *(Desktop)* — `admin/members_app`
 - The admin console's tabs wrap onto a second row when they do not fit, each keeping its label, so every tab can be reached. *(Desktop)* — `admin/members_app`
+- An owner or admin sees "Set up your workspace" at the foot of the sidebar, its steps ticking themselves, with how many are done; it can be put away for good. *(Desktop)* — `admin/getting_started_app`
+- A channel with no messages yet offers Add people, Add a description and Add a bookmark. *(Desktop)* — `admin/getting_started_app`
+- When someone you invited joins, "<name> joined. Say hello?" offers Message, which opens a DM with them. *(Desktop)* — `admin/getting_started_app`
 - Storage usage and Audit log open as panes over Home; Groups and Custom emoji by command. *(Desktop)* — not asserted: The workspace menu offers them (menu.60, 61, 87: the shell suite's exploration); the tabs are asserted in admin/console_app.
 - The Usage tab shows the heavy work's memory, what of it is in use, and what waits for it by kind. *(Desktop)* — `admin/usage_heavy_app`
 - OPENCHIME_HEAVY_MEMORY_MB sets the memory read-aloud, voice input, exports, call recordings and summaries may hold at once; 60% of the machine's by default, never under 256. *(Operator)* — `admin/usage_heavy_app`

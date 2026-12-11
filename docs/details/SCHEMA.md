@@ -3105,3 +3105,17 @@ item (`last_item_id`, the point the next fetch posts from), `last_ok_ms`, and
 `failures` in a row, ten of which set `paused`. *Read* by `LIST_CHANNEL_FEEDS`
 and by the take, which passes over paused feeds and those in archived
 channels. *Deleted* by `SET_CHANNEL_FEED` and with the channel.
+
+## 3dg. Migration 0121 — who invited a person
+
+```sql
+ALTER TABLE users ADD COLUMN invited_by INTEGER;
+```
+
+The member whose invitation made this account: by the sign-up page
+([AUTH.md](./AUTH.md) §8.10), or by an invitation bound to the person's address
+at their first sign-in (§8.4) -- the newest such invitation's maker. `NULL`
+for every other way in -- the first-run setup token, a join rule, SCIM, the
+demo -- and for every account made before this. *Written* once, as the account
+is made; *read* as it is announced, so the inviter is sent `INVITEE_JOINED`
+([PROTOCOL.md](./PROTOCOL.md)).

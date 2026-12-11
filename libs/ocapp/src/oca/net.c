@@ -2275,6 +2275,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             oca_ev *e = oca_ev_new(OCA_EV_SEARCH_EXCLUDED);
             if (e) { e->ids = ids; e->n_ids = n; oca_queue_push(to_ui, e); }
             else free(ids);
+        } else if (hdr.msg_type == OCW_MSG_INVITEE_JOINED) {
+            ocw_invitee_joined ij;
+            if (ocw_decode_invitee_joined(&p, &ij) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_INVITEE_JOINED);
+            if (e) { e->user_id = ij.user_id; oca_queue_push(to_ui, e); }
         } else if (hdr.msg_type == OCW_MSG_FILE_ACCESS_INFO) {
             ocw_file_access_info fi;
             if (ocw_decode_file_access_info(&p, &fi) != OCW_OK) return -1;

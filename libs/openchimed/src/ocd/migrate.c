@@ -2474,6 +2474,13 @@ static const char MIGRATION_0120[] =
     ");"
     "CREATE INDEX channel_feeds_due ON channel_feeds(paused, last_polled_ms);";
 
+static const char MIGRATION_0121[] =
+    /* Who invited a person (OC onboarding): the member whose invitation made
+     * their account, by the sign-up page or by an address-bound invitation at
+     * a first sign-in; NULL for every other way in, and for every account
+     * before this. The inviter is told when the person joins. */
+    "ALTER TABLE users ADD COLUMN invited_by INTEGER;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2595,6 +2602,7 @@ const ocd_migration ocd_migrations[] = {
     { 118, MIGRATION_0118 },
     { 119, MIGRATION_0119 },
     { 120, MIGRATION_0120 },
+    { 121, MIGRATION_0121 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

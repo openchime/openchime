@@ -1472,6 +1472,17 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
      * Before the answer, so the newcomer's own first connection, not signed in
      * yet, is not sent a row its own roster request brings anyway. */
     if (r->joined) ocd_nl_send_to_all_authed(ep, conns, ocd_nl_enc, ocd_nl_encode_user_list(r));
+    /* ...and whoever invited them is told so, on each of their connections. */
+    if (r->joined && r->joined_inviter && r->n_ulist) {
+        ocw_wbuf jw;
+        ocw_wbuf_init(&jw, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        ocw_invitee_joined ij = { r->ulist[0].user_id };
+        if (ocw_encode_invitee_joined(&jw, OCW_PROTOCOL_VERSION, &ij) == OCW_OK)
+            for (conn *t = ocd_nl_user_head(r->joined_inviter), *next; t; t = next) {
+                next = t->u_next;
+                ocd_nl_send_bytes(ep, conns, t->fd, ocd_nl_enc, jw.len);
+            }
+    }
     switch (r->type) {
     case OCD_RES_AUTH_OK:
         ocd_nl_result_auth_ok(ep, conns, dbw, r);

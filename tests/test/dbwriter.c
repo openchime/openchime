@@ -9973,6 +9973,12 @@ static void test_invite_by_address(void) {
                                  "AND consumed_at_ms IS NOT NULL;", -1, &st, NULL) == SQLITE_OK);
     CHECK(st && sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
     sqlite3_finalize(st);
+    /* ...and is kept as the owner's invitee, so the owner is told they joined. */
+    st = NULL;
+    CHECK(sqlite3_prepare_v2(db, "SELECT COALESCE(invited_by,0) FROM users WHERE id=?1;", -1, &st, NULL) == SQLITE_OK);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)kai);
+    CHECK(st && sqlite3_step(st) == SQLITE_ROW && (uint64_t)sqlite3_column_int64(st, 0) == owner);
+    sqlite3_finalize(st);
     sqlite3_close(db);
     ocd_dbwriter_stop(w);
     cleanup_db(path);

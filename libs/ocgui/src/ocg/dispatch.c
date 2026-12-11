@@ -62,6 +62,11 @@ typedef struct { uint64_t cid, root; char to[256]; char body[OCG_DRAFT_TEXT_MAX 
 static undo_draft g_undo_draft;
 
 static oca_summary_notice g_sum_toasts[8];
+/* The "say hello" toast (ocg_dispatch_invitee_tick): which model, the count it
+ * has seen, and whom its Message opens a DM with. */
+static const oca_model *g_hello_m;
+static uint32_t g_hello_seen;
+static uint64_t g_hello_user;
 
 int  ocg_dispatch_modal_entering;
 
@@ -1642,6 +1647,9 @@ void ocg_dispatch_main_toast_action_run(int action) {
     } else if (action == OCG_FBA_UNDO_DELETE && ocg_messagemenu_undo_delete()->mid && ocg_ui_client()) {
         oca_client_restore_message(ocg_ui_client(), ocg_messagemenu_undo_delete()->cid, ocg_messagemenu_undo_delete()->mid);
         ocg_messagemenu_undo_delete()->cid = ocg_messagemenu_undo_delete()->mid = 0;
+    } else if (action == OCG_FBA_SAY_HELLO && g_hello_user && ocg_ui_client()) {
+        oca_client_open_dm(ocg_ui_client(), g_hello_user, 0);   /* the DM, opened as from a profile */
+        g_hello_user = 0;
     } else if (action == OCG_FBA_DEVICE || action == OCG_FBA_DEVICE + 1) {
         ocg_calls_device_notice_act(ocg_bars_main(), action - OCG_FBA_DEVICE);   /* */
     } else if (action >= OCG_FBA_SUMMARY && action < OCG_FBA_SUMMARY + 8 && ocg_ui_client()) {
@@ -1663,6 +1671,19 @@ void ocg_dispatch_main_toast_action_run(int action) {
  * workspaces neither repeats one nor loses one. */
 #define KEYRING_TOLD_MAX 16
 static struct { const oca_model *m; uint32_t seen; } g_keyring_told[KEYRING_TOLD_MAX];
+
+
+void ocg_dispatch_invitee_tick(const oca_model *m) {
+    if (!m) return;
+    if (m != g_hello_m) { g_hello_m = m; g_hello_seen = m->invitee_joined_seq; return; }   /* a workspace's old news is not new */
+    if (m->invitee_joined_seq == g_hello_seen) return;
+    g_hello_seen = m->invitee_joined_seq;
+    g_hello_user = m->invitee_joined_user;
+    const char *who = oca_model_user_name((oca_model *)m, g_hello_user);
+    char t[160];
+    snprintf(t, sizeof t, "%s joined. Say hello?", who && who[0] ? who : "Someone you invited");
+    ocg_feedback_action(t, "Message", OCG_FBA_SAY_HELLO);
+}
 
 void ocg_dispatch_keyring_tick(const oca_model *m) {
     if (!m) return;

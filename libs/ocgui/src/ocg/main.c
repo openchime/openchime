@@ -19,6 +19,7 @@
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
 #include "ocg/split.h"
+#include "ocg/checklist.h"
 #include "ocg/tour.h"
 #include "ocg/tidy.h"
 #include "ocg/versions.h"
@@ -119,6 +120,9 @@ static void bar_hover(ocg_window *w, int mx, int my);
 static void bar_click(ocg_window *w, int mx, int my);
 static void main_app_quit(ocg_window *hwnd);
 static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg);
+/* A new channel's cards (draw_transcript): Add people, Add a description, Add a
+ * bookmark; empty where not drawn this frame. */
+static ocg_rectf g_empty_cards[3];
 static void on_rclick(ocg_window *hwnd, int x, int y);
 
 /* A key the handlers claimed, so the text SDL sends for the same press is
@@ -1549,6 +1553,16 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         ocg_members_open(hwnd, ocg_ui_sel(), 1);
         return 1;
     }
+    /* A new channel's cards, each the action it names. */
+    if (ocg_ui_sel() && ocg_ui_main_is_conversation()) {
+        const oca_model *em = ocg_ui_model();
+        const oca_channel *ec = em ? oca_model_channel((oca_model *)em, ocg_ui_sel()) : NULL;
+        if (ec && ec->n_msgs == 0) {
+            if (ocg_draw_in_rect(g_empty_cards[0], x, y)) { ocg_members_open(hwnd, ocg_ui_sel(), 1); return 1; }
+            if (ocg_draw_in_rect(g_empty_cards[1], x, y)) { ocg_about_act(hwnd, ec, OCG_ABOUT_ACT_DESC); return 1; }
+            if (ocg_draw_in_rect(g_empty_cards[2], x, y)) { ocg_dispatch_bookmark_edit(hwnd, -1); return 1; }
+        }
+    }
     /* The member chip toggles the roster pane. */
     if (ocg_draw_in_rect(ocg_header_memchip(), x, y)) {
         ocg_ui_show_members_set(!ocg_ui_show_members());
@@ -1897,6 +1911,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         }
     }
     if (ocg_draw_in_rect(ocg_sidebar_sb_unread_chip(), x, y)) { ocg_ui_command(hwnd, 85); return 1; }
+    if (ocg_checklist_click((float)x, (float)y)) return 1;   /* the setup checklist put away */
     /* Sidebar channel rows. */
     if (x >= OCG_RAIL_W && x <= OCG_RAIL_W + OCG_SIDEBAR_W) {
         for (int i = 0; i < ocg_shortcuts_n_rows(); i++)
@@ -2643,6 +2658,7 @@ static int on_tick(ocg_window *hwnd) {
             ocg_voice_listen_tick(hwnd, m);            /* talking mode (ARCH-111) */
             ocg_composer_dict_tick(hwnd, m);              /* voice input (REQ-296) */
             ocg_dispatch_keyring_tick(m);                 /* a sign-in the keyring did not keep */
+            ocg_dispatch_invitee_tick(m);                 /* someone I invited joined: say hello */
             ocg_voice_preview_tick(m);                 /* a voice being chosen (REQ-292) */
             /* Transfers queue in the core, so a thumbnail waiting behind a video
              * download is late, not lost: the clock only runs while nothing
@@ -5722,6 +5738,7 @@ static void main_app_quit(ocg_window *hwnd) {
 }
 
 static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
+    for (int k = 0; k < 3; k++) g_empty_cards[k] = ocg_draw_rf(0, 0, 0, 0);
     /* Offline, what was loaded stays readable under the banner, which says why
      * and when it will try again; only a conversation with nothing loaded has an
      * empty state. Sending waits in the composer (ocg_composer_send). */
@@ -5754,8 +5771,34 @@ static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     }
     if (c->n_msgs == 0) {
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
-        ocg_draw_text(rt, "No messages yet: say hello.", ocg_draw_ui(), reg, OCG_COL_MUTED);
+        if (c->kind != OCW_CHANNEL_KIND || c->call_id) {
+            ocg_draw_text(rt, "No messages yet: say hello.", ocg_draw_ui(), reg, OCG_COL_MUTED);
+            ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            return;
+        }
+        /* A new channel: what to set up first, each card the action it names
+         * (CLIENT.md, "Getting started"); gone with its first message. */
+        float cy = (reg.top + reg.bottom) / 2 - 70;
+        ocg_draw_text(rt, "No messages yet: say hello, or set it up first.", ocg_draw_ui(),
+                      ocg_draw_rf(reg.left, cy, reg.right, cy + 24), OCG_COL_MUTED);
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        static const char *const CARD[3] = { "Add people", "Add a description", "Add a bookmark" };
+        static const char *const CID[3] = { "empty.add_people", "empty.description", "empty.bookmark" };
+        float gap = 12, cw = ((reg.right - reg.left) - 48 - 2 * gap) / 3;
+        if (cw > 170) cw = 170;
+        float total = 3 * cw + 2 * gap;
+        float x0 = (reg.left + reg.right) / 2 - total / 2;
+        for (int k = 0; k < 3; k++) {
+            ocg_rectf b = ocg_draw_rf(x0 + k * (cw + gap), cy + 40, x0 + k * (cw + gap) + cw, cy + 100);
+            int hot = ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+            ocg_draw_fill_round(rt, b, OCG_R_CONTROL, hot ? OCG_COL_HOVER : OCG_COL_INPUT);
+            ocg_draw_stroke_round(rt, b, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_ui()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, CARD[k], ocg_draw_ui(), ocg_draw_rf(b.left + 6, b.top + 20, b.right - 6, b.bottom), OCG_COL_TEXT);
+            ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            ocg_draw_control(CID[k], CARD[k], b);
+            g_empty_cards[k] = b;
+        }
         return;
     }
 
