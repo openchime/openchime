@@ -193,7 +193,7 @@ static void preauth_seeds(void) {
  * message the copy of the database is given is SESSION_FIRST_MSG, which the
  * reply, the reaction, the edit and the delete name. */
 #define SESSION_FIRST_MSG 1u
-#define SESSION_CHANNEL   1u   /* the default channel, SESSION_CHANNEL in libs/openchimed/src/ocd/dbwriter.h */
+#define SESSION_CHANNEL   1u   /* the default channel, OCD_DEFAULT_CHANNEL in libs/openchimed/src/ocd/dbwriter.h */
 static uint8_t g_sess[1u << 16];
 static size_t g_sess_len, g_sess_runs;
 static void sess_begin(uint8_t control) { g_sess[0] = control; g_sess_len = 1; g_sess_runs = 0; }
