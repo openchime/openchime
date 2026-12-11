@@ -1719,6 +1719,11 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
     }
     free(spv);
     best->cutkind = cutkind;
+    memset(&best->edit_r, 0, sizeof best->edit_r);
+    if (edit_len) {   /* the word alone, past the two spaces */
+        st_rect er[2];
+        if (st_hit_range(lay, edit_at + 2, edit_len - 2, er, 2) >= 1) best->edit_r = er[0];
+    }
     if (more_len) {
         /* The words alone, past the newline or the ellipsis before them. */
         size_t skip = cutkind == 2 ? 1 : 6;   /* 1 and 3: past "  …" */
@@ -2350,6 +2355,15 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                                                 tx + body->more_r.x + body->more_r.w, bby + my + body->more_r.h);
                 g_morehits[g_n_morehits].mid = msg->message_id;
                 g_morehits[g_n_morehits].kind = body->cutkind;
+                g_n_morehits++;
+            }
+            /* Its "(edited)", which opens the versions (REQ-051). */
+            if (msg->edited && !msg->deleted && g_n_morehits < OCG_MORE_HITS && body->edit_r.w > 0) {
+                float ey = mtab_down(body, body->edit_r.y);
+                g_morehits[g_n_morehits].r = ocg_draw_rf(tx + body->edit_r.x, bby + ey,
+                                                tx + body->edit_r.x + body->edit_r.w, bby + ey + body->edit_r.h);
+                g_morehits[g_n_morehits].mid = msg->message_id;
+                g_morehits[g_n_morehits].kind = OCG_MORE_EDITED;
                 g_n_morehits++;
             }
         }

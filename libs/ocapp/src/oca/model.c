@@ -511,6 +511,7 @@ int oca_model_receipts_on(const oca_model *m) {
 }
 
 void oca_model_free(oca_model *m) {
+    oca_versions_free(m->versions); m->versions = NULL;
     free(m->rn_body); m->rn_body = NULL; m->rn_ready = 0;
     free(m->my_conns); m->my_conns = NULL; m->n_my_conns = 0;
     free(m->all_conns); m->all_conns = NULL; m->n_all_conns = 0;
@@ -2608,6 +2609,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         }
         break;
     }
+    case OCA_EV_MESSAGE_VERSIONS:
+        oca_versions_free(m->versions);
+        m->versions = e->versions;
+        e->versions = NULL;
+        m->versions_seq++;
+        break;
     case OCA_EV_CHANNEL_DESCRIPTION: {
         /* Both the answer to a fetch and the announcement of a change arrive as
          * this one frame, so one arm serves the About on open and live. */

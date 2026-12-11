@@ -658,7 +658,7 @@ typedef struct { ocd_dbwriter *dbw; uint64_t conn_id; char url[OCD_OAUTH_URI_MAX
  * link previews, the forwards, the actions and the polls for them -- a
  * BROADCAST carries none of those, so a replay without them loses each on
  * reload -- then BACKFILL_DONE. */
-enum { BF_MSG, BF_META, BF_PIN, BF_SAVED, BF_COLLAPSED, BF_REACT, BF_UNFURL, BF_FWD, BF_ACT, BF_POLL, BF_TODO, BF_DONE, BF_END };
+enum { BF_MSG, BF_META, BF_EDITED, BF_PIN, BF_SAVED, BF_COLLAPSED, BF_REACT, BF_UNFURL, BF_FWD, BF_ACT, BF_POLL, BF_TODO, BF_DONE, BF_END };
 
 /* Every startup failure says what failed and why, on stderr (ARCH-53), before
  * returning. A daemon that cannot serve used to be indistinguishable from one
@@ -896,6 +896,8 @@ int ocd_nl_frame_list_thread(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, c
 int ocd_nl_frame_list_threads(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_users(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_list_webhooks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_message_versions(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_message_versions(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 int ocd_nl_frame_logout(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_mark_all_read(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_mark_thread_read(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

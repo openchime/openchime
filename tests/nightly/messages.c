@@ -1766,6 +1766,42 @@ static void cu_check(ui_client *c, const cu_ids *m, int pass) {
  * - A file-only message previews as "🎥 Video message (m:ss)" or "📎 <filename>". (All clients)
  * - Durations show as m:ss, or h:mm:ss over an hour. (All clients)
  */
+/* edit_history_app:
+ * - An edited message's "(edited)" opens its earlier versions, newest first, each with when it was replaced. (Desktop)
+ * - Each earlier version shows the words the next edit took out and put in. (Desktop)
+ * - Earlier versions are not searched, and are kept only while the message is. (All clients)
+ */
+static void test_edit_history_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(chan_post(&r.alice, 1, "Lunch is at noon on Friday") == 0);
+    uint64_t mid = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE channel_id=1");
+    CHECK(edit_msg(&r.alice, 1, mid, "Lunch is at one on Friday") == 0);
+    CHECK(edit_msg(&r.alice, 1, mid, "Lunch is at one on Thursday") == 0);
+    ui_client *c = app_as(&r, "bob");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64], nm[600];
+        CHECK(open_conv(c, 1) == 0);
+        snprintf(id, sizeof id, "message.%llu.versions", (unsigned long long)mid);
+        for (int k = 0; k < 20 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Edited"));   /* its "(edited)", after a reload too */
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Earlier versions", 20) && shows_soon(c, "Now", 20));
+        /* Newest first: the Friday one replaced last, then the first words. */
+        CHECK_SCREEN(c, ui_tree_has(c, "versions.0", nm, sizeof nm) && strstr(nm, "Replaced") && strstr(nm, "at one on Friday"));
+        CHECK_SCREEN(c, ui_tree_has(c, "versions.1", nm, sizeof nm) && strstr(nm, "at noon on Friday"));
+        CHECK_SCREEN(c, !ui_tree_has(c, "versions.2", NULL, 0));
+        CHECK_SCREEN(c, ui_shows(c, "noon") && ui_shows(c, "Thursday"));
+        CHECK(ui_check(c, "messages", "edit_history", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.done") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_shows(c, "Earlier versions"));
+    }
+    if (c) CHECK(ui_check(c, "messages", "edit_history_app_end", &UI_DEFAULT) == 0);
+    room_close(&r);
+}
+
 static void test_catch_up(void) {
     stub_summary *st = stub_summary_start();
     CHECK(st != NULL);
@@ -1952,5 +1988,6 @@ int run_messages_tests(void) {
     FLOW(display_app);
     FLOW(error_words_app);
     FLOW(catch_up);
+    FLOW(edit_history_app);
     return failures;
 }

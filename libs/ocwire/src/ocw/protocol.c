@@ -4996,6 +4996,45 @@ ocw_result ocw_decode_channel_visited(ocw_rbuf *p, ocw_channel_ref *m) {
     return r_done(p);
 }
 
+ocw_result ocw_encode_get_message_versions(ocw_wbuf *w, uint16_t version, const ocw_get_message_versions *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_GET_MESSAGE_VERSIONS);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->message_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_get_message_versions(ocw_rbuf *p, ocw_get_message_versions *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->message_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_message_versions(ocw_wbuf *w, uint16_t version, const ocw_message_versions *m) {
+    if (m->count > OCW_MAX_MESSAGE_VERSIONS) return OCW_E_OVERFLOW;
+    size_t off = frame_begin(w, version, OCW_MSG_MESSAGE_VERSIONS);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->message_id);
+    ocw_w_u16(w, m->count);
+    for (uint16_t i = 0; i < m->count; i++) {
+        ocw_w_u64(w, m->versions[i].replaced_at);
+        ocw_w_str(w, m->versions[i].body);
+    }
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw_message_version *out, uint16_t cap) {
+    m->channel_id = ocw_r_u64(p);
+    m->message_id = ocw_r_u64(p);
+    m->count = ocw_r_u16(p);
+    if (m->count > OCW_MAX_MESSAGE_VERSIONS || m->count > cap) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < m->count && !p->underflow; i++) {
+        out[i].replaced_at = ocw_r_u64(p);
+        out[i].body = ocw_r_str(p);
+    }
+    m->versions = out;
+    return r_done(p);
+}
+
 ocw_result ocw_decode_invite_to_channel(ocw_rbuf *p, ocw_channel_member_op *m) {
     m->channel_id = ocw_r_u64(p);
     m->user_id = ocw_r_u64(p);

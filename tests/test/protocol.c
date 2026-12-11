@@ -1759,6 +1759,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 62);
     CHECK(OCW_PROTOCOL_VERSION >= 63);
     CHECK(OCW_PROTOCOL_VERSION >= 64);
+    CHECK(OCW_PROTOCOL_VERSION >= 65);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3781,6 +3782,30 @@ static void test_block_frames(void) {
 }
 
 /* A workspace's own profile fields, and the values PROFILE_INFO carries. */
+/* An edited message's earlier versions (REQ-051), both ways; more than the
+ * most is refused. */
+static void test_message_version_frames(void) {
+    {
+        ocw_get_message_versions in = { 7, 42 }, out = { 0, 0 };
+        ROUNDTRIP(ocw_encode_get_message_versions(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_GET_MESSAGE_VERSIONS, h, p);
+        CHECK(ocw_decode_get_message_versions(&p, &out) == OCW_OK && out.channel_id == 7 && out.message_id == 42);
+    }
+    {
+        ocw_message_version v[2] = { { 3000, ocw_slice_str("at two") }, { 2000, ocw_slice_str("at one") } };
+        ocw_message_versions in = { 7, 42, 2, v };
+        ROUNDTRIP(ocw_encode_message_versions(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MESSAGE_VERSIONS, h, p);
+        ocw_message_version ov[OCW_MAX_MESSAGE_VERSIONS];
+        ocw_message_versions out;
+        CHECK(ocw_decode_message_versions(&p, &out, ov, OCW_MAX_MESSAGE_VERSIONS) == OCW_OK);
+        CHECK(out.count == 2 && out.message_id == 42 && ov[0].replaced_at == 3000 && slice_eq_str(ov[1].body, "at one"));
+    }
+    {
+        ocw_message_versions too = { 7, 42, OCW_MAX_MESSAGE_VERSIONS + 1, NULL };
+        ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
+        CHECK(ocw_encode_message_versions(&w, OCW_PROTOCOL_VERSION, &too) == OCW_E_OVERFLOW);
+    }
+}
+
 static void test_profile_field_frames(void) {
     {
         ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage"), ocw_slice_str("Work") };
@@ -4092,6 +4117,7 @@ int run_protocol_tests(void) {
     test_call_frames();
     test_block_frames();
     test_profile_field_frames();
+    test_message_version_frames();
     test_out_of_office_frames();
     test_channel_manager_frames();
     test_emoji_rename_frames();

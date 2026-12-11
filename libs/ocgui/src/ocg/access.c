@@ -405,8 +405,9 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* A cut message's "Show more" or "Show message" (CLIENT.md "Long messages"). */
     for (int i = 0; i < ocg_msgtext_n_morehits() && n < OCG_ACC_MAX; i++) {
         char aid[OCG_ACC_AID_MAX];
-        snprintf(aid, sizeof aid, "message.%llu.expand", (unsigned long long)ocg_msgtext_morehits()[i].mid);
-        acc_push(items, &n, OCG_ACC_BUTTON, aid, ocg_msgtext_morehits()[i].kind == 2 ? "Show more" : "Show message",
+        int ed = ocg_msgtext_morehits()[i].kind == OCG_MORE_EDITED;
+        snprintf(aid, sizeof aid, ed ? "message.%llu.versions" : "message.%llu.expand", (unsigned long long)ocg_msgtext_morehits()[i].mid);
+        acc_push(items, &n, OCG_ACC_BUTTON, aid, ed ? "Edited: earlier versions" : ocg_msgtext_morehits()[i].kind == 2 ? "Show more" : "Show message",
                  ocg_msgtext_morehits()[i].r, OCG_ATOK(OCG_AT_MORE, (uint64_t)i));
     }
     /* The thread pane's Jump to date, while that pane is up. */

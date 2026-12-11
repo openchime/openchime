@@ -2756,3 +2756,22 @@ or a move renumbers the rest. *Written* by `SET_BOOKMARK`, `REMOVE_BOOKMARK` and
 channel, an admin or an owner. *Read* by `LIST_BOOKMARKS` and sent whole after
 every change. Kept by channel alone, with no `message_id`, so purging a channel
 removes its bookmarks with everything else it holds.
+
+## 3cn. Migration 0101 — an edited message's earlier versions (REQ-051)
+
+```sql
+CREATE TABLE message_versions (
+  id             INTEGER PRIMARY KEY,
+  message_id     INTEGER NOT NULL REFERENCES messages(id),
+  body           BLOB,
+  replaced_at_ms INTEGER NOT NULL);
+CREATE INDEX message_versions_msg ON message_versions(message_id, id);
+```
+
+*Written* by `EDIT`, in the edit's own transaction: the body it replaces, as
+stored (an encrypted DM's as its ciphertext), and when. *Read* by
+`GET_MESSAGE_VERSIONS` ([PROTOCOL.md](./PROTOCOL.md)), newest first, for
+anyone who may read the message, and never while it is deleted. Not in the
+search index, and nothing in it notifies or counts unread. A delete that keeps
+a hold (`deleted_holds`, §3aq) keeps the versions with it, so a restore brings
+them back; when the hold is purged, or a delete keeps none, they are deleted.

@@ -2061,9 +2061,20 @@ ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j) {
     uint64_t ts = dbw_now_ms();
     sqlite3_stmt *st = NULL;
     /* One transaction: the body and the action it may make (REQ-058) change
-     * together or not at all. */
+     * together or not at all, and the body replaced is kept (REQ-051). */
     sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
     ocd_dbw_hold_original(db, j->message_id, "edit", j->user_id, ts);     /* a legal hold's copy (REQ-252) */
+    sqlite3_prepare_v2(db,
+        "INSERT INTO message_versions(message_id, body, replaced_at_ms) "
+        "SELECT id, body, ?2 FROM messages WHERE id=?1;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)ts);
+    int vrc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (vrc != SQLITE_DONE) {
+        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        r->type = OCD_RES_EDIT_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
+    }
     sqlite3_prepare_v2(db,
         "UPDATE messages SET body=?, edited_at_ms=? WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_blob(st, 1, j->body, (int)j->body_len, SQLITE_STATIC);
@@ -2163,6 +2174,21 @@ ocd_dbres *ocd_dbw_process_unfurl_store(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* A deleted message's earlier versions (REQ-051) go once nothing can bring it
+ * back: its hold purged, or none kept. `message_id` 0: every such message. */
+static void versions_drop(sqlite3 *db, uint64_t message_id) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "DELETE FROM message_versions WHERE (?1 = 0 OR message_id = ?1) "
+            "AND NOT EXISTS(SELECT 1 FROM deleted_holds h WHERE h.message_id = message_versions.message_id) "
+            "AND EXISTS(SELECT 1 FROM messages m WHERE m.id = message_versions.message_id "
+            "           AND m.deleted_at_ms IS NOT NULL);", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)message_id);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 /* Holds past the window go: what a delete gave up is kept no longer than it can
  * be asked back. */
 static void holds_purge(sqlite3 *db, uint64_t now, uint64_t window) {
@@ -2173,6 +2199,7 @@ static void holds_purge(sqlite3 *db, uint64_t now, uint64_t window) {
     sqlite3_bind_int64(st, 1, (sqlite3_int64)cut); sqlite3_step(st); sqlite3_finalize(st);
     sqlite3_prepare_v2(db, "DELETE FROM deleted_holds WHERE deleted_at_ms < ?1;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)cut); sqlite3_step(st); sqlite3_finalize(st);
+    versions_drop(db, 0);
 }
 
 /* Keep what a delete is about to give up, so it can be taken back: the body,
@@ -2349,6 +2376,7 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
         r->type = OCD_RES_DELETE_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
     }
     ocd_dbw_sum_purge_msg(db, j->message_id);
+    versions_drop(db, j->message_id);   /* kept only while the hold is */
     /* Detach the attachments (REQ-052). The row is not deleted and the blob is
      * not deleted here: setting message_id NULL makes them *orphans*, which is
      * exactly the state the storage-maintenance orphan sweep already collects
@@ -2618,4 +2646,49 @@ ocd_dbres *ocd_dbw_process_client_ack(sqlite3 *db, const ocd_job *j) {
     if (j->message_id <= prev) return NULL;   /* no advance: nothing to broadcast */
 
     return ocd_dbw_read_cursor_result(db, j->conn_id, j->user_id, j->channel_id, j->message_id);
+}
+
+/* GET_MESSAGE_VERSIONS (REQ-051): what an edited message said before, newest
+ * first, to anyone who may read it -- the channel readable, the message not
+ * withheld from them -- and not while it is deleted. Read. */
+ocd_dbres *ocd_dbw_process_message_versions(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->channel_id = j->channel_id;
+    r->message_id = j->message_id;
+    uint64_t author = 0; int deleted = 0;
+    if (!ocd_dbw_message_lookup(db, j->channel_id, j->message_id, &author, &deleted) || deleted) {
+        r->type = OCD_RES_MESSAGE_VERSIONS_ERR; r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r;
+    }
+    int withheld = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
+        withheld = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    if (withheld || !ocd_dbw_channel_read_access(db, j->channel_id, j->user_id)) {
+        r->type = OCD_RES_MESSAGE_VERSIONS_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+    }
+    r->type = OCD_RES_MESSAGE_VERSIONS;
+    st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT replaced_at_ms, body FROM message_versions WHERE message_id=?1 "
+                               "ORDER BY id DESC LIMIT ?2;", -1, &st, NULL) != SQLITE_OK) return r;
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+    sqlite3_bind_int(st, 2, (int)OCW_MAX_MESSAGE_VERSIONS);
+    r->mv_rows = calloc(OCW_MAX_MESSAGE_VERSIONS, sizeof *r->mv_rows);
+    while (r->mv_rows && sqlite3_step(st) == SQLITE_ROW && r->n_mv_rows < OCW_MAX_MESSAGE_VERSIONS) {
+        struct ocd_version_row *v = &r->mv_rows[r->n_mv_rows];
+        v->replaced_at = (uint64_t)sqlite3_column_int64(st, 0);
+        const void *b = sqlite3_column_blob(st, 1);
+        v->len = (size_t)sqlite3_column_bytes(st, 1);
+        v->body = malloc(v->len + 1);
+        if (!v->body) break;
+        if (v->len) memcpy(v->body, b, v->len);
+        r->n_mv_rows++;
+    }
+    sqlite3_finalize(st);
+    return r;
 }

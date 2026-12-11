@@ -472,6 +472,14 @@ where one exists.
   configuration may limit it (`OPENCHIME_EDIT_WINDOW`: `never`, or seconds
   after sending; by default always), which the daemon enforces and clients
   are told.
+
+  **Earlier versions.** Each edit has kept the text it replaced, and anyone
+  who can read the message has been able to open them from its "edited"
+  marker: newest first, each with when it was replaced, and the words each
+  edit took out and put in. Earlier versions are part of the message, not
+  messages of their own: they are not searched, notified or counted unread,
+  and they go when the message is deleted for good
+  ([SCHEMA.md](./details/SCHEMA.md) §3cn).
 - **REQ-052.** A user has been able to delete their own message after
   sending it, within the window the workspace's configuration sets
   (`OPENCHIME_DELETE_WINDOW`, by default always); an admin's or owner's

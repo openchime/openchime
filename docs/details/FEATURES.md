@@ -1217,6 +1217,11 @@ Each behaviour is marked with where it applies:
 - Only your own messages can be edited, within the window, not polls or to-do lists or ended encrypted DMs. *(All clients)* — `messages/editing`
 - Up in an empty composer edits your newest message. *(Desktop)* — `messages/edit_delete_app`
 - Escape cancels an edit; Enter saves it. *(Desktop)* — `messages/edit_delete_app`
+- An edited message's "(edited)" opens its earlier versions, newest first, each with when it was replaced. *(Desktop)* — `messages/edit_history_app`
+- Each earlier version shows the words the next edit took out and put in. *(Desktop)* — `messages/edit_history_app`
+- An edited message stays marked edited after a reload. *(All clients)* — `messages/edit_history_app`
+- Earlier versions are kept, served only to readers, not searched, and gone once the message is deleted for good. *(Server)* — `dbwriter` `test_message_versions`
+- "Earlier versions" in a message's menu lists them. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Editing loads the message into the composer, tables as cards; deleted messages cannot be edited. *(Desktop)* — `messages/edit_delete_app`
 - An edited message shows a faint "(edited)". *(Desktop)* — `messages/edit_delete_app`
 - The status line says why editing is off, or how long the window allows. *(Terminal)* — not tested: the terminal client is not in the nightly yet

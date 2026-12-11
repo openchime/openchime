@@ -501,7 +501,9 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * moved. OCD_RES_BOOKMARKS (bm_rows; ch_fanout and members after a
         * change) or OCD_RES_BOOKMARK_ERR. */
        OCD_JOB_LIST_BOOKMARKS = 291, OCD_JOB_SET_BOOKMARK = 292, OCD_JOB_REMOVE_BOOKMARK = 293,
-       OCD_JOB_MOVE_BOOKMARK = 294 };
+       OCD_JOB_MOVE_BOOKMARK = 294,
+       /* GET_MESSAGE_VERSIONS: an edited message's earlier versions (REQ-051). */
+       OCD_JOB_MESSAGE_VERSIONS = 295 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -1246,7 +1248,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_OUTWH_CHECK = 165, OCD_RES_OUTWH_SECRET = 166, OCD_RES_OUTWH_LIST = 167,
        OCD_RES_OUTWH_ERR = 168, OCD_RES_OUTWH_DUE = 169, OCD_RES_OUTWH_DONE = 170,
        OCD_RES_ALT_TEXT = 172, OCD_RES_ALT_TEXT_ERR = 173,
-       OCD_RES_BOOKMARKS = 174, OCD_RES_BOOKMARK_ERR = 175 };
+       OCD_RES_BOOKMARKS = 174, OCD_RES_BOOKMARK_ERR = 175,
+       OCD_RES_MESSAGE_VERSIONS = 176, OCD_RES_MESSAGE_VERSIONS_ERR = 177 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1543,6 +1546,9 @@ typedef struct {
      * replay above exists to prevent. */
     uint64_t pinned_by;    /* 0 when not pinned */
     uint64_t pinned_at;
+    /* When it was last edited (REQ-051), 0 never: a BROADCAST says nothing of
+     * it, so the replay sends a MSG_EDITED, and "(edited)" survives a reload. */
+    uint64_t edited_at;
     /* Saved-for-later state (REQ-231), for the REQUESTING user only — a pin is a
      * channel-wide fact, this is private, so it can never travel in a fan-out
      * BROADCAST. It rides the per-connection replay and the net thread turns it
@@ -2108,6 +2114,9 @@ typedef struct ocd_dbres {
     uint8_t                 owh_disabled;
     ocd_outwh_row           *owh_rows;
     size_t                  n_owh_rows;
+    /* MESSAGE_VERSIONS (REQ-051): newest first. */
+    struct ocd_version_row { uint64_t replaced_at; uint8_t *body; size_t len; } *mv_rows;
+    size_t                  n_mv_rows;
     ocd_outwh_due           *owh_due;
     size_t                  n_owh_due;
     /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */

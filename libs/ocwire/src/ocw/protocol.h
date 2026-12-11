@@ -316,8 +316,11 @@
  * a channel is made with them.
  *
  * 64: a channel's bookmarks: LIST_BOOKMARKS, BOOKMARKS, SET_BOOKMARK,
- * REMOVE_BOOKMARK, MOVE_BOOKMARK (0x0168..0x016C), and INVALID_BOOKMARK. */
-#define OCW_PROTOCOL_VERSION 64u
+ * REMOVE_BOOKMARK, MOVE_BOOKMARK (0x0168..0x016C), and INVALID_BOOKMARK.
+ *
+ * 65: GET_MESSAGE_VERSIONS and MESSAGE_VERSIONS (0x016D, 0x016E): what an
+ * edited message said before (REQ-051). New frames. */
+#define OCW_PROTOCOL_VERSION 65u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -833,6 +836,10 @@ typedef enum {
     OCW_MSG_SET_BOOKMARK            = 0x016A, /* C->S {channel_id, bookmark_id (0 adds), title, address} */
     OCW_MSG_REMOVE_BOOKMARK         = 0x016B, /* C->S {channel_id, bookmark_id} */
     OCW_MSG_MOVE_BOOKMARK           = 0x016C, /* C->S {channel_id, bookmark_id, position} */
+
+    /* An edited message's earlier versions (REQ-051, protocol 65). */
+    OCW_MSG_GET_MESSAGE_VERSIONS    = 0x016D, /* C->S, a channel and a message */
+    OCW_MSG_MESSAGE_VERSIONS        = 0x016E, /* S->C, its earlier versions, newest first */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1745,6 +1752,14 @@ typedef struct { uint64_t channel_id; uint64_t message_id; uint16_t total; } ocw
 #define OCW_MAX_ALERT_MESSAGE  400
 typedef struct { uint32_t unacked; uint32_t current; } ocw_alerts_summary;
 typedef struct { uint64_t channel_id; uint64_t message_id; } ocw_restore;
+/* An edited message's earlier versions (REQ-051): what each edit replaced,
+ * newest first, each with when it was replaced; at most OCW_MAX_MESSAGE_VERSIONS.
+ * A message never edited has none. */
+#define OCW_MAX_MESSAGE_VERSIONS 20u
+typedef struct { uint64_t channel_id; uint64_t message_id; } ocw_get_message_versions;
+typedef struct { uint64_t replaced_at; ocw_slice body; } ocw_message_version;
+typedef struct { uint64_t channel_id; uint64_t message_id; uint16_t count;
+                 const ocw_message_version *versions; } ocw_message_versions;
 typedef struct { uint64_t id; uint64_t first_ms; uint64_t last_ms; uint32_t count;
                  uint8_t current; uint8_t acked; ocw_slice key; ocw_slice message; } ocw_alert;
 typedef struct { uint16_t count; const ocw_alert *alerts; } ocw_alerts;
@@ -2650,6 +2665,8 @@ ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_chan
 ocw_result ocw_encode_join_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
 ocw_result ocw_encode_leave_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
 ocw_result ocw_encode_channel_visited(ocw_wbuf *w, uint16_t version, const ocw_channel_ref *m);
+ocw_result ocw_encode_get_message_versions(ocw_wbuf *w, uint16_t version, const ocw_get_message_versions *m);
+ocw_result ocw_encode_message_versions(ocw_wbuf *w, uint16_t version, const ocw_message_versions *m);
 ocw_result ocw_encode_invite_to_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_remove_from_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_open_dm(ocw_wbuf *w, uint16_t version, const ocw_open_dm *m);
@@ -3043,6 +3060,9 @@ ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries,
 ocw_result ocw_decode_join_channel(ocw_rbuf *p, ocw_channel_ref *m);
 ocw_result ocw_decode_leave_channel(ocw_rbuf *p, ocw_channel_ref *m);
 ocw_result ocw_decode_channel_visited(ocw_rbuf *p, ocw_channel_ref *m);
+ocw_result ocw_decode_get_message_versions(ocw_rbuf *p, ocw_get_message_versions *m);
+/* Up to `cap` versions into `out` (their bodies point into the frame); more is malformed. */
+ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw_message_version *out, uint16_t cap);
 ocw_result ocw_decode_invite_to_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_remove_from_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_open_dm(ocw_rbuf *p, ocw_open_dm *m);

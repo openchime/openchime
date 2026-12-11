@@ -25,7 +25,14 @@ void oca_ev_free(oca_ev *e) {
     free(e->srvalert);
     free(e->usage);
     free(e->pfs);
+    oca_versions_free(e->versions);
     free(e);
+}
+
+void oca_versions_free(oca_versions *v) {
+    if (!v) return;
+    for (uint16_t i = 0; i < v->n; i++) free(v->body[i]);
+    free(v);
 }
 
 void oca_call_page_view_free(oca_call_page_view *p) {

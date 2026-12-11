@@ -885,6 +885,11 @@ typedef struct {
     size_t    n_settings, cap_settings;
     uint8_t   settings_synced;        /* a whole snapshot has arrived at least once */
     uint8_t   visits_known;           /* a CHANNEL_LIST has said when channels were last visited */
+
+    /* The earlier versions last asked for (REQ-051); `versions_seq` moves
+     * with each answer. */
+    oca_versions *versions;
+    uint32_t  versions_seq;
     uint16_t  settings_due;           /* the entries of the snapshot still to come */
 
     /* Storage report (REQ-214). Owner/admin only, so it stays zeroed for a

@@ -10428,6 +10428,104 @@ static ocd_dbres *del_or_restore(ocd_dbwriter *w, int type, uint64_t uid, uint64
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
 }
+/* An edited message's earlier versions (REQ-051): each edit keeps what it
+ * replaced, served newest first to anyone who may read the message and to
+ * nobody else; not searched; hidden while deleted, back on a restore, gone
+ * once the hold is. */
+static int search_finds(ocd_dbwriter *w, uint64_t uid, const char *q, uint64_t mid);   /* fwd */
+static ocd_dbres *versions_of(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t mid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_MESSAGE_VERSIONS, 94);
+    j->user_id = uid; j->channel_id = ch; j->message_id = mid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static long long mv_count(const char *path, const char *sql) {
+    sqlite3 *raw = NULL;
+    long long n = -1;
+    if (raw_open(path, &raw) == SQLITE_OK) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(raw, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+            n = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(raw);
+    return n;
+}
+static void test_message_versions(void) {
+    const char *path = tdb("versions.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t alice = reg(w, "mv-alice", "pw", OCW_ROLE_MEMBER);
+    uint64_t bob   = reg(w, "mv-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "mv-carol", "pw", OCW_ROLE_MEMBER);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+    uint64_t mid = send_id(w, alice, ch, "the zebrafish meeting is at noon");
+    CHECK(mid != 0);
+    /* Never edited: none. */
+    ocd_dbres *r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 0);
+    ocd_dbres_free(r);
+    /* Three edits: three versions, newest first, each with when it went. */
+    move_clock(1000);
+    ocd_dbres_free(do_edit(w, alice, ch, mid, "the meeting is at one"));
+    move_clock(1000);
+    ocd_dbres_free(do_edit(w, alice, ch, mid, "the meeting is at two"));
+    move_clock(1000);
+    ocd_dbres_free(do_edit(w, alice, ch, mid, "the meeting is at three"));
+    r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 3);
+    if (r && r->n_mv_rows == 3) {
+        CHECK(r->mv_rows[0].len == strlen("the meeting is at two") && !memcmp(r->mv_rows[0].body, "the meeting is at two", r->mv_rows[0].len));
+        CHECK(r->mv_rows[2].len == strlen("the zebrafish meeting is at noon") &&
+              !memcmp(r->mv_rows[2].body, "the zebrafish meeting is at noon", r->mv_rows[2].len));
+        CHECK(r->mv_rows[0].replaced_at == HELD_MS + 3000 && r->mv_rows[2].replaced_at == HELD_MS + 1000);
+    }
+    ocd_dbres_free(r);
+    /* Not searched: a word only in an earlier version finds nothing. */
+    CHECK(!search_finds(w, bob, "zebrafish", mid));
+    CHECK(search_finds(w, bob, "three", mid));
+    /* In a private channel, refused to someone outside it; an unknown message is unknown. */
+    r = create_channel(w, alice, "mv-private", 0);
+    uint64_t priv = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t pm = send_id(w, alice, priv, "first words");
+    ocd_dbres_free(do_edit(w, alice, priv, pm, "second words"));
+    r = versions_of(w, carol, priv, pm);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = versions_of(w, alice, priv, pm);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 1);
+    ocd_dbres_free(r);
+    r = versions_of(w, bob, ch, 999999);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    /* Deleted: not served; restored: back. */
+    ocd_dbres_free(do_delete(w, alice, ch, mid));
+    r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_UNKNOWN_MESSAGE);
+    ocd_dbres_free(r);
+    ocd_dbres_free(del_or_restore(w, OCD_JOB_RESTORE, alice, mid));
+    r = versions_of(w, bob, ch, mid);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 3);
+    ocd_dbres_free(r);
+    /* Deleted and left past the window: gone with the hold. */
+    ocd_dbwriter_set_restore_window_ms(w, 50);
+    ocd_dbres_free(do_delete(w, alice, ch, mid));
+    move_clock(120);
+    ocd_dbres_free(del_or_restore(w, OCD_JOB_RESTORE, alice, mid));   /* purges holds past the window */
+    ocd_dbwriter_stop(w);
+    char q[128];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM message_versions WHERE message_id=%llu;", (unsigned long long)mid);
+    CHECK(mv_count(path, q) == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM message_versions WHERE message_id=%llu AND CAST(body AS TEXT)='first words';", (unsigned long long)pm);
+    CHECK(mv_count(path, q) == 1);   /* kept as it was stored */
+    cleanup_db(path);
+    hold_clock(0);
+}
+
 static void test_restore(void) {
     const char *path = tdb("restore.db");
     cleanup_db(path);
@@ -15581,6 +15679,7 @@ int run_dbwriter_tests(void) {
     test_oidc_link();
     test_alerts();
     test_restore();
+    test_message_versions();
     test_actions();
     test_polls();
     test_todos();

@@ -1373,6 +1373,26 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_MESSAGE_VERSIONS) {
+            ocw_message_version mv[OCW_MAX_MESSAGE_VERSIONS];
+            ocw_message_versions m;
+            if (ocw_decode_message_versions(&p, &m, mv, OCW_MAX_MESSAGE_VERSIONS) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_MESSAGE_VERSIONS);
+                oca_versions *v = e ? calloc(1, sizeof *v) : NULL;
+                if (v) {
+                    v->channel_id = m.channel_id;
+                    v->message_id = m.message_id;
+                    for (uint16_t i = 0; i < m.count && v->n < OCA_MAX_VERSIONS; i++) {
+                        char *b = body_for_ui(ctx, m.channel_id, mv[i].body);   /* opened, in an encrypted DM */
+                        if (!b) b = strdup("");
+                        if (!b) break;
+                        v->replaced_at[v->n] = mv[i].replaced_at;
+                        v->body[v->n++] = b;
+                    }
+                    e->versions = v;
+                    oca_queue_push(to_ui, e);
+                } else if (e) oca_ev_free(e);
+            }
         } else if (hdr.msg_type == OCW_MSG_CHANNEL_DESCRIPTION) {
             ocw_channel_description cd;
             if (ocw_decode_channel_description(&p, &cd) == OCW_OK) {
@@ -4369,6 +4389,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_channel_ref cr = { c->channel_id };
             if (ocw_encode_channel_visited(&w, OCW_PROTOCOL_VERSION, &cr) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_MESSAGE_VERSIONS) {
+            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_get_message_versions g = { c->channel_id, c->message_id };
+            if (ocw_encode_get_message_versions(&w, OCW_PROTOCOL_VERSION, &g) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_JOIN_CHANNEL || c->type == OCA_CMD_LEAVE_CHANNEL) {

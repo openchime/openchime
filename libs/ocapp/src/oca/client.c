@@ -666,6 +666,15 @@ void oca_client_channel_visited(oca_client *c, uint64_t channel_id, uint64_t now
     channel_op(c, OCA_CMD_CHANNEL_VISITED, channel_id);
 }
 
+void oca_client_message_versions(oca_client *c, uint64_t channel_id, uint64_t message_id) {
+    if (!c || !channel_id || !message_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_MESSAGE_VERSIONS);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->message_id = message_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_list_channels(oca_client *c) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_CHANNELS);

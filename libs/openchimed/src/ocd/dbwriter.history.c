@@ -9,6 +9,18 @@
 #define SEARCH_MAX 50
 
 /* Each replayed parent's repliers (THREAD_META, REQ-060), beside its count. */
+/* Each replayed message's last edit (REQ-051): one small lookup a row. */
+static void replay_edited(sqlite3 *db, ocd_replay_msg *arr, size_t n) {
+    sqlite3_stmt *st = NULL;
+    if (!arr || sqlite3_prepare_v2(db, "SELECT COALESCE(edited_at_ms,0) FROM messages WHERE id=?1;", -1, &st, NULL) != SQLITE_OK) return;
+    for (size_t i = 0; i < n; i++) {
+        sqlite3_reset(st);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)arr[i].message_id);
+        if (sqlite3_step(st) == SQLITE_ROW) arr[i].edited_at = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+}
+
 static void fill_replay_repliers(sqlite3 *db, ocd_dbres *r) {
     for (size_t i = 0; i < r->n_replay; i++)
         if (r->replay[i].reply_count)
@@ -1303,6 +1315,7 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
         sqlite3_finalize(st);
     }
     free(derived);
+    replay_edited(db, arr, n);
     r->replay = arr;
     r->n_replay = n;
     r->truncated = (n >= BACKFILL_MAX);   /* hit the per-response cap */
@@ -1503,6 +1516,7 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
         n++;
     }
     sqlite3_finalize(st);
+    replay_edited(db, arr, n);
     r->replay = arr;
     r->n_replay = n;
 

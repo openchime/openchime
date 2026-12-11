@@ -230,7 +230,8 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
      * device; Expand opens a folded or a long one. */
     if (!msg->deleted && ocg_msgtext_msg_has_body(msg)) {
         int cut_long = 0;
-        for (int i = 0; i < ocg_msgtext_n_morehits(); i++) if (ocg_msgtext_morehits()[i].mid == mid) cut_long = 1;
+        for (int i = 0; i < ocg_msgtext_n_morehits(); i++)
+            if (ocg_msgtext_morehits()[i].mid == mid && ocg_msgtext_morehits()[i].kind != OCG_MORE_EDITED) cut_long = 1;
         if (msg->collapsed || cut_long) OCG_MI_ITEM(111, "Expand");
         else                            OCG_MI_ITEM(112, "Collapse");
     }

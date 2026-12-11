@@ -58,7 +58,8 @@ bound connections; `SEND`, `SEND_REPLY`, `EDIT`, `DELETE` and `REACT` from any o
 connection are refused with `FORBIDDEN`, and `TYPING` from one is dropped.
 
 **What the server sees.** Who talks to whom and when (the channel, its members and each
-message's author and time), each message's size, which messages are edited or deleted,
+message's author and time), each message's size, which messages are edited or deleted
+(an edit's earlier versions are kept as the ciphertext they were, and opened by the client),
 the reaction emoji (a reaction is not encrypted), typing, and read cursors and unread
 counts. It never sees what was said. The ciphertext rows are in the database, and so in
 its backups, until the channel is removed.

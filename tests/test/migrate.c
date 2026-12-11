@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 100);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute */
+    CHECK(ocd_schema_version(db) == 101);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -432,6 +432,24 @@ static void test_channel_visits_0099(void) {
     CHECK(ocd_schema_version(db) == 99);
     CHECK(scalar(db, "SELECT last_visit_ms FROM channel_members WHERE channel_id=7 AND user_id=1;") == 0);
     CHECK(scalar(db, "SELECT joined_at_ms FROM channel_members WHERE channel_id=7 AND user_id=1;") == 55);
+    sqlite3_close(db);
+}
+
+/* An edited message's earlier versions (0101): an empty table, a message's
+ * kept in order. */
+static void test_message_versions_0101(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 101, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 101);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM message_versions;") == 0);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+        "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms) VALUES(5,7,1,'now',1);"
+        "INSERT INTO message_versions(message_id,body,replaced_at_ms) VALUES(5,'first',2),(5,'second',3);",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT replaced_at_ms FROM message_versions WHERE message_id=5 ORDER BY id DESC LIMIT 1;") == 3);
     sqlite3_close(db);
 }
 
@@ -767,6 +785,7 @@ int run_migrate_tests(void) {
     test_profile_kinds_0098();
     test_channel_visits_0099();
     test_bookmarks_0100();
+    test_message_versions_0101();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

@@ -196,6 +196,10 @@ void oca_client_leave_channel(oca_client *c, uint64_t channel_id);
 /* I opened a joined channel, at `now_ms`: told to the daemon (CHANNEL_VISITED)
  * when the visit it knows is an hour old or more, and noted here at once. */
 void oca_client_channel_visited(oca_client *c, uint64_t channel_id, uint64_t now_ms);
+
+/* Ask for a message's earlier versions (REQ-051): they arrive as the model's
+ * `versions`, `versions_seq` moving. */
+void oca_client_message_versions(oca_client *c, uint64_t channel_id, uint64_t message_id);
 /* Refresh the channel list (to discover channels created since login). */
 void oca_client_list_channels(oca_client *c);
 

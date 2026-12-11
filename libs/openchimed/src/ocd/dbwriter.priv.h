@@ -299,6 +299,7 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_users(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_list_webhooks(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_message_versions(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_enrollment(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_identity(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_tls_state(sqlite3 *db, const ocd_job *j);

@@ -582,7 +582,7 @@ static size_t backfill_next(conn *c) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         switch (c->bf_phase) {
         case BF_MSG: {
-            if (i >= r->n_replay) { c->bf_phase = BF_PIN; c->bf_i = 0; continue; }
+            if (i >= r->n_replay) { c->bf_phase = BF_EDITED; c->bf_i = 0; continue; }
             ocd_replay_msg *m = &r->replay[i];
             ocw_slice body = { m->body, m->body_len };
             ocw_broadcast b = { m->message_id, m->channel_id, m->author_id, m->server_time, m->kind, body, 0, {{0}}, {0}, m->broadcast_stored, 0, 0, {0} };
@@ -603,6 +603,16 @@ static size_t backfill_next(conn *c) {
                                    .last_reply_at = m->last_reply_at, .n_repliers = m->n_repliers };
             memcpy(tm.repliers, m->repliers, sizeof tm.repliers);
             ocw_encode_thread_meta(&w, OCW_PROTOCOL_VERSION, &tm);
+            return w.len;
+        }
+        case BF_EDITED: {   /* "(edited)" across a reload (REQ-051) */
+            if (i >= r->n_replay) { c->bf_phase = BF_PIN; c->bf_i = 0; continue; }
+            c->bf_i = i + 1;
+            const ocd_replay_msg *m = &r->replay[i];
+            if (!m->edited_at) continue;
+            ocw_msg_edited me = { m->message_id, m->channel_id, m->author_id, m->edited_at,
+                                  { m->body, m->body_len } };
+            ocw_encode_msg_edited(&w, OCW_PROTOCOL_VERSION, &me);
             return w.len;
         }
         case BF_PIN: {

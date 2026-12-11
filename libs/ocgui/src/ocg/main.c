@@ -20,6 +20,7 @@
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
 #include "ocg/tour.h"
 #include "ocg/tidy.h"
+#include "ocg/versions.h"
 #include "ocg/about.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
@@ -287,6 +288,13 @@ static int tp_click(int x, int y) {
     return 0;
 }
 
+/* A cut message's "Show more", or an edited one's "(edited)" (REQ-051). */
+static void morehit_open(int i) {
+    const ocg_morehits *h = &ocg_msgtext_morehits()[i];
+    if (h->kind == OCG_MORE_EDITED) ocg_versions_open(ocg_bars_main(), ocg_ui_sel(), h->mid);
+    else ocg_messagemenu_msg_open_cut(h->mid, h->kind);
+}
+
 static int on_click(ocg_window *hwnd, int x, int y) {
     ocg_crash_crumb("click %d %d view=%d", x, y, ocg_ui_view());
     if (y < 0) return ocg_header_topbar_click(hwnd, x, y);
@@ -308,7 +316,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             }
     if (!ocg_ui_modal_open())
         for (int i = 0; i < ocg_msgtext_n_morehits(); i++)
-            if (ocg_draw_in_rect(ocg_msgtext_morehits()[i].r, (float)x, (float)y)) { ocg_messagemenu_msg_open_cut(ocg_msgtext_morehits()[i].mid, ocg_msgtext_morehits()[i].kind); return 1; }
+            if (ocg_draw_in_rect(ocg_msgtext_morehits()[i].r, (float)x, (float)y)) { morehit_open(i); return 1; }
     /* A date divider offers the jump to another date. */
     if (!ocg_ui_modal_open() && !ocg_ui_menu() && ocg_ui_sel())
         for (int i = 0; i < ocg_msgtext_n_sephits(); i++)
@@ -3704,7 +3712,7 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             if ((int)arg < ocg_msgtext_n_splhits()) { ocg_msgtext_spoiler_toggle(ocg_msgtext_splhits()[arg].mid, ocg_msgtext_splhits()[arg].k); ocg_ui_invalidate(); }
             break;
         case OCG_AT_MORE:
-            if ((int)arg < ocg_msgtext_n_morehits()) ocg_messagemenu_msg_open_cut(ocg_msgtext_morehits()[arg].mid, ocg_msgtext_morehits()[arg].kind);
+            if ((int)arg < ocg_msgtext_n_morehits()) morehit_open((int)arg);
             break;
         case OCG_AT_POLLCOMP:
             /* The same path a click takes, at the control's recorded centre. */

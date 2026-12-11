@@ -978,6 +978,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_GET_MESSAGE_VERSIONS) {
+            int rc = ocd_nl_frame_message_versions(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_LIST_WEBHOOKS) {
             int rc = ocd_nl_frame_list_webhooks(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1641,6 +1646,10 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_OUTWH_SECRET:
         ocd_nl_result_outwh_secret(ep, conns, dbw, r);
+        break;
+    case OCD_RES_MESSAGE_VERSIONS:
+    case OCD_RES_MESSAGE_VERSIONS_ERR:
+        ocd_nl_result_message_versions(ep, conns, dbw, r);
         break;
     case OCD_RES_OUTWH_LIST:
         ocd_nl_result_outwh_list(ep, conns, dbw, r);

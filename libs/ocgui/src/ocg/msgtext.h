@@ -109,6 +109,9 @@ typedef struct { ocg_rectf r; uint64_t mid; int k; int shown; int lines; } ocg_s
 
 /* Each cut message's "Show more" (or "Show message") as drawn this frame. */
 enum { OCG_MORE_HITS = 32 };
+/* A morehit's kind past the cut kinds (1-3): a message's "(edited)", which
+ * opens its earlier versions (REQ-051). */
+#define OCG_MORE_EDITED 9
 
 typedef struct { ocg_rectf r; uint64_t mid; int kind; } ocg_morehits;
 
@@ -204,6 +207,7 @@ typedef struct {
      * long, else 0; and where its "Show ..." line landed, layout-relative */
     int        cutkind;
     st_rect    more_r;
+    st_rect    edit_r;   /* its "(edited)", clicked for the versions (REQ-051) */
 } ocg_mlay_ent;
 
 /* Every task of a full list, and its Add and Rename, with room for a few lists on screen. */

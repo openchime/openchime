@@ -1512,6 +1512,8 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_MOVE,
        /* the message's body as stored, unrendered */
        ACT_SOURCE,
+       /* an edited message's earlier versions (REQ-051) */
+       ACT_VERSIONS,
        /* a person's own colour for a channel: the menu, then a colour (0 none) */
        ACT_COLOR, ACT_COLOR0, ACT_COLOR_LAST = ACT_COLOR0 + OCA_CHAN_COLOR_COUNT,
        /* a conversation muted for a set time (REQ-137): the menu, its choices,
@@ -1699,6 +1701,22 @@ static char     g_agt_scope_labels[24][160];
 static char     g_atok_labels[24][200];
 static uint64_t g_atok_ids[24];
 static uint64_t g_agt_await;           /* tokens asked for this agent: the list opens when they land */
+static uint64_t g_ver_await;           /* versions asked for this message: listed when they land (REQ-051) */
+static char g_ver_labels[OCA_MAX_VERSIONS][200];
+/* An edited message's earlier versions, newest first: when each was replaced,
+ * and what it said. */
+static void menu_build_versions(const oca_versions *v) {
+    g_nmenu = 0;
+    for (uint16_t i = 0; i < v->n && i < OCA_MAX_VERSIONS; i++) {
+        char day[40] = "";
+        time_t t = (time_t)(v->replaced_at[i] / 1000);
+        struct tm tv;
+        if (ocs_localtime_r(&t, &tv)) strftime(day, sizeof day, "%x %H:%M", &tv);
+        snprintf(g_ver_labels[i], sizeof g_ver_labels[i], "%s  %.160s", day, v->body[i]);
+        for (char *q = g_ver_labels[i]; *q; q++) if (*q == '\n') *q = ' ';
+        g_menu[g_nmenu++] = (menuitem){ g_ver_labels[i], 0 };
+    }
+}
 static char     g_tok_shown[96], g_tok_scopes[512];
 static uint64_t g_tok_agent;
 
@@ -4628,6 +4646,14 @@ int main(int argc, char **argv) {
                     g_menu[g_nmenu++] = (menuitem){ "None connected", 0 };
                 }
             }
+            if (g_ver_await && am->versions && am->versions->message_id == g_ver_await && !action_open) {
+                g_ver_await = 0;
+                menu_build_versions(am->versions);
+                act_title = "Earlier versions";
+                action_menu.sel = action_menu.top = 0;
+                action_open = g_nmenu > 0; tk_list_reset_filter(&action_menu);
+                if (!g_nmenu) snprintf(g_closed_note, sizeof g_closed_note, "No earlier versions.");
+            }
             if (g_agt_await && am->atokens_agent == g_agt_await && !action_open) {
                 act_uid = g_agt_await; g_agt_await = 0;
                 menu_build_atokens(am);
@@ -5311,6 +5337,7 @@ int main(int argc, char **argv) {
                         }
                     }
                     else if (id == ACT_SPOILERS) spoilers_toggle(act_mid);
+                    else if (id == ACT_VERSIONS) { oca_client_message_versions(cl, act_cid, act_mid); g_ver_await = act_mid; }
                     else if (id == ACT_SOURCE) {
                         /* In the conversation, or the open thread's replies. */
                         const oca_model *sm = oca_client_model(cl);
@@ -5770,6 +5797,8 @@ int main(int argc, char **argv) {
                          * a deleted one. */
                         if (!sel->deleted && g_nmenu < (int)(sizeof g_menu / sizeof g_menu[0]))
                             g_menu[g_nmenu++] = (menuitem){ "View source", ACT_SOURCE };
+                        if (sel->edited && !sel->deleted && g_nmenu < (int)(sizeof g_menu / sizeof g_menu[0]))
+                            g_menu[g_nmenu++] = (menuitem){ "Earlier versions", ACT_VERSIONS };
                         /* Move (REQ-053): one's own, or anything for an admin or
                          * owner, out of a channel that is not archived. */
                         uint8_t role = OCW_ROLE_MEMBER;

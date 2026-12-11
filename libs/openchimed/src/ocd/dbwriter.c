@@ -330,6 +330,8 @@ void ocd_dbres_free(ocd_dbres *r) {
         free(r->owh_rows[i].url); free(r->owh_rows[i].events); free(r->owh_rows[i].disabled_reason);
     }
     free(r->owh_rows);
+    for (size_t i = 0; i < r->n_mv_rows; i++) free(r->mv_rows[i].body);
+    free(r->mv_rows);
     for (size_t i = 0; i < r->n_owh_due; i++) {
         free(r->owh_due[i].url); free(r->owh_due[i].event_id); free(r->owh_due[i].payload);
     }
@@ -654,6 +656,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_LIST_SAVED || type == OCD_JOB_LIST_THREAD ||
            type == OCD_JOB_TYPING || type == OCD_JOB_ATTACH_LOOKUP ||
            type == OCD_JOB_LIST_WEBHOOKS || type == OCD_JOB_LIST_NOTIFY_PREFS ||
+           type == OCD_JOB_MESSAGE_VERSIONS ||
            /* Read-only, so it goes to the reader thread (ARCH-66) like every other
             * list. Its three siblings — revoke, set-state, rotate — write. */
            type == OCD_JOB_LIST_INVITES || type == OCD_JOB_GET_PROFILE || type == OCD_JOB_LIST_BOOKMARKS ||
@@ -703,6 +706,7 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_MCP_SEARCH)    return ocd_dbw_process_mcp_search(rdb, j);
     if (j->type == OCD_JOB_STT_PREP)       return ocd_dbw_process_stt_prep(rdb, j);
     if (j->type == OCD_JOB_LIST_WEBHOOKS)  return ocd_dbw_process_list_webhooks(rdb, j);
+    if (j->type == OCD_JOB_MESSAGE_VERSIONS) return ocd_dbw_process_message_versions(rdb, j);
     if (j->type == OCD_JOB_LIST_INVITES)   return ocd_dbw_process_list_invites(rdb, j);
     if (j->type == OCD_JOB_LIST_BOOKMARKS) return ocd_dbw_process_bookmarks(rdb, j);
     if (j->type == OCD_JOB_GET_PROFILE)    return ocd_dbw_process_get_profile(rdb, j);

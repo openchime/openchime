@@ -53,6 +53,17 @@ typedef enum {
     OCA_CERR_PDM_CLOSED          /* an encrypted conversation is not open here: nothing was sent */
 } oca_client_err;
 
+/* An edited message's earlier versions (REQ-051): what each edit replaced,
+ * newest first, opened for an encrypted DM; each body on the heap. */
+#define OCA_MAX_VERSIONS 20
+typedef struct oca_versions {
+    uint64_t channel_id, message_id;
+    uint16_t n;
+    uint64_t replaced_at[OCA_MAX_VERSIONS];
+    char    *body[OCA_MAX_VERSIONS];
+} oca_versions;
+void oca_versions_free(oca_versions *v);
+
 typedef struct {
     uint64_t total_bytes, avail_bytes, attach_bytes, attach_count;
     uint64_t rec_orphan, rec_expired, rec_evicted, last_reclaim_ms;
@@ -396,6 +407,7 @@ enum {
     /* CHANNEL_DESCRIPTION (REQ-034): channel_id + description in body ("" = none).
      * The answer to a fetch and the announcement of a change are one frame. */
     OCA_EV_CHANNEL_DESCRIPTION,
+    OCA_EV_MESSAGE_VERSIONS,  /* `versions`: an edited message's earlier versions (REQ-051) */
     /* User groups (REQ-307-309). GROUP carries `group` whole; GROUP_DELETED names
      * message_id; GROUPS_END closes a list (count); CHANNEL_GROUPS gives a
      * channel's groups in `groups`/`n_groups`. */
@@ -642,6 +654,7 @@ typedef struct {
     uint16_t err_code;               /* ERROR: the daemon's OCW_ERR_* it answers, 0 if none */
     int64_t  rank;                   /* SEARCH_RESULT: the row's relevance (protocol.h, ocw_search) */
     oca_ev_pf *pfs;                   /* heap; PROFILE_FIELDS, and PROFILE_INFO's values */
+    struct oca_versions *versions;    /* heap; MESSAGE_VERSIONS (REQ-051) */
     uint8_t   n_pfs;
     /* USER and PROFILE_INFO: out of office (REQ-122), as stored. */
     uint64_t ooo_start, ooo_end;
@@ -678,6 +691,7 @@ enum {
     OCA_CMD_LEAVE_CHANNEL,   /* leave `channel_id` */
     OCA_CMD_CHANNEL_VISITED, /* I opened `channel_id` (CHANNEL_VISITED) */
     OCA_CMD_LIST_CHANNELS,   /* refresh the channel list (discover new channels) */
+    OCA_CMD_MESSAGE_VERSIONS, /* `channel_id`'s `message_id`: its earlier versions (REQ-051) */
     OCA_CMD_LIST_USERS,      /* request the tenant roster */
     OCA_CMD_SET_PRESENCE,    /* set own presence: op = OCW_PRESENCE_ONLINE / _AWAY */
     OCA_CMD_OPEN_DM,         /* open/get a 1:1 DM with `channel_id` (reused as target user id) */

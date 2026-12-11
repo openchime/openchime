@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 64** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 65** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 65 added `GET_MESSAGE_VERSIONS` and `MESSAGE_VERSIONS`, an edited message's
+> earlier versions (REQ-051). Version
 > 64 added a channel's bookmarks: `LIST_BOOKMARKS`, `BOOKMARKS`, `SET_BOOKMARK`,
 > `REMOVE_BOOKMARK`, `MOVE_BOOKMARK` and the error `INVALID_BOOKMARK` (REQ-397,
 > §5.7b). Version
@@ -773,6 +775,20 @@ whose copy doubles as the acknowledgement:
 | `author_id`  | u64  | The message's author.                            |
 | `edited_at`  | u64  | Server edit time, ms since epoch UTC (REQ-051).  |
 | `body`       | lstr | The new body (§7).                               |
+
+A backfill or a page of history sends a `MSG_EDITED` for each edited message
+it carries, after its `BROADCAST`s, so the "edited" marker survives a reload.
+
+**Earlier versions (REQ-051).** Each edit keeps the body it replaced.
+**`GET_MESSAGE_VERSIONS` (client → server), msg_type `0x016D`** — `channel_id`
+(u64), `message_id` (u64) — is answered by **`MESSAGE_VERSIONS` (server →
+client), `0x016E`**: `channel_id` (u64), `message_id` (u64), `count` (u16, at
+most 20), then `count` × { `replaced_at` (u64, ms), `body` (lstr) }, newest
+first; as many of the newest as fit in a frame. A message never edited has
+none. Refused with `FORBIDDEN` to anyone who may not read the channel or from
+whom the message is withheld, and `UNKNOWN_MESSAGE` for a deleted or unknown
+message. In an encrypted DM each body is the ciphertext that was sent, and the
+client opens it as it does a body.
 
 An edit notifies nobody and stores no mentions: the message keeps those its
 send stored. So `MSG_EDITED` carries no `broadcast_stored` (§5.3) and a client
@@ -4623,6 +4639,8 @@ message type takes a value this table does not hold.
 | `0x016A` | `SET_BOOKMARK` | C → S | a bookmark added or edited (§5.7b) |
 | `0x016B` | `REMOVE_BOOKMARK` | C → S | a bookmark removed (§5.7b) |
 | `0x016C` | `MOVE_BOOKMARK` | C → S | a bookmark moved (§5.7b) |
+| `0x016D` | `GET_MESSAGE_VERSIONS` | C → S | an edited message's earlier versions (REQ-051) |
+| `0x016E` | `MESSAGE_VERSIONS` | S → C | those versions, newest first |
 
 ## 10. Connection state machine
 

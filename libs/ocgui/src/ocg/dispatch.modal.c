@@ -14,6 +14,7 @@
 #include "ocg/dms.h"
 #include "ocg/draw.h"
 #include "ocg/tidy.h"
+#include "ocg/versions.h"
 #include "ocg/emoji.h"
 #include "ocg/field.h"
 #include "ocg/files.h"
@@ -91,6 +92,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     case OCG_CONF_CERT_TRUST: ocg_workspaces_cert_trust_run(ocg_bars_main()); break;
     case OCG_CONF_PDM_TRUST:  oca_client_pdm_trust(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_PDM_SAFETY: break;   /* shown, nothing to do */
+    case OCG_CONF_VERSIONS: break;
     case OCG_CONF_LINK_OPEN: {
         char u[OCG_TRANSCRIPT_CONFIRM_URL_CAP];
         memcpy(u, ocg_transcript_confirm_url(), sizeof u);
@@ -136,6 +138,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
 
 static void draw_confirm(ocg_gfx *rt, ocg_rectf body) {
     if (ocg_modal_confirm_act() == OCG_CONF_CERT_TRUST) { ocg_workspaces_cert_q_body(rt, body); return; }
+    if (ocg_modal_confirm_act() == OCG_CONF_VERSIONS) { ocg_versions_draw(rt, body); return; }
     /* Wrapping text, because a confirmation that clips its own explanation is worse
      * than one that does not explain. */
     ocg_draw_text(rt, ocg_modal_confirm_body(), ocg_draw_meta_w(),
@@ -343,7 +346,8 @@ static const ocg_modal_spec *modal_current(void) {
         sp.buttons[1] = (ocg_mbtn){ ocg_modal_confirm_ok(), OCG_MB_DANGER_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 2;
         if (ocg_modal_confirm_act() == OCG_CONF_WS_FORGET_SET) sp.size = OCG_MODAL_LG;   /* it names every one */
-        if (ocg_modal_confirm_act() == OCG_CONF_PDM_SAFETY) {
+        if (ocg_modal_confirm_act() == OCG_CONF_VERSIONS) sp.size = OCG_MODAL_LG;
+        if (ocg_modal_confirm_act() == OCG_CONF_PDM_SAFETY || ocg_modal_confirm_act() == OCG_CONF_VERSIONS) {
             sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
             sp.n_buttons = 1;
         } else if (ocg_modal_confirm_act() == OCG_CONF_TIDY) {

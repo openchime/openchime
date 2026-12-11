@@ -7,6 +7,7 @@
  * is driven frame by frame, with no UI and no daemon. */
 
 #include "ocs/clock.h"
+#include "oca/wdiff.h"
 #include "oca/client.h"     /* the core facade under test */
 #include "testsignin.h" /* the sign-in page's markers, read off what a browser tab is told */
 #include "oca/model.h"
@@ -353,6 +354,35 @@ static void emoji_ev(oca_model *m, const char *name, uint64_t aid, const char *a
     e.topic = aliases ? strdup(aliases) : NULL;
     oca_model_apply(m, &e); free(e.body); e.body = NULL;
     free(e.body); free(e.topic);
+}
+
+/* A word diff (REQ-051's versions): words kept, taken out and put in, in
+ * reading order, runs joined; a text too long is replaced whole. */
+static void wd_text(const char *a, const char *b, char *out, size_t cap) {
+    oca_wd_span sp[32];
+    size_t n = oca_word_diff(a, b, sp, 32), o = 0;
+    out[0] = '\0';
+    for (size_t i = 0; i < n && i < 32; i++) {
+        const char *src = sp[i].op == OCA_WD_ADDED ? b : a;
+        o += (size_t)snprintf(out + o, cap - o, "%s%.*s%s", sp[i].op == OCA_WD_REMOVED ? "[-" : sp[i].op == OCA_WD_ADDED ? "{+" : "",
+                              (int)sp[i].len, src + sp[i].start, sp[i].op == OCA_WD_REMOVED ? "-]" : sp[i].op == OCA_WD_ADDED ? "+}" : "");
+    }
+}
+static void test_word_diff(void) {
+    char t[256];
+    wd_text("the meeting is at noon", "the meeting is at one", t, sizeof t);
+    CHECK(!strcmp(t, "the meeting is at [-noon-]{+one+}"));
+    wd_text("lunch at noon today", "lunch today", t, sizeof t);
+    CHECK(!strcmp(t, "lunch [-at noon -]today"));
+    wd_text("same", "same", t, sizeof t);
+    CHECK(!strcmp(t, "same"));
+    wd_text("", "new words", t, sizeof t);
+    CHECK(!strcmp(t, "{+new words+}"));
+    oca_wd_span sp[4];
+    CHECK(oca_word_diff("a b", "a c", sp, 1) == 3);   /* counted past the room given */
+    static char big[OCA_WD_MAX_WORDS * 2 + 8];
+    for (int i = 0; i < OCA_WD_MAX_WORDS + 2; i++) { big[2 * i] = 'w'; big[2 * i + 1] = ' '; }
+    CHECK(oca_word_diff(big, "w", sp, 4) == 2 && sp[0].op == OCA_WD_REMOVED && sp[1].op == OCA_WD_ADDED);
 }
 
 /* Channels to tidy up: joined channels, not DMs or group DMs, not archived,
@@ -8905,6 +8935,7 @@ int run_client_core_tests(void) {
     test_cert_trust();
     test_out_of_office();
     test_device_client();
+    test_word_diff();
     test_tidy_candidates();
     oc_test_rmtree(g_dir);
     return failures;

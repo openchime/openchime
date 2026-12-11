@@ -2184,6 +2184,19 @@ static const char MIGRATION_0100[] =
     ");"
     "CREATE INDEX channel_bookmarks_by_channel ON channel_bookmarks(channel_id, position);";
 
+static const char MIGRATION_0101[] =
+    /* What an edited message said before (REQ-051): each edit keeps the body
+     * it replaced, as stored (an encrypted DM's as ciphertext). Not searched,
+     * notified or unread: it is part of the message. A deleted message's go
+     * with its hold, or at once when it has none. */
+    "CREATE TABLE message_versions ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  message_id     INTEGER NOT NULL REFERENCES messages(id),"
+    "  body           BLOB,"
+    "  replaced_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX message_versions_msg ON message_versions(message_id, id);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2285,6 +2298,7 @@ const ocd_migration ocd_migrations[] = {
     { 98, MIGRATION_0098 },
     { 99, MIGRATION_0099 },
     { 100, MIGRATION_0100 },
+    { 101, MIGRATION_0101 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 
