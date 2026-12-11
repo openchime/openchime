@@ -336,6 +336,8 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->mv_rows);
     for (size_t i = 0; i < r->n_rem_rows; i++) free(r->rem_rows[i].text);
     free(r->rem_rows);
+    for (size_t i = 0; i < r->n_df_rows; i++) free(r->df_rows[i].name);
+    free(r->df_rows);
     for (size_t i = 0; i < r->n_owh_due; i++) {
         free(r->owh_due[i].url); free(r->owh_due[i].event_id); free(r->owh_due[i].payload);
     }
@@ -661,6 +663,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_TYPING || type == OCD_JOB_ATTACH_LOOKUP ||
            type == OCD_JOB_LIST_WEBHOOKS || type == OCD_JOB_LIST_NOTIFY_PREFS ||
            type == OCD_JOB_MESSAGE_VERSIONS ||
+           type == OCD_JOB_LIST_DELETED_FILES ||
            /* Read-only, so it goes to the reader thread (ARCH-66) like every other
             * list. Its three siblings — revoke, set-state, rotate — write. */
            type == OCD_JOB_LIST_INVITES || type == OCD_JOB_GET_PROFILE || type == OCD_JOB_LIST_BOOKMARKS ||
@@ -711,6 +714,7 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_STT_PREP)       return ocd_dbw_process_stt_prep(rdb, j);
     if (j->type == OCD_JOB_LIST_WEBHOOKS)  return ocd_dbw_process_list_webhooks(rdb, j);
     if (j->type == OCD_JOB_MESSAGE_VERSIONS) return ocd_dbw_process_message_versions(rdb, j);
+    if (j->type == OCD_JOB_LIST_DELETED_FILES) return ocd_dbw_process_list_deleted_files(rdb, j);
     if (j->type == OCD_JOB_LIST_INVITES)   return ocd_dbw_process_list_invites(rdb, j);
     if (j->type == OCD_JOB_LIST_BOOKMARKS) return ocd_dbw_process_bookmarks(rdb, j);
     if (j->type == OCD_JOB_GET_PROFILE)    return ocd_dbw_process_get_profile(rdb, j);
@@ -769,6 +773,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_JOIN_CHANNEL)   return ocd_dbw_process_join_channel(w->db, j);
     if (j->type == OCD_JOB_LEAVE_CHANNEL)  return ocd_dbw_process_leave_channel(w->db, j);
     if (j->type == OCD_JOB_CHANNEL_VISITED) return ocd_dbw_process_channel_visited(w->db, j);
+    if (j->type == OCD_JOB_RESTORE_FILE)   return ocd_dbw_process_restore_file(w->db, j);
     if (j->type == OCD_JOB_INVITE_CHANNEL) return ocd_dbw_process_invite_channel(w->db, j);
     if (j->type == OCD_JOB_AGENT_CREATE)   return ocd_dbw_process_agent_create(w->db, j);
     if (j->type == OCD_JOB_AGENT_REMOVE)   return ocd_dbw_process_agent_remove(w->db, j);

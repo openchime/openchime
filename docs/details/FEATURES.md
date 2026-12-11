@@ -2977,6 +2977,9 @@ Each behaviour is marked with where it applies:
 - Arrows appear only where there is somewhere to go. *(Desktop)* — `files/lightbox_app`
 - Loading says "Loading…" or "This image could not be loaded." *(Desktop)* — `files/lightbox_app`
 - Images fit the window, never enlarged past actual size. *(Desktop)* — `files/lightbox_app`
+- Files has Recently deleted: the files a deleted message carried, while they are kept, with Restore. *(Desktop)* — `files/recently_deleted_app`
+- Restore posts the file again in its channel, by whoever restores it. *(Desktop)* — `files/recently_deleted_app`
+- A deleted message's files are kept OPENCHIME_FILE_RECOVERY_DAYS for their uploader, whoever deleted them, and owners and admins, then reclaimed. *(Server)* — `dbwriter` `test_file_recovery`
 - The hint reads "Enter or click to play · ← → to move · Esc to close". *(Desktop)* — `video_messages/player_app`
 
 ### Upload tray

@@ -72,6 +72,12 @@ typedef struct oca_reminder {
     char     text[OCW_REMINDER_TEXT_MAX + 1];
 } oca_reminder;
 
+/* A file a delete detached that I may restore (REQ-052). */
+typedef struct oca_deleted_file {
+    uint64_t id, channel_id, size, deleted_at, deleted_by, uploader;
+    char     name[256];
+} oca_deleted_file;
+
 typedef struct {
     uint64_t total_bytes, avail_bytes, attach_bytes, attach_count;
     uint64_t rec_orphan, rec_expired, rec_evicted, last_reclaim_ms;
@@ -417,6 +423,7 @@ enum {
     OCA_EV_CHANNEL_DESCRIPTION,
     OCA_EV_MESSAGE_VERSIONS,  /* `versions`: an edited message's earlier versions (REQ-051) */
     OCA_EV_REMINDERS,         /* `rems`: the reminders I made (REQ-283), whole */
+    OCA_EV_DELETED_FILES,     /* `dfiles`: the files I may restore (REQ-052) */
     /* User groups (REQ-307-309). GROUP carries `group` whole; GROUP_DELETED names
      * message_id; GROUPS_END closes a list (count); CHANNEL_GROUPS gives a
      * channel's groups in `groups`/`n_groups`. */
@@ -666,6 +673,8 @@ typedef struct {
     struct oca_versions *versions;    /* heap; MESSAGE_VERSIONS (REQ-051) */
     struct oca_reminder *rems;        /* heap; REMINDERS (REQ-283), `n_rems` of them */
     uint16_t  n_rems;
+    struct oca_deleted_file *dfiles;  /* heap; DELETED_FILES (REQ-052), `n_dfiles` of them */
+    uint16_t  n_dfiles;
     uint8_t   n_pfs;
     /* USER and PROFILE_INFO: out of office (REQ-122), as stored. */
     uint64_t ooo_start, ooo_end;
@@ -708,6 +717,8 @@ enum {
     OCA_CMD_LIST_CHANNELS,   /* refresh the channel list (discover new channels) */
     OCA_CMD_MESSAGE_VERSIONS, /* `channel_id`'s `message_id`: its earlier versions (REQ-051) */
     OCA_CMD_SET_REMINDER,    /* SET_REMINDER: message_id = its id, op, body = text (REQ-283) */
+    OCA_CMD_LIST_DELETED_FILES, /* the files I may restore (REQ-052) */
+    OCA_CMD_RESTORE_FILE,    /* `message_id` = the attachment to post again */
     OCA_CMD_LIST_USERS,      /* request the tenant roster */
     OCA_CMD_SET_PRESENCE,    /* set own presence: op = OCW_PRESENCE_ONLINE / _AWAY */
     OCA_CMD_OPEN_DM,         /* open/get a 1:1 DM with `channel_id` (reused as target user id) */

@@ -1412,6 +1412,24 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_DELETED_FILES) {
+            static ocw_deleted_file df[OCW_MAX_DELETED_FILES];
+            uint16_t n = 0;
+            if (ocw_decode_deleted_files(&p, df, OCW_MAX_DELETED_FILES, &n) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_DELETED_FILES);
+                if (e) {
+                    e->dfiles = n ? calloc(n, sizeof *e->dfiles) : NULL;
+                    for (uint16_t i = 0; e->dfiles && i < n; i++) {
+                        oca_deleted_file *o = &e->dfiles[i];
+                        o->id = df[i].attachment_id; o->channel_id = df[i].channel_id; o->size = df[i].size;
+                        o->deleted_at = df[i].deleted_at; o->deleted_by = df[i].deleted_by; o->uploader = df[i].uploader_id;
+                        size_t l = df[i].filename.len < sizeof o->name - 1 ? df[i].filename.len : sizeof o->name - 1;
+                        memcpy(o->name, df[i].filename.ptr, l); o->name[l] = '\0';
+                    }
+                    e->n_dfiles = e->dfiles ? n : 0;
+                    oca_queue_push(to_ui, e);
+                }
+            }
         } else if (hdr.msg_type == OCW_MSG_CHANNEL_DESCRIPTION) {
             ocw_channel_description cd;
             if (ocw_decode_channel_description(&p, &cd) == OCW_OK) {
@@ -4424,6 +4442,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                                     c->start_ms, c->scope, ocw_slice_str(c->body ? c->body : "") };
             if (ocw_encode_set_reminder(&w, OCW_PROTOCOL_VERSION, &sr) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_LIST_DELETED_FILES || c->type == OCA_CMD_RESTORE_FILE) {
+            uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_restore_file rf = { c->message_id };
+            ocw_result rr = c->type == OCA_CMD_RESTORE_FILE ? ocw_encode_restore_file(&w, OCW_PROTOCOL_VERSION, &rf)
+                                                            : ocw_encode_list_deleted_files(&w, OCW_PROTOCOL_VERSION);
+            if (rr == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_JOIN_CHANNEL || c->type == OCA_CMD_LEAVE_CHANNEL) {
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);

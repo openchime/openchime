@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 103);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute */
+    CHECK(ocd_schema_version(db) == 104);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -480,6 +480,20 @@ static void test_summary_root_0103(void) {
     sqlite3_close(db);
 }
 
+/* Recently deleted files (0104): every file from before reads as never detached. */
+static void test_file_recovery_0104(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 103, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+                           "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(7,'channel','general',1,1);"
+                           "INSERT INTO attachments(id,channel_id,uploader_id,storage_key,filename,mime,size,created_at_ms) "
+                           "VALUES(3,7,1,'k','a.txt','text/plain',1,0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 104, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT detached_at_ms + detached_by FROM attachments WHERE id=3;") == 0);
+    sqlite3_close(db);
+}
+
 static void test_timed_mute_0093(void) {
     sqlite3 *db = open_mem();
     char *err = NULL;
@@ -815,6 +829,7 @@ int run_migrate_tests(void) {
     test_message_versions_0101();
     test_reminders_0102();
     test_summary_root_0103();
+    test_file_recovery_0104();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

@@ -630,6 +630,9 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
             "  AND id NOT IN (SELECT avatar_attachment_id FROM users "
             "                  WHERE avatar_attachment_id IS NOT NULL) "
             "  AND id NOT IN (SELECT attachment_id FROM custom_emoji) "
+            /* A deleted message's file, kept to be restored for
+             * OPENCHIME_FILE_RECOVERY_DAYS after it was detached (REQ-052). */
+            "  AND NOT (detached_at_ms > 0 AND detached_at_ms >= ?3) "
             /* A video message's POSTER is the same case again, with a lifetime
              * that ends: it is in use for exactly as long as its video is linked
              * and not reclaimed. Once the video goes — deleted with its message,
@@ -638,11 +641,18 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
             "  AND id NOT IN (SELECT m.poster_id FROM attachment_media m "
             "                   JOIN attachments v ON v.id = m.attachment_id "
             "                  WHERE m.poster_id IS NOT NULL "
-            "                    AND v.message_id IS NOT NULL AND v.reclaimed_at_ms = 0) "
+            "                    AND (v.message_id IS NOT NULL "
+            /* ...or kept to be restored, with its video (REQ-052) */
+            "                         OR (v.detached_at_ms > 0 AND v.detached_at_ms >= ?3)) "
+            "                    AND v.reclaimed_at_ms = 0) "
             "ORDER BY created_at_ms ASC LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
         uint64_t cutoff = (now > j->maint_grace_ms) ? now - j->maint_grace_ms : 0;
         sqlite3_bind_int64(st, 1, (sqlite3_int64)cutoff);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)cap);
+        {
+            uint64_t keep = (uint64_t)ocd_config_get()->file_recovery_days * 86400000ull;
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)(keep ? (now > keep ? now - keep : 0) : now + 1));
+        }
         while (sqlite3_step(st) == SQLITE_ROW && r->n_reclaim < cap) {
             if (ocd_dbw_reclaim_add(db, r, cap, (uint64_t)sqlite3_column_int64(st, 0),
                             (const char *)sqlite3_column_text(st, 1), now, OCD_RECLAIM_ORPHAN))

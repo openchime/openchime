@@ -40,6 +40,14 @@ static ocg_gui_chan_count g_fchan[64];
 static int g_n_fchan;
 
 static ocg_rectf g_fchan_rows[65];         /* [0] is "All files" */
+/* Recently deleted (REQ-052): its row at the column's foot, whether it is the
+ * one shown, and each listed file's Restore. */
+static ocg_rectf g_fdel_row;
+static int       g_file_deleted;
+static struct { ocg_rectf r; uint64_t id; } g_fdel_hits[64];
+static int       g_n_fdel_hits;
+static uint64_t  g_restored[32];   /* restored here: gone from the list at once, whatever a list in flight says */
+static int       g_n_restored;
 
 static int g_n_fchan_rows;
 
@@ -91,9 +99,23 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
         /* The left column. "All files" and a channel are the same kind of
          * click: both re-ask the daemon, which is why the count and the list
          * can never drift from each other. */
+        if (ocg_draw_in_rect(g_fdel_row, (float)x, (float)y)) {
+            g_file_deleted = 1;
+            if (ocg_ui_client()) oca_client_list_deleted_files(ocg_ui_client());
+            return 1;
+        }
+        if (g_file_deleted)
+            for (int i = 0; i < g_n_fdel_hits; i++)
+                if (ocg_draw_in_rect(g_fdel_hits[i].r, (float)x, (float)y)) {
+                    oca_client_restore_file(ocg_ui_client(), g_fdel_hits[i].id);
+                    g_restored[g_n_restored++ % 32] = g_fdel_hits[i].id;
+                    ocg_feedback_confirm("Restored: posted again in its channel.");
+                    return 1;
+                }
         for (int i = 0; i < g_n_fchan_rows; i++)
             if (ocg_draw_in_rect(g_fchan_rows[i], (float)x, (float)y)) {
                 uint64_t want = (i == 0) ? 0 : g_fchan[i - 1].id;
+                if (g_file_deleted) { g_file_deleted = 0; g_file_chan = want + 1; }   /* asked again below */
                 if (want != g_file_chan) {
                     g_file_chan = want;
                     ocg_ui_filelist_from_view_set(1);
@@ -491,16 +513,73 @@ void ocg_files_draw_chan_column(ocg_gfx *rt, const oca_model *m, float h,
 void ocg_files_draw_files_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
     files_index(m);
     ocg_files_draw_chan_column(rt, m, h, "Files", "All files", OCP_ICON_FILE,
-                     g_fchan, g_n_fchan, g_file_chan,
+                     g_fchan, g_n_fchan, g_file_deleted ? UINT64_MAX : g_file_chan,   /* neither, in Recently deleted */
                      g_fchan_rows, &g_n_fchan_rows,
                      "Channels appear here once something is shared in them.",
                      NULL);   /* the census is exact now, so no caveat to state */
+    /* Recently deleted (REQ-052), at the foot: files a delete took away,
+     * while they can still be posted again. */
+    g_fdel_row = ocg_draw_rf(OCG_RAIL_W + 8, h - 40, OCG_RAIL_W + OCG_SIDEBAR_W - 8, h - 10);
+    if (g_file_deleted) ocg_draw_fill_round(rt, g_fdel_row, OCG_R_CONTROL, OCG_COL_SELECT);
+    ocg_draw_lucide(rt, OCP_ICON_UNDO, ocg_draw_rf(g_fdel_row.left + 8, g_fdel_row.top + 7, g_fdel_row.left + 24, g_fdel_row.top + 23),
+                    g_file_deleted ? OCG_COL_TEXT : OCG_COL_MUTED);
+    ocg_draw_text(rt, "Recently deleted", ocg_draw_ui(), ocg_draw_rf(g_fdel_row.left + 32, g_fdel_row.top + 4, g_fdel_row.right - 8, g_fdel_row.bottom - 4),
+                  g_file_deleted ? OCG_COL_TEXT : OCG_COL_MUTED);
+    ocg_draw_control("files.deleted", "Recently deleted", g_fdel_row);
+}
+
+/* Recently deleted's list: each file with where it was, when and by whom it
+ * was deleted, and Restore. */
+static void draw_deleted(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    g_n_fdel_hits = 0;
+    /* The file list's own buttons are not drawn here: their places are not theirs. */
+    g_file_type_btn = g_file_sort_btn = g_file_scope_btn = ocg_draw_rf(0, 0, 0, 0);
+    for (int i = 0; i < OCG_FF_KINDS; i++) g_file_filters[i] = ocg_draw_rf(0, 0, 0, 0);
+    for (int i = 0; i < OCG_FS_SCOPES; i++) g_file_scopes[i] = ocg_draw_rf(0, 0, 0, 0);
+    if (!m->n_dfiles) {
+        ocg_draw_overlay_empty(rt, body, "Nothing to restore. A file stays here for a while after the message it was in is deleted.");
+        return;
+    }
+    float y = body.top + 8, rowh = OCG_UIS(52);
+    for (uint16_t i = 0; i < m->n_dfiles && y + rowh <= body.bottom; i++) {
+        const oca_deleted_file *f = &m->dfiles[i];
+        int gone = 0;
+        for (int k = 0; k < g_n_restored && k < 32; k++) gone |= g_restored[k] == f->id;
+        if (gone) continue;
+        ocg_rectf row = ocg_draw_rf(body.left + 16, y, body.right - 16, y + rowh - 6);
+        ocg_draw_lucide(rt, OCP_ICON_FILE, ocg_draw_rf(row.left + 4, y + 8, row.left + 22, y + 26), OCG_COL_MUTED);
+        ocg_draw_text(rt, f->name, ocg_draw_ui(), ocg_draw_rf(row.left + 32, y + 4, row.right - 120, y + 24), OCG_COL_TEXT);
+        const oca_channel *c = oca_model_channel((oca_model *)m, f->channel_id);
+        const char *who = oca_model_user_name((oca_model *)m, f->deleted_by);
+        char when[24], meta[300], size[32];
+        ocg_ui_rel_time(f->deleted_at, when, sizeof when);
+        if (f->size >= 1048576) snprintf(size, sizeof size, "%.1f MB", (double)f->size / 1048576.0);
+        else snprintf(size, sizeof size, "%llu KB", (unsigned long long)((f->size + 1023) / 1024));
+        snprintf(meta, sizeof meta, "%s \u00B7 %s%s \u00B7 deleted %s by %s", size,
+                 c && c->kind != OCW_CHANNEL_KIND_DM ? "#" : "", c && c->name ? c->name : "a conversation",
+                 when, who && who[0] ? who : "someone");
+        ocg_draw_text(rt, meta, ocg_draw_meta(), ocg_draw_rf(row.left + 32, y + 24, row.right - 120, y + 44), OCG_COL_FAINT);
+        ocg_rectf rb = ocg_draw_rf(row.right - 100, y + 10, row.right - 8, y + 36);
+        ocg_draw_stroke_round(rt, rb, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "Restore", ocg_draw_meta(), rb, OCG_COL_TEXT);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+        char aid[48], nm[320];
+        snprintf(aid, sizeof aid, "files.restore.%llu", (unsigned long long)f->id);
+        snprintf(nm, sizeof nm, "Restore %s", f->name);
+        ocg_draw_control(aid, nm, rb);
+        if (g_n_fdel_hits < (int)(sizeof g_fdel_hits / sizeof g_fdel_hits[0])) {
+            g_fdel_hits[g_n_fdel_hits].r = rb; g_fdel_hits[g_n_fdel_hits].id = f->id; g_n_fdel_hits++;
+        }
+        y += rowh;
+    }
 }
 
 void ocg_files_draw_files_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top, reg.right, reg.top + OCG_EMOJI_HEADER_H), OCG_COL_HEADER);
     char title[96] = "All files";
-    if (g_file_chan) {
+    if (g_file_deleted) snprintf(title, sizeof title, "Recently deleted");
+    else if (g_file_chan) {
         const oca_channel *c = oca_model_channel((oca_model *)m, g_file_chan);
         snprintf(title, sizeof title, "Files in #%s", (c && c->name[0]) ? c->name : "channel");
     }
@@ -517,6 +596,7 @@ void ocg_files_draw_files_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_rectf body = ocg_draw_rf(reg.left, reg.top + OCG_EMOJI_HEADER_H, reg.right, reg.bottom);
 
     g_n_filerows = 0;
+    if (g_file_deleted) { draw_deleted(rt, m, body); return; }
     if (m->filelist_loading) { ocg_draw_overlay_empty(rt, body, "Loading\u2026"); return; }
     /* The filter row is drawn even with nothing to show: it is how you get BACK
      * from a filter that matched nothing, and hiding it strands the user. */

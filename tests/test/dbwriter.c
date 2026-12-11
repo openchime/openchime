@@ -14347,6 +14347,92 @@ static void test_retention_attachments(void) {
     cleanup_db(path);
 }
 
+/* Recently deleted files (REQ-052): a person's delete keeps a file's row
+ * stamped, listed for its uploader, whoever deleted it and owners and admins,
+ * and not another member; restored, it is posted again as a new message;
+ * the storage pass leaves it while kept and reclaims it once the recovery
+ * days have passed. */
+static ocd_dbres *df_job(ocd_dbwriter *w, int type, uint64_t uid, uint64_t aid) {
+    ocd_job *j = ocd_job_new(type, 95);
+    j->user_id = uid; j->attachment_id = aid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static int df_lists(ocd_dbwriter *w, uint64_t uid, uint64_t aid) {
+    ocd_dbres *r = df_job(w, OCD_JOB_LIST_DELETED_FILES, uid, 0);
+    int found = 0;
+    for (size_t i = 0; r && r->type == OCD_RES_DELETED_FILES && i < r->n_df_rows; i++)
+        if (r->df_rows[i].id == aid) found = 1;
+    ocd_dbres_free(r);
+    return found;
+}
+static void df_maint(ocd_dbwriter *w) {
+    ocd_job *j = ocd_job_new(OCD_JOB_STORAGE_MAINT, 0);
+    j->maint_grace_ms = 3600000;
+    j->maint_batch = 8;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbwriter_seam_run(w);
+    for (ocd_dbres *r; (r = ocd_dbwriter_next_result(w)) != NULL;) ocd_dbres_free(r);
+}
+static void test_file_recovery(void) {
+    const char *path = tdb("recover.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) { hold_clock(0); return; }
+    uint64_t owner = reg(w, "fr-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t ada   = reg(w, "fr-ada",   "pw", OCW_ROLE_MEMBER);
+    uint64_t cy    = reg(w, "fr-cy",    "pw", OCW_ROLE_MEMBER);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+    uint64_t mid = send_id(w, ada, ch, "the plan");
+    CHECK(mid != 0);
+    {
+        char sql[400];
+        snprintf(sql, sizeof sql, "INSERT INTO attachments(id,channel_id,uploader_id,message_id,storage_key,filename,mime,size,"
+                 "sha256,created_at_ms) VALUES(921,%llu,%llu,%llu,'fr_key','plan.pdf','application/pdf',2048,x'00',%llu);",
+                 (unsigned long long)ch, (unsigned long long)ada, (unsigned long long)mid, (unsigned long long)HELD_MS);
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK && sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    /* Deleted by its author: stamped, and listed for her and the owner, not for cy. */
+    move_clock(1000);
+    ocd_dbres_free(do_delete(w, ada, ch, mid));
+    CHECK(e2e_scalar(path, "SELECT detached_at_ms=?1 FROM attachments WHERE id=921;", HELD_MS + 1000) == 1);
+    CHECK(e2e_scalar(path, "SELECT detached_by FROM attachments WHERE id=921;", 0) == (int64_t)ada);
+    CHECK(df_lists(w, ada, 921) && df_lists(w, owner, 921) && !df_lists(w, cy, 921));
+    /* Not cy's to restore; an unknown one is unknown. */
+    ocd_dbres *r = df_job(w, OCD_JOB_RESTORE_FILE, cy, 921);
+    CHECK(r && r->type == OCD_RES_RESTORE_FILE_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    /* Kept past the hour the sweep gives an upload. */
+    move_clock(2 * 3600000);
+    df_maint(w);
+    CHECK(e2e_scalar(path, "SELECT reclaimed_at_ms FROM attachments WHERE id=921;", 0) == 0);
+    /* Restored by the owner: a new message of hers, with the file. */
+    r = df_job(w, OCD_JOB_RESTORE_FILE, owner, 921);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->message_id && r->message_id != mid);
+    uint64_t again = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    CHECK(e2e_scalar(path, "SELECT author_id FROM messages WHERE id=?1;", again) == (int64_t)owner);
+    CHECK(e2e_scalar(path, "SELECT message_id FROM attachments WHERE id=921;", 0) == (int64_t)again);
+    CHECK(e2e_scalar(path, "SELECT detached_at_ms FROM attachments WHERE id=921;", 0) == 0);
+    CHECK(!df_lists(w, ada, 921));
+    /* Deleted again, and left: kept for 30 days, then reclaimed. */
+    ocd_dbres_free(do_delete(w, owner, ch, again));
+    move_clock(29 * 86400000ull);
+    df_maint(w);
+    CHECK(e2e_scalar(path, "SELECT reclaimed_at_ms FROM attachments WHERE id=921;", 0) == 0);
+    move_clock(31 * 86400000ull);
+    df_maint(w);
+    CHECK(e2e_scalar(path, "SELECT reclaimed_at_ms > 0 FROM attachments WHERE id=921;", 0) == 1);
+    CHECK(!df_lists(w, owner, 921));
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+    hold_clock(0);
+}
+
 static void test_retention_search(void) {
     const char *path = tdb("ret_fts.db");
     cleanup_db(path);
@@ -14648,8 +14734,10 @@ static void test_legal_hold(void) {
                           " AND CAST(body AS TEXT) = 'first thought' AND edited_at_ms IS NULL;", fresh) == 1);
     ocd_dbwriter_stop(w);
 
-    /* With the hold off, nothing is kept: the same edit keeps no copy. */
+    /* With the hold off, nothing is kept: the same edit keeps no copy. Files
+     * are not kept to be restored either, so reclaiming is the hold's alone. */
     unsetenv("OPENCHIME_LEGAL_HOLD");
+    setenv("OPENCHIME_FILE_RECOVERY_DAYS", "0", 1);
     CHECK(ocd_config_load(NULL, 0) == 0);
     w = start_db(path);
     CHECK(w != NULL);
@@ -14673,6 +14761,8 @@ static void test_legal_hold(void) {
     }
     CHECK(reclaimed);
     ocd_dbwriter_stop(w);
+    unsetenv("OPENCHIME_FILE_RECOVERY_DAYS");
+    CHECK(ocd_config_load(NULL, 0) == 0);
     cleanup_db(path);
 }
 
@@ -15889,6 +15979,7 @@ int run_dbwriter_tests(void) {
     test_retention_boundary();
     test_retention_linked_rows();
     test_retention_attachments();
+    test_file_recovery();
     test_retention_search();
     test_retention_summaries();
     test_retention_threads();

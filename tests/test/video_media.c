@@ -331,8 +331,15 @@ static void test_daemon(void) {
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_DELETE_OK);
     if (r) ocd_dbres_free(r);
+    /* Kept with its poster while it can be restored (REQ-052)... */
+    run_maint(w, DAY, 0, 0);
+    CHECK(reclaimed(db, 120) == 0);
+    CHECK(reclaimed(db, 121) == 0);
+    /* ...and both collected once the recovery days have passed. */
+    exec(db, "UPDATE attachments SET detached_at_ms = detached_at_ms - 31 * 86400000 WHERE id = 120;");
     run_maint(w, DAY, 0, 0);
     CHECK(reclaimed(db, 120) == 1);
+    run_maint(w, DAY, 0, 0);
     CHECK(reclaimed(db, 121) == 1);
 
     /* A video that was never sent: after the grace window both go. */

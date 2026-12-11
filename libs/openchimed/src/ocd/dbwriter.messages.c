@@ -1738,13 +1738,20 @@ void ocd_dbw_store_mentions(sqlite3 *db, uint64_t mid, uint64_t channel_id,
 /* Link the caller's pending attachments to message `mid` (REQ-140). An id links
  * only if it is a finalized, still-unlinked attachment the same user uploaded to
  * this same channel; any other id is silently ignored (it simply isn't shared). */
+static __thread int g_link_any_uploader;   /* set only around RESTORE_FILE's send */
+void ocd_dbw_link_any_uploader(int on) { g_link_any_uploader = on; }
 static void link_attachments(sqlite3 *db, uint64_t mid, uint64_t channel_id,
                              uint64_t uploader_id, const uint64_t *ids, uint16_t n) {
     sqlite3_stmt *st = NULL;
-    sqlite3_prepare_v2(db,
-        "UPDATE attachments SET message_id=? "
-        "WHERE id=? AND message_id IS NULL AND sha256 IS NOT NULL "
-        "  AND uploader_id=? AND channel_id=?;", -1, &st, NULL);
+    /* A recovered file (RESTORE_FILE) is posted by whoever restores it, not
+     * only its uploader; its stamp goes as it is attached again. */
+    sqlite3_prepare_v2(db, g_link_any_uploader
+        ? "UPDATE attachments SET message_id=?1, detached_at_ms=0, detached_by=0 "
+          "WHERE id=?2 AND message_id IS NULL AND sha256 IS NOT NULL AND reclaimed_at_ms = 0 "
+          "  AND (?3 = ?3) AND channel_id=?4;"
+        : "UPDATE attachments SET message_id=? "
+          "WHERE id=? AND message_id IS NULL AND sha256 IS NOT NULL "
+          "  AND uploader_id=? AND channel_id=?;", -1, &st, NULL);
     for (uint16_t i = 0; i < n && i < OCW_MAX_ATTACH; i++) {
         sqlite3_reset(st);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -2289,8 +2296,8 @@ ocd_dbres *ocd_dbw_process_restore(ocd_dbwriter *w, const ocd_job *j) {
     for (char *p = ids; *p; ) {
         long long aid = strtoll(p, &p, 10);
         if (aid > 0) {
-            sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=?1 WHERE id=?2 AND message_id IS NULL "
-                                   "AND reclaimed_at_ms = 0;", -1, &st, NULL);
+            sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=?1, detached_at_ms=0, detached_by=0 "
+                                   "WHERE id=?2 AND message_id IS NULL AND reclaimed_at_ms = 0;", -1, &st, NULL);
             sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
             sqlite3_bind_int64(st, 2, (sqlite3_int64)aid);
             sqlite3_step(st); sqlite3_finalize(st);
@@ -2388,9 +2395,13 @@ ocd_dbres *ocd_dbw_process_delete(ocd_dbwriter *w, const ocd_job *j) {
     sqlite3_prepare_v2(db, "DELETE FROM snippets_fts WHERE rowid IN "
                            "(SELECT id FROM attachments WHERE message_id=?);", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id); sqlite3_step(st); sqlite3_finalize(st);
-    sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=NULL WHERE message_id=?;",
+    /* Stamped, so they are kept to be restored (OPENCHIME_FILE_RECOVERY_DAYS). */
+    sqlite3_prepare_v2(db, "UPDATE attachments SET message_id=NULL, detached_at_ms=?2, detached_by=?3 WHERE message_id=?1;",
                        -1, &st, NULL);
-    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id); sqlite3_step(st); sqlite3_finalize(st);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)ts);
+    sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
+    sqlite3_step(st); sqlite3_finalize(st);
 
     /* A tombstone has nothing to pin to either (REQ-052/230). Dropped before the
      * reactions so the order matches the table dependencies. */

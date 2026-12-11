@@ -308,6 +308,11 @@ void oca_client_list_saved(oca_client *c);
 void oca_client_reminder(oca_client *c, uint64_t id, uint8_t op, uint64_t to_user, uint64_t to_channel,
                              uint64_t message_id, uint64_t at_ms, uint8_t repeat, const char *text);
 
+/* Recently deleted files (REQ-052): the list, as the model's dfiles, and one
+ * posted again in its channel. */
+void oca_client_list_deleted_files(oca_client *c);
+void oca_client_restore_file(oca_client *c, uint64_t attachment_id);
+
 /* What involved you — mentions, reactions to your messages, replies under them
  * (REQ-139). Opening it stamps the seen watermark server-side. */
 /* `filter` is an OCW_ACTF_*: the original feed, or one of the three unread views. */

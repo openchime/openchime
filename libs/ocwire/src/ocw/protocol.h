@@ -329,8 +329,12 @@
  * 68: SUMMARIZE appends `thread_root` (u64) after `end_ms`, for the scope
  * OCW_SUM_THREAD: a thread, its root and every reply (REQ-310).
  *
- * 69: each USER_LIST entry ends with `last_seen`, for owners and admins alone. */
-#define OCW_PROTOCOL_VERSION 69u
+ * 69: each USER_LIST entry ends with `last_seen`, for owners and admins alone.
+ *
+ * 70: LIST_DELETED_FILES, DELETED_FILES and RESTORE_FILE (0x0171-0x0173): files
+ * a delete detached, kept OPENCHIME_FILE_RECOVERY_DAYS and posted again
+ * (REQ-052). New frames. */
+#define OCW_PROTOCOL_VERSION 70u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -855,6 +859,11 @@ typedef enum {
     /* Reminders for oneself, another person or a channel (REQ-283, protocol 67). */
     OCW_MSG_SET_REMINDER            = 0x016F, /* C->S, add, change, delete or list */
     OCW_MSG_REMINDERS               = 0x0170, /* S->C, the creator's own, whole */
+
+    /* Files a delete detached, while they are kept (REQ-052, protocol 70). */
+    OCW_MSG_LIST_DELETED_FILES      = 0x0171, /* C->S, empty */
+    OCW_MSG_DELETED_FILES           = 0x0172, /* S->C, those the asker may restore */
+    OCW_MSG_RESTORE_FILE            = 0x0173, /* C->S, one of them, posted again */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1801,6 +1810,14 @@ typedef struct { uint64_t reminder_id; uint8_t op; uint64_t target_user_id; uint
 typedef struct { uint64_t reminder_id; uint64_t target_user_id; uint64_t target_channel_id;
                  uint64_t message_id; uint64_t next_at_ms; uint8_t repeat; ocw_slice text; } ocw_reminder_entry;
 typedef struct { uint16_t count; const ocw_reminder_entry *entries; } ocw_reminders;
+
+/* Recently deleted files (REQ-052): at most OCW_MAX_DELETED_FILES, newest
+ * deletion first. RESTORE_FILE posts one as a new message in its channel. */
+#define OCW_MAX_DELETED_FILES 200u
+typedef struct { uint64_t attachment_id; uint64_t channel_id; ocw_slice filename; uint64_t size;
+                 uint64_t deleted_at; uint64_t deleted_by; uint64_t uploader_id; } ocw_deleted_file;
+typedef struct { uint16_t count; const ocw_deleted_file *files; } ocw_deleted_files;
+typedef struct { uint64_t attachment_id; } ocw_restore_file;
 typedef struct { uint64_t id; uint64_t first_ms; uint64_t last_ms; uint32_t count;
                  uint8_t current; uint8_t acked; ocw_slice key; ocw_slice message; } ocw_alert;
 typedef struct { uint16_t count; const ocw_alert *alerts; } ocw_alerts;
@@ -2713,6 +2730,9 @@ ocw_result ocw_encode_get_message_versions(ocw_wbuf *w, uint16_t version, const 
 ocw_result ocw_encode_message_versions(ocw_wbuf *w, uint16_t version, const ocw_message_versions *m);
 ocw_result ocw_encode_set_reminder(ocw_wbuf *w, uint16_t version, const ocw_set_reminder *m);
 ocw_result ocw_encode_reminders(ocw_wbuf *w, uint16_t version, const ocw_reminders *m);
+ocw_result ocw_encode_list_deleted_files(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_deleted_files(ocw_wbuf *w, uint16_t version, const ocw_deleted_files *m);
+ocw_result ocw_encode_restore_file(ocw_wbuf *w, uint16_t version, const ocw_restore_file *m);
 ocw_result ocw_encode_invite_to_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_remove_from_channel(ocw_wbuf *w, uint16_t version, const ocw_channel_member_op *m);
 ocw_result ocw_encode_open_dm(ocw_wbuf *w, uint16_t version, const ocw_open_dm *m);
@@ -3112,6 +3132,9 @@ ocw_result ocw_decode_message_versions(ocw_rbuf *p, ocw_message_versions *m, ocw
 ocw_result ocw_decode_set_reminder(ocw_rbuf *p, ocw_set_reminder *m);
 /* Up to `cap` entries into `out` (text pointing into the frame); more is malformed. */
 ocw_result ocw_decode_reminders(ocw_rbuf *p, ocw_reminder_entry *out, uint16_t cap, uint16_t *count);
+ocw_result ocw_decode_list_deleted_files(ocw_rbuf *p);
+ocw_result ocw_decode_deleted_files(ocw_rbuf *p, ocw_deleted_file *out, uint16_t cap, uint16_t *count);
+ocw_result ocw_decode_restore_file(ocw_rbuf *p, ocw_restore_file *m);
 ocw_result ocw_decode_invite_to_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_remove_from_channel(ocw_rbuf *p, ocw_channel_member_op *m);
 ocw_result ocw_decode_open_dm(ocw_rbuf *p, ocw_open_dm *m);

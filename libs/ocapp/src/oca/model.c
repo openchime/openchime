@@ -528,6 +528,7 @@ int oca_model_receipts_on(const oca_model *m) {
 void oca_model_free(oca_model *m) {
     oca_versions_free(m->versions); m->versions = NULL;
     free(m->reminders); m->reminders = NULL; m->n_reminders = 0;
+    free(m->dfiles); m->dfiles = NULL; m->n_dfiles = 0;
     free(m->rn_body); m->rn_body = NULL; m->rn_ready = 0;
     free(m->my_conns); m->my_conns = NULL; m->n_my_conns = 0;
     free(m->all_conns); m->all_conns = NULL; m->n_all_conns = 0;
@@ -2679,6 +2680,13 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->n_reminders = e->n_rems;
         e->rems = NULL;
         m->reminders_seq++;
+        break;
+    case OCA_EV_DELETED_FILES:
+        free(m->dfiles);
+        m->dfiles = e->dfiles;
+        m->n_dfiles = e->n_dfiles;
+        e->dfiles = NULL;
+        m->dfiles_seq++;
         break;
     case OCA_EV_CHANNEL_DESCRIPTION: {
         /* Both the answer to a fetch and the announcement of a change arrive as

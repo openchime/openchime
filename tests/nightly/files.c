@@ -621,7 +621,9 @@ static void test_previews(void) {
             uint8_t buf[64]; ocw_wbuf wb; ocw_wbuf_init(&wb, buf, sizeof buf);
             ocw_delete dl = { 1, newest_in(r.f.d, 1) };
             CHECK(ocw_encode_delete(&wb, r.bob.w.version, &dl) == OCW_OK && answer(&r.bob, buf, wb.len) == 0);
-            CHECK(ui_daemon_clock(r.f.d, 25ull * 3600 * 1000) == 0);                /* left unattached: reclaimed after its day */
+            /* Left unattached: kept OPENCHIME_FILE_RECOVERY_DAYS (30) to be
+             * restored, then reclaimed with its previews. */
+            CHECK(ui_daemon_clock(r.f.d, 31ull * 24 * 3600 * 1000) == 0);
             for (int k = 0; k < 60 && q(r.f.d, "SELECT reclaimed_at_ms FROM attachments WHERE id=%llu", aj) == 0; k++) { synced(&r.bob); }
             CHECK(q(r.f.d, "SELECT reclaimed_at_ms FROM attachments WHERE id=%llu", aj) != 0);
             CHECK(ui_daemon_clock(r.f.d, 6ull * 60 * 1000) == 0);                   /* its previews, on the next pass */
@@ -1369,6 +1371,48 @@ static void test_image_app(void) {
  * - Images fit the window, never enlarged past actual size. (Desktop)
  * - Images have an inline preview and a larger expanded preview. (All clients)
  */
+/* recently_deleted_app:
+ * - Files has Recently deleted: the files a deleted message carried, while they are kept, with Restore. (Desktop)
+ * - Restore posts the file again in its channel, by whoever restores it. (Desktop)
+ */
+static void test_recently_deleted_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    /* bob shares plan.txt, then deletes the message. */
+    uint64_t att = 0;
+    uint32_t chunk = 0;
+    CHECK(up_begin(&r.bob, 1, "plan.txt", "text/plain", 4, 41, &att, &chunk) == 0 &&
+          up_chunk(&r.bob, att, 0, "plan", 4) == 0 && up_end(&r.bob, att, NULL, NULL) == 0);
+    CHECK(post_with(&r.bob, 1, "the plan", &att, 1) == 0);
+    {
+        uint8_t buf[64]; ocw_wbuf wb; ocw_wbuf_init(&wb, buf, sizeof buf);
+        ocw_delete dl = { 1, newest_in(r.f.d, 1) };
+        CHECK(ocw_encode_delete(&wb, r.bob.w.version, &dl) == OCW_OK && answer(&r.bob, buf, wb.len) == 0);
+    }
+    CHECK(q(r.f.d, "SELECT detached_at_ms > 0 FROM attachments WHERE id=%llu", att) == 1);
+    ui_client *c = app_as(&r, "bob");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64];
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "files.deleted") == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "files.restore.%llu", (unsigned long long)att);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, ui_shows(c, "Recently deleted") && ui_shows(c, "plan.txt") && ui_tree_has(c, id, NULL, 0));
+        CHECK(ui_check(c, "files", "recently_deleted", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && q(r.f.d, "SELECT message_id IS NOT NULL FROM attachments WHERE id=%llu", att) != 1; k++) ui_sync(c);
+        CHECK(q(r.f.d, "SELECT message_id IS NOT NULL FROM attachments WHERE id=%llu", att) == 1);
+        CHECK(q(r.f.d, "SELECT author_id = (SELECT id FROM users WHERE subject='local:bob') FROM messages "
+                       "WHERE id=(SELECT message_id FROM attachments WHERE id=%llu)", att) == 1);
+        for (int k = 0; k < 40 && ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
+        CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));   /* gone from the list */
+    }
+    if (c) CHECK(ui_check(c, "files", "recently_deleted_app_end", &UI_DEFAULT) == 0);
+    room_close(&r);
+}
+
 static void test_lightbox_app(void) {
     room r;
     CHECK(room_open(&r, NULL) == 0);
@@ -1450,5 +1494,6 @@ int run_files_tests(void) {
     FLOW(files_view_app);
     FLOW(image_app);
     FLOW(lightbox_app);
+    FLOW(recently_deleted_app);
     return failures;
 }

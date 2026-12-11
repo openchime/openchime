@@ -305,6 +305,10 @@ void ocd_dbw_fire_due_reminders(sqlite3 *db, uint64_t now, ocd_dbres ***tail);
 /* A repeating reminder's next time after `at`, in a zone `tz_min` minutes
  * east of UTC, its monthly day `anchor_day`; `at` for none. */
 uint64_t ocd_dbw_reminder_next(uint64_t at, uint8_t repeat, int tz_min, int anchor_day);
+ocd_dbres *ocd_dbw_process_list_deleted_files(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_restore_file(sqlite3 *db, const ocd_job *j);
+/* RESTORE_FILE's send: link a file whoever uploaded it, while on. */
+void ocd_dbw_link_any_uploader(int on);
 ocd_dbres *ocd_dbw_process_load_enrollment(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_identity(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_load_tls_state(sqlite3 *db, const ocd_job *j);

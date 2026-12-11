@@ -2814,3 +2814,17 @@ the worker makes of it is a period node (`summary_nodes.kind` 3) carrying that
 `root_id`; a span's period has none, and each is found only by its own kind
 of request. Every row before this reads `0`.
 
+## 3cq. Migration 0104 — files kept after a delete (REQ-052)
+
+```sql
+ALTER TABLE attachments ADD COLUMN detached_at_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attachments ADD COLUMN detached_by INTEGER NOT NULL DEFAULT 0;
+```
+
+When a person's `DELETE` detached the file, and who deleted it; `0` for every
+other file, a retention pass's or a purge's included. *Written* by `DELETE`,
+and cleared when `RESTORE` or `RESTORE_FILE` ([PROTOCOL.md](./PROTOCOL.md))
+attaches it again. *Read* by the storage pass, whose orphan sweep leaves such
+a file, and a video's poster with it, for `OPENCHIME_FILE_RECOVERY_DAYS` after
+it was detached; and by `LIST_DELETED_FILES`. Every row before this reads `0`.
+

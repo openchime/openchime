@@ -1765,6 +1765,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 67);
     CHECK(OCW_PROTOCOL_VERSION >= 68);
     CHECK(OCW_PROTOCOL_VERSION >= 69);
+    CHECK(OCW_PROTOCOL_VERSION >= 70);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3846,6 +3847,28 @@ static void test_summarize_frames(void) {
           out.scope == OCW_SUM_THREAD && out.thread_root == 4242);
 }
 
+/* Recently deleted files (REQ-052), both ways. */
+static void test_deleted_file_frames(void) {
+    {
+        ROUNDTRIP(ocw_encode_list_deleted_files(&w, OCW_PROTOCOL_VERSION), OCW_MSG_LIST_DELETED_FILES, h, p);
+        CHECK(ocw_decode_list_deleted_files(&p) == OCW_OK);
+    }
+    {
+        ocw_deleted_file f[1] = { { 921, 1, ocw_slice_str("plan.pdf"), 2048, 5000, 3, 4 } };
+        ocw_deleted_files in = { 1, f };
+        ROUNDTRIP(ocw_encode_deleted_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_DELETED_FILES, h, p);
+        ocw_deleted_file out[OCW_MAX_DELETED_FILES]; uint16_t n = 0;
+        CHECK(ocw_decode_deleted_files(&p, out, OCW_MAX_DELETED_FILES, &n) == OCW_OK && n == 1 &&
+              out[0].attachment_id == 921 && slice_eq_str(out[0].filename, "plan.pdf") && out[0].size == 2048 &&
+              out[0].deleted_by == 3 && out[0].uploader_id == 4);
+    }
+    {
+        ocw_restore_file in = { 921 }, out = { 0 };
+        ROUNDTRIP(ocw_encode_restore_file(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_RESTORE_FILE, h, p);
+        CHECK(ocw_decode_restore_file(&p, &out) == OCW_OK && out.attachment_id == 921);
+    }
+}
+
 static void test_profile_field_frames(void) {
     {
         ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage"), ocw_slice_str("Work") };
@@ -4160,6 +4183,7 @@ int run_protocol_tests(void) {
     test_message_version_frames();
     test_reminder_frames();
     test_summarize_frames();
+    test_deleted_file_frames();
     test_out_of_office_frames();
     test_channel_manager_frames();
     test_emoji_rename_frames();

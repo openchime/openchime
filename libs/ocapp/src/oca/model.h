@@ -725,6 +725,12 @@ typedef struct {
     oca_reminder *reminders;
     uint16_t  n_reminders;
     uint32_t  reminders_seq;
+
+    /* Files I may restore (REQ-052), newest deletion first; `dfiles_seq`
+     * moves with each list. */
+    oca_deleted_file *dfiles;
+    uint16_t  n_dfiles;
+    uint32_t  dfiles_seq;
     size_t    n_saved, cap_saved;
     /* Drafts (REQ-223). Always loaded — the sidebar marks conversations that
      * hold one — so unlike `saved` this has no open/close, only a generation

@@ -2290,3 +2290,17 @@ void oca_client_reminder(oca_client *c, uint64_t id, uint8_t op, uint64_t to_use
     cmd->body = strdup(text ? text : "");
     oca_queue_push(&c->cmds, cmd);
 }
+
+void oca_client_list_deleted_files(oca_client *c) {
+    if (!c) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_DELETED_FILES);
+    if (cmd) oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_restore_file(oca_client *c, uint64_t attachment_id) {
+    if (!c || !attachment_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_RESTORE_FILE);
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}

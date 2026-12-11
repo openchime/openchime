@@ -2221,6 +2221,13 @@ static const char MIGRATION_0103[] =
      * for a span of the conversation. */
     "ALTER TABLE summary_requests ADD COLUMN root_id INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0104[] =
+    /* A file a person's delete detached (REQ-052): when, and by whom, so it
+     * is kept OPENCHIME_FILE_RECOVERY_DAYS for them to restore. 0 for every
+     * other file, and for those a retention pass or a purge detached. */
+    "ALTER TABLE attachments ADD COLUMN detached_at_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE attachments ADD COLUMN detached_by INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2325,6 +2332,7 @@ const ocd_migration ocd_migrations[] = {
     { 101, MIGRATION_0101 },
     { 102, MIGRATION_0102 },
     { 103, MIGRATION_0103 },
+    { 104, MIGRATION_0104 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

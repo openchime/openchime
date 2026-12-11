@@ -505,7 +505,9 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* GET_MESSAGE_VERSIONS: an edited message's earlier versions (REQ-051). */
        OCD_JOB_MESSAGE_VERSIONS = 295,
        /* SET_REMINDER (REQ-283): add, change, delete or list one's reminders. */
-       OCD_JOB_SET_REMINDER = 296 };
+       OCD_JOB_SET_REMINDER = 296,
+       /* Files a delete detached (REQ-052): listed, and one posted again. */
+       OCD_JOB_LIST_DELETED_FILES = 297, OCD_JOB_RESTORE_FILE = 298 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -1261,7 +1263,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_ALT_TEXT = 172, OCD_RES_ALT_TEXT_ERR = 173,
        OCD_RES_BOOKMARKS = 174, OCD_RES_BOOKMARK_ERR = 175,
        OCD_RES_MESSAGE_VERSIONS = 176, OCD_RES_MESSAGE_VERSIONS_ERR = 177,
-       OCD_RES_REMINDERS = 178, OCD_RES_REMINDER_ERR = 179 };
+       OCD_RES_REMINDERS = 178, OCD_RES_REMINDER_ERR = 179,
+       OCD_RES_DELETED_FILES = 180, OCD_RES_RESTORE_FILE_ERR = 181 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2138,6 +2141,10 @@ typedef struct ocd_dbres {
     struct ocd_reminder_row { uint64_t id, target_user, target_channel, message_id, next_at;
                               uint8_t repeat; char *text; } *rem_rows;
     size_t                  n_rem_rows;
+
+    /* DELETED_FILES (REQ-052): newest deletion first. */
+    struct ocd_deleted_file { uint64_t id, channel_id, size, deleted_at, deleted_by, uploader; char *name; } *df_rows;
+    size_t                  n_df_rows;
     ocd_outwh_due           *owh_due;
     size_t                  n_owh_due;
     /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */

@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 69** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 70** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 70 added `LIST_DELETED_FILES`, `DELETED_FILES` and `RESTORE_FILE`, files a
+> delete took away (REQ-052). Version
 > 69 appended `last_seen` to each `USER_LIST` entry, for owners and admins
 > alone. Version
 > 68 appended `thread_root` to `SUMMARIZE`, for the thread scope (REQ-310).
@@ -4683,6 +4685,25 @@ past 4, a reminder that is not the sender's, or a 101st.
 `message_id` (u64), `next_at_ms` (u64), `repeat` (u8), `text` (lstr) },
 soonest first: the creator's own, sent to each of their connections after
 every `SET_REMINDER` and whenever the sweep moves or removes one.
+| `0x0171` | `LIST_DELETED_FILES` | C → S | the files a delete took away that I may restore (REQ-052) |
+| `0x0172` | `DELETED_FILES` | S → C | those files, newest deletion first |
+| `0x0173` | `RESTORE_FILE` | C → S | one of them, posted again in its channel |
+
+### Recently deleted files (REQ-052)
+
+**`LIST_DELETED_FILES` (C → S), `0x0171`** — empty. Answered by
+**`DELETED_FILES` (S → C), `0x0172`**: `count` (u16, at most 200), then `count`
+× { `attachment_id` (u64), `channel_id` (u64), `filename` (str), `size` (u64),
+`deleted_at` (u64, ms), `deleted_by` (u64), `uploader_id` (u64) }, newest
+deletion first. These are the files a person's `DELETE` detached, still within
+`OPENCHIME_FILE_RECOVERY_DAYS`, that the asker uploaded or deleted (or any, for
+an owner or admin), in channels they can read.
+
+**`RESTORE_FILE` (C → S), `0x0173`** — `attachment_id` (u64), one of those:
+posted again in its channel as a new message by the person restoring it,
+answered as a `SEND` is (`SEND_ACK`, and the `BROADCAST` to the channel), with
+the send's own refusals. One they may not restore, or no longer kept, is
+refused `UNKNOWN_ATTACHMENT`.
 
 ## 10. Connection state machine
 

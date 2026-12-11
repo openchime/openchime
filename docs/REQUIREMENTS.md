@@ -493,6 +493,14 @@ where one exists.
   [PROTOCOL.md](./details/PROTOCOL.md) `RESTORE`, [SCHEMA.md](./details/SCHEMA.md) migration 0052, [PRIVATE-DM.md](./details/PRIVATE-DM.md) for an
   encrypted DM, ARCH-78).
 
+  **Recovering files.** After that, a deleted message's files have been kept
+  for `OPENCHIME_FILE_RECOVERY_DAYS` (30 by default; 0 reclaims them as
+  before) under Files, **Recently deleted**. Their uploader, whoever deleted
+  the message, and owners and admins have been able to restore one, which
+  posts it again as a new message in its channel by the person restoring it,
+  since the original is a tombstone. Files removed by retention or a channel
+  purge have not been kept ([SCHEMA.md](./details/SCHEMA.md) §3cq).
+
 - **REQ-053.** Full message history has had no retention cutoff or paid-tier
   history cap of the kind Slack's free tier imposes.
 - **REQ-054.** A message body has been capped at approximately 64KB
