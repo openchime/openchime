@@ -128,6 +128,7 @@ const ocd_cfg_row ocd_cfg_table[] = {
     ENUM("OPENCHIME_PUSH", OCD_CFG_OPERATOR, G_FLAG, "off", "off|on", "Whether mobile push (ARCH-16/85), contentless, goes through the OpenChime services at the connection's origin; needs OPENCHIME_ENROLL_URL.", push.on),
     STR("OPENCHIME_PUSH_URL", OCD_CFG_OPERATOR, G_FLAG, NULL, "Where push goes instead of the connection's origin; set alone, it turns push on. https, or http to loopback for a test.", F(push.url), NULL, 0, 0),
     ENUM("OPENCHIME_INVITE_MAIL", OCD_CFG_OPERATOR, G_FLAG, "off", "off|on", "Whether invitations bound to an address are reported to central for it to mail (REQ-280); needs an active enrollment.", invite_mail),
+    ENUM("OPENCHIME_WEBHOOK_FORWARDING", OCD_CFG_OPERATOR, G_FLAG, "off", "off|on", "Whether this workspace's webhooks reach it through central when nothing outside can reach the box: it holds one connection out to central, which hands down each request sent to `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, and nothing is kept on the way (docs/details/PROTOCOL.md §5.15). Needs an active enrollment.", webhook_forwarding),
 
     /* --- Managed: set only with the box's ticket (CONFIG.md "A managed box") */
     STR("OPENCHIME_MANAGED_TICKET", OCD_CFG_MANAGED, G_MAN, NULL, "The one-time claim ticket; with it the box is managed and the other rows here may be set.", F(enroll.ticket), NULL, OCD_CFG_SECRET, 0),

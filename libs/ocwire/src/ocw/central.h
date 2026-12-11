@@ -19,6 +19,9 @@
 #define OCW_CENTRAL_ADDRESS        OCW_CENTRAL_WORKSPACE "/machine/address"
 #define OCW_CENTRAL_INVITE_NOTIFY  OCW_CENTRAL_WORKSPACE "/machine/invite/notify"
 #define OCW_CENTRAL_PUSH_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/push/notify"
+/* Webhook forwarding (control plane's WEBHOOK-FORWARDING.md): the WebSocket a
+ * firewalled workspace holds open for central to hand its webhooks down. */
+#define OCW_CENTRAL_HOOKS_CONNECT  OCW_CENTRAL_WORKSPACE "/machine/hooks/connect"
 #define OCW_CENTRAL_TLS_NAMES      OCW_CENTRAL_WORKSPACE "/machine/tls/names"
 #define OCW_CENTRAL_TLS_CERTIFICATE OCW_CENTRAL_WORKSPACE "/machine/tls/certificate"
 /* The invitations central queued for this workspace (ARCH-85): taken on a

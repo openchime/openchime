@@ -30,6 +30,7 @@
 #include "ocd/dbwriter.h"
 #include "ocd/enroll.h"
 #include "ocd/invite_mail.h"
+#include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
 #include "ocd/address_report.h"
@@ -157,6 +158,7 @@ typedef struct {
     ocd_address_report *addr;              /* the address report (AUTH.md §3.6) */
     ocd_push        *push;
     ocd_invite_mail *invite_mail;
+    ocd_hookfwd     *hookfwd;
     ocd_central_invites *central_invites;  /* the invitations central queues (ARCH-85) */
     ocd_release_notes_worker *release_notes;   /* the clients' release notes (PROTOCOL.md §5.16r) */
     /* The CA-issued certificate (TLS.md, "Certificates"): its worker, the TLS
@@ -349,6 +351,17 @@ static void start_services(services *f) {
             fprintf(stderr, "openchimed: invitation mail on (audience=%s)\n", f->audience);
         } else {
             fprintf(stderr, "openchimed: invitation mail failed to start\n");
+        }
+    }
+    /* Webhook forwarding (hookfwd.h): central hands this box its webhooks down
+     * a connection it holds open, for a box nothing outside can reach. */
+    if (cfg->webhook_forwarding) {
+        f->hookfwd = ocd_hookfwd_start(cfg->enroll.url, f->audience, f->privkey);
+        if (f->hookfwd) {
+            ocd_netloop_set_hookfwd(f->hookfwd);
+            fprintf(stderr, "openchimed: webhook forwarding on (audience=%s)\n", f->audience);
+        } else {
+            fprintf(stderr, "openchimed: webhook forwarding failed to start\n");
         }
     }
     /* The invitations central queues for this workspace (ARCH-85): taken, made,
@@ -1066,6 +1079,9 @@ int main(int argc, char **argv) {
         if (enroll_active) start_services(&svc);
         else if (managed_claim) svc.ticket = ticket;
     }
+    if (cfg->webhook_forwarding && !enroll_active && !svc.ticket)
+        fprintf(stderr, "openchimed: OPENCHIME_WEBHOOK_FORWARDING is on, but this workspace has no "
+                        "active enrollment; webhooks reach it only directly\n");
     if (cfg->invite_mail && !enroll_active && !svc.ticket)
         fprintf(stderr, "openchimed: OPENCHIME_INVITE_MAIL is on, but this workspace has no "
                         "active enrollment; invitations are shared by copying them\n");
@@ -1247,6 +1263,7 @@ int main(int argc, char **argv) {
     pthread_mutex_destroy(&svc.adopt_mu);
     ocd_netloop_set_push(NULL);
     ocd_netloop_set_invite_mail(NULL);
+    ocd_netloop_set_hookfwd(NULL);
     ocd_netloop_set_central_invites(NULL);
     ocd_central_invites_stop(svc.central_invites);
     ocd_netloop_set_release_notes(NULL);
@@ -1255,6 +1272,7 @@ int main(int argc, char **argv) {
     ocd_webhooks_out_stop(owh);
     ocd_push_stop(svc.push);
     ocd_invite_mail_stop(svc.invite_mail);
+    ocd_hookfwd_stop(svc.hookfwd);
     free(svc.privkey);
     free(svc.audience);
     ocd_unfurler_stop(unfurler);

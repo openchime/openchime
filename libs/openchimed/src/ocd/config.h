@@ -181,6 +181,7 @@ typedef struct {
     struct { const char *url, *ticket; } enroll;
     struct { const char *url; int on; } push;   /* OPENCHIME_PUSH, OPENCHIME_PUSH_URL */
     int invite_mail;                    /* REQ-280; needs an active enrollment */
+    int webhook_forwarding;             /* webhooks through central (hookfwd.h); needs an active enrollment */
 
     /* The certificate's source (OPENCHIME_TLS), and for ACME its names, CA and contact. */
     struct {

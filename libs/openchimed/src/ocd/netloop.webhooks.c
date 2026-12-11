@@ -277,7 +277,15 @@ void ocd_nl_result_webhook_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
     size_t blen = w.len;
     ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
     ocd_nl_fanout_actions(ep, conns, r);   /* a webhook can post an action too (REQ-058) */
-    /* ...then 200 the webhook sender and close its HTTP connection. */
+    /* ...then 200 the webhook sender and close its HTTP connection -- or, for
+     * one central forwarded (hookfwd.h), answer it back down the connection. */
+    if (r->conn_id & OCD_HOOKFWD_CONN_BIT) {
+        char jb[64];
+        int jn = snprintf(jb, sizeof jb, "{\"ok\":true,\"message_id\":%llu}\n", (unsigned long long)r->message_id);
+        ocd_hookfwd_answer(__atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE), r->conn_id, 200, "application/json", jb,
+                           jn > 0 ? (size_t)jn : 0);
+        return;
+    }
     conn *hc = ocd_nl_find_by_id(conns, r->conn_id);
     if (hc) {
         char jb[64];
@@ -292,9 +300,9 @@ void ocd_nl_result_webhook_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
 void ocd_nl_result_webhook_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     (void)dbw;
     ocw_wbuf w;
-    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
-    if (!c) return;
-    if (c->http) {
+    conn *c = (r->conn_id & OCD_HOOKFWD_CONN_BIT) ? NULL : ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c && !(r->conn_id & OCD_HOOKFWD_CONN_BIT)) return;
+    if (!c || c->http) {
         int status = 404; const char *msg = "unknown webhook\n";
         if (r->err_code == OCW_ERR_INTERNAL) { status = 500; msg = "error\n"; }
         /* 403, not 404: the token is real and the sender is entitled to use
@@ -303,6 +311,10 @@ void ocd_nl_result_webhook_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
          * different problem with a different fix. */
         else if (r->err_code == OCW_ERR_CHANNEL_ARCHIVED) {
             status = 403; msg = "channel is archived\n";
+        }
+        if (!c) {     /* forwarded by central: the answer goes back down its connection */
+            ocd_hookfwd_answer(__atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE), r->conn_id, status, "text/plain", msg, strlen(msg));
+            return;
         }
         ocd_nl_http_reply(c, status, "text/plain", msg, strlen(msg));
         ocd_nl_flush_out(c);

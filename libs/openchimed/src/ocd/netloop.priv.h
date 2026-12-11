@@ -18,6 +18,7 @@
 #include "ocd/config.h"
 #include "ocd/push.h"
 #include "ocd/invite_mail.h"
+#include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
 #include "ocd/release_notes.h"
@@ -782,6 +783,12 @@ extern __thread int       ocd_nl_loop_udp;
 extern __thread uint16_t  ocd_nl_loop_udp_port;
 extern int ocd_nl_syncs_pending;
 extern ocd_invite_mail *ocd_nl_invite_mail;
+/* Webhook forwarding (hookfwd.h): the worker, set once it starts, and its
+ * eventfd as this loop's epoll set holds it (-1 until it is added). */
+extern ocd_hookfwd *ocd_nl_hfw;
+extern __thread int ocd_nl_hfw_fd;
+void ocd_nl_hfw_sync(int ep);
+void ocd_nl_hfw_drain(int ep, conn **conns, ocd_dbwriter *dbw);
 extern ocd_central_invites *ocd_nl_central_invites;
 extern ocd_webhooks_out *ocd_nl_owh;
 extern __thread ocd_release_notes_worker *ocd_nl_rn_held;

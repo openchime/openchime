@@ -4917,6 +4917,7 @@ Each behaviour is marked with where it applies:
 - A successful post answers 200 with the message's id. *(Server)* — `integrations/webhooks_in`
 - A revoked webhook gets 404 "unknown webhook"; an archived channel gets 403 "channel is archived". *(Server)* — `integrations/webhooks_in`
 - Incoming webhooks post to /webhook/<token>. *(Server)* — `integrations/webhooks_in`
+- A self-hosted workspace nothing outside can reach takes its incoming webhooks through central, at `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, when `OPENCHIME_WEBHOOK_FORWARDING` is on: each is handled as the same post made directly, and nothing of it is kept on the way. *(Operator)* — not asserted: tests/test/netloop.c and tests/test/hookfwd.c, against a stand-in for central.
 - A webhook stops when turned off or its creator is removed, but keeps working after the creator leaves the channel. *(Server)* — `integrations/webhooks_in`
 - A body that is neither JSON nor a form is posted as sent. *(Server)* — `integrations/webhooks_in`
 - Form bodies are read from their payload field as JSON. *(Server)* — `integrations/webhooks_in`

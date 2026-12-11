@@ -429,6 +429,11 @@ int ocd_enroll_sign_address_proof(const char *privkey_pem, const char *audience,
     return sign_line(privkey_pem, OCD_ADDRESS_PROOF_PREFIX, audience, nonce, sig_b64, sig_cap);
 }
 
+int ocd_enroll_sign_hooks(const char *privkey_pem, const char *audience, const char *nonce,
+                          char *sig_b64, size_t sig_cap) {
+    return sign_line(privkey_pem, OCD_HOOKS_PREFIX, audience, nonce, sig_b64, sig_cap);
+}
+
 int ocd_enroll_nonce_ok(const char *nonce, size_t len) {
     if (len != OCD_ADDRESS_NONCE_LEN) return 0;
     for (size_t i = 0; i < len; i++) {

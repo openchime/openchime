@@ -2451,6 +2451,27 @@ read-only, REQ-035); `404` (unknown or disabled token); `405` (non-POST); `408`
 `Content-Length` over `MAX_BODY_SIZE`, refused as soon as the headers are read,
 before the body is); `429` (per-token rate limit, 60/min).
 
+**Through central, for a box nothing outside can reach.** A self-hosted
+workspace connected to the OpenChime services, with
+`OPENCHIME_WEBHOOK_FORWARDING=on` ([CONFIG.md](./CONFIG.md)), also takes its
+webhooks through central. Its senders post to
+`https://<central>/v1/hooks/workspace/<audienceId>/webhook/<token>` instead,
+the token in hex as above. The daemon holds one WebSocket open to central at
+`/v1/workspace/machine/hooks/connect`, answers its challenge with the
+enrollment key (a signature over `openchime-hooks-v1|<audienceId>|<nonce>`),
+and from central's `ready` takes each request central hands down. A request
+for `/webhook/<token>` is handled exactly as the same POST made directly, with
+the same token lookup, payload, rate limit, fan-out and answers above; any
+other path, or another method, is `404`. Central answers the sender with what
+the daemon answered, or itself when the daemon cannot: `503` with no
+connection open, `504` after 10 seconds, `413` over 1 MiB. Nothing of a
+forwarded request is written down on the way: the daemon logs its status and
+its body's size only. The daemon answers pings and reconnects after a close
+with backoff, except after `4001` (replaced by a newer connection of its own)
+and `4002` (the enrollment was revoked or re-paired), after which it stops
+until it is enrolled again. The contract both sides build to is the control
+plane's webhook-forwarding document.
+
 ---
 
 ### 5.16 Notification preferences (REQ-130, REQ-131)

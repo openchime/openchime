@@ -2494,6 +2494,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         /* Work carried over from the last turn is not waited for. */
         /* A presence change a DND edit made waits for no timeout either: it is
          * sent at the start of the next turn (ocd_nl_expire_snoozes). */
+        ocd_nl_hfw_sync(ep);     /* a forwarding worker started since: its requests wake this loop too */
         int nfds = epoll_wait(ep, events, 64,
                               (db_more || xfer_more || relay_more || io_more || ocd_nl_dnd_dirty) ? 0 : 500);
         turn_start = mono_us();
@@ -2537,6 +2538,10 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
                 uint64_t cnt;
                 while (read(ocd_nl_rn_fd, &cnt, sizeof cnt) > 0) { /* drain the counter */ }
                 ocd_nl_deliver_release_notes(ep, conns);
+                continue;
+            }
+            if (ocd_nl_hfw_fd >= 0 && fd == ocd_nl_hfw_fd) {
+                ocd_nl_hfw_drain(ep, conns, dbw);
                 continue;
             }
             if (ocd_nl_owh_fd >= 0 && fd == ocd_nl_owh_fd) {
@@ -2640,6 +2645,8 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     ocd_nl_callrec_fd = -1;
     ocd_nl_rn_leave(ep);
     if (ocd_nl_owh_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_owh_fd, NULL);
+    if (ocd_nl_hfw_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_hfw_fd, NULL);
+    ocd_nl_hfw_fd = -1;
     ocd_nl_owh_fd = -1;
     for (owh_wait *x = ocd_nl_owh_waits, *next; x; x = next) { next = x->next; ocd_nl_owh_wait_free(x); }
     ocd_nl_owh_waits = NULL;
@@ -2791,6 +2798,10 @@ void ocd_netloop_set_push(struct ocd_push *push) {
 
 void ocd_netloop_set_invite_mail(struct ocd_invite_mail *m) {
     __atomic_store_n(&ocd_nl_invite_mail, m, __ATOMIC_RELEASE);
+}
+
+void ocd_netloop_set_hookfwd(struct ocd_hookfwd *h) {
+    __atomic_store_n(&ocd_nl_hfw, h, __ATOMIC_RELEASE);
 }
 
 void ocd_netloop_set_central_invites(struct ocd_central_invites *ci) {

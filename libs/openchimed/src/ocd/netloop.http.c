@@ -173,7 +173,6 @@ void ocd_nl_sites_init(void) {
     ocd_nl_health_site.routes = HEALTH_ROUTES; ocd_nl_health_site.n = sizeof HEALTH_ROUTES / sizeof HEALTH_ROUTES[0];
     ocd_nl_landing_publish();
 }
-
 /* ---- SCIM provisioning (scim.h, AUTH.md §8.14) ---------------------------- */
 
 static void scim_reply(conn *c, int status, const char *body, size_t len, const char *extra) {
@@ -252,36 +251,30 @@ void ocd_nl_result_scim(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     }
 }
 
-/* Dispatch one webhook post, routed here by the I/O thread (POST under
- * WEBHOOK_PREFIX). Returns 0 to keep the connection (the post is awaiting its
- * result) or -1 to close (a response has been queued). */
-static int on_http_request(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
+
+/* One webhook post (POST under WEBHOOK_PREFIX), from a connection or
+ * forwarded by central (hookfwd.h): its job submitted for `conn_id`, 0; or
+ * answered at once, -1, with the status and text to answer in *status, *msg. */
+static int webhook_post(const ocd_http_req *req, uint64_t conn_id, ocd_dbwriter *dbw, int *status, const char **msg) {
     static const char PFX[] = WEBHOOK_PREFIX;
     size_t pfx = sizeof PFX - 1;
-    if (req->path_len <= pfx || memcmp(req->path, PFX, pfx) != 0) {
-        ocd_nl_http_reply(c, 404, "text/plain", "not found\n", 10);
-        return -1;
-    }
+    *status = 404; *msg = "not found\n";
+    if (req->path_len <= pfx || memcmp(req->path, PFX, pfx) != 0) return -1;
     const char *tokhex = req->path + pfx;
     size_t tokhexlen = req->path_len - pfx;
     const char *q = memchr(tokhex, '?', tokhexlen);      /* drop any query string */
     if (q) tokhexlen = (size_t)(q - tokhex);
 
     uint8_t token[OCW_SESSION_TOKEN_LEN];
-    if (ocd_nl_hex_decode(tokhex, tokhexlen, token, sizeof token) != (int)sizeof token) {
-        ocd_nl_http_reply(c, 404, "text/plain", "not found\n", 10);
-        return -1;
-    }
+    if (ocd_nl_hex_decode(tokhex, tokhexlen, token, sizeof token) != (int)sizeof token) return -1;
     /* What the payload says, composed and capped at a message's size (ARCH-71). */
     char *text = malloc(OCW_MAX_BODY_SIZE + 1);
     size_t tlen = 0;
-    if (!text) {
-        ocd_nl_http_reply(c, 500, "text/plain", "error\n", 6);
-        return -1;
-    }
+    *status = 500; *msg = "error\n";
+    if (!text) return -1;
     if (!ocd_http_webhook_payload(req, text, OCW_MAX_BODY_SIZE + 1, &tlen) || tlen == 0) {
         free(text);
-        ocd_nl_http_reply(c, 400, "text/plain", "empty message\n", 14);
+        *status = 400; *msg = "empty message\n";
         return -1;
     }
 
@@ -291,22 +284,74 @@ static int on_http_request(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) 
     uint64_t now = ocd_nl_now_ms();
     if (ocd_nl_webhook_rl && ocd_ratelimit_blocked(ocd_nl_webhook_rl, key, now)) {
         free(text);
-        ocd_nl_http_reply(c, 429, "text/plain", "rate limited\n", 13);
+        *status = 429; *msg = "rate limited\n";
         return -1;
     }
     if (ocd_nl_webhook_rl) ocd_ratelimit_record(ocd_nl_webhook_rl, key, now);
 
-    ocd_job *j = ocd_job_new(OCD_JOB_WEBHOOK_POST, c->conn_id);
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBHOOK_POST, conn_id);
     if (!j || ocd_job_set_token(j, token, sizeof token) != 0 ||
         ocd_job_set_body(j, text, tlen) != 0) {
         free(text);
-        ocd_nl_http_reply(c, 500, "text/plain", "error\n", 6);
+        ocd_job_free(j);
         return -1;
     }
     free(text);                /* the job holds its own copy */
     ocd_dbwriter_submit(dbw, j);
+    return 0;
+}
+
+/* Dispatch one webhook post, routed here by the I/O thread (POST under
+ * WEBHOOK_PREFIX). Returns 0 to keep the connection (the post is awaiting its
+ * result) or -1 to close (a response has been queued). */
+static int on_http_request(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
+    int status;
+    const char *msg;
+    if (webhook_post(req, c->conn_id, dbw, &status, &msg) != 0) {
+        ocd_nl_http_reply(c, status, "text/plain", msg, strlen(msg));
+        return -1;
+    }
     c->http_pending = 1;       /* response written when the post result returns */
     return 0;
+}
+
+/* ---- webhook forwarding (hookfwd.h) ------------------------------------------- */
+
+void ocd_nl_hfw_sync(int ep) {
+    ocd_hookfwd *h = __atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE);
+    if (!h || ocd_nl_hfw_fd >= 0) return;
+    ocd_nl_hfw_fd = ocd_hookfwd_eventfd(h);
+    if (ocd_nl_hfw_fd < 0) return;
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.events = EPOLLIN; ev.data.fd = ocd_nl_hfw_fd;
+    epoll_ctl(ep, EPOLL_CTL_ADD, ocd_nl_hfw_fd, &ev);
+}
+
+/* Each request central handed down, handled as the same post made directly;
+ * its answer goes back to the worker when the post's result returns, or now
+ * when it is refused. */
+void ocd_nl_hfw_drain(int ep, conn **conns, ocd_dbwriter *dbw) {
+    (void)ep; (void)conns;
+    ocd_hookfwd *h = __atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE);
+    if (!h) return;
+    uint64_t cnt;
+    while (read(ocd_hookfwd_eventfd(h), &cnt, sizeof cnt) > 0) {}
+    ocd_hookfwd_req fr;
+    while (ocd_hookfwd_take(h, &fr)) {
+        ocd_http_req req;
+        memset(&req, 0, sizeof req);
+        req.method = "POST"; req.method_len = 4;
+        req.path = fr.path; req.path_len = strlen(fr.path);
+        req.body = fr.body ? fr.body : ""; req.body_len = fr.body_len;
+        req.is_json = !strncasecmp(fr.ctype, "application/json", 16);
+        req.is_form = !strncasecmp(fr.ctype, "application/x-www-form-urlencoded", 33);
+        int status;
+        const char *msg;
+        if (webhook_post(&req, OCD_HOOKFWD_CONN_BIT | fr.seq, dbw, &status, &msg) != 0)
+            ocd_hookfwd_answer(h, fr.seq, status, "text/plain", msg, strlen(msg));
+        ocd_hookfwd_req_free(&fr);
+    }
 }
 
 /* An HTTP connection's request for a loop route, parsed and routed by its I/O

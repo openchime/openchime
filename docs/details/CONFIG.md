@@ -217,6 +217,7 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_PUSH` | `off` | Whether mobile push (ARCH-16/85), contentless, goes through the OpenChime services at the connection's origin; needs OPENCHIME_ENROLL_URL. One of `off`, `on`. |
 | `OPENCHIME_PUSH_URL` | *(unset)* | Where push goes instead of the connection's origin; set alone, it turns push on. https, or http to loopback for a test. |
 | `OPENCHIME_INVITE_MAIL` | `off` | Whether invitations bound to an address are reported to central for it to mail (REQ-280); needs an active enrollment. One of `off`, `on`. |
+| `OPENCHIME_WEBHOOK_FORWARDING` | `off` | Whether this workspace's webhooks reach it through central when nothing outside can reach the box: it holds one connection out to central, which hands down each request sent to `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, and nothing is kept on the way ([PROTOCOL.md](./PROTOCOL.md) §5.15). Needs an active enrollment. One of `off`, `on`. |
 
 ## Managed
 
@@ -406,6 +407,7 @@ own, off by default:
 | `OPENCHIME_AUTH=relay` (or `local,relay`) | Sign-in through the relay (ARCH-56). |
 | `OPENCHIME_PUSH=on` | Mobile push through the push gateway at the connection's origin (ARCH-16/85); `OPENCHIME_PUSH_URL` names another place for it, and set alone turns push on. |
 | `OPENCHIME_INVITE_MAIL=on` | Invitation mail (REQ-280, ARCH-85). |
+| `OPENCHIME_WEBHOOK_FORWARDING=on` | Webhooks through central, for a box nothing outside can reach ([PROTOCOL.md](./PROTOCOL.md) §5.15). |
 | `OPENCHIME_TLS=central` | The certificate for a name under the service suffix, through central (ARCH-14, [TLS.md](./TLS.md)). |
 
 Every service needs `OPENCHIME_ENROLL_URL`: the relay, `OPENCHIME_PUSH=on` and

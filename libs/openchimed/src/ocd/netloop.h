@@ -135,6 +135,9 @@ void ocd_netloop_set_push(struct ocd_push *push);
  * reports nothing. May be called while the loop runs. */
 struct ocd_invite_mail;
 void ocd_netloop_set_invite_mail(struct ocd_invite_mail *m);
+/* Webhook forwarding's worker (hookfwd.h), once it has started. */
+struct ocd_hookfwd;
+void ocd_netloop_set_hookfwd(struct ocd_hookfwd *h);
 
 /* Wire the invitations central queues (central_invites.h). When set, what came of
  * each invitation central asked for -- made, or refused and why -- is handed to

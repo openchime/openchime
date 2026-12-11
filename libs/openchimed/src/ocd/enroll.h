@@ -44,6 +44,12 @@ int ocd_enroll_sign_proof(const char *privkey_pem, const char *audience, const c
 #define OCD_ADDRESS_NONCE_LEN    43u   /* base64url, no padding, of 32 bytes */
 int ocd_enroll_sign_address_proof(const char *privkey_pem, const char *audience, const char *nonce,
                                  char *sig_b64, size_t sig_cap);
+/* Webhook forwarding's hello (hookfwd.h): the enrollment key's signature over
+ *   openchime-hooks-v1|<aud>|<nonce>
+ * (ASN.1 DER ECDSA, base64), for central's challenge on the hooks connection. */
+#define OCD_HOOKS_PREFIX "openchime-hooks-v1"
+int ocd_enroll_sign_hooks(const char *privkey_pem, const char *audience, const char *nonce,
+                          char *sig_b64, size_t sig_cap);
 /* 1 when `nonce` (len bytes, not NUL-terminated) is the shape central sends:
  * OCD_ADDRESS_NONCE_LEN base64url characters. */
 int ocd_enroll_nonce_ok(const char *nonce, size_t len);

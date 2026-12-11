@@ -135,6 +135,11 @@ static int seam_deliver(ocd_netloop_test *t) {
             if (c && (c->sync_pending || c->clock_pending) && (ocd_nl_sync_try(c, t->dbw) != 0 || ocd_nl_flush_out(c) < 0))
                 ocd_nl_conn_close(t->ep, t->conns, c->fd);
         }
+    /* Forwarded webhooks (hookfwd.h), each waiting one handled as a direct post. */
+    {
+        ocd_hookfwd *hf = __atomic_load_n(&ocd_nl_hfw, __ATOMIC_ACQUIRE);
+        if (hf && seam_drain_counter(ocd_hookfwd_eventfd(hf))) { any = 1; ocd_nl_hfw_drain(t->ep, t->conns, t->dbw); }
+    }
     seam_drain_counter(ocd_xferpool_eventfd(ocd_nl_xfers));
     ocd_xfer_job *xj;
     while ((xj = ocd_xferpool_next_result(ocd_nl_xfers)) != NULL) {

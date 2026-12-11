@@ -5,6 +5,8 @@
 
 /* The invitation mail report (invite_mail.h), NULL = off; published like push. */
 ocd_invite_mail *ocd_nl_invite_mail;
+ocd_hookfwd *ocd_nl_hfw;
+__thread int ocd_nl_hfw_fd = -1;
 
 /* The invitations central queues (central_invites.h), NULL = off; published like push. */
 ocd_central_invites *ocd_nl_central_invites;

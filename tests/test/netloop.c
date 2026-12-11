@@ -30,6 +30,8 @@
 #include "ocd/tts_render.h"
 #include "ocd/stt_render.h"
 #include "check.h"
+#include "fakecentral.h"
+#include "ocd/hookfwd.h"
 #include "testenv.h"      /* the suite's own directory */
 #include "testsignin.h"   /* a person's sign-in, on the daemon's page */
 #include "ocd/sum_worker.h"
@@ -6852,6 +6854,75 @@ static void test_oauth_wire(void) {
     own_end(&own);
 }
 
+/* A webhook central forwarded (hookfwd.h) is handled exactly as one posted
+ * directly: it posts, a member hears it, and the answer central gets is the
+ * direct one's; a wrong token is 404; past the token's rate limit, 429. */
+static int fwd_answer(fakecentral *f, char *m, size_t cap) {
+    for (int i = 0; i < 200; i++) {
+        if (g_d) ocd_netloop_seam_pump(g_d->t);
+        if (fc_recv_text(f, m, cap, 20) == 0) return 0;
+    }
+    return -1;
+}
+
+static void test_hookfwd_vertical(void) {
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0; CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[256]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_webhook cw = { OCD_DEFAULT_CHANNEL, ocw_slice_str("relay") };
+    CHECK(ocw_encode_create_webhook(&w, OCW_PROTOCOL_VERSION, &cw) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_WEBHOOK_INFO);
+    ocw_webhook_info wi; CHECK(ocw_decode_webhook_info(&p, &wi) == OCW_OK && wi.token.len == 64);
+    char hex[65], path[96];
+    memcpy(hex, wi.token.ptr, 64); hex[64] = '\0';
+
+    /* Central's stand-in, and the worker holding a connection to it. */
+    char key[2048], aud[128], url[64], m[8192];
+    fakecentral f;
+    CHECK(ocd_enroll_generate(key, sizeof key, aud, sizeof aud) == 0 && fc_listen(&f) == 0);
+    snprintf(url, sizeof url, "http://127.0.0.1:%d", f.port);
+    ocd_hookfwd *h = ocd_hookfwd_start(url, aud, key);
+    CHECK(h && fc_accept(&f, 3000, NULL, 0) == 0);
+    CHECK(fc_text(&f, "{\"type\":\"challenge\",\"nonce\":\"n0\"}") == 0 && fc_recv_text(&f, m, sizeof m, 3000) == 0);
+    CHECK(fc_text(&f, "{\"type\":\"ready\"}") == 0);
+    CHECK(ocd_hookfwd_wait_state(h, OCD_HOOKFWD_READY, NULL, 5000));
+    ocd_netloop_set_hookfwd(h);
+
+    /* Posted, as a direct post is: alice hears it; central gets 200 and its id. */
+    snprintf(path, sizeof path, "/webhook/%s?source=ci", hex);
+    CHECK(fc_request(&f, "f1", "POST", path, "application/json", "{\"text\":\"through central\"}") == 0);
+    CHECK(fwd_answer(&f, m, sizeof m) == 0 && strstr(m, "\"id\":\"f1\"") && strstr(m, "\"status\":200"));
+    char body[128];
+    CHECK(fc_answer_body(m, body, sizeof body) == 0 && strstr(body, "\"ok\":true") && strstr(body, "\"message_id\":"));
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    ocw_broadcast bc;
+    CHECK(ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.body.len == 15 && !memcmp(bc.body.ptr, "through central", 15));
+    /* A wrong token: 404. */
+    CHECK(fc_request(&f, "f2", "POST", "/webhook/00000000000000000000000000000000000000000000000000000000000000ff",
+                     "application/json", "{\"text\":\"x\"}") == 0);
+    CHECK(fwd_answer(&f, m, sizeof m) == 0 && strstr(m, "\"id\":\"f2\"") && strstr(m, "\"status\":404"));
+    /* An empty message: 400, as directly. */
+    CHECK(fc_request(&f, "f3", "POST", path, "application/json", "{}") == 0);
+    CHECK(fwd_answer(&f, m, sizeof m) == 0 && strstr(m, "\"status\":400"));
+    /* Past the token's limit: 429. */
+    int limited = 0;
+    for (int i = 0; i < 70 && !limited; i++) {
+        char id[16];
+        snprintf(id, sizeof id, "L%d", i);
+        CHECK(fc_request(&f, id, "POST", path, "text/plain", "again") == 0);
+        if (fwd_answer(&f, m, sizeof m) != 0) break;
+        limited = strstr(m, "\"status\":429") != NULL;
+    }
+    CHECK(limited);
+
+    ocd_netloop_set_hookfwd(NULL);
+    ocd_hookfwd_stop(h);
+    fc_close(&f);
+    client_close(&a);
+}
+
 static void test_webhook_vertical(void) {
     client a;
     CHECK(seam_open(&a) == 0);
@@ -11389,6 +11460,7 @@ int run_netloop_tests(void) {
         test_upload_restarted();
         test_snippet_upload_cap();
         test_webhook_vertical();
+        test_hookfwd_vertical();
         test_agent_vertical();
         test_mcp_off();
         test_mcp_wire();
