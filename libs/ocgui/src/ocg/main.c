@@ -2772,6 +2772,7 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_prefs_load_read(m);          /* their own settings, kept without the rest */
                 ocg_prefs_load_status_call(m);   /* its own setting, kept without the rest */
                 ocg_prefs_load_away_idle(m);     /* its own setting, kept without the rest */
+                ocg_prefs_load_emoji_text(m);    /* its own setting, kept without the rest */
                 g_prefs_pending = 0;
                 ocg_prefs_read_set(1);
                 if (ocg_prefs_save_held()) { ocg_prefs_save_held_set(0); ocg_prefs_save(); }

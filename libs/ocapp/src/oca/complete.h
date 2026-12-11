@@ -72,6 +72,17 @@ size_t oca_emoji_with_tone(const oca_emoji *e, uint8_t tone, char *out, size_t c
  * showing the first N and dropping whole categories off the end. */
 #define OCA_EMOJI_MAX 1024
 
+/* A message of nothing but emoji (and white space): how many, catalogue emoji
+ * with or without a skin tone, so it can be shown large; 0 for anything else,
+ * and for more than OCA_EMOJI_ONLY_MAX. */
+#define OCA_EMOJI_ONLY_MAX 23
+size_t oca_emoji_only(const char *text, size_t len);
+
+/* `text` with every catalogue emoji written as its name, `:tada:`, then
+ * `:skin-tone-N:` (2..6) for a tone, and all else as it was, into `out`
+ * (NUL-terminated, cut to fit). Returns the length written. */
+size_t oca_emoji_text(const char *text, size_t len, char *out, size_t cap);
+
 /* The whole catalogue, and the display name of a category. */
 const oca_emoji *oca_emoji_all(size_t *count);
 const char     *oca_emoji_category_name(uint8_t category);

@@ -1511,6 +1511,34 @@ static int row_height(ui_client *c, uint64_t mid) {
     return item_rect(c, id, &l, &t, &rr, &b) ? b - t : -1;
 }
 
+/* emoji_size_app:
+ * - A message of only emoji, up to 23, is shown large. (Desktop)
+ * - Show emoji as text shows emoji by their names, in messages and reactions. (Desktop)
+ */
+static void test_emoji_size_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    uint64_t big = post(&r.bob, 1, "\xf0\x9f\x8e\x89\xf0\x9f\x8e\x89");
+    uint64_t mixed = post(&r.bob, 1, "\xf0\x9f\x8e\x89 done");
+    CHECK(big && mixed);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(open_conv(c, 1) == 0 && lands_soon(c, mixed, 40));
+        CHECK(ui_check(c, "messages", "emoji_large", &UI_DEFAULT) == 0);     /* the pair large, the line as it was */
+        /* Emoji as text: names, and nothing large. */
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 20 && !ui_tree_has(c, "prefs.emojitext.1", NULL, 0); k++) { ui_wheel(c, 640, 420, -3); ui_sync(c); }
+        CHECK(ui_click_id(c, "prefs.emojitext.1") == 0 && ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        CHECK(ui_check(c, "messages", "emoji_as_text", &UI_DEFAULT) == 0);
+        char v[16] = "";
+        ui_db(r.f.d, "SELECT value FROM client_settings WHERE key='emoji_text'", v, sizeof v);
+        CHECK(!strncmp(v, "on", 2));
+    }
+    room_close(&r);
+}
+
 /* display_app:
  * - Messages by one author within 5 minutes are grouped; never call events, actions or deleted messages. (Desktop)
  * - Messages in a group sit closer together. (Desktop)
@@ -2074,6 +2102,7 @@ int run_messages_tests(void) {
     FLOW(jump_date_app);
     FLOW(message_focus_app);
     FLOW(display_app);
+    FLOW(emoji_size_app);
     FLOW(error_words_app);
     FLOW(catch_up);
     FLOW(linkifiers_app);

@@ -267,6 +267,8 @@ ocg_rectf ocg_msgtext_sbar_thumb(void);
 float ocg_msgtext_sbar_track_top(void);
 float ocg_msgtext_sbar_travel(void);
 int   ocg_msgtext_pref_daysep(void);
+int  ocg_msgtext_pref_emoji_text(void);          /* "Show emoji as text" */
+void ocg_msgtext_pref_emoji_text_set(int on);
 void  ocg_msgtext_pref_daysep_set(int v);
 /* The same, for the thread pane — replies were read-only because the
  * pane recorded no hit-boxes at all. Its own scroll offset, so opening a thread

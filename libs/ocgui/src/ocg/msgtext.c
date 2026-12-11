@@ -76,6 +76,10 @@ enum { COLLAPSE_LINES = 25, COLLAPSE_CHARS = 3000, COLLAPSE_SHOW = 10, EXPANDED_
 enum { MLAY_CACHE = 96 };
 
 /* A piece of a layout's text to draw in a box: its bytes, and what it is. */
+/* "Show emoji as text": emoji by their names, in bodies and reactions, and no
+ * emoji-only message drawn large. Every laid-out body is stale when it changes. */
+static int g_pref_emoji_text;
+
 typedef struct { size_t at, len; uint64_t aid; int64_t ms; oct_math_box *math; int display; float cw; uint8_t cut; uint32_t rgb; } ibox_src;
 
 #define TAB_PX    OCG_UIS(10.0f)    /* cell padding, across */
@@ -1633,6 +1637,17 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
 
     const char *b = ocg_msgtext_body_text(msg);
     size_t blen = strlen(b);
+    /* Emoji as their names (the preference): the author's text, past an
+     * action's name, rewritten before anything below measures it. */
+    static char emobuf[3 * OCW_MAX_BODY_SIZE + 8];
+    if (g_pref_emoji_text && !msg->deleted && ocg_msgtext_msg_has_body(msg)) {
+        size_t l0 = ocg_msgtext_body_lead(msg);
+        if (l0 > blen) l0 = blen;
+        memcpy(emobuf, b, l0);
+        size_t w = oca_emoji_text(b + l0, blen - l0, emobuf + l0, sizeof emobuf - l0);
+        b = emobuf;
+        blen = l0 + w;
+    }
     /* Cut short (CLIENT.md "Long messages"): folded away, to its first line;
      * long, to its first COLLAPSE_SHOW. What is laid out is the prefix, so
      * every offset below means what it did. */
@@ -1728,6 +1743,11 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
         st_range_weight(lay, more_at, more_len, 600);
     }
     for (int k = 0; k < nt; k++) st_range_hide(lay, tlead + rts[k].start, rts[k].len);
+    /* Nothing but emoji, 1 to 23 of them: twice the size (the "(edited)" after
+     * them stays as it is). Not an action, a cut or a muted fold. */
+    if (!msg->deleted && !cutkind && !g_pref_emoji_text && ocg_msgtext_body_lead(msg) == 0 &&
+        oca_emoji_only(b, blen) > 0)
+        st_range_size(lay, 0, blen, ocg_draw_body()->size * 2.0f);
     if (!msg->deleted) {
         /* An action (REQ-058) reads "<name> <text>": the name is bold, and the
          * markup scanners below see only the author's text, past it -- `lead`
@@ -3085,15 +3105,22 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
         for (int i = 0; i < msg->n_reactions; i++) {
             char cnt[16];
             snprintf(cnt, sizeof cnt, "%u", msg->reactions[i].count);
-            float cw = 34 + ocg_draw_text_width(cnt, ocg_draw_meta());
+            /* As text (the preference): the emoji's name in place of the picture. */
+            char rname[96] = "";
+            if (g_pref_emoji_text) oca_emoji_text(msg->reactions[i].emoji, strlen(msg->reactions[i].emoji), rname, sizeof rname);
+            float nw = rname[0] ? ocg_draw_text_width(rname, ocg_draw_meta()) + 8 : 0;
+            float cw = 34 + nw + ocg_draw_text_width(cnt, ocg_draw_meta());
             if (cx + cw > x0 + content_w + OCG_AVA + 12) break;
             ocg_rectf ocg_draw_chip = ocg_draw_rf(cx, top, cx + cw, top + ch);
             int mine = ocg_reactions_reaction_is_mine(msg, msg->reactions[i].emoji);
             ocg_draw_fill_round(rt, ocg_draw_chip, OCG_R_CONTROL, mine ? OCG_COL_SELECT : OCG_COL_INPUT);
             ocg_draw_stroke_round(rt, ocg_draw_chip, OCG_R_CONTROL, mine ? OCG_COL_ACCENT : OCG_COL_BORDER, 1.0f);
-            ocg_draw_emoji_fmt(rt, msg->reactions[i].emoji,
-                           ocg_draw_rf(cx + 4, top, cx + 22, top + ch), ocg_draw_emoji_s());
-            ocg_draw_text(rt, cnt, ocg_draw_meta(), ocg_draw_rf(cx + 24, top, ocg_draw_chip.right - 4, top + ch),
+            if (rname[0])
+                ocg_draw_text(rt, rname, ocg_draw_meta(), ocg_draw_rf(cx + 6, top, cx + 6 + nw, top + ch), OCG_COL_TEXT);
+            else
+                ocg_draw_emoji_fmt(rt, msg->reactions[i].emoji,
+                               ocg_draw_rf(cx + 4, top, cx + 22, top + ch), ocg_draw_emoji_s());
+            ocg_draw_text(rt, cnt, ocg_draw_meta(), ocg_draw_rf(cx + 24 + nw, top, ocg_draw_chip.right - 4, top + ch),
                       mine ? OCG_COL_TEXT : OCG_COL_MUTED);
             {   /* The chip, as a control: the emoji, how many, and what pressing does. */
                 char aid[64], an[96];
@@ -3724,6 +3751,11 @@ void     ocg_msgtext_sel_a_pos_set(uint32_t pos) { g_sel_a_pos = pos; }
 uint32_t ocg_msgtext_sel_f_pos(void) { return g_sel_f_pos; }
 void     ocg_msgtext_sel_f_pos_set(uint32_t pos) { g_sel_f_pos = pos; }
 int   ocg_msgtext_pref_daysep(void) { return g_pref_daysep; }
+int  ocg_msgtext_pref_emoji_text(void) { return g_pref_emoji_text; }
+void ocg_msgtext_pref_emoji_text_set(int on) {
+    on = on ? 1 : 0;
+    if (on != g_pref_emoji_text) { g_pref_emoji_text = on; ocg_msgtext_mlay_drop_all(); }
+}
 void  ocg_msgtext_pref_daysep_set(int v) { g_pref_daysep = v; }
 int   ocg_msgtext_n_home(void) { return g_n_home; }
 void  ocg_msgtext_n_home_set(int v) { g_n_home = v; }

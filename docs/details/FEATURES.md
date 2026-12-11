@@ -1447,6 +1447,8 @@ Each behaviour is marked with where it applies:
 - Day separators can be turned off. *(Desktop)* — `messages/display_app`
 - A day separator is a dated pill on a rule. *(Desktop)* — `messages/jump_date_app`
 - Date dividers: Off or On (default). *(Desktop)* — `messages/display_app`
+- A message of only emoji, up to 23, is shown large. *(Desktop)* — `messages/emoji_size_app`
+- Show emoji as text shows emoji by their names, in messages and reactions. *(Desktop)* — `messages/emoji_size_app`
 
 ### Jump to date
 

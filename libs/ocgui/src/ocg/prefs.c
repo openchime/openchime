@@ -27,6 +27,7 @@
 #define CONFIRM_ALL_SETTING_KEY "confirm_mark_all"
 #define STATUS_CALL_SETTING_KEY "status_in_call"
 #define AWAY_IDLE_SETTING_KEY "away_idle_min"
+#define EMOJI_TEXT_SETTING_KEY "emoji_text"
 
 #define local_utc_offset_min() ocs_utc_offset_min()
 
@@ -58,6 +59,9 @@ static int g_pref_status_call = 1;   /* on unless turned off */
 enum { PREF_ROW_AWAY_IDLE = 170 };
 static const unsigned AWAY_MINS[4] = { 0, 5, 10, 30 };
 static int g_pref_away_idle = 2;     /* an index into AWAY_MINS: 10 minutes */
+
+/* Appearance's "Show emoji as text". */
+enum { PREF_ROW_EMOJI_TEXT = 180 };
 
 enum { PREF_ROW_DELIVER = 90, PREF_ROW_SNDMUTE = 91,
        PREF_ROW_CLOSE = 92, PREF_ROW_MINTRAY = 93, PREF_ROW_STARTUP = 94 };
@@ -146,6 +150,7 @@ typedef struct {
     int  read_mode, confirm_all;
     int  status_call;
     int  away_idle;
+    int  emoji_text;
     int  flash;
     int  toastpos;
     oca_spoken_opts spoken;
@@ -323,6 +328,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_READ_MODE, "readmode" },  { PREF_ROW_CONFIRM_ALL, "confirmall" },
     { PREF_ROW_STATUS_CALL, "statuscall" },
     { PREF_ROW_AWAY_IDLE, "awayidle" },
+    { PREF_ROW_EMOJI_TEXT, "emojitext" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_SND_MESSAGE, "snd.message" }, { PREF_ROW_SND_PRIORITY, "snd.priority" },
     { PREF_ROW_SND_DM, "snd.dm" },           { PREF_ROW_SND_CALL, "snd.call" },
@@ -349,6 +355,7 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
         else if (v - 1 < g_pref_ndevs[cap])
             ocg_prefs_audio_pref_set(cap, ocg_ui_hash32(g_pref_devs[cap][v - 1].id), g_pref_devs[cap][v - 1].name);
         break; }
+    case PREF_ROW_EMOJI_TEXT: ocg_msgtext_pref_emoji_text_set(v); break;
     case PREF_ROW_EDITOR:
         ocg_composer_pref_richtext_set(v ? 1 : 0);
         ocg_composer_ed_mode_changed();        /* drawn a different way, and measured against a different baseline */
@@ -732,6 +739,14 @@ void ocg_prefs_save(void) {
         snprintf(v, sizeof v, "%u", AWAY_MINS[g_pref_away_idle]);
         oca_client_set_setting(ocg_ui_client(), AWAY_IDLE_SETTING_KEY, v);
     }
+    oca_client_set_setting(ocg_ui_client(), EMOJI_TEXT_SETTING_KEY, ocg_msgtext_pref_emoji_text() ? "on" : "off");
+}
+
+/* "Show emoji as text": its own setting, off unless it says on, read whether or
+ * not the rest are stored. */
+void ocg_prefs_load_emoji_text(const oca_model *m) {
+    const char *v = m ? oca_model_setting(m, EMOJI_TEXT_SETTING_KEY) : NULL;
+    ocg_msgtext_pref_emoji_text_set(v && !strcmp(v, "on"));
 }
 
 void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name) {
@@ -803,6 +818,7 @@ void ocg_prefs_load(const oca_model *m) {
     ocg_prefs_load_read(m);
     ocg_prefs_load_status_call(m);
     ocg_prefs_load_away_idle(m);
+    ocg_prefs_load_emoji_text(m);
     const char *ev = m ? oca_model_setting(m, EMOTICONS_SETTING_KEY) : NULL;
     ocg_composer_pref_emoticons_set(oca_emoticon_setting_on(ev));
     const char *sv = m ? oca_model_setting(m, SPELL_SETTING_KEY) : NULL;
@@ -935,6 +951,7 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.confirm_all = g_pref_confirm_all;
     g_prefs_snap.status_call = g_pref_status_call;
     g_prefs_snap.away_idle = g_pref_away_idle;
+    g_prefs_snap.emoji_text = ocg_msgtext_pref_emoji_text();
     g_prefs_snap.spoken   = g_pref_spoken;
     g_prefs_snap.announce_new = g_pref_announce_new;
     g_prefs_snap.alt_remind = ocg_ui_pref_alt_remind();
@@ -971,6 +988,7 @@ void ocg_prefs_restore(void) {
     g_pref_confirm_all = g_prefs_snap.confirm_all;
     g_pref_status_call = g_prefs_snap.status_call;
     g_pref_away_idle = g_prefs_snap.away_idle;
+    ocg_msgtext_pref_emoji_text_set(g_prefs_snap.emoji_text);
     g_pref_spoken = g_prefs_snap.spoken;
     g_pref_announce_new = g_prefs_snap.announce_new;
     ocg_ui_pref_alt_remind_set(g_prefs_snap.alt_remind);
@@ -1944,6 +1962,8 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         static const char *TPOS[3] = { "Bottom centre", "Bottom right", "Top right" };
         y = pref_row(rt, body, y, PREF_ROW_TOASTPOS, "Notices",
                      "Where confirmations, Undo and failures appear in the window.", TPOS, 3, g_pref_toastpos);
+        y = pref_row(rt, body, y, PREF_ROW_EMOJI_TEXT, "Show emoji as text",
+                     "Emoji by their names, :tada:, in messages and reactions.", ONOFF, 2, ocg_msgtext_pref_emoji_text());
         y = pref_nav_group(rt, body, y);
     } else if (g_pref_cat == OCG_PC_MESSAGES) {
         y = pref_row(rt, body, y, PREF_ROW_TIME, "Time format",
