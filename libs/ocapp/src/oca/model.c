@@ -57,6 +57,21 @@ static void bookmarks_free(oca_channel *c) {
     c->n_bookmarks = 0;
 }
 
+/* Which list a files reply is for: the oldest asked of the channel it is
+ * about (a row names its own channel, so a list of every channel takes any).
+ * Asks with no reply of their own (refused) are passed over. `end` ends that
+ * ask. -1 when none is known: the Files view's, as before. */
+static int files_route(oca_model *m, uint64_t ch, int end) {
+    while (m->n_freq && m->freq[0].ch != 0 && m->freq[0].ch != ch) {
+        memmove(&m->freq[0], &m->freq[1], (m->n_freq - 1) * sizeof m->freq[0]);
+        m->n_freq--;
+    }
+    if (!m->n_freq) return -1;
+    int kind = m->freq[0].search;
+    if (end) { memmove(&m->freq[0], &m->freq[1], (m->n_freq - 1) * sizeof m->freq[0]); m->n_freq--; }
+    return kind;
+}
+
 static void channel_free(oca_channel *c) {
     bookmarks_free(c);
     if (c->e2e) for (size_t i = 0; i < c->n_msgs; i++) text_wipe(c->msgs[i].body);
@@ -558,6 +573,7 @@ void oca_model_free(oca_model *m) {
     for (size_t i = 0; i < m->n_threads; i++) free(m->threads[i].preview);
     free(m->threads);
     free(m->files);
+    free(m->sfiles);
     free(m->users);
     free(m->pfvals);
     free(m->webhooks);
@@ -1159,6 +1175,47 @@ void oca_model_chanmem_begin(oca_model *m, uint64_t channel_id) {
     m->n_chanmem_via = 0;
     m->chanmem_channel = channel_id;
     m->chanmem_loading = 1;
+}
+
+void oca_model_files_asked(oca_model *m, int search, uint64_t channel_id) {
+    if (m->n_freq == sizeof m->freq / sizeof m->freq[0]) {   /* full: the oldest is long lost */
+        memmove(&m->freq[0], &m->freq[1], (m->n_freq - 1) * sizeof m->freq[0]);
+        m->n_freq--;
+    }
+    m->freq[m->n_freq].search = (uint8_t)(search ? 1 : 0);
+    m->freq[m->n_freq].ch = channel_id;
+    m->n_freq++;
+}
+
+static int ci_has(const char *hay, const char *q) {
+    size_t n = strlen(q);
+    if (!n) return 0;
+    for (const char *p = hay; *p; p++) {
+        size_t k = 0;
+        while (k < n && p[k] && tolower((unsigned char)p[k]) == tolower((unsigned char)q[k])) k++;
+        if (k == n) return 1;
+    }
+    return 0;
+}
+
+size_t oca_model_search_channels(const oca_model *m, const char *q, size_t *out, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; m && q && i < m->n_channels && n < cap; i++) {
+        const oca_channel *c = &m->channels[i];
+        if (c->kind != OCW_CHANNEL_KIND || (!c->joined && !c->is_public) || !c->name) continue;
+        if (ci_has(c->name, q) || (c->topic && ci_has(c->topic, q))) out[n++] = i;
+    }
+    return n;
+}
+
+size_t oca_model_search_people(const oca_model *m, const char *q, size_t *out, size_t cap) {
+    size_t n = 0;
+    for (size_t i = 0; m && q && i < m->n_users && n < cap; i++) {
+        const oca_member *u = &m->users[i];
+        if (u->disabled) continue;
+        if (ci_has(u->name, q) || ci_has(u->label, q) || ci_has(u->title, q)) out[n++] = i;
+    }
+    return n;
 }
 
 void oca_model_close_filelist(oca_model *m) {
@@ -2798,6 +2855,23 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         if (m->chanmem_channel == e->channel_id) m->chanmem_loading = 0;
         break;
     case OCA_EV_FILE: {
+        if (files_route(m, e->channel_id, 0) == 1) {   /* search's */
+            if (!m->sfiles_loading) break;
+            if (m->n_sfiles == m->cap_sfiles) {
+                size_t nc = m->cap_sfiles ? m->cap_sfiles * 2 : 32;
+                oca_file_view *g = realloc(m->sfiles, nc * sizeof *g);
+                if (!g) break;
+                m->sfiles = g; m->cap_sfiles = nc;
+            }
+            oca_file_view *f = &m->sfiles[m->n_sfiles++];
+            memset(f, 0, sizeof *f);
+            f->id = e->attach_id; f->channel_id = e->channel_id; f->message_id = e->message_id;
+            f->uploader_id = e->author_id; f->size = e->size; f->created_at = e->server_time;
+            f->reclaimed = e->reclaimed; f->media_kind = e->media_kind; f->duration_ms = e->duration_ms;
+            snprintf(f->filename, sizeof f->filename, "%s", e->body ? e->body : "");
+            snprintf(f->mime, sizeof f->mime, "%s", e->mime);
+            break;
+        }
         /* Matched on "a list is in flight", not on the channel: in the
          * workspace-wide view (channel 0) each entry names its OWN channel, so
          * comparing against the requested one would drop every row. The
@@ -2825,6 +2899,11 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     }
     case OCA_EV_FILES_END:
+        if (files_route(m, e->channel_id, 1) == 1) {
+            m->sfiles_loading = 0;
+            m->sfiles_more = (uint8_t)(e->status ? 1 : 0);
+            break;
+        }
         if (m->filelist_open && m->filelist_channel == e->channel_id) {
             m->filelist_loading = 0;
             m->files_more = (uint8_t)(e->status ? 1 : 0);

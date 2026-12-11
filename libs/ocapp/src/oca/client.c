@@ -835,6 +835,38 @@ void oca_client_list_files(oca_client *c, uint64_t channel_id) {
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
     if (!cmd) return;
     cmd->channel_id = channel_id;      /* 0 = every channel I can read */
+    oca_model_files_asked(&c->model, 0, channel_id);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_search_files(oca_client *c, const char *query) {
+    if (!c) return;
+    oca_model *m = &c->model;
+    m->n_sfiles = 0;
+    m->sfiles_more = 0;
+    snprintf(m->sfiles_query, sizeof m->sfiles_query, "%s", query ? query : "");
+    m->sfiles_loading = m->sfiles_query[0] != 0;
+    if (!m->sfiles_query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
+    if (!cmd) { m->sfiles_loading = 0; return; }
+    cmd->channel_id = 0;
+    cmd->body = strdup(m->sfiles_query);
+    oca_model_files_asked(m, 1, 0);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_search_files_more(oca_client *c) {
+    if (!c) return;
+    oca_model *m = &c->model;
+    if (m->sfiles_loading || !m->sfiles_more || !m->n_sfiles || !m->sfiles_query[0]) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
+    if (!cmd) return;
+    cmd->channel_id = 0;
+    cmd->server_time = m->sfiles[m->n_sfiles - 1].created_at;
+    cmd->message_id = m->sfiles[m->n_sfiles - 1].id;
+    cmd->body = strdup(m->sfiles_query);
+    m->sfiles_loading = 1;
+    oca_model_files_asked(m, 1, 0);
     oca_queue_push(&c->cmds, cmd);
 }
 
@@ -854,6 +886,7 @@ void oca_client_list_files_more(oca_client *c) {
     cmd->server_time = last->created_at;
     cmd->message_id = last->id;
     m->filelist_loading = 1;           /* the entries append; the list stays */
+    oca_model_files_asked(m, 0, m->filelist_channel);
     oca_queue_push(&c->cmds, cmd);
 }
 

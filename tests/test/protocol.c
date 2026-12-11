@@ -1760,6 +1760,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 63);
     CHECK(OCW_PROTOCOL_VERSION >= 64);
     CHECK(OCW_PROTOCOL_VERSION >= 65);
+    CHECK(OCW_PROTOCOL_VERSION >= 66);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -2875,18 +2876,19 @@ static void test_attachment_frames(void) {
  * caller left off, the terminator says whether more remain. */
 static void test_file_frames(void) {
     {
-        ocw_list_files in = { 7, 1751200500000ull, 42 };
+        ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report") };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 7 && out.before_ms == 1751200500000ull && out.before_id == 42);
+        CHECK(slice_eq_str(out.name, "Report"));   /* 66: a search by name */
     }
     {   /* The first page asks with no cursor. */
-        ocw_list_files in = { 0, 0, 0 };
+        ocw_list_files in = { 0, 0, 0, {0} };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
-        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0);
+        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0 && out.name.len == 0);
     }
     {
         ocw_file_entry in = { 11, 7, 22, 33, 4096, 1751200500000ull, 1,

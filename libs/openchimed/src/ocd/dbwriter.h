@@ -1001,6 +1001,9 @@ typedef struct ocd_job {
     uint64_t       bm_id;
     uint16_t       bm_position;
     char          *bm_title, *bm_address;
+
+    /* LIST_FILES: a search over names and types (heap; "" or NULL for none). */
+    char          *files_name;
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md

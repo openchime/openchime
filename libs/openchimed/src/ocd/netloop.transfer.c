@@ -336,6 +336,8 @@ int ocd_nl_frame_list_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
     j->channel_id = lf.channel_id;   /* 0 = every channel I can read */
     j->files_before_ms = lf.before_ms;
     j->files_before_id = lf.before_id;
+    j->files_name = ocd_nl_slice_dup(lf.name);      /* as of 66 */
+    if (!j->files_name) { ocd_job_free(j); return -1; }
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
 }

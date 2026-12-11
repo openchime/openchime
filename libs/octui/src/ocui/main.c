@@ -905,13 +905,61 @@ static const char *name_for(const oca_channel *ch, uint64_t uid) {
 static uint8_t g_search_sort;
 static const char *const SEARCH_SORT_NAME[3] = { "newest first", "oldest first", "best match first" };
 
+/* The kind a search shows (Ctrl+T): messages, files, channels or people. */
+static int g_search_kind;
+
+static void push_line(rows_t *r, const char *s, tk_attr fg) {
+    char *h = malloc(strlen(s) + 1);
+    if (h) { strcpy(h, s); rows_push(r, h, fg); }
+}
+
 static void build_search_rows(rows_t *r, const oca_model *m, int width) {
-    char line[200];
+    char line[1200];
+    size_t ix[256];
+    size_t nc = m->search_query[0] ? oca_model_search_channels(m, m->search_query, ix, 256) : 0;
+    size_t np = m->search_query[0] ? oca_model_search_people(m, m->search_query, ix, 256) : 0;
+    snprintf(line, sizeof line, "%sMessages %zu%s%s  %sFiles %zu%s%s  %sChannels %zu%s  %sPeople %zu%s   (Ctrl+T: kind)",
+             g_search_kind == 0 ? "[" : "", m->n_search, m->search_truncated ? "+" : "", g_search_kind == 0 ? "]" : "",
+             g_search_kind == 1 ? "[" : "", m->n_sfiles, m->sfiles_more ? "+" : "", g_search_kind == 1 ? "]" : "",
+             g_search_kind == 2 ? "[" : "", nc, g_search_kind == 2 ? "]" : "",
+             g_search_kind == 3 ? "[" : "", np, g_search_kind == 3 ? "]" : "");
+    push_line(r, line, TK_YELLOW | TK_BOLD);
+    if (g_search_kind == 1) {
+        for (size_t i = 0; i < m->n_sfiles; i++) {
+            const oca_file_view *f = &m->sfiles[i];
+            const oca_channel *c = oca_model_channel((oca_model *)m, f->channel_id);
+            snprintf(line, sizeof line, "%s  #%s  %s", f->filename, (c && c->name) ? c->name : "?", f->mime);
+            push_line(r, line, TK_DEFAULT);
+        }
+        if (!m->n_sfiles) push_line(r, m->sfiles_loading ? "Looking..." : "No files match.", TK_DEFAULT);
+        return;
+    }
+    if (g_search_kind == 2) {
+        nc = oca_model_search_channels(m, m->search_query, ix, 256);
+        for (size_t i = 0; i < nc; i++) {
+            const oca_channel *c = &m->channels[ix[i]];
+            snprintf(line, sizeof line, "#%s%s%s%s", c->name, c->joined ? "" : "  (not joined)",
+                     c->topic && c->topic[0] ? "  " : "", c->topic ? c->topic : "");
+            push_line(r, line, TK_DEFAULT);
+        }
+        if (!nc) push_line(r, "No channels match.", TK_DEFAULT);
+        return;
+    }
+    if (g_search_kind == 3) {
+        np = oca_model_search_people(m, m->search_query, ix, 256);
+        for (size_t i = 0; i < np; i++) {
+            const oca_member *u = &m->users[ix[i]];
+            snprintf(line, sizeof line, "%s  @%s%s%s", u->label[0] ? u->label : u->name, u->name,
+                     u->title[0] ? "  " : "", u->title);
+            push_line(r, line, TK_DEFAULT);
+        }
+        if (!np) push_line(r, "No people match.", TK_DEFAULT);
+        return;
+    }
     snprintf(line, sizeof line, "%zu result%s for \"%s\", %s (Ctrl+O: order)", m->n_search,
              m->n_search == 1 ? "" : "s", m->search_query,
              SEARCH_SORT_NAME[m->search_sort < 3 ? m->search_sort : 0]);
-    char *h = malloc(strlen(line) + 1);
-    if (h) { strcpy(h, line); rows_push(r, h, TK_YELLOW | TK_BOLD); }
+    push_line(r, line, TK_YELLOW);
     for (size_t i = 0; i < m->n_search; i++) {
         const oca_search_result *s = &m->search_results[i];
         const char *cn = "?";
@@ -1330,7 +1378,7 @@ static void draw_help(int W, int H) {
         { "New DM",     "type to find a person · Space end-to-end encrypted · Enter opens" },
         { "Encrypted",  "Ctrl+K: accept or decline, trust a new key, end or forget it" },
         { "Messages",   "t thread · r react · e edit · x delete · v spoilers · c collapse · z more · m remind · D mark a to-do" },
-        { "Search",     "Ctrl+O newest first · oldest first · best match first" },
+        { "Search",     "Ctrl+T messages · files · channels · people  ·  Ctrl+O newest · oldest · best match" },
         { NULL, NULL },
         { NULL, "Everything else" },
         { "Ctrl+K",     "notifications, invites, webhooks, profile, upload, sign out…" },
@@ -4750,6 +4798,14 @@ int main(int argc, char **argv) {
         }
         /* Ctrl+O on open results: the next order, and the search again in it --
          * a page in one order is no cursor in another. */
+        /* Ctrl+T on open results: the next kind, messages, files, channels, people;
+         * the files asked for once a query is new. */
+        if (oca_client_model(cl)->search_open && strcmp(oca_client_model(cl)->search_query, oca_client_model(cl)->sfiles_query))
+            oca_client_search_files(cl, oca_client_model(cl)->search_query);
+        if (ev.key == TK_KEY_CTRL_T && oca_client_model(cl)->search_open && !oca_client_model(cl)->thread_open && !prompt_kind) {
+            g_search_kind = (g_search_kind + 1) % 4;
+            continue;
+        }
         if (ev.key == TK_KEY_CTRL_O && oca_client_model(cl)->search_open && !prompt_kind) {
             g_search_sort = (uint8_t)((g_search_sort + 1) % 3);
             char q[128];

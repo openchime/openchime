@@ -198,7 +198,7 @@ static int preview_of(person *p, uint64_t att, uint8_t rung, uint32_t *wd, uint3
 static int files_of(person *p, uint64_t ch, uint64_t before_ms, uint64_t before_id, ocw_file_entry *e, char (*names)[64], int cap, int *more) {
     static uint8_t buf[64], fr[OCW_MAX_FRAME_SIZE];
     ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_list_files lf = { ch, before_ms, before_id };
+    ocw_list_files lf = { ch, before_ms, before_id, {0} };
     synced(p);
     if (ocw_encode_list_files(&w, p->w.version, &lf) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;

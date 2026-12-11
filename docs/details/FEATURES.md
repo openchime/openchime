@@ -2331,6 +2331,9 @@ Each behaviour is marked with where it applies:
 - Results show author with Agent tag, channel, time, and the snippet with the query highlighted. *(Desktop)* — `search/field_app`
 - "Load more results" appears while more remain; results scroll. *(Desktop)* — `search/panel_app`
 - Search hits are highlighted. *(Desktop)* — `search/field_app`
+- Search has Messages, Files, Channels and People tabs, filled by one query, each with its count. *(Desktop)* — `search/search_tabs_app`
+- A file found opens its message; a channel opens, joined first; a person opens their profile. *(Desktop)* — `search/search_tabs_app`
+- No search tab shows anything the searcher cannot read or join. *(All clients)* — `search/search_tabs_app`
 - Results read "N results for "q"", each "#channel HH:MM user:" and snippet; Ctrl+O cycles the order. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Ctrl+O re-runs the search in the next order. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 

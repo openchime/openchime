@@ -218,6 +218,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->ch_descr);
     free(j->bm_title);
     free(j->bm_address);
+    free(j->files_name);
     free(j->cs_client_type);
     free(j->cs_key);
     free(j->cs_value);

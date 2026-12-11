@@ -2158,6 +2158,105 @@ static ocd_dbres *list_files_before(ocd_dbwriter *w, uint64_t uid, uint64_t ch,
     return wait_result(w);
 }
 
+/* LIST_FILES by name: a file whose name or type holds the words, any case,
+ * in channels the asker reads, and paged as an unfiltered list is. */
+static ocd_dbres *list_files_named(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *name,
+                                   uint64_t before_ms, uint64_t before_id) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILES, 241);
+    j->user_id = uid; j->channel_id = ch; j->files_name = strdup(name);
+    j->files_before_ms = before_ms; j->files_before_id = before_id;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int flist_has(const ocd_dbres *r, const char *fn) {
+    for (size_t i = 0; r && i < r->n_flist; i++) if (r->flist[i].filename && !strcmp(r->flist[i].filename, fn)) return 1;
+    return 0;
+}
+
+static void test_list_files_name(void) {
+    const char *path = tdb("filesname.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "fn-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "fn-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "fn-carol", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, alice, "fn-secret", 0);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, alice, "fn-hidden", 0);
+    uint64_t hidden = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = create_channel(w, alice, "fn-lobby", 1);
+    uint64_t lobby = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, secret, bob));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, lobby, bob));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, lobby, carol));
+    int page = (int)OCW_MAX_FILE_LIST;
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        const char *ins = "INSERT INTO attachments(channel_id,message_id,uploader_id,storage_key,filename,mime,size,created_at_ms) "
+                          "VALUES(?1,?2,?3,'k',?4,?5,10,?6);";
+        struct { uint64_t ch; const char *fn, *mt; } rows[] = {
+            { secret, "Q3-Report.PDF", "application/pdf" }, { secret, "notes.txt", "text/plain" },
+            { lobby, "report-draft.docx", "application/msword" }, { lobby, "photo.png", "image/png" },
+            { hidden, "report-hidden.pdf", "application/pdf" },
+        };
+        int mid = 100;
+        for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            sqlite3_stmt *st = NULL;
+            CHECK(sqlite3_prepare_v2(raw, ins, -1, &st, NULL) == SQLITE_OK);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)rows[i].ch); sqlite3_bind_int64(st, 2, mid++);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)alice);
+            sqlite3_bind_text(st, 4, rows[i].fn, -1, SQLITE_STATIC); sqlite3_bind_text(st, 5, rows[i].mt, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 6, 1000 + (sqlite3_int64)i);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+        }
+        for (int k = 0; k < page + 5; k++) {         /* more than a page of logs */
+            char fn[32]; snprintf(fn, sizeof fn, "bulk-%03d.log", k);
+            sqlite3_stmt *st = NULL;
+            CHECK(sqlite3_prepare_v2(raw, ins, -1, &st, NULL) == SQLITE_OK);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)lobby); sqlite3_bind_int64(st, 2, mid++);
+            sqlite3_bind_int64(st, 3, (sqlite3_int64)alice);
+            sqlite3_bind_text(st, 4, fn, -1, SQLITE_TRANSIENT); sqlite3_bind_text(st, 5, "text/plain", -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 6, 2000 + k);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+        }
+        sqlite3_close(raw);
+    }
+    /* By part of a name, any case, where bob reads: not the channel he is not in. */
+    r = list_files_named(w, bob, 0, "REPORT", 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 2 && flist_has(r, "Q3-Report.PDF") &&
+          flist_has(r, "report-draft.docx") && !flist_has(r, "report-hidden.pdf"));
+    ocd_dbres_free(r);
+    /* By type. */
+    r = list_files_named(w, bob, 0, "image", 0, 0);
+    CHECK(r && r->n_flist == 1 && flist_has(r, "photo.png"));
+    ocd_dbres_free(r);
+    /* Carol reads the lobby alone. */
+    r = list_files_named(w, carol, 0, "report", 0, 0);
+    CHECK(r && r->n_flist == 1 && flist_has(r, "report-draft.docx"));
+    ocd_dbres_free(r);
+    /* In one channel, and paged as any list is. */
+    r = list_files_named(w, bob, lobby, "bulk", 0, 0);
+    CHECK(r && (int)r->n_flist == page && r->flist_more);
+    uint64_t bms = r && r->n_flist ? r->flist[r->n_flist - 1].created_at : 0, bid = r && r->n_flist ? r->flist[r->n_flist - 1].id : 0;
+    ocd_dbres_free(r);
+    r = list_files_named(w, bob, lobby, "bulk", bms, bid);
+    CHECK(r && r->n_flist == 5 && !r->flist_more && flist_has(r, "bulk-000.log"));
+    ocd_dbres_free(r);
+    /* Nothing asked: every file, as before. */
+    r = list_files_named(w, bob, secret, "", 0, 0);
+    CHECK(r && r->n_flist == 2);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_channel_details(void) {
     const char *path = tdb("details.db");
     cleanup_db(path);
@@ -15766,6 +15865,7 @@ int run_dbwriter_tests(void) {
     test_mentions_by_id();
     test_pins();
     test_channel_details();
+    test_list_files_name();
     test_drafts();
     test_index_mentions();
     test_scheduled();

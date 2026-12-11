@@ -22,6 +22,12 @@ enum { OCG_SF_FROM = 0, OCG_SF_IN, OCG_SF_FILE, OCG_SF_LINK, OCG_SF_IMAGE, OCG_S
 
 const ocg_searchrows *ocg_search_searchrows(void);  /* ocg_search_n_searchrows() of them */
 int ocg_search_n_searchrows(void);
+/* Search's tabs: Messages, Files, Channels, People (OCG_STAB_*), one query
+ * filling all four. A click on a tab, or on a Files, Channels or People row:
+ * 1 when it was one. */
+enum { OCG_STAB_MESSAGES = 0, OCG_STAB_FILES, OCG_STAB_CHANNELS, OCG_STAB_PEOPLE, OCG_STAB_COUNT };
+int  ocg_search_tab(void);
+int  ocg_search_click(ocg_window *hwnd, float x, float y);
 /* Webhook-overlay row hit-boxes (row -> webhook id, for delete). */
 /* Per-row action buttons: enable/disable, rotate, delete. */
 ocg_rectf ocg_search_srch_more_btn(void);

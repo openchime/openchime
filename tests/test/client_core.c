@@ -6703,6 +6703,66 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* Search's other kinds: files by name into a list of their own, beside the
+ * Files view's, even with both in flight or one refused; channels and people
+ * matched from what the client holds, never one it may not see. */
+static void test_search_kinds(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_rbuf p; ocw_list_files lf;
+    /* Both asked; the replies, in order, go each to their own list. */
+    oca_client_list_files(s->cl, 1);
+    oca_client_search_files(s->cl, "Rep");
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK && lf.channel_id == 1 && lf.name.len == 0);
+    CHECK(sc_read(s, OCW_MSG_LIST_FILES, &p) && ocw_decode_list_files(&p, &lf) == OCW_OK && lf.channel_id == 0 && slice_is(lf.name, "Rep"));
+    sc_feed_file(s, 1, 1000);
+    { ocw_files f = { 1, 1, 0 }; FEED(s, ocw_encode_files, &f); }
+    sc_feed_file(s, 2, 2000);
+    { ocw_files f = { 0, 1, 1 }; FEED(s, ocw_encode_files, &f); }
+    sc_step(s);
+    CHECK(m->n_files == 1 && m->files[0].id == 1);
+    CHECK(m->n_sfiles == 1 && m->sfiles[0].id == 2 && !m->sfiles_loading && m->sfiles_more);
+    /* A list refused (a bare error, no end): the next search still lands right. */
+    sc_drop(s);
+    oca_client_list_files(s->cl, 99);
+    oca_client_search_files(s->cl, "page");
+    sc_step(s);
+    sc_feed_file(s, 3, 3000);
+    { ocw_files f = { 0, 1, 0 }; FEED(s, ocw_encode_files, &f); }
+    sc_step(s);
+    CHECK(m->n_sfiles == 1 && m->sfiles[0].id == 3 && !m->sfiles_more && !strcmp(m->sfiles[0].filename, "page.bin"));
+    /* Channels: by name or topic, joined or public; never a private one not joined. */
+    {
+        static ocw_channel_list_entry e[3];
+        memset(e, 0, sizeof e);
+        const char *nm[3] = { "launch-day", "random", "ops-private" };
+        const char *tp[3] = { "", "Friday release talk", "" };
+        for (int i = 0; i < 3; i++) {
+            e[i].channel_id = 40 + (uint64_t)i; e[i].name = ocw_slice_str(nm[i]); e[i].kind = OCW_CHANNEL_KIND;
+            e[i].topic = ocw_slice_str(tp[i]); e[i].preview = ocw_slice_str("");
+        }
+        e[0].is_public = 1; e[0].joined = 0;      /* public, not joined: may join */
+        e[1].is_public = 1; e[1].joined = 1;
+        e[2].is_public = 0; e[2].joined = 0;      /* private, not in it */
+        ocw_channel_list l = { 3, e };
+        FEED_STEP(s, ocw_encode_channel_list, &l);
+    }
+    size_t ix[8];
+    size_t n = oca_model_search_channels(m, "LAUNCH", ix, 8);
+    CHECK(n == 1 && m->channels[ix[0]].channel_id == 40);
+    n = oca_model_search_channels(m, "friday", ix, 8);
+    CHECK(n == 1 && m->channels[ix[0]].channel_id == 41);
+    CHECK(oca_model_search_channels(m, "ops", ix, 8) == 0);
+    /* People: by name. */
+    n = oca_model_search_people(m, "ERI", ix, 8);
+    CHECK(n == 1 && m->users[ix[0]].user_id == ERIK);
+    CHECK(oca_model_search_people(m, "", ix, 8) == 0);
+    sc_stop(s);
+}
+
 /* An image's description: declared with its upload (a file that is not an
  * image declares none), carried on the message as it comes back, changed by
  * SET_ALT_TEXT, and updated in the model by ALT_TEXT. */
@@ -8905,6 +8965,7 @@ int run_client_core_tests(void) {
     test_preview_frames();
     test_video_frames();
     test_multi_file_frames();
+    test_search_kinds();
     test_alt_text_frames();
     test_create_channel_frame();
     test_bookmarks_model();

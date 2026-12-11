@@ -5,6 +5,7 @@
 #include "ocg/composer.h"
 #include "ocg/draw.h"
 #include "ocg/field.h"
+#include "ocg/history.h"
 #include "ocg/files.h"
 #include "ocg/members.h"
 #include "ocg/modal.h"
@@ -363,9 +364,158 @@ static float sf_panel_draw(ocg_gfx *rt, ocg_rectf body) {
     return y + h + OCG_UIS(10.0f);
 }
 
+/* ---- Search's tabs (Messages, Files, Channels, People) ---- */
+
+static int g_stab;
+static ocg_rectf g_stab_r[OCG_STAB_COUNT];
+#define KROW_MAX 64
+static struct { ocg_rectf r; int kind; uint64_t id, cid, mid; } g_krow[KROW_MAX];
+static int g_n_krow;
+static ocg_rectf g_kmore;
+
+int ocg_search_tab(void) { return g_stab; }
+
+/* The tab strip, each with what it holds: the rows loaded, "+" with more. */
+static float stab_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    static const char *const L[OCG_STAB_COUNT] = { "Messages", "Files", "Channels", "People" };
+    static const char *const AID[OCG_STAB_COUNT] = { "search.tab.messages", "search.tab.files", "search.tab.channels", "search.tab.people" };
+    size_t ix[256];
+    size_t cnt[OCG_STAB_COUNT] = {
+        m->n_search, m->n_sfiles,
+        m->search_query[0] ? oca_model_search_channels(m, m->search_query, ix, 256) : 0,
+        m->search_query[0] ? oca_model_search_people(m, m->search_query, ix, 256) : 0,
+    };
+    int more[OCG_STAB_COUNT] = { m->search_truncated != 0, m->sfiles_more != 0, 0, 0 };
+    float x = body.left + 20, y = body.top, h = OCG_UIS(28);
+    for (int k = 0; k < OCG_STAB_COUNT; k++) {
+        char t[48];
+        if (m->search_query[0]) snprintf(t, sizeof t, "%s %zu%s", L[k], cnt[k], more[k] ? "+" : "");
+        else snprintf(t, sizeof t, "%s", L[k]);
+        float w = ocg_draw_text_width(t, ocg_draw_ui()) + OCG_UIS(16);
+        ocg_rectf r = ocg_draw_rf(x, y, x + w, y + h);
+        int on = g_stab == k, hot = !on && ocg_draw_in_rect(r, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+        if (hot) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
+        ocg_draw_ui()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, t, ocg_draw_ui(), ocg_draw_rf(r.left, r.top + 2, r.right, r.bottom), on ? OCG_COL_TEXT : OCG_COL_MUTED);
+        ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        if (on) ocg_draw_fill(rt, ocg_draw_rf(r.left + 4, r.bottom - 2, r.right - 4, r.bottom), OCG_COL_ACCENT);
+        g_stab_r[k] = r;
+        char nm[64];
+        snprintf(nm, sizeof nm, "%s%s", t, on ? ", selected" : "");
+        ocg_draw_control(AID[k], nm, r);
+        x = r.right + OCG_UIS(6);
+    }
+    ocg_draw_fill(rt, ocg_draw_rf(body.left + 20, y + h, body.right - 16, y + h + 1), OCG_COL_BORDER);
+    return y + h + OCG_UIS(10);
+}
+
+static void krow_add(ocg_rectf r, int kind, uint64_t id, uint64_t cid, uint64_t mid, const char *aid, const char *name) {
+    if (g_n_krow >= KROW_MAX) return;
+    g_krow[g_n_krow].r = r; g_krow[g_n_krow].kind = kind; g_krow[g_n_krow].id = id;
+    g_krow[g_n_krow].cid = cid; g_krow[g_n_krow].mid = mid; g_n_krow++;
+    ocg_draw_control(aid, name, r);
+}
+
+/* Files, Channels or People: two lines a row, the match in the first. */
+static void kind_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    float rowh = OCG_UIS(48), y = body.top;
+    char l1[300], l2[300], aid[48], nm[600];
+    const char *q = m->search_query;
+    size_t ix[256], n = 0;
+    if (g_stab == OCG_STAB_FILES) n = m->n_sfiles;
+    else if (g_stab == OCG_STAB_CHANNELS) n = oca_model_search_channels(m, q, ix, 256);
+    else n = oca_model_search_people(m, q, ix, 256);
+    if (!n) {
+        const char *none = g_stab == OCG_STAB_FILES ? (m->sfiles_loading ? "Looking\xE2\x80\xA6" : "No files match.")
+                         : g_stab == OCG_STAB_CHANNELS ? "No channels match." : "No people match.";
+        ocg_draw_text(rt, none, ocg_draw_meta(), ocg_draw_rf(body.left + 20, y, body.right - 16, y + 18), OCG_COL_MUTED);
+        return;
+    }
+    ocg_gfx_clip_push(rt, ocg_draw_gr(body));
+    for (size_t i = 0; i < n && y + rowh <= body.bottom + rowh; i++) {
+        uint64_t id = 0, cid = 0, mid = 0;
+        if (g_stab == OCG_STAB_FILES) {
+            const oca_file_view *f = &m->sfiles[i];
+            const oca_channel *c = oca_model_channel((oca_model *)m, f->channel_id);
+            char sz[32];
+            ocg_ui_human_bytes(f->size, sz, sizeof sz);
+            snprintf(l1, sizeof l1, "%s", f->filename);
+            snprintf(l2, sizeof l2, "%s  \xC2\xB7  %s  \xC2\xB7  %s", (c && c->name) ? c->name : "a channel", sz, f->mime);
+            id = f->id; cid = f->channel_id; mid = f->message_id;
+            snprintf(aid, sizeof aid, "search.file.%llu", (unsigned long long)id);
+        } else if (g_stab == OCG_STAB_CHANNELS) {
+            const oca_channel *c = &m->channels[ix[i]];
+            snprintf(l1, sizeof l1, "%s %s", c->is_public ? "#" : "\xF0\x9F\x94\x92", c->name);
+            snprintf(l2, sizeof l2, "%s%s%s", c->joined ? "" : "Not joined", (!c->joined && c->topic && c->topic[0]) ? "  \xC2\xB7  " : "",
+                     c->topic ? c->topic : "");
+            id = cid = c->channel_id;
+            snprintf(aid, sizeof aid, "search.channel.%llu", (unsigned long long)id);
+        } else {
+            const oca_member *u = &m->users[ix[i]];
+            snprintf(l1, sizeof l1, "%s", u->label[0] ? u->label : u->name);
+            snprintf(l2, sizeof l2, "@%s%s%s", u->name, u->title[0] ? "  \xC2\xB7  " : "", u->title);
+            id = u->user_id;
+            snprintf(aid, sizeof aid, "search.person.%llu", (unsigned long long)id);
+        }
+        ocg_rectf r = ocg_draw_rf(body.left + 20, y, body.right - 16, y + rowh);
+        if (ocg_draw_in_rect(r, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
+        ocg_draw_text_hl(rt, l1, ocg_draw_ui(), ocg_draw_rf(r.left + 6, y + 4, r.right - 6, y + 24), OCG_COL_TEXT, q);
+        ocg_draw_text(rt, l2, ocg_draw_meta(), ocg_draw_rf(r.left + 6, y + 24, r.right - 6, y + 44), OCG_COL_MUTED);
+        ocg_draw_fill(rt, ocg_draw_rf(r.left, y + rowh - 1, r.right, y + rowh), OCG_COL_BORDER);
+        snprintf(nm, sizeof nm, "%s, %s", l1, l2);
+        krow_add(r, g_stab, id, cid, mid, aid, nm);
+        y += rowh;
+    }
+    ocg_gfx_clip_pop(rt);
+    g_kmore = ocg_draw_rf(0, 0, 0, 0);
+    if (g_stab == OCG_STAB_FILES && m->sfiles_more && y + 36 < body.bottom) {
+        g_kmore = ocg_draw_rf(body.left + 20, y + 6, body.left + 170, y + 36);
+        ocg_draw_fill_round(rt, g_kmore, OCG_R_CONTROL, OCG_COL_INPUT);
+        ocg_draw_stroke_round(rt, g_kmore, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        ocg_draw_ui()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "Load more files", ocg_draw_ui(), ocg_draw_rf(g_kmore.left, g_kmore.top + 1, g_kmore.right, g_kmore.bottom), OCG_COL_TEXT);
+        ocg_draw_ui()->align = ST_ALIGN_LEFT;
+        ocg_draw_control("search.files.more", "Load more files", g_kmore);
+    }
+}
+
+int ocg_search_click(ocg_window *hwnd, float x, float y) {
+    (void)hwnd;
+    for (int k = 0; k < OCG_STAB_COUNT; k++)
+        if (ocg_draw_in_rect(g_stab_r[k], x, y)) { g_stab = k; g_srch_scroll = 0; ocg_ui_invalidate(); return 1; }
+    if (g_stab == OCG_STAB_MESSAGES) return 0;
+    if (ocg_draw_in_rect(g_kmore, x, y)) { oca_client_search_files_more(ocg_ui_client()); return 1; }
+    for (int i = 0; i < g_n_krow; i++) {
+        if (!ocg_draw_in_rect(g_krow[i].r, x, y)) continue;
+        if (g_krow[i].kind == OCG_STAB_FILES) {           /* the message it came on */
+            ocg_history_jump_mid_set(g_krow[i].mid);
+            ocg_history_jump_deadline_set(ocg_ui_now_ms() + 4000);
+            ocg_ui_select_channel(g_krow[i].cid);
+            ocg_history_hist_jump(ocg_ui_sel(), ocg_history_jump_mid());
+        } else if (g_krow[i].kind == OCG_STAB_CHANNELS) { /* opened, joined first if need be */
+            const oca_model *m = ocg_ui_model();
+            const oca_channel *c = m ? oca_model_channel((oca_model *)m, g_krow[i].cid) : NULL;
+            if (c && !c->joined) oca_client_join_channel(ocg_ui_client(), g_krow[i].cid);
+            ocg_ui_select_channel(g_krow[i].cid);
+        } else {                                           /* their profile */
+            ocg_ui_profile_uid_set(g_krow[i].id);
+            ocg_ui_rp_push(OCG_RP_PROFILE);
+        }
+        return 1;
+    }
+    return 0;
+}
+
 void ocg_search_draw_search(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_rectf body = ocg_draw_pane_header(rt, reg, "Search");
     g_n_searchrows = 0;
+    g_n_krow = 0;
+    g_kmore = ocg_draw_rf(0, 0, 0, 0);
+    /* The Files tab follows the query, whichever way it was run. */
+    if (ocg_ui_client() && strcmp(m->search_query, m->sfiles_query)) oca_client_search_files(ocg_ui_client(), m->search_query);
+    body.top += 6;
+    body.top = stab_draw(rt, m, body);
+    if (g_stab != OCG_STAB_MESSAGES) { kind_draw(rt, m, body); return; }
 
     /* The query is typed in the top bar's field; this is its results.
      * A search limited to one conversation offers to look everywhere. */

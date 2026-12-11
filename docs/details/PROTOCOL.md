@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 65** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 66** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 66 appended `name` to `LIST_FILES`: a search over file names and types, for
+> search's Files tab (§5.9b). Version
 > 65 added `GET_MESSAGE_VERSIONS` and `MESSAGE_VERSIONS`, an edited message's
 > earlier versions (REQ-051). Version
 > 64 added a channel's bookmarks: `LIST_BOOKMARKS`, `BOOKMARKS`, `SET_BOOKMARK`,
@@ -1368,9 +1370,14 @@ discover who is in a private channel you were never invited to
 (`NOT_A_MEMBER`). `LIST_FILES` and `LIST_PINS` follow the same rule.
 
 **`LIST_FILES` (client → server), msg_type `0x003D`**
-`{ channel_id: u64, before_ms: u64, before_id: u64 }` streams
+`{ channel_id: u64, before_ms: u64, before_id: u64, name: str }` streams
 **`FILE_ENTRY` (`0x003E`)** newest-first, then **`FILES` (`0x003F`)**
 `{ channel_id, count: u32, more: u8 }`.
+
+`name` (protocol 66, at most 128 bytes) narrows the list to files whose name
+or type holds it, ignoring case: what search's Files tab asks for, across every
+channel the asker reads (`channel_id` 0). Empty lists every file, as before.
+The same readability rules hold, and it pages as any list does.
 
 A page holds at most 200 rows (the most the frame budget allows; in development
 mode `OPENCHIME_DEV_FILE_PAGE` may shorten it). `before_ms`/`before_id` are the **keyset cursor**: the

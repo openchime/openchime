@@ -690,6 +690,18 @@ typedef struct {
      * "load more" affordance is drawn from, and what oca_client_list_files_more
      * refuses without. */
     uint8_t   files_more;
+    /* Search's files (its Files tab): files by name or type, across every
+     * channel the person reads, kept apart from the Files view's list. */
+    oca_file_view *sfiles;
+    size_t    n_sfiles, cap_sfiles;
+    uint8_t   sfiles_loading, sfiles_more;
+    char      sfiles_query[OCW_MAX_FILE_SEARCH + 1];
+    /* The files lists asked for and not yet answered, oldest first: which list
+     * each is for (1 search's) and the channel asked about. Replies come in
+     * order, so a row goes to the oldest; a refused one, answered with a bare
+     * error, is passed over when a reply for another channel comes. */
+    struct { uint8_t search; uint64_t ch; } freq[16];
+    uint8_t   n_freq;
     /* The caller's own live sessions (REQ-182). Refreshed on open like every other
      * report; a client caches nothing (ARCH-88). */
     uint8_t   sessions_open, sessions_loading;
@@ -1368,6 +1380,14 @@ void oca_model_close_summary(oca_model *m);
 void oca_model_chanmem_begin(oca_model *m, uint64_t channel_id);
 void oca_model_filelist_begin(oca_model *m, uint64_t channel_id);
 void oca_model_close_filelist(oca_model *m);
+/* A files list asked for: which list (1 search's) and the channel (0 every one). */
+void oca_model_files_asked(oca_model *m, int search, uint64_t channel_id);
+/* Search's Channels and People: indexes into m->channels and m->users that
+ * match `q` (ignoring case), most `cap`. A channel the person is in or may
+ * join (public), by name or topic; a person not deactivated, by name, display
+ * name or title. Returns how many. */
+size_t oca_model_search_channels(const oca_model *m, const char *q, size_t *out, size_t cap);
+size_t oca_model_search_people(const oca_model *m, const char *q, size_t *out, size_t cap);
 
 /* Saved items / activity (REQ-231/139). */
 void oca_model_saved_begin(oca_model *m);

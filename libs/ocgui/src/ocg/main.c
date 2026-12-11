@@ -1833,7 +1833,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 ocg_ui_invalidate();
                 return 1;
             }
-            if (mm->search_open)
+            if (mm->search_open && ocg_search_click(hwnd, x, y)) return 1;   /* its tabs, and the other kinds' rows */
+            if (mm->search_open && ocg_search_tab() == OCG_STAB_MESSAGES)
                 for (int i = 0; i < ocg_search_n_searchrows(); i++)
                     if ((float)y >= ocg_search_searchrows()[i].top && (float)y < ocg_search_searchrows()[i].bot) {
                         /* Arm the jump BEFORE selecting: ocg_ui_select_channel closes the

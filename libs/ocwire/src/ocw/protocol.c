@@ -918,6 +918,7 @@ ocw_result ocw_encode_list_files(ocw_wbuf *w, uint16_t version, const ocw_list_f
     ocw_w_u64(w, m->channel_id);
     ocw_w_u64(w, m->before_ms);
     ocw_w_u64(w, m->before_id);
+    ocw_w_str(w, m->name);
     return frame_end(w, off);
 }
 
@@ -4211,6 +4212,8 @@ ocw_result ocw_decode_list_files(ocw_rbuf *p, ocw_list_files *m) {
     m->channel_id = ocw_r_u64(p);
     m->before_ms  = ocw_r_u64(p);
     m->before_id  = ocw_r_u64(p);
+    m->name       = ocw_r_str(p);
+    if (m->name.len > OCW_MAX_FILE_SEARCH) return OCW_E_MALFORMED;
     return r_done(p);
 }
 

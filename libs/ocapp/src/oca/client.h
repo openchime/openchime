@@ -314,6 +314,11 @@ void oca_client_list_files(oca_client *c, uint64_t channel_id);
  * unless the daemon said more remain and no page is already in flight; the rows
  * are appended to `files`. */
 void oca_client_list_files_more(oca_client *c);
+/* Search's Files: files whose name or type holds `query` (ignoring case),
+ * across every channel the person reads, into m->sfiles; "" clears it. The
+ * next page, as list_files_more. */
+void oca_client_search_files(oca_client *c, const char *query);
+void oca_client_search_files_more(oca_client *c);
 void oca_client_close_files(oca_client *c);
 
 void oca_client_list_reactions(oca_client *c, uint64_t channel_id, uint64_t message_id);

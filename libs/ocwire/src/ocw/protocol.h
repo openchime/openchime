@@ -319,13 +319,16 @@
  * REMOVE_BOOKMARK, MOVE_BOOKMARK (0x0168..0x016C), and INVALID_BOOKMARK.
  *
  * 65: GET_MESSAGE_VERSIONS and MESSAGE_VERSIONS (0x016D, 0x016E): what an
- * edited message said before (REQ-051). New frames. */
-#define OCW_PROTOCOL_VERSION 65u
+ * edited message said before (REQ-051). New frames.
+ *
+ * 66: LIST_FILES appends `name`, a search over file names and types. */
+#define OCW_PROTOCOL_VERSION 66u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
 #define OCW_MAX_BOOKMARK_TITLE   80u    /* bytes */
 #define OCW_MAX_BOOKMARK_ADDRESS 2048u  /* bytes */
+#define OCW_MAX_FILE_SEARCH 128u   /* bytes of LIST_FILES' `name` */
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -1567,7 +1570,9 @@ typedef struct { uint64_t channel_id; uint32_t count; } ocw_members;
  * last entry the caller already has, so the next page is what sorts strictly
  * after it. 0/0 asks for the first page. Not an offset, so a file uploaded
  * mid-paging cannot make a row repeat or vanish. */
-typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; } ocw_list_files;
+/* `name` (protocol 66): only files whose name or type contains it, ignoring
+ * case; "" for every file. */
+typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; ocw_slice name; } ocw_list_files;
 typedef struct {
     uint64_t attachment_id, channel_id, message_id, uploader_id;
     uint64_t size, created_at;

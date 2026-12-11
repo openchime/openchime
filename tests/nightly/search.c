@@ -381,6 +381,89 @@ static int search_for(ui_client *c, const char *q) {
     return ui_key(c, "F", 1, 0) == 0 && ui_text(c, q) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
+/* search_tabs_app:
+ * - Search has Messages, Files, Channels and People tabs, filled by one query, each with its count. (Desktop)
+ * - A file found opens its message; a channel opens, joined first; a person opens their profile. (Desktop)
+ * - No tab shows anything the searcher cannot read or join. (All clients)
+ */
+static void test_search_tabs_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info plans, secret;
+    CHECK(ch_create(&r.bob, "launch-plans", 1, &plans) == 0 && ch_create(&r.bob, "launch-secret", 0, &secret) == 0);
+    uint64_t here = post(&r, &r.bob, 1, "the launch is on Friday");
+    uint64_t hid = post(&r, &r.bob, secret.channel_id, "not for everyone");
+    {
+        char sql[900];
+        snprintf(sql, sizeof sql,
+                 "UPDATE channels SET topic='Friday release' WHERE id=%llu;"
+                 "INSERT INTO attachments(channel_id,message_id,uploader_id,storage_key,filename,mime,size,created_at_ms) "
+                 "  SELECT 1,%llu,author_id,'k1','Launch-Report.pdf','application/pdf',2048,created_at_ms FROM messages WHERE id=%llu;"
+                 "INSERT INTO attachments(channel_id,message_id,uploader_id,storage_key,filename,mime,size,created_at_ms) "
+                 "  SELECT %llu,%llu,author_id,'k2','launch-secret.pdf','application/pdf',2048,created_at_ms FROM messages WHERE id=%llu;",
+                 (unsigned long long)plans.channel_id, (unsigned long long)here, (unsigned long long)here,
+                 (unsigned long long)secret.channel_id, (unsigned long long)hid, (unsigned long long)hid);
+        CHECK(db_as_left(r.f.d, sql) == 0);
+    }
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[200];
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "launch") == 0);   /* everywhere */
+        for (int k = 0; k < 40 && !(ui_tree_has(c, "search.tab.files", nm, sizeof nm) && strstr(nm, "Files 1")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "search.tab.messages", nm, sizeof nm) && !strcmp(nm, "Messages 1, selected"));
+        CHECK_SCREEN(c, ui_tree_has(c, "search.tab.files", nm, sizeof nm) && !strcmp(nm, "Files 1"));
+        CHECK_SCREEN(c, ui_tree_has(c, "search.tab.channels", nm, sizeof nm) && !strcmp(nm, "Channels 1"));
+        CHECK_SCREEN(c, ui_tree_has(c, "search.tab.people", nm, sizeof nm) && !strcmp(nm, "People 0"));
+        CHECK(ui_check(c, "search", "tabs_messages", &UI_DEFAULT) == 0);
+        /* Files: hers to read, not the private channel's. */
+        CHECK(ui_click_id(c, "search.tab.files") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Launch-Report.pdf") && !ui_shows(c, "launch-secret.pdf"));
+        CHECK(ui_check(c, "search", "tabs_files", &UI_DEFAULT) == 0);
+        /* Channels: the public one she may join, by name; never the private one. */
+        CHECK(ui_click_id(c, "search.tab.channels") == 0 && ui_sync(c) == 0);
+        {
+            char cid[48];
+            snprintf(cid, sizeof cid, "search.channel.%llu", (unsigned long long)plans.channel_id);
+            CHECK_SCREEN(c, ui_tree_has(c, cid, nm, sizeof nm) && strstr(nm, "launch-plans") && strstr(nm, "Not joined") &&
+                            !ui_shows(c, "launch-secret"));
+            CHECK(ui_check(c, "search", "tabs_channels", &UI_DEFAULT) == 0);
+            CHECK(ui_click_id(c, cid) == 0 && ui_sync(c) == 0);
+            char q[200];
+            snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members m JOIN users u ON u.id=m.user_id "
+                                  "WHERE m.channel_id=%llu AND u.subject='local:carol'", (unsigned long long)plans.channel_id);
+            long long in = 0;
+            for (int k = 0; k < 40 && (in = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+            CHECK(in == 1);
+        }
+        /* A file opens its message's conversation. */
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "launch") == 0 && ui_click_id(c, "search.tab.files") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !ui_shows(c, "Launch-Report.pdf"); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        {
+            char *t = ui_tree(c);
+            const char *f = t ? strstr(t, "\"id\":\"search.file.") : NULL;
+            char fid[48] = "";
+            if (f) sscanf(f + 6, "%47[^\"]", fid);
+            free(t);
+            CHECK(fid[0] && ui_click_id(c, fid) == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && strstr(nm, "general"));
+        }
+        /* People: by name; one opens their profile. */
+        CHECK(ui_click_id(c, "rail.later") == 0 && search_for(c, "dave") == 0 && ui_click_id(c, "search.tab.people") == 0 && ui_sync(c) == 0);
+        {
+            char pid[48];
+            snprintf(pid, sizeof pid, "search.person.%llu", (unsigned long long)r.dave.id);
+            CHECK_SCREEN(c, ui_tree_has(c, "search.tab.people", nm, sizeof nm) && !strcmp(nm, "People 1, selected") && ui_tree_has(c, pid, NULL, 0));
+            CHECK(ui_check(c, "search", "tabs_people", &UI_DEFAULT) == 0);
+            CHECK(ui_click_id(c, pid) == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, ui_shows(c, "dave"));
+        }
+    }
+    if (c) CHECK(ui_check(c, "search", "search_tabs_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* field_app:
  * - The search field says "Search #name", "Search <names>", "Search messages", "Search files" or "Search people", by where you are. (All clients)
  * - The search field searches this conversation, everywhere, files or people, by view, and clears when the kind changes. (Desktop)
@@ -600,6 +683,7 @@ int run_search_tests(void) {
     FLOW(paging);
     FLOW(snippets);
     FLOW(field_app);
+    FLOW(search_tabs_app);
     FLOW(panel_app);
     FLOW(search_exclude_app);
     return failures;
