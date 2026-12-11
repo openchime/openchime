@@ -423,9 +423,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
      * in the transcript. */
     {
         const oca_model *pm = ocg_ui_model();
-        if ((ocg_ui_dm_compose() || (pm && ocg_ui_any_overlay(pm))) && ocg_draw_in_rect(ocg_draw_pane_close(), x, y)) {
-            if (ocg_ui_dm_compose()) { ocg_ui_dm_compose_set(0); ocg_dms_pick_clear(); }
-            else              ocg_ui_close_overlays();
+        if (pm && ocg_ui_any_overlay(pm) && ocg_draw_in_rect(ocg_draw_pane_close(), x, y)) {
+            ocg_ui_close_overlays();
             ocg_composer_layout_composer(hwnd);
             ocg_ui_invalidate();
             return 1;
@@ -443,7 +442,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             return 1;
         }
         /* The thread pane's Jump to date: the choices, for this thread. */
-        if (!ocg_ui_dm_compose() && pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_date_btn(), x, y)) {
+        if (pm && pm->thread_open && !ocg_ui_modal_open() && ocg_draw_in_rect(ocg_thread_thr_date_btn(), x, y)) {
             ocg_jumpcal_jump_menu_open(hwnd, pm->thread_channel, pm->thread_parent,
                            ocg_thread_thr_date_btn().right - 200, ocg_thread_thr_date_btn().bottom + 4);
             ocg_ui_invalidate();
@@ -1454,44 +1453,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (ocg_draw_in_rect(ocg_sidebar_dm_compose_btn(), x, y)) { ocg_composer_open_new_message(hwnd); return 1; }
         for (int i = 0; i < ocg_sidebar_n_dmrows(); i++)
             if (ocg_draw_in_rect(ocg_sidebar_dmrows()[i].r, x, y)) {
-                ocg_ui_dm_compose_set(0); ocg_dms_pick_clear();
                 ocg_ui_select_channel(ocg_sidebar_dmrows()[i].cid);
                 return 1;
             }
-        /* Start the group, if enough people are on the bar. */
-        if (ocg_dms_n_chosen() >= 2 && ocg_draw_in_rect(ocg_dms_pick_go(), x, y)) {
-            oca_client_open_group_dm(ocg_ui_client(), ocg_dms_pick_chosen(), ocg_dms_n_chosen());
-            /* Remember WHO, not a user id: the pending-DM slot resolves through
-             * ocg_dms_dm_with(), which answers for one peer and cannot find a group.
-             * Landing in the conversation you just created is the same rule as
-             * "Message" taking you to the DM — creating a thing and being left
-             * where you were reads as nothing having happened. */
-            memcpy(ocg_composer_group_pending(), ocg_dms_pick_chosen(), OCW_MAX_GROUP_DM * sizeof(uint64_t));
-            ocg_composer_n_group_pending_set(ocg_dms_n_chosen());
-            ocg_dms_pick_clear();
-            ocg_ui_dm_compose_set(0);
-            return 1;
-        }
-        if (ocg_dms_n_chosen() == 1 && ocg_draw_in_rect(ocg_dms_pick_go(), x, y)) return 1;   /* not yet a group */
-        /* A person in the compose picker: the tick GATHERS them, the row opens a
-         * 1:1 straight away. Two gestures on one row, and the common one is
-         * unchanged — a group message is the rarer intent and pays the extra
-         * click, not the other way round. */
-        for (int i = 0; i < ocg_dms_n_pickrows(); i++) {
-            if (ocg_dms_pickrows()[i].chk.right > ocg_dms_pickrows()[i].chk.left &&
-                ocg_draw_in_rect(ocg_dms_pickrows()[i].chk, x, y)) {
-                ocg_dms_pick_toggle(ocg_dms_pickrows()[i].uid);
-                return 1;
-            }
-            if (ocg_draw_in_rect(ocg_dms_pickrows()[i].r, x, y)) {
-                const oca_model *dm_m = ocg_ui_model();
-                const oca_channel *ex = dm_m ? ocg_dms_dm_with(dm_m, ocg_dms_pickrows()[i].uid) : NULL;
-                ocg_ui_dm_compose_set(0); ocg_dms_pick_clear();
-                if (ex) ocg_ui_select_channel(ex->channel_id);
-                else ocg_dms_open_dm_go(ocg_dms_pickrows()[i].uid);
-                return 1;
-            }
-        }
     }
     /* Everything below is only meaningful in the transcript views — EXCEPT
      * the sidebar column, which the Threads, People, Drafts and New Message
@@ -2194,7 +2158,6 @@ static int on_tick(ocg_window *hwnd) {
                 const oca_channel *ng = ocg_dms_group_dm_with(m, ocg_composer_group_pending(), ocg_composer_n_group_pending());
                 if (ng) {
                     ocg_composer_n_group_pending_set(0);
-                    ocg_ui_dm_compose_set(0);
                     ocg_ui_view_set(OCG_VIEW_HOME);
                     ocg_ui_select_channel(ng->channel_id);
                     ocg_composer_layout_composer(hwnd);
@@ -2202,7 +2165,7 @@ static int on_tick(ocg_window *hwnd) {
             }
             if (ocg_dms_dm_pending()) {
                 const oca_channel *nd = ocg_dms_dm_with(m, ocg_dms_dm_pending());
-                if (nd) { ocg_dms_dm_pending_set(0); ocg_ui_dm_compose_set(0); ocg_dms_pick_clear(); ocg_ui_select_channel(nd->channel_id);
+                if (nd) { ocg_dms_dm_pending_set(0); ocg_ui_select_channel(nd->channel_id);
                           ocg_ui_invalidate(); }
             }
             /* A New Message addressed to people had to wait for the DM to be
@@ -3455,8 +3418,6 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
             if (!ocg_ui_pointer_blocked()) {
                 for (int i = 0; i < ocg_sidebar_n_dmrows(); i++)
                     if (ocg_draw_in_rect(ocg_sidebar_dmrows()[i].r, (float)mx, (float)my)) { dh = ocg_sidebar_dmrows()[i].cid; break; }
-                for (int i = 0; i < ocg_dms_n_pickrows() && !dh; i++)
-                    if (ocg_draw_in_rect(ocg_dms_pickrows()[i].r, (float)mx, (float)my)) { dh = ocg_dms_pickrows()[i].uid; break; }
             }
             if (dh != ocg_dms_dm_hover()) { ocg_dms_dm_hover_set(dh); ocg_ui_invalidate(); }
             /* Tab strip hover. */
@@ -5359,15 +5320,14 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
         ocg_toasts_toast_area_l_set(main_x); ocg_toasts_toast_area_r_set(main_x + main_w);
         ocg_toasts_toast_area_t_set(OCG_EMOJI_HEADER_H + th + bh);
         {
-            /* In the DMs view, the middle column is the PERSON list until a
-             * conversation is picked — that is what makes it a destination
-             * rather than Home with a section folded. */
+            /* In the DMs view, with no conversation picked, the middle column
+             * says how to start one: that is what makes it a destination rather
+             * than Home with a section folded. */
             int dm_index = ocg_ui_dm_index_view();
             if (dm_index) {
                 /* Under the header and any banner, as a conversation's transcript is. */
                 ocg_rectf below = ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, main_r, H - ocg_emoji_composer_h());
-                if (ocg_ui_dm_compose()) ocg_dms_draw_dm_compose(rt, m, below);
-                else ocg_draw_overlay_empty(rt, below, "Pick a conversation, or start a new one.");
+                ocg_draw_overlay_empty(rt, below, "Pick a conversation, or start a new one.");
             } else {
                 draw_transcript(rt, m, ocg_draw_rf(main_x, OCG_EMOJI_HEADER_H + th + bh, main_r, H - ocg_emoji_composer_h()));
             }

@@ -1010,6 +1010,7 @@ static void test_close_conversation_app(void) {
  * - Rows show presence, name or "(you)", time in accent when unread, and a preview with "You: ", or "No messages yet". (Desktop)
  * - The DMs view's sidebar shows only DMs. (Desktop)
  * - The DMs view's pencil opens New message; clicking a DM opens it. (Desktop)
+ * - With no conversation open, the DMs view says "Pick a conversation, or start a new one." (Desktop)
  * - A person can open or return to a DM. (All clients)
  * - A DM is titled with the other person's name; a note-to-self with your own. (All clients)
  * - A group message is titled with everyone's names alphabetically, ending ", +N" rather than cutting a name. (All clients)

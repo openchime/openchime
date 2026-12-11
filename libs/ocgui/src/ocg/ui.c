@@ -46,8 +46,6 @@ typedef char sndv_matches_osn[((int)OCG_SNDV_DEFAULT == (int)OCP_OSN_SOUND_DEFAU
  * long draft would be compared against a truncated copy and rewritten forever. */
 typedef char draft_mirror_fits_the_field[(OCG_DRAFT_TEXT_MAX == OCG_ED_MAX + 1) ? 1 : -1];
 
-static int g_dm_compose;              /* the "start a conversation" picker is up */
-
 static int g_dirty;
 
 static float g_scene_dy;
@@ -185,7 +183,7 @@ int ocg_ui_transcript_shell(void) {
 int ocg_ui_dm_index_view(void) {
     const oca_model *m = ocg_ui_model();
     const oca_channel *c = (m && g_sel) ? oca_model_channel((oca_model *)m, g_sel) : NULL;
-    return g_view == OCG_VIEW_DMS && (g_dm_compose || !(c && c->kind == OCW_CHANNEL_KIND_DM));
+    return g_view == OCG_VIEW_DMS && !(c && c->kind == OCW_CHANNEL_KIND_DM);
 }
 
 uint64_t ocg_ui_now_ms(void) { return ocs_clock_mono_ms(); }
@@ -888,8 +886,6 @@ const char *ocg_ui_store_path(void) {
 }
 
 /* This component's state, as the other components reach it. */
-int ocg_ui_dm_compose(void) { return g_dm_compose; }
-void ocg_ui_dm_compose_set(int v) { g_dm_compose = v; }
 int ocg_ui_dirty(void) { return g_dirty; }
 void ocg_ui_dirty_set(int v) { g_dirty = v; }
 float ocg_ui_scene_dy(void) { return g_scene_dy; }

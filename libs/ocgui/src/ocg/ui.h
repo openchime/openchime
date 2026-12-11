@@ -210,8 +210,6 @@ static const ocg_rail_items ocg_ui_rail_items[] = {
     { OCG_VIEW_ADMIN,    OCP_ICON_SETTINGS, "Admin",    1, "admin"    },
 };
 
-int ocg_ui_dm_compose(void);
-void ocg_ui_dm_compose_set(int v);
 /* The window needs painting. Coalesced: the loop paints once when the queue
  * is empty, however many places asked. */
 int ocg_ui_dirty(void);

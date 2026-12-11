@@ -1109,7 +1109,6 @@ Each behaviour is marked with where it applies:
 - Someone who left a group message drops off its list. *(All clients)* — not asserted: a group message cannot be left (REQ-056; the daemon answers a leave as for no channel, asserted by `direct/group_messages`): openchime/openchime#453
 - A group message is titled with everyone's names alphabetically, ending ", +N" rather than cutting a name. *(All clients)* — `direct/dms_view`, `direct/group_titles`
 - A group DM with the same people reopens the existing one. *(All clients)* — `direct/group_messages`
-- Clicking opens a DM; ticks gather people for "Start group message", "Pick one more" until two. *(Desktop)* — not asserted: the people picker that draws these is never opened (New message replaced it): openchime/openchime#452
 - A group DM's mark shows the number of people. *(Desktop)* — `direct/dms_view`
 
 ### Notes to self
@@ -1157,7 +1156,7 @@ Each behaviour is marked with where it applies:
 ### DMs view
 
 - The DMs view's pencil opens New message; clicking a DM opens it. *(Desktop)* — `direct/dms_view`
-- The DMs view lists people until one is picked: "Pick a conversation, or start a new one." *(Desktop)* — not asserted: the view shows the sentence (asserted by `direct/dms_view`) but lists nobody: the people picker is never opened, openchime/openchime#452
+- With no conversation open, the DMs view says "Pick a conversation, or start a new one." *(Desktop)* — `direct/dms_view`
 - "Direct messages" has a "New message" button. *(Desktop)* — `direct/dms_view`
 - Direct messages lists newest first with a compose button. *(Desktop)* — `direct/dms_view`
 - Rows show presence, name or "(you)", time in accent when unread, and a preview with "You: ", or "No messages yet". *(Desktop)* — `direct/dms_view`
@@ -1171,10 +1170,8 @@ Each behaviour is marked with where it applies:
 ### Starting a DM
 
 - The workspace's own sender cannot be messaged. *(All clients)* — `direct/direct_messages`
-- Ticking two or more people starts a group message; clicking one person opens a DM. *(Desktop)* — not asserted: the people picker that does this is never opened (New message replaced it): openchime/openchime#452
 - New direct message by username; "No such user in this workspace." *(Desktop)* — `direct/new_direct_message`
 - Messaging someone opens the DM once it exists. *(Desktop)* — `direct/new_direct_message`
-- The picker lists active people; yours reads "(you)" with "Message yourself: notes, links, reminders". *(Desktop)* — not asserted: the people picker that draws this is never opened: openchime/openchime#452
 - A requested DM is selected when it arrives. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - New direct message filters people; Space ticks "End-to-end encrypted". *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Space toggles encrypted; Enter opens the DM. *(Terminal)* — not tested: the terminal client is not in the nightly yet
