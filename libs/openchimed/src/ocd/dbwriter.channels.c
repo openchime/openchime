@@ -632,7 +632,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         "       AND NOT EXISTS(SELECT 1 FROM muted_users mu "
         "                       WHERE mu.user_id=?1 AND mu.muted_id=x.author_id) "
         /* Nor what a block withheld from them, which they never receive. */
-        "       AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=x.id) "
+        "       AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=x.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "x.id") " "
         "       AND ( EXISTS(SELECT 1 FROM priority_people pp "
         "                     WHERE pp.user_id=?1 AND pp.person_id=x.author_id) "
         "          OR COALESCE((SELECT np.level FROM notification_prefs np "

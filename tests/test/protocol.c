@@ -1733,6 +1733,14 @@ static void test_search_exclude_frames(void) {
 
 static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 55);
+    CHECK(OCW_PROTOCOL_VERSION >= 59);   /* ADD_TO_DM since 59 */
+    {
+        ocw_add_to_dm in = { 77, OCW_DM_HISTORY_FROM_NOW, 2, { 5, 6 } };
+        ROUNDTRIP(ocw_encode_add_to_dm(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_ADD_TO_DM, h, p);
+        ocw_add_to_dm out;
+        CHECK(ocw_decode_add_to_dm(&p, &out) == OCW_OK);
+        CHECK(out.channel_id == 77 && out.history == OCW_DM_HISTORY_FROM_NOW && out.count == 2 && out.user_ids[1] == 6);
+    }
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);

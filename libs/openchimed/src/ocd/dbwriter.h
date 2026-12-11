@@ -12,6 +12,16 @@
 #ifndef OCD_DBWRITER_H
 #define OCD_DBWRITER_H
 
+/* A member's history floor (SCHEMA.md, channel_members.history_from_id):
+ * someone added to a DM "from now" reads nothing before the message that was
+ * newest when they were added. SQL that is true when message `M` is above
+ * user `U`'s floor in its conversation; every read path that leaves out what a
+ * block withheld from the reader uses it beside that, with the same `U` and
+ * `M` (both SQL text: a parameter like "?1", a column like "m.id"). */
+#define OCD_SQL_ABOVE_FLOOR(U, M) \
+    " (" M " > (SELECT COALESCE(MAX(hf.history_from_id), 0) FROM channel_members hf" \
+    "          JOIN messages hm ON hm.channel_id = hf.channel_id WHERE hm.id = " M " AND hf.user_id = " U ")) "
+
 #include "ocd/sum_worker.h"   /* summaries: the worker's batch and answer (ARCH-116) */
 #include <stddef.h>
 #include <stdint.h>
@@ -479,7 +489,8 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * lapsed one is cleared, and each person it was theirs answered with an
         * OCD_RES_NOTIFY_PREFS for all their connections; none due, one with
         * user_id 0, which sends nothing. Write. */
-       OCD_JOB_EXPIRE_MUTES = 286 };
+       OCD_JOB_EXPIRE_MUTES = 286,
+       OCD_JOB_ADD_TO_DM = 287 };      /* people added to a DM in place (PROTOCOL.md §5.16g) */
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -639,6 +650,7 @@ typedef struct ocd_job {
      * to allocate and nothing to free. */
     uint64_t       group_uids[8];
     uint16_t       n_group_uids;
+    uint8_t        dm_history;   /* ADD_TO_DM: OCW_DM_HISTORY_* */
 
     /* CREATE_CHANNEL */
     char          *ch_name;    /* heap */

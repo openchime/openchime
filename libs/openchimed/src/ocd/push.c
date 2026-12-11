@@ -505,7 +505,10 @@ static int collect(sqlite3 *db, uint64_t channel_id, uint64_t author_id,
             /* Addressing too: a message a block withheld from this member was
              * never delivered to them, so there is nothing to tell their phone. */
             "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm "
-            "                  WHERE wm.user_id = cm.user_id AND wm.message_id = ?3);",
+            "                  WHERE wm.user_id = cm.user_id AND wm.message_id = ?3)"
+            /* Nor one below their history floor: added after it, from then on.
+             * An invitation has no message (?3 is 0) and is not held back. */
+            "  AND (?3 = 0 OR" OCD_SQL_ABOVE_FLOOR("cm.user_id", "?3") ");",
             -1, &st, NULL) != SQLITE_OK) {
         return 0;
     }

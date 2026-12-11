@@ -260,7 +260,7 @@ void ocd_dbw_build_thread_one(sqlite3 *db, uint64_t uid, uint64_t root_id, ocd_d
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL "
         "           AND x.author_id <> ?1 "
         "           AND NOT EXISTS(SELECT 1 FROM muted_users mu WHERE mu.user_id = ?1 AND mu.muted_id = x.author_id) "
-        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id) "
+        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "x.id") " "
         "           AND x.id > COALESCE((SELECT tr.last_read_reply_id FROM thread_reads tr "
         "                                 WHERE tr.user_id = ?1 AND tr.root_id = r.id), 0)), "
         "       COALESCE((SELECT tf.state FROM thread_follows tf "

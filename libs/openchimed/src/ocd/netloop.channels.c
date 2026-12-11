@@ -204,6 +204,7 @@ void ocd_nl_result_channel_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
       : r->err_code == OCW_ERR_INVALID_CHANNEL  ? "that channel name is not valid"
       : r->err_code == OCW_ERR_UNKNOWN_CHANNEL  ? "no such channel"
       : r->err_code == OCW_ERR_NOT_A_MEMBER     ? "you are not a member of that channel"
+      : r->err_code == OCW_ERR_DM_EXISTS        ? "those people already have a conversation together"
       : r->err_code == OCW_ERR_FORBIDDEN        ? "you do not have permission to do that"
       : r->err_code == OCW_ERR_MEMBER_VIA_GROUP ? "in this channel through a group: that group keeps them in"
       : r->err_code == OCW_ERR_UNKNOWN_GROUP    ? "no such group"

@@ -389,6 +389,129 @@ ocd_dbres *ocd_dbw_process_open_group_dm(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* People added to a DM, in place (PROTOCOL.md §5.16g): the conversation keeps
+ * its id and its history, and its participant set -- its `dm_key` -- grows.
+ * Refused for an encrypted DM, for someone not in it, past the cap, and when
+ * the new set already has a conversation of its own (DM_EXISTS, naming it, for
+ * the client to open instead). "From now", the new people's history floor is
+ * the newest message there was, so they read only what comes after. */
+ocd_dbres *ocd_dbw_process_add_to_dm(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_CHANNEL_ERR;
+    r->channel_id = j->channel_id;
+    if (ocd_dbw_user_is_visitor(db, j->user_id)) { r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    sqlite3_stmt *st = NULL;
+    int is_dm = 0, e2e = 0;
+    sqlite3_prepare_v2(db, "SELECT kind='dm', e2e FROM channels WHERE id=?1;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+    if (sqlite3_step(st) == SQLITE_ROW) { is_dm = sqlite3_column_int(st, 0); e2e = sqlite3_column_int(st, 1); }
+    sqlite3_finalize(st);
+    if (!is_dm) { r->err_code = OCW_ERR_UNKNOWN_CHANNEL; return r; }
+    if (e2e) { r->err_code = OCW_ERR_FORBIDDEN; return r; }         /* its keys are two devices' */
+    /* Who is in it now. */
+    uint64_t ids[OCW_MAX_GROUP_DM + 1];
+    int n = 0, me = 0;
+    sqlite3_prepare_v2(db, "SELECT user_id FROM channel_members WHERE channel_id=?1 ORDER BY user_id;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        uint64_t u = (uint64_t)sqlite3_column_int64(st, 0);
+        if (u == j->user_id) me = 1;
+        if (n < (int)OCW_MAX_GROUP_DM + 1) ids[n++] = u;
+        else { n++; }
+    }
+    sqlite3_finalize(st);
+    if (!me) { r->err_code = OCW_ERR_NOT_A_MEMBER; return r; }
+    uint64_t added[OCW_MAX_GROUP_DM];
+    int na = 0;
+    for (uint16_t i = 0; i < j->n_group_uids && i < OCW_MAX_GROUP_DM; i++) {
+        uint64_t u = j->group_uids[i];
+        if (!u) continue;
+        int dup = 0;
+        for (int k = 0; k < n && k < (int)OCW_MAX_GROUP_DM + 1; k++) if (ids[k] == u) dup = 1;
+        if (dup) continue;
+        uint8_t role = OCW_ROLE_MEMBER;
+        if (!ocd_dbw_user_role(db, u, &role) || ocd_dbw_user_disabled(db, u) || ocd_dbw_user_not_person(db, u)) {
+            r->err_code = OCW_ERR_FORBIDDEN; return r;          /* unknown or not a person: as OPEN_GROUP_DM says */
+        }
+        if (ocd_dbw_is_blocked(db, u, j->user_id) || dm_closed(db, u)) { r->err_code = OCW_ERR_DM_REFUSED; return r; }
+        if (n >= (int)OCW_MAX_GROUP_DM + 1) { r->err_code = OCW_ERR_MALFORMED_FRAME; return r; }   /* the cap */
+        ids[n++] = u;
+        added[na++] = u;
+    }
+    if (!na) {   /* nobody new: nothing changes, and the conversation is said as it is */
+        r->type = OCD_RES_CHANNEL_INFO;
+        ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
+        return r;
+    }
+    for (int a = 0; a < n; a++)
+        for (int b = a + 1; b < n; b++)
+            if (ids[b] < ids[a]) { uint64_t t = ids[a]; ids[a] = ids[b]; ids[b] = t; }
+    char key[24 * (OCW_MAX_GROUP_DM + 1)];
+    size_t at = 0;
+    for (int i = 0; i < n; i++)
+        at += (size_t)snprintf(key + at, sizeof key - at, "%s%llu", i ? "," : "", (unsigned long long)ids[i]);
+    /* Those people already have a conversation: that one, not a second. */
+    uint64_t other = 0;
+    sqlite3_prepare_v2(db, "SELECT id FROM channels WHERE kind='dm' AND dm_key=?1 AND id<>?2;", -1, &st, NULL);
+    sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+    if (sqlite3_step(st) == SQLITE_ROW) other = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    if (other) { r->err_code = OCW_ERR_DM_EXISTS; r->channel_id = other; return r; }
+
+    sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+    uint64_t floor = 0;
+    if (j->dm_history == OCW_DM_HISTORY_FROM_NOW) {
+        sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(id), 0) FROM messages WHERE channel_id=?1;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) floor = (uint64_t)sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    int ok = 1;
+    for (int i = 0; i < na; i++) {
+        ocd_dbw_add_membership(db, j->channel_id, added[i]);
+        sqlite3_prepare_v2(db, "UPDATE channel_members SET history_from_id=?3 WHERE channel_id=?1 AND user_id=?2;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)added[i]);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)floor);
+        ok &= sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+    }
+    sqlite3_prepare_v2(db, "UPDATE channels SET dm_key=?2 WHERE id=?1;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+    sqlite3_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+    ok &= sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    if (!ok) { sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL); r->err_code = OCW_ERR_INTERNAL; return r; }
+    sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    /* Said in it, after the floor, so the new people read it too. */
+    {
+        char who[256] = "";
+        size_t wl = 0;
+        for (int i = 0; i < na; i++) {
+            char *nm = ocd_dbw_audit_name_of(db, added[i]);
+            wl += (size_t)snprintf(who + wl, sizeof who - wl, "%s@%s",
+                                   i == 0 ? "" : i == na - 1 ? " and " : ", ", nm ? nm : "someone");
+            free(nm);
+            if (wl >= sizeof who) break;
+        }
+        char *by = ocd_dbw_audit_name_of(db, j->user_id);
+        ocd_dbw_notice_channel(db, j->channel_id, "@%s added %s%s", by ? by : "someone", who,
+                               j->dm_history == OCW_DM_HISTORY_FROM_NOW ? ", from now on." : ".");
+        free(by);
+    }
+    r->type = OCD_RES_CHANNEL_INFO;
+    r->channel_id = j->channel_id;
+    ocd_dbw_load_channel_info(db, j->channel_id, j->user_id, r);
+    r->ch_peer = 0;                       /* a group now: titled from its roster */
+    r->ch_fanout = 1;                     /* to everyone in it, the new people among them */
+    r->members = malloc((size_t)n * sizeof *r->members);
+    if (r->members) { r->n_members = 0; for (int i = 0; i < n; i++) r->members[r->n_members++] = ids[i]; }
+    return r;
+}
+
 /* Not a person: a visitor, an agent or a bot. None of them is in a DM, a
  * group DM or a user group. */
 int ocd_dbw_user_not_person(sqlite3 *db, uint64_t uid) { return !ocd_dbw_user_kind_is(db, uid, "human"); }

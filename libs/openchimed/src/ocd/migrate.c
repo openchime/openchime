@@ -2134,6 +2134,12 @@ static const char MIGRATION_0095[] =
     "CREATE INDEX idx_held_originals_message ON held_originals(original_id);"
     "CREATE INDEX idx_held_originals_age ON held_originals(created_at_ms);";
 
+/* 0096: a member's history floor (SCHEMA.md §3ci). Someone added to a DM
+ * "from now" reads nothing at or below the message that was newest when they
+ * were added; 0, every row before this, reads all of it. */
+static const char MIGRATION_0096[] =
+    "ALTER TABLE channel_members ADD COLUMN history_from_id INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2230,6 +2236,7 @@ const ocd_migration ocd_migrations[] = {
     { 93, MIGRATION_0093 },
     { 94, MIGRATION_0094 },
     { 95, MIGRATION_0095 },
+    { 96, MIGRATION_0096 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

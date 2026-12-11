@@ -778,6 +778,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_OPEN_DM)        return ocd_dbw_process_open_dm(w->db, j);
     if (j->type == OCD_JOB_E2E_CLOSE)      return ocd_dbw_process_e2e_close(w->db, j);
     if (j->type == OCD_JOB_OPEN_GROUP_DM) return ocd_dbw_process_open_group_dm(w->db, j);
+    if (j->type == OCD_JOB_ADD_TO_DM) return ocd_dbw_process_add_to_dm(w->db, j);
     if (j->type == OCD_JOB_ADD_EMOJI)      return ocd_dbw_process_add_emoji(w->db, j);
     if (j->type == OCD_JOB_DELETE_EMOJI)   return ocd_dbw_process_delete_emoji(w->db, j);
     if (j->type == OCD_JOB_RENAME_EMOJI)   return ocd_dbw_process_rename_emoji(w->db, j);

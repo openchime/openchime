@@ -320,6 +320,7 @@ ocd_dbres *ocd_dbw_process_oauth_register(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_oauth_revoke(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_open_dm(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_open_group_dm(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_add_to_dm(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_owh_create(ocd_dbwriter *w, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_owh_delete(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_owh_done(sqlite3 *db, const ocd_job *j);

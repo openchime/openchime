@@ -516,7 +516,7 @@ ocd_dbres *ocd_dbw_process_list_file_channels(sqlite3 *db, const ocd_job *j) {
         "   AND a.channel_id NOT IN (SELECT id FROM channels WHERE call_id IS NOT NULL) "
         /* Counted as LIST_FILES lists them: a file on a message a block
          * withheld from the asker is not theirs to count either. */
-        "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=a.message_id) "
+        "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "a.message_id") " "
         " GROUP BY a.channel_id ORDER BY COUNT(*) DESC LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)OCW_MAX_FILE_CHANNELS);
@@ -578,13 +578,13 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
           "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id "
           " WHERE a.channel_id=?1 AND a.message_id IS NOT NULL "
           "   AND (a.created_at_ms, a.id) < (?3, ?4) "
-          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id) "
+          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;"
         : "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
           "       a.created_at_ms, a.reclaimed_at_ms, a.filename, a.mime, m.kind, m.duration_ms "
           "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id "
           " WHERE a.channel_id=?1 AND a.message_id IS NOT NULL "
-          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id) "
+          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;")
         : (paged
         ? "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
@@ -593,14 +593,14 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
           " WHERE a.message_id IS NOT NULL AND a.channel_id IN "
           "       (SELECT channel_id FROM channel_members WHERE user_id=?1) "
           "   AND (a.created_at_ms, a.id) < (?3, ?4) "
-          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id) "
+          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;"
         : "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
           "       a.created_at_ms, a.reclaimed_at_ms, a.filename, a.mime, m.kind, m.duration_ms "
           "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id "
           " WHERE a.message_id IS NOT NULL AND a.channel_id IN "
           "       (SELECT channel_id FROM channel_members WHERE user_id=?1) "
-          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id) "
+          "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;");
     sqlite3_prepare_v2(db, sql, -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)(j->channel_id ? j->channel_id : j->user_id));

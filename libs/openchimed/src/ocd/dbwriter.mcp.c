@@ -161,7 +161,7 @@ ocd_dbres *ocd_dbw_process_mcp_read(sqlite3 *db, const ocd_job *j) {
              "SELECT " MCP_COLS " FROM messages m LEFT JOIN users u ON u.id=m.author_id JOIN channels ch ON ch.id=m.channel_id"
              " WHERE m.channel_id=?1 AND m.deleted_at_ms IS NULL AND m.body IS NOT NULL"
              " AND %s"
-             " AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?6 AND wm.message_id=m.id)"
+             " AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?6 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?6", "m.id") ""
              " AND (?2=0 OR m.id < ?2) AND (?3=0 OR m.id > ?3) AND (?4=0 OR m.created_at_ms >= ?4)"
              " ORDER BY m.id %s LIMIT ?5;",
              j->mcp_thread ? "m.parent_id=?7" : "(m.parent_id IS NULL OR m.also_channel=1) AND ?7=?7",

@@ -294,8 +294,11 @@
  *
  * 58: a call started from a thread (REQ-304). CALL_START carries `from_thread`
  * after `from_channel`; THREAD_REPLY carries `kind` and `call_id` after
- * `also_channel`, so a call's card in a thread is one. */
-#define OCW_PROTOCOL_VERSION 58u
+ * `also_channel`, so a call's card in a thread is one.
+ *
+ * 59: ADD_TO_DM (0x0160) adds people to a DM in place, and ERROR DM_EXISTS
+ * refuses it when they already have a conversation. A new frame. */
+#define OCW_PROTOCOL_VERSION 59u
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -788,6 +791,7 @@ typedef enum {
      * test hooks on, once what the advance brought due is done. */
     OCW_MSG_CLOCK_ADVANCE           = 0x015E, /* C->S, a token and the ms to move */
     OCW_MSG_CLOCK_ADVANCE_DONE      = 0x015F, /* S->C, the same token */
+    OCW_MSG_ADD_TO_DM               = 0x0160, /* C->S, people added to a DM, in place (ocw_add_to_dm) */
     /* Conversations left out of my search (REQ-081), mine alone, on every device. */
     OCW_MSG_SET_SEARCH_EXCLUDE      = 0x0161, /* C->S, leave one out, or put it back */
     OCW_MSG_SEARCH_EXCLUDED         = 0x0162, /* S->C, to my connections: all I left out, at sign-in and on change */
@@ -927,6 +931,7 @@ typedef enum {
     OCW_ERR_WEBHOOK_UNVERIFIED  = 3087, /* the endpoint did not answer the url_verification challenge */
     OCW_ERR_RELEASE_NOTES_UNAVAILABLE = 3088, /* the box is not connected to the OpenChime services, or central did not answer */
     OCW_ERR_EMOJI_LIMIT         = 3089, /* the workspace already holds OCW_MAX_CUSTOM_EMOJI custom emoji (REQ-072) */
+    OCW_ERR_DM_EXISTS           = 3091, /* ADD_TO_DM: those people already have a conversation; its id is the context */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1681,6 +1686,11 @@ typedef struct { uint64_t id; uint64_t first_ms; uint64_t last_ms; uint32_t coun
 typedef struct { uint16_t count; const ocw_alert *alerts; } ocw_alerts;
 typedef struct { uint64_t alert_id; } ocw_alert_ack;
 typedef struct { uint16_t count; uint64_t user_ids[OCW_MAX_GROUP_DM]; } ocw_open_group_dm;
+/* People added to a DM, in place (PROTOCOL.md §5.16g): the conversation keeps its
+ * id and history. `history` says what the new people may read: everything, or
+ * only what comes after they were added. */
+enum { OCW_DM_HISTORY_FULL = 0, OCW_DM_HISTORY_FROM_NOW = 1 };
+typedef struct { uint64_t channel_id; uint8_t history; uint16_t count; uint64_t user_ids[OCW_MAX_GROUP_DM]; } ocw_add_to_dm;
 /* Custom emoji (REQ-072). The image is an attachment id for the same reason an
  * avatar is: the store already handles upload, caps, dedup and reclamation. The
  * NAME is the identity — `:shipit:` must mean one image workspace-wide, or every
@@ -2603,6 +2613,8 @@ ocw_result ocw_encode_emoji_list(ocw_wbuf *w, uint16_t version, const ocw_emoji_
 ocw_result ocw_decode_set_notify_default(ocw_rbuf *p, ocw_set_notify_default *m);
 ocw_result ocw_decode_set_avatar(ocw_rbuf *p, ocw_set_avatar *m);
 ocw_result ocw_decode_open_group_dm(ocw_rbuf *p, ocw_open_group_dm *m);
+ocw_result ocw_encode_add_to_dm(ocw_wbuf *w, uint16_t version, const ocw_add_to_dm *m);
+ocw_result ocw_decode_add_to_dm(ocw_rbuf *p, ocw_add_to_dm *m);
 ocw_result ocw_decode_list_groups(ocw_rbuf *p);
 ocw_result ocw_decode_create_group(ocw_rbuf *p, ocw_create_group *m);
 ocw_result ocw_decode_update_group(ocw_rbuf *p, ocw_update_group *m);

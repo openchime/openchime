@@ -2669,3 +2669,17 @@ The message is `original_id`, not `message_id`, so the sweeps that clear every
 table naming a message by that column -- retention's and a channel purge's --
 leave it. *Removed* by retention once the hold is lifted, by `created_at_ms`,
 the message's own age.
+
+## 3ci. Migration 0096 — a member's history floor
+
+```sql
+ALTER TABLE channel_members ADD COLUMN history_from_id INTEGER NOT NULL DEFAULT 0;
+```
+
+Someone added to a DM "from now" (`ADD_TO_DM`, [PROTOCOL.md](./PROTOCOL.md)) reads nothing at or
+below the message that was newest when they were added: `history_from_id` is that
+message's id, and `0` -- every row before this, and everyone added with the full
+history -- reads all of it. *Written* by `ADD_TO_DM`. *Read* by every read path that
+leaves out what a block withheld from the reader (§3br), through the one SQL fragment
+`OCD_SQL_ABOVE_FLOOR` beside each: history and backfill, a message's neighbourhood,
+search, threads, activity and mentions, pins, files, unread counts, push and MCP reads.

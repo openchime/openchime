@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 58** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 59** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 59 added `ADD_TO_DM`, people added to a DM in place, and the error
+> `DM_EXISTS`. Version
 > 58 put `from_thread` (u64) in `CALL_START` after `from_channel`, and `kind` (u8)
 > and `call_id` (u64) in `THREAD_REPLY` after `also_channel`: a call started from a
 > thread leaves its card there (REQ-304). Version
@@ -2793,6 +2795,10 @@ in a message or a reaction to the emoji the alias belongs to.
 
     count (u16), then count repetitions of: user_id (u64)
 
+**`ADD_TO_DM` (C → S), `0x0160`** — Add people to a DM the caller is in, **in place**: it keeps its id and history, and its participant set (its key) grows. `history` says what the new people read: `0` everything, `1` only what comes after they were added (their **history floor**, [SCHEMA.md](./SCHEMA.md) §3ci, which every read path honours: history, backfill, search, threads, activity, pins, files, unread counts, push and MCP reads). At most `OCW_MAX_GROUP_DM` others in all. Answered with `CHANNEL_INFO` to everyone in it, the new people among them; a notice from the workspace says who added whom. Refused for an encrypted DM (`FORBIDDEN`), for someone not in it (`NOT_A_MEMBER`), past the cap (`MALFORMED_FRAME`), and with `DM_EXISTS`, its context the existing conversation's id, when the new set of people already has a conversation of its own, for the client to open that instead. (Since protocol 59.)
+
+    channel_id (u64), history (u8), count (u16), then count repetitions of: user_id (u64)
+
 **`MENTION_UNRESOLVED` (S → C), `0x00B3`** — Tell the sender alone which names in a just-sent message resolved to real people who are not in this channel, so the mention notified nobody. (REQ-287)
 
     channel_id (u64), message_id (u64), can_add (u8), is_private (u8), count (u16), then count repetitions of: user_id (u64), name (str)
@@ -4195,6 +4201,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3087` | `WEBHOOK_UNVERIFIED` | admin | no    | The endpoint did not answer the `url_verification` check (§5.15a). |
 | `3088` | `RELEASE_NOTES_UNAVAILABLE` | client | no | The box is not connected to the OpenChime services, or central did not answer (§5.16r). |
 | `3089` | `EMOJI_LIMIT` | emoji | no | An `ADD_EMOJI` when the workspace already holds 512 custom emoji. |
+| `3091` | `DM_EXISTS` | messaging | no | An `ADD_TO_DM` whose new set of people already has a conversation; the context is its id (u64), to open instead. |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -4526,6 +4533,7 @@ message type takes a value this table does not hold.
 | `0x015D` | `SYNC_DONE` | S → C | everything sent before it is done (§5.16s) |
 | `0x015E` | `CLOCK_ADVANCE` | C → S | a test harness's clock step, test hooks only (§5.16s) |
 | `0x015F` | `CLOCK_ADVANCE_DONE` | S → C | the step taken and everything it started done (§5.16s) |
+| `0x0160` | `ADD_TO_DM` | C → S | add people to a DM in place, with or without its history |
 | `0x0161` | `SET_SEARCH_EXCLUDE` | C → S | leave a conversation out of my search, or put it back (REQ-081) |
 | `0x0162` | `SEARCH_EXCLUDED` | S → C | to my connections: what I leave out of search, on change and with `LIST_NOTIFY_PREFS` |
 

@@ -1666,6 +1666,7 @@ const char *ocw_error_text(uint16_t code) {
         return "a profile field needs a label and there can be 20; a value is at most 200 bytes, a link starting https://";
     case OCW_ERR_INVALID_OUT_OF_OFFICE:
         return "out of office needs an end after its start, and a message of at most 280 bytes";
+    case OCW_ERR_DM_EXISTS: return "those people already have a conversation together: it is open instead";
     case OCW_ERR_EMOJI_LIMIT:
         return "this workspace already has 512 custom emoji: delete one before adding another";
     case OCW_ERR_EMOJI_ALIAS_LIMIT:
@@ -5592,6 +5593,27 @@ ocw_result ocw_encode_open_group_dm(ocw_wbuf *w, uint16_t version, const ocw_ope
     ocw_w_u16(w, n);
     for (uint16_t i = 0; i < n; i++) ocw_w_u64(w, m->user_ids[i]);
     return frame_end(w, off);
+}
+
+ocw_result ocw_encode_add_to_dm(ocw_wbuf *w, uint16_t version, const ocw_add_to_dm *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_ADD_TO_DM);
+    uint16_t n = m->count > OCW_MAX_GROUP_DM ? (uint16_t)OCW_MAX_GROUP_DM : m->count;
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u8(w, m->history);
+    ocw_w_u16(w, n);
+    for (uint16_t i = 0; i < n; i++) ocw_w_u64(w, m->user_ids[i]);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_add_to_dm(ocw_rbuf *p, ocw_add_to_dm *m) {
+    memset(m, 0, sizeof *m);
+    m->channel_id = ocw_r_u64(p);
+    m->history = ocw_r_u8(p);
+    uint16_t n = ocw_r_u16(p);
+    if (n == 0 || n > OCW_MAX_GROUP_DM || m->history > OCW_DM_HISTORY_FROM_NOW) return OCW_E_MALFORMED;
+    m->count = n;
+    for (uint16_t i = 0; i < n; i++) m->user_ids[i] = ocw_r_u64(p);
+    return r_done(p);
 }
 
 ocw_result ocw_decode_open_group_dm(ocw_rbuf *p, ocw_open_group_dm *m) {

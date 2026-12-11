@@ -382,7 +382,7 @@ ocd_dbres *ocd_dbw_process_list_activity(sqlite3 *db, const ocd_job *j) {
             "   AND COALESCE(np.muted, 0) = 0 "
             /* Nor from a person I muted: their messages are unread for nobody here. */
             "   AND NOT EXISTS(SELECT 1 FROM muted_users mu WHERE mu.user_id = ?1 AND mu.muted_id = m.author_id) "
-            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = m.id) "
+            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "m.id") " "
             "   AND ( ?4 = 1 "
             "         OR (?4 = 2 AND c.kind = 'dm') "
             "         OR (?4 = 3 AND c.kind <> 'dm' "
@@ -474,6 +474,7 @@ ocd_dbres *ocd_dbw_process_list_activity(sqlite3 *db, const ocd_job *j) {
         ") act_all WHERE (kind = 5 OR actor_id NOT IN (SELECT mu.muted_id FROM muted_users mu WHERE mu.user_id = ?1)) "
         "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm "
         "                  WHERE wm.user_id = ?1 AND wm.message_id = act_all.message_id) "
+        "  AND" OCD_SQL_ABOVE_FLOOR("?1", "act_all.message_id")
         "  ORDER BY at DESC LIMIT ?3;";
 
     sqlite3_prepare_v2(db, SQL, -1, &st, NULL);
@@ -537,7 +538,7 @@ ocd_dbres *ocd_dbw_process_list_pins(sqlite3 *db, const ocd_job *j) {
         "  FROM pins p JOIN messages m ON m.id = p.message_id "
         " WHERE p.channel_id=?1 AND m.deleted_at_ms IS NULL "
         /* Not a message a block withheld from the asker. */
-        "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=m.id) "
+        "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?3", "m.id") " "
         " ORDER BY p.created_at_ms DESC LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)OCW_MAX_PINS);
@@ -685,7 +686,7 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
         "SELECT id, author_id, created_at_ms, body, kind, COALESCE(call_id,0) FROM messages "
         "WHERE parent_id=?1 "
         /* Not a reply a block withheld from this reader, as backfill leaves it out. */
-        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=messages.id) "
+        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=messages.id)" " AND" OCD_SQL_ABOVE_FLOOR("?3", "messages.id") " "
         "ORDER BY id LIMIT ?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->parent_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)BACKFILL_MAX);
@@ -814,7 +815,7 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
         "  AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members cm "
         "       WHERE cm.channel_id=m.channel_id AND cm.user_id=?2)) "
         /* Not what a block withheld from the searcher: search is no way round it. */
-        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id) ",
+        "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?2", "m.id") " ",
         /* A snippet is a window on the body that could open or close inside
          * a spoiler (MARKDOWN.md §1d): a body with one is excerpted whole,
          * through the helper, instead. */
@@ -967,7 +968,7 @@ ocd_dbres *ocd_dbw_process_search(sqlite3 *db, const ocd_job *j) {
             "   AND c.e2e = 0 "
             "   AND (c.is_public=1 OR EXISTS(SELECT 1 FROM channel_members cm "
             "        WHERE cm.channel_id=m.channel_id AND cm.user_id=?2)) "
-            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id) "
+            "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?2 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?2", "m.id") " "
             "   AND m.channel_id NOT IN (SELECT se.channel_id FROM search_excluded se WHERE se.user_id=?2) "
             " ORDER BY m.id DESC LIMIT ?3;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_text(st, 1, fts, -1, SQLITE_STATIC);
@@ -1256,7 +1257,7 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
              * have. */
             "WHERE m.channel_id=?1 AND m.id>?2 AND (m.parent_id IS NULL OR m.also_channel=1) "
             /* Not what was withheld from this reader by a block, ever. */
-            "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?4 AND wm.message_id=m.id) "
+            "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?4 AND wm.message_id=m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?4", "m.id") " "
             "ORDER BY m.id LIMIT ?3;", -1, &st, NULL);
         sqlite3_bind_int64(st, 4, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)ch);
@@ -1435,7 +1436,7 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
     "                    LEFT JOIN saved_items s ON s.message_id = m.id AND s.user_id = ?4"
     /* What a block withheld from this reader stays out of every page of it. */
 #define HIST_NOT_WITHHELD \
-    " AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?4 AND wm.message_id = m.id)"
+    " AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?4 AND wm.message_id = m.id)" " AND" OCD_SQL_ABOVE_FLOOR("?4", "m.id") ""
 
     const char *sql = j->hist_around
         ? "SELECT id, author_id, created_at_ms, body, reply_count, last_reply, author_name,"
@@ -1580,7 +1581,7 @@ ocd_dbres *ocd_dbw_process_list_threads(sqlite3 *db, const ocd_job *j) {
         "         WHERE x.parent_id = r.id AND x.deleted_at_ms IS NULL "
         "           AND x.author_id <> ?1 "
         "           AND NOT EXISTS(SELECT 1 FROM muted_users mu WHERE mu.user_id = ?1 AND mu.muted_id = x.author_id) "
-        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id) "
+        "           AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id = ?1 AND wm.message_id = x.id)" " AND" OCD_SQL_ABOVE_FLOOR("?1", "x.id") " "
         "           AND x.id > COALESCE((SELECT tr.last_read_reply_id FROM thread_reads tr "
         "                                 WHERE tr.user_id = ?1 AND tr.root_id = r.id), 0)) AS unread, "
         "       COALESCE((SELECT tf.state FROM thread_follows tf "

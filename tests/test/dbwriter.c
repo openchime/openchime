@@ -7115,6 +7115,134 @@ static int replay_has(const ocd_dbres *r, uint64_t mid) {
     return 0;
 }
 
+static void ret_sql(const char *path, const char *sql);   /* below, with retention's tests */
+
+static ocd_dbres *add_to_dm(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint8_t history, const uint64_t *ids, int n) {
+    ocd_job *j = ocd_job_new(OCD_JOB_ADD_TO_DM, 74);
+    j->user_id = uid; j->channel_id = ch; j->dm_history = history;
+    for (int i = 0; i < n && i < 8; i++) j->group_uids[i] = ids[i];
+    j->n_group_uids = (uint16_t)n;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* Whether `uid`'s backfill of `ch` holds the message `body`. */
+static int backfill_has(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
+    ocd_dbres *r = backfill(w, uid, ch, 0);
+    int has = 0;
+    for (size_t i = 0; r && i < r->n_replay; i++)
+        if (r->replay[i].body_len == strlen(body) && !memcmp(r->replay[i].body, body, strlen(body))) has = 1;
+    ocd_dbres_free(r);
+    return has;
+}
+
+static int search_count(ocd_dbwriter *w, uint64_t uid, const char *q) {
+    ocd_dbres *r = search(w, uid, q, 50);
+    int n = r && r->type == OCD_RES_SEARCH ? (int)r->n_search : -1;
+    ocd_dbres_free(r);
+    return n;
+}
+
+/* People added to a DM in place (PROTOCOL.md §5.16g): its id and history kept;
+ * with the full history the new person reads everything, "from now" nothing
+ * before (in history and search); the set that already has a conversation is
+ * refused, naming it; and an encrypted DM, a non-member and the cap refused. */
+static void test_add_to_dm(void) {
+    const char *path = tdb("add_to_dm.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t alice = reg(w, "ad-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "ad-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "ad-carol", "pw", OCW_ROLE_MEMBER);
+    uint64_t dave  = reg(w, "ad-dave",  "pw", OCW_ROLE_MEMBER);
+    uint64_t eve   = reg(w, "ad-eve",   "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = open_dm(w, alice, bob);
+    uint64_t dm = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(dm != 0);
+    CHECK(send_id(w, alice, dm, "zebrawordearly") != 0);
+
+    /* Carol, with the whole history: she reads what came before, in place. */
+    uint64_t one[1] = { carol };
+    r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == dm && r->n_members == 3);
+    ocd_dbres_free(r);
+    CHECK(backfill_has(w, carol, dm, "zebrawordearly") && search_count(w, carol, "zebrawordearly") == 1);
+    /* Dave, from now: nothing before him, in history or search; what follows, yes. */
+    one[0] = dave;
+    r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FROM_NOW, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == dm && r->n_members == 4);
+    int dave_told = 0;
+    for (size_t i = 0; r && i < r->n_members; i++) dave_told |= r->members[i] == dave;
+    CHECK(dave_told);
+    ocd_dbres_free(r);
+    CHECK(!backfill_has(w, dave, dm, "zebrawordearly") && search_count(w, dave, "zebrawordearly") == 0);
+    CHECK(backfill_has(w, alice, dm, "zebrawordearly"));          /* the others keep it */
+    CHECK(send_id(w, bob, dm, "zebrawordlater") != 0);
+    CHECK(backfill_has(w, dave, dm, "zebrawordlater") && search_count(w, dave, "zebrawordlater") == 1);
+    /* Said in it, by the workspace, where Dave can read it. */
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT) LIKE '%added @%dave%from now on.';", dm) == 1);
+    /* Its key is the four of them now. */
+    {
+        char key[128];
+        uint64_t s4[4] = { alice, bob, carol, dave };
+        for (int a = 0; a < 4; a++) for (int b = a + 1; b < 4; b++) if (s4[b] < s4[a]) { uint64_t t = s4[a]; s4[a] = s4[b]; s4[b] = t; }
+        snprintf(key, sizeof key, "%llu,%llu,%llu,%llu", (unsigned long long)s4[0], (unsigned long long)s4[1],
+                 (unsigned long long)s4[2], (unsigned long long)s4[3]);
+        char q[256];
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channels WHERE id=?1 AND dm_key='%s';", key);
+        CHECK(rm_count(path, q, dm) == 1);
+    }
+
+    /* Alice, Bob and Eve already have a group: adding Bob to Alice and Eve's DM
+     * is refused, naming that group. */
+    r = open_group(w, alice, bob, eve);
+    uint64_t g = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = open_dm(w, alice, eve);
+    uint64_t ae = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(g && ae);
+    one[0] = bob;
+    r = add_to_dm(w, alice, ae, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_DM_EXISTS && r->channel_id == g);
+    ocd_dbres_free(r);
+    /* Someone not in it cannot add to it. */
+    one[0] = eve;
+    r = add_to_dm(w, eve, dm, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_NOT_A_MEMBER);
+    ocd_dbres_free(r);
+    /* The cap: nine people at most. */
+    {
+        uint64_t more[8];
+        char nm[32];
+        for (int i = 0; i < 6; i++) { snprintf(nm, sizeof nm, "ad-extra%d", i); more[i] = reg(w, nm, "pw", OCW_ROLE_MEMBER); }
+        r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FULL, more, 6);      /* 4 + 6 = 10 */
+        CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_MALFORMED_FRAME);
+        ocd_dbres_free(r);
+        r = add_to_dm(w, alice, dm, OCW_DM_HISTORY_FULL, more, 5);      /* 9 */
+        CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->n_members == 9);
+        ocd_dbres_free(r);
+    }
+    /* An encrypted DM: never. */
+    r = open_dm(w, bob, carol);
+    uint64_t bc = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    {
+        char q[128];
+        snprintf(q, sizeof q, "UPDATE channels SET e2e=1 WHERE id=%llu;", (unsigned long long)bc);
+        ret_sql(path, q);
+    }
+    one[0] = dave;
+    r = add_to_dm(w, bob, bc, OCW_DM_HISTORY_FULL, one, 1);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_blocks(void) {
     const char *path = tdb("blocks.db");
     cleanup_db(path);
@@ -15130,6 +15258,7 @@ int run_dbwriter_tests(void) {
     test_remove_keeps_history();
     test_blocks();
     test_blocks_hold_changes();
+    test_add_to_dm();
     test_profile_fields();
     test_out_of_office();
     test_channel_managers();
