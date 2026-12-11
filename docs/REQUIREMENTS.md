@@ -2755,8 +2755,18 @@ messages (author name, ARCH-74).*
   one with no match has been **created deactivated**, so authorship survived
   without opening an account nobody asked for, and the import's report has
   listed them. Sessions, credentials, encrypted DMs and drafts have never been
-  exported. Converters from other products have been left to third parties,
-  which the published format is for.
+  exported.
+
+  **The project's own converters have moved teams from other products.**
+  Converters for Microsoft Teams, Slack, Mattermost and Zulip have been built
+  here, as a command of their own beside the export and the import, reading
+  and writing the published format. Teams has been read through an Entra app
+  registration the customer creates; the project has published none. Slack has
+  gone both ways, and the copy written for Slack has carried plain messages
+  only, with what it drops documented. Mattermost has gone both ways, and a
+  message longer than Mattermost's 4,000 characters has been cut with a marker
+  and listed in the converter's report. How Zulip's topics map has not been
+  decided.
 
   **This is migration, not compliance capture (REQ-276) or legal hold
   (REQ-252).** Capture is continuous, keeps edits and deletions, and delivers to
