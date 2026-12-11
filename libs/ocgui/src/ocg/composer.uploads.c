@@ -24,6 +24,7 @@
  * model every frame, and leaves once the message is out. A failure or a cancel
  * puts the files back as they were, and the text with them. */
 #define FTRAY_H       OCG_UIS(60.0f)     /* the chip row at the top of the box */
+#define FTRAY_NOTE_H  OCG_UIS(20.0f)     /* the reminder to describe an image, under it */
 
 #define FTRAY_CHIP_W  OCG_UIS(220.0f)    /* at most; they narrow to fit before any is hidden */
 
@@ -141,8 +142,58 @@ static int ftray_count(void) {
     return n;
 }
 
+static const char *ftray_mime(const char *name);
+static void ftray_changed(ocg_window *hwnd);
+static ocg_rectf g_ftray_note_r;   /* where the reminder was last drawn */
+ocg_rectf ocg_composer_ftray_reminder_rect(void) { return g_ftray_note_r; }
+
+int ocg_composer_ftray_is_image(const ocg_ftray_chip *c) {
+    return strncmp(ftray_mime(c->name), "image/", 6) == 0;
+}
+
+/* An image here waiting to be sent with no description, while the reminder is on. */
+const char *ocg_composer_ftray_reminder(void) {
+    if (!ocg_ui_pref_alt_remind() || ocg_ui_view() == OCG_VIEW_NEWMSG) return NULL;
+    for (int i = 0; i < g_n_ftray; i++) {
+        const ocg_ftray_chip *c = &g_ftray[i];
+        if (ocg_composer_ftray_here(c) && !c->tag && !c->alt[0] && ocg_composer_ftray_is_image(c))
+            return "Images without a description are invisible to screen-reader users";
+    }
+    return NULL;
+}
+
 float ocg_composer_tray(void) {
-    return ocg_ui_view() != OCG_VIEW_NEWMSG && ftray_count() ? FTRAY_H : 0.0f;
+    if (ocg_ui_view() == OCG_VIEW_NEWMSG || !ftray_count()) return 0.0f;
+    return FTRAY_H + (ocg_composer_ftray_reminder() ? FTRAY_NOTE_H : 0.0f);
+}
+
+/* At most OCW_ALT_TEXT_MAX bytes, cut where a character starts. */
+static void alt_copy(char *dst, size_t cap, const char *src) {
+    size_t n = strlen(src);
+    if (n > OCW_ALT_TEXT_MAX) {
+        n = OCW_ALT_TEXT_MAX;
+        while (n && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
+    }
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+void ocg_composer_ftray_describe(ocg_window *hwnd, int i) {
+    if (i < 0 || i >= g_n_ftray) return;
+    ocg_ftray_chip *c = &g_ftray[i];
+    if (!ocg_composer_ftray_here(c) || c->tag || !ocg_composer_ftray_is_image(c)) return;
+    ocg_text_field f[1];
+    memset(f, 0, sizeof f);
+    f[0].kind = OCG_FF_MULTILINE;
+    f[0].label = "Description";
+    f[0].hint = "What someone who cannot see the image needs to know. Up to 1,000 characters.";
+    snprintf(f[0].value, sizeof f[0].value, "%s", c->alt);
+    if (!ocg_modal_form_dialog(hwnd, "Describe this image", f, 1)) return;
+    /* The dialog may have let the tray change under it. */
+    if (i >= g_n_ftray || &g_ftray[i] != c || c->tag) return;
+    alt_copy(c->alt, sizeof c->alt, f[0].value);
+    ftray_changed(hwnd);
 }
 
 /* What the badge needs to know, from the name: a local file has no declared type. */
@@ -278,6 +329,7 @@ int ocg_composer_ftray_post(const char *text) {
         ix[n] = i;
         if (c->mem) { items[n].data = c->mem; items[n].len = (size_t)c->size; items[n].name = c->name; }
         else items[n].path = c->path;
+        items[n].alt = c->alt[0] ? c->alt : NULL;
         n++;
     }
     if (!n) return 0;
@@ -415,7 +467,7 @@ static void ftray_draw(ocg_gfx *rt, float bx0, float by0, float bx1) {
     if (cw < FTRAY_CHIP_MIN) cw = FTRAY_CHIP_MIN;
     for (int i = 0; i < g_n_ftray; i++) {
         ocg_ftray_chip *c = &g_ftray[i];
-        c->r = c->x = ocg_draw_rf(0, 0, 0, 0);
+        c->r = c->x = c->a = ocg_draw_rf(0, 0, 0, 0);
         if (!ocg_composer_ftray_here(c)) continue;
         total++;
         /* Room for this chip, and for the "+N" pill if any are left after it. */
@@ -470,8 +522,17 @@ static void ftray_draw(ocg_gfx *rt, float bx0, float by0, float bx1) {
             ocg_ui_human_bytes((uint64_t)((double)c->size * frac), dn, sizeof dn);
             snprintf(sub, sizeof sub, "%d%% \xC2\xB7 %s of %s", (int)(frac * 100.0f + 0.5f), dn, sz);
         } else snprintf(sub, sizeof sub, "%s", sz);
+        if (st == -1 && !c->failed && ocg_composer_ftray_is_image(c)) {
+            /* An image waiting for Send: its description, to add or edit. */
+            snprintf(sub, sizeof sub, "%s", c->alt[0] ? "Edit description" : "Add description");
+            subc = OCG_COL_ACCENT;
+        }
         ftray_fit(sub, ocg_draw_meta(), r.right - OCG_UIS(8) - tx, line, sizeof line);
         ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(tx, r.top + OCG_UIS(21), r.right - OCG_UIS(8), r.top + OCG_UIS(38)), subc);
+        if (subc == OCG_COL_ACCENT) {
+            float lw = ocg_draw_text_width(line, ocg_draw_meta());
+            c->a = ocg_draw_rf(tx, r.top + OCG_UIS(21), tx + lw, r.top + OCG_UIS(38));
+        }
 
         /* The bar: a pill that eases toward the real figure, with a soft light
          * sweeping along what is filled while the file is moving. With motion
@@ -508,6 +569,12 @@ static void ftray_draw(ocg_gfx *rt, float bx0, float by0, float bx1) {
             ocg_gfx_line(rt, cx - d, cy - d, cx + d, cy + d, 1.6f, ink, 1.0f);
             ocg_gfx_line(rt, cx - d, cy + d, cx + d, cy - d, 1.6f, ink, 1.0f);
         }
+    }
+    const char *note = ocg_composer_ftray_reminder();
+    g_ftray_note_r = ocg_draw_rf(0, 0, 0, 0);
+    if (note) {
+        g_ftray_note_r = ocg_draw_rf(bx0 + OCG_COMPOSER_PAD, by0 + FTRAY_H - OCG_UIS(2), bx1 - OCG_COMPOSER_PAD, by0 + FTRAY_H + FTRAY_NOTE_H);
+        ocg_draw_text(rt, note, ocg_draw_meta(), g_ftray_note_r, OCG_COL_MUTED);
     }
     g_ftray_more = total - shown;
     if (g_ftray_more > 0) {
@@ -547,6 +614,8 @@ void ocg_composer_ooo_note_refresh(void) {
 int ocg_composer_ftray_click(ocg_window *hwnd, float x, float y) {
     for (int i = 0; i < g_n_ftray; i++)
         if (ocg_composer_ftray_here(&g_ftray[i]) && ocg_draw_in_rect(g_ftray[i].x, x, y)) { ocg_composer_ftray_remove(hwnd, i); return 1; }
+    for (int i = 0; i < g_n_ftray; i++)
+        if (ocg_composer_ftray_here(&g_ftray[i]) && ocg_draw_in_rect(g_ftray[i].a, x, y)) { ocg_composer_ftray_describe(hwnd, i); return 1; }
     for (int i = 0; i < g_n_ftray; i++)
         if (ocg_composer_ftray_here(&g_ftray[i]) && ocg_draw_in_rect(g_ftray[i].r, x, y)) return 1;   /* the chip is not a hole */
     return 0;

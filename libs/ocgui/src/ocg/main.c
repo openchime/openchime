@@ -1650,6 +1650,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         OCG_MI_ITEM(2, "Save image as");
         OCG_MI_SEP();
         OCG_MI_ITEM(3, "Copy filename");
+        if (tm && tmsg->author_id == tm->user_id) OCG_MI_ITEM(4, "Edit description");   /* its uploader's */
         ocg_ui_menu_set(OCG_MENU_THUMB); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(220);
         ocg_menu_target_set(at->id); ocg_menu_target2_set(0);
         ocg_menu_x_set((float)x); ocg_menu_y_set((float)y);
@@ -3653,6 +3654,7 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
         case OCG_AT_DTAB:      if ((int)arg >= 0 && (int)arg < OCG_DTAB_COUNT) dtab_choose((int)arg); break;
         case OCG_AT_FMORE: if (ocg_ui_client()) oca_client_list_files_more(ocg_ui_client()); break;
         case OCG_AT_FTRAY: ocg_composer_ftray_remove(hwnd, (int)arg); break;
+        case OCG_AT_FTRAY_ALT: ocg_composer_ftray_describe(hwnd, (int)arg); break;
         case OCG_AT_HOVERREACT:
             if ((int)arg < ocg_msgtext_n_hrx() && ocg_msgtext_hrx_mid() && ocg_ui_client())
                 oca_client_react(ocg_ui_client(), ocg_ui_sel(), ocg_msgtext_hrx_mid(), ocg_msgtext_hrx()[arg].emoji,
@@ -5429,6 +5431,7 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     }
     ocg_composer_draw_pastechoice(rt, W, H);   /* the paste chooser floats over the ocg_field it pastes into */
     if (!ocg_ui_modal_open()) ocg_msgtext_time_tip_draw(rt, W);   /* a time token's full date, over what it is in */
+    if (!ocg_ui_modal_open() && !ocg_ui_menu()) ocg_msgtext_alt_tip_draw(rt, W);   /* a hovered image's description */
     if (!ocg_ui_modal_open()) ocg_calls_call_tips_draw(rt, m, W);   /* what a call's Mute and the header's phone do */
     if (!ocg_ui_modal_open()) ocg_msgtext_replier_tip_draw(rt, W);   /* a thread replier's name */
     ocg_draw_layer_up();                 /* a dialog is drawn over what came before */

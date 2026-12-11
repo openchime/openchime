@@ -2824,6 +2824,7 @@ Each behaviour is marked with where it applies:
 - GIF, HEIC, animated PNG and animated WebP are not previewed; the original is shown. *(All clients)* — `files/previews`
 - Inline images up to 8 MiB load into memory with no file written; larger ones are downloaded. *(All clients)* — `files/image_app`
 - Without a preview, the original loads silently. *(All clients)* — `files/image_app`
+- Images can carry a description, set before sending or later by the uploader, and read by screen readers. *(Desktop)* — `files/alt_text_app`
 - Images are decoded only up to 32 MiB and 50 megapixels. *(All clients)* — not asserted: A client-side decoder bound the daemon's own preview limits sit inside; reaching it needs an original past the preview caps sent whole, which files/preview_limits refuses to preview but the app would then fetch: left to the unit coverage of the decoder.
 - Hovering an image shows Download and a menu: View full size, Save image as, Copy filename. *(Desktop)* — `files/image_app`
 - Images, videos and snippets show as they arrive; images that never arrive stop being asked for. *(Desktop)* — `files/image_app`

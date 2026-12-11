@@ -469,6 +469,7 @@ enum {
     OCA_EV_OUTWH_SECRET,
     OCA_EV_OUTWH_BEGIN,
     OCA_EV_OUTWH_ROW,
+    OCA_EV_ALT_TEXT,        /* ALT_TEXT: channel/message, parent_id the attachment, body the description */
     OCA_EV_WELCOMED         /* the workspace answered the HELLO: signing in now */
 };
 
@@ -898,6 +899,7 @@ enum {
     OCA_CMD_LIST_OUTWH,
     OCA_CMD_SET_OUTWH,
     OCA_CMD_DELETE_OUTWH,
+    OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */
     OCA_CMD_QUIT
 };
 
@@ -974,6 +976,8 @@ typedef struct {
     /* SET_BLOCK: the person, `op` 1 blocks and 0 unblocks; SET_DM_PRIVACY: `op`
      * is the value (OCW_DM_PRIVACY_*). */
     uint64_t block_user_id;
+    /* POST_FILES: each file's description (heap), NULL for none. */
+    char    *alts[OCW_MAX_ATTACH];
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

@@ -54,6 +54,9 @@ enum { PREF_ROW_MOTION = 130 };
 /* ...and High contrast (REQ-262), beside it. */
 enum { PREF_ROW_CONTRAST = 131 };
 
+/* ...and Accessibility's reminder to describe an image before it is sent. */
+enum { PREF_ROW_ALT_REMIND = 176 };
+
 /* Each row's name in its choices' automation ids, `prefs.<name>.<value>`
  * (REQ-290). Fixed here rather than derived from the label, so rewording a row
  * or re-laying its chips out cannot move an id. */
@@ -74,6 +77,7 @@ typedef struct {
     int  toastpos;
     oca_spoken_opts spoken;
     int  announce_new;
+    int  alt_remind;
     int  motion;
     int  contrast;
     oca_rail_opts rail;       /* the Navigation group (rail_opts_*) */
@@ -242,6 +246,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_SAY_SENDER, "say.sender" },       { PREF_ROW_SAY_TIME, "say.time" },
     { PREF_ROW_SAY_REACTIONS, "say.reactions" }, { PREF_ROW_SAY_REPLIES, "say.replies" },
     { PREF_ROW_SAY_ORDER, "say.order" },         { PREF_ROW_ANNOUNCE_NEW, "announcenew" },
+    { PREF_ROW_ALT_REMIND, "altremind" },
 };
 
 void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
@@ -269,7 +274,7 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
     case PREF_ROW_TOASTPOS: g_pref_toastpos = v; break;
     case PREF_ROW_SAY_SENDER: case PREF_ROW_SAY_TIME: case PREF_ROW_SAY_REACTIONS:
-    case PREF_ROW_SAY_REPLIES: case PREF_ROW_SAY_ORDER: case PREF_ROW_ANNOUNCE_NEW:
+    case PREF_ROW_SAY_REPLIES: case PREF_ROW_SAY_ORDER: case PREF_ROW_ANNOUNCE_NEW: case PREF_ROW_ALT_REMIND:
         spoken_pref_set(row, v);
         break;
     case PREF_ROW_DELIVER: g_pref_deliver = v; break;
@@ -602,8 +607,8 @@ void ocg_prefs_save(void) {
         /* ...and what a message says to a screen reader: its parts as bits
          * (oca_spoken_bits), and whether arrivals are announced. */
         at = strlen(enc);
-        snprintf(enc + at, sizeof enc - at, ";R:%u;A:%d", oca_spoken_bits(&g_pref_spoken),
-                 g_pref_announce_new);
+        snprintf(enc + at, sizeof enc - at, ";R:%u;A:%d;D:%d", oca_spoken_bits(&g_pref_spoken),
+                 g_pref_announce_new, ocg_ui_pref_alt_remind());
         /* ...and the interface font (ARCH-97). */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";F:%d", ocg_draw_pref_font());
@@ -658,7 +663,7 @@ void ocg_prefs_load(const oca_model *m) {
     int hc = OCG_HC_SYSTEM;       /* no `H:`: follow the system */
     /* No `R:` or `A:` (an older build wrote it): read as the client always has. */
     oca_spoken_opts spk = oca_spoken_defaults();
-    int an = 1;
+    int an = 1, ar = 1;
     int font = OCG_TYPEFACE_DEFAULT;   /* no `F:`: the default font */
     /* Tolerant of missing keys and of any order, so a value written by a newer
      * build with extra fields still loads what this one understands. */
@@ -704,6 +709,7 @@ void ocg_prefs_load(const oca_model *m) {
             else if (k == 'H') hc = (val < 0 || val >= OCG_HC_PREF_COUNT) ? OCG_HC_SYSTEM : val;
             else if (k == 'R') spk = oca_spoken_from_bits((unsigned)strtoul(p + 2, NULL, 10) & 31u);
             else if (k == 'A') an = val ? 1 : 0;
+            else if (k == 'D') ar = val ? 1 : 0;
             else if (k == 'F') font = (val < 0 || val >= OCG_TYPEFACE_COUNT) ? OCG_TYPEFACE_DEFAULT : val;
             else if (k == 'b') {
                 /* The missed calls already seen, and the history asked for, so
@@ -733,6 +739,7 @@ void ocg_prefs_load(const oca_model *m) {
     ocg_theme_set_high_contrast(ocg_ui_contrast_on());
     g_pref_spoken = spk;
     g_pref_announce_new = an;
+    ocg_ui_pref_alt_remind_set(ar);
     ocg_draw_pref_font_set(font);
     ocg_ui_show_members_set(g_pref_members);
     ocg_prefs_theme_set(t);
@@ -760,6 +767,7 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.emoticons = ocg_composer_pref_emoticons();
     g_prefs_snap.spoken   = g_pref_spoken;
     g_prefs_snap.announce_new = g_pref_announce_new;
+    g_prefs_snap.alt_remind = ocg_ui_pref_alt_remind();
     g_prefs_snap.motion   = ocg_ui_pref_motion();
     g_prefs_snap.contrast = ocg_ui_pref_contrast();
     g_prefs_snap.dpi      = ocg_ui_dpi();
@@ -787,6 +795,7 @@ void ocg_prefs_restore(void) {
     ocg_composer_pref_emoticons_set(g_prefs_snap.emoticons);
     g_pref_spoken = g_prefs_snap.spoken;
     g_pref_announce_new = g_prefs_snap.announce_new;
+    ocg_ui_pref_alt_remind_set(g_prefs_snap.alt_remind);
     ocg_ui_pref_motion_set(g_prefs_snap.motion);
     if (ocg_ui_pref_contrast() != g_prefs_snap.contrast) {
         ocg_ui_pref_contrast_set(g_prefs_snap.contrast);
@@ -1440,6 +1449,7 @@ static int spoken_pref_set(int row, int v) {
     case PREF_ROW_SAY_REPLIES:   g_pref_spoken.replies = v; break;
     case PREF_ROW_SAY_ORDER:     g_pref_spoken.text_first = v; break;
     case PREF_ROW_ANNOUNCE_NEW:  g_pref_announce_new = v; break;
+    case PREF_ROW_ALT_REMIND:    ocg_ui_pref_alt_remind_set(v); break;
     default: return 0;
     }
     return 1;
@@ -1886,6 +1896,9 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
                      "A message from someone else is read out as it arrives, unless "
                      "its conversation is muted.",
                      ONOFF, 2, g_pref_announce_new);
+        y = pref_row(rt, body, y, PREF_ROW_ALT_REMIND, "Remind me to describe images",
+                     "A line under an image waiting to be sent without a description says so.",
+                     ONOFF, 2, ocg_ui_pref_alt_remind());
     }
 
     g_prefs_content_h = y - rows_top;

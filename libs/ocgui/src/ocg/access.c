@@ -605,6 +605,16 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             else if (st == 1)  snprintf(nm, sizeof nm, "Cancel sending %s, %d%%", c->name, (int)(frac * 100.0f + 0.5f));
             else               snprintf(nm, sizeof nm, "Cancel sending %s, waiting", c->name);
             acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->x, OCG_ATOK(OCG_AT_FTRAY, i));
+            /* An image waiting for Send: its description, added or edited. */
+            if (c->a.right > c->a.left) {
+                snprintf(aid, sizeof aid, "tray.%d.alt", i);
+                snprintf(nm, sizeof nm, "%s %s", c->alt[0] ? "Edit the description of" : "Add a description to", c->name);
+                acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->a, OCG_ATOK(OCG_AT_FTRAY_ALT, i));
+            }
+        }
+        {
+            const char *note = ocg_composer_ftray_reminder();
+            if (note) acc_push(items, &n, OCG_ACC_TEXT, "tray.reminder", note, ocg_composer_ftray_reminder_rect(), 0);
         }
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.attach", "Attach a file",
                  ocg_composer_attach_btn(), OCG_ATOK(OCG_AT_MENU, 7));

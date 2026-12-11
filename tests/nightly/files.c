@@ -939,6 +939,97 @@ static void test_tray_app(void) {
     room_close(&r);
 }
 
+/* How many times `text` is in the tree: an image named by its description,
+ * and the same words again in its tip while hovered. */
+static int tree_count(ui_client *c, const char *text) {
+    char *t = ui_tree(c);
+    int n = 0;
+    for (const char *p = t ? strstr(t, text) : NULL; p; p = strstr(p + 1, text)) n++;
+    free(t);
+    return n;
+}
+
+/* alt_text_app:
+ * - Images can carry a description, set before sending or later by the uploader, and read by screen readers. (Desktop)
+ */
+static void test_alt_text_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    size_t np = 0;
+    uint8_t *png = sample_png(40, 30, 0, &np);
+    CHECK(png != NULL);
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c && png) {
+        char cat[600], dog[600], nm[1200], id[96];
+        const char *note = "Images without a description are invisible to screen-reader users";
+        snprintf(cat, sizeof cat, "%s/files/cat.png", ui_client_home(c));
+        snprintf(dog, sizeof dog, "%s/files/dog.png", ui_client_home(c));
+        CHECK(write_file(cat, png, np) == 0 && write_file(dog, png, np) == 0);
+        CHECK(open_conv(c, 1) == 0);
+        /* In the tray: the reminder, until the image is described. */
+        CHECK(ui_platform_set(c, "pick_files", cat) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, note) && ui_tree_has(c, "tray.0.alt", nm, sizeof nm) && !strcmp(nm, "Add a description to cat.png"));
+        CHECK(ui_check(c, "files", "alt_text_tray", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "tray.0.alt") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Describe this image"));
+        CHECK(ui_text(c, "A cat asleep on a keyboard") == 0 && ui_sync(c) == 0);
+        CHECK(ui_check(c, "files", "alt_text_dialog", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_shows(c, note) && ui_tree_has(c, "tray.0.alt", nm, sizeof nm) && !strcmp(nm, "Edit the description of cat.png"));
+        /* Sent: stored with it, and the image named by it. */
+        CHECK(ui_click_id(c, "composer.send") == 0 && ui_sync(c) == 0);
+        CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='cat.png' AND alt_text='A cat asleep on a keyboard' AND message_id IS NOT NULL", 1) == 1);
+        uint64_t mid = newest_in(r.f.d, 1);
+        long long aid = ui_db_int(r.f.d, "SELECT id FROM attachments WHERE filename='cat.png'");
+        snprintf(id, sizeof id, "message.%llu.image.%lld", (unsigned long long)mid, aid);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "A cat asleep on a keyboard"));
+        CHECK(tree_count(c, "A cat asleep on a keyboard") == 1);
+        /* Hovered: the description in a tip over it. */
+        {
+            int l, t, rr, bb;
+            CHECK(item_rect(c, id, &l, &t, &rr, &bb) && ui_move(c, (l + rr) / 2, (t + bb) / 2) == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, tree_count(c, "A cat asleep on a keyboard") == 2);
+            CHECK(ui_check(c, "files", "alt_text_tip", &UI_DEFAULT) == 0);
+        }
+        /* Edited from its menu, by her who sent it: stored, and told back. */
+        {
+            char more[120];
+            snprintf(more, sizeof more, "%s.more", id);
+            CHECK(ui_click_id(c, more) == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, ui_tree_has(c, "menu.4", nm, sizeof nm) && !strcmp(nm, "Edit description"));
+            CHECK(ui_click_id(c, "menu.4") == 0 && ui_sync(c) == 0);
+            CHECK(ui_key(c, "a", 1, 0) == 0 && ui_text(c, "A grey cat asleep on a keyboard") == 0 && ui_sync(c) == 0);
+            CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+            CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='cat.png' AND alt_text='A grey cat asleep on a keyboard'", 1) == 1);
+            for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "A grey cat asleep on a keyboard")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+            CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "A grey cat asleep on a keyboard"));
+        }
+        /* One sent without: the reminder while it waits, then named as having none. */
+        CHECK(ui_platform_set(c, "pick_files", dog) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, note));
+        CHECK(ui_click_id(c, "composer.send") == 0 && ui_sync(c) == 0);
+        CHECK(rows_soon(c, r.f.d, "SELECT COUNT(*) FROM attachments WHERE filename='dog.png' AND alt_text='' AND message_id IS NOT NULL", 1) == 1);
+        mid = newest_in(r.f.d, 1);
+        aid = ui_db_int(r.f.d, "SELECT id FROM attachments WHERE filename='dog.png'");
+        snprintf(id, sizeof id, "message.%llu.image.%lld", (unsigned long long)mid, aid);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, "Image, dog.png, no description"));
+        /* The reminder turned off in Accessibility. */
+        CHECK(ui_key(c, ",", 1, 0) == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "prefs.cat.accessibility") == 0 && ui_click_id(c, "prefs.altremind.0") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 60 && ui_shows(c, "Sent"); k++) { ui_clock_advance(c, 250); ui_sync(c); }   /* the sent chips gone */
+        CHECK(ui_platform_set(c, "pick_files", dog) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "tray.0.alt", NULL, 0) && !ui_shows(c, note));
+    }
+    free(png);
+    if (c) CHECK(ui_check(c, "files", "alt_text_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* tray_send_app:
  * - Files go into the open thread, honouring "Also send to channel"; failure says "Those files could not be sent." (Desktop)
  * - A person can cancel an upload or download. (All clients)
@@ -1355,6 +1446,7 @@ int run_files_tests(void) {
     FLOW(files_list);
     FLOW(tray_app);
     FLOW(tray_send_app);
+    FLOW(alt_text_app);
     FLOW(files_view_app);
     FLOW(image_app);
     FLOW(lightbox_app);

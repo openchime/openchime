@@ -392,6 +392,7 @@ only the pointer and metadata. Bytes are proxied through the daemon in chunks
   deleted and hand a client back an id for something gone. NULL on every row
   predating the migration, and NULLs do not collide in a UNIQUE index.
 - `filename`, `mime` (TEXT) — original name and declared content type.
+- `alt_text` (TEXT, migration 0097) — an image's description, `''` for none (§3cj).
 - `size` (INTEGER) — byte length, verified against the streamed total on
   `UPLOAD_END`.
 - `sha256` (BLOB) — content digest, returned in `UPLOAD_OK` / `DOWNLOAD_INFO`.
@@ -2683,3 +2684,15 @@ history -- reads all of it. *Written* by `ADD_TO_DM`. *Read* by every read path 
 leaves out what a block withheld from the reader (§3br), through the one SQL fragment
 `OCD_SQL_ABOVE_FLOOR` beside each: history and backfill, a message's neighbourhood,
 search, threads, activity and mentions, pins, files, unread counts, push and MCP reads.
+
+## 3cj. Migration 0097 — an image's description (REQ-395)
+
+```sql
+ALTER TABLE attachments ADD COLUMN alt_text TEXT NOT NULL DEFAULT '';
+```
+
+An image's description, for a reader who cannot see it: at most 1,000 bytes of
+UTF-8, `''` for none, and `''` for every file that is not an image. *Written*
+by `UPLOAD_BEGIN` and changed by `SET_ALT_TEXT`, its uploader's alone
+([PROTOCOL.md](./PROTOCOL.md) §5.14g). *Read* with a message's attachments, so
+it rides every attachment entry for an image. Every row before this reads `''`.

@@ -490,7 +490,11 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * OCD_RES_NOTIFY_PREFS for all their connections; none due, one with
         * user_id 0, which sends nothing. Write. */
        OCD_JOB_EXPIRE_MUTES = 286,
-       OCD_JOB_ADD_TO_DM = 287 };      /* people added to a DM in place (PROTOCOL.md §5.16g) */
+       OCD_JOB_ADD_TO_DM = 287,      /* people added to a DM in place (PROTOCOL.md §5.16g) */
+       /* SET_ALT_TEXT: attachment_id, alt; its uploader alone. OCD_RES_ALT_TEXT
+        * (channel_id, message_id, attachment_id, body = the description,
+        * members) or OCD_RES_ALT_TEXT_ERR. Write. */
+       OCD_JOB_SET_ALT_TEXT = 288 };
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -977,6 +981,8 @@ typedef struct ocd_job {
     uint8_t        owh_secret[OCD_OUTWH_SECRET_LEN];
     uint8_t        owh_verified, owh_enabled, owh_ok;
     uint64_t       owh_id, owh_delivery;
+    /* ATTACH_CREATE, SET_ALT_TEXT: an image's description (heap; "" for none). */
+    char          *alt;
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
@@ -1222,7 +1228,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
         * deliveries due (owh_due); a delivery's outcome written (owh_disabled
         * when it turned its webhook off). */
        OCD_RES_OUTWH_CHECK = 165, OCD_RES_OUTWH_SECRET = 166, OCD_RES_OUTWH_LIST = 167,
-       OCD_RES_OUTWH_ERR = 168, OCD_RES_OUTWH_DUE = 169, OCD_RES_OUTWH_DONE = 170 };
+       OCD_RES_OUTWH_ERR = 168, OCD_RES_OUTWH_DUE = 169, OCD_RES_OUTWH_DONE = 170,
+       OCD_RES_ALT_TEXT = 172, OCD_RES_ALT_TEXT_ERR = 173 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1497,6 +1504,7 @@ typedef struct {
     uint16_t width, height;
     uint64_t poster_id;
     char    *title, *language;   /* heap; a snippet's (REQ-226), else NULL */
+    char    *alt;                /* heap; an image's description, "" for none */
 } ocd_attach_meta;
 
 typedef struct {

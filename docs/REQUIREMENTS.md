@@ -1233,6 +1233,16 @@ where one exists.
   attachable by picking it, dropping it on the window, or **pasting** it: copied
   files paste as themselves, and an image copied from any other program pastes as
   an image, with nothing written to disk on the way.
+- **REQ-395.** An image attachment can carry a description, written for a
+  reader who cannot see it, of at most 1,000 bytes. It is set before sending,
+  from the image waiting in the tray, or later by the person who uploaded it,
+  and by no one else; everyone reading the message sees the change. A screen
+  reader names the image by its description, or as an image with no
+  description when it has none, and the description shows when the pointer
+  rests on the image. While an image waits to be sent without one, the desktop
+  app says that images without a description are invisible to screen-reader
+  users, unless that reminder is turned off in Accessibility
+  ([PROTOCOL.md](./details/PROTOCOL.md) §5.14g).
 - **REQ-141.** An attachment has remained retrievable by any user authorized
   to read the message it is attached to (REQ-031), and by no one else, for
   as long as the message itself exists — **except where storage pressure forced

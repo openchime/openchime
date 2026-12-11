@@ -58,8 +58,8 @@ ocd_dbres *ocd_dbw_process_attach_create(sqlite3 *db, const ocd_job *j) {
 
     sqlite3_prepare_v2(db,
         "INSERT INTO attachments(channel_id, message_id, uploader_id, storage_key, "
-        "  filename, mime, size, sha256, created_at_ms, idem_token) "
-        "VALUES(?, NULL, ?, '', ?, ?, ?, NULL, ?, ?);", -1, &st, NULL);
+        "  filename, mime, size, sha256, created_at_ms, idem_token, alt_text) "
+        "VALUES(?, NULL, ?, '', ?, ?, ?, NULL, ?, ?, ?);", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
     sqlite3_bind_text (st, 3, j->filename ? j->filename : "", -1, SQLITE_STATIC);
@@ -67,6 +67,7 @@ ocd_dbres *ocd_dbw_process_attach_create(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_int64(st, 5, (sqlite3_int64)j->att_size);
     sqlite3_bind_int64(st, 6, (sqlite3_int64)dbw_now_ms());
     sqlite3_bind_blob (st, 7, j->idem, OCD_IDEM_LEN, SQLITE_STATIC);
+    sqlite3_bind_text (st, 8, j->alt ? j->alt : "", -1, SQLITE_STATIC);   /* an image's description */
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) { r->type = OCD_RES_ATTACH_ERR; r->err_code = OCW_ERR_INTERNAL; return r; }
@@ -735,5 +736,55 @@ ocd_dbres *ocd_dbw_process_export_touch(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
     sqlite3_step(st);
     sqlite3_finalize(st);
+    return r;
+}
+
+/* SET_ALT_TEXT: an image's description, changed by the person who uploaded it
+ * and no one else. The netloop has held it to OCW_ALT_TEXT_MAX bytes of UTF-8.
+ * Once the image is in a message, everyone who can read the channel is told;
+ * before that, only its uploader. */
+ocd_dbres *ocd_dbw_process_set_alt_text(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->attachment_id = j->attachment_id;
+    r->type = OCD_RES_ALT_TEXT_ERR;
+    sqlite3_stmt *st = NULL;
+    int found = 0, image = 0;
+    uint64_t uploader = 0;
+    sqlite3_prepare_v2(db, "SELECT channel_id, COALESCE(message_id, 0), uploader_id, mime FROM attachments WHERE id=?;",
+                       -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        found = 1;
+        r->channel_id = (uint64_t)sqlite3_column_int64(st, 0);
+        r->message_id = (uint64_t)sqlite3_column_int64(st, 1);
+        uploader      = (uint64_t)sqlite3_column_int64(st, 2);
+        const unsigned char *m = sqlite3_column_text(st, 3);
+        image = m && strncmp((const char *)m, "image/", 6) == 0;
+    }
+    sqlite3_finalize(st);
+    if (!found)               { r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
+    if (uploader != j->user_id) { r->err_code = OCW_ERR_FORBIDDEN; return r; }
+    if (!image)               { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
+    const char *alt = j->alt ? j->alt : "";
+    if (strlen(alt) > OCW_ALT_TEXT_MAX) { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
+    sqlite3_prepare_v2(db, "UPDATE attachments SET alt_text=? WHERE id=?;", -1, &st, NULL);
+    sqlite3_bind_text (st, 1, alt, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)j->attachment_id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    size_t n = strlen(alt);
+    r->body = malloc(n + 1);
+    if (!r->body) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    memcpy(r->body, alt, n + 1);
+    r->body_len = n;
+    r->type = OCD_RES_ALT_TEXT;
+    if (r->message_id) ocd_dbw_load_members(db, r->channel_id, r);
+    else {
+        r->members = malloc(sizeof *r->members);
+        if (r->members) { r->members[0] = j->user_id; r->n_members = 1; }
+    }
     return r;
 }

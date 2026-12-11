@@ -109,7 +109,8 @@ enum {
     OCG_AT_BANNER,        /* the banner's button (Retry now) */
     OCG_AT_DRAWN,         /* payload: a drawn control's index (ocg_draw_control) -- pressed where it is */
     OCG_AT_MENUSUB,       /* payload: a menu row's flyout, by its command negated -- opened */
-    OCG_AT_SFILTER        /* payload: a filters-panel control (SF_*) -- do what it does */
+    OCG_AT_SFILTER,       /* payload: a filters-panel control (SF_*) -- do what it does */
+    OCG_AT_FTRAY_ALT      /* payload: upload-tray chip index -- ask for its image's description */
 };
 
 enum { OCG_REC_PREVIEW, OCG_REC_COUNTDOWN, OCG_REC_RECORDING, OCG_REC_FINISHING, OCG_REC_REVIEW, OCG_REC_ERROR };

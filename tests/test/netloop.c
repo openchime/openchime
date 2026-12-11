@@ -1959,7 +1959,7 @@ static void test_snippet_upload_cap(void) {
     CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
     uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
     ocw_upload_begin big = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("big.txt"), ocw_slice_str("text/plain"),
-                            OCW_SNIPPET_MAX_SIZE + 1, OCW_MEDIA_SNIPPET };
+                            OCW_SNIPPET_MAX_SIZE + 1, OCW_MEDIA_SNIPPET, {0} };
     memset(big.idem, 0x5C, OCW_IDEM_SIZE);
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &big) == OCW_OK && send_frame(&a, buf, w.len) == 0);
@@ -1988,14 +1988,14 @@ static void test_upload_restarted(void) {
     ocw_header hdr; ocw_rbuf p; ocw_wbuf w;
 
     ocd_dbwriter_hold(dbw, OCD_DBW_HOLD_ALL);
-    ocw_upload_begin first = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("first.bin"), ocw_slice_str("application/octet-stream"), 1000, 0 };
+    ocw_upload_begin first = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("first.bin"), ocw_slice_str("application/octet-stream"), 1000, 0, {0} };
     memset(first.idem, 0xA1, OCW_IDEM_SIZE);
     ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
     CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &first) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
     ocw_transfer_cancel tc = { 0 };
     ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
     CHECK(ocw_encode_transfer_cancel(&w, OCW_PROTOCOL_VERSION, &tc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
-    ocw_upload_begin second = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("second.bin"), ocw_slice_str("application/octet-stream"), 3000, 0 };
+    ocw_upload_begin second = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str("second.bin"), ocw_slice_str("application/octet-stream"), 3000, 0, {0} };
     memset(second.idem, 0xB2, OCW_IDEM_SIZE);
     ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
     CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &second) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
@@ -6965,7 +6965,7 @@ static void test_pdm_relay(void) {
     /* No file in it. */
     {
         uint8_t fbuf[256]; ocw_wbuf w; ocw_wbuf_init(&w, fbuf, sizeof fbuf);
-        ocw_upload_begin ub = { id, {0}, ocw_slice_str("x.bin"), ocw_slice_str("application/octet-stream"), 10, 0 };
+        ocw_upload_begin ub = { id, {0}, ocw_slice_str("x.bin"), ocw_slice_str("application/octet-stream"), 10, 0, {0} };
         memset(ub.idem, 0x55, OCW_IDEM_SIZE);
         CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &ub) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
         CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_FORBIDDEN);

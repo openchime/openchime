@@ -299,6 +299,25 @@ void ocg_messagemenu_thumb_menu_run(ocg_window *hwnd, int cmd) {
     if (cmd == 1)      ocg_ui_lightbox_set(at->id);
     else if (cmd == 2) ocg_draw_download_attachment(hwnd, (oca_attachment *)at);
     else if (cmd == 3) ocg_ui_copy_to_clipboard(hwnd, at->filename);
+    else if (cmd == 4) {
+        /* Its uploader's: the change goes to the daemon, and comes back to
+         * everyone reading it, this window included, as ALT_TEXT. */
+        ocg_text_field f[1];
+        memset(f, 0, sizeof f);
+        f[0].kind = OCG_FF_MULTILINE;
+        f[0].label = "Description";
+        f[0].hint = "What someone who cannot see the image needs to know. Up to 1,000 characters.";
+        snprintf(f[0].value, sizeof f[0].value, "%s", at->alt);
+        uint64_t aid = at->id;
+        if (!ocg_modal_form_dialog(hwnd, "Describe this image", f, 1)) return;
+        size_t n = strlen(f[0].value);
+        if (n > OCW_ALT_TEXT_MAX) {
+            n = OCW_ALT_TEXT_MAX;
+            while (n && ((unsigned char)f[0].value[n] & 0xC0) == 0x80) n--;
+            f[0].value[n] = '\0';
+        }
+        oca_client_set_alt_text(ocg_ui_client(), aid, f[0].value);
+    }
 }
 
 void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {

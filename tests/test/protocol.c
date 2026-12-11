@@ -2659,12 +2659,32 @@ static void test_attachment_frames(void) {
         in.filename = ocw_slice_str("report.pdf"); in.mime = ocw_slice_str("application/pdf");
         in.total_size = 1048576;
         in.media_kind = OCW_MEDIA_SNIPPET;   /* as of 44: a snippet says so */
+        in.alt = ocw_slice_str("");          /* as of 60: an image's description */
         ROUNDTRIP(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_UPLOAD_BEGIN, h, p);
         ocw_upload_begin out;
         CHECK(ocw_decode_upload_begin(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 5 && memcmp(out.idem, idem, OCW_IDEM_SIZE) == 0);
         CHECK(slice_eq_str(out.filename, "report.pdf") && slice_eq_str(out.mime, "application/pdf"));
         CHECK(out.total_size == 1048576 && out.media_kind == OCW_MEDIA_SNIPPET);
+    }
+    {   /* An image's description: at upload, changed, told (60). */
+        ocw_upload_begin in; memset(&in, 0, sizeof in);
+        in.channel_id = 5; in.filename = ocw_slice_str("cat.png"); in.mime = ocw_slice_str("image/png");
+        in.total_size = 10; in.alt = ocw_slice_str("A cat asleep on a keyboard");
+        ROUNDTRIP(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_UPLOAD_BEGIN, h, p);
+        ocw_upload_begin out;
+        CHECK(ocw_decode_upload_begin(&p, &out) == OCW_OK && slice_eq_str(out.alt, "A cat asleep on a keyboard"));
+    }
+    {
+        ocw_set_alt_text sa = { 41, ocw_slice_str("A cat") }, sb;
+        ROUNDTRIP(ocw_encode_set_alt_text(&w, OCW_PROTOCOL_VERSION, &sa), OCW_MSG_SET_ALT_TEXT, h, p);
+        CHECK(ocw_decode_set_alt_text(&p, &sb) == OCW_OK && sb.attachment_id == 41 && slice_eq_str(sb.alt, "A cat"));
+    }
+    {
+        ocw_alt_text ta = { 7, 8, 41, ocw_slice_str("A cat") }, tb;
+        ROUNDTRIP(ocw_encode_alt_text(&w, OCW_PROTOCOL_VERSION, &ta), OCW_MSG_ALT_TEXT, h, p);
+        CHECK(ocw_decode_alt_text(&p, &tb) == OCW_OK && tb.channel_id == 7 && tb.message_id == 8 && tb.attachment_id == 41 &&
+              slice_eq_str(tb.alt, "A cat"));
     }
     {
         ocw_upload_ready in = { 99, OCW_ATTACH_CHUNK_SIZE, 262144 };
@@ -2765,12 +2785,14 @@ static void test_attachment_frames(void) {
         in.n_attach = 1;
         in.attach[0].id = 77; in.attach[0].filename = ocw_slice_str("a.png");
         in.attach[0].mime = ocw_slice_str("image/png"); in.attach[0].size = 4096;
+        in.attach[0].alt = ocw_slice_str("A green build badge");   /* 60: an image's description */
         in.author_name = ocw_slice_str("GitHub CI");
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
         CHECK(out.n_attach == 1 && out.attach[0].id == 77 && out.attach[0].size == 4096);
         CHECK(slice_eq_str(out.attach[0].filename, "a.png"));
+        CHECK(slice_eq_str(out.attach[0].alt, "A green build badge"));
         CHECK(slice_eq_str(out.author_name, "GitHub CI"));
     }
     /* Author name with NO attachments: a zero attachment count precedes the name

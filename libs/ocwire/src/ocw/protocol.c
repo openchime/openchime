@@ -390,6 +390,10 @@ ocw_result ocw_encode_send_ack(ocw_wbuf *w, uint16_t version, const ocw_send_ack
 /* One attachment entry, as every message frame carries it (REQ-140/165). The
  * media fields follow only for a video message, so an ordinary file costs one
  * byte more than it did before video messages. */
+int ocw_mime_is_image(ocw_slice mime) {
+    return mime.len >= 6 && mime.ptr && memcmp(mime.ptr, "image/", 6) == 0;
+}
+
 static void w_attach_entry(ocw_wbuf *w, const ocw_attach_entry *a) {
     ocw_w_u64(w, a->id);
     ocw_w_str(w, a->filename);
@@ -406,6 +410,7 @@ static void w_attach_entry(ocw_wbuf *w, const ocw_attach_entry *a) {
         ocw_w_str(w, a->title);
         ocw_w_str(w, a->language);
     }
+    if (ocw_mime_is_image(a->mime)) ocw_w_str(w, a->alt);   /* an image's description (60) */
 }
 
 static ocw_result r_attach_entry(ocw_rbuf *p, ocw_attach_entry *a) {
@@ -428,6 +433,11 @@ static ocw_result r_attach_entry(ocw_rbuf *p, ocw_attach_entry *a) {
         if (a->title.len > OCW_SNIPPET_TITLE_MAX || a->language.len > OCW_SNIPPET_LANG_MAX) return OCW_E_MALFORMED;
     } else if (a->media_kind != OCW_MEDIA_NONE) {
         return OCW_E_MALFORMED;               /* a kind this version does not define */
+    }
+    a->alt.ptr = NULL; a->alt.len = 0;
+    if (ocw_mime_is_image(a->mime)) {
+        a->alt = ocw_r_str(p);
+        if (a->alt.len > OCW_ALT_TEXT_MAX) return OCW_E_MALFORMED;
     }
     return OCW_OK;
 }
@@ -2889,7 +2899,38 @@ ocw_result ocw_encode_upload_begin(ocw_wbuf *w, uint16_t version, const ocw_uplo
     ocw_w_str(w, m->mime);
     ocw_w_u64(w, m->total_size);
     ocw_w_u8(w, m->media_kind);
+    ocw_w_str(w, m->alt);
     return frame_end(w, off);
+}
+
+ocw_result ocw_encode_set_alt_text(ocw_wbuf *w, uint16_t version, const ocw_set_alt_text *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SET_ALT_TEXT);
+    ocw_w_u64(w, m->attachment_id);
+    ocw_w_str(w, m->alt);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_set_alt_text(ocw_rbuf *p, ocw_set_alt_text *m) {
+    m->attachment_id = ocw_r_u64(p);
+    m->alt = ocw_r_str(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_alt_text(ocw_wbuf *w, uint16_t version, const ocw_alt_text *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_ALT_TEXT);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->message_id);
+    ocw_w_u64(w, m->attachment_id);
+    ocw_w_str(w, m->alt);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_alt_text(ocw_rbuf *p, ocw_alt_text *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->message_id = ocw_r_u64(p);
+    m->attachment_id = ocw_r_u64(p);
+    m->alt = ocw_r_str(p);
+    return r_done(p);
 }
 
 ocw_result ocw_encode_upload_ready(ocw_wbuf *w, uint16_t version, const ocw_upload_ready *m) {
@@ -4508,6 +4549,7 @@ ocw_result ocw_decode_upload_begin(ocw_rbuf *p, ocw_upload_begin *m) {
     m->mime = ocw_r_str(p);
     m->total_size = ocw_r_u64(p);
     m->media_kind = ocw_r_u8(p);
+    m->alt = ocw_r_str(p);
     return r_done(p);
 }
 

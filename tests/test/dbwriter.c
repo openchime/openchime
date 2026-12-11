@@ -6013,6 +6013,96 @@ static ocd_dbres *open_dm(ocd_dbwriter *w, uint64_t actor, uint64_t target) {
 /* Attachment metadata jobs (REQ-140/141, ARCH-69/70). The blob bytes never touch
  * the dbwriter — these jobs mint/finalize the pointer row and authorize a
  * download by the ordinary channel-read gate. */
+/* An image's description: stored at upload and carried on the message's
+ * entry; changed by its uploader and told to the channel's readers; refused
+ * to anyone else, past its bound, and for a file that is not an image. */
+static void test_alt_text(void) {
+    const char *path = tdb("alt.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "alt-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "alt-bob",   "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob);
+    uint8_t sha[32]; for (int i = 0; i < 32; i++) sha[i] = (uint8_t)i;
+    uint64_t ids[2] = { 0, 0 };
+    const char *mime[2] = { "image/png", "text/plain" };
+    for (int k = 0; k < 2; k++) {
+        ocd_job *j = ocd_job_new(OCD_JOB_ATTACH_CREATE, 1);
+        j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->att_size = 64;
+        memset(j->idem, 0x40 + k, OCD_IDEM_LEN);
+        j->filename = strdup(k ? "notes.txt" : "cat.png"); j->mime = strdup(mime[k]);
+        j->alt = strdup(k ? "" : "A cat asleep on a keyboard");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_ATTACH_CREATED);
+        ids[k] = r ? r->attachment_id : 0;
+        ocd_dbres_free(r);
+        j = ocd_job_new(OCD_JOB_ATTACH_FINALIZE, 1);
+        j->user_id = alice; j->attachment_id = ids[k]; j->att_size = 64; memcpy(j->att_sha256, sha, 32);
+        ocd_dbwriter_submit(w, j);
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_ATTACH_OK);
+        ocd_dbres_free(r);
+    }
+    /* Sent: the message's entry carries the image's description. */
+    ocd_job *sj = ocd_job_new(OCD_JOB_SEND, 2);
+    sj->user_id = alice; sj->channel_id = OCD_DEFAULT_CHANNEL;
+    memset(sj->idem, 0x50, OCD_IDEM_LEN);
+    ocd_job_set_body(sj, "look", 4);
+    sj->attach_ids[0] = ids[0]; sj->attach_ids[1] = ids[1]; sj->n_attach = 2;
+    ocd_dbwriter_submit(w, sj);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->n_attach == 2);
+    CHECK(r && r->attach[0].alt && strcmp(r->attach[0].alt, "A cat asleep on a keyboard") == 0);
+    CHECK(r && r->attach[1].alt && r->attach[1].alt[0] == '\0');
+    uint64_t mid = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    /* Changed by its uploader: told to the channel's readers, bob among them. */
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 3);
+    j->user_id = alice; j->attachment_id = ids[0]; j->alt = strdup("A grey cat asleep on a keyboard");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT && r->message_id == mid && r->channel_id == OCD_DEFAULT_CHANNEL);
+    CHECK(r && r->body_len == strlen("A grey cat asleep on a keyboard") && memcmp(r->body, "A grey cat", 10) == 0);
+    int told_bob = 0;
+    for (size_t i = 0; r && i < r->n_members; i++) if (r->members[i] == bob) told_bob = 1;
+    CHECK(told_bob);
+    ocd_dbres_free(r);
+    /* Anyone else is refused, and the description stays. */
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 4);
+    j->user_id = bob; j->attachment_id = ids[0]; j->alt = strdup("A dog");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Past its bound, refused; 1,000 bytes is allowed. */
+    char big[OCW_ALT_TEXT_MAX + 2];
+    memset(big, 'a', sizeof big - 1); big[sizeof big - 1] = '\0';
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 5);
+    j->user_id = alice; j->attachment_id = ids[0]; j->alt = strdup(big);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    big[OCW_ALT_TEXT_MAX] = '\0';
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 6);
+    j->user_id = alice; j->attachment_id = ids[0]; j->alt = strdup(big);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT);
+    ocd_dbres_free(r);
+    /* A file that is not an image takes none. */
+    j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, 7);
+    j->user_id = alice; j->attachment_id = ids[1]; j->alt = strdup("Notes");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_ALT_TEXT_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_attachments(void) {
     const char *path = tdb("attach.db");
     cleanup_db(path);
@@ -15212,6 +15302,7 @@ int run_dbwriter_tests(void) {
     test_channels();
     test_dm();
     test_attachments();
+    test_alt_text();
     test_webhooks();
     test_invites_and_webhook_lifecycle();
     test_invite_created_at();

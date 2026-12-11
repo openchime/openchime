@@ -2040,6 +2040,24 @@ void ocg_msgtext_replier_tip_draw(ocg_gfx *rt, float W) {
     }
 }
 
+void ocg_msgtext_alt_tip_draw(ocg_gfx *rt, float W) {
+    if (!g_thumb_hover) return;
+    for (int i = 0; i < g_n_thumb_hits; i++) {
+        if (g_thumb_hits[i].id != g_thumb_hover || !g_thumb_hits[i].alt) continue;
+        /* A long one shortened, at a character's start: the tip is one line. */
+        char t[160];
+        size_t n = strlen(g_thumb_hits[i].alt);
+        if (n < sizeof t) snprintf(t, sizeof t, "%s", g_thumb_hits[i].alt);
+        else {
+            size_t k = sizeof t - 4;
+            while (k && ((unsigned char)g_thumb_hits[i].alt[k] & 0xC0) == 0x80) k--;
+            snprintf(t, sizeof t, "%.*s\xE2\x80\xA6", (int)k, g_thumb_hits[i].alt);
+        }
+        ocg_draw_tip(rt, g_thumb_hits[i].r, t, "", 0, W);
+        return;
+    }
+}
+
 void ocg_msgtext_time_tip_draw(ocg_gfx *rt, float W) {
     int i = time_tip_index();
     if (i < 0) return;
@@ -2570,6 +2588,7 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 g_thumb_hits[g_n_thumb_hits].id = at->id;
                 g_thumb_hits[g_n_thumb_hits].mid = msg->message_id;
                 g_thumb_hits[g_n_thumb_hits].ix = i;
+                g_thumb_hits[g_n_thumb_hits].alt = NULL;
                 g_n_thumb_hits++;
                 char aid[64];   /* as a control (REQ-290): pressed, it plays */
                 snprintf(aid, sizeof aid, "message.%llu.video.%llu", (unsigned long long)msg->message_id, (unsigned long long)at->id);
@@ -2638,10 +2657,15 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 g_thumb_hits[g_n_thumb_hits].id = at->id;
                 g_thumb_hits[g_n_thumb_hits].mid = msg->message_id;
                 g_thumb_hits[g_n_thumb_hits].ix = -1;
+                g_thumb_hits[g_n_thumb_hits].alt = at->alt[0] ? at->alt : NULL;
                 g_n_thumb_hits++;
                 char aid[64];   /* as a control (REQ-290): pressed, it opens larger */
                 snprintf(aid, sizeof aid, "message.%llu.image.%llu", (unsigned long long)msg->message_id, (unsigned long long)at->id);
-                ocg_draw_control(aid, at->filename[0] ? at->filename : "image", g_thumb_hits[g_n_thumb_hits - 1].r);
+                /* Named by its description, for a reader who cannot see it. */
+                char inm[OCW_ALT_TEXT_MAX + 160];
+                if (at->alt[0]) snprintf(inm, sizeof inm, "%s", at->alt);
+                else snprintf(inm, sizeof inm, "Image, %s, no description", at->filename[0] ? at->filename : "unnamed");
+                ocg_draw_control(aid, inm, g_thumb_hits[g_n_thumb_hits - 1].r);
             }
             /* Hover toolbar, top-right of the image: save, and a kebab for the
              * rest. Outside the decoded-bitmap branch on purpose — it acts on

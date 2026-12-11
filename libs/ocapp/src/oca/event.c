@@ -54,5 +54,6 @@ void oca_cmd_free(oca_cmd *c) {
     free(c->blob);
     free(c->blob2);
     for (int i = 0; i < c->n_paths; i++) { free(c->paths[i]); free(c->mem[i]); }
+    for (int i = 0; i < (int)OCW_MAX_ATTACH; i++) free(c->alts[i]);
     free(c);
 }

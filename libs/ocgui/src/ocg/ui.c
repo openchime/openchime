@@ -923,6 +923,9 @@ int ocg_ui_pref_motion(void) { return g_pref_motion; }
 void ocg_ui_pref_motion_set(int v) { g_pref_motion = v; }
 int ocg_ui_pref_contrast(void) { return g_pref_contrast; }
 void ocg_ui_pref_contrast_set(int v) { g_pref_contrast = v; }
+static int g_pref_alt_remind = 1;
+int ocg_ui_pref_alt_remind(void) { return g_pref_alt_remind; }
+void ocg_ui_pref_alt_remind_set(int v) { g_pref_alt_remind = v ? 1 : 0; }
 void ocg_ui_sys_contrast_set(int v) { g_sys_contrast = v; }
 ocg_hooks *ocg_ui_main_hooks(void) { return &g_main_hooks; }
 oca_client *ocg_ui_call_client(void) { return g_call_client; }

@@ -1790,7 +1790,7 @@ static void test_demo_workspace(void) {
         static uint8_t fr[OCW_MAX_FRAME_SIZE]; ocw_header h; ocw_rbuf p; ocw_error e;
         uint8_t buf[512]; ocw_wbuf wb;
         /* Too big: refused, and not counted. */
-        ocw_upload_begin ub = { general, { 0 }, ocw_slice_str("big.bin"), ocw_slice_str("application/octet-stream"), 10u * 1024u * 1024u + 1u, 0 };
+        ocw_upload_begin ub = { general, { 0 }, ocw_slice_str("big.bin"), ocw_slice_str("application/octet-stream"), 10u * 1024u * 1024u + 1u, 0, {0} };
         ub.idem[0] = 0x77;
         ocw_wbuf_init(&wb, buf, sizeof buf);
         CHECK(ocw_encode_upload_begin(&wb, u.version, &ub) == OCW_OK && ui_wire_send(&u, buf, wb.len) == 0);
@@ -1798,7 +1798,7 @@ static void test_demo_workspace(void) {
               e.code == OCW_ERR_DEMO_LIMIT);
         int ready = 0, limited = 0;
         for (int i = 0; i < 21; i++) {
-            ocw_upload_begin sm = { general, { 0 }, ocw_slice_str("small.txt"), ocw_slice_str("text/plain"), 100, 0 };
+            ocw_upload_begin sm = { general, { 0 }, ocw_slice_str("small.txt"), ocw_slice_str("text/plain"), 100, 0, {0} };
             sm.idem[0] = (uint8_t)(i + 1); sm.idem[1] = 0x55;
             ocw_wbuf_init(&wb, buf, sizeof buf);
             CHECK(ocw_encode_upload_begin(&wb, u.version, &sm) == OCW_OK && ui_wire_send(&u, buf, wb.len) == 0);

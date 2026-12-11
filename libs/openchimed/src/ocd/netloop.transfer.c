@@ -166,6 +166,7 @@ uint16_t ocd_nl_fill_attach_entries(ocw_attach_entry *out, const ocd_attach_meta
         out[i].poster_id = att[i].poster_id;
         out[i].title = ocw_slice_str(att[i].title ? att[i].title : "");
         out[i].language = ocw_slice_str(att[i].language ? att[i].language : "");
+        out[i].alt = ocw_slice_str(att[i].alt ? att[i].alt : "");
     }
     return (uint16_t)n;
 }
@@ -349,11 +350,73 @@ int ocd_nl_frame_list_file_channels(int ep, conn **conns, conn *c, ocd_dbwriter 
     return FRAME_NEXT;
 }
 
+/* An image's description: at most OCW_ALT_TEXT_MAX bytes, and UTF-8. */
+static int alt_ok(ocw_slice a) {
+    if (a.len > OCW_ALT_TEXT_MAX) return 0;
+    for (size_t i = 0; i < a.len;) {
+        utf8proc_int32_t cp;
+        utf8proc_ssize_t k = utf8proc_iterate((const utf8proc_uint8_t *)a.ptr + i, (utf8proc_ssize_t)(a.len - i), &cp);
+        if (k <= 0) return 0;
+        i += (size_t)k;
+    }
+    return 1;
+}
+
+int ocd_nl_frame_set_alt_text(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)frame; (void)flen; (void)hdr;
+    ocw_set_alt_text sa;
+    if (ocw_decode_set_alt_text(&p, &sa) != OCW_OK) return -1;
+    if (!alt_ok(sa.alt)) {
+        ocd_dbres r; memset(&r, 0, sizeof r);
+        r.conn_id = c->conn_id; r.attachment_id = sa.attachment_id; r.err_code = OCW_ERR_MEDIA_INVALID;
+        ocd_nl_result_alt_text_err(ep, conns, dbw, &r);
+        return FRAME_NEXT;
+    }
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_ALT_TEXT, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->attachment_id = sa.attachment_id;
+    j->alt = ocd_nl_slice_dup(sa.alt);
+    if (!j->alt) { ocd_job_free(j); return -1; }
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_alt_text(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_slice alt = { r->body, r->body_len };
+    ocw_alt_text m = { r->channel_id, r->message_id, r->attachment_id, alt };
+    ocw_encode_alt_text(&w, OCW_PROTOCOL_VERSION, &m);
+    ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, w.len);
+}
+
+void ocd_nl_result_alt_text_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    uint8_t ctx[8];
+    for (int i = 0; i < 8; i++) ctx[i] = (uint8_t)(r->attachment_id >> (56 - 8 * i));
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    ocw_slice cs = { ctx, sizeof ctx };
+    ocw_error e = { r->err_code, 0, cs, ocw_slice_str("description refused") };
+    ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e);
+    ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
 int ocd_nl_frame_upload_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
     ocw_upload_begin ub;
     if (ocw_decode_upload_begin(&p, &ub) != OCW_OK) return -1;
+    /* An image's description (60): held to its bound before a byte moves. */
+    if (!alt_ok(ub.alt)) {
+        if (ocd_nl_send_transfer_error(c, 0, OCW_ERR_MEDIA_INVALID) != 0) return -1;
+        return FRAME_NEXT;
+    }
     if (c->xfer.state != XFER_NONE) {
         if (ocd_nl_send_transfer_error(c, 0, OCW_ERR_TRANSFER_PROTOCOL) != 0) return -1;
         return FRAME_NEXT;
@@ -390,7 +453,8 @@ int ocd_nl_frame_upload_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
     j->att_size = ub.total_size;
     j->filename = ub.filename.len ? strndup((const char *)ub.filename.ptr, ub.filename.len) : strdup("");
     j->mime     = ub.mime.len     ? strndup((const char *)ub.mime.ptr, ub.mime.len)         : strdup("");
-    if (!j->filename || !j->mime) { return -1; }
+    j->alt      = ocd_nl_slice_dup(ocw_mime_is_image(ub.mime) ? ub.alt : ocw_slice_str(""));
+    if (!j->filename || !j->mime || !j->alt) { return -1; }
     ocd_nl_xfer_submit(dbw, &c->xfer, j);
     c->xfer.state = XFER_UP_AWAIT_CREATE;
     c->xfer.declared_size = ub.total_size;

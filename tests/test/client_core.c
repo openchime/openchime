@@ -6237,12 +6237,15 @@ static void test_logout_frames(void) {
  * it is used, and UPLOAD_OK once it ends. The bytes, as they came, into `*got`
  * (heap) and `*len`. 1 if the client stayed inside every window and sent the
  * size it declared, in order. */
+/* The description the last UPLOAD_BEGIN declared (an image's). */
+static char g_sc_upload_alt[OCW_ALT_TEXT_MAX + 1];
 static int sc_serve_upload(stc *s, uint64_t aid, uint32_t chunk, uint32_t win,
                            char *name, size_t ncap, char *mime, size_t mcap, uint64_t *declared,
                            uint8_t **got, size_t *len) {
     ocw_rbuf p; ocw_upload_begin ub;
     sc_step(s);
     if (!sc_read(s, OCW_MSG_UPLOAD_BEGIN, &p) || ocw_decode_upload_begin(&p, &ub) != OCW_OK) return 0;
+    snprintf(g_sc_upload_alt, sizeof g_sc_upload_alt, "%.*s", (int)ub.alt.len, (const char *)ub.alt.ptr);
     if (name) snprintf(name, ncap, "%.*s", (int)ub.filename.len, (const char *)ub.filename.ptr);
     if (mime) snprintf(mime, mcap, "%.*s", (int)ub.mime.len, (const char *)ub.mime.ptr);
     if (declared) *declared = ub.total_size;
@@ -6634,6 +6637,58 @@ static void test_video_frames(void) {
  * cannot be read posts nothing; no more than the wire carries, and nothing
  * empty; and bytes held in memory beside a file on disk go up under the name
  * given -- copied, so the caller's buffer may go at once. */
+/* An image's description: declared with its upload (a file that is not an
+ * image declares none), carried on the message as it comes back, changed by
+ * SET_ALT_TEXT, and updated in the model by ALT_TEXT. */
+static void test_alt_text_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    const char *txt = tpath("core_alt.txt");
+    CHECK(write_file(txt, (const uint8_t *)"notes", 5) == 0);
+    uint8_t img[200];
+    for (size_t i = 0; i < sizeof img; i++) img[i] = (uint8_t)i;
+    oca_post_item items[2];
+    memset(items, 0, sizeof items);
+    items[0].data = img; items[0].len = sizeof img; items[0].name = "cat.png"; items[0].alt = "A cat asleep";
+    items[1].path = txt; items[1].alt = "Not an image";
+    CHECK(oca_client_post_items(s->cl, 1, 0, items, 2, "", 0) != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 301, 1000, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(strcmp(name, "cat.png") == 0 && strcmp(g_sc_upload_alt, "A cat asleep") == 0);
+    free(got); got = NULL;
+    CHECK(sc_serve_upload(s, 302, 1000, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(strcmp(name, "core_alt.txt") == 0 && g_sc_upload_alt[0] == '\0');
+    free(got);
+    ocw_attach_entry at[2];
+    memset(at, 0, sizeof at);
+    at[0].id = 301; at[0].filename = ocw_slice_str("cat.png"); at[0].mime = ocw_slice_str("image/png");
+    at[0].size = sizeof img; at[0].alt = ocw_slice_str("A cat asleep");
+    at[1].id = 302; at[1].filename = ocw_slice_str("core_alt.txt"); at[1].mime = ocw_slice_str("text/plain");
+    at[1].size = 5;
+    for (int k = 0; k < 2; k++) { at[k].title = at[k].language = ocw_slice_str(""); if (k) at[k].alt = ocw_slice_str(""); }
+    sc_feed_files_msg(s, 140, "", at, 2);
+    sc_step(s);
+    const oca_msg *pm = NULL;
+    const oca_channel *ch = oca_model_channel((oca_model *)m, 1);
+    for (size_t i = 0; ch && i < ch->n_msgs; i++) if (ch->msgs[i].message_id == 140) pm = &ch->msgs[i];
+    CHECK(pm && pm->n_attach == 2);
+    if (pm && pm->n_attach == 2)
+        CHECK(strcmp(pm->attach[0].alt, "A cat asleep") == 0 && pm->attach[1].alt[0] == '\0');
+    /* Changed: the frame sent, and the change as the daemon tells it. */
+    oca_client_set_alt_text(s->cl, 301, "A grey cat asleep");
+    sc_step(s);
+    ocw_rbuf p; ocw_set_alt_text sa;
+    CHECK(sc_read(s, OCW_MSG_SET_ALT_TEXT, &p) && ocw_decode_set_alt_text(&p, &sa) == OCW_OK &&
+          sa.attachment_id == 301 && slice_is(sa.alt, "A grey cat asleep"));
+    ocw_alt_text ta = { 1, 140, 301, ocw_slice_str("A grey cat asleep") };
+    FEED_STEP(s, ocw_encode_alt_text, &ta);
+    if (pm) CHECK(strcmp(pm->attach[0].alt, "A grey cat asleep") == 0);
+    unlink(txt);
+    sc_stop(s);
+}
+
 static void test_multi_file_frames(void) {
     stc *s = sc_start();
     if (!s) return;
@@ -6732,9 +6787,9 @@ static void test_multi_file_frames(void) {
         }
         /* Exactly one of a path and bytes, and bytes need a name. */
         uint8_t one = 1;
-        oca_post_item both = { fp3[0], &one, 1, "x.png" };
-        oca_post_item unnamed = { NULL, &one, 1, NULL };
-        oca_post_item neither = { NULL, NULL, 0, "x.png" };
+        oca_post_item both = { fp3[0], &one, 1, "x.png", NULL };
+        oca_post_item unnamed = { NULL, &one, 1, NULL, NULL };
+        oca_post_item neither = { NULL, NULL, 0, "x.png", NULL };
         CHECK(oca_client_post_items(s->cl, 1, 0, &both, 1, "", 0) == 0);
         CHECK(oca_client_post_items(s->cl, 1, 0, &unnamed, 1, "", 0) == 0);
         CHECK(oca_client_post_items(s->cl, 1, 0, &neither, 1, "", 0) == 0);
@@ -8722,6 +8777,7 @@ int run_client_core_tests(void) {
     test_preview_frames();
     test_video_frames();
     test_multi_file_frames();
+    test_alt_text_frames();
     test_agent_frames();
     test_mcp_frames();
     test_webhook_frames();

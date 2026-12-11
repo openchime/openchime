@@ -2140,6 +2140,12 @@ static const char MIGRATION_0095[] =
 static const char MIGRATION_0096[] =
     "ALTER TABLE channel_members ADD COLUMN history_from_id INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0097[] =
+    /* An image's description (alt text), written for a reader who cannot see
+     * it: set at upload or later by its uploader, at most 1,000 bytes; '' for
+     * none. On the attachment, which is the image. */
+    "ALTER TABLE attachments ADD COLUMN alt_text TEXT NOT NULL DEFAULT '';";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2237,6 +2243,7 @@ const ocd_migration ocd_migrations[] = {
     { 94, MIGRATION_0094 },
     { 95, MIGRATION_0095 },
     { 96, MIGRATION_0096 },
+    { 97, MIGRATION_0097 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

@@ -65,6 +65,8 @@ typedef struct {
      * language (lexer.h's name, "" for plain); its text is the download. */
     char     title[OCW_SNIPPET_TITLE_MAX + 1];
     char     language[OCW_SNIPPET_LANG_MAX + 1];
+    /* An image's description, for a reader who cannot see it; "" for none. */
+    char     alt[OCW_ALT_TEXT_MAX + 1];
 } oca_attachment;
 
 /* One link preview under a message (REQ-222, ARCH-105): the daemon's fetched

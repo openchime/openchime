@@ -30,7 +30,8 @@
  * size. The bitmap is already decoded at native resolution — the transcript
  * merely draws it small — so expanding costs nothing but a bigger destination
  * rect. */
-typedef struct { ocg_rectf r; uint64_t id; uint64_t mid; int ix; } ocg_thumb_hits;
+/* `alt`: an image's description, in the model, for this frame; NULL for none. */
+typedef struct { ocg_rectf r; uint64_t id; uint64_t mid; int ix; const char *alt; } ocg_thumb_hits;
 
 /* Forward quote cards (REQ-057): clicking one goes to the original, which is
  * the whole point of a reference — the card names the source's files, and this
@@ -498,6 +499,8 @@ void ocg_msgtext_mtab_draw(ocg_gfx *rt, const oca_msg *msg, ocg_mlay_ent *e, int
 /* Hovering a replier's face on a thread's row names them (REQ-060). */
 void ocg_msgtext_replier_tip_draw(ocg_gfx *rt, float W);
 void ocg_msgtext_time_tip_draw(ocg_gfx *rt, float W);
+/* The hovered image's description, as a tip over it. */
+void ocg_msgtext_alt_tip_draw(ocg_gfx *rt, float W);
 /* A message body laid out by ocg_msgtext_body_layout, drawn with its top left at tx,by:
  * spoilers' covers, the text (split round its tables when it has any), its
  * custom emoji and time tokens, and a covered block's caption. The

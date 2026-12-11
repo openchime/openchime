@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 59** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 60** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 60 added an image's description: `alt` ends each attachment entry for an image
+> and ends `UPLOAD_BEGIN`, and `SET_ALT_TEXT` and `ALT_TEXT` change it (REQ-395,
+> §5.14g). Version
 > 59 added `ADD_TO_DM`, people added to a DM in place, and the error
 > `DM_EXISTS`. Version
 > 58 put `from_thread` (u64) in `CALL_START` after `from_channel`, and `kind` (u8)
@@ -1746,9 +1749,12 @@ with `TRANSFER_CANCEL`. Chunk `data` is bounded so each frame stays
 **Upload (client → server bytes):**
 
 1. **`UPLOAD_BEGIN` (C → S), `0x0080`** `{ channel_id: u64, idempotency_token:
-   16B, filename: str, mime: str, total_size: u64, media_kind: u8 }` — the client
+   16B, filename: str, mime: str, total_size: u64, media_kind: u8, alt: str }` — the client
    declares an upload targeting a channel/DM it can post to. `media_kind` is 2 for
-   a snippet's text (§5.14e) and 0 otherwise (protocol 44). The server authorizes
+   a snippet's text (§5.14e) and 0 otherwise (protocol 44). `alt` is an image's
+   description, empty for none, and ignored for a file that is not an image
+   (protocol 60, §5.14g); past 1,000 bytes, or not UTF-8, the upload is refused
+   with `MEDIA_INVALID` before a byte moves. The server authorizes
    membership, checks `total_size <= MAX_ATTACHMENT_SIZE` (and, for a snippet,
    at most 1 MiB), allocates an
    `attachment_id` + opaque storage key, and opens a streaming write to object
@@ -2148,6 +2154,25 @@ A client asks for the rung matching the size it will draw the image at ([CLIENT.
 viewer, the original only to save or open the file.
 
 ---
+
+### 5.14g An image's description (REQ-395)
+
+An image (an attachment whose `mime` starts `image/`) carries a description for a
+reader who cannot see it: at most 1,000 bytes of UTF-8, empty for none. Its
+attachment entry, wherever one is sent (`BROADCAST`, `THREAD_REPLY`, backfill),
+ends with `alt: str` after the fields its `media_kind` adds; an entry for any
+other file has no such field. It is set at upload (`UPLOAD_BEGIN`'s `alt`) and
+changed later by its uploader alone:
+
+1. **`SET_ALT_TEXT` (C → S), `0x0163`** `{ attachment_id: u64, alt: str }` —
+   replaces the description. Refused with `FORBIDDEN` to anyone but the person
+   who uploaded it, with `MEDIA_INVALID` for a file that is not an image or a
+   description past its bound, and with `UNKNOWN_MESSAGE` for no such
+   attachment; the refusal's `context` is the attachment id.
+2. **`ALT_TEXT` (S → C), `0x0164`** `{ channel_id: u64, message_id: u64,
+   attachment_id: u64, alt: str }` — the description as it now is, to every
+   connected member of the channel once the image is in a message, and before
+   that to its uploader alone (`message_id` 0).
 
 ### 5.15 Incoming webhooks (REQ-170, ARCH-32/71)
 
@@ -4536,6 +4561,8 @@ message type takes a value this table does not hold.
 | `0x0160` | `ADD_TO_DM` | C → S | add people to a DM in place, with or without its history |
 | `0x0161` | `SET_SEARCH_EXCLUDE` | C → S | leave a conversation out of my search, or put it back (REQ-081) |
 | `0x0162` | `SEARCH_EXCLUDED` | S → C | to my connections: what I leave out of search, on change and with `LIST_NOTIFY_PREFS` |
+| `0x0163` | `SET_ALT_TEXT` | C → S | an image's description, changed by its uploader (§5.14g) |
+| `0x0164` | `ALT_TEXT` | S → C | an image's description as it now is, to the message's readers (§5.14g) |
 
 ## 10. Connection state machine
 

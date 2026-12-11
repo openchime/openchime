@@ -656,6 +656,16 @@ void oca_client_open_dm(oca_client *c, uint64_t user_id, int e2e) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_set_alt_text(oca_client *c, uint64_t attachment_id, const char *alt) {
+    if (!c || !attachment_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_ALT_TEXT);
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    cmd->body = strndup(alt ? alt : "", OCW_ALT_TEXT_MAX);
+    if (!cmd->body) { oca_cmd_free(cmd); return; }
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_pin(oca_client *c, uint64_t channel_id, uint64_t message_id, uint8_t op) {
     if (!c || !message_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_PIN);
@@ -1793,6 +1803,10 @@ uint64_t oca_client_post_items(oca_client *c, uint64_t channel_id, uint64_t thre
             cmd->paths[i] = strdup(it->path);
             cmd->n_paths++;
             if (!cmd->paths[i]) { oca_cmd_free(cmd); return 0; }
+        }
+        if (it->alt && it->alt[0]) {
+            cmd->alts[i] = strndup(it->alt, OCW_ALT_TEXT_MAX);
+            if (!cmd->alts[i]) { oca_cmd_free(cmd); return 0; }
         }
     }
     uint64_t tag = cmd->xfer_tag;

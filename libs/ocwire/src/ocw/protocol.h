@@ -297,8 +297,13 @@
  * `also_channel`, so a call's card in a thread is one.
  *
  * 59: ADD_TO_DM (0x0160) adds people to a DM in place, and ERROR DM_EXISTS
- * refuses it when they already have a conversation. A new frame. */
-#define OCW_PROTOCOL_VERSION 59u
+ * refuses it when they already have a conversation. A new frame.
+ *
+ * 60: an image's description. Each attachment entry for an image (mime image/...)
+ * ends with `alt`; UPLOAD_BEGIN ends with `alt`; SET_ALT_TEXT (0x0163) changes
+ * it, its uploader alone, and ALT_TEXT (0x0164) tells the message's readers. */
+#define OCW_PROTOCOL_VERSION 60u
+#define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
  * be allowed to depend on its own outcome: if the handshake frames carried the
@@ -795,6 +800,9 @@ typedef enum {
     /* Conversations left out of my search (REQ-081), mine alone, on every device. */
     OCW_MSG_SET_SEARCH_EXCLUDE      = 0x0161, /* C->S, leave one out, or put it back */
     OCW_MSG_SEARCH_EXCLUDED         = 0x0162, /* S->C, to my connections: all I left out, at sign-in and on change */
+    /* An image's description, changed by its uploader, and the change told. */
+    OCW_MSG_SET_ALT_TEXT            = 0x0163, /* C->S {attachment_id, alt} */
+    OCW_MSG_ALT_TEXT                = 0x0164, /* S->C {channel_id, message_id, attachment_id, alt} */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1212,6 +1220,8 @@ typedef struct {
     uint16_t width, height;
     uint64_t poster_id;
     ocw_slice title, language;
+    /* As of protocol 60: an image's description (mime image/...), "" for none. */
+    ocw_slice alt;
 } ocw_attach_entry;
 
 /* Media kinds and the bounds ATTACH_MEDIA_SET enforces (REQ-162/164). */
@@ -2162,7 +2172,17 @@ typedef struct { uint64_t pdm_id; uint8_t reason; } ocw_pdm_end;
 /* `media_kind` (as of 44): OCW_MEDIA_SNIPPET declares a snippet's text, which the
  * daemon refuses here past OCW_SNIPPET_MAX_SIZE; 0 for any other upload. */
 typedef struct { uint64_t channel_id; uint8_t idem[OCW_IDEM_SIZE]; ocw_slice filename; ocw_slice mime; uint64_t total_size;
-                 uint8_t media_kind; } ocw_upload_begin;
+                 uint8_t media_kind;
+                 /* As of protocol 60: an image's description, at most OCW_ALT_TEXT_MAX. */
+                 ocw_slice alt; } ocw_upload_begin;
+typedef struct { uint64_t attachment_id; ocw_slice alt; } ocw_set_alt_text;
+typedef struct { uint64_t channel_id, message_id, attachment_id; ocw_slice alt; } ocw_alt_text;
+ocw_result ocw_encode_set_alt_text(ocw_wbuf *w, uint16_t version, const ocw_set_alt_text *m);
+ocw_result ocw_decode_set_alt_text(ocw_rbuf *r, ocw_set_alt_text *m);
+ocw_result ocw_encode_alt_text(ocw_wbuf *w, uint16_t version, const ocw_alt_text *m);
+ocw_result ocw_decode_alt_text(ocw_rbuf *r, ocw_alt_text *m);
+/* Whether a mime type is an image's, the attachments that carry a description. */
+int ocw_mime_is_image(ocw_slice mime);
 typedef struct { uint64_t attachment_id; uint32_t chunk_size; uint32_t window_bytes; } ocw_upload_ready;
 typedef struct { uint64_t attachment_id; uint32_t seq; ocw_slice data; } ocw_upload_chunk;
 typedef struct { uint64_t attachment_id; uint32_t acked_through; } ocw_upload_ack;

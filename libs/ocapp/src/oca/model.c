@@ -1610,6 +1610,16 @@ static void msg_add_attach(oca_msg *msg, const oca_ev *e) {
     snprintf(a->title, sizeof a->title, "%s", (e->media_kind == OCW_MEDIA_SNIPPET && e->topic) ? e->topic : "");
     snprintf(a->language, sizeof a->language, "%.*s", (int)(sizeof a->language - 1),
              e->media_kind == OCW_MEDIA_SNIPPET ? e->emoji : "");
+    /* An image's description rides in the same spare slot: an image is never a snippet. */
+    snprintf(a->alt, sizeof a->alt, "%s",
+             (strncmp(a->mime, "image/", 6) == 0 && e->media_kind != OCW_MEDIA_SNIPPET && e->topic) ? e->topic : "");
+}
+
+/* ALT_TEXT: an image's description changed, wherever its message is loaded. */
+static void msg_set_alt(oca_msg *msg, const oca_ev *e) {
+    for (uint8_t i = 0; i < msg->n_attach; i++)
+        if (msg->attach[i].id == e->parent_id)
+            snprintf(msg->attach[i].alt, sizeof msg->attach[i].alt, "%s", e->body ? e->body : "");
 }
 
 /* Attach an attachment to the message with `message_id`, searching every channel
@@ -3025,6 +3035,13 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_ACTIVITY_END:
         if (m->activity_pending) m->activity_pending--;
         if (m->activity_open && !m->activity_pending) { m->activity_loading = 0; m->activity_seen = e->pinned_at; }
+        break;
+    case OCA_EV_ALT_TEXT:
+        for (size_t ci = 0; ci < m->n_channels; ci++)
+            for (size_t i = 0; i < m->channels[ci].n_msgs; i++)
+                if (m->channels[ci].msgs[i].message_id == e->message_id) msg_set_alt(&m->channels[ci].msgs[i], e);
+        for (size_t i = 0; i < m->n_thread_msgs; i++)
+            if (m->thread_msgs[i].message_id == e->message_id) msg_set_alt(&m->thread_msgs[i], e);
         break;
     case OCA_EV_PIN: {
         /* Mark the message in the transcript. Arriving for a message we have not

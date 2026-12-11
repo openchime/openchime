@@ -308,6 +308,9 @@ void ocg_ui_pref_motion_set(int v);
  * whenever the window gains focus and when the system's theme changes. */
 int ocg_ui_pref_contrast(void);
 void ocg_ui_pref_contrast_set(int v);
+/* Accessibility's "Remind me to describe images" (prefs.c saves it): on unless turned off. */
+int ocg_ui_pref_alt_remind(void);
+void ocg_ui_pref_alt_remind_set(int v);
 void ocg_ui_sys_contrast_set(int v);
 ocg_hooks *ocg_ui_main_hooks(void);
 oca_client *ocg_ui_call_client(void);

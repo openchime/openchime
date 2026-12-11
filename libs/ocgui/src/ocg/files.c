@@ -108,7 +108,7 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
         const oca_file_view *f = &fm->files[g_filerows[i].ix];
         if (ocg_draw_in_rect(g_filerows[i].dl, (float)x, (float)y)) {
             oca_attachment at = { f->id, {0}, {0}, f->size, f->reclaimed, f->media_kind, f->duration_ms, 0, 0, 0,
-                                 {0}, {0} };
+                                 {0}, {0}, {0} };
             snprintf(at.filename, sizeof at.filename, "%s", f->filename);
             snprintf(at.mime, sizeof at.mime, "%s", f->mime);
             ocg_draw_download_attachment(hwnd, &at);

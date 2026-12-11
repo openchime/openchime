@@ -213,6 +213,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->enroll_audience);
     free(j->filename);
     free(j->mime);
+    free(j->alt);
     free(j->cs_client_type);
     free(j->cs_key);
     free(j->cs_value);
@@ -237,7 +238,7 @@ void ocd_dbw_job_free(ocd_job *j) {
 /* Free the heap metadata of an attachment list (filename/mime per entry). */
 static void free_attach_meta(ocd_attach_meta *a, size_t n) {
     for (size_t i = 0; i < n; i++) {
-        free(a[i].filename); free(a[i].mime); free(a[i].title); free(a[i].language);
+        free(a[i].filename); free(a[i].mime); free(a[i].title); free(a[i].language); free(a[i].alt);
     }
 }
 
@@ -834,6 +835,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_ATTACH_CREATE)   return ocd_dbw_process_attach_create(w->db, j);
     if (j->type == OCD_JOB_ATTACH_FINALIZE) return ocd_dbw_process_attach_finalize(w->db, j);
     if (j->type == OCD_JOB_ATTACH_MEDIA_SET) return ocd_dbw_process_attach_media_set(w->db, j);
+    if (j->type == OCD_JOB_SET_ALT_TEXT)     return ocd_dbw_process_set_alt_text(w->db, j);
     if (j->type == OCD_JOB_CREATE_WEBHOOK)  return ocd_dbw_process_create_webhook(w->db, j);
     if (j->type == OCD_JOB_REVOKE_INVITE)     return ocd_dbw_process_revoke_invite(w->db, j);
     if (j->type == OCD_JOB_SET_WEBHOOK_STATE) return ocd_dbw_process_set_webhook_state(w->db, j);
@@ -2652,7 +2654,7 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
         "SELECT a.id, a.filename, a.mime, a.size, a.reclaimed_at_ms, "
-        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language "
+        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language, a.alt_text "
         "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id "
         " WHERE a.message_id=? ORDER BY a.id LIMIT ?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -2678,6 +2680,8 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
         const unsigned char *tt = sqlite3_column_text(st, 10), *lg = sqlite3_column_text(st, 11);
         a->title    = (a->media_kind == OCW_MEDIA_SNIPPET && tt) ? strdup((const char *)tt) : NULL;
         a->language = (a->media_kind == OCW_MEDIA_SNIPPET && lg) ? strdup((const char *)lg) : NULL;
+        const unsigned char *al = sqlite3_column_text(st, 12);   /* an image's description */
+        a->alt = strdup(al ? (const char *)al : "");
     }
     sqlite3_finalize(st);
 }

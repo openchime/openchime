@@ -120,6 +120,9 @@ typedef struct {
     float     shown;        /* the bar as drawn, easing toward the real fraction */
     uint64_t done_at;
     ocg_rectf     r, x;         /* the chip, and its remove / cancel button */
+    /* An image's description, sent with it, and the link that edits it. */
+    char      alt[OCW_ALT_TEXT_MAX + 1];
+    ocg_rectf a;
 } ocg_ftray_chip;
 
 typedef struct { ocg_rectf r; int min, on; } ocg_sch_times;
@@ -814,6 +817,13 @@ void ocg_composer_ftray_tick(ocg_window *hwnd);
 void ocg_composer_ftray_forget(oca_client *cl);
 /* A press on a chip's × . Returns 1 if it took the click. */
 int ocg_composer_ftray_click(ocg_window *hwnd, float x, float y);
+/* Ask for the description of the image chip `i` (its "Add description"). */
+void ocg_composer_ftray_describe(ocg_window *hwnd, int i);
+/* Whether chip `c` is an image, which alone carries a description. */
+int ocg_composer_ftray_is_image(const ocg_ftray_chip *c);
+/* The reminder under the tray, or NULL when there is nothing to remind of. */
+const char *ocg_composer_ftray_reminder(void);
+ocg_rectf ocg_composer_ftray_reminder_rect(void);
 /* The option's words: the channel by name, or "this conversation" for a DM. */
 void ocg_composer_also_label(const oca_model *m, char *out, size_t cap);
 void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h);

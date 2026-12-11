@@ -679,6 +679,10 @@ static void push_attachments(oca_queue *to_ui, uint64_t channel_id, uint64_t mes
         size_t mn = att[i].mime.len < sizeof e->author_name - 1 ? att[i].mime.len : sizeof e->author_name - 1;
         memcpy(e->author_name, att[i].mime.ptr, mn); e->author_name[mn] = '\0';
         (void)fn;
+        if (ocw_mime_is_image(att[i].mime) && att[i].alt.len) {   /* an image's description, in the spare slot */
+            e->topic = malloc(att[i].alt.len + 1);
+            if (e->topic) { memcpy(e->topic, att[i].alt.ptr, att[i].alt.len); e->topic[att[i].alt.len] = '\0'; }
+        }
         if (att[i].media_kind == OCW_MEDIA_SNIPPET) {   /* REQ-226 */
             e->topic = malloc(att[i].title.len + 1);
             if (e->topic) { if (att[i].title.len) memcpy(e->topic, att[i].title.ptr, att[i].title.len);
@@ -724,7 +728,7 @@ static void upload_pump(disp_ctx *ctx) {
 /* Declare an upload, from a file (`fp`) or from memory (`src`). On failure the
  * transfer is left idle with an error notice. */
 static void begin_upload(disp_ctx *ctx, uint64_t channel, const char *name, const char *mime,
-                         const uint8_t *src, uint64_t total, uint8_t purpose) {
+                         const uint8_t *src, uint64_t total, uint8_t purpose, const char *alt) {
     xfer_entry *x = ctx->xfer;
     FILE *fp = x->fp;                      /* a file upload opened it already */
     memset(x, 0, sizeof *x);
@@ -733,7 +737,7 @@ static void begin_upload(disp_ctx *ctx, uint64_t channel, const char *name, cons
     x->channel = channel;
     x->purpose = purpose;
     snprintf(x->name, sizeof x->name, "%s", name);
-    uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    uint8_t buf[512 + OCW_ALT_TEXT_MAX]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_upload_begin ub; memset(&ub, 0, sizeof ub);
     ub.channel_id = channel;
     gen_idem(ub.idem);
@@ -741,6 +745,7 @@ static void begin_upload(disp_ctx *ctx, uint64_t channel, const char *name, cons
     ub.mime = ocw_slice_str(mime);
     ub.total_size = total;
     ub.media_kind = purpose == 5 ? OCW_MEDIA_SNIPPET : 0;   /* a snippet says so, and is held to its cap */
+    ub.alt = ocw_slice_str(alt && ocw_mime_is_image(ocw_slice_str(mime)) ? alt : "");   /* an image's description */
     if (ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &ub) == OCW_OK &&
         write_all(ctx->link, buf, w.len, ctx->stop) == 0) {
         char msg[200]; snprintf(msg, sizeof msg, "uploading %s…", x->name);
@@ -957,7 +962,7 @@ static void files_next(disp_ctx *ctx) {
     unsigned f = ctx->xq->ffile;
     if (c->mem[f]) {
         const char *name = c->paths[f];
-        begin_upload(ctx, c->channel_id, name, mime_for(name), c->mem[f], c->mem_len[f], 4);
+        begin_upload(ctx, c->channel_id, name, mime_for(name), c->mem[f], c->mem_len[f], 4, c->alts[f]);
         return;
     }
     uint64_t sz = 0;
@@ -965,7 +970,7 @@ static void files_next(disp_ctx *ctx) {
     if (!fp) return;
     const char *name = path_basename(c->paths[ctx->xq->ffile]);
     ctx->xfer->fp = fp;
-    begin_upload(ctx, c->channel_id, name, mime_for(name), NULL, sz, 4);
+    begin_upload(ctx, c->channel_id, name, mime_for(name), NULL, sz, 4, c->alts[ctx->xq->ffile]);
 }
 
 /* Start the active job. Whatever leaves the transfer idle has already finished,
@@ -980,7 +985,7 @@ static void xq_start(disp_ctx *ctx) {
         const char *name = path_basename(c->body);
         x->fp = fp;
         begin_upload(ctx, c->channel_id, name, mime_for(name), NULL, sz,
-                     (uint8_t)(c->op == 1 ? 1 : c->op == 2 ? 2 : 0));
+                     (uint8_t)(c->op == 1 ? 1 : c->op == 2 ? 2 : 0), NULL);
         if (x->mode && x->purpose == 2 && c->body2) snprintf(x->ename, sizeof x->ename, "%s", c->body2);
     } else if (c->type == OCA_CMD_FETCH) {
         /* op 1: a video message, fetched whole into memory under the attachment
@@ -1011,14 +1016,14 @@ static void xq_start(disp_ctx *ctx) {
         ctx->xq->vstage = 0; ctx->xq->vposter = ctx->xq->vvideo = 0;
         char pname[128];
         snprintf(pname, sizeof pname, "%s.jpg", c->body2 ? c->body2 : "video-message");
-        begin_upload(ctx, c->channel_id, pname, "image/jpeg", c->blob2, c->blob2_len, 3);
+        begin_upload(ctx, c->channel_id, pname, "image/jpeg", c->blob2, c->blob2_len, 3, NULL);
     } else if (c->type == OCA_CMD_POST_SNIPPET) {
         /* A snippet (REQ-226): its text, then its title and language, then the
          * message carrying it -- the video message's last two steps. */
         ctx->xq->vstage = 0; ctx->xq->vposter = ctx->xq->vvideo = 0;
         char sname[OCW_SNIPPET_TITLE_MAX + 8];
         snprintf(sname, sizeof sname, "%s.txt", (c->body2 && c->body2[0]) ? c->body2 : "snippet");
-        begin_upload(ctx, c->channel_id, sname, "text/plain", c->blob, c->blob_len, 5);
+        begin_upload(ctx, c->channel_id, sname, "text/plain", c->blob, c->blob_len, 5, NULL);
     }
 }
 
@@ -1639,6 +1644,19 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             if (ocw_decode_activity(&p, &ac) == OCW_OK) {
                 oca_ev *e = oca_ev_new(OCA_EV_ACTIVITY_END);
                 if (e) { e->count = ac.count; e->pinned_at = ac.seen_at; oca_queue_push(to_ui, e); }
+            }
+        } else if (hdr.msg_type == OCW_MSG_ALT_TEXT) {
+            ocw_alt_text at;
+            if (ocw_decode_alt_text(&p, &at) == OCW_OK) {
+                oca_ev *e = oca_ev_new(OCA_EV_ALT_TEXT);
+                if (e) {
+                    e->channel_id = at.channel_id;
+                    e->message_id = at.message_id;
+                    e->parent_id  = at.attachment_id;
+                    e->body = malloc(at.alt.len + 1);
+                    if (e->body) { if (at.alt.len) memcpy(e->body, at.alt.ptr, at.alt.len); e->body[at.alt.len] = '\0'; }
+                    oca_queue_push(to_ui, e);
+                }
             }
         } else if (hdr.msg_type == OCW_MSG_PIN_UPDATED) {
             ocw_pin_updated pu;
@@ -2376,7 +2394,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         char vname[128];
                         snprintf(vname, sizeof vname, "%s.mp4", job->body2 ? job->body2 : "video-message");
                         begin_upload(ctx, job->channel_id, vname, "video/mp4",
-                                     job->blob, job->blob_len, 3);
+                                     job->blob, job->blob_len, 3, NULL);
                     } else {
                         q->vvideo = x->id;
                         xfer_reset(x);
@@ -4379,6 +4397,12 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[16]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_presence sp = { c->op };
             if (ocw_encode_set_presence(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_ALT_TEXT) {
+            uint8_t buf[64 + OCW_ALT_TEXT_MAX]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_set_alt_text sa = { c->message_id, ocw_slice_str(c->body ? c->body : "") };
+            if (ocw_encode_set_alt_text(&w, OCW_PROTOCOL_VERSION, &sa) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_PIN) {

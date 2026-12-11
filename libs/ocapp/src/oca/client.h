@@ -652,7 +652,11 @@ typedef struct {
     const uint8_t *data;
     size_t         len;
     const char    *name;
+    const char    *alt;     /* an image's description, or NULL */
 } oca_post_item;
+/* Change the description of an image you uploaded (SET_ALT_TEXT); the
+ * message's readers are told, and the model updated, by ALT_TEXT. */
+void oca_client_set_alt_text(oca_client *c, uint64_t attachment_id, const char *alt);
 /* oca_client_post_files, for files and in-memory items alike. `also_channel`, with
  * a `thread_root`, posts the reply to the channel's main scroll too (REQ-062). */
 uint64_t oca_client_post_items(oca_client *c, uint64_t channel_id, uint64_t thread_root,
