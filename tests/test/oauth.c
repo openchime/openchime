@@ -136,6 +136,33 @@ static void test_document(void) {
     CHECK(ocd_oauth_parse_document(doc, strlen(doc), "http://client.example/c.json", 0, &m, err, sizeof err) != 0);
 }
 
+/* The log line for a document not fetched: its URL and why, one line. */
+static void test_fetch_failure(void) {
+    char line[OCD_OAUTH_URI_MAX + 512];
+    const char *url = "https://client.example/c.json";
+    ocd_oauth_fetch_failure(url, "connection refused", 0, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: connection refused"));
+    ocd_oauth_fetch_failure(url, NULL, 403, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: HTTP 403"));
+    ocd_oauth_fetch_failure(url, "", 200, "the client's metadata document names another client_id", line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: "
+                        "the client's metadata document names another client_id"));
+    ocd_oauth_fetch_failure(url, NULL, 0, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/c.json not fetched: not on a public address"));
+    /* A newline (or any control character) cannot start a line of its own. */
+    ocd_oauth_fetch_failure("https://client.example/a\nb.json", "bad\rreply", 0, NULL, line, sizeof line);
+    CHECK(!strcmp(line, "oauth: client metadata document https://client.example/a?b.json not fetched: bad?reply"));
+    CHECK(strchr(line, '\n') == NULL);
+    /* A URL past the limit is cut to it. */
+    char longurl[OCD_OAUTH_URI_MAX + 100];
+    memset(longurl, 'a', sizeof longurl - 1);
+    longurl[sizeof longurl - 1] = '\0';
+    ocd_oauth_fetch_failure(longurl, NULL, 500, NULL, line, sizeof line);
+    const char *u = line + strlen("oauth: client metadata document ");
+    const char *tail = strstr(line, " not fetched: HTTP 500");
+    CHECK(tail && (size_t)(tail - u) == OCD_OAUTH_URI_MAX);
+}
+
 #define CH "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"   /* RFC 7636 appendix B */
 #define VER "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 
@@ -278,11 +305,12 @@ static void test_page_and_redirect(void) {
 }
 
 int run_oauth_tests(void) {
-    printf("test_oauth: metadata, client identification, authorize and token requests, PKCE, tokens, the page\n");
+    printf("test_oauth: metadata, client identification, a document not fetched and why, authorize and token requests, PKCE, tokens, the page\n");
     test_documents();
     test_redirects();
     test_registration();
     test_document();
+    test_fetch_failure();
     test_authorize();
     test_token_requests();
     test_pkce_and_tokens();

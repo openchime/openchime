@@ -83,6 +83,15 @@ void ocd_oauth_uris_join(const ocd_oauth_client_meta *m, char *out, size_t cap);
 int ocd_oauth_parse_registration(const char *body, size_t len, ocd_oauth_client_meta *out, char *err, size_t errcap);
 int ocd_oauth_parse_document(const char *body, size_t len, const char *url, int allow_http_loopback,
                             ocd_oauth_client_meta *out, char *err, size_t errcap);
+/* The log line for a metadata document from `url` that was not fetched, into
+ * `out`: "oauth: client metadata document <url> not fetched: <reason>". The
+ * reason is `herr` when the request failed, "HTTP <status>" when the reply was
+ * not 200, `parse_err` when the parser refused the document, and, with none of
+ * those, "not on a public address": the address check is the only other way a
+ * fetch fails. The URL is cut to OCD_OAUTH_URI_MAX bytes, and a control
+ * character anywhere is written as '?', so a URL or a reply cannot write lines
+ * of its own into the log. */
+void ocd_oauth_fetch_failure(const char *url, const char *herr, int status, const char *parse_err, char *out, size_t cap);
 /* A registration's answer. */
 void ocd_oauth_registered(ocd_mcp_buf *b, const char *client_id, const ocd_oauth_client_meta *m, uint64_t issued_s);
 

@@ -6,6 +6,7 @@
 #include "ocd/jwt.h"    /* ocd_base64url_encode */
 #include "ocd/auth.h"   /* ocd_rand_bytes, ocd_sha256 */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,6 +225,31 @@ int ocd_oauth_parse_document(const char *body, size_t len, const char *url, int 
     }
     oct_json_free(&d);
     return rc;
+}
+
+/* `s`, at most `max` bytes of it, with each control character as '?'. */
+static void put_clean(char *out, size_t cap, size_t *at, const char *s, size_t max) {
+    for (size_t i = 0; s && s[i] && i < max && *at + 1 < cap; i++) {
+        unsigned char c = (unsigned char)s[i];
+        out[(*at)++] = (c < 0x20 || c == 0x7f) ? '?' : (char)c;
+    }
+    out[*at] = '\0';
+}
+
+void ocd_oauth_fetch_failure(const char *url, const char *herr, int status, const char *parse_err, char *out, size_t cap) {
+    if (!out || !cap) return;
+    char why[32];
+    const char *reason;
+    if (herr && herr[0]) reason = herr;
+    else if (status && status != 200) { snprintf(why, sizeof why, "HTTP %d", status); reason = why; }
+    else if (parse_err && parse_err[0]) reason = parse_err;
+    else reason = "not on a public address";
+    size_t at = 0;
+    out[0] = '\0';
+    put_clean(out, cap, &at, "oauth: client metadata document ", SIZE_MAX);
+    put_clean(out, cap, &at, url ? url : "", OCD_OAUTH_URI_MAX);
+    put_clean(out, cap, &at, " not fetched: ", SIZE_MAX);
+    put_clean(out, cap, &at, reason, SIZE_MAX);
 }
 
 void ocd_oauth_registered(ocd_mcp_buf *b, const char *client_id, const ocd_oauth_client_meta *m, uint64_t issued_s) {

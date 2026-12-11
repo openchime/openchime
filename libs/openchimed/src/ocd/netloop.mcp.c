@@ -737,22 +737,35 @@ static void *oa_fetch_main(void *arg) {
     oa_fetch *f = arg;
     ocd_job *j = ocd_job_new(OCD_JOB_OAUTH_DOC_STORE, f->conn_id);
     char err[200] = "";
+    /* Why, for the operator's log: the request's error, the reply's status or
+     * the parser's sentence (none of them: the address check refused it). */
+    char herr[160] = "", perr[200] = "";
+    int status = 0;
     ocd_oauth_client_meta meta;
     if (!f->test && !oa_host_public(f->url)) {
         snprintf(err, sizeof err, "The client's metadata document is not on a public address.");
     } else {
         ocd_https_resp resp;
         memset(&resp, 0, sizeof resp);
-        char herr[160];
         if (ocd_https_request("GET", f->url, NULL, NULL, 0, "Accept: application/json\r\n", OCD_OAUTH_DOC_TIMEOUT_MS, &resp,
                              herr, sizeof herr) != 0) {
             snprintf(err, sizeof err, "The client's metadata document could not be fetched.");
+            if (!herr[0]) snprintf(herr, sizeof herr, "the request failed");
         } else {
-            if (resp.status != 200) snprintf(err, sizeof err, "The client's metadata document could not be fetched.");
-            else if (ocd_oauth_parse_document(resp.body, resp.body_len, f->url, f->test, &meta, err, sizeof err) != 0 && !err[0])
-                snprintf(err, sizeof err, "The client's metadata document is not one this workspace reads.");
+            if (resp.status != 200) {
+                snprintf(err, sizeof err, "The client's metadata document could not be fetched.");
+                status = resp.status;
+            } else if (ocd_oauth_parse_document(resp.body, resp.body_len, f->url, f->test, &meta, err, sizeof err) != 0) {
+                if (!err[0]) snprintf(err, sizeof err, "The client's metadata document is not one this workspace reads.");
+                snprintf(perr, sizeof perr, "%s", err);
+            }
             ocd_https_resp_free(&resp);
         }
+    }
+    if (err[0]) {
+        char line[OCD_OAUTH_URI_MAX + 512];
+        ocd_oauth_fetch_failure(f->url, herr, status, perr, line, sizeof line);
+        fprintf(stderr, "%s\n", line);
     }
     if (j) {
         j->oa_client_id = strdup(f->url);
