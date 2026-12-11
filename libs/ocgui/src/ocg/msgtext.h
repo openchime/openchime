@@ -85,6 +85,9 @@ enum { OCG_CC_MUTE = 2100, OCG_CC_LEAVE, OCG_CC_END, OCG_CC_JOIN, OCG_CC_DECLINE
        /* The sharer's Allow drawing (CALLS.md §6.10). */
        OCG_CC_SHARE_DRAW,
        OCG_CC_LAST = 2549 };
+/* Signals in a call (CALLS.md §5.8): Raise hand, the React menu, Be right back,
+ * and the six reactions; routed to the call view as its other commands are. */
+enum { OCG_CC_HAND = 2900, OCG_CC_REACT, OCG_CC_BRB, OCG_CC_REACT0, OCG_CC_SIG_LAST = OCG_CC_REACT0 + 5 };
 
 enum { OCG_CH_MORE = 3100, OCG_CH_TMORE, OCG_CH_PAGE_JOIN, OCG_CH_FILTER0, OCG_CH_BACK = OCG_CH_FILTER0 + 3, OCG_CH_OPENFULL,
        OCG_CH_PLAY0 = 3110, OCG_CH_ROW0 = 3130,

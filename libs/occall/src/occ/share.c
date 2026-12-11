@@ -530,3 +530,39 @@ float occ_stroke_alpha(const occ_stroke *s, uint64_t now_ms) {
     uint64_t age = now_ms - s->last_ms;
     return age >= OCC_STROKE_FADE_MS ? 0.0f : 1.0f - (float)age / (float)OCC_STROKE_FADE_MS;
 }
+
+/* ---- signals in a call ---------------------------------------------------------- */
+
+const char *const OCC_REACTIONS[OCC_N_REACTIONS] = {
+    "\xF0\x9F\x91\x8D", "\xE2\x9D\xA4\xEF\xB8\x8F", "\xF0\x9F\x98\x82",
+    "\xF0\x9F\x8E\x89", "\xF0\x9F\x91\x8F", "\xF0\x9F\x98\xAE",
+};
+
+size_t occ_react_encode(int index, uint8_t *out, size_t cap) {
+    if (index < 0 || index >= OCC_N_REACTIONS || cap < 2) return 0;
+    out[0] = OCC_CALLPKT_REACT;
+    out[1] = (uint8_t)index;
+    return 2;
+}
+
+int occ_react_decode(const uint8_t *pt, size_t len) {
+    if (!pt || len != 2 || pt[0] != OCC_CALLPKT_REACT || pt[1] >= OCC_N_REACTIONS) return -1;
+    return pt[1];
+}
+
+int occ_react_allow(int64_t *last_ms, int64_t now_ms) {
+    if (*last_ms && now_ms - *last_ms < OCC_REACT_EVERY_MS) return 0;
+    *last_ms = now_ms ? now_ms : 1;
+    return 1;
+}
+
+int occ_hands_order(const int64_t *raised_ms, int n, int *order) {
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (!raised_ms[i]) continue;
+        int at = k++;
+        while (at > 0 && raised_ms[order[at - 1]] > raised_ms[i]) { order[at] = order[at - 1]; at--; }
+        order[at] = i;
+    }
+    return k;
+}

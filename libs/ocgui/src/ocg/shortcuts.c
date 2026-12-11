@@ -44,7 +44,7 @@
  */
 enum { ACC_NONE = 0, ACC_PALETTE, ACC_SEARCH, ACC_KEYS,
        ACC_NAV_PREV, ACC_NAV_NEXT, ACC_NAV_PREV_UNREAD, ACC_NAV_NEXT_UNREAD,
-       ACC_FOCUS, ACC_PREFS, ACC_LISTEN, ACC_PTT, ACC_FREETALK, ACC_QUIT, ACC_CALL_MUTE, ACC_CALL_SHARE,
+       ACC_FOCUS, ACC_PREFS, ACC_LISTEN, ACC_PTT, ACC_FREETALK, ACC_QUIT, ACC_CALL_MUTE, ACC_CALL_SHARE, ACC_CALL_HAND,
        ACC_MARK_ALL_READ, ACC_TOAST_ACTION, ACC_HIST_BACK, ACC_HIST_FWD, ACC_PREVIEW, ACC_JUMP_DATE,
        ACC_NEW_CALL, ACC_REACT_LAST };
 
@@ -104,6 +104,7 @@ static const shortcuts_entry g_shortcuts[] = {
     { AM_CTRL | AM_SHIFT, OCG_KEY_SPACE,   ACC_PTT,     "Ctrl+Shift+Space", "Hold to talk into the message box; in a call, hold to talk while muted" },
     { AM_CTRL | AM_SHIFT, 'M',        ACC_CALL_MUTE, "Ctrl+Shift+M",   "Mute or unmute yourself in a call" },
     { AM_CTRL | AM_SHIFT, 'S',        ACC_CALL_SHARE, "Ctrl+Shift+S",  "Share your screen in a call, or stop sharing" },
+    { AM_CTRL | AM_SHIFT, 'H',        ACC_CALL_HAND,  "Ctrl+Shift+H",  "Raise or lower your hand in a call" },
     { AM_CTRL | AM_SHIFT, 'T',        ACC_FREETALK, "Ctrl+Shift+T",    "Free talk: post what you say, piece by piece" },
     /* Shift+Esc, as the reference client binds it. Plain Esc closes whatever is
      * open, so the Esc handler below stands aside while Shift is held. */
@@ -313,6 +314,7 @@ static void accel_run(ocg_window *hwnd, int action) {
         break; }
     case ACC_PTT:      if (!ocg_app_call_ptt(hwnd, 1)) ocg_composer_dict_ptt_down(hwnd, OCG_DH_KEY); break;
     case ACC_CALL_MUTE: if (ocg_ui_call_here(ocg_ui_model())) ocg_ui_command(hwnd, OCG_CC_MUTE); break;
+    case ACC_CALL_HAND: if (ocg_ui_call_here(ocg_ui_model())) ocg_ui_command(hwnd, OCG_CC_HAND); break;
     /* The same command the workspace menu and the palette run (73), so the three
      * ways to it cannot drift. */
     case ACC_MARK_ALL_READ: ocg_ui_command(hwnd, 73); break;

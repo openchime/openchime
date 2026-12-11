@@ -8,7 +8,7 @@
 #ifndef OCC_ENGINE_H
 #define OCC_ENGINE_H
 
-#include "occ/share.h"   /* occ_stroke */
+#include "occ/share.h"   /* occ_stroke, OCC_REACTIONS */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -51,6 +51,18 @@ const occ_call_media *occ_call_engine_media(void);
 /* Muted sends no audio -- only, once a second, a packet saying it is muted,
  * encrypted like the audio -- and keep-alives. Push to talk held sends while
  * muted. */
+/* Signals in a call (CALLS.md §5.8), inside the encryption: this device's
+ * hand up or down, be right back on or off, said at once and while they hold;
+ * a reaction (an index into OCC_REACTIONS), at most one a second -- -1 when
+ * held back or not in a call. The reaction this device just sent, index + 1,
+ * while it shows; when its own hand went up. */
+void    occ_call_engine_set_hand(occ_call_engine *e, int up);
+int     occ_call_engine_hand(const occ_call_engine *e);
+void    occ_call_engine_set_brb(occ_call_engine *e, int on);
+int     occ_call_engine_brb(const occ_call_engine *e);
+int     occ_call_engine_react(occ_call_engine *e, int index);
+int     occ_call_engine_react_self(occ_call_engine *e);
+int64_t occ_call_engine_hand_at(const occ_call_engine *e);
 void  occ_call_engine_set_mute(occ_call_engine *e, int muted);
 int   occ_call_engine_muted(const occ_call_engine *e);
 void  occ_call_engine_set_ptt(occ_call_engine *e, int held);
@@ -131,6 +143,10 @@ typedef struct {
     uint8_t  slot;
     int      speaking;          /* heard in the last 300 ms */
     int      muted;             /* has said, inside the encryption, that it is muted */
+    int      hand;              /* their hand is up (CALLS.md §5.8) */
+    int64_t  hand_at;           /* when it went up, by this device's clock; 0 when down */
+    int      brb;               /* they said they will be right back */
+    int      react;             /* the reaction showing: index into OCC_REACTIONS + 1, 0 none */
     int      level;             /* peak of the last frame played, 0-32767 */
     int      keyed;             /* a key for this person's current epoch is held */
     uint32_t packets, lost, late, fec, plc, undecryptable;

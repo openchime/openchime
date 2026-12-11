@@ -549,7 +549,61 @@ static int draw_cam(ocg_gfx *rt, const oca_model *m, uint64_t uid, ocg_rectf box
 /* A person in the strip -- under a share, or beside the speaker -- in a tile of
  * their own: their camera when it is on, their face when it is not, their name,
  * and the ring while they speak. */
+static void draw_call_tile_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t);
+
+/* A person's signals over their tile (CALLS.md §5.8): a hand while it is up,
+ * the reaction they sent while it shows, and "Be right back". */
+#define HAND_EMOJI "\xE2\x9C\x8B\xEF\xB8\x8F"   /* ✋, as an emoji */
+
+static void draw_signals(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t) {
+    int hand = 0, brb = 0, react = 0;
+    if (uid == m->user_id) {
+        if (g_call_engine) {
+            hand = occ_call_engine_hand(g_call_engine);
+            brb = occ_call_engine_brb(g_call_engine);
+            react = occ_call_engine_react_self(g_call_engine);
+        }
+    } else {
+        for (int k = 0; k < st->n_peers; k++)
+            if (st->peers[k].user_id == uid) { hand = st->peers[k].hand; brb = st->peers[k].brb; react = st->peers[k].react; }
+    }
+    if (hand) {
+        ocg_rectf hb = ocg_draw_rf(t.left + OCG_UIS(6), t.top + OCG_UIS(6), t.left + OCG_UIS(44), t.top + OCG_UIS(44));
+        ocg_draw_fill_round(rt, hb, OCG_R_CONTROL, OCG_COL_AWAY);
+        ocg_draw_title()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, HAND_EMOJI, ocg_draw_title(), ocg_draw_rf(hb.left, hb.top + 4, hb.right, hb.bottom), OCG_COL_TEXT);
+        ocg_draw_title()->align = ST_ALIGN_LEFT;
+    }
+    if (react > 0 && react <= OCC_N_REACTIONS) {
+        ocg_draw_title()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, OCC_REACTIONS[react - 1], ocg_draw_title(),
+                      ocg_draw_rf(t.right - OCG_UIS(48), t.top + OCG_UIS(4), t.right - OCG_UIS(4), t.top + OCG_UIS(44)), OCG_COL_TEXT);
+        ocg_draw_title()->align = ST_ALIGN_LEFT;
+        ocg_ui_invalidate();                     /* until it goes */
+    }
+    if (brb) {
+        ocg_rectf bb = ocg_draw_rf(t.left + OCG_UIS(6), t.bottom - OCG_UIS(30), t.right - OCG_UIS(6), t.bottom - OCG_UIS(6));
+        ocg_draw_fill_round_a(rt, bb, OCG_R_CONTROL, OCG_COL_BASE, 0.85f);
+        ocg_draw_meta()->align = ST_ALIGN_CENTER;
+        ocg_draw_text(rt, "Be right back", ocg_draw_meta(), ocg_draw_rf(bb.left, bb.top + 4, bb.right, bb.bottom), OCG_COL_AWAY);
+        ocg_draw_meta()->align = ST_ALIGN_LEFT;
+    }
+    if (hand || react || brb) {
+        char aid[48], nm[160];
+        snprintf(aid, sizeof aid, "call.signals.%llu", (unsigned long long)uid);
+        snprintf(nm, sizeof nm, "%s%s%s%s%s", hand ? "Hand raised" : "", hand && (react || brb) ? ", " : "",
+                 react > 0 && react <= OCC_N_REACTIONS ? OCC_REACTIONS[react - 1] : "", react && brb ? ", " : "",
+                 brb ? "Be right back" : "");
+        ocg_draw_control(aid, nm, t);
+    }
+}
+
 static void draw_call_tile(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t) {
+    draw_call_tile_body(rt, m, st, uid, t);
+    draw_signals(rt, m, st, uid, t);
+}
+
+static void draw_call_tile_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, ocg_rectf t) {
     const occ_call_peer_stats *ps = NULL;
     for (int k = 0; k < st->n_peers; k++) if (st->peers[k].user_id == uid) ps = &st->peers[k];
     int me = uid == m->user_id;
@@ -844,7 +898,17 @@ float ocg_calls_draw_call_banner(ocg_gfx *rt, const oca_model *m, float x0, floa
  * otherwise their face; their name, the ring while they speak, the mark when
  * they are muted, and -- for someone else, in the call -- their volume. `i` is
  * their place in the roster; `big` says it is the speaker layout's large one. */
+static void draw_call_card_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, int i,
+                           ocg_rectf card, int in, int back, int big);
+
+/* A card, and the person's signals over it (CALLS.md §5.8). */
 static void draw_call_card(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, int i,
+                           ocg_rectf card, int in, int back, int big) {
+    draw_call_card_body(rt, m, st, uid, i, card, in, back, big);
+    draw_signals(rt, m, st, uid, card);
+}
+
+static void draw_call_card_body(ocg_gfx *rt, const oca_model *m, const occ_call_stats *st, uint64_t uid, int i,
                            ocg_rectf card, int in, int back, int big) {
     float cardh = card.bottom - card.top;
     ocg_draw_fill_round(rt, card, OCG_R_CONTROL, OCG_COL_BASE);
@@ -1503,6 +1567,23 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         people[np++] = m->call.parts[i];
     }
     else if (v) for (int i = 0; i < v->n_parts && np < 32; i++) people[np++] = v->parts[i];
+    if (in && g_call_engine && np > 1) {
+        /* Raised hands first, in the order they went up (CALLS.md §5.8). */
+        int64_t at[OCW_MAX_CALL_PARTICIPANTS];
+        for (int i = 0; i < np; i++) {
+            at[i] = 0;
+            if (people[i] == m->user_id) at[i] = occ_call_engine_hand(g_call_engine) ? occ_call_engine_hand_at(g_call_engine) : 0;
+            else for (int k = 0; k < st.n_peers; k++) if (st.peers[k].user_id == people[i] && st.peers[k].hand) at[i] = st.peers[k].hand_at;
+        }
+        int order[OCW_MAX_CALL_PARTICIPANTS], nh = occ_hands_order(at, np, order);
+        if (nh) {
+            uint64_t re[OCW_MAX_CALL_PARTICIPANTS];
+            int k = 0;
+            for (int i = 0; i < nh; i++) re[k++] = people[order[i]];
+            for (int i = 0; i < np; i++) if (!at[i]) re[k++] = people[i];
+            memcpy(people, re, (size_t)np * sizeof people[0]);
+        }
+    }
     float cardw = OCG_UIS(176.0f), cardh = OCG_UIS(150.0f), gap = OCG_UIS(14.0f);
     float gx = body.left + 24, gy = body.top + 36;
 
@@ -1715,9 +1796,14 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     float icon_w = OCG_UIS(46);
     float leave_w = ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
     float inv_w = ocg_msgtext_call_button_w("Invite", OCP_ICON_USER_PLUS), set_w = ocg_msgtext_call_button_w("Settings", OCP_ICON_SETTINGS);
-    int short_tail = x + icon_w + 10 + icon_w + 10 + inv_w + 10 + set_w + 10 + leave_w > rx;
+    /* React always (CALLS.md §5.8), and Raise hand beside it when everything
+     * still fits with only icons; its menu holds Raise hand too, so it is never
+     * out of reach. */
+    int hand_room = x + (icon_w + 10) * 6 + leave_w <= rx;
+    float sig_w = (hand_room ? 2 : 1) * (icon_w + 10);
+    int short_tail = x + icon_w + 10 + icon_w + 10 + sig_w + inv_w + 10 + set_w + 10 + leave_w > rx;
     if (short_tail) inv_w = set_w = icon_w;
-    float tail = inv_w + 10 + set_w + 10 + leave_w + 10;
+    float tail = sig_w + inv_w + 10 + set_w + 10 + leave_w + 10;
     {   /* The camera (REQ-160): on and off, filled while it is on. */
         const char *cl = g_cam_on ? "Stop camera" : "Camera";
         float w = ocg_msgtext_call_button_w(cl, OCP_ICON_VIDEO);
@@ -1737,6 +1823,19 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         b = ocg_draw_rf(x, by, x + w, by + bh);
         ocg_msgtext_call_button(rt, b, g_share_on ? OCP_ICON_SCREEN_SHARE_OFF : OCP_ICON_SCREEN_SHARE, shl, g_share_on, 0);
         ocg_msgtext_call_btn_add(b, g_share_on ? OCG_CC_SHARE_STOP : OCG_CC_SHARE, g_share_on ? "call.share.stop" : "call.share", name);
+        x = b.right + 10;
+    }
+    {   /* Raise hand, and React with its menu (CALLS.md §5.8). */
+        int up = g_call_engine && occ_call_engine_hand(g_call_engine);
+        if (hand_room) {
+            b = ocg_draw_rf(x, by, x + icon_w, by + bh);
+            ocg_msgtext_call_button(rt, b, -1, HAND_EMOJI, up, 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_HAND, "call.hand", up ? "Lower hand" : "Raise hand");
+            x = b.right + 10;
+        }
+        b = ocg_draw_rf(x, by, x + icon_w, by + bh);
+        ocg_msgtext_call_button(rt, b, OCP_ICON_SMILE, "", 0, 0);
+        ocg_msgtext_call_btn_add(b, OCG_CC_REACT, "call.react", "React");
         x = b.right + 10;
     }
     b = ocg_draw_rf(x, by, x + inv_w, by + bh);
@@ -2873,6 +2972,31 @@ void ocg_calls_call_tick(ocg_window *hwnd) {
         g_call_err_at = ocg_ui_now_ms();
         if (m->call_error == OCW_ERR_CALL_FULL) ocg_a11y_announce("The call is full");
     }
+    /* Someone else's hand going up is said, once a raising (CALLS.md §5.8). */
+    if (m && g_call_engine && ocg_ui_call_here(m)) {
+        static uint64_t up_seen[32];
+        static int n_up_seen;
+        static occ_call_stats hs;
+        memset(&hs, 0, sizeof hs);
+        occ_call_engine_stats(g_call_engine, &hs);
+        uint64_t now_up[32];
+        int n_now = 0;
+        for (int k = 0; k < hs.n_peers && n_now < 32; k++) {
+            if (!hs.peers[k].hand) continue;
+            uint64_t u = hs.peers[k].user_id;
+            now_up[n_now++] = u;
+            int was = 0;
+            for (int j = 0; j < n_up_seen; j++) was |= up_seen[j] == u;
+            if (!was) {
+                char t[160];
+                const char *nm = oca_model_user_name(m, u);
+                snprintf(t, sizeof t, "%s raised their hand", nm && nm[0] ? nm : "Someone");
+                ocg_a11y_announce(t);
+            }
+        }
+        memcpy(up_seen, now_up, (size_t)n_now * sizeof now_up[0]);
+        n_up_seen = n_now;
+    }
     /* Getting back into a call (PROTOCOL.md §5.17): said as it starts, and how
      * it ended -- each once, and only for the model they happened in. */
     static const oca_model *seq_m;
@@ -3095,6 +3219,12 @@ void ocg_calls_pdm_tick(ocg_window *hwnd) {
 }
 
 void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
+    if (cmd >= OCG_CC_REACT0 && cmd < OCG_CC_REACT0 + OCC_N_REACTIONS) {
+        if (g_call_engine && occ_call_engine_react(g_call_engine, cmd - OCG_CC_REACT0) != 0)
+            ocg_feedback_failed("One reaction a second.");
+        ocg_ui_invalidate();
+        return;
+    }
     if (cmd >= OCG_PD_FIRST && cmd <= OCG_PD_LAST) { ocg_calls_pdm_cmd(hwnd, cmd); return; }
     const oca_model *m = ocg_ui_model();
     if (!m) return;
@@ -3385,6 +3515,39 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         cam_set(!g_cam_on);
         break;
     case OCG_CC_CAMMENU: call_open_camera_menu(); return;
+    case OCG_CC_HAND:
+        if (g_call_engine) {
+            int up = !occ_call_engine_hand(g_call_engine);
+            occ_call_engine_set_hand(g_call_engine, up);
+            ocg_a11y_announce(up ? "Hand raised" : "Hand lowered");
+        }
+        break;
+    case OCG_CC_REACT: {
+        /* The six, and Be right back, opening upward from the button. */
+        ocg_menu_n_mi_set(0);
+        OCG_MI_ITEM(OCG_CC_HAND, g_call_engine && occ_call_engine_hand(g_call_engine) ? "Lower hand" : "Raise hand");
+        OCG_MI_SECTION("REACT");
+        for (int i = 0; i < OCC_N_REACTIONS; i++) OCG_MI_ITEM(OCG_CC_REACT0 + i, OCC_REACTIONS[i]);
+        OCG_MI_SECTION("STATUS");
+        OCG_MI_ITEM(OCG_CC_BRB, g_call_engine && occ_call_engine_brb(g_call_engine) ? "I'm back" : "Be right back");
+        ocg_rectf field = ocg_draw_rf(0, 0, 0, 0);
+        for (int i = 0; i < ocg_msgtext_n_call_btns(); i++) if (ocg_msgtext_call_btns()[i].cmd == OCG_CC_REACT) field = ocg_msgtext_call_btns()[i].r;
+        ocg_ui_menu_set(OCG_MENU_SECTION); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1);
+        ocg_menu_w_set(OCG_UIS(200));
+        float h = 12; for (int i = 0; i < ocg_menu_n_mi(); i++) h += ocg_menu_item_h(ocg_menu_mi()[i].kind);
+        ocg_menu_x_set(field.left);
+        ocg_menu_y_set(field.top - 4 - h);
+        if (ocg_menu_y() < 8) ocg_menu_y_set(8);
+        ocg_ui_invalidate();
+        return;
+    }
+    case OCG_CC_BRB:
+        if (g_call_engine) {
+            int on = !occ_call_engine_brb(g_call_engine);
+            occ_call_engine_set_brb(g_call_engine, on);
+            ocg_a11y_announce(on ? "Be right back" : "You're back");
+        }
+        break;
     case OCG_CC_LAYOUT:
         ocg_prefs_call_layout_set(!ocg_prefs_call_layout());
         ocg_a11y_announce(ocg_prefs_call_layout() ? "Speaker view" : "Grid view");

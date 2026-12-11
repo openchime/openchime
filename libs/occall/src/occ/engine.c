@@ -79,6 +79,10 @@ typedef struct {
     ocm_opusdec *dec;
     int         level, quiet;
     int64_t     speaking_until, muted_until;
+    /* Their signals (CALLS.md §5.8): until when each holds, when the hand went
+     * up, and the reaction showing (index + 1, 0 none) until when. */
+    int64_t     hand_until, hand_at, brb_until, react_until;
+    int         react;
     uint64_t    last_ctr, last_kid;
     int         have_ctr;
     uint32_t    packets, lost, undecryptable;
@@ -170,6 +174,12 @@ struct occ_call_engine {
     int         n_vols;
 
     atomic_int  muted, ptt, ns, reopen_mic, reopen_spk;
+    /* This device's signals: OCC_STATE_HAND | OCC_STATE_BRB, said in STATE;
+     * `sig_dirty` sends it at once; its own reaction, and when it last sent one. */
+    atomic_int  sig_flags, sig_dirty;
+    int64_t     sig_sent_ms;           /* the view thread's last repeat of them */
+    int64_t     hand_at_self, react_last, react_self_until;
+    int         react_self;
     /* The recording gate (CALLS.md §8): set when this device came into a call
      * already being recorded, until its user acknowledges it (or the
      * recording stops); while set, no audio and no camera go out.
@@ -363,6 +373,8 @@ static void send_frame(occ_call_engine *e, uint32_t frame, const uint8_t *opus, 
     if (send_pt(e, pt, 5 + (size_t)n)) atomic_fetch_add(&e->sent, 1);
 }
 
+static uint8_t state_flags(occ_call_engine *e);   /* this device's STATE: muted, and its signals */
+
 static void send_state(occ_call_engine *e, uint8_t flags) {
     uint8_t pt[2] = { OCC_CALLPKT_STATE, flags };
     send_pt(e, pt, sizeof pt);
@@ -442,7 +454,15 @@ static void on_packet(occ_call_engine *e, const uint8_t *pkt, size_t n) {
         if (e->rx[i].used && e->rx[i].user == sender && e->rx[i].epoch < k->epoch && !e->rx[i].expire_ms)
             e->rx[i].expire_ms = now_ms() + RETIRE_MS;
     if (pt[0] == OCC_CALLPKT_STATE) {
-        p->muted_until = pt[1] & 1 ? now_ms() + MUTED_HOLD : 0;
+        int64_t t = now_ms();
+        p->muted_until = pt[1] & OCC_STATE_MUTED ? t + MUTED_HOLD : 0;
+        /* A hand stays up while it is said, and keeps when it went up. */
+        if (pt[1] & OCC_STATE_HAND) { if (p->hand_until <= t) p->hand_at = t; p->hand_until = t + OCC_SIGNAL_HOLD_MS; }
+        else p->hand_until = p->hand_at = 0;
+        p->brb_until = pt[1] & OCC_STATE_BRB ? t + OCC_SIGNAL_HOLD_MS : 0;
+    } else if (pt[0] == OCC_CALLPKT_REACT) {
+        int ri = occ_react_decode(pt, ptlen);
+        if (ri >= 0) { p->react = ri + 1; p->react_until = now_ms() + OCC_REACT_SHOW_MS; }
     } else if (pt[0] == OCC_CALLPKT_AUDIO && ptlen > 5) {
         uint32_t frame = ((uint32_t)pt[1] << 24) | ((uint32_t)pt[2] << 16) | ((uint32_t)pt[3] << 8) | pt[4];
         p->muted_until = 0;                          /* audio: not muted, whatever came before */
@@ -691,7 +711,7 @@ static void *capture_main(void *arg) {
         if (!open) {
             int64_t t = now_ms();
             if (t - last_state >= 1000) {
-                send_state(e, 1);
+                send_state(e, (uint8_t)(OCC_STATE_MUTED | atomic_load(&e->sig_flags)));
                 last_state = t;
             }
             continue;
@@ -1240,6 +1260,12 @@ static void *view_main(void *arg) {
         nap(5);
         int64_t t = now_ms();
         for (int i = 0; cd && i < MAX_PEERS; i++) cam_view_one(e, i, &cd[i], t);
+        /* A hand up or be right back, said about once a second while it holds,
+         * whatever the microphone is doing (CALLS.md §5.8). */
+        if (e->active && atomic_load(&e->sig_flags) && t - e->sig_sent_ms >= 1000) {
+            e->sig_sent_ms = t;
+            send_state(e, state_flags(e));
+        }
         ocs_mutex_lock(&e->share_mu);
         uint64_t sharer = e->sharer;
         /* This device's share: its say on drawing, every OCC_STROKE_STATE_MS, so
@@ -1365,6 +1391,8 @@ static void stop_threads(occ_call_engine *e) {
     ocn_closesock(e->sock);
     e->sock = -1;
     e->active = 0;
+    atomic_store(&e->sig_flags, 0);           /* a hand, be right back: this call's, not the next */
+    e->hand_at_self = 0;
 }
 
 static void forget_call(occ_call_engine *e) {
@@ -1868,6 +1896,10 @@ void occ_call_engine_stats(occ_call_engine *e, occ_call_stats *out) {
         s->slot = p->slot;
         s->speaking = p->speaking_until > t;
         s->muted = p->muted_until > t;
+        s->hand = p->hand_until > t;
+        s->hand_at = s->hand ? p->hand_at : 0;
+        s->brb = p->brb_until > t;
+        s->react = p->react_until > t ? p->react : 0;
         s->level = p->level;
         s->keyed = rxkey_of(e, kid_of(e->epoch, p->slot)) != NULL;
         s->packets = p->packets;
@@ -2017,3 +2049,48 @@ uint64_t occ_call_engine_drawer(occ_call_engine *e) {
     ocs_mutex_unlock(&e->share_mu);
     return who;
 }
+
+/* ---- signals in a call (CALLS.md §5.8) -------------------------------------------- */
+
+/* This device's STATE as it stands: muted, and its signals. */
+static uint8_t state_flags(occ_call_engine *e) {
+    int muted = atomic_load(&e->muted) && !atomic_load(&e->ptt);
+    return (uint8_t)((muted ? OCC_STATE_MUTED : 0) | atomic_load(&e->sig_flags));
+}
+
+static void sig_set(occ_call_engine *e, int bit, int on) {
+    int f = atomic_load(&e->sig_flags);
+    int nf = on ? (f | bit) : (f & ~bit);
+    if (nf == f) return;
+    if (bit == OCC_STATE_HAND) e->hand_at_self = on ? now_ms() : 0;
+    atomic_store(&e->sig_flags, nf);
+    if (e->active) send_state(e, state_flags(e));   /* said at once */
+}
+
+void occ_call_engine_set_hand(occ_call_engine *e, int up) { if (e) sig_set(e, OCC_STATE_HAND, up); }
+int  occ_call_engine_hand(const occ_call_engine *e) { return e && (atomic_load(&((occ_call_engine *)e)->sig_flags) & OCC_STATE_HAND); }
+void occ_call_engine_set_brb(occ_call_engine *e, int on) { if (e) sig_set(e, OCC_STATE_BRB, on); }
+int  occ_call_engine_brb(const occ_call_engine *e) { return e && (atomic_load(&((occ_call_engine *)e)->sig_flags) & OCC_STATE_BRB); }
+
+int occ_call_engine_react(occ_call_engine *e, int index) {
+    if (!e || index < 0 || index >= OCC_N_REACTIONS) return -1;
+    uint8_t pt[2];
+    ocs_mutex_lock(&e->mu);
+    int64_t t = now_ms();
+    int ok = e->active && occ_react_allow(&e->react_last, t);
+    if (ok) { e->react_self = index + 1; e->react_self_until = t + OCC_REACT_SHOW_MS; }
+    ocs_mutex_unlock(&e->mu);
+    if (!ok) return -1;
+    size_t n = occ_react_encode(index, pt, sizeof pt);
+    return n && send_pt(e, pt, n) ? 0 : -1;
+}
+
+int occ_call_engine_react_self(occ_call_engine *e) {
+    if (!e) return 0;
+    ocs_mutex_lock(&e->mu);
+    int r = e->react_self_until > now_ms() ? e->react_self : 0;
+    ocs_mutex_unlock(&e->mu);
+    return r;
+}
+
+int64_t occ_call_engine_hand_at(const occ_call_engine *e) { return e ? e->hand_at_self : 0; }

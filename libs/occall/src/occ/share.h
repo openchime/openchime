@@ -39,6 +39,7 @@ enum {
     OCC_CALLPKT_CONTROL = 3,   /* a viewer to the sharer, or to a camera's sender */
     OCC_CALLPKT_CAMERA  = 4,   /* a fragment of a camera's frame: as a share's */
     OCC_CALLPKT_STROKE  = 5,   /* drawing on a shared screen: occ_stroke_pkt */
+    OCC_CALLPKT_REACT   = 6,   /* a reaction: index(u8) into OCC_REACTIONS */
 };
 
 /* A control packet's kind; with OCC_CTL_CAMERA it is about the target's camera,
@@ -290,5 +291,31 @@ void  occ_strokes_expire(occ_strokes *m, uint64_t now_ms);
 void  occ_strokes_clear(occ_strokes *m);
 /* How opaque `s` is drawn now: 1 at its last point, falling to 0 as it fades. */
 float occ_stroke_alpha(const occ_stroke *s, uint64_t now_ms);
+
+/* ---- signals in a call (CALLS.md §5.8) ------------------------------------------
+ *
+ * STATE's flags, per sender, inside SFrame: muted, a hand raised, be right
+ * back. Sent about once a second while any is set, and at once on a change; a
+ * receiver holds them OCC_SIGNAL_HOLD_MS past the last. A reaction is its own
+ * packet, one of OCC_N_REACTIONS, shown OCC_REACT_SHOW_MS, at most one a
+ * sender each OCC_REACT_EVERY_MS. */
+enum { OCC_STATE_MUTED = 1, OCC_STATE_HAND = 2, OCC_STATE_BRB = 4 };
+#define OCC_SIGNAL_HOLD_MS  2500
+#define OCC_N_REACTIONS     6
+#define OCC_REACT_SHOW_MS   3000
+#define OCC_REACT_EVERY_MS  1000
+extern const char *const OCC_REACTIONS[OCC_N_REACTIONS];   /* 👍 ❤️ 😂 🎉 👏 😮, UTF-8 */
+
+/* The packet, type byte first: 2 bytes, or 0 for an index off the set. */
+size_t occ_react_encode(int index, uint8_t *out, size_t cap);
+/* The index, or -1 when it is not a well-formed reaction. */
+int    occ_react_decode(const uint8_t *pt, size_t len);
+/* Whether a reaction may go now, the last having gone at `*last_ms`; when it
+ * may, `*last_ms` becomes `now_ms`. */
+int    occ_react_allow(int64_t *last_ms, int64_t now_ms);
+/* `n` people's hands, each the time it went up (0: not up), as the order to
+ * list them in: `order` gets the indexes of those raised, earliest first.
+ * Returns how many. */
+int    occ_hands_order(const int64_t *raised_ms, int n, int *order);
 
 #endif

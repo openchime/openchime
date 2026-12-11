@@ -1760,6 +1760,58 @@ static void test_share_drawing_app(void) {
     room_close(&r);
 }
 
+/* hands_app:
+ * - Raise hand (Ctrl+Shift+H) puts a hand on your tile for everyone, first in the order raised; it stays until lowered. (Desktop)
+ * - "<name> raised their hand" is said to the others. (Desktop)
+ * - React sends one of 👍 ❤️ 😂 🎉 👏 😮, shown over your tile for 3 seconds; one a second. (Desktop)
+ * - Be right back, in the React menu, shows on your tile until you are back. (Desktop)
+ */
+static void test_hands_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    char nm[300], id[64];
+    ui_client *c = caller(&r, "carol");
+    ui_client *b = caller(&r, "bob");
+    CHECK(c && b);
+    if (c && b && in_a_call(&r, c, b) == 0) {
+        snprintf(id, sizeof id, "call.signals.%llu", (unsigned long long)r.carol.id);
+        /* Carol raises her hand: bob sees it on her tile, and is told. */
+        free(ui_platform_clear(b));
+        /* From the React menu, where it always is (the bar's own button comes
+         * and goes with the room there is). */
+        CHECK(ui_click_id(c, "call.react") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2900") == 0 && ui_sync(c) == 0 &&
+              both_advance(&r, c, b, 1200) == 0);
+        CHECK(ui_click_id(c, "call.react") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, menu_id_named(c, "Lower hand", id, sizeof id));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "call.signals.%llu", (unsigned long long)r.carol.id);
+        CHECK_SCREEN(b, ui_tree_has(b, id, nm, sizeof nm) && strstr(nm, "Hand raised"));
+        CHECK(platform_has(b, "carol raised their hand"));
+        CHECK(ui_check(b, "calls", "hand_seen", &UI_DEFAULT) == 0);
+        /* A thumbs-up: shown over her tile for bob, then gone. */
+        CHECK(ui_click_id(c, "call.react") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2903") == 0 && ui_sync(c) == 0);
+        CHECK(both_advance(&r, c, b, 300) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, id, nm, sizeof nm) && strstr(nm, "\xF0\x9F\x91\x8D"));
+        CHECK(ui_check(b, "calls", "reaction_seen", &UI_DEFAULT) == 0);
+        /* At once again: held back, and said. */
+        CHECK(ui_click_id(c, "call.react") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2904") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "One reaction a second.", 20));
+        CHECK(both_advance(&r, c, b, 3500) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, id, nm, sizeof nm) && !strstr(nm, "\xF0\x9F\x91\x8D") && strstr(nm, "Hand raised"));
+        /* Be right back, then lowered hand and back: nothing left on her tile. */
+        CHECK(ui_click_id(c, "call.react") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2902") == 0 && ui_sync(c) == 0);
+        CHECK(both_advance(&r, c, b, 1200) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, id, nm, sizeof nm) && strstr(nm, "Be right back"));
+        CHECK(ui_key(c, "H", 1, 1) == 0 && ui_sync(c) == 0);                      /* Ctrl+Shift+H lowers it */
+        CHECK(ui_click_id(c, "call.react") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2902") == 0 && ui_sync(c) == 0);
+        CHECK(both_advance(&r, c, b, 1500) == 0);
+        CHECK_SCREEN(b, !ui_tree_has(b, id, NULL, 0));
+    }
+    if (b) CHECK(ui_check(b, "calls", "hands_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* rejoining_app:
  * - A call survives a front-door failover if everyone returns within the grace period. (Server)
  * - Rejoining the same call, for example after an address change, keeps the person's place in its history. (All clients)
@@ -2117,6 +2169,7 @@ int run_calls_tests(void) {
     FLOW(call_page_app);
     FLOW(camera_share_app);
     FLOW(share_drawing_app);
+    FLOW(hands_app);
     FLOW(rejoining_app);
     FLOW(leave_while_rejoining_app);
     FLOW(recording_app);

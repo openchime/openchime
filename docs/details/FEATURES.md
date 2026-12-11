@@ -3132,6 +3132,10 @@ Each behaviour is marked with where it applies:
 - Viewers draw on a shared screen with the pointer; each stroke reaches everyone in the call, in the drawer's colour, and fades after 3 seconds. *(Desktop)* — `calls/share_drawing_app`
 - The sharer is told who is drawing: "<name> is drawing on it." *(Desktop)* — `calls/share_drawing_app`
 - The sharer's "Allow drawing" turns drawing off for everyone, and clears it; a viewer then sees "Drawing is off". *(Desktop)* — `calls/share_drawing_app`
+- Raise hand (Ctrl+Shift+H) puts a hand on your tile for everyone, first in the order raised; it stays until lowered. *(Desktop)* — `calls/hands_app`
+- "<name> raised their hand" is said to the others. *(Desktop)* — `calls/hands_app`
+- React sends one of 👍 ❤️ 😂 🎉 👏 😮, shown over your tile for 3 seconds; one a second. *(Desktop)* — `calls/hands_app`
+- Be right back, in the React menu, shows on your tile until you are back. *(Desktop)* — `calls/hands_app`
 - The share picker lists screens and windows, or "Nothing here can be shared". *(Desktop)* — `calls/camera_share_app`
 - Starting is announced "You are sharing your screen"; failure says "Screen sharing could not start." *(Desktop)* — `calls/camera_share_app`
 - Stopping is announced "You stopped sharing". *(Desktop)* — `calls/camera_share_app`

@@ -376,7 +376,8 @@ void ocg_dispatch_main_pdm_start(uint64_t uid, const char *text) {
 
 void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     const oca_model *m = ocg_ui_model();
-    if ((cmd >= OCG_CC_MUTE && cmd <= OCG_CC_LAST) || (cmd >= OCG_CH_MORE && cmd <= OCG_CH_LAST)) { ocg_calls_call_cmd(hwnd, cmd); return; }
+    if ((cmd >= OCG_CC_MUTE && cmd <= OCG_CC_LAST) || (cmd >= OCG_CH_MORE && cmd <= OCG_CH_LAST) ||
+        (cmd >= OCG_CC_HAND && cmd <= OCG_CC_SIG_LAST)) { ocg_calls_call_cmd(hwnd, cmd); return; }
     if (cmd >= OCG_PD_FIRST && cmd <= OCG_PD_LAST) { ocg_calls_pdm_cmd(hwnd, cmd); return; }
     if (cmd >= OCG_HELP_CMD_ART0 && cmd <= OCG_HELP_CMD_ART_LAST) {
         /* A help article, in the About card. */

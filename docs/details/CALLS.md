@@ -377,10 +377,11 @@ encryption, with the header as AAD, of a plaintext whose first byte is its **typ
 | Type | Then |
 |---|---|
 | 0 audio | the frame number (u32) and the Opus packet |
-| 1 state | one byte: bit 0 muted |
+| 1 state | one byte: bit 0 muted, bit 1 a hand raised, bit 2 be right back (§5.8) |
 | 2 video | a fragment of a shared screen's frame (§6.5.2) |
 | 3 control | a viewer's NACK, keyframe request or report, to the sharer (§6.5.3), or a watcher's to a camera's sender (§7.3) |
 | 4 camera | a fragment of a camera's frame (§7.2) |
+| 6 react | one byte: a reaction, an index into 👍 ❤️ 😂 🎉 👏 😮 (§5.8) |
 
 Every type is sealed under the same key with the same counter, so the counter never
 repeats however the types interleave.
@@ -397,7 +398,7 @@ The relay's framing is `token ‖ seq ‖ stream ‖ payload` in, `sender ‖ se
 payload` out, with the SFrame ciphertext as the payload. Its 16-bit `seq` is
 unauthenticated and not used: the jitter buffer orders by the frame number inside the
 encryption, and loss is counted from the authenticated CTR. **`stream`** says which of
-the sender's streams a packet is on — 0 audio (types 0, 1 and 3), 1 a shared screen
+the sender's streams a packet is on — 0 audio (types 0, 1, 3 and 6), 1 a shared screen
 (type 2), 2 a camera (type 4) — in the clear, because the relay acts on it: it sends a
 camera's packets only while that camera is on and only to those who take it (§7.4). It
 is the SFrame **metadata**, authenticated with the header, so a relay that relabelled a
@@ -450,6 +451,25 @@ cover: tampering, a wrong key or another sender, another info or aad, low-order 
 replay window. The client end-to-end test, which runs the switches between epochs, (`tests/test/client_core.c`) taps the relay and checks it sees only
 ciphertext, and that after a participant leaves every packet is under an epoch it was
 never given a key for; and a shared screen crosses it as SFrame too (§6.9).
+
+### 5.8 Signals: a hand, a reaction, be right back
+
+What a person says in a call without speaking travels in its own packets, inside
+SFrame like every other, so the daemon and relay see nothing of it and needed no change
+(`libs/occall/src/occ/engine.c`, the pieces in `share.c`).
+
+- **State** (type 1) carries flags: muted, a **hand raised**, **be right back**. It is sent
+  at once when one changes, and about once a second while any holds -- from the
+  microphone's loop while muted, otherwise from the engine's viewing thread, so it does
+  not depend on the microphone. A receiver holds each flag 2.5 seconds past the last
+  state that said it, and keeps when a hand went up: raised hands come first among the
+  people in the call view, in the order they went up, each with a hand, and the others are
+  told "<name> raised their hand".
+- **A reaction** (type 6) is one of six, shown over the sender's tile for 3 seconds; a
+  sender sends at most one a second ("One reaction a second." when held back).
+- **In the call view** the bar has **React**, whose menu holds **Raise hand** (or Lower
+  hand), the six reactions and **Be right back** (or I'm back); a ✋ button for the hand
+  sits beside it when the bar has room. Ctrl+Shift+H raises or lowers the hand.
 
 ## 6. Screen sharing
 
