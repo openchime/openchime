@@ -1426,6 +1426,7 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
      * its fan-out below, the HTTP connection already answered and closed. */
     if (r->conn_id && ocd_nl_mcp_result(ep, conns, dbw, r)) return;
     if (r->conn_id && ocd_nl_oa_result(ep, conns, dbw, r)) return;
+    if (r->type == OCD_RES_SCIM) { ocd_nl_result_scim(ep, conns, dbw, r); return; }
     /* Somebody joined -- by invitation, a first sign-in, an account made on the
      * pages: everyone connected learns them now, not at their next LIST_USERS.
      * Before the answer, so the newcomer's own first connection, not signed in

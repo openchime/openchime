@@ -201,6 +201,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->owh_url); free(j->owh_events); free(j->owh_reason);
     free(j->fld_name);
     free(j->mcp_query); free(j->mcp_from); free(j->mcp_action); free(j->mcp_target); free(j->mcp_detail);
+    free(j->scim);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
     free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier);
     free(j->oa_refresh); free(j->via);
@@ -794,6 +795,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_RESET_CREDENTIAL) return ocd_dbw_process_reset_credential(w->db, j);
     if (j->type == OCD_JOB_RESET_REDEEM)  return ocd_dbw_process_reset_redeem(w, j);
     if (j->type == OCD_JOB_ENABLE_USER)   return ocd_dbw_process_enable_user(w, j);
+    if (j->type == OCD_JOB_SCIM)          return ocd_dbw_process_scim(w, j);
     if (j->type == OCD_JOB_REVOKE_SESSION) return ocd_dbw_process_revoke_session(w->db, j);
     if (j->type == OCD_JOB_SESSIONS_SEEN) return ocd_dbw_process_sessions_seen(w->db, j);
     if (j->type == OCD_JOB_SEND)          return ocd_dbw_process_send(w->db, j);

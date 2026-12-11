@@ -6186,6 +6186,134 @@ static int64_t mcp_scalar(sqlite3 *db, const char *sql) {
     return v;
 }
 
+/* SCIM provisioning over the wire (AUTH.md §8.14): off, /scim/ is not there;
+ * on, every request needs the token; an account is made, found, renamed,
+ * deactivated (its connection dropped and its sessions ended) and brought
+ * back; an address twice is 409, an owner 403, Groups 501; each change is
+ * audited, never with the token. */
+#define SCIM_TOKEN "scim-test-token-0123456789abcdefghijklmnop"
+
+static int scim_call(const char *verb, const char *path, const char *token, const char *body, char *out, size_t cap) {
+    client h;
+    if (http_seam_open(&h) != 0) return -1;
+    char req[4096], auth[160] = "";
+    if (token) snprintf(auth, sizeof auth, "Authorization: Bearer %s\r\n", token);
+    int rn = snprintf(req, sizeof req, "%s %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/scim+json\r\n%s"
+                                       "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                      verb, path, auth, body ? strlen(body) : 0, body ? body : "");
+    int st = -1;
+    out[0] = 0;
+    if (send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0) {
+        http_read_response(&h, out, cap);
+        if (strncmp(out, "HTTP/1.1 ", 9) == 0) st = atoi(out + 9);
+    }
+    client_close(&h);
+    return st;
+}
+
+static uint64_t scim_id_of(const char *resp) {
+    const char *p = strstr(resp, "\"id\":\"");
+    return p ? strtoull(p + 6, NULL, 10) : 0;
+}
+
+static void test_scim_off(void) {
+    char resp[2048];
+    CHECK(scim_call("GET", "/scim/v2/Users", SCIM_TOKEN, NULL, resp, sizeof resp) == 404);
+}
+
+static void test_scim_wire(void) {
+    setenv("OPENCHIME_SCIM_TOKEN", SCIM_TOKEN, 1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_scim.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) { unsetenv("OPENCHIME_SCIM_TOKEN"); return; }
+    uint64_t alice = ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    uint64_t bob = ocd_dbwriter_register_local(dbw2, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB);
+    CHECK(alice != 0 && bob != 0);
+    char resp[16384], path[96];
+
+    /* The token, and only it. */
+    CHECK(scim_call("GET", "/scim/v2/Users", NULL, NULL, resp, sizeof resp) == 401);
+    CHECK(strstr(resp, "WWW-Authenticate: Bearer") && strstr(resp, "urn:ietf:params:scim:api:messages:2.0:Error"));
+    CHECK(scim_call("GET", "/scim/v2/Users", "scim-test-token-0123456789abcdefghijklmnoX", NULL, resp, sizeof resp) == 401);
+    CHECK(scim_call("GET", "/scim/v2/ServiceProviderConfig", SCIM_TOKEN, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "application/scim+json") && strstr(resp, "\"patch\":{\"supported\":true}"));
+    CHECK(scim_call("GET", "/scim/v2/Groups", SCIM_TOKEN, NULL, resp, sizeof resp) == 501);
+
+    /* Made, bound to its address; the same address again is refused. */
+    const char *SAM = "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"userName\":\"Sam@Example.com\","
+                      "\"name\":{\"givenName\":\"Sam\",\"familyName\":\"Okafor\"},\"externalId\":\"ext-1\",\"active\":true}";
+    CHECK(scim_call("POST", "/scim/v2/Users", SCIM_TOKEN, SAM, resp, sizeof resp) == 201);
+    uint64_t sam = scim_id_of(resp);
+    CHECK(sam != 0 && strstr(resp, "\"userName\":\"sam@example.com\"") && strstr(resp, "\"displayName\":\"Sam Okafor\""));
+    CHECK(scim_call("POST", "/scim/v2/Users", SCIM_TOKEN, SAM, resp, sizeof resp) == 409);
+    CHECK(scim_call("POST", "/scim/v2/Users", SCIM_TOKEN, "{\"userName\":\"nobody\"}", resp, sizeof resp) == 400);
+
+    /* Found by its address, by the provider's id, and by its own. */
+    CHECK(scim_call("GET", "/scim/v2/Users?filter=userName%20eq%20%22SAM%40example.com%22", SCIM_TOKEN, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"totalResults\":1") && scim_id_of(resp) == sam);
+    CHECK(scim_call("GET", "/scim/v2/Users?filter=externalId%20eq%20%22ext-1%22", SCIM_TOKEN, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"totalResults\":1"));
+    CHECK(scim_call("GET", "/scim/v2/Users?filter=userName%20sw%20%22s%22", SCIM_TOKEN, NULL, resp, sizeof resp) == 400);
+    CHECK(scim_call("GET", "/scim/v2/Users?count=1&startIndex=2", SCIM_TOKEN, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"totalResults\":3") && strstr(resp, "\"itemsPerPage\":1") && strstr(resp, "\"startIndex\":2"));
+    snprintf(path, sizeof path, "/scim/v2/Users/%llu", (unsigned long long)sam);
+    CHECK(scim_call("GET", path, SCIM_TOKEN, NULL, resp, sizeof resp) == 200 && scim_id_of(resp) == sam);
+    CHECK(scim_call("GET", "/scim/v2/Users/999999", SCIM_TOKEN, NULL, resp, sizeof resp) == 404);
+
+    /* Renamed by PATCH. */
+    CHECK(scim_call("PATCH", path, SCIM_TOKEN, "{\"Operations\":[{\"op\":\"replace\",\"path\":\"displayName\",\"value\":\"Sam O.\"}]}",
+                    resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"displayName\":\"Sam O.\"") != NULL);
+
+    /* Deactivated: bob's live connection hears it and is dropped, his sessions go. */
+    client b;
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+    uint64_t ub = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0 && ub == bob);
+    snprintf(path, sizeof path, "/scim/v2/Users/%llu", (unsigned long long)bob);
+    CHECK(scim_call("PATCH", path, SCIM_TOKEN, "{\"Operations\":[{\"op\":\"Replace\",\"path\":\"active\",\"value\":\"False\"}]}",
+                    resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"active\":false") != NULL);
+    {
+        ocw_header hdr; ocw_rbuf p;
+        CHECK(read_type(&b, OCW_MSG_USER_UPDATED, &hdr, &p) == 0);
+        ocw_user_updated uu;
+        CHECK(ocw_decode_user_updated(&p, &uu) == OCW_OK && uu.user_id == bob && uu.disabled == 1);
+    }
+    client_close(&b);
+    /* Brought back, and deactivated again by DELETE, which erases nothing. */
+    CHECK(scim_call("PATCH", path, SCIM_TOKEN, "{\"Operations\":[{\"op\":\"replace\",\"value\":{\"active\":true}}]}",
+                    resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"active\":true") != NULL);
+    CHECK(scim_call("DELETE", path, SCIM_TOKEN, NULL, resp, sizeof resp) == 204);
+    CHECK(scim_call("GET", path, SCIM_TOKEN, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"active\":false"));
+
+    /* An owner is out of reach. */
+    snprintf(path, sizeof path, "/scim/v2/Users/%llu", (unsigned long long)alice);
+    CHECK(scim_call("DELETE", path, SCIM_TOKEN, NULL, resp, sizeof resp) == 403);
+    CHECK(scim_call("PATCH", path, SCIM_TOKEN, "{\"Operations\":[{\"op\":\"replace\",\"path\":\"active\",\"value\":false}]}",
+                    resp, sizeof resp) == 403);
+
+    /* What is on disk: bob's sessions ended; each change audited, no token in any row. */
+    {
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open_v2(tpath("itest_scim.db"), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+        char sql[300];
+        snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM sessions WHERE user_id=%llu;", (unsigned long long)bob);
+        CHECK(mcp_scalar(db, sql) == 0);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='scim.create';") == 1);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='scim.update';") == 1);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='scim.deactivate';") == 2);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='scim.activate';") == 1);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE COALESCE(detail,'') LIKE '%scim-test-token%';") == 0);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM users WHERE scim_external_id='ext-1' AND subject='scim:sam@example.com';") == 1);
+        sqlite3_close(db);
+    }
+    own_end(&own);
+    unsetenv("OPENCHIME_SCIM_TOKEN");
+}
+
 /* alice sends `text` to channel 1 over her socket; the message's id. */
 static uint64_t mcp_seed(client *a, const char *text, uint8_t tag) {
     uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
@@ -11264,6 +11392,8 @@ int run_netloop_tests(void) {
         test_agent_vertical();
         test_mcp_off();
         test_mcp_wire();
+        test_scim_off();
+        test_scim_wire();
         test_oauth_wire();
         test_address_proof_route();
         test_notify_prefs_vertical();

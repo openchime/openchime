@@ -2986,3 +2986,16 @@ delete or move), and the files in each; a file may be in several. *Written* by
 50 folders a person and 500 rows a folder. *Read* by `LIST_FILE_FOLDERS` and
 `LIST_FILES` by folder, which list and count only the files the person can read
 now. *Deleted* with the folder, the person or the attachment.
+
+## 3da. Migration 0114 — SCIM's id for an account (REQ-253)
+
+```sql
+ALTER TABLE users ADD COLUMN scim_external_id TEXT;
+```
+
+The identity provider's own id for an account it made or manages over SCIM
+([AUTH.md](./AUTH.md) §8.14), as it sent it in `externalId`; `NULL` for every
+other account. *Written* by SCIM's `POST`, `PUT` and `PATCH`; *read* by its
+answers and by a `GET /Users` filtered on `externalId`. The account itself
+needs no other column: it is a row like any, its `subject` `scim:<address>`
+and `email` the address, until its first verified sign-in adds its identity.

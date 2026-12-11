@@ -574,6 +574,14 @@ static ocd_dbres *oidc_admit(ocd_dbwriter *w, const ocd_job *j, ocd_dbres *r, co
      * filed under, and gets its row at this sign-in. */
     uint64_t uid = identity_user(db, issuer, person);
     if (!uid) uid = user_by_subject(db, subject);
+    /* An account an identity provider made for this verified address and
+     * nobody has signed in to (AUTH.md §8.14): this sign-in is its first, and
+     * binds this identity to it, as an invitation bound to the address would
+     * admit it. It joins now, as a new member does. */
+    if (!uid && claims->email_verified && claims->email[0] && (uid = ocd_dbw_scim_pending(db, claims->email)) != 0) {
+        ocd_dbw_joined_uid = uid;
+        ocd_dbw_audit_actor(db, OCD_AUDIT_SECURITY, "auth.scim_bound", uid, uid, NULL, 1, NULL);
+    }
     /* A new way in for someone already here: an identity not seen before,
      * whose provider verified an address a member's provider verified too, is
      * that member -- Google one day, an emailed code the next, one account.

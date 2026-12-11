@@ -1302,6 +1302,9 @@ extern const struct ocd_callrec_codecs *ocd_nl_callrec_codecs;
 extern int ocd_nl_callrec_held;
 void ocd_nl_landing_publish(void);
 int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+/* SCIM provisioning (scim.h, AUTH.md §8.14): a request under /scim/, and its answer. */
+int  ocd_nl_on_scim(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+void ocd_nl_result_scim(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 int ocd_nl_is_oauth_path(const ocd_http_req *req);
 int ocd_nl_on_oauth(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
 int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw);

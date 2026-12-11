@@ -490,6 +490,12 @@ Each behaviour is marked with where it applies:
 - Deactivating explains: signed out everywhere, messages stay, an admin can restore; a sole owner must hand over first. *(Desktop)* — `signin/closing_your_account`
 - "Deactivate your account?" explains the consequences, y/N. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
+### SCIM provisioning
+
+- With `OPENCHIME_SCIM_TOKEN` set, an identity provider makes, finds, renames, deactivates and brings back accounts over SCIM 2.0 at `/scim/v2/`, with that bearer token; unset, `/scim/` answers 404. *(Operator)* — not asserted: tests/test/netloop.c (the SCIM endpoint over loopback HTTPS) and tests/test/scim.c.
+- An account a provider makes is bound to its address and becomes the person whose provider first verifies that address at sign-in; an unverified address binds nothing. *(Server)* — not asserted: tests/test/dbwriter.c.
+- SCIM never changes an owner's or an admin's account, and never erases one: deactivating drops its connections and ends its sessions, and every change is audited without the token. *(Server)* — not asserted: tests/test/netloop.c.
+
 ### Account linking
 
 - A new sign-in whose provider verified the same email as exactly one active member becomes that member, and is audited. *(Server)* — `signin/account_linking`

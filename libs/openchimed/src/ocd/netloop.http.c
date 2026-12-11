@@ -162,9 +162,94 @@ void ocd_nl_sites_init(void) {
         for (size_t i = 0; i < sizeof OA_ROUTES / sizeof OA_ROUTES[0]; i++) g_tls_routes[nt++] = OA_ROUTES[i];
     }
     for (size_t i = 0; i < na && i < 8; i++) g_tls_routes[nt + i] = app[i];
+    /* SCIM provisioning (AUTH.md §8.14), when its token is set: every method,
+     * each answered by ocd_nl_on_scim. Unset, /scim/ is no route: 404. */
+    if (ocd_config_get()->scim_token) {
+        static const ocd_http_route SCIM_ROUTE =
+            { NULL, OCD_SCIM_PREFIX, 1, OCD_HTTP_LOOP, OCD_SCIM_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL };
+        g_tls_routes[nt++] = SCIM_ROUTE;
+    }
     ocd_nl_tls_site.routes = g_tls_routes; ocd_nl_tls_site.n = nt + (na < 8 ? na : 8); ocd_nl_tls_site.fallback = NULL;
     ocd_nl_health_site.routes = HEALTH_ROUTES; ocd_nl_health_site.n = sizeof HEALTH_ROUTES / sizeof HEALTH_ROUTES[0];
     ocd_nl_landing_publish();
+}
+
+/* ---- SCIM provisioning (scim.h, AUTH.md §8.14) ---------------------------- */
+
+static void scim_reply(conn *c, int status, const char *body, size_t len, const char *extra) {
+    char hdr[OCD_HTTP_HEAD_MAX];
+    size_t n = ocd_http_head_ex(hdr, sizeof hdr, status, len ? "application/scim+json" : NULL, len, extra ? extra : "");
+    if (!n) return;
+    ocd_nl_out_append(c, (const uint8_t *)hdr, n);
+    if (body && len) ocd_nl_out_append(c, (const uint8_t *)body, len);
+}
+
+static int scim_refuse(conn *c, int status, const char *type, const char *detail, const char *extra) {
+    ocd_scim_buf b = { 0 };
+    ocd_scim_error_json(&b, status, type, detail);
+    if (b.failed) scim_reply(c, 500, NULL, 0, NULL);
+    else scim_reply(c, status, b.p, b.len, extra);
+    ocd_scim_buf_free(&b);
+    return -1;
+}
+
+int ocd_nl_on_scim(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
+    const char *want = ocd_config_get()->scim_token;
+    if (!want) { ocd_nl_http_reply(c, 404, "text/plain", "not found\n", 10); return -1; }
+    /* Paced per source, as a webhook is. */
+    char key[OCD_RL_KEYMAX];
+    snprintf(key, sizeof key, "scim %s", c->source);
+    uint64_t now = ocd_nl_now_ms();
+    if (ocd_nl_webhook_rl && ocd_ratelimit_blocked(ocd_nl_webhook_rl, key, now))
+        return scim_refuse(c, 429, NULL, "too many requests", "Retry-After: 60\r\n");
+    if (ocd_nl_webhook_rl) ocd_ratelimit_record(ocd_nl_webhook_rl, key, now);
+    /* The bearer token, compared in constant time. */
+    static const char BEARER[] = "bearer ";
+    const char *a = req->authorization;
+    size_t al = req->authorization_len, wl = strlen(want);
+    int ok = a && al > sizeof BEARER - 1 && strncasecmp(a, BEARER, sizeof BEARER - 1) == 0;
+    if (ok) {
+        a += sizeof BEARER - 1; al -= sizeof BEARER - 1;
+        while (al && *a == ' ') { a++; al--; }
+        ok = al == wl && ocd_ct_eq(a, want, wl);
+    }
+    if (!ok) return scim_refuse(c, 401, NULL, "a valid bearer token is required", "WWW-Authenticate: Bearer\r\n");
+    ocd_scim_job *s = calloc(1, sizeof *s);
+    if (!s) { scim_reply(c, 500, NULL, 0, NULL); return -1; }
+    ocd_scim_route_of(req->method, req->method_len, req->path, req->path_len, &s->route);
+    int kind = s->route.kind;
+    if (kind == OCD_SCIM_NOT_FOUND) { free(s); return scim_refuse(c, 404, NULL, "not found", NULL); }
+    if (kind == OCD_SCIM_UNSUPPORTED) { free(s); return scim_refuse(c, 501, NULL, "not supported", NULL); }
+    if (kind == OCD_SCIM_CREATE || kind == OCD_SCIM_REPLACE || kind == OCD_SCIM_PATCH) {
+        char why[160];
+        if (ocd_scim_parse_user(req->body, req->body_len, kind == OCD_SCIM_PATCH, &s->user, why, sizeof why) != 0) {
+            free(s);
+            return scim_refuse(c, 400, "invalidValue", why, NULL);
+        }
+    }
+    ocd_job *j = ocd_job_new(OCD_JOB_SCIM, c->conn_id);
+    if (!j) { free(s); scim_reply(c, 500, NULL, 0, NULL); return -1; }
+    j->scim = s;
+    c->http_pending = 1;
+    ocd_dbwriter_submit(dbw, j);
+    return 0;
+}
+
+void ocd_nl_result_scim(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    conn *c = r->conn_id ? ocd_nl_find_by_id(conns, r->conn_id) : NULL;
+    if (c) {
+        scim_reply(c, r->scim_status ? r->scim_status : 500, (const char *)r->body, r->body_len, NULL);
+        ocd_nl_flush_out(c);
+        ocd_nl_conn_close(ep, conns, c->fd);
+    }
+    /* Deactivated or brought back: its connections and every roster hear it,
+     * as when an admin removes or restores a member. */
+    if (r->scim_fanout) {
+        ocd_dbres u = { 0 };
+        u.type = OCD_RES_USER_UPDATED;
+        u.user_id = r->user_id; u.role = r->role; u.disabled = r->disabled;
+        ocd_nl_result_user_updated(ep, conns, dbw, &u);
+    }
 }
 
 /* Dispatch one webhook post, routed here by the I/O thread (POST under
@@ -256,6 +341,8 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
     if (req.path_len >= sizeof MCP_PATH - 1 && memcmp(req.path, MCP_PATH, sizeof MCP_PATH - 1) == 0 &&
         (req.path_len == sizeof MCP_PATH - 1 || req.path[sizeof MCP_PATH - 1] == '?'))
         return ocd_nl_on_mcp(c, &req, dbw);
+    if (req.path_len >= sizeof OCD_SCIM_PREFIX - 1 && memcmp(req.path, OCD_SCIM_PREFIX, sizeof OCD_SCIM_PREFIX - 1) == 0)
+        return ocd_nl_on_scim(c, &req, dbw);
     if (ocd_config_get()->mcp.enabled && ocd_nl_is_oauth_path(&req)) return ocd_nl_on_oauth(c, &req, dbw);
     return ocd_nl_on_web_page(c, &req, dbw);
 }

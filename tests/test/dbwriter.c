@@ -1508,6 +1508,31 @@ static void test_oidc_join_rules(void) {
         CHECK(oidc_signin(w, &is, 74, "g|lee-again", "i4", LEE, &role, &err) == lee);
     }
 
+    /* An account SCIM made (AUTH.md §8.14) is the person whose provider first
+     * verifies its address: bound then, and joined, where no rule admits them;
+     * never on an unverified address. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_SCIM, 80);
+        j->scim = calloc(1, sizeof *j->scim);
+        j->scim->route.kind = OCD_SCIM_CREATE;
+        j->scim->user.has_user_name = 1;
+        snprintf(j->scim->user.user_name, sizeof j->scim->user.user_name, "sam@partner.example");
+        j->scim->user.has_display_name = 1;
+        snprintf(j->scim->user.display_name, sizeof j->scim->user.display_name, "Sam Okafor");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SCIM && r->scim_status == 201 && r->body && strstr((const char *)r->body, "\"userName\":\"sam@partner.example\""));
+        uint64_t made = 0;
+        if (r && r->body) { const char *idp = strstr((const char *)r->body, "\"id\":\""); if (idp) made = strtoull(idp + 6, NULL, 10); }
+        ocd_dbres_free(r);
+        CHECK(made != 0);
+        const char *SAM = "\"email\":\"Sam@Partner.example\",\"email_verified\":true,\"idp\":\"google\"";
+        const char *SAM_UNVERIFIED = "\"email\":\"sam@partner.example\",\"idp\":\"google\"";
+        CHECK(oidc_signin(w, &is, 81, "g|sam-mallory", "s1", SAM_UNVERIFIED, &role, &err) == 0 && err == OCW_ERR_AUTH_NOT_ALLOWED);
+        CHECK(oidc_signin(w, &is, 82, "g|sam", "s2", SAM, &role, &err) == made && role == OCW_ROLE_MEMBER);
+        CHECK(oidc_signin(w, &is, 83, "g|sam", "s3", SAM, &role, &err) == made);   /* and again, by its identity */
+    }
+
     /* A token whose subject is not "<issuer>|<subject>" names nobody. */
     CHECK(ocd_dbwriter_configure_join_rules(w, "tenant:google:acme.example", why, sizeof why) == 0);
     CHECK(oidc_signin(w, &is, 39, "nobar", "j9", PAT, &role, &err) == 0);
@@ -1521,7 +1546,7 @@ static void test_oidc_join_rules(void) {
         CHECK(raw_open(path, &raw) == SQLITE_OK);
         sqlite3_stmt *st = NULL;
         sqlite3_prepare_v2(raw,
-            "SELECT (SELECT COUNT(*) FROM user_identities WHERE subject NOT IN ('lee-again', 'kim-oid')),"
+            "SELECT (SELECT COUNT(*) FROM user_identities WHERE subject NOT IN ('lee-again', 'kim-oid', 'sam')),"
             " (SELECT COUNT(*) FROM user_identities WHERE issuer='g' AND subject='dana'"
             "   AND idp='' AND email='dana@acme.example' AND email_verified=1"
             "   AND last_login_ms >= first_seen_ms),"

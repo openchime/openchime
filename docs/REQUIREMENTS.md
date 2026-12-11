@@ -2553,11 +2553,16 @@ messages (author name, ARCH-74).*
   offered.
 
 - **REQ-253.** A tenant has been able to **provision and deprovision
-  accounts via SCIM**, brokered as one of the **OpenChime services** (ARCH-76): the
-  project-operated service carries provisioning metadata only — which accounts to
-  create, update or disable — never message content (REQ-041). A self-hosted
-  box that is not connected manages accounts locally
-  instead (REQ-024/033).
+  accounts via SCIM 2.0**, served by the workspace's own daemon at `/scim/v2/`
+  and authenticated with a **bearer token** the operator sets, so a self-hosted
+  box uses it with or without the OpenChime services. It provisions **users
+  only**, never groups: an account is made **bound to an address** and becomes
+  the person whose provider first verifies that address at sign-in, so SCIM
+  never handles a password; it is renamed, **deactivated** (as removing a member
+  is, its sessions ended and its history kept) and brought back, and never
+  erased. **Owners and admins are out of its reach.** Every change is audited,
+  never with the token ([AUTH.md](./details/AUTH.md) §8.14). A box with no token manages accounts
+  locally instead (REQ-024/033).
 
 - **REQ-276.** A tenant has been able to **capture its history for compliance** —
   every message, thread, file, channel and user, including **edits and deletions**

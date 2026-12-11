@@ -2343,6 +2343,13 @@ static const char MIGRATION_0113[] =
     ") WITHOUT ROWID;"
     "CREATE INDEX file_folder_items_attachment ON file_folder_items(attachment_id);";
 
+static const char MIGRATION_0114[] =
+    /* SCIM provisioning (AUTH.md §8.14): the identity provider's own id for an
+     * account it made or manages, as it sent it; NULL for every other account.
+     * The account itself is a row like any, its subject `scim:<address>` until
+     * its first sign-in binds an identity to it. */
+    "ALTER TABLE users ADD COLUMN scim_external_id TEXT;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2457,6 +2464,7 @@ const ocd_migration ocd_migrations[] = {
     { 111, MIGRATION_0111 },
     { 112, MIGRATION_0112 },
     { 113, MIGRATION_0113 },
+    { 114, MIGRATION_0114 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

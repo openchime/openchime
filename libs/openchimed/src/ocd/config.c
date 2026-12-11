@@ -454,6 +454,23 @@ int ocd_cfg_parse_summary(ocd_config *c, const ocd_cfg_row *r, const char *name,
     return 0;
 }
 
+/* OPENCHIME_SCIM_TOKEN: empty, the endpoint is off; else at least 32
+ * characters, printable and with no space, since it travels in a header. */
+static char g_scim_token[257];
+int ocd_cfg_parse_scim_token(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)r;
+    c->scim_token = NULL;
+    if (!v[0]) return 0;
+    size_t n = strlen(v);
+    if (n < 32) return fail(err, errcap, name, "(hidden)", "must be at least 32 characters");
+    if (n >= sizeof g_scim_token) return fail(err, errcap, name, "(hidden)", "must be at most 256 characters");
+    for (size_t i = 0; i < n; i++)
+        if (v[i] <= ' ' || v[i] > '~') return fail(err, errcap, name, "(hidden)", "must be printable, with no spaces");
+    memcpy(g_scim_token, v, n + 1);
+    c->scim_token = g_scim_token;
+    return 0;
+}
+
 /* --- the table walk ------------------------------------------------------------ */
 
 static int file_set(const char *name) {

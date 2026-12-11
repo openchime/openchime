@@ -207,6 +207,9 @@ typedef struct {
      * up to `burst`. */
     /* connections: people may connect their own AI clients (AUTH.md §8.13). */
     struct { int enabled; int per_minute; int burst; int connections; } mcp;
+    /* OPENCHIME_SCIM_TOKEN: the bearer token an identity provider provisions
+     * accounts with at /scim/v2/ (AUTH.md §8.14); NULL, the endpoint is off. */
+    const char *scim_token;
     int retention_days;                 /* OPENCHIME_RETENTION_DAYS: messages older are deleted (REQ-250); 0 keeps them */
     int legal_hold;                     /* OPENCHIME_LEGAL_HOLD: retention and reclaiming suspended, originals kept (REQ-252) */
     int file_recovery_days;             /* OPENCHIME_FILE_RECOVERY_DAYS: a deleted message's files kept to restore (REQ-052) */

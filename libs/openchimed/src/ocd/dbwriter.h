@@ -31,6 +31,7 @@
 /* At most this many URLs of a message are unfurled and stored (ARCH-105). */
 #define OCD_UNFURL_MAX_URLS 3
 #include "ocd/totp.h"       /* the sealed length of an outgoing webhook's secret */
+#include "ocd/scim.h"       /* SCIM provisioning's requests (AUTH.md §8.14) */
 
 #define OCD_IDEM_LEN 16
 
@@ -534,7 +535,13 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * fld_id with fld_name and fld_position; ITEM: fld_op (OCW_FOLDER_ITEM_*)
         * of attachment_id in fld_id; both write, answered OCD_RES_FILE_FOLDERS
         * with fld_push for all the person's connections, or OCD_RES_FOLDER_ERR. */
-       OCD_JOB_LIST_FILE_FOLDERS = 308, OCD_JOB_SET_FILE_FOLDER = 309, OCD_JOB_FILE_FOLDER_ITEM = 310 };
+       OCD_JOB_LIST_FILE_FOLDERS = 308, OCD_JOB_SET_FILE_FOLDER = 309, OCD_JOB_FILE_FOLDER_ITEM = 310,
+       /* SCIM provisioning (scim.h, AUTH.md §8.14): one request, its route and
+        * what its body says in `scim` (heap); answered OCD_RES_SCIM. */
+       OCD_JOB_SCIM = 311 };
+
+/* A SCIM request as the net loop parsed it. */
+typedef struct { ocd_scim_route route; ocd_scim_user user; } ocd_scim_job;
 
 /* Outgoing webhooks (docs/details/WEBHOOKS.md). A signing secret is 20 random
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
@@ -779,6 +786,9 @@ typedef struct ocd_job {
     int            mcp_family;
     uint8_t        mcp_outcome;
     char          *mcp_action, *mcp_target, *mcp_detail;
+
+    /* OCD_JOB_SCIM's request (heap). */
+    ocd_scim_job  *scim;
 
     /* A person's AI clients (OCD_JOB_OAUTH_*). Strings heap. `via` on a SEND
      * or SEND_REPLY: the client a post came through, stored on the message. */
@@ -1323,7 +1333,11 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
         * recap_all, else to conn_id); RECAP_QUEUED: `recap_queued` requests made. */
        OCD_RES_RECAP = 187, OCD_RES_RECAP_QUEUED = 188,
        /* A person's file folders (folders), and a refusal (err_code). */
-       OCD_RES_FILE_FOLDERS = 189, OCD_RES_FOLDER_ERR = 190 };
+       OCD_RES_FILE_FOLDERS = 189, OCD_RES_FOLDER_ERR = 190,
+       /* A SCIM answer: scim_status and the JSON in body; with scim_fanout, an
+        * account deactivated or brought back, as USER_UPDATED (user_id, role,
+        * disabled), for its connections and every roster. */
+       OCD_RES_SCIM = 191 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1872,6 +1886,8 @@ typedef struct ocd_dbres {
     const char     *central_why;
     uint16_t        invite_uses;    /* INVITE_OK: how many may redeem it; 0 = no limit */
     uint8_t         disabled;       /* USER_UPDATED: the target's disabled flag */
+    uint16_t        scim_status;    /* SCIM: the HTTP status */
+    uint8_t         scim_fanout;    /* SCIM: an account's active flag changed */
     ocd_user_row    *ulist;          /* USER_LIST: heap array */
     size_t          n_ulist;
     /* Set on any result whose job created an account: `ulist` then holds that

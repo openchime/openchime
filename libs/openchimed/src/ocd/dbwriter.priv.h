@@ -267,6 +267,8 @@ ocd_dbres *ocd_dbw_process_e2e_close(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_edit(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_edit_poll(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_enable_user(ocd_dbwriter *w, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_scim(ocd_dbwriter *w, const ocd_job *j);
+uint64_t   ocd_dbw_scim_pending(sqlite3 *db, const char *email);
 ocd_dbres *ocd_dbw_process_expire_mutes(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_export_lookup(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_export_store(sqlite3 *db, const ocd_job *j);
