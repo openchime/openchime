@@ -489,6 +489,34 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* Activity's From: a person's item for People, an agent's for Agents, the
+ * workspace's own notice for Anyone alone. */
+static void user_ev(oca_model *m, uint64_t uid, const char *name, uint8_t agent, uint8_t system) {
+    oca_ev *e = oca_ev_new(OCA_EV_USER);
+    if (!e) return;
+    e->user_id = uid; e->body = strdup(name); e->user_agent = agent; e->user_system = system;
+    oca_model_apply(m, e);
+    oca_ev_free(e);
+}
+
+static void test_activity_from(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    user_ev(&m, 2, "bob", 0, 0);
+    user_ev(&m, 3, "helper", 1, 0);
+    user_ev(&m, 4, "OpenChime", 0, 1);
+    oca_activity_view bob = { .kind = OCW_ACT_MENTION, .actor_id = 2 };
+    oca_activity_view helper = { .kind = OCW_ACT_MENTION, .actor_id = 3 };
+    oca_activity_view notice = { .kind = OCW_ACT_MENTION, .actor_id = 4 };
+    CHECK(oca_model_activity_from(&m, &bob, OCA_ACT_FROM_ANYONE) && oca_model_activity_from(&m, &helper, OCA_ACT_FROM_ANYONE) &&
+          oca_model_activity_from(&m, &notice, OCA_ACT_FROM_ANYONE));
+    CHECK(oca_model_activity_from(&m, &bob, OCA_ACT_FROM_PEOPLE) && !oca_model_activity_from(&m, &helper, OCA_ACT_FROM_PEOPLE) &&
+          !oca_model_activity_from(&m, &notice, OCA_ACT_FROM_PEOPLE));
+    CHECK(!oca_model_activity_from(&m, &bob, OCA_ACT_FROM_AGENTS) && oca_model_activity_from(&m, &helper, OCA_ACT_FROM_AGENTS) &&
+          !oca_model_activity_from(&m, &notice, OCA_ACT_FROM_AGENTS));
+    oca_model_free(&m);
+}
+
 /* A preferred device: none, as preferred, gone, or there but not in use. */
 static void test_audio_pref_check(void) {
     const uint32_t here[3] = { 11, 22, 33 };
@@ -9462,6 +9490,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_activity_from();
     test_audio_pref_check();
     test_last_reactable();
     test_snippet_offer();

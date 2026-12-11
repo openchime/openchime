@@ -1712,6 +1712,56 @@ static void test_ai_clients(void) {
     }
 }
 
+/* agent_activity_app:
+ * - Activity filters by who: Anyone, People or Agents, with any kind. (Desktop)
+ */
+static void test_agent_activity_app(void) {
+    static const char *on[] = { "OPENCHIME_MCP=on", NULL };
+    room r;
+    CHECK(room_open(&r, on) == 0);
+    if (!r.f.d) return;
+    /* An agent and bob each mention carol in #general; bob reacts to hers. */
+    uint64_t agent = 0;
+    char tok[128];
+    CHECK(agent_new(&r.alice, "helper", "first", "chat:write channels:read", &agent, tok, sizeof tok, NULL, NULL) == 0);
+    CHECK(ch_member(&r.alice, OCW_MSG_INVITE_TO_CHANNEL, 1, agent, NULL) == 0);
+    CHECK(mcp_tool(r.f.d, tok, "post", "{\"channel\":\"#general\",\"text\":\"@carol from the agent\"}") == 200 && !tool_failed());
+    uint64_t from_agent = newest_in(r.f.d, 1);
+    CHECK(chan_post(&r.bob, 1, "@carol from bob") == 0);
+    uint64_t from_bob = newest_in(r.f.d, 1);
+    CHECK(chan_post(&r.carol, 1, "carol says hi") == 0);
+    uint64_t hers = newest_in(r.f.d, 1);
+    {
+        uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_react rx = { 1, hers, ocw_slice_str("\xF0\x9F\x91\x8D"), OCW_REACT_ADD };
+        CHECK(ocw_encode_react(&w, r.bob.w.version, &rx) == OCW_OK && quiet(&r.bob, buf, w.len) == 0);
+    }
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char ia[64], ib[64];
+        snprintf(ia, sizeof ia, "activity.item.%llu.%d", (unsigned long long)from_agent, (int)OCW_ACT_MENTION);
+        snprintf(ib, sizeof ib, "activity.item.%llu.%d", (unsigned long long)from_bob, (int)OCW_ACT_MENTION);
+        CHECK(ui_click_id(c, "rail.activity") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0)); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        /* Anyone: both. People: bob's. Agents: the agent's. */
+        CHECK_SCREEN(c, ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0) && ui_tree_has(c, "activity.from.anyone", NULL, 0));
+        CHECK(ui_click_id(c, "activity.from.people") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0));
+        CHECK(ui_click_id(c, "activity.from.agents") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, ia, NULL, 0) && !ui_tree_has(c, ib, NULL, 0));
+        /* With a kind: Mentions from people, bob's alone. */
+        CHECK(ui_click_id(c, "activity.from.people") == 0 && ui_click_id(c, "activity.filter.mentions") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, ia, NULL, 0) && ui_tree_has(c, ib, NULL, 0));
+        CHECK(ui_check(c, "integrations", "activity_from", &UI_DEFAULT) == 0);
+        /* Reactions from agents: there are reactions, none an agent's. */
+        CHECK(ui_click_id(c, "activity.from.agents") == 0 && ui_click_id(c, "activity.filter.reactions") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Nothing here from agents."));
+    }
+    if (c) CHECK(ui_check(c, "integrations", "agent_activity_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* agents_app:
  * - Agents list with Tokens and Remove: "No agents yet. An agent acts through a token, in the channels it is added to." (Desktop)
  * - New agent asks the agent's name, the token's name (default "first") and its scopes. (Desktop)
@@ -2257,6 +2307,7 @@ int run_integrations_tests(void) {
     FLOW(oauth);
     FLOW(ai_clients);
     FLOW(agents_app);
+    FLOW(agent_activity_app);
     FLOW(webhooks_app);
     FLOW(ai_clients_app);
     FLOW(webhooks_out_limits);

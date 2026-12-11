@@ -39,6 +39,13 @@ uint64_t ocg_activity_listrow_hover(void);
 void     ocg_activity_listrow_hover_set(uint64_t id);
 void ocg_activity_act_filter_set(int filter);
 const ocg_rectf *ocg_activity_act_filters(void);       /* OCG_AF_COUNT of them */
+/* "From": who caused an item, OCA_ACT_FROM_* (Anyone, People, Agents), filtered
+ * here over what the server listed. A screen reader's press arrives as
+ * OCG_AT_ACTFILTER with OCG_ACTIVITY_FROM_TOKEN + the choice. */
+#define OCG_ACTIVITY_FROM_TOKEN 100
+void ocg_activity_act_from_set(int from);
+int  ocg_activity_act_from(void);
+const ocg_rectf *ocg_activity_act_from_r(void);        /* OCA_ACT_FROM_COUNT of them */
 void ocg_activity_act_selected_set(uint64_t id);
 const ocg_browse_rows *ocg_activity_browse_rows(void);  /* ocg_activity_n_browse_rows() of them */
 int ocg_activity_n_browse_rows(void);

@@ -2480,6 +2480,7 @@ Each behaviour is marked with where it applies:
 - Activity filters: involved (default), all unread, DMs, channels. *(All clients)* — `notifications/feed`
 - Entries are mentions, reactions, replies, unread, summaries and reminders, with who, when and text; up to 200. *(All clients)* — `notifications/feed`
 - Activity's tabs refetch only when they ask something different. *(Desktop)* — `notifications/activity_app`
+- Activity filters by who: Anyone, People or Agents, with any kind. *(Desktop)* — `integrations/agent_activity_app`
 - Clicking an entry jumps to the message, keeping Activity open; a summary notice opens the summary. *(Desktop)* — `notifications/activity_app`
 - Activity lists in the second column; clicking an item opens the conversation there. *(Desktop)* — `notifications/activity_app`
 - Filters: All, Mentions, Reactions, Threads, Unreads, DMs, Channels. *(Desktop)* — `notifications/activity_app`

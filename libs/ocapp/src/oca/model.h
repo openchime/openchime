@@ -1814,6 +1814,12 @@ const char *oca_model_user_name(const oca_model *m, uint64_t user_id);
 /* Whether `user_id` is the workspace's own sender, not a person: its messages
  * are the workspace's, and it is offered nowhere a person is. */
 int oca_model_is_workspace_sender(const oca_model *m, uint64_t user_id);
+
+/* Activity's "From" (REQ-139): who caused an item. People are members who are
+ * not agents (a webhook's post is its maker's); the workspace's own notices
+ * are nobody's, shown only to Anyone. */
+enum { OCA_ACT_FROM_ANYONE = 0, OCA_ACT_FROM_PEOPLE, OCA_ACT_FROM_AGENTS, OCA_ACT_FROM_COUNT };
+int oca_model_activity_from(const oca_model *m, const oca_activity_view *a, int from);
 /* `user_id`'s value for the workspace profile field `field_id`, as their last
  * PROFILE_INFO carried it; "" when they gave none or no card has been fetched. */
 const char *oca_model_profile_value(const oca_model *m, uint64_t user_id, uint64_t field_id);

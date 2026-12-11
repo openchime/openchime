@@ -801,6 +801,14 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             acc_push(items, &n, OCG_ACC_TAB, aid, AF_AID[i], ocg_activity_act_filters()[i],
                      OCG_ATOK(OCG_AT_ACTFILTER, i));
         }
+        static const char *FROM_AID[OCA_ACT_FROM_COUNT] = { "anyone", "people", "agents" };
+        for (int i = 0; i < OCA_ACT_FROM_COUNT && n < OCG_ACC_MAX; i++) {
+            char aid[OCG_ACC_AID_MAX], nm[48];
+            snprintf(aid, sizeof aid, "activity.from.%s", FROM_AID[i]);
+            snprintf(nm, sizeof nm, "From: %s%s", FROM_AID[i], ocg_activity_act_from() == i ? ", selected" : "");
+            acc_push(items, &n, OCG_ACC_TAB, aid, nm, ocg_activity_act_from_r()[i],
+                     OCG_ATOK(OCG_AT_ACTFILTER, OCG_ACTIVITY_FROM_TOKEN + i));
+        }
     }
     /* The hovered message's quick reactions, while the strip is up. A POPUP over
      * the row it belongs to -- covering it is what a hover strip does -- so it is

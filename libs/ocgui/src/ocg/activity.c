@@ -16,6 +16,10 @@ static int g_act_filter;
 
 static ocg_rectf g_act_filters[OCG_AF_COUNT];
 
+static int g_act_from;                            /* OCA_ACT_FROM_* */
+
+static ocg_rectf g_act_from_r[OCA_ACT_FROM_COUNT];
+
 static uint64_t g_act_selected;
 
 static ocg_browse_rows g_browse_rows[64];
@@ -74,6 +78,26 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
         g_act_filters[i] = b;
         fx = b.right + 3;
     }
+    /* From: who caused it, on a row of its own under the kinds. */
+    {
+        static const char *F[OCA_ACT_FROM_COUNT] = { "Anyone", "People", "Agents" };
+        fy += 26;
+        ocg_draw_text(rt, "From", ocg_draw_meta(), ocg_draw_rf(x0 + 12, fy, x0 + 56, fy + 22), OCG_COL_FAINT);
+        fx = x0 + 12 + ocg_draw_text_width("From", ocg_draw_meta()) + 8;
+        for (int i = 0; i < OCA_ACT_FROM_COUNT; i++) {
+            float fw = ocg_draw_text_width(F[i], ocg_draw_meta()) + 12;
+            ocg_rectf b = ocg_draw_rf(fx, fy, fx + fw, fy + 22);
+            int on = (g_act_from == i);
+            int hover = !on && ocg_draw_in_rect(b, ocg_draw_mouse_x(), ocg_draw_mouse_y());
+            if (on) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_ACCENT);
+            else if (hover) ocg_draw_fill_round(rt, b, OCG_R_CONTROL, OCG_COL_HOVER);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, F[i], ocg_draw_meta(), b, on ? OCG_COL_ON_ACCENT : hover ? OCG_COL_TEXT : OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            g_act_from_r[i] = b;
+            fx = b.right + 3;
+        }
+    }
 
     g_n_listrows = 0;
     float y = fy + OCG_UIS(30);
@@ -81,10 +105,12 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
         ocg_draw_text(rt, "Loading\u2026", ocg_draw_meta(), ocg_draw_rf(x0 + 16, y + 8, x1 - 12, y + 30), OCG_COL_FAINT);
         return;
     }
-    int shown = 0;
+    int shown = 0, of_kind = 0;
+    for (size_t i = 0; i < m->n_activity; i++)
+        if (act_passes(&m->activity[i])) of_kind++;
     for (size_t i = 0; i < m->n_activity && y < h - 40; i++) {
         const oca_activity_view *a = &m->activity[i];
-        if (!act_passes(a)) continue;
+        if (!act_passes(a) || !oca_model_activity_from(m, a, g_act_from)) continue;
         shown++;
         ocg_rectf row = ocg_draw_rf(x0 + 6, y, x1 - 6, y + OCG_UIS(74));
         uint64_t key = act_key(a);
@@ -210,7 +236,11 @@ void ocg_activity_draw_activity_list(ocg_gfx *rt, const oca_model *m, float h) {
         /* MEASURED, not a fixed 72 DIP: that was three lines at 100% and not two
          * at the largest text size on a scaled display, so the sentence lost its
          * last word inside a box every rect-based check called correct. */
-        const char *none = (g_act_filter == OCG_AF_UNREADS || g_act_filter == OCG_AF_DMS ||
+        /* The kind shows something and From hides it all: say so, not that
+         * nothing of the kind exists. */
+        const char *none = (of_kind && g_act_from == OCA_ACT_FROM_PEOPLE) ? "Nothing here from people."
+                         : (of_kind && g_act_from == OCA_ACT_FROM_AGENTS) ? "Nothing here from agents."
+                         : (g_act_filter == OCG_AF_UNREADS || g_act_filter == OCG_AF_DMS ||
                             g_act_filter == OCG_AF_CHANNELS)
                              ? "Nothing unread here. You are all caught up."
                          : m->n_activity ? "Nothing of that kind."
@@ -284,6 +314,9 @@ void ocg_activity_n_listrows_set(int n) { g_n_listrows = n; }
 uint64_t ocg_activity_listrow_hover(void) { return g_listrow_hover; }
 void     ocg_activity_listrow_hover_set(uint64_t id) { g_listrow_hover = id; }
 void ocg_activity_act_filter_set(int filter) { g_act_filter = filter; }
+void ocg_activity_act_from_set(int from) { if (from >= 0 && from < OCA_ACT_FROM_COUNT) g_act_from = from; }
+int  ocg_activity_act_from(void) { return g_act_from; }
+const ocg_rectf *ocg_activity_act_from_r(void) { return g_act_from_r; }
 const ocg_rectf *ocg_activity_act_filters(void) { return g_act_filters; }
 void ocg_activity_act_selected_set(uint64_t id) { g_act_selected = id; }
 const ocg_browse_rows *ocg_activity_browse_rows(void) { return g_browse_rows; }

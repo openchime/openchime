@@ -1366,6 +1366,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         return 1;
     }
     if (ocg_ui_view() == OCG_VIEW_ACTIVITY) {
+        /* From: a filter over what is listed, so nothing is asked again. */
+        for (int i = 0; i < OCA_ACT_FROM_COUNT; i++)
+            if (ocg_draw_in_rect(ocg_activity_act_from_r()[i], x, y)) { ocg_activity_act_from_set(i); ocg_ui_invalidate(); return 1; }
         for (int i = 0; i < OCG_AF_COUNT; i++)
             if (ocg_draw_in_rect(ocg_activity_act_filters()[i], x, y)) {
                 uint8_t was = ocg_activity_act_wire_filter();
@@ -3742,6 +3745,7 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
             }
             break;
         case OCG_AT_ACTFILTER: {
+            if (arg >= OCG_ACTIVITY_FROM_TOKEN) { ocg_activity_act_from_set((int)(arg - OCG_ACTIVITY_FROM_TOKEN)); break; }
             uint8_t was = ocg_activity_act_wire_filter();
             ocg_activity_act_filter_set((int)arg);
             if (ocg_activity_act_wire_filter() != was) oca_client_list_activity(ocg_ui_client(), ocg_activity_act_wire_filter());

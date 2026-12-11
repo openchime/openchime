@@ -857,6 +857,14 @@ int oca_model_is_workspace_sender(const oca_model *m, uint64_t user_id) {
     return m && user_id && user_id == m->ws_sender;
 }
 
+int oca_model_activity_from(const oca_model *m, const oca_activity_view *a, int from) {
+    if (!a) return 0;
+    if (from == OCA_ACT_FROM_ANYONE) return 1;
+    int agent = oca_model_user_is_agent(m, a->actor_id);
+    if (from == OCA_ACT_FROM_AGENTS) return agent;
+    return !agent && a->actor_id && !oca_model_is_workspace_sender(m, a->actor_id);
+}
+
 const char *oca_model_profile_value(const oca_model *m, uint64_t user_id, uint64_t field_id) {
     for (size_t i = 0; m && i < m->n_pfvals; i++)
         if (m->pfvals[i].user_id == user_id && m->pfvals[i].field_id == field_id) return m->pfvals[i].value;
