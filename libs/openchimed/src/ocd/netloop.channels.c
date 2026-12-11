@@ -371,6 +371,26 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         size_t len = dmconv_encode(&r->dmc_pending[k]);
         if (len) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, len);
     }
+
+    /* And, after the first list a connection asks for -- the one every
+     * sign-in and reconnect asks for -- the person's own read position in each
+     * conversation that has one (REQ-201, ARCH-45). A client keeps no history
+     * between runs (ARCH-88), so without it everything replayed counts as
+     * unread and the first visit has no "New" line. Not after a later list: by
+     * then the client may hold a position its ack has not yet carried here,
+     * and this would move it back. */
+    c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (c && !c->cursors_sent) {
+        c->cursors_sent = 1;
+        for (size_t k = 0; k < r->n_chlist; k++) {
+            if (!r->chlist[k].read_upto) continue;
+            ocw_read_cursor rc = { r->chlist[k].channel_id, c->user_id, r->chlist[k].read_upto };
+            ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+            if (ocw_encode_read_cursor(&w, OCW_PROTOCOL_VERSION, &rc) != OCW_OK) continue;
+            if (!ocd_nl_find_by_id(conns, r->conn_id)) break;
+            ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+        }
+    }
 }
 
 void ocd_nl_result_channel_description(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {

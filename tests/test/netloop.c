@@ -1945,6 +1945,70 @@ static void test_read_receipts(void) {
     client_close(&b);
 }
 
+/* Asks for the channel list, then reads up to and including `fence_type`,
+ * the reply to a request sent after it: the READ_CURSORs that came between, in
+ * `ch`/`mid` (up to 8), and their count; -1 when the list never came. */
+static int list_cursors(client *c, uint64_t of_user, uint64_t ch[8], uint64_t mid[8]) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_channels(&w, OCW_PROTOCOL_VERSION) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    ocw_header hdr; ocw_rbuf p;
+    if (read_type(c, OCW_MSG_CHANNEL_LIST, &hdr, &p) != 0) return -1;
+    /* The fence: a send, whose SEND_ACK the daemon writes after everything the
+     * list brought. */
+    ocw_send s = {0}; s.channel_id = 1; memset(s.idem, 0x5c, OCW_IDEM_SIZE);
+    static uint8_t tag;
+    s.idem[0] = ++tag;
+    s.body = ocw_slice_str("fence");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK);
+    CHECK(send_frame(c, buf, w.len) == 0);
+    int n = 0;
+    while (read_frame_raw(c, &hdr, &p) == 0) {
+        if (hdr.msg_type == OCW_MSG_SEND_ACK) return n;
+        if (hdr.msg_type != OCW_MSG_READ_CURSOR) continue;
+        ocw_read_cursor rc;
+        if (ocw_decode_read_cursor(&p, &rc) != OCW_OK || rc.user_id != of_user) continue;
+        if (n < 8) { ch[n] = rc.channel_id; mid[n] = rc.message_id; }
+        n++;
+    }
+    return -1;
+}
+
+/* A client keeps no history between runs (ARCH-88), so it learns where the
+ * person left off from the server at sign-in (ARCH-45, REQ-201): after the
+ * first channel list on a connection, its own read position in each
+ * conversation that has one; never again on that connection. */
+static void test_read_cursor_at_signin(void) {
+    client a, b, a2;
+    CHECK(seam_open(&a) == 0 && seam_open(&b) == 0);
+    CHECK(do_handshake(&a) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    rr_share(&b, OCW_RECEIPTS_ASK);
+    /* alice reads #general to m1; bob being told so is the sign it is kept. */
+    uint64_t m1 = rr_send(&b, 0x81, "read this");
+    rr_ack(&a, m1);
+    uint64_t seen = 0;
+    CHECK(await_cursor(&b, ua, &seen) && seen == m1);
+    (void)rr_send(&b, 0x82, "and then this");
+    /* She signs in again: the list, then her position in #general alone --
+     * no other conversation of hers has one. */
+    CHECK(seam_open(&a2) == 0 && do_handshake(&a2) == 0);
+    uint64_t ua2 = 0;
+    CHECK(do_auth(&a2, "alice", "pw-alice", &ua2) == 0 && ua2 == ua);
+    uint64_t ch[8] = {0}, mid[8] = {0};
+    int n = list_cursors(&a2, ua, ch, mid);
+    CHECK(n == 1 && ch[0] == 1 && mid[0] == m1);
+    /* A later list on the same connection brings none. */
+    n = list_cursors(&a2, ua, ch, mid);
+    CHECK(n == 0);
+    client_close(&a);
+    client_close(&b);
+    client_close(&a2);
+}
+
 static void test_presence_dnd(void) {
     client a, b;
     CHECK(seam_open(&a) == 0);
@@ -11997,6 +12061,7 @@ int run_netloop_tests(void) {
         test_fanout_limits();
         test_presence_dnd();
         test_read_receipts();
+        test_read_cursor_at_signin();
         test_adopted_address();
         test_voice_input_rate();
         test_upload_restarted();

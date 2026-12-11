@@ -325,6 +325,7 @@ typedef struct conn_s {
     int          widget_ws;      /* the web widget's WebSocket: its frames are the widget's JSON;
                                   * 2 once its session is known */
     int          groups_sent;    /* this session's groups have followed its user list (REQ-307) */
+    int          cursors_sent;   /* this session's read positions have followed its first channel list (REQ-201) */
     /* The indexes (below): where this connection sits in the live list, its
      * neighbours among its user's connections once authenticated, and the last
      * fan-out that reached it, so a member listed twice is written to once. */

@@ -470,6 +470,8 @@ static void test_badges_app(void) {
  * - Sending your own message clears the unread divider. (Desktop)
  * - "Unread from here" moves the read position and the New line: "Marked unread." (Desktop)
  * - The conversation on screen, scrolled to the end in the front window, is marked read; not while editing or previewing. (Desktop)
+ * - History replayed at start is marked read, so a relaunch does not show everything unread. (All clients)
+ * - The first visit to a conversation after a start shows "New" above what arrived while the app was closed. (Desktop)
  */
 static void test_divider_app(void) {
     room r;
@@ -484,7 +486,21 @@ static void test_divider_app(void) {
     ui_client *c = app_as(&r, "carol");
     CHECK(c != NULL);
     if (c) {
-        char id[48];
+        char id[48], nm[64];
+        /* Started with it read: shown read, though its history is replayed. */
+        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, !strcmp(nm, "side"));
+        /* Three more, and a new start of the app: unread, and its first visit
+         * has the New rule and the pill. */
+        CHECK(chan_post(&r.bob, S, "away 1") == 0 && chan_post(&r.bob, S, "away 2") == 0 && chan_post(&r.bob, S, "away 3") == 0);
+        CHECK(ui_client_restart(c, &UI_DEFAULT, r.f.now) == 0 && synced_soon(c, 40));
+        for (int k = 0; k < 40 && strcmp(conv_name(c, S, nm, sizeof nm), "side, unread"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, !strcmp(nm, "side, unread"));
+        CHECK(open_conv(c, S) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 60 && !ui_tree_has(c, "header.unread", NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK_SCREEN(c, ui_shows(c, "New") && ui_tree_has(c, "header.unread", NULL, 0));
+        CHECK(ui_check(c, "unread", "first_visit", &UI_DEFAULT) == 0);
+        seen0 = newest_in(r.f.d, S);
         /* Visited, read, left; 40 arrive while she is elsewhere. */
         CHECK(open_conv(c, S) == 0 && lands_soon(c, seen0, 40) && open_conv(c, 1) == 0);
         uint64_t first = 0;

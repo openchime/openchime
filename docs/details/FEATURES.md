@@ -2245,7 +2245,8 @@ Each behaviour is marked with where it applies:
 - A person's read position in a channel is saved. *(All clients)* — `unread/read_position`
 - A person's read position in a thread is saved. *(All clients)* — `unread/thread_read`
 - Opening a thread marks its replies read; the thread's read position only moves forward. *(All clients)* — `unread/thread_read`
-- History replayed at start is marked read, so a relaunch does not show everything unread. *(All clients)* — not asserted: Not so: the app is never told its read position at start, so a relaunch shows read conversations unread (openchime/openchime#460).
+- History replayed at start is marked read, so a relaunch does not show everything unread. *(All clients)* — `unread/divider_app`
+- The first visit to a conversation after a start shows "New" above what arrived while the app was closed. *(Desktop)* — `unread/divider_app`
 - A person can mark a thread's replies read up to a message, or all. *(All clients)* — `unread/thread_read`
 - Opening a conversation marks it read. *(All clients)* — `unread/read_position`, `unread/divider_app`
 - The conversation on screen, scrolled to the end in the front window, is marked read; not while editing or previewing. *(Desktop)* — `unread/divider_app`

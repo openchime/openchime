@@ -1553,6 +1553,11 @@ typedef struct {
     uint64_t last_visit;       /* last opened, or joined when never; 0 not a member */
     uint8_t  may_leave;        /* a direct member, not only through a group */
     uint8_t  call_policy;      /* OCW_CALLS_* */
+
+    /* This user's read position in it (REQ-201): the newest message they have
+     * acked, 0 when none -- sent after the list so a client that keeps nothing
+     * between runs (ARCH-88) starts from where the person left off (ARCH-45). */
+    uint64_t read_upto;
 } ocd_channel_row;
 
 /* One row in a NOTIFY_PREFS result (REQ-130): a channel and its level. */
