@@ -140,7 +140,6 @@ canvas{display:block;outline:none}
     // page's ?env=NAME=value (repeatable).
     preRun: [() => {
       ENV.OPENCHIME_MODE = mode;
-      if (q.has('stats')) ENV.OC_WEB_STATS = '1';
       for (const kv of envs) { const i = kv.indexOf('='); if (i > 0) ENV[kv.slice(0, i)] = kv.slice(i + 1); }
     }],
     canvas: document.getElementById('canvas'),
