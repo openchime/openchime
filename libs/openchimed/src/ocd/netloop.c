@@ -2128,6 +2128,22 @@ static int bound_port(int fd) {
  * at most every half second, by `*last_sweep` -- the relay's silent participants
  * and the call seats nobody came back to. Each keeps its own interval on the
  * loop's clock. */
+/* In development mode, while anyone is in a call, the relay's traffic so far,
+ * every OCD_RELAY_TRAFFIC_LOG_MS: what a benchmark reads the relay's load from
+ * (tools/manual/call_bench.sh). */
+#define OCD_RELAY_TRAFFIC_LOG_MS 5000
+static uint64_t g_relay_logged_ms;
+static void relay_traffic_log(uint64_t now) {
+    if (ocd_config_get()->mode != OCD_MODE_DEVELOPMENT || !ocd_relay_count(ocd_nl_relay)) return;
+    if (g_relay_logged_ms && now - g_relay_logged_ms < OCD_RELAY_TRAFFIC_LOG_MS) return;
+    g_relay_logged_ms = now;
+    ocd_relay_traffic tr;
+    ocd_relay_traffic_of(ocd_nl_relay, &tr);
+    fprintf(stderr, "openchimed: relay traffic at %llu ms: in %llu datagrams %llu bytes, out %llu datagrams %llu bytes, %zu in calls\n",
+            (unsigned long long)now, (unsigned long long)tr.in_datagrams, (unsigned long long)tr.in_bytes,
+            (unsigned long long)tr.out_datagrams, (unsigned long long)tr.out_bytes, ocd_relay_count(ocd_nl_relay));
+}
+
 void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_sweep) {
     maybe_run_maintenance(dbw);
     ocd_nl_maybe_fire_scheduled(dbw);
@@ -2152,6 +2168,7 @@ void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_
             *last_sweep = t;
             ocd_relay_sweep(ocd_nl_relay);
             ocd_nl_call_expire_detached(ep, conns);
+            relay_traffic_log(t);
         }
     }
 }

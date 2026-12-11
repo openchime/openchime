@@ -130,6 +130,15 @@ void ocd_relay_set_clock(ocd_relay *r, uint64_t (*now_ms)(void));
  * loop's thread. */
 uint64_t ocd_relay_received(const ocd_relay *r);
 
+/* What has crossed the relay's UDP socket since it opened: datagrams and their
+ * bytes taken in (every one, relayed or dropped), and sent out (each copy
+ * forwarded, the keepalive answers among them). What goes by the connection
+ * is not counted. The loop's thread. */
+typedef struct {
+    uint64_t in_datagrams, in_bytes, out_datagrams, out_bytes;
+} ocd_relay_traffic;
+void ocd_relay_traffic_of(const ocd_relay *r, ocd_relay_traffic *out);
+
 /* How many participants are registered; for tests. */
 size_t ocd_relay_count(const ocd_relay *r);
 

@@ -100,6 +100,15 @@ build/manual/%: tools/manual/%.c $(call oc_archives,host,$(DAEMON_LINK)) $(HOST_
 	$(CC) $(CSTD) $(WARN) -O2 -g $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,$(DAEMON_LINK)) \
 	    -Wl,--end-group $(HOST_LIBS) $(LINUX_SYS) -o $@
 
+# call_load plays call participants as the clients do (TESTING.md §5): the client
+# core and the media engine, not the daemon.
+CALL_LOAD_LINK := ocplat ocapp ocav occall ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
+                  ext_utf8proc ext_fvad ext_jsmn ext_miniaudio
+build/manual/call_load: tools/manual/call_load.c $(call oc_archives,host,$(CALL_LOAD_LINK)) $(HOST_LIBS)
+	@mkdir -p $(@D)
+	$(CC) $(CSTD) $(WARN) -O2 -g $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,$(CALL_LOAD_LINK)) \
+	    -Wl,--end-group $(HOST_LIBS) $(LINUX_PKG_LIBS) $(LINUX_SYS) -o $@
+
 # --- The generators' programs ---------------------------------------------------------------
 # tools/gen/<name>.c, run by hand when what it generates from changes, built as
 # build/tools/<name> by `make build/tools/<name>`. Each stands alone, over the

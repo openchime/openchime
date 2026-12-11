@@ -1060,3 +1060,38 @@ recording past `OPENCHIME_CALL_RECORDING_DAYS` is deleted by the storage pass.
   device's utterances sent as the call's and nothing said while muted; the engine's frames
   handed over, and none while muted or once taken away; the frames and the model.
 - `tests/nightly/calls.c` (`transcript_app`): the whole of it in the desktop client.
+
+## 9. Capacity
+
+The cap of ten (§1, REQ-305) was set before anything was measured. Every join and
+leave starts a new epoch whose keys every participant must hold (§5, ARCH-113), and
+the relay sends each sender's packets to everyone else, so the relay's work grows with
+`N × (N−1)`. `tools/manual/call_bench.sh` measures both ([TESTING.md](./TESTING.md)
+§5): it fills one call with `call_load` participants, one of them sharing the synthetic
+screen, every participant's microphone a steady tone so all of them talk all the time,
+the last one leaving and joining again every 15 s, and holds it for 60 s.
+
+Measured on a 12-core WSL2 host, the clients on the same host as the daemon, over
+loopback; the lean profile is the daemon in a systemd user scope of 256 MB, no swap and
+one CPU ([DEVELOPMENT.md](./DEVELOPMENT.md)). Rekey is from a join until every
+participant holds the new epoch's keys; loss and jitter are what the participants heard
+over the hold, the jitter as their jitter buffers' targets.
+
+| Profile | People | Daemon CPU | Peak RSS | Relay in | Relay out | Rekey p50 / p95 / max | Loss avg / max | Jitter target avg / max |
+|---|---|---|---|---|---|---|---|---|
+| this host | 10 | 9% | 85 MB | 678 pkt/s, 227 kB/s | 6,065 pkt/s, 1,986 kB/s | 62 / 83 / 87 ms | 0 / 0% | 40 / 40 ms |
+| this host | 20 | 58% | 86 MB | 1,199 pkt/s, 272 kB/s | 22,649 pkt/s, 4,973 kB/s | 126 / 945 / 1,130 ms | 0 / 0% | 56 / 120 ms |
+| this host | 32 | 58% | 87 MB | 1,780 pkt/s, 328 kB/s | 52,555 pkt/s, 9,211 kB/s | 524 / 2,116 / 2,227 ms | 0 / 0% | 209 / 240 ms |
+| lean | 10 | 8% | 85 MB | 678 pkt/s, 226 kB/s | 6,059 pkt/s, 1,984 kB/s | 58 / 91 / 102 ms | 0 / 0% | 40 / 40 ms |
+| lean | 20 | 40% | 86 MB | 1,203 pkt/s, 276 kB/s | 22,738 pkt/s, 5,060 kB/s | 116 / 552 / 571 ms | 0 / 0% | 42 / 80 ms |
+| lean | 32 | 73% | 87 MB | 1,945 pkt/s, 451 kB/s | 59,920 pkt/s, 13,465 kB/s | 501 / 2,151 / 2,840 ms | 0.4 / 2.3% | 108 / 240 ms |
+
+CPU is the share of one core over the hold. The memory is almost all the 32 sign-ins'
+Argon2id buffers ([TESTING.md](./TESTING.md) §5); a call itself adds little. What limits a call is the
+relay's CPU and the time a rekey takes, not memory: the relay's output grows as
+`N × (N−1)` (about 60,000 packets a second at 32), and a rekey's last key arrives within
+a tenth of a second at 10, within a second at 20 and within about three seconds at 32,
+in which the joiner is not heard. At 32 on one CPU the first loss appears. The figures
+are an upper bound on what the daemon can do -- the network costs nothing on loopback,
+and the clients' own load shares the host -- and a 1-CPU hosted machine, measured
+apart, is the figure to set the cap by.

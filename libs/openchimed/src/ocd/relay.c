@@ -60,6 +60,7 @@ struct ocd_relay {
     ocd_idmap       recorded;         /* call id -> the call is being recorded */
     size_t         n;
     uint64_t       received;         /* datagrams taken off the socket, relayed or not */
+    ocd_relay_traffic traffic;       /* UDP in and out, since it opened */
     participant    parts[RELAY_MAX_PARTS];
 };
 
@@ -305,6 +306,8 @@ static void forward(ocd_relay *r, participant *me, uint16_t seq, uint8_t stream,
         int got = sendmmsg(r->fd, mm + sent, k - sent, 0);
         if (got <= 0) break;   /* best-effort, as UDP is: loss is the clients' to hide */
         sent += (unsigned)got;
+        r->traffic.out_datagrams += (uint64_t)got;
+        r->traffic.out_bytes += (uint64_t)got * olen;
     }
 }
 
@@ -376,6 +379,8 @@ static int relay_one(ocd_relay *r) {
     ssize_t n = recvmsg(r->fd, &mh, 0);
     if (n < 0) return 0;
     r->received++;
+    r->traffic.in_datagrams++;
+    r->traffic.in_bytes += (uint64_t)n;
     socklen_t sl = mh.msg_namelen;
 
     if (!r->token_len || (size_t)n < r->token_len + 3) return 1;   /* token, seq, stream */
@@ -423,6 +428,12 @@ int ocd_relay_on_readable(ocd_relay *r, int max_packets) {
 }
 
 uint64_t ocd_relay_received(const ocd_relay *r) { return r ? r->received : 0; }
+
+void ocd_relay_traffic_of(const ocd_relay *r, ocd_relay_traffic *out) {
+    if (!out) return;
+    if (r) *out = r->traffic;
+    else memset(out, 0, sizeof *out);
+}
 
 void ocd_relay_sweep(ocd_relay *r) {
     if (!r || !r->n) return;

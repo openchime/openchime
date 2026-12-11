@@ -9546,6 +9546,65 @@ static int roster_camera(client *c, uint64_t user, uint32_t *epoch, int *away) {
     return -1;
 }
 
+/* The relay's traffic: every datagram it takes in, with its bytes, and every
+ * copy it sends out -- a keepalive's answer to its sender, a voice packet to
+ * each of the others -- counted as it crosses the socket. */
+static void test_relay_traffic(void) {
+    uint16_t audio_port = g_audio_port;
+    client a, b, c;
+    CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ua = 0, ub = 0, uc = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_call_part parts[32]; ocw_call_joined jd;
+    uint8_t atok[OCD_AUDIO_TOKEN_RAND], btok[OCD_AUDIO_TOKEN_RAND], ctok[OCD_AUDIO_TOKEN_RAND];
+    const uint64_t invited[2] = { ub, uc };
+    const uint64_t ch = start_call(&a, 0, 0xA1, invited, 2, &jd, parts);
+    CHECK(ch != 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(atok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(join_call(&b, ch, 0xB2, &jd, parts) == 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(btok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    CHECK(join_call(&c, ch, 0xC3, &jd, parts) == 0 && jd.token.len == OCD_AUDIO_TOKEN_RAND);
+    memcpy(ctok, jd.token.ptr, OCD_AUDIO_TOKEN_RAND);
+    struct sockaddr_in relay; memset(&relay, 0, sizeof relay);
+    relay.sin_family = AF_INET; relay.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    relay.sin_port = htons(audio_port);
+    int sa = mk_udp_client(), sb = mk_udp_client(), sc = mk_udp_client();
+    uint64_t sender; uint16_t seq; char body[64];
+    ocd_relay_traffic t0, t1;
+    ocd_netloop_seam_relay_traffic(g_d->t, &t0);
+    /* Three keepalives in, each answered to its sender alone. */
+    udp_send_audio(sb, &relay, btok, 0, NULL);
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) >= 0);
+    udp_send_audio(sc, &relay, ctok, 0, NULL);
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) >= 0);
+    udp_send_audio(sa, &relay, atok, 0, NULL);
+    CHECK(udp_recv_audio(sa, &sender, &seq, body, sizeof body) >= 0);
+    ocd_netloop_seam_relay_traffic(g_d->t, &t1);
+    CHECK(t1.in_datagrams - t0.in_datagrams == 3 && t1.in_bytes - t0.in_bytes == 3 * (OCD_AUDIO_TOKEN_RAND + 3));
+    CHECK(t1.out_datagrams - t0.out_datagrams == 3 && t1.out_bytes - t0.out_bytes == 3 * OCD_AUDIO_S2C_HDR);
+    /* A voice packet: in once, out to bob and to carol; a token nobody holds:
+     * in, and nowhere. */
+    udp_send_audio(sa, &relay, atok, 2, "voice");
+    CHECK(udp_recv_audio(sb, &sender, &seq, body, sizeof body) == 5);
+    CHECK(udp_recv_audio(sc, &sender, &seq, body, sizeof body) == 5);
+    uint8_t stranger[OCD_AUDIO_TOKEN_RAND];
+    memset(stranger, 0x5A, sizeof stranger);
+    udp_send_audio(sa, &relay, stranger, 3, "lost");
+    if (g_d && g_d->t) ocd_netloop_seam_relay(g_d->t);
+    ocd_relay_traffic t2;
+    ocd_netloop_seam_relay_traffic(g_d->t, &t2);
+    CHECK(t2.in_datagrams - t1.in_datagrams == 2 && t2.in_bytes - t1.in_bytes == (OCD_AUDIO_TOKEN_RAND + 3 + 5) + (OCD_AUDIO_TOKEN_RAND + 3 + 4));
+    CHECK(t2.out_datagrams - t1.out_datagrams == 2 && t2.out_bytes - t1.out_bytes == 2 * (OCD_AUDIO_S2C_HDR + 5));
+    close(sa); close(sb); close(sc);
+    client_close(&a);
+    client_close(&b);
+    client_close(&c);
+}
+
 /* Cameras' signalling and relaying (REQ-160): someone outside the call refused
  * both frames; a camera's packets relayed only while it is on; CALL_CAMERA
  * marking the roster for everyone in the same epoch; a subscription to nobody,
@@ -12351,6 +12410,7 @@ int run_netloop_tests(void) {
         test_call_share_relay();
         test_call_share_cap();
         test_call_camera();
+        test_relay_traffic();
         test_call_udp_vertical();
         test_call_rejoin_grace();
         ocd_netloop_set_call_grace_ms(300);   /* rejoin_grace sets its own */

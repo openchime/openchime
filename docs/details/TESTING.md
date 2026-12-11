@@ -1705,6 +1705,36 @@ The loop's own turn is the figure to compare.
 - The memory table reports **requested vs connected** and divides by the
   connections that actually established.
 
+### Calls (REQ-305)
+
+How full a call the daemon carries, and at what cost, is measured by
+`tools/manual/call_bench.sh` with the `tools/manual/call_load.c` client. The
+client plays each participant as a client does -- the client core with a
+headless media engine, signed in on the daemon's page, its microphone a steady
+tone, so it sends Opus at the normal frame rate, encrypted, through the relay --
+fills one call a join at a time, and times each join until every participant
+holds the keys of the epoch it began (ARCH-113). Optionally some share the
+synthetic screen and some send the synthetic camera, and during the hold the
+last participant leaves and joins again every so often, so rekeying goes on
+under load. The script starts a development daemon (calls up to 32,
+`OPENCHIME_DEV_CALL_MAX`), runs the client at each size, and reports the
+daemon's CPU and peak resident memory over the hold, the relay's datagrams and
+bytes per second in and out -- a development daemon logs the relay's traffic
+every 5 s while anyone is in a call -- and the client's rekey times, loss and
+jitter-buffer targets.
+
+```
+tools/manual/call_bench.sh                     # 10, 20 and 32 participants, this machine
+PROFILE=lean tools/manual/call_bench.sh        # the daemon under the lean profile's ceiling
+HOLD=120 SHARE=0 CAMERAS=4 CHURN=0 tools/manual/call_bench.sh 10 20
+```
+
+`PROFILE=lean` runs the daemon in a systemd user scope with 256 MB, no swap and
+one CPU, as [DEVELOPMENT.md](./DEVELOPMENT.md) describes; the clients run
+outside it. Everything is on loopback, so the network costs nothing and the
+figures are the daemon's and the relay's alone. The results are in
+[CALLS.md](./CALLS.md) §9.
+
 ### Speech models' memory
 
 Read-aloud and voice input each load a model on first use and release it after

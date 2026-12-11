@@ -18,6 +18,7 @@
 
 #include "ocd/config.h"     /* ocd_oidc_connect */
 #include "ocd/dbwriter.h"
+#include "ocd/relay.h"     /* ocd_relay_traffic */
 #include "ocn/tls.h"
 
 /* Serve the binary protocol on `port` (TCP, all interfaces), terminating TLS
@@ -314,6 +315,8 @@ void ocd_netloop_seam_tick(ocd_netloop_test *t);
 /* The call relay, pumped: every datagram waiting on its socket relayed, and
  * what that started run to the end. How many it took in. */
 size_t ocd_netloop_seam_relay(ocd_netloop_test *t);
+/* What has crossed the relay's UDP socket so far (relay.h); zeros with none. */
+void ocd_netloop_seam_relay_traffic(ocd_netloop_test *t, ocd_relay_traffic *out);
 /* The loop's workers stepped on the caller's thread at the clock as it reads
  * now -- read-aloud's renders, voice input's segments, the exports and the
  * recordings waiting -- and what they posted delivered, until none has anything

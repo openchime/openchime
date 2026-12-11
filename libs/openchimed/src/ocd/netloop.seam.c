@@ -605,6 +605,11 @@ void ocd_netloop_seam_tick(ocd_netloop_test *t) {
     seam_settle(t);
 }
 
+void ocd_netloop_seam_relay_traffic(ocd_netloop_test *t, ocd_relay_traffic *out) {
+    (void)t;
+    ocd_relay_traffic_of(ocd_nl_relay, out);
+}
+
 size_t ocd_netloop_seam_relay(ocd_netloop_test *t) {
     if (!t || !ocd_nl_relay) return 0;
     uint64_t before = ocd_relay_received(ocd_nl_relay);
