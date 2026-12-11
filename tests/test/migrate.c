@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 97);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text */
+    CHECK(ocd_schema_version(db) == 98);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -461,6 +461,29 @@ static void test_alt_text_0097(void) {
     sqlite3_close(db);
 }
 
+/* Profile fields' kinds and sections (0098), from 0097: the table is made
+ * again, its rows, ids and values kept, a section of "" for each; a date and a
+ * person may be stored, nothing else. */
+static void test_profile_kinds_0098(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 97, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0);"
+        "INSERT INTO profile_fields(id,label,kind,position,created_at_ms) VALUES(5,'Department','text',1,0),(6,'Home','link',2,0);"
+        "INSERT INTO profile_field_values(user_id,field_id,value) VALUES(1,5,'Sales'),(1,6,'https://x.example');",
+        NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 98, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 98);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM profile_fields WHERE section='' AND ((id=5 AND kind='text') OR (id=6 AND kind='link'));") == 2);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM profile_field_values v JOIN profile_fields f ON f.id=v.field_id;") == 2);
+    CHECK(sqlite3_exec(db, "INSERT INTO profile_fields(label,kind,position,created_at_ms,section) VALUES('Start','date',3,0,'Work'),"
+                           "('Manager','person',4,0,'Work');", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO profile_fields(label,kind,position,created_at_ms) VALUES('Odd','image',5,0);",
+                       NULL, NULL, NULL) != SQLITE_OK);
+    sqlite3_close(db);
+}
+
 static void test_outgoing_webhooks_0092(void) {
     sqlite3 *db = open_mem();
     char *err = NULL;
@@ -711,6 +734,7 @@ int run_migrate_tests(void) {
     test_timed_mute_0093();
     test_search_excluded_0094();
     test_alt_text_0097();
+    test_profile_kinds_0098();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

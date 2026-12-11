@@ -2919,6 +2919,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             f->kind = e->pfs[i].kind;
             f->position = e->pfs[i].position;
             snprintf(f->label, sizeof f->label, "%.*s", (int)OCW_PROFILE_FIELD_LABEL_MAX, e->pfs[i].text);
+            snprintf(f->section, sizeof f->section, "%s", e->pfs[i].section);
         }
         /* A value for a field that is gone goes with it. */
         size_t keep = 0;

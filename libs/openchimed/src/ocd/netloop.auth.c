@@ -1725,6 +1725,7 @@ void ocd_nl_result_auth_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
             pf[npf].kind     = r->pfd[i].kind;
             pf[npf].position = r->pfd[i].position;
             pf[npf].label    = ocw_slice_str(r->pfd[i].label);
+            pf[npf].section  = ocw_slice_str(r->pfd[i].section);
         }
         ocw_profile_fields fl = { npf, pf };
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);

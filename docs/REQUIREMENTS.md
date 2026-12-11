@@ -2339,8 +2339,12 @@ messages (author name, ARCH-74).*
 
   Beside these fixed fields, a workspace has had **profile fields of its own** —
   department, location, manager — defined by an owner or admin (at most 20, each
-  text or a link) and filled in by each person for themselves, shown on the
-  profile ([SCHEMA.md](./details/SCHEMA.md) §3bs).
+  text, a link, a date or a person) and filled in by each person for themselves, shown on the
+  profile ([SCHEMA.md](./details/SCHEMA.md) §3bs, §3ck). A field may sit under a
+  **section**, a heading the profile groups it under, such as Work. A date is a
+  real day, written YYYY-MM-DD and shown in the reader's own format; a person is
+  someone in the workspace, picked from a list and shown by name, opening their
+  profile, or as "Former member" once they are gone.
 
   **One screen owns it.** The fields are edited together on a single Edit
   profile card and committed by one button, rather than scattered across a

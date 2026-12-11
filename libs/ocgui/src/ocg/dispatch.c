@@ -695,6 +695,11 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
          * pumps the loop, and the model may change under it. */
         static char pf_lbl[OCW_MAX_PROFILE_FIELDS][OCW_PROFILE_FIELD_LABEL_MAX + 1];
         static char pf_had[OCW_MAX_PROFILE_FIELDS][OCW_PROFILE_FIELD_VALUE_MAX + 1];
+        enum { PPL_MAX = 256 };
+        static char ppl_opts[16384];
+        static uint64_t ppl_ids[PPL_MAX];
+        int n_ppl = 0;
+        int pf_person[OCW_MAX_PROFILE_FIELDS] = { 0 };
         uint64_t pf_ids[OCW_MAX_PROFILE_FIELDS];
         int nbuilt = nfields, npf = 0;
         if (pm2) for (uint8_t k = 0; k < pm2->n_pfields && nfields < OCG_FORM_MAX_FIELDS; k++) {
@@ -704,8 +709,31 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
             pf_ids[npf] = pf->id;
             f[nfields].kind  = OCG_FF_TEXT;
             f[nfields].label = pf_lbl[npf];
-            f[nfields].hint  = pf->kind == OCW_PROFILE_FIELD_LINK ? "A link, starting https://" : "";
+            f[nfields].hint  = pf->kind == OCW_PROFILE_FIELD_LINK ? "A link, starting https://"
+                             : pf->kind == OCW_PROFILE_FIELD_DATE ? "A date, as YYYY-MM-DD (such as 2026-06-01)" : "";
             snprintf(f[nfields].value, sizeof f[nfields].value, "%s", pf_had[npf]);
+            pf_person[npf] = pf->kind == OCW_PROFILE_FIELD_PERSON;
+            if (pf_person[npf]) {
+                /* A person: picked from the workspace's people, the row the
+                 * value names chosen (REQ-240). */
+                if (!n_ppl) {
+                    size_t o = (size_t)snprintf(ppl_opts, sizeof ppl_opts, "Nobody");
+                    for (size_t u = 0; u < pm2->n_users && n_ppl < PPL_MAX; u++) {
+                        const oca_member *mb = &pm2->users[u];
+                        if (mb->disabled || mb->agent || oca_model_is_workspace_sender(pm2, mb->user_id)) continue;
+                        int w = snprintf(ppl_opts + o, sizeof ppl_opts - o, "|%s", mb->full_name[0] ? mb->full_name : mb->name);
+                        if (w <= 0 || (size_t)w >= sizeof ppl_opts - o) break;
+                        o += (size_t)w;
+                        ppl_ids[n_ppl++] = mb->user_id;
+                    }
+                }
+                f[nfields].kind = OCG_FF_SELECT;
+                f[nfields].hint = ppl_opts;
+                int at = 0;
+                uint64_t had = strtoull(pf_had[npf], NULL, 10);
+                for (int u = 0; u < n_ppl; u++) if (had && ppl_ids[u] == had) at = u + 1;
+                snprintf(f[nfields].value, sizeof f[nfields].value, "%d", at);
+            }
             nfields++; npf++;
         }
         /* The photo sits beside the fields rather than behind a separate action:
@@ -743,9 +771,15 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         oca_client_set_profile(ocg_ui_client(), f[0].value, f[2].value, f[3].value, f[4].value, tz, voice);
         /* The workspace's fields are one value each on the wire: only those that
          * changed are sent, each answered by my whole profile. */
-        for (int k = 0; k < npf; k++)
+        for (int k = 0; k < npf; k++) {
+            if (pf_person[k]) {   /* the row picked, as the person's id ("" for Nobody) */
+                int at = atoi(f[nbuilt + k].value);
+                if (at > 0 && at <= n_ppl) snprintf(f[nbuilt + k].value, sizeof f[nbuilt + k].value, "%llu", (unsigned long long)ppl_ids[at - 1]);
+                else f[nbuilt + k].value[0] = '\0';
+            }
             if (strcmp(f[nbuilt + k].value, pf_had[k]))
                 oca_client_set_profile_field_value(ocg_ui_client(), pf_ids[k], f[nbuilt + k].value);
+        }
         /* The display name is its own op on the wire (SET_DISPLAY_NAME), so the
          * one screen makes two calls — and only when it CHANGED, because a
          * rename fans a PROFILE_UPDATED to every connection in the workspace and

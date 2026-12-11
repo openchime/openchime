@@ -54,7 +54,7 @@ static int seen(person *p, uint16_t type, uint8_t *fr, size_t cap, ocw_rbuf *las
 
 static int field_set(person *p, uint64_t id, uint8_t op, uint8_t kind, uint16_t pos, const char *label, char *why, size_t cap) {
     uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_profile_field f = { id, op, kind, pos, ocw_slice_str(label) };
+    ocw_set_profile_field f = { id, op, kind, pos, ocw_slice_str(label), ocw_slice_str("") };
     return ocw_encode_set_profile_field(&w, p->w.version, &f) == OCW_OK ? answer_why(p, buf, w.len, why, cap) : -1;
 }
 static int field_value(person *p, uint64_t id, const char *v) {
@@ -409,8 +409,8 @@ static int admin_tab(ui_client *c, const char *tab) {
 
 /* fields_app:
  * - Admins manage profile fields in Admin. (Desktop)
- * - Profile fields list in order with their kind, Text or Link, at most 20. (Desktop)
- * - New field asks Label and Kind. (Desktop)
+ * - Profile fields list in order with their kind and section, at most 20. (Desktop)
+ * - New field asks Label, Kind and Section. (Desktop)
  * - Fields can be renamed, moved up or down, and deleted. (Desktop)
  * - Delete asks "Delete profile field?"; it goes from every profile with its values. (Desktop)
  * - Empty: "No profile fields yet." (Desktop)
@@ -476,6 +476,105 @@ static void test_fields_app(void) {
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") == 1 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_field_values") == 0);
     }
     if (c) CHECK(ui_check(c, "people", "fields_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* profile_fields_app:
+ * - Profile fields can be text, a link, a date or a person, each optionally under a section. (Desktop)
+ * - Edit profile asks a date as YYYY-MM-DD and offers a person field the workspace's people. (Desktop)
+ * - A profile card groups fields under their sections, a date in the reader's format, a person by name, opening their profile. (Desktop)
+ */
+static int form_pick(ui_client *c, int field, const char *starts) {
+    char id[32], nm[160];
+    for (int k = 0; k < 64; k++) {
+        snprintf(id, sizeof id, "form.%d.%d", field, k);
+        if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
+        if (!strncmp(nm, starts, strlen(starts))) return ui_click_id(c, id) == 0 && ui_sync(c) == 0 ? 0 : -1;
+    }
+    return -1;
+}
+
+static void test_profile_fields_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[200], id[64];
+        CHECK(open_conv(c, 1) == 0 && admin_tab(c, "profile-fields") == 0);
+        /* A date and a person, both under Work. */
+        CHECK(ui_click_id(c, "admin.fields.new") == 0 && ui_sync(c) == 0 && field_type(c, "Start date") == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "form.1.2", nm, sizeof nm) && strstr(nm, "Date") && ui_shows(c, "Section"));
+        CHECK(ui_click_id(c, "form.1.2") == 0 && ui_click_id(c, "form.2") == 0 && ui_text(c, "Work") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "admin.fields.new") == 0 && ui_sync(c) == 0 && field_type(c, "Manager") == 0);
+        CHECK(ui_click_id(c, "form.1.3") == 0 && ui_click_id(c, "form.2") == 0 && ui_text(c, "Work") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields") != 2; k++) ui_sync(c);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM profile_fields WHERE section='Work' AND "
+                               "((label='Start date' AND kind='date') OR (label='Manager' AND kind='person'))") == 2);
+        CHECK_SCREEN(c, ui_shows(c, "Date \xC2\xB7 Work") && ui_shows(c, "Person \xC2\xB7 Work"));
+        CHECK(ui_check(c, "people", "fields_kinds_admin", &UI_DEFAULT) == 0);
+        uint64_t start = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM profile_fields WHERE label='Start date'");
+        uint64_t mgr = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM profile_fields WHERE label='Manager'");
+        /* Alice fills both in Edit profile: a date, and carol from the list. */
+        CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
+        CHECK(ui_key(c, "K", 1, 0) == 0 && ui_sync(c) == 0 && ui_text(c, "Edit profile") == 0 && ui_sync(c) == 0 &&
+              ui_click_id(c, "palette.0") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Start date") && ui_shows(c, "A date, as YYYY-MM-DD"));
+        int fd = -1, fp = -1;
+        /* The workspace's fields come last: scrolled to, in whichever way the wheel goes. */
+        for (int pass = 0; pass < 40 && (fd < 0 || fp < 0); pass++) {
+            for (int i = 0; i < 16; i++) {
+                snprintf(id, sizeof id, "form.%d", i);
+                if (!ui_tree_has(c, id, nm, sizeof nm)) continue;
+                if (!strncmp(nm, "Start date", 10)) fd = i;
+                if (!strncmp(nm, "Manager", 7)) fp = i;
+            }
+            if (fd < 0 || fp < 0) { ui_wheel(c, 560, 420, pass < 20 ? -3 : 3); ui_sync(c); }
+        }
+        CHECK(fd >= 0 && fp >= 0);
+        snprintf(id, sizeof id, "form.%d", fd);
+        CHECK(ui_click_id(c, id) == 0 && ui_text(c, "2026-06-01") == 0);
+        snprintf(id, sizeof id, "form.%d", fp);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && form_pick(c, fp, "carol") == 0);
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        char want[256];
+        snprintf(want, sizeof want, "SELECT COUNT(*) FROM profile_field_values WHERE field_id=%llu AND value='%llu'",
+                 (unsigned long long)mgr, (unsigned long long)r.carol.id);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, want) != 1; k++) ui_sync(c);
+        CHECK(ui_db_int(r.f.d, want) == 1);
+        snprintf(want, sizeof want, "SELECT COUNT(*) FROM profile_field_values WHERE field_id=%llu AND value='2026-06-01'",
+                 (unsigned long long)start);
+        CHECK(ui_db_int(r.f.d, want) == 1);
+        /* Her card: Work, the date in her own format, carol by name, opening carol's. */
+        if (!ui_tree_has(c, "members.row.1", NULL, 0)) CHECK(ui_click_id(c, "header.members") == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "members.row.%llu", (unsigned long long)r.alice.id);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "profile.section.Work", NULL, 0) && ui_shows(c, "Start date") && !ui_shows(c, "2026-06-01"));
+        snprintf(id, sizeof id, "profile.field.%llu", (unsigned long long)mgr);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Manager: carol"));
+        CHECK(ui_check(c, "people", "fields_kinds_card", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "profile.field.%llu", (unsigned long long)mgr);
+        CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0));             /* carol's card now: she has no manager */
+        /* carol removed: alice's card names her "Former member", no longer a link to follow. */
+        {
+            uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_remove_user rm = { r.carol.id };
+            CHECK(ocw_encode_remove_user(&w, r.alice.w.version, &rm) == OCW_OK && answer(&r.alice, buf, w.len) == 0 && ui_sync(c) == 0);
+        }
+        snprintf(id, sizeof id, "members.row.%llu", (unsigned long long)r.alice.id);
+        /* Back to the members list, whichever way the panel stands now. */
+        for (int k = 0; k < 4 && !ui_tree_has(c, id, NULL, 0); k++) {
+            if (k == 0) { ui_key(c, "Escape", 0, 0); ui_sync(c); }    /* carol's card closed */
+            else { ui_click_id(c, "header.members"); ui_sync(c); }
+        }
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Former member"));
+    }
+    if (c) CHECK(ui_check(c, "people", "profile_fields_app_end", &UI_DEFAULT) == 0);
     room_close(&r);
 }
 
@@ -822,6 +921,7 @@ int run_people_tests(void) {
     FLOW(groups);
     FLOW(profiles);
     FLOW(fields_app);
+    FLOW(profile_fields_app);
     FLOW(groups_app);
     FLOW(profile_app);
     FLOW(directory_app);

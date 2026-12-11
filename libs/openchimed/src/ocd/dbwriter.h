@@ -903,6 +903,7 @@ typedef struct ocd_job {
     /* Self-service profile (REQ-020). SET_DISPLAY_NAME uses pf_name;
      * The password page uses pf_new_pw. */
     char          *pf_name;        /* heap */
+    char          *pf_section;     /* SET_PROFILE_FIELD: the field's section, heap; NULL none */
     char          *pf_new_pw;      /* heap */
 
     /* UNFURL_STORE (REQ-222): the fetched preview for one URL of message_id.
@@ -2076,7 +2077,8 @@ typedef struct ocd_dbres {
      * OCD_RES_PROFILE_INFO: the person's values. Heap, at most
      * OCW_MAX_PROFILE_FIELDS each. */
     struct ocd_pfd_row { uint64_t id; uint8_t kind; uint16_t position;
-                        char label[OCW_PROFILE_FIELD_LABEL_MAX + 1]; } *pfd;
+                        char label[OCW_PROFILE_FIELD_LABEL_MAX + 1];
+                        char section[OCW_PROFILE_FIELD_SECTION_MAX + 1]; } *pfd;
     size_t                  n_pfd;
     struct ocd_pfv_row { uint64_t field_id; char value[OCW_PROFILE_FIELD_VALUE_MAX + 1]; } *pfv;
     size_t                  n_pfv;

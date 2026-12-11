@@ -1107,8 +1107,13 @@ static void draw_pfields_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) 
     for (uint8_t k = 0; k < m->n_pfields && y + rowh <= body.bottom; k++) {
         const oca_pfield *f = &m->pfields[k];
         ocg_draw_text(rt, f->label, ocg_draw_ui(), ocg_draw_rf(body.left + 20, y + 2, body.right - 380, y + 22), OCG_COL_TEXT);
-        ocg_draw_text(rt, f->kind == OCW_PROFILE_FIELD_LINK ? "Link" : "Text", ocg_draw_meta(),
-                  ocg_draw_rf(body.left + 20, y + 20, body.right - 380, y + 40), OCG_COL_FAINT);
+        {   /* Its kind, and the section it is shown under. */
+            static const char *const KIND[] = { "Text", "Link", "Date", "Person" };
+            char kl[96];
+            snprintf(kl, sizeof kl, "%s%s%s", KIND[f->kind <= OCW_PROFILE_FIELD_PERSON ? f->kind : 0],
+                     f->section[0] ? " \u00B7 " : "", f->section);
+            ocg_draw_text(rt, kl, ocg_draw_meta(), ocg_draw_rf(body.left + 20, y + 20, body.right - 380, y + 40), OCG_COL_FAINT);
+        }
         float bx = body.right - 20;
         ocg_rectf del = ocg_draw_rf(bx - 80, y + 8, bx, y + 34);           bx = del.left - 8;
         ocg_rectf dn  = ocg_draw_rf(bx - 60, y + 8, bx, y + 34);           bx = dn.left - 8;
@@ -1136,8 +1141,8 @@ static void pf_move(const oca_model *m, uint64_t id, int dir) {
          * order the list shows is the order that is stored. */
         if (pa == pb) pb = (uint16_t)(dir < 0 ? pa - 1 : pa + 1);
         if (pb == 0) { pb = 1; pa = 2; }
-        oca_client_set_profile_field(ocg_ui_client(), a->id, OCW_PROFILE_FIELD_SET, a->kind, pb, a->label);
-        oca_client_set_profile_field(ocg_ui_client(), b->id, OCW_PROFILE_FIELD_SET, b->kind, pa, b->label);
+        oca_client_set_profile_field(ocg_ui_client(), a->id, OCW_PROFILE_FIELD_SET, a->kind, pb, a->label, a->section);
+        oca_client_set_profile_field(ocg_ui_client(), b->id, OCW_PROFILE_FIELD_SET, b->kind, pa, b->label, b->section);
         return;
     }
 }
@@ -1145,14 +1150,16 @@ static void pf_move(const oca_model *m, uint64_t id, int dir) {
 int ocg_admin_pfields_click(ocg_window *hwnd, const oca_model *m, int x, int y) {
     if (!ocg_ui_client()) return 0;
     if (ocg_draw_in_rect(g_pf_new_btn, x, y)) {
-        ocg_text_field f[2] = {
+        ocg_text_field f[3] = {
             { OCG_FF_TEXT,   "Label", "What the field is called, such as Department or Location.", "" },
-            { OCG_FF_CHOICE, "Kind",  "Text|Link", "0" },
+            { OCG_FF_CHOICE, "Kind",  "Text|Link|Date|Person", "0" },
+            { OCG_FF_TEXT,   "Section", "Optional: a heading the card shows it under, such as Work.", "" },
         };
-        if (ocg_modal_form_dialog(hwnd, "New profile field", f, 2) && f[0].value[0])
-            oca_client_set_profile_field(ocg_ui_client(), 0, OCW_PROFILE_FIELD_SET,
-                                        atoi(f[1].value) == 1 ? OCW_PROFILE_FIELD_LINK : OCW_PROFILE_FIELD_TEXT,
-                                        0, f[0].value);
+        if (ocg_modal_form_dialog(hwnd, "New profile field", f, 3) && f[0].value[0]) {
+            int k = atoi(f[1].value);
+            if (k < 0 || k > (int)OCW_PROFILE_FIELD_PERSON) k = 0;
+            oca_client_set_profile_field(ocg_ui_client(), 0, OCW_PROFILE_FIELD_SET, k, 0, f[0].value, f[2].value);
+        }
         return 1;
     }
     for (int i = 0; i < g_n_pfacts; i++) {
@@ -1163,11 +1170,13 @@ int ocg_admin_pfields_click(ocg_window *hwnd, const oca_model *m, int x, int y) 
         if (!pf) return 1;
         switch (g_pfacts[i].act) {
         case PFA_RENAME: {
-            ocg_text_field f[1] = { { OCG_FF_TEXT, "Label", "", "" } };
+            ocg_text_field f[2] = { { OCG_FF_TEXT, "Label", "", "" },
+                                    { OCG_FF_TEXT, "Section", "A heading the card shows it under; empty for none.", "" } };
             snprintf(f[0].value, sizeof f[0].value, "%s", pf->label);
+            snprintf(f[1].value, sizeof f[1].value, "%s", pf->section);
             uint8_t kind = pf->kind;
-            if (ocg_modal_form_dialog(hwnd, "Rename profile field", f, 1) && f[0].value[0])
-                oca_client_set_profile_field(ocg_ui_client(), id, OCW_PROFILE_FIELD_SET, kind, 0, f[0].value);
+            if (ocg_modal_form_dialog(hwnd, "Rename profile field", f, 2) && f[0].value[0])
+                oca_client_set_profile_field(ocg_ui_client(), id, OCW_PROFILE_FIELD_SET, kind, 0, f[0].value, f[1].value);
             break;
         }
         case PFA_UP:   pf_move(m, id, -1); break;

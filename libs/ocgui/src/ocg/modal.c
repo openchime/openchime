@@ -606,6 +606,14 @@ void ocg_modal_draw_form(ocg_gfx *rt, ocg_rectf body) {
             ocg_draw_stroke_round(rt, box, OCG_R_CONTROL,
                          i == g_form_err_field ? OCG_COL_DANGER : focused ? OCG_COL_ACCENT : OCG_COL_BORDER, 1.5f);
             g_form_erect[i] = box;
+            {   /* The box, as a control (REQ-290): a text field reached by name,
+                 * pressed into as a click is. A password's value is not said. */
+                char aid[32], nm[200];
+                snprintf(aid, sizeof aid, "form.%d", i);
+                if (f->kind == OCG_FF_PASSWORD || !ocg_field_form_edit()[i]) snprintf(nm, sizeof nm, "%s", f->label);
+                else snprintf(nm, sizeof nm, "%s: %s", f->label, ocg_field_form_edit()[i]->buf);
+                ocg_draw_control(aid, nm, box);
+            }
             if (ocg_field_form_edit()[i])
                 ocg_field_draw(rt, ocg_field_form_edit()[i], ocg_draw_rf(box.left + FORM_TEXT_X, box.top + FORM_BOX_PAD_Y,
                                                   box.right - FORM_TEXT_X, box.bottom - FORM_BOX_PAD_Y), OCG_COL_TEXT);

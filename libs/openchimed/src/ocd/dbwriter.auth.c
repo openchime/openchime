@@ -1828,16 +1828,19 @@ void ocd_dbw_load_profile_fields(sqlite3 *db, ocd_dbres *r) {
     r->pfd = calloc(OCW_MAX_PROFILE_FIELDS, sizeof *r->pfd);
     if (!r->pfd) return;
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT id, kind='link', position, label FROM profile_fields "
+    if (sqlite3_prepare_v2(db, "SELECT id, CASE kind WHEN 'link' THEN 1 WHEN 'date' THEN 2 WHEN 'person' THEN 3 ELSE 0 END, "
+                               "position, label, section FROM profile_fields "
                                "ORDER BY position, id LIMIT ?1;", -1, &st, NULL) != SQLITE_OK) return;
     sqlite3_bind_int(st, 1, (int)OCW_MAX_PROFILE_FIELDS);
     while (r->n_pfd < OCW_MAX_PROFILE_FIELDS && sqlite3_step(st) == SQLITE_ROW) {
         struct ocd_pfd_row *f = &r->pfd[r->n_pfd++];
         f->id       = (uint64_t)sqlite3_column_int64(st, 0);
-        f->kind     = sqlite3_column_int(st, 1) ? OCW_PROFILE_FIELD_LINK : OCW_PROFILE_FIELD_TEXT;
+        f->kind     = (uint8_t)sqlite3_column_int(st, 1);
         f->position = (uint16_t)sqlite3_column_int(st, 2);
         const unsigned char *l = sqlite3_column_text(st, 3);
         snprintf(f->label, sizeof f->label, "%s", l ? (const char *)l : "");
+        const unsigned char *sc = sqlite3_column_text(st, 4);
+        snprintf(f->section, sizeof f->section, "%s", sc ? (const char *)sc : "");
     }
     sqlite3_finalize(st);
 }

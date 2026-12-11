@@ -1741,6 +1741,7 @@ static void test_clock_advance_frames(void) {
         CHECK(ocw_decode_add_to_dm(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 77 && out.history == OCW_DM_HISTORY_FROM_NOW && out.count == 2 && out.user_ids[1] == 6);
     }
+    CHECK(OCW_PROTOCOL_VERSION >= 61);   /* profile fields' sections since 61 */
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3729,22 +3730,23 @@ static void test_block_frames(void) {
 /* A workspace's own profile fields, and the values PROFILE_INFO carries. */
 static void test_profile_field_frames(void) {
     {
-        ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage") };
+        ocw_set_profile_field in = { 9, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_LINK, 3, ocw_slice_str("Homepage"), ocw_slice_str("Work") };
         ROUNDTRIP(ocw_encode_set_profile_field(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SET_PROFILE_FIELD, h, p);
         ocw_set_profile_field out;
         CHECK(ocw_decode_set_profile_field(&p, &out) == OCW_OK);
         CHECK(out.field_id == 9 && out.op == OCW_PROFILE_FIELD_SET && out.kind == OCW_PROFILE_FIELD_LINK &&
-              out.position == 3 && slice_eq_str(out.label, "Homepage"));
+              out.position == 3 && slice_eq_str(out.label, "Homepage") && slice_eq_str(out.section, "Work"));
     }
     {
-        ocw_profile_field fs[2] = { { 1, OCW_PROFILE_FIELD_TEXT, 1, ocw_slice_str("Department") },
-                                   { 2, OCW_PROFILE_FIELD_LINK, 2, ocw_slice_str("Homepage") } };
+        ocw_profile_field fs[2] = { { 1, OCW_PROFILE_FIELD_DATE, 1, ocw_slice_str("Start date"), ocw_slice_str("Work") },
+                                   { 2, OCW_PROFILE_FIELD_PERSON, 2, ocw_slice_str("Manager"), ocw_slice_str("") } };
         ocw_profile_fields in = { 2, fs };
         ROUNDTRIP(ocw_encode_profile_fields(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PROFILE_FIELDS, h, p);
         ocw_profile_field out[OCW_MAX_PROFILE_FIELDS]; uint8_t n = 0;
         CHECK(ocw_decode_profile_fields(&p, out, &n) == OCW_OK);
-        CHECK(n == 2 && out[0].field_id == 1 && slice_eq_str(out[0].label, "Department"));
-        CHECK(out[1].kind == OCW_PROFILE_FIELD_LINK && out[1].position == 2);
+        CHECK(n == 2 && out[0].field_id == 1 && slice_eq_str(out[0].label, "Start date") && slice_eq_str(out[0].section, "Work"));
+        CHECK(out[0].kind == OCW_PROFILE_FIELD_DATE && out[1].kind == OCW_PROFILE_FIELD_PERSON && out[1].position == 2 &&
+              out[1].section.len == 0);
     }
     {
         /* More than twenty is refused both ways. */

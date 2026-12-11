@@ -2696,3 +2696,27 @@ UTF-8, `''` for none, and `''` for every file that is not an image. *Written*
 by `UPLOAD_BEGIN` and changed by `SET_ALT_TEXT`, its uploader's alone
 ([PROTOCOL.md](./PROTOCOL.md) §5.14g). *Read* with a message's attachments, so
 it rides every attachment entry for an image. Every row before this reads `''`.
+
+## 3ck. Migration 0098 — profile fields' dates, people and sections (REQ-240)
+
+```sql
+CREATE TABLE profile_fields (
+  id            INTEGER PRIMARY KEY,
+  label         TEXT NOT NULL,
+  kind          TEXT NOT NULL CHECK (kind IN ('text','link','date','person')),
+  position      INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  section       TEXT NOT NULL DEFAULT '');
+```
+
+`profile_fields` (§3bs) is made again with two more kinds and a section, its
+rows and ids kept, so `profile_field_values` still points at them; a CHECK
+cannot be widened in place. `section` is the heading the profile groups the
+field under, 0–32 bytes, `''` for none. *Written* by `SET_PROFILE_FIELD`
+([PROTOCOL.md](./PROTOCOL.md)), which also sets the section on a rename. A
+`date` value is a real day as `YYYY-MM-DD`; a `person` value is the decimal id
+of someone in the workspace who is not removed, a visitor or the workspace
+itself; both checked when the value is set, anything else refused with
+`INVALID_PROFILE_FIELD`. A person removed later keeps the value; the profile
+shows "Former member". *Read* as in §3bs, `PROFILE_FIELDS` carrying the
+section. Every row before this reads `''`.

@@ -221,8 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 60** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 61** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 61 appended `section` (str) to `SET_PROFILE_FIELD` and to each field in
+> `PROFILE_FIELDS`, after `label`, and added the `date` and `person` kinds
+> (REQ-240). Version
 > 60 added an image's description: `alt` ends each attachment entry for an image
 > and ends `UPLOAD_BEGIN`, and `SET_ALT_TEXT` and `ALT_TEXT` change it (REQ-395,
 > §5.14g). Version
@@ -2659,28 +2662,31 @@ three after it (protocol 41) are as on `USER_LIST`.
 **`SET_PROFILE_FIELD` (C → S), `0x0137`** — An owner or admin adds, renames or
 deletes one of the workspace's profile fields (department, location, manager).
 
-    field_id (u64), op (u8: 0 set, 1 delete), kind (u8: 0 text, 1 link), position (u16), label (str)
+    field_id (u64), op (u8: 0 set, 1 delete), kind (u8: 0 text, 1 link, 2 date, 3 person), position (u16), label (str), section (str)
 
 `field_id` 0 with op 0 adds a field; otherwise op 0 renames it, and moves it when
 `position` is not 0. Its kind stays what it was made, because the values already
 given were checked against it. Op 1 deletes it with every value anyone gave it.
 `position` 0 puts a new field last. A label is 1–64
-bytes; a workspace has at most 20 fields. Refused with `FORBIDDEN` to a member,
-and `INVALID_PROFILE_FIELD` for a missing label, a kind outside the two, a
-twenty-first field, or an unknown id. On success every signed-in connection is
+bytes; `section` 0–32 bytes, the heading the profile groups it under (empty for
+none), set on a rename too. A workspace has at most 20 fields. Refused with `FORBIDDEN` to a member,
+and `INVALID_PROFILE_FIELD` for a missing label, a kind outside the four, a
+section too long, a twenty-first field, or an unknown id. On success every signed-in connection is
 sent `PROFILE_FIELDS`.
 
 **`PROFILE_FIELDS` (S → C), `0x0138`** — The workspace's profile fields, in
 `position` order: sent after sign-in, and to everyone when one changes.
 
-    count (u8), count × { field_id (u64), kind (u8), position (u16), label (str) }
+    count (u8), count × { field_id (u64), kind (u8), position (u16), label (str), section (str) }
 
 **`SET_PROFILE_FIELD_VALUE` (C → S), `0x0139`** — My value for one field; empty
 clears it.
 
     field_id (u64), value (str)
 
-At most 200 bytes, and a `link` field's value starts `https://`; anything else,
+At most 200 bytes; a `link` field's value starts `https://`, a `date` field's is
+a real day as `YYYY-MM-DD`, and a `person` field's is the decimal id of someone
+in the workspace who is not removed or a visitor; anything else,
 or a field the workspace does not have, is refused with
 `INVALID_PROFILE_FIELD`. Answered with `PROFILE_INFO` to each of my connections.
 A client shows a link's real address, as [MARKDOWN.md](./MARKDOWN.md) has it for every link.

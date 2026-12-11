@@ -2146,6 +2146,23 @@ static const char MIGRATION_0097[] =
      * none. On the attachment, which is the image. */
     "ALTER TABLE attachments ADD COLUMN alt_text TEXT NOT NULL DEFAULT '';";
 
+/* 0098: profile fields that are a date or a person, and grouped in sections
+ * (REQ-240). The kind's CHECK widens, so the table is made again, its rows and
+ * ids kept, and the values beside it untouched. */
+static const char MIGRATION_0098[] =
+    "CREATE TABLE profile_fields_new ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  label         TEXT NOT NULL,"
+    "  kind          TEXT NOT NULL CHECK (kind IN ('text','link','date','person')),"
+    "  position      INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  section       TEXT NOT NULL DEFAULT ''"
+    ");"
+    "INSERT INTO profile_fields_new(id, label, kind, position, created_at_ms) "
+    "  SELECT id, label, kind, position, created_at_ms FROM profile_fields;"
+    "DROP TABLE profile_fields;"
+    "ALTER TABLE profile_fields_new RENAME TO profile_fields;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2244,6 +2261,7 @@ const ocd_migration ocd_migrations[] = {
     { 95, MIGRATION_0095 },
     { 96, MIGRATION_0096 },
     { 97, MIGRATION_0097 },
+    { 98, MIGRATION_0098 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

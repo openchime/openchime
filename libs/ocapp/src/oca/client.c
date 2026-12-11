@@ -1701,7 +1701,7 @@ void oca_client_set_profile(oca_client *c, const char *full_name, const char *ti
 }
 
 void oca_client_set_profile_field(oca_client *c, uint64_t field_id, int op, int kind,
-                                 uint16_t position, const char *label) {
+                                 uint16_t position, const char *label, const char *section) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_PROFILE_FIELD);
     if (!cmd) return;
@@ -1710,6 +1710,7 @@ void oca_client_set_profile_field(oca_client *c, uint64_t field_id, int op, int 
     cmd->scope = (uint8_t)kind;
     cmd->uses = position;
     cmd->body = strdup(label ? label : "");
+    cmd->body2 = strdup(section ? section : "");
     oca_queue_push(&c->cmds, cmd);
 }
 

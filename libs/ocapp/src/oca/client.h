@@ -529,9 +529,10 @@ void oca_client_set_profile(oca_client *c, const char *full_name, const char *ti
 void oca_client_get_profile(oca_client *c, uint64_t user_id);
 /* An owner or admin adds (`field_id` 0), renames or moves (`position` not 0),
  * or deletes (`op` OCW_PROFILE_FIELD_DELETE) one of the workspace's own profile
- * fields, `kind` OCW_PROFILE_FIELD_TEXT or _LINK. Everyone is told PROFILE_FIELDS. */
+ * fields, `kind` OCW_PROFILE_FIELD_TEXT, _LINK, _DATE or _PERSON, under `section`
+ * ("" for none). Everyone is told PROFILE_FIELDS. */
 void oca_client_set_profile_field(oca_client *c, uint64_t field_id, int op, int kind,
-                                 uint16_t position, const char *label);
+                                 uint16_t position, const char *label, const char *section);
 /* My value for one profile field, "" to clear it; it comes back as PROFILE_INFO. */
 void oca_client_set_profile_field_value(oca_client *c, uint64_t field_id, const char *value);
 /* My out of office (REQ-122), from `start_ms` until `end_ms`, with a message

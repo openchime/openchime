@@ -868,18 +868,48 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         }
         /* The workspace's own fields, in its order: a label, then what they
          * gave it. A link shows its real address (MARKDOWN.md), never a name. */
+        /* Grouped under their sections (REQ-240): a heading when it changes,
+         * the fields in position order; a date in the reader's own format, a
+         * person by name, opening their profile. */
+        const char *sec_shown = NULL;
         for (uint8_t k = 0; k < m->n_pfields; k++) {
-            const char *v = oca_model_profile_value(m, ocg_ui_profile_uid(), m->pfields[k].id);
-            if (!v[0]) continue;
+            const char *raw = oca_model_profile_value(m, ocg_ui_profile_uid(), m->pfields[k].id);
+            if (!raw[0]) continue;
+            const char *sec = m->pfields[k].section;
+            if (sec[0] && (!sec_shown || strcmp(sec_shown, sec))) {
+                ocg_draw_text(rt, sec, ocg_draw_ui_b(), ocg_draw_rf(reg.left + 16, y + 6, reg.right - 16, y + 28), OCG_COL_TEXT);
+                char aid[80];
+                snprintf(aid, sizeof aid, "profile.section.%s", sec);
+                ocg_draw_control(aid, sec, ocg_draw_rf(reg.left + 16, y + 6, reg.right - 16, y + 28));
+                y += 28;
+            }
+            sec_shown = sec;
+            char shown[OCW_PROFILE_FIELD_VALUE_MAX + 64];
+            const char *v = raw;
+            uint64_t person = 0;
+            if (m->pfields[k].kind == OCW_PROFILE_FIELD_DATE && strlen(raw) == 10) {
+                struct tm tv;
+                memset(&tv, 0, sizeof tv);
+                tv.tm_year = atoi(raw) - 1900; tv.tm_mon = atoi(raw + 5) - 1; tv.tm_mday = atoi(raw + 8);
+                if (strftime(shown, sizeof shown, "%x", &tv) > 0) v = shown;   /* the reader's own way of writing a date */
+            } else if (m->pfields[k].kind == OCW_PROFILE_FIELD_PERSON) {
+                person = strtoull(raw, NULL, 10);
+                const oca_member *pm = NULL;
+                for (size_t u = 0; person && u < m->n_users; u++) if (m->users[u].user_id == person) pm = &m->users[u];
+                if (pm && !pm->disabled) snprintf(shown, sizeof shown, "%s", pm->full_name[0] ? pm->full_name : pm->name);
+                else { snprintf(shown, sizeof shown, "Former member"); person = 0; }
+                v = shown;
+            }
             ocg_draw_text(rt, m->pfields[k].label, ocg_draw_meta(), ocg_draw_rf(reg.left + 16, y + 4, reg.right - 16, y + 22),
                       OCG_COL_FAINT);
             float vh = ocg_draw_text_height(v, ocg_draw_meta_w(), reg.right - reg.left - 32);
             ocg_rectf vr = ocg_draw_rf(reg.left + 16, y + 22, reg.right - 16, y + 22 + vh);
-            int link = m->pfields[k].kind == OCW_PROFILE_FIELD_LINK;
+            int link = m->pfields[k].kind == OCW_PROFILE_FIELD_LINK || person;
             ocg_draw_text(rt, v, ocg_draw_meta_w(), vr, link ? OCG_COL_ACCENT : OCG_COL_TEXT);
             if (link && g_n_prof_link < (int)OCW_MAX_PROFILE_FIELDS) {
                 g_prof_link[g_n_prof_link].r = vr;
                 g_prof_link[g_n_prof_link].field_id = m->pfields[k].id;
+                g_prof_link[g_n_prof_link].uid = person;
                 g_n_prof_link++;
                 {   /* the link, as a control (REQ-290) */
                     char aid[48], an[300];

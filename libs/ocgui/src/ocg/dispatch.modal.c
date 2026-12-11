@@ -76,7 +76,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
         free(t);
         break; }
     case OCG_CONF_PFIELD_DELETE:
-        oca_client_set_profile_field(ocg_ui_client(), ocg_modal_confirm_id(), OCW_PROFILE_FIELD_DELETE, 0, 0, "");
+        oca_client_set_profile_field(ocg_ui_client(), ocg_modal_confirm_id(), OCW_PROFILE_FIELD_DELETE, 0, 0, "", "");
         break;
     case OCG_CONF_AGENT_REMOVE:
         oca_client_remove_agent(ocg_ui_client(), ocg_modal_confirm_id());

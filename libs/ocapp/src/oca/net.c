@@ -2197,6 +2197,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         e->pfs[i].position = pf[i].position;
                         snprintf(e->pfs[i].text, sizeof e->pfs[i].text, "%.*s",
                                  (int)pf[i].label.len, (const char *)pf[i].label.ptr);
+                        snprintf(e->pfs[i].section, sizeof e->pfs[i].section, "%.*s",
+                                 (int)pf[i].section.len, (const char *)pf[i].section.ptr);
                     }
                     e->n_pfs = count;
                 }
@@ -4794,7 +4796,8 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
         if (c->type == OCA_CMD_SET_PROFILE_FIELD) {
             uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_profile_field sf = { c->message_id, c->op, c->scope, c->uses,
-                                        ocw_slice_str(c->body ? c->body : "") };
+                                        ocw_slice_str(c->body ? c->body : ""),
+                                        ocw_slice_str(c->body2 ? c->body2 : "") };
             if (ocw_encode_set_profile_field(&w, OCW_PROTOCOL_VERSION, &sf) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }

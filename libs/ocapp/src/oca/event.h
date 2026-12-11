@@ -476,7 +476,8 @@ enum {
 /* A workspace profile field (OCA_EV_PROFILE_FIELDS: `text` the label), or a
  * person's value for one (OCA_EV_PROFILE_INFO: `id` the field, `text` the value). */
 typedef struct { uint64_t id; uint8_t kind; uint16_t position;
-                 char text[OCW_PROFILE_FIELD_VALUE_MAX + 1]; } oca_ev_pf;
+                 char text[OCW_PROFILE_FIELD_VALUE_MAX + 1];
+                 char section[OCW_PROFILE_FIELD_SECTION_MAX + 1]; } oca_ev_pf;   /* section: a field's */
 
 /* What OCA_EV_PDM reports, in its pdm_kind. The DM's id is `channel_id`, the other
  * person `user_id`. */

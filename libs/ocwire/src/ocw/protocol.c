@@ -5438,6 +5438,7 @@ ocw_result ocw_encode_set_profile_field(ocw_wbuf *w, uint16_t version, const ocw
     ocw_w_u8(w, m->kind);
     ocw_w_u16(w, m->position);
     ocw_w_str(w, m->label);
+    ocw_w_str(w, m->section);
     return frame_end(w, off);
 }
 
@@ -5447,6 +5448,7 @@ ocw_result ocw_decode_set_profile_field(ocw_rbuf *p, ocw_set_profile_field *m) {
     m->kind     = ocw_r_u8(p);
     m->position = ocw_r_u16(p);
     m->label    = ocw_r_str(p);
+    m->section  = ocw_r_str(p);
     return r_done(p);
 }
 
@@ -5459,6 +5461,7 @@ ocw_result ocw_encode_profile_fields(ocw_wbuf *w, uint16_t version, const ocw_pr
         ocw_w_u8(w, m->fields[i].kind);
         ocw_w_u16(w, m->fields[i].position);
         ocw_w_str(w, m->fields[i].label);
+        ocw_w_str(w, m->fields[i].section);
     }
     return frame_end(w, off);
 }
@@ -5471,6 +5474,7 @@ ocw_result ocw_decode_profile_fields(ocw_rbuf *p, ocw_profile_field *out, uint8_
         out[i].kind     = ocw_r_u8(p);
         out[i].position = ocw_r_u16(p);
         out[i].label    = ocw_r_str(p);
+        out[i].section  = ocw_r_str(p);
     }
     *out_n = n;
     return r_done(p);

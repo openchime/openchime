@@ -16,7 +16,7 @@
 #include "ocg/feedback.h"
 
 /* The card's links, from the workspace's own fields: where each was drawn. */
-typedef struct { ocg_rectf r; uint64_t field_id; } ocg_prof_link;
+typedef struct { ocg_rectf r; uint64_t field_id; uint64_t uid; } ocg_prof_link;   /* uid: a person field's person (REQ-240), 0 a link */
 
 /* The SELF card's action buttons — the commands the profile popover no longer
  * lists top-level. Each carries a ocg_dispatch_menu_dispatch cmd; the bodies are all

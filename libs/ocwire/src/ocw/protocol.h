@@ -301,8 +301,12 @@
  *
  * 60: an image's description. Each attachment entry for an image (mime image/...)
  * ends with `alt`; UPLOAD_BEGIN ends with `alt`; SET_ALT_TEXT (0x0163) changes
- * it, its uploader alone, and ALT_TEXT (0x0164) tells the message's readers. */
-#define OCW_PROTOCOL_VERSION 60u
+ * it, its uploader alone, and ALT_TEXT (0x0164) tells the message's readers.
+ *
+ * 61: SET_PROFILE_FIELD and each PROFILE_FIELDS entry carry `section` (str)
+ * after `label`; profile fields may be a date or a person (REQ-240). Fields
+ * appended to fixed layouts. */
+#define OCW_PROTOCOL_VERSION 61u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 
 /* The version stamped on HELLO, WELCOME and REJECT, forever. Negotiation cannot
@@ -1732,11 +1736,16 @@ typedef struct { uint16_t count; const ocw_emoji_entry *entries; } ocw_emoji_lis
 #define OCW_PROFILE_FIELD_VALUE_MAX 200u
 #define OCW_PROFILE_FIELD_TEXT      0u
 #define OCW_PROFILE_FIELD_LINK      1u
+#define OCW_PROFILE_FIELD_DATE      2u   /* YYYY-MM-DD, a real calendar day */
+#define OCW_PROFILE_FIELD_PERSON    3u   /* a person's user id, in decimal */
+#define OCW_PROFILE_FIELD_SECTION_MAX 32u   /* a field's section name; "" for none */
 #define OCW_PROFILE_FIELD_SET       0u   /* field_id 0 adds one; otherwise renames it */
 #define OCW_PROFILE_FIELD_DELETE    1u   /* and every value anyone gave it */
 /* `position` 0 on an add puts the field last, on a rename keeps where it is. */
-typedef struct { uint64_t field_id; uint8_t op; uint8_t kind; uint16_t position; ocw_slice label; } ocw_set_profile_field;
-typedef struct { uint64_t field_id; uint8_t kind; uint16_t position; ocw_slice label; } ocw_profile_field;
+typedef struct { uint64_t field_id; uint8_t op; uint8_t kind; uint16_t position; ocw_slice label;
+                 ocw_slice section; } ocw_set_profile_field;   /* section: as of protocol 61 */
+typedef struct { uint64_t field_id; uint8_t kind; uint16_t position; ocw_slice label;
+                 ocw_slice section; } ocw_profile_field;       /* section: as of protocol 61 */
 typedef struct { uint8_t count; const ocw_profile_field *fields; } ocw_profile_fields;
 /* SET_PROFILE_FIELD_VALUE, and each value PROFILE_INFO carries. */
 typedef struct { uint64_t field_id; ocw_slice value; } ocw_profile_field_value;

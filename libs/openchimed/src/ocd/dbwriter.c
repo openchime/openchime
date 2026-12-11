@@ -219,6 +219,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->cs_value);
     free(j->recipients);
     free(j->pf_name);
+    free(j->pf_section);
     free(j->pf_new_pw);
     free(j->device_token);
     free(j->unf_url);

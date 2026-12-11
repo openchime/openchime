@@ -7487,6 +7487,90 @@ static const char *pfv_of(const ocd_dbres *r, uint64_t field_id) {
     return NULL;
 }
 
+/* Profile fields that are a date or a person, in sections (REQ-240): made
+ * with their section, renamed into another; a date must be a real day, a
+ * person someone in the workspace; anything else refused. */
+static void test_profile_field_kinds(void) {
+    const char *path = tdb("profile_kinds.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t owner = reg(w, "pk-owner", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "pk-bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t gone  = reg(w, "pk-gone",  "pw", OCW_ROLE_MEMBER);
+    CHECK(owner && bob && gone);
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_PROFILE_FIELD, 80);
+    j->user_id = owner; j->pfd_op = OCW_PROFILE_FIELD_SET; j->pfd_kind = OCW_PROFILE_FIELD_DATE;
+    j->pf_name = strdup("Start date"); j->pf_section = strdup("Work");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_FIELDS && r->n_pfd == 1 && r->pfd[0].kind == OCW_PROFILE_FIELD_DATE &&
+          !strcmp(r->pfd[0].section, "Work"));
+    uint64_t start = r && r->n_pfd ? r->pfd[0].id : 0;
+    ocd_dbres_free(r);
+    r = pf_set(w, owner, 0, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_PERSON, 0, "Manager");
+    CHECK(r && r->type == OCD_RES_PROFILE_FIELDS && r->n_pfd == 2 && r->pfd[1].kind == OCW_PROFILE_FIELD_PERSON &&
+          r->pfd[1].section[0] == '\0');
+    uint64_t mgr = r && r->n_pfd == 2 ? r->pfd[1].id : 0;
+    ocd_dbres_free(r);
+    /* A kind past person, and a section too long, are refused. */
+    r = pf_set(w, owner, 0, OCW_PROFILE_FIELD_SET, OCW_PROFILE_FIELD_PERSON + 1, 0, "Odd");
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR && r->err_code == OCW_ERR_INVALID_PROFILE_FIELD);
+    ocd_dbres_free(r);
+    j = ocd_job_new(OCD_JOB_SET_PROFILE_FIELD, 80);
+    j->user_id = owner; j->pfd_op = OCW_PROFILE_FIELD_SET; j->pfd_kind = OCW_PROFILE_FIELD_TEXT;
+    j->pf_name = strdup("Long"); j->pf_section = strdup("a section name that is far longer than thirty-two bytes");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR);
+    ocd_dbres_free(r);
+    /* Renamed into a section; its kind kept. */
+    j = ocd_job_new(OCD_JOB_SET_PROFILE_FIELD, 80);
+    j->user_id = owner; j->message_id = mgr; j->pfd_op = OCW_PROFILE_FIELD_SET; j->pfd_kind = OCW_PROFILE_FIELD_PERSON;
+    j->pf_name = strdup("Manager"); j->pf_section = strdup("Work");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_FIELDS && r->n_pfd == 2 && !strcmp(r->pfd[1].section, "Work") &&
+          r->pfd[1].kind == OCW_PROFILE_FIELD_PERSON);
+    ocd_dbres_free(r);
+
+    /* Dates: a real day, or nothing. */
+    static const char *const bad_dates[] = { "2026-13-01", "2026-02-30", "2025-02-29", "26-01-01", "2026/01/01", "2026-1-01", "tomorrow" };
+    for (size_t i = 0; i < sizeof bad_dates / sizeof bad_dates[0]; i++) {
+        r = pf_value(w, bob, start, bad_dates[i]);
+        CHECK(r && r->type == OCD_RES_PROFILE_ERR && r->err_code == OCW_ERR_INVALID_PROFILE_FIELD);
+        ocd_dbres_free(r);
+    }
+    r = pf_value(w, bob, start, "2024-02-29");               /* a leap day */
+    CHECK(r && r->type != OCD_RES_PROFILE_ERR && pfv_of(r, start) && !strcmp(pfv_of(r, start), "2024-02-29"));
+    ocd_dbres_free(r);
+    /* People: someone here, by id; not a name, nobody, or someone removed. */
+    char id[32];
+    snprintf(id, sizeof id, "%llu", (unsigned long long)owner);
+    r = pf_value(w, bob, mgr, id);
+    CHECK(r && r->type != OCD_RES_PROFILE_ERR && pfv_of(r, mgr) && !strcmp(pfv_of(r, mgr), id));
+    ocd_dbres_free(r);
+    static const char *const bad_people[] = { "pk-owner", "999999", "0", "12a" };
+    for (size_t i = 0; i < sizeof bad_people / sizeof bad_people[0]; i++) {
+        r = pf_value(w, bob, mgr, bad_people[i]);
+        CHECK(r && r->type == OCD_RES_PROFILE_ERR);
+        ocd_dbres_free(r);
+    }
+    {
+        ocd_job *rm = ocd_job_new(OCD_JOB_REMOVE_USER, 82);
+        rm->user_id = owner; rm->target_user_id = gone;
+        ocd_dbwriter_submit(w, rm);
+        ocd_dbres_free(wait_result(w));
+    }
+    snprintf(id, sizeof id, "%llu", (unsigned long long)gone);
+    r = pf_value(w, bob, mgr, id);
+    CHECK(r && r->type == OCD_RES_PROFILE_ERR);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_profile_fields(void) {
     const char *path = tdb("profile_fields.db");
     cleanup_db(path);
@@ -15351,6 +15435,7 @@ int run_dbwriter_tests(void) {
     test_blocks_hold_changes();
     test_add_to_dm();
     test_profile_fields();
+    test_profile_field_kinds();
     test_out_of_office();
     test_channel_managers();
     test_reset_credential();

@@ -896,7 +896,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_profile_uid() && ocg_ui_model())
         for (int i = 0; i < ocg_members_n_prof_link(); i++)
             if (ocg_draw_in_rect(ocg_members_prof_link()[i].r, x, y)) {
-                ocg_transcript_link_open(oca_model_profile_value(ocg_ui_model(), ocg_ui_profile_uid(), ocg_members_prof_link()[i].field_id));
+                /* A person field opens that person's profile; a link, the address. */
+                if (ocg_members_prof_link()[i].uid) { ocg_members_profile_open(ocg_members_prof_link()[i].uid); ocg_ui_invalidate(); }
+                else ocg_transcript_link_open(oca_model_profile_value(ocg_ui_model(), ocg_ui_profile_uid(), ocg_members_prof_link()[i].field_id));
                 return 1;
             }
     if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_dm_btn(), x, y)) {

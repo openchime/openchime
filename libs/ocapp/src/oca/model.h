@@ -371,7 +371,8 @@ typedef struct {
 
 /* A workspace's own profile field, and one person's value for one. */
 typedef struct { uint64_t id; uint8_t kind; uint16_t position;
-                 char label[OCW_PROFILE_FIELD_LABEL_MAX + 1]; } oca_pfield;
+                 char label[OCW_PROFILE_FIELD_LABEL_MAX + 1];
+                 char section[OCW_PROFILE_FIELD_SECTION_MAX + 1]; } oca_pfield;   /* section: "" none (REQ-240) */
 typedef struct { uint64_t user_id, field_id; char value[OCW_PROFILE_FIELD_VALUE_MAX + 1]; } oca_pfvalue;
 
 /* An ephemeral "user is typing in channel" mark, expiring on a timeout. */

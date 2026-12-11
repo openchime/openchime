@@ -2685,11 +2685,15 @@ Each behaviour is marked with where it applies:
 - A field value is up to 200 bytes; a link must start https://; empty clears it. *(All clients)* — `people/fields`
 - Up to 20 fields with 64-byte labels, text or https links; values up to 200 bytes; a bad value is refused. *(All clients)* — `people/fields`
 - Admins manage profile fields in Admin. *(Desktop)* — `people/fields_app`
-- Profile fields list in order with their kind, Text or Link, at most 20. *(Desktop)* — `people/fields_app`
-- New field asks Label and Kind. *(Desktop)* — `people/fields_app`
+- Profile fields list in order with their kind and section, at most 20. *(Desktop)* — `people/fields_app`
+- New field asks Label, Kind and Section. *(Desktop)* — `people/fields_app`
 - Fields can be renamed, moved up or down, and deleted. *(Desktop)* — `people/fields_app`
 - Delete asks "Delete profile field?"; it goes from every profile with its values. *(Desktop)* — `people/fields_app`
 - Empty: "No profile fields yet." *(Desktop)* — `people/fields_app`
+- Profile fields can be text, a link, a date or a person, each optionally under a section. *(Desktop)* — `people/profile_fields_app`
+- Edit profile asks a date as YYYY-MM-DD and offers a person field the workspace's people. *(Desktop)* — `people/profile_fields_app`
+- A profile card groups fields under their sections, a date in the reader's format, a person by name, opening their profile. *(Desktop)* — `people/profile_fields_app`
+- A date must be a real day and a person someone in the workspace; anything else is refused. *(Server)* — `dbwriter` `test_profile_field_kinds`
 
 ### Groups
 
