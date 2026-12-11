@@ -1529,6 +1529,28 @@ is what is shown. **Copy** puts the whole as one line on the clipboard --
 `OpenChime client <build> (win32), server <build>, protocol <n>` -- for pasting
 into a report.
 
+### Help: articles and a first-run tour
+
+The Help menu offers **Help articles**, **Show the tour**, Keyboard shortcuts, What's new and
+About; the palette (Ctrl+K) offers the first two as well.
+
+- **The articles** are twelve short pages written for the app and shipped with it, in the
+  message format: getting started, channels and DMs, threads, search and its operators,
+  files, calls, video messages, reading aloud, voice input, notifications and do not
+  disturb, keyboard and screen readers, and your account. They are kept in
+  `libs/ocgui/data/help/`, one file each whose first line is `# <title>`, in the order of
+  their names, and compiled into the client by `tools/build/help_table.sh`
+  (`libs/ocgui/src/ocg/help.h`); nothing is fetched. **Help articles** opens the palette in
+  its help mode: what is typed is looked for in the titles and texts, any case, and choosing
+  one shows it in the About card, its title as the card's, its text drawn by the message
+  renderer and named whole for a screen reader, with "All articles" back to the list.
+- **The tour** (`libs/ocgui/src/ocg/tour.c`): three steps pointing at the sidebar, the
+  message box and the search field, each with Next and Skip (Done on the last); Enter goes
+  on and Esc skips. It shows once the synced settings have arrived when `tour_done` is not
+  among them, and finishing or skipping sets it, so it is not shown again on any device of
+  this client type; **Show the tour** shows it again. Under the test harness it is off unless
+  `OPENCHIME_DEV_HARNESS_TOUR=on`, so a flow not about it never meets it.
+
 ### What's new: this build's release notes
 
 **What's new** is in the workspace menu after About OpenChime, in the palette

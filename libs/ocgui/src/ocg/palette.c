@@ -2,6 +2,7 @@
  * forwarding or moving a message to it. */
 
 #include "ocg/palette.h"
+#include "ocg/help.h"
 #include "ocg/bars.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -27,13 +28,15 @@ static uint64_t  g_move_to;
 
 static int       g_pal_accepting;      /* inside ocg_palette_accept: see ocg_ui_palette_close */
 
+static int       g_help;               /* the palette lists the help articles */
+
 static int   g_pal_sel;
 
 static ocg_rectf g_pal_panel;
 
 static ocg_rectf g_pal_box;
 
-static ocg_pal_rows g_pal_rows[12];
+static ocg_pal_rows g_pal_rows[16];
 
 static int   g_n_pal_rows;
 
@@ -48,6 +51,8 @@ static const palette_entry g_palette[] = {
     { "Keyboard shortcuts",      72 },
     { "About OpenChime",         89 },
     { "What's new",              OCG_ABOUT_CMD_WHATSNEW },
+    { "Help articles",           OCG_HELP_CMD_LIST },
+    { "Show the tour",           OCG_HELP_CMD_TOUR },
     { "Mark all as read",        73 },
     { "Edit profile",            53 },
     { "Change password",         31 },
@@ -173,8 +178,14 @@ static void forward_send(ocg_window *hwnd, uint64_t to_cid) {
     ocg_ui_invalidate();
 }
 
+void ocg_palette_open_help(ocg_window *hwnd) {
+    ocg_palette_open(hwnd);
+    g_help = 1;
+}
+
 void ocg_palette_open(ocg_window *hwnd) {
     (void)hwnd;
+    g_help = 0;
     ocg_ui_pal_open_set(1); g_pal_sel = 0;
     if (ocg_field_pal_edit()) {
         ocg_field_set(ocg_field_pal_edit(), "");
@@ -231,6 +242,19 @@ void ocg_palette_accept(ocg_window *hwnd) {
  * ocg_dispatch_menu_dispatch codes the menus use, so the palette can never offer an action
  * the menus do not have or dispatch it differently. */
 
+/* A help article matches when the words typed are in its title or its text,
+ * any case. */
+static int help_match(const char *hay, const char *needle) {
+    if (!needle || !needle[0]) return 1;
+    size_t n = strlen(needle);
+    for (const char *h = hay; *h; h++) {
+        size_t k = 0;
+        while (k < n && h[k] && tolower((unsigned char)h[k]) == tolower((unsigned char)needle[k])) k++;
+        if (k == n) return 1;
+    }
+    return 0;
+}
+
 /* Subsequence match, so "cp" finds "Change password" — the usual palette
  * behaviour, and cheap enough to run over the whole catalogue every frame. */
 static int pal_match(const char *hay, const char *needle) {
@@ -253,7 +277,7 @@ void ocg_palette_draw_palette(ocg_gfx *rt, const oca_model *m, float W, float H)
 
     float pw = 520; if (pw > W - 80) pw = W - 80;
     float px = (W - pw) / 2, py = 96;
-    float rowh = OCG_UIS(32), maxrows = 10;
+    float rowh = OCG_UIS(32), maxrows = g_help ? 16 : 10;
 
     char q[64] = "";
     if (ocg_field_pal_edit()) {
@@ -261,14 +285,20 @@ void ocg_palette_draw_palette(ocg_gfx *rt, const oca_model *m, float W, float H)
     }
 
     /* Collect matches first so the panel can be sized to them. */
-    struct { const char *label, *kind; int cmd; uint64_t cid; } hit[12];
+    struct { const char *label, *kind; int cmd; uint64_t cid; } hit[16];
     int nh = 0;
+    /* The help articles, and nothing else, in help mode. */
+    for (size_t i = 0; g_help && i < ocg_help_n && nh < 16 && OCG_HELP_CMD_ART0 + (int)i <= OCG_HELP_CMD_ART_LAST; i++)
+        if (help_match(ocg_help_articles[i].title, q) || help_match(ocg_help_articles[i].body, q)) {
+            hit[nh].label = ocg_help_articles[i].title; hit[nh].kind = "Help";
+            hit[nh].cmd = OCG_HELP_CMD_ART0 + (int)i; hit[nh].cid = 0; nh++;
+        }
     /* While a forward is pending the palette is a DESTINATION picker, so the action
      * rows are left out entirely. They were listed first, which put "Create
      * a channel" under the selection — and choosing an action mid-forward can only
      * cancel it. A list whose top item undoes the thing you started is worse than a
      * shorter list. */
-    int picking = g_fwd_mid || g_move_mid;
+    int picking = g_fwd_mid || g_move_mid || g_help;
     for (size_t i = 0; !picking && i < sizeof g_palette / sizeof g_palette[0] && nh < 12; i++)
         if (g_palette[i].cmd == 88 && !(m && ocg_ui_sel() && oca_model_summarize_available(m))) continue;   /* REQ-313 */
         else if (g_palette[i].cmd == 90 && !ocg_msgtext_poll_offered(m)) continue;   /* REQ-225 */
@@ -280,7 +310,7 @@ void ocg_palette_draw_palette(ocg_gfx *rt, const oca_model *m, float W, float H)
             hit[nh].cmd = g_palette[i].cmd; hit[nh].cid = 0; nh++;
         }
     static char names[12][96];
-    if (m) for (size_t i = 0; i < m->n_channels && nh < 12; i++) {
+    if (m && !g_help) for (size_t i = 0; i < m->n_channels && nh < 12; i++) {
         /* A move goes to another channel: never a direct conversation, never
          * where it already is, never an archived one (REQ-053). */
         if (g_move_mid && (m->channels[i].kind == OCW_CHANNEL_KIND_DM || m->channels[i].archived ||
@@ -335,12 +365,13 @@ void ocg_palette_draw_palette(ocg_gfx *rt, const oca_model *m, float W, float H)
     /* Name the mode: the same panel means two things now, and a picker that does
      * not say which is a trap. */
     if (picking)
-        ocg_draw_text(rt, g_move_mid ? "Move to" : "Forward to", ocg_draw_meta(),
+        ocg_draw_text(rt, g_help ? "Help articles" : g_move_mid ? "Move to" : "Forward to", ocg_draw_meta(),
                   ocg_draw_rf(px + 16, py + pb + 4, px + pw - 12, py + pb + 22), OCG_COL_ACCENT);
 
     float y = py + pb + 8 + hint_h;
     if (nh == 0) {
-        ocg_draw_text(rt, g_move_mid ? "No matching channel to move it to."
+        ocg_draw_text(rt, g_help ? "No article mentions that."
+                      : g_move_mid ? "No matching channel to move it to."
                       : g_fwd_mid ? "No matching conversation to forward to."
                                   : "No matching action or conversation.", ocg_draw_ui(),
                   ocg_draw_rf(px + 20, y, px + pw - 20, y + rowh), OCG_COL_FAINT);

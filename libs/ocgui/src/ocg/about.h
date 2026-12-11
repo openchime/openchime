@@ -18,6 +18,9 @@ const ocg_wn_links *ocg_about_wn_links(void);     /* ocg_about_n_wn_links() of t
 int ocg_about_n_wn_links(void);
 int  ocg_about_whatsnew(void);
 void ocg_about_whatsnew_set(int on);
+/* A help article in the card (help.h): its index, or -1 for none. */
+int  ocg_about_article(void);
+void ocg_about_article_set(int i);
 void ocg_about_wn_set(int state);
 /* The About tab's scroll offset and the room it has to move (REQ-034/035/036):
  * its content is prose whose height follows the text scale, so at the larger

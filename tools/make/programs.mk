@@ -34,6 +34,10 @@ $(GEN)/pw_common.c: $(GEN)/pw_common.txt tools/build/pw_common.sh
 $(GEN)/eff_words.c: external/eff-wordlist/eff_large_wordlist.txt tools/build/eff_words.sh tools/make/programs.mk
 	@mkdir -p $(@D)
 	tools/build/eff_words.sh $@ $<
+# The help articles the graphical client shows (libs/ocgui/src/ocg/help.h).
+$(GEN)/help_table.c: $(wildcard libs/ocgui/data/help/*.md) tools/build/help_table.sh tools/make/programs.mk
+	@mkdir -p $(@D)
+	tools/build/help_table.sh $@ libs/ocgui/data/help
 $(GEN)/callrec_font.c: external/fonts/NotoSans-Regular.ttf tools/build/embed_res.sh
 	@mkdir -p $(@D)
 	tools/build/embed_res.sh $@ ocd_callrec_font=external/fonts/NotoSans-Regular.ttf

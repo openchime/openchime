@@ -539,7 +539,7 @@ static void test_reload_and_registry(void) {
     }
     CHECK(operator_rows == 54);     /* OPENCHIME_MODE, OPENCHIME_DEMO_TERMS_URL, the four OPENCHIME_MCP settings, OPENCHIME_H264_EXPORT, the three OPENCHIME_CALL_RECORDING, the six image-preview settings, OPENCHIME_RETENTION_DAYS and OPENCHIME_LEGAL_HOLD among them */
     CHECK(managed_rows == 7);
-    CHECK(dev_rows == 7 + 8 + 12);   /* the daemon's seven (its test hooks among them), the clients', and the harness's stand-ins */
+    CHECK(dev_rows == 7 + 8 + 13);   /* the daemon's seven (its test hooks among them), the clients', and the harness's stand-ins */
     for (const ocd_cfg_removed *x = ocd_cfg_removed_table; x->name; x++) CHECK(x->instead && x->instead[0]);
     /* No row is also a removed name. */
     for (const ocd_cfg_removed *x = ocd_cfg_removed_table; x->name; x++)

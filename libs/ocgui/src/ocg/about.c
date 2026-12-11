@@ -2,7 +2,12 @@
 
 #include "ocg/about.h"
 #include "ocg/draw.h"
+#include "ocg/help.h"
+#include "ocg/msgtext.h"
 #include "ocg/ui.h"
+
+/* A help article in the card instead (help.h), or -1. */
+static int g_article = -1;
 
 /* What's new: the notes, and what each item links to, drawn this frame. */
 static oca_releasenotes g_wn;
@@ -109,7 +114,37 @@ void ocg_about_whatsnew_tick(void) {
     ocg_ui_invalidate();
 }
 
+/* A help article: its text in the message format, drawn by the transcript's own
+ * renderer as the composer's Preview is (the title is the card's). */
+static void article_draw(ocg_gfx *rt, ocg_rectf reg) {
+    g_n_wn_links = 0;
+    if (g_article < 0 || (size_t)g_article >= ocg_help_n) return;
+    static oca_msg msg;
+    memset(&msg, 0, sizeof msg);
+    msg.message_id = ~0ull - 1 - (uint64_t)g_article;   /* no message has it: its own cache slot */
+    msg.body = (char *)ocg_help_articles[g_article].body;
+    float x = reg.left + 24, w = reg.right - reg.left - 48;
+    ocg_gfx_clip_push(rt, ocg_draw_gr(reg));
+    ocg_mlay_ent *e = ocg_msgtext_body_layout(&msg, w);
+    if (e) ocg_msgtext_body_draw(rt, &msg, e, x, reg.top + 8, w, x + w);
+    ocg_gfx_clip_pop(rt);
+    msg.body = NULL;
+    /* Its words for a screen reader, without the marks that format them. */
+    static char plain[4096];
+    size_t o = 0;
+    for (const char *c = ocg_help_articles[g_article].body; *c && o + 1 < sizeof plain; c++) {
+        if (*c == '*' || *c == '`') continue;
+        plain[o++] = *c == '\n' ? ' ' : *c;
+    }
+    plain[o] = '\0';
+    ocg_draw_control("help.article", plain, reg);
+}
+
+int  ocg_about_article(void) { return g_article; }
+void ocg_about_article_set(int i) { g_article = i; }
+
 void ocg_about_draw_about_app(ocg_gfx *rt, ocg_rectf reg) {
+    if (g_article >= 0) { article_draw(rt, reg); return; }
     if (g_whatsnew) { whatsnew_draw(rt, reg); return; }
     g_n_wn_links = 0;
     const oca_model *m = ocg_ui_model();

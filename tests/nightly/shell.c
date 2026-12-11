@@ -826,6 +826,78 @@ static void test_about_app(void) {
     room_close(&r);
 }
 
+/* help_app:
+ * - Help offers Help articles and Show the tour; the palette offers them too. (Desktop)
+ * - Help articles: a search over the twelve articles' titles and texts, and the ones that match; one opens in a card with "All articles" and Close. (Desktop)
+ * - A first-run tour points at the sidebar, the message box and search, with Next and Skip; finished or skipped, it is not shown again. (Desktop)
+ */
+static void test_help_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64], nm[300];
+        /* No tour for a driven client that did not ask for one. */
+        CHECK(!ui_tree_has(c, "tour.card", NULL, 0));
+        CHECK(ui_click_id(c, "topbar.help") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, menu_id_named(c, "Help articles", id, sizeof id) && menu_id_named(c, "Show the tour", id, sizeof id));
+        CHECK(menu_id_named(c, "Help articles", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Help articles") && ui_tree_has(c, "palette.0", nm, sizeof nm) && strstr(nm, "Getting started"));
+        CHECK(ui_check(c, "shell", "help_articles", &UI_DEFAULT) == 0);
+        /* Searched: "thread" finds the threads article first. */
+        CHECK(ui_text(c, "thread") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "palette.0", nm, sizeof nm) && strstr(nm, "Threads"));
+        CHECK(ui_click_id(c, "palette.0") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Threads") && ui_tree_has(c, "help.article", nm, sizeof nm) && strstr(nm, "Also send to channel") &&
+                        ui_tree_has(c, "modal.button.all articles", NULL, 0) && ui_tree_has(c, "modal.button.close", NULL, 0));
+        CHECK(ui_check(c, "shell", "help_article", &UI_DEFAULT) == 0);
+        /* Back to all of them; nothing matches nonsense. */
+        CHECK(ui_click_id(c, "modal.button.all articles") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Help articles") && ui_tree_has(c, "palette.0", NULL, 0));
+        CHECK(ui_text(c, "zqxjv") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "No article mentions that."));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+    }
+    /* The tour, on a client that asks for it: three steps, Next and Skip. */
+    static const char *const tour[] = { "OPENCHIME_MODE=development", "OPENCHIME_DEV_HARNESS_TOUR=on", NULL };
+    /* Signed in without app_as's last word on the message box: the tour may be
+     * over it by then, which is the point. */
+    ui_client_env_next = tour;
+    ui_client *t = named_client(&r.f, r.f.now);
+    if (t) (void)card_signin(t, r.f.d, "dave", "pw-dave-harness");
+    CHECK(t != NULL);
+    if (t) {
+        char nm[300];
+        CHECK_SCREEN(t, shows_soon(t, "Your conversations", 80) && ui_tree_has(t, "tour.next", NULL, 0) && ui_tree_has(t, "tour.skip", NULL, 0));
+        CHECK(ui_check(t, "shell", "tour_first", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(t, "tour.next") == 0 && ui_sync(t) == 0);
+        CHECK_SCREEN(t, ui_tree_has(t, "tour.card", nm, sizeof nm) && strstr(nm, "The message box"));
+        CHECK(ui_click_id(t, "tour.skip") == 0 && ui_sync(t) == 0);
+        CHECK_SCREEN(t, !ui_tree_has(t, "tour.card", NULL, 0));
+        CHECK(flow_advance(&r.f, 500, 100) == 0);
+    }
+    /* Signed in again with the tour on: it was skipped, so it is not shown. */
+    ui_client_env_next = tour;
+    ui_client *t2 = named_client(&r.f, r.f.now);
+    if (t2) (void)card_signin(t2, r.f.d, "dave", "pw-dave-harness");
+    CHECK(t2 != NULL);
+    if (t2) {
+        for (int k = 0; k < 60 && !ui_tree_has(t2, "composer", NULL, 0); k++) { ui_sync(t2); ui_clock_advance(t2, 1); }
+        CHECK(flow_advance(&r.f, 1000, 200) == 0 && ui_sync(t2) == 0);
+        CHECK_SCREEN(t2, !ui_tree_has(t2, "tour.card", NULL, 0) && !ui_shows(t2, "Your conversations"));
+        /* ...until asked for, from Help. */
+        char id[64];
+        CHECK(ui_click_id(t2, "topbar.help") == 0 && ui_sync(t2) == 0);
+        CHECK(menu_id_named(t2, "Show the tour", id, sizeof id) && ui_click_id(t2, id) == 0 && ui_sync(t2) == 0);
+        CHECK_SCREEN(t2, ui_tree_has(t2, "tour.card", NULL, 0));
+        for (int k = 0; k < 3; k++) CHECK(ui_click_id(t2, "tour.next") == 0 && ui_sync(t2) == 0);   /* Next, Next, Done */
+        CHECK_SCREEN(t2, !ui_tree_has(t2, "tour.card", NULL, 0));
+    }
+    room_close(&r);
+}
+
 /* dialogs_app:
  * - Confirmations are cards with Cancel and a red button named for the action. (Desktop)
  * - Escape cancels a dialog; Enter commits it. (Desktop)
@@ -1059,6 +1131,7 @@ int run_shell_tests(void) {
     FLOW(appearance_app);
     FLOW(whats_new);
     FLOW(about_app);
+    FLOW(help_app);
     FLOW(dialogs_app);
     FLOW(window_app);
     return failures;

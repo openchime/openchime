@@ -320,7 +320,7 @@ while read -r msg; do [ -z "$msg" ] || no "$msg"; done < <(
       git grep -nE '^\s*#' -- '*.sh' '*.mk' Makefile ':!external'
     } | awk '
         FNR == NR { n = $0; sub(/.*\//, "", n); have[n] = 1; next }
-        BEGIN { split("suites.inc webapp_res.c webapp_res_test.c pw_common.c callrec_font.c ca_roots.c eff_words.c windows.h roapi.h winstring.h propkey.h d2d1.h windows.ui.notifications.h windows.data.xml.dom.h a.b.c", x, " "); for (i in x) have[x[i]] = 1 }
+        BEGIN { split("suites.inc webapp_res.c webapp_res_test.c pw_common.c callrec_font.c ca_roots.c eff_words.c help_table.c windows.h roapi.h winstring.h propkey.h d2d1.h windows.ui.notifications.h windows.data.xml.dom.h a.b.c", x, " "); for (i in x) have[x[i]] = 1 }
         { f = $0; sub(/:.*/, "", f); r = substr($0, length(f) + 2); ln = r; sub(/:.*/, "", ln); s = substr(r, length(ln) + 2)
           while (match(s, /(^|[^A-Za-z0-9_\/.-])[a-z][a-z0-9_]*(\.[a-z0-9_]+)*\.(c|h|sh|mk)([^A-Za-z0-9_]|$)/)) {
               p = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)

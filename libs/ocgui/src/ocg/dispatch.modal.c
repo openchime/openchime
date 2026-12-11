@@ -1,6 +1,7 @@
 /* Dispatch: the modal frame's dispatch -- which dialog is open, its card, keys,
  * clicks, entering and finishing it, and the confirm dialog's action. */
 
+#include "ocg/help.h"
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
@@ -397,6 +398,13 @@ static const ocg_modal_spec *modal_current(void) {
         sp.size = OCG_MODAL_LG;
         sp.buttons[0] = (ocg_mbtn){ "Done", OCG_MB_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 1;
+    } else if (ocg_ui_about_open() && ocg_about_article() >= 0 && (size_t)ocg_about_article() < ocg_help_n) {
+        /* A help article: its title, its text, the way back to the others. */
+        sp.title = ocg_help_articles[ocg_about_article()].title;
+        sp.size = OCG_MODAL_LG;
+        sp.buttons[0] = (ocg_mbtn){ "All articles", OCG_MB_NORMAL, OCG_HELP_CMD_LIST };
+        sp.buttons[1] = (ocg_mbtn){ "Close", OCG_MB_PRIMARY, OCG_MODAL_OK };
+        sp.n_buttons = 2;
     } else if (ocg_ui_about_open() && ocg_about_whatsnew()) {
         sp.title = "What's new";
         sp.size = OCG_MODAL_LG;

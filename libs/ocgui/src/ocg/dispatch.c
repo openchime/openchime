@@ -3,6 +3,8 @@
  * or a link, changing workspace, the picker and the palette, closing what is
  * open, and the shared drafts. */
 
+#include "ocg/tour.h"
+#include "ocg/help.h"
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
@@ -376,6 +378,17 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     const oca_model *m = ocg_ui_model();
     if ((cmd >= OCG_CC_MUTE && cmd <= OCG_CC_LAST) || (cmd >= OCG_CH_MORE && cmd <= OCG_CH_LAST)) { ocg_calls_call_cmd(hwnd, cmd); return; }
     if (cmd >= OCG_PD_FIRST && cmd <= OCG_PD_LAST) { ocg_calls_pdm_cmd(hwnd, cmd); return; }
+    if (cmd >= OCG_HELP_CMD_ART0 && cmd <= OCG_HELP_CMD_ART_LAST) {
+        /* A help article, in the About card. */
+        size_t i = (size_t)(cmd - OCG_HELP_CMD_ART0);
+        if (i < ocg_help_n) {
+            ocg_about_whatsnew_set(0);
+            ocg_about_article_set((int)i);
+            if (!ocg_ui_about_open()) ocg_ui_modal_enter(hwnd, ocg_ui_about_open_ref());
+            ocg_ui_invalidate();
+        }
+        return;
+    }
     switch (cmd) {
     case 88:     /* REQ-310: the header's Summarize menu, from the palette too */
         if (ocg_ui_sel()) {
@@ -865,8 +878,15 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         break; }
     case 71: oca_client_list_notify_prefs(ocg_ui_client()); ocg_ui_modal_enter(hwnd, ocg_ui_notify_open_ref()); break;   /* */
     case 72: ocg_ui_modal_enter(hwnd, ocg_ui_keys_open_ref()); break;   /* */
-    case 89: ocg_about_whatsnew_set(0); ocg_ui_modal_enter(hwnd, ocg_ui_about_open_ref()); break;
+    case 89: ocg_about_whatsnew_set(0); ocg_about_article_set(-1); ocg_ui_modal_enter(hwnd, ocg_ui_about_open_ref()); break;
+    case OCG_HELP_CMD_LIST:
+        /* The articles: the palette, in its help mode, over whatever is open. */
+        if (ocg_ui_about_open()) { ocg_ui_about_open_set(0); ocg_about_article_set(-1); }
+        ocg_palette_open_help(hwnd);
+        break;
+    case OCG_HELP_CMD_TOUR: ocg_ui_close_overlays(); ocg_tour_start(); break;
     case OCG_ABOUT_CMD_WHATSNEW:
+        ocg_about_article_set(-1);
         /* This build's notes, asked of the workspace's daemon by its build id,
          * which asks central (PROTOCOL.md §5.16r); a source build is not a
          * release and is not asked about. */

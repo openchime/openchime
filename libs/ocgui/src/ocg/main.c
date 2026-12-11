@@ -18,6 +18,7 @@
 
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
+#include "ocg/tour.h"
 #include "ocg/about.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
@@ -2596,6 +2597,7 @@ static int on_tick(ocg_window *hwnd) {
                 }
             }
             ocg_palette_move_tick(m);
+            ocg_tour_tick(m);                  /* the first run's tour, once the settings say */
             ocg_admin_emoji_add_tick(m);
             /* An armed jump the transcript could not resolve: the message is
              * outside the loaded window. Ask for the messages AROUND it once
@@ -3072,6 +3074,7 @@ static int on_dblclk(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_lbutton_down(ocg_window *hwnd, int mx, int my) {
+    if (ocg_tour_open() && !ocg_ui_modal_open() && !ocg_ui_pal_open() && ocg_tour_click((float)mx, (float)my)) return 0;   /* the tour is in front */
     ocg_search_sf_focus_set(-1);                    /* a press anywhere: the panel lets the keys go */
     if (!ocg_ui_pointer_blocked() && ocg_calls_draw_down((float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }   /* drawing on a share */
     if (ocg_composer_pastechoice_click(hwnd, (float)mx, (float)my)) { ocg_ui_invalidate(); return 0; }
@@ -3461,6 +3464,7 @@ static int on_lbutton_up(ocg_window *hwnd, int mx, int my) {
 }
 
 static int on_key_down(ocg_window *hwnd, int wp) {
+    if (!ocg_ui_modal_open() && !ocg_ui_pal_open() && ocg_tour_key(wp)) return 0;   /* the tour: Enter on, Esc skips */
     /* The sign-in card with no field to hold the keys -- the step after the
      * address, or the wait for the browser -- still takes its own: Enter goes
      * on, Esc goes back or cancels, and Ctrl+C copies the link it waits on. */
@@ -5431,6 +5435,7 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     ocg_calls_draw_share_full(rt, m, W, H);      /* a shared screen, full screen, when asked for */
     ocg_sidebar_draw_more_flyout(rt);   /* floats over the pane when open */
     ocg_palette_draw_palette(rt, m, W, H);   /* the palette dims and covers the app */
+    if (!ocg_ui_modal_open() && !ocg_ui_pal_open()) ocg_tour_draw(rt, W, H);   /* the first-run tour, over the app */
     ocg_draw_layer_up();             /* ...and a menu over that */
     ocg_menu_draw_menu(rt);          /* dropdown menus float on top of everything */
     ocg_menu_draw_submenu(rt, W, H); /* ...and the pause flyout above its menu */

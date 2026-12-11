@@ -1,5 +1,6 @@
 /* The header and tab strip, the banner, and the find bar. */
 
+#include "ocg/help.h"
 #include "ocg/header.h"
 #include "ocg/admin.h"
 #include "ocg/bars.h"
@@ -155,6 +156,8 @@ static void topbar_help_draw(ocg_gfx *rt, float W) {
 
 void ocg_header_topbar_help_open(void) {
     ocg_menu_n_mi_set(0);
+    OCG_MI_ITEM(OCG_HELP_CMD_LIST, "Help articles");
+    OCG_MI_ITEM(OCG_HELP_CMD_TOUR, "Show the tour");
     OCG_MI_ITEM(72, "Keyboard shortcuts");
     OCG_MI_ITEM(OCG_ABOUT_CMD_WHATSNEW, "What's new");
     OCG_MI_ITEM(89, "About OpenChime");

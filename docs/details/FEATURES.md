@@ -4444,6 +4444,9 @@ Each behaviour is marked with where it applies:
 ### Help
 
 - Help offers Keyboard shortcuts, What's new and About OpenChime. *(Desktop)* — `shell/about_app`
+- Help offers Help articles and Show the tour; the palette offers them too. *(Desktop)* — `shell/help_app`
+- Help articles: a search over the twelve articles' titles and texts, and the ones that match; one opens in a card with "All articles" and Close. *(Desktop)* — `shell/help_app`
+- A first-run tour points at the sidebar, the message box and search, with Next and Skip; finished or skipped, it is not shown again. *(Desktop)* — `shell/help_app`
 - ? shows a two-column key reference. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### High contrast
