@@ -221,8 +221,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 77** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 78** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 78 added `SUMMARIZE`'s scope 6, a text file's summary, with `attachment_id`
+> appended (REQ-310). Version
 > 77 added to-do: `SAVE_ITEM`'s ops done and not done, `done_at_ms` appended to
 > `SAVED_UPDATED` and `SAVED_MSG`, `SET_TODO`, `TODO_ITEM` and `TODOS`, and the
 > activity kind `OCW_ACT_TODO` (REQ-231, REQ-283). Version
@@ -3290,7 +3292,7 @@ UNAVAILABLE.
 
 **`SUMMARIZE` (C → S), `0x00FD`** — summarize a channel or DM the person can read.
 
-    req_id (u32), channel_id (u64), scope (u8), start_ms (u64), end_ms (u64), thread_root (u64)
+    req_id (u32), channel_id (u64), scope (u8), start_ms (u64), end_ms (u64), thread_root (u64), attachment_id (u64)
 
 `scope` 5 **thread** (protocol 68): the thread `thread_root` starts, its root
 and every reply, and nothing else of the conversation; refused `FAILED` for a
@@ -3302,7 +3304,14 @@ reader's today, up to now), 3 **since yesterday** (the reader's yesterday and
 today, up to now), 1 **last 7 days** (the reader's last seven days, today
 included), 2 **custom range** (`[start_ms, end_ms)`; ignored otherwise). Days
 are the reader's, by their time-zone offset. A daemon reads a scope it does not
-know as unread.
+know as unread. Scope 6 **a file** (protocol 78) summarizes the text of
+`attachment_id`, a text file (`text/*`) or snippet of up to 1 MiB in a
+conversation the person can read, its message not deleted and its bytes kept;
+`start_ms` and `end_ms` are 0. Anything else is answered `UNAVAILABLE` with the
+reason in `body` ("Only a text file of up to 1 MB can be summarized.", "That
+file is no longer here."), or `FORBIDDEN`. A file's summary is stored under the
+file and answered from there to anyone who can read it. `attachment_id` is 0 for
+the other scopes.
 
 **`SUMMARY` (S → C), `0x00FE`** — the answer, once, to one `SUMMARIZE`.
 

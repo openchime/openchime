@@ -5744,6 +5744,24 @@ static void sc_feed_summary(stc *s, uint32_t req, uint8_t status) {
  * new request; closed, it is gone. One closed while it is made is detached,
  * and its person is told when it is (SUMMARY_READY), which opens as it was
  * made; one cancelled is cancelled, and nothing it said after counts. */
+/* A text file's summary (OCW_SUM_FILE): the request names the file; the pane
+ * keeps its name; asking again names it again. */
+static void test_summary_file_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t req = oca_client_summarize_file(s->cl, 1, 0x6001, "quote.txt");
+    CHECK(req != 0 && m->summary_open && m->summary_scope == OCW_SUM_FILE && m->summary_attachment == 0x6001 &&
+          !strcmp(m->summary_file_name, "quote.txt"));
+    sc_step(s);
+    ocw_rbuf p; ocw_summarize sm;
+    CHECK(sc_read(s, OCW_MSG_SUMMARIZE, &p) && ocw_decode_summarize(&p, &sm) == OCW_OK && sm.req_id == req &&
+          sm.scope == OCW_SUM_FILE && sm.attachment_id == 0x6001 && sm.channel_id == 1);
+    CHECK(oca_client_summarize_file(s->cl, 1, 0, "none") == 0);   /* no file, no request */
+    sc_stop(s);
+}
+
 static void test_summary_frames(void) {
     stc *s = sc_start();
     if (!s) return;
@@ -9325,5 +9343,6 @@ int run_client_core_tests(void) {
     test_word_diff();
     test_tidy_candidates();
     oc_test_rmtree(g_dir);
+    test_summary_file_frames();
     return failures;
 }

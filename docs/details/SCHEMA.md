@@ -2915,3 +2915,12 @@ A saved message checked off, and a person's own to-do items. *Written* by
 which lists done ones for 30 days, and by the reminder tick, which fires a
 reminder once (`reminded_at_ms`) and never one that is done. A to-do item's
 fired reminder is a row of `LIST_ACTIVITY` ([PROTOCOL.md](./PROTOCOL.md)).
+
+## 3cw. Migration 0110 — a text file's summary (REQ-310)
+
+```sql
+ALTER TABLE summary_requests ADD COLUMN attachment_id INTEGER NOT NULL DEFAULT 0;
+```
+
+The file a request summarizes (`SUMMARIZE` scope 5), 0 for a conversation's
+span. Its summary is a `summary_nodes` row keyed `f:<attachment id>`.

@@ -1142,6 +1142,8 @@ void oca_model_close_summary(oca_model *m) {
     m->summary_resend = 0;
     m->summary_notice = 0;
     m->summary_channel = m->summary_start = m->summary_end = 0;
+    m->summary_attachment = 0;
+    m->summary_file_name[0] = '\0';
 }
 
 int oca_model_summary_notice_take(oca_model *m, oca_summary_notice *out) {

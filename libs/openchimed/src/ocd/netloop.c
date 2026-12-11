@@ -2168,6 +2168,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         const ocd_config *cfg = ocd_config_get();
         const char *bd = cfg->blob_dir;
         ocd_nl_blobs = ocd_blobstore_open(bd, cfg->s3.endpoint ? &cfg->s3 : NULL);
+        ocd_sum_set_blobs(ocd_nl_blobs);   /* a file's text, for its summary (OCW_SUM_FILE) */
         if (!ocd_nl_blobs) {
             /* The path is in the message because this is the failure that
              * actually happens: every path default points into `/data`, which
@@ -2225,6 +2226,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         if (!ocd_nl_xfers) {
             fprintf(stderr, "openchimed: cannot start: starting %d transfer "
                             "worker(s): %s\n", nw, strerror(errno));
+            ocd_sum_set_blobs(NULL);
             ocd_blobstore_close(ocd_nl_blobs); ocd_nl_blobs = NULL;
             close(ep); close(lfd); ocd_nl_loop_state_free(conns); return -1;
         }
@@ -2635,6 +2637,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     free(ocd_nl_tts_out); ocd_nl_tts_out = NULL; ocd_nl_n_tts_out = ocd_nl_cap_tts_out = 0;
     ocd_xferpool_stop(ocd_nl_xfers);
     ocd_nl_xfers = NULL;
+    ocd_sum_set_blobs(NULL);
     ocd_blobstore_close(ocd_nl_blobs);
     ocd_nl_blobs = NULL;
     ocd_ratelimit_free(ocd_nl_webhook_rl);

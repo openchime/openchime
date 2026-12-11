@@ -1,6 +1,7 @@
 /* The message menu: copy, edit, delete, reminders, download and export, and
  * the keyboard's route to it. */
 
+#include "ocg/summary.h"
 #include "ocg/messagemenu.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -194,6 +195,13 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
             oca_model_export_available(m)) {
             snprintf(lbl, sizeof lbl, "Save compatible copy of %s", msg->attach[i].filename);
             OCG_MI_ITEM(50 + i, lbl);
+        }
+        /* A text file's summary (REQ-310), where summaries are on. */
+        if (!msg->attach[i].reclaimed && oca_model_summarize_available(m) && !locked &&
+            (msg->attach[i].media_kind == OCW_MEDIA_SNIPPET || !strncmp(msg->attach[i].mime, "text/", 5)) &&
+            msg->attach[i].size <= OCW_SUM_FILE_MAX) {
+            snprintf(lbl, sizeof lbl, "Summarize %s", msg->attach[i].filename);
+            OCG_MI_ITEM(70 + i, lbl);
         }
     }
     if (msg->n_attach) OCG_MI_SEP();
@@ -479,8 +487,10 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
         oca_client_pin(ocg_ui_client(), chan, mid, msg->pinned ? OCW_PIN_REMOVE : OCW_PIN_ADD);
     } else if (cmd >= 30 && cmd - 30 < msg->n_attach) {
         ocg_draw_download_attachment(hwnd, &msg->attach[cmd - 30]);
-    } else if (cmd >= 50 && cmd - 50 < msg->n_attach) {
+    } else if (cmd >= 50 && cmd < 70 && cmd - 50 < msg->n_attach) {
         ocg_composer_export_video(hwnd, msg->attach[cmd - 50].id, msg->attach[cmd - 50].filename);
+    } else if (cmd >= 70 && cmd - 70 < msg->n_attach) {
+        ocg_summary_summarize_file(hwnd, chan, msg->attach[cmd - 70].id, msg->attach[cmd - 70].filename);
     }
 }
 

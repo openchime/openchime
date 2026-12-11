@@ -1007,6 +1007,7 @@ typedef struct ocd_job {
     uint8_t        sum_scope;
     uint64_t       sum_start, sum_end;
     uint64_t       sum_root;       /* OCW_SUM_THREAD: the thread's root */
+    uint64_t       sum_attachment;   /* OCW_SUM_FILE: the file */
     int            sum_tz;
     int64_t        sum_row;
     uint64_t       sum_notice;
@@ -2164,6 +2165,7 @@ typedef struct ocd_dbres {
      * cancelled one's running row (`sum_row`, for the worker to stop). */
     uint64_t                sum_notice, sum_user, sum_made_at;
     uint8_t                 sum_scope;
+    uint64_t                sum_attachment;   /* SUMMARY_NEED of OCW_SUM_FILE: the file */
     int64_t                 sum_row;
     /* AUTH_OK: the person's notices not yet seen, oldest first. Heap. */
     struct ocd_sum_notice_row { uint64_t id, channel_id, start_ms, end_ms, made_at_ms; uint8_t scope, status; }

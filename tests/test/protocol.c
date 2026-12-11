@@ -1837,6 +1837,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 75);
     CHECK(OCW_PROTOCOL_VERSION >= 76);
     CHECK(OCW_PROTOCOL_VERSION >= 77);
+    CHECK(OCW_PROTOCOL_VERSION >= 78);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -3949,7 +3950,7 @@ static void test_reminder_frames(void) {
 
 /* SUMMARIZE (REQ-310) both ways, a thread's root after the span. */
 static void test_summarize_frames(void) {
-    ocw_summarize in = { 7, 3, OCW_SUM_THREAD, 0, 0, 4242 }, out;
+    ocw_summarize in = { 7, 3, OCW_SUM_THREAD, 0, 0, 4242, 0 }, out;
     ROUNDTRIP(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SUMMARIZE, h, p);
     CHECK(ocw_decode_summarize(&p, &out) == OCW_OK && out.req_id == 7 && out.channel_id == 3 &&
           out.scope == OCW_SUM_THREAD && out.thread_root == 4242);
@@ -4254,6 +4255,16 @@ static void test_error_texts(void) {
     CHECK(ocw_error_text(65000) == NULL);
 }
 
+/* SUMMARIZE of a file (REQ-310): the scope and the attachment, round trip. */
+static void test_summarize_file(void) {
+    uint8_t frame[128];
+    ocw_summarize in = { 7, 3, OCW_SUM_FILE, 0, 0, 0, 0x5150 };
+    ROUNDTRIP(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SUMMARIZE, h, p);
+    ocw_summarize out;
+    CHECK(ocw_decode_summarize(&p, &out) == OCW_OK && out.req_id == 7 && out.channel_id == 3 &&
+          out.scope == OCW_SUM_FILE && out.attachment_id == 0x5150);
+}
+
 int run_protocol_tests(void) {
     printf("test_protocol: primitives, handshake, auth, messaging, backfill,\n");
     printf("               error, size limits, malformed frames, version negotiation\n");
@@ -4319,5 +4330,6 @@ int run_protocol_tests(void) {
     test_malformed();
     test_version_negotiation();
     test_heavy_queued();
+    test_summarize_file();
     return failures;
 }

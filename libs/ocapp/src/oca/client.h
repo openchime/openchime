@@ -248,6 +248,10 @@ uint32_t oca_client_summarize(oca_client *c, uint64_t channel_id, uint8_t scope,
 /* A thread's summary (REQ-310): its root `root` and every reply, opened as the
  * other summaries are. The request's id, or 0. */
 uint32_t oca_client_summarize_thread(oca_client *c, uint64_t channel_id, uint64_t root);
+
+/* A text file's summary (OCW_SUM_FILE): the file `attachment_id` in
+ * `channel_id`, `name` the pane's title; answered as a conversation's is. */
+uint32_t oca_client_summarize_file(oca_client *c, uint64_t channel_id, uint64_t attachment_id, const char *name);
 void     oca_client_close_summary(oca_client *c);
 /* Ask again for the open summary that was not made, over the same span: the new
  * request id, or 0 when there is nothing to retry (none open, still waiting,

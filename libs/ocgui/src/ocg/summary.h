@@ -87,6 +87,8 @@ void ocg_summary_hit_run(ocg_window *hwnd, int i);
  * the conversation so its citations can be gone to. */
 void ocg_summary_thread_start(ocg_window *hwnd, uint64_t cid, uint64_t root);
 void ocg_summary_summarize_start(ocg_window *hwnd, uint64_t cid, uint8_t scope, uint64_t rs, uint64_t re);
+/* A text file's summary (OCW_SUM_FILE), in the pane, titled with its name. */
+void ocg_summary_summarize_file(ocg_window *hwnd, uint64_t cid, uint64_t aid, const char *name);
 /* Open a summary notice (REQ-310): in its conversation, the summary as it was
  * made, in the pane beside it. */
 void ocg_summary_open_notice(ocg_window *hwnd, uint64_t id, uint64_t cid, uint8_t scope);

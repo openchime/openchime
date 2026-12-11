@@ -6,6 +6,8 @@
 #include "ocd/sum_worker.h"
 #include "ocd/harness.h"
 #include "ocd/heavy_budget.h"
+#include "ocd/blobstore.h"
+#include "ocw/protocol.h"
 
 #include <ctype.h>
 #include <pthread.h>
@@ -31,6 +33,7 @@ typedef struct req {
     int64_t     row;              /* summary_requests.id, 0 for idle work */
     volatile int64_t *cancel;     /* the row its asker cancelled (ocd_sum_worker_cancel) */
     int64_t     root;             /* a thread's summary (OCW_SUM_THREAD): its root; 0 a span */
+    int64_t     attachment;       /* OCW_SUM_FILE: the file, else 0 */
 } req;
 
 /* One build: the connection, the engine, the gate and the nodes made so far. */
@@ -968,6 +971,139 @@ static void build_done(build *b) {
 /* Build one period and hand it to the sink; built again once if a message
  * changed while it was being built. `yield` (idle work only) stops it when a
  * request is waiting. */
+/* ---- a text file (OCW_SUM_FILE) ---- */
+
+static struct ocd_blobstore *g_blobs;
+void ocd_sum_set_blobs(struct ocd_blobstore *bs) { __atomic_store_n(&g_blobs, bs, __ATOMIC_RELEASE); }
+
+/* The file's text (heap, NUL-ended, NULs within it read as spaces), its
+ * message, and its name; -1 when it cannot be read. */
+static int read_file(sqlite3 *db, int64_t aid, char **text, int64_t *mid, char *name, size_t namecap) {
+    struct ocd_blobstore *bs = __atomic_load_n(&g_blobs, __ATOMIC_ACQUIRE);
+    sqlite3_stmt *st = NULL;
+    char key[80] = "";
+    uint64_t size = 0;
+    *mid = 0; name[0] = '\0';
+    if (sqlite3_prepare_v2(db, "SELECT storage_key, size, COALESCE(message_id,0), filename FROM attachments WHERE id=?1;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, aid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const unsigned char *k = sqlite3_column_text(st, 0), *fn = sqlite3_column_text(st, 3);
+            snprintf(key, sizeof key, "%s", k ? (const char *)k : "");
+            size = (uint64_t)sqlite3_column_int64(st, 1);
+            *mid = sqlite3_column_int64(st, 2);
+            snprintf(name, namecap, "%s", fn ? (const char *)fn : "a file");
+        }
+    }
+    sqlite3_finalize(st);
+    if (!bs || !key[0] || size > OCW_SUM_FILE_MAX) return -1;
+    uint64_t have = 0;
+    ocd_blob_reader *rd = ocd_blob_get_begin(bs, key, &have);
+    if (!rd) return -1;
+    char *buf = malloc((size_t)have + 1);
+    size_t at = 0;
+    long k;
+    while (buf && at < have && (k = ocd_blob_get_chunk(rd, buf + at, (size_t)have - at)) > 0) at += (size_t)k;
+    ocd_blob_get_close(rd);
+    if (!buf || at != have) { free(buf); return -1; }
+    for (size_t i = 0; i < at; i++) if (!buf[i]) buf[i] = ' ';
+    buf[at] = '\0';
+    *text = buf;
+    return 0;
+}
+
+/* A file's summary: its text read whole when it fits, or notes on each part
+ * of it merged first, as a long message's are; kept under "f:<id>". */
+static int build_file(build *b, int64_t aid, ref *out) {
+    memset(out, 0, sizeof *out);
+    char key[40];
+    snprintf(key, sizeof key, "f:%lld", (long long)aid);
+    if (find(b, key, out)) return 0;
+    char *text = NULL, name[256];
+    int64_t mid = 0;
+    if (read_file(b->db, aid, &text, &mid, name, sizeof name) != 0) {
+        snprintf(b->err, sizeof b->err, "the file could not be read");
+        return -1;
+    }
+    snprintf(b->where, sizeof b->where, "the file %.140s", name);
+    int rc = -1;
+    char **parts = NULL;
+    int np = 0;
+    ref *kids = NULL;
+    int nk = 0;
+    ocd_sum_lines l = {0};
+    ocd_sum_input *in = NULL;
+    int n_in = 0;
+    uint32_t tok = 0, cpu = 0;
+    char *body = NULL;
+    size_t words = 0;
+    if (ocd_sum_split_text(text, b->cfg->threshold, &parts, &np) != 0) { snprintf(b->err, sizeof b->err, "out of memory"); goto done; }
+    if (np <= 1) {
+        char intro[400];
+        snprintf(intro, sizeof intro, "The text of %s.", b->where);
+        if (ocd_sum_lines_add_full(&l, text, 0, NULL, &mid, 1, &mid, 1, name, 0) != 0) goto done;
+        words = ocd_sum_lines_words(&l);
+        if (!(body = write_summary(b, intro, &l, words, &tok, &cpu))) goto done;
+        if (!(in = malloc(sizeof *in))) goto done;
+        in[0].kind = OCD_SUM_IN_MSG; in[0].id = mid; in[0].stamp = 0;
+        n_in = 1;
+    } else {
+        if (!(kids = calloc((size_t)np, sizeof *kids))) goto done;
+        for (int k = 0; k < np; k++) {
+            char pk[64];
+            snprintf(pk, sizeof pk, "%s:%d/%d", key, k + 1, np);
+            if (find(b, pk, &kids[nk])) { nk++; continue; }
+            ocd_sum_lines pl = {0};
+            char intro[400];
+            snprintf(intro, sizeof intro, "Part %d of %d of %s.", k + 1, np, b->where);
+            char *nb = NULL;
+            uint32_t t2 = 0, c2 = 0;
+            if (ocd_sum_lines_add_full(&pl, parts[k], 0, NULL, &mid, 1, &mid, 1, name, 0) == 0) {
+                words += ocd_sum_lines_words(&pl);
+                nb = take_notes(b, "file", intro, &pl, &t2, &c2);
+            }
+            ocd_sum_lines_free(&pl);
+            if (!nb) goto done;
+            ocd_sum_input *pi = malloc(sizeof *pi);
+            if (!pi) { free(nb); goto done; }
+            pi[0].kind = OCD_SUM_IN_MSG; pi[0].id = mid; pi[0].stamp = 0;
+            ocd_sum_new x;
+            memset(&x, 0, sizeof x);
+            x.kind = OCD_SUM_KIND_CHUNK;
+            snprintf(x.ikey, sizeof x.ikey, "%s", pk);
+            x.first_msg_id = x.last_msg_id = mid;
+            x.tokens_in = t2; x.cpu_ms = c2;
+            if (keep(b, &x, nb, pi, 1, &kids[nk]) != 0) goto done;
+            nk++;
+        }
+        if (fit(b, &kids, &nk, OCD_SUM_INPUT_TOKENS) != 0) goto done;
+        if (kid_lines(b, kids, nk, &l) != 0) goto done;
+        char intro[400];
+        snprintf(intro, sizeof intro, "Notes on consecutive parts of %s, in order. Each is: (kind) topic: what it says.", b->where);
+        if (!(body = write_summary(b, intro, &l, words, &tok, &cpu))) goto done;
+        if (!(in = inputs_of(kids, nk))) goto done;
+        n_in = nk;
+    }
+    {
+        ocd_sum_new pp;
+        memset(&pp, 0, sizeof pp);
+        pp.kind = OCD_SUM_KIND_PERIOD;
+        snprintf(pp.ikey, sizeof pp.ikey, "%s", key);
+        pp.first_msg_id = pp.last_msg_id = mid;
+        pp.tokens_in = tok; pp.cpu_ms = cpu;
+        rc = keep(b, &pp, body, in, n_in, out);
+        body = NULL; in = NULL;
+    }
+done:
+    free(body);
+    free(in);
+    free(text);
+    if (kids) { ref_free(kids, nk); free(kids); }
+    ocd_sum_lines_free(&l);
+    ocd_sum_parts_free(parts, np);
+    return rc;
+}
+
 static int run_build(const ocd_sum_worker_cfg *cfg, sqlite3 *db, const char *version, void **engine,
                      ocd_sum_load *gate, volatile int *stopping, volatile int *yield, const req *r, char *err,
                      size_t errcap) {
@@ -982,7 +1118,8 @@ static int run_build(const ocd_sum_worker_cfg *cfg, sqlite3 *db, const char *ver
         memset(&a, 0, sizeof a);
         a.conn_id = r->conn_id; a.req_id = r->req_id; a.channel = r->channel; a.request_id = r->row;
         a.start_ms = r->start_ms; a.end_ms = r->end_ms; a.tz_offset_min = r->tz; a.version = version;
-        int built = build_period(&b, r->start_ms, r->end_ms, r->tz, &top);
+        int built = r->attachment ? build_file(&b, r->attachment, &top)
+                                  : build_period(&b, r->start_ms, r->end_ms, r->tz, &top);
         if (r->row)
             fprintf(stderr, "summary: request %lld spent %d calls: %u tokens in, %u out; reading %.1fs, writing "
                     "%.1fs, %.1fs in all; %d dropped by the checks; %d written again; %d asked again after running "
@@ -1080,7 +1217,7 @@ int ocd_sum_build_keep(const ocd_sum_worker_cfg *cfg, void **engine, int64_t cha
     char version[160];
     ocd_sum_version(cfg->engine, cfg->threshold, cfg->gap_ms, version, sizeof version);
     volatile int stopping = 0;
-    req r = { 0, 0, channel, start_ms, end_ms, tz_offset_min, 0, NULL, 0 };
+    req r = { 0, 0, channel, start_ms, end_ms, tz_offset_min, 0, NULL, 0, 0 };
     int rc = run_build(cfg, db, version, engine, NULL, &stopping, NULL, &r, err, errcap);
     sqlite3_close(db);
     return rc;
@@ -1210,7 +1347,7 @@ static int next_request(ocd_sum_worker *w, req *out) {
     sqlite3_stmt *st = NULL;
     int got = 0;
     if (sqlite3_prepare_v2(w->db,
-            "SELECT id, conn_id, req_id, channel_id, start_ms, end_ms, tz_offset_min, root_id FROM summary_requests "
+            "SELECT id, conn_id, req_id, channel_id, start_ms, end_ms, tz_offset_min, root_id, attachment_id FROM summary_requests "
             "WHERE state='queued' ORDER BY id LIMIT 1;", -1, &st, NULL) == SQLITE_OK &&
         sqlite3_step(st) == SQLITE_ROW) {
         memset(out, 0, sizeof *out);
@@ -1222,6 +1359,7 @@ static int next_request(ocd_sum_worker *w, req *out) {
         out->end_ms = sqlite3_column_int64(st, 5);
         out->tz = sqlite3_column_int(st, 6);
         out->root = sqlite3_column_int64(st, 7);
+        out->attachment = sqlite3_column_int64(st, 8);
         got = 1;
     }
     sqlite3_finalize(st);
@@ -1265,7 +1403,7 @@ static int idle_step(ocd_sum_worker *w, void **engine) {
             free(body);
             continue;
         }
-        req r = { 0, 0, k->channel, k->start, k->end, k->tz, 0, NULL, 0 };
+        req r = { 0, 0, k->channel, k->start, k->end, k->tz, 0, NULL, 0, 0 };
         int rc = run_build(&w->cfg, w->db, v, engine, &w->gate, &w->stopping, &w->pending, &r, err, sizeof err);
         if (rc != 0 && !yielded(w, rc)) {
             if (!w->stopping) fprintf(stderr, "summary: channel %lld, background: %s\n", (long long)k->channel, err);
@@ -1285,7 +1423,7 @@ static int idle_step(ocd_sum_worker *w, void **engine) {
         sqlite3_bind_text(st, 1, v, -1, SQLITE_STATIC);
         if (sqlite3_step(st) == SQLITE_ROW) {
             req r = { 0, 0, sqlite3_column_int64(st, 0), sqlite3_column_int64(st, 1), sqlite3_column_int64(st, 2),
-                      sqlite3_column_int(st, 3), 0, NULL, 0 };
+                      sqlite3_column_int(st, 3), 0, NULL, 0, 0 };
             sqlite3_finalize(st);
             st = NULL;
             int rc = run_build(&w->cfg, w->db, v, engine, &w->gate, &w->stopping, &w->pending, &r, err, sizeof err);

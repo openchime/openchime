@@ -1,5 +1,6 @@
 /* The database writer (dbwriter.h): summaries (REQ-310, ARCH-116). */
 
+#include "ocd/sum_store.h"
 #include "ocd/dbwriter.priv.h"
 
 /* The worker's batch: it waits on `cv` until the writer has stored it. */
@@ -75,7 +76,7 @@ ocd_dbres *ocd_dbw_process_summary_queue(sqlite3 *db, const ocd_job *j) {
     if (sqlite3_prepare_v2(db,
             "UPDATE summary_requests SET conn_id=?1, req_id=?2 WHERE id=(SELECT id FROM summary_requests "
             "WHERE user_id=?3 AND channel_id=?4 AND scope=?5 AND tz_offset_min=?6 AND start_ms=?7 "
-            "AND (scope<>?9 OR end_ms=?8) AND root_id=?10 ORDER BY id LIMIT 1);", -1, &st, NULL) == SQLITE_OK) {
+            "AND (scope<>?9 OR end_ms=?8) AND root_id=?10 AND attachment_id=?11 ORDER BY id LIMIT 1);", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
         sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
@@ -86,13 +87,14 @@ ocd_dbres *ocd_dbw_process_summary_queue(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 8, (sqlite3_int64)j->sum_end);
         sqlite3_bind_int(st, 9, OCW_SUM_RANGE);
         sqlite3_bind_int64(st, 10, (sqlite3_int64)j->sum_root);
+        sqlite3_bind_int64(st, 11, (sqlite3_int64)j->sum_attachment);
         if (sqlite3_step(st) == SQLITE_DONE) joined = sqlite3_changes(db) == 1;
     }
     sqlite3_finalize(st);
     st = NULL;
     if (!joined && sqlite3_prepare_v2(db,
             "INSERT INTO summary_requests (conn_id, req_id, user_id, channel_id, scope, start_ms, end_ms, "
-            "tz_offset_min, created_at_ms, root_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10);", -1, &st, NULL) == SQLITE_OK) {
+            "tz_offset_min, created_at_ms, root_id, attachment_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11);", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->conn_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->sum_req);
         sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
@@ -103,6 +105,7 @@ ocd_dbres *ocd_dbw_process_summary_queue(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int(st, 8, j->sum_tz);
         sqlite3_bind_int64(st, 9, (sqlite3_int64)dbw_now_ms());
         sqlite3_bind_int64(st, 10, (sqlite3_int64)j->sum_root);
+        sqlite3_bind_int64(st, 11, (sqlite3_int64)j->sum_attachment);
         sqlite3_step(st);
     }
     sqlite3_finalize(st);
@@ -388,7 +391,59 @@ int ocd_dbwriter_sum_store(ocd_dbwriter *w, const ocd_sum_answer *a, ocd_sum_new
 /* A SUMMARIZE: who may read the channel, the span as the reader means it, and
  * the summary if one is stored (an older version's too: it is served while the
  * worker makes the new one). */
+/* A text file's summary (OCW_SUM_FILE): a text file or snippet of up to
+ * OCW_SUM_FILE_MAX in a conversation the asker can read, its message not
+ * deleted and its bytes kept; stored under the file's key ("f:<id>"). */
+static ocd_dbres *file_lookup(sqlite3 *rdb, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    uint64_t cid = 0, size = 0;
+    int ok = 0, text = 0, gone = 1;
+    if (sqlite3_prepare_v2(rdb,
+            "SELECT a.channel_id, a.size, (a.mime LIKE 'text/%' OR COALESCE(m.kind,0)=2), "
+            "       (COALESCE(a.reclaimed_at_ms,0) <> 0 OR a.message_id IS NULL OR "
+            "        EXISTS(SELECT 1 FROM messages x WHERE x.id=a.message_id AND x.deleted_at_ms IS NOT NULL)) "
+            "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id=a.id WHERE a.id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->sum_attachment);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            ok = 1;
+            cid = (uint64_t)sqlite3_column_int64(st, 0);
+            size = (uint64_t)sqlite3_column_int64(st, 1);
+            text = sqlite3_column_int(st, 2);
+            gone = sqlite3_column_int(st, 3);
+        }
+    }
+    sqlite3_finalize(st);
+    if (!ok || !cid || !ocd_dbw_channel_read_access(rdb, cid, j->user_id))
+        return sum_answer(j->conn_id, j->sum_req, OCW_SUM_FORBIDDEN, cid ? cid : j->channel_id);
+    if (gone || !text || size > OCW_SUM_FILE_MAX) {
+        ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_UNAVAILABLE, cid);
+        if (r) r->sum_body = strdup(gone ? "That file is no longer here."
+                                         : "Only a text file of up to 1 MB can be summarized.");
+        return r;
+    }
+    char key[40];
+    snprintf(key, sizeof key, "f:%llu", (unsigned long long)j->sum_attachment);
+    int64_t id = 0;
+    char *body = NULL;
+    if (ocd_sum_find_ikey(rdb, key, j->sum_version ? j->sum_version : "", &id, &body) && ocd_sum_body_readable(body)) {
+        ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_OK, cid);
+        if (r) {
+            r->sum_id = (uint64_t)id;
+            r->sum_body = ocd_sum_client_body(rdb, body, (int64_t)cid, 0, 0);
+            r->sum_version = strdup(j->sum_version ? j->sum_version : "");
+            if (!r->sum_body) r->sum_status = OCW_SUM_FAILED;
+        }
+        free(body);
+        return r;
+    }
+    free(body);
+    ocd_dbres *r = sum_answer(j->conn_id, j->sum_req, OCW_SUM_OK, cid);
+    if (r) { r->type = OCD_RES_SUMMARY_NEED; r->sum_scope = OCW_SUM_FILE; r->sum_attachment = j->sum_attachment; }
+    return r;
+}
+
 ocd_dbres *ocd_dbw_process_summary_lookup(sqlite3 *rdb, const ocd_job *j) {
+    if (j->sum_scope == OCW_SUM_FILE) return file_lookup(rdb, j);
     if (!ocd_dbw_channel_read_access(rdb, j->channel_id, j->user_id))
         return sum_answer(j->conn_id, j->sum_req, OCW_SUM_FORBIDDEN, j->channel_id);
     int tz = 0;

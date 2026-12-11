@@ -62,6 +62,15 @@ of further topics; each line cites its messages as [n], a citation showing the
 message it cites and going to it. It is shown only to the person who asked, and
 forgotten when they close it or leave the conversation.
 
+**A text file.** A text file or snippet of up to 1 MB can be summarized from
+"Summarize <name>" on its message's menu (`SUMMARIZE` scope 5). The worker reads
+its text from the blob store and makes it as it makes a long message's notes:
+the text whole when it fits a call, otherwise notes on each part of it, merged,
+then the summary, under the same limits, queue, cancel and detach as a
+conversation's. It cites the file's message, is stored under the file (`f:<id>`)
+and answered from storage after that; the pane is titled with the file's name,
+without a span's dates or counts. PDFs and Office documents are not summarized.
+
 ## 2. How a summary is made
 
 **What is summarized.** People's messages and integrations' posts, an

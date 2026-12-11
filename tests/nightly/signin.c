@@ -1889,7 +1889,7 @@ static void test_demo_workspace(void) {
         CHECK(ui_db_int(d, "SELECT COUNT(*) FROM call_recordings") == 0);
         int made = 0, held = 0;
         for (uint32_t i = 0; i < 6; i++) {
-            ocw_summarize sm = { 9000 + i, general, OCW_SUM_TODAY, 0, 0, 0 };
+            ocw_summarize sm = { 9000 + i, general, OCW_SUM_TODAY, 0, 0, 0, 0 };
             ocw_wbuf_init(&wb, buf, sizeof buf);
             CHECK(ocw_encode_summarize(&wb, u.version, &sm) == OCW_OK && ui_wire_send(&u, buf, wb.len) == 0);
             for (int k = 0; k < 2000; k++) {

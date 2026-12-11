@@ -363,6 +363,7 @@ const char *oca_summary_scope_name(uint8_t scope) {
     case OCW_SUM_DAILY:  return "Since yesterday";
     case OCW_SUM_WEEK:   return "Last 7 days";
     case OCW_SUM_THREAD: return "Thread";
+    case OCW_SUM_FILE:   return "A file";
     default:            return "Custom date range";
     }
 }
@@ -389,6 +390,10 @@ void oca_summary_dates(uint64_t start_ms, uint64_t end_ms, char *out, size_t cap
 void oca_summary_wait_title(uint8_t scope, uint64_t start_ms, uint64_t end_ms, const char *where,
                            char *out, size_t cap) {
     char span[40];
+    if (scope == OCW_SUM_FILE) {   /* `where` is the file's name */
+        snprintf(out, cap, "Summarizing %s", where && *where ? where : "the file");
+        return;
+    }
     switch (scope) {
     case OCW_SUM_UNREAD: snprintf(span, sizeof span, "unreads"); break;
     case OCW_SUM_TODAY:  snprintf(span, sizeof span, "today"); break;
@@ -406,6 +411,11 @@ void oca_summary_notice_title(uint8_t status, uint8_t scope, uint64_t start_ms, 
     if (scope == OCW_SUM_RANGE && end_ms > start_ms) oca_summary_dates(start_ms, end_ms, span, sizeof span);
     else snprintf(span, sizeof span, "%s", oca_summary_scope_name(scope));
     if (!where || !*where) where = "this conversation";
+    if (scope == OCW_SUM_FILE) {   /* a file in `where` */
+        if (status == OCW_SUM_OK) snprintf(out, cap, "Your summary of a file in %s is ready", where);
+        else snprintf(out, cap, "Couldn't summarize a file in %s", where);
+        return;
+    }
     if (status == OCW_SUM_OK) snprintf(out, cap, "Your summary of %s (%s) is ready", where, span);
     else snprintf(out, cap, "Couldn't summarize %s (%s)", where, span);
 }

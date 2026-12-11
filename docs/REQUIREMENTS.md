@@ -1637,7 +1637,10 @@ where one exists.
   gone on when its asker closed it, asked to be told when it is ready, left the
   app, or the daemon restarted, and they have been told in the app — a toast,
   and an entry in Activity — when it was ready, opening it as it was made; or
-  they have cancelled it.
+  they have cancelled it. A **text file or snippet** of up to 1 MB in a
+  conversation they can read has been summarized the same way, from its text,
+  through "Summarize" on its menu, its summary titled with the file's name and
+  kept for the next person who asks.
 - **REQ-311.** A summary has been **made recursively, from small pieces**: a
   span whose messages fit one prompt summarized from them directly; a larger one
   cut into chunks of whole messages (a whole thread where it fits) under one

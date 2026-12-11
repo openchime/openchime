@@ -702,6 +702,10 @@ typedef struct {
     uint64_t  summary_channel;
     uint64_t  summary_start, summary_end;   /* the span: asked for, then as covered */
     uint64_t  summary_root;      /* OCW_SUM_THREAD: the thread's root */
+
+    /* OCW_SUM_FILE: the file summarized, and its name, for the pane's title. */
+    uint64_t  summary_attachment;
+    char      summary_file_name[256];
     char     *summary_error;
     oca_summary_view summary;
     /* Summaries made while their asker was not watching, not yet opened or

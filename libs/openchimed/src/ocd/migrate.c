@@ -2285,6 +2285,11 @@ static const char MIGRATION_0109[] =
     "CREATE INDEX idx_todo_user ON todo_items(user_id, done_at_ms);"
     "CREATE INDEX idx_todo_remind ON todo_items(remind_at_ms) WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL;";
 
+static const char MIGRATION_0110[] =
+    /* A text file's summary (REQ-310): the request names the file (0 for a
+     * conversation's span). */
+    "ALTER TABLE summary_requests ADD COLUMN attachment_id INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2395,6 +2400,7 @@ const ocd_migration ocd_migrations[] = {
     { 107, MIGRATION_0107 },
     { 108, MIGRATION_0108 },
     { 109, MIGRATION_0109 },
+    { 110, MIGRATION_0110 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

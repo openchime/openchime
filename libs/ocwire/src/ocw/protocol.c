@@ -803,6 +803,7 @@ ocw_result ocw_encode_summarize(ocw_wbuf *w, uint16_t version, const ocw_summari
     ocw_w_u64(w, m->start_ms);
     ocw_w_u64(w, m->end_ms);
     ocw_w_u64(w, m->thread_root);
+    ocw_w_u64(w, m->attachment_id);
     return frame_end(w, off);
 }
 
@@ -4153,6 +4154,7 @@ ocw_result ocw_decode_summarize(ocw_rbuf *p, ocw_summarize *m) {
     m->start_ms = ocw_r_u64(p);
     m->end_ms = ocw_r_u64(p);
     m->thread_root = ocw_r_u64(p);
+    m->attachment_id = ocw_r_u64(p);
     return r_done(p);
 }
 

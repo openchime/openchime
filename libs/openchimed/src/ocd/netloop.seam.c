@@ -236,6 +236,7 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
              ocd_srccount_init(&ocd_nl_by_src, 2 * NETLOOP_MAX_FD) == 0;
     if (ok) {
         ocd_nl_blobs = ocd_blobstore_open(cfg->blob_dir, NULL);
+        ocd_sum_set_blobs(ocd_nl_blobs);   /* a file's text, for its summary (OCW_SUM_FILE) */
         snprintf(ocd_nl_blob_dir, sizeof ocd_nl_blob_dir, "%s", cfg->blob_dir);
         ocd_nl_spol = cfg->storage;
         memset(&ocd_nl_sstat, 0, sizeof ocd_nl_sstat);
@@ -619,6 +620,7 @@ void ocd_netloop_seam_stop(ocd_netloop_test *t) {
     ocd_callrec_worker_stop(ocd_nl_callrec); ocd_nl_callrec = NULL; ocd_nl_callrec_fd = -1;
     ocd_tts_worker_stop(ocd_nl_tts); ocd_nl_tts = NULL;
     ocd_xferpool_stop(ocd_nl_xfers); ocd_nl_xfers = NULL;
+    ocd_sum_set_blobs(NULL);
     ocd_blobstore_close(ocd_nl_blobs); ocd_nl_blobs = NULL;
     ocd_ratelimit_free(ocd_nl_webhook_rl); ocd_nl_webhook_rl = NULL;
     ocd_ratelimit_free(ocd_nl_proof_rl); ocd_nl_proof_rl = NULL;

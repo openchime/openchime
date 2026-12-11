@@ -4252,6 +4252,8 @@ Each behaviour is marked with where it applies:
 - Notices: Bottom centre (default), Bottom right or Top right. *(Desktop)* — `shell/dialogs_app`
 - Toasts confirm, report failures, show progress, or offer Undo; screen readers hear them, failures assertively. *(Desktop)* — `shell/dialogs_app`
 - Errors while signed in show as failure toasts every time. *(Desktop)* — not asserted: Asserted wherever a failure is said (shell/sections_app "Starred is full (32).", summaries/notify_app).
+- A text file or snippet's menu offers "Summarize <name>" where summaries are on; its summary opens in the pane, titled with the file's name. *(Desktop)* — `summaries/file_app`
+- A text file of up to 1 MB can be summarized, from its text, the same way a conversation is; asked again, the stored summary answers. *(All clients)* — `summaries/file_app`
 - Toasts have an icon, an optional action like Undo or Retry, and ×. *(Desktop)* — `shell/dialogs_app`
 - Toasts stay clear of the composer and banners; with a dialog open they go bottom centre. *(Desktop)* — not asserted: Placement is the golden frames' (shell/toast, confirmation).
 - Hovering holds a toast; clicking it does nothing. *(Desktop)* — `shell/dialogs_app`

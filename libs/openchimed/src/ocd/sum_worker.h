@@ -101,6 +101,12 @@ typedef struct {
 
 typedef struct ocd_sum_worker ocd_sum_worker;
 
+/* Where a text file's bytes are (OCW_SUM_FILE): the daemon's blob store,
+ * shared by the net loop when it opens it, NULL meanwhile. Read on the
+ * worker's thread, as the export worker reads it on its own. */
+struct ocd_blobstore;
+void ocd_sum_set_blobs(struct ocd_blobstore *bs);
+
 ocd_sum_worker *ocd_sum_worker_start(const ocd_sum_worker_cfg *cfg, char *err, size_t errcap);
 /* The same worker without its thread: nothing is done until the caller runs
  * ocd_sum_worker_step. Stopped with ocd_sum_worker_stop. */

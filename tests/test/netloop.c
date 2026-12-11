@@ -5095,6 +5095,7 @@ typedef struct {
     void (*during)(void *ctx);
     void  *ctx;
     char   prompt[8192];            /* everything the last run was asked, for what went in */
+    int    saw_file;                /* prompts that carried the file test's marker */
 } sum_stub;
 /* The stub model's overview, as summary_doc_ok expects it back. */
 #define STUB_OVERVIEW "The ship date was set."
@@ -5106,6 +5107,7 @@ static int sstub_run(void *h, const char *system, const char *user, const char *
     sum_stub *s = h;
     s->calls++;
     snprintf(s->prompt, sizeof s->prompt, "%s\n%s", system ? system : "", user ? user : "");
+    if (user && strstr(user, "PLUMBER-QUOTE-7")) s->saw_file++;
     if (s->during) {
         void (*during)(void *) = s->during;
         s->during = NULL;
@@ -5263,7 +5265,7 @@ static int summarize_await(client *c, uint32_t req, uint8_t scope, ocw_summary *
     uint8_t buf[128];
     ocw_wbuf w;
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, scope, 0, 0, 0 };
+    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, scope, 0, 0, 0, 0 };
     if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &sm) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
     for (int i = 0; i < 50; i++) {
         ocw_header hdr;
@@ -5282,7 +5284,28 @@ static int summarize_thread_await(client *c, uint32_t req, uint64_t root, ocw_su
     uint8_t buf[128];
     ocw_wbuf w;
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, OCW_SUM_THREAD, 0, 0, root };
+    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, OCW_SUM_THREAD, 0, 0, root, 0 };
+    if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &sm) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    for (int i = 0; i < 50; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type != OCW_MSG_SUMMARY) continue;
+        if (ocw_decode_summary(&p, out) != OCW_OK || out->req_id != req) return -1;
+        snprintf(body, cap, "%.*s", (int)out->body.len, (const char *)out->body.ptr);
+        return 0;
+    }
+    return -1;
+}
+
+/* A text file's summary (OCW_SUM_FILE, REQ-310): a snippet summarised from its
+ * text, which the engine is given; asked again, the stored one, the engine not
+ * called; an image, and a file in a conversation the asker cannot read, refused. */
+static int summarize_file(client *c, uint32_t req, uint64_t aid, ocw_summary *out, char *body, size_t cap) {
+    uint8_t buf[128];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_summarize sm = { req, OCD_DEFAULT_CHANNEL, OCW_SUM_FILE, 0, 0, 0, aid };
     if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &sm) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
     for (int i = 0; i < 50; i++) {
         ocw_header hdr;
@@ -5311,6 +5334,80 @@ static int reply_to(client *c, uint64_t root, uint8_t tag, const char *text) {
         if (hdr.msg_type == OCW_MSG_SEND_ACK) return 0;
     }
     return -1;
+}
+
+static void test_summary_file(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_sumf.db") == 0);
+    if (!own.dbw) { own_end(&own); return; }
+    uint64_t alice = ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    g_sum_dbw = own.dbw;
+    sum_stub stub = {0};
+    static ocd_sum_engine eng;
+    eng.ctx = &stub; eng.version = "stub"; eng.open = sstub_open; eng.close = sstub_close; eng.run = sstub_run;
+    static ocd_sum_probe quiet = { sq_cpu, sq_mem, sq_net, sq_now, NULL };
+    ocd_sum_worker_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    static char sum_db[700];
+    snprintf(sum_db, sizeof sum_db, "%s", tpath("itest_sumf.db"));
+    cfg.db_path = sum_db; cfg.engine = &eng; cfg.probe = &quiet; cfg.sink.store = sq_store; cfg.sink.take = sq_take;
+    char err[256] = "";
+    ocd_sum_worker *wk = ocd_sum_worker_new(&cfg, err, sizeof err);
+    CHECK(wk != NULL);
+    ocd_netloop_set_summary(wk);
+    g_sum_wk = wk;
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t mid = say_something(&a, OCD_DEFAULT_CHANNEL, "Here is the quote.", 0x93);
+    /* A snippet with its text in the blob store; an image; a file in a private
+     * channel she is not in. */
+    const char *text = "The plumber quoted 400 for the boiler. PLUMBER-QUOTE-7. Work starts Monday.";
+    char blobs[700];
+    snprintf(blobs, sizeof blobs, "%s/blobs", tpath("data"));
+    ocd_blobstore *bs = ocd_blobstore_open(blobs, NULL);
+    CHECK(bs != NULL);
+    if (bs) {
+        ocd_blob_writer *bw = ocd_blob_put_begin(bs, "0000000000006001", strlen(text));
+        CHECK(bw && ocd_blob_put_chunk(bw, text, strlen(text)) == 0 && ocd_blob_put_commit(bw) == 0);
+    }
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(tpath("itest_sumf.db"), &db) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    char sql[1400];
+    snprintf(sql, sizeof sql,
+             "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, filename, mime, size, sha256, created_at_ms) "
+             "VALUES(%u, %d, %llu, %llu, '0000000000006001', 'quote.txt', 'text/plain', %zu, x'00', 1);"
+             "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, filename, mime, size, sha256, created_at_ms) "
+             "VALUES(%u, %d, %llu, %llu, '0000000000006002', 'p.png', 'image/png', 10, x'00', 1);"
+             "INSERT INTO channels(id, kind, name, is_public, created_at_ms) VALUES(777, 'channel', 'secret', 0, 1);"
+             "INSERT INTO attachments(id, channel_id, message_id, uploader_id, storage_key, filename, mime, size, sha256, created_at_ms) "
+             "VALUES(%u, 777, %llu, %llu, '0000000000006003', 'q.txt', 'text/plain', 10, x'00', 1);",
+             0x6001u, OCD_DEFAULT_CHANNEL, (unsigned long long)mid, (unsigned long long)alice, strlen(text),
+             0x6002u, OCD_DEFAULT_CHANNEL, (unsigned long long)mid, (unsigned long long)alice,
+             0x6003u, (unsigned long long)mid, (unsigned long long)alice);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+    ocw_summary sm;
+    char body[4096];
+    /* Summarised from its text. */
+    CHECK(summarize_file(&a, 31, 0x6001, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_OK && sm.channel_id == OCD_DEFAULT_CHANNEL &&
+          strstr(body, STUB_OVERVIEW) != NULL);
+    CHECK(stub.saw_file >= 1);
+    int calls = stub.calls;
+    /* Asked again: the stored one, the engine not called. */
+    CHECK(summarize_file(&a, 32, 0x6001, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_OK && strstr(body, STUB_OVERVIEW) != NULL);
+    CHECK(stub.calls == calls);
+    /* An image: not a text file. A file she cannot read: refused. */
+    CHECK(summarize_file(&a, 33, 0x6002, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_UNAVAILABLE &&
+          strstr(body, "text file") != NULL);
+    CHECK(summarize_file(&a, 34, 0x6003, &sm, body, sizeof body) == 0 && sm.status == OCW_SUM_FORBIDDEN);
+    CHECK(stub.calls == calls);
+    client_close(&a);
+    if (bs) ocd_blobstore_close(bs);
+    g_sum_wk = NULL;
+    if (wk) ocd_sum_worker_stop(wk);
+    own_end(&own);
 }
 
 static void test_summaries(void) {
@@ -5442,8 +5539,8 @@ static void test_summaries(void) {
         CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s2) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
         uint64_t now_ms = ocs_clock_wall_ms();
-        ocw_summarize q1 = { 30, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull, now_ms + 86400000ull, 0 };
-        ocw_summarize q2 = { 31, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull + 1000, now_ms + 86400000ull, 0 };
+        ocw_summarize q1 = { 30, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull, now_ms + 86400000ull, 0, 0 };
+        ocw_summarize q2 = { 31, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 2 * 86400000ull + 1000, now_ms + 86400000ull, 0, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q1) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
@@ -5518,7 +5615,7 @@ static void test_summaries(void) {
         CHECK(do_auth(&a2, "alice", "pw-alice", &ua) == 0);
         uint64_t now_ms = ocs_clock_wall_ms(), day = 86400000ull;
         int c0 = stub.calls;
-        ocw_summarize q = { 50, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 3 * day, now_ms + day + 7, 0 };
+        ocw_summarize q = { 50, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 3 * day, now_ms + day + 7, 0, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q) == OCW_OK);
         CHECK(send_frame(&a, buf, w.len) == 0);
@@ -5596,7 +5693,7 @@ static void test_summaries(void) {
         /* Another made unwatched, its connection then gone: told at the next
          * sign-in, until dismissed. */
         c0 = stub.calls;
-        ocw_summarize q2 = { 52, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 4 * day, now_ms + day + 7, 0 };
+        ocw_summarize q2 = { 52, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 4 * day, now_ms + day + 7, 0, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q2) == OCW_OK);
         CHECK(send_frame(&a2, buf, w.len) == 0);
@@ -5637,8 +5734,8 @@ static void test_summaries(void) {
         /* Cancelled while being made, and while waiting behind it. */
         c0 = stub.calls;
         int stopped = stub.stopped;
-        ocw_summarize q3 = { 60, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 5 * day, now_ms + day + 7, 0 };
-        ocw_summarize q4 = { 61, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 6 * day, now_ms + day + 7, 0 };
+        ocw_summarize q3 = { 60, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 5 * day, now_ms + day + 7, 0, 0 };
+        ocw_summarize q4 = { 61, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 6 * day, now_ms + day + 7, 0, 0 };
         ocw_wbuf_init(&w, buf, sizeof buf);
         CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &q3) == OCW_OK);
         CHECK(send_frame(&a2, buf, w.len) == 0);
@@ -5672,7 +5769,7 @@ static void test_summaries(void) {
 
     /* A channel the reader cannot read is refused. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_summarize no = { 10, 999999, OCW_SUM_WEEK, 0, 0, 0 };
+    ocw_summarize no = { 10, 999999, OCW_SUM_WEEK, 0, 0, 0, 0 };
     CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &no) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     int refused = 0;
@@ -5716,7 +5813,7 @@ static void test_summaries(void) {
     g_sum_wk = NULL;
     ocd_netloop_summary_starting();
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_summarize wait = { 13, OCD_DEFAULT_CHANNEL, OCW_SUM_UNREAD, 0, 0, 0 };
+    ocw_summarize wait = { 13, OCD_DEFAULT_CHANNEL, OCW_SUM_UNREAD, 0, 0, 0, 0 };
     CHECK(ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, &wait) == OCW_OK);
     CHECK(send_frame(&a, buf, w.len) == 0);
     int queued = 0;
@@ -11019,6 +11116,7 @@ int run_netloop_tests(void) {
         test_call_transports();
         ocd_netloop_set_call_grace_ms(0);
         test_summaries();
+        test_summary_file();
         test_direct_signin();
     }
     if (g_shared.t) daemon_stop(&g_shared);

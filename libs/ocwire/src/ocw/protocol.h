@@ -358,8 +358,11 @@
  * 77: To-do (REQ-231, REQ-283): SAVE_ITEM's ops done and not done;
  * SAVED_UPDATED and SAVED_MSG gain `done_at_ms`, appended; SET_TODO, TODO_ITEM
  * and TODOS (0x017D-0x017F), a person's free-standing to-do items; OCW_ACT_TODO,
- * a to-do's reminder come due. */
-#define OCW_PROTOCOL_VERSION 77u
+ * a to-do's reminder come due.
+ *
+ * 78: SUMMARIZE's scope OCW_SUM_FILE, a text file's summary, with
+ * `attachment_id` appended (REQ-310). */
+#define OCW_PROTOCOL_VERSION 78u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1598,11 +1601,14 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; o
  * OCW_SUM_DAILY (since yesterday: yesterday and today so far), OCW_SUM_WEEK (the
  * last seven days, today included), OCW_SUM_RANGE ([start_ms, end_ms)). Days are
  * the reader's, by their time zone. OCW_SUM_THREAD: the thread `thread_root`
- * starts, its root and every reply (protocol 68). req_id is echoed on the answer. */
+ * starts, its root and every reply (protocol 68). OCW_SUM_FILE: a text file's or
+ * snippet's text, `attachment_id` the file and `channel_id` its conversation;
+ * start_ms and end_ms 0 (protocol 78). req_id is echoed on the answer. */
 enum { OCW_SUM_UNREAD = 0, OCW_SUM_WEEK = 1, OCW_SUM_RANGE = 2, OCW_SUM_DAILY = 3, OCW_SUM_TODAY = 4,
-       OCW_SUM_THREAD = 5 };
+       OCW_SUM_THREAD = 5, OCW_SUM_FILE = 6 };
+#define OCW_SUM_FILE_MAX (1024u * 1024u)   /* the largest text file summarized */
 typedef struct { uint32_t req_id; uint64_t channel_id; uint8_t scope; uint64_t start_ms; uint64_t end_ms;
-                 uint64_t thread_root; } ocw_summarize;
+                 uint64_t thread_root; uint64_t attachment_id; } ocw_summarize;
 /* SUMMARY: status OCW_SUM_OK with the span summarized and the summary as JSON
  * (SUMMARIES.md §3) in body; otherwise body is a sentence saying why. */
 enum { OCW_SUM_OK = 0, OCW_SUM_UNAVAILABLE = 1, OCW_SUM_FORBIDDEN = 2, OCW_SUM_FAILED = 3, OCW_SUM_CANCELLED = 4 };

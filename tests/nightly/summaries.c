@@ -54,7 +54,7 @@ static uint32_t g_req = 500;
 static int sum_send(person *p, uint16_t type, uint32_t req, uint64_t ch, uint8_t scope, uint64_t a, uint64_t b) {
     uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_result er;
-    if (type == OCW_MSG_SUMMARIZE) { ocw_summarize m = { req, ch, scope, a, b, 0 }; er = ocw_encode_summarize(&w, p->w.version, &m); }
+    if (type == OCW_MSG_SUMMARIZE) { ocw_summarize m = { req, ch, scope, a, b, 0, 0 }; er = ocw_encode_summarize(&w, p->w.version, &m); }
     else { ocw_summary_req m = { req }; er = ocw_encode_summary_req(&w, p->w.version, type, &m); }
     return er == OCW_OK ? ui_wire_send(&p->w, buf, w.len) : -1;
 }
@@ -642,6 +642,52 @@ static void test_summary_app(void) {
     sum_close(&r, st);
 }
 
+/* file_app:
+ * - A text file or snippet's menu offers "Summarize <name>" where summaries are on; its summary opens in the pane, titled with the file's name. (Desktop)
+ * - A text file of up to 1 MB can be summarized, from its text, the same way a conversation is; asked again, the stored summary answers. (All clients)
+ */
+static void test_file_app(void) {
+    room r;
+    stub_summary *st;
+    CHECK(sum_room(&r, &st, NULL) == 0);
+    if (!r.f.d) { stub_summary_stop(st); return; }
+    const char *text = "Launch plan: we ship on Friday after the last review. Friday was agreed.";
+    uint64_t aid = 0;
+    CHECK(upload_as(&r.bob, 1, "quote.txt", "text/plain", text, strlen(text), &aid) == 0);
+    {
+        uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send sd; memset(&sd, 0, sizeof sd);
+        sd.channel_id = 1; sd.idem[0] = 0x64; sd.body = ocw_slice_str("the plan, as a file"); sd.n_attach = 1; sd.attach_ids[0] = aid;
+        CHECK(ocw_encode_send(&w, r.bob.w.version, &sd) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
+        synced(&r.bob);
+    }
+    uint64_t mid = newest_in(r.f.d, 1);
+    ui_client *c = app_as(&r, "dave");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[200];
+        CHECK(open_conv(c, 1) == 0 && lands_soon(c, mid, 40) && msg_menu(c, mid) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.70", nm, sizeof nm) && !strcmp(nm, "Summarize quote.txt"));
+        CHECK(ui_click_id(c, "menu.70") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 60 && !ui_shows(c, "The launch was planned for Friday."); k++) step_c(&r, c, 100);
+        CHECK_SCREEN(c, ui_shows(c, "The launch was planned for Friday.") && ui_shows(c, "Summary of quote.txt"));
+        CHECK(ui_check(c, "summaries", "file_summary", &UI_DEFAULT) == 0);
+        /* Asked again, by someone else over the wire: the stored one, the
+         * model not asked again. */
+        int calls = stub_summary_count(st);
+        CHECK(calls >= 1);
+        static sum_t a;
+        uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        uint32_t req = ++g_req;
+        ocw_summarize q = { req, 1, OCW_SUM_FILE, 0, 0, 0, aid };
+        CHECK(ocw_encode_summarize(&w, r.carol.w.version, &q) == OCW_OK && ui_wire_send(&r.carol.w, buf, w.len) == 0);
+        CHECK(sum_wait(&r.carol, req, &a) == 0 && a.status == OCW_SUM_OK && strstr(a.body, "The launch was planned for Friday."));
+        CHECK(stub_summary_count(st) == calls);
+    }
+    if (c) CHECK(ui_check(c, "summaries", "file_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    sum_close(&r, st);
+}
+
 /* range_app:
  * - The custom range calendar shows last month and this one, Start focused; future days cannot be picked. (Desktop)
  * - The range calendar shows two months; first click is the start, second the end; future days cannot be picked. (All clients)
@@ -808,5 +854,6 @@ int run_summaries_tests(void) {
     FLOW(range_app);
     FLOW(notify_app);
     FLOW(thread_app);
+    FLOW(file_app);
     return failures;
 }
