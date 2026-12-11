@@ -4972,21 +4972,6 @@ message type takes a value this table does not hold.
 | `0x0173` | `RESTORE_FILE` | C → S | one of them, posted again in its channel |
 | `0x0174` | `SET_LINKIFIER` | C → S | owner or admin: add, change or delete a linkifier |
 | `0x0175` | `LINKIFIERS` | S → C | the workspace's linkifiers, in order: after sign-in, and to everyone on a change |
-
-### Linkifiers ([MARKDOWN.md](./MARKDOWN.md) §4)
-
-**`SET_LINKIFIER` (C → S), `0x0174`** — `linkifier_id` (u64; 0 adds), `op`
-(u8: 0 set, 1 delete), `position` (u16; 0 keeps its place, or puts a new one
-last), `pattern` (str, at most 200 bytes), `address` (str, at most 300). An
-owner's or admin's; anyone else is refused `FORBIDDEN`. Refused
-`INVALID_LINKIFIER` (3093) for a pattern that does not compile, an address
-that does not start `https://` or names a group the pattern lacks, a 51st, or
-an unknown id. On success every signed-in connection is sent `LINKIFIERS`.
-
-**`LINKIFIERS` (S → C), `0x0175`** — `count` (u16, at most 50), then `count` ×
-{ `linkifier_id` (u64), `position` (u16), `pattern` (str), `address` (str) }, in
-order: after sign-in, after `PROFILE_FIELDS`, always (empty when there are
-none), and to everyone on a change.
 | `0x0176` | `SET_CLOSED` | C → S | a DM closed for the sender, or opened again (§5.12) |
 | `0x0177` | `CONVERSATION_CLOSED` | S → C | that, to every connection of theirs (§5.12) |
 | `0x0178` | `PROPOSE_DM_CONVERSION` | C → S | a DM proposed to become a private channel (§5.12) |
@@ -5040,6 +5025,21 @@ posted again in its channel as a new message by the person restoring it,
 answered as a `SEND` is (`SEND_ACK`, and the `BROADCAST` to the channel), with
 the send's own refusals. One they may not restore, or no longer kept, is
 refused `UNKNOWN_ATTACHMENT`.
+
+### Linkifiers ([MARKDOWN.md](./MARKDOWN.md) §4)
+
+**`SET_LINKIFIER` (C → S), `0x0174`** — `linkifier_id` (u64; 0 adds), `op`
+(u8: 0 set, 1 delete), `position` (u16; 0 keeps its place, or puts a new one
+last), `pattern` (str, at most 200 bytes), `address` (str, at most 300). An
+owner's or admin's; anyone else is refused `FORBIDDEN`. Refused
+`INVALID_LINKIFIER` (3093) for a pattern that does not compile, an address
+that does not start `https://` or names a group the pattern lacks, a 51st, or
+an unknown id. On success every signed-in connection is sent `LINKIFIERS`.
+
+**`LINKIFIERS` (S → C), `0x0175`** — `count` (u16, at most 50), then `count` ×
+{ `linkifier_id` (u64), `position` (u16), `pattern` (str), `address` (str) }, in
+order: after sign-in, after `PROFILE_FIELDS`, always (empty when there are
+none), and to everyone on a change.
 
 ## 10. Connection state machine
 
