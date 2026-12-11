@@ -6703,6 +6703,37 @@ static int video_name_is(const char *name, const char *ext) {
     return strcmp(d + 14, ext) == 0;
 }
 
+/* May I start a call from here (REQ-301): from everywhere, but a channel kept
+ * to its managers and admins, where a member may not unless a manager of it
+ * and an owner may, and one kept to nobody, where no one may. */
+static void test_may_call(void) {
+    for (int as_owner = 0; as_owner < 2; as_owner++) {
+        stc *s = as_owner ? sc_start() : sc_start_as(ERIK, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) return;
+        sc_drop(s);
+        const oca_model *m = sc_model(s);
+        static ocw_channel_info ci;
+        memset(&ci, 0, sizeof ci);
+        ci.channel_id = 61; ci.kind = OCW_CHANNEL_KIND; ci.name = ocw_slice_str("all-hands");
+        ci.is_public = 1; ci.joined = 1; ci.topic = ocw_slice_str("");
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_call(m, 61));                         /* everyone, to start */
+        ci.call_policy = OCW_CALLS_MANAGERS;
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(oca_model_may_call(m, 61) == as_owner);             /* the owner may; a member not */
+        CHECK(oca_model_may_call(m, 1));                          /* elsewhere, as before */
+        if (!as_owner) {                                          /* made its manager: may */
+            ci.n_managers = 1; ci.managers[0] = ERIK;
+            FEED_STEP(s, ocw_encode_channel_info, &ci);
+            CHECK(oca_model_may_call(m, 61));
+        }
+        ci.call_policy = OCW_CALLS_NOBODY;                        /* nobody: not even them */
+        FEED_STEP(s, ocw_encode_channel_info, &ci);
+        CHECK(!oca_model_may_call(m, 61));
+        sc_stop(s);
+    }
+}
+
 /* An audio clip (REQ-273): its MP4 up as audio/mp4 named "<who>-audio-<when>.m4a",
  * marked an audio clip with its length alone, posted in its thread; what comes
  * back is said as an audio clip with its length; a clip past the length cap
@@ -9333,6 +9364,7 @@ int run_client_core_tests(void) {
     test_file_paging_frames();
     test_preview_frames();
     test_video_frames();
+    test_may_call();
     test_audio_clip_frames();
     test_multi_file_frames();
     test_recap_core();

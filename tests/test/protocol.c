@@ -1324,7 +1324,7 @@ static void test_channel_frames(void) {
     {
         ocw_channel_list_entry ents[2] = {
             { .channel_id = 1, .name = ocw_slice_str("general"),
-              .is_public = 1, .joined = 1, .kind = OCW_CHANNEL_KIND },
+              .is_public = 1, .joined = 1, .kind = OCW_CHANNEL_KIND, .call_policy = OCW_CALLS_NOBODY },
             { .channel_id = 9, .name = ocw_slice_str(""),
               .is_public = 0, .joined = 1, .kind = OCW_CHANNEL_KIND_DM },
         };
@@ -1335,6 +1335,7 @@ static void test_channel_frames(void) {
         ocw_channel_list_entry out[2]; uint16_t n = 0;
         CHECK(ocw_decode_channel_list(&p, out, 2, &n) == OCW_OK);
         CHECK(n == 2);
+        CHECK(out[0].call_policy == OCW_CALLS_NOBODY && out[1].call_policy == OCW_CALLS_EVERYONE);
         CHECK(out[0].channel_id == 1 && slice_eq_str(out[0].name, "general") && out[0].kind == OCW_CHANNEL_KIND);
         CHECK(out[1].channel_id == 9 && out[1].joined == 1 && out[1].kind == OCW_CHANNEL_KIND_DM);
         CHECK(out[0].post_policy == OCW_POST_MANAGERS && out[1].post_policy == OCW_POST_EVERYONE);   /* 56, both strides */
@@ -1839,6 +1840,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 77);
     CHECK(OCW_PROTOCOL_VERSION >= 78);
     CHECK(OCW_PROTOCOL_VERSION >= 79);
+    CHECK(OCW_PROTOCOL_VERSION >= 80);
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -4121,11 +4123,12 @@ static void test_channel_manager_frames(void) {
         memset(&in, 0, sizeof in);
         in.channel_id = 9; in.name = ocw_slice_str("crew"); in.topic = ocw_slice_str("");
         in.creator_id = 5; in.n_managers = 2; in.managers[0] = 5; in.managers[1] = 11;
+        in.call_policy = OCW_CALLS_MANAGERS;
         ROUNDTRIP(ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_INFO, h, p);
         static ocw_channel_info out;
         CHECK(ocw_decode_channel_info(&p, &out) == OCW_OK);
         CHECK(out.channel_id == 9 && out.creator_id == 5 && out.n_managers == 2 &&
-              out.managers[0] == 5 && out.managers[1] == 11);
+              out.managers[0] == 5 && out.managers[1] == 11 && out.call_policy == OCW_CALLS_MANAGERS);
     }
     {
         /* None, and unknown: zero and zero. */

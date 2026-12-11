@@ -2235,6 +2235,59 @@ static void test_recordings_resumed(void) {
     room_close(&r);
 }
 
+/* call_policy_app:
+ * - A channel's managers, admins and owners choose who can start calls from it: everyone, its managers and admins, or nobody. (REQ-301)
+ * - Someone the channel does not let start one has no call button in its header. (Desktop)
+ * - The About tab says who can start calls, with a button for those who may change it. (Desktop)
+ */
+static void test_call_policy_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info an;
+    CHECK(ch_create(&r.bob, "all-hands", 1, &an) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, an.channel_id, NULL) == 0 &&
+          ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, an.channel_id, NULL) == 0);
+    ui_client *c = caller(&r, "carol");
+    ui_client *a = caller(&r, "alice");
+    CHECK(c && a);
+    if (c && a) {
+        char nm[300], q[200];
+        CHECK(open_conv(c, an.channel_id) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "header.call", nm, sizeof nm) && !strcmp(nm, "Start a call"));
+        /* Bob, who made it and runs it, keeps calls to its managers and admins. */
+        CHECK(ch_update(&r.bob, an.channel_id, OCW_CHUP_CALLS_MANAGERS, "", NULL) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(c, "header.call", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, !ui_tree_has(c, "header.call", NULL, 0));
+        CHECK(ui_check(c, "calls", "call_policy_member", &UI_DEFAULT) == 0);
+        /* About says so; she has no button. */
+        CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "about.call_policy.state", nm, sizeof nm) && strstr(nm, "its managers and admins") &&
+                        !ui_tree_has(c, "about.call_policy", NULL, 0));
+        /* Alice, the owner, still has the button, and turns calls off here from About. */
+        CHECK(open_conv(a, an.channel_id) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "header.call", NULL, 0));
+        CHECK(ui_click_id(a, "tab.about") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "about.call_policy", nm, sizeof nm) && !strcmp(nm, "Change who can start calls"));
+        CHECK(ui_check(a, "calls", "call_policy_about", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(a, "about.call_policy") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "Calls in this channel") && ui_shows(a, "Nobody"));
+        CHECK(ui_click_id(a, "form.0.2") == 0 && ui_sync(a) == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        snprintf(q, sizeof q, "SELECT call_policy FROM channels WHERE id=%llu", (unsigned long long)an.channel_id);
+        long long cp = -1;
+        for (int k = 0; k < 40 && (cp = ui_db_int(r.f.d, q)) != 2; k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(cp == 2);
+        /* Now not even she has it; carol's About says nobody. */
+        CHECK(ui_click_id(a, "tab.messages") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(a, "header.call", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, !ui_tree_has(a, "header.call", NULL, 0));
+        for (int k = 0; k < 40 && !(ui_tree_has(c, "about.call_policy.state", nm, sizeof nm) && strstr(nm, "nobody")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, "about.call_policy.state", nm, sizeof nm) && strstr(nm, "nobody"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM calls") == 0);
+    }
+    if (c) CHECK(ui_check(c, "calls", "call_policy_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 int run_calls_tests(void) {
     printf("calls: starting, joining, inviting, leaving, recording, the call view\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
@@ -2274,5 +2327,6 @@ int run_calls_tests(void) {
     FLOW(call_cards_app);
     FLOW(devices_denied_app);
     FLOW(recordings_resumed);
+    FLOW(call_policy_app);
     return failures;
 }

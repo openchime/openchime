@@ -34,7 +34,9 @@ the history and on its page.
   channel's name, or "Call with" and who a DM is with — and its people asked, as many as the
   call holds, the most recently active first. A subject left blank becomes "Call with" and
   the people asked. It is at most `OCW_CALL_SUBJECT_MAX` (200 bytes), and anyone in the call
-  may rename it.
+  may rename it. A channel can keep starting a call from it to its managers and admins,
+  or to nobody (REQ-301, `call_policy`); a start it does not allow is refused
+  `CALLS_RESTRICTED`, and the header's call button is not shown to whom it refuses.
 - **The call's message.** A call started from a conversation posts one message there,
   readable by any client ("alice started a call: Weekly review"), which carries the call's
   id: a client draws it as the call's **summary card** (§2), which follows the call — who

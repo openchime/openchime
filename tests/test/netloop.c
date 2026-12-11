@@ -7614,6 +7614,61 @@ static void test_call_message(void) {
     client_close(&a);
 }
 
+/* Who may start a call from a channel (REQ-301), over the wire: carol, who
+ * made the channel and manages it, keeps calls to its managers; bob's start
+ * from it is refused CALLS_RESTRICTED and his connection goes on; carol's own
+ * call from it asks bob, and he joins it; bob's call from nowhere is his to
+ * start; every member hears the change on CHANNEL_INFO. */
+static void test_call_policy_vertical(void) {
+    client b, c;
+    CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0);
+    CHECK(seam_open(&c) == 0); CHECK(do_handshake(&c) == 0);
+    uint64_t ub = 0, uc = 0;
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(do_auth(&c, "carol", "pw", &uc) == 0);
+    ocw_header hdr; ocw_rbuf p; ocw_call_part parts[32]; ocw_call_joined jd;
+    uint16_t code = 0;
+    uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str("callpolicy"), 1, {0}, {0} };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&c, buf, w.len) == 0);
+    ocw_channel_info ci;
+    CHECK(read_type(&c, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &ci) == OCW_OK);
+    const uint64_t room = ci.channel_id;
+    CHECK(ci.call_policy == OCW_CALLS_EVERYONE);
+    ocw_channel_ref jr = { room };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_join_channel(&w, OCW_PROTOCOL_VERSION, &jr) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+    CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_update_channel up = { room, OCW_CHUP_CALLS_MANAGERS, ocw_slice_str("") };
+    CHECK(ocw_encode_update_channel(&w, OCW_PROTOCOL_VERSION, &up) == OCW_OK && send_frame(&c, buf, w.len) == 0);
+    int told = 0;
+    for (int i = 0; i < 20 && !told; i++) {
+        CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &ci) == OCW_OK);
+        told = ci.channel_id == room && ci.call_policy == OCW_CALLS_MANAGERS;
+    }
+    CHECK(told);
+
+    CHECK(call_start(&b, room, "not mine to start", 0xB2, NULL, 0) == 0);
+    CHECK(read_error(&b, &code) == 0 && code == OCW_ERR_CALLS_RESTRICTED);
+
+    CHECK(call_start(&c, room, "Policy review", 0xC3, &ub, 1) == 0);
+    CHECK(read_type(&c, OCW_MSG_CALL_JOINED, &hdr, &p) == 0 && ocw_decode_call_joined(&p, &jd, parts, 32) == OCW_OK);
+    const uint64_t id = jd.call_id;
+    CHECK(id != 0);
+    CHECK(call_join(&b, id, 0xB2) == 0);
+    CHECK(read_type(&b, OCW_MSG_CALL_JOINED, &hdr, &p) == 0 && ocw_decode_call_joined(&p, &jd, parts, 32) == OCW_OK &&
+          jd.call_id == id);
+    CHECK(call_simple(&c, OCW_MSG_CALL_END, id) == 0);
+
+    CHECK(call_start(&b, 0, "From nowhere", 0xB2, NULL, 0) == 0);
+    CHECK(read_type(&b, OCW_MSG_CALL_JOINED, &hdr, &p) == 0 && ocw_decode_call_joined(&p, &jd, parts, 32) == OCW_OK);
+    CHECK(call_simple(&b, OCW_MSG_CALL_END, jd.call_id) == 0);
+    client_close(&c);
+    client_close(&b);
+}
+
 /* A call's chat (CALLS.md §1): a conversation the call owns, named on its
  * CALL_STATE, whose members are the call's invitees. A message in it is
  * stored, fetched with its history and found by search -- by the call's
@@ -11158,6 +11213,7 @@ int run_netloop_tests(void) {
         ocd_netloop_set_call_grace_ms(300);
         test_call_vertical();
         test_call_message();
+        test_call_policy_vertical();
         test_call_from_thread();
         test_call_chat();
         test_search_conversation_scope_vertical();

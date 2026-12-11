@@ -1574,6 +1574,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (ac && ocg_draw_in_rect(ocg_about_hooks(), x, y))      { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_HOOKS); return 1; }
         if (ac && ocg_draw_in_rect(ocg_about_visibility(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_VISIBILITY); return 1; }
         if (ac && ocg_draw_in_rect(ocg_about_post_policy(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_POST_POLICY); return 1; }
+        if (ac && ocg_draw_in_rect(ocg_about_call_policy(), x, y)) { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_CALL_POLICY); return 1; }
         if (ac && ocg_draw_in_rect(ocg_about_archive(), x, y))    { ocg_about_act(hwnd, ac, OCG_ABOUT_ACT_ARCHIVE); return 1; }
         if (ac && ocg_draw_in_rect(ocg_about_props(), x, y))      { ocg_chprops_open(hwnd, ac->channel_id, OCG_CHP_ABOUT); return 1; }
     }

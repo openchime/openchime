@@ -1223,6 +1223,7 @@ ocw_result ocw_encode_channel_info(ocw_wbuf *w, uint16_t version, const ocw_chan
         for (uint16_t i = 0; i < nm; i++) ocw_w_u64(w, m->managers[i]);
     }
     ocw_w_u8(w, m->post_policy);
+    ocw_w_u8(w, m->call_policy);
     return frame_end(w, off);
 }
 
@@ -1291,6 +1292,7 @@ ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_chan
         ocw_w_u8(w, m->entries[i].may_leave);
         ocw_w_u8(w, m->entries[i].post_policy);
         ocw_w_u8(w, m->entries[i].closed);
+        ocw_w_u8(w, m->entries[i].call_policy);
     }
     return frame_end(w, off);
 }
@@ -1741,6 +1743,8 @@ const char *ocw_error_text(uint16_t code) {
     case OCW_ERR_DM_EXISTS: return "those people already have a conversation together: it is open instead";
     case OCW_ERR_EMOJI_LIMIT:
         return "this workspace already has 512 custom emoji: delete one before adding another";
+    case OCW_ERR_CALLS_RESTRICTED:
+        return "only some people may start a call from this channel";
     case OCW_ERR_EMOJI_ALIAS_LIMIT:
         return "that emoji has kept as many old names as it can: add it again under the new name instead";
     case OCW_ERR_EXPORT_UNAVAILABLE:
@@ -4518,6 +4522,7 @@ ocw_result ocw_decode_channel_info(ocw_rbuf *p, ocw_channel_info *m) {
     if (m->n_managers > OCW_MAX_CHANNEL_MANAGERS) return OCW_E_MALFORMED;
     for (uint16_t i = 0; i < m->n_managers; i++) m->managers[i] = ocw_r_u64(p);
     m->post_policy = ocw_r_u8(p);
+    m->call_policy = ocw_r_u8(p);
     return r_done(p);
 }
 
@@ -4553,12 +4558,14 @@ ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries,
         uint8_t may_leave = ocw_r_u8(p);
         uint8_t post_policy = ocw_r_u8(p);
         uint8_t closed = ocw_r_u8(p);
+        uint8_t call_policy = ocw_r_u8(p);
         if (i < cap) {
             entries[i].e2e = e2e;
             entries[i].last_visit = visit;
             entries[i].may_leave = may_leave;
             entries[i].post_policy = post_policy;
             entries[i].closed = closed;
+            entries[i].call_policy = call_policy;
             entries[i].n_peers = np;
             for (uint16_t k = 0; k < np; k++) entries[i].peers[k] = peers[k];
             entries[i].channel_id = id;

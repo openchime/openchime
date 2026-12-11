@@ -177,6 +177,12 @@ ocd_dbres *ocd_dbw_process_call_start(sqlite3 *db, const ocd_job *j) {
         sqlite3_finalize(rs);
         if (!root_ok) { r->err_code = OCW_ERR_UNKNOWN_MESSAGE; return r; }
     }
+
+    /* A channel may keep starting calls from it to some, or to nobody (REQ-301). */
+    if (j->channel_id && !ocd_dbw_may_call(db, j->channel_id, j->user_id)) {
+        r->err_code = OCW_ERR_CALLS_RESTRICTED;
+        return r;
+    }
     r->err_code = OCW_ERR_INTERNAL;
     uint64_t ts = dbw_now_ms();
     if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) return r;

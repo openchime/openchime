@@ -3155,6 +3155,9 @@ Each behaviour is marked with where it applies:
 - A call's subject is up to 200 bytes; the starter joins at once. *(All clients)* — `calls/starting_a_call`
 - A blank or long subject says "a call needs a subject, of at most 200 bytes". *(All clients)* — `calls/starting_a_call`
 - Starting a call asks everyone up to the cap; with more, the starter picks. *(Desktop)* — `calls/new_call_app`
+- A channel's managers, admins and owners choose who can start calls from it: everyone, its managers and admins, or nobody. *(Server)* — `calls/call_policy_app`
+- Someone the channel does not let start one has no call button in its header. *(Desktop)* — `calls/call_policy_app`
+- The About tab says who can start calls, with a button for those who may change it. *(Desktop)* — `calls/call_policy_app`
 - The suggested subject is the channel's name, or "Call with <person>". *(Desktop)* — `calls/new_call_app`
 - With no call: "No call here — Start one, and everyone in the conversation is asked to join." with "Start a call". *(Desktop)* — `calls/rejoining_app`
 - Starting in a conversation with a call going joins that call instead. *(Desktop)* — `calls/banner_prejoin_app`

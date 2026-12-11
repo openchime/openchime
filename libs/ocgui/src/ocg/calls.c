@@ -1558,6 +1558,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                         : m->call_error == OCW_ERR_NOT_CALL_STARTER ? "Only the person who started the call can end it for everyone."
                         : m->call_error == OCW_ERR_CALL_UNAVAILABLE ? "Calls are unavailable on this server right now."
                         : m->call_error == OCW_ERR_NOT_A_MEMBER ? "You cannot join a call in a conversation you cannot read."
+                        : m->call_error == OCW_ERR_CALLS_RESTRICTED ? "Only some people can start a call from this channel."
                         : "The call could not be joined.";
         ocg_draw_text(rt, why, ocg_draw_meta(), ocg_draw_rf(body.left + 24, body.top + 6, body.right - 24, body.top + 26), OCG_COL_DANGER);
     }
@@ -2778,6 +2779,11 @@ void ocg_calls_call_start_here(ocg_window *hwnd, uint64_t ch) {
     if (oca_model_call_from(m, ch)) { ocg_calls_call_join_here(hwnd, ch); return; }
     const oca_channel *c = oca_model_channel((oca_model *)m, ch);
     if (!c) return;
+    if (!oca_model_may_call(m, ch)) {   /* the channel keeps it to some, or to nobody (REQ-301) */
+        ocg_feedback_failed(c->call_policy == OCW_CALLS_NOBODY ? "Calls can't be started from this channel."
+                                                               : "Only this channel's managers and admins can start calls here.");
+        return;
+    }
     if (c->kind != OCW_CHANNEL_KIND_DM && (m->chanmem_channel != ch || m->chanmem_loading)) {
         if (m->chanmem_channel != ch) oca_client_list_members(ocg_ui_client(), ch);
         g_call_start_pending = ch;

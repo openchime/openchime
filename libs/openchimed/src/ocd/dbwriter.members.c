@@ -476,7 +476,7 @@ void ocd_dbw_fill_briefs(sqlite3 *db, ocd_dbres *r) {
     for (size_t i = 0; i < r->n_mchan; i++) {
         ocd_chan_brief *b = &r->mchan[i];
         sqlite3_stmt *st = NULL;
-        sqlite3_prepare_v2(db, "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, post_policy "
+        sqlite3_prepare_v2(db, "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, post_policy, call_policy "
                                "FROM channels WHERE id=?;", -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)b->channel_id);
         if (sqlite3_step(st) == SQLITE_ROW) {
@@ -490,6 +490,7 @@ void ocd_dbw_fill_briefs(sqlite3 *db, ocd_dbres *r) {
             b->topic = (tp && tp[0]) ? strdup((const char *)tp) : NULL;
             b->archived = (uint8_t)(sqlite3_column_type(st, 5) != SQLITE_NULL);
             b->post_policy = (uint8_t)sqlite3_column_int(st, 6);
+            b->call_policy = (uint8_t)sqlite3_column_int(st, 7);
         }
         sqlite3_finalize(st);
         b->n_groups = ocd_dbw_channel_group_ids(db, b->channel_id, b->groups, OCW_MAX_CHANNEL_GROUPS);

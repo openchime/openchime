@@ -365,8 +365,12 @@
  *
  * 79: RECAP_SET and RECAP (0x0180, 0x0181), a person's daily recap of chosen
  * channels: the channels, the time, the days and their time-zone offset. New
- * frames. */
-#define OCW_PROTOCOL_VERSION 79u
+ * frames.
+ *
+ * 80: CHANNEL_INFO and each CHANNEL_LIST entry end with `call_policy`; who may
+ * start a call from a channel is set by UPDATE_CHANNEL ops 9 to 11, and a
+ * CALL_START it does not allow is refused CALLS_RESTRICTED. */
+#define OCW_PROTOCOL_VERSION 80u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1057,6 +1061,7 @@ typedef enum {
     OCW_ERR_INVALID_REMINDER    = 3092, /* a reminder with no text or time, a target that cannot be reminded, a bad repeat, or past the cap */
     OCW_ERR_POSTING_RESTRICTED  = 3096, /* a post where only the channel's managers and admins may post */
     OCW_ERR_INVALID_LINKIFIER   = 3093, /* a linkifier whose pattern or address cannot work, past the cap, or unknown */
+    OCW_ERR_CALLS_RESTRICTED    = 3097, /* a call started from a channel whose call policy the starter does not meet */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -1286,6 +1291,16 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 #define OCW_CHUP_POST_EVERYONE 8u
 #define OCW_POST_EVERYONE 0u
 #define OCW_POST_MANAGERS 1u
+
+/* Who may start a call from the channel (protocol 80): everyone, its managers
+ * and admins, or nobody. By a manager of the channel, an admin or an owner.
+ * (7 and 8 are who may post.) */
+#define OCW_CHUP_CALLS_EVERYONE 9u
+#define OCW_CHUP_CALLS_MANAGERS 10u
+#define OCW_CHUP_CALLS_NOBODY   11u
+#define OCW_CALLS_EVERYONE 0u
+#define OCW_CALLS_MANAGERS 1u
+#define OCW_CALLS_NOBODY   2u
 #define OCW_MAX_TOPIC      250u /* bytes; Slack's cap, and a topic is one header line */
 /* Room for a purpose, a few norms and the links a channel keeps coming back to,
  * and small enough that one of them is never a question for the frame budget. */
@@ -1816,7 +1831,9 @@ typedef struct { uint64_t channel_id; uint8_t kind; ocw_slice name; uint8_t is_p
                  uint64_t creator_id;
                  uint16_t n_managers; uint64_t managers[OCW_MAX_CHANNEL_MANAGERS];
                  /* As of protocol 71: who may post, OCW_POST_*. */
-                 uint8_t post_policy; } ocw_channel_info;
+                 uint8_t post_policy;
+                 /* As of protocol 80: who may start a call from it, OCW_CALLS_*. */
+                 uint8_t call_policy; } ocw_channel_info;
 typedef struct { uint64_t channel_id; } ocw_channel_ref;                       /* JOIN / LEAVE */
 typedef struct { uint64_t channel_id; uint64_t user_id; } ocw_channel_member_op; /* INVITE / REMOVE */
 /* CHANNEL_LIST entry. `last_message_at`/`unread` were added 2026-07-27 so a
@@ -1842,7 +1859,8 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                  uint64_t last_visit; uint8_t may_leave;
                  uint8_t post_policy;   /* as CHANNEL_INFO's; 71 */
                  /* As of protocol 73: put out of this person's sidebar (a DM). */
-                 uint8_t closed; } ocw_channel_list_entry;
+                 uint8_t closed;
+                 uint8_t call_policy; } ocw_channel_list_entry;   /* as CHANNEL_INFO's; 80 */
 /* A DM's conversion to a private channel (protocol 74). */
 typedef struct { uint64_t channel_id; ocw_slice name; } ocw_propose_dm_conversion;
 typedef struct { uint64_t channel_id; uint8_t agree; } ocw_answer_dm_conversion;

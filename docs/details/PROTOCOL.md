@@ -221,12 +221,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 79** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 80** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 80 appended `call_policy` to `CHANNEL_INFO` and to each `CHANNEL_LIST` entry,
+> added `UPDATE_CHANNEL` ops 9 to 11 and the error `CALLS_RESTRICTED` (REQ-301). Version
 > 79 added `RECAP_SET` and `RECAP`, a person's daily recap (REQ-310, §5.16m). Version
-> 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
-> made `SYNC` wait for the work done off the writer too, both answered only by
-> a daemon with its test hooks on (§5.16s). Version
 > 78 added `SUMMARIZE`'s scope 6, a text file's summary, with `attachment_id`
 > appended (REQ-310). Version
 > 77 added to-do: `SAVE_ITEM`'s ops done and not done, `done_at_ms` appended to
@@ -280,6 +279,9 @@ type-specific payload. All multi-byte integers are **network byte order**
 > thread, saved (REQ-081). Version
 > 56 added `SET_SEARCH_EXCLUDE` and `SEARCH_EXCLUDED`, the conversations a person
 > leaves out of their search. Version
+> 55 added `CLOCK_ADVANCE` and `CLOCK_ADVANCE_DONE`, a test harness's clock, and
+> made `SYNC` wait for the work done off the writer too, both answered only by
+> a daemon with its test hooks on (§5.16s). Version
 > 54 added `SYNC` and `SYNC_DONE`, a test harness's barrier, answered only by a
 > daemon with its test hooks on (§5.16s). Version
 > 53 appended `channel_id` (u64) to `SEARCH`, after `cursor_rank`: a search
@@ -909,6 +911,7 @@ msg_type `0x0051`** describing the channel and the caller's membership:
 | `creator_id` | u64  | Who created the channel (since version 42); `0` when not known — every channel made before then, and every DM. |
 | `n_managers` | u16  | The channel's managers (since version 42, REQ-036b), then that many `u64` ids, at most 64. `0` when it has none. |
 | `post_policy` | u8  | Who may post (since version 71, REQ-398): `0` everyone, `1` its managers, admins and owners alone. `0` for a DM. |
+| `call_policy` | u8  | Who may start a call from it (since version 80, REQ-301): `0` everyone, `1` its managers and admins, `2` nobody. Always `0` for a DM. |
 
 Failures are non-fatal `ERROR` frames carrying the `channel_id` (8 bytes,
 big-endian) in `context`: `UNKNOWN_CHANNEL`, `NOT_A_MEMBER`, `FORBIDDEN`,
@@ -955,6 +958,7 @@ Each entry, in wire order:
 followed by `n_peers` × `u64` participant ids · `e2e` (u8, as `CHANNEL_INFO`'s) ·
 `post_policy` (u8, as `CHANNEL_INFO`'s, since version 71).
 `closed` (u8, since version 73: a DM this person closed, §5.12).
+`call_policy` (u8, as `CHANNEL_INFO`'s; since version 80).
 `preview_action` is `1` when the
 newest message is an action (REQ-058, §5.16l): `preview` is then its action
 text, read beside `preview_author`. An encrypted DM's `preview` is always empty
@@ -1018,7 +1022,7 @@ exists is never rewritten, and a self-hosted daemon creates it bare.
 | Field        | Type | Notes                                                    |
 |--------------|------|----------------------------------------------------------|
 | `channel_id` | u64  | The channel to change.                                   |
-| `op`         | u8   | `0` set-topic · `1` rename · `2` archive · `3` unarchive · `4` make private · `5` make public · `6` set description (§5.4) · `7` let only managers and admins post · `8` let everyone post (since version 71). |
+| `op`         | u8   | `0` set-topic · `1` rename · `2` archive · `3` unarchive · `4` make private · `5` make public · `6` set description (§5.4) · `7` let only managers and admins post · `8` let everyone post (since version 71) · `9` calls by everyone · `10` calls by managers and admins · `11` calls by nobody (since version 80). |
 | `value`      | str  | The new topic (≤250 bytes, empty clears it), name (≤64) or description (≤1,000). Ignored for archive/unarchive and private/public. |
 
 One frame for every verb because they all mutate one row and all fan out the same
@@ -1028,7 +1032,12 @@ state — the op *is* the difference.
 description** (already visible to the channel, corrected in seconds); **owner/admin,
 or a manager of the channel** (§5.7), for rename, archive and unarchive, and
 **owner/admin only** for a change of visibility: they change what people *not*
-looking at the channel see. On a public demo ([AUTH.md](./AUTH.md) §8.12) the topic
+looking at the channel see. Ops `9` to `11` set who may start a call from the
+channel (REQ-301, `call_policy`): owner/admin or a manager of the channel, as
+for a rename; the change is audited (`channel.call_policy`) and said in the
+channel. A `CALL_START` from a channel whose policy the starter does not meet
+is refused with the non-fatal `CALLS_RESTRICTED`; one from Calls home, a DM,
+and a `CALL_JOIN`, are untouched. On a public demo ([AUTH.md](./AUTH.md) §8.12) the topic
 and the description are an owner's or admin's too — a demo's channels say what the
 demo is — and a member's attempt is `FORBIDDEN`.
 
@@ -4451,6 +4460,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3091` | `DM_EXISTS` | messaging | no | An `ADD_TO_DM` whose new set of people already has a conversation; the context is its id (u64), to open instead. |
 | `3095` | `INVALID_BOOKMARK` | channel | no | A bookmark's title or address out of bounds or not a link, a 33rd, or one not there (§5.7b). |
 | `3096` | `POSTING_RESTRICTED` | messaging | no | A post where only the channel's managers and admins may post (§5.7a). |
+| `3097` | `CALLS_RESTRICTED` | calls | no | A `CALL_START` from a channel whose call policy the starter does not meet (REQ-301). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing

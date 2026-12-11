@@ -2679,6 +2679,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
              * one arm keeps the sidebar and the header honest for all three. */
             c->archived = e->archived;
             if (e->e2e) c->e2e = 1;
+            c->call_policy = e->ch_call_policy;
             if (e->created_at) c->created_at = e->created_at;
             if (e->preview) {
                 preview_set(m, c->preview, sizeof c->preview, e->preview);
@@ -5089,6 +5090,17 @@ int oca_model_may_post(const oca_model *m, uint64_t channel_id) {
     if (!m) return 0;
     const oca_channel *c = oca_model_channel((oca_model *)m, channel_id);
     if (!c || c->post_policy != OCW_POST_MANAGERS) return 1;
+    for (size_t i = 0; i < m->n_users; i++)
+        if (m->users[i].user_id == m->user_id && m->users[i].role >= OCW_ROLE_ADMIN) return 1;
+    for (uint16_t i = 0; i < c->n_managers; i++) if (c->managers[i] == m->user_id) return 1;
+    return 0;
+}
+
+int oca_model_may_call(const oca_model *m, uint64_t channel_id) {
+    if (!m) return 0;
+    const oca_channel *c = oca_model_channel((oca_model *)m, channel_id);
+    if (!c || c->kind == OCW_CHANNEL_KIND_DM || c->call_policy == OCW_CALLS_EVERYONE) return 1;
+    if (c->call_policy == OCW_CALLS_NOBODY) return 0;
     for (size_t i = 0; i < m->n_users; i++)
         if (m->users[i].user_id == m->user_id && m->users[i].role >= OCW_ROLE_ADMIN) return 1;
     for (uint16_t i = 0; i < c->n_managers; i++) if (c->managers[i] == m->user_id) return 1;

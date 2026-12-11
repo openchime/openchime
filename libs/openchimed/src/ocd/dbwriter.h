@@ -1370,7 +1370,7 @@ typedef struct ocd_group_row {
  * says of it, the groups it has, and its members after the change. */
 typedef struct ocd_chan_brief {
     uint64_t  channel_id, created_at;
-    uint8_t   kind, is_public, archived, post_policy;
+    uint8_t   kind, is_public, archived, post_policy, call_policy;
     uint8_t   groups_changed;   /* its groups changed: tell every member */
     char     *name, *topic;     /* heap */
     uint64_t  groups[OCW_MAX_CHANNEL_GROUPS];
@@ -1486,6 +1486,7 @@ typedef struct {
     uint8_t  e2e;              /* an encrypted DM (PRIVATE-DM.md) */
     uint64_t last_visit;       /* last opened, or joined when never; 0 not a member */
     uint8_t  may_leave;        /* a direct member, not only through a group */
+    uint8_t  call_policy;      /* OCW_CALLS_* */
 } ocd_channel_row;
 
 /* One row in a NOTIFY_PREFS result (REQ-130): a channel and its level. */
@@ -1816,6 +1817,7 @@ typedef struct ocd_dbres {
     /* CHANNEL_INFO: the channel is an encrypted DM. SEND_OK, REPLY, EDIT_OK: the
      * message is in one (its body is ciphertext: no previews, no transcripts). */
     uint8_t        ch_e2e;
+    uint8_t        ch_call_policy;  /* OCW_CALLS_*: who may start a call from it */
     /* CHANNEL_INFO answering an encrypted DM's opening (PDM_OPEN); channel_id 0
      * when it could not be made. */
     uint8_t        pdm_open;

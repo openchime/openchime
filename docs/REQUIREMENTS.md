@@ -1390,7 +1390,12 @@ where one exists.
   timeline, a **chat** of its own, and — where the daemon offers it — a
   **recording** any participant starts and stops, made by the daemon into one
   video in the call's chat. The call has ended when its last participant left,
-  or when its **starter ended it for everyone** (ARCH-73, ARCH-136).
+  or when its **starter ended it for everyone** (ARCH-73, ARCH-136). A
+  channel's managers, admins and owners have been able to **restrict who starts
+  a call from it**: everyone (the default), its managers and admins, or nobody.
+  Someone it does not allow has had no call button in its header, and the
+  channel's About page has said who can. Starting from Calls home and joining a
+  call one was asked to have been unaffected, and a DM has had no such rule.
 - **REQ-302.** An invitation has been **listed and notified** — a toast with
   Join and Decline on the desktop, a push on a phone — through the same decision
   as a mention (REQ-281, ARCH-103), so a muted conversation, the schedule and a

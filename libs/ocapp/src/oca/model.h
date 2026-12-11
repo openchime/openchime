@@ -321,6 +321,10 @@ typedef struct {
     char     dmc_name[OCW_MAX_CHANNEL_NAME + 1];
     uint64_t dmc_agreed[OCW_MAX_GROUP_DM + 1];
     uint8_t  dmc_n;
+
+    /* Who may start a call from it (OCW_CALLS_*, REQ-301), from CHANNEL_INFO
+     * and CHANNEL_LIST. */
+    uint8_t  call_policy;
 } oca_channel;
 
 /* `dnd` is a SECOND AXIS beside status, not a status value (REQ-122): a person
@@ -1914,5 +1918,10 @@ int      oca_model_preview_take_audio(oca_model *m, uint8_t **mp4, size_t *len);
  * `exclude` (typically self). Fills `out` up to `cap`; returns count. */
 size_t oca_model_typing(const oca_model *m, uint64_t channel_id, uint64_t thread_root, uint64_t exclude,
                        uint64_t *out, size_t cap);
+
+/* May this person start a call from `channel_id` (REQ-301)? From anywhere but
+ * a channel kept to its managers and admins, where they must be one (an owner
+ * or admin of the workspace, or a manager of the channel), or kept to nobody. */
+int oca_model_may_call(const oca_model *m, uint64_t channel_id);
 
 #endif /* OCA_MODEL_H */

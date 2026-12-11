@@ -36,6 +36,7 @@ static ocg_rectf g_archive;
 static ocg_rectf g_postpol;   /* who may post: the button that changes it */
 
 static ocg_rectf g_hooks;
+static ocg_rectf g_callpol;   /* who may start calls: the button that changes it (REQ-301) */
 
 static ocg_rectf g_desc;       /* "Edit description" (REQ-034) */
 
@@ -177,7 +178,7 @@ void ocg_about_draw_about_app(ocg_gfx *rt, ocg_rectf reg) {
 }
 
 void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
-    g_topic = g_rename = g_archive = g_hooks = g_postpol = ocg_draw_rf(0, 0, 0, 0);
+    g_topic = g_rename = g_archive = g_hooks = g_postpol = g_callpol = ocg_draw_rf(0, 0, 0, 0);
     g_desc = ocg_draw_rf(0, 0, 0, 0);
     g_props = ocg_draw_rf(0, 0, 0, 0);
     g_visibility = ocg_draw_rf(0, 0, 0, 0);
@@ -323,6 +324,30 @@ void ocg_about_draw_about(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         snprintf(line, sizeof line, "Created %s", when);
         ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_MUTED);
         y += 22;
+    }
+    /* Who can start calls here (REQ-301), and for those who may change it,
+     * the button. Only where the daemon carries calls. */
+    if (c->kind == OCW_CHANNEL_KIND && oca_model_calls_available(m)) {
+        const char *who = c->call_policy == OCW_CALLS_NOBODY ? "nobody"
+                        : c->call_policy == OCW_CALLS_MANAGERS ? "its managers and admins" : "everyone in it";
+        snprintf(line, sizeof line, "Who can start calls here: %s.", who);
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 20), OCG_COL_MUTED);
+        ocg_draw_control("about.call_policy.state", line, ocg_draw_rf(x, y, x + w, y + 20));
+        y += 24;
+        int may = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
+        for (uint16_t k = 0; k < c->n_managers && !may; k++) if (c->managers[k] == m->user_id) may = 1;
+        if (may) {
+            const char *bl = "Change who can start calls";
+            float bw = ocg_draw_text_width(bl, ocg_draw_meta()) + 32;
+            g_callpol = ocg_draw_rf(x, y, x + bw, y + 28);
+            if (ocg_draw_in_rect(g_callpol, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, g_callpol, OCG_R_CONTROL, OCG_COL_HOVER);
+            ocg_draw_stroke_round(rt, g_callpol, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_meta()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, bl, ocg_draw_meta(), g_callpol, OCG_COL_MUTED);
+            ocg_draw_meta()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("about.call_policy", bl, g_callpol);
+            y += 36;
+        }
     }
     y += 16;
 
@@ -490,6 +515,17 @@ void ocg_about_act(ocg_window *hwnd, const oca_channel *ac, int act) {
         oca_client_update_channel(ocg_ui_client(), ac->channel_id,
                                   ac->post_policy == OCW_POST_MANAGERS ? OCW_CHUP_POST_EVERYONE : OCW_CHUP_POST_MANAGERS, "");
         break;
+    case OCG_ABOUT_ACT_CALL_POLICY: {   /* who can start calls here (REQ-301): one of three */
+        ocg_text_field f[1] = { { OCG_FF_CHOICE, "Who can start calls here",
+                                  "Everyone in it|Its managers and admins|Nobody", "0" } };
+        snprintf(f[0].value, sizeof f[0].value, "%u", (unsigned)(ac->call_policy <= OCW_CALLS_NOBODY ? ac->call_policy : 0));
+        if (ocg_modal_form_dialog(hwnd, "Calls in this channel", f, 1)) {
+            static const uint8_t OP[3] = { OCW_CHUP_CALLS_EVERYONE, OCW_CHUP_CALLS_MANAGERS, OCW_CHUP_CALLS_NOBODY };
+            int k = atoi(f[0].value);
+            if (k >= 0 && k < 3) oca_client_update_channel(ocg_ui_client(), ac->channel_id, OP[k], "");
+        }
+        break;
+    }
     default: break;
     }
 }
@@ -508,6 +544,7 @@ ocg_rectf ocg_about_rename(void) { return g_rename; }
 ocg_rectf ocg_about_archive(void) { return g_archive; }
 ocg_rectf ocg_about_post_policy(void) { return g_postpol; }
 ocg_rectf ocg_about_hooks(void) { return g_hooks; }
+ocg_rectf ocg_about_call_policy(void) { return g_callpol; }
 ocg_rectf ocg_about_desc(void) { return g_desc; }
 ocg_rectf ocg_about_visibility(void) { return g_visibility; }
 ocg_rectf ocg_about_props(void) { return g_props; }

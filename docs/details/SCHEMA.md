@@ -2947,3 +2947,16 @@ the offset) and by the recap tick: `recap_last_ms` when a person's recap was due
 a `recap_runs` row with the requests it queued (`summary_requests.recap_run`),
 each answer as a `recap_parts` row. *Cleared* when the run's last part is in and
 the recap posted ([SUMMARIES.md](./SUMMARIES.md) §7a).
+
+## 3cy. Migration 0112 — who may start a call from a channel (REQ-301)
+
+```sql
+ALTER TABLE channels ADD COLUMN call_policy INTEGER NOT NULL DEFAULT 0;
+```
+
+`0` everyone, `1` the channel's managers, admins and owners, `2` nobody. Every
+channel before this reads `0`. *Written* by `UPDATE_CHANNEL` ops 9 to 11
+([PROTOCOL.md](./PROTOCOL.md)), by a manager of the channel, an admin or an
+owner. *Read* by `CALL_START` from the channel, which it refuses with
+`CALLS_RESTRICTED` when the starter does not meet it, and carried on
+`CHANNEL_INFO` and `CHANNEL_LIST`. A DM's is never read.

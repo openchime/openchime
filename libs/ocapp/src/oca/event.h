@@ -594,6 +594,7 @@ typedef struct {
      * joined it, and whether I could leave it (not only through a group). */
     uint8_t  visit_known, may_leave;
     uint64_t last_visit;
+    uint8_t  ch_call_policy; /* CHANNEL: who may start a call from it (OCW_CALLS_*) */
     uint8_t  ws_mode;      /* WORKSPACE_INFO: OCW_WS_MODE_* (a public demo, AUTH.md §8.12) */
     uint64_t created_at;   /* CHANNEL (from CHANNEL_INFO): when it was created */
     char    *preview;      /* heap; CHANNEL: newest message text (REQ-050 sidebar) */

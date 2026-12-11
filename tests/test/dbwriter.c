@@ -8059,6 +8059,87 @@ static int has_manager(const ocd_dbres *r, uint64_t uid) {
     return 0;
 }
 
+/* Who may start a call from a channel (REQ-301): its managers, admins and
+ * owners set it; a member, a manager and an admin starting one find it let or
+ * refused by each policy; a call from nowhere, and a DM, are untouched; every
+ * member is told, the change is audited and said in the channel. */
+static ocd_dbres *call_from(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_job *j = ocd_job_new(OCD_JOB_CALL_START, 80);
+    j->user_id = uid; j->channel_id = ch;
+    j->call_subject = strdup("Standup");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int call_ok(ocd_dbwriter *w, uint64_t uid, uint64_t ch) {
+    ocd_dbres *r = call_from(w, uid, ch);
+    int ok = r && r->type == OCD_RES_CALL_STARTED;
+    int refused = r && r->type == OCD_RES_CALL_ERR && r->err_code == OCW_ERR_CALLS_RESTRICTED;
+    ocd_dbres_free(r);
+    return ok ? 1 : refused ? 0 : -1;
+}
+
+static void test_call_policy(void) {
+    const char *path = tdb("call_policy.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t admin = reg(w, "cp-admin", "pw", OCW_ROLE_ADMIN);
+    uint64_t ann   = reg(w, "cp-ann",   "pw", OCW_ROLE_MEMBER);
+    uint64_t ben   = reg(w, "cp-ben",   "pw", OCW_ROLE_MEMBER);
+    CHECK(admin && ann && ben);
+    ocd_dbres *r = create_channel(w, ann, "cp-team", 1);       /* ann manages it */
+    uint64_t ch = r ? r->channel_id : 0;
+    CHECK(r && r->ch_call_policy == OCW_CALLS_EVERYONE);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, ch));
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, admin, ch));
+
+    /* Everyone, by default. */
+    CHECK(call_ok(w, ben, ch) == 1);
+
+    /* A member may not change it. */
+    r = chan_update(w, ben, ch, OCW_CHUP_CALLS_NOBODY, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+
+    /* Managers and admins: the manager sets it, every member is told. */
+    r = chan_update(w, ann, ch, OCW_CHUP_CALLS_MANAGERS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_call_policy == OCW_CALLS_MANAGERS);
+    ocd_dbres_free(r);
+    CHECK(call_ok(w, ben, ch) == 0);
+    CHECK(call_ok(w, ann, ch) == 1);
+    CHECK(call_ok(w, admin, ch) == 1);
+    /* From nowhere, ben still may. */
+    CHECK(call_ok(w, ben, 0) == 1);
+
+    /* Nobody: the admin sets it; not even a manager or an admin may then. */
+    r = chan_update(w, admin, ch, OCW_CHUP_CALLS_NOBODY, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_call_policy == OCW_CALLS_NOBODY);
+    ocd_dbres_free(r);
+    CHECK(call_ok(w, ben, ch) == 0);
+    CHECK(call_ok(w, ann, ch) == 0);
+    CHECK(call_ok(w, admin, ch) == 0);
+
+    /* The list carries it. */
+    r = list_channels(w, ben);
+    int seen = 0;
+    for (size_t i = 0; r && i < r->n_chlist; i++)
+        if (r->chlist[i].channel_id == ch) seen = r->chlist[i].call_policy == OCW_CALLS_NOBODY;
+    CHECK(seen);
+    ocd_dbres_free(r);
+
+    /* Everyone again. */
+    r = chan_update(w, ann, ch, OCW_CHUP_CALLS_EVERYONE, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_call_policy == OCW_CALLS_EVERYONE);
+    ocd_dbres_free(r);
+    CHECK(call_ok(w, ben, ch) == 1);
+
+    ocd_dbwriter_stop(w);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM audit_log WHERE action='channel.call_policy';", 0) == 3);
+    cleanup_db(path);
+}
+
 static void test_channel_managers(void) {
     const char *path = tdb("chan_managers.db");
     cleanup_db(path);
@@ -16728,6 +16809,7 @@ int run_dbwriter_tests(void) {
     test_profile_field_kinds();
     test_out_of_office();
     test_channel_managers();
+    test_call_policy();
     test_reset_credential();
     test_enable_user();
     test_session_policy();

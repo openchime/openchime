@@ -147,6 +147,7 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         (dst).post_policy = r->ch_post_policy;                                   \
         (dst).n_peers    = r->n_ch_peers;                                        \
         (dst).e2e        = r->ch_e2e;                                            \
+        (dst).call_policy = r->ch_call_policy;                                   \
         for (uint16_t pi = 0; pi < r->n_ch_peers; pi++)                          \
             (dst).peers[pi] = r->ch_peers[pi];                                   \
         (dst).creator_id = r->ch_creator;                                        \
@@ -333,6 +334,7 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
             e->e2e = cr->e2e;
             e->last_visit = cr->last_visit;
             e->may_leave = cr->may_leave;
+            e->call_policy = cr->call_policy;
             e->n_peers = cr->n_peers;                     /* REQ-056 */
             for (uint16_t q = 0; q < cr->n_peers; q++) e->peers[q] = cr->peers[q];
         }

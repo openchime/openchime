@@ -1237,6 +1237,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->may_leave = ents[i].may_leave;
                 e->ch_post_policy = ents[i].post_policy;
                 e->ch_closed = ents[i].closed;
+                e->ch_call_policy = ents[i].call_policy;
                 e->status = ents[i].joined;
                 e->op = ents[i].kind;
                 e->is_public = ents[i].is_public;
@@ -1315,6 +1316,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     e->e2e = ci.e2e;
                     e->ch_post_policy = ci.post_policy;
                     e->ch_closed = 2;                       /* CHANNEL_INFO does not say */
+                    e->ch_call_policy = ci.call_policy;
                     e->status = ci.joined;
                     e->op = ci.kind;
                     e->is_public = ci.is_public;

@@ -209,7 +209,7 @@ int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, 
     sqlite3_stmt *st = NULL;
     int found = 0;
     sqlite3_prepare_v2(db,
-        "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, e2e, COALESCE(created_by,0), post_policy "
+        "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, e2e, COALESCE(created_by,0), post_policy, call_policy "
         "  FROM channels WHERE id=?;",
         -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
@@ -226,6 +226,7 @@ int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, 
         r->ch_e2e        = (uint8_t)(sqlite3_column_int(st, 6) != 0);
         r->ch_creator    = (uint64_t)sqlite3_column_int64(st, 7);
         r->ch_post_policy = (uint8_t)sqlite3_column_int(st, 8);
+        r->ch_call_policy = (uint8_t)sqlite3_column_int(st, 9);
         r->channel_id    = channel_id;
         found = 1;
     }
@@ -413,6 +414,26 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
         ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.topic", j->user_id, j->channel_id, 0, NULL, 1, NULL);
+    } else if (j->chup_op == OCW_CHUP_CALLS_EVERYONE || j->chup_op == OCW_CHUP_CALLS_MANAGERS ||
+               j->chup_op == OCW_CHUP_CALLS_NOBODY) {
+        /* Who may start a call from it (REQ-301): a manager of the channel, an
+         * admin or an owner sets it, as they rename and archive it. */
+        if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        }
+        int pol = j->chup_op == OCW_CHUP_CALLS_MANAGERS ? (int)OCW_CALLS_MANAGERS
+                : j->chup_op == OCW_CHUP_CALLS_NOBODY   ? (int)OCW_CALLS_NOBODY : (int)OCW_CALLS_EVERYONE;
+        sqlite3_prepare_v2(db, "UPDATE channels SET call_policy=? WHERE id=?;", -1, &st, NULL);
+        sqlite3_bind_int  (st, 1, pol);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st); sqlite3_finalize(st);
+        static const char *const WHO[] = { "everyone", "managers", "nobody" };
+        ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.call_policy", j->user_id, j->channel_id, 0,
+                               WHO[pol], 1, NULL);
+        static const char *const SAID[] = { "let everyone start calls here again.",
+                                            "let only this channel's managers and admins start calls here.",
+                                            "turned off starting calls here." };
+        channel_change_notice(db, j, SAID[pol]);
     } else if (j->chup_op == OCW_CHUP_DESCRIPTION) {
         /* Any member, on the topic's reasoning (ARCH-93): it is visible to
          * everyone in the channel and a wrong one is corrected in seconds. */
@@ -717,7 +738,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
          * it myself rather than only through a group. */
         "  COALESCE((SELECT CASE WHEN m.last_visit_ms > 0 THEN m.last_visit_ms ELSE m.joined_at_ms END "
         "             FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), "
-        "  COALESCE((SELECT m.direct FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), c.post_policy , COALESCE((SELECT m3.closed FROM channel_members m3 WHERE m3.channel_id=c.id AND m3.user_id=?1), 0) "
+        "  COALESCE((SELECT m.direct FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), c.post_policy, COALESCE((SELECT m3.closed FROM channel_members m3 WHERE m3.channel_id=c.id AND m3.user_id=?1), 0), c.call_policy "
         /* A call's chat is the call's, reached from the call, and in no list
          * of conversations (CALLS.md §1). */
         "FROM channels c WHERE c.call_id IS NULL AND ( "
@@ -765,6 +786,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         arr[n].may_leave       = (uint8_t)(sqlite3_column_int(st, 16) != 0);
         arr[n].post_policy     = (uint8_t)sqlite3_column_int(st, 17);
         arr[n].closed          = (uint8_t)(sqlite3_column_int(st, 18) != 0);
+        arr[n].call_policy     = (uint8_t)sqlite3_column_int(st, 19);
         /* An encrypted DM's latest body is ciphertext: no preview of it. */
         if (arr[n].e2e) { free(arr[n].preview); arr[n].preview = NULL; arr[n].preview_action = 0; }
         arr[n].n_peers         = 0;
@@ -1094,6 +1116,25 @@ int ocd_dbw_may_post(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
     }
     sqlite3_finalize(st);
     if (policy != (int)OCW_POST_MANAGERS) return 1;
+    uint8_t role = OCW_ROLE_MEMBER;
+    ocd_dbw_user_role(db, user_id, &role);
+    return ocd_role_can_moderate(role) || is_channel_manager(db, channel_id, user_id);
+}
+
+/* May `user_id` start a call from `channel_id` (REQ-301)? Everyone may, unless
+ * its policy keeps that to its managers, admins and owners, or to nobody. A
+ * channel that does not exist, or a DM, has no policy: other checks speak for
+ * those. */
+int ocd_dbw_may_call(sqlite3 *db, uint64_t channel_id, uint64_t user_id) {
+    sqlite3_stmt *st = NULL;
+    int policy = 0;
+    if (sqlite3_prepare_v2(db, "SELECT call_policy FROM channels WHERE id=?1 AND kind<>'dm';", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) policy = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    if (policy == (int)OCW_CALLS_NOBODY) return 0;
+    if (policy != (int)OCW_CALLS_MANAGERS) return 1;
     uint8_t role = OCW_ROLE_MEMBER;
     ocd_dbw_user_role(db, user_id, &role);
     return ocd_role_can_moderate(role) || is_channel_manager(db, channel_id, user_id);

@@ -2319,6 +2319,11 @@ static const char MIGRATION_0111[] =
     "  PRIMARY KEY (run_id, channel_id)"
     ");";
 
+static const char MIGRATION_0112[] =
+    /* Who may start a call from a channel (REQ-301): 0 everyone, the default
+     * and every channel there was; 1 its managers, admins and owners; 2 nobody. */
+    "ALTER TABLE channels ADD COLUMN call_policy INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2431,6 +2436,7 @@ const ocd_migration ocd_migrations[] = {
     { 109, MIGRATION_0109 },
     { 110, MIGRATION_0110 },
     { 111, MIGRATION_0111 },
+    { 112, MIGRATION_0112 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

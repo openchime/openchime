@@ -205,6 +205,8 @@ void ocd_dbw_dmconv_pending(sqlite3 *db, uint64_t user_id, ocd_dbres *r);
 int ocd_dbw_channel_is_e2e(sqlite3 *db, uint64_t channel_id);
 int ocd_dbw_channel_post_access(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
 int ocd_dbw_channel_read_access(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
+/* May this person start a call from this channel, by its call policy (REQ-301)? */
+int ocd_dbw_may_call(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
 int ocd_dbw_is_member(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
 int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, ocd_dbres *r);
 int ocd_dbw_membership_sync(sqlite3 *db, uint64_t channel_id, uint64_t user_id, int direct);

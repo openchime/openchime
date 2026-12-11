@@ -392,8 +392,10 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
      * against a daemon without read-aloud has no dead control. Lit while it is
      * on, with what is still waiting to be read. */
     /* Calls (REQ-301): start one here, or -- lit, with how many are in it --
-     * go to the one going on. Only where the daemon carries calls. */
-    if (m && oca_model_calls_available(m) && c) {
+     * go to the one going on. Only where the daemon carries calls, and, with
+     * none going on, only for someone the channel lets start one. */
+    if (m && oca_model_calls_available(m) && c &&
+        (oca_model_call_from(m, ocg_ui_sel()) || oca_model_may_call(m, ocg_ui_sel()))) {
         const oca_call_view *cv = oca_model_call_from(m, ocg_ui_sel());
         int mine = ocg_ui_call_here(m) && m->call.from_channel == ocg_ui_sel();
         char cn[8] = "";
