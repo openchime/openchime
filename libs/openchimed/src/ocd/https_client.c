@@ -183,31 +183,55 @@ int ocd_https_resp_parse(const char *buf, size_t len, ocd_https_resp *r, char *e
 
 static int hc_connect_ms(const char *host, const char *port, int per_addr_ms);
 
+#ifdef OC_TEST_SEAMS
+static pthread_mutex_t       g_dialer_mu = PTHREAD_MUTEX_INITIALIZER;
+static ocd_https_dialer      g_dialer;
+static int                   g_have_dialer;
+
+void ocd_https_seam_set_dialer(const ocd_https_dialer *d) {
+    pthread_mutex_lock(&g_dialer_mu);
+    g_have_dialer = d != NULL;
+    if (d) g_dialer = *d;
+    pthread_mutex_unlock(&g_dialer_mu);
+}
+
+static int dialer_get(ocd_https_dialer *out) {
+    pthread_mutex_lock(&g_dialer_mu);
+    int have = g_have_dialer;
+    if (have) *out = g_dialer;
+    pthread_mutex_unlock(&g_dialer_mu);
+    return have;
+}
+#else
+static int dialer_get(ocd_https_dialer *out) { (void)out; return 0; }
+#endif
+
 struct ocd_https_keep {
     char           *anchor;       /* the only roots trusted; NULL: the built-in ones */
     size_t          anchor_len;
     size_t          resp_max;
-    hconn           c;            /* the connection, while `open` */
-    int             open, have_cli;
+    /* The connection, while `open`: a socket and its TLS, or a test's peer. */
+    int             fd, tls, have_cli, open;
+    ocn_tls_client  cli;
+    ocn_tls_conn    conn;
+    ocd_https_dialer dialer;      /* the test's, while `fake` */
+    void           *fake;
     char            origin[400];  /* scheme://host:port it is open to */
     uint32_t        connects;
+    uint64_t        deadline_ms;  /* the request under way's, on the monotonic clock */
     int           (*stop)(void *ctx);   /* asked between waits; NULL: never */
     void           *stop_ctx;
 };
 
-static int keep_never_stop(void *ctx) { (void)ctx; return 0; }
+/* A wait on the kept connection gives up when its deadline passes on the
+ * monotonic clock (held in a test, which passes it by advancing the clock),
+ * or when `stop` says so. */
+#define KEEP_SLICE_MS 250
 
 void ocd_https_keep_set_stop(ocd_https_keep *k, int (*stop)(void *ctx), void *ctx) {
     if (!k) return;
     k->stop = stop;
     k->stop_ctx = ctx;
-}
-
-static void keep_arm(ocd_https_keep *k, uint64_t deadline_ns) {
-    k->c.deadline_ns = deadline_ns;
-    k->c.stop = k->stop ? k->stop : keep_never_stop;
-    k->c.stop_ctx = k->stop_ctx;
-    k->c.stopped = 0;
 }
 
 ocd_https_keep *ocd_https_keep_new(const char *anchor_pem, size_t anchor_len, size_t resp_max) {
@@ -219,18 +243,19 @@ ocd_https_keep *ocd_https_keep_new(const char *anchor_pem, size_t anchor_len, si
         k->anchor_len = anchor_len;
     }
     k->resp_max = resp_max ? resp_max : RESP_MAX;
-    k->c.fd = -1;
+    k->fd = -1;
     return k;
 }
 
 void ocd_https_keep_drop(ocd_https_keep *k) {
     if (!k || !k->open) return;
-    if (k->c.tls) ocn_tls_conn_free(&k->c.conn);
-    if (k->have_cli) ocn_tls_client_free(&k->c.cli);
-    if (k->c.fd >= 0) close(k->c.fd);
-    memset(&k->c, 0, sizeof k->c);
-    k->c.fd = -1;
-    k->open = k->have_cli = 0;
+    if (k->fake) k->dialer.close(k->fake);
+    if (k->tls) ocn_tls_conn_free(&k->conn);
+    if (k->have_cli) ocn_tls_client_free(&k->cli);
+    if (k->fd >= 0) close(k->fd);
+    k->fake = NULL;
+    k->fd = -1;
+    k->open = k->tls = k->have_cli = 0;
     k->origin[0] = '\0';
 }
 
@@ -243,52 +268,145 @@ void ocd_https_keep_free(ocd_https_keep *k) {
 
 uint32_t ocd_https_keep_connects(const ocd_https_keep *k) { return k ? k->connects : 0; }
 
-/* Open `host`:`port` within the deadline: connect, then the handshake against
+static int keep_late(const ocd_https_keep *k) { return ocs_clock_mono_ms() >= k->deadline_ms; }
+static int keep_stopped(const ocd_https_keep *k) { return k->stop && k->stop(k->stop_ctx); }
+
+/* Until the socket is ready for `events`: 0; -1 past the deadline or stopped. */
+static int kwait(ocd_https_keep *k, short events) {
+    for (;;) {
+        if ((events & POLLIN) && k->tls && ocn_tls_pending(&k->conn)) return 0;
+        if (keep_stopped(k)) return -1;
+        uint64_t now = ocs_clock_mono_ms();
+        if (now >= k->deadline_ms) return -1;
+        uint64_t left = k->deadline_ms - now;
+        struct pollfd pf = { k->fd, events, 0 };
+        int r = poll(&pf, 1, left < KEEP_SLICE_MS ? (int)left + 1 : KEEP_SLICE_MS);
+        if (r > 0) return 0;
+        if (r < 0 && errno != EINTR) return -1;
+    }
+}
+
+/* Write all of `buf`: 0, or -1. */
+static int kwrite(ocd_https_keep *k, const void *buf, size_t len) {
+    const char *p = buf;
+    size_t sent = 0;
+    while (sent < len) {
+        if (keep_late(k) || keep_stopped(k)) return -1;
+        if (k->fake) {
+            long n = k->dialer.send(k->fake, p + sent, len - sent);
+            if (n <= 0) return -1;
+            sent += (size_t)n;
+            continue;
+        }
+        if (kwait(k, POLLOUT) != 0) return -1;
+        if (k->tls) {
+            size_t n = 0;
+            ocn_tls_status st = ocn_tls_write(&k->conn, p + sent, len - sent, &n);
+            if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) continue;
+            if (st != OCN_TLS_OK || n == 0) return -1;
+            sent += n;
+        } else {
+            ssize_t n = send(k->fd, p + sent, len - sent, MSG_NOSIGNAL);
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+            if (n <= 0) return -1;
+            sent += (size_t)n;
+        }
+    }
+    return 0;
+}
+
+/* Bytes read (>0), 0 when the far end closed, -1 on an error, past the
+ * deadline (`*late`) or stopped. */
+static long kread(ocd_https_keep *k, void *buf, size_t cap, int *late) {
+    *late = 0;
+    if (k->fake) {
+        for (unsigned spins = 0;; spins++) {
+            long n = k->dialer.recv(k->fake, buf, cap);
+            /* What came after the deadline was not in time, whatever it is. */
+            if (keep_late(k)) { *late = 1; return -1; }
+            if (n != -2) return n;
+            if (keep_stopped(k) || spins > 100000) return -1;
+        }
+    }
+    short want = POLLIN;
+    for (;;) {
+        if (kwait(k, want) != 0) { *late = keep_late(k); return -1; }
+        if (k->tls) {
+            size_t n = 0;
+            ocn_tls_status st = ocn_tls_read(&k->conn, buf, cap, &n);
+            if (st == OCN_TLS_WANT_READ) { want = POLLIN; continue; }
+            if (st == OCN_TLS_WANT_WRITE) { want = POLLOUT; continue; }
+            if (st == OCN_TLS_CLOSED) return 0;
+            return st == OCN_TLS_OK ? (long)n : -1;
+        }
+        ssize_t n = recv(k->fd, buf, cap, 0);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+        return n < 0 ? -1 : (long)n;
+    }
+}
+
+/* Whether a kept connection was closed by the far end while it was idle: its
+ * close (or TLS's close_notify) waiting to be read. */
+static int keep_closed_idle(ocd_https_keep *k) {
+    if (k->fake) return k->dialer.closed(k->fake);
+    struct pollfd pf = { k->fd, POLLIN, 0 };
+    return poll(&pf, 1, 0) != 0 || (k->tls && ocn_tls_pending(&k->conn));
+}
+
+/* Open `host`:`port` before the deadline: connect, then the handshake against
  * the anchor or the built-in roots, the host's name checked. 0, or -1 with
  * `*cause` and `err`. */
-static int keep_open(ocd_https_keep *k, int tls, const char *host, const char *port, uint64_t deadline_ns,
-                     int *cause, char *err, size_t errcap) {
-    uint64_t now = ocs_clock_real_ns();
-    if (now >= deadline_ns) { *cause = OCD_HTTPS_TIMEOUT; fail(err, errcap, "no time left to connect"); return -1; }
-    uint64_t left_ms = (deadline_ns - now) / 1000000u;
-    int per = left_ms < OCN_CONNECT_PER_ADDR_MS ? (int)left_ms + 1 : OCN_CONNECT_PER_ADDR_MS;
-    memset(&k->c, 0, sizeof k->c);
-    keep_arm(k, deadline_ns);
-    k->c.fd = hc_connect_ms(host, port, per);
-    if (k->c.fd < 0) {
-        *cause = ocs_clock_real_ns() >= deadline_ns ? OCD_HTTPS_TIMEOUT : OCD_HTTPS_CONNECT;
+static int keep_open(ocd_https_keep *k, int tls, const char *host, const char *port, int *cause, char *err, size_t errcap) {
+    if (keep_late(k)) { *cause = OCD_HTTPS_TIMEOUT; fail(err, errcap, "no time left to connect"); return -1; }
+    if (dialer_get(&k->dialer)) {
+        int c = OCD_HTTPS_CONNECT;
+        k->fake = k->dialer.dial(k->dialer.ctx, host, port, tls, &c);
+        if (!k->fake) {
+            *cause = keep_late(k) ? OCD_HTTPS_TIMEOUT : c;
+            fail(err, errcap, "could not connect to %s:%s", host, port);
+            return -1;
+        }
+        k->connects++;
+        k->open = 1;
+        return 0;
+    }
+    uint64_t left = k->deadline_ms - ocs_clock_mono_ms();
+    int per = left < OCN_CONNECT_PER_ADDR_MS ? (int)left + 1 : OCN_CONNECT_PER_ADDR_MS;
+    k->fd = hc_connect_ms(host, port, per);
+    if (k->fd < 0) {
+        *cause = keep_late(k) ? OCD_HTTPS_TIMEOUT : OCD_HTTPS_CONNECT;
         fail(err, errcap, "could not connect to %s:%s", host, port);
         return -1;
     }
     k->connects++;
     k->open = 1;
-    /* Non-blocking: every wait is hwait's, bounded by the deadline, never a
+    /* Non-blocking: every wait is kwait's, bounded by the deadline, never a
      * read or a handshake that sits in the kernel past it. */
-    int fl = fcntl(k->c.fd, F_GETFL, 0);
-    if (fl < 0 || fcntl(k->c.fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+    int fl = fcntl(k->fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(k->fd, F_SETFL, fl | O_NONBLOCK) != 0) {
         *cause = OCD_HTTPS_CONNECT; fail(err, errcap, "could not set up the connection");
         return -1;
     }
     if (!tls) return 0;
-    k->have_cli = (k->anchor ? ocn_tls_client_init_anchor(&k->c.cli, k->anchor, k->anchor_len)
-                             : ocn_tls_client_init_ca(&k->c.cli)) == 0;
-    if (!k->have_cli || ocn_tls_conn_init(&k->c.conn, &k->c.cli.conf, k->c.fd) != 0 ||
-        (k->c.tls = 1, ocn_tls_conn_set_hostname(&k->c.conn, host) != 0)) {
+    k->have_cli = (k->anchor ? ocn_tls_client_init_anchor(&k->cli, k->anchor, k->anchor_len)
+                             : ocn_tls_client_init_ca(&k->cli)) == 0;
+    if (!k->have_cli || ocn_tls_conn_init(&k->conn, &k->cli.conf, k->fd) != 0 ||
+        (k->tls = 1, ocn_tls_conn_set_hostname(&k->conn, host) != 0)) {
         *cause = OCD_HTTPS_TLS; fail(err, errcap, "TLS setup failed");
         return -1;
     }
     for (short want = 0;;) {
-        if (want && hwait(&k->c, want) != 0) {
+        if (want && kwait(k, want) != 0) {
             *cause = OCD_HTTPS_TIMEOUT; fail(err, errcap, "TLS handshake with %s timed out", host);
             return -1;
         }
-        ocn_tls_status st = ocn_tls_handshake(&k->c.conn);
+        ocn_tls_status st = ocn_tls_handshake(&k->conn);
         if (st == OCN_TLS_OK) return 0;
         if (st == OCN_TLS_WANT_READ) { want = POLLIN; continue; }
         if (st == OCN_TLS_WANT_WRITE) { want = POLLOUT; continue; }
         *cause = OCD_HTTPS_TLS;
         fail(err, errcap, "TLS handshake with %s failed%s", host,
-             ocn_tls_conn_cert_rejected(&k->c.conn) ? " (certificate not trusted)" : "");
+             ocn_tls_conn_cert_rejected(&k->conn) ? " (certificate not trusted)" : "");
         return -1;
     }
 }
@@ -337,7 +455,7 @@ static size_t keep_framed(const char *buf, size_t len) {
 }
 
 int ocd_https_keep_post(ocd_https_keep *k, const char *url, const char *ctype, const void *body, size_t body_len,
-                       const char *extra, uint64_t deadline_ns, ocd_https_resp *r, int *cause, char *err, size_t errcap) {
+                       const char *extra, uint64_t deadline_ms, ocd_https_resp *r, int *cause, char *err, size_t errcap) {
     int dummy;
     if (!cause) cause = &dummy;
     *cause = 0;
@@ -390,19 +508,16 @@ int ocd_https_keep_post(ocd_https_keep *k, const char *url, const char *ctype, c
      * readable (its close, or TLS's close_notify): opened again before the
      * request, which is no failure of it. One closed while the request is
      * under way is a failure. */
-    if (k->open) {
-        struct pollfd pf = { k->c.fd, POLLIN, 0 };
-        if (poll(&pf, 1, 0) != 0 || (k->c.tls && ocn_tls_pending(&k->c.conn))) ocd_https_keep_drop(k);
-    }
+    k->deadline_ms = deadline_ms;
+    if (k->open && keep_closed_idle(k)) ocd_https_keep_drop(k);
     for (int attempt = 0; attempt < 2; attempt++) {
         int reused = k->open;
         if (!k->open) {
-            if (keep_open(k, tls, host, port, deadline_ns, cause, err, errcap) != 0) { ocd_https_keep_drop(k); goto out; }
+            if (keep_open(k, tls, host, port, cause, err, errcap) != 0) { ocd_https_keep_drop(k); goto out; }
             snprintf(k->origin, sizeof k->origin, "%s", origin);
         }
-        keep_arm(k, deadline_ns);
-        if (hwrite(&k->c, head, (size_t)n) != 0 || (body && body_len && hwrite(&k->c, body, body_len) != 0)) {
-            int timed = ocs_clock_real_ns() >= deadline_ns;
+        if (kwrite(k, head, (size_t)n) != 0 || (body && body_len && kwrite(k, body, body_len) != 0)) {
+            int timed = keep_late(k);
             ocd_https_keep_drop(k);
             if (reused && !timed) continue;
             *cause = timed ? OCD_HTTPS_TIMEOUT : OCD_HTTPS_IO;
@@ -423,9 +538,9 @@ int ocd_https_keep_post(ocd_https_keep *k, const char *url, const char *ctype, c
                 if (!nb) { ocd_https_keep_drop(k); *cause = OCD_HTTPS_IO; fail(err, errcap, "out of memory"); goto out; }
                 buf = nb; cap *= 2;
             }
-            long got = hread(&k->c, buf + len, cap - len);
+            int timed = 0;
+            long got = kread(k, buf + len, cap - len, &timed);
             if (got < 0) {
-                int timed = ocs_clock_real_ns() >= deadline_ns;
                 ocd_https_keep_drop(k);
                 (void)reused;
                 *cause = timed ? OCD_HTTPS_TIMEOUT : OCD_HTTPS_IO;

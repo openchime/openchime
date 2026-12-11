@@ -378,7 +378,9 @@ while read -r f; do
 done < <(printf '%s\n' "$files" | grep -E '^(tests/(test|nightly)|libs/[^/]+/tests/(test|nightly))/[^/]+\.c$')
 
 # §6.3, docs/details/WRITING-TESTS.md: a test-suite test drives the code's
-# steps itself; it does not sleep, start a thread or start a process.
+# steps itself; it does not sleep, start a thread or start a process -- nor
+# does a helper header of its folder, and nor through a helper of its own
+# whose name holds "sleep".
 while read -r f; do
     [ -n "$f" ] || continue
     case "$f" in */main.c) continue ;; esac
@@ -386,12 +388,12 @@ while read -r f; do
         # The clock's own suite shows settling with a second thread (WRITING-TESTS.md).
         [ "$f" = tests/test/clock.c ] && [ "${hit#*:}" = "call pthread_create()" ] && continue
         [ -z "$hit" ] || no "$f:${hit%%:*}: a test does not ${hit#*:}: drive the code's steps (docs/details/WRITING-TESTS.md)"
-    done < <(sed -n -E 's/.*\b(sleep|usleep|nanosleep|pthread_create|ocs_thread_create|fork|system|popen)[[:space:]]*\(.*/\1/p;' "$f" \
+    done < <(sed -n -E 's/.*\b([A-Za-z0-9_]*sleep[A-Za-z0-9_]*|pthread_create|ocs_thread_create|fork|system|popen)[[:space:]]*\(.*/\1/p;' "$f" \
              | sort -u | while read -r call; do
                  n=$(grep -nE "\\b$call[[:space:]]*\\(" "$f" | head -1 | cut -d: -f1)
                  echo "$n:call $call()"
              done)
-done < <(printf '%s\n' "$files" | grep -E '^(tests/test|libs/[^/]+/tests/test)/[^/]+\.c$')
+done < <(printf '%s\n' "$files" | grep -E '^(tests/test|libs/[^/]+/tests/test)/[^/]+\.[ch]$')
 
 # main() only in a program's main.c, a runner, or a tool.
 while read -r f; do [ -n "$f" ] && grep -qE '^int main\(' "$f" && no "$f defines main()"; done \

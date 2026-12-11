@@ -56,7 +56,6 @@
 #include "ocd/jwt.h"           /* ocd_base64url_encode */
 #include "wa_fixture.h"    /* a passkey, as a browser's authenticator answers */
 #include "fakehttp.h"      /* the servers the daemon calls out to, answered in place */
-#include "testpki.h"       /* the DLP stand-in's certificate */
 #include "dlp_endpoint.h"  /* the DLP stand-in (DLP.md) */
 #include "preview_samples.h" /* an image to upload */
 #include <mbedtls/base64.h>
@@ -12489,33 +12488,19 @@ static void env_put_back(const env_saved *e) {
  * either policy; the order of a connection's messages; encrypted DMs; uploads. */
 
 static dlp_endpoint g_dlpe;
-static char g_dlp_dir[600], g_dlp_cert[700], g_dlp_key[700], g_dlp_root[700];
 
 #define DLP_SECRET "a-secret-of-at-least-16"
 
-/* The stand-in up, its root trusted, and a daemon of the test's own with DLP
- * on: `failure` and `e2e` as OPENCHIME_DLP_FAILURE and OPENCHIME_DLP_E2E say,
- * a message given `timeout_ms`. 0, or -1. */
+/* The stand-in in place of the daemon's connections to the endpoint, and a
+ * daemon of the test's own with DLP on: `failure` and `e2e` as
+ * OPENCHIME_DLP_FAILURE and OPENCHIME_DLP_E2E say, a message given
+ * `timeout_ms` of the held clock. 0, or -1. */
 static int dlp_up(daemon_t *own, const char *db, const char *failure, const char *e2e, int timeout_ms) {
-    if (!g_dlp_dir[0]) {
-        testpki p;
-        char chain[8192], key[1024];
-        snprintf(g_dlp_dir, sizeof g_dlp_dir, "%s/dlp", g_dir);
-        ocs_mkdir(g_dlp_dir);
-        if (testpki_init(&p) != 0 || testpki_leaf(&p, "dlp.test", 0, chain, sizeof chain, key, sizeof key) != 0 ||
-            testpki_save(g_dlp_dir, "dlp.crt", chain, g_dlp_cert, sizeof g_dlp_cert) != 0 ||
-            testpki_save(g_dlp_dir, "dlp.key", key, g_dlp_key, sizeof g_dlp_key) != 0 ||
-            testpki_save(g_dlp_dir, "root.pem", p.pem, g_dlp_root, sizeof g_dlp_root) != 0) { g_dlp_dir[0] = '\0'; return -1; }
-        testpki_free(&p);
-    }
-    if (dlpe_start(&g_dlpe, g_dlp_cert, g_dlp_key, "/scan", DLP_SECRET, NULL, NULL) != 0) return -1;
-    char map[120], t[16];
-    snprintf(map, sizeof map, "dlp.test=driver:127.0.0.1:%d", g_dlpe.port);
+    if (dlpe_start(&g_dlpe, "/scan", DLP_SECRET, NULL, NULL) != 0) return -1;
+    char t[16];
     snprintf(t, sizeof t, "%d", timeout_ms);
-    setenv("OPENCHIME_DEV_HARNESS_RESOLVE", map, 1);
     setenv("OPENCHIME_DLP_URL", "https://dlp.test/scan", 1);
     setenv("OPENCHIME_DLP_SECRET", DLP_SECRET, 1);
-    setenv("OPENCHIME_DLP_CA", g_dlp_root, 1);
     setenv("OPENCHIME_DLP_FAILURE", failure, 1);
     setenv("OPENCHIME_DLP_E2E", e2e, 1);
     setenv("OPENCHIME_DLP_TIMEOUT_MS", t, 1);
@@ -12526,8 +12511,7 @@ static int dlp_up(daemon_t *own, const char *db, const char *failure, const char
 }
 
 static void dlp_down(daemon_t *own) {
-    static const char *names[] = { "OPENCHIME_DEV_HARNESS_RESOLVE", "OPENCHIME_DLP_URL", "OPENCHIME_DLP_SECRET",
-                                   "OPENCHIME_DLP_CA", "OPENCHIME_DLP_FAILURE", "OPENCHIME_DLP_E2E",
+    static const char *names[] = { "OPENCHIME_DLP_URL", "OPENCHIME_DLP_SECRET", "OPENCHIME_DLP_FAILURE", "OPENCHIME_DLP_E2E",
                                    "OPENCHIME_DLP_TIMEOUT_MS", "OPENCHIME_DLP_FILE_TIMEOUT_MS", "OPENCHIME_DLP_MAX_FILE_MB",
                                    "OPENCHIME_WIDGET", "OPENCHIME_WIDGET_ORIGINS", "OPENCHIME_WIDGET_CHANNEL" };
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) unsetenv(names[i]);
@@ -12960,9 +12944,7 @@ static void test_dlp_failures(void) {
             CHECK(o1 != 0 && o2 > o1);
             CHECK(dlp_heard(&b, heard, sizeof heard) == o1 && !strcmp(heard, "first in line"));
             CHECK(dlp_heard(&b, heard, sizeof heard) == o2 && !strcmp(heard, "second in line"));
-            pthread_mutex_lock(&g_dlpe.mu);
             int ordered = g_dlpe.n_bodies == 2 && strstr(g_dlpe.bodies[0], "first in line") && strstr(g_dlpe.bodies[1], "second in line");
-            pthread_mutex_unlock(&g_dlpe.mu);
             CHECK(ordered);
 
             /* One check in flight per connection: its second waits for its first,

@@ -478,6 +478,81 @@ static void test_tls_system_roots(void) {
     ocn_tls_set_extra_ca(NULL);
 }
 
+/* A certificate for "localhost" issued by the test root, valid only in 2020:
+ * expired. Its chain and key written to the suite's directory. */
+static int expired_leaf(char *cert, size_t ccap, char *key, size_t kcap) {
+    testpki p;
+    if (testpki_init(&p) != 0) return -1;
+    const char *kpem = testpki_leaf_key(3);
+    mbedtls_pk_context k;
+    int rc = testpki_parse_key(&p, &k, kpem);
+    char leaf[4096], chain[8192];
+    if (!rc) {
+        mbedtls_x509write_cert w; mbedtls_x509write_crt_init(&w);
+        mbedtls_x509_san_list san; memset(&san, 0, sizeof san);
+        san.node.type = MBEDTLS_X509_SAN_DNS_NAME;
+        san.node.san.unstructured_name.p = (unsigned char *)"localhost";
+        san.node.san.unstructured_name.len = 9;
+        unsigned char serial = 77;
+        mbedtls_x509write_crt_set_subject_key(&w, &k); mbedtls_x509write_crt_set_issuer_key(&w, &p.key);
+        mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3); mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
+        rc = mbedtls_x509write_crt_set_subject_alternative_name(&w, &san) ||
+             mbedtls_x509write_crt_set_subject_name(&w, "CN=localhost") || mbedtls_x509write_crt_set_issuer_name(&w, "CN=Test Root") ||
+             mbedtls_x509write_crt_set_serial_raw(&w, &serial, 1) ||
+             mbedtls_x509write_crt_set_validity(&w, "20200101000000", "20210101000000") ||
+             mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) ||
+             mbedtls_x509write_crt_pem(&w, (unsigned char *)leaf, sizeof leaf, mbedtls_ctr_drbg_random, &p.rng);
+        mbedtls_x509write_crt_free(&w);
+    }
+    mbedtls_pk_free(&k);
+    if (!rc) {
+        snprintf(chain, sizeof chain, "%s%s", leaf, p.pem);
+        rc = testpki_save(g_dir, "old.crt", chain, cert, ccap) || testpki_save(g_dir, "old.key", kpem, key, kcap);
+    }
+    testpki_free(&p);
+    return rc ? -1 : 0;
+}
+
+/* A client whose only roots are the PEM it was given (a DLP endpoint's
+ * OPENCHIME_DLP_CA, ocn_tls_client_init_anchor) against a server over
+ * `cert`: the handshake's result, as `host`. */
+static ocn_tls_status anchor_handshake(const char *anchor, const char *cert, const char *key, const char *host) {
+    ocn_tls_server srv;
+    ocn_tls_client cli;
+    if (ocn_tls_server_init(&srv, cert, key) != 0) return OCN_TLS_CLOSED;
+    ocn_tls_status st = OCN_TLS_CLOSED;
+    if (ocn_tls_client_init_anchor(&cli, anchor, strlen(anchor)) == 0) {
+        duo d;
+        if (duo_open(&d, &cli.conf, &srv.conf) == 0 && ocn_tls_conn_set_hostname(&d.cli, host) == 0)
+            st = handshake_both(&d.cli, &d.srv, NULL);
+        duo_close(&d);
+    }
+    ocn_tls_client_free(&cli);
+    ocn_tls_server_free(&srv);
+    return st;
+}
+
+/* The anchor alone is trusted: its own server verifies, under its own name;
+ * a certificate it did not issue, an expired one, another host, or the same
+ * server under an anchor that is not its root are refused -- the built-in
+ * roots and OPENCHIME_EXTRA_CA stand in for nothing. */
+static void test_tls_anchor(void) {
+    const char *root = testpki_root_cert();
+    CHECK(ocn_tls_set_extra_ca(g_root) == 0);                 /* even with the root among the extra ones */
+    CHECK(anchor_handshake(root, g_lh_cert, g_lh_key, "localhost") == OCN_TLS_OK);
+    CHECK(anchor_handshake(root, g_lh_cert, g_lh_key, "other.example") == OCN_TLS_ERROR);
+    CHECK(anchor_handshake(root, g_self_cert, g_self_key, "localhost") == OCN_TLS_ERROR);
+    CHECK(anchor_handshake(testpki_self_cert(), g_lh_cert, g_lh_key, "localhost") == OCN_TLS_ERROR);
+    char old_cert[400], old_key[400];
+    CHECK(expired_leaf(old_cert, sizeof old_cert, old_key, sizeof old_key) == 0);
+    CHECK(anchor_handshake(root, old_cert, old_key, "localhost") == OCN_TLS_ERROR);
+    /* No anchor at all is no client. */
+    ocn_tls_client cli;
+    CHECK(ocn_tls_client_init_anchor(&cli, "not a certificate", 17) != 0);
+    ocn_tls_client_free(&cli);
+    ocn_tls_set_extra_ca(NULL);
+}
+
 static void test_tls_extra_ca(void) {
     /* The built-in roots alone do not reach a private CA: verification is real. */
     CHECK(ocn_tls_set_extra_ca(NULL) == 0);
@@ -563,6 +638,7 @@ int run_tls_tests(void) {
     test_tls_alpn_demux();
     test_tls_builtin_roots_parse();
     test_tls_extra_ca();
+    test_tls_anchor();
     test_tls_declined_session_judged_afresh();
     test_tls_system_roots();
     test_tls_ip_literal();

@@ -212,8 +212,11 @@ unscanned and is audited as `dlp.unscanned_e2e`, with no content; with
 The test suites carry the reference endpoint REQ-277 asks for
 (`tests/test/dlp_endpoint.h`): it holds every request to this contract, and
 replaces a US Social Security number (`123-45-6789`) with `[redacted SSN]` in a
-message and blocks a file that has one. It is a test's stand-in, not something
-to deploy.
+message and blocks a file that has one. It stands in for the connection itself,
+through the kept connection's dialer (`libs/openchimed/src/ocd/https_client.h`), on the test's own
+thread: a slow answer, a trickle or a connect that never finishes is the held
+clock moved past the budget, never a real wait. It is a test's stand-in, not
+something to deploy.
 
 ## 10. Versions
 

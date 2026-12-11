@@ -1059,8 +1059,9 @@ contract whose shape is not obvious says so, on the line or the line before:
 drives the code's steps itself, on its own thread, with the clock held, and
 checks what came out ([WRITING-TESTS.md](WRITING-TESTS.md)). Nothing in it
 sleeps, polls, retries or gives up at a deadline, and
-`tools/policy/structure.sh` fails a suite that calls a sleep or starts a thread
-or a process. Elapsed time that is itself the behaviour under test is the held
+`tools/policy/structure.sh` fails a suite, or a helper header of its folder,
+that calls a sleep (or a helper of its own named for one) or starts a thread or
+a process. Elapsed time that is itself the behaviour under test is the held
 clock moved by the test (§2.3).
 
 The nightly suite does not wait either. It runs real programs, so a step ends

@@ -1,8 +1,9 @@
 /* A stand-in DLP endpoint (docs/details/DLP.md): there is no real one to test
- * against, so this is the contract's check. A loopback server, HTTPS with a
- * certificate the test's own root issued (trusted through OPENCHIME_DLP_CA) or
- * plain HTTP, each connection served on a thread of its own and kept open
- * between requests as a real endpoint's would be.
+ * against, so this is the contract's check. It is the peer of the kept
+ * connection's dialer (https_client.h, ocd_https_dialer): the daemon's client
+ * writes to it and reads from it on the test's own thread, with no socket and
+ * no thread, and time passes only where it advances the held clock -- a slow
+ * answer, a trickled body, a connect or a handshake that never finishes.
  *
  * Every request is held to DLP v1 as DLP.md writes it -- the method, path and
  * content type; each field's presence and type; the version, kind and event;
@@ -11,36 +12,27 @@
  * answered 400 and counted as a violation, which fails the test that sent it.
  *
  * What it answers is scripted, request by request: a verdict, a status, a raw
- * body, delays, a trickled body, a close or a reset at any point. With no
- * script it is the reference endpoint REQ-277 asks for: a message containing
- * a US Social Security number is replaced with "[redacted SSN]" in its place,
- * a file containing one is blocked, anything else allowed. Header-only;
- * every function static. */
+ * body, time passing first or between bytes, a close or a reset at any point.
+ * With no script it is the reference endpoint REQ-277 asks for: a message
+ * containing a US Social Security number is replaced with "[redacted SSN]" in
+ * its place, a file containing one is blocked, anything else allowed. How a
+ * connection is made is scripted too (refused, unresolved, too slow, a
+ * certificate refused). Header-only; every function static. */
 #ifndef OC_TEST_DLP_ENDPOINT_H
 #define OC_TEST_DLP_ENDPOINT_H
 
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/socket.h>
-#include <time.h>
-#include <unistd.h>
 
 #include <mbedtls/base64.h>
 #include <mbedtls/md.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/sha256.h>
 
-#include "ocn/tls.h"
+#include "ocd/https_client.h"
 #include "oct/json.h"
 #include "ocs/clock.h"
 
@@ -48,7 +40,7 @@
 #define DLPE_REDACTED  "[redacted SSN]"
 #define DLPE_SCRIPTS   64
 #define DLPE_KEEP      32           /* request bodies kept, the latest */
-#define DLPE_BODY_MAX  (40u * 1024u * 1024u)
+#define DLPE_HOST      "dlp.test"   /* the one host it answers as */
 
 /* How one request is answered. A zeroed script is the reference endpoint's
  * answer, at once, the connection kept. */
@@ -56,24 +48,30 @@ typedef struct {
     int         status;          /* 0: 200 */
     const char *body;            /* the answer's body as it is; NULL: the reference verdict */
     const char *headers;         /* extra header lines, each ending "\r\n" */
-    int         delay_ms;        /* before anything is answered */
-    int         trickle_ms;      /* the body a byte at a time, this far apart */
+    int         delay_ms;        /* the held clock moved this far before anything is answered */
+    int         trickle_ms;      /* the body a byte at a time, the clock moved this far before each */
     int         no_answer;       /* the request read, then closed with nothing said */
-    int         reset;           /* ...or reset (RST) */
+    int         reset;           /* ...or reset */
     int         reset_mid;       /* the head and half the body, then a reset */
     int         chunked_cut;     /* chunked, closed before its last chunk */
     int         cl_more;         /* Content-Length says this many bytes more than come, then a close */
     int         cl_less;         /* Content-Length says this many bytes fewer than come */
     int         close_after;     /* the connection closed once answered, unannounced */
     int         no_length;       /* no Content-Length and not chunked: the close ends it */
-    int         half_close;      /* once answered, its sending side shut, still reading: a close the client's writes do not see */
+    int         half_close;      /* once answered, closed for sending and still reading: a close the
+                                    client's writes do not see */
 } dlpe_script;
 
+/* How the next connections are made. */
+typedef struct {
+    int refuse;                  /* this many refused */
+    int slow_ms;                 /* each takes this long (the clock moved), then fails as too slow */
+    int tls_refused;             /* this many with the certificate refused */
+} dlpe_dials;
+
+typedef struct dlpe_conn dlpe_conn;
+
 typedef struct dlp_endpoint {
-    int             lfd, port, tls;
-    ocn_tls_server  srv;
-    int             have_srv;
-    int             stall_tls;           /* connections taken, never handshaken */
     char            path[64];            /* the path requests must ask for */
     /* The signature expected: the HMAC's secret, or central's audience and
      * the enrollment key whose public half verifies. */
@@ -82,21 +80,17 @@ typedef struct dlp_endpoint {
     mbedtls_pk_context pub;
     int             have_pub;
     long            skew_s;              /* added to the clock the timestamp is judged by */
-
-    pthread_mutex_t mu;
-    pthread_t       th;
-    int             stop;
     dlpe_script     scripts[DLPE_SCRIPTS];
     int             n_scripts, next_script;
+    dlpe_dials      dials;
     /* What was seen. */
     int             requests;            /* requests read whole */
-    int             connections;         /* connections taken */
+    int             connections;         /* connections made */
     int             violations;          /* requests that broke the contract */
     char            violation[256];      /* the first broken rule */
     char           *bodies[DLPE_KEEP];   /* the latest requests' bodies, heap, oldest first */
-    char            heads[DLPE_KEEP][2048];
     int             n_bodies;
-    int             live;                /* connection threads still running */
+    dlpe_conn      *conns;               /* open, for the stop */
 } dlp_endpoint;
 
 /* ---- the contract's check ---- */
@@ -116,9 +110,7 @@ static int dlpe_num(const oct_json *d, int i) {
 }
 
 static void dlpe_violate(dlp_endpoint *e, const char *why) {
-    pthread_mutex_lock(&e->mu);
     if (!e->violations++) snprintf(e->violation, sizeof e->violation, "%s", why);
-    pthread_mutex_unlock(&e->mu);
 }
 
 /* A header's value from `head`, trimmed; 1 if present. */
@@ -314,259 +306,176 @@ static char *dlpe_reference(const char *body, size_t len, int is_file) {
     return a;
 }
 
-/* ---- the server ---- */
+/* ---- the peer ---- */
 
-typedef struct { dlp_endpoint *e; int fd; ocn_tls_conn tc; int tls; } dlpe_conn;
+struct dlpe_conn {
+    dlp_endpoint *e;
+    char        *in;           /* the request so far */
+    size_t       in_len, in_cap;
+    char        *out;          /* the answer to be read */
+    size_t       out_len, out_off;
+    int          delay_ms, trickle_ms;   /* still to pass, before the answer and between its bytes */
+    int          end;          /* after the answer: 0 kept, 1 closed, 2 reset */
+    int          closed;       /* the far end closed: reading gives 0, writing fails */
+    int          half;         /* closed for sending, still reading */
+    int          half_after;   /* ...once the answer has been read */
+    int          reset;        /* reading gives -1 */
+    dlpe_conn   *next;
+};
 
-static long dlpe_read(dlpe_conn *c, void *buf, size_t cap) {
-    if (!c->tls) {
-        ssize_t n = recv(c->fd, buf, cap, 0);
-        return n < 0 ? -1 : (long)n;
+static void dlpe_keep_body(dlp_endpoint *e, const char *body) {
+    if (e->n_bodies == DLPE_KEEP) {
+        free(e->bodies[0]);
+        memmove(e->bodies, e->bodies + 1, (DLPE_KEEP - 1) * sizeof e->bodies[0]);
+        e->n_bodies--;
     }
-    for (;;) {
-        size_t n = 0;
-        ocn_tls_status st = ocn_tls_read(&c->tc, buf, cap, &n);
-        if (st == OCN_TLS_OK) return (long)n;
-        if (st == OCN_TLS_CLOSED) return 0;
-        if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) {
-            struct pollfd pf = { c->fd, (short)(st == OCN_TLS_WANT_READ ? POLLIN : POLLOUT), 0 };
-            if (poll(&pf, 1, 100) < 0) return -1;
-            if (__atomic_load_n(&c->e->stop, __ATOMIC_ACQUIRE)) return -1;
-            continue;
-        }
-        return -1;
-    }
+    e->bodies[e->n_bodies++] = strdup(body);
 }
 
-static int dlpe_write(dlpe_conn *c, const void *buf, size_t len) {
-    const char *p = buf;
-    while (len) {
-        size_t n = 0;
-        if (c->tls) {
-            ocn_tls_status st = ocn_tls_write(&c->tc, p, len, &n);
-            if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) {
-                struct pollfd pf = { c->fd, POLLOUT, 0 };
-                poll(&pf, 1, 100);
-                continue;
-            }
-            if (st != OCN_TLS_OK) return -1;
-        } else {
-            ssize_t w = send(c->fd, p, len, MSG_NOSIGNAL);
-            if (w <= 0) return -1;
-            n = (size_t)w;
-        }
-        p += n; len -= n;
-    }
-    return 0;
-}
-
-static void dlpe_sleep_ms(int ms) {
-    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
-    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
-}
-
-static void dlpe_reset(int fd) {
-    struct linger l = { 1, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof l);
-}
-
-/* One request read whole: its head and body (heap). 1, 0 at a clean close, -1. */
-static int dlpe_read_request(dlpe_conn *c, char **head, char **body, size_t *blen) {
-    size_t cap = 8192, n = 0;
-    char *b = malloc(cap + 1);
-    if (!b) return -1;
-    for (;;) {
-        char *end = n ? memmem(b, n, "\r\n\r\n", 4) : NULL;
-        if (end) {
-            size_t hl = (size_t)(end - b) + 4;
-            b[hl - 2] = '\0';
-            char cl[32];
-            size_t want = dlpe_header(b, "Content-Length", cl, sizeof cl) ? (size_t)strtoull(cl, NULL, 10) : 0;
-            b[hl - 2] = '\r';
-            if (want > DLPE_BODY_MAX) { free(b); return -1; }
-            if (n - hl >= want) {
-                *head = malloc(hl + 1);
-                *body = malloc(want + 1);
-                if (!*head || !*body) { free(*head); free(*body); free(b); return -1; }
-                memcpy(*head, b, hl); (*head)[hl] = '\0';
-                memcpy(*body, b + hl, want); (*body)[want] = '\0';
-                *blen = want;
-                free(b);
-                return 1;
-            }
-            if (hl + want > cap) {
-                char *g = realloc(b, hl + want + 1);
-                if (!g) { free(b); return -1; }
-                b = g; cap = hl + want;
-            }
-        } else if (n == cap) {
-            char *g = realloc(b, cap * 2 + 1);
-            if (!g) { free(b); return -1; }
-            b = g; cap *= 2;
-        }
-        long got = dlpe_read(c, b + n, cap - n);
-        if (got <= 0) { free(b); return n ? -1 : 0; }
-        n += (size_t)got;
-    }
-}
-
-static void *dlpe_conn_main(void *arg) {
-    dlpe_conn *c = arg;
+/* A whole request in `c->in`: answer it as its script says. */
+static void dlpe_answer(dlpe_conn *c, const char *head, const char *body, size_t blen) {
     dlp_endpoint *e = c->e;
-    if (c->tls) {
-        if (ocn_tls_conn_init(&c->tc, &e->srv.conf, c->fd) != 0) goto done;
-        for (;;) {
-            ocn_tls_status st = ocn_tls_handshake(&c->tc);
-            if (st == OCN_TLS_OK) break;
-            if (st != OCN_TLS_WANT_READ && st != OCN_TLS_WANT_WRITE) goto done;
-            struct pollfd pf = { c->fd, (short)(st == OCN_TLS_WANT_READ ? POLLIN : POLLOUT), 0 };
-            poll(&pf, 1, 100);
-            if (__atomic_load_n(&e->stop, __ATOMIC_ACQUIRE)) goto done;
+    int is_file = 0;
+    const char *why = NULL;
+    char path[256] = "", ctype[64] = "";
+    sscanf(head, "POST %255s HTTP/1.1", path);
+    if (strncmp(head, "POST ", 5)) why = "not a POST";
+    else if (strcmp(path, e->path)) why = "not the endpoint's path";
+    else if (!dlpe_header(head, "Content-Type", ctype, sizeof ctype) || strcmp(ctype, "application/json")) why = "not application/json";
+    else if (!(why = dlpe_check_body(body, blen, &is_file))) why = dlpe_check_sig(e, head, body, blen);
+    dlpe_script s;
+    memset(&s, 0, sizeof s);
+    e->requests++;
+    dlpe_keep_body(e, body);
+    if (e->next_script < e->n_scripts) s = e->scripts[e->next_script++];
+    char *ref = NULL;
+    const char *answer;
+    int status = s.status ? s.status : 200;
+    if (why) { dlpe_violate(e, why); status = 400; answer = why; }
+    else answer = s.body ? s.body : (ref = dlpe_reference(body, blen, is_file));
+    c->delay_ms = s.delay_ms;
+    c->trickle_ms = s.trickle_ms;
+    free(c->out);
+    c->out = NULL; c->out_len = c->out_off = 0;
+    if (s.reset || s.no_answer) { c->end = s.reset ? 2 : 1; free(ref); return; }
+    size_t alen = answer ? strlen(answer) : 0;
+    size_t cap = alen + 1024;
+    c->out = malloc(cap);
+    if (!c->out) { c->end = 2; free(ref); return; }
+    int hn;
+    if (s.chunked_cut)
+        hn = snprintf(c->out, cap, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n%s\r\n%zx\r\n",
+                      status, s.headers ? s.headers : "", alen);
+    else if (s.no_length)
+        hn = snprintf(c->out, cap, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nConnection: close\r\n%s\r\n",
+                      status, s.headers ? s.headers : "");
+    else
+        hn = snprintf(c->out, cap, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n%s\r\n",
+                      status, alen + (size_t)s.cl_more - (alen >= (size_t)s.cl_less ? (size_t)s.cl_less : alen),
+                      s.headers ? s.headers : "");
+    size_t take = s.reset_mid ? alen / 2 : alen;
+    memcpy(c->out + hn, answer ? answer : "", take);
+    c->out_len = (size_t)hn + take;
+    c->end = s.reset_mid ? 2 : (s.chunked_cut || s.cl_more || s.no_length || s.close_after) ? 1 : 0;
+    if (s.half_close) c->half_after = 1;
+    free(ref);
+}
+
+static void *dlpe_dial(void *ctx, const char *host, const char *port, int tls, int *cause) {
+    dlp_endpoint *e = ctx;
+    (void)port; (void)tls;
+    if (strcasecmp(host, DLPE_HOST)) { *cause = OCD_HTTPS_CONNECT; return NULL; }          /* not found */
+    if (e->dials.slow_ms) { ocs_clock_advance((uint64_t)e->dials.slow_ms); *cause = OCD_HTTPS_TIMEOUT; return NULL; }
+    if (e->dials.refuse > 0) { e->dials.refuse--; *cause = OCD_HTTPS_CONNECT; return NULL; }
+    if (e->dials.tls_refused > 0) { e->dials.tls_refused--; *cause = OCD_HTTPS_TLS; return NULL; }
+    dlpe_conn *c = calloc(1, sizeof *c);
+    if (!c) { *cause = OCD_HTTPS_CONNECT; return NULL; }
+    c->e = e;
+    c->next = e->conns;
+    e->conns = c;
+    e->connections++;
+    return c;
+}
+
+static long dlpe_send(void *conn, const void *buf, size_t len) {
+    dlpe_conn *c = conn;
+    if (c->closed || c->reset) return -1;
+    if (c->in_len + len + 1 > c->in_cap) {
+        size_t cap = c->in_cap ? c->in_cap : 4096;
+        while (cap < c->in_len + len + 1) cap *= 2;
+        char *g = realloc(c->in, cap);
+        if (!g) return -1;
+        c->in = g; c->in_cap = cap;
+    }
+    memcpy(c->in + c->in_len, buf, len);
+    c->in_len += len;
+    c->in[c->in_len] = '\0';
+    if (c->half || (c->half_after && c->out_off >= c->out_len)) { c->half = 1; return (long)len; }   /* taken, never answered */
+    /* A whole request: its head, and as much body as it says. */
+    char *end = strstr(c->in, "\r\n\r\n");
+    if (end) {
+        size_t hl = (size_t)(end - c->in) + 4;
+        char cl[32];
+        char save = c->in[hl - 2];
+        c->in[hl - 2] = '\0';
+        size_t want = dlpe_header(c->in, "Content-Length", cl, sizeof cl) ? (size_t)strtoull(cl, NULL, 10) : 0;
+        c->in[hl - 2] = save;
+        if (c->in_len - hl >= want) {
+            char *head = strndup(c->in, hl), *body = strndup(c->in + hl, want);
+            if (head && body) dlpe_answer(c, head, body, want);
+            free(head); free(body);
+            size_t rest = c->in_len - hl - want;
+            memmove(c->in, c->in + hl + want, rest);
+            c->in_len = rest;
         }
     }
-    for (;;) {
-        char *head = NULL, *body = NULL;
-        size_t blen = 0;
-        int r = dlpe_read_request(c, &head, &body, &blen);
-        if (r <= 0) break;
-        /* The contract, then the script. */
-        int is_file = 0;
-        const char *why = NULL;
-        char path[256] = "", ctype[64] = "";
-        sscanf(head, "POST %255s HTTP/1.1", path);
-        if (strncmp(head, "POST ", 5)) why = "not a POST";
-        else if (strcmp(path, e->path)) why = "not the endpoint's path";
-        else if (!dlpe_header(head, "Content-Type", ctype, sizeof ctype) || strcmp(ctype, "application/json")) why = "not application/json";
-        else if (!(why = dlpe_check_body(body, blen, &is_file))) why = dlpe_check_sig(e, head, body, blen);
-        dlpe_script s;
-        memset(&s, 0, sizeof s);
-        pthread_mutex_lock(&e->mu);
-        e->requests++;
-        if (e->n_bodies == DLPE_KEEP) {
-            free(e->bodies[0]);
-            memmove(e->bodies, e->bodies + 1, (DLPE_KEEP - 1) * sizeof e->bodies[0]);
-            memmove(e->heads, e->heads + 1, (DLPE_KEEP - 1) * sizeof e->heads[0]);
-            e->n_bodies--;
-        }
-        e->bodies[e->n_bodies] = strdup(body);
-        snprintf(e->heads[e->n_bodies], sizeof e->heads[0], "%s", head);
-        e->n_bodies++;
-        if (e->next_script < e->n_scripts) s = e->scripts[e->next_script++];
-        pthread_mutex_unlock(&e->mu);
-        char *ref = NULL;
-        const char *answer;
-        int status = s.status ? s.status : 200;
-        if (why) {
-            dlpe_violate(e, why);
-            status = 400;
-            answer = why;
-        } else {
-            answer = s.body ? s.body : (ref = dlpe_reference(body, blen, is_file));
-        }
-        free(head);
-        free(body);
-        if (s.delay_ms) dlpe_sleep_ms(s.delay_ms);
-        if (s.reset || s.no_answer) {
-            if (s.reset) dlpe_reset(c->fd);
-            free(ref);
-            break;
-        }
-        size_t alen = answer ? strlen(answer) : 0;
-        char h[1024];
-        int hn;
-        if (s.chunked_cut)
-            hn = snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n%s\r\n%zx\r\n",
-                          status, s.headers ? s.headers : "", alen);
-        else if (s.no_length)
-            hn = snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nConnection: close\r\n%s\r\n",
-                          status, s.headers ? s.headers : "");
-        else
-            hn = snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n%s%s\r\n",
-                          status, alen + (size_t)s.cl_more - (alen >= (size_t)s.cl_less ? (size_t)s.cl_less : alen),
-                          "", s.headers ? s.headers : "");
-        int ok = dlpe_write(c, h, (size_t)hn) == 0;
-        if (ok && s.reset_mid) {
-            dlpe_write(c, answer, alen / 2);
-            dlpe_reset(c->fd);
-            free(ref);
-            break;
-        }
-        if (ok && s.trickle_ms) {
-            for (size_t k = 0; ok && k < alen; k++) {
-                dlpe_sleep_ms(s.trickle_ms);
-                ok = dlpe_write(c, answer + k, 1) == 0;
-            }
-        } else if (ok && alen) ok = dlpe_write(c, answer, alen) == 0;
-        free(ref);
-        if (ok && s.half_close) { shutdown(c->fd, SHUT_WR); continue; }
-        if (!ok || s.chunked_cut || s.cl_more || s.no_length || s.close_after) break;
+    return (long)len;
+}
+
+static long dlpe_recv(void *conn, void *buf, size_t cap) {
+    dlpe_conn *c = conn;
+    if (c->reset) return -1;
+    if (c->closed || c->half) return 0;
+    if (c->delay_ms) { ocs_clock_advance((uint64_t)c->delay_ms); c->delay_ms = 0; }
+    if (c->out_off < c->out_len) {
+        size_t n = c->out_len - c->out_off;
+        if (c->trickle_ms) { ocs_clock_advance((uint64_t)c->trickle_ms); n = 1; }
+        if (n > cap) n = cap;
+        memcpy(buf, c->out + c->out_off, n);
+        c->out_off += n;
+        return (long)n;
     }
-done:
-    if (c->tls) ocn_tls_conn_free(&c->tc);
-    close(c->fd);
-    pthread_mutex_lock(&e->mu);
-    e->live--;
-    pthread_mutex_unlock(&e->mu);
+    if (c->out) {                                     /* answered whole: then as the script ends it */
+        free(c->out); c->out = NULL; c->out_len = c->out_off = 0;
+        if (c->half_after) { c->half = 1; return 0; }
+        if (c->end == 1) { c->closed = 1; return 0; }
+        if (c->end == 2) { c->reset = 1; return -1; }
+        return -2;
+    }
+    if (c->end == 1) { c->closed = 1; return 0; }
+    if (c->end == 2) { c->reset = 1; return -1; }
+    return -2;                                        /* nothing asked yet */
+}
+
+static int dlpe_idle_closed(void *conn) {
+    dlpe_conn *c = conn;
+    return c->closed || c->reset || c->half || ((c->end || c->half_after) && c->out_off >= c->out_len);
+}
+
+static void dlpe_close(void *conn) {
+    dlpe_conn *c = conn;
+    if (!c) return;
+    for (dlpe_conn **pp = &c->e->conns; *pp; pp = &(*pp)->next) if (*pp == c) { *pp = c->next; break; }
+    free(c->in);
+    free(c->out);
     free(c);
-    return NULL;
 }
 
-static void *dlpe_accept_main(void *arg) {
-    dlp_endpoint *e = arg;
-    while (!__atomic_load_n(&e->stop, __ATOMIC_ACQUIRE)) {
-        struct pollfd pf = { e->lfd, POLLIN, 0 };
-        if (poll(&pf, 1, 50) <= 0) continue;
-        int fd = accept(e->lfd, NULL, NULL);
-        if (fd < 0) continue;
-        pthread_mutex_lock(&e->mu);
-        e->connections++;
-        int stall = e->stall_tls;
-        pthread_mutex_unlock(&e->mu);
-        if (stall) {
-            /* Taken and held: no handshake ever comes. Closed at the end. */
-            pthread_mutex_lock(&e->mu);
-            e->live++;
-            pthread_mutex_unlock(&e->mu);
-            dlpe_conn *c = calloc(1, sizeof *c);
-            if (!c) { close(fd); continue; }
-            c->e = e; c->fd = fd;
-            while (!__atomic_load_n(&e->stop, __ATOMIC_ACQUIRE)) dlpe_sleep_ms(20);
-            close(fd);
-            free(c);
-            pthread_mutex_lock(&e->mu);
-            e->live--;
-            pthread_mutex_unlock(&e->mu);
-            continue;
-        }
-        dlpe_conn *c = calloc(1, sizeof *c);
-        if (!c) { close(fd); continue; }
-        c->e = e; c->fd = fd; c->tls = e->tls;
-        int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        pthread_mutex_lock(&e->mu);
-        e->live++;
-        pthread_mutex_unlock(&e->mu);
-        pthread_t t;
-        if (pthread_create(&t, NULL, dlpe_conn_main, c) != 0) {
-            close(fd); free(c);
-            pthread_mutex_lock(&e->mu);
-            e->live--;
-            pthread_mutex_unlock(&e->mu);
-            continue;
-        }
-        pthread_detach(t);
-    }
-    return NULL;
-}
-
-/* Start on loopback: HTTPS with the certificate and key files given, or plain
- * HTTP when `cert` is NULL. Requests must ask for `path` and carry the HMAC of
- * `secret`, or (secret NULL) central's signature by `privkey_pem` for
- * `audience`. 0, or -1. */
-static int dlpe_start(dlp_endpoint *e, const char *cert, const char *key, const char *path,
-                      const char *secret, const char *privkey_pem, const char *audience) {
+/* The stand-in in place of every kept connection the daemon opens from now:
+ * requests must ask for `path` and carry the HMAC of `secret`, or (secret
+ * NULL) central's signature by `privkey_pem` for `audience`. 0, or -1. */
+static int dlpe_start(dlp_endpoint *e, const char *path, const char *secret, const char *privkey_pem, const char *audience) {
     memset(e, 0, sizeof *e);
-    pthread_mutex_init(&e->mu, NULL);
     snprintf(e->path, sizeof e->path, "%s", path);
     if (secret) snprintf(e->secret, sizeof e->secret, "%s", secret);
     if (privkey_pem) {
@@ -576,87 +485,47 @@ static int dlpe_start(dlp_endpoint *e, const char *cert, const char *key, const 
         e->have_pub = 1;
         snprintf(e->audience, sizeof e->audience, "%s", audience ? audience : "");
     }
-    if (cert) {
-        if (ocn_tls_server_init(&e->srv, cert, key) != 0) return -1;
-        e->have_srv = e->tls = 1;
-    }
-    e->lfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (e->lfd < 0) return -1;
-    int one = 1;
-    setsockopt(e->lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t al = sizeof a;
-    if (bind(e->lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(e->lfd, 64) != 0 ||
-        getsockname(e->lfd, (struct sockaddr *)&a, &al) != 0) return -1;
-    e->port = ntohs(a.sin_port);
-    return pthread_create(&e->th, NULL, dlpe_accept_main, e) == 0 ? 0 : -1;
+    ocd_https_dialer d = { dlpe_dial, dlpe_send, dlpe_recv, dlpe_idle_closed, dlpe_close, e };
+    ocd_https_seam_set_dialer(&d);
+    return 0;
 }
 
 /* Answer the next requests so, in order; past them, as the reference does. */
 static void dlpe_script_add(dlp_endpoint *e, dlpe_script s) {
-    pthread_mutex_lock(&e->mu);
     if (e->n_scripts < DLPE_SCRIPTS) e->scripts[e->n_scripts++] = s;
-    pthread_mutex_unlock(&e->mu);
 }
 
 /* Forget the scripts and what was seen; the connections stay. */
 static void dlpe_reset_seen(dlp_endpoint *e) {
-    pthread_mutex_lock(&e->mu);
     e->n_scripts = e->next_script = 0;
     e->requests = e->connections = e->violations = 0;
     e->violation[0] = '\0';
+    memset(&e->dials, 0, sizeof e->dials);
     for (int i = 0; i < e->n_bodies; i++) free(e->bodies[i]);
     e->n_bodies = 0;
-    pthread_mutex_unlock(&e->mu);
 }
 
-static int dlpe_requests(dlp_endpoint *e) {
-    pthread_mutex_lock(&e->mu);
-    int n = e->requests;
-    pthread_mutex_unlock(&e->mu);
-    return n;
-}
-
-OC_UNUSED static int dlpe_connections(dlp_endpoint *e) {
-    pthread_mutex_lock(&e->mu);
-    int n = e->connections;
-    pthread_mutex_unlock(&e->mu);
-    return n;
-}
+static int dlpe_requests(dlp_endpoint *e) { return e->requests; }
+OC_UNUSED static int dlpe_connections(dlp_endpoint *e) { return e->connections; }
 
 static int dlpe_violations(dlp_endpoint *e) {
-    pthread_mutex_lock(&e->mu);
-    int n = e->violations;
-    if (n) printf("  dlp endpoint: %d request(s) broke the contract; the first: %s\n", n, e->violation);
-    pthread_mutex_unlock(&e->mu);
-    return n;
+    if (e->violations) printf("  dlp endpoint: %d request(s) broke the contract; the first: %s\n", e->violations, e->violation);
+    return e->violations;
 }
 
 /* The latest request's body (a copy, heap), or NULL. */
 static char *dlpe_last_body(dlp_endpoint *e) {
-    pthread_mutex_lock(&e->mu);
-    char *b = e->n_bodies ? strdup(e->bodies[e->n_bodies - 1]) : NULL;
-    pthread_mutex_unlock(&e->mu);
-    return b;
+    return e->n_bodies ? strdup(e->bodies[e->n_bodies - 1]) : NULL;
 }
 
+/* The network back; what it holds freed. A connection still open in a client
+ * is its client's to close, which it does through the dialer it was made by:
+ * stop the clients first. */
 static void dlpe_stop(dlp_endpoint *e) {
-    __atomic_store_n(&e->stop, 1, __ATOMIC_RELEASE);
-    pthread_join(e->th, NULL);
-    for (int i = 0; i < 200; i++) {
-        pthread_mutex_lock(&e->mu);
-        int live = e->live;
-        pthread_mutex_unlock(&e->mu);
-        if (!live) break;
-        dlpe_sleep_ms(10);
-    }
-    if (e->lfd >= 0) close(e->lfd);
+    ocd_https_seam_set_dialer(NULL);
     for (int i = 0; i < e->n_bodies; i++) free(e->bodies[i]);
-    if (e->have_srv) ocn_tls_server_free(&e->srv);
+    e->n_bodies = 0;
     if (e->have_pub) mbedtls_pk_free(&e->pub);
-    pthread_mutex_destroy(&e->mu);
 }
 
 #endif /* OC_TEST_DLP_ENDPOINT_H */

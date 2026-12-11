@@ -1,10 +1,11 @@
 /* Send-time data-loss prevention (libs/openchimed/src/ocd/dlp.c, docs/details/DLP.md):
  * the settings and their checks; a request's body field by field, both
  * signatures, and every answer read; the workers against the stand-in endpoint
- * (dlp_endpoint.h) -- kept connections, the one retry, the budget, and every way
- * a call fails; the stand-in's own hold on the contract; and an upload held back
- * from the store until it is released. The daemon end to end is the netloop
- * suite's. */
+ * (dlp_endpoint.h), on this thread with the clock held -- kept connections,
+ * the one retry, the budget, and every way a call fails; the stand-in's own
+ * hold on the contract; and an upload held back from the store until it is
+ * released. The daemon end to end is the netloop suite's; trusting the
+ * endpoint's own root alone is the tls suite's. */
 #include "ocd/config.h"
 #include "ocd/dlp.h"
 #include "ocd/blobstore.h"
@@ -14,9 +15,9 @@
 #include "ocd/push.h"
 #include "ocs/clock.h"
 #include "ocs/port.h"
+#include "ocw/protocol.h"
 #include "check.h"
 #include "testenv.h"
-#include "testpki.h"
 #include "dlp_endpoint.h"
 
 #include <mbedtls/md.h>
@@ -26,95 +27,15 @@
 #include <string.h>
 
 static char g_dir[512];
-static char g_root[4096];                 /* the test root: OPENCHIME_DLP_CA's */
-static char g_cert[700], g_key[700];      /* "dlp.test", issued by it */
-static char g_other_cert[700], g_other_key[700];   /* "other.test", issued by it */
-static char g_self_cert[700], g_self_key[700];     /* "dlp.test", self-signed */
-static char g_old_cert[700], g_old_key[700];       /* "dlp.test", issued by it, expired */
 
 #define SECRET "a-secret-of-at-least-16"
 
-static const char *path_in(const char *name) {
-    static char bufs[4][700];
-    static int k;
-    char *b = bufs[k++ & 3];
-    snprintf(b, sizeof bufs[0], "%s/%s", g_dir, name);
-    return b;
-}
-
-/* A leaf for "dlp.test" valid only in 2020: expired. */
-static int mint_expired(testpki *p, char *chain, size_t cap, char *key, size_t kcap) {
-    const char *kpem = testpki_leaf_key(3);
-    mbedtls_pk_context k;
-    if (testpki_parse_key(p, &k, kpem)) { mbedtls_pk_free(&k); return -1; }
-    mbedtls_x509write_cert w; mbedtls_x509write_crt_init(&w);
-    mbedtls_x509_san_list san; memset(&san, 0, sizeof san);
-    san.node.type = MBEDTLS_X509_SAN_DNS_NAME;
-    san.node.san.unstructured_name.p = (unsigned char *)"dlp.test";
-    san.node.san.unstructured_name.len = 8;
-    unsigned char serial = 77;
-    char leaf[4096];
-    mbedtls_x509write_crt_set_subject_key(&w, &k); mbedtls_x509write_crt_set_issuer_key(&w, &p->key);
-    mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3); mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
-    int rc = mbedtls_x509write_crt_set_subject_alternative_name(&w, &san) ||
-             mbedtls_x509write_crt_set_subject_name(&w, "CN=dlp.test") || mbedtls_x509write_crt_set_issuer_name(&w, "CN=Test Root") ||
-             mbedtls_x509write_crt_set_serial_raw(&w, &serial, 1) ||
-             mbedtls_x509write_crt_set_validity(&w, "20200101000000", "20210101000000") ||
-             mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) ||
-             mbedtls_x509write_crt_pem(&w, (unsigned char *)leaf, sizeof leaf, mbedtls_ctr_drbg_random, &p->rng);
-    mbedtls_x509write_crt_free(&w);
-    mbedtls_pk_free(&k);
-    if (rc) return -1;
-    snprintf(chain, cap, "%s%s", leaf, p->pem);
-    snprintf(key, kcap, "%s", kpem);
-    return 0;
-}
-
-static int pki_setup(void) {
-    testpki p;
-    if (testpki_init(&p) != 0) return -1;
-    char chain[8192], key[1024];
-    int rc = 0;
-    snprintf(g_root, sizeof g_root, "%s", p.pem);
-    rc |= testpki_leaf(&p, "dlp.test", 0, chain, sizeof chain, key, sizeof key);
-    rc |= testpki_save(g_dir, "dlp.crt", chain, g_cert, sizeof g_cert) | testpki_save(g_dir, "dlp.key", key, g_key, sizeof g_key);
-    rc |= testpki_leaf(&p, "other.test", 0, chain, sizeof chain, key, sizeof key);
-    rc |= testpki_save(g_dir, "other.crt", chain, g_other_cert, sizeof g_other_cert) |
-          testpki_save(g_dir, "other.key", key, g_other_key, sizeof g_other_key);
-    rc |= testpki_leaf(&p, "dlp.test", 1, chain, sizeof chain, key, sizeof key);
-    rc |= testpki_save(g_dir, "self.crt", chain, g_self_cert, sizeof g_self_cert) |
-          testpki_save(g_dir, "self.key", key, g_self_key, sizeof g_self_key);
-    rc |= mint_expired(&p, chain, sizeof chain, key, sizeof key);
-    rc |= testpki_save(g_dir, "old.crt", chain, g_old_cert, sizeof g_old_cert) | testpki_save(g_dir, "old.key", key, g_old_key, sizeof g_old_key);
-    char tmp[700];
-    rc |= testpki_save(g_dir, "root.pem", g_root, tmp, sizeof tmp);
-    testpki_free(&p);
-    return rc ? -1 : 0;
-}
-
-/* "dlp.test" (and its other names) resolve to the endpoint on loopback. */
-static void resolve_to(int port) {
-    char map[200];
-    snprintf(map, sizeof map, "dlp.test=driver:127.0.0.1:%d", port);
-    setenv("OPENCHIME_DEV_HARNESS_RESOLVE", map, 1);
-    char err[256];
-    CHECK(ocd_config_load(err, sizeof err) == 0);
-}
-
-static void resolve_none(void) {
-    unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE");
-    char err[256];
-    ocd_config_load(err, sizeof err);
-}
-
-/* A pool's configuration: the endpoint at dlp.test, the test root its anchor. */
+/* A pool's configuration: the endpoint at dlp.test. */
 static ocd_dlp_config pool_cfg(int timeout_ms) {
     ocd_dlp_config c;
     memset(&c, 0, sizeof c);
     c.url = "https://dlp.test/scan";
     c.secret = SECRET;
-    c.anchor_pem = g_root;
-    c.anchor_len = strlen(g_root);
     c.timeout_ms = timeout_ms;
     c.file_timeout_ms = timeout_ms;
     c.max_file_bytes = 1024 * 1024;
@@ -135,19 +56,22 @@ static ocd_dlp_request msg_req(uint64_t tag, const char *text) {
     return r;
 }
 
-/* One scan on a stepped pool: its result. */
-static ocd_dlp_result scan(const ocd_dlp_config *c, const ocd_dlp_request *rq) {
+/* One scan on a stepped pool: its result, and how much the held clock moved. */
+static ocd_dlp_result scan_t(const ocd_dlp_config *c, const ocd_dlp_request *rq, uint64_t *took_ms) {
     ocd_dlp_result r;
     memset(&r, 0, sizeof r);
     ocd_dlp *d = ocd_dlp_new(c);
     CHECK(d != NULL);
     if (!d) return r;
+    uint64_t t0 = ocs_clock_mono_ms();
     CHECK(ocd_dlp_submit(d, rq) == 0);
     CHECK(ocd_dlp_step(d) == 1);
     CHECK(ocd_dlp_next(d, &r) == 1);
+    if (took_ms) *took_ms = ocs_clock_mono_ms() - t0;
     ocd_dlp_stop(d);
     return r;
 }
+static ocd_dlp_result scan(const ocd_dlp_config *c, const ocd_dlp_request *rq) { return scan_t(c, rq, NULL); }
 
 static int failed_with(const ocd_dlp_result *r, int cause) {
     if (r->verdict != OCD_DLP_FAILED || r->cause != cause)
@@ -219,7 +143,7 @@ static void test_settings(void) {
         CHECK(ocd_config_load(err, sizeof err) == 0);
     }
     CHECK(c->dlp.failure == 1 && c->dlp.e2e == 1 && c->dlp.max_file_mb == 1);
-    setenv("OPENCHIME_DLP_CA", path_in("nothing-here.pem"), 1);           /* must exist */
+    setenv("OPENCHIME_DLP_CA", "/nonexistent/dlp-ca.pem", 1);              /* must exist */
     CHECK(ocd_config_load(err, sizeof err) != 0);
     dlp_env_clear();
     CHECK(ocd_config_load(err, sizeof err) == 0);
@@ -428,22 +352,14 @@ static void test_answers(void) {
 
 /* ---- the workers against the stand-in ---- */
 
-static int start_tls(dlp_endpoint *e, const char *cert, const char *key) {
-    int rc = dlpe_start(e, cert, key, "/scan", SECRET, NULL, NULL);
-    CHECK(rc == 0);
-    if (rc == 0) resolve_to(e->port);
-    return rc;
-}
-
 static void stop_ep(dlp_endpoint *e) {
     CHECK(dlpe_violations(e) == 0);
     dlpe_stop(e);
-    resolve_none();
 }
 
 static void test_verdicts_and_kept_connection(void) {
     dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
+    CHECK(dlpe_start(&e, "/scan", SECRET, NULL, NULL) == 0);
     ocd_dlp_config c = pool_cfg(2000);
     ocd_dlp *d = ocd_dlp_new(&c);
     CHECK(d != NULL);
@@ -467,17 +383,22 @@ static void test_verdicts_and_kept_connection(void) {
     CHECK(ocd_dlp_next(d, &r) == 0);
     /* Three calls, one connection. */
     CHECK(dlpe_requests(&e) == 3 && dlpe_connections(&e) == 1);
-    /* Each request was the latest's body: the text is what was given. */
     char *last = dlpe_last_body(&e);
     CHECK(last && strstr(last, "\"text\":\"which SSN?\"") && strstr(last, "\"extra_text\":[\"123-45-6789\",\"no\"]"));
     free(last);
+    ocd_dlp_stop(d);
+    /* The queue full: refused at once. */
+    ocd_dlp_config q = pool_cfg(2000);
+    q.queue_max = 2;
+    d = ocd_dlp_new(&q);
+    CHECK(ocd_dlp_submit(d, &a) == 0 && ocd_dlp_submit(d, &a) == 0 && ocd_dlp_submit(d, &a) != 0);
     ocd_dlp_stop(d);
     stop_ep(&e);
 }
 
 static void test_stale_and_retry(void) {
     dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
+    CHECK(dlpe_start(&e, "/scan", SECRET, NULL, NULL) == 0);
     ocd_dlp_config c = pool_cfg(2000);
     ocd_dlp *d = ocd_dlp_new(&c);
     ocd_dlp_request a = msg_req(1, "one");
@@ -490,38 +411,28 @@ static void test_stale_and_retry(void) {
     CHECK(ocd_dlp_submit(d, &a) == 0 && ocd_dlp_step(d) == 1 && ocd_dlp_next(d, &r) == 1 && r.verdict == OCD_DLP_ALLOW);
     CHECK(dlpe_requests(&e) == 2 && dlpe_connections(&e) == 2);
 
-    /* The same, on the kept connection itself, with no retry to hide it: the
-     * endpoint shuts its side and still reads, so a request written to it is
-     * taken and never answered. The close is found before the request and a
-     * new connection opened. */
-    {
-        dlp_endpoint pe;
-        CHECK(dlpe_start(&pe, NULL, NULL, "/scan", SECRET, NULL, NULL) == 0);
-        dlpe_script half = { .half_close = 1 };
-        dlpe_script_add(&pe, half);
-        char url[80];
-        snprintf(url, sizeof url, "http://127.0.0.1:%d/scan", pe.port);
-        ocd_https_keep *k = ocd_https_keep_new(NULL, 0, 0);
-        for (int i = 0; i < 2; i++) {
-            ocd_dlp_config hc = pool_cfg(2000);
-            const char *body = "{}";
-            char h[1024], err[200];
-            CHECK(ocd_dlp_sign(&hc, "/scan", body, 2, (long)ocs_clock_wall_s(), h, sizeof h) == 0);
-            ocd_https_resp hr;
-            int cause = 0;
-            int krc = ocd_https_keep_post(k, url, "application/json", body, 2, h, ocs_clock_real_ns() + 2000000000ull,
-                                          &hr, &cause, err, sizeof err);
-            CHECK(krc == 0);
-            if (krc == 0) ocd_https_resp_free(&hr);
-            dlpe_sleep_ms(20);                           /* the endpoint's close, arrived */
-        }
-        CHECK(ocd_https_keep_connects(k) == 2);
-        ocd_https_keep_free(k);
-        pthread_mutex_lock(&pe.mu);
-        pe.violations = 0;                               /* "{}" is no request: the stand-in said so, as meant */
-        pthread_mutex_unlock(&pe.mu);
-        dlpe_stop(&pe);
+    /* Closed while idle in a way a write does not show (closed for sending,
+     * still reading), and no retry to hide it: found before the request, and
+     * a new connection opened. */
+    dlpe_reset_seen(&e);
+    dlpe_script half = { .half_close = 1 };
+    dlpe_script_add(&e, half);
+    ocd_https_keep *k = ocd_https_keep_new(NULL, 0, 0);
+    for (int i = 0; i < 2; i++) {
+        ocd_dlp_config hc = pool_cfg(2000);
+        const char *body = "{}";
+        char h[1024], err[200];
+        CHECK(ocd_dlp_sign(&hc, "/scan", body, 2, (long)ocs_clock_wall_s(), h, sizeof h) == 0);
+        ocd_https_resp hr;
+        int cause = 0;
+        int krc = ocd_https_keep_post(k, "https://dlp.test/scan", "application/json", body, 2, h, ocs_clock_mono_ms() + 2000,
+                                      &hr, &cause, err, sizeof err);
+        CHECK(krc == 0);
+        if (krc == 0) ocd_https_resp_free(&hr);
     }
+    CHECK(ocd_https_keep_connects(k) == 2);
+    ocd_https_keep_free(k);
+    e.violations = 0;                                    /* "{}" is no request: the stand-in said so, as meant */
 
     /* Closed mid-call: a failure, retried once, and the retry answers. */
     dlpe_reset_seen(&e);
@@ -557,17 +468,21 @@ static void test_stale_and_retry(void) {
 
 static void test_time(void) {
     dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
+    CHECK(dlpe_start(&e, "/scan", SECRET, NULL, NULL) == 0);
     ocd_dlp_config c = pool_cfg(300);
     ocd_dlp_request a = msg_req(1, "one");
-    /* No answer within the budget. */
+    /* No answer within the budget; no retry after it. */
     dlpe_script slow = { .delay_ms = 500 };
     dlpe_script_add(&e, slow);
-    uint64_t t0 = ocs_clock_real_ns();
-    ocd_dlp_result r = scan(&c, &a);
-    uint64_t took = (ocs_clock_real_ns() - t0) / 1000000u;
-    CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT) && took >= 290 && took < 450);
-    if (took < 290 || took >= 450) printf("    took %llu ms\n", (unsigned long long)took);
+    uint64_t took = 0;
+    ocd_dlp_result r = scan_t(&c, &a, &took);
+    CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT) && took == 500 && dlpe_requests(&e) == 1);
+    /* Within it, taken. */
+    dlpe_reset_seen(&e);
+    dlpe_script inside = { .delay_ms = 290 };
+    dlpe_script_add(&e, inside);
+    r = scan(&c, &a);
+    CHECK(r.verdict == OCD_DLP_ALLOW);
     /* Headers in time, a body that trickles past it. */
     dlpe_reset_seen(&e);
     dlpe_script trickle = { .trickle_ms = 40, .body = "{\"verdict\":\"allow\",\"padding\":\"xxxxxxxxxx\"}" };
@@ -576,99 +491,45 @@ static void test_time(void) {
     CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT));
     /* An answer arriving just after the deadline is never applied: a block late is a timeout. */
     dlpe_reset_seen(&e);
-    dlpe_script late = { .delay_ms = 320, .body = "{\"verdict\":\"block\",\"reason\":\"late\"}" };
+    dlpe_script late = { .delay_ms = 301, .body = "{\"verdict\":\"block\",\"reason\":\"late\"}" };
     dlpe_script_add(&e, late);
     r = scan(&c, &a);
     CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT) && r.reason[0] == '\0');
     stop_ep(&e);
 }
 
-static void test_tls(void) {
-    ocd_dlp_request a = msg_req(1, "one");
-    ocd_dlp_config c = pool_cfg(1000);
-    struct { const char *cert, *key; } bad[] = {
-        { g_self_cert, g_self_key },      /* not issued by the anchor */
-        { g_other_cert, g_other_key },    /* names another host */
-        { g_old_cert, g_old_key },        /* expired */
-    };
-    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-        dlp_endpoint e;
-        if (start_tls(&e, bad[i].cert, bad[i].key) != 0) continue;
-        ocd_dlp_result r = scan(&c, &a);
-        CHECK(failed_with(&r, OCD_DLP_F_TLS));
-        CHECK(dlpe_requests(&e) == 0);                  /* nothing was sent */
-        stop_ep(&e);
-    }
-    /* The anchor is the only root: the built-in ones do not stand in for it. */
-    dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) == 0) {
-        ocd_dlp_config none = c;
-        const char *other = testpki_self_cert();
-        none.anchor_pem = other;
-        none.anchor_len = strlen(other);
-        ocd_dlp_result r = scan(&none, &a);
-        CHECK(failed_with(&r, OCD_DLP_F_TLS));
-        stop_ep(&e);
-    }
-    /* A handshake that never comes. */
-    if (start_tls(&e, g_cert, g_key) == 0) {
-        e.stall_tls = 1;
-        ocd_dlp_config tight = pool_cfg(300);
-        ocd_dlp_result r = scan(&tight, &a);
-        CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT));
-        stop_ep(&e);
-    }
-}
-
 static void test_connection_failures(void) {
     ocd_dlp_request a = msg_req(1, "one");
     ocd_dlp_config c = pool_cfg(1000);
-    /* Refused: nothing listens there. */
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t sl = sizeof sa;
-    CHECK(bind(fd, (struct sockaddr *)&sa, sizeof sa) == 0 && getsockname(fd, (struct sockaddr *)&sa, &sl) == 0);
-    int dead = ntohs(sa.sin_port);
-    close(fd);
-    resolve_to(dead);
+    dlp_endpoint e;
+    CHECK(dlpe_start(&e, "/scan", SECRET, NULL, NULL) == 0);
+    /* Refused, twice (the call and its retry). */
+    e.dials.refuse = 2;
     ocd_dlp_result r = scan(&c, &a);
-    CHECK(failed_with(&r, OCD_DLP_F_CONNECT));
+    CHECK(failed_with(&r, OCD_DLP_F_CONNECT) && dlpe_requests(&e) == 0);
+    /* Refused once: the retry connects. */
+    dlpe_reset_seen(&e);
+    e.dials.refuse = 1;
+    r = scan(&c, &a);
+    CHECK(r.verdict == OCD_DLP_ALLOW && dlpe_requests(&e) == 1);
     /* A name that does not resolve. */
     ocd_dlp_config nowhere = c;
     nowhere.url = "https://nowhere.test/scan";
     r = scan(&nowhere, &a);
     CHECK(failed_with(&r, OCD_DLP_F_CONNECT));
-    resolve_none();
-
-    /* Connecting slower than the budget: a listener whose backlog is full. */
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    sl = sizeof sa;
-    CHECK(bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(lfd, 0) == 0 &&
-          getsockname(lfd, (struct sockaddr *)&sa, &sl) == 0);
-    int fill[8], nfill = 0;
-    for (; nfill < 8; nfill++) {
-        fill[nfill] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-        int rc = connect(fill[nfill], (struct sockaddr *)&sa, sizeof sa);
-        struct pollfd pf = { fill[nfill], POLLOUT, 0 };
-        if (rc != 0 && poll(&pf, 1, 100) <= 0) { nfill++; break; }   /* this one hangs: the backlog is full */
-    }
-    resolve_to(ntohs(sa.sin_port));
-    ocd_dlp_config tight = pool_cfg(300);
-    uint64_t t0 = ocs_clock_real_ns();
-    r = scan(&tight, &a);
-    uint64_t took = (ocs_clock_real_ns() - t0) / 1000000u;
-    CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT) && took < 600);
-    for (int i = 0; i < nfill; i++) close(fill[i]);
-    close(lfd);
-    resolve_none();
-
+    /* Connecting slower than the budget. */
+    dlpe_reset_seen(&e);
+    e.dials.slow_ms = 1200;
+    uint64_t took = 0;
+    r = scan_t(&c, &a, &took);
+    CHECK(failed_with(&r, OCD_DLP_F_TIMEOUT) && took == 1200);
+    /* The certificate refused. */
+    dlpe_reset_seen(&e);
+    e.dials.tls_refused = 2;
+    r = scan(&c, &a);
+    CHECK(failed_with(&r, OCD_DLP_F_TLS) && dlpe_requests(&e) == 0);
     /* Reset before an answer, and reset half-way through one. */
-    dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
+    dlpe_reset_seen(&e);
     dlpe_script rst = { .reset = 1 }, half = { .reset_mid = 1 };
     dlpe_script_add(&e, rst); dlpe_script_add(&e, rst);
     r = scan(&c, &a);
@@ -684,7 +545,7 @@ static void test_http_failures(void) {
     ocd_dlp_request a = msg_req(1, "one");
     ocd_dlp_config c = pool_cfg(1000);
     dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
+    CHECK(dlpe_start(&e, "/scan", SECRET, NULL, NULL) == 0);
     static const int statuses[] = { 301, 302, 400, 401, 403, 404, 429, 500, 502, 503 };
     for (size_t i = 0; i < sizeof statuses / sizeof statuses[0]; i++) {
         dlpe_reset_seen(&e);
@@ -730,53 +591,9 @@ static void test_http_failures(void) {
     free(huge);
 }
 
-/* A slow scan holds back no other: with two workers, the quick one's verdict comes first. */
-static void test_concurrency_and_queue(void) {
-    dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
-    ocd_dlp_config c = pool_cfg(2000);
-    c.workers = 2;
-    ocd_dlp *d = ocd_dlp_start(&c);
-    CHECK(d != NULL);
-    dlpe_script slow = { .delay_ms = 400 };
-    dlpe_script_add(&e, slow);
-    ocd_dlp_request a = msg_req(1, "slow one");
-    CHECK(ocd_dlp_submit(d, &a) == 0);
-    for (int i = 0; i < 100 && dlpe_requests(&e) < 1; i++) dlpe_sleep_ms(5);   /* the slow one is with the endpoint */
-    ocd_dlp_request b = msg_req(2, "quick one");
-    CHECK(ocd_dlp_submit(d, &b) == 0);
-    ocd_dlp_result r[2];
-    int got = 0;
-    for (int i = 0; i < 300 && got < 2; i++) {
-        if (ocd_dlp_next(d, &r[got])) got++;
-        else dlpe_sleep_ms(5);
-    }
-    CHECK(got == 2 && r[0].tag == 2 && r[1].tag == 1);
-    ocd_dlp_stop(d);
-
-    /* The queue full: refused at once. */
-    ocd_dlp_config q = pool_cfg(2000);
-    q.queue_max = 2;
-    d = ocd_dlp_new(&q);
-    CHECK(ocd_dlp_submit(d, &a) == 0 && ocd_dlp_submit(d, &a) == 0 && ocd_dlp_submit(d, &a) != 0);
-    ocd_dlp_stop(d);
-
-    /* Stopping with a call under way cuts it short. */
-    dlpe_reset_seen(&e);
-    dlpe_script stuck = { .delay_ms = 3000 };
-    dlpe_script_add(&e, stuck);
-    d = ocd_dlp_start(&c);
-    CHECK(ocd_dlp_submit(d, &a) == 0);
-    for (int i = 0; i < 100 && dlpe_requests(&e) < 1; i++) dlpe_sleep_ms(5);
-    uint64_t t0 = ocs_clock_real_ns();
-    ocd_dlp_stop(d);
-    CHECK((ocs_clock_real_ns() - t0) / 1000000u < 1000);
-    stop_ep(&e);
-}
-
 static void test_files(void) {
     dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
+    CHECK(dlpe_start(&e, "/scan", SECRET, NULL, NULL) == 0);
     char blobs[700];
     snprintf(blobs, sizeof blobs, "%s/blobs", g_dir);
     ocs_mkdir(blobs);
@@ -810,7 +627,8 @@ static void test_files(void) {
     f.file_key = "f3";
     r = scan(&c, &f);
     CHECK(failed_with(&r, OCD_DLP_F_FILE_READ));
-    /* The memory budget not granted within the file's time. */
+    /* The memory budget not granted: it waits, step after step, and fails at
+     * its deadline; granted in time, it goes. */
     ocd_heavy *h = ocd_heavy_new(1024);
     ocd_heavy_ask held;
     memset(&held, 0, sizeof held);
@@ -820,14 +638,20 @@ static void test_files(void) {
     tight.heavy = h;
     f.file_key = "f1"; f.file_size = strlen(clean);
     mbedtls_sha256((const unsigned char *)clean, strlen(clean), f.file_sha256, 0);
-    r = scan(&tight, &f);
-    CHECK(failed_with(&r, OCD_DLP_F_MEMORY));
-    ocd_heavy_release(h, &held);
-    r = scan(&tight, &f);
-    CHECK(r.verdict == OCD_DLP_ALLOW);                  /* granted once nothing holds it */
+    ocd_dlp *d = ocd_dlp_new(&tight);
+    CHECK(ocd_dlp_submit(d, &f) == 0);
+    CHECK(ocd_dlp_step(d) == 0 && ocd_dlp_pending(d) == 1);           /* waits */
+    ocs_clock_advance(150);
+    CHECK(ocd_dlp_step(d) == 0 && ocd_dlp_pending(d) == 1);           /* still within its time */
+    ocs_clock_advance(50);
+    CHECK(ocd_dlp_step(d) == 1 && ocd_dlp_next(d, &r) == 1 && failed_with(&r, OCD_DLP_F_MEMORY));
+    CHECK(ocd_dlp_submit(d, &f) == 0 && ocd_dlp_step(d) == 0);
+    ocd_heavy_release(h, &held);                                       /* the memory frees */
+    CHECK(ocd_dlp_step(d) == 1 && ocd_dlp_next(d, &r) == 1 && r.verdict == OCD_DLP_ALLOW);
+    ocd_dlp_stop(d);
     ocd_heavy_status hs;
     ocd_heavy_status_get(h, &hs);
-    CHECK(hs.held == 0);                                /* and given back */
+    CHECK(hs.held == 0);                                               /* and given back */
     ocd_heavy_free(h);
     ocd_blobstore_close(bs);
     stop_ep(&e);
@@ -835,18 +659,17 @@ static void test_files(void) {
 
 /* The stand-in's own hold on the contract: a request that breaks it is refused
  * and counted, so a daemon that drifted from DLP.md fails its tests. */
-static int post_raw(dlp_endpoint *e, const char *body, long ts, const char *secret, int *status) {
-    (void)e;
+static int post_raw(const char *body, long ts, const char *secret, int *status) {
     ocd_dlp_config c = pool_cfg(2000);
     c.secret = secret;
     char h[1024];
     if (ocd_dlp_sign(&c, "/scan", body, strlen(body), ts, h, sizeof h) != 0) return -1;
-    ocd_https_keep *k = ocd_https_keep_new(g_root, strlen(g_root), 0);
+    ocd_https_keep *k = ocd_https_keep_new(NULL, 0, 0);
     ocd_https_resp r;
     int cause = 0;
     char err[200];
     int rc = ocd_https_keep_post(k, "https://dlp.test/scan", "application/json", body, strlen(body), h,
-                                 ocs_clock_real_ns() + 2000000000ull, &r, &cause, err, sizeof err);
+                                 ocs_clock_mono_ms() + 2000, &r, &cause, err, sizeof err);
     if (rc == 0) { *status = r.status; ocd_https_resp_free(&r); }
     ocd_https_keep_free(k);
     return rc;
@@ -854,14 +677,14 @@ static int post_raw(dlp_endpoint *e, const char *body, long ts, const char *secr
 
 static void test_stand_in_holds_the_contract(void) {
     dlp_endpoint e;
-    if (start_tls(&e, g_cert, g_key) != 0) return;
+    CHECK(dlpe_start(&e, "/scan", SECRET, NULL, NULL) == 0);
     const char *good =
         "{\"version\":1,\"kind\":\"message\",\"request_id\":\"0123456789abcdef0123456789abcdef\",\"workspace\":\"\","
         "\"channel\":{\"id\":1,\"kind\":\"public\",\"name\":\"general\"},\"author\":{\"id\":2,\"name\":\"a\",\"email\":\"\"},"
         "\"event\":\"send\",\"thread_root\":0,\"message_id\":0,\"text\":\"hi\",\"extra_text\":[],\"attachments\":[],\"ts\":1}";
     long now = (long)ocs_clock_wall_s();
     int status = 0;
-    CHECK(post_raw(&e, good, now, SECRET, &status) == 0 && status == 200 && dlpe_violations(&e) == 0);
+    CHECK(post_raw(good, now, SECRET, &status) == 0 && status == 200 && dlpe_violations(&e) == 0);
     struct { const char *body; long skew; const char *secret; } bad[] = {
         { "{\"version\":1,\"kind\":\"message\"}", 0, SECRET },                                   /* fields missing */
         { "{\"version\":1,\"kind\":\"message\",\"request_id\":\"0123456789abcdef0123456789abcdef\",\"workspace\":\"\","
@@ -878,13 +701,9 @@ static void test_stand_in_holds_the_contract(void) {
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         dlpe_reset_seen(&e);
         status = 0;
-        CHECK(post_raw(&e, bad[i].body ? bad[i].body : good, now + bad[i].skew, bad[i].secret, &status) == 0);
-        CHECK(status == 400);
-        pthread_mutex_lock(&e.mu);
-        int v = e.violations;
+        CHECK(post_raw(bad[i].body ? bad[i].body : good, now + bad[i].skew, bad[i].secret, &status) == 0);
+        CHECK(status == 400 && e.violations == 1);
         e.violations = 0;                               /* counted, as meant: not this test's failure */
-        pthread_mutex_unlock(&e.mu);
-        CHECK(v == 1);
     }
     dlpe_reset_seen(&e);
     stop_ep(&e);
@@ -928,11 +747,13 @@ static void test_held_upload(void) {
 
 int run_dlp_tests(void) {
     printf("test_dlp: the settings, the request and both signatures, every answer, the workers against the "
-           "stand-in endpoint (kept connections, the retry, the budget, every failure), the stand-in's contract, held uploads\n");
-    if (oc_test_mkdtemp("dlp", g_dir, sizeof g_dir) != 0 || pki_setup() != 0) {
+           "stand-in endpoint with the clock held (kept connections, the retry, the budget, every failure), "
+           "the stand-in's contract, held uploads\n");
+    if (oc_test_mkdtemp("dlp", g_dir, sizeof g_dir) != 0) {
         printf("  FAIL could not set up\n");
         return 1;
     }
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
     test_settings();
     test_message_body();
     test_file_body();
@@ -941,13 +762,12 @@ int run_dlp_tests(void) {
     test_verdicts_and_kept_connection();
     test_stale_and_retry();
     test_time();
-    test_tls();
     test_connection_failures();
     test_http_failures();
-    test_concurrency_and_queue();
     test_files();
     test_stand_in_holds_the_contract();
     test_held_upload();
+    ocs_clock_release();
     oc_test_rmtree(g_dir);
     return failures;
 }

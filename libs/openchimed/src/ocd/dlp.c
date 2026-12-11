@@ -308,6 +308,9 @@ void ocd_dlp_read_answer(int kind, int text_sent, size_t n_extra, int status, co
 
 typedef struct task {
     ocd_dlp_request rq;      /* its strings and arrays heap */
+    uint64_t        deadline_ms;   /* set when first taken, on the monotonic clock */
+    ocd_heavy_ask   ask;           /* a file's body's memory, while asked */
+    int             asked;
     struct task    *next;
 } task;
 
@@ -451,10 +454,10 @@ static uint64_t file_peak(uint64_t size) {
     return ((size + 2) / 3) * 4 * 2 + DLP_READ_PIECE + 64 * 1024;
 }
 
-typedef struct { ocd_dlp *d; uint64_t deadline_ns; } heavy_quit_ctx;
+typedef struct { ocd_dlp *d; uint64_t deadline_ms; } heavy_quit_ctx;
 static int heavy_quit(void *ctx) {
     heavy_quit_ctx *q = ctx;
-    return dlp_stopping(q->d) || ocs_clock_real_ns() >= q->deadline_ns;
+    return dlp_stopping(q->d) || ocs_clock_mono_ms() >= q->deadline_ms;
 }
 
 /* The file's bytes, base64, onto the heap: 0, or a cause. */
@@ -514,15 +517,19 @@ static int cause_of(int https_cause) {
     }
 }
 
-/* One scan, start to verdict. */
-static void run_scan(worker *w, const ocd_dlp_request *rq, ocd_dlp_result *res) {
+/* One scan, start to verdict: 0 with `res` filled, or 1 when a stepped pool
+ * must come back to it (a file's memory not yet granted, its deadline not
+ * yet passed). */
+static int run_scan(worker *w, task *t, ocd_dlp_result *res) {
     ocd_dlp *d = w->d;
+    const ocd_dlp_request *rq = &t->rq;
     memset(res, 0, sizeof *res);
     res->tag = rq->tag;
     new_request_id(res->request_id);
     int file = rq->kind == OCD_DLP_FILE;
-    uint64_t budget_ms = (uint64_t)(file ? d->cfg.file_timeout_ms : d->cfg.timeout_ms);
-    uint64_t deadline = ocs_clock_real_ns() + budget_ms * 1000000ull;
+    if (!t->deadline_ms)
+        t->deadline_ms = ocs_clock_mono_ms() + (uint64_t)(file ? d->cfg.file_timeout_ms : d->cfg.timeout_ms);
+    uint64_t deadline = t->deadline_ms;
     ocd_dlp_names nm;
     int unknown_hook = 0;
     read_names(w, rq, &nm, &unknown_hook);
@@ -531,37 +538,45 @@ static void run_scan(worker *w, const ocd_dlp_request *rq, ocd_dlp_result *res) 
     if (unknown_hook) {
         /* No such webhook: nothing to scan, and the writer refuses the post. */
         res->verdict = OCD_DLP_ALLOW;
-        return;
+        return 0;
     }
     char *body = NULL;
     size_t blen = 0;
-    ocd_heavy_ask ask;
-    memset(&ask, 0, sizeof ask);
-    int asked = 0;
     if (file) {
-        if (rq->file_size > d->cfg.max_file_bytes) { fail_with(res, OCD_DLP_F_FILE_SIZE); return; }
-        asked = 1;
-        if (!ocd_heavy_ask_for(d->cfg.heavy, &ask, OCD_HEAVY_DLP, file_peak(rq->file_size))) {
-            heavy_quit_ctx q = { d, deadline };
-            if (!ocd_heavy_wait(d->cfg.heavy, &ask, heavy_quit, &q)) {
-                ocd_heavy_release(d->cfg.heavy, &ask);
-                fail_with(res, dlp_stopping(d) ? OCD_DLP_F_STOPPED : OCD_DLP_F_MEMORY);
-                return;
+        if (rq->file_size > d->cfg.max_file_bytes) { fail_with(res, OCD_DLP_F_FILE_SIZE); return 0; }
+        if (!t->asked) {
+            t->asked = 1;
+            if (!ocd_heavy_ask_for(d->cfg.heavy, &t->ask, OCD_HEAVY_DLP, file_peak(rq->file_size)) && d->threaded) {
+                heavy_quit_ctx q = { d, deadline };
+                if (!ocd_heavy_wait(d->cfg.heavy, &t->ask, heavy_quit, &q)) {
+                    ocd_heavy_release(d->cfg.heavy, &t->ask);
+                    t->asked = 0;
+                    fail_with(res, dlp_stopping(d) ? OCD_DLP_F_STOPPED : OCD_DLP_F_MEMORY);
+                    return 0;
+                }
             }
+        }
+        if (!ocd_heavy_granted(d->cfg.heavy, &t->ask)) {
+            /* Stepped: asked, not granted; tried again at a later step, until its time is up. */
+            if (ocs_clock_mono_ms() < deadline && !dlp_stopping(d)) return 1;
+            ocd_heavy_release(d->cfg.heavy, &t->ask);
+            t->asked = 0;
+            fail_with(res, dlp_stopping(d) ? OCD_DLP_F_STOPPED : OCD_DLP_F_MEMORY);
+            return 0;
         }
         char *b64 = NULL;
         size_t b64_len = 0;
         int rc = read_file_b64(d, rq, &b64, &b64_len);
-        if (rc) { ocd_heavy_release(d->cfg.heavy, &ask); fail_with(res, rc); return; }
+        if (rc) { ocd_heavy_release(d->cfg.heavy, &t->ask); t->asked = 0; fail_with(res, rc); return 0; }
         body = ocd_dlp_file_body(&d->cfg, rq, &nm, res->request_id, ocs_clock_wall_ms(), b64, b64_len, &blen);
         free(b64);
     } else {
         body = ocd_dlp_message_body(&d->cfg, rq, &nm, res->request_id, ocs_clock_wall_ms(), &blen);
     }
     if (!body) {
-        if (asked) ocd_heavy_release(d->cfg.heavy, &ask);
+        if (t->asked) { ocd_heavy_release(d->cfg.heavy, &t->ask); t->asked = 0; }
         fail_with(res, OCD_DLP_F_MEMORY);
-        return;
+        return 0;
     }
     for (int attempt = 0; attempt < 2; attempt++) {
         if (dlp_stopping(d)) { fail_with(res, OCD_DLP_F_STOPPED); break; }
@@ -581,14 +596,14 @@ static void run_scan(worker *w, const ocd_dlp_request *rq, ocd_dlp_result *res) 
             ocd_https_resp_free(&hr);
         }
         if (res->verdict != OCD_DLP_FAILED) break;
-        /* No retry past the deadline: the connection itself reads nothing
+        /* No retry past the deadline: the connection itself takes nothing
          * after it, so a late answer is a timeout, never a verdict. */
-        uint64_t now = ocs_clock_real_ns();
-        if (now >= deadline || (deadline - now) / 1000000ull < DLP_RETRY_MIN_MS ||
-            res->cause == OCD_DLP_F_STOPPED) break;
+        uint64_t now = ocs_clock_mono_ms();
+        if (now >= deadline || deadline - now < DLP_RETRY_MIN_MS || res->cause == OCD_DLP_F_STOPPED) break;
     }
     free(body);
-    if (asked) ocd_heavy_release(d->cfg.heavy, &ask);
+    if (t->asked) { ocd_heavy_release(d->cfg.heavy, &t->ask); t->asked = 0; }
+    return 0;
 }
 
 static task *take(ocd_dlp *d) {
@@ -621,7 +636,7 @@ static void *worker_main(void *arg) {
         task *t = take(d);
         pthread_mutex_unlock(&d->mu);
         ocd_dlp_result res;
-        run_scan(w, &t->rq, &res);
+        run_scan(w, t, &res);                    /* threaded: never deferred */
         done(d, t, &res);
     }
     return NULL;
@@ -630,16 +645,29 @@ static void *worker_main(void *arg) {
 size_t ocd_dlp_step(ocd_dlp *d) {
     if (!d || d->threaded) return 0;
     size_t n = 0;
-    for (;;) {
+    pthread_mutex_lock(&d->mu);
+    int round = d->queued;               /* each waiting one once: a deferred one waits for the next step */
+    pthread_mutex_unlock(&d->mu);
+    for (int i = 0; i < round; i++) {
         pthread_mutex_lock(&d->mu);
         task *t = take(d);
         pthread_mutex_unlock(&d->mu);
-        if (!t) return n;
+        if (!t) break;
         ocd_dlp_result res;
-        run_scan(&d->w[0], &t->rq, &res);
+        if (run_scan(&d->w[0], t, &res)) {
+            pthread_mutex_lock(&d->mu);
+            d->running--;
+            d->queued++;
+            t->next = NULL;
+            if (d->tail) d->tail->next = t; else d->head = t;
+            d->tail = t;
+            pthread_mutex_unlock(&d->mu);
+            continue;
+        }
         done(d, t, &res);
         n++;
     }
+    return n;
 }
 
 static ocd_dlp *make(const ocd_dlp_config *cfg, int threaded) {
@@ -789,7 +817,12 @@ void ocd_dlp_stop(ocd_dlp *d) {
     if (d->cfg.heavy) ocd_heavy_wake(d->cfg.heavy);
     if (d->threaded)
         for (int i = 0; i < d->n_workers; i++) pthread_join(d->w[i].thread, NULL);
-    for (task *t = d->head, *n; t; t = n) { n = t->next; task_free(t); OCD_HARNESS_WORK_END(); }
+    for (task *t = d->head, *n; t; t = n) {
+        n = t->next;
+        if (t->asked) ocd_heavy_release(d->cfg.heavy, &t->ask);
+        task_free(t);
+        OCD_HARNESS_WORK_END();
+    }
     for (rnode *r = d->rhead, *n; r; r = n) { n = r->next; ocd_dlp_result_free(&r->r); free(r); }
     for (int i = 0; d->w && i < d->n_workers; i++) {
         ocd_https_keep_free(d->w[i].keep);
