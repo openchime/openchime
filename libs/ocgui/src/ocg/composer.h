@@ -66,6 +66,8 @@ enum { OCG_CONF_NONE = 0, OCG_CONF_WEBHOOK_DELETE, OCG_CONF_WEBHOOK_ROTATE, OCG_
        OCG_CONF_WS_FORGET_SET,
        /* Mark all read, asked first (Preferences > Messages). */
        OCG_CONF_MARK_ALL,
+       /* Leave several channels at once (the sidebar's selection). */
+       OCG_CONF_LEAVE_MANY,
        /* Admin > Agents: remove an agent, revoke one of its tokens. */
        OCG_CONF_AGENT_REMOVE, OCG_CONF_AGENT_REVOKE, OCG_CONF_CONN_REVOKE, OCG_CONF_CONN_REVOKE_ALL, OCG_CONF_OUTWH_DELETE,
        /* Channels not visited in a while: Tidy up, or Later (a month's snooze). */

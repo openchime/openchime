@@ -1901,7 +1901,12 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                     /* Alt+click: beside the one open now, in a split (split.h). */
                     ocg_split_open(hwnd, ocg_shortcuts_rows()[i].cid);
                     ocg_composer_layout_composer(hwnd);
+                } else if (ocg_ui_mod_down(OCG_KEY_CONTROL) || ocg_ui_mod_down(OCG_KEY_SHIFT)) {
+                    /* Several at once: Ctrl in or out, Shift a range. */
+                    ocg_sidebar_sel_click(ocg_shortcuts_rows()[i].cid, ocg_ui_mod_down(OCG_KEY_CONTROL), ocg_ui_mod_down(OCG_KEY_SHIFT));
+                    ocg_ui_invalidate();
                 } else {
+                    ocg_sidebar_sel_clear();
                     if (ocg_shortcuts_rows()[i].cid != ocg_ui_sel()) ocg_ui_select_channel(ocg_shortcuts_rows()[i].cid);
                     /* From a pane view (Threads, People, Drafts, New Message)
                      * choosing a conversation must also LEAVE the pane:
@@ -3610,6 +3615,7 @@ static int on_key_down(ocg_window *hwnd, int wp) {
         }
         if (wp == OCG_KEY_ESCAPE && ocg_menu_sub_open()) { ocg_menu_submenu_close(); ocg_ui_invalidate(); return 0; }
         if (wp == OCG_KEY_ESCAPE && ocg_ui_menu()) { ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1); ocg_ui_invalidate(); return 0; }
+        if (wp == OCG_KEY_ESCAPE && ocg_sidebar_sel_n() && !ocg_ui_modal_open()) { ocg_sidebar_sel_clear(); ocg_ui_invalidate(); return 0; }
         /* Esc and Enter both go to ocg_dispatch_modal_key, so cancel-vs-commit is decided in
          * one place rather than by whichever handler saw the key first. */
         if (ocg_wsmgr_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
@@ -5795,6 +5801,8 @@ static void on_rclick(ocg_window *hwnd, int x, int y) {
             if ((float)y >= ocg_shortcuts_rows()[i].top && (float)y < ocg_shortcuts_rows()[i].bot) {
                 /* Right-clicking a header opens the same menu as its kebab. */
                 if (ocg_shortcuts_rows()[i].header) ocg_sidebar_open_section_menu(hwnd, ocg_shortcuts_rows()[i].sec);
+                else if (ocg_sidebar_sel_n() >= 2 && ocg_sidebar_sel_has(ocg_shortcuts_rows()[i].cid))
+                    ocg_sidebar_bulk_menu_open(hwnd, (float)x, (float)y);     /* all of them */
                 else ocg_menu_show_channel_menu(hwnd, m, ocg_shortcuts_rows()[i].cid, (float)x, (float)y);
                 return;
             }

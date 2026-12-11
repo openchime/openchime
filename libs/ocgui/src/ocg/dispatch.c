@@ -450,6 +450,7 @@ void ocg_dispatch_read_tick(void) {
 }
 
 void ocg_dispatch_main_select_channel(uint64_t cid) {
+    ocg_sidebar_sel_clear();     /* a conversation chosen, however: the several chosen are not */
     if (!ocg_ui_client() || !cid) return;
     ocg_crash_crumb("select_channel %llu", (unsigned long long)cid);
     /* If the New message pane still holds the editor, it gives it up HERE --

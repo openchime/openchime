@@ -473,7 +473,7 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
              * conversation stays REMEMBERED while a pane (Drafts, New Message)
              * has the main area, but painting it selected then lit two rows at
              * once. */
-            int selected = (r->channel_id == ocg_ui_sel()) && ocg_ui_main_is_conversation();
+            int selected = ((r->channel_id == ocg_ui_sel()) && ocg_ui_main_is_conversation()) || ocg_sidebar_sel_has(r->channel_id);
             /* MUTED (REQ-137): the row de-emphasises and its badge goes.
              * This is what makes mute different from notification level "none" —
              * level silences the notification, mute also stops the conversation
@@ -746,8 +746,132 @@ static void colors_save(void) {
     oca_client_set_setting(ocg_ui_client(), OCG_COLORS_SETTING_KEY, enc);
 }
 
+/* ---- Several conversations at once: Ctrl- and Shift-click --------------------
+ * The selection is ids, in the order chosen; the anchor is the row a range
+ * starts from. A plain click clears it, as Esc does. The bulk menu's commands
+ * are the single-row actions applied to each, so their rules stay in one place. */
+#define SEL_MAX 64
+static uint64_t g_sel[SEL_MAX];
+static int      g_n_sel;
+static uint64_t g_sel_anchor;
+
+int  ocg_sidebar_sel_n(void) { return g_n_sel; }
+int  ocg_sidebar_sel_has(uint64_t cid) {
+    for (int i = 0; i < g_n_sel; i++) if (g_sel[i] == cid) return 1;
+    return 0;
+}
+void ocg_sidebar_sel_clear(void) { g_n_sel = 0; g_sel_anchor = 0; }
+
+static void sel_add(uint64_t cid) { if (cid && !ocg_sidebar_sel_has(cid) && g_n_sel < SEL_MAX) g_sel[g_n_sel++] = cid; }
+
+void ocg_sidebar_sel_click(uint64_t cid, int ctrl, int shift) {
+    /* A range starts from the last row Ctrl- or Shift-clicked, or else the
+     * conversation open. */
+    uint64_t anchor = g_sel_anchor ? g_sel_anchor : ocg_ui_sel();
+    if (shift && anchor) {
+        /* The rows between the anchor and this one, as shown. */
+        int a = -1, b = -1;
+        for (int i = 0; i < ocg_shortcuts_n_rows(); i++) {
+            if (ocg_shortcuts_rows()[i].header) continue;
+            if (ocg_shortcuts_rows()[i].cid == anchor) a = i;
+            if (ocg_shortcuts_rows()[i].cid == cid) b = i;
+        }
+        if (a >= 0 && b >= 0) {
+            if (a > b) { int t = a; a = b; b = t; }
+            for (int i = a; i <= b; i++) if (!ocg_shortcuts_rows()[i].header) sel_add(ocg_shortcuts_rows()[i].cid);
+        }
+        return;
+    }
+    (void)ctrl;
+    /* Ctrl: in or out; the first takes the open conversation along. */
+    if (ocg_sidebar_sel_has(cid)) {
+        for (int i = 0; i < g_n_sel; i++) if (g_sel[i] == cid) { g_sel[i] = g_sel[--g_n_sel]; break; }
+    } else {
+        if (!g_n_sel && ocg_ui_sel() && ocg_ui_sel() != cid) sel_add(ocg_ui_sel());
+        sel_add(cid);
+    }
+    g_sel_anchor = cid;
+}
+
+void ocg_sidebar_bulk_menu_open(ocg_window *hwnd, float x, float y) {
+    ocg_menu_n_mi_set(0);
+    char head[48];
+    snprintf(head, sizeof head, "%d SELECTED", g_n_sel);
+    OCG_MI_SECTION(head);
+    static char move_lbl[OCA_SB_CUSTOM_MAX][64];
+    for (int i = 0; i < ocg_menu_sb()->n_custom; i++) {
+        snprintf(move_lbl[i], sizeof move_lbl[i], "Move to %s", ocg_menu_sb()->custom[i].name);
+        OCG_MI_ITEM(490 + i, move_lbl[i]);
+    }
+    if (ocg_menu_sb()->n_custom) OCG_MI_ITEM(486, "Remove from section");
+    OCG_MI_SEP();
+    OCG_MI_ITEM(480, "Star");
+    OCG_MI_ITEM(481, "Unstar");
+    OCG_MI_ITEM(482, "Mute");
+    OCG_MI_ITEM(483, "Unmute");
+    OCG_MI_ITEM(484, "Mark as read");
+    OCG_MI_SEP();
+    OCG_MI_ITEM_D(485, "Leave\xE2\x80\xA6");
+    ocg_ui_menu_set(OCG_MENU_CHANNEL); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(240);
+    ocg_menu_target_set(g_sel[0]); ocg_menu_target2_set(0);
+    ocg_menu_x_set(x); ocg_menu_y_set(y);
+    ocg_irect rc; ocg_ui_client_rect(hwnd, &rc);
+    float h = 12; for (int i = 0; i < ocg_menu_n_mi(); i++) h += ocg_menu_item_h(ocg_menu_mi()[i].kind);
+    if (ocg_menu_y() + h > OCG_DIPF(rc.bottom) - 8) ocg_menu_y_set(OCG_DIPF(rc.bottom) - 8 - h);
+    if (ocg_menu_y() < 8) ocg_menu_y_set(8);
+    ocg_ui_invalidate();
+}
+
+/* Leave the selected channels, after the one question; DMs are not left. */
+void ocg_sidebar_bulk_leave(void) {
+    const oca_model *m = ocg_ui_model();
+    int left = 0, dms = 0;
+    for (int i = 0; m && i < g_n_sel; i++) {
+        const oca_channel *c = oca_model_channel((oca_model *)m, g_sel[i]);
+        if (!c) continue;
+        if (c->kind == OCW_CHANNEL_KIND_DM) { dms++; continue; }
+        oca_client_leave_channel(ocg_ui_client(), g_sel[i]);
+        left++;
+    }
+    char msg[96];
+    if (dms) snprintf(msg, sizeof msg, "Left %d channel%s. Direct messages are not left: %d skipped.", left, left == 1 ? "" : "s", dms);
+    else     snprintf(msg, sizeof msg, "Left %d channel%s.", left, left == 1 ? "" : "s");
+    ocg_feedback_confirm(msg);
+    ocg_sidebar_sel_clear();
+}
+
+static int bulk_run(ocg_window *hwnd, int cmd) {
+    if (cmd < 480 || cmd >= 490 + (int)OCA_SB_CUSTOM_MAX || !g_n_sel) return 0;
+    if (cmd == 485) {
+        char q[64];
+        snprintf(q, sizeof q, "Leave %d channels?", g_n_sel);
+        ocg_modal_confirm_open(hwnd, OCG_CONF_LEAVE_MANY, 0, "Leave channels", q, "Leave");
+        return 1;
+    }
+    int changed = 0, full = 0;
+    for (int i = 0; i < g_n_sel; i++) {
+        uint64_t c = g_sel[i];
+        switch (cmd) {
+        case 480: if (!oca_sidebar_is_starred(ocg_menu_sb(), c)) { if (oca_sidebar_toggle_star(ocg_menu_sb(), c)) changed = 1; else full = 1; } break;
+        case 481: if (oca_sidebar_is_starred(ocg_menu_sb(), c) && oca_sidebar_toggle_star(ocg_menu_sb(), c)) changed = 1; break;
+        case 482: oca_client_set_mute(ocg_ui_client(), c, 1, 0); break;
+        case 483: oca_client_set_mute(ocg_ui_client(), c, 0, 0); break;
+        case 484: oca_client_mark_read(ocg_ui_client(), c); break;
+        case 486: if (oca_sidebar_assign(ocg_menu_sb(), c, -1)) changed = 1; break;
+        default:
+            if (cmd >= 490) { if (oca_sidebar_assign(ocg_menu_sb(), c, cmd - 490)) changed = 1; else full = 1; }
+            break;
+        }
+    }
+    if (changed) ocg_sidebar_opts_save();
+    if (full) ocg_feedback_failed(cmd == 480 ? "Starred is full (32)." : "That section is full (32).");
+    ocg_ui_invalidate();
+    return 1;
+}
+
 void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
     const oca_model *m = ocg_ui_model();
+    if (bulk_run(hwnd, cmd)) return;       /* the selection's menu */
     uint64_t cid = ocg_menu_target();
     if (!m || !cid) return;
     switch (cmd) {

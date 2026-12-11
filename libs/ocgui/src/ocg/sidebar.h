@@ -100,6 +100,14 @@ void ocg_sidebar_opts_save(void);
 void ocg_sidebar_opts_load(const oca_model *m);
 void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec);
 void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd);
+/* Several conversations at once: the selection (Ctrl- and Shift-click), its
+ * menu, and leaving its channels once asked (OCG_CONF_LEAVE_MANY). */
+int  ocg_sidebar_sel_n(void);
+int  ocg_sidebar_sel_has(uint64_t cid);
+void ocg_sidebar_sel_clear(void);
+void ocg_sidebar_sel_click(uint64_t cid, int ctrl, int shift);
+void ocg_sidebar_bulk_menu_open(ocg_window *hwnd, float x, float y);
+void ocg_sidebar_bulk_leave(void);
 /* Where the painter actually put a rail item. Menus anchor to this rather than
  * recomputing the geometry from the window height — which is what the New menu did,
  * and it was wrong by a whole rail item (it counted three up from the bottom when

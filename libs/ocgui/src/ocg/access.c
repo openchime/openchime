@@ -203,6 +203,10 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             snprintf(it->name, sizeof it->name, "%s, unread", ocg_shortcuts_rows()[i].label);
         else
             snprintf(it->name, sizeof it->name, "%s", ocg_shortcuts_rows()[i].label);
+        if (ocg_sidebar_sel_has(ocg_shortcuts_rows()[i].cid)) {   /* one of several chosen */
+            size_t at = strlen(it->name);
+            snprintf(it->name + at, sizeof it->name - at, ", selected");
+        }
     }
 
     /* Messages, in the order they are drawn. The name is what a person would say

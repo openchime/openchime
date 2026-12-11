@@ -184,6 +184,74 @@ static int new_section(ui_client *c, const char *name) {
     return ui_text(c, name) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
+/* multi_select_app:
+ * - Ctrl-click and Shift-click select several conversations; their menu moves, stars, mutes, marks read or leaves them all. (Desktop)
+ */
+static int conv_click_mod(ui_client *c, uint64_t ch, int ctrl, int shift) {
+    char cmd[160];
+    snprintf(cmd, sizeof cmd, "{\"cmd\":\"click\",\"id\":\"conv.%llu\",\"fx\":0.5,\"fy\":0.5,\"ctrl\":%d,\"shift\":%d}",
+             (unsigned long long)ch, ctrl, shift);
+    return ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
+static int conv_top(ui_client *c, uint64_t ch) {
+    char id[40]; int l = 0, t = -1, rr = 0, b = 0;
+    snprintf(id, sizeof id, "conv.%llu", (unsigned long long)ch);
+    return item_rect(c, id, &l, &t, &rr, &b) ? t : -1;
+}
+
+static void test_multi_select_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    uint64_t a[5];
+    for (int i = 0; i < 5; i++) {
+        char nm[16]; ocw_channel_info ci;
+        snprintf(nm, sizeof nm, "ms%d", i);
+        CHECK(ch_create(&r.carol, nm, 1, &ci) == 0);
+        a[i] = ci.channel_id;
+    }
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char id[64], nm[160];
+        CHECK(open_conv(c, a[0]) == 0);
+        /* Ctrl: ms0 (open), ms1 and ms2 chosen; muted together. */
+        CHECK(conv_click_mod(c, a[1], 1, 0) == 0 && conv_click_mod(c, a[2], 1, 0) == 0);
+        snprintf(id, sizeof id, "conv.%llu", (unsigned long long)a[1]);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, ", selected"));
+        CHECK(ui_check(c, "shell", "multi_selected", &UI_DEFAULT) == 0);
+        CHECK(right_click(c, id) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "menu.482", NULL, 0));
+        CHECK(ui_click_id(c, "menu.482") == 0 && ui_sync(c) == 0);
+        char sql[256];
+        snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM notification_prefs WHERE muted=1 AND channel_id IN (%llu,%llu,%llu)",
+                 (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2]);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, sql) != 3; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, sql) == 3);
+        /* A plain click: one again. Then Shift from ms2 to ms4, moved to "Work". */
+        CHECK(new_section(c, "Work") == 0);
+        CHECK(open_conv(c, a[2]) == 0);
+        snprintf(id, sizeof id, "conv.%llu", (unsigned long long)a[1]);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strstr(nm, ", selected"));
+        CHECK(conv_click_mod(c, a[4], 0, 1) == 0);
+        snprintf(id, sizeof id, "conv.%llu", (unsigned long long)a[3]);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, ", selected"));
+        CHECK(right_click(c, id) == 0 && ui_sync(c) == 0 && menu_id_named(c, "Move to Work", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        {
+            char wid[64], cid[64]; int l = 0, wt = 0, ct = 0, rr = 0, b = 0;
+            CHECK(section_id(c, "Work", wid, sizeof wid) && item_rect(c, wid, &l, &wt, &rr, &b));
+            CHECK(section_id(c, "Channels", cid, sizeof cid) && item_rect(c, cid, &l, &ct, &rr, &b));
+            for (int i = 2; i < 5; i++) CHECK(conv_top(c, a[i]) > wt && conv_top(c, a[i]) < ct);   /* under Work, above Channels */
+        }
+        /* Esc: nothing chosen. */
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "conv.%llu", (unsigned long long)a[3]);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && !strstr(nm, ", selected"));
+    }
+    if (c) CHECK(ui_check(c, "shell", "multi_select_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* sidebar_options_app:
  * - Sections can hide muted conversations, put private channels apart, and list mentions first. (Desktop)
  */
@@ -1321,6 +1389,7 @@ int run_shell_tests(void) {
     if (ui_goldens_ready() != 0) { failures++; return failures; }
     FLOW(sidebar_app);
     FLOW(sections_app);
+    FLOW(multi_select_app);
     FLOW(sidebar_options_app);
     FLOW(pinned_app);
     FLOW(rail_and_menus_app);
