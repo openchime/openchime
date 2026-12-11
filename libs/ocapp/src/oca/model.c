@@ -1283,6 +1283,7 @@ void oca_model_close_filelist(oca_model *m) {
     m->filelist_open = m->filelist_loading = 0;
     m->filelist_channel = 0;
     m->filelist_folder = 0;
+    m->filelist_uploader = 0;
 }
 
 void oca_model_filelist_begin(oca_model *m, uint64_t channel_id) {
@@ -1290,6 +1291,7 @@ void oca_model_filelist_begin(oca_model *m, uint64_t channel_id) {
     m->filelist_open = 1;
     m->filelist_loading = 1;
     m->filelist_channel = channel_id;
+    m->filelist_uploader = 0;
 }
 
 void oca_model_close_saved(oca_model *m) {

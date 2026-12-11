@@ -873,12 +873,16 @@ void oca_client_list_members(oca_client *c, uint64_t channel_id) {
     oca_queue_push(&c->cmds, cmd);
 }
 
-void oca_client_list_files(oca_client *c, uint64_t channel_id) {
+void oca_client_list_files(oca_client *c, uint64_t channel_id) { oca_client_list_files_from(c, channel_id, 0); }
+
+void oca_client_list_files_from(oca_client *c, uint64_t channel_id, uint64_t uploader_id) {
     if (!c) return;
     oca_model_filelist_begin(&c->model, channel_id);
+    c->model.filelist_uploader = uploader_id;   /* Load more keeps asking for theirs */
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_FILES);
     if (!cmd) return;
     cmd->channel_id = channel_id;      /* 0 = every channel I can read */
+    cmd->files_uploader = uploader_id; /* 0 = anyone's */
     oca_model_files_asked(&c->model, 0, channel_id);
     oca_queue_push(&c->cmds, cmd);
 }
@@ -928,6 +932,7 @@ void oca_client_list_files_more(oca_client *c) {
     if (!cmd) return;
     cmd->channel_id = m->filelist_channel;
     cmd->folder_id = m->filelist_folder;
+    cmd->files_uploader = m->filelist_uploader;
     cmd->server_time = last->created_at;
     cmd->message_id = last->id;
     m->filelist_loading = 1;           /* the entries append; the list stays */

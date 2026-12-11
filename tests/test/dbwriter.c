@@ -2282,6 +2282,84 @@ static void test_list_files_name(void) {
     cleanup_db(path);
 }
 
+/* One person's files (LIST_FILES' uploader_id, a profile's View files): theirs
+ * only, only where the asker can read, newest first, the cursor paging them. */
+static ocd_dbres *list_files_from(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t uploader,
+                                  uint64_t before_ms, uint64_t before_id) {
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_FILES, 241);
+    j->user_id = uid; j->channel_id = ch; j->files_uploader = uploader;
+    j->files_before_ms = before_ms; j->files_before_id = before_id;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_list_files_from(void) {
+    const char *path = tdb("files_from.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "alice", "pw", OCW_ROLE_OWNER);
+    uint64_t bob   = reg(w, "bob",   "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "carol", "pw", OCW_ROLE_MEMBER);
+    CHECK(alice && bob && carol);
+    /* "open": all three. "closed": bob's, private, without alice. */
+    ocd_dbres *r = create_channel(w, alice, "open", 1);
+    uint64_t open = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, open, bob));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, alice, open, carol));
+    r = create_channel(w, bob, "closed", 0);
+    uint64_t closed = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    CHECK(open && closed);
+    {
+        sqlite3 *raw = NULL;
+        CHECK(raw_open(path, &raw) == SQLITE_OK);
+        const char *ins =
+            "INSERT INTO attachments(id,channel_id,message_id,uploader_id,storage_key,"
+            "  filename,mime,size,created_at_ms,reclaimed_at_ms) VALUES(?,?,?,?,'k',?,'text/plain',10,?,0);";
+        struct { int id; uint64_t ch, by; int mid; const char *fn; int ts; } rows[] = {
+            { 1, open,   bob,   21, "bob-old.txt",    1000 },
+            { 2, open,   bob,   22, "bob-new.txt",    3000 },
+            { 3, open,   carol, 23, "carol.txt",      2000 },
+            { 4, closed, bob,   24, "bob-closed.txt", 4000 },
+        };
+        for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            sqlite3_stmt *st = NULL;
+            CHECK(sqlite3_prepare_v2(raw, ins, -1, &st, NULL) == SQLITE_OK);
+            sqlite3_bind_int64(st, 1, rows[i].id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)rows[i].ch);
+            sqlite3_bind_int64(st, 3, rows[i].mid);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)rows[i].by);
+            sqlite3_bind_text(st, 5, rows[i].fn, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 6, rows[i].ts);
+            CHECK(sqlite3_step(st) == SQLITE_DONE);
+            sqlite3_finalize(st);
+        }
+        sqlite3_close(raw);
+    }
+    /* Everywhere alice reads: bob's two in "open", newest first; not carol's,
+     * not the one in "closed". */
+    r = list_files_from(w, alice, 0, bob, 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 2);
+    CHECK(r && r->n_flist == 2 && r->flist[0].id == 2 && r->flist[1].id == 1);
+    ocd_dbres_free(r);
+    /* The next page from the first: the older one alone. */
+    r = list_files_from(w, alice, 0, bob, 3000, 2);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 1 && r->flist[0].id == 1 && r->flist_more == 0);
+    ocd_dbres_free(r);
+    /* In one channel, and someone else's. */
+    r = list_files_from(w, alice, open, carol, 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 1 && r->flist[0].id == 3);
+    ocd_dbres_free(r);
+    /* 0: anyone's, as before. */
+    r = list_files_from(w, alice, open, 0, 0, 0);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 3);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_channel_details(void) {
     const char *path = tdb("details.db");
     cleanup_db(path);
@@ -17043,6 +17121,7 @@ int run_dbwriter_tests(void) {
     test_mentions_by_id();
     test_pins();
     test_channel_details();
+    test_list_files_from();
     test_list_files_name();
     test_drafts();
     test_index_mentions();

@@ -346,6 +346,9 @@ void oca_client_list_members(oca_client *c, uint64_t channel_id);
 
 /* Files shared in a channel, or (channel_id 0) across every channel the user
  * can read (REQ-143, ARCH-91). */
+/* One person's files only, everywhere (channel 0) or in one channel: a
+ * profile's View files. Load more keeps to them. */
+void oca_client_list_files_from(oca_client *c, uint64_t channel_id, uint64_t uploader_id);
 void oca_client_list_files(oca_client *c, uint64_t channel_id);
 /* The next page of the open list, from where it left off (REQ-143). A no-op
  * unless the daemon said more remain and no page is already in flight; the rows

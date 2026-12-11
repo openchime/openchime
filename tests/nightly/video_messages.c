@@ -500,7 +500,7 @@ static void test_player_app(void) {
         {
             static uint8_t buf[64], fr[OCW_MAX_FRAME_SIZE];
             ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_list_files lf = { 1, 0, 0, {0}, 0 };
+            ocw_list_files lf = { 1, 0, 0, {0}, 0, 0 };
             synced(&r.bob);
             CHECK(ocw_encode_list_files(&w, r.bob.w.version, &lf) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
             int video = 0;

@@ -73,6 +73,10 @@ void ocg_files_view_sync(void);
 /* Clicks on the file list — shared by the channel's Files tab and the
  * workspace-wide Files view, which draw the same rows from the same model. */
 int ocg_files_click(ocg_window *hwnd, int x, int y);
+/* View files: the person the next opening of the Files view lists, and taking
+ * it (once) as the view opens. */
+void     ocg_files_from_next_set(uint64_t uid);
+uint64_t ocg_files_from_next_take(void);
 void ocg_files_draw_filelist(ocg_gfx *rt, const oca_model *m, ocg_rectf reg);
 /* The Files view's left column: "All files", then the channels that have any,
  * each with its count. */

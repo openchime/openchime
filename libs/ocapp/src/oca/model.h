@@ -741,6 +741,7 @@ typedef struct {
     uint8_t   filelist_open, filelist_loading;
     uint64_t  filelist_channel;      /* 0 = the workspace-wide view */
     uint64_t  filelist_folder;       /* a folder of mine listed in its place; 0 none (REQ-143) */
+    uint64_t  filelist_uploader;     /* one person's files only (a profile's View files), 0 anyone's */
     oca_file_view *files;
     size_t    n_files, cap_files;
     /* The daemon stopped at a page boundary and more remain (REQ-143): what a

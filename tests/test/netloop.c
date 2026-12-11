@@ -7873,7 +7873,7 @@ static void test_file_folders_vertical(void) {
 
     /* The folder's files: none, and the answer ends as a channel's does. */
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_list_files lf = { 0, 0, 0, {0}, fid };
+    ocw_list_files lf = { 0, 0, 0, {0}, fid, 0 };
     CHECK(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &lf) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     ocw_files fl;
     CHECK(read_frame_raw(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_FILES && ocw_decode_files(&p, &fl) == OCW_OK &&

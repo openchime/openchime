@@ -35,6 +35,7 @@ void ocg_members_chrome_hover_set(int which);
 uint64_t ocg_members_mem_hover(void);
 void     ocg_members_mem_hover_set(uint64_t uid);
 ocg_rectf ocg_members_prof_dm_btn(void);
+ocg_rectf ocg_members_prof_files_btn(void);     /* View files: empty when not offered */
 ocg_rectf ocg_members_prof_mute_btn(void);
 ocg_rectf ocg_members_prof_block_btn(void);
 const ocg_prof_link *ocg_members_prof_link(void);        /* ocg_members_n_prof_link() of them */

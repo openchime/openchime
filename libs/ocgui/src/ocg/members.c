@@ -24,6 +24,8 @@ static uint64_t g_mem_hover;          /* member-pane row under the pointer (uid)
 
 static ocg_rectf g_prof_dm_btn;
 
+static ocg_rectf g_prof_files_btn;   /* View files: theirs, in the Files view */
+
 static ocg_rectf g_prof_mute_btn;
 
 static ocg_rectf g_prof_block_btn;
@@ -774,6 +776,7 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_text(rt, said, ocg_draw_meta_w(), ocg_draw_rf(tl, cy - th / 2, tr, cy + th / 2), OCG_COL_MUTED);
         reg.top += 8 + bh;
     }
+    g_prof_files_btn = ocg_draw_rf(0, 0, 0, 0);
     const char *nm = oca_model_user_name(m, ocg_ui_profile_uid());
     if (!nm || !nm[0]) nm = "user";
     float cx = (reg.left + reg.right) / 2, y = reg.top + 18;
@@ -824,6 +827,17 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
         ocg_draw_control("profile.message", "Message", g_prof_dm_btn);   /* as a control (REQ-290) */
         y += 40;
+        /* The files they shared, in the Files view: what you can read of them. */
+        if (!oca_model_is_workspace_sender(m, ocg_ui_profile_uid())) {
+            g_prof_files_btn = ocg_draw_rf(reg.left + 24, y, reg.right - 24, y + 30);
+            ocg_draw_fill_round(rt, g_prof_files_btn, OCG_R_CONTROL, OCG_COL_INPUT);
+            ocg_draw_stroke_round(rt, g_prof_files_btn, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+            ocg_draw_ui()->align = ST_ALIGN_CENTER;
+            ocg_draw_text(rt, "View files", ocg_draw_ui(), g_prof_files_btn, OCG_COL_TEXT);
+            ocg_draw_ui()->align = ST_ALIGN_LEFT;
+            ocg_draw_control("profile.files", "View files", g_prof_files_btn);
+            y += 38;
+        }
         /* Mute them, for me alone; the button says which way it goes. */
         if (!oca_model_is_workspace_sender(m, ocg_ui_profile_uid())) {
             g_prof_mute_btn = ocg_draw_rf(reg.left + 24, y, reg.right - 24, y + 30);
@@ -1036,6 +1050,7 @@ void ocg_members_chrome_hover_set(int which) { g_chrome_hover = which; }
 uint64_t ocg_members_mem_hover(void) { return g_mem_hover; }
 void     ocg_members_mem_hover_set(uint64_t uid) { g_mem_hover = uid; }
 ocg_rectf ocg_members_prof_dm_btn(void) { return g_prof_dm_btn; }
+ocg_rectf ocg_members_prof_files_btn(void) { return g_prof_files_btn; }
 ocg_rectf ocg_members_prof_mute_btn(void) { return g_prof_mute_btn; }
 ocg_rectf ocg_members_prof_block_btn(void) { return g_prof_block_btn; }
 const ocg_prof_link *ocg_members_prof_link(void) { return g_prof_link; }

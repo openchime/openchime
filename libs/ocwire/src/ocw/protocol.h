@@ -387,8 +387,12 @@
  * 84: CALL_TRANSCRIBE and CALL_TRANSCRIPTION (0x0187, 0x0188), a call's
  * transcription and who consents to it, and STT_BEGIN's mode
  * OCW_STT_MODE_CALL, a consenting participant's speech for the call's
- * transcript (REQ-306). New frames and a new mode. */
-#define OCW_PROTOCOL_VERSION 84u
+ * transcript (REQ-306). New frames and a new mode.
+ *
+ * 85: LIST_FILES carries `uploader_id` (u64) after `folder_id`: one person's
+ * files only, 0 anyone's (a profile's View files). A field appended to a fixed
+ * layout. */
+#define OCW_PROTOCOL_VERSION 85u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1741,8 +1745,10 @@ typedef struct { uint64_t channel_id; uint32_t count; } ocw_members;
 /* `name` (protocol 66): only files whose name or type contains it, ignoring
  * case; "" for every file. */
 /* `folder_id` (protocol 81), when not 0: the files in that folder of the
- * asker's, `channel_id` then ignored. */
-typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; ocw_slice name; uint64_t folder_id; } ocw_list_files;
+ * asker's, `channel_id` then ignored. `uploader_id`: one person's files only (a
+ * profile's View files), 0 anyone's. */
+typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; ocw_slice name; uint64_t folder_id;
+                 uint64_t uploader_id; } ocw_list_files;
 
 /* A person's own file folders (REQ-143): at most OCW_MAX_FILE_FOLDERS of at
  * most OCW_MAX_FOLDER_FILES files each, named in at most OCW_FOLDER_NAME_MAX

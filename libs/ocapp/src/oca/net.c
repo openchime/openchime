@@ -4795,7 +4795,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
         }
         if (c->type == OCA_CMD_LIST_FILES) {
             uint8_t buf[64 + OCW_MAX_FILE_SEARCH]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_list_files lf = { c->channel_id, c->server_time, c->message_id, ocw_slice_str(c->body ? c->body : ""), c->folder_id };
+            ocw_list_files lf = { c->channel_id, c->server_time, c->message_id, ocw_slice_str(c->body ? c->body : ""), c->folder_id, c->files_uploader };
             if (ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &lf) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }

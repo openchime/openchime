@@ -23,6 +23,10 @@ static ocg_rectf g_file_scopes[OCG_FS_SCOPES];
 
 static uint64_t g_file_chan;                 /* 0 = everywhere I can see */
 
+static uint64_t g_files_from_next;   /* the person the next opening of the view is for (View files), 0 anyone */
+
+static ocg_rectf g_file_from_clear;  /* the "Files from" chip, which clears it */
+
 static int  g_file_sort;
 
 static char g_file_q[OCG_FILES_FILE_Q_CAP];
@@ -151,6 +155,8 @@ void ocg_files_folder_delete(uint64_t folder_id) {
     oca_client_file_folder(ocg_ui_client(), OCW_FOLDER_DELETE, folder_id, "", 0);
     if (g_file_folder == folder_id) open_all_files();
 }
+void     ocg_files_from_next_set(uint64_t uid) { g_files_from_next = uid; }
+uint64_t ocg_files_from_next_take(void) { uint64_t u = g_files_from_next; g_files_from_next = 0; return u; }
 
 void ocg_files_view_sync(void) {
     if (ocg_ui_view() == OCG_VIEW_FILES || !ocg_ui_filelist_from_view()) return;
@@ -194,6 +200,11 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
             ocg_modal_confirm_open(hwnd, OCG_CONF_FOLDER_DELETE, of->id, "Delete folder?", body, "Delete folder");
             return 1;
         }
+        if (ocg_draw_in_rect(g_file_from_clear, (float)x, (float)y)) {   /* everyone's again */
+            ocg_ui_filelist_from_view_set(1);
+            if (ocg_ui_client()) oca_client_list_files(ocg_ui_client(), g_file_chan);
+            return 1;
+        }
         /* The left column. "All files" and a channel are the same kind of
          * click: both re-ask the daemon, which is why the count and the list
          * can never drift from each other. */
@@ -219,7 +230,9 @@ int ocg_files_click(ocg_window *hwnd, int x, int y) {
                     g_file_chan = want;
                     g_file_folder = 0;
                     ocg_ui_filelist_from_view_set(1);
-                    if (ocg_ui_client()) oca_client_list_files(ocg_ui_client(), want);
+                    /* Still one person's, when it is: a channel narrows them. */
+                    const oca_model *cm = ocg_ui_model();
+                    if (ocg_ui_client()) oca_client_list_files_from(ocg_ui_client(), want, cm ? cm->filelist_uploader : 0);
                 }
                 return 1;
             }
@@ -802,7 +815,21 @@ void ocg_files_draw_files_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         const oca_channel *c = oca_model_channel((oca_model *)m, g_file_chan);
         snprintf(title, sizeof title, "Files in #%s", (c && c->name[0]) ? c->name : "channel");
     }
-    ocg_draw_text(rt, title, ocg_draw_display(), ocg_draw_rf(reg.left + 20, reg.top, reg.right - 130, reg.top + OCG_EMOJI_HEADER_H),
+    g_file_from_clear = ocg_draw_rf(0, 0, 0, 0);
+    if (m->filelist_uploader) {
+        /* One person's: said, with a chip that goes back to everyone's. */
+        const char *who = oca_model_user_name(m, m->filelist_uploader);
+        snprintf(title, sizeof title, "Files from %s", (who && who[0]) ? who : "someone");
+        float tw = ocg_draw_text_width(title, ocg_draw_display());
+        float cw = ocg_draw_text_width("Everyone's \xC3\x97", ocg_draw_meta()) + 20;
+        float cx = reg.left + 20 + tw + 14;
+        if (cx + cw > reg.right - 130) cx = reg.right - 130 - cw;
+        g_file_from_clear = ocg_draw_rf(cx, reg.top + 16, cx + cw, reg.top + 40);
+        ocg_draw_chip_r(rt, g_file_from_clear, "Everyone's \xC3\x97", 0);
+        ocg_draw_control("files.from.clear", "Show everyone's files", g_file_from_clear);
+    }
+    ocg_draw_text(rt, title, ocg_draw_display(), ocg_draw_rf(reg.left + 20, reg.top,
+                  g_file_from_clear.right > 0 ? g_file_from_clear.left - 8 : reg.right - 130, reg.top + OCG_EMOJI_HEADER_H),
               OCG_COL_TEXT);
     /* Slack's "+ New" is an upload for us, and this is the one screen where that
      * is the obvious next thing to do. */

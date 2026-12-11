@@ -3012,12 +3012,14 @@ static void test_attachment_frames(void) {
 /* The files list and its paging cursor (REQ-143): the request carries where the
  * caller left off, the terminator says whether more remain. */
 static void test_file_frames(void) {
+    CHECK(OCW_PROTOCOL_VERSION >= 85);   /* LIST_FILES' uploader_id since 85 */
     {
-        ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report"), 9 };
+        ocw_list_files in = { 7, 1751200500000ull, 42, ocw_slice_str("Report"), 9, 11 };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
-        CHECK(out.channel_id == 7 && out.before_ms == 1751200500000ull && out.before_id == 42 && out.folder_id == 9);
+        CHECK(out.channel_id == 7 && out.before_ms == 1751200500000ull && out.before_id == 42 && out.folder_id == 9 &&
+              out.uploader_id == 11);
         CHECK(slice_eq_str(out.name, "Report"));   /* 66: a search by name */
     }
     {   /* A person's own folders (REQ-143). */
@@ -3053,11 +3055,12 @@ static void test_file_frames(void) {
         CHECK(ocw_encode_file_folders(&bw, OCW_PROTOCOL_VERSION, &in) == OCW_E_TOO_LARGE);
     }
     {   /* The first page asks with no cursor. */
-        ocw_list_files in = { 0, 0, 0, {0}, 0 };
+        ocw_list_files in = { 0, 0, 0, {0}, 0, 0 };
         ROUNDTRIP(ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_LIST_FILES, h, p);
         ocw_list_files out;
         CHECK(ocw_decode_list_files(&p, &out) == OCW_OK);
-        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0 && out.name.len == 0 && out.folder_id == 0);
+        CHECK(out.channel_id == 0 && out.before_ms == 0 && out.before_id == 0 && out.name.len == 0 && out.folder_id == 0 &&
+              out.uploader_id == 0);
     }
     {
         ocw_file_entry in = { 11, 7, 22, 33, 4096, 1751200500000ull, 1,

@@ -944,6 +944,13 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         ocg_ui_invalidate();
         return 1;
     }
+    /* View files: the Files view, their files only. */
+    if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_files_btn(), x, y)) {
+        ocg_files_from_next_set(ocg_ui_profile_uid());
+        ocg_dispatch_view_go(hwnd, OCG_VIEW_FILES);
+        ocg_ui_invalidate();
+        return 1;
+    }
     if (ocg_ui_profile_uid() && ocg_draw_in_rect(ocg_members_prof_block_btn(), x, y)) {
         const oca_model *pm = ocg_ui_model();
         int on = !(pm && oca_model_is_blocked(pm, ocg_ui_profile_uid()));

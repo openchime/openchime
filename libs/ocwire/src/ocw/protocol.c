@@ -957,6 +957,7 @@ ocw_result ocw_encode_list_files(ocw_wbuf *w, uint16_t version, const ocw_list_f
     ocw_w_u64(w, m->before_id);
     ocw_w_str(w, m->name);
     ocw_w_u64(w, m->folder_id);
+    ocw_w_u64(w, m->uploader_id);
     return frame_end(w, off);
 }
 
@@ -4402,6 +4403,7 @@ ocw_result ocw_decode_list_files(ocw_rbuf *p, ocw_list_files *m) {
     m->name       = ocw_r_str(p);
     if (m->name.len > OCW_MAX_FILE_SEARCH) return OCW_E_MALFORMED;
     m->folder_id  = ocw_r_u64(p);
+    m->uploader_id = ocw_r_u64(p);
     return r_done(p);
 }
 

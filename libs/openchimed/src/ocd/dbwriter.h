@@ -1003,6 +1003,7 @@ typedef struct ocd_job {
     /* LIST_FILES: the keyset cursor -- the created-at and id of the last row the
      * caller has, 0/0 for the first page (REQ-143). */
     uint64_t       files_before_ms, files_before_id;
+    uint64_t       files_uploader;      /* LIST_FILES: one person's files only, 0 anyone's */
     uint64_t       audit_max_age_ms;  /* STORAGE_MAINT: age out audit entries past this */
     uint32_t       maint_rec_days;    /* STORAGE_MAINT: delete calls' recordings this old (0 = keep) */
     uint32_t       maint_retention_days; /* STORAGE_MAINT: delete messages and calls this old (REQ-250; 0 = keep) */

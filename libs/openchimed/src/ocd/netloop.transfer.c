@@ -382,6 +382,7 @@ int ocd_nl_frame_list_files(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
     j->files_name = ocd_nl_slice_dup(lf.name);      /* as of 66 */
     if (!j->files_name) { ocd_job_free(j); return -1; }
     j->files_folder_id = lf.folder_id;   /* a folder of mine (REQ-143), in place of the channel */
+    j->files_uploader = lf.uploader_id;
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
 }

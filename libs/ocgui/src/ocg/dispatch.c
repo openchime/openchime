@@ -294,7 +294,7 @@ void ocg_dispatch_view_go(ocg_window *hwnd, int act) {
     ocg_ui_view_set(act); ocg_composer_layout_composer(hwnd);
     if (act == OCG_VIEW_ADMIN) ocg_admin_select(ocg_admin_entry_tab(ocg_ui_model()));
     if (act == OCG_VIEW_FILES) { ocg_files_file_chan_set(0); ocg_ui_filelist_from_view_set(1);
-                             oca_client_list_files(ocg_ui_client(), 0);
+                             oca_client_list_files_from(ocg_ui_client(), 0, ocg_files_from_next_take());
                              oca_client_list_file_channels(ocg_ui_client()); }
     if (act == OCG_VIEW_ACTIVITY) oca_client_list_activity(ocg_ui_client(), ocg_activity_act_wire_filter());
     if (act == OCG_VIEW_LATER)  { ocg_thread_later_chan_set(0); oca_client_list_saved(ocg_ui_client());

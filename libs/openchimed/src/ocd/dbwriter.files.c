@@ -719,6 +719,7 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
           "   AND (a.created_at_ms, a.id) < (?3, ?4) "
           "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           "   AND (?6 = '' OR instr(lower(a.filename), lower(?6)) > 0 OR instr(lower(a.mime), lower(?6)) > 0) "
+          "   AND (?8 = 0 OR a.uploader_id = ?8) "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;"
         : "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
           "       a.created_at_ms, a.reclaimed_at_ms, a.filename, a.mime, m.kind, m.duration_ms "
@@ -726,6 +727,7 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
           " WHERE a.channel_id=?1 AND a.message_id IS NOT NULL "
           "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           "   AND (?6 = '' OR instr(lower(a.filename), lower(?6)) > 0 OR instr(lower(a.mime), lower(?6)) > 0) "
+          "   AND (?8 = 0 OR a.uploader_id = ?8) "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;")
         : (paged
         ? "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
@@ -736,6 +738,7 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
           "   AND (a.created_at_ms, a.id) < (?3, ?4) "
           "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           "   AND (?6 = '' OR instr(lower(a.filename), lower(?6)) > 0 OR instr(lower(a.mime), lower(?6)) > 0) "
+          "   AND (?8 = 0 OR a.uploader_id = ?8) "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;"
         : "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
           "       a.created_at_ms, a.reclaimed_at_ms, a.filename, a.mime, m.kind, m.duration_ms "
@@ -744,6 +747,7 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
           "       (SELECT channel_id FROM channel_members WHERE user_id=?1) "
           "   AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id)" " AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " "
           "   AND (?6 = '' OR instr(lower(a.filename), lower(?6)) > 0 OR instr(lower(a.mime), lower(?6)) > 0) "
+          "   AND (?8 = 0 OR a.uploader_id = ?8) "
           " ORDER BY a.created_at_ms DESC, a.id DESC LIMIT ?2;");
     sqlite3_prepare_v2(db, sql, -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)(j->channel_id && !j->files_folder_id ? j->channel_id : j->user_id));
@@ -753,6 +757,8 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_int64(st, 5, (sqlite3_int64)j->user_id);
     /* A search by name (protocol 66): a file whose name or type holds it, any case. */
     sqlite3_bind_text(st, 6, j->files_name ? j->files_name : "", -1, SQLITE_STATIC);
+    /* One person's files only (a profile's View files), or anyone's. */
+    sqlite3_bind_int64(st, 8, (sqlite3_int64)j->files_uploader);
     if (paged) {
         sqlite3_bind_int64(st, 3, (sqlite3_int64)j->files_before_ms);
         sqlite3_bind_int64(st, 4, (sqlite3_int64)j->files_before_id);

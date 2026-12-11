@@ -228,8 +228,9 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 84** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 85** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 85 appended `uploader_id` to `LIST_FILES`: one person's shared files. Version
 > 84 added `CALL_TRANSCRIBE` and `CALL_TRANSCRIPTION`, a call's transcript, and
 > `STT_BEGIN`'s mode `3`, a consenting participant's speech for it (REQ-306,
 > §5.17). Version
@@ -1444,7 +1445,7 @@ discover who is in a private channel you were never invited to
 (`NOT_A_MEMBER`). `LIST_FILES` and `LIST_PINS` follow the same rule.
 
 **`LIST_FILES` (client → server), msg_type `0x003D`**
-`{ channel_id: u64, before_ms: u64, before_id: u64, name: str, folder_id: u64 }` streams
+`{ channel_id: u64, before_ms: u64, before_id: u64, name: str, folder_id: u64, uploader_id: u64 }` streams
 **`FILE_ENTRY` (`0x003E`)** newest-first, then **`FILES` (`0x003F`)**
 `{ channel_id, count: u32, more: u8 }`.
 
@@ -1484,7 +1485,8 @@ workspace-wide files view free rather than a second op.
 Pending uploads (`message_id` NULL, §5.14) are **excluded**: an upload that never
 reached a message was never shared with anyone.
 
-**`folder_id`** (since version 81), when not `0`, lists the files in that folder
+**`uploader_id`** (since version 85), when not `0`, lists only the files that
+person shared (a profile card's View files). **`folder_id`** (since version 81), when not `0`, lists the files in that folder
 of the asker's in place of a channel's (`channel_id` is then ignored), paged the
 same way and filtered as the workspace-wide form is: only files on a message, in
 a conversation the asker is in, not withheld from them. A folder that is not

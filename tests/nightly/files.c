@@ -198,7 +198,7 @@ static int preview_of(person *p, uint64_t att, uint8_t rung, uint32_t *wd, uint3
 static int files_of(person *p, uint64_t ch, uint64_t before_ms, uint64_t before_id, ocw_file_entry *e, char (*names)[64], int cap, int *more) {
     static uint8_t buf[64], fr[OCW_MAX_FRAME_SIZE];
     ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_list_files lf = { ch, before_ms, before_id, {0}, 0 };
+    ocw_list_files lf = { ch, before_ms, before_id, {0}, 0, 0 };
     synced(p);
     if (ocw_encode_list_files(&w, p->w.version, &lf) != OCW_OK || ui_wire_send(&p->w, buf, w.len) != 0) return -1;
     int n = 0;
@@ -1146,6 +1146,7 @@ static void test_tray_send_app(void) {
  * - Save-as opens in Downloads with the suggested name; on Windows it asks before overwriting. (Desktop)
  * - A finished download reveals the saved file. (Desktop)
  * - A text file up to 5 MB has View raw: the whole text, line-numbered, with Copy, Download and Close. (Desktop)
+ * - A person's card has View files: the files they shared that you can read, everywhere, with a chip that clears it. (Desktop)
  */
 static void test_files_view_app(void) {
     room r;
@@ -1285,6 +1286,20 @@ static void test_files_view_app(void) {
             CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
             uint64_t mid = (uint64_t)q(r.f.d, "SELECT message_id FROM attachments WHERE id=%llu", ids[5]);
             CHECK_SCREEN(c, on_screen(c, mid));
+        }
+        /* bob's card: View files, his alone, and the chip back to everyone's. */
+        {
+            char aid[48];
+            CHECK(ui_click_id(c, "rail.home") == 0 && ui_click_id(c, "shelf.people") == 0 && ui_sync(c) == 0);
+            snprintf(aid, sizeof aid, "people.row.%llu", (unsigned long long)r.bob.id);
+            for (int k = 0; k < 40 && !ui_tree_has(c, aid, NULL, 0); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+            CHECK(ui_click_id(c, aid) == 0 && ui_sync(c) == 0 && ui_tree_has(c, "profile.files", NULL, 0));
+            CHECK(ui_click_id(c, "profile.files") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, shows_soon(c, "Files from bob", 40) && shows_soon(c, "readme.txt", 40) && !ui_shows(c, "mine.txt") &&
+                            ui_tree_has(c, "files.from.clear", NULL, 0));
+            CHECK(ui_check(c, "files", "files_from", &UI_DEFAULT) == 0);
+            CHECK(ui_click_id(c, "files.from.clear") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, shows_soon(c, "mine.txt", 40) && ui_shows(c, "All files") && !ui_tree_has(c, "files.from.clear", NULL, 0));
         }
         /* An empty channel's Files tab. */
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, empty.channel_id) == 0 && ui_click_id(c, "tab.files") == 0 && ui_sync(c) == 0);

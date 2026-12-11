@@ -1125,6 +1125,7 @@ typedef struct {
     uint64_t folder_id;
     uint8_t  folder_op;
     uint16_t folder_position;
+    uint64_t files_uploader;    /* LIST_FILES: one person's files only, 0 anyone's */
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);
