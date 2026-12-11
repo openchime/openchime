@@ -779,6 +779,9 @@ where one exists.
   a user is online while any connection is active and offline once the last
   closes, and each transition fans out tenant-wide to other authenticated
   clients while a newly authenticated client gets a snapshot of who is online.
+  The desktop client sets its own connection away after the idle time the
+  person chose (5, 10 or 30 minutes, 10 by default, or off), and online again
+  on the next input; it never turns an away they set themselves online.
 - **REQ-121.** Clients have shown a transient "user is typing" indicator
   scoped to the active channel or thread, which has expired automatically
   client-side if no further typing signal arrives within a short window

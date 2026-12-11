@@ -2050,6 +2050,15 @@ static int on_tick(ocg_window *hwnd) {
             ocg_toasts_nt_tick();               /* the notification window expires on this tick too */
             ocg_calls_call_tick(hwnd);         /* a start waiting on a member list */
             if (oca_focus_expired(ocg_ui_focus(), ocg_ui_wall_ms())) ocg_ui_command(hwnd, OCG_CMD_FOCUS_END);   /* focus's time up */
+            {   /* Away when idle, and back on the next input (oca_idle_presence). */
+                const oca_model *im = ocg_ui_model();
+                if (im && im->authed) {
+                    int act = oca_idle_presence(ocg_plat_idle_ms(), ocg_prefs_away_idle_min(),
+                                                ocg_ui_away_manual(), ocg_ui_away_auto());
+                    if (act == OCA_IDLE_AWAY) { oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_AWAY); ocg_ui_away_auto_set(1); }
+                    else if (act == OCA_IDLE_ONLINE) { oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_ONLINE); ocg_ui_away_auto_set(0); }
+                }
+            }
             ocg_composer_bc_tick();               /* and a broadcast send (REQ-221) */
             ocg_about_whatsnew_tick();         /* What's new: the release notes, once they are in */
             ocg_calls_pdm_tick(hwnd);          /* private DMs: invitations, arrivals, endings */
@@ -2756,6 +2765,7 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_prefs_load_sidebar(m);       /* its own setting, kept without the rest */
                 ocg_prefs_load_read(m);          /* their own settings, kept without the rest */
                 ocg_prefs_load_status_call(m);   /* its own setting, kept without the rest */
+                ocg_prefs_load_away_idle(m);     /* its own setting, kept without the rest */
                 g_prefs_pending = 0;
                 ocg_prefs_read_set(1);
                 if (ocg_prefs_save_held()) { ocg_prefs_save_held_set(0); ocg_prefs_save(); }

@@ -2683,6 +2683,7 @@ Each behaviour is marked with where it applies:
 - While disconnected, everyone shows offline; once signed in, you show online. *(All clients)* — `presence/presence_app`
 - Setting online or away shows at once; offline means not connected. *(All clients)* — `presence/presence`
 - Set yourself online or away. *(Desktop)* — `presence/presence_app`
+- The app sets you away after 5, 10 or 30 minutes without input (10 by default, or off), and back on your next input; never over an away you set. *(Desktop)* — `presence/presence_app`
 - Idle time comes from GNOME on Linux and from the last input on Windows. *(Desktop)* — not asserted: What the desktop answers: the harness stands in for GNOME's idle monitor with an answer of its own (idle_ms), which notifications/desktop_app sets; Windows is not in the nightly.
 - Presence differs by shape as well as colour: online filled, away half, do not disturb crescent, offline hollow. *(Desktop)* — `presence/presence_app`
 - Set away or online; share read receipts. *(Terminal)* — not tested: the terminal client is not in the nightly yet

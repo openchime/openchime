@@ -1475,6 +1475,13 @@ enum { OCA_AUTO_STATUS_NONE = 0, OCA_AUTO_STATUS_SET, OCA_AUTO_STATUS_CLEAR };
 #define OCA_AUTO_STATUS_EMOJI "\xF0\x9F\x93\x9E"
 #define OCA_AUTO_STATUS_TEXT  "In a call"
 int oca_auto_status_call(int joined, const char *own_emoji, const char *own_text, int setting_on, int auto_set);
+
+/* Away when idle: what this connection's presence should become, given how
+ * long the machine has had no input, the person's setting in minutes (0: off),
+ * whether they set away by hand, and whether the away showing is this one's.
+ * OCA_IDLE_AWAY: set away; OCA_IDLE_ONLINE: back online; OCA_IDLE_NONE: as is. */
+enum { OCA_IDLE_NONE = 0, OCA_IDLE_AWAY, OCA_IDLE_ONLINE };
+int oca_idle_presence(uint64_t idle_ms, unsigned setting_min, int manual_away, int auto_away);
 /* Minutes from a local time (`now_hour`:`now_min`) to `hh`:`mm`: later today, or
  * tomorrow when that has passed or `force_tomorrow` is set. "Until tomorrow"
  * in the pause and mute menus is (9, 0, force_tomorrow 1): 09:00 the next day.

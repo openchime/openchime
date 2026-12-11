@@ -491,6 +491,18 @@ static void call_state_ev(oca_model *m, uint64_t id, uint64_t at, uint64_t in, u
  * them off the asked list), is not; a history row marked missed counts when it
  * is newer than what was last seen; seeing them clears the count, and nothing
  * older than that is counted again. */
+/* Away when idle: over the time, away; input, back; off, never; a manual away
+ * left alone. */
+static void test_idle_presence(void) {
+    CHECK(oca_idle_presence(4 * 60000u, 5, 0, 0) == OCA_IDLE_NONE);       /* under: as is */
+    CHECK(oca_idle_presence(5 * 60000u, 5, 0, 0) == OCA_IDLE_AWAY);       /* over: away */
+    CHECK(oca_idle_presence(6 * 60000u, 5, 0, 1) == OCA_IDLE_NONE);       /* already */
+    CHECK(oca_idle_presence(1000, 5, 0, 1) == OCA_IDLE_ONLINE);           /* input: back */
+    CHECK(oca_idle_presence(3600000u, 0, 0, 0) == OCA_IDLE_NONE);         /* off */
+    CHECK(oca_idle_presence(3600000u, 5, 1, 0) == OCA_IDLE_NONE);         /* hers: left */
+    CHECK(oca_idle_presence(1000, 5, 1, 0) == OCA_IDLE_NONE);
+}
+
 /* Focus: started over a status, ended to put it back; a status changed during
  * it left alone; run out on time; until turned off, never. */
 static void test_focus(void) {
@@ -9623,6 +9635,7 @@ int run_client_core_tests(void) {
     test_group_dm_title();
     test_call_engine_heard();
     test_missed_calls_model();
+    test_idle_presence();
     test_focus();
     test_auto_status_call();
     test_read_upto();

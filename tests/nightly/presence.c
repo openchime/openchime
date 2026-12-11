@@ -277,6 +277,7 @@ static void test_status(void) {
  * - Set yourself online or away. (Desktop)
  * - Presence differs by shape as well as colour: online filled, away half, do not disturb crescent, offline hollow. (Desktop)
  * - While disconnected, everyone shows offline; once signed in, you show online. (All clients)
+ * - The app sets you away after 5, 10 or 30 minutes without input (10 by default, or off), and back on your next input; never over an away you set. (Desktop)
  */
 static void test_presence_app(void) {
     room r;
@@ -306,6 +307,26 @@ static void test_presence_app(void) {
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.10") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE); k++) { ui_sync(c); }
         CHECK(st == OCW_PRESENCE_ONLINE);
+        /* Idle: 5 minutes chosen; six without input, away; input, back. */
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
+              ui_click_id(c, "prefs.awayidle.1") == 0 && ui_sync(c) == 0);
+        CHECK(ui_check(c, "presence", "away_idle_pref", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        CHECK(ui_platform_set(c, "idle_ms", "360000") == 0);
+        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(st == OCW_PRESENCE_AWAY);
+        CHECK(ui_platform_set(c, "idle_ms", "0") == 0);
+        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_ONLINE); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(st == OCW_PRESENCE_ONLINE);
+        /* Away by her own hand stays, however long idle. */
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.11") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && !(presence_seen(&r.dave, r.carol.id, &st, NULL) >= 1 && st == OCW_PRESENCE_AWAY); k++) { ui_sync(c); }
+        CHECK(ui_platform_set(c, "idle_ms", "360000") == 0);
+        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_platform_set(c, "idle_ms", "0") == 0);
+        for (int k = 0; k < 5; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(presence_seen(&r.dave, r.carol.id, &st, NULL) == 0);       /* nothing new: still away */
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.10") == 0 && ui_sync(c) == 0);
         /* The server gone: everyone offline in her list. */
         ui_daemon_end(r.f.d);
         for (int k = 0; k < 40 && !ui_shows(c, "Connection lost"); k++) { ui_sync(c); ui_clock_advance(c, 1); }

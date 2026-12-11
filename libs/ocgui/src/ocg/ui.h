@@ -581,6 +581,13 @@ void ocg_ui_command(ocg_window *w, int cmd);
 oca_focus *ocg_ui_focus(void);
 #define OCG_CMD_FOCUS      2653
 #define OCG_CMD_FOCUS_END  2654
+
+/* Away when idle: whether the away showing was set by hand (never undone by
+ * input) or by the app (undone by input). */
+int  ocg_ui_away_manual(void);
+void ocg_ui_away_manual_set(int on);
+int  ocg_ui_away_auto(void);
+void ocg_ui_away_auto_set(int on);
 void ocg_ui_command_kind(ocg_window *w, int kind, int cmd);
 void ocg_ui_pump_once(void);
 /* A confirm dialog answered yes: its action, which main.c runs. */

@@ -26,6 +26,7 @@
 #define READ_MODE_SETTING_KEY "read_mode"
 #define CONFIRM_ALL_SETTING_KEY "confirm_mark_all"
 #define STATUS_CALL_SETTING_KEY "status_in_call"
+#define AWAY_IDLE_SETTING_KEY "away_idle_min"
 
 #define local_utc_offset_min() ocs_utc_offset_min()
 
@@ -52,6 +53,11 @@ static int g_pref_confirm_all;    /* 1: Mark all read asks first */
 enum { PREF_ROW_STATUS_CALL = 160 };
 
 static int g_pref_status_call = 1;   /* on unless turned off */
+
+/* Notifications' "Set me away when I'm idle for". */
+enum { PREF_ROW_AWAY_IDLE = 170 };
+static const unsigned AWAY_MINS[4] = { 0, 5, 10, 30 };
+static int g_pref_away_idle = 2;     /* an index into AWAY_MINS: 10 minutes */
 
 enum { PREF_ROW_DELIVER = 90, PREF_ROW_SNDMUTE = 91,
        PREF_ROW_CLOSE = 92, PREF_ROW_MINTRAY = 93, PREF_ROW_STARTUP = 94 };
@@ -96,6 +102,7 @@ typedef struct {
     int  smart_punct, short_links;
     int  read_mode, confirm_all;
     int  status_call;
+    int  away_idle;
     int  flash;
     int  toastpos;
     oca_spoken_opts spoken;
@@ -271,6 +278,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_SMART_PUNCT, "smartpunct" }, { PREF_ROW_SHORT_LINKS, "shortlinks" },
     { PREF_ROW_READ_MODE, "readmode" },  { PREF_ROW_CONFIRM_ALL, "confirmall" },
     { PREF_ROW_STATUS_CALL, "statuscall" },
+    { PREF_ROW_AWAY_IDLE, "awayidle" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_FLASH, "flash" },         { PREF_ROW_NOTIFY + 100, "levels" },
     { PREF_ROW_CLOSE, "close" },         { PREF_ROW_MINTRAY, "mintray" },
@@ -309,6 +317,7 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_READ_MODE: g_pref_read_mode = v ? 1 : 0; break;
     case PREF_ROW_CONFIRM_ALL: g_pref_confirm_all = v ? 1 : 0; break;
     case PREF_ROW_STATUS_CALL: g_pref_status_call = v ? 1 : 0; break;
+    case PREF_ROW_AWAY_IDLE: if (v >= 0 && v < 4) g_pref_away_idle = v; break;
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
     case PREF_ROW_TOASTPOS: g_pref_toastpos = v; break;
     case PREF_ROW_SAY_SENDER: case PREF_ROW_SAY_TIME: case PREF_ROW_SAY_REACTIONS:
@@ -665,6 +674,11 @@ void ocg_prefs_save(void) {
     oca_client_set_setting(ocg_ui_client(), READ_MODE_SETTING_KEY, g_pref_read_mode ? "seen" : "all");
     oca_client_set_setting(ocg_ui_client(), CONFIRM_ALL_SETTING_KEY, g_pref_confirm_all ? "on" : "off");
     oca_client_set_setting(ocg_ui_client(), STATUS_CALL_SETTING_KEY, g_pref_status_call ? "on" : "off");
+    {
+        char v[8];
+        snprintf(v, sizeof v, "%u", AWAY_MINS[g_pref_away_idle]);
+        oca_client_set_setting(ocg_ui_client(), AWAY_IDLE_SETTING_KEY, v);
+    }
 }
 
 void ocg_prefs_audio_pref(int capture, uint32_t *hash, const char **name) {
@@ -721,11 +735,21 @@ void ocg_prefs_load_status_call(const oca_model *m) {
 }
 int  ocg_prefs_status_in_call(void) { return g_pref_status_call; }
 
+/* "Set me away when I'm idle for": its own setting, 10 minutes unless it says
+ * otherwise, read whether or not the rest are stored. */
+void ocg_prefs_load_away_idle(const oca_model *m) {
+    const char *v = m ? oca_model_setting(m, AWAY_IDLE_SETTING_KEY) : NULL;
+    g_pref_away_idle = 2;
+    for (int i = 0; v && v[0] && i < 4; i++) if ((unsigned)atoi(v) == AWAY_MINS[i]) g_pref_away_idle = i;
+}
+unsigned ocg_prefs_away_idle_min(void) { return AWAY_MINS[g_pref_away_idle]; }
+
 void ocg_prefs_load(const oca_model *m) {
     ocg_prefs_load_audio_prefs(m);
     ocg_prefs_load_sidebar(m);
     ocg_prefs_load_read(m);
     ocg_prefs_load_status_call(m);
+    ocg_prefs_load_away_idle(m);
     const char *ev = m ? oca_model_setting(m, EMOTICONS_SETTING_KEY) : NULL;
     ocg_composer_pref_emoticons_set(oca_emoticon_setting_on(ev));
     const char *sv = m ? oca_model_setting(m, SPELL_SETTING_KEY) : NULL;
@@ -850,6 +874,7 @@ void ocg_prefs_snapshot(void) {
     g_prefs_snap.read_mode = g_pref_read_mode;
     g_prefs_snap.confirm_all = g_pref_confirm_all;
     g_prefs_snap.status_call = g_pref_status_call;
+    g_prefs_snap.away_idle = g_pref_away_idle;
     g_prefs_snap.spoken   = g_pref_spoken;
     g_prefs_snap.announce_new = g_pref_announce_new;
     g_prefs_snap.alt_remind = ocg_ui_pref_alt_remind();
@@ -884,6 +909,7 @@ void ocg_prefs_restore(void) {
     g_pref_read_mode = g_prefs_snap.read_mode;
     g_pref_confirm_all = g_prefs_snap.confirm_all;
     g_pref_status_call = g_prefs_snap.status_call;
+    g_pref_away_idle = g_prefs_snap.away_idle;
     g_pref_spoken = g_prefs_snap.spoken;
     g_pref_announce_new = g_prefs_snap.announce_new;
     ocg_ui_pref_alt_remind_set(g_prefs_snap.alt_remind);
@@ -1965,6 +1991,11 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         y = pref_row(rt, body, y, PREF_ROW_STATUS_CALL, "Show 'In a call' as my status",
                      "While you are in a call, unless you have set a status of your own; cleared when you leave.",
                      STCALL, 2, g_pref_status_call);
+
+        static const char *AWAYV[4] = { "Off", "5 min", "10 min", "30 min" };
+        y = pref_row(rt, body, y, PREF_ROW_AWAY_IDLE, "Away when idle",
+                     "Sets you away after that long without keyboard or mouse input, and back on your next. Never over an away you set.",
+                     AWAYV, 4, g_pref_away_idle);
         static const char *MUTEV[2] = { "On", "Muted" };
         y = pref_row(rt, body, y, PREF_ROW_SNDMUTE, "Notification sound",
                      "Muting keeps your per-event choices; it just stops playing them.",

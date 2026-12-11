@@ -936,6 +936,12 @@ void  ocg_ui_sidebar_save(void) {
 
 static oca_focus g_focus;
 oca_focus *ocg_ui_focus(void) { return &g_focus; }
+
+static int g_away_manual, g_away_auto;
+int  ocg_ui_away_manual(void) { return g_away_manual; }
+void ocg_ui_away_manual_set(int on) { g_away_manual = on ? 1 : 0; }
+int  ocg_ui_away_auto(void) { return g_away_auto; }
+void ocg_ui_away_auto_set(int on) { g_away_auto = on ? 1 : 0; }
 int ocg_ui_form_open(void) { return g_form_open; }
 void ocg_ui_form_open_set(int v) { g_form_open = v; }
 int *ocg_ui_form_open_ref(void) { return &g_form_open; }

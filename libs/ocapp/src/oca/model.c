@@ -2031,6 +2031,14 @@ int oca_auto_status_call(int joined, const char *own_emoji, const char *own_text
     return OCA_AUTO_STATUS_NONE;
 }
 
+int oca_idle_presence(uint64_t idle_ms, unsigned setting_min, int manual_away, int auto_away) {
+    if (manual_away) return OCA_IDLE_NONE;                 /* theirs: never overridden */
+    int over = setting_min && idle_ms >= (uint64_t)setting_min * 60000u;
+    if (over && !auto_away) return OCA_IDLE_AWAY;
+    if (!over && auto_away) return OCA_IDLE_ONLINE;         /* input, or turned off */
+    return OCA_IDLE_NONE;
+}
+
 void oca_model_mark_read(oca_model *m, uint64_t channel_id) {
     oca_channel *c = oca_model_channel(m, channel_id);
     if (!c) return;

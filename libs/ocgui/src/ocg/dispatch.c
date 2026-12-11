@@ -768,8 +768,10 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         ocg_dms_open_dm_go(id);
         break; }
     case 7:  ocg_ui_view_set(OCG_VIEW_HOME); ocg_composer_upload_file(hwnd); break;
-    case 10: oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_ONLINE); break;
-    case 11: oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_AWAY); break;
+    /* By hand: an away of the person's own, never undone by input; active
+     * ends either kind. */
+    case 10: ocg_ui_away_manual_set(0); ocg_ui_away_auto_set(0); oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_ONLINE); break;
+    case 11: ocg_ui_away_manual_set(1); ocg_ui_away_auto_set(0); oca_client_set_presence(ocg_ui_client(), OCW_PRESENCE_AWAY); break;
     case 51:     /* the status dialog — bespoke modal, see ocg_status_open */
         ocg_status_open(hwnd);
         break;
