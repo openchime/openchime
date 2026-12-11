@@ -1232,6 +1232,7 @@ Each behaviour is marked with where it applies:
 - An edited message is marked edited; the sidebar preview changes only for the newest message. *(All clients)* — `messages/edit_delete_app`
 - Only your own messages can be edited, within the window, not polls or to-do lists or ended encrypted DMs. *(All clients)* — `messages/editing`
 - Up in an empty composer edits your newest message. *(Desktop)* — `messages/edit_delete_app`
+- Ctrl+Z in an empty composer deletes your newest message, with Undo. *(Desktop)* — `messages/edit_delete_app`
 - Escape cancels an edit; Enter saves it. *(Desktop)* — `messages/edit_delete_app`
 - An edited message's "(edited)" opens its earlier versions, newest first, each with when it was replaced. *(Desktop)* — `messages/edit_history_app`
 - Each earlier version shows the words the next edit took out and put in. *(Desktop)* — `messages/edit_history_app`

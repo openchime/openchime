@@ -85,6 +85,7 @@ static const shortcuts_entry g_shortcuts[] = {
     { 0,                  0,          ACC_NONE,  "Tab",                "Insert the highlighted completion" },
     { 0,                  0,          ACC_NONE,  "Up / Down",          "Move through completions" },
     { 0,                  0,          ACC_NONE,  "Up (in an empty message box)", "Edit your last message" },
+    { 0,                  0,          ACC_NONE,  "Ctrl+Z (in an empty message box)", "Delete your last message" },
     { AM_ALT,             OCG_KEY_UP,      ACC_NAV_PREV,        "Alt+Up / Alt+Down",   "Previous / next conversation" },
     { AM_ALT,             OCG_KEY_DOWN,    ACC_NAV_NEXT,        NULL, NULL },
     { AM_ALT | AM_SHIFT,  OCG_KEY_UP,      ACC_NAV_PREV_UNREAD, "Alt+Shift+Up / Down", "Previous / next UNREAD conversation" },

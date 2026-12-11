@@ -2563,7 +2563,17 @@ int ocg_composer_ed_key(ocg_window *hwnd, int vk) {
                           if (ed_has_sel()) { ocg_composer_ed_begin_edit(); ed_delete_range(ed_sel_lo(), ed_sel_hi()); }
                           changed = 1; break; } return 0;
     case 'V': if (ctrl) { ed_clip_paste(hwnd); changed = 1; break; } return 0;
-    case 'Z': if (ctrl) { if (shift) ed_redo(); else ed_undo(); changed = 1; break; } return 0;
+    case 'Z': if (ctrl) {
+                  /* An empty box with nothing to undo: take back your newest
+                   * message, as its Delete does, with Undo. Anything here --
+                   * text, its history, a composition, files, an edit -- and
+                   * Ctrl+Z undoes typing as ever. */
+                  if (!shift && ocg_composer_ed_len() == 0 && g_ed_n_undo == 0 && !g_ed_comp_len && !g_edit_msg &&
+                      !ocg_composer_ftray_waiting() && ocg_ui_view() != OCG_VIEW_NEWMSG) {
+                      ocg_ui_command(hwnd, OCG_CMD_UNSEND_LAST);
+                      return 1;
+                  }
+                  if (shift) ed_redo(); else ed_undo(); changed = 1; break; } return 0;
     case 'Y': if (ctrl) { ed_redo(); changed = 1; break; } return 0;
     default:
         /* Everything else — including the app's chords, which on_event has

@@ -553,6 +553,9 @@ void ocg_ui_ensure_selection(const oca_model *m);
  * calls component, which voice input does not include. */
 #define OCG_CMD_DEVICE_CHECK_MIC 2656
 void ocg_ui_command(ocg_window *w, int cmd);
+/* Delete your newest message in the conversation, as its Delete does: Ctrl+Z
+ * in an empty message box. */
+#define OCG_CMD_UNSEND_LAST 2650
 void ocg_ui_command_kind(ocg_window *w, int kind, int cmd);
 void ocg_ui_pump_once(void);
 /* A confirm dialog answered yes: its action, which main.c runs. */

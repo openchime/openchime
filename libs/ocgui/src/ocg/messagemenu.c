@@ -409,11 +409,7 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
     } else if (cmd == 108) {
         ocg_composer_poll_compose_open(hwnd, chan, mid);
     } else if (cmd == 22) {
-        oca_client_delete(ocg_ui_client(), chan, mid);
-        /* Taken back with Undo: the daemon holds a deleted message a short
-         * while for whoever deleted it (REQ-052). */
-        g_undo_delete.cid = chan; g_undo_delete.mid = mid;
-        ocg_feedback_undo("Message deleted.", OCG_FBA_UNDO_DELETE);
+        ocg_messagemenu_delete(chan, mid);
     } else if (cmd == 100) {
         /* A reply also posted to the main scroll opens its own thread (REQ-062). */
         ocg_history_scroll_set(0); oca_client_open_thread(ocg_ui_client(), ocg_ui_sel(), msg->parent_id ? msg->parent_id : mid);
@@ -586,6 +582,15 @@ void ocg_messagemenu_unresolved_notice(ocg_window *hwnd, const oca_model *m, int
 
 /* This component's state, as the other components reach it. */
 ocg_undo_delete *ocg_messagemenu_undo_delete(void) { return &g_undo_delete; }
+
+void ocg_messagemenu_delete(uint64_t chan, uint64_t mid) {
+    if (!ocg_ui_client() || !mid) return;
+    oca_client_delete(ocg_ui_client(), chan, mid);
+    /* Taken back with Undo: the daemon holds a deleted message a short
+     * while for whoever deleted it (REQ-052). */
+    g_undo_delete.cid = chan; g_undo_delete.mid = mid;
+    ocg_feedback_undo("Message deleted.", OCG_FBA_UNDO_DELETE);
+}
 const uint64_t *ocg_messagemenu_mention_add(void) { return g_mention_add; }
 int      ocg_messagemenu_n_mention_add(void) { return g_n_mention_add; }
 uint64_t ocg_messagemenu_mention_cid(void)   { return g_mention_cid; }

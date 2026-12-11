@@ -893,6 +893,7 @@ static void test_message_menu_app(void) {
  * - A deleted message shows "(message deleted)", faint. (Desktop)
  * - Deleting says "Message deleted." with Undo. (Desktop)
  * - Undo restores a deleted message. (Desktop)
+ * - Ctrl+Z in an empty composer deletes your newest message, with Undo. (Desktop)
  */
 static void test_edit_delete_app(void) {
     room r;
@@ -934,6 +935,37 @@ static void test_edit_delete_app(void) {
         free(t);
         CHECK(toast[0] && ui_click_id(c, toast) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, synced_soon(c, 20) && shows_soon(c, "an older one", 20) && said(r.f.d, 1, "an older one") == 1);
+        /* Ctrl+Z in an empty box: in a conversation with nothing of hers,
+         * nothing; on what she just sent, deleted, with Undo. */
+        ocw_channel_info side;
+        CHECK(ch_create(&r.bob, "side", 1, &side) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, side.channel_id, NULL) == 0);
+        CHECK(chan_post(&r.bob, side.channel_id, "bob's alone") == 0);
+        long long gone0 = ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL");
+        CHECK(open_conv(c, side.channel_id) == 0 && ui_click_id(c, "composer") == 0 && ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL") == gone0);
+        CHECK(ui_text(c, "sent to the wrong place") == 0 && ui_key(c, "Return", 0, 0) == 0 && synced_soon(c, 20));
+        CHECK(said(r.f.d, side.channel_id, "sent to the wrong place") == 1);
+        CHECK(ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Message deleted.", 20));
+        for (int k = 0; k < 40 && !ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL AND channel_id IN (SELECT id FROM channels WHERE name='side')"); k++) ui_sync(c);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL AND channel_id IN (SELECT id FROM channels WHERE name='side')") == 1);
+        t = ui_tree(c); toast[0] = '\0';
+        k = t ? strstr(t, "\"id\":\"toast.") : NULL;
+        while (k && !strstr(k, ".action\"")) k = strstr(k + 6, "\"id\":\"toast.");
+        if (k) { const char *e = strchr(k + 6, '"'); snprintf(toast, sizeof toast, "%.*s", (int)(e - k - 6), k + 6); }
+        free(t);
+        CHECK(toast[0] && ui_click_id(c, toast) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, synced_soon(c, 20) && shows_soon(c, "sent to the wrong place", 20));
+        /* With typing to undo, Ctrl+Z undoes it, and the message stays. */
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "half a thought") == 0 && ui_key(c, "a", 1, 0) == 0 &&
+              ui_key(c, "Backspace", 0, 0) == 0 && ui_key(c, "z", 1, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_composer_has(c, "half a thought"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE deleted_at_ms IS NOT NULL AND channel_id IN (SELECT id FROM channels WHERE name='side')") == 0);
+        /* And the shortcuts sheet says so. */
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_key(c, "/", 1, 0) == 0 && ui_sync(c) == 0);
+        for (int j = 0; j < 30 && !ui_shows(c, "Delete your last message"); j++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
+        CHECK_SCREEN(c, ui_shows(c, "Ctrl+Z (in an empty message box)") && ui_shows(c, "Delete your last message"));
+        CHECK(ui_click_id(c, "modal.button.close") == 0 && ui_sync(c) == 0);
     }
     if (c) CHECK(ui_check(c, "messages", "edit_delete_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

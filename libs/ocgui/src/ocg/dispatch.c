@@ -556,6 +556,11 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         break; }
     case OCG_CERT_CMD_COPY: ocg_workspaces_cert_q_copy(hwnd); break;
     case OCG_CERT_CMD_VIEW: ocg_workspaces_cert_q_view(hwnd); break;
+    case OCG_CMD_UNSEND_LAST: {                        /* Ctrl+Z in an empty message box */
+        const oca_model *um = ocg_ui_model();
+        const oca_msg *em = ocg_ui_newest_editable(um);
+        if (em) ocg_messagemenu_delete(um->thread_open ? um->thread_channel : ocg_ui_sel(), em->message_id);
+        break; }
     case 2600:                                         /* DRAFT_CMD_OPEN */
         if (!g_dmenu_cid) ocg_composer_open_new_message(hwnd);
         else { ocg_ui_select_channel(g_dmenu_cid); ocg_ui_view_set(OCG_VIEW_HOME); }
