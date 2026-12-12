@@ -779,7 +779,7 @@ Each behaviour is marked with where it applies:
 - People in a channel only through a group cannot leave or be removed directly. *(All clients)* — `channels/members`
 - A new member appears in everyone's member list. *(All clients)* — `channels/members_app`
 - The member list shows everyone except web visitors. *(All clients)* — not asserted: nothing in this build makes a web visitor: the kind is in the schema alone (users.kind 'visitor'), and no path creates one
-- A phone number is shown on the profile, not in the member list. *(All clients)* — not asserted: the desktop's profile card shows no phone, its owner's included: the number is kept, shown only in Edit profile, whose hint says the workspace can see it while the daemon gives it to its owner alone (to the owner)
+- A phone number is shown on the profile, to everyone in the workspace, not in the member list. *(All clients)* — `people/profiles`, `people/directory_app`
 - Anyone signed in can list the workspace's people. *(All clients)* — `channels/members`
 - Anyone who can read a channel can see its members in join order; removed members show only in DMs. *(All clients)* — `channels/members`
 - Member lists show up to 500, with role and join date; agents can be added and removed too. *(All clients)* — `channels/member_cap`
@@ -2840,7 +2840,7 @@ Each behaviour is marked with where it applies:
 - A local account can set its email, which is never a verified identity; provider accounts use the provider's address; changes are audited. *(All clients)* — `people/profiles`
 - An empty voice keeps the current one; profile changes sync to all your devices. *(All clients)* — `people/profiles`
 - A picture must be your own image upload; 0 clears it. *(All clients)* — `people/profiles`
-- Anyone can read anyone's profile; the phone number shows only to its owner. *(All clients)* — `people/profiles`
+- Anyone in the workspace can read anyone's profile, the phone number with it. *(All clients)* — `people/profiles`
 - A display name cannot be a group's handle; the new name reaches everyone. *(All clients)* — `people/groups`
 - Display names are up to 48 bytes, and changes reach everyone. *(All clients)* — `people/profiles`
 - A local account can set or clear its email, recorded unverified. *(All clients)* — `people/profiles`
@@ -2865,7 +2865,7 @@ Each behaviour is marked with where it applies:
 - A card shows the picture, name and "Active · role"; agents show only the tag. *(Desktop)* — `people/directory_app`
 - Others' cards have Message, Mute and Block. *(Desktop)* — `people/directory_app`
 - Your card has Edit profile, Change password, Active sessions, Two-step sign-in and Deactivate account. *(Desktop)* — `people/directory_app`
-- Cards show out of office, status, title, timezone, workspace fields with real link addresses, and groups; or "No title, timezone or status set." *(Desktop)* — `people/directory_app`
+- Cards show out of office, status, title, phone number, timezone, workspace fields with real link addresses, and groups; or "No title, timezone or status set." *(Desktop)* — `people/directory_app`
 - Profiles show name, ID, role, presence, title, pronouns, out of office and workspace fields. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### People directory

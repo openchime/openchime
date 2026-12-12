@@ -637,7 +637,7 @@ void oca_client_set_profile(oca_client *c, const char *full_name, const char *ti
                            const char *timezone, const char *voice_id,
                            const char *pronunciation);
 /* A member's whole profile, `user_id` 0 for mine; it arrives as PROFILE_INFO
- * (the model's users[], and for mine the phone too). */
+ * (the model's users[], the phone with it). */
 void oca_client_get_profile(oca_client *c, uint64_t user_id);
 /* An owner or admin adds (`field_id` 0), renames or moves (`position` not 0),
  * or deletes (`op` OCW_PROFILE_FIELD_DELETE) one of the workspace's own profile

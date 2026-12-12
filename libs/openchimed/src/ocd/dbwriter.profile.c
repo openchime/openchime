@@ -431,12 +431,11 @@ ocd_dbres *ocd_dbw_process_get_profile(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
-    /* Any tenant member may read any member's profile — the roster is already
-     * visible to everyone (REQ-030), so this adds no exposure. The phone is the
-     * one field that is not on the roster: it goes to its owner only. */
-    uint64_t whose = j->message_id ? j->message_id : j->user_id;
-    build_profile(db, whose, r);
-    if (whose != j->user_id) { free(r->pf_phone); r->pf_phone = NULL; }
+    /* Any tenant member may read any member's profile, the phone number in it:
+     * the roster is visible to everyone already (REQ-030), and Edit profile
+     * says who sees the number. It is not on the roster, so it goes only to
+     * someone who opens the card. */
+    build_profile(db, j->message_id ? j->message_id : j->user_id, r);
     return r;
 }
 

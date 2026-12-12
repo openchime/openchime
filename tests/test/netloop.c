@@ -3167,7 +3167,7 @@ static int sid_sessions_seen(sqlite3 *db) {
 }
 
 /* GET_PROFILE over the wire: my own, asked as 0, comes back whole, the phone
- * with it; someone else asking for mine gets it without the phone. Answered to
+ * with it; someone else asking for mine gets the same. Answered to
  * the asking connection only. */
 static void test_get_profile(void) {
     client a, s;
@@ -3198,7 +3198,7 @@ static void test_get_profile(void) {
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_get_profile(&w, OCW_PROTOCOL_VERSION, &gp) == OCW_OK && send_frame(&s, buf, w.len) == 0);
     CHECK(read_type(&s, OCW_MSG_PROFILE_INFO, &h, &p) == 0 && ocw_decode_profile_info(&p, &pi) == OCW_OK);
-    CHECK(pi.user_id == ua && pi.phone.len == 0);
+    CHECK(pi.user_id == ua && pi.phone.len == 11 && memcmp(pi.phone.ptr, "+1 555 0100", 11) == 0);
     CHECK(pi.full_name.len == 13 && memcmp(pi.full_name.ptr, "Alice Liddell", 13) == 0);
     client_close(&s);
     client_close(&a);

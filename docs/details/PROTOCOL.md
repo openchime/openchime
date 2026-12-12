@@ -3039,7 +3039,7 @@ at most 100 bytes (`OCW_MAX_PRONUNCIATION`); longer is refused with
 
     attachment_id (u64)
 
-**`GET_PROFILE` (C → S), `0x0116`** — A member's whole profile, `user_id` 0 for mine; answered with `PROFILE_INFO` to this connection alone. Any member may ask for any member's (the roster is everyone's, REQ-030), but `phone`, the one field the roster does not carry, is filled only in one's own. `SET_PROFILE` replaces every field, so a client that changes one — the terminal client setting its voice — fetches first and sends the rest back as they were.
+**`GET_PROFILE` (C → S), `0x0116`** — A member's whole profile, `user_id` 0 for mine; answered with `PROFILE_INFO` to this connection alone. Any member may ask for any member's (the roster is everyone's, REQ-030), `phone` with it, the one field the roster does not carry. `SET_PROFILE` replaces every field, so a client that changes one — the terminal client setting its voice — fetches first and sends the rest back as they were.
 
     user_id (u64)
 
@@ -4963,7 +4963,7 @@ message type takes a value this table does not hold.
 | `0x0113` | `POLL_VOTERS` | S → C | the answer; refused for an anonymous poll |
 | `0x0114` | `EDIT_POLL` | C → S | the author changes a poll: options and settings until the first vote, the deadline always |
 | `0x0115` | `DEACTIVATE_SELF` | C → S | deactivate my own account, as a removal does (REQ-033) |
-| `0x0116` | `GET_PROFILE` | C → S | a member's whole profile, 0 for mine; answered with `PROFILE_INFO`, the phone in one's own only |
+| `0x0116` | `GET_PROFILE` | C → S | a member's whole profile, 0 for mine; answered with `PROFILE_INFO` |
 | `0x0117` | `SET_COLLAPSED` | C → S | fold a message away for me, or open it again |
 | `0x0118` | `COLLAPSED_UPDATED` | S → C | to each of my connections: a message folded or opened; replayed in backfill |
 | `0x0119` | `WORKSPACE_SETTINGS` | S → C | read-only: the workspace's settings clients act on, after `WORKSPACE_INFO` |

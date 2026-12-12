@@ -2555,7 +2555,7 @@ messages (author name, ARCH-74).*
   the one connection that asked for a card (or edited its own), so the roster is
   the one place every client learns everyone's. A **phone number does not ride the roster** — it is
   contact detail rather than a name decoration, and reaches a client through
-  `PROFILE_INFO` when a card is opened.
+  `PROFILE_INFO` when a card is opened, anyone's in the workspace.
 - **REQ-241.** A user has been able to set a transient **custom status** — a
   short text plus an emoji, with an optional expiry — shown alongside their name
   and presence (Section 4), beside names in the member pane and profile

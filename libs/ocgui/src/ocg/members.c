@@ -685,9 +685,9 @@ int ocg_members_profile_open(uint64_t uid) {
     }
     ocg_ui_profile_uid_set(uid);
     ocg_ui_rp_push(OCG_RP_PROFILE);
-    /* The workspace's own fields ride only the whole profile, so the card asks
-     * for it; the fields appear when it lands. */
-    if (ocg_ui_client() && m && m->n_pfields) oca_client_get_profile(ocg_ui_client(), uid);
+    /* The phone number and the workspace's own fields ride only the whole
+     * profile, so the card asks for it; they appear when it lands. */
+    if (ocg_ui_client()) oca_client_get_profile(ocg_ui_client(), uid);
     return 1;
 }
 
@@ -1233,6 +1233,13 @@ static void draw_profile_card(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                 ocg_draw_control("profile.say_name", an, g_prof_say_btn);
             }
             y += 26; any = 1;
+        }
+        if (pm && pm->phone[0]) {
+            char ph[64];
+            snprintf(ph, sizeof ph, "Phone  %s", pm->phone);
+            ocg_rectf pr = ocg_draw_rf(reg.left + 16, y + 4, reg.right - 16, y + 26);
+            ocg_draw_text(rt, ph, ocg_draw_meta(), pr, OCG_COL_TEXT);
+            y += 24; any = 1;
         }
         if (pm && pm->timezone[0]) {
             ocg_draw_text(rt, pm->timezone, ocg_draw_meta(), ocg_draw_rf(reg.left + 16, y + 4, reg.right - 16, y + 26),

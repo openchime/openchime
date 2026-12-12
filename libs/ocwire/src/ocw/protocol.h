@@ -2907,7 +2907,7 @@ typedef struct { uint64_t user_id; ocw_slice token; } ocw_credential_reset;
  * its password, so the link is how it gets one. */
 typedef struct { uint64_t user_id; } ocw_enable_user;
 /* Ask for a member's whole profile, `user_id` 0 meaning mine; answered with
- * PROFILE_INFO, whose phone is filled for one's own profile only. A client
+ * PROFILE_INFO, the phone number, which no roster carries, among it. A client
  * that changes one field fetches first, since SET_PROFILE replaces them all. */
 typedef struct { uint64_t user_id; } ocw_get_profile;
 /* Sign one of your own sessions out (REQ-182): its row goes and its connection

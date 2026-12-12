@@ -302,7 +302,8 @@ static int set_profile(person *p, const char *full, const char *title, const cha
 /* profiles:
  * - A person can view anyone's full profile, including their own. (All clients)
  * - A person can set their full name, title, pronouns, read-aloud voice, phone and time zone. (All clients)
- * - Anyone can read anyone's profile; the phone number shows only to its owner. (All clients)
+ * - Anyone in the workspace can read anyone's profile, the phone number with it. (All clients)
+ * - A phone number is shown on the profile, to everyone in the workspace, not in the member list. (All clients)
  * - A person's own profile changes sync to all their devices. (All clients)
  * - An empty voice keeps the current one; profile changes sync to all your devices. (All clients)
  * - A person can change their display name; one over the limit is refused, never cut short. (All clients)
@@ -325,11 +326,11 @@ static void test_profiles(void) {
     person c2;
     CHECK(person_in(&c2, r.f.d, "carol") == 0);
     seen(&c2, OCW_MSG_PROFILE_INFO, NULL, 0, NULL);
-    /* Set: her other device told; dave reads all of it but the phone; she reads her phone. */
+    /* Set: her other device told; dave reads all of it, and the number as she gave it. */
     CHECK(set_profile(&r.carol, "Carol Jones", "Engineer", "she/her", "+1 555 0100", "Europe/Paris", "") == 0);
     CHECK(seen(&c2, OCW_MSG_PROFILE_INFO, fr, sizeof fr, &rb) >= 1);
     CHECK(profile_of(&r.dave, r.carol.id, &pi) == 0 && pi.full_name.len == 11 && pi.title.len == 8 && pi.pronouns.len == 7 &&
-          pi.timezone.len == 12 && pi.phone.len == 0);
+          pi.timezone.len == 12 && pi.phone.len == 11 && !memcmp(pi.phone.ptr, "+1 555 0100", 11));
     CHECK(profile_of(&r.carol, r.carol.id, &pi) == 0 && pi.phone.len == 11);
     /* An empty voice keeps the one she had. */
     CHECK(ui_db_int(r.f.d, "SELECT 1") == 1);
@@ -779,7 +780,8 @@ static void test_profile_app(void) {
  * - A card shows the picture, name and "Active · role"; agents show only the tag. (Desktop)
  * - Others' cards have Message, Mute and Block. (Desktop)
  * - Your card has Edit profile, Change password, Active sessions, Two-step sign-in and Deactivate account. (Desktop)
- * - Cards show out of office, status, title, timezone, workspace fields with real link addresses, and groups; or "No title, timezone or status set." (Desktop)
+ * - A phone number is shown on the profile, to everyone in the workspace, not in the member list. (All clients)
+ * - Cards show out of office, status, title, phone number, timezone, workspace fields with real link addresses, and groups; or "No title, timezone or status set." (Desktop)
  * - Avatars are rounded squares with the photo, or an initial in the person's fixed colour. (Desktop)
  * - The workspace's sender shows the workspace mark; removed people a grey tile. (Desktop)
  */
@@ -790,7 +792,7 @@ static void test_directory_app(void) {
     if (!r.f.d) return;
     char why[64];
     /* dave: a title, a status and a zone; bob in a group; erin removed. */
-    CHECK(set_profile(&r.dave, "Dave D", "Designer", "", "", "Europe/London", "") == 0);
+    CHECK(set_profile(&r.dave, "Dave D", "Designer", "", "+44 20 7946 0000", "Europe/London", "") == 0);
     {
         uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
         ocw_set_status ss = { ocw_slice_str("\xF0\x9F\x8E\xA8"), ocw_slice_str("Sketching"), 0 };
@@ -836,7 +838,7 @@ static void test_directory_app(void) {
                             ui_tree_has(c, "menu.18", NULL, 0) && ui_tree_has(c, "menu.19", NULL, 0));
             /* View profile: his card, active and his role, his title, zone and status, his groups. */
             CHECK(ui_click_id(c, "menu.2") == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, ui_shows(c, "Active \xC2\xB7 admin") && ui_shows(c, "Designer") && ui_shows(c, "Europe/London") && ui_shows(c, "Sketching") &&
+            CHECK_SCREEN(c, ui_shows(c, "Active \xC2\xB7 admin") && ui_shows(c, "Designer") && ui_shows(c, "Phone  +44 20 7946 0000") && ui_shows(c, "Europe/London") && ui_shows(c, "Sketching") &&
                             ui_tree_has(c, "profile.message", NULL, 0) && ui_tree_has(c, "profile.mute", NULL, 0) && ui_tree_has(c, "profile.block", NULL, 0));
             CHECK(ui_check(c, "people", "card", &UI_DEFAULT) == 0);
         }

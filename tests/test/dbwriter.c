@@ -7332,7 +7332,7 @@ static void test_status_and_profile(void) {
 
     /* GET_PROFILE: alice's own, asked as 0, carries every field, the phone
      * among them, so a client can send them back unchanged; bob asking for
-     * hers gets the same profile without the phone, which is hers alone. */
+     * hers gets the same profile, her phone number with it. */
     uint64_t bob = reg(w, "st-bob", "pw", OCW_ROLE_MEMBER);
     CHECK(bob);
     j = ocd_job_new(OCD_JOB_GET_PROFILE, 6);
@@ -7349,7 +7349,7 @@ static void test_status_and_profile(void) {
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_PROFILE_INFO && r->user_id == alice && r->conn_id == 7);
     CHECK(r && r->pf_title && strcmp(r->pf_title, "Principal Engineer") == 0);
-    CHECK(r && (!r->pf_phone || !r->pf_phone[0]));
+    CHECK(r && r->pf_phone && strcmp(r->pf_phone, "+1 555 0100") == 0);
     ocd_dbres_free(r);
 
     /* An empty field CLEARS the column rather than leaving the old value: the
