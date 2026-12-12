@@ -260,6 +260,7 @@ typedef struct {
     char     name[OCW_FOLDER_NAME_MAX + 1];
     uint16_t position;
     uint16_t count;        /* the files in it they can read now */
+    uint8_t  kind;         /* OCW_FOLDER_KIND_* */
 } oca_file_folder;
 void oca_todo_view_free(oca_todo_view *t);
 
@@ -726,6 +727,8 @@ typedef struct {
     uint16_t n_groups;
     uint64_t *ids;        /* heap; CHANNEL_VIA_GROUP */
     size_t    n_ids;
+    uint64_t        *starred;   /* heap; FILE_FOLDERS: the files in Starred */
+    uint16_t         n_starred;
     oca_file_folder *folders;   /* heap; FILE_FOLDERS */
     uint32_t         fa_members; /* FILE_ACCESS: the members of the conversation a file was posted in */
     uint16_t  n_folders;

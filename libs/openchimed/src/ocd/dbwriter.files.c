@@ -644,7 +644,20 @@ ocd_dbres *ocd_dbw_process_list_file_channels(sqlite3 *db, const ocd_job *j) {
  * withheld from them by a block. `a` is the attachment. */
 #define FOLDER_READABLE \
     "a.message_id IS NOT NULL AND a.channel_id IN (SELECT channel_id FROM channel_members WHERE user_id=?1) " \
+    "AND" OCD_SQL_ABOVE_FLOOR("?5", "a.message_id") " " \
     "AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?5 AND wm.message_id=a.message_id) "
+
+static int64_t folder_int(sqlite3 *db, const char *sql, uint64_t a, uint64_t b) {
+    sqlite3_stmt *st = NULL;
+    int64_t v = -1;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)a);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)b);
+        if (sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    return v;
+}
 
 static int folder_owned(sqlite3 *db, uint64_t folder_id, uint64_t user_id) {
     sqlite3_stmt *st = NULL;
@@ -695,7 +708,21 @@ ocd_dbres *ocd_dbw_process_list_files(sqlite3 *db, const ocd_job *j) {
     if (j->files_folder_id && !folder_owned(db, j->files_folder_id, j->user_id)) {
         r->type = OCD_RES_LIST_ERR; r->err_code = OCW_ERR_UNKNOWN_FOLDER; return r;
     }
-    const char *sql = j->files_folder_id
+    /* Recent is in the order its files were opened, newest first, and is one page. */
+    int recent = j->files_folder_id && folder_int(db, "SELECT kind FROM file_folders WHERE id=?1 AND ?2=?2;", j->files_folder_id, 0) ==
+                                           (int64_t)OCW_FOLDER_KIND_RECENT;
+    if (recent) {
+        if (paged) return r;
+        page = OCW_RECENT_FILES;
+    }
+    const char *sql = recent
+        ? "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
+          "       a.created_at_ms, a.reclaimed_at_ms, a.filename, a.mime, m.kind, m.duration_ms "
+          "  FROM file_folder_items fi JOIN attachments a ON a.id = fi.attachment_id "
+          "  LEFT JOIN attachment_media m ON m.attachment_id = a.id "
+          " WHERE fi.folder_id=?7 AND " FOLDER_READABLE
+          " ORDER BY fi.added_at_ms DESC, a.id DESC LIMIT ?2;"
+        : j->files_folder_id
         ? (paged
         ? "SELECT a.id, a.channel_id, a.message_id, a.uploader_id, a.size, "
           "       a.created_at_ms, a.reclaimed_at_ms, a.filename, a.mime, m.kind, m.duration_ms "
@@ -950,27 +977,38 @@ ocd_dbres *ocd_dbw_process_set_alt_text(sqlite3 *db, const ocd_job *j) {
 
 static void folders_load(sqlite3 *db, uint64_t user_id, ocd_dbres *r) {
     r->type = OCD_RES_FILE_FOLDERS;
-    r->folders = calloc(OCW_MAX_FILE_FOLDERS, sizeof *r->folders);
+    r->folders = calloc(OCW_MAX_FOLDER_ROWS, sizeof *r->folders);
     if (!r->folders) return;
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
             "SELECT f.id, f.name, f.position, "
             "  (SELECT COUNT(*) FROM file_folder_items fi JOIN attachments a ON a.id = fi.attachment_id "
-            "    WHERE fi.folder_id = f.id AND " FOLDER_READABLE ") "
-            "FROM file_folders f WHERE f.user_id=?1 ORDER BY f.position, f.id LIMIT ?2;", -1, &st, NULL) != SQLITE_OK) {
+            "    WHERE fi.folder_id = f.id AND " FOLDER_READABLE "), f.kind "
+            "FROM file_folders f WHERE f.user_id=?1 ORDER BY f.kind=0, f.kind, f.position, f.id LIMIT ?2;", -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
         return;
     }
     sqlite3_bind_int64(st, 1, (sqlite3_int64)user_id);
-    sqlite3_bind_int  (st, 2, (int)OCW_MAX_FILE_FOLDERS);
+    sqlite3_bind_int  (st, 2, (int)OCW_MAX_FOLDER_ROWS);
     sqlite3_bind_int64(st, 5, (sqlite3_int64)user_id);
-    while (r->n_folders < OCW_MAX_FILE_FOLDERS && sqlite3_step(st) == SQLITE_ROW) {
+    uint64_t starred = 0;
+    while (r->n_folders < OCW_MAX_FOLDER_ROWS && sqlite3_step(st) == SQLITE_ROW) {
         struct ocd_folder_row *f = &r->folders[r->n_folders++];
         const unsigned char *nm = sqlite3_column_text(st, 1);
         f->id = (uint64_t)sqlite3_column_int64(st, 0);
         f->name = strdup(nm ? (const char *)nm : "");
         f->position = (uint16_t)sqlite3_column_int(st, 2);
         f->count = (uint16_t)sqlite3_column_int(st, 3);
+        f->kind = (uint8_t)sqlite3_column_int(st, 4);
+        if (f->kind == OCW_FOLDER_KIND_STARRED) starred = f->id;
+    }
+    sqlite3_finalize(st);
+    if (!starred || !(r->starred = calloc(OCW_MAX_FOLDER_FILES, sizeof *r->starred))) return;
+    if (sqlite3_prepare_v2(db, "SELECT attachment_id FROM file_folder_items WHERE folder_id=?1 LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)starred);
+        sqlite3_bind_int  (st, 2, (int)OCW_MAX_FOLDER_FILES);
+        while (r->n_starred < OCW_MAX_FOLDER_FILES && sqlite3_step(st) == SQLITE_ROW)
+            r->starred[r->n_starred++] = (uint64_t)sqlite3_column_int64(st, 0);
     }
     sqlite3_finalize(st);
 }
@@ -995,18 +1033,6 @@ ocd_dbres *ocd_dbw_process_list_file_folders(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
-static int64_t folder_int(sqlite3 *db, const char *sql, uint64_t a, uint64_t b) {
-    sqlite3_stmt *st = NULL;
-    int64_t v = -1;
-    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
-        sqlite3_bind_int64(st, 1, (sqlite3_int64)a);
-        sqlite3_bind_int64(st, 2, (sqlite3_int64)b);
-        if (sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int64(st, 0);
-    }
-    sqlite3_finalize(st);
-    return v;
-}
-
 static int folder_exec(sqlite3 *db, const char *sql, uint64_t a, uint64_t b, const char *text) {
     sqlite3_stmt *st = NULL;
     int ok = 0;
@@ -1029,7 +1055,7 @@ static void folders_number(sqlite3 *db, const uint64_t *ids, size_t n) {
 static size_t folders_order(sqlite3 *db, uint64_t user_id, uint64_t *ids, size_t cap) {
     sqlite3_stmt *st = NULL;
     size_t n = 0;
-    if (sqlite3_prepare_v2(db, "SELECT id FROM file_folders WHERE user_id=?1 ORDER BY position, id;", -1, &st, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT id FROM file_folders WHERE user_id=?1 AND kind=0 ORDER BY position, id;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)user_id);
         while (n < cap && sqlite3_step(st) == SQLITE_ROW) ids[n++] = (uint64_t)sqlite3_column_int64(st, 0);
     }
@@ -1059,6 +1085,8 @@ ocd_dbres *ocd_dbw_process_set_file_folder(sqlite3 *db, const ocd_job *j) {
     }
     if (j->fld_op != OCW_FOLDER_CREATE && !folder_owned(db, j->fld_id, j->user_id))
         return folder_err(r, OCW_ERR_UNKNOWN_FOLDER);
+    if (j->fld_op != OCW_FOLDER_CREATE && folder_int(db, "SELECT kind FROM file_folders WHERE id=?1 AND ?2=?2;", j->fld_id, 0) != 0)
+        return folder_err(r, OCW_ERR_FORBIDDEN);        /* Starred and Recent stay as they are */
     uint64_t ids[OCW_MAX_FILE_FOLDERS + 1];
     size_t n = folders_order(db, j->user_id, ids, OCW_MAX_FILE_FOLDERS + 1);
     switch (j->fld_op) {
@@ -1096,11 +1124,55 @@ ocd_dbres *ocd_dbw_process_set_file_folder(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* A person's reserved folder of `kind`, made when `make` and there is none; 0
+ * when there is none. */
+static uint64_t folder_reserved(sqlite3 *db, uint64_t user_id, unsigned kind, int make) {
+    static const char sql[] = "SELECT id FROM file_folders WHERE user_id=?1 AND kind=?2;";
+    int64_t id = folder_int(db, sql, user_id, kind);
+    if (id <= 0 && make) {
+        folder_exec(db, "INSERT INTO file_folders(user_id, position, kind, name) VALUES(?1, 0, ?2, ?3);", user_id, kind,
+                    kind == OCW_FOLDER_KIND_STARRED ? "Starred" : "Recent");
+        id = folder_int(db, sql, user_id, kind);
+    }
+    return id > 0 ? (uint64_t)id : 0;
+}
+
+/* A file opened: the top of Recent, above whatever the clock says is there,
+ * and the oldest past the OCW_RECENT_FILES kept dropped. */
+static void recent_put(sqlite3 *db, uint64_t folder, uint64_t aid) {
+    int64_t top = folder_int(db, "SELECT COALESCE(MAX(added_at_ms), 0) FROM file_folder_items WHERE folder_id=?1 AND ?2=?2;", folder, 0);
+    int64_t at = (int64_t)dbw_now_ms();
+    if (at <= top) at = top + 1;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "INSERT INTO file_folder_items(folder_id, attachment_id, added_at_ms) VALUES(?1, ?2, ?3) "
+                               "ON CONFLICT(folder_id, attachment_id) DO UPDATE SET added_at_ms=excluded.added_at_ms;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)folder);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)aid);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)at);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+    folder_exec(db, "DELETE FROM file_folder_items WHERE folder_id=?1 AND attachment_id NOT IN "
+                    "(SELECT attachment_id FROM file_folder_items WHERE folder_id=?1 ORDER BY added_at_ms DESC LIMIT ?2);",
+                folder, OCW_RECENT_FILES, NULL);
+}
+
 ocd_dbres *ocd_dbw_process_file_folder_item(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = folder_res(j);
     if (!r) return NULL;
-    if (!folder_owned(db, j->fld_id, j->user_id)) return folder_err(r, OCW_ERR_UNKNOWN_FOLDER);
-    if (j->fld_op == OCW_FOLDER_ITEM_ADD) {
+    uint64_t folder = j->fld_id;
+    uint8_t op = j->fld_op;
+    if (op == OCW_FOLDER_ITEM_UNSTAR) {
+        folder = folder_reserved(db, j->user_id, OCW_FOLDER_KIND_STARRED, 0);
+        op = OCW_FOLDER_ITEM_REMOVE;
+    } else if (op != OCW_FOLDER_ITEM_STAR && op != OCW_FOLDER_ITEM_OPENED) {
+        if (!folder_owned(db, folder, j->user_id)) return folder_err(r, OCW_ERR_UNKNOWN_FOLDER);
+        /* Recent is what was opened, and nothing else puts a file there. */
+        if (op == OCW_FOLDER_ITEM_ADD && folder == folder_reserved(db, j->user_id, OCW_FOLDER_KIND_RECENT, 0))
+            return folder_err(r, OCW_ERR_FORBIDDEN);
+    }
+    if (op == OCW_FOLDER_ITEM_ADD || op == OCW_FOLDER_ITEM_STAR || op == OCW_FOLDER_ITEM_OPENED) {
         /* Only a file they can read now. */
         sqlite3_stmt *st = NULL;
         int readable = 0;
@@ -1113,25 +1185,30 @@ ocd_dbres *ocd_dbw_process_file_folder_item(sqlite3 *db, const ocd_job *j) {
         }
         sqlite3_finalize(st);
         if (!readable) return folder_err(r, OCW_ERR_UNKNOWN_ATTACHMENT);
+        if (op != OCW_FOLDER_ITEM_ADD)
+            folder = folder_reserved(db, j->user_id, op == OCW_FOLDER_ITEM_STAR ? OCW_FOLDER_KIND_STARRED : OCW_FOLDER_KIND_RECENT, 1);
+        if (!folder) return folder_err(r, OCW_ERR_INTERNAL);
         int64_t had = folder_int(db, "SELECT COUNT(*) FROM file_folder_items WHERE folder_id=?1 AND attachment_id=?2;",
-                                 j->fld_id, j->attachment_id);
-        if (had == 0) {
-            if (folder_int(db, "SELECT COUNT(*) FROM file_folder_items WHERE folder_id=?1 AND ?2=?2;", j->fld_id, 0) >=
+                                 folder, j->attachment_id);
+        if (op == OCW_FOLDER_ITEM_OPENED) {
+            recent_put(db, folder, j->attachment_id);
+        } else if (had == 0) {
+            if (folder_int(db, "SELECT COUNT(*) FROM file_folder_items WHERE folder_id=?1 AND ?2=?2;", folder, 0) >=
                 (int64_t)OCW_MAX_FOLDER_FILES)
                 return folder_err(r, OCW_ERR_FOLDER_LIMIT);
             sqlite3_stmt *ins = NULL;
             if (sqlite3_prepare_v2(db, "INSERT INTO file_folder_items(folder_id, attachment_id, added_at_ms) VALUES(?1, ?2, ?3);",
                                    -1, &ins, NULL) == SQLITE_OK) {
-                sqlite3_bind_int64(ins, 1, (sqlite3_int64)j->fld_id);
+                sqlite3_bind_int64(ins, 1, (sqlite3_int64)folder);
                 sqlite3_bind_int64(ins, 2, (sqlite3_int64)j->attachment_id);
                 sqlite3_bind_int64(ins, 3, (sqlite3_int64)dbw_now_ms());
                 sqlite3_step(ins);
             }
             sqlite3_finalize(ins);
         }
-    } else if (j->fld_op == OCW_FOLDER_ITEM_REMOVE) {
+    } else if (op == OCW_FOLDER_ITEM_REMOVE) {
         folder_exec(db, "DELETE FROM file_folder_items WHERE folder_id=?1 AND attachment_id=?2;",
-                    j->fld_id, j->attachment_id, NULL);
+                    folder, j->attachment_id, NULL);
     } else {
         return folder_err(r, OCW_ERR_UNKNOWN_FOLDER);
     }

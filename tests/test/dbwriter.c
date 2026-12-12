@@ -14815,6 +14815,87 @@ static void folder_file(ocd_dbwriter *w, const char *path, uint64_t user, uint64
     ocd_dbres_free(r);
 }
 
+/* Starred and Recent (REQ-143): made when first wanted, listed first, neither
+ * renamed, moved nor deleted nor counted in the fifty; Recent newest opened
+ * first, the twentieth the last kept, and a file opened again back at the top;
+ * both showing only what can still be read. */
+static void test_starred_recent(void) {
+    const char *path = tdb("starred_recent.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "sr-ann", "pw", OCW_ROLE_MEMBER), ben = reg(w, "sr-ben", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, ann, "sr-team", 1);
+    uint64_t team = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_ref(w, OCD_JOB_JOIN_CHANNEL, ben, team));
+    for (uint64_t k = 0; k < 22; k++) folder_file(w, path, ann, team, 9100 + k);
+    /* A folder of his own first; then a star, whose folder comes before it. */
+    r = folder_set(w, ben, OCW_FOLDER_CREATE, 0, "Mine", 0);
+    uint64_t mine = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_UNSTAR, 0, 9100);            /* nothing to take out of */
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->n_folders == 1 && r->n_starred == 0);
+    ocd_dbres_free(r);
+    ocd_dbres_free(folder_item(w, ben, OCW_FOLDER_ITEM_STAR, 0, 9100));
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_STAR, 0, 9100);              /* twice, once */
+    CHECK(r && r->fld_push && r->n_folders == 2 && r->folders[0].kind == OCW_FOLDER_KIND_STARRED && !strcmp(r->folders[0].name, "Starred") &&
+          r->folders[0].count == 1 && r->folders[1].id == mine && r->n_starred == 1 && r->starred[0] == 9100);
+    uint64_t starred = r && r->n_folders ? r->folders[0].id : 0;
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_STAR, 0, 999999);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    /* Twenty-one opened, all in one millisecond: the first is gone. */
+    for (uint64_t k = 0; k < 21; k++) ocd_dbres_free(folder_item(w, ben, OCW_FOLDER_ITEM_OPENED, 0, 9100 + k));
+    r = folder_list(w, ben);
+    CHECK(r && r->n_folders == 3 && r->folders[1].kind == OCW_FOLDER_KIND_RECENT && r->folders[1].count == OCW_RECENT_FILES && r->folders[2].id == mine);
+    uint64_t recent = r && r->n_folders == 3 ? r->folders[1].id : 0;
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, recent);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == OCW_RECENT_FILES && r->flist[0].id == 9120 && r->flist[19].id == 9101);
+    ocd_dbres_free(r);
+    /* One opened again: the top, and nothing dropped for it. */
+    ocd_dbres_free(folder_item(w, ben, OCW_FOLDER_ITEM_OPENED, 0, 9105));
+    r = folder_files(w, ben, recent);
+    CHECK(r && r->n_flist == OCW_RECENT_FILES && r->flist[0].id == 9105 && r->flist[1].id == 9120 && r->flist[19].id == 9101);
+    ocd_dbres_free(r);
+    /* Neither is renamed, moved or deleted, and nothing is put in Recent by hand. */
+    static const uint8_t OPS[3] = { OCW_FOLDER_RENAME, OCW_FOLDER_MOVE, OCW_FOLDER_DELETE };
+    for (int k = 0; k < 6; k++) {
+        r = folder_set(w, ben, OPS[k % 3], k < 3 ? starred : recent, "Other", 1);
+        CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+        ocd_dbres_free(r);
+    }
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_ADD, recent, 9121);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Fifty of his own beside them. */
+    for (unsigned k = 1; k < OCW_MAX_FILE_FOLDERS; k++) ocd_dbres_free(folder_set(w, ben, OCW_FOLDER_CREATE, 0, "More", 0));
+    r = folder_set(w, ben, OCW_FOLDER_CREATE, 0, "Too many", 0);
+    CHECK(r && r->type == OCD_RES_FOLDER_ERR && r->err_code == OCW_ERR_FOLDER_LIMIT);
+    ocd_dbres_free(r);
+    r = folder_list(w, ben);
+    CHECK(r && r->n_folders == OCW_MAX_FOLDER_ROWS && r->folders[0].id == starred && r->folders[1].id == recent && r->folders[2].id == mine);
+    ocd_dbres_free(r);
+    /* Out of the channel, neither shows a file; hers were never touched. */
+    ocd_dbres_free(chan_ref(w, OCD_JOB_LEAVE_CHANNEL, ben, team));
+    r = folder_files(w, ben, recent);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 0);
+    ocd_dbres_free(r);
+    r = folder_files(w, ben, starred);
+    CHECK(r && r->type == OCD_RES_FILE_LIST && r->n_flist == 0);
+    ocd_dbres_free(r);
+    r = folder_item(w, ben, OCW_FOLDER_ITEM_UNSTAR, 0, 9100);
+    CHECK(r && r->type == OCD_RES_FILE_FOLDERS && r->n_starred == 0);
+    ocd_dbres_free(r);
+    r = folder_list(w, ann);
+    CHECK(r && r->n_folders == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_file_folders(void) {
     const char *path = tdb("file_folders.db");
     cleanup_db(path);
@@ -17792,6 +17873,7 @@ int run_dbwriter_tests(void) {
     test_todo_items();
     test_snippets();
     test_file_folders();
+    test_starred_recent();
     test_file_access();
     test_audio_clip_media();
     test_snippet_edit();

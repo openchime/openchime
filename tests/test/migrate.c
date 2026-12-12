@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 123);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels/channel-feeds/invited-by/snippet-edits/summary-watchers */
+    CHECK(ocd_schema_version(db) == 124);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels/channel-feeds/invited-by/snippet-edits/summary-watchers/reserved-folders */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -562,6 +562,24 @@ static void test_file_folders_0113(void) {
     CHECK(scalar(db, "SELECT COUNT(*) FROM file_folder_items;") == 1);
     CHECK(sqlite3_exec(db, "DELETE FROM attachments WHERE id=3;", NULL, NULL, NULL) == SQLITE_OK);
     CHECK(scalar(db, "SELECT COUNT(*) FROM file_folder_items;") == 0);
+    sqlite3_close(db);
+}
+
+/* Starred and recent files (0124): a folder made before is a person's own; each
+ * person has at most one Starred and one Recent, and any number of their own. */
+static void test_reserved_folders_0124(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 123, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,created_at_ms) VALUES(1,'iss|a',0),(2,'iss|b',0);"
+                           "INSERT INTO file_folders(id,user_id,name,position) VALUES(10,1,'Contracts',0);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 124, &err) == SQLITE_OK);
+    CHECK(ocd_schema_version(db) == 124);
+    CHECK(scalar(db, "SELECT kind FROM file_folders WHERE id=10;") == 0);
+    CHECK(sqlite3_exec(db, "INSERT INTO file_folders(user_id,name,kind) VALUES(1,'Starred',1),(1,'Recent',2),(2,'Starred',1),(1,'Design',0);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO file_folders(user_id,name,kind) VALUES(1,'Starred',1);", NULL, NULL, NULL) != SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM file_folders;") == 5);
     sqlite3_close(db);
 }
 
@@ -1055,6 +1073,7 @@ int run_migrate_tests(void) {
     test_recap_0111();
     test_call_policy_0112();
     test_file_folders_0113();
+    test_reserved_folders_0124();
     test_pronunciation_0117();
     test_named_drafts_0118();
     test_search_channels_0119();

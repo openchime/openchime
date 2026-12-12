@@ -228,8 +228,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 94** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 95** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 95 added starred and recent files: `kind` on each `FILE_FOLDERS` entry, the
+> files in Starred at the frame's end, and three `FILE_FOLDER_ITEM` ops (REQ-143,
+> §5.9b). Version
 > 94 added `EDIT_SNIPPET` and `SNIPPET_EDITED`, and appended `edited_at_ms` to a
 > snippet's attachment entry. Version
 > 93 added `INVITEE_JOINED`, telling an inviter that the person their invitation
@@ -1593,11 +1596,22 @@ not blank and without control characters.
   their order).
 - **`FILE_FOLDER_ITEM` (C → S), `0x0184`** `{ op: u8, folder_id: u64,
   attachment_id: u64 }`. `op` `1` puts a file the person can read in the
-  folder (again is a no-op), `0` takes it out.
+  folder (again is a no-op), `0` takes it out. Since version 95, three with
+  `folder_id` `0`: `2` stars the file, `3` unstars it, and `4` says it was
+  opened, which puts it at the top of Recent.
 - **`FILE_FOLDERS` (S → C), `0x0185`** `{ n: u16, n × { folder_id: u64,
-  name: str, position: u16, count: u16 } }`: all the person's folders, in
-  order; `count` is of the files in each they can read now. After any change,
-  to every connection of theirs, the asker's among them.
+  name: str, position: u16, count: u16, kind: u8 }, n_starred: u16, n_starred ×
+  attachment_id: u64 }`: all the person's folders, in order; `count` is of the
+  files in each they can read now. `kind` is `0` one of their own, `1`
+  **Starred**, `2` **Recent**, and the frame ends with the files in Starred, so
+  a client knows which are; both since version 95. After any change, to every
+  connection of theirs, the asker's among them.
+
+Starred and Recent are reserved: each is made when it is first wanted and is
+listed before the rest; neither counts toward the 50, and renaming, moving or
+deleting one is refused with the non-fatal `FORBIDDEN`, as is putting a file in
+Recent with `op` `1`. Recent keeps the 20 files opened last
+(`OCW_RECENT_FILES`); `LIST_FILES` gives it newest opened first, in one page.
 
 Refusals are non-fatal `ERROR`s to the asker: `FOLDER_LIMIT` (a cap reached),
 `UNKNOWN_FOLDER` (no such folder of theirs, or a bad name) and

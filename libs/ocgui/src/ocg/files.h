@@ -96,9 +96,12 @@ void ocg_files_draw_chan_column(ocg_gfx *rt, const oca_model *m, float h,
                              const char *empty_hint, const char *foot, int folders);
 /* My file folders (REQ-143): a command from the "Add to folder" menu
  * (OCG_FOLDER_CMD_*), and a folder's deletion confirmed. */
-#define OCG_FOLDER_CMD_ADD 3700   /* + the folder's index, below OCW_MAX_FILE_FOLDERS */
+#define OCG_FOLDER_CMD_ADD 3700   /* + the folder's index, below OCW_MAX_FOLDER_ROWS */
 #define OCG_FOLDER_CMD_NEW 3799
+#define OCG_FOLDER_CMD_STAR 3798  /* the file into Starred, or out of it */
 void ocg_files_folder_cmd(ocg_window *hwnd, int cmd);
+/* A file starred, or not: whichever it is not now, said. */
+void ocg_files_star_toggle(uint64_t attachment_id);
 void ocg_files_folder_delete(uint64_t folder_id);
 void ocg_files_draw_files_sidebar(ocg_gfx *rt, const oca_model *m, float h);
 /* The workspace-wide Files view (rail). The same list with `channel_id 0`, which

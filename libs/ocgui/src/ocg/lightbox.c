@@ -40,6 +40,7 @@ void ocg_lightbox_lb_step(int d) {
     int n = ocg_lightbox_lb_items(it, 512), i = ocg_lightbox_lb_index(it, n);
     if (i < 0 || i + d < 0 || i + d >= n) return;
     ocg_ui_lightbox_set(it[i + d].at->id);
+    oca_client_file_opened(ocg_ui_client(), it[i + d].at->id);
     ocg_ui_invalidate();
 }
 

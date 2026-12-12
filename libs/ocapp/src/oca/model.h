@@ -1217,7 +1217,9 @@ typedef struct {
 
     /* My own file folders (REQ-143), in order, as the daemon last said; each
      * change brings them all again. folders_seq counts each arrival. */
-    oca_file_folder file_folders[OCW_MAX_FILE_FOLDERS];
+    oca_file_folder file_folders[OCW_MAX_FOLDER_ROWS];   /* Starred and Recent first, once there are any */
+    uint64_t *starred;                                   /* heap: the files in Starred */
+    uint16_t  n_starred;
     uint16_t  n_file_folders;
     uint32_t  folders_seq;
 
@@ -1244,6 +1246,8 @@ oca_pdm_view *oca_model_pdm(oca_model *m, uint64_t id);
 void oca_model_pdm_forget(oca_model *m, uint64_t id);
 
 void oca_model_init(oca_model *m);
+/* Is the file in my Starred (REQ-143)? */
+int oca_model_file_starred(const oca_model *m, uint64_t attachment_id);
 void oca_model_free(oca_model *m);
 
 /* Fold one net event into the model. Takes ownership of `e->body` (moves it into

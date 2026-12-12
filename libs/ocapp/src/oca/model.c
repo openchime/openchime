@@ -574,7 +574,13 @@ void oca_model_use_linkifiers(const oca_model *m) {
     else oct_rt_linkifiers_set(NULL, 0);
 }
 
+int oca_model_file_starred(const oca_model *m, uint64_t attachment_id) {
+    for (uint16_t i = 0; m && i < m->n_starred; i++) if (m->starred[i] == attachment_id) return 1;
+    return 0;
+}
+
 void oca_model_free(oca_model *m) {
+    free(m->starred); m->starred = NULL; m->n_starred = 0;
     oca_versions_free(m->versions); m->versions = NULL;
     free(m->reminders); m->reminders = NULL; m->n_reminders = 0;
     free(m->dfiles); m->dfiles = NULL; m->n_dfiles = 0;
@@ -3111,7 +3117,10 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->file_access_members = e->fa_members;
         break;
     case OCA_EV_FILE_FOLDERS: {
-        uint16_t n = e->n_folders < OCW_MAX_FILE_FOLDERS ? e->n_folders : (uint16_t)OCW_MAX_FILE_FOLDERS;
+        uint16_t n = e->n_folders < OCW_MAX_FOLDER_ROWS ? e->n_folders : (uint16_t)OCW_MAX_FOLDER_ROWS;
+        free(m->starred);
+        m->starred = e->starred; m->n_starred = e->starred ? e->n_starred : 0;
+        e->starred = NULL;
         for (uint16_t i = 0; i < n && e->folders; i++) m->file_folders[i] = e->folders[i];
         m->n_file_folders = e->folders ? n : 0;
         m->folders_seq++;

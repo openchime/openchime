@@ -8296,7 +8296,7 @@ static void test_file_folders_vertical(void) {
     CHECK(seam_open(&a) == 0); CHECK(do_handshake(&a) == 0); CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
     CHECK(seam_open(&b) == 0); CHECK(do_handshake(&b) == 0); CHECK(do_auth(&b, "alice", "pw-alice", &ub) == 0);
     ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
-    ocw_file_folder_entry e[OCW_MAX_FILE_FOLDERS]; uint16_t n = 99;
+    ocw_file_folder_entry e[OCW_MAX_FOLDER_ROWS]; uint16_t n = 99;
 
     ocw_wbuf_init(&w, buf, sizeof buf);
     CHECK(ocw_encode_list_file_folders(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);

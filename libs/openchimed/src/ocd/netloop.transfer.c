@@ -464,15 +464,16 @@ void ocd_nl_result_file_folders(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         if (ocw_encode_error(&w, OCW_PROTOCOL_VERSION, &e) == OCW_OK) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
         return;
     }
-    ocw_file_folder_entry e[OCW_MAX_FILE_FOLDERS];
+    ocw_file_folder_entry e[OCW_MAX_FOLDER_ROWS];
     uint16_t n = 0;
-    for (size_t i = 0; i < r->n_folders && n < OCW_MAX_FILE_FOLDERS; i++, n++) {
+    for (size_t i = 0; i < r->n_folders && n < OCW_MAX_FOLDER_ROWS; i++, n++) {
         e[n].folder_id = r->folders[i].id;
         e[n].name = ocw_slice_str(r->folders[i].name ? r->folders[i].name : "");
         e[n].position = r->folders[i].position;
         e[n].count = r->folders[i].count;
+        e[n].kind = r->folders[i].kind;
     }
-    ocw_file_folders ff = { n, e };
+    ocw_file_folders ff = { n, e, (uint16_t)r->n_starred, r->starred };
     if (ocw_encode_file_folders(&w, OCW_PROTOCOL_VERSION, &ff) != OCW_OK) return;
     if (!r->fld_push) {   /* the list, to the connection that asked */
         conn *c = ocd_nl_find_by_id(conns, r->conn_id);

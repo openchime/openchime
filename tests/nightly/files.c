@@ -1309,6 +1309,74 @@ static void test_files_view_app(void) {
     room_close(&r);
 }
 
+/* starred_recent_app:
+ * - "Star" and "Unstar" on a file's menu put it in Starred or take it out. (Desktop)
+ * - Opening or downloading a file puts it at the top of Recent, which keeps the 20 opened last. (All clients)
+ * - Starred and Recent are listed first among the folders once there is something in them, and cannot be renamed or deleted. (Desktop)
+ */
+static void test_starred_recent_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    uint64_t f[2] = { 0, 0 };
+    static const char *const NAME[2] = { "agenda.txt", "minutes.txt" };
+    for (int k = 0; k < 2; k++) {
+        CHECK(upload_bytes(&r.bob, 1, NAME[k], "text/plain", "words", 5, &f[k]) == 0 && post_with(&r.bob, 1, NAME[k], &f[k], 1) == 0);
+        ui_daemon_clock(r.f.d, 1000);
+    }
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char row[2][64], raw[2][64], id[64], nm[200];
+        for (int k = 0; k < 2; k++) {
+            snprintf(row[k], sizeof row[k], "file.row.%llu.folder", (unsigned long long)f[k]);
+            snprintf(raw[k], sizeof raw[k], "file.row.%llu.raw", (unsigned long long)f[k]);
+        }
+        CHECK(ui_click_id(c, "rail.files") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "agenda.txt", 40) && !ui_shows(c, "Starred") && !ui_shows(c, "Recent, "));
+        /* Starred from its menu: the folder comes, with the one file in it. */
+        CHECK(ui_click_id(c, row[0]) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.3798", nm, sizeof nm) && !strcmp(nm, "Star"));
+        CHECK(ui_click_id(c, "menu.3798") == 0 && ui_sync(c) == 0);
+        long long star = 0, rec = 0;
+        for (int k = 0; k < 40 && (star = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE kind=1")) <= 0; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        snprintf(id, sizeof id, "files.folder.%lld", star);
+        for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "Starred, 1 file"));
+        /* The older file opened, then the newer, then the older again: that order, newest opened first. */
+        static const int OPEN[3] = { 0, 1, 0 };
+        for (int k = 0; k < 3; k++) {
+            CHECK(ui_click_id(c, raw[OPEN[k]]) == 0 && ui_sync(c) == 0);
+            ui_key(c, "Escape", 0, 0);
+            CHECK(ui_sync(c) == 0);
+            char q[200];
+            snprintf(q, sizeof q, "SELECT COALESCE((SELECT i.attachment_id FROM file_folder_items i JOIN file_folders o ON o.id=i.folder_id "
+                                  "WHERE o.kind=2 ORDER BY i.added_at_ms DESC LIMIT 1),0)");
+            long long top = 0;
+            for (int n = 0; n < 40 && (top = ui_db_int(r.f.d, q)) != (long long)f[OPEN[k]]; n++) { ui_clock_advance(c, 100); ui_sync(c); }
+            CHECK(top == (long long)f[OPEN[k]]);
+        }
+        rec = ui_db_int(r.f.d, "SELECT COALESCE(MAX(id),0) FROM file_folders WHERE kind=2");
+        snprintf(id, sizeof id, "files.folder.%lld", rec);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "2 files")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && shows_soon(c, "minutes.txt", 40));
+        int l, t0 = 0, t1 = 0, rr, b;
+        CHECK_SCREEN(c, item_rect(c, raw[0], &l, &t0, &rr, &b) && item_rect(c, raw[1], &l, &t1, &rr, &b) && t0 < t1);
+        CHECK_SCREEN(c, !ui_tree_has(c, "files.folder.rename", NULL, 0) && !ui_tree_has(c, "files.folder.delete", NULL, 0));
+        CHECK(ui_check(c, "files", "recent_open", &UI_DEFAULT) == 0);
+        /* From there, Unstar: its menu says so, and Starred is empty. */
+        CHECK(ui_click_id(c, row[0]) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.3798", nm, sizeof nm) && !strcmp(nm, "Unstar"));
+        CHECK(ui_click_id(c, "menu.3798") == 0 && ui_sync(c) == 0);
+        snprintf(id, sizeof id, "files.folder.%lld", star);
+        for (int k = 0; k < 40 && !(ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "0 files")); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Nothing starred yet.", 40));
+    }
+    if (c) CHECK(ui_check(c, "files", "starred_recent_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* file_folders_app:
  * - A person keeps files in folders of their own, up to 50 of 500 files each, which nobody else sees. (REQ-143)
  * - The Files view's column has "My folders" above the channels, with New folder: "Keep files together in folders only you see." (Desktop)
@@ -1658,6 +1726,7 @@ int run_files_tests(void) {
     FLOW(lightbox_app);
     FLOW(recently_deleted_app);
     FLOW(file_folders_app);
+    FLOW(starred_recent_app);
     FLOW(file_access_app);
     return failures;
 }

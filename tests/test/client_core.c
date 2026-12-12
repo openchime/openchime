@@ -6880,14 +6880,32 @@ static void test_file_folder_frames(void) {
     sc_drop(s);
     const oca_model *m = sc_model(s);
     ocw_rbuf p;
-    ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Contracts"), 0, 2 }, { 8, ocw_slice_str("Design"), 1, 0 } };
-    ocw_file_folders ff = { 2, e };
+    ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Contracts"), 0, 2, 0 }, { 8, ocw_slice_str("Design"), 1, 0, 0 } };
+    ocw_file_folders ff = { 2, e, 0, NULL };
     FEED_STEP(s, ocw_encode_file_folders, &ff);
     CHECK(m->n_file_folders == 2 && m->file_folders[0].id == 5 && !strcmp(m->file_folders[0].name, "Contracts") &&
           m->file_folders[0].count == 2 && m->file_folders[1].position == 1);
-    ocw_file_folders one = { 1, &e[1] };
+    ocw_file_folders one = { 1, &e[1], 0, NULL };
     FEED_STEP(s, ocw_encode_file_folders, &one);
     CHECK(m->n_file_folders == 1 && m->file_folders[0].id == 8);
+    /* Starred and Recent by their kinds, and which files are starred; the next one says it all again. */
+    ocw_file_folder_entry rs[3] = { { 11, ocw_slice_str("Starred"), 0, 2, OCW_FOLDER_KIND_STARRED },
+                                    { 12, ocw_slice_str("Recent"), 0, 1, OCW_FOLDER_KIND_RECENT }, e[1] };
+    const uint64_t star[2] = { 77, 79 };
+    ocw_file_folders res = { 3, rs, 2, star };
+    FEED_STEP(s, ocw_encode_file_folders, &res);
+    CHECK(m->n_file_folders == 3 && m->file_folders[0].kind == OCW_FOLDER_KIND_STARRED && m->file_folders[1].kind == OCW_FOLDER_KIND_RECENT &&
+          oca_model_file_starred(m, 77) && oca_model_file_starred(m, 79) && !oca_model_file_starred(m, 78));
+    FEED_STEP(s, ocw_encode_file_folders, &one);
+    CHECK(!oca_model_file_starred(m, 77) && m->n_file_folders == 1);
+    for (int k = 0; k < 3; k++) {
+        static const uint8_t OP[3] = { OCW_FOLDER_ITEM_STAR, OCW_FOLDER_ITEM_UNSTAR, OCW_FOLDER_ITEM_OPENED };
+        if (k == 2) oca_client_file_opened(s->cl, 77); else oca_client_file_star(s->cl, 77, !k);
+        sc_step(s);
+        ocw_file_folder_item it;
+        CHECK(sc_read(s, OCW_MSG_FILE_FOLDER_ITEM, &p) && ocw_decode_file_folder_item(&p, &it) == OCW_OK &&
+              it.op == OP[k] && it.folder_id == 0 && it.attachment_id == 77);
+    }
 
     oca_client_file_folder(s->cl, OCW_FOLDER_RENAME, 8, "Design reviews", 0);
     sc_step(s);

@@ -3153,3 +3153,15 @@ request closes, detaches or cancels, the latest of these takes its place, so a
 request with `conn_id` 0 is watched by nobody. *Written* as a span is asked for
 again; *read* as the queue moves and as the summary is made; *deleted* with the
 request, as each stops watching, and all at start.
+
+## 3dj. Migration 0124 — starred and recent files (REQ-143)
+
+```sql
+ALTER TABLE file_folders ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX file_folders_reserved ON file_folders(user_id, kind) WHERE kind > 0;
+```
+
+`0` a folder of the person's own, `1` their **Starred**, `2` their **Recent**,
+at most one of each. *Written* by `FILE_FOLDER_ITEM` when a file is first
+starred or opened. In Recent `added_at_ms` is when the file was last opened,
+and each opening drops the rows past the 20 newest. *Read* with the folders.

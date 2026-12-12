@@ -382,6 +382,10 @@ void oca_client_search_files_more(oca_client *c);
 void oca_client_list_folder_files(oca_client *c, uint64_t folder_id);
 void oca_client_file_folder(oca_client *c, uint8_t op, uint64_t folder_id, const char *name, uint16_t position);
 void oca_client_folder_item(oca_client *c, uint8_t op, uint64_t folder_id, uint64_t attachment_id);
+/* A file starred or not, and a file opened: in my Starred and Recent, which the
+ * daemon makes when they are first wanted. */
+void oca_client_file_star(oca_client *c, uint64_t attachment_id, int on);
+void oca_client_file_opened(oca_client *c, uint64_t attachment_id);
 void oca_client_close_files(oca_client *c);
 /* Who can see a file (REQ-143): the conversation it was posted in and how many
  * people are in it, into the model's file_access_*; refused (an ERROR) when

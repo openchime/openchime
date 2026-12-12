@@ -61,6 +61,7 @@ void ocg_transcript_file_view_open(ocg_window *hwnd, const oca_attachment *at) {
     a.language[0] = '\0';
     ocg_transcript_snippet_view_open(hwnd, &a, 0);
     g_sv_is_file = 1;
+    oca_client_file_opened(ocg_ui_client(), at->id);
 }
 
 int ocg_transcript_file_viewable(const char *mime, uint64_t size, int reclaimed) {

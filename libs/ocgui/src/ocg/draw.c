@@ -832,6 +832,7 @@ void ocg_draw_download_attachment(ocg_window *hwnd, const oca_attachment *a) {
     char path[1024];
     if (!ocg_plat_pick_save(hwnd->sdl, a->filename, path, sizeof path)) return;
     oca_client_download(ocg_ui_client(), a->id, path);
+    oca_client_file_opened(ocg_ui_client(), a->id);
     for (int i = 0; i < 8; i++)
         if (!g_dl[i].tag) { g_dl[i].tag = a->id; snprintf(g_dl[i].path, sizeof g_dl[i].path, "%s", path); break; }
 }

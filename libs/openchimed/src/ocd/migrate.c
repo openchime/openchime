@@ -2500,6 +2500,12 @@ static const char MIGRATION_0123[] =
     "CREATE INDEX idx_sum_watchers_request ON summary_watchers(request_id);"
     "CREATE INDEX idx_sum_watchers_conn ON summary_watchers(conn_id);";
 
+static const char MIGRATION_0124[] =
+    /* A folder's kind (REQ-143): 0 a person's own, 1 their Starred, 2 their
+     * Recent. The reserved two are made when first wanted, once each. */
+    "ALTER TABLE file_folders ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;"
+    "CREATE UNIQUE INDEX file_folders_reserved ON file_folders(user_id, kind) WHERE kind > 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2624,6 +2630,7 @@ const ocd_migration ocd_migrations[] = {
     { 121, MIGRATION_0121 },
     { 122, MIGRATION_0122 },
     { 123, MIGRATION_0123 },
+    { 124, MIGRATION_0124 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

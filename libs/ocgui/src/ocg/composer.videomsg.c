@@ -331,6 +331,7 @@ void ocg_composer_vm_open_player(ocg_window *hwnd, const oca_attachment *at) {
     if (!ocg_ui_client() || !at || at->reclaimed || ocg_ui_vm()) return;
     clip_close();
     ocg_ui_vm_set(OCG_VM_PLAY);
+    oca_client_file_opened(ocg_ui_client(), at->id);
     g_vplay_aid = at->id;
     g_vplay_tid = at->transcript_id;
     if (g_vplay_tid) ocg_msgtext_snip_want(g_vplay_tid);   /* its words, for captions */

@@ -3022,6 +3022,9 @@ Each behaviour is marked with where it applies:
 - The Files view's column has "My folders" above the channels, with New folder: "Keep files together in folders only you see." *(Desktop)* — `files/file_folders_app`
 - A file's "Add to folder" lists the folders and New folder; in a folder, "Remove" takes it out. *(Desktop)* — `files/file_folders_app`
 - A folder shows its files as a channel does, with Rename and Delete folder; empty, "Nothing in this folder yet." *(Desktop)* — `files/file_folders_app`
+- "Star" and "Unstar" on a file's menu put it in Starred or take it out. *(Desktop)* — `files/starred_recent_app`
+- Opening or downloading a file puts it at the top of Recent, which keeps the 20 opened last. *(All clients)* — `files/starred_recent_app`
+- Starred and Recent are listed first among the folders once there is something in them, and cannot be renamed or deleted. *(Desktop)* — `files/starred_recent_app`
 - A file's Details in the Files view say where it was shared and how many people can see it there; a forward does not count. *(Desktop)* — `files/file_access_app`
 - The left column picks all files or a channel. *(Desktop)* — `files/files_view_app`
 - Each row has Download; clicking it jumps to the message it was shared in. *(Desktop)* — `files/files_view_app`

@@ -424,8 +424,12 @@
  *
  * 94: EDIT_SNIPPET and SNIPPET_EDITED (0x01C6, 0x01C7), a snippet's text
  * replaced by its uploader (REQ-226); a snippet's attachment entry gains
- * `edited_at_ms` after its language. Appended to a fixed layout. */
-#define OCW_PROTOCOL_VERSION 94u
+ * `edited_at_ms` after its language. Appended to a fixed layout.
+ *
+ * 95: starred and recent files: a FILE_FOLDERS entry gains `kind`, the frame
+ * ends with the files in Starred, and FILE_FOLDER_ITEM can star, unstar and
+ * say a file was opened. */
+#define OCW_PROTOCOL_VERSION 95u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1844,10 +1848,23 @@ typedef struct { uint64_t channel_id; uint64_t before_ms; uint64_t before_id; oc
 typedef struct { uint8_t op; uint64_t folder_id; ocw_slice name; uint16_t position; } ocw_set_file_folder;
 #define OCW_FOLDER_ITEM_REMOVE 0u
 #define OCW_FOLDER_ITEM_ADD    1u
+/* These name no folder (folder_id 0): the reserved one each is about, made when
+ * it is first wanted. */
+#define OCW_FOLDER_ITEM_STAR   2u   /* into Starred */
+#define OCW_FOLDER_ITEM_UNSTAR 3u   /* out of Starred */
+#define OCW_FOLDER_ITEM_OPENED 4u   /* to the top of Recent, which keeps OCW_RECENT_FILES */
+#define OCW_RECENT_FILES       20u
+/* What a folder is. The reserved two are listed first, are not renamed, moved
+ * or deleted, and are not counted in OCW_MAX_FILE_FOLDERS. */
+#define OCW_FOLDER_KIND_OWN     0u
+#define OCW_FOLDER_KIND_STARRED 1u
+#define OCW_FOLDER_KIND_RECENT  2u
+#define OCW_MAX_FOLDER_ROWS    (OCW_MAX_FILE_FOLDERS + 2u)
 typedef struct { uint8_t op; uint64_t folder_id; uint64_t attachment_id; } ocw_file_folder_item;
 /* One folder: its id, name, place and how many of its files the person can read now. */
-typedef struct { uint64_t folder_id; ocw_slice name; uint16_t position; uint16_t count; } ocw_file_folder_entry;
-typedef struct { uint16_t n; const ocw_file_folder_entry *entries; } ocw_file_folders;
+typedef struct { uint64_t folder_id; ocw_slice name; uint16_t position; uint16_t count; uint8_t kind; } ocw_file_folder_entry;
+/* `starred`: the files in Starred, at most OCW_MAX_FOLDER_FILES. */
+typedef struct { uint16_t n; const ocw_file_folder_entry *entries; uint16_t n_starred; const uint64_t *starred; } ocw_file_folders;
 
 /* A channel's RSS and Atom feeds (REQ-403): at most OCW_MAX_CHANNEL_FEEDS,
  * each an http(s) address of at most OCW_FEED_URL_MAX bytes. Its managers,
@@ -3525,6 +3542,9 @@ ocw_result ocw_decode_set_file_folder(ocw_rbuf *p, ocw_set_file_folder *m);
 ocw_result ocw_decode_file_folder_item(ocw_rbuf *p, ocw_file_folder_item *m);
 /* At most `cap` entries into `out`, their count in `*n`; a frame with more is malformed. */
 ocw_result ocw_decode_file_folders(ocw_rbuf *p, ocw_file_folder_entry *out, uint16_t cap, uint16_t *n);
+/* The same, with the files in Starred: `starred` holds `scap`. */
+ocw_result ocw_decode_file_folders_starred(ocw_rbuf *p, ocw_file_folder_entry *out, uint16_t cap, uint16_t *n,
+                                           uint64_t *starred, uint16_t scap, uint16_t *n_starred);
 ocw_result ocw_decode_list_channel_feeds(ocw_rbuf *p, ocw_list_channel_feeds *m);
 ocw_result ocw_decode_set_channel_feed(ocw_rbuf *p, ocw_set_channel_feed *m);
 /* At most `cap` entries into `out` (their slices point into the frame); a

@@ -1684,6 +1684,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         OCG_MI_ITEM(2, "Save image as");
         OCG_MI_SEP();
         OCG_MI_ITEM(3, "Copy filename");
+        OCG_MI_ITEM(5, oca_model_file_starred(tm, at->id) ? "Unstar" : "Star");
         if (tm && tmsg->author_id == tm->user_id) OCG_MI_ITEM(4, "Edit description");   /* its uploader's */
         ocg_ui_menu_set(OCG_MENU_THUMB); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(220);
         ocg_menu_target_set(at->id); ocg_menu_target2_set(0);
@@ -1709,6 +1710,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
                 return 1;
             }
             ocg_ui_lightbox_set(ocg_msgtext_thumb_hits()[i].id);
+            oca_client_file_opened(ocg_ui_client(), ocg_msgtext_thumb_hits()[i].id);
             return 1;
         }
     /* A forward card goes to the message it quotes (REQ-057), through the same

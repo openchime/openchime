@@ -2304,9 +2304,13 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 oca_queue_push(to_ui, e);
             }
         } else if (hdr.msg_type == OCW_MSG_FILE_FOLDERS) {
-            static ocw_file_folder_entry fe[OCW_MAX_FILE_FOLDERS];
-            uint16_t n = 0;
-            if (ocw_decode_file_folders(&p, fe, OCW_MAX_FILE_FOLDERS, &n) != OCW_OK) return -1;
+            ocw_file_folder_entry fe[OCW_MAX_FOLDER_ROWS];
+            uint16_t n = 0, ns = 0;
+            uint64_t *star = calloc(OCW_MAX_FOLDER_FILES, sizeof *star);
+            if (!star || ocw_decode_file_folders_starred(&p, fe, OCW_MAX_FOLDER_ROWS, &n, star, OCW_MAX_FOLDER_FILES, &ns) != OCW_OK) {
+                free(star);
+                return -1;
+            }
             oca_ev *e = oca_ev_new(OCA_EV_FILE_FOLDERS);
             if (e) {
                 e->folders = calloc(n ? n : 1, sizeof *e->folders);
@@ -2317,10 +2321,13 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                              (const char *)fe[i].name.ptr);
                     e->folders[i].position = fe[i].position;
                     e->folders[i].count = fe[i].count;
+                    e->folders[i].kind = fe[i].kind;
                 }
                 e->n_folders = e->folders ? n : 0;
+                e->starred = star;
+                e->n_starred = ns;
                 oca_queue_push(to_ui, e);
-            }
+            } else free(star);
         } else if (hdr.msg_type == OCW_MSG_BLOCKS) {
             uint64_t *ids = calloc(OCW_MAX_BLOCKS, sizeof *ids);
             uint16_t n = 0; uint8_t priv = 0;

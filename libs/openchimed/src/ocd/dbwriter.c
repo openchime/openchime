@@ -364,6 +364,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->fa_name);
     for (size_t i = 0; i < r->n_folders; i++) free(r->folders[i].name);
     free(r->folders);
+    free(r->starred);
     for (size_t i = 0; i < r->n_feeds; i++) { free(r->feeds[i].url); free(r->feeds[i].title); }
     free(r->feeds);
     for (size_t i = 0; i < r->n_feed_due; i++) {

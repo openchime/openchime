@@ -2403,9 +2403,11 @@ typedef struct ocd_dbres {
     uint8_t                 fa_kind;
     char                   *fa_name;
     uint32_t                fa_members;
-    struct ocd_folder_row { uint64_t id; char *name; uint16_t position, count; } *folders;
+    struct ocd_folder_row { uint64_t id; char *name; uint16_t position, count; uint8_t kind; } *folders;
     size_t                  n_folders;
     uint8_t                 fld_push;
+    uint64_t               *starred;     /* heap; the files in their Starred */
+    size_t                  n_starred;
 
     /* OCD_RES_CHANNEL_FEEDS: a channel's feeds (strings heap); OCD_RES_FEEDS_DUE:
      * the feeds to fetch now. */

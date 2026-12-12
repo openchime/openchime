@@ -2,6 +2,7 @@
  * the keyboard's route to it. */
 
 #include "ocg/summary.h"
+#include "ocg/files.h"
 #include "ocg/messagemenu.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -306,7 +307,8 @@ void ocg_messagemenu_thumb_menu_run(ocg_window *hwnd, int cmd) {
         for (int k = 0; k < c->msgs[i].n_attach; k++)
             if (c->msgs[i].attach[k].id == ocg_menu_target()) { at = &c->msgs[i].attach[k]; break; }
     if (!at) return;
-    if (cmd == 1)      ocg_ui_lightbox_set(at->id);
+    if (cmd == 1)      { ocg_ui_lightbox_set(at->id); oca_client_file_opened(ocg_ui_client(), at->id); }
+    else if (cmd == 5) ocg_files_star_toggle(at->id);
     else if (cmd == 2) ocg_draw_download_attachment(hwnd, (oca_attachment *)at);
     else if (cmd == 3) ocg_ui_copy_to_clipboard(hwnd, at->filename);
     else if (cmd == 4) {

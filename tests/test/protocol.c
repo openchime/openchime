@@ -3150,19 +3150,25 @@ static void test_file_frames(void) {
               out.attachment_id == 77);
     }
     {
-        ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Contracts"), 0, 12 }, { 8, ocw_slice_str("Design"), 1, 0 } };
-        ocw_file_folders in = { 2, e };
+        ocw_file_folder_entry e[2] = { { 5, ocw_slice_str("Starred"), 0, 12, OCW_FOLDER_KIND_STARRED }, { 8, ocw_slice_str("Design"), 1, 0, OCW_FOLDER_KIND_OWN } };
+        const uint64_t star[2] = { 77, 1u << 31 };
+        ocw_file_folders in = { 2, e, 2, star };
         ROUNDTRIP(ocw_encode_file_folders(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_FOLDERS, h, p);
         ocw_file_folder_entry out[4]; uint16_t n = 0;
-        CHECK(ocw_decode_file_folders(&p, out, 4, &n) == OCW_OK && n == 2 && out[0].folder_id == 5 && out[0].count == 12 &&
-              slice_eq_str(out[1].name, "Design") && out[1].position == 1);
+        uint64_t got[4]; uint16_t ns = 0;
+        CHECK(ocw_decode_file_folders_starred(&p, out, 4, &n, got, 4, &ns) == OCW_OK && n == 2 && out[0].folder_id == 5 && out[0].count == 12 &&
+              out[0].kind == OCW_FOLDER_KIND_STARRED && slice_eq_str(out[1].name, "Design") && out[1].position == 1 && out[1].kind == OCW_FOLDER_KIND_OWN &&
+              ns == 2 && got[0] == 77 && got[1] == 1u << 31);
     }
     {   /* More than the cap is refused on both sides. */
-        static ocw_file_folder_entry e[OCW_MAX_FILE_FOLDERS + 1];
-        for (unsigned i = 0; i <= OCW_MAX_FILE_FOLDERS; i++) { e[i].folder_id = i + 1; e[i].name = ocw_slice_str("f"); }
-        ocw_file_folders in = { (uint16_t)(OCW_MAX_FILE_FOLDERS + 1), e };
+        static ocw_file_folder_entry e[OCW_MAX_FOLDER_ROWS + 1];
+        for (unsigned i = 0; i <= OCW_MAX_FOLDER_ROWS; i++) { e[i].folder_id = i + 1; e[i].name = ocw_slice_str("f"); }
+        ocw_file_folders in = { (uint16_t)(OCW_MAX_FOLDER_ROWS + 1), e, 0, NULL };
         uint8_t big[4096]; ocw_wbuf bw; ocw_wbuf_init(&bw, big, sizeof big);
         CHECK(ocw_encode_file_folders(&bw, OCW_PROTOCOL_VERSION, &in) == OCW_E_TOO_LARGE);
+        static const uint64_t many[OCW_MAX_FOLDER_FILES + 1] = { 1 };
+        ocw_file_folders stars = { 1, e, (uint16_t)(OCW_MAX_FOLDER_FILES + 1), many };
+        CHECK(ocw_encode_file_folders(&bw, OCW_PROTOCOL_VERSION, &stars) == OCW_E_TOO_LARGE);
     }
     {   /* The first page asks with no cursor. */
         ocw_list_files in = { 0, 0, 0, {0}, 0, 0 };

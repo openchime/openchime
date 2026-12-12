@@ -1030,6 +1030,14 @@ void oca_client_folder_item(oca_client *c, uint8_t op, uint64_t folder_id, uint6
     if (folder_id && attachment_id) folder_cmd(c, OCA_CMD_FILE_FOLDER_ITEM, op, folder_id, NULL, 0, attachment_id);
 }
 
+void oca_client_file_star(oca_client *c, uint64_t attachment_id, int on) {
+    if (attachment_id) folder_cmd(c, OCA_CMD_FILE_FOLDER_ITEM, on ? OCW_FOLDER_ITEM_STAR : OCW_FOLDER_ITEM_UNSTAR, 0, NULL, 0, attachment_id);
+}
+
+void oca_client_file_opened(oca_client *c, uint64_t attachment_id) {
+    if (attachment_id) folder_cmd(c, OCA_CMD_FILE_FOLDER_ITEM, OCW_FOLDER_ITEM_OPENED, 0, NULL, 0, attachment_id);
+}
+
 void oca_client_close_files(oca_client *c) {
     if (c) oca_model_close_filelist(&c->model);
 }
