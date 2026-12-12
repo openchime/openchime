@@ -813,6 +813,9 @@ void ocg_thread_draw_thread(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         if (ph > 120) ph = 120;
         ocg_rectf pband = ocg_draw_rf(body.left, top, body.right, top + ph);
         ocg_gfx_clip_push(rt, ocg_draw_gr(pband));
+        /* Landed on by Jump to date: lit as a reply landed on is. */
+        float lit = ocg_msgtext_thr_root_land(parent->message_id);
+        if (lit > 0) ocg_gfx_fill(rt, ocg_draw_gr(pband), OCG_COL_NOTICE, lit * 0.30f);
         ocg_msgtext_tab_clip_set(pband); ocg_msgtext_tab_thr_set(1);
         ocg_msgtext_draw_message(rt, m, parent, pl, x0, top, cw, 0);
         ocg_gfx_clip_pop(rt);
@@ -838,7 +841,10 @@ void ocg_thread_draw_thread(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_draw_fill(rt, ocg_draw_rf(body.left, top, body.right, top + 1), OCG_COL_BORDER);
     ocg_draw_text(rt, rc, ocg_draw_meta(), ocg_draw_rf(body.left + 20, top + 2, body.right - 16, top + 22), OCG_COL_FAINT);
     ocg_rectf replies = ocg_draw_rf(body.left, top + 24, body.right, body.bottom);
-    if (m->n_thread_msgs == 0) ocg_draw_overlay_empty(rt, replies, "No replies yet: reply below.");
+    if (m->n_thread_msgs == 0) {
+        ocg_msgtext_thr_scroll_set(0);       /* nothing to scroll: the first reply comes in at the newest */
+        ocg_draw_overlay_empty(rt, replies, "No replies yet: reply below.");
+    }
     else ocg_msgtext_draw_msglist(rt, m, m->thread_msgs, m->n_thread_msgs, replies, OCG_MSGLIST_THREAD);
 }
 

@@ -351,6 +351,11 @@ void  ocg_msgtext_selecting_set(int v);
  * given up at the deadline when the thread never shows it. */
 uint64_t ocg_msgtext_thr_jump_mid(void);
 void     ocg_msgtext_thr_jump_mid_set(uint64_t v);
+/* The same for the thread's first message, `parent`, which the pane draws above
+ * the replies rather than among them: an armed jump to it scrolls the replies
+ * to their top and starts the flash. Called as the pane is drawn; the strength
+ * (0 to 1) `parent` is to be lit at now. */
+float ocg_msgtext_thr_root_land(uint64_t parent);
 const ocg_sephits *ocg_msgtext_sephits(void);
 int   ocg_msgtext_n_sephits(void);
 void  ocg_msgtext_n_sephits_set(int v);

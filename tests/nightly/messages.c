@@ -1398,6 +1398,8 @@ static void test_offline_app(void) {
  * - Dates can be typed as 2026-05-03 or 3 May; Enter jumps, Esc closes. (Desktop)
  * - A day without messages says "No messages on <day>; showing the next, <day>." (Desktop)
  * - The thread pane's Jump to date works within the thread. (Desktop)
+ * - Landing flashes the message; an empty conversation says "There are no messages here yet." (Desktop)
+ * - In a thread, the day it began lands on its first message: the replies go to their top and it flashes, as a reply landed on does. (Desktop)
  * - A day separator is a dated pill on a rule. (Desktop)
  */
 static void test_jump_date_app(void) {
@@ -1461,6 +1463,30 @@ static void test_jump_date_app(void) {
         CHECK(ui_click_id(c, "thread.jumpdate") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.45") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "jumpcal.day.20260101") == 0 && ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "No messages on 1 January; showing the next, 3 January.", 40) && ui_tree_has(c, "thread.jumpdate", NULL, 0));
+        /* A thread longer than its pane, begun on the third, its last replies a day
+         * later. The pane opens at the newest; the day it began lands on its
+         * first message, the replies at their top; the later day on that day's first. */
+        uint64_t first = 0, next = 0;
+        for (int i = 0; i < 40; i++) {
+            CHECK(chan_reply(&r.bob, 1, lone, 0, "said on the third") == 0);
+            if (!i) first = (uint64_t)q(r.f.d, "SELECT MAX(id) FROM messages WHERE parent_id=%llu%.0llu", lone, 0);
+        }
+        CHECK(flow_advance(&r.f, 86400000, 0) == 0);
+        for (int i = 0; i < 40; i++) {
+            CHECK(chan_reply(&r.bob, 1, lone, 0, "said on the fourth") == 0);
+            if (!i) next = (uint64_t)q(r.f.d, "SELECT MAX(id) FROM messages WHERE parent_id=%llu%.0llu", lone, 0);
+        }
+        CHECK(first && next && ui_sync(c) == 0 && synced_soon(c, 40));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && open_conv(c, 1) == 0 && msg_menu(c, lone) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0 && synced_soon(c, 40));
+        CHECK_SCREEN(c, !on_screen(c, first) && !on_screen(c, next));
+        CHECK(ui_click_id(c, "thread.jumpdate") == 0 && ui_click_id(c, "menu.45") == 0 && ui_click_id(c, "jumpcal.day.20260103") == 0 &&
+              ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, lands_soon(c, first, 40) && !on_screen(c, next));
+        CHECK(ui_check(c, "messages", "thread_first_landed", &UI_DEFAULT) == 0);       /* at the top, the first message lit */
+        CHECK(ui_click_id(c, "thread.jumpdate") == 0 && ui_click_id(c, "menu.45") == 0 && ui_click_id(c, "jumpcal.day.20260104") == 0 &&
+              ui_click_id(c, "modal.button.jump") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, lands_soon(c, next, 40) && !on_screen(c, first));
+        CHECK(ui_check(c, "messages", "thread_reply_landed", &UI_DEFAULT) == 0);
     }
     if (c) CHECK(ui_check(c, "messages", "jump_date_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

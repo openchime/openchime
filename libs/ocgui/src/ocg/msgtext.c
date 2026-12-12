@@ -277,6 +277,8 @@ static int      g_has_sel;      /* a (possibly empty) selection exists */
 static int      g_selecting;    /* left button held, dragging a selection */
 
 static uint64_t  g_thr_jump_mid;
+/* The thread's first message, lit because a jump landed on it, and until when. */
+static uint64_t  g_thr_root_lit, g_thr_root_until;
 
 static ocg_sephits g_sephits[48];
 
@@ -3389,6 +3391,7 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
         g_flash_mid = g_thr_jump_mid;
         g_flash_until = ocg_ui_now_ms() + OCG_MOTION_FLASH_MS;
         g_thr_jump_mid = 0;
+        g_thr_root_lit = 0;                  /* one thing lit: where the last jump landed */
     }
 
     if (*scroll > *scroll_max) *scroll = *scroll_max;
@@ -3758,6 +3761,19 @@ uint64_t ocg_msgtext_sel_f_mid(void) { return g_sel_f_mid; }
 void     ocg_msgtext_sel_f_mid_set(uint64_t v) { g_sel_f_mid = v; }
 uint64_t ocg_msgtext_thr_jump_mid(void) { return g_thr_jump_mid; }
 void     ocg_msgtext_thr_jump_mid_set(uint64_t v) { g_thr_jump_mid = v; }
+
+float ocg_msgtext_thr_root_land(uint64_t parent) {
+    uint64_t now = ocg_ui_now_ms();
+    if (parent && g_thr_jump_mid == parent) {
+        g_thr_scroll = 1e9f;                 /* held to the replies' top as they are laid out */
+        g_thr_jump_mid = 0;
+        g_flash_mid = 0;                     /* one thing lit: where the last jump landed */
+        g_thr_root_lit = parent;
+        g_thr_root_until = now + OCG_MOTION_FLASH_MS;
+    }
+    if (!parent || g_thr_root_lit != parent || now >= g_thr_root_until) return 0;
+    return ocg_motion_flash_alpha(now, g_thr_root_until, ocg_ui_motion_reduced());
+}
 uint64_t ocg_msgtext_hrx_mid(void) { return g_hrx_mid; }
 void     ocg_msgtext_hrx_mid_set(uint64_t v) { g_hrx_mid = v; }
 uint32_t ocg_msgtext_sel_a_pos(void) { return g_sel_a_pos; }

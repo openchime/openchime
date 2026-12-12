@@ -1472,7 +1472,8 @@ Each behaviour is marked with where it applies:
 
 - Jumping to a day works in a conversation or a thread's replies. *(All clients)* — `messages/history`
 - "JUMP TO" offers Today, Yesterday, Last week, Last month and A date…. *(Desktop)* — `messages/jump_date_app`
-- Landing flashes the message; empty places say "There are no messages here yet." or "There are no replies here yet." *(Desktop)* — not asserted: the flash and "There are no messages here yet." are asserted by `messages/jump_date_app`; "There are no replies here yet." cannot appear, as the daemon counts a thread's root as part of it; the owner keeps it as unreachable
+- Landing flashes the message; an empty conversation says "There are no messages here yet." *(Desktop)* — `messages/jump_date_app`
+- In a thread, the day it began lands on its first message: the replies go to their top and it flashes, as a reply landed on does. *(Desktop)* — `messages/jump_date_app`
 - A day without messages says "No messages on <day>; showing the next, <day>." *(Desktop)* — `messages/jump_date_app`
 - Future days are faint and cannot be picked; a typed future day says "That day has not happened yet." *(Desktop)* — `messages/jump_date_app`
 - Dates can be typed as 2026-05-03 or 3 May; Enter jumps, Esc closes. *(Desktop)* — `messages/jump_date_app`

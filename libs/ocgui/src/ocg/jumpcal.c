@@ -95,9 +95,10 @@ void ocg_jumpcal_date_jump_land(ocg_window *hwnd, const oca_model *m) {
     g_date_cid = g_date_parent = g_date_day = 0;
     if (parent) {
         /* In the thread, which must still be the one open: its pane scrolls to
-         * the reply and flashes it, as the transcript does a message. */
-        if (!m->thread_open || m->thread_channel != cid || m->thread_parent != parent) return;
-        if (!m->found_mid) { ocg_feedback_failed("There are no replies here yet."); return; }
+         * the reply and flashes it, as the transcript does a message. The
+         * thread's first message counts as part of it, and is landed on the
+         * same way (ocg_msgtext_thr_root_land), so something is always found. */
+        if (!m->thread_open || m->thread_channel != cid || m->thread_parent != parent || !m->found_mid) return;
         ocg_msgtext_thr_jump_mid_set(m->found_mid);
         g_thr_jump_deadline = ocg_ui_now_ms() + 4000;
     } else {
