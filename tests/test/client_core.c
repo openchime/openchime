@@ -7,6 +7,7 @@
  * is driven frame by frame, with no UI and no daemon. */
 
 #include "ocs/clock.h"
+#include "oca/templates.h"
 #include "oca/transcript.h"
 #include "oca/wdiff.h"
 #include "oca/client.h"     /* the core facade under test */
@@ -609,6 +610,26 @@ static void user_ev(oca_model *m, uint64_t uid, const char *name, uint8_t agent,
     e->user_id = uid; e->body = strdup(name); e->user_agent = agent; e->user_system = system;
     oca_model_apply(m, e);
     oca_ev_free(e);
+}
+
+/* Every template is whole: what it fills fits the daemon's limits, its message
+ * is there to be pinned, and each sets what its name says. */
+static void test_channel_templates(void) {
+    static const char *const NAMES[] = { "Project", "Help requests", "Team", "Announcements", "Bug triage", "Onboarding" };
+    size_t n = 0;
+    for (const oca_channel_template *t; (t = oca_channel_template_at(n)); n++) {
+        CHECK(n < 6 && !strcmp(t->name, NAMES[n]));
+        CHECK(t->topic[0] && strlen(t->topic) <= OCW_MAX_TOPIC && !strchr(t->topic, '\n'));
+        CHECK(t->description[0] && strlen(t->description) <= OCW_MAX_DESCRIPTION);
+        CHECK(t->pinned[0] && strlen(t->pinned) <= OCW_MAX_BODY_SIZE);
+        CHECK(t->managers_post == !strcmp(t->name, "Announcements"));
+        CHECK(t->n_bookmarks == (!strcmp(t->name, "Project") ? 2 : 0));
+        for (int i = 0; i < t->n_bookmarks; i++) CHECK(t->bookmarks[i].title[0] && !strncmp(t->bookmarks[i].address, "https://", 8));
+    }
+    CHECK(n == 6);
+    const oca_channel_template *p = oca_channel_template_at(0);
+    CHECK(!strcmp(p->topic, "What we're building and by when") && !strcmp(p->bookmarks[0].title, "Plan") && !strcmp(p->bookmarks[1].title, "Tracker"));
+    CHECK(strstr(oca_channel_template_at(1)->pinned, "How to ask") && strstr(oca_channel_template_at(2)->pinned, "Team norms"));
 }
 
 static void test_activity_from(void) {
@@ -9937,6 +9958,7 @@ int run_client_core_tests(void) {
     test_sidebar_options();
     test_smart_punct();
     test_channel_prefixes();
+    test_channel_templates();
     test_activity_from();
     test_audio_pref_check();
     test_last_reactable();

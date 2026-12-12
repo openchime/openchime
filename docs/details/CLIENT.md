@@ -2042,6 +2042,16 @@ client already knows (`libs/ocapp/src/oca/onboarding.c`,
   and how many are done ("3 of 5"). A step once ticked stays ticked; × puts the
   checklist away for good; it goes when all five are done. Both are kept in the
   workspace's client setting `ws_checklist`, so every device agrees.
+- **A channel from a template.** Create a channel offers "Start from a template"
+  (`libs/ocapp/src/oca/templates.c`): Blank, or one of six that set the channel
+  up for its purpose. Choosing one fills the topic and description, which stay
+  editable; once the channel is made the app posts and pins the template's
+  message, adds its bookmarks and sets who may post, each with the request the
+  app already makes for it. **Project** pins how the channel is used, with
+  placeholder bookmarks Plan and Tracker to edit; **Help requests** pins "How to
+  ask"; **Team**, "Team norms"; **Announcements** lets only managers and admins
+  post; **Bug triage** pins the steps for each bug; **Onboarding**, a first-week
+  checklist.
 - **A new channel's cards.** A channel with no messages yet shows, under "No
   messages yet", cards for Add people, Add a description and Add a bookmark,
   each opening the action it names; they go with its first message.

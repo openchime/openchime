@@ -47,6 +47,7 @@
 #include "ocg/voice.h"
 #include "ocg/workspaces.h"
 #include "ocg/wsmgr.h"
+#include "oca/templates.h"
 
 #define SUBCMD_PAUSE  (-100)   /* OCG_MK_SUB sentinel: the pause-notifications flyout */
 
@@ -529,6 +530,23 @@ void ocg_dispatch_main_pdm_start(uint64_t uid, const char *text) {
     oca_client_open_dm(ocg_ui_client(), uid, 1);
 }
 
+/* Create a channel's template chosen: its topic and description into the form's
+ * fields, over what the one chosen before put there but not over anything the
+ * person wrote. */
+enum { NEWCHAN_F_TEMPLATE = 2, NEWCHAN_F_TOPIC, NEWCHAN_F_DESCRIPTION };
+static const oca_channel_template *g_tpl_shown;
+static void template_picked(int field, int val) {
+    if (field != NEWCHAN_F_TEMPLATE) return;
+    const oca_channel_template *t = val > 0 ? oca_channel_template_at((size_t)val - 1) : NULL;
+    for (int k = NEWCHAN_F_TOPIC; k <= NEWCHAN_F_DESCRIPTION; k++) {
+        ocg_field *e = ocg_field_form_edit()[k];
+        const char *had = !g_tpl_shown ? "" : k == NEWCHAN_F_TOPIC ? g_tpl_shown->topic : g_tpl_shown->description;
+        if (e && !strcmp(e->buf, had)) ocg_field_set(e, !t ? "" : k == NEWCHAN_F_TOPIC ? t->topic : t->description);
+    }
+    g_tpl_shown = t;
+    ocg_ui_invalidate();
+}
+
 void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     const oca_model *m = ocg_ui_model();
     if ((cmd >= OCG_CC_MUTE && cmd <= OCG_CC_LAST) || (cmd >= OCG_CH_MORE && cmd <= OCG_CH_LAST) ||
@@ -602,18 +620,29 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (ocg_ui_pc_open()) ocg_composer_poll_compose_close_now();
         break;
     case 1: {   /* the wire has always carried is_public; now so does the UI. */
-        ocg_text_field f[4] = {
+        static char offered[256];     /* Blank, then each template by name */
+        size_t ol = (size_t)snprintf(offered, sizeof offered, "Blank");
+        for (size_t i = 0; oca_channel_template_at(i) && ol < sizeof offered; i++)
+            ol += (size_t)snprintf(offered + ol, sizeof offered - ol, "|%s", oca_channel_template_at(i)->name);
+        ocg_text_field f[5] = {
             { OCG_FF_TEXT,   "Channel name", "Lower-case, no spaces. Names are unique.", "" },
             { OCG_FF_CHOICE, "Visibility",   "Public|Private",                            "0" },
+            { OCG_FF_SELECT, "Start from a template", offered,                            "0" },
             { OCG_FF_TEXT,   "Topic",        "Optional. One line in the channel's header.", "" },
             { OCG_FF_MULTILINE, "Description", "Optional. What the channel is for, on its About tab.", "" },
         };
         static char prefixes[1024];   /* the workspace's name prefixes, suggested */
         if (oca_model_workspace_setting(ocg_ui_model(), "channel_prefixes", prefixes, sizeof prefixes)) ocg_modal_form_suggest_arm(0, prefixes);
-        if (ocg_modal_form_dialog(hwnd, "Create a channel", f, 4) && f[0].value[0]) {
-            /* Then, as Slack does, it opens with Add people (ocg_members_created_tick). */
-            oca_client_create_channel_with(ocg_ui_client(), f[0].value, atoi(f[1].value) == 0, f[2].value, f[3].value);
-            ocg_members_await_created(f[0].value);
+        g_tpl_shown = NULL;
+        ocg_modal_form_on_pick_set(template_picked);
+        int ok = ocg_modal_form_dialog(hwnd, "Create a channel", f, 5);
+        ocg_modal_form_on_pick_set(NULL);
+        if (ok && f[0].value[0]) {
+            /* Then, as Slack does, it opens with Add people, and the rest of its
+             * template is set (ocg_members_created_tick). */
+            int t = atoi(f[2].value);
+            oca_client_create_channel_with(ocg_ui_client(), f[0].value, atoi(f[1].value) == 0, f[3].value, f[4].value);
+            ocg_members_await_created(f[0].value, t > 0 ? oca_channel_template_at((size_t)t - 1) : NULL);
         }
         break; }
     case OCG_CERT_CMD_COPY: ocg_workspaces_cert_q_copy(hwnd); break;

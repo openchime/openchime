@@ -805,6 +805,8 @@ Each behaviour is marked with where it applies:
 - Channel names are up to 64 bytes; an empty name does nothing. *(All clients)* — `channels/creating_channels`, `channels/creating_channels_app`
 - A taken name says "a channel of that name already exists"; an invalid one "that is not a valid channel name". *(All clients)* — `channels/creating_channels_app`
 - Create a channel asks a lower-case name with no spaces, Public or Private, and an optional topic and description. *(Desktop)* — `channels/creating_channels_app`
+- Create a channel offers "Start from a template": Blank, Project, Help requests, Team, Announcements, Bug triage or Onboarding; choosing one fills the topic and description, which stay editable. *(Desktop)* — `channels/channel_templates_app`
+- A channel made from a template starts with its message pinned, its bookmarks, and, for Announcements, posting limited to its managers and admins. *(Desktop)* — `channels/channel_templates_app`
 - A channel just made opens with Add people showing, with Skip; text typed in a dialog never reaches what is behind it. *(Desktop)* — `channels/creating_channels_app`
 - Create a channel asks a lower-case name with no spaces, and Public or Private. *(Desktop)* — `channels/creating_channels_app`
 - A channel's bookmarks sit beside its tabs; its managers, admins and owners add, edit, move and remove them, and everyone in it sees each change. *(Desktop)* — `channels/bookmarks_app`

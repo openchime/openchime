@@ -914,6 +914,64 @@ static long long db_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long 
     return n;
 }
 
+/* Create a channel `name` from the `k`th template (1 the first), with the arrow
+ * keys: its form left open. */
+static int from_template(ui_client *c, const char *name, int k) {
+    if (ui_click_id(c, "rail.new") != 0 || ui_click_id(c, "menu.1") != 0 || field_type(c, name) != 0 ||
+        ui_key(c, "Tab", 0, 0) != 0 || ui_key(c, "Tab", 0, 0) != 0) return -1;
+    for (int i = 0; i < k; i++) if (ui_key(c, "Down", 0, 0) != 0) return -1;
+    return ui_sync(c);
+}
+
+/* channel_templates_app:
+ * - Create a channel offers "Start from a template": Blank, Project, Help requests, Team, Announcements, Bug triage or Onboarding; choosing one fills the topic and description, which stay editable. (Desktop)
+ * - A channel made from a template starts with its message pinned, its bookmarks, and, for Announcements, posting limited to its managers and admins. (Desktop)
+ */
+static void test_channel_templates_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[300];
+        /* Project, then back to Blank, then Project: filled, emptied, filled. */
+        CHECK(from_template(c, "apollo", 1) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Start from a template") && ui_shows(c, "What we're building and by when") &&
+                        ui_shows(c, "Planning, decisions and progress on the project, in one place."));
+        CHECK(ui_check(c, "channels", "create_from_template", &UI_DEFAULT) == 0);
+        CHECK(ui_key(c, "Up", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_shows(c, "What we're building and by when"));
+        CHECK(ui_key(c, "Down", 0, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='apollo' AND topic LIKE 'What we_re building and by when' "
+                                     "AND description LIKE 'Planning, decisions%' AND post_policy=0", 1) == 1);
+        for (int k = 0; k < 40 && !ui_tree_has(c, "members.add.cancel", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks b JOIN channels c ON c.id=b.channel_id WHERE c.name='apollo' "
+                                     "AND ((b.position=0 AND b.title='Plan') OR (b.position=1 AND b.title='Tracker'))", 2) == 2);
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM pins p JOIN messages m ON m.id=p.message_id JOIN channels c ON c.id=m.channel_id "
+                                     "WHERE c.name='apollo' AND CAST(m.body AS TEXT) LIKE '*Welcome to the project%'", 1) == 1);
+        CHECK(ui_click_id(c, "members.add.cancel") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Plan") && ui_shows(c, "Tracker") && ui_shows(c, "Welcome to the project"));
+        CHECK(ui_check(c, "channels", "from_project", &UI_DEFAULT) == 0);
+        /* Announcements, its topic written over first: what was written stays through a change of template. */
+        CHECK(from_template(c, "news", 0) == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "Mine") == 0 && ui_key(c, "Tab", 0, 1) == 0);
+        for (int i = 0; i < 4; i++) ui_key(c, "Down", 0, 0);
+        CHECK(ui_sync(c) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='news' AND topic='Mine' AND description LIKE 'Announcements from%'", 1) == 1);
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='news' AND post_policy=1", 1) == 1);
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM pins p JOIN messages m ON m.id=p.message_id JOIN channels c ON c.id=m.channel_id "
+                                     "WHERE c.name='news' AND CAST(m.body AS TEXT) LIKE '*This channel is for announcements%'", 1) == 1);
+        /* Blank: none of it. */
+        CHECK(ui_tree_has(c, "members.add.cancel", nm, sizeof nm) && ui_click_id(c, "members.add.cancel") == 0);
+        CHECK(from_template(c, "plain", 0) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(db_rows_soon(c, r.f.d, "SELECT COUNT(*) FROM channels WHERE name='plain' AND COALESCE(topic,'')='' AND COALESCE(description,'')=''", 1) == 1);
+        for (int k = 0; k < 10; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.name='plain' AND CAST(m.body AS TEXT)<>''") == 0);
+    }
+    if (c) CHECK(ui_check(c, "channels", "channel_templates_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* creating_channels_app:
  * - Create a channel asks a lower-case name with no spaces, Public or Private, and an optional topic and description. (Desktop)
  * - Channel names are up to 64 bytes; an empty name does nothing. (All clients)
@@ -966,7 +1024,7 @@ static void test_creating_channels_app(void) {
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.1") == 0 && field_type(c, "launch-day") == 0);
         CHECK_SCREEN(c, ui_shows(c, "Topic") && ui_shows(c, "Description"));
         /* Visibility, a choice, takes no text: what is typed there goes nowhere. */
-        CHECK(ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "stray") == 0 && ui_key(c, "Tab", 0, 0) == 0 &&
+        CHECK(ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "stray") == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_key(c, "Tab", 0, 0) == 0 &&
               ui_text(c, "Ship on Friday") == 0 && ui_key(c, "Tab", 0, 0) == 0 &&
               ui_text(c, "Everything about the launch.") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, !ui_shows(c, "stray"));
@@ -1890,6 +1948,7 @@ int run_channels_tests(void) {
     FLOW(removing_members);
     FLOW(channel_access);
     FLOW(default_channels);
+    FLOW(channel_templates_app);
     FLOW(creating_channels_app);
     FLOW(post_policy_app);
     FLOW(split_view_app);

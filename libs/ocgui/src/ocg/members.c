@@ -267,6 +267,11 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role) {
 static char        g_created_name[OCW_MAX_CHANNEL_NAME + 1];
 static oca_client *g_created_cl;
 static uint64_t    g_created_old, g_created_at, g_created_cid;
+static const oca_channel_template *g_created_tpl;
+/* A template's message on its way, to be pinned once it has its id. */
+static oca_client *g_topin_cl;
+static uint64_t    g_topin_cid, g_topin_at;
+static const char *g_topin_body;
 
 static const oca_channel *created_find(const oca_model *m) {
     for (size_t i = 0; m && i < m->n_channels; i++) {
@@ -277,7 +282,8 @@ static const oca_channel *created_find(const oca_model *m) {
     return NULL;
 }
 
-void ocg_members_await_created(const char *name) {
+void ocg_members_await_created(const char *name, const oca_channel_template *tpl) {
+    g_created_tpl = tpl;
     snprintf(g_created_name, sizeof g_created_name, "%s", name ? name : "");
     g_created_cl = ocg_ui_client();
     g_created_at = ocg_ui_now_ms();
@@ -286,7 +292,33 @@ void ocg_members_await_created(const char *name) {
     if (c) g_created_old = c->channel_id;
 }
 
+/* A channel just made from a template: its message posted, its bookmarks added
+ * and its posting limited at once; the message pinned when it is back with its
+ * id. */
+static void created_from(uint64_t cid, const oca_channel_template *t) {
+    oca_client *cl = ocg_ui_client();
+    oca_client_send(cl, cid, t->pinned);
+    for (int i = 0; i < t->n_bookmarks; i++) oca_client_set_bookmark(cl, cid, 0, t->bookmarks[i].title, t->bookmarks[i].address);
+    if (t->managers_post) oca_client_update_channel(cl, cid, OCW_CHUP_POST_MANAGERS, "");
+    g_topin_cl = cl; g_topin_cid = cid; g_topin_body = t->pinned; g_topin_at = ocg_ui_now_ms();
+}
+
+static void topin_tick(void) {
+    if (!g_topin_cid) return;
+    const oca_model *m = ocg_ui_model();
+    if (g_topin_cl != ocg_ui_client() || ocg_ui_now_ms() - g_topin_at > 30000) { g_topin_cid = 0; return; }
+    const oca_channel *c = m ? oca_model_channel((oca_model *)m, g_topin_cid) : NULL;
+    for (size_t i = 0; c && i < c->n_msgs; i++) {
+        const oca_msg *x = &c->msgs[i];
+        if (x->author_id != m->user_id || !x->message_id || !x->body || strcmp(x->body, g_topin_body) != 0) continue;
+        oca_client_pin(g_topin_cl, g_topin_cid, x->message_id, OCW_PIN_ADD);
+        g_topin_cid = 0;
+        return;
+    }
+}
+
 void ocg_members_created_tick(ocg_window *hwnd) {
+    topin_tick();
     if (!g_created_name[0]) return;
     if (g_created_cl != ocg_ui_client() || ocg_ui_now_ms() - g_created_at > 30000) { g_created_name[0] = '\0'; return; }
     if (ocg_ui_modal_open()) return;
@@ -295,6 +327,8 @@ void ocg_members_created_tick(ocg_window *hwnd) {
     g_created_name[0] = '\0';
     g_created_cid = c->channel_id;
     ocg_members_open(hwnd, g_created_cid, 1);
+    if (g_created_tpl) created_from(g_created_cid, g_created_tpl);
+    g_created_tpl = NULL;
     ocg_composer_tgt_quiet_set(1);   /* Add and Skip in sight until someone is asked for */
 }
 

@@ -2,6 +2,7 @@
 #ifndef OCG_MEMBERS_H
 #define OCG_MEMBERS_H
 
+#include "oca/templates.h"
 #include "ocg/ui.h"
 #include "ocg/activity.h"
 #include "ocg/composer.h"
@@ -104,8 +105,9 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role);
  * Remove is on their row. */
 void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding);
 /* A channel asked to be made under `name`: once it arrives, it opens with Add
- * people showing, whose Cancel reads Skip (as Slack does). */
-void ocg_members_await_created(const char *name);
+ * people showing, whose Cancel reads Skip (as Slack does), and what template
+ * `tpl` (NULL for none) sets beyond its topic and description is set. */
+void ocg_members_await_created(const char *name, const oca_channel_template *tpl);
 void ocg_members_created_tick(ocg_window *hwnd);
 /* Whether Add people's Cancel reads Skip: opened for a channel just made. */
 int ocg_members_add_skips(void);
