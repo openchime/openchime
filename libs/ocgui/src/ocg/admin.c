@@ -1501,7 +1501,7 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     /* Members first: the tab an admin comes for most. */
     static const int ORDER[OCG_ADM_COUNT] = { OCG_ADM_MEMBERS, OCG_ADM_STORAGE, OCG_ADM_AUDIT, OCG_ADM_INVITES, OCG_ADM_GROUPS,
                                               OCG_ADM_ALERTS, OCG_ADM_EMOJI, OCG_ADM_USAGE, OCG_ADM_BLOCKS, OCG_ADM_PFIELDS,
-                                              OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS };
+                                              OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_LINKIFIERS };
     float tx = reg.left + 16, ty = reg.top + OCG_EMOJI_HEADER_H;
     int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
     /* The row wraps: a tab that would pass the edge starts a second row (a

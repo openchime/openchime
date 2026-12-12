@@ -679,6 +679,8 @@ static void test_members_app(void) {
             inside = inside && item_rect(a, t, &l, &tp, &rr, &b) && rr <= 1120 && rr > l;
         }
         CHECK_SCREEN(a, inside);
+        CHECK(ui_click_id(a, "admin.tab.linkifiers") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "Linkifiers"));
         CHECK(ui_click_id(a, "admin.tab.members") == 0 && ui_sync(a) == 0);
         for (int k = 0; k < 40 && !ui_tree_has(a, rd, NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
         /* Everyone, by name; her own last seen known, as an owner's. */
