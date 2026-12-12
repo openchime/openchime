@@ -2,6 +2,7 @@
  * OpenChime client — network thread. See net.h.
  */
 
+#include "ocs/host.h"
 #include "ocs/clock.h"
 #include "oca/net.h"
 #include "oca/wellknown.h"   /* a published fingerprint, read */
@@ -1391,6 +1392,10 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_EMAIL_PREFS) {
+            ocw_email_prefs pr;
+            oca_ev *e = ocw_decode_email_prefs(&p, &pr) == OCW_OK ? oca_ev_new(OCA_EV_EMAIL_PREFS) : NULL;
+            if (e) { e->email = pr; oca_queue_push(to_ui, e); }
         } else if (hdr.msg_type == OCW_MSG_RECAP) {
             ocw_recap rc;
             if (ocw_decode_recap(&p, &rc) == OCW_OK) {
@@ -3856,6 +3861,18 @@ static void cert_seen_fill(oca_cert_seen *s, const unsigned char fp[OCN_TLS_FING
     }
 }
 
+static const char *g_app = "App";
+void oca_net_app_name(const char *name) { g_app = name; }
+
+/* What this device calls itself to the workspace, for its owner's list of
+ * devices and the notice of a new one: "Desktop app on Windows (LAPTOP)". */
+static void device_label(char *out, size_t cap) {
+    char host[64];
+    const char *os = ocs_os_name();
+    ocs_host_name(host, sizeof host);
+    snprintf(out, cap, "%s%s%s%s%s%s", g_app, os[0] ? " on " : "", os, host[0] ? " (" : "", host, host[0] ? ")" : "");
+}
+
 /* The probe's exchange once a connection is up: HELLO, then the WELCOME (or
  * REJECT) and AUTH_CHALLENGE it is answered with, read into `out`. The number
  * of sources written, or OCA_PROBE_*. */
@@ -4180,8 +4197,10 @@ static int conn_greet(oca_net *n, net_conn *k, int reconnecting, int have_sess, 
 
     /* HELLO -> WELCOME */
     {
-        uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-        ocw_hello h = { OCW_PROTOCOL_VERSION, OCW_PROTOCOL_VERSION, ocw_slice_str("openchime-client/0.1") };
+        uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        char label[96];
+        device_label(label, sizeof label);
+        ocw_hello h = { OCW_PROTOCOL_VERSION, OCW_PROTOCOL_VERSION, ocw_slice_str(label) };
         if (ocw_encode_hello(&w, &h) != OCW_OK || write_all(&k->link, buf, w.len, &n->stop) != 0) goto out;
         ocw_header hdr; ocw_rbuf p;
         if (read_one(&k->link, &k->fb, &hdr, &p, &n->stop) != 0) goto out;
@@ -5055,6 +5074,11 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_notify_pref sp = { c->channel_id, c->op };   /* op = level */
             if (ocw_encode_set_notify_pref(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_EMAIL_PREFS) {
+            uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            if (ocw_encode_set_email_prefs(&w, OCW_PROTOCOL_VERSION, &c->email) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_RECAP_SET) {

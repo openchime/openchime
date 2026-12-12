@@ -718,8 +718,8 @@ uint32_t ocd_dbwriter_outstanding(ocd_dbwriter *w, uint64_t conn) {
 }
 
 void ocd_dbwriter_sweep_now(ocd_dbwriter *w) {
-    static const int types[4] = { OCD_JOB_FIRE_SCHEDULED, OCD_JOB_FIRE_REMINDERS, OCD_JOB_EXPIRE_MUTES, OCD_JOB_RECAP_DUE };
-    for (int i = 0; i < 4; i++) {
+    static const int types[5] = { OCD_JOB_FIRE_SCHEDULED, OCD_JOB_FIRE_REMINDERS, OCD_JOB_EXPIRE_MUTES, OCD_JOB_RECAP_DUE, OCD_JOB_EMAIL_DUE };
+    for (int i = 0; i < 5; i++) {
         ocd_job *j = ocd_job_new(types[i], 0);
         if (j) ocd_dbwriter_submit(w, j);
     }
@@ -906,6 +906,10 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_RECAP_SET)         return ocd_dbw_process_recap_set(w->db, j);
     if (j->type == OCD_JOB_RECAP_GET)         return ocd_dbw_process_recap_get(w->db, j);
     if (j->type == OCD_JOB_RECAP_DUE)         return ocd_dbw_process_recap_due(w->db, j);
+    if (j->type == OCD_JOB_EMAIL_DUE)         return ocd_dbw_process_email_due(w->db, j);
+    if (j->type == OCD_JOB_EMAIL_DONE)        return ocd_dbw_process_email_done(w->db, j);
+    if (j->type == OCD_JOB_SET_EMAIL_PREFS)   return ocd_dbw_process_set_email_prefs(w->db, j);
+    if (j->type == OCD_JOB_EMAIL_LINK)        return ocd_dbw_process_email_link(w->db, j);
     if (j->type == OCD_JOB_EXPIRE_MUTES)      return ocd_dbw_process_expire_mutes(w->db, j);
     if (j->type == OCD_JOB_SCHEDULE)          return ocd_dbw_process_schedule(w->db, j);
     if (j->type == OCD_JOB_LIST_SCHEDULED)    return ocd_dbw_process_list_scheduled(w->db, j);

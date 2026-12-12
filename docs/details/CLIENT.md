@@ -511,6 +511,11 @@ model; translate input to intents }, stop.
   - **who-reacted** — `w` on a selected message (or the message menu's "Who
     reacted") overlays the full reactor list, each reactor paired with the emoji
     they used (REQ-071).
+  - **email settings** — "Email settings" in the launcher edits them as one
+    line, `mentions 30; digest weekdays 08:00; devices on`
+    (`libs/ocapp/src/oca/emailprefs.c`), and "Notifications" shows it, or that the
+    workspace sends none. The graphical client has them as rows of Preferences,
+    Notifications, and Admin shows the workspace's in Email, read-only;
   - **notification prefs + DND** — the launcher's "Notifications" overlays the DND
     window + per-channel levels; the channel menu's "Notify: all|mentions|none"
     sets the focused channel; the launcher's "Do not disturb" sets the

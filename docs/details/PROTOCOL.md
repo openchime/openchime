@@ -379,6 +379,7 @@ type-specific payload. All multi-byte integers are **network byte order**
 > client and daemon ship together (ARCH-61) there is no compatibility window to
 > preserve — only a mismatch to detect loudly, which is why a frame *layout*
 > change moves the number even when it adds one byte.
+> Version 99 added `SET_EMAIL_PREFS` and `EMAIL_PREFS`, a person's email settings.
 
 ### 2.1 Size limits (ARCH-30, REQ-054)
 
@@ -3663,6 +3664,17 @@ existing field, which a client that does not know it shows as it shows any
 unknown kind.
 
 
+**Email settings** (REQ-365 to REQ-367, §5.9e). **`SET_EMAIL_PREFS` (C → S), `0x01CB`** and
+**`EMAIL_PREFS` (S → C), `0x01CC`** carry the same fields: `{ levels: u8,
+mentions: u8, delay_min: u16, digest: u8, digest_days: u8, digest_min: u16,
+new_signin: u8 }`. `delay_min` is 10, 30, 60 or 240; `digest_days` is bits, bit 0
+Sunday, at least one set; `digest_min` is minutes of the person's own day.
+`levels` is the server's to say and ignored when set: 1 this server sends email, 2
+the workspace sends mention email, 4 the workspace sends digests; a client says
+which is off in place of the choices. `EMAIL_PREFS` follows every `NOTIFY_PREFS`
+and answers `SET_EMAIL_PREFS`, to every connection the person has. A value out
+of range is `ERROR` `MALFORMED_FRAME`, and nothing changes.
+
 **The daily recap.** **`RECAP_SET` (C → S), `0x0180`** and **`RECAP` (S → C),
 `0x0181`** share one layout `{ time_min: u16, days: u8, tz_offset_min: i16,
 count: u8, count × channel_id: u64 }`: the minute of the day (0–1439) on the days
@@ -5152,6 +5164,8 @@ message type takes a value this table does not hold.
 | `0x01C8` | `GET_SIDEBAR_SUGGESTIONS` | C → S | the sections my sidebar could have, asked for (§5.7e) |
 | `0x01C9` | `SIDEBAR_SUGGESTIONS` | S → C | them, at most three (§5.7e) |
 | `0x01CA` | `CALL_CAPTION` | S → C | a line of a call's transcript as it is heard, to the call (§5.17) |
+| `0x01CB` | `SET_EMAIL_PREFS` | C → S | a person's email settings, whole (§5.9e) |
+| `0x01CC` | `EMAIL_PREFS` | S → C | them, and what the server and the workspace allow (§5.9e) |
 
 ### Reminders for people and channels (REQ-283)
 

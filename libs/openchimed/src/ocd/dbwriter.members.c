@@ -1,6 +1,7 @@
 /* The database writer (dbwriter.h): the workspace's members -- invites, roles,
  * enabling and removing people, and user groups (REQ-307-309, ARCH-114). */
 
+#include "ocd/emailmsg.h"
 #include "ocd/dbwriter.priv.h"
 
 const char *ocd_dbw_u8_to_role(uint8_t r) {
@@ -265,6 +266,12 @@ ocd_dbres *ocd_dbw_process_invite_user(ocd_dbwriter *w, const ocd_job *j) {
         r->invite_email = strdup(email);
         for (char *p = r->invite_email; p && *p; p++)
             if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+        /* Its mail, owed with it (EMAIL.md §5). */
+        if (ocd_config_get()->invite_mail && !j->mail_withheld && r->invite_email) {
+            char f[48];
+            snprintf(f, sizeof f, "\"expiresAt\":%llu", (unsigned long long)(expiry / 1000u));
+            if (ocd_dbw_email_queue(db, OCD_EMAIL_INVITE, r->invite_id, 0, r->invite_email, f) == 0) r->email_owed = 1;
+        }
     }
     ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "user.invite", j->user_id, 0,
                 ocd_dbw_u8_to_role(j->role), 1, email);

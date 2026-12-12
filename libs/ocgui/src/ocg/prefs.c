@@ -60,6 +60,35 @@ enum { PREF_ROW_AWAY_IDLE = 170 };
 static const unsigned AWAY_MINS[4] = { 0, 5, 10, 30 };
 static int g_pref_away_idle = 2;     /* an index into AWAY_MINS: 10 minutes */
 
+/* Notifications' email (REQ-367): the server keeps it, not the settings. What is
+ * chosen here is held until Save; until something is, the page shows what the
+ * server last said. */
+enum { PREF_ROW_EMAIL_MENTIONS = 500, PREF_ROW_EMAIL_DIGEST, PREF_ROW_EMAIL_TIME, PREF_ROW_EMAIL_SIGNIN };
+static const uint16_t EMAIL_DELAY[5] = { 0, 10, 30, 60, 240 };
+static const uint8_t  EMAIL_DAYS[4]  = { 0, 0x3E, 0x7F, 0x02 };   /* off, weekdays, every day, Mondays */
+static const uint16_t EMAIL_TIME[4]  = { 7 * 60, 8 * 60, 12 * 60, 17 * 60 };
+static ocw_email_prefs g_email_pref;
+static int g_email_chosen;
+
+static const ocw_email_prefs *email_prefs(void) {
+    static const ocw_email_prefs NONE;
+    const oca_model *m = ocg_ui_model();
+    return g_email_chosen ? &g_email_pref : m ? &m->email : &NONE;
+}
+
+static void email_choose(int row, int v) {
+    if (!g_email_chosen) { g_email_pref = *email_prefs(); g_email_chosen = 1; }
+    ocw_email_prefs *p = &g_email_pref;
+    if (row == PREF_ROW_EMAIL_MENTIONS && v >= 0 && v < 5) {
+        p->mentions = v > 0;
+        if (v) p->delay_min = EMAIL_DELAY[v];
+    } else if (row == PREF_ROW_EMAIL_DIGEST && v >= 0 && v < 4) {
+        p->digest = v > 0;
+        if (v) p->digest_days = EMAIL_DAYS[v];
+    } else if (row == PREF_ROW_EMAIL_TIME && v >= 0 && v < 4) p->digest_min = EMAIL_TIME[v];
+    else if (row == PREF_ROW_EMAIL_SIGNIN) p->new_signin = v != 0;
+}
+
 /* Appearance's "Show emoji as text". */
 enum { PREF_ROW_EMOJI_TEXT = 180 };
 
@@ -203,7 +232,7 @@ static int g_win_h;
 
 static int g_win_max;
 
-static ocg_pref_hits g_pref_hits[64];   /* every chip on the busiest page, Notifications, with room */
+static ocg_pref_hits g_pref_hits[96];   /* every chip on the busiest page, Notifications, with room */
 
 static int g_n_pref_hits;
 
@@ -329,6 +358,8 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_READ_MODE, "readmode" },  { PREF_ROW_CONFIRM_ALL, "confirmall" },
     { PREF_ROW_STATUS_CALL, "statuscall" },
     { PREF_ROW_AWAY_IDLE, "awayidle" },
+    { PREF_ROW_EMAIL_MENTIONS, "email.mentions" }, { PREF_ROW_EMAIL_DIGEST, "email.digest" },
+    { PREF_ROW_EMAIL_TIME, "email.time" },         { PREF_ROW_EMAIL_SIGNIN, "email.signin" },
     { PREF_ROW_EMOJI_TEXT, "emojitext" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_SND_MESSAGE, "snd.message" }, { PREF_ROW_SND_PRIORITY, "snd.priority" },
@@ -372,6 +403,8 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_CONFIRM_ALL: g_pref_confirm_all = v ? 1 : 0; break;
     case PREF_ROW_STATUS_CALL: g_pref_status_call = v ? 1 : 0; break;
     case PREF_ROW_AWAY_IDLE: if (v >= 0 && v < 4) g_pref_away_idle = v; break;
+    case PREF_ROW_EMAIL_MENTIONS: case PREF_ROW_EMAIL_DIGEST: case PREF_ROW_EMAIL_TIME: case PREF_ROW_EMAIL_SIGNIN:
+        email_choose(row, v); break;
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
     case PREF_ROW_TOASTPOS: g_pref_toastpos = v; break;
     case PREF_ROW_SAY_SENDER: case PREF_ROW_SAY_TIME: case PREF_ROW_SAY_REACTIONS:
@@ -676,6 +709,8 @@ static void scheme_set(int scheme) {
 void ocg_prefs_save(void) {
     if (!ocg_ui_client()) return;
     ocg_ui_rail_opts_save(ocg_ui_model());              /* the Navigation group, its own key */
+    if (g_email_chosen) oca_client_set_email_prefs(ocg_ui_client(), &g_email_pref);
+    g_email_chosen = 0;
     if (!g_read) { g_save_held = 1; return; }
     char enc[448];   /* within OCW_SETTING_VALUE_MAX; the quick reactions alone may take 160 */
     /* Zoom is deliberately absent: it is per window and transient (ARCH-97), so
@@ -935,6 +970,7 @@ void ocg_prefs_load(const oca_model *m) {
 }
 
 void ocg_prefs_snapshot(void) {
+    g_email_chosen = 0;
     g_prefs_snap.theme   = ocg_theme_mode();
     g_prefs_snap.time24  = ocg_ui_pref_time24();
     g_prefs_snap.members = g_pref_members;
@@ -973,6 +1009,7 @@ void ocg_prefs_restore(void) {
      * palette change like any other, and restoring the old palette while every
      * raster still holds the previewed one is the same defect arriving by the
      * back door. */
+    g_email_chosen = 0;
     if (ocg_theme_mode() != g_prefs_snap.theme) ocg_prefs_theme_set(g_prefs_snap.theme);
     ocg_ui_pref_time24_set(g_prefs_snap.time24);
     g_pref_members = g_prefs_snap.members;
@@ -1676,6 +1713,30 @@ static float pref_row(ocg_gfx *rt, ocg_rectf body, float y, int row,
     return rule + 15;
 }
 
+/* Notifications' email rows; where the server sends none, or the workspace has a
+ * kind off, the row says so in place of its choices. */
+static float email_rows(ocg_gfx *rt, ocg_rectf body, float y) {
+    const ocw_email_prefs *p = email_prefs();
+    static const char *DELAY[5] = { "Off", "10 min", "30 min", "1 hour", "4 hours" }, *DAYS[4] = { "Off", "Weekdays", "Every day", "Mondays" };
+    static const char *T24[4] = { "07:00", "08:00", "12:00", "17:00" }, *T12[4] = { "7 AM", "8 AM", "12 PM", "5 PM" }, *ONOFF[2] = { "Off", "On" };
+    const char *label = "Email me about unread mentions and messages";
+    int cur = p->mentions ? -1 : 0;
+    if (!(p->levels & OCW_EMAIL_PROVIDER)) return pref_row(rt, body, y, PREF_ROW_EMAIL_MENTIONS, "Email", "Email isn't set up on this workspace.", NULL, 0, -1);
+    for (int i = 1; i < 5; i++) if (p->mentions && p->delay_min == EMAIL_DELAY[i]) cur = i;
+    if (p->levels & OCW_EMAIL_WS_MENTIONS)
+        y = pref_row(rt, body, y, PREF_ROW_EMAIL_MENTIONS, label, "When you haven't read a mention or direct message after this long. It says who and where, never what was written.", DELAY, 5, cur);
+    else y = pref_row(rt, body, y, PREF_ROW_EMAIL_MENTIONS, label, "Your workspace doesn't email about mentions.", NULL, 0, -1);
+    cur = p->digest ? -1 : 0;
+    for (int i = 1; i < 4; i++) if (p->digest && p->digest_days == EMAIL_DAYS[i]) cur = i;
+    if (p->levels & OCW_EMAIL_WS_DIGEST) {
+        y = pref_row(rt, body, y, PREF_ROW_EMAIL_DIGEST, "Email me a digest", "What you have unread: mentions, direct messages and starred channels. None comes when there is nothing.", DAYS, 4, cur);
+        cur = -1;
+        for (int i = 0; i < 4; i++) if (p->digest_min == EMAIL_TIME[i]) cur = i;
+        if (p->digest) y = pref_row(rt, body, y, PREF_ROW_EMAIL_TIME, "Digest time", "In your own time zone.", ocg_ui_pref_time24() ? T24 : T12, 4, cur);
+    } else y = pref_row(rt, body, y, PREF_ROW_EMAIL_DIGEST, "Email me a digest", "Your workspace doesn't send digests.", NULL, 0, -1);
+    return pref_row(rt, body, y, PREF_ROW_EMAIL_SIGNIN, "Email me about a new device", "When your account signs in on a device it hasn't used in 90 days.", ONOFF, 2, p->new_signin ? 1 : 0);
+}
+
 const char *ocg_prefs_pref_row_aid(int row) {
     for (size_t i = 0; i < sizeof g_pref_row_aids / sizeof g_pref_row_aids[0]; i++)
         if (g_pref_row_aids[i].row == row) return g_pref_row_aids[i].aid;
@@ -2123,6 +2184,7 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
         y = pref_row(rt, body, y, PREF_ROW_FLASH, "Flash the taskbar",
                      "For a mention, a keyword, a priority person or a DM.",
                      FLASHV, 3, g_pref_flash);
+        y = email_rows(rt, body, y);
         /* Levels, quiet hours and the global default live in their own sheet, and
          * this points at it rather than duplicating it: two places to set the same
          * value is how they end up disagreeing. */

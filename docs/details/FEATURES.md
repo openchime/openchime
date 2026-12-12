@@ -2645,6 +2645,20 @@ Each behaviour is marked with where it applies:
 - A reply notifies the thread's participants at the mentions level. *(Server)* — `notifications/who`
 - Your own messages never notify; muted conversations and authors never; priority people always; quiet hours silence; All, Mentions or None decide the rest. *(All clients)* — `notifications/who`
 
+### Email settings
+
+- "Email me about unread mentions and messages": Off, 10 min, 30 min (the workspace's default), 1 hour or 4 hours. *(Desktop)* — `notifications/email_app`
+- "Email me a digest": Off (default), Weekdays, Every day or Mondays, with a time once it is on. *(Desktop)* — `notifications/email_app`
+- "Email me about a new device" is on unless turned off. *(Desktop)* — `notifications/email_app`
+- Email settings are saved with Preferences and shown on the person's other devices. *(Desktop)* — `notifications/email_app`
+- Where the server sends no email, or the workspace has a kind off, the row says so in place of its choices. *(Desktop)* — `notifications/email_app`
+- Admin's Email tab shows the workspace's email settings, read-only. *(Desktop)* — `notifications/email_app`
+- A mention or direct message unread after the person's delay is emailed, at most once per conversation per delay, and never with what was written. *(Server)* — not asserted: tests/test/email.c, on a held clock.
+- A digest lists unread mentions, direct messages and starred channels at the person's time; an empty one is not sent. *(Server)* — not asserted: tests/test/email.c.
+- A sign-in on a device the account has not used in 90 days is emailed to its owner. *(Server)* — not asserted: tests/test/email.c.
+- With the operator's own mail server, an address is asked once before it is mailed, and can stop it from any email. *(Server)* — not asserted: tests/test/email.c.
+- "Email settings" edits the email settings as one line. *(Terminal)* — not asserted: The terminal client is not in the nightly; the line is tests/test/client_core.c's.
+
 ### Desktop notifications
 
 - Of a new batch of messages, the newest that should notify is shown, with sound and taskbar flash for mentions, keywords and priority people. *(All clients)* — `notifications/desktop_app`
@@ -4985,7 +4999,7 @@ Each behaviour is marked with where it applies:
 ### Invitation mail
 
 - A failed mail never fails the invitation; its link still stands. *(Server)* — not asserted: tests/test/invite_mail.c.
-- Failed reports retry up to 5 times. *(Server)* — not asserted: tests/test/invite_mail.c.
+- Failed reports retry for a day, and over a restart. *(Server)* — not asserted: tests/test/email.c.
 - With OPENCHIME_INVITE_MAIL=on and enrollment active, central sends a fixed mail for each email invitation. *(Operator)* — not asserted: The invitation mail and central's queued invitations need an enrolled workspace with a central that relays mail; tests/test/invite_mail.c.
 - Logs name only the invitation, never the email address. *(Operator)* — not asserted: tests/test/invite_mail.c.
 - Invitation mail without enrollment logs that invitations are shared by copying. *(Operator)* — not asserted: tests/test/invite_mail.c.

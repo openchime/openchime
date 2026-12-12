@@ -3177,3 +3177,49 @@ ALTER TABLE channels ADD COLUMN hidden_tabs INTEGER NOT NULL DEFAULT 0;
 `SET_BOOKMARK`; *read* with the bookmarks. `hidden_tabs` is a mask, `1` Files &
 links and `2` Pins. *Written* by `UPDATE_CHANNEL` ops 12 to 15; *read* with the
 channel, on `CHANNEL_INFO` and `CHANNEL_LIST` ([PROTOCOL.md](./PROTOCOL.md) §5.7b).
+
+## 33dl. Migration 0126 — email (REQ-280, ARCH-126)
+
+```sql
+CREATE TABLE email_outbox (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, recipient TEXT NOT NULL,
+  fields TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL, due_at_ms INTEGER NOT NULL, done_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE email_conversations (
+  user_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, mailed_at_ms INTEGER NOT NULL,
+  message_id INTEGER NOT NULL, PRIMARY KEY (user_id, channel_id)
+);
+CREATE TABLE email_recipients (
+  address TEXT PRIMARY KEY, asked_at_ms INTEGER NOT NULL DEFAULT 0,
+  confirmed_at_ms INTEGER NOT NULL DEFAULT 0, stopped_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE user_devices (
+  user_id INTEGER NOT NULL, label TEXT NOT NULL, last_seen_ms INTEGER NOT NULL,
+  PRIMARY KEY (user_id, label)
+);
+ALTER TABLE users ADD COLUMN email_mentions INTEGER;
+ALTER TABLE users ADD COLUMN email_delay_min INTEGER;
+ALTER TABLE users ADD COLUMN email_digest INTEGER;
+ALTER TABLE users ADD COLUMN email_digest_days INTEGER;
+ALTER TABLE users ADD COLUMN email_digest_min INTEGER;
+ALTER TABLE users ADD COLUMN email_digest_last_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN email_signin INTEGER;
+```
+
+- **`email_outbox`**: the messages owed ([EMAIL.md](./EMAIL.md) §4), each
+  written in the transaction that owes it. `fields` is the kind's JSON members,
+  never message text; `state` is 0 waiting, 1 sent, 2 refused, 3 given up after a
+  day. *Read* by the outbox's worker; finished rows are *deleted* after a week by
+  the maintenance pass.
+- **`email_conversations`**: when a person was last mailed about a conversation,
+  and the newest message counted, which holds the next mention email back.
+- **`email_recipients`**: with the `smtp` provider, when an address was asked,
+  agreed and stopped, 0 for never. *Written* by its first question, by the links'
+  pages, and as a person saves their settings.
+- **`user_devices`**: the devices an account signs in on, by what each calls
+  itself, and when each last did. *Read* at a sign-in, for the new-device notice.
+- **`users.email_*`**: a person's settings, NULL where they chose nothing and
+  the workspace's default holds; `email_digest_days` is bits, bit 0 Sunday, and
+  `email_digest_last_ms` is when their last digest was made, or due and empty.

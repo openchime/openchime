@@ -18,6 +18,8 @@
 /* Signed machine requests: each signs the method and this path. */
 #define OCW_CENTRAL_ADDRESS        OCW_CENTRAL_WORKSPACE "/machine/address"
 #define OCW_CENTRAL_INVITE_NOTIFY  OCW_CENTRAL_WORKSPACE "/machine/invite/notify"
+/* A notification email to send (EMAIL.md): its kind and fields, never text. */
+#define OCW_CENTRAL_MAIL_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/mail/notify"
 #define OCW_CENTRAL_PUSH_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/push/notify"
 /* Webhook forwarding (control plane's WEBHOOK-FORWARDING.md): the WebSocket a
  * firewalled workspace holds open for central to hand its webhooks down. */

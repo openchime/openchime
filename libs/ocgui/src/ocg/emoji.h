@@ -37,7 +37,7 @@ typedef struct { ocg_rectf r; int tone; } ocg_pick_tones;
 typedef struct { size_t at, len; uint64_t aid; } ocg_emoji_run;
 
 enum { OCG_ADM_STORAGE = 0, OCG_ADM_AUDIT, OCG_ADM_INVITES, OCG_ADM_GROUPS, OCG_ADM_ALERTS, OCG_ADM_EMOJI, OCG_ADM_USAGE, OCG_ADM_BLOCKS, OCG_ADM_PFIELDS,
-       OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_MEMBERS, OCG_ADM_LINKIFIERS, OCG_ADM_COUNT };
+       OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_MEMBERS, OCG_ADM_LINKIFIERS, OCG_ADM_EMAIL, OCG_ADM_COUNT };
 
 int  ocg_emoji_adm_tab(void);
 void ocg_emoji_adm_tab_set(int tab);

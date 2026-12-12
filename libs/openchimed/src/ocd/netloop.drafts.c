@@ -29,6 +29,13 @@ void ocd_nl_maybe_fire_scheduled(ocd_dbwriter *dbw) {
     /* And daily recaps that have come due (REQ-310), on the same tick. */
     ocd_job *rcj = ocd_job_new(OCD_JOB_RECAP_DUE, 0);
     if (rcj) ocd_dbwriter_submit(dbw, rcj);
+    /* And the email that has come due (REQ-365, REQ-366), on the same tick; the
+     * outbox's worker looks then too, at what a sign-in or an invitation owed. */
+    if (ocd_config_get()->email.provider != OCD_EMAIL_NONE) {
+        ocd_job *ej = ocd_job_new(OCD_JOB_EMAIL_DUE, 0);
+        if (ej) ocd_dbwriter_submit(dbw, ej);
+    }
+    ocd_nl_email_wake();
 }
 
 int ocd_nl_frame_schedule_message(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,

@@ -1298,6 +1298,13 @@ void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t leve
  * notifications are ALLOWED; `days` applies only to OCW_DND_CUSTOM. The timezone
  * offset rides along because only this side knows it — the daemon would have to
  * carry tzdata into the thread that answers every push (ARCH-103). */
+void oca_client_set_email_prefs(oca_client *c, const ocw_email_prefs *p) {
+    oca_cmd *cmd = c && p ? oca_cmd_new(OCA_CMD_SET_EMAIL_PREFS) : NULL;
+    if (!cmd) return;
+    cmd->email = *p;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_recap_set(oca_client *c, uint16_t time_min, uint8_t days, const uint64_t *channels, uint8_t n) {
     if (!c || n > OCW_RECAP_MAX || time_min > 1439) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_RECAP_SET);

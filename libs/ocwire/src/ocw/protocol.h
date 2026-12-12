@@ -438,8 +438,11 @@
  * sections a person's sidebar could have, from what is posted where. New frames.
  *
  * 98: CALL_CAPTION (0x01CA), a line of a call's transcript told to everyone in
- * the call as it is heard. A new frame. */
-#define OCW_PROTOCOL_VERSION 98u
+ * the call as it is heard. A new frame.
+ *
+ * 99: SET_EMAIL_PREFS and EMAIL_PREFS (0x01CB, 0x01CC), a person's email
+ * settings, sent with the rest of their notification settings. New frames. */
+#define OCW_PROTOCOL_VERSION 99u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1024,6 +1027,8 @@ typedef enum {
     OCW_MSG_GET_SIDEBAR_SUGGESTIONS = 0x01C8, /* C->S, empty */
     OCW_MSG_SIDEBAR_SUGGESTIONS     = 0x01C9, /* S->C, sections my sidebar could have, at most three */
     OCW_MSG_CALL_CAPTION            = 0x01CA, /* S->C, to the call: a line of its transcript as it is heard */
+    OCW_MSG_SET_EMAIL_PREFS         = 0x01CB, /* C->S, my email settings, all of them */
+    OCW_MSG_EMAIL_PREFS             = 0x01CC, /* S->C, them, and what the server and the workspace allow */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -2426,6 +2431,18 @@ typedef struct { uint64_t channel_id; uint8_t level; uint8_t muted; uint8_t foll
 /* SET_CHANNEL_THREAD_FOLLOW: follow every thread in a conversation, or stop. */
 typedef struct { uint64_t channel_id; uint8_t on; } ocw_set_channel_thread_follow;
 typedef struct { uint8_t level; } ocw_set_notify_default;
+/* A person's email (REQ-365 to REQ-367, EMAIL.md): a mail about an unread mention
+ * or DM `delay_min` after it (10, 30, 60 or 240); a digest on `digest_days`
+ * (bit 0 Sunday) at `digest_min` of their day; and one when their account signs
+ * in on a new device. `levels` is the server's to say: what it and the
+ * workspace allow. */
+#define OCW_EMAIL_PROVIDER    1u   /* this server sends email */
+#define OCW_EMAIL_WS_MENTIONS 2u   /* the workspace sends mention email */
+#define OCW_EMAIL_WS_DIGEST   4u   /* ...and digests */
+typedef struct { uint8_t levels, mentions; uint16_t delay_min; uint8_t digest, digest_days; uint16_t digest_min; uint8_t new_signin; } ocw_email_prefs;
+ocw_result ocw_encode_set_email_prefs(ocw_wbuf *w, uint16_t version, const ocw_email_prefs *m);
+ocw_result ocw_encode_email_prefs(ocw_wbuf *w, uint16_t version, const ocw_email_prefs *m);
+ocw_result ocw_decode_email_prefs(ocw_rbuf *p, ocw_email_prefs *m);   /* both: the same fields */
 /* `notify_default` (REQ-134) rides here so a client learns the fallback with the rest
  * of its notification state, rather than needing a second round trip. Appended at the
  * END of the fixed fields, before the repeated list, which is a layout change — and

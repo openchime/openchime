@@ -1801,6 +1801,24 @@ ocw_result ocw_encode_set_notify_pref(ocw_wbuf *w, uint16_t version, const ocw_s
     return frame_end(w, off);
 }
 
+static ocw_result enc_email_prefs(ocw_wbuf *w, uint16_t version, uint16_t type, const ocw_email_prefs *m) {
+    size_t off = frame_begin(w, version, type);
+    ocw_w_u8(w, m->levels);
+    ocw_w_u8(w, m->mentions);
+    ocw_w_u16(w, m->delay_min);
+    ocw_w_u8(w, m->digest);
+    ocw_w_u8(w, m->digest_days);
+    ocw_w_u16(w, m->digest_min);
+    ocw_w_u8(w, m->new_signin);
+    return frame_end(w, off);
+}
+ocw_result ocw_encode_set_email_prefs(ocw_wbuf *w, uint16_t version, const ocw_email_prefs *m) {
+    return enc_email_prefs(w, version, OCW_MSG_SET_EMAIL_PREFS, m);
+}
+ocw_result ocw_encode_email_prefs(ocw_wbuf *w, uint16_t version, const ocw_email_prefs *m) {
+    return enc_email_prefs(w, version, OCW_MSG_EMAIL_PREFS, m);
+}
+
 ocw_result ocw_encode_list_notify_prefs(ocw_wbuf *w, uint16_t version) {
     size_t off = frame_begin(w, version, OCW_MSG_LIST_NOTIFY_PREFS);
     return frame_end(w, off);
@@ -4671,6 +4689,17 @@ ocw_result ocw_decode_sidebar_suggestions(ocw_rbuf *p, ocw_sidebar_suggestions *
         if (m->items[i].n > OCW_MAX_SUGGEST_CHANNELS) return OCW_E_MALFORMED;
         for (uint16_t k = 0; k < m->items[i].n; k++) m->items[i].ids[k] = ocw_r_u64(p);
     }
+    return r_done(p);
+}
+
+ocw_result ocw_decode_email_prefs(ocw_rbuf *p, ocw_email_prefs *m) {
+    m->levels      = ocw_r_u8(p);
+    m->mentions    = ocw_r_u8(p);
+    m->delay_min   = ocw_r_u16(p);
+    m->digest      = ocw_r_u8(p);
+    m->digest_days = ocw_r_u8(p);
+    m->digest_min  = ocw_r_u16(p);
+    m->new_signin  = ocw_r_u8(p);
     return r_done(p);
 }
 

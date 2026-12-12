@@ -822,6 +822,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_SET_EMAIL_PREFS) {
+            int rc = ocd_nl_frame_set_email_prefs(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_GET_SIDEBAR_SUGGESTIONS) {
             int rc = ocd_nl_frame_sidebar_suggestions(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1812,6 +1817,12 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_ALT_TEXT_ERR:
         ocd_nl_result_alt_text_err(ep, conns, dbw, r);
+        break;
+    case OCD_RES_EMAIL_PREFS:
+        ocd_nl_result_email_prefs(ep, conns, dbw, r);
+        break;
+    case OCD_RES_EMAIL_OWED:
+        if (r->email_owed) ocd_nl_email_wake();
         break;
     case OCD_RES_SIDEBAR_SUGGESTIONS:
         ocd_nl_result_sidebar_suggestions(ep, conns, dbw, r);
@@ -2925,8 +2936,11 @@ void ocd_netloop_set_push(struct ocd_push *push) {
     __atomic_store_n(&ocd_nl_push, push, __ATOMIC_RELEASE);
 }
 
-void ocd_netloop_set_invite_mail(struct ocd_invite_mail *m) {
-    __atomic_store_n(&ocd_nl_invite_mail, m, __ATOMIC_RELEASE);
+void ocd_netloop_set_email(struct ocd_email *e, const uint8_t link_key[32]) {
+    static uint8_t kept[32];
+    if (link_key) memcpy(kept, link_key, sizeof kept);
+    __atomic_store_n(&ocd_nl_mail_key, link_key ? kept : NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&ocd_nl_email, e, __ATOMIC_RELEASE);
 }
 
 void ocd_netloop_set_hookfwd(struct ocd_hookfwd *h) {

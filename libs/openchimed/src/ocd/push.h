@@ -2,7 +2,7 @@
  * registry and the notify decision; this worker turns a freshly-sent message into
  * a contentless notification batch and POSTs it to central's push gateway over
  * CA-verified HTTPS, signed with the enrollment key. Central
- * never dials the daemon (ARCH-56); the invitation mail report (invite_mail.h)
+ * never dials the daemon (ARCH-56); the email it relays (email.h)
  * is the other daemon->central runtime channel, and rides this one's transport. Recipient selection runs on the worker's own read-only SQLite
  * connection, off the net/writer hot path (ARCH-66). See docs/details/AUTH.md / PUSH.
  */
@@ -60,7 +60,7 @@ void ocd_push_notify_reminder(ocd_push *p, uint64_t channel_id, uint64_t user_id
 void ocd_push_stop(ocd_push *p);
 
 /* One signed request to central, for the emitters beside this one (the
- * invitation mail report, invite_mail.h): the same transport and the same ARCH-85
+ * email relayed through it, email.h): the same transport and the same ARCH-85
  * signing as a push batch. `url` is the scheme and authority to talk to
  * ("https://central.example[:port]"); anything after the authority is ignored.
  * Blocking, so call it from a worker, never the net loop. */

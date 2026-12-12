@@ -3,8 +3,6 @@
 
 #include "ocd/netloop.priv.h"
 
-/* The invitation mail report (invite_mail.h), NULL = off; published like push. */
-ocd_invite_mail *ocd_nl_invite_mail;
 ocd_hookfwd *ocd_nl_hfw;
 __thread int ocd_nl_hfw_fd = -1;
 
@@ -147,6 +145,7 @@ int ocd_nl_frame_invite_user(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, c
     j->role = iu.role;
     j->uses = iu.uses;
     if (iu.email.len && ocd_job_set_email(j, iu.email.ptr, iu.email.len) != 0) return -1;
+    j->mail_withheld = j->email && !ocd_nl_demo_ok(OCD_DL_MAIL, 0);   /* the demo mails so many a day */
     ocd_dbwriter_submit(dbw, j);
     return FRAME_NEXT;
 }
@@ -210,11 +209,9 @@ void ocd_nl_result_user_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
 void ocd_nl_result_invite_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     (void)dbw;
     ocw_wbuf w;
-    /* The invite is committed; its mail is reported whether or not the
-     * inviter is still connected, and never holds up the reply. */
-    if (r->invite_email && r->invite_id[0] && ocd_nl_demo_ok(OCD_DL_MAIL, 0))
-        ocd_invite_mail_report(__atomic_load_n(&ocd_nl_invite_mail, __ATOMIC_ACQUIRE),
-                              r->invite_id, r->invite_email, r->session_expiry / 1000u);
+    /* The invite is committed, its mail with it in the outbox: sent whether or
+     * not the inviter is still connected. */
+    if (r->email_owed) ocd_nl_email_wake();
     /* One central asked for: made, so central stops offering it. */
     if (r->central_id[0]) {
         ocd_central_invites_outcome(__atomic_load_n(&ocd_nl_central_invites, __ATOMIC_ACQUIRE),

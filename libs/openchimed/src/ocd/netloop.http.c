@@ -25,6 +25,11 @@ static const ocd_http_route TLS_ROUTES[] = {
     { "POST", "/account/reset", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     { "GET",  "/device", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     { "POST", "/device", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    /* A link in a notification email (EMAIL.md §8). */
+    { "GET",  "/mail/confirm", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/mail/confirm", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  "/mail/stop", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "POST", "/mail/stop", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
 };
 
 /* A workspace address is a perfectly natural thing to paste into a browser, so
@@ -409,5 +414,6 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
     if (ocd_config_get()->widget.enabled && req.path_len >= sizeof OCD_WIDGET_PREFIX - 1 &&
         memcmp(req.path, OCD_WIDGET_PREFIX, sizeof OCD_WIDGET_PREFIX - 1) == 0)
         return ocd_nl_on_widget(c, &req, dbw);
+    if (req.path_len >= 6 && memcmp(req.path, "/mail/", 6) == 0) return ocd_nl_on_mail_link(c, &req, dbw);
     return ocd_nl_on_web_page(c, &req, dbw);
 }

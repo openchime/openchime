@@ -437,6 +437,9 @@ int  oca_client_edit_poll(oca_client *c, uint64_t channel_id, uint64_t message_i
  * sync that folds into the channels + the model DND fields. Toggle the prefs
  * overlay (frontend view state; opening refreshes the sync). */
 void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t level);
+/* My email settings (REQ-367), all of them; the answer is EMAIL_PREFS, to every
+ * device of mine. */
+void oca_client_set_email_prefs(oca_client *c, const ocw_email_prefs *p);
 /* REQ-136: the recurring schedule, stating the hours notifications are ALLOWED. */
 /* The daily recap (REQ-310), set whole: the channels (at most OCW_RECAP_MAX),
  * the minute of the day and the days (bit 0 Sunday), in this machine's local

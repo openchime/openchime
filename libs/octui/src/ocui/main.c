@@ -45,6 +45,7 @@
 
 #include "utf8proc.h"
 
+#include "oca/emailprefs.h"
 #include "oca/client.h"
 #include "oca/model.h"
 #include "oct/mention.h"    /* OCT_MENTION_NAME_MAX: a broadcast mention as written */
@@ -1228,7 +1229,7 @@ static const char *notify_label(uint8_t level) {
  * channel with a non-default level (default = all, elided to keep it short). */
 static void build_prefs_rows(rows_t *r, const oca_model *m, int width) {
     (void)width;
-    char line[160];
+    char line[300];
     /* The schedule states the ALLOWED hours now (REQ-136), so it is described
      * that way — the sentence should be the setting. */
     if (m->dnd_mode == OCW_DND_CUSTOM)
@@ -1250,6 +1251,17 @@ static void build_prefs_rows(rows_t *r, const oca_model *m, int width) {
     /* Read receipts (REQ-090): the workspace's, then mine. */
     snprintf(line, sizeof line, "read receipts: %s", !oca_model_receipts_on(m) ? "off for this workspace"
              : m->share_receipts ? "shared (Ctrl+K: Share my read receipts)" : "not shared (Ctrl+K: Share my read receipts)");
+    h = malloc(strlen(line) + 1);
+    if (h) { strcpy(h, line); rows_push(r, h, TK_DEFAULT); }
+
+    /* Email (REQ-367): mine, and what the server and the workspace allow. */
+    if (!(m->email.levels & OCW_EMAIL_PROVIDER)) snprintf(line, sizeof line, "email: not set up on this workspace");
+    else {
+        char now[96];
+        oca_email_prefs_words(&m->email, now, sizeof now);
+        snprintf(line, sizeof line, "email: %s (Ctrl+K: Email settings)%s%s", now, m->email.levels & OCW_EMAIL_WS_MENTIONS ? "" : "; no mention email in this workspace",
+                 m->email.levels & OCW_EMAIL_WS_DIGEST ? "" : "; no digests in this workspace");
+    }
     h = malloc(strlen(line) + 1);
     if (h) { strcpy(h, line); rows_push(r, h, TK_DEFAULT); }
 
@@ -1626,7 +1638,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_OPEN, ACT_JOIN, ACT_NOTIFY_ALL, ACT_NOTIFY_MENTIONS, ACT_NOTIFY_NONE, ACT_WEBHOOK_CREATE,
        ACT_FOLLOW_THREADS,
        /* global action launcher (Ctrl-K) — replaces the remaining slash commands */
-       ACT_NEWCHAN, ACT_NEWDM, ACT_SEARCH, ACT_NICK, ACT_AWAY, ACT_ONLINE, ACT_DND, ACT_PASSWD, ACT_RECEIPTS,
+       ACT_NEWCHAN, ACT_NEWDM, ACT_SEARCH, ACT_NICK, ACT_AWAY, ACT_ONLINE, ACT_DND, ACT_PASSWD, ACT_RECEIPTS, ACT_EMAIL,
        ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_DM_ADD, ACT_DM_ADD_MORE, ACT_DM_ADD_FULL, ACT_DM_ADD_NOW, ACT_CLOSE_CONV, ACT_DMCONV_PROPOSE, ACT_DMCONV_AGREE, ACT_DMCONV_DECLINE,
        ACT_DMCONV_WITHDRAW, ACT_INVITE, ACT_PROFILE, ACT_UPLOAD,
        ACT_STORAGE, ACT_AUDIT, ACT_ALERTS, ACT_WORKSPACES, ACT_HELP, ACT_LOGOUT, ACT_SECURITY,
@@ -2194,6 +2206,7 @@ static const tk_pal_item g_launcher_items[] = {
     { "You",     "Do not disturb",      NULL, NULL, ACT_DND },
     { "You",     "Out of office",       NULL, NULL, ACT_OOO },
     { "You",     "Share my read receipts (on/off)", NULL, NULL, ACT_RECEIPTS },
+    { "You",     "Email settings",      NULL, NULL, ACT_EMAIL },
     { "You",     "Your profile",        NULL, NULL, ACT_PROFILE },
     { "You",     "Read-aloud voice",    NULL, NULL, ACT_VOICES },
     { "You",     "Deactivate account",  NULL, NULL, ACT_DEACTIVATE },
@@ -4510,6 +4523,7 @@ static int have_stored_token(const char *store_path, const char *key, const char
 }
 
 int main(int argc, char **argv) {
+    oca_net_app_name("Terminal");
     if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
         printf("openchime-tui %s (protocol %u)\n", OCW_BUILD_ID, (unsigned)OCW_PROTOCOL_VERSION);
         return 0;
@@ -4679,7 +4693,7 @@ int main(int argc, char **argv) {
     enum { PROMPT_NONE = 0, PROMPT_NEWCHAN, PROMPT_SEARCH, PROMPT_NICK, PROMPT_UPLOAD,
            PROMPT_DND, PROMPT_WEBHOOK, PROMPT_INVITE, PROMPT_DATE, PROMPT_MOVE, PROMPT_REMIND, PROMPT_PFVALUE, PROMPT_OOO,
            PROMPT_TODO_MARK, PROMPT_TODO_ADD, PROMPT_TODO_RENAME, PROMPT_AGENT_NAME, PROMPT_AGENT_TOKEN,
-           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_DMCONV, PROMPT_CALL };
+           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_EMAIL, PROMPT_DMCONV, PROMPT_CALL };
     /* A new channel's name, kept while its topic is asked for. */
     static char newchan_name[OCW_MAX_CHANNEL_NAME + 1];
     /* A move into a private channel (REQ-053): y/N, naming who will no longer
@@ -5338,6 +5352,11 @@ int main(int argc, char **argv) {
                 else if (k == PROMPT_SEARCH  && *v) oca_client_search(cl, v, g_search_sort);
                 else if (k == PROMPT_NICK    && *v) oca_client_set_display_name(cl, v);
                 else if (k == PROMPT_WEBHOOK && *v) oca_client_create_webhook(cl, act_cid, v);
+                else if (k == PROMPT_EMAIL && *v) {
+                    ocw_email_prefs em = oca_client_model(cl)->email;
+                    if (oca_email_prefs_read(v, &em) == 0) oca_client_set_email_prefs(cl, &em);
+                    else { prompt_kind = PROMPT_EMAIL; prompt_title = "Not understood, such as: mentions 30; digest weekdays 08:00; devices on"; }
+                }
                 else if (k == PROMPT_CONN_CODE && *v) oca_client_connection_code(cl, v);
                 else if (k == PROMPT_DMCONV && *v && act_cid) oca_client_dmconv_propose(cl, act_cid, v);
                 else if (k == PROMPT_CALL && *v && act_cid) {   /* then whom it asks */
@@ -5580,6 +5599,17 @@ int main(int argc, char **argv) {
                 }
                 else if (id == ACT_AWAY)    oca_client_set_presence(cl, OCW_PRESENCE_AWAY);
                 else if (id == ACT_ONLINE)  oca_client_set_presence(cl, OCW_PRESENCE_ONLINE);
+                else if (id == ACT_EMAIL) {
+                    const ocw_email_prefs *em = &oca_client_model(cl)->email;
+                    char now[96];
+                    if (!(em->levels & OCW_EMAIL_PROVIDER)) oca_client_toggle_prefs(cl, 1);   /* which says so */
+                    else {
+                        oca_email_prefs_words(em, now, sizeof now);
+                        prompt_kind = PROMPT_EMAIL; prompt_title = "Email (off, or: mentions 10/30/60/240; digest weekdays/daily/mon,wed 08:00; devices on)";
+                        tk_input_init(&prompt_input, 0, "");
+                        tk_input_set(&prompt_input, now);
+                    }
+                }
                 else if (id == ACT_RECEIPTS)   /* mine only: the others' still show (REQ-090) */
                     oca_client_set_read_receipts(cl, !oca_client_model(cl)->share_receipts);
                 else if (id == ACT_SECURITY){   /* the workspace's own page (AUTH.md §8.6) */
@@ -5970,6 +6000,17 @@ int main(int argc, char **argv) {
                     else if (id == ACT_NICK)    { prompt_kind = PROMPT_NICK; prompt_title = "Change display name"; tk_input_init(&prompt_input, 0, "new name"); }
                     else if (id == ACT_AWAY)    oca_client_set_presence(cl, OCW_PRESENCE_AWAY);
                     else if (id == ACT_ONLINE)  oca_client_set_presence(cl, OCW_PRESENCE_ONLINE);
+                    else if (id == ACT_EMAIL) {
+                        const ocw_email_prefs *em = &oca_client_model(cl)->email;
+                        char now[96];
+                        if (!(em->levels & OCW_EMAIL_PROVIDER)) oca_client_toggle_prefs(cl, 1);   /* which says so */
+                        else {
+                            oca_email_prefs_words(em, now, sizeof now);
+                            prompt_kind = PROMPT_EMAIL; prompt_title = "Email (off, or: mentions 10/30/60/240; digest weekdays/daily/mon,wed 08:00; devices on)";
+                            tk_input_init(&prompt_input, 0, "");
+                            tk_input_set(&prompt_input, now);
+                        }
+                    }
                     else if (id == ACT_RECEIPTS) oca_client_set_read_receipts(cl, !oca_client_model(cl)->share_receipts);
                     else if (id == ACT_PREFS)   { oca_client_toggle_prefs(cl, 1); }
                     else if (id == ACT_LEAVE)   { if (act_cid) oca_client_leave_channel(cl, act_cid); }

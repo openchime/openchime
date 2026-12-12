@@ -1477,6 +1477,28 @@ void ocg_admin_members_tick(void) {
     if (m && m->bulk.running && ocg_ui_client()) oca_client_admin_bulk_step(ocg_ui_client());
 }
 
+static void draw_kv(ocg_gfx *rt, ocg_rectf body, float *y,
+                    const char *k, const char *v, uint32_t vcol);
+/* The workspace's email settings (REQ-367), as the server's operator set them:
+ * read-only, as every setting of theirs is here. */
+static void draw_email_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    static const struct { const char *key, *label, *unit; } R[5] = {
+        { "email_mentions", "Mention email", "" }, { "email_mention_delay_default", "Sent after, unless chosen", " minutes unread" },
+        { "email_digest", "Digests", "" }, { "email_digest_days_default", "Digest days, unless chosen", "" },
+        { "email_digest_time_default", "Digest time, unless chosen", "" },
+    };
+    float y = body.top + 12;
+    draw_kv(rt, body, &y, "Email", m->email.levels & OCW_EMAIL_PROVIDER ? "on" : "not set up on this workspace", OCG_COL_TEXT);
+    for (int i = 0; i < 5; i++) {
+        char v[64] = "", line[96];
+        if (!oca_model_workspace_setting(m, R[i].key, v, sizeof v)) continue;
+        snprintf(line, sizeof line, "%s%s", v, R[i].unit);
+        draw_kv(rt, body, &y, R[i].label, line, OCG_COL_TEXT);
+    }
+    ocg_draw_text(rt, "Set by whoever runs this server. Each member chooses their own in Preferences, Notifications.", ocg_draw_meta(),
+                  ocg_draw_rf(body.left + 24, y + 10, body.right - 20, y + 30), OCG_COL_FAINT);
+}
+
 void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.top, reg.right, reg.top + OCG_EMOJI_HEADER_H), OCG_COL_HEADER);
     ocg_draw_text(rt, "Admin", ocg_draw_display(), ocg_draw_rf(reg.left + 20, reg.top, reg.right - 20, reg.top + OCG_EMOJI_HEADER_H),
@@ -1497,11 +1519,12 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         { "Webhooks",  OCP_ICON_SEND },
         { "Members",   OCP_ICON_USER },
         { "Linkifiers", OCP_ICON_AT },
+        { "Email",     OCP_ICON_SEND },
     };
     /* Members first: the tab an admin comes for most. */
     static const int ORDER[OCG_ADM_COUNT] = { OCG_ADM_MEMBERS, OCG_ADM_STORAGE, OCG_ADM_AUDIT, OCG_ADM_INVITES, OCG_ADM_GROUPS,
                                               OCG_ADM_ALERTS, OCG_ADM_EMOJI, OCG_ADM_USAGE, OCG_ADM_BLOCKS, OCG_ADM_PFIELDS,
-                                              OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_LINKIFIERS };
+                                              OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_LINKIFIERS, OCG_ADM_EMAIL };
     float tx = reg.left + 16, ty = reg.top + OCG_EMOJI_HEADER_H;
     int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
     /* The row wraps: a tab that would pass the edge starts a second row (a
@@ -1562,6 +1585,7 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     else if (ocg_emoji_adm_tab() == OCG_ADM_CONNECTIONS) draw_connections(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS) draw_webhooks_admin(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_LINKIFIERS) ocg_admin_draw_linkifiers(rt, m, body);
+    else if (ocg_emoji_adm_tab() == OCG_ADM_EMAIL)   draw_email_admin(rt, m, body);
     else                              ocg_admin_draw_audit(rt, m, body, 1);
 }
 

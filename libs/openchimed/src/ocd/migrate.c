@@ -2512,6 +2512,56 @@ static const char MIGRATION_0125[] =
     "ALTER TABLE channel_bookmarks ADD COLUMN as_tab INTEGER NOT NULL DEFAULT 0;"
     "ALTER TABLE channels ADD COLUMN hidden_tabs INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0126[] =
+    /* The email the daemon sends (EMAIL.md, REQ-280). The outbox: a message owed,
+     * written with the reason it is, and what came of it. `fields` is the kind's,
+     * never message text; `state` 0 waiting, 1 sent, 2 refused, 3 given up. */
+    "CREATE TABLE email_outbox ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  kind          TEXT NOT NULL,"
+    "  message_id    TEXT NOT NULL UNIQUE,"
+    "  user_id       INTEGER REFERENCES users(id) ON DELETE CASCADE,"
+    "  recipient     TEXT NOT NULL,"
+    "  fields        TEXT NOT NULL,"
+    "  state         INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0,1,2,3)),"
+    "  attempts      INTEGER NOT NULL DEFAULT 0,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  due_at_ms     INTEGER NOT NULL,"
+    "  done_at_ms    INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX email_outbox_due ON email_outbox(state, due_at_ms);"
+    /* What holds a conversation's next mention email back: when one last went to
+     * a person about it, and the newest message it counted. */
+    "CREATE TABLE email_conversations ("
+    "  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+    "  channel_id   INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,"
+    "  mailed_at_ms INTEGER NOT NULL,"
+    "  message_id   INTEGER NOT NULL,"
+    "  PRIMARY KEY (user_id, channel_id)"
+    ") WITHOUT ROWID;"
+    /* With the smtp provider, which addresses agreed to mail, and which stopped it. */
+    "CREATE TABLE email_recipients ("
+    "  address         TEXT PRIMARY KEY,"
+    "  asked_at_ms     INTEGER NOT NULL DEFAULT 0,"
+    "  confirmed_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  stopped_at_ms   INTEGER NOT NULL DEFAULT 0"
+    ") WITHOUT ROWID;"
+    /* The devices an account has signed in on, by what each calls itself. */
+    "CREATE TABLE user_devices ("
+    "  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+    "  label        TEXT NOT NULL,"
+    "  last_seen_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (user_id, label)"
+    ") WITHOUT ROWID;"
+    /* Each person's email settings: NULL where they chose nothing. */
+    "ALTER TABLE users ADD COLUMN email_mentions INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_delay_min INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest_days INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest_min INTEGER;"
+    "ALTER TABLE users ADD COLUMN email_digest_last_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE users ADD COLUMN email_signin INTEGER;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2638,6 +2688,7 @@ const ocd_migration ocd_migrations[] = {
     { 123, MIGRATION_0123 },
     { 124, MIGRATION_0124 },
     { 125, MIGRATION_0125 },
+    { 126, MIGRATION_0126 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

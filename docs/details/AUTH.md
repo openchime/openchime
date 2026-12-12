@@ -673,8 +673,13 @@ Only a provider sign-in spends such an invite, through the relay or a direct
 connection (§8.5) alike, and the daemon makes one only where one of them is on:
 with neither, it refuses with `INVITE_UNREDEEMABLE`. What the inviter sends the invited person is the invitation
 text their client shows — the workspace, the provider and the address, the
-expiry — or, for an enrolled workspace with `OPENCHIME_INVITE_MAIL=on`, a message
-central mails (ARCH-85).
+expiry — or, with `OPENCHIME_INVITE_MAIL=on`, a message central or the operator's
+own mail server mails ([EMAIL.md](./EMAIL.md) §4).
+
+A client says in `HELLO` what its device is ("Desktop app on Windows (LAPTOP)",
+with the machine's name; "Web app" in a browser). It names the session in the
+person's list of devices, and one their account has not used in 90 days is
+emailed to them (REQ-408).
 A known identity signs in without consulting the rules, unless disabled; the seat
 cap is unchanged.
 

@@ -7871,7 +7871,7 @@ static void test_webhook_vertical(void) {
  * all of the same user's connections. */
 /* One request answers with ALL of a user's notification state, in a fixed order:
  * NOTIFY_PREFS, then the pause, the schedule, the alert lists (REQ-135/136/278),
- * whom I have muted and whom I block.
+ * whom I have muted, whom I block, what my search leaves out and my email.
  * A test that read only the first would pass while three frames piled up in the
  * stream and desynchronised everything after it — which is exactly what happened. */
 static void read_notify_tail(client *c) {
@@ -7893,6 +7893,8 @@ static void read_notify_tail(client *c) {
     CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_SEARCH_EXCLUDED);   /* 56 */
     { uint64_t ids[OCW_MAX_SEARCH_EXCLUDED]; uint16_t n = 0;
       CHECK(ocw_decode_search_excluded(&p, ids, &n) == OCW_OK); }
+    CHECK(read_frame(c, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_EMAIL_PREFS);       /* 99 */
+    { ocw_email_prefs ep; CHECK(ocw_decode_email_prefs(&p, &ep) == OCW_OK); }
 }
 
 static void test_notify_prefs_vertical(void) {

@@ -3585,6 +3585,10 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->dmc_agreed[c->dmc_n++] = e->ids[k];
         break;
     }
+    case OCA_EV_EMAIL_PREFS:
+        m->email_known = 1;
+        m->email = e->email;
+        break;
     case OCA_EV_RECAP:
         m->recap_known = 1;
         m->recap_time = e->recap_time;

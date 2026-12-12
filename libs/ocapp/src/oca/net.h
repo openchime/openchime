@@ -226,4 +226,8 @@ oca_net_frames *oca_net_frames_new(oca_queue *to_ui);
 int          oca_net_frames_push(oca_net_frames *f, const uint8_t *bytes, size_t len);
 void         oca_net_frames_free(oca_net_frames *f);
 
+/* Which app this is, as its devices are listed: "Desktop app", "Web app",
+ * "Terminal"; a static string, set before the first connection. */
+void oca_net_app_name(const char *name);
+
 #endif /* OCA_NET_H */

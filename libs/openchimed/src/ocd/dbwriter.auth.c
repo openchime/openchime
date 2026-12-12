@@ -178,6 +178,17 @@ static void mark_active_day(sqlite3 *db, uint64_t user_id) {
     sqlite3_finalize(st);
 }
 
+/* What the device calls itself, for the list of one's sessions (REQ-182). */
+static void session_label(sqlite3 *db, uint64_t id, const char *label) {
+    sqlite3_stmt *st = NULL;
+    if (label[0] && sqlite3_prepare_v2(db, "UPDATE sessions SET device_label=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        sqlite3_bind_text(st, 2, label, -1, SQLITE_TRANSIENT);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 /* Mint a session: random 32-byte token to the caller, only its SHA-256 stored
  * (AUTH.md §4). Returns 0 and fills token/expiry, or -1.
  *
@@ -880,6 +891,8 @@ static ocd_dbres *process_auth_job(ocd_dbwriter *w, const ocd_job *j) {
         }
         memcpy(r->session_token, token, sizeof token);
         r->session_id = sess_id;    /* the row just made, not the none above */
+        session_label(db, sess_id, j->device);
+        ocd_dbw_email_signin(db, uid, j->device, j->source);
         r->has_session_token = 1;
         r->session_expiry = expiry;
         /* Only a fresh local/OIDC login, never a session reconnect (REQ-251):

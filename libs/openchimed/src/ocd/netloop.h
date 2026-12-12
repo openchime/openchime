@@ -131,11 +131,11 @@ void ocd_netloop_seam_oauth_documents(int on);
 struct ocd_push;
 void ocd_netloop_set_push(struct ocd_push *push);
 
-/* Wire the invitation mail report (invite_mail.h). When set, a committed invite
- * bound to an address is reported to central for its mail. NULL (the default)
- * reports nothing. May be called while the loop runs. */
-struct ocd_invite_mail;
-void ocd_netloop_set_invite_mail(struct ocd_invite_mail *m);
+/* Wire the outbox's worker (email.h), woken when something is owed; and, with
+ * the smtp provider, the key its confirm and unsubscribe links are signed with
+ * (copied; NULL serves no such page). NULL for none. */
+struct ocd_email;
+void ocd_netloop_set_email(struct ocd_email *e, const uint8_t link_key[32]);
 /* Webhook forwarding's worker (hookfwd.h), once it has started. */
 struct ocd_hookfwd;
 void ocd_netloop_set_hookfwd(struct ocd_hookfwd *h);

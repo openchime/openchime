@@ -1080,10 +1080,10 @@ where one exists.
   Slack's **saved custom views** are not adopted: they are a way to cope with a
   filter set larger than this one.
 - **REQ-280.** **Email notifications have been provided, in every deployment
-  model, of two kinds and no others: the mention email (REQ-365) and the
-  digest (REQ-366).** Each has been switched on or off by the person, within
-  what the workspace and the operator allow (REQ-367, ARCH-125), and both have
-  been sent through the daemon's one email path (REQ-368, ARCH-126), which
+  model, of three kinds and no others: the mention email (REQ-365), the
+  digest (REQ-366) and the new-device notice (REQ-408).** Each has been switched
+  on or off by the person, within what the workspace and the operator allow
+  (REQ-367, ARCH-125), and all have been sent through the daemon's one email path (REQ-368, ARCH-126), which
   invitation mail (`OPENCHIME_INVITE_MAIL`, ARCH-85) has used as well. Nothing
   else has been mailed: not a reaction, not a thread reply that names no one,
   not a reminder (REQ-283) and not a call (REQ-285) — those stay in the
@@ -1105,10 +1105,10 @@ where one exists.
   carries (REQ-133), and a narrower one than REQ-040/041 forbid.
 
   **The consequence for a box with no services has been stated rather than discovered.**
-  Push is an OpenChime service (REQ-133), and the relay that carries notification
-  mail is central's (REQ-368). A **self-hosted box that is not connected has had no
-  out-of-app notification path** until a provider that delivers without central
-  sits behind the same interface: a user who is not looking at a client is not
+  Push is an OpenChime service (REQ-133). A **self-hosted box that is not
+  connected has had email as its one out-of-app notification path, and only where
+  its operator has given it a mail server of their own** (`smtp`, REQ-368);
+  without one, a user who is not looking at a client is not
   reached, and their unread state is waiting when they return. That is an
   acceptable trade for an air-gappable deployment, and an operator has been told
   it up front rather than inferring it after leaving every service off.
@@ -1152,7 +1152,7 @@ where one exists.
   the workspace's default, as REQ-279's do-not-disturb default is overridden; it
   has never overridden the workspace's switch.
 - **REQ-368.** The daemon has sent email through **one provider interface**,
-  chosen by the operator, with three providers:
+  chosen by the operator, with four providers:
   - **`none`:** no email is sent, and the features that need it say so
     (REQ-367);
   - **`null`:** every message is accepted and dropped, so the rest of the path —
@@ -1160,7 +1160,13 @@ where one exists.
     mail system at all;
   - **`openchime`:** messages are relayed to OpenChime's central service, for a
     **managed or connected self-hosted** workspace with an active enrollment (ARCH-84), and
-    are the only provider on a managed box.
+    are the only provider on a managed box;
+  - **`smtp`:** messages are submitted to the operator's own mail server, over
+    TLS always, signed in to with a password or, at Google and Microsoft, with the
+    account's own OAuth sign-in. The daemon has rendered them as plain text, with
+    links to the workspace's own address, and has itself asked each address once
+    before mailing it and honoured its unsubscribe, as central does for
+    `openchime` (REQ-370).
 
   Further providers have been additions behind the same interface, not a second
   mail path (ARCH-126).
@@ -1181,6 +1187,17 @@ where one exists.
   and the person has been able to switch the feature back on from their own
   settings (REQ-367). A daemon has not been able to make central mail an address
   that never confirmed.
+- **REQ-408.** When an account has **signed in on a device it has not used in 90
+  days**, its owner has been **emailed**: which device, as it names itself, when,
+  the network address the workspace saw, and what to do if it was not them. It has
+  been **on by default**, and the person has been able to switch it off with
+  their other email settings. An account's first sign-in has sent none, and the
+  three levels have applied (REQ-367), the workspace having no switch of its own
+  for this one.
+
+  **On by default because it is the owner's only warning.** Somebody else's
+  sign-in is otherwise seen only by a person who thinks to open their list of
+  devices.
 - **REQ-281.** The decision *whether to notify a given user about a given
   message* has been made in **exactly one evaluator**, with a **documented
   precedence order**, and covered by a **truth table** rather than case-by-case

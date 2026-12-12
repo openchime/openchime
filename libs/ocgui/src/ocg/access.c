@@ -402,10 +402,10 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* Admin's tabs, and Alerts' Acknowledge buttons, named for what they act on. */
     if (ocg_ui_view() == OCG_VIEW_ADMIN) {
         static const char *const TABAID[OCG_ADM_COUNT] = { "storage", "audit", "invites", "groups", "alerts", "emoji", "usage", "blocks",
-                                                       "profile-fields", "agents", "connections", "webhooks", "members", "linkifiers" };
+                                                       "profile-fields", "agents", "connections", "webhooks", "members", "linkifiers", "email" };
         /* Named by their labels, as drawn. */
         static const char *const TABNM[OCG_ADM_COUNT] = { "Storage", "Audit log", "Invites", "Groups", "Alerts", "Custom emoji", "Usage",
-                                                      "Blocks", "Profile fields", "Agents", "AI clients", "Webhooks", "Members", "Linkifiers" };
+                                                      "Blocks", "Profile fields", "Agents", "AI clients", "Webhooks", "Members", "Linkifiers", "Email" };
         int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
         for (int t = 0; t < OCG_ADM_COUNT && n < OCG_ACC_MAX; t++) {
             if (!admin && t != OCG_ADM_EMOJI && !(t == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m))) continue;

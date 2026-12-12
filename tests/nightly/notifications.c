@@ -930,13 +930,17 @@ static int last_sound(const char *pl) {
     const char *sd = strstr(k, "\"sound\":");
     return sd ? atoi(sd + 8) : -1;
 }
+/* The open page of Preferences scrolled until `id` is on screen: down first,
+ * then up, for the page keeps where it was scrolled to. 0, or -1. */
+static int prefs_scroll(ui_client *c, const char *id) {
+    for (int k = 0; k < 60 && !ui_tree_has(c, id, NULL, 0); k++) { ui_wheel(c, 560, 500, k < 30 ? -3 : 3); ui_sync(c); }
+    return ui_tree_has(c, id, NULL, 0) ? 0 : -1;
+}
 /* Notifications' Preferences open, scrolled until `id` is on screen: 0, or -1
  * when it never comes into view. */
 static int prefs_reach(ui_client *c, const char *id) {
     if (ui_click_id(c, "rail.you") != 0 || ui_click_id(c, "menu.70") != 0 || ui_click_id(c, "prefs.cat.notifications") != 0) return -1;
-    /* Down first, then up: the page keeps where it was scrolled to. */
-    for (int k = 0; k < 60 && !ui_tree_has(c, id, NULL, 0); k++) { ui_wheel(c, 560, 500, k < 30 ? -3 : 3); ui_sync(c); }
-    return ui_tree_has(c, id, NULL, 0) ? 0 : -1;
+    return prefs_scroll(c, id);
 }
 /* A Preferences choice made and saved: `id` in the Notifications category,
  * wherever on the page it is. */
@@ -1737,6 +1741,69 @@ static void test_workspaces_app(void) {
     flow_end(&a); flow_end(&b);
 }
 
+/* A chip of Preferences, Notifications on screen and chosen. */
+static int chosen_here(ui_client *c, const char *id) {
+    char nm[120] = "";
+    return prefs_scroll(c, id) == 0 && ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, ", selected") != NULL;
+}
+static int chosen(ui_client *c, const char *id) {
+    char nm[120] = "";
+    return prefs_reach(c, id) == 0 && ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, ", selected") != NULL;
+}
+
+/* email_app:
+ * - "Email me about unread mentions and messages": Off, 10 min, 30 min (the workspace's default), 1 hour or 4 hours. (Desktop)
+ * - "Email me a digest": Off (default), Weekdays, Every day or Mondays, with a time once it is on. (Desktop)
+ * - "Email me about a new device" is on unless turned off. (Desktop)
+ * - Email settings are saved with Preferences and shown on the person's other devices. (Desktop)
+ * - Where the server sends no email, or the workspace has a kind off, the row says so in place of its choices. (Desktop)
+ * - Admin's Email tab shows the workspace's email settings, read-only. (Desktop)
+ */
+static void test_email_app(void) {
+    room r;
+    const char *const ON[] = { "OPENCHIME_EMAIL_PROVIDER=null", "OPENCHIME_EMAIL_MENTION_DELAY_DEFAULT=60", NULL };
+    CHECK(room_open(&r, ON) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol"), *c2 = app_as(&r, "carol"), *a = app_as(&r, "alice");
+    CHECK(c && c2 && a);
+    if (c && c2 && a) {
+        /* As the workspace has them, then each chosen and saved. */
+        CHECK_SCREEN(c, chosen(c, "prefs.email.mentions.3") && chosen_here(c, "prefs.email.digest.0") && chosen_here(c, "prefs.email.signin.1") && !ui_tree_has(c, "prefs.email.time.1", NULL, 0));
+        CHECK(prefs_scroll(c, "prefs.email.mentions.1") == 0 && ui_click_id(c, "prefs.email.mentions.1") == 0 && prefs_scroll(c, "prefs.email.digest.2") == 0 && ui_click_id(c, "prefs.email.digest.2") == 0 && ui_sync(c) == 0);
+        CHECK(prefs_scroll(c, "prefs.email.time.3") == 0 && ui_click_id(c, "prefs.email.time.3") == 0 && prefs_scroll(c, "prefs.email.signin.0") == 0 && ui_click_id(c, "prefs.email.signin.0") == 0 && ui_sync(c) == 0);
+        CHECK(ui_check(c, "notifications", "email_rows", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.save") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && carol_col(&r, "COALESCE(email_delay_min,0)") != 10; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(carol_col(&r, "email_mentions*1000+email_delay_min") == 1010 && carol_col(&r, "email_digest*1000+email_digest_days") == 1127 &&
+              carol_col(&r, "email_digest_min") == 17 * 60 && carol_col(&r, "email_signin") == 0);
+        /* Her other device has them. */
+        for (int k = 0; k < 10; k++) { ui_sync(c2); ui_clock_advance(c2, 50); }
+        CHECK_SCREEN(c2, chosen(c2, "prefs.email.mentions.1") && chosen_here(c2, "prefs.email.digest.2"));
+        /* Cancelled, a choice is not kept. */
+        CHECK(prefs_scroll(c2, "prefs.email.mentions.0") == 0 && ui_click_id(c2, "prefs.email.mentions.0") == 0 && ui_click_id(c2, "modal.button.cancel") == 0 && ui_sync(c2) == 0);
+        CHECK(carol_col(&r, "email_mentions") == 1);
+        /* Admin says what the workspace has. */
+        CHECK(ui_click_id(a, "rail.admin") == 0 && ui_sync(a) == 0 && ui_click_id(a, "admin.tab.email") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "60 minutes unread") && ui_shows(a, "mon,tue,wed,thu,fri") && ui_shows(a, "08:00"));
+        CHECK(ui_check(a, "notifications", "email_admin", &UI_DEFAULT) == 0);
+    }
+    room_close(&r);
+    /* A workspace with digests off, and a server that sends nothing. */
+    const char *const HALF[] = { "OPENCHIME_EMAIL_PROVIDER=null", "OPENCHIME_EMAIL_DIGEST=off", NULL };
+    for (int k = 0; k < 2; k++) {
+        CHECK(room_open(&r, k ? NULL : HALF) == 0);
+        if (!r.f.d) return;
+        c = app_as(&r, "carol");
+        CHECK(c && prefs_reach(c, "prefs.levels.0") == 0);
+        if (c) {
+            if (k) CHECK_SCREEN(c, ui_shows(c, "Email isn't set up on this workspace.") && !ui_tree_has(c, "prefs.email.mentions.0", NULL, 0));
+            else   CHECK_SCREEN(c, ui_shows(c, "Your workspace doesn't send digests.") && !ui_tree_has(c, "prefs.email.digest.0", NULL, 0));
+            CHECK(ui_check(c, "notifications", k ? "email_none" : "email_no_digest", &UI_DEFAULT) == 0);
+        }
+        room_close(&r);
+    }
+}
+
 int run_notifications_tests(void) {
     printf("notifications: push, who is woken, pauses, schedules, mutes, blocks, keywords, the feed, the desktop\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
@@ -1758,5 +1825,6 @@ int run_notifications_tests(void) {
     FLOW(schedule_app);
     FLOW(activity_app);
     FLOW(workspaces_app);
+    FLOW(email_app);
     return failures;
 }

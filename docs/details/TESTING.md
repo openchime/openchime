@@ -852,7 +852,7 @@ time, and the total.
 | Pins, saved, reminders, drafts, scheduled messages | `keep` | 8 | 116 | 1 | 5 | the terminal client |
 | Unread and read state | `unread` | 12 | 49 | 1 | 5 | the terminal client |
 | Search | `search` | 6 | 50 | 1 | 2 | the terminal client; the shared query parser, the unit suite's |
-| Notifications, mute, block, do-not-disturb, email, push | `notifications` | 18 | 178 | 25 | 12 | the terminal client; Windows-only behaviours; the desktop's own notification service |
+| Notifications, mute, block, do-not-disturb, email, push | `notifications` | 19 | 184 | 30 | 12 | the terminal client; Windows-only behaviours; the desktop's own notification service |
 | Presence, status, typing | `presence` | 7 | 40 | 1 | 6 | the terminal client; the desktop's idle monitor |
 | People, profiles, groups | `people` | 9 | 87 | 1 | 4 | the terminal client |
 | Files, images, previews | `files` | 14 | 137 | 10 | 5 | the terminal client; a decode or a store failure no test file causes |

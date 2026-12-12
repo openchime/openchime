@@ -12,6 +12,9 @@
 #ifndef OCD_DBWRITER_H
 #define OCD_DBWRITER_H
 
+/* An outbox row's state (EMAIL.md §4). */
+enum { OCD_EMAIL_STATE_WAITING = 0, OCD_EMAIL_STATE_SENT, OCD_EMAIL_STATE_REFUSED, OCD_EMAIL_STATE_LATE };
+
 /* A member's history floor (SCHEMA.md, channel_members.history_from_id):
  * someone added to a DM "from now" reads nothing before the message that was
  * newest when they were added. SQL that is true when message `M` is above
@@ -582,7 +585,14 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        OCD_JOB_EDIT_SNIPPET = 347,
        /* GET_SIDEBAR_SUGGESTIONS: for user_id; answered
         * OCD_RES_SIDEBAR_SUGGESTIONS (suggest). Read. */
-       OCD_JOB_SIDEBAR_SUGGESTIONS = 348 };
+       OCD_JOB_SIDEBAR_SUGGESTIONS = 348,
+       /* Email (EMAIL.md). EMAIL_DUE, on the scheduled messages' tick, writes
+        * what is owed into the outbox: OCD_RES_EMAIL_OWED with how many.
+        * EMAIL_DONE records what became of mail_row. SET_EMAIL_PREFS
+        * (email_prefs, for user_id) is answered OCD_RES_EMAIL_PREFS for every
+        * connection of theirs, or OCD_RES_NOTIFY_ERR. EMAIL_LINK: a confirm or
+        * unsubscribe link followed, mail_what of mail_address. */
+       OCD_JOB_EMAIL_DUE = 349, OCD_JOB_EMAIL_DONE = 350, OCD_JOB_SET_EMAIL_PREFS = 351, OCD_JOB_EMAIL_LINK = 352 };
 /* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
 enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
 /* Failed fetches in a row that pause a feed. */
@@ -1129,6 +1139,15 @@ typedef struct ocd_job {
     uint64_t       bm_id;
     uint16_t       bm_position;
     uint8_t        bm_as_tab;
+    /* EMAIL_DONE: an outbox row, its tries, its state (OCD_EMAIL_STATE_*) and when
+     * it is next due; EMAIL_LINK: what (OCD_EMAIL_LINK_*) of whom; and, on an
+     * invitation, that its mail is not to be sent (the demo's limit). */
+    uint64_t       mail_row, mail_due_ms;
+    int            mail_attempts, mail_state, mail_what;
+    char           mail_address[256];
+    uint8_t        mail_withheld;
+    ocw_email_prefs email_prefs;
+    char           device[96];     /* AUTH: what the device calls itself (HELLO's client_info) */
     char          *bm_title, *bm_address;
 
     /* LIST_FILES: a search over names and types (heap; "" or NULL for none). */
@@ -1432,7 +1451,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        /* FILE_ACCESS's answer, and its refusal (err_code). */
        OCD_RES_FILE_ACCESS = 224, OCD_RES_FILE_ACCESS_ERR = 225,
        OCD_RES_SNIPPET_EDITED = 226,
-       OCD_RES_SIDEBAR_SUGGESTIONS = 227 };
+       OCD_RES_SIDEBAR_SUGGESTIONS = 227,
+       OCD_RES_EMAIL_OWED = 228, OCD_RES_EMAIL_PREFS = 229 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2407,6 +2427,8 @@ typedef struct ocd_dbres {
      * fld_push: a change, for every connection of user_id's, not the asker's alone. */
     /* OCD_RES_SIDEBAR_SUGGESTIONS: the sections their sidebar could have. */
     ocw_sidebar_suggestions suggest;
+    uint32_t        email_owed;    /* OCD_RES_EMAIL_OWED, and whatever else wrote into the outbox */
+    ocw_email_prefs email_prefs;   /* OCD_RES_EMAIL_PREFS, and with NOTIFY_PREFS */
 
     /* OCD_RES_FILE_ACCESS: the conversation a file was posted in -- its kind
      * (OCW_CHANNEL_KIND*), its name (heap; "" for a DM) -- and its members. */

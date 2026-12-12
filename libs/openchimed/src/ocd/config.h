@@ -83,6 +83,9 @@ typedef enum {
 #define OCD_SIDEBAR_FOLDER_NAME      32
 #define OCD_SIDEBAR_FOLDER_SPEC      (OCD_SIDEBAR_FOLDER_NAME + OCD_SIDEBAR_FOLDER_CHANNELS * 66 + 8)
 
+/* OPENCHIME_EMAIL_PROVIDER. */
+enum { OCD_EMAIL_NONE = 0, OCD_EMAIL_NULL, OCD_EMAIL_OPENCHIME, OCD_EMAIL_SMTP };
+
 typedef struct {
     char label[64];
     char issuer[256];
@@ -182,7 +185,19 @@ typedef struct {
     /* The OpenChime services (ARCH-84/85): the connection, then each service. */
     struct { const char *url, *ticket; } enroll;
     struct { const char *url; int on; } push;   /* OPENCHIME_PUSH, OPENCHIME_PUSH_URL */
-    int invite_mail;                    /* REQ-280; needs an active enrollment */
+    int invite_mail;                    /* REQ-280; needs an active enrollment, or the smtp provider */
+    /* Email (REQ-280, EMAIL.md): the provider, the workspace's two switches, and
+     * what a member who chose nothing has -- `delay_min`, `digest_days` (bit 0
+     * Sunday) and `digest_min`. With smtp, the relay and how it is signed in to. */
+    struct {
+        int provider;                   /* OCD_EMAIL_NONE... */
+        int mentions, digest, delay, delay_min, digest_days, digest_min;
+        const char *digest_days_text, *digest_time_text;   /* as they were written, which clients are told */
+        const char *smtp_host, *smtp_user, *smtp_password, *from, *links;
+        int smtp_port, smtp_tls;
+        int oauth;                      /* 0 none, 1 google, 2 microsoft */
+        const char *oauth_client, *oauth_secret;
+    } email;
     int webhook_forwarding;             /* webhooks through central (hookfwd.h); needs an active enrollment */
 
     /* The certificate's source (OPENCHIME_TLS), and for ACME its names, CA and contact. */

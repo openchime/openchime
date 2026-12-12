@@ -2,6 +2,8 @@
  * snoozes, the schedule, priorities, following threads and device tokens. */
 
 #include "ocd/netloop.priv.h"
+#include "ocd/email.smtp.h"
+#include "ocd/webpages.h"
 
 /* Something that can change a DND answer happened. The maintenance tick is
  * otherwise gated to one pass a minute (see ocd_nl_expire_snoozes), which is right for
@@ -274,6 +276,63 @@ int ocd_nl_frame_set_snooze(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, co
     return FRAME_NEXT;
 }
 
+ocd_email     *ocd_nl_email;
+const uint8_t *ocd_nl_mail_key;
+
+void ocd_nl_email_wake(void) { ocd_email_wake(__atomic_load_n(&ocd_nl_email, __ATOMIC_ACQUIRE)); }
+
+int ocd_nl_frame_set_email_prefs(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_email_prefs ep_;
+    if (ocw_decode_email_prefs(&p, &ep_) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_EMAIL_PREFS, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->email_prefs = ep_;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+/* To every one of the person's connections, as the rest of their settings. */
+void ocd_nl_result_email_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_email_prefs(&w, OCW_PROTOCOL_VERSION, &r->email_prefs) == OCW_OK) ocd_nl_send_to_user(ep, conns, r->user_id, 0, buf, w.len);
+}
+
+/* `/mail/confirm` and `/mail/stop` (EMAIL.md §8): a link in a mail sent with the
+ * smtp provider, its address and signature in the query. A GET asks; a POST does
+ * it -- the page's button, or the reader's own unsubscribe (RFC 8058), which
+ * comes from no page of ours, so the signature alone says it is allowed. */
+int ocd_nl_on_mail_link(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
+    const uint8_t *key = __atomic_load_n(&ocd_nl_mail_key, __ATOMIC_ACQUIRE);
+    const char *qm = memchr(req->path, '?', req->path_len);
+    size_t plen = qm ? (size_t)(qm - req->path) : req->path_len, ql = qm ? req->path_len - plen - 1 : 0;
+    int what = plen == 13 && memcmp(req->path, "/mail/confirm", 13) == 0 ? OCD_EMAIL_LINK_CONFIRM
+             : plen == 10 && memcmp(req->path, "/mail/stop", 10) == 0 ? OCD_EMAIL_LINK_STOP : 0;
+    char q[1400], to[256] = "", sig[64] = "";
+    int post = req->method_len == 4 && memcmp(req->method, "POST", 4) == 0;
+    if (!key || !what || ql >= sizeof q) { ocd_nl_http_reply(c, 404, "text/plain", "not found\n", 10); return -1; }
+    memcpy(q, qm ? qm + 1 : "", ql);
+    q[ql] = '\0';
+    int ok = ocd_nl_query_get(q, "a", to, sizeof to) == 0 && ocd_nl_query_get(q, "s", sig, sizeof sig) == 0 && ocd_email_address_ok(to) &&
+             ocd_email_link_ok(key, what, to, sig);
+    if (ok && post) {
+        ocd_job *j = ocd_job_new(OCD_JOB_EMAIL_LINK, 0);
+        if (!j) return -1;
+        j->mail_what = what;
+        snprintf(j->mail_address, sizeof j->mail_address, "%s", to);
+        ocd_dbwriter_submit(dbw, j);
+    }
+    size_t len = 0;
+    char *page = ocd_page_mail(what == OCD_EMAIL_LINK_CONFIRM, !ok ? -1 : post, to, &len);
+    if (page) ocd_nl_http_reply(c, ok ? 200 : 400, "text/html; charset=utf-8", page, len);
+    else ocd_nl_http_reply(c, 500, "text/plain", "error\n", 6);
+    free(page);
+    return -1;
+}
+
 int ocd_nl_frame_list_notify_prefs(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
@@ -365,6 +424,7 @@ void ocd_nl_result_notify_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         if (ocw_encode_search_excluded(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK)
             ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len);
     }
+    ocd_nl_result_email_prefs(ep, conns, dbw, r);                 /* and their email (REQ-367) */
 }
 
 void ocd_nl_result_schedule(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {

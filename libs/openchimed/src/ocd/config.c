@@ -614,6 +614,8 @@ int ocd_cfg_same_origin(const char *a, const char *b) {
 }
 
 static int validate(ocd_config *c, char *err, size_t errcap) {
+    static const int DELAY[4] = { 10, 30, 60, 240 };
+    c->email.delay_min = DELAY[c->email.delay];
     /* The deployment model (ARCH-76): what the box was started with says it. */
     int ticket = c->enroll.ticket && *c->enroll.ticket;
     c->deployment_mode = ticket ? OCD_DEPLOY_MANAGED : OCD_DEPLOY_SELF_HOSTED;
@@ -887,6 +889,32 @@ int ocd_cfg_parse_quiet(ocd_config *c, const ocd_cfg_row *r, const char *name, c
     (void)c; (void)r;
     if (ocd_config_quiet_hours(v, NULL, NULL, NULL)) return 0;
     return fail(err, errcap, name, v, "must be `everyday` or `weekdays`, a space, and the allowed hours as HH:MM-HH:MM");
+}
+
+/* The digest's defaults (REQ-366): its days as bits, bit 0 Sunday, and its time
+ * in minutes of the day. */
+int ocd_cfg_parse_digest_days(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    static const char *const D[7] = { "sun", "mon", "tue", "wed", "thu", "fri", "sat" };
+    (void)r;
+    int bits = 0;
+    for (const char *p = v; *p; ) {
+        int k = 0;
+        while (k < 7 && strncasecmp(p, D[k], 3) != 0) k++;
+        if (k == 7 || (p[3] && p[3] != ',')) return fail(err, errcap, name, v, "must be days, `sun` to `sat`, comma-separated");
+        bits |= 1 << k;
+        p += p[3] ? 4 : 3;
+    }
+    if (!bits) return fail(err, errcap, name, v, "must name a day at least");
+    c->email.digest_days = bits;
+    return 0;
+}
+int ocd_cfg_parse_digest_time(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)r;
+    int h = -1, m = -1, n = 0;
+    if (sscanf(v, "%2d:%2d%n", &h, &m, &n) != 2 || v[n] || h < 0 || h > 23 || m < 0 || m > 59)
+        return fail(err, errcap, name, v, "must be a time of day, HH:MM");
+    c->email.digest_min = h * 60 + m;
+    return 0;
 }
 
 /* A stored row's effective value as an operator would write it. */

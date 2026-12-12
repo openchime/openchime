@@ -194,6 +194,12 @@ int ocd_nl_handle_hello(conn *c, ocw_rbuf *payload, ocd_dbwriter *dbw) {
     ocw_encode_welcome(&w, &wel);
     ocd_nl_out_append(c, tmp, w.len);
     c->version = chosen;   /* what every later frame on this connection must carry */
+    /* What the device calls itself, one line of it. */
+    size_t dl = h.client_info.len < sizeof c->device - 1 ? h.client_info.len : sizeof c->device - 1;
+    while (dl && dl < h.client_info.len && (h.client_info.ptr[dl] & 0xC0) == 0x80) dl--;
+    memcpy(c->device, h.client_info.ptr, dl);
+    c->device[dl] = '\0';
+    for (char *d = c->device; *d; d++) if ((unsigned char)*d < 0x20 || *d == 0x7F) *d = ' ';
 
     /* Immediately say which sources this deployment signs people in with
      * (AUTH.md §8.1). A client draws one control per entry; resuming a session is
@@ -424,6 +430,7 @@ void ocd_nl_handle_auth_direct(conn *c, const ocw_auth *a, int idx, ocd_dbwriter
     j->method = OCW_AUTH_OIDC;
     j->direct = d;
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     ocd_dbwriter_submit(dbw, j);
 }
 
@@ -696,6 +703,8 @@ static int pk_challenge(char out[48]);                                         /
 
 static int on_reset_page(conn *c, int post, const char *q, ocd_dbwriter *dbw);    /* fwd */
 
+int ocd_nl_query_get(const char *q, const char *key, char *out, size_t cap) { return field_get(q, key, out, cap); }
+
 int ocd_nl_on_web_page(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     const char *qm = memchr(req->path, '?', req->path_len);
     size_t plen = qm ? (size_t)(qm - req->path) : req->path_len;
@@ -880,6 +889,7 @@ int ocd_nl_on_web_page(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
         if (kind == OCD_PAGE_PASSWORD && !(j->pf_new_pw = strdup(pass))) goto fail;
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     snprintf(j->web_nonce, sizeof j->web_nonce, "%s", w->nonce);
     ocd_dbwriter_submit(dbw, j);
     j = NULL;
@@ -969,6 +979,7 @@ static int on_device_page(conn *c, int post, const char *q, ocd_dbwriter *dbw) {
     j->web = OCD_WEB_SIGNIN;
     snprintf(j->wa_rp, sizeof j->wa_rp, "%s", g_req_rp);
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     snprintf(j->web_nonce, sizeof j->web_nonce, "%s", info.challenge);
     w->kind = OCD_PAGE_DEVICE;
     snprintf(w->nonce, sizeof w->nonce, "%s", info.challenge);   /* a second step binds to it */
@@ -1032,6 +1043,7 @@ static int on_step_page(conn *c, const char *q, ocd_dbwriter *dbw) {
         memcpy(j->pw_hash, t.pw_hash, sizeof j->pw_hash);
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     w->kind = (ocd_page_kind)t.page;
     snprintf(w->redirect_uri, sizeof w->redirect_uri, "%s", t.redirect_uri);
     snprintf(w->nonce, sizeof w->nonce, "%s", t.nonce);
@@ -1123,6 +1135,7 @@ static int on_security_page(conn *c, int post, const char *q, ocd_dbwriter *dbw)
         j->web = OCD_WEB_SECURITY;
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     ocd_dbwriter_submit(dbw, j);
     c->web = w;
     c->http_pending = 1;
@@ -1178,6 +1191,7 @@ static int on_reset_page(conn *c, int post, const char *q, ocd_dbwriter *dbw) {
         goto out;
     }
     memcpy(j->source, c->source, sizeof j->source);
+    memcpy(j->device, c->device, sizeof j->device);
     w->kind = OCD_PAGE_RESET;
     snprintf(w->invite, sizeof w->invite, "%s", t);   /* the token, for the form again */
     snprintf(w->redirect_uri, sizeof w->redirect_uri, "%s", redirect);

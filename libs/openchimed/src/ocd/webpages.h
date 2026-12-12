@@ -128,6 +128,10 @@ const char *ocd_page_result(const ocd_page *p);
 
 /* The page, malloc'd, its length in *len. NULL on no memory. */
 char *ocd_page_render(const ocd_page *p, size_t *len);
+/* The page a mail's link opens (EMAIL.md §8), heap: `confirm`, agreeing to email
+ * at `address`, or stopping it; `state` 0 asks, 1 it is done, -1 the link is not
+ * one. */
+char *ocd_page_mail(int confirm, int state, const char *address, size_t *len);
 
 /* The page for a link that is not a sign-in's (no loopback redirect, no
  * challenge), or for a workspace whose accounts are not local. Static; their

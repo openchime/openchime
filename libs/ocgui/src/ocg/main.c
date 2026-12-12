@@ -5086,6 +5086,7 @@ static int harness_step(void) {
 #endif /* OC_HARNESS */
 
 int main(int argc, char *argv[]) {
+    oca_net_app_name(strcmp(ocg_plat_name(), "web") ? "Desktop app" : "Web app");
     ocg_ui_main_hooks()->layout_find = ocg_dispatch_main_layout_find;
     ocg_ui_main_hooks()->toast_action_perform = ocg_dispatch_main_toast_action_perform;
     ocg_ui_main_hooks()->toast_action_run = ocg_dispatch_main_toast_action_run;

@@ -3449,6 +3449,23 @@ static void test_heavy_queued(void) {
     CHECK(ocw_decode_heavy_queued(&r, &out) == OCW_OK && out.kind == OCW_HEAVY_KIND_EXPORT && out.id == 0x1122334455667788ull);
 }
 
+/* SET_EMAIL_PREFS and EMAIL_PREFS: the same fields both ways, and one cut short refused. */
+static void test_email_prefs(void) {
+    ocw_email_prefs in = { 7, 1, 240, 1, 0x3E, 1439, 1 }, out;
+    uint8_t b[64];
+    for (int k = 0; k < 2; k++) {
+        ocw_wbuf w; ocw_header h; ocw_rbuf r;
+        memset(&out, 0, sizeof out);
+        ocw_wbuf_init(&w, b, sizeof b);
+        CHECK((k ? ocw_encode_email_prefs(&w, OCW_PROTOCOL_VERSION, &in) : ocw_encode_set_email_prefs(&w, OCW_PROTOCOL_VERSION, &in)) == OCW_OK);
+        CHECK(ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && h.msg_type == (k ? OCW_MSG_EMAIL_PREFS : OCW_MSG_SET_EMAIL_PREFS));
+        ocw_rbuf cut = r;
+        CHECK(ocw_decode_email_prefs(&r, &out) == OCW_OK && memcmp(&in, &out, sizeof in) == 0);
+        cut.len--;
+        CHECK(ocw_decode_email_prefs(&cut, &out) != OCW_OK);
+    }
+}
+
 /* RECAP_SET and RECAP: a daily recap round trips both ways, a negative offset
  * included; too many channels, a time past the day or a day bit past Saturday
  * refused. */
@@ -4593,6 +4610,7 @@ int run_protocol_tests(void) {
     test_version_negotiation();
     test_heavy_queued();
     test_summarize_file();
+    test_email_prefs();
     test_recap_frames();
     test_snippet_edit_frames();
     return failures;

@@ -243,6 +243,21 @@ ocd_dbres *ocd_dbw_process_attach_media_set(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_set_alt_text(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_bookmarks(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_sidebar_suggestions(sqlite3 *db, const ocd_job *j);
+/* Email: dbwriter.email.c. */
+ocd_dbres *ocd_dbw_process_email_due(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_email_done(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_set_email_prefs(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_email_link(sqlite3 *db, const ocd_job *j);
+void ocd_dbw_email_prefs(sqlite3 *db, uint64_t uid, ocw_email_prefs *out);
+unsigned ocd_dbw_email_levels(void);
+int  ocd_dbw_email_address(sqlite3 *db, uint64_t uid, char *out, size_t cap);
+/* A message owed, into the outbox: `fields` the members of its JSON object,
+ * without the braces; `id` NULL makes one; `uid` 0 is nobody here. 0, or -1 when
+ * it may not be sent. */
+int  ocd_dbw_email_queue(sqlite3 *db, const char *kind, const char *id, uint64_t uid, const char *to, const char *fields);
+/* `uid` signed in on `device` from `address`: told when the device is new. */
+void ocd_dbw_email_signin(sqlite3 *db, uint64_t uid, const char *device, const char *address);
+void ocd_dbw_email_prune(sqlite3 *db);
 ocd_dbres *ocd_dbw_process_audit_query(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_auth(ocd_dbwriter *w, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_auth_step(ocd_dbwriter *w, const ocd_job *j);

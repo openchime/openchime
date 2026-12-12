@@ -17,7 +17,7 @@
 #include "ocw/build_id.h"   /* OCW_BUILD_ID: SERVER_BUILD */
 #include "ocd/config.h"
 #include "ocd/push.h"
-#include "ocd/invite_mail.h"
+#include "ocd/email.h"
 #include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
@@ -262,6 +262,7 @@ typedef struct conn_s {
     uint64_t     seen_ms;      /* when its session's last_seen_ms was last written */
     int          used;         /* a frame since then: the session is in use */
     char         source[46]; /* peer IP string, for per-source rate limiting */
+    char           device[96];       /* what it calls itself (HELLO's client_info); "" for nothing */
     char         ws_host[260]; /* a WebSocket peer: the Host its page was served from (webapp.h) */
     uint8_t     *out;       /* growable pending-output buffer (capped, see ocd_nl_out_append) */
     size_t       out_cap, out_len, out_sent;
@@ -809,7 +810,9 @@ extern __thread ocd_relay *ocd_nl_relay;
 extern __thread int       ocd_nl_loop_udp;
 extern __thread uint16_t  ocd_nl_loop_udp_port;
 extern int ocd_nl_syncs_pending;
-extern ocd_invite_mail *ocd_nl_invite_mail;
+extern ocd_email *ocd_nl_email;   /* the outbox's worker, NULL = none: netloop.notify.c */
+void ocd_nl_email_wake(void);
+extern const uint8_t *ocd_nl_mail_key;   /* what the links in mail are signed with (smtp), or NULL */
 /* Webhook forwarding (hookfwd.h): the worker, set once it starts, and its
  * eventfd as this loop's epoll set holds it (-1 until it is added). */
 extern ocd_hookfwd *ocd_nl_hfw;
@@ -1233,6 +1236,12 @@ int ocd_nl_frame_set_alt_text(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
 void ocd_nl_result_alt_text(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_alt_text_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 
+/* A person's email settings, and the mail links' pages: netloop.notify.c. */
+int ocd_nl_frame_set_email_prefs(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_email_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* A query's or a form's field, decoded, into `out` ("" when absent): 0, or -1 when it does not fit. */
+int ocd_nl_query_get(const char *q, const char *key, char *out, size_t cap);
+int ocd_nl_on_mail_link(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
 /* The sidebar's suggestions: netloop.channels.c. */
 int ocd_nl_frame_sidebar_suggestions(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 void ocd_nl_result_sidebar_suggestions(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

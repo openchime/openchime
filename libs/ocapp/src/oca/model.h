@@ -1220,6 +1220,11 @@ typedef struct {
         char     first_reason[160];
     } bulk;
 
+    /* My email settings (REQ-367), as EMAIL_PREFS last said; `email_known` once
+     * it has. */
+    uint8_t         email_known;
+    ocw_email_prefs email;
+
     /* The daily recap (REQ-310), as RECAP last said: `recap_known` once it
      * has; else the defaults stand and nothing is chosen. */
     uint8_t      recap_known;

@@ -193,6 +193,11 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_FILE_RECOVERY_DAYS` | `30` | How many days a file stays recoverable after the message carrying it is deleted (REQ-052): its uploader, whoever deleted it, or an owner or admin can post it again from Files, Recently deleted. 0 lets the storage pass reclaim it at once, as before. Files removed by retention or a channel purge are not kept. 0–365. |
 | `OPENCHIME_RETENTION_DAYS` | `0` | How many days messages are kept (REQ-250); 0 keeps them for ever. Past it the storage pass deletes a message with its files, search entries, pins, reactions and summaries, a thread only once its newest reply is past it, and a call with its recordings and transcripts once it ended that long ago. Database backups and replicas keep their own window. Changing it is audited. Integer 0..36500. |
 | `OPENCHIME_LEGAL_HOLD` | `off` | A legal hold on the whole workspace (REQ-252): while it is on, retention removes nothing, no file is reclaimed, and the original of every message deleted or edited is kept, out of every client's reach, for compliance capture. Placing or lifting it is a restart, and is audited. `on` or `off`. |
+| `OPENCHIME_EMAIL_MENTIONS` | `on` | Whether members are emailed about a mention or a direct message they have not read after their delay (REQ-365). Each member may turn their own off; `off` turns it off for everyone. `on` or `off`. Clients are told it, read-only, as `email_mentions`. |
+| `OPENCHIME_EMAIL_DIGEST` | `on` | Whether members may have a digest by email (REQ-366), which each turns on for themselves; `off` turns it off for everyone. `on` or `off`. Clients are told it, read-only, as `email_digest`. |
+| `OPENCHIME_EMAIL_MENTION_DELAY_DEFAULT` | `30` | How many minutes a mention stays unread before it is emailed, for a member who has not chosen. One of `10`, `30`, `60`, `240`. Clients are told it, read-only, as `email_mention_delay_default`. |
+| `OPENCHIME_EMAIL_DIGEST_DAYS_DEFAULT` | `mon,tue,wed,thu,fri` | The days a digest comes on for a member who has not chosen: `sun` to `sat`, comma-separated. Clients are told it, read-only, as `email_digest_days_default`. |
+| `OPENCHIME_EMAIL_DIGEST_TIME_DEFAULT` | `08:00` | When a digest comes, in the member's own time, for one who has not chosen: HH:MM. Clients are told it, read-only, as `email_digest_time_default`. |
 
 ### Features
 
@@ -231,7 +236,18 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_ENROLL_URL` | *(unset)* | Connects this box to the OpenChime services at this origin, the OpenChime API's (`https://api.openchime.io` for the OpenChime services; ARCH-84); the daemon's paths are under `/v1/workspace/`, which it adds itself. Each service is then turned on by its own setting. https, or http to loopback for a test. Prints an `oce1.` code to the log on first run. |
 | `OPENCHIME_PUSH` | `off` | Whether mobile push (ARCH-16/85), contentless, goes through the OpenChime services at the connection's origin; needs OPENCHIME_ENROLL_URL. One of `off`, `on`. |
 | `OPENCHIME_PUSH_URL` | *(unset)* | Where push goes instead of the connection's origin; set alone, it turns push on. https, or http to loopback for a test. |
-| `OPENCHIME_INVITE_MAIL` | `off` | Whether invitations bound to an address are reported to central for it to mail (REQ-280); needs an active enrollment. One of `off`, `on`. |
+| `OPENCHIME_INVITE_MAIL` | `off` | Whether invitations bound to an address are mailed (REQ-280): by central, which each is reported to, with an active enrollment; or by your own mail server with `OPENCHIME_EMAIL_PROVIDER=smtp`. One of `off`, `on`. |
+| `OPENCHIME_EMAIL_PROVIDER` | `none` | How this server sends email (REQ-280, [EMAIL.md](./EMAIL.md)): `none` sends nothing, and the settings that need it say so; `null` takes every message and drops it; `openchime` relays through the OpenChime services, and needs an active enrollment; `smtp` sends through your own mail server (OPENCHIME_SMTP_HOST). One of `none`, `null`, `openchime`, `smtp`. |
+| `OPENCHIME_SMTP_HOST` | *(empty)* | The mail server email is submitted to, with `OPENCHIME_EMAIL_PROVIDER=smtp`: its name, which its certificate is checked against. |
+| `OPENCHIME_SMTP_PORT` | `465` | The mail server's port: 465 for `tls`, commonly 587 for `starttls`. Integer 1..65535. |
+| `OPENCHIME_SMTP_TLS` | `tls` | How the connection is encrypted: from its start, or after STARTTLS. Mail is never sent in the clear. One of `tls`, `starttls`. |
+| `OPENCHIME_SMTP_USER` | *(empty)* | The account signed in to the mail server; empty signs in to none. |
+| `OPENCHIME_SMTP_PASSWORD` | *(empty)* | That account's password. Not used with OPENCHIME_MAIL_OAUTH_PROVIDER. |
+| `OPENCHIME_EMAIL_FROM` | *(empty)* | Who email is from, with `smtp`: `chime@example.com`, or `Example Chime <chime@example.com>`. |
+| `OPENCHIME_EMAIL_LINKS` | *(empty)* | This workspace's address as people open it, `https://chat.example.com`: where the links in email sent with `smtp` lead. |
+| `OPENCHIME_MAIL_OAUTH_PROVIDER` | `none` | Signs in to the mail account with OAuth 2.0 in place of a password, as Google and Microsoft need: your own OAuth client, below, and one sign-in with `openchimed --mail-signin`. One of `none`, `google`, `microsoft`. |
+| `OPENCHIME_MAIL_OAUTH_CLIENT_ID` | *(empty)* | Your OAuth client's id there. |
+| `OPENCHIME_MAIL_OAUTH_CLIENT_SECRET` | *(empty)* | Its secret, where the provider gives one. |
 | `OPENCHIME_WEBHOOK_FORWARDING` | `off` | Whether this workspace's webhooks reach it through central when nothing outside can reach the box: it holds one connection out to central, which hands down each request sent to `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, and nothing is kept on the way ([PROTOCOL.md](./PROTOCOL.md) §5.15). Needs an active enrollment. One of `off`, `on`. |
 
 ## Managed
@@ -508,12 +524,33 @@ most; the pixel cap is what bounds it.
 
 ## Email (REQ-280, ARCH-126)
 
-Notification email (REQ-365/366) is sent through a provider the operator
-chooses: none, a provider that accepts and drops every message (for testing),
-or OpenChime's central service, for an enrolled box and always on a managed
-one. The setting that chooses it will be a feature row in the reference above,
-documented here with what it needs, when it is built; invitation mail keeps
-`OPENCHIME_INVITE_MAIL`. The design is [EMAIL.md](./EMAIL.md) §3.
+`OPENCHIME_EMAIL_PROVIDER` chooses how the daemon sends email:
+[EMAIL.md](./EMAIL.md) §3. The daemon does not start with `openchime` and no
+enrollment, nor with `smtp` and no `OPENCHIME_SMTP_HOST`, `OPENCHIME_EMAIL_FROM` or
+`OPENCHIME_EMAIL_LINKS`.
+
+Your own mail server, with a password:
+
+```
+OPENCHIME_EMAIL_PROVIDER=smtp
+OPENCHIME_SMTP_HOST=mail.example.com
+OPENCHIME_SMTP_USER=chime@example.com
+OPENCHIME_SMTP_PASSWORD=...
+OPENCHIME_EMAIL_FROM=Example Chime <chime@example.com>
+OPENCHIME_EMAIL_LINKS=https://chat.example.com
+```
+
+A Google or Microsoft account takes `OPENCHIME_MAIL_OAUTH_PROVIDER` and your
+OAuth client's id in place of the password, and one sign-in, run as the
+daemon's user with the daemon's settings:
+
+```
+openchimed --mail-signin
+```
+
+`mail.key` and `mail-account` in the data directory are that sign-in and what
+signs the links in mail; without `mail.key`, links already sent stop working.
+Invitations keep their own switch, `OPENCHIME_INVITE_MAIL`.
 
 ---
 
@@ -576,6 +613,7 @@ accepts, and any other stops it with exit status 2.
 | `--check-data PATH` | Opens the database at PATH read-only and exits 4 when a newer daemon wrote it ([SCHEMA.md](./SCHEMA.md) §1), 0 when this one would run on it or there is none, 1 when it cannot be opened. Writes nothing. The image's entrypoint asks it before Litestream starts, since Litestream exits 1 for any failure of the daemon it runs. |
 | `--export DIR` | Writes the workspace's history to DIR, which must be new or empty, as [EXPORT.md](./EXPORT.md) defines it: the configuration loaded as the daemon loads it, its database read in one snapshot on a read-only connection and its files read from the store (with S3, without starting the cache's uploader), so it runs beside a live daemon. A line per file to stderr; exits 1 on a failure, leaving the folder's manifest marked `incomplete`. |
 | `--config-reference` | Prints the settings reference above, as markdown, from the registry. |
+| `--mail-signin` | Signs in to the mail account of `OPENCHIME_MAIL_OAUTH_PROVIDER` ([EMAIL.md](./EMAIL.md) §3). |
 | `--config-env` | Prints the packaged environment file (`tools/packaging/openchimed.env`), from the registry. |
 | `--tts-say VOICE TEXT OUT` | Renders TEXT in VOICE to OUT with the built-in model — a WAV when OUT ends `.wav`, otherwise an MP4 — then exits. Only in a build with read-aloud. |
 | `--tts-manifest DIR` | Writes the manifest for the read-aloud data in DIR, then exits. In every build, with read-aloud or not. |

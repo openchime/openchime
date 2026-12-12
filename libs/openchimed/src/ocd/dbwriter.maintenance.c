@@ -465,6 +465,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
 
     /* Age out the audit log alongside the blobs (REQ-251a), per family. */
     prune_audit(db, j->audit_max_age_ms);
+    ocd_dbw_email_prune(db);
     /* Encrypted DMs closed a day ago (PRIVATE-DM.md). */
     purge_closed_e2e(db, now);
     /* Summary notices a day after they were seen; unseen ones stay. */

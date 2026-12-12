@@ -72,6 +72,7 @@ static void build_notify_prefs(sqlite3 *db, uint64_t user_id, ocd_dbres *r) {
     r->snooze_until_ms = ocd_dbw_snooze_until(db, user_id);       /* REQ-278 */
     ocd_dbw_fill_schedule(db, user_id, r);                        /* REQ-136 */
     fill_alert_prefs(db, user_id, r);                     /* REQ-135 */
+    ocd_dbw_email_prefs(db, user_id, &r->email_prefs);    /* REQ-367 */
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db, "SELECT notify_default FROM users WHERE id=?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)user_id);

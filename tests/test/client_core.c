@@ -7,6 +7,7 @@
  * is driven frame by frame, with no UI and no daemon. */
 
 #include "ocs/clock.h"
+#include "oca/emailprefs.h"
 #include "oca/templates.h"
 #include "oca/transcript.h"
 #include "oca/wdiff.h"
@@ -10134,6 +10135,23 @@ static void test_call_engine_heard(void) {
     close(s);
 }
 
+/* The email settings as the terminal's one line: written, read back, a part
+ * left out kept, and what is not understood changing nothing. */
+static void test_email_prefs_line(void) {
+    ocw_email_prefs p = { 7, 1, 30, 0, 0x3E, 480, 1 }, q = p;
+    char s[96];
+    oca_email_prefs_words(&p, s, sizeof s);
+    CHECK(strcmp(s, "mentions 30; digest off; devices on") == 0);
+    CHECK(oca_email_prefs_read("digest mon,wed 17:05; devices off", &p) == 0 && p.mentions && p.delay_min == 30 && p.digest && p.digest_days == 0x0A &&
+          p.digest_min == 17 * 60 + 5 && !p.new_signin);
+    oca_email_prefs_words(&p, s, sizeof s);
+    CHECK(strcmp(s, "mentions 30; digest mon,wed 17:05; devices off") == 0 && oca_email_prefs_read(s, &q) == 0 && memcmp(&p, &q, sizeof p) == 0);
+    CHECK(oca_email_prefs_read("mentions off; digest daily", &p) == 0 && !p.mentions && p.digest_days == 0x7F && p.digest_min == 17 * 60 + 5);
+    static const char *const BAD[] = { "mentions 45", "mentions", "digest someday 08:00", "digest daily 24:00", "digest daily 8", "devices maybe", "hello", "digest daily 08:00 please" };
+    q = p;
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) CHECK(oca_email_prefs_read(BAD[i], &p) == -1 && memcmp(&p, &q, sizeof p) == 0);
+}
+
 int run_client_core_tests(void) {
     printf("test_client_core: sidebar, resolve, .well-known metadata, a published fingerprint, last-error, secret-routing, connect+auth, channel-list, send round-trip, unread (what a badge counts), thread-reply notices, backfill, attachments, webhooks, client-settings, profile, seen-by, catch-up, channel description, persisted store, v3 workspace upgrade, workspace book, cached history, session reconnect, offline outbox, a channel list past one frame\n");
     if (oc_test_mkdtemp("client_core", g_dir, sizeof g_dir) != 0) {
@@ -10324,6 +10342,7 @@ int run_client_core_tests(void) {
     test_device_client();
     test_word_diff();
     test_tidy_candidates();
+    test_email_prefs_line();
     oc_test_rmtree(g_dir);
     test_summary_file_frames();
     return failures;

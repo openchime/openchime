@@ -29,7 +29,9 @@
 #include "ocd/sum_worker.h"
 #include "ocd/dbwriter.h"
 #include "ocd/enroll.h"
-#include "ocd/invite_mail.h"
+#include "ocd/email.h"
+#include "ocd/email.smtp.h"
+#include "ocd/mailauth.h"
 #include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
@@ -158,7 +160,10 @@ typedef struct {
     int             claiming;
     ocd_address_report *addr;              /* the address report (AUTH.md §3.6) */
     ocd_push        *push;
-    ocd_invite_mail *invite_mail;
+    ocd_email       *email;                /* the outbox's worker (EMAIL.md), and what it sends through */
+    ocd_email_central *email_central;
+    ocd_smtp        *smtp;
+    ocd_mailauth    *mailauth;
     ocd_hookfwd     *hookfwd;
     ocd_central_invites *central_invites;  /* the invitations central queues (ARCH-85) */
     ocd_release_notes_worker *release_notes;   /* the clients' release notes (PROTOCOL.md §5.16r) */
@@ -321,6 +326,61 @@ static void make_central_invite(void *ctx, const char *id, const char *address) 
     ocd_dbwriter_submit(f->db, j);
 }
 
+/* The key mail's links are signed with, and the mail account's sign-in is kept
+ * under: `mail.key` in the data directory, made at first need. 0, or -1. */
+static int mail_key(const ocd_config *cfg, uint8_t key[32]) {
+    char path[1100], err[200] = "";
+    snprintf(path, sizeof path, "%s/mail.key", cfg->data_dir);
+    if (ocd_factor_key_load(path, key, err, sizeof err) == 0) return 0;
+    fprintf(stderr, "openchimed: %s\n", err);
+    return -1;
+}
+static void mail_account(const ocd_config *cfg, char *out, size_t cap) { snprintf(out, cap, "%s/mail-account", cfg->data_dir); }
+static const char *oauth_name(const ocd_config *cfg) { return cfg->email.oauth == 1 ? "google" : cfg->email.oauth == 2 ? "microsoft" : NULL; }
+
+/* The `smtp` provider from the settings: NULL, with why said, when it cannot be. */
+static ocd_smtp *smtp_from(services *f, uint8_t key[32]) {
+    const ocd_config *cfg = f->cfg;
+    char path[1100], err[200] = "";
+    if (mail_key(cfg, key) != 0) return NULL;
+    if (oauth_name(cfg)) {
+        mail_account(cfg, path, sizeof path);
+        f->mailauth = ocd_mailauth_open(path, key, oauth_name(cfg), cfg->email.oauth_client, cfg->email.oauth_secret, NULL, NULL, err, sizeof err);
+        if (!f->mailauth) { fprintf(stderr, "openchimed: email is off: %s\n", err); return NULL; }
+    }
+    ocd_smtp_opts o = { .host = cfg->email.smtp_host, .port = cfg->email.smtp_port, .tls = cfg->email.smtp_tls, .user = cfg->email.smtp_user,
+                        .password = cfg->email.smtp_password, .from = cfg->email.from, .token = f->mailauth ? ocd_mailauth_token : NULL,
+                        .token_ctx = f->mailauth, .origin = cfg->email.links, .workspace = cfg->workspace_name, .key = key, .net = NULL };
+    ocd_smtp *s = ocd_smtp_open(&o);
+    if (!s) fprintf(stderr, "openchimed: email is off: OPENCHIME_EMAIL_FROM is not an address mail can come from\n");
+    return s;
+}
+
+/* The outbox's worker (EMAIL.md §4), over the provider the settings name:
+ * `enrolled` when central knows this box, which `openchime` needs, and
+ * invitations do unless `smtp` mails them. */
+static void email_start(services *f, int enrolled) {
+    const ocd_config *cfg = f->cfg;
+    const int p = cfg->email.provider;
+    ocd_email_provider mail = { 0 }, invites = { 0 };
+    uint8_t key[32];
+    int have = 0, have_inv = 0;
+    if (f->email) return;
+    if (enrolled && (p == OCD_EMAIL_OPENCHIME || cfg->invite_mail)) f->email_central = ocd_email_central_open(cfg->enroll.url, f->audience, f->privkey);
+    if (p == OCD_EMAIL_SMTP) f->smtp = smtp_from(f, key);
+    if (p == OCD_EMAIL_NULL) { mail = (ocd_email_provider){ "null", ocd_email_null_send, NULL }; have = 1; }
+    else if (f->smtp) { mail = (ocd_email_provider){ "smtp", ocd_smtp_send, f->smtp }; have = 1; }
+    else if (p == OCD_EMAIL_OPENCHIME && f->email_central) { mail = (ocd_email_provider){ "openchime", ocd_email_central_send, f->email_central }; have = 1; }
+    if (cfg->invite_mail && f->smtp) { invites = mail; have_inv = 1; }
+    else if (cfg->invite_mail && f->email_central) { invites = (ocd_email_provider){ "openchime", ocd_email_central_send, f->email_central }; have_inv = 1; }
+    if (have || have_inv) f->email = ocd_email_start(cfg->db_path, f->db, have ? &mail : NULL, have_inv ? &invites : NULL);
+    if (f->email) {
+        ocd_netloop_set_email(f->email, f->smtp ? key : NULL);
+        fprintf(stderr, "openchimed: email on (%s%s%s)\n", have ? mail.name : "", have && have_inv ? "; " : "", have_inv ? "invitations" : "");
+    } else if (have || have_inv) fprintf(stderr, "openchimed: email failed to start\n");
+    for (volatile uint8_t *z = key; z < key + sizeof key; z++) *z = 0;
+}
+
 static void start_services(services *f) {
     const ocd_config *cfg = f->cfg;
     /* The address proof (AUTH.md §3.6): central's check of the address this
@@ -343,17 +403,7 @@ static void start_services(services *f) {
     f->release_notes = ocd_release_notes_start(cfg->enroll.url, f->audience, f->privkey, NULL, NULL);
     if (f->release_notes) ocd_netloop_set_release_notes(f->release_notes);
     else fprintf(stderr, "openchimed: the release notes worker failed to start\n");
-    /* Invitation mail (REQ-280): each invite bound to an address is reported to
-     * central at the origin the box enrolled with. */
-    if (cfg->invite_mail) {
-        f->invite_mail = ocd_invite_mail_start(cfg->enroll.url, f->audience, f->privkey);
-        if (f->invite_mail) {
-            ocd_netloop_set_invite_mail(f->invite_mail);
-            fprintf(stderr, "openchimed: invitation mail on (audience=%s)\n", f->audience);
-        } else {
-            fprintf(stderr, "openchimed: invitation mail failed to start\n");
-        }
-    }
+    email_start(f, 1);
     /* Webhook forwarding (hookfwd.h): central hands this box its webhooks down
      * a connection it holds open, for a box nothing outside can reach. */
     if (cfg->webhook_forwarding) {
@@ -641,6 +691,50 @@ static void *sum_bring_up_steps(sum_up *u) {
     return sum_start(u, e, what);
 }
 
+/* `openchimed --mail-signin`: the mail account signed in once, with the
+ * settings the daemon runs with (mailauth.h). */
+static int mail_signin_cli(void) {
+    char err[256] = "", path[1100];
+    uint8_t key[32];
+    if (ocd_config_load(err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+    const ocd_config *cfg = ocd_config_get();
+    const ocd_mailauth_provider *p = ocd_mailauth_find(oauth_name(cfg));
+    if (!p || !cfg->email.oauth_client[0]) {
+        fprintf(stderr, "openchimed: set OPENCHIME_MAIL_OAUTH_PROVIDER and OPENCHIME_MAIL_OAUTH_CLIENT_ID first\n");
+        return 1;
+    }
+    if (mail_key(cfg, key) != 0) return 1;
+    char *refresh = NULL;
+    int rc = 0;
+    if (p->auth_url) {                  /* Google: the browser, and its address pasted back */
+        ocd_mailauth_ask a;
+        char pasted[2600];
+        if (ocd_mailauth_ask_begin(p, cfg->email.oauth_client, &a, err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+        printf("Open this in a browser, signed in as the mail account, and agree:\n\n%s\n\n"
+               "It ends at a page that does not load. Paste that page's whole address here:\n", a.url);
+        fflush(stdout);
+        if (!fgets(pasted, sizeof pasted, stdin)) { fprintf(stderr, "openchimed: nothing was pasted\n"); return 1; }
+        rc = ocd_mailauth_ask_answer(p, cfg->email.oauth_client, cfg->email.oauth_secret, NULL, NULL, &a, pasted, &refresh, err, sizeof err);
+    } else {
+        ocd_mailauth_grant g;
+        if (ocd_mailauth_begin(p, cfg->email.oauth_client, NULL, NULL, &g, err, sizeof err) != 0) { fprintf(stderr, "openchimed: %s\n", err); return 1; }
+        printf("Open %s and enter the code %s, signed in as the mail account.\n", g.url, g.user_code);
+        fflush(stdout);
+        for (int waited = 0; rc == 0 && waited < g.expires_s; waited += g.interval_s) {
+            sleep((unsigned)g.interval_s);
+            rc = ocd_mailauth_poll(p, cfg->email.oauth_client, cfg->email.oauth_secret, NULL, NULL, &g, &refresh, err, sizeof err);
+        }
+    }
+    if (rc == 0) snprintf(err, sizeof err, "the code ran out: run this again");
+    mail_account(cfg, path, sizeof path);
+    if (rc == 1) rc = ocd_mailauth_save(path, key, p->name, cfg->email.oauth_client, refresh, err, sizeof err) == 0 ? 1 : -1;
+    for (volatile char *z = refresh; z && *z; z++) *z = 0;
+    free(refresh);
+    if (rc != 1) { fprintf(stderr, "openchimed: not signed in: %s\n", err); return 1; }
+    printf("Signed in. Start the daemon, or restart it, to use it.\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* The only argument the daemon takes. Everything else is configuration, and
      * configuration comes from the environment (ARCH-26) — so this is a version
@@ -707,6 +801,7 @@ int main(int argc, char **argv) {
     /* The workspace's history as files (wsexport.h, docs/details/EXPORT.md):
      * read from this configuration's database and file store, beside a running
      * daemon or not, into a folder that is new or empty. */
+    if (argc == 2 && strcmp(argv[1], "--mail-signin") == 0) return mail_signin_cli();
     if (argc >= 2 && strcmp(argv[1], "--export") == 0) {
         if (argc != 3) { fprintf(stderr, "usage: openchimed --export DIR\n"); return 2; }
         return ocd_wsexport_cli(argv[2]);
@@ -740,7 +835,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         fprintf(stderr, "openchimed: unknown argument '%s'\n", argv[i]);
-        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --config-reference | --config-env]\n");
+        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --config-reference | --config-env | --mail-signin]\n");
         fprintf(stderr, "configuration is read from the environment; see CONFIG.md\n");
         return 2;
     }
@@ -1089,9 +1184,20 @@ int main(int argc, char **argv) {
     if (cfg->webhook_forwarding && !enroll_active && !svc.ticket)
         fprintf(stderr, "openchimed: OPENCHIME_WEBHOOK_FORWARDING is on, but this workspace has no "
                         "active enrollment; webhooks reach it only directly\n");
-    if (cfg->invite_mail && !enroll_active && !svc.ticket)
+    if (cfg->email.provider == OCD_EMAIL_OPENCHIME && !(svc.privkey && svc.audience)) {
+        fprintf(stderr, "openchimed: OPENCHIME_EMAIL_PROVIDER=openchime needs an enrollment "
+                        "(OPENCHIME_ENROLL_URL); refusing to start without one\n");
+        ocd_dbwriter_stop(db); return 1;
+    }
+    if (cfg->email.provider == OCD_EMAIL_SMTP && (!cfg->email.smtp_host[0] || !cfg->email.from[0] || strncmp(cfg->email.links, "https://", 8) != 0)) {
+        fprintf(stderr, "openchimed: OPENCHIME_EMAIL_PROVIDER=smtp needs OPENCHIME_SMTP_HOST, OPENCHIME_EMAIL_FROM and "
+                        "OPENCHIME_EMAIL_LINKS (https://...); refusing to start without them\n");
+        ocd_dbwriter_stop(db); return 1;
+    }
+    if (!enroll_active && !svc.ticket) email_start(&svc, 0);      /* a box on its own; an enrolled one's starts with the rest */
+    if (cfg->invite_mail && !enroll_active && !svc.ticket && cfg->email.provider != OCD_EMAIL_SMTP)
         fprintf(stderr, "openchimed: OPENCHIME_INVITE_MAIL is on, but this workspace has no "
-                        "active enrollment; invitations are shared by copying them\n");
+                        "active enrollment and no mail server of its own; invitations are shared by copying them\n");
     ocd_netloop_set_ready(on_serving, &svc);
 
     /* Link unfurls (REQ-222, ARCH-105): always on, no switch. The worker
@@ -1273,7 +1379,7 @@ int main(int argc, char **argv) {
     ocd_tls_state_free(&svc.kept);
     pthread_mutex_destroy(&svc.adopt_mu);
     ocd_netloop_set_push(NULL);
-    ocd_netloop_set_invite_mail(NULL);
+    ocd_netloop_set_email(NULL, NULL);
     ocd_netloop_set_hookfwd(NULL);
     ocd_netloop_set_central_invites(NULL);
     ocd_central_invites_stop(svc.central_invites);
@@ -1282,7 +1388,10 @@ int main(int argc, char **argv) {
     ocd_netloop_set_webhooks_out(NULL);
     ocd_webhooks_out_stop(owh);
     ocd_push_stop(svc.push);
-    ocd_invite_mail_stop(svc.invite_mail);
+    ocd_email_stop(svc.email);
+    ocd_email_central_close(svc.email_central);
+    ocd_smtp_close(svc.smtp);
+    ocd_mailauth_close(svc.mailauth);
     ocd_hookfwd_stop(svc.hookfwd);
     free(svc.privkey);
     free(svc.audience);
