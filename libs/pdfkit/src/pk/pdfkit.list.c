@@ -36,7 +36,7 @@ static void *copy(pk_device *p, const void *v, size_t n) { void *o = v && n ? pk
 static void path(pk_device *p, op *o, const pk_path *q) {
     if (!o) return;
     o->path = (pk_path){ .ctx = p->ctx, .cmd = copy(p, q->cmd, (size_t)q->n_cmd), .xy = copy(p, q->xy, (size_t)q->n_xy * sizeof *q->xy) };
-    if (o->path.cmd && o->path.xy) { o->path.n_cmd = q->n_cmd; o->path.n_xy = q->n_xy; }
+    if (o->path.cmd && o->path.xy) { o->path.face = q->face; o->path.gid = q->gid; o->path.n_cmd = q->n_cmd; o->path.n_xy = q->n_xy; }
 }
 static void r_fill(pk_device *p, const pk_path *q, int eo, const pk_stroke *pen, pk_matrix m, const pk_paint *c) { op *o = add(p, L_FILL, m); path(p, o, q); if (o) { o->a = eo; o->pen = copy(p, pen, sizeof *pen); o->p = *c; } }
 static void r_clip(pk_device *p, const pk_path *q, int eo, const pk_stroke *pen, pk_matrix m) { op *o = add(p, L_CLIP, m); path(p, o, q); if (o) { o->a = eo; o->pen = copy(p, pen, sizeof *pen); } }

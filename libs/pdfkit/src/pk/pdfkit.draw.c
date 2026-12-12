@@ -15,9 +15,16 @@ typedef struct layer {
     double alpha; pk_blend blend;
     int mask, lum; float back[3];         /* a soft mask being drawn */
     int tile; pk_matrix tm; pk_rect area; double xs, ys;
+    struct { int x0, x1; } *had;          /* the page's own: what of each row has been brought here from the pixmap */
 } layer;
 typedef struct { pk_irect box; uint8_t *v; } clip;
-typedef struct { pk_device d; pk_pixmap *pix; layer *top; clip *c; int n_c, cap_c; } draw;
+/* A letter as it was drawn, from the pixel its origin is in: at the same size, and the
+ * same quarter of a pixel each way, it is the same again. */
+typedef struct letter { struct letter *next; const void *face; int gid, at; pk_matrix m; pk_mask k; } letter;
+#define LETTERS 512                       /* how many chains they are kept in */
+#define LETTERS_ROOM (4u << 20)           /* and how many bytes of them; after that each is drawn as it comes */
+#define LETTER_SIZE 96                    /* of an em, in pixels: larger ones are few, and drawn just where they are */
+typedef struct { pk_device d; pk_pixmap *pix; layer *top; clip *c; int n_c, cap_c; letter **letters; size_t room; } draw;
 
 static pk_irect clip_box(const draw *d) { pk_irect b = d->top->box; return d->n_c ? pk_iand(d->c[d->n_c - 1].box, b) : b; }
 
@@ -58,6 +65,45 @@ static void blend(pk_blend m, const float *b, const float *s, float *o) {
     else if (m == PK_BM_SATURATION) { memcpy(o, b, 12); set_sat(o, sat(s)); set_lum(o, lumi(b)); }
     else if (m == PK_BM_COLOR) { memcpy(o, s, 12); set_lum(o, lumi(b)); }
     else { memcpy(o, b, 12); set_lum(o, lumi(s)); }
+}
+
+/* The page's layer is brought from its pixmap where something needs it, a run of each row:
+ * one colour simply laid on an opaque page does not (`direct`), and that is most of most
+ * pages. What was brought is there to stay, and goes back at the end. */
+static void fetch(const draw *d, layer *l, int y, int x0, int x1) {
+    int w = d->pix->w, *a = &l->had[y].x0, *b = &l->had[y].x1;
+    if (x0 >= *a && x1 <= *b) return;
+    if (*a == *b) { *a = *b = x0; }
+    if (x0 > *a) x0 = *a;
+    if (x1 < *b) x1 = *b;
+    for (int x = x0; x < x1; x++) {
+        if (x == *a) x = *b;
+        if (x >= x1) break;
+        const uint8_t *s = d->pix->samples + 4 * ((size_t)y * (size_t)w + (size_t)x);
+        float *o = l->px + 4 * ((size_t)y * (size_t)w + (size_t)x), k = s[3] / 255.0f;
+        for (int z = 0; z < 3; z++) o[z] = s[z] / 255.0f * k;
+        o[3] = k;
+    }
+    *a = x0; *b = x1;
+}
+static inline void need(const draw *d, layer *l, int y, int x0, int x1) { if (l->had && x1 > x0) fetch(d, l, y, x0, x1); }
+
+/* One colour over a row of the page itself: `cov` and `clip` a byte a pixel, or NULL. 0 when
+ * the row is not all opaque, or has been brought to the layer, and nothing was done. */
+static int direct(const draw *d, const layer *l, int y, int x0, int x1, const uint8_t *cov, const uint8_t *clip, const float *rgb, float alpha) {
+    uint8_t *o = d->pix->samples + 4 * ((size_t)y * (size_t)d->pix->w + (size_t)x0);
+    const int n = x1 - x0;
+    if (l->had[y].x0 < x1 && x0 < l->had[y].x1) return 0;
+    for (int x = 0; x < n; x++) if (o[4 * x + 3] != 255) return 0;
+    const float c[3] = { rgb[0] * 255, rgb[1] * 255, rgb[2] * 255 };
+    for (int x = 0; x < n; x++, o += 4) {
+        int k = cov ? cov[x] : 255;
+        if (clip) k = (k * clip[x] + 127) / 255;
+        if (!k) continue;
+        const float a = alpha * (k / 255.0f), z = 1 - a;
+        for (int i = 0; i < 3; i++) o[i] = (uint8_t)(int)(o[i] * z + c[i] * a + 0.5f);
+    }
+    return 1;
 }
 
 /* Colour `s` at alpha `a` over `d`, which carries its own. */
@@ -144,10 +190,26 @@ static void paint(draw *d, pk_irect box, const uint8_t *cov, const float *rgb, c
     const clip *c = d->n_c ? &d->c[d->n_c - 1] : NULL;
     pk_irect b = pk_iand(box, clip_box(d));
     size_t w = (size_t)(box.x1 - box.x0);
+    const int plain = !tex && m == PK_BM_NORMAL && !l->knockout && !l->ga;
     for (int y = b.y0; y < b.y1; y++) {
         size_t at = (size_t)(y - box.y0) * w;
         const uint8_t *cv = c && c->v ? c->v + (size_t)(y - c->box.y0) * (size_t)(c->box.x1 - c->box.x0) : NULL;
         if (!pk_ok(d->d.ctx)) return;
+        const uint8_t *q = cov ? cov + at + (size_t)(b.x0 - box.x0) : NULL, *u = cv ? cv + (b.x0 - c->box.x0) : NULL;
+        if (plain && l->had && direct(d, l, y, b.x0, b.x1, q, u, rgb, (float)alpha)) continue;
+        need(d, l, y, b.x0, b.x1);
+        if (plain) {
+            float *o = l->px + 4 * ((size_t)(y - l->box.y0) * (size_t)(l->box.x1 - l->box.x0) + (size_t)(b.x0 - l->box.x0));
+            for (int x = 0, n = b.x1 - b.x0; x < n; x++, o += 4) {
+                int k = q ? q[x] : 255;
+                if (u) k = (k * u[x] + 127) / 255;
+                if (!k) continue;
+                float a = (float)alpha * (k / 255.0f), z = 1 - a;
+                o[0] = o[0] * z + rgb[0] * a; o[1] = o[1] * z + rgb[1] * a; o[2] = o[2] * z + rgb[2] * a;
+                o[3] = o[3] + a - o[3] * a;
+            }
+            continue;
+        }
         for (int x = b.x0; x < b.x1; x++) {
             size_t i = at + (size_t)(x - box.x0);
             int k = cov ? cov[i] : 255;
@@ -160,9 +222,38 @@ static void paint(draw *d, pk_irect box, const uint8_t *cov, const float *rgb, c
     }
 }
 
+static int one_size(const pk_matrix *p, const pk_matrix *q) { return p->a == q->a && p->b == q->b && p->c == q->c && p->d == q->d; }
+/* The letter `path` is, by `m`, from those kept or kept now: its mask, and where the pixel
+ * is that it is measured from. NULL when it is not one to keep. */
+static const pk_mask *letter_of(draw *d, const pk_path *path, pk_matrix m, int *ox, int *oy) {
+    pk_context *c = d->d.ctx;
+    const double big = m.a * m.a + m.b * m.b > m.c * m.c + m.d * m.d ? m.a * m.a + m.b * m.b : m.c * m.c + m.d * m.d;
+    if (!path->face || !(big <= LETTER_SIZE * LETTER_SIZE) || !(m.e > -1e6 && m.e < 1e6 && m.f > -1e6 && m.f < 1e6)) return NULL;
+    const double edge = 0.47139;                              /* near the middle of two quarters, and off it: a place on it, as round numbers give, would fall either way */
+    const int x = pk_int(pk_floor(m.e * 4 + edge)), y = pk_int(pk_floor(m.f * 4 + edge)), at = (x & 3) | (y & 3) << 2;
+    *ox = (x - (x & 3)) / 4; *oy = (y - (y & 3)) / 4;
+    if (!d->letters && !(d->letters = pk_calloc(c, LETTERS, sizeof *d->letters))) return NULL;
+    /* The size to a float's digits: worked out in another order it is the same letter. */
+    m.a = (float)m.a; m.b = (float)m.b; m.c = (float)m.c; m.d = (float)m.d;
+    letter **h = &d->letters[((size_t)path->gid * 31 + (size_t)at * 7 + ((uintptr_t)path->face >> 5)) % LETTERS];
+    for (letter *l = *h; l; l = l->next) if (l->gid == path->gid && l->face == path->face && l->at == at && one_size(&l->m, &m)) return &l->k;
+    if (d->room >= LETTERS_ROOM) return NULL;
+    letter *l = pk_calloc(c, 1, sizeof *l);
+    if (!l) return NULL;
+    *l = (letter){ *h, path->face, path->gid, at, m, { { 0, 0, 0, 0 }, NULL } };
+    m.e = (x & 3) / 4.0; m.f = (y & 3) / 4.0;
+    if (pk_fill_mask(c, path, m, 0, (pk_irect){ -1024, -1024, 1024, 1024 }, &l->k) != 0) { pk_free(c, l->k.v); pk_free(c, l); return NULL; }
+    *h = l;
+    d->room += sizeof *l + (size_t)(l->k.box.x1 - l->k.box.x0) * (size_t)(l->k.box.y1 - l->k.box.y0);
+    return &l->k;
+}
+
 static void d_fill(pk_device *p, const pk_path *path, int eo, const pk_stroke *pen, pk_matrix m, const pk_paint *q) {
     draw *d = (draw *)p;
     pk_mask k;
+    int x, y;
+    const pk_mask *l = pen || eo ? NULL : letter_of(d, path, m, &x, &y);
+    if (l) { if (l->v) paint(d, (pk_irect){ l->box.x0 + x, l->box.y0 + y, l->box.x1 + x, l->box.y1 + y }, l->v, q->rgb, NULL, q->alpha, q->blend); return; }
     if (mask_of(d, path, eo, pen, m, &k) == 0 && k.v) paint(d, k.box, k.v, q->rgb, NULL, q->alpha, q->blend);
     pk_free(p->ctx, k.v);
 }
@@ -280,12 +371,12 @@ void pk_drop_image(pk_context *c, pk_image *im) { if (im) { pk_free(c, im->px); 
 
 /* --- layers ------------------------------------------------------------------------------------------------------- */
 
-static layer *push(draw *d, pk_irect box) {
+static layer *push(draw *d, pk_irect box, int clear) {
     pk_context *c = d->d.ctx;
     layer *l = pk_calloc(c, 1, sizeof *l);
     size_t n = (size_t)(box.x1 - box.x0) * (size_t)(box.y1 - box.y0);
     if (!l) return NULL;
-    l->px = pk_calloc(c, n ? n : 1, 4 * sizeof(float));
+    l->px = clear ? pk_calloc(c, n ? n : 1, 4 * sizeof(float)) : pk_malloc(c, n * 4 * sizeof(float));
     if (!l->px) { pk_free(c, l); return NULL; }
     l->box = box;
     l->under = d->top;
@@ -297,17 +388,18 @@ static layer *push(draw *d, pk_irect box) {
 }
 /* The top one off, its clips with it; the caller's to free. */
 static layer *pop(draw *d) { layer *l = d->top; while (d->n_c > l->n_clips) pk_free(d->d.ctx, d->c[--d->n_c].v); d->top = l->under; return l; }
-static void gone(draw *d, layer *l) { pk_context *c = d->d.ctx; pk_free(c, l->px); pk_free(c, l->bd); pk_free(c, l->ga); pk_free(c, l); }
+static void gone(draw *d, layer *l) { pk_context *c = d->d.ctx; pk_free(c, l->px); pk_free(c, l->bd); pk_free(c, l->ga); pk_free(c, l->had); pk_free(c, l); }
 
 static void d_group(pk_device *p, pk_rect box, int isolated, int knockout, double alpha, pk_blend m) {
     draw *d = (draw *)p;
     pk_irect b = pk_iand(pk_iround(box), clip_box(d));
-    layer *u = d->top, *l = push(d, b);
+    layer *u = d->top, *l = push(d, b, 1);
     if (!l) return;
     l->alpha = alpha; l->blend = m; l->knockout = knockout;
     if (isolated) return;
     size_t w = (size_t)(b.x1 - b.x0), h = (size_t)(b.y1 - b.y0), n = w * h;
     if (!(l->bd = pk_malloc(p->ctx, (n ? n : 1) * 4 * sizeof(float))) || !(l->ga = pk_calloc(p->ctx, n ? n : 1, sizeof(float)))) return;
+    for (int y = b.y0; y < b.y1; y++) need(d, u, y, b.x0, b.x1);
     for (size_t y = 0; y < h; y++) memcpy(l->bd + 4 * y * w, u->px + 4 * (((size_t)(b.y0 - u->box.y0) + y) * (size_t)(u->box.x1 - u->box.x0) + (size_t)(b.x0 - u->box.x0)), w * 4 * sizeof(float));
     memcpy(l->px, l->bd, n * 4 * sizeof(float));
     l->isolated = 0;
@@ -319,7 +411,7 @@ static void d_end_group(pk_device *p) {
     layer *l = pop(d), *u = d->top;
     const clip *c = d->n_c ? &d->c[d->n_c - 1] : NULL;
     size_t w = (size_t)(l->box.x1 - l->box.x0);
-    for (int y = l->box.y0; y < l->box.y1 && pk_ok(p->ctx); y++) for (int x = l->box.x0; x < l->box.x1; x++) {
+    for (int y = l->box.y0; y < l->box.y1 && pk_ok(p->ctx); y++) { need(d, u, y, l->box.x0, l->box.x1); for (int x = l->box.x0; x < l->box.x1; x++) {
         size_t i = (size_t)(y - l->box.y0) * w + (size_t)(x - l->box.x0);
         const float *s = l->px + 4 * i;
         float a = l->ga ? l->ga[i] : s[3], r[3], k = 1;
@@ -331,13 +423,13 @@ static void d_end_group(pk_device *p) {
             for (int z = 0; z < 3; z++) { float q = l->bd[4 * i + (size_t)z] / b0; r[z] = minf(1, maxf(0, r[z] + (r[z] - q) * b0 * (1 / a - 1))); }
         }
         dab(u, (size_t)(y - u->box.y0) * (size_t)(u->box.x1 - u->box.x0) + (size_t)(x - u->box.x0), r, u->knockout ? k * a : k, (u->knockout ? 1 : a) * (float)l->alpha, l->blend);
-    }
+    } }
     gone(d, l);
 }
 
 static void d_mask(pk_device *p, pk_rect box, int lum, const float back[3]) {
     draw *d = (draw *)p;
-    layer *l = push(d, clip_box(d));
+    layer *l = push(d, clip_box(d), 1);
     (void)box;
     if (!l) return;
     l->mask = 1; l->lum = lum;
@@ -370,7 +462,7 @@ static int d_tile(pk_device *p, pk_rect area, pk_rect cell, double xs, double ys
     if (r.x1 <= r.x0 || r.y1 <= r.y0 || xs == 0 || ys == 0) return 0;
     pk_irect b = pk_iround(dev);
     if ((double)b.x1 - b.x0 > 8192 || (double)b.y1 - b.y0 > 8192) b = pk_iand(b, (pk_irect){ r.x0 - 8192, r.y0 - 8192, r.x1 + 8192, r.y1 + 8192 });
-    layer *l = push(d, b);
+    layer *l = push(d, b, 1);
     if (!l) return 0;
     /* Its content is drawn whatever is clipped here: the clip is for where it is laid. */
     push_clip(d, b, NULL);
@@ -399,14 +491,14 @@ static void d_end_tile(pk_device *p) {
         if ((double)(i1 - i0 + 1) * (j1 - j0 + 1) <= 4e6) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1 && pk_ok(p->ctx); i++) {
             int ox = pk_int(pk_floor(i * dx + j * ex + 0.5)), oy = pk_int(pk_floor(i * dy + j * ey + 0.5));
             pk_irect b = { l->box.x0 + ox, l->box.y0 + oy, l->box.x1 + ox, l->box.y1 + oy }, q = pk_iand(b, r);
-            for (int y = q.y0; y < q.y1; y++) for (int x = q.x0; x < q.x1; x++) {
+            for (int y = q.y0; y < q.y1; y++) { need(d, u, y, q.x0, q.x1); for (int x = q.x0; x < q.x1; x++) {
                 const float *t = l->px + 4 * ((size_t)(y - b.y0) * (size_t)(b.x1 - b.x0) + (size_t)(x - b.x0));
                 float k = 1, v[3];
                 if (!(t[3] > 0)) continue;
                 if (c && c->v) k = c->v[(size_t)(y - c->box.y0) * (size_t)(c->box.x1 - c->box.x0) + (size_t)(x - c->box.x0)] / 255.0f;
                 for (int z = 0; z < 3; z++) v[z] = minf(1, t[z] / t[3]);
                 dab(u, (size_t)(y - u->box.y0) * (size_t)(u->box.x1 - u->box.x0) + (size_t)(x - u->box.x0), v, k, t[3], PK_BM_NORMAL);
-            }
+            } }
         }
     }
     gone(d, l);
@@ -418,16 +510,25 @@ static void d_drop(pk_device *p) {
     while (d->top && d->top->under) gone(d, pop(d));
     if (d->top) {
         layer *l = pop(d);
-        size_t n = (size_t)d->pix->w * (size_t)d->pix->h;
-        for (size_t i = 0; i < n; i++) {
-            const float *s = l->px + 4 * i;
-            uint8_t *o = d->pix->samples + 4 * i;
-            float a = minf(1, s[3]);
-            for (int z = 0; z < 3; z++) o[z] = (uint8_t)(a > 0 ? minf(1, s[z] / a) * 255 + 0.5f : 0);
-            o[3] = (uint8_t)(a * 255 + 0.5f);
+        for (int y = 0; y < d->pix->h; y++) {
+            const size_t at = 4 * ((size_t)y * (size_t)d->pix->w + (size_t)l->had[y].x0);
+            const int n = l->had[y].x1 - l->had[y].x0;
+            const float *restrict s = l->px + at;
+            uint8_t *restrict o = d->pix->samples + at;
+            int solid = 1;
+            for (int x = 0; x < n; x++) solid &= s[4 * x + 3] >= 1;
+            /* On an opaque page, which most are, the colours are as they stand. */
+            if (solid) { for (int i = 0; i < 4 * n; i++) o[i] = (uint8_t)(int)((s[i] < 1 ? s[i] : 1) * 255 + 0.5f); continue; }
+            for (int x = 0; x < n; x++, s += 4, o += 4) {
+                float a = minf(1, s[3]);
+                for (int z = 0; z < 3; z++) o[z] = (uint8_t)(a > 0 ? minf(1, s[z] / a) * 255 + 0.5f : 0);
+                o[3] = (uint8_t)(a * 255 + 0.5f);
+            }
         }
         gone(d, l);
     }
+    for (int i = 0; d->letters && i < LETTERS; i++) for (letter *l = d->letters[i], *n; l; l = n) { n = l->next; pk_free(p->ctx, l->k.v); pk_free(p->ctx, l); }
+    pk_free(p->ctx, d->letters);
     pk_free(p->ctx, d->c);
     pk_free(p->ctx, d);
 }
@@ -437,9 +538,9 @@ pk_device *pk_new_draw_device(pk_context *c, pk_pixmap *pix) {
     if (!d) return NULL;
     d->d = (pk_device){ c, d_fill, d_clip, d_pop, d_image, d_shade, d_group, d_end_group, d_mask, d_end_mask, d_tile, d_end_tile, d_drop };
     d->pix = pix;
-    layer *l = push(d, (pk_irect){ 0, 0, pix->w, pix->h });
+    layer *l = push(d, (pk_irect){ 0, 0, pix->w, pix->h }, 0);
+    if (l && !(l->had = pk_calloc(c, (size_t)pix->h, sizeof *l->had))) { gone(d, l); l = NULL; }
     if (!l) { pk_free(c, d); return NULL; }
-    for (size_t i = 0; i < (size_t)pix->w * (size_t)pix->h; i++) { float a = pix->samples[4 * i + 3] / 255.0f; for (int z = 0; z < 3; z++) l->px[4 * i + (size_t)z] = pix->samples[4 * i + (size_t)z] / 255.0f * a; l->px[4 * i + 3] = a; }
     return &d->d;
 }
 void pk_drop_device(pk_device *d) { if (d) d->drop(d); }

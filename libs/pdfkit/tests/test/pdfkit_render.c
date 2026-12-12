@@ -39,10 +39,24 @@ static void test_inks(void) {
     }
 }
 
+/* Plain, blended, then plain again over both: each is over all that came before it. */
+static void test_order_kept(void) {
+    static const char D[] = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj "
+                            "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 10]/Contents 4 0 R/Resources<</ExtGState<</M<</BM/Multiply>>/N<</BM/Normal>>>>>>>>endobj "
+                            "4 0 obj<</Length 130>>stream\n1 1 0 rg 0 0 30 10 re f /M gs 0 1 1 rg 10 0 20 10 re f /N gs 1 0 0 rg 20 0 20 10 re f /M gs 1 0 1 rg 35 0 5 10 re f\nendstream endobj trailer<</Root 1 0 R>>";
+    pk_context *c = pk_new_context(NULL);
+    pk_err e = PK_OK;
+    pk_pixmap *m = draw(c, (const uint8_t *)D, sizeof D - 1, NULL, 1, 0, &e, NULL);
+    CHECK(m && e == PK_OK && dot(m, 5, 5, 255, 255, 0) && dot(m, 15, 5, 0, 255, 0) && dot(m, 25, 5, 255, 0, 0) && dot(m, 32, 5, 255, 0, 0) && dot(m, 37, 5, 255, 0, 0));
+    if (m) pk_drop_pixmap(c, m);
+    pk_drop_context(c);
+}
+
 int run_pdfkit_render_tests(void) {
     printf("pdfkit_render: paths, images, colour, shadings, patterns, transparency, annotations, layers, boxes\n");
     test_pages();
     test_display_list_matches_direct();
     test_inks();
+    test_order_kept();
     return failures;
 }

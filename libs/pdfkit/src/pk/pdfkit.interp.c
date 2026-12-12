@@ -405,6 +405,7 @@ static void glyph(run *r, text *t, pk_face *f, int gid, pk_matrix m) {
     pk_path p = { .ctx = r->c };
     int mode = g->render;
     if (f && f->outline(f, gid, &p) == 0 && p.n_cmd && !r->c->err) {
+        p.face = f; p.gid = gid;
         if (mode == 0 || mode == 2 || mode == 4 || mode == 6) fill(r, &p, 0, m);
         if (mode == 1 || mode == 2 || mode == 5 || mode == 6) {
             /* The pen is the page's, not the glyph's: the outline goes to user space first. */

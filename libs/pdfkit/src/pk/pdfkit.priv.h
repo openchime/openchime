@@ -174,7 +174,7 @@ void pk_cs_decode(const pk_cs *cs, int bpc, double *dec);             /* an imag
 /* --- paths (pdfkit.path.c) --------------------------------------------------------------------- */
 
 enum { PK_MOVE, PK_LINE, PK_CURVE, PK_CLOSE };
-typedef struct { pk_context *ctx; uint8_t *cmd; double *xy; int n_cmd, n_xy, cap_cmd, cap_xy; double cx, cy, sx, sy; } pk_path;
+typedef struct { pk_context *ctx; uint8_t *cmd; double *xy; int n_cmd, n_xy, cap_cmd, cap_xy; double cx, cy, sx, sy; const void *face; int gid; } pk_path;
 void pk_moveto(pk_path *p, double x, double y);
 void pk_lineto(pk_path *p, double x, double y);
 void pk_curveto(pk_path *p, double x1, double y1, double x2, double y2, double x3, double y3);
