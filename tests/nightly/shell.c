@@ -433,6 +433,7 @@ static void test_pinned_app(void) {
  * - New sidebar section, only you see it, at most 8: "You already have 8 sections." (Desktop)
  * - A section can collapse, sort, filter, rename and be removed, returning its conversations. (Desktop)
  * - Starred, Channels, Direct messages and custom sections collapse, with a ⋯ menu. (Desktop)
+ * - A menu longer than the window scrolls, by the wheel or the arrow keys, and every row of it can be reached. (Desktop)
  * - Sections sort A–Z, Recent activity or Unread first, and filter All, Unread only, Joined only or Online only. (Desktop)
  * - Custom sections can be renamed or removed. (Desktop)
  * - A full section says "That section is full (32)." (Desktop)
@@ -486,6 +487,7 @@ static void test_sections_app(void) {
             ui_client *c2 = app_as(&r, "carol");
             CHECK(c2 != NULL);
             if (c2) {
+                for (int k = 0; k < 40 && !section_id(c2, "Full", id, sizeof id); k++) { ui_clock_advance(c2, 100); ui_sync(c2); }
                 CHECK_SCREEN(c2, section_id(c2, "Starred", id, sizeof id) && section_id(c2, "Full", id, sizeof id));
                 CHECK(conv_menu(c2, ids[33]) == 0 || (ui_click_id(c2, "sidebar.find") == 0 && ui_text(c2, "c33") == 0 && ui_sync(c2) == 0 && conv_menu(c2, ids[33]) == 0));
                 CHECK(ui_click_id(c2, "menu.30") == 0 && ui_sync(c2) == 0);
@@ -527,6 +529,27 @@ static void test_sections_app(void) {
         CHECK(made == 8);
         CHECK(ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.82") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "You already have 8 sections.") && !ui_tree_has(c, "modal.button.ok", NULL, 0));
+        /* With all eight, a channel's menu is longer than the window: every row
+         * is there, the last reached by the wheel or the keyboard, and works. */
+        int l = 0, t = 0, rr = 0, b = 0;
+        char nm[64];
+        CHECK(ui_click_id(c, "sidebar.find") == 0 && ui_text(c, "c33") == 0 && ui_sync(c) == 0);
+        CHECK(ui_wheel(c, 200, 600, -40) == 0 && ui_sync(c) == 0);   /* its row on screen, below the eight */
+        CHECK(conv_menu(c, ids[33]) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.307", NULL, 0) && ui_tree_has(c, "menu.5", NULL, 0) && ui_tree_has(c, "menu.3", nm, sizeof nm) &&
+                        !strcmp(nm, "Leave channel"));
+        CHECK(item_rect(c, "menu.3", &l, &t, &rr, &b) && t >= 820);              /* below the window's edge */
+        CHECK(ui_wheel(c, (l + rr) / 2, 400, -40) == 0 && ui_sync(c) == 0);
+        CHECK(item_rect(c, "menu.3", &l, &t, &rr, &b) && t > 0 && b <= 820);
+        CHECK(ui_check(c, "shell", "long_menu_end", &UI_DEFAULT) == 0);
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0 && conv_menu(c, ids[33]) == 0 && ui_sync(c) == 0);
+        CHECK(item_rect(c, "menu.3", &l, &t, &rr, &b) && t >= 820);              /* from its top again */
+        CHECK(ui_key(c, "Up", 0, 0) == 0 && ui_sync(c) == 0 && item_rect(c, "menu.3", &l, &t, &rr, &b) && b <= 820);
+        CHECK(ui_click_id(c, "menu.3") == 0 && ui_sync(c) == 0);
+        char in[120];
+        snprintf(in, sizeof in, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu", (unsigned long long)ids[33]);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, in) != 0; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(ui_db_int(r.f.d, in) == 0);   /* she left it */
         CHECK(ui_check(c, "shell", "sections_app_end", &UI_DEFAULT) == 0);
     }
     room_close(&r);

@@ -4726,6 +4726,7 @@ Each behaviour is marked with where it applies:
 - New sidebar section, only you see it, at most 8: "You already have 8 sections." *(Desktop)* — `shell/sections_app`
 - A section can collapse, sort, filter, rename and be removed, returning its conversations. *(Desktop)* — `shell/sections_app`
 - Starred, Channels, Direct messages and custom sections collapse, with a ⋯ menu. *(Desktop)* — `shell/sections_app`
+- A menu longer than the window scrolls, by the wheel or the arrow keys, and every row of it can be reached. *(Desktop)* — `shell/sections_app`
 - An empty section says "No matches", "All caught up" or "Empty". *(Desktop)* — `shell/sidebar_app`
 - Sections sort A–Z, Recent activity or Unread first, and filter All, Unread only, Joined only or Online only. *(Desktop)* — `shell/sections_app`
 - A workspace can pin up to 12 public channels to the top of everyone's sidebar. *(Desktop)* — `shell/pinned_app`

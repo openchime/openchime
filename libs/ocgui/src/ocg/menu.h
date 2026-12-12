@@ -86,7 +86,12 @@ float ocg_menu_item_h(int kind);
  * and any label at a larger text size. Called once the items are added and
  * before the panel is placed. Never narrower than the width it was given. */
 void ocg_menu_fit(float maxw);
-void ocg_menu_draw_menu(ocg_gfx *rt);
+/* `H` the window's height: a menu taller than it scrolls, by the wheel
+ * (ocg_menu_scroll_by: 1 when it took it) or as the keyboard moves through it;
+ * a row past its edge is not there to press (ocg_menu_in_view). */
+void ocg_menu_draw_menu(ocg_gfx *rt, float H);
+int  ocg_menu_scroll_by(float dy);
+int  ocg_menu_in_view(float y);
 void ocg_menu_submenu_close(void);
 /* The pause-notifications flyout: the app's one submenu, drawn ABOVE the menu
  * panel (render order) and anchored beside its parent row. Rows are plain

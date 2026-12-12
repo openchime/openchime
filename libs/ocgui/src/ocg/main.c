@@ -1253,7 +1253,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             }
         }
         for (int i = 0; i < ocg_menu_n_mirows(); i++)
-            if ((float)y >= ocg_menu_mirows()[i].top && (float)y < ocg_menu_mirows()[i].bot &&
+            if (ocg_menu_in_view((float)y) && (float)y >= ocg_menu_mirows()[i].top && (float)y < ocg_menu_mirows()[i].bot &&
                 (float)x >= ocg_menu_x() && (float)x < ocg_menu_x() + ocg_menu_w()) {
                 /* A submenu parent toggles its flyout and keeps the menu up. */
                 if (ocg_menu_mirows()[i].kind == OCG_MK_SUB) {
@@ -1271,7 +1271,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         /* The quick-reaction row is not a command row, so it is tested separately. */
         if (ocg_ui_menu() == OCG_MENU_MSG)
             for (int i = 0; i < ocg_menu_n_menu_emoji(); i++)
-                if (ocg_draw_in_rect(ocg_menu_emoji()[i], x, y)) {
+                if (ocg_menu_in_view((float)y) && ocg_draw_in_rect(ocg_menu_emoji()[i], x, y)) {
                     ocg_ui_menu_set(OCG_MENU_NONE); ocg_menu_hover_set(-1);
                     ocg_messagemenu_msg_menu_react(i);
                     return 1;
@@ -2977,6 +2977,7 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
     wpt.x = (int32_t)OCG_DIPF(wpt.x); wpt.y = (int32_t)OCG_DIPF(wpt.y);
     float dy = units * 48.0f;
     (void)notches;
+        if (ocg_menu_scroll_by(-dy)) { ocg_ui_invalidate(); return 0; }   /* a menu longer than the window */
         const oca_model *wm = ocg_ui_model();
         /* The Calls list, and a call's page beside it or alone. */
         if (ocg_ui_view() == OCG_VIEW_CALLS && ocg_draw_in_rect(ocg_calls_home_list(), (float)wpt.x, (float)wpt.y)) {
@@ -3465,7 +3466,7 @@ static int on_mouse_move(ocg_window *hwnd, int mx, int my) {
             /* Dropdown-menu hover. */
             int h = -1;
             for (int i = 0; i < ocg_menu_n_mirows(); i++)
-                if ((float)my >= ocg_menu_mirows()[i].top && (float)my < ocg_menu_mirows()[i].bot &&
+                if (ocg_menu_in_view((float)my) && (float)my >= ocg_menu_mirows()[i].top && (float)my < ocg_menu_mirows()[i].bot &&
                     (float)mx >= ocg_menu_x() && (float)mx < ocg_menu_x() + ocg_menu_w()) {
                     /* map row index back to item index for hover highlight */
                     h = i; break;
@@ -5637,7 +5638,7 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     ocg_palette_draw_palette(rt, m, W, H);   /* the palette dims and covers the app */
     if (!ocg_ui_modal_open() && !ocg_ui_pal_open()) ocg_tour_draw(rt, W, H);   /* the first-run tour, over the app */
     ocg_draw_layer_up();             /* ...and a menu over that */
-    ocg_menu_draw_menu(rt);          /* dropdown menus float on top of everything */
+    ocg_menu_draw_menu(rt, H);       /* dropdown menus float on top of everything */
     ocg_menu_draw_submenu(rt, W, H); /* ...and the pause flyout above its menu */
     ocg_field_draw_time_picker(rt, W, H);   /* ...and the time dropdown above the overlay it belongs to */
     if (ocg_emoji_picker_floats())    /* a modal's emoji picker floats over its card,
