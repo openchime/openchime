@@ -54,7 +54,9 @@ typedef struct tk_event {
 /* Keys (control range == the raw control codes) */
 #define TK_KEY_CTRL_B     0x02
 #define TK_KEY_CTRL_C     0x03
+#define TK_KEY_CTRL_D     0x04
 #define TK_KEY_CTRL_F     0x06
+#define TK_KEY_CTRL_G     0x07
 #define TK_KEY_BACKSPACE  0x08
 #define TK_KEY_TAB        0x09
 #define TK_KEY_CTRL_K     0x0b

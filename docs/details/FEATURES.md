@@ -37,7 +37,7 @@ Each behaviour is marked with where it applies:
 - [Calls: audio, video, screen sharing, recording](#calls-audio-video-screen-sharing-recording) (26 features)
 - [Video messages](#video-messages) (4 features)
 - [Read-aloud](#read-aloud) (8 features)
-- [Voice input](#voice-input) (12 features)
+- [Voice input](#voice-input) (13 features)
 - [Summaries](#summaries) (11 features)
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
@@ -3951,6 +3951,10 @@ Each behaviour is marked with where it applies:
 - Dictation uses the microphone chosen for video messages. *(Desktop)* — not asserted: The synthetic device offers one microphone.
 - Leaving the conversation stops dictation, discarding it. *(Desktop)* — `voice_input/dictation_app`
 - The mic button is red for push to talk or accent for free talk, ringed while speech is heard. *(Desktop)* — `voice_input/dictation_app`
+
+### In the terminal
+
+- Ctrl+D held is push to talk, its words put in at the composer's end; Ctrl+G or "Free talk: post what I say" turns free talk on or off; a status line says "Voice input: listening", "Voice input: recognizing" or what went wrong, and "Voice input isn't available on this workspace." where it is not offered. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its loop is checked by tests/test/tui_dictate.c
 
 ## Summaries
 

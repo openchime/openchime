@@ -8,7 +8,7 @@ Voice input produces **text messages**, nothing else. No audio is stored, attach
 posted; a spoken message is an ordinary message — search, mentions, edit and delete
 all work. It is not a clip (REQ-273) and not a call (REQ-150).
 
-The client is the Win32 GUI and the web client ([WEB.md](./WEB.md)); the TUI has no voice input.
+The client is the desktop app, the web client ([WEB.md](./WEB.md)) and the terminal client (§2a).
 
 ---
 
@@ -39,6 +39,25 @@ Absent where the operator turned it off or the recognizer's data is missing (REQ
 - The device is the microphone chosen for video messages, else the default. Captured
   through the device layer (`libs/ocav/src/ocv/audio_dev.c`) at **16 kHz mono,
   16-bit**, the recognizer's input format. Nothing is written to disk (ARCH-88).
+
+## 2a. In the terminal
+
+`openchime-tui` has both modes (`libs/octui/src/ocui/dictate.c`), through the same
+segmenter, echo canceller and frames:
+
+- **Ctrl+D, held**, is push to talk. A terminal says when a key is pressed and
+  repeats it while it is held, but never says when it is let go, so the key is
+  held while its repeats come: the microphone closes 350 ms after the last of
+  them, or 1.1 s after a press that never repeated. The words go in at the
+  composer's end, where a terminal composer's cursor is, unsent.
+- **Ctrl+G**, or "Free talk: post what I say" in the action menu (Ctrl+K), turns
+  free talk on and off.
+
+Its state is words on the status line, rewritten as it changes, so a screen reader
+reads it: "Voice input: listening", "Voice input: recognizing", "Free talk: on, each
+thing you say is posted", and what went wrong ("No microphone was found."). Where
+the workspace does not offer voice input, the keys say "Voice input isn't available
+on this workspace." The microphone is the system's default.
 
 ## 3. Echo cancellation
 

@@ -57,6 +57,7 @@
 #include "ocui/config.h"     /* machine-local prefs (mouse, panels, time) */
 #include "ocui/browser.h"    /* the pages a terminal cannot show */
 #include "ocui/listen.h"     /* reading new messages aloud */
+#include "ocui/dictate.h"    /* voice input */
 #include "ocs/env.h"        /* the development inputs */
 #include "oca/emoticon.h"   /* typed emoticons (compose.emoticons) */
 #include "ocw/protocol.h"   /* OCW_PRESENCE_*, OCW_SESSION_TOKEN_LEN */
@@ -823,6 +824,81 @@ static void listen_tick(oca_client *cl, size_t focus) {
     if (cl != g_listen_cl) { ocui_listen_set(&g_listen, 0, 0); return; }
     ocui_listen_tick(&g_listen, listen_cid(cl, focus));
 }
+
+/* Voice input (dictate.h): into the composer of the conversation or thread on
+ * screen, through the active workspace's client. */
+static ocui_dictate g_dictate;
+static oca_client  *g_dictate_cl;
+
+static int      dct_available(void *c) { return oca_model_stt_available(oca_client_model(c)); }
+static int      dct_may_free(void *c, uint64_t ch) {
+    const oca_model *m = oca_client_model(c);
+    const oca_channel *dc = oca_model_channel((oca_model *)m, ch);
+    return !(dc && dc->archived) && oca_model_may_post(m, ch);
+}
+static uint32_t dct_max_ms(void *c) { return oca_client_model(c)->stt_max_ms; }
+static void     dct_send(void *c, uint8_t mode, uint64_t ch, uint64_t root, const int16_t *pcm, size_t n) {
+    (void)oca_client_stt_send(c, mode, ch, root, pcm, n);
+}
+static int      dct_take(void *c, uint64_t ch, uint64_t root, char **w) {
+    return oca_model_stt_take_words((oca_model *)oca_client_model(c), ch, root, w);
+}
+static uint32_t dct_answered(void *c) { return oca_client_model(c)->stt_answered; }
+static uint32_t dct_refused(void *c, uint16_t *code) {
+    const oca_model *m = oca_client_model(c);
+    *code = m->stt_error_code;
+    return m->stt_error_seq;
+}
+
+/* Where the composer's words go: the open thread, else the conversation on
+ * screen; nowhere in an encrypted one, whose words the daemon does not hear. */
+static void dictate_at(oca_client *cl, size_t focus, uint64_t *ch, uint64_t *root) {
+    const oca_model *m = oca_client_model(cl);
+    *ch = m->thread_open ? m->thread_channel : listen_cid(cl, focus);
+    *root = m->thread_open ? m->thread_parent : 0;
+    const oca_channel *dc = *ch ? oca_model_channel((oca_model *)m, *ch) : NULL;
+    if (dc && dc->e2e) *ch = 0;
+}
+
+/* The session is the workspace in front's: another one starts with its own. */
+static ocui_dictate *dictate_of(oca_client *cl) {
+    if (cl != g_dictate_cl) {
+        if (g_dictate_cl) ocui_dictate_drop(&g_dictate);
+        ocui_dictate_src src = { cl, dct_available, dct_may_free, dct_max_ms, dct_send, dct_take, dct_answered, dct_refused };
+        ocui_dictate_init(&g_dictate, &ocui_mic_ocvo, &src);
+        g_dictate_cl = cl;
+    }
+    return &g_dictate;
+}
+
+/* Before `cl` is stopped: the microphone lets go of it. */
+static void dictate_let_go(oca_client *cl) {
+    if (!cl || cl != g_dictate_cl) return;
+    ocui_dictate_drop(&g_dictate);
+    g_dictate_cl = NULL;
+}
+
+/* Ctrl+D held, or Ctrl+G: talking into this composer. */
+static void dictate_key(oca_client *cl, size_t focus, int free_talk) {
+    uint64_t ch, root;
+    dictate_at(cl, focus, &ch, &root);
+    const oca_model *m = oca_client_model(cl);
+    const oca_channel *dc = oca_model_channel((oca_model *)m, m->thread_open ? m->thread_channel : listen_cid(cl, focus));
+    if (dc && dc->e2e) ocui_dictate_say(dictate_of(cl), "Voice input is not offered in an encrypted conversation.");
+    else if (free_talk) ocui_dictate_free(dictate_of(cl), ch, root);
+    else ocui_dictate_talk(dictate_of(cl), ch, root, ocs_clock_mono_ms());
+}
+
+/* Once a loop: what was said, into the composer. */
+static void dictate_tick(oca_client *cl, size_t focus, char *composer, size_t *clen, size_t cap) {
+    if (!g_dictate_cl) return;
+    uint64_t ch, root;
+    dictate_at(cl, focus, &ch, &root);
+    char *words = NULL;
+    ocui_dictate_tick(dictate_of(cl), ch, root, ocs_clock_mono_ms(), &words);
+    if (words) ocui_dictate_put(composer, clen, cap, words);
+    free(words);
+}
 static char     g_bc_note[200];     /* a broadcast mention's note or question (REQ-221) */
 static char     g_bc_ask[1024];     /* the text the question was about: a second Enter on it sends */
 static uint64_t g_e2e_invite;
@@ -1378,6 +1454,8 @@ static void draw_help(int W, int H) {
         { "Ctrl+K · :", "action menu: reach everything" },
         { "Ctrl+F",     "search messages" },
         { "Ctrl+L",     "read new messages aloud here; again to stop" },
+        { "Ctrl+D",     "hold and talk: your words go in the composer" },
+        { "Ctrl+G",     "free talk: each thing you say is posted; again to stop" },
         { "Ctrl+W",     "switch workspace" },
         { "Ctrl+R",     "reconnect" },
         { "Ctrl+Q",     "quit" },
@@ -1587,7 +1665,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_REMIND_AT, ACT_REMIND_CLEAR,
        /* blocks and DM privacy: block or unblock a person, who may start a DM
         * with me, my blocked people (each an Unblock), and an admin's list */
-       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_LISTEN, ACT_BOOKMARKS,
+       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_LISTEN, ACT_FREETALK, ACT_BOOKMARKS,
        ACT_UNBLOCK0, ACT_UNBLOCK_LAST = ACT_UNBLOCK0 + 27,
        /* a member's profile, the workspace's own fields with it */
        ACT_PROFILE_OF,
@@ -2030,6 +2108,7 @@ static const tk_pal_item g_launcher_items[] = {
     { "Channel", "Upload a file",       NULL, NULL, ACT_UPLOAD },
     { "Messages","Search messages",     NULL, "Ctrl+F", ACT_SEARCH },
     { "Messages","Read new messages aloud", NULL, "Ctrl+L", ACT_LISTEN },
+    { "Messages","Free talk: post what I say", NULL, "Ctrl+G", ACT_FREETALK },
     { "You",     "New direct message",  NULL, NULL, ACT_NEWDM },
     { "You",     "Calls",               NULL, NULL, ACT_CALLS },
     { "You",     "Set away",            NULL, NULL, ACT_AWAY },
@@ -2785,6 +2864,11 @@ static void render(oca_client *cl, size_t focus, const char *composer,
             char ll[120];
             snprintf(ll, sizeof ll, "   %s", ocui_listen_status(&g_listen));
             sx = tk_text(sx, H - 3, W, ll, th->accent, TK_DEFAULT);
+        }
+        if (ocui_dictate_status(&g_dictate)[0]) {
+            char dl[160];
+            snprintf(dl, sizeof dl, "   %s", ocui_dictate_status(&g_dictate));
+            sx = tk_text(sx, H - 3, W, dl, th->accent, TK_DEFAULT);
         }
         if (g_closed_note[0]) {
             char cl2[sizeof g_closed_note + 4];
@@ -4587,6 +4671,7 @@ int main(int argc, char **argv) {
             char label[256], user[128];
             snprintf(label, sizeof label, "%s", g_ws[g_active].label);
             snprintf(user,  sizeof user,  "%s", g_ws[g_active].user);
+            dictate_let_go(g_ws[g_active].cl);
             oca_client_stop(g_ws[g_active].cl);
             if (run_login(label, user, g_store_path, g_secret, &again)) {
                 g_ws[g_active] = again;
@@ -4606,6 +4691,7 @@ int main(int argc, char **argv) {
         }
         cl = g_ws[g_active].cl;
         listen_tick(cl, focus);
+        dictate_tick(cl, focus, composer, &clen, sizeof composer);
         dm_exists_tick(oca_client_model(cl));
 
         const oca_model *m = oca_client_model(cl);
@@ -4627,6 +4713,7 @@ int main(int argc, char **argv) {
         /* After /logout, close that workspace once the server has dropped it —
          * and only quit when it was the last one open. */
         if (logging_out && !m->connected) {
+            dictate_let_go(cl);
             oca_client_stop(cl);
             for (int i = g_active; i + 1 < g_nws; i++) g_ws[i] = g_ws[i + 1];
             g_nws--;
@@ -5432,6 +5519,7 @@ int main(int argc, char **argv) {
                 else if (id == ACT_BLOCKS_ADMIN) { oca_client_list_blocks(cl); blocks_open = 1; }
                 else if (id == ACT_CALLS) { oca_client_call_history(cl, 0); calls_open = 1; csel = 0; }
                 else if (id == ACT_LISTEN) listen_toggle(cl, focus);
+                else if (id == ACT_FREETALK) dictate_key(cl, focus, 1);
                 else if (id == ACT_DMPRIV)
                     oca_client_set_dm_privacy(cl, oca_client_model(cl)->dm_privacy != OCW_DM_PRIVACY_NOBODY);
                 else if (id == ACT_TIDY) {
@@ -5638,6 +5726,7 @@ int main(int argc, char **argv) {
                     else if (id == ACT_BLOCKS_ADMIN) { oca_client_list_blocks(cl); blocks_open = 1; }
                     else if (id == ACT_CALLS) { oca_client_call_history(cl, 0); calls_open = 1; csel = 0; }
                     else if (id == ACT_LISTEN) listen_toggle(cl, focus);
+                    else if (id == ACT_FREETALK) dictate_key(cl, focus, 1);
                     else if (id == ACT_BLOCKED) {
                         menu_build_blocked(oca_client_model(cl));
                         action_menu.sel = action_menu.top = 0;
@@ -5868,6 +5957,14 @@ int main(int argc, char **argv) {
         }
         if (ev.key == TK_KEY_CTRL_L) {         /* read new messages aloud here, or stop */
             listen_toggle(cl, focus);
+            continue;
+        }
+        if (ev.key == TK_KEY_CTRL_D) {         /* push to talk, while it is held */
+            dictate_key(cl, focus, 0);
+            continue;
+        }
+        if (ev.key == TK_KEY_CTRL_G) {         /* free talk on, or off */
+            dictate_key(cl, focus, 1);
             continue;
         }
         if (ev.key == TK_KEY_CTRL_F) {         /* search dialog (tuikit) — replaces /search */
@@ -6248,7 +6345,7 @@ int main(int argc, char **argv) {
     tk_list_free(&action_menu);
     tk_palette_free(&launcher);
     tk_palette_free(&dmpick);
-    for (int i = 0; i < g_nws; i++) oca_client_stop(g_ws[i].cl);
+    for (int i = 0; i < g_nws; i++) { dictate_let_go(g_ws[i].cl); oca_client_stop(g_ws[i].cl); }
     g_nws = 0;
     ocp_secret_free(secret);
     return 0;

@@ -384,6 +384,7 @@ model; translate input to intents }, stop.
   opens a modal prompt dialog for one needing an argument.
   **Emoji picker:** `r` on a selected message opens a filterable emoji popup
   (type a shortcode name, Enter reacts with the real Unicode emoji, toggling).
+  **Voice input:** Ctrl+D held is push to talk, Ctrl+G free talk ([VOICE-INPUT.md](./VOICE-INPUT.md) §2a).
   **Mouse + config:** the TUI enables mouse input (click a channel to open it or a
   member to message them, wheel to scroll the messages) and reads machine-local prefs from a
   hand-edited config file (`libs/octui/src/ocui/config.c`, created with commented defaults
