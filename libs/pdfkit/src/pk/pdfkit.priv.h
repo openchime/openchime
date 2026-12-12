@@ -10,6 +10,7 @@
 /* --- memory (pdfkit.c) ------------------------------------------------------------- */
 
 struct pk_context {
+    struct pk_letters *letters;         /* those the draw devices have drawn, for the next page (pdfkit.draw.c) */
     pk_limits lim;
     size_t    held;
     pk_err    err;            /* the first failure since it was taken */
@@ -215,6 +216,7 @@ typedef struct {
     int interpolate;
 } pk_image;
 void pk_drop_image(pk_context *ctx, pk_image *im);
+void pk_forget_letters(pk_context *ctx);                                /* before the faces they are of go */
 
 typedef struct pk_shade pk_shade;
 pk_shade *pk_load_shade(pk_document *d, pk_obj *o, pk_obj *res);

@@ -223,6 +223,7 @@ static pk_image *image(run *r, pk_obj *o, const uint8_t *in, size_t in_n, pk_obj
     for (int y = 0; y < h && pk_ok(c); y++) {
         uint8_t *q = g->px + (size_t)y * (size_t)w * 3;
         size_t row = (size_t)y * st;
+        if (plain && !g->alpha && row + (size_t)w * 3 <= n) { memcpy(q, b + row, (size_t)w * 3); continue; }
         for (int x = 0; x < w; x++, q += 3) {
             int v[PK_MAXN], same = !first;
             for (int k = 0; k < cn; k++) { v[k] = sample(b, n, row, x * cn + k, bpc); if (same && v[k] != last[k]) same = 0; }

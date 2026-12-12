@@ -674,6 +674,7 @@ pk_document *pk_open_document(pk_context *c, const uint8_t *data, size_t len, co
 void pk_drop_document(pk_document *d) {
     if (!d) return;
     pk_context *c = d->ctx;
+    pk_forget_letters(c);
     for (pk_cached *x = d->cache; x; x = x->next) {
         pk_font *f = x->kind == 'F' ? x->val : NULL;
         if (f && f->face) f->face->drop(f->face);

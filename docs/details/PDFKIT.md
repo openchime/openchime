@@ -71,10 +71,11 @@ pictures MuPDF and PDFium draw, so spot and process
 colours are near, not proofed; overprint is not simulated. Transparency is complete: groups,
 isolated and knockout, the sixteen blend modes, soft masks by alpha and by luminosity.
 
-A colour simply laid on an opaque page goes straight onto its pixels. Where something is
+A colour or a picture simply laid on an opaque page goes straight onto its pixels. Where something is
 blended, a part of a page is first brought to a layer of floating-point colour, and only that
 part, which goes back at the end. A letter is drawn once at each size and quarter of a pixel,
-kept with the device, and laid again wherever it comes: so letters sit to the nearest quarter,
+kept with the context until its document is dropped, and laid again wherever it comes, on
+this page or another: so letters sit to the nearest quarter,
 but for those over 96 pixels, which sit exactly.
 
 Annotations are drawn by the appearance they carry; one that has none is not made one.
