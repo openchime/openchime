@@ -97,6 +97,36 @@ static void acc_push(ocg_acc_item *items, int *n, ocg_acc_kind kind, const char 
     it->layer = g_acc_layer;
 }
 
+/* The upload tray, the conversation's or New message's. */
+static int acc_tray(ocg_acc_item *items, int n) {
+    /* Each chip in the upload tray, as the button its × is, named for the
+     * file and for what pressing it would do — and, while it moves, how far
+     * it has got, which is the part a screen reader cannot otherwise see. */
+    for (int i = 0; i < ocg_composer_n_ftray(); i++) {
+        const ocg_ftray_chip *c = &ocg_composer_ftray()[i];
+        if (!ocg_composer_ftray_here(c) || c->x.right <= c->x.left) continue;
+        char aid[32], nm[200];
+        snprintf(aid, sizeof aid, "composer.file.%d", i);
+        float frac = 0;
+        int st = c->tag ? ocg_composer_ftray_state(ocg_ui_model(), c, &frac) : -1;
+        if (!c->tag)       snprintf(nm, sizeof nm, "Remove %s%s", c->name, c->failed ? " (not sent)" : "");
+        else if (st == 1)  snprintf(nm, sizeof nm, "Cancel sending %s, %d%%", c->name, (int)(frac * 100.0f + 0.5f));
+        else               snprintf(nm, sizeof nm, "Cancel sending %s, waiting", c->name);
+        acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->x, OCG_ATOK(OCG_AT_FTRAY, i));
+        /* An image waiting for Send: its description, added or edited. */
+        if (c->a.right > c->a.left) {
+            snprintf(aid, sizeof aid, "tray.%d.alt", i);
+            snprintf(nm, sizeof nm, "%s %s", c->alt[0] ? "Edit the description of" : "Add a description to", c->name);
+            acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->a, OCG_ATOK(OCG_AT_FTRAY_ALT, i));
+        }
+    }
+    {
+        const char *note = ocg_composer_ftray_reminder();
+        if (note) acc_push(items, &n, OCG_ACC_TEXT, "tray.reminder", note, ocg_composer_ftray_reminder_rect(), 0);
+    }
+    return n;
+}
+
 /* The stable name for a rail destination. Derived from the view rather than from
  * the label, because the label is prose and prose gets rewritten. */
 static const char *view_aid(int act) {
@@ -642,31 +672,7 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
                 acc_push(items, &n, OCG_ACC_BUTTON, PID[k], PNM[k], ocg_composer_pch_btn()[k], OCG_ATOK(OCG_AT_PASTECHOICE, (uint64_t)k));
     }
     if (ocg_ui_main_is_conversation()) {
-        /* Each chip in the upload tray, as the button its × is, named for the
-         * file and for what pressing it would do — and, while it moves, how far
-         * it has got, which is the part a screen reader cannot otherwise see. */
-        for (int i = 0; i < ocg_composer_n_ftray(); i++) {
-            const ocg_ftray_chip *c = &ocg_composer_ftray()[i];
-            if (!ocg_composer_ftray_here(c) || c->x.right <= c->x.left) continue;
-            char aid[32], nm[200];
-            snprintf(aid, sizeof aid, "composer.file.%d", i);
-            float frac = 0;
-            int st = c->tag ? ocg_composer_ftray_state(ocg_ui_model(), c, &frac) : -1;
-            if (!c->tag)       snprintf(nm, sizeof nm, "Remove %s%s", c->name, c->failed ? " (not sent)" : "");
-            else if (st == 1)  snprintf(nm, sizeof nm, "Cancel sending %s, %d%%", c->name, (int)(frac * 100.0f + 0.5f));
-            else               snprintf(nm, sizeof nm, "Cancel sending %s, waiting", c->name);
-            acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->x, OCG_ATOK(OCG_AT_FTRAY, i));
-            /* An image waiting for Send: its description, added or edited. */
-            if (c->a.right > c->a.left) {
-                snprintf(aid, sizeof aid, "tray.%d.alt", i);
-                snprintf(nm, sizeof nm, "%s %s", c->alt[0] ? "Edit the description of" : "Add a description to", c->name);
-                acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, c->a, OCG_ATOK(OCG_AT_FTRAY_ALT, i));
-            }
-        }
-        {
-            const char *note = ocg_composer_ftray_reminder();
-            if (note) acc_push(items, &n, OCG_ACC_TEXT, "tray.reminder", note, ocg_composer_ftray_reminder_rect(), 0);
-        }
+        n = acc_tray(items, n);
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.attach", "Attach a file",
                  ocg_composer_attach_btn(), OCG_ATOK(OCG_AT_MENU, 7));
         acc_push(items, &n, OCG_ACC_BUTTON, "composer.video", "Record a video message",
@@ -811,8 +817,9 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
         g_acc_layer = 0;
         acc_push(items, &n, OCG_ACC_COMPOSER, "newmsg.message", "Message", ocg_composer_nm_ed(),
                  OCG_ATOK(OCG_AT_NMBODY, 0));
+        n = acc_tray(items, n);
         acc_push(items, &n, OCG_ACC_BUTTON, "newmsg.send",
-                 (ocg_composer_n_tgt_chip() && ocg_composer_ed_len()) ? "Send" :
+                 ocg_composer_nm_ready() ? "Send" :
                  !ocg_composer_n_tgt_chip() ? "Send, nobody chosen yet" : "Send, nothing to send",
                  ocg_composer_nm_send(), OCG_ATOK(OCG_AT_SEND, 0));
         acc_push(items, &n, OCG_ACC_BUTTON, "newmsg.schedule",

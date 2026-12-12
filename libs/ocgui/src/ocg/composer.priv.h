@@ -190,6 +190,19 @@ void ocg_composer_ftray_add_mem(ocg_window *hwnd, const char *name, uint8_t *dat
 /* Post the waiting files of the open conversation with `text` (may be empty),
  * into the thread when one is open. Returns 1 if it went. */
 int ocg_composer_ftray_post(const char *text);
+/* The tray's height in New message's box, 0 with no file in it; and the tray
+ * drawn at the top of a box from bx0 to bx1. */
+float ocg_composer_nm_tray(void);
+void ocg_composer_ftray_draw(ocg_gfx *rt, float bx0, float by0, float bx1);
+/* New message's files, from its Send until they are posted. Held for `cid`, or
+ * 0 until the conversation is there; _opened once it is; _post then posts those
+ * held for it with `text`, 1 if there were any (what cannot be posted waits in
+ * that conversation's tray, its text with it). _back: those held for `held` wait in
+ * conversation `to`'s tray again, 0 New message's. */
+void ocg_composer_ftray_nm_hold(uint64_t cid);
+int  ocg_composer_ftray_nm_post(uint64_t cid, const char *text);
+/* Whether New message's send would open an encrypted DM. */
+int ocg_composer_nm_e2e_on(void);
 void ocg_composer_ooo_note_refresh(void);
 void ocg_composer_hint_draw(ocg_gfx *rt);
 

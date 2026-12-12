@@ -487,6 +487,7 @@ static void bc_opened_back(const ocg_bc_held *h) {
     } else {
         ocg_composer_open_new_message(ocg_bars_main());
     }
+    ocg_composer_ftray_nm_back(h->cid, ocg_ui_view() == OCG_VIEW_NEWMSG ? 0 : h->cid);   /* its files with it */
     char *now = ocg_composer_ed_md_all();
     if (now && now[0]) {
         size_t a = strlen(now), b = strlen(h->text);
@@ -1880,8 +1881,8 @@ static void ed_clip_copy(ocg_window *hwnd) {
 /* Paste what is not text as attachments (REQ-140): copied files as themselves,
  * so a GIF keeps its animation; otherwise an image, as the source put it on the
  * clipboard (the platform answers for its clipboard). Anything that also
- * carries text pastes as text. Returns 1 if it attached something. The tray
- * lives in the conversation, so the New message pane pastes text only. */
+ * carries text pastes as text. Returns 1 if it attached something. The New
+ * message pane pastes text only; its files come by Attach or a drop. */
 static int clip_paste_attach(ocg_window *hwnd) {
     if (!ocg_ui_client() || !ocg_ui_sel() || ocg_ui_view() == OCG_VIEW_NEWMSG) return 0;
     char *files = ocg_plat_clipboard_files();

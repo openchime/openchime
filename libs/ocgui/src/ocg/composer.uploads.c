@@ -22,7 +22,13 @@
  * conversation you send it in rather than the one you were in when you chose the
  * file. After Send each chip carries its file's progress, read by tag from the
  * model every frame, and leaves once the message is out. A failure or a cancel
- * puts the files back as they were, and the text with them. */
+ * puts the files back as they were, and the text with them.
+ *
+ * New message has a tray too, though no conversation until its send has one:
+ * its files wait under conversation 0, and from Send until the conversation is
+ * there under FTRAY_HELD, then FTRAY_HELD with that conversation's id, where no
+ * pane shows them and nobody else's send takes them. */
+#define FTRAY_HELD (1ull << 63)
 #define FTRAY_H       OCG_UIS(60.0f)     /* the chip row at the top of the box */
 #define FTRAY_NOTE_H  OCG_UIS(20.0f)     /* the reminder to describe an image, under it */
 
@@ -94,9 +100,30 @@ static void preview_draw(ocg_gfx *rt, ocg_rectf box) {
     free(b);
 }
 
+/* The conversation a file added now is for: the one on screen, or 0 in New
+ * message. */
+static int ftray_newmsg(void) { return ocg_ui_view() == OCG_VIEW_NEWMSG; }
+static uint64_t ftray_cid(void) { return ftray_newmsg() ? 0 : ocg_ui_sel(); }
+
+/* Whether no file can be added here, said where there is something to say. */
+static int ftray_refused(void) {
+    if (!ocg_ui_client() || (!ftray_newmsg() && !ocg_ui_sel())) return 1;
+    if (ftray_newmsg() && !ocg_composer_tgt_n_chosen()) {
+        ocg_composer_hint("Choose who this is for first. Then you can attach a file.", 0);
+        return 1;
+    }
+    /* Every way a file comes in (attach, drop, paste) ends here: none goes into
+     * an encrypted DM (PRIVATE-DM.md), one New message would open included. */
+    if (ftray_newmsg() ? ocg_composer_nm_e2e_on() : ocg_ui_conv_is_e2e()) {
+        ocg_composer_hint("Files cannot be sent in an encrypted conversation.", 1);
+        return 1;
+    }
+    return 0;
+}
+
 void ocg_composer_upload_file(ocg_window *hwnd) {
     ocg_crash_crumb("upload_file");
-    if (!ocg_ui_client() || !ocg_ui_sel()) return;
+    if (ftray_refused()) return;
     static char files[32 * 1024];
     int n = ocg_plat_pick_files(hwnd->sdl, NULL, 1, files, sizeof files);
     const char *p = files;
@@ -122,7 +149,9 @@ static void ftray_taskbar(ocg_window *hwnd, uint64_t done, uint64_t total) {
     ocg_plat_progress(hwnd->sdl, done, total);
 }
 
-int ocg_composer_ftray_here(const ocg_ftray_chip *c) { return c->cl == ocg_ui_client() && c->cid == ocg_ui_sel() && ocg_ui_sel(); }
+int ocg_composer_ftray_here(const ocg_ftray_chip *c) {
+    return c->cl == ocg_ui_client() && c->cid == ftray_cid() && (ftray_newmsg() || ocg_ui_sel());
+}
 
 int ocg_composer_ftray_waiting(void) {
     for (int i = 0; i < g_n_ftray; i++) if (ocg_composer_ftray_here(&g_ftray[i]) && !g_ftray[i].tag) return 1;
@@ -154,7 +183,7 @@ int ocg_composer_ftray_is_image(const ocg_ftray_chip *c) {
 
 /* An image here waiting to be sent with no description, while the reminder is on. */
 const char *ocg_composer_ftray_reminder(void) {
-    if (!ocg_ui_pref_alt_remind() || ocg_ui_view() == OCG_VIEW_NEWMSG) return NULL;
+    if (!ocg_ui_pref_alt_remind()) return NULL;
     for (int i = 0; i < g_n_ftray; i++) {
         const ocg_ftray_chip *c = &g_ftray[i];
         if (ocg_composer_ftray_here(c) && !c->tag && !c->alt[0] && ocg_composer_ftray_is_image(c))
@@ -163,10 +192,10 @@ const char *ocg_composer_ftray_reminder(void) {
     return NULL;
 }
 
-float ocg_composer_tray(void) {
-    if (ocg_ui_view() == OCG_VIEW_NEWMSG || !ftray_count()) return 0.0f;
-    return FTRAY_H + (ocg_composer_ftray_reminder() ? FTRAY_NOTE_H : 0.0f);
-}
+static float ftray_h(void) { return ftray_count() ? FTRAY_H + (ocg_composer_ftray_reminder() ? FTRAY_NOTE_H : 0.0f) : 0.0f; }
+
+float ocg_composer_tray(void) { return ftray_newmsg() ? 0.0f : ftray_h(); }
+float ocg_composer_nm_tray(void) { return ftray_newmsg() ? ftray_h() : 0.0f; }
 
 /* At most OCW_ALT_TEXT_MAX bytes, cut where a character starts. */
 static void alt_copy(char *dst, size_t cap, const char *src) {
@@ -216,13 +245,7 @@ static void ftray_changed(ocg_window *hwnd) {
 }
 
 void ocg_composer_ftray_add(ocg_window *hwnd, const char *path) {
-    if (!ocg_ui_client() || !ocg_ui_sel() || !path || !path[0]) return;
-    /* Every way a file comes in (attach, drop, paste) ends here: none goes into
-     * an encrypted DM (PRIVATE-DM.md). */
-    if (ocg_ui_conv_is_e2e()) {
-        ocg_composer_hint("Files cannot be sent in an encrypted conversation.", 1);
-        return;
-    }
+    if (!path || !path[0] || ftray_refused()) return;
     if (ftray_waiting_n() >= OCG_FTRAY_MAX || g_n_ftray == OCG_FTRAY_CAP) {
         char t[80];
         snprintf(t, sizeof t, "A message can carry %u files at most.", (unsigned)OCG_FTRAY_MAX);
@@ -250,7 +273,7 @@ void ocg_composer_ftray_add(ocg_window *hwnd, const char *path) {
     snprintf(c->name, sizeof c->name, "%s", base);
     c->size = size;
     c->cl = ocg_ui_client();
-    c->cid = ocg_ui_sel();
+    c->cid = ftray_cid();
     /* An image shows itself. Read once, decoded into the same cache the
      * transcript's thumbnails use, under a key no attachment id can take. */
     if (ocg_draw_mime_is_image(ftray_mime(base)) && size && size <= 8u * 1024u * 1024u) {
@@ -269,7 +292,7 @@ void ocg_composer_ftray_add(ocg_window *hwnd, const char *path) {
 }
 
 void ocg_composer_ftray_add_mem(ocg_window *hwnd, const char *name, uint8_t *data, size_t len) {
-    if (!ocg_ui_client() || !ocg_ui_sel() || !data || !len) { free(data); return; }
+    if (!data || !len || ftray_refused()) { free(data); return; }
     if (ftray_waiting_n() >= OCG_FTRAY_MAX || g_n_ftray == OCG_FTRAY_CAP) {
         char t[80];
         snprintf(t, sizeof t, "A message can carry %u files at most.", (unsigned)OCG_FTRAY_MAX);
@@ -288,7 +311,7 @@ void ocg_composer_ftray_add_mem(ocg_window *hwnd, const char *name, uint8_t *dat
     c->size = len;
     c->mem = data;
     c->cl = ocg_ui_client();
-    c->cid = ocg_ui_sel();
+    c->cid = ftray_cid();
     if (ocg_draw_mime_is_image(ftray_mime(c->name)) && len <= 8u * 1024u * 1024u) {
         static uint64_t seq;
         c->thumb = (1ull << 61) | ++seq;
@@ -318,15 +341,34 @@ static void ftray_post_forget(int i) {
     g_n_ftray_posts--;
 }
 
-int ocg_composer_ftray_post(const char *text) {
-    const oca_model *m = ocg_ui_model();
-    if (!ocg_ui_client() || !ocg_ui_sel() || !m || g_n_ftray_posts == OCG_FTRAY_MAX) return 0;
+/* A message that did not go, its text back: into the box when you are looking
+ * at that conversation's and it is empty, otherwise as its draft, unless it
+ * already has one. */
+static void ftray_text_back(ocg_window *hwnd, oca_client *cl, uint64_t cid, uint64_t root, const char *t) {
+    if (!t || !t[0]) return;
+    const oca_model *m = oca_client_model(cl);
+    if (cl == ocg_ui_client() && !ftray_newmsg() && cid == ocg_ui_sel() && ocg_composer_ed_len() == 0) {
+        ocg_composer_ed_set_md(t);
+        ocg_composer_ed_changed(hwnd);
+    } else if (m) {
+        const char *had = oca_model_draft(m, cid, root);
+        if (!had || !had[0]) {
+            oca_client_set_draft(cl, cid, root, t);
+            oca_model_draft_local((oca_model *)m, cid, root, t);
+        }
+    }
+}
+
+/* The files waiting under `from`, posted to `cid` (into thread `root`) with
+ * `text`: 1 if it went. */
+static int ftray_post(uint64_t from, uint64_t cid, uint64_t root, const char *text, int also) {
+    if (!ocg_ui_client() || g_n_ftray_posts == OCG_FTRAY_MAX) return 0;
     oca_post_item items[OCG_FTRAY_MAX];
     int ix[OCG_FTRAY_MAX], n = 0;
     memset(items, 0, sizeof items);
     for (int i = 0; i < g_n_ftray; i++) {
         ocg_ftray_chip *c = &g_ftray[i];
-        if (!ocg_composer_ftray_here(c) || c->tag) continue;
+        if (c->cl != ocg_ui_client() || c->cid != from || c->tag) continue;
         ix[n] = i;
         if (c->mem) { items[n].data = c->mem; items[n].len = (size_t)c->size; items[n].name = c->name; }
         else items[n].path = c->path;
@@ -334,13 +376,12 @@ int ocg_composer_ftray_post(const char *text) {
         n++;
     }
     if (!n) return 0;
-    uint64_t cid = m->thread_open ? m->thread_channel : ocg_ui_sel();
-    uint64_t root = m->thread_open ? m->thread_parent : 0;
-    uint64_t tag = oca_client_post_items(ocg_ui_client(), cid, root, items, (size_t)n, text, root ? ocg_composer_also_chan() : 0);
+    uint64_t tag = oca_client_post_items(ocg_ui_client(), cid, root, items, (size_t)n, text, also);
     if (!tag) { ocg_feedback_failed("Those files could not be sent."); return 0; }
     for (int k = 0; k < n; k++) {
         ocg_ftray_chip *c = &g_ftray[ix[k]];
         c->tag = tag; c->ix = (uint8_t)k; c->failed = 0; c->shown = 0; c->done_at = 0;
+        if (from & FTRAY_HELD) c->cid = cid;      /* shown there on its way, or back there if it fails */
     }
     g_ftray_posts[g_n_ftray_posts].cl = ocg_ui_client();
     g_ftray_posts[g_n_ftray_posts].tag = tag;
@@ -351,9 +392,41 @@ int ocg_composer_ftray_post(const char *text) {
     return 1;
 }
 
+int ocg_composer_ftray_post(const char *text) {
+    const oca_model *m = ocg_ui_model();
+    if (!ocg_ui_sel() || !m) return 0;
+    uint64_t root = m->thread_open ? m->thread_parent : 0;
+    return ftray_post(ocg_ui_sel(), m->thread_open ? m->thread_channel : ocg_ui_sel(), root, text, root ? ocg_composer_also_chan() : 0);
+}
+
+static int ftray_move(uint64_t from, uint64_t to) {
+    int n = 0;
+    for (int i = 0; i < g_n_ftray; i++)
+        if (g_ftray[i].cid == from && !g_ftray[i].tag) { g_ftray[i].cid = to; n++; }
+    return n;
+}
+
+void ocg_composer_ftray_nm_hold(uint64_t cid) {
+    if (ftray_move(0, FTRAY_HELD | cid)) ocg_ui_invalidate();
+}
+void ocg_composer_ftray_nm_opened(uint64_t cid) { ftray_move(FTRAY_HELD, FTRAY_HELD | cid); }
+void ocg_composer_ftray_nm_back(uint64_t held, uint64_t to) {
+    if (ftray_move(FTRAY_HELD | held, to)) ocg_composer_layout_composer(ocg_bars_main());
+}
+
+int ocg_composer_ftray_nm_post(uint64_t cid, const char *text) {
+    int n = 0;
+    for (int i = 0; i < g_n_ftray; i++) if (g_ftray[i].cl == ocg_ui_client() && g_ftray[i].cid == (FTRAY_HELD | cid)) n++;
+    if (!n) return 0;
+    if (!ftray_post(FTRAY_HELD | cid, cid, 0, text, 0)) {
+        ftray_move(FTRAY_HELD | cid, cid);           /* waiting in that conversation, and the words with them */
+        ftray_text_back(ocg_bars_main(), ocg_ui_client(), cid, 0, text);
+    }
+    return 1;
+}
+
 /* A post that did not go: its files wait again, the one it stopped at marked,
- * and its text comes back — into the box if you are looking at an empty one,
- * otherwise as that conversation's draft, unless it already has one. */
+ * and its text comes back (ftray_text_back). */
 static void ftray_unpost(ocg_window *hwnd, oca_client *cl, uint64_t tag, int failed_ix) {
     for (int i = 0; i < g_n_ftray; i++)
         if (g_ftray[i].cl == cl && g_ftray[i].tag == tag) {
@@ -362,20 +435,7 @@ static void ftray_unpost(ocg_window *hwnd, oca_client *cl, uint64_t tag, int fai
         }
     int p = ftray_post_ix(cl, tag);
     if (p < 0) return;
-    const char *t = g_ftray_posts[p].text;
-    if (t && t[0]) {
-        const oca_model *m = oca_client_model(cl);
-        if (cl == ocg_ui_client() && g_ftray_posts[p].cid == ocg_ui_sel() && ocg_composer_ed_len() == 0) {
-            ocg_composer_ed_set_md(t);
-            ocg_composer_ed_changed(hwnd);
-        } else if (m) {
-            const char *had = oca_model_draft(m, g_ftray_posts[p].cid, g_ftray_posts[p].root);
-            if (!had || !had[0]) {
-                oca_client_set_draft(cl, g_ftray_posts[p].cid, g_ftray_posts[p].root, t);
-                oca_model_draft_local((oca_model *)m, g_ftray_posts[p].cid, g_ftray_posts[p].root, t);
-            }
-        }
-    }
+    ftray_text_back(hwnd, cl, g_ftray_posts[p].cid, g_ftray_posts[p].root, g_ftray_posts[p].text);
     ftray_post_forget(p);
 }
 
@@ -456,7 +516,7 @@ static void ftray_fit(const char *s, ocg_fmtw *fmt, float w, char *out, size_t c
     }
 }
 
-static void ftray_draw(ocg_gfx *rt, float bx0, float by0, float bx1) {
+void ocg_composer_ftray_draw(ocg_gfx *rt, float bx0, float by0, float bx1) {
     const oca_model *m = ocg_ui_model();
     uint64_t now = ocg_ui_now_ms();
     const int reduced = ocg_ui_motion_reduced();   /* nothing here moves (REQ-269) */
@@ -653,7 +713,7 @@ void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h) {
     ocg_draw_fill_round(rt, ocg_draw_rf(bx0, by0, bx1, by1), OCG_R_CONTROL, OCG_COL_INPUT);
     ocg_draw_stroke_round(rt, ocg_draw_rf(bx0, by0, bx1, by1), OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
 
-    if (ocg_composer_tray() > 0) ftray_draw(rt, bx0, by0, bx1);
+    if (ocg_composer_tray() > 0) ocg_composer_ftray_draw(rt, bx0, by0, bx1);
     /* A preview belongs to the conversation it was opened in. */
     if (ocg_draw_preview() && ocg_composer_preview_ch != ocg_ui_sel()) ocg_draw_preview_set(0);
     g_preview_btn = ocg_draw_rf(0, 0, 0, 0);

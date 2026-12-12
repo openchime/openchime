@@ -538,7 +538,9 @@ static int nm_e2e_offered(void) {
     return g_n_tgt_chip == 1 && !g_tgt_chip[0].is_channel && m && g_tgt_chip[0].id != m->user_id;
 }
 
-static int nm_e2e_on(void) { return g_nm_e2e && nm_e2e_offered(); }
+int ocg_composer_nm_e2e_on(void) { return g_nm_e2e && nm_e2e_offered(); }
+
+int ocg_composer_nm_ready(void) { return g_n_tgt_chip > 0 && (ocg_composer_ed_len() > 0 || ocg_composer_ftray_waiting()); }
 
 void ocg_composer_draw_newmsg(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     char sub[96] = "";
@@ -553,7 +555,7 @@ void ocg_composer_draw_newmsg(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         int n = ocg_composer_ed_get(now, OCG_DRAFT_TEXT_MAX);
         if (n < 0) now[0] = 0;
         const char *stored = oca_model_draft(m, 0, 0);
-        if (nm_e2e_on())   /* an encrypted DM's words are not left as a draft */
+        if (ocg_composer_nm_e2e_on())   /* an encrypted DM's words are not left as a draft */
             snprintf(sub, sizeof sub, "Not saved as a draft: encrypted");
         else if (stored && stored[0] && ocg_ui_wcmp(now, ocg_composer_nm_saved) == 0)
             snprintf(sub, sizeof sub, "Saved");
@@ -600,19 +602,21 @@ void ocg_composer_draw_newmsg(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (g_nm_ed.right > g_nm_ed.left) lines = ocg_composer_ed_lines(g_nm_ed.right - g_nm_ed.left);
     if (lines < 3) lines = 3;
     if (lines > 8) lines = 8;
-    float eh = ocg_composer_tb() + OCG_COMPOSER_PAD + (float)lines * lh + OCG_COMPOSER_GAP +
+    float tray = ocg_composer_nm_tray();
+    float eh = tray + ocg_composer_tb() + OCG_COMPOSER_PAD + (float)lines * lh + OCG_COMPOSER_GAP +
                OCG_COMPOSER_ACTIONS + OCG_COMPOSER_PAD;
     if (ey + eh > body.bottom - gap) eh = body.bottom - gap - ey;
     ocg_rectf edbox = ocg_draw_rf(body.left + pad, ey, body.right - pad, ey + eh);
     ocg_draw_fill_round(rt, edbox, OCG_R_CONTROL, OCG_COL_INPUT);
     ocg_draw_stroke_round(rt, edbox, OCG_R_CONTROL, !ocg_composer_nm_to_focus() ? OCG_COL_ACCENT : OCG_COL_BORDER, 1.0f);
-    if (ocg_composer_toolbar_on()) ocg_composer_draw_fmt_toolbar(rt, edbox.left, edbox.top, edbox.right);
+    if (tray > 0) ocg_composer_ftray_draw(rt, edbox.left, edbox.top, edbox.right);
+    if (ocg_composer_toolbar_on()) ocg_composer_draw_fmt_toolbar(rt, edbox.left, edbox.top + tray, edbox.right);
 
     /* The same three bands as the conversation composer — toolbar, text, actions
      * — because it is the same control. Send sat OUTSIDE the box here, which made
      * the two look like different things doing the same job. */
     float aty = edbox.bottom - OCG_COMPOSER_PAD - OCG_COMPOSER_ACTIONS;
-    g_nm_ed = ocg_draw_rf(edbox.left + OCG_COMPOSER_PAD, edbox.top + ocg_composer_tb() + OCG_COMPOSER_PAD,
+    g_nm_ed = ocg_draw_rf(edbox.left + OCG_COMPOSER_PAD, edbox.top + tray + ocg_composer_tb() + OCG_COMPOSER_PAD,
                  edbox.right - OCG_COMPOSER_PAD, aty - OCG_COMPOSER_GAP);
     if (g_nm_ed.bottom < g_nm_ed.top + lh) g_nm_ed.bottom = g_nm_ed.top + lh;
     ocg_composer_ed_draw(rt, g_nm_ed);
@@ -623,18 +627,18 @@ void ocg_composer_draw_newmsg(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
      * this view — so it is not painted a second time here, in a colour the
      * contrast ladder would not have allowed. */
 
-    int ready = (g_n_tgt_chip > 0 && ocg_composer_ed_len() > 0);
+    int ready = ocg_composer_nm_ready();
     {
         float sq = OCG_COMPOSER_BTN;
         float cy = aty + (OCG_COMPOSER_ACTIONS - sq) / 2;
         /* Attach, emoji and mention: the same three the conversation composer
          * offers, and they WORK here — the emoji picker and the mention insert
-         * act on this editor, and an attachment waits for the conversation the
-         * send resolves. Drawn disabled only when the pane cannot honour them. */
+         * act on this editor, and an attachment waits in the tray until the send
+         * has its conversation, then goes with the message. Drawn disabled only when the pane cannot honour them. */
         static const int IC[3] = { OCP_ICON_PLUS, OCP_ICON_SMILE, OCP_ICON_AT };
         ocg_rectf *HIT[3] = { ocg_composer_nm_attach_ref(), ocg_composer_nm_emoji_ref(), ocg_composer_nm_at_ref() };
         ocg_composer_nm_attach_set(ocg_draw_rf(0, 0, 0, 0));
-        int e2e = nm_e2e_on();   /* no file goes into an encrypted DM */
+        int e2e = ocg_composer_nm_e2e_on();   /* no file goes into an encrypted DM */
         for (int i = e2e ? 1 : 0; i < 3; i++) {
             float rx = ocg_composer_row_x(edbox.left) + OCG_COMPOSER_PITCH * (float)(e2e ? i - 1 : i);
             ocg_rectf b = ocg_draw_rf(rx, cy, rx + sq, cy + sq);
@@ -696,7 +700,7 @@ void ocg_composer_newmsg_flush(void) {
                                      used ? "," : "", (unsigned long long)g_tgt_chip[i].id);
     /* Meant for an encrypted DM: the text is not left with the server as a
      * draft, and one it was left with before the box was ticked is emptied. */
-    if (nm_e2e_on()) n = 0, w[0] = 0;
+    if (ocg_composer_nm_e2e_on()) n = 0, w[0] = 0;
     char *b = n ? ocg_composer_ed_md_all() : strdup("");          /* each table its Markdown (MARKDOWN.md §6) */
     if (!b) return;
     oca_client_set_draft_to(ocg_ui_client(), rcpt, b);
@@ -776,7 +780,7 @@ void ocg_composer_newmsg_deliver(uint64_t cid, const char *body, uint64_t at) {
         ocg_composer_sch_describe(at, when, sizeof when);
         snprintf(msg, sizeof msg, "Scheduled for %s. See Drafts, scheduled & sent.", when);
         ocg_feedback_confirm(msg);
-    } else {
+    } else if (!ocg_composer_ftray_nm_post(cid, body)) {
         oca_client_send(ocg_ui_client(), cid, body);
     }
 }
@@ -784,7 +788,7 @@ void ocg_composer_newmsg_deliver(uint64_t cid, const char *body, uint64_t at) {
 uint64_t ocg_composer_newmsg_target(uint64_t at) {
     if (!g_n_tgt_chip) return 0;
     if (g_tgt_chip[0].is_channel) return g_tgt_chip[0].id;
-    if (g_n_tgt_chip != 1 || (nm_e2e_on() && !at)) return 0;
+    if (g_n_tgt_chip != 1 || (ocg_composer_nm_e2e_on() && !at)) return 0;
     const oca_model *m = ocg_ui_model();
     const oca_channel *ex = m ? ocg_dms_dm_with(m, g_tgt_chip[0].id) : NULL;
     return ex ? ex->channel_id : 0;
@@ -796,15 +800,20 @@ void ocg_composer_newmsg_send_at(ocg_window *hwnd, uint64_t at) {
      * indistinguishable from one that is broken, and this one had three ways to
      * return in silence. */
     if (!g_n_tgt_chip) { ocg_composer_hint("Who is this for? Add a channel or a person above.", 0); return; }
-    if (!ocg_composer_ed_len())     { ocg_composer_hint("There is nothing to send yet.", 0); return; }
+    /* Files go with a send, and may go without words. A schedule carries words
+     * alone, as a conversation's does, and the files stay in the tray. */
+    int files = !at && ocg_composer_ftray_waiting(), bare = 0;
+    if (!ocg_composer_ed_len() && !files) { ocg_composer_hint("There is nothing to send yet.", 0); return; }
+    if (files && ocg_composer_nm_e2e_on()) { ocg_composer_hint("Files cannot be sent in an encrypted conversation.", 1); return; }
     ocg_wch w[OCG_DRAFT_TEXT_MAX];          /* OCG_ED_MAX + 1; asserted where OCG_ED_MAX lives */
     int n = ocg_composer_ed_get(w, OCG_DRAFT_TEXT_MAX);
-    if (n <= 0) return;
+    if (n < 0 || (!n && !files)) return;
     {   /* Whitespace alone is nothing to say, exactly as the composer holds. */
         int only_ws = 1;
         for (int i = 0; i < n; i++)
             if (w[i] != u' ' && w[i] != u'\t' && w[i] != u'\n' && w[i] != u'\r') { only_ws = 0; break; }
-        if (only_ws) { ocg_composer_hint("There is nothing to send yet.", 0); return; }
+        if (only_ws && !files) { ocg_composer_hint("There is nothing to send yet.", 0); return; }
+        bare = only_ws;
     }
     /* An archived channel is read-only (REQ-035). Refuse here, with the message
      * still in the box, rather than emptying the box and letting the daemon
@@ -820,7 +829,7 @@ void ocg_composer_newmsg_send_at(ocg_window *hwnd, uint64_t at) {
     /* One send at a time. A second press while the first is still waiting for its
      * conversation used to free the first message and replace it. */
     if (g_nm_pending) { ocg_composer_hint("Still sending the last one\u2026", 0); return; }
-    char *b = ocg_composer_ed_md_all();                         /* each table its Markdown (MARKDOWN.md §6) */
+    char *b = bare ? strdup("") : ocg_composer_ed_md_all();     /* each table its Markdown (MARKDOWN.md §6) */
     if (!b) return;
     if (strlen(b) > OCW_MAX_BODY_SIZE) {
         free(b);
@@ -845,7 +854,8 @@ void ocg_composer_newmsg_send_at(ocg_window *hwnd, uint64_t at) {
     ocg_composer_newmsg_flush();
     ocg_composer_ed_is_newmsg_set(0);
     g_nm_pending_when = at;
-    if (nm_e2e_on() && !at) {
+    if (files) ocg_composer_ftray_nm_hold(ocg_composer_newmsg_target(at));
+    if (ocg_composer_nm_e2e_on() && !at) {
         /* An encrypted DM, new: asked for now, shown when its channel comes, and
          * this message sent into it once it is open (ocg_calls_pdm_tick). */
         ocg_ui_pdm_start(g_tgt_chip[0].id, b);

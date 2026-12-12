@@ -1146,6 +1146,33 @@ static void test_new_direct_message(void) {
 
 
 
+/* One file `name` holding `body`, picked with New message's Attach. */
+static int attach(ui_client *c, const char *name, const char *body) {
+    const void *b[1] = { body };
+    size_t len[1] = { strlen(body) };
+    return ui_files(c, &name, b, len, 1) == 0 && ui_click_id(c, "newmsg.attach") == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
+/* Whether a file in the tray on screen is named `name` for its ✕. */
+static int tray_has(ui_client *c, const char *name) {
+    for (int i = 0; i < 12; i++) {
+        char id[32], nm[300];
+        snprintf(id, sizeof id, "composer.file.%d", i);
+        if (ui_tree_has(c, id, nm, sizeof nm) && !strcmp(nm, name)) return 1;
+    }
+    return 0;
+}
+
+/* How many messages in `ch` say `body` and carry `files` files, once `c`'s uploads are in. */
+static long long sent_with(ui_client *c, ui_daemon *d, uint64_t ch, const char *body, int files) {
+    char sql[400];
+    snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM messages m WHERE m.channel_id=%llu AND CAST(m.body AS TEXT)='%s' AND "
+             "(SELECT COUNT(*) FROM attachments a WHERE a.message_id=m.id)=%d", (unsigned long long)ch, body, files);
+    long long n = 0;
+    for (int k = 0; k < 60 && !(n = ui_db_int(d, sql)); k++) { ui_clock_advance(c, 50); ui_sync(c); }
+    return n;
+}
+
 /* newmsg_recipients:
  * - New message opens with To: focused and encryption off; closing returns to Home. (Desktop)
  * - The New message picker offers people and channels, never agents; chosen recipients drop out. (Desktop)
@@ -1160,7 +1187,7 @@ static void test_new_direct_message(void) {
  * - In the To: field, Tab or Enter moves to the message; Escape closes the pane; Shift+Tab from the message returns. (Desktop)
  * - Attaching before choosing recipients says "Choose who this is for first. Then you can attach a file." (Desktop)
  * - Send sends; Schedule opens the schedule menu, or hints "Choose who this is for, and write something to send." (Desktop)
- * - Send lights only when there are recipients and text. (Desktop)
+ * - Send lights only when there are recipients, and text or a file. (Desktop)
  * - Refusals: "Who is this for? Add a channel or a person above.", "There is nothing to send yet.", "That channel is archived, so it is read-only.", "Still sending the last one…". (Desktop)
  */
 static void test_newmsg_recipients(void) {
@@ -1194,7 +1221,6 @@ static void test_newmsg_recipients(void) {
         CHECK_SCREEN(c, shows_soon(c, "Choose who this is for, and write something to send.", 10));
         CHECK(ui_click_id(c, "newmsg.attach") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Choose who this is for first. Then you can attach a file.", 10));
-        /* (With someone chosen it says the same, and attaches nothing: openchime/openchime#456.) */
         /* bob, by a click on his match: a chip with its ✕; he drops out of the matches. */
         CHECK(pick(c, "bob") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "newmsg.recipient.0", nm, sizeof nm) && !strcmp(nm, "Remove bob") &&
@@ -1355,8 +1381,70 @@ static void test_newmsg_sending(void) {
     room_close(&r);
 }
 
+/* newmsg_files:
+ * - Attach, or a file dropped on the window, puts the file in New message's own tray; Send posts the words and files as one message in the conversation it opens, a channel, a DM or a group, and files alone can be sent. (Desktop)
+ * - Files cannot be sent from New message with the encrypted option on: "Files cannot be sent in an encrypted conversation." (Desktop)
+ */
+static void test_newmsg_files(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[300], cmd[800];
+        /* A channel: two files, one attached and one dropped; one taken off. */
+        CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
+        CHECK(pick(c, "general") == 0 && attach(c, "plan.txt", "the plan") == 0 && attach(c, "not-this.txt", "no") == 0);
+        snprintf(cmd, sizeof cmd, "{\"cmd\":\"drop\",\"path\":\"%s/files/plan.txt\"}", c->home);
+        CHECK(ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, tray_has(c, "Remove plan.txt") && ui_tree_has(c, "composer.file.2", NULL, 0) &&
+                        ui_tree_has(c, "newmsg.send", nm, sizeof nm) && !strcmp(nm, "Send"));          /* files alone can go */
+        CHECK(ui_click_id(c, "composer.file.1") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !tray_has(c, "Remove not-this.txt") && !ui_tree_has(c, "composer.file.2", NULL, 0));
+        CHECK(ui_check(c, "direct", "newmsg_tray", &UI_DEFAULT) == 0);
+        /* They are New message's, not the conversation's behind it. */
+        CHECK(ui_click_id(c, "conv.1") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !tray_has(c, "Remove plan.txt"));
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0 && pick(c, "general") == 0);
+        CHECK_SCREEN(c, tray_has(c, "Remove plan.txt"));
+        CHECK(ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "for everyone") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+        CHECK(sent_with(c, r.f.d, 1, "for everyone", 2) == 1);
+        /* bob: the DM is made, and the files go into it without a word. */
+        CHECK(flow_advance(&r.f, 2000, 500) == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !tray_has(c, "Remove plan.txt"));
+        CHECK(pick(c, "bob") == 0 && attach(c, "alone.txt", "no words") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+        uint64_t dm = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM channels WHERE kind='dm'");
+        CHECK(dm && sent_with(c, r.f.d, dm, "", 1) == 1);
+        CHECK_SCREEN(c, ui_tree_has(c, "composer", nm, sizeof nm) && !strcmp(nm, "Message bob") && ui_shows(c, "alone.txt"));
+        /* The same DM again, there already; then a new group. */
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
+        CHECK(pick(c, "bob") == 0 && attach(c, "again.txt", "more") == 0 && ui_click_id(c, "newmsg.message") == 0 &&
+              ui_text(c, "and this") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+        CHECK(sent_with(c, r.f.d, dm, "and this", 1) == 1);
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
+        CHECK(pick(c, "bob") == 0 && pick(c, "dave") == 0 && attach(c, "both.txt", "two of you") == 0 && ui_click_id(c, "newmsg.message") == 0 &&
+              ui_text(c, "for you both") == 0 && ui_click_id(c, "newmsg.send") == 0 && synced_soon(c, 40));
+        uint64_t grp = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(id) FROM channels WHERE kind='dm'");
+        CHECK(grp != dm && sent_with(c, r.f.d, grp, "for you both", 1) == 1);
+        /* Encrypted: no Attach; a file dropped is refused, and one there already is not sent. */
+        CHECK(flow_advance(&r.f, 2000, 500) == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
+        CHECK(pick(c, "dave") == 0 && attach(c, "secret.txt", "not for a file") == 0 && ui_click_id(c, "newmsg.e2e") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "newmsg.attach", NULL, 0) && tray_has(c, "Remove secret.txt"));
+        CHECK(ui_click_id(c, "newmsg.send") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Files cannot be sent in an encrypted conversation.", 10) && ui_tree_has(c, "newmsg.to", NULL, 0));
+        CHECK(ui_click_id(c, "composer.file.0") == 0 && ui_cmd(c, cmd, NULL, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "composer.file.0", NULL, 0) && shows_soon(c, "Files cannot be sent in an encrypted conversation.", 10));
+    }
+    if (c) CHECK(ui_check(c, "direct", "newmsg_files_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* newmsg_held:
  * - A message held over 15 seconds returns with "That conversation could not be opened. Your message is back here." (Desktop)
+ * - When the conversation cannot be opened, the files come back to New message with the words. (Desktop)
  * - Refusals: "Who is this for? Add a channel or a person above.", "There is nothing to send yet.", "That channel is archived, so it is read-only.", "Still sending the last one…". (Desktop)
  */
 static void test_newmsg_held(void) {
@@ -1369,15 +1457,17 @@ static void test_newmsg_held(void) {
         /* The daemon stops answering: the DM is never made. */
         CHECK(ui_click_id(c, "rail.dms") == 0 && ui_click_id(c, "dms.compose") == 0 && ui_sync(c) == 0);
         CHECK(pick(c, "bob") == 0 && ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "into the void") == 0);
+        CHECK(attach(c, "void.txt", "nobody has it") == 0);
+        CHECK_SCREEN(c, tray_has(c, "Remove void.txt"));
         CHECK(ui_sync(c) == 0 && kill(r.f.d->pid, SIGSTOP) == 0);      /* no ui_sync while it is stopped: a SYNC would wait for it */
         CHECK(ui_click_id(c, "newmsg.send") == 0);
         /* The pane is cleared for the next one while that waits; a second waits for the first. */
         CHECK(pick_as(c, "dave", 0) == 0 && ui_click_id(c, "newmsg.message") == 0 && ui_text(c, "a second") == 0);
         CHECK(ui_click_id(c, "newmsg.send") == 0);
-        CHECK_SCREEN(c, shows_soon(c, "Still sending the last one…", 10));
+        CHECK_SCREEN(c, shows_soon(c, "Still sending the last one…", 10) && !tray_has(c, "Remove void.txt"));   /* the first one's, not this one's */
         CHECK(ui_clock_advance(c, 16000) == 0);
         CHECK_SCREEN(c, shows_soon(c, "That conversation could not be opened. Your message is back here.", 20) &&
-                        ui_composer_has(c, "into the void"));
+                        ui_composer_has(c, "into the void") && tray_has(c, "Remove void.txt"));
         CHECK(kill(r.f.d->pid, SIGCONT) == 0);
     }
     if (c) CHECK(ui_check(c, "direct", "newmsg_held_end", &UI_DEFAULT) == 0);   /* where the flow ends */
@@ -1551,6 +1641,7 @@ int run_direct_tests(void) {
     FLOW(new_direct_message);
     FLOW(newmsg_recipients);
     FLOW(newmsg_sending);
+    FLOW(newmsg_files);
     FLOW(newmsg_held);
     FLOW(newmsg_limits);
     return failures;

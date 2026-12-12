@@ -514,12 +514,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         if (ocg_draw_in_rect(ocg_composer_nm_emoji(), x, y)) { ocg_composer_nm_to_focus_set(0); ocg_composer_ed_focus(hwnd); ocg_ui_picker_open(hwnd, 0); return 1; }
         if (ocg_draw_in_rect(ocg_composer_nm_at(), x, y))    { ocg_composer_nm_to_focus_set(0); ocg_composer_ed_focus(hwnd); ocg_composer_ed_insert(u"@"); ocg_composer_ac_rebuild(); return 1; }
         if (ocg_draw_in_rect(ocg_composer_nm_attach(), x, y)) {
-            /* An attachment needs a conversation to hang on, and this pane does
-             * not have one until the send resolves it. Say so, rather than
-             * opening a file dialog whose result has nowhere to go. */
-            ocg_composer_hint("Choose who this is for first. Then you can attach a file.", 0);
+            ocg_composer_upload_file(hwnd);      /* asks who it is for first, when nobody is chosen */
             return 1;
         }
+        if (ocg_composer_ftray_click(hwnd, x, y)) return 1;
         if (ocg_draw_in_rect(ocg_composer_nm_ed(), x, y)) { ocg_composer_nm_to_focus_set(0); ocg_composer_ed_focus(hwnd); ocg_composer_ed_mouse_down(hwnd, (float)x, (float)y); return 1; }
         for (int i = 0; i < OCG_FMT_COUNT; i++)
             if (ocg_draw_in_rect(ocg_composer_fmt_btn()[i], x, y)) {
@@ -2259,6 +2257,7 @@ static int on_tick(ocg_window *hwnd) {
                 ocg_composer_nm_pending_set(NULL);
                 ocg_composer_nm_wait_uid_set(0); ocg_composer_n_group_pending_set(0);
                 ocg_composer_open_new_message(hwnd);
+                ocg_composer_ftray_nm_back(0, 0);
                 ocg_composer_ed_set_md(back);
                 free(back);
                 ocg_composer_ed_changed(hwnd);
@@ -2275,6 +2274,7 @@ static int on_tick(ocg_window *hwnd) {
                     ocg_composer_nm_pending_set(NULL);
                     ocg_composer_nm_pending_when_set(0);
                     ocg_composer_nm_wait_uid_set(0); ocg_composer_n_group_pending_set(0);
+                    ocg_composer_ftray_nm_opened(ncid);
                     /* Follow the message into its conversation only if the user
                      * is still where they pressed send. Doing it unconditionally
                      * yanked them out of whatever they had started reading in the
@@ -4487,9 +4487,11 @@ static void handle_event(const SDL_Event *e) {
         ocg_composer_ed_ime(hwnd, e->edit.text);
         return;
     case SDL_EVENT_DROP_FILE:
-        if (!ocg_ui_client() || !ocg_ui_sel() || !e->drop.data) return;
-        /* Into the conversation's tray, which has to be on screen to be seen. */
-        if (ocg_ui_view() != OCG_VIEW_HOME) { ocg_ui_view_set(OCG_VIEW_HOME); ocg_composer_layout_composer(hwnd); }
+        if (!ocg_ui_client() || !e->drop.data) return;
+        /* Into New message's tray when that is open, else the conversation's,
+         * which has to be on screen to be seen. */
+        if (ocg_ui_view() != OCG_VIEW_NEWMSG && !ocg_ui_sel()) return;
+        if (ocg_ui_view() != OCG_VIEW_HOME && ocg_ui_view() != OCG_VIEW_NEWMSG) { ocg_ui_view_set(OCG_VIEW_HOME); ocg_composer_layout_composer(hwnd); }
         ocg_composer_ftray_add(hwnd, e->drop.data);
         return;
     default:

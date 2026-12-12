@@ -1133,6 +1133,9 @@ Each behaviour is marked with where it applies:
 - Send sends; Schedule opens the schedule menu, or hints "Choose who this is for, and write something to send." *(Desktop)* — `direct/newmsg_recipients`
 - The emoji button, @ button and formatting buttons work on the message body. *(Desktop)* — `direct/newmsg_sending`
 - Attaching before choosing recipients says "Choose who this is for first. Then you can attach a file." *(Desktop)* — `direct/newmsg_recipients`
+- Attach, or a file dropped on the window, puts the file in New message's own tray; Send posts the words and files as one message in the conversation it opens, a channel, a DM or a group, and files alone can be sent. *(Desktop)* — `direct/newmsg_files`
+- When the conversation cannot be opened, the files come back to New message with the words. *(Desktop)* — `direct/newmsg_held`
+- Files cannot be sent from New message with the encrypted option on: "Files cannot be sent in an encrypted conversation." *(Desktop)* — `direct/newmsg_files`
 - Clicking the background closes the To: suggestions. *(Desktop)* — `direct/newmsg_recipients`
 - New message takes the composer with a fresh To: and its saved draft. *(Desktop)* — `direct/newmsg_sending`
 - After starting a DM or group message you land in it. *(Desktop)* — `direct/newmsg_sending`
@@ -1152,7 +1155,7 @@ Each behaviour is marked with where it applies:
 - The header says "Saved", "Saving…", or "Not saved as a draft: encrypted". *(Desktop)* — `direct/encrypted_app`, `direct/newmsg_sending`
 - The editor grows from 3 to 8 lines, with the same toolbar as the composer. *(Desktop)* — `direct/newmsg_sending`
 - Actions are Attach, Emoji and Mention; encrypted messages have no Attach or Send later. *(Desktop)* — `direct/encrypted_app`
-- Send lights only when there are recipients and text. *(Desktop)* — `direct/newmsg_recipients`
+- Send lights only when there are recipients, and text or a file. *(Desktop)* — `direct/newmsg_recipients`
 - An encrypted message is never kept as a draft. *(Desktop)* — `direct/encrypted_app`
 - Leaving saves the draft; reopening restores words and recipients, with current names and removed people dropped. *(Desktop)* — `direct/newmsg_sending`
 - New message opens with To: focused and encryption off; closing returns to Home. *(Desktop)* — `direct/newmsg_recipients`

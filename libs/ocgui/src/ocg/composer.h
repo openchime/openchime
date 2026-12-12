@@ -814,6 +814,8 @@ void ocg_composer_newmsg_restore(void);
  * list's pencil, the Drafts pane's New) so they cannot come to mean different
  * things. */
 void ocg_composer_open_new_message(ocg_window *hwnd);
+/* Whether New message has someone to send to, and words or a file to send. */
+int  ocg_composer_nm_ready(void);
 /* Resolve the chips into a conversation and post. A channel goes straight
  * there; people need a DM opened first, which is asynchronous — so the body is
  * held and sent when the channel arrives (the tick watches for it). */
@@ -846,7 +848,11 @@ int ocg_composer_bc_gate(int path, uint64_t cid, uint64_t at, const char *text);
 void ocg_composer_bc_drop_box(void);
 /* Is chip `c` in the conversation on screen? */
 int ocg_composer_ftray_here(const ocg_ftray_chip *c);
-/* Add a local file (UTF-8 path) to the tray of the open conversation. */
+/* New message's held files (composer.priv.h, ocg_composer_ftray_nm_hold). */
+void ocg_composer_ftray_nm_opened(uint64_t cid);
+void ocg_composer_ftray_nm_back(uint64_t held, uint64_t to);
+/* Add a local file (UTF-8 path) to the tray of the open conversation, or of New
+ * message once someone is chosen. */
 void ocg_composer_ftray_add(ocg_window *hwnd, const char *path);
 /* The chip's × : a waiting file leaves the tray; a file on its way cancels its
  * whole post, since a message is posted whole or not at all, and the rest of
