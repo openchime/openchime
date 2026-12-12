@@ -1167,6 +1167,7 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     if (j->n_poll_opts) store_poll(db, mid, j->channel_id, j, ts);   /* and a poll (REQ-225) */
     if (is_todo) store_todo(db, mid, j->channel_id, j->user_id, j->body, &tp, ts);
     owh_message(db, mid, OWH_MSG_NEW);
+    r->email_owed = (uint32_t)ocd_dbw_external_send(db, j->channel_id, j->user_id, j->body, j->body_len);   /* REQ-414 */
 
     ocd_dbw_sum_purge_msg(db, mid);
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
@@ -1910,6 +1911,7 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     if (acc == CH_DENIED)  { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_NOT_A_MEMBER;   return r; }
     if (acc == CH_ARCHIVED){ r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r; }
     if (ocd_dbw_workspace_dm(db, j->channel_id)) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_WORKSPACE_SENDER; return r; }
+    if (!ocd_dbw_external_may(db, j->channel_id, j->user_id)) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_SEND_RATE_LIMITED; return r; }
     /* An encrypted DM carries text only: no files, no forwards (PRIVATE-DM.md). */
     r->ch_e2e = (uint8_t)ocd_dbw_channel_is_e2e(db, j->channel_id);
     if (r->ch_e2e && (j->n_attach || j->src_message || j->n_poll_opts)) { r->type = OCD_RES_SEND_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r; }
@@ -1982,6 +1984,7 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
      * leave the sent text sitting in the composer of every other device. */
     drop_draft(db, j->user_id, j->channel_id, 0);
     owh_message(db, mid, OWH_MSG_NEW);   /* queued with the message it carries */
+    r->email_owed = (uint32_t)ocd_dbw_external_send(db, j->channel_id, j->user_id, j->body, j->body_len);   /* REQ-414 */
     if (j->widget) ocd_dbw_widget_rooted(db, j->widget, j->channel_id, mid, ts);   /* a visitor's chat begins */
 
     ocd_dbw_sum_purge_msg(db, mid);

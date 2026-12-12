@@ -27,6 +27,18 @@ static void put(ocd_email_buf *b, const char *s, size_t n) {
 
 void ocd_email_put(ocd_email_buf *b, const char *raw) { put(b, raw, strlen(raw)); }
 
+void ocd_email_put_text(ocd_email_buf *b, const char *s) {
+    ocd_email_put(b, "\"");
+    for (char e[8]; *s; s++) {
+        if (*s == '"' || *s == '\\') snprintf(e, sizeof e, "\\%c", *s);
+        else if (*s == '\n') snprintf(e, sizeof e, "\\n");
+        else if ((unsigned char)*s < 0x20) snprintf(e, sizeof e, "\\u%04x", (unsigned char)*s);
+        else snprintf(e, sizeof e, "%c", *s);
+        ocd_email_put(b, e);
+    }
+    ocd_email_put(b, "\"");
+}
+
 void ocd_email_put_num(ocd_email_buf *b, uint64_t v) {
     char t[24];
     put(b, t, (size_t)snprintf(t, sizeof t, "%llu", (unsigned long long)v));

@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #define TYPING_TIMEOUT 6   /* seconds a typing mark stays live without refresh */
@@ -599,6 +600,7 @@ void oca_model_free(oca_model *m) {
     m->n_pdms = 0;
     free(m->sum_notices);
     free(m->ws_settings);
+    free(m->mail_mine.allow); free(m->mail_channel.allow);
     free(m->chanmem_via);
     for (size_t i = 0; i < m->n_groups; i++) free(m->groups[i]);
     free(m->groups);
@@ -3585,6 +3587,14 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->dmc_agreed[c->dmc_n++] = e->ids[k];
         break;
     }
+    case OCA_EV_MAIL_ADDRESS: {
+        struct oca_mail_address *a = e->channel_id ? &m->mail_channel : &m->mail_mine;
+        free(a->allow);
+        *a = (struct oca_mail_address){ 1, e->mail_sources, e->mail_on, e->mail_policy, e->channel_id, "", e->mail_allow };
+        snprintf(a->address, sizeof a->address, "%s", e->body ? e->body : "");
+        e->mail_allow = NULL;        /* taken */
+        break;
+    }
     case OCA_EV_EMAIL_PREFS:
         m->email_known = 1;
         m->email = e->email;
@@ -5562,4 +5572,21 @@ int oca_model_dmconv_agreed(const oca_model *m, uint64_t channel_id, uint64_t us
     const oca_channel *c = m ? oca_model_channel((oca_model *)m, channel_id) : NULL;
     for (uint8_t i = 0; c && c->dmc_proposer && i < c->dmc_n; i++) if (c->dmc_agreed[i] == user_id) return 1;
     return 0;
+}
+
+int oca_model_may_email(const oca_model *m, const char *a) {
+    char v[8] = "";
+    const char *at = strchr(a, '@');
+    if (!m || !at || at == a || !strchr(at, '.') || at[1] == '.' || strpbrk(a, " ,;<>\"") || strchr(at + 1, '@') || a[strlen(a) - 1] == '.') return 0;
+    return (m->email.levels & OCW_EMAIL_PROVIDER) && m->mail_mine.sources && oca_model_workspace_setting(m, "email_external", v, sizeof v) && !strcmp(v, "on");
+}
+
+const oca_channel *oca_model_email_with(const oca_model *m, const char *address) {
+    char topic[300];
+    snprintf(topic, sizeof topic, "Email with %s", address);
+    for (size_t i = 0; m && i < m->n_channels; i++) {
+        const oca_channel *c = &m->channels[i];
+        if (c->joined && !c->archived && c->topic && strcasecmp(c->topic, topic) == 0) return c;
+    }
+    return NULL;
 }

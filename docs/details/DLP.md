@@ -88,7 +88,7 @@ Unknown fields are to be ignored: a later version may add some.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `event` | string | `send`, `edit`, `schedule`, `webhook`, `widget` or `transcript` (§6). |
+| `event` | string | `send`, `edit`, `schedule`, `webhook`, `email`, `widget` or `transcript` (§6). |
 | `thread_root` | number | The thread a reply is in; `0` for none. |
 | `message_id` | number | The message an edit changes, or the poll or to-do list a change is to; `0` for a new message. |
 | `text` | string | The words: a message's body, a poll's question, a task's name. Empty when the check is of extra texts alone. |
@@ -170,6 +170,7 @@ remain; only then does the failure policy apply.
 | An edit; a poll's new options; a to-do task added or a list renamed | `edit` | Before the change is stored. |
 | A scheduled message, scheduled or changed | `schedule` | When its text is stored, not when it is sent: a policy that changes in between does not apply to it. |
 | An incoming webhook's post | `webhook` | Refused with `403` and `blocked: <reason>`, or `503` when unavailable. |
+| An email's post ([EMAIL.md](./EMAIL.md) §10) | `email` | Not posted; the sender is answered as for no such address. Its attachments are left out. |
 | A web widget visitor's message | `widget` | Not the chat's opening, which is the widget's own words. |
 | A call's transcript | `transcript` | Its lines, before they are stored; the post that tells them in the call's chat follows them, and is not made if they are refused. What is replaced or refused stays so for the rest of the call. Captions, shown live to those in the call, who hear it said, are not checked. |
 | An upload | file | After its bytes are in and before `UPLOAD_OK` (§8). |

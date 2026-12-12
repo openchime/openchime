@@ -258,6 +258,13 @@ int  ocd_dbw_email_queue(sqlite3 *db, const char *kind, const char *id, uint64_t
 /* `uid` signed in on `device` from `address`: told when the device is new. */
 void ocd_dbw_email_signin(sqlite3 *db, uint64_t uid, const char *device, const char *address);
 void ocd_dbw_email_prune(sqlite3 *db);
+/* Mail in, and conversations with people outside: dbwriter.mail.c. */
+ocd_dbres *ocd_dbw_process_mail_address(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_mail_open(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_mail_post(sqlite3 *db, const ocd_job *j);
+int  ocd_dbw_external_of(sqlite3 *db, uint64_t channel_id, char *address, size_t cap);      /* 1 and with whom */
+int  ocd_dbw_external_may(sqlite3 *db, uint64_t channel_id, uint64_t user_id);              /* 0 past a day's emails */
+int  ocd_dbw_external_send(sqlite3 *db, uint64_t channel_id, uint64_t author_id, const void *body, size_t len);
 ocd_dbres *ocd_dbw_process_audit_query(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_auth(ocd_dbwriter *w, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_auth_step(ocd_dbwriter *w, const ocd_job *j);

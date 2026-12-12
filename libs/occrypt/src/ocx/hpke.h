@@ -1,6 +1,7 @@
 /*
- * HPKE (RFC 9180) in Auth mode, for carrying a call's media keys from one device
- * to another (ARCH-113, CALLS.md §5). One suite only:
+ * HPKE (RFC 9180): Auth mode, for carrying a call's media keys from one device
+ * to another (ARCH-113, CALLS.md §5), and Base mode, for the mail central
+ * encrypts to a workspace (ARCH-140, EMAIL.md). One suite only:
  * DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM — kem 0x0020, kdf 0x0001,
  * aead 0x0001 — and the single-shot form: one message per sealing, sequence 0.
  *
@@ -61,6 +62,16 @@ int ocx_hpke_seal_auth_with(const uint8_t sk_e[OCX_X25519_LEN],
                            const uint8_t *aad, size_t aad_len,
                            const uint8_t *pt, size_t pt_len,
                            uint8_t enc[OCX_X25519_LEN], uint8_t *ct);
+
+/* Base mode: sealed to the receiver `pk_r` by anyone, so opening says nothing of
+ * who sealed it. As the two above otherwise. */
+int ocx_hpke_seal_base(const uint8_t pk_r[OCX_X25519_LEN], const uint8_t *info, size_t info_len, const uint8_t *aad, size_t aad_len,
+                       const uint8_t *pt, size_t pt_len, uint8_t enc[OCX_X25519_LEN], uint8_t *ct);
+int ocx_hpke_open_base(const uint8_t enc[OCX_X25519_LEN], const uint8_t sk_r[OCX_X25519_LEN], const uint8_t *info, size_t info_len,
+                       const uint8_t *aad, size_t aad_len, const uint8_t *ct, size_t ct_len, uint8_t *pt);
+/* With the ephemeral key given: for the RFC's vector. */
+int ocx_hpke_seal_base_with(const uint8_t sk_e[OCX_X25519_LEN], const uint8_t pk_r[OCX_X25519_LEN], const uint8_t *info, size_t info_len,
+                            const uint8_t *aad, size_t aad_len, const uint8_t *pt, size_t pt_len, uint8_t enc[OCX_X25519_LEN], uint8_t *ct);
 
 /* Zero `n` bytes at `p` in a way the compiler may not remove. */
 void ocx_e2e_wipe(void *p, size_t n);

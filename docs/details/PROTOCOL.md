@@ -380,6 +380,8 @@ type-specific payload. All multi-byte integers are **network byte order**
 > preserve — only a mismatch to detect loudly, which is why a frame *layout*
 > change moves the number even when it adds one byte.
 > Version 99 added `SET_EMAIL_PREFS` and `EMAIL_PREFS`, a person's email settings.
+> Version 100 added `MAIL_ADDRESS`, `MAIL_ADDRESS_INFO` and `OPEN_EMAIL_CONVERSATION`, email
+> into the workspace.
 
 ### 2.1 Size limits (ARCH-30, REQ-054)
 
@@ -3675,6 +3677,19 @@ which is off in place of the choices. `EMAIL_PREFS` follows every `NOTIFY_PREFS`
 and answers `SET_EMAIL_PREFS`, to every connection the person has. A value out
 of range is `ERROR` `MALFORMED_FRAME`, and nothing changes.
 
+**Email in** (§5.9f; [EMAIL.md](./EMAIL.md) §10). **`MAIL_ADDRESS` (C → S), `0x01CD`** `{ op: u8,
+channel_id: u64, policy: u8, allow: str }`: `op` 0 shows, 1 turns on or changes who may
+write, 2 makes a new address, 3 turns off; `channel_id` 0 is one's own. `policy` is 0
+anyone, 1 members, 2 the addresses and `@domain`s in `allow` (at most 2000 bytes), 3
+oneself. Answered **`MAIL_ADDRESS_INFO` (S → C), `0x01CE`** `{ channel_id: u64, sources:
+u8, on: u8, policy: u8, address: str, allow: str }`, `sources` 0 where the server
+receives no email; one's own goes to every device. A channel's is its managers',
+admins' and owners': anyone else is answered `ERROR` `FORBIDDEN`. **`OPEN_EMAIL_CONVERSATION`
+(C → S), `0x01CF`** `{ address: str }` is answered `CHANNEL_INFO`, the private channel of
+the conversation; `ERROR` `FORBIDDEN` where the workspace has none, and
+`SEND_RATE_LIMITED` past 20. A message there past 50 a day is refused
+`SEND_RATE_LIMITED`.
+
 **The daily recap.** **`RECAP_SET` (C → S), `0x0180`** and **`RECAP` (S → C),
 `0x0181`** share one layout `{ time_min: u16, days: u8, tz_offset_min: i16,
 count: u8, count × channel_id: u64 }`: the minute of the day (0–1439) on the days
@@ -5166,6 +5181,9 @@ message type takes a value this table does not hold.
 | `0x01CA` | `CALL_CAPTION` | S → C | a line of a call's transcript as it is heard, to the call (§5.17) |
 | `0x01CB` | `SET_EMAIL_PREFS` | C → S | a person's email settings, whole (§5.9e) |
 | `0x01CC` | `EMAIL_PREFS` | S → C | them, and what the server and the workspace allow (§5.9e) |
+| `0x01CD` | `MAIL_ADDRESS` | C → S | show, turn on, renew or turn off an email address (§5.9f) |
+| `0x01CE` | `MAIL_ADDRESS_INFO` | S → C | it as it is (§5.9f) |
+| `0x01CF` | `OPEN_EMAIL_CONVERSATION` | C → S | write to somebody outside by email (§5.9f) |
 
 ### Reminders for people and channels (REQ-283)
 

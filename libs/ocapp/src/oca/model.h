@@ -1225,6 +1225,10 @@ typedef struct {
     uint8_t         email_known;
     ocw_email_prefs email;
 
+    /* Addresses email comes in at, as MAIL_ADDRESS_INFO last said: my own, and the
+     * one of the channel last asked about. `known` once it was said. */
+    struct oca_mail_address { uint8_t known, sources, on, policy; uint64_t channel_id; char address[300]; char *allow; } mail_mine, mail_channel;
+
     /* The daily recap (REQ-310), as RECAP last said: `recap_known` once it
      * has; else the defaults stand and nothing is chosen. */
     uint8_t      recap_known;
@@ -2094,5 +2098,11 @@ size_t oca_model_typing(const oca_model *m, uint64_t channel_id, uint64_t thread
  * a channel kept to its managers and admins, where they must be one (an owner
  * or admin of the workspace, or a manager of the channel), or kept to nobody. */
 int oca_model_may_call(const oca_model *m, uint64_t channel_id);
+
+/* Whether I may write to `address` by email from here: it is one, the workspace
+ * allows it, and mail goes out and comes in. */
+int oca_model_may_email(const oca_model *m, const char *address);
+/* The conversation by email with `address`, or NULL. */
+const oca_channel *oca_model_email_with(const oca_model *m, const char *address);
 
 #endif /* OCA_MODEL_H */

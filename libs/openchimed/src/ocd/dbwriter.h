@@ -12,6 +12,10 @@
 #ifndef OCD_DBWRITER_H
 #define OCD_DBWRITER_H
 
+/* What an address for mail is of (mail_addresses.kind), and a file that came in one. */
+enum { OCD_MAIL_KIND_CHANNEL = 0, OCD_MAIL_KIND_PERSON, OCD_MAIL_KIND_REPLY };
+typedef struct ocd_mail_file { char *key, *name, *mime; uint64_t size; uint8_t sha256[32]; } ocd_mail_file;
+
 /* An outbox row's state (EMAIL.md §4). */
 enum { OCD_EMAIL_STATE_WAITING = 0, OCD_EMAIL_STATE_SENT, OCD_EMAIL_STATE_REFUSED, OCD_EMAIL_STATE_LATE };
 
@@ -592,7 +596,13 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * (email_prefs, for user_id) is answered OCD_RES_EMAIL_PREFS for every
         * connection of theirs, or OCD_RES_NOTIFY_ERR. EMAIL_LINK: a confirm or
         * unsubscribe link followed, mail_what of mail_address. */
-       OCD_JOB_EMAIL_DUE = 349, OCD_JOB_EMAIL_DONE = 350, OCD_JOB_SET_EMAIL_PREFS = 351, OCD_JOB_EMAIL_LINK = 352 };
+       OCD_JOB_EMAIL_DUE = 349, OCD_JOB_EMAIL_DONE = 350, OCD_JOB_SET_EMAIL_PREFS = 351, OCD_JOB_EMAIL_LINK = 352,
+       /* Mail in (EMAIL.md §10). MAIL_ADDRESS (mail_op, channel_id or 0 for
+        * user_id's own, mail_policy, mail_allow) answers OCD_RES_MAIL_ADDRESS;
+        * MAIL_OPEN (email) the channel of the conversation with that address.
+        * MAIL_POST, from the pipeline, answers OCD_RES_MAIL_POSTED, or
+        * OCD_RES_MAIL_REFUSED, for its mail_ticket. */
+       OCD_JOB_MAIL_ADDRESS = 353, OCD_JOB_MAIL_OPEN = 354, OCD_JOB_MAIL_POST = 355 };
 /* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
 enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
 /* Failed fetches in a row that pause a feed. */
@@ -1146,6 +1156,14 @@ typedef struct ocd_job {
     int            mail_attempts, mail_state, mail_what;
     char           mail_address[256];
     uint8_t        mail_withheld;
+    uint8_t        mail_op, mail_policy;       /* MAIL_ADDRESS */
+    char          *mail_allow;
+    /* MAIL_POST: the address's hash, who wrote, the files already in the store. */
+    uint64_t       mail_ticket;
+    uint8_t        mail_hash[32];
+    char           mail_from[256], mail_name[300];
+    struct ocd_mail_file *mail_files;
+    int            n_mail_files;
     ocw_email_prefs email_prefs;
     char           device[96];     /* AUTH: what the device calls itself (HELLO's client_info) */
     char          *bm_title, *bm_address;
@@ -1452,7 +1470,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_FILE_ACCESS = 224, OCD_RES_FILE_ACCESS_ERR = 225,
        OCD_RES_SNIPPET_EDITED = 226,
        OCD_RES_SIDEBAR_SUGGESTIONS = 227,
-       OCD_RES_EMAIL_OWED = 228, OCD_RES_EMAIL_PREFS = 229 };
+       OCD_RES_EMAIL_OWED = 228, OCD_RES_EMAIL_PREFS = 229,
+       OCD_RES_MAIL_ADDRESS = 230, OCD_RES_MAIL_POSTED = 231, OCD_RES_MAIL_REFUSED = 232 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2429,6 +2448,11 @@ typedef struct ocd_dbres {
     ocw_sidebar_suggestions suggest;
     uint32_t        email_owed;    /* OCD_RES_EMAIL_OWED, and whatever else wrote into the outbox */
     ocw_email_prefs email_prefs;   /* OCD_RES_EMAIL_PREFS, and with NOTIFY_PREFS */
+    uint8_t         mail_on, mail_policy;
+    char            mail_address[300];
+    char           *mail_allow;
+    uint64_t        mail_ticket;
+    int             mail_status;
 
     /* OCD_RES_FILE_ACCESS: the conversation a file was posted in -- its kind
      * (OCW_CHANNEL_KIND*), its name (heap; "" for a DM) -- and its members. */

@@ -49,12 +49,12 @@ int ocd_http_parse_head(const char *buf, size_t len, ocd_http_req *req) {
         }
         if (!h[i].name) continue;                       /* a folded continuation line */
         {
-            static const char *const XH[4] = { "authorization", "mcp-protocol-version", "mcp-method", "mcp-name" };
-            const char **xv[4] = { &req->authorization, &req->mcp_version, &req->mcp_method, &req->mcp_name };
-            size_t *xl[4] = { &req->authorization_len, &req->mcp_version_len, &req->mcp_method_len, &req->mcp_name_len };
+            static const char *const XH[6] = { "authorization", "mcp-protocol-version", "mcp-method", "mcp-name", "x-openchime-timestamp", "x-openchime-signature" };
+            const char **xv[6] = { &req->authorization, &req->mcp_version, &req->mcp_method, &req->mcp_name, &req->hook_time, &req->hook_sig };
+            size_t *xl[6] = { &req->authorization_len, &req->mcp_version_len, &req->mcp_method_len, &req->mcp_name_len, &req->hook_time_len, &req->hook_sig_len };
             int k = 0;
-            while (k < 4 && !ci_eq(h[i].name, h[i].name_len, XH[k])) k++;
-            if (k < 4) {
+            while (k < 6 && !ci_eq(h[i].name, h[i].name_len, XH[k])) k++;
+            if (k < 6) {
                 if (*xv[k]) return -1;                  /* one of each */
                 *xv[k] = h[i].value; *xl[k] = h[i].value_len;
                 continue;

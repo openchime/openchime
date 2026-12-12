@@ -20,6 +20,10 @@
 #define OCW_CENTRAL_INVITE_NOTIFY  OCW_CENTRAL_WORKSPACE "/machine/invite/notify"
 /* A notification email to send (EMAIL.md): its kind and fields, never text. */
 #define OCW_CENTRAL_MAIL_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/mail/notify"
+/* Mail central received (EMAIL.md §10): the key it encrypts to, one message, and what became of it. */
+#define OCW_CENTRAL_MAIL_KEY      OCW_CENTRAL_WORKSPACE "/machine/mail/key"
+#define OCW_CENTRAL_MAIL_FETCH    OCW_CENTRAL_WORKSPACE "/machine/mail/fetch"
+#define OCW_CENTRAL_MAIL_ACK      OCW_CENTRAL_WORKSPACE "/machine/mail/ack"
 #define OCW_CENTRAL_PUSH_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/push/notify"
 /* Webhook forwarding (control plane's WEBHOOK-FORWARDING.md): the WebSocket a
  * firewalled workspace holds open for central to hand its webhooks down. */

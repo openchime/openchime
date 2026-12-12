@@ -1392,6 +1392,16 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
             }
+        } else if (hdr.msg_type == OCW_MSG_MAIL_ADDRESS_INFO) {
+            ocw_mail_address_info a;
+            oca_ev *e = ocw_decode_mail_address_info(&p, &a) == OCW_OK ? oca_ev_new(OCA_EV_MAIL_ADDRESS) : NULL;
+            if (e) {
+                e->channel_id = a.channel_id;
+                e->mail_sources = a.sources; e->mail_on = a.on; e->mail_policy = a.policy;
+                e->body = strndup((const char *)a.address.ptr, a.address.len);
+                e->mail_allow = strndup((const char *)a.allow.ptr, a.allow.len);
+                oca_queue_push(to_ui, e);
+            }
         } else if (hdr.msg_type == OCW_MSG_EMAIL_PREFS) {
             ocw_email_prefs pr;
             oca_ev *e = ocw_decode_email_prefs(&p, &pr) == OCW_OK ? oca_ev_new(OCA_EV_EMAIL_PREFS) : NULL;
@@ -5074,6 +5084,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_notify_pref sp = { c->channel_id, c->op };   /* op = level */
             if (ocw_encode_set_notify_pref(&w, OCW_PROTOCOL_VERSION, &sp) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_MAIL_ADDRESS || c->type == OCA_CMD_OPEN_EMAIL) {
+            uint8_t buf[OCW_MAIL_ALLOW_MAX + 64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_slice text = ocw_slice_str(c->body ? c->body : "");
+            ocw_mail_address ma = { c->op, c->channel_id, c->mail_policy, text };
+            if ((c->type == OCA_CMD_OPEN_EMAIL ? ocw_encode_open_email_conversation(&w, OCW_PROTOCOL_VERSION, text) : ocw_encode_mail_address(&w, OCW_PROTOCOL_VERSION, &ma)) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SET_EMAIL_PREFS) {

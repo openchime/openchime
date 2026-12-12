@@ -1,6 +1,7 @@
 /* Preferences: the page and its rows, notification preferences and the
  * schedule, appearance and theme, AI connections, and the sidebar's options. */
 
+#include "ocg/feedback.h"
 #include "ocg/prefs.h"
 #include "oca/smartpunct.h"   /* oca_smart_punct_setting_on */
 #include "ocg/activity.h"
@@ -63,7 +64,7 @@ static int g_pref_away_idle = 2;     /* an index into AWAY_MINS: 10 minutes */
 /* Notifications' email (REQ-367): the server keeps it, not the settings. What is
  * chosen here is held until Save; until something is, the page shows what the
  * server last said. */
-enum { PREF_ROW_EMAIL_MENTIONS = 500, PREF_ROW_EMAIL_DIGEST, PREF_ROW_EMAIL_TIME, PREF_ROW_EMAIL_SIGNIN };
+enum { PREF_ROW_EMAIL_MENTIONS = 500, PREF_ROW_EMAIL_DIGEST, PREF_ROW_EMAIL_TIME, PREF_ROW_EMAIL_SIGNIN, PREF_ROW_EMAIL_MINE, PREF_ROW_EMAIL_FROM };
 static const uint16_t EMAIL_DELAY[5] = { 0, 10, 30, 60, 240 };
 static const uint8_t  EMAIL_DAYS[4]  = { 0, 0x3E, 0x7F, 0x02 };   /* off, weekdays, every day, Mondays */
 static const uint16_t EMAIL_TIME[4]  = { 7 * 60, 8 * 60, 12 * 60, 17 * 60 };
@@ -360,6 +361,7 @@ static const pref_row_aids g_pref_row_aids[] = {
     { PREF_ROW_AWAY_IDLE, "awayidle" },
     { PREF_ROW_EMAIL_MENTIONS, "email.mentions" }, { PREF_ROW_EMAIL_DIGEST, "email.digest" },
     { PREF_ROW_EMAIL_TIME, "email.time" },         { PREF_ROW_EMAIL_SIGNIN, "email.signin" },
+    { PREF_ROW_EMAIL_MINE, "email.mine" },         { PREF_ROW_EMAIL_FROM, "email.from" },
     { PREF_ROW_EMOJI_TEXT, "emojitext" },
     { PREF_ROW_NOTIFY, "notify" },       { PREF_ROW_SNDMUTE, "sound" },
     { PREF_ROW_SND_MESSAGE, "snd.message" }, { PREF_ROW_SND_PRIORITY, "snd.priority" },
@@ -403,6 +405,16 @@ void ocg_prefs_pref_choose(ocg_window *hwnd, int row, int v) {
     case PREF_ROW_CONFIRM_ALL: g_pref_confirm_all = v ? 1 : 0; break;
     case PREF_ROW_STATUS_CALL: g_pref_status_call = v ? 1 : 0; break;
     case PREF_ROW_AWAY_IDLE: if (v >= 0 && v < 4) g_pref_away_idle = v; break;
+    /* My own address acts at once, as a button does: it is made and unmade on
+     * the server, and Cancel could not put the old one back. */
+    case PREF_ROW_EMAIL_MINE: case PREF_ROW_EMAIL_FROM: {
+        const struct oca_mail_address *a = ocg_ui_model() ? &ocg_ui_model()->mail_mine : NULL;
+        if (!a || !ocg_ui_client()) break;
+        if (row == PREF_ROW_EMAIL_FROM) oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, 0, v ? OCW_MAIL_ANYONE : OCW_MAIL_ME, NULL);
+        else if (!a->on) oca_client_mail_address(ocg_ui_client(), OCW_MAIL_ON, 0, OCW_MAIL_ME, NULL);
+        else if (v == 0) { ocg_plat_clipboard_set_text(a->address); ocg_feedback_confirm("Address copied."); }
+        else oca_client_mail_address(ocg_ui_client(), v == 1 ? OCW_MAIL_RENEW : OCW_MAIL_OFF, 0, a->policy, a->allow);
+        break; }
     case PREF_ROW_EMAIL_MENTIONS: case PREF_ROW_EMAIL_DIGEST: case PREF_ROW_EMAIL_TIME: case PREF_ROW_EMAIL_SIGNIN:
         email_choose(row, v); break;
     case PREF_ROW_FLASH:   g_pref_flash = v; break;
@@ -2185,6 +2197,15 @@ void ocg_prefs_draw_prefs(ocg_gfx *rt, ocg_rectf reg) {
                      "For a mention, a keyword, a priority person or a DM.",
                      FLASHV, 3, g_pref_flash);
         y = email_rows(rt, body, y);
+        {
+            const struct oca_mail_address *a = ocg_ui_model() ? &ocg_ui_model()->mail_mine : NULL;
+            static const char *TURN_ON[1] = { "Turn on" }, *HAVE[3] = { "Copy", "New address", "Turn off" }, *FROM[2] = { "Only me", "Anyone" };
+            if (a && a->sources) {
+                y = pref_row(rt, body, y, PREF_ROW_EMAIL_MINE, "Forward email to OpenChime", a->on ? a->address : "An address of your own: what you send to it comes to your notes to self.",
+                             a->on ? HAVE : TURN_ON, a->on ? 3 : 1, -1);
+                if (a->on) y = pref_row(rt, body, y, PREF_ROW_EMAIL_FROM, "Who may write to it", "Only you: from your account's address, when your mail server vouches for it.", FROM, 2, a->policy == OCW_MAIL_ANYONE);
+            }
+        }
         /* Levels, quiet hours and the global default live in their own sheet, and
          * this points at it rather than duplicating it: two places to set the same
          * value is how they end up disagreeing. */

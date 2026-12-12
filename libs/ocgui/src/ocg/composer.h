@@ -827,6 +827,7 @@ void ocg_composer_newmsg_deliver(uint64_t cid, const char *body, uint64_t at);
 /* Send the pane's message, or -- when `at` is non-zero -- schedule it for then.
  * Both need the same conversation, and when that conversation does not exist yet
  * both wait for the daemon to create it (REQ-224, REQ-229). */
+void ocg_composer_newmsg_email_tick(const oca_model *m);   /* the conversation by email asked for has come: open it */
 void ocg_composer_newmsg_send_at(ocg_window *hwnd, uint64_t at);
 /* A reply typed into a notification, into the channel it is about: checked as
  * a send from that channel's composer is (ocg_composer_bc_gate, REQ-221). */

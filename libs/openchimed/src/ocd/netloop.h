@@ -131,6 +131,16 @@ void ocd_netloop_seam_oauth_documents(int on);
 struct ocd_push;
 void ocd_netloop_set_push(struct ocd_push *push);
 
+/* Mail in (mail_in.h): `start` is called on the loop's thread once the blob store is
+ * open, with it, and answers the pipeline, whose posts `submit` (here) takes from
+ * any thread; _set_mail_in(NULL) before that is closed. `sources` says whether
+ * mail can come at all. */
+struct ocd_mail_in;
+typedef struct ocd_mail_in *(*ocd_netloop_mail_start)(void *ctx, struct ocd_blobstore *blobs);
+void ocd_netloop_mail(ocd_netloop_mail_start start, void *ctx, int sources);
+void ocd_netloop_mail_stop(void);
+void ocd_netloop_mail_submit(void *ctx, struct ocd_job *j);
+
 /* Wire the outbox's worker (email.h), woken when something is owed; and, with
  * the smtp provider, the key its confirm and unsubscribe links are signed with
  * (copied; NULL serves no such page). NULL for none. */

@@ -204,6 +204,9 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->feed_url); free(j->feed_title); free(j->feed_etag); free(j->feed_lm); free(j->feed_last_item);
     for (int i = 0; j->feed_posts && i < j->feed_n_posts; i++) free(j->feed_posts[i]);
     free(j->feed_posts);
+    free(j->mail_allow);
+    for (int i = 0; j->mail_files && i < j->n_mail_files; i++) { free(j->mail_files[i].key); free(j->mail_files[i].name); free(j->mail_files[i].mime); }
+    free(j->mail_files);
     free(j->mcp_query); free(j->mcp_from); free(j->mcp_action); free(j->mcp_target); free(j->mcp_detail);
     free(j->scim);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
@@ -395,6 +398,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->members);
     free(r->member_participant);
     free(r->author_name);
+    free(r->mail_allow);
     free_attach_meta(r->attach, r->n_attach);
     for (size_t i = 0; i < r->n_replay; i++) { free(r->replay[i].body); free(r->replay[i].author_name); free(r->replay[i].via); free_attach_meta(r->replay[i].attach, r->replay[i].n_attach); }
     free(r->replay);
@@ -910,6 +914,9 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_EMAIL_DONE)        return ocd_dbw_process_email_done(w->db, j);
     if (j->type == OCD_JOB_SET_EMAIL_PREFS)   return ocd_dbw_process_set_email_prefs(w->db, j);
     if (j->type == OCD_JOB_EMAIL_LINK)        return ocd_dbw_process_email_link(w->db, j);
+    if (j->type == OCD_JOB_MAIL_ADDRESS)      return ocd_dbw_process_mail_address(w->db, j);
+    if (j->type == OCD_JOB_MAIL_OPEN)         return ocd_dbw_process_mail_open(w->db, j);
+    if (j->type == OCD_JOB_MAIL_POST)         return ocd_dbw_process_mail_post(w->db, j);
     if (j->type == OCD_JOB_EXPIRE_MUTES)      return ocd_dbw_process_expire_mutes(w->db, j);
     if (j->type == OCD_JOB_SCHEDULE)          return ocd_dbw_process_schedule(w->db, j);
     if (j->type == OCD_JOB_LIST_SCHEDULED)    return ocd_dbw_process_list_scheduled(w->db, j);

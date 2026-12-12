@@ -3223,3 +3223,28 @@ ALTER TABLE users ADD COLUMN email_signin INTEGER;
 - **`users.email_*`**: a person's settings, NULL where they chose nothing and
   the workspace's default holds; `email_digest_days` is bits, bit 0 Sunday, and
   `email_digest_last_ms` is when their last digest was made, or due and empty.
+
+## 33dm. Migration 0127 — email in (REQ-177, REQ-409, REQ-414)
+
+```sql
+CREATE TABLE mail_addresses (
+  id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, channel_id INTEGER, user_id INTEGER,
+  nonce BLOB NOT NULL, token_hash BLOB NOT NULL UNIQUE, policy INTEGER NOT NULL DEFAULT 0,
+  allow TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
+  retired_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE external_conversations (
+  channel_id INTEGER PRIMARY KEY, address TEXT NOT NULL, started_by INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+```
+
+- **`mail_addresses`**: the addresses mail comes in at ([EMAIL.md](./EMAIL.md) §10.1).
+  `kind` is 0 a channel's, 1 a person's, 2 the one a conversation outside is answered
+  at; `policy` 0 anyone, 1 members, 2 the list in `allow`, 3 its own person.
+  `retired_at_ms` is when it stops: 0 while it stands, a day ahead once renewed.
+- **`external_conversations`**: the channels that are a conversation by email, and
+  with whom.
+
+Mail is posted by one account, `system:email`, with no sign-in and `disabled`; each
+post carries the sender's name in `messages.author_name`.

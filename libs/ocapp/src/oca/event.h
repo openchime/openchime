@@ -571,6 +571,7 @@ enum {
     OCA_EV_CONV_CLOSED,     /* CONVERSATION_CLOSED: channel_id, op 1 closed / 0 open */
     OCA_EV_DMCONV,          /* DM_CONVERSION: channel_id, user_id the proposer (0 none), body the name, ids/n_ids who agreed */
     OCA_EV_EMAIL_PREFS,     /* EMAIL_PREFS (REQ-367): email */
+    OCA_EV_MAIL_ADDRESS,    /* MAIL_ADDRESS_INFO: channel_id (0 my own), mail_*; body the address, name who may write */
     OCA_EV_RECAP,           /* RECAP (REQ-310): ids/n_ids the channels, recap_time, recap_days, tz_offset_min */
     OCA_EV_WELCOMED,        /* the workspace answered the HELLO: signing in now */
     OCA_EV_DM_EXISTS,       /* ADD_TO_DM refused: those people have channel_id already */
@@ -792,6 +793,8 @@ typedef struct {
     uint8_t  ch_closed;
 
     ocw_email_prefs email;   /* EMAIL_PREFS */
+    uint8_t  mail_sources, mail_on, mail_policy;
+    char    *mail_allow;     /* heap */
 
     /* RECAP (REQ-310): the minute of the day and the days (bit 0 Sunday). */
     uint16_t recap_time;
@@ -1085,6 +1088,8 @@ enum {
     OCA_CMD_SET_CLOSED,     /* a DM out of my sidebar (op 1) or back (0) */
     OCA_CMD_DMCONV,         /* a DM's conversion: op 0 propose (body the name), 1 agree, 2 decline, 3 withdraw */
     OCA_CMD_SET_EMAIL_PREFS, /* my email settings, whole: email */
+    OCA_CMD_MAIL_ADDRESS,   /* op, channel_id (0 my own), mail_policy, body who may write */
+    OCA_CMD_OPEN_EMAIL,     /* write to an address outside: body */
     OCA_CMD_RECAP_SET,      /* the daily recap, whole: recap_ch/recap_n, recap_time, recap_days, tz_offset_min */
     OCA_CMD_QUIT
 };
@@ -1171,6 +1176,7 @@ typedef struct {
     uint64_t remind_at;            /* SET_TODO: the reminder, 0 none */
 
     ocw_email_prefs email;   /* SET_EMAIL_PREFS */
+    uint8_t  mail_policy;    /* MAIL_ADDRESS */
 
     /* RECAP_SET (REQ-310): the channels, the minute, the days. */
     uint64_t recap_ch[OCW_RECAP_MAX];

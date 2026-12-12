@@ -35,6 +35,8 @@ typedef struct {
     const char *mcp_version;   size_t mcp_version_len;
     const char *mcp_method;    size_t mcp_method_len;
     const char *mcp_name;      size_t mcp_name_len;
+    const char *hook_time;     size_t hook_time_len;     /* X-OpenChime-Timestamp and -Signature: mail's webhook */
+    const char *hook_sig;      size_t hook_sig_len;
     /* A WebSocket opening handshake (RFC 6455 §4): `Upgrade: websocket` with
      * its key, and the first subprotocol it asked for, if any. The route of
      * kind OCD_HTTP_WS takes it; every other route ignores these. */

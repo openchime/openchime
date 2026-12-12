@@ -2645,6 +2645,19 @@ Each behaviour is marked with where it applies:
 - A reply notifies the thread's participants at the mentions level. *(Server)* — `notifications/who`
 - Your own messages never notify; muted conversations and authors never; priority people always; quiet hours silence; All, Mentions or None decide the rest. *(All clients)* — `notifications/who`
 
+### Email into the workspace
+
+- Channel properties, Integrations, has Email: Turn on makes the channel's address, for its managers, admins and owners. *(Desktop)* — `notifications/mail_in_app`
+- The address has Copy, Make a new address and Turn off, and who may write: Anyone, Members or A list. *(Desktop)* — `notifications/mail_in_app`
+- Email sent to it is posted in the channel under the sender's name, the subject in bold, with its attachments. *(All clients)* — `notifications/mail_in_app`
+- "Forward email to OpenChime" in Preferences gives an address of your own; what it gets comes to your notes to self. *(Desktop)* — `notifications/mail_in_app`
+- An email address typed in New message is offered "by email" and opens a private channel with that person. *(Desktop)* — `notifications/mail_in_app`
+- Their answers are posted under their name and address, without what they quote. *(All clients)* — `notifications/mail_in_app`
+- An old address works for a day after a new one is made. *(Server)* — not asserted: tests/test/mail_in.c, on a held clock.
+- A sender counts as proved only by the configured mail server or central. *(Server)* — not asserted: tests/test/mail_in.c.
+- Mail over 10 MiB or 20 attachments is refused whole. *(Server)* — not asserted: tests/test/mail_in.c.
+- Mail comes from a webhook, a mailbox or the OpenChime services. *(Operator)* — not asserted: The webhook is the flow's; the others are tests/test/imap.c's and mail_in.c's.
+
 ### Email settings
 
 - "Email me about unread mentions and messages": Off, 10 min, 30 min (the workspace's default), 1 hour or 4 hours. *(Desktop)* — `notifications/email_app`

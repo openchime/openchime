@@ -28,6 +28,8 @@ static const ocd_http_route TLS_ROUTES[] = {
     /* A link in a notification email (EMAIL.md §8). */
     { "GET",  "/mail/confirm", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     { "POST", "/mail/confirm", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    /* One raw email, signed (EMAIL.md §10.3). */
+    { "POST", "/mail/inbound", 0, OCD_HTTP_LOOP, OCD_MAIL_MAX, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     { "GET",  "/mail/stop", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     { "POST", "/mail/stop", 0, OCD_HTTP_LOOP, WEB_MAX_BODY, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
 };
@@ -397,6 +399,10 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
     if (e->mcpm_len) { req.mcp_method = xh; req.mcp_method_len = e->mcpm_len; }
     xh += e->mcpm_len;
     if (e->mcpn_len) { req.mcp_name = xh; req.mcp_name_len = e->mcpn_len; }
+    xh += e->mcpn_len;
+    if (e->htime_len) { req.hook_time = xh; req.hook_time_len = e->htime_len; }
+    xh += e->htime_len;
+    if (e->hsig_len) { req.hook_sig = xh; req.hook_sig_len = e->hsig_len; }
     req.is_json = e->is_json;
     req.is_form = e->is_form;
     static const char PFX[] = WEBHOOK_PREFIX;
@@ -414,6 +420,7 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
     if (ocd_config_get()->widget.enabled && req.path_len >= sizeof OCD_WIDGET_PREFIX - 1 &&
         memcmp(req.path, OCD_WIDGET_PREFIX, sizeof OCD_WIDGET_PREFIX - 1) == 0)
         return ocd_nl_on_widget(c, &req, dbw);
+    if (req.path_len == 13 && memcmp(req.path, "/mail/inbound", 13) == 0) return ocd_nl_on_mail_inbound(c, &req);
     if (req.path_len >= 6 && memcmp(req.path, "/mail/", 6) == 0) return ocd_nl_on_mail_link(c, &req, dbw);
     return ocd_nl_on_web_page(c, &req, dbw);
 }

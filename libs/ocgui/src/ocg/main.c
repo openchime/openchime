@@ -2240,6 +2240,7 @@ static int on_tick(ocg_window *hwnd) {
             /* ...unless a New Message is waiting to be SENT into it (REQ-229).
              * This block clears the pending set, so it consumed the arrival and
              * the message never went. */
+            ocg_composer_newmsg_email_tick(m);
             if (ocg_composer_n_group_pending() && !ocg_composer_nm_pending()) {
                 const oca_channel *ng = ocg_dms_group_dm_with(m, ocg_composer_group_pending(), ocg_composer_n_group_pending());
                 if (ng) {

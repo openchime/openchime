@@ -698,3 +698,9 @@ permissively licensed (MIT, BSD, Apache-2.0, CC0, ISC, zlib, the FreeType
 License, Public Domain, plus dynamic LGPL), except the CA roots' data under MPL-2.0, a file-level
 copyleft; all of them are compatible with the AGPL-3.0-or-later terms our own code carries.
 No third-party AGPL code exists anywhere in the build.
+
+## Read, not vendored
+
+OpenSMTPD and Mox were read while the mail code was written (`mime.c`, `imap.c`,
+`email.smtp.c`), as references for how real mail is malformed. No code of theirs is in
+the tree.

@@ -69,6 +69,7 @@ int ocd_cfg_parse_trusted_proxies(ocd_config *c, const ocd_cfg_row *r, const cha
 int ocd_cfg_parse_allowed_networks(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_window(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_quiet(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
+int ocd_cfg_parse_mail_format(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_digest_days(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 int ocd_cfg_parse_digest_time(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap);
 

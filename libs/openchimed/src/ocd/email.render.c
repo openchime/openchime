@@ -15,8 +15,7 @@
 #include <mbedtls/base64.h>
 #include <mbedtls/md.h>
 
-#define JSMN_HEADER
-#include "jsmn.h"
+#include "oct/json.h"
 
 /* --- links ------------------------------------------------------------------------------------ */
 
@@ -209,6 +208,24 @@ char *ocd_email_render(const ocd_smtp_opts *s, const ocd_email_msg *m, int64_t n
             put(&body, "\r\n\r\n");
         }
         stop = 1;
+    } else if (strcmp(m->kind, OCD_EMAIL_EXTERNAL) == 0) {
+        int t = at(&d, 0, "text");
+        char *said = t >= 0 ? malloc((size_t)(d.t[t].end - d.t[t].start) + 1) : NULL;
+        if (!said) body.bad = 1;
+        else {
+            long n = oct_json_unescape(d.s + d.t[t].start, (size_t)(d.t[t].end - d.t[t].start), said, (size_t)(d.t[t].end - d.t[t].start) + 1);
+            said[n > 0 ? n : 0] = '\0';
+            for (char *p = said, *nl; p; p = nl ? nl + 1 : NULL) {
+                if ((nl = strchr(p, '\n'))) *nl = '\0';
+                put(&body, p);
+                put(&body, "\r\n");
+            }
+            free(said);
+        }
+        putf(&sub, "%s at %s", text(&d, at(&d, 0, "from"), a, sizeof a), ws);
+        putf(&body, "\r\n-- \r\n%s wrote to you from %s. Answer this email to reply.\r\nTo get no more:\r\n", a, ws);
+        put_ask(&body, s, OCD_EMAIL_LINK_STOP, m->recipient);
+        put(&body, "\r\n");
     } else if (strcmp(m->kind, OCD_EMAIL_SIGNIN) == 0) {
         char when[64] = "";
         time_t t = (time_t)number(&d, at(&d, 0, "at"));
@@ -258,6 +275,7 @@ char *ocd_email_render(const ocd_smtp_opts *s, const ocd_email_msg *m, int64_t n
         putf(&all, "\r\nTo: %s\r\nSubject: ", m->recipient);
         put_header_text(&all, sub.p);
         putf(&all, "\r\nDate: %s\r\nMessage-ID: <%s@%.*s>\r\n", date, m->id, (int)strcspn(dom ? dom + 1 : "openchime", "> "), dom ? dom + 1 : "openchime");
+        if (strcmp(m->kind, OCD_EMAIL_EXTERNAL) == 0 && text(&d, at(&d, 0, "replyTo"), a, sizeof a)[0]) putf(&all, "Reply-To: %s\r\n", a);
         if (stop) {        /* RFC 8058: the reader's own unsubscribe, one press */
             put(&all, "List-Unsubscribe: <");
             put_ask(&all, s, OCD_EMAIL_LINK_STOP, m->recipient);

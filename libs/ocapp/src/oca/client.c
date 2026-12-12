@@ -1298,6 +1298,21 @@ void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t leve
  * notifications are ALLOWED; `days` applies only to OCW_DND_CUSTOM. The timezone
  * offset rides along because only this side knows it — the daemon would have to
  * carry tzdata into the thread that answers every push (ARCH-103). */
+void oca_client_mail_address(oca_client *c, uint8_t op, uint64_t channel_id, uint8_t policy, const char *allow) {
+    oca_cmd *cmd = c ? oca_cmd_new(OCA_CMD_MAIL_ADDRESS) : NULL;
+    if (!cmd) return;
+    cmd->op = op; cmd->channel_id = channel_id; cmd->mail_policy = policy;
+    if (allow && allow[0]) cmd->body = strdup(allow);
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_open_email(oca_client *c, const char *address) {
+    oca_cmd *cmd = c && address && address[0] ? oca_cmd_new(OCA_CMD_OPEN_EMAIL) : NULL;
+    if (!cmd) return;
+    cmd->body = strdup(address);
+    oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_set_email_prefs(oca_client *c, const ocw_email_prefs *p) {
     oca_cmd *cmd = c && p ? oca_cmd_new(OCA_CMD_SET_EMAIL_PREFS) : NULL;
     if (!cmd) return;
@@ -1473,6 +1488,7 @@ void oca_client_list_notify_prefs(oca_client *c) {
     if (!c) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_LIST_NOTIFY_PREFS);
     if (cmd) oca_queue_push(&c->cmds, cmd);
+    oca_client_mail_address(c, OCW_MAIL_SHOW, 0, 0, NULL);   /* and my own address for email */
 }
 
 void oca_client_toggle_prefs(oca_client *c, int open) {

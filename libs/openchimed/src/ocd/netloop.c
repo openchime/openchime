@@ -822,6 +822,12 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_MAIL_ADDRESS || hdr.msg_type == OCW_MSG_OPEN_EMAIL_CONVERSATION) {
+            int rc = hdr.msg_type == OCW_MSG_MAIL_ADDRESS ? ocd_nl_frame_mail_address(ep, conns, c, dbw, frame, flen, hdr, p)
+                                                          : ocd_nl_frame_open_email_conversation(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SET_EMAIL_PREFS) {
             int rc = ocd_nl_frame_set_email_prefs(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1818,6 +1824,13 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_ALT_TEXT_ERR:
         ocd_nl_result_alt_text_err(ep, conns, dbw, r);
         break;
+    case OCD_RES_MAIL_ADDRESS:
+        ocd_nl_result_mail_address(ep, conns, dbw, r);
+        break;
+    case OCD_RES_MAIL_POSTED:
+    case OCD_RES_MAIL_REFUSED:
+        ocd_nl_result_mail_posted(ep, conns, dbw, r);
+        break;
     case OCD_RES_EMAIL_PREFS:
         ocd_nl_result_email_prefs(ep, conns, dbw, r);
         break;
@@ -2309,6 +2322,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         const ocd_config *cfg = ocd_config_get();
         const char *bd = cfg->blob_dir;
         ocd_nl_blobs = ocd_blobstore_open(bd, cfg->s3.endpoint ? &cfg->s3 : NULL);
+        ocd_nl_mail_storage();
         ocd_sum_set_blobs(ocd_nl_blobs);   /* a file's text, for its summary (OCW_SUM_FILE) */
         if (!ocd_nl_blobs) {
             /* The path is in the message because this is the failure that
@@ -2624,6 +2638,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
         /* Work carried over from the last turn is not waited for. */
         /* A presence change a DND edit made waits for no timeout either: it is
          * sent at the start of the next turn (ocd_nl_expire_snoozes). */
+        ocd_nl_mail_sync(ep);
         ocd_nl_hfw_sync(ep);     /* a forwarding worker started since: its requests wake this loop too */
         int nfds = epoll_wait(ep, events, 64,
                               (db_more || xfer_more || relay_more || io_more || ocd_nl_dnd_dirty) ? 0 : 500);
@@ -2670,6 +2685,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
                 ocd_nl_deliver_release_notes(ep, conns);
                 continue;
             }
+            if (ocd_nl_mail_fd >= 0 && fd == ocd_nl_mail_fd) { ocd_nl_mail_drain(ep, conns, dbw); continue; }
             if (ocd_nl_hfw_fd >= 0 && fd == ocd_nl_hfw_fd) {
                 ocd_nl_hfw_drain(ep, conns, dbw);
                 continue;
@@ -2787,6 +2803,8 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     if (ocd_nl_owh_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_owh_fd, NULL);
     if (ocd_nl_hfw_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_hfw_fd, NULL);
     ocd_nl_hfw_fd = -1;
+    if (ocd_nl_mail_fd >= 0) epoll_ctl(ep, EPOLL_CTL_DEL, ocd_nl_mail_fd, NULL);
+    ocd_nl_mail_fd = -1;
     ocd_nl_owh_fd = -1;
     for (owh_wait *x = ocd_nl_owh_waits, *next; x; x = next) { next = x->next; ocd_nl_owh_wait_free(x); }
     ocd_nl_owh_waits = NULL;

@@ -4692,6 +4692,50 @@ ocw_result ocw_decode_sidebar_suggestions(ocw_rbuf *p, ocw_sidebar_suggestions *
     return r_done(p);
 }
 
+ocw_result ocw_encode_mail_address(ocw_wbuf *w, uint16_t version, const ocw_mail_address *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_MAIL_ADDRESS);
+    ocw_w_u8(w, m->op);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u8(w, m->policy);
+    ocw_w_str(w, m->allow);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_mail_address(ocw_rbuf *p, ocw_mail_address *m) {
+    m->op = ocw_r_u8(p);
+    m->channel_id = ocw_r_u64(p);
+    m->policy = ocw_r_u8(p);
+    m->allow = ocw_r_str(p);
+    if (!p->underflow && (m->op > OCW_MAIL_OFF || m->allow.len > OCW_MAIL_ALLOW_MAX)) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+ocw_result ocw_encode_mail_address_info(ocw_wbuf *w, uint16_t version, const ocw_mail_address_info *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_MAIL_ADDRESS_INFO);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u8(w, m->sources);
+    ocw_w_u8(w, m->on);
+    ocw_w_u8(w, m->policy);
+    ocw_w_str(w, m->address);
+    ocw_w_str(w, m->allow);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_mail_address_info(ocw_rbuf *p, ocw_mail_address_info *m) {
+    m->channel_id = ocw_r_u64(p);
+    m->sources = ocw_r_u8(p);
+    m->on = ocw_r_u8(p);
+    m->policy = ocw_r_u8(p);
+    m->address = ocw_r_str(p);
+    m->allow = ocw_r_str(p);
+    return r_done(p);
+}
+ocw_result ocw_encode_open_email_conversation(ocw_wbuf *w, uint16_t version, ocw_slice address) {
+    size_t off = frame_begin(w, version, OCW_MSG_OPEN_EMAIL_CONVERSATION);
+    ocw_w_str(w, address);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_open_email_conversation(ocw_rbuf *p, ocw_slice *address) {
+    *address = ocw_r_str(p);
+    return r_done(p);
+}
 ocw_result ocw_decode_email_prefs(ocw_rbuf *p, ocw_email_prefs *m) {
     m->levels      = ocw_r_u8(p);
     m->mentions    = ocw_r_u8(p);

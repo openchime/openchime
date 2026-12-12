@@ -31,7 +31,9 @@
 #include "ocd/enroll.h"
 #include "ocd/email.h"
 #include "ocd/email.smtp.h"
+#include "ocd/mailaddr.h"
 #include "ocd/mailauth.h"
+#include "ocd/mail_src.h"
 #include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
@@ -164,6 +166,9 @@ typedef struct {
     ocd_email_central *email_central;
     ocd_smtp        *smtp;
     ocd_mailauth    *mailauth;
+    ocd_mail_in     *mail_in;              /* mail into the workspace (EMAIL.md §10), and its sources */
+    ocd_mail_central *mail_central;
+    ocd_mail_box    *mail_box;
     ocd_hookfwd     *hookfwd;
     ocd_central_invites *central_invites;  /* the invitations central queues (ARCH-85) */
     ocd_release_notes_worker *release_notes;   /* the clients' release notes (PROTOCOL.md §5.16r) */
@@ -381,6 +386,40 @@ static void email_start(services *f, int enrolled) {
     for (volatile uint8_t *z = key; z < key + sizeof key; z++) *z = 0;
 }
 
+/* Mail in: the pipeline over the store, and a mailbox watched from here. */
+static ocd_mail_in *mail_start(void *ctx, ocd_blobstore *blobs) {
+    services *f = ctx;
+    const ocd_config *cfg = f->cfg;
+    /* Content checks read a message, not a file come by mail: those stay out. */
+    f->mail_in = ocd_mail_in_open(cfg->db_path, cfg->dlp.url && cfg->dlp.url[0] ? NULL : blobs, ocd_netloop_mail_submit, NULL);
+    if (f->mail_in && cfg->mail.imap_host[0]) {
+        ocd_imap_opts o = { .host = cfg->mail.imap_host, .port = cfg->mail.imap_port, .starttls = cfg->mail.imap_tls, .user = cfg->mail.imap_user,
+                            .password = cfg->mail.imap_password, .token = f->mailauth ? ocd_mailauth_token : NULL, .token_ctx = f->mailauth,
+                            .folder = cfg->mail.imap_folder, .done = cfg->mail.imap_done, .net = NULL };
+        f->mail_box = ocd_mail_box_start(f->mail_in, &o);
+        fprintf(stderr, f->mail_box ? "openchimed: inbound email from a mailbox on\n" : "openchimed: inbound email from a mailbox failed to start\n");
+    }
+    return f->mail_in;
+}
+/* Central's, once it knows this box: the pipeline may come after. */
+static void mail_central_start(services *f) {
+    char path[1100];
+    if (!f->cfg->mail.central) return;
+    if (!f->mail_in || !f->hookfwd) { fprintf(stderr, "openchimed: inbound email through central failed to start\n"); return; }
+    snprintf(path, sizeof path, "%s/mail-receive.key", f->cfg->data_dir);
+    f->mail_central = ocd_mail_central_start(f->mail_in, f->cfg->enroll.url, f->audience, f->privkey, path);
+    if (f->mail_central) ocd_hookfwd_on("mail", ocd_mail_central_notice, f->mail_central);
+    fprintf(stderr, f->mail_central ? "openchimed: inbound email through central on\n" : "openchimed: inbound email through central failed to start\n");
+}
+/* How this box's addresses are written: the operator's way, or central's. */
+static void mail_addresses(services *f) {
+    uint8_t key[32];
+    const ocd_config *cfg = f->cfg;
+    if (!cfg->mail.central && !cfg->mail.imap_host[0] && !cfg->mail.webhook_secret[0]) return;
+    if (mail_key(cfg, key) == 0) ocd_mailaddr_set(key, cfg->mail.format);
+    for (volatile uint8_t *z = key; z < key + sizeof key; z++) *z = 0;
+}
+
 static void start_services(services *f) {
     const ocd_config *cfg = f->cfg;
     /* The address proof (AUTH.md §3.6): central's check of the address this
@@ -406,7 +445,7 @@ static void start_services(services *f) {
     email_start(f, 1);
     /* Webhook forwarding (hookfwd.h): central hands this box its webhooks down
      * a connection it holds open, for a box nothing outside can reach. */
-    if (cfg->webhook_forwarding) {
+    if (cfg->webhook_forwarding || cfg->mail.central) {
         f->hookfwd = ocd_hookfwd_start(cfg->enroll.url, f->audience, f->privkey);
         if (f->hookfwd) {
             ocd_netloop_set_hookfwd(f->hookfwd);
@@ -415,6 +454,7 @@ static void start_services(services *f) {
             fprintf(stderr, "openchimed: webhook forwarding failed to start\n");
         }
     }
+    mail_central_start(f);
     /* The invitations central queues for this workspace (ARCH-85): taken, made,
      * and reported, at the pace central sets. */
     f->central_invites = ocd_central_invites_start(cfg->enroll.url, f->audience, f->privkey,
@@ -1184,6 +1224,14 @@ int main(int argc, char **argv) {
     if (cfg->webhook_forwarding && !enroll_active && !svc.ticket)
         fprintf(stderr, "openchimed: OPENCHIME_WEBHOOK_FORWARDING is on, but this workspace has no "
                         "active enrollment; webhooks reach it only directly\n");
+    mail_addresses(&svc);
+    if (cfg->mail.central || cfg->mail.imap_host[0] || cfg->mail.webhook_secret[0]) {
+        if ((cfg->mail.imap_host[0] || cfg->mail.webhook_secret[0]) && !cfg->mail.format[0]) {
+            fprintf(stderr, "openchimed: receiving email needs OPENCHIME_MAIL_ADDRESS_FORMAT; refusing to start without it\n");
+            ocd_dbwriter_stop(db); return 1;
+        }
+        ocd_netloop_mail(mail_start, &svc, 1);
+    }
     if (cfg->email.provider == OCD_EMAIL_OPENCHIME && !(svc.privkey && svc.audience)) {
         fprintf(stderr, "openchimed: OPENCHIME_EMAIL_PROVIDER=openchime needs an enrollment "
                         "(OPENCHIME_ENROLL_URL); refusing to start without one\n");
@@ -1389,6 +1437,11 @@ int main(int argc, char **argv) {
     ocd_webhooks_out_stop(owh);
     ocd_push_stop(svc.push);
     ocd_email_stop(svc.email);
+    if (svc.mail_central) ocd_hookfwd_on("mail", NULL, NULL);
+    ocd_netloop_mail_stop();
+    ocd_mail_box_stop(svc.mail_box);
+    ocd_mail_central_stop(svc.mail_central);
+    ocd_mail_in_close(svc.mail_in);
     ocd_email_central_close(svc.email_central);
     ocd_smtp_close(svc.smtp);
     ocd_mailauth_close(svc.mailauth);

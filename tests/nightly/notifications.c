@@ -1804,6 +1804,83 @@ static void test_email_app(void) {
     }
 }
 
+/* One email put in by the webhook, signed as a mail server's script signs it: the answer's status. */
+static int mail_put(room *r, const char *to, const char *from, const char *headers, const char *body) {
+    static char raw[4000], said[4100], head[200], resp[1000];
+    uint8_t mac[32];
+    char hex[65];
+    long long now = (long long)(UI_T0 / 1000);
+    int n = snprintf(raw, sizeof raw, "From: %s\r\nTo: %s\r\n%s\r\n%s", from, to, headers, body);
+    int k = snprintf(said, sizeof said, "%lld\n%s", now, raw);
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const unsigned char *)"shared", 6, (const unsigned char *)said, (size_t)k, mac);
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", mac[i]);
+    (void)n;
+    snprintf(head, sizeof head, "X-OpenChime-Timestamp: %lld\r\nX-OpenChime-Signature: %s\r\n", now, hex);
+    return ui_http(r->f.d, "POST", "/mail/inbound", head, "message/rfc822", raw, resp, sizeof resp);
+}
+
+/* mail_in_app:
+ * - Channel properties, Integrations, has Email: Turn on makes the channel's address, for its managers, admins and owners. (Desktop)
+ * - The address has Copy, Make a new address and Turn off, and who may write: Anyone, Members or A list. (Desktop)
+ * - Email sent to it is posted in the channel under the sender's name, the subject in bold, with its attachments. (All clients)
+ * - "Forward email to OpenChime" in Preferences gives an address of your own; what it gets comes to your notes to self. (Desktop)
+ * - An email address typed in New message is offered "by email" and opens a private channel with that person. (Desktop)
+ * - Their answers are posted under their name and address, without what they quote. (All clients)
+ */
+static void test_mail_in_app(void) {
+    room r;
+    const char *const ON[] = { "OPENCHIME_EMAIL_PROVIDER=null", "OPENCHIME_MAIL_ADDRESS_FORMAT=chime+{token}@in.example", "OPENCHIME_MAIL_WEBHOOK_SECRET=shared", NULL };
+    CHECK(room_open(&r, ON) == 0);
+    if (!r.f.d) return;
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a);
+    if (a) {
+        char addr[300] = "", nm[300] = "", q[200];
+        /* The channel's: turned on, shown, and mail to it posted. */
+        CHECK(open_conv(a, 1) == 0 && ui_click_id(a, "header.name") == 0 && ui_sync(a) == 0 && ui_click_id(a, "chprops.tab.integrations") == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(a, "chprops.email.on", NULL, 0); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        CHECK(ui_click_id(a, "chprops.email.on") == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(a, "chprops.email.address", addr, sizeof addr); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        CHECK_SCREEN(a, strncmp(addr, "chime+", 6) == 0 && strstr(addr, "@in.example") && ui_tree_has(a, "chprops.email.copy", NULL, 0) && ui_tree_has(a, "chprops.email.renew", NULL, 0) &&
+                        ui_tree_has(a, "chprops.email.off", NULL, 0) && ui_tree_has(a, "chprops.email.from.anyone", nm, sizeof nm) && strstr(nm, "chosen"));
+        CHECK(ui_check(a, "notifications", "mail_channel", &UI_DEFAULT) == 0);
+        CHECK(ui_key(a, "Escape", 0, 0) == 0 && ui_sync(a) == 0);
+        CHECK(mail_put(&r, addr, "Lee Chan <lee@partner.example>", "Subject: Figures\r\nContent-Type: multipart/mixed; boundary=x\r\n",
+                       "--x\r\n\r\nHere they are.\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=figures.txt\r\n\r\n1 2 3\r\n--x--") == 202);
+        CHECK_SCREEN(a, shows_soon(a, "Here they are.", 40) && ui_shows(a, "Lee Chan") && ui_shows(a, "figures.txt") && ui_shows(a, "Figures"));
+        CHECK(ui_check(a, "notifications", "mail_posted", &UI_DEFAULT) == 0);
+        CHECK(mail_put(&r, "chime+aaaaaaaaaaaaaaaaaaaaaaaaaa@in.example", "x@y.example", "", "no") == 404);
+        /* One's own, in Preferences: anyone may write to it here, and it comes to notes to self. */
+        CHECK(prefs_reach(a, "prefs.email.mine.0") == 0 && ui_click_id(a, "prefs.email.mine.0") == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(a, "prefs.email.mine.2", NULL, 0); k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        CHECK(prefs_scroll(a, "prefs.email.from.1") == 0 && ui_click_id(a, "prefs.email.from.1") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM mail_addresses WHERE kind=1 AND policy=0") != 1; k++) { ui_sync(a); ui_clock_advance(a, 50); }
+        CHECK(ui_check(a, "notifications", "mail_mine", &UI_DEFAULT) == 0);
+        CHECK(prefs_scroll(a, "prefs.email.mine.0") == 0 && ui_click_id(a, "prefs.email.mine.0") == 0 && ui_sync(a) == 0);
+        CHECK(copied(a, addr, sizeof addr)[0] && strncmp(addr, "chime+", 6) == 0 && ui_click_id(a, "modal.button.cancel") == 0);
+        CHECK(mail_put(&r, addr, "shop@example.com", "Subject: Receipt\r\n", "Thank you") == 202);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.kind='dm' AND CAST(m.body AS TEXT) LIKE '%Thank you%'") == 1);
+        /* Somebody outside: typed in New message, written to, and their answer. */
+        CHECK(ui_click_id(a, "rail.dms") == 0 && ui_click_id(a, "dms.compose") == 0 && ui_sync(a) == 0 && ui_text(a, "lee@partner.example") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "by email"));
+        CHECK(ui_check(a, "notifications", "mail_outside_to", &UI_DEFAULT) == 0);
+        CHECK(ui_key(a, "Return", 0, 0) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "Email with lee@partner.example", 40));
+        uint64_t cid = (uint64_t)ui_db_int(r.f.d, "SELECT MAX(channel_id) FROM external_conversations");
+        CHECK(cid && chan_post(&r.alice, cid, "Shall we meet?") == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM email_outbox WHERE kind='external_message' AND recipient='lee@partner.example'") == 1);
+        snprintf(q, sizeof q, "SELECT fields FROM email_outbox WHERE kind='external_message'");
+        char fields[1200] = "";
+        CHECK(ui_db(r.f.d, q, fields, sizeof fields) >= 1);
+        char *rt = strstr(fields, "\"replyTo\":\"");
+        snprintf(addr, sizeof addr, "%.*s", rt ? (int)strcspn(rt + 11, "\"") : 0, rt ? rt + 11 : "");
+        CHECK(mail_put(&r, addr, "Lee Chan <lee@partner.example>", "", "Tuesday?\r\n\r\nOn Monday, Alice wrote:\r\n> Shall we meet?\r\n") == 202);
+        CHECK_SCREEN(a, shows_soon(a, "Tuesday?", 40) && ui_shows(a, "Lee Chan (lee@partner.example)") && !ui_shows(a, "Alice wrote"));
+        CHECK(ui_check(a, "notifications", "mail_in_app_end", &UI_DEFAULT) == 0);
+    }
+    room_close(&r);
+}
+
 int run_notifications_tests(void) {
     printf("notifications: push, who is woken, pauses, schedules, mutes, blocks, keywords, the feed, the desktop\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
@@ -1826,5 +1903,6 @@ int run_notifications_tests(void) {
     FLOW(activity_app);
     FLOW(workspaces_app);
     FLOW(email_app);
+    FLOW(mail_in_app);
     return failures;
 }

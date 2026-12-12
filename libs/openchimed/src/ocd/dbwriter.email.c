@@ -135,7 +135,7 @@ int ocd_dbw_email_address(sqlite3 *db, uint64_t uid, char *out, size_t cap) {
 /* `smtp` alone asks an address first, as central does for its own (REQ-370): 1
  * when mail may go to it; 0 when it may not, its question sent if it was never
  * asked. */
-static int agreed(sqlite3 *db, uint64_t uid, const char *to) {
+static int agreed(sqlite3 *db, const char *kind, uint64_t uid, const char *to) {
     if (ocd_config_get()->email.provider != OCD_EMAIL_SMTP) return 1;
     int64_t asked = 0, yes = 0, stopped = 0;
     int known = 0;
@@ -147,7 +147,8 @@ static int agreed(sqlite3 *db, uint64_t uid, const char *to) {
         asked = sqlite3_column_int64(st, 0); yes = sqlite3_column_int64(st, 1); stopped = sqlite3_column_int64(st, 2);
     }
     sqlite3_finalize(st);
-    if (known && (stopped || yes)) return yes && !stopped;
+    if (known && stopped) return 0;
+    if (!strcmp(kind, OCD_EMAIL_EXTERNAL) || yes) return 1;
     /* Asked once; again only a month later, for whoever lost it. */
     if (known && (int64_t)dbw_now_ms() - asked < 30 * DAY_MS) return 0;
     if (ocd_dbw_email_queue(db, OCD_EMAIL_CONFIRM, NULL, uid, to, "") != 0) return 0;
@@ -193,7 +194,7 @@ int ocd_dbw_email_queue(sqlite3 *db, const char *kind, const char *id, uint64_t 
         id = made;
     }
     if (!ocd_email_address_ok(to)) return -1;
-    if (strcmp(kind, OCD_EMAIL_INVITE) != 0 && strcmp(kind, OCD_EMAIL_CONFIRM) != 0 && !agreed(db, uid, to)) return -1;
+    if (strcmp(kind, OCD_EMAIL_INVITE) != 0 && strcmp(kind, OCD_EMAIL_CONFIRM) != 0 && !agreed(db, kind, uid, to)) return -1;
     sqlite3_stmt *st = prep(db, "INSERT OR IGNORE INTO email_outbox(kind, message_id, user_id, recipient, fields, created_at_ms, due_at_ms) "
                                 "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6);");
     if (!st) return -1;

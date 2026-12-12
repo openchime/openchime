@@ -77,7 +77,7 @@ typedef struct ocd_io_event {
     size_t     host_len, origin_len;
     int        is_form;
     /* ...and, after those, the headers the MCP endpoint reads (http.h). */
-    size_t     auth_len, mcpv_len, mcpm_len, mcpn_len;
+    size_t     auth_len, mcpv_len, mcpm_len, mcpn_len, htime_len, hsig_len;
     struct ocd_io_event *next;
 } ocd_io_event;
 

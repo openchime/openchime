@@ -198,6 +198,13 @@ typedef struct {
         int oauth;                      /* 0 none, 1 google, 2 microsoft */
         const char *oauth_client, *oauth_secret;
     } email;
+    /* Mail in (EMAIL.md §10). */
+    struct {
+        int central, external;          /* central receives it; conversations with people outside */
+        const char *format, *authserv, *webhook_secret;
+        const char *imap_host, *imap_user, *imap_password, *imap_folder, *imap_done;
+        int imap_port, imap_tls;
+    } mail;
     int webhook_forwarding;             /* webhooks through central (hookfwd.h); needs an active enrollment */
 
     /* The certificate's source (OPENCHIME_TLS), and for ACME its names, CA and contact. */

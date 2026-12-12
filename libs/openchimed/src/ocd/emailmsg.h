@@ -14,6 +14,7 @@
 #define OCD_EMAIL_MENTION "mention"        /* unread after the person's delay (REQ-365) */
 #define OCD_EMAIL_DIGEST  "digest"         /* REQ-366 */
 #define OCD_EMAIL_SIGNIN  "new_signin"     /* signed in on a new device (REQ-408) */
+#define OCD_EMAIL_EXTERNAL "external_message" /* a message of a conversation outside (REQ-414): the one kind with text */
 #define OCD_EMAIL_CONFIRM "confirm"        /* `smtp` alone: asks an address to agree (REQ-370) */
 
 #define OCD_EMAIL_ADDRESS_MAX 255          /* with its NUL; an address is at most 254 bytes */
@@ -40,6 +41,7 @@ void ocd_email_put(ocd_email_buf *b, const char *raw);
 /* `s` as a JSON string. As a name it is one line of at most 200 characters with
  * no control character, which is what central takes. */
 void ocd_email_put_name(ocd_email_buf *b, const char *s);
+void ocd_email_put_text(ocd_email_buf *b, const char *s);    /* as a JSON string, whole, its lines kept */
 void ocd_email_put_num(ocd_email_buf *b, uint64_t v);
 
 /* An address mail can be sent to: one plain mailbox, no spaces or controls. */

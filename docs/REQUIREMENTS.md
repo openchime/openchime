@@ -444,6 +444,10 @@ where one exists.
 
 ### 1.5 Workspace Administration
 
+  **One exception, and it is opt-in:** email a workspace has had central receive
+  (REQ-410). Central has encrypted each message on receipt to the workspace's mail
+  key, kept only that, carried it to the daemon encrypted, and deleted it once the
+  daemon answered for it, or after 72 hours.
 - **REQ-042.** A workspace has had **workspace-level settings and branding** —
   the workspace display name and icon, a set of default channels new members
   auto-join, and the tenant's join/invite policy — shown wherever the workspace
@@ -1080,8 +1084,9 @@ where one exists.
   Slack's **saved custom views** are not adopted: they are a way to cope with a
   filter set larger than this one.
 - **REQ-280.** **Email notifications have been provided, in every deployment
-  model, of three kinds and no others: the mention email (REQ-365), the
-  digest (REQ-366) and the new-device notice (REQ-408).** Each has been switched
+  model, of four kinds and no others: the mention email (REQ-365), the
+  digest (REQ-366), the new-device notice (REQ-408) and the messages of a
+  conversation with somebody outside (REQ-414).** Each has been switched
   on or off by the person, within what the workspace and the operator allow
   (REQ-367, ARCH-125), and all have been sent through the daemon's one email path (REQ-368, ARCH-126), which
   invitation mail (`OPENCHIME_INVITE_MAIL`, ARCH-85) has used as well. Nothing
@@ -1181,6 +1186,8 @@ where one exists.
   has been the one central recorded at enrollment, after the daemon proved it
   holds the workspace's key, so a link can only ever open the workspace that
   sent it.
+  **One kind is the exception, by what it is:** a conversation with somebody outside
+  the workspace (REQ-414) has carried its messages, and only those.
 - **REQ-370.** Central has **confirmed every recipient address once** before
   sending notification email to it, and has **honoured unsubscribe** itself: an
   address that unsubscribed has not been mailed again whatever a daemon asks,
@@ -1890,11 +1897,41 @@ where one exists.
   dropping them, and reporting on every response the limit, what remains of it
   and when it resets, so a well-behaved integration has been able to pace itself
   without ever being refused (cf. REQ-190, ARCH-71's per-token webhook limit).
-- **REQ-177.** A channel has been able to receive posts by **email-to-channel
-  ingestion** — a per-channel address that turns an inbound email into a channel
-  message — the inbound-email complement to incoming webhooks (REQ-170). Delivery
-  has required inbound email reception, a deployment capability separate from the
-  daemon's request handling (cf. the webhook CA-cert note, REQ-171).
+- **REQ-177.** A channel has been able to have an **email address**: mail sent to
+  it has been **posted into the channel as one message under the sender's name**,
+  with its subject, its text and its attachments, within REQ-413's limits. The
+  channel's managers (REQ-036b), admins and owners have turned it on, renewed it and
+  turned it off, each of them audited. It has not been offered in a DM or an
+  archived channel.
+- **REQ-409.** Each person has been able to turn on an **address of their own**:
+  mail sent to it has been posted into their notes to self (REQ-055), from which
+  they can share it. Renewing it retires the old address, and it can be turned off.
+- **REQ-410.** A workspace has received mail from one or more **sources its operator
+  turned on**: central (a managed or connected box, opt-in); a **webhook**, the raw
+  message under a shared-secret signature; and a **mailbox** the daemon watches over
+  IMAP, signing in with a password or, at Google and Microsoft, with the account's
+  OAuth sign-in. Every source has fed the same pipeline, and none is needed.
+- **REQ-411.** Every address has carried a **128-bit token**, case-insensitive,
+  the database holding only its hash. A renewed address has worked for 24 hours
+  more; an unknown, retired or turned-off one has been refused, with nothing posted.
+- **REQ-412.** A channel's address has accepted **anyone**, the workspace's
+  **members**, or a **list** of addresses and domains; a person's, **themselves**
+  (the default) or anyone. Any but "anyone" has needed the sender's address proved by
+  DMARC, and that result has been taken **only from the configured source**, never
+  from what the message says of itself.
+- **REQ-413.** A message has been at most **10 MiB with 20 attachments**, one over
+  either refused whole; its text cut at 40,000 characters, with a line that says so.
+  Addresses and the workspace have been limited by the minute. Mail a program sent has
+  never been answered, nor posted as anybody's reply.
+- **REQ-414.** A member has been able to hold a **conversation by email with somebody
+  outside the workspace**, from New message. Members write in a private channel; each
+  message there has been emailed to the person outside, and their answers, sent to the
+  conversation's own address, have been posted under their name and address with what
+  they quote removed. At most 20 such conversations and 50 emails a day per person,
+  and the workspace can turn it off.
+
+  **It is the one email that carries what somebody wrote** (REQ-369), because the
+  member wrote it to the person it goes to.
 - **REQ-320.** The daemon has served an **MCP (Model Context Protocol) endpoint**,
   `POST /mcp`, on the 2026-07-28 revision of the protocol, over the
   ALPN-demuxed HTTP listener (ARCH-32/54) — **stateless**: every request has

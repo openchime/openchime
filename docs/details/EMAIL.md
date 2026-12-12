@@ -237,3 +237,97 @@ built, each in its own document:
 - [PROTOCOL.md](./PROTOCOL.md): the frames that read and set the person's
   settings, and that tell a client each level's state (§2);
 - [CLIENT.md](./CLIENT.md): the settings screens, and opening a link (§7).
+
+## 10. Inbound
+
+Email into the workspace: to a channel (REQ-177), to one's own notes (REQ-409),
+and the answers in a conversation with somebody outside (REQ-414). `mail_in.c` is
+the one way in, whatever brought it.
+
+### 10.1 Addresses
+
+An address ends its local part with a token of 26 base32 characters, after a
+`+`, `.` or `-`: `chime+<token>@example.com`. It is written as
+`OPENCHIME_MAIL_ADDRESS_FORMAT` says, or, through central, as central assigns
+(`<alias>.<token>@in.openchime.com`). The token is the first 128 bits of an HMAC of
+the address's nonce under `mail.key` in the data directory; the database holds the
+nonce and the token's hash. Losing `mail.key` retires every address.
+
+Where the source names no recipient, the token is looked for in `X-Original-To`,
+`Delivered-To`, `Envelope-To`, `To` and `Cc`, in that order.
+
+### 10.2 What is posted
+
+The subject in bold, the text, and the attachments. The plain part is read where
+there is one, and HTML as Markdown text otherwise. A channel's post carries the
+sender's name; a reply from outside carries their name and address, without what it
+quotes. With a DLP endpoint set ([DLP.md](./DLP.md)) the text is checked as any
+post's is, event `email`, and the attachments are left out, with a line saying how
+many.
+
+| Answer | When |
+|---|---|
+| 202 | posted |
+| 404 | no address with that token, turned off or retired; a sender its policy refuses; a program's mail to a reply address; blocked by DLP |
+| 413 | over 10 MiB, or more than 20 attachments |
+| 429 | over 30 a minute to the address, or 120 to the workspace |
+| 503 | not now: send it again |
+
+### 10.3 The webhook
+
+With `OPENCHIME_MAIL_WEBHOOK_SECRET`, `POST /mail/inbound` takes one raw RFC 5322
+message as its body, with two headers: `X-OpenChime-Timestamp`, unix seconds within
+five minutes of the server's, and `X-OpenChime-Signature`, the HMAC-SHA-256 in hex of
+the timestamp, a newline and the body under the secret. 401 for a wrong one. From a
+mail server that can pipe to a program:
+
+```
+#!/bin/sh
+f=$(mktemp); cat > "$f"; t=$(date +%s)
+s=$( { printf '%s\n' "$t"; cat "$f"; } | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)
+curl -fsS --data-binary @"$f" -H "X-OpenChime-Timestamp: $t" -H "X-OpenChime-Signature: $s" https://chat.example.com/mail/inbound
+rm "$f"
+```
+
+### 10.4 The mailbox
+
+With `OPENCHIME_MAIL_IMAP_HOST` the daemon signs in and takes every message in
+`OPENCHIME_MAIL_IMAP_FOLDER`, waiting with IDLE, or looking every two minutes where the
+server has none. One handled, posted or refused, is moved to
+`OPENCHIME_MAIL_IMAP_DONE_FOLDER`, or deleted; one that could not be posted now stays,
+and is taken again. Give it a mailbox of its own. A lost connection is made again
+after 5 seconds, doubling to 10 minutes.
+
+### 10.5 Through central
+
+With `OPENCHIME_MAIL_CENTRAL=on` and an active enrollment. `{"type":"mail","id","size"}`
+comes down the forwarding connection; the daemon answers with signed requests
+(ARCH-85):
+
+- `/v1/workspace/machine/mail/key` `{"keyId","publicKey","previousKeyId"}`, at start,
+  daily and when the key changes; answered `{"previousQueued"}`, how many messages are
+  still sealed to the one before.
+- `/v1/workspace/machine/mail/fetch` `{"id"}`, answered `{"keyId","enc","ciphertext",
+  "recipient","dmarc"}`, the two byte strings base64. The seal's `info` is
+  `openchime-mail-v1`; its additional data is
+  `openchime-mail-v1|<id>|<audience>|<recipient>|<dmarc>`.
+- `/v1/workspace/machine/mail/ack` `{"id","status"}`, the table's answer; central
+  deletes the message for anything but 503.
+
+### 10.6 Who the sender is
+
+A policy other than "anyone" needs the `From` address proved by DMARC. Through
+central that is what central sealed with the message. For the webhook and the
+mailbox it is the topmost `Authentication-Results` header, and only when its first
+word is `OPENCHIME_MAIL_AUTHSERV_ID` and it says `dmarc=pass` for the sender's domain:
+set it to the name your own mail server writes there, and have that server remove any
+such header that comes from outside. Unset, nobody is proved.
+
+### 10.7 Somebody outside
+
+New message to an email address opens a private channel `email-<name>` whose topic is
+"Email with <address>". A message there is owed to the outbox (§4) as the kind
+`external_message`, with its text (`from`, `replyTo`, `text`), and its `Reply-To` is
+the conversation's own address. Adding a member to the channel adds them to the
+conversation. An address that followed an email's link to get no more is not written
+to again, and the channel says so.

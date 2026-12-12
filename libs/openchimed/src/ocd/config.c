@@ -2,6 +2,7 @@
  * strictly into ocd_config, the environment checked for names the registry
  * does not know, and the views the command line prints from the same table. */
 
+#include "ocd/mailaddr.h"
 #include "ocd/config.h"
 #include "ocd/config.priv.h"
 #include "ocd/proxyproto.h"
@@ -915,6 +916,13 @@ int ocd_cfg_parse_digest_time(ocd_config *c, const ocd_cfg_row *r, const char *n
         return fail(err, errcap, name, v, "must be a time of day, HH:MM");
     c->email.digest_min = h * 60 + m;
     return 0;
+}
+
+/* How an address for mail is written (mailaddr.h). */
+int ocd_cfg_parse_mail_format(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)c; (void)r;
+    if (ocd_mailaddr_format_ok(v)) return 0;
+    return fail(err, errcap, name, v, "must be an address with `{token}` right before its `@`, after a `+`, `.` or `-`");
 }
 
 /* A stored row's effective value as an operator would write it. */

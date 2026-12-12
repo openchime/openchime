@@ -3449,6 +3449,32 @@ static void test_heavy_queued(void) {
     CHECK(ocw_decode_heavy_queued(&r, &out) == OCW_OK && out.kind == OCW_HEAVY_KIND_EXPORT && out.id == 0x1122334455667788ull);
 }
 
+/* MAIL_ADDRESS, MAIL_ADDRESS_INFO and OPEN_EMAIL_CONVERSATION there and back; an
+ * operation that is none, and a list too long, refused. */
+static void test_mail_frames(void) {
+    static uint8_t b[OCW_MAIL_ALLOW_MAX + 200];
+    static char list[OCW_MAIL_ALLOW_MAX + 2];
+    ocw_wbuf w; ocw_header h; ocw_rbuf r;
+    ocw_mail_address a = { OCW_MAIL_ON, 7, OCW_MAIL_LIST, ocw_slice_str("@x.example") }, a2;
+    ocw_wbuf_init(&w, b, sizeof b);
+    CHECK(ocw_encode_mail_address(&w, OCW_PROTOCOL_VERSION, &a) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_MAIL_ADDRESS);
+    CHECK(ocw_decode_mail_address(&r, &a2) == OCW_OK && a2.op == a.op && a2.channel_id == 7 && a2.policy == a.policy && a2.allow.len == 10);
+    memset(list, 'a', OCW_MAIL_ALLOW_MAX + 1);
+    for (int k = 0; k < 2; k++) {
+        a = (ocw_mail_address){ k ? 9 : OCW_MAIL_ON, 7, 0, ocw_slice_str(k ? "" : list) };
+        ocw_wbuf_init(&w, b, sizeof b);
+        CHECK(ocw_encode_mail_address(&w, OCW_PROTOCOL_VERSION, &a) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && ocw_decode_mail_address(&r, &a2) != OCW_OK);
+    }
+    ocw_mail_address_info i = { 7, 1, 1, 2, ocw_slice_str("a+b@x.example"), ocw_slice_str("c") }, i2;
+    ocw_wbuf_init(&w, b, sizeof b);
+    CHECK(ocw_encode_mail_address_info(&w, OCW_PROTOCOL_VERSION, &i) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && h.msg_type == OCW_MSG_MAIL_ADDRESS_INFO);
+    CHECK(ocw_decode_mail_address_info(&r, &i2) == OCW_OK && i2.channel_id == 7 && i2.sources && i2.on && i2.policy == 2 && i2.address.len == 13 && i2.allow.len == 1);
+    ocw_slice s;
+    ocw_wbuf_init(&w, b, sizeof b);
+    CHECK(ocw_encode_open_email_conversation(&w, OCW_PROTOCOL_VERSION, ocw_slice_str("a@b.example")) == OCW_OK && ocw_parse_frame(b, w.len, &h, &r) == OCW_OK);
+    CHECK(h.msg_type == OCW_MSG_OPEN_EMAIL_CONVERSATION && ocw_decode_open_email_conversation(&r, &s) == OCW_OK && s.len == 11);
+}
+
 /* SET_EMAIL_PREFS and EMAIL_PREFS: the same fields both ways, and one cut short refused. */
 static void test_email_prefs(void) {
     ocw_email_prefs in = { 7, 1, 240, 1, 0x3E, 1439, 1 }, out;
@@ -4611,6 +4637,7 @@ int run_protocol_tests(void) {
     test_heavy_queued();
     test_summarize_file();
     test_email_prefs();
+    test_mail_frames();
     test_recap_frames();
     test_snippet_edit_frames();
     return failures;

@@ -55,6 +55,8 @@ static ocg_rectf       g_nm_e2e_r;
 
 static uint64_t    g_nm_wait_uid;          /* a DM we asked for, to send into */
 
+/* A suggestion that is an address outside, not somebody here. */
+#define TGT_BY_EMAIL UINT64_MAX
 static char       *g_nm_pending;
 
 static uint64_t   g_nm_pending_at;   /* when it was handed over, for the deadline */
@@ -200,6 +202,13 @@ void ocg_composer_tgt_rebuild(void) {
         g_n_tgt = 0;
         for (int i = 0; i < n && g_n_tgt < OCG_TGT_MAX; i++)
             if (all[i].is_channel || !oca_model_user_is_agent(m, all[i].id)) g_tgt[g_n_tgt++] = all[i];
+        /* An address is somebody outside: written to by email (REQ-414). */
+        if (g_n_tgt < OCG_TGT_MAX && !g_n_tgt_chip && oca_model_may_email(m, ocg_composer_tgt_q()->buf)) {
+            memset(&g_tgt[g_n_tgt], 0, sizeof g_tgt[0]);
+            g_tgt[g_n_tgt].id = TGT_BY_EMAIL;
+            snprintf(g_tgt[g_n_tgt].name, sizeof g_tgt[0].name, "%s", ocg_composer_tgt_q()->buf);
+            snprintf(g_tgt[g_n_tgt++].sub, sizeof g_tgt[0].sub, "by email");
+        }
     }
     /* Anything already chosen drops out of the list: offering it again is an
      * invitation to a duplicate the control would then have to refuse. */
@@ -214,8 +223,27 @@ void ocg_composer_tgt_rebuild(void) {
     if (g_tgt_sel >= g_n_tgt) g_tgt_sel = 0;
 }
 
+/* The conversation asked for by email, opened when it comes. */
+static char g_email_wait[256];
+
+void ocg_composer_newmsg_email_tick(const oca_model *m) {
+    const oca_channel *c = g_email_wait[0] ? oca_model_email_with(m, g_email_wait) : NULL;
+    if (!c) return;
+    g_email_wait[0] = '\0';
+    ocg_ui_view_set(OCG_VIEW_HOME);
+    ocg_ui_select_channel(c->channel_id);
+    ocg_ui_invalidate();
+}
+
 void ocg_composer_tgt_accept(int i) {
     if (i < 0 || i >= g_n_tgt) return;
+    if (g_tgt[i].id == TGT_BY_EMAIL && !g_tgt[i].is_channel) {
+        snprintf(g_email_wait, sizeof g_email_wait, "%s", g_tgt[i].name);
+        oca_client_open_email(ocg_ui_client(), g_email_wait);
+        ocg_field_tf_clear(ocg_composer_tgt_q());
+        ocg_composer_tgt_rebuild();
+        return;
+    }
     int group = (g_tgt_host != OCG_TGT_HOST_NEWMSG);   /* a group's or a channel's: people, added */
     if (g_tgt_host == OCG_TGT_HOST_CHANNEL) {
         const oca_model *dm = ocg_ui_model();

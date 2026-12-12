@@ -198,6 +198,7 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_EMAIL_MENTION_DELAY_DEFAULT` | `30` | How many minutes a mention stays unread before it is emailed, for a member who has not chosen. One of `10`, `30`, `60`, `240`. Clients are told it, read-only, as `email_mention_delay_default`. |
 | `OPENCHIME_EMAIL_DIGEST_DAYS_DEFAULT` | `mon,tue,wed,thu,fri` | The days a digest comes on for a member who has not chosen: `sun` to `sat`, comma-separated. Clients are told it, read-only, as `email_digest_days_default`. |
 | `OPENCHIME_EMAIL_DIGEST_TIME_DEFAULT` | `08:00` | When a digest comes, in the member's own time, for one who has not chosen: HH:MM. Clients are told it, read-only, as `email_digest_time_default`. |
+| `OPENCHIME_EMAIL_EXTERNAL` | `on` | Whether members may hold a conversation by email with somebody outside the workspace (REQ-414); needs a way to send email and one to receive it. `on` or `off`. Clients are told it, read-only, as `email_external`. |
 
 ### Features
 
@@ -248,6 +249,17 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_MAIL_OAUTH_PROVIDER` | `none` | Signs in to the mail account with OAuth 2.0 in place of a password, as Google and Microsoft need: your own OAuth client, below, and one sign-in with `openchimed --mail-signin`. One of `none`, `google`, `microsoft`. |
 | `OPENCHIME_MAIL_OAUTH_CLIENT_ID` | *(empty)* | Your OAuth client's id there. |
 | `OPENCHIME_MAIL_OAUTH_CLIENT_SECRET` | *(empty)* | Its secret, where the provider gives one. |
+| `OPENCHIME_MAIL_CENTRAL` | `off` | Whether the OpenChime services receive email for this workspace (REQ-410): each message is encrypted to a key only this server has, carried here and deleted there. Needs an active enrollment; addresses are the services' own. One of `off`, `on`. |
+| `OPENCHIME_MAIL_ADDRESS_FORMAT` | *(empty)* | How an address this workspace receives email at is written, with the webhook or a mailbox: `chime+{token}@example.com`, every such address delivered to it. |
+| `OPENCHIME_MAIL_AUTHSERV_ID` | *(empty)* | The name your mail server puts first in the `Authentication-Results` header it adds (`mx.example.com`): with the webhook or a mailbox, a sender counts as proved only by that header. Empty: nobody does, and only addresses open to anyone receive. |
+| `OPENCHIME_MAIL_WEBHOOK_SECRET` | *(empty)* | Turns on `POST /mail/inbound`, which takes one raw message signed with this secret ([EMAIL.md](./EMAIL.md) §10.3). |
+| `OPENCHIME_MAIL_IMAP_HOST` | *(empty)* | Receives email from a mailbox there, which this server watches: the IMAP server's name, which its certificate is checked against. |
+| `OPENCHIME_MAIL_IMAP_PORT` | `993` | The IMAP server's port. Integer 1..65535. |
+| `OPENCHIME_MAIL_IMAP_TLS` | `tls` | How that connection is encrypted: from its start, or after STARTTLS. One of `tls`, `starttls`. |
+| `OPENCHIME_MAIL_IMAP_USER` | *(empty)* | The mailbox's account. With OPENCHIME_MAIL_OAUTH_PROVIDER it is signed in to with that sign-in. |
+| `OPENCHIME_MAIL_IMAP_PASSWORD` | *(empty)* | That account's password. |
+| `OPENCHIME_MAIL_IMAP_FOLDER` | `INBOX` | The folder watched. Every message in it is taken. |
+| `OPENCHIME_MAIL_IMAP_DONE_FOLDER` | *(empty)* | The folder a handled message is moved to; empty deletes it. |
 | `OPENCHIME_WEBHOOK_FORWARDING` | `off` | Whether this workspace's webhooks reach it through central when nothing outside can reach the box: it holds one connection out to central, which hands down each request sent to `https://<central>/v1/hooks/workspace/<audience id>/webhook/<token>`, and nothing is kept on the way ([PROTOCOL.md](./PROTOCOL.md) §5.15). Needs an active enrollment. One of `off`, `on`. |
 
 ## Managed
@@ -550,6 +562,17 @@ openchimed --mail-signin
 
 `mail.key` and `mail-account` in the data directory are that sign-in and what
 signs the links in mail; without `mail.key`, links already sent stop working.
+To receive email ([EMAIL.md](./EMAIL.md) §10), a mailbox every
+`chime+<anything>@example.com` is delivered to:
+
+```
+OPENCHIME_MAIL_ADDRESS_FORMAT=chime+{token}@example.com
+OPENCHIME_MAIL_IMAP_HOST=mail.example.com
+OPENCHIME_MAIL_IMAP_USER=chime@example.com
+OPENCHIME_MAIL_IMAP_PASSWORD=...
+OPENCHIME_MAIL_AUTHSERV_ID=mail.example.com
+```
+
 Invitations keep their own switch, `OPENCHIME_INVITE_MAIL`.
 
 ---

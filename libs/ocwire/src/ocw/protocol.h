@@ -441,8 +441,12 @@
  * the call as it is heard. A new frame.
  *
  * 99: SET_EMAIL_PREFS and EMAIL_PREFS (0x01CB, 0x01CC), a person's email
- * settings, sent with the rest of their notification settings. New frames. */
-#define OCW_PROTOCOL_VERSION 99u
+ * settings, sent with the rest of their notification settings. New frames.
+ *
+ * 100: MAIL_ADDRESS and MAIL_ADDRESS_INFO (0x01CD, 0x01CE), a channel's or one's
+ * own email address; OPEN_EMAIL_CONVERSATION (0x01CF), a conversation with
+ * somebody outside by email, answered CHANNEL_INFO. New frames. */
+#define OCW_PROTOCOL_VERSION 100u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1029,6 +1033,9 @@ typedef enum {
     OCW_MSG_CALL_CAPTION            = 0x01CA, /* S->C, to the call: a line of its transcript as it is heard */
     OCW_MSG_SET_EMAIL_PREFS         = 0x01CB, /* C->S, my email settings, all of them */
     OCW_MSG_EMAIL_PREFS             = 0x01CC, /* S->C, them, and what the server and the workspace allow */
+    OCW_MSG_MAIL_ADDRESS            = 0x01CD, /* C->S, show, turn on, renew or turn off an email address */
+    OCW_MSG_MAIL_ADDRESS_INFO       = 0x01CE, /* S->C, the address as it is */
+    OCW_MSG_OPEN_EMAIL_CONVERSATION = 0x01CF, /* C->S, write to an address outside; answered CHANNEL_INFO */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -2431,6 +2438,28 @@ typedef struct { uint64_t channel_id; uint8_t level; uint8_t muted; uint8_t foll
 /* SET_CHANNEL_THREAD_FOLLOW: follow every thread in a conversation, or stop. */
 typedef struct { uint64_t channel_id; uint8_t on; } ocw_set_channel_thread_follow;
 typedef struct { uint8_t level; } ocw_set_notify_default;
+/* An email address of a channel's, or, with `channel_id` 0, of one's own (REQ-177,
+ * REQ-409). `policy` is who may write to it, `allow` the addresses and "@domain"s
+ * when it is a list. `sources` is nonzero when this server receives email. */
+#define OCW_MAIL_SHOW  0u
+#define OCW_MAIL_ON    1u   /* on, or its senders changed */
+#define OCW_MAIL_RENEW 2u   /* another address; the one before is good for a day */
+#define OCW_MAIL_OFF   3u
+#define OCW_MAIL_ANYONE  0u
+#define OCW_MAIL_MEMBERS 1u
+#define OCW_MAIL_LIST    2u
+#define OCW_MAIL_ME      3u
+#define OCW_MAIL_ALLOW_MAX 2000u
+typedef struct { uint8_t op; uint64_t channel_id; uint8_t policy; ocw_slice allow; } ocw_mail_address;
+typedef struct { uint64_t channel_id; uint8_t sources, on, policy; ocw_slice address, allow; } ocw_mail_address_info;
+ocw_result ocw_encode_mail_address(ocw_wbuf *w, uint16_t version, const ocw_mail_address *m);
+ocw_result ocw_decode_mail_address(ocw_rbuf *p, ocw_mail_address *m);
+ocw_result ocw_encode_mail_address_info(ocw_wbuf *w, uint16_t version, const ocw_mail_address_info *m);
+ocw_result ocw_decode_mail_address_info(ocw_rbuf *p, ocw_mail_address_info *m);
+/* Write to somebody outside by email (REQ-414): the conversation with them, a
+ * private channel, made if there is none. */
+ocw_result ocw_encode_open_email_conversation(ocw_wbuf *w, uint16_t version, ocw_slice address);
+ocw_result ocw_decode_open_email_conversation(ocw_rbuf *p, ocw_slice *address);
 /* A person's email (REQ-365 to REQ-367, EMAIL.md): a mail about an unread mention
  * or DM `delay_min` after it (10, 30, 60 or 240); a digest on `digest_days`
  * (bit 0 Sunday) at `digest_min` of their day; and one when their account signs

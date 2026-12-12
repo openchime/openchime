@@ -9,6 +9,7 @@ oca_ev *oca_ev_new(int type) {
 }
 void oca_ev_free(oca_ev *e) {
     if (!e) return;
+    free(e->mail_allow);
     for (uint16_t i = 0; e->bms && i < e->n_bms; i++) free(e->bms[i].address);
     free(e->bms);
     for (uint16_t i = 0; e->feeds && i < e->n_feeds; i++) free(e->feeds[i].url);

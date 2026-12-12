@@ -1265,6 +1265,16 @@ static void build_prefs_rows(rows_t *r, const oca_model *m, int width) {
     h = malloc(strlen(line) + 1);
     if (h) { strcpy(h, line); rows_push(r, h, TK_DEFAULT); }
 
+    /* The addresses email comes in at: my own, and the channel's last asked about. */
+    for (int k = 0; k < 2; k++) {
+        const struct oca_mail_address *a = k ? &m->mail_channel : &m->mail_mine;
+        if (!a->known || (k && !a->on)) continue;
+        if (k) { const oca_channel *c = oca_model_channel((oca_model *)m, a->channel_id); snprintf(line, sizeof line, "email to #%.40s: %.220s", c && c->name ? c->name : "", a->address); }
+        else snprintf(line, sizeof line, "forward email here: %.220s", !a->sources ? "this workspace doesn't receive email" : a->on ? a->address : "off (Ctrl+K: Forward email here)");
+        h = malloc(strlen(line) + 1);
+        if (h) { strcpy(h, line); rows_push(r, h, TK_DEFAULT); }
+    }
+
     int any = 0;
     for (size_t i = 0; i < m->n_channels; i++) {
         const oca_channel *c = &m->channels[i];
@@ -1638,7 +1648,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_OPEN, ACT_JOIN, ACT_NOTIFY_ALL, ACT_NOTIFY_MENTIONS, ACT_NOTIFY_NONE, ACT_WEBHOOK_CREATE,
        ACT_FOLLOW_THREADS,
        /* global action launcher (Ctrl-K) — replaces the remaining slash commands */
-       ACT_NEWCHAN, ACT_NEWDM, ACT_SEARCH, ACT_NICK, ACT_AWAY, ACT_ONLINE, ACT_DND, ACT_PASSWD, ACT_RECEIPTS, ACT_EMAIL,
+       ACT_NEWCHAN, ACT_NEWDM, ACT_SEARCH, ACT_NICK, ACT_AWAY, ACT_ONLINE, ACT_DND, ACT_PASSWD, ACT_RECEIPTS, ACT_EMAIL, ACT_MAILBOX, ACT_CHANMAIL, ACT_EMAILTO,
        ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_DM_ADD, ACT_DM_ADD_MORE, ACT_DM_ADD_FULL, ACT_DM_ADD_NOW, ACT_CLOSE_CONV, ACT_DMCONV_PROPOSE, ACT_DMCONV_AGREE, ACT_DMCONV_DECLINE,
        ACT_DMCONV_WITHDRAW, ACT_INVITE, ACT_PROFILE, ACT_UPLOAD,
        ACT_STORAGE, ACT_AUDIT, ACT_ALERTS, ACT_WORKSPACES, ACT_HELP, ACT_LOGOUT, ACT_SECURITY,
@@ -2207,6 +2217,9 @@ static const tk_pal_item g_launcher_items[] = {
     { "You",     "Out of office",       NULL, NULL, ACT_OOO },
     { "You",     "Share my read receipts (on/off)", NULL, NULL, ACT_RECEIPTS },
     { "You",     "Email settings",      NULL, NULL, ACT_EMAIL },
+    { "You",     "Forward email here (on/off)", NULL, NULL, ACT_MAILBOX },
+    { "You",     "Message somebody outside by email", NULL, NULL, ACT_EMAILTO },
+    { "Channel", "This channel's email address (on/off)", NULL, NULL, ACT_CHANMAIL },
     { "You",     "Your profile",        NULL, NULL, ACT_PROFILE },
     { "You",     "Read-aloud voice",    NULL, NULL, ACT_VOICES },
     { "You",     "Deactivate account",  NULL, NULL, ACT_DEACTIVATE },
@@ -4693,7 +4706,7 @@ int main(int argc, char **argv) {
     enum { PROMPT_NONE = 0, PROMPT_NEWCHAN, PROMPT_SEARCH, PROMPT_NICK, PROMPT_UPLOAD,
            PROMPT_DND, PROMPT_WEBHOOK, PROMPT_INVITE, PROMPT_DATE, PROMPT_MOVE, PROMPT_REMIND, PROMPT_PFVALUE, PROMPT_OOO,
            PROMPT_TODO_MARK, PROMPT_TODO_ADD, PROMPT_TODO_RENAME, PROMPT_AGENT_NAME, PROMPT_AGENT_TOKEN,
-           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_EMAIL, PROMPT_DMCONV, PROMPT_CALL };
+           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_EMAIL, PROMPT_EMAILTO, PROMPT_DMCONV, PROMPT_CALL };
     /* A new channel's name, kept while its topic is asked for. */
     static char newchan_name[OCW_MAX_CHANNEL_NAME + 1];
     /* A move into a private channel (REQ-053): y/N, naming who will no longer
@@ -5352,6 +5365,7 @@ int main(int argc, char **argv) {
                 else if (k == PROMPT_SEARCH  && *v) oca_client_search(cl, v, g_search_sort);
                 else if (k == PROMPT_NICK    && *v) oca_client_set_display_name(cl, v);
                 else if (k == PROMPT_WEBHOOK && *v) oca_client_create_webhook(cl, act_cid, v);
+                else if (k == PROMPT_EMAILTO && *v) oca_client_open_email(cl, v);
                 else if (k == PROMPT_EMAIL && *v) {
                     ocw_email_prefs em = oca_client_model(cl)->email;
                     if (oca_email_prefs_read(v, &em) == 0) oca_client_set_email_prefs(cl, &em);
@@ -5599,6 +5613,14 @@ int main(int argc, char **argv) {
                 }
                 else if (id == ACT_AWAY)    oca_client_set_presence(cl, OCW_PRESENCE_AWAY);
                 else if (id == ACT_ONLINE)  oca_client_set_presence(cl, OCW_PRESENCE_ONLINE);
+                else if (id == ACT_MAILBOX) {
+                    oca_client_mail_address(cl, oca_client_model(cl)->mail_mine.on ? OCW_MAIL_OFF : OCW_MAIL_ON, 0, OCW_MAIL_ME, NULL);
+                    oca_client_toggle_prefs(cl, 1);
+                } else if (id == ACT_CHANMAIL) {
+                    const struct oca_mail_address *a = &oca_client_model(cl)->mail_channel;
+                    if (act_cid) oca_client_mail_address(cl, a->known && a->channel_id == act_cid && a->on ? OCW_MAIL_OFF : OCW_MAIL_ON, act_cid, OCW_MAIL_ANYONE, NULL);
+                    oca_client_toggle_prefs(cl, 1);
+                } else if (id == ACT_EMAILTO) { prompt_kind = PROMPT_EMAILTO; prompt_title = "Their email address"; tk_input_init(&prompt_input, 0, "name@example.com"); }
                 else if (id == ACT_EMAIL) {
                     const ocw_email_prefs *em = &oca_client_model(cl)->email;
                     char now[96];
@@ -6000,6 +6022,14 @@ int main(int argc, char **argv) {
                     else if (id == ACT_NICK)    { prompt_kind = PROMPT_NICK; prompt_title = "Change display name"; tk_input_init(&prompt_input, 0, "new name"); }
                     else if (id == ACT_AWAY)    oca_client_set_presence(cl, OCW_PRESENCE_AWAY);
                     else if (id == ACT_ONLINE)  oca_client_set_presence(cl, OCW_PRESENCE_ONLINE);
+                    else if (id == ACT_MAILBOX) {
+                        oca_client_mail_address(cl, oca_client_model(cl)->mail_mine.on ? OCW_MAIL_OFF : OCW_MAIL_ON, 0, OCW_MAIL_ME, NULL);
+                        oca_client_toggle_prefs(cl, 1);
+                    } else if (id == ACT_CHANMAIL) {
+                        const struct oca_mail_address *a = &oca_client_model(cl)->mail_channel;
+                        if (act_cid) oca_client_mail_address(cl, a->known && a->channel_id == act_cid && a->on ? OCW_MAIL_OFF : OCW_MAIL_ON, act_cid, OCW_MAIL_ANYONE, NULL);
+                        oca_client_toggle_prefs(cl, 1);
+                    } else if (id == ACT_EMAILTO) { prompt_kind = PROMPT_EMAILTO; prompt_title = "Their email address"; tk_input_init(&prompt_input, 0, "name@example.com"); }
                     else if (id == ACT_EMAIL) {
                         const ocw_email_prefs *em = &oca_client_model(cl)->email;
                         char now[96];

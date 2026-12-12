@@ -2562,6 +2562,33 @@ static const char MIGRATION_0126[] =
     "ALTER TABLE users ADD COLUMN email_digest_last_ms INTEGER NOT NULL DEFAULT 0;"
     "ALTER TABLE users ADD COLUMN email_signin INTEGER;";
 
+static const char MIGRATION_0127[] =
+    /* Addresses mail comes in at (EMAIL.md §10): a channel's (kind 0), a person's
+     * (1), or the one an outside conversation is answered at (2). `nonce` makes
+     * the token under mail.key; the token itself is kept only as its hash. */
+    "CREATE TABLE mail_addresses ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  kind          INTEGER NOT NULL CHECK (kind IN (0,1,2)),"
+    "  channel_id    INTEGER REFERENCES channels(id) ON DELETE CASCADE,"
+    "  user_id       INTEGER REFERENCES users(id) ON DELETE CASCADE,"
+    "  nonce         BLOB NOT NULL,"
+    "  token_hash    BLOB NOT NULL UNIQUE,"
+    "  policy        INTEGER NOT NULL DEFAULT 0 CHECK (policy IN (0,1,2,3)),"
+    "  allow         TEXT NOT NULL DEFAULT '',"
+    "  created_by    INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL,"
+    "  retired_at_ms INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX mail_addresses_channel ON mail_addresses(channel_id);"
+    "CREATE INDEX mail_addresses_user ON mail_addresses(user_id);"
+    /* Conversations by email with somebody outside. */
+    "CREATE TABLE external_conversations ("
+    "  channel_id    INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,"
+    "  address       TEXT NOT NULL,"
+    "  started_by    INTEGER NOT NULL,"
+    "  created_at_ms INTEGER NOT NULL"
+    ");";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2689,6 +2716,7 @@ const ocd_migration ocd_migrations[] = {
     { 124, MIGRATION_0124 },
     { 125, MIGRATION_0125 },
     { 126, MIGRATION_0126 },
+    { 127, MIGRATION_0127 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

@@ -437,6 +437,12 @@ int  oca_client_edit_poll(oca_client *c, uint64_t channel_id, uint64_t message_i
  * sync that folds into the channels + the model DND fields. Toggle the prefs
  * overlay (frontend view state; opening refreshes the sync). */
 void oca_client_set_notify_pref(oca_client *c, uint64_t channel_id, uint8_t level);
+/* An address email comes in at (REQ-177, REQ-409): a channel's, or with `channel_id`
+ * 0 my own. `op` OCW_MAIL_*; the answer is the model's mail_channel or mail_mine. */
+void oca_client_mail_address(oca_client *c, uint8_t op, uint64_t channel_id, uint8_t policy, const char *allow);
+/* Write to somebody outside the workspace by email (REQ-414): the private channel
+ * of it comes as CHANNEL_INFO, its topic "Email with <address>". */
+void oca_client_open_email(oca_client *c, const char *address);
 /* My email settings (REQ-367), all of them; the answer is EMAIL_PREFS, to every
  * device of mine. */
 void oca_client_set_email_prefs(oca_client *c, const ocw_email_prefs *p);

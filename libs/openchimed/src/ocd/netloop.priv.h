@@ -18,6 +18,7 @@
 #include "ocd/config.h"
 #include "ocd/push.h"
 #include "ocd/email.h"
+#include "ocd/mail_in.h"
 #include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
@@ -1236,6 +1237,17 @@ int ocd_nl_frame_set_alt_text(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
 void ocd_nl_result_alt_text(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_alt_text_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 
+/* Mail in: netloop.mail.c. `submit` is called off the loop and hands the job to it. */
+extern int ocd_nl_mail_fd;                    /* readable while posts wait for the loop */
+void ocd_nl_mail_sync(int ep);
+void ocd_nl_mail_drain(int ep, conn **conns, ocd_dbwriter *dbw);
+void ocd_nl_mail_storage(void);               /* the blob store is open: the sources may start */
+int  ocd_nl_on_mail_inbound(conn *c, const ocd_http_req *req);
+void ocd_nl_mail_refused(uint64_t ticket, int status);
+int  ocd_nl_frame_mail_address(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int  ocd_nl_frame_open_email_conversation(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_mail_address(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_mail_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 /* A person's email settings, and the mail links' pages: netloop.notify.c. */
 int ocd_nl_frame_set_email_prefs(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 void ocd_nl_result_email_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

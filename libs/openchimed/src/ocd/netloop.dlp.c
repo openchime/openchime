@@ -179,6 +179,9 @@ static int job_request(const ocd_job *j, const char *event, uint64_t tag, ocd_dl
         rq->text = j->body; rq->text_len = j->body_len;
         rq->webhook_token = (const uint8_t *)j->token; rq->token_len = j->token_len;
         break;
+    case OCD_JOB_MAIL_POST:                 /* an email's post: its files are left out while content is checked */
+        rq->text = j->body; rq->text_len = j->body_len;
+        break;
     case OCD_JOB_CALL_TRANSCRIPT: {
         rq->channel_id = 0;
         rq->message_id = 0;
@@ -206,7 +209,7 @@ static int job_replace(ocd_job *j, const ocd_dlp_result *r) {
     if (r->text_len > OCW_MAX_BODY_SIZE) return -1;
     switch (j->type) {
     case OCD_JOB_SEND: case OCD_JOB_SEND_REPLY: case OCD_JOB_EDIT:
-    case OCD_JOB_SCHEDULE: case OCD_JOB_UPDATE_SCHEDULED: case OCD_JOB_WEBHOOK_POST:
+    case OCD_JOB_SCHEDULE: case OCD_JOB_UPDATE_SCHEDULED: case OCD_JOB_WEBHOOK_POST: case OCD_JOB_MAIL_POST:
     case OCD_JOB_EDIT_POLL: {
         if (r->n_extra != j->n_poll_opts) return -1;
         if (j->type != OCD_JOB_EDIT_POLL) {
@@ -279,6 +282,7 @@ static void refuse_frame(int ep, conn **conns, conn *c, int code, const uint8_t 
 static void refuse_job(int ep, conn **conns, ocd_job *j, uint64_t conn_id, int code, const char *reason) {
     if (!conns) return;
     const char *text = code == OCW_ERR_DLP_BLOCKED && reason && reason[0] ? reason : ocw_error_text((uint16_t)code);
+    if (j->type == OCD_JOB_MAIL_POST) { ocd_nl_mail_refused(j->mail_ticket, code == OCW_ERR_DLP_BLOCKED ? OCD_MAIL_NONE : OCD_MAIL_RETRY); return; }
     if (j->type == OCD_JOB_WEBHOOK_POST) {
         char body[OCD_DLP_REASON_MAX * 4 + 64];
         int status = code == OCW_ERR_DLP_BLOCKED ? 403 : 503;
@@ -415,7 +419,7 @@ void ocd_nl_submit_content(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, 
     if (!conns) { conns = ocd_nl_rec_conns; ep = ocd_nl_rec_ep; }
     if (!ocd_nl_dlp) { ocd_dbwriter_submit(dbw, j); return; }
     const ocd_config *cfg = ocd_config_get();
-    if (j->type != OCD_JOB_CALL_TRANSCRIPT && j->type != OCD_JOB_WEBHOOK_POST && is_e2e(job_channel(j))) {
+    if (j->type != OCD_JOB_CALL_TRANSCRIPT && j->type != OCD_JOB_WEBHOOK_POST && j->type != OCD_JOB_MAIL_POST && is_e2e(job_channel(j))) {
         /* Nothing to read: allowed unscanned and audited, or refused. */
         if (cfg->dlp.e2e) {
             audit(dbw, "dlp.unscanned_e2e", j->user_id, j->channel_id, 0, event, NULL, NULL);
