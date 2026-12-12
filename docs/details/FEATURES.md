@@ -877,7 +877,7 @@ Each behaviour is marked with where it applies:
 - A channel can have only so many groups. *(All clients)* — `channels/groups_in_channels`
 - People added through a group are told in their Workspace DM: "@who added you to #channel, through the group @handle." *(All clients)* — `channels/groups_in_channels`
 - Everyone whose membership changed is told. *(All clients)* — `channels/groups_in_channels`
-- Groups can be added to and taken off a channel; "This channel already has every group." and "This channel has no groups." *(Desktop)* — not asserted: adding and taking off, and "This channel already has every group.", are asserted by `channels/groups_in_channels_app`; "This channel has no groups." is never reached: the channel menu offers Remove a group only while the channel has one (to the owner)
+- Groups can be added to and taken off a channel; "This channel already has every group." *(Desktop)* — `channels/groups_in_channels_app`
 - Taking a group off asks "Take @group off #channel?" *(Desktop)* — `channels/groups_in_channels_app`
 - "<name> is in this channel through @group. Take them out of the group, or the group off the channel." *(Desktop)* — `channels/leaving_and_removing_app`
 

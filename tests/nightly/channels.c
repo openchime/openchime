@@ -1472,6 +1472,7 @@ static void test_adding_people_app(void) {
 }
 
 /* groups_in_channels_app:
+ * - Groups can be added to and taken off a channel; "This channel already has every group." (Desktop)
  * - Taking a group off asks "Take @group off #channel?" (Desktop)
  */
 static void test_groups_in_channels_app(void) {
@@ -1491,6 +1492,15 @@ static void test_groups_in_channels_app(void) {
         CHECK(g != 0 && ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, ch.channel_id, g) == 0);
         CHECK(ui_sync(c) == 0 && conv_menu(c, ch.channel_id) == 0 && ui_click_id(c, "menu.8") == 0);
         CHECK_SCREEN(c, shows_soon(c, "This channel already has every group.", 20));
+        /* Remove a group offered now; the group taken off elsewhere while the
+         * menu is open, choosing it does nothing and says nothing. */
+        CHECK(conv_menu(c, ch.channel_id) == 0 && ui_tree_has(c, "menu.9", NULL, 0));
+        CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_REMOVE_GROUP, ch.channel_id, g) == 0 && ui_sync(c) == 0);
+        CHECK(ui_tree_has(c, "menu.9", NULL, 0));                        /* the menu still open, its item as it was */
+        CHECK(ui_click_id(c, "menu.9") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "modal.button.ok", NULL, 0) && !ui_tree_has(c, "modal.button.remove", NULL, 0) &&
+                        !ui_shows(c, "This channel has no groups."));
+        CHECK(ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, ch.channel_id, g) == 0 && ui_sync(c) == 0);
         /* Taken off, after asking. */
         char gid[64];
         snprintf(gid, sizeof gid, "members.group.%llu.remove", (unsigned long long)g);

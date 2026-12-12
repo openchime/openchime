@@ -1641,9 +1641,12 @@ void ocg_admin_channel_group_pick(ocg_window *hwnd, const oca_model *m, uint64_t
         ids[n++] = m->groups[i]->id;
     }
     if (!n) {
-        ocg_feedback_confirm(add ? (m->n_groups ? "This channel already has every group."
-                                      : "There are no groups yet. An admin makes them in Admin > Groups.")
-                       : "This channel has no groups.");
+        /* Remove a group is offered only while the channel has one: none
+         * here means it was taken off while the menu was open, and there is
+         * nothing to say. */
+        if (add)
+            ocg_feedback_confirm(m->n_groups ? "This channel already has every group."
+                                             : "There are no groups yet. An admin makes them in Admin > Groups.");
         return;
     }
     ocg_text_field f[1] = { { OCG_FF_SELECT, "Group", opts, "0" } };

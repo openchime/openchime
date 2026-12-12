@@ -842,7 +842,7 @@ time, and the total.
 |---|---|---|---|---|---|---|
 | Sign-in, accounts and sessions | `signin` | 22 | 266 | 33 | 117 | the browser and terminal clients' sign-in, not in the nightly yet; time a held clock does not measure |
 | Workspaces and connecting | `workspaces` | 15 | 152 | 9 | 22 | the browser and terminal clients |
-| Channels | `channels` | 34 | 146 | 4 | 4 | the terminal client |
+| Channels | `channels` | 34 | 147 | 3 | 4 | the terminal client |
 | Direct and group messages, encrypted DMs | `direct` | 13 | 130 | 15 | 8 | the terminal client; limits a 4,000-character box or 17 people cannot reach |
 | Messages: send, edit, delete, forward, move, delivery | `messages` | 23 | 179 | 18 | 26 | the terminal client |
 | Composer and formatting | `composer` | 22 | 221 | 1 | 19 | the terminal and browser clients |
