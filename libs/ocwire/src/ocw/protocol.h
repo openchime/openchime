@@ -1159,6 +1159,7 @@ typedef enum {
      * refused send's idempotency token or upload's id as the context. */
     OCW_ERR_DLP_BLOCKED         = 3152, /* the workspace's content check refused it; the message is its reason */
     OCW_ERR_DLP_UNAVAILABLE     = 3153, /* content checking could not be done, so it was not sent */
+    OCW_ERR_WEBHOOK_LIMIT       = 3154, /* the workspace has OCW_OUTWH_LIST_MAX outgoing webhooks already */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not

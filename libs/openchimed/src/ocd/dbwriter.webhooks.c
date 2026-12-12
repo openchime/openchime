@@ -291,6 +291,20 @@ static void fill_owh_rows(sqlite3 *db, ocd_dbres *r) {
     sqlite3_finalize(st);
 }
 
+/* Whether there are as many webhooks as the list shows: one more would be sent
+ * events that nobody could see, turn off or delete. */
+static int owh_full(sqlite3 *db) {
+    sqlite3_stmt *st = NULL;
+    int full = 1;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM outgoing_webhooks;", -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+        full = sqlite3_column_int(st, 0) >= (int)OCW_OUTWH_LIST_MAX;
+    sqlite3_finalize(st);
+    return full;
+}
+
+/* Asked twice for one webhook: before its endpoint is checked, and, with
+ * owh_verified, after, when everything is judged again. */
 ocd_dbres *ocd_dbw_process_owh_create(ocd_dbwriter *w, const ocd_job *j) {
     sqlite3 *db = w->db;
     if (!ocd_dbw_actor_manages(db, j->user_id)) return owh_refuse(j, OCW_ERR_FORBIDDEN);
@@ -303,6 +317,7 @@ ocd_dbres *ocd_dbw_process_owh_create(ocd_dbwriter *w, const ocd_job *j) {
         if (named < 0) return owh_refuse(j, OCW_ERR_UNKNOWN_CHANNEL);
         if (!named) return owh_refuse(j, OCW_ERR_FORBIDDEN);   /* a DM or group DM */
     }
+    if (owh_full(db)) return owh_refuse(j, OCW_ERR_WEBHOOK_LIMIT);
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;

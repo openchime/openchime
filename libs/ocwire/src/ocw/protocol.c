@@ -1929,6 +1929,8 @@ const char *ocw_error_text(uint16_t code) {
         return "a webhook can only be sent the events listed";
     case OCW_ERR_WEBHOOK_UNVERIFIED:
         return "that address did not answer the check, so the webhook was not saved";
+    case OCW_ERR_WEBHOOK_LIMIT:
+        return "This workspace has 32 outgoing webhooks, the most it can have. Delete one to add another.";
     case OCW_ERR_RELEASE_NOTES_UNAVAILABLE:
         return "the release notes could not be fetched: see the notes page instead";
     case OCW_ERR_SIGNUP_LIMITED: return "too many accounts were made from this address; try again in an hour";

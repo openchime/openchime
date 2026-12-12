@@ -5077,7 +5077,7 @@ Each behaviour is marked with where it applies:
 - Retries carry X-Slack-Retry-Num and X-Slack-Retry-Reason. *(Server)* — `integrations/webhooks_out`
 - The endpoint check is a signed url_verification request that must echo its challenge. *(Server)* — `integrations/webhooks_out`
 - Unsent deliveries survive shutdown and go out after restart. *(Server)* — `integrations/webhooks_out_limits`
-- Up to 256 webhooks are listed. *(All clients)* — not asserted: the list holds 32 (`integrations/webhooks_out_limits`), and webhooks past the 32nd cannot be seen or managed
+- A workspace has at most 32 outgoing webhooks; another says "This workspace has 32 outgoing webhooks, the most it can have. Delete one to add another.", and deleting one makes room. *(All clients)* — `integrations/webhooks_out_limits`
 - Owners and admins are told when a webhook is turned off after delivery failures. *(All clients)* — `integrations/webhooks_app`
 - Creating an outgoing webhook calls its endpoint first; one that does not answer is refused. *(All clients)* — `integrations/webhooks_out`
 - An admin can create outgoing webhooks for chosen events and channels, list them, turn them on or off, and delete them. *(All clients)* — `integrations/webhooks_out`
@@ -5090,7 +5090,7 @@ Each behaviour is marked with where it applies:
 - A webhook needs at least one event and may be limited to named channels, never DMs. *(All clients)* — `integrations/webhooks_out`
 - Turning a webhook back on starts it afresh; deleting it drops pending deliveries; both are audited. *(All clients)* — `integrations/webhooks_out`
 - A webhook turned off for failing is audited, and owners and admins are told to turn it on in Admin, Webhooks. *(All clients)* — `integrations/webhooks_app`
-- Outgoing webhooks take up to 32 channels; up to 32 are listed. *(All clients)* — `integrations/webhooks_out_limits`
+- Outgoing webhooks take up to 32 channels. *(All clients)* — `integrations/webhooks_out_limits`
 - Errors: bad address, bad events, or the address did not answer the check. *(All clients)* — `integrations/webhooks_out`
 - Webhooks list address, events, channels or "no channels: profile changes only", and "Off: <reason>" in red. *(Desktop)* — `integrations/webhooks_app`
 - Each can be turned on or off or deleted: "Delete this webhook?" drops pending events. *(Desktop)* — `integrations/webhooks_app`

@@ -16550,6 +16550,39 @@ static int owh_sealed(const char *path, uint64_t hook, uint8_t *out, size_t cap)
     return n;
 }
 
+/* As many as the list shows and no more: the 33rd is refused, before its
+ * endpoint is asked and after, and nothing is stored; deleting one makes room. */
+static void test_outgoing_webhooks_cap(void) {
+    const char *path = tdb("outwhcap.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint8_t key[OCD_FACTOR_KEY_LEN], secret[OCD_OUTWH_SECRET_LEN];
+    memset(key, 0x42, sizeof key);
+    memset(secret, 0x17, sizeof secret);
+    ocd_dbwriter_set_factor_key(w, key);
+    uint64_t own = reg(w, "whcap", "pw-own", OCW_ROLE_OWNER);
+    CHECK(own != 0);
+    const char *url = "https://hooks.example/in", *n = "SELECT COUNT(*) FROM outgoing_webhooks WHERE ?1=?1;";
+    for (unsigned k = 0; k < OCW_OUTWH_LIST_MAX; k++) {
+        ocd_dbres *r = owh_create(w, own, url, "user_change", NULL, 0, secret);
+        CHECK(r && r->type == OCD_RES_OUTWH_SECRET);
+        ocd_dbres_free(r);
+    }
+    CHECK(ret_count(path, n, 1) == 32);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, NULL)) == OCW_ERR_WEBHOOK_LIMIT);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, secret)) == OCW_ERR_WEBHOOK_LIMIT);
+    CHECK(ret_count(path, n, 1) == 32);
+    uint64_t last = (uint64_t)ret_count(path, "SELECT MAX(id) FROM outgoing_webhooks WHERE ?1=?1;", 1);
+    CHECK(owh_err(owh_job(w, OCD_JOB_OUTWH_DELETE, own, last, 0)) == 0);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, secret)) == 0);
+    CHECK(ret_count(path, n, 1) == 32);
+    CHECK(owh_err(owh_create(w, own, url, "user_change", NULL, 0, secret)) == OCW_ERR_WEBHOOK_LIMIT);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_outgoing_webhooks(void) {
     const char *path = tdb("outwh.db");
     cleanup_db(path);
@@ -17612,6 +17645,7 @@ int run_dbwriter_tests(void) {
     test_retention_rendered_audio();
     test_agents();
     test_connections();
+    test_outgoing_webhooks_cap();
     test_outgoing_webhooks();
     test_retention_batch();
     test_retention_calls();

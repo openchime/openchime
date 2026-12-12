@@ -548,8 +548,17 @@ static void draw_webhooks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body)
                       "No webhooks yet. A webhook sends this workspace's events to an address you choose.");
         return;
     }
-    for (uint8_t i = 0; i < m->n_outwhs && y < body.bottom - 60; i++) {
+    /* Every one can be scrolled to: a webhook out of reach could not be turned
+     * off or deleted. */
+    ocg_rectf list = ocg_draw_rf(body.left, y - 6, body.right, body.bottom);
+    float all = 0;
+    for (uint8_t i = 0; i < m->n_outwhs; i++) all += m->outwhs[i].enabled ? 50 : 70;
+    ocg_draw_ovl_use(OCG_OVL_OUTWH);
+    y = ocg_draw_ovl_begin(rt, list, all + 12);
+    for (uint8_t i = 0; i < m->n_outwhs && y < list.bottom; i++) {
         const oca_outwh_view *o = &m->outwhs[i];
+        float rowh = o->enabled ? 50 : 70;
+        if (y + rowh < list.top) { y += rowh; continue; }
         char when[24] = "", chans[512] = "";
         ocg_ui_rel_time(o->created_at, when, sizeof when);
         size_t at = 0;
@@ -568,6 +577,7 @@ static void draw_webhooks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body)
             snprintf(line, sizeof line, "Off%s%s", o->reason[0] ? ": " : "", o->reason);
             ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y + 40, right - 200, y + 60), OCG_COL_DANGER);
         }
+        if (y + 6 < list.top || y + 32 > list.bottom) { y += rowh; continue; }   /* its buttons are not all there to press */
         snprintf(aid, sizeof aid, "admin.webhook.%llu.%s", (unsigned long long)o->id, o->enabled ? "off" : "on");
         snprintf(nm, sizeof nm, "%s the webhook to %.60s", o->enabled ? "Turn off" : "Turn on", o->url);
         whbtn(rt, ocg_draw_rf(right - 190, y + 6, right - 100, y + 32), o->enabled ? "Turn off" : "Turn on", 0,
@@ -575,8 +585,9 @@ static void draw_webhooks_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf body)
         snprintf(aid, sizeof aid, "admin.webhook.%llu.delete", (unsigned long long)o->id);
         snprintf(nm, sizeof nm, "Delete the webhook to %.60s", o->url);
         whbtn(rt, ocg_draw_rf(right - 90, y + 6, right, y + 32), "Delete", 1, WHB_DELETE, o->id, aid, nm);
-        y += o->enabled ? 50 : 70;
+        y += rowh;
     }
+    ocg_draw_ovl_end(rt, list);
 }
 
 void ocg_admin_select(int t) {

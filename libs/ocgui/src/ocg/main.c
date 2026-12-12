@@ -3105,10 +3105,12 @@ static int on_wheel(ocg_window *hwnd, int px_x, int px_y, float units, int notch
             ocg_about_scroll_set(ocg_about_scroll() - dy);
             if (ocg_about_scroll() < 0) ocg_about_scroll_set(0);
             if (ocg_about_scroll() > ocg_about_max()) ocg_about_scroll_set(ocg_about_max());
-        } else if (ocg_ui_view() == OCG_VIEW_LATER || ocg_ui_view() == OCG_VIEW_FILES) {
-            /* The Later and Files lists share the overlay offset (OCG_OVL_LATER /
-             * OCG_OVL_FILES), so the wheel has to reach it here or they scroll only by
-             * the keyboard — which is to say, not at all. */
+        } else if (ocg_ui_view() == OCG_VIEW_LATER || ocg_ui_view() == OCG_VIEW_FILES ||
+                   (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() != OCG_ADM_AUDIT)) {
+            /* The Later, Files and Admin lists share the overlay offset
+             * (OCG_OVL_*), so the wheel has to reach it here or they scroll only by
+             * the keyboard — which is to say, not at all. Admin's audit log pages
+             * older entries in as well, below. */
             ocg_draw_ovl_scroll_set(ocg_draw_ovl_scroll() - dy);
             if (ocg_draw_ovl_scroll() < 0) ocg_draw_ovl_scroll_set(0);
             if (ocg_draw_ovl_scroll() > ocg_draw_ovl_max()) ocg_draw_ovl_scroll_set(ocg_draw_ovl_max());

@@ -2193,7 +2193,8 @@ static void test_ai_clients_app(void) {
 }
 
 /* webhooks_out_limits:
- * - Outgoing webhooks take up to 32 channels; up to 32 are listed. (All clients)
+ * - Outgoing webhooks take up to 32 channels. (All clients)
+ * - A workspace has at most 32 outgoing webhooks; another says "This workspace has 32 outgoing webhooks, the most it can have. Delete one to add another.", and deleting one makes room. (All clients)
  * - A delivery never answered is sent again later, after a restart too, and never twice at once. (Server)
  * - Unsent deliveries survive shutdown and go out after restart. (Server)
  * - Where outgoing webhooks are not available, creating one says so. (All clients)
@@ -2208,7 +2209,7 @@ static void test_webhooks_out_limits(void) {
     uint64_t id = 0;
     snprintf(url, sizeof url, "https://hooks.example.test:%d/hook", stub_web_port(web));
     stub_web_target(web, "/hook", 200, 1);
-    /* Thirty-two channels; thirty-three webhooks, thirty-two listed. */
+    /* Thirty-two channels; thirty-two webhooks, all listed, and not one more. */
     uint64_t chs[32];
     for (int k = 0; k < 32; k++) {
         char nm[24]; snprintf(nm, sizeof nm, "room%02d", k);
@@ -2219,9 +2220,31 @@ static void test_webhooks_out_limits(void) {
     CHECK(outhook_new(&r.alice, url, "message", chs, 32, &id, secret, sizeof secret, why, sizeof why) == 0);
     ocw_outgoing_webhook_entry e[OCW_OUTWH_LIST_MAX + 4];
     CHECK(outhooks_of(&r.alice, e, OCW_OUTWH_LIST_MAX) == 1 && e[0].n_channels == 32);
-    for (int k = 1; k < 33; k++) CHECK(outhook_new(&r.alice, url, "user_change", NULL, 0, &id, secret, sizeof secret, why, sizeof why) == 0);
-    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") == 33);
-    CHECK(outhooks_of(&r.alice, e, OCW_OUTWH_LIST_MAX + 4) == 32);
+    for (int k = 1; k < 32; k++) CHECK(outhook_new(&r.alice, url, "user_change", NULL, 0, &id, secret, sizeof secret, why, sizeof why) == 0);
+    int asked = stub_web_count(web, "/hook");
+    CHECK(outhook_new(&r.alice, url, "user_change", NULL, 0, &id, secret, sizeof secret, why, sizeof why) == OCW_ERR_WEBHOOK_LIMIT);
+    CHECK(stub_web_count(web, "/hook") == asked);                                  /* its address not even asked */
+    CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") == 32 && outhooks_of(&r.alice, e, OCW_OUTWH_LIST_MAX + 4) == 32);
+    /* The app says why; one deleted, there is room for another. */
+    {
+        ui_client *c = app_as(&r, "alice");
+        CHECK(c != NULL);
+        if (c) {
+            char did[64];
+            CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.webhooks") == 0 && ui_sync(c) == 0);
+            CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0 && field_type(c, url) == 0 && ui_key(c, "Tab", 0, 0) == 0 && ui_text(c, "#general") == 0);
+            CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+            CHECK_SCREEN(c, shows_soon(c, "This workspace has 32 outgoing webhooks, the most it can have. Delete one to add another.", 20));
+            CHECK(ui_check(c, "integrations", "outwh_limit", &UI_DEFAULT) == 0);
+            /* The newest, scrolled to. */
+            snprintf(did, sizeof did, "admin.webhook.%lld.delete", ui_db_int(r.f.d, "SELECT MAX(id) FROM outgoing_webhooks"));
+            for (int k = 0; k < 40 && !ui_tree_has(c, did, NULL, 0); k++) { ui_wheel(c, 560, 420, k < 20 ? -3 : 3); ui_sync(c); }
+            CHECK(ui_check(c, "integrations", "outwh_list_end", &UI_DEFAULT) == 0);
+            CHECK(ui_click_id(c, did) == 0 && ui_sync(c) == 0 && ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
+            for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") != 31; k++) ui_sync(c);
+            CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM outgoing_webhooks") == 31);
+        }
+    }
     /* Unanswered, then a restart: sent again after it, once. */
     {
         uint64_t one[1] = { 1 };

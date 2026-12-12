@@ -2776,8 +2776,9 @@ anyone else it is refused `FORBIDDEN`. All are new frames, so no version bump.
 
 Refusals are `ERROR` frames: `FORBIDDEN` (not an owner or admin, or a DM or
 group DM named), **`WEBHOOK_URL` 3085** (not `https`), **`WEBHOOK_EVENT` 3086**
-(an event a plain webhook may not select), and **`WEBHOOK_UNVERIFIED` 3087**
-(the endpoint did not answer the check).
+(an event a plain webhook may not select), **`WEBHOOK_UNVERIFIED` 3087** (the
+endpoint did not answer the check), and **`WEBHOOK_LIMIT` 3154** (the workspace
+has 32 already, as many as the list carries; its endpoint is not asked).
 
 ### 5.16a Synced client settings
 
@@ -4683,6 +4684,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3151` | `FEED_INVALID` | channel | no | A feed address that is not http(s) with a host, one already followed, or a feed not in the channel (§5.7d). |
 | `3152` | `DLP_BLOCKED` | the send's idempotency token, or the upload's id | no | The workspace's content check refused it ([DLP.md](./DLP.md)); the message is the check's reason, shown as "Not sent: <reason>". Nothing was stored; the client keeps the text. |
 | `3153` | `DLP_UNAVAILABLE` | as `DLP_BLOCKED` | no | Content checking could not be done, so it was not sent ([DLP.md](./DLP.md) §5); a resend with the same token is one message. |
+| `3154` | `WEBHOOK_LIMIT` | admin | no | A 33rd outgoing webhook: a workspace has at most 32 (§5.15a). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing

@@ -12,7 +12,9 @@ under ARCH-131.
 Owners and admins alone create, list, turn on and off, and delete webhooks, in
 **Admin > Webhooks** or over the wire ([PROTOCOL.md](./PROTOCOL.md) §5.15a). Each change is an
 entry in the admin family of the audit log: `webhook.outgoing.create`,
-`.enable`, `.disable` and `.delete`.
+`.enable`, `.disable` and `.delete`. A workspace has at most 32, as many as the
+list shows, so every one can be seen, turned off and deleted; another is refused
+with 3154 until one is deleted.
 
 A webhook is:
 
