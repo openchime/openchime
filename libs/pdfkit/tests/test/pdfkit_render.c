@@ -22,9 +22,27 @@ static const char *const PAGES[] = {
 static void test_pages(void) { for (size_t i = 0; i < sizeof PAGES / sizeof PAGES[0]; i++) CHECK(page_is(PAGES[i], NULL, NULL, 0)); }
 static void test_display_list_matches_direct(void) { for (size_t i = 0; i < sizeof PAGES / sizeof PAGES[0]; i++) CHECK(page_is(PAGES[i], NULL, NULL, 1)); }
 
+/* The four inks, and two over one another, are the colours a press gives, not the screen's own. */
+static void test_inks(void) {
+    static const struct { const char *ink; int r, g, b; } I[] = { { "1 0 0 0", 0, 174, 239 }, { "0 1 0 0", 236, 1, 140 }, { "0 0 1 0", 255, 241, 0 }, { "0 0 0 1", 35, 31, 32 }, { "0 1 1 0", 238, 28, 36 }, { "0 0 0 0", 255, 255, 255 } };
+    for (size_t i = 0; i < sizeof I / sizeof I[0]; i++) {
+        char d[600];
+        int n = snprintf(d, sizeof d, "%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]/Contents 4 0 R>>endobj "
+                                      "4 0 obj<</Length 40>>stream\n%s k 0 0 20 20 re f\nendstream endobj trailer<</Root 1 0 R>>", I[i].ink);
+        pk_context *c = pk_new_context(NULL);
+        pk_err e = PK_OK;
+        pk_pixmap *m = draw(c, (const uint8_t *)d, (size_t)n, NULL, 1, 0, &e, NULL);
+        const uint8_t *p = m ? m->samples + 4 * (10 * 20 + 10) : NULL;
+        CHECK(p && e == PK_OK && abs(p[0] - I[i].r) <= 3 && abs(p[1] - I[i].g) <= 3 && abs(p[2] - I[i].b) <= 3);
+        if (m) pk_drop_pixmap(c, m);
+        pk_drop_context(c);
+    }
+}
+
 int run_pdfkit_render_tests(void) {
     printf("pdfkit_render: paths, images, colour, shadings, patterns, transparency, annotations, layers, boxes\n");
     test_pages();
     test_display_list_matches_direct();
+    test_inks();
     return failures;
 }

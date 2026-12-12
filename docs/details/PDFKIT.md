@@ -66,7 +66,8 @@ opacity), with the TIFF and PNG predictors, in chains. One that breaks off gives
 Coverage is worked out exactly by area, 256 levels a pixel. Strokes are widened by the
 device, at the size it draws at, so a page through a display list is the page drawn directly.
 Colour is worked in RGB: ICC profiles are taken for the device space of as many parts, and
-CMYK is turned to RGB by a polynomial fitted to a common press profile, so spot and process
+CMYK is turned to RGB by a table of what a common press profile gives, measured from the
+pictures MuPDF and PDFium draw, so spot and process
 colours are near, not proofed; overprint is not simulated. Transparency is complete: groups,
 isolated and knockout, the sixteen blend modes, soft masks by alpha and by luminosity.
 

@@ -18,6 +18,13 @@ static void test_embedded(void) {
     CHECK(page_is("embedded", NULL, NULL, 1));
 }
 
+/* A page as people write them: headings, paragraphs, a list, a table and code, in black ink. */
+static void test_page_of_text(void) {
+    g_n_asked = 0;
+    CHECK(page_is("text", asking, NULL, 0) && g_n_asked == 0);
+    CHECK(page_is("text", NULL, NULL, 1));
+}
+
 static void test_standard_14(void) {
     g_n_asked = 0;
     CHECK(page_is("standard14", asking, NULL, 0));
@@ -53,6 +60,7 @@ static void test_no_data(void) {
 int run_pdfkit_fonts_tests(void) {
     printf("pdfkit_fonts: TrueType, Type 1, CFF, CID-keyed, Type 3, the standard 14, CJK, render modes\n");
     test_embedded();
+    test_page_of_text();
     test_standard_14();
     test_cjk();
     test_no_data();
