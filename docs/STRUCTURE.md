@@ -82,6 +82,7 @@ A submodule holds nothing else.
 | `ttskit` | `tts` | read-aloud's pronunciation and voice |
 | `sttkit` | `stt` | voice input's recognizer |
 | `sumkit` | `sk` | the summary engine |
+| `pdfkit` | `pk` | the PDF renderer |
 | `sdltext` | `st` | text layout for the graphical client |
 | `tuikit` | `tk` | the terminal widget toolkit |
 | **Programs** | | |

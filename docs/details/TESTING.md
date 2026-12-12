@@ -653,6 +653,15 @@ byte and one eight bytes long, a sealed media key -- which `build/fuzz-seeds`
 checks with the real functions before writing, so every seed gets past the
 authentication it is there to reach.
 
+**pdfkit's harnesses** (`libs/pdfkit/tests/fuzzing/`) are `pdfkit_parse` (opening a file and
+every object in it), `pdfkit_filters` (each decoder, JBIG2 and JPEG 2000 among them),
+`pdfkit_fonts` (TrueType, CFF, Type 1 and CMaps) and `pdfkit_render` (a first page drawn).
+They run under small byte and pixel caps and a clock that moves by work done, so an input
+takes as long on any machine, and each checks that everything taken was given back. Their
+seeds are the suites' own pages. The nightly suite also draws those pages with MuPDF and
+PDFium and says where pdfkit stands alone ([PDFKIT.md](./PDFKIT.md) §8); that report gates
+nothing.
+
 **A crash.** Reproduce it with `build/fuzz/<harness> <file>`, and minimize it
 with `build/fuzz/<harness> -minimize_crash=1 -runs=10000 <file>`. The fix
 lands with the minimized input under `tests/fuzzing/crashes/<harness>/` in the

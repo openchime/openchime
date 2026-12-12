@@ -118,4 +118,4 @@ EXT_FLAGS_miniaudio := -DMINIAUDIO_IMPLEMENTATION -DMA_NO_DECODING -DMA_NO_ENCOD
 EXT_FLAGS_stbiw     := -DSTB_IMAGE_WRITE_IMPLEMENTATION -DSTBI_WRITE_NO_STDIO
 EXTERNALS := sqlite argon2 utf8proc picohttp qrcodegen fvad jsmn termbox2 miniaudio stbiw
 # The include directories of the header-only and compiled-in ones.
-EXT_INC := $(addprefix -Iexternal/,jsmn utf8proc picohttpparser qrcodegen termbox2 stb miniaudio argon2 sqlite libfvad/include)
+EXT_INC := $(addprefix -Iexternal/,jsmn utf8proc picohttpparser qrcodegen termbox2 stb miniaudio argon2 sqlite libfvad/include miniz)

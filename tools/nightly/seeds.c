@@ -22,8 +22,11 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <dirent.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#include "pk/pdfkit.tools.h"
 
 #define V OCW_PROTOCOL_VERSION
 
@@ -395,6 +398,64 @@ static void seed_images(void) {
     }
 }
 
+/* pdfkit's harnesses: its fixture pages as they are; the streams of filters.pdf and the
+ * fonts of embedded.pdf out of them, each after the byte that says which it is. */
+static uint8_t *file_of(const char *path, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    uint8_t *b = NULL;
+    *n = 0;
+    if (f && fseek(f, 0, SEEK_END) == 0) {
+        long l = ftell(f);
+        rewind(f);
+        if (l > 0 && (b = malloc((size_t)l))) *n = fread(b, 1, (size_t)l, f);
+    }
+    if (f) fclose(f);
+    if (!b) { fprintf(stderr, "seeds: cannot read %s\n", path); g_failed++; }
+    return b;
+}
+static void pdf_seeds(void) {
+    static const char *const SUB[] = { "pdfkit_parse", "pdfkit_render", "pdfkit_filters", "pdfkit_fonts" };
+    static const char *const FROM = "libs/pdfkit/tests/test/data";
+    /* filters.pdf's streams in the order of its list, as pdfkit_filters.c numbers them; 255 for one it has no number for. */
+    static const uint8_t AS[] = { 0, 1, 2, 3, 4, 5, 255, 6, 7, 8, 9, 10, 9, 12, 12, 13, 13, 14, 14 };
+    static const struct { int num; uint8_t as; const char *name; } FONT[] = { { 5, 0, "truetype" }, { 6, 2, "type1" }, { 7, 1, "cff" }, { 9, 4, "cmap" }, { 10, 1, "cff_cid" } };
+    char path[700];
+    for (int i = 0; i < 4; i++) { snprintf(path, sizeof path, "%s/%s", g_dir, SUB[i]); if (mkdir(path, 0755) && errno != EEXIST) { g_failed++; return; } }
+    DIR *dir = opendir(FROM);
+    if (!dir) { fprintf(stderr, "seeds: no %s: run it from the tree's root\n", FROM); g_failed++; return; }
+    for (struct dirent *e; (e = readdir(dir)); ) {
+        size_t l = strlen(e->d_name), n;
+        if (l < 4 || strcmp(e->d_name + l - 4, ".pdf") != 0) continue;
+        snprintf(path, sizeof path, "%s/%s", FROM, e->d_name);
+        uint8_t *b = file_of(path, &n);
+        for (int i = 0; b && i < 2; i++) put(SUB[i], e->d_name, b, n, NULL, 0);
+        if (b) g_written += 2;
+        free(b);
+    }
+    closedir(dir);
+    for (int k = 0; k < 2; k++) {
+        size_t n;
+        snprintf(path, sizeof path, "%s/%s", FROM, k ? "embedded.pdf" : "filters.pdf");
+        uint8_t *b = file_of(path, &n);
+        pk_context *c = pk_new_context(NULL);
+        pk_err err = PK_OK;
+        pk_document *d = b ? pk_open_document(c, b, n, NULL, &err) : NULL;
+        if (!d) g_failed++;
+        else for (int i = 0; i < (int)(k ? sizeof FONT / sizeof FONT[0] : sizeof AS); i++) {
+            uint8_t as = k ? FONT[i].as : AS[i];
+            char name[32];
+            size_t sn;
+            const uint8_t *s = pk_stream_bytes(d, k ? FONT[i].num : 6 + 2 * i, &sn);
+            snprintf(name, sizeof name, "stream%02d", i);
+            if (!s) { fprintf(stderr, "seeds: %s is no stream\n", k ? FONT[i].name : name); g_failed++; continue; }
+            if (as != 255) { put(SUB[2 + k], k ? FONT[i].name : name, &as, 1, s, sn); g_written++; }
+        }
+        pk_drop_document(d);
+        pk_drop_context(c);
+        free(b);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) { fprintf(stderr, "usage: seeds <dir>\n"); return 2; }
     snprintf(g_dir, sizeof g_dir, "%s", argv[1]);
@@ -403,6 +464,7 @@ int main(int argc, char **argv) {
     snprintf(sub, sizeof sub, "%s/frame", g_dir);    if (mkdir(sub, 0755) && errno != EEXIST) return 1;
     snprintf(sub, sizeof sub, "%s/framebuf", g_dir); if (mkdir(sub, 0755) && errno != EEXIST) return 1;
 
+    pdf_seeds();
     { static ocw_hello m; FRAME("hello", ocw_encode_hello(&w, &m)); }
     { static ocw_welcome m; FRAME("welcome", ocw_encode_welcome(&w, &m)); }
     { static ocw_reject m; FRAME("reject", ocw_encode_reject(&w, &m)); }

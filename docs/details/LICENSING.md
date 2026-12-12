@@ -6,6 +6,7 @@ One licence, for everything this repository's contributors wrote:
 |---|---|---|
 | the whole repository — `libs/` (every submodule but the data below), `tools/`, `docs/`, `tests/`, `data/` | GNU Affero General Public License v3.0 or later | `AGPL-3.0-or-later` |
 | `libs/ttskit/data/` | pronunciation data derived from CMUdict, under its notice (`libs/ttskit/data/cmudict_license`) | BSD-2-Clause-style |
+| `libs/pdfkit/data/` | Noto Sans CJK JP (`noto_sans_cjk_jp_license`), and Adobe's CMaps packed (`cmaps_license`) | OFL-1.1; BSD-3-Clause |
 | `external/` | other people's work under their own terms — see below | — |
 
 `LICENSE` is the AGPL text and covers the repository. There are no

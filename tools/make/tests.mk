@@ -21,7 +21,7 @@ nightly_AR   := $(AR)
 nightly_PLAT := linux native
 nightly_DEPS := $(test_DEPS)
 $(foreach l,ocgui ocplat ocav sdltext,$(eval nightly_LIBS_$(l) = $$(LINUX_PKG_CFLAGS)))
-$(foreach l,nnkit ttskit sttkit sumkit,$(eval nightly_LIBS_$(l) := -O2))
+$(foreach l,nnkit ttskit sttkit sumkit pdfkit,$(eval nightly_LIBS_$(l) := -O2))
 $(eval $(call oc_flavour,nightly))
 
 comma := ,
@@ -64,18 +64,23 @@ oc_fuzz_dir = $(patsubst %/,%,$(dir $(filter %/$(1).c,$(FUZZ_SRC))))
 # The session harness drives the loop's own threads, so it wraps their start.
 FUZZ_LDFLAGS_session := -Wl,--wrap=pthread_create
 $(foreach s,$(FUZZ_SRC),$(eval build/fuzz/$(basename $(notdir $(s))): $(s)))
-$(FUZZ_BINS): build/fuzz/%: $(call oc_archives,fuzz,$(DAEMON_LINK)) $(HOST_LIBS) $(fuzz_STAMP)
+$(FUZZ_BINS): build/fuzz/%: $(call oc_archives,fuzz,$(DAEMON_LINK) pdfkit) $(HOST_LIBS) $(fuzz_STAMP)
 	@mkdir -p $(@D)
 	$(FUZZ_CC) $(CSTD) $(WARN) $(TEST_SEAMS) -O1 -g -fsanitize=fuzzer $(FUZZ_SAN) $(COMMON_INC) $(HOST_INC) $(filter %.c,$^) \
-	    -Wl,--start-group $(call oc_archives,fuzz,$(DAEMON_LINK)) -Wl,--end-group $(HOST_LIBS) $(FUZZ_LDFLAGS_$*) \
+	    -Wl,--start-group $(call oc_archives,fuzz,$(DAEMON_LINK) pdfkit) -Wl,--end-group $(HOST_LIBS) $(FUZZ_LDFLAGS_$*) \
 	    $(LINUX_SYS) -o $@
 # The seed corpora (tools/nightly/seeds.c): what a harness with no grown
 # corpus starts from.
-build/fuzz-seeds: tools/nightly/seeds.c $(call oc_archives,host,ocwire occrypt ocsys) $(HOST_LIBS)
-	$(CC) $(CSTD) $(WARN) -O1 $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,ocwire occrypt ocsys) \
+build/fuzz-seeds: tools/nightly/seeds.c $(call oc_archives,host,ocwire occrypt ocsys pdfkit) $(HOST_LIBS)
+	$(CC) $(CSTD) $(WARN) -O1 $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,ocwire occrypt ocsys pdfkit) \
 	    -Wl,--end-group $(HOST_LIBS) $(LINUX_SYS) -o $@
 
-build: build/tests build/tests-nightly $(FUZZ_BINS) build/fuzz-seeds
+build: build/tests build/tests-nightly $(FUZZ_BINS) build/fuzz-seeds build/pdf-compare
+
+# pdfkit beside MuPDF and PDFium (tools/nightly/pdf_compare.c), which are fetched and
+# built only by the nightly suite and are part of nothing that ships.
+build/pdf-compare: tools/nightly/pdf_compare.c $(call oc_archives,host,pdfkit) $(HOST_LIBS)
+	$(CC) $(CSTD) $(WARN) -O2 $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,pdfkit) -Wl,--end-group $(HOST_LIBS) $(LINUX_SYS) -ldl -o $@
 
 # --- The suites ---------------------------------------------------------------------------
 # Where the nightly suites keep what they find and grow (tools/nightly/).
@@ -88,6 +93,9 @@ test: build/tests
 # The nightly suite: the conversation proof, the harness builds driven
 # against the goldens in $(NIGHTLY_STORE)/goldens/ (tests/nightly/driver.h).
 nightly: build
+	tools/nightly/pdf_refs.sh
+	build/pdf-compare --draw $(NIGHTLY_STORE)/pdf-refs build/deps/pdf-refs/mutool build/deps/pdf-refs/libpdfium.so
+	build/pdf-compare --refs $(NIGHTLY_STORE)/pdf-refs $(NIGHTLY_STORE)/pdf-compare.txt && cat $(NIGHTLY_STORE)/pdf-compare.txt
 	build/tests-nightly
 
 # `make fuzzing MINUTES=<n> [HARNESS=<name>]` (docs/MAKE.md): every harness, or

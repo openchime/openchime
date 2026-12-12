@@ -11,6 +11,9 @@
 # the Linux client osnotify.linux.c.
 
 LIBS      := $(notdir $(wildcard libs/*))
+# What pdfkit draws with that a PDF may leave out, compiled in a file each: the faces
+# that stand in for the standard 14, and Adobe's CMaps.
+PDF_RES   := $(sort $(wildcard external/fonts/Liberation*.ttf)) external/fonts/NotoSansSymbols2-Regular.ttf libs/pdfkit/data/cmaps.bin
 PLATFORMS := linux win32 web native none
 LIB_INC   := $(foreach l,$(LIBS),-Ilibs/$(l)/src)
 
@@ -22,6 +25,7 @@ LIB_FLAGS_nnkit  := $(KIT_FLAGS)
 LIB_FLAGS_ttskit := $(KIT_FLAGS)
 LIB_FLAGS_sttkit := $(KIT_FLAGS)
 LIB_FLAGS_sumkit := $(KIT_FLAGS)
+LIB_FLAGS_pdfkit := $(KIT_FLAGS)
 # the clients' calls whose result is not needed (write to a wake pipe), and,
 # in the graphical client, snprintf into a fixed field that may cut a label
 # and an if-chain laid out as a table.
@@ -52,6 +56,7 @@ GEN_SRC_ocnet      := $(GEN)/ca_roots.c
 GEN_SRC_ocapp      := $(GEN)/eff_words.c
 GEN_SRC_ocgui      := $(GEN)/help_table.c
 GEN_SRC_octext     := $(GEN)/spell_words.c
+GEN_SRC_pdfkit     := $(patsubst %,$(GEN)/pdf_%.c,$(basename $(notdir $(PDF_RES))))
 # The test builds (F_GEN_SRC_openchimed) embed a stand-in for the web client's
 # loader, so a test build never waits on Emscripten: the suites serve the page
 # and a loader, and make their own wasm where they serve one.
@@ -69,6 +74,13 @@ $(GEN)/spell_words.txt: $(SCOWL_LISTS) tools/build/spell_words.sh
 $(GEN)/spell_words.c: $(GEN)/spell_words.txt tools/build/embed_res.sh
 	@mkdir -p $(@D)
 	tools/build/embed_res.sh $@ oct_spell_words=$(GEN)/spell_words.txt
+
+define oc_pdf_res
+$(GEN)/pdf_$(basename $(notdir $(1))).c: $(1) tools/build/embed_res.sh
+	@mkdir -p $$(@D)
+	tools/build/embed_res.sh $$@ pk_res_$(subst -,_,$(basename $(notdir $(1))))=$(1)
+endef
+$(foreach r,$(PDF_RES),$(eval $(call oc_pdf_res,$(r))))
 
 # --- Which sources a flavour compiles -------------------------------------------
 oc_tag  = $(patsubst .%,%,$(suffix $(basename $(notdir $(1)))))
@@ -156,7 +168,7 @@ test_AR   := $(AR)
 test_PLAT := none linux native
 test_DEPS := $(HOST_DEPS) $(LINUX_DEPS)
 $(foreach l,ocgui ocplat ocav sdltext,$(eval test_LIBS_$(l) = $$(LINUX_PKG_CFLAGS)))
-$(foreach l,nnkit ttskit sttkit sumkit,$(eval test_LIBS_$(l) := -O2))
+$(foreach l,nnkit ttskit sttkit sumkit pdfkit,$(eval test_LIBS_$(l) := -O2))
 
 # tsan: the test suites under ThreadSanitizer.
 tsan_DIR  := build/tsan

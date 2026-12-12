@@ -95,6 +95,7 @@ the map behind it.
 | Document | Holds | Fills in |
 |---|---|---|
 | [TTSKIT.md](./details/TTSKIT.md) | Pronunciation and the voice model behind read-aloud. | ARCH-111 |
+| [PDFKIT.md](./details/PDFKIT.md) | The PDF renderer: what it reads and draws, its bounds, its tests and the nightly comparison. | ARCH-143 |
 | [STTKIT.md](./details/STTKIT.md) | The recognizer behind voice input. | ARCH-112 |
 | [SUMKIT.md](./details/SUMKIT.md) | The inference engine behind summaries. | ARCH-116 |
 | [TUIKIT.md](./details/TUIKIT.md) | The terminal client's widget toolbox. | ARCH-83 |
