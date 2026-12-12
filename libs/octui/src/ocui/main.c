@@ -58,6 +58,7 @@
 #include "ocui/config.h"     /* machine-local prefs (mouse, panels, time) */
 #include "ocui/browser.h"    /* the pages a terminal cannot show */
 #include "ocui/listen.h"     /* reading new messages aloud */
+#include "ocui/sidebar.h"    /* the sidebar's rows */
 #include "ocui/dictate.h"    /* voice input */
 #include "ocui/call.h"       /* taking part in calls */
 #include "ocs/env.h"        /* the development inputs */
@@ -2351,11 +2352,8 @@ static void menu_build_summary_span(void) {
 
 /* ---- sidebar (shared with the GUI via the core) ----------------------------
  * Grouping, filtering, sorting and collapse come from oca_model_sidebar so this
- * frontend and the Win32 one cannot disagree about what belongs where (ARCH-74).
- * Two sections, matching Slack and the GUI: Channels (public and private, the
- * private ones marked) then Direct messages. */
-#define SBG_N OCA_SB_SECTIONS
-static const char *SBG_LABEL[SBG_N] = { "Channels", "Direct messages" };
+ * frontend and the Win32 one cannot disagree about what belongs where (ARCH-74);
+ * sidebar.h makes this client's rows of them. */
 static oca_sidebar_opts g_sb;             /* per-section sort/filter/collapse */
 static int g_sb_hdr = -1;                /* if >=0, a section header is the selection */
 static int g_sb_loaded;                  /* synced prefs folded in once */
@@ -2420,33 +2418,6 @@ static void menu_build_colors(uint8_t now) {
     g_menu[g_nmenu++] = (menuitem){ g_color_labels[0], ACT_COLOR0 };
 }
 
-static int chan_group(const oca_channel *c) {
-    return c->kind == OCW_CHANNEL_KIND_DM ? OCA_SB_DMS : OCA_SB_CHANNELS;
-}
-
-/* One visible sidebar row: a section header, or a channel (idx into m->channels). */
-typedef struct { uint8_t header; uint8_t group; size_t idx; } sb_row;
-
-/* Ask the core for the ordered rows, then map each back to its model index so
- * the rest of this file keeps working in terms of `idx`. */
-static int sidebar_build(const oca_model *m, sb_row *out, int cap) {
-    oca_sidebar_row core[256];
-    size_t n = oca_model_sidebar(m, &g_sb, core, 256);
-    int k = 0;
-    for (size_t i = 0; i < n && k < cap; i++) {
-        if (core[i].is_header) {
-            out[k++] = (sb_row){ 1, core[i].section, 0 };
-            continue;
-        }
-        for (size_t j = 0; j < m->n_channels; j++)
-            if (m->channels[j].channel_id == core[i].channel_id) {
-                out[k++] = (sb_row){ 0, core[i].section, j };
-                break;
-            }
-    }
-    return k;
-}
-
 /* Marker + name for a channel row, e.g. "# general", "@alice", "\U0001F512 secret". */
 static void sidebar_label(const oca_model *m, const oca_channel *c, char *buf, size_t cap) {
     if (c->kind == OCW_CHANNEL_KIND_DM) {
@@ -2474,7 +2445,7 @@ static void sidebar_label(const oca_model *m, const oca_channel *c, char *buf, s
 }
 
 /* Locate the current selection's display-row index (header or channel==focus). */
-static int sidebar_cursor(const sb_row *rows, int n, size_t focus) {
+static int sidebar_cursor(const ocui_sb_row *rows, int n, size_t focus) {
     for (int i = 0; i < n; i++) {
         if (g_sb_hdr >= 0) { if (rows[i].header && rows[i].group == g_sb_hdr) return i; }
         else if (!rows[i].header && rows[i].idx == focus) return i;
@@ -2483,7 +2454,7 @@ static int sidebar_cursor(const sb_row *rows, int n, size_t focus) {
 }
 
 /* Move the selection to display row i, updating focus / g_sb_hdr accordingly. */
-static void sidebar_select(const sb_row *rows, int i, size_t *focus) {
+static void sidebar_select(const ocui_sb_row *rows, int i, size_t *focus) {
     if (rows[i].header) g_sb_hdr = rows[i].group;
     else { g_sb_hdr = -1; *focus = rows[i].idx; }
 }
@@ -2547,8 +2518,8 @@ static void e2e_watch(oca_model *m, size_t *focus) {
 static void e2e_forget(oca_model *m, uint64_t cid, size_t *focus) {
     oca_model_pdm_forget(m, cid);
     if (*focus >= m->n_channels || m->channels[*focus].channel_id != cid) return;
-    sb_row rows[256];
-    int nrows = sidebar_build(m, rows, 256);
+    ocui_sb_row rows[256];
+    int nrows = ocui_sidebar_build(m, &g_sb, rows, 256);
     for (int i = 0; i < nrows; i++)
         if (!rows[i].header) { *focus = rows[i].idx; g_sb_hdr = -1; return; }
 }
@@ -2740,8 +2711,8 @@ static void render(oca_client *cl, size_t focus, const char *composer,
      * channels indented under their header. */
     tk_panel(0, panels_top, ch_w, panels_h, "Channels", ch_act);
     {
-        sb_row rows[256];
-        int nrows = sidebar_build(m, rows, 256);
+        ocui_sb_row rows[256];
+        int nrows = ocui_sidebar_build(m, &g_sb, rows, 256);
         for (int r = 0, iy = panels_top + 1;
              r < nrows && iy < panels_top + panels_h - 1; r++, iy++) {
             int hdr_sel = rows[r].header && g_sb_hdr == rows[r].group;
@@ -2751,22 +2722,10 @@ static void render(oca_client *cl, size_t focus, const char *composer,
             tk_fill(iy, 1, ch_w - 1, bg);
             char label[160];
             if (rows[r].header) {
-                /* count of this group's unread, so a collapsed group still speaks up */
-                int gu = 0;
-                for (size_t i = 0; i < m->n_channels; i++)
-                    if (chan_group(&m->channels[i]) == rows[r].group) gu += m->channels[i].unread;
-                const char *tri = oca_sb_collapsed_of(&g_sb, rows[r].group) ? "\xe2\x96\xb8" : "\xe2\x96\xbe"; /* ▸ / ▾ */
-                static const char *SORTC[3] = { "az", "recent", "unread" };
-                static const char *FILTC[3] = { "", " \xc2\xb7 unread", " \xc2\xb7 active" };
-                int gsel = (g_sb_hdr == rows[r].group);
-                /* The header shows its sort/filter only while selected, so the
-                 * modes are discoverable without cluttering every frame. */
-                if (gsel)
-                    snprintf(label, sizeof label, "%s %s  [%s%s]", tri, SBG_LABEL[rows[r].group],
-                             SORTC[oca_sb_sort_of(&g_sb, rows[r].group)],
-                             FILTC[oca_sb_filter_of(&g_sb, rows[r].group)]);
-                else if (gu) snprintf(label, sizeof label, "%s %s (%d)", tri, SBG_LABEL[rows[r].group], gu);
-                else    snprintf(label, sizeof label, "%s %s", tri, SBG_LABEL[rows[r].group]);
+                /* Its unread count, so a folded one still speaks up; its sort and
+                 * filter only while selected, so the modes are discoverable
+                 * without cluttering every frame. */
+                ocui_sidebar_header(&rows[r], &g_sb, hdr_sel, label, sizeof label);
                 tk_attr hfg = sel ? (th->sel_fg | TK_BOLD) : (th->accent | TK_BOLD);
                 tk_text(1, iy, ch_w - 1, label, hfg, bg);
             } else {
@@ -5075,8 +5034,8 @@ int main(int argc, char **argv) {
                     act_title = "Summarize";
                     action_open = 1; tk_list_reset_filter(&action_menu);
                 } else if (prow >= 0 && ev.x < chw) {                      /* Channels */
-                    sb_row rows[256];
-                    int nrows = sidebar_build(mm, rows, 256);
+                    ocui_sb_row rows[256];
+                    int nrows = ocui_sidebar_build(mm, &g_sb, rows, 256);
                     if (prow < nrows) {
                         if (rows[prow].header) {   /* click a header → fold/unfold */
                             oca_sb_set_collapsed(&g_sb, rows[prow].group,
@@ -6215,14 +6174,13 @@ int main(int argc, char **argv) {
                     mem_sel = mm->n_users ? (int)mm->n_users - 1 : 0;
             }
             else if (panel == 1) {                                          /* channels */
-                sb_row rows[256];
-                int nrows = sidebar_build(mm, rows, 256);
+                ocui_sb_row rows[256];
+                int nrows = ocui_sidebar_build(mm, &g_sb, rows, 256);
                 int cur = sidebar_cursor(rows, nrows, focus);
                 if (up && cur > 0) sidebar_select(rows, cur - 1, &focus);
                 else if (down && cur + 1 < nrows) sidebar_select(rows, cur + 1, &focus);
                 else if (ev.key == TK_KEY_ARROW_LEFT) {                      /* collapse / go to header */
-                    int g = g_sb_hdr >= 0 ? g_sb_hdr
-                          : (focus < mm->n_channels ? chan_group(&mm->channels[focus]) : -1);
+                    int g = g_sb_hdr >= 0 ? g_sb_hdr : cur < nrows ? rows[cur].group : -1;
                     if (g >= 0) { oca_sb_set_collapsed(&g_sb, g, 1); g_sb_hdr = g; sidebar_opts_save(cl); }
                 }
                 else if (ev.key == TK_KEY_ARROW_RIGHT) {                     /* expand a folded group */
@@ -6232,8 +6190,7 @@ int main(int argc, char **argv) {
                     /* Sort / filter the section under the cursor — the TUI's
                      * equivalent of the GUI's per-section kebab menu. Cycles, so
                      * one key covers all three modes without a submenu. */
-                    int g = g_sb_hdr >= 0 ? g_sb_hdr
-                          : (focus < mm->n_channels ? chan_group(&mm->channels[focus]) : -1);
+                    int g = g_sb_hdr >= 0 ? g_sb_hdr : cur < nrows ? rows[cur].group : -1;
                     if (g >= 0) {
                         if (ev.ch == 's') oca_sb_set_sort(&g_sb, g, (uint8_t)((oca_sb_sort_of(&g_sb, g) + 1) % 3));
                         else              oca_sb_set_filter(&g_sb, g, (uint8_t)((oca_sb_filter_of(&g_sb, g) + 1) % 3));
