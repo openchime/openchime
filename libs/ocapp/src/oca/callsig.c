@@ -667,6 +667,18 @@ int oca_callsig_frame(oca_callsig *cs, uint16_t type, ocw_rbuf *p, const char *h
         if (e) { e->call_id = d.call_id; e->op = d.what; e->message_id = d.id; oca_queue_push(to_ui, e); }
         return 1;
     }
+    case OCW_MSG_CALL_CAPTION: {
+        ocw_call_caption cc;
+        if (ocw_decode_call_caption(p, &cc) != OCW_OK) return -1;
+        oca_ev *e = oca_ev_new(OCA_EV_CALL_CAPTION);
+        if (e) {
+            e->call_id = cc.call_id;
+            e->user_id = cc.speaker;
+            e->body = strndup((const char *)cc.text.ptr, cc.text.len);
+            oca_queue_push(to_ui, e);
+        }
+        return 1;
+    }
     case OCW_MSG_CALL_TRANSCRIPTION: {
         uint64_t who[OCW_MAX_CALL_PARTICIPANTS];
         ocw_call_transcription t;

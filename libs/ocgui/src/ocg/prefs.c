@@ -226,6 +226,7 @@ static uint64_t        g_calls_seen_ms;     /* missed calls before this are seen
 
 static int g_selfview;
 
+static int             g_call_captions;     /* a transcribed call's captions shown (prefs T:) */
 static int             g_call_ns = 1;       /* noise suppression and gain (prefs z:) */
 
 static uint32_t        g_call_mic_h;   /* the chosen devices, by id hash (prefs o:/p:) */
@@ -704,6 +705,9 @@ void ocg_prefs_save(void) {
         /* ...and when the missed calls were last seen (CALLS.md §2). */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";b:%llu;S:%d", (unsigned long long)g_calls_seen_ms, g_selfview);
+        /* ...and whether a transcribed call's captions show. */
+        at = strlen(enc);
+        snprintf(enc + at, sizeof enc - at, ";T:%d", g_call_captions);
         /* ...and what Enter does in the composer. */
         at = strlen(enc);
         snprintf(enc + at, sizeof enc - at, ";N:%d", ocg_composer_pref_enter_newline());
@@ -870,6 +874,7 @@ void ocg_prefs_load(const oca_model *m) {
             else if (k == 'g') g_pref_close = (val == OCG_CLOSE_HIDES) ? OCG_CLOSE_HIDES : OCG_CLOSE_QUITS;
             else if (k == 'i') g_pref_min_tray = val ? 1 : 0;
             else if (k == 'z') g_call_ns = val ? 1 : 0;
+            else if (k == 'T') g_call_captions = val ? 1 : 0;
             else if (k == 'e') g_pref_toastpos = (val < 0 || val > 2) ? OCG_TOASTPOS_BOTTOM_CENTRE : val;
             else if (k == 'o') g_call_mic_h = (uint32_t)strtoul(p + 2, NULL, 10);
             else if (k == 'p') g_call_spk_h = (uint32_t)strtoul(p + 2, NULL, 10);
@@ -2243,6 +2248,8 @@ int  ocg_prefs_win_max(void) { return g_win_max; }
 void ocg_prefs_win_max_set(int v) { g_win_max = v; }
 int  ocg_prefs_selfview(void) { return g_selfview; }
 void ocg_prefs_selfview_set(int v) { g_selfview = v; }
+int  ocg_prefs_call_captions(void) { return g_call_captions; }
+void ocg_prefs_call_captions_set(int v) { g_call_captions = v; }
 int  ocg_prefs_call_ns(void) { return g_call_ns; }
 void ocg_prefs_call_ns_set(int v) { g_call_ns = v; }
 int  ocg_prefs_call_layout(void) { return g_call_layout; }

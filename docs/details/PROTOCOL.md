@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 97** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 98** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 98 added `CALL_CAPTION`, a transcribed call's lines told to everyone in it as
+> they are heard (REQ-306, §5.17). Version
 > 97 added `GET_SIDEBAR_SUGGESTIONS` and `SIDEBAR_SUGGESTIONS`, the sections a
 > person's sidebar could have (REQ-234, §5.7e). Version
 > 96 added links as tabs: `as_tab` at the end of `SET_BOOKMARK` and of each
@@ -4241,6 +4243,13 @@ n × { user_id: u64 } }` (protocol 84) — whether the call is transcribed, who 
 it, and whose speech is taken; to every participant on each change, to a joiner
 while it is on, and once with `on = 0` when it stops.
 
+**`CALL_CAPTION` (S → C), `0x01CA`** (since version 98) `{ call_id: u64, speaker:
+u64, at_ms: u32, text: lstr }`: one line of the call's transcript, to every
+connection in the call, the speaker's among them, as the recognizer answers.
+`at_ms` is when it was said, from the call's start. Sent only while
+`CALL_TRANSCRIPTION` says the transcript is on, and so only ever of someone who
+consents.
+
 **`CALL_VIDEO_SUB` (C → S), `0x00AD`** `{ call_id: u64, all: u8, n: u16,
 n × { user_id: u64 } }` — whose cameras the relay sends this participant: every
 one (`all = 1`, and nobody named), or the `n` named (at most 32; more is
@@ -5142,6 +5151,7 @@ message type takes a value this table does not hold.
 | `0x01C7` | `SNIPPET_EDITED` | S → C | a snippet as it is now, to its conversation (§5.14e) |
 | `0x01C8` | `GET_SIDEBAR_SUGGESTIONS` | C → S | the sections my sidebar could have, asked for (§5.7e) |
 | `0x01C9` | `SIDEBAR_SUGGESTIONS` | S → C | them, at most three (§5.7e) |
+| `0x01CA` | `CALL_CAPTION` | S → C | a line of a call's transcript as it is heard, to the call (§5.17) |
 
 ### Reminders for people and channels (REQ-283)
 

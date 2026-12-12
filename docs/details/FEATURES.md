@@ -3174,6 +3174,8 @@ Each behaviour is marked with where it applies:
 - The others are asked "Allow your speech to be transcribed?", with Allow and Don't; only the speech of those who allow it is sent. *(Desktop)* — `calls/transcript_app`
 - The call says whose speech is transcribed: "Transcribing: <names>". *(Desktop)* — `calls/transcript_app`
 - Each participant can stop their own speech being transcribed, "Stop transcribing me", or allow it later. *(Desktop)* — `calls/transcript_app`
+- While a call is transcribed, "Captions" in its settings shows the last three lines said, each with who said it, for six seconds; off to start, and remembered. *(Desktop)* — `calls/captions_app`
+- Captions go to everyone in the call as each line is heard, and only while it is transcribed. *(Server)* — `calls/captions_app`
 - When it stops, the transcript is posted in the call's chat by whoever started it, each line with when it was said and who said it. *(All clients)* — `calls/transcript_app`
 - Where summaries are on, the posted transcript carries notes on it first. *(All clients)* — not asserted: tests/test/summary.c.
 - Record toggles recording; the mark's Stop stops it. *(Desktop)* — `calls/recording_app`

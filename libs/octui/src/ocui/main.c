@@ -1668,7 +1668,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_REMIND_AT, ACT_REMIND_CLEAR,
        /* blocks and DM privacy: block or unblock a person, who may start a DM
         * with me, my blocked people (each an Unblock), and an admin's list */
-       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_CALL_START, ACT_CALL_JOIN, ACT_CALL_LEAVE, ACT_CALL_MUTE, ACT_CALL_GO,
+       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_CALL_START, ACT_CALL_JOIN, ACT_CALL_LEAVE, ACT_CALL_MUTE, ACT_CALL_CAPTIONS, ACT_CALL_GO,
        ACT_CALL_WHO0, ACT_CALL_WHO_LAST = ACT_CALL_WHO0 + 30, ACT_LISTEN, ACT_FREETALK, ACT_BOOKMARKS,
        ACT_UNBLOCK0, ACT_UNBLOCK_LAST = ACT_UNBLOCK0 + 27,
        /* a member's profile, the workspace's own fields with it */
@@ -2184,6 +2184,7 @@ static const tk_pal_item g_launcher_items[] = {
     { "Channel", "Start a call",        NULL, NULL, ACT_CALL_START },
     { "Channel", "Join the call",       NULL, NULL, ACT_CALL_JOIN },
     { "You",     "Mute or unmute in the call", NULL, "Ctrl+U", ACT_CALL_MUTE },
+    { "You",     "Captions in the call (on/off)", NULL, NULL, ACT_CALL_CAPTIONS },
     { "You",     "Leave the call",      NULL, "Ctrl+E", ACT_CALL_LEAVE },
     { "You",     "Set away",            NULL, NULL, ACT_AWAY },
     { "You",     "Set online",          NULL, NULL, ACT_ONLINE },
@@ -2235,6 +2236,7 @@ static int launcher_build(const oca_model *m, uint64_t cid) {
         if (g_launcher_items[i].id == ACT_UPLOAD && e2e) continue;
         if (g_launcher_items[i].id == ACT_VOICES && !oca_model_tts_available(m)) continue;
         if ((g_launcher_items[i].id == ACT_CALL_MUTE || g_launcher_items[i].id == ACT_CALL_LEAVE) && !ocui_call_in(&g_call)) continue;
+        if (g_launcher_items[i].id == ACT_CALL_CAPTIONS && !(ocui_call_in(&g_call) && oca_client_model(g_call_cl)->call.tr_on)) continue;
         if (g_launcher_items[i].id == ACT_CALL_START &&
             (!oca_model_calls_available(m) || !c || e2e || !c->joined || ocui_call_in(&g_call) || oca_model_call_from(m, cid))) continue;
         if (g_launcher_items[i].id == ACT_CALL_JOIN && (!cid || ocui_call_in(&g_call) || !oca_model_call_from(m, cid))) continue;
@@ -5627,6 +5629,7 @@ int main(int argc, char **argv) {
                 }
                 else if (id == ACT_CALL_LEAVE) ocui_call_leave(&g_call);
                 else if (id == ACT_CALL_MUTE) ocui_call_mute_toggle(&g_call);
+                else if (id == ACT_CALL_CAPTIONS) g_call.captions = !g_call.captions;
                 else if (id == ACT_LISTEN) listen_toggle(cl, focus);
                 else if (id == ACT_FREETALK) dictate_key(cl, focus, 1);
                 else if (id == ACT_DMPRIV)
@@ -5846,6 +5849,7 @@ int main(int argc, char **argv) {
                     }
                     else if (id == ACT_CALL_LEAVE) ocui_call_leave(&g_call);
                     else if (id == ACT_CALL_MUTE) ocui_call_mute_toggle(&g_call);
+                    else if (id == ACT_CALL_CAPTIONS) g_call.captions = !g_call.captions;
                     else if (id == ACT_LISTEN) listen_toggle(cl, focus);
                     else if (id == ACT_FREETALK) dictate_key(cl, focus, 1);
                     else if (id == ACT_BLOCKED) {

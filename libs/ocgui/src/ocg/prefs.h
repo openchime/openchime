@@ -149,6 +149,8 @@ void     ocg_prefs_calls_seen_ms_set(uint64_t ms);
  * 2 hidden; kept with the preferences (S:). */
 int  ocg_prefs_selfview(void);
 void ocg_prefs_selfview_set(int v);
+int  ocg_prefs_call_captions(void);
+void ocg_prefs_call_captions_set(int v);
 int  ocg_prefs_call_ns(void);
 void ocg_prefs_call_ns_set(int v);
 uint32_t ocg_prefs_call_mic_h(void);

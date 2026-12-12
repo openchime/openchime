@@ -148,8 +148,9 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
              * speaker as push to talk's do. A stopping run may be told now. */
             uint64_t call = x->channel_id;
             uint32_t sid = x->segment_id;
-            if (res.ok) ocd_nl_call_tr_heard(call, x->user_id, x->heard_ms, x->samples, res.text);
-            else fprintf(stderr, "stt: %s\n", res.reason);
+            uint64_t speaker = x->user_id, heard = x->heard_ms;
+            size_t samples = x->samples;
+            if (!res.ok) fprintf(stderr, "stt: %s\n", res.reason);
             stt_unlink(x);
             if (c) {
                 if (res.ok) stt_send_text(ep, conns, c, sid, 0, res.text ? res.text : "");
@@ -158,6 +159,7 @@ void ocd_nl_deliver_stt_results(int ep, conn **conns, ocd_dbwriter *dbw) {
                     ocd_nl_update_interest(ep, c);
                 }
             }
+            if (res.ok) ocd_nl_call_tr_heard(ep, conns, call, speaker, heard, samples, res.text);
             free(res.text);
             ocd_nl_call_tr_settle(call);
             continue;

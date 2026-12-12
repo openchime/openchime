@@ -2076,6 +2076,58 @@ static void test_transcript_app(void) {
     oc_test_rmtree(data);
 }
 
+/* captions_app:
+ * - While a call is transcribed, "Captions" in its settings shows the last three lines said, each with who said it, for six seconds; off to start, and remembered. (Desktop)
+ * - Captions go to everyone in the call as each line is heard, and only while it is transcribed. (Server)
+ */
+static void test_captions_app(void) {
+    room r;
+    char data[256], e1[320];
+    CHECK(speech_data(data, sizeof data) == 0);
+    snprintf(e1, sizeof e1, "OPENCHIME_DEV_HARNESS_SPEECH_DATA=%s", data);
+    const char *env[] = { "OPENCHIME_DEV_HARNESS_SPEECH=on", e1, "OPENCHIME_DEV_HARNESS_STT_SAY=we ship on friday", NULL };
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) { oc_test_rmtree(data); return; }
+    char nm[200];
+    ui_client *c = caller(&r, "carol");
+    ui_client *b = caller(&r, "bob");
+    CHECK(c && b);
+    if (c && b && in_a_call(&r, c, b) == 0) {
+        /* Bob, listening: no captions to be had before there is a transcript. */
+        CHECK(ui_click_id(b, "call.settings") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "call.transcribe", NULL, 0) && !ui_tree_has(b, "call.captions", NULL, 0));
+        CHECK(ui_click_id(c, "call.settings") == 0 && ui_sync(c) == 0 && ui_click_id(c, "call.noise") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "call.transcribe") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
+        CHECK(ui_click_id(b, "modal.button.don't") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "call.captions", nm, sizeof nm) && !strcmp(nm, "Captions: off"));
+        CHECK(ui_click_id(b, "call.captions") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "call.captions", nm, sizeof nm) && !strcmp(nm, "Captions: on"));
+        CHECK(ui_click_id(b, "call.settings") == 0 && ui_sync(b) == 0);
+        /* Carol says something and pauses: bob reads it, by name; carol, who did not ask, does not. */
+        CHECK(both_advance(&r, c, b, 2500) == 0 && ui_click_id(c, "call.mute") == 0 && ui_sync(c) == 0);
+        int seen = 0;
+        for (int k = 0; k < 30 && !seen; k++) { CHECK(both_advance(&r, c, b, 100) == 0); seen = ui_tree_has(b, "call.caption.0", nm, sizeof nm); }
+        CHECK_SCREEN(b, seen && !strcmp(nm, "carol: we ship on friday"));
+        CHECK_SCREEN(c, !ui_tree_has(c, "call.caption.0", NULL, 0));
+        CHECK(ui_check(b, "calls", "captions_on", &UI_DEFAULT) == 0);
+        /* Six seconds on, gone. */
+        CHECK(both_advance(&r, c, b, 5000) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "call.caption.0", NULL, 0));
+        CHECK(both_advance(&r, c, b, 2000) == 0);
+        CHECK_SCREEN(b, !ui_tree_has(b, "call.caption.0", NULL, 0));
+        /* The transcript stopped while one shows: it goes at once. */
+        CHECK(ui_click_id(c, "call.mute") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 2500) == 0 && ui_click_id(c, "call.mute") == 0 && ui_sync(c) == 0);
+        seen = 0;
+        for (int k = 0; k < 30 && !seen; k++) { CHECK(both_advance(&r, c, b, 100) == 0); seen = ui_tree_has(b, "call.caption.0", NULL, 0) || ui_tree_has(b, "call.caption.1", NULL, 0); }
+        CHECK(seen && ui_click_id(c, "call.transcribe") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
+        CHECK_SCREEN(b, !ui_tree_has(b, "call.caption.0", NULL, 0) && !ui_tree_has(b, "call.caption.1", NULL, 0));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings s JOIN users u ON u.id=s.user_id WHERE u.subject='local:bob' AND s.value LIKE '%;T:1%'") == 1);
+        CHECK(ui_check(b, "calls", "captions_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    }
+    room_close(&r);
+    oc_test_rmtree(data);
+}
+
 /* rejoining_app:
  * - A call survives a front-door failover if everyone returns within the grace period. (Server)
  * - Rejoining the same call, for example after an address change, keeps the person's place in its history. (All clients)
@@ -2536,6 +2588,7 @@ int run_calls_tests(void) {
     FLOW(call_page_app);
     FLOW(camera_share_app);
     FLOW(transcript_app);
+    FLOW(captions_app);
     FLOW(share_drawing_app);
     FLOW(hands_app);
     FLOW(rejoining_app);

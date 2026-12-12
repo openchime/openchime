@@ -1455,6 +1455,49 @@ static void call_page_region(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (g_cpage_scroll > g_cpage_scroll_max) g_cpage_scroll = g_cpage_scroll_max;
 }
 
+/* Captions (CALLS.md §8.5): what was said last in a transcribed call, over the
+ * stage's foot, for a viewer who turned them on. Each shows for CAPTION_MS from
+ * when it came, then goes over CAPTION_FADE_MS. */
+#define CAPTION_MS      6000u
+#define CAPTION_FADE_MS 500u
+
+static int caption_live(const oca_model *m, int i, uint64_t now) {
+    return now - m->captions[i].at_ms < CAPTION_MS + CAPTION_FADE_MS;
+}
+
+static int captions_showing(const oca_model *m) {
+    if (!m || !m->in_call || !m->call.tr_on || !ocg_prefs_call_captions()) return 0;
+    for (int i = 0; i < m->n_captions; i++) if (caption_live(m, i, ocg_ui_now_ms())) return 1;
+    return 0;
+}
+
+static void draw_captions(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
+    if (!captions_showing(m)) return;
+    uint64_t now = ocg_ui_now_ms();
+    float w = body.right - body.left - 48, y = body.bottom - OCG_UIS(184);
+    if (w > OCG_UIS(680)) w = OCG_UIS(680);
+    float x = (body.left + body.right - w) / 2;
+    for (int i = m->n_captions; i-- > 0; ) {          /* the newest lowest */
+        if (!caption_live(m, i, now)) continue;
+        const char *who = oca_model_user_name(m, m->captions[i].speaker);
+        char line[OCA_CAPTION_MAX + 80];
+        snprintf(line, sizeof line, "%s: %s", who && who[0] ? who : "someone", m->captions[i].text);
+        int nl = ocg_draw_text_lines(line, ocg_draw_meta_w(), w - 24);
+        if (nl > 3) nl = 3;
+        float h = OCG_UIS(19) * (float)(nl < 1 ? 1 : nl) + 10;
+        uint64_t age = now - m->captions[i].at_ms;
+        float a = age <= CAPTION_MS ? 1.0f : 1.0f - (float)(age - CAPTION_MS) / (float)CAPTION_FADE_MS;
+        ocg_rectf r = ocg_draw_rf(x, y - h, x + w, y);
+        if (r.top < body.top + OCG_UIS(60)) break;
+        ocg_draw_fill_round_a(rt, r, OCG_R_CONTROL, 0x000000, 0.78f * a);
+        if (a > 0.5f) ocg_draw_text(rt, line, ocg_draw_meta_w(), ocg_draw_rf(r.left + 12, r.top + 5, r.right - 12, r.bottom - 3), 0xFFFFFF);
+        char aid[32];
+        snprintf(aid, sizeof aid, "call.caption.%d", i);
+        ocg_draw_control(aid, line, r);
+        y = r.top - 4;
+    }
+}
+
 void ocg_calls_draw_call_page(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) { call_page_region(rt, m, reg); }
 
 /* One of the call view header's buttons, as it is laid out. */
@@ -1976,6 +2019,8 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_msgtext_call_btn_add(endb, OCG_CC_END, "call.end", "End for everyone");
     }
 
+    draw_captions(rt, m, body);
+
     /* Settings: the microphone and speaker, the microphone's level and noise
      * suppression, in a panel over the stage above the bar. */
     if (g_call_settings) {
@@ -1990,7 +2035,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         for (int i = 0; i < g_ncams; i++) if (ocg_ui_hash32(g_cams[i].id) == ocg_prefs_cam_h()) snprintf(cam, sizeof cam, "%s", g_cams[i].name);
         /* A call's transcript (REQ-306), where the daemon can hear speech:
          * start or stop it, and allow or refuse your own while it runs. */
-        int tr_rows = oca_model_stt_available(m) ? (m->call.tr_on ? 2 : 1) : 0;
+        int tr_rows = oca_model_stt_available(m) ? (m->call.tr_on ? 3 : 1) : 0;
         float pw = OCG_UIS(360), ph = bh * (4 + tr_rows) + OCG_UIS(10) * (3 + tr_rows) + OCG_UIS(52);
         float px = setb.left;
         if (px + pw > body.right - 24) px = body.right - 24 - pw;
@@ -2033,7 +2078,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             ocg_msgtext_call_btn_add(b, OCG_CC_TRANSCRIBE, "call.transcribe", m->call.tr_on ? "Transcription: on. Stop it for everyone"
                                                                                    : "Transcription: off. Transcribe the call");
         }
-        if (tr_rows == 2) {
+        if (tr_rows == 3) {
             int me = 0;
             for (int i = 0; i < m->call.n_tr_consent; i++) if (m->call.tr_consent[i] == m->user_id) me = 1;
             const char *ml = me ? "Stop transcribing me" : "Transcribe me too";
@@ -2042,6 +2087,11 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
             ocg_msgtext_call_button(rt, b, -1, ml, me, 0);
             ocg_msgtext_call_btn_add(b, OCG_CC_TRANSCRIBE_ME, "call.transcribe.me", me ? "Your speech: transcribed. Stop it"
                                                                                        : "Your speech: not transcribed. Allow it");
+            const char *cl = ocg_prefs_call_captions() ? "Captions: on" : "Captions: off";
+            yy += bh + OCG_UIS(10);
+            b = ocg_draw_rf(panel.left + OCG_UIS(14), yy, panel.left + OCG_UIS(14) + ocg_msgtext_call_button_w(cl, -1), yy + bh);
+            ocg_msgtext_call_button(rt, b, -1, cl, ocg_prefs_call_captions(), 0);
+            ocg_msgtext_call_btn_add(b, OCG_CC_CAPTIONS, "call.captions", cl);
         }
         if (ocg_toasts_toast_floor() > panel.top - OCG_UIS(8)) ocg_toasts_toast_floor_set(panel.top - OCG_UIS(8));
     }
@@ -3623,6 +3673,10 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         oca_client_call_transcribe(ocg_ui_client(), tm->call.call_id, me ? OCW_TRANSCRIBE_REFUSE : OCW_TRANSCRIBE_ALLOW);
         break;
     }
+    case OCG_CC_CAPTIONS:
+        ocg_prefs_call_captions_set(!ocg_prefs_call_captions());
+        ocg_prefs_save();
+        break;
     case OCG_CC_NS:
         ocg_prefs_call_ns_set(!ocg_prefs_call_ns());
         if (g_call_engine) occ_call_engine_set_noise_suppression(g_call_engine, ocg_prefs_call_ns());
@@ -3910,6 +3964,10 @@ static void tr_tick(ocg_window *hwnd, const oca_model *m) {
     } else if (!mine && g_tr) {
         tr_stop_local();
     }
+    static int showing;
+    int now_showing = captions_showing(m);
+    if (showing || now_showing) ocg_ui_invalidate();      /* they come, fade and go by the clock */
+    showing = now_showing;
     if (on != was_on) {
         ocg_a11y_announce(on ? "This call is being transcribed" : "Transcription stopped");
         was_on = on;

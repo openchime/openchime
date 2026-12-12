@@ -856,7 +856,7 @@ time, and the total.
 | Presence, status, typing | `presence` | 7 | 40 | 1 | 6 | the terminal client; the desktop's idle monitor |
 | People, profiles, groups | `people` | 9 | 87 | 1 | 4 | the terminal client |
 | Files, images, previews | `files` | 14 | 137 | 10 | 5 | the terminal client; a decode or a store failure no test file causes |
-| Calls: audio, video, screen sharing, recording | `calls` | 30 | 245 | 95 | 10 | inside the recorder, the relay's UDP path, the call keys and the media engine, which a flow sees only as a call that works; the unit suites |
+| Calls: audio, video, screen sharing, recording | `calls` | 31 | 247 | 95 | 10 | inside the recorder, the relay's UDP path, the call keys and the media engine, which a flow sees only as a call that works; the unit suites |
 | Video messages | `video_messages` | 8 | 70 | 39 | 5 | inside the export worker, the encoder and the player, which a flow sees as a valid video that plays; the unit suites |
 | Read-aloud | `read_aloud` | 7 | 66 | 44 | 1 | the built-in voice's pronunciation and data, replaced by the fixed engine; the unit suites |
 | Voice input | `voice_input` | 6 | 50 | 39 | 0 | the built-in recognizer and the segmenter, replaced by the fixed engine; the unit suites |

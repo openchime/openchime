@@ -1049,6 +1049,16 @@ with its giver when they leave; a rejoin is asked again.
   ([SUMMARIES.md](./SUMMARIES.md) §5), ahead of any other work; where they are off, or the notes cannot be
   made, it is posted without them. The call ending stops it, with what was heard by then.
 
+**Captions.** While a call is transcribed, each line is also sent, as it is heard,
+to everyone in the call (`CALL_CAPTION`); with no transcript there are no captions.
+They are the same consenting speech, shown to people who are hearing it, so a
+content check ([DLP.md](./DLP.md)), which judges what is stored and posted, does not
+hold them back. Each viewer turns them on for themselves, off to start: in the
+desktop app **Captions** in the call's settings shows the last three lines over the
+stage's foot, each with who said it, for six seconds, and remembers the choice; in
+the terminal client **Captions in the call**, from the launcher, puts the newest line
+on the call's line. They go when transcription stops.
+
 ### 8.6 Deleting
 
 An admin may delete a call's transcript or one of its recordings (`CALL_DELETE`); its

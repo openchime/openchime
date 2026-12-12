@@ -435,8 +435,11 @@
  * UPDATE_CHANNEL ops 12 to 15. Appended.
  *
  * 97: GET_SIDEBAR_SUGGESTIONS and SIDEBAR_SUGGESTIONS (0x01C8, 0x01C9): the
- * sections a person's sidebar could have, from what is posted where. New frames. */
-#define OCW_PROTOCOL_VERSION 97u
+ * sections a person's sidebar could have, from what is posted where. New frames.
+ *
+ * 98: CALL_CAPTION (0x01CA), a line of a call's transcript told to everyone in
+ * the call as it is heard. A new frame. */
+#define OCW_PROTOCOL_VERSION 98u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1020,6 +1023,7 @@ typedef enum {
     OCW_MSG_SNIPPET_EDITED          = 0x01C7, /* S->C, to the conversation: the snippet as it is now */
     OCW_MSG_GET_SIDEBAR_SUGGESTIONS = 0x01C8, /* C->S, empty */
     OCW_MSG_SIDEBAR_SUGGESTIONS     = 0x01C9, /* S->C, sections my sidebar could have, at most three */
+    OCW_MSG_CALL_CAPTION            = 0x01CA, /* S->C, to the call: a line of its transcript as it is heard */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -2638,6 +2642,9 @@ typedef struct { uint64_t call_id; uint8_t action; } ocw_call_transcribe;
 /* Whether it runs, who started it (0 when it does not), and the participants
  * whose speech is transcribed. */
 typedef struct { uint64_t call_id; uint8_t on; uint64_t by; uint16_t count; const uint64_t *consent; } ocw_call_transcription;
+/* A line of the transcript, live (REQ-306): who said it, when it began in ms from
+ * the call's start, and the words. */
+typedef struct { uint64_t call_id; uint64_t speaker; uint32_t at_ms; ocw_slice text; } ocw_call_caption;
 /* CALL_MEDIA (PROTOCOL.md §5.17): the relay's UDP datagram, carried over the
  * connection instead. Client to server it is {seq, stream, ct} -- no token: the
  * connection is authenticated and in one call -- and server to client
@@ -3414,6 +3421,8 @@ ocw_result ocw_encode_call_video_sub(ocw_wbuf *w, uint16_t version, const ocw_ca
 ocw_result ocw_encode_call_share_sub(ocw_wbuf *w, uint16_t version, const ocw_call_share_sub *m);
 ocw_result ocw_encode_call_transcribe(ocw_wbuf *w, uint16_t version, const ocw_call_transcribe *m);
 ocw_result ocw_encode_call_transcription(ocw_wbuf *w, uint16_t version, const ocw_call_transcription *m);
+ocw_result ocw_encode_call_caption(ocw_wbuf *w, uint16_t version, const ocw_call_caption *m);
+ocw_result ocw_decode_call_caption(ocw_rbuf *p, ocw_call_caption *m);
 ocw_result ocw_encode_upload_begin(ocw_wbuf *w, uint16_t version, const ocw_upload_begin *m);
 ocw_result ocw_encode_upload_ready(ocw_wbuf *w, uint16_t version, const ocw_upload_ready *m);
 ocw_result ocw_encode_upload_chunk(ocw_wbuf *w, uint16_t version, const ocw_upload_chunk *m);

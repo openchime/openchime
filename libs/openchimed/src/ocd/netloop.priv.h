@@ -884,7 +884,7 @@ int ocd_nl_frame_call_transcribe(int ep, conn **conns, conn *c, ocd_dbwriter *db
  * that will never be heard (its connection went), after which a stopping run
  * may be told. */
 int  ocd_nl_call_tr_may_send(uint64_t conn_id, uint64_t user_id, uint64_t call_id);
-void ocd_nl_call_tr_heard(uint64_t call_id, uint64_t speaker, uint64_t heard_ms, size_t samples, const char *text);
+void ocd_nl_call_tr_heard(int ep, conn **conns, uint64_t call_id, uint64_t speaker, uint64_t heard_ms, size_t samples, const char *text);
 void ocd_nl_call_tr_settle(uint64_t call_id);
 /* Segments of call `call_id` still on their way to words. */
 size_t ocd_nl_stt_for_call(uint64_t call_id);

@@ -3125,6 +3125,12 @@ static void test_file_frames(void) {
         uint8_t big[1024]; ocw_wbuf bw; ocw_wbuf_init(&bw, big, sizeof big);
         CHECK(ocw_encode_sidebar_suggestions(&bw, OCW_PROTOCOL_VERSION, &in) == OCW_E_TOO_LARGE);
     }
+    {   /* A caption: a transcribed call's line, live. */
+        ocw_call_caption in = { 9, 42, 61000, ocw_slice_str("we ship on friday") }, out;
+        ROUNDTRIP(ocw_encode_call_caption(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CALL_CAPTION, h, p);
+        CHECK(ocw_decode_call_caption(&p, &out) == OCW_OK && out.call_id == 9 && out.speaker == 42 && out.at_ms == 61000 &&
+              slice_eq_str(out.text, "we ship on friday"));
+    }
     {   /* Who can see a file (REQ-143). */
         ocw_file_access in = { 41 };
         ROUNDTRIP(ocw_encode_file_access(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_ACCESS, h, p);

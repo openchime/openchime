@@ -193,6 +193,16 @@ static void test_talking(void) {
     CHECK(ocui_call_gated(&c) && line_is(&c, "This call is being recorded. Nothing of yours is sent until you press Ctrl+Y; Ctrl+E leaves."));
     ocui_call_ack(&c);
     CHECK(g_eng.acks == 1 && !ocui_call_gated(&c));
+    /* Transcribed: the newest line, for who wants captions; else that it is. */
+    g_m.call.tr_on = 1; g_m.call.recording = 0; g_eng.st.mic_error = 0; g_m.n_captions = 2;
+    g_m.captions[0].speaker = BOB; snprintf(g_m.captions[0].text, sizeof g_m.captions[0].text, "first");
+    g_m.captions[1].speaker = CAROL; snprintf(g_m.captions[1].text, sizeof g_m.captions[1].text, "we ship on friday");
+    CHECK(line_is(&c, "In a call: Lunch plans, 3:12. alice (you, speaking), bob. Transcribed."));
+    c.captions = 1;
+    CHECK(line_is(&c, "In a call: Lunch plans, 3:12. alice (you, speaking), bob. carol: we ship on friday"));
+    g_m.n_captions = 0;
+    CHECK(line_is(&c, "In a call: Lunch plans, 3:12. alice (you, speaking), bob. Transcribed."));
+    g_m.call.tr_on = 0;
     /* Dropped and coming back; then over: the next starts unmuted, the key let go. */
     ocui_call_mute_toggle(&c);
     ocui_call_talk(&c, 9000);

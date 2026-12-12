@@ -54,6 +54,7 @@ typedef struct {
     int      repeating;         /* ...by a keyboard that repeats it */
     uint64_t key_ms;            /* the key last seen */
     int      was_in;            /* in a call at the last tick */
+    int      captions;          /* a transcribed call's newest line shown; off to start */
     uint32_t errors_seen;
     char     note[160];         /* what went wrong, or what just happened; "" for nothing */
 } ocui_call;

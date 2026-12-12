@@ -171,7 +171,7 @@ remain; only then does the failure policy apply.
 | A scheduled message, scheduled or changed | `schedule` | When its text is stored, not when it is sent: a policy that changes in between does not apply to it. |
 | An incoming webhook's post | `webhook` | Refused with `403` and `blocked: <reason>`, or `503` when unavailable. |
 | A web widget visitor's message | `widget` | Not the chat's opening, which is the widget's own words. |
-| A call's transcript | `transcript` | Its lines, before they are stored; the post that tells them in the call's chat follows them, and is not made if they are refused. What is replaced or refused stays so for the rest of the call. |
+| A call's transcript | `transcript` | Its lines, before they are stored; the post that tells them in the call's chat follows them, and is not made if they are refused. What is replaced or refused stays so for the rest of the call. Captions, shown live to those in the call, who hear it said, are not checked. |
 | An upload | file | After its bytes are in and before `UPLOAD_OK` (§8). |
 
 **Not checked:** an RSS or Atom feed's items, which come from outside rather

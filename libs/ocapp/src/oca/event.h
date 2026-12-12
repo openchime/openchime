@@ -469,6 +469,8 @@ enum {
     /* CALL_TRANSCRIPTION: the call's transcript on or off, and who consents
      * (`call`'s tr_* fields; call_id). */
     OCA_EV_CALL_TRANSCRIPTION,
+    /* CALL_CAPTION: a line heard: call_id, user_id who said it, body the words. */
+    OCA_EV_CALL_CAPTION,
     /* CALL_HISTORY: a page of this user's calls (`call_hist`), newest first.
      * CALL_PAGE: one call's page (`call_page`). CALL_DELETED: an admin deleted
      * call_id's transcript (op OCW_CALL_DEL_TRANSCRIPT) or its recording

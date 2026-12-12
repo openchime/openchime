@@ -10184,6 +10184,15 @@ static int read_transcription(client *c, ocw_call_transcription *t, uint64_t *wh
     return 0;
 }
 
+/* The next CALL_CAPTION `c` is sent: who, when and the words. -1 if none comes. */
+static int read_caption(client *c, uint64_t call_id, uint64_t *speaker, uint32_t *at, char *text, size_t cap) {
+    ocw_header hdr; ocw_rbuf p; ocw_call_caption cc;
+    if (read_type(c, OCW_MSG_CALL_CAPTION, &hdr, &p) != 0 || ocw_decode_call_caption(&p, &cc) != OCW_OK || cc.call_id != call_id) return -1;
+    *speaker = cc.speaker; *at = cc.at_ms;
+    snprintf(text, cap, "%.*s", (int)cc.text.len, (const char *)cc.text.ptr);
+    return 0;
+}
+
 /* Anyone in a call starts its transcript and consents by it; the others are
  * asked and each allows or refuses; only consenting speech is taken, as lines
  * of the call's transcript; the stop tells it, every line with who said it and
@@ -10228,9 +10237,14 @@ static void test_call_transcript(void) {
     stt_send(&a, 503, OCW_STT_MODE_CALL, ch, 0, 0x53, 16000, 1, 7);
     uint64_t mid = 1;
     CHECK(stt_await(&a, 503, text, sizeof text, &mid, NULL, NULL, 0) == 1 && !strcmp(text, "segment 7 at bob") && mid == 0);
+    /* Each line goes live to both, the speaker among them, as it is heard. */
+    uint64_t sp = 0;
+    uint32_t at = 0;
+    for (int k = 0; k < 2; k++) CHECK(read_caption(k ? &b : &a, ch, &sp, &at, text, sizeof text) == 0 && sp == ua && !strcmp(text, "segment 7 at bob") && at >= 1000 && at <= 2000);
     pass_ms(3000);
     stt_send(&b, 504, OCW_STT_MODE_CALL, ch, 0, 0x54, 16000, 1, 8);
     CHECK(stt_await(&b, 504, text, sizeof text, NULL, NULL, NULL, 0) == 1 && !strcmp(text, "segment 8 at bob"));
+    for (int k = 0; k < 2; k++) CHECK(read_caption(k ? &b : &a, ch, &sp, &at, text, sizeof text) == 0 && sp == ub && !strcmp(text, "segment 8 at bob") && at >= 4000 && at <= 5000);
 
     /* bob refuses again: his speech is not taken from then on. */
     CHECK(call_transcribe(&b, ch, OCW_TRANSCRIBE_REFUSE) == 0);

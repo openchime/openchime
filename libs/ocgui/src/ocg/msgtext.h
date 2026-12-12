@@ -89,7 +89,8 @@ enum { OCG_CC_MUTE = 2100, OCG_CC_LEAVE, OCG_CC_END, OCG_CC_JOIN, OCG_CC_DECLINE
        OCG_CC_SHAREPICK0, OCG_CC_SHAREPICK_LAST = OCG_CC_SHAREPICK0 + 3,
        /* A call's transcript (REQ-306): start or stop it; allow or refuse your own speech. */
        OCG_CC_TRANSCRIBE = 2547, OCG_CC_TRANSCRIBE_ME,
-       OCG_CC_LAST = 2549 };
+       OCG_CC_CAPTIONS,   /* its lines shown as they are heard, for this viewer */
+       OCG_CC_LAST = 2550 };
 /* The share picker's sources are numbered from OCG_CC_SRC0 up to the cameras. */
 _Static_assert((int)OCG_CC_SHAREPICK_LAST < (int)OCG_CC_SRC0, "a call command has a share source's number");
 /* Signals in a call (CALLS.md §5.8): Raise hand, the React menu, Be right back,

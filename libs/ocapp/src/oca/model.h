@@ -562,6 +562,9 @@ typedef struct { uint64_t webhook_id; char label[64]; uint8_t disabled; } oca_we
 #define OCA_MODEL_XFERS 32
 typedef struct { uint64_t tag, done, total; uint8_t phase, file; } oca_xfer_state;
 
+#define OCA_CAPTIONS    3     /* how many are kept */
+#define OCA_CAPTION_MAX 400   /* bytes of one, cut at a whole character */
+
 typedef struct {
     bool     connected;
     bool     authed;
@@ -1150,6 +1153,11 @@ typedef struct {
     size_t       n_calls;
     uint8_t      call_max;              /* the daemon's cap on a call (REQ-305) */
     uint64_t     max_video_size;        /* the daemon's cap on a video message (REQ-164); 0 until WORKSPACE_INFO */
+    /* Captions (REQ-306): what was said last in the call this client is in,
+     * while it is transcribed, the oldest first. `at_ms` is when it came, on the
+     * monotonic clock; how long it shows is the frontend's. */
+    struct { uint64_t speaker, at_ms; char text[OCA_CAPTION_MAX]; } captions[OCA_CAPTIONS];
+    uint8_t      n_captions;
     uint8_t      in_call;
     oca_call_view call;
     uint8_t      call_pending;          /* a start or join on its way */

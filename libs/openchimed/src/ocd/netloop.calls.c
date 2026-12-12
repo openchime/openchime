@@ -267,7 +267,7 @@ int ocd_nl_call_tr_may_send(uint64_t conn_id, uint64_t user_id, uint64_t call_id
     return c && c->call_id == call_id && c->tr_on && !c->tr_stopping && tr_consents(c, user_id) >= 0;
 }
 
-void ocd_nl_call_tr_heard(uint64_t call_id, uint64_t speaker, uint64_t heard_ms, size_t samples, const char *text) {
+void ocd_nl_call_tr_heard(int ep, conn **conns, uint64_t call_id, uint64_t speaker, uint64_t heard_ms, size_t samples, const char *text) {
     call_t *c = call_find(call_id);
     if (!c || !c->tr_on || !text || !*text) return;
     if (c->tr_n == c->tr_cap) {
@@ -291,6 +291,17 @@ void ocd_nl_call_tr_heard(uint64_t call_id, uint64_t speaker, uint64_t heard_ms,
     l->start_ms = (uint32_t)start;
     l->end_ms = (uint32_t)end;
     l->text = t;
+    /* Live, to everyone in the call, who are hearing it said: a caption. Not
+     * one heard as the transcript stops, which is already off to them. */
+    if (c->tr_stopping) return;
+    ocw_call_caption cap = { c->call_id, speaker, l->start_ms, ocw_slice_str(t) };
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_call_caption(&w, OCW_PROTOCOL_VERSION, &cap) != OCW_OK) return;
+    for (int k = 0; k < c->n; k++) {
+        conn *pc = c->parts[k].conn_id ? ocd_nl_find_by_id(conns, c->parts[k].conn_id) : NULL;
+        if (pc) ocd_nl_call_send(ep, pc, ocd_nl_enc, w.len);
+    }
 }
 
 void ocd_nl_call_tr_checked(uint64_t call_id, size_t from, size_t n, char *const *texts, int stored) {

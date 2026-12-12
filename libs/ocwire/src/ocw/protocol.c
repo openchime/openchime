@@ -2900,6 +2900,15 @@ ocw_result ocw_encode_call_transcribe(ocw_wbuf *w, uint16_t version, const ocw_c
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_call_caption(ocw_wbuf *w, uint16_t version, const ocw_call_caption *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_CALL_CAPTION);
+    ocw_w_u64(w, m->call_id);
+    ocw_w_u64(w, m->speaker);
+    ocw_w_u32(w, m->at_ms);
+    ocw_w_lstr(w, m->text);
+    return frame_end(w, off);
+}
+
 ocw_result ocw_encode_call_transcription(ocw_wbuf *w, uint16_t version, const ocw_call_transcription *m) {
     size_t off = frame_begin(w, version, OCW_MSG_CALL_TRANSCRIPTION);
     ocw_w_u64(w, m->call_id);
@@ -3221,6 +3230,14 @@ ocw_result ocw_decode_call_video_sub(ocw_rbuf *p, ocw_call_video_sub *m, uint64_
 ocw_result ocw_decode_call_transcribe(ocw_rbuf *p, ocw_call_transcribe *m) {
     m->call_id = ocw_r_u64(p);
     m->action = ocw_r_u8(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_call_caption(ocw_rbuf *p, ocw_call_caption *m) {
+    m->call_id = ocw_r_u64(p);
+    m->speaker = ocw_r_u64(p);
+    m->at_ms   = ocw_r_u32(p);
+    m->text    = ocw_r_lstr(p);
     return r_done(p);
 }
 

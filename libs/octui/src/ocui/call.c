@@ -202,6 +202,13 @@ int ocui_call_line(const ocui_call *c, uint64_t now_ms, char *out, size_t cap) {
         put(out, cap, &at, "%s%s%s", shown++ ? ", " : " ", name_of(m, v->parts[i]), mark);
     }
     put(out, cap, &at, ".");
+    /* What was said last, while it is transcribed and captions are on. */
+    if (c->captions && v->tr_on && m->n_captions) {
+        const char *t = m->captions[m->n_captions - 1].text;
+        put(out, cap, &at, " %s: %s", name_of(m, m->captions[m->n_captions - 1].speaker), t);
+        return 1;
+    }
+    if (v->tr_on) put(out, cap, &at, " Transcribed.");
     for (int i = 0; i < v->n_sharers; i++)
         if (v->sharers[i] != m->user_id) put(out, cap, &at, " %s is sharing their screen.", name_of(m, v->sharers[i]));
     return 1;

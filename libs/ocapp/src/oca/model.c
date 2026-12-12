@@ -4559,6 +4559,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->call_rejoining = 0;
             m->call_rejoin_next_ms = 0;
             memset(&m->call, 0, sizeof m->call);
+            m->n_captions = 0;
             m->call_lost_seq++;
         }
         break;
@@ -4574,10 +4575,28 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     case OCA_EV_CALL_TRANSCRIPTION:
         if (!e->call || !m->in_call || e->call->call_id != m->call.call_id) break;
+        if (!e->call->tr_on) m->n_captions = 0;
         m->call.tr_on = e->call->tr_on;
         m->call.tr_by = e->call->tr_by;
         m->call.n_tr_consent = e->call->n_tr_consent;
         memcpy(m->call.tr_consent, e->call->tr_consent, e->call->n_tr_consent * sizeof e->call->tr_consent[0]);
+        break;
+    case OCA_EV_CALL_CAPTION:
+        if (!m->in_call || e->call_id != m->call.call_id || !m->call.tr_on || !e->body || !e->body[0]) break;
+        if (m->n_captions == OCA_CAPTIONS) {
+            memmove(&m->captions[0], &m->captions[1], (OCA_CAPTIONS - 1) * sizeof m->captions[0]);
+            m->n_captions--;
+        }
+        m->captions[m->n_captions].speaker = e->user_id;
+        m->captions[m->n_captions].at_ms = ocs_clock_mono_ms();
+        {
+            char *t = m->captions[m->n_captions].text;
+            size_t n = strlen(e->body);
+            if (n >= OCA_CAPTION_MAX) { n = OCA_CAPTION_MAX - 1; while (n && ((unsigned char)e->body[n] & 0xC0) == 0x80) n--; }
+            memcpy(t, e->body, n);
+            t[n] = '\0';
+        }
+        m->n_captions++;
         break;
     case OCA_EV_CALL_LEFT:
         if ((m->in_call || m->call_rejoining) && m->call.call_id == e->call_id) {
@@ -4585,6 +4604,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->call_rejoining = 0;
             m->call_rejoin_next_ms = 0;
             memset(&m->call, 0, sizeof m->call);
+            m->n_captions = 0;
         }
         break;
     case OCA_EV_CALL_ERROR:
