@@ -1930,6 +1930,11 @@ static void test_agents_app(void) {
     room_close(&r);
 }
 
+/* From a channel's menu, its webhooks: its details open at Integrations, and they are behind a button there. */
+static int channel_webhooks(ui_client *c) {
+    return ui_click_id(c, "menu.4") == 0 && ui_sync(c) == 0 && ui_click_id(c, "chprops.webhooks") == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
 /* webhooks_app:
  * - About, Webhooks opens the channel's webhooks. (Desktop)
  * - "Webhooks: <channel>" lists each with active or disabled, and Enable, Disable, Rotate and Delete. (Desktop)
@@ -1957,7 +1962,7 @@ static void test_webhooks_app(void) {
     if (c) {
         char id[96], clip[400], addr[200];
         /* Incoming: the channel's list, empty; one made with a label, its token shown once. */
-        CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.4") == 0 && ui_sync(c) == 0);
+        CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && channel_webhooks(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Webhooks: general", 20) && ui_shows(c, "No webhooks. Right-click the channel \xE2\x86\x92 Create webhook."));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.5") == 0 && ui_sync(c) == 0);
@@ -1987,13 +1992,13 @@ static void test_webhooks_app(void) {
         for (int k = 0; k < 40 && audited_n(r.f.d, "webhook.rotate%") == rot; k++) ui_sync(c);
         CHECK(audited_n(r.f.d, "webhook.rotate%") == rot + 1);
         if (ui_shows(c, "Webhook created") || ui_shows(c, "Webhook token")) CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        if (!ui_shows(c, "Webhooks: general")) CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.4") == 0 && ui_sync(c) == 0);
+        if (!ui_shows(c, "Webhooks: general")) CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && channel_webhooks(c) == 0);
         snprintf(id, sizeof id, "webhook.%lld.delete", wid);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Delete webhook?"));
         CHECK(ui_click_id(c, "modal.button.delete") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM webhooks WHERE label='CI'") != 0; k++) ui_sync(c);
-        if (!ui_shows(c, "Webhooks: general")) CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.4") == 0 && ui_sync(c) == 0);
+        if (!ui_shows(c, "Webhooks: general")) CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && channel_webhooks(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "No webhooks. Right-click the channel", 40));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* Outgoing, in Admin: empty; the form's address, channels and nine events, each described. */
