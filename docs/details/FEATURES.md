@@ -4680,6 +4680,7 @@ Each behaviour is marked with where it applies:
 - Custom sections can be renamed or removed. *(Desktop)* — `shell/sections_app`
 - A full section says "That section is full (32)." *(Desktop)* — `shell/sections_app`
 - Starring is capped: "Starred is full (32)." *(Desktop)* — `shell/sections_app`
+- The stars and every section's conversations follow your account to your other devices, up to the limits, whatever the conversations' ids. *(All clients)* — `shell/sections_app`
 - The terminal keeps its own sidebar arrangement. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Section headers show collapse, count, sort and filter. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Sidebar arrangement and colours apply once they arrive from the server. *(Terminal)* — not tested: the terminal client is not in the nightly yet

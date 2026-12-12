@@ -3332,6 +3332,69 @@ static void test_search_target(void) {
 /* The workspace's pins (pinned_channels): first, in its order, a channel once
  * even when starred too, public only; closed and opened again through the
  * options as they are stored. */
+/* `o` stored and read back, each setting within the daemon's cap. */
+static void sb_stored(const oca_sidebar_opts *o, oca_sidebar_opts *back) {
+    char enc[4096];
+    oca_sidebar_opts_defaults(back);
+    for (int k = 0; k < OCA_SB_KEYS; k++) {
+        if (k) oca_sidebar_ids_encode(o, k, enc, sizeof enc);
+        else oca_sidebar_opts_encode(o, enc, sizeof enc);
+        CHECK(strlen(enc) <= OCW_SETTING_VALUE_MAX && strlen(oca_sidebar_key(k)) <= OCW_SETTING_KEY_MAX);
+        if (k) oca_sidebar_ids_parse(back, k, enc);
+        else CHECK(oca_sidebar_opts_parse(back, enc) == 1);
+    }
+}
+
+/* The sidebar's settings at every limit it promises: thirty-two starred, eight
+ * sections of thirty-two, each name as long as it may be and each id as large as
+ * an id gets. Nothing is dropped; one more is refused, and moves nothing. A value
+ * from before the ids had settings of their own still reads whole. */
+static void test_sidebar_limits(void) {
+    oca_sidebar_opts o, back; oca_sidebar_opts_defaults(&o);
+    uint64_t id = UINT64_MAX;
+    for (unsigned i = 0; i < OCA_SB_STARRED_MAX; i++) CHECK(oca_sidebar_toggle_star(&o, id - i) == 1);
+    for (unsigned s = 0; s < OCA_SB_CUSTOM_MAX; s++) {
+        char name[OCA_SB_NAME_MAX + 8];
+        snprintf(name, sizeof name, "%u-abcdefghijklmnopqrstuvwxyzabcdefgh", s);
+        CHECK(oca_sidebar_section_add(&o, name) == (int)s);
+        for (unsigned i = 0; i < OCA_SB_CUSTOM_IDS; i++) CHECK(oca_sidebar_assign(&o, id - 1000 * (s + 1) - i, (int)s) == 1);
+        oca_sb_set_sort(&o, OCA_SB_CUSTOM_BASE + (int)s, OCA_SB_SORT_UNREAD);
+    }
+    o.unreads_only = o.hide_muted = o.private_apart = o.mentions_first = 1; o.folder_collapsed = 0xFFFF;
+    sb_stored(&o, &back);
+    CHECK(back.n_starred == OCA_SB_STARRED_MAX && !memcmp(back.starred, o.starred, sizeof o.starred) && back.n_custom == OCA_SB_CUSTOM_MAX);
+    for (unsigned s = 0; s < OCA_SB_CUSTOM_MAX; s++)
+        CHECK(back.custom[s].n_ids == OCA_SB_CUSTOM_IDS && !strcmp(back.custom[s].name, o.custom[s].name) &&
+              !memcmp(back.custom[s].ids, o.custom[s].ids, sizeof o.custom[s].ids) && back.custom[s].sort == OCA_SB_SORT_UNREAD);
+    CHECK(back.unreads_only && back.hide_muted && back.private_apart && back.mentions_first && back.folder_collapsed == 0xFFFF);
+    /* One more: refused; one already in a section stays in it. */
+    CHECK(oca_sidebar_toggle_star(&o, 7) == 0 && o.n_starred == OCA_SB_STARRED_MAX && !oca_sidebar_is_starred(&o, 7));
+    CHECK(oca_sidebar_assign(&o, 7, 3) == 0 && oca_sidebar_section_of(&o, 7) == -1);
+    CHECK(oca_sidebar_assign(&o, id - 1000, 3) == 0 && oca_sidebar_section_of(&o, id - 1000) == 0);
+    /* The old form: one setting, its ids in it, in decimal. */
+    oca_sidebar_opts old; oca_sidebar_opts_defaults(&old);
+    CHECK(oca_sidebar_opts_parse(&old, "c:1,0,0;d:0,0,1;s:41,42;sc:1;u:Work|2,0,0|50,51,52;u:v:2|0,0,0|7") == 0);
+    CHECK(old.n_starred == 2 && old.starred[1] == 42 && old.n_custom == 2 && old.custom[0].n_ids == 3 && old.custom[0].ids[2] == 52 &&
+          old.custom[1].ids[0] == 7);
+    sb_stored(&old, &back);                          /* and the next save writes it in the new one */
+    CHECK(back.n_starred == 2 && back.custom[0].ids[2] == 52 && back.collapsed[OCA_SB_STARRED] == 1 && back.sort[OCA_SB_CHANNELS] == 1);
+    /* Read from the settings a workspace sent; with none, nothing changes. */
+    oca_model m; oca_model_init(&m);
+    oca_sidebar_opts_load(&back, &m);
+    CHECK(back.n_starred == 2);
+    oca_ev e; memset(&e, 0, sizeof e);
+    e.type = OCA_EV_SETTINGS_BEGIN; e.n_settings = 3; oca_model_apply(&m, &e);
+    static const char *const KV[3][2] = { { "sidebar", "c:0,0,0;d:0,0,0;v:2;sc:0;u:Work|0,0,0|" }, { "sidebar.s", "z,10" }, { "sidebar.u1", "1y" } };
+    for (int i = 0; i < 3; i++) {
+        memset(&e, 0, sizeof e);
+        e.type = OCA_EV_SETTING; snprintf(e.author_name, sizeof e.author_name, "%s", KV[i][0]); e.body = strdup(KV[i][1]);
+        oca_model_apply(&m, &e); free(e.body);
+    }
+    oca_sidebar_opts_load(&back, &m);
+    CHECK(back.n_starred == 2 && back.starred[0] == 35 && back.starred[1] == 36 && back.custom[0].n_ids == 1 && back.custom[0].ids[0] == 70);
+    oca_model_free(&m);
+}
+
 static void test_sidebar_pinned(void) {
     oca_model m; oca_model_init(&m);
     m.user_id = 1;
@@ -3659,9 +3722,7 @@ static void test_sidebar(void) {
     CHECK(oca_sidebar_toggle_star(&o, 11) == 1);
     CHECK(oca_sidebar_toggle_star(&o, 12) == 1);
     o.collapsed[OCA_SB_STARRED] = 1;
-    char enc[256]; oca_sidebar_opts_encode(&o, enc, sizeof enc);
-    oca_sidebar_opts p2; oca_sidebar_opts_defaults(&p2);
-    oca_sidebar_opts_parse(&p2, enc);
+    oca_sidebar_opts p2; sb_stored(&o, &p2);
     CHECK(p2.sort[OCA_SB_DMS] == OCA_SB_SORT_UNREAD && p2.collapsed[OCA_SB_DMS] == 1);
     CHECK(p2.sort[OCA_SB_CHANNELS] == OCA_SB_SORT_RECENT);
     /* The starred set survives the round trip, in order, with its collapse. */
@@ -3737,9 +3798,7 @@ static void test_sidebar(void) {
     CHECK(oca_sidebar_section_add(&u, "") == -1);
 
     /* Round-trip, with the ids and each section's own sort/filter/collapse. */
-    char e2[512]; oca_sidebar_opts_encode(&u, e2, sizeof e2);
-    oca_sidebar_opts p4; oca_sidebar_opts_defaults(&p4);
-    oca_sidebar_opts_parse(&p4, e2);
+    oca_sidebar_opts p4; sb_stored(&u, &p4);
     CHECK(p4.n_custom == 3);
     CHECK(strcmp(p4.custom[0].name, "Work") == 0);
     CHECK(strcmp(p4.custom[1].name, "Later") == 0);
@@ -9969,6 +10028,7 @@ int run_client_core_tests(void) {
     test_sidebar();
     test_sidebar_folders();
     test_closed_sidebar();
+    test_sidebar_limits();
     test_sidebar_pinned();
     test_search_target();
     test_timed_mute_model();

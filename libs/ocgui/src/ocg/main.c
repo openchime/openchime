@@ -2769,8 +2769,9 @@ static int on_tick(ocg_window *hwnd) {
                     ocg_ui_invalidate();
                 }
             }
-            /* The settings bucket arrives a beat after auth; fold it in once. */
-            if (g_sb_settings_pending && oca_model_setting(m, OCG_SB_SETTING_KEY)) {
+            /* The settings bucket arrives a beat after auth; fold it in once,
+             * when all of it is here: the sidebar's are several. */
+            if (g_sb_settings_pending && m->settings_synced && oca_model_setting(m, oca_sidebar_key(0))) {
                 ocg_sidebar_opts_load(m);
                 g_sb_settings_pending = 0;
                 ocg_ui_invalidate();

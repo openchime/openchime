@@ -1404,7 +1404,7 @@ void oca_sidebar_section_remove(oca_sidebar_opts *o, int idx);
 int  oca_sidebar_section_of(const oca_sidebar_opts *o, uint64_t channel_id);
 /* Put `channel_id` in section `idx`, or take it out of every section with idx < 0.
  * A conversation is in at most one section: assigning moves it. Returns 1 when
- * something changed. */
+ * something changed; a full section refuses it, and it stays where it was. */
 int  oca_sidebar_assign(oca_sidebar_opts *o, uint64_t channel_id, int idx);
 
 /* Is `channel_id` starred? Shared so a frontend's menu and the builder cannot
@@ -1446,11 +1446,24 @@ size_t oca_model_sidebar(const oca_model *m, const oca_sidebar_opts *o,
 /* Default options: both sections open, A-Z, unfiltered. */
 void oca_sidebar_opts_defaults(oca_sidebar_opts *o);
 
-/* Serialize/parse the options for the daemon's client_settings bucket, so the
- * choice survives a restart without the client storing anything (ARCH-88).
- * Format is a compact "c:s,f,x;d:s,f,x" so one setting key carries all of it. */
+/* The options in the daemon's client_settings bucket, so the choice survives a
+ * restart without the client storing anything (ARCH-88), as OCA_SB_KEYS
+ * settings, each within OCW_SETTING_VALUE_MAX at every limit above whatever the
+ * ids: the options themselves, "c:s,f,x;d:s,f,x" and what follows, with the
+ * custom sections' names; then the starred ids; then each custom section's, in
+ * order. oca_client_save_sidebar writes them, oca_sidebar_opts_load reads them. */
+#define OCA_SB_KEYS (2 + (int)OCA_SB_CUSTOM_MAX)
+/* Setting `k`'s key: "sidebar", "sidebar.s", "sidebar.u1" to "sidebar.u8". */
+const char *oca_sidebar_key(int k);
+/* The options, without the ids; and the ids that setting `k` (from 1) holds. */
 void oca_sidebar_opts_encode(const oca_sidebar_opts *o, char *out, size_t cap);
-void oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s);
+void oca_sidebar_ids_encode(const oca_sidebar_opts *o, int k, char *out, size_t cap);
+/* 1 when the ids are in settings of their own, for oca_sidebar_ids_parse; 0 for
+ * a value from before they were, which held them itself, as `s` was read. */
+int  oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s);
+void oca_sidebar_ids_parse(oca_sidebar_opts *o, int k, const char *s);
+/* All of it, from the settings `m` has. Nothing changes when there are none. */
+void oca_sidebar_opts_load(oca_sidebar_opts *o, const oca_model *m);
 
 /* The graphical client's rail, as a person arranges it: its views in their
  * order, each shown or hidden. Views are named by stable short names the

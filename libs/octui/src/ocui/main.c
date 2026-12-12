@@ -2170,20 +2170,15 @@ static const char *SBG_LABEL[SBG_N] = { "Channels", "Direct messages" };
 static oca_sidebar_opts g_sb;             /* per-section sort/filter/collapse */
 static int g_sb_hdr = -1;                /* if >=0, a section header is the selection */
 static int g_sb_loaded;                  /* synced prefs folded in once */
-#define SB_SETTING_KEY "sidebar"
 
 /* Sidebar prefs ride the daemon's per-(user, client_type) settings bucket, the
  * same mechanism the GUI uses — separate buckets by design, so a terminal and a
  * window can keep different sidebar shapes (CLIENT.md §3). */
 static void sidebar_opts_save(oca_client *cl) {
-    if (!cl) return;
-    char enc[64];
-    oca_sidebar_opts_encode(&g_sb, enc, sizeof enc);
-    oca_client_set_setting(cl, SB_SETTING_KEY, enc);
+    oca_client_save_sidebar(cl, &g_sb);
 }
 static void sidebar_opts_load(const oca_model *m) {
-    const char *v = m ? oca_model_setting(m, SB_SETTING_KEY) : NULL;
-    if (v && v[0]) oca_sidebar_opts_parse(&g_sb, v);
+    oca_sidebar_opts_load(&g_sb, m);
 }
 
 /* A person's channel colours (oca_chan_colors): this client's own, under
@@ -4564,7 +4559,7 @@ int main(int argc, char **argv) {
         /* Fold the active workspace's synced sidebar prefs in once they land, so
          * collapse/sort/filter survive a restart without the client storing
          * anything locally (ARCH-88). */
-        if (!g_sb_loaded && oca_model_setting(m, SB_SETTING_KEY)) {
+        if (!g_sb_loaded && m->settings_synced && oca_model_setting(m, oca_sidebar_key(0))) {
             sidebar_opts_load(m);
             g_sb_loaded = 1;
         }

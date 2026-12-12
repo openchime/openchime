@@ -25,7 +25,6 @@
 #include "ocg/feedback.h"
 #include "ocg/workspaces.h"
 
-#define OCG_SB_SETTING_KEY OCG_MENU_SB_KEY
 
 /* A person's channel colours (oca_chan_colors): their own key in this client's
  * bucket, read whenever the model's value changes (colors_sync). */

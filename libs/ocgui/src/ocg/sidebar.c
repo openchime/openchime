@@ -632,8 +632,7 @@ void ocg_sidebar_opts_save(void) {
 }
 
 void ocg_sidebar_opts_load(const oca_model *m) {
-    const char *v = m ? oca_model_setting(m, OCG_SB_SETTING_KEY) : NULL;
-    if (v && v[0]) oca_sidebar_opts_parse(ocg_menu_sb(), v);
+    oca_sidebar_opts_load(ocg_menu_sb(), m);
 }
 
 void ocg_sidebar_open_section_menu(ocg_window *hwnd, int sec) {

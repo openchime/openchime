@@ -4654,14 +4654,9 @@ void oca_sidebar_opts_encode(const oca_sidebar_opts *o, char *out, size_t cap) {
              o->sort[OCA_SB_CHANNELS], o->filter[OCA_SB_CHANNELS], o->collapsed[OCA_SB_CHANNELS],
              o->sort[OCA_SB_DMS],      o->filter[OCA_SB_DMS],      o->collapsed[OCA_SB_DMS]);
     if (used < 0 || (size_t)used >= cap) return;
-    if (o->n_starred) {
+    {   /* the ids are in settings of their own (oca_sidebar_ids_encode) */
         size_t at = (size_t)used;
-        at += (size_t)snprintf(out + at, cap - at, ";s:");
-        for (uint8_t i = 0; i < o->n_starred && at + 24 < cap; i++)
-            at += (size_t)snprintf(out + at, cap - at, "%s%llu", i ? "," : "",
-                                   (unsigned long long)o->starred[i]);
-    }
-    if ((size_t)used < cap) {
+        if (at + 8 < cap) snprintf(out + at, cap - at, ";v:2");
         size_t at2 = strlen(out);
         if (at2 + 8 < cap) snprintf(out + at2, cap - at2, ";sc:%u", o->collapsed[OCA_SB_STARRED]);
         size_t at4 = strlen(out);   /* the pins' group closed or open */
@@ -4689,18 +4684,62 @@ void oca_sidebar_opts_encode(const oca_sidebar_opts *o, char *out, size_t cap) {
             snprintf(out + at4, cap - at4, ";ho:%u,%u,%u;p:%u,%u,%u", o->hide_muted, o->private_apart, o->mentions_first,
                      o->sort[OCA_SB_PRIVATE], o->filter[OCA_SB_PRIVATE], o->collapsed[OCA_SB_PRIVATE]);
     }
-    /* Custom sections, one ";u:" run each: name|sort,filter,collapsed|ids.
-     * Appended for the same reason as everything above — an older client parses the
-     * prefix it knows and ignores this. */
+    /* Custom sections, one ";u:" run each: name|sort,filter,collapsed|, where the
+     * ids once followed. Appended for the same reason as everything above — an
+     * older client parses the prefix it knows and ignores this. */
     for (int i = 0; i < o->n_custom; i++) {
         size_t at = strlen(out);
         if (at + strlen(o->custom[i].name) + 24 >= cap) break;
-        at += (size_t)snprintf(out + at, cap - at, ";u:%s|%u,%u,%u|", o->custom[i].name,
-                               o->custom[i].sort, o->custom[i].filter, o->custom[i].collapsed);
-        for (uint8_t k = 0; k < o->custom[i].n_ids && at + 24 < cap; k++)
-            at += (size_t)snprintf(out + at, cap - at, "%s%llu", k ? "," : "",
-                                   (unsigned long long)o->custom[i].ids[k]);
+        snprintf(out + at, cap - at, ";u:%s|%u,%u,%u|", o->custom[i].name,
+                 o->custom[i].sort, o->custom[i].filter, o->custom[i].collapsed);
     }
+}
+
+const char *oca_sidebar_key(int k) {
+    static const char *const KEY[OCA_SB_KEYS] = { "sidebar", "sidebar.s", "sidebar.u1", "sidebar.u2", "sidebar.u3",
+                                                  "sidebar.u4", "sidebar.u5", "sidebar.u6", "sidebar.u7", "sidebar.u8" };
+    return k >= 0 && k < OCA_SB_KEYS ? KEY[k] : "";
+}
+
+/* Base 36: thirteen digits at most for any id, so thirty-two and their commas
+ * take 447 bytes. */
+void oca_sidebar_ids_encode(const oca_sidebar_opts *o, int k, char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = '\0';
+    if (k < 1 || k >= OCA_SB_KEYS || (k >= 2 && k - 2 >= o->n_custom)) return;
+    const uint64_t *ids = k == 1 ? o->starred : o->custom[k - 2].ids;
+    uint8_t n = k == 1 ? o->n_starred : o->custom[k - 2].n_ids;
+    size_t at = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        char d[14];
+        int j = (int)sizeof d - 1;
+        d[j] = '\0';
+        for (uint64_t v = ids[i]; v || j == (int)sizeof d - 1; v /= 36) d[--j] = "0123456789abcdefghijklmnopqrstuvwxyz"[v % 36];
+        if (at + strlen(d + j) + 2 > cap) return;
+        at += (size_t)snprintf(out + at, cap - at, "%s%s", i ? "," : "", d + j);
+    }
+}
+
+void oca_sidebar_ids_parse(oca_sidebar_opts *o, int k, const char *s) {
+    if (k < 1 || k >= OCA_SB_KEYS || (k >= 2 && k - 2 >= o->n_custom)) return;
+    uint64_t *ids = k == 1 ? o->starred : o->custom[k - 2].ids;
+    uint8_t *n = k == 1 ? &o->n_starred : &o->custom[k - 2].n_ids;
+    uint8_t max = k == 1 ? OCA_SB_STARRED_MAX : OCA_SB_CUSTOM_IDS;
+    *n = 0;
+    while (s && *s && *n < max) {
+        char *end = NULL;
+        unsigned long long v = strtoull(s, &end, 36);
+        if (!end || end == s) break;
+        if (v) ids[(*n)++] = (uint64_t)v;
+        if (*end != ',') break;
+        s = end + 1;
+    }
+}
+
+void oca_sidebar_opts_load(oca_sidebar_opts *o, const oca_model *m) {
+    const char *v = m ? oca_model_setting(m, oca_sidebar_key(0)) : NULL;
+    if (!v || !v[0] || !oca_sidebar_opts_parse(o, v)) return;
+    for (int k = 1; k < OCA_SB_KEYS; k++) oca_sidebar_ids_parse(o, k, oca_model_setting(m, oca_sidebar_key(k)));
 }
 
 /* ---- the graphical client's rail -------------------------------------------- */
@@ -4868,10 +4907,11 @@ void oca_chan_colors_parse(oca_chan_colors *c, const char *s) {
     }
 }
 
-void oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s) {
+int oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s) {
     unsigned cs, cf, cc, ds, df, dc;
-    if (!s || !*s) return;
-    if (sscanf(s, "c:%u,%u,%u;d:%u,%u,%u", &cs, &cf, &cc, &ds, &df, &dc) != 6) return;
+    if (!s || !*s) return 0;
+    if (sscanf(s, "c:%u,%u,%u;d:%u,%u,%u", &cs, &cf, &cc, &ds, &df, &dc) != 6) return 0;
+    const char *v2 = strstr(s, ";v:2"), *first_u = strstr(s, ";u:");
     /* The starred list and its collapse are optional suffixes, so a bucket written
      * by an older client parses fine and simply has none. */
     o->n_starred = 0;
@@ -4953,6 +4993,7 @@ void oca_sidebar_opts_parse(oca_sidebar_opts *o, const char *s) {
     o->sort[OCA_SB_DMS]           = (uint8_t)(ds <= OCA_SB_SORT_UNREAD ? ds : OCA_SB_SORT_AZ);
     o->filter[OCA_SB_DMS]         = (uint8_t)(df <= OCA_SB_FILTER_ACTIVE ? df : OCA_SB_FILTER_ALL);
     o->collapsed[OCA_SB_DMS]      = (uint8_t)(dc ? 1 : 0);
+    return v2 && (!first_u || v2 < first_u);
 }
 
 /* Render a channel's sidebar label. A DM has no name on the wire, so it is
@@ -5181,6 +5222,7 @@ int oca_sidebar_assign(oca_sidebar_opts *o, uint64_t channel_id, int idx) {
     if (!o || !channel_id) return 0;
     int changed = 0, cur = oca_sidebar_section_of(o, channel_id);
     if (cur == idx) return 0;
+    if (idx >= 0 && idx < o->n_custom && o->custom[idx].n_ids >= OCA_SB_CUSTOM_IDS) return 0;   /* full: it stays where it is */
     if (cur >= 0) {                        /* out of the old one first: at most one */
         for (uint8_t k = 0; k < o->custom[cur].n_ids; k++)
             if (o->custom[cur].ids[k] == channel_id) {
@@ -5192,7 +5234,6 @@ int oca_sidebar_assign(oca_sidebar_opts *o, uint64_t channel_id, int idx) {
             }
     }
     if (idx < 0 || idx >= o->n_custom) return changed;
-    if (o->custom[idx].n_ids >= OCA_SB_CUSTOM_IDS) return changed;   /* full: refuse */
     o->custom[idx].ids[o->custom[idx].n_ids++] = channel_id;
     return 1;
 }

@@ -2009,6 +2009,20 @@ the reply in the scroll once, whether it arrives live or with the history,
 counts it toward unread once, and notifies it once: as a thread notice when
 the thread is one of yours, otherwise as a channel message.
 
+### The sidebar's settings
+
+What a person does to their sidebar -- sorts, filters, what is collapsed and
+shown, starred conversations, sections of their own -- follows their account, in
+the settings of the client type they did it in. A setting holds 512 bytes, so it
+is several (`oca_sidebar_opts_load`, `oca_client_save_sidebar`): `sidebar`, the
+choices and the sections' names; `sidebar.s`, the starred conversations' ids; and
+`sidebar.u1` to `sidebar.u8`, each section's. The ids are in base 36, so the 32
+starred and the 32 in each of eight sections fit whatever the ids are. A 33rd is
+refused -- "Starred is full (32).", "That section is full (32)." -- and stays where
+it was. A `sidebar` written before the ids had settings of their own, with the ids
+in it, still reads, and the next change writes the new form; a client from before
+reads the choices from the new form, without the ids.
+
 ### Channel colours
 
 A person can colour a channel to tell it apart: its menu's **Colour…** opens a

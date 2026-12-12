@@ -370,6 +370,7 @@ static void test_pinned_app(void) {
  * - Custom sections can be renamed or removed. (Desktop)
  * - A full section says "That section is full (32)." (Desktop)
  * - Starring is capped: "Starred is full (32)." (Desktop)
+ * - The stars and every section's conversations follow your account to your other devices, up to the limits, whatever the conversations' ids. (All clients)
  */
 static void test_sections_app(void) {
     room r;
@@ -405,8 +406,26 @@ static void test_sections_app(void) {
         CHECK(ui_click_id(c, "sidebar.find") == 0);
         for (int k = 0; k < 4; k++) ui_key(c, "Backspace", 0, 0);
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        /* Starred collapsed, so the rest show; "Full" removed: its conversations return to Channels. */
+        /* Starred collapsed, so the rest show. That saved it all: the ids now in
+         * settings of their own, none lost, and another of her devices has them. */
         CHECK(section_id(c, "Starred", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0 && name_has(c, id, "collapsed"));
+        {
+            static const char *const K[2] = { "sidebar.s", "sidebar.u1" };
+            for (int k = 0; k < 2; k++) {
+                char sql[260];
+                snprintf(sql, sizeof sql, "SELECT length(value)-length(replace(value,',','')) FROM client_settings WHERE key='%s'", K[k]);
+                CHECK(ui_db_int(r.f.d, sql) == 31);
+            }
+            ui_client *c2 = app_as(&r, "carol");
+            CHECK(c2 != NULL);
+            if (c2) {
+                CHECK_SCREEN(c2, section_id(c2, "Starred", id, sizeof id) && section_id(c2, "Full", id, sizeof id));
+                CHECK(conv_menu(c2, ids[33]) == 0 || (ui_click_id(c2, "sidebar.find") == 0 && ui_text(c2, "c33") == 0 && ui_sync(c2) == 0 && conv_menu(c2, ids[33]) == 0));
+                CHECK(ui_click_id(c2, "menu.30") == 0 && ui_sync(c2) == 0);
+                CHECK_SCREEN(c2, ui_shows(c2, "Starred is full (32)."));          /* all thirty-two came */
+            }
+        }
+        /* "Full" removed: its conversations return to Channels. */
         CHECK(section_id(c, "Full", id, sizeof id) && right_click(c, id) == 0 && ui_sync(c) == 0);
         CHECK(menu_id_named(c, "Remove", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         if (ui_tree_has(c, "modal.button.remove", NULL, 0)) CHECK(ui_click_id(c, "modal.button.remove") == 0 && ui_sync(c) == 0);

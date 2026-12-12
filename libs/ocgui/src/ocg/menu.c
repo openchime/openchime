@@ -506,9 +506,5 @@ const ocg_subrows *ocg_menu_subrows(void) { return g_subrows; }
 int   ocg_menu_n_subrows(void) { return g_n_subrows; }
 
 void ocg_menu_sb_save(void) {
-    if (!ocg_ui_client()) return;
-    /* Up to 32 starred channel ids: a truncated setting would drop stars silently. */
-    char enc[512];
-    oca_sidebar_opts_encode(&g_sb, enc, sizeof enc);
-    oca_client_set_setting(ocg_ui_client(), OCG_MENU_SB_KEY, enc);
+    oca_client_save_sidebar(ocg_ui_client(), &g_sb);
 }

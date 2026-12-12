@@ -1473,6 +1473,19 @@ void oca_client_set_setting(oca_client *c, const char *key, const char *value) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_save_sidebar(oca_client *c, const oca_sidebar_opts *o) {
+    char enc[OCW_SETTING_VALUE_MAX + 1];
+    if (!c || !o) return;
+    /* The ids first, so one cut off part way still has the old value whole. A
+     * section's own even when empty: the one before it there may have had some. */
+    for (int k = 1; k < 2 + o->n_custom; k++) {
+        oca_sidebar_ids_encode(o, k, enc, sizeof enc);
+        oca_client_set_setting(c, oca_sidebar_key(k), enc);
+    }
+    oca_sidebar_opts_encode(o, enc, sizeof enc);
+    oca_client_set_setting(c, oca_sidebar_key(0), enc);
+}
+
 void oca_client_set_draft(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                          const char *body) {
     if (!c || !channel_id) return;

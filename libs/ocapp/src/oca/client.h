@@ -479,6 +479,8 @@ void oca_client_toggle_prefs(oca_client *c, int open);
  * oca_model_setting) and syncs to the user's other same-type devices. */
 void oca_client_set_client_type(oca_client *c, const char *client_type);
 void oca_client_set_setting(oca_client *c, const char *key, const char *value);
+/* The sidebar's options, as the settings oca_sidebar_opts_load reads. */
+void oca_client_save_sidebar(oca_client *c, const oca_sidebar_opts *o);
 /* Drafts (REQ-223, ARCH-101). `thread_root` is 0 for the channel itself; an
  * empty or NULL body deletes the draft. */
 /* A NAMED draft (REQ-223) in a conversation, beside its composer's: `draft_id`
