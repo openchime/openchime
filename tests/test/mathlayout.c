@@ -75,7 +75,7 @@ static void test_subset(void) {
 }
 
 static void test_placement(void) {
-    const oct_math_item *x, *two, *a, *b, *i;
+    const oct_math_item *x = NULL, *two = NULL, *a = NULL, *b = NULL, *i = NULL;
     /* A superscript is smaller, raised, after its base. */
     CHECK(lay("x^2", 0) && (x = text_item("x")) && (two = text_item("2")));
     CHECK(x && two && two->size < x->size && two->y < x->y && two->x > x->x && x->italic && !two->italic);

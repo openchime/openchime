@@ -343,7 +343,7 @@ static void test_answers(void) {
     if (bb) {
         int n = snprintf(bb, 64, "{\"verdict\":\"replace\",\"text\":\"");
         memset(bb + n, 'x', big);
-        snprintf(bb + n + big, 64, "\"}");
+        memcpy(bb + n + big, "\"}", 3);
         r = answer(OCD_DLP_MESSAGE, 1, 0, 200, bb);
         CHECK(r.verdict == OCD_DLP_FAILED && r.cause == OCD_DLP_F_MALFORMED);
         free(bb);
@@ -574,7 +574,7 @@ static void test_http_failures(void) {
     if (huge) {
         int n = snprintf(huge, 64, "{\"verdict\":\"allow\",\"pad\":\"");
         memset(huge + n, 'x', OCD_DLP_ANSWER_MAX);
-        snprintf(huge + n + OCD_DLP_ANSWER_MAX, 64, "\"}");
+        memcpy(huge + n + OCD_DLP_ANSWER_MAX, "\"}", 3);
         dlpe_reset_seen(&e);
         dlpe_script s = { .body = huge };
         dlpe_script_add(&e, s); dlpe_script_add(&e, s);
