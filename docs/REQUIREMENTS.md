@@ -312,10 +312,10 @@ where one exists.
   a file. Everyone in the channel has seen them and every change to them; its
   managers, admins and owners have added, edited, moved and removed them, and
   nobody has while it is archived. A web address has said where it goes before
-  it opens ([PROTOCOL.md](./details/PROTOCOL.md) §5.7b). Up to five of them have
-  been shown as **tabs** beside the channel's own: a message's or file's link
-  has shown it there, and a web address a card that opens it, no page being
-  embedded. The same people have been able to hide the Files and Pins tabs for
+  it opens ([PROTOCOL.md](./details/PROTOCOL.md) §5.7b). Up to five links to
+  a message or a file have been shown as **tabs** beside the channel's own,
+  each showing it there; a web address has stayed a bookmark, which opens it in
+  fewer steps. The same people have been able to hide the Files and Pins tabs for
   the channel.
 - **REQ-034.** Each channel has carried an optional human-set **topic/
   description** — a short line shown in the channel header — set by a channel

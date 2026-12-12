@@ -908,8 +908,8 @@ static void test_bookmarks_app(void) {
 }
 
 /* link_tabs_app:
- * - A bookmark can be shown as a tab after the channel's own, up to five; those who may change bookmarks move the tabs and turn one back into a bookmark. (Desktop)
- * - A tab with a message's link shows the message in place, with its files and replies; a web address shows a card with the address and Open. (Desktop)
+ * - A bookmark to a message or file can be shown as a tab after the channel's own, up to five; a web address cannot, and stays a bookmark; those who may change bookmarks move the tabs and turn one back into a bookmark. (Desktop)
+ * - A tab with a message's link shows the message in place, with its files and replies; one you cannot see says "You don't have access to this message.", and one in another workspace says so, with Open. (Desktop)
  * - The Files & links and Pins tabs can be hidden for a channel, and shown again, from the tabs' menu. (Desktop)
  */
 static void test_link_tabs_app(void) {
@@ -934,10 +934,21 @@ static void test_link_tabs_app(void) {
     if (a && b) {
         char nm[200], addr[80];
         CHECK(open_conv(a, 1) == 0 && open_conv(b, 1) == 0 && ui_click_id(a, "header.members") == 0 && ui_click_id(b, "header.members") == 0);
-        /* A web address, added as a tab. */
-        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Runbook") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
-              ui_text(a, "https://example.com/runbook") == 0);
+        /* A web address asked for as a tab: said why not, and a bookmark, whose menu offers no tab either. */
+        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Site") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
+              ui_text(a, "https://example.com/site") == 0);
         CHECK_SCREEN(a, ui_shows(a, "Show as a tab"));
+        CHECK(ui_click_id(a, "form.2") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "Only a link to a message or file can be a tab.", 10));
+        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Site' AND as_tab=0", 1) == 1);
+        for (int k = 0; k < 40 && !ui_tree_has(a, "bookmark.0", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK(rclick_id(a, "bookmark.0") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "menu.6", NULL, 0) && !ui_tree_has(a, "menu.7", NULL, 0) && !ui_tree_has(a, "tab.link.0", NULL, 0));
+        CHECK(ui_click_id(a, "menu.6") == 0 && ui_sync(a) == 0 && bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 0) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(a, "bookmark.0", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        /* A link to a message in a conversation neither is in, added as a tab. */
+        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Runbook") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
+              ui_text(a, "openchime:///c/999/m/5") == 0);
         CHECK(ui_click_id(a, "form.2") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
         CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Runbook' AND as_tab=1", 1) == 1);
         /* A message's link, a bookmark first, then made a tab from its menu. */
@@ -959,13 +970,10 @@ static void test_link_tabs_app(void) {
         CHECK_SCREEN(b, shows_soon(b, "rota.txt", 40) && ui_shows(b, "Thread") && !ui_shows(b, "the newest line here"));
         CHECK_SCREEN(b, ui_tree_has(b, "tab.link.1", nm, sizeof nm) && !strcmp(nm, "Rota, selected"));
         CHECK(ui_check(b, "channels", "link_tab_message", &UI_DEFAULT) == 0);
-        /* The web address: a card that says it, and Open asks first. */
+        /* The one bob cannot see: said, with nothing to open. */
         CHECK(ui_click_id(b, "tab.link.0") == 0 && ui_sync(b) == 0);
-        CHECK_SCREEN(b, ui_tree_has(b, "linktab.address", nm, sizeof nm) && !strcmp(nm, "https://example.com/runbook") && !ui_shows(b, "rota.txt"));
+        CHECK_SCREEN(b, ui_tree_has(b, "linktab.why", nm, sizeof nm) && !strcmp(nm, "You don't have access to this message.") && !ui_tree_has(b, "linktab.open", NULL, 0) && !ui_shows(b, "rota.txt"));
         CHECK(ui_check(b, "channels", "link_tab_card", &UI_DEFAULT) == 0);
-        CHECK(ui_click_id(b, "linktab.open") == 0 && ui_sync(b) == 0);
-        CHECK_SCREEN(b, ui_shows(b, "Open this link?") && ui_shows(b, "example.com"));
-        CHECK(ui_click_id(b, "modal.button.cancel") == 0 && ui_sync(b) == 0);
         /* Moved: the rota first, for bob too, who stays on the tab he had open. */
         CHECK(rclick_id(a, "tab.link.1") == 0 && ui_sync(a) == 0 && ui_click_id(a, "menu.4") == 0 && ui_sync(a) == 0);
         for (int k = 0; k < 40 && !(ui_tree_has(b, "tab.link.0", nm, sizeof nm) && !strcmp(nm, "Rota")); k++) { ui_clock_advance(b, 100); ui_sync(b); }
@@ -992,6 +1000,14 @@ static void test_link_tabs_app(void) {
         CHECK(ui_click_id(a, "menu.21") == 0 && ui_sync(a) == 0);
         for (int k = 0; k < 40 && !ui_tree_has(b, "tab.pins", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
         CHECK_SCREEN(b, ui_tree_has(b, "tab.pins", NULL, 0));
+        /* Another workspace's message, as a tab: said, with Open. */
+        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Elsewhere") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
+              ui_text(a, "openchime://other.example/c/1/m/1") == 0 && ui_click_id(a, "form.2") == 0 &&
+              ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(b, "tab.link.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK(ui_click_id(b, "tab.link.1") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "linktab.why", nm, sizeof nm) && !strcmp(nm, "This message is in another workspace.") &&
+                        ui_tree_has(b, "linktab.open", NULL, 0));
     }
     if (b) CHECK(ui_check(b, "channels", "link_tabs_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);

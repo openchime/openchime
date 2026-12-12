@@ -29,6 +29,10 @@ size_t oct_url_len(const char *b, size_t end, size_t i);
  * the system, and never fetched: oct_url_extract does not include it. */
 size_t oct_url_permalink_len(const char *b, size_t end, size_t i);
 
+/* Whether `address` is, whole, an OpenChime permalink that names a message: the
+ * only bookmark a channel may show as a tab (REQ-397). 1 or 0. */
+int oct_url_is_message_link(const char *address);
+
 typedef struct { size_t start, len; } oct_url_span;
 
 /* Every address in `b[0..len)`, in order, up to `max` — the daemon-facing

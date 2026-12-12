@@ -663,6 +663,9 @@ void ocg_ui_select_tab(int t);
  * or its address on a card (linktab.h). */
 void ocg_ui_select_link_tab(uint64_t id);
 uint64_t ocg_ui_tab_link(void);
+/* Where the message an address links to is, for this person. */
+enum { OCG_LINK_ELSEWHERE = 0, OCG_LINK_HERE, OCG_LINK_UNSEEN };
+int ocg_ui_link_where(const char *address);
 /* The channel's bookmark `id`, when it is a tab; NULL otherwise. */
 const oca_bookmark *ocg_ui_tab_bookmark(const oca_channel *c, uint64_t id);
 const oca_msg *ocg_ui_find_msg(const oca_channel *c, uint64_t mid);

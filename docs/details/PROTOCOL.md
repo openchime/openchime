@@ -1197,7 +1197,8 @@ change them; nobody does while it is archived; a DM has none.
 
    Since version 96 each entry and `SET_BOOKMARK` end with `as_tab` (u8): `1` for
    one shown as a tab after the channel's own, at most 5 of them
-   (`OCW_MAX_TAB_BOOKMARKS`), a sixth refused `INVALID_BOOKMARK`. The same people
+   (`OCW_MAX_TAB_BOOKMARKS`), a sixth refused `INVALID_BOOKMARK`, as is a tab
+   whose address is not a permalink to a message (a file's is its message's). The same people
    hide Files & links or Pins for everyone in the channel, and show them again,
    with `UPDATE_CHANNEL` ops `12` (hide Files), `13` (show Files), `14` (hide
    Pins) and `15` (show Pins), answered with `CHANNEL_INFO` and audited as

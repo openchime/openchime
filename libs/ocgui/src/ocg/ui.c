@@ -606,24 +606,30 @@ const oca_bookmark *ocg_ui_tab_bookmark(const oca_channel *c, uint64_t id) {
     return NULL;
 }
 
-/* The message `address` links to in this workspace, in a conversation this
- * person can see: 1 with its conversation and it (a thread's root for a reply's
- * link); 0 for a web address, a conversation's link, or another workspace's. */
+/* Where the message `address` links to is: OCG_LINK_HERE, in this workspace and
+ * a conversation this person can see, with its conversation and it (a thread's
+ * root for a reply's link); OCG_LINK_UNSEEN, in one they cannot; else
+ * OCG_LINK_ELSEWHERE, another workspace's, or no message's link at all. */
 static int link_message(const oca_model *m, const char *address, uint64_t *channel, uint64_t *message) {
     oca_permalink pl;
-    if (!m || !address || !oca_permalink_parse(address, &pl) || !pl.message) return 0;
+    if (!m || !address || !oca_permalink_parse(address, &pl) || !pl.message) return OCG_LINK_ELSEWHERE;
     if (pl.kind == OCA_PERMALINK_AUDIENCE) {
         const char *here = oca_model_workspace_audience(m);
-        if (!here || strcmp(here, pl.where) != 0) return 0;
+        if (!here || strcmp(here, pl.where) != 0) return OCG_LINK_ELSEWHERE;
     } else if (pl.where[0]) {
         /* The address it was copied from, with its port or without. */
         size_t n = strlen(ocg_ui_host());
-        if (SDL_strncasecmp(pl.where, ocg_ui_host(), n) != 0 || (pl.where[n] && pl.where[n] != ':')) return 0;
+        if (SDL_strncasecmp(pl.where, ocg_ui_host(), n) != 0 || (pl.where[n] && pl.where[n] != ':')) return OCG_LINK_ELSEWHERE;
     }
-    if (!oca_model_channel((oca_model *)m, pl.channel)) return 0;
+    if (!oca_model_channel((oca_model *)m, pl.channel)) return OCG_LINK_UNSEEN;
     *channel = pl.channel;
     *message = pl.thread ? pl.thread : pl.message;
-    return 1;
+    return OCG_LINK_HERE;
+}
+
+int ocg_ui_link_where(const char *address) {
+    uint64_t chan, mid;
+    return link_message(ocg_ui_model(), address, &chan, &mid);
 }
 
 void ocg_ui_select_link_tab(uint64_t id) {
@@ -635,7 +641,7 @@ void ocg_ui_select_link_tab(uint64_t id) {
     g_tab = OCG_TAB_LINK;
     g_tab_link = id;
     uint64_t chan, mid;
-    if (link_message(m, b->address, &chan, &mid)) oca_client_open_thread(g_client, chan, mid);
+    if (link_message(m, b->address, &chan, &mid) == OCG_LINK_HERE) oca_client_open_thread(g_client, chan, mid);
 }
 
 void ocg_ui_select_tab(int t) {

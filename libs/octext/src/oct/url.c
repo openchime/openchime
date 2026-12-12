@@ -108,6 +108,13 @@ size_t oct_url_permalink_len(const char *b, size_t end, size_t i) {
     return j - i;
 }
 
+int oct_url_is_message_link(const char *address) {
+    size_t n = address ? strlen(address) : 0;
+    if (!n || oct_url_permalink_len(address, n, 0) != n) return 0;
+    const char *m = strstr(address, "/m/");   /* no host holds a '/', so this is the message's part */
+    return m && strspn(m + 3, "0") < strlen(m + 3);
+}
+
 /* An inline `code` span opening at `i`: its total length including both
  * backticks, or 0. The same acceptance rules as the formatting parser's, so
  * both walks skip the same bytes: not a run of backticks, opens at a word

@@ -76,6 +76,14 @@ static void test_extent(void) {
         for (size_t k = 0; k < sizeof P / sizeof P[0]; k++)
             CHECK(oct_url_permalink_len(P[k].s, strlen(P[k].s), P[k].i) == P[k].want);
     }
+    /* ...and oct_url_is_message_link only one, whole, that names a message. */
+    CHECK(oct_url_is_message_link("openchime:///c/3/m/4") && oct_url_is_message_link("openchime://ws.example:8443/c/3/m/40"));
+    {
+        static const char *const NO[] = { "openchime:///c/3", "openchime:///c/3/m/", "openchime:///c/3/m/0", "openchime:///c/3/m/4 more",
+                                          "https://example.com/c/3/m/4", "" };
+        for (size_t k = 0; k < sizeof NO / sizeof NO[0]; k++) CHECK(!oct_url_is_message_link(NO[k]));
+        CHECK(!oct_url_is_message_link(NULL));
+    }
 
     /* The opening boundary: start, whitespace, opening bracket, or a run of
      * formatting delimiters looked through to one of those — never a word. */

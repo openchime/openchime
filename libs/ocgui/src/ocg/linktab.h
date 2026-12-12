@@ -1,7 +1,8 @@
 /*
  * OpenChime GUI — a bookmark shown as a tab (REQ-397): a message's link shows
- * the message where it is, with its files and replies, as its thread does; any
- * other address is on a card, with Open. No web page is embedded.
+ * the message where it is, with its files and replies, as its thread does; one
+ * this person cannot see, or in another workspace, has a card that says so, the
+ * second with Open. A web address is never a tab.
  */
 
 #ifndef OCG_LINKTAB_H

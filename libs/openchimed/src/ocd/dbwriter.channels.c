@@ -1169,7 +1169,8 @@ ocd_dbres *ocd_dbw_process_bookmarks(sqlite3 *db, const ocd_job *j) {
             (j->bm_id == 0 && n >= OCW_MAX_BOOKMARKS) || (j->bm_id != 0 && at == n)) {
             r->err_code = OCW_ERR_INVALID_BOOKMARK; return r;
         }
-        if (j->bm_as_tab && bm_tabs(db, j->channel_id, j->bm_id) >= (int)OCW_MAX_TAB_BOOKMARKS) {
+        if (j->bm_as_tab && (!oct_url_is_message_link(a) ||   /* a web address is a bookmark, never a tab */
+                             bm_tabs(db, j->channel_id, j->bm_id) >= (int)OCW_MAX_TAB_BOOKMARKS)) {
             r->err_code = OCW_ERR_INVALID_BOOKMARK; return r;
         }
         if (j->bm_id == 0) {

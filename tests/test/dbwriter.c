@@ -10358,12 +10358,15 @@ static void test_bookmarks(void) {
  * change bookmarks, five at most, one of the five edited without being counted
  * twice; and the Files and Pins tabs hidden and shown, each on its own, by the
  * same people, in no DM and no archived channel. */
-static ocd_dbres *bm_tab(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t id, const char *title, int tab) {
+static ocd_dbres *bm_tab_at(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t id, const char *title, const char *address, int tab) {
     ocd_job *j = ocd_job_new(OCD_JOB_SET_BOOKMARK, 78);
     j->user_id = uid; j->channel_id = ch; j->bm_id = id; j->bm_as_tab = (uint8_t)tab;
-    j->bm_title = strdup(title); j->bm_address = strdup("https://example.com/tab");
+    j->bm_title = strdup(title); j->bm_address = strdup(address);
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
+}
+static ocd_dbres *bm_tab(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t id, const char *title, int tab) {
+    return bm_tab_at(w, uid, ch, id, title, "openchime:///c/1/m/42", tab);
 }
 static void test_link_tabs(void) {
     const char *path = tdb("link_tabs.db");
@@ -10395,6 +10398,17 @@ static void test_link_tabs(void) {
     CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 1)) == OCW_ERR_INVALID_BOOKMARK);
     CHECK(bm_err(bm_tab(w, owner, ch, last, "Renamed", 0)) == 0);
     CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 1)) == 0);
+    /* Only a message's link: not a web address, nor a conversation's link, new
+     * or on a tab already there, which stays as it was; each is a bookmark. */
+    CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 0)) == 0);
+    static const char *const NOT_TAB[] = { "https://example.com/tab", "openchime:///c/1" };
+    for (size_t k = 0; k < sizeof NOT_TAB / sizeof NOT_TAB[0]; k++) {
+        CHECK(bm_err(bm_tab_at(w, owner, ch, 0, "Web", NOT_TAB[k], 1)) == OCW_ERR_INVALID_BOOKMARK);
+        CHECK(bm_err(bm_tab_at(w, owner, ch, chip, "Web", NOT_TAB[k], 1)) == OCW_ERR_INVALID_BOOKMARK);
+        r = bm_tab_at(w, owner, ch, 0, "Web", NOT_TAB[k], 0);
+        CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == 7 + k && !r->bm_rows[6 + k].as_tab && !strcmp(r->bm_rows[5].title, "Chip"));
+        ocd_dbres_free(r);
+    }
     /* Files, then Pins as well, then Files back. */
     static const struct { uint8_t op, mask; } T[] = { { OCW_CHUP_HIDE_FILES, 1 }, { OCW_CHUP_HIDE_FILES, 1 }, { OCW_CHUP_HIDE_PINS, 3 },
                                                       { OCW_CHUP_SHOW_FILES, 2 }, { OCW_CHUP_SHOW_PINS, 0 }, { OCW_CHUP_HIDE_PINS, 2 } };

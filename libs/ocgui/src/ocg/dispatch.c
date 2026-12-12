@@ -7,6 +7,7 @@
 #include "ocg/tour.h"
 #include "ocg/help.h"
 #include "ocs/clock.h"
+#include "oct/url.h"
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
 #include "ocg/about.h"
@@ -149,6 +150,14 @@ static int bm_tabs_full(void) {
     return 1;
 }
 
+/* Only a link to a message, which brings its files, can be a tab: said, for
+ * whoever asked for another address as one. */
+static int bm_not_tab(const char *address) {
+    if (oct_url_is_message_link(address)) return 0;
+    ocg_feedback_failed("Only a link to a message or file can be a tab.");
+    return 1;
+}
+
 /* The bookmark before (`d` -1) or after (1) `ix` that is shown as it is, a tab
  * or a chip; -1 when there is none. */
 static int bm_beside(const oca_channel *c, int ix, int d) {
@@ -172,7 +181,7 @@ void ocg_dispatch_bookmark_edit(ocg_window *hwnd, int ix) {
     ocg_text_field f[3] = {
         { OCG_FF_TEXT,  "Title",   "What the chip or tab says. Up to 80 characters.", "" },
         { OCG_FF_TEXT,  "Address", "An https:// address, or a link to a message or file here.", "" },
-        { OCG_FF_CHECK, "Show as a tab", "Beside Messages, Files and Pins; a channel has up to 5.", "0" },
+        { OCG_FF_CHECK, "Show as a tab", "For a link to a message or file here; a channel has up to 5.", "0" },
     };
     int was_tab = 0;
     if (ix >= 0 && ix < c->n_bookmarks) {
@@ -184,7 +193,7 @@ void ocg_dispatch_bookmark_edit(ocg_window *hwnd, int ix) {
     }
     if (!ocg_modal_form_dialog(hwnd, id ? "Edit bookmark" : "Add a bookmark", f, 3) || !f[0].value[0] || !f[1].value[0]) return;
     int tab = atoi(f[2].value) != 0;
-    if (tab && !was_tab && bm_tabs_full()) tab = 0;
+    if (tab && (bm_not_tab(f[1].value) || (!was_tab && bm_tabs_full()))) tab = 0;   /* a bookmark, then */
     oca_client_set_bookmark(ocg_ui_client(), cid, id, f[0].value, f[1].value, tab);
 }
 
@@ -212,7 +221,8 @@ void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y) {
             OCG_MI_ITEM(3, "Edit\xE2\x80\xA6");
             if (bm_beside(c, ix, -1) >= 0) OCG_MI_ITEM(4, "Move left");
             if (bm_beside(c, ix, 1) >= 0) OCG_MI_ITEM(5, "Move right");
-            OCG_MI_ITEM(7, c->bookmarks[ix].as_tab ? "Show as a bookmark" : "Show as a tab");
+            if (c->bookmarks[ix].as_tab) OCG_MI_ITEM(7, "Show as a bookmark");
+            else if (oct_url_is_message_link(c->bookmarks[ix].address)) OCG_MI_ITEM(7, "Show as a tab");
             OCG_MI_ITEM(6, "Remove");
         }
     }
@@ -259,7 +269,7 @@ static void bookmark_menu_run(ocg_window *hwnd, int cmd) {
     }
     else if (cmd == 7) {
         int tab = !c->bookmarks[ix].as_tab;
-        if (!tab || !bm_tabs_full())
+        if (!tab || (!bm_not_tab(c->bookmarks[ix].address) && !bm_tabs_full()))
             oca_client_set_bookmark(ocg_ui_client(), cid, id, c->bookmarks[ix].title, c->bookmarks[ix].address ? c->bookmarks[ix].address : "", tab);
     }
     else if (cmd == 6) oca_client_remove_bookmark(ocg_ui_client(), cid, id);
@@ -1443,7 +1453,7 @@ int ocg_dispatch_main_main_is_conversation(void) {
          m->storage_open || m->audit_open))
         return 0;
     if (ocg_ui_tab() == OCG_TAB_ABOUT) return 0;
-    if (ocg_ui_tab() == OCG_TAB_LINK && m && !m->thread_open) return 0;   /* an address on its card */
+    if (ocg_ui_tab() == OCG_TAB_LINK && m && !m->thread_open) return 0;   /* a link on its card */
     return !ocg_ui_dm_index_view();
 }
 

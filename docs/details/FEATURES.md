@@ -811,8 +811,8 @@ Each behaviour is marked with where it applies:
 - Create a channel asks a lower-case name with no spaces, and Public or Private. *(Desktop)* — `channels/creating_channels_app`
 - A channel's bookmarks sit beside its tabs; its managers, admins and owners add, edit, move and remove them, and everyone in it sees each change. *(Desktop)* — `channels/bookmarks_app`
 - A bookmark opens a web address after saying where it goes, and a permalink in the app. *(Desktop)* — `channels/bookmarks_app`
-- A bookmark can be shown as a tab after the channel's own, up to five; those who may change bookmarks move the tabs and turn one back into a bookmark. *(Desktop)* — `channels/link_tabs_app`
-- A tab with a message's link shows the message in place, with its files and replies; a web address shows a card with the address and Open. *(Desktop)* — `channels/link_tabs_app`
+- A bookmark to a message or file can be shown as a tab after the channel's own, up to five; a web address cannot, and stays a bookmark; those who may change bookmarks move the tabs and turn one back into a bookmark. *(Desktop)* — `channels/link_tabs_app`
+- A tab with a message's link shows the message in place, with its files and replies; one you cannot see says "You don't have access to this message.", and one in another workspace says so, with Open. *(Desktop)* — `channels/link_tabs_app`
 - The Files & links and Pins tabs can be hidden for a channel, and shown again, from the tabs' menu. *(Desktop)* — `channels/link_tabs_app`
 - A channel can let only its managers and admins post; anyone else sees "Only this channel's managers and admins can post here." in place of the composer, and nothing is sent. *(Desktop)* — `channels/post_policy_app`
 - The About tab says who can post, with a button for its managers, admins and owners to change it. *(Desktop)* — `channels/post_policy_app`
