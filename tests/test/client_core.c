@@ -7815,9 +7815,17 @@ static void test_directory_filters(void) {
     p.title = NULL; p.tz = "Europe/London";
     n = oca_dir_filter_people(&m, &p, ix, 8);
     CHECK(n == 2 && ix[0] == 0 && ix[1] == 2);
-    p.tz = NULL; p.q = "e";
+    p.tz = NULL; p.q = "ev";
     n = oca_dir_filter_people(&m, &p, ix, 8);
-    CHECK(n == 2 && ix[0] == 1 && ix[1] == 4);   /* bea and Eve; Dee is deactivated */
+    CHECK(n == 1 && ix[0] == 4);                 /* Eve */
+    /* What is typed finds a title and a status too. */
+    p.q = "ENGINEER";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 2 && ix[0] == 0 && ix[1] == 1);   /* Ada and bea; Dee is deactivated */
+    snprintf(users[4].status_text, sizeof users[4].status_text, "At lunch");
+    p.q = "lunch";
+    n = oca_dir_filter_people(&m, &p, ix, 8);
+    CHECK(n == 1 && ix[0] == 4);
     /* Recently active first. */
     p.q = NULL; p.state = OCA_DIR_ANY_STATE; p.sort = OCA_DIR_BY_ACTIVE;
     n = oca_dir_filter_people(&m, &p, ix, 8);

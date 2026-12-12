@@ -771,7 +771,7 @@ static void test_profile_app(void) {
 
 /* directory_app:
  * - Clicking a person in People opens their profile. (Desktop)
- * - People reads "Everyone in this workspace.", searched by name, title or status, with groups first. (Desktop)
+ * - People reads "Everyone, every channel and every group in this workspace.", its people searched by name, title or status, its groups in a tab of their own. (Desktop)
  * - Rows show presence, name, out of office, status or title, and timezone. (Desktop)
  * - Admins also see removed people: "Removed — right-click to bring them back". (Desktop)
  * - Empty: "Nobody by that name." or "The roster is empty."; a row opens the profile. (Desktop)
@@ -810,9 +810,12 @@ static void test_directory_app(void) {
     if (c) {
         char nm[200], id[48];
         CHECK(open_conv(c, 1) == 0 && ui_click_id(c, "shelf.people") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "Everyone in this workspace.") && ui_shows(c, "@crew") && ui_shows(c, "Sketching") &&
+        CHECK_SCREEN(c, ui_shows(c, "Everyone, every channel and every group in this workspace.") && ui_shows(c, "Sketching") &&
                         ui_shows(c, "Removed \xE2\x80\x94 right-click to bring them back"));
         CHECK(ui_check(c, "people", "directory", &UI_DEFAULT) == 0);               /* presence, rows, the removed one's grey tile */
+        CHECK(ui_click_id(c, "dir.tab.groups") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "@crew"));
+        CHECK(ui_click_id(c, "dir.tab.people") == 0 && ui_sync(c) == 0);
         /* Searched by title, by status; nobody: said. */
         CHECK(ui_key(c, "F", 1, 0) == 0 && ui_text(c, "design") == 0 && ui_sync(c) == 0);
         snprintf(id, sizeof id, "people.row.%llu", (unsigned long long)r.dave.id);

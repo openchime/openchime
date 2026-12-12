@@ -2910,7 +2910,7 @@ Each behaviour is marked with where it applies:
 ### People directory
 
 - Clicking a person in People opens their profile. *(Desktop)* — `people/directory_app`
-- People reads "Everyone in this workspace.", searched by name, title or status, with groups first. *(Desktop)* — `people/directory_app`
+- People reads "Everyone, every channel and every group in this workspace.", its people searched by name, title or status, its groups in a tab of their own. *(Desktop)* — `people/directory_app`
 - Rows show presence, name, out of office, status or title, and timezone. *(Desktop)* — `people/directory_app`
 - Admins also see removed people: "Removed — right-click to bring them back". *(Desktop)* — `people/directory_app`
 - Empty: "Nobody by that name." or "The roster is empty."; a row opens the profile. *(Desktop)* — `people/directory_app`

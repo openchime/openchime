@@ -14,7 +14,8 @@ enum { OCA_DIR_BY_NAME = 0, OCA_DIR_BY_ACTIVE, OCA_DIR_BY_MEMBERS };
 
 /* People: by role (OCW_ROLE_*, or -1 for any), by account state (0 any, 1
  * active, 2 deactivated), whose title contains `title` and whose time zone is
- * `tz` (NULL or "" for any), and whose name contains `q`, all ignoring case;
+ * `tz` (NULL or "" for any), and whose name, title or status contains `q`, all
+ * ignoring case;
  * agents are never listed. Sorted by name, or OCA_DIR_BY_ACTIVE: the most
  * recently seen first, then by name. `out` holds indices into m->users. */
 typedef struct {

@@ -35,7 +35,7 @@ size_t oca_dir_filter_people(const oca_model *m, const oca_dir_people *f, size_t
         if (f->state == OCA_DIR_DEACTIVATED && !u->disabled) continue;
         if (!has(u->title, f->title)) continue;
         if (f->tz && f->tz[0] && strcasecmp(u->timezone, f->tz)) continue;
-        if (!has(u->name, f->q) && !has(u->full_name, f->q)) continue;
+        if (!has(u->name, f->q) && !has(u->full_name, f->q) && !has(u->title, f->q) && !has(u->status_text, f->q)) continue;
         out[n++] = i;
     }
     g_m = m; g_sort = f ? f->sort : 0;
