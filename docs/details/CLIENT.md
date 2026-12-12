@@ -2100,7 +2100,10 @@ it is this view's alone — nothing is stored or sent — and lasts until the
 client closes. The rule is the clients', the same in both: the graphical client
 measures lines at the width the message is drawn at; the terminal client counts
 the rows a body wraps to, and `z` shows it whole. A cut message is cut on its
-prefix, so formatting still applies to what shows.
+prefix, so formatting still applies to what shows. The cut never falls inside
+a table: in the graphical client it moves back to the table's start, so the
+table shows whole, as a grid, once the message is opened, and a message that
+starts with a table shows only "Show more" until then.
 
 Both are reachable without a pointer: the message's menu (Ctrl+Up to the
 message, Shift+F10) offers Collapse or Expand, and each "Show …" is a button

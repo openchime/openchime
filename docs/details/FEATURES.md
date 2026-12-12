@@ -1356,6 +1356,8 @@ Each behaviour is marked with where it applies:
 - Clicking "show more" opens a cut-off message. *(Desktop)* — `messages/display_app`
 - A collapsed message shows its first line; a message over 25 lines or 3000 characters shows 10 lines with "Show more". *(Desktop)* — `messages/display_app`
 - A cut message keeps spoilers covered at the cut. *(Desktop)* — `messages/display_app`
+- A long message's cut never falls inside a table: it falls before it, and the table shows whole, as a grid, after "Show more". *(Desktop)* — `messages/long_table_app`
+- A long message that starts with a table shows only "Show more" until it is opened. *(Desktop)* — `messages/long_table_app`
 - Long messages show 10 rows with "… N more lines (z to show)". *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Collapsed messages show "… collapsed (c to expand)"; c folds on every device. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 

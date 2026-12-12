@@ -1584,6 +1584,50 @@ static void test_emoji_size_app(void) {
     room_close(&r);
 }
 
+/* long_table_app:
+ * - A long message's cut never falls inside a table: it falls before it, and the table shows whole, as a grid, after "Show more". (Desktop)
+ * - A long message that starts with a table shows only "Show more" until it is opened. (Desktop)
+ */
+static void test_long_table_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    static char before[8000], first[8000];
+    size_t o = 0;
+    for (int i = 0; i < 5; i++) o += (size_t)snprintf(before + o, sizeof before - o, "line %d of the text\n", i);
+    o += (size_t)snprintf(before + o, sizeof before - o, "| item | count |\n| --- | --- |\n");
+    for (int i = 0; i < 150 && o < sizeof before - 40; i++) o += (size_t)snprintf(before + o, sizeof before - o, "| row %d | %d |\n", i, i * 3);
+    o = (size_t)snprintf(first, sizeof first, "| item | count |\n| --- | --- |\n");
+    for (int i = 0; i < 150 && o < sizeof first - 40; i++) o += (size_t)snprintf(first + o, sizeof first - o, "| row %d | %d |\n", i, i * 3);
+    ocw_channel_info tr;
+    CHECK(ch_create(&r.bob, "table-room", 1, &tr) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, tr.channel_id, NULL) == 0);
+    uint64_t mb = post(&r.bob, tr.channel_id, before), mf = post(&r.bob, tr.channel_id, first);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[4000], id[80], row[80];
+        CHECK(open_conv(c, tr.channel_id) == 0 && lands_soon(c, mb, 40) && lands_soon(c, mf, 40));
+        /* Cut before the table: the text before it, "Show more", and no table source or grid. */
+        snprintf(id, sizeof id, "message.%llu.expand", (unsigned long long)mb);
+        snprintf(row, sizeof row, "message.%llu.table.0", (unsigned long long)mb);
+        CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0) && strstr(msg_name(c, mb, nm, sizeof nm), "line 4 of the text") &&
+                        !strchr(nm, '|') && !ui_tree_has(c, row, NULL, 0));
+        /* Starting with the table: only "Show more". */
+        char idf[80], rowf[80];
+        snprintf(idf, sizeof idf, "message.%llu.expand", (unsigned long long)mf);
+        snprintf(rowf, sizeof rowf, "message.%llu.table.0", (unsigned long long)mf);
+        CHECK_SCREEN(c, ui_tree_has(c, idf, NULL, 0) && !strchr(msg_name(c, mf, nm, sizeof nm), '|') && !ui_tree_has(c, rowf, NULL, 0));
+        CHECK(ui_check(c, "messages", "long_table_cut", &UI_DEFAULT) == 0);
+        /* Opened: the table as a grid. */
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, id, NULL, 0) && ui_tree_has(c, row, NULL, 0));
+        CHECK(ui_click_id(c, idf) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, idf, NULL, 0) && ui_tree_has(c, rowf, NULL, 0));
+        CHECK(ui_check(c, "messages", "long_table_open", &UI_DEFAULT) == 0);
+    }
+    room_close(&r);
+}
+
 /* display_app:
  * - Messages by one author within 5 minutes are grouped; never call events, actions or deleted messages. (Desktop)
  * - Messages in a group sit closer together. (Desktop)
@@ -2148,6 +2192,7 @@ int run_messages_tests(void) {
     FLOW(jump_date_app);
     FLOW(message_focus_app);
     FLOW(display_app);
+    FLOW(long_table_app);
     FLOW(emoji_size_app);
     FLOW(error_words_app);
     FLOW(catch_up);

@@ -1504,8 +1504,11 @@ int ocg_msgtext_in_tables(const oct_rt_table *t, int nt, size_t pos) {
 
 /* Where a long body is cut (CLIENT.md "Long messages"): the start of its line
  * COLLAPSE_SHOW + 1 as it wraps at `cw`, when it runs past COLLAPSE_LINES lines
- * or COLLAPSE_CHARS characters; else 0. Measured on the text as written. */
-static size_t long_cut(const char *b, size_t blen, float cw) {
+ * or COLLAPSE_CHARS characters, into *cut, and 1; else 0. Measured on the text
+ * as written. A cut that would fall inside a table falls before it instead, so
+ * no table shows as its source: a body that starts with one shows nothing
+ * until it is opened (*cut 0). */
+static int long_cut(const char *b, size_t blen, float cw, size_t *cut_out) {
     size_t chars = 0;
     for (size_t i = 0; i < blen; i++) if (((unsigned char)b[i] & 0xC0) != 0x80) chars++;
     size_t nl = 0;
@@ -1521,8 +1524,19 @@ static size_t long_cut(const char *b, size_t blen, float cw) {
     if (mt.lines <= COLLAPSE_LINES && chars <= COLLAPSE_CHARS) return 0;
     if (n <= COLLAPSE_SHOW) return 0;
     size_t cut = ln[COLLAPSE_SHOW].off;
+    if (memchr(b, '|', cut)) {
+        size_t nt = oct_rt_tables(b, blen, NULL, 0);
+        oct_rt_table *t = nt ? malloc(nt * sizeof *t) : NULL;
+        if (nt && t) {
+            nt = oct_rt_tables(b, blen, t, nt);
+            for (size_t k = 0; k < nt; k++)
+                if (cut > t[k].start && cut < t[k].start + t[k].len) { cut = t[k].start; break; }
+        }
+        free(t);
+    }
     while (cut > 0 && (b[cut - 1] == '\n' || b[cut - 1] == '\r')) cut--;
-    return cut;
+    *cut_out = cut;
+    return 1;
 }
 
 /* The body cut at `cut`, into `out` (OCW_MAX_BODY_SIZE + 8 bytes), and its length.
@@ -1669,7 +1683,7 @@ ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw) {
             const char *nl = memchr(b + lead0, '\n', blen - lead0);
             cut = nl ? (size_t)(nl - b) : blen;
             cutkind = 1;
-        } else if ((cut = long_cut(b, blen, cw)) != 0) {
+        } else if (long_cut(b, blen, cw, &cut)) {
             cutkind = 2;
         }
         if (cutkind && cut <= OCW_MAX_BODY_SIZE) {
