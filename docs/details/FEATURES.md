@@ -3714,6 +3714,7 @@ Each behaviour is marked with where it applies:
 - Choosing another voice stops the sample. *(Desktop)* — `read_aloud/voice_settings_app`
 - Play beside the voice field shows busy until the sample plays; with Automatic chosen it says "Pick a voice first." *(Desktop)* — `read_aloud/voice_settings_app`
 - The voice list has Automatic and each voice the server offers. *(Desktop)* — `read_aloud/voice_settings_app`
+- A voice chosen before and not offered now is kept: Edit profile shows Automatic, saving leaves the voice as it was, and the person's messages are read in the voice the server would choose. *(All clients)* — `read_aloud/voice_settings_app`
 - The voice menu lists voices with languages; no audio plays. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Listening

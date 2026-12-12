@@ -618,6 +618,7 @@ static void test_talking_mode_app(void) {
  * - A voice sample plays separately; a new one cuts off the last. (Desktop)
  * - Choosing another voice stops the sample. (Desktop)
  * - No sample within 12 seconds says "That voice could not be played just now." (Desktop)
+ * - A voice chosen before and not offered now is kept: Edit profile shows Automatic, saving leaves the voice as it was, and the person's messages are read in the voice the server would choose. (All clients)
  */
 static void test_voice_settings_app(void) {
     room r;
@@ -660,6 +661,12 @@ static void test_voice_settings_app(void) {
         CHECK(ui_sync(c) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:carol' AND voice_id='harness-m'") == 0; k++) ui_sync(c);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:carol' AND voice_id='harness-m'") == 1);
+        /* One this server does not offer, set by another client: Automatic, and kept by Save. */
+        CHECK(profile(&r.carol, "", "another-voice") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "selfcard.53") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "form.6", nm, sizeof nm) && strstr(nm, "Automatic"));
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE subject='local:carol' AND voice_id='another-voice'") == 1);
         CHECK(ui_check(c, "read_aloud", "voice_settings_app_end", &UI_DEFAULT) == 0);
     }
     speech_close(&r, data);

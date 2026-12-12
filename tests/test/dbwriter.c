@@ -5,6 +5,7 @@
  * every job done on the test's thread when the test runs it. */
 
 #include "oct/searchq.h"
+#include "ocd/voice_pick.h"
 #include "ocd/auth.h"       /* ocd_sha256, to re-derive an invitation's id */
 #include "ocs/clock.h"
 #include "ocd/config.h"     /* OCD_DEPLOY_* */
@@ -7166,6 +7167,85 @@ static void test_name_pronunciation(void) {
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_TTS_ERR && r->err_code == OCW_ERR_NOT_RENDERABLE);
     ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* `uid`'s voice as GET_PROFILE gives it, into `out`. */
+static void voice_of(ocd_dbwriter *w, uint64_t uid, char *out, size_t cap) {
+    ocd_job *j = ocd_job_new(OCD_JOB_GET_PROFILE, 9);
+    j->user_id = uid;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    snprintf(out, cap, "%s", r && r->type == OCD_RES_PROFILE_INFO && r->pf_voice_id ? r->pf_voice_id : "(none)");
+    ocd_dbres_free(r);
+}
+
+/* The voice message `mid` is read in, with `voices` offered: its index in them;
+ * what the lookup chose is then written back as the daemon does. */
+static int voice_read(ocd_dbwriter *w, uint64_t author, uint64_t mid, const char *voices) {
+    ocd_job *j = ocd_job_new(OCD_JOB_TTS_LOOKUP, 10);
+    j->user_id = author; j->message_id = mid;
+    j->tts_model_version = strdup("test");
+    j->tts_voices = strdup(voices);
+    j->tts_lang = strdup("en-US");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    int v = r && r->type == OCD_RES_TTS_META ? r->tts_voice : -1, persist = r ? r->tts_persist : 0;
+    ocd_dbres_free(r);
+    if (persist) {
+        char id[32] = "";
+        const char *p = voices;
+        for (int i = 0; i < v && p; i++) { p = strchr(p, ','); if (p) p++; }
+        if (p) snprintf(id, sizeof id, "%.*s", (int)strcspn(p, ","), p);
+        j = ocd_job_new(OCD_JOB_TTS_VOICE_SET, 0);
+        j->user_id = author;
+        j->pf_voice_id = strdup(id);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres_free(wait_result(w));
+    }
+    return v;
+}
+
+/* A voice on a profile is kept as it was sent (REQ-292): one not offered is
+ * stored and given back, the person's messages read meanwhile in the voice the
+ * server would choose for them, and it stands again when it is offered. */
+static void test_voice_kept(void) {
+    const char *path = tdb("voicekept.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t dana = reg(w, "vk-dana", "pw", OCW_ROLE_OWNER);
+    uint64_t mid = send_id(w, dana, 1, "read me");
+    CHECK(dana && mid);
+    char v[64];
+    /* No voice of hers: one is chosen for her -- the voice a missing one falls back to. */
+    int chosen = ocd_voice_pick("en-US", "a-m,b-f,c-m", NULL, NULL, dana, &(int){ 0 });
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_PROFILE, 1);
+    j->user_id = dana;
+    j->pf_voice_id = strdup("gone-f");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_PROFILE_INFO && r->pf_voice_id && !strcmp(r->pf_voice_id, "gone-f"));
+    ocd_dbres_free(r);
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
+    /* Read in the fallback, and hers not written over. */
+    CHECK(voice_read(w, dana, mid, "a-m,b-f,c-m") == chosen);
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
+    /* None offered at all, as with read-aloud off; then hers offered again. */
+    CHECK(voice_read(w, dana, mid, "") == 0);
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
+    CHECK(voice_read(w, dana, mid, "a-m,b-f,gone-f") == 2);
+    /* An empty voice keeps it. */
+    j = ocd_job_new(OCD_JOB_SET_PROFILE, 1);
+    j->user_id = dana;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+    voice_of(w, dana, v, sizeof v);
+    CHECK(!strcmp(v, "gone-f"));
     ocd_dbwriter_stop(w);
     cleanup_db(path);
 }
@@ -17596,6 +17676,7 @@ int run_dbwriter_tests(void) {
     test_shared_invite();
     test_status_and_profile();
     test_name_pronunciation();
+    test_voice_kept();
     test_collapsed();
     test_find_at_time();
     test_move_message();

@@ -1591,7 +1591,11 @@ where one exists.
   is one whose pronouns it reads, else from a stable choice keyed on their account, and the
   user has been able to change it by name from the list the server offers, hearing any
   voice on request before choosing it. A change has
-  applied to messages rendered afterwards, not retroactively.
+  applied to messages rendered afterwards, not retroactively. A voice chosen has
+  been kept when the server stops offering it, read-aloud turned off included:
+  meanwhile the person's messages have been read in the voice the server would
+  choose for them, shown as automatic, and the chosen one has stood again once
+  offered.
 - **REQ-293.** Speech has been **synthesized on the server, once per
   message text, voice and language**, by the daemon itself from a voice model installed beside it (ARCH-111), and
   kept so every later listener and every re-listen reuses it. Identical text in the same

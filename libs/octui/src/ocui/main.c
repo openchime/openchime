@@ -2129,17 +2129,21 @@ static void menu_build_voices(const oca_model *m) {
     for (size_t i = 0; i < m->n_users; i++)
         if (m->users[i].user_id == m->user_id) { mine = m->users[i].voice_id; break; }
     g_nmenu = 0;
+    int offered = 0;
     uint8_t nv = oca_model_tts_voice_count(m);
     for (uint8_t k = 0; k < nv && k < OCA_VOICE_MAX && g_nmenu < (int)(sizeof g_menu / sizeof *g_menu); k++) {
         const oca_voice *v = oca_model_tts_voice(m, k);
         if (!v) continue;
+        if (mine[0] && !strcmp(mine, v->id)) offered = 1;
         snprintf(g_voice_labels[k], sizeof g_voice_labels[k], "%s%s%s%s%s", v->label[0] ? v->label : v->id,
                  v->lang[0] ? " (" : "", v->lang, v->lang[0] ? ")" : "",
                  mine[0] && !strcmp(mine, v->id) ? "  \xe2\x9c\x93 current" : "");
         g_menu[g_nmenu++] = (menuitem){ g_voice_labels[k], ACT_VOICE0 + k };
     }
     const char *say = oca_model_tts_preview(m);
-    if (say && say[0]) snprintf(g_voice_title, sizeof g_voice_title, "Read-aloud voice \xe2\x80\x94 each says \"%s\"", say);
+    /* One chosen before and not offered now is kept, and read as none chosen. */
+    if (mine[0] && !offered) snprintf(g_voice_title, sizeof g_voice_title, "Read-aloud voice \xe2\x80\x94 automatic: yours is not offered now");
+    else if (say && say[0]) snprintf(g_voice_title, sizeof g_voice_title, "Read-aloud voice \xe2\x80\x94 each says \"%s\"", say);
     else               snprintf(g_voice_title, sizeof g_voice_title, "Read-aloud voice");
 }
 

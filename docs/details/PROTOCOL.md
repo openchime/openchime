@@ -3025,7 +3025,10 @@ they follow is [EMAIL.md](./EMAIL.md) §2.
 The whole profile in one frame, because it is edited on one screen and
 committed by one button — a field-at-a-time wire would let Cancel mean "some of
 it stuck". An empty field CLEARS that column (except `voice_id`, where empty keeps the
-stored voice, so a client that knows nothing of read-aloud cannot clear it): the user deleted it, which is a
+stored voice, so a client that knows nothing of read-aloud cannot clear it; a voice
+`TTS_INFO` does not list is stored as sent, never refused, so a choice outlives
+read-aloud being off: until it is listed the person is read in the voice the daemon
+would choose for them, and a client shows it as automatic): the user deleted it, which is a
 thing they did, and is a different fact from never having set it.
 `pronunciation` is how the name is said, written for a reader ("DAH-na LEE"),
 at most 100 bytes (`OCW_MAX_PRONUNCIATION`); longer is refused with
