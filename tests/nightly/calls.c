@@ -1357,9 +1357,10 @@ static int overlaps(ui_client *c, const char *const *ids, int n) {
  * what the header's icons leave it, and Leave stops short of End. */
 static int call_layout_clear(ui_client *c) {
     static const char *const H[] = { "call.title", "call.chat", "call.page", "call.record", "call.layout", "call.selfview" };
-    static const char *const B[] = { "call.mute", "call.camera", "call.share", "call.invite", "call.settings", "call.leave", "call.end" };
+    static const char *const B[] = { "call.mute", "call.camera", "call.share", "call.hand", "call.react", "call.invite", "call.settings", "call.leave", "call.end" };
+    const int nb = (int)(sizeof B / sizeof B[0]);
     int l, t, rr, bb, ll, lt, lr, lb, el, et, er, eb;
-    int ok = overlaps(c, H, 6) == 0 && overlaps(c, B, 7) == 0;
+    int ok = overlaps(c, H, 6) == 0 && overlaps(c, B, nb) == 0;
     if (!item_rect(c, "call.title", &l, &t, &rr, &bb) || rr - l <= 0) { printf("    the title has %d px\n", rr - l); ok = 0; }   /* what the icons leave */
     if (!item_rect(c, "call.leave", &ll, &lt, &lr, &lb) || !item_rect(c, "call.end", &el, &et, &er, &eb) || lr >= el) {
         printf("    Leave ends at %d, End starts at %d\n", lr, el);
@@ -1367,7 +1368,7 @@ static int call_layout_clear(ui_client *c) {
     }
     if (!ok) {   /* where each one is, to see why */
         for (int i = 0; i < 6; i++) if (item_rect(c, H[i], &l, &t, &rr, &bb)) printf("    %s: %d..%d\n", H[i], l, rr);
-        for (int i = 0; i < 7; i++) if (item_rect(c, B[i], &l, &t, &rr, &bb)) printf("    %s: %d..%d\n", B[i], l, rr);
+        for (int i = 0; i < nb; i++) if (item_rect(c, B[i], &l, &t, &rr, &bb)) printf("    %s: %d..%d\n", B[i], l, rr);
     }
     return ok;
 }
@@ -1431,11 +1432,16 @@ static void test_call_view_app(void) {
         /* Header and bar clear of each other, here and in a narrower window. */
         CHECK_SCREEN(c, call_layout_clear(c));
         {
-            ui_settings narrow = UI_DEFAULT;
-            narrow.w = 900;
-            CHECK(ui_settings_apply(c, &narrow) == 0 && ui_sync(c) == 0);
-            CHECK_SCREEN(c, call_layout_clear(c));
-            CHECK(ui_check(c, "calls", "call_view_narrow", &narrow) == 0);
+            static const int WIDTH[] = { 1000, 900, 820, 740, 640 };          /* the last, as narrow as it goes */
+            for (size_t k = 0; k < sizeof WIDTH / sizeof WIDTH[0]; k++) {
+                ui_settings narrow = UI_DEFAULT;
+                narrow.w = WIDTH[k];
+                CHECK(ui_settings_apply(c, &narrow) == 0 && ui_sync(c) == 0);
+                if (!call_layout_clear(c)) printf("    at %d wide\n", WIDTH[k]);
+                CHECK_SCREEN(c, call_layout_clear(c));
+                if (WIDTH[k] == 900) CHECK(ui_check(c, "calls", "call_view_narrow", &narrow) == 0);
+                if (WIDTH[k] == 640) CHECK(ui_check(c, "calls", "call_view_narrowest", &narrow) == 0);
+            }
             CHECK(ui_settings_apply(c, &UI_DEFAULT) == 0 && ui_sync(c) == 0);
         }
         /* Mute: said, announced; the hint. */

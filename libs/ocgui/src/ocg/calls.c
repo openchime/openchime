@@ -1503,6 +1503,10 @@ void ocg_calls_draw_call_page(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) { 
 /* One of the call view header's buttons, as it is laid out. */
 typedef struct { int on; const char *label; int icon; float w; } hdr_btn;
 
+/* The buttons of the call's bar that can be an icon alone and are always there, between
+ * Mute and Leave: the camera, Share, React, Invite and Settings. */
+enum { CALL_BAR_ICONS = 5 };
+
 void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     /* The buttons are the frame's (ocg_calls_call_rects_reset): the sidebar's Calls rows
      * drawn before this keep theirs. */
@@ -1926,12 +1930,12 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     ocg_rectf endb = ocg_draw_rf(0, 0, 0, 0);
     const char *end_label = "End for everyone";
     if (m->call.starter == m->user_id) {
-        /* The shortest the row before it can be -- Mute, the four as icons,
+        /* The shortest the row before it can be -- Mute, the five as icons,
          * Leave -- decides End's label before anything is laid out: when that
          * row does not fit beside "End for everyone" and its gap, End says only
          * "End", so the row never runs under it. */
         float iw = OCG_UIS(46), mw = ocg_msgtext_call_button_w(muted ? "Unmute" : "Mute", OCP_ICON_MIC);
-        float shortest = mw + 10 + iw + 10 + iw + 10 + iw + 10 + iw + 10 + ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
+        float shortest = mw + 10 + CALL_BAR_ICONS * (iw + 10) + ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
         float gap = OCG_UIS(40);
         if (x + shortest > rx - ocg_msgtext_call_button_w(end_label, -1) - gap) { end_label = "End"; gap = OCG_UIS(16); }
         endb = ocg_draw_rf(rx - ocg_msgtext_call_button_w(end_label, -1), by, rx, by + bh);
@@ -1954,37 +1958,45 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
      * for a screen reader. Leave always says what it does. */
     float icon_w = OCG_UIS(46);
     float leave_w = ocg_msgtext_call_button_w("Leave", OCP_ICON_PHONE_OFF);
-    /* Last, Leave itself: when even the shortest row -- Mute, four icons and
+    /* Last, Leave itself: when even the shortest row -- Mute, the icons and
      * Leave -- does not fit before End, Leave is its icon too, named Leave
      * for a screen reader, rather than running under End. */
-    int leave_icon = x + icon_w + 10 + icon_w + 10 + icon_w + 10 + icon_w + 10 + leave_w > rx;
+    int leave_icon = x + CALL_BAR_ICONS * (icon_w + 10) + leave_w > rx;
+    /* And when that does not fit either, two rows: Share, React, Invite and
+     * Settings above, where the hint is otherwise; Mute, the camera, Leave
+     * and End below, as near the hand as ever. */
+    const int two = x + CALL_BAR_ICONS * (icon_w + 10) + icon_w > rx;
+    if (two) leave_icon = x + icon_w + 10 + leave_w > rx;
     if (leave_icon) leave_w = icon_w;
+    const float ry = two ? row1 : by;                 /* where those four are */
     float inv_w = ocg_msgtext_call_button_w("Invite", OCP_ICON_USER_PLUS), set_w = ocg_msgtext_call_button_w("Settings", OCP_ICON_SETTINGS);
     /* React always (CALLS.md §5.8), and Raise hand beside it when everything
      * still fits with only icons; its menu holds Raise hand too, so it is never
      * out of reach. */
-    int hand_room = x + (icon_w + 10) * 6 + leave_w <= rx;
+    int hand_room = !two && x + (icon_w + 10) * 6 + leave_w <= rx;
     float sig_w = (hand_room ? 2 : 1) * (icon_w + 10);
-    int short_tail = x + icon_w + 10 + icon_w + 10 + sig_w + inv_w + 10 + set_w + 10 + leave_w > rx;
+    int short_tail = two || x + icon_w + 10 + icon_w + 10 + sig_w + inv_w + 10 + set_w + 10 + leave_w > rx;
     if (short_tail) inv_w = set_w = icon_w;
     float tail = sig_w + inv_w + 10 + set_w + 10 + leave_w + 10;
     {   /* The camera (REQ-160): on and off, filled while it is on. */
         const char *cl = g_cam_on ? "Stop camera" : "Camera";
         float w = ocg_msgtext_call_button_w(cl, OCP_ICON_VIDEO);
-        if (x + w + 10 + icon_w + 10 + tail > rx) { cl = ""; w = icon_w; }
+        if (two || x + w + 10 + icon_w + 10 + tail > rx) { cl = ""; w = icon_w; }
         b = ocg_draw_rf(x, by, x + w, by + bh);
         ocg_msgtext_call_button(rt, b, OCP_ICON_VIDEO, cl, g_cam_on, 0);
         ocg_msgtext_call_btn_add(b, OCG_CC_CAMERA, "call.camera", g_cam_on ? "Camera: on" : "Camera: off");
         x = b.right + 10;
     }
+    const float x_low = x;
+    if (two) x = body.left + 24;
     {
-        float right = rx - tail;
+        float right = two ? body.right - 24 - 3 * (icon_w + 10) : rx - tail;
         const char *shl = g_share_on ? "Stop sharing" : "Share screen";
         const char *name = shl;
         if (x + ocg_msgtext_call_button_w(shl, OCP_ICON_SCREEN_SHARE) > right) shl = g_share_on ? "Stop" : "Share";
         float w = ocg_msgtext_call_button_w(shl, OCP_ICON_SCREEN_SHARE);
         if (x + w > right) { shl = ""; w = icon_w; }
-        b = ocg_draw_rf(x, by, x + w, by + bh);
+        b = ocg_draw_rf(x, ry, x + w, ry + bh);
         ocg_msgtext_call_button(rt, b, g_share_on ? OCP_ICON_SCREEN_SHARE_OFF : OCP_ICON_SCREEN_SHARE, shl, g_share_on, 0);
         ocg_msgtext_call_btn_add(b, g_share_on ? OCG_CC_SHARE_STOP : OCG_CC_SHARE, g_share_on ? "call.share.stop" : "call.share", name);
         x = b.right + 10;
@@ -1992,25 +2004,25 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     {   /* Raise hand, and React with its menu (CALLS.md §5.8). */
         int up = g_call_engine && occ_call_engine_hand(g_call_engine);
         if (hand_room) {
-            b = ocg_draw_rf(x, by, x + icon_w, by + bh);
+            b = ocg_draw_rf(x, ry, x + icon_w, ry + bh);
             ocg_msgtext_call_button(rt, b, -1, HAND_EMOJI, up, 0);
             ocg_msgtext_call_btn_add(b, OCG_CC_HAND, "call.hand", up ? "Lower hand" : "Raise hand");
             x = b.right + 10;
         }
-        b = ocg_draw_rf(x, by, x + icon_w, by + bh);
+        b = ocg_draw_rf(x, ry, x + icon_w, ry + bh);
         ocg_msgtext_call_button(rt, b, OCP_ICON_SMILE, "", 0, 0);
         ocg_msgtext_call_btn_add(b, OCG_CC_REACT, "call.react", "React");
         x = b.right + 10;
     }
-    b = ocg_draw_rf(x, by, x + inv_w, by + bh);
+    b = ocg_draw_rf(x, ry, x + inv_w, ry + bh);
     ocg_msgtext_call_button(rt, b, OCP_ICON_USER_PLUS, short_tail ? "" : "Invite", 0, 0);
     ocg_msgtext_call_btn_add(b, OCG_CC_INVITE, "call.invite", "Invite");
     x = b.right + 10;
-    b = ocg_draw_rf(x, by, x + set_w, by + bh);
+    b = ocg_draw_rf(x, ry, x + set_w, ry + bh);
     ocg_msgtext_call_button(rt, b, OCP_ICON_SETTINGS, short_tail ? "" : "Settings", g_call_settings, 0);
     ocg_msgtext_call_btn_add(b, OCG_CC_SETTINGS, "call.settings", g_call_settings ? "Settings: open" : "Settings");
     ocg_rectf setb = b;
-    x = b.right + 10;
+    x = two ? x_low : b.right + 10;
     b = ocg_draw_rf(x, by, x + leave_w, by + bh);
     ocg_msgtext_call_button(rt, b, OCP_ICON_PHONE_OFF, leave_icon ? "" : "Leave", 0, 1);
     ocg_msgtext_call_btn_add(b, OCG_CC_LEAVE, "call.leave", "Leave");
@@ -2040,7 +2052,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         float px = setb.left;
         if (px + pw > body.right - 24) px = body.right - 24 - pw;
         if (px < body.left + 24) px = body.left + 24;
-        ocg_rectf panel = ocg_draw_rf(px, by - OCG_UIS(10) - ph, px + pw, by - OCG_UIS(10));
+        ocg_rectf panel = ocg_draw_rf(px, ry - OCG_UIS(10) - ph, px + pw, ry - OCG_UIS(10));
         ocg_draw_fill_round(rt, ocg_draw_rf(panel.left + 1, panel.top + 2, panel.right + 1, panel.bottom + 2), OCG_R_CONTROL, OCG_COL_RAIL);
         ocg_draw_fill_round(rt, panel, OCG_R_CONTROL, OCG_COL_BASE);
         ocg_draw_stroke_round(rt, panel, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
@@ -2104,7 +2116,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
                      : muted ? "Muted. Hold Ctrl+Shift+Space to talk; Ctrl+Shift+M to unmute."
                      : "Ctrl+Shift+M mutes. Hold Ctrl+Shift+Space to talk while muted.";
     if (!g_call_settings)
-        ocg_draw_text(rt, hint, ocg_draw_meta(), ocg_draw_rf(body.left + 24, row1 + bh - OCG_UIS(26), body.right - 24, row1 + bh - 4),
+        ocg_draw_text(rt, hint, ocg_draw_meta(), ocg_draw_rf(body.left + 24, two ? row1 - OCG_UIS(26) : row1 + bh - OCG_UIS(26), body.right - 24, two ? row1 - 4 : row1 + bh - 4),
                   st.mic_error || st.speaker_error || st.share_error || ocg_ui_now_ms() < g_cam_err_until
                   ? OCG_COL_DANGER : OCG_COL_FAINT);
 }
