@@ -34,7 +34,7 @@ Each behaviour is marked with where it applies:
 - [Presence, status, typing](#presence-status-typing) (5 features)
 - [People, profiles, groups](#people-profiles-groups) (8 features)
 - [Files, images, previews](#files-images-previews) (9 features)
-- [Calls: audio, video, screen sharing, recording](#calls-audio-video-screen-sharing-recording) (26 features)
+- [Calls: audio, video, screen sharing, recording](#calls-audio-video-screen-sharing-recording) (27 features)
 - [Video messages](#video-messages) (4 features)
 - [Read-aloud](#read-aloud) (8 features)
 - [Voice input](#voice-input) (13 features)
@@ -3552,6 +3552,12 @@ Each behaviour is marked with where it applies:
 - From a conversation the subject is filled and Enter starts; elsewhere the subject has focus. *(Desktop)* — `calls/new_call_app`
 - New call from Calls home offers anyone in the workspace. *(Desktop)* — `calls/new_call_app`
 - "Start the call" stays grey until someone is chosen and the call holds them. *(Desktop)* — `calls/new_call_app`
+
+### Calls in the terminal
+
+- A call can be started from a conversation, with a subject and the people to ask, ticked; joined from its invitation, its conversation or its page; and left. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by tests/test/tui_call.c
+- In a call, Ctrl+U mutes or unmutes and Ctrl+D held talks while muted. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by tests/test/tui_call.c
+- One line says who is in the call, who is speaking or muted, and who is sharing their screen. *(Terminal)* — not tested: the terminal client is not in the nightly yet; its call module is checked by tests/test/tui_call.c
 
 ## Video messages
 

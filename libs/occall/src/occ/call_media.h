@@ -2,9 +2,8 @@
  * The call media seam (ARCH-113, docs/details/CALLS.md §4-§5): what the
  * client core's call signaling (oca/callsig.h) tells a media engine, and the
  * engine answers. The engine -- capture, Opus, SFrame, the relay socket,
- * jitter buffers, the mixer -- is behind it, so the core links no codec (the
- * TUI has no calls) and a frontend that does calls plugs one in
- * (occ/engine.h).
+ * jitter buffers, the mixer -- is behind it, so the core links no codec and a
+ * frontend that does calls plugs one in (occ/engine.h).
  */
 
 #ifndef OCC_CALL_MEDIA_H

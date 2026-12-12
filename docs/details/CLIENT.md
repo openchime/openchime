@@ -384,6 +384,8 @@ model; translate input to intents }, stop.
   opens a modal prompt dialog for one needing an argument.
   **Emoji picker:** `r` on a selected message opens a filterable emoji popup
   (type a shortcode name, Enter reacts with the real Unicode emoji, toggling).
+  **Calls:** audio only, with Ctrl+Y and Ctrl+N to answer or decline, Ctrl+U to
+  mute, Ctrl+D held to talk while muted and Ctrl+E to leave ([CALLS.md](./CALLS.md) §2).
   **Voice input:** Ctrl+D held is push to talk, Ctrl+G free talk ([VOICE-INPUT.md](./VOICE-INPUT.md) §2a).
   **Mouse + config:** the TUI enables mouse input (click a channel to open it or a
   member to message them, wheel to scroll the messages) and reads machine-local prefs from a

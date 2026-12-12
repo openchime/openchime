@@ -46,7 +46,7 @@ $(GEN)/callrec_font.c: external/fonts/NotoSans-Regular.ttf tools/build/embed_res
 # In order, each before what it uses.
 DAEMON_LINK := openchimed ttskit sttkit sumkit nnkit occall ocmedia occrypt ocnet octext ocwire ocsys \
                ext_sqlite ext_argon2 ext_utf8proc ext_picohttp ext_qrcodegen ext_jsmn
-TUI_LINK    := octui tuikit ocplat ocapp ocav ocvoice occrypt ocnet octext ocwire ocsys ocmedia \
+TUI_LINK    := octui tuikit ocplat ocapp ocav occall ocvoice occrypt ocnet octext ocwire ocsys ocmedia \
                ext_utf8proc ext_fvad ext_qrcodegen ext_jsmn ext_termbox2 ext_miniaudio
 GUI_LINK    := ocgui ocplat sdltext ocapp ocav occall ocvoice ocmedia occrypt ocnet octext ocwire ocsys \
                ext_utf8proc ext_fvad ext_jsmn ext_miniaudio ext_stbiw

@@ -57,7 +57,8 @@ Its state is words on the status line, rewritten as it changes, so a screen read
 reads it: "Voice input: listening", "Voice input: recognizing", "Free talk: on, each
 thing you say is posted", and what went wrong ("No microphone was found."). Where
 the workspace does not offer voice input, the keys say "Voice input isn't available
-on this workspace." The microphone is the system's default.
+on this workspace." The microphone is the system's
+default; in a call it is the call's, and Ctrl+D talks there ([CALLS.md](./CALLS.md) §2).
 
 ## 3. Echo cancellation
 

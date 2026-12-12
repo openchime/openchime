@@ -28,7 +28,7 @@ WIN_SYS     := -lws2_32 -ldnsapi -lbcrypt -lcrypt32 -lole32 -ladvapi32 -lshell32
 WIN_GUI_SYS := -lcomdlg32 -ld2d1 -ldwrite -lwindowscodecs -ldwmapi -limm32 -lmfplat -lmfreadwrite -lmf -lmfuuid \
                -luuid -lpthread -lm -lkernel32 -luser32 -lgdi32 -lwinmm -loleaut32 -lversion -lsetupapi -ldinput8
 # What the terminal client's read-aloud adds (ocav, miniaudio, libvpx's threads).
-WIN_TUI_SYS := -lpthread -lwinmm -luuid -lm
+WIN_TUI_SYS := -lpthread -lwinmm -luuid -lm -lmfplat -lmfreadwrite -lmf -lmfuuid
 # No timestamp in the header: the same source makes the same executable.
 WIN_LDFLAGS := -static -Wl,--no-insert-timestamp
 

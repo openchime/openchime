@@ -6,10 +6,18 @@
 #include "check.h"
 #include "ocm/codec.h"
 #include "occ/jitter.h"
+#include "oca/callsig.h"
+#include "ocui/call.h"
+#include "ocx/hpke.h"
 
+#include <arpa/inet.h>
 #include <math.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 /* A network, fixed: frames sent every 20 ms, each on the way `base` ms plus
  * delay[frame % n_delay]; the frames in `lost` never arrive; every `dup_every`th
@@ -185,9 +193,163 @@ static void test_opus(void) {
     ocm_opusdec_close(dec);
 }
 
+/* The terminal client in a call with another client (CALLS.md §5): two cores'
+ * call signalling, one given its engine by the terminal's call module, the
+ * other the engine alone. This test is the daemon between them: it hands each
+ * the other's sealed key, and relays their packets. Each speaks a tone, and
+ * each must hear the other's. */
+enum { TC_TERM = 0, TC_OTHER = 1, TC_CALL = 77, TC_USER = 500 };   /* users 500 and 501 */
+typedef struct {
+    oca_callsig     cs;
+    oca_queue       q;
+    occ_call_engine *e;
+    int             heard;                     /* frames of the other's voice */
+    uint8_t         keys[2][512]; size_t nkey[2]; int n_keys;
+    int             joins;
+    double          ph;
+} tc_side;
+static tc_side g_tc[2];
+static pthread_mutex_t g_tc_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void tc_source(void *ctx, int16_t *pcm, int n) {
+    tc_side *s = ctx;
+    for (int i = 0; i < n; i++) { pcm[i] = (int16_t)(9000 * sin(s->ph)); s->ph += 2 * 3.14159265358979 * 440 / 16000; }
+}
+static void tc_sink(void *ctx, const int16_t *pcm, int n) {
+    tc_side *s = ctx;
+    int peak = 0;
+    for (int i = 0; i < n; i++) if (pcm[i] > peak) peak = pcm[i];
+    pthread_mutex_lock(&g_tc_mu);
+    if (peak > 2000) s->heard++;
+    pthread_mutex_unlock(&g_tc_mu);
+}
+static void *tc_open_on(tc_side *s) {
+    occ_call_engine_opts o; memset(&o, 0, sizeof o);
+    o.source = tc_source; o.sink = tc_sink; o.io_ctx = s;
+    return s->e = occ_call_engine_new(&o);
+}
+/* What a core sends the daemon: its join, and its key sealed to each other. */
+static int tc_write(void *ctx, const uint8_t *buf, size_t len) {
+    tc_side *s = ctx;
+    ocw_header h; ocw_rbuf p;
+    if (ocw_parse_frame(buf, len, &h, &p) != OCW_OK) return -1;
+    if (h.msg_type == OCW_MSG_CALL_JOIN) s->joins++;
+    if (h.msg_type == OCW_MSG_CALL_KEY && s->n_keys < 2 && len <= sizeof s->keys[0]) { memcpy(s->keys[s->n_keys], buf, len); s->nkey[s->n_keys++] = len; }
+    return 0;
+}
+static void tc_feed(tc_side *s, const uint8_t *buf, size_t len) {
+    ocw_header h; ocw_rbuf p;
+    CHECK(ocw_parse_frame(buf, len, &h, &p) == OCW_OK && oca_callsig_frame(&s->cs, h.msg_type, &p, "127.0.0.1", tc_write, s, &s->q) == 1);
+}
+
+/* The terminal's module, its tables on the core's signalling and an engine
+ * with the test's sound in place of the devices. */
+static oca_model g_tc_model;
+static void *tc_open(void) { return tc_open_on(&g_tc[TC_TERM]); }
+static const oca_model *tc_model(void *c) { (void)c; return &g_tc_model; }
+static void tc_media(void *c, const occ_call_media *md, void *e) { (void)c; oca_callsig_set_media(&g_tc[TC_TERM].cs, md, e); }
+static void tc_start(void *c, uint64_t f, const char *s, const uint64_t *w, int n) { (void)c; (void)f; (void)s; (void)w; (void)n; }
+static void tc_join(void *c, uint64_t id) {
+    (void)c;
+    oca_cmd cmd; memset(&cmd, 0, sizeof cmd);
+    cmd.type = OCA_CMD_CALL_JOIN; cmd.call_id = id;
+    CHECK(oca_callsig_command(&g_tc[TC_TERM].cs, &cmd, NULL, "ws", tc_write, &g_tc[TC_TERM], &g_tc[TC_TERM].q) == 0);
+}
+static void tc_none(void *c, uint64_t id) { (void)c; (void)id; }
+
+static void test_terminal_in_a_call(void) {
+    memset(g_tc, 0, sizeof g_tc);
+    oca_model_init(&g_tc_model);
+    snprintf(g_tc_model.capabilities, sizeof g_tc_model.capabilities, "%s", OCW_CAP_CALLS);
+    int rs = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in ra; memset(&ra, 0, sizeof ra);
+    ra.sin_family = AF_INET; ra.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof ra;
+    CHECK(rs >= 0 && bind(rs, (struct sockaddr *)&ra, sizeof ra) == 0 && getsockname(rs, (struct sockaddr *)&ra, &al) == 0);
+    for (int k = 0; k < 2; k++) {
+        oca_callsig_init(&g_tc[k].cs);
+        oca_queue_init(&g_tc[k].q);
+        CHECK(ocx_x25519_keypair(g_tc[k].cs.sk, g_tc[k].cs.pk) == 0);
+        g_tc[k].cs.have_key = 1;
+    }
+    ocui_engine_ops ops = ocui_engine_occ;
+    ops.open = tc_open;
+    ocui_call term;
+    const ocui_call_src src = { NULL, tc_model, tc_media, tc_start, tc_join, tc_none, tc_none };
+    ocui_call_init(&term, &ops, &src);
+    ocui_call_join(&term, TC_CALL);                    /* its engine is in the core, and the core has asked */
+    CHECK(g_tc[TC_TERM].joins == 1 && g_tc[TC_TERM].e && g_tc[TC_TERM].cs.media == occ_call_engine_media());
+    CHECK(tc_open_on(&g_tc[TC_OTHER]) != NULL);
+    oca_callsig_set_media(&g_tc[TC_OTHER].cs, occ_call_engine_media(), g_tc[TC_OTHER].e);
+
+    /* Both let in, then each the other's key, as the daemon passes them on. */
+    ocw_call_part parts[2]; memset(parts, 0, sizeof parts);
+    uint8_t tok[2][16], buf[2048]; ocw_wbuf w;
+    for (int k = 0; k < 2; k++) {
+        parts[k].user_id = (uint64_t)(TC_USER + k); parts[k].slot = (uint8_t)k;
+        memcpy(parts[k].device_key, g_tc[k].cs.pk, OCW_CALL_DEVICE_KEY_LEN);
+        memset(tok[k], 0x10 + k, sizeof tok[k]);
+    }
+    for (int k = 0; k < 2; k++) {
+        ocw_call_joined jd = { TC_CALL, ntohs(ra.sin_port), { tok[k], sizeof tok[k] }, (uint8_t)k, 1, TC_USER, 1, 2, parts };
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(ocw_encode_call_joined(&w, OCW_PROTOCOL_VERSION, &jd) == OCW_OK);
+        tc_feed(&g_tc[k], buf, w.len);
+    }
+    for (int k = 0; k < 2; k++) {
+        CHECK(g_tc[k].n_keys >= 1);
+        for (int i = 0; i < g_tc[k].n_keys; i++) {
+            ocw_header h; ocw_rbuf p; ocw_call_key ck; ocw_call_key_entry en[4];
+            CHECK(ocw_parse_frame(g_tc[k].keys[i], g_tc[k].nkey[i], &h, &p) == OCW_OK && ocw_decode_call_key(&p, &ck, en, 4) == OCW_OK);
+            for (int j = 0; j < ck.count; j++) {
+                CHECK(en[j].recipient == (uint64_t)(TC_USER + !k));
+                ocw_call_key_for kf = { TC_CALL, ck.epoch, (uint64_t)(TC_USER + k), en[j].sealed };
+                ocw_wbuf_init(&w, buf, sizeof buf);
+                CHECK(ocw_encode_call_key_for(&w, OCW_PROTOCOL_VERSION, &kf) == OCW_OK);
+                tc_feed(&g_tc[!k], buf, w.len);
+            }
+        }
+    }
+    /* The relay, until both have heard the other: each packet's token says who
+     * sent it; a keep-alive is answered to its sender. Packets enough for many
+     * seconds of speech, so it ends either way. */
+    struct sockaddr_in at[2]; int known[2] = { 0, 0 }, done = 0;
+    for (int n = 0; n < 4000 && !done; n++) {
+        uint8_t in[1600], out[1600]; struct sockaddr_in from; socklen_t fl = sizeof from;
+        ssize_t got = recvfrom(rs, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
+        if (got < 19) continue;
+        int k = in[0] == 0x10 ? 0 : 1, to = got == 19 ? k : !k;
+        at[k] = from; known[k] = 1;
+        for (int i = 0; i < 8; i++) out[i] = (uint8_t)((uint64_t)(TC_USER + k) >> (56 - 8 * i));
+        memcpy(out + 8, in + 16, (size_t)got - 16);    /* seq, stream, ciphertext */
+        if (known[to]) sendto(rs, out, (size_t)got - 8, 0, (struct sockaddr *)&at[to], sizeof at[to]);
+        pthread_mutex_lock(&g_tc_mu);
+        done = g_tc[0].heard >= 3 && g_tc[1].heard >= 3;
+        pthread_mutex_unlock(&g_tc_mu);
+    }
+    CHECK(g_tc[TC_TERM].heard >= 3 && g_tc[TC_OTHER].heard >= 3);
+    occ_call_stats st;
+    occ_call_engine_stats(g_tc[TC_OTHER].e, &st);
+    CHECK(st.n_peers == 1 && st.peers[0].user_id == TC_USER && st.peers[0].keyed);
+    /* Let go of: the terminal's engine is out of its core, which stops it. */
+    ocui_call_drop(&term);
+    CHECK(g_tc[TC_TERM].cs.media == NULL);
+    oca_callsig_set_media(&g_tc[TC_OTHER].cs, NULL, NULL);
+    occ_call_engine_free(g_tc[TC_OTHER].e);
+    for (int k = 0; k < 2; k++) {
+        oca_ev *e;
+        while ((e = oca_queue_try_pop(&g_tc[k].q)) != NULL) oca_ev_free(e);
+        oca_callsig_destroy(&g_tc[k].cs);
+        oca_queue_destroy(&g_tc[k].q);
+    }
+    close(rs);
+    oca_model_free(&g_tc_model);
+}
+
 int run_call_media_tests(void) {
     printf("test_call_media: the jitter buffer on a simulated network in fixed scenarios (steady, 0-120 ms jitter, single and paired losses, bursts, duplicates, DTX gaps, bounds); Opus 16 kHz FEC, concealment and DTX\n");
     test_jitter();
     test_opus();
+    test_terminal_in_a_call();
     return failures;
 }

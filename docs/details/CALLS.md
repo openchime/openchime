@@ -226,7 +226,21 @@ which has other ids, uses its own defaults.
 `callpage.transcript.more`, beside the call view's own. New Call's and the pre-join
 screen's Start, Invite, Join and Cancel are the dialog's buttons.
 
-**The terminal client** has no calls to join, but lists them: **Calls**, from the launcher,
+**The terminal client** takes part in calls, audio only (`libs/octui/src/ocui/call.c`):
+it plugs the same engine into the core as the desktop app does, so it is in the
+same encrypted calls. **Start a call**, from a channel's actions or the launcher,
+asks what it is about and then lists the conversation's people, ticked, up to the
+call's cap. An invitation shows as "bob is calling: Lunch plans." with Ctrl+Y to
+answer and Ctrl+N to decline; a call going on is joined from its conversation's
+actions, or from its page with `j`. In a call the status line is the call: its
+subject and time, who is in it, who is speaking and who is muted, and who is
+sharing a screen, whose picture a terminal does not show (ARCH-75). Ctrl+U mutes
+and unmutes, Ctrl+D held talks while muted, and Ctrl+E leaves. A terminal never
+says a key was let go, so Ctrl+D is held while its repeats come
+([VOICE-INPUT.md](./VOICE-INPUT.md) §2a). A recorded call says so and sends
+nothing until Ctrl+Y. The microphone and speaker are the system's defaults, and
+the call has the microphone: voice input waits until it is over. The call goes on
+while another workspace is on screen. It also lists past calls: **Calls**, from the launcher,
 is the history, newest first, with each call's subject, when, how many were in it and
 whether it was missed, recorded or has a transcript; Enter opens its page — its people and
 their times, its recordings, its transcript (**m** for more) — and **c** opens its chat as

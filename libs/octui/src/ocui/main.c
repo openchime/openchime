@@ -58,6 +58,7 @@
 #include "ocui/browser.h"    /* the pages a terminal cannot show */
 #include "ocui/listen.h"     /* reading new messages aloud */
 #include "ocui/dictate.h"    /* voice input */
+#include "ocui/call.h"       /* taking part in calls */
 #include "ocs/env.h"        /* the development inputs */
 #include "oca/emoticon.h"   /* typed emoticons (compose.emoticons) */
 #include "ocw/protocol.h"   /* OCW_PRESENCE_*, OCW_SESSION_TOKEN_LEN */
@@ -1456,6 +1457,8 @@ static void draw_help(int W, int H) {
         { "Ctrl+L",     "read new messages aloud here; again to stop" },
         { "Ctrl+D",     "hold and talk: your words go in the composer" },
         { "Ctrl+G",     "free talk: each thing you say is posted; again to stop" },
+        { "Ctrl+Y · Ctrl+N", "someone is calling: answer, or decline" },
+        { "In a call",  "Ctrl+U mute or unmute · Ctrl+D hold to talk while muted · Ctrl+E leave" },
         { "Ctrl+W",     "switch workspace" },
         { "Ctrl+R",     "reconnect" },
         { "Ctrl+Q",     "quit" },
@@ -1665,7 +1668,8 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_REMIND_AT, ACT_REMIND_CLEAR,
        /* blocks and DM privacy: block or unblock a person, who may start a DM
         * with me, my blocked people (each an Unblock), and an admin's list */
-       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_LISTEN, ACT_FREETALK, ACT_BOOKMARKS,
+       ACT_BLOCK, ACT_UNBLOCK, ACT_DMPRIV, ACT_BLOCKED, ACT_BLOCKS_ADMIN, ACT_CALLS, ACT_CALL_START, ACT_CALL_JOIN, ACT_CALL_LEAVE, ACT_CALL_MUTE, ACT_CALL_GO,
+       ACT_CALL_WHO0, ACT_CALL_WHO_LAST = ACT_CALL_WHO0 + 30, ACT_LISTEN, ACT_FREETALK, ACT_BOOKMARKS,
        ACT_UNBLOCK0, ACT_UNBLOCK_LAST = ACT_UNBLOCK0 + 27,
        /* a member's profile, the workspace's own fields with it */
        ACT_PROFILE_OF,
@@ -1689,7 +1693,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_TIDY, ACT_TIDY_LEAVE_ALL, ACT_TIDY_MUTE_ALL, ACT_TIDY0, ACT_TIDY_LAST = ACT_TIDY0 + 23,
        ACT_SUM_NOTICE0 };
 typedef struct { const char *label; int id; } menuitem;
-static menuitem g_menu[28];
+static menuitem g_menu[40];
 /* The selected message holds a video message the daemon will export (ARCH-135):
  * its menu offers Save compatible copy beside Download. Set before menu_build_msg. */
 static int g_menu_can_export;
@@ -2097,6 +2101,72 @@ static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state
         if (g_menu_dm && g_menu_dm->n_peers > 2) g_menu[g_nmenu++] = (menuitem){ "Leave conversation", ACT_LEAVE };
     } else if (joined) g_menu[g_nmenu++] = (menuitem){ "Leave",  ACT_LEAVE };
 }
+
+/* Calls (call.h), through the client of the workspace they were begun in: one
+ * at a time, whichever workspace is on screen. */
+static ocui_call   g_call;
+static oca_client *g_call_cl;
+
+static const oca_model *cls_model(void *c) { return oca_client_model(c); }
+static void cls_media(void *c, const occ_call_media *md, void *e) { oca_client_set_call_media(c, md, e); }
+static void cls_start(void *c, uint64_t from, const char *subject, const uint64_t *who, int n) { oca_client_call_start(c, from, subject, who, n); }
+static void cls_join(void *c, uint64_t id)    { oca_client_call_join(c, id); }
+static void cls_leave(void *c, uint64_t id)   { oca_client_call_leave(c, id); }
+static void cls_decline(void *c, uint64_t id) { oca_client_call_decline(c, id); }
+
+/* The calls of the workspace on screen: while one is going on, its own. */
+static ocui_call *call_of(oca_client *cl) {
+    if (cl != g_call_cl && !(g_call_cl && ocui_call_in(&g_call))) {
+        if (g_call_cl) ocui_call_drop(&g_call);
+        ocui_call_src src = { cl, cls_model, cls_media, cls_start, cls_join, cls_leave, cls_decline };
+        ocui_call_init(&g_call, &ocui_engine_occ, &src);
+        g_call_cl = cl;
+    }
+    return &g_call;
+}
+
+/* Before `cl` is stopped: out of its call, the microphone let go of. */
+static void call_let_go(oca_client *cl) {
+    if (!cl || cl != g_call_cl) return;
+    ocui_call_drop(&g_call);
+    g_call_cl = NULL;
+}
+
+/* A start asked for: where from, about what, and whom it asks, each ticked. */
+static uint64_t g_cs_from, g_cs_who[31];
+static uint8_t  g_cs_on[31];
+static int      g_cs_n;
+static char     g_cs_subject[OCW_CALL_SUBJECT_MAX + 1], g_cs_label[31][80];
+
+static void menu_build_call(const oca_model *m) {
+    g_nmenu = 0;
+    g_menu[g_nmenu++] = (menuitem){ "Start the call", ACT_CALL_GO };
+    for (int i = 0; i < g_cs_n; i++) {
+        const char *nm = oca_model_user_name((oca_model *)m, g_cs_who[i]);
+        snprintf(g_cs_label[i], sizeof g_cs_label[i], "[%s] %s", g_cs_on[i] ? "x" : " ", nm && nm[0] ? nm : "someone");
+        g_menu[g_nmenu++] = (menuitem){ g_cs_label[i], ACT_CALL_WHO0 + i };
+    }
+}
+
+static void call_people(const oca_model *m, uint64_t from, const char *subject) {
+    g_cs_from = from;
+    snprintf(g_cs_subject, sizeof g_cs_subject, "%s", subject);
+    g_cs_n = ocui_call_candidates(m, from, g_cs_who, 31);
+    memset(g_cs_on, 1, sizeof g_cs_on);
+    menu_build_call(m);
+}
+
+static void call_begin(oca_client *cl) {
+    uint64_t who[31];
+    int n = 0;
+    for (int i = 0; i < g_cs_n; i++) if (g_cs_on[i]) who[n++] = g_cs_who[i];
+    ocui_dictate_drop(&g_dictate);                     /* the microphone has one owner */
+    ocui_call_start(call_of(cl), g_cs_from, g_cs_subject, who, n);
+}
+static void call_join(oca_client *cl, uint64_t id) {
+    ocui_dictate_drop(&g_dictate);
+    ocui_call_join(call_of(cl), id);
+}
 /* The global action launcher (Ctrl-K / ':') — a tk_palette: incremental search,
  * sections, right-aligned key hints. Every action reachable without a command. */
 static const tk_pal_item g_launcher_items[] = {
@@ -2111,6 +2181,10 @@ static const tk_pal_item g_launcher_items[] = {
     { "Messages","Free talk: post what I say", NULL, "Ctrl+G", ACT_FREETALK },
     { "You",     "New direct message",  NULL, NULL, ACT_NEWDM },
     { "You",     "Calls",               NULL, NULL, ACT_CALLS },
+    { "Channel", "Start a call",        NULL, NULL, ACT_CALL_START },
+    { "Channel", "Join the call",       NULL, NULL, ACT_CALL_JOIN },
+    { "You",     "Mute or unmute in the call", NULL, "Ctrl+U", ACT_CALL_MUTE },
+    { "You",     "Leave the call",      NULL, "Ctrl+E", ACT_CALL_LEAVE },
     { "You",     "Set away",            NULL, NULL, ACT_AWAY },
     { "You",     "Set online",          NULL, NULL, ACT_ONLINE },
     { "You",     "Change display name", NULL, NULL, ACT_NICK },
@@ -2160,6 +2234,10 @@ static int launcher_build(const oca_model *m, uint64_t cid) {
         if (g_launcher_items[i].id == ACT_SUMMARIZE && (!oca_model_summarize_available(m) || e2e)) continue;
         if (g_launcher_items[i].id == ACT_UPLOAD && e2e) continue;
         if (g_launcher_items[i].id == ACT_VOICES && !oca_model_tts_available(m)) continue;
+        if ((g_launcher_items[i].id == ACT_CALL_MUTE || g_launcher_items[i].id == ACT_CALL_LEAVE) && !ocui_call_in(&g_call)) continue;
+        if (g_launcher_items[i].id == ACT_CALL_START &&
+            (!oca_model_calls_available(m) || !c || e2e || !c->joined || ocui_call_in(&g_call) || oca_model_call_from(m, cid))) continue;
+        if (g_launcher_items[i].id == ACT_CALL_JOIN && (!cid || ocui_call_in(&g_call) || !oca_model_call_from(m, cid))) continue;
         if ((g_launcher_items[i].id == ACT_CONN_APPROVE || g_launcher_items[i].id == ACT_CONN_MINE ||
              g_launcher_items[i].id == ACT_CONN_ALL) && !oca_model_connections_on(m)) continue;
         if (g_launcher_items[i].id == ACT_CONN_ALL && !self_admin(m)) continue;
@@ -2854,7 +2932,15 @@ static void render(oca_client *cl, size_t focus, const char *composer,
         char st[260];
         snprintf(st, sizeof st, " %s%s%s", m->status[0] ? m->status : "", retry,
                  scroll > 0 ? "   [scrolled]" : "");
-        int sx = tk_text(0, H - 3, W, st, th->muted, TK_DEFAULT);
+        /* A call, or who is calling, where the status is otherwise. */
+        char callln[700];
+        int in_line = ocui_call_line(&g_call, ocs_clock_wall_ms(), callln, sizeof callln) || ocui_call_invite_line(&g_call, callln, sizeof callln);
+        int sx = tk_text(0, H - 3, W, in_line ? callln : st, in_line ? th->accent | TK_BOLD : th->muted, TK_DEFAULT);
+        if (ocui_call_note(&g_call)[0]) {
+            char cn[180];
+            snprintf(cn, sizeof cn, "   %s", ocui_call_note(&g_call));
+            sx = tk_text(sx, H - 3, W, cn, TK_YELLOW, TK_DEFAULT);
+        }
         if (g_e2e_note[0]) {
             char pl[220];
             snprintf(pl, sizeof pl, "   \xf0\x9f\x94\x92 %s", g_e2e_note);
@@ -3170,6 +3256,7 @@ static void draw_call_page(const oca_model *m, int W, int H, uint64_t id) {
     int n = 0, cw = 0;
     #define LINE(d, ...) do { if (n < MAXL) { snprintf(L[n], sizeof L[n], __VA_ARGS__); dim[n] = (d); \
                               int w_ = tk_str_width(L[n]); if (w_ > cw) cw = w_; n++; } } while (0)
+    if (oca_model_call(m, id) && !(m->in_call && m->call.call_id == id)) LINE(0, "This call is going on: j joins it.");
     LINE(1, "People");
     for (uint16_t i = 0; i < p->n_stays; i++) {
         const char *nm = oca_model_user_name((oca_model *)m, p->stays[i].user_id);
@@ -4590,7 +4677,7 @@ int main(int argc, char **argv) {
     enum { PROMPT_NONE = 0, PROMPT_NEWCHAN, PROMPT_SEARCH, PROMPT_NICK, PROMPT_UPLOAD,
            PROMPT_DND, PROMPT_WEBHOOK, PROMPT_INVITE, PROMPT_DATE, PROMPT_MOVE, PROMPT_REMIND, PROMPT_PFVALUE, PROMPT_OOO,
            PROMPT_TODO_MARK, PROMPT_TODO_ADD, PROMPT_TODO_RENAME, PROMPT_AGENT_NAME, PROMPT_AGENT_TOKEN,
-           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_DMCONV };
+           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_DMCONV, PROMPT_CALL };
     /* A new channel's name, kept while its topic is asked for. */
     static char newchan_name[OCW_MAX_CHANNEL_NAME + 1];
     /* A move into a private channel (REQ-053): y/N, naming who will no longer
@@ -4672,6 +4759,7 @@ int main(int argc, char **argv) {
             snprintf(label, sizeof label, "%s", g_ws[g_active].label);
             snprintf(user,  sizeof user,  "%s", g_ws[g_active].user);
             dictate_let_go(g_ws[g_active].cl);
+            call_let_go(g_ws[g_active].cl);
             oca_client_stop(g_ws[g_active].cl);
             if (run_login(label, user, g_store_path, g_secret, &again)) {
                 g_ws[g_active] = again;
@@ -4692,6 +4780,7 @@ int main(int argc, char **argv) {
         cl = g_ws[g_active].cl;
         listen_tick(cl, focus);
         dictate_tick(cl, focus, composer, &clen, sizeof composer);
+        ocui_call_tick(call_of(cl), ocs_clock_mono_ms());
         dm_exists_tick(oca_client_model(cl));
 
         const oca_model *m = oca_client_model(cl);
@@ -4714,6 +4803,7 @@ int main(int argc, char **argv) {
          * and only quit when it was the last one open. */
         if (logging_out && !m->connected) {
             dictate_let_go(cl);
+            call_let_go(cl);
             oca_client_stop(cl);
             for (int i = g_active; i + 1 < g_nws; i++) g_ws[i] = g_ws[i + 1];
             g_nws--;
@@ -5162,9 +5252,10 @@ int main(int argc, char **argv) {
             if (src_top < 0) src_top = 0;
             continue;
         }
-        if (cpage_id) {                        /* a call's page: c its chat, m more lines, any other key back */
+        if (cpage_id) {                        /* a call's page: j joins it while it goes on, c its chat, m more lines, any other key back */
             const oca_model *cm = oca_client_model(cl);
             if (ev.key == TK_KEY_CTRL_Q || ev.key == TK_KEY_CTRL_C) running = 0;
+            else if (ev.ch == 'j' && oca_model_call(cm, cpage_id)) { call_join(cl, cpage_id); cpage_id = 0; calls_open = 0; }
             else if (ev.ch == 'm' && cm->call_page && cm->call_page->call_id == cpage_id)
                 oca_client_call_detail(cl, cpage_id, cm->call_page->n_lines);
             else if (ev.ch == 'c' && cm->call_page && cm->call_page->call_id == cpage_id) {
@@ -5247,6 +5338,12 @@ int main(int argc, char **argv) {
                 else if (k == PROMPT_WEBHOOK && *v) oca_client_create_webhook(cl, act_cid, v);
                 else if (k == PROMPT_CONN_CODE && *v) oca_client_connection_code(cl, v);
                 else if (k == PROMPT_DMCONV && *v && act_cid) oca_client_dmconv_propose(cl, act_cid, v);
+                else if (k == PROMPT_CALL && *v && act_cid) {   /* then whom it asks */
+                    call_people(oca_client_model(cl), act_cid, v);
+                    act_title = "Whom to ask: Enter ticks, then Start the call";
+                    action_menu.sel = action_menu.top = 0;
+                    action_open = 1; tk_list_reset_filter(&action_menu);
+                }
                 else if (k == PROMPT_AGENT_NAME && *v) {   /* then its first token's name */
                     snprintf(g_agt_name, sizeof g_agt_name, "%s", v);
                     prompt_kind = PROMPT_AGENT_TOKEN; prompt_title = "Its first token's name (where it is used, such as CI)";
@@ -5518,6 +5615,18 @@ int main(int argc, char **argv) {
                 else if (id == ACT_ALERTS)  { oca_client_srvalerts_list(cl); alerts_open = 1; asel = 0; }
                 else if (id == ACT_BLOCKS_ADMIN) { oca_client_list_blocks(cl); blocks_open = 1; }
                 else if (id == ACT_CALLS) { oca_client_call_history(cl, 0); calls_open = 1; csel = 0; }
+                else if (id == ACT_CALL_START && act_cid) {
+                    char about[OCW_CALL_SUBJECT_MAX + 1];
+                    ocui_call_subject(oca_client_model(cl), act_cid, about, sizeof about);
+                    prompt_kind = PROMPT_CALL; prompt_title = "Start a call: what is it about?";
+                    tk_input_init(&prompt_input, 0, "subject"); tk_input_set(&prompt_input, about);
+                }
+                else if (id == ACT_CALL_JOIN) {
+                    const oca_call_view *jv = oca_model_call_from(oca_client_model(cl), act_cid);
+                    if (jv) call_join(cl, jv->call_id);
+                }
+                else if (id == ACT_CALL_LEAVE) ocui_call_leave(&g_call);
+                else if (id == ACT_CALL_MUTE) ocui_call_mute_toggle(&g_call);
                 else if (id == ACT_LISTEN) listen_toggle(cl, focus);
                 else if (id == ACT_FREETALK) dictate_key(cl, focus, 1);
                 else if (id == ACT_DMPRIV)
@@ -5725,6 +5834,18 @@ int main(int argc, char **argv) {
                         oca_client_set_dm_privacy(cl, oca_client_model(cl)->dm_privacy != OCW_DM_PRIVACY_NOBODY);
                     else if (id == ACT_BLOCKS_ADMIN) { oca_client_list_blocks(cl); blocks_open = 1; }
                     else if (id == ACT_CALLS) { oca_client_call_history(cl, 0); calls_open = 1; csel = 0; }
+                    else if (id == ACT_CALL_START && act_cid) {
+                        char about[OCW_CALL_SUBJECT_MAX + 1];
+                        ocui_call_subject(oca_client_model(cl), act_cid, about, sizeof about);
+                        prompt_kind = PROMPT_CALL; prompt_title = "Start a call: what is it about?";
+                        tk_input_init(&prompt_input, 0, "subject"); tk_input_set(&prompt_input, about);
+                    }
+                    else if (id == ACT_CALL_JOIN) {
+                        const oca_call_view *jv = oca_model_call_from(oca_client_model(cl), act_cid);
+                        if (jv) call_join(cl, jv->call_id);
+                    }
+                    else if (id == ACT_CALL_LEAVE) ocui_call_leave(&g_call);
+                    else if (id == ACT_CALL_MUTE) ocui_call_mute_toggle(&g_call);
                     else if (id == ACT_LISTEN) listen_toggle(cl, focus);
                     else if (id == ACT_FREETALK) dictate_key(cl, focus, 1);
                     else if (id == ACT_BLOCKED) {
@@ -5762,6 +5883,12 @@ int main(int argc, char **argv) {
                     }
                     else if (id >= ACT_ATOK0 && id <= ACT_ATOK_LAST)
                         oca_client_revoke_agent_token(cl, act_uid, g_atok_ids[id - ACT_ATOK0]);
+                    else if (id == ACT_CALL_GO) call_begin(cl);
+                    else if (id >= ACT_CALL_WHO0 && id <= ACT_CALL_WHO_LAST) {   /* ticked, or not; the list stays */
+                        g_cs_on[id - ACT_CALL_WHO0] ^= 1;
+                        menu_build_call(oca_client_model(cl));
+                        action_open = 1;
+                    }
                     else if (id >= ACT_CONN0 && id <= ACT_CONN_LAST)
                         oca_client_revoke_connection(cl, g_conn_ids[id - ACT_CONN0], g_conn_all);
                     else if (id == ACT_CONN_DECLINE)
@@ -5957,6 +6084,18 @@ int main(int argc, char **argv) {
         }
         if (ev.key == TK_KEY_CTRL_L) {         /* read new messages aloud here, or stop */
             listen_toggle(cl, focus);
+            continue;
+        }
+        if (ocui_call_in(&g_call)) {           /* in a call: its keys, the microphone being its own */
+            if (ev.key == TK_KEY_CTRL_D) { ocui_call_talk(&g_call, ocs_clock_mono_ms()); continue; }
+            if (ev.key == TK_KEY_CTRL_U) { ocui_call_mute_toggle(&g_call); continue; }
+            if (ev.key == TK_KEY_CTRL_E) { ocui_call_leave(&g_call); continue; }
+            if (ev.key == TK_KEY_CTRL_Y && ocui_call_gated(&g_call)) { ocui_call_ack(&g_call); continue; }
+            if (ev.key == TK_KEY_CTRL_G) continue;
+        }
+        if ((ev.key == TK_KEY_CTRL_Y || ev.key == TK_KEY_CTRL_N) && ocui_call_invitation(&g_call)) {
+            if (ev.key == TK_KEY_CTRL_Y) call_join(g_call_cl, ocui_call_invitation(&g_call));
+            else ocui_call_decline(&g_call, ocui_call_invitation(&g_call));
             continue;
         }
         if (ev.key == TK_KEY_CTRL_D) {         /* push to talk, while it is held */
@@ -6345,7 +6484,7 @@ int main(int argc, char **argv) {
     tk_list_free(&action_menu);
     tk_palette_free(&launcher);
     tk_palette_free(&dmpick);
-    for (int i = 0; i < g_nws; i++) { dictate_let_go(g_ws[i].cl); oca_client_stop(g_ws[i].cl); }
+    for (int i = 0; i < g_nws; i++) { dictate_let_go(g_ws[i].cl); call_let_go(g_ws[i].cl); oca_client_stop(g_ws[i].cl); }
     g_nws = 0;
     ocp_secret_free(secret);
     return 0;
