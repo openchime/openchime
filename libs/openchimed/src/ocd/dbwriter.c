@@ -379,7 +379,7 @@ void ocd_dbres_free(ocd_dbres *r) {
         free(m->file_names); free(m->file_types); free(m->file_sizes);
     }
     free(r->mcp_rows);
-    free(r->sum_body); free(r->sum_version); free(r->sum_places); free(r->sum_notices);
+    free(r->sum_body); free(r->sum_version); free(r->sum_places); free(r->sum_also); free(r->sum_notices);
     for (size_t i = 0; i < r->n_stt_names; i++) free(r->stt_names[i]);
     free(r->stt_names);
     free(r->call_uids);

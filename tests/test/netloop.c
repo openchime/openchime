@@ -5487,6 +5487,41 @@ static void sum_meanwhile_run(void *ctx) {
     m->watched = sum_watched();
 }
 
+/* `q` sent, and its SUMMARY_QUEUED read: it is in the queue. 0, or -1. */
+static int sum_ask(client *c, const ocw_summarize *q) {
+    uint8_t buf[128];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_summarize(&w, OCW_PROTOCOL_VERSION, q) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    for (int i = 0; i < 100; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        ocw_summary_queued qq;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_SUMMARY_QUEUED && ocw_decode_summary_queued(&p, &qq) == OCW_OK && qq.req_id == q->req_id) return 0;
+    }
+    return -1;
+}
+
+/* How many times `c` is sent request `req`'s summary, made, among all it is sent
+ * before a list it then asks for. */
+static int sum_got(client *c, uint32_t req) {
+    uint8_t buf[64];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_list_invites(&w, OCW_PROTOCOL_VERSION) != OCW_OK || send_frame(c, buf, w.len) != 0) return -1;
+    int got = 0;
+    for (int i = 0; i < 300; i++) {
+        ocw_header hdr;
+        ocw_rbuf p;
+        ocw_summary sm;
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_SUMMARY && ocw_decode_summary(&p, &sm) == OCW_OK && sm.req_id == req && sm.status == OCW_SUM_OK) got++;
+        if (hdr.msg_type == OCW_MSG_INVITE_LIST || hdr.msg_type == OCW_MSG_ERROR) return got;
+    }
+    return -1;
+}
+
 /* One step of the summary worker, here: the oldest request built, with
  * whatever the stub does meanwhile. A read inside it does not step the worker
  * again (seam_work). 1 when it built one. */
@@ -5936,6 +5971,65 @@ static void test_summaries(void) {
         }
         CHECK(made2 && answered == 2);
         CHECK(sum_rows() == 0);   /* answered: out of the queue */
+    }
+
+    /* The same span asked for from two devices: made once, and each is answered
+     * by the id it asked with -- in whatever order they asked, when one closes,
+     * detaches or cancels, and once for a device that asked twice. */
+    {
+        uint64_t now_ms = ocs_clock_wall_ms(), day = 86400000ull;
+        for (int way = 0; way < 5; way++) {
+            client d1, d2;
+            CHECK(seam_open(&d1) == 0 && do_handshake(&d1) == 0 && do_auth(&d1, "alice", "pw-alice", &ua) == 0);
+            CHECK(seam_open(&d2) == 0 && do_handshake(&d2) == 0 && do_auth(&d2, "alice", "pw-alice", &ua) == 0);
+            ocw_summarize q = { 60, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - (uint64_t)(4 + way) * day, now_ms + day + 11, 0, 0 };
+            g_workers_held = 1;
+            int c0 = stub.calls;
+            CHECK(sum_ask(&d1, &q) == 0);
+            if (way == 4) { q.req_id = 61; CHECK(sum_ask(&d1, &q) == 0); }           /* d1 again: the newer id */
+            q.req_id = 70;
+            CHECK(sum_ask(&d2, &q) == 0);
+            CHECK(sum_rows() == 1);
+            g_workers_held = 0;
+            sum_meanwhile mw = { 0 };
+            uint8_t fb[64]; ocw_wbuf fw; ocw_wbuf_init(&fw, fb, sizeof fb);
+            if (way == 1) { mw.c = &d2; mw.close_it = 1; }                              /* the last to ask goes */
+            if (way == 2) { mw.c = &d1; mw.cancel[0] = 60; mw.n_cancel = 1; }           /* the first cancels */
+            if (way == 3) {                                                            /* the last detaches */
+                ocw_summary_req dr = { 70 };
+                CHECK(ocw_encode_summary_req(&fw, OCW_PROTOCOL_VERSION, OCW_MSG_SUMMARY_DETACH, &dr) == OCW_OK);
+                mw.c = &d2; mw.frame = fb; mw.len = fw.len;
+            }
+            if (mw.c) { stub.during = sum_meanwhile_run; stub.ctx = &mw; }
+            CHECK(sum_step(wk) == 1 && stub.calls > c0);
+            if (mw.c) CHECK(mw.rows == 1 && mw.watched == 1);                            /* it goes on, watched by the other */
+            if (way == 2) CHECK(mw.cancelled[0] == 1);
+            int got1 = sum_got(&d1, way == 4 ? 61 : 60), got2 = way == 1 ? 0 : sum_got(&d2, 70);
+            CHECK(got1 == (way == 2 ? 0 : 1) && got2 == (way == 1 || way == 3 ? 0 : 1));
+            CHECK(sum_rows() == 0);
+            int left = -1, notices = -1, unseen = -1;
+            sum_counts(&left, &notices, &unseen);
+            CHECK(unseen == 0);                                                        /* given to one: no notice waits */
+            client_close(&d1);
+            if (way != 1) client_close(&d2);
+        }
+        /* Cancelled by both: not made, and nothing kept. */
+        client d1, d2;
+        CHECK(seam_open(&d1) == 0 && do_handshake(&d1) == 0 && do_auth(&d1, "alice", "pw-alice", &ua) == 0);
+        CHECK(seam_open(&d2) == 0 && do_handshake(&d2) == 0 && do_auth(&d2, "alice", "pw-alice", &ua) == 0);
+        ocw_summarize q = { 60, OCD_DEFAULT_CHANNEL, OCW_SUM_RANGE, now_ms - 12 * day, now_ms + day + 11, 0, 0 };
+        g_workers_held = 1;
+        CHECK(sum_ask(&d1, &q) == 0);
+        q.req_id = 70;
+        CHECK(sum_ask(&d2, &q) == 0);
+        sum_meanwhile m1 = { .c = &d1, .cancel = { 60 }, .n_cancel = 1 }, m2 = { .c = &d2, .cancel = { 70 }, .n_cancel = 1 };
+        sum_meanwhile_run(&m1);
+        CHECK(m1.cancelled[0] == 1 && m1.rows == 1 && m1.watched == 1);
+        sum_meanwhile_run(&m2);
+        CHECK(m2.cancelled[0] == 1 && m2.rows == 0);
+        g_workers_held = 0;
+        CHECK(sum_step(wk) == 0);
+        client_close(&d1); client_close(&d2);
     }
 
     /* Today and since yesterday are the reader's days, up to now. */

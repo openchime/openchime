@@ -299,7 +299,7 @@ static int queued_at(person *p, uint32_t req) {
  * - Requests wait in a queue that survives restarts, oldest first, up to 64. (Server)
  * - Summary requests are queued in order; a full queue is refused. (All clients)
  * - Waiting requests see their place in the queue, or "starting" while the summarizer comes up. (All clients)
- * - Asking again for the same span, from any device, joins the waiting request. (All clients)
+ * - Asking again for the same span, from any device, joins the waiting request; every device that asked is given the summary. (All clients)
  * - Cancelling answers "Summary canceled." and stops one in progress. (All clients)
  * - A person can stop watching a summary, and be told when it is ready, or cancel it. (All clients)
  * - A finished summary goes to the screen that asked, or else a notice goes to all the person's devices. (All clients)
@@ -365,7 +365,7 @@ static void test_the_queue(void) {
     uint32_t a = ++g_req, b = ++g_req, c = ++g_req;
     CHECK(sum_send(&r.dave, OCW_MSG_SUMMARIZE, a, 1, OCW_SUM_TODAY, 0, 0) == 0 && queued_at(&r.dave, a) == 1);
     CHECK(sum_send(&r.bob, OCW_MSG_SUMMARIZE, c, 1, OCW_SUM_TODAY, 0, 0) == 0 && queued_at(&r.bob, c) == 2);
-    /* The same span from his other device: it joins his request, and that device watches it now. */
+    /* The same span from his other device: it joins his request, and both watch it. */
     CHECK(sum_send(&d2, OCW_MSG_SUMMARIZE, b, 1, OCW_SUM_TODAY, 0, 0) == 0 && queued_at(&d2, b) == 1);
     CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests") == 3);
     /* Cancelled while it waits: "Summary canceled.", and the one behind moves up. */
@@ -403,17 +403,7 @@ static void test_the_queue(void) {
     sum_t sa;
     CHECK(sum_wait(&r.alice, first, &sa) == 0 && sa.status == OCW_SUM_OK);
     CHECK(sum_wait(&d2, b, &sa) == 0 && sa.status == OCW_SUM_OK);
-    {   /* his first device no longer watches it: nothing comes to it */
-        static uint8_t fr[OCW_MAX_FRAME_SIZE]; ocw_header hd; ocw_rbuf rr;
-        int got = 0;
-        for (int i = 0; i < 200; i++) {
-            int t = ui_wire_sync(&r.dave.w, OCW_MSG_SUMMARY, fr, sizeof fr, &hd, &rr);
-            if (t <= 0) break;
-            ocw_summary sm;
-            if (ocw_decode_summary(&rr, &sm) == OCW_OK && sm.req_id == a) got = 1;
-        }
-        CHECK(!got);
-    }
+    CHECK(sum_wait(&r.dave, a, &sa) == 0 && sa.status == OCW_SUM_OK);          /* and his first device */
     /* Failed: said; asked again, made. */
     {
         for (int k = 0; k < 400 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM summary_requests") > 0; k++) synced(&r.alice);

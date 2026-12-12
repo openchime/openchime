@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 122);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels/channel-feeds/invited-by/snippet-edits */
+    CHECK(ocd_schema_version(db) == 123);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels/channel-feeds/invited-by/snippet-edits/summary-watchers */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -600,6 +600,21 @@ static void test_search_channels_0119(void) {
     sqlite3_close(db);
 }
 
+/* Who else watches a summary (0123): with its request, and gone with it. */
+static void test_summary_watchers_0123(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 122, &err) == SQLITE_OK && !table_exists(db, "summary_watchers"));
+    CHECK(sqlite3_exec(db, "INSERT INTO summary_requests(id,conn_id,req_id,user_id,channel_id,start_ms,end_ms,created_at_ms) VALUES(4,9,1,1,7,0,1,1);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 123, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT conn_id FROM summary_requests WHERE id=4;") == 9);      /* a request waiting stays as it was */
+    CHECK(sqlite3_exec(db, "PRAGMA foreign_keys=ON; INSERT INTO summary_watchers(request_id,conn_id,req_id) VALUES(4,8,2);"
+                           "DELETE FROM summary_requests WHERE id=4;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT COUNT(*) FROM summary_watchers;") == 0);
+    sqlite3_close(db);
+}
+
 /* A snippet's edit (0122), from 0121: a media row never edited. */
 static void test_snippet_edits_0122(void) {
     sqlite3 *db = open_mem();
@@ -1044,6 +1059,7 @@ int run_migrate_tests(void) {
     test_named_drafts_0118();
     test_search_channels_0119();
     test_snippet_edits_0122();
+    test_summary_watchers_0123();
     test_sql_functions();
     test_newer_database_refused();
     return failures;

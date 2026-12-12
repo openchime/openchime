@@ -2323,6 +2323,10 @@ typedef struct ocd_dbres {
      * is being made). Heap. */
     struct ocd_sum_place { uint64_t conn_id; uint32_t req_id; uint16_t position; } *sum_places;
     size_t                  n_sum_places;
+    /* With sum_notice: the other connections that asked for it, each answered
+     * as conn_id is (heap; their position unused). */
+    struct ocd_sum_place   *sum_also;
+    size_t                  n_sum_also;
     /* A finished request's notice (SUMMARY: `sum_notice` for `sum_user`, sent
      * live to conn_id if it still watches, else told as SUMMARY_READY); a
      * cancelled one's running row (`sum_row`, for the worker to stop). */

@@ -189,12 +189,18 @@ void ocd_nl_result_summary(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     /* A cancelled request being made: the worker stops it. */
     if (r->sum_row) ocd_sum_worker_cancel(sum_worker(), r->sum_row);
     if (r->sum_notice) {
-        /* A request made: to the connection watching it, if it still is
-         * (and then seen); otherwise told to its person as a notice, on
-         * every connection they have. */
-        if (c && c->authed && c->user_id == r->sum_user) {
-            ocd_nl_send_summary(ep, conns, c, r->sum_req, r->sum_status, r->channel_id, r->sum_id, r->sum_start,
-                         r->sum_end, r->sum_version, r->sum_body ? r->sum_body : "");
+        /* A request made: to every connection watching it that still is (and
+         * then seen); with none, told to its person as a notice, on every
+         * connection they have. */
+        int given = 0;
+        for (size_t i = 0; i <= r->n_sum_also; i++) {
+            conn *to = i ? ocd_nl_find_by_id(conns, r->sum_also[i - 1].conn_id) : c;
+            if (!to || !to->authed || to->user_id != r->sum_user) continue;
+            ocd_nl_send_summary(ep, conns, to, i ? r->sum_also[i - 1].req_id : r->sum_req, r->sum_status, r->channel_id, r->sum_id,
+                         r->sum_start, r->sum_end, r->sum_version, r->sum_body ? r->sum_body : "");
+            given = 1;
+        }
+        if (given) {
             ocd_job *j = ocd_job_new(OCD_JOB_SUMMARY_SEEN, 0);
             if (j) { j->user_id = r->sum_user; j->sum_notice = r->sum_notice; ocd_dbwriter_submit(dbw, j); }
         } else {

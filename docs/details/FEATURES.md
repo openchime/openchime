@@ -3997,7 +3997,7 @@ Each behaviour is marked with where it applies:
 - A person can stop watching a summary, and be told when it is ready, or cancel it. *(All clients)* — `summaries/the_queue`
 - Waiting requests see their place in the queue, or "starting" while the summarizer comes up. *(All clients)* — `summaries/the_queue`
 - Summary requests are queued in order; a full queue is refused. *(All clients)* — `summaries/the_queue`
-- Asking again for the same span, from any device, joins the waiting request. *(All clients)* — `summaries/the_queue`
+- Asking again for the same span, from any device, joins the waiting request; every device that asked is given the summary. *(All clients)* — `summaries/the_queue`
 - Cancelling answers "Summary canceled." and stops one in progress. *(All clients)* — `summaries/the_queue`
 - Spans: unread, today, since yesterday, last 7 days, or a date range, in your time zone. *(All clients)* — `summaries/spans`
 - A range must end after it starts. *(All clients)* — `summaries/spans`

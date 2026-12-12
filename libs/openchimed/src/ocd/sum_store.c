@@ -414,4 +414,5 @@ void ocd_sum_ikey(char tag, const ocd_sum_input *in, int n, char *out, size_t ca
 
 void ocd_sum_requeue(sqlite3 *db) {
     sqlite3_exec(db, "UPDATE summary_requests SET state='queued', conn_id=0, req_id=0;", NULL, NULL, NULL);
+    sqlite3_exec(db, "DELETE FROM summary_watchers;", NULL, NULL, NULL);
 }

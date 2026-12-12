@@ -1620,7 +1620,7 @@ when nobody watches: its connection closed, or its person detached
 (`SUMMARY_DETACH`). At start every row is queued again, watched by nobody, so a
 request outlives the daemon. A request is deleted when answered or cancelled.
 The same person asking for the same channel, scope, zone and start (and, for a
-range, end) joins the row already there. `scope` is the span asked for
+range, end) joins the row already there (§3di). `scope` is the span asked for
 (OC_SUM_*).
 
 **`summary_notices`** holds what a request left for its person: the summary as it
@@ -3131,3 +3131,25 @@ edited. An edit puts a new upload on the message in the old one's place, so this
 is on the new text's row. *Written* by `EDIT_SNIPPET`
 ([PROTOCOL.md](./PROTOCOL.md) §5.14e); *read* with the attachment, as
 `edited_at_ms` on its entry, so clients show "(edited)".
+
+## 3di. Migration 0123 — who else watches a summary
+
+```sql
+CREATE TABLE summary_watchers (
+  id         INTEGER PRIMARY KEY,
+  request_id INTEGER NOT NULL REFERENCES summary_requests(id) ON DELETE CASCADE,
+  conn_id    INTEGER NOT NULL,
+  req_id     INTEGER NOT NULL
+);
+CREATE INDEX idx_sum_watchers_request ON summary_watchers(request_id);
+CREATE INDEX idx_sum_watchers_conn ON summary_watchers(conn_id);
+```
+
+The connections watching a request besides the one on it
+(`summary_requests.conn_id`, §3ax, the last to ask): the same person asking for
+the same span from another device joins the request already waiting, and all of
+them are answered ([PROTOCOL.md](./PROTOCOL.md) §5.16m). When the one on the
+request closes, detaches or cancels, the latest of these takes its place, so a
+request with `conn_id` 0 is watched by nobody. *Written* as a span is asked for
+again; *read* as the queue moves and as the summary is made; *deleted* with the
+request, as each stops watching, and all at start.

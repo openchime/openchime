@@ -2486,6 +2486,20 @@ static const char MIGRATION_0122[] =
      * row, 0 for one never edited. */
     "ALTER TABLE attachment_media ADD COLUMN edited_at_ms INTEGER NOT NULL DEFAULT 0;";
 
+static const char MIGRATION_0123[] =
+    /* The other connections watching a request (REQ-310): the same span asked
+     * for again by the same person from another device is the request already
+     * waiting, and each of them is answered. The latest is on the request
+     * itself (conn_id, req_id); emptied at every start, as those are. */
+    "CREATE TABLE summary_watchers ("
+    "  id         INTEGER PRIMARY KEY,"
+    "  request_id INTEGER NOT NULL REFERENCES summary_requests(id) ON DELETE CASCADE,"
+    "  conn_id    INTEGER NOT NULL,"
+    "  req_id     INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX idx_sum_watchers_request ON summary_watchers(request_id);"
+    "CREATE INDEX idx_sum_watchers_conn ON summary_watchers(conn_id);";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2609,6 +2623,7 @@ const ocd_migration ocd_migrations[] = {
     { 120, MIGRATION_0120 },
     { 121, MIGRATION_0121 },
     { 122, MIGRATION_0122 },
+    { 123, MIGRATION_0123 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

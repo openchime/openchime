@@ -311,8 +311,9 @@ transcript is posted without them.
 is answered or cancelled. The writer adds the row; the worker takes the oldest
 through its own connection and has the writer mark it running; the store that
 answers it deletes it. At most `SUM_QUEUE_MAX` (64) wait; more are told to try
-again shortly. The same person asking for the same span again joins the row
-already there. Each request is told where it is — `SUMMARY_QUEUED` ([PROTOCOL.md](./PROTOCOL.md)
+again shortly. The same person asking for the same span again, from another
+device say, joins the row already there (`summary_watchers` holds the others
+watching it), and each of them is answered. Each request is told where it is — `SUMMARY_QUEUED` ([PROTOCOL.md](./PROTOCOL.md)
 §5.16m), how many are ahead of it, 0 when it is being made — when it joins and
 whenever the queue moves, and a line in the log marks it queued, started and
 answered with how long it took. `SELECT * FROM summary_requests` shows the queue

@@ -3555,12 +3555,14 @@ span is sent, edited, deleted or restored — and never names another.
 4 **cancelled**: the asker cancelled it (`SUMMARY_CANCEL`); `body` says so.
 
 A request is its asker's, not their connection's: it outlives the connection and
-the daemon. Its `SUMMARY` goes to the connection that asked while that
-connection still watches it; a request nobody watches — its asker detached
+the daemon. Its `SUMMARY` goes to each connection that asked for it and still
+watches it; a request nobody watches — its asker detached
 (`SUMMARY_DETACH`), or their connection closed, or the daemon restarted — is
 made all the same and told as a notice (`SUMMARY_READY`). The same span asked
-for again by the same person joins the request already waiting, and the new
-asker watches it.
+for again by the same person joins the request already waiting: it is made once,
+and every connection that asked is told its place (`SUMMARY_QUEUED`) and sent the
+`SUMMARY`, each by its own `req_id`. Asked again on the same connection, the
+request is watched there once, by the newer `req_id`.
 
 **`SUMMARY_QUEUED` (S → C), `0x0100`** — where a `SUMMARIZE` that is being made
 is in the daemon's queue.
@@ -3580,7 +3582,9 @@ while it was made). It goes on, and is told as a notice when made.
 
 **`SUMMARY_CANCEL` (C → S), `0x0102`** `{ req_id: u32 }` — cancel this
 connection's request `req_id`: out of the queue, or, being made, stopped at its
-next pause. Answered `SUMMARY` status 4; nothing of it is kept or told. One
+next pause. Answered `SUMMARY` status 4; nothing of it is kept or told. When
+another of the person's connections watches the same request, only this one's
+watch ends: it is answered the same, and the summary is made for the other. One
 already answered is left as it was.
 
 **`SUMMARY_READY` (S → C), `0x0103`** — a summary made while its asker was not
