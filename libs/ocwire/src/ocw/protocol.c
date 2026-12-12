@@ -1391,6 +1391,7 @@ ocw_result ocw_encode_channel_info(ocw_wbuf *w, uint16_t version, const ocw_chan
     }
     ocw_w_u8(w, m->post_policy);
     ocw_w_u8(w, m->call_policy);
+    ocw_w_u8(w, m->hidden_tabs);
     return frame_end(w, off);
 }
 
@@ -1461,6 +1462,7 @@ ocw_result ocw_encode_channel_list(ocw_wbuf *w, uint16_t version, const ocw_chan
         ocw_w_u8(w, m->entries[i].closed);
         ocw_w_u8(w, m->entries[i].call_policy);
         ocw_w_u32(w, m->entries[i].member_count);
+        ocw_w_u8(w, m->entries[i].hidden_tabs);
     }
     return frame_end(w, off);
 }
@@ -4857,6 +4859,7 @@ ocw_result ocw_decode_channel_info(ocw_rbuf *p, ocw_channel_info *m) {
     for (uint16_t i = 0; i < m->n_managers; i++) m->managers[i] = ocw_r_u64(p);
     m->post_policy = ocw_r_u8(p);
     m->call_policy = ocw_r_u8(p);
+    m->hidden_tabs = ocw_r_u8(p);
     return r_done(p);
 }
 
@@ -4894,8 +4897,10 @@ ocw_result ocw_decode_channel_list(ocw_rbuf *p, ocw_channel_list_entry *entries,
         uint8_t closed = ocw_r_u8(p);
         uint8_t call_policy = ocw_r_u8(p);
         uint32_t member_count = ocw_r_u32(p);
+        uint8_t hidden_tabs = ocw_r_u8(p);
         if (i < cap) {
             entries[i].member_count = member_count;
+            entries[i].hidden_tabs = hidden_tabs;
             entries[i].e2e = e2e;
             entries[i].last_visit = visit;
             entries[i].may_leave = may_leave;
@@ -6771,6 +6776,7 @@ ocw_result ocw_encode_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_bookmar
         ocw_w_u64(w, m->items[i].id);
         ocw_w_str(w, m->items[i].title);
         ocw_w_str(w, m->items[i].address);
+        ocw_w_u8 (w, m->items[i].as_tab ? 1 : 0);
     }
     return frame_end(w, off);
 }
@@ -6783,6 +6789,7 @@ ocw_result ocw_decode_bookmarks(ocw_rbuf *p, ocw_bookmarks *m) {
         m->items[i].id = ocw_r_u64(p);
         m->items[i].title = ocw_r_str(p);
         m->items[i].address = ocw_r_str(p);
+        m->items[i].as_tab = ocw_r_u8(p);
         if (m->items[i].title.len > OCW_MAX_BOOKMARK_TITLE || m->items[i].address.len > OCW_MAX_BOOKMARK_ADDRESS)
             return OCW_E_MALFORMED;
     }
@@ -6795,6 +6802,7 @@ ocw_result ocw_encode_set_bookmark(ocw_wbuf *w, uint16_t version, const ocw_set_
     ocw_w_u64(w, m->bookmark_id);
     ocw_w_str(w, m->title);
     ocw_w_str(w, m->address);
+    ocw_w_u8(w, m->as_tab ? 1 : 0);
     return frame_end(w, off);
 }
 
@@ -6803,6 +6811,7 @@ ocw_result ocw_decode_set_bookmark(ocw_rbuf *p, ocw_set_bookmark *m) {
     m->bookmark_id = ocw_r_u64(p);
     m->title = ocw_r_str(p);
     m->address = ocw_r_str(p);
+    m->as_tab = ocw_r_u8(p);
     return r_done(p);
 }
 

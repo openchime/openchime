@@ -4,6 +4,7 @@
  * reach through ocg_ui_command and the trampolines (CLIENT.md, "Components"). */
 
 #include "ocg/ui.h"
+#include "oca/permalink.h"
 
 #define OCG_APP_H
 
@@ -596,6 +597,47 @@ int ocg_ui_window_is_covered(void) {
            g_view == OCG_VIEW_SIGNIN;
 }
 
+static uint64_t g_tab_link;   /* OCG_TAB_LINK's bookmark */
+uint64_t ocg_ui_tab_link(void) { return g_tab_link; }
+
+const oca_bookmark *ocg_ui_tab_bookmark(const oca_channel *c, uint64_t id) {
+    for (uint16_t i = 0; c && id && i < c->n_bookmarks; i++)
+        if (c->bookmarks[i].id == id) return c->bookmarks[i].as_tab ? &c->bookmarks[i] : NULL;
+    return NULL;
+}
+
+/* The message `address` links to in this workspace, in a conversation this
+ * person can see: 1 with its conversation and it (a thread's root for a reply's
+ * link); 0 for a web address, a conversation's link, or another workspace's. */
+static int link_message(const oca_model *m, const char *address, uint64_t *channel, uint64_t *message) {
+    oca_permalink pl;
+    if (!m || !address || !oca_permalink_parse(address, &pl) || !pl.message) return 0;
+    if (pl.kind == OCA_PERMALINK_AUDIENCE) {
+        const char *here = oca_model_workspace_audience(m);
+        if (!here || strcmp(here, pl.where) != 0) return 0;
+    } else if (pl.where[0]) {
+        /* The address it was copied from, with its port or without. */
+        size_t n = strlen(ocg_ui_host());
+        if (SDL_strncasecmp(pl.where, ocg_ui_host(), n) != 0 || (pl.where[n] && pl.where[n] != ':')) return 0;
+    }
+    if (!oca_model_channel((oca_model *)m, pl.channel)) return 0;
+    *channel = pl.channel;
+    *message = pl.thread ? pl.thread : pl.message;
+    return 1;
+}
+
+void ocg_ui_select_link_tab(uint64_t id) {
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = m && g_sel ? oca_model_channel((oca_model *)m, g_sel) : NULL;
+    const oca_bookmark *b = ocg_ui_tab_bookmark(c, id);
+    if (!b) return;
+    ocg_ui_select_tab(OCG_TAB_MESSAGES);          /* puts away whatever else the pane showed */
+    g_tab = OCG_TAB_LINK;
+    g_tab_link = id;
+    uint64_t chan, mid;
+    if (link_message(m, b->address, &chan, &mid)) oca_client_open_thread(g_client, chan, mid);
+}
+
 void ocg_ui_select_tab(int t) {
     if (t < 0 || t >= OCG_TAB_COUNT) return;
     const oca_model *mm = ocg_ui_model();
@@ -829,6 +871,9 @@ int ocg_ui_have_camera(void) {
 
 int ocg_ui_tab_applies(const oca_channel *c, int tab) {
     if (!c) return 0;
+    if (tab == OCG_TAB_LINK) return ocg_ui_tab_bookmark(c, g_tab_link) != NULL;
+    if (tab == OCG_TAB_FILES && (c->hidden_tabs & OCW_TAB_FILES)) return 0;
+    if (tab == OCG_TAB_PINS && (c->hidden_tabs & OCW_TAB_PINS)) return 0;
     if (tab == OCG_TAB_ABOUT && c->kind == OCW_CHANNEL_KIND_DM) return 0;
     /* An encrypted DM has no files, and its pins would be the server's excerpts
      * of ciphertext (PRIVATE-DM.md). */

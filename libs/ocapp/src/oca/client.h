@@ -193,7 +193,8 @@ void oca_client_create_channel_with(oca_client *c, const char *name, int is_publ
  * opened), set (`id` 0 adds at the end), removed, moved to `position`. The
  * answer, and every later change, comes as the channel's whole list. */
 void oca_client_list_bookmarks(oca_client *c, uint64_t channel_id);
-void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address);
+/* `as_tab`: a tab after the fixed ones, at most OCW_MAX_TAB_BOOKMARKS of them. */
+void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address, int as_tab);
 void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id);
 void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, uint16_t position);
 

@@ -102,7 +102,7 @@ static void test_embedded_schema(void) {
     char *err = NULL;
     CHECK(ocd_migrate_default(db, &err) == SQLITE_OK);
     CHECK(err == NULL);
-    CHECK(ocd_schema_version(db) == 124);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels/channel-feeds/invited-by/snippet-edits/summary-watchers/reserved-folders */
+    CHECK(ocd_schema_version(db) == 125);   /* + reactions/threads/FTS/cursors/identity/attachments/webhooks/notify/client_settings/enrollment/mute/drafts/scheduled/snooze/schedule/keywords/threads/upload-idempotency/forwards/video-media/read-aloud/call-events/identities/invite-address/channel-description/credential-version/user-groups/tls-certificate/local-issuer/alerts/delete-holds/second-step/credential-resets/passkeys/actions/summaries/summary-queue/summary-notices/mentions-indexed/invite-uses/argon2id/encrypted-dms/polls/system-user/own-quiet-hours/read-receipts/invite-created/collapsed/user-kind/unspoiled-search/reply-also-channel/follow-threads/reminders/active-days/muted-people/snippets/blocks/profile-fields/out-of-office/channel-managers/emoji-aliases/audit-channel/todo-lists/exported-video/calls/image-previews/rendered-audio-uses/principal-tokens/mcp-connections/outgoing-webhooks/timed-mute/search-excluded/held-originals/history-floor/alt-text/profile-kinds/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/timed-mute/todo-items/file-summaries/timed-mute/call-policy/file-folders/scim-external-id/video-transcripts/widget-sessions/pronunciation/named-drafts/search-channels/channel-feeds/invited-by/snippet-edits/summary-watchers/reserved-folders/link-tabs */
 
     const char *tables[] = { "held_originals", "drafts", "scheduled_messages", "users", "channels", "channel_members",
                              "messages", "sent_messages",
@@ -749,6 +749,20 @@ static void test_bookmarks_0100(void) {
     sqlite3_close(db);
 }
 
+/* Links as tabs (0125): a bookmark there before is no tab, and a channel hides none. */
+static void test_link_tabs_0125(void) {
+    sqlite3 *db = open_mem();
+    char *err = NULL;
+    CHECK(ocd_migrate(db, ocd_migrations, 124, &err) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES(70,'channel','older',1,1);"
+                           "INSERT INTO channel_bookmarks(channel_id,title,address,position,created_by,created_at_ms) VALUES(70,'Doc','https://example.com',0,1,1);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_migrate(db, ocd_migrations, 125, &err) == SQLITE_OK);
+    CHECK(scalar(db, "SELECT as_tab FROM channel_bookmarks WHERE channel_id=70;") == 0);
+    CHECK(scalar(db, "SELECT hidden_tabs FROM channels WHERE id=70;") == 0);
+    sqlite3_close(db);
+}
+
 /* Who may post (0105), from 0104: everyone, for every channel there is. */
 static void test_post_policy_0105(void) {
     sqlite3 *db = open_mem();
@@ -1061,6 +1075,7 @@ int run_migrate_tests(void) {
     test_profile_kinds_0098();
     test_channel_visits_0099();
     test_bookmarks_0100();
+    test_link_tabs_0125();
     test_message_versions_0101();
     test_reminders_0102();
     test_summary_root_0103();

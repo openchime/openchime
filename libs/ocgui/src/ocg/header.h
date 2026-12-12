@@ -55,6 +55,7 @@ const ocg_rectf *ocg_header_tab_r(void);           /* OCG_TAB_COUNT of them */
  * that do not fit, and + for those who may add one. Zero rects when absent. */
 typedef struct { ocg_rectf r; int ix; } ocg_bm_chip;
 const ocg_bm_chip *ocg_header_bm_chips(int *n);
+const ocg_bm_chip *ocg_header_link_tabs(int *n);   /* those shown as tabs */
 ocg_rectf ocg_header_bm_more(void);
 ocg_rectf ocg_header_bm_add(void);
 /* Whether this person may change the channel's bookmarks: an admin or an

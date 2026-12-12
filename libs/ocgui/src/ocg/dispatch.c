@@ -139,6 +139,23 @@ static const oca_channel *bm_channel(void) {
     return m && ocg_ui_sel() ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
 }
 
+/* As many tabs as a channel may have: said, for whoever asked for one more. */
+static int bm_tabs_full(void) {
+    const oca_channel *c = bm_channel();
+    int n = 0;
+    for (uint16_t i = 0; c && i < c->n_bookmarks; i++) n += c->bookmarks[i].as_tab != 0;
+    if (n < (int)OCW_MAX_TAB_BOOKMARKS) return 0;
+    ocg_feedback_failed("A channel can have 5 tabs of its own. Take one away first.");
+    return 1;
+}
+
+/* The bookmark before (`d` -1) or after (1) `ix` that is shown as it is, a tab
+ * or a chip; -1 when there is none. */
+static int bm_beside(const oca_channel *c, int ix, int d) {
+    for (int i = ix + d; i >= 0 && i < c->n_bookmarks; i += d) if (c->bookmarks[i].as_tab == c->bookmarks[ix].as_tab) return i;
+    return -1;
+}
+
 void ocg_dispatch_bookmark_open(ocg_window *hwnd, int ix) {
     const oca_channel *c = bm_channel();
     if (!c || ix < 0 || ix >= c->n_bookmarks || !c->bookmarks[ix].address) return;
@@ -152,18 +169,26 @@ void ocg_dispatch_bookmark_edit(ocg_window *hwnd, int ix) {
     const oca_channel *c = bm_channel();
     if (!c || !ocg_ui_client()) return;
     uint64_t cid = c->channel_id, id = 0;
-    ocg_text_field f[2] = {
-        { OCG_FF_TEXT, "Title",   "What the chip says. Up to 80 characters.", "" },
-        { OCG_FF_TEXT, "Address", "An https:// address, or a link to a message or file here.", "" },
+    ocg_text_field f[3] = {
+        { OCG_FF_TEXT,  "Title",   "What the chip or tab says. Up to 80 characters.", "" },
+        { OCG_FF_TEXT,  "Address", "An https:// address, or a link to a message or file here.", "" },
+        { OCG_FF_CHECK, "Show as a tab", "Beside Messages, Files and Pins; a channel has up to 5.", "0" },
     };
+    int was_tab = 0;
     if (ix >= 0 && ix < c->n_bookmarks) {
         id = c->bookmarks[ix].id;
         snprintf(f[0].value, sizeof f[0].value, "%s", c->bookmarks[ix].title);
         snprintf(f[1].value, sizeof f[1].value, "%s", c->bookmarks[ix].address ? c->bookmarks[ix].address : "");
+        was_tab = c->bookmarks[ix].as_tab;
+        snprintf(f[2].value, sizeof f[2].value, "%d", was_tab);
     }
-    if (!ocg_modal_form_dialog(hwnd, id ? "Edit bookmark" : "Add a bookmark", f, 2) || !f[0].value[0] || !f[1].value[0]) return;
-    oca_client_set_bookmark(ocg_ui_client(), cid, id, f[0].value, f[1].value);
+    if (!ocg_modal_form_dialog(hwnd, id ? "Edit bookmark" : "Add a bookmark", f, 3) || !f[0].value[0] || !f[1].value[0]) return;
+    int tab = atoi(f[2].value) != 0;
+    if (tab && !was_tab && bm_tabs_full()) tab = 0;
+    oca_client_set_bookmark(ocg_ui_client(), cid, id, f[0].value, f[1].value, tab);
 }
+
+static void bm_menu_show(ocg_window *hwnd, int ix, float x, float y);
 
 void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y) {
     const oca_model *m = ocg_ui_model();
@@ -176,7 +201,7 @@ void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y) {
         for (int i = 0; i < c->n_bookmarks && i < 100; i++) {
             int on = 0;
             for (int k = 0; k < n; k++) if (shown[k].ix == i) on = 1;
-            if (!on) OCG_MI_ITEM(100 + i, c->bookmarks[i].title);
+            if (!on && !c->bookmarks[i].as_tab) OCG_MI_ITEM(100 + i, c->bookmarks[i].title);
         }
     } else {
         int edit = ocg_header_bm_may_edit(m, c);
@@ -185,11 +210,27 @@ void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y) {
         if (edit) {
             OCG_MI_SEP();
             OCG_MI_ITEM(3, "Edit\xE2\x80\xA6");
-            if (ix > 0) OCG_MI_ITEM(4, "Move left");
-            if (ix + 1 < c->n_bookmarks) OCG_MI_ITEM(5, "Move right");
+            if (bm_beside(c, ix, -1) >= 0) OCG_MI_ITEM(4, "Move left");
+            if (bm_beside(c, ix, 1) >= 0) OCG_MI_ITEM(5, "Move right");
+            OCG_MI_ITEM(7, c->bookmarks[ix].as_tab ? "Show as a bookmark" : "Show as a tab");
             OCG_MI_ITEM(6, "Remove");
         }
     }
+    bm_menu_show(hwnd, ix, x, y);
+}
+
+/* The channel's own tabs: Files & links and Pins, hidden here or shown again. */
+void ocg_dispatch_tabs_menu(ocg_window *hwnd, float x, float y) {
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = bm_channel();
+    if (!m || !c || !ocg_header_bm_may_edit(m, c)) return;
+    ocg_menu_n_mi_set(0);
+    OCG_MI_ITEM(20, (c->hidden_tabs & OCW_TAB_FILES) ? "Show Files & links" : "Hide Files & links");
+    OCG_MI_ITEM(21, (c->hidden_tabs & OCW_TAB_PINS) ? "Show Pins" : "Hide Pins");
+    bm_menu_show(hwnd, -1, x, y);
+}
+
+static void bm_menu_show(ocg_window *hwnd, int ix, float x, float y) {
     ocg_ui_menu_set(OCG_MENU_BOOKMARK); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(220);
     ocg_menu_target_set((uint64_t)(ix + 1)); ocg_menu_target2_set(0);
     ocg_menu_x_set(x); ocg_menu_y_set(y);
@@ -204,14 +245,23 @@ static void bookmark_menu_run(ocg_window *hwnd, int cmd) {
     const oca_channel *c = bm_channel();
     if (!c || !ocg_ui_client()) return;
     if (cmd >= 100) { ocg_dispatch_bookmark_open(hwnd, cmd - 100); return; }
+    if (cmd == 20) oca_client_update_channel(ocg_ui_client(), c->channel_id, (c->hidden_tabs & OCW_TAB_FILES) ? OCW_CHUP_SHOW_FILES : OCW_CHUP_HIDE_FILES, "");
+    if (cmd == 21) oca_client_update_channel(ocg_ui_client(), c->channel_id, (c->hidden_tabs & OCW_TAB_PINS) ? OCW_CHUP_SHOW_PINS : OCW_CHUP_HIDE_PINS, "");
     int ix = (int)ocg_menu_target() - 1;
     if (ix < 0 || ix >= c->n_bookmarks) return;
     uint64_t cid = c->channel_id, id = c->bookmarks[ix].id;
     if (cmd == 1)      ocg_dispatch_bookmark_open(hwnd, ix);
     else if (cmd == 2) ocg_ui_copy_to_clipboard(hwnd, c->bookmarks[ix].address ? c->bookmarks[ix].address : "");
     else if (cmd == 3) ocg_dispatch_bookmark_edit(hwnd, ix);
-    else if (cmd == 4) oca_client_move_bookmark(ocg_ui_client(), cid, id, (uint16_t)(ix - 1));
-    else if (cmd == 5) oca_client_move_bookmark(ocg_ui_client(), cid, id, (uint16_t)(ix + 1));
+    else if (cmd == 4 || cmd == 5) {
+        int to = bm_beside(c, ix, cmd == 4 ? -1 : 1);
+        if (to >= 0) oca_client_move_bookmark(ocg_ui_client(), cid, id, (uint16_t)to);
+    }
+    else if (cmd == 7) {
+        int tab = !c->bookmarks[ix].as_tab;
+        if (!tab || !bm_tabs_full())
+            oca_client_set_bookmark(ocg_ui_client(), cid, id, c->bookmarks[ix].title, c->bookmarks[ix].address ? c->bookmarks[ix].address : "", tab);
+    }
     else if (cmd == 6) oca_client_remove_bookmark(ocg_ui_client(), cid, id);
 }
 
@@ -1393,6 +1443,7 @@ int ocg_dispatch_main_main_is_conversation(void) {
          m->storage_open || m->audit_open))
         return 0;
     if (ocg_ui_tab() == OCG_TAB_ABOUT) return 0;
+    if (ocg_ui_tab() == OCG_TAB_LINK && m && !m->thread_open) return 0;   /* an address on its card */
     return !ocg_ui_dm_index_view();
 }
 

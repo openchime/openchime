@@ -298,7 +298,7 @@ void ocg_members_await_created(const char *name, const oca_channel_template *tpl
 static void created_from(uint64_t cid, const oca_channel_template *t) {
     oca_client *cl = ocg_ui_client();
     oca_client_send(cl, cid, t->pinned);
-    for (int i = 0; i < t->n_bookmarks; i++) oca_client_set_bookmark(cl, cid, 0, t->bookmarks[i].title, t->bookmarks[i].address);
+    for (int i = 0; i < t->n_bookmarks; i++) oca_client_set_bookmark(cl, cid, 0, t->bookmarks[i].title, t->bookmarks[i].address, 0);
     if (t->managers_post) oca_client_update_channel(cl, cid, OCW_CHUP_POST_MANAGERS, "");
     g_topin_cl = cl; g_topin_cid = cid; g_topin_body = t->pinned; g_topin_at = ocg_ui_now_ms();
 }

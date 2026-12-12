@@ -428,11 +428,16 @@
  *
  * 95: starred and recent files: a FILE_FOLDERS entry gains `kind`, the frame
  * ends with the files in Starred, and FILE_FOLDER_ITEM can star, unstar and
- * say a file was opened. */
-#define OCW_PROTOCOL_VERSION 95u
+ * say a file was opened.
+ *
+ * 96: links as tabs: SET_BOOKMARK and each BOOKMARKS entry end with `as_tab`,
+ * CHANNEL_INFO and each CHANNEL_LIST entry with `hidden_tabs`, set by
+ * UPDATE_CHANNEL ops 12 to 15. Appended. */
+#define OCW_PROTOCOL_VERSION 96u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
+#define OCW_MAX_TAB_BOOKMARKS    5u     /* of them, shown as tabs */
 #define OCW_MAX_BOOKMARK_TITLE   80u    /* bytes */
 #define OCW_MAX_BOOKMARK_ADDRESS 2048u  /* bytes */
 #define OCW_MAX_FILE_SEARCH 128u   /* bytes of LIST_FILES' `name` */
@@ -1407,6 +1412,14 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 #define OCW_CHUP_CALLS_EVERYONE 9u
 #define OCW_CHUP_CALLS_MANAGERS 10u
 #define OCW_CHUP_CALLS_NOBODY   11u
+/* Two of a channel's tabs, hidden for everyone in it or shown again, by those
+ * who may change its bookmarks. `hidden_tabs` is the mask of the hidden ones. */
+#define OCW_CHUP_HIDE_FILES     12u
+#define OCW_CHUP_SHOW_FILES     13u
+#define OCW_CHUP_HIDE_PINS      14u
+#define OCW_CHUP_SHOW_PINS      15u
+#define OCW_TAB_FILES           1u
+#define OCW_TAB_PINS            2u
 #define OCW_CALLS_EVERYONE 0u
 #define OCW_CALLS_MANAGERS 1u
 #define OCW_CALLS_NOBODY   2u
@@ -1642,9 +1655,9 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t user_id; uin
 typedef struct { uint64_t channel_id; } ocw_list_pins;
 /* A channel's bookmarks (protocol 64). */
 typedef struct { uint64_t channel_id; } ocw_list_bookmarks;
-typedef struct { uint64_t id; ocw_slice title, address; } ocw_bookmark;
+typedef struct { uint64_t id; ocw_slice title, address; uint8_t as_tab; } ocw_bookmark;   /* as_tab: shown as a tab; 96 */
 typedef struct { uint64_t channel_id; uint16_t n; ocw_bookmark items[OCW_MAX_BOOKMARKS]; } ocw_bookmarks;
-typedef struct { uint64_t channel_id, bookmark_id; ocw_slice title, address; } ocw_set_bookmark;
+typedef struct { uint64_t channel_id, bookmark_id; ocw_slice title, address; uint8_t as_tab; } ocw_set_bookmark;
 typedef struct { uint64_t channel_id, bookmark_id; } ocw_remove_bookmark;
 typedef struct { uint64_t channel_id, bookmark_id; uint16_t position; } ocw_move_bookmark;
 ocw_result ocw_encode_list_bookmarks(ocw_wbuf *w, uint16_t version, const ocw_list_bookmarks *m);
@@ -2027,7 +2040,9 @@ typedef struct { uint64_t channel_id; uint8_t kind; ocw_slice name; uint8_t is_p
                  /* As of protocol 71: who may post, OCW_POST_*. */
                  uint8_t post_policy;
                  /* As of protocol 80: who may start a call from it, OCW_CALLS_*. */
-                 uint8_t call_policy; } ocw_channel_info;
+                 uint8_t call_policy;
+                 /* As of protocol 96: the tabs hidden in it, OCW_TAB_*. */
+                 uint8_t hidden_tabs; } ocw_channel_info;
 typedef struct { uint64_t channel_id; } ocw_channel_ref;                       /* JOIN / LEAVE */
 typedef struct { uint64_t channel_id; uint64_t user_id; } ocw_channel_member_op; /* INVITE / REMOVE */
 /* CHANNEL_LIST entry. `last_message_at`/`unread` were added 2026-07-27 so a
@@ -2055,7 +2070,8 @@ typedef struct { uint64_t channel_id; ocw_slice name; uint8_t is_public; uint8_t
                  /* As of protocol 73: put out of this person's sidebar (a DM). */
                  uint8_t closed;
                  uint8_t call_policy;   /* as CHANNEL_INFO's; 80 */
-                 uint32_t member_count; } ocw_channel_list_entry;   /* its members; 92 */
+                 uint32_t member_count;   /* its members; 92 */
+                 uint8_t hidden_tabs; } ocw_channel_list_entry;   /* as CHANNEL_INFO's; 96 */
 /* A DM's conversion to a private channel (protocol 74). */
 typedef struct { uint64_t channel_id; ocw_slice name; } ocw_propose_dm_conversion;
 typedef struct { uint64_t channel_id; uint8_t agree; } ocw_answer_dm_conversion;

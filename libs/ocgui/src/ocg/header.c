@@ -531,6 +531,16 @@ static ocg_bm_chip g_bm[OCW_MAX_BOOKMARKS];
 static int         g_n_bm;
 static ocg_rectf   g_bm_more_r, g_bm_add_r;
 
+/* The bookmarks shown as tabs, where each was drawn. */
+static ocg_bm_chip g_ltab[OCW_MAX_TAB_BOOKMARKS];
+static int         g_n_ltab;
+const ocg_bm_chip *ocg_header_link_tabs(int *n) { if (n) *n = g_n_ltab; return g_ltab; }
+
+static float ltab_label_w(const oca_bookmark *b) {
+    float w = ocg_draw_text_width(b->title, ocg_draw_ui());
+    return w > OCG_UIS(140) ? OCG_UIS(140) : w;
+}
+
 const ocg_bm_chip *ocg_header_bm_chips(int *n) { if (n) *n = g_n_bm; return g_bm; }
 ocg_rectf ocg_header_bm_more(void) { return g_bm_more_r; }
 ocg_rectf ocg_header_bm_add(void) { return g_bm_add_r; }
@@ -547,7 +557,8 @@ static void bm_draw(ocg_gfx *rt, const oca_model *m, const oca_channel *c, float
     g_n_bm = 0;
     g_bm_more_r = g_bm_add_r = ocg_draw_rf(0, 0, 0, 0);
     if (!c || c->kind != OCW_CHANNEL_KIND || c->e2e) return;
-    int edit = ocg_header_bm_may_edit(m, c), n = c->n_bookmarks;
+    int edit = ocg_header_bm_may_edit(m, c), n = 0, at[OCW_MAX_BOOKMARKS];
+    for (int i = 0; i < c->n_bookmarks && n < (int)OCW_MAX_BOOKMARKS; i++) if (!c->bookmarks[i].as_tab) at[n++] = i;   /* the tabs are tabs */
     if (!n && !edit) return;
     float top = OCG_EMOJI_HEADER_H + OCG_UIS(8), bot = OCG_EMOJI_HEADER_H + OCG_TABBAR_H - OCG_UIS(8);
     float addw = edit ? OCG_UIS(28) : 0, morew = OCG_UIS(40), gap = OCG_UIS(4);
@@ -556,7 +567,8 @@ static void bm_draw(ocg_gfx *rt, const oca_model *m, const oca_channel *c, float
     int shown = 0;
     for (int i = 0; i < n; i++) {
         char lbl[OCW_MAX_BOOKMARK_TITLE + 8];
-        snprintf(lbl, sizeof lbl, "%s", c->bookmarks[i].title);
+        const oca_bookmark *bm = &c->bookmarks[at[i]];
+        snprintf(lbl, sizeof lbl, "%s", bm->title);
         float tw = ocg_draw_text_width(lbl, ocg_draw_meta());
         if (tw > OCG_UIS(140)) tw = OCG_UIS(140);
         float cw = OCG_UIS(26) + tw + OCG_UIS(10);
@@ -567,10 +579,10 @@ static void bm_draw(ocg_gfx *rt, const oca_model *m, const oca_channel *c, float
         ocg_draw_fill_round(rt, r, OCG_R_CONTROL, hov ? OCG_COL_HOVER : OCG_COL_BASE);
         ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(r.left + 6, r.top + 4, r.left + 20, r.bottom - 4), OCG_COL_MUTED);
         ocg_draw_text(rt, lbl, ocg_draw_meta(), ocg_draw_rf(r.left + OCG_UIS(26), r.top + 2, r.right - 4, r.bottom), OCG_COL_TEXT);
-        g_bm[g_n_bm].r = r; g_bm[g_n_bm].ix = i; g_n_bm++;
+        g_bm[g_n_bm].r = r; g_bm[g_n_bm].ix = at[i]; g_n_bm++;
         char aid[32], nm[OCW_MAX_BOOKMARK_TITLE + 160];
         snprintf(aid, sizeof aid, "bookmark.%d", i);
-        snprintf(nm, sizeof nm, "Bookmark: %s", c->bookmarks[i].title);
+        snprintf(nm, sizeof nm, "Bookmark: %s", bm->title);
         ocg_draw_control(aid, nm, r);
         x = r.right + gap;
         shown++;
@@ -613,7 +625,10 @@ static void bm_draw(ocg_gfx *rt, const oca_model *m, const oca_channel *c, float
 
 float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w) {
     for (int i = 0; i < OCG_TAB_COUNT; i++) g_tab_r[i] = ocg_draw_rf(0, 0, 0, 0);
+    g_n_ltab = 0;
     if (!ocg_ui_sel() || !oca_model_channel((oca_model *)m, ocg_ui_sel())) return 0;
+    /* The tab open here is gone -- hidden, or its bookmark taken away: Messages. */
+    if (!ocg_ui_tab_applies(oca_model_channel((oca_model *)m, ocg_ui_sel()), ocg_ui_tab())) ocg_ui_select_tab(OCG_TAB_MESSAGES);
 
     ocg_draw_fill(rt, ocg_draw_rf(x0, OCG_EMOJI_HEADER_H, x0 + w, OCG_EMOJI_HEADER_H + OCG_TABBAR_H), OCG_COL_HEADER);
     ocg_draw_fill(rt, ocg_draw_rf(x0, OCG_EMOJI_HEADER_H + OCG_TABBAR_H - 1, x0 + w, OCG_EMOJI_HEADER_H + OCG_TABBAR_H), OCG_COL_BORDER);
@@ -649,6 +664,13 @@ float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w)
         need_icons += 34 + 4;
         if (ocg_ui_tab() == i) need_icons += ocg_draw_text_width(TABS[i].label, ocg_draw_ui()) + 8;
     }
+    for (int i = 0; tc && i < tc->n_bookmarks; i++) {
+        if (!tc->bookmarks[i].as_tab) continue;
+        float lw = ltab_label_w(&tc->bookmarks[i]);
+        need_full  += 26 + lw + 16 + 4;
+        need_icons += 34 + 4;
+        if (ocg_ui_tab() == OCG_TAB_LINK && ocg_ui_tab_link() == tc->bookmarks[i].id) need_icons += lw + 8;
+    }
     /* Two thresholds, not one. Keeping the label on the SELECTED tab is worth a
      * tier of its own -- an icon row says nothing about where you are -- but it
      * is not worth pushing the last tab off the window, which is what happened
@@ -680,6 +702,26 @@ float ocg_header_draw_tabbar(ocg_gfx *rt, const oca_model *m, float x0, float w)
             snprintf(nm, sizeof nm, "%s%s", TABS[i].label, on ? ", selected" : "");
             ocg_draw_control(AID[i], nm, r);
         }
+        tx = r.right + 4;
+    }
+    for (int i = 0; tc && i < tc->n_bookmarks && g_n_ltab < (int)OCW_MAX_TAB_BOOKMARKS; i++) {
+        const oca_bookmark *b = &tc->bookmarks[i];
+        if (!b->as_tab) continue;
+        int on = ocg_ui_tab() == OCG_TAB_LINK && ocg_ui_tab_link() == b->id, show_label = labels || (on && sel_label);
+        float lw = ltab_label_w(b);
+        ocg_rectf r = ocg_draw_rf(tx, OCG_EMOJI_HEADER_H + 2, tx + (show_label ? 26 + lw + 16 : 34), OCG_EMOJI_HEADER_H + OCG_TABBAR_H - 1);
+        uint32_t col = on ? OCG_COL_TEXT : OCG_COL_MUTED;
+        int hov = !ocg_ui_pointer_blocked() && ocg_draw_in_rect(r, (float)ocg_draw_mouse_x(), (float)ocg_draw_mouse_y());
+        if (hov && !on) ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_HOVER);
+        float ix = show_label ? r.left + 6 : r.left + 9;
+        ocg_draw_lucide(rt, OCP_ICON_BOOKMARK, ocg_draw_rf(ix, r.top + 8, ix + 16, r.bottom - 8), col);
+        if (show_label) ocg_draw_text(rt, b->title, ocg_draw_ui(), ocg_draw_rf(r.left + 26, r.top, r.left + 26 + lw + 2, r.bottom), col);
+        if (on) ocg_draw_fill(rt, ocg_draw_rf(r.left + 4, r.bottom - 2, r.right - 4, r.bottom), OCG_COL_ACCENT);
+        char aid[32], nm[OCW_MAX_BOOKMARK_TITLE + 16];
+        snprintf(aid, sizeof aid, "tab.link.%d", g_n_ltab);
+        snprintf(nm, sizeof nm, "%s%s", b->title, on ? ", selected" : "");
+        ocg_draw_control(aid, nm, r);
+        g_ltab[g_n_ltab].r = r; g_ltab[g_n_ltab].ix = i; g_n_ltab++;
         tx = r.right + 4;
     }
     bm_draw(rt, m, tc, tx + 8, x0 + w - 16);

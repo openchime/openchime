@@ -2506,6 +2506,12 @@ static const char MIGRATION_0124[] =
     "ALTER TABLE file_folders ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;"
     "CREATE UNIQUE INDEX file_folders_reserved ON file_folders(user_id, kind) WHERE kind > 0;";
 
+static const char MIGRATION_0125[] =
+    /* A bookmark shown as a tab (REQ-397), and the tabs a channel hides
+     * (OCW_TAB_*): neither for any there are. */
+    "ALTER TABLE channel_bookmarks ADD COLUMN as_tab INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE channels ADD COLUMN hidden_tabs INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2631,6 +2637,7 @@ const ocd_migration ocd_migrations[] = {
     { 122, MIGRATION_0122 },
     { 123, MIGRATION_0123 },
     { 124, MIGRATION_0124 },
+    { 125, MIGRATION_0125 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

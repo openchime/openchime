@@ -10354,6 +10354,75 @@ static void test_bookmarks(void) {
     cleanup_db(path);
 }
 
+/* Links as tabs (REQ-397): a bookmark made a tab, or made one, by those who may
+ * change bookmarks, five at most, one of the five edited without being counted
+ * twice; and the Files and Pins tabs hidden and shown, each on its own, by the
+ * same people, in no DM and no archived channel. */
+static ocd_dbres *bm_tab(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t id, const char *title, int tab) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SET_BOOKMARK, 78);
+    j->user_id = uid; j->channel_id = ch; j->bm_id = id; j->bm_as_tab = (uint8_t)tab;
+    j->bm_title = strdup(title); j->bm_address = strdup("https://example.com/tab");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+static void test_link_tabs(void) {
+    const char *path = tdb("link_tabs.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t owner = reg(w, "lt-owner", "pw", OCW_ROLE_OWNER), mgr = reg(w, "lt-mgr", "pw", OCW_ROLE_MEMBER);
+    uint64_t mem = reg(w, "lt-mem", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = create_channel(w, owner, "tabbed", 0);
+    uint64_t ch = r ? r->channel_id : 0, last = 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mgr));
+    ocd_dbres_free(chan_member(w, OCD_JOB_INVITE_CHANNEL, owner, ch, mem));
+    ocd_dbres_free(chan_manager(w, 1, owner, ch, mgr));
+    for (unsigned k = 0; k < OCW_MAX_TAB_BOOKMARKS; k++) {
+        r = bm_tab(w, mgr, ch, 0, "Tab", 1);
+        CHECK(r && r->type == OCD_RES_BOOKMARKS && r->n_bm == k + 1 && r->bm_rows[k].as_tab && r->ch_fanout);
+        if (r && r->n_bm == k + 1) last = r->bm_rows[k].id;
+        ocd_dbres_free(r);
+    }
+    CHECK(bm_err(bm_tab(w, owner, ch, 0, "Sixth", 1)) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_tab(w, mem, ch, last, "Mine", 0)) == OCW_ERR_FORBIDDEN);
+    CHECK(bm_err(bm_tab(w, owner, ch, last, "Renamed", 1)) == 0);
+    /* Not a tab: past the five; one of the five turned back makes room for it. */
+    r = bm_tab(w, owner, ch, 0, "Chip", 0);
+    CHECK(r && r->n_bm == 6 && !r->bm_rows[5].as_tab && r->bm_rows[4].as_tab && !strcmp(r->bm_rows[4].title, "Renamed"));
+    uint64_t chip = r && r->n_bm == 6 ? r->bm_rows[5].id : 0;
+    ocd_dbres_free(r);
+    CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 1)) == OCW_ERR_INVALID_BOOKMARK);
+    CHECK(bm_err(bm_tab(w, owner, ch, last, "Renamed", 0)) == 0);
+    CHECK(bm_err(bm_tab(w, owner, ch, chip, "Chip", 1)) == 0);
+    /* Files, then Pins as well, then Files back. */
+    static const struct { uint8_t op, mask; } T[] = { { OCW_CHUP_HIDE_FILES, 1 }, { OCW_CHUP_HIDE_FILES, 1 }, { OCW_CHUP_HIDE_PINS, 3 },
+                                                      { OCW_CHUP_SHOW_FILES, 2 }, { OCW_CHUP_SHOW_PINS, 0 }, { OCW_CHUP_HIDE_PINS, 2 } };
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        r = chan_update(w, mgr, ch, T[k].op, "");
+        CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->ch_hidden_tabs == T[k].mask);
+        ocd_dbres_free(r);
+    }
+    r = chan_update(w, mem, ch, OCW_CHUP_HIDE_FILES, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* In the list a person signs in to, too. */
+    ocd_job *j = ocd_job_new(OCD_JOB_LIST_CHANNELS, 79);
+    j->user_id = mem;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    int seen = -1;
+    for (size_t i = 0; r && i < r->n_chlist; i++) if (r->chlist[i].channel_id == ch) seen = r->chlist[i].hidden_tabs;
+    CHECK(seen == (int)OCW_TAB_PINS);
+    ocd_dbres_free(r);
+    ocd_dbres_free(chan_update(w, owner, ch, OCW_CHUP_ARCHIVE, ""));
+    r = chan_update(w, owner, ch, OCW_CHUP_SHOW_PINS, "");
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_CHANNEL_ARCHIVED);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static int64_t e2e_scalar(const char *path, const char *sql, uint64_t arg);   /* below */
 
 /* A channel's feeds: one job, its answer. */
@@ -17928,6 +17997,7 @@ int run_dbwriter_tests(void) {
     test_last_seen_admin_only();
     test_create_channel_details();
     test_bookmarks();
+    test_link_tabs();
     test_channel_feeds();
     test_channel_feed_polling();
     test_dm();

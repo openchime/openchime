@@ -41,6 +41,7 @@
 #include "ocg/header.h"
 #include "ocg/history.h"
 #include "ocg/jumpcal.h"
+#include "ocg/linktab.h"
 #include "ocg/lightbox.h"
 #include "ocg/members.h"
 #include "ocg/menu.h"
@@ -1510,6 +1511,19 @@ static int on_click(ocg_window *hwnd, int x, int y) {
      * stale list is worse than a moment's load. */
     for (int t = 0; t < OCG_TAB_COUNT; t++)
         if (ocg_draw_in_rect(ocg_header_tab_r()[t], x, y)) { ocg_ui_select_tab(t); return 1; }
+    {   /* ...and the bookmarks shown as tabs. */
+        int nl = 0;
+        const ocg_bm_chip *lt = ocg_header_link_tabs(&nl);
+        const oca_model *lm = ocg_ui_model();
+        const oca_channel *lc = lm && ocg_ui_sel() ? oca_model_channel((oca_model *)lm, ocg_ui_sel()) : NULL;
+        for (int i = 0; lc && i < nl; i++)
+            if (ocg_draw_in_rect(lt[i].r, x, y) && lt[i].ix < lc->n_bookmarks) {
+                ocg_ui_select_link_tab(lc->bookmarks[lt[i].ix].id);
+                ocg_composer_layout_composer(hwnd);
+                return 1;
+            }
+        if (ocg_ui_tab() == OCG_TAB_LINK && lm && !lm->thread_open && ocg_linktab_click(hwnd, x, y)) return 1;
+    }
     {   /* The channel's bookmarks: a chip opens; "+N" lists the rest; + adds. */
         int nb = 0;
         const ocg_bm_chip *bc = ocg_header_bm_chips(&nb);
@@ -5762,6 +5776,7 @@ static void draw_transcript(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     if (m->pinlist_open)   { ocg_thread_draw_pinlist(rt, m, reg);   return; }
     if (m->filelist_open)  { ocg_files_draw_filelist(rt, m, reg);  return; }
     if (ocg_ui_tab() == OCG_TAB_ABOUT) { ocg_about_draw_about(rt, m, reg);    return; }
+    if (ocg_ui_tab() == OCG_TAB_LINK)  { ocg_linktab_draw(rt, m, reg);        return; }
     if (m->weblist_open)   { ocg_admin_draw_weblist(rt, m, reg);   return; }
     if (m->storage_open)   { ocg_admin_draw_storage(rt, m, reg, 0);   return; }
     if (m->audit_open)     { ocg_admin_draw_audit(rt, m, reg, 0);     return; }
@@ -5841,6 +5856,11 @@ static void on_rclick(ocg_window *hwnd, int x, int y) {
         const ocg_bm_chip *bc = ocg_header_bm_chips(&nb);
         for (int i = 0; i < nb; i++)
             if (ocg_draw_in_rect(bc[i].r, (float)x, (float)y)) { ocg_dispatch_bookmark_menu(hwnd, bc[i].ix, (float)x, (float)y); return; }
+        bc = ocg_header_link_tabs(&nb);
+        for (int i = 0; i < nb; i++)
+            if (ocg_draw_in_rect(bc[i].r, (float)x, (float)y)) { ocg_dispatch_bookmark_menu(hwnd, bc[i].ix, (float)x, (float)y); return; }
+        for (int t = 0; t < OCG_TAB_COUNT; t++)
+            if (ocg_draw_in_rect(ocg_header_tab_r()[t], (float)x, (float)y)) { ocg_dispatch_tabs_menu(hwnd, (float)x, (float)y); return; }
     }
 
     /* An underlined word in the message box: its suggestions. */

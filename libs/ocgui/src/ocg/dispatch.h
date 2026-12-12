@@ -106,6 +106,8 @@ int ocg_dispatch_main_permalink_follow(ocg_window *hwnd, const char *text);
 void ocg_dispatch_bookmark_open(ocg_window *hwnd, int ix);
 void ocg_dispatch_bookmark_edit(ocg_window *hwnd, int ix);
 void ocg_dispatch_bookmark_menu(ocg_window *hwnd, int ix, float x, float y);
+/* The fixed tabs' menu, for those who may change the bookmarks: hide or show Files and Pins. */
+void ocg_dispatch_tabs_menu(ocg_window *hwnd, float x, float y);
 /* Run a command from a menu row by the menu's KIND. A context menu's numbers are
  * its own, so 21 means Edit on a message and a notification level in a dropdown;
  * the click and the automation invoke both come through here so they cannot mean

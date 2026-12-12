@@ -7952,10 +7952,21 @@ static void test_bookmarks_model(void) {
     bl.channel_id = 1; bl.n = 2;
     bl.items[0].id = 5; bl.items[0].title = ocw_slice_str("Design"); bl.items[0].address = ocw_slice_str("https://example.com/d");
     bl.items[1].id = 6; bl.items[1].title = ocw_slice_str("Board"); bl.items[1].address = ocw_slice_str("https://example.com/b");
+    bl.items[1].as_tab = 1;
     FEED_STEP(s, ocw_encode_bookmarks, &bl);
     const oca_channel *ch = oca_model_channel((oca_model *)m, 1);
     CHECK(ch && ch->bookmarks_known && ch->n_bookmarks == 2 && ch->bookmarks[1].id == 6 &&
-          !strcmp(ch->bookmarks[0].title, "Design") && !strcmp(ch->bookmarks[1].address, "https://example.com/b"));
+          !strcmp(ch->bookmarks[0].title, "Design") && !strcmp(ch->bookmarks[1].address, "https://example.com/b") &&
+          !ch->bookmarks[0].as_tab && ch->bookmarks[1].as_tab);
+    /* The tabs hidden in it, as CHANNEL_INFO says. */
+    {
+        ocw_channel_info hi; memset(&hi, 0, sizeof hi);
+        hi.channel_id = 1; hi.kind = OCW_CHANNEL_KIND; hi.name = ocw_slice_str("general"); hi.is_public = hi.joined = 1;
+        hi.hidden_tabs = OCW_TAB_FILES;
+        FEED_STEP(s, ocw_encode_channel_info, &hi);
+        ch = oca_model_channel((oca_model *)m, 1);
+        CHECK(ch && ch->hidden_tabs == OCW_TAB_FILES && ch->n_bookmarks == 2);
+    }
     bl.n = 1; bl.items[0] = bl.items[1];
     FEED_STEP(s, ocw_encode_bookmarks, &bl);
     ch = oca_model_channel((oca_model *)m, 1);
@@ -7966,13 +7977,13 @@ static void test_bookmarks_model(void) {
     CHECK(ch && ch->n_bookmarks == 0 && ch->bookmarks_known);
     /* Changes, as frames. */
     sc_drop(s);
-    oca_client_set_bookmark(s->cl, 1, 0, "Plan", "https://example.com/p");
+    oca_client_set_bookmark(s->cl, 1, 0, "Plan", "https://example.com/p", 1);
     oca_client_move_bookmark(s->cl, 1, 6, 0);
     oca_client_remove_bookmark(s->cl, 1, 6);
     sc_step(s);
     ocw_set_bookmark sb; ocw_move_bookmark mb; ocw_remove_bookmark rb;
     CHECK(sc_read(s, OCW_MSG_SET_BOOKMARK, &p) && ocw_decode_set_bookmark(&p, &sb) == OCW_OK && sb.bookmark_id == 0 &&
-          slice_is(sb.title, "Plan") && slice_is(sb.address, "https://example.com/p"));
+          slice_is(sb.title, "Plan") && slice_is(sb.address, "https://example.com/p") && sb.as_tab == 1);
     CHECK(sc_read(s, OCW_MSG_MOVE_BOOKMARK, &p) && ocw_decode_move_bookmark(&p, &mb) == OCW_OK && mb.bookmark_id == 6 && mb.position == 0);
     CHECK(sc_read(s, OCW_MSG_REMOVE_BOOKMARK, &p) && ocw_decode_remove_bookmark(&p, &rb) == OCW_OK && rb.bookmark_id == 6);
     sc_stop(s);

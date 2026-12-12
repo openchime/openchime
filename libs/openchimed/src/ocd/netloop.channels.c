@@ -161,6 +161,7 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         (dst).n_peers    = r->n_ch_peers;                                        \
         (dst).e2e        = r->ch_e2e;                                            \
         (dst).call_policy = r->ch_call_policy;                                   \
+        (dst).hidden_tabs = r->ch_hidden_tabs;                                   \
         for (uint16_t pi = 0; pi < r->n_ch_peers; pi++)                          \
             (dst).peers[pi] = r->ch_peers[pi];                                   \
         (dst).creator_id = r->ch_creator;                                        \
@@ -357,6 +358,7 @@ void ocd_nl_result_channel_list(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
             e->last_visit = cr->last_visit;
             e->may_leave = cr->may_leave;
             e->call_policy = cr->call_policy;
+            e->hidden_tabs = cr->hidden_tabs;
             e->member_count = cr->member_count;
             e->n_peers = cr->n_peers;                     /* REQ-056 */
             for (uint16_t q = 0; q < cr->n_peers; q++) e->peers[q] = cr->peers[q];
@@ -449,7 +451,7 @@ int ocd_nl_frame_bookmarks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         ocw_set_bookmark m;
         if (ocw_decode_set_bookmark(&p, &m) != OCW_OK) return -1;
         if (!(j = ocd_job_new(OCD_JOB_SET_BOOKMARK, c->conn_id))) return -1;
-        j->channel_id = m.channel_id; j->bm_id = m.bookmark_id;
+        j->channel_id = m.channel_id; j->bm_id = m.bookmark_id; j->bm_as_tab = m.as_tab;
         /* Past its bound the writer refuses it; a copy no longer than that is enough to. */
         ocw_slice t = m.title, a = m.address;
         if (t.len > OCW_MAX_BOOKMARK_TITLE + 1) t.len = OCW_MAX_BOOKMARK_TITLE + 1;
@@ -483,6 +485,7 @@ void ocd_nl_result_bookmarks(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
         b.items[b.n].id = r->bm_rows[i].id;
         b.items[b.n].title = ocw_slice_str(r->bm_rows[i].title);
         b.items[b.n].address = ocw_slice_str(r->bm_rows[i].address);
+        b.items[b.n].as_tab = r->bm_rows[i].as_tab;
         b.n++;
     }
     ocw_wbuf w;

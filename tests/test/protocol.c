@@ -1329,7 +1329,7 @@ static void test_channel_frames(void) {
     {
         ocw_channel_list_entry ents[2] = {
             { .channel_id = 1, .name = ocw_slice_str("general"),
-              .is_public = 1, .joined = 1, .kind = OCW_CHANNEL_KIND, .call_policy = OCW_CALLS_NOBODY },
+              .is_public = 1, .joined = 1, .kind = OCW_CHANNEL_KIND, .call_policy = OCW_CALLS_NOBODY, .hidden_tabs = OCW_TAB_PINS },
             { .channel_id = 9, .name = ocw_slice_str(""),
               .is_public = 0, .joined = 1, .kind = OCW_CHANNEL_KIND_DM },
         };
@@ -1342,6 +1342,7 @@ static void test_channel_frames(void) {
         CHECK(ocw_decode_channel_list(&p, out, 2, &n) == OCW_OK);
         CHECK(n == 2);
         CHECK(out[0].call_policy == OCW_CALLS_NOBODY && out[1].call_policy == OCW_CALLS_EVERYONE);
+        CHECK(out[0].hidden_tabs == OCW_TAB_PINS && out[1].hidden_tabs == 0);
         CHECK(out[0].member_count == 40 && out[1].member_count == 0);   /* since 92 */
         CHECK(out[0].channel_id == 1 && slice_eq_str(out[0].name, "general") && out[0].kind == OCW_CHANNEL_KIND);
         CHECK(out[1].channel_id == 9 && out[1].joined == 1 && out[1].kind == OCW_CHANNEL_KIND_DM);
@@ -2896,10 +2897,11 @@ static void test_attachment_frames(void) {
         memset(&ba, 0, sizeof ba);
         ba.channel_id = 7; ba.n = 2;
         ba.items[0].id = 1; ba.items[0].title = ocw_slice_str("Design doc"); ba.items[0].address = ocw_slice_str("https://example.com/design");
-        ba.items[1].id = 2; ba.items[1].title = ocw_slice_str("The plan"); ba.items[1].address = ocw_slice_str("openchime://ws/c/7/m/42");
+        ba.items[1].id = 2; ba.items[1].title = ocw_slice_str("The plan"); ba.items[1].address = ocw_slice_str("openchime://ws/c/7/m/42"); ba.items[1].as_tab = 1;
         ROUNDTRIP(ocw_encode_bookmarks(&w, OCW_PROTOCOL_VERSION, &ba), OCW_MSG_BOOKMARKS, h, p);
         CHECK(ocw_decode_bookmarks(&p, &bb) == OCW_OK && bb.channel_id == 7 && bb.n == 2 && bb.items[1].id == 2 &&
-              slice_eq_str(bb.items[0].title, "Design doc") && slice_eq_str(bb.items[1].address, "openchime://ws/c/7/m/42"));
+              slice_eq_str(bb.items[0].title, "Design doc") && slice_eq_str(bb.items[1].address, "openchime://ws/c/7/m/42") &&
+              !bb.items[0].as_tab && bb.items[1].as_tab == 1);
         /* Cut short: refused, not read past its end. */
         ocw_wbuf w2; uint8_t b2[512]; ocw_wbuf_init(&w2, b2, sizeof b2);
         CHECK(ocw_encode_bookmarks(&w2, OCW_PROTOCOL_VERSION, &ba) == OCW_OK);
@@ -2907,10 +2909,10 @@ static void test_attachment_frames(void) {
         CHECK(ocw_decode_bookmarks(&r2, &bb) != OCW_OK);
     }
     {
-        ocw_set_bookmark sa = { 7, 0, ocw_slice_str("Dashboard"), ocw_slice_str("https://example.com/d") }, sb;
+        ocw_set_bookmark sa = { 7, 0, ocw_slice_str("Dashboard"), ocw_slice_str("https://example.com/d"), 1 }, sb;
         ROUNDTRIP(ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &sa), OCW_MSG_SET_BOOKMARK, h, p);
         CHECK(ocw_decode_set_bookmark(&p, &sb) == OCW_OK && sb.channel_id == 7 && sb.bookmark_id == 0 &&
-              slice_eq_str(sb.title, "Dashboard") && slice_eq_str(sb.address, "https://example.com/d"));
+              slice_eq_str(sb.title, "Dashboard") && slice_eq_str(sb.address, "https://example.com/d") && sb.as_tab == 1);
     }
     {
         ocw_remove_bookmark ra = { 7, 3 }, rb;
@@ -4309,9 +4311,10 @@ static void test_channel_manager_frames(void) {
         in.channel_id = 9; in.name = ocw_slice_str("crew"); in.topic = ocw_slice_str("");
         in.creator_id = 5; in.n_managers = 2; in.managers[0] = 5; in.managers[1] = 11;
         in.call_policy = OCW_CALLS_MANAGERS;
+        in.hidden_tabs = OCW_TAB_FILES | OCW_TAB_PINS;
         ROUNDTRIP(ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CHANNEL_INFO, h, p);
         static ocw_channel_info out;
-        CHECK(ocw_decode_channel_info(&p, &out) == OCW_OK);
+        CHECK(ocw_decode_channel_info(&p, &out) == OCW_OK && out.hidden_tabs == (OCW_TAB_FILES | OCW_TAB_PINS));
         CHECK(out.channel_id == 9 && out.creator_id == 5 && out.n_managers == 2 &&
               out.managers[0] == 5 && out.managers[1] == 11 && out.call_policy == OCW_CALLS_MANAGERS);
     }

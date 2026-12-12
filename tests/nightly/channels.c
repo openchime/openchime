@@ -907,6 +907,96 @@ static void test_bookmarks_app(void) {
     room_close(&r);
 }
 
+/* link_tabs_app:
+ * - A bookmark can be shown as a tab after the channel's own, up to five; those who may change bookmarks move the tabs and turn one back into a bookmark. (Desktop)
+ * - A tab with a message's link shows the message in place, with its files and replies; a web address shows a card with the address and Open. (Desktop)
+ * - The Files & links and Pins tabs can be hidden for a channel, and shown again, from the tabs' menu. (Desktop)
+ */
+static void test_link_tabs_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    uint64_t txt = 0;
+    CHECK(upload_as(&r.bob, 1, "rota.txt", "text/plain", "the rota itself", 15, &txt) == 0);
+    {
+        uint8_t buf[256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_send sd; memset(&sd, 0, sizeof sd);
+        sd.channel_id = 1; sd.idem[0] = 0xF7; sd.body = ocw_slice_str("who is on when"); sd.n_attach = 1; sd.attach_ids[0] = txt;
+        synced(&r.bob);
+        CHECK(ocw_encode_send(&w, r.bob.w.version, &sd) == OCW_OK && ui_wire_send(&r.bob.w, buf, w.len) == 0);
+        synced(&r.bob);
+    }
+    long long mid = ui_db_int(r.f.d, "SELECT MAX(id) FROM messages WHERE CAST(body AS TEXT)='who is on when'");
+    CHECK(mid > 0 && chan_post(&r.bob, 1, "the newest line here") == 0);
+    ui_client *a = app_as(&r, "alice");
+    ui_client *b = app_as(&r, "bob");
+    CHECK(a && b);
+    if (a && b) {
+        char nm[200], addr[80];
+        CHECK(open_conv(a, 1) == 0 && open_conv(b, 1) == 0 && ui_click_id(a, "header.members") == 0 && ui_click_id(b, "header.members") == 0);
+        /* A web address, added as a tab. */
+        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Runbook") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
+              ui_text(a, "https://example.com/runbook") == 0);
+        CHECK_SCREEN(a, ui_shows(a, "Show as a tab"));
+        CHECK(ui_click_id(a, "form.2") == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks WHERE title='Runbook' AND as_tab=1", 1) == 1);
+        /* A message's link, a bookmark first, then made a tab from its menu. */
+        snprintf(addr, sizeof addr, "openchime:///c/1/m/%lld", mid);
+        CHECK(ui_click_id(a, "bookmark.add") == 0 && ui_sync(a) == 0 && field_type(a, "Rota") == 0 && ui_key(a, "Tab", 0, 0) == 0 &&
+              ui_text(a, addr) == 0 && ui_click_id(a, "modal.button.ok") == 0 && ui_sync(a) == 0);
+        CHECK(bm_rows_soon(a, r.f.d, "SELECT COUNT(*) FROM channel_bookmarks", 2) == 2);
+        for (int k = 0; k < 40 && !ui_tree_has(a, "bookmark.0", NULL, 0); k++) { ui_clock_advance(a, 100); ui_sync(a); }
+        CHECK_SCREEN(a, ui_tree_has(a, "bookmark.0", nm, sizeof nm) && !strcmp(nm, "Bookmark: Rota") && ui_tree_has(a, "tab.link.0", NULL, 0));
+        CHECK(rclick_id(a, "bookmark.0") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "menu.7", nm, sizeof nm) && !strcmp(nm, "Show as a tab") && !ui_tree_has(a, "menu.4", NULL, 0));
+        CHECK(ui_click_id(a, "menu.7") == 0 && ui_sync(a) == 0);
+        /* Bob has both, in order, and no bookmarks. */
+        for (int k = 0; k < 40 && !ui_tree_has(b, "tab.link.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "tab.link.0", nm, sizeof nm) && !strcmp(nm, "Runbook") &&
+                        ui_tree_has(b, "tab.link.1", nm, sizeof nm) && !strcmp(nm, "Rota") && !ui_tree_has(b, "bookmark.0", NULL, 0));
+        /* The message, in place: it and its file, not the conversation. */
+        CHECK(ui_click_id(b, "tab.link.1") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, shows_soon(b, "rota.txt", 40) && ui_shows(b, "Thread") && !ui_shows(b, "the newest line here"));
+        CHECK_SCREEN(b, ui_tree_has(b, "tab.link.1", nm, sizeof nm) && !strcmp(nm, "Rota, selected"));
+        CHECK(ui_check(b, "channels", "link_tab_message", &UI_DEFAULT) == 0);
+        /* The web address: a card that says it, and Open asks first. */
+        CHECK(ui_click_id(b, "tab.link.0") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "linktab.address", nm, sizeof nm) && !strcmp(nm, "https://example.com/runbook") && !ui_shows(b, "rota.txt"));
+        CHECK(ui_check(b, "channels", "link_tab_card", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(b, "linktab.open") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_shows(b, "Open this link?") && ui_shows(b, "example.com"));
+        CHECK(ui_click_id(b, "modal.button.cancel") == 0 && ui_sync(b) == 0);
+        /* Moved: the rota first, for bob too, who stays on the tab he had open. */
+        CHECK(rclick_id(a, "tab.link.1") == 0 && ui_sync(a) == 0 && ui_click_id(a, "menu.4") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && !(ui_tree_has(b, "tab.link.0", nm, sizeof nm) && !strcmp(nm, "Rota")); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "tab.link.0", nm, sizeof nm) && !strcmp(nm, "Rota") &&
+                        ui_tree_has(b, "tab.link.1", nm, sizeof nm) && !strcmp(nm, "Runbook, selected"));
+        /* His open tab made a bookmark again: back to Messages. */
+        CHECK(rclick_id(a, "tab.link.1") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "menu.7", nm, sizeof nm) && !strcmp(nm, "Show as a bookmark"));
+        CHECK(ui_click_id(a, "menu.7") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(b, "tab.link.1", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "tab.messages", nm, sizeof nm) && !strcmp(nm, "Messages, selected") && ui_shows(b, "the newest line here"));
+        /* Pins hidden for everyone, and shown again; bob has no such menu. */
+        CHECK(rclick_id(b, "tab.pins") == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, !ui_tree_has(b, "menu.21", NULL, 0));
+        CHECK(rclick_id(a, "tab.pins") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "menu.20", nm, sizeof nm) && !strcmp(nm, "Hide Files & links") &&
+                        ui_tree_has(a, "menu.21", nm, sizeof nm) && !strcmp(nm, "Hide Pins"));
+        CHECK(ui_click_id(a, "menu.21") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && ui_tree_has(b, "tab.pins", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, !ui_tree_has(b, "tab.pins", NULL, 0) && ui_tree_has(b, "tab.files", NULL, 0) && ui_tree_has(b, "tab.about", NULL, 0));
+        CHECK(ui_check(b, "channels", "link_tabs_pins_hidden", &UI_DEFAULT) == 0);
+        CHECK(rclick_id(a, "tab.messages") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_tree_has(a, "menu.21", nm, sizeof nm) && !strcmp(nm, "Show Pins"));
+        CHECK(ui_click_id(a, "menu.21") == 0 && ui_sync(a) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(b, "tab.pins", NULL, 0); k++) { ui_clock_advance(b, 100); ui_sync(b); }
+        CHECK_SCREEN(b, ui_tree_has(b, "tab.pins", NULL, 0));
+    }
+    if (b) CHECK(ui_check(b, "channels", "link_tabs_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* Wait until the daemon holds `want` rows for `sql`, stepping `c`. */
 static long long db_rows_soon(ui_client *c, ui_daemon *d, const char *sql, long long want) {
     long long n = ui_db_int(d, sql);
@@ -1953,6 +2043,7 @@ int run_channels_tests(void) {
     FLOW(post_policy_app);
     FLOW(split_view_app);
     FLOW(bookmarks_app);
+    FLOW(link_tabs_app);
     FLOW(channel_errors);
     FLOW(members_app);
     FLOW(channel_details);

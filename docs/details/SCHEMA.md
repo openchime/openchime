@@ -3165,3 +3165,15 @@ CREATE UNIQUE INDEX file_folders_reserved ON file_folders(user_id, kind) WHERE k
 at most one of each. *Written* by `FILE_FOLDER_ITEM` when a file is first
 starred or opened. In Recent `added_at_ms` is when the file was last opened,
 and each opening drops the rows past the 20 newest. *Read* with the folders.
+
+## 3dk. Migration 0125 — links as tabs, and tabs hidden (REQ-397)
+
+```sql
+ALTER TABLE channel_bookmarks ADD COLUMN as_tab INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE channels ADD COLUMN hidden_tabs INTEGER NOT NULL DEFAULT 0;
+```
+
+`as_tab` `1` shows a bookmark as a tab, at most five in a channel. *Written* by
+`SET_BOOKMARK`; *read* with the bookmarks. `hidden_tabs` is a mask, `1` Files &
+links and `2` Pins. *Written* by `UPDATE_CHANNEL` ops 12 to 15; *read* with the
+channel, on `CHANNEL_INFO` and `CHANNEL_LIST` ([PROTOCOL.md](./PROTOCOL.md) §5.7b).

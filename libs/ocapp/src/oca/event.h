@@ -37,6 +37,7 @@ typedef struct {
     uint64_t id;
     char     title[OCW_MAX_BOOKMARK_TITLE + 1];
     char    *address;   /* heap */
+    uint8_t  as_tab;    /* shown as a tab, not among the chips */
 } oca_bookmark;
 
 /* One of the RSS or Atom feeds a channel follows (REQ-403). */
@@ -640,6 +641,7 @@ typedef struct {
     uint8_t  visit_known, may_leave;
     uint64_t last_visit;
     uint8_t  ch_call_policy; /* CHANNEL: who may start a call from it (OCW_CALLS_*) */
+    uint8_t  ch_hidden_tabs; /* CHANNEL: the tabs hidden in it (OCW_TAB_*) */
     uint8_t  ch_members_known; /* CHANNEL from a CHANNEL_LIST: ch_members is its member count */
     uint32_t ch_members;
     uint8_t  ws_mode;      /* WORKSPACE_INFO: OCW_WS_MODE_* (a public demo, AUTH.md §8.12) */
@@ -1156,6 +1158,7 @@ typedef struct {
 
     /* BOOKMARK (move): where to. */
     uint16_t bm_position;
+    uint8_t  bm_as_tab;
     uint64_t remind_at;            /* SET_TODO: the reminder, 0 none */
 
     /* RECAP_SET (REQ-310): the channels, the minute, the days. */

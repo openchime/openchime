@@ -887,7 +887,7 @@ static void test_bookmarks_fanout(void) {
     CHECK(ocw_encode_join_channel(&w, OCW_PROTOCOL_VERSION, &jr) == OCW_OK && send_frame(&b, buf, w.len) == 0);
     CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
     ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_set_bookmark sb = { cid, 0, ocw_slice_str("Design"), ocw_slice_str("https://example.com/design") };
+    ocw_set_bookmark sb = { cid, 0, ocw_slice_str("Design"), ocw_slice_str("https://example.com/design"), 0 };
     CHECK(ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &sb) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     static ocw_bookmarks bm;
     CHECK(read_type(&a, OCW_MSG_BOOKMARKS, &hdr, &p) == 0 && ocw_decode_bookmarks(&p, &bm) == OCW_OK && bm.n == 1);

@@ -226,7 +226,7 @@ int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, 
     sqlite3_stmt *st = NULL;
     int found = 0;
     sqlite3_prepare_v2(db,
-        "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, e2e, COALESCE(created_by,0), post_policy, call_policy "
+        "SELECT kind, name, is_public, created_at_ms, topic, archived_at_ms, e2e, COALESCE(created_by,0), post_policy, call_policy, hidden_tabs "
         "  FROM channels WHERE id=?;",
         -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
@@ -244,6 +244,7 @@ int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, 
         r->ch_creator    = (uint64_t)sqlite3_column_int64(st, 7);
         r->ch_post_policy = (uint8_t)sqlite3_column_int(st, 8);
         r->ch_call_policy = (uint8_t)sqlite3_column_int(st, 9);
+        r->ch_hidden_tabs = (uint8_t)sqlite3_column_int(st, 10);
         r->channel_id    = channel_id;
         found = 1;
     }
@@ -459,6 +460,25 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
                                             "let only this channel's managers and admins start calls here.",
                                             "turned off starting calls here." };
         channel_change_notice(db, j, SAID[pol]);
+    } else if (j->chup_op >= OCW_CHUP_HIDE_FILES && j->chup_op <= OCW_CHUP_SHOW_PINS) {
+        /* A tab hidden for everyone in it, or shown again (REQ-397): by those
+         * who may change its bookmarks, and not while it is archived. */
+        if (!ocd_role_can_moderate(role) && !is_channel_manager(db, j->channel_id, j->user_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
+        }
+        if (ocd_dbw_channel_is_archived(db, j->channel_id)) {
+            r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_CHANNEL_ARCHIVED; return r;
+        }
+        int bit = j->chup_op == OCW_CHUP_HIDE_FILES || j->chup_op == OCW_CHUP_SHOW_FILES ? (int)OCW_TAB_FILES : (int)OCW_TAB_PINS;
+        int hide = j->chup_op == OCW_CHUP_HIDE_FILES || j->chup_op == OCW_CHUP_HIDE_PINS;
+        sqlite3_prepare_v2(db, hide ? "UPDATE channels SET hidden_tabs = hidden_tabs | ?1 WHERE id=?2;"
+                                    : "UPDATE channels SET hidden_tabs = hidden_tabs & ~?1 WHERE id=?2;", -1, &st, NULL);
+        sqlite3_bind_int  (st, 1, bit);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        sqlite3_step(st); sqlite3_finalize(st);
+        ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.tabs", j->user_id, j->channel_id, 0,
+                               hide ? (bit == (int)OCW_TAB_FILES ? "files hidden" : "pins hidden")
+                                    : (bit == (int)OCW_TAB_FILES ? "files shown" : "pins shown"), 1, NULL);
     } else if (j->chup_op == OCW_CHUP_DESCRIPTION) {
         /* Any member, on the topic's reasoning (ARCH-93): it is visible to
          * everyone in the channel and a wrong one is corrected in seconds. */
@@ -766,7 +786,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         "  COALESCE((SELECT m.direct FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?1),0), c.post_policy, COALESCE((SELECT m3.closed FROM channel_members m3 WHERE m3.channel_id=c.id AND m3.user_id=?1), 0), c.call_policy , "
         "  COALESCE((SELECT dc.message_id FROM delivery_cursors dc "
         "             WHERE dc.user_id=?1 AND dc.channel_id=c.id),0), "
-        "  (SELECT COUNT(*) FROM channel_members mc WHERE mc.channel_id=c.id) "
+        "  (SELECT COUNT(*) FROM channel_members mc WHERE mc.channel_id=c.id), c.hidden_tabs "
         /* A call's chat is the call's, reached from the call, and in no list
          * of conversations (CALLS.md §1). */
         "FROM channels c WHERE c.call_id IS NULL AND ( "
@@ -817,6 +837,7 @@ ocd_dbres *ocd_dbw_process_list_channels(sqlite3 *db, const ocd_job *j) {
         arr[n].call_policy     = (uint8_t)sqlite3_column_int(st, 19);
         arr[n].read_upto       = (uint64_t)sqlite3_column_int64(st, 20);
         arr[n].member_count    = (uint32_t)sqlite3_column_int64(st, 21);
+        arr[n].hidden_tabs     = (uint8_t)sqlite3_column_int(st, 22);
         /* An encrypted DM's latest body is ciphertext: no preview of it. */
         if (arr[n].e2e) { free(arr[n].preview); arr[n].preview = NULL; arr[n].preview_action = 0; }
         arr[n].n_peers         = 0;
@@ -1020,7 +1041,7 @@ static void bm_load(sqlite3 *db, uint64_t cid, ocd_dbres *r) {
     r->bm_rows = calloc(OCW_MAX_BOOKMARKS, sizeof *r->bm_rows);
     r->n_bm = 0;
     if (!r->bm_rows) return;
-    if (sqlite3_prepare_v2(db, "SELECT id, title, address FROM channel_bookmarks WHERE channel_id=?1 "
+    if (sqlite3_prepare_v2(db, "SELECT id, title, address, as_tab FROM channel_bookmarks WHERE channel_id=?1 "
                                "ORDER BY position, id LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
         sqlite3_bind_int(st, 2, (int)OCW_MAX_BOOKMARKS);
@@ -1029,6 +1050,7 @@ static void bm_load(sqlite3 *db, uint64_t cid, ocd_dbres *r) {
             b->id = (uint64_t)sqlite3_column_int64(st, 0);
             b->title = strdup((const char *)sqlite3_column_text(st, 1));
             b->address = strdup((const char *)sqlite3_column_text(st, 2));
+            b->as_tab = (uint8_t)(sqlite3_column_int(st, 3) != 0);
             if (!b->title || !b->address) { free(b->title); free(b->address); break; }
             r->n_bm++;
         }
@@ -1044,6 +1066,20 @@ static size_t bm_ids(sqlite3 *db, uint64_t cid, uint64_t *ids) {
                            -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
         while (sqlite3_step(st) == SQLITE_ROW && n < OCW_MAX_BOOKMARKS) ids[n++] = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    return n;
+}
+
+/* How many of the channel's bookmarks are tabs, `but` not counted. */
+static int bm_tabs(sqlite3 *db, uint64_t cid, uint64_t but) {
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM channel_bookmarks WHERE channel_id=?1 AND as_tab=1 AND id<>?2;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)but);
+        if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int(st, 0);
     }
     sqlite3_finalize(st);
     return n;
@@ -1093,22 +1129,27 @@ ocd_dbres *ocd_dbw_process_bookmarks(sqlite3 *db, const ocd_job *j) {
             (j->bm_id == 0 && n >= OCW_MAX_BOOKMARKS) || (j->bm_id != 0 && at == n)) {
             r->err_code = OCW_ERR_INVALID_BOOKMARK; return r;
         }
+        if (j->bm_as_tab && bm_tabs(db, j->channel_id, j->bm_id) >= (int)OCW_MAX_TAB_BOOKMARKS) {
+            r->err_code = OCW_ERR_INVALID_BOOKMARK; return r;
+        }
         if (j->bm_id == 0) {
-            sqlite3_prepare_v2(db, "INSERT INTO channel_bookmarks(channel_id, title, address, position, created_by, created_at_ms) "
-                                   "VALUES(?1, ?2, ?3, ?4, ?5, ?6);", -1, &st, NULL);
+            sqlite3_prepare_v2(db, "INSERT INTO channel_bookmarks(channel_id, title, address, position, created_by, created_at_ms, as_tab) "
+                                   "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7);", -1, &st, NULL);
             sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
             sqlite3_bind_text (st, 2, t, -1, SQLITE_STATIC);
             sqlite3_bind_text (st, 3, a, -1, SQLITE_STATIC);
             sqlite3_bind_int64(st, 4, (sqlite3_int64)n);
             sqlite3_bind_int64(st, 5, (sqlite3_int64)j->user_id);
             sqlite3_bind_int64(st, 6, (sqlite3_int64)dbw_now_ms());
+            sqlite3_bind_int  (st, 7, j->bm_as_tab ? 1 : 0);
         } else {
-            sqlite3_prepare_v2(db, "UPDATE channel_bookmarks SET title=?1, address=?2 WHERE id=?3 AND channel_id=?4;",
+            sqlite3_prepare_v2(db, "UPDATE channel_bookmarks SET title=?1, address=?2, as_tab=?5 WHERE id=?3 AND channel_id=?4;",
                                -1, &st, NULL);
             sqlite3_bind_text (st, 1, t, -1, SQLITE_STATIC);
             sqlite3_bind_text (st, 2, a, -1, SQLITE_STATIC);
             sqlite3_bind_int64(st, 3, (sqlite3_int64)j->bm_id);
             sqlite3_bind_int64(st, 4, (sqlite3_int64)j->channel_id);
+            sqlite3_bind_int  (st, 5, j->bm_as_tab ? 1 : 0);
         }
         int rc = sqlite3_step(st);
         sqlite3_finalize(st);

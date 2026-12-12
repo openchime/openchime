@@ -291,7 +291,7 @@ void oca_client_forward(oca_client *c, uint64_t to_channel, const char *note,
 }
 
 static void bookmark_cmd(oca_client *c, uint8_t op, uint64_t channel_id, uint64_t id, const char *title,
-                         const char *address, uint16_t position) {
+                         const char *address, uint16_t position, int as_tab) {
     if (!c || !channel_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_BOOKMARK);
     if (!cmd) return;
@@ -299,6 +299,7 @@ static void bookmark_cmd(oca_client *c, uint8_t op, uint64_t channel_id, uint64_
     cmd->channel_id = channel_id;
     cmd->message_id = id;
     cmd->bm_position = position;
+    cmd->bm_as_tab = (uint8_t)(as_tab != 0);
     if (op == 1) {
         cmd->body = strndup(title ? title : "", OCW_MAX_BOOKMARK_TITLE + 1);
         cmd->body2 = strndup(address ? address : "", OCW_MAX_BOOKMARK_ADDRESS + 1);
@@ -306,13 +307,13 @@ static void bookmark_cmd(oca_client *c, uint8_t op, uint64_t channel_id, uint64_
     }
     oca_queue_push(&c->cmds, cmd);
 }
-void oca_client_list_bookmarks(oca_client *c, uint64_t channel_id) { bookmark_cmd(c, 0, channel_id, 0, NULL, NULL, 0); }
-void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address) {
-    bookmark_cmd(c, 1, channel_id, id, title, address, 0);
+void oca_client_list_bookmarks(oca_client *c, uint64_t channel_id) { bookmark_cmd(c, 0, channel_id, 0, NULL, NULL, 0, 0); }
+void oca_client_set_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, const char *title, const char *address, int as_tab) {
+    bookmark_cmd(c, 1, channel_id, id, title, address, 0, as_tab);
 }
-void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id) { bookmark_cmd(c, 2, channel_id, id, NULL, NULL, 0); }
+void oca_client_remove_bookmark(oca_client *c, uint64_t channel_id, uint64_t id) { bookmark_cmd(c, 2, channel_id, id, NULL, NULL, 0, 0); }
 void oca_client_move_bookmark(oca_client *c, uint64_t channel_id, uint64_t id, uint16_t position) {
-    bookmark_cmd(c, 3, channel_id, id, NULL, NULL, position);
+    bookmark_cmd(c, 3, channel_id, id, NULL, NULL, position, 0);
 }
 
 static void feed_cmd(oca_client *c, uint8_t op, uint64_t channel_id, uint64_t id, const char *url) {

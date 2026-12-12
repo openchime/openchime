@@ -228,8 +228,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 95** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 96** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 96 added links as tabs: `as_tab` at the end of `SET_BOOKMARK` and of each
+> `BOOKMARKS` entry, `hidden_tabs` at the end of `CHANNEL_INFO` and of each
+> `CHANNEL_LIST` entry, and `UPDATE_CHANNEL` ops 12 to 15 (REQ-397, §5.7b). Version
 > 95 added starred and recent files: `kind` on each `FILE_FOLDERS` entry, the
 > files in Starred at the frame's end, and three `FILE_FOLDER_ITEM` ops (REQ-143,
 > §5.9b). Version
@@ -963,6 +966,7 @@ msg_type `0x0051`** describing the channel and the caller's membership:
 | `n_managers` | u16  | The channel's managers (since version 42, REQ-036b), then that many `u64` ids, at most 64. `0` when it has none. |
 | `post_policy` | u8  | Who may post (since version 71, REQ-398): `0` everyone, `1` its managers, admins and owners alone. `0` for a DM. |
 | `call_policy` | u8  | Who may start a call from it (since version 80, REQ-301): `0` everyone, `1` its managers and admins, `2` nobody. Always `0` for a DM. |
+| `hidden_tabs` | u8  | The tabs hidden in it (since version 96, REQ-397): `1` Files & links, `2` Pins, or both. Always `0` for a DM. |
 
 Failures are non-fatal `ERROR` frames carrying the `channel_id` (8 bytes,
 big-endian) in `context`: `UNKNOWN_CHANNEL`, `NOT_A_MEMBER`, `FORBIDDEN`,
@@ -1183,6 +1187,14 @@ change them; nobody does while it is archived; a DM has none.
    — the rest close the gap.
 5. **`MOVE_BOOKMARK` (C → S), `0x016C`** `{ channel_id: u64, bookmark_id: u64,
    position: u16 }` — to `position`, counted from 0, past the end meaning last.
+
+   Since version 96 each entry and `SET_BOOKMARK` end with `as_tab` (u8): `1` for
+   one shown as a tab after the channel's own, at most 5 of them
+   (`OCW_MAX_TAB_BOOKMARKS`), a sixth refused `INVALID_BOOKMARK`. The same people
+   hide Files & links or Pins for everyone in the channel, and show them again,
+   with `UPDATE_CHANNEL` ops `12` (hide Files), `13` (show Files), `14` (hide
+   Pins) and `15` (show Pins), answered with `CHANNEL_INFO` and audited as
+   `channel.tabs`; Messages and About are never hidden.
 
 A change by anyone but a manager of the channel, an admin or an owner is
 refused `FORBIDDEN`; in an archived channel `CHANNEL_ARCHIVED`; a title or

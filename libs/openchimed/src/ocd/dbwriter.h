@@ -1125,6 +1125,7 @@ typedef struct ocd_job {
     /* A channel's bookmarks: which, where to, and its title and address (heap). */
     uint64_t       bm_id;
     uint16_t       bm_position;
+    uint8_t        bm_as_tab;
     char          *bm_title, *bm_address;
 
     /* LIST_FILES: a search over names and types (heap; "" or NULL for none). */
@@ -1490,7 +1491,7 @@ typedef struct ocd_group_row {
  * says of it, the groups it has, and its members after the change. */
 typedef struct ocd_chan_brief {
     uint64_t  channel_id, created_at;
-    uint8_t   kind, is_public, archived, post_policy, call_policy;
+    uint8_t   kind, is_public, archived, post_policy, call_policy, hidden_tabs;
     uint8_t   groups_changed;   /* its groups changed: tell every member */
     char     *name, *topic;     /* heap */
     uint64_t  groups[OCW_MAX_CHANNEL_GROUPS];
@@ -1607,6 +1608,7 @@ typedef struct {
     uint64_t last_visit;       /* last opened, or joined when never; 0 not a member */
     uint8_t  may_leave;        /* a direct member, not only through a group */
     uint8_t  call_policy;      /* OCW_CALLS_* */
+    uint8_t  hidden_tabs;      /* OCW_TAB_* */
 
     /* This user's read position in it (REQ-201): the newest message they have
      * acked, 0 when none -- sent after the list so a client that keeps nothing
@@ -1952,6 +1954,7 @@ typedef struct ocd_dbres {
      * message is in one (its body is ciphertext: no previews, no transcripts). */
     uint8_t        ch_e2e;
     uint8_t        ch_call_policy;  /* OCW_CALLS_*: who may start a call from it */
+    uint8_t        ch_hidden_tabs;  /* OCW_TAB_*: the tabs hidden in it */
     /* CHANNEL_INFO answering an encrypted DM's opening (PDM_OPEN); channel_id 0
      * when it could not be made. */
     uint8_t        pdm_open;
@@ -2380,7 +2383,7 @@ typedef struct ocd_dbres {
     ocd_outwh_due           *owh_due;
     size_t                  n_owh_due;
     /* BOOKMARKS: a channel's, in order (heap, and each row's strings). */
-    struct ocd_bookmark_row { uint64_t id; char *title, *address; } *bm_rows;
+    struct ocd_bookmark_row { uint64_t id; char *title, *address; uint8_t as_tab; } *bm_rows;
     size_t                  n_bm;
 
     /* CONV_CLOSED: closed (1) or open again (0). CHANNEL_INFO from an OPEN_DM:

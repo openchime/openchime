@@ -1254,6 +1254,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->ch_post_policy = ents[i].post_policy;
                 e->ch_closed = ents[i].closed;
                 e->ch_call_policy = ents[i].call_policy;
+                e->ch_hidden_tabs = ents[i].hidden_tabs;
                 e->ch_members_known = 1;
                 e->ch_members = ents[i].member_count;
                 e->status = ents[i].joined;
@@ -1346,6 +1347,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     e->ch_post_policy = ci.post_policy;
                     e->ch_closed = 2;                       /* CHANNEL_INFO does not say */
                     e->ch_call_policy = ci.call_policy;
+                    e->ch_hidden_tabs = ci.hidden_tabs;
                     e->status = ci.joined;
                     e->op = ci.kind;
                     e->is_public = ci.is_public;
@@ -1843,6 +1845,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     for (uint16_t i = 0; e->bms && i < bl.n; i++) {
                         oca_bookmark *b = &e->bms[e->n_bms];
                         b->id = bl.items[i].id;
+                        b->as_tab = bl.items[i].as_tab;
                         snprintf(b->title, sizeof b->title, "%.*s", (int)bl.items[i].title.len, (const char *)bl.items[i].title.ptr);
                         b->address = malloc(bl.items[i].address.len + 1);
                         if (!b->address) break;
@@ -4837,7 +4840,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             if (c->op == 0) { ocw_list_bookmarks m = { c->channel_id }; rc = ocw_encode_list_bookmarks(&w, OCW_PROTOCOL_VERSION, &m); }
             else if (c->op == 1) {
                 ocw_set_bookmark m = { c->channel_id, c->message_id, ocw_slice_str(c->body ? c->body : ""),
-                                       ocw_slice_str(c->body2 ? c->body2 : "") };
+                                       ocw_slice_str(c->body2 ? c->body2 : ""), c->bm_as_tab };
                 rc = ocw_encode_set_bookmark(&w, OCW_PROTOCOL_VERSION, &m);
             } else if (c->op == 2) { ocw_remove_bookmark m = { c->channel_id, c->message_id }; rc = ocw_encode_remove_bookmark(&w, OCW_PROTOCOL_VERSION, &m); }
             else { ocw_move_bookmark m = { c->channel_id, c->message_id, c->bm_position }; rc = ocw_encode_move_bookmark(&w, OCW_PROTOCOL_VERSION, &m); }

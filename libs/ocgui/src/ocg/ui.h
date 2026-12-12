@@ -159,7 +159,8 @@ enum { OCG_SNDV_DEFAULT = 0, OCG_SNDV_IM, OCG_SNDV_MAIL, OCG_SNDV_REMINDER, OCG_
 /* The events a sound is chosen for (REQ-138): Preferences owns the choices. */
 enum { OCG_OCSND_MESSAGE = 0, OCG_OCSND_PRIORITY, OCG_OCSND_DM, OCG_OCSND_CALL, OCG_OCSND_COUNT };
 
-enum { OCG_TAB_MESSAGES = 0, OCG_TAB_FILES, OCG_TAB_PINS, OCG_TAB_ABOUT, OCG_TAB_COUNT };
+enum { OCG_TAB_MESSAGES = 0, OCG_TAB_FILES, OCG_TAB_PINS, OCG_TAB_ABOUT, OCG_TAB_COUNT,
+       OCG_TAB_LINK = OCG_TAB_COUNT };   /* a bookmark shown as a tab (ocg_ui_tab_link), after the fixed ones */
 
 enum { OCG_MENU_NONE = 0, OCG_MENU_WS, OCG_MENU_PROFILE, OCG_MENU_NEW, OCG_MENU_SWITCHER, OCG_MENU_SECTION,
        OCG_MENU_MSG, OCG_MENU_MEMBER, OCG_MENU_CHANNEL, OCG_MENU_THUMB, OCG_MENU_SCHED, OCG_MENU_THREAD, OCG_MENU_DRAFT,
@@ -658,6 +659,12 @@ int ocg_ui_window_is_covered(void);
  * one closes the others rather than stacking overlays — the state the tab strip
  * displays and the state the transcript renders are the same variable. */
 void ocg_ui_select_tab(int t);
+/* The bookmark tab `id`: its message shown in place, with its files and replies,
+ * or its address on a card (linktab.h). */
+void ocg_ui_select_link_tab(uint64_t id);
+uint64_t ocg_ui_tab_link(void);
+/* The channel's bookmark `id`, when it is a tab; NULL otherwise. */
+const oca_bookmark *ocg_ui_tab_bookmark(const oca_channel *c, uint64_t id);
 const oca_msg *ocg_ui_find_msg(const oca_channel *c, uint64_t mid);
 void ocg_ui_copy_to_clipboard(ocg_window *hwnd, const char *utf8);
 /* Whether a message may be edited from here, the one test both the message
