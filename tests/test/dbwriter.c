@@ -15029,6 +15029,79 @@ static void test_file_access(void) {
     cleanup_db(path);
 }
 
+/* A snippet edited by its uploader (REQ-226): the new text, an upload marked a
+ * snippet, takes the old one's place on the message, edited and stamped; the
+ * old one is unlinked for the orphan sweep; search finds the new words and not
+ * the old; refused to someone else, with someone else's new text, with one
+ * already sent, on a deleted message, and outside the edit window. */
+static ocd_dbres *snip_edit(ocd_dbwriter *w, uint64_t user, uint64_t mid, uint64_t old, uint64_t neu) {
+    ocd_job *j = ocd_job_new(OCD_JOB_EDIT_SNIPPET, 69);
+    j->user_id = user; j->message_id = mid; j->attachment_id = old; j->snip_new_id = neu;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static void test_snippet_edit(void) {
+    const char *path = tdb("snippet_edit.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "se-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "se-bob", "pw", OCW_ROLE_MEMBER);
+    snip_row(path, 910, alice, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, alice, 910, "Deploy notes", "text", "first draft mentions zebrafish") == 0);
+    uint64_t mid = snip_post(w, alice, OCD_DEFAULT_CHANNEL, 0x71, 910);
+    CHECK(mid != 0);
+    CHECK(search_finds(w, alice, "zebrafish", mid));
+    snip_row(path, 911, alice, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, alice, 911, "Deploy notes v2", "c", "second draft mentions narwhal") == 0);
+    snip_row(path, 912, bob, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, bob, 912, "Bob's", "text", "bob's text") == 0);
+    /* Refused: bob editing hers; her edit with bob's text. */
+    ocd_dbres *r = snip_edit(w, bob, mid, 910, 912);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = snip_edit(w, alice, mid, 910, 912);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    /* Hers: the new one on the message, stamped; the old unlinked. */
+    uint64_t now = held_now();
+    r = snip_edit(w, alice, mid, 910, 911);
+    CHECK(r && r->type == OCD_RES_SNIPPET_EDITED && r->channel_id == OCD_DEFAULT_CHANNEL && r->attachment_id == 910 &&
+          r->n_attach == 1 && r->attach[0].id == 911 && r->attach[0].edited_at == now && r->attach[0].title &&
+          !strcmp(r->attach[0].title, "Deploy notes v2") && r->n_members >= 2);
+    ocd_dbres_free(r);
+    CHECK(snip_num(path, "SELECT message_id IS NULL FROM attachments WHERE id=?1", 910) == 1);
+    CHECK(search_finds(w, alice, "narwhal", mid) && !search_finds(w, alice, "zebrafish", mid));
+    /* The new one is sent now: it cannot be used again. */
+    r = snip_edit(w, alice, mid, 911, 911);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_MEDIA_INVALID);
+    ocd_dbres_free(r);
+    /* Outside the edit window. */
+    snip_row(path, 913, alice, OCD_DEFAULT_CHANNEL, "text/plain", 40, 1);
+    CHECK(snip_mark(w, alice, 913, "v3", "text", "third") == 0);
+    setenv("OPENCHIME_EDIT_WINDOW", "60", 1);
+    char cfgerr[128];
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    clock_ahead(120000);
+    r = snip_edit(w, alice, mid, 911, 913);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    clock_ahead(0);
+    unsetenv("OPENCHIME_EDIT_WINDOW");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    /* A deleted message's snippet is not edited: deleting unlinks it, so it
+     * is no longer there to replace. */
+    ocd_job *dj = ocd_job_new(OCD_JOB_DELETE, 70);
+    dj->user_id = alice; dj->channel_id = OCD_DEFAULT_CHANNEL; dj->message_id = mid;
+    ocd_dbwriter_submit(w, dj);
+    ocd_dbres_free(wait_result(w));
+    r = snip_edit(w, alice, mid, 911, 913);
+    CHECK(r && r->type == OCD_RES_LIST_ERR && r->err_code == OCW_ERR_UNKNOWN_ATTACHMENT);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 
 static void test_snippets(void) {
     const char *path = tdb("snippets.db");
@@ -17721,6 +17794,7 @@ int run_dbwriter_tests(void) {
     test_file_folders();
     test_file_access();
     test_audio_clip_media();
+    test_snippet_edit();
     test_custom_emoji();
     test_emoji_rename();
     test_group_dm();

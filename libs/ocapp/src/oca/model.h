@@ -70,6 +70,7 @@ typedef struct {
     char     language[OCW_SNIPPET_LANG_MAX + 1];
     /* An image's description, for a reader who cannot see it; "" for none. */
     char     alt[OCW_ALT_TEXT_MAX + 1];
+    uint64_t edited_at;            /* a snippet edited by its uploader: when; 0 never */
 
     /* An audio clip (REQ-273): media_kind OCW_MEDIA_AUDIO_CLIP with its length
      * alone; its bytes are an audio-only MP4. */

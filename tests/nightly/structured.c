@@ -531,6 +531,108 @@ static void test_todo_card_app(void) {
     room_close(&r);
 }
 
+/* The newest snippet in #general, once `c` shows it: its attachment, with its
+ * control's name in `id`. */
+static uint64_t snippet_shown(room *r, ui_client *c, uint64_t after, char *id, size_t cap) {
+    uint64_t aid = 0;
+    for (int k = 0; k < 60; k++) {
+        aid = (uint64_t)ui_db_int(r->f.d, "SELECT COALESCE(MAX(a.id),0) FROM attachments a JOIN attachment_media m ON m.attachment_id=a.id "
+                                          "WHERE m.kind=2 AND a.message_id IS NOT NULL");
+        snprintf(id, cap, "snippet.%llu", (unsigned long long)aid);
+        if (aid > after && ui_tree_has(c, id, NULL, 0)) return aid;
+        ui_sync(c); ui_clock_advance(c, 100); ui_sync(c);
+    }
+    return 0;
+}
+
+/* Carol's paste of `text`, made a snippet titled `title`. */
+static int snippet_make(ui_client *c, const char *text, const char *title) {
+    return ui_click_id(c, "composer") == 0 && ui_platform_set(c, "clipboard_text", text) == 0 && ui_key(c, "v", 1, 0) == 0 && ui_sync(c) == 0 &&
+           (ui_tree_has(c, "modal.button.ok", NULL, 0) || !ui_shows(c, "Make it a snippet?") || ui_click_id(c, "modal.button.make a snippet") == 0) &&
+           (ui_shows(c, "Create snippet") || (ui_click_id(c, "rail.new") == 0 && ui_click_id(c, "menu.96") == 0)) && ui_sync(c) == 0 &&
+           ui_key(c, "a", 1, 0) == 0 && ui_text(c, title) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+
+/* snippet_edit_app:
+ * - Its uploader can edit a snippet, from its card or the viewer, while they could edit a message; everyone then sees the new text and "(edited)", and no one else is offered Edit. (Desktop)
+ * - A snippet of up to 2,000 characters is edited in a dialog, its title, language and text; a longer one's text is replaced by the clipboard's, whose size is shown, and an empty clipboard is refused: "The clipboard has no text: copy the new text first." (Desktop)
+ */
+static void test_snippet_edit_app(void) {
+    room r;
+    static const char *env[] = { "OPENCHIME_EDIT_WINDOW=3600", NULL };
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "carol"), *b = app_as(&r, "bob");
+    CHECK(c && b);
+    if (c && b) {
+        char sid[48], eid[64], nm[300], clip[300];
+        CHECK(open_conv(c, 1) == 0 && open_conv(b, 1) == 0);
+        CHECK(snippet_make(c, "def greet(name):\n    return 'helo ' + name", "Greeter") == 0);
+        uint64_t a1 = snippet_shown(&r, c, 0, sid, sizeof sid);
+        CHECK(a1 != 0);
+        snprintf(eid, sizeof eid, "%s.edit", sid);
+        /* Hers has Edit, on the card and in the viewer; bob's has neither. */
+        for (int k = 0; k < 40 && !ui_tree_has(b, sid, NULL, 0); k++) { ui_sync(b); ui_clock_advance(b, 100); }
+        CHECK_SCREEN(c, ui_tree_has(c, eid, nm, sizeof nm) && !strcmp(nm, "Edit the snippet"));
+        CHECK_SCREEN(b, ui_tree_has(b, sid, NULL, 0) && !ui_tree_has(b, eid, NULL, 0));
+        CHECK(ui_click_id(b, sid) == 0 && ui_sync(b) == 0);
+        CHECK_SCREEN(b, ui_tree_has(b, "modal.button.copy", NULL, 0) && !ui_tree_has(b, "modal.button.edit", NULL, 0));
+        CHECK(ui_key(b, "Escape", 0, 0) == 0 && ui_sync(b) == 0);
+        /* From the card: its title, language and text, filled in; saved. */
+        CHECK(flow_advance(&r.f, 1000, 500) == 0 && ui_click_id(c, eid) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Edit snippet") && ui_shows(c, "Greeter") && ui_shows(c, "return 'helo ' + name"));
+        CHECK(ui_check(c, "structured", "snippet_edit", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "form.1.2") == 0 && ui_click_id(c, "form.2") == 0 && ui_key(c, "a", 1, 0) == 0 &&
+              ui_text(c, "return 'hello ' + name") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        uint64_t a2 = snippet_shown(&r, c, a1, sid, sizeof sid);
+        CHECK(a2 > a1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_media m JOIN attachments a ON a.id=m.attachment_id WHERE a.message_id IS NOT NULL AND "
+                               "m.title='Greeter' AND m.language='python' AND m.edited_at_ms>0") == 1);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE channel_id=1 AND kind=0") == 1);       /* the same message */
+        CHECK_SCREEN(c, shows_soon(c, "(edited)", 20));
+        /* bob sees it too: the new text, marked edited. */
+        for (int k = 0; k < 40 && !ui_tree_has(b, sid, NULL, 0); k++) { ui_sync(b); ui_clock_advance(b, 100); }
+        CHECK(ui_click_id(b, sid) == 0 && ui_sync(b) == 0);
+        for (int k = 0; k < 40 && ui_shows(b, "Loading"); k++) { ui_sync(b); ui_clock_advance(b, 100); }
+        CHECK(ui_click_id(b, "modal.button.copy") == 0 && ui_sync(b) == 0 && !strcmp(copied(b, clip, sizeof clip), "return 'hello ' + name"));
+        CHECK_SCREEN(b, ui_shows(b, "Python (edited)"));
+        CHECK(ui_check(b, "structured", "snippet_edited_seen", &UI_DEFAULT) == 0 && ui_key(b, "Escape", 0, 0) == 0);
+        /* A long one, from the viewer: not typed into, replaced by the clipboard. */
+        static char longt[4000];
+        size_t lo = 0;
+        for (int k = 0; k < 300; k++) lo += (size_t)snprintf(longt + lo, sizeof longt - lo, "line %d\n", k);
+        CHECK(flow_advance(&r.f, 5000, 1000) == 0 && snippet_make(c, longt, "Long one") == 0);
+        uint64_t a3 = snippet_shown(&r, c, a2, sid, sizeof sid);
+        CHECK(a3 > a2);
+        CHECK(ui_platform_set(c, "clipboard_text", "") == 0 && ui_click_id(c, sid) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 40 && ui_shows(c, "Loading"); k++) { ui_sync(c); ui_clock_advance(c, 100); }
+        CHECK(ui_click_id(c, "modal.button.edit") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Edit snippet") && ui_shows(c, "Long one") && ui_shows(c, "The clipboard has no text"));
+        CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "The clipboard has no text: copy the new text first.", 20));
+        snprintf(eid, sizeof eid, "%s.edit", sid);
+        CHECK(ui_platform_set(c, "clipboard_text", "SELECT 1;") == 0 && ui_click_id(c, eid) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Replace the text with the clipboard's") && ui_shows(c, "The clipboard has 9 B of text."));
+        CHECK(ui_check(c, "structured", "snippet_edit_long", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        uint64_t a4 = snippet_shown(&r, c, a3, sid, sizeof sid);
+        CHECK(a4 > a3);
+        char sql[200];
+        snprintf(sql, sizeof sql, "SELECT a.size FROM attachments a JOIN attachment_media m ON m.attachment_id=a.id WHERE a.id=%llu AND m.title='Long one'", (unsigned long long)a4);
+        CHECK(ui_db_int(r.f.d, sql) == 9);
+        /* The hour for edits runs out while the dialog is up: refused, and the snippet as it was. */
+        snprintf(eid, sizeof eid, "%s.edit", sid);
+        CHECK(flow_advance(&r.f, 5000, 1000) == 0 && ui_click_id(c, eid) == 0 && ui_sync(c) == 0 && ui_shows(c, "Edit snippet"));
+        CHECK(flow_advance(&r.f, 3700000, 0) == 0 && ui_click_id(c, "form.2") == 0 && ui_key(c, "a", 1, 0) == 0 && ui_text(c, "too late") == 0 &&
+              ui_click_id(c, "modal.button.ok") == 0);
+        for (int k = 0; k < 20; k++) { ui_sync(c); ui_clock_advance(c, 100); }
+        CHECK(ui_db_int(r.f.d, sql) == 9);
+        CHECK_SCREEN(c, !ui_tree_has(c, eid, NULL, 0));                        /* and Edit is no longer offered */
+    }
+    if (c) CHECK(ui_check(c, "structured", "snippet_edit_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* snippets_app:
  * - New snippet turns the message box's text into a snippet: "Open a conversation first." or "Write or paste the snippet's text in the message box first." (Desktop)
  * - A person can post text as a snippet with a title, default "Snippet", up to 120, and a language, up to 1 MiB; it says "snippet posted" (the desktop: "Posting the snippet…"). (All clients)
@@ -793,6 +895,7 @@ int run_structured_tests(void) {
     FLOW(todos);
     FLOW(poll_card_app);
     FLOW(todo_card_app);
+    FLOW(snippet_edit_app);
     FLOW(snippets_app);
     FLOW(poll_composer_app);
     FLOW(encrypted_app);

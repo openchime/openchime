@@ -565,6 +565,9 @@ void ocg_composer_draw_pastechoice(ocg_gfx *rt, float W, float H);
 /* Ask for a snippet's title and language, then post `text` as one into the
  * open conversation, where a file would go. */
 void ocg_composer_snippet_compose(ocg_window *hwnd, const char *text);
+/* Edit message `mid`'s snippet `aid`, the person's own: its title, language
+ * and text, or, for a long one, its text replaced by the clipboard's. */
+void ocg_composer_snippet_edit(ocg_window *hwnd, uint64_t mid, uint64_t aid);
 /* Open the editor: a new table when `ch` is 0, else a copy of that card's. Not
  * through ocg_ui_modal_enter: that closes the overlays, the open thread among them,
  * and a reply being written in a thread would then go to the channel instead.

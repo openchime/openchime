@@ -575,7 +575,11 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* FILE_ACCESS (REQ-143): attachment_id, for user_id, who must be able
         * to read it; answered OCD_RES_FILE_ACCESS (channel_id, fa_kind,
         * fa_name, fa_members) or OCD_RES_FILE_ACCESS_ERR. Read. */
-       OCD_JOB_FILE_ACCESS = 346 };
+       OCD_JOB_FILE_ACCESS = 346,
+       /* EDIT_SNIPPET (REQ-226): message_id's snippet attachment_id replaced by
+        * snip_new_id; answered OCD_RES_SNIPPET_EDITED (channel_id, the
+        * message's attachments now, members) or LIST_ERR. */
+       OCD_JOB_EDIT_SNIPPET = 347 };
 /* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
 enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
 /* Failed fetches in a row that pause a feed. */
@@ -991,6 +995,7 @@ typedef struct ocd_job {
     /* ...or, for a snippet (REQ-226), its title, language and the first bytes
      * of its text for search. All heap. */
     char          *snip_title, *snip_lang;
+    uint64_t       snip_new_id;   /* EDIT_SNIPPET: the new text's attachment */
     char          *snip_text;
     size_t         snip_text_len;
 
@@ -1421,7 +1426,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        /* A channel's feeds (feeds), a refusal (err_code), the feeds due (feed_due). */
        OCD_RES_CHANNEL_FEEDS = 221, OCD_RES_FEED_ERR = 222, OCD_RES_FEEDS_DUE = 223,
        /* FILE_ACCESS's answer, and its refusal (err_code). */
-       OCD_RES_FILE_ACCESS = 224, OCD_RES_FILE_ACCESS_ERR = 225 };
+       OCD_RES_FILE_ACCESS = 224, OCD_RES_FILE_ACCESS_ERR = 225,
+       OCD_RES_SNIPPET_EDITED = 226 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1725,6 +1731,7 @@ typedef struct {
     uint64_t transcript_id;      /* a video message's transcript upload, or 0 */
     char    *title, *language;   /* heap; a snippet's (REQ-226), else NULL */
     char    *alt;                /* heap; an image's description, "" for none */
+    uint64_t edited_at;          /* a snippet's last edit by its uploader, 0 none */
 } ocd_attach_meta;
 
 typedef struct {

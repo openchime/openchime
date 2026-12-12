@@ -1235,6 +1235,11 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
         if (t) { ocg_ui_copy_to_clipboard(hwnd, t); ocg_feedback_confirm(ocg_transcript_sv_is_file() ? "Copied." : "Snippet copied."); }
         else ocg_feedback_failed("The snippet has not loaded yet.");
         break; }
+    case OCG_SV_CMD_EDIT: {                /* its uploader's: the viewer makes way for the dialog */
+        uint64_t mid = ocg_transcript_sv_mid(), aid = ocg_transcript_sv_aid();
+        ocg_ui_modal_finish(0);
+        ocg_composer_snippet_edit(hwnd, mid, aid);
+        break; }
     case OCG_SRC_CMD_COPY:                 /* a message's source, every byte as stored */
         if (ocg_transcript_src_text()) { ocg_ui_copy_to_clipboard(hwnd, ocg_transcript_src_text()); ocg_feedback_confirm("Source copied."); }
         break;

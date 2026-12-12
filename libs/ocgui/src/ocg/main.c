@@ -350,19 +350,10 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (!ocg_ui_modal_open() && !ocg_ui_menu())
         for (int i = 0; i < ocg_msgtext_n_snip_hits(); i++)
             if (ocg_draw_in_rect(ocg_msgtext_snip_hits()[i].r, (float)x, (float)y)) {
-                const oca_model *sm = ocg_ui_model();
-                const oca_attachment *sa = NULL;
-                for (size_t ci = 0; sm && !sa && ci < sm->n_channels; ci++)
-                    for (size_t k = 0; !sa && k < sm->channels[ci].n_msgs; k++) {
-                        const oca_msg *mm = &sm->channels[ci].msgs[k];
-                        if (mm->message_id != ocg_msgtext_snip_hits()[i].mid) continue;
-                        for (int q = 0; q < mm->n_attach; q++)
-                            if (mm->attach[q].id == ocg_msgtext_snip_hits()[i].aid) sa = &mm->attach[q];
-                    }
-                for (size_t k = 0; sm && !sa && k < sm->n_thread_msgs; k++)
-                    for (int q = 0; q < sm->thread_msgs[k].n_attach; q++)
-                        if (sm->thread_msgs[k].attach[q].id == ocg_msgtext_snip_hits()[i].aid) sa = &sm->thread_msgs[k].attach[q];
-                if (sa) { ocg_transcript_snippet_view_open(hwnd, sa); ocg_ui_invalidate(); return 1; }
+                uint64_t mid = ocg_msgtext_snip_hits()[i].mid, aid = ocg_msgtext_snip_hits()[i].aid;
+                if (ocg_draw_in_rect(ocg_msgtext_snip_hits()[i].edit, (float)x, (float)y)) { ocg_composer_snippet_edit(hwnd, mid, aid); return 1; }
+                const oca_attachment *sa = ocg_msgtext_snip_find(mid, aid, NULL);
+                if (sa) { ocg_transcript_snippet_view_open(hwnd, sa, mid); ocg_ui_invalidate(); return 1; }
             }
     /* A to-do list: a task's box marks it, "Add a task" and Rename ask first. */
     if (!ocg_ui_modal_open() && !ocg_ui_menu() && ocg_ui_client())

@@ -927,6 +927,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_CHANNEL_REMOVE_MANAGER) return ocd_dbw_process_channel_manager(w->db, j, 0);
     if (j->type == OCD_JOB_SAVE_ITEM)      return ocd_dbw_process_save_item(w->db, j);
     if (j->type == OCD_JOB_SET_TODO)       return ocd_dbw_process_set_todo(w->db, j);
+    if (j->type == OCD_JOB_EDIT_SNIPPET)   return ocd_dbw_process_edit_snippet(w->db, j);
     if (j->type == OCD_JOB_SET_COLLAPSED)  return ocd_dbw_process_set_collapsed(w->db, j);
     if (j->type == OCD_JOB_FIND_AT_TIME)   return ocd_dbw_process_find_at_time(w->db, j);
     if (j->type == OCD_JOB_MOVE_MESSAGE)   return ocd_dbw_process_move_message(w->db, j);
@@ -2800,7 +2801,8 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
     sqlite3_stmt *st = NULL;
     sqlite3_prepare_v2(db,
         "SELECT a.id, a.filename, a.mime, a.size, a.reclaimed_at_ms, "
-        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language, a.alt_text, m.transcript_id "
+        "       m.kind, m.duration_ms, m.width, m.height, m.poster_id, m.title, m.language, a.alt_text, m.transcript_id, "
+        "       COALESCE(m.edited_at_ms, 0) "
         "  FROM attachments a LEFT JOIN attachment_media m ON m.attachment_id = a.id "
         " WHERE a.message_id=? ORDER BY a.id LIMIT ?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
@@ -2829,6 +2831,7 @@ void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta
         a->language = (a->media_kind == OCW_MEDIA_SNIPPET && lg) ? strdup((const char *)lg) : NULL;
         const unsigned char *al = sqlite3_column_text(st, 12);   /* an image's description */
         a->alt = strdup(al ? (const char *)al : "");
+        a->edited_at = (uint64_t)sqlite3_column_int64(st, 14);
     }
     sqlite3_finalize(st);
 }

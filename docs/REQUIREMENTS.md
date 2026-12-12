@@ -2397,7 +2397,9 @@ keeps to its own share of the free space and gives it back under pressure
 - **REQ-226.** A user has been able to share a **snippet** — a named, multi-line
   block of text or code with optional syntax highlighting — as a first-class
   object distinct from an inline fenced code block (REQ-220), so a long paste has
-  not flooded the transcript.
+  not flooded the transcript. Its uploader has been able to edit its title,
+  language and text, while a message of theirs could be edited (REQ-051); readers
+  have been shown the new text, marked edited, and no earlier version is kept.
 - **REQ-387.** A user has been able to hide part of a message as a
   **spoiler** — inline (`>!text!<`) or as a block with an optional label — that
   a reader sees only when they choose to reveal it, in every client ([MARKDOWN.md](./details/MARKDOWN.md)

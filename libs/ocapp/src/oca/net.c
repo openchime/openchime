@@ -664,11 +664,13 @@ static void slice_into(char *out, size_t cap, ocw_slice s) {
     out[n] = '\0';
 }
 
-static void push_attachments(oca_queue *to_ui, uint64_t channel_id, uint64_t message_id,
-                             const ocw_attach_entry *att, uint16_t n) {
+static void push_attachments_as(oca_queue *to_ui, uint64_t channel_id, uint64_t message_id,
+                                const ocw_attach_entry *att, uint16_t n, int type, uint64_t replaced) {
     for (uint16_t i = 0; i < n && i < OCW_MAX_ATTACH; i++) {
-        oca_ev *e = oca_ev_new(OCA_EV_ATTACHMENT);
+        oca_ev *e = oca_ev_new(type);
         if (!e) continue;
+        e->attach_id = replaced;
+        e->edited_at = att[i].edited_at_ms;
         e->channel_id = channel_id;
         e->message_id = message_id;
         e->parent_id  = att[i].id;        /* attachment id (used to download) */
@@ -700,6 +702,11 @@ static void push_attachments(oca_queue *to_ui, uint64_t channel_id, uint64_t mes
         }
         oca_queue_push(to_ui, e);
     }
+}
+
+static void push_attachments(oca_queue *to_ui, uint64_t channel_id, uint64_t message_id,
+                             const ocw_attach_entry *att, uint16_t n) {
+    push_attachments_as(to_ui, channel_id, message_id, att, n, OCA_EV_ATTACHMENT, 0);
 }
 
 /* Send as many UPLOAD_CHUNKs as the window allows, then UPLOAD_END once the whole
@@ -2833,6 +2840,10 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 xfer_notice(ctx, 1, msg);
                 xfer_reset(x);
             }
+        } else if (hdr.msg_type == OCW_MSG_SNIPPET_EDITED) {
+            ocw_snippet_edited se;
+            if (ocw_decode_snippet_edited(&p, &se) == OCW_OK)
+                push_attachments_as(to_ui, se.channel_id, se.message_id, &se.entry, 1, OCA_EV_SNIPPET_EDITED, se.attachment_id);
         } else if (hdr.msg_type == OCW_MSG_ATTACH_MEDIA_OK) {
             ocw_attach_media_ok mo;
             if (ocw_decode_attach_media_ok(&p, &mo) == OCW_OK && ctx && ctx->xfer->mode == 3 &&
@@ -2841,7 +2852,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 static uint8_t frame[OCW_MAX_FRAME_SIZE];
                 ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
                 ocw_result er;
-                if (job->message_id) {
+                if (job->edit_message_id) {
+                    /* An edit (REQ-226): the new text put in the old one's place. */
+                    ocw_edit_snippet es = { job->edit_message_id, job->edit_attachment_id, mo.attachment_id };
+                    er = ocw_encode_edit_snippet(&w, OCW_PROTOCOL_VERSION, &es);
+                } else if (job->message_id) {
                     ocw_send_reply sr; memset(&sr, 0, sizeof sr);
                     sr.channel_id = job->channel_id; sr.parent_id = job->message_id;
                     sr.also_channel = job->also_channel;
@@ -2866,7 +2881,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         e->parent_id = job->message_id;
                         oca_queue_push(ctx->to_ui, e);
                     }
-                    xfer_notice(ctx, 1, job->type == OCA_CMD_POST_SNIPPET ? "snippet posted"
+                    xfer_notice(ctx, 1, job->edit_message_id ? "snippet edited" : job->type == OCA_CMD_POST_SNIPPET ? "snippet posted"
                                         : job->type == OCA_CMD_POST_AUDIO_CLIP ? "audio clip sent" : "video message sent");
                 } else {
                     xfer_notice(ctx, 2, job->type == OCA_CMD_POST_SNIPPET ? "snippet: could not send"

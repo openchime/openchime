@@ -420,8 +420,12 @@
  * members, for the directory's sort by size. Appended.
  *
  * 93: INVITEE_JOINED (0x01C5), to an inviter's connections: someone their
- * invitation brought in has joined. A new frame. */
-#define OCW_PROTOCOL_VERSION 93u
+ * invitation brought in has joined. A new frame.
+ *
+ * 94: EDIT_SNIPPET and SNIPPET_EDITED (0x01C6, 0x01C7), a snippet's text
+ * replaced by its uploader (REQ-226); a snippet's attachment entry gains
+ * `edited_at_ms` after its language. Appended to a fixed layout. */
+#define OCW_PROTOCOL_VERSION 94u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1000,6 +1004,8 @@ typedef enum {
     OCW_MSG_FILE_ACCESS_INFO        = 0x01C4, /* S->C, where it was posted and how many can read it there */
     /* Someone your invitation brought in has joined (protocol 93). */
     OCW_MSG_INVITEE_JOINED          = 0x01C5, /* S->C {user_id}, to the inviter's connections */
+    OCW_MSG_EDIT_SNIPPET            = 0x01C6, /* C->S, a snippet's new text put on its message */
+    OCW_MSG_SNIPPET_EDITED          = 0x01C7, /* S->C, to the conversation: the snippet as it is now */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1450,7 +1456,8 @@ ocw_result ocw_negotiate_version(uint16_t client_min, uint16_t client_max,
 /* `media_kind` is OCW_MEDIA_NONE for an ordinary file. For OCW_MEDIA_VIDEO_MESSAGE
  * the four fields after it are on the wire too (REQ-165, ARCH-110); otherwise
  * they are absent and read as zero. */
-/* For OCW_MEDIA_SNIPPET, `title` and `language` follow instead (REQ-226). For
+/* For OCW_MEDIA_SNIPPET, `title` and `language` follow instead (REQ-226), then
+ * `edited_at_ms`, 0 for a snippet never edited (protocol 94). For
  * OCW_MEDIA_AUDIO_CLIP, `duration_ms` alone (REQ-273). */
 typedef struct {
     uint64_t id;
@@ -1466,7 +1473,19 @@ typedef struct {
     ocw_slice title, language;
     /* As of protocol 60: an image's description (mime image/...), "" for none. */
     ocw_slice alt;
+    uint64_t edited_at_ms;
 } ocw_attach_entry;
+
+/* EDIT_SNIPPET (REQ-226): the snippet `attachment_id` on `message_id`
+ * replaced by `new_attachment_id`, the uploader's own finished, unsent snippet
+ * in the same conversation. SNIPPET_EDITED tells the conversation: `entry` now
+ * stands where `attachment_id` stood. */
+typedef struct { uint64_t message_id, attachment_id, new_attachment_id; } ocw_edit_snippet;
+typedef struct { uint64_t message_id, channel_id, attachment_id; ocw_attach_entry entry; } ocw_snippet_edited;
+ocw_result ocw_encode_edit_snippet(ocw_wbuf *w, uint16_t version, const ocw_edit_snippet *m);
+ocw_result ocw_decode_edit_snippet(ocw_rbuf *p, ocw_edit_snippet *m);
+ocw_result ocw_encode_snippet_edited(ocw_wbuf *w, uint16_t version, const ocw_snippet_edited *m);
+ocw_result ocw_decode_snippet_edited(ocw_rbuf *p, ocw_snippet_edited *m);
 
 /* Media kinds and the bounds ATTACH_MEDIA_SET enforces (REQ-162/164). */
 #define OCW_MEDIA_NONE             0u

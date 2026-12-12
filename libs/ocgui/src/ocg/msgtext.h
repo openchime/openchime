@@ -250,7 +250,7 @@ typedef struct {
     float    scroll, max;
 } ocg_tabhit;
 
-typedef struct { ocg_rectf r; uint64_t aid; uint64_t mid; } ocg_snip_hits;
+typedef struct { ocg_rectf r; uint64_t aid; uint64_t mid; ocg_rectf edit; } ocg_snip_hits;   /* edit: its Edit, empty for none */
 
 enum { OCG_MSGLIST_MAIN = 1, OCG_MSGLIST_THREAD = 2 };
 
@@ -401,6 +401,9 @@ void      ocg_msgtext_tab_clip_set(ocg_rectf r);
 void  ocg_msgtext_tab_thr_set(int v);
 void  ocg_msgtext_n_timehits_set(int v);
 const ocg_snip_hits *ocg_msgtext_snip_hits(void);
+/* Message `mid`'s attachment `aid`, wherever the message is loaded, and the
+ * message itself in `*msg` (may be NULL). NULL when it is not. */
+const oca_attachment *ocg_msgtext_snip_find(uint64_t mid, uint64_t aid, const oca_msg **msg);
 int   ocg_msgtext_n_snip_hits(void);
 void  ocg_msgtext_n_snip_hits_set(int v);
 

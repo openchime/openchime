@@ -1179,3 +1179,87 @@ ocd_dbres *ocd_dbw_process_file_access(sqlite3 *db, const ocd_job *j) {
     sqlite3_finalize(st);
     return r;
 }
+
+/* EDIT_SNIPPET (REQ-226): a snippet's uploader puts new text on its message.
+ * The new text is an upload of its own, marked a snippet as any is (its size
+ * cap, storage and search index with it); here it takes the old one's place,
+ * and the old one, unlinked, goes with the orphan sweep. Refused FORBIDDEN to
+ * anyone but the uploader, on a deleted message or outside the edit window;
+ * MEDIA_INVALID unless the new one is the asker's own finished, unsent snippet
+ * in the same conversation. */
+ocd_dbres *ocd_dbw_process_edit_snippet(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->message_id = j->message_id;
+    r->type = OCD_RES_LIST_ERR;
+    r->err_code = OCW_ERR_FORBIDDEN;
+    sqlite3_stmt *st = NULL;
+    uint64_t cid = 0, up = 0, created = 0;
+    int kind = 0, deleted = 1, found = 0;
+    if (sqlite3_prepare_v2(db,
+            "SELECT a.channel_id, a.uploader_id, COALESCE(md.kind,0), m.deleted_at_ms IS NOT NULL, m.created_at_ms "
+            "  FROM attachments a JOIN messages m ON m.id = a.message_id "
+            "  LEFT JOIN attachment_media md ON md.attachment_id = a.id "
+            " WHERE a.id=?1 AND a.message_id=?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            found = 1;
+            cid = (uint64_t)sqlite3_column_int64(st, 0);
+            up = (uint64_t)sqlite3_column_int64(st, 1);
+            kind = sqlite3_column_int(st, 2);
+            deleted = sqlite3_column_int(st, 3);
+            created = (uint64_t)sqlite3_column_int64(st, 4);
+        }
+    }
+    sqlite3_finalize(st);
+    if (!found) { r->err_code = OCW_ERR_UNKNOWN_ATTACHMENT; return r; }
+    if (kind != OCW_MEDIA_SNIPPET) { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
+    if (up != j->user_id || deleted) return r;
+    {   /* The edit window, as a message's (OPENCHIME_EDIT_WINDOW). */
+        int64_t win = ocd_config_window_ms(ocd_config_get()->edit_window);
+        if (win == 0 || (win > 0 && (int64_t)dbw_now_ms() - (int64_t)created > win)) return r;
+    }
+    /* The new text: hers, finished, unsent, a snippet, here. */
+    int ok = 0;
+    if (sqlite3_prepare_v2(db,
+            "SELECT 1 FROM attachments a JOIN attachment_media md ON md.attachment_id = a.id "
+            " WHERE a.id=?1 AND a.uploader_id=?2 AND a.channel_id=?3 AND a.message_id IS NULL "
+            "   AND a.sha256 IS NOT NULL AND a.reclaimed_at_ms = 0 AND md.kind=?4;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->snip_new_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)cid);
+        sqlite3_bind_int(st, 4, (int)OCW_MEDIA_SNIPPET);
+        ok = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    if (!ok) { r->err_code = OCW_ERR_MEDIA_INVALID; return r; }
+    uint64_t now = dbw_now_ms();
+    sqlite3_exec(db, "SAVEPOINT snip_edit;", NULL, NULL, NULL);
+    int fine = 1;
+    const char *const sql[3] = {
+        "UPDATE attachments SET message_id=NULL WHERE id=?1;",
+        "UPDATE attachments SET message_id=?2 WHERE id=?3;",
+        "UPDATE attachment_media SET edited_at_ms=?4 WHERE attachment_id=?3;",
+    };
+    for (int k = 0; k < 3 && fine; k++) {
+        fine = sqlite3_prepare_v2(db, sql[k], -1, &st, NULL) == SQLITE_OK;
+        if (fine) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->attachment_id);
+            if (k >= 1) { sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id); sqlite3_bind_int64(st, 3, (sqlite3_int64)j->snip_new_id); }
+            if (k == 2) sqlite3_bind_int64(st, 4, (sqlite3_int64)now);
+            fine = sqlite3_step(st) == SQLITE_DONE;
+        }
+        sqlite3_finalize(st);
+        st = NULL;
+    }
+    sqlite3_exec(db, fine ? "RELEASE snip_edit;" : "ROLLBACK TO snip_edit; RELEASE snip_edit;", NULL, NULL, NULL);
+    if (!fine) { r->err_code = OCW_ERR_INTERNAL; return r; }
+    r->type = OCD_RES_SNIPPET_EDITED;
+    r->channel_id = cid;
+    r->attachment_id = j->attachment_id;
+    ocd_dbw_load_message_attachments(db, j->message_id, r->attach, &r->n_attach);
+    ocd_dbw_load_members(db, cid, r);
+    return r;
+}

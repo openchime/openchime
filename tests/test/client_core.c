@@ -7160,6 +7160,48 @@ static void test_audio_clip_frames(void) {
     sc_stop(s);
 }
 
+/* A snippet edited (REQ-226): the new text uploaded and marked as a snippet's
+ * is; then EDIT_SNIPPET, not a message, names the message and the snippet it
+ * replaces; SNIPPET_EDITED puts the new one in the old one's place, edited. */
+static void test_snippet_edit_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_attach_entry at; memset(&at, 0, sizeof at);
+    at.id = 41; at.filename = ocw_slice_str("notes.txt"); at.mime = ocw_slice_str("text/plain"); at.size = 12;
+    at.media_kind = OCW_MEDIA_SNIPPET; at.title = ocw_slice_str("Notes"); at.language = ocw_slice_str("");
+    sc_feed_files_msg(s, 900, "", &at, 1);
+    sc_step(s);
+    uint64_t tag = oca_client_edit_snippet(s->cl, 1, 900, 41, "Notes v2", "c", "int main(void) { return 0; }");
+    CHECK(tag != 0);
+    char name[128], mime[64]; uint8_t *got = NULL; size_t len = 0;
+    CHECK(sc_serve_upload(s, 42, 1024, 2, name, sizeof name, mime, sizeof mime, NULL, &got, &len));
+    CHECK(len == strlen("int main(void) { return 0; }") && !strcmp(mime, "text/plain"));
+    free(got);
+    ocw_rbuf p; ocw_attach_media_set ms;
+    CHECK(sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p) && ocw_decode_attach_media_set(&p, &ms) == OCW_OK &&
+          ms.attachment_id == 42 && ms.media_kind == OCW_MEDIA_SNIPPET);
+    ocw_attach_media_ok mo = { 42 };
+    FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    ocw_edit_snippet es;
+    CHECK(sc_read(s, OCW_MSG_EDIT_SNIPPET, &p) && ocw_decode_edit_snippet(&p, &es) == OCW_OK &&
+          es.message_id == 900 && es.attachment_id == 41 && es.new_attachment_id == 42);
+    CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+    /* Told: the new one in the old one's place, edited. */
+    ocw_snippet_edited se; memset(&se, 0, sizeof se);
+    se.message_id = 900; se.channel_id = 1; se.attachment_id = 41;
+    se.entry = at; se.entry.id = 42; se.entry.title = ocw_slice_str("Notes v2"); se.entry.language = ocw_slice_str("c");
+    se.entry.edited_at_ms = 5000;
+    FEED_STEP(s, ocw_encode_snippet_edited, &se);
+    const oca_channel *c = oca_model_channel((oca_model *)m, 1);
+    const oca_msg *msg = NULL;
+    for (size_t i = 0; c && i < c->n_msgs; i++) if (c->msgs[i].message_id == 900) msg = &c->msgs[i];
+    CHECK(msg && msg->n_attach == 1 && msg->attach[0].id == 42 && !strcmp(msg->attach[0].title, "Notes v2") &&
+          !strcmp(msg->attach[0].language, "c") && msg->attach[0].edited_at == 5000);
+    sc_stop(s);
+}
+
 /* Video messages (REQ-162/165): a post asked for while another transfer
  * runs waits its turn in the queue rather than being refused as busy -- the
  * poster up, then the video, then its media facts, then the message; the
@@ -10141,6 +10183,7 @@ int run_client_core_tests(void) {
     test_vm_transcript_frames();
     test_may_call();
     test_audio_clip_frames();
+    test_snippet_edit_frames();
     test_multi_file_frames();
     test_recap_core();
     test_tasks_model();

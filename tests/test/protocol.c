@@ -1875,6 +1875,7 @@ static void test_clock_advance_frames(void) {
     CHECK(OCW_PROTOCOL_VERSION >= 89);
     CHECK(OCW_PROTOCOL_VERSION >= 90);   /* channel feeds since 90 */
     CHECK(OCW_PROTOCOL_VERSION >= 91);   /* FILE_ACCESS since 91 */
+    CHECK(OCW_PROTOCOL_VERSION >= 94);   /* EDIT_SNIPPET since 94 */
     {
         ocw_clock_advance_harness in = { 0x1122334455667788ull, 86400000ull };
         ROUNDTRIP(ocw_encode_clock_advance_harness(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_CLOCK_ADVANCE, h, p);
@@ -4473,6 +4474,30 @@ static void test_summarize_file(void) {
           out.scope == OCW_SUM_FILE && out.attachment_id == 0x5150);
 }
 
+/* EDIT_SNIPPET and SNIPPET_EDITED (REQ-226): the swap asked for, and the
+ * snippet's entry as it is now, its edited time with it. */
+static void test_snippet_edit_frames(void) {
+    uint8_t frame[512];
+    {
+        ocw_edit_snippet in = { 900, 41, 42 };
+        ROUNDTRIP(ocw_encode_edit_snippet(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EDIT_SNIPPET, h, p);
+        ocw_edit_snippet out;
+        CHECK(ocw_decode_edit_snippet(&p, &out) == OCW_OK && out.message_id == 900 && out.attachment_id == 41 && out.new_attachment_id == 42);
+    }
+    {
+        ocw_snippet_edited in; memset(&in, 0, sizeof in);
+        in.message_id = 900; in.channel_id = 3; in.attachment_id = 41;
+        in.entry.id = 42; in.entry.filename = ocw_slice_str("notes.txt"); in.entry.mime = ocw_slice_str("text/plain");
+        in.entry.size = 77; in.entry.media_kind = OCW_MEDIA_SNIPPET; in.entry.title = ocw_slice_str("Notes");
+        in.entry.language = ocw_slice_str("c"); in.entry.edited_at_ms = 1767225600123ull;
+        ROUNDTRIP(ocw_encode_snippet_edited(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SNIPPET_EDITED, h, p);
+        ocw_snippet_edited out;
+        CHECK(ocw_decode_snippet_edited(&p, &out) == OCW_OK && out.message_id == 900 && out.attachment_id == 41 &&
+              out.entry.id == 42 && slice_eq_str(out.entry.title, "Notes") && slice_eq_str(out.entry.language, "c") &&
+              out.entry.edited_at_ms == 1767225600123ull);
+    }
+}
+
 int run_protocol_tests(void) {
     printf("test_protocol: primitives, handshake, auth, messaging, backfill,\n");
     printf("               error, size limits, malformed frames, version negotiation\n");
@@ -4541,5 +4566,6 @@ int run_protocol_tests(void) {
     test_heavy_queued();
     test_summarize_file();
     test_recap_frames();
+    test_snippet_edit_frames();
     return failures;
 }

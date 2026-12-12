@@ -44,6 +44,10 @@ typedef struct {
     char        value[1024];       /* in: initial; out: the result (OCG_FF_CHECK/CHOICE: "0".."n") */
 } ocg_text_field;
 
+/* Text field `field` of the next form edits `buf`, of `cap` bytes (OCG_FIELD_BUF
+ * at most), in place of its `value`: a text that may be longer than that. */
+void ocg_modal_form_longer(int field, char *buf, size_t cap);
+
 /* Beginnings to suggest for text field `field`, "prefix:description,..." (a
  * channel's name prefixes), as chips under it while its text starts with none
  * of them; choosing one starts the text with it. Armed by the caller

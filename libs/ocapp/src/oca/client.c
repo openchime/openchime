@@ -2400,14 +2400,14 @@ uint64_t oca_client_post_audio_clip(oca_client *c, uint64_t channel_id, uint64_t
     return tag;
 }
 
-uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t thread_root,
-                                const char *title, const char *language, const char *text) {
+static oca_cmd *snippet_cmd(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                            const char *title, const char *language, const char *text) {
     size_t n = text ? strlen(text) : 0;
-    if (!c || !channel_id || n == 0 || n > OCW_SNIPPET_MAX_SIZE) return 0;
+    if (!c || !channel_id || n == 0 || n > OCW_SNIPPET_MAX_SIZE) return NULL;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_POST_SNIPPET);
-    if (!cmd) return 0;
+    if (!cmd) return NULL;
     cmd->blob = malloc(n);
-    if (!cmd->blob) { oca_cmd_free(cmd); return 0; }
+    if (!cmd->blob) { oca_cmd_free(cmd); return NULL; }
     memcpy(cmd->blob, text, n);
     cmd->blob_len = n;
     cmd->xfer_tag = next_xfer_tag();
@@ -2427,6 +2427,25 @@ uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t th
     snprintf(l, sizeof l, "%s", language ? language : "");
     cmd->body2 = strdup(t);
     cmd->body3 = strdup(l);
+    return cmd;
+}
+
+uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t thread_root,
+                                const char *title, const char *language, const char *text) {
+    oca_cmd *cmd = snippet_cmd(c, channel_id, thread_root, title, language, text);
+    if (!cmd) return 0;
+    uint64_t tag = cmd->xfer_tag;
+    oca_queue_push(&c->cmds, cmd);
+    return tag;
+}
+
+uint64_t oca_client_edit_snippet(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t attachment_id,
+                                const char *title, const char *language, const char *text) {
+    if (!message_id || !attachment_id) return 0;
+    oca_cmd *cmd = snippet_cmd(c, channel_id, 0, title, language, text);
+    if (!cmd) return 0;
+    cmd->edit_message_id = message_id;
+    cmd->edit_attachment_id = attachment_id;
     uint64_t tag = cmd->xfer_tag;
     oca_queue_push(&c->cmds, cmd);
     return tag;

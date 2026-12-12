@@ -358,6 +358,20 @@ ocg_rectf ocg_modal_frame(ocg_gfx *rt, const ocg_modal_spec *s,
     }
 }
 
+/* The text a field was given. */
+static struct { char *buf; size_t cap; } g_form_longer[OCG_FORM_MAX_FIELDS];   /* the open form's; buf NULL for most */
+
+void ocg_modal_form_longer(int field, char *buf, size_t cap) {
+    if (field < 0 || field >= OCG_FORM_MAX_FIELDS) return;
+    g_form_longer[field].buf = buf;
+    g_form_longer[field].cap = cap;
+}
+
+static const char *form_given(const ocg_text_field *f) {
+    ptrdiff_t i = g_form_f ? f - g_form_f : -1;
+    return i >= 0 && i < g_form_n && g_form_longer[i].buf ? g_form_longer[i].buf : f->value;
+}
+
 /* `w` is the row's width. The count is the field's own where it has one; before
  * the ocg_field is placed it is estimated in the UI face at the width it will have
  * -- the box OCG_FORM_BOX_INSET in from each side, the text 9 in from that -- with a
@@ -368,11 +382,11 @@ static float form_multi_h(const ocg_text_field *f, float w) {
     float lh = OCG_UIS(22.0f);
     float floor_h = OCG_UIS(22.0f) * (float)FORM_MULTI_MIN + OCG_UIS(8.0f);
     int lines = FORM_MULTI_MIN;
-    if (f && f->value[0]) {
+    if (f && form_given(f)[0]) {
         int i = (g_form_f && f >= g_form_f && f < g_form_f + g_form_n) ? (int)(f - g_form_f) : -1;
         int n = (i >= 0 && g_form_lines[i] > 0)
               ? g_form_lines[i]
-              : ocg_draw_text_lines(f->value, ocg_draw_ui(), w - 2 * OCG_FORM_BOX_INSET - 18.0f - OCG_UIS(8.0f)) + 1;
+              : ocg_draw_text_lines(form_given(f), ocg_draw_ui(), w - 2 * OCG_FORM_BOX_INSET - 18.0f - OCG_UIS(8.0f)) + 1;
         if (n > lines) lines = n;
         if (lines > FORM_MULTI_MAX) lines = FORM_MULTI_MAX;
     }
@@ -397,7 +411,7 @@ static float form_chip_w(const char *opt) {
 static const char *form_live_text(const ocg_text_field *f) {
     if (g_form_f && f >= g_form_f && f < g_form_f + g_form_n && ocg_field_form_edit()[f - g_form_f])
         return ocg_field_form_edit()[f - g_form_f]->buf;
-    return f->value;
+    return form_given(f);
 }
 
 /* The suggestions field `f` shows now: none once its text starts with one. */
@@ -791,7 +805,8 @@ void ocg_modal_form_collect(int save) {
     if (save && g_form_f)
         for (int i = 0; i < g_form_n; i++) {
             if (!ocg_field_form_edit()[i]) continue;       /* checks/choices are written on click */
-            snprintf(g_form_f[i].value, sizeof g_form_f[i].value, "%s", ocg_field_form_edit()[i]->buf);
+            if (g_form_longer[i].buf) snprintf(g_form_longer[i].buf, g_form_longer[i].cap, "%s", ocg_field_form_edit()[i]->buf);
+            else snprintf(g_form_f[i].value, sizeof g_form_f[i].value, "%s", ocg_field_form_edit()[i]->buf);
         }
     g_form_result = save ? 1 : 0;
     g_form_done = 1;
@@ -1043,10 +1058,10 @@ int ocg_modal_form_dialog(ocg_window *owner, const char *title, ocg_text_field *
     for (int i = 0; i < n; i++) {
         if (f[i].kind != OCG_FF_TEXT && f[i].kind != OCG_FF_PASSWORD && f[i].kind != OCG_FF_MULTILINE) continue;
         ocg_field_init(&flds[i], NULL, f[i].kind == OCG_FF_MULTILINE, f[i].kind == OCG_FF_PASSWORD);
-        flds[i].maxlen = (int)sizeof f[i].value - 1;
+        flds[i].maxlen = (int)(g_form_longer[i].buf ? g_form_longer[i].cap : sizeof f[i].value) - 1;
         flds[i].key = form_key;
         ocg_field_form_edit()[i] = &flds[i];
-        ocg_field_set(ocg_field_form_edit()[i], f[i].value);
+        ocg_field_set(ocg_field_form_edit()[i], form_given(&f[i]));
     }
 
     g_form_done = 0; g_form_result = 0;
@@ -1066,7 +1081,7 @@ int ocg_modal_form_dialog(ocg_window *owner, const char *title, ocg_text_field *
     {
         int counted = 0;
         for (int i = 0; i < n; i++)
-            if (f[i].kind == OCG_FF_MULTILINE && ocg_field_form_edit()[i] && f[i].value[0]) {
+            if (f[i].kind == OCG_FF_MULTILINE && ocg_field_form_edit()[i] && form_given(&f[i])[0]) {
                 g_form_lines[i] = ocg_field_line_count(ocg_field_form_edit()[i], g_form_erect[i].right - g_form_erect[i].left - 18);
                 counted = 1;
             }
@@ -1100,6 +1115,7 @@ int ocg_modal_form_dialog(ocg_window *owner, const char *title, ocg_text_field *
     g_form_sel_field = -1;
     g_form_err_field = -1;                 /* the next form starts with nothing wrong */
     g_form_f = NULL; g_form_n = 0;
+    memset(g_form_longer, 0, sizeof g_form_longer);
     g_form_side.on = 0;
     g_form_side.up_btn = g_form_side.rm_btn = ocg_draw_rf(0, 0, 0, 0);
     ocg_modal_form_suggest_arm(-1, NULL);

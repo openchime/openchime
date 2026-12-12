@@ -856,6 +856,10 @@ int ocd_nl_encode_poll_entry(ocw_wbuf *w, const struct ocd_replay_poll *e, int m
 int ocd_nl_encode_todo_entry(ocw_wbuf *w, const struct ocd_replay_todo *e);
 /* HEAVY_QUEUED to `c` (netloop.transfer.c). */
 void ocd_nl_send_heavy_queued(int ep, conn **conns, conn *c, uint8_t kind, uint64_t id);
+/* A snippet's edit (netloop.transfer.c). */
+int ocd_nl_frame_edit_snippet(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_snippet_edited(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int ocd_nl_export_gate(void *ctx);
 int ocd_nl_flush_out(conn *c);
 int ocd_nl_frame_add_emoji(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_alerts_list(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

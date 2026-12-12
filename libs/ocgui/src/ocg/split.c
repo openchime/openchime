@@ -27,7 +27,7 @@ static int box_key(ocg_field *f, int key, int ctrl, int shift) {
 void ocg_split_fields_create(void) {
     ocg_field_init(&g_field, "Message", 0, 0);
     g_field.key = box_key;
-    g_field.maxlen = OCG_FIELD_BUF - 1;
+    g_field.maxlen = 2047;
     ocg_field_split_set(&g_field);
 }
 

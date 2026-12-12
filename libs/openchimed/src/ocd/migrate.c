@@ -2481,6 +2481,11 @@ static const char MIGRATION_0121[] =
      * before this. The inviter is told when the person joins. */
     "ALTER TABLE users ADD COLUMN invited_by INTEGER;";
 
+static const char MIGRATION_0122[] =
+    /* A snippet edited by its uploader (REQ-226): when, on the new text's media
+     * row, 0 for one never edited. */
+    "ALTER TABLE attachment_media ADD COLUMN edited_at_ms INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2603,6 +2608,7 @@ const ocd_migration ocd_migrations[] = {
     { 119, MIGRATION_0119 },
     { 120, MIGRATION_0120 },
     { 121, MIGRATION_0121 },
+    { 122, MIGRATION_0122 },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

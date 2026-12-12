@@ -4,7 +4,7 @@
 
 #include "ocg/dispatch.h"
 
-enum { OCG_SV_CMD_COPY = 2711, OCG_SV_CMD_SAVE = 2712 };
+enum { OCG_SV_CMD_COPY = 2711, OCG_SV_CMD_SAVE = 2712, OCG_SV_CMD_EDIT = 2715 };
 
 enum { OCG_SRC_CMD_COPY = 2713 };
 

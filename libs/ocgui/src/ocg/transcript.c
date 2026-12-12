@@ -23,6 +23,10 @@ static int        g_sv_is_file;   /* the viewer shows a shared text file, not a 
 
 static int        g_sv_lang;
 
+static uint64_t   g_sv_mid;       /* the message the snippet is on, 0 for a file */
+
+static int        g_sv_edited;
+
 static oct_lex_tok *g_sv_toks;
 
 static size_t     g_sv_ntoks;
@@ -33,8 +37,10 @@ static ocg_rectf g_src_rect;    /* where its text was drawn, for assistive techn
 
 static char     g_confirm_url[OCG_TRANSCRIPT_CONFIRM_URL_CAP]; /* OCG_CONF_LINK_OPEN: the address, as the parser found it */
 
-void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at) {
+void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at, uint64_t mid) {
     if (!at) return;
+    g_sv_mid = mid;
+    g_sv_edited = at->edited_at != 0;
     g_sv_aid = at->id;
     snprintf(g_sv_title, sizeof g_sv_title, "%s", at->title[0] ? at->title : at->filename);
     snprintf(g_sv_file, sizeof g_sv_file, "%s", at->filename);
@@ -53,7 +59,7 @@ void ocg_transcript_file_view_open(ocg_window *hwnd, const oca_attachment *at) {
     oca_attachment a = *at;
     a.title[0] = '\0';
     a.language[0] = '\0';
-    ocg_transcript_snippet_view_open(hwnd, &a);
+    ocg_transcript_snippet_view_open(hwnd, &a, 0);
     g_sv_is_file = 1;
 }
 
@@ -586,6 +592,8 @@ int        ocg_transcript_sv_is_file(void) { return g_sv_is_file; }
 char      *ocg_transcript_sv_title(void) { return g_sv_title; }
 char      *ocg_transcript_sv_file(void) { return g_sv_file; }
 int        ocg_transcript_sv_lang(void) { return g_sv_lang; }
+uint64_t   ocg_transcript_sv_mid(void) { return g_sv_mid; }
+int        ocg_transcript_sv_edited(void) { return g_sv_edited; }
 char *ocg_transcript_src_text(void) { return g_src_text; }
 void  ocg_transcript_src_text_set(char *text) { g_src_text = text; }
 ocg_rectf ocg_transcript_src_rect(void) { return g_src_rect; }

@@ -2202,6 +2202,66 @@ void ocg_composer_snippet_compose(ocg_window *hwnd, const char *text) {
     else ocg_feedback_failed("The snippet could not be posted.");
 }
 
+/* `n` bytes of text: how many characters. */
+static size_t chars_of(const char *s, size_t n) {
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) if (((unsigned char)s[i] & 0xC0) != 0x80) k++;
+    return k;
+}
+
+/* Edit a snippet (REQ-226). One of up to SNIP_EDIT_CHARS characters is edited
+ * here, its title, language and text in one form. A longer one is not typed
+ * into a dialog: its text is replaced by the clipboard's, when that is asked
+ * for, and its title and language changed as any one's. */
+#define SNIP_EDIT_CHARS 2000
+void ocg_composer_snippet_edit(ocg_window *hwnd, uint64_t mid, uint64_t aid) {
+    const oca_msg *on = NULL;
+    const oca_attachment *at = ocg_msgtext_snip_find(mid, aid, &on);
+    if (!ocg_ui_client() || !at || !ocg_ui_msg_may_edit(ocg_ui_model(), on)) return;
+    size_t n = 0;
+    const char *now = ocg_msgtext_snip_text(aid, &n);
+    if (!now) { ocg_msgtext_snip_want(aid); ocg_feedback_failed("The snippet has not loaded yet."); return; }
+    int in_place = chars_of(now, n) <= SNIP_EDIT_CHARS && n < OCG_FIELD_BUF;
+    uint64_t cid = ocg_ui_msg_channel_of(mid);
+    char *was = malloc(n + 1), *clip = in_place ? NULL : SDL_GetClipboardText();
+    static char text[OCG_FIELD_BUF];
+    if (!was) { SDL_free(clip); return; }
+    memcpy(was, now, n); was[n] = '\0';          /* the cache may turn over while the dialog is up */
+    size_t cn = clip ? strlen(clip) : 0;
+    char clipsize[32], hint[160];
+    ocg_ui_human_bytes(cn, clipsize, sizeof clipsize);
+    if (cn) snprintf(hint, sizeof hint, "The clipboard has %s of text. It takes the place of all of the snippet's.", clipsize);
+    else snprintf(hint, sizeof hint, "The clipboard has no text: copy the new text first.");
+    ocg_text_field f[3] = {
+        { .kind = OCG_FF_TEXT,   .label = "Title", .hint = "What it is, for the card and for search." },
+        { .kind = OCG_FF_CHOICE, .label = "Language", .hint = "Plain text|C|Python|JavaScript|Shell|JSON|YAML|SQL|Go" },
+        { .kind = in_place ? OCG_FF_MULTILINE : OCG_FF_CHECK },
+    };
+    snprintf(f[0].value, sizeof f[0].value, "%s", at->title);
+    snprintf(f[1].value, sizeof f[1].value, "%d", oct_lex_language(at->language));
+    if (in_place) {
+        snprintf(text, sizeof text, "%s", was);
+        f[2].label = "Text"; ocg_modal_form_longer(2, text, sizeof text);
+    } else {
+        f[2].label = "Replace the text with the clipboard's"; f[2].hint = hint;
+        snprintf(f[2].value, sizeof f[2].value, "%d", cn ? 1 : 0);
+    }
+    if (ocg_modal_form_dialog(hwnd, "Edit snippet", f, 3)) {
+        int paste = !in_place && atoi(f[2].value) != 0;
+        const char *to = in_place ? text : paste ? (clip ? clip : "") : was;
+        int lang = atoi(f[1].value);
+        if (lang < 0 || lang >= OCT_LANG_COUNT) lang = OCT_LANG_NONE;
+        if (!f[0].value[0]) snprintf(f[0].value, sizeof f[0].value, "Snippet");
+        if (!to[0]) ocg_feedback_failed(paste ? "The clipboard has no text: copy the new text first." : "A snippet needs some text.");
+        else if (strlen(to) > OCW_SNIPPET_MAX_SIZE) ocg_feedback_failed("A snippet can be at most 1 MB.");
+        else if (oca_client_edit_snippet(ocg_ui_client(), cid, mid, aid, f[0].value, oct_lex_name(lang), to))
+            ocg_feedback_confirm("Saving the snippet\xE2\x80\xA6");
+        else ocg_feedback_failed("The snippet could not be saved.");
+    }
+    SDL_free(clip);
+    free(was);
+}
+
 static void ed_clip_paste(ocg_window *hwnd) {
     ocg_composer_pastechoice_close();
     if (clip_paste_attach(hwnd)) return;

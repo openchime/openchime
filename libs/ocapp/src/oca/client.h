@@ -888,6 +888,12 @@ uint64_t oca_client_post_snippet(oca_client *c, uint64_t channel_id, uint64_t th
 uint64_t oca_client_post_audio_clip(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                                     uint8_t *mp4, size_t len, uint32_t duration_ms, const char *caption,
                                     int also_channel);
+/* Edit a snippet one posted (REQ-226): the new text uploaded as a snippet is,
+ * then put on `message_id` in the place of `attachment_id` (EDIT_SNIPPET).
+ * Every member is told (SNIPPET_EDITED) and the model's attachment follows.
+ * The transfer's tag, 0 when refused. */
+uint64_t oca_client_edit_snippet(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t attachment_id,
+                                const char *title, const char *language, const char *text);
 /* Fetch a video message into memory for playing (REQ-165): like
  * oca_client_fetch_attachment, under the attachment ceiling rather than the
  * inline one, with progress. Returns the tag (the attachment id). */

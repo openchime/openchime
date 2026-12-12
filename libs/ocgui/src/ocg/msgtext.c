@@ -2489,8 +2489,18 @@ static void draw_snippet_card(ocg_gfx *rt, const oca_msg *msg, const oca_attachm
     float hw = ocg_draw_text_width(head, ocg_draw_ui_b());
     ocg_draw_text(rt, head, ocg_draw_ui_b(), ocg_draw_rf(x, y, card.right - OCG_UIS(10.0f), y + OCG_LINE_H), OCG_COL_TEXT);
     char sub[64];
-    snprintf(sub, sizeof sub, "  \xC2\xB7  %s", oct_lex_label(lang));
-    ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(x + hw, y, card.right - OCG_UIS(10.0f), y + OCG_LINE_H), OCG_COL_MUTED);
+    snprintf(sub, sizeof sub, "  \xC2\xB7  %s%s", oct_lex_label(lang), at->edited_at ? " (edited)" : "");
+    /* Edit, at the title's right, for the person whose it is and while they may. */
+    ocg_rectf edit = ocg_draw_rf(0, 0, 0, 0);
+    float sr = card.right - OCG_UIS(10.0f);
+    if (!ocg_draw_preview() && ocg_ui_msg_may_edit(ocg_ui_model(), msg)) {
+        float ew = ocg_draw_text_width("Edit", ocg_draw_meta());
+        edit = ocg_draw_rf(sr - ew - OCG_UIS(12.0f), card.top + OCG_UIS(3.0f), sr + OCG_UIS(4.0f), y + OCG_LINE_H);
+        if (ocg_draw_in_rect(edit, ocg_draw_mouse_x(), ocg_draw_mouse_y())) ocg_draw_fill_round(rt, edit, OCG_R_CONTROL, OCG_COL_SELECT);
+        ocg_draw_text(rt, "Edit", ocg_draw_meta(), ocg_draw_rf(sr - ew - OCG_UIS(4.0f), y, sr + OCG_UIS(4.0f), y + OCG_LINE_H), OCG_COL_ACCENT);
+        sr = edit.left - OCG_UIS(6.0f);
+    }
+    ocg_draw_text(rt, sub, ocg_draw_meta(), ocg_draw_rf(x + hw, y, sr, y + OCG_LINE_H), OCG_COL_MUTED);
     y += OCG_LINE_H + OCG_UIS(4.0f);
     size_t len = 0;
     const char *text = ocg_msgtext_snip_text(at->id, &len);
@@ -2512,11 +2522,16 @@ static void draw_snippet_card(ocg_gfx *rt, const oca_msg *msg, const oca_attachm
         char aid[64];
         snprintf(aid, sizeof aid, "snippet.%llu", (unsigned long long)at->id);
         ocg_draw_control(aid, "Open the snippet", card);
+        if (edit.right > edit.left) {
+            snprintf(aid, sizeof aid, "snippet.%llu.edit", (unsigned long long)at->id);
+            ocg_draw_control(aid, "Edit the snippet", edit);
+        }
     }
     if (g_n_snip_hits < (int)(sizeof g_snip_hits / sizeof g_snip_hits[0])) {
         g_snip_hits[g_n_snip_hits].r = card;
         g_snip_hits[g_n_snip_hits].aid = at->id;
         g_snip_hits[g_n_snip_hits].mid = msg->message_id;
+        g_snip_hits[g_n_snip_hits].edit = edit;
         g_n_snip_hits++;
     }
 }
@@ -3838,6 +3853,19 @@ const ocg_splhits *ocg_msgtext_splhits(void) { return g_splhits; }
 const ocg_morehits *ocg_msgtext_morehits(void) { return g_morehits; }
 const ocg_tabhit *ocg_msgtext_tabhits(void) { return g_tabhits; }
 const ocg_snip_hits *ocg_msgtext_snip_hits(void) { return g_snip_hits; }
+
+const oca_attachment *ocg_msgtext_snip_find(uint64_t mid, uint64_t aid, const oca_msg **msg) {
+    const oca_model *m = ocg_ui_model();
+    const oca_msg *on = NULL;
+    for (size_t ci = 0; m && !on && ci < m->n_channels; ci++)
+        for (size_t k = 0; !on && k < m->channels[ci].n_msgs; k++)
+            if (m->channels[ci].msgs[k].message_id == mid) on = &m->channels[ci].msgs[k];
+    for (size_t k = 0; m && !on && k < m->n_thread_msgs; k++)
+        if (m->thread_msgs[k].message_id == mid) on = &m->thread_msgs[k];
+    if (msg) *msg = on;
+    for (int q = 0; on && q < on->n_attach; q++) if (on->attach[q].id == aid) return &on->attach[q];
+    return NULL;
+}
 uint64_t *ocg_msgtext_home_ids(void) { return g_home_ids; }
 uint64_t *ocg_msgtext_snip_failed(void) { return g_snip_failed; }
 uint64_t *ocg_msgtext_hist_exhausted(void) { return g_hist_exhausted; }

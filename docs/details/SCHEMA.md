@@ -3119,3 +3119,15 @@ for every other way in -- the first-run setup token, a join rule, SCIM, the
 demo -- and for every account made before this. *Written* once, as the account
 is made; *read* as it is announced, so the inviter is sent `INVITEE_JOINED`
 ([PROTOCOL.md](./PROTOCOL.md)).
+
+## 3dh. Migration 0122 — a snippet edited
+
+```sql
+ALTER TABLE attachment_media ADD COLUMN edited_at_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+When a snippet was last edited by its uploader (REQ-226), 0 for one never
+edited. An edit puts a new upload on the message in the old one's place, so this
+is on the new text's row. *Written* by `EDIT_SNIPPET`
+([PROTOCOL.md](./PROTOCOL.md) §5.14e); *read* with the attachment, as
+`edited_at_ms` on its entry, so clients show "(edited)".

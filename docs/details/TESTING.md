@@ -848,7 +848,7 @@ time, and the total.
 | Composer and formatting | `composer` | 22 | 221 | 1 | 19 | the terminal and browser clients |
 | Threads | `threads` | 8 | 60 | 1 | 5 | the terminal client |
 | Reactions and emoji | `reactions` | 8 | 83 | 1 | 4 | the terminal client |
-| Polls, to-do lists, snippets, tables | `structured` | 8 | 97 | 4 | 8 | the terminal client; the shared lexer, the unit suite's |
+| Polls, to-do lists, snippets, tables | `structured` | 9 | 99 | 4 | 8 | the terminal client; the shared lexer, the unit suite's |
 | Pins, saved, reminders, drafts, scheduled messages | `keep` | 8 | 116 | 1 | 5 | the terminal client |
 | Unread and read state | `unread` | 12 | 49 | 1 | 5 | the terminal client |
 | Search | `search` | 6 | 50 | 1 | 2 | the terminal client; the shared query parser, the unit suite's |

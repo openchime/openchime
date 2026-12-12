@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 93** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 94** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 94 added `EDIT_SNIPPET` and `SNIPPET_EDITED`, and appended `edited_at_ms` to a
+> snippet's attachment entry. Version
 > 93 added `INVITEE_JOINED`, telling an inviter that the person their invitation
 > brought in has joined. Version
 > 92 appended `member_count` to each `CHANNEL_LIST` entry, for the directory.
@@ -2138,7 +2140,7 @@ media_kind }` — `reclaimed` is a `u8`, 1 when the blob has been reclaimed by a
 storage pressure so the row is a tombstone (REQ-215) and no download id is offered;
 `media_kind` is a `u8`, `0` for an ordinary file and `1` for a video message, in
 which case `{ duration_ms: u32, width: u16, height: u16, poster_id: u64 }` follow
-(§5.14a); `2` a snippet, its title and language following; `3` an audio clip,
+(§5.14a); `2` a snippet, its title, language and `edited_at_ms` following (§5.14e); `3` an audio clip,
 `{ duration_ms: u32 }` alone following; any other kind is a malformed frame — so every
 reader — live or via backfill (§6) — sees the attachment through the one message
 model, with no attachment-specific delivery path. Thread replies work the same
@@ -2460,8 +2462,9 @@ it is three steps:
    text that is not UTF-8.
 3. `SEND` (or `SEND_REPLY`) with its id in the attachment list.
 
-An attachment entry of kind `2` carries `{ title: str, language: str }` after the
-kind byte, where a video's carries its facts. Search (`SEARCH`) finds a
+An attachment entry of kind `2` carries `{ title: str, language: str,
+edited_at_ms: u64 }` after the kind byte, where a video's carries its facts;
+`edited_at_ms` (since version 94) is 0 for one never edited. Search (`SEARCH`) finds a
 message by its snippet's title or text: such hits follow the message hits on the
 first page of a search with words and no filters, newest first, under the same
 read gate, their excerpt "Snippet: <title>". Deleting the message, or the
@@ -2472,6 +2475,24 @@ is a snippet, before any of its bytes are sent (`ATTACHMENT_TOO_LARGE`), and aga
 at `ATTACH_MEDIA_SET` when it is marked. Clients refuse a longer
 text before uploading it, and offer a paste of more than 40 lines or 4 KiB as
 one.
+
+**Editing one** (since version 94). The uploader uploads the new text and marks
+it, steps 1 and 2 above, and then, in place of a message, sends:
+
+- **`EDIT_SNIPPET` (C → S), `0x01C6`** `{ message_id: u64, attachment_id: u64,
+  new_attachment_id: u64 }` -- the new text in the place of the snippet
+  `attachment_id` on that message. Refused `FORBIDDEN` to anyone but the
+  uploader, or outside the workspace's edit window (`OPENCHIME_EDIT_WINDOW`, as a
+  message's edit is); `UNKNOWN_ATTACHMENT` when that snippet is not on that
+  message, deleted ones included; and `MEDIA_INVALID` unless the new one is the
+  asker's own finished snippet, in the same conversation and on no message yet.
+- **`SNIPPET_EDITED` (S → C), `0x01C7`** `{ message_id: u64, channel_id: u64,
+  attachment_id: u64, entry }` -- to every member's connections: `entry`, an
+  attachment entry, now stands where `attachment_id` stood.
+
+The old text is on no message from then on: it is out of search, which finds the
+new text, and its bytes go with the sweep of unsent uploads. No earlier version
+is kept.
 
 ### 5.14f Image previews (ARCH-137)
 
@@ -5065,6 +5086,8 @@ message type takes a value this table does not hold.
 | `0x01C3` | `FILE_ACCESS` | C → S | (REQ-143), who can see a file |
 | `0x01C4` | `FILE_ACCESS_INFO` | S → C | (REQ-143), where it was posted and how many people are there |
 | `0x01C5` | `INVITEE_JOINED` | S → C | someone your invitation brought in has joined |
+| `0x01C6` | `EDIT_SNIPPET` | C → S | a snippet's new text put on its message (§5.14e) |
+| `0x01C7` | `SNIPPET_EDITED` | S → C | a snippet as it is now, to its conversation (§5.14e) |
 
 ### Reminders for people and channels (REQ-283)
 

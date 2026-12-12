@@ -329,6 +329,7 @@ enum {
     OCA_EV_WEBHOOK,         /* a WEBHOOK_LIST entry: message_id=webhook_id + channel_id + body=label + op=disabled */
     OCA_EV_WEBHOOK_DELETED, /* a WEBHOOK_DELETED: message_id=webhook_id */
     OCA_EV_ATTACHMENT,      /* a message's attachment: channel_id + message_id + parent_id=attachment_id + server_time=size + body=filename + author_name=mime */
+    OCA_EV_SNIPPET_EDITED,  /* a snippet replaced on its message: the attachment's fields, attach_id the old one (REQ-226) */
     OCA_EV_ATTACHMENT_DATA, /* in-memory download finished: message_id=attachment_id, count=bytes, body=the bytes (NOT a C string), op=the preview rung asked for (0: the original was) */
     OCA_EV_XFER,            /* a transfer notice: op=phase (0 progress, 1 done, 2 error), body=status text
                             * (NULL on a bare progress tick), xfer_tag/xfer_done/xfer_total */
@@ -648,7 +649,8 @@ typedef struct {
     uint64_t peers[9];
     uint16_t n_peers;
     uint64_t size;         /* FILE: byte size (REQ-143) */
-    uint64_t attach_id;    /* FILE: the attachment's own id */
+    uint64_t attach_id;    /* FILE: the attachment's own id; SNIPPET_EDITED: the one replaced */
+    uint64_t edited_at;    /* ATTACHMENT, SNIPPET_EDITED: a snippet's last edit, 0 none */
     uint8_t  reclaimed;    /* FILE: bytes reclaimed; the row is a tombstone */
     char     emoji[40];    /* REACTION: the emoji */
     char     author_name[64]; /* MESSAGE: author display name ("" = fall back to id) */
@@ -1167,6 +1169,8 @@ typedef struct {
     /* SET_DRAFT: a named draft's id, 0 a new one; its name rides in body3
      * (REQ-223). */
     uint64_t draft_id;
+    /* POST_SNIPPET as an edit (REQ-226): the message and the snippet it replaces. */
+    uint64_t edit_message_id, edit_attachment_id;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

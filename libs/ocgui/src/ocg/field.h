@@ -15,7 +15,7 @@
  * a second platform cannot reuse. The chrome around a ocg_field (its box, border
  * and icon) stays with the view that draws it; the ocg_field draws its text,
  * selection and caret into the rect the view hands it. */
-#define OCG_FIELD_BUF 2048
+#define OCG_FIELD_BUF 8192   /* 2,000 characters of any script, for a snippet's text (REQ-226) */
 
 #define OCG_PX(v)   ((int)((float)(v) * (float)ocg_ui_dpi() / 96.0f + 0.5f))   /* DIP -> device */
 

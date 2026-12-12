@@ -1854,6 +1854,7 @@ static void set_thread_meta(oca_model *m, const oca_ev *e) {
 
 /* Append an attachment to a message, deduped by id. Frees nothing; the caller
  * owns the source strings (copied in). */
+static void attach_fill(oca_attachment *a, const oca_ev *e);
 static void msg_add_attach(oca_msg *msg, const oca_ev *e) {
     uint64_t id = e->parent_id;
     for (uint8_t i = 0; i < msg->n_attach; i++)
@@ -1865,7 +1866,25 @@ static void msg_add_attach(oca_msg *msg, const oca_ev *e) {
         if (!na) return;
         msg->attach = na; msg->cap_attach = cap;
     }
-    oca_attachment *a = &msg->attach[msg->n_attach++];
+    attach_fill(&msg->attach[msg->n_attach++], e);
+}
+
+/* A snippet edited (REQ-226): the attachment `e->attach_id` on message
+ * `e->message_id` becomes the one `e` describes, wherever it is held. */
+static void snippet_replace(oca_model *m, const oca_ev *e) {
+    oca_msg *found[2] = { NULL, NULL };
+    for (size_t ci = 0; ci < m->n_channels && !found[0]; ci++)
+        for (size_t i = 0; i < m->channels[ci].n_msgs; i++)
+            if (m->channels[ci].msgs[i].message_id == e->message_id) { found[0] = &m->channels[ci].msgs[i]; break; }
+    for (size_t i = 0; i < m->n_thread_msgs; i++)
+        if (m->thread_msgs[i].message_id == e->message_id) { found[1] = &m->thread_msgs[i]; break; }
+    for (int k = 0; k < 2; k++)
+        for (uint8_t i = 0; found[k] && i < found[k]->n_attach; i++)
+            if (found[k]->attach[i].id == e->attach_id) { attach_fill(&found[k]->attach[i], e); break; }
+}
+
+static void attach_fill(oca_attachment *a, const oca_ev *e) {
+    uint64_t id = e->parent_id;
     a->id = id; a->size = e->server_time; a->reclaimed = e->status;
     snprintf(a->filename, sizeof a->filename, "%s", e->body ? e->body : "");
     snprintf(a->mime, sizeof a->mime, "%s", e->author_name);
@@ -1882,6 +1901,7 @@ static void msg_add_attach(oca_msg *msg, const oca_ev *e) {
     /* An image's description rides in the same spare slot: an image is never a snippet. */
     snprintf(a->alt, sizeof a->alt, "%s",
              (strncmp(a->mime, "image/", 6) == 0 && e->media_kind != OCW_MEDIA_SNIPPET && e->topic) ? e->topic : "");
+    a->edited_at = e->media_kind == OCW_MEDIA_SNIPPET ? e->edited_at : 0;
 }
 
 /* ALT_TEXT: an image's description changed, wherever its message is loaded. */
@@ -4404,6 +4424,9 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
          * author_name = mime, media_* for a video message. Arrives right after
          * its OCA_EV_MESSAGE. */
         attach_to_msg(m, e);
+        break;
+    case OCA_EV_SNIPPET_EDITED:
+        snippet_replace(m, e);
         break;
     case OCA_EV_XFER:
         if (e->body) set_status(m, e->body);

@@ -2085,6 +2085,8 @@ Each behaviour is marked with where it applies:
 - New snippet turns the message box's text into a snippet: "Open a conversation first." or "Write or paste the snippet's text in the message box first." *(Desktop)* — `structured/snippets_app`
 - Copy a snippet ("Snippet copied." or "The snippet has not loaded yet."), copy source ("Source copied."), or save as a file. *(Desktop)* — `structured/snippets_app`
 - The snippet viewer has Copy, Download and Close. *(Desktop)* — `structured/snippets_app`
+- Its uploader can edit a snippet, from its card or the viewer, while they could edit a message; everyone then sees the new text and "(edited)", and no one else is offered Edit. *(Desktop)* — `structured/snippet_edit_app`
+- A snippet of up to 2,000 characters is edited in a dialog, its title, language and text; a longer one's text is replaced by the clipboard's, whose size is shown, and an empty clipboard is refused: "The clipboard has no text: copy the new text first." *(Desktop)* — `structured/snippet_edit_app`
 - Snippets and message source use Consolas. *(Desktop)* — `structured/snippets_app`
 - Snippets show title, language and 3 lines; o opens the whole snippet. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - The snippet viewer is line-numbered and coloured; j and k scroll, space pages, q closes. *(Terminal)* — not tested: the terminal client is not in the nightly yet

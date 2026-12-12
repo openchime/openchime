@@ -445,13 +445,19 @@ static const ocg_modal_spec *modal_current(void) {
         sp.n_buttons = 2;
     } else if (ocg_ui_sv_open()) {
         /* A snippet (REQ-226): its title, the whole text, copy and save. */
+        static char sub[64];
+        const oca_msg *on = NULL;
         sp.title = ocg_transcript_sv_title();
-        sp.subtitle = oct_lex_label(ocg_transcript_sv_lang());
+        snprintf(sub, sizeof sub, "%s%s", oct_lex_label(ocg_transcript_sv_lang()), ocg_transcript_sv_edited() ? " (edited)" : "");
+        sp.subtitle = sub;
         sp.size = OCG_MODAL_LG;
         sp.buttons[0] = (ocg_mbtn){ "Copy",     OCG_MB_NORMAL,  OCG_SV_CMD_COPY };
         sp.buttons[1] = (ocg_mbtn){ "Download", OCG_MB_NORMAL,  OCG_SV_CMD_SAVE };
         sp.buttons[2] = (ocg_mbtn){ "Close",    OCG_MB_PRIMARY, OCG_MODAL_OK };
         sp.n_buttons = 3;
+        if (ocg_transcript_sv_mid() && ocg_msgtext_snip_find(ocg_transcript_sv_mid(), ocg_transcript_sv_aid(), &on) &&
+            ocg_ui_msg_may_edit(ocg_ui_model(), on))
+            sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Edit", OCG_MB_NORMAL, OCG_SV_CMD_EDIT };
     } else if (ocg_ui_src_open()) {
         sp.title = "Message source";
         sp.subtitle = "Exactly as it was written, before formatting.";

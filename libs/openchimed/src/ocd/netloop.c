@@ -761,6 +761,11 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
+        if (hdr.msg_type == OCW_MSG_EDIT_SNIPPET) {
+            int rc = ocd_nl_frame_edit_snippet(ep, conns, c, dbw, frame, flen, hdr, p);
+            if (rc == FRAME_NEXT) continue;
+            return rc;
+        }
         if (hdr.msg_type == OCW_MSG_SAVE_ITEM) {
             int rc = ocd_nl_frame_save_item(ep, conns, c, dbw, frame, flen, hdr, p);
             if (rc == FRAME_NEXT) continue;
@@ -1506,6 +1511,9 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_DEVICE_TOKEN_OK:
     case OCD_RES_DEVICE_TOKEN_ERR:
         ocd_nl_result_device_token_ok(ep, conns, dbw, r);
+        break;
+    case OCD_RES_SNIPPET_EDITED:
+        ocd_nl_result_snippet_edited(ep, conns, dbw, r);
         break;
     case OCD_RES_EDIT_OK:
         ocd_nl_result_edit_ok(ep, conns, dbw, r);

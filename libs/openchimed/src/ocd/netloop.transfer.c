@@ -171,6 +171,37 @@ void ocd_nl_send_heavy_queued(int ep, conn **conns, conn *c, uint8_t kind, uint6
     if (conns[fd]) { ocd_nl_flush_out(conns[fd]); ocd_nl_update_interest(ep, conns[fd]); }
 }
 
+/* EDIT_SNIPPET (REQ-226): the uploader's new text put on the message. */
+int ocd_nl_frame_edit_snippet(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_edit_snippet es;
+    if (ocw_decode_edit_snippet(&p, &es) != OCW_OK) return -1;
+    ocd_job *j = ocd_job_new(OCD_JOB_EDIT_SNIPPET, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id; j->message_id = es.message_id; j->attachment_id = es.attachment_id;
+    j->snip_new_id = es.new_attachment_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+/* A snippet edited: the conversation is told, the new entry where the old one
+ * stood -- the one edited last, which is this edit's. */
+void ocd_nl_result_snippet_edited(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    ocw_attach_entry ents[OCW_MAX_ATTACH];
+    uint16_t n = ocd_nl_fill_attach_entries(ents, r->attach, r->n_attach);
+    int at = -1;
+    for (uint16_t i = 0; i < n; i++)
+        if (ents[i].media_kind == OCW_MEDIA_SNIPPET && (at < 0 || ents[i].edited_at_ms > ents[at].edited_at_ms)) at = i;
+    if (at < 0) return;
+    ocw_snippet_edited se = { r->message_id, r->channel_id, r->attachment_id, ents[at] };
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_snippet_edited(&w, OCW_PROTOCOL_VERSION, &se) == OCW_OK)
+        ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, w.len);
+}
+
 /* A connection that goes away while its export is being made leaves no waiter
  * behind: the export still finishes and is cached, it simply has nobody to send to. */
 void ocd_nl_export_drop_waiters(uint64_t conn_id) {
@@ -204,6 +235,7 @@ uint16_t ocd_nl_fill_attach_entries(ocw_attach_entry *out, const ocd_attach_meta
         out[i].title = ocw_slice_str(att[i].title ? att[i].title : "");
         out[i].language = ocw_slice_str(att[i].language ? att[i].language : "");
         out[i].alt = ocw_slice_str(att[i].alt ? att[i].alt : "");
+        out[i].edited_at_ms = att[i].edited_at;
     }
     return (uint16_t)n;
 }

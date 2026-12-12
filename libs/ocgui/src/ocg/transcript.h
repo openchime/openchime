@@ -22,14 +22,16 @@ int  ocg_transcript_file_viewable(const char *mime, uint64_t size, int reclaimed
 char      *ocg_transcript_sv_title(void);
 char      *ocg_transcript_sv_file(void);
 int        ocg_transcript_sv_lang(void);
+uint64_t   ocg_transcript_sv_mid(void);       /* the message it is on, 0 for a file */
+int        ocg_transcript_sv_edited(void);
 char *ocg_transcript_src_text(void);
 void  ocg_transcript_src_text_set(char *text);
 ocg_rectf ocg_transcript_src_rect(void);
 #define OCG_TRANSCRIPT_CONFIRM_URL_CAP 1024
 char *ocg_transcript_confirm_url(void);        /* OCG_TRANSCRIPT_CONFIRM_URL_CAP bytes */
 
-/* Open the viewer on a snippet (REQ-226): its text, lexed once, whole. */
-void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at);
+/* Open the viewer on message `mid`'s snippet (REQ-226): its text, lexed once, whole. */
+void ocg_transcript_snippet_view_open(ocg_window *hwnd, const oca_attachment *at, uint64_t mid);
 /* The viewer's body: every line, numbered, scrolled with the wheel. */
 void ocg_transcript_draw_snippet_view(ocg_gfx *rt, ocg_rectf body);
 /* View source: the message's body exactly as stored, before any formatting,

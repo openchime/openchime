@@ -411,6 +411,7 @@ static void w_attach_entry(ocw_wbuf *w, const ocw_attach_entry *a) {
     } else if (a->media_kind == OCW_MEDIA_SNIPPET) {
         ocw_w_str(w, a->title);
         ocw_w_str(w, a->language);
+        ocw_w_u64(w, a->edited_at_ms);
     } else if (a->media_kind == OCW_MEDIA_AUDIO_CLIP) {
         ocw_w_u32(w, a->duration_ms);
     }
@@ -426,6 +427,7 @@ static ocw_result r_attach_entry(ocw_rbuf *p, ocw_attach_entry *a) {
     a->media_kind = ocw_r_u8(p);
     a->duration_ms = 0; a->width = a->height = 0; a->poster_id = 0; a->transcript_id = 0;
     a->title.ptr = a->language.ptr = NULL; a->title.len = a->language.len = 0;
+    a->edited_at_ms = 0;
     if (a->media_kind == OCW_MEDIA_VIDEO_MESSAGE) {
         a->duration_ms = ocw_r_u32(p);
         a->width = ocw_r_u16(p);
@@ -435,6 +437,7 @@ static ocw_result r_attach_entry(ocw_rbuf *p, ocw_attach_entry *a) {
     } else if (a->media_kind == OCW_MEDIA_SNIPPET) {
         a->title = ocw_r_str(p);
         a->language = ocw_r_str(p);
+        a->edited_at_ms = ocw_r_u64(p);
         if (a->title.len > OCW_SNIPPET_TITLE_MAX || a->language.len > OCW_SNIPPET_LANG_MAX) return OCW_E_MALFORMED;
     } else if (a->media_kind == OCW_MEDIA_AUDIO_CLIP) {
         a->duration_ms = ocw_r_u32(p);
@@ -447,6 +450,27 @@ static ocw_result r_attach_entry(ocw_rbuf *p, ocw_attach_entry *a) {
         if (a->alt.len > OCW_ALT_TEXT_MAX) return OCW_E_MALFORMED;
     }
     return OCW_OK;
+}
+
+ocw_result ocw_encode_edit_snippet(ocw_wbuf *w, uint16_t version, const ocw_edit_snippet *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_EDIT_SNIPPET);
+    ocw_w_u64(w, m->message_id); ocw_w_u64(w, m->attachment_id); ocw_w_u64(w, m->new_attachment_id);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_edit_snippet(ocw_rbuf *p, ocw_edit_snippet *m) {
+    m->message_id = ocw_r_u64(p); m->attachment_id = ocw_r_u64(p); m->new_attachment_id = ocw_r_u64(p);
+    return r_done(p);
+}
+ocw_result ocw_encode_snippet_edited(ocw_wbuf *w, uint16_t version, const ocw_snippet_edited *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_SNIPPET_EDITED);
+    ocw_w_u64(w, m->message_id); ocw_w_u64(w, m->channel_id); ocw_w_u64(w, m->attachment_id);
+    w_attach_entry(w, &m->entry);
+    return frame_end(w, off);
+}
+ocw_result ocw_decode_snippet_edited(ocw_rbuf *p, ocw_snippet_edited *m) {
+    m->message_id = ocw_r_u64(p); m->channel_id = ocw_r_u64(p); m->attachment_id = ocw_r_u64(p);
+    if (r_attach_entry(p, &m->entry) != OCW_OK) return OCW_E_MALFORMED;
+    return r_done(p);
 }
 
 static ocw_result encode_broadcast_as(ocw_wbuf *w, uint16_t version, uint16_t type, const ocw_broadcast *m);
