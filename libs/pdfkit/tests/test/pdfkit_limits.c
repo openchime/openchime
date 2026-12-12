@@ -51,6 +51,19 @@ static void test_depth(void) {
     CHECK(ends("/F Do", "/XObject<</F 5 0 R>>", NULL, NULL) == PK_E_DEPTH);              /* a form that draws itself */
 }
 
+/* Pages that are each other's parent, with nothing to inherit: no way up for ever. No
+ * deadline is set, so one that went round would never end. */
+static void test_parents_in_a_ring(void) {
+    static const char D[] = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1/Parent 3 0 R>>endobj "
+                            "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>endobj 4 0 obj<</Length 30>>stream\n0 0 1 rg 0 0 100 100 re f\nendstream endobj trailer<</Root 1 0 R>>";
+    pk_context *c = pk_new_context(NULL);
+    pk_err e = PK_OK;
+    pk_pixmap *m = draw(c, (const uint8_t *)D, sizeof D - 1, NULL, 1, 0, &e, NULL);
+    CHECK(m && e == PK_OK && dot(m, 50, 50, 0, 0, 255));
+    if (m) pk_drop_pixmap(c, m);
+    pk_drop_context(c);
+}
+
 static void test_bytes(void) {
     pk_limits l = { .max_bytes = 1 << 20 };
     CHECK(ends("1 0 0 rg 0 0 50 50 re f", "", &l, NULL) == PK_OK);
@@ -101,6 +114,7 @@ int run_pdfkit_limits_tests(void) {
     printf("pdfkit_limits: the deadline, depth, bytes, pixels, what is left out\n");
     test_deadline();
     test_depth();
+    test_parents_in_a_ring();
     test_bytes();
     test_pixels();
     test_left_out();

@@ -737,7 +737,8 @@ pk_err pk_run_page(pk_page *page, pk_device *dev, pk_matrix ctm) {
     pk_path_drop(&box);
     /* Its streams as one: an operator may be begun in one and ended in the next. */
     pk_obj *cs = pk_get(d, page->obj, "Contents"), *res = NULL;
-    for (pk_obj *n = page->obj; pk_isdict(n) && !res; n = pk_get(d, n, "Parent")) { pk_obj *v = pk_get(d, n, "Resources"); if (pk_isdict(v)) res = v; if (!pk_ok(c)) break; }
+    int up = 0;                                                /* no taller than the tree may be: one may be its own parent */
+    for (pk_obj *n = page->obj; pk_isdict(n) && !res && up < c->lim.max_depth; up++, n = pk_get(d, n, "Parent")) { pk_obj *v = pk_get(d, n, "Resources"); if (pk_isdict(v)) res = v; if (!pk_ok(c)) break; }
     pk_buf b = { 0 };
     for (int i = 0; i < (cs->type == PK_ARRAY ? pk_len(cs) : 1); i++) {
         pk_obj *s = cs->type == PK_ARRAY ? pk_at(d, cs, i) : cs;
