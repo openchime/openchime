@@ -1019,6 +1019,11 @@ void oca_client_file_folder(oca_client *c, uint8_t op, uint64_t folder_id, const
     folder_cmd(c, OCA_CMD_SET_FILE_FOLDER, op, folder_id, name, position, 0);
 }
 
+void oca_client_sidebar_suggestions(oca_client *c) {
+    oca_cmd *cmd = c ? oca_cmd_new(OCA_CMD_SIDEBAR_SUGGESTIONS) : NULL;
+    if (cmd) oca_queue_push(&c->cmds, cmd);
+}
+
 void oca_client_file_access(oca_client *c, uint64_t attachment_id) {
     if (!c || !attachment_id) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_FILE_ACCESS);

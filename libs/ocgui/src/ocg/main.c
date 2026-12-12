@@ -19,6 +19,7 @@
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
 #include "ocg/split.h"
+#include "ocg/suggest.h"
 #include "ocg/checklist.h"
 #include "ocg/tour.h"
 #include "ocg/tidy.h"
@@ -1917,6 +1918,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     }
     if (ocg_draw_in_rect(ocg_sidebar_sb_unread_chip(), x, y)) { ocg_ui_command(hwnd, 85); return 1; }
     if (ocg_checklist_click((float)x, (float)y)) return 1;   /* the setup checklist put away */
+    if (ocg_suggest_click((float)x, (float)y)) return 1;     /* the sidebar's suggestions */
     /* Sidebar channel rows. */
     if (x >= OCG_RAIL_W && x <= OCG_RAIL_W + OCG_SIDEBAR_W) {
         for (int i = 0; i < ocg_shortcuts_n_rows(); i++)
@@ -2766,6 +2768,7 @@ static int on_tick(ocg_window *hwnd) {
             }
             ocg_history_hist_track();
             ocg_ui_rail_opts_load(m);                 /* the rail's order, as it changes */
+            ocg_suggest_tick(m);
             /* Channel colours: whenever the stored value changes, from this
              * device's own save coming back or another device's. */
             {

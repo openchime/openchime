@@ -3112,6 +3112,19 @@ static void test_file_frames(void) {
               out[0].feed_id == 3 && slice_eq_str(out[0].title, "A news") && out[0].last_ok_ms == 1751200500000ull &&
               out[1].paused == 1 && out[1].added_by == 12 && out[1].title.len == 0);
     }
+    {   /* The sidebar's suggestions: asked for, and answered. */
+        ROUNDTRIP(ocw_encode_get_sidebar_suggestions(&w, OCW_PROTOCOL_VERSION), OCW_MSG_GET_SIDEBAR_SUGGESTIONS, h, p);
+    }
+    {
+        static ocw_sidebar_suggestions in = { 2, { { OCW_SUGGEST_OFTEN, 2, { 5, 9 } }, { OCW_SUGGEST_QUIET, 3, { 6, 7, 1ull << 40 } } } }, out;
+        ROUNDTRIP(ocw_encode_sidebar_suggestions(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_SIDEBAR_SUGGESTIONS, h, p);
+        CHECK(ocw_decode_sidebar_suggestions(&p, &out) == OCW_OK && out.n == 2 && out.items[0].kind == OCW_SUGGEST_OFTEN &&
+              out.items[0].n == 2 && out.items[0].ids[1] == 9 && out.items[1].kind == OCW_SUGGEST_QUIET && out.items[1].n == 3 &&
+              out.items[1].ids[2] == 1ull << 40);
+        in.items[1].n = OCW_MAX_SUGGEST_CHANNELS + 1;
+        uint8_t big[1024]; ocw_wbuf bw; ocw_wbuf_init(&bw, big, sizeof big);
+        CHECK(ocw_encode_sidebar_suggestions(&bw, OCW_PROTOCOL_VERSION, &in) == OCW_E_TOO_LARGE);
+    }
     {   /* Who can see a file (REQ-143). */
         ocw_file_access in = { 41 };
         ROUNDTRIP(ocw_encode_file_access(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_FILE_ACCESS, h, p);

@@ -392,6 +392,9 @@ void oca_client_close_files(oca_client *c);
  * people are in it, into the model's file_access_*; refused (an ERROR) when
  * this person cannot read the file. */
 void oca_client_file_access(oca_client *c, uint64_t attachment_id);
+/* The sections my sidebar could have, asked for: into the model's `suggest`,
+ * suggest_known once an answer has come. */
+void oca_client_sidebar_suggestions(oca_client *c);
 
 void oca_client_list_reactions(oca_client *c, uint64_t channel_id, uint64_t message_id);
 void oca_client_close_reactions(oca_client *c);

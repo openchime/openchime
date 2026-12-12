@@ -1021,6 +1021,46 @@ ocd_dbres *ocd_dbw_process_set_read_cursor(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* Sections a person's sidebar could have (REQ-234, ocw_sidebar_suggestions), from
+ * the channels they are in: named, not archived, never a DM or a call's chat.
+ * What the daemon itself says in a channel is not somebody posting. */
+ocd_dbres *ocd_dbw_process_sidebar_suggestions(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_SIDEBAR_SUGGESTIONS;
+    ocw_suggestion *by = calloc(OCW_MAX_SUGGESTIONS, sizeof *by);
+    sqlite3_stmt *st = NULL;
+    if (by && sqlite3_prepare_v2(db,
+            "SELECT c.id, c.created_at_ms, "
+            "  COUNT(DISTINCT CASE WHEN m.created_at_ms / 86400000 > ?2 / 86400000 - 14 THEN m.created_at_ms / 86400000 END), "
+            "  COUNT(m.id), COUNT(DISTINCT m.author_id) "
+            "FROM channel_members cm JOIN channels c ON c.id = cm.channel_id "
+            "LEFT JOIN messages m ON m.channel_id = c.id AND m.kind = 0 AND m.deleted_at_ms IS NULL "
+            "                    AND m.created_at_ms > ?2 - 30 * 86400000 "
+            "WHERE cm.user_id = ?1 AND c.kind = 'channel' AND c.archived_at_ms IS NULL AND c.call_id IS NULL "
+            "GROUP BY c.id ORDER BY lower(c.name), c.id;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_int64 now = (sqlite3_int64)dbw_now_ms();
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_int64(st, 2, now);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            int days = sqlite3_column_int(st, 2), n = sqlite3_column_int(st, 3), people = sqlite3_column_int(st, 4);
+            int k = days >= 8 ? (int)OCW_SUGGEST_OFTEN
+                  : n >= 5 && people <= 3 ? (int)OCW_SUGGEST_ANNOUNCEMENTS
+                  : n == 0 && sqlite3_column_int64(st, 1) <= now - 30ll * 86400000 ? (int)OCW_SUGGEST_QUIET : -1;
+            if (k >= 0 && by[k].n < OCW_MAX_SUGGEST_CHANNELS) by[k].ids[by[k].n++] = (uint64_t)sqlite3_column_int64(st, 0);
+        }
+    }
+    sqlite3_finalize(st);
+    for (unsigned k = 0; by && k < OCW_MAX_SUGGESTIONS; k++) {
+        if (by[k].n < 2) continue;
+        by[k].kind = (uint8_t)k;
+        r->suggest.items[r->suggest.n++] = by[k];
+    }
+    free(by);
+    return r;
+}
+
 /* ---- A channel's bookmarks ---------------------------------------------
  *
  * Its standing links, in order under its header: a titled http or https

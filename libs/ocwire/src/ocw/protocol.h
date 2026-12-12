@@ -432,8 +432,11 @@
  *
  * 96: links as tabs: SET_BOOKMARK and each BOOKMARKS entry end with `as_tab`,
  * CHANNEL_INFO and each CHANNEL_LIST entry with `hidden_tabs`, set by
- * UPDATE_CHANNEL ops 12 to 15. Appended. */
-#define OCW_PROTOCOL_VERSION 96u
+ * UPDATE_CHANNEL ops 12 to 15. Appended.
+ *
+ * 97: GET_SIDEBAR_SUGGESTIONS and SIDEBAR_SUGGESTIONS (0x01C8, 0x01C9): the
+ * sections a person's sidebar could have, from what is posted where. New frames. */
+#define OCW_PROTOCOL_VERSION 97u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1015,6 +1018,8 @@ typedef enum {
     OCW_MSG_INVITEE_JOINED          = 0x01C5, /* S->C {user_id}, to the inviter's connections */
     OCW_MSG_EDIT_SNIPPET            = 0x01C6, /* C->S, a snippet's new text put on its message */
     OCW_MSG_SNIPPET_EDITED          = 0x01C7, /* S->C, to the conversation: the snippet as it is now */
+    OCW_MSG_GET_SIDEBAR_SUGGESTIONS = 0x01C8, /* C->S, empty */
+    OCW_MSG_SIDEBAR_SUGGESTIONS     = 0x01C9, /* S->C, sections my sidebar could have, at most three */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1899,6 +1904,21 @@ typedef struct { uint64_t channel_id; uint16_t n; const ocw_channel_feed_entry *
  * kind (OCW_CHANNEL_KIND or OCW_CHANNEL_KIND_DM) and name ("" for a DM) -- and
  * how many people are members of it. A forward does not share the file, so
  * only that one conversation is named. */
+/* Sections a person's sidebar could have (REQ-234), each with its channels:
+ * Unread often, posted in on at least 8 of the last 14 days; Announcements, at
+ * least 5 messages in the last 30 days, all by three people or fewer; Quiet, 30
+ * days old or more and nothing said in the last 30. A channel is in the first it
+ * fits, and a suggestion has two channels at least. */
+#define OCW_SUGGEST_OFTEN         0u
+#define OCW_SUGGEST_ANNOUNCEMENTS 1u
+#define OCW_SUGGEST_QUIET         2u
+#define OCW_MAX_SUGGESTIONS       3u
+#define OCW_MAX_SUGGEST_CHANNELS  32u   /* as many as a section holds */
+typedef struct { uint8_t kind; uint16_t n; uint64_t ids[OCW_MAX_SUGGEST_CHANNELS]; } ocw_suggestion;
+typedef struct { uint8_t n; ocw_suggestion items[OCW_MAX_SUGGESTIONS]; } ocw_sidebar_suggestions;
+ocw_result ocw_encode_get_sidebar_suggestions(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_sidebar_suggestions(ocw_wbuf *w, uint16_t version, const ocw_sidebar_suggestions *m);
+ocw_result ocw_decode_sidebar_suggestions(ocw_rbuf *p, ocw_sidebar_suggestions *m);
 typedef struct { uint64_t attachment_id; } ocw_file_access;
 /* INVITEE_JOINED: the person who joined; their roster row comes as a USER_LIST. */
 typedef struct { uint64_t user_id; } ocw_invitee_joined;

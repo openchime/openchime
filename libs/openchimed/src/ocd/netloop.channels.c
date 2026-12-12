@@ -436,6 +436,27 @@ void ocd_nl_result_channel_description(int ep, conn **conns, ocd_dbwriter *dbw, 
         ocd_nl_fanout_members_but(ep, conns, r->members, r->n_members, c, ocd_nl_enc, len);
 }
 
+/* GET_SIDEBAR_SUGGESTIONS: read, and answered to the asker alone. */
+int ocd_nl_frame_sidebar_suggestions(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr; (void)p;
+    ocd_job *j = ocd_job_new(OCD_JOB_SIDEBAR_SUGGESTIONS, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    ocd_dbwriter_submit(dbw, j);
+    return FRAME_NEXT;
+}
+
+void ocd_nl_result_sidebar_suggestions(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
+    (void)dbw;
+    conn *c = ocd_nl_find_by_id(conns, r->conn_id);
+    if (!c) return;
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_sidebar_suggestions(&w, OCW_PROTOCOL_VERSION, &r->suggest) == OCW_OK)
+        ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
 /* ---- A channel's bookmarks: four frames, one job each ---- */
 
 int ocd_nl_frame_bookmarks(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,

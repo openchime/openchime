@@ -15184,6 +15184,96 @@ static void test_file_folders(void) {
     cleanup_db(path);
 }
 
+/* The sidebar's suggestions (REQ-234): each rule by messages on chosen days, the
+ * first that fits winning; two channels at least; and archived channels, ones
+ * not joined, the daemon's own notices and deleted messages not counted. */
+static void sg_msgs(const char *path, uint64_t ch, uint64_t by, int day_from, int day_to, int each) {
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    for (int d = day_from; d <= day_to; d++)
+        for (int k = 0; k < each; k++) {
+            char sql[256];
+            snprintf(sql, sizeof sql, "INSERT INTO messages(channel_id,author_id,body,created_at_ms) VALUES(%llu,%llu,'x',%lld);",
+                     (unsigned long long)ch, (unsigned long long)by, (long long)held_now() - d * 86400000ll);
+            CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        }
+    sqlite3_close(db);
+}
+static void sg_exec(const char *path, const char *sql) {
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+}
+static ocd_dbres *suggestions(ocd_dbwriter *w, uint64_t uid) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SIDEBAR_SUGGESTIONS, 243);
+    j->user_id = uid;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+/* Suggestion `kind` in `r` holds exactly `n` channels, `a` and `b` the first two. */
+static int sg_is(const ocd_dbres *r, unsigned kind, int n, uint64_t a, uint64_t b) {
+    for (int i = 0; r && i < r->suggest.n; i++)
+        if (r->suggest.items[i].kind == kind) return r->suggest.items[i].n == n && r->suggest.items[i].ids[0] == a && r->suggest.items[i].ids[1] == b;
+    return n == 0;
+}
+static void test_sidebar_suggestions(void) {
+    const char *path = tdb("suggestions.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "sg-ann", "pw", OCW_ROLE_MEMBER), who[4];
+    for (int k = 0; k < 4; k++) { char nm[16]; snprintf(nm, sizeof nm, "sg-%d", k); who[k] = reg(w, nm, "pw", OCW_ROLE_MEMBER); }
+    static const char *const CH[] = { "a-busy", "b-busy", "c-news", "d-news", "e-still", "f-still", "g-young", "h-seven", "i-four", "j-gone", "k-other" };
+    enum { BUSY1, BUSY2, NEWS1, NEWS2, STILL1, STILL2, YOUNG, SEVEN, FOUR, GONE, OTHER, NCH };
+    uint64_t ch[NCH];
+    for (int k = 0; k < NCH; k++) {
+        ocd_dbres *c = create_channel(w, k == OTHER ? who[0] : ann, CH[k], 1);
+        ch[k] = c ? c->channel_id : 0;
+        CHECK(ch[k]);
+        ocd_dbres_free(c);
+    }
+    /* Everything here is older than a month, but one; the general channel put out of it. */
+    sg_exec(path, "UPDATE channels SET created_at_ms = created_at_ms - 60 * 86400000 WHERE name <> 'g-young';"
+                  "DELETE FROM channel_members WHERE channel_id NOT IN (SELECT id FROM channels WHERE name GLOB '[a-k]-*');");
+    ocd_dbres *r = suggestions(w, ann);
+    CHECK(r && r->type == OCD_RES_SIDEBAR_SUGGESTIONS && r->suggest.n == 1 && sg_is(r, OCW_SUGGEST_QUIET, 9, ch[BUSY1], ch[BUSY2]));
+    ocd_dbres_free(r);
+    /* Eight days of the last fourteen: one of them by many, so news to nobody; the other by one. */
+    for (int d = 0; d < 8; d++) sg_msgs(path, ch[BUSY1], who[d % 4], d, d, 1);
+    sg_msgs(path, ch[BUSY2], ann, 6, 13, 1);
+    /* Five in the month by three or fewer; the second from long ago as well, by others. */
+    sg_msgs(path, ch[NEWS1], who[0], 20, 24, 1);
+    sg_msgs(path, ch[NEWS2], who[1], 2, 2, 3); sg_msgs(path, ch[NEWS2], who[2], 29, 29, 2); sg_msgs(path, ch[NEWS2], who[3], 31, 33, 2); sg_msgs(path, ch[NEWS2], who[0], 40, 40, 1);
+    /* Nothing this month, though much before it; nothing at all. */
+    sg_msgs(path, ch[STILL1], who[0], 31, 45, 1);
+    /* Seven days, by four: in none. Four messages: in none. Archived: in none. */
+    for (int d = 0; d < 7; d++) sg_msgs(path, ch[SEVEN], who[d % 4], d, d, 1);
+    sg_msgs(path, ch[FOUR], ann, 1, 1, 4);
+    sg_exec(path, "UPDATE channels SET archived_at_ms=1 WHERE name='j-gone';");
+    r = suggestions(w, ann);
+    CHECK(r && r->suggest.n == 3 && sg_is(r, OCW_SUGGEST_OFTEN, 2, ch[BUSY1], ch[BUSY2]) && sg_is(r, OCW_SUGGEST_ANNOUNCEMENTS, 2, ch[NEWS1], ch[NEWS2]) &&
+          sg_is(r, OCW_SUGGEST_QUIET, 2, ch[STILL1], ch[STILL2]));
+    ocd_dbres_free(r);
+    /* A day of the eight deleted, a notice in a still one: the pair is broken, and the other is not. */
+    char sql[300];
+    snprintf(sql, sizeof sql, "UPDATE messages SET deleted_at_ms=1 WHERE channel_id=%llu AND id=(SELECT MAX(id) FROM messages WHERE channel_id=%llu);"
+                              "INSERT INTO messages(channel_id,author_id,body,created_at_ms,kind) VALUES(%llu,%llu,'made',%lld,1);",
+             (unsigned long long)ch[BUSY1], (unsigned long long)ch[BUSY1], (unsigned long long)ch[STILL2], (unsigned long long)ann, (long long)held_now());
+    sg_exec(path, sql);
+    r = suggestions(w, ann);
+    CHECK(r && sg_is(r, OCW_SUGGEST_OFTEN, 0, 0, 0) && sg_is(r, OCW_SUGGEST_QUIET, 2, ch[STILL1], ch[STILL2]));
+    ocd_dbres_free(r);
+    /* In one channel alone: nothing to suggest. */
+    r = suggestions(w, who[0]);
+    CHECK(r && r->type == OCD_RES_SIDEBAR_SUGGESTIONS && r->suggest.n == 0);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 /* Who can see a file: asked by `uid`. */
 static ocd_dbres *file_access(ocd_dbwriter *w, uint64_t uid, uint64_t aid) {
     ocd_job *j = ocd_job_new(OCD_JOB_FILE_ACCESS, 242);
@@ -18020,6 +18110,7 @@ int run_dbwriter_tests(void) {
     test_file_folders();
     test_starred_recent();
     test_file_access();
+    test_sidebar_suggestions();
     test_audio_clip_media();
     test_snippet_edit();
     test_custom_emoji();

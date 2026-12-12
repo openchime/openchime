@@ -861,7 +861,7 @@ time, and the total.
 | Read-aloud | `read_aloud` | 7 | 66 | 44 | 1 | the built-in voice's pronunciation and data, replaced by the fixed engine; the unit suites |
 | Voice input | `voice_input` | 6 | 50 | 39 | 0 | the built-in recognizer and the segmenter, replaced by the fixed engine; the unit suites |
 | Summaries | `summaries` | 9 | 69 | 114 | 18 | the summary worker, its load gate and the engines, inside the daemon; the unit suites; the terminal client |
-| Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform | `shell` | 10 | 161 | 193 | 58 | the terminal and browser clients; the accessibility bus and the desktop's services a headless run lacks |
+| Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform | `shell` | 11 | 163 | 193 | 58 | the terminal and browser clients; the accessibility bus and the desktop's services a headless run lacks |
 | Administration and moderation | `admin` | 7 | 106 | 53 | 10 | the terminal client; a provider sign-in workspace; the invitation mail's unit suite |
 | Integrations: HTTP API, MCP, agents, webhooks, link previews | `integrations` | 15 | 253 | 7 | 15 | the terminal and browser clients |
 | Compliance and data: retention, audit log, export, import, legal hold | `compliance` | 4 | 11 | 1 | 0 | a call's removal with its recording, in part |

@@ -2,6 +2,7 @@
  * menus and colours. */
 
 #include "ocg/checklist.h"
+#include "ocg/suggest.h"
 #include "ocg/split.h"
 #include "ocg/sidebar.h"
 #include "ocg/chprops.h"
@@ -323,7 +324,8 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
 
     float top = OCG_EMOJI_HEADER_H + 46, bot = h - ocg_calls_call_strip_h(m);
     float cl_h = ocg_checklist_h(m);   /* the setup checklist, at the foot (checklist.h) */
-    bot -= cl_h;
+    float sg_h = cl_h > 0 ? 0 : ocg_suggest_h(m);   /* or the sections it could have (suggest.h) */
+    bot -= cl_h + sg_h;
     /* The "Empty" placeholders occupy rows too, so they count toward the scrollable
      * height — otherwise the list is short by one row per empty section and the last
      * conversation is unreachable, which is the old unreachable-conversation bug all over again. */
@@ -624,6 +626,7 @@ void ocg_sidebar_draw_sidebar(ocg_gfx *rt, const oca_model *m, float h) {
         ocg_draw_fill_round(rt, ocg_draw_rf(sx1 + 2, ty, sx1 + 5, ty + th), OCG_R_PILL, OCG_COL_BORDER);
     }
     if (cl_h > 0) ocg_checklist_draw(rt, m, ocg_draw_rf(sx0, bot, sx1 + 6, bot + cl_h));
+    ocg_suggest_draw(rt, m, ocg_draw_rf(sx0, bot, sx1 + 6, bot + sg_h));
     ocg_calls_draw_call_strip(rt, m, h);
 }
 

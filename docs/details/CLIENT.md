@@ -2097,6 +2097,16 @@ conversation already, the client says so and opens that one. It is not offered
 in an encrypted DM, in your own notes or in a full one. The terminal client has
 it in the conversation's actions, picking one person at a time.
 
+**The sidebar's suggestions.** A person with no sections of their own sees
+"Organise your sidebar?" at the sidebar's foot when the daemon sees sections
+their channels could have (`SIDEBAR_SUGGESTIONS`, asked for once each sign-in):
+Unread often, Announcements and Quiet, each with its channels and a box, ticked.
+Channels already starred or in a section are left out, and one with fewer than
+two left is not offered. Create makes the ticked ones as any section is made;
+Not now puts the card away for good, in the client setting
+`sb.suggest_dismissed`. A channel joined later is never moved. The setup
+checklist, where it shows, comes first. The desktop app alone has it.
+
 A DM's or group DM's menu, but an end-to-end one's, has "Close conversation":
 it leaves the sidebar at once, the core marking it before the daemon answers,
 and if it was on screen the first channel the person is in takes its place.

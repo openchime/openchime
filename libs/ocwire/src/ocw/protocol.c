@@ -1061,6 +1061,24 @@ ocw_result ocw_encode_invitee_joined(ocw_wbuf *w, uint16_t version, const ocw_in
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_get_sidebar_suggestions(ocw_wbuf *w, uint16_t version) {
+    size_t off = frame_begin(w, version, OCW_MSG_GET_SIDEBAR_SUGGESTIONS);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_sidebar_suggestions(ocw_wbuf *w, uint16_t version, const ocw_sidebar_suggestions *m) {
+    if (m->n > OCW_MAX_SUGGESTIONS) return OCW_E_TOO_LARGE;
+    size_t off = frame_begin(w, version, OCW_MSG_SIDEBAR_SUGGESTIONS);
+    ocw_w_u8(w, m->n);
+    for (uint8_t i = 0; i < m->n; i++) {
+        if (m->items[i].n > OCW_MAX_SUGGEST_CHANNELS) return OCW_E_TOO_LARGE;
+        ocw_w_u8(w, m->items[i].kind);
+        ocw_w_u16(w, m->items[i].n);
+        for (uint16_t k = 0; k < m->items[i].n; k++) ocw_w_u64(w, m->items[i].ids[k]);
+    }
+    return frame_end(w, off);
+}
+
 ocw_result ocw_encode_file_access(ocw_wbuf *w, uint16_t version, const ocw_file_access *m) {
     size_t off = frame_begin(w, version, OCW_MSG_FILE_ACCESS);
     ocw_w_u64(w, m->attachment_id);
@@ -4624,6 +4642,18 @@ ocw_result ocw_decode_channel_feeds(ocw_rbuf *p, uint64_t *channel_id, ocw_chann
 
 ocw_result ocw_decode_invitee_joined(ocw_rbuf *p, ocw_invitee_joined *m) {
     m->user_id = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_sidebar_suggestions(ocw_rbuf *p, ocw_sidebar_suggestions *m) {
+    m->n = ocw_r_u8(p);
+    if (m->n > OCW_MAX_SUGGESTIONS) return OCW_E_MALFORMED;
+    for (uint8_t i = 0; i < m->n; i++) {
+        m->items[i].kind = ocw_r_u8(p);
+        m->items[i].n = ocw_r_u16(p);
+        if (m->items[i].n > OCW_MAX_SUGGEST_CHANNELS) return OCW_E_MALFORMED;
+        for (uint16_t k = 0; k < m->items[i].n; k++) m->items[i].ids[k] = ocw_r_u64(p);
+    }
     return r_done(p);
 }
 

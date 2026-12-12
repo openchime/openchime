@@ -2464,6 +2464,10 @@ keeps to its own share of the free space and gives it back under pressure
   (ARCH-127), below each person's own sections and above Channels. A person has
   been able to collapse a folder but not hide or change it; a channel they starred
   or put in a section of their own has stayed there.
+  A person with no sections has been **offered some**, from what is posted where:
+  channels busy most days, channels where a few people announce, and channels
+  gone quiet. They have been made only when asked for, and declined for good; no
+  channel has been sorted by itself.
 - **REQ-401.** A user has been able to **save a search as a channel**: from the
   search screen, a channel that sits in the channel list beside public and
   private channels, with its own icon, showing what its query finds (REQ-080,

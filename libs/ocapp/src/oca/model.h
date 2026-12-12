@@ -1236,6 +1236,9 @@ typedef struct {
     uint64_t  invitee_joined_user;
     uint32_t  invitee_joined_seq;
 
+    /* The sections my sidebar could have, once asked for and answered. */
+    ocw_sidebar_suggestions suggest;
+    uint8_t   suggest_known;
     uint64_t  file_access_id, file_access_channel;
     uint8_t   file_access_kind;
     char      file_access_name[OCW_MAX_CHANNEL_NAME + 1];

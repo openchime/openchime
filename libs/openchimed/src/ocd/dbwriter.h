@@ -579,7 +579,10 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* EDIT_SNIPPET (REQ-226): message_id's snippet attachment_id replaced by
         * snip_new_id; answered OCD_RES_SNIPPET_EDITED (channel_id, the
         * message's attachments now, members) or LIST_ERR. */
-       OCD_JOB_EDIT_SNIPPET = 347 };
+       OCD_JOB_EDIT_SNIPPET = 347,
+       /* GET_SIDEBAR_SUGGESTIONS: for user_id; answered
+        * OCD_RES_SIDEBAR_SUGGESTIONS (suggest). Read. */
+       OCD_JOB_SIDEBAR_SUGGESTIONS = 348 };
 /* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
 enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
 /* Failed fetches in a row that pause a feed. */
@@ -1428,7 +1431,8 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_CHANNEL_FEEDS = 221, OCD_RES_FEED_ERR = 222, OCD_RES_FEEDS_DUE = 223,
        /* FILE_ACCESS's answer, and its refusal (err_code). */
        OCD_RES_FILE_ACCESS = 224, OCD_RES_FILE_ACCESS_ERR = 225,
-       OCD_RES_SNIPPET_EDITED = 226 };
+       OCD_RES_SNIPPET_EDITED = 226,
+       OCD_RES_SIDEBAR_SUGGESTIONS = 227 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2401,6 +2405,9 @@ typedef struct ocd_dbres {
 
     /* OCD_RES_FILE_FOLDERS: the person's folders, in order; names heap.
      * fld_push: a change, for every connection of user_id's, not the asker's alone. */
+    /* OCD_RES_SIDEBAR_SUGGESTIONS: the sections their sidebar could have. */
+    ocw_sidebar_suggestions suggest;
+
     /* OCD_RES_FILE_ACCESS: the conversation a file was posted in -- its kind
      * (OCW_CHANNEL_KIND*), its name (heap; "" for a DM) -- and its members. */
     uint8_t                 fa_kind;

@@ -2294,6 +2294,12 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             if (ocw_decode_invitee_joined(&p, &ij) != OCW_OK) return -1;
             oca_ev *e = oca_ev_new(OCA_EV_INVITEE_JOINED);
             if (e) { e->user_id = ij.user_id; oca_queue_push(to_ui, e); }
+        } else if (hdr.msg_type == OCW_MSG_SIDEBAR_SUGGESTIONS) {
+            ocw_sidebar_suggestions *sg = calloc(1, sizeof *sg);
+            if (!sg || ocw_decode_sidebar_suggestions(&p, sg) != OCW_OK) { free(sg); return -1; }
+            oca_ev *e = oca_ev_new(OCA_EV_SIDEBAR_SUGGESTIONS);
+            if (e) { e->suggest = sg; oca_queue_push(to_ui, e); }
+            else free(sg);
         } else if (hdr.msg_type == OCW_MSG_FILE_ACCESS_INFO) {
             ocw_file_access_info fi;
             if (ocw_decode_file_access_info(&p, &fi) != OCW_OK) return -1;
@@ -4942,6 +4948,11 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[160]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_set_file_folder sf = { c->folder_op, c->folder_id, ocw_slice_str(c->body ? c->body : ""), c->folder_position };
             if (ocw_encode_set_file_folder(&w, OCW_PROTOCOL_VERSION, &sf) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SIDEBAR_SUGGESTIONS) {
+            uint8_t buf[16]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            if (ocw_encode_get_sidebar_suggestions(&w, OCW_PROTOCOL_VERSION) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_FILE_ACCESS) {

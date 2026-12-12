@@ -4700,6 +4700,8 @@ Each behaviour is marked with where it applies:
 - A full section says "That section is full (32)." *(Desktop)* — `shell/sections_app`
 - Starring is capped: "Starred is full (32)." *(Desktop)* — `shell/sections_app`
 - The stars and every section's conversations follow your account to your other devices, up to the limits, whatever the conversations' ids. *(All clients)* — `shell/sections_app`
+- With no sections of your own, "Organise your sidebar?" offers Unread often, Announcements and Quiet, with their channels, from what is posted where; Create makes the ticked ones, and Not now puts it away for good. *(Desktop)* — `shell/suggested_sections_app`
+- Channels already starred or in a section are left out, and a channel joined later is never moved into one. *(Desktop)* — `shell/suggested_sections_app`
 - The terminal keeps its own sidebar arrangement. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Section headers show collapse, count, sort and filter. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Sidebar arrangement and colours apply once they arrive from the server. *(Terminal)* — not tested: the terminal client is not in the nightly yet

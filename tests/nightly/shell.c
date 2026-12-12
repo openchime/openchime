@@ -252,6 +252,73 @@ static void test_multi_select_app(void) {
     room_close(&r);
 }
 
+/* suggested_sections_app:
+ * - With no sections of your own, "Organise your sidebar?" offers Unread often, Announcements and Quiet, with their channels, from what is posted where; Create makes the ticked ones, and Not now puts it away for good. (Desktop)
+ * - Channels already starred or in a section are left out, and a channel joined later is never moved into one. (Desktop)
+ */
+static void test_suggested_sections_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    /* Carol's: three that said nothing for months, and two with a word from bob now and then. */
+    static const char *const CH[6] = { "old-plans", "old-tests", "old-venue", "news-a", "news-b", "later-on" };
+    ocw_channel_info ci[6];
+    for (int k = 0; k < 6; k++) CHECK(ch_create(&r.bob, CH[k], 1, &ci[k]) == 0 && (k == 5 || ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, ci[k].channel_id, NULL) == 0));
+    for (int k = 3; k < 5; k++) for (int n = 0; n < 5; n++) CHECK(chan_post(&r.bob, ci[k].channel_id, "a word from the office") == 0);
+    CHECK(db_as_left(r.f.d, "UPDATE channels SET created_at_ms = created_at_ms - 90 * 86400000 WHERE name LIKE 'old-%' OR name='later-on'") == 0 && room_back(&r) == 0);
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL);
+    if (c) {
+        char nm[500], id[64], id2[64], q[300];
+        for (int k = 0; k < 40 && !ui_tree_has(c, "suggest", NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_shows(c, "Organise your sidebar?") && name_has(c, "suggest.2", "Quiet, ticked: #old-plans, #old-tests, #old-venue") &&
+                        name_has(c, "suggest.1", "Announcements, ticked: #news-a, #news-b") && !ui_tree_has(c, "suggest.0", NULL, 0));
+        CHECK(ui_check(c, "shell", "suggest_card", &UI_DEFAULT) == 0);
+        /* One of the quiet starred: no longer offered. */
+        CHECK(conv_menu(c, ci[2].channel_id) == 0 && ui_click_id(c, "menu.30") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "suggest.2", nm, sizeof nm) && strstr(nm, "#old-plans, #old-tests") && !strstr(nm, "old-venue"));
+        /* Announcements unticked: Create makes Quiet alone, and the card goes. */
+        CHECK(ui_click_id(c, "suggest.1") == 0 && ui_sync(c) == 0 && name_has(c, "suggest.1", "Announcements, not ticked"));
+        CHECK(ui_click_id(c, "suggest.create") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, section_id(c, "Quiet", id, sizeof id) && !section_id(c, "Announcements", id2, sizeof id2) && !ui_tree_has(c, "suggest", NULL, 0));
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM client_settings WHERE key='sidebar' AND value LIKE '%%Quiet%%'");
+        long long v = 0;
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(v == 1);
+        CHECK(ui_check(c, "shell", "suggest_created", &UI_DEFAULT) == 0);
+        /* Another as quiet, joined now: among the channels, moved nowhere. With Quiet folded, it shows. */
+        CHECK(ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, ci[5].channel_id, NULL) == 0);
+        snprintf(id2, sizeof id2, "conv.%llu", (unsigned long long)ci[5].channel_id);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0 && name_has(c, id, "collapsed"));
+        for (int k = 0; k < 40 && !ui_tree_has(c, id2, NULL, 0); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_tree_has(c, id2, NULL, 0) && !ui_shows(c, "old-plans"));
+    }
+    /* Dave, an admin, has the setup checklist first; with it put away he is asked, and says not now, for good. */
+    ui_client *d = NULL;
+    for (int k = 0; k < 3; k++) CHECK(ch_ref(&r.dave, OCW_MSG_JOIN_CHANNEL, ci[k].channel_id, NULL) == 0);
+    d = app_as(&r, "dave");
+    CHECK(d != NULL);
+    if (d) {
+        CHECK_SCREEN(d, ui_tree_has(d, "checklist", NULL, 0) && !ui_tree_has(d, "suggest", NULL, 0));
+        CHECK(ui_click_id(d, "checklist.dismiss") == 0 && ui_sync(d) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(d, "suggest.later", NULL, 0); k++) { ui_clock_advance(d, 100); ui_sync(d); }
+        CHECK(ui_click_id(d, "suggest.later") == 0 && ui_sync(d) == 0);
+        CHECK_SCREEN(d, !ui_tree_has(d, "suggest", NULL, 0));
+        long long v = 0;
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, "SELECT COUNT(*) FROM client_settings WHERE key='sb.suggest_dismissed' AND value='1'")) != 1; k++) { ui_clock_advance(d, 100); ui_sync(d); }
+        CHECK(v == 1);
+        flow_end_client(&r.f, d);
+        d = app_as(&r, "dave");
+        CHECK(d && ui_sync(d) == 0);
+        if (d) {
+            for (int k = 0; k < 10; k++) { ui_clock_advance(d, 100); ui_sync(d); }
+            CHECK_SCREEN(d, !ui_tree_has(d, "suggest", NULL, 0));
+        }
+    }
+    if (c) CHECK(ui_check(c, "shell", "suggested_sections_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* sidebar_options_app:
  * - Sections can hide muted conversations, put private channels apart, and list mentions first. (Desktop)
  */
@@ -1410,6 +1477,7 @@ int run_shell_tests(void) {
     FLOW(sections_app);
     FLOW(multi_select_app);
     FLOW(sidebar_options_app);
+    FLOW(suggested_sections_app);
     FLOW(pinned_app);
     FLOW(rail_and_menus_app);
     FLOW(keyboard_app);

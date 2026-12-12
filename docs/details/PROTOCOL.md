@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 96** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 97** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 97 added `GET_SIDEBAR_SUGGESTIONS` and `SIDEBAR_SUGGESTIONS`, the sections a
+> person's sidebar could have (REQ-234, §5.7e). Version
 > 96 added links as tabs: `as_tab` at the end of `SET_BOOKMARK` and of each
 > `BOOKMARKS` entry, `hidden_tabs` at the end of `CHANNEL_INFO` and of each
 > `CHANNEL_LIST` entry, and `UPDATE_CHANNEL` ops 12 to 15 (REQ-397, §5.7b). Version
@@ -1368,6 +1370,20 @@ account with the invite's role and ends with the token the client presents on
 expired or consumed token, or a taken username, shows the form again,
 non-disclosing by design. (`0x0047 REDEEM_INVITE` once carried this in a frame;
 the number is retired.)
+
+**The sidebar's suggestions** (REQ-234, §5.7e, since version 97). Sections a
+person could sort their channels into, for a client to offer; nothing is sorted
+by the daemon.
+
+- **`GET_SIDEBAR_SUGGESTIONS` (C → S), `0x01C8`** `{}`.
+- **`SIDEBAR_SUGGESTIONS` (S → C), `0x01C9`** `{ n: u8, n × { kind: u8,
+  count: u16, count × channel_id: u64 } }`, to the asker: at most three, each of
+  2 to 32 channels, by name. `kind` `0` is **Unread often**, channels with
+  messages on at least 8 of the last 14 days; `1` **Announcements**, at least 5
+  messages in the last 30 days, all by three people or fewer; `2` **Quiet**, at
+  least 30 days old with no message in the last 30. They are the person's joined
+  channels, archived ones and DMs left out; one that fits several is in the
+  first. Days are UTC, and the daemon's own notices do not count.
 
 **`INVITEE_JOINED` (server → client), msg_type `0x01C5`** (since version 93)
 `{ user_id: u64 }` — someone an invitation of this person's brought in has
@@ -5124,6 +5140,8 @@ message type takes a value this table does not hold.
 | `0x01C5` | `INVITEE_JOINED` | S → C | someone your invitation brought in has joined |
 | `0x01C6` | `EDIT_SNIPPET` | C → S | a snippet's new text put on its message (§5.14e) |
 | `0x01C7` | `SNIPPET_EDITED` | S → C | a snippet as it is now, to its conversation (§5.14e) |
+| `0x01C8` | `GET_SIDEBAR_SUGGESTIONS` | C → S | the sections my sidebar could have, asked for (§5.7e) |
+| `0x01C9` | `SIDEBAR_SUGGESTIONS` | S → C | them, at most three (§5.7e) |
 
 ### Reminders for people and channels (REQ-283)
 

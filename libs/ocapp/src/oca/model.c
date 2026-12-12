@@ -3118,6 +3118,10 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->invitee_joined_user = e->user_id;
         m->invitee_joined_seq++;
         break;
+    case OCA_EV_SIDEBAR_SUGGESTIONS:
+        if (e->suggest) m->suggest = *e->suggest;
+        m->suggest_known = 1;
+        break;
     case OCA_EV_FILE_ACCESS:
         m->file_access_id = e->message_id;
         m->file_access_channel = e->channel_id;

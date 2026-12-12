@@ -7701,6 +7701,25 @@ static void test_channel_feeds_model(void) {
     sc_stop(s);
 }
 
+/* The sidebar's suggestions: asked for, and held as the daemon answered; the
+ * next answer takes the whole place of it. */
+static void test_suggestions_model(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    CHECK(!m->suggest_known);
+    oca_client_sidebar_suggestions(s->cl);
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_GET_SIDEBAR_SUGGESTIONS) == 1);
+    static ocw_sidebar_suggestions sg = { 1, { { OCW_SUGGEST_ANNOUNCEMENTS, 2, { 5, 9 } } } }, none;
+    FEED_STEP(s, ocw_encode_sidebar_suggestions, &sg);
+    CHECK(m->suggest_known && m->suggest.n == 1 && m->suggest.items[0].kind == OCW_SUGGEST_ANNOUNCEMENTS && m->suggest.items[0].ids[1] == 9);
+    FEED_STEP(s, ocw_encode_sidebar_suggestions, &none);
+    CHECK(m->suggest_known && m->suggest.n == 0);
+    sc_stop(s);
+}
+
 /* Who can see a file (REQ-143): asked as its frame; the answer kept in the model. */
 static void test_file_access_model(void) {
     stc *s = sc_start();
@@ -10274,6 +10293,7 @@ int run_client_core_tests(void) {
     test_add_to_dm();
     test_directory_filters();
     test_file_access_model();
+    test_suggestions_model();
     test_channel_feeds_model();
     test_agent_frames();
     test_mcp_frames();
