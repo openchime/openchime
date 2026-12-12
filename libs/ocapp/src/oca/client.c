@@ -1966,6 +1966,18 @@ void oca_client_open_group_dm(oca_client *c, const uint64_t *user_ids, int n) {
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_add_to_dm(oca_client *c, uint64_t channel_id, uint8_t history, const uint64_t *user_ids, int n) {
+    if (!c || !channel_id || !user_ids || n < 1) return;
+    if (n > (int)OCW_MAX_GROUP_DM) n = (int)OCW_MAX_GROUP_DM;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_ADD_TO_DM);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    cmd->op = history;
+    for (int i = 0; i < n; i++) cmd->gids[i] = user_ids[i];
+    cmd->n_gids = n;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 /* The avatar. */
 void oca_client_set_avatar(oca_client *c, uint64_t attachment_id) {
     if (!c) return;

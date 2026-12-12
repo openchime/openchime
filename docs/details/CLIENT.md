@@ -660,7 +660,7 @@ model; translate input to intents }, stop.
   **User groups (REQ-307–309)** appear in these places:
   - **Admin → Groups** lists every group with its handle, name and size. New, Edit and Delete (confirmed) act on a group, and **People** opens its members, with Remove on each. Add people above them is the target picker New message uses (REQ-229), limited to people, yourself included, and to those not yet in the group. Up to 32 can be chosen, and Add (or Enter on an empty query) adds them in one go. The two uses share one picker, which belongs to one of them at a time: opening a group's people takes it, and New message's recipients stay in its draft.
   - A channel's menu gains **Add a group** and **Remove a group**, each a pick from the groups it lacks or has. In the members pane, groups sit under a quiet **GROUPS** subheading whose **+** (tooltip "Add a group") adds one; there are no rows of buttons — every action is beside what it acts on.
-  - **Add someone** (the channel menu) and **Add people** — a person-with-a-plus icon in the channel header beside the member count, tooltip "Add people", not in DMs — open the people picker in the members pane — the target picker New message uses (REQ-229), limited to people not already in the channel, directly or through a group. Several can be chosen, and Add (or Enter on an empty query) invites them all; Escape on an empty query, or Cancel under it, closes it. A click anywhere else gives the keys back, so typing in the composer never lands in the picker. A narrow window, where the pane yields to the conversation, says so. The roster on screen asks for the channel's members again whenever a `CHANNEL_INFO` for the channel arrives (the model's `info_seq`), as it does when the channel's groups change: an invite and a removal are each answered with one and nothing else, and the pane kept showing the channel as it was.
+  - **Add someone** (the channel menu) and **Add people** — a person-with-a-plus icon in the channel header beside the member count, tooltip "Add people" — open the people picker in the members pane — the target picker New message uses (REQ-229), limited to people not already in the channel, directly or through a group. Several can be chosen, and Add (or Enter on an empty query) invites them all; Escape on an empty query, or Cancel under it, closes it. A click anywhere else gives the keys back, so typing in the composer never lands in the picker. A narrow window, where the pane yields to the conversation, says so. The roster on screen asks for the channel's members again whenever a `CHANNEL_INFO` for the channel arrives (the model's `info_seq`), as it does when the channel's groups change: an invite and a removal are each answered with one and nothing else, and the pane kept showing the channel as it was.
   - **Remove someone** opens the members pane on the roster: a person's Remove is on their row when hovered, dimmed with the reason for anyone a group keeps in. Both icons are named on hover after the toolbar's dwell, below the button, and have accessible names.
   - The members pane heads the roster with the channel's groups. Each group row has a Remove, which asks first, since everyone in the channel only through that group leaves with it; the menu's Remove a group asks the same way.
   - A hovered member row offers Remove, and the member menu offers Remove from channel. Someone in only through a group is marked "via @handle"; their Remove is dimmed and says why when clicked, and the member menu shows the reason in its place.
@@ -2087,6 +2087,14 @@ closing the thread does not bring it back. One split at a time
 (`libs/ocgui/src/ocg/split.c`).
 
 ### Closing a conversation (REQ-399)
+
+**Adding people to a DM.** "Add people…" in a DM's or group DM's menu, and the
+same icon in its header, open the picker in the members pane, and then ask "Let
+them see earlier messages?": Yes, or Only from now. The conversation grows in
+place (`ADD_TO_DM`), up to nine people in all. Where those people have a
+conversation already, the client says so and opens that one. It is not offered
+in an encrypted DM, in your own notes or in a full one. The terminal client has
+it in the conversation's actions, picking one person at a time.
 
 A DM's or group DM's menu, but an end-to-end one's, has "Close conversation":
 it leaves the sidebar at once, the core marking it before the daemon answers,

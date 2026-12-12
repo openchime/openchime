@@ -3476,6 +3476,12 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     oca_queue_push(to_ui, e);
                 }
                 if (ctx && ctx->obox) obox_remove(ctx->obox, err.context.ptr);
+            } else if (err.code == OCW_ERR_DM_EXISTS && err.context.len == 8) {
+                /* Adding to a DM would make a second conversation of people who
+                 * have one: that one, for the frontend to open. */
+                oca_ev *e = oca_ev_new(OCA_EV_DM_EXISTS);
+                for (int i = 0; e && i < 8; i++) e->channel_id = e->channel_id << 8 | err.context.ptr[i];
+                if (e) oca_queue_push(to_ui, e);
             } else if (err.code == OCW_ERR_RELEASE_NOTES_UNAVAILABLE) {
                 /* The daemon could not get them: the card offers the page. */
                 oca_ev *e = oca_ev_new(OCA_EV_RELEASE_NOTES);
@@ -5593,6 +5599,16 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             gd.count = (uint16_t)(c->n_gids > (int)OCW_MAX_GROUP_DM ? (int)OCW_MAX_GROUP_DM : c->n_gids);
             for (uint16_t i = 0; i < gd.count; i++) gd.user_ids[i] = c->gids[i];
             if (ocw_encode_open_group_dm(&w, OCW_PROTOCOL_VERSION, &gd) == OCW_OK)
+                (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_ADD_TO_DM) {
+            uint8_t buf[112]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_add_to_dm ad; memset(&ad, 0, sizeof ad);
+            ad.channel_id = c->channel_id;
+            ad.history = c->op;
+            ad.count = (uint16_t)c->n_gids;
+            for (uint16_t i = 0; i < ad.count; i++) ad.user_ids[i] = c->gids[i];
+            if (ocw_encode_add_to_dm(&w, OCW_PROTOCOL_VERSION, &ad) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SET_AVATAR) {

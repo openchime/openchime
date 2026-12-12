@@ -568,6 +568,7 @@ enum {
     OCA_EV_DMCONV,          /* DM_CONVERSION: channel_id, user_id the proposer (0 none), body the name, ids/n_ids who agreed */
     OCA_EV_RECAP,           /* RECAP (REQ-310): ids/n_ids the channels, recap_time, recap_days, tz_offset_min */
     OCA_EV_WELCOMED,        /* the workspace answered the HELLO: signing in now */
+    OCA_EV_DM_EXISTS,       /* ADD_TO_DM refused: those people have channel_id already */
     OCA_EV_SEND_REFUSED     /* a send the workspace's content check refused (DLP.md): channel_id, body the
                              * text as written (heap, to put back in the composer; NULL when unknown),
                              * preview the sentence to show (heap), err_code DLP_BLOCKED or DLP_UNAVAILABLE */
@@ -917,6 +918,7 @@ enum {
     OCA_CMD_FILE_FOLDER_ITEM,     /* REQ-143: folder_op, folder_id, the file in message_id */
     OCA_CMD_FILE_ACCESS,          /* REQ-143: who can see the file in message_id */
     OCA_CMD_OPEN_GROUP_DM,        /* REQ-056: gids[0..n_gids) */
+    OCA_CMD_ADD_TO_DM,            /* REQ-056: gids[0..n_gids) into channel_id, op the history they see */
     OCA_CMD_ADD_EMOJI,            /* REQ-072: body = name, message_id = attachment */
     OCA_CMD_DELETE_EMOJI,         /* REQ-072: body = name */
     OCA_CMD_RENAME_EMOJI,         /* REQ-072: body = name, body2 = the new name */

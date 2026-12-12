@@ -338,6 +338,18 @@ int ocg_members_add_skips(void) {
 int  ocg_members_await_batch(void) { return g_await_batch; }
 void ocg_members_await_batch_set(int on) { g_await_batch = on; }
 
+void ocg_members_dm_exists_tick(const oca_model *m) {
+    static uint32_t seen;
+    static const oca_model *of;
+    if (of != m) { of = m; seen = m ? m->dm_exists_seq : 0; return; }
+    if (!m || m->dm_exists_seq == seen) return;
+    seen = m->dm_exists_seq;
+    ocg_feedback_confirm("You already have a conversation with these people.");
+    ocg_ui_view_set(OCG_VIEW_HOME);
+    ocg_ui_select_channel(m->dm_exists);
+    ocg_ui_invalidate();
+}
+
 void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding) {
     ocg_composer_tgt_quiet_set(0);
     if (cid != ocg_ui_sel()) ocg_ui_select_channel(cid);
@@ -732,7 +744,8 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
     int named = mch && mch->kind != OCW_CHANNEL_KIND_DM;
     /* Members mode in a channel that takes people: Add person and Add group sit
      * in this row, left of the close, so what changes the list is beside its
-     * title. A DM takes no one, and the other modes are about something else. */
+     * title. A DM's are added from its header and menu, and the other modes are
+     * about something else. */
     int head_btns = ocg_ui_rp_mode() == OCG_RP_MEMBERS && named;
     g_rp_close = ocg_draw_rf(W - 30, 8, W - 8, 30);
     float hb = OCG_UIS(22), hcy = (g_rp_close.top + g_rp_close.bottom) / 2;
@@ -792,14 +805,15 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
     uint16_t n_cg = mch ? mch->n_groups : 0;
     /* A mode is the channel's it was started for, and adding is the picker's
      * while the picker is the channel's: New message taking it back ends it. */
-    if (ocg_composer_mem_mode() && (ocg_composer_mem_mode_cid() != ocg_ui_sel() || !named ||
+    int takes = named || oca_model_dm_room(m, mch) > 0;
+    if (ocg_composer_mem_mode() && (ocg_composer_mem_mode_cid() != ocg_ui_sel() || !takes ||
                        (ocg_composer_mem_mode() == OCG_MEM_ADDING && ocg_composer_tgt_host() != OCG_TGT_HOST_CHANNEL)))
         ocg_composer_mem_mode_set(OCG_MEM_NORMAL, 0);
     float top = 40, pick_bottom = 0;
     /* Adding: the people picker (REQ-229), the full width of the pane, with Add
      * (dimmed until someone is chosen) and Cancel under it. Its list floats over
      * the roster, so it is drawn after it. */
-    if (named && ocg_composer_mem_mode() == OCG_MEM_ADDING) {
+    if (takes && ocg_composer_mem_mode() == OCG_MEM_ADDING) {
         float bw = (W - x0 - 40) / 2;
         float ph = ocg_composer_tgt_draw(rt, ocg_draw_rf(x0 + 16, top + 4, W - 16, top + 4 + OCG_UIS(38)), ocg_composer_chan_pick_focus());
         pick_bottom = top + 4 + ph;

@@ -1080,6 +1080,10 @@ typedef struct {
     /* The last send the workspace's content check refused (DLP.md): its channel,
      * the text as written (heap; NULL unknown), and a counter that moves each
      * time, so a frontend puts the text back in that channel's composer once. */
+    /* Adding people to a DM refused, since they have a conversation already:
+     * which, and how many times, for the frontend to open it. */
+    uint64_t dm_exists;
+    uint32_t dm_exists_seq;
     uint64_t refused_channel;
     char    *refused_text;
     uint32_t refused_seq;
@@ -1892,6 +1896,10 @@ const oca_msg *oca_model_last_reactable(const oca_channel *c);
 /* The latest notice for transfer `tag`, or NULL once it has aged out of the
  * table (the oldest go first, finished ones before any still running). */
 const oca_xfer_state *oca_model_xfer(const oca_model *m, uint64_t tag);
+
+/* How many more people DM `c` takes (REQ-056): 0 for one that is full,
+ * encrypted, one's own notes or the workspace's, and for a channel. */
+int oca_model_dm_room(const oca_model *m, const oca_channel *c);
 
 /* Calls (REQ-301-305, CALLS.md §1). A running call this user is invited to,
  * by its id, or NULL; and the one started from conversation `channel_id`, or

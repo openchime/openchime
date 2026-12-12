@@ -7852,6 +7852,51 @@ static void test_invitee_joined_model(void) {
     sc_stop(s);
 }
 
+/* People added to a DM: the frame asked for, the conversation grown in place by
+ * the CHANNEL_INFO that answers it, and the refusal that those people have one
+ * already, which names it and changes nothing. */
+static void test_add_to_dm(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    ocw_rbuf p; ocw_add_to_dm ad;
+    ocw_channel_info ci; memset(&ci, 0, sizeof ci);
+    ci.channel_id = 70; ci.kind = OCW_CHANNEL_KIND_DM; ci.joined = 1; ci.peer_id = 2; ci.name = ocw_slice_str("");
+    FEED_STEP(s, ocw_encode_channel_info, &ci);
+    const oca_channel *c = oca_model_channel((oca_model *)m, 70);
+    CHECK(c && c->peer_id == 2 && !c->n_peers);
+    uint64_t who[2] = { 3, 4 };
+    oca_client_add_to_dm(s->cl, 70, OCW_DM_HISTORY_FROM_NOW, who, 2);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_ADD_TO_DM, &p) && ocw_decode_add_to_dm(&p, &ad) == OCW_OK);
+    CHECK(ad.channel_id == 70 && ad.history == OCW_DM_HISTORY_FROM_NOW && ad.count == 2 && ad.user_ids[0] == 3 && ad.user_ids[1] == 4);
+    ci.peer_id = 0; ci.n_peers = 4;
+    for (int i = 0; i < 4; i++) ci.peers[i] = (uint64_t)i + 1;
+    FEED_STEP(s, ocw_encode_channel_info, &ci);
+    c = oca_model_channel((oca_model *)m, 70);
+    CHECK(c && c->n_peers == 4 && !c->peer_id && m->dm_exists_seq == 0);
+    /* Refused: the other conversation, each time it happens; this one as it was. */
+    uint8_t id[8] = { 0, 0, 0, 0, 0, 0, 1, 44 };
+    ocw_error er = { OCW_ERR_DM_EXISTS, 0, { id, sizeof id }, ocw_slice_str("exists") };
+    uint32_t errs = m->error_seq;
+    for (uint32_t k = 1; k <= 2; k++) {
+        oca_client_add_to_dm(s->cl, 70, OCW_DM_HISTORY_FULL, who, 1);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_ADD_TO_DM, &p) && ocw_decode_add_to_dm(&p, &ad) == OCW_OK && ad.history == OCW_DM_HISTORY_FULL && ad.count == 1);
+        FEED_STEP(s, ocw_encode_error, &er);
+        CHECK(m->dm_exists == 300 && m->dm_exists_seq == k && m->error_seq == errs);
+    }
+    c = oca_model_channel((oca_model *)m, 70);
+    CHECK(c && c->n_peers == 4);
+    /* Nobody, or nowhere: nothing asked. */
+    oca_client_add_to_dm(s->cl, 70, OCW_DM_HISTORY_FULL, who, 0);
+    oca_client_add_to_dm(s->cl, 0, OCW_DM_HISTORY_FULL, who, 1);
+    sc_step(s);
+    CHECK(!sc_read(s, OCW_MSG_ADD_TO_DM, &p));
+    sc_stop(s);
+}
+
 /* A send the workspace's content check refused (DLP.md): it leaves the
  * outbox, never to be resent; its text and channel are kept for the composer,
  * and the reason said. Unavailable says to try again. */
@@ -10215,6 +10260,7 @@ int run_client_core_tests(void) {
     test_bookmarks_model();
     test_invitee_joined_model();
     test_send_refused_model();
+    test_add_to_dm();
     test_directory_filters();
     test_file_access_model();
     test_channel_feeds_model();

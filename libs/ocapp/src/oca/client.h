@@ -607,6 +607,12 @@ void oca_client_upload_avatar(oca_client *c, uint64_t channel_id, const char *pa
  * set returns the same conversation. n must be >= 2 — two participants in total is a
  * 1:1 DM and belongs to oca_client_open_dm. */
 void oca_client_open_group_dm(oca_client *c, const uint64_t *user_ids, int n);
+/* People into a DM or group message, in place: it keeps its id and what was
+ * said, which they see when `history` is OCW_DM_HISTORY_FULL; with _FROM_NOW,
+ * only what comes after. Its CHANNEL_INFO follows; or, when those people have a
+ * conversation already, nothing changes and the model's dm_exists names that
+ * one, dm_exists_seq moving on. */
+void oca_client_add_to_dm(oca_client *c, uint64_t channel_id, uint8_t history, const uint64_t *user_ids, int n);
 
 /* Custom emoji (REQ-072). `add` claims an image the caller already uploaded, as an
  * avatar does; the daemon answers with the whole catalogue and fans it to everyone,

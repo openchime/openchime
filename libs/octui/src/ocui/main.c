@@ -1546,7 +1546,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_FOLLOW_THREADS,
        /* global action launcher (Ctrl-K) — replaces the remaining slash commands */
        ACT_NEWCHAN, ACT_NEWDM, ACT_SEARCH, ACT_NICK, ACT_AWAY, ACT_ONLINE, ACT_DND, ACT_PASSWD, ACT_RECEIPTS,
-       ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_CLOSE_CONV, ACT_DMCONV_PROPOSE, ACT_DMCONV_AGREE, ACT_DMCONV_DECLINE,
+       ACT_PREFS, ACT_WEBHOOKS, ACT_LEAVE, ACT_DM_ADD, ACT_DM_ADD_MORE, ACT_DM_ADD_FULL, ACT_DM_ADD_NOW, ACT_CLOSE_CONV, ACT_DMCONV_PROPOSE, ACT_DMCONV_AGREE, ACT_DMCONV_DECLINE,
        ACT_DMCONV_WITHDRAW, ACT_INVITE, ACT_PROFILE, ACT_UPLOAD,
        ACT_STORAGE, ACT_AUDIT, ACT_ALERTS, ACT_WORKSPACES, ACT_HELP, ACT_LOGOUT, ACT_SECURITY,
        /* summaries (REQ-310): ask, pick the span, or go back to the open one */
@@ -1972,6 +1972,7 @@ static int g_menu_is_dm;   /* the conversation the actions are for is a DM: it c
  * private channel, to answer or withdraw, or to make. */
 static const oca_channel *g_menu_dm;
 static uint64_t g_menu_me;
+static int      g_menu_room;   /* how many more people that DM takes */
 static char g_dmc_label[3][OCW_MAX_CHANNEL_NAME + 48];
 static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state, int follow_threads,
                                int in_thread) {
@@ -2012,6 +2013,7 @@ static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state
             }
         }
     }
+    if (g_menu_is_dm && g_menu_room) g_menu[g_nmenu++] = (menuitem){ "Add people", ACT_DM_ADD };
     if (g_menu_is_dm && !e2e) g_menu[g_nmenu++] = (menuitem){ "Close conversation", ACT_CLOSE_CONV };   /* until a message comes */
     else if (joined) g_menu[g_nmenu++] = (menuitem){ "Leave",  ACT_LEAVE };
 }
@@ -2410,6 +2412,54 @@ static void dmp_open(tk_palette *p, const oca_model *m) {
     dmp_title();
     p->title = g_dmp_title;
     tk_palette_set(p, g_dmp_items, n);
+}
+
+/* "Add people" to a DM: the same list, less those in it and those chosen, one
+ * at a time; then whether they see what was said before. */
+static uint64_t g_dma_cid, g_dma_uid[OCW_MAX_GROUP_DM];
+static int      g_dma_n;
+static char     g_dma_title[80];
+static int dma_in(const oca_channel *c, uint64_t uid) {
+    if (uid == c->peer_id) return 1;
+    for (int i = 0; i < c->n_peers; i++) if (c->peers[i] == uid) return 1;
+    for (int i = 0; i < g_dma_n; i++) if (g_dma_uid[i] == uid) return 1;
+    return 0;
+}
+static int dma_open(tk_palette *p, const oca_model *m, uint64_t cid) {
+    const oca_channel *c = oca_model_channel((oca_model *)m, cid);
+    if (!c || oca_model_dm_room(m, c) <= g_dma_n) return 0;
+    int n = 0;
+    for (size_t i = 0; i < m->n_users && n < DMP_MAX; i++) {
+        const oca_member *u = &m->users[i];
+        if (u->user_id == m->user_id || u->disabled || !u->name[0] || dma_in(c, u->user_id)) continue;
+        snprintf(g_dmp_name[n], sizeof g_dmp_name[n], "%s", u->name);
+        g_dmp_uid[n] = u->user_id;
+        g_dmp_items[n] = (tk_pal_item){ "People", g_dmp_name[n], NULL, NULL, n };
+        n++;
+    }
+    g_dma_cid = cid;
+    snprintf(g_dma_title, sizeof g_dma_title, "Add people to the conversation (%d chosen)", g_dma_n);
+    p->title = g_dma_title;
+    tk_palette_set(p, g_dmp_items, n);
+    return 1;
+}
+static void menu_build_dma(const oca_model *m) {
+    const oca_channel *c = oca_model_channel((oca_model *)m, g_dma_cid);
+    g_nmenu = 0;
+    g_menu[g_nmenu++] = (menuitem){ "Add: they see earlier messages", ACT_DM_ADD_FULL };
+    g_menu[g_nmenu++] = (menuitem){ "Add: they see only from now",    ACT_DM_ADD_NOW };
+    if (c && oca_model_dm_room(m, c) > g_dma_n) g_menu[g_nmenu++] = (menuitem){ "Choose someone else too", ACT_DM_ADD_MORE };
+    snprintf(g_dma_title, sizeof g_dma_title, "Add %d %s to the conversation", g_dma_n, g_dma_n == 1 ? "person" : "people");
+}
+/* Those people have a conversation already: it is opened, and said. */
+static void dm_exists_tick(const oca_model *m) {
+    static const oca_model *of;
+    static uint32_t seen;
+    if (of != m) { of = m; seen = m->dm_exists_seq; return; }
+    if (m->dm_exists_seq == seen) return;
+    seen = m->dm_exists_seq;
+    g_select_cid = m->dm_exists;
+    snprintf(g_closed_note, sizeof g_closed_note, "You already have a conversation with these people.");
 }
 
 /* "Bookmarks": the channel's, title and address, in order. An http or https
@@ -4554,6 +4604,7 @@ int main(int argc, char **argv) {
         }
         cl = g_ws[g_active].cl;
         listen_tick(cl, focus);
+        dm_exists_tick(oca_client_model(cl));
 
         const oca_model *m = oca_client_model(cl);
         /* Fold the active workspace's synced sidebar prefs in once they land, so
@@ -5280,6 +5331,22 @@ int main(int argc, char **argv) {
             }
             continue;
         }
+        if (dmpick_open == 2) {                /* people for a DM, one at a time */
+            tk_result ar = tk_palette_handle(&dmpick, &ev);
+            if (ar == TK_CANCEL) dmpick_open = 0;
+            else if (ar == TK_SELECT) {
+                int k = tk_palette_selected_id(&dmpick);
+                dmpick_open = 0;
+                if (k >= 0 && k < DMP_MAX && g_dma_n < (int)OCW_MAX_GROUP_DM) {
+                    g_dma_uid[g_dma_n++] = g_dmp_uid[k];
+                    menu_build_dma(oca_client_model(cl));
+                    act_title = g_dma_title;
+                    action_menu.sel = action_menu.top = 0;
+                    action_open = 1; tk_list_reset_filter(&action_menu);
+                }
+            }
+            continue;
+        }
         if (dmpick_open) {                     /* new DM: pick a person, Space for encrypted */
             if (ev.key == TK_KEY_SPACE || (ev.type == TK_EVENT_KEY && !ev.key && ev.ch == ' ')) {
                 g_dmp_e2e = !g_dmp_e2e;
@@ -5684,6 +5751,14 @@ int main(int argc, char **argv) {
                     else if (id == ACT_RECEIPTS) oca_client_set_read_receipts(cl, !oca_client_model(cl)->share_receipts);
                     else if (id == ACT_PREFS)   { oca_client_toggle_prefs(cl, 1); }
                     else if (id == ACT_LEAVE)   { if (act_cid) oca_client_leave_channel(cl, act_cid); }
+                    else if (id == ACT_DM_ADD) {
+                        g_dma_n = 0;
+                        if (dma_open(&dmpick, oca_client_model(cl), act_cid)) dmpick_open = 2;
+                    }
+                    else if (id == ACT_DM_ADD_MORE) { if (dma_open(&dmpick, oca_client_model(cl), g_dma_cid)) dmpick_open = 2; }
+                    else if (id == ACT_DM_ADD_FULL || id == ACT_DM_ADD_NOW)
+                        oca_client_add_to_dm(cl, g_dma_cid, id == ACT_DM_ADD_NOW ? OCW_DM_HISTORY_FROM_NOW : OCW_DM_HISTORY_FULL,
+                                             g_dma_uid, g_dma_n);
                     else if (id == ACT_CLOSE_CONV) { if (act_cid) oca_client_set_closed(cl, act_cid, 1); }
                     else if (id == ACT_DMCONV_PROPOSE) {
                         prompt_kind = PROMPT_DMCONV; prompt_title = "The channel's name (everyone here is asked to agree)";
@@ -5862,6 +5937,7 @@ int main(int argc, char **argv) {
                         g_menu_is_dm = mc->kind == OCW_CHANNEL_KIND_DM;
                         g_menu_dm = mc->kind == OCW_CHANNEL_KIND_DM ? mc : NULL;
                         g_menu_me = mm->user_id;
+                        g_menu_room = oca_model_dm_room(mm, mc);
                         menu_build_channel(mc->joined, oca_model_summarize_available(mm), mc->e2e, e2e_state(mm, mc),
                                            mc->follow_threads,
                                            mm->thread_open && mm->thread_channel == mc->channel_id);

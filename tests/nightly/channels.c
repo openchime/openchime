@@ -1299,7 +1299,7 @@ static void test_about_actions(void) {
 /* conversation_header:
  * - The title shows the channel, a lock for encrypted DMs, and "· archived". (Desktop)
  * - The second line shows the topic, or a DM partner's out-of-office message. (Desktop)
- * - The member-count chip lights when the members pane is open; Add people is shown except in DMs. (Desktop)
+ * - The member-count chip lights when the members pane is open; Add people is shown where people can be added. (Desktop)
  * - Labels: "# name", a lock for private, "@ person", names with a group mark. (Desktop)
  * - The title always keeps room beside the controls. (Desktop)
  */
@@ -1324,7 +1324,7 @@ static void test_conversation_header(void) {
         CHECK(open_conv(c, priv.channel_id) == 0);
         CHECK(ui_check(c, "channels", "header_private", &UI_DEFAULT) == 0);           /* the lock: its pixels */
         CHECK(open_conv(c, dm) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "bob") && !ui_tree_has(c, "header.addpeople", NULL, 0));
+        CHECK_SCREEN(c, ui_shows(c, "bob") && ui_tree_has(c, "header.addpeople", NULL, 0));
         CHECK(ui_check(c, "channels", "header_dm", &UI_DEFAULT) == 0);
         CHECK(ch_update(&r.carol, pub.channel_id, OCW_CHUP_ARCHIVE, NULL, NULL) == 0);
         CHECK(open_conv(c, pub.channel_id) == 0);

@@ -2060,6 +2060,7 @@ static int on_tick(ocg_window *hwnd) {
             }
             ocg_composer_ftray_tick(hwnd);        /* uploads in the composer's tray */
             ocg_members_created_tick(hwnd);       /* a channel just made: opened, adding people */
+            ocg_members_dm_exists_tick(ocg_ui_model());
             ocg_admin_members_tick();             /* a bulk change's next member */
             ocg_toasts_nt_tick();               /* the notification window expires on this tick too */
             ocg_calls_call_tick(hwnd);         /* a start waiting on a member list */

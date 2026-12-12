@@ -942,6 +942,13 @@ int oca_model_is_workspace_sender(const oca_model *m, uint64_t user_id) {
     return m && user_id && user_id == m->ws_sender;
 }
 
+int oca_model_dm_room(const oca_model *m, const oca_channel *c) {
+    if (!m || !c || c->kind != OCW_CHANNEL_KIND_DM || c->e2e || (!c->n_peers && (!c->peer_id || c->peer_id == m->user_id))) return 0;
+    if (!c->n_peers && oca_model_is_workspace_sender(m, c->peer_id)) return 0;
+    int in = c->n_peers ? c->n_peers : 2;
+    return in <= (int)OCW_MAX_GROUP_DM ? (int)OCW_MAX_GROUP_DM + 1 - in : 0;
+}
+
 int oca_model_activity_from(const oca_model *m, const oca_activity_view *a, int from) {
     if (!a) return 0;
     if (from == OCA_ACT_FROM_ANYONE) return 1;
@@ -2900,6 +2907,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
                 } else if (c->joined) c->forgotten = 0;
             }
             if (e->user_id) c->peer_id = e->user_id;   /* DM peer (CHANNEL_INFO only) */
+            else if (e->n_peers) c->peer_id = 0;       /* grown past two: a group has no one peer */
             /* A group DM's participants (REQ-056). Assigned, not merged: the server's
              * set is the truth, and a group can lose a member. */
             c->n_peers = e->n_peers > 9 ? 9 : e->n_peers;
@@ -4641,6 +4649,10 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->last_error_code = e->err_code;
             m->error_seq++;
         }
+        break;
+    case OCA_EV_DM_EXISTS:
+        m->dm_exists = e->channel_id;
+        m->dm_exists_seq++;
         break;
     case OCA_EV_ERROR:
         /* ...or a refusal: that one was not changed, and the first reason kept. */

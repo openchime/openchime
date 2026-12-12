@@ -954,6 +954,77 @@ static void test_dm_to_channel_app(void) {
     room_close(&r);
 }
 
+/* add_people_app:
+ * - "Add people…" in a DM's or group DM's menu and header opens the people picker, then asks "Let them see earlier messages?": Yes, or Only from now. (Desktop)
+ * - People added to a DM join it in place: its title, its people and what was said stay together, with a notice of who was added. (Desktop)
+ * - Adding people who already have a conversation together says "You already have a conversation with these people." and opens it. (Desktop)
+ * - "Add people…" is not offered in your own notes. (Desktop)
+ */
+static int add_to_dm(ui_client *c, const char *who, const char *choice) {
+    return ui_tree_has(c, "members.add.people", NULL, 0) && ui_click_id(c, "members.add.people") == 0 && ui_text(c, who) == 0 &&
+           ui_sync(c) == 0 && ui_click_id(c, "members.add.match.0") == 0 && ui_click_id(c, "members.add.commit") == 0 && ui_sync(c) == 0 &&
+           ui_shows(c, "Let them see earlier messages?") && ui_click_id(c, choice) == 0 &&
+           ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0 ? 0 : -1;
+}
+static void test_add_people_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info dm, with_dave, notes;
+    CHECK(dm_with(&r.bob, r.carol.id, &dm) == 0 && chan_post(&r.bob, dm.channel_id, "the plan so far") == 0);
+    CHECK(dm_with(&r.dave, r.carol.id, &with_dave) == 0 && chan_post(&r.dave, with_dave.channel_id, "before bob came") == 0);
+    CHECK(dm_with(&r.carol, r.carol.id, &notes) == 0);
+    ui_client *c = app_as(&r, "carol");
+    ui_client *d = app_as(&r, "dave");
+    CHECK(c && d);
+    if (c && d) {
+        char nm[200], q[300], id[48];
+        long long v = 0;
+        /* Not her own notes: neither the menu nor the header. */
+        CHECK(open_conv(c, notes.channel_id) == 0 && conv_menu(c, notes.channel_id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "menu.6", NULL, 0) && !ui_tree_has(c, "header.addpeople", NULL, 0));
+        ui_key(c, "Escape", 0, 0);
+        /* From the menu: the picker, offering neither of the two in it; dave chosen, to see only what comes. */
+        CHECK(open_conv(c, dm.channel_id) == 0 && conv_menu(c, dm.channel_id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "menu.6", nm, sizeof nm) && strstr(nm, "Add people"));
+        CHECK(ui_click_id(c, "menu.6") == 0 && ui_sync(c) == 0);
+        CHECK(ui_check(c, "direct", "add_people_picker", &UI_DEFAULT) == 0);
+        CHECK_SCREEN(c, add_to_dm(c, "dave", "form.0.1") == 0);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND (user_id<>%llu OR history_from_id>0)",
+                 (unsigned long long)dm.channel_id, (unsigned long long)r.dave.id);
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 3; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(v == 3);
+        /* The same conversation, grown: what was said, and the notice. */
+        for (int k = 0; k < 40 && !ui_shows(c, "@carol added @dave, from now on."); k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK_SCREEN(c, ui_shows(c, "@carol added @dave, from now on.") && ui_shows(c, "the plan so far"));
+        snprintf(id, sizeof id, "conv.%llu", (unsigned long long)dm.channel_id);
+        CHECK_SCREEN(c, ui_tree_has(c, id, nm, sizeof nm) && strstr(nm, "bob") && strstr(nm, "dave"));
+        CHECK(ui_check(c, "direct", "add_people_added", &UI_DEFAULT) == 0);
+        /* Dave has it, from now on. */
+        for (int k = 0; k < 40 && !ui_tree_has(d, id, NULL, 0); k++) { ui_clock_advance(d, 100); ui_sync(d); }
+        CHECK(open_conv(d, dm.channel_id) == 0);
+        CHECK_SCREEN(d, shows_soon(d, "@carol added @dave, from now on.", 20) && !ui_shows(d, "the plan so far"));
+        /* Her DM with dave, and bob from its header: the three have one already. It opens. */
+        CHECK(open_conv(c, with_dave.channel_id) == 0 && ui_click_id(c, "header.addpeople") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "before bob came") && add_to_dm(c, "bob", "form.0.0") == 0);
+        CHECK_SCREEN(c, shows_soon(c, "You already have a conversation with these people.", 40));
+        CHECK_SCREEN(c, ui_shows(c, "the plan so far") && !ui_shows(c, "before bob came"));
+        CHECK(ui_check(c, "direct", "add_people_exists", &UI_DEFAULT) == 0);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu", (unsigned long long)with_dave.channel_id);
+        CHECK(ui_db_int(r.f.d, q) == 2);
+        /* Alice into the three, who sees everything. */
+        CHECK(ui_click_id(c, "header.addpeople") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, add_to_dm(c, "alice", "form.0.0") == 0);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu AND COALESCE(history_from_id,0)=0",
+                 (unsigned long long)dm.channel_id, (unsigned long long)r.alice.id);
+        for (int k = 0; k < 40 && (v = ui_db_int(r.f.d, q)) != 1; k++) { ui_clock_advance(c, 100); ui_sync(c); }
+        CHECK(v == 1);
+        CHECK_SCREEN(c, shows_soon(c, "@carol added @alice.", 40));
+    }
+    if (c) CHECK(ui_check(c, "direct", "add_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* close_conversation_app:
  * - A DM or group DM can be closed from its menu: it leaves your sidebar, on every device, and nobody else's. (Desktop)
  * - A new message in it, or opening it from the DMs view, brings it back. (Desktop)
@@ -1636,6 +1707,7 @@ int run_direct_tests(void) {
     FLOW(encrypted_rules);
     FLOW(dms_view);
     FLOW(dm_to_channel_app);
+    FLOW(add_people_app);
     FLOW(close_conversation_app);
     FLOW(group_titles);
     FLOW(new_direct_message);

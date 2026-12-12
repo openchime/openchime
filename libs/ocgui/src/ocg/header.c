@@ -404,8 +404,9 @@ void ocg_header_draw_header(ocg_gfx *rt, const oca_model *m, float x0, float w) 
 
     float statr = g_memchip.left - 12;
     /* Add people, beside the count it changes: the members pane opens with the
-     * people picker. A DM takes no one. */
-    if (c && c->kind != OCW_CHANNEL_KIND_DM) {
+     * people picker. A DM takes them until it is full; one's own notes and an
+     * encrypted one take no one. */
+    if (c && (c->kind != OCW_CHANNEL_KIND_DM || oca_model_dm_room(m, c))) {
         g_addppl_btn = ocg_draw_rf(statr - OCG_UIS(30), 13, statr, OCG_EMOJI_HEADER_H - 13);
         int hot = ocg_draw_in_rect(g_addppl_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y());
         if (hot) ocg_draw_fill_round(rt, g_addppl_btn, OCG_R_CONTROL, OCG_COL_HOVER);

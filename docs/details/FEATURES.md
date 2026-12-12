@@ -1007,7 +1007,7 @@ Each behaviour is marked with where it applies:
 - The title shows the channel, a lock for encrypted DMs, and "· archived". *(Desktop)* — `channels/conversation_header`
 - The second line shows the topic, or a DM partner's out-of-office message. *(Desktop)* — `channels/conversation_header`
 - The title always keeps room beside the controls. *(Desktop)* — `channels/conversation_header`
-- The member-count chip lights when the members pane is open; Add people is shown except in DMs. *(Desktop)* — `channels/conversation_header`
+- The member-count chip lights when the members pane is open; Add people is shown where people can be added. *(Desktop)* — `channels/conversation_header`
 - Labels: "# name", a lock for private, "@ person", names with a group mark. *(Desktop)* — `channels/conversation_header`
 
 ## Direct and group messages, encrypted DMs
@@ -1180,6 +1180,11 @@ Each behaviour is marked with where it applies:
 - A new message in it, or opening it from the DMs view, brings it back. *(Desktop)* — `direct/close_conversation_app`
 - A DM or group DM can be turned into a private channel from its menu, by a name, once everyone in it agrees; one decline ends the proposal. *(Desktop)* — `direct/dm_to_channel_app`
 - A waiting proposal shows above the composer, with Agree and Decline, or Withdraw for whoever proposed it. *(Desktop)* — `direct/dm_to_channel_app`
+- "Add people…" in a DM's or group DM's menu and header opens the people picker, then asks "Let them see earlier messages?": Yes, or Only from now. *(Desktop)* — `direct/add_people_app`
+- People added to a DM join it in place: its title, its people and what was said stay together, with a notice of who was added. *(Desktop)* — `direct/add_people_app`
+- Adding people who already have a conversation together says "You already have a conversation with these people." and opens it. *(Desktop)* — `direct/add_people_app`
+- "Add people…" is not offered in your own notes. *(Desktop)* — `direct/add_people_app`
+- "Add people" in a DM's actions picks them one at a time, then asks whether they see earlier messages; people who already have a conversation together are taken to it. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Starting a DM
 

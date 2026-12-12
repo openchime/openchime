@@ -217,6 +217,14 @@ void ocg_composer_tgt_rebuild(void) {
 void ocg_composer_tgt_accept(int i) {
     if (i < 0 || i >= g_n_tgt) return;
     int group = (g_tgt_host != OCG_TGT_HOST_NEWMSG);   /* a group's or a channel's: people, added */
+    if (g_tgt_host == OCG_TGT_HOST_CHANNEL) {
+        const oca_model *dm = ocg_ui_model();
+        const oca_channel *dc = dm ? oca_model_channel((oca_model *)dm, g_mem_mode_cid) : NULL;
+        if (dc && dc->kind == OCW_CHANNEL_KIND_DM && g_n_tgt_chip >= oca_model_dm_room(dm, dc)) {
+            ocg_feedback_failed("A conversation has at most 9 people.");
+            return;
+        }
+    }
     if (g_n_tgt_chip >= (group ? OCG_TGT_GROUP_CHIPS : OCG_TGT_MSG_CHIPS)) {
         /* A control that refuses in silence reads as a broken one: the ninth
          * Enter did nothing and said nothing about why. */
@@ -495,8 +503,26 @@ int ocg_composer_chan_pick_live(void) {
            g_mem_mode_cid && g_mem_mode_cid == ocg_ui_sel() && ocg_ui_show_members() && ocg_ui_rp_mode() == OCG_RP_MEMBERS;
 }
 
+/* People chosen for DM `cid`: what they may see of it is asked, then they are
+ * added. */
+static void dm_add(ocg_window *hwnd, uint64_t cid, const uint64_t *uids, int n) {
+    ocg_text_field f[1] = { { .kind = OCG_FF_CHOICE, .label = "Let them see earlier messages?", .hint = "Yes|Only from now", .value = "0" } };
+    if (!ocg_modal_form_dialog(hwnd, "Add people", f, 1)) return;
+    oca_client_add_to_dm(ocg_ui_client(), cid, atoi(f[0].value) ? OCW_DM_HISTORY_FROM_NOW : OCW_DM_HISTORY_FULL, uids, n);
+}
+
 int ocg_composer_chan_pick_commit(void) {
     if (!ocg_composer_chan_pick_live() || !g_n_tgt_chip) return 0;
+    const oca_model *m = ocg_ui_model();
+    const oca_channel *c = m ? oca_model_channel((oca_model *)m, g_mem_mode_cid) : NULL;
+    if (c && c->kind == OCW_CHANNEL_KIND_DM) {            /* all at once, and one more question */
+        uint64_t ids[OCG_TGT_CHIPS_MAX], cid = g_mem_mode_cid;
+        int n = 0;
+        for (int i = 0; i < g_n_tgt_chip; i++) if (!g_tgt_chip[i].is_channel) ids[n++] = g_tgt_chip[i].id;
+        ocg_composer_mem_mode_set(OCG_MEM_NORMAL, 0);
+        if (n) dm_add(ocg_bars_main(), cid, ids, n);
+        return 1;
+    }
     for (int i = 0; i < g_n_tgt_chip; i++)
         if (!g_tgt_chip[i].is_channel) oca_client_channel_invite(ocg_ui_client(), g_mem_mode_cid, g_tgt_chip[i].id);
     ocg_composer_mem_mode_set(OCG_MEM_NORMAL, 0);
