@@ -2014,8 +2014,10 @@ static void menu_build_channel(int joined, int summarize, int e2e, uint8_t state
         }
     }
     if (g_menu_is_dm && g_menu_room) g_menu[g_nmenu++] = (menuitem){ "Add people", ACT_DM_ADD };
-    if (g_menu_is_dm && !e2e) g_menu[g_nmenu++] = (menuitem){ "Close conversation", ACT_CLOSE_CONV };   /* until a message comes */
-    else if (joined) g_menu[g_nmenu++] = (menuitem){ "Leave",  ACT_LEAVE };
+    if (g_menu_is_dm && !e2e) {
+        g_menu[g_nmenu++] = (menuitem){ "Close conversation", ACT_CLOSE_CONV };   /* until a message comes */
+        if (g_menu_dm && g_menu_dm->n_peers > 2) g_menu[g_nmenu++] = (menuitem){ "Leave conversation", ACT_LEAVE };
+    } else if (joined) g_menu[g_nmenu++] = (menuitem){ "Leave",  ACT_LEAVE };
 }
 /* The global action launcher (Ctrl-K / ':') — a tk_palette: incremental search,
  * sections, right-aligned key hints. Every action reachable without a command. */

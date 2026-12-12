@@ -718,6 +718,60 @@ ocd_dbres *ocd_dbw_process_dm_conversion(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* Out of a group message (REQ-056): three or more people, not encrypted. The
+ * people left are its people now, so its key is theirs; when they have another
+ * conversation already, that one keeps the key and this one is left without, so
+ * opening those people again opens the other, and this keeps what was said in
+ * it. A proposal to make it a channel waiting on everyone goes with them. */
+int ocd_dbw_leave_group_dm(sqlite3 *db, const ocd_job *j, ocd_dbres *r) {
+    uint64_t cid = j->channel_id, left[OCW_MAX_GROUP_DM + 1];
+    sqlite3_stmt *st = NULL;
+    int n = 0, me = 0;
+    if (sqlite3_prepare_v2(db, "SELECT m.user_id FROM channel_members m JOIN channels c ON c.id=m.channel_id "
+                               "WHERE m.channel_id=?1 AND c.kind='dm' AND c.e2e=0 ORDER BY m.user_id;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            uint64_t u = (uint64_t)sqlite3_column_int64(st, 0);
+            if (u == j->user_id) me = 1;
+            else if (n < (int)OCW_MAX_GROUP_DM + 1) left[n++] = u;
+        }
+    }
+    sqlite3_finalize(st);
+    if (!me || n < 2) return 0;                       /* two people's is closed, not left */
+    char key[24 * (OCW_MAX_GROUP_DM + 1)];
+    size_t at = 0;
+    for (int i = 0; i < n; i++)
+        at += (size_t)snprintf(key + at, sizeof key - at, "%s%llu", i ? "," : "", (unsigned long long)left[i]);
+    sqlite3_exec(db, "SAVEPOINT leave_dm;", NULL, NULL, NULL);
+    ocd_dbw_membership_sync(db, cid, j->user_id, 0);
+    int ok = sqlite3_prepare_v2(db, "UPDATE channels SET dm_key=CASE WHEN EXISTS(SELECT 1 FROM channels o WHERE o.kind='dm' "
+                                    "AND o.dm_key=?2 AND o.id<>?1) THEN NULL ELSE ?2 END WHERE id=?1;", -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        sqlite3_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    sqlite3_finalize(st);
+    ok = ok && !ocd_dbw_is_member(db, cid, j->user_id);
+    struct ocd_dmconv d;
+    int waiting = ok && dmc_load(db, cid, &d);
+    if (waiting) { free(d.name); dmc_clear(db, cid); }
+    sqlite3_exec(db, ok ? "RELEASE leave_dm;" : "ROLLBACK TO leave_dm; RELEASE leave_dm;", NULL, NULL, NULL);
+    if (!ok) { r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INTERNAL; r->channel_id = cid; return 1; }
+    dmc_say(db, cid, j->user_id, waiting ? "left, so the proposal to make this a channel is withdrawn." : "left.");
+    r->type = OCD_RES_CHANNEL_INFO;
+    r->channel_id = cid;
+    ocd_dbw_load_channel_info(db, cid, j->user_id, r);               /* ch_joined now 0 */
+    r->ch_fanout = 1;
+    ocd_dbw_load_members(db, cid, r);
+    if (waiting) {                                                   /* and that nothing is proposed now */
+        r->type = OCD_RES_DMCONV;
+        r->dmc.channel_id = cid;
+        r->dmc_converted = 1;
+    }
+    return 1;
+}
+
 void ocd_dbw_dmconv_pending(sqlite3 *db, uint64_t user_id, ocd_dbres *r) {
     sqlite3_stmt *st = NULL;
     size_t cap = 0;

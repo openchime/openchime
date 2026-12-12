@@ -180,12 +180,21 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         /* What the person did is theirs on every device: a channel created
          * or joined, a DM opened, one left. Their other devices are given it
          * too (an UPDATE's fan-out below already reaches them). */
-        if (!r->ch_fanout && !r->ch_reply_only)   /* a read is the asker's alone */
+        if ((!r->ch_fanout || !r->ch_joined) && !r->ch_reply_only)   /* a read is the asker's alone; one who left is not in the fan-out */
             ocd_nl_send_to_user(ep, conns, actor, c->conn_id, ocd_nl_enc, w.len);
     }
     /* An UPDATE_CHANNEL (ARCH-93) changes what EVERY member's sidebar should
      * say, so its CHANNEL_INFO fans out rather than only acking the actor. */
-    if (r->ch_fanout) {
+    if (r->ch_fanout && r->ch_kind == OCW_CHANNEL_KIND_DM && r->n_members == 2) {
+        /* A group message down to two people: each is titled by the other. */
+        for (int i = 0; i < 2; i++) {
+            ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+            ocw_channel_info ci; CHINFO(ci, r->members[1 - i], 1);
+            ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);
+            size_t len = w.len;
+            ocd_nl_send_to_user(ep, conns, r->members[i], 0, ocd_nl_enc, len);
+        }
+    } else if (r->ch_fanout) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_channel_info ci; CHINFO(ci, 0, 1);
         ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);

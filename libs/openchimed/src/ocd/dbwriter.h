@@ -2394,7 +2394,7 @@ typedef struct ocd_dbres {
     struct ocd_dmconv { uint64_t channel_id, proposer; char *name; uint16_t n; uint64_t agreed[9]; }
                             dmc, *dmc_pending;
     size_t                  n_dmc_pending;
-    uint8_t                 dmc_converted;
+    uint8_t                 dmc_converted;   /* the channel's state goes too: it was converted, or someone left it */
 
     /* OCD_RES_FILE_FOLDERS: the person's folders, in order; names heap.
      * fld_push: a change, for every connection of user_id's, not the asker's alone. */

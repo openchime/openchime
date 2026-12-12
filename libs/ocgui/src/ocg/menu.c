@@ -183,6 +183,7 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
                 OCG_MI_ITEM(79, "Turn into a channel\xE2\x80\xA6");
             if (oca_model_dm_room(m, c)) OCG_MI_ITEM(6, "Add people\xE2\x80\xA6");
             OCG_MI_ITEM(78, "Close conversation");
+            if (c->n_peers > 2) OCG_MI_ITEM_D(3, "Leave conversation");      /* a group message (REQ-056) */
         }
     }
     ocg_ui_menu_set(OCG_MENU_CHANNEL); g_headerblock = 0; g_hover = -1; g_w = 244;

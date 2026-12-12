@@ -528,8 +528,8 @@ where one exists.
   error ([PROTOCOL.md](./details/PROTOCOL.md) §5.12, ARCH-50).
 - **REQ-056.** A **group direct message** among three or more users has been
   supported as a first-class conversation distinct from a named channel — a
-  participant-defined, unnamed DM any participant could post to but not rename or
-  govern membership on. It has ridden the same message model as a 1:1 or self-DM
+  participant-defined, unnamed DM any participant could post to, add people to and
+  leave, but not rename or take anyone else out of. It has ridden the same message model as a 1:1 or self-DM
   (REQ-050/055), extended to N participants. The decision:
   **a group DM is a DM with more than two participants** — the same `channels.kind`,
   identified by the same `dm_key` (the sorted participant ids under a unique index)
@@ -537,8 +537,12 @@ where one exists.
   read access, and no way for the two to disagree about what a DM is. Reopening the
   same set — in any order, by any participant — returns the same conversation.
   Capped at 9 people: a group DM with fifty in it is a channel, and pretending
-  otherwise gives you a conversation nobody can name, govern or leave. The
-  participant list rides `CHANNEL_INFO` and `CHANNEL_LIST`, so a client titles it by
+  otherwise gives you a conversation nobody can name or govern. One of three or
+  more, not encrypted, has been left by any of them: they drop off its people
+  everywhere, it says so, and it is the remaining people's conversation from then
+  on -- unless they have one already, which stays the one their set opens, while
+  this one keeps what was said in it. A conversation of two has been closed
+  instead, not left. The participant list rides `CHANNEL_INFO` and `CHANNEL_LIST`, so a client titles it by
   its people on first paint rather than after a roster fetch per group.
 - **REQ-057.** A user has been able to **forward (share) a message** to another
   channel or DM they can post to, carrying a reference to the original — its

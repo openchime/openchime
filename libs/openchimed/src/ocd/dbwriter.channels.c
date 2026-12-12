@@ -890,6 +890,7 @@ ocd_dbres *ocd_dbw_process_leave_channel(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
 
+    if (ocd_dbw_leave_group_dm(db, j, r)) return r;         /* a group message (REQ-056) */
     /* A search channel is left as any channel is (SEARCH-CHANNELS.md). */
     if (!ocd_dbw_named_channel_exists(db, j->channel_id, NULL) &&
         !(ocd_dbw_search_channel(db, j->channel_id, NULL, 0, NULL, NULL) && ocd_dbw_is_member(db, j->channel_id, j->user_id))) {

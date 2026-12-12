@@ -879,6 +879,16 @@ static int bulk_run(ocg_window *hwnd, int cmd) {
     return 1;
 }
 
+/* Conversation `cid` is going from the sidebar: off the screen too, if it is on it. */
+static void off_screen(const oca_model *m, uint64_t cid) {
+    if (ocg_ui_sel() != cid) return;
+    for (size_t i = 0; i < m->n_channels; i++)
+        if (m->channels[i].kind == OCW_CHANNEL_KIND && m->channels[i].joined && !m->channels[i].archived && !m->channels[i].call_id) {
+            ocg_ui_select_channel(m->channels[i].channel_id);
+            return;
+        }
+}
+
 void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
     const oca_model *m = ocg_ui_model();
     if (bulk_run(hwnd, cmd)) return;       /* the selection's menu */
@@ -922,16 +932,15 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
         oca_client_set_search_exclude(ocg_ui_client(), cid, out);
         ocg_feedback_confirm(out ? "Left out of your search. Search with in: to look here." : "Back in your search.");
         break; }
-    case 3:  oca_client_leave_channel(ocg_ui_client(), cid); break;
+    case 3: {
+        const oca_channel *lc = oca_model_channel((oca_model *)m, cid);
+        int dm = lc && lc->kind == OCW_CHANNEL_KIND_DM;
+        oca_client_leave_channel(ocg_ui_client(), cid);
+        if (dm) { off_screen(m, cid); ocg_feedback_confirm("You left the conversation."); }
+        break; }
     case 78: {   /* close a DM: out of the sidebar, and off the screen if it was on it */
         oca_client_set_closed(ocg_ui_client(), cid, 1);
-        if (ocg_ui_sel() == cid) {
-            uint64_t to = 0;
-            for (size_t i = 0; i < m->n_channels && !to; i++)
-                if (m->channels[i].kind == OCW_CHANNEL_KIND && m->channels[i].joined && !m->channels[i].archived &&
-                    !m->channels[i].call_id) to = m->channels[i].channel_id;
-            if (to) ocg_ui_select_channel(to);
-        }
+        off_screen(m, cid);
         ocg_feedback_confirm("Conversation closed. A new message brings it back.");
         break; }
     case 79: {   /* a DM made a private channel, once everyone in it agrees */

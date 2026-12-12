@@ -7734,6 +7734,81 @@ static int search_count(ocd_dbwriter *w, uint64_t uid, const char *q) {
  * with the full history the new person reads everything, "from now" nothing
  * before (in history and search); the set that already has a conversation is
  * refused, naming it; and an encrypted DM, a non-member and the cap refused. */
+/* A group message left (REQ-056): the leaver out of it, the others told who is
+ * in it now and reading that they left, and it found again by the people left --
+ * unless they have a conversation of their own already, which stays theirs. Two
+ * people's, one's own and an encrypted one are not left. */
+static void test_leave_group_dm(void) {
+    const char *path = tdb("leave_dm.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t alice = reg(w, "lg-alice", "pw", OCW_ROLE_OWNER), bob = reg(w, "lg-bob", "pw", OCW_ROLE_MEMBER);
+    uint64_t carol = reg(w, "lg-carol", "pw", OCW_ROLE_MEMBER), dave = reg(w, "lg-dave", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *r = open_group(w, alice, bob, carol);
+    uint64_t g = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    uint64_t one[1] = { dave };
+    ocd_dbres_free(add_to_dm(w, alice, g, OCW_DM_HISTORY_FULL, one, 1));
+    CHECK(g && send_id(w, alice, g, "said by the four") != 0);
+    /* Four to three: carol out, the three told, the three's set this one. */
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, carol, g);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == g && !r->ch_joined && r->ch_fanout && r->n_members == 3 && r->n_ch_peers == 3);
+    for (size_t i = 0; r && i < r->n_members; i++) CHECK(r->members[i] != carol);
+    ocd_dbres_free(r);
+    CHECK(!backfill_has(w, carol, g, "said by the four") && backfill_has(w, bob, g, "said by the four"));
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT) LIKE '@%carol% left.';", g) == 1);
+    r = open_group(w, dave, alice, bob);
+    CHECK(r && r->channel_id == g);
+    ocd_dbres_free(r);
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, carol, g);                                   /* not hers to leave twice */
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
+    ocd_dbres_free(r);
+    /* Three to two, who have a DM already: that stays the one they open, and this
+     * keeps what it held, for both. */
+    r = open_dm(w, alice, bob);
+    uint64_t ab = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, dave, g);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->n_members == 2);
+    ocd_dbres_free(r);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM channels WHERE id=?1 AND dm_key IS NULL;", g) == 1);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM channels WHERE id=?1 AND dm_key IS NOT NULL;", ab) == 1);
+    CHECK(backfill_has(w, alice, g, "said by the four") && send_id(w, bob, g, "and goes on") != 0);
+    r = open_dm(w, bob, alice);
+    CHECK(ab && r && r->channel_id == ab);
+    ocd_dbres_free(r);
+    /* Three to two, who have none: the same two are found in it. */
+    r = open_group(w, carol, dave, bob);
+    uint64_t h = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    /* A proposal to make it a channel goes with whoever leaves. */
+    ocd_job *j = ocd_job_new(OCD_JOB_DMCONV_PROPOSE, 92);
+    j->user_id = carol; j->channel_id = h; j->ch_name = strdup("lg-plans");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, bob, h);
+    CHECK(r && r->type == OCD_RES_DMCONV && r->dmc.channel_id == h && !r->dmc.proposer && r->dmc_converted && r->n_members == 2 && !r->ch_joined);
+    ocd_dbres_free(r);
+    CHECK(rm_count(path, "SELECT COUNT(*) FROM dm_conversions WHERE channel_id=?1;", h) == 0);
+    r = open_dm(w, dave, carol);
+    CHECK(h && r && r->channel_id == h);
+    ocd_dbres_free(r);
+    /* Two people's, and one's own: not left. */
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, alice, ab);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
+    ocd_dbres_free(r);
+    r = open_dm(w, alice, alice);
+    uint64_t own = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    r = chan_ref(w, OCD_JOB_LEAVE_CHANNEL, alice, own);
+    CHECK(r && r->type == OCD_RES_CHANNEL_ERR && r->err_code == OCW_ERR_UNKNOWN_CHANNEL);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_add_to_dm(void) {
     const char *path = tdb("add_to_dm.db");
     cleanup_db(path);
@@ -17917,6 +17992,7 @@ int run_dbwriter_tests(void) {
     test_blocks();
     test_blocks_hold_changes();
     test_add_to_dm();
+    test_leave_group_dm();
     test_profile_fields();
     test_linkifiers();
     test_profile_field_kinds();

@@ -2891,11 +2891,11 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             c->joined = e->status;
             c->kind = e->op;                     /* channel vs DM */
             c->is_public = e->is_public;         /* public vs private (REQ-031) */
-            /* Out of a private channel (left, or taken out): it is not this
-             * person's to read any more. What was loaded goes, and it leaves
+            /* Out of a private channel or a group message (left, or taken out):
+             * it is not this person's to read any more. What was loaded goes, and it leaves
              * the lists, as it is not in the list a sign-in brings; it comes
              * back if they are added again. */
-            if (c->kind == OCW_CHANNEL_KIND && !c->is_public && !c->e2e) {
+            if ((c->kind == OCW_CHANNEL_KIND || c->kind == OCW_CHANNEL_KIND_DM) && !c->is_public && !c->e2e) {
                 if (!c->joined && !c->forgotten) {
                     for (size_t i = 0; i < c->n_msgs; i++) msg_free(&c->msgs[i]);
                     free(c->msgs);

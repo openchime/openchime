@@ -1031,7 +1031,13 @@ unless the caller was already invited. Replies `CHANNEL_INFO` (`joined=1`).
 **`LEAVE_CHANNEL` (client → server), msg_type `0x0055`** `{ channel_id: u64 }` —
 drops the caller's membership (idempotent); refused with `MEMBER_VIA_GROUP`
 when they are in only through a group (§5.16k). Replies `CHANNEL_INFO`
-(`joined=0`).
+(`joined=0`), to the caller's other connections too, and the remaining members
+are sent one with the people as they are now. On a DM it leaves a **group
+message** (three or more people, REQ-056): the conversation says "@name left.",
+and becomes the remaining people's, `OPEN_GROUP_DM` or `OPEN_DM` of them
+returning it unless they already had one. A DM of two, with oneself or
+end-to-end encrypted is `UNKNOWN_CHANNEL`: it is closed (§5.16), not left. A
+proposal to make it a channel is withdrawn (`DM_CONVERSION` with no proposer).
 
 **`INVITE_TO_CHANNEL` (client → server), msg_type `0x0056`**
 `{ channel_id: u64, user_id: u64 }` — any existing **member** may add another

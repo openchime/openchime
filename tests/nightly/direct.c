@@ -586,6 +586,7 @@ static void test_direct_messages(void) {
  * - A new group message appears to every participant at once. (All clients)
  * - Naming an unknown, removed or non-person user is refused without saying which; visitors cannot open group messages. (All clients)
  * - A group message naming anyone who blocks you, or a new one naming anyone who takes no new DMs, is refused. (All clients)
+ * - A conversation of two, or an encrypted one, cannot be left, only closed. (All clients)
  */
 static void test_group_messages(void) {
     flow f;
@@ -634,10 +635,12 @@ static void test_group_messages(void) {
         CHECK(group_with(&al, two, 2, &again) == 0 && again.channel_id == g.channel_id);
         CHECK_RC(group_with(&al, (uint64_t[]){ ca.id, u[1].id }, 2, NULL), OCW_ERR_DM_REFUSED);
         CHECK(dm_privacy(&ca, OCW_DM_PRIVACY_ANYONE) == 0);
-        /* Nobody leaves one (REQ-056): bob's leave is answered as for no channel, and he stays in it. */
-        CHECK_RC(ch_ref(&bo, OCW_MSG_LEAVE_CHANNEL, g.channel_id, NULL), OCW_ERR_UNKNOWN_CHANNEL);
+        /* Bob leaves it: two people in it, who cannot leave it in turn, as no conversation of two is left. */
         static ocw_member_entry e[16];
-        CHECK(members_of(&al, g.channel_id, e, 16, NULL, NULL) == 3);
+        CHECK(ch_ref(&bo, OCW_MSG_LEAVE_CHANNEL, g.channel_id, &seen) == 0 && !seen.joined);
+        CHECK(members_of(&al, g.channel_id, e, 16, NULL, NULL) == 2);
+        CHECK_RC(ch_ref(&al, OCW_MSG_LEAVE_CHANNEL, g.channel_id, NULL), OCW_ERR_UNKNOWN_CHANNEL);
+        CHECK(members_of(&al, g.channel_id, e, 16, NULL, NULL) == 2);
         ui_wire_close(&al.w); ui_wire_close(&bo.w); ui_wire_close(&ca.w);
     }
     for (int i = 1; i <= 8; i++) ui_wire_close(&u[i].w);
@@ -1022,6 +1025,53 @@ static void test_add_people_app(void) {
         CHECK_SCREEN(c, shows_soon(c, "@carol added @alice.", 40));
     }
     if (c) CHECK(ui_check(c, "direct", "add_people_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
+/* leave_group_app:
+ * - Someone who left a group message drops off its list. (All clients)
+ * - A group message's menu has Leave conversation: it goes from your sidebar on every device, the others see "@name left.", and it is theirs from then on. (All clients)
+ */
+static void test_leave_group_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info g, d;
+    uint64_t three[3] = { r.bob.id, r.carol.id, r.dave.id };
+    CHECK(group_with(&r.alice, three, 3, &g) == 0 && dm_with(&r.alice, r.carol.id, &d) == 0);
+    CHECK(chan_post(&r.alice, g.channel_id, "for the four of us") == 0);
+    ui_client *c = app_as(&r, "carol"), *c2 = app_as(&r, "carol"), *b = app_as(&r, "bob");
+    CHECK(c && c2 && b);
+    if (c && c2 && b) {
+        char row[48], nm[300];
+        snprintf(row, sizeof row, "conv.%llu", (unsigned long long)g.channel_id);
+        CHECK(open_conv(c, g.channel_id) == 0 && open_conv(b, g.channel_id) == 0 && ui_tree_has(c2, row, NULL, 0));
+        CHECK_SCREEN(b, ui_tree_has(b, row, nm, sizeof nm) && strstr(nm, "alice, bob, carol, dave"));
+        /* A DM of two has Close alone. */
+        CHECK(conv_menu(c, d.channel_id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Close conversation") && !ui_shows(c, "Leave conversation"));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0);
+        /* Carol leaves: off her screen and out of the sidebar, on both her devices. */
+        CHECK(conv_menu(c, g.channel_id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Leave conversation"));
+        CHECK(ui_check(c, "direct", "group_menu", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "menu.3") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "You left the conversation.", 20) && synced_soon(c, 20) && !ui_tree_has(c, row, NULL, 0) && !ui_shows(c, "for the four of us"));
+        for (int k = 0; k < 40 && ui_tree_has(c2, row, NULL, 0); k++) { ui_sync(c2); ui_clock_advance(c2, 50); }
+        CHECK_SCREEN(c2, !ui_tree_has(c2, row, NULL, 0));
+        /* Bob: her name gone from its title and its people, and it says so. */
+        CHECK_SCREEN(b, shows_soon(b, "@carol left.", 40) && ui_tree_has(b, row, nm, sizeof nm) && strstr(nm, "alice, bob, dave") && !strstr(nm, "carol"));
+        char who[48];
+        snprintf(who, sizeof who, "members.row.%llu", (unsigned long long)r.carol.id);
+        CHECK_SCREEN(b, !ui_tree_has(b, who, NULL, 0));
+        CHECK(ui_check(b, "direct", "group_someone_left", &UI_DEFAULT) == 0);
+        /* Dave leaves as well: the two left, each titled by the other, and it goes on. */
+        CHECK(ch_ref(&r.dave, OCW_MSG_LEAVE_CHANNEL, g.channel_id, NULL) == 0);
+        CHECK_SCREEN(b, shows_soon(b, "@dave left.", 40) && ui_tree_has(b, row, nm, sizeof nm) && strstr(nm, "alice") && !strstr(nm, "dave"));
+        CHECK(chan_post(&r.alice, g.channel_id, "just us now") == 0);
+        CHECK_SCREEN(b, shows_soon(b, "just us now", 40));
+    }
+    if (c) CHECK(ui_check(c, "direct", "leave_group_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */
     room_close(&r);
 }
 
@@ -1708,6 +1758,7 @@ int run_direct_tests(void) {
     FLOW(dms_view);
     FLOW(dm_to_channel_app);
     FLOW(add_people_app);
+    FLOW(leave_group_app);
     FLOW(close_conversation_app);
     FLOW(group_titles);
     FLOW(new_direct_message);

@@ -1117,7 +1117,9 @@ Each behaviour is marked with where it applies:
 - A group message needs at least three people. *(All clients)* — `direct/group_messages`
 - A new group message appears to every participant at once. *(All clients)* — `direct/group_messages`
 - A group message has 2 to 8 others besides you. *(All clients)* — `direct/group_messages`
-- Someone who left a group message drops off its list. *(All clients)* — not asserted: a group message cannot be left (REQ-056; the daemon answers a leave as for no channel, asserted by `direct/group_messages`): openchime/openchime#453
+- Someone who left a group message drops off its list. *(All clients)* — `direct/leave_group_app`
+- A group message's menu has Leave conversation: it goes from your sidebar on every device, the others see "@name left.", and it is theirs from then on. *(All clients)* — `direct/leave_group_app`
+- A conversation of two, or an encrypted one, cannot be left, only closed. *(All clients)* — `direct/group_messages`
 - A group message is titled with everyone's names alphabetically, ending ", +N" rather than cutting a name. *(All clients)* — `direct/dms_view`, `direct/group_titles`
 - A group DM with the same people reopens the existing one. *(All clients)* — `direct/group_messages`
 - A group DM's mark shows the number of people. *(Desktop)* — `direct/dms_view`

@@ -240,7 +240,7 @@ typedef struct {
     /* An encrypted DM (PRIVATE-DM.md): its session is oca_model_pdm(id). Its
      * texts are wiped from memory when it is forgotten, which also takes it out
      * of the sidebar. */
-    uint8_t  e2e, forgotten;   /* forgotten: also a private channel this person is out of */
+    uint8_t  e2e, forgotten;   /* forgotten: also a private channel or a group message this person is out of */
     /* A call's own chat (CALLS.md §1): the call's id. In no conversation list;
      * reached from the call's view and its page. */
     uint64_t call_id;

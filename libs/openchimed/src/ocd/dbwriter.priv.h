@@ -523,6 +523,9 @@ void ocd_dbw_load_members(sqlite3 *db, uint64_t channel_id, ocd_dbres *r);
 void ocd_dbw_load_message_attachments(sqlite3 *db, uint64_t mid, ocd_attach_meta *out, size_t *n);
 void ocd_dbw_load_profile_fields(sqlite3 *db, ocd_dbres *r);
 void ocd_dbw_note_change(sqlite3 *db, ocd_dbres *r, uint64_t channel_id, uint64_t user_id, int joined);
+/* LEAVE_CHANNEL on a group message, answered in `r`: 1 when it was one that the
+ * asker was in, 0 for anything else, `r` then untouched. */
+int ocd_dbw_leave_group_dm(sqlite3 *db, const ocd_job *j, ocd_dbres *r);
 void ocd_dbw_notice_channel(sqlite3 *db, uint64_t channel_id, const char *fmt, ...);
 void ocd_dbw_notice_named(sqlite3 *db, const char *channel_name, const char *fmt, ...);
 void ocd_dbw_notice_person(sqlite3 *db, uint64_t user_id, const char *fmt, ...);
