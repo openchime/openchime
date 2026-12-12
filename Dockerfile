@@ -26,6 +26,7 @@ COPY --chmod=755 openchimed /usr/local/bin/openchimed
 # Where an installed daemon looks for its data (libs/openchimed/src/ocd/tts_data.h, webapp.h).
 COPY tts /usr/share/openchime/tts
 COPY stt /usr/share/openchime/stt
+COPY pdf /usr/share/openchime/pdf
 COPY web /usr/share/openchime/web
 COPY --chmod=755 litestream /usr/local/bin/litestream
 COPY litestream-LICENSE /usr/share/doc/litestream/LICENSE

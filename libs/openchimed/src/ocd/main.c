@@ -60,6 +60,7 @@
  * neither engine writes them for the arm64 build, which cannot run here. */
 #include "ocd/tts.h"
 #include "ocd/stt.h"
+#include "ocs/filemap.h"
 #include "ocd/tts_render.h"
 #include "ocd/stt_render.h"
 #include "ocd/stt_worker.h"
@@ -411,6 +412,20 @@ static void mail_central_start(services *f) {
     if (f->mail_central) ocd_hookfwd_on("mail", ocd_mail_central_notice, f->mail_central);
     fprintf(stderr, f->mail_central ? "openchimed: inbound email through central on\n" : "openchimed: inbound email through central failed to start\n");
 }
+/* The font PDFs' pages are drawn with where theirs is missing: /usr/share/openchime/pdf,
+ * else pdf/ beside the executable. Mapped for good. */
+static void pdf_font(void) {
+    static ocs_filemap font;
+    char exe[512] = "", dir[512], path[600], err[256];
+    ocd_tts_exe_dir(exe, sizeof exe);
+    if (ocd_data_dir_find("/usr/share/openchime/pdf", exe, "pdf", dir, sizeof dir, err, sizeof err)) {
+        snprintf(path, sizeof path, "%s/noto_sans_cjk_jp.otf", dir);
+        if (ocs_filemap_open(path, &font) == 0) { ocd_netloop_pdf_font(font.p, font.n); return; }
+        snprintf(err, sizeof err, "cannot map %.200s", path);
+    }
+    fprintf(stderr, "openchimed: PDFs are drawn without Chinese, Japanese and Korean text that brings no font of its own: %s\n", err);
+}
+
 /* How this box's addresses are written: the operator's way, or central's. */
 static void mail_addresses(services *f) {
     uint8_t key[32];
@@ -1225,6 +1240,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "openchimed: OPENCHIME_WEBHOOK_FORWARDING is on, but this workspace has no "
                         "active enrollment; webhooks reach it only directly\n");
     mail_addresses(&svc);
+    if (cfg->previews.enabled) pdf_font();
     if (cfg->mail.central || cfg->mail.imap_host[0] || cfg->mail.webhook_secret[0]) {
         if ((cfg->mail.imap_host[0] || cfg->mail.webhook_secret[0]) && !cfg->mail.format[0]) {
             fprintf(stderr, "openchimed: receiving email needs OPENCHIME_MAIL_ADDRESS_FORMAT; refusing to start without it\n");

@@ -1757,6 +1757,14 @@ the one SDL application:
 The terminal client draws no images (ARCH-75): an image is its attachment line,
 and it attaches by path.
 
+**A PDF** is drawn as an image is, by its first page's inline rung with a "PDF" tag on it;
+when there is none, by the tag and "Open to view". It opens in the same viewer
+(`lightbox.pages.c`), which then shows one page at a time, fitted to the window, under the
+file's name and "Page N of M": the arrows, Left and Right, Up and Down, Page Up and Page
+Down and Space turn it, Home and End go to the first and last, and Save keeps the file. The
+page after the one shown is asked for ahead. A press on the page does nothing; off it, the
+viewer closes. The original is fetched only to save it (REQ-415, REQ-416).
+
 ### Agents: administration and the tag
 
 **Administration** is an owner's or an admin's (REQ-321, [docs/details/MCP.md](./MCP.md) §3.1):

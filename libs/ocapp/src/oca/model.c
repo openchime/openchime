@@ -286,6 +286,15 @@ uint8_t *oca_model_take_image(oca_model *m, uint64_t *attachment_id, size_t *len
     return d;
 }
 
+int oca_model_take_missing(oca_model *m, uint64_t *id, uint8_t *rung) {
+    if (!m || !m->missing_id) return 0;
+    *id = m->missing_id;
+    *rung = m->missing_rung;
+    m->missing_id = 0;
+    return 1;
+}
+uint32_t oca_model_pdf_pages(const oca_model *m, uint64_t attachment_id) { return m && m->pdf_id == attachment_id ? m->pdf_pages : 0; }
+
 void oca_model_format_duration(uint32_t ms, char *out, size_t cap) {
     uint32_t s = (ms + 500) / 1000;
     if (s >= 3600) snprintf(out, cap, "%u:%02u:%02u", s / 3600, (s / 60) % 60, s % 60);
@@ -4441,6 +4450,9 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     }
     case OCA_EV_ATTACHMENT_DATA:
+        if (e->op == OCW_PREVIEW_RUNG_PAGE_WIRE && e->size) { m->pdf_id = e->message_id; m->pdf_pages = (uint32_t)e->size; }
+        if (e->op == OCW_PREVIEW_RUNG_PAGE_WIRE) e->message_id = OCA_PAGE_ID(e->message_id, e->parent_id);
+        if (!e->body) { m->missing_id = e->message_id; m->missing_rung = (uint8_t)e->op; break; }
         /* Held until a frontend takes it. Full means nobody is taking them, and
          * then the oldest goes: a frontend asks again for what it still wants. */
         if (m->n_fetched == sizeof m->fetched / sizeof m->fetched[0]) {

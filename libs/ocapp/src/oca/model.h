@@ -1059,6 +1059,8 @@ typedef struct {
      * land between two frames, and the second must not free the first. */
     struct { uint64_t id; uint8_t *data; size_t len; uint8_t rung; } fetched[8];
     uint8_t  n_fetched;
+    uint64_t missing_id; uint8_t missing_rung;       /* a PDF's picture there is none of, until taken */
+    uint64_t pdf_id; uint32_t pdf_pages;             /* the PDF a page last came of, and how many it has */
     /* The transfer running now (0 tag = none), for a progress bar or ring. */
     uint64_t xfer_tag, xfer_done, xfer_total;
     uint8_t  xfer_phase;             /* the last notice: 0 running, 1 done, 2 failed */
@@ -1719,6 +1721,13 @@ uint8_t *oca_model_take_attachment(oca_model *m, uint64_t *attachment_id, size_t
 /* The same, with the preview rung the bytes were asked for at (ARCH-137;
  * oca_client_fetch_image): 0 for a fetch of the original. */
 uint8_t *oca_model_take_image(oca_model *m, uint64_t *attachment_id, size_t *len, uint8_t *rung);
+/* A PDF's page among them: at OCW_PREVIEW_RUNG_PAGE_WIRE the id has the page in it. */
+#define OCA_PAGE_ID(id, page) ((uint64_t)(id) | (uint64_t)(page) << 40)
+/* A PDF's picture that was asked for and there is none of, its id and rung as
+ * oca_model_take_image gives them: 1, once; else 0. */
+int oca_model_take_missing(oca_model *m, uint64_t *id, uint8_t *rung);
+/* How many pages it has: 0 until a page of it has come. */
+uint32_t oca_model_pdf_pages(const oca_model *m, uint64_t attachment_id);
 
 /* Whether `user_id` is an agent (USER_LIST's OCW_USER_AGENT). */
 int oca_model_user_is_agent(const oca_model *m, uint64_t user_id);

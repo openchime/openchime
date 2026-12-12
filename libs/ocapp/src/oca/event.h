@@ -1052,6 +1052,10 @@ enum {
      * daemon has no preview, the original's bytes do, with the same op. Queued
      * as OCA_CMD_FETCH is. */
     OCA_CMD_FETCH_PREVIEW,
+    /* One page of a PDF into memory (REQ-416): message_id = the attachment, page = which,
+     * 0 the first. Answered by OCA_EV_ATTACHMENT_DATA at op OCW_PREVIEW_RUNG_PAGE_WIRE,
+     * parent_id the page and size how many there are; with no body when it cannot be shown. */
+    OCA_CMD_FETCH_PAGE,
     /* Agents and their tokens: CREATE_AGENT body = the name, body2 = its first
      * token's name, body3 = the scopes; MINT_AGENT_TOKEN message_id = the
      * agent, body = the token's name, body3 = the scopes; REMOVE_AGENT and
@@ -1196,6 +1200,8 @@ typedef struct {
     uint64_t draft_id;
     /* POST_SNIPPET as an edit (REQ-226): the message and the snippet it replaces. */
     uint64_t edit_message_id, edit_attachment_id;
+    uint32_t page;          /* FETCH_PAGE: which, 0 the first */
+    uint8_t  pdf;           /* FETCH_PREVIEW: a PDF's, whose original is never fetched in its place */
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

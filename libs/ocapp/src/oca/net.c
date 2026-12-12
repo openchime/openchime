@@ -432,6 +432,8 @@ typedef struct {
     char    *path;        /* mode 6: the file being written, removed if the copy fails */
     uint8_t  rung;        /* mode 7, and the original fetched in its place: the rung
                            * asked for, which OCA_EV_ATTACHMENT_DATA repeats */
+    int      pdf;         /* mode 7, a PDF's: told of when there is none, never its original */
+    uint32_t page, pages; /* rung 3: which, and of how many */
 } xfer_entry;
 
 /* Per-channel high-water the net thread tracks (from every BROADCAST) so a
@@ -822,6 +824,26 @@ static void begin_preview(disp_ctx *ctx, uint64_t aid, uint8_t rung) {
         xfer_reset(x);
 }
 
+/* Page `page` of a PDF, into memory. */
+static void begin_page(disp_ctx *ctx, uint64_t aid, uint32_t page) {
+    xfer_entry *x = ctx->xfer;
+    memset(x, 0, sizeof *x);
+    x->mode = 7; x->id = aid; x->rung = OCW_PREVIEW_RUNG_PAGE_WIRE; x->pdf = 1; x->page = page; x->buf_max = INLINE_MAX;
+    uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_preview_page pp = { aid, page };
+    if (ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &pp) != OCW_OK ||
+        write_all(ctx->link, buf, w.len, ctx->stop) != 0)
+        xfer_reset(x);
+}
+
+/* A PDF's picture that there is none of: said, so nobody waits for it. */
+static void page_missing(disp_ctx *ctx) {
+    xfer_entry *x = ctx->xfer;
+    oca_ev *e = oca_ev_new(OCA_EV_ATTACHMENT_DATA);
+    if (e) { e->message_id = x->id; e->op = x->rung; e->parent_id = x->page; oca_queue_push(ctx->to_ui, e); }
+    xfer_reset(x);
+}
+
 /* No preview at that rung: the original, into memory, in its place -- as
  * oca_client_fetch_attachment would, but answered with the rung asked for. */
 static void preview_fall_back(disp_ctx *ctx) {
@@ -862,6 +884,8 @@ static void mem_deliver(disp_ctx *ctx) {
             e->count = (uint32_t)x->buf_len;
             e->body = (char *)x->buf;
             e->op = x->rung;
+            e->parent_id = x->page;
+            e->size = x->pages;
             x->buf = NULL; x->buf_len = x->buf_cap = 0;
             oca_queue_push(ctx->to_ui, e);
         }
@@ -1010,6 +1034,9 @@ static void xq_start(disp_ctx *ctx) {
         begin_download(ctx, c->message_id, NULL, c->op == 1 ? (size_t)OCW_MAX_ATTACHMENT_SIZE : INLINE_MAX, NULL);
     } else if (c->type == OCA_CMD_FETCH_PREVIEW) {
         begin_preview(ctx, c->message_id, (uint8_t)c->op);
+        ctx->xfer->pdf = c->pdf;
+    } else if (c->type == OCA_CMD_FETCH_PAGE) {
+        begin_page(ctx, c->message_id, c->page);
     } else if (c->type == OCA_CMD_DOWNLOAD) {
         FILE *fp = fopen(c->body, "wb");
         if (!fp) { xfer_notice(ctx, 2, "download: cannot create file"); return; }
@@ -1068,11 +1095,12 @@ static void xq_pump(disp_ctx *ctx) {
  * running for the same attachment is not queued twice: frontends ask again on
  * every frame until the bytes arrive. */
 static void xq_add(xqueue *q, oca_cmd *c) {
-    if (c->type == OCA_CMD_FETCH_PREVIEW) {
+    if (c->type == OCA_CMD_FETCH_PREVIEW || c->type == OCA_CMD_FETCH_PAGE) {
         int dup = q->active && q->active->type == c->type && q->active->message_id == c->message_id &&
-                  q->active->op == c->op;
+                  q->active->op == c->op && q->active->page == c->page;
         for (size_t i = 0; i < q->n && !dup; i++)
-            dup = q->q[i]->type == c->type && q->q[i]->message_id == c->message_id && q->q[i]->op == c->op;
+            dup = q->q[i]->type == c->type && q->q[i]->message_id == c->message_id && q->q[i]->op == c->op &&
+                  q->q[i]->page == c->page;
         if (dup) { oca_cmd_free(c); return; }
     }
     if (c->type == OCA_CMD_FETCH) {
@@ -2983,6 +3011,13 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             if (ocw_decode_preview_info(&p, &pi) == OCW_OK && ctx && ctx->xfer->mode == 7 &&
                 pi.attachment_id == ctx->xfer->id && pi.rung == ctx->xfer->rung)
                 ctx->xfer->total = pi.total_size;
+        } else if (hdr.msg_type == OCW_MSG_PREVIEW_PAGE_INFO) {
+            ocw_preview_page_info pi;
+            if (ocw_decode_preview_page_info(&p, &pi) == OCW_OK && ctx && ctx->xfer->mode == 7 &&
+                pi.attachment_id == ctx->xfer->id && ctx->xfer->rung == OCW_PREVIEW_RUNG_PAGE_WIRE && pi.page == ctx->xfer->page) {
+                ctx->xfer->total = pi.total_size;
+                ctx->xfer->pages = pi.pages;
+            }
         } else if (hdr.msg_type == OCW_MSG_PREVIEW_CHUNK) {
             ocw_preview_chunk pc;
             if (ocw_decode_preview_chunk(&p, &pc) == OCW_OK && ctx && ctx->xfer->mode == 7 &&
@@ -3515,7 +3550,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 /* No preview at that rung (ARCH-137): the original instead,
                  * and nothing said -- this is the ordinary case for a small
                  * image, a GIF, or one uploaded before previews. */
-                preview_fall_back(ctx);
+                if (ctx->xfer->pdf) page_missing(ctx); else preview_fall_back(ctx);
             } else if (err.code == OCW_ERR_CALL_UNAVAILABLE || err.code == OCW_ERR_CALL_FULL ||
                        err.code == OCW_ERR_NOT_CALL_STARTER || err.code == OCW_ERR_NOT_IN_CALL ||
                        err.code == OCW_ERR_CALL_SUBJECT || err.code == OCW_ERR_RECORDING_UNAVAILABLE ||
@@ -5692,7 +5727,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
         }
         if (c->type == OCA_CMD_LISTEN_FETCH || (c->type == OCA_CMD_VOICE_PREVIEW && c->body) ||
             (c->type == OCA_CMD_UPLOAD && c->body) || c->type == OCA_CMD_FETCH ||
-            c->type == OCA_CMD_FETCH_PREVIEW ||
+            c->type == OCA_CMD_FETCH_PREVIEW || c->type == OCA_CMD_FETCH_PAGE ||
             (c->type == OCA_CMD_POST_FILES && c->n_paths) ||
             (c->type == OCA_CMD_DOWNLOAD && c->body) || (c->type == OCA_CMD_EXPORT && c->body) ||
             (c->type == OCA_CMD_POST_VIDEO && c->blob && c->blob2) ||

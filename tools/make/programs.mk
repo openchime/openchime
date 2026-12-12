@@ -44,7 +44,7 @@ $(GEN)/callrec_font.c: external/fonts/NotoSans-Regular.ttf tools/build/embed_res
 
 # --- What each program links ----------------------------------------------------------
 # In order, each before what it uses.
-DAEMON_LINK := openchimed ttskit sttkit sumkit nnkit occall ocmedia occrypt ocnet octext ocwire ocsys \
+DAEMON_LINK := openchimed ttskit sttkit sumkit pdfkit nnkit occall ocmedia occrypt ocnet octext ocwire ocsys \
                ext_sqlite ext_argon2 ext_utf8proc ext_picohttp ext_qrcodegen ext_jsmn
 TUI_LINK    := octui tuikit ocplat ocapp ocav occall ocvoice occrypt ocnet octext ocwire ocsys ocmedia \
                ext_utf8proc ext_fvad ext_qrcodegen ext_jsmn ext_termbox2 ext_miniaudio
@@ -85,8 +85,13 @@ build/stt/manifest: build/openchimed $(STT_DATA)
 	cp $(STT_DATA) build/stt/
 	build/openchimed --stt-manifest build/stt
 
+# Noto Sans CJK, for PDFs' pages (docs/details/IMAGE-PREVIEWS.md §3), with its licence.
+build/pdf/noto_sans_cjk_jp.otf: libs/pdfkit/data/noto_sans_cjk_jp.otf libs/pdfkit/data/noto_sans_cjk_jp_license
+	mkdir -p build/pdf
+	cp $^ build/pdf/
+
 # --- The parts, and the build --------------------------------------------------------------
-build-daemon: build/openchimed build/tts/manifest build/stt/manifest
+build-daemon: build/openchimed build/tts/manifest build/stt/manifest build/pdf/noto_sans_cjk_jp.otf
 build-tui: build/openchime-tui build/openchime-tui.exe
 build-gui: build/openchime-gui build/openchime.exe
 build: build-daemon build-tui build-gui build-web build/harness/openchimed build/harness/openchime-gui

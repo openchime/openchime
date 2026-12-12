@@ -3109,6 +3109,11 @@ Each behaviour is marked with where it applies:
 - Arrows appear only where there is somewhere to go. *(Desktop)* — `files/lightbox_app`
 - Loading says "Loading…" or "This image could not be loaded." *(Desktop)* — `files/lightbox_app`
 - Images fit the window, never enlarged past actual size. *(Desktop)* — `files/lightbox_app`
+- A PDF in a message shows its first page, with a "PDF" tag, and opens in the viewer. *(Desktop)* — `files/pdf_app`
+- The viewer shows a PDF a page at a time, "Page N of M", turned by its arrows, the arrow keys, Page Up, Page Down, Home and End. *(Desktop)* — `files/pdf_app`
+- Save keeps the PDF itself. *(Desktop)* — not asserted: Save opens the system's own dialog; the button is asserted by `files/pdf_app`
+- A PDF that can't be shown says so, and can still be saved. *(Desktop)* — `files/pdf_app`
+- The daemon makes previews of a PDF's first page, and draws any page when it is asked for. *(Server)* — `files/pdf_app`
 - Files has Recently deleted: the files a deleted message carried, while they are kept, with Restore. *(Desktop)* — `files/recently_deleted_app`
 - Restore posts the file again in its channel, by whoever restores it. *(Desktop)* — `files/recently_deleted_app`
 - A deleted message's files are kept OPENCHIME_FILE_RECOVERY_DAYS for their uploader, whoever deleted them, and owners and admins, then reclaimed. *(Server)* — `dbwriter` `test_file_recovery`

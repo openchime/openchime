@@ -2264,6 +2264,78 @@ static void test_snippet_upload_cap(void) {
     client_close(&a);
 }
 
+/* A page of the PDF `att`, asked for as `page`: 0 with its INFO and the whole of its
+ * bytes counted, or the ERROR's code; -1 when the answer was neither. */
+static int page_of(client *c, uint64_t att, uint32_t page, ocw_preview_page_info *pi, size_t *got) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_preview_page pp = { att, page };
+    *got = 0;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &pp) != OCW_OK || send_frame(c, buf, w.len) != 0 || read_frame(c, &hdr, &p) != 0) return -1;
+    if (hdr.msg_type == OCW_MSG_ERROR) { ocw_error e; return ocw_decode_error(&p, &e) == OCW_OK && !e.fatal ? (int)e.code : -1; }
+    if (hdr.msg_type != OCW_MSG_PREVIEW_PAGE_INFO || ocw_decode_preview_page_info(&p, pi) != OCW_OK) return -1;
+    for (uint32_t seq = 0; ; seq++) {
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_PREVIEW_END) { ocw_preview_end e; return ocw_decode_preview_end(&p, &e) == OCW_OK && e.attachment_id == att && e.rung == OCW_PREVIEW_RUNG_PAGE_WIRE ? 0 : -1; }
+        ocw_preview_chunk ch;
+        if (hdr.msg_type != OCW_MSG_PREVIEW_CHUNK || ocw_decode_preview_chunk(&p, &ch) != OCW_OK || ch.rung != OCW_PREVIEW_RUNG_PAGE_WIRE || ch.seq != seq) return -1;
+        *got += ch.data.len;
+    }
+}
+
+/* A PDF's pages one at a time (REQ-416): to whom may download it, as many as there are,
+ * and the connection kept through every refusal. */
+static void test_pdf_pages(void) {
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint8_t *fbuf = malloc(OCW_MAX_FRAME_SIZE);
+    size_t n = 0, got = 0;
+    uint8_t *pdf = sample_pdf(3, &n);
+    ocw_header hdr; ocw_rbuf p; ocw_wbuf w;
+    uint64_t id[2] = { 0, 0 };
+    CHECK(fbuf && pdf);
+    for (int k = 0; fbuf && pdf && k < 2; k++) {                /* the PDF, and a file that only says it is one */
+        ocw_upload_begin ub = { OCD_DEFAULT_CHANNEL, {0}, ocw_slice_str(k ? "not.pdf" : "three.pdf"), ocw_slice_str("application/pdf"), k ? 5 : n, 0, {0} };
+        memset(ub.idem, 0xD0 + k, OCW_IDEM_SIZE);
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        CHECK(ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &ub) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        ocw_upload_ready rd = { 0 };
+        CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_READY && ocw_decode_upload_ready(&p, &rd) == OCW_OK);
+        id[k] = rd.attachment_id;
+        ocw_upload_chunk uc = { id[k], 0, { k ? (const uint8_t *)"hello" : pdf, k ? 5 : n } };
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        CHECK(ocw_encode_upload_chunk(&w, OCW_PROTOCOL_VERSION, &uc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_ACK);
+        ocw_upload_end ue = { id[k] };
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        CHECK(ocw_encode_upload_end(&w, OCW_PROTOCOL_VERSION, &ue) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        CHECK(read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_UPLOAD_OK);
+    }
+    ocw_preview_page_info pi = { 0 };
+    for (uint32_t k = 0; k < 3; k++) {
+        CHECK(page_of(&a, id[0], k, &pi, &got) == 0 && pi.attachment_id == id[0] && pi.page == k && pi.pages == 3 &&
+              pi.width == 1067 && pi.height == 1600 && got == pi.total_size && got > 1000);
+    }
+    CHECK(page_of(&a, id[0], 3, &pi, &got) == OCW_ERR_PREVIEW_MISSING);          /* past the end */
+    CHECK(page_of(&a, id[1], 0, &pi, &got) == OCW_ERR_PREVIEW_MISSING);          /* no PDF, whatever it says */
+    CHECK(page_of(&a, 987654321, 0, &pi, &got) == OCW_ERR_UNKNOWN_ATTACHMENT);
+    /* Somebody else's, not yet posted: the download's own gate. */
+    client b;
+    uint64_t ub_ = 0;
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub_) == 0);
+    ocw_preview_begin pb = { id[0], OCW_PREVIEW_RUNG_PAGE_WIRE };
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_preview_begin(&w, OCW_PROTOCOL_VERSION, &pb) == OCW_OK && send_frame(&b, fbuf, w.len) == 0);
+    ocw_error e = { 0 };
+    CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR && ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_PREVIEW_RUNG);   /* a page is asked for by its own frame */
+    client_close(&b);
+    CHECK(page_of(&a, id[0], 0, &pi, &got) == 0 && pi.page == 0);               /* and after it all, still served */
+    client_close(&a);
+    free(fbuf);
+    free(pdf);
+}
+
 static void test_upload_restarted(void) {
     ocd_dbwriter *dbw = g_d->dbw;
     client a;
@@ -13327,6 +13399,7 @@ int run_netloop_tests(void) {
         test_adopted_address();
         test_voice_input_rate();
         test_upload_restarted();
+        test_pdf_pages();
         test_snippet_upload_cap();
         test_webhook_vertical();
         test_hookfwd_vertical();

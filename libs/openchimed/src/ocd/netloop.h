@@ -137,6 +137,10 @@ void ocd_netloop_set_push(struct ocd_push *push);
  * mail can come at all. */
 struct ocd_mail_in;
 typedef struct ocd_mail_in *(*ocd_netloop_mail_start)(void *ctx, struct ocd_blobstore *blobs);
+/* Noto Sans CJK, which a PDF's page is drawn with when its own Chinese, Japanese or
+ * Korean font is not in the file (IMAGE-PREVIEWS.md §3). Borrowed for the loop's life;
+ * before it starts. Without it that text is left out. */
+void ocd_netloop_pdf_font(const uint8_t *font, size_t len);
 void ocd_netloop_mail(ocd_netloop_mail_start start, void *ctx, int sources);
 void ocd_netloop_mail_stop(void);
 void ocd_netloop_mail_submit(void *ctx, struct ocd_job *j);

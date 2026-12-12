@@ -3569,6 +3569,27 @@ static void test_user_mute_frames(void) {
  * authentication, and the download of one message's speech. */
 /* Image previews (ARCH-137): the four frames, each field through and back; a
  * frame a byte short is refused. */
+/* PREVIEW_PAGE and PREVIEW_PAGE_INFO there and back, and one cut short refused. */
+static void test_page_frames(void) {
+    uint8_t frame[256];
+    {
+        ocw_preview_page in = { 81, 7 };
+        ROUNDTRIP(ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PREVIEW_PAGE, h, p);
+        ocw_preview_page out;
+        CHECK(ocw_decode_preview_page(&p, &out) == OCW_OK && out.attachment_id == 81 && out.page == 7);
+    }
+    {
+        ocw_preview_page_info in = { 81, 7, 12, 1236, 1600, ocw_slice_str("image/png"), 54321 };
+        ROUNDTRIP(ocw_encode_preview_page_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_PREVIEW_PAGE_INFO, h, p);
+        ocw_rbuf cut = p;
+        ocw_preview_page_info out;
+        CHECK(ocw_decode_preview_page_info(&p, &out) == OCW_OK && out.attachment_id == 81 && out.page == 7 && out.pages == 12 &&
+              out.width == 1236 && out.height == 1600 && slice_eq_str(out.mime, "image/png") && out.total_size == 54321);
+        cut.len -= 1;
+        CHECK(ocw_decode_preview_page_info(&cut, &out) == OCW_E_MALFORMED);
+    }
+}
+
 static void test_preview_frames(void) {
     static uint8_t frame[2048];
     {
@@ -4618,6 +4639,7 @@ int run_protocol_tests(void) {
     test_connection_frames();
     test_outgoing_webhook_frames();
     test_release_notes_frames();
+    test_page_frames();
     test_preview_frames();
     test_call_frames();
     test_block_frames();

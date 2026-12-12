@@ -36,6 +36,7 @@ int ocg_lightbox_lb_index(const ocg_lb_item *it, int n) {
 }
 
 void ocg_lightbox_lb_step(int d) {
+    if (ocg_lightbox_pdf()) { ocg_lightbox_pdf_step(d); return; }
     static ocg_lb_item it[512];
     int n = ocg_lightbox_lb_items(it, 512), i = ocg_lightbox_lb_index(it, n);
     if (i < 0 || i + d < 0 || i + d >= n) return;
@@ -54,6 +55,8 @@ void ocg_lightbox_draw_lightbox(ocg_gfx *rt, float W, float H) {
     g_lb_prev = g_lb_next = g_lb_img = ocg_draw_rf(0, 0, 0, 0);
     g_lb_i = -1;
     if (!ocg_ui_lightbox()) return;
+    const oca_attachment *doc = ocg_lightbox_pdf();
+    if (doc) { ocg_lightbox_pdf_draw(rt, doc, W, H, &g_lb_prev, &g_lb_next, &g_lb_img); return; }
     static ocg_lb_item it[512];
     int n = ocg_lightbox_lb_items(it, 512), i = ocg_lightbox_lb_index(it, n);
     g_lb_i = i;

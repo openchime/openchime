@@ -82,6 +82,10 @@ cp -r %{_bindir_src}/tts %{buildroot}%{_datadir}/openchime/tts
 mkdir -p %{buildroot}%{_datadir}/openchime
 cp -r %{_bindir_src}/stt %{buildroot}%{_datadir}/openchime/stt
 %endif
+%if 0%{?_with_pdf}
+mkdir -p %{buildroot}%{_datadir}/openchime
+cp -r %{_bindir_src}/pdf %{buildroot}%{_datadir}/openchime/pdf
+%endif
 %if 0%{?_with_web}
 mkdir -p %{buildroot}%{_datadir}/openchime
 cp -r %{_bindir_src}/web %{buildroot}%{_datadir}/openchime/web
@@ -95,6 +99,9 @@ cp -r %{_bindir_src}/web %{buildroot}%{_datadir}/openchime/web
 %endif
 %if 0%{?_with_stt}
 %{_datadir}/openchime/stt
+%endif
+%if 0%{?_with_pdf}
+%{_datadir}/openchime/pdf
 %endif
 %if 0%{?_with_web}
 %{_datadir}/openchime/web

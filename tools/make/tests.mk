@@ -64,10 +64,10 @@ oc_fuzz_dir = $(patsubst %/,%,$(dir $(filter %/$(1).c,$(FUZZ_SRC))))
 # The session harness drives the loop's own threads, so it wraps their start.
 FUZZ_LDFLAGS_session := -Wl,--wrap=pthread_create
 $(foreach s,$(FUZZ_SRC),$(eval build/fuzz/$(basename $(notdir $(s))): $(s)))
-$(FUZZ_BINS): build/fuzz/%: $(call oc_archives,fuzz,$(DAEMON_LINK) pdfkit) $(HOST_LIBS) $(fuzz_STAMP)
+$(FUZZ_BINS): build/fuzz/%: $(call oc_archives,fuzz,$(DAEMON_LINK)) $(HOST_LIBS) $(fuzz_STAMP)
 	@mkdir -p $(@D)
 	$(FUZZ_CC) $(CSTD) $(WARN) $(TEST_SEAMS) -O1 -g -fsanitize=fuzzer $(FUZZ_SAN) $(COMMON_INC) $(HOST_INC) $(filter %.c,$^) \
-	    -Wl,--start-group $(call oc_archives,fuzz,$(DAEMON_LINK) pdfkit) -Wl,--end-group $(HOST_LIBS) $(FUZZ_LDFLAGS_$*) \
+	    -Wl,--start-group $(call oc_archives,fuzz,$(DAEMON_LINK)) -Wl,--end-group $(HOST_LIBS) $(FUZZ_LDFLAGS_$*) \
 	    $(LINUX_SYS) -o $@
 # The seed corpora (tools/nightly/seeds.c): what a harness with no grown
 # corpus starts from.

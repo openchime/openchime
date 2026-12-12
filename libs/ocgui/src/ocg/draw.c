@@ -1073,17 +1073,25 @@ int ocg_draw_mime_is_image(const char *mime) {
                     strcmp(mime, "image/webp") == 0);
 }
 
+int ocg_draw_mime_is_pdf(const char *mime) { return mime && SDL_strcasecmp(mime, "application/pdf") == 0; }
+
+void ocg_draw_thumb_missed(uint64_t key) {
+    if (!ocg_draw_thumb_failed(key) && g_n_thumb_missing < OCG_THUMB_CACHE) g_thumb_missing[g_n_thumb_missing++] = key;
+    if (g_thumb_pending == key) g_thumb_pending = 0;
+}
+
 int ocg_draw_mime_previewed(const char *mime) {
     return mime && (strcmp(mime, "image/png") == 0 || strcmp(mime, "image/jpeg") == 0 ||
                     strcmp(mime, "image/webp") == 0);
 }
 
 uint64_t ocg_draw_img_key(uint64_t id, const char *mime, uint8_t rung) {
-    return ocg_draw_mime_previewed(mime) ? OCG_IMG_KEY(id, rung) : id;
+    return ocg_draw_mime_previewed(mime) || ocg_draw_mime_is_pdf(mime) ? OCG_IMG_KEY(id, rung) : id;
 }
 
 void ocg_draw_img_fetch(uint64_t id, const char *mime, uint8_t rung) {
-    if (ocg_draw_mime_previewed(mime)) oca_client_fetch_image(ocg_ui_client(), id, rung);
+    if (ocg_draw_mime_is_pdf(mime)) oca_client_fetch_pdf(ocg_ui_client(), id);
+    else if (ocg_draw_mime_previewed(mime)) oca_client_fetch_image(ocg_ui_client(), id, rung);
     else oca_client_fetch_attachment(ocg_ui_client(), id);
 }
 

@@ -66,6 +66,9 @@ typedef enum {
     OCD_XFER_PREVIEW,     /* read the original at key, make its previews and store
                           * them (ARCH-137); its result comes back whatever
                           * conn_id is, since it belongs to no connection */
+    OCD_XFER_PAGE,        /* read the PDF at key and draw its page pv->page: `br` is the
+                           * picture, in memory, and pv->rung_*[0] what it is. rc is
+                           * OCD_XFER_GONE where there is no such page to show */
     OCD_XFER_RELEASE,     /* ocd_blob_release(key): a held upload, allowed (DLP.md) */
 } ocd_xfer_op;
 
@@ -84,6 +87,8 @@ typedef struct {
     uint64_t          rung_size[OCD_PREVIEW_RUNGS];
     const char       *rung_mime[OCD_PREVIEW_RUNGS];   /* static strings */
     int               stored;                   /* 1: both rungs are in the store   */
+    /* PAGE: which is wanted, the first 0; and how many there are. */
+    uint32_t          page, pages;
 } ocd_xfer_preview;
 
 /* An OPEN_R whose blob the store does not have, as against one it could not

@@ -380,6 +380,8 @@ type-specific payload. All multi-byte integers are **network byte order**
 > preserve — only a mismatch to detect loudly, which is why a frame *layout*
 > change moves the number even when it adds one byte.
 > Version 99 added `SET_EMAIL_PREFS` and `EMAIL_PREFS`, a person's email settings.
+> Version 101 added `PREVIEW_PAGE` and `PREVIEW_PAGE_INFO`, one page of a PDF.
+>
 > Version 100 added `MAIL_ADDRESS`, `MAIL_ADDRESS_INFO` and `OPEN_EMAIL_CONVERSATION`, email
 > into the workspace.
 
@@ -2576,6 +2578,15 @@ because a preview shows the image. Then, in order:
    data: bytes }` — sequential chunks, with the download path's backpressure.
 3. **`PREVIEW_END` (S → C), `0x0145`** `{ attachment_id: u64, rung: u8 }` —
    everything sent.
+
+**A PDF's pages (REQ-416).** A PDF has the two rungs of its first page, and any one page at the
+expanded size for the asking. **`PREVIEW_PAGE` (C → S), `0x01D0`** `{ attachment_id: u64, page:
+u32 }`, page 0 the first, under the same gate. The daemon draws it, so the answer can take some
+seconds, then: **`PREVIEW_PAGE_INFO` (S → C), `0x01D1`** `{ attachment_id: u64, page: u32, pages:
+u32, width: u32, height: u32, mime: str, total_size: u64 }`, `pages` being how many there are;
+`PREVIEW_CHUNK`s and `PREVIEW_END` at rung `3`, which `PREVIEW_BEGIN` never takes. There being
+no such page, or no PDF that can be drawn, is `PREVIEW_MISSING`; a client does not fetch the
+original in its place.
 
 One transfer at a time per connection, as for a download: a `PREVIEW_BEGIN`
 while another transfer runs is refused `TRANSFER_PROTOCOL` and the running one is
@@ -5185,6 +5196,8 @@ message type takes a value this table does not hold.
 | `0x01CD` | `MAIL_ADDRESS` | C → S | show, turn on, renew or turn off an email address (§5.9f) |
 | `0x01CE` | `MAIL_ADDRESS_INFO` | S → C | it as it is (§5.9f) |
 | `0x01CF` | `OPEN_EMAIL_CONVERSATION` | C → S | write to somebody outside by email (§5.9f) |
+| `0x01D0` | `PREVIEW_PAGE` | C → S | one page of a PDF (§5.14f) |
+| `0x01D1` | `PREVIEW_PAGE_INFO` | S → C | that page's size, and how many there are (§5.14f) |
 
 ### Reminders for people and channels (REQ-283)
 

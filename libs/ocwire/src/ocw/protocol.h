@@ -445,8 +445,11 @@
  *
  * 100: MAIL_ADDRESS and MAIL_ADDRESS_INFO (0x01CD, 0x01CE), a channel's or one's
  * own email address; OPEN_EMAIL_CONVERSATION (0x01CF), a conversation with
- * somebody outside by email, answered CHANNEL_INFO. New frames. */
-#define OCW_PROTOCOL_VERSION 100u
+ * somebody outside by email, answered CHANNEL_INFO. New frames.
+ *
+ * 101: PREVIEW_PAGE and PREVIEW_PAGE_INFO (0x01D0, 0x01D1), one page of a PDF
+ * drawn when it is asked for, its bytes on the preview's frames at rung 3. New frames. */
+#define OCW_PROTOCOL_VERSION 101u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1036,6 +1039,8 @@ typedef enum {
     OCW_MSG_MAIL_ADDRESS            = 0x01CD, /* C->S, show, turn on, renew or turn off an email address */
     OCW_MSG_MAIL_ADDRESS_INFO       = 0x01CE, /* S->C, the address as it is */
     OCW_MSG_OPEN_EMAIL_CONVERSATION = 0x01CF, /* C->S, write to an address outside; answered CHANNEL_INFO */
+    OCW_MSG_PREVIEW_PAGE         = 0x01D0, /* C->S, one page of a PDF */
+    OCW_MSG_PREVIEW_PAGE_INFO    = 0x01D1, /* S->C, that page's size, and how many there are */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -2879,6 +2884,14 @@ typedef struct { uint64_t attachment_id; } ocw_export_end;
  * original's format. */
 #define OCW_PREVIEW_RUNG_INLINE_WIRE   1u
 #define OCW_PREVIEW_RUNG_EXPANDED_WIRE 2u
+/* One page of a PDF (REQ-416): PREVIEW_PAGE asks for page `page` (0 the first),
+ * under the same gate; it is answered by PREVIEW_PAGE_INFO, then PREVIEW_CHUNKs
+ * and PREVIEW_END at this rung, or by an ERROR -- PREVIEW_MISSING when there is
+ * no such page, or it is not a PDF that can be drawn. Never asked for by
+ * PREVIEW_BEGIN. */
+#define OCW_PREVIEW_RUNG_PAGE_WIRE     3u
+typedef struct { uint64_t attachment_id; uint32_t page; } ocw_preview_page;
+typedef struct { uint64_t attachment_id; uint32_t page, pages, width, height; ocw_slice mime; uint64_t total_size; } ocw_preview_page_info;
 typedef struct { uint64_t attachment_id; uint8_t rung; } ocw_preview_begin;
 typedef struct { uint64_t attachment_id; uint8_t rung; uint32_t width; uint32_t height; ocw_slice mime;
                  uint64_t total_size; } ocw_preview_info;
@@ -3483,6 +3496,8 @@ ocw_result ocw_encode_audio_end(ocw_wbuf *w, uint16_t version, const ocw_audio_e
 ocw_result ocw_encode_export_get(ocw_wbuf *w, uint16_t version, const ocw_export_get *m);
 ocw_result ocw_encode_preview_begin(ocw_wbuf *w, uint16_t version, const ocw_preview_begin *m);
 ocw_result ocw_encode_preview_info(ocw_wbuf *w, uint16_t version, const ocw_preview_info *m);
+ocw_result ocw_encode_preview_page(ocw_wbuf *w, uint16_t version, const ocw_preview_page *m);
+ocw_result ocw_encode_preview_page_info(ocw_wbuf *w, uint16_t version, const ocw_preview_page_info *m);
 ocw_result ocw_encode_preview_chunk(ocw_wbuf *w, uint16_t version, const ocw_preview_chunk *m);
 ocw_result ocw_encode_preview_end(ocw_wbuf *w, uint16_t version, const ocw_preview_end *m);
 ocw_result ocw_encode_create_agent(ocw_wbuf *w, uint16_t version, const ocw_create_agent *m);
@@ -3794,6 +3809,8 @@ ocw_result ocw_decode_audio_end(ocw_rbuf *p, ocw_audio_end *m);
 ocw_result ocw_decode_export_get(ocw_rbuf *p, ocw_export_get *m);
 ocw_result ocw_decode_preview_begin(ocw_rbuf *p, ocw_preview_begin *m);
 ocw_result ocw_decode_preview_info(ocw_rbuf *p, ocw_preview_info *m);
+ocw_result ocw_decode_preview_page(ocw_rbuf *p, ocw_preview_page *m);
+ocw_result ocw_decode_preview_page_info(ocw_rbuf *p, ocw_preview_page_info *m);
 ocw_result ocw_decode_preview_chunk(ocw_rbuf *p, ocw_preview_chunk *m);
 ocw_result ocw_decode_preview_end(ocw_rbuf *p, ocw_preview_end *m);
 ocw_result ocw_decode_create_agent(ocw_rbuf *p, ocw_create_agent *m);

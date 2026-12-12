@@ -12,7 +12,7 @@ at the size drawn").
 ## 1. What is made, and when
 
 When an upload is confirmed (`UPLOAD_OK`) and the uploader called it an image
-(`image/*`), the network loop hands its storage key to a **transfer worker**,
+(`image/*`) or a PDF (`application/pdf`), the network loop hands its storage key to a **transfer worker**,
 which reads the original from the store, makes the previews and stores them. The
 uploader's type only decides whether to look: the worker goes by the file's own
 magic bytes (`ocd_preview_sniff`). Nothing of this reaches the uploader, and the
@@ -60,6 +60,7 @@ re-encoding it saves bytes.
 | JPEG | `FF D8 FF` | libjpeg-turbo, libjpeg API | JPEG, quality 82, optimised Huffman tables; scaled by libjpeg's own 1/2, 1/4 or 1/8 while decoding where the result still covers the expanded box |
 | PNG | the 8-byte signature | libspng, miniz as its zlib | PNG; RGBA kept when the image has alpha (an alpha colour type, or `tRNS`), RGB otherwise |
 | WebP | `RIFF`…`WEBP` | libwebp, incrementally | WebP: lossless in, lossless out (VP8L); lossy in, lossy out at quality 80; decoded straight to the expanded box by libwebp's own scaler |
+| PDF | `%PDF-` in the first 1024 bytes | pdfkit ([PDFKIT.md](./PDFKIT.md)) | its first page as PNG, drawn on white at the expanded box |
 | GIF | `GIF87a`/`GIF89a` | — | none: shown as itself, the client capping its size; a still of an animation is worse than the animation |
 | HEIC | an `ftyp` box with a HEIF brand | — | none: no decoder is linked, by choice (ARCH-137); the client offers the file |
 | animated PNG | an `acTL` chunk before the first `IDAT` | — | none: libspng would read the first frame only |
@@ -74,6 +75,18 @@ pixel's colour does not bleed into an opaque edge. The inline rung is made from
 the expanded one. EXIF orientation is not applied, because the clients draw the
 original without it: a preview looks as its original does.
 
+**A PDF, page by page.** Its first page gets the two rungs at upload, whatever its size, so a
+message shows it. Any page, the first included, is drawn when a client asks with
+`PREVIEW_PAGE` ([PROTOCOL.md](./PROTOCOL.md) §5.14f): a transfer worker reads the original,
+draws that one page at the expanded box and hands the PNG back in memory; it is sent and
+gone. A PDF that needs a password, is damaged past repair or has no pages gets no preview
+and no pages. One posted before this has no rungs, but its pages can be asked for.
+
+Text whose font is not in the file is drawn with a stand-in. The Chinese, Japanese and
+Korean one, Noto Sans CJK, is a file: `/usr/share/openchime/pdf/`, else `pdf/` beside the
+executable, put there by every package. Without it the daemon says so once as it starts, and
+that text is left out.
+
 ## 4. The four bounds
 
 This is the first place the daemon parses untrusted media, and anyone who can
@@ -86,6 +99,10 @@ off, though an operator can move the values.
 | byte cap | 32 MiB | `OPENCHIME_PREVIEW_MAX_BYTES` | the store's size for the blob, **before a byte is read** | a decode costing time and memory in proportion to a huge file |
 | pixel cap | 50 megapixels | `OPENCHIME_PREVIEW_MAX_PIXELS` | width × height **from the header, before any pixel buffer is allocated**: the JPEG's frame header, the PNG's `IHDR`, the WebP's `VP8`/`VP8L`/`VP8X` header | decompression bombs: a few hundred bytes claiming gigabytes of pixels |
 | time limit | 5 s | `OPENCHIME_PREVIEW_TIMEOUT_MS` | every row of the decode, resize and encode; libjpeg's progress monitor inside its own passes; between 64 KiB slices of a WebP; libwebp's encoder progress hook | a pathological file that is small and slow (a progressive JPEG of thousands of scans, say) |
+
+For a PDF the pixel cap is on the page as it would be drawn, the time limit is pdfkit's own
+deadline, looked at by work done, and one thing is added: it may hold no more than 192 MiB
+while it draws.
 
 libspng's own limits sit under ours: no chunk over 8 MiB, no more than 16 MiB of
 ancillary chunks cached. A JPEG decode stops on libjpeg's first corrupt-data
@@ -105,14 +122,15 @@ The three decoders, and the resize and encoders behind them, are fuzzed
 nightly (below). The bounds have their own tests
 (`tests/test/preview.c`): a byte cap one under the file, PNG and JPEG headers
 claiming 60 000 and 65 000 pixels a side, and the time limit on an injected
-clock that moves a second each time it is read.
+clock that moves a second each time it is read; and each of them again on a PDF.
 
 The nightly suite's `image` harness ([docs/details/TESTING.md](./TESTING.md) §2.2b),
 `tests/fuzzing/image.c`, makes previews of its input under boxes small enough
 that each is decoded rather than passed as small: every result must be one of
 the statuses, a made preview must probe as an image, and a refused one must
 hold no rung. Its corpus is a small JPEG, PNG with and without alpha, and
-lossy and lossless WebP; each night replays it
+lossy and lossless WebP, and a PDF of two pages, of which it also draws one page as a client
+asks for it; each night replays it
 and fuzzes from it under ASan and UBSan. The vendored decoders are linked as the
 daemon builds them, so the fuzzer's coverage is of `libs/openchimed/src/ocd/preview.c`; the
 sanitizers still watch every byte the decoders touch.

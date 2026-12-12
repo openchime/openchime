@@ -412,6 +412,10 @@ void ocg_draw_sidebar_surface(ocg_gfx *rt, float h);
  * server's declared mime — guessing from the filename would mean fetching
  * whatever someone chose to call a .png. */
 int ocg_draw_mime_is_image(const char *mime);
+/* A PDF: shown by its first page, and opened a page at a time (REQ-415, REQ-416). */
+int ocg_draw_mime_is_pdf(const char *mime);
+/* An image that was asked for and there is none of: not asked for again. */
+void ocg_draw_thumb_missed(uint64_t key);
 int ocg_draw_mime_previewed(const char *mime);
 /* The cache key an attachment of type `mime` is shown under at `rung`. */
 uint64_t ocg_draw_img_key(uint64_t id, const char *mime, uint8_t rung);

@@ -51,6 +51,14 @@ if [ -f "$STT/manifest" ]; then
   find "$stage/usr/share/openchime/stt" -type d -exec chmod 0755 {} +
   find "$stage/usr/share/openchime/stt" -type f -exec chmod 0644 {} +
 fi
+# The font PDFs are drawn with (docs/details/IMAGE-PREVIEWS.md §3), the same way.
+PDF="$(dirname "$BINARY")/pdf"
+if [ -f "$PDF/noto_sans_cjk_jp.otf" ]; then
+  mkdir -p "$stage/usr/share/openchime"
+  cp -r "$PDF" "$stage/usr/share/openchime/pdf"
+  find "$stage/usr/share/openchime/pdf" -type d -exec chmod 0755 {} +
+  find "$stage/usr/share/openchime/pdf" -type f -exec chmod 0644 {} +
+fi
 # The web client the daemon serves (docs/details/WEB.md), the same way.
 WEB="$(dirname "$BINARY")/web"
 if [ -f "$WEB/openchime.wasm" ]; then

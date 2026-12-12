@@ -1706,6 +1706,71 @@ static void test_lightbox_app(void) {
     room_close(&r);
 }
 
+/* pdf_app:
+ * - A PDF in a message shows its first page, with a "PDF" tag, and opens in the viewer. (Desktop)
+ * - The viewer shows a PDF a page at a time, "Page N of M", turned by its arrows, the arrow keys, Page Up, Page Down, Home and End. (Desktop)
+ * - A PDF that can't be shown says so, and can still be saved. (Desktop)
+ * - The daemon makes previews of a PDF's first page, and draws any page when it is asked for. (Server)
+ */
+static void test_pdf_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    size_t n = 0;
+    uint8_t *d = sample_pdf(4, &n);
+    uint64_t a = 0, bad = 0;
+    CHECK(d && upload_bytes(&r.bob, 1, "four.pdf", "application/pdf", d, n, &a) == 0 && post_with(&r.bob, 1, "the plan", &a, 1) == 0);
+    uint64_t m = newest_in(r.f.d, 1);
+    CHECK(upload_bytes(&r.bob, 1, "broken.pdf", "application/pdf", "no PDF here", 11, &bad) == 0 && post_with(&r.bob, 1, "this one is broken", &bad, 1) == 0);
+    uint64_t mb = newest_in(r.f.d, 1);
+    for (int k = 0; k < 100 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews") < 2; k++) synced(&r.bob);
+    CHECK(q(r.f.d, "SELECT COUNT(*) FROM attachment_previews WHERE attachment_id=%llu AND mime='image/png'", a) == 2);
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char id[80];
+        #define PAGE(N) do { for (int k = 0; k < 80 && !(ui_tree_has(c, "lightbox.page", NULL, 0) && ui_shows(c, "Page " #N " of 4")); k++) { ui_sync(c); ui_clock_advance(c, 5); } \
+                             CHECK_SCREEN(c, ui_shows(c, "Page " #N " of 4") && ui_tree_has(c, "lightbox.page", NULL, 0)); } while (0)
+        CHECK(open_conv(c, 1) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Open to view", 60) && ui_shows(c, "four.pdf") && ui_shows(c, "broken.pdf"));
+        CHECK(ui_check(c, "files", "pdf_message", &UI_DEFAULT) == 0);
+        snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)m, (unsigned long long)a);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        PAGE(1);
+        CHECK_SCREEN(c, ui_shows(c, "four.pdf") && !ui_tree_has(c, "lightbox.prev", NULL, 0) && ui_tree_has(c, "lightbox.next", NULL, 0) && ui_tree_has(c, "lightbox.save", NULL, 0));
+        CHECK(ui_check(c, "files", "pdf_first", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "lightbox.next") == 0);
+        PAGE(2);
+        CHECK(ui_key(c, "Right", 0, 0) == 0);
+        PAGE(3);
+        CHECK(ui_key(c, "PageDown", 0, 0) == 0);
+        PAGE(4);
+        CHECK_SCREEN(c, !ui_tree_has(c, "lightbox.next", NULL, 0) && ui_tree_has(c, "lightbox.prev", NULL, 0));
+        CHECK(ui_key(c, "PageDown", 0, 0) == 0);                                /* no further */
+        PAGE(4);
+        CHECK(ui_key(c, "Home", 0, 0) == 0);
+        PAGE(1);
+        CHECK(ui_key(c, "End", 0, 0) == 0);
+        PAGE(4);
+        CHECK(ui_key(c, "PageUp", 0, 0) == 0);
+        PAGE(3);
+        CHECK(ui_click_id(c, "lightbox.page") == 0 && ui_sync(c) == 0);         /* the page is for reading: pressed, it stays */
+        PAGE(3);
+        CHECK(ui_check(c, "files", "pdf_third", &UI_DEFAULT) == 0);
+        CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, !ui_tree_has(c, "lightbox.page", NULL, 0));
+        #undef PAGE
+        /* Only the first page's previews were ever stored. */
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachment_previews") == 2);
+        snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)mb, (unsigned long long)bad);
+        CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "This PDF can't be shown here. Save it to open it in another program.", 80) && ui_tree_has(c, "lightbox.save", NULL, 0));
+        CHECK(ui_check(c, "files", "pdf_app_end", &UI_DEFAULT) == 0);
+    }
+    free(d);
+    room_close(&r);
+}
+
 /* ==== The suite ======================================================================== */
 
 int run_files_tests(void) {
@@ -1724,6 +1789,7 @@ int run_files_tests(void) {
     FLOW(files_view_app);
     FLOW(image_app);
     FLOW(lightbox_app);
+    FLOW(pdf_app);
     FLOW(recently_deleted_app);
     FLOW(file_folders_app);
     FLOW(starred_recent_app);

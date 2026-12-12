@@ -555,6 +555,12 @@ ocd_dbres *ocd_dbw_process_preview_lookup(sqlite3 *db, const ocd_job *j) {
         return r;
     }
     r->pv_rung = j->pv_rung;
+    if (j->pv_rung == OCW_PREVIEW_RUNG_PAGE_WIRE) {          /* a page is drawn from the original itself */
+        r->pv_key = strdup(r->storage_key ? r->storage_key : "");
+        r->type = r->pv_key ? OCD_RES_PREVIEW_META : OCD_RES_PREVIEW_ERR;
+        if (!r->pv_key) r->err_code = OCW_ERR_INTERNAL;
+        return r;
+    }
     sqlite3_stmt *st = NULL;
     r->type = OCD_RES_PREVIEW_ERR;
     r->err_code = OCW_ERR_PREVIEW_MISSING;

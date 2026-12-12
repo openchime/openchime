@@ -421,6 +421,7 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             int n = ocg_lightbox_lb_items(it, 512), i = ocg_lightbox_lb_index(it, n);
             if (i >= 0 && it[i].video) { ocg_lightbox_lb_play(hwnd); return 1; }
         }
+        if (ocg_lightbox_pdf_click(hwnd, (float)x, (float)y)) return 1;
         ocg_ui_lightbox_set(0); return 1;
     }
     /* A pane's ✕. One test for every pane, because there is one header:
@@ -2662,6 +2663,10 @@ static int on_tick(ocg_window *hwnd) {
                     ocg_ui_invalidate();
                 }
             }
+            {   /* A PDF's picture there is none of: said at once, not waited for. */
+                uint64_t mid; uint8_t mrung;
+                if (oca_model_take_missing((oca_model *)m, &mid, &mrung)) { ocg_draw_thumb_missed(OCG_IMG_KEY(mid, mrung)); ocg_ui_invalidate(); }
+            }
             /* A fetch that never came back — a reclaimed or oversized image.
              * Mark it so the transcript stops asking on every frame. */
             ocg_composer_vm_tick(hwnd, m);
@@ -3658,6 +3663,7 @@ static int on_key_down(ocg_window *hwnd, int wp) {
         }
         if (OCG_VM_UP() && ocg_composer_vm_key(hwnd, wp)) { ocg_ui_invalidate(); return 0; }
         if (wp == OCG_KEY_ESCAPE && ocg_ui_lightbox()) { ocg_ui_lightbox_set(0); ocg_ui_invalidate(); return 0; }
+        if (ocg_ui_lightbox() && ocg_lightbox_pdf_key(wp)) return 0;
         if (ocg_ui_lightbox() && (wp == OCG_KEY_LEFT || wp == OCG_KEY_RIGHT)) { ocg_lightbox_lb_step(wp == OCG_KEY_LEFT ? -1 : +1); return 0; }
         if (ocg_ui_lightbox() && wp == OCG_KEY_RETURN) { ocg_lightbox_lb_play(hwnd); ocg_ui_invalidate(); return 0; }
         /* Esc pops the context pane back to the member list before it reaches

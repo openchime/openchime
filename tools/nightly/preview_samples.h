@@ -13,6 +13,9 @@ static inline uint8_t *sample_jpeg(uint32_t w, uint32_t h, size_t *len);
 static inline uint8_t *sample_png(uint32_t w, uint32_t h, int alpha, size_t *len);
 /* A w x h WebP, lossless or lossy. */
 static inline uint8_t *sample_webp(uint32_t w, uint32_t h, int lossless, size_t *len);
+/* A PDF of `n` pages, each 200 by 300 points: "Page k", and a square that is red on the
+ * first, green on the second, blue on the third and so on round. */
+static inline uint8_t *sample_pdf(int n, size_t *len);
 
 
 /* ---- the implementation, inlined: a test folder holds no helper .c ---- */
@@ -110,6 +113,24 @@ static inline uint8_t *sample_webp(uint32_t w, uint32_t h, int lossless, size_t 
     WebPFree(enc);
     *len = n;
     return out;
+}
+
+static inline uint8_t *sample_pdf(int n, size_t *len) {
+    size_t cap = 600 + (size_t)n * 400, at = 0;
+    char *b = malloc(cap);
+    if (!b) return NULL;
+    at += (size_t)snprintf(b + at, cap - at, "%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count %d/Kids[", n);
+    for (int i = 0; i < n; i++) at += (size_t)snprintf(b + at, cap - at, "%d 0 R ", 10 + 2 * i);
+    at += (size_t)snprintf(b + at, cap - at, "]>>endobj\n3 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>endobj\n");
+    for (int i = 0; i < n; i++) {
+        char c[160];
+        int l = snprintf(c, sizeof c, "%s rg 50 60 100 100 re f 0 g BT /F 28 Tf 40 230 Td (Page %d) Tj ET", i % 3 == 0 ? "1 0 0" : i % 3 == 1 ? "0 1 0" : "0 0 1", i + 1);
+        at += (size_t)snprintf(b + at, cap - at, "%d 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Resources<</Font<</F 3 0 R>>>>/Contents %d 0 R>>endobj\n"
+                                                 "%d 0 obj<</Length %d>>stream\n%s\nendstream endobj\n", 10 + 2 * i, 11 + 2 * i, 11 + 2 * i, l, c);
+    }
+    at += (size_t)snprintf(b + at, cap - at, "trailer<</Root 1 0 R/Size %d>>\n", 10 + 2 * n);
+    *len = at;
+    return (uint8_t *)b;
 }
 
 #endif

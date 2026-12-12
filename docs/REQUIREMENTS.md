@@ -1384,8 +1384,17 @@ where one exists.
   asked for the rung matching the size it draws an image at ([PROTOCOL.md](./details/PROTOCOL.md)
   §5.14f), so a channel of photos has rendered without its originals being
   downloaded.
+- **REQ-415.** A **PDF** has had the same two previews, of its first page, as PNGs: a
+  message has shown that page, with the file's name and what it is. One that is
+  damaged, needs a password or has no pages has had none, and has been offered as a
+  file.
+- **REQ-416.** A PDF has been **read in the client, a page at a time**, without being
+  saved or another program opened: which page of how many, the next and the one before,
+  the first and the last, by button and by key, and the file saved from there. Each page
+  has been drawn by the daemon when it was asked for, for whoever may download the file,
+  under the bounds of REQ-391, and stored nowhere.
 - **REQ-391.** Making a preview has been **bounded four ways**, none of which can be
-  turned off: only hardened decoders (libjpeg-turbo, libspng, libwebp), a cap on
+  turned off: only hardened decoders (libjpeg-turbo, libspng, libwebp, and for a PDF pdfkit, ARCH-143), a cap on
   the bytes decoded, a cap on the pixels read from the image's header **before
   any pixel buffer is allocated** (what stops a decompression bomb), and a time
   limit. An image refused by a bound, or one that does not decode, has simply had

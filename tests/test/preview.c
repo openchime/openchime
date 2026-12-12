@@ -8,6 +8,8 @@
  *   - each bound refuses a crafted input: the byte cap, the pixel cap read
  *     from a header that claims a huge image (allocating nothing for it), and
  *     the time limit on an injected clock that moves;
+ *   - a PDF gets both rungs of its first page, any one of its pages is drawn, under
+ *     the same bounds, and one that is damaged, locked or short of pages is refused;
  *   - damaged input is refused, never crashed on;
  *   - the transfer worker's job reads an original from the store, makes and
  *     stores both rungs, and stores nothing for an image that gets none;
@@ -90,6 +92,8 @@ static void test_sniff(void) {
     CHECK(ocd_preview_sniff((const uint8_t *)"GIF89a\x01\x00", 8) == OCD_IMG_GIF);
     CHECK(ocd_preview_sniff((const uint8_t *)"\0\0\0\x18" "ftypheic\0\0\0\0", 16) == OCD_IMG_HEIC);
     CHECK(ocd_preview_sniff((const uint8_t *)"hello", 5) == OCD_IMG_UNKNOWN);
+    CHECK(ocd_preview_sniff((const uint8_t *)"%PDF-1.7\n", 9) == OCD_IMG_PDF);
+    CHECK(ocd_preview_sniff((const uint8_t *)"From: x\r\n\r\n%PDF-1.7", 19) == OCD_IMG_PDF);
 }
 
 static void test_made_per_format(void) {
@@ -161,7 +165,7 @@ static void test_passthrough(void) {
     static const uint8_t heic[] = "\0\0\0\x18" "ftypheic\0\0\0\0mif1heic";
     CHECK(ocd_preview_make(heic, sizeof heic - 1, NULL, &s) == OCD_PREVIEW_PASSTHROUGH);
     CHECK(s.format == OCD_IMG_HEIC);
-    CHECK(ocd_preview_make((const uint8_t *)"%PDF-1.7", 8, NULL, &s) == OCD_PREVIEW_PASSTHROUGH);
+    CHECK(ocd_preview_make((const uint8_t *)"PK\x03\x04 a zip", 10, NULL, &s) == OCD_PREVIEW_PASSTHROUGH);
 
     /* An animated PNG: an acTL chunk put in after the IHDR. */
     size_t n;
@@ -285,6 +289,97 @@ static void test_damaged(void) {
     free(w);
     CHECK(ocd_preview_make((const uint8_t *)"\xFF\xD8\xFF", 3, NULL, &s) == OCD_PREVIEW_MALFORMED);
     CHECK(ocd_preview_make((const uint8_t *)"\x89PNG\r\n\x1a\n", 8, NULL, &s) == OCD_PREVIEW_MALFORMED);
+}
+
+/* ---- PDFs (REQ-415, REQ-416) ------------------------------------------------ */
+
+/* The colour at the middle of a page's square, in a PNG this daemon made: 'r', 'g', 'b'. */
+static char square_in(const uint8_t *png, size_t n, uint32_t w, uint32_t h) {
+    spng_ctx *c = spng_ctx_new(0);
+    size_t sz = 0;
+    uint8_t *px = NULL;
+    char is = 0;
+    if (c && spng_set_png_buffer(c, png, n) == 0 && spng_decoded_image_size(c, SPNG_FMT_RGB8, &sz) == 0 && sz == (size_t)w * h * 3 && (px = malloc(sz)) &&
+        spng_decode_image(c, px, sz, SPNG_FMT_RGB8, 0) == 0) {
+        const uint8_t *p = px + 3 * ((size_t)(h * 19 / 30) * w + w / 2);
+        is = p[0] > 200 && p[1] < 50 ? 'r' : p[1] > 200 && p[0] < 50 ? 'g' : p[2] > 200 && p[0] < 50 ? 'b' : '?';
+    }
+    free(px);
+    spng_ctx_free(c);
+    return is;
+}
+
+static void test_pdf(void) {
+    size_t n = 0;
+    uint8_t *d = sample_pdf(3, &n);
+    ocd_preview_limits lim = small_boxes();
+    ocd_preview_set s;
+    CHECK(d && ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_MADE && s.format == OCD_IMG_PDF && s.width == 200 && s.height == 300);
+    CHECK(s.rung[0].width == 32 && s.rung[0].height == 48 && s.rung[1].width == 107 && s.rung[1].height == 160);
+    CHECK(strcmp(s.rung[0].mime, "image/png") == 0 && strcmp(s.rung[1].mime, "image/png") == 0);
+    CHECK(square_in(s.rung[0].data, s.rung[0].len, 32, 48) == 'r' && square_in(s.rung[1].data, s.rung[1].len, 107, 160) == 'r');
+    ocd_preview_set_free(&s);
+
+    /* Any one page, and how many there are. */
+    static const char WANT[3] = { 'r', 'g', 'b' };
+    ocd_preview_rung r;
+    uint32_t pages = 0;
+    for (uint32_t i = 0; i < 3; i++) {
+        CHECK(ocd_preview_page(d, n, &lim, i, &r, &pages) == OCD_PREVIEW_MADE && pages == 3 && r.width == 107 && r.height == 160);
+        CHECK(r.data && square_in(r.data, r.len, r.width, r.height) == WANT[i]);
+        free(r.data);
+    }
+    /* None past the end, and nothing held for it; what is no PDF has no pages. */
+    CHECK(ocd_preview_page(d, n, &lim, 3, &r, &pages) == OCD_PREVIEW_MALFORMED && pages == 3 && !r.data);
+    CHECK(ocd_preview_page(d, n, &lim, UINT32_MAX, &r, &pages) == OCD_PREVIEW_MALFORMED && !r.data);
+    CHECK(ocd_preview_page((const uint8_t *)"hello", 5, &lim, 0, &r, &pages) == OCD_PREVIEW_PASSTHROUGH && pages == 0);
+
+    /* The bounds: bytes, pixels, and time on a clock that moves as it is read. */
+    lim.max_bytes = n - 1;
+    CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TOO_BIG);
+    CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TOO_BIG);
+    lim = small_boxes();
+    lim.max_pixels = 100 * 100;
+    CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TOO_MANY_PX && !r.data);
+    CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TOO_MANY_PX && !s.rung[0].data);
+    lim = small_boxes();
+    uint64_t t = 0;
+    lim.clock_ms = racing;
+    lim.clock_ctx = &t;
+    lim.timeout_ms = 1;
+    CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TIMED_OUT && !r.data);
+    CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TIMED_OUT && !s.rung[0].data && !s.rung[1].data);
+    /* While it draws, and not only before and after: a page with much on it looks at the
+     * clock many more times than one with little, which is as tall. */
+    lim.timeout_ms = UINT32_MAX;
+    uint64_t looks[2] = { 0, 0 };
+    for (int k = 0; k < 2; k++) {
+        size_t cap = 400000, at = 0;
+        char *big = malloc(cap);
+        CHECK(big != NULL);
+        if (!big) break;
+        at += (size_t)snprintf(big, cap, "%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj "
+                                         "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Contents 4 0 R>>endobj 4 0 obj<</Length 1>>stream\n");
+        for (int i = 0; i < (k ? 8000 : 1); i++) at += (size_t)snprintf(big + at, cap - at, "0 0 m 200 300 l 90 0 l f\n");
+        at += (size_t)snprintf(big + at, cap - at, "endstream endobj trailer<</Root 1 0 R>>");
+        t = 0;
+        CHECK(ocd_preview_page((const uint8_t *)big, at, &lim, 0, &r, &pages) == OCD_PREVIEW_MADE);
+        free(r.data);
+        looks[k] = t / 1000;
+        free(big);
+    }
+    CHECK(looks[1] > looks[0] + 100);
+    lim = small_boxes();
+
+    /* Cut short, with no pages, or locked by a password: none. */
+    CHECK(ocd_preview_make((const uint8_t *)"%PDF-1.7\n", 9, &lim, &s) == OCD_PREVIEW_MALFORMED && !s.rung[0].data);
+    static const char NONE[] = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj trailer<</Root 1 0 R>>";
+    CHECK(ocd_preview_make((const uint8_t *)NONE, sizeof NONE - 1, &lim, &s) == OCD_PREVIEW_MALFORMED);
+    static const char LOCKED[] = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj "
+                                 "4 0 obj<</Filter/Standard/V 2/R 3/Length 128/P -44/O(0123456789abcdef0123456789abcdef)/U(0123456789abcdef0123456789abcdef)>>endobj trailer<</Root 1 0 R/Encrypt 4 0 R/ID[(a)(a)]>>";
+    CHECK(ocd_preview_make((const uint8_t *)LOCKED, sizeof LOCKED - 1, &lim, &s) == OCD_PREVIEW_MALFORMED);
+    CHECK(ocd_preview_page((const uint8_t *)LOCKED, sizeof LOCKED - 1, &lim, 0, &r, &pages) == OCD_PREVIEW_MALFORMED && pages == 0);
+    free(d);
 }
 
 /* ---- the transfer worker's job ---------------------------------------------- */
@@ -561,6 +656,7 @@ int run_preview_tests(void) {
     test_byte_cap();
     test_pixel_cap();
     test_time_limit();
+    test_pdf();
     test_damaged();
     test_worker();
     test_rows();

@@ -107,6 +107,12 @@ in full here, as those licences require.
                    MIT
   Noto Sans        SIL OFL 1.1  the font a call's recording names people in,
                                 embedded as data
+  Liberation fonts SIL OFL 1.1  the fonts a PDF's page is drawn with when its
+    2.1.5, Noto                 own are not in it; Noto Sans CJK JP is the
+    Sans Symbols 2              data in pdf/, the others are embedded
+    and CJK JP
+  Adobe CMaps and  BSD-3-Clause what the letters of a PDF's fonts are
+    glyph list
   libjpeg-turbo    IJG, BSD-3-  decoding and encoding JPEG image previews
     3.2.1          Clause, Zlib
   libspng 0.7.4    BSD-2-Clause decoding and encoding PNG image previews
@@ -191,6 +197,10 @@ emit "miniz 3.1.2 -- MIT License" "${root}/external/miniz/LICENSE"
 emit "libwebp 1.6.0 -- BSD 3-Clause License" "${root}/external/libwebp/COPYING"
 emit "libwebp 1.6.0 -- Additional IP Rights Grant (Patents)" "${root}/external/libwebp/PATENTS"
 emit "Noto Sans -- SIL Open Font License 1.1" "${root}/external/fonts/OFL.txt"
+emit "Liberation fonts 2.1.5 -- SIL Open Font License 1.1" "${root}/external/fonts/Liberation-LICENSE"
+emit "Noto Sans Symbols 2 -- SIL Open Font License 1.1" "${root}/external/fonts/NotoSansSymbols2-OFL.txt"
+emit "Noto Sans CJK JP -- SIL Open Font License 1.1" "${root}/libs/pdfkit/data/noto_sans_cjk_jp_license"
+emit "Adobe CMap resources and glyph list -- BSD 3-Clause License" "${root}/libs/pdfkit/data/cmaps_license"
 
 if [ "$TTS" = 1 ]; then
   emit "The voice model -- Apache License 2.0" "${root}/libs/ttskit/data/voice_license"

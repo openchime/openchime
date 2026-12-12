@@ -22,7 +22,7 @@
 
 struct ocd_blobstore   { const ocd_blob_backend *be; void *store; };
 struct ocd_blob_writer { const ocd_blob_backend *be; void *w; };
-struct ocd_blob_reader { const ocd_blob_backend *be; void *r; };
+struct ocd_blob_reader { const ocd_blob_backend *be; void *r; uint8_t *mem; size_t len, at; };     /* `mem`: no backend, these bytes */
 
 /* --- Local filesystem backend --------------------------------------------- */
 
@@ -288,13 +288,27 @@ ocd_blob_reader *ocd_blob_get_begin(ocd_blobstore *bs, const char *key, uint64_t
     return pr;
 }
 
+ocd_blob_reader *ocd_blob_get_memory(uint8_t *data, size_t len) {
+    ocd_blob_reader *r = data ? calloc(1, sizeof *r) : NULL;
+    if (!r) { free(data); return NULL; }
+    r->mem = data;
+    r->len = len;
+    return r;
+}
+
 long ocd_blob_get_chunk(ocd_blob_reader *r, void *buf, size_t cap) {
+    if (r && r->mem) {
+        size_t n = r->len - r->at < cap ? r->len - r->at : cap;
+        memcpy(buf, r->mem + r->at, n);
+        r->at += n;
+        return (long)n;
+    }
     return (r && r->be) ? r->be->get_chunk(r->r, buf, cap) : -1;
 }
 
 void ocd_blob_get_close(ocd_blob_reader *r) {
     if (!r) return;
-    r->be->get_close(r->r);
+    if (r->mem) free(r->mem); else r->be->get_close(r->r);
     free(r);
 }
 

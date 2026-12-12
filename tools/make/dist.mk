@@ -62,10 +62,10 @@ $(eval $(call oc_client_flavour,flatpak,$(FLATPAK_SYSROOT)))
 # `make dist PART=<part>` is one rule of four, the one PART names: its
 # prerequisites are that artifact's, its recipe builds and checks it.
 ifeq ($(PART),packages)
-dist: $(rel_DIR)/openchimed build/tts/manifest build/stt/manifest $(WEB_JS)
+dist: $(rel_DIR)/openchimed build/tts/manifest build/stt/manifest build/pdf/noto_sans_cjk_jp.otf $(WEB_JS)
 	rm -rf $(DIST) && mkdir -p $(DIST)
 	cp $(rel_DIR)/openchimed $(DIST)/openchimed
-	cp -r build/tts build/stt $(DIST)/
+	cp -r build/tts build/stt build/pdf $(DIST)/
 	mkdir -p $(DIST)/web && cp build/web/openchime.wasm build/web/openchime.wasm.gz $(DIST)/web/
 	tools/packaging/build_rpm.sh     $(PKG_VERSION) $(PKG_ARCH) $(DIST)/openchimed $(DIST) >/dev/null
 	tools/packaging/build_deb.sh     $(PKG_VERSION) $(PKG_ARCH) $(DIST)/openchimed $(DIST)

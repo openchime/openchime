@@ -114,6 +114,9 @@ int ocd_blob_release(ocd_blobstore *bs, const char *key);
  * store could not be read. */
 ocd_blob_reader *ocd_blob_get_begin(ocd_blobstore *bs, const char *key, uint64_t *size_out);
 /* Fill up to `cap` bytes; returns bytes read (>0), 0 at EOF, <0 on error. */
+/* A reader over `len` bytes already in memory (malloc'd, taken even when it fails):
+ * what was made for one reader and is stored nowhere is sent as a blob is. */
+ocd_blob_reader *ocd_blob_get_memory(uint8_t *data, size_t len);
 long ocd_blob_get_chunk(ocd_blob_reader *r, void *buf, size_t cap);
 void ocd_blob_get_close(ocd_blob_reader *r);
 

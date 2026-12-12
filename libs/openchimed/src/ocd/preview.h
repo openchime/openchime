@@ -4,13 +4,15 @@
  * The daemon makes two smaller copies of an uploaded JPEG, PNG or WebP --
  * the inline rung, which a message shows in the timeline, and the expanded
  * rung, which the image viewer shows -- once, at upload, so a reader never
- * downloads a multi-megabyte original to see a thumbnail. Each copy keeps its
- * original's format: a screenshot stays lossless, a photo stays lossy.
+ * downloads a multi-megabyte original to see a thumbnail. A PDF's are of its first
+ * page, and ocd_preview_page draws any one. Each copy keeps its
+ * original's format, a page being a PNG: a screenshot stays lossless, a photo stays lossy.
  *
  * This is the first place the daemon parses untrusted media, so every decode
  * is bounded four ways and none of the bounds can be turned off:
  *
- *   - only the hardened decoders: libjpeg-turbo, libspng, libwebp;
+ *   - only the hardened decoders: libjpeg-turbo, libspng, libwebp, and pdfkit,
+ *     held besides to OCD_PREVIEW_PDF_BYTES of memory;
  *   - a byte cap: an input larger than `max_bytes` is not decoded;
  *   - a pixel cap: the dimensions are read from the header and checked
  *     against `max_pixels` BEFORE any pixel buffer is allocated, which is what
@@ -46,6 +48,8 @@
 /* An image no larger than the inline box on both sides and no larger than
  * this many bytes gets no preview: the original is as cheap to send. */
 #define OCD_PREVIEW_SMALL_BYTES         (256u << 10)
+/* What drawing a PDF's page may hold at once. */
+#define OCD_PREVIEW_PDF_BYTES           (192u << 20)
 
 typedef struct {
     uint32_t inline_px;     /* longer side of the inline rung's box            */
@@ -58,6 +62,10 @@ typedef struct {
      * mechanism rather than by how fast this machine is. */
     uint64_t (*clock_ms)(void *ctx);
     void      *clock_ctx;
+    /* Noto Sans CJK, for a PDF whose Chinese, Japanese or Korean font is not in it;
+     * NULL and that text is left out. Borrowed. */
+    const uint8_t *cjk;
+    size_t         cjk_len;
 } ocd_preview_limits;
 
 typedef enum {
@@ -67,6 +75,7 @@ typedef enum {
     OCD_IMG_WEBP,
     OCD_IMG_GIF,
     OCD_IMG_HEIC,
+    OCD_IMG_PDF,
 } ocd_img_format;
 
 typedef enum {
@@ -113,6 +122,14 @@ int ocd_preview_probe(const uint8_t *buf, size_t len, uint32_t *w, uint32_t *h);
  * out->status. A NULL `lim` is the defaults. */
 ocd_preview_status ocd_preview_make(const uint8_t *buf, size_t len, const ocd_preview_limits *lim,
                                   ocd_preview_set *out);
+
+/* Page `page` (0 the first) of the PDF in `buf`, as a PNG whose longer side is the
+ * expanded rung's, and how many there are: OCD_PREVIEW_MADE and `out` the caller's
+ * to free (out->data), or why not. `*pages` is said whenever the file was read.
+ * OCD_PREVIEW_MALFORMED for no such page, a damaged file or one that needs a
+ * password; OCD_PREVIEW_PASSTHROUGH for what is not a PDF. */
+ocd_preview_status ocd_preview_page(const uint8_t *buf, size_t len, const ocd_preview_limits *lim, uint32_t page,
+                                  ocd_preview_rung *out, uint32_t *pages);
 
 void ocd_preview_set_free(ocd_preview_set *s);
 

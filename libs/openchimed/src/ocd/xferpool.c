@@ -79,6 +79,32 @@ static int put_all(ocd_blobstore *bs, const char *key, const uint8_t *data, size
     return ocd_blob_put_commit(bw);
 }
 
+/* The original a preview is made from, whole: malloc'd, or NULL with why in
+ * pv->status, or j->rc where the store failed. The byte cap is before any read. */
+static uint8_t *read_original(ocd_blobstore *bs, ocd_xfer_job *j, size_t *len) {
+    ocd_xfer_preview *pv = j->pv;
+    uint64_t size = 0;
+    ocd_blob_reader *br = ocd_blob_get_begin(bs, j->key, &size);
+    if (!br) { j->rc = -1; return NULL; }
+    if (size > pv->lim.max_bytes) {
+        ocd_blob_get_close(br);
+        pv->status = OCD_PREVIEW_TOO_BIG;
+        return NULL;
+    }
+    uint8_t *buf = malloc(size ? (size_t)size : 1);
+    if (!buf) { ocd_blob_get_close(br); pv->status = OCD_PREVIEW_NO_MEMORY; return NULL; }
+    size_t got = 0;
+    while (got < size) {
+        long n = ocd_blob_get_chunk(br, buf + got, (size_t)size - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    ocd_blob_get_close(br);
+    if (got != size) { free(buf); j->rc = -1; return NULL; }
+    *len = got;
+    return buf;
+}
+
 /* An attachment's previews (ARCH-137): decode, resize and encode are CPU work
  * of the same kind as the blob I/O around them, which is why they run here and
  * never on the network loop. Whatever goes wrong, the outcome is only "no
@@ -88,24 +114,9 @@ static void run_preview(ocd_blobstore *bs, ocd_xfer_job *j) {
     j->rc = 0;
     if (!pv) { j->rc = -1; return; }
     pv->status = OCD_PREVIEW_MALFORMED;
-    uint64_t size = 0;
-    ocd_blob_reader *br = ocd_blob_get_begin(bs, j->key, &size);
-    if (!br) { j->rc = -1; return; }
-    if (size > pv->lim.max_bytes) {                 /* the byte cap, before any read */
-        ocd_blob_get_close(br);
-        pv->status = OCD_PREVIEW_TOO_BIG;
-        return;
-    }
-    uint8_t *buf = malloc(size ? (size_t)size : 1);
-    if (!buf) { ocd_blob_get_close(br); pv->status = OCD_PREVIEW_NO_MEMORY; return; }
     size_t got = 0;
-    while (got < size) {
-        long n = ocd_blob_get_chunk(br, buf + got, (size_t)size - got);
-        if (n <= 0) break;
-        got += (size_t)n;
-    }
-    ocd_blob_get_close(br);
-    if (got != size) { free(buf); j->rc = -1; return; }
+    uint8_t *buf = read_original(bs, j, &got);
+    if (!buf) return;
 
     ocd_preview_set set;
     pv->status = ocd_preview_make(buf, got, &pv->lim, &set);
@@ -128,6 +139,26 @@ static void run_preview(ocd_blobstore *bs, ocd_xfer_job *j) {
         return;
     }
     pv->stored = 1;
+}
+
+/* One page of a PDF, drawn for whoever asked and stored nowhere. */
+static void run_page(ocd_blobstore *bs, ocd_xfer_job *j) {
+    ocd_xfer_preview *pv = j->pv;
+    size_t got = 0;
+    j->rc = 0;
+    if (!pv) { j->rc = -1; return; }
+    uint8_t *buf = read_original(bs, j, &got);
+    if (!buf) { if (!j->rc) j->rc = OCD_XFER_GONE; return; }
+    ocd_preview_rung r;
+    pv->status = ocd_preview_page(buf, got, &pv->lim, pv->page, &r, &pv->pages);
+    free(buf);
+    if (pv->status != OCD_PREVIEW_MADE) { j->rc = OCD_XFER_GONE; return; }
+    pv->rung_w[0] = r.width;
+    pv->rung_h[0] = r.height;
+    pv->rung_mime[0] = r.mime;
+    j->blob_size = r.len;
+    j->br = ocd_blob_get_memory(r.data, r.len);
+    if (!j->br) j->rc = -1;
 }
 
 /* Run one job against the blob store. Called on a worker thread with no lock
@@ -180,6 +211,9 @@ static void run_job(ocd_blobstore *bs, ocd_xfer_job *j) {
         break;
     case OCD_XFER_PREVIEW:
         run_preview(bs, j);
+        break;
+    case OCD_XFER_PAGE:
+        run_page(bs, j);
         break;
     case OCD_XFER_RELEASE:
         j->rc = ocd_blob_release(bs, j->key);
@@ -260,7 +294,7 @@ ocd_xferpool *ocd_xferpool_start(ocd_blobstore *bs, int nthreads) {
 static void release_owned(ocd_xfer_job *j) {
     switch (j->op) {
     case OCD_XFER_OPEN_W: case OCD_XFER_OPEN_R:
-    case OCD_XFER_COMMIT: case OCD_XFER_ABORT: case OCD_XFER_CLOSE:
+    case OCD_XFER_COMMIT: case OCD_XFER_ABORT: case OCD_XFER_CLOSE: case OCD_XFER_PAGE:
         if (j->bw) ocd_blob_put_abort(j->bw);
         if (j->br) ocd_blob_get_close(j->br);
         break;

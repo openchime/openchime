@@ -738,6 +738,23 @@ int ocd_nl_frame_download_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw
     return FRAME_NEXT;
 }
 
+/* Noto Sans CJK, for PDFs (ocd_netloop_pdf_font). Set before the loop runs. */
+static const uint8_t *g_pdf_font;
+static size_t g_pdf_font_len;
+void ocd_netloop_pdf_font(const uint8_t *font, size_t len) { g_pdf_font = font; g_pdf_font_len = len; }
+
+static void preview_limits(ocd_preview_limits *l) {
+    const ocd_config *cfg = ocd_config_get();
+    ocd_preview_limits_default(l);
+    l->inline_px = (uint32_t)cfg->previews.inline_px;
+    l->expanded_px = (uint32_t)cfg->previews.expanded_px;
+    l->max_bytes = cfg->previews.max_bytes;
+    l->max_pixels = cfg->previews.max_pixels;
+    l->timeout_ms = (uint32_t)cfg->previews.timeout_ms;
+    l->cjk = g_pdf_font;
+    l->cjk_len = g_pdf_font_len;
+}
+
 /* An image preview (ARCH-137): the download's gate, then the rung. */
 int ocd_nl_frame_preview_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
@@ -759,6 +776,30 @@ int ocd_nl_frame_preview_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw,
     j->pv_rung = pb.rung;
     c->xfer.preview = pb.rung;
     c->xfer.attachment_id = pb.attachment_id;
+    ocd_nl_xfer_submit(dbw, &c->xfer, j);
+    c->xfer.state = XFER_DOWN_AWAIT_LOOKUP;
+    return FRAME_NEXT;
+}
+
+/* One page of a PDF (REQ-416): the same gate, then a worker draws it. */
+int ocd_nl_frame_preview_page(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
+                   size_t flen, ocw_header hdr, ocw_rbuf p) {
+    (void)ep; (void)conns; (void)frame; (void)flen; (void)hdr;
+    ocw_preview_page pp;
+    if (ocw_decode_preview_page(&p, &pp) != OCW_OK) return -1;
+    uint32_t no = c->xfer.state != XFER_NONE ? OCW_ERR_TRANSFER_PROTOCOL : !ocd_config_get()->previews.enabled ? OCW_ERR_PREVIEW_MISSING : 0;
+    if (no) {
+        if (ocd_nl_send_transfer_error(c, pp.attachment_id, no) != 0) return -1;
+        return FRAME_NEXT;
+    }
+    ocd_job *j = ocd_job_new(OCD_JOB_PREVIEW_LOOKUP, c->conn_id);
+    if (!j) return -1;
+    j->user_id = c->user_id;
+    j->attachment_id = pp.attachment_id;
+    j->pv_rung = OCW_PREVIEW_RUNG_PAGE_WIRE;
+    c->xfer.preview = OCW_PREVIEW_RUNG_PAGE_WIRE;
+    c->xfer.pv_page = pp.page;
+    c->xfer.attachment_id = pp.attachment_id;
     ocd_nl_xfer_submit(dbw, &c->xfer, j);
     c->xfer.state = XFER_DOWN_AWAIT_LOOKUP;
     return FRAME_NEXT;
@@ -912,8 +953,10 @@ void ocd_nl_result_preview_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     x->dl_mime = strdup(r->pv_mime ? r->pv_mime : "");
     x->pv_w = r->pv_w;
     x->pv_h = r->pv_h;
-    ocd_xfer_job *j = ocd_xfer_job_new(OCD_XFER_OPEN_R, c->conn_id);
-    if (!j || !x->dl_mime || !(j->key = strdup(r->pv_key ? r->pv_key : ""))) {
+    const int page = r->pv_rung == OCW_PREVIEW_RUNG_PAGE_WIRE;
+    ocd_xfer_job *j = ocd_xfer_job_new(page ? OCD_XFER_PAGE : OCD_XFER_OPEN_R, c->conn_id);
+    if (j && page && (j->pv = calloc(1, sizeof *j->pv))) { preview_limits(&j->pv->lim); j->pv->page = x->pv_page; }
+    if (!j || !x->dl_mime || (page && !j->pv) || !(j->key = strdup(r->pv_key ? r->pv_key : ""))) {
         ocd_xfer_job_free(j);
         int fd = c->fd;
         ocd_nl_send_transfer_error(c, r->attachment_id, OCW_ERR_INTERNAL);   /* resets the transfer */
@@ -927,6 +970,7 @@ void ocd_nl_result_preview_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     x->in_flight = 1;
     ocd_xferpool_submit(ocd_nl_xfers, j);
     ocd_nl_update_interest(ep, c);
+    if (page) return;
     /* Served: the last of its kind to be reclaimed. */
     ocd_job *tj = ocd_job_new(OCD_JOB_PREVIEW_TOUCH, 0);
     if (tj) { tj->attachment_id = r->attachment_id; tj->pv_rung = r->pv_rung; ocd_dbwriter_submit(dbw, tj); }
@@ -1059,7 +1103,7 @@ void ocd_nl_result_file_channels(int ep, conn **conns, ocd_dbwriter *dbw, ocd_db
 static void preview_submit(uint64_t attachment_id, const char *storage_key, const char *mime) {
     const ocd_config *cfg = ocd_config_get();
     if (!cfg->previews.enabled || !ocd_nl_xfers || !storage_key || !*storage_key || !mime ||
-        strncmp(mime, "image/", 6) != 0)
+        (strncmp(mime, "image/", 6) != 0 && strcasecmp(mime, "application/pdf") != 0))
         return;
     ocd_xfer_job *j = ocd_xfer_job_new(OCD_XFER_PREVIEW, 0);
     if (!j) return;
@@ -1067,11 +1111,7 @@ static void preview_submit(uint64_t attachment_id, const char *storage_key, cons
     j->pv = calloc(1, sizeof *j->pv);
     j->key = strdup(storage_key);
     if (!j->pv || !j->key) { ocd_xfer_job_free(j); return; }
-    j->pv->lim.inline_px = (uint32_t)cfg->previews.inline_px;
-    j->pv->lim.expanded_px = (uint32_t)cfg->previews.expanded_px;
-    j->pv->lim.max_bytes = cfg->previews.max_bytes;
-    j->pv->lim.max_pixels = cfg->previews.max_pixels;
-    j->pv->lim.timeout_ms = (uint32_t)cfg->previews.timeout_ms;
+    preview_limits(&j->pv->lim);
     /* Each rung under its original's key and its number: an attachment's key is
      * hex alone, so these can name nothing else. */
     for (int i = 0; i < OCD_PREVIEW_RUNGS; i++) {
@@ -1221,6 +1261,7 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
         }
         break;
 
+    case OCD_XFER_PAGE:
     case OCD_XFER_OPEN_R:
         if (j->rc != 0 || !j->br || x->state != XFER_DOWN_AWAIT_OPEN) {
             if (j->br) {
@@ -1236,6 +1277,16 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
         }
         x->br = j->br;
         x->state = XFER_DOWN_ACTIVE;
+        if (j->op == OCD_XFER_PAGE) {
+            x->remaining = j->blob_size;
+            ocw_preview_page_info pi = { x->attachment_id, x->pv_page, j->pv->pages, j->pv->rung_w[0], j->pv->rung_h[0],
+                                        ocw_slice_str(j->pv->rung_mime[0]), x->remaining };
+            ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+            ocw_encode_preview_page_info(&w, OCW_PROTOCOL_VERSION, &pi);
+            if (ocd_nl_out_append(c, ocd_nl_enc, w.len) != 0) { ocd_nl_conn_close(ep, conns, fd); return; }
+            ocd_nl_download_pump(c);
+            break;
+        }
         if (x->preview) {
             ocw_preview_info pi = { x->attachment_id, x->preview, x->pv_w, x->pv_h,
                                    ocw_slice_str(x->dl_mime ? x->dl_mime : ""), x->remaining };

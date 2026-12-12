@@ -36,6 +36,9 @@ TTS="$(dirname "$BINARY")/tts"
 # And voice input's recognizer data in stt/, for the same reason.
 STT="$(dirname "$BINARY")/stt"
 [ -f "$STT/manifest" ] && cp -r "$STT" "$dir/stt"
+# And the font PDFs are drawn with in pdf/ (docs/details/IMAGE-PREVIEWS.md §3).
+PDF="$(dirname "$BINARY")/pdf"
+[ -f "$PDF/noto_sans_cjk_jp.otf" ] && cp -r "$PDF" "$dir/pdf"
 # And the web client the daemon serves (docs/details/WEB.md), the same way: a daemon
 # always serves the client built with it.
 WEB="$(dirname "$BINARY")/web"
@@ -74,6 +77,11 @@ if [ -d stt ]; then
     mkdir -p /usr/share/openchime
     rm -rf /usr/share/openchime/stt
     cp -r stt /usr/share/openchime/stt
+fi
+if [ -d pdf ]; then
+    mkdir -p /usr/share/openchime
+    rm -rf /usr/share/openchime/pdf
+    cp -r pdf /usr/share/openchime/pdf
 fi
 if [ -d web ]; then
     mkdir -p /usr/share/openchime
@@ -117,7 +125,7 @@ OpenChime daemon release ${VERSION} (linux-${ARCH}), build ${build}
 
 Requires glibc 2.34 or newer. Everything else -- including TLS and SQLite --
 is statically linked, read-aloud's voice data is in tts/ and voice input's
-recognizer in stt/ beside the binary, so there is nothing further to fetch. That makes this the
+recognizer in stt/ beside the binary, and a font for PDFs in pdf/, so there is nothing further to fetch. That makes this the
 offline install: no package repository, no network.
 
   Configuration   /etc/openchime/openchimed.env   (every variable: docs/details/CONFIG.md)

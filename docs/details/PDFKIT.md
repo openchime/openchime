@@ -3,7 +3,8 @@
 `pdfkit` (`libs/pdfkit/`, namespace `pk`) opens a PDF and draws its pages to pixels, in C,
 for files that nobody vouches for (ARCH-143). It is a self-contained library: it depends on
 no other submodule, and on miniz, libjpeg-turbo, Mbed TLS and the fonts of §6 in
-[VENDORS.md](./VENDORS.md). Nothing uses it yet.
+[VENDORS.md](./VENDORS.md). The daemon draws PDFs' previews and
+pages with it ([IMAGE-PREVIEWS.md](./IMAGE-PREVIEWS.md) §3).
 
 ## 1. Its interface
 

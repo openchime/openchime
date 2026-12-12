@@ -215,6 +215,7 @@ typedef struct {
      * preview), and its dimensions for PREVIEW_INFO; dl_mime is its type. */
     uint8_t          preview;
     uint32_t         pv_w, pv_h;
+    uint32_t         pv_page;         /* rung 3: the page of a PDF that was asked for */
     /* Which transfer this is: advanced whenever one ends (ocd_nl_xfer_reset), stamped
      * on each database job the transfer submits and echoed on its result, so a
      * result is acted on only by the transfer that asked for it. A cancelled
@@ -984,6 +985,7 @@ int ocd_nl_frame_add_to_dm(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
 int ocd_nl_frame_pdm_open(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_pin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_post_poll(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+int ocd_nl_frame_preview_page(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_preview_begin(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_react(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_read_receipts(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);

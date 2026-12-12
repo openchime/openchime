@@ -46,4 +46,4 @@ cp "$ls_tmp/LICENSE" "$DIR/litestream-LICENSE"
 cp "$HERE/external/ca-roots/cacert.pem" "$DIR/ca-roots.pem"
 grep -q 'BEGIN CERTIFICATE' "$DIR/ca-roots.pem" || { echo "image-context: no roots in external/ca-roots/cacert.pem" >&2; exit 1; }
 
-echo "image-context: $DIR holds openchimed$([ -d "$DIR/tts" ] && echo ', tts/')$([ -d "$DIR/stt" ] && echo ', stt/')$([ -d "$DIR/web" ] && echo ', web/'), the entrypoint and Litestream ${LITESTREAM_VERSION} (${ls_arch})"
+echo "image-context: $DIR holds openchimed$([ -d "$DIR/tts" ] && echo ', tts/')$([ -d "$DIR/stt" ] && echo ', stt/')$([ -d "$DIR/pdf" ] && echo ', pdf/')$([ -d "$DIR/web" ] && echo ', web/'), the entrypoint and Litestream ${LITESTREAM_VERSION} (${ls_arch})"

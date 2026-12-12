@@ -2378,6 +2378,26 @@ void oca_client_fetch_image(oca_client *c, uint64_t attachment_id, uint8_t rung)
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_fetch_pdf(oca_client *c, uint64_t attachment_id) {
+    oca_cmd *cmd = c && attachment_id ? oca_cmd_new(OCA_CMD_FETCH_PREVIEW) : NULL;
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    cmd->op = OCW_PREVIEW_RUNG_INLINE_WIRE;
+    cmd->pdf = 1;
+    cmd->xfer_tag = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+void oca_client_fetch_page(oca_client *c, uint64_t attachment_id, uint32_t page) {
+    oca_cmd *cmd = c && attachment_id ? oca_cmd_new(OCA_CMD_FETCH_PAGE) : NULL;
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    cmd->op = OCW_PREVIEW_RUNG_PAGE_WIRE;
+    cmd->page = page;
+    cmd->xfer_tag = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 /* A recording's name that says whose and when, unique per recording, so a
  * saved copy does not overwrite the last one: "<DisplayName>-<what>-<YYYYMMDDHHMMSS>".
  * The name keeps letters, digits, '-' and '_'; anything else becomes '-'.

@@ -62,7 +62,7 @@ CI builds share byte-identical sources with zero transitive dependencies
 | **SDL3** | 3.4.14 | Windowing, input, GPU-accelerated 2D renderer for the graphical clients | GUI client (`libs/ocgui/src/ocg/`, oc_gfx), Windows, Linux and web | https://github.com/libsdl-org/SDL | zlib (no notice required in binary distributions) |
 | **libjpeg-turbo** | 3.2.1 | JPEG decode and encode, the libjpeg API alone, for image previews (ARCH-137) | Daemon (`libs/openchimed/src/ocd/preview.c`); the Linux GUI's image decoding (`libs/ocgui/src/ocg/platform.linux.c`) | https://github.com/libjpeg-turbo/libjpeg-turbo | IJG, BSD-3-Clause and zlib (`LICENSE.md`) |
 | **libspng** | 0.7.4 | PNG decode and encode, for image previews (ARCH-137) | Daemon (`libs/openchimed/src/ocd/preview.c`); the Linux GUI's image decoding (`libs/ocgui/src/ocg/platform.linux.c`) | https://github.com/randy408/libspng | BSD-2-Clause |
-| **miniz** | 3.1.2 | The zlib libspng inflates and deflates with (`SPNG_USE_MINIZ`), so no system zlib is linked; and pdfkit's | Daemon and the Linux GUI, inside libspng; pdfkit | https://github.com/richgel999/miniz | MIT |
+| **miniz** | 3.1.2 | The zlib libspng inflates and deflates with (`SPNG_USE_MINIZ`), so no system zlib is linked; and pdfkit's | Daemon and the Linux GUI, inside libspng; the daemon's pdfkit | https://github.com/richgel999/miniz | MIT |
 | **libwebp** | 1.6.0 | WebP decode and encode (libwebp and libsharpyuv), for image previews (ARCH-137) | Daemon (`libs/openchimed/src/ocd/preview.c`); the Linux GUI's image decoding (`libs/ocgui/src/ocg/platform.linux.c`) | https://chromium.googlesource.com/webm/libwebp | BSD-3-Clause (with a separate patent grant) |
 
 **speexdsp** is committed in `external/speexdsp/` as Xiph's 1.2.1 release
@@ -677,8 +677,8 @@ paths ship; nothing is fetched at runtime.
 | **MIT / Public Domain** | stb_image_write, stb_image, stb_truetype | Vendored, committed; stb_image_write in the client, stb_image in the Linux GUI (GIF and BMP), stb_image and stb_truetype in the daemon's call recordings |
 | **CC BY 3.0 US** | The EFF large wordlist | Committed as published (`external/eff-wordlist/`, its licence and attribution beside it); compiled into the client core as data, for the safety words. Its attribution is in the generated table's header and here |
 | **SIL OFL 1.1** | Noto Sans Regular | Vendored, committed; compiled into the daemon as data, for a call recording's names |
-| **SIL OFL 1.1** | Liberation 2.1.5, Noto Sans Symbols 2, Noto Sans CJK JP | Vendored, committed (`external/fonts/`, `libs/pdfkit/data/`), each with its licence; pdfkit's data, in no program that ships until one draws PDFs |
-| **BSD-3-Clause** | Adobe's CMaps and glyph list | Converted and committed (`libs/pdfkit/data/cmaps.bin` with `cmaps_license` beside it; `pdfkit.glyphs.c`); pdfkit's data, the same |
+| **SIL OFL 1.1** | Liberation 2.1.5, Noto Sans Symbols 2, Noto Sans CJK JP | Vendored, committed (`external/fonts/`, `libs/pdfkit/data/`), each with its licence; the daemon's, for PDFs: all but Noto Sans CJK compiled in, that one shipped as data in `pdf/` (ARCH-137) |
+| **BSD-3-Clause** | Adobe's CMaps and glyph list | Converted and committed (`libs/pdfkit/data/cmaps.bin` with `cmaps_license` beside it; `pdfkit.glyphs.c`); compiled into the daemon, for PDFs |
 | **AGPL-3.0** and **BSD-3-Clause / Apache-2.0** | MuPDF; PDFium | Neither vendored nor linked: the nightly suite fetches both, checks them against the hashes in `tools/nightly/pdf_refs.sh` and runs them to compare pictures with |
 | **ISC** | Lucide (icon path data) | Baked into libs/ocplat/src/ocp/icons.c; 41 SVGs + LICENSE vendored. The other 4 icons in that file are our own work (`libs/ocplat/data/icons/`), not ISC-licensed material |
 | **Apache-2.0** | Mbed TLS (chosen from its dual license) | Static-linked |

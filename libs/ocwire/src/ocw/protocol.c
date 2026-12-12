@@ -3508,6 +3508,25 @@ ocw_result ocw_encode_preview_info(ocw_wbuf *w, uint16_t version, const ocw_prev
     return frame_end(w, off);
 }
 
+ocw_result ocw_encode_preview_page(ocw_wbuf *w, uint16_t version, const ocw_preview_page *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_PREVIEW_PAGE);
+    ocw_w_u64(w, m->attachment_id);
+    ocw_w_u32(w, m->page);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_encode_preview_page_info(ocw_wbuf *w, uint16_t version, const ocw_preview_page_info *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_PREVIEW_PAGE_INFO);
+    ocw_w_u64(w, m->attachment_id);
+    ocw_w_u32(w, m->page);
+    ocw_w_u32(w, m->pages);
+    ocw_w_u32(w, m->width);
+    ocw_w_u32(w, m->height);
+    ocw_w_str(w, m->mime);
+    ocw_w_u64(w, m->total_size);
+    return frame_end(w, off);
+}
+
 ocw_result ocw_encode_preview_chunk(ocw_wbuf *w, uint16_t version, const ocw_preview_chunk *m) {
     size_t off = frame_begin(w, version, OCW_MSG_PREVIEW_CHUNK);
     ocw_w_u64(w, m->attachment_id);
@@ -5323,6 +5342,23 @@ ocw_result ocw_decode_preview_begin(ocw_rbuf *p, ocw_preview_begin *m) {
 ocw_result ocw_decode_preview_info(ocw_rbuf *p, ocw_preview_info *m) {
     m->attachment_id = ocw_r_u64(p);
     m->rung = ocw_r_u8(p);
+    m->width = ocw_r_u32(p);
+    m->height = ocw_r_u32(p);
+    m->mime = ocw_r_str(p);
+    m->total_size = ocw_r_u64(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_preview_page(ocw_rbuf *p, ocw_preview_page *m) {
+    m->attachment_id = ocw_r_u64(p);
+    m->page = ocw_r_u32(p);
+    return r_done(p);
+}
+
+ocw_result ocw_decode_preview_page_info(ocw_rbuf *p, ocw_preview_page_info *m) {
+    m->attachment_id = ocw_r_u64(p);
+    m->page = ocw_r_u32(p);
+    m->pages = ocw_r_u32(p);
     m->width = ocw_r_u32(p);
     m->height = ocw_r_u32(p);
     m->mime = ocw_r_str(p);

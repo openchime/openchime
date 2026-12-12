@@ -2057,7 +2057,7 @@ float ocg_msgtext_msg_height(const oca_msg *msg, float content_w, int grouped,
             thumbs += SNIP_CARD_H + 6.0f;         /* its title and first lines (REQ-226) */
         else if (is_clip(&msg->attach[i]))
             thumbs += CLIP_CARD_H + 6.0f;         /* its player (REQ-273) */
-        else if (!msg->attach[i].reclaimed && (ocg_draw_mime_is_image(msg->attach[i].mime) || ocg_msgtext_is_video_msg(&msg->attach[i]))) {
+        else if (!msg->attach[i].reclaimed && (ocg_draw_mime_is_image(msg->attach[i].mime) || ocg_draw_mime_is_pdf(msg->attach[i].mime) || ocg_msgtext_is_video_msg(&msg->attach[i]))) {
             thumbs += THUMB_H + 6.0f + OCG_LINE_H;   /* + the filename line above it */
             /* A video message's transcript: its row, and its lines when open. */
             if (ocg_msgtext_is_video_msg(&msg->attach[i]) && msg->attach[i].transcript_id)
@@ -2947,7 +2947,8 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
             }
             continue;
         }
-        if (!at->reclaimed && ocg_draw_mime_is_image(at->mime)) {
+        const int is_pdf = ocg_draw_mime_is_pdf(at->mime);
+        if (!at->reclaimed && (is_pdf || ocg_draw_mime_is_image(at->mime))) {
             /* Filename above the image, as Slack does: the thumbnail alone does
              * not tell you what the file is called or whether it is the one you
              * were sent. */
@@ -2970,6 +2971,8 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 ocg_rectf dst = ocg_draw_rf(tx, by + 3, tx + bw, by + 3 + bh);
                 ocg_gfx_tex_draw(rt, bmp, ocg_draw_gr(dst), OCG_R_CONTROL, 1.0f);
                 ocg_draw_stroke_round(rt, dst, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+                /* What it is, over a corner of its first page. */
+                if (is_pdf) ocg_draw_file_badge_named(rt, ".pdf", at->mime, 0, 0, ocg_draw_rf(dst.left + 6, dst.bottom - OCG_UIS(26), dst.left + 6 + OCG_UIS(36), dst.bottom - 6));
             } else {
                 ocg_rectf ph = ocg_draw_rf(tx, by + 3, tx + bw, by + 3 + bh);
                 ocg_draw_fill_round(rt, ph, OCG_R_CONTROL, OCG_COL_INPUT);
@@ -2977,7 +2980,12 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 /* The filename is on the line above; this only says why there is
                  * no picture yet. */
                 ocg_draw_meta()->align = ST_ALIGN_CENTER;
-                ocg_draw_text(rt, ocg_draw_thumb_failed(key) ? "preview unavailable" : "loading\u2026",
+                if (is_pdf && ocg_draw_thumb_failed(key)) {           /* one from before there were previews, say: it may open still */
+                    float cx = (ph.left + ph.right) / 2, cy = (ph.top + ph.bottom) / 2;
+                    ocg_draw_file_badge_named(rt, ".pdf", at->mime, 0, 0, ocg_draw_rf(cx - OCG_UIS(22), cy - OCG_UIS(26), cx + OCG_UIS(22), cy));
+                    ocg_draw_meta()->align = ST_ALIGN_CENTER;
+                    ocg_draw_text(rt, "Open to view", ocg_draw_meta(), ocg_draw_rf(ph.left, cy + OCG_UIS(8), ph.right, ph.bottom), OCG_COL_MUTED);
+                } else ocg_draw_text(rt, ocg_draw_thumb_failed(key) ? "preview unavailable" : "loading\u2026",
                           ocg_draw_meta(), ph, OCG_COL_FAINT);
                 ocg_draw_meta()->align = ST_ALIGN_LEFT;
                 /* Ask for it — one at a time, and only for what is on screen. */
@@ -3001,6 +3009,7 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 /* Named by its description, for a reader who cannot see it. */
                 char inm[OCW_ALT_TEXT_MAX + 160];
                 if (at->alt[0]) snprintf(inm, sizeof inm, "%s", at->alt);
+                else if (is_pdf) snprintf(inm, sizeof inm, "PDF, %s", at->filename[0] ? at->filename : "unnamed");
                 else snprintf(inm, sizeof inm, "Image, %s, no description", at->filename[0] ? at->filename : "unnamed");
                 ocg_draw_control(aid, inm, g_thumb_hits[g_n_thumb_hits - 1].r);
             }

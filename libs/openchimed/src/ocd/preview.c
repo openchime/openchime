@@ -12,6 +12,8 @@
 #include <time.h>
 
 #include <jpeglib.h>
+#include <limits.h>
+#include "pk/pdfkit.h"
 #include <spng.h>
 #include <webp/decode.h>
 #include <webp/encode.h>
@@ -64,6 +66,8 @@ void ocd_preview_limits_default(ocd_preview_limits *l) {
     l->timeout_ms  = OCD_PREVIEW_TIMEOUT_DEFAULT;
     l->clock_ms    = NULL;
     l->clock_ctx   = NULL;
+    l->cjk         = NULL;
+    l->cjk_len     = 0;
 }
 
 const char *ocd_preview_status_name(ocd_preview_status s) {
@@ -101,6 +105,8 @@ ocd_img_format ocd_preview_sniff(const uint8_t *b, size_t n) {
         for (size_t i = 0; i < sizeof brands / sizeof brands[0]; i++)
             if (memcmp(b + 8, brands[i], 4) == 0) return OCD_IMG_HEIC;
     }
+    /* A PDF says so near its beginning; some have a mail's or a printer's lines first. */
+    for (size_t i = 0; i + 5 <= n && i < 1024; i++) if (memcmp(b + i, "%PDF-", 5) == 0) return OCD_IMG_PDF;
     return OCD_IMG_UNKNOWN;
 }
 
@@ -363,6 +369,58 @@ done:
     return st;
 }
 
+/* --- PDF (pdfkit) --------------------------------------------------------- */
+
+typedef struct { pk_context *c; pk_document *d; } pdf;
+
+static uint64_t pdf_clock(void *c) { return clock_read(c); }
+static ocd_preview_status pdf_status(pk_err e) {
+    return e == PK_E_DEADLINE ? OCD_PREVIEW_TIMED_OUT : e == PK_E_SIZE ? OCD_PREVIEW_TOO_MANY_PX : e == PK_E_MEMORY ? OCD_PREVIEW_NO_MEMORY : OCD_PREVIEW_MALFORMED;
+}
+static void pdf_close(pdf *f) { pk_drop_document(f->d); if (f->c) pk_drop_context(f->c); f->d = NULL; f->c = NULL; }
+/* Open under the limits, its clock `clk`'s. `font` outlives it. */
+static ocd_preview_status pdf_open(pdf *f, const uint8_t *buf, size_t len, const ocd_preview_limits *lim, const clock_t_ *clk, pk_bundle *font) {
+    pk_limits l = { .max_bytes = OCD_PREVIEW_PDF_BYTES, .max_pixels = (size_t)lim->max_pixels, .deadline_ms = clk->deadline + 1, .now_ms = pdf_clock, .now_ctx = (void *)clk };
+    pk_err e = PK_OK;
+    *f = (pdf){ pk_new_context(&l), NULL };
+    if (!f->c) return OCD_PREVIEW_NO_MEMORY;
+    *font = (pk_bundle){ lim->cjk, lim->cjk_len };
+    pk_set_data(f->c, pk_bundled_data, font);
+    f->d = pk_open_document(f->c, buf, len, NULL, &e);
+    if (f->d && pk_count_pages(f->d) > 0) return OCD_PREVIEW_MADE;
+    pdf_close(f);
+    return pdf_status(e);
+}
+/* A page on white, its longer side `box`. What of it cannot be read is left out;
+ * one that could not be finished is not a page. Its size in points in *w and *h. */
+static ocd_preview_status pdf_draw(pdf *f, uint32_t page, uint32_t box, image *im, uint32_t *w, uint32_t *h) {
+    pk_err e = PK_OK;
+    pk_page *p = page <= INT_MAX ? pk_load_page(f->d, (int)page, &e) : NULL;
+    if (!p) return pdf_status(e);
+    const pk_rect r = pk_bound_page(p);
+    const double longer = r.x1 > r.y1 ? r.x1 : r.y1, z = longer > 0 ? box / longer : 1;
+    int pw = (int)(r.x1 * z + 0.5), ph = (int)(r.y1 * z + 0.5);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    *w = r.x1 >= 1 && r.x1 < 1e9 ? (uint32_t)(r.x1 + 0.5) : 1;
+    *h = r.y1 >= 1 && r.y1 < 1e9 ? (uint32_t)(r.y1 + 0.5) : 1;
+    pk_pixmap *m = pk_new_pixmap(f->c, pw, ph, &e);
+    if (m) {
+        pk_clear_pixmap(m, 255, 255, 255, 255);
+        pk_device *v = pk_new_draw_device(f->c, m);
+        e = pk_run_page(p, v, pk_scale(pw / r.x1, ph / r.y1));
+        pk_drop_device(v);
+    }
+    pk_drop_page(p);
+    if (m && !e) {
+        const size_t n = (size_t)pw * (size_t)ph;
+        *im = (image){ malloc(n * 3), (uint32_t)pw, (uint32_t)ph, 3 };
+        for (size_t i = 0; im->px && i < n; i++) memcpy(im->px + 3 * i, m->samples + 4 * i, 3);
+    }
+    if (m) pk_drop_pixmap(f->c, m);
+    return e ? pdf_status(e) : im->px ? OCD_PREVIEW_MADE : OCD_PREVIEW_NO_MEMORY;
+}
+
 /* --- WebP (libwebp) ------------------------------------------------------- */
 
 static int webp_dims(const uint8_t *buf, size_t len, uint32_t *w, uint32_t *h) {
@@ -577,10 +635,54 @@ static ocd_preview_status encode_as(ocd_img_format f, const image *im, const clo
                                    ocd_preview_rung *r) {
     switch (f) {
     case OCD_IMG_JPEG: return jpeg_encode(im, clk, r);
+    case OCD_IMG_PDF:
     case OCD_IMG_PNG:  return png_encode(im, clk, r);
     case OCD_IMG_WEBP: return webp_encode(im, clk, lossless, r);
     default:          return OCD_PREVIEW_MALFORMED;
     }
+}
+
+/* The expanded rung, `ew` by `eh`, from the decoded image, which goes; the inline rung from
+ * that, shaped as the whole, `w` by `h`, is. */
+static ocd_preview_status rungs_of(ocd_preview_set *out, image *dec, uint32_t ew, uint32_t eh, uint32_t w, uint32_t h, const ocd_preview_limits *lim,
+                                  const clock_t_ *clk, int lossless) {
+    image exp = { 0 }, inl = { 0 };
+    uint32_t iw, ih;
+    ocd_preview_status st = shrink(dec, ew, eh, clk, &exp);
+    image_free(dec);
+    if (st != OCD_PREVIEW_MADE) return st;
+    ocd_preview_fit(w, h, lim->inline_px, &iw, &ih);
+    st = shrink(&exp, iw, ih, clk, &inl);
+    if (st == OCD_PREVIEW_MADE) st = encode_as(out->format, &inl, clk, lossless, &out->rung[0]);
+    if (st == OCD_PREVIEW_MADE) st = encode_as(out->format, &exp, clk, lossless, &out->rung[1]);
+    image_free(&inl);
+    image_free(&exp);
+    if (st != OCD_PREVIEW_MADE) ocd_preview_set_free(out);
+    return st;
+}
+
+ocd_preview_status ocd_preview_page(const uint8_t *buf, size_t len, const ocd_preview_limits *lim_in, uint32_t page,
+                                  ocd_preview_rung *out, uint32_t *pages) {
+    ocd_preview_limits lim;
+    if (lim_in) lim = *lim_in; else ocd_preview_limits_default(&lim);
+    memset(out, 0, sizeof *out);
+    *pages = 0;
+    if (ocd_preview_sniff(buf, len) != OCD_IMG_PDF) return OCD_PREVIEW_PASSTHROUGH;
+    if (len > lim.max_bytes) return OCD_PREVIEW_TOO_BIG;
+    clock_t_ clk = { 0, lim.clock_ms, lim.clock_ctx };
+    clk.deadline = clock_read(&clk) + lim.timeout_ms;
+    pdf f;
+    pk_bundle font;
+    image im = { 0 };
+    uint32_t w, h;
+    ocd_preview_status st = pdf_open(&f, buf, len, &lim, &clk, &font);
+    if (st != OCD_PREVIEW_MADE) return st;
+    *pages = (uint32_t)pk_count_pages(f.d);
+    st = page < *pages ? pdf_draw(&f, page, lim.expanded_px, &im, &w, &h) : OCD_PREVIEW_MALFORMED;
+    pdf_close(&f);
+    if (st == OCD_PREVIEW_MADE) st = png_encode(&im, &clk, out);
+    image_free(&im);
+    return st;
 }
 
 ocd_preview_status ocd_preview_make(const uint8_t *buf, size_t len, const ocd_preview_limits *lim_in,
@@ -592,9 +694,24 @@ ocd_preview_status ocd_preview_make(const uint8_t *buf, size_t len, const ocd_pr
 
     /* Never previewed: GIF (shown as itself, capped in size by the client),
      * HEIC (no decoder linked, by choice) and anything not an image. */
-    if (out->format != OCD_IMG_JPEG && out->format != OCD_IMG_PNG && out->format != OCD_IMG_WEBP)
+    const int is_pdf = out->format == OCD_IMG_PDF;
+    if (out->format != OCD_IMG_JPEG && out->format != OCD_IMG_PNG && out->format != OCD_IMG_WEBP && !is_pdf)
         return out->status = OCD_PREVIEW_PASSTHROUGH;
     if (len > lim.max_bytes) return out->status = OCD_PREVIEW_TOO_BIG;
+    clock_t_ clk = { 0, lim.clock_ms, lim.clock_ctx };
+    clk.deadline = clock_read(&clk) + lim.timeout_ms;
+    image dec = { 0 };
+    ocd_preview_status st;
+    if (is_pdf) {                                             /* its first page is the picture */
+        pdf f;
+        pk_bundle font;
+        st = pdf_open(&f, buf, len, &lim, &clk, &font);
+        if (st != OCD_PREVIEW_MADE) return out->status = st;
+        st = pdf_draw(&f, 0, lim.expanded_px, &dec, &out->width, &out->height);
+        pdf_close(&f);
+        if (st != OCD_PREVIEW_MADE) return out->status = st;
+        return out->status = rungs_of(out, &dec, dec.w, dec.h, dec.w, dec.h, &lim, &clk, 0);
+    }
     if (ocd_preview_probe(buf, len, &out->width, &out->height) != 0)
         return out->status = OCD_PREVIEW_MALFORMED;
     if ((uint64_t)out->width * out->height > lim.max_pixels)
@@ -604,16 +721,12 @@ ocd_preview_status ocd_preview_make(const uint8_t *buf, size_t len, const ocd_pr
     if (out->width <= lim.inline_px && out->height <= lim.inline_px && len <= OCD_PREVIEW_SMALL_BYTES)
         return out->status = OCD_PREVIEW_SMALL;
 
-    clock_t_ clk = { 0, lim.clock_ms, lim.clock_ctx };
-    clk.deadline = clock_read(&clk) + lim.timeout_ms;
-    uint32_t ew, eh, iw, ih;
+    uint32_t ew, eh;
     ocd_preview_fit(out->width, out->height, lim.expanded_px, &ew, &eh);
     uint32_t want = ew > eh ? ew : eh;
 
-    image dec = { 0 };
     uint32_t w = 0, h = 0;
     int lossless = 0, animated = 0;
-    ocd_preview_status st;
     switch (out->format) {
     case OCD_IMG_JPEG: st = jpeg_decode(buf, len, &lim, &clk, want, &dec, &w, &h); break;
     case OCD_IMG_PNG:  st = png_decode(buf, len, &lim, &clk, &dec, &w, &h); break;
@@ -621,17 +734,5 @@ ocd_preview_status ocd_preview_make(const uint8_t *buf, size_t len, const ocd_pr
     }
     if (st != OCD_PREVIEW_MADE) return out->status = st;
 
-    /* The expanded rung from the decoded image, the inline rung from that. */
-    image exp = { 0 }, inl = { 0 };
-    st = shrink(&dec, ew, eh, &clk, &exp);
-    image_free(&dec);
-    if (st != OCD_PREVIEW_MADE) return out->status = st;
-    ocd_preview_fit(out->width, out->height, lim.inline_px, &iw, &ih);
-    st = shrink(&exp, iw, ih, &clk, &inl);
-    if (st == OCD_PREVIEW_MADE) st = encode_as(out->format, &inl, &clk, lossless, &out->rung[0]);
-    if (st == OCD_PREVIEW_MADE) st = encode_as(out->format, &exp, &clk, lossless, &out->rung[1]);
-    image_free(&inl);
-    image_free(&exp);
-    if (st != OCD_PREVIEW_MADE) ocd_preview_set_free(out);
-    return out->status = st;
+    return out->status = rungs_of(out, &dec, ew, eh, out->width, out->height, &lim, &clk, lossless);
 }

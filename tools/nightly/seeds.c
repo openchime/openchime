@@ -384,15 +384,16 @@ static void hpke_seeds(void) {
 
 /* The image harness's: a small JPEG, PNG (with alpha and without) and WebP
  * (lossy and lossless), each larger than the harness's boxes so it is
- * decoded and made into previews. */
+ * decoded and made into previews; and a PDF of two pages. */
 static void seed_images(void) {
-    struct { const char *name; uint8_t *p; size_t n; } img[5];
+    struct { const char *name; uint8_t *p; size_t n; } img[6];
     img[0].name = "jpeg";          img[0].p = sample_jpeg(48, 32, &img[0].n);
     img[1].name = "png";           img[1].p = sample_png(48, 32, 0, &img[1].n);
     img[2].name = "png-alpha";     img[2].p = sample_png(48, 32, 1, &img[2].n);
     img[3].name = "webp";          img[3].p = sample_webp(48, 32, 0, &img[3].n);
     img[4].name = "webp-lossless"; img[4].p = sample_webp(48, 32, 1, &img[4].n);
-    for (int i = 0; i < 5; i++) {
+    img[5].name = "pdf";           img[5].p = sample_pdf(2, &img[5].n);
+    for (int i = 0; i < 6; i++) {
         if (img[i].p) seed("image", img[i].name, img[i].p, img[i].n, NULL, 0);
         free(img[i].p);
     }
