@@ -331,7 +331,7 @@ static void make_central_invite(void *ctx, const char *id, const char *address) 
 static int mail_key(const ocd_config *cfg, uint8_t key[32]) {
     char path[1100], err[200] = "";
     snprintf(path, sizeof path, "%s/mail.key", cfg->data_dir);
-    if (ocd_factor_key_load(path, key, err, sizeof err) == 0) return 0;
+    if (ocd_factor_key_load(path, key, err, sizeof err) >= 0) return 0;      /* 1: made just now */
     fprintf(stderr, "openchimed: %s\n", err);
     return -1;
 }
