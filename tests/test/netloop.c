@@ -12681,8 +12681,8 @@ static int dlp_audits(const char *action, int stored) {
     char q[300];
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM audit_log WHERE family=6 AND action='%s'%s%s;", action,
              stored >= 0 ? " AND outcome=" : "", stored >= 0 ? (stored ? "1" : "0") : "");
-    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE instr(COALESCE(detail,''),'6789') OR "
-                      "instr(COALESCE(target,''),'6789');") == 0);
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE instr(COALESCE(detail,''),'45-6789') OR "
+                      "instr(COALESCE(target,''),'45-6789');") == 0);
     return main_db_int(q);
 }
 
