@@ -775,9 +775,17 @@ type(u8)=5 sharer(u64) stroke(u32) flags(u8) colour(u8) n(u8) n × { x(u16) y(u1
   ignored. It is the call's own business, so it travels in the call's packets and the daemon
   holds nothing of it.
 - **The sharer** is shown no picture of their own screen, so the banner says who is drawing
-  ("bob is drawing on it.") while their stroke shows. Drawing the strokes over the sharer's
-  own screen is the Windows overlay's, a separate piece of work; a sharer on the web has no
+  ("bob is drawing on it.") while their stroke shows. Where the desktop can keep a window out
+  of a capture -- Windows 10 2004 and later, `ocg_plat_window_capture_exclude` -- the strokes
+  are also drawn over what is shared, in their drawers' colours and fading as the viewers see
+  them: a window of the same kind as the green frame (§6.8), transparent, passing clicks to
+  what is under it and following a shared window (`ocg_bars_shareover_tick`). It is there
+  while sharing with drawing allowed, and left out of the capture, so the marks are never in
+  the picture; where that cannot be had it is not shown at all. A sharer on the web has no
   preview to draw them in.
+- **Two at once.** A sharer may be watching another's share: what is drawn on their own is
+  kept apart from what is drawn on the one they watch (`occ_call_engine_my_strokes`), as are
+  the two sharers' says.
 
 ## 7. Camera video
 

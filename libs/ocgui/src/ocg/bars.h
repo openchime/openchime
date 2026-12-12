@@ -8,6 +8,7 @@
 #include "ocg/field.h"
 #include "ocg/menu.h"
 #include "ocg/msgtext.h"
+#include "occ/share.h"
 
 #define OCG_ATOK(kind, payload) (((uint64_t)(kind) << 56) | (uint64_t)(payload))
 
@@ -136,6 +137,20 @@ int *ocg_bars_bar_hover(void);                       /* one a bar */
 void ocg_bars_shareborder_place(void);
 void ocg_bars_sharebar_open(ocg_window *owner);
 void ocg_bars_sharebar_close(void);
+/* The `n` strokes of `st`, each in its drawer's colour and as faded as it is at
+ * `now`, over the picture drawn at `pic`, `width` wide, in `rt`'s units. */
+void ocg_bars_strokes_draw(ocg_gfx *rt, const occ_stroke *st, int n, uint64_t now, ocg_gfx_rect pic, float width);
+/* The sharer's overlay (CALLS.md §6.10), once a tick while sharing: a window
+ * clicks pass through, over what is shared, with the strokes on it. Not `on`
+ * (drawing is off) closes it, as ocg_bars_sharebar_close does; where a window
+ * cannot be kept out of the capture it is not shown. */
+void ocg_bars_shareover_tick(int on, const occ_stroke *st, int n, uint64_t now);
+/* How many strokes are on it; -1 when it is not shown. */
+int  ocg_bars_shareover_strokes(void);
+#if defined(OC_HARNESS)
+/* It as last drawn, in RGBA, or NULL: what the harness's "shot" of it answers. */
+const SDL_Surface *ocg_bars_shareover_shot(void);
+#endif
 int ocg_bars_bar_ix(const ocg_window *w);
 void ocg_bars_recbar_paint(void);
 /* What the recording (0) or sharing (1) bar last published: its buttons into

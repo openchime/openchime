@@ -595,6 +595,11 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             }
             if (nb && bl && bl[0]) acc_push(items, &n, OCG_ACC_LISTITEM, b ? "sharebar.line" : "recbar.line", bl, ocg_draw_rf(1, 1, 2, 2), 0);
         }
+    if (ocg_plat_harness_active() && ocg_bars_shareover_strokes() >= 0) {
+        char ov[32];                         /* what viewers draw, over the share: a window of its own too */
+        snprintf(ov, sizeof ov, "%d drawn", ocg_bars_shareover_strokes());
+        acc_push(items, &n, OCG_ACC_LISTITEM, "shareover", ov, ocg_draw_rf(1, 1, 2, 2), 0);
+    }
 #endif
     /* The video overlay's buttons, named for what they do (REQ-290). */
     if (OCG_VM_UP()) {

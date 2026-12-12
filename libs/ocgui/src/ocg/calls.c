@@ -221,10 +221,6 @@ static uint32_t g_draw_id;
 static uint16_t g_draw_x[OCC_STROKE_MAX_PTS], g_draw_y[OCC_STROKE_MAX_PTS];
 static int      g_draw_n;
 static uint64_t g_draw_off_ms;
-/* The palette, by the drawer's place in the call. */
-static const uint32_t DRAW_COLOURS[OCC_STROKE_COLOURS] = {
-    0xFF4D4D, 0xFFB020, 0x3DDC84, 0x33B5FF, 0xB46CFF, 0xFF6EC7, 0x00D1C1, 0xFFFFFF,
-};
 
 static uint64_t g_share_err_until;      /* say that sharing failed until then */
 
@@ -402,16 +398,7 @@ static void draw_share_stage(ocg_gfx *rt, ocg_rectf box) {
         static occ_stroke st[OCC_STROKES_MAX];
         uint64_t now = 0;
         int n = occ_call_engine_strokes(g_call_engine, st, OCC_STROKES_MAX, &now);
-        for (int i = 0; i < n; i++) {
-            float a = occ_stroke_alpha(&st[i], now);
-            if (a <= 0) continue;
-            uint32_t col = DRAW_COLOURS[st[i].colour % OCC_STROKE_COLOURS];
-            for (int k = 1; k < st[i].n; k++) {
-                float x0 = x + dw * st[i].x[k - 1] / 65535.0f, y0 = y + dh * st[i].y[k - 1] / 65535.0f;
-                float x1 = x + dw * st[i].x[k] / 65535.0f,     y1 = y + dh * st[i].y[k] / 65535.0f;
-                ocg_gfx_line(rt, x0, y0, x1, y1, OCG_UIS(3), col, a);
-            }
-        }
+        ocg_bars_strokes_draw(rt, st, n, now, ocg_draw_gr(g_share_pic), OCG_UIS(3));
         if (n) ocg_ui_invalidate();                 /* fading: drawn again until gone */
         /* How to draw on it, or that the sharer has turned drawing off -- said
          * plainly, for a while, to someone who just tried. A label on the
@@ -1688,7 +1675,7 @@ void ocg_calls_draw_call_view(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         ocg_msgtext_call_button(rt, sb, OCP_ICON_SCREEN_SHARE_OFF, "Stop sharing", 0, 1);
         ocg_msgtext_call_btn_add(sb, OCG_CC_SHARE_STOP, "call.share.banner.stop", "Stop sharing");
         /* Whether the others may draw on it (CALLS.md §6.10): on until turned off. */
-        int dr = g_call_engine ? occ_call_engine_drawing(g_call_engine) : 1;
+        int dr = g_call_engine ? occ_call_engine_my_drawing(g_call_engine) : 1;
         float dw2 = ocg_msgtext_call_button_w("Allow drawing", OCP_ICON_SQUARE_PEN);
         ocg_rectf db = ocg_draw_rf(sb.left - 8 - dw2, sb.top, sb.left - 8, sb.bottom);
         ocg_msgtext_call_button(rt, db, OCP_ICON_SQUARE_PEN, "Allow drawing", dr, 0);
@@ -3698,7 +3685,7 @@ void ocg_calls_call_cmd(ocg_window *hwnd, int cmd) {
         break;
     case OCG_CC_SHARE_DRAW:
         if (g_call_engine) {
-            int on = !occ_call_engine_drawing(g_call_engine);
+            int on = !occ_call_engine_my_drawing(g_call_engine);
             occ_call_engine_set_drawing(g_call_engine, on);
             ocg_a11y_announce(on ? "Drawing allowed" : "Drawing turned off");
         }
@@ -3965,6 +3952,10 @@ static void share_tick(ocg_window *hwnd) {
             ocg_feedback_failed("Screen sharing stopped.");
         } else {
             ocg_bars_shareborder_place();                       /* a shared window moves */
+            static occ_stroke st_mine[OCC_STROKES_MAX];
+            uint64_t now = 0;
+            int nst = occ_call_engine_my_strokes(g_call_engine, st_mine, OCC_STROKES_MAX, &now);
+            ocg_bars_shareover_tick(g_call_engine && occ_call_engine_my_drawing(g_call_engine), st_mine, nst, now);
         }
     }
     /* The share shown changed: its picture starts over. */

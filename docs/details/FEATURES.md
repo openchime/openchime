@@ -3253,6 +3253,7 @@ Each behaviour is marked with where it applies:
 - Someone's share takes the stage: "<name> is sharing their screen", with Full screen and Actual size or Fit to window; tiles below. *(Desktop)* — `calls/camera_share_app`
 - Viewers draw on a shared screen with the pointer; each stroke reaches everyone in the call, in the drawer's colour, and fades after 3 seconds. *(Desktop)* — `calls/share_drawing_app`
 - The sharer is told who is drawing: "<name> is drawing on it." *(Desktop)* — `calls/share_drawing_app`
+- The sharer sees the strokes over what they share, in a window clicks pass through and no capture has in it; where a window cannot be kept out of a capture, it is not shown. *(Desktop)* — `calls/share_drawing_app`
 - The sharer's "Allow drawing" turns drawing off for everyone, and clears it; a viewer then sees "Drawing is off". *(Desktop)* — `calls/share_drawing_app`
 - Raise hand (Ctrl+Shift+H) puts a hand on your tile for everyone, first in the order raised; it stays until lowered. *(Desktop)* — `calls/hands_app`
 - "<name> raised their hand" is said to the others. *(Desktop)* — `calls/hands_app`

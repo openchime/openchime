@@ -291,6 +291,12 @@ void  occ_strokes_expire(occ_strokes *m, uint64_t now_ms);
 void  occ_strokes_clear(occ_strokes *m);
 /* How opaque `s` is drawn now: 1 at its last point, falling to 0 as it fades. */
 float occ_stroke_alpha(const occ_stroke *s, uint64_t now_ms);
+/* `s` as lines over the picture shown at (x, y), w by h, in the caller's own
+ * units: one from each point to the next, at most OCC_STROKE_PTS_MAX - 1 into
+ * `out`, all of them `*alpha` opaque. How many; 0 once it has faded. */
+typedef struct { float x0, y0, x1, y1; } occ_stroke_seg;
+int   occ_stroke_segs(const occ_stroke *s, uint64_t now_ms, float x, float y, float w, float h,
+                      occ_stroke_seg *out, int cap, float *alpha);
 
 /* ---- signals in a call (CALLS.md §5.8) ------------------------------------------
  *

@@ -531,6 +531,17 @@ float occ_stroke_alpha(const occ_stroke *s, uint64_t now_ms) {
     return age >= OCC_STROKE_FADE_MS ? 0.0f : 1.0f - (float)age / (float)OCC_STROKE_FADE_MS;
 }
 
+int occ_stroke_segs(const occ_stroke *s, uint64_t now_ms, float x, float y, float w, float h,
+                    occ_stroke_seg *out, int cap, float *alpha) {
+    *alpha = occ_stroke_alpha(s, now_ms);
+    if (*alpha <= 0) return 0;
+    int n = 0;
+    for (int k = 1; k < s->n && n < cap; k++)
+        out[n++] = (occ_stroke_seg){ x + w * s->x[k - 1] / 65535.0f, y + h * s->y[k - 1] / 65535.0f,
+                                     x + w * s->x[k] / 65535.0f,     y + h * s->y[k] / 65535.0f };
+    return n;
+}
+
 /* ---- signals in a call ---------------------------------------------------------- */
 
 const char *const OCC_REACTIONS[OCC_N_REACTIONS] = {

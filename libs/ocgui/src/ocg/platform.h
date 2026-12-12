@@ -303,7 +303,9 @@ void ocg_plat_harness_clear(void);
  * pick_files (paths, '\n' between; "" cancels), pick_save (a path; "" cancels),
  * clipboard_text, clipboard_files, clipboard_html, clipboard_image (a file whose
  * bytes are the picture), idle_ms, reduce_motion, high_contrast, prefers_light
- * ("0" or "1"), autostart ("0" or "1"), browser ("fail": opening a link fails).
+ * ("0" or "1"), autostart ("0" or "1"), browser ("fail": opening a link fails),
+ * share_rect ("x,y,w,h": where a share is on the screen; unset, not found),
+ * capture_exclude ("1": a window can be kept out of a capture).
  * 1 when the key is one of these. */
 int  ocg_plat_harness_set(const char *key, const char *value);
 /* The answer set for `key`, or NULL when none is. */
@@ -314,6 +316,8 @@ const char *ocg_plat_harness_answer(const char *key);
 int      ocg_plat_harness_badge(int count, uint32_t rgb);
 void     ocg_plat_harness_flash(void);
 void     ocg_plat_harness_progress(uint64_t done, uint64_t total);
+int      ocg_plat_harness_capture_exclude(void);
+int      ocg_plat_harness_share_rect(int *x, int *y, int *w, int *h);
 int      ocg_plat_harness_browser(const char *url);
 /* How many addresses the app has asked the browser to open, since it started. */
 unsigned ocg_plat_harness_browser_opens(void);

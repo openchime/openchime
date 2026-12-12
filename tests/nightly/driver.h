@@ -1107,6 +1107,7 @@ struct ui_client {
     char     token[40];
     char    *env[16];      /* the flow's settings for it, "NAME=VALUE" */
     int      nenv;
+    const char *shot_of;   /* the window ui_shot is of, by its name in the tree; NULL the main one */
 };
 
 /* Settings the next client started takes (OPENCHIME_DEV_AUDIO=synthetic, ...):
@@ -1526,7 +1527,9 @@ static inline int ui_advance(ui_daemon *d, ui_client *const *cs, int n, uint64_t
 }
 
 static inline uint8_t *ui_shot(ui_client *c, int *w, int *h) {
-    if (!c || c->fd < 0 || send_all(c->fd, "{\"cmd\":\"shot\"}\n", 15) != 0) return NULL;
+    char cmd[80];
+    snprintf(cmd, sizeof cmd, c && c->shot_of ? "{\"cmd\":\"shot\",\"of\":\"%s\"}\n" : "{\"cmd\":\"shot\"}\n", c && c->shot_of ? c->shot_of : "");
+    if (!c || c->fd < 0 || send_all(c->fd, cmd, strlen(cmd)) != 0) return NULL;
     char line[256];
     if (read_line(c, line, sizeof line) < 0) return NULL;
     const char *pw = strstr(line, "\"w\":"), *ph = strstr(line, "\"h\":"), *pb = strstr(line, "\"bytes\":");

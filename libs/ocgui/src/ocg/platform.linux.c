@@ -548,9 +548,15 @@ void ocg_plat_window_caption_dark(SDL_Window *w, int dark) { (void)w; (void)dark
 void ocg_plat_window_round(SDL_Window *w) { (void)w; }
 /* Wayland gives a client no way to keep its window out of another client's
  * capture: the screen-cast portal shows what the compositor shows. */
-int ocg_plat_window_capture_exclude(SDL_Window *w, int on) { (void)w; (void)on; return 0; }
-/* The one window that passes clicks through is the border round a shared
- * window, which is never placed here (ocg_plat_share_rect answers 0). */
+int ocg_plat_window_capture_exclude(SDL_Window *w, int on) {
+    (void)w; (void)on;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_capture_exclude();
+#endif
+    return 0;
+}
+/* The windows that pass clicks through are those over a share, the border and
+ * what viewers draw, which are never placed here (ocg_plat_share_rect answers 0). */
 void ocg_plat_window_click_through(SDL_Window *w, int on) { (void)w; (void)on; }
 void ocg_plat_flash(SDL_Window *w) {
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
@@ -580,6 +586,9 @@ void ocg_plat_progress(SDL_Window *w, uint64_t done, uint64_t total) {
  * desktop, and the portal chose the shared source without telling it; 0, so
  * no border window is placed. */
 int ocg_plat_share_rect(const char *id, int *x, int *y, int *w, int *h) {
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    if (ocg_plat_harness_active()) return ocg_plat_harness_share_rect(x, y, w, h);
+#endif
     (void)id; (void)x; (void)y; (void)w; (void)h;
     return 0;
 }

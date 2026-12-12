@@ -4881,7 +4881,7 @@ static int harness_step(void) {
         if (!c || !ocg_harness_cmd_str(c, "cmd", cmd, sizeof cmd)) snprintf(err, sizeof err, "not a command");
         double x = 0, y = 0, v = 0;
         char sv[512];
-        int draw = 1, platform_clear = 0;
+        int draw = 1, platform_clear = 0, shot_over = 0;
         if (err[0]) {
         } else if (!strcmp(cmd, "quit")) {
             ocg_harness_reply("{\"ok\":true}", NULL, 0);
@@ -5026,6 +5026,8 @@ static int harness_step(void) {
             /* nothing but the frame */
         } else if (!strcmp(cmd, "tree") || !strcmp(cmd, "shot")) {
             draw = 0;                         /* of the frame already drawn */
+            char of[16];                      /* "shareover": of that window, not the main one */
+            shot_over = ocg_harness_cmd_str(c, "of", of, sizeof of) && !strcmp(of, "shareover");
         } else {
             snprintf(err, sizeof err, "unknown command");
         }
@@ -5050,10 +5052,13 @@ static int harness_step(void) {
             hs_platform_reply(platform_clear);
         } else if (!strcmp(cmd, "shot")) {
             char out[128];
-            size_t n = g_shot ? (size_t)g_shot_w * (size_t)g_shot_h * 4u : 0;
+            const SDL_Surface *ov = shot_over ? ocg_bars_shareover_shot() : NULL;
+            const uint8_t *px = shot_over ? (ov ? ov->pixels : NULL) : g_shot;
+            int w = shot_over ? (ov ? ov->w : 0) : g_shot_w, h = shot_over ? (ov ? ov->h : 0) : g_shot_h;
+            size_t n = px ? (size_t)w * (size_t)h * 4u : 0;
             snprintf(out, sizeof out, "{\"ok\":true,\"frame\":%llu,\"w\":%d,\"h\":%d,\"bytes\":%zu}",
-                     (unsigned long long)g_frames, g_shot ? g_shot_w : 0, g_shot ? g_shot_h : 0, n);
-            if (ocg_harness_reply(out, g_shot, n) != 0) rc = -1;
+                     (unsigned long long)g_frames, px ? w : 0, px ? h : 0, n);
+            if (ocg_harness_reply(out, px, n) != 0) rc = -1;
         } else {
             char out[96]; snprintf(out, sizeof out, "{\"ok\":true,\"frame\":%llu}", (unsigned long long)g_frames);
             if (ocg_harness_reply(out, NULL, 0) != 0) rc = -1;

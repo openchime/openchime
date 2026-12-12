@@ -111,12 +111,15 @@ int      occ_call_engine_stroke_send(occ_call_engine *e, uint32_t stroke, uint8_
 /* As the sharer: allow drawing, or not (which clears every stroke); said to
  * everyone now and every OCC_STROKE_STATE_MS while sharing. On by default. */
 void     occ_call_engine_set_drawing(occ_call_engine *e, int allowed);
-/* Whether drawing is allowed on the share in front of this device: the
- * sharer's say as heard, or this device's own when it is the sharer. */
+/* Whether drawing is allowed on the share this device watches, the sharer's say
+ * as heard; and on its own share, as set. */
 int      occ_call_engine_drawing(occ_call_engine *e);
-/* The strokes to draw now, at most `cap`, faded ones gone; `*now` the clock
- * occ_stroke_alpha is to be asked with. */
+int      occ_call_engine_my_drawing(occ_call_engine *e);
+/* The strokes to draw now on the share this device watches, at most `cap`,
+ * faded ones gone; `*now` the clock occ_stroke_segs is to be asked with. And
+ * those the others draw on its own share, which may go on beside that one. */
 int      occ_call_engine_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now);
+int      occ_call_engine_my_strokes(occ_call_engine *e, occ_stroke *out, int cap, uint64_t *now);
 /* For the sharer: who drew last, while that stroke still shows; else 0. */
 uint64_t occ_call_engine_drawer(occ_call_engine *e);
 

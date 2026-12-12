@@ -1890,6 +1890,7 @@ static void test_camera_share_app(void) {
 /* share_drawing_app:
  * - Viewers draw on a shared screen with the pointer; each stroke reaches everyone in the call, in the drawer's colour, and fades after 3 seconds. (Desktop)
  * - The sharer is told who is drawing: "<name> is drawing on it." (Desktop)
+ * - The sharer sees the strokes over what they share, in a window clicks pass through and no capture has in it; where a window cannot be kept out of a capture, it is not shown. (Desktop)
  * - The sharer's "Allow drawing" turns drawing off for everyone, and clears it; a viewer then sees "Drawing is off". (Desktop)
  */
 static void test_share_drawing_app(void) {
@@ -1901,13 +1902,16 @@ static void test_share_drawing_app(void) {
     ui_client *b = caller(&r, "bob");
     CHECK(c && b);
     if (c && b && in_a_call(&r, c, b) == 0) {
-        /* Bob shares; carol sees it, and how to draw on it. */
+        /* Bob shares; carol sees it, and how to draw on it. His desktop is one
+         * that says where the share is and can keep a window out of a capture. */
+        CHECK(ui_platform_set(b, "share_rect", "40,30,640,360") == 0 && ui_platform_set(b, "capture_exclude", "1") == 0);
         CHECK(ui_click_id(b, "call.share") == 0 && ui_sync(b) == 0);
         for (int k = 0; k < 40 && !ui_tree_has(b, "menu.2520", NULL, 0); k++) { ui_clock_advance(b, 50); ui_sync(b); }   /* the sources, listed */
         CHECK(ui_click_id(b, "menu.2520") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 1500) == 0);
         for (int k = 0; k < 40 && !ui_tree_has(c, "call.share.stage", NULL, 0); k++) both_advance(&r, c, b, 100);
         CHECK_SCREEN(c, ui_shows(c, "Draw on it with the pointer") && ui_tree_has(c, "call.share.stage", NULL, 0));
         CHECK_SCREEN(b, ui_tree_has(b, "call.share.drawing", nm, sizeof nm) && !strcmp(nm, "Allow drawing: on"));
+        CHECK_SCREEN(b, ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "0 drawn"));
         /* Carol draws across it: bob is told, and her stroke shows on her stage. */
         int l = 0, t = 0, rr = 0, bt = 0;
         CHECK(item_rect(c, "call.share.stage", &l, &t, &rr, &bt));
@@ -1916,12 +1920,18 @@ static void test_share_drawing_app(void) {
         CHECK(ui_check(c, "calls", "share_drawing", &UI_DEFAULT) == 0);
         CHECK(both_advance(&r, c, b, 300) == 0);
         CHECK_SCREEN(b, shows_soon(b, "carol is drawing on it.", 20));
+        /* And her stroke is over his screen, where she drew it on the picture. */
+        CHECK_SCREEN(b, ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "1 drawn"));
+        b->shot_of = "shareover";
+        CHECK(ui_check(b, "calls", "share_overlay", &UI_DEFAULT) == 0);
+        b->shot_of = NULL;
         /* Three seconds on, it has faded, and bob is told nothing more. */
         CHECK(both_advance(&r, c, b, 3500) == 0);
         CHECK_SCREEN(b, ui_shows(b, "Everyone in the call can see it.") && !ui_shows(b, "is drawing on it."));
+        CHECK_SCREEN(b, ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "0 drawn"));
         /* Bob turns drawing off: carol is told, and her drawing is refused. */
         CHECK(ui_click_id(b, "call.share.drawing") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
-        CHECK_SCREEN(b, ui_tree_has(b, "call.share.drawing", nm, sizeof nm) && !strcmp(nm, "Allow drawing: off"));
+        CHECK_SCREEN(b, ui_tree_has(b, "call.share.drawing", nm, sizeof nm) && !strcmp(nm, "Allow drawing: off") && !ui_tree_has(b, "shareover", NULL, 0));
         CHECK_SCREEN(c, shows_soon(c, "Drawing is off", 20));
         CHECK(ui_drag(c, cx - 120, cy + 40, cx + 120, cy - 40) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "the sharer turned it off"));
@@ -1930,6 +1940,24 @@ static void test_share_drawing_app(void) {
         /* And on again. */
         CHECK(ui_click_id(b, "call.share.drawing") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Draw on it with the pointer", 20));
+        CHECK_SCREEN(b, ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "0 drawn"));
+        /* Carol shares too, and bob watches hers: what she draws on his is still
+         * over his screen, and nothing of it is on hers. */
+        CHECK(ui_click_id(c, "call.share") == 0 && ui_sync(c) == 0 && ui_click_id(c, "menu.2521") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 1500) == 0);
+        CHECK_SCREEN(b, ui_shows(b, "carol is sharing their screen"));
+        CHECK(item_rect(c, "call.share.stage", &l, &t, &rr, &bt));
+        cx = (l + rr) / 2; cy = (t + bt) / 2;
+        CHECK(ui_drag(c, cx - 60, cy - 20, cx + 60, cy + 20) == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 300) == 0);
+        CHECK_SCREEN(b, shows_soon(b, "carol is drawing on it.", 20) && ui_tree_has(b, "shareover", nm, sizeof nm) && !strcmp(nm, "1 drawn"));
+        CHECK(ui_click_id(c, "call.share.stop") == 0 && ui_sync(c) == 0 && both_advance(&r, c, b, 500) == 0);
+        /* He stops, and it goes. Where his desktop cannot keep it out of the
+         * capture he shares without it. */
+        CHECK(ui_click_id(b, "call.share.banner.stop") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
+        CHECK_SCREEN(b, !ui_tree_has(b, "shareover", NULL, 0));
+        CHECK(ui_platform_set(b, "capture_exclude", "0") == 0 && ui_click_id(b, "call.share") == 0 && ui_sync(b) == 0);
+        for (int k = 0; k < 40 && !ui_tree_has(b, "menu.2520", NULL, 0); k++) { ui_clock_advance(b, 50); ui_sync(b); }
+        CHECK(ui_click_id(b, "menu.2520") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 1000) == 0);
+        CHECK_SCREEN(b, ui_shows(b, "You're sharing") && ui_tree_has(b, "sharebar.stop", NULL, 0) && !ui_tree_has(b, "shareover", NULL, 0));
         CHECK(ui_click_id(b, "call.share.banner.stop") == 0 && ui_sync(b) == 0 && both_advance(&r, c, b, 500) == 0);
     }
     if (c) CHECK(ui_check(c, "calls", "share_drawing_app_end", &UI_DEFAULT) == 0);   /* where the flow ends */

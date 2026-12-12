@@ -19,7 +19,7 @@ static size_t g_len, g_cap;
 static const char *const KEYS[] = {
     "pick_files", "pick_save", "clipboard_text", "clipboard_files", "clipboard_html", "clipboard_image",
     "idle_ms", "reduce_motion", "high_contrast", "prefers_light", "autostart", "browser",
-    "audio_inputs", "audio_outputs",
+    "audio_inputs", "audio_outputs", "share_rect", "capture_exclude",
 };
 enum { NKEYS = sizeof KEYS / sizeof KEYS[0] };
 static char *g_answer[NKEYS];
@@ -124,6 +124,16 @@ void ocg_plat_harness_flash(void) { ocg_plat_harness_event("flash", ""); }
 int ocg_plat_harness_badge(int count, uint32_t rgb) {
     ocg_plat_harness_event("badge", "\"count\":%d,\"rgb\":%u", count, (unsigned)rgb);
     return 1;
+}
+
+int ocg_plat_harness_capture_exclude(void) {
+    const char *a = ocg_plat_harness_answer("capture_exclude");
+    return a && a[0] == '1';
+}
+
+int ocg_plat_harness_share_rect(int *x, int *y, int *w, int *h) {
+    const char *a = ocg_plat_harness_answer("share_rect");
+    return a && sscanf(a, "%d,%d,%d,%d", x, y, w, h) == 4;
 }
 
 void ocg_plat_harness_progress(uint64_t done, uint64_t total) {

@@ -73,9 +73,38 @@ static void test_strokes(void) {
     CHECK(m.n == 0);
 }
 
+/* A stroke as lines over the picture (occ_stroke_segs): the sharer's overlay
+ * and the viewer's stage both draw what it answers. */
+static void test_segs(void) {
+    static occ_strokes m;
+    occ_strokes_clear(&m);
+    occ_stroke_pkt p;
+    memset(&p, 0, sizeof p);
+    p.stroke = 1; p.colour = 3; p.n = 3;
+    p.x[0] = 0;     p.y[0] = 0;
+    p.x[1] = 65535; p.y[1] = 65535;
+    p.x[2] = 13107; p.y[2] = 52428;                      /* a fifth across, four down */
+    occ_strokes_add(&m, 42, &p, 1000);
+    occ_stroke_seg s[OCC_STROKE_PTS_MAX];
+    float a = -1;
+    /* Over a screen to the left of the first, 1000 by 500: its corners, then in. */
+    CHECK(occ_stroke_segs(&m.s[0], 1000, -1000, 40, 1000, 500, s, OCC_STROKE_PTS_MAX, &a) == 2 && a == 1.0f);
+    CHECK(s[0].x0 == -1000 && s[0].y0 == 40 && s[0].x1 == 0 && s[0].y1 == 540);
+    CHECK(s[1].x0 == 0 && s[1].y0 == 540 && s[1].x1 > -800.1f && s[1].x1 < -799.9f && s[1].y1 > 439.9f && s[1].y1 < 440.1f);
+    /* Fading, the same lines; gone at three seconds. */
+    CHECK(occ_stroke_segs(&m.s[0], 1000 + OCC_STROKE_FADE_MS / 2, 0, 0, 10, 10, s, OCC_STROKE_PTS_MAX, &a) == 2 && a > 0.49f && a < 0.51f);
+    CHECK(occ_stroke_segs(&m.s[0], 1000 + OCC_STROKE_FADE_MS, 0, 0, 10, 10, s, OCC_STROKE_PTS_MAX, &a) == 0 && a == 0.0f);
+    /* No more than there is room for; one point is no line. */
+    CHECK(occ_stroke_segs(&m.s[0], 1000, 0, 0, 10, 10, s, 1, &a) == 1);
+    p.stroke = 2; p.n = 1;
+    occ_strokes_add(&m, 42, &p, 1000);
+    CHECK(m.n == 2 && occ_stroke_segs(&m.s[1], 1000, 0, 0, 10, 10, s, OCC_STROKE_PTS_MAX, &a) == 0);
+}
+
 int run_strokes_tests(void) {
     printf("test_strokes: drawing on a shared screen -- the stroke packet's round trip and refusals, "
-           "strokes joined by drawer and number, faded and gone after 3 s, the oldest out when full, cleared\n");
+           "strokes joined by drawer and number, faded and gone after 3 s, the oldest out when full, cleared; and drawn as lines over the picture\n");
     test_strokes();
+    test_segs();
     return failures;
 }
