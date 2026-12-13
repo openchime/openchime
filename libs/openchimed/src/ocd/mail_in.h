@@ -30,11 +30,16 @@ typedef struct { const char *recipient; int proved; } ocd_mail_trust;
 typedef struct ocd_mail_in ocd_mail_in;
 
 /* `submit` hands a finished post to the event loop, which checks its content as any
- * post's and writes it; what came of it returns through ocd_mail_in_done. `blobs`
+ * post's and writes it; what came of it returns through ocd_mail_in_done, always,
+ * since whoever brought the mail waits for it with no limit of its own. `blobs`
  * NULL leaves files out. */
 typedef void (*ocd_mail_submit)(void *ctx, ocd_job *j);
 ocd_mail_in *ocd_mail_in_open(const char *db_path, ocd_blobstore *blobs, ocd_mail_submit submit, void *ctx);
-void ocd_mail_in_close(ocd_mail_in *m);
+/* No more posts will be answered: whoever waits for one goes, with OCD_MAIL_RETRY, and
+ * so does whoever asks after. Before the sources' threads are joined, and the loop
+ * that answered has ended. NULL is a no-op. */
+void ocd_mail_in_stop(ocd_mail_in *m);
+void ocd_mail_in_close(ocd_mail_in *m);      /* stopped first, if it was not */
 
 /* Take one message, blocking until it is posted or refused. Any thread. */
 int  ocd_mail_in_take(ocd_mail_in *m, const char *raw, size_t len, const ocd_mail_trust *t);

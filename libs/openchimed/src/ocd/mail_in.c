@@ -19,7 +19,6 @@
 #include "ocs/clock.h"
 
 #define WAITING   64              /* messages held for the pipeline's own thread */
-#define DONE_MS   60000           /* for the writer and the content check */
 #define RATE      256
 
 typedef struct later { struct later *next; char *raw, *to; size_t len; int proved; void (*done)(void *, uint64_t, int); void *ctx; uint64_t id; } later;
@@ -232,7 +231,11 @@ static int store(ocd_mail_in *m, const ocd_mime_file *f, ocd_mail_file *out) {
     return 0;
 }
 
-static int post(ocd_mail_in *m, ocd_job *j) {
+/* `j` handed over, and what came of it. However long the content check and the
+ * writer take, each post is answered (ocd_mail_in_done), so this waits for that
+ * and nothing else but the pipeline's stop, when nobody is left to say: then it
+ * may have been posted or not, and `*known` is 0. */
+static int post(ocd_mail_in *m, ocd_job *j, int *known) {
     wait w = { .status = 0 };
     cond_mono(&w.cv);
     pthread_mutex_lock(&m->mu);
@@ -241,12 +244,12 @@ static int post(ocd_mail_in *m, ocd_job *j) {
     m->waits = &w;
     pthread_mutex_unlock(&m->mu);
     m->submit(m->ctx, j);
-    uint64_t until = ocs_clock_mono_ms() + DONE_MS;
     pthread_mutex_lock(&m->mu);
-    while (!w.status && !m->stop && ocs_clock_mono_ms() < until) ocs_clock_wait_until(&w.cv, &m->mu, CLOCK_MONOTONIC, until);
+    while (!w.status && !m->stop) ocs_clock_wait_until(&w.cv, &m->mu, CLOCK_MONOTONIC, UINT64_MAX);
     for (wait **p = &m->waits; *p; p = &(*p)->next) if (*p == &w) { *p = w.next; break; }
     pthread_mutex_unlock(&m->mu);
     pthread_cond_destroy(&w.cv);
+    *known = w.status != 0;
     return w.status ? w.status : OCD_MAIL_RETRY;
 }
 
@@ -309,12 +312,12 @@ int ocd_mail_in_take(ocd_mail_in *m, const char *raw, size_t len, const ocd_mail
         }
     }
     /* The files go if the post does not land; the job goes with the post. */
-    int n = j->n_mail_files;
+    int n = j->n_mail_files, known = 0;
     char keys[OCD_MAIL_FILES][33];
     for (int i = 0; i < n; i++) snprintf(keys[i], sizeof keys[i], "%s", j->mail_files[i].key);
-    status = post(m, j);
+    status = post(m, j, &known);
     j = NULL;
-    if (status != OCD_MAIL_TAKEN && status != OCD_MAIL_RETRY) for (int i = 0; i < n; i++) ocd_blob_delete(m->blobs, keys[i]);
+    if (known && status != OCD_MAIL_TAKEN) for (int i = 0; i < n; i++) ocd_blob_delete(m->blobs, keys[i]);
 out:
     if (j) ocd_job_free(j);
     sqlite3_close(db);
@@ -379,13 +382,18 @@ ocd_mail_in *ocd_mail_in_open(const char *db_path, ocd_blobstore *blobs, ocd_mai
     return m;
 }
 
-void ocd_mail_in_close(ocd_mail_in *m) {
+void ocd_mail_in_stop(ocd_mail_in *m) {
     if (!m) return;
     pthread_mutex_lock(&m->mu);
     m->stop = 1;
     pthread_cond_broadcast(&m->cv);
     for (wait *w = m->waits; w; w = w->next) pthread_cond_broadcast(&w->cv);
     pthread_mutex_unlock(&m->mu);
+}
+
+void ocd_mail_in_close(ocd_mail_in *m) {
+    if (!m) return;
+    ocd_mail_in_stop(m);
     if (m->threaded) pthread_join(m->thread, NULL);
     while (m->head) { later *l = m->head; m->head = l->next; later_free(l); }
     pthread_cond_destroy(&m->cv);

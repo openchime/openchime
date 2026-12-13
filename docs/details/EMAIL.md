@@ -273,6 +273,11 @@ many.
 | 429 | over 30 a minute to the address, or 120 to the workspace |
 | 503 | not now: send it again |
 
+Whatever brought the mail waits for that answer and for nothing else: however long the
+content check and the writer take, each post comes to one (`ocd_mail_in_done`). Only the
+daemon's own stop ends the wait without it (`ocd_mail_in_stop`), as 503, so a mailbox or
+central gives the message again. What was not posted leaves no files behind.
+
 ### 10.3 The webhook
 
 With `OPENCHIME_MAIL_WEBHOOK_SECRET`, `POST /mail/inbound` takes one raw RFC 5322

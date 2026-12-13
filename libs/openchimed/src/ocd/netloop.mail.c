@@ -38,10 +38,15 @@ void ocd_nl_mail_sync(int ep) {
     epoll_ctl(ep, EPOLL_CTL_ADD, g_fd, &ev);
 }
 
+void ocd_nl_mail_refused(uint64_t ticket, int status) { ocd_mail_in_done(__atomic_load_n(&g_in, __ATOMIC_ACQUIRE), ticket, status); }
+
 static void hand(ocd_job *j, uint64_t conn_id, int status) {
     queued *q = calloc(1, sizeof *q);
     uint64_t one = 1;
-    if (!q) { ocd_job_free(j); return; }
+    if (!q) {                                        /* it cannot be posted now: said, as something waits for it */
+        if (j) { ocd_nl_mail_refused(j->mail_ticket, OCD_MAIL_RETRY); ocd_job_free(j); }
+        return;
+    }
     q->j = j; q->conn_id = conn_id; q->status = status;
     pthread_mutex_lock(&g_mu);
     if (g_tail) g_tail->next = q; else g_head = q;
@@ -54,8 +59,6 @@ void ocd_netloop_mail_submit(void *ctx, ocd_job *j) { (void)ctx; hand(j, 0, 0); 
 
 /* The webhook's answer, from the pipeline's thread. */
 static void answered(void *ctx, uint64_t id, int status) { (void)ctx; hand(NULL, id, status); }
-
-void ocd_nl_mail_refused(uint64_t ticket, int status) { ocd_mail_in_done(__atomic_load_n(&g_in, __ATOMIC_ACQUIRE), ticket, status); }
 
 static const char *said(int status) {
     switch (status) {

@@ -1455,6 +1455,7 @@ int main(int argc, char **argv) {
     ocd_email_stop(svc.email);
     if (svc.mail_central) ocd_hookfwd_on("mail", NULL, NULL);
     ocd_netloop_mail_stop();
+    ocd_mail_in_stop(svc.mail_in);       /* the loop answers no more: before the threads that wait on it are joined */
     ocd_mail_box_stop(svc.mail_box);
     ocd_mail_central_stop(svc.mail_central);
     ocd_mail_in_close(svc.mail_in);

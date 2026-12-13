@@ -265,6 +265,43 @@ static void test_limits(void) {
     close_ws(&s);
 }
 
+/* A loop in a test's hands: the post taken, its file's key kept, and it answered as `how` says. */
+typedef struct { ocd_mail_in *in; char key[40]; int how, asked; } hands;
+static void into_hands(void *ctx, ocd_job *j) {
+    hands *h = ctx;
+    h->asked++;
+    snprintf(h->key, sizeof h->key, "%s", j->n_mail_files ? j->mail_files[0].key : "");
+    if (h->how) ocd_mail_in_done(h->in, j->mail_ticket, h->how);
+    else ocd_mail_in_stop(h->in);                                       /* never answered: the daemon is stopping */
+    ocd_job_free(j);
+}
+
+/* A post waits for what comes of it and is told that. Not posted, its files are not kept, since it
+ * comes again with them; the pipeline stopped first, nobody knows, and they are. */
+static void test_answers(void) {
+    ws s;
+    char a[300];
+    settings("none", "off");
+    CHECK(open_ws(&s) == 0);
+    address(&s, s.ana, OCW_MAIL_ON, 1, OCW_MAIL_ANYONE, NULL, a, NULL);
+    static const char RAW[] = "From: x@y.example\nContent-Type: multipart/mixed; boundary=x\n\n--x\n\nhi\n--x\nContent-Type: image/png; name=a.png\nContent-Disposition: attachment; filename=a.png\n\npng\n--x--\n";
+    static const struct { int how, says, kept; } K[] = { { OCD_MAIL_TAKEN, OCD_MAIL_TAKEN, 1 }, { OCD_MAIL_NONE, OCD_MAIL_NONE, 0 }, { OCD_MAIL_RETRY, OCD_MAIL_RETRY, 0 }, { 0, OCD_MAIL_RETRY, 1 } };
+    for (int i = 0; i < 4; i++) {
+        hands h = { .how = K[i].how };
+        uint64_t size = 0;
+        h.in = ocd_mail_in_open(g_path, s.blobs, into_hands, &h);
+        ocd_mail_trust t = { a, -1 };
+        CHECK(h.in && ocd_mail_in_take(h.in, RAW, sizeof RAW - 1, &t) == K[i].says && h.asked == 1 && h.key[0]);
+        ocd_blob_reader *br = ocd_blob_get_begin(s.blobs, h.key, &size);
+        CHECK((br != NULL) == K[i].kept);
+        if (br) ocd_blob_get_close(br);
+        /* Stopped, it takes no more: at once, and to be sent again. */
+        if (!K[i].how) CHECK(ocd_mail_in_take(h.in, RAW, sizeof RAW - 1, &t) == OCD_MAIL_RETRY);
+        ocd_mail_in_close(h.in);
+    }
+    close_ws(&s);
+}
+
 static void test_signature(void) {
     static const char B[] = "From: x@y.example\n\nhi";
     uint8_t mac[32];
@@ -443,6 +480,7 @@ int run_mail_in_tests(void) {
     test_channel();
     test_senders();
     test_limits();
+    test_answers();
     test_central();
     test_outside();
     ocs_clock_release();
