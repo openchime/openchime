@@ -29,3 +29,16 @@ static const tk_theme g_default = {
 };
 
 const tk_theme *tk_theme_active(void) { return &g_default; }
+
+tk_attr tk_theme_nearest256(uint32_t rgb) {
+    static const int STEP[6] = { 0, 95, 135, 175, 215, 255 };       /* xterm's, along each side of the cube */
+    const int r = rgb >> 16 & 0xFF, g = rgb >> 8 & 0xFF, b = rgb & 0xFF;
+    int best = 16, far = 3 * 256 * 256;
+    for (int i = 16; i < 256; i++) {
+        const int k = i - 16, grey = 8 + 10 * (i - 232);
+        const int dr = (i < 232 ? STEP[k / 36] : grey) - r, dg = (i < 232 ? STEP[k / 6 % 6] : grey) - g, db = (i < 232 ? STEP[k % 6] : grey) - b;
+        const int d = dr * dr + dg * dg + db * db;
+        if (d < far) { far = d; best = i; }
+    }
+    return (tk_attr)best;
+}

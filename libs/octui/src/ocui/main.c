@@ -2367,15 +2367,18 @@ static void sidebar_opts_load(const oca_model *m) {
 
 /* A person's channel colours (oca_chan_colors): this client's own, under
  * `colors` in its own bucket, so the GUI's are not these. Read whenever the
- * stored value changes (colors_sync). Drawn as the 256-colour cell nearest each
- * of the GUI's eight: blue, indigo, violet, pink, teal, cyan, slate, brown. */
+ * stored value changes (colors_sync). */
 #define COLORS_SETTING_KEY "colors"
 static oca_chan_colors g_colors;
 static char           g_colors_seen[OCW_SETTING_VALUE_MAX];
-static const tk_attr TUI_CHAN_COLOR[OCA_CHAN_COLOR_COUNT] = { 75, 105, 141, 211, 43, 45, 103, 173 };
+/* The GUI's eight, on its dark theme, each drawn as the 256-colour cell nearest it. */
+static const uint32_t TUI_CHAN_RGB[OCA_CHAN_COLOR_COUNT] = { 0x60A5FA, 0x818CF8, 0xA78BFA, 0xF472B6, 0x2DD4BF, 0x22D3EE, 0x94A3B8, 0xC8946A };
+static tk_attr g_chan_cell[OCA_CHAN_COLOR_COUNT];       /* found as the client starts (colors_start) */
 static const char *const TUI_CHAN_COLOR_NAME[OCA_CHAN_COLOR_COUNT] = {
     "Blue", "Indigo", "Violet", "Pink", "Teal", "Cyan", "Slate", "Brown" };
 static char g_color_labels[OCA_CHAN_COLOR_COUNT + 1][32];
+
+static void colors_start(void) { for (int i = 0; i < OCA_CHAN_COLOR_COUNT; i++) g_chan_cell[i] = tk_theme_nearest256(TUI_CHAN_RGB[i]); }
 
 static void colors_sync(const oca_model *m) {
     const char *v = m ? oca_model_setting((oca_model *)m, COLORS_SETTING_KEY) : NULL;
@@ -2739,7 +2742,7 @@ static void render(oca_client *cl, size_t focus, const char *composer,
                 if ((bn > 0 || bdot) && !sel) fg |= TK_BOLD;
                 tk_text(1, iy, ch_w - 1, label, fg, bg);
                 uint8_t cc = chan_color(c);                 /* its colour, before the name */
-                if (cc && ch_w > 4) tk_term_set_cell(2, iy, 0x25CF, TUI_CHAN_COLOR[cc - 1], bg);
+                if (cc && ch_w > 4) tk_term_set_cell(2, iy, 0x25CF, g_chan_cell[cc - 1], bg);
             }
         }
     }
@@ -2771,7 +2774,7 @@ static void render(oca_client *cl, size_t focus, const char *composer,
         int plain = !(m->roster_open || m->search_open || m->reactlist_open || m->voterlist_open ||
                       m->prefs_open || m->weblist_open || m->thread_open);
         uint8_t cc = plain ? chan_color(fc) : 0;
-        if (cc && msg_w > 8) tk_term_set_cell(msg_x + 3, panels_top, 0x25CF, TUI_CHAN_COLOR[cc - 1], th->bg);
+        if (cc && msg_w > 8) tk_term_set_cell(msg_x + 3, panels_top, 0x25CF, g_chan_cell[cc - 1], th->bg);
     }
     /* Summarize, at the right of the conversation's title (REQ-310): a click
      * offers the spans, as the launcher's "Summarize" does. */
@@ -4492,6 +4495,7 @@ static int have_stored_token(const char *store_path, const char *key, const char
 }
 
 int main(int argc, char **argv) {
+    colors_start();
     oca_net_app_name("Terminal");
     if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
         printf("openchime-tui %s (protocol %u)\n", OCW_BUILD_ID, (unsigned)OCW_PROTOCOL_VERSION);
