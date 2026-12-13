@@ -575,6 +575,8 @@ enum {
     OCA_EV_RECAP,           /* RECAP (REQ-310): ids/n_ids the channels, recap_time, recap_days, tz_offset_min */
     OCA_EV_WELCOMED,        /* the workspace answered the HELLO: signing in now */
     OCA_EV_DM_EXISTS,       /* ADD_TO_DM refused: those people have channel_id already */
+    OCA_EV_CHANNEL_MADE,    /* what came of a channel asked for (CREATE_CHANNEL): body its name, channel_id it, or 0
+                             * with err_code why not, 0 the connection lost first */
     OCA_EV_SEND_REFUSED     /* a send the workspace's content check refused (DLP.md): channel_id, body the
                              * text as written (heap, to put back in the composer; NULL when unknown),
                              * preview the sentence to show (heap), err_code DLP_BLOCKED or DLP_UNAVAILABLE */
@@ -1202,6 +1204,7 @@ typedef struct {
     /* POST_SNIPPET as an edit (REQ-226): the message and the snippet it replaces. */
     uint64_t edit_message_id, edit_attachment_id;
     uint32_t page;          /* FETCH_PAGE: which, 0 the first */
+    uint8_t  pin;           /* SEND: pinned once the daemon has it */
     uint8_t  pdf;           /* FETCH_PREVIEW: a PDF's, whose original is never fetched in its place */
 } oca_cmd;
 

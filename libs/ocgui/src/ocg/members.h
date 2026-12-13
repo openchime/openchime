@@ -107,7 +107,7 @@ void ocg_members_open(ocg_window *hwnd, uint64_t cid, int adding);
 /* Once a tick: an adding refused because those people have a conversation
  * already opens that one, saying so. */
 void ocg_members_dm_exists_tick(const oca_model *m);
-/* A channel asked to be made under `name`: once it arrives, it opens with Add
+/* A channel asked to be made under `name`: once the daemon says it is made, it opens with Add
  * people showing, whose Cancel reads Skip (as Slack does), and what template
  * `tpl` (NULL for none) sets beyond its topic and description is set. */
 void ocg_members_await_created(const char *name, const oca_channel_template *tpl);

@@ -4702,6 +4702,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             set_status(m, "Waiting for the code to be entered…");
         }
         break;
+    case OCA_EV_CHANNEL_MADE:
+        snprintf(m->made_name, sizeof m->made_name, "%s", e->body ? e->body : "");
+        m->made_channel = e->channel_id;
+        m->made_code = e->err_code;
+        m->made_seq++;
+        break;
     case OCA_EV_SEND_REFUSED:
         /* Not sent, and not to be resent: said, and the text kept for its composer. */
         free(m->refused_text);

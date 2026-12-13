@@ -160,9 +160,17 @@ struct oca_net {
  * (REQ-057). Without them, a message that went out once as a forward would come
  * back after a reconnect as a bare note with its attribution silently gone. */
 typedef struct { uint8_t idem[OCW_IDEM_SIZE]; uint64_t channel_id; char *body;
-                 uint64_t src_channel, src_message; } obox_row;
+                 uint64_t src_channel, src_message;
+                 uint8_t pin; } obox_row;                 /* pinned once the daemon has it and says its id */
 /* `owner` is the connection whose sends these are: what obox_publish tells. */
-typedef struct { obox_row *v; size_t n, cap; oca_net *owner; } obox;
+#define OBOX_MAKING 8
+typedef struct {
+    obox_row *v; size_t n, cap; oca_net *owner;
+    /* Channels asked to be made and not answered yet, in the order asked, which
+     * is the order the daemon answers in. */
+    char making[OBOX_MAKING][OCW_MAX_CHANNEL_NAME + 1];
+    int  n_making;
+} obox;
 
 /* The UI thread must not walk the outbox (net-thread-owned), so the net thread
  * publishes just its size on the connection that owns it. A stale-by-one-tick
@@ -180,7 +188,7 @@ static void obox_publish(const obox *o) {
 int oca_net_outbox_pending(oca_net *n) { return n ? atomic_load(&n->obox_pending) : 0; }
 
 static void obox_add(obox *o, const uint8_t idem[OCW_IDEM_SIZE], uint64_t cid, const char *body,
-                     uint64_t src_channel, uint64_t src_message) {
+                     uint64_t src_channel, uint64_t src_message, uint8_t pin) {
     for (size_t i = 0; i < o->n; i++)
         if (memcmp(o->v[i].idem, idem, OCW_IDEM_SIZE) == 0) return;
     if (o->n == o->cap) {
@@ -194,6 +202,7 @@ static void obox_add(obox *o, const uint8_t idem[OCW_IDEM_SIZE], uint64_t cid, c
     o->v[o->n].body = body ? strdup(body) : NULL;
     o->v[o->n].src_channel = src_channel;
     o->v[o->n].src_message = src_message;
+    o->v[o->n].pin = pin;
     o->n++;
     obox_publish(o);
 }
@@ -250,6 +259,15 @@ static void push_err(oca_queue *to_ui, const char *msg) { push_err_ex(to_ui, OCA
 static void push_simple(oca_queue *to_ui, int type, uint64_t user_id) {
     oca_ev *e = oca_ev_new(type);
     if (e) { e->user_id = user_id; oca_queue_push(to_ui, e); }
+}
+
+/* What came of the channel asked for first: made, as `cid`; or not, with the
+ * daemon's `code`, or 0 when the connection went before it said. */
+static void made(obox *o, oca_queue *to_ui, int at, uint64_t cid, uint16_t code) {
+    oca_ev *e = oca_ev_new(OCA_EV_CHANNEL_MADE);
+    if (e) { e->channel_id = cid; e->err_code = code; e->body = strdup(o->making[at]); oca_queue_push(to_ui, e); }
+    memmove(o->making[at], o->making[at + 1], (size_t)(o->n_making - at - 1) * sizeof o->making[0]);
+    o->n_making--;
 }
 
 static void gen_idem(uint8_t out[OCW_IDEM_SIZE]) {
@@ -1384,6 +1402,10 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             ocw_channel_info ci;
             if (ocw_decode_channel_info(&p, &ci) == OCW_OK) {
                 if (ctx->pdm) oca_pdm_channel(ctx->pdm, ci.channel_id, ci.e2e);
+                /* One of mine just made: a name is one channel's, and I made it. */
+                int mine = -1;
+                for (int i = 0; ctx->obox && ctx->pp && ci.kind == OCW_CHANNEL_KIND && ci.creator_id == ctx->pp->me && i < ctx->obox->n_making && mine < 0; i++)
+                    if (strlen(ctx->obox->making[i]) == ci.name.len && memcmp(ctx->obox->making[i], ci.name.ptr, ci.name.len) == 0) mine = i;
                 oca_ev *e = e2e_elsewhere(ctx, ci.channel_id) ? NULL : oca_ev_new(OCA_EV_CHANNEL);   /* add/update the channel */
                 if (e) {
                     e->channel_id = ci.channel_id;
@@ -1415,6 +1437,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     }
                     oca_queue_push(to_ui, e);
                 }
+                if (mine >= 0) made(ctx->obox, to_ui, mine, ci.channel_id, 0);   /* after it, so the model has it */
             }
         } else if (hdr.msg_type == OCW_MSG_SUMMARY) {
             ocw_summary sm;
@@ -3511,11 +3534,27 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
              * reconnect resent the whole history of the process for the daemon to
              * dedup. */
             ocw_send_ack ack;
-            if (ocw_decode_send_ack(&p, &ack) == OCW_OK && ctx && ctx->obox)
-                obox_remove(ctx->obox, ack.idem);
+            if (ocw_decode_send_ack(&p, &ack) == OCW_OK && ctx && ctx->obox) {
+                int keep = 0;
+                for (size_t i = 0; i < ctx->obox->n; i++) {
+                    if (!ctx->obox->v[i].pin || memcmp(ctx->obox->v[i].idem, ack.idem, OCW_IDEM_SIZE) != 0) continue;
+                    uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+                    ocw_pin pn = { ack.channel_id, ack.message_id, OCW_PIN_ADD };
+                    /* Not written, it stays: resent on the next connection, it
+                     * is acknowledged again, and pinned then. */
+                    keep = ocw_encode_pin(&w, OCW_PROTOCOL_VERSION, &pn) == OCW_OK && write_all(ctx->link, buf, w.len, ctx->stop) != 0;
+                }
+                if (!keep) obox_remove(ctx->obox, ack.idem);
+            }
         } else if (hdr.msg_type == OCW_MSG_ERROR) {
             ocw_error err;
-            if (ocw_decode_error(&p, &err) != OCW_OK) {
+            int whole = ocw_decode_error(&p, &err) == OCW_OK;
+            /* A channel not made: refused naming no channel, there being none. It
+             * is said as any refusal is, below. */
+            if (whole && ctx && ctx->obox && ctx->obox->n_making && err.context.len == 8 && memcmp(err.context.ptr, "\0\0\0\0\0\0\0", 8) == 0 &&
+                (err.code == OCW_ERR_CHANNEL_EXISTS || err.code == OCW_ERR_INVALID_CHANNEL || err.code == OCW_ERR_INTERNAL))
+                made(ctx->obox, to_ui, 0, 0, err.code);
+            if (!whole) {
                 /* Malformed: nothing to act on. */
             } else if (err.context.len == 4 && !err.fatal) {
                 /* A refused voice-input segment: its id, not an attachment's or a
@@ -4732,7 +4771,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
              * SEND_ACK leaves it there to be resent, deduped by the idem. */
             uint8_t idem[OCW_IDEM_SIZE]; gen_idem(idem);
             uint64_t cid = c->channel_id ? c->channel_id : 1;
-            if (k->ctx.obox) obox_add(k->ctx.obox, idem, cid, c->body, c->src_channel, c->src_message);
+            if (k->ctx.obox) obox_add(k->ctx.obox, idem, cid, c->body, c->src_channel, c->src_message, c->pin);
             send_message(&k->link, &n->stop, cid, idem, c->body,
                          c->src_channel, c->src_message);
         }
@@ -4822,8 +4861,14 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[128 + OCW_MAX_CHANNEL_NAME + OCW_MAX_TOPIC + OCW_MAX_DESCRIPTION]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_create_channel cc = { ocw_slice_str(c->body), c->op, ocw_slice_str(c->body2 ? c->body2 : ""),
                                       ocw_slice_str(c->body3 ? c->body3 : "") };
-            if (ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK)
+            if (ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK) {
+                obox *o = k->ctx.obox;
+                if (o) {
+                    if (o->n_making == OBOX_MAKING) made(o, n->to_ui, 0, 0, 0);
+                    snprintf(o->making[o->n_making++], sizeof o->making[0], "%s", c->body);
+                }
                 (void)write_all(&k->link, buf, w.len, &n->stop);
+            }
         }
         if (c->type == OCA_CMD_CHANNEL_VISITED) {
             uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
@@ -5874,6 +5919,7 @@ static void conn_close(oca_net *n, net_conn *k) {
         oca_callsig_lost(&n->calls, n->to_ui, oca_model_now_ms());
         xfer_reset(&k->xfer);   /* close any half-done transfer file */
         xq_requeue_active(&n->xq);
+        while (k->ctx.obox && k->ctx.obox->n_making) made(k->ctx.obox, n->to_ui, 0, 0, 0);   /* nobody can say now */
         ocw_framebuf_free(&k->fb);
         if (k->tls_up) {
             ocn_tls_conn_free(&k->tls);

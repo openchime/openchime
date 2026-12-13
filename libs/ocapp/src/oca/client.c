@@ -264,14 +264,17 @@ size_t oca_client_thread_notify_take(oca_client *c, int quiet, int paused,
     return oca_model_thread_notify_take(&c->model, quiet, paused, out, max);
 }
 
-void oca_client_send(oca_client *c, uint64_t channel_id, const char *body) {
+static void send_as(oca_client *c, uint64_t channel_id, const char *body, uint8_t pin) {
     if (!c || !body) return;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SEND);
     if (!cmd) return;
     cmd->channel_id = channel_id;
     cmd->body = strdup(body);
+    cmd->pin = pin;
     oca_queue_push(&c->cmds, cmd);
 }
+void oca_client_send(oca_client *c, uint64_t channel_id, const char *body) { send_as(c, channel_id, body, 0); }
+void oca_client_send_pinned(oca_client *c, uint64_t channel_id, const char *body) { send_as(c, channel_id, body, 1); }
 
 /* Forward a message into another conversation (REQ-057). `note` is the
  * forwarder's own words and may be empty; the attribution is NOT prose in the

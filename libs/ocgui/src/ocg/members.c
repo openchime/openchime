@@ -262,70 +262,45 @@ void ocg_members_invite_people(ocg_window *hwnd, uint8_t role) {
     g_await_batch = 1;
 }
 
-/* A channel just asked for: its name, the client asked, any channel of that
- * name already there (not it), and when, so a refusal is not waited on forever. */
+/* A channel just asked for, and what its template sets once it is made. */
 static char        g_created_name[OCW_MAX_CHANNEL_NAME + 1];
 static oca_client *g_created_cl;
-static uint64_t    g_created_old, g_created_at, g_created_cid;
+static uint32_t    g_created_seq;          /* the answers there had been when it was asked for */
+static uint64_t    g_created_cid;
 static const oca_channel_template *g_created_tpl;
-/* A template's message on its way, to be pinned once it has its id. */
-static oca_client *g_topin_cl;
-static uint64_t    g_topin_cid, g_topin_at;
-static const char *g_topin_body;
-
-static const oca_channel *created_find(const oca_model *m) {
-    for (size_t i = 0; m && i < m->n_channels; i++) {
-        const oca_channel *c = &m->channels[i];
-        if (c->kind == OCW_CHANNEL_KIND && c->joined && c->channel_id != g_created_old &&
-            !SDL_strcasecmp(c->name, g_created_name)) return c;
-    }
-    return NULL;
-}
 
 void ocg_members_await_created(const char *name, const oca_channel_template *tpl) {
+    const oca_model *m = ocg_ui_model();
     g_created_tpl = tpl;
     snprintf(g_created_name, sizeof g_created_name, "%s", name ? name : "");
     g_created_cl = ocg_ui_client();
-    g_created_at = ocg_ui_now_ms();
-    g_created_old = 0;
-    const oca_channel *c = created_find(ocg_ui_model());
-    if (c) g_created_old = c->channel_id;
+    g_created_seq = m ? m->made_seq : 0;
 }
 
-/* A channel just made from a template: its message posted, its bookmarks added
- * and its posting limited at once; the message pinned when it is back with its
- * id. */
+/* A channel just made from a template: its message posted, to be pinned as soon as
+ * the daemon has it, its bookmarks added and its posting limited. */
 static void created_from(uint64_t cid, const oca_channel_template *t) {
     oca_client *cl = ocg_ui_client();
-    oca_client_send(cl, cid, t->pinned);
+    oca_client_send_pinned(cl, cid, t->pinned);
     for (int i = 0; i < t->n_bookmarks; i++) oca_client_set_bookmark(cl, cid, 0, t->bookmarks[i].title, t->bookmarks[i].address, 0);
     if (t->managers_post) oca_client_update_channel(cl, cid, OCW_CHUP_POST_MANAGERS, "");
-    g_topin_cl = cl; g_topin_cid = cid; g_topin_body = t->pinned; g_topin_at = ocg_ui_now_ms();
-}
-
-static void topin_tick(void) {
-    if (!g_topin_cid) return;
-    const oca_model *m = ocg_ui_model();
-    if (g_topin_cl != ocg_ui_client() || ocg_ui_now_ms() - g_topin_at > 30000) { g_topin_cid = 0; return; }
-    const oca_channel *c = m ? oca_model_channel((oca_model *)m, g_topin_cid) : NULL;
-    for (size_t i = 0; c && i < c->n_msgs; i++) {
-        const oca_msg *x = &c->msgs[i];
-        if (x->author_id != m->user_id || !x->message_id || !x->body || strcmp(x->body, g_topin_body) != 0) continue;
-        oca_client_pin(g_topin_cl, g_topin_cid, x->message_id, OCW_PIN_ADD);
-        g_topin_cid = 0;
-        return;
-    }
 }
 
 void ocg_members_created_tick(ocg_window *hwnd) {
-    topin_tick();
-    if (!g_created_name[0]) return;
-    if (g_created_cl != ocg_ui_client() || ocg_ui_now_ms() - g_created_at > 30000) { g_created_name[0] = '\0'; return; }
+    const oca_model *m = ocg_ui_model();
+    if (!g_created_name[0] || !m || g_created_cl != ocg_ui_client() || m->made_seq == g_created_seq) return;
     if (ocg_ui_modal_open()) return;
-    const oca_channel *c = created_find(ocg_ui_model());
-    if (!c) return;
+    if (strcmp(m->made_name, g_created_name) != 0) { g_created_seq = m->made_seq; return; }   /* another's answer */
     g_created_name[0] = '\0';
-    g_created_cid = c->channel_id;
+    if (!m->made_channel) {                /* why it was refused is said as any refusal is */
+        if (!m->made_code) {
+            char say[OCW_MAX_CHANNEL_NAME + 120];
+            snprintf(say, sizeof say, "The connection was lost while #%s was being created. If it isn't in your list, create it again.", m->made_name);
+            ocg_feedback_failed(say);
+        }
+        return;
+    }
+    g_created_cid = m->made_channel;
     ocg_members_open(hwnd, g_created_cid, 1);
     if (g_created_tpl) created_from(g_created_cid, g_created_tpl);
     g_created_tpl = NULL;

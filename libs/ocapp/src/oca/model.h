@@ -1093,6 +1093,13 @@ typedef struct {
      * which, and how many times, for the frontend to open it. */
     uint64_t dm_exists;
     uint32_t dm_exists_seq;
+    /* The last channel asked for that was answered (OCA_EV_CHANNEL_MADE): its name,
+     * its id, or 0 and the daemon's code, 0 when the connection went first; and how
+     * many have been. */
+    char     made_name[OCW_MAX_CHANNEL_NAME + 1];
+    uint64_t made_channel;
+    uint16_t made_code;
+    uint32_t made_seq;
     uint64_t refused_channel;
     char    *refused_text;
     uint32_t refused_seq;

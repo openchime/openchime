@@ -2091,6 +2091,10 @@ client already knows (`libs/ocapp/src/oca/onboarding.c`,
   ask"; **Team**, "Team norms"; **Announcements** lets only managers and admins
   post; **Bug triage** pins the steps for each bug; **Onboarding**, a first-week
   checklist.
+  Each step follows an answer, not a time: the channel opens when the daemon says it is
+  made (the model's `made_*`, which also says it was refused, or that the connection was
+  lost first), and the message is pinned when the daemon acknowledges it with its id, on
+  this connection or the one that sends it again (`oca_client_send_pinned`).
 - **A new channel's cards.** A channel with no messages yet shows, under "No
   messages yet", cards for Add people, Add a description and Add a bookmark,
   each opening the action it names; they go with its first message.

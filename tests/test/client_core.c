@@ -5792,6 +5792,91 @@ static void test_send_frames(void) {
     sc_stop(s);
 }
 
+/* CHANNEL_INFO for channel `id`, made by `who`. */
+static void sc_feed_made(stc *s, uint64_t id, const char *name, uint64_t who) {
+    static ocw_channel_info ci;
+    memset(&ci, 0, sizeof ci);
+    ci.channel_id = id; ci.kind = OCW_CHANNEL_KIND; ci.name = ocw_slice_str(name); ci.is_public = 1;
+    ci.joined = 1; ci.topic = ocw_slice_str(""); ci.creator_id = who;
+    FEED_STEP(s, ocw_encode_channel_info, &ci);
+}
+
+/* A channel asked for has one answer: made, refused and why, or the connection lost first.
+ * However long it takes, and nothing else that arrives meanwhile is taken for it. */
+static void test_channel_made(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    oca_client_create_channel(s->cl, "apollo");
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_CREATE_CHANNEL) == 1 && m->made_seq == 0);
+    sc_feed_made(s, 70, "apollo-old", DANA);                        /* another of mine, changed */
+    sc_feed_made(s, 71, "apollo", ERIK);                            /* not one I made */
+    uint8_t seven[8] = { 0, 0, 0, 0, 0, 0, 0, 7 }, none[8] = { 0 };
+    ocw_error other = { OCW_ERR_INVALID_CHANNEL, 0, { seven, 8 }, ocw_slice_str("no") };
+    FEED_STEP(s, ocw_encode_error, &other);                         /* a refusal that names a channel */
+    ocs_clock_advance(24u * 3600u * 1000u);
+    sc_step(s);
+    CHECK(m->made_seq == 0);
+    sc_feed_made(s, 72, "apollo", DANA);
+    CHECK(m->made_seq == 1 && m->made_channel == 72 && !strcmp(m->made_name, "apollo") && oca_model_channel((oca_model *)m, 72));
+    sc_feed_made(s, 72, "apollo", DANA);                            /* told of again: answered once */
+    CHECK(m->made_seq == 1);
+    /* Two at once, answered in order: the first refused, the second made. */
+    oca_client_create_channel(s->cl, "taken");
+    oca_client_create_channel(s->cl, "free");
+    sc_step(s);
+    ocw_error er = { OCW_ERR_CHANNEL_EXISTS, 0, { none, 8 }, ocw_slice_str("no") };
+    FEED_STEP(s, ocw_encode_error, &er);
+    CHECK(m->made_seq == 2 && !m->made_channel && m->made_code == OCW_ERR_CHANNEL_EXISTS && !strcmp(m->made_name, "taken"));
+    CHECK(m->last_error_code == OCW_ERR_CHANNEL_EXISTS);            /* and said, as any refusal is */
+    sc_feed_made(s, 73, "free", DANA);
+    CHECK(m->made_seq == 3 && m->made_channel == 73);
+    oca_client_create_channel(s->cl, "cut off");
+    sc_step(s);
+    oca_net_step_close(s->net);
+    sc_step(s);
+    CHECK(m->made_seq == 4 && !m->made_channel && !m->made_code && !strcmp(m->made_name, "cut off"));
+    sc_stop(s);
+}
+
+/* A message sent to be pinned is pinned once, as the message the daemon says it is, when it
+ * says so; sent again after a lost connection, it is pinned then. An ordinary one is not. */
+static void test_send_pinned(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    oca_client_send_pinned(s->cl, 1, "read this first");
+    oca_client_send(s->cl, 1, "read this first");
+    sc_step(s);
+    ocw_rbuf p; ocw_send snd; ocw_pin pn;
+    ocw_send_ack ack[2]; memset(ack, 0, sizeof ack);
+    for (int i = 0; i < 2; i++) {
+        CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK);
+        memcpy(ack[i].idem, snd.idem, OCW_IDEM_SIZE);
+        ack[i].channel_id = 1; ack[i].message_id = 200 + (uint64_t)i;
+    }
+    ocs_clock_advance(24u * 3600u * 1000u);
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_PIN) == 0);
+    FEED_STEP(s, ocw_encode_send_ack, &ack[1]);
+    CHECK(sc_count(s, OCW_MSG_PIN) == 0);                            /* the same words, not the same message */
+    /* Lost before it was acknowledged: sent again, pinned there. */
+    oca_net_step_close(s->net);
+    sc_step(s);
+    sc_drop(s);
+    sc_feed_signin(s, DANA, OCW_ROLE_OWNER, NULL);
+    oca_client_reconnect(s->cl);
+    sc_step(s);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK && memcmp(snd.idem, ack[0].idem, OCW_IDEM_SIZE) == 0);
+    FEED_STEP(s, ocw_encode_send_ack, &ack[0]);
+    CHECK(sc_read(s, OCW_MSG_PIN, &p) && ocw_decode_pin(&p, &pn) == OCW_OK && pn.channel_id == 1 && pn.message_id == 200 && pn.op == OCW_PIN_ADD);
+    CHECK(sc_count(s, OCW_MSG_PIN) == 0 && oca_client_outbox_pending(s->cl) == 0);
+    sc_stop(s);
+}
+
 /* Typing: the client says it is typing, in the channel or in a thread
  * (REQ-121); erik's, fanned out, shows where he types and nowhere else, and
  * never the reader herself. */
@@ -10396,6 +10481,8 @@ int run_client_core_tests(void) {
     test_file_folder_frames();
     test_preview_frames();
     test_fetches_answered();
+    test_channel_made();
+    test_send_pinned();
     test_video_frames();
     test_vm_transcript_frames();
     test_may_call();

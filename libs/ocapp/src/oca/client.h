@@ -103,6 +103,9 @@ size_t oca_client_thread_notify_take(oca_client *c, int quiet, int paused,
 
 /* Queue a message to `channel_id` for the network thread to send. */
 void oca_client_send(oca_client *c, uint64_t channel_id, const char *body);
+/* The same, pinned in its channel as soon as the daemon has it: on this connection or,
+ * when that is lost first, on the one that sends it again. */
+void oca_client_send_pinned(oca_client *c, uint64_t channel_id, const char *body);
 /* Forward `src_message` into `to_channel` with an optional note (REQ-057).
  * The reference is structured, not prose: the daemon resolves the source
  * author, excerpt and attachment count from the ids. */
@@ -185,7 +188,8 @@ void oca_client_create_channel(oca_client *c, const char *name);
 void oca_client_create_search_channel(oca_client *c, const char *name, const char *query, uint8_t scope);
 void oca_client_set_search_query(oca_client *c, uint64_t channel_id, const char *query);          /* public */
 void oca_client_create_channel_ex(oca_client *c, const char *name, int is_public);
-/* ...made with its topic and description (either NULL or "" for none). */
+/* ...made with its topic and description (either NULL or "" for none). What came of
+ * it is the model's made_*: every channel asked for is answered there once. */
 void oca_client_create_channel_with(oca_client *c, const char *name, int is_public,
                                     const char *topic, const char *description);
 
