@@ -35,6 +35,9 @@ void ocg_lightbox_draw_lightbox(ocg_gfx *rt, float W, float H);
 const oca_attachment *ocg_lightbox_pdf(void);
 void ocg_lightbox_pdf_draw(ocg_gfx *rt, const oca_attachment *at, float W, float H, ocg_rectf *prev, ocg_rectf *next, ocg_rectf *page);
 void ocg_lightbox_pdf_step(int d);
+/* What has been asked for and not come is put right when the workspace on screen, or what the
+ * viewer shows, is another: called before each frame is drawn and each tick. */
+void ocg_lightbox_watch(void);
 /* A key or a click the document takes: 1, else 0. */
 int  ocg_lightbox_pdf_key(int key);
 int  ocg_lightbox_pdf_click(ocg_window *hwnd, float x, float y);

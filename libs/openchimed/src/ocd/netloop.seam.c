@@ -198,7 +198,7 @@ static int seam_waiting(const ocd_netloop_test *t) {
 static void seam_settle(ocd_netloop_test *t) {
     for (;;) {
         size_t ran = ocd_dbwriter_seam_run(t->dbw);
-        ran += ocd_xferpool_step(ocd_nl_xfers);
+        if (!t->hold_transfers) ran += ocd_xferpool_step(ocd_nl_xfers);
         if (seam_deliver(t) || ran) continue;
         if (!seam_waiting(t)) return;
         struct epoll_event ev[4];
@@ -595,6 +595,12 @@ void ocd_netloop_seam_hold_written(ocd_netloop_test *t, uint64_t id, int on) {
     seam_conn *s = seam_find(t, id);
     if (!s) return;
     s->held = on;
+    if (!on) seam_settle(t);
+}
+
+void ocd_netloop_seam_hold_transfers(ocd_netloop_test *t, int on) {
+    if (!t) return;
+    t->hold_transfers = on;
     if (!on) seam_settle(t);
 }
 

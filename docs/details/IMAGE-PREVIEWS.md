@@ -98,11 +98,17 @@ off, though an operator can move the values.
 | hardened decoders only | libjpeg-turbo, libspng, libwebp | — | the build ([VENDORS.md](./VENDORS.md) §1) | the decoders with a poor record on malformed input, stb_image above all |
 | byte cap | 32 MiB | `OPENCHIME_PREVIEW_MAX_BYTES` | the store's size for the blob, **before a byte is read** | a decode costing time and memory in proportion to a huge file |
 | pixel cap | 50 megapixels | `OPENCHIME_PREVIEW_MAX_PIXELS` | width × height **from the header, before any pixel buffer is allocated**: the JPEG's frame header, the PNG's `IHDR`, the WebP's `VP8`/`VP8L`/`VP8X` header | decompression bombs: a few hundred bytes claiming gigabytes of pixels |
-| time limit | 5 s | `OPENCHIME_PREVIEW_TIMEOUT_MS` | every row of the decode, resize and encode; libjpeg's progress monitor inside its own passes; between 64 KiB slices of a WebP; libwebp's encoder progress hook | a pathological file that is small and slow (a progressive JPEG of thousands of scans, say) |
+| work | 100 scans; 64 million steps | — | a JPEG's scans are counted as they are read; the steps of reading and drawing a PDF's page as they are taken (`pk_limits`, [PDFKIT.md](./PDFKIT.md) §7) | a small file that asks for much: a progressive JPEG of thousands of scans, each a pass over the whole picture, or a PDF page that never ends |
 
-For a PDF the pixel cap is on the page as it would be drawn, the time limit is pdfkit's own
-deadline, looked at by work done, and one thing is added: it may hold no more than 192 MiB
-while it draws.
+None of them is a time. What a file takes is counted, so it is the same on every
+machine and however busy that machine is: a file is refused everywhere or nowhere.
+The rest of what an image takes is its bytes' and its pixels', which are capped. An
+encoder writes about ten scans, and the heaviest page of some sixty real documents takes
+half a million steps.
+
+For a PDF the pixel cap is on the page as it would be drawn, and one thing is added: it may
+hold no more than 192 MiB while it draws. Drawing also stops when nobody wants the page any
+more, its reader having closed it or gone.
 
 libspng's own limits sit under ours: no chunk over 8 MiB, no more than 16 MiB of
 ancillary chunks cached. A JPEG decode stops on libjpeg's first corrupt-data
@@ -121,8 +127,7 @@ bounds it.
 The three decoders, and the resize and encoders behind them, are fuzzed
 nightly (below). The bounds have their own tests
 (`tests/test/preview.c`): a byte cap one under the file, PNG and JPEG headers
-claiming 60 000 and 65 000 pixels a side, and the time limit on an injected
-clock that moves a second each time it is read; and each of them again on a PDF.
+claiming 60 000 and 65 000 pixels a side, a JPEG of 190 scans, and a PDF page allowed fewer steps than it takes; and each of them again on a PDF.
 
 The nightly suite's `image` harness ([docs/details/TESTING.md](./TESTING.md) §2.2b),
 `tests/fuzzing/image.c`, makes previews of its input under boxes small enough

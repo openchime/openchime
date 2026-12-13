@@ -39,7 +39,9 @@ static int shown(const oca_model *m, unsigned *steps) {
     *steps = oca_setup_steps(m, ocg_prefs_pref_notify() != OCG_NOTIFY_OFF, kept);
     if ((*steps & all_steps()) == all_steps()) return 0;
     /* What it has seen it keeps: a channel deleted later does not untick it. */
-    if (*steps != kept && ocg_ui_client()) {
+    static oca_client *told; static unsigned what;      /* said once: this is asked at every frame */
+    if (*steps != kept && ocg_ui_client() && (told != ocg_ui_client() || what != *steps)) {
+        told = ocg_ui_client(); what = *steps;
         char v[24];
         snprintf(v, sizeof v, "s:%u", *steps & all_steps());
         oca_client_set_setting(ocg_ui_client(), OCG_CHECKLIST_KEY, v);

@@ -134,7 +134,6 @@ enum { TUI_SNIPS = 8 };
 static struct { uint64_t id; char *text; size_t len; } g_tsnip[TUI_SNIPS];
 static int      g_tsnip_next;
 static uint64_t g_tsnip_pending, g_tsnip_lost[16];
-static time_t   g_tsnip_since;
 static int      g_n_tsnip_lost;
 static oca_client *g_tsnip_cl;   /* the client the fetches go through */
 
@@ -147,7 +146,6 @@ static void tui_snip_want(uint64_t id) {
     if (!g_tsnip_cl || g_tsnip_pending) return;
     for (int i = 0; i < g_n_tsnip_lost; i++) if (g_tsnip_lost[i] == id) return;
     g_tsnip_pending = id;
-    g_tsnip_since = ocs_clock_wall_s();
     oca_client_fetch_attachment(g_tsnip_cl, id);
 }
 /* Fetched bytes: kept when they are the snippet asked for. Takes `d`. Returns
@@ -163,6 +161,13 @@ static int tui_snip_take(uint64_t id, uint8_t *d, size_t n) {
     free(g_tsnip[s].text);
     g_tsnip[s].id = id; g_tsnip[s].text = t; g_tsnip[s].len = n;
     return 1;
+}
+/* One that ended with nothing to show is not asked for again. */
+static void tui_snip_missed(uint64_t id) {
+    if (!id || id != g_tsnip_pending) return;
+    g_tsnip_pending = 0;
+    if (g_n_tsnip_lost == 16) memmove(g_tsnip_lost, g_tsnip_lost + 1, --g_n_tsnip_lost * sizeof g_tsnip_lost[0]);
+    g_tsnip_lost[g_n_tsnip_lost++] = id;
 }
 static tk_attr tui_lex_color(uint8_t kind) {
     return kind == OCT_LEX_KEYWORD ? (TK_BLUE | TK_BOLD) : kind == OCT_LEX_STRING ? TK_GREEN
@@ -215,14 +220,6 @@ static int tui_snip_view_draw(uint64_t id, const char *title, int lang, int top)
         i = e + 1;
     }
     return line;
-}
-
-/* A fetch that never came back is not asked for again. */
-static void tui_snip_tick(void) {
-    if (g_tsnip_pending && ocs_clock_wall_s() - g_tsnip_since > 10) {
-        if (g_n_tsnip_lost < 16) g_tsnip_lost[g_n_tsnip_lost++] = g_tsnip_pending;
-        g_tsnip_pending = 0;
-    }
 }
 
 /* ---- a rebuilt-each-frame list of wrapped display rows for the message pane -- */
@@ -4708,6 +4705,8 @@ int main(int argc, char **argv) {
                 uint64_t fid = 0; size_t flen = 0; uint8_t *fd;
                 while ((fd = oca_model_take_attachment((oca_model *)oca_client_model(g_ws[i].cl), &fid, &flen)))
                     if (!tui_snip_take(fid, fd, flen)) free(fd);
+                uint8_t frung;
+                while (oca_model_take_missing((oca_model *)oca_client_model(g_ws[i].cl), &fid, &frung)) tui_snip_missed(fid);
             }
             /* Each session pulls its own synced settings bucket once per
              * authenticated connection (a reconnect re-pulls). */
@@ -4873,8 +4872,8 @@ int main(int argc, char **argv) {
             }
             snprintf(g_closed_note, sizeof g_closed_note, "%s", m->last_error);
         }
+        if (g_tsnip_cl != cl) { g_tsnip_pending = 0; g_n_tsnip_lost = 0; }   /* the other's to answer, not this one's */
         g_tsnip_cl = cl;
-        tui_snip_tick();
         /* Lazy backfill + keep the focused channel marked read. */
         if (focus < m->n_channels) {
             uint64_t cid = m->channels[focus].channel_id;

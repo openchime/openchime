@@ -1,5 +1,5 @@
 /*
- * pdfkit's context: what memory and time a page may take, and the arithmetic that
+ * pdfkit's context: what memory and work a page may take, and the arithmetic that
  * must come out the same everywhere (pdfkit.h).
  */
 #include "pk/pdfkit.priv.h"
@@ -15,10 +15,11 @@ pk_context *pk_new_context(const pk_limits *l) {
     if (!c->lim.max_bytes) c->lim.max_bytes = (size_t)256 << 20;
     if (!c->lim.max_depth) c->lim.max_depth = 64;
     if (!c->lim.max_pixels) c->lim.max_pixels = 64u * 1000 * 1000;
+    if (!c->lim.max_work) c->lim.max_work = 64u * 1000 * 1000;
     return c;
 }
 void pk_drop_context(pk_context *c) { free(c); }
-void pk_set_deadline(pk_context *c, uint64_t ms) { c->lim.deadline_ms = ms; }
+uint64_t pk_work_done(const pk_context *c) { return c->work; }
 size_t pk_bytes_held(const pk_context *c) { return c->held; }
 void pk_set_data(pk_context *c, pk_data find, void *ctx) { c->data = find; c->data_ctx = ctx; }
 
@@ -27,11 +28,12 @@ pk_err pk_take_error(pk_context *c) { pk_err e = c->err; c->err = PK_OK; return 
 
 int pk_ok(pk_context *c) {
     if (c->err) return 0;
-    if (c->lim.deadline_ms && c->lim.now_ms && (c->ticks++ & 63) == 0 && c->lim.now_ms(c->lim.now_ctx) >= c->lim.deadline_ms) { pk_fail(c, PK_E_DEADLINE); return 0; }
+    if (c->work++ >= c->lim.max_work) { pk_fail(c, PK_E_WORK); return 0; }
+    if (c->lim.stop && (c->work & 63) == 1 && c->lim.stop(c->lim.stop_ctx)) { pk_fail(c, PK_E_STOPPED); return 0; }
     return 1;
 }
 
-/* As many looks as the work is worth: a row a million wide is not one of nine. */
+/* As many steps as the work is worth: a row a million wide is not one of nine. */
 int pk_spend(pk_context *c, size_t pixels) {
     for (size_t n = pixels / 2048 + 1; n && !c->err; n--) if (!pk_ok(c)) return 0;
     return !c->err;

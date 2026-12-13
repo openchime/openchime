@@ -9,6 +9,9 @@
 
 /* A w x h JPEG of a smooth gradient. */
 static inline uint8_t *sample_jpeg(uint32_t w, uint32_t h, size_t *len);
+/* The same, progressive: in the ten scans an encoder writes, or with `each` a scan for
+ * each of a block's coefficients, 190. */
+static inline uint8_t *sample_jpeg_scans(uint32_t w, uint32_t h, int each, size_t *len);
 /* A w x h PNG, RGBA with a transparent half when `alpha`, else RGB. */
 static inline uint8_t *sample_png(uint32_t w, uint32_t h, int alpha, size_t *len);
 /* A w x h WebP, lossless or lossy. */
@@ -49,7 +52,7 @@ static inline uint8_t *pixels(uint32_t w, uint32_t h, int ch) {
 typedef struct { struct jpeg_error_mgr pub; jmp_buf jmp; } jerr;
 static inline void jfail(j_common_ptr c) { longjmp(((jerr *)c->err)->jmp, 1); }
 
-static inline uint8_t *sample_jpeg(uint32_t w, uint32_t h, size_t *len) {
+static inline uint8_t *sample_jpeg_as(uint32_t w, uint32_t h, int scans, size_t *len) {
     uint8_t *volatile px = pixels(w, h, 3);   /* volatile: read after a longjmp */
     if (!px) return NULL;
     struct jpeg_compress_struct c;
@@ -67,6 +70,14 @@ static inline uint8_t *sample_jpeg(uint32_t w, uint32_t h, size_t *len) {
     c.in_color_space = JCS_RGB;
     jpeg_set_defaults(&c);
     jpeg_set_quality(&c, 90, TRUE);
+    static jpeg_scan_info each[1 + 63 * 3];
+    if (scans == 1) jpeg_simple_progression(&c);
+    if (scans == 2) {
+        each[0] = (jpeg_scan_info){ 3, { 0, 1, 2 }, 0, 0, 0, 0 };
+        for (int i = 0; i < 63 * 3; i++) each[1 + i] = (jpeg_scan_info){ 1, { i % 3 }, 1 + i / 3, 1 + i / 3, 0, 0 };
+        c.scan_info = each;
+        c.num_scans = 1 + 63 * 3;
+    }
     jpeg_start_compress(&c, TRUE);
     while (c.next_scanline < h) {
         JSAMPROW row = px + (size_t)c.next_scanline * w * 3;
@@ -78,6 +89,8 @@ static inline uint8_t *sample_jpeg(uint32_t w, uint32_t h, size_t *len) {
     *len = n;
     return mem;
 }
+static inline uint8_t *sample_jpeg(uint32_t w, uint32_t h, size_t *len) { return sample_jpeg_as(w, h, 0, len); }
+static inline uint8_t *sample_jpeg_scans(uint32_t w, uint32_t h, int each, size_t *len) { return sample_jpeg_as(w, h, each ? 2 : 1, len); }
 
 static inline uint8_t *sample_png(uint32_t w, uint32_t h, int alpha, size_t *len) {
     int ch = alpha ? 4 : 3;

@@ -1056,6 +1056,7 @@ enum {
      * 0 the first. Answered by OCA_EV_ATTACHMENT_DATA at op OCW_PREVIEW_RUNG_PAGE_WIRE,
      * parent_id the page and size how many there are; with no body when it cannot be shown. */
     OCA_CMD_FETCH_PAGE,
+    OCA_CMD_DROP_PAGES,         /* message_id: the PDF whose pages are no longer wanted */
     /* Agents and their tokens: CREATE_AGENT body = the name, body2 = its first
      * token's name, body3 = the scopes; MINT_AGENT_TOKEN message_id = the
      * agent, body = the token's name, body3 = the scopes; REMOVE_AGENT and

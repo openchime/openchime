@@ -1813,7 +1813,7 @@ static void test_invite_addresses(void) {
     CHECK(ocw_invite_addresses(" ,; \n", out, 50, bad, sizeof bad) == 0);
     CHECK(ocw_invite_addresses("a@example.test, not-an-address", out, 50, bad, sizeof bad) == -1 && !strcmp(bad, "not-an-address"));
     char many[51 * 24] = "";
-    for (int i = 0; i < 51; i++) { char one[24]; snprintf(one, sizeof one, "p%d@example.test,", i); strcat(many, one); }
+    for (int i = 0; i < 51; i++) { char one[32]; snprintf(one, sizeof one, "p%d@example.test,", i); strcat(many, one); }
     CHECK(ocw_invite_addresses(many, out, 50, bad, sizeof bad) == 51);
     CHECK(ocw_invite_addresses("one@example.test", out, 50, bad, sizeof bad) == 1 && !strcmp(out[0], "one@example.test"));
 }
@@ -3486,7 +3486,8 @@ static void test_email_prefs(void) {
         CHECK((k ? ocw_encode_email_prefs(&w, OCW_PROTOCOL_VERSION, &in) : ocw_encode_set_email_prefs(&w, OCW_PROTOCOL_VERSION, &in)) == OCW_OK);
         CHECK(ocw_parse_frame(b, w.len, &h, &r) == OCW_OK && h.msg_type == (k ? OCW_MSG_EMAIL_PREFS : OCW_MSG_SET_EMAIL_PREFS));
         ocw_rbuf cut = r;
-        CHECK(ocw_decode_email_prefs(&r, &out) == OCW_OK && memcmp(&in, &out, sizeof in) == 0);
+        CHECK(ocw_decode_email_prefs(&r, &out) == OCW_OK && in.levels == out.levels && in.mentions == out.mentions && in.delay_min == out.delay_min && in.digest == out.digest &&
+              in.digest_days == out.digest_days && in.digest_min == out.digest_min && in.new_signin == out.new_signin);
         cut.len--;
         CHECK(ocw_decode_email_prefs(&cut, &out) != OCW_OK);
     }

@@ -2230,6 +2230,7 @@ finalize are swept by a time-gated cleanup (ARCH-70). A new transfer may begin
 at once, even while the cancelled one's `UPLOAD_BEGIN` or `DOWNLOAD_BEGIN` is still
 being answered: whatever that answer is — its attachment, or a refusal — it
 belongs to the cancelled transfer and is dropped, never taken for the new one's.
+A `PREVIEW_PAGE` is the exception: cancelled, it is answered (§5.14f).
 
 ---
 
@@ -2581,12 +2582,14 @@ because a preview shows the image. Then, in order:
 
 **A PDF's pages (REQ-416).** A PDF has the two rungs of its first page, and any one page at the
 expanded size for the asking. **`PREVIEW_PAGE` (C → S), `0x01D0`** `{ attachment_id: u64, page:
-u32 }`, page 0 the first, under the same gate. The daemon draws it, so the answer can take some
-seconds, then: **`PREVIEW_PAGE_INFO` (S → C), `0x01D1`** `{ attachment_id: u64, page: u32, pages:
+u32 }`, page 0 the first, under the same gate. The daemon draws it while it serves the
+connection's other frames, then: **`PREVIEW_PAGE_INFO` (S → C), `0x01D1`** `{ attachment_id: u64, page: u32, pages:
 u32, width: u32, height: u32, mime: str, total_size: u64 }`, `pages` being how many there are;
 `PREVIEW_CHUNK`s and `PREVIEW_END` at rung `3`, which `PREVIEW_BEGIN` never takes. There being
 no such page, or no PDF that can be drawn, is `PREVIEW_MISSING`; a client does not fetch the
-original in its place.
+original in its place. Each is answered once, however long the drawing takes: with the page,
+or with an `ERROR` naming the attachment. A `TRANSFER_CANCEL` of one stops the drawing and is
+answered `PREVIEW_MISSING`, unless the page was sent already; the next waits for that.
 
 One transfer at a time per connection, as for a download: a `PREVIEW_BEGIN`
 while another transfer runs is refused `TRANSFER_PROTOCOL` and the running one is

@@ -14,13 +14,14 @@ struct pk_context {
     pk_limits lim;
     size_t    held;
     pk_err    err;            /* the first failure since it was taken */
-    unsigned  ticks;          /* how often the clock was not asked */
+    uint64_t  work;           /* steps taken (pk_ok) */
     pk_data   data; void *data_ctx;
 };
 
 /* The failure, kept when it is the first. Returns it. */
 pk_err pk_fail(pk_context *ctx, pk_err e);
-/* Whether to go on: no failure that ends everything, and time left. Cheap. */
+/* One step of work: whether to go on, with no failure that ends everything, work left
+ * and nobody having said stop. Cheap. */
 int    pk_ok(pk_context *ctx);
 /* `what` in the `n` bytes at `p`, or NULL. (memmem is not everywhere.) */
 const uint8_t *pk_find(const uint8_t *p, size_t n, const void *what, size_t wn);

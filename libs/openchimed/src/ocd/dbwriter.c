@@ -2101,7 +2101,7 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
         ocd_ratelimit_free(w->auth_rl); ocd_ratelimit_free(w->source_rl);
         ocd_ratelimit_free(w->signup_rl); ocd_ratelimit_free(w->step_rl);
         pthread_mutex_destroy(&w->keys_mu);
-        free(w); return NULL;
+        free(w->db_path); free(w); return NULL;
     }
 
     if (sqlite3_open(path, &w->db) != SQLITE_OK) {
@@ -2243,6 +2243,7 @@ fail:
     ocd_ratelimit_free(w->signup_rl); ocd_ratelimit_free(w->step_rl);
     free(w->seen_jti);
     pthread_mutex_destroy(&w->keys_mu);
+    free(w->db_path);
     free(w);
     return NULL;
 }

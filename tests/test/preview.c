@@ -7,7 +7,7 @@
  *   - GIF, HEIC and an animated PNG pass through;
  *   - each bound refuses a crafted input: the byte cap, the pixel cap read
  *     from a header that claims a huge image (allocating nothing for it), and
- *     the time limit on an injected clock that moves;
+ *     a JPEG of more scans than an encoder writes, and a PDF page of more work;
  *   - a PDF gets both rungs of its first page, any one of its pages is drawn, under
  *     the same bounds, and one that is damaged, locked or short of pages is refused;
  *   - damaged input is refused, never crashed on;
@@ -243,33 +243,18 @@ static void test_pixel_cap(void) {
     free(img);
 }
 
-/* A clock that moves a second every time it is read. */
-static uint64_t racing(void *ctx) {
-    uint64_t *t = ctx;
-    return *t += 1000;
-}
-
-static void test_time_limit(void) {
-    size_t n;
-    uint8_t *imgs[3];
-    size_t lens[3];
-    imgs[0] = sample_jpeg(160, 120, &n); lens[0] = n;
-    imgs[1] = sample_png(160, 120, 0, &n); lens[1] = n;
-    imgs[2] = sample_webp(160, 120, 0, &n); lens[2] = n;
-    for (int i = 0; i < 3; i++) {
-        CHECK(imgs[i] != NULL);
-        if (!imgs[i]) continue;
-        uint64_t t = 0;
-        ocd_preview_limits lim = small_boxes();
-        lim.timeout_ms = 5000;
-        lim.clock_ms = racing;
-        lim.clock_ctx = &t;
-        ocd_preview_set s;
-        CHECK(ocd_preview_make(imgs[i], lens[i], &lim, &s) == OCD_PREVIEW_TIMED_OUT);
-        CHECK(!s.rung[0].data && !s.rung[1].data);
-        CHECK(t <= 1000u * 20);     /* given up within a few looks past the limit */
-        free(imgs[i]);
-    }
+/* A small file that asks for much: refused for how much, which is the file's alone. */
+static void test_scans(void) {
+    size_t n = 0, big = 0;
+    uint8_t *jpg = sample_jpeg_scans(160, 120, 0, &n);
+    ocd_preview_limits lim = small_boxes();
+    ocd_preview_set s;
+    CHECK(jpg && ocd_preview_make(jpg, n, &lim, &s) == OCD_PREVIEW_MADE);                /* as encoders write them */
+    ocd_preview_set_free(&s);
+    uint8_t *many = sample_jpeg_scans(160, 120, 1, &big);
+    CHECK(many && ocd_preview_make(many, big, &lim, &s) == OCD_PREVIEW_TOO_COMPLEX && !s.rung[0].data && !s.rung[1].data);
+    free(many);
+    free(jpg);
 }
 
 static void test_damaged(void) {
@@ -309,6 +294,8 @@ static char square_in(const uint8_t *png, size_t n, uint32_t w, uint32_t h) {
     return is;
 }
 
+static int unwanted(void *ctx) { (void)ctx; return 1; }
+
 static void test_pdf(void) {
     size_t n = 0;
     uint8_t *d = sample_pdf(3, &n);
@@ -334,7 +321,7 @@ static void test_pdf(void) {
     CHECK(ocd_preview_page(d, n, &lim, UINT32_MAX, &r, &pages) == OCD_PREVIEW_MALFORMED && !r.data);
     CHECK(ocd_preview_page((const uint8_t *)"hello", 5, &lim, 0, &r, &pages) == OCD_PREVIEW_PASSTHROUGH && pages == 0);
 
-    /* The bounds: bytes, pixels, and time on a clock that moves as it is read. */
+    /* The bounds: bytes, pixels and work; and nobody wanting it any more. */
     lim.max_bytes = n - 1;
     CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TOO_BIG);
     CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TOO_BIG);
@@ -343,32 +330,12 @@ static void test_pdf(void) {
     CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TOO_MANY_PX && !r.data);
     CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TOO_MANY_PX && !s.rung[0].data);
     lim = small_boxes();
-    uint64_t t = 0;
-    lim.clock_ms = racing;
-    lim.clock_ctx = &t;
-    lim.timeout_ms = 1;
-    CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TIMED_OUT && !r.data);
-    CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TIMED_OUT && !s.rung[0].data && !s.rung[1].data);
-    /* While it draws, and not only before and after: a page with much on it looks at the
-     * clock many more times than one with little, which is as tall. */
-    lim.timeout_ms = UINT32_MAX;
-    uint64_t looks[2] = { 0, 0 };
-    for (int k = 0; k < 2; k++) {
-        size_t cap = 400000, at = 0;
-        char *big = malloc(cap);
-        CHECK(big != NULL);
-        if (!big) break;
-        at += (size_t)snprintf(big, cap, "%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj "
-                                         "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Contents 4 0 R>>endobj 4 0 obj<</Length 1>>stream\n");
-        for (int i = 0; i < (k ? 8000 : 1); i++) at += (size_t)snprintf(big + at, cap - at, "0 0 m 200 300 l 90 0 l f\n");
-        at += (size_t)snprintf(big + at, cap - at, "endstream endobj trailer<</Root 1 0 R>>");
-        t = 0;
-        CHECK(ocd_preview_page((const uint8_t *)big, at, &lim, 0, &r, &pages) == OCD_PREVIEW_MADE);
-        free(r.data);
-        looks[k] = t / 1000;
-        free(big);
-    }
-    CHECK(looks[1] > looks[0] + 100);
+    lim.max_work = 1;
+    CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_TOO_COMPLEX && !r.data);
+    CHECK(ocd_preview_make(d, n, &lim, &s) == OCD_PREVIEW_TOO_COMPLEX && !s.rung[0].data && !s.rung[1].data);
+    lim = small_boxes();
+    lim.stop = unwanted;
+    CHECK(ocd_preview_page(d, n, &lim, 0, &r, &pages) == OCD_PREVIEW_STOPPED && !r.data);
     lim = small_boxes();
 
     /* Cut short, with no pages, or locked by a password: none. */
@@ -655,7 +622,7 @@ int run_preview_tests(void) {
     test_passthrough();
     test_byte_cap();
     test_pixel_cap();
-    test_time_limit();
+    test_scans();
     test_pdf();
     test_damaged();
     test_worker();

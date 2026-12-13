@@ -181,7 +181,6 @@ Everything an operator may set. A value that does not parse, is out of its range
 | `OPENCHIME_PREVIEW_MAX_BYTES` | `33554432` | The largest image, in bytes, the daemon decodes to make a preview; a larger one gets none and is sent whole. 32 MiB by default. Integer 1048576..209715200. |
 | `OPENCHIME_PREVIEW_MAX_PIXELS` | `50000000` | The most pixels (width times height, read from the image's header before anything is decoded) an image may have to be previewed; a larger one gets none. This is what stops a decompression bomb. 50 megapixels by default. Integer 1000000..268435456. |
 | `OPENCHIME_FEED_INTERVAL_MIN` | `15` | How often, in minutes, each RSS or Atom feed a channel follows is fetched for new items. Integer 5..1440. |
-| `OPENCHIME_PREVIEW_TIMEOUT_MS` | `5000` | How long, in milliseconds, making one image's previews may take before it is given up and the image gets none. Integer 100..60000. |
 | `OPENCHIME_DATA_DIR` | `/data` | Where the daemon keeps everything: `openchime.db`, `identity/`, `blobs/`, `cert.pem`, `key.pem`, `summary/`. The packages set `/var/lib/openchime`. |
 | `OPENCHIME_PORT` | `8443` | The TLS port the protocol, the web client and the sign-in pages are served on, and the UDP port calls use (443 for a real deployment, ARCH-54). Integer 1..65535. |
 | `OPENCHIME_HEALTH_PORT` | `8080` | The plaintext port for `/healthz` and the landing page (ARCH-25); 0 opens none. Integer 0..65535. |
@@ -384,6 +383,7 @@ A name that was a setting once. Set, it stops the daemon with the line below; th
 | `OPENCHIME_SUMMARY_MODEL` | OPENCHIME_SUMMARY=cloud:<url>,<model> |
 | `OPENCHIME_TEST_PASSWORD_AUTH` | removed: a password is taken only on the sign-in page; tests sign in through it (tests/test/testsignin.h) |
 | `OPENCHIME_DEMO_PASSWORD_FRAMES` | removed: a password is taken only on the sign-in page; tests sign in through it (tests/test/testsignin.h) |
+| `OPENCHIME_PREVIEW_TIMEOUT_MS` | removed: making a preview has no time limit; what it may take is bounded by the image's bytes and pixels and a PDF page's drawing steps |
 | `OPENCHIME_BOOTSTRAP_USERS` | renamed OPENCHIME_DEV_USERS (OPENCHIME_MODE=development) |
 | `OPENCHIME_FILE_PAGE` | renamed OPENCHIME_DEV_FILE_PAGE (OPENCHIME_MODE=development) |
 | `OPENCHIME_UNFURL_ALLOW_PRIVATE` | nothing read it: the unfurl fetcher never reaches a private address |
@@ -523,11 +523,10 @@ in the reference above:
   previews already made are still served.
 - `OPENCHIME_PREVIEW_INLINE_PX`, `OPENCHIME_PREVIEW_EXPANDED_PX` — each rung's
   longer side. An image within the inline box and under 256 KiB gets none.
-- `OPENCHIME_PREVIEW_MAX_BYTES`, `OPENCHIME_PREVIEW_MAX_PIXELS`,
-  `OPENCHIME_PREVIEW_TIMEOUT_MS` — the decode's bounds: an image over the byte
-  cap is never read, one whose header claims more pixels than the cap is never
-  decoded, and a job past its time limit is given up. Each can be tightened or
-  loosened, none removed. Refused, an image simply gets no preview.
+- `OPENCHIME_PREVIEW_MAX_BYTES`, `OPENCHIME_PREVIEW_MAX_PIXELS` — the decode's
+  bounds: an image over the byte cap is never read, and one whose header claims
+  more pixels than the cap is never decoded. Each can be tightened or loosened,
+  neither removed. Refused, an image simply gets no preview.
 
 Previews cost storage, a fraction of their originals', and are the first
 uploads reclaimed under pressure. Memory while one is made is about four bytes

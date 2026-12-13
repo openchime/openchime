@@ -2398,6 +2398,13 @@ void oca_client_fetch_page(oca_client *c, uint64_t attachment_id, uint32_t page)
     oca_queue_push(&c->cmds, cmd);
 }
 
+void oca_client_drop_pages(oca_client *c, uint64_t attachment_id) {
+    oca_cmd *cmd = c && attachment_id ? oca_cmd_new(OCA_CMD_DROP_PAGES) : NULL;
+    if (!cmd) return;
+    cmd->message_id = attachment_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
 /* A recording's name that says whose and when, unique per recording, so a
  * saved copy does not overwrite the last one: "<DisplayName>-<what>-<YYYYMMDDHHMMSS>".
  * The name keeps letters, digits, '-' and '_'; anything else becomes '-'.

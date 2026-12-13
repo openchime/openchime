@@ -1392,12 +1392,16 @@ where one exists.
   saved or another program opened: which page of how many, the next and the one before,
   the first and the last, by button and by key, and the file saved from there. Each page
   has been drawn by the daemon when it was asked for, for whoever may download the file,
-  under the bounds of REQ-391, and stored nowhere.
+  under the bounds of REQ-391, and stored nowhere. A page, like an image, has been
+  shown as failed only when the daemon has said there is none to show, never for how
+  long it has taken, and the rest of the client has been served meanwhile.
 - **REQ-391.** Making a preview has been **bounded four ways**, none of which can be
   turned off: only hardened decoders (libjpeg-turbo, libspng, libwebp, and for a PDF pdfkit, ARCH-143), a cap on
   the bytes decoded, a cap on the pixels read from the image's header **before
-  any pixel buffer is allocated** (what stops a decompression bomb), and a time
-  limit. An image refused by a bound, or one that does not decode, has simply had
+  any pixel buffer is allocated** (what stops a decompression bomb), and a cap on
+  the work a small file can ask for: a JPEG's scans, and the steps drawing a PDF's
+  page takes. None has been a time, so a file has been refused on every machine or
+  on none. An image refused by a bound, or one that does not decode, has simply had
   no preview, and its uploader has been told of no error. Previews have been made
   on the transfer workers, never on the network loop (ARCH-69, ARCH-137).
 - **REQ-392.** Previews have been **derived data**: made again from the original,
@@ -1406,7 +1410,7 @@ where one exists.
   attachment's bytes went. A client that finds a rung missing has shown the
   original instead, saying nothing of it.
 - **REQ-393.** An operator has been able to turn previews off, and to set each
-  rung's size and the decode's byte cap, pixel cap and time limit ([CONFIG.md](./details/CONFIG.md),
+  rung's size and the decode's byte cap and pixel cap ([CONFIG.md](./details/CONFIG.md),
   `OPENCHIME_IMAGE_PREVIEWS` and the `OPENCHIME_PREVIEW_*` settings). Turned off,
   no previews have been made and every image has been sent whole; previews already
   made have still been served.

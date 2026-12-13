@@ -409,6 +409,14 @@ void ocg_composer_clip_tick(void) {
 
 void ocg_composer_clip_stop(void) { clip_close(); }
 
+int ocg_composer_vm_missed(uint64_t id) {
+    if (g_clip_loading && id == g_clip_aid) { clip_close(); ocg_feedback_failed("This clip could not be loaded"); return 1; }
+    if (ocg_ui_vm() != OCG_VM_PLAY || !g_vplay_loading || id != g_vplay_aid) return 0;
+    g_vplay_loading = 0;
+    ocg_feedback_failed("This video could not be loaded");
+    return 1;
+}
+
 int ocg_composer_vm_take_bytes(uint64_t id, uint8_t *d, size_t n) {
     if (g_clip_loading && id == g_clip_aid) {
         vcache_put(id, d, n);

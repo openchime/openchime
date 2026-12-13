@@ -6,6 +6,27 @@
 static uint64_t  g_doc;                  /* the one open, and where in it */
 static uint32_t  g_page;
 static ocg_rectf g_save;
+static uint64_t  g_asked;                /* the page last asked for */
+
+void ocg_lightbox_watch(void) {
+    static oca_client *cl;
+    static uint64_t shown;
+    if (cl != ocg_ui_client()) {               /* what was asked of the other is not this one's to answer */
+        cl = ocg_ui_client();
+        g_asked = 0;
+        ocg_draw_thumb_pending_set(0);
+        ocg_draw_thumbs_retry();
+        ocg_msgtext_snips_retry();
+    }
+    if (shown == ocg_ui_lightbox()) return;
+    shown = ocg_ui_lightbox();
+    if (g_asked && ocg_draw_thumb_pending() == g_asked && cl) {      /* a page nobody is looking at any more */
+        oca_client_drop_pages(cl, g_doc);
+        ocg_draw_thumb_pending_set(0);
+    }
+    g_asked = 0;
+    if (shown) ocg_draw_thumbs_retry();        /* opened again, what could not be shown is tried again */
+}
 
 const oca_attachment *ocg_lightbox_pdf(void) {
     const oca_model *m = ocg_ui_model();
@@ -53,8 +74,7 @@ int ocg_lightbox_pdf_click(ocg_window *hwnd, float x, float y) {
 static void want(uint32_t page) {
     const uint64_t key = key_of(page);
     if (ocg_draw_thumb_get(NULL, key, NULL, NULL) || ocg_draw_thumb_failed(key) || ocg_draw_thumb_pending() || !ocg_ui_client()) return;
-    ocg_draw_thumb_pending_set(key);
-    ocg_draw_thumb_deadline_set(ocg_ui_now_ms() + 20000);
+    ocg_draw_thumb_pending_set(g_asked = key);
     oca_client_fetch_page(ocg_ui_client(), g_doc, page);
 }
 

@@ -287,10 +287,10 @@ uint8_t *oca_model_take_image(oca_model *m, uint64_t *attachment_id, size_t *len
 }
 
 int oca_model_take_missing(oca_model *m, uint64_t *id, uint8_t *rung) {
-    if (!m || !m->missing_id) return 0;
-    *id = m->missing_id;
-    *rung = m->missing_rung;
-    m->missing_id = 0;
+    if (!m || !m->n_missing) return 0;
+    *id = m->missing[0].id;
+    *rung = m->missing[0].rung;
+    memmove(m->missing, m->missing + 1, --m->n_missing * sizeof m->missing[0]);
     return 1;
 }
 uint32_t oca_model_pdf_pages(const oca_model *m, uint64_t attachment_id) { return m && m->pdf_id == attachment_id ? m->pdf_pages : 0; }
@@ -662,6 +662,7 @@ static void setting_upsert(oca_model *m, const char *key, const char *value) {
     for (size_t i = 0; i < m->n_settings; i++)
         if (strcmp(m->settings[i].key, key) == 0) {
             snprintf(m->settings[i].value, sizeof m->settings[i].value, "%s", value ? value : "");
+            m->settings[i].gen = m->settings_gen;
             return;
         }
     if (m->n_settings == m->cap_settings) {
@@ -673,6 +674,15 @@ static void setting_upsert(oca_model *m, const char *key, const char *value) {
     oca_setting *s = &m->settings[m->n_settings++];
     snprintf(s->key, sizeof s->key, "%s", key);
     snprintf(s->value, sizeof s->value, "%s", value ? value : "");
+    s->gen = m->settings_gen;
+}
+
+/* The snapshot is whole: what it did not have is gone. */
+static void settings_whole(oca_model *m) {
+    size_t k = 0;
+    for (size_t i = 0; i < m->n_settings; i++) if (m->settings[i].gen == m->settings_gen) m->settings[k++] = m->settings[i];
+    m->n_settings = k;
+    m->settings_synced = 1;
 }
 
 /* --- drafts (REQ-223, ARCH-101) ------------------------------------------ */
@@ -4124,18 +4134,19 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         break;
     }
     case OCA_EV_SETTINGS_BEGIN:
-        /* A CLIENT_SETTINGS frame start (solicited or a device-sync push): the
-         * snapshot replaces the bucket wholesale, so clear it before the entries. */
-        m->n_settings = 0;
-        /* Synced once the snapshot is whole: its entries follow this event,
-         * and a frontend that read the bucket between them would take a
-         * stored value for a missing one. */
+        /* A CLIENT_SETTINGS frame start (solicited or a device-sync push). Its
+         * entries follow this event and a frame may be drawn between them, so
+         * the bucket is never short: each entry replaces its own as it comes,
+         * and what the snapshot has not goes when it is whole. One read as
+         * missing meanwhile would be written back, and answered with another
+         * snapshot, for ever. */
+        m->settings_gen++;
         m->settings_due = e->n_settings;
-        if (!m->settings_due) m->settings_synced = 1;
+        if (!m->settings_due) settings_whole(m);
         break;
     case OCA_EV_SETTING:
         setting_upsert(m, e->author_name, e->body ? e->body : "");
-        if (m->settings_due && --m->settings_due == 0) m->settings_synced = 1;
+        if (m->settings_due && --m->settings_due == 0) settings_whole(m);
         break;
     case OCA_EV_DRAFT:
         if (e->draft_name) named_draft_apply(m, e->draft_id, e->channel_id, e->message_id, e->server_time, e->body, e->draft_name);
@@ -4452,7 +4463,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_ATTACHMENT_DATA:
         if (e->op == OCW_PREVIEW_RUNG_PAGE_WIRE && e->size) { m->pdf_id = e->message_id; m->pdf_pages = (uint32_t)e->size; }
         if (e->op == OCW_PREVIEW_RUNG_PAGE_WIRE) e->message_id = OCA_PAGE_ID(e->message_id, e->parent_id);
-        if (!e->body) { m->missing_id = e->message_id; m->missing_rung = (uint8_t)e->op; break; }
+        if (!e->body) {
+            if (m->n_missing == sizeof m->missing / sizeof m->missing[0]) memmove(m->missing, m->missing + 1, --m->n_missing * sizeof m->missing[0]);
+            m->missing[m->n_missing].id = e->message_id;
+            m->missing[m->n_missing++].rung = (uint8_t)e->op;
+            break;
+        }
         /* Held until a frontend takes it. Full means nobody is taking them, and
          * then the oldest goes: a frontend asks again for what it still wants. */
         if (m->n_fetched == sizeof m->fetched / sizeof m->fetched[0]) {

@@ -110,7 +110,6 @@ void ocg_lightbox_draw_lightbox(ocg_gfx *rt, float W, float H) {
     /* Not here yet: ask for it -- this one, once. */
     if (lb_stand_in && want && !ocg_draw_thumb_failed(want) && !ocg_draw_thumb_pending() && ocg_ui_client()) {
         ocg_draw_thumb_pending_set(want);
-        ocg_draw_thumb_deadline_set(ocg_ui_now_ms() + 8000);
         if (cur && cur->video) oca_client_fetch_attachment(ocg_ui_client(), want);
         else ocg_draw_img_fetch(ocg_ui_lightbox(), wmime, OCW_PREVIEW_RUNG_EXPANDED_WIRE);
     }

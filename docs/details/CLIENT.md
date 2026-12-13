@@ -1762,7 +1762,11 @@ when there is none, by the tag and "Open to view". It opens in the same viewer
 (`lightbox.pages.c`), which then shows one page at a time, fitted to the window, under the
 file's name and "Page N of M": the arrows, Left and Right, Up and Down, Page Up and Page
 Down and Space turn it, Home and End go to the first and last, and Save keeps the file. The
-page after the one shown is asked for ahead. A press on the page does nothing; off it, the
+page after the one shown is asked for ahead. A page or an image that is being fetched says
+"Loading…" until it comes or the core says there is none to show: every fetch ends in one or
+the other (`oca_model_take_image`, `oca_model_take_missing`), a lost connection asks again, and
+no client guesses from how long one has taken. Closing the viewer gives up the page it waited
+for, and opening it again tries what failed. A press on the page does nothing; off it, the
 viewer closes. The original is fetched only to save it (REQ-415, REQ-416).
 
 ### Agents: administration and the tag

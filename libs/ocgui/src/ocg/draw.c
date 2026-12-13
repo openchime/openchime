@@ -191,13 +191,12 @@ static thumbs_entry g_thumbs[OCG_THUMB_CACHE];
 
 static int      g_n_thumbs;
 
-static uint64_t g_thumb_missing[OCG_THUMB_CACHE];   /* asked for, nothing came back */
+static uint64_t g_thumb_missing[OCG_THUMB_CACHE];   /* asked for, and answered that there is none to show */
 
 static int      g_n_thumb_missing;
 
 static uint64_t g_thumb_pending;                /* one fetch in flight */
 
-static uint64_t g_thumb_deadline;
 
 static int g_mouse_x = -1;
 
@@ -808,7 +807,7 @@ void ocg_draw_thumb_decode(uint64_t id, const uint8_t *data, size_t len) {
     unsigned thumb_stride = (unsigned)iw * 4;
 
     if (!thumb_px) {  /* not decodable: remember, so we do not re-fetch every frame */
-        if (g_n_thumb_missing < OCG_THUMB_CACHE) g_thumb_missing[g_n_thumb_missing++] = id;
+        ocg_draw_thumb_missed(id);
         return;
     }
     if (g_n_thumbs == OCG_THUMB_CACHE) {          /* oldest out */
@@ -988,7 +987,6 @@ void ocg_draw_avatar_want(uint64_t aid) {
      * after the preview closes asks. */
     if (g_preview) return;
     g_thumb_pending = aid;
-    g_thumb_deadline = ocg_ui_now_ms() + 8000;
     oca_client_fetch_attachment(ocg_ui_client(), aid);
 }
 
@@ -1076,9 +1074,14 @@ int ocg_draw_mime_is_image(const char *mime) {
 int ocg_draw_mime_is_pdf(const char *mime) { return mime && SDL_strcasecmp(mime, "application/pdf") == 0; }
 
 void ocg_draw_thumb_missed(uint64_t key) {
-    if (!ocg_draw_thumb_failed(key) && g_n_thumb_missing < OCG_THUMB_CACHE) g_thumb_missing[g_n_thumb_missing++] = key;
+    if (!ocg_draw_thumb_failed(key)) {
+        if (g_n_thumb_missing == OCG_THUMB_CACHE) memmove(g_thumb_missing, g_thumb_missing + 1, --g_n_thumb_missing * sizeof g_thumb_missing[0]);   /* oldest out */
+        g_thumb_missing[g_n_thumb_missing++] = key;
+    }
     if (g_thumb_pending == key) g_thumb_pending = 0;
 }
+
+void ocg_draw_thumbs_retry(void) { g_n_thumb_missing = 0; }
 
 int ocg_draw_mime_previewed(const char *mime) {
     return mime && (strcmp(mime, "image/png") == 0 || strcmp(mime, "image/jpeg") == 0 ||
@@ -1332,13 +1335,8 @@ const ocg_agtbtns *ocg_draw_agtbtns(void) { return g_agtbtns; }
 int   ocg_draw_n_agtbtns(void) { return g_n_agtbtns; }
 void  ocg_draw_n_agtbtns_set(int n) { g_n_agtbtns = n; }
 ocg_dl *ocg_draw_dl(void) { return g_dl; }
-uint64_t *ocg_draw_thumb_missing(void) { return g_thumb_missing; }
-int   ocg_draw_n_thumb_missing(void) { return g_n_thumb_missing; }
-void  ocg_draw_n_thumb_missing_set(int n) { g_n_thumb_missing = n; }
 uint64_t ocg_draw_thumb_pending(void) { return g_thumb_pending; }
 void     ocg_draw_thumb_pending_set(uint64_t key) { g_thumb_pending = key; }
-uint64_t ocg_draw_thumb_deadline(void) { return g_thumb_deadline; }
-void     ocg_draw_thumb_deadline_set(uint64_t at_ms) { g_thumb_deadline = at_ms; }
 int   ocg_draw_mouse_x(void) { return g_mouse_x; }
 void  ocg_draw_mouse_x_set(int x) { g_mouse_x = x; }
 int   ocg_draw_mouse_y(void) { return g_mouse_y; }

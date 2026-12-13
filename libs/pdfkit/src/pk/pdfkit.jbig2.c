@@ -423,10 +423,9 @@ static int symbols(jb *j, seg *me, const uint8_t *p, size_t n, const uint32_t *r
     const htable *run = huffman ? standard(j, 1) : NULL;
     for (int i = 0, on = 0; i < total; on = !on) {
         int r = huffman ? huff(&hb, run) : aint(&m, &ic[12]);
-        if (r == OOB || r < 0 || r > total - i || (!r && i && !pk_ok(j->c))) return fail(j);
+        if (r == OOB || r < 0 || r > total - i || (!r && !pk_ok(j->c))) return fail(j);
         for (int q = 0; on && q < r; q++) if (me->n_syms < (int)nex && all[i + q]) me->syms[me->n_syms++] = *all[i + q];
         i += r;
-        if (!r && j->c->ticks++ > 1u << 30) return fail(j);
     }
     return 0;
 }

@@ -557,7 +557,7 @@ static void test_reload_and_registry(void) {
         else if (r->cls == OCD_CFG_DEV) { dev_rows++; CHECK(!strncmp(r->name, "OPENCHIME_DEV_", 14)); }
         else { operator_rows++; CHECK(strncmp(r->name, "OPENCHIME_MANAGED_", 18) && strncmp(r->name, "OPENCHIME_DEV_", 14)); }
     }
-    CHECK(operator_rows == 102);     /* the twenty-eight of email, the eight OPENCHIME_DLP settings, OPENCHIME_FEED_INTERVAL_MIN, OPENCHIME_WEBHOOK_FORWARDING, OPENCHIME_MODE, OPENCHIME_DEMO_TERMS_URL, OPENCHIME_CHANNEL_PREFIXES, OPENCHIME_MEMBERS_CREATE_GROUPS, the four OPENCHIME_WIDGET settings, the four OPENCHIME_MCP settings, OPENCHIME_SCIM_TOKEN, OPENCHIME_H264_EXPORT, the three OPENCHIME_CALL_RECORDING, the six image-preview settings, OPENCHIME_RETENTION_DAYS, OPENCHIME_LEGAL_HOLD, OPENCHIME_FILE_RECOVERY_DAYS, OPENCHIME_HEAVY_MEMORY_MB and OPENCHIME_SIDEBAR_FOLDER_<n> among them */
+    CHECK(operator_rows == 101);     /* the twenty-eight of email, the eight OPENCHIME_DLP settings, OPENCHIME_FEED_INTERVAL_MIN, OPENCHIME_WEBHOOK_FORWARDING, OPENCHIME_MODE, OPENCHIME_DEMO_TERMS_URL, OPENCHIME_CHANNEL_PREFIXES, OPENCHIME_MEMBERS_CREATE_GROUPS, the four OPENCHIME_WIDGET settings, the four OPENCHIME_MCP settings, OPENCHIME_SCIM_TOKEN, OPENCHIME_H264_EXPORT, the three OPENCHIME_CALL_RECORDING, the six image-preview settings, OPENCHIME_RETENTION_DAYS, OPENCHIME_LEGAL_HOLD, OPENCHIME_FILE_RECOVERY_DAYS, OPENCHIME_HEAVY_MEMORY_MB and OPENCHIME_SIDEBAR_FOLDER_<n> among them */
     CHECK(managed_rows == 7);
     CHECK(dev_rows == 7 + 8 + 13);   /* the daemon's seven (its test hooks among them), the clients', and the harness's stand-ins */
     for (const ocd_cfg_removed *x = ocd_cfg_removed_table; x->name; x++) CHECK(x->instead && x->instead[0]);

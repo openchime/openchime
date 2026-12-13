@@ -320,6 +320,8 @@ void ocd_netloop_seam_hangup(ocd_netloop_test *t, uint64_t id);
 /* Hold back (1) the reports that connection `id`'s writes were written, as a
  * peer that stops reading holds them back, and let them go (0). */
 void ocd_netloop_seam_hold_written(ocd_netloop_test *t, uint64_t id, int on);
+/* While on, the transfer workers take nothing up, as if they were busy with it. */
+void ocd_netloop_seam_hold_transfers(ocd_netloop_test *t, int on);
 /* Run whatever is outstanding -- writer jobs a hold kept back and has since let
  * go, results, transfers -- until nothing is. */
 void ocd_netloop_seam_pump(ocd_netloop_test *t);

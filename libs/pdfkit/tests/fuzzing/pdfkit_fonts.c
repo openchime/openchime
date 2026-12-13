@@ -5,12 +5,11 @@
 #include "pk/pdfkit.priv.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len) {
-    uint64_t n;
     if (!len) return 0;
     int kind = data[0] % 5;
     const uint8_t *f = data + 1;
     len--;
-    pk_context *c = pk_fuzz_context(&n, 4000);
+    pk_context *c = pk_fuzz_context(256000);
     if (kind == 4) {
         pk_arena a = { c, NULL };
         const char *use[1] = { NULL };

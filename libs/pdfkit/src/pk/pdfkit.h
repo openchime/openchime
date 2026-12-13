@@ -4,7 +4,7 @@
  * RGBA pixels. The names and the shape are MuPDF's where the two do the same thing.
  *
  * It reads files strangers made. What a page may cost is the context's to say --
- * memory, depth, time, pixels -- and passing any of them ends that page with its
+ * memory, depth, work, pixels -- and passing any of them ends that page with its
  * own code. Failures are returned, never jumped to. What a page has that pdfkit does
  * not draw is left out, and counted.
  */
@@ -19,7 +19,8 @@ typedef enum {
     PK_E_SYNTAX,        /* not a PDF, or too broken to read */
     PK_E_MEMORY,        /* past the context's byte cap, or none left */
     PK_E_DEPTH,         /* objects or content nested past the cap */
-    PK_E_DEADLINE,      /* the time allowed ran out */
+    PK_E_WORK,          /* more steps than the context allows */
+    PK_E_STOPPED,       /* the caller said to stop */
     PK_E_PASSWORD,      /* encrypted, and the password is not one of its two */
     PK_E_UNSUPPORTED,   /* encrypted in a way pdfkit does not read */
     PK_E_RANGE,         /* no such page */
@@ -30,9 +31,13 @@ typedef struct {
     size_t   max_bytes;      /* held at once; 0: 256 MiB */
     int      max_depth;      /* 0: 64 */
     size_t   max_pixels;     /* one pixmap's, width times height; 0: 64 million */
-    uint64_t deadline_ms;    /* on now_ms's clock; 0: none */
-    uint64_t (*now_ms)(void *ctx);
-    void    *now_ctx;
+    /* Steps of reading and drawing, each a bounded piece of work (an object, an operator,
+     * a row), counted from the context's making. A file takes the same number on every
+     * machine, so it is refused on all of them or on none; 0: 64 million. */
+    uint64_t max_work;
+    /* Asked now and then while there is work: not 0, and it ends with PK_E_STOPPED. */
+    int    (*stop)(void *ctx);
+    void    *stop_ctx;
 } pk_limits;
 
 typedef struct pk_context  pk_context;
@@ -48,7 +53,7 @@ pk_matrix pk_scale(double sx, double sy);
 /* NULL limits: the defaults. */
 pk_context *pk_new_context(const pk_limits *l);
 void        pk_drop_context(pk_context *ctx);           /* after everything made with it */
-void        pk_set_deadline(pk_context *ctx, uint64_t deadline_ms);
+uint64_t    pk_work_done(const pk_context *ctx);
 /* The last failure, sticky until taken. */
 pk_err      pk_take_error(pk_context *ctx);
 size_t      pk_bytes_held(const pk_context *ctx);

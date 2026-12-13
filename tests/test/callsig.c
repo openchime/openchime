@@ -389,6 +389,8 @@ static void test_share_watch(void) {
     state_sharing(&cs, &q, CALL, NULL, 0);
     CHECK(!g_listed && g_sent[OCW_MSG_CALL_SHARE_SUB] == 5);
     oca_callsig_destroy(&cs);
+    drain(&q);
+    oca_queue_destroy(&q);
 }
 
 /* A call's transcript (REQ-306, CALLS.md §8.5): the command goes out as

@@ -1,4 +1,4 @@
-/* pdfkit's bounds (docs/details/PDFKIT.md §7): bytes, depth, time and pixels, each with its own
+/* pdfkit's bounds (docs/details/PDFKIT.md §7): bytes, depth, work and pixels, each with its own
  * code, and what it cannot read left out and counted. */
 
 #include "pdfpage.h"
@@ -22,24 +22,36 @@ static pk_err ends(const char *content, const char *res, const pk_limits *l, uns
     return e;
 }
 
-static uint64_t g_now;
-static int g_looks;
-static uint64_t ticking(void *ctx) { (void)ctx; g_looks++; return g_now += 10; }          /* each look is ten milliseconds later */
+/* Says stop at the third time of asking. */
+static int third(void *n) { return ++*(int *)n >= 3; }
 
-static void test_deadline(void) {
+/* What a page takes is counted in steps, the same every time it is drawn: allowed as many it
+ * is drawn, allowed one fewer it is not. */
+static void test_work(void) {
     static char many[60000];
     size_t n = 0;
     while (n + 40 < sizeof many) n += (size_t)snprintf(many + n, sizeof many - n, "0 0 m 100 100 l 50 0 l f\n");
-    g_now = 0; g_looks = 0;
-    pk_limits l = { .deadline_ms = 50, .now_ms = ticking };
-    CHECK(ends(many, "", &l, NULL) == PK_E_DEADLINE);
-    CHECK(g_looks < 20);                                                                /* and it stopped there */
-    g_now = 0;
-    l.deadline_ms = 1u << 30;
+    static char d[70000];
+    uint64_t took[2] = { 0, 0 };
+    for (int k = 0; k < 2; k++) {
+        size_t len = page_of(d, sizeof d, many, "");
+        pk_context *c = pk_new_context(NULL);
+        pk_err e = PK_OK;
+        pk_pixmap *m = draw(c, (const uint8_t *)d, len, NULL, 1, 0, &e, NULL);
+        CHECK(m && e == PK_OK);
+        if (m) pk_drop_pixmap(c, m);
+        took[k] = pk_work_done(c);
+        pk_drop_context(c);
+    }
+    CHECK(took[0] > 2000 && took[0] == took[1]);                                         /* a couple of thousand shapes */
+    pk_limits l = { .max_work = took[0] };
     CHECK(ends(many, "", &l, NULL) == PK_OK);
-    g_now = 0;
-    l.deadline_ms = 0;
-    CHECK(ends(many, "", &l, NULL) == PK_OK);
+    l.max_work--;
+    CHECK(ends(many, "", &l, NULL) == PK_E_WORK);
+    /* The caller's word, asked while it draws. */
+    int asked = 0;
+    pk_limits s = { .stop = third, .stop_ctx = &asked };
+    CHECK(ends(many, "", &s, NULL) == PK_E_STOPPED && asked == 3);
 }
 
 static void test_depth(void) {
@@ -51,8 +63,7 @@ static void test_depth(void) {
     CHECK(ends("/F Do", "/XObject<</F 5 0 R>>", NULL, NULL) == PK_E_DEPTH);              /* a form that draws itself */
 }
 
-/* Pages that are each other's parent, with nothing to inherit: no way up for ever. No
- * deadline is set, so one that went round would never end. */
+/* Pages that are each other's parent, with nothing to inherit: no way up for ever. */
 static void test_parents_in_a_ring(void) {
     static const char D[] = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1/Parent 3 0 R>>endobj "
                             "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>endobj 4 0 obj<</Length 30>>stream\n0 0 1 rg 0 0 100 100 re f\nendstream endobj trailer<</Root 1 0 R>>";
@@ -111,8 +122,8 @@ static void test_left_out(void) {
 }
 
 int run_pdfkit_limits_tests(void) {
-    printf("pdfkit_limits: the deadline, depth, bytes, pixels, what is left out\n");
-    test_deadline();
+    printf("pdfkit_limits: the work, depth, bytes, pixels, what is left out\n");
+    test_work();
     test_depth();
     test_parents_in_a_ring();
     test_bytes();

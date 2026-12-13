@@ -3009,7 +3009,7 @@ static void test_drafts(void) {
         r = set_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, "in the box"); ocd_dbres_free(r);
         uint64_t ids[OCW_MAX_NAMED_DRAFTS];
         for (int k = 0; k < (int)OCW_MAX_NAMED_DRAFTS; k++) {
-            char nm[16], body[32];
+            char nm[24], body[32];
             snprintf(nm, sizeof nm, "plan %d", k); snprintf(body, sizeof body, "set aside %d", k);
             r = set_named_draft(w, alice, OCD_DEFAULT_CHANNEL, 0, nm, body);
             CHECK(r && r->type == OCD_RES_DRAFT && r->draft.id != 0 && r->draft.name && !strcmp(r->draft.name, nm));

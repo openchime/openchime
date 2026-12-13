@@ -302,11 +302,11 @@ const ocg_fwd_hits *ocg_msgtext_fwd_hits(void);
 int   ocg_msgtext_n_fwd_hits(void);
 uint64_t ocg_msgtext_snip_pending(void);
 void     ocg_msgtext_snip_pending_set(uint64_t v);
-uint64_t ocg_msgtext_snip_deadline(void);
+/* The fetch of snippet `id` was answered that there is none to show; and all of it
+ * forgotten, the one asked for too, as when the workspace on screen is another. */
+void     ocg_msgtext_snip_missed(uint64_t id);
+void     ocg_msgtext_snips_retry(void);
 #define OCG_MSGTEXT_SNIP_FAILED_MAX 32
-uint64_t *ocg_msgtext_snip_failed(void);             /* OCG_MSGTEXT_SNIP_FAILED_MAX of them */
-int   ocg_msgtext_n_snip_failed(void);
-void  ocg_msgtext_n_snip_failed_set(int v);
 /* Slack's pattern: the image itself is the click target for a bigger view, and
  * saving it is a button that appears on hover — so the affordance is there when
  * you look for it and out of the way when you are reading. */

@@ -182,7 +182,7 @@ static int own_seam(daemon_t *d) {
 static void own_end(daemon_t *d) {
     char cfgerr[128];
     if (d->borrowed) { ocd_netloop_seam_stop(d->t); memset(d, 0, sizeof *d); }
-    else if (d->t) daemon_stop(d);
+    else if (d->t || d->dbw) daemon_stop(d);          /* a test may have stopped the loop itself */
     ocd_config_load(cfgerr, sizeof cfgerr);
     if (g_audio_udp >= 0) ocd_netloop_set_audio(g_audio_udp, g_audio_port);
     g_shared.t = g_shared.dbw ? ocd_netloop_seam_start(g_shared.dbw) : NULL;
@@ -606,7 +606,7 @@ static size_t http_read_response(client *c, char *buf, size_t cap) {
     size_t n = 0;
     const uint8_t *out = ocd_netloop_seam_output_of(c->d->t, c->id, &n);
     if (n > cap - 1) n = cap - 1;
-    memcpy(buf, out, n);
+    if (n) memcpy(buf, out, n);
     buf[n] = '\0';
     return n;
 }
@@ -2331,6 +2331,51 @@ static void test_pdf_pages(void) {
     CHECK(read_frame(&b, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_ERROR && ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_PREVIEW_RUNG);   /* a page is asked for by its own frame */
     client_close(&b);
     CHECK(page_of(&a, id[0], 0, &pi, &got) == 0 && pi.page == 0);               /* and after it all, still served */
+
+    /* While one is drawn the connection is served: what is asked after it is answered before. */
+    ocw_preview_page pp = { id[0], 1 };
+    ocw_list_members lm = { OCD_DEFAULT_CHANNEL };
+    ocw_transfer_cancel tc = { id[0] };
+    for (int k = 0; k < 2; k++) {
+        ocd_netloop_seam_hold_transfers(a.d->t, 1);
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        CHECK(ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        CHECK(ocw_encode_list_members(&w, OCW_PROTOCOL_VERSION, &lm) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        while (read_frame(&a, &hdr, &p) == 0 && hdr.msg_type != OCW_MSG_MEMBERS) CHECK(hdr.msg_type != OCW_MSG_PREVIEW_PAGE_INFO);
+        CHECK(hdr.msg_type == OCW_MSG_MEMBERS);
+        if (!k) {                                                              /* then the page comes */
+            ocd_netloop_seam_hold_transfers(a.d->t, 0);
+            CHECK(read_type(&a, OCW_MSG_PREVIEW_PAGE_INFO, &hdr, &p) == 0 && ocw_decode_preview_page_info(&p, &pi) == OCW_OK && pi.page == 1);
+            while (read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_PREVIEW_CHUNK) { }
+            CHECK(hdr.msg_type == OCW_MSG_PREVIEW_END);
+            continue;
+        }
+        /* Given up, it is answered at once, and never again: the next page asked for is the next to come. */
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        CHECK(ocw_encode_transfer_cancel(&w, OCW_PROTOCOL_VERSION, &tc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_ERROR, &hdr, &p) == 0 && ocw_decode_error(&p, &e) == OCW_OK && e.code == OCW_ERR_PREVIEW_MISSING && !e.fatal);
+        pp.page = 2;
+        ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+        CHECK(ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+        ocd_netloop_seam_hold_transfers(a.d->t, 0);
+        CHECK(read_type(&a, OCW_MSG_PREVIEW_PAGE_INFO, &hdr, &p) == 0 && ocw_decode_preview_page_info(&p, &pi) == OCW_OK && pi.page == 2);
+        while (read_frame(&a, &hdr, &p) == 0 && hdr.msg_type == OCW_MSG_PREVIEW_CHUNK) { }
+        CHECK(hdr.msg_type == OCW_MSG_PREVIEW_END);
+    }
+    /* Given up with none being drawn: nothing to answer. */
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_transfer_cancel(&w, OCW_PROTOCOL_VERSION, &tc) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    CHECK(page_of(&a, id[0], 0, &pi, &got) == 0 && pi.page == 0);
+    /* Gone while one is drawn: it is drawn for nobody, and everyone else is served. */
+    ocd_netloop_seam_hold_transfers(a.d->t, 1);
+    ocw_wbuf_init(&w, fbuf, OCW_MAX_FRAME_SIZE);
+    CHECK(ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK && send_frame(&a, fbuf, w.len) == 0);
+    ocd_netloop_test *seam = a.d->t;
+    client_close(&a);
+    ocd_netloop_seam_hold_transfers(seam, 0);
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(page_of(&a, id[0], 2, &pi, &got) == 0 && pi.page == 2);
     client_close(&a);
     free(fbuf);
     free(pdf);

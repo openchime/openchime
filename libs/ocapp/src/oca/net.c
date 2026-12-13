@@ -45,6 +45,8 @@ typedef struct {
     uint8_t   ffile;           /* POST_FILES: the file uploading now */
     uint64_t  fids[OCW_MAX_ATTACH]; /* POST_FILES: the finished uploads, in order */
     uint64_t  progress_ms;     /* when the last progress tick went out */
+    int       answered;        /* a fetch into memory: its bytes went to the UI thread */
+    int       dropped;         /* the page being fetched is no longer wanted: its answer is for nobody */
 } xqueue;
 
 /* Voice-input segments sent and not yet answered (ARCH-112), so an answer can
@@ -836,14 +838,6 @@ static void begin_page(disp_ctx *ctx, uint64_t aid, uint32_t page) {
         xfer_reset(x);
 }
 
-/* A PDF's picture that there is none of: said, so nobody waits for it. */
-static void page_missing(disp_ctx *ctx) {
-    xfer_entry *x = ctx->xfer;
-    oca_ev *e = oca_ev_new(OCA_EV_ATTACHMENT_DATA);
-    if (e) { e->message_id = x->id; e->op = x->rung; e->parent_id = x->page; oca_queue_push(ctx->to_ui, e); }
-    xfer_reset(x);
-}
-
 /* No preview at that rung: the original, into memory, in its place -- as
  * oca_client_fetch_attachment would, but answered with the rung asked for. */
 static void preview_fall_back(disp_ctx *ctx) {
@@ -888,6 +882,7 @@ static void mem_deliver(disp_ctx *ctx) {
             e->size = x->pages;
             x->buf = NULL; x->buf_len = x->buf_cap = 0;
             oca_queue_push(ctx->to_ui, e);
+            ctx->xq->answered = 1;
         }
     }
     xfer_reset(x);
@@ -1077,12 +1072,30 @@ static void xq_start(disp_ctx *ctx) {
     }
 }
 
+/* A fetch into memory that ended with no bytes, however it did -- refused,
+ * damaged, too large: said, so that whoever waits for it waits for nothing.
+ * This is the one way out but the bytes themselves; a lost connection is not
+ * an end (xq_requeue_active). */
+static void fetch_answer(disp_ctx *ctx) {
+    xqueue *q = ctx->xq;
+    const oca_cmd *c = q->active;
+    if (q->answered || q->dropped) return;
+    if (c->type != OCA_CMD_FETCH && c->type != OCA_CMD_FETCH_PREVIEW && c->type != OCA_CMD_FETCH_PAGE) return;
+    oca_ev *e = oca_ev_new(OCA_EV_ATTACHMENT_DATA);
+    if (!e) return;
+    e->message_id = c->message_id;
+    e->op = c->type == OCA_CMD_FETCH ? 0 : c->op;
+    e->parent_id = c->page;
+    oca_queue_push(ctx->to_ui, e);
+}
+
 /* Retire a finished job and start the next. Called whenever the transfer may
  * have gone idle: after the command queue drains and after server frames. */
 static void xq_pump(disp_ctx *ctx) {
     xqueue *q = ctx->xq;
     while (ctx->xfer->mode == 0) {
-        if (q->active) { oca_cmd_free(q->active); q->active = NULL; }
+        if (q->active) { fetch_answer(ctx); oca_cmd_free(q->active); q->active = NULL; }
+        q->answered = q->dropped = 0;
         if (q->n == 0) return;
         q->active = q->q[0];
         memmove(q->q, q->q + 1, (q->n - 1) * sizeof *q->q);
@@ -1096,7 +1109,7 @@ static void xq_pump(disp_ctx *ctx) {
  * every frame until the bytes arrive. */
 static void xq_add(xqueue *q, oca_cmd *c) {
     if (c->type == OCA_CMD_FETCH_PREVIEW || c->type == OCA_CMD_FETCH_PAGE) {
-        int dup = q->active && q->active->type == c->type && q->active->message_id == c->message_id &&
+        int dup = q->active && !q->dropped && q->active->type == c->type && q->active->message_id == c->message_id &&
                   q->active->op == c->op && q->active->page == c->page;
         for (size_t i = 0; i < q->n && !dup; i++)
             dup = q->q[i]->type == c->type && q->q[i]->message_id == c->message_id && q->q[i]->op == c->op &&
@@ -1126,6 +1139,8 @@ static void xq_add(xqueue *q, oca_cmd *c) {
  * over on the next one. */
 static void xq_requeue_active(xqueue *q) {
     if (!q->active) return;
+    q->answered = 0;
+    if (q->dropped) { oca_cmd_free(q->active); q->active = NULL; q->dropped = 0; return; }
     if (q->n == q->cap) {
         size_t cap = q->cap ? q->cap * 2 : 16;
         oca_cmd **nq = realloc(q->q, cap * sizeof *nq);
@@ -3550,7 +3565,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 /* No preview at that rung (ARCH-137): the original instead,
                  * and nothing said -- this is the ordinary case for a small
                  * image, a GIF, or one uploaded before previews. */
-                if (ctx->xfer->pdf) page_missing(ctx); else preview_fall_back(ctx);
+                if (ctx->xfer->pdf) xfer_reset(ctx->xfer); else preview_fall_back(ctx);
             } else if (err.code == OCW_ERR_CALL_UNAVAILABLE || err.code == OCW_ERR_CALL_FULL ||
                        err.code == OCW_ERR_NOT_CALL_STARTER || err.code == OCW_ERR_NOT_IN_CALL ||
                        err.code == OCW_ERR_CALL_SUBJECT || err.code == OCW_ERR_RECORDING_UNAVAILABLE ||
@@ -3592,7 +3607,12 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                  * puts the attachment id in `context`, and the codes below are
                  * the ones it uses. Everything else is somebody else's error and
                  * must leave the transfer alone. */
+                uint64_t about = 0;
+                for (int i = 0; err.context.len == 8 && i < 8; i++) about = about << 8 | err.context.ptr[i];
                 int about_transfer =
+                    /* A fetch refused by its id is over, whatever the reason: what
+                     * is not listed here too, or nothing would follow it. */
+                    (ctx && (ctx->xfer->mode == 2 || ctx->xfer->mode == 7) && about && about == ctx->xfer->id) ||
                     err.code == OCW_ERR_TRANSFER_PROTOCOL   ||
                     err.code == OCW_ERR_ATTACHMENT_TOO_LARGE ||
                     err.code == OCW_ERR_ATTACHMENT_GONE      ||
@@ -5735,6 +5755,25 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             (c->type == OCA_CMD_POST_AUDIO_CLIP && c->blob && c->blob_len)) {
             xq_add(&n->xq, c);             /* owned by the queue now */
             continue;
+        }
+        if (c->type == OCA_CMD_DROP_PAGES) {
+            /* Those waiting are forgotten; the one being drawn is told to stop, and
+             * the next starts on its answer, so none is taken for another's. */
+            xqueue *q = &n->xq;
+            for (size_t i = 0; i < q->n;) {
+                if (q->q[i]->type == OCA_CMD_FETCH_PAGE && q->q[i]->message_id == c->message_id) {
+                    oca_cmd_free(q->q[i]);
+                    memmove(q->q + i, q->q + i + 1, (q->n - i - 1) * sizeof *q->q);
+                    q->n--;
+                } else i++;
+            }
+            if (q->active && !q->dropped && q->active->type == OCA_CMD_FETCH_PAGE && q->active->message_id == c->message_id && k->xfer.mode == 7) {
+                uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+                ocw_transfer_cancel tc = { c->message_id };
+                if (ocw_encode_transfer_cancel(&w, OCW_PROTOCOL_VERSION, &tc) == OCW_OK)
+                    (void)write_all(&k->link, buf, w.len, &n->stop);
+                q->dropped = 1;
+            }
         }
         if (c->type == OCA_CMD_CANCEL_TRANSFER) {
             xqueue *q = &n->xq;

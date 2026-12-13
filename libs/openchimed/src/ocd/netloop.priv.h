@@ -198,6 +198,10 @@ typedef struct {
      * job and must NOT be released here (xferpool.h), and the connection stops
      * being read so the client cannot outrun the store (ARCH-69). */
     int              in_flight;
+    /* A PDF's page a worker is drawing (ocd_xfer_preview), or NULL. It holds
+     * none of the handles above, so the connection is read meanwhile; the job's
+     * own, it is there until the job's result is delivered. */
+    ocd_xfer_preview *drawing;
     /* DOWNLOAD_INFO fields, stashed from the DB result because it is freed
      * before the blob finishes opening. */
     char            *dl_filename;
@@ -747,6 +751,7 @@ struct ocd_netloop_test {
     int          max_per_ip;
     uint32_t     send_rate_max;
     int          own_demo_limits;
+    int          hold_transfers;  /* ocd_netloop_seam_hold_transfers */
 };
 
 /* The loop's state the parts share. */

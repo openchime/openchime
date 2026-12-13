@@ -141,12 +141,17 @@ static void run_preview(ocd_blobstore *bs, ocd_xfer_job *j) {
     pv->stored = 1;
 }
 
+static int page_unwanted(void *pv) { return ((ocd_xfer_preview *)pv)->stop; }
+
 /* One page of a PDF, drawn for whoever asked and stored nowhere. */
 static void run_page(ocd_blobstore *bs, ocd_xfer_job *j) {
     ocd_xfer_preview *pv = j->pv;
     size_t got = 0;
     j->rc = 0;
     if (!pv) { j->rc = -1; return; }
+    if (pv->stop) { j->rc = OCD_XFER_GONE; return; }
+    pv->lim.stop = page_unwanted;
+    pv->lim.stop_ctx = pv;
     uint8_t *buf = read_original(bs, j, &got);
     if (!buf) { if (!j->rc) j->rc = OCD_XFER_GONE; return; }
     ocd_preview_rung r;

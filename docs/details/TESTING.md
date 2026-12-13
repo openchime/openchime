@@ -141,8 +141,9 @@ other artifacts `podman`, `buildah`, `rpm`, `cpio`, `nsis`,
 and clang and the pinned CMake `tools/build/makemsix.sh` fetches.
 
 **`make fuzzing`** needs a clang with libFuzzer and the sanitizer runtimes
-(`libclang-rt-18-dev`), `setarch` and `age` (§2.2b). **`make nightly`** needs
-nothing beyond `make build`'s, and the goldens (§2.2c).
+(`libclang-rt-18-dev`), `setarch` and `age` (§2.2b). **`make nightly`** needs,
+beyond `make build`'s, the goldens (§2.2c) and Chrome or Chromium, which the
+workflow's runner image carries.
 
 ### One build at a time
 
@@ -693,7 +694,8 @@ and the shipped programs refuse those options and settings.
 
 **Linux, the desktop client and the server.** Behaviours only the Windows
 client, the browser client or the terminal client has stay in [FEATURES.md](./FEATURES.md)
-marked not yet tested, with that reason. The daemon's own web pages (sign-in,
+marked not yet tested, with that reason, but for what "The browser" below
+covers. The daemon's own web pages (sign-in,
 two-step, passkeys, password reset) are passed through as the person's
 browser would, by the driver, and asserted there as the browser client's work.
 
@@ -704,6 +706,18 @@ its command is answered; one that needs the daemon ends on its barrier
 (`ui_sync`) or its clock (`ui_daemon_clock`); time passes only when a flow
 moves the clocks. A check that something did not happen stands behind a later
 answer that must follow it (§2.3).
+
+**The browser.** `files/pdf_web` runs the web client itself:
+`tests/nightly/browser.h` starts the machine's Chrome or Chromium headless,
+speaks the DevTools protocol to it on a pair of pipes, and opens the client
+`make build` made, from the harness daemon that serves it. The flow signs in on the daemon's
+own page, finds controls by their automation ids in the layer the client keeps
+for assistive technology, and presses them with the mouse. That client is the
+one that ships and keeps its own time, so nothing here may depend on it: a wait
+looks at the page whenever the page changes, and ends when it is as expected or
+says it failed. `OC_UI_TRACE=1` says what is being waited for. The daemon's clock is
+held at the instant the run starts, for a client that compares the two. What a page looks like is not compared with a golden, since the
+browser's version is the machine's; the flow asserts what was drawn and saved.
 
 **The clocks are held, all of them.** The daemon holds both its clocks from its
 start, the wall clock at the run's instant, so every time it stores and sends is

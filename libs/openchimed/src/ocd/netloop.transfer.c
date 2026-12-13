@@ -38,6 +38,7 @@ __thread export_fresh *ocd_nl_export_fresh;
  *      fire-and-forget job (conn_id 0), which runs it and frees it with no
  *      result coming back. */
 void ocd_nl_xfer_reset(conn_xfer *x) {
+    if (x->drawing) x->drawing->stop = 1;          /* nobody wants it now; its result is stale */
     if (!x->in_flight) {
         if (x->bw) {
             ocd_xfer_job *j = ocd_xfer_job_new(OCD_XFER_ABORT, 0);
@@ -750,7 +751,6 @@ static void preview_limits(ocd_preview_limits *l) {
     l->expanded_px = (uint32_t)cfg->previews.expanded_px;
     l->max_bytes = cfg->previews.max_bytes;
     l->max_pixels = cfg->previews.max_pixels;
-    l->timeout_ms = (uint32_t)cfg->previews.timeout_ms;
     l->cjk = g_pdf_font;
     l->cjk_len = g_pdf_font_len;
 }
@@ -839,6 +839,10 @@ int ocd_nl_frame_transfer_cancel(int ep, conn **conns, conn *c, ocd_dbwriter *db
     (void)ep; (void)conns; (void)dbw; (void)frame; (void)flen; (void)hdr;
     ocw_transfer_cancel tc;
     if (ocw_decode_transfer_cancel(&p, &tc) != OCW_OK) return -1;
+    /* A page is asked for once and answered once: given up, it is answered that
+     * there is none, unless it was sent whole already and was answered by that. */
+    if (c->xfer.state != XFER_NONE && c->xfer.preview == OCW_PREVIEW_RUNG_PAGE_WIRE && c->xfer.attachment_id == tc.attachment_id)
+        return ocd_nl_send_transfer_error(c, tc.attachment_id, OCW_ERR_PREVIEW_MISSING) == 0 ? FRAME_NEXT : -1;   /* resets it */
     ocd_nl_xfer_reset(&c->xfer);   /* aborts an open upload blob; drops a download */
     return FRAME_NEXT;
 }
@@ -967,10 +971,14 @@ void ocd_nl_result_preview_meta(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
     x->remaining = r->pv_size;
     x->next_seq = 0;
     x->state = XFER_DOWN_AWAIT_OPEN;
+    if (page) {
+        x->drawing = j->pv;
+        ocd_xferpool_submit(ocd_nl_xfers, j);
+        return;
+    }
     x->in_flight = 1;
     ocd_xferpool_submit(ocd_nl_xfers, j);
     ocd_nl_update_interest(ep, c);
-    if (page) return;
     /* Served: the last of its kind to be reclaimed. */
     ocd_job *tj = ocd_job_new(OCD_JOB_PREVIEW_TOUCH, 0);
     if (tj) { tj->attachment_id = r->attachment_id; tj->pv_rung = r->pv_rung; ocd_dbwriter_submit(dbw, tj); }
@@ -1177,6 +1185,17 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
     conn_xfer *x = &c->xfer;
     int fd = c->fd;
     ocw_wbuf w;
+
+    /* A page drawn for a transfer that has ended: the one now in progress, if
+     * any, has nothing to do with it. */
+    if (j->op == OCD_XFER_PAGE) {
+        if (x->drawing != j->pv) {
+            ocd_xfer_job *cl = j->br ? ocd_xfer_job_new(OCD_XFER_CLOSE, 0) : NULL;
+            if (cl) { cl->br = j->br; ocd_xferpool_submit(ocd_nl_xfers, cl); }
+            return;
+        }
+        x->drawing = NULL;
+    }
 
     /* The job is done, so the connection owns its transfer state again. Clear
      * this before anything below, since ocd_nl_xfer_reset consults it to decide

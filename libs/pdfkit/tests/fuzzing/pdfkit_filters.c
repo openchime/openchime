@@ -13,11 +13,10 @@ static const char *const HOW[] = {
 };
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len) {
-    uint64_t n;
     pk_err e = PK_OK;
     if (!len) return 0;
     const char *how = HOW[data[0] % (sizeof HOW / sizeof HOW[0])];
-    pk_context *c = pk_fuzz_context(&n, 200);
+    pk_context *c = pk_fuzz_context(12800);
     pk_document *d = pk_open_document(c, (const uint8_t *)PDF, sizeof PDF - 1, NULL, &e);
     if (!d) abort();
     pk_arena a = { c, NULL };

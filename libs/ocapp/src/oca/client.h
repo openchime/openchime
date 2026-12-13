@@ -701,9 +701,13 @@ void oca_client_listen_done(oca_client *c);
 void oca_client_voice_preview(oca_client *c, const char *voice_id);
 /* A PDF's first page as its inline preview, and page `page` of it (0 the first), into memory:
  * taken with oca_model_take_image, or told of by oca_model_take_missing when there is none.
- * The original is never fetched in their place. */
+ * The original is never fetched in their place. A connection lost meanwhile is no answer:
+ * the page is asked for again on the next. */
 void oca_client_fetch_pdf(oca_client *c, uint64_t attachment_id);
 void oca_client_fetch_page(oca_client *c, uint64_t attachment_id, uint32_t page);
+/* No page of it is wanted any more: what was asked for and has not come is given up, the
+ * daemon stops drawing, and nothing more is told of it. */
+void oca_client_drop_pages(oca_client *c, uint64_t attachment_id);
 /* Hear how a person's name is said (REQ-240), in voice `voice_id` (theirs; ""
  * for the workspace's first): answered as a preview is, so the audio arrives
  * through oca_model_preview_take_audio. */

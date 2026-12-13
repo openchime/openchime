@@ -14,7 +14,7 @@ Each behaviour is marked with where it applies:
 | Operator | running and installing the server |
 | Build | building, testing, packaging and releasing |
 
-**What tests it.** The nightly suite ([TESTING.md](./TESTING.md) §2.2c) drives the server and the desktop client on Linux. After each behaviour marked Server, All clients, Desktop or Operator is the nightly flow that asserts it, as `<suite>/<flow>` (the function `<flow>` in `tests/nightly/<suite>.c`), or why none does. A behaviour marked Web or Terminal says the browser or terminal client is not in the nightly yet; one marked Build, and the last two areas, are checked by the build, `make dist` and the release, not by the nightly.
+**What tests it.** The nightly suite ([TESTING.md](./TESTING.md) §2.2c) drives the server and the desktop client on Linux. After each behaviour marked Server, All clients, Desktop or Operator is the nightly flow that asserts it, as `<suite>/<flow>` (the function `<flow>` in `tests/nightly/<suite>.c`), or why none does. A behaviour marked Web or Terminal names its flow, or says the browser or terminal client is not in the nightly yet, as most do; one marked Build, and the last two areas, are checked by the build, `make dist` and the release, not by the nightly.
 
 ## Areas
 
@@ -2984,12 +2984,11 @@ Each behaviour is marked with where it applies:
 - Images decode JPEG, PNG, still WebP, GIF and BMP within the server's limits; CMYK JPEG and animated WebP are refused. *(Desktop)* — not asserted: The decoder's formats: files/image_app and lightbox_app show JPEG, PNG and WebP, and an undecodable file as "preview unavailable"; GIF, BMP, CMYK and animated WebP are not built by the test's image makers.
 - Images decode up to 4096x4096 on Windows and in the browser. *(Desktop)* — not asserted: Windows and the browser: neither runs in the nightly (Linux desktop only).
 - Previews can be turned off with previews.enabled. *(Operator)* — `files/previews_off`
-- The inline and expanded preview sizes, the byte cap, the pixel cap and the time limit are configurable. *(Operator)* — `files/previews`
+- The inline and expanded preview sizes, the byte cap and the pixel cap are configurable. *(Operator)* — `files/previews`
 - A failed preview is logged with the attachment and the reason; the original's dimensions are kept. *(Operator)* — `files/previews`
 - OPENCHIME_IMAGE_PREVIEWS (on by default) previews JPEG, PNG and WebP; off sends images whole but still serves previews already made. *(Operator)* — `files/previews_off`
 - OPENCHIME_PREVIEW_INLINE_PX (480) and OPENCHIME_PREVIEW_EXPANDED_PX (1600) set the previews' longer side. *(Operator)* — `files/previews`
 - OPENCHIME_PREVIEW_MAX_BYTES (32 MiB) and OPENCHIME_PREVIEW_MAX_PIXELS (50 million) limit what is previewed, stopping decompression bombs. *(Operator)* — `files/preview_limits`
-- OPENCHIME_PREVIEW_TIMEOUT_MS (5000) limits the time to make one image's previews. *(Operator)* — not asserted: As the time limit above: proved in the unit suite on an injected clock.
 
 ### Transfers
 
@@ -3094,7 +3093,7 @@ Each behaviour is marked with where it applies:
 - The menu offers "Download <file>" per attachment, or "(no longer stored)". *(Desktop)* — `files/image_app`
 - Save-as opens in Downloads with the suggested name; on Windows it asks before overwriting. *(Desktop)* — `files/files_view_app`
 - Download asks where to save under the file's name. *(Desktop)* — `files/files_view_app`
-- Saving downloads through the browser. *(Web)* — not tested: the browser client is not in the nightly yet
+- Saving downloads through the browser. *(Web)* — `files/pdf_web`
 - Download file saves the first attachment in the current directory. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Lightbox
@@ -3113,6 +3112,8 @@ Each behaviour is marked with where it applies:
 - The viewer shows a PDF a page at a time, "Page N of M", turned by its arrows, the arrow keys, Page Up, Page Down, Home and End. *(Desktop)* — `files/pdf_app`
 - Save keeps the PDF itself. *(Desktop)* — not asserted: Save opens the system's own dialog; the button is asserted by `files/pdf_app`
 - A PDF that can't be shown says so, and can still be saved. *(Desktop)* — `files/pdf_app`
+- An image or a PDF page is shown as failed only when the server says there is none to show, never for how long it has taken; opening it again tries again. *(Desktop)* — `files/pdf_app`
+- A PDF in a message opens in the viewer in a browser, a real document's pages drawn and turned as on the desktop. *(Web)* — `files/pdf_web`
 - The daemon makes previews of a PDF's first page, and draws any page when it is asked for. *(Server)* — `files/pdf_app`
 - Files has Recently deleted: the files a deleted message carried, while they are kept, with Restore. *(Desktop)* — `files/recently_deleted_app`
 - Restore posts the file again in its channel, by whoever restores it. *(Desktop)* — `files/recently_deleted_app`

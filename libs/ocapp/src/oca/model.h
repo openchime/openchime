@@ -33,7 +33,7 @@ typedef struct { char emoji[40]; uint32_t count; uint8_t mine; } oca_reaction;
 
 /* One synced client setting (the daemon-side config bucket). key/value sizes
  * mirror OCW_SETTING_KEY_MAX / OCW_SETTING_VALUE_MAX (+1 for NUL). */
-typedef struct { char key[65]; char value[513]; } oca_setting;
+typedef struct { char key[65]; char value[513]; uint32_t gen; } oca_setting;
 /* Custom emoji (REQ-072): the workspace catalogue, replaced wholesale by each
  * EMOJI_LIST — a partial catalogue means a shortcode that renders on one client and
  * not another. The image is an attachment id, which is what a frontend fetches. */
@@ -996,7 +996,8 @@ typedef struct {
     uint64_t  webhook_new_id;
     /* The synced client-settings bucket (the daemon-side config layer). A
      * CLIENT_SETTINGS frame — solicited or a device-sync push — replaces it
-     * wholesale (OCA_EV_SETTINGS_BEGIN clears, OCA_EV_SETTING entries refill). The
+     * wholesale (OCA_EV_SETTINGS_BEGIN, then an OCA_EV_SETTING each), what it had
+     * before being there until the new one is whole. The
      * frontend reads values with oca_model_setting and layers them over its
      * machine-local file defaults. */
     oca_setting *settings;
@@ -1009,6 +1010,7 @@ typedef struct {
     oca_versions *versions;
     uint32_t  versions_seq;
     uint16_t  settings_due;           /* the entries of the snapshot still to come */
+    uint32_t  settings_gen;           /* which snapshot it is */
 
     /* Storage report (REQ-214). Owner/admin only, so it stays zeroed for a
      * member — the daemon refuses the request rather than sending zeros.
@@ -1059,7 +1061,8 @@ typedef struct {
      * land between two frames, and the second must not free the first. */
     struct { uint64_t id; uint8_t *data; size_t len; uint8_t rung; } fetched[8];
     uint8_t  n_fetched;
-    uint64_t missing_id; uint8_t missing_rung;       /* a PDF's picture there is none of, until taken */
+    struct { uint64_t id; uint8_t rung; } missing[16];   /* fetches that ended with nothing, until taken */
+    uint8_t  n_missing;
     uint64_t pdf_id; uint32_t pdf_pages;             /* the PDF a page last came of, and how many it has */
     /* The transfer running now (0 tag = none), for a progress bar or ring. */
     uint64_t xfer_tag, xfer_done, xfer_total;
@@ -1723,8 +1726,8 @@ uint8_t *oca_model_take_attachment(oca_model *m, uint64_t *attachment_id, size_t
 uint8_t *oca_model_take_image(oca_model *m, uint64_t *attachment_id, size_t *len, uint8_t *rung);
 /* A PDF's page among them: at OCW_PREVIEW_RUNG_PAGE_WIRE the id has the page in it. */
 #define OCA_PAGE_ID(id, page) ((uint64_t)(id) | (uint64_t)(page) << 40)
-/* A PDF's picture that was asked for and there is none of, its id and rung as
- * oca_model_take_image gives them: 1, once; else 0. */
+/* A fetch that ended with nothing to show, its id and rung as oca_model_take_image
+ * gives them: 1, once for each; else 0. Every fetch is answered here or there. */
 int oca_model_take_missing(oca_model *m, uint64_t *id, uint8_t *rung);
 /* How many pages it has: 0 until a page of it has come. */
 uint32_t oca_model_pdf_pages(const oca_model *m, uint64_t attachment_id);

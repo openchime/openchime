@@ -256,7 +256,7 @@ typedef struct {
     /* Image previews (ARCH-137): made at upload unless turned off; each rung's
      * box (the longer side, px), and the decode's byte cap, pixel cap and time
      * limit. CONFIG.md, "Image previews". */
-    struct { int enabled; int inline_px, expanded_px; uint64_t max_bytes, max_pixels; int timeout_ms; } previews;
+    struct { int enabled; int inline_px, expanded_px; uint64_t max_bytes, max_pixels; } previews;
 
     /* Development mode only (OPENCHIME_DEV_*). In any other mode these are the
      * constants and the variables refuse the start. */

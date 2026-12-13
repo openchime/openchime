@@ -6,11 +6,13 @@
 #include "driver.h"
 #include "flowkit.h"
 #include "roomkit.h"
+#include "browser.h"
 #include "../test/preview_samples.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <mbedtls/sha256.h>
 
@@ -1771,6 +1773,80 @@ static void test_pdf_app(void) {
     room_close(&r);
 }
 
+/* How many of a page's pixels are its paper and how many its ink, in hundredths. */
+static void page_ink(const uint8_t *px, int w, int h, int *paper, int *ink) {
+    long long p = 0, k = 0, n = (long long)w * h;
+    for (long long i = 0; px && i < n; i++) {
+        int v = (px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2]) / 3;
+        if (v > 240) p++; else if (v < 180) k++;
+    }
+    *paper = n ? (int)(p * 100 / n) : 0;
+    *ink   = n ? (int)(k * 100 / n) : 0;
+}
+
+/* pdf_web:
+ * - A PDF in a message opens in the viewer in a browser, a real document's pages drawn and turned as on the desktop. (Web)
+ * - Saving downloads through the browser. (Web)
+ */
+static void test_pdf_web(void) {
+    room r;
+    char path[1024], web[1200], had[400];
+    oc_test_tree_path("build", path, sizeof path);
+    snprintf(web, sizeof web, "OPENCHIME_DEV_HARNESS_WEB=%s", path);            /* the client the build made, not a stand-in */
+    /* The browser keeps its own time, so the daemon's is held at now: at the run's
+     * usual instant the client would find its channels unvisited for months. */
+    char now[64];
+    snprintf(now, sizeof now, "OPENCHIME_HARNESS_WALL_MS=%lld", (long long)time(NULL) * 1000);
+    const char *env[] = { web, now, NULL };
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) return;
+    size_t n = 0, got = 0;
+    char *d = read_file(oc_test_tree_path("tests/nightly/data/copyright_basics.pdf", path, sizeof path), &n);
+    uint64_t a = 0;
+    CHECK(d && upload_bytes(&r.bob, 1, "basics.pdf", "application/pdf", d, n, &a) == 0 && post_with(&r.bob, 1, "worth a read", &a, 1) == 0);
+    uint64_t m = newest_in(r.f.d, 1);
+    uint8_t *one = NULL, *two = NULL;
+    char *s = NULL;
+    browser *b = br_open();
+    CHECK(b != NULL);
+    if (b) {
+        char id[80], v[16];
+        CHECK_PAGE(b, br_signin(b, r.f.d, "alice") == 0);
+        CHECK_PAGE(b, br_eval(b, "location.search", v, sizeof v) == 0 && !v[0]);       /* the token is off the address */
+        CHECK_PAGE(b, br_click(b, "tour.skip") == 0 && br_gone(b, "tour.card"));   /* her first time here */
+        CHECK_PAGE(b, br_click(b, "conv.1") == 0);
+        snprintf(id, sizeof id, "message.%llu.image.%llu", (unsigned long long)m, (unsigned long long)a);
+        CHECK_PAGE(b, br_click(b, id) == 0);
+        /* The first page, drawn: paper with ink on it. Then the second, by its arrow: another page. */
+        CHECK_PAGE(b, br_has(b, "lightbox.page", "Page 1") && br_has(b, "lightbox.next", NULL) && br_gone(b, "lightbox.prev"));
+        int w1 = 0, h1 = 0, w2 = 0, h2 = 0, paper = 0, ink = 0;
+        one = br_shot(b, "lightbox.page", "pdf_web_first", &w1, &h1);
+        page_ink(one, w1, h1, &paper, &ink);
+        printf("    page 1: %d x %d, %d%% paper, %d%% ink\n", w1, h1, paper, ink);
+        CHECK_PAGE(b, one && w1 > 300 && h1 > w1 && paper >= 40 && ink >= 2);
+        CHECK_PAGE(b, br_click(b, "lightbox.next") == 0 && br_has(b, "lightbox.page", "Page 2") && br_has(b, "lightbox.prev", NULL));
+        two = br_shot(b, "lightbox.page", "pdf_web_second", &w2, &h2);
+        page_ink(two, w2, h2, &paper, &ink);
+        printf("    page 2: %d x %d, %d%% paper, %d%% ink\n", w2, h2, paper, ink);
+        CHECK_PAGE(b, two && w2 == w1 && h2 == h1 && paper >= 40 && ink >= 2 && memcmp(one, two, (size_t)w1 * (size_t)h1 * 4) != 0);
+        /* The keyboard: on, to the last page and back to the first. */
+        CHECK_PAGE(b, br_key(b, "PageDown", 34) == 0 && br_has(b, "lightbox.page", "Page 3"));
+        CHECK_PAGE(b, br_key(b, "End", 35) == 0 && br_has(b, "lightbox.page", "Page 10") && br_gone(b, "lightbox.next"));
+        CHECK_PAGE(b, br_key(b, "Home", 36) == 0 && br_has(b, "lightbox.page", "Page 1") && br_gone(b, "lightbox.prev"));
+        /* Save: the browser's own download, the file as it was sent. */
+        CHECK_PAGE(b, br_click(b, "lightbox.save") == 0 && br_saved(b, 1));
+        snprintf(had, sizeof had, "%s/saved/basics.pdf", b->dir);
+        s = read_file(had, &got);
+        CHECK_PAGE(b, s && got == n && !memcmp(s, d, n));
+        CHECK_PAGE(b, br_key(b, "Escape", 27) == 0 && br_gone(b, "lightbox.page") && br_has(b, id, NULL));
+    }
+done:
+    free(one); free(two); free(s);
+    br_close(b);
+    free(d);
+    room_close(&r);
+}
+
 /* ==== The suite ======================================================================== */
 
 int run_files_tests(void) {
@@ -1790,6 +1866,7 @@ int run_files_tests(void) {
     FLOW(image_app);
     FLOW(lightbox_app);
     FLOW(pdf_app);
+    FLOW(pdf_web);
     FLOW(recently_deleted_app);
     FLOW(file_folders_app);
     FLOW(starred_recent_app);

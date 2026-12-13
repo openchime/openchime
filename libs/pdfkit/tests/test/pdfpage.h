@@ -30,7 +30,7 @@ static OC_UNUSED uint8_t *slurp(const char *rel, size_t *n) {
     return b;
 }
 static OC_UNUSED uint8_t *fixture(const char *name, size_t *n) {
-    char rel[320];
+    char rel[PATH_MAX];
     snprintf(rel, sizeof rel, FIXTURES "/%s", name);
     return slurp(rel, n);
 }

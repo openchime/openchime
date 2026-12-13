@@ -687,6 +687,8 @@ void ocg_composer_rec_open_devices(ocg_window *hwnd);
 void ocg_composer_vm_open_player(ocg_window *hwnd, const oca_attachment *at);
 /* A fetched attachment arrived. Returns 1 if it was the video being opened. */
 int ocg_composer_vm_take_bytes(uint64_t id, uint8_t *d, size_t n);
+/* The fetch of `id` ended with nothing: 1 when it was the video or clip being opened, which says so. */
+int ocg_composer_vm_missed(uint64_t id);
 /* Reopen the recorder after a choice on the card changed what it records. */
 void ocg_composer_vm_reopen(ocg_window *hwnd);
 /* A device chosen from a dropdown: reopen the recorder on it. */

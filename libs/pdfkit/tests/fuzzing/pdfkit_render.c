@@ -4,8 +4,7 @@
 #include "pdfkit_fuzz.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len) {
-    uint64_t n;
-    pk_context *c = pk_fuzz_context(&n, 2000);
+    pk_context *c = pk_fuzz_context(128000);
     pk_err e = PK_OK;
     pk_document *d = pk_open_document(c, data, len, NULL, &e);
     pk_page *p = d ? pk_load_page(d, 0, &e) : NULL;

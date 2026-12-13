@@ -468,6 +468,14 @@ static void test_settings_snapshot_whole(void) {
     setting_ev(&m, "prefs", "t:1;N:1");
     CHECK(m.settings_synced && oca_model_setting(&m, "prefs") &&
           strcmp(oca_model_setting(&m, "prefs"), "t:1;N:1") == 0);
+    /* Another in its place: nothing it has too is ever missing, and what it has not goes. */
+    b.n_settings = 2;
+    oca_model_apply(&m, &b);
+    CHECK(oca_model_setting(&m, "prefs") && oca_model_setting(&m, "compose.emoticons"));
+    setting_ev(&m, "tour_done", "1");
+    CHECK(oca_model_setting(&m, "prefs") && strcmp(oca_model_setting(&m, "prefs"), "t:1;N:1") == 0);
+    setting_ev(&m, "prefs", "t:2");
+    CHECK(strcmp(oca_model_setting(&m, "prefs"), "t:2") == 0 && oca_model_setting(&m, "tour_done") && !oca_model_setting(&m, "compose.emoticons"));
     oca_model_free(&m);
 
     oca_model_init(&m);
@@ -7064,6 +7072,94 @@ static void test_preview_frames(void) {
     sc_stop(s);
 }
 
+/* A fetch that ended with nothing, taken: 1 when it was the one told of, and the only one. */
+static int only_missing(stc *s, uint64_t id, uint8_t rung) {
+    uint64_t got = 0; uint8_t at = 0, more = 0; uint64_t other = 0;
+    oca_model *m = (oca_model *)oca_client_model(s->cl);
+    return oca_model_take_missing(m, &got, &at) && got == id && at == rung && !oca_model_take_missing(m, &other, &more);
+}
+
+/* A fetch refused as the daemon does it, naming the attachment. */
+static void sc_feed_refusal(stc *s, uint16_t code, uint64_t id) {
+    uint8_t at[8];
+    for (int i = 0; i < 8; i++) at[i] = (uint8_t)(id >> (56 - 8 * i));
+    ocw_error er = { code, 0, { at, 8 }, ocw_slice_str("transfer error") };
+    FEED_STEP(s, ocw_encode_error, &er);
+}
+
+/* Every fetch into memory ends by being told of: its bytes, or that there are none, whatever
+ * the daemon's reason. A lost connection is not an end; the fetch goes out again on the next. */
+static void test_fetches_answered(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    oca_model *m = (oca_model *)oca_client_model(s->cl);
+    static const uint16_t WHY[] = { OCW_ERR_PREVIEW_MISSING, OCW_ERR_ATTACHMENT_GONE, OCW_ERR_UNKNOWN_ATTACHMENT, OCW_ERR_TRANSFER_PROTOCOL, OCW_ERR_INTERNAL };
+    uint64_t id; uint8_t rung; ocw_rbuf p;
+    for (size_t k = 0; k < sizeof WHY / sizeof WHY[0]; k++) {
+        oca_client_fetch_page(s->cl, 70, 4);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p) && !oca_model_take_missing(m, &id, &rung));   /* asked, and nothing said yet */
+        sc_feed_refusal(s, WHY[k], 70);
+        CHECK(only_missing(s, OCA_PAGE_ID(70, 4), OCW_PREVIEW_RUNG_PAGE_WIRE));
+        oca_client_fetch_pdf(s->cl, 70);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_PREVIEW_BEGIN, &p));
+        sc_feed_refusal(s, WHY[k], 70);
+        CHECK(only_missing(s, 70, OCW_PREVIEW_RUNG_INLINE_WIRE));
+        if (!k) continue;                                        /* an image's has its original in its place */
+        oca_client_fetch_image(s->cl, 71, OCW_PREVIEW_RUNG_EXPANDED_WIRE);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_PREVIEW_BEGIN, &p));
+        sc_feed_refusal(s, WHY[k], 71);
+        CHECK(only_missing(s, 71, OCW_PREVIEW_RUNG_EXPANDED_WIRE));
+        oca_client_fetch_attachment(s->cl, 72);
+        sc_step(s);
+        CHECK(sc_read(s, OCW_MSG_DOWNLOAD_BEGIN, &p));
+        sc_feed_refusal(s, WHY[k], 72);
+        CHECK(only_missing(s, 72, 0));
+    }
+    /* Cut short: no picture, and said. */
+    oca_client_fetch_image(s->cl, 71, OCW_PREVIEW_RUNG_INLINE_WIRE);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_BEGIN, &p));
+    ocw_preview_info pi = { 71, OCW_PREVIEW_RUNG_INLINE_WIRE, 10, 10, ocw_slice_str("image/png"), 500 };
+    FEED(s, ocw_encode_preview_info, &pi);
+    ocw_preview_end pe = { 71, OCW_PREVIEW_RUNG_INLINE_WIRE };
+    FEED_STEP(s, ocw_encode_preview_end, &pe);
+    CHECK(only_missing(s, 71, OCW_PREVIEW_RUNG_INLINE_WIRE));
+
+    /* Nobody wants the document's pages any more: the daemon is told, what waited is forgotten,
+     * nothing is said of either, and the next page goes out on the answer and not before. */
+    oca_client_fetch_page(s->cl, 70, 1);
+    oca_client_fetch_page(s->cl, 70, 2);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p));
+    oca_client_drop_pages(s->cl, 70);
+    oca_client_fetch_page(s->cl, 70, 1);
+    sc_step(s);
+    ocw_transfer_cancel tc = { 0 };
+    CHECK(sc_read(s, OCW_MSG_TRANSFER_CANCEL, &p) && ocw_decode_transfer_cancel(&p, &tc) == OCW_OK && tc.attachment_id == 70);
+    CHECK(sc_count(s, OCW_MSG_PREVIEW_PAGE) == 0);
+    sc_feed_refusal(s, OCW_ERR_PREVIEW_MISSING, 70);
+    ocw_preview_page pp = { 0 };
+    CHECK(!oca_model_take_missing(m, &id, &rung));
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p) && ocw_decode_preview_page(&p, &pp) == OCW_OK && pp.page == 1 && sc_count(s, OCW_MSG_PREVIEW_PAGE) == 0);
+
+    /* The connection goes while it waits: nothing said, and asked for again on the next. */
+    oca_net_step_close(s->net);
+    CHECK(sc_step(s) == 1 && !oca_model_take_missing(m, &id, &rung));
+    sc_drop(s);
+    sc_feed_signin(s, DANA, OCW_ROLE_OWNER, NULL);
+    oca_client_reconnect(s->cl);
+    sc_step(s);
+    sc_step(s);
+    CHECK(sc_read(s, OCW_MSG_PREVIEW_PAGE, &p) && ocw_decode_preview_page(&p, &pp) == OCW_OK && pp.attachment_id == 70 && pp.page == 1);
+    sc_feed_refusal(s, OCW_ERR_PREVIEW_MISSING, 70);
+    CHECK(only_missing(s, OCA_PAGE_ID(70, 1), OCW_PREVIEW_RUNG_PAGE_WIRE));
+    sc_stop(s);
+}
+
 /* The video message the daemon was asked to post: ATTACH_MEDIA_SET read,
  * ATTACH_MEDIA_OK answered, and the SEND that posts it read. 1 if all three
  * were as `aid`, `poster` and the message's `body` say. */
@@ -7644,6 +7740,7 @@ static void test_alt_text_frames(void) {
     FEED_STEP(s, ocw_encode_alt_text, &ta);
     if (pm) CHECK(strcmp(pm->attach[0].alt, "A grey cat asleep") == 0);
     unlink(txt);
+    sc_stop(s);
 }
 
 /* A channel made with its topic and a description longer than a small frame. */
@@ -10298,6 +10395,7 @@ int run_client_core_tests(void) {
     test_file_paging_frames();
     test_file_folder_frames();
     test_preview_frames();
+    test_fetches_answered();
     test_video_frames();
     test_vm_transcript_frames();
     test_may_call();

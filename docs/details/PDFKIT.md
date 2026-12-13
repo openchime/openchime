@@ -109,10 +109,12 @@ and `tools/gen/pdfnames.sh`, each of which says how at its top.
 | Bytes held at once | `PK_E_MEMORY` | 256 MiB |
 | Objects and forms inside one another | `PK_E_DEPTH` | 64 |
 | Pixels in one pixmap, refused before it is made | `PK_E_SIZE` | 64 million |
-| Time, on the caller's clock, looked at by work done | `PK_E_DEADLINE` | none |
+| Steps of reading and drawing: an object, an operator, a row | `PK_E_WORK` | 64 million |
+| The caller's word (`stop`), asked while there is work | `PK_E_STOPPED` | never |
 
 What a page has that pdfkit cannot read is left out and counted (`pk_page_skipped`); the rest
-is drawn. The caller's clock and caps are all it trusts: whoever draws other people's files
+is drawn. There is no time among them: a page takes the same steps on every machine, so it is drawn on
+all of them or on none. The caller's caps are all it trusts: whoever draws other people's files
 should do it in a process that can be ended.
 
 ## 8. Tests

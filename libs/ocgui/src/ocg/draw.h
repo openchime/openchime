@@ -132,13 +132,8 @@ const ocg_agtbtns *ocg_draw_agtbtns(void);        /* ocg_draw_n_agtbtns() of the
 int   ocg_draw_n_agtbtns(void);
 void  ocg_draw_n_agtbtns_set(int n);
 ocg_dl *ocg_draw_dl(void);                        /* 8 of them */
-uint64_t *ocg_draw_thumb_missing(void);            /* OCG_THUMB_CACHE of them, ocg_draw_n_thumb_missing() set */
-int   ocg_draw_n_thumb_missing(void);
-void  ocg_draw_n_thumb_missing_set(int n);
 uint64_t ocg_draw_thumb_pending(void);
 void     ocg_draw_thumb_pending_set(uint64_t key);
-uint64_t ocg_draw_thumb_deadline(void);
-void     ocg_draw_thumb_deadline_set(uint64_t at_ms);
 /* The pointer, in DIPs, updated from on_mouse_move. The file tracked a dozen
  * derived hover states (g_nav_hover, g_hover_mid, …) but never the position
  * itself, so shared chrome — the modal frame's buttons — had nothing to ask. */
@@ -414,8 +409,10 @@ void ocg_draw_sidebar_surface(ocg_gfx *rt, float h);
 int ocg_draw_mime_is_image(const char *mime);
 /* A PDF: shown by its first page, and opened a page at a time (REQ-415, REQ-416). */
 int ocg_draw_mime_is_pdf(const char *mime);
-/* An image that was asked for and there is none of: not asked for again. */
+/* An image that was asked for and there is none of: not asked for again, until a
+ * retry forgets which those are. */
 void ocg_draw_thumb_missed(uint64_t key);
+void ocg_draw_thumbs_retry(void);
 int ocg_draw_mime_previewed(const char *mime);
 /* The cache key an attachment of type `mime` is shown under at `rung`. */
 uint64_t ocg_draw_img_key(uint64_t id, const char *mime, uint8_t rung);

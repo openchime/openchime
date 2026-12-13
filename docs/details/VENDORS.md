@@ -612,6 +612,13 @@ is the upstream's own stability contract for a base OS.
 - **clang with libFuzzer and the sanitizer runtimes** (`libclang-rt-18-dev`)
   — **the nightly suite only**: the fuzzing harnesses and the ThreadSanitizer
   test binary ([TESTING.md](./TESTING.md) §2.2b).
+- **Chrome or Chromium** — **the nightly suite only**, the machine's own, never
+  fetched or shipped: it runs the web client
+  ([TESTING.md](./TESTING.md) §2.2c).
+- **"Copyright Basics"**, the U.S. Copyright Office's Circular 1 as published
+  (https://www.copyright.gov/circs/circ01.pdf, SHA-256 `a37450360b4b…`,
+  `tests/nightly/data/copyright_basics.pdf`) — a real document for the nightly
+  suite to open; public domain, never shipped.
 - **buildah / podman / skopeo** — **release-candidate and release only**.
   Build, start and push the OCI image, check its digest and copy it to
   `:N-rcK` and `:rc` (the release-candidate),
@@ -692,6 +699,7 @@ paths ship; nothing is fetched at runtime.
 | **MIT** | miniz | Committed, compiled into libspng: the daemon and the Linux GUI |
 | **BSD-3-Clause** | libwebp (and libsharpyuv) | Committed and static-linked: the daemon's image previews (ARCH-137) and the Linux GUI's image decoding; its patent grant beside its licence |
 | **MPL-2.0** | Mozilla CA roots (data) | Generated, compiled in; daemon and every client. File-level copyleft |
+| **Public Domain** | The U.S. Copyright Office's Circular 1 (a PDF) | Committed, the nightly suite's test data; never shipped |
 | **Public Domain** | SQLite | Compiled in, **daemon only** — no client links it (ARCH-88) |
 | **LGPL-2.1** | libsecret, glib (GIO), glibc (resolv/pthreads) | Dynamically linked; libsecret and GIO required by the Linux GUI, optional for the TUI — LGPL satisfied by dynamic linking |
 | **FreeType License (BSD-style)** | FreeType | System package, dynamically linked; Linux GUI only (dual-licensed with GPL-2.0; we use the FTL) |

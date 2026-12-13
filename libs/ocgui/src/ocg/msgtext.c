@@ -238,8 +238,6 @@ static int       g_snip_next;
 
 static uint64_t  g_snip_pending;
 
-static uint64_t  g_snip_deadline;
-
 static uint64_t  g_snip_failed[OCG_MSGTEXT_SNIP_FAILED_MAX];
 
 static int       g_n_snip_failed;
@@ -766,6 +764,16 @@ int ocg_app_snip_failed(uint64_t id) {
     return 0;
 }
 
+void ocg_msgtext_snip_missed(uint64_t id) {
+    if (!id || id != g_snip_pending) return;
+    g_snip_pending = 0;
+    if (ocg_app_snip_failed(id)) return;
+    if (g_n_snip_failed == OCG_MSGTEXT_SNIP_FAILED_MAX) memmove(g_snip_failed, g_snip_failed + 1, --g_n_snip_failed * sizeof g_snip_failed[0]);   /* oldest out */
+    g_snip_failed[g_n_snip_failed++] = id;
+}
+
+void ocg_msgtext_snips_retry(void) { g_snip_pending = 0; g_n_snip_failed = 0; }
+
 void ocg_msgtext_snip_store(uint64_t id, uint8_t *d, size_t n) {
     char *t = malloc(n + 1);
     if (t) { if (n) memcpy(t, d, n); t[n] = '\0'; }
@@ -780,7 +788,6 @@ void ocg_msgtext_snip_store(uint64_t id, uint8_t *d, size_t n) {
 void ocg_msgtext_snip_want(uint64_t id) {
     if (!ocg_ui_client() || !id || ocg_msgtext_snip_text(id, NULL) || ocg_app_snip_failed(id) || g_snip_pending) return;
     g_snip_pending = id;
-    g_snip_deadline = ocg_ui_now_ms() + 8000;
     oca_client_fetch_attachment(ocg_ui_client(), id);
 }
 
@@ -2871,7 +2878,6 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
             if (pbmp) ocg_gfx_tex_draw(rt, pbmp, ocg_draw_gr(area), OCG_R_CONTROL, 1.0f);
             else if (at->poster_id && !ocg_draw_preview() && !ocg_draw_thumb_failed(at->poster_id) && !ocg_draw_thumb_pending() && ocg_ui_client()) {
                 ocg_draw_thumb_pending_set(at->poster_id);
-                ocg_draw_thumb_deadline_set(ocg_ui_now_ms() + 8000);
                 oca_client_fetch_attachment(ocg_ui_client(), at->poster_id);
             }
             ocg_draw_stroke_round(rt, area, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
@@ -2991,7 +2997,6 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
                 /* Ask for it — one at a time, and only for what is on screen. */
                 if (!ocg_draw_preview() && !ocg_draw_thumb_failed(key) && !ocg_draw_thumb_pending() && ocg_ui_client()) {
                     ocg_draw_thumb_pending_set(key);
-                    ocg_draw_thumb_deadline_set(ocg_ui_now_ms() + 8000);
                     ocg_draw_img_fetch(at->id, at->mime, OCW_PREVIEW_RUNG_INLINE_WIRE);
                 }
             }
@@ -3759,7 +3764,6 @@ int   ocg_msgtext_n_rephits(void) { return g_n_rephits; }
 int   ocg_msgtext_n_pollhits(void) { return g_n_pollhits; }
 int   ocg_msgtext_n_pollwho(void) { return g_n_pollwho; }
 int   ocg_msgtext_n_polledit(void) { return g_n_polledit; }
-uint64_t ocg_msgtext_snip_deadline(void) { return g_snip_deadline; }
 uint64_t ocg_msgtext_hist_before(void) { return g_hist_before; }
 uint64_t ocg_msgtext_hist_deadline(void) { return g_hist_deadline; }
 uint64_t ocg_msgtext_hover_mid(void) { return g_hover_mid; }
@@ -3815,8 +3819,6 @@ int   ocg_msgtext_n_home(void) { return g_n_home; }
 void  ocg_msgtext_n_home_set(int v) { g_n_home = v; }
 int   ocg_msgtext_n_call_btns(void) { return g_n_call_btns; }
 void  ocg_msgtext_n_call_btns_set(int v) { g_n_call_btns = v; }
-int   ocg_msgtext_n_snip_failed(void) { return g_n_snip_failed; }
-void  ocg_msgtext_n_snip_failed_set(int v) { g_n_snip_failed = v; }
 int   ocg_msgtext_n_hist_exhausted(void) { return g_n_hist_exhausted; }
 void  ocg_msgtext_n_hist_exhausted_set(int v) { g_n_hist_exhausted = v; }
 int   ocg_msgtext_has_sel(void) { return g_has_sel; }
@@ -3876,7 +3878,6 @@ const oca_attachment *ocg_msgtext_snip_find(uint64_t mid, uint64_t aid, const oc
     return NULL;
 }
 uint64_t *ocg_msgtext_home_ids(void) { return g_home_ids; }
-uint64_t *ocg_msgtext_snip_failed(void) { return g_snip_failed; }
 uint64_t *ocg_msgtext_hist_exhausted(void) { return g_hist_exhausted; }
 const ocg_todohits *ocg_msgtext_todohits(void) { return g_todohits; }
 

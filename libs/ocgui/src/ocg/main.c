@@ -2642,18 +2642,20 @@ static int on_tick(ocg_window *hwnd) {
             }
             /* A webhook's secret: shown once, in Admin > Webhooks. */
             if (m->outwh_secret[0]) { ocg_admin_webhooks_take_secret(); ocg_ui_invalidate(); }
-                        /* An inline image arrived: decode and cache it. */
+            ocg_lightbox_watch();
+            /* An inline image arrived: decode and cache it. */
             {
                 uint64_t fid = 0; size_t flen = 0;
                 uint8_t frung = 0;
-                uint8_t *fd = oca_model_take_image((oca_model *)m, &fid, &flen, &frung);
-                if (fd && !frung && ocg_composer_vm_take_bytes(fid, fd, flen)) {
+                uint8_t *fd;
+                while ((fd = oca_model_take_image((oca_model *)m, &fid, &flen, &frung)) != NULL) {
+                if (!frung && ocg_composer_vm_take_bytes(fid, fd, flen)) {
                     ocg_ui_invalidate();   /* a video, now owned by the cache */
-                } else if (fd && !frung && fid == ocg_msgtext_snip_pending()) {
+                } else if (!frung && fid == ocg_msgtext_snip_pending()) {
                     ocg_msgtext_snip_store(fid, fd, flen);   /* a snippet's text (REQ-226) */
                     ocg_msgtext_snip_pending_set(0);
                     ocg_ui_invalidate();
-                } else if (fd) {
+                } else {
                     /* An image at the rung it was asked for (ARCH-137), or an
                      * original: cached under the key it was asked by. */
                     uint64_t key = frung ? OCG_IMG_KEY(fid, frung) : fid;
@@ -2662,13 +2664,19 @@ static int on_tick(ocg_window *hwnd) {
                     if (ocg_draw_thumb_pending() == key) ocg_draw_thumb_pending_set(0);
                     ocg_ui_invalidate();
                 }
+                }
             }
-            {   /* A PDF's picture there is none of: said at once, not waited for. */
+            {   /* A fetch that ended with nothing to show -- a file reclaimed, refused
+                 * or damaged: marked, so nothing asks again on every frame. The core
+                 * answers every fetch, so this is never guessed at from how long one
+                 * has taken. */
                 uint64_t mid; uint8_t mrung;
-                if (oca_model_take_missing((oca_model *)m, &mid, &mrung)) { ocg_draw_thumb_missed(OCG_IMG_KEY(mid, mrung)); ocg_ui_invalidate(); }
+                while (oca_model_take_missing((oca_model *)m, &mid, &mrung)) {
+                    if (!mrung && mid == ocg_msgtext_snip_pending()) ocg_msgtext_snip_missed(mid);
+                    else if (mrung || !ocg_composer_vm_missed(mid)) ocg_draw_thumb_missed(mrung ? OCG_IMG_KEY(mid, mrung) : mid);
+                    ocg_ui_invalidate();
+                }
             }
-            /* A fetch that never came back — a reclaimed or oversized image.
-             * Mark it so the transcript stops asking on every frame. */
             ocg_composer_vm_tick(hwnd, m);
             ocg_composer_clip_tick();
             ocg_voice_listen_tick(hwnd, m);            /* talking mode (ARCH-111) */
@@ -2677,22 +2685,6 @@ static int on_tick(ocg_window *hwnd) {
             ocg_dispatch_invitee_tick(m);                 /* someone I invited joined: say hello */
             ocg_dispatch_refused_tick(m);                 /* a send the content check refused: its text back */
             ocg_voice_preview_tick(m);                 /* a voice being chosen (REQ-292) */
-            /* Transfers queue in the core, so a thumbnail waiting behind a video
-             * download is late, not lost: the clock only runs while nothing
-             * else is moving. */
-            if (ocg_draw_thumb_pending() && m->xfer_phase == 0 && m->xfer_tag && m->xfer_tag != ocg_draw_thumb_pending() &&
-                m->xfer_done < m->xfer_total)
-                ocg_draw_thumb_deadline_set(ocg_ui_now_ms() + 8000);
-            if (ocg_msgtext_snip_pending() && ocg_ui_now_ms() > ocg_msgtext_snip_deadline()) {   /* a snippet that never came */
-                if (ocg_msgtext_n_snip_failed() < OCG_MSGTEXT_SNIP_FAILED_MAX)
-                    { ocg_msgtext_snip_failed()[ocg_msgtext_n_snip_failed()] = ocg_msgtext_snip_pending(); ocg_msgtext_n_snip_failed_set(ocg_msgtext_n_snip_failed() + 1); }
-                ocg_msgtext_snip_pending_set(0);
-                ocg_ui_invalidate();
-            }
-            if (ocg_draw_thumb_pending() && ocg_ui_now_ms() > ocg_draw_thumb_deadline()) {
-                if (ocg_draw_n_thumb_missing() < OCG_THUMB_CACHE) { ocg_draw_thumb_missing()[ocg_draw_n_thumb_missing()] = ocg_draw_thumb_pending(); ocg_draw_n_thumb_missing_set(ocg_draw_n_thumb_missing() + 1); }
-                ocg_draw_thumb_pending_set(0);
-            }
             /* Resolve an in-flight history page. Older messages land ABOVE the
              * view, and scroll is measured from the bottom, so the reading
              * position stays put on its own — nothing to compensate for.
@@ -5400,6 +5392,7 @@ static void frame_draw(ocg_gfx *rt, float W, float H) {
 /* Draw the whole UI through `rt` (the window's gfx, for painting and for test
  * shots alike). Caller wraps this in ocg_gfx_begin/ocg_gfx_end. */
 static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
+    ocg_lightbox_watch();
     ocg_draw_drawn_reset();              /* what this frame draws for reading, and nothing older (draw.h) */
     oca_model_use_linkifiers(ocg_ui_model());   /* the open workspace's linkifiers, for its messages (MARKDOWN.md §4) */
     ocg_ui_shell_scale_update(W, H);   /* the shell's furniture is capped by the window */
