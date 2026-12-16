@@ -1128,6 +1128,46 @@ static void test_tray_send_app(void) {
     room_close(&r);
 }
 
+/* restart_mid_upload:
+ * - A post of several files whose server restarts while one is uploading starts over from its first file once reconnected, and arrives once. (All clients)
+ */
+static void test_restart_mid_upload(void) {
+    static const char POSTED[] = "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='two to send'";
+    static const char BEGUN[] = "SELECT COUNT(*) FROM attachments WHERE filename='big.bin'";
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char big[600], both[1300];
+        static const char *n1[] = { "small.txt" };
+        const void *b1[] = { "small one" };
+        size_t l1[] = { 9 };
+        CHECK(ui_files(c, n1, b1, l1, 1) == 0 && open_conv(c, 1) == 0);
+        snprintf(big, sizeof big, "%s/files/big.bin", ui_client_home(c));
+        snprintf(both, sizeof both, "%s\n%s/files/small.txt", big, ui_client_home(c));
+        FILE *f = fopen(big, "wb");
+        CHECK(f && ftruncate(fileno(f), 150l * 1024 * 1024) == 0);
+        if (f) fclose(f);
+        CHECK(ui_platform_set(c, "pick_files", both) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
+        CHECK(ui_text(c, "two to send") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 400 && ui_db_int(r.f.d, BEGUN) == 0; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, BEGUN) == 1);
+        CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && ui_db_int(r.f.d, POSTED) == 0);
+        /* A round trip each turn, the app's clock moved for its reconnect; over at once if the post is given back. */
+        for (int k = 0; k < 30000 && ui_db_int(r.f.d, POSTED) == 0 && !ui_shows(c, "not sent"); k++) {
+            ui_sync(c); ui_clock_advance(c, k % 50 == 0 ? 200 : 1);
+        }
+        CHECK_SCREEN(c, ui_db_int(r.f.d, POSTED) == 1 && !ui_shows(c, "not sent"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE CAST(m.body AS TEXT)='two to send' "
+                               "AND ((a.filename='big.bin' AND a.size=157286400) OR (a.filename='small.txt' AND a.size=9))") == 2);
+        unlink(big);
+    }
+    if (c) CHECK(ui_check(c, "files", "restart_mid_upload_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+}
+
 /* files_view_app:
  * - "Load more" fetches more files; "Loading…" while it comes. (Desktop)
  * - The left column picks all files or a channel. (Desktop)
@@ -1861,6 +1901,7 @@ int run_files_tests(void) {
     FLOW(files_list);
     FLOW(tray_app);
     FLOW(tray_send_app);
+    FLOW(restart_mid_upload);
     FLOW(alt_text_app);
     FLOW(files_view_app);
     FLOW(image_app);

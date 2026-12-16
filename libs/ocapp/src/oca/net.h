@@ -194,6 +194,8 @@ int    oca_net_step(oca_net *n);
 void   oca_net_step_feed(oca_net *n, const uint8_t *bytes, size_t len);
 /* The daemon closes the connection: the next turn reads what was fed and ends it. */
 void   oca_net_step_close(oca_net *n);
+/* The daemon is gone and the connection not told of it yet: writes fail, what was fed is still read. */
+void   oca_net_step_gone(oca_net *n);
 /* What the connections wrote since the last take (heap, the caller frees); its length. */
 size_t oca_net_step_take(oca_net *n, uint8_t **out);
 #ifdef OC_TEST_SEAMS

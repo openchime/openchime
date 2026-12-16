@@ -237,7 +237,8 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
   a second) and completion events repeat, and `oca_client_cancel_transfer` drops a
   queued one or aborts the running one. A fetch already queued for the same
   attachment is not queued twice. The queue outlives a connection: the job
-  running when the link drops goes back to the front and starts over.
+  running when the link drops goes back to the front and starts over, a write of
+  its own that fails being the link dropping and no fault of the job's.
   `oca_client_post_files` is one job for up to `OCW_MAX_ATTACH` files and a line of
   text, and `oca_client_post_items` the same job whose files may also be bytes in
   memory under a name -- an image pasted from the clipboard, which the core copies

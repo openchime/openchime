@@ -9116,6 +9116,77 @@ static void test_reconnect_frames(void) {
     ocs_clock_release();
 }
 
+/* The daemon gone in the middle of a post of two files, found out by a write that
+ * fails, at each write there is: nothing is said to have failed or been sent,
+ * the post goes again from its first file on the next connection, and is one
+ * message. One for a file that cannot be read still fails. */
+static void test_post_over_a_lost_write(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    const char *two[2] = { tpath("core_lw0.txt"), tpath("core_lw1.txt") };
+    uint8_t b[1500];
+    memset(b, 'w', sizeof b);
+    CHECK(write_file(two[0], b, sizeof b) == 0 && write_file(two[1], b, 7) == 0);
+    for (int at = 0; at < 5; at++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        uint8_t *got = NULL; size_t len = 0;
+        ocw_rbuf p; ocw_send snd;
+        sc_drop(s);
+        if (at == 0) oca_net_step_gone(s->net);                     /* declaring the first */
+        uint64_t tag = oca_client_post_files(s->cl, 1, 0, two, 2, "over a restart", 0);
+        CHECK(tag != 0);
+        if (at == 1 || at == 2) {
+            ocw_upload_ready rd = { 91, 1000, 1000 };
+            sc_step(s);
+            CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 1);
+            if (at == 2) {                                          /* its second part */
+                FEED_STEP(s, ocw_encode_upload_ready, &rd);
+                CHECK(sc_count(s, OCW_MSG_UPLOAD_CHUNK) == 1);
+            }
+            oca_net_step_gone(s->net);
+            ocw_upload_ack ack = { 91, 1 };
+            if (at == 1) FEED(s, ocw_encode_upload_ready, &rd);     /* its first */
+            else         FEED(s, ocw_encode_upload_ack, &ack);
+        }
+        if (at >= 3) {
+            CHECK(sc_serve_upload(s, 91, 1000, 2, NULL, 0, NULL, 0, NULL, &got, &len));
+            free(got); got = NULL;
+            ocw_upload_ready rd = { 92, 1000, 1000 };
+            if (at == 4) {                                          /* the message itself */
+                FEED_STEP(s, ocw_encode_upload_ready, &rd);
+                CHECK(sc_count(s, OCW_MSG_UPLOAD_END) == 1);
+            }
+            oca_net_step_gone(s->net);
+            ocw_upload_ok uok = { 92, 7, ocw_slice_str("") };
+            if (at == 3) FEED(s, ocw_encode_upload_ready, &rd);     /* the second file */
+            else         FEED(s, ocw_encode_upload_ok, &uok);
+        }
+        CHECK(sc_step(s) == 1);
+        const oca_xfer_state *xs = oca_model_xfer(m, tag);
+        CHECK(!m->connected && (!xs || xs->phase == 0));            /* lost, and the post neither sent nor failed */
+        CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+
+        ocs_clock_advance(m->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        char name[128] = "";
+        CHECK(sc_serve_upload(s, 101, 1000, 2, name, sizeof name, NULL, 0, NULL, &got, &len) && len == sizeof b && !strcmp(name, "core_lw0.txt"));
+        free(got); got = NULL;
+        CHECK(sc_serve_upload(s, 102, 1000, 2, name, sizeof name, NULL, 0, NULL, &got, &len) && len == 7 && !strcmp(name, "core_lw1.txt"));
+        free(got); got = NULL;
+        CHECK(sc_count(s, OCW_MSG_SEND) == 1 && sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK &&
+              snd.n_attach == 2 && snd.attach_ids[0] == 101 && snd.attach_ids[1] == 102 && slice_is(snd.body, "over a restart"));
+        xs = oca_model_xfer(m, tag);
+        CHECK(xs && xs->phase == 1);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0);              /* and nothing goes twice */
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
+    ocs_clock_release();
+}
+
 /* Where a client resumes (ARCH-88, REQ-090): one that keeps no history
  * asks with no cursor, and the daemon resumes from its read position, which
  * the client moves by reading; whatever arrived while it was away is what that
@@ -10606,6 +10677,7 @@ int run_client_core_tests(void) {
     test_audio_clip_frames();
     test_snippet_edit_frames();
     test_multi_file_frames();
+    test_post_over_a_lost_write();
     test_recap_core();
     test_tasks_model();
     test_heavy_queued_model();

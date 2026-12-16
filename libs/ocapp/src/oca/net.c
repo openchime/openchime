@@ -47,6 +47,7 @@ typedef struct {
     uint64_t  progress_ms;     /* when the last progress tick went out */
     int       answered;        /* a fetch into memory: its bytes went to the UI thread */
     int       dropped;         /* the page being fetched is no longer wanted: its answer is for nobody */
+    int       unsent;          /* a write of the active job's failed: its connection is gone, and it goes again on the next */
 } xqueue;
 
 /* Voice-input segments sent and not yet answered (ARCH-112), so an answer can
@@ -282,6 +283,7 @@ static void gen_idem(uint8_t out[OCW_IDEM_SIZE]) {
 typedef struct {
     uint8_t *in;  size_t in_len, in_off, in_cap;   /* in[in_off..in_len) is still to be read */
     int      in_closed;
+    int      out_gone;                             /* writes fail; what was fed is still read */
     uint8_t *out; size_t out_len, out_cap;
 } net_mem;
 
@@ -356,7 +358,7 @@ static int do_handshake(ocn_tls_conn *c, int fd, atomic_int *stop) {
  * them for the test. 0 ok, -1 error. */
 static int write_all(net_link *l, const uint8_t *buf, size_t len, atomic_int *stop) {
     if (!l) return -1;
-    if (l->mem) return bytes_append(&l->mem->out, &l->mem->out_len, &l->mem->out_cap, buf, len);
+    if (l->mem) return l->mem->out_gone ? -1 : bytes_append(&l->mem->out, &l->mem->out_len, &l->mem->out_cap, buf, len);
     size_t sent = 0;
     while (sent < len) {
         if (*stop || link_late(l)) return -1;
@@ -583,8 +585,18 @@ static int ctx_write(void *wctx, const uint8_t *buf, size_t len) {
     return write_all(ctx->link, buf, len, ctx->stop);
 }
 
+/* A write of the running transfer's. One that fails is the connection's end, not
+ * the transfer's: whatever the caller then says or resets, the job stays the
+ * active one and starts over on the next connection (xq_requeue_active). */
+static int xfer_write(disp_ctx *ctx, const uint8_t *buf, size_t len) {
+    if (write_all(ctx->link, buf, len, ctx->stop) == 0) return 0;
+    if (ctx->xq) ctx->xq->unsent = 1;
+    return -1;
+}
+
 /* Push a transfer notice (phase: 0 progress, 1 done, 2 error) to the UI. */
 static void xfer_notice(disp_ctx *ctx, uint8_t phase, const char *msg) {
+    if (phase && ctx->xq && ctx->xq->unsent) return;   /* neither done nor failed: it goes again */
     oca_ev *e = oca_ev_new(OCA_EV_XFER);
     if (!e) return;
     e->op = phase;
@@ -748,7 +760,7 @@ static void upload_pump(disp_ctx *ctx) {
         ocw_upload_chunk uc = { x->id, x->next_seq, { data, got } };
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
         if (ocw_encode_upload_chunk(&w, OCW_PROTOCOL_VERSION, &uc) != OCW_OK ||
-            write_all(ctx->link, frame, w.len, ctx->stop) != 0) {
+            xfer_write(ctx, frame, w.len) != 0) {
             xfer_notice(ctx, 2, "upload: send failed"); xfer_reset(x); return;
         }
         x->next_seq++; x->done += got;
@@ -758,7 +770,7 @@ static void upload_pump(disp_ctx *ctx) {
         ocw_upload_end ue = { x->id };
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
         if (ocw_encode_upload_end(&w, OCW_PROTOCOL_VERSION, &ue) == OCW_OK)
-            (void)write_all(ctx->link, frame, w.len, ctx->stop);
+            (void)xfer_write(ctx, frame, w.len);
         x->ended = 1;
     }
 }
@@ -785,7 +797,7 @@ static void begin_upload(disp_ctx *ctx, uint64_t channel, const char *name, cons
     ub.media_kind = purpose == 5 ? OCW_MEDIA_SNIPPET : 0;   /* a snippet says so, and is held to its cap */
     ub.alt = ocw_slice_str(alt && ocw_mime_is_image(ocw_slice_str(mime)) ? alt : "");   /* an image's description */
     if (ocw_encode_upload_begin(&w, OCW_PROTOCOL_VERSION, &ub) == OCW_OK &&
-        write_all(ctx->link, buf, w.len, ctx->stop) == 0) {
+        xfer_write(ctx, buf, w.len) == 0) {
         char msg[200]; snprintf(msg, sizeof msg, "uploading %s…", x->name);
         xfer_notice(ctx, 0, msg);
     } else {
@@ -802,7 +814,7 @@ static void begin_download(disp_ctx *ctx, uint64_t aid, FILE *fp, size_t buf_max
     uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_download_begin db = { aid };
     if (ocw_encode_download_begin(&w, OCW_PROTOCOL_VERSION, &db) == OCW_OK &&
-        write_all(ctx->link, buf, w.len, ctx->stop) == 0) {
+        xfer_write(ctx, buf, w.len) == 0) {
         if (label) { char msg[200]; snprintf(msg, sizeof msg, "downloading to %s…", x->name); xfer_notice(ctx, 0, msg); }
     } else {
         if (label) xfer_notice(ctx, 2, "download: begin failed");
@@ -823,7 +835,7 @@ static void begin_export(disp_ctx *ctx, uint64_t aid, FILE *fp, const char *path
     uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_export_get eg = { aid };
     if (ocw_encode_export_get(&w, OCW_PROTOCOL_VERSION, &eg) == OCW_OK &&
-        write_all(ctx->link, buf, w.len, ctx->stop) == 0) {
+        xfer_write(ctx, buf, w.len) == 0) {
         char msg[200]; snprintf(msg, sizeof msg, "making a compatible copy for %s…", x->name);
         xfer_notice(ctx, 0, msg);
     } else {
@@ -840,7 +852,7 @@ static void begin_preview(disp_ctx *ctx, uint64_t aid, uint8_t rung) {
     uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_preview_begin pb = { aid, rung };
     if (ocw_encode_preview_begin(&w, OCW_PROTOCOL_VERSION, &pb) != OCW_OK ||
-        write_all(ctx->link, buf, w.len, ctx->stop) != 0)
+        xfer_write(ctx, buf, w.len) != 0)
         xfer_reset(x);
 }
 
@@ -852,7 +864,7 @@ static void begin_page(disp_ctx *ctx, uint64_t aid, uint32_t page) {
     uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_preview_page pp = { aid, page };
     if (ocw_encode_preview_page(&w, OCW_PROTOCOL_VERSION, &pp) != OCW_OK ||
-        write_all(ctx->link, buf, w.len, ctx->stop) != 0)
+        xfer_write(ctx, buf, w.len) != 0)
         xfer_reset(x);
 }
 
@@ -972,8 +984,8 @@ static void begin_listen(disp_ctx *ctx, uint64_t message_id) {
     uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_audio_get ag = { message_id };
     if (ocw_encode_audio_get(&w, OCW_PROTOCOL_VERSION, &ag) != OCW_OK ||
-        write_all(ctx->link, buf, w.len, ctx->stop) != 0) {
-        oca_ev *e = oca_ev_new(OCA_EV_LISTEN_SKIP);
+        xfer_write(ctx, buf, w.len) != 0) {
+        oca_ev *e = ctx->xq->unsent ? NULL : oca_ev_new(OCA_EV_LISTEN_SKIP);
         if (e) { e->message_id = message_id; oca_queue_push(ctx->to_ui, e); }
         xfer_reset(x);
     }
@@ -990,7 +1002,7 @@ static void begin_voice_preview(disp_ctx *ctx, const char *voice_id, uint64_t us
     /* With a person, their name as they say it is pronounced (REQ-240). */
     ocw_voice_preview_get vp = { ocw_slice_str(voice_id ? voice_id : ""), user_id };
     if (ocw_encode_voice_preview_get(&w, OCW_PROTOCOL_VERSION, &vp) != OCW_OK ||
-        write_all(ctx->link, buf, w.len, ctx->stop) != 0)
+        xfer_write(ctx, buf, w.len) != 0)
         xfer_reset(x);
 }
 
@@ -1111,7 +1123,7 @@ static void fetch_answer(disp_ctx *ctx) {
  * have gone idle: after the command queue drains and after server frames. */
 static void xq_pump(disp_ctx *ctx) {
     xqueue *q = ctx->xq;
-    while (ctx->xfer->mode == 0) {
+    while (ctx->xfer->mode == 0 && !q->unsent) {
         if (q->active) { fetch_answer(ctx); oca_cmd_free(q->active); q->active = NULL; }
         q->answered = q->dropped = 0;
         if (q->n == 0) return;
@@ -1156,6 +1168,7 @@ static void xq_add(xqueue *q, oca_cmd *c) {
 /* Put the running job back at the front: its connection is gone, so it starts
  * over on the next one. */
 static void xq_requeue_active(xqueue *q) {
+    q->unsent = 0;
     if (!q->active) return;
     q->answered = 0;
     if (q->dropped) { oca_cmd_free(q->active); q->active = NULL; q->dropped = 0; return; }
@@ -2797,7 +2810,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         ms.width = job->media_w; ms.height = job->media_h; ms.poster_id = q->vposter;
                         if (q->vtranscript) { ms.transcript_id = q->vtranscript; ms.transcript = ocw_slice_str(job->body3); }
                         if (ocw_encode_attach_media_set(&mw, OCW_PROTOCOL_VERSION, &ms) == OCW_OK &&
-                            write_all(ctx->link, mf, mw.len, ctx->stop) == 0) {
+                            xfer_write(ctx, mf, mw.len) == 0) {
                             x->mode = 3;
                             x->id = q->vvideo;
                             q->vstage = 2;
@@ -2817,7 +2830,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     ocw_attach_media_set ms; memset(&ms, 0, sizeof ms);
                     ms.attachment_id = q->vvideo; ms.media_kind = OCW_MEDIA_AUDIO_CLIP; ms.duration_ms = job->duration_ms;
                     if (ocw_encode_attach_media_set(&aw, OCW_PROTOCOL_VERSION, &ms) == OCW_OK &&
-                        write_all(ctx->link, af, aw.len, ctx->stop) == 0) {
+                        xfer_write(ctx, af, aw.len) == 0) {
                         x->mode = 3;
                         x->id = q->vvideo;
                         q->vstage = 2;
@@ -2846,7 +2859,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     while (ms.text.len < job->blob_len && ms.text.len > 0 &&
                            (job->blob[ms.text.len] & 0xC0) == 0x80) ms.text.len--;
                     if (ocw_encode_attach_media_set(&sw, OCW_PROTOCOL_VERSION, &ms) == OCW_OK &&
-                        write_all(ctx->link, sf, sw.len, ctx->stop) == 0) {
+                        xfer_write(ctx, sf, sw.len) == 0) {
                         x->mode = 3;
                         x->id = q->vvideo;
                         q->vstage = 2;
@@ -2888,7 +2901,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         memcpy(sd.attach_ids, q->fids, job->n_paths * sizeof q->fids[0]);
                         pr = ocw_encode_send(&pw, OCW_PROTOCOL_VERSION, &sd);
                     }
-                    if (pr == OCW_OK && write_all(ctx->link, pf, pw.len, ctx->stop) == 0) {
+                    if (pr == OCW_OK && xfer_write(ctx, pf, pw.len) == 0) {
                         char msg[64];
                         snprintf(msg, sizeof msg, "posted %u file%s", (unsigned)job->n_paths,
                                  job->n_paths == 1 ? "" : "s");
@@ -2905,7 +2918,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     uint8_t ef[128]; ocw_wbuf ew; ocw_wbuf_init(&ew, ef, sizeof ef);
                     ocw_add_emoji ae = { ocw_slice_str(x->ename), x->id };
                     if (ocw_encode_add_emoji(&ew, OCW_PROTOCOL_VERSION, &ae) == OCW_OK)
-                        (void)write_all(ctx->link, ef, ew.len, ctx->stop);
+                        (void)xfer_write(ctx, ef, ew.len);
                     xfer_notice(ctx, 1, "emoji added");
                     xfer_reset(x);
                     continue;
@@ -2918,7 +2931,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     uint8_t af[24]; ocw_wbuf aw; ocw_wbuf_init(&aw, af, sizeof af);
                     ocw_set_avatar sa = { x->id };
                     if (ocw_encode_set_avatar(&aw, OCW_PROTOCOL_VERSION, &sa) == OCW_OK)
-                        (void)write_all(ctx->link, af, aw.len, ctx->stop);
+                        (void)xfer_write(ctx, af, aw.len);
                     xfer_notice(ctx, 1, "photo updated");
                     xfer_reset(x);
                     continue;
@@ -2931,7 +2944,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 s.body = ocw_slice_str("");
                 s.n_attach = 1; s.attach_ids[0] = x->id;
                 if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK)
-                    (void)write_all(ctx->link, frame, w.len, ctx->stop);
+                    (void)xfer_write(ctx, frame, w.len);
                 char msg[200];
                 snprintf(msg, sizeof msg, "uploaded %s (%llu bytes)", x->name, (unsigned long long)ok.size);
                 xfer_notice(ctx, 1, msg);
@@ -2969,7 +2982,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     sd.n_attach = 1; sd.attach_ids[0] = mo.attachment_id;
                     er = ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sd);
                 }
-                if (er == OCW_OK && write_all(ctx->link, frame, w.len, ctx->stop) == 0) {
+                if (er == OCW_OK && xfer_write(ctx, frame, w.len) == 0) {
                     oca_ev *e = oca_ev_new(OCA_EV_MEDIA_POSTED);
                     if (e) {
                         e->xfer_tag = job->xfer_tag;
@@ -5829,7 +5842,8 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                     q->n--;
                 } else i++;
             }
-            if (q->active && q->active->xfer_tag == c->xfer_tag && k->xfer.mode != 0) {
+            if (q->active && q->active->xfer_tag == c->xfer_tag && (k->xfer.mode != 0 || q->unsent)) {
+                q->unsent = 0;                     /* waiting for the next connection: no more */
                 if ((k->xfer.mode == 1 || k->xfer.mode == 2) && k->xfer.id) {
                     uint8_t buf[24]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
                     ocw_transfer_cancel tc = { k->xfer.id };
@@ -5876,7 +5890,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             if (dispatch(&k->fb, n->to_ui, &k->ctx) < 0) return RC_LOST;
             xq_pump(&k->ctx);
         } while (m->in_len && mem_read(m, &k->fb) == 0);
-        return m->in_closed ? RC_LOST : RC_SERVING;
+        return m->in_closed || n->xq.unsent ? RC_LOST : RC_SERVING;
     }
 
     /* Pending first: a TLS record holds up to 16 KiB and one read takes 4,
@@ -5889,6 +5903,8 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
         if (pr > 0 && (pr & 2)) ocn_wake_drain(&k->wake);   /* media queued: the top of the loop writes it */
         ready = pr > 0 && (pr & 1);
     }
+    /* Nothing more can be written, and what the daemon had sent is read. */
+    if (!ready && n->xq.unsent) return RC_LOST;
     if (ready) {
         uint8_t buf[4096]; size_t rn = 0;
         ocn_tls_status st = ocn_tls_read(&k->tls, buf, sizeof buf, &rn);
@@ -5927,7 +5943,7 @@ static void conn_close(oca_net *n, net_conn *k) {
         }
         if (k->fd >= 0) ocn_closesock(k->fd);
         /* What a stepped connection was fed and had not read was this one's. */
-        if (k->link.mem) { k->link.mem->in_len = k->link.mem->in_off = 0; k->link.mem->in_closed = 0; }
+        if (k->link.mem) { k->link.mem->in_len = k->link.mem->in_off = 0; k->link.mem->in_closed = k->link.mem->out_gone = 0; }
     }
     k->stage = CONN_NONE;
 }
@@ -6283,6 +6299,10 @@ void oca_net_step_feed(oca_net *n, const uint8_t *bytes, size_t len) {
 
 void oca_net_step_close(oca_net *n) {
     if (n && n->step) n->step->mem.in_closed = 1;
+}
+
+void oca_net_step_gone(oca_net *n) {
+    if (n && n->step) n->step->mem.out_gone = 1;
 }
 
 size_t oca_net_step_take(oca_net *n, uint8_t **out) {

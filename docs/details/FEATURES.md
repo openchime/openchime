@@ -2998,6 +2998,7 @@ Each behaviour is marked with where it applies:
 - A failed transfer reports "transfer error" without dropping the connection. *(All clients)* — `files/uploads`
 - A person can cancel an upload or download. *(All clients)* — `files/tray_send_app`
 - A transfer cut off by a drop restarts first; a multi-file post restarts from its first file. *(All clients)* — `files/tray_send_app`
+- A post of several files whose server restarts while one is uploading starts over from its first file once reconnected, and arrives once. *(All clients)* — `files/restart_mid_upload`
 - Transfers queue, one at a time, each showing progress, completion, errors, and which file of a multi-file post. *(All clients)* — `files/tray_send_app`
 - The same image is never fetched twice at once. *(All clients)* — not asserted: Inside the app's transfer queue: nothing outside it (daemon, screen) tells one request from two that were merged.
 - A queued or running transfer can be cancelled ("cancelled"); only transfer errors stop one. *(All clients)* — `files/tray_send_app`
