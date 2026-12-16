@@ -14,6 +14,10 @@ $(EMCC):
 $(MINGW_CC):
 	tools/build/llvm_mingw.sh
 	@touch -c $@
+# The web widget's packages, and esbuild, which bundles them.
+WIDGET_DEPS := build/deps/widget/.fetched
+$(WIDGET_DEPS): tools/build/widget_deps.sha512 tools/build/widget_deps.sh
+	tools/build/widget_deps.sh
 # The host's clang, for its libFuzzer runtime (the fuzzing harnesses alone).
 FUZZ_CC := $(firstword $(wildcard /usr/bin/clang /usr/local/bin/clang) clang)
 

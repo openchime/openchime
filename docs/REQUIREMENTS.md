@@ -1984,6 +1984,14 @@ where one exists.
   user group, and it has opened, joined and invited nothing itself. A refusal
   has read as one for an unknown user, so nothing has disclosed that a visitor
   is there, and a name in a message has never resolved to one.
+- **REQ-417.** A website the operator allows has **embedded a chat with one line**:
+  a bubble that has cost the page almost nothing until it was pressed, and
+  behind it a panel where a visitor has written without an account and read the
+  team's replies as they were posted ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §8). It has taken the site's name
+  and colour, kept its text readable on any colour, been worked by the keyboard
+  alone and named its parts to a screen reader, and been there with what was said on the site's next
+  page. It has said when a message was not sent and when the connection was
+  lost, and has never shown as sent what did not arrive.
 - **REQ-323.** A person has been able to **connect their own AI client** to the
   workspace through the MCP surface, and that client has acted **as them, with
   exactly their access** — the channels and DMs they can read and post in, no

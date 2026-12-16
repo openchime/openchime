@@ -713,7 +713,8 @@ what only the page's own code does, its storage and its audio, runs nowhere else
 speaks the DevTools protocol to it on a pair of pipes, and opens the client
 `make build` made, from the harness daemon that serves it. The flow signs in on the daemon's
 own page, finds controls by their automation ids in the layer the client keeps
-for assistive technology, and presses them with the mouse. That client is the
+for assistive technology, and presses them with the mouse. The `web/widget_*`
+flows open a site of the driver's own instead, which embeds the chat ([WEB-WIDGET.md](./WEB-WIDGET.md) §8). That client is the
 one that ships and keeps its own time, so nothing here may depend on it: a wait
 looks at the page whenever the page changes, and ends when it is as expected or
 says it failed. `OC_UI_TRACE=1` says what is being waited for. The daemon's clock is

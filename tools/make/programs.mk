@@ -19,6 +19,22 @@ $(GEN)/webapp_res_test.c: libs/ocgui/data/openchime.html tools/build/embed_res.s
 	printf '/* the test builds stand in for the web client loader */\n' > $(GEN)/webapp_stub.js
 	tools/build/embed_res.sh $@ ocd_webapp_html=libs/ocgui/data/openchime.html ocd_webapp_js=$(GEN)/webapp_stub.js \
 	    ocd_webapp_js_gz=gzip:$(GEN)/webapp_stub.js
+# The web widget a website embeds (docs/details/WEB-WIDGET.md), each file but its
+# licences gzipped too; and a test build's, each a line.
+WIDGET := build/widget
+$(WIDGET)/licenses.txt: $(WIDGET_DEPS) $(wildcard libs/openchimed/data/widget/*) tools/build/widget.sh
+	tools/build/widget.sh $(WIDGET)
+#   $(call oc_widget_res,<directory>): the resources from the files there
+oc_widget_res = $(foreach f,widget.js=ocd_widget_js panel.js=ocd_widget_panel_js panel.css=ocd_widget_panel_css,\
+    $(word 2,$(subst =, ,$(f)))=$(1)/$(word 1,$(subst =, ,$(f))) $(word 2,$(subst =, ,$(f)))_gz=gzip:$(1)/$(word 1,$(subst =, ,$(f)))) \
+    ocd_widget_licenses=$(1)/licenses.txt
+$(GEN)/widget_res.c: $(WIDGET)/licenses.txt tools/build/embed_res.sh tools/make/programs.mk
+	@mkdir -p $(@D)
+	tools/build/embed_res.sh $@ $(call oc_widget_res,$(WIDGET))
+$(GEN)/widget_res_test.c: tools/build/embed_res.sh tools/make/programs.mk
+	@mkdir -p $(GEN)/widget_stub
+	for f in widget.js panel.js panel.css licenses.txt; do echo "/* the test builds stand in for $$f */" > $(GEN)/widget_stub/$$f; done
+	tools/build/embed_res.sh $@ $(call oc_widget_res,$(GEN)/widget_stub)
 # The common passwords a new one may not be (AUTH.md §2): of SecLists' list as
 # published, those of 15 to 128 printable characters, lowercased, each once;
 # a shorter one is refused by its length already.

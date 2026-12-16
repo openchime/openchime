@@ -42,6 +42,15 @@ int ocd_webapp_loaded(void);
  * the wasm, and "/" redirecting to /app/. */
 const ocd_http_route *ocd_webapp_routes(size_t *n);
 
+/* The web widget a website embeds (WEB-WIDGET.md §8), compiled in and served under
+ * /widget/v1/ while it is on: widget.js, asked for again at each use and
+ * answered 304 unless the daemon changed; the panel it loads, panel.<hash>.js
+ * and panel.<hash>.css, each named by the first 16 hex digits of its SHA-256,
+ * as tools/build/widget.sh names them to widget.js, and kept for good; and
+ * licenses.txt. */
+#define OCD_WEBAPP_WIDGET_ROUTES 4
+const ocd_http_route *ocd_webapp_widget_routes(size_t *n);
+
 /* Whether `uri` (not NUL-terminated) is the app's own redirect for a sign-in
  * (AUTH.md §8.10): the origin the page was served from, at /app/ exactly.
  * `host` is the Host the page's connection was upgraded with. */
@@ -55,5 +64,9 @@ extern const unsigned char ocd_webapp_js[];
 extern const size_t        ocd_webapp_js_len;
 extern const unsigned char ocd_webapp_js_gz[];   /* the same, gzipped at build */
 extern const size_t        ocd_webapp_js_gz_len;
+extern const unsigned char ocd_widget_js[], ocd_widget_js_gz[], ocd_widget_panel_js[], ocd_widget_panel_js_gz[],
+                           ocd_widget_panel_css[], ocd_widget_panel_css_gz[], ocd_widget_licenses[];
+extern const size_t        ocd_widget_js_len, ocd_widget_js_gz_len, ocd_widget_panel_js_len, ocd_widget_panel_js_gz_len,
+                           ocd_widget_panel_css_len, ocd_widget_panel_css_gz_len, ocd_widget_licenses_len;
 
 #endif

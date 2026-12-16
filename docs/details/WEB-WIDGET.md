@@ -6,9 +6,9 @@ the team sees (REQ-375, ARCH-129). This document is the daemon's design: the
 endpoint, the visitor and its session, where a chat lands, and the surface's
 security. Built: the endpoint (`libs/openchimed/src/ocd/widget.c` holds its pure parts,
 `libs/openchimed/src/ocd/netloop.widget.c` serves it, `libs/openchimed/src/ocd/dbwriter.widget.c` keeps its visitors and
-chats), with anonymous visitors. Still to come, each its own change: visitors a site
-identifies, business hours with what a visitor is told outside them, and the
-script a site embeds.
+chats), with anonymous visitors, and the chat a site embeds (§8). Still to come, each its
+own change: visitors a site identifies, and business hours with what a visitor is told
+outside them.
 
 ## 1. Settings
 
@@ -78,7 +78,10 @@ then what its thread holds after `after` (0 when not given), then each message
 of its thread as it is posted, its own among them. From the visitor,
 `{"type":"message","text"}` is a message, and `{"type":"typing"}` is taken. An
 error, such as a limit, is `{"type":"error","error","retry_after"}`; the
-connection stays.
+connection stays. A message taken and then not posted, because the content check
+([DLP.md](./DLP.md)) refused it or the channel is archived, is
+`{"type":"error","error":"not sent"}`. Over HTTP it is answered `202` all the
+same, and never appears.
 
 A binary frame, a fragmented message or one over 16 KiB ends it. Once signed in
 it is not swept as a connection that never signed in.
@@ -115,3 +118,56 @@ an account, so it is bounded on every side:
   visitor's chat begun over it; each limit's 429.
 - `tests/test/ioloop.c`: the WebSocket's upgrade refused from a site not
   allowed, text messages both ways, and a binary frame ending it.
+- `tests/nightly/web.c`: the chat itself, in a browser, on a site whose own
+  styles would undo it: opened by the keyboard, written in, answered, found
+  again on the next page, held to its limit, over a WebSocket and by polling,
+  and through the daemon going away and coming back.
+
+## 8. What a site embeds
+
+A site in `OPENCHIME_WIDGET_ORIGINS` includes one line, with the workspace's address:
+
+```html
+<script src="https://chat.example.com/widget/v1/widget.js" async
+        data-workspace="Acme" data-color="#0b6e4f"></script>
+```
+
+| Attribute | Is |
+|---|---|
+| `data-workspace` | Optional: the name at the top of the chat and in its bubble's label. |
+| `data-color` | Optional: the bubble, the Send button and the visitor's messages, as `#rrggbb` or `#rgb`. The text on it is black or white, whichever reads more easily, which is never under 4.5 to 1. |
+
+The script is the bubble and no more, in plain JavaScript. Pressed, it loads the
+panel from the same daemon: React with Cloudscape, the one part of OpenChime
+that is (ARCH-144). Both are drawn in a shadow root, so neither the site's
+styles nor the chat's reach the other. A site with a Content-Security-Policy
+allows the workspace's address in `script-src`, `style-src` and `connect-src`
+(there as `https:` and `wss:` both), and needs no `unsafe-inline` for it.
+
+| File, under `/widget/v1/` | Holds | Cached |
+|---|---|---|
+| `widget.js` | The bubble: at most 6,000 bytes gzipped | Asked for at each use, and answered `304` until the daemon changes |
+| `panel.<hash>.js`, `panel.<hash>.css` | The panel: at most 150,000 bytes gzipped together | For good; the name is of what it holds |
+| `licenses.txt` | The notices of the packages in them | As `widget.js` |
+
+They are served while `OPENCHIME_WIDGET` is on, to anyone: they are public, and
+do nothing on a site that is not allowed. The source is
+`libs/openchimed/data/widget/`; `tools/build/widget.sh` bundles it, and stops
+the build when either is over its size.
+
+**The visitor.** The session's token is kept in the page's `localStorage`, under
+the daemon's address, so the chat is there on the site's next page. A visitor is
+made by the first message: one who opens the chat and writes nothing is nobody
+to the daemon.
+
+**The connection.** The WebSocket first; where it cannot be had, polling. A lost
+connection is taken up again at once, and when neither answers the chat says it
+was lost: it tries again when the visitor asks, sends or comes back to the page,
+or the browser is online again. Nothing waits on a clock. A message is shown as
+being sent until it is in the chat, and one that did not arrive says so and can
+be sent again.
+
+**Accessibility.** The bubble says what it is, whether the chat is open and
+whether there is a new reply. The panel is a dialog whose messages are a live
+log; it opens with the keyboard in the message box, Enter sends and Shift+Enter
+starts a line, and Escape closes it, back to the bubble.

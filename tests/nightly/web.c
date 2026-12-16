@@ -1,10 +1,11 @@
-/* The web client itself, in the machine's own browser with no window (browser.h): what only
+/* The web client itself, and the chat a website embeds, in the machine's own browser with no window (browser.h): what only
  * the page's own code does -- its storage, its audio -- which nothing built natively runs. */
 #include "check.h"
 #include "driver.h"
 #include "flowkit.h"
 #include "roomkit.h"
 #include "browser.h"
+#include "stubhttp.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -168,10 +169,177 @@ done:
     room_close(&r);
 }
 
+/* A website that embeds the chat, whose own styles would undo it if they reached it, and whose
+ * Content-Security-Policy allows the daemon what WEB-WIDGET.md §8 says and nothing more. */
+typedef struct { int daemon; } site;
+static void site_page(void *ctx, const stub_req *rq, stub_resp *rs) {
+    const site *s = ctx;
+    if (strcmp(rq->path, "/")) { stub_resp_text(rs, 404, "text/plain", "none\n"); return; }
+    stub_resp_header(rs, "Content-Security-Policy: default-src 'none'; script-src https://127.0.0.1:%d; style-src 'nonce-own' https://127.0.0.1:%d; "
+                         "connect-src https://127.0.0.1:%d wss://127.0.0.1:%d", s->daemon, s->daemon, s->daemon, s->daemon);
+    stub_resp_text(rs, 200, "text/html; charset=utf-8",
+                   "<!doctype html><title>Shop</title><style nonce=own>* { color: red; font-size: 40px } button, p, textarea, section { display: none !important }</style>"
+                   "<h1>Shop</h1><script src=\"https://127.0.0.1:%d/widget/v1/widget.js\" async data-workspace=\"Acme\" data-color=\"#ffe600\"></script>", s->daemon);
+}
+
+/* The widget's own document, which the page's selectors and br_until do not see into. */
+#define WG "document.querySelector('openchime-widget').shadowRoot"
+/* Until `cond` is true of it, `w`: 1, or 0 when it says it could not be loaded. */
+static int wg_until(browser *b, const char *cond) {
+    char js[1200], v[8];
+    snprintf(js, sizeof js, "new Promise((done) => { const w = " WG "; let on; const look = () => { let ok = false; try { ok = !!(%s); } catch (e) {} "
+             "if (!ok && w.querySelector('.failed:not([hidden])') === null) return; if (on) on.disconnect(); done(ok ? 1 : 0); }; "
+             "on = new MutationObserver(look); on.observe(w, { subtree: true, childList: true, attributes: true, characterData: true }); look(); })", cond);
+    if (getenv("OC_UI_TRACE")) fprintf(stderr, "widget: until %s\n", cond);
+    return br_eval(b, js, v, sizeof v) == 0 && v[0] == '1';
+}
+static int wg_is(browser *b, const char *cond) {
+    char js[700], v[8];
+    snprintf(js, sizeof js, "((w) => (%s) ? 1 : 0)(" WG ")", cond);
+    return br_eval(b, js, v, sizeof v) == 0 && v[0] == '1';
+}
+/* A message in the chat, the visitor's own or not; and one still the visitor's alone. */
+static int wg_shows(browser *b, const char *text, int mine) {
+    char c[500];
+    snprintf(c, sizeof c, "[...w.querySelectorAll('.said:not(.out)%s p')].some((p) => p.textContent === '%s')", mine ? ".mine" : ":not(.mine)", text);
+    return wg_until(b, c);
+}
+/* `text` where the keyboard is, and Enter. */
+static int wg_say(browser *b, const char *text) {
+    char p[300];
+    snprintf(p, sizeof p, "{\"text\":\"%s\"}", text);
+    char *m = br_call(b, "Input.insertText", p);
+    free(m);
+    return m ? br_key(b, "Enter", 13) : -1;
+}
+#define WG_BUTTON(name) "[..." WG ".querySelectorAll('button')].find((e) => e.textContent === '" name "')"
+#define WG_OPEN "!w.querySelector('.panel').hidden && w.activeElement === w.querySelector('textarea')"
+
+/* The site on a server of its own, and a daemon it may embed the chat of, which lands in #general. */
+static stub_http *widget_room(room *r, site *s) {
+    char path[1024], web[1200], now[64], origins[100];
+    memset(r, 0, sizeof *r);
+    stub_http *h = stub_http_start(site_page, s, NULL, NULL);
+    if (!h) return NULL;
+    oc_test_tree_path("build", path, sizeof path);
+    snprintf(web, sizeof web, "OPENCHIME_DEV_HARNESS_WEB=%s", path);
+    snprintf(now, sizeof now, "OPENCHIME_HARNESS_WALL_MS=%lld", (long long)time(NULL) * 1000);
+    snprintf(origins, sizeof origins, "OPENCHIME_WIDGET_ORIGINS=http://127.0.0.1:%d", stub_http_port(h));
+    const char *env[] = { web, now, "OPENCHIME_WIDGET=on", origins, "OPENCHIME_WIDGET_CHANNEL=general", NULL };
+    if (room_open(r, env) != 0) { room_close(r); stub_http_stop(h); r->f.d = NULL; return NULL; }
+    s->daemon = ui_daemon_port(r->f.d);
+    return h;
+}
+static int site_open(browser *b, stub_http *h) {
+    char url[80];
+    snprintf(url, sizeof url, "{\"url\":\"http://127.0.0.1:%d/\"}", stub_http_port(h));
+    char *m = br_call(b, "Page.navigate", url);
+    free(m);
+    return m && br_until(b, "document.querySelector('h1') && document.querySelector('openchime-widget')");
+}
+static const char VISITORS[] = "SELECT COUNT(*) FROM widget_sessions";
+
+/* widget_chat:
+ * - A site that includes the widget's script shows its bubble, and loads the chat behind it only when pressed. (Web)
+ * - A visitor's message opens the chat, and a reply in its thread is shown as it is posted; one who writes nothing is nobody to the daemon. (Web)
+ * - The chat is opened, written in and closed with the keyboard alone, and a reply while it is closed marks the bubble. (Web)
+ * - The chat is there again, with all that was said, when the site is loaded again. (Web)
+ * - The site's styles do not reach the chat, and text on the site's colour is black or white, whichever reads on it. (Web)
+ * - A message past the limit says it was not sent, and can be sent again. (Web)
+ */
+static void test_widget_chat(void) {
+    room r;
+    site s;
+    char v[40], text[40];
+    stub_http *h = widget_room(&r, &s);
+    CHECK(h != NULL);
+    if (!h) return;
+    browser *b = br_open();
+    CHECK(b != NULL);
+    if (b) {
+        CHECK_PAGE(b, site_open(b, h) && br_eval(b, "performance.getEntriesByType('resource').filter((e) => e.name.includes('/panel.')).length", v, sizeof v) == 0 && !strcmp(v, "0"));
+        CHECK_PAGE(b, wg_is(b, "w.querySelector('.bubble').getAttribute('aria-label') === 'Chat with Acme'") &&
+                      wg_is(b, "getComputedStyle(w.querySelector('.bubble')).color === 'rgb(0, 0, 0)'"));
+        /* Opened, with the keyboard, which is then in the box to write in. */
+        CHECK_PAGE(b, wg_is(b, "(w.querySelector('.bubble').focus(), 1)") && br_key(b, " ", 32) == 0 && wg_until(b, WG_OPEN));
+        CHECK_PAGE(b, wg_is(b, "w.querySelector('textarea').getBoundingClientRect().height > 20 && getComputedStyle(w.querySelector('.note')).fontSize === '14px' && "
+                            "getComputedStyle(document.querySelector('h1')).color === 'rgb(255, 0, 0)'"));
+        CHECK(ui_db_int(r.f.d, VISITORS) == 0);
+        CHECK_PAGE(b, wg_say(b, "Where is my order?") == 0 && wg_shows(b, "Where is my order?", 1) && wg_is(b, "!w.querySelector('.out')"));
+        const uint64_t root = (uint64_t)ui_db_int(r.f.d, "SELECT thread_root FROM widget_sessions");
+        CHECK(ui_db_int(r.f.d, VISITORS) == 1 && root > 0 && said(r.f.d, 1, "Where is my order?") == 1);
+        CHECK_PAGE(b, chan_reply(&r.bob, 1, root, 0, "It ships today: https://shop.test/t/1.") == 0 && wg_shows(b, "It ships today: https://shop.test/t/1.", 0));
+        CHECK_PAGE(b, wg_is(b, "w.querySelector('.log a').getAttribute('href') === 'https://shop.test/t/1' && "
+                            "getComputedStyle(w.querySelector('.mine p')).backgroundColor === 'rgb(255, 230, 0)'"));
+        /* Closed by Escape, to the bubble; which says when there is something new. */
+        CHECK_PAGE(b, br_key(b, "Escape", 27) == 0 && wg_until(b, "w.querySelector('.panel').hidden && w.activeElement === w.querySelector('.bubble') && w.querySelector('.dot').hidden"));
+        CHECK_PAGE(b, chan_reply(&r.bob, 1, root, 0, "Anything else?") == 0 &&
+                      wg_until(b, "!w.querySelector('.dot').hidden && w.querySelector('.bubble').getAttribute('aria-label') === 'Chat with Acme, new reply'"));
+        /* The site loaded again: the same visitor, and all of it. */
+        CHECK_PAGE(b, br_eval(b, "(window.before = 1)", v, sizeof v) == 0);
+        free(br_call(b, "Page.reload", "{}"));
+        CHECK_PAGE(b, br_until(b, "!window.before && document.querySelector('openchime-widget')") && br_press_of(b, WG ".querySelector('.bubble')") == 0);
+        CHECK_PAGE(b, wg_until(b, WG_OPEN) && wg_until(b, "[...w.querySelectorAll('.said p')].map((p) => p.textContent).join('|') === "
+                                                          "'Where is my order?|It ships today: https://shop.test/t/1.|Anything else?'"));
+        /* Ten in a minute are taken, the first among them; the eleventh is the visitor's still. */
+        for (int i = 2; i <= 10; i++) {
+            snprintf(text, sizeof text, "More, %d", i);
+            CHECK_PAGE(b, wg_say(b, text) == 0 && wg_shows(b, text, 1));
+        }
+        CHECK_PAGE(b, wg_say(b, "One too many") == 0 && wg_until(b, "w.querySelector('.out .why').textContent.startsWith('Too many messages')"));
+        CHECK(said(r.f.d, 1, "One too many") == 0 && ui_db_int(r.f.d, VISITORS) == 1);
+        CHECK(ui_advance(r.f.d, NULL, 0, 61000, 61000) == 0);
+        CHECK_PAGE(b, br_press_of(b, WG_BUTTON("Send again")) == 0 && wg_shows(b, "One too many", 1) && said(r.f.d, 1, "One too many") == 1);
+    }
+done:
+    br_close(b);
+    room_close(&r);
+    stub_http_stop(h);
+}
+
+/* Before the site's own scripts: every WebSocket refused, as by a proxy that knows none. */
+static const char NO_SOCKET[] = "{\"source\":\"const W = WebSocket; window.WebSocket = function (u) { return new W(u + '.none'); };\"}";
+
+/* widget_polls:
+ * - Where no WebSocket can be had, the chat is carried on by polling, both ways. (Web)
+ * - With the daemon gone the chat says the connection was lost, keeps what was written, and carries on when asked to. (Web)
+ */
+static void test_widget_polls(void) {
+    room r;
+    site s;
+    stub_http *h = widget_room(&r, &s);
+    CHECK(h != NULL);
+    if (!h) return;
+    browser *b = br_open();
+    CHECK(b != NULL);
+    if (b) {
+        free(br_call(b, "Page.enable", "{}"));
+        free(br_call(b, "Page.addScriptToEvaluateOnNewDocument", NO_SOCKET));
+        CHECK_PAGE(b, site_open(b, h) && br_press_of(b, WG ".querySelector('.bubble')") == 0 && wg_until(b, WG_OPEN));
+        CHECK_PAGE(b, wg_say(b, "Is anyone there?") == 0 && wg_shows(b, "Is anyone there?", 1));
+        const uint64_t root = (uint64_t)ui_db_int(r.f.d, "SELECT thread_root FROM widget_sessions");
+        CHECK_PAGE(b, root > 0 && chan_reply(&r.bob, 1, root, 0, "We are.") == 0 && wg_shows(b, "We are.", 0));
+        /* Gone: said, and what is written then is not taken for sent. */
+        ui_daemon_end(r.f.d);
+        CHECK_PAGE(b, wg_until(b, "w.querySelector('.lost').textContent.startsWith('The connection was lost.')"));
+        CHECK_PAGE(b, wg_say(b, "Good, thanks") == 0 && wg_until(b, "w.querySelector('.out .why').textContent.startsWith('This was not sent.')"));
+        CHECK(ui_daemon_restart(r.f.d, NULL) == 0);
+        CHECK_PAGE(b, br_press_of(b, WG_BUTTON("Try again")) == 0 && wg_until(b, "!w.querySelector('.lost').textContent"));
+        CHECK_PAGE(b, br_press_of(b, WG_BUTTON("Send again")) == 0 && wg_shows(b, "Good, thanks", 1) && wg_is(b, "!w.querySelector('.out')"));
+        CHECK(said(r.f.d, 1, "Good, thanks") == 1 && ui_db_int(r.f.d, VISITORS) == 1);
+    }
+done:
+    br_close(b);
+    room_close(&r);
+    stub_http_stop(h);
+}
+
 int run_web_tests(void) {
-    printf("web: the web client in a browser: its storage and its audio\n");
+    printf("web: the web client in a browser, and the chat a website embeds\n");
     FLOW(signed_in);
     FLOW(unsent_preference);
     FLOW(audio_fallback);
+    FLOW(widget_chat);
+    FLOW(widget_polls);
     return failures;
 }

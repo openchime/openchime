@@ -442,8 +442,16 @@ static void wg_wake(ocd_dbwriter *dbw, uint64_t visitor, uint64_t root) {
     }
 }
 
+void ocd_nl_widget_refused(conn **conns, uint64_t visitor) {
+    static const char NOT_SENT[] = "{\"type\":\"error\",\"error\":\"not sent\"}";
+    for (size_t i = 0; i < g_nlive; i++) {
+        conn *c = g_live[i]->visitor == visitor ? ocd_nl_find_by_id(conns, g_live[i]->conn_id) : NULL;
+        if (c) wg_ws_send(c, NOT_SENT, sizeof NOT_SENT - 1);
+    }
+}
+
 void ocd_nl_widget_after(int ep, conn **conns, ocd_dbwriter *dbw, const ocd_dbres *r) {
-    (void)ep; (void)conns;
+    (void)ep;
     if (!g_firsts && !g_polls && !g_nlive) return;
     if (r->type == OCD_RES_SEND_OK || r->type == OCD_RES_SEND_ERR) {
         /* A visitor's chat begun (or refused): its first message follows. */
@@ -452,13 +460,18 @@ void ocd_nl_widget_after(int ep, conn **conns, ocd_dbwriter *dbw, const ocd_dbre
             if (f->visitor != r->author_id) continue;
             *pp = f->next;
             if (r->type == OCD_RES_SEND_OK && !r->duplicate) wg_post(dbw, f->visitor, f->channel, r->message_id, f->text);
+            else ocd_nl_widget_refused(conns, f->visitor);
             free(f->text);
             free(f);
             break;
         }
         if (r->type == OCD_RES_SEND_OK) wg_wake(dbw, r->author_id, r->message_id);
     } else if (r->type == OCD_RES_REPLY_OK && !r->duplicate) {
-        wg_wake(dbw, 0, r->parent_id);
+        /* By its author too: a visitor's first message answers a poll held since
+         * before its chat was begun, which knows no thread. */
+        wg_wake(dbw, r->author_id, r->parent_id);
+    } else if (r->type == OCD_RES_REPLY_ERR) {
+        ocd_nl_widget_refused(conns, r->author_id);
     }
 }
 

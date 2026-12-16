@@ -1296,6 +1296,8 @@ void ocd_nl_result_rec_people(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
 int  ocd_nl_on_widget(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
 int  ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_widget_after(int ep, conn **conns, ocd_dbwriter *dbw, const ocd_dbres *r);
+/* What `visitor` wrote was not posted: its WebSockets are told. */
+void ocd_nl_widget_refused(conn **conns, uint64_t visitor);
 void ocd_nl_widget_req_free(struct wg_req *w);
 void ocd_nl_widget_tick(int ep, conn **conns);
 /* The widget's WebSocket: opened from the site `origin` (its limits counted),

@@ -53,7 +53,7 @@ versioned and released with OpenChime, and has no submodules inside it.
 libs/<name>/
   src/<namespace>/   its sources and headers (§4)
   tests/             its own tests, in a self-contained library only (§6.2)
-  data/              data it reads at run time or compiles in: models, tables, the web page, icons
+  data/              data it reads at run time or compiles in: models, tables, the web page, the web widget, icons
   docs/              its own documentation, where it has any
   examples/          its examples, where it has any
 ```

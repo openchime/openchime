@@ -180,18 +180,24 @@ static inline int br_gone(browser *b, const char *aid) {
     return br_until(b, js);
 }
 
-/* Where the element `css` is, in the window: 0, or -1. */
-static inline int br_rect(browser *b, const char *css, double r[4]) {
-    char js[400], v[160];
-    snprintf(js, sizeof js, "(() => { const r = document.querySelector('%s').getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(' '); })()", css);
+/* Where the element that the expression `el` is, or that `css` finds, is in the window: 0, or -1. */
+static inline int br_rect_of(browser *b, const char *el, double r[4]) {
+    char js[600], v[160];
+    snprintf(js, sizeof js, "(() => { const r = (%s).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(' '); })()", el);
     return br_eval(b, js, v, sizeof v) == 0 && sscanf(v, "%lf %lf %lf %lf", &r[0], &r[1], &r[2], &r[3]) == 4 && r[2] > 0 && r[3] > 0 ? 0 : -1;
 }
 
-/* The mouse, pressed and let go in the middle of the element `css`. */
-static inline int br_press(browser *b, const char *css) {
+static inline int br_rect(browser *b, const char *css, double r[4]) {
+    char el[300];
+    snprintf(el, sizeof el, "document.querySelector('%s')", css);
+    return br_rect_of(b, el, r);
+}
+
+/* The mouse, pressed and let go in the middle of that element. */
+static inline int br_press_of(browser *b, const char *el) {
     static const char *const STEP[] = { "mouseMoved\",\"button\":\"none", "mousePressed\",\"button\":\"left", "mouseReleased\",\"button\":\"left" };
     double r[4];
-    if (br_rect(b, css, r) != 0) return -1;
+    if (br_rect_of(b, el, r) != 0) return -1;
     for (int i = 0; i < 3; i++) {
         char p[200];
         snprintf(p, sizeof p, "{\"type\":\"%s\",\"clickCount\":%d,\"x\":%.1f,\"y\":%.1f}", STEP[i], i ? 1 : 0, r[0] + r[2] / 2, r[1] + r[3] / 2);
@@ -200,6 +206,11 @@ static inline int br_press(browser *b, const char *css) {
         free(m);
     }
     return 0;
+}
+static inline int br_press(browser *b, const char *css) {
+    char el[300];
+    snprintf(el, sizeof el, "document.querySelector('%s')", css);
+    return br_press_of(b, el);
 }
 static inline int br_click(browser *b, const char *aid) {
     char css[200];

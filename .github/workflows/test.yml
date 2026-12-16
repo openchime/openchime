@@ -196,15 +196,16 @@ jobs:
       # the job would be lost to any later failure.
       #
       # The toolchain make fetches pinned (tools/make/deps.mk): Emscripten for
-      # the web client the daemon embeds. Keyed by the script, which pins the
-      # version and the checksum.
+      # the web client the daemon embeds, and the web widget's packages. Keyed by
+      # what pins their versions and checksums.
       - id: c-toolchains
         name: Restore the toolchains
         uses: actions/cache/restore@v6
         with:
           path: &toolchains-path |
             build/deps/emsdk-6.0.13
-          key: &toolchains-key toolchains-${{ runner.os }}-24.04-${{ hashFiles('tools/build/emsdk.sh') }}
+            build/deps/widget
+          key: &toolchains-key toolchains-${{ runner.os }}-24.04-${{ hashFiles('tools/build/emsdk.sh', 'tools/build/widget_deps.sh', 'tools/build/widget_deps.sha512') }}
       # The vendored native libraries, one cache each: each script builds only
       # what is missing, so a hit skips the download and the build. Each is
       # keyed by its version, its own script, which pins the version and the

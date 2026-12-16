@@ -85,7 +85,7 @@ the map behind it.
 | [MARKDOWN.md](./details/MARKDOWN.md) | The message formatting dialect and where it is parsed. | ARCH-100; REQ-220 |
 | [MCP.md](./details/MCP.md) | The Model Context Protocol surface for agents and people's AI clients: the endpoint, its tools, paging, agent tokens and audit. | ARCH-120; REQ-320–325 |
 | [WEBHOOKS.md](./details/WEBHOOKS.md) | Outgoing webhooks: managing them, the events and the envelope, signing, delivery and retries. | ARCH-131; REQ-173 |
-| [WEB-WIDGET.md](./details/WEB-WIDGET.md) | The web widget: a chat a website embeds, its visitors and their sessions, where a chat lands, the endpoint, its WebSocket, and the surface's security. | ARCH-129; REQ-375 |
+| [WEB-WIDGET.md](./details/WEB-WIDGET.md) | The web widget: a chat a website embeds, its visitors and their sessions, where a chat lands, the endpoint, its WebSocket, the surface's security, and the chat a site embeds. | ARCH-129, ARCH-144; REQ-375, REQ-417 |
 | [EMAIL.md](./details/EMAIL.md) | Notification email and invitations: the three levels, providers, the outbox. | ARCH-125, 126; REQ-280, 365–370 |
 | [EXPORT.md](./details/EXPORT.md) | The export format, version 1. | ARCH-124; REQ-360 |
 | [DLP.md](./details/DLP.md) | Send-time data-loss prevention: the endpoint contract (DLP v1), what is checked, failures and their policy. | ARCH-141; REQ-277 |

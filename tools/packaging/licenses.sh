@@ -201,6 +201,7 @@ emit "Liberation fonts 2.1.5 -- SIL Open Font License 1.1" "${root}/external/fon
 emit "Noto Sans Symbols 2 -- SIL Open Font License 1.1" "${root}/external/fonts/NotoSansSymbols2-OFL.txt"
 emit "Noto Sans CJK JP -- SIL Open Font License 1.1" "${root}/libs/pdfkit/data/noto_sans_cjk_jp_license"
 emit "Adobe CMap resources and glyph list -- BSD 3-Clause License" "${root}/libs/pdfkit/data/cmaps_license"
+emit "The web widget's packages (React, Cloudscape and what they use) -- each under its own" "${root}/build/widget/licenses.txt"
 
 if [ "$TTS" = 1 ]; then
   emit "The voice model -- Apache License 2.0" "${root}/libs/ttskit/data/voice_license"

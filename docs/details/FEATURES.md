@@ -5179,6 +5179,15 @@ Each behaviour is marked with where it applies:
 - Every reply in that thread reaches the visitor, pushed over its WebSocket or answering its poll, held up to 25 seconds. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
 - A visitor reaches nothing but its own thread, and is a member of nothing. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
 - A visitor's message is at most 4,000 characters; 30 requests a minute from one address, 600 from one site and 10 messages a minute from one visitor, then 429 with when to come back. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A visitor's message that was taken and then refused, by the content check or an archived channel, is told to its WebSocket as not sent. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A site that includes the widget's script shows its bubble, and loads the chat behind it only when pressed. *(Web)* — `web/widget_chat`
+- A visitor's message opens the chat, and a reply in its thread is shown as it is posted; one who writes nothing is nobody to the daemon. *(Web)* — `web/widget_chat`
+- The chat is opened, written in and closed with the keyboard alone, and a reply while it is closed marks the bubble. *(Web)* — `web/widget_chat`
+- The chat is there again, with all that was said, when the site is loaded again. *(Web)* — `web/widget_chat`
+- The site's styles do not reach the chat, and text on the site's colour is black or white, whichever reads on it. *(Web)* — `web/widget_chat`
+- A message past the limit says it was not sent, and can be sent again. *(Web)* — `web/widget_chat`
+- Where no WebSocket can be had, the chat is carried on by polling, both ways. *(Web)* — `web/widget_polls`
+- With the daemon gone the chat says the connection was lost, keeps what was written, and carries on when asked to. *(Web)* — `web/widget_polls`
 
 ### OAuth for AI clients
 

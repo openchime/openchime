@@ -95,7 +95,7 @@ static landing_kept *g_landing_kept;
  * wasm is beside the binary (webapp.h) -- on the TLS port only, where the
  * sign-in pages it chains to live; the health port stays health and the
  * development page's WebSocket, nothing a person signs in through in the clear. */
-static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 26];
+static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 26 + OCD_WEBAPP_WIDGET_ROUTES];
 
 /* Queue an HTTP/1.1 response (Connection: close) into the output buffer, in the
  * shape every answer of the stack has (http.h). */
@@ -163,6 +163,9 @@ void ocd_nl_sites_init(void) {
             { "GET",     OCD_WIDGET_PREFIX "ws", 0, OCD_HTTP_WS_TEXT, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
         };
         for (size_t i = 0; i < sizeof WG_ROUTES / sizeof WG_ROUTES[0]; i++) g_tls_routes[nt++] = WG_ROUTES[i];
+        size_t nw = 0;
+        const ocd_http_route *files = ocd_webapp_widget_routes(&nw);
+        for (size_t i = 0; i < nw; i++) g_tls_routes[nt++] = files[i];
     }
     if (ocd_config_get()->mcp.enabled) {
         static const ocd_http_route MCP_ROUTE =

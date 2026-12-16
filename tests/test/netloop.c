@@ -7000,6 +7000,35 @@ static void test_widget_off(void) {
     char resp[2048];
     CHECK(wg_call("10.1.0.1", "POST", "/widget/v1/session", WG_SITE, NULL, "{}", resp, sizeof resp) == 404);
     CHECK(wg_call("10.1.0.1", "GET", "/widget/v1/poll", WG_SITE, NULL, NULL, resp, sizeof resp) == 404);
+    CHECK(wg_call("10.1.0.1", "GET", "/widget/v1/widget.js", NULL, NULL, NULL, resp, sizeof resp) == 404);
+}
+
+/* What a site loads: the bubble, asked for again at each use, and the panel's
+ * files, each under the name of what it holds and kept for good; to any site,
+ * since they are public; under no other name. */
+static void widget_files(void) {
+    static char resp[65536];
+    CHECK(wg_call("10.2.9.1", "GET", "/widget/v1/widget.js", NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "Content-Type: text/javascript") && strstr(resp, "Cache-Control: no-cache\r\n") && strstr(resp, "ETag: \"") &&
+          strstr(resp, "Access-Control-Allow-Origin: *\r\n") && strstr(resp, "stand in for widget.js"));
+    CHECK(wg_call("10.2.9.1", "GET", "/widget/v1/licenses.txt", NULL, NULL, NULL, resp, sizeof resp) == 200 && strstr(resp, "stand in for licenses.txt"));
+    static const struct { const unsigned char *body; const size_t *len; const char *ext, *type; } P[] = {
+        { ocd_widget_panel_js, &ocd_widget_panel_js_len, "js", "Content-Type: text/javascript" },
+        { ocd_widget_panel_css, &ocd_widget_panel_css_len, "css", "Content-Type: text/css" },
+    };
+    for (int i = 0; i < 2; i++) {
+        unsigned char h[32];
+        char path[80];
+        mbedtls_sha256(P[i].body, *P[i].len, h, 0);
+        int n = snprintf(path, sizeof path, "/widget/v1/panel.");
+        for (int k = 0; k < 8; k++) n += snprintf(path + n, sizeof path - (size_t)n, "%02x", h[k]);
+        snprintf(path + n, sizeof path - (size_t)n, ".%s", P[i].ext);
+        CHECK(wg_call("10.2.9.1", "GET", path, "https://evil.test", NULL, NULL, resp, sizeof resp) == 200);
+        CHECK(strstr(resp, P[i].type) && strstr(resp, "immutable\r\n") && strstr(resp, "Access-Control-Allow-Origin: *\r\n") &&
+              strstr(resp, "Cross-Origin-Resource-Policy: cross-origin\r\n"));
+        path[n - 1] = path[n - 1] == '0' ? '1' : '0';
+        CHECK(wg_call("10.2.9.1", "GET", path, NULL, NULL, NULL, resp, sizeof resp) == 404);
+    }
 }
 
 /* On: only the sites allowed, each answered with its CORS headers; a session
@@ -7044,6 +7073,7 @@ static void test_widget_wire(void) {
               send_frame(&a, buf, w.len) == 0);
         CHECK(read_group_info(&a, "support", NULL) == g);
 
+        widget_files();
         static char resp[65536];
         /* Only the sites allowed; they are told so in CORS. */
         CHECK(wg_call("10.2.0.1", "POST", "/widget/v1/session", "https://evil.test", NULL, "{}", resp, sizeof resp) == 403);
@@ -7172,6 +7202,26 @@ static void test_widget_wire(void) {
         pass_ms(OCD_WIDGET_POLL_MS + 1000);
         CHECK(http_read_response(&hp2, resp, sizeof resp) > 0 && strstr(resp, "{\"messages\":[]}"));
 
+        /* A new visitor's first message and first poll, under way together: the poll, which knows
+         * of no chat, is answered by the message that begins it. */
+        {
+            char tok5[65];
+            uint64_t vis5 = 0;
+            client sp5, hp5;
+            CHECK(wg_session("10.2.0.9", tok5, &vis5) == 0);
+            CHECK(http_seam_open(&sp5) == 0 && http_seam_open(&hp5) == 0);
+            ocd_dbwriter_hold(dbw2, OCD_DBW_HOLD_ALL);
+            pn = snprintf(preq, sizeof preq, "POST /widget/v1/send HTTP/1.1\r\nHost: chat.test\r\nOrigin: " WG_SITE
+                          "\r\nAuthorization: Bearer %s\r\nContent-Length: 44\r\n\r\n{\"type\":\"message\",\"text\":\"Is anyone there?\"}", tok5);
+            CHECK(send_frame(&sp5, (const uint8_t *)preq, (size_t)pn) == 0);
+            pn = snprintf(preq, sizeof preq, "GET /widget/v1/poll HTTP/1.1\r\nHost: chat.test\r\nOrigin: " WG_SITE
+                          "\r\nAuthorization: Bearer %s\r\n\r\n", tok5);
+            CHECK(send_frame(&hp5, (const uint8_t *)preq, (size_t)pn) == 0);
+            ocd_dbwriter_hold(dbw2, 0);
+            CHECK(http_read_response(&sp5, resp, sizeof resp) > 0 && !strncmp(resp, "HTTP/1.1 202", 12));
+            CHECK(http_read_response(&hp5, resp, sizeof resp) > 0 && strstr(resp, "\"from\":\"you\",\"text\":\"Is anyone there?\","));
+        }
+
         /* The WebSocket: only from an allowed site; nothing before its
          * session; then what the visitor has not seen, every reply as it is
          * posted, and its own messages into its chat -- a new visitor's chat
@@ -7237,6 +7287,31 @@ static void test_widget_wire(void) {
             snprintf(q, sizeof q, "SELECT COUNT(*) FROM widget_sessions s JOIN messages m ON m.parent_id=s.thread_root "
                                   "WHERE s.user_id=%llu AND CAST(m.body AS TEXT)='Do you ship abroad?';", (unsigned long long)vis3);
             CHECK(main_db_int(q) == 1);
+
+            /* The channel archived, nothing more is taken there, and the visitor is told: one with
+             * a chat, and one whose chat it would have begun. Another's chat says nothing of it. */
+            char tok4[65];
+            uint64_t vis4 = 0;
+            CHECK(wg_session("10.2.0.8", tok4, &vis4) == 0);
+            client ws4;
+            CHECK(http_seam_open(&ws4) == 0 && send_frame(&ws4, (const uint8_t *)up, (size_t)un) == 0);
+            an = snprintf(auth, sizeof auth, "{\"type\":\"auth\",\"token\":\"%s\"}", tok4);
+            CHECK(send_frame(&ws4, (const uint8_t *)auth, (size_t)an) == 0);
+            CHECK(http_read_response(&ws4, resp, sizeof resp) > 0 && strstr(resp, "\"type\":\"ready\""));
+            static const char NOT_SENT[] = "{\"type\":\"error\",\"error\":\"not sent\"}\n";
+            for (int on = 1; on >= 0; on--) {
+                ocw_wbuf_init(&w, buf, sizeof buf);
+                ocw_update_channel uc = { help, on ? OCW_CHUP_ARCHIVE : OCW_CHUP_UNARCHIVE, ocw_slice_str("") };
+                CHECK(ocw_encode_update_channel(&w, OCW_PROTOCOL_VERSION, &uc) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+                seam_work(g_d);
+                if (!on) break;
+                CHECK(send_frame(&ws3, (const uint8_t *)HI, sizeof HI - 1) == 0);
+                CHECK(http_read_response(&ws3, resp, sizeof resp) > 0 && strstr(resp, NOT_SENT));
+                CHECK(send_frame(&ws4, (const uint8_t *)HI, sizeof HI - 1) == 0);
+                CHECK(http_read_response(&ws4, resp, sizeof resp) > 0 && strstr(resp, NOT_SENT));
+                CHECK(http_read_response(&ws, resp, sizeof resp) > 0 && !strstr(resp, "not sent"));
+                CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='Do you ship abroad?';") == 1);
+            }
         }
 
         /* The limits, in a minute of their own: a visitor's ten messages, an
@@ -13090,6 +13165,23 @@ static void test_dlp_paths(void) {
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE author_id=%llu AND CAST(body AS TEXT)='my order, SSN [redacted SSN]';",
              (unsigned long long)vis);
     CHECK(main_db_int(q) == 1);
+    /* One blocked is not stored, and its visitor is told. */
+    {
+        static const char UP[] = "GET /widget/v1/ws HTTP/1.1\r\nHost: chat.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://dlp-shop.test\r\n\r\n";
+        static const char BLOCKED[] = "{\"type\":\"message\",\"text\":\"not for here\"}";
+        client wsc;
+        char au[200];
+        int an = snprintf(au, sizeof au, "{\"type\":\"auth\",\"token\":\"%s\"}", tok);
+        CHECK(http_seam_open(&wsc) == 0 && send_frame(&wsc, (const uint8_t *)UP, sizeof UP - 1) == 0);
+        CHECK(send_frame(&wsc, (const uint8_t *)au, (size_t)an) == 0);
+        seam_work(g_d);
+        dlpe_script_add(&g_dlpe, (dlpe_script){ .body = BLOCK_NO });
+        CHECK(send_frame(&wsc, (const uint8_t *)BLOCKED, sizeof BLOCKED - 1) == 0);
+        seam_work(g_d);
+        CHECK(http_read_response(&wsc, resp, sizeof resp) > 0 && strstr(resp, "{\"type\":\"error\",\"error\":\"not sent\"}\n"));
+        CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='not for here';") == 0);
+    }
 
     CHECK(dlp_audits("dlp.block", 0) >= 6);
     client_close(&b);

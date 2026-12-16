@@ -41,9 +41,10 @@ Summary:        OpenChime chat daemon
 # every licence is named: mbedTLS, Argon2 (CC0-1.0 or Apache-2.0, taken as
 # Apache-2.0) and the voice model (Apache-2.0); jsmn, QR Code generator,
 # utf8proc, SecLists, picohttpparser and the recognizer (MIT); the CMUdict-derived pronunciation data (BSD, two clauses); Opus (BSD,
-# three clauses); Mozilla's CA roots (MPL-2.0); and SQLite (public domain,
+# three clauses); the web widget's packages (MIT, Apache-2.0, BSD three clauses
+# and 0BSD); Mozilla's CA roots (MPL-2.0); and SQLite (public domain,
 # SPDX "blessing").
-License:        AGPL-3.0-or-later AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND blessing
+License:        AGPL-3.0-or-later AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND MPL-2.0 AND 0BSD AND blessing
 URL:            https://openchime.io
 # No BuildArch: that tag is for noarch packages, and set to the target it made
 # rpmbuild refuse a cross target ("No compatible architectures found for

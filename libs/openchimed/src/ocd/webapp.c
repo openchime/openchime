@@ -8,6 +8,7 @@
 
 #include "ocd/config.h"     /* the mode the page is told */
 #include "mbedtls/sha256.h"
+#include "ocd/widget.h"     /* where the widget is served */
 #include "ocd/tts_data.h"   /* ocd_data_dir_find: the same beside-the-binary lookup */
 
 /* The page and the loader, compiled in (tools/build/embed_res.sh, the Makefile's
@@ -91,14 +92,18 @@ static void etags(const void *body, size_t len, char *etag, size_t ecap, char *e
     snprintf(etag_gz, gcap, "\"%s-gz\"", hex);
 }
 
+static void static_route(ocd_http_route *r, const char *path, const char *ctype, const void *body, size_t len, const char *extra) {
+    memset(r, 0, sizeof *r);
+    r->method = "GET"; r->path = path; r->prefix = 0; r->kind = OCD_HTTP_STATIC;
+    r->max_body = 0; r->ctype = ctype; r->body = body; r->body_len = len;
+    r->extra = extra;
+}
+
 static void route(const char *path, const char *ctype, const void *body, size_t len,
                   const void *gz, size_t gz_len) {
     int i = (int)g_n_routes;
     ocd_http_route *r = &g_routes[g_n_routes++];
-    memset(r, 0, sizeof *r);
-    r->method = "GET"; r->path = path; r->prefix = 0; r->kind = OCD_HTTP_STATIC;
-    r->max_body = 0; r->ctype = ctype; r->body = body; r->body_len = len;
-    r->extra = ISOLATION NO_CACHE;
+    static_route(r, path, ctype, body, len, ISOLATION NO_CACHE);
     etags(body, len, g_etag[i], sizeof g_etag[i], g_etag_gz[i], sizeof g_etag_gz[i]);
     r->etag = g_etag[i];
     if (gz && gz_len) { r->gz_body = gz; r->gz_len = gz_len; r->etag_gz = g_etag_gz[i]; }
@@ -172,6 +177,39 @@ int ocd_webapp_loaded(void) { return g_loaded; }
 const ocd_http_route *ocd_webapp_routes(size_t *n) {
     *n = g_loaded ? g_n_routes : 0;
     return g_routes;
+}
+
+/* The widget's files are public, and loaded by pages of other sites: a module
+ * and a style sheet only with leave to (CORS), a page cross-origin isolated
+ * only what says it may be embedded (CORP). */
+#define EMBEDDED "Access-Control-Allow-Origin: *\r\nCross-Origin-Resource-Policy: cross-origin\r\nX-Content-Type-Options: nosniff\r\n"
+#define FOR_GOOD "Cache-Control: public, max-age=31536000, immutable\r\n"
+
+const ocd_http_route *ocd_webapp_widget_routes(size_t *n) {
+    static ocd_http_route routes[OCD_WEBAPP_WIDGET_ROUTES];
+    static char etag[2][24], etag_gz[2][28], js[64], css[64];
+    char h[24], hz[28];
+    etags(ocd_widget_panel_js, ocd_widget_panel_js_len, h, sizeof h, hz, sizeof hz);
+    snprintf(js, sizeof js, OCD_WIDGET_PREFIX "panel.%.16s.js", h + 1);
+    etags(ocd_widget_panel_css, ocd_widget_panel_css_len, h, sizeof h, hz, sizeof hz);
+    snprintf(css, sizeof css, OCD_WIDGET_PREFIX "panel.%.16s.css", h + 1);
+    static_route(&routes[0], OCD_WIDGET_PREFIX "widget.js", "text/javascript; charset=utf-8",
+                 ocd_widget_js, ocd_widget_js_len, EMBEDDED NO_CACHE);
+    routes[0].gz_body = (const char *)ocd_widget_js_gz; routes[0].gz_len = ocd_widget_js_gz_len;
+    static_route(&routes[1], OCD_WIDGET_PREFIX "licenses.txt", "text/plain; charset=utf-8",
+                 ocd_widget_licenses, ocd_widget_licenses_len, EMBEDDED NO_CACHE);
+    for (int i = 0; i < 2; i++) {
+        etags(routes[i].body, routes[i].body_len, etag[i], sizeof etag[i], etag_gz[i], sizeof etag_gz[i]);
+        routes[i].etag = etag[i];
+        routes[i].etag_gz = etag_gz[i];
+    }
+    /* Named by what they hold, so a browser need never ask for them again. */
+    static_route(&routes[2], js, "text/javascript; charset=utf-8", ocd_widget_panel_js, ocd_widget_panel_js_len, EMBEDDED FOR_GOOD);
+    routes[2].gz_body = (const char *)ocd_widget_panel_js_gz; routes[2].gz_len = ocd_widget_panel_js_gz_len;
+    static_route(&routes[3], css, "text/css; charset=utf-8", ocd_widget_panel_css, ocd_widget_panel_css_len, EMBEDDED FOR_GOOD);
+    routes[3].gz_body = (const char *)ocd_widget_panel_css_gz; routes[3].gz_len = ocd_widget_panel_css_gz_len;
+    *n = OCD_WEBAPP_WIDGET_ROUTES;
+    return routes;
 }
 
 int ocd_webapp_is_redirect(const char *uri, size_t n, const char *host) {

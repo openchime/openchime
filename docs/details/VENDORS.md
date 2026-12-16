@@ -272,10 +272,27 @@ has moved.
 |-----------|---------|--------|--------|---------|
 | **gcc 12** (Ubuntu 22.04's `gcc-12` and `g++-12`, with `gcc-12-aarch64-linux-gnu`, `g++-12-aarch64-linux-gnu` and `libc6-dev-arm64-cross` for arm64; not the default gcc 11, which leaves read-aloud's kernels unvectorised; the same packages of Ubuntu 24.04 for the Linux client) | the distribution's 12.3 (22.04), 12.4 (24.04) | none: installed from Ubuntu's packages on the runner (`release-candidate.yml`, `stage`; `test.yml` for the Linux client) | the release's Linux daemon against glibc 2.35 and the arm64 daemon cross-built from x86 (`make dist PART=packages`, `ARCH=x86_64` or `aarch64`); the Linux client's packages (`make dist PART=linux-client`), against the sysroots below | GPL-3.0 with the GCC Runtime Library Exception |
 | **Emscripten** (emsdk) | 6.0.13 | `tools/build/emsdk.sh` | the web client (`make build-web`) and the loader compiled into the daemon | MIT / NCSA |
+| **esbuild** | 0.28.2 | `tools/build/widget_deps.sh` | the web widget (`tools/build/widget.sh`), a native program from its own npm package | MIT |
 | **llvm-mingw** (clang, lld, LLVM binutils, mingw-w64 headers and CRT) | 20261020 | `tools/build/llvm_mingw.sh` | the Windows GUI and TUI and their libraries (`make build`), through the `x86_64-w64-mingw32-*` names | Apache-2.0 with LLVM exception; mingw-w64 under its own permissive terms |
 | **makemsix** (Microsoft msix-packaging, with CMake 3.31.6 to build it) | commit `25a65f5` | `tools/build/makemsix.sh` | the Windows client's MSIX, on Linux (`tools/packaging/build_windows.sh`); built from source because no release compiles with a current clang | MIT (makemsix); BSD-3-Clause (CMake) |
 | **WinShell** (NSIS plugin) | the NSIS wiki's `WinShell.zip`, SHA-256 pinned | `tools/build/nsis_plugins.sh` | the installer's Start-menu shortcut AppUserModelID (`tools/packaging/windows/openchime.nsi`); `makensis` itself is Ubuntu's `nsis` | zlib |
 | **jsign** | 7.6 | `tools/build/jsign.sh` | Authenticode signing of the Windows binaries and installer against Azure Trusted Signing, on Linux (`tools/release/sign_windows.sh`) | Apache-2.0 |
+
+**The web widget's packages** ([WEB-WIDGET.md](./WEB-WIDGET.md) §8) are fetched by
+`tools/build/widget_deps.sh` from the npm registry, each pinned by version and
+SHA-512 in `tools/build/widget_deps.sha512`, into `build/deps/widget/`
+(gitignored). No package manager runs, and none of their scripts. They are
+bundled into the daemon, which serves their notices beside the widget
+(`/widget/v1/licenses.txt`):
+
+| Package | Version | License |
+|---|---|---|
+| **React** (`react`, `react-dom`, `scheduler`) | 18.3.1, 18.3.1, 0.23.2 | MIT |
+| **Cloudscape** (`@cloudscape-design/components`, `component-toolkit`) | 3.0.1440, 1.0.0-beta.202 | Apache-2.0 |
+| **FormatJS** (`intl-messageformat`; `@formatjs/fast-memoize`, `icu-messageformat-parser`, `icu-skeleton-parser`), which Cloudscape uses | 10.7.18; 2.2.7, 2.11.4, 1.8.16 | BSD-3-Clause; MIT |
+| **react-transition-group**, which Cloudscape uses | 4.4.5 | BSD-3-Clause |
+| `@babel/runtime`, `clsx`, `dom-helpers`, `prop-types`, which they use | 7.29.20, 1.2.1, 5.2.1, 15.8.1 | MIT |
+| `tslib`, which they use | 2.9.1 | 0BSD |
 
 **The Linux client's sysroots** are fetched this way too, pinned, into
 `build/deps/` (gitignored), by a script each, and never installed on the
@@ -678,6 +695,7 @@ paths ship; nothing is fetched at runtime.
 |---------|----------|-------|
 | **MIT** | termbox2, utf8proc, qrcodegen, jsmn, picohttpparser, SecLists' common passwords | Vendored, committed |
 | **CC0-1.0 or Apache-2.0** | Argon2 (reference) | Vendored, committed |
+| **MIT, Apache-2.0, BSD-3-Clause and 0BSD** | The web widget's packages: React, Cloudscape and what they use | Fetched pinned and bundled; compiled into the daemon as data, for a website to load (ARCH-144). Their notices are served beside it and travel with the daemon |
 | **MIT** | Moonshine Tiny Streaming (the recognizer) | Converted and committed (`libs/sttkit/data/`), shipped as data, **daemon only** (ARCH-112) |
 | **Apache-2.0** | Qwen3.5 2B (the summary model) | Fetched from Qwen and converted by the daemon on first start, never shipped; its licence kept beside it (ARCH-116) |
 | **MIT-0 / Public Domain** | miniaudio | Vendored, committed; client only |

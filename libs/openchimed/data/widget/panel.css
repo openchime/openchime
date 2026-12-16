@@ -1,0 +1,22 @@
+/* The chat panel's own styles, beside Cloudscape's, in the widget's shadow root. */
+.panel { position: fixed; right: 20px; bottom: 88px; z-index: 2147483000; display: flex; flex-direction: column; box-sizing: border-box;
+  width: 360px; height: min(560px, calc(100vh - 108px)); overflow: hidden; border: 1px solid #8c8c94; border-radius: 12px;
+  background: #fff; color: #0f141a; font: 14px/20px "Open Sans", "Helvetica Neue", Roboto, Arial, sans-serif; box-shadow: 0 4px 24px rgba(0,0,0,.3); }
+.panel[hidden] { display: none; }
+.panel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid #c6c6cd; }
+.panel h2 { margin: 0; overflow: hidden; font-size: 16px; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
+.log { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+.log:focus-visible { outline: 2px solid #006ce0; outline-offset: -2px; }
+.note { margin: 0; color: #424650; }
+.said { display: flex; flex-direction: column; align-items: flex-start; margin: 0 0 12px; }
+.said.mine { align-items: flex-end; }
+.said p { max-width: 85%; margin: 2px 0 0; padding: 8px 12px; border-radius: 12px; background: #ebebf0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.said a { color: inherit; }
+.who { color: #424650; font-size: 12px; line-height: 16px; }
+.why { max-width: 85%; color: #b00000; font-size: 12px; line-height: 18px; text-align: right; }
+.lost { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 14px; }
+.lost > * { margin: 8px 0; }
+.panel footer { padding: 10px 14px 14px; border-top: 1px solid #c6c6cd; }
+.send { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.send [role=alert] { color: #b00000; font-size: 12px; line-height: 16px; }
+@media (max-width: 480px) { .panel { right: 8px; left: 8px; width: auto; } }

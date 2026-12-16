@@ -51,16 +51,16 @@ build/.linux_pkgs: FORCE
 # (tools/make/programs.mk), and the root certificates every TLS client
 # verifies against, from curl's extract of Mozilla's (ocn/tls.h).
 GEN := build/gen
-GEN_SRC_openchimed := $(GEN)/webapp_res.c $(GEN)/pw_common.c $(GEN)/callrec_font.c
+GEN_SRC_openchimed := $(GEN)/webapp_res.c $(GEN)/widget_res.c $(GEN)/pw_common.c $(GEN)/callrec_font.c
 GEN_SRC_ocnet      := $(GEN)/ca_roots.c
 GEN_SRC_ocapp      := $(GEN)/eff_words.c
 GEN_SRC_ocgui      := $(GEN)/help_table.c
 GEN_SRC_octext     := $(GEN)/spell_words.c
 GEN_SRC_pdfkit     := $(patsubst %,$(GEN)/pdf_%.c,$(basename $(notdir $(PDF_RES))))
 # The test builds (F_GEN_SRC_openchimed) embed a stand-in for the web client's
-# loader, so a test build never waits on Emscripten: the suites serve the page
+# loader and for the widget, so a test build never waits on Emscripten or a download: the suites serve the page
 # and a loader, and make their own wasm where they serve one.
-TEST_GEN_SRC_openchimed := $(GEN)/webapp_res_test.c $(GEN)/pw_common.c $(GEN)/callrec_font.c
+TEST_GEN_SRC_openchimed := $(GEN)/webapp_res_test.c $(GEN)/widget_res_test.c $(GEN)/pw_common.c $(GEN)/callrec_font.c
 $(GEN)/ca_roots.c: external/ca-roots/cacert.pem tools/build/embed_res.sh tools/make/libs.mk
 	@mkdir -p $(@D)
 	tools/build/embed_res.sh $@ ocn_ca_roots_pem=external/ca-roots/cacert.pem
