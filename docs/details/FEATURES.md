@@ -3731,6 +3731,7 @@ Each behaviour is marked with where it applies:
 - An audio clip is stored as an audio-only MP4 named "<Name>-audio-<timestamp>.m4a", with its length and no picture. *(All clients)* — `video_messages/audio_clip_app`
 - Sending shows "Sending audio clip…", then "Audio clip sent."; the composer's text is its caption. *(Desktop)* — `video_messages/audio_clip_app`
 - In the conversation an audio clip is a compact player: play and pause, a scrubber, the time and its length. *(Desktop)* — `video_messages/audio_clip_app`
+- Where the browser has no AudioWorklet, an audio clip still records the microphone and plays aloud. *(Web)* — `web/audio_fallback`
 
 ## Read-aloud
 

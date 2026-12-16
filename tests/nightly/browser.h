@@ -296,6 +296,8 @@ static inline browser *br_open(void) {
             execlp(NAME[i], NAME[i], "--headless=new", "--remote-debugging-pipe", prof, "--no-first-run", "--no-default-browser-check",
                    "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-dev-shm-usage",
                    "--ignore-certificate-errors",              /* the daemon's own, made for the run */
+                   /* A microphone and a camera of its own, pretended, and nobody to ask. */
+                   "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
                    "--window-size=1120,820", "--lang=en-US", "about:blank", (char *)NULL);
         _exit(127);
     }

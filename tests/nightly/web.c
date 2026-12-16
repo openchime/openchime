@@ -69,8 +69,69 @@ done:
     room_close(&r);
 }
 
+/* Before the page's own scripts: no AudioWorklet, as in a browser without one, and the sound
+ * that passes through a ScriptProcessorNode counted each way, in frames that are not silent.
+ * The counts are on the document, so a wait on them ends with the sound and not with a time. */
+static const char NO_WORKLET[] =
+    "delete (window.BaseAudioContext || AudioContext).prototype.audioWorklet;"
+    "const ocHeard = { mic: 0, spk: 0, passed: 0, threw: 0 };"
+    "const loud = (b) => { const d = b.getChannelData(0); let k = 0; for (const v of d) if (Math.abs(v) > 0.001) k++; return k; };"
+    "const on = Object.getOwnPropertyDescriptor(ScriptProcessorNode.prototype, 'onaudioprocess');"
+    "Object.defineProperty(ScriptProcessorNode.prototype, 'onaudioprocess', { get() { return on.get.call(this); }, set(fn) {"
+    "  on.set.call(this, !fn ? null : (ev) => {"
+    "    try { fn(ev); } catch (e) { ocHeard.threw++; }"
+    "    ocHeard.mic += loud(ev.inputBuffer); ocHeard.spk += loud(ev.outputBuffer); ocHeard.passed += ev.outputBuffer.length;"
+    "    Object.assign(document.documentElement.dataset, ocHeard); }); } });";
+/* `n` frames of sound the way `to`; or it threw, or ten seconds' worth of frames went by without.
+ * A clip is recorded with more in it than its playing is asked for: coding it and starting it lose some. */
+#define HEARD(to, n) "((d) => d." to " >= " #n " || d.threw > 0 || d.passed >= 480000)(document.documentElement.dataset)"
+static long long counted(browser *b, const char *what) {
+    char js[80], v[32] = "";
+    snprintf(js, sizeof js, "document.documentElement.dataset.%s", what);
+    return br_eval(b, js, v, sizeof v) == 0 ? atoll(v) : -1;
+}
+static int count_anew(browser *b) {
+    char v[8];
+    return br_eval(b, "(ocHeard.mic = ocHeard.spk = ocHeard.passed = 0, Object.assign(document.documentElement.dataset, ocHeard), 1)", v, sizeof v);
+}
+
+/* audio_fallback:
+ * - Where the browser has no AudioWorklet, an audio clip still records the microphone and plays aloud. (Web)
+ */
+static void test_audio_fallback(void) {
+    room r;
+    CHECK(web_room(&r) == 0);
+    if (!r.f.d) return;
+    char id[100], *js = br_json(NO_WORKLET), *p = malloc(strlen(js) + 40);
+    browser *b = br_open();
+    CHECK(b != NULL);
+    if (b) {
+        sprintf(p, "{\"source\":%s}", js);
+        free(br_call(b, "Page.enable", "{}"));
+        free(br_call(b, "Page.addScriptToEvaluateOnNewDocument", p));
+        CHECK_PAGE(b, br_signin(b, r.f.d, "alice") == 0 && br_click(b, "tour.skip") == 0 && br_gone(b, "tour.card"));
+        /* Recorded, from the browser's own pretended microphone, which beeps. */
+        CHECK_PAGE(b, br_click(b, "conv.1") == 0 && br_click(b, "composer.audio") == 0 && br_click(b, "rec.record") == 0 && br_has(b, "rec.stop", "Stop") && count_anew(b) == 0);
+        CHECK_PAGE(b, br_until(b, HEARD("mic", 48000)) && counted(b, "threw") == 0 && counted(b, "mic") >= 48000);
+        /* Reviewed aloud. Send is where Stop was, and a second press there at once is a double click, which sends nothing. */
+        CHECK_PAGE(b, br_click(b, "rec.stop") == 0 && br_has(b, "player.play", NULL) && count_anew(b) == 0 && br_click(b, "player.play") == 0);
+        CHECK_PAGE(b, br_until(b, HEARD("spk", 12000)) && counted(b, "threw") == 0 && counted(b, "spk") >= 12000);
+        /* Sent, and played from the conversation: what is heard is what was recorded, kept and fetched. */
+        CHECK_PAGE(b, br_click(b, "rec.send") == 0 && br_until(b, "document.querySelector('#oc-a11y [data-aid^=\"message.\"][data-aid*=\".audio.\"]')"));
+        const long long att = ui_db_int(r.f.d, "SELECT attachment_id FROM attachment_media WHERE kind=3"), mid = ui_db_int(r.f.d, "SELECT message_id FROM attachments WHERE mime='audio/mp4'");
+        snprintf(id, sizeof id, "message.%lld.audio.%lld", mid, att);
+        CHECK_PAGE(b, att > 0 && mid > 0 && count_anew(b) == 0 && br_click(b, id) == 0);
+        CHECK_PAGE(b, br_until(b, HEARD("spk", 12000)) && counted(b, "threw") == 0 && counted(b, "spk") >= 12000);
+    }
+done:
+    br_close(b);
+    free(p); free(js);
+    room_close(&r);
+}
+
 int run_web_tests(void) {
     printf("web: the web client in a browser: its storage and its audio\n");
     FLOW(signed_in);
+    FLOW(audio_fallback);
     return failures;
 }
