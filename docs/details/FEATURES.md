@@ -4704,6 +4704,7 @@ Each behaviour is marked with where it applies:
 ### Reduced motion
 
 - Reduce motion: Off, On or Follow system (default): a steady caret and no fades or moving bars. *(Desktop)* — `shell/appearance_app`
+- A preference changed just before its page is loaded again or closed is not lost: the next page stores it. *(Web)* — `web/unsent_preference`
 - The caret blinks every 530 ms, or stays steady with reduced motion. *(Desktop)* — `shell/appearance_app`
 - With reduced motion, jump highlights hold, progress bars jump, and waiting bars hold steady. *(Desktop)* — not asserted: tests/test/motion.c (the jump highlight, the file tray's bar and pulse and the caret, held when reduced); the caret is asserted on screen in shell/appearance_app.
 - In the browser, motion and contrast follow prefers-reduced-motion and prefers-contrast. *(Web)* — not tested: the browser client is not in the nightly yet

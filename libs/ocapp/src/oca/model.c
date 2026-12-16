@@ -677,6 +677,12 @@ static void setting_upsert(oca_model *m, const char *key, const char *value) {
     s->gen = m->settings_gen;
 }
 
+void oca_model_setting_put(oca_model *m, const char *key, const char *value) {
+    if (value && value[0]) { setting_upsert(m, key, value); return; }
+    for (size_t i = 0; key && i < m->n_settings; i++)
+        if (strcmp(m->settings[i].key, key) == 0) { m->settings[i] = m->settings[--m->n_settings]; return; }
+}
+
 /* The snapshot is whole: what it did not have is gone. */
 static void settings_whole(oca_model *m) {
     size_t k = 0;

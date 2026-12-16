@@ -69,6 +69,45 @@ done:
     room_close(&r);
 }
 
+/* unsent_preference:
+ * - A preference changed just before its page is loaded again or closed is not lost: the next page stores it. (Web)
+ */
+static void test_unsent_preference(void) {
+    room r;
+    CHECK(web_room(&r) == 0);
+    if (!r.f.d) return;
+    static const char PREFS[] = "SELECT COUNT(*) FROM client_settings WHERE client_type='gui' AND key='prefs' AND value LIKE '%;M:1%'";
+    static const char ON[] = "Reduce motion: On, selected";
+    /* Until nothing is kept: told by the removal, which changes nothing in the document. */
+    static const char NONE_KEPT[] =
+        "new Promise((done) => { const none = () => !Object.keys(localStorage).some((k) => k.startsWith('oc.kept.')); if (none()) return done(1);"
+        " const was = Storage.prototype.removeItem; Storage.prototype.removeItem = function (k) { was.call(this, k); if (none()) done(1); }; })";
+    char url[80];
+    browser *b = br_open();
+    CHECK(b != NULL);
+    if (b) {
+        CHECK_PAGE(b, br_signin(b, r.f.d, "alice") == 0 && br_click(b, "tour.skip") == 0 && br_gone(b, "tour.card"));
+        CHECK_PAGE(b, br_click(b, "rail.you") == 0 && br_click(b, "menu.70") == 0 && br_click(b, "prefs.cat.appearance") == 0 && br_has(b, "prefs.motion.1", NULL));
+        /* The daemon away, so the change cannot have been sent; then the page gone, and all it held. */
+        CHECK(ui_db_int(r.f.d, PREFS) == 0);
+        ui_daemon_end(r.f.d);
+        CHECK_PAGE(b, br_click(b, "prefs.motion.1") == 0 && br_has(b, "prefs.motion.1", ON) &&
+                      br_click(b, "modal.button.save") == 0 && br_gone(b, "modal.button.save"));
+        free(br_call(b, "Page.navigate", "{\"url\":\"about:blank\"}"));
+        CHECK(br_until(b, "location.href === 'about:blank'"));
+        CHECK(ui_daemon_restart(r.f.d, NULL) == 0 && ui_db_int(r.f.d, PREFS) == 0);
+        snprintf(url, sizeof url, "{\"url\":\"https://127.0.0.1:%d/app/\"}", ui_daemon_port(r.f.d));
+        free(br_call(b, "Page.navigate", url));
+        /* Stored, nothing of it kept any more, and what the page goes by. */
+        CHECK_PAGE(b, br_has(b, "conv.1", NULL) && br_eval(b, NONE_KEPT, url, sizeof url) == 0);
+        CHECK(ui_db_int(r.f.d, PREFS) == 1);
+        CHECK_PAGE(b, br_click(b, "rail.you") == 0 && br_click(b, "menu.70") == 0 && br_click(b, "prefs.cat.appearance") == 0 && br_has(b, "prefs.motion.1", ON));
+    }
+done:
+    br_close(b);
+    room_close(&r);
+}
+
 /* Before the page's own scripts: no AudioWorklet, as in a browser without one, and the sound
  * that passes through a ScriptProcessorNode counted each way, in frames that are not silent.
  * The counts are on the document, so a wait on them ends with the sound and not with a time. */
@@ -132,6 +171,7 @@ done:
 int run_web_tests(void) {
     printf("web: the web client in a browser: its storage and its audio\n");
     FLOW(signed_in);
+    FLOW(unsent_preference);
     FLOW(audio_fallback);
     return failures;
 }

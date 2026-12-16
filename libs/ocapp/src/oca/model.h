@@ -1672,6 +1672,8 @@ void oca_model_close_sessions(oca_model *m);
 /* A synced setting's value by key, or NULL if the bucket has no such key. Valid
  * until the next CLIENT_SETTINGS frame folds in. */
 const char *oca_model_setting(const oca_model *m, const char *key);
+/* The same, as the model has it until the next snapshot; empty removes it. */
+void oca_model_setting_put(oca_model *m, const char *key, const char *value);
 
 /* Channels to offer to tidy up: joined channels (no DM or group DM), not
  * archived, that I could leave, last opened more than OCA_TIDY_AGE_MS before

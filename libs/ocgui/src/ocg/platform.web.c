@@ -124,6 +124,22 @@ int   ocg_plat_signin_result(char *out, size_t cap) {
     memset(t, 0, strlen(t)); free(t);
     return out[0] != 0;
 }
+/* In the origin's localStorage, written before the call returns. */
+int   ocg_plat_kept(const char *name, char **text) {
+    *text = (char *)EM_ASM_PTR({
+        try { return stringToNewUTF8(localStorage.getItem("oc.kept." + UTF8ToString($0)) || ""); } catch (e) { return 0; }
+    }, name);
+    return *text != NULL;
+}
+void  ocg_plat_keep(const char *name, const char *text) {
+    EM_ASM({
+        try {
+            const k = "oc.kept." + UTF8ToString($0);
+            const t = UTF8ToString($1);
+            if (t) localStorage.setItem(k, t); else localStorage.removeItem(k);
+        } catch (e) {}
+    }, name, text);
+}
 void  ocg_plat_quit(void) { }
 const char *ocg_plat_name(void) { return "web"; }
 int ocg_plat_own_windows(void) { return 0; }

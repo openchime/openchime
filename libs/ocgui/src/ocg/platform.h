@@ -76,6 +76,13 @@ int   ocg_plat_open_link(const char *url);
  * page sent back (`?token=` on a page's address, taken and stripped), into
  * `out`. 1 when there was one. A desktop has none: its listener hears it. */
 int   ocg_plat_signin_result(char *out, size_t cap);
+/* Text kept under `name` where the process can be ended at any moment, with no
+ * time to send what it was asked to: a page that is loaded again or closed.
+ * `ocg_plat_kept` gives what is kept there, or "", in `*text` for the caller to
+ * free; "" kept takes the name away. 0 where nothing needs keeping: a desktop
+ * ends by its own close, which sends what is queued. */
+int   ocg_plat_kept(const char *name, char **text);
+void  ocg_plat_keep(const char *name, const char *text);
 /* Last thing before exit. */
 void  ocg_plat_quit(void);
 /* A frame of the main window was presented. The page takes its load screen

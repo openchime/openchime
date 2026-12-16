@@ -70,7 +70,11 @@ back premultiplied as the renderer wants them (Asyncify lets the
 application's synchronous call wait on the page's promise); the credential
 store is memory with `localStorage` behind it, so a reload signs in again
 from the stored token (`libs/ocplat/src/ocp/secret.web.c`; the core writes a token from its
-network thread, which hands the write to the page's thread); notifications
+network thread, which hands the write to the page's thread); a setting changed
+and not yet seen stored is kept in `localStorage` too, under the workspace and
+the account, because a page can be gone before it is sent: the next page sends
+it, unless what is stored is no longer what it was changed from
+(`oca_client_keep_unsaved`); notifications
 are the Notification API (`libs/ocplat/src/ocp/osnotify.web.c`): a tag per
 conversation so a second replaces the first and one can be withdrawn, a click
 focuses the page and hands the notification's URL to the application as a

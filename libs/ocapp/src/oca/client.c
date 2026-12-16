@@ -29,12 +29,25 @@ static uint64_t next_xfer_tag(void) {
 }
 
 
+/* A setting changed here and not seen stored yet. */
+typedef struct {
+    char key[OCW_SETTING_KEY_MAX + 1];
+    char was[OCW_SETTING_VALUE_MAX + 1], value[OCW_SETTING_VALUE_MAX + 1];   /* "" is none */
+    uint8_t due;       /* from the client before: to be sent once the settings are here */
+    uint8_t again;     /* sent again: shown as changed until it is stored */
+} unsaved;
+
 struct oca_client {
     oca_net  *net;
     oca_queue events;   /* net -> UI (oca_ev) */
     oca_queue cmds;     /* UI -> net (oca_cmd) */
     oca_model model;
     uint32_t next_req; /* SUMMARIZE's request ids; the UI thread's alone */
+    unsaved  *un;      /* the UI thread's alone, as all of it */
+    size_t    n_un, cap_un;
+    uint32_t  un_gen;  /* the snapshot they were last held against */
+    char     *un_name;
+    void    (*un_keep)(const char *name, const char *text);
 };
 
 
@@ -154,6 +167,7 @@ static void listen_pump(oca_client *c) {
 }
 
 static int summary_send(oca_client *c);
+static void unsaved_check(oca_client *c);
 
 void oca_client_tick(oca_client *c) {
     if (!c) return;
@@ -162,6 +176,7 @@ void oca_client_tick(oca_client *c) {
         oca_model_apply(&c->model, e);
         oca_ev_free(e);
     }
+    unsaved_check(c);
     if (c->model.reactlist_resend && c->model.authed) {
         c->model.reactlist_resend = 0;
         if (c->model.reactlist_open && c->model.authed)
@@ -1504,13 +1519,122 @@ void oca_client_set_client_type(oca_client *c, const char *client_type) {
     if (c) oca_net_set_client_type(c->net, client_type);
 }
 
-void oca_client_set_setting(oca_client *c, const char *key, const char *value) {
-    if (!c || !key || !key[0]) return;
+static void setting_send(oca_client *c, const char *key, const char *value) {
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_SETTING);
     if (!cmd) return;
     cmd->body  = strdup(key);
-    cmd->body2 = strdup(value ? value : "");   /* empty value deletes the key */
+    cmd->body2 = strdup(value);                /* empty value deletes the key */
     oca_queue_push(&c->cmds, cmd);
+}
+
+static unsaved *unsaved_add(oca_client *c, const char *key) {
+    if (c->n_un == c->cap_un) {
+        size_t cap = c->cap_un ? c->cap_un * 2 : 8;
+        unsaved *g = realloc(c->un, cap * sizeof *g);
+        if (!g) return NULL;
+        c->un = g; c->cap_un = cap;
+    }
+    unsaved *u = &c->un[c->n_un++];
+    memset(u, 0, sizeof *u);
+    snprintf(u->key, sizeof u->key, "%s", key);
+    return u;
+}
+
+static unsaved *unsaved_find(oca_client *c, const char *key) {
+    for (size_t i = 0; i < c->n_un; i++) if (!strcmp(c->un[i].key, key)) return &c->un[i];
+    return NULL;
+}
+
+/* As text: a line each, the key, what it was and what it is, in hex. */
+static void unsaved_keep(oca_client *c) {
+    if (!c->un_keep) return;
+    char *t = malloc(c->n_un * (2 * (OCW_SETTING_KEY_MAX + 2 * OCW_SETTING_VALUE_MAX) + 3) + 1), *w = t;
+    if (!t) return;
+    for (size_t i = 0; i < c->n_un; i++) {
+        const char *part[3] = { c->un[i].key, c->un[i].was, c->un[i].value };
+        for (int k = 0; k < 3; k++) {
+            for (const char *p = part[k]; *p; p++) w += sprintf(w, "%02x", (unsigned char)*p);
+            *w++ = k < 2 ? ' ' : '\n';
+        }
+    }
+    *w = '\0';
+    c->un_keep(c->un_name, t);
+    free(t);
+}
+
+/* One of a line's parts into `out`, up to `end`: past it and `end`, or NULL when it is not one. */
+static const char *unsaved_part(const char *p, char end, char *out, size_t cap) {
+    size_t n = 0;
+    for (unsigned b; *p != end; p += 2) {
+        if (!isxdigit((unsigned char)p[0]) || !isxdigit((unsigned char)p[1]) || n + 1 >= cap || sscanf(p, "%2x", &b) != 1 || !b) return NULL;
+        out[n++] = (char)b;
+    }
+    out[n] = '\0';
+    return p + 1;
+}
+
+/* Each held against a snapshot just come whole: stored, it is done with; one from
+ * the client before is sent, or is no longer wanted. */
+static void unsaved_check(oca_client *c) {
+    oca_model *m = &c->model;
+    if (!m->settings_synced || m->settings_due || m->settings_gen == c->un_gen) return;
+    c->un_gen = m->settings_gen;
+    size_t k = 0, had = c->n_un;
+    int moved = 0;
+    for (size_t i = 0; i < had; i++) {
+        unsaved u = c->un[i];
+        const char *now = oca_model_setting(m, u.key);
+        if (!now) now = "";
+        if (!strcmp(now, u.value) || (u.due && strcmp(now, u.was) != 0)) continue;
+        if (u.due) { u.due = 0; u.again = 1; setting_send(c, u.key, u.value); }
+        /* Changed more than once: what is stored now is what the last changes it from. */
+        if (strcmp(now, u.was) != 0) { snprintf(u.was, sizeof u.was, "%s", now); moved = 1; }
+        if (u.again) oca_model_setting_put(m, u.key, u.value);
+        c->un[k++] = u;
+    }
+    c->n_un = k;
+    if (k != had || moved) unsaved_keep(c);
+}
+
+void oca_client_keep_unsaved(oca_client *c, const char *name, const char *kept,
+                             void (*keep)(const char *name, const char *text)) {
+    if (!c || !name || !keep || c->un_keep) return;
+    c->un_name = strdup(name);
+    if (!c->un_name) return;
+    c->un_keep = keep;
+    while (kept && *kept) {
+        unsaved u;
+        const char *p = unsaved_part(kept, ' ', u.key, sizeof u.key);
+        if (p) p = unsaved_part(p, ' ', u.was, sizeof u.was);
+        if (p) p = unsaved_part(p, '\n', u.value, sizeof u.value);
+        if (!p) break;
+        kept = p;
+        unsaved *n = u.key[0] && !unsaved_find(c, u.key) ? unsaved_add(c, u.key) : NULL;   /* changed here since: that one */
+        if (!n) continue;
+        memcpy(n->was, u.was, sizeof n->was);
+        memcpy(n->value, u.value, sizeof n->value);
+        n->due = 1;
+    }
+    c->un_gen = 0;                             /* the settings may be here already */
+    unsaved_check(c);
+    unsaved_keep(c);
+}
+
+int oca_client_keeps_unsaved(const oca_client *c) { return c && c->un_keep; }
+
+void oca_client_set_setting(oca_client *c, const char *key, const char *value) {
+    if (!c || !key || !key[0]) return;
+    if (!value) value = "";
+    setting_send(c, key, value);
+    const char *now = oca_model_setting(&c->model, key);
+    if (!now) now = "";
+    unsaved *u = unsaved_find(c, key);
+    if (!u && !strcmp(now, value)) return;     /* as it is stored */
+    if (!u && (u = unsaved_add(c, key)) != NULL) snprintf(u->was, sizeof u->was, "%s", now);
+    if (!u) return;
+    snprintf(u->value, sizeof u->value, "%s", value);
+    u->due = 0;
+    unsaved_keep(c);
 }
 
 void oca_client_save_sidebar(oca_client *c, const oca_sidebar_opts *o) {
@@ -2621,6 +2745,8 @@ void oca_client_stop(oca_client *c) {
     oca_queue_destroy(&c->events);
     oca_queue_destroy(&c->cmds);
     oca_model_free(&c->model);
+    free(c->un);
+    free(c->un_name);
     free(c);
 }
 

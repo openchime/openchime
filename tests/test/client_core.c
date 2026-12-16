@@ -6519,6 +6519,122 @@ static void test_settings_frames(void) {
     sc_stop(s);
 }
 
+/* What a client with settings not stored yet last asked to have kept. */
+static char g_kept[4096];
+static void keep_text(const char *name, const char *text) {
+    CHECK(strcmp(name, "ws.7") == 0);
+    snprintf(g_kept, sizeof g_kept, "%s", text);
+}
+
+/* The one SET_CLIENT_SETTING written since the last drop is `key` with `value`. */
+static int sc_sent_setting(stc *s, const char *key, const char *value) {
+    ocw_rbuf p;
+    ocw_set_client_setting cs;
+    return sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 1 && sc_read(s, OCW_MSG_SET_CLIENT_SETTING, &p) &&
+           ocw_decode_set_client_setting(&p, &cs) == OCW_OK && slice_is(cs.key, key) && slice_is(cs.value, value);
+}
+
+/* Settings changed and not stored yet: kept as they change and until a snapshot
+ * shows them; a client ended before that has the next send them, unless what is
+ * stored is no longer what they were changed from. */
+static void test_settings_unsaved(void) {
+    static const ocw_client_setting_entry WAS[] = { { { (const uint8_t *)"mouse", 5 }, { (const uint8_t *)"1", 1 } } };
+    ocw_client_setting_entry both[2] = { { ocw_slice_str("mouse"), ocw_slice_str("0") }, { ocw_slice_str("prefs"), ocw_slice_str("M:1; \xC3\xA9") } };
+    char first[4096];
+    g_kept[0] = '\0';
+    stc *s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", NULL, keep_text);
+    CHECK(oca_client_keeps_unsaved(s->cl) && !g_kept[0]);
+    sc_feed_settings(s, "tui", WAS, 1);
+    oca_client_set_setting(s->cl, "mouse", "1");                  /* as it is stored: nothing to keep */
+    CHECK(!g_kept[0]);
+    oca_client_set_setting(s->cl, "mouse", "0");
+    snprintf(first, sizeof first, "%s", g_kept);
+    CHECK(first[0]);                                              /* at once, not at the next turn */
+    oca_client_set_setting(s->cl, "prefs", "M:2");
+    oca_client_set_setting(s->cl, "prefs", "M:1; \xC3\xA9");       /* changed again: the last */
+    CHECK(strlen(g_kept) > strlen(first));
+    char two[4096];
+    snprintf(two, sizeof two, "%s", g_kept);
+    sc_stop(s);                                                   /* ended, none of it sent */
+    CHECK(!strcmp(g_kept, two));
+
+    /* The next client: sent once the settings are here, and shown as changed meanwhile. */
+    s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", two, keep_text);
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 0 && !strcmp(g_kept, two));
+    sc_feed_settings(s, "tui", WAS, 1);
+    const oca_model *m = sc_model(s);
+    CHECK(!strcmp(oca_model_setting(m, "mouse"), "0") && !strcmp(oca_model_setting(m, "prefs"), "M:1; \xC3\xA9"));
+    sc_step(s);
+    CHECK(sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 2);
+    sc_feed_settings(s, "tui", both, 1);                          /* the first stored, the second not yet */
+    CHECK(!strcmp(oca_model_setting(m, "prefs"), "M:1; \xC3\xA9") && g_kept[0] && strcmp(g_kept, two) != 0);
+    sc_feed_settings(s, "tui", both, 2);
+    CHECK(!g_kept[0]);                                            /* both stored: nothing kept */
+    sc_stop(s);
+
+    /* Changed elsewhere since, or stored after all: not sent, and no longer kept. */
+    for (int i = 0; i < 2; i++) {
+        s = sc_start();
+        if (!s) return;
+        sc_drop(s);
+        ocw_client_setting_entry now = { ocw_slice_str("mouse"), ocw_slice_str(i ? "0" : "2") };
+        sc_feed_settings(s, "tui", &now, 1);                      /* here before what was kept is given */
+        oca_client_keep_unsaved(s->cl, "ws.7", first, keep_text);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_SET_CLIENT_SETTING) == 0 && !g_kept[0]);
+        CHECK(!strcmp(oca_model_setting(sc_model(s), "mouse"), i ? "0" : "2"));
+        sc_stop(s);
+    }
+
+    /* Changed twice and ended with only the first stored: the second is still sent. */
+    s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", NULL, keep_text);
+    sc_feed_settings(s, "tui", WAS, 1);
+    oca_client_set_setting(s->cl, "mouse", "0");
+    oca_client_set_setting(s->cl, "mouse", "2");
+    sc_feed_settings(s, "tui", both, 1);
+    sc_stop(s);
+    snprintf(two, sizeof two, "%s", g_kept);
+    s = sc_start();
+    if (!s) return;
+    oca_client_keep_unsaved(s->cl, "ws.7", two, keep_text);
+    sc_feed_settings(s, "tui", both, 1);
+    sc_drop(s);
+    sc_step(s);
+    CHECK(sc_sent_setting(s, "mouse", "2"));
+    sc_stop(s);
+
+    /* Changed here before what was kept is given: this change, not that one. */
+    s = sc_start();
+    if (!s) return;
+    sc_feed_settings(s, "tui", WAS, 1);
+    sc_drop(s);
+    oca_client_set_setting(s->cl, "mouse", "3");
+    oca_client_keep_unsaved(s->cl, "ws.7", first, keep_text);
+    sc_step(s);
+    CHECK(sc_sent_setting(s, "mouse", "3"));
+    sc_stop(s);
+
+    /* A key taken away is sent as that, and is gone here too. Text that is not settings is nothing. */
+    s = sc_start();
+    if (!s) return;
+    sc_feed_settings(s, "tui", WAS, 1);
+    oca_client_keep_unsaved(s->cl, "ws.7", "6d6f757365 31 \n6d6f7 not", keep_text);
+    CHECK(!oca_model_setting(sc_model(s), "mouse"));
+    sc_drop(s);
+    sc_step(s);
+    CHECK(sc_sent_setting(s, "mouse", ""));
+    sc_feed_settings(s, "tui", NULL, 0);
+    CHECK(!g_kept[0]);
+    sc_stop(s);
+}
+
 /* An error the daemon answers with. */
 static void sc_feed_error(stc *s, uint16_t code) {
     ocw_error er = { code, 0, ocw_slice_str(""), ocw_slice_str("refused") };
@@ -10471,6 +10587,7 @@ int run_client_core_tests(void) {
     test_poll_frames();
     test_notify_prefs_frames();
     test_settings_frames();
+    test_settings_unsaved();
     test_password_change_frames();
     test_thread_reply_frames();
     test_search_frames();

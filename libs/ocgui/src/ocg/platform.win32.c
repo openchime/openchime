@@ -316,6 +316,8 @@ int ocg_plat_handoff(const char *kind, const char *payload) {
 /* The desktop's back and forward are the application's own. */
 int ocg_plat_nav_push(uint32_t seq, int replace) { (void)seq; (void)replace; return 0; }
 int ocg_plat_nav_go(int delta) { (void)delta; return 0; }
+int ocg_plat_kept(const char *name, char **text) { (void)name; (void)text; return 0; }
+void ocg_plat_keep(const char *name, const char *text) { (void)name; (void)text; }
 
 int ocg_plat_tray_init(SDL_Window *w, const char *tooltip) {
     (void)w;

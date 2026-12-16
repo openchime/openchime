@@ -2000,6 +2000,22 @@ static int on_click(ocg_window *hwnd, int x, int y) {
 
 /* The tick (every TICK_MS): every client is ticked, the model is read, and
  * whatever changed is asked to paint. */
+/* Each workspace's settings not stored yet, kept by the platform where the
+ * process can be ended before they are sent, under the workspace and the account. */
+static void settings_keep(void) {
+    for (int i = 0; i < ocg_workspaces_n_wss(); i++) {
+        oca_client *c = ocg_workspaces_wss()[i].client;
+        const oca_model *m = c ? oca_client_model(c) : NULL;
+        if (!m || !m->authed || oca_client_keeps_unsaved(c)) continue;
+        char key[300], name[340], *kept = NULL;
+        ocg_workspaces_ws_key(ocg_workspaces_wss()[i].ws, key, sizeof key);
+        snprintf(name, sizeof name, "settings.%s.%llu", key, (unsigned long long)m->user_id);
+        if (!ocg_plat_kept(name, &kept)) return;
+        oca_client_keep_unsaved(c, name, kept, ocg_plat_keep);
+        free(kept);
+    }
+}
+
 static int on_tick(ocg_window *hwnd) {
     /* The Sent tab's search is the tab's: once you leave the tab or the pane,
      * it is closed, or the next conversation opened showed its "No matches"
@@ -2059,6 +2075,7 @@ static int on_tick(ocg_window *hwnd) {
         }
         if (ocg_ui_client()) {
             oca_client_tick(ocg_ui_client());
+            settings_keep();
             ocg_messagemenu_downloads_tick(ocg_ui_model());
             /* The conversation on screen, scrolled to its end, in the window
              * the user is looking at, is read: what the badge counted has been

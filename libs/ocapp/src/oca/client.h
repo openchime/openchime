@@ -500,6 +500,16 @@ void oca_client_toggle_prefs(oca_client *c, int open);
  * oca_model_setting) and syncs to the user's other same-type devices. */
 void oca_client_set_client_type(oca_client *c, const char *client_type);
 void oca_client_set_setting(oca_client *c, const char *key, const char *value);
+/* The settings changed here that no snapshot has shown stored, for a frontend
+ * that can be ended before they are sent (a page that is loaded again). `keep`
+ * is called with them, as text, on the calling thread at each change to what
+ * they are ("" when there are none); `kept` is the text it was last called with
+ * by the client before this one, or NULL. Each of those is sent again once the
+ * settings are here, unless what is stored is no longer what it was changed
+ * from: then it was stored, or changed elsewhere since. Once per client. */
+void oca_client_keep_unsaved(oca_client *c, const char *name, const char *kept,
+                             void (*keep)(const char *name, const char *text));
+int  oca_client_keeps_unsaved(const oca_client *c);
 /* The sidebar's options, as the settings oca_sidebar_opts_load reads. */
 void oca_client_save_sidebar(oca_client *c, const oca_sidebar_opts *o);
 /* Drafts (REQ-223, ARCH-101). `thread_root` is 0 for the channel itself; an
