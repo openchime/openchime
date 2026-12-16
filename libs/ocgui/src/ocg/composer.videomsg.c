@@ -672,13 +672,14 @@ void ocg_composer_vm_command(ocg_window *hwnd, int cmd) {
 
 void ocg_composer_vm_tick(ocg_window *hwnd, const oca_model *m) {
     if (m && g_vm_post_tag) {
-        if (m->media_posted_tag == g_vm_post_tag) {
+        const oca_xfer_state *st = oca_model_xfer(m, g_vm_post_tag);
+        if (m->media_posted_tag == g_vm_post_tag || (st && st->phase == 1)) {
             const char *sent = g_vm_post_audio ? "Audio clip sent." : "Video message sent.";
             if (g_vm_fb) ocp_fb_update(ocg_feedback_fb(), g_vm_fb, OCP_FB_CONFIRM, sent, ocg_feedback_now());
             else ocg_feedback_confirm(sent);
         g_vm_fb = 0;
             g_vm_post_tag = 0;
-        } else if (m->xfer_tag == g_vm_post_tag && m->xfer_phase == 2) {
+        } else if (st && st->phase == 2) {
             {
             const char *why = m->status[0] ? m->status : g_vm_post_audio ? "The audio clip could not be sent."
                                                                           : "The video message could not be sent.";

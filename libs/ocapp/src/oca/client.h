@@ -907,8 +907,8 @@ void oca_client_delete_outgoing_webhook(oca_client *c, uint64_t webhook_id);
  * core takes ownership of (both are freed whatever happens), its measured length
  * and size, and a caption (may be empty). `thread_root` 0 posts to the channel,
  * otherwise into that thread. The core uploads the poster and the video,
- * reports the media facts and sends the message; OCA_EV_MEDIA_POSTED says it
- * went. Returns the job's tag, or 0 if nothing was queued. */
+ * reports the media facts and sends the message; OCA_EV_MEDIA_POSTED says the
+ * daemon has it. Returns the job's tag, or 0 if nothing was queued. */
 uint64_t oca_client_post_video(oca_client *c, uint64_t channel_id, uint64_t thread_root,
                               uint8_t *video, size_t video_len, uint8_t *poster, size_t poster_len,
                               uint32_t duration_ms, uint16_t width, uint16_t height,

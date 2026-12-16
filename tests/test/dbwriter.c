@@ -6465,6 +6465,69 @@ static void test_alt_text(void) {
     cleanup_db(path);
 }
 
+/* A finished upload of alice's, under a token made of `t`: its id. */
+static uint64_t upload_of(ocd_dbwriter *w, uint64_t who, uint8_t t) {
+    ocd_job *j = ocd_job_new(OCD_JOB_ATTACH_CREATE, 1);
+    j->user_id = who; j->channel_id = OCD_DEFAULT_CHANNEL; j->att_size = 64;
+    memset(j->idem, t, OCD_IDEM_LEN);
+    j->filename = strdup("r.bin"); j->mime = strdup("application/octet-stream");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_result(w);
+    uint64_t id = r && r->type == OCD_RES_ATTACH_CREATED ? r->attachment_id : 0;
+    ocd_dbres_free(r);
+    j = ocd_job_new(OCD_JOB_ATTACH_FINALIZE, 1);
+    j->user_id = who; j->attachment_id = id; j->att_size = 64; memset(j->att_sha256, t, 32);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(id && r && r->type == OCD_RES_ATTACH_OK);
+    ocd_dbres_free(r);
+    return id;
+}
+
+/* A post whose answer was lost comes again with the same token and its file
+ * uploaded anew (REQ-093): known for the message it is, in the channel and in
+ * a thread, which keeps the file it had and gains none. */
+static void test_resend_with_new_files(void) {
+    const char *path = tdb("resend_files.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "rf-alice", "pw", OCW_ROLE_OWNER);
+    uint64_t parent = 0;
+    for (int reply = 0; reply < 2; reply++) {
+        uint64_t mid = 0, file[2];
+        for (int go = 0; go < 2; go++) {
+            file[go] = upload_of(w, alice, (uint8_t)(0x20 + reply * 2 + go));
+            ocd_job *j = ocd_job_new(reply ? OCD_JOB_SEND_REPLY : OCD_JOB_SEND, 2);
+            j->user_id = alice; j->channel_id = OCD_DEFAULT_CHANNEL; j->parent_id = parent;
+            memset(j->idem, 0x40 + reply, OCD_IDEM_LEN);
+            ocd_job_set_body(j, "with a file", 11);
+            j->attach_ids[0] = file[go]; j->n_attach = 1;
+            ocd_dbwriter_submit(w, j);
+            ocd_dbres *r = wait_result(w);
+            CHECK(r && r->type == (reply ? OCD_RES_REPLY_OK : OCD_RES_SEND_OK) && r->duplicate == go);
+            if (r && !go) mid = r->message_id;
+            CHECK(r && mid && r->message_id == mid);
+            ocd_dbres_free(r);
+        }
+        CHECK(file[0] != file[1]);
+        sqlite3 *db = NULL;
+        sqlite3_stmt *st = NULL;
+        CHECK(sqlite3_open(path, &db) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "SELECT (SELECT message_id FROM attachments WHERE id=?1), (SELECT message_id IS NULL FROM attachments WHERE id=?2), "
+                                     "(SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='with a file');", -1, &st, NULL) == SQLITE_OK);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)file[0]);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)file[1]);
+        CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int64(st, 0) == (sqlite3_int64)mid &&
+              sqlite3_column_int(st, 1) == 1 && sqlite3_column_int(st, 2) == reply + 1);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        parent = mid;
+    }
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_attachments(void) {
     const char *path = tdb("attach.db");
     cleanup_db(path);
@@ -18166,6 +18229,7 @@ int run_dbwriter_tests(void) {
     test_channel_feed_polling();
     test_dm();
     test_attachments();
+    test_resend_with_new_files();
     test_alt_text();
     test_webhooks();
     test_invites_and_webhook_lifecycle();

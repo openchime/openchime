@@ -558,7 +558,8 @@ typedef struct { uint64_t webhook_id; char label[64]; uint8_t disabled; } oca_we
 
 /* One transfer's latest notice (0 tag = an empty slot): bytes moved of the
  * total, the phase (0 running, 1 done, 2 failed) and, for a job that posts
- * several files, which file is moving. */
+ * several files, which file is moving: one past the last once the message is
+ * written and the daemon's answer is waited for. */
 #define OCA_MODEL_XFERS 32
 typedef struct { uint64_t tag, done, total; uint8_t phase, file; } oca_xfer_state;
 

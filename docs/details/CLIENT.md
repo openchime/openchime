@@ -235,7 +235,11 @@ reason the nightly `e2e` suite reuses `libs/ocwire/src/ocw/protocol.c`).
   uploads, downloads, in-memory fetches and video posts — instead of refusing a
   second one as busy. Each carries a tag its `OCA_EV_XFER` progress (at most ten
   a second) and completion events repeat, and `oca_client_cancel_transfer` drops a
-  queued one or aborts the running one. A fetch already queued for the same
+  queued one or aborts the running one. A post is finished when the daemon
+  acknowledges its message, not when that is written: meanwhile it waits beside
+  the queue, which goes on, and can no longer be cancelled. A refusal naming the message fails it; a link
+  that drops first puts it back at the front, and it goes again with the same
+  idempotency token, so one that had arrived is not posted twice (REQ-093). A fetch already queued for the same
   attachment is not queued twice. The queue outlives a connection: the job
   running when the link drops goes back to the front and starts over, a write of
   its own that fails being the link dropping and no fault of the job's.

@@ -336,7 +336,7 @@ enum {
     OCA_EV_ATTACHMENT_DATA, /* in-memory download finished: message_id=attachment_id, count=bytes, body=the bytes (NOT a C string), op=the preview rung asked for (0: the original was) */
     OCA_EV_XFER,            /* a transfer notice: op=phase (0 progress, 1 done, 2 error), body=status text
                             * (NULL on a bare progress tick), xfer_tag/xfer_done/xfer_total */
-    OCA_EV_MEDIA_POSTED,    /* a video message went out: xfer_tag, attach_id = the video, channel_id */
+    OCA_EV_MEDIA_POSTED,    /* the daemon has a video message, audio clip or snippet: xfer_tag, attach_id = the video, channel_id */
     OCA_EV_READ_STATE,      /* channel_id: mark its currently-loaded messages read (replayed cache is not "unread") */
     /* Custom emoji (REQ-072): BEGIN clears the catalogue, then one per entry —
      * the same shape as the settings snapshot below, and for the same reason: the
@@ -722,7 +722,7 @@ typedef struct {
     /* XFER / MEDIA_POSTED: which queued transfer (the tag its command carried),
      * and bytes moved of the total. */
     uint64_t xfer_tag, xfer_done, xfer_total;
-    uint8_t  xfer_file;   /* XFER: which file of a POST_FILES job is moving (0 otherwise) */
+    uint8_t  xfer_file;   /* XFER: which file of a post is moving, or how many it has once its message is written */
     oca_call_view *call;   /* heap; the CALL_* events */
     oca_call_history_view *call_hist;   /* heap; OCA_EV_CALL_HISTORY */
     oca_call_page_view    *call_page;   /* heap; OCA_EV_CALL_PAGE */
@@ -1206,6 +1206,11 @@ typedef struct {
     uint32_t page;          /* FETCH_PAGE: which, 0 the first */
     uint8_t  pin;           /* SEND: pinned once the daemon has it */
     uint8_t  pdf;           /* FETCH_PREVIEW: a PDF's, whose original is never fetched in its place */
+    /* A queued post (REQ-093): its message's token, the same each time it goes; and, once that is
+     * written and not answered, what the answer is told with: the last file's index, size and id. */
+    uint8_t  idem[OCW_IDEM_SIZE];
+    uint8_t  sent_file;
+    uint64_t sent_size, sent_attach;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

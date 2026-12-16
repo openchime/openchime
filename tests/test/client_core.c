@@ -7361,8 +7361,16 @@ static void test_fetches_answered(void) {
     sc_stop(s);
 }
 
+/* The daemon has the message `idem` names. */
+static void sc_ack(stc *s, const uint8_t *idem, uint64_t cid) {
+    ocw_send_ack ack; memset(&ack, 0, sizeof ack);
+    memcpy(ack.idem, idem, OCW_IDEM_SIZE);
+    ack.channel_id = cid; ack.message_id = 5000; ack.server_time = 1;
+    FEED_STEP(s, ocw_encode_send_ack, &ack);
+}
+
 /* The video message the daemon was asked to post: ATTACH_MEDIA_SET read,
- * ATTACH_MEDIA_OK answered, and the SEND that posts it read. 1 if all three
+ * ATTACH_MEDIA_OK answered, and the SEND that posts it read and acknowledged. 1 if all three
  * were as `aid`, `poster` and the message's `body` say. */
 static int sc_serve_video_post(stc *s, uint64_t aid, uint64_t poster, uint32_t dur, uint16_t w, uint16_t h,
                                const char *body) {
@@ -7373,8 +7381,10 @@ static int sc_serve_video_post(stc *s, uint64_t aid, uint64_t poster, uint32_t d
     ocw_attach_media_ok mo = { aid };
     FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
     ocw_send snd;
-    return ok && sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK && snd.n_attach == 1 &&
-           snd.attach_ids[0] == aid && slice_is(snd.body, body);
+    if (!sc_read(s, OCW_MSG_SEND, &p) || ocw_decode_send(&p, &snd) != OCW_OK) return 0;
+    ok = ok && snd.n_attach == 1 && snd.attach_ids[0] == aid && slice_is(snd.body, body);
+    sc_ack(s, snd.idem, snd.channel_id);
+    return ok;
 }
 
 /* Whether `name` is a recording's upload name: "<who>-video-<YYYYMMDDHHMMSS>"
@@ -7453,7 +7463,7 @@ static void test_audio_clip_frames(void) {
     CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.parent_id == 900 &&
           sr.n_attach == 1 && sr.attach_ids[0] == 81 && slice_is(sr.body, "listen"));
     CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0);   /* the refused one never went out */
-    sc_step(s);
+    sc_ack(s, sr.idem, 1);
     CHECK(m->media_posted_tag == tag);
     /* What comes back: said as an audio clip, with its length. */
     ocw_attach_entry at; memset(&at, 0, sizeof at);
@@ -8341,7 +8351,10 @@ static void test_multi_file_frames(void) {
           snd.attach_ids[0] == 91 && snd.attach_ids[1] == 92 && snd.attach_ids[2] == 93 &&
           slice_is(snd.body, "three files"));
     const oca_xfer_state *xs = oca_model_xfer(m, tag);
-    CHECK(xs && xs->phase == 1 && xs->file == 2 && xs->done == 1 && xs->total == 1);
+    CHECK(xs && xs->phase == 0 && xs->file == 3);       /* written, and past its last file */
+    sc_ack(s, snd.idem, 1);
+    xs = oca_model_xfer(m, tag);
+    CHECK(xs && xs->phase == 1 && xs->file == 2 && xs->done == 1 && xs->total == 1 && !strcmp(m->status, "posted 3 files"));
     {   /* As it comes back: the files in order, named and sized. */
         ocw_attach_entry at[3];
         memset(at, 0, sizeof at);
@@ -8369,6 +8382,7 @@ static void test_multi_file_frames(void) {
     CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.parent_id == 130 &&
           sr.n_attach == 1 && sr.attach_ids[0] == 94 && slice_is(sr.body, "one in the thread"));
     CHECK(sc_count(s, OCW_MSG_SEND) == 0);
+    sc_ack(s, sr.idem, 1);
     CHECK(oca_model_xfer(m, rt) && oca_model_xfer(m, rt)->phase == 1);
     /* A file missing from the middle: a failure at it, and no message. */
     const char *bad[3] = { fp3[0], tpath("core_pf_missing.txt"), fp3[2] };
@@ -9177,6 +9191,7 @@ static void test_post_over_a_lost_write(void) {
         free(got); got = NULL;
         CHECK(sc_count(s, OCW_MSG_SEND) == 1 && sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &snd) == OCW_OK &&
               snd.n_attach == 2 && snd.attach_ids[0] == 101 && snd.attach_ids[1] == 102 && slice_is(snd.body, "over a restart"));
+        sc_ack(s, snd.idem, 1);
         xs = oca_model_xfer(m, tag);
         CHECK(xs && xs->phase == 1);
         sc_step(s);
@@ -9185,6 +9200,204 @@ static void test_post_over_a_lost_write(void) {
     }
     unlink(two[0]); unlink(two[1]);
     ocs_clock_release();
+}
+
+/* One post of each kind that a message carries (REQ-093), by `k`: its tag. */
+#define POST_KINDS 6
+static uint64_t post_a(stc *s, int k, const char *const *two) {
+    uint8_t *v = malloc(900), *p = malloc(100);
+    CHECK(v && p);
+    if (!v || !p) { free(v); free(p); return 0; }
+    memset(v, 'v', 900); memset(p, 'p', 100);
+    if (k == 4) return oca_client_post_video(s->cl, 1, 0, v, 900, p, 100, 1000, 640, 360, "kept", 0);
+    free(p);
+    if (k == 3) return oca_client_post_audio_clip(s->cl, 1, 900, v, 900, 1000, "kept", 0);
+    free(v);
+    if (k == 0) return oca_client_post_files(s->cl, 1, 0, two, 2, "kept", 0);
+    if (k == 1) return oca_client_post_files(s->cl, 1, 900, two, 1, "kept", 0);
+    if (k == 2) return oca_client_post_snippet(s->cl, 1, 0, "T", "c", "int x;");
+    return oca_client_upload(s->cl, 1, two[0]);
+}
+
+/* The daemon's side of it up to its message, which is read and not answered: 1 with its token and its first file's id. */
+static int post_serve(stc *s, int k, uint64_t aid, uint8_t *idem, uint64_t *file) {
+    uint8_t *got = NULL; size_t len = 0;
+    ocw_rbuf p;
+    const int ups = k == 0 || k == 4 ? 2 : 1;
+    for (int u = 0; u < ups; u++) {
+        if (!sc_serve_upload(s, aid + (uint64_t)u, 1000, 2, NULL, 0, NULL, 0, NULL, &got, &len)) return 0;
+        free(got); got = NULL;
+    }
+    if (k >= 2 && k <= 4) {
+        ocw_attach_media_ok mo = { aid + (uint64_t)ups - 1 };
+        if (!sc_read(s, OCW_MSG_ATTACH_MEDIA_SET, &p)) return 0;
+        FEED_STEP(s, ocw_encode_attach_media_ok, &mo);
+    }
+    if (k == 1 || k == 3) {
+        ocw_send_reply sr;
+        if (!sc_read(s, OCW_MSG_SEND_REPLY, &p) || ocw_decode_send_reply(&p, &sr) != OCW_OK || sr.parent_id != 900) return 0;
+        memcpy(idem, sr.idem, OCW_IDEM_SIZE); *file = sr.attach_ids[0];
+    } else {
+        ocw_send snd;
+        if (!sc_read(s, OCW_MSG_SEND, &p) || ocw_decode_send(&p, &snd) != OCW_OK) return 0;
+        memcpy(idem, snd.idem, OCW_IDEM_SIZE); *file = snd.attach_ids[0];
+    }
+    return 1;
+}
+
+static int post_phase(const oca_model *m, uint64_t tag) {
+    const oca_xfer_state *xs = oca_model_xfer(m, tag);
+    return xs ? xs->phase : -1;
+}
+
+/* A post is sent when the daemon says it has the message, not when that is
+ * written: other transfers go on meanwhile, and a connection that ends first
+ * has the post go again on the next, ahead of those, under the same token. */
+static void test_post_unacknowledged(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    const char *two[2] = { tpath("core_un0.txt"), tpath("core_un1.txt") };
+    CHECK(write_file(two[0], (const uint8_t *)"first", 5) == 0 && write_file(two[1], (const uint8_t *)"second", 6) == 0);
+    for (int k = 0; k < POST_KINDS; k++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        uint8_t idem[OCW_IDEM_SIZE], again[OCW_IDEM_SIZE], other[OCW_IDEM_SIZE];
+        uint64_t file = 0;
+        sc_drop(s);
+        uint64_t tag = post_a(s, k, two), tag2 = oca_client_post_files(s->cl, 1, 0, two + 1, 1, "after", 0);
+        CHECK(tag && tag2);
+        CHECK(post_serve(s, k, 91, idem, &file));
+        sc_step(s);
+        CHECK(post_phase(m, tag) == 0 && m->media_posted_tag != tag);    /* written, and not called sent */
+        CHECK(post_serve(s, 5, 95, other, &file) && memcmp(idem, other, sizeof idem) != 0);
+        oca_client_cancel_transfer(s->cl, tag);                          /* too late to take back */
+        sc_step(s);
+        CHECK(post_phase(m, tag) == 0);
+        sc_ack(s, other, 1);
+        CHECK(post_phase(m, tag2) == 1 && post_phase(m, tag) == 0);      /* the later one answered first */
+        uint64_t tag3 = oca_client_post_files(s->cl, 1, 0, two + 1, 1, "last", 0);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 1);                   /* one uploading as it ends */
+
+        oca_net_step_close(s->net);
+        CHECK(sc_step(s) == 1 && !m->connected && post_phase(m, tag) == 0);
+        ocs_clock_advance(m->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        CHECK(post_serve(s, k, 101, again, &file) && file >= 101);       /* its files anew */
+        CHECK(memcmp(idem, again, sizeof idem) == 0);
+        CHECK(post_phase(m, tag) == 0);
+        sc_ack(s, again, 1);
+        CHECK(post_phase(m, tag) == 1 && (k < 2 || k > 4 || m->media_posted_tag == tag));
+        CHECK(post_serve(s, 5, 105, other, &file));
+        sc_ack(s, other, 1);
+        CHECK(post_phase(m, tag3) == 1);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0 && sc_count(s, OCW_MSG_SEND) == 0 && sc_count(s, OCW_MSG_SEND_REPLY) == 0);
+        sc_stop(s);
+    }
+    /* Two waiting as it ends go again in the order they went, and one never answered goes with the client. */
+    stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+    if (s) {
+        uint8_t a[OCW_IDEM_SIZE], b[OCW_IDEM_SIZE], c[OCW_IDEM_SIZE];
+        uint64_t file = 0;
+        sc_drop(s);
+        CHECK(post_a(s, 0, two) && post_a(s, 1, two));
+        CHECK(post_serve(s, 0, 91, a, &file) && post_serve(s, 1, 95, b, &file));
+        oca_net_step_close(s->net);
+        sc_step(s);
+        ocs_clock_advance(sc_model(s)->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        CHECK(post_serve(s, 0, 101, c, &file) && memcmp(a, c, sizeof a) == 0);
+        CHECK(post_serve(s, 1, 105, c, &file) && memcmp(b, c, sizeof b) == 0);
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
+    ocs_clock_release();
+}
+
+/* A post whose message the daemon refuses has failed, with no file of its to
+ * blame: it does not go again, and a transfer running meanwhile goes on. */
+static void test_post_refused(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    static const uint16_t why[] = { OCW_ERR_CHANNEL_ARCHIVED, OCW_ERR_SEND_RATE_LIMITED, OCW_ERR_DLP_BLOCKED, OCW_ERR_UNKNOWN_ATTACHMENT };
+    const char *two[2] = { tpath("core_rf0.txt"), tpath("core_rf1.txt") };
+    CHECK(write_file(two[0], (const uint8_t *)"first", 5) == 0 && write_file(two[1], (const uint8_t *)"second", 6) == 0);
+    for (int k = 0; k < POST_KINDS; k++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        uint8_t idem[OCW_IDEM_SIZE], other[OCW_IDEM_SIZE];
+        uint64_t file = 0;
+        sc_drop(s);
+        uint64_t tag = post_a(s, k, two);
+        CHECK(post_serve(s, k, 91, idem, &file));
+        uint64_t tag2 = oca_client_post_files(s->cl, 1, 0, two + 1, 1, "after", 0);
+        sc_step(s);
+        uint32_t errs = m->error_seq;
+        ocw_error er = { why[k % 4], 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("no") };
+        FEED_STEP(s, ocw_encode_error, &er);
+        const oca_xfer_state *xs = oca_model_xfer(m, tag);
+        CHECK(xs && xs->phase == 2 && xs->file == (k == 0 ? 2 : 1) && m->media_posted_tag != tag);
+        CHECK(m->error_seq == errs + 1 && m->last_error[0]);             /* and why is said, once */
+        CHECK(post_serve(s, 5, 95, other, &file));
+        sc_ack(s, other, 1);
+        CHECK(post_phase(m, tag2) == 1);
+
+        oca_net_step_close(s->net);
+        sc_step(s);
+        ocs_clock_advance(m->reconnect_at_ms - oca_model_now_ms());
+        sc_drop(s);
+        sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+        sc_step(s);
+        CHECK(m->connected && sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 0 && post_phase(m, tag) == 2);
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
+    ocs_clock_release();
+}
+
+/* An upload the daemon refuses to begin, whatever its reason, has failed at
+ * that file, and what waits behind it goes on; so has one it gave up on once
+ * begun. A refusal of something else leaves it alone. */
+static void test_upload_refused(void) {
+    static const uint16_t why[] = { OCW_ERR_CHANNEL_ARCHIVED, OCW_ERR_NOT_A_MEMBER, OCW_ERR_UNKNOWN_CHANNEL, OCW_ERR_WORKSPACE_SENDER,
+                                    OCW_ERR_FORBIDDEN, OCW_ERR_INTERNAL, OCW_ERR_MEDIA_INVALID, OCW_ERR_DEMO_LIMIT, OCW_ERR_STORAGE_FULL };
+    const char *two[2] = { tpath("core_ub0.txt"), tpath("core_ub1.txt") };
+    CHECK(write_file(two[0], (const uint8_t *)"first", 5) == 0 && write_file(two[1], (const uint8_t *)"second", 6) == 0);
+    for (size_t k = 0; k <= sizeof why / sizeof why[0]; k++) {
+        stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+        if (!s) break;
+        const oca_model *m = sc_model(s);
+        const int begun = k == sizeof why / sizeof why[0];
+        uint8_t *got = NULL, idem[OCW_IDEM_SIZE]; size_t len = 0;
+        uint64_t file = 0;
+        sc_drop(s);
+        uint64_t tag = oca_client_post_files(s->cl, 1, 0, two, 2, "two", 0), next = oca_client_post_files(s->cl, 1, 0, two, 1, "next", 0);
+        CHECK(sc_serve_upload(s, 91, 1000, 2, NULL, 0, NULL, 0, NULL, &got, &len));
+        free(got);
+        sc_step(s);
+        CHECK(sc_count(s, OCW_MSG_UPLOAD_BEGIN) == 1);
+        sc_feed_refusal(s, OCW_ERR_CHANNEL_EXISTS, 0);              /* a channel's, not its */
+        sc_feed_refusal(s, OCW_ERR_FORBIDDEN, 7);
+        if (begun) {
+            ocw_upload_ready rd = { 92, 1000, 1 };
+            FEED_STEP(s, ocw_encode_upload_ready, &rd);
+            sc_feed_refusal(s, OCW_ERR_FORBIDDEN, 92);              /* a conversation's of that number */
+            sc_feed_refusal(s, OCW_ERR_INTERNAL, 0);
+        }
+        CHECK(post_phase(m, tag) == 0);
+        sc_drop(s);
+        sc_feed_refusal(s, begun ? OCW_ERR_INTERNAL : why[k], begun ? 92 : 0);
+        const oca_xfer_state *xs = oca_model_xfer(m, tag);
+        CHECK(xs && xs->phase == 2 && xs->file == 1);
+        CHECK(post_serve(s, 5, 95, idem, &file));
+        sc_ack(s, idem, 1);
+        CHECK(post_phase(m, next) == 1 && post_phase(m, tag) == 2);
+        sc_stop(s);
+    }
+    unlink(two[0]); unlink(two[1]);
 }
 
 /* Where a client resumes (ARCH-88, REQ-090): one that keeps no history
@@ -10678,6 +10891,9 @@ int run_client_core_tests(void) {
     test_snippet_edit_frames();
     test_multi_file_frames();
     test_post_over_a_lost_write();
+    test_post_unacknowledged();
+    test_post_refused();
+    test_upload_refused();
     test_recap_core();
     test_tasks_model();
     test_heavy_queued_model();

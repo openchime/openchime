@@ -48,6 +48,8 @@ typedef struct {
     int       answered;        /* a fetch into memory: its bytes went to the UI thread */
     int       dropped;         /* the page being fetched is no longer wanted: its answer is for nobody */
     int       unsent;          /* a write of the active job's failed: its connection is gone, and it goes again on the next */
+    oca_cmd  **sent;           /* posts whose message is written and not answered, in the order they went */
+    size_t    n_sent;
 } xqueue;
 
 /* Voice-input segments sent and not yet answered (ARCH-112), so an answer can
@@ -587,12 +589,14 @@ static int ctx_write(void *wctx, const uint8_t *buf, size_t len) {
 
 /* A write of the running transfer's. One that fails is the connection's end, not
  * the transfer's: whatever the caller then says or resets, the job stays the
- * active one and starts over on the next connection (xq_requeue_active). */
+ * active one and starts over on the next connection (xq_requeue). */
 static int xfer_write(disp_ctx *ctx, const uint8_t *buf, size_t len) {
     if (write_all(ctx->link, buf, len, ctx->stop) == 0) return 0;
     if (ctx->xq) ctx->xq->unsent = 1;
     return -1;
 }
+
+static const char *path_basename(const char *path);
 
 /* Push a transfer notice (phase: 0 progress, 1 done, 2 error) to the UI. */
 static void xfer_notice(disp_ctx *ctx, uint8_t phase, const char *msg) {
@@ -617,6 +621,75 @@ static void xfer_notice(disp_ctx *ctx, uint8_t phase, const char *msg) {
     e->xfer_done = done;
     e->xfer_total = x->total;
     oca_queue_push(ctx->to_ui, e);
+}
+
+/* A post's outcome, or (phase 0) that its message is written: nothing moves now, and its answer is waited for. */
+static void post_notice(disp_ctx *ctx, const oca_cmd *c, uint8_t phase, uint8_t file, const char *msg) {
+    oca_ev *e = oca_ev_new(OCA_EV_XFER);
+    if (!e) return;
+    e->op = phase;
+    e->body = msg ? strdup(msg) : NULL;
+    e->xfer_tag = c->xfer_tag;
+    e->xfer_file = file;
+    e->xfer_done = e->xfer_total = c->sent_size;
+    oca_queue_push(ctx->to_ui, e);
+}
+
+/* The running post's message is written. It is sent once the daemon says so (REQ-094), and goes again on the next
+ * connection if this one ends first (xq_requeue); the next transfer need not wait for that. */
+static void post_written(disp_ctx *ctx, uint64_t attach, uint64_t size) {
+    xqueue *q = ctx->xq;
+    oca_cmd *c = q->active;
+    c->sent_file = c->type == OCA_CMD_POST_FILES ? q->ffile : 0;
+    c->sent_size = size;
+    c->sent_attach = attach;
+    q->active = NULL;
+    q->sent[q->n_sent++] = c;          /* room was made as it was queued (xq_add) */
+    post_notice(ctx, c, 0, c->type == OCA_CMD_POST_FILES ? c->n_paths : 1, NULL);
+}
+
+/* The post whose message `idem` names, taken off those waiting for an answer; NULL if none is. The caller frees it. */
+static oca_cmd *post_take(xqueue *q, const uint8_t *idem) {
+    for (size_t i = 0; q && i < q->n_sent; i++) {
+        oca_cmd *c = q->sent[i];
+        if (memcmp(c->idem, idem, OCW_IDEM_SIZE) != 0) continue;
+        memmove(q->sent + i, q->sent + i + 1, (--q->n_sent - i) * sizeof *q->sent);
+        return c;
+    }
+    return NULL;
+}
+
+/* Whether `code`, whose context named `about`, refuses the running upload for a reason no other request shares with it
+ * by name: one not begun is refused naming 0, as a channel not made is, for what its conversation will not take; one
+ * begun by its id, when the daemon could not go on with it. */
+static int upload_refused(const xfer_entry *x, uint16_t code, uint64_t about, int making) {
+    if (x->mode != 1 || about != x->id) return 0;
+    if (code == OCW_ERR_INTERNAL) return x->id || !making;
+    return !x->id && (code == OCW_ERR_UNKNOWN_CHANNEL || code == OCW_ERR_NOT_A_MEMBER || code == OCW_ERR_CHANNEL_ARCHIVED ||
+                      code == OCW_ERR_WORKSPACE_SENDER || code == OCW_ERR_FORBIDDEN || code == OCW_ERR_MEDIA_INVALID ||
+                      code == OCW_ERR_DEMO_LIMIT);
+}
+
+/* The daemon has the message: the post is done. */
+static void post_done(disp_ctx *ctx, const oca_cmd *c) {
+    char msg[200];
+    if (c->type == OCA_CMD_POST_FILES) {
+        snprintf(msg, sizeof msg, "posted %u file%s", (unsigned)c->n_paths, c->n_paths == 1 ? "" : "s");
+    } else if (c->type == OCA_CMD_UPLOAD) {
+        snprintf(msg, sizeof msg, "uploaded %.120s (%llu bytes)", path_basename(c->body), (unsigned long long)c->sent_size);
+    } else {
+        snprintf(msg, sizeof msg, "%s", c->type == OCA_CMD_POST_SNIPPET ? "snippet posted"
+                                      : c->type == OCA_CMD_POST_AUDIO_CLIP ? "audio clip sent" : "video message sent");
+        oca_ev *e = oca_ev_new(OCA_EV_MEDIA_POSTED);
+        if (e) {
+            e->xfer_tag = c->xfer_tag;
+            e->attach_id = c->sent_attach;
+            e->channel_id = c->channel_id;
+            e->parent_id = c->message_id;
+            oca_queue_push(ctx->to_ui, e);
+        }
+    }
+    post_notice(ctx, c, 1, c->sent_file, msg);
 }
 
 /* A bare progress tick, at most ten a second: enough for a bar or a ring to move
@@ -1105,7 +1178,7 @@ static void xq_start(disp_ctx *ctx) {
 /* A fetch into memory that ended with no bytes, however it did -- refused,
  * damaged, too large: said, so that whoever waits for it waits for nothing.
  * This is the one way out but the bytes themselves; a lost connection is not
- * an end (xq_requeue_active). */
+ * an end (xq_requeue). */
 static void fetch_answer(disp_ctx *ctx) {
     xqueue *q = ctx->xq;
     const oca_cmd *c = q->active;
@@ -1156,32 +1229,38 @@ static void xq_add(xqueue *q, oca_cmd *c) {
                 return;
             }
     }
-    if (q->n == q->cap) {
+    /* Room in both for every job there is, so that moving one between them, or back, cannot fail. */
+    size_t all = q->n + q->n_sent + (q->active ? 1 : 0) + 1;
+    if (all > q->cap) {
         size_t cap = q->cap ? q->cap * 2 : 16;
         oca_cmd **nq = realloc(q->q, cap * sizeof *nq);
-        if (!nq) { oca_cmd_free(c); return; }
-        q->q = nq; q->cap = cap;
+        if (nq) q->q = nq;
+        oca_cmd **ns = nq ? realloc(q->sent, cap * sizeof *ns) : NULL;
+        if (!ns) { oca_cmd_free(c); return; }
+        q->sent = ns; q->cap = cap;
     }
+    gen_idem(c->idem);
     q->q[q->n++] = c;
 }
 
-/* Put the running job back at the front: its connection is gone, so it starts
- * over on the next one. */
-static void xq_requeue_active(xqueue *q) {
-    q->unsent = 0;
-    if (!q->active) return;
-    q->answered = 0;
-    if (q->dropped) { oca_cmd_free(q->active); q->active = NULL; q->dropped = 0; return; }
-    if (q->n == q->cap) {
-        size_t cap = q->cap ? q->cap * 2 : 16;
-        oca_cmd **nq = realloc(q->q, cap * sizeof *nq);
-        if (!nq) { oca_cmd_free(q->active); q->active = NULL; return; }
-        q->q = nq; q->cap = cap;
-    }
+static void xq_front(xqueue *q, oca_cmd *c) {
     memmove(q->q + 1, q->q, q->n * sizeof *q->q);
-    q->q[0] = q->active;
+    q->q[0] = c;
     q->n++;
-    q->active = NULL;
+}
+
+/* Put the running job back at the front, and before it the posts whose message
+ * was not answered: their connection is gone, so they start over on the next
+ * one. A post that did arrive is known there by its token. */
+static void xq_requeue(xqueue *q) {
+    q->unsent = 0;
+    if (q->active) {
+        q->answered = 0;
+        if (q->dropped) { oca_cmd_free(q->active); q->dropped = 0; }
+        else xq_front(q, q->active);
+        q->active = NULL;
+    }
+    while (q->n_sent) xq_front(q, q->sent[--q->n_sent]);
 }
 
 /* Dispatch every buffered server frame into UI events. Returns 0 to keep the
@@ -2887,7 +2966,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                         ocw_send_reply sr; memset(&sr, 0, sizeof sr);
                         sr.channel_id = job->channel_id; sr.parent_id = job->message_id;
                         sr.also_channel = job->also_channel;
-                        gen_idem(sr.idem);
+                        memcpy(sr.idem, job->idem, sizeof sr.idem);
                         sr.body = ocw_slice_str(job->body ? job->body : "");
                         sr.n_attach = job->n_paths;
                         memcpy(sr.attach_ids, q->fids, job->n_paths * sizeof q->fids[0]);
@@ -2895,20 +2974,14 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     } else {
                         ocw_send sd; memset(&sd, 0, sizeof sd);
                         sd.channel_id = job->channel_id;
-                        gen_idem(sd.idem);
+                        memcpy(sd.idem, job->idem, sizeof sd.idem);
                         sd.body = ocw_slice_str(job->body ? job->body : "");
                         sd.n_attach = job->n_paths;
                         memcpy(sd.attach_ids, q->fids, job->n_paths * sizeof q->fids[0]);
                         pr = ocw_encode_send(&pw, OCW_PROTOCOL_VERSION, &sd);
                     }
-                    if (pr == OCW_OK && xfer_write(ctx, pf, pw.len) == 0) {
-                        char msg[64];
-                        snprintf(msg, sizeof msg, "posted %u file%s", (unsigned)job->n_paths,
-                                 job->n_paths == 1 ? "" : "s");
-                        xfer_notice(ctx, 1, msg);
-                    } else {
-                        xfer_notice(ctx, 2, "files: could not send the message");
-                    }
+                    if (pr == OCW_OK && xfer_write(ctx, pf, pw.len) == 0) post_written(ctx, x->id, x->total);
+                    else xfer_notice(ctx, 2, "files: could not send the message");
                     xfer_reset(x);
                     continue;
                 }
@@ -2940,14 +3013,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 uint8_t frame[256]; ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
                 ocw_send s; memset(&s, 0, sizeof s);
                 s.channel_id = x->channel;
-                gen_idem(s.idem);
+                memcpy(s.idem, ctx->xq->active->idem, sizeof s.idem);
                 s.body = ocw_slice_str("");
                 s.n_attach = 1; s.attach_ids[0] = x->id;
-                if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK)
-                    (void)xfer_write(ctx, frame, w.len);
-                char msg[200];
-                snprintf(msg, sizeof msg, "uploaded %s (%llu bytes)", x->name, (unsigned long long)ok.size);
-                xfer_notice(ctx, 1, msg);
+                if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK && xfer_write(ctx, frame, w.len) == 0)
+                    post_written(ctx, x->id, ok.size);
                 xfer_reset(x);
             }
         } else if (hdr.msg_type == OCW_MSG_SNIPPET_EDITED) {
@@ -2970,29 +3040,21 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     ocw_send_reply sr; memset(&sr, 0, sizeof sr);
                     sr.channel_id = job->channel_id; sr.parent_id = job->message_id;
                     sr.also_channel = job->also_channel;
-                    gen_idem(sr.idem);
+                    memcpy(sr.idem, job->idem, sizeof sr.idem);
                     sr.body = ocw_slice_str(job->body ? job->body : "");
                     sr.n_attach = 1; sr.attach_ids[0] = mo.attachment_id;
                     er = ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &sr);
                 } else {
                     ocw_send sd; memset(&sd, 0, sizeof sd);
                     sd.channel_id = job->channel_id;
-                    gen_idem(sd.idem);
+                    memcpy(sd.idem, job->idem, sizeof sd.idem);
                     sd.body = ocw_slice_str(job->body ? job->body : "");
                     sd.n_attach = 1; sd.attach_ids[0] = mo.attachment_id;
                     er = ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sd);
                 }
                 if (er == OCW_OK && xfer_write(ctx, frame, w.len) == 0) {
-                    oca_ev *e = oca_ev_new(OCA_EV_MEDIA_POSTED);
-                    if (e) {
-                        e->xfer_tag = job->xfer_tag;
-                        e->attach_id = mo.attachment_id;
-                        e->channel_id = job->channel_id;
-                        e->parent_id = job->message_id;
-                        oca_queue_push(ctx->to_ui, e);
-                    }
-                    xfer_notice(ctx, 1, job->edit_message_id ? "snippet edited" : job->type == OCA_CMD_POST_SNIPPET ? "snippet posted"
-                                        : job->type == OCA_CMD_POST_AUDIO_CLIP ? "audio clip sent" : "video message sent");
+                    if (job->edit_message_id) xfer_notice(ctx, 1, "snippet edited");
+                    else post_written(ctx, mo.attachment_id, job->blob_len);
                 } else {
                     xfer_notice(ctx, 2, job->type == OCA_CMD_POST_SNIPPET ? "snippet: could not send"
                                         : job->type == OCA_CMD_POST_AUDIO_CLIP ? "audio clip: could not send"
@@ -3547,7 +3609,10 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
              * reconnect resent the whole history of the process for the daemon to
              * dedup. */
             ocw_send_ack ack;
-            if (ocw_decode_send_ack(&p, &ack) == OCW_OK && ctx && ctx->obox) {
+            int acked = ocw_decode_send_ack(&p, &ack) == OCW_OK;
+            oca_cmd *post = acked && ctx ? post_take(ctx->xq, ack.idem) : NULL;
+            if (post) { post_done(ctx, post); oca_cmd_free(post); }
+            if (acked && ctx && ctx->obox) {
                 int keep = 0;
                 for (size_t i = 0; i < ctx->obox->n; i++) {
                     if (!ctx->obox->v[i].pin || memcmp(ctx->obox->v[i].idem, ack.idem, OCW_IDEM_SIZE) != 0) continue;
@@ -3562,6 +3627,9 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
         } else if (hdr.msg_type == OCW_MSG_ERROR) {
             ocw_error err;
             int whole = ocw_decode_error(&p, &err) == OCW_OK;
+            /* A post's message refused: said below as any refusal is, and then the post failed, none of its files to blame. */
+            oca_cmd *post = whole && ctx && err.context.len == OCW_IDEM_SIZE ? post_take(ctx->xq, err.context.ptr) : NULL;
+            const int making = ctx && ctx->obox && ctx->obox->n_making;
             /* A channel not made: refused naming no channel, there being none. It
              * is said as any refusal is, below. */
             if (whole && ctx && ctx->obox && ctx->obox->n_making && err.context.len == 8 && memcmp(err.context.ptr, "\0\0\0\0\0\0\0", 8) == 0 &&
@@ -3661,10 +3729,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                  * must leave the transfer alone. */
                 uint64_t about = 0;
                 for (int i = 0; err.context.len == 8 && i < 8; i++) about = about << 8 | err.context.ptr[i];
-                int about_transfer =
+                int about_transfer = post ? 0 :
                     /* A fetch refused by its id is over, whatever the reason: what
                      * is not listed here too, or nothing would follow it. */
                     (ctx && (ctx->xfer->mode == 2 || ctx->xfer->mode == 7) && about && about == ctx->xfer->id) ||
+                    (ctx && err.context.len == 8 && upload_refused(ctx->xfer, err.code, about, making)) ||
                     err.code == OCW_ERR_TRANSFER_PROTOCOL   ||
                     err.code == OCW_ERR_ATTACHMENT_TOO_LARGE ||
                     err.code == OCW_ERR_ATTACHMENT_GONE      ||
@@ -3720,7 +3789,11 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     }
                 }
                 if (ctx && ctx->xfer->mode != 0 && about_transfer) xfer_reset(ctx->xfer);
-                if (err.fatal) return -1;
+                if (err.fatal) { oca_cmd_free(post); return -1; }
+            }
+            if (post) {
+                post_notice(ctx, post, 2, post->type == OCA_CMD_POST_FILES ? post->n_paths : 1, NULL);
+                oca_cmd_free(post);
             }
         }
         /* SEND_ACK and others are ignored in the Phase 1 skeleton. */
@@ -5934,7 +6007,7 @@ static void conn_close(oca_net *n, net_conn *k) {
         ocn_wake_close(&k->wake);
         oca_callsig_lost(&n->calls, n->to_ui, oca_model_now_ms());
         xfer_reset(&k->xfer);   /* close any half-done transfer file */
-        xq_requeue_active(&n->xq);
+        xq_requeue(&n->xq);
         while (k->ctx.obox && k->ctx.obox->n_making) made(k->ctx.obox, n->to_ui, 0, 0, 0);   /* nobody can say now */
         ocw_framebuf_free(&k->fb);
         if (k->tls_up) {
@@ -6573,6 +6646,7 @@ void oca_net_stop(oca_net *n) {
     if (n->xq.active) oca_cmd_free(n->xq.active);
     for (size_t i = 0; i < n->xq.n; i++) oca_cmd_free(n->xq.q[i]);
     free(n->xq.q);
+    free(n->xq.sent);
     oca_callsig_destroy(&n->calls);
     oca_pdm_free(&n->pdm);   /* every private DM's keys wiped */
     ocn_tls_session_free(&n->resume);

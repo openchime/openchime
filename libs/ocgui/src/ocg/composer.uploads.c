@@ -439,8 +439,18 @@ static void ftray_unpost(ocg_window *hwnd, oca_client *cl, uint64_t tag, int fai
     ftray_post_forget(p);
 }
 
+/* Whether the message this chip's post makes is written, and its answer waited for: the daemon may have it already,
+ * so there is no taking it back. The state then says a file past the last (post_written, oca/net.c). */
+static int ftray_written(const ocg_ftray_chip *c) {
+    const oca_xfer_state *st = c->tag ? oca_model_xfer(oca_client_model(c->cl), c->tag) : NULL;
+    if (!st || st->phase) return 0;
+    for (int i = 0; i < g_n_ftray; i++)
+        if (g_ftray[i].cl == c->cl && g_ftray[i].tag == c->tag && g_ftray[i].ix >= st->file) return 0;
+    return 1;
+}
+
 void ocg_composer_ftray_remove(ocg_window *hwnd, int i) {
-    if (i < 0 || i >= g_n_ftray) return;
+    if (i < 0 || i >= g_n_ftray || ftray_written(&g_ftray[i])) return;
     uint64_t tag = g_ftray[i].tag;
     oca_client *cl = g_ftray[i].cl;
     if (tag && !g_ftray[i].done_at) {
@@ -618,8 +628,8 @@ void ocg_composer_ftray_draw(ocg_gfx *rt, float bx0, float by0, float bx1) {
             }
         }
 
-        /* × : remove, or cancel the post it is in. Nothing to press once sent. */
-        if (!done) {
+        /* × : remove, or cancel the post it is in. Nothing to press once its message has gone. */
+        if (!done && !ftray_written(c)) {
             float xs = OCG_UIS(18);
             ocg_rectf xb = ocg_draw_rf(r.right - xs - OCG_UIS(4), r.top + OCG_UIS(4), r.right - OCG_UIS(4), r.top + OCG_UIS(4) + xs);
             c->x = xb;

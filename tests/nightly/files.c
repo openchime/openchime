@@ -1168,6 +1168,61 @@ static void test_restart_mid_upload(void) {
     room_close(&r);
 }
 
+/* Archived while its large file goes, a conversation refuses the post's message or, with a second file, that one's upload. */
+static void refused_round(int files) {
+    static const char BEGUN[] = "SELECT COUNT(*) FROM attachments WHERE filename='big.bin' AND message_id IS NULL AND sha256 IS NULL";
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ocw_channel_info side, ci;
+    CHECK(ch_create(&r.bob, "side", 1, &side) == 0 && ch_ref(&r.alice, OCW_MSG_JOIN_CHANNEL, side.channel_id, NULL) == 0);
+    ui_client *c = app_as(&r, "alice");
+    CHECK(c != NULL);
+    if (c) {
+        char big[600], both[1300], sent[160];
+        static const char *n1[] = { "small.txt" };
+        const void *b1[] = { "small one" };
+        size_t l1[] = { 9 };
+        CHECK(ui_files(c, n1, b1, l1, 1) == 0 && open_conv(c, side.channel_id) == 0);
+        snprintf(big, sizeof big, "%s/files/big.bin", ui_client_home(c));
+        snprintf(both, sizeof both, "%s\n%s/files/small.txt", big, ui_client_home(c));
+        FILE *f = fopen(big, "wb");
+        CHECK(f && ftruncate(fileno(f), 20l * 1024 * 1024) == 0);
+        if (f) fclose(f);
+        const char *body = files == 1 ? "one to send" : "two to send";
+        snprintf(sent, sizeof sent, "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE CAST(m.body AS TEXT)='%s'", body);
+        long long begun = ui_db_int(r.f.d, BEGUN);
+        CHECK(ui_platform_set(c, "pick_files", files == 1 ? big : both) == 0 && ui_click_id(c, "composer.attach") == 0 && ui_sync(c) == 0);
+        CHECK(ui_text(c, body) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 400 && ui_db_int(r.f.d, BEGUN) == begun; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, BEGUN) == begun + 1);
+        CHECK(ch_update(&r.bob, side.channel_id, OCW_CHUP_ARCHIVE, NULL, &ci) == 0 && ci.archived);
+        for (int k = 0; k < 3000 && ui_db_int(r.f.d, sent) == 0 && !ui_shows(c, "this channel is archived and read-only"); k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, sent) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "this channel is archived and read-only"));
+        CHECK(ch_update(&r.bob, side.channel_id, OCW_CHUP_UNARCHIVE, NULL, &ci) == 0 && !ci.archived);
+        CHECK(ui_sync(c) == 0 && open_conv(c, side.channel_id) == 0);
+        CHECK_SCREEN(c, ui_tree_has(c, "composer.file.0", NULL, 0) && ui_tree_has(c, "composer.file.1", NULL, 0) == (files == 2) && ui_shows(c, body));
+        char nm[160];
+        CHECK_SCREEN(c, ui_tree_has(c, files == 1 ? "composer.file.0" : "composer.file.1", nm, sizeof nm) &&
+                        !strcmp(nm, files == 1 ? "Remove big.bin" : "Remove small.txt (not sent)"));   /* the file at fault, if one was */
+        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 3000 && ui_db_int(r.f.d, sent) == 0; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, sent) == files);
+        unlink(big);
+    }
+    if (c) CHECK(ui_check(c, "files", files == 1 ? "refused_message_end" : "refused_file_end", &UI_DEFAULT) == 0);
+    room_close(&r);
+}
+
+/* refused_post:
+ * - A post the server refuses, its message or one of its files, says why, and puts its files and its words back to be sent again. (Desktop)
+ */
+static void test_refused_post(void) {
+    refused_round(1);
+    refused_round(2);
+}
+
 /* files_view_app:
  * - "Load more" fetches more files; "Loading…" while it comes. (Desktop)
  * - The left column picks all files or a channel. (Desktop)
@@ -1902,6 +1957,7 @@ int run_files_tests(void) {
     FLOW(tray_app);
     FLOW(tray_send_app);
     FLOW(restart_mid_upload);
+    FLOW(refused_post);
     FLOW(alt_text_app);
     FLOW(files_view_app);
     FLOW(image_app);
