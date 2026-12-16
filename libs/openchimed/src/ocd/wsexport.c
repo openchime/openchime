@@ -399,7 +399,7 @@ static int write_poll(ex *x, sqlite3_int64 id) {
     sb_col_ms(&x->b, st, 2);
     sqlite3_finalize(st);
     if (list_of(x, "options", "SELECT label FROM poll_options WHERE message_id=?1 ORDER BY idx;", id, row_text) != 0 ||
-        list_of(x, "counts", "SELECT (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=o.message_id AND v.idx=o.idx) FROM poll_options o WHERE o.message_id=?1 ORDER BY o.idx;", id, row_count) != 0) return -1;
+        list_of(x, "counts", "SELECT o.carried + (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=o.message_id AND v.idx=o.idx) FROM poll_options o WHERE o.message_id=?1 ORDER BY o.idx;", id, row_count) != 0) return -1;
     if (anonymous) sb_s(&x->b, ",\"votes\":null");
     else if (list_of(x, "votes", "SELECT user_id, idx, voted_at_ms FROM poll_votes WHERE message_id=?1 ORDER BY voted_at_ms, user_id, idx;", id, row_vote) != 0) return -1;
     sb_s(&x->b, "}");

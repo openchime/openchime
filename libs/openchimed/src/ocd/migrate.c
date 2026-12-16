@@ -2589,6 +2589,16 @@ static const char MIGRATION_0127[] =
     "  created_at_ms INTEGER NOT NULL"
     ");";
 
+/* What a workspace import brought (wsimport.h): each record's id where it came from, by the
+ * key its export is signed with, and its id here, so importing again adds only what is new.
+ * An anonymous poll's votes come without their voters: `carried` is how many. */
+static const char M0129_IMPORTED[] =
+    "CREATE TABLE imported ("
+    "  source TEXT NOT NULL, kind TEXT NOT NULL, source_id INTEGER NOT NULL, local_id INTEGER NOT NULL,"
+    "  PRIMARY KEY (source, kind, source_id)"
+    ") WITHOUT ROWID;"
+    "ALTER TABLE poll_options ADD COLUMN carried INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2718,6 +2728,7 @@ const ocd_migration ocd_migrations[] = {
     { 126, MIGRATION_0126 },
     { 127, MIGRATION_0127 },
     { 128, OCD_EXPORT_KEY_TABLE },
+    { 129, M0129_IMPORTED },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

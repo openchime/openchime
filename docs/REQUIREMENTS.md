@@ -2908,8 +2908,10 @@ messages (author name, ARCH-74).*
   fresh or existing workspace, keeping **each message's original time and
   author**: a person has been **matched to an existing account by email**, and
   one with no match has been **created deactivated**, so authorship survived
-  without opening an account nobody asked for, and the import's report has
-  listed them. Sessions, credentials, encrypted DMs and drafts have never been
+  without opening an account nobody asked for. Invited later at that address, they have
+  had that account, with what was in it. All of an export has gone in or none of it has, and
+  the same one twice has added nothing. The import has written **a log, with a report at its
+  end**: who was matched and who was created, and whatever did not come as it was. Sessions, credentials, encrypted DMs and drafts have never been
   exported.
 
   **The project's own converters have moved teams from other products.**

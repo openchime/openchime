@@ -5377,6 +5377,14 @@ Each behaviour is marked with where it applies:
 - An export never replaces a file that is there, and one that fails leaves none. *(Operator)* — `server/exports`
 - An export is signed, not encrypted: it holds private channels and DMs, readable. Encrypted DMs, drafts, sessions and passwords are never in it. *(Operator)* — not asserted: its contents are asserted in tests/test/wsexport.c
 
+### Workspace import
+
+- openchimed --import FILE FINGERPRINT reads an export into a new workspace or one in use, with the server stopped; all of it goes in, or none. *(Operator)* — `server/imports`
+- People are matched by email; anyone else gets a deactivated account, which is theirs when they are invited later. *(Operator)* — not asserted: asserted in tests/test/wsimport.c and tests/test/dbwriter.c
+- Importing the same export again adds nothing. *(Operator)* — `server/imports`
+- It writes a log beside the export, ending in a report of what came, what needs attention and which accounts were made; never what a message says. *(Operator)* — `server/imports`
+- It refuses while the server is running, and an export signed by a key it was not told of. *(Operator)* — `server/imports`
+
 ### Audit log
 
 - Maintenance deletes audit entries past their age. *(Operator)* — `compliance/audit_retention`

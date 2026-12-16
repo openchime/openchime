@@ -3,9 +3,9 @@
 How a workspace's history leaves a daemon as files, and the shape another
 daemon reads back in (REQ-360). This document is the format, version 1; the
 decision, the alternatives rejected and how an import maps people are
-ARCH-124. `openchimed --export FILE` writes it and `openchimed --check-export FILE` says
-whether one is whole and unchanged ([CONFIG.md](./CONFIG.md), "Command line"); nothing imports
-it yet.
+ARCH-124. `openchimed --export FILE` writes it, `openchimed --check-export FILE` says
+whether one is whole and unchanged, and `openchimed --import FILE` reads one in
+([CONFIG.md](./CONFIG.md), "Command line"; §6).
 
 An export is for **moving a team**: out of OpenChime, into it from another
 product by way of a converter, or from one daemon to another. It is not
@@ -346,3 +346,53 @@ number**: removing or renaming a field, changing what one means or its type, or
 changing the folder's layout. `version` is a single integer, so there is no
 minor version to reason about: a reader refuses a version it does not know
 rather than guessing at it.
+
+## 6. The import
+
+`openchimed --import FILE [FINGERPRINT]` reads an export into this server's workspace, new or
+in use. **The server is stopped**, and has been started once, so that it has a database. The
+fingerprint is the one the server that made the export printed; a workspace's own export needs
+none.
+
+**All of it goes in, or none.** The signature, every digest and every file are checked before
+anything is written. The records then go in together, in one transaction; on any failure it is
+undone and the files already stored are removed.
+
+**People** are matched to an account by email, without regard to case: the address on the
+account, or one its identity provider gave. An account that is here is left as it is: its name,
+role, title and picture stand. Anyone else gets an account, **deactivated** and a member
+whatever they were, so what they wrote has an author and nobody gains a way in. When a person
+is later let in at that address, by an invitation or a join rule, and their provider has
+verified it, that account becomes theirs, with its messages, channels and DMs
+([AUTH.md](./AUTH.md) §8.4). An account with no email cannot be found that way.
+
+**What keeps its place.** Every message keeps its time, its author and its thread. Ids are new,
+and what names something by id is put right: a mention (`<@U42>`), a permalink, a bookmark of
+one, a forwarded message's source. A permalink is rewritten when its channel and message are
+both in the export; any other is left as it was. Everything arrives read, and notifies nobody.
+
+**What is already taken.**
+
+| In the export | Here already | What happens |
+|---|---|---|
+| A channel | One of that name, with messages | It comes in as `<name>-imported` |
+| A channel | One of that name, empty | That one is used, as with a new workspace's `#general` |
+| A DM | The same people have one, with messages | It comes in as a private channel, `dm-imported`, of theirs |
+| A group | One with that handle | `@<handle>-imported` |
+| A custom emoji | One of that name | `:<name>-imported:`, in the messages and reactions that use it too |
+| A profile field | One of that label and kind | That one is used |
+
+**Polls.** An anonymous poll comes with its counts and no voters, so nobody could be told they
+had voted already: one still open is closed, with the votes it had.
+
+**Importing again** adds only what is new. Each record's id in the export is kept beside its id
+here, by the key it was signed with ([SCHEMA.md](./SCHEMA.md) §33do), so the same file twice
+adds nothing, and a later export of the same workspace adds what was said since. What somebody
+removed here in between is not brought back, and an edit or a deletion made there is not
+carried.
+
+**The log** is written beside the export, as `FILE.import-<time>.log`, readable by its owner
+only. It has a line for each person, each channel and anything that could not come as it was,
+and **a report at its end**: the result, the counts, what needs attention, and the accounts that
+were made. A failed import's log ends with the same report, saying why and how far it got. It
+never holds what a message says.

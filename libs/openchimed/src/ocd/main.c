@@ -22,6 +22,7 @@
 #include "ocd/audio.h"
 #include "ocw/build_id.h"   /* OCW_BUILD_ID */
 #include "ocd/wsexport.h"
+#include "ocd/wsimport.h"
 #include "ocd/certs.h"
 #include "ocd/config.h"
 #include "ocd/sum_fetch.h"
@@ -865,6 +866,10 @@ int main(int argc, char **argv) {
         if (argc != 3 && argc != 4) { fprintf(stderr, "usage: openchimed --check-export FILE.tar.gz [FINGERPRINT]\n"); return 2; }
         return ocd_wsexport_check_cli(argv[2], argc == 4 ? argv[3] : NULL);
     }
+    if (argc >= 2 && strcmp(argv[1], "--import") == 0) {
+        if (argc != 3 && argc != 4) { fprintf(stderr, "usage: openchimed --import FILE.tar.gz [FINGERPRINT]\n"); return 2; }
+        return ocd_wsimport_cli(argv[2], argc == 4 ? argv[3] : NULL);
+    }
     /* Whether this daemon would run on the database at PATH, read-only and
      * writing nothing: the image's entrypoint asks before Litestream starts,
      * since Litestream exits 1 for any failure of the daemon it runs and the
@@ -894,7 +899,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         fprintf(stderr, "openchimed: unknown argument '%s'\n", argv[i]);
-        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --export FILE | --check-export FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin]\n");
+        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --export FILE | --check-export FILE [FINGERPRINT] | --import FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin]\n");
         fprintf(stderr, "configuration is read from the environment; see CONFIG.md\n");
         return 2;
     }

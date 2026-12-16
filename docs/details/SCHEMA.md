@@ -3261,3 +3261,21 @@ In the identity database (§3bc): one P-256 key, made the first time the daemon 
 the table, that signs the workspace's exports and nothing else ([EXPORT.md](./EXPORT.md)
 §2.1). A daemon that finds an identity without it, one restored from before, makes the table
 and a key again; exports signed with the old one are still checked by its fingerprint.
+
+## 33do. Migration 0129 — what an import brought (REQ-360)
+
+```sql
+CREATE TABLE imported (
+  source TEXT NOT NULL, kind TEXT NOT NULL, source_id INTEGER NOT NULL, local_id INTEGER NOT NULL,
+  PRIMARY KEY (source, kind, source_id)
+) WITHOUT ROWID;
+ALTER TABLE poll_options ADD COLUMN carried INTEGER NOT NULL DEFAULT 0;
+```
+
+- **`imported`** — each record a workspace import brought ([EXPORT.md](./EXPORT.md) §6):
+  `source` is the fingerprint of the key the export is signed with, `kind` one of `user`,
+  `field`, `group`, `channel`, `message`, `file` and `call`, `source_id` its id there and
+  `local_id` its id here. A row stays when what it names is deleted, so importing again does
+  not bring it back.
+- **`poll_options.carried`** — votes an imported anonymous poll had, whose voters are not
+  known. An option's count is this and its `poll_votes` rows together.

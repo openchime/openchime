@@ -17,6 +17,7 @@
 #include "testpki.h"
 #include "ocw/central.h"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -1291,6 +1292,82 @@ static void test_exports(void) {
     room_close(&r);
 }
 
+/* The one import log in `dir`, read; NULL when there is not one. */
+static char *import_log(const char *dir, int *n) {
+    char *s = NULL;
+    DIR *d = opendir(dir);
+    *n = 0;
+    for (struct dirent *e; d && (e = readdir(d)) != NULL; ) {
+        if (!strstr(e->d_name, ".import-")) continue;
+        char p[1100];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        CHECK(stat(p, &st) == 0 && (st.st_mode & 0777) == 0600);
+        FILE *f = fopen(p, "rb");
+        free(s);
+        s = calloc(1, (size_t)st.st_size + 1);
+        if (f && s) CHECK(fread(s, 1, (size_t)st.st_size, f) == (size_t)st.st_size);
+        if (f) fclose(f);
+        unlink(p);
+        (*n)++;
+    }
+    if (d) closedir(d);
+    return s;
+}
+
+/* imports:
+ * - openchimed --import FILE FINGERPRINT reads an export into a new workspace or one in use, with the server stopped; all of it goes in, or none. (Operator)
+ * - Importing the same export again adds nothing. (Operator)
+ * - It writes a log beside the export, ending in a report of what came, what needs attention and which accounts were made; never what a message says. (Operator)
+ * - It refuses while the server is running, and an export signed by a key it was not told of. (Operator)
+ */
+static void test_imports(void) {
+    room from, to;
+    CHECK(room_open(&from, NULL) == 0);
+    if (!from.f.d) return;
+    CHECK(chan_post(&from.bob, 1, "for the record") == 0);
+    char env_from[600], env_to[600], dir[640], file[700], fp[48] = "";
+    snprintf(env_from, sizeof env_from, "OPENCHIME_DATA_DIR=%s", ui_daemon_data(from.f.d));
+    snprintf(dir, sizeof dir, "%s/..", ui_daemon_data(from.f.d));
+    snprintf(file, sizeof file, "%s/workspace.tar.gz", dir);
+    const char *ef[] = { env_from, NULL }, *et[] = { env_to, NULL }, *ex[] = { "--export", file, NULL };
+    const char *in[] = { "--import", file, fp, NULL }, *bare[] = { "--import", file, NULL };
+    char *o = NULL, *log = NULL;
+    int n = 0;
+    CHECK(run_cli(ef, ex, &o) == 0);
+    const char *at = o ? strstr(o, "fingerprint is\n\n    ") : NULL;
+    if (at) snprintf(fp, sizeof fp, "%.39s", at + 20);
+    free(o);
+    CHECK(room_open(&to, NULL) == 0);
+    if (!to.f.d) { room_close(&from); return; }
+    snprintf(env_to, sizeof env_to, "OPENCHIME_DATA_DIR=%s", ui_daemon_data(to.f.d));
+    CHECK(chan_post(&to.bob, 1, "ours") == 0);
+    CHECK(run_cli(et, in, &o) == 1 && has(o, "the daemon is running: stop it"));
+    free(o);
+    ui_wire_close(&to.alice.w); ui_wire_close(&to.bob.w); ui_wire_close(&to.carol.w); ui_wire_close(&to.dave.w);
+    ui_daemon_end(to.f.d);
+    CHECK(run_cli(et, bare, &o) == 3 && has(o, fp) && has(o, "say whose export it is"));
+    free(o);
+    const long long users = ui_db_int(to.f.d, "SELECT COUNT(*) FROM users"), said = ui_db_int(to.f.d, "SELECT COUNT(*) FROM messages");
+    CHECK(run_cli(et, in, &o) == 0 && has(o, "openchimed: import: ") && has(o, "the log, with a report at its end, is "));
+    free(o);
+    log = import_log(dir, &n);
+    CHECK(n == 1 && has(log, " REPORT ") && has(log, "Result        finished") && has(log, "Made, deactivated") && has(log, fp) && !has(log, "for the record"));
+    free(log);
+    CHECK(ui_db_int(to.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='for the record'") == 1 && ui_db_int(to.f.d, "SELECT COUNT(*) FROM messages") > said);
+    CHECK(ui_db_int(to.f.d, "SELECT COUNT(*) FROM users WHERE subject LIKE 'imported:%' AND disabled=0") == 0 && ui_db_int(to.f.d, "SELECT COUNT(*) FROM users") > users);
+    /* Again: nothing more. */
+    const long long now_ = ui_db_int(to.f.d, "SELECT (SELECT COUNT(*) FROM messages)*1000+(SELECT COUNT(*) FROM users)");
+    CHECK(run_cli(et, in, &o) == 0 && has(o, "import: 0 messages"));
+    free(o);
+    free(import_log(dir, &n));
+    CHECK(n == 1 && ui_db_int(to.f.d, "SELECT (SELECT COUNT(*) FROM messages)*1000+(SELECT COUNT(*) FROM users)") == now_);
+    /* And the server starts on it, and serves. */
+    CHECK(ui_daemon_restart(to.f.d, NULL) == 0);
+    room_close(&to);
+    room_close(&from);
+}
+
 /* A PROXY v2 header for TCP over IPv4 from `src` (dotted) to 127.0.0.1:443, or LOCAL (src NULL), into h: its length. */
 static size_t proxy_v2(uint8_t *h, const char *src) {
     static const uint8_t SIG[12] = { 0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A };
@@ -1772,6 +1849,7 @@ int run_server_tests(void) {
     FLOW(storage_maintenance);
     FLOW(upgrades);
     FLOW(exports);
+    FLOW(imports);
     FLOW(proxies);
     FLOW(connection_limits);
     FLOW(http_serving);

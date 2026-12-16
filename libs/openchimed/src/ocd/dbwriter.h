@@ -2770,4 +2770,10 @@ int ocd_dbwriter_transcript_post(ocd_dbwriter *w, uint64_t call_id, uint64_t by,
 ocd_job *ocd_dbwriter_transcript_post_job(uint64_t call_id, uint64_t by, uint32_t from_ms, int want_notes,
                                          const char *notes);
 
+/* What a message's text stores beside it -- whom it mentions, and that it is an action -- for
+ * one written by an import (wsimport.h) and not by the writer. On the caller's connection,
+ * in its transaction. */
+struct sqlite3;
+void ocd_dbwriter_index_message(struct sqlite3 *db, uint64_t mid, uint64_t channel_id, const char *body, size_t len, uint64_t ts);
+
 #endif /* OCD_DBWRITER_H */

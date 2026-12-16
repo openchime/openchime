@@ -1288,3 +1288,10 @@ are not listed and cannot be reached. Every change is audited in the
 administrative family, the account its target and no actor: `scim.create`,
 `scim.update`, `scim.deactivate`, `scim.activate`; a provisioned account's
 first sign-in, `auth.scim_bound` in the security family.
+
+**An imported account** ([EXPORT.md](./EXPORT.md) §6) is one a workspace import made for a
+person who had none: deactivated, with the address it had, its subject `imported:…`. It admits
+nobody. When somebody not seen before is admitted by an invitation or a join rule and their
+provider **verified** that address, they get that account, activated, in place of a new one,
+with the role the invitation gives. It is audited as `auth.import_bound` in the security
+family.

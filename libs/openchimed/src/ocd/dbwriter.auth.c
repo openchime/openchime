@@ -454,6 +454,25 @@ static uint64_t create_oidc_user(sqlite3 *db, const char *legacy,
     return uid;
 }
 
+/* The account a workspace import made for a person nobody had here (wsimport.h), and which
+ * nobody has signed in to: whoever is let in at its address, verified, is that person. It is
+ * theirs from now on, with what it said and where it was, under `legacy`. 0 for none. */
+static uint64_t claim_imported(sqlite3 *db, const char *email, const char *legacy) {
+    sqlite3_stmt *st = NULL;
+    uint64_t uid = 0;
+    sqlite3_prepare_v2(db,
+        "UPDATE users SET subject=?2, disabled=0 WHERE id=(SELECT u.id FROM users u WHERE lower(u.email)=lower(?1) AND u.subject LIKE 'imported:%' "
+        "AND u.kind='human' AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=u.id) ORDER BY u.id LIMIT 1) RETURNING id;", -1, &st, NULL);
+    sqlite3_bind_text(st, 1, email, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, legacy, -1, SQLITE_STATIC);
+    if (sqlite3_step(st) == SQLITE_ROW) uid = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    if (!uid) return 0;
+    ocd_dbw_joined_uid = uid;
+    ocd_dbw_audit_actor(db, OCD_AUDIT_SECURITY, "auth.import_bound", uid, uid, NULL, 1, NULL);
+    return uid;
+}
+
 ocd_dbres *ocd_dbw_process_register(ocd_dbwriter *w, const ocd_job *j) {
     sqlite3 *db = w->db;
     ocd_dbres *r = calloc(1, sizeof *r);
@@ -668,7 +687,8 @@ static ocd_dbres *oidc_admit(ocd_dbwriter *w, const ocd_job *j, ocd_dbres *r, co
     if (!known && ocd_dbw_user_slots_full(db, subject, strlen(subject), w->max_users)) {
         r->type = OCD_RES_AUTH_ERR; r->err_code = OCW_ERR_USER_LIMIT; return r;
     }
-    if (!known) uid = create_oidc_user(db, subject, claims->email, claims->name);
+    if (!known && claims->email_verified && claims->email[0]) uid = claim_imported(db, claims->email, subject);
+    if (!uid) uid = create_oidc_user(db, subject, claims->email, claims->name);
     if (uid) identity_touch(db, uid, issuer, person, claims);
     if (linked) {
         char detail[OCD_JWT_MAX_FIELD + OCD_JWT_MAX_SHORT + 48];

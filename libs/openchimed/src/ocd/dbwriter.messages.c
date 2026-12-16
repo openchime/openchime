@@ -181,7 +181,7 @@ void ocd_dbw_append_poll(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t chann
     sqlite3_finalize(st);
 
     if (sqlite3_prepare_v2(db,
-            "SELECT o.idx, o.label, (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=o.message_id AND v.idx=o.idx) "
+            "SELECT o.idx, o.label, o.carried + (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=o.message_id AND v.idx=o.idx) "
             "FROM poll_options o WHERE o.message_id=?1 ORDER BY o.idx;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
         while (sqlite3_step(st) == SQLITE_ROW && p->n_options < OCW_POLL_MAX_OPTIONS) {
@@ -192,7 +192,8 @@ void ocd_dbw_append_poll(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t chann
         }
         sqlite3_finalize(st);
     }
-    if (sqlite3_prepare_v2(db, "SELECT COUNT(DISTINCT user_id) FROM poll_votes WHERE message_id=?1;",
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(DISTINCT user_id) + (SELECT COALESCE(CASE WHEN (SELECT multi FROM polls WHERE message_id=?1) THEN MAX(carried) ELSE SUM(carried) END, 0) "
+                               "FROM poll_options WHERE message_id=?1) FROM poll_votes WHERE message_id=?1;",
                            -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
         if (sqlite3_step(st) == SQLITE_ROW) p->voters = (uint32_t)sqlite3_column_int64(st, 0);
@@ -935,7 +936,7 @@ ocd_dbres *ocd_dbw_process_edit_poll(sqlite3 *db, const ocd_job *j) {
     sqlite3_stmt *st = NULL;
     int found = 0, multi = 0, anon = 0, votes = 0;
     if (sqlite3_prepare_v2(db,
-            "SELECT multi, anonymous, (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=p.message_id) "
+            "SELECT multi, anonymous, (SELECT COUNT(*) FROM poll_votes v WHERE v.message_id=p.message_id) + (SELECT COALESCE(SUM(carried),0) FROM poll_options o WHERE o.message_id=p.message_id) "
             "FROM polls p WHERE message_id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
         if (sqlite3_step(st) == SQLITE_ROW) {
@@ -1866,6 +1867,14 @@ static void store_forward(sqlite3 *db, uint64_t mid, const ocd_job *j) {
     sqlite3_bind_int  (st, 8, src_action);
     sqlite3_step(st);
     sqlite3_finalize(st);
+}
+
+void ocd_dbwriter_index_message(sqlite3 *db, uint64_t mid, uint64_t channel_id, const char *body, size_t len, uint64_t ts) {
+    ocw_mention_unresolved un;
+    uint16_t total = 0;
+    memset(&un, 0, sizeof un);
+    if (len >= 4 && !memcmp(body, "/me ", 4)) ocd_dbw_store_action(db, mid);
+    if (memchr(body, '@', len)) ocd_dbw_store_mentions(db, mid, channel_id, body, len, ts, &un, &total);
 }
 
 ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {

@@ -10134,6 +10134,37 @@ static void test_invite_by_address(void) {
     sqlite3_bind_int64(st, 1, (sqlite3_int64)kai);
     CHECK(st && sqlite3_step(st) == SQLITE_ROW && (uint64_t)sqlite3_column_int64(st, 0) == owner);
     sqlite3_finalize(st);
+    /* Somebody a workspace import brought, whom nobody had here (wsimport.h): an address alone
+     * lets nobody in, and an invitation to it lets them in as who they were, with what they had. */
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,email,display_name,created_at_ms,disabled) VALUES"
+                           " (900,'imported:x:7','Pat@Partner.example','Pat',1,1),(901,'local:old','kit@partner.example','Kit',1,1);"
+                           "INSERT INTO channels(id,kind,name,is_public,created_at_ms) VALUES (900,'channel','old',0,1);"
+                           "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES (900,900,1);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(direct_signin(w, 6, ISS[0], "pat", "pat@partner.example", 1, &err) == 0 && err == OCW_ERR_AUTH_NOT_ALLOWED);
+    r = invite_email(w, owner, "pat@partner.example");
+    CHECK(r && r->type == OCD_RES_INVITE_OK);
+    ocd_dbres_free(r);
+    CHECK(direct_signin(w, 7, ISS[0], "pat", "pat@partner.example", 0, &err) == 0);              /* nobody vouches for the address */
+    CHECK(direct_signin(w, 8, ISS[0], "pat", "pat@partner.example", 1, &err) == 900);
+    CHECK(direct_signin(w, 9, ISS[0], "pat", "pat@partner.example", 1, &err) == 900);            /* and is again */
+    st = NULL;
+    CHECK(sqlite3_prepare_v2(db, "SELECT display_name, disabled, (SELECT COUNT(*) FROM users WHERE lower(email)='pat@partner.example'), "
+                                 "(SELECT COUNT(*) FROM channel_members WHERE user_id=900 AND channel_id=900), COALESCE(invited_by,0) FROM users WHERE id=900;", -1, &st, NULL) == SQLITE_OK);
+    CHECK(st && sqlite3_step(st) == SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(st, 0), "Pat") && sqlite3_column_int(st, 1) == 0 &&
+          sqlite3_column_int(st, 2) == 1 && sqlite3_column_int(st, 3) == 1 && (uint64_t)sqlite3_column_int64(st, 4) == owner);
+    sqlite3_finalize(st);
+    /* One removed here, and not brought by an import, is not brought back by one. */
+    r = invite_email(w, owner, "kit@partner.example");
+    CHECK(r && r->type == OCD_RES_INVITE_OK);
+    ocd_dbres_free(r);
+    uint64_t kit = direct_signin(w, 10, ISS[0], "kit", "kit@partner.example", 1, &err);
+    CHECK(kit != 0 && kit != 901);
+    /* Somebody let in for who they are, saying an address nobody vouches for, is not who it was. */
+    char why[200];
+    CHECK(sqlite3_exec(db, "INSERT INTO users(id,subject,email,display_name,created_at_ms,disabled) VALUES (950,'imported:x:8','mo@partner.example','Mo',1,1);", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(ocd_dbwriter_configure_join_rules(w, "subject:https://sso.partner.example|mal", why, sizeof why) == 0);
+    uint64_t mal = direct_signin(w, 11, ISS[0], "mal", "mo@partner.example", 0, &err);
+    CHECK(mal != 0 && mal != 950);
     sqlite3_close(db);
     ocd_dbwriter_stop(w);
     cleanup_db(path);
@@ -12599,6 +12630,34 @@ static void test_todos(void) {
     CHECK(r && todo_of(r, list) && !todo_of(r, list)->tasks[0].done);
     ocd_dbres_free(r);
 
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
+/* Votes an import brought without their voters (wsimport.h) are counted with the rest, and
+ * hold a poll's options as votes do. */
+static void test_polls_carried(void) {
+    const char *path = tdb("polls_carried.db"), *opts[2] = { "Yes", "No" };
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t alice = reg(w, "pc-alice", "pw", OCW_ROLE_OWNER);
+    for (int multi = 0; multi < 2; multi++) {
+        ocd_dbres *r = post_poll(w, alice, OCD_DEFAULT_CHANNEL, 0, "Good?", opts, 2, (uint8_t)(OCW_POLL_ANONYMOUS | (multi ? OCW_POLL_MULTI : 0)), 0);
+        const uint64_t mid = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+        sqlite3 *db = NULL;
+        char q[160];
+        snprintf(q, sizeof q, "UPDATE poll_options SET carried=3-idx WHERE message_id=%llu;", (unsigned long long)mid);
+        CHECK(raw_open(path, &db) == SQLITE_OK && sqlite3_exec(db, q, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(db);
+        const uint8_t yes = 0;
+        r = vote(w, alice, OCD_DEFAULT_CHANNEL, mid, &yes, 1);
+        const struct ocd_replay_poll *p = poll_of(r, mid);
+        /* Three and two; who picked both cannot be known, so as few people as it could have been. */
+        CHECK(p && p->counts[0] == 4 && p->counts[1] == 2 && p->voters == (multi ? 4u : 6u));
+        ocd_dbres_free(r);
+    }
     ocd_dbwriter_stop(w);
     cleanup_db(path);
 }
@@ -18082,6 +18141,7 @@ int run_dbwriter_tests(void) {
     test_message_versions();
     test_actions();
     test_polls();
+    test_polls_carried();
     test_todos();
     test_oidc_limits_and_audit();
     test_auth_rate_limit();
