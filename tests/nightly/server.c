@@ -1248,6 +1248,49 @@ static void test_upgrades(void) {
     room_close(&r);
 }
 
+/* exports:
+ * - openchimed --export FILE writes the workspace's history to one compressed file, beside the running server, and prints the fingerprint it is signed by. (Operator)
+ * - openchimed --check-export FILE says whether an export is whole and unchanged: 0 yes, 1 no, 3 signed by a key it was not told of. (Operator)
+ * - An export never replaces a file that is there, and one that fails leaves none. (Operator)
+ */
+static void test_exports(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    CHECK(chan_post(&r.bob, 1, "for the record") == 0);
+    char data[600], file[700], fp[48] = "";
+    snprintf(data, sizeof data, "OPENCHIME_DATA_DIR=%s", ui_daemon_data(r.f.d));
+    snprintf(file, sizeof file, "%s/../workspace.tar.gz", ui_daemon_data(r.f.d));
+    const char *env[] = { data, NULL }, *ex[] = { "--export", file, NULL }, *ck[] = { "--check-export", file, NULL };
+    char *o = NULL;
+    CHECK(run_cli(env, ex, &o) == 0 && has(o, "openchimed: export: messages.jsonl: ") && has(o, "whose export fingerprint is"));
+    const char *at = o ? strstr(o, "fingerprint is\n\n    ") : NULL;
+    if (at) snprintf(fp, sizeof fp, "%.39s", at + 20);
+    CHECK(strlen(fp) == 39 && fp[4] == '-');
+    free(o);
+    struct stat st;
+    CHECK(stat(file, &st) == 0 && (st.st_mode & 0777) == 0600 && st.st_size > 100);
+    CHECK(run_cli(env, ex, &o) == 1 && has(o, "is there already"));                    /* never over another */
+    free(o);
+    /* Here it is this server's own; told whose, it is checked against that; elsewhere, it says whose it is and to compare. */
+    CHECK(run_cli(env, ck, &o) == 0 && has(o, "whole, and unchanged since it was signed") && has(o, fp) && has(o, "this server's own key"));
+    free(o);
+    const char *told[] = { "--check-export", file, fp, NULL }, *wrong[] = { "--check-export", file, "0000-0000-0000-0000-0000-0000-0000-0000", NULL };
+    CHECK(run_cli(NULL, told, &o) == 0 && has(o, "the key you named"));
+    free(o);
+    CHECK(run_cli(NULL, wrong, &o) == 1 && has(o, "signed by another key"));
+    free(o);
+    CHECK(run_cli(NULL, ck, &o) == 3 && has(o, fp) && has(o, "Compare that"));
+    free(o);
+    /* One byte of it changed. */
+    FILE *f = fopen(file, "r+b");
+    CHECK(f != NULL);
+    if (f) { fseek(f, (long)st.st_size / 2, SEEK_SET); int b = fgetc(f); fseek(f, (long)st.st_size / 2, SEEK_SET); fputc(b ^ 1, f); fclose(f); }
+    CHECK(run_cli(env, ck, &o) == 1 && has(o, "not a sound export"));
+    free(o);
+    room_close(&r);
+}
+
 /* A PROXY v2 header for TCP over IPv4 from `src` (dotted) to 127.0.0.1:443, or LOCAL (src NULL), into h: its length. */
 static size_t proxy_v2(uint8_t *h, const char *src) {
     static const uint8_t SIG[12] = { 0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A };
@@ -1728,6 +1771,7 @@ int run_server_tests(void) {
     FLOW(object_storage);
     FLOW(storage_maintenance);
     FLOW(upgrades);
+    FLOW(exports);
     FLOW(proxies);
     FLOW(connection_limits);
     FLOW(http_serving);

@@ -2895,13 +2895,16 @@ messages (author name, ARCH-74).*
   an operator can build their own.
 
 - **REQ-360.** A team has been able to **move its history into OpenChime, and an
-  operator to take a portable copy out** (ARCH-124). The export has been a
-  **documented, versioned folder** ([EXPORT.md](./details/EXPORT.md)): one JSON Lines
+  operator to take a portable copy out** (ARCH-124). The export has been
+  **one documented, versioned, compressed file** ([EXPORT.md](./details/EXPORT.md)): one JSON Lines
   file per kind — users, channels and DMs with their members, messages with
   their threads, reactions, pins, attachments — the attachments' bytes beside
-  them, and a manifest carrying the format version, record counts and digests.
+  them, and a manifest carrying the format version, record counts and digests. It has been
+  **signed by the workspace, and not encrypted**: anything changed in it, taken out or put in
+  since has been found before any of it was trusted, and a file signed by somebody else has
+  been told by its key's fingerprint.
   It has been written by an operator command of the daemon binary, run against
-  the workspace's own database. The import has read the same folder into a
+  the workspace's own database. The import has read the same file into a
   fresh or existing workspace, keeping **each message's original time and
   author**: a person has been **matched to an existing account by email**, and
   one with no match has been **created deactivated**, so authorship survived

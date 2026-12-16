@@ -2717,6 +2717,7 @@ const ocd_migration ocd_migrations[] = {
     { 125, MIGRATION_0125 },
     { 126, MIGRATION_0126 },
     { 127, MIGRATION_0127 },
+    { 128, OCD_EXPORT_KEY_TABLE },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

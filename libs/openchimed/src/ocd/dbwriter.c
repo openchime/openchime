@@ -12,6 +12,7 @@
  * dbwriter.<part>.c, one per feature; what they share is in dbwriter.priv.h.
  */
 
+#include "ocd/exportkey.h"
 #include "ocd/dbwriter.priv.h"
 
 static void auth_read_credential(ocd_dbwriter *w, sqlite3 *rdb, ocd_job *j);
@@ -2171,6 +2172,11 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
     if (local_issuer_load(w) != 0) {
         fprintf(stderr, "dbwriter: the local issuer could not be made\n");
         goto fail;
+    }
+    {   /* What this workspace's exports are signed with, made once. */
+        char pem[OCD_EXPORTKEY_PEM];
+        if (ocd_exportkey_load(w->db, 1, dbw_now_ms(), pem) != 0) fprintf(stderr, "dbwriter: the export key could not be made: --export has nothing to sign with, and refuses\n");
+        ocx_e2e_wipe(pem, sizeof pem);
     }
     if (b && b->factor_key_file) {
         b->factor = factor_key_settle(w, b->factor_key_file, b->factor_why, sizeof b->factor_why);

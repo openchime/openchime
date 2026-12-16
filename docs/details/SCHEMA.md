@@ -3248,3 +3248,16 @@ CREATE TABLE external_conversations (
 
 Mail is posted by one account, `system:email`, with no sign-in and `disabled`; each
 post carries the sender's name in `messages.author_name`.
+
+## 33dn. Migration 0128 — the key exports are signed with (REQ-360)
+
+```sql
+CREATE TABLE IF NOT EXISTS ident.export_key (
+  id INTEGER PRIMARY KEY CHECK (id = 1), key_pem TEXT NOT NULL, created_at_ms INTEGER NOT NULL
+);
+```
+
+In the identity database (§3bc): one P-256 key, made the first time the daemon starts with
+the table, that signs the workspace's exports and nothing else ([EXPORT.md](./EXPORT.md)
+§2.1). A daemon that finds an identity without it, one restored from before, makes the table
+and a key again; exports signed with the old one are still checked by its fingerprint.

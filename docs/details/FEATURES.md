@@ -42,7 +42,7 @@ Each behaviour is marked with where it applies:
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
 - [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (11 features)
-- [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (4 features)
+- [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (5 features)
 - [Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades](#running-the-server-settings-command-line-storage-tls-relay-central-services-limits-logs-upgrades) (39 features)
 - [Packaging, installing and releasing](#packaging-installing-and-releasing) (7 features)
 - [Building, testing and contributing](#building-testing-and-contributing) (14 features)
@@ -5369,6 +5369,13 @@ Each behaviour is marked with where it applies:
 - "<agent> has no tokens." *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ## Compliance and data: retention, audit log, export, import, legal hold
+
+### Workspace export
+
+- openchimed --export FILE writes the workspace's history to one compressed file, beside the running server, and prints the fingerprint it is signed by. *(Operator)* — `server/exports`
+- openchimed --check-export FILE says whether an export is whole and unchanged: 0 yes, 1 no, 3 signed by a key it was not told of. *(Operator)* — `server/exports`
+- An export never replaces a file that is there, and one that fails leaves none. *(Operator)* — `server/exports`
+- An export is signed, not encrypted: it holds private channels and DMs, readable. Encrypted DMs, drafts, sessions and passwords are never in it. *(Operator)* — not asserted: its contents are asserted in tests/test/wsexport.c
 
 ### Audit log
 

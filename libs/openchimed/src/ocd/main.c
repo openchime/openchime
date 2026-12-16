@@ -855,11 +855,15 @@ int main(int argc, char **argv) {
     }
     /* The workspace's history as files (wsexport.h, docs/details/EXPORT.md):
      * read from this configuration's database and file store, beside a running
-     * daemon or not, into a folder that is new or empty. */
+     * daemon or not, into one signed file. */
     if (argc == 2 && strcmp(argv[1], "--mail-signin") == 0) return mail_signin_cli();
     if (argc >= 2 && strcmp(argv[1], "--export") == 0) {
-        if (argc != 3) { fprintf(stderr, "usage: openchimed --export DIR\n"); return 2; }
+        if (argc != 3) { fprintf(stderr, "usage: openchimed --export FILE.tar.gz\n"); return 2; }
         return ocd_wsexport_cli(argv[2]);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--check-export") == 0) {
+        if (argc != 3 && argc != 4) { fprintf(stderr, "usage: openchimed --check-export FILE.tar.gz [FINGERPRINT]\n"); return 2; }
+        return ocd_wsexport_check_cli(argv[2], argc == 4 ? argv[3] : NULL);
     }
     /* Whether this daemon would run on the database at PATH, read-only and
      * writing nothing: the image's entrypoint asks before Litestream starts,
@@ -890,7 +894,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         fprintf(stderr, "openchimed: unknown argument '%s'\n", argv[i]);
-        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --config-reference | --config-env | --mail-signin]\n");
+        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --export FILE | --check-export FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin]\n");
         fprintf(stderr, "configuration is read from the environment; see CONFIG.md\n");
         return 2;
     }
