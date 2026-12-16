@@ -1277,13 +1277,17 @@ here.** The release-candidate builds it with buildah and, before pushing it,
 starts the amd64 image with podman twice over (`tools/dist/image.sh` and
 `db_restore.sh`):
 
-- **Plain:** no bucket and no key, so no replicator; `/healthz` answers.
+- **Plain:** no bucket and no key, so no replicator; `/healthz` answers, and the
+  image's own health check says so. The volume is one the daemon wrote as root, as
+  earlier images did, and a sign-in secret is mounted root-only: no process is
+  root, the whole volume is the account's and keeps its certificate, and the
+  secret is as it was. Once more on a new volume, on port 443 and with no health port.
 - **Replicated (ARCH-3, ARCH-39):** a bucket served as S3 on the runner by a pinned
   `rclone serve s3`, a process rather than a container (ARCH-38). A box given
   the deployment's six required `replica-*` files under `/etc/openchime`
   ([CONFIG.md](./CONFIG.md)) starts on an empty bucket, and its database and its identity
   reach the bucket under `<prefix>/db/` and `<identity prefix>/db/`, and
-  nothing outside them; after it is stopped, a box given the same files on an
+  nothing outside them, and nothing it wrote is root's; after it is stopped, a box given the same files on an
   empty volume restores both before the daemon starts and presents the first
   box's certificate — the identity (ARCH-66b) came back; a box given a data
   prefix never used beside the same identity prefix begins its data again and

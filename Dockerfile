@@ -41,4 +41,12 @@ ENV OPENCHIME_PORT=8443
 
 EXPOSE 8080 8443/tcp 8443/udp
 
+# No USER: the entrypoint starts as root to hand an existing volume and mounted
+# secrets over, and runs the daemon as an account that is not (ARCH-39).
+
+# Whether it answers /healthz, asked by bash's own sockets: the base has no HTTP
+# client. With the health port off there is nothing to ask. Kept only in an image
+# built in the docker format (tools/make/dist.mk): the OCI one has no place for it.
+HEALTHCHECK CMD ["/bin/bash", "-c", "[ \"$OPENCHIME_HEALTH_PORT\" = 0 ] && exit 0; exec 3<>\"/dev/tcp/127.0.0.1/$OPENCHIME_HEALTH_PORT\" && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '^HTTP/1.* 200 ' <&3"]
+
 ENTRYPOINT ["/entrypoint.sh"]

@@ -506,7 +506,7 @@ jobs:
             buildah manifest add "${BUILD_IMAGE}:build-${BUILD_ID}" "docker://${BUILD_IMAGE}@${d}"
             echo "${a}=${d}" >> "$GITHUB_OUTPUT"
           done
-          buildah manifest push --all --digestfile list.digest "${BUILD_IMAGE}:build-${BUILD_ID}" "docker://${BUILD_IMAGE}:build-${BUILD_ID}"
+          buildah manifest push --all --format v2s2 --digestfile list.digest "${BUILD_IMAGE}:build-${BUILD_ID}" "docker://${BUILD_IMAGE}:build-${BUILD_ID}"
           list=$(tr -d '[:space:]' < list.digest)
           [[ "$list" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::buildah reported no digest for the manifest list (${list:-nothing})"; exit 1; }
           echo "pushed ${BUILD_IMAGE}:build-${BUILD_ID}: ${list}"

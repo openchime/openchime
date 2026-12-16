@@ -48,7 +48,7 @@ from a release tarball with the `Dockerfile` in this repository:
 
 ```sh
 tools/packaging/image_context.sh openchimed-<N>-linux-amd64.tar.gz image
-buildah build --arch amd64 -f Dockerfile -t openchime:<N> image
+buildah build --format docker --arch amd64 -f Dockerfile -t openchime:<N> image
 podman run openchime:<N> --version
 ```
 
@@ -67,6 +67,20 @@ podman logs openchime 2>&1 | grep -i 'setup token'
 packages' `openchimed.env` unchanged: it sets
 `OPENCHIME_DATA_DIR=/var/lib/openchime`, which moves the data off the `/data`
 volume.
+
+The daemon does not run as root. The container starts as root only to give
+`/data` to the account it runs as, uid **10001**, and then holds one capability,
+`CAP_NET_BIND_SERVICE`: a volume an earlier image wrote as root is taken over at
+the first start, and needs nothing from you. With a directory of the host's in
+place of a volume, its files become that uid's. A secret file that only root can
+read (`secret_file`, `OPENCHIME_S3_FILE`) is copied for the daemon at each
+start, so a changed one takes effect at the next. A container started with
+`--user` stays that user, whose `/data` must be its own already. One that may
+not change user, as under `--cap-drop=ALL`, still starts, as root, and says so
+in its log (`entrypoint: user=root`).
+
+In the docker format, as built above, the image has a health check: `/healthz`,
+asked inside the container.
 
 Everything the daemon keeps is under `/data` (`OPENCHIME_DATA_DIR`): keep it on
 a volume, or a new container starts a new workspace. **8443** carries the

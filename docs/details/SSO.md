@@ -52,7 +52,8 @@ then `systemctl restart openchimed`. The daemon reads `secret_file` exactly as
 written, and expands neither `%d` nor `$CREDENTIALS_DIRECTORY`. The copy exists
 only while the service runs, so `openchimed --check-config` run by hand reports
 it unreadable while the service is stopped. In the image, `secret_file` is
-wherever the secret is mounted.
+wherever the secret is mounted, which may be root-only: the entrypoint, which
+starts as root, gives the daemon a copy of its own.
 
 Up to four connections may be named, `_1` to `_4`, and each is its own button in the client, with its label. Who may join is the join rules
 of [AUTH.md](./AUTH.md) §8.4, the same as for the relay: with `OPENCHIME_JOIN` unset, only

@@ -12,9 +12,85 @@ mkdir -p "$OPENCHIME_DATA_DIR"
 # whatever it was given, which makes the image impossible to interrogate without
 # overriding the entrypoint. Nothing below runs for an interrogation: it starts
 # no replicator and touches no storage.
+# It runs as whoever started it, so that it reads and writes the files it is named;
+# what it leaves in the data directory is taken over at the next start, below.
 if [ "$#" -gt 0 ]; then
   exec /usr/local/bin/openchimed "$@"
 fi
+
+# --- The account it runs as (ARCH-39) ------------------------------------------
+# Root only prepares: the daemon, and Litestream around it, run as this account,
+# which is not root and holds the one capability the packaged unit gives it, to
+# bind a port below 1024. It is a number: the image has no such user by name,
+# and needs none. The image names no USER, because a volume an earlier image
+# wrote is root's, and the secrets a deployment mounts may be, and only root can
+# hand those over. A container started as another user stays that user. Tokens:
+#   entrypoint: user=10001     running as it
+#   entrypoint: user=<n>       started as another user, and left so
+#   entrypoint: user=root      root, and unable to stop being it; said why
+RUN_AS=10001
+as=""
+own() { :; }
+if [ "$(id -u)" != 0 ]; then
+  echo "entrypoint: user=$(id -u)"
+else
+  caps=-all
+  # Bit 10 of the bounding set: what this container may hold at all.
+  bound=$(sed -n 's/^CapBnd:[[:space:]]*//p' /proc/self/status)
+  [ $(( 0x$bound >> 10 & 1 )) -eq 0 ] || caps=-all,+net_bind_service
+  drop="setpriv --reuid=$RUN_AS --regid=$RUN_AS --clear-groups --no-new-privs --inh-caps=$caps --ambient-caps=$caps"
+  # Nor able to regain the others, where this container may say so.
+  if $drop --bounding-set=$caps true 2>/dev/null; then drop="$drop --bounding-set=$caps"; fi
+  # The directory itself last: until it is the account's, this is not finished.
+  if find "$OPENCHIME_DATA_DIR" -mindepth 1 ! -user "$RUN_AS" -exec chown -h "$RUN_AS:$RUN_AS" {} + &&
+     chown "$RUN_AS:$RUN_AS" "$OPENCHIME_DATA_DIR" && $drop test -w "$OPENCHIME_DATA_DIR"; then
+    as=$drop
+    own() { chown "$RUN_AS:$RUN_AS" "$@"; }
+    echo "entrypoint: user=$RUN_AS"
+  else
+    echo "entrypoint: user=root" >&2
+    echo "entrypoint: the daemon runs as root: this container may not change user, or $OPENCHIME_DATA_DIR cannot be given to another one" >&2
+  fi
+fi
+
+# A secret's file that the account cannot read, as one mounted 0600 and root's:
+# it is given a copy of its own, and the setting names that. The original stays
+# as it is. $1 the file, $2 the copy's name; the path to use is left in $file.
+PRIVATE=/run/openchime
+readable() {
+  file=$1
+  [ -n "$as" ] && [ -f "$1" ] && ! $as test -r "$1" || return 0
+  mkdir -p "$PRIVATE"
+  chmod 700 "$PRIVATE"
+  ( umask 077; cat "$1" > "$PRIVATE/$2" )
+  own "$PRIVATE" "$PRIVATE/$2"
+  file=$PRIVATE/$2
+}
+if [ -n "${OPENCHIME_S3_FILE:-}" ]; then
+  readable "$OPENCHIME_S3_FILE" s3
+  export OPENCHIME_S3_FILE="$file"
+fi
+if [ -n "${OPENCHIME_EXTRA_CA:-}" ]; then
+  readable "$OPENCHIME_EXTRA_CA" extra-ca
+  export OPENCHIME_EXTRA_CA="$file"
+fi
+if [ -n "${OPENCHIME_DLP_CA:-}" ]; then
+  readable "$OPENCHIME_DLP_CA" dlp-ca
+  export OPENCHIME_DLP_CA="$file"
+fi
+for n in 1 2 3 4; do
+  eval "v=\${OPENCHIME_OIDC_CONNECT_$n:-}"
+  case ";$v" in *\;secret_file=*) ;; *) continue ;; esac
+  before=";$v"
+  before=${before%%;secret_file=*}
+  path=";$v"
+  path=${path#*;secret_file=}
+  after=""
+  case "$path" in *\;*) after=";${path#*;}" ;; esac
+  readable "${path%%;*}" "oidc-$n"
+  v="$before;secret_file=$file$after"
+  export "OPENCHIME_OIDC_CONNECT_$n=${v#;}"
+done
 
 # --- Replication (ARCH-3, ARCH-39) --------------------------------------------
 # What the boot did with the replica is said on one line of stable tokens,
@@ -64,7 +140,7 @@ done
 if [ -z "$present" ]; then
   echo "entrypoint: replica=off"
   echo "entrypoint: starting openchimed"
-  exec /usr/local/bin/openchimed
+  exec $as /usr/local/bin/openchimed
 fi
 
 # Some of the six but not all is a deployment that meant to replicate and got
@@ -123,8 +199,9 @@ DB="$OPENCHIME_DATA_DIR/openchime.db"
 IDENTITY_DB="$OPENCHIME_DATA_DIR/identity/identity.db"
 mkdir -p "$OPENCHIME_DATA_DIR/identity"
 chmod 700 "$OPENCHIME_DATA_DIR/identity"
+own "$OPENCHIME_DATA_DIR/identity"
 # Litestream's configuration, written fresh at every boot from the files above
-# and readable by root alone. The key pair is deliberately not in it: Litestream
+# and readable by the account it runs as alone. The key pair is deliberately not in it: Litestream
 # reads LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY from its own
 # environment, which this script sets for the Litestream commands only, so a
 # secret is never pasted into YAML, where a ':' or '#' in it would change what
@@ -168,6 +245,7 @@ EOF
   } > "$CONFIG"
 )
 chmod 600 "$CONFIG"
+own "$CONFIG"
 
 # A restore read from another place than the box replicates to: a configuration
 # of its own naming only the database there, used for the restore alone.
@@ -180,6 +258,7 @@ if [ -n "$restore_from" ]; then
     { echo "dbs:"; replica "$DB" "$restore_from"; } > "$RESTORE_CONFIG"
   )
   chmod 600 "$RESTORE_CONFIG"
+  own "$RESTORE_CONFIG"
 fi
 
 # The base carries no CA bundle; Litestream verifies the bucket's HTTPS against
@@ -209,7 +288,7 @@ restore() {
   # $if_any is one flag or none, so it is left unquoted on purpose.
   # shellcheck disable=SC2086
   if ! LITESTREAM_ACCESS_KEY_ID="$access_key" LITESTREAM_SECRET_ACCESS_KEY="$secret_key" \
-      /usr/local/bin/litestream restore -config "$config" -if-db-not-exists $if_any \
+      $as /usr/local/bin/litestream restore -config "$config" -if-db-not-exists $if_any \
       -integrity-check full "$@" "$db" || { [ "$need" = required ] && [ ! -e "$db" ]; }; then
     echo "entrypoint: $token=failed" >&2
     echo "entrypoint: the restore of the $what from the replica failed, so the daemon is not started: a daemon started without it would replace this workspace's identity and enrollment rather than recover them, and its enrollment ticket cannot be used twice. Fix the bucket, the key, the endpoint or the restore time and start the box again." >&2
@@ -238,7 +317,7 @@ rm -f /run/litestream-restore.yml
 # it runs, so the question is asked here, before Litestream starts, where the
 # status survives. Read-only: nothing is written and nothing replicated.
 rc=0
-/usr/local/bin/openchimed --check-data "$DB" || rc=$?
+$as /usr/local/bin/openchimed --check-data "$DB" || rc=$?
 if [ "$rc" -eq 4 ]; then
   echo "entrypoint: data=too-new" >&2
   echo "entrypoint: the database at $DB was written by a newer daemon, so this one is not started: run the newer image, or restore a copy this one wrote" >&2
@@ -247,7 +326,7 @@ fi
 # Any other failure to read it is the daemon's to report, as it opens it.
 
 # Attachments beside the replica (ARCH-70): the daemon's S3 store, under the
-# blob prefix, with the same key. Its URL is written to a file of root's alone
+# blob prefix, with the same key. Its URL is written to a file of the account's alone
 # and named to the daemon by OPENCHIME_S3_FILE, so the key is not in the
 # daemon's environment. The key and secret are percent-encoded for the URL.
 S3_FILE=/run/openchime-s3
@@ -265,6 +344,7 @@ if [ -n "$blob_prefix" ]; then
       "$host" "$bucket" "$blob_prefix" > "$S3_FILE"
   )
   chmod 600 "$S3_FILE"
+  own "$S3_FILE"
   export OPENCHIME_S3_FILE="$S3_FILE"
   echo "entrypoint: attachments=s3"
 fi
@@ -279,4 +359,4 @@ fi
 echo "entrypoint: replica=on"
 echo "entrypoint: starting openchimed, replicated to the bucket by Litestream"
 export LITESTREAM_ACCESS_KEY_ID="$access_key" LITESTREAM_SECRET_ACCESS_KEY="$secret_key"
-exec /usr/local/bin/litestream replicate -config "$CONFIG" -exec "/usr/bin/env -u LITESTREAM_ACCESS_KEY_ID -u LITESTREAM_SECRET_ACCESS_KEY -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY /usr/local/bin/openchimed"
+exec $as /usr/local/bin/litestream replicate -config "$CONFIG" -exec "/usr/bin/env -u LITESTREAM_ACCESS_KEY_ID -u LITESTREAM_SECRET_ACCESS_KEY -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY /usr/local/bin/openchimed"

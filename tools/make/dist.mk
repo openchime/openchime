@@ -80,7 +80,7 @@ else ifeq ($(PART),image)
 # From the packages' tarball, which `make dist PART=packages` left in build/dist/.
 dist:
 	tools/packaging/image_context.sh $(DIST)/openchimed-$(PKG_VERSION)-linux-$(PKG_ARCH).tar.gz build/image
-	buildah build --arch $(PKG_ARCH) -f Dockerfile -t $(IMAGE) build/image
+	buildah build --format docker --arch $(PKG_ARCH) -f Dockerfile -t $(IMAGE) build/image
 	tools/dist/image.sh $(IMAGE)
 	tools/dist/db_restore.sh $(IMAGE)
 else ifeq ($(PART),windows)

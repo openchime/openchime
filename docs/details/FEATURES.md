@@ -5838,6 +5838,8 @@ Each behaviour is marked with where it applies:
 - Data can begin again under a new prefix, keeping identity. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist (tools/dist/db_restore.sh)
 - Restoring to a time with no copy exits 3; a wrong secret fails; neither creates a database. *(Operator)* — not asserted: the image's entrypoint with Litestream; checked by make dist (tools/dist/db_restore.sh)
 - Replication without an identity prefix or endpoint is refused (exit 1). *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
+- In the image the server does not run as root, and takes over a volume an earlier image wrote as root. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/image.sh)
+- The image's health check asks `/healthz`. *(Operator)* — not asserted: the image's; checked by make dist (tools/dist/image.sh)
 - Without replica files the server runs without replication. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/image.sh)
 - Replication is set by six files in /etc/openchime: replica-endpoint, -bucket, -prefix, -identity-prefix, -accesskey, -secretkey. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
 - Optional: replica-restore-at, replica-restore-from, replica-blob-prefix. *(Operator)* — not asserted: the image's entrypoint; checked by make dist (tools/dist/db_restore.sh)
