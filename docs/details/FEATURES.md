@@ -134,6 +134,8 @@ Each behaviour is marked with where it applies:
 - Failures say "sign-in failed: try again" or "timed out reaching <host>" after 20 seconds. *(Desktop)* — not asserted: the 20 seconds run only before the browser opens, and a daemon on loopback answers or refuses at once; a server that took the connection and never answered would hold the app's synchronous probe in real time, which a run does not wait out
 - Remember me keeps the workspace and account name. *(Desktop)* — `signin/signing_in`
 - In the browser, sign-in navigates the page; the returned token is used once and removed from the address. *(Web)* — not tested: the browser client is not in the nightly yet
+- A browser stays signed in when its page is loaded again, without asking. *(Web)* — `web/signed_in`
+- Signed out, a page loaded again is signed out. *(Web)* — `web/signed_in`
 - In the browser, sign-in starts for the serving workspace and resumes on return: "the sign-in did not start in this tab". *(Web)* — not tested: the browser client is not in the nightly yet
 - "Sign in to OpenChime" takes the workspace and "[x] Remember me"; no password is typed in the terminal. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Sign-in offers "Ctrl+B <provider>" in the browser, or a device code for local accounts. *(Terminal)* — not tested: the terminal client is not in the nightly yet

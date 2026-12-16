@@ -707,7 +707,8 @@ its command is answered; one that needs the daemon ends on its barrier
 moves the clocks. A check that something did not happen stands behind a later
 answer that must follow it (§2.3).
 
-**The browser.** `files/pdf_web` runs the web client itself:
+**The browser.** The `web` suite and `files/pdf_web` run the web client itself:
+what only the page's own code does, its storage and its audio, runs nowhere else.
 `tests/nightly/browser.h` starts the machine's Chrome or Chromium headless,
 speaks the DevTools protocol to it on a pair of pipes, and opens the client
 `make build` made, from the harness daemon that serves it. The flow signs in on the daemon's
