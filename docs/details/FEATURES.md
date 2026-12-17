@@ -1358,7 +1358,7 @@ Each behaviour is marked with where it applies:
 - Scrolling up loads older pages until the start. *(Desktop)* — `messages/history_app`
 - Jumping to an unloaded message fetches around it, or says "Could not find that message." *(Desktop)* — `messages/permalinks_app`
 - Offline, loaded history stays readable; otherwise "Nothing loaded for this conversation yet. It appears once you are back online." *(Desktop)* — `messages/offline_app`
-- Empty states read "Select a channel to start reading." and "No messages yet: say hello." *(Desktop)* — `messages/history_app`
+- Empty states read "Select a channel to start reading." and, in a channel, "No messages yet: say hello, or set it up first." *(Desktop)* — `messages/history_app`
 - The transcript lays out the newest 2000 messages. *(Desktop)* — not asserted: a bound on what is laid out, with nothing a person sees at it but a transcript that still scrolls; paging back past it is asserted by `messages/history_app`
 - The newest messages sit at the bottom; a short thread reads top-down. *(Desktop)* — `messages/history_app`
 - Scrolling to the top shows "Loading older messages…". *(Desktop)* — `messages/history_app`

@@ -1201,7 +1201,7 @@ static void test_permalinks_app(void) {
  * - Scrolling up loads older pages until the start. (Desktop)
  * - Scrolling to the top shows "Loading older messages…". (Desktop)
  * - The newest messages sit at the bottom; a short thread reads top-down. (Desktop)
- * - Empty states read "Select a channel to start reading." and "No messages yet: say hello." (Desktop)
+ * - Empty states read "Select a channel to start reading." and, in a channel, "No messages yet: say hello, or set it up first." (Desktop)
  * - History is not cached on the device; the server remembers each person's read position. (All clients)
  * - A message shows its author's display name. (All clients)
  */
@@ -1225,7 +1225,7 @@ static void test_history_app(void) {
     if (c) {
         char nm[200];
         CHECK(open_conv(c, empty.channel_id) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "No messages yet: say hello."));
+        CHECK_SCREEN(c, ui_shows(c, "No messages yet: say hello, or set it up first."));
         /* First opened: its newest, at the bottom. */
         CHECK(open_conv(c, deep.channel_id) == 0);
         CHECK_SCREEN(c, lands_soon(c, line[299], 40) && !on_screen(c, line[0]));
