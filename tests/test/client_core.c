@@ -6175,6 +6175,32 @@ static void test_summary_file_frames(void) {
     sc_stop(s);
 }
 
+/* A thread's summary (OCW_SUM_THREAD): the request names the thread, and asking
+ * again after a failure names it again. */
+static void test_summary_thread_frames(void) {
+    stc *s = sc_start();
+    if (!s) return;
+    sc_drop(s);
+    const oca_model *m = sc_model(s);
+    uint32_t req = oca_client_summarize_thread(s->cl, 1, 900);
+    for (int again = 0; again < 2; again++) {
+        CHECK(req != 0 && m->summary_open && m->summary_scope == OCW_SUM_THREAD && m->summary_root == 900);
+        sc_step(s);
+        ocw_rbuf p; ocw_summarize sm;
+        CHECK(sc_read(s, OCW_MSG_SUMMARIZE, &p) && ocw_decode_summarize(&p, &sm) == OCW_OK && sm.req_id == req &&
+              sm.scope == OCW_SUM_THREAD && sm.thread_root == 900 && sm.attachment_id == 0 && sm.channel_id == 1);
+        if (again) break;
+        sc_feed_summary(s, req, OCW_SUM_FAILED);
+        CHECK(!m->summary_loading && m->summary_status == OCW_SUM_FAILED);
+        sc_drop(s);
+        uint32_t first = req;
+        req = oca_client_summary_retry(s->cl);
+        CHECK(req != first);
+    }
+    CHECK(oca_client_summarize_thread(s->cl, 1, 0) == 0);   /* no thread, no request */
+    sc_stop(s);
+}
+
 static void test_summary_frames(void) {
     stc *s = sc_start();
     if (!s) return;
@@ -11075,5 +11101,6 @@ int run_client_core_tests(void) {
     test_email_prefs_line();
     oc_test_rmtree(g_dir);
     test_summary_file_frames();
+    test_summary_thread_frames();
     return failures;
 }

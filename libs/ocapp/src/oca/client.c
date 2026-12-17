@@ -1091,8 +1091,9 @@ static int summary_send(oca_client *c) {
     cmd->channel_id = m->summary_channel;
     cmd->req_id = m->summary_req;
     cmd->scope = m->summary_scope;
-    cmd->message_id = m->summary_scope == OCW_SUM_THREAD ? m->summary_root : 0;   /* the thread */
-    cmd->message_id = m->summary_scope == OCW_SUM_FILE ? m->summary_attachment : 0;   /* the file */
+    cmd->message_id = m->summary_scope == OCW_SUM_THREAD ? m->summary_root        /* the thread */
+                    : m->summary_scope == OCW_SUM_FILE ? m->summary_attachment    /* the file */
+                    : 0;
     cmd->start_ms = m->summary_scope == OCW_SUM_RANGE ? m->summary_start : 0;
     cmd->end_ms = m->summary_scope == OCW_SUM_RANGE ? m->summary_end : 0;
     oca_queue_push(&c->cmds, cmd);
