@@ -1976,7 +1976,8 @@ where one exists.
   of kind `visitor` under the `visitor:` subject namespace, someone outside the
   workspace who writes in through the embeddable widget. Its **session has
   been its only authority**: its chat has been one thread in the channel a
-  workspace's widget lands in, which it has reached and nothing else, though
+  workspace's widget lands in, or one private channel made for it (REQ-418),
+  which it has reached and nothing else, though
   it has been a member of nothing ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3). A visitor has **not counted against the registered-user cap**
   ([AUTH.md](./details/AUTH.md) §2), which has counted people only. It has been absent from the
   directory and roster (REQ-289), and from presence and typing. Nobody has been
@@ -1992,6 +1993,16 @@ where one exists.
   alone and named its parts to a screen reader, and been there with what was said on the site's next
   page. It has said when a message was not sent and when the connection was
   lost, and has never shown as sent what did not arrive.
+- **REQ-418.** An operator has chosen **where a website's chats land and who
+  answers them**: each a thread in one channel, or each a private channel named
+  by a pattern, with a user group or named people notified of every new one. In a
+  chat's own channel a thread has been the team's, and the visitor has not been
+  sent it. **Outside the hours** the operator set, or with nobody who answers
+  online, a visitor who wrote has been told when somebody would reply, by their
+  own clock, and has been able to **leave an email address**, which the team has
+  read in the chat. A chat in which nothing was said for the days the operator
+  set has **ended**: its channel archived or its thread saying so, its visitor and
+  the address removed, and the ending audited ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3–§3b).
 - **REQ-323.** A person has been able to **connect their own AI client** to the
   workspace through the MCP surface, and that client has acted **as them, with
   exactly their access** — the channels and DMs they can read and post in, no

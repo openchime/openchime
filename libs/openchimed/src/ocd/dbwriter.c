@@ -301,6 +301,7 @@ void ocd_dbw_append_action(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t cha
 
 void ocd_dbres_free(ocd_dbres *r) {
     if (!r) return;
+    free(r->wg_gone);
     for (size_t i = 0; i < r->n_bm; i++) { free(r->bm_rows[i].title); free(r->bm_rows[i].address); }
     free(r->bm_rows);
     free(r->dmc.name);
@@ -609,7 +610,6 @@ static __thread ocd_dbres *g_notices;
  * told its roster row, so their clients know it before its first notice. */
 static __thread uint64_t g_sender_made;
 
-static uint64_t workspace_sender(sqlite3 *db);
 
 /* A local account's stored credential and its version (migration 0047), for the
  * auth pool to check a password against. 1 found, 0 no such account (or no
@@ -980,6 +980,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_TRANSCRIPT_POST) return ocd_dbw_process_transcript_post(w->db, j);
     if (j->type == OCD_JOB_WIDGET_SESSION) return ocd_dbw_process_widget_session(w->db, j);
     if (j->type == OCD_JOB_WIDGET_POLL)    return ocd_dbw_process_widget_poll(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_OPEN)    return ocd_dbw_process_widget_open(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_EMAIL)   return ocd_dbw_process_widget_email(w->db, j);
     if (j->type == OCD_JOB_CREATE_SEARCH_CHANNEL) return ocd_dbw_process_create_search_channel(w->db, j);
     if (j->type == OCD_JOB_SET_SEARCH_QUERY)      return ocd_dbw_process_set_search_query(w->db, j);
     if (j->type == OCD_JOB_RECORDING_START) return ocd_dbw_process_recording_start(w->db, j);
@@ -1026,7 +1028,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
 /* The workspace's own sender (SCHEMA.md §3be): its user id, made the first
  * time it is needed. No credential and no identity, so nothing signs in as
  * it. 0 if it could not be made. */
-static uint64_t workspace_sender(sqlite3 *db) {
+uint64_t ocd_dbw_workspace_sender(sqlite3 *db) {
     sqlite3_stmt *st = NULL;
     uint64_t id = 0;
     sqlite3_prepare_v2(db, "SELECT id FROM users WHERE is_system=1 ORDER BY id LIMIT 1;", -1, &st, NULL);
@@ -1056,7 +1058,7 @@ uint64_t ocd_dbw_notice_post(sqlite3 *db, uint64_t channel_id, const char *body,
 /* As ocd_dbw_notice_post, under `name` in place of the workspace's (a feed's
  * title, REQ-403) when it is not NULL. */
 uint64_t ocd_dbw_notice_post_as(sqlite3 *db, uint64_t channel_id, const char *name, const char *body, size_t len) {
-    uint64_t sys = workspace_sender(db);
+    uint64_t sys = ocd_dbw_workspace_sender(db);
     if (!sys || !channel_id || !body) return 0;
     if (len > OCW_MAX_BODY_SIZE) len = (size_t)ocd_dbw_utf8_prefix_len(body, OCW_MAX_BODY_SIZE);
     uint64_t ts = dbw_now_ms();
@@ -1086,17 +1088,22 @@ uint64_t ocd_dbw_notice_post_as(sqlite3 *db, uint64_t channel_id, const char *na
         r->broadcast_stored = ocd_dbw_broadcast_stored(db, mid);
         ocd_dbw_append_action(db, r, mid, channel_id, 1);
         ocd_dbw_load_members(db, channel_id, r);
-        ocd_dbres **tail = &g_notices;
-        while (*tail) tail = &(*tail)->next;
-        *tail = r;
+        ocd_dbw_also(r);
     }
     return mid;
+}
+
+/* `r` delivered after the job's own answer, as the notices it posted are. */
+void ocd_dbw_also(ocd_dbres *r) {
+    ocd_dbres **tail = &g_notices;
+    while (*tail) tail = &(*tail)->next;
+    *tail = r;
 }
 
 /* The DM between the workspace's own sender and `uid`, made if need be; 0 if
  * it cannot be. */
 static uint64_t workspace_dm_with(sqlite3 *db, uint64_t uid) {
-    uint64_t sys = workspace_sender(db), cid = 0;
+    uint64_t sys = ocd_dbw_workspace_sender(db), cid = 0;
     if (!sys || !uid || sys == uid) return 0;
     char key[48];
     snprintf(key, sizeof key, "%llu,%llu", (unsigned long long)(sys < uid ? sys : uid),

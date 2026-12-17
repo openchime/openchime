@@ -2113,6 +2113,7 @@ static void maybe_run_maintenance(ocd_dbwriter *dbw) {
     j->maint_batch      = ocd_nl_spol.batch;
     j->maint_evict      = (pressure && ocd_nl_spol.evict_enabled);
     j->audit_max_age_ms = ocd_nl_spol.audit_max_age_ms;
+    j->maint_widget_days = ocd_config_get()->widget.enabled ? (uint32_t)ocd_config_get()->widget.idle_days : 0;   /* WEB-WIDGET.md §3 */
     j->maint_rec_days   = (uint32_t)ocd_config_get()->call_recording.days;   /* CALLS.md §8 */
     j->maint_retention_days = (uint32_t)ocd_config_get()->retention_days;   /* REQ-250 */
     ocd_dbwriter_submit(dbw, j);

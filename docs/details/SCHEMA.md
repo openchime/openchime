@@ -3279,3 +3279,19 @@ ALTER TABLE poll_options ADD COLUMN carried INTEGER NOT NULL DEFAULT 0;
   not bring it back.
 - **`poll_options.carried`** — votes an imported anonymous poll had, whose voters are not
   known. An option's count is this and its `poll_votes` rows together.
+
+## 33dp. Migration 0130 — where a widget chat lands (REQ-418)
+
+```sql
+ALTER TABLE widget_sessions ADD COLUMN channel_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE widget_sessions ADD COLUMN email TEXT;
+```
+
+- **`widget_sessions.channel_id`** — the private channel the visitor's chat has to itself
+  ([WEB-WIDGET.md](./WEB-WIDGET.md) §3), `0` for a chat that is a thread in the widget channel,
+  as every one before this is. With it, `thread_root` (§3dc) is the chat's opening message, in
+  no thread. *Written* as the channel is made, and again when that one was archived and the
+  visitor writes on.
+- **`widget_sessions.email`** — the address the visitor left to be answered at, NULL until it
+  does. It goes with the row, which the maintenance pass deletes when the chat has been idle
+  for `OPENCHIME_WIDGET_IDLE_DAYS`.

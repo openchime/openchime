@@ -5183,7 +5183,11 @@ Each behaviour is marked with where it applies:
 - A visitor's session is made with a token shown once, which resumes it later; only the token's hash is kept. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
 - A visitor's first message opens a thread in the widget channel, "Chat with a visitor (from <site>) @<group>", notifying the answering group, whose members follow it. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
 - Every reply in that thread reaches the visitor, pushed over its WebSocket or answering its poll, held up to 25 seconds. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
-- A visitor reaches nothing but its own thread, and is a member of nothing. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A visitor reaches nothing but its own chat, and is a member of nothing. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- With `OPENCHIME_WIDGET_LANDING` a channel, each chat is a private channel named by its pattern, with who answers as its members; what is said in a thread there is not sent to the visitor. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- `OPENCHIME_WIDGET_ANSWERERS` takes a user group, people by name, or several of either. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- Archiving a chat's channel ends the chat; what the visitor writes after that begins another. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
+- A chat with nothing said in it for `OPENCHIME_WIDGET_IDLE_DAYS` (30) ends: the thread says so or the channel is archived, the visitor and the address they left are removed, and it is audited as widget.archive. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
 - A visitor's message is at most 4,000 characters; 30 requests a minute from one address, 600 from one site and 10 messages a minute from one visitor, then 429 with when to come back. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
 - A visitor's message that was taken and then refused, by the content check or an archived channel, is told to its WebSocket as not sent. *(Server)* — not asserted: the widget is a website's, which no client of this repository is; tests/test/netloop.c drives it over the wire
 - A site that includes the widget's script shows its bubble, and loads the chat behind it only when pressed. *(Web)* — `web/widget_chat`
@@ -5194,6 +5198,8 @@ Each behaviour is marked with where it applies:
 - A message past the limit says it was not sent, and can be sent again. *(Web)* — `web/widget_chat`
 - Where no WebSocket can be had, the chat is carried on by polling, both ways. *(Web)* — `web/widget_polls`
 - With the daemon gone the chat says the connection was lost, keeps what was written, and carries on when asked to. *(Web)* — `web/widget_polls`
+- Outside the hours it is answered in, a visitor who writes is told when somebody will reply, by their own clock, and can leave an email address. *(Web)* — `web/widget_away`
+- The address is in the chat, where the team reads it, and is not asked for again; a reply takes the notice away. *(Web)* — `web/widget_away`
 
 ### OAuth for AI clients
 

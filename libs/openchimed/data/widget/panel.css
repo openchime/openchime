@@ -14,6 +14,13 @@
 .said a { color: inherit; }
 .who { color: #424650; font-size: 12px; line-height: 16px; }
 .why { max-width: 85%; color: #b00000; font-size: 12px; line-height: 18px; text-align: right; }
+.away { padding: 10px 12px; border: 1px solid #c6c6cd; border-radius: 8px; color: #424650; }
+.away p { margin: 0; }
+.away form { margin: 8px 0 0; }
+.away label { display: block; }
+.away input { display: block; box-sizing: border-box; width: 100%; margin: 4px 0 8px; padding: 5px 10px; border: 1px solid #8c8c94; border-radius: 8px;
+  background: #fff; color: #0f141a; font: inherit; }
+.away input:focus-visible { outline: 2px solid #006ce0; outline-offset: 1px; }
 .lost { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 14px; }
 .lost > * { margin: 8px 0; }
 .panel footer { padding: 10px 14px 14px; border-top: 1px solid #c6c6cd; }

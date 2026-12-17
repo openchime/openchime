@@ -204,19 +204,20 @@ static int wg_shows(browser *b, const char *text, int mine) {
     snprintf(c, sizeof c, "[...w.querySelectorAll('.said:not(.out)%s p')].some((p) => p.textContent === '%s')", mine ? ".mine" : ":not(.mine)", text);
     return wg_until(b, c);
 }
-/* `text` where the keyboard is, and Enter. */
-static int wg_say(browser *b, const char *text) {
+/* `text` where the keyboard is; and that and Enter. */
+static int wg_type(browser *b, const char *text) {
     char p[300];
     snprintf(p, sizeof p, "{\"text\":\"%s\"}", text);
     char *m = br_call(b, "Input.insertText", p);
     free(m);
-    return m ? br_key(b, "Enter", 13) : -1;
+    return m ? 0 : -1;
 }
+static int wg_say(browser *b, const char *text) { return wg_type(b, text) == 0 ? br_key(b, "Enter", 13) : -1; }
 #define WG_BUTTON(name) "[..." WG ".querySelectorAll('button')].find((e) => e.textContent === '" name "')"
 #define WG_OPEN "!w.querySelector('.panel').hidden && w.activeElement === w.querySelector('textarea')"
 
-/* The site on a server of its own, and a daemon it may embed the chat of, which lands in #general. */
-static stub_http *widget_room(room *r, site *s) {
+/* The site on a server of its own, and a daemon it may embed the chat of, which lands in #general; `more`, a setting beside, or NULL. */
+static stub_http *widget_room(room *r, site *s, const char *more) {
     char path[1024], web[1200], now[64], origins[100];
     memset(r, 0, sizeof *r);
     stub_http *h = stub_http_start(site_page, s, NULL, NULL);
@@ -225,7 +226,7 @@ static stub_http *widget_room(room *r, site *s) {
     snprintf(web, sizeof web, "OPENCHIME_DEV_HARNESS_WEB=%s", path);
     snprintf(now, sizeof now, "OPENCHIME_HARNESS_WALL_MS=%lld", (long long)time(NULL) * 1000);
     snprintf(origins, sizeof origins, "OPENCHIME_WIDGET_ORIGINS=http://127.0.0.1:%d", stub_http_port(h));
-    const char *env[] = { web, now, "OPENCHIME_WIDGET=on", origins, "OPENCHIME_WIDGET_CHANNEL=general", NULL };
+    const char *env[] = { web, now, "OPENCHIME_WIDGET=on", origins, "OPENCHIME_WIDGET_CHANNEL=general", more, NULL };
     if (room_open(r, env) != 0) { room_close(r); stub_http_stop(h); r->f.d = NULL; return NULL; }
     s->daemon = ui_daemon_port(r->f.d);
     return h;
@@ -251,7 +252,7 @@ static void test_widget_chat(void) {
     room r;
     site s;
     char v[40], text[40];
-    stub_http *h = widget_room(&r, &s);
+    stub_http *h = widget_room(&r, &s, NULL);
     CHECK(h != NULL);
     if (!h) return;
     browser *b = br_open();
@@ -307,7 +308,7 @@ static const char NO_SOCKET[] = "{\"source\":\"const W = WebSocket; window.WebSo
 static void test_widget_polls(void) {
     room r;
     site s;
-    stub_http *h = widget_room(&r, &s);
+    stub_http *h = widget_room(&r, &s, NULL);
     CHECK(h != NULL);
     if (!h) return;
     browser *b = br_open();
@@ -334,6 +335,45 @@ done:
     stub_http_stop(h);
 }
 
+/* widget_away:
+ * - Outside the hours it is answered in, a visitor who writes is told when somebody will reply, by their own clock, and can leave an email address. (Web)
+ * - The address is in the chat, where the team reads it, and is not asked for again; a reply takes the notice away. (Web)
+ */
+static void test_widget_away(void) {
+    static const char D[7][10] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    room r;
+    site s;
+    char hours[60], cond[200];
+    const time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    const char *day = D[(lt.tm_wday + 2) % 7];             /* not today, whatever the hour */
+    snprintf(hours, sizeof hours, "OPENCHIME_WIDGET_HOURS=%.3s 09:00-17:00", day);
+    stub_http *h = widget_room(&r, &s, hours);
+    CHECK(h != NULL);
+    if (!h) return;
+    browser *b = br_open();
+    CHECK(b != NULL);
+    if (b) {
+        CHECK_PAGE(b, site_open(b, h) && br_press_of(b, WG ".querySelector('.bubble')") == 0 && wg_until(b, WG_OPEN) && wg_is(b, "!w.querySelector('.away')"));
+        CHECK_PAGE(b, wg_say(b, "Is anyone there?") == 0 && wg_shows(b, "Is anyone there?", 1));
+        snprintf(cond, sizeof cond, "/^We.ll reply after .*%s.* 0?9:00/.test(w.querySelector('.away p').textContent)", day);
+        CHECK_PAGE(b, wg_until(b, cond));
+        static const char LEAVE[] = WG_BUTTON("Send address");
+        CHECK_PAGE(b, wg_is(b, "(w.querySelector('.away input').focus(), w.querySelector('.away button').disabled)") && wg_type(b, "dana@example.com") == 0);
+        CHECK_PAGE(b, wg_until(b, "!w.querySelector('.away button').disabled") && br_press_of(b, LEAVE) == 0 &&
+                      wg_shows(b, "My email address is dana@example.com", 1));
+        CHECK_PAGE(b, wg_until(b, "w.querySelector('.away') && !w.querySelector('.away input')"));
+        const uint64_t root = (uint64_t)ui_db_int(r.f.d, "SELECT thread_root FROM widget_sessions WHERE email='dana@example.com'");
+        CHECK(root > 0 && said(r.f.d, 1, "My email address is dana@example.com") == 1);
+        CHECK_PAGE(b, chan_reply(&r.bob, 1, root, 0, "We are now.") == 0 && wg_shows(b, "We are now.", 0) && wg_is(b, "!w.querySelector('.away')"));
+    }
+done:
+    br_close(b);
+    room_close(&r);
+    stub_http_stop(h);
+}
+
 int run_web_tests(void) {
     printf("web: the web client in a browser, and the chat a website embeds\n");
     FLOW(signed_in);
@@ -341,5 +381,6 @@ int run_web_tests(void) {
     FLOW(audio_fallback);
     FLOW(widget_chat);
     FLOW(widget_polls);
+    FLOW(widget_away);
     return failures;
 }

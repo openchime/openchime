@@ -2599,6 +2599,12 @@ static const char M0129_IMPORTED[] =
     ") WITHOUT ROWID;"
     "ALTER TABLE poll_options ADD COLUMN carried INTEGER NOT NULL DEFAULT 0;";
 
+/* A widget chat may have a private channel of its own (channel_id, 0 for one that is a thread
+ * in the widget channel), and its visitor may have left an email address to be answered at. */
+static const char M0130_WIDGET_LANDING[] =
+    "ALTER TABLE widget_sessions ADD COLUMN channel_id INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE widget_sessions ADD COLUMN email TEXT;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2729,6 +2735,7 @@ const ocd_migration ocd_migrations[] = {
     { 127, MIGRATION_0127 },
     { 128, OCD_EXPORT_KEY_TABLE },
     { 129, M0129_IMPORTED },
+    { 130, M0130_WIDGET_LANDING },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

@@ -556,12 +556,18 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
        /* The web widget (WEB-WIDGET.md). SESSION: a visitor made (wg_create,
         * its token's hash wg_token and its site wg_origin) or found by its
         * token's hash; answered OCD_RES_WIDGET_SESSION (author_id the visitor,
-        * 0 for an unknown token; message_id its thread, 0 before it wrote).
-        * Write. POLL: the visitor user_id's thread after message wg_after, as
-        * the widget's JSON, answered OCD_RES_WIDGET_MESSAGES. Read. A visitor's
-        * own posts are SEND (the thread's root) and SEND_REPLY with `widget`
-        * set, which hold it to its own thread. */
-       OCD_JOB_WIDGET_SESSION = 330, OCD_JOB_WIDGET_POLL = 331,
+        * 0 for an unknown token; message_id its chat's opening, 0 before it wrote;
+        * channel_id where it is, wg_private when that is its own channel;
+        * wg_ready when it can write; `members` who answers; wg_emailed once
+        * it left an address). Write. POLL: the visitor user_id's chat after
+        * message wg_after, as the widget's JSON, answered
+        * OCD_RES_WIDGET_MESSAGES. Read. OPEN: where the chat user_id is about
+        * to begin goes, its channel made when it has one of its own, answered
+        * OCD_RES_WIDGET_OPENED. Write. EMAIL: the address `body` user_id left.
+        * Write. A visitor's own posts are SEND (the chat's opening, and every
+        * message in a channel of its own) and SEND_REPLY with `widget` set,
+        * which hold it to its own chat. */
+       OCD_JOB_WIDGET_SESSION = 330, OCD_JOB_WIDGET_POLL = 331, OCD_JOB_WIDGET_OPEN = 334, OCD_JOB_WIDGET_EMAIL = 335,
        /* Search channels (SEARCH-CHANNELS.md). CREATE: a channel of kind
         * 'search' named ch_name, its query `body` and its scope sc_scope,
         * for user_id. SET_QUERY: channel_id's query, by its creator, a notice
@@ -1063,6 +1069,7 @@ typedef struct ocd_job {
     uint64_t       files_before_ms, files_before_id;
     uint64_t       files_uploader;      /* LIST_FILES: one person's files only, 0 anyone's */
     uint64_t       audit_max_age_ms;  /* STORAGE_MAINT: age out audit entries past this */
+    uint32_t       maint_widget_days; /* STORAGE_MAINT: end the widget chats idle this long (0 = keep) */
     uint32_t       maint_rec_days;    /* STORAGE_MAINT: delete calls' recordings this old (0 = keep) */
     uint32_t       maint_retention_days; /* STORAGE_MAINT: delete messages and calls this old (REQ-250; 0 = keep) */
     int            maint_evict;       /* also evict oldest under pressure (REQ-215) */
@@ -1459,8 +1466,11 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
         * RECORDING_DONE's. */
        OCD_RES_TRANSCRIPT_LINES = 200, OCD_RES_TRANSCRIPT_POSTED = 201,
        /* WIDGET_SESSION's and WIDGET_POLL's answers: the messages one JSON
-        * object a line in `body` (message_id the last one's id, 0 for none). */
-       OCD_RES_WIDGET_SESSION = 210, OCD_RES_WIDGET_MESSAGES = 211,
+        * object a line in `body` (message_id the last one's id, 0 for none).
+        * OPENED: the chat of author_id goes in channel_id (0: nowhere), its own
+        * when wg_private, and opens with `body` (none when it is open already,
+        * at message_id). */
+       OCD_RES_WIDGET_SESSION = 210, OCD_RES_WIDGET_MESSAGES = 211, OCD_RES_WIDGET_OPENED = 212,
        /* A search channel made or its query changed: ch_* and sc_* for
         * CHANNEL_INFO and SEARCH_CHANNEL_INFO, to `members`. */
        OCD_RES_SEARCH_CHANNEL = 220,
@@ -1883,6 +1893,9 @@ typedef struct ocd_dbres {
     size_t         body_len;
     uint64_t      *members;   /* heap; user ids to fan the broadcast out to */
     size_t         n_members;
+    uint8_t        wg_private, wg_ready, wg_emailed;   /* WIDGET_SESSION, WIDGET_OPENED */
+    uint64_t      *wg_gone;   /* heap; STORAGE_MAINT: the visitors whose chats it ended */
+    size_t         n_wg_gone;
     /* REPLY_OK only: parallel to members, 1 where that member is in the thread
      * (ARCH-104). THREAD_REPLY's `participant` byte is the one per-recipient
      * field on a fan-out frame, and the net thread has no database to ask, so

@@ -16425,6 +16425,53 @@ static void test_retention_boundary(void) {
     cleanup_db(path);
 }
 
+/* A chat that is a thread, idle for its days: it says so, notifying nobody,
+ * the visitor's session and address go and what it said stays; one with
+ * anything said since, by anyone, is left, and so is every one while the pass
+ * keeps them for ever. A visitor who never wrote goes whole. */
+static void test_widget_idle(void) {
+    const char *path = tdb("widget_idle.db");
+    cleanup_db(path);
+    hold_clock(HELD_MS);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t a = reg(w, "ada", "pw-ada", OCW_ROLE_MEMBER);
+    ret_sql(path, "INSERT INTO users(id, subject, display_name, created_at_ms, kind) VALUES"
+                  " (901,'visitor:1','Visitor',1,'visitor'), (902,'visitor:2','Visitor',1,'visitor'), (903,'visitor:3','Visitor',1,'visitor');");
+    uint64_t r1 = ret_msg(path, 901, 60 * RET_DAY, 0, "Chat with a visitor"), r2 = ret_msg(path, 902, 60 * RET_DAY, 0, "Chat with a visitor");
+    uint64_t m1 = ret_msg(path, 901, 30 * RET_DAY + 1, r1, "Hello?");
+    ret_msg(path, 902, 60 * RET_DAY, r2, "Hello?");
+    ret_msg(path, a, 30 * RET_DAY, r2, "Hello");
+    char sql[600];
+    snprintf(sql, sizeof sql, "INSERT INTO widget_sessions(user_id, token_hash, origin, thread_root, created_at_ms, seen_at_ms, email) VALUES"
+                              " (901, x'01', 'https://a.test', %llu, 1, 1, 'dana@example.com'), (902, x'02', 'https://a.test', %llu, 1, 1, NULL),"
+                              " (903, x'03', 'https://a.test', 0, 1, 1, NULL);", (unsigned long long)r1, (unsigned long long)r2);
+    ret_sql(path, sql);
+    for (uint32_t days = 0; days <= 30; days += 30) {
+        ocd_job *j = ocd_job_new(OCD_JOB_STORAGE_MAINT, 0);
+        j->maint_grace_ms = 3600000;
+        j->maint_batch = 8;
+        j->maint_widget_days = days;
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_STORAGE_MAINT && r->n_wg_gone == (days ? 2u : 0u));
+        CHECK(!days || (r && r->n_wg_gone == 2 && r->wg_gone[0] == 901 && r->wg_gone[1] == 903));
+        ocd_dbres_free(r);
+        CHECK(ret_count(path, "SELECT COUNT(*) FROM widget_sessions WHERE ?1;", 1) == (days ? 1 : 3));
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM widget_sessions WHERE user_id=?1;", 902) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE id=?1 AND CAST(body AS TEXT)='Hello?';", m1) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages m JOIN users u ON u.id=m.author_id AND u.is_system=1 WHERE m.parent_id=?1 AND "
+                          "CAST(m.body AS TEXT)='This chat ended: nothing was said in it for 30 days.';", r1) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages m JOIN users u ON u.id=m.author_id AND u.is_system=1 WHERE m.parent_id=?1;", r2) == 0);
+    CHECK(ret_count(path, "SELECT disabled FROM users WHERE id=?1;", 901) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM users WHERE id=?1;", 903) == 0);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM audit_log WHERE action='widget.archive' AND target_id=?1 AND detail='idle for 30 days';", 901) == 1);
+    ocd_dbwriter_stop(w);
+    hold_clock(0);
+    cleanup_db(path);
+}
+
 static void test_retention_linked_rows(void) {
     const char *path = tdb("ret_rows.db");
     cleanup_db(path);
@@ -18159,6 +18206,7 @@ int run_dbwriter_tests(void) {
     test_dlp_audit();
     test_retention_off();
     test_retention_boundary();
+    test_widget_idle();
     test_retention_linked_rows();
     test_retention_attachments();
     test_file_recovery();

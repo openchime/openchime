@@ -480,6 +480,7 @@ ocd_dbres *ocd_dbw_process_storage_maint(sqlite3 *db, const ocd_job *j) {
      * §8): one older, from its call's end, goes -- its bytes and its row; the
      * message that carried it shows it gone, as any file reclaimed. */
     if (j->maint_rec_days) prune_recordings(db, r, cap, now, j->maint_rec_days);
+    if (j->maint_widget_days) ocd_dbw_widget_idle(db, r, now, j->maint_widget_days, j->maint_batch ? j->maint_batch : 64);
     /* Message retention (REQ-250): messages, and calls, past the age go, in one
      * transaction, a bounded batch a pass. */
     if (j->maint_retention_days) {

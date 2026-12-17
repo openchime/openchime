@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int kind_of(const char *js, char **out) { return ocd_widget_parse_frame(js, strlen(js), out); }
 
@@ -53,6 +54,77 @@ static void test_frames(void) {
     CHECK(kind_of(big, &out) == OCD_WIDGET_BAD);
 }
 
+static void test_email(void) {
+    char *out = NULL;
+    CHECK(kind_of("{\"type\":\"email\",\"email\":\"dana.lee+shop@mail.example.com\"}", &out) == OCD_WIDGET_EMAIL && out &&
+          !strcmp(out, "dana.lee+shop@mail.example.com"));
+    free(out);
+    const char *bad[] = { "", "dana", "@example.com", "dana@", "dana@example", "dana@.com", "dana@example.", "dana@a..com", "a@b@c.com",
+                          "dana lee@example.com", "dana@example.com\\nhi", "<dana@example.com>" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char js[120];
+        snprintf(js, sizeof js, "{\"type\":\"email\",\"email\":\"%s\"}", bad[i]);
+        CHECK(kind_of(js, &out) == OCD_WIDGET_BAD && out == NULL);
+    }
+    char longest[260];
+    memset(longest, 'a', sizeof longest);
+    snprintf(longest + 245, sizeof longest - 245, "@mail.com");               /* 254 bytes */
+    CHECK(strlen(longest) == 254 && ocd_widget_email_ok(longest));
+    snprintf(longest + 245, sizeof longest - 245, "@mails.com");
+    CHECK(!ocd_widget_email_ok(longest));
+}
+
+/* A moment on the wall clock where the server is, in ms. */
+static uint64_t at(int y, int mon, int d, int h, int m) {
+    struct tm t = { .tm_year = y - 1900, .tm_mon = mon - 1, .tm_mday = d, .tm_hour = h, .tm_min = m, .tm_isdst = -1 };
+    return (uint64_t)mktime(&t) * 1000;
+}
+
+/* The hours it is answered in, and the next opening outside them; through a
+ * weekend, a day with two spans, and the nights the clocks change. */
+static void test_hours(void) {
+    const char *was = getenv("TZ");
+    char keep[64];
+    snprintf(keep, sizeof keep, "%s", was ? was : "");
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    const char *week = "Mon-Fri 09:00-17:00, Sat 10:00-14:00";
+    uint64_t next = 7;
+    CHECK(ocd_widget_open_at("", at(2026, 12, 16, 3, 0), &next) == 1 && next == 0);          /* always */
+    /* Wednesday 16 December 2026. */
+    CHECK(ocd_widget_open_at(week, at(2026, 12, 16, 9, 0), &next) == 1 && next == 0);
+    CHECK(ocd_widget_open_at(week, at(2026, 12, 16, 16, 59), NULL) == 1);
+    CHECK(ocd_widget_open_at(week, at(2026, 12, 16, 8, 59), &next) == 0 && next == at(2026, 12, 16, 9, 0));
+    CHECK(ocd_widget_open_at(week, at(2026, 12, 16, 17, 0), &next) == 0 && next == at(2026, 12, 17, 9, 0));
+    CHECK(ocd_widget_open_at(week, at(2026, 12, 18, 18, 0), &next) == 0 && next == at(2026, 12, 19, 10, 0));
+    CHECK(ocd_widget_open_at(week, at(2026, 12, 19, 15, 0), &next) == 0 && next == at(2026, 12, 21, 9, 0));
+    /* One day a week, just closed: the same day next week. Two spans a day; days over the week's end; to midnight. */
+    CHECK(ocd_widget_open_at("Wed 09:00-10:00", at(2026, 12, 16, 10, 0), &next) == 0 && next == at(2026, 12, 23, 9, 0));
+    CHECK(ocd_widget_open_at("Wed 09:00-12:00,Wed 13:00-17:00", at(2026, 12, 16, 12, 30), &next) == 0 && next == at(2026, 12, 16, 13, 0));
+    CHECK(ocd_widget_open_at("Sat-Mon 09:00-17:00", at(2026, 12, 20, 12, 0), NULL) == 1 &&
+          ocd_widget_open_at("Sat-Mon 09:00-17:00", at(2026, 12, 16, 12, 0), &next) == 0 && next == at(2026, 12, 19, 9, 0));
+    CHECK(ocd_widget_open_at("Mon-Sun 00:00-24:00", at(2026, 12, 16, 23, 59), NULL) == 1);
+    /* The clocks go forward on Sunday 8 March 2026 and back on 1 November: 09:00 stays 09:00. */
+    CHECK(ocd_widget_open_at(week, at(2026, 3, 7, 20, 0), &next) == 0 && next == at(2026, 3, 9, 9, 0) && next - at(2026, 3, 7, 20, 0) == 36ull * 3600000);
+    CHECK(ocd_widget_open_at(week, at(2026, 10, 31, 20, 0), &next) == 0 && next == at(2026, 11, 2, 9, 0) && next - at(2026, 10, 31, 20, 0) == 38ull * 3600000);
+    const char *bad[] = { "Mon", "Mon 9:00-17:00", "Mon 09:00", "Mon 17:00-09:00", "Mon 09:00-09:00", "Mon 09:00-24:01", "Mon 09:60-10:00",
+                          "Mon- 09:00-17:00", "Monday 09:00-17:00", "weekdays 09:00-17:00", "Mon 09:00-17:00;", "Mon 09:00-17:00,", "Mon 09:00-17:00 Tue 09:00-17:00" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(ocd_widget_open_at(bad[i], at(2026, 12, 16, 9, 0), NULL) == -1);
+
+    /* A chat's channel: the day it is where the server is, and the visitor. */
+    char name[OCD_WIDGET_NAME_MAX + 1];
+    const char *pat = NULL;
+    CHECK(ocd_widget_landing("thread", &pat) == 0 && !pat);
+    CHECK(ocd_widget_landing("channel:support-{date}-{visitor}", &pat) == 1 && pat);
+    CHECK(pat && ocd_widget_channel_name(pat, "1a2b3c4d", at(2026, 12, 16, 23, 30), name, sizeof name) == 0 && !strcmp(name, "support-20261216-1a2b3c4d"));
+    CHECK(ocd_widget_channel_name("{visitor}", "1a2b3c4d", 0, name, 8) == -1);               /* does not fit */
+    const char *no[] = { "", "threads", "channel:", "channel:support", "channel:support-{date}", "channel:a b-{visitor}", "channel:#a-{visitor}",
+                         "channel:{name}-{visitor}", "channel:a-name-that-is-much-too-long-for-any-channel-to-have-{visitor}" };
+    for (size_t i = 0; i < sizeof no / sizeof no[0]; i++) CHECK(ocd_widget_landing(no[i], &pat) == -1);
+    if (was) setenv("TZ", keep, 1); else unsetenv("TZ");
+    tzset();
+}
+
 static void test_tokens(void) {
     uint8_t t[32], u[32], h1[32], h2[32];
     for (int i = 0; i < 32; i++) t[i] = (uint8_t)(i * 7 + 1);
@@ -92,6 +164,8 @@ int run_widget_tests(void) {
     printf("test_widget: the web widget's allowed sites, frames and their 4,000-character limit, tokens, a poll's after, routes\n");
     test_origins();
     test_frames();
+    test_email();
+    test_hours();
     test_tokens();
     test_query_and_routes();
     return failures;

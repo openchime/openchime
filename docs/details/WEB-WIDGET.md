@@ -2,13 +2,13 @@
 
 How a website lets its visitors chat with a workspace's team: a chat the site
 embeds, whose visitor writes in without an account and is answered in a thread
-the team sees (REQ-375, ARCH-129). This document is the daemon's design: the
+the team sees, or in a private channel of the chat's own (REQ-375, REQ-418, ARCH-129). This document is the daemon's design: the
 endpoint, the visitor and its session, where a chat lands, and the surface's
 security. Built: the endpoint (`libs/openchimed/src/ocd/widget.c` holds its pure parts,
 `libs/openchimed/src/ocd/netloop.widget.c` serves it, `libs/openchimed/src/ocd/dbwriter.widget.c` keeps its visitors and
-chats), with anonymous visitors, and the chat a site embeds (§8). Still to come, each its
-own change: visitors a site identifies, and business hours with what a visitor is told
-outside them.
+chats), with anonymous visitors, where their chats land, the hours they are answered in,
+and the chat a site embeds (§8). Still to come: visitors a site identifies, and answers
+written in advance.
 
 ## 1. Settings
 
@@ -17,9 +17,20 @@ path is a route, and each answers 404. On, it needs:
 
 - `OPENCHIME_WIDGET_ORIGINS`: the sites allowed to embed it, exact origins
   (`https://www.example.com`), separated by spaces or commas;
-- `OPENCHIME_WIDGET_CHANNEL`: the public channel the chats land in, by name;
-- `OPENCHIME_WIDGET_ANSWERERS`: the user group that answers them, by handle.
-  Empty, the channel's members see the chats and nobody is notified.
+- `OPENCHIME_WIDGET_CHANNEL`: the public channel the chats land in, by name,
+  unless each chat has a channel of its own;
+- `OPENCHIME_WIDGET_ANSWERERS`: who answers them, a user group by its handle,
+  people by their names, or several separated by commas. One that is neither
+  names nobody. Empty, the channel's members see the chats and nobody is
+  notified.
+
+And may have:
+
+- `OPENCHIME_WIDGET_LANDING`: `thread`, the default, or `channel:<name>`, a
+  private channel for each chat (§3);
+- `OPENCHIME_WIDGET_HOURS`: when it is answered (§3a);
+- `OPENCHIME_WIDGET_IDLE_DAYS`: how long a chat is kept open with nothing said
+  in it, 30 days unless set (§3b).
 
 ## 2. The visitor and its session
 
@@ -35,19 +46,68 @@ HTTP or in the first message of a WebSocket.
 
 ## 3. Where a chat lands
 
-A visitor's first message opens a **thread** in the widget channel. Its root is
-posted as the visitor, "Chat with a visitor (from <site>) @<answerers>", so the
-group's members are notified by the mention, and each of them follows the
+A visitor's first message opens its chat, which lands where
+`OPENCHIME_WIDGET_LANDING` says.
+
+**`thread`**: a thread in the widget channel. Its root is
+posted as the visitor, "Chat with a visitor (from <site>) @<answerers>", so
+those who answer are notified by the mention, and each of them follows the
 thread. The visitor's message is the thread's first reply, and every later one is
 a reply in it, as the visitor. Every reply a member posts in that thread goes back
 to the visitor.
 
-The visitor reaches nothing else. It is no member of the channel or of anything,
-so it reads nothing through membership. The writer holds its posts to its own
-thread: a root once, in the widget channel, and then replies whose thread is its
-session's (`ocd_dbw_widget_access`). It never signs in to the protocol, and is
+**`channel:<name>`**: a private channel for each chat. The name is the setting's,
+with `{visitor}`, which it must hold, as the first eight digits of the visitor's
+subject, and `{date}` as the day the chat began (`YYYYMMDD`, where the server
+is); one already taken has `-2` and so on after it. The workspace's own sender
+makes it, with those who answer as its members and its managers, so any of them
+can add others, or archive it when the chat is done. It needs somebody in
+`OPENCHIME_WIDGET_ANSWERERS`: with nobody there, a message is `503`. The same
+opening is posted in it, then the visitor's messages, each a message in the
+channel. What a member says in the channel goes to the visitor; **what is said in
+a thread there does not**, unless it is also sent to the channel, so a thread is
+where the team talks among itself. Once the channel is archived, the visitor's
+next message is refused as one not sent, and the one after begins another chat.
+A chat stays where it began when the setting changes.
+
+The visitor reaches nothing else. It is no member of either channel or of anything,
+so it reads nothing through membership, and no list of members shows it. The writer holds its posts to its own
+chat: an opening once, in the widget channel, and then replies whose thread is its
+session's; or messages in the channel its session names, in no thread
+(`ocd_dbw_widget_access`). It never signs in to the protocol, and is
 left out of the directory, presence and typing like every visitor (REQ-375). A
 typing frame is taken and goes nowhere.
+
+## 3a. When nobody is there
+
+The widget is answered in `OPENCHIME_WIDGET_HOURS`: days and hours such as
+`Mon-Fri 09:00-17:00, Sat 10:00-14:00`, separated by commas, in the server's
+time zone (the daemon's `TZ`, else the machine's), through its clock changes.
+Empty, always. A span ends the day it begins, at 24:00 at the latest; one that
+goes past midnight is two.
+
+Outside them, or in them with nobody who answers online (with nobody named, no
+member of the channel), the session's answer and the WebSocket's `ready` carry
+`"away":{"opens":<ms>,"email":<bool>}`: the next opening, or `0` when it is open
+and nobody is there; and whether an email address is still wanted. The chat says
+so under what the visitor wrote, the opening by the visitor's own clock, and
+offers a field for the address, until the team replies.
+
+An address given is kept on the visitor's session (`widget_sessions.email`) and
+said in the chat as the visitor, "My email address is <address>", which is where
+the team reads it. The daemon sends nothing to it.
+
+## 3b. When a chat ends
+
+A chat in which nobody has said anything for `OPENCHIME_WIDGET_IDLE_DAYS` is
+ended by the maintenance pass; 0 never ends one. A thread is given a last reply
+from the workspace, "This chat ended: nothing was said in it for 30 days.",
+which notifies nobody; a chat's own channel is archived. The visitor is removed:
+its session, with the address in it, is deleted and its account disabled, or
+deleted when it never wrote. What was said stays, until the workspace's
+retention (`OPENCHIME_RETENTION_DAYS`) takes it. Each is audited as
+`widget.archive`. The token is then unknown, so a visitor who comes back begins
+another chat.
 
 ## 4. The endpoint
 
@@ -58,14 +118,15 @@ allowing `GET`, `POST`, `Authorization` and `Content-Type`.
 
 | Request | Answer |
 |---|---|
-| `POST session` | `201 {"token","visitor"}`, `200 {"visitor"}`, or `401` |
-| `POST send`, body `{"type":"message","text":"..."}` | `202 {"ok":true}` once queued; `400` malformed, blank or over 4,000 characters; `401`; `503` when the channel names no public channel |
-| `GET poll?after=<id>` | `200 {"messages":[...]}`: what the visitor's thread holds after `id`, at most 50, held up to 25 seconds when there is nothing, then empty |
+| `POST session` | `201 {"token","visitor"}`, `200 {"visitor"}`, each with `"away"` when nobody is there (§3a), or `401` |
+| `POST send`, body `{"type":"message","text":"..."}` | `202 {"ok":true}` once queued; `400` malformed, blank or over 4,000 characters; `401`; `503` when a chat has nowhere to land |
+| `POST send`, body `{"type":"email","email":"..."}` | `202 {"ok":true}`; `400` when it is no address, or the visitor has no chat yet; `401` |
+| `GET poll?after=<id>` | `200 {"messages":[...]}`: what the visitor's chat holds after `id`, at most 50, held up to 25 seconds when there is nothing, then empty |
 | `GET ws` | a WebSocket (§5) |
 
 A message to the visitor is `{"type":"message","id","from","text","ts","mine"}`:
 `from` is the member's name, or `you` for the visitor's own; `mine` says which.
-The thread's root is not among them.
+The chat's opening is not among them.
 
 ## 5. The WebSocket
 
@@ -73,10 +134,10 @@ The thread's root is not among them.
 whose messages are text: each holds one or more JSON objects, one to a line. The
 first from the visitor is `{"type":"auth","token":"...","after":<id>}`; anything
 else first, or a token not known, is answered `{"type":"error","error":"unknown
-session"}` and closed. Signed in, it is sent `{"type":"ready","visitor":<id>}`,
-then what its thread holds after `after` (0 when not given), then each message
-of its thread as it is posted, its own among them. From the visitor,
-`{"type":"message","text"}` is a message, and `{"type":"typing"}` is taken. An
+session"}` and closed. Signed in, it is sent `{"type":"ready","visitor":<id>}`, with `"away"` when nobody is there (§3a),
+then what its chat holds after `after` (0 when not given), then each message
+of its chat as it is posted, its own among them. From the visitor,
+`{"type":"message","text"}` is a message, `{"type":"email","email"}` an address, and `{"type":"typing"}` is taken. An
 error, such as a limit, is `{"type":"error","error","retry_after"}`; the
 connection stays. A message taken and then not posted, because the content check
 ([DLP.md](./DLP.md)) refused it or the channel is archived, is
@@ -95,7 +156,7 @@ an account, so it is bounded on every side:
   or that has none, is refused `403` with no CORS headers, so a browser on any
   other site gets nothing it can read. The same holds for the WebSocket's upgrade.
 - **Tokens.** 32 random bytes, shown once; only their SHA-256 is stored. A token
-  reaches one visitor's own thread and nothing else (§3).
+  reaches one visitor's own chat and nothing else (§3).
 - **Limits.** 30 requests a minute from one address, 600 from one site, and 10
   messages a minute from one visitor, whether sent over HTTP or the WebSocket;
   past one, `429` with `Retry-After: 60`. A WebSocket's upgrade counts against its
@@ -103,25 +164,30 @@ an account, so it is bounded on every side:
   and a message at most 4,000 characters.
 - **Writes.** A visitor's posts go through the ordinary send path, with its rate
   limits, idempotency and checks, marked as the widget's so the writer holds them
-  to the visitor's thread (§3).
+  to the visitor's chat (§3).
 
 ## 7. Tests
 
 - `tests/test/widget.c`: the allowed sites, frames and their 4,000-character
-  limit, tokens, a poll's `after`, the routes.
+  limit, tokens, a poll's `after`, the routes, an email address, the hours and
+  the next opening through a clock change, and the name of a chat's channel.
 - `tests/test/netloop.c`: off answering 404; a site not allowed refused; a
   session made and resumed, a wrong token refused; a first message opening a
   thread in the channel that mentions the answering group, whose members follow
   it; a held poll answered by a member's reply, and another visitor's held poll
   answered empty; the writer refusing a visitor's post anywhere but its thread;
   the WebSocket's sign-in, history, live replies and messages, and a new
-  visitor's chat begun over it; each limit's 429.
+  visitor's chat begun over it; each limit's 429. And with a channel for each
+  chat: who is in it, what the visitor is and is not sent, its archiving, an
+  address kept and said, nobody there and the hours, and a chat idle too long.
+- `tests/test/dbwriter.c`: idle chats that are threads ended, at the limit's edge.
 - `tests/test/ioloop.c`: the WebSocket's upgrade refused from a site not
   allowed, text messages both ways, and a binary frame ending it.
 - `tests/nightly/web.c`: the chat itself, in a browser, on a site whose own
   styles would undo it: opened by the keyboard, written in, answered, found
   again on the next page, held to its limit, over a WebSocket and by polling,
-  and through the daemon going away and coming back.
+  and through the daemon going away and coming back; and told when somebody
+  will be there, with an address left.
 
 ## 8. What a site embeds
 

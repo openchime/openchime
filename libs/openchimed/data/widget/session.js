@@ -12,9 +12,10 @@ export function openChat(base, changed, news) {
   const key = "openchime.widget." + new URL(base).host;
   const chat = {
     messages: [],   /* {id, from, text, ts, mine}, oldest first */
-    outbox: [],     /* {n, text, state, why}: queued, sending, sent (taken, not seen back yet) or failed */
+    outbox: [],     /* {n, text, email, state, why}: queued, sending, sent (taken, not seen back yet) or failed */
     link: "idle",   /* idle (no chat yet), connecting, on, lost */
     busy: false,    /* lost for asking too often */
+    away: null,     /* {opens, email} while nobody is there: when somebody will be (ms, 0 unknown), and whether an address is wanted */
   };
   let token = null, last = 0, count = 0, turn = 0, socket = null;
   /* Storage may be refused to a page: then the chat lasts as long as the page. */
@@ -87,6 +88,7 @@ export function openChat(base, changed, news) {
           heard(o);
         } else if (o.type === "ready") {
           ready = true;
+          chat.away = o.away || null;
           socket = ws;
           chat.link = "on";
           changed();
@@ -118,6 +120,12 @@ export function openChat(base, changed, news) {
     chat.link = "on";
     changed();
     flush();
+    /* Whether anybody is there, which a WebSocket is told as it signs in. */
+    const s = await ask("session", { token });
+    if (mine !== turn) return;
+    const told = s && s.ok ? await s.json().catch(() => null) : null;
+    if (mine !== turn) return;
+    if (told) { chat.away = told.away || null; changed(); }
     while (mine === turn) {
       const r = await ask("poll?after=" + last);
       const got = r && r.ok ? await r.json().catch(() => null) : null;
@@ -142,12 +150,14 @@ export function openChat(base, changed, news) {
       const made = r && r.ok ? await r.json().catch(() => null) : null;
       if (!made) { lost(r && r.status === 429); return; }
       keep(made.token);
+      chat.away = made.away || null;
       o.state = "queued";
       connect();
       return;
     }
-    if (socket) { socket.send(JSON.stringify({ type: "message", text: o.text })); return; }
-    const r = await ask("send", { type: "message", text: o.text });
+    const frame = o.email ? { type: "email", email: o.email } : { type: "message", text: o.text };
+    if (socket) { socket.send(JSON.stringify(frame)); return; }
+    const r = await ask("send", frame);
     if (o.state !== "sending") return;
     if (r && r.status === 401) { forget(); return; }
     if (r && r.ok) o.state = "sent"; else fail(o, reason(r && r.status === 429));
@@ -156,6 +166,13 @@ export function openChat(base, changed, news) {
   }
 
   chat.send = (text) => { chat.outbox.push({ n: ++count, text, state: "queued" }); changed(); flush(); };
+  /* Where a reply may be sent: in the chat as the daemon words it, for the team to read there. */
+  chat.leave = (email) => {
+    chat.away = { ...chat.away, email: false };
+    chat.outbox.push({ n: ++count, text: "My email address is " + email, email, state: "queued" });
+    changed();
+    flush();
+  };
   chat.resend = (o) => { o.state = "queued"; changed(); flush(); };
   chat.connect = connect;
   const back = () => { if (chat.link === "lost" && !document.hidden) connect(); };

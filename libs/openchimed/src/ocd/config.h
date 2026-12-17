@@ -238,8 +238,10 @@ typedef struct {
 
     /* The web widget (WEB-WIDGET.md): on; the sites allowed to embed it,
      * exact origins separated by spaces or commas; the public channel its
-     * chats land in, by name; and the user group answering them, by handle. */
-    struct { int enabled; const char *origins, *channel, *answerers; } widget;
+     * chats land in, by name; who answers them, a user group's handle or
+     * people's names; "thread", or "channel:<pattern>" for a private channel
+     * a chat; the hours it is answered in; and the days an idle chat is kept. */
+    struct { int enabled; const char *origins, *channel, *answerers, *landing, *hours; int idle_days; } widget;
     /* Send-time data-loss prevention (REQ-277, DLP.md): the endpoint content
      * goes to before it is stored; `url` NULL is off. `central` once validated:
      * the endpoint is at OPENCHIME_ENROLL_URL's origin and the enrollment key

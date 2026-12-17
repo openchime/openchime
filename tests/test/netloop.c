@@ -7347,6 +7347,242 @@ static void test_widget_wire(void) {
     CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
 }
 
+/* What a connection was sent since it was last asked. */
+static size_t wg_heard(client *c, char *resp, size_t cap) {
+    size_t n = http_read_response(c, resp, cap);
+    ocd_netloop_seam_take_of(c->d->t, c->id);
+    return n;
+}
+
+/* A visitor's WebSocket signed in with `tok`: what it was told, in `resp`. */
+static int wg_ws(client *ws, const char *tok, char *resp, size_t cap) {
+    static const char UP[] = "GET /widget/v1/ws HTTP/1.1\r\nHost: chat.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: " WG_SITE "\r\n\r\n";
+    char auth[200];
+    if (http_seam_open(ws) != 0 || send_frame(ws, (const uint8_t *)UP, sizeof UP - 1) != 0) return -1;
+    int n = snprintf(auth, sizeof auth, "{\"type\":\"auth\",\"token\":\"%s\"}", tok);
+    if (send_frame(ws, (const uint8_t *)auth, (size_t)n) != 0) return -1;
+    return wg_heard(ws, resp, cap) > 0 && strstr(resp, "\"type\":\"ready\"") ? 0 : -1;
+}
+static int wg_write(client *ws, const char *json) { return send_frame(ws, (const uint8_t *)json, strlen(json)); }
+static int wg_post(client *c, uint64_t channel, uint64_t parent, int idem, const char *text) {
+    uint8_t buf[512]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    if (parent) {
+        ocw_send_reply r = {0}; r.channel_id = channel; r.parent_id = parent; memset(r.idem, idem, OCW_IDEM_SIZE); r.body = ocw_slice_str(text);
+        if (ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &r) != OCW_OK) return -1;
+    } else {
+        ocw_send r = {0}; r.channel_id = channel; memset(r.idem, idem, OCW_IDEM_SIZE); r.body = ocw_slice_str(text);
+        if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &r) != OCW_OK) return -1;
+    }
+    return send_frame(c, buf, w.len) == 0 && read_type(c, OCW_MSG_SEND_ACK, &hdr, &p) == 0 ? 0 : -1;
+}
+
+/* Each chat a private channel of its own, with the people who answer in it and
+ * nobody else; what is said there reaches the visitor and what is said in a
+ * thread there does not; archived, the next message begins another. Outside
+ * the hours, or with nobody who answers online, a visitor is told so and may
+ * leave an address. A chat idle for its days is ended, and its visitor gone. */
+static void test_widget_channels(void) {
+    const char *was = getenv("TZ");
+    char keep[64];
+    snprintf(keep, sizeof keep, "%s", was ? was : "");
+    setenv("TZ", "UTC0", 1);
+    tzset();
+    setenv("OPENCHIME_WIDGET", "on", 1);
+    setenv("OPENCHIME_WIDGET_ORIGINS", WG_SITE, 1);
+    setenv("OPENCHIME_WIDGET_LANDING", "channel:support-{date}-{visitor}", 1);
+    setenv("OPENCHIME_WIDGET_ANSWERERS", "nobody-here, @Bob, carol", 1);
+    setenv("OPENCHIME_WIDGET_IDLE_DAYS", "30", 1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_widget_ch.db") == 0);
+    if (own.dbw) {
+        CHECK(ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+        CHECK(ocd_dbwriter_register_local(own.dbw, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB) != 0);
+        CHECK(ocd_dbwriter_register_local(own.dbw, "carol", "pw-carol", OCW_ROLE_MEMBER, PW_KIB) != 0);
+        client a, b, ws;
+        uint64_t ua = 0, ub = 0;
+        CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+        static char resp[65536];
+        char tok[65], q[500];
+        uint64_t vis = 0;
+        ocw_header hdr; ocw_rbuf p;
+        uint8_t buf[512]; ocw_wbuf w;
+
+        pass_ms(61000);                                     /* the last test's minute limits, past */
+        /* Alice is here, but it is not she who answers. */
+        CHECK(wg_session("10.7.0.1", tok, &vis) == 0);
+        CHECK(wg_ws(&ws, tok, resp, sizeof resp) == 0 && strstr(resp, ",\"away\":{\"opens\":0,\"email\":true}}\n"));
+        client_close(&ws);
+        CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+        CHECK(wg_ws(&ws, tok, resp, sizeof resp) == 0 && !strstr(resp, "away"));
+        CHECK(main_db_int("SELECT COUNT(*) FROM channels WHERE name LIKE 'support-%';") == 0);   /* nothing said, no channel */
+
+        /* The first message: the channel, told to bob as it is made, then the opening, naming him, then the message. */
+        CHECK(wg_write(&ws, "{\"type\":\"message\",\"text\":\"Where is my order?\"}") == 0);
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"from\":\"you\",\"text\":\"Where is my order?\",") && !strstr(resp, "Chat with a visitor"));
+        static ocw_channel_info info;
+        CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &info) == OCW_OK);
+        const uint64_t ch = info.channel_id;
+        CHECK(!info.is_public && info.joined && info.name.len == 8 + 8 + 1 + 8 && !memcmp(info.name.ptr, "support-", 8));
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM channels c JOIN users u ON u.id=%llu WHERE c.id=%llu AND c.name='support-' || "
+                              "strftime('%%Y%%m%%d', c.created_at_ms/1000, 'unixepoch') || '-' || substr(u.subject, 9, 8) AND c.topic='Chat with a visitor from " WG_SITE "';",
+                 (unsigned long long)vis, (unsigned long long)ch);
+        CHECK(main_db_int(q) == 1);
+        ocw_broadcast bc;
+        char opening[200];
+        snprintf(opening, sizeof opening, "Chat with a visitor (from " WG_SITE ") <@U%llu> <@U", (unsigned long long)ub);
+        CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.channel_id == ch &&
+              bc.author_id == vis && bc.body.len > strlen(opening) && !memcmp(bc.body.ptr, opening, strlen(opening)));
+        CHECK(read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.channel_id == ch &&
+              bc.body.len == 18 && !memcmp(bc.body.ptr, "Where is my order?", 18));
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM mentions WHERE channel_id=%llu AND user_id=%llu;", (unsigned long long)ch, (unsigned long long)ub);
+        CHECK(main_db_int(q) == 1);
+        /* In it: bob and carol, who manage it, and the workspace that made it; not alice, and not the visitor. */
+        snprintf(q, sizeof q, "SELECT group_concat(name) = 'Workspace,bob,carol' FROM (SELECT u.display_name AS name FROM channel_members m "
+                              "JOIN users u ON u.id=m.user_id WHERE m.channel_id=%llu ORDER BY name);", (unsigned long long)ch);
+        CHECK(main_db_int(q) == 1);
+
+        /* Bob's answer, in the channel, is the visitor's; what he says in a thread there is not, unless it is also in the channel. */
+        CHECK(wg_post(&b, ch, 0, 0x21, "It ships today.") == 0);
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"from\":\"bob\",\"text\":\"It ships today.\",") && !strstr(resp, "Where is"));
+        CHECK(wg_post(&b, ch, bc.message_id, 0x22, "Check with the depot first") == 0);
+        CHECK(wg_heard(&ws, resp, sizeof resp) == 0);
+        CHECK(wg_write(&ws, "{\"type\":\"message\",\"text\":\"Thanks\"}") == 0);
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"text\":\"Thanks\"") && !strstr(resp, "depot"));
+        CHECK(wg_call("10.7.0.2", "GET", "/widget/v1/poll?after=0", WG_SITE, tok, NULL, resp, sizeof resp) == 200);
+        CHECK(strstr(resp, "Where is my order?") && strstr(resp, "It ships today.") && strstr(resp, "Thanks") && !strstr(resp, "depot") && !strstr(resp, "Chat with a visitor"));
+        /* A poll is answered by it too. */
+        {
+            client hp;
+            char preq[400];
+            snprintf(q, sizeof q, "SELECT MAX(id) FROM messages WHERE channel_id=%llu;", (unsigned long long)ch);
+            int pn = snprintf(preq, sizeof preq, "GET /widget/v1/poll?after=%d HTTP/1.1\r\nHost: chat.test\r\nOrigin: " WG_SITE
+                              "\r\nAuthorization: Bearer %s\r\n\r\n", main_db_int(q), tok);
+            CHECK(http_seam_open(&hp) == 0 && send_frame(&hp, (const uint8_t *)preq, (size_t)pn) == 0 && http_read_response(&hp, resp, sizeof resp) == 0);
+            CHECK(wg_post(&b, ch, 0, 0x23, "You are welcome") == 0);
+            CHECK(http_read_response(&hp, resp, sizeof resp) > 0 && strstr(resp, "You are welcome"));
+        }
+        /* The writer holds a visitor to its own channel, and out of the threads in it. */
+        {
+            const struct { int type; uint64_t channel, parent; } forged[2] = { { OCD_JOB_SEND_REPLY, ch, bc.message_id }, { OCD_JOB_SEND, 1, 0 } };
+            for (int k = 0; k < 2; k++) {
+                ocd_job *j = ocd_job_new(forged[k].type, 0);
+                CHECK(j && ocd_job_set_body(j, (const uint8_t *)"sneaky", 6) == 0);
+                if (!j) continue;
+                j->user_id = vis; j->widget = vis; j->channel_id = forged[k].channel; j->parent_id = forged[k].parent;
+                memset(j->idem, 0x50 + k, sizeof j->idem);
+                ocd_dbwriter_submit(own.dbw, j);
+            }
+            ocd_netloop_seam_pump(g_d->t);
+            CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='sneaky';") == 0);
+        }
+
+        /* Bob archives it, the chat done: the next message is refused once, then begins another, of the same name and a number. */
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0);                       /* what went before */
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_update_channel uc = { ch, OCW_CHUP_ARCHIVE, ocw_slice_str("") };
+        CHECK(ocw_encode_update_channel(&w, OCW_PROTOCOL_VERSION, &uc) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+        seam_work(g_d);
+        CHECK(wg_write(&ws, "{\"type\":\"message\",\"text\":\"One more thing\"}") == 0);
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"error\":\"not sent\""));
+        CHECK(wg_write(&ws, "{\"type\":\"message\",\"text\":\"One more thing\"}") == 0);
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"from\":\"you\",\"text\":\"One more thing\","));
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM widget_sessions s JOIN channels n ON n.id=s.channel_id JOIN channels o ON o.id=%llu "
+                              "WHERE s.user_id=%llu AND n.id<>o.id AND n.name=o.name || '-2' AND o.archived_at_ms IS NOT NULL AND n.archived_at_ms IS NULL;",
+                 (unsigned long long)ch, (unsigned long long)vis);
+        CHECK(main_db_int(q) == 1);
+
+        /* An address: refused before there is a chat, and when it is none; then kept, and said where the team reads it. */
+        char tok2[65];
+        uint64_t vis2 = 0;
+        CHECK(wg_session("10.7.0.3", tok2, &vis2) == 0);
+        CHECK(wg_call("10.7.0.3", "POST", "/widget/v1/send", WG_SITE, tok2, "{\"type\":\"email\",\"email\":\"dana@example.com\"}", resp, sizeof resp) == 400);
+        CHECK(wg_call("10.7.0.3", "POST", "/widget/v1/send", WG_SITE, tok, "{\"type\":\"email\",\"email\":\"dana\"}", resp, sizeof resp) == 400);
+        CHECK(wg_call("10.7.0.3", "POST", "/widget/v1/send", WG_SITE, tok, "{\"type\":\"email\",\"email\":\"dana@example.com\"}", resp, sizeof resp) == 202);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM widget_sessions s JOIN messages m ON m.channel_id=s.channel_id AND m.author_id=s.user_id "
+                              "WHERE s.user_id=%llu AND s.email='dana@example.com' AND CAST(m.body AS TEXT)='My email address is dana@example.com';", (unsigned long long)vis);
+        CHECK(main_db_int(q) == 1);
+        CHECK(wg_write(&ws, "{\"type\":\"email\",\"email\":\"dana@example.org\"}") == 0 && wg_heard(&ws, resp, sizeof resp) > 0 &&
+              strstr(resp, "My email address is dana@example.org"));
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM widget_sessions WHERE user_id=%llu AND email='dana@example.org';", (unsigned long long)vis);
+        CHECK(main_db_int(q) == 1);
+
+        /* Nobody who answers is here: told so, and not asked again for what was given. */
+        client_close(&b);
+        ocd_netloop_seam_pump(g_d->t);
+        char body[100];
+        snprintf(body, sizeof body, "{\"token\":\"%s\"}", tok);
+        CHECK(wg_call("10.7.0.4", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 200 && strstr(resp, "\"away\":{\"opens\":0,\"email\":false}"));
+
+        /* Thirty days with nothing said: the channel archived, the visitor gone and told, the one who wrote nothing with it, each audited. */
+        pass_ms(29ull * 86400000);
+        seam_work(g_d);
+        CHECK(main_db_int("SELECT COUNT(*) FROM widget_sessions;") == 2);
+        pass_ms(2ull * 86400000);
+        seam_work(g_d);
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "{\"type\":\"error\",\"error\":\"unknown session\"}\n"));
+        CHECK(!ocd_netloop_seam_is_open(g_d->t, ws.id));
+        CHECK(wg_call("10.7.0.5", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 401);
+        CHECK(main_db_int("SELECT COUNT(*) FROM widget_sessions;") == 0);
+        CHECK(main_db_int("SELECT COUNT(*) FROM channels WHERE name LIKE 'support-%' AND archived_at_ms IS NULL;") == 0);
+        CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE action='widget.archive' AND detail='idle for 30 days';") == 2);
+        client_close(&a);
+    }
+    own_end(&own);
+
+    /* The hours, on the clock's own day: closed now, and open a minute on. */
+    setenv("OPENCHIME_WIDGET_ANSWERERS", "alice", 1);
+    const time_t now = (time_t)(ocs_clock_wall_ms() / 1000);
+    struct tm lt;
+    gmtime_r(&now, &lt);
+    static const char D[7][4] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    const int tomorrow = (lt.tm_wday + 1) % 7;
+    char hours[40], opens[60];
+    snprintf(hours, sizeof hours, "%s 09:00-17:00", D[tomorrow]);
+    const unsigned long long nine = ((unsigned long long)now / 86400 + 1) * 86400 + 9 * 3600;
+    snprintf(opens, sizeof opens, "\"away\":{\"opens\":%llu,\"email\":true}", nine * 1000);
+    setenv("OPENCHIME_WIDGET_HOURS", hours, 1);
+    CHECK(own_begin(&own, "itest_widget_hr.db") == 0);
+    if (own.dbw) {
+        CHECK(ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+        client a;
+        uint64_t ua = 0;
+        static char resp[8192];
+        CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+        CHECK(wg_call("10.8.0.1", "POST", "/widget/v1/session", WG_SITE, NULL, "{}", resp, sizeof resp) == 201 && strstr(resp, opens));
+        pass_ms((nine - (unsigned long long)now) * 1000);
+        CHECK(wg_call("10.8.0.2", "POST", "/widget/v1/session", WG_SITE, NULL, "{}", resp, sizeof resp) == 201 && !strstr(resp, "away"));
+        client_close(&a);
+    }
+    own_end(&own);
+
+    /* With a channel for each chat and nobody to answer, there is nowhere for one. */
+    unsetenv("OPENCHIME_WIDGET_HOURS");
+    setenv("OPENCHIME_WIDGET_ANSWERERS", "nobody-here", 1);
+    CHECK(own_begin(&own, "itest_widget_no.db") == 0);
+    if (own.dbw) {
+        char tok[65];
+        uint64_t vis = 0;
+        static char resp[8192];
+        CHECK(wg_session("10.8.1.1", tok, &vis) == 0);
+        CHECK(wg_call("10.8.1.1", "POST", "/widget/v1/send", WG_SITE, tok, "{\"type\":\"message\",\"text\":\"hi\"}", resp, sizeof resp) == 503);
+    }
+    own_end(&own);
+    char cfgerr[256];
+    setenv("OPENCHIME_WIDGET_LANDING", "channel:support", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) != 0 && strstr(cfgerr, "OPENCHIME_WIDGET_LANDING"));
+    setenv("OPENCHIME_WIDGET_LANDING", "thread", 1);
+    setenv("OPENCHIME_WIDGET_HOURS", "weekdays", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) != 0 && strstr(cfgerr, "OPENCHIME_WIDGET_HOURS"));
+    static const char *const V[] = { "OPENCHIME_WIDGET", "OPENCHIME_WIDGET_ORIGINS", "OPENCHIME_WIDGET_LANDING", "OPENCHIME_WIDGET_ANSWERERS",
+                                     "OPENCHIME_WIDGET_HOURS", "OPENCHIME_WIDGET_IDLE_DAYS" };
+    for (size_t i = 0; i < sizeof V / sizeof V[0]; i++) unsetenv(V[i]);
+    if (was) setenv("TZ", keep, 1); else unsetenv("TZ");
+    tzset();
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
 static void test_mcp_wire(void) {
     setenv("OPENCHIME_MCP", "on", 1);
     /* A refill of one a minute: within this test the budget is spent by count
@@ -13546,6 +13782,7 @@ int run_netloop_tests(void) {
         test_search_channels();
         test_widget_off();
         test_widget_wire();
+        test_widget_channels();
         test_scim_off();
         test_scim_wire();
         test_oauth_wire();

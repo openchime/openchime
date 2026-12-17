@@ -3,8 +3,10 @@
 #include "oct/json.h"
 
 #include <mbedtls/sha256.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 int ocd_widget_origin_allowed(const char *list, const char *origin, size_t n) {
     if (!list || !origin || !n) return 0;
@@ -41,14 +43,14 @@ int ocd_widget_parse_frame(const char *js, size_t n, char **out) {
     if (d.n > 0 && d.t[0].type == JSMN_OBJECT && oct_json_get_str(&d, 0, "type", type, sizeof type) == 0) {
         if (!strcmp(type, "typing")) {
             kind = OCD_WIDGET_TYPING;
-        } else if (!strcmp(type, "message") || !strcmp(type, "auth")) {
-            int msg = type[0] == 'm';
+        } else if (!strcmp(type, "message") || !strcmp(type, "auth") || !strcmp(type, "email")) {
+            int msg = type[0] == 'm', mail = type[0] == 'e';
             char *buf = malloc(OCD_WIDGET_BODY_MAX + 1);
-            if (buf && oct_json_get_str(&d, 0, msg ? "text" : "token", buf, OCD_WIDGET_BODY_MAX + 1) == 0 &&
-                (!msg || (!blank(buf) && chars(buf) <= OCD_WIDGET_TEXT_MAX))) {
+            if (buf && oct_json_get_str(&d, 0, msg ? "text" : mail ? "email" : "token", buf, OCD_WIDGET_BODY_MAX + 1) == 0 &&
+                (!msg || (!blank(buf) && chars(buf) <= OCD_WIDGET_TEXT_MAX)) && (!mail || ocd_widget_email_ok(buf))) {
                 *out = buf;
                 buf = NULL;
-                kind = msg ? OCD_WIDGET_MESSAGE : OCD_WIDGET_AUTH;
+                kind = msg ? OCD_WIDGET_MESSAGE : mail ? OCD_WIDGET_EMAIL : OCD_WIDGET_AUTH;
             }
             free(buf);
         }
@@ -120,4 +122,106 @@ int ocd_widget_route(const char *path, size_t n) {
     for (size_t i = 0; i < sizeof R / sizeof R[0]; i++)
         if (strlen(R[i].name) == len && memcmp(path + pl, R[i].name, len) == 0) return R[i].r;
     return OCD_WIDGET_R_NONE;
+}
+
+int ocd_widget_email_ok(const char *s) {
+    size_t n = strlen(s);
+    const char *at = strchr(s, '@');
+    if (n > 254 || !at || at == s || strchr(at + 1, '@')) return 0;
+    const char *dot = strrchr(at, '.');
+    if (!dot || dot == at + 1 || !dot[1] || at[1] == '.' || strstr(at, "..")) return 0;
+    for (const char *p = s; *p; p++)
+        if ((unsigned char)*p <= ' ' || *p == 0x7F || strchr("<>()[],;:\\\"`", *p)) return 0;
+    return 1;
+}
+
+/* A day of the week at *p ("Mon"), past it; -1 when it is none. */
+static int day_of(const char **p) {
+    static const char D[7][4] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    for (int d = 0; d < 7; d++) if (!strncmp(*p, D[d], 3)) { *p += 3; return d; }
+    return -1;
+}
+
+/* A time of day at *p ("09:00", to "24:00"), past it, in minutes; or -1. */
+static int time_at(const char **p) {
+    const char *s = *p;
+    for (int i = 0; i < 5; i++) if (i == 2 ? s[i] != ':' : (s[i] < '0' || s[i] > '9')) return -1;
+    int h = (s[0] - '0') * 10 + s[1] - '0', m = (s[3] - '0') * 10 + s[4] - '0';
+    if (m > 59 || h * 60 + m > 24 * 60) return -1;
+    *p += 5;
+    return h * 60 + m;
+}
+
+int ocd_widget_open_at(const char *hours, uint64_t now_ms, uint64_t *next_ms) {
+    if (next_ms) *next_ms = 0;
+    const char *p = hours ? hours : "";
+    while (*p == ' ') p++;
+    if (!*p) return 1;
+    time_t now = (time_t)(now_ms / 1000), best = 0;
+    struct tm lt;
+    tzset();
+    if (!localtime_r(&now, &lt)) return 1;
+    int open = 0;
+    for (;;) {
+        while (*p == ' ') p++;
+        int from = day_of(&p), to = from;
+        if (from < 0) return -1;
+        if (*p == '-') { p++; to = day_of(&p); if (to < 0) return -1; }
+        if (*p != ' ') return -1;
+        while (*p == ' ') p++;
+        int s = time_at(&p);
+        if (s < 0 || *p++ != '-') return -1;
+        int e = time_at(&p);
+        if (e <= s) return -1;
+        while (*p == ' ') p++;
+        if (*p && *p != ',') return -1;
+        /* Today and the week after it: each day's opening and closing as the
+         * clock on the wall says them, whichever side of a clock change. */
+        for (int k = 0; k <= 7; k++) {
+            int day = (lt.tm_wday + k) % 7;
+            if ((day - from + 7) % 7 > (to - from + 7) % 7) continue;
+            struct tm a = lt, b = lt;
+            a.tm_mday += k; a.tm_hour = s / 60; a.tm_min = s % 60; a.tm_sec = 0; a.tm_isdst = -1;
+            b.tm_mday += k; b.tm_hour = e / 60; b.tm_min = e % 60; b.tm_sec = 0; b.tm_isdst = -1;
+            time_t ta = mktime(&a), tb = mktime(&b);
+            if (now >= ta && now < tb) open = 1;
+            if (ta > now && (!best || ta < best)) best = ta;
+        }
+        if (!*p) break;
+        p++;
+    }
+    if (!open && next_ms) *next_ms = (uint64_t)best * 1000;
+    return open;
+}
+
+int ocd_widget_landing(const char *v, const char **pattern) {
+    if (pattern) *pattern = NULL;
+    if (!v || !strcmp(v, "thread")) return 0;
+    if (strncmp(v, "channel:", 8) != 0 || !strstr(v + 8, "{visitor}")) return -1;
+    for (const char *p = v + 8; *p; p++) if ((unsigned char)*p <= ' ' || *p == '#' || *p == '@' || *p == 0x7F) return -1;
+    char name[OCD_WIDGET_NAME_MAX + 1];
+    if (ocd_widget_channel_name(v + 8, "00000000", 0, name, sizeof name) != 0 || strpbrk(name, "{}")) return -1;
+    if (pattern) *pattern = v + 8;
+    return 1;
+}
+
+int ocd_widget_channel_name(const char *pattern, const char *visitor, uint64_t now_ms, char *out, size_t cap) {
+    time_t now = (time_t)(now_ms / 1000);
+    struct tm lt;
+    char date[32];
+    tzset();
+    if (!localtime_r(&now, &lt) || !strftime(date, sizeof date, "%Y%m%d", &lt)) return -1;
+    size_t n = 0;
+    for (const char *p = pattern; *p;) {
+        const char *put = p;
+        size_t len = 1, skip = 1;
+        if (!strncmp(p, "{date}", 6)) { put = date; len = strlen(date); skip = 6; }
+        else if (!strncmp(p, "{visitor}", 9)) { put = visitor; len = strlen(visitor); skip = 9; }
+        if (n + len >= cap) return -1;
+        memcpy(out + n, put, len);
+        n += len;
+        p += skip;
+    }
+    out[n] = '\0';
+    return n ? 0 : -1;
 }

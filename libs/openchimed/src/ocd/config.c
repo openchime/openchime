@@ -2,6 +2,7 @@
  * strictly into ocd_config, the environment checked for names the registry
  * does not know, and the views the command line prints from the same table. */
 
+#include "ocd/widget.h"
 #include "ocd/mailaddr.h"
 #include "ocd/config.h"
 #include "ocd/config.priv.h"
@@ -881,6 +882,19 @@ int ocd_config_quiet_hours(const char *v, int *mode, int *start_min, int *end_mi
     if (start_min) *start_min = s % 1440;
     if (end_min) *end_min = e % 1440;
     return 1;
+}
+
+/* The web widget's landing and hours (widget.h). */
+int ocd_cfg_parse_widget_landing(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)c; (void)r;
+    if (ocd_widget_landing(v, NULL) >= 0) return 0;
+    return fail(err, errcap, name, v, "must be `thread`, or `channel:` and a channel name of at most 60 characters holding `{visitor}`");
+}
+
+int ocd_cfg_parse_widget_hours(ocd_config *c, const ocd_cfg_row *r, const char *name, const char *v, char *err, size_t errcap) {
+    (void)c; (void)r;
+    if (ocd_widget_open_at(v, 0, NULL) >= 0) return 0;
+    return fail(err, errcap, name, v, "must be days and hours, as in `Mon-Fri 09:00-17:00, Sat 10:00-14:00`");
 }
 
 /* The workspace's default quiet hours (OPENCHIME_DEFAULT_QUIET_HOURS):

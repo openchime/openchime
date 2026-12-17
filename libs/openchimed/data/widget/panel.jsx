@@ -11,6 +11,26 @@ import "./panel.css";
 const said = (text) => text.split(/(https?:\/\/[^\s<>"]*[^\s<>"'.,;:!?)\]])/).map((part, i) =>
   (i % 2 ? <a key={i} href={part} target="_blank" rel="noopener noreferrer nofollow">{part}</a> : part));
 
+/* Nobody is there: when somebody will be, by the visitor's own clock, and a place to leave an address. */
+function Away({ chat }) {
+  const [email, setEmail] = useState("");
+  const good = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const opens = chat.away.opens && new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" }).format(chat.away.opens);
+  return (
+    <div className="away">
+      <p>{opens ? "We\u2019ll reply after " + opens + "." : "Nobody is here right now. We\u2019ll reply as soon as we are back."}</p>
+      {chat.away.email && (
+        <form onSubmit={(e) => { e.preventDefault(); if (good) chat.leave(email.trim()); }}>
+          <label>Your email address, if you would like the reply there
+            <input type="email" autoComplete="email" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} />
+          </label>
+          <Button disabled={!good} formAction="submit">Send address</Button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 function Panel({ chat, workspace, color, ink, close, shown }) {
   const [text, setText] = useState("");
   const box = useRef(null), log = useRef(null), atEnd = useRef(true);
@@ -19,6 +39,7 @@ function Panel({ chat, workspace, color, ink, close, shown }) {
     borderColor: { default: color, hover: color, active: color } };
   useEffect(() => { if (shown) box.current.focus(); }, [shown]);
   useLayoutEffect(() => { if (atEnd.current) log.current.scrollTop = log.current.scrollHeight; });
+  const last = chat.messages[chat.messages.length - 1];
   const send = () => {
     if (!text.trim() || long) return;
     atEnd.current = true;
@@ -51,6 +72,7 @@ function Panel({ chat, workspace, color, ink, close, shown }) {
               : <span className="who">Sending…</span>}
           </div>
         ))}
+        {chat.away && last && last.mine && !chat.outbox.length && <Away chat={chat} />}
       </div>
       <div className="lost" role="status">
         {chat.link === "lost" && <>

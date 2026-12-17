@@ -18,10 +18,13 @@ typedef struct wg_req {
     int      create;               /* a session made, not resumed */
     uint8_t  token[32];            /* ...the token made, to hand back once */
     char     origin[256];          /* the site, as its browser sent it */
-    char    *text;                 /* SEND: the message (heap) */
+    char    *text;                 /* SEND: the message, or the address with `email` (heap) */
+    int      email;
     uint64_t after;                /* POLL: what the visitor has */
-    uint64_t visitor, root;        /* known once the session is */
-    uint64_t channel;              /* ...and the widget channel */
+    uint64_t visitor, root;        /* known once the session is; root 0 while it has no chat */
+    uint64_t channel;              /* ...where its chat is */
+    uint64_t own;                  /* ...and that again when the channel is the chat's own, else 0 */
+    int      ready;                /* a chat can be had */
     /* The WebSocket's: its connection, signed in, the last message it was
      * sent, and a read under way (and another wanted after it). */
     uint64_t conn_id;
@@ -32,13 +35,13 @@ typedef struct wg_req {
 /* A poll held with nothing to say yet: answered when its thread has a reply,
  * or empty at its deadline. */
 typedef struct wg_poll {
-    uint64_t conn_id, visitor, root, after, deadline;
+    uint64_t conn_id, visitor, root, own, after, deadline;
     struct wg_poll *next;
 } wg_poll;
 
-/* A visitor's first message, waiting for its chat's root to be stored. */
+/* A visitor's first message, waiting for its chat to be opened. */
 typedef struct wg_first {
-    uint64_t visitor, channel;
+    uint64_t visitor, channel, own;
     char    *text;
     struct wg_first *next;
 } wg_first;
@@ -152,10 +155,11 @@ int ocd_nl_on_widget(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
             wg_answer(c, 401, origin, "{\"error\":\"unknown session\"}", NULL);
             return -1;
         }
-        if (route == OCD_WIDGET_R_SEND &&
-            ocd_widget_parse_frame(req->body, req->body_len, &w->text) != OCD_WIDGET_MESSAGE) {
+        int kind = route == OCD_WIDGET_R_SEND ? ocd_widget_parse_frame(req->body, req->body_len, &w->text) : OCD_WIDGET_MESSAGE;
+        w->email = kind == OCD_WIDGET_EMAIL;
+        if (kind != OCD_WIDGET_MESSAGE && kind != OCD_WIDGET_EMAIL) {
             /* A typing frame is taken and goes nowhere: a visitor is shown typing to nobody (REQ-375). */
-            int typing = ocd_widget_parse_frame(req->body, req->body_len, &w->text) == OCD_WIDGET_TYPING;
+            int typing = kind == OCD_WIDGET_TYPING;
             ocd_nl_widget_req_free(w);
             if (typing) wg_answer(c, 202, origin, "{\"ok\":true}", NULL);
             else wg_answer(c, 400, origin, "{\"error\":\"a message is {\\\"type\\\":\\\"message\\\",\\\"text\\\":...}, at most 4000 characters\"}", NULL);
@@ -198,19 +202,57 @@ static int wg_post(ocd_dbwriter *dbw, uint64_t visitor, uint64_t channel, uint64
     return wg_post_as(dbw, visitor, channel, root, text, 1);
 }
 
-/* A visitor's message (`*text`, taken): a reply in its chat, or -- its first
- * -- the chat's root, the message to follow once the root is stored. */
+/* What `text` is said in: the chat's thread, or the channel it has to itself. */
+static int wg_say(ocd_dbwriter *dbw, const wg_req *w, const char *text) {
+    return wg_post(dbw, w->visitor, w->channel, w->own ? 0 : w->root, text);
+}
+
+/* A visitor's message (`*text`, taken): said in its chat, or -- its first --
+ * kept until the writer has found or made where the chat goes and its opening
+ * is stored. */
 static int wg_send_text(ocd_dbwriter *dbw, wg_req *w, char **text) {
-    if (w->root) return wg_post(dbw, w->visitor, w->channel, w->root, *text);
-    wg_first *f = calloc(1, sizeof *f);
-    if (!f) return -1;
-    char opening[400];
-    const char *h = ocd_config_get()->widget.answerers;
-    snprintf(opening, sizeof opening, "Chat with a visitor (from %s)%s%s", w->origin, h && *h ? " @" : "",
-             h && *h ? (h[0] == '@' ? h + 1 : h) : "");
-    f->visitor = w->visitor; f->channel = w->channel; f->text = *text; *text = NULL;
+    if (w->root) return wg_say(dbw, w, *text);
+    ocd_job *j = ocd_job_new(OCD_JOB_WIDGET_OPEN, 0);
+    wg_first *f = j ? calloc(1, sizeof *f) : NULL;
+    if (!f) { ocd_job_free(j); return -1; }
+    f->visitor = w->visitor; f->text = *text; *text = NULL;
     f->next = g_firsts; g_firsts = f;
-    return wg_post_as(dbw, w->visitor, w->channel, 0, opening, 0);
+    j->user_id = w->visitor;
+    ocd_dbwriter_submit(dbw, j);
+    return 0;
+}
+
+/* Where a reply may be sent, kept with the visitor and said in its chat, which
+ * is where the team reads it. */
+static int wg_give_email(ocd_dbwriter *dbw, const wg_req *w, const char *address) {
+    ocd_job *j = ocd_job_new(OCD_JOB_WIDGET_EMAIL, 0);
+    if (!j) return -1;
+    if (ocd_job_set_body(j, (const uint8_t *)address, strlen(address)) != 0) { ocd_job_free(j); return -1; }
+    j->user_id = w->visitor;
+    ocd_dbwriter_submit(dbw, j);
+    char said[300];
+    snprintf(said, sizeof said, "My email address is %s", address);
+    return wg_say(dbw, w, said);
+}
+
+/* What the writer's answer `r` says of a visitor, kept on its request. */
+static void wg_session(wg_req *w, const ocd_dbres *r) {
+    w->visitor = r->author_id;
+    w->root = r->message_id;
+    w->channel = r->channel_id;
+    w->own = r->wg_private ? r->channel_id : 0;
+    w->ready = r->wg_ready;
+}
+
+/* The visitor's number, and, outside the hours or with nobody who answers
+ * online, when somebody will be there (0: now is the time, but nobody is) and
+ * whether an email address would be taken. */
+static void wg_status(const ocd_dbres *r, conn **conns, char *out, size_t cap) {
+    uint64_t next = 0;
+    int open = ocd_widget_open_at(ocd_config_get()->widget.hours, ocd_nl_wall_ms(), &next) != 0, here = 0;
+    for (size_t i = 0; open && i < r->n_members && !here; i++) here = ocd_nl_presence_of(conns, r->members[i]) == OCW_PRESENCE_ONLINE;
+    int n = snprintf(out, cap, "\"visitor\":%llu", (unsigned long long)r->author_id);
+    if (!here) snprintf(out + n, cap - (size_t)n, ",\"away\":{\"opens\":%llu,\"email\":%s}", (unsigned long long)next, r->wg_emailed ? "false" : "true");
 }
 
 static void wg_poll_job(ocd_dbwriter *dbw, uint64_t conn_id, uint64_t visitor, uint64_t after) {
@@ -289,7 +331,7 @@ int ocd_nl_widget_ws_frame(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         return 0;
     }
     if (kind == OCD_WIDGET_TYPING) return 0;   /* shown to nobody: a visitor is not (REQ-375) */
-    if (kind != OCD_WIDGET_MESSAGE) {
+    if (kind != OCD_WIDGET_MESSAGE && !(kind == OCD_WIDGET_EMAIL && w->root)) {
         free(text);
         static const char BAD[] = "{\"type\":\"error\",\"error\":\"a message is {\\\"type\\\":\\\"message\\\",\\\"text\\\":...}, at most 4000 characters\"}";
         wg_ws_send(c, BAD, sizeof BAD - 1);
@@ -306,13 +348,13 @@ int ocd_nl_widget_ws_frame(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
         return 0;
     }
     if (g_rl_visitor) ocd_ratelimit_record(g_rl_visitor, key, now);
-    if (!w->channel) {
+    if (!w->ready) {
         free(text);
         static const char NOCH[] = "{\"type\":\"error\",\"error\":\"the widget has no channel\"}";
         wg_ws_send(c, NOCH, sizeof NOCH - 1);
         return 0;
     }
-    int rc = wg_send_text(dbw, w, &text);
+    int rc = kind == OCD_WIDGET_EMAIL ? wg_give_email(dbw, w, text) : wg_send_text(dbw, w, &text);
     free(text);
     return rc == 0 ? 0 : -1;
 }
@@ -322,16 +364,15 @@ int ocd_nl_widget_ws_frame(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, con
 static void wg_ws_result(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, wg_req *w, ocd_dbres *r) {
     if (r->type == OCD_RES_WIDGET_SESSION) {
         if (!r->author_id) { wg_ws_close(ep, conns, c, "{\"type\":\"error\",\"error\":\"unknown session\"}"); return; }
-        w->visitor = r->author_id;
-        w->root = r->message_id;
-        w->channel = r->channel_id;
+        wg_session(w, r);
         w->last = w->after;
         if (g_nlive == WG_LIVE_MAX) { wg_ws_close(ep, conns, c, "{\"type\":\"error\",\"error\":\"too many visitors\"}"); return; }
         g_live[g_nlive++] = w;
         w->live = 1;
         c->widget_ws = 2;                      /* signed in, as the widget signs in */
-        char ready[80];
-        int n = snprintf(ready, sizeof ready, "{\"type\":\"ready\",\"visitor\":%llu}", (unsigned long long)w->visitor);
+        char st[160], ready[200];
+        wg_status(r, conns, st, sizeof st);
+        int n = snprintf(ready, sizeof ready, "{\"type\":\"ready\",%s}", st);
         wg_ws_send(c, ready, (size_t)n);
         w->waiting = 1;
         wg_poll_job(dbw, c->conn_id, w->visitor, w->last);
@@ -363,7 +404,7 @@ int ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
             /* Nothing yet: held until a reply comes, or the poll's time is up. */
             wg_poll *p = calloc(1, sizeof *p);
             if (!p) { wg_answer(c, 500, w->origin, "{\"error\":\"out of memory\"}", NULL); wg_done(ep, conns, c); return 1; }
-            p->conn_id = c->conn_id; p->visitor = w->visitor; p->root = w->root; p->after = w->after;
+            p->conn_id = c->conn_id; p->visitor = w->visitor; p->root = w->root; p->own = w->own; p->after = w->after;
             p->deadline = ocd_nl_wall_ms() + OCD_WIDGET_POLL_MS;
             p->next = g_polls; g_polls = p;
             return 1;
@@ -388,13 +429,13 @@ int ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
         wg_done(ep, conns, c);
         return 1;
     }
-    w->visitor = r->author_id;
-    w->root = r->message_id;
+    wg_session(w, r);
     if (w->route == OCD_WIDGET_R_SESSION) {
-        char hex[65];
+        char hex[65], st[160];
+        wg_status(r, conns, st, sizeof st);
         if (w->create) ocd_widget_token_hex(w->token, hex);
-        if (w->create) snprintf(body, sizeof body, "{\"token\":\"%s\",\"visitor\":%llu}", hex, (unsigned long long)w->visitor);
-        else snprintf(body, sizeof body, "{\"visitor\":%llu}", (unsigned long long)w->visitor);
+        if (w->create) snprintf(body, sizeof body, "{\"token\":\"%s\",%s}", hex, st);
+        else snprintf(body, sizeof body, "{%s}", st);
         wg_answer(c, w->create ? 201 : 200, w->origin, body, NULL);
         wg_done(ep, conns, c);
         return 1;
@@ -404,27 +445,32 @@ int ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
         return 1;
     }
     /* SEND: the visitor's limit, then the post -- its chat begun first. */
-    w->channel = r->channel_id;
     char key[40];
     snprintf(key, sizeof key, "v:%llu", (unsigned long long)w->visitor);
     if (wg_limited(&g_rl_visitor, OCD_WIDGET_PER_VISITOR, key, c, w->origin)) { wg_done(ep, conns, c); return 1; }
-    if (!w->channel) {
+    if (w->email && !w->root) {
+        wg_answer(c, 400, w->origin, "{\"error\":\"there is no chat yet\"}", NULL);
+        wg_done(ep, conns, c);
+        return 1;
+    }
+    if (!w->ready) {
         wg_answer(c, 503, w->origin, "{\"error\":\"the widget has no channel\"}", NULL);
         wg_done(ep, conns, c);
         return 1;
     }
-    if (wg_send_text(dbw, w, &w->text) != 0) wg_answer(c, 500, w->origin, "{\"error\":\"out of memory\"}", NULL);
+    if ((w->email ? wg_give_email(dbw, w, w->text) : wg_send_text(dbw, w, &w->text)) != 0) wg_answer(c, 500, w->origin, "{\"error\":\"out of memory\"}", NULL);
     else wg_answer(c, 202, w->origin, "{\"ok\":true}", NULL);
     wg_done(ep, conns, c);
     return 1;
 }
 
-/* Polls on thread `root` (or the visitor's, still without one) asked again,
- * and the WebSockets on it read again. */
-static void wg_wake(ocd_dbwriter *dbw, uint64_t visitor, uint64_t root) {
+/* Polls on thread `root` or on the chat whose own channel is `channel` (or the
+ * visitor's, still without one) asked again, and the WebSockets on it read
+ * again. */
+static void wg_wake(ocd_dbwriter *dbw, uint64_t visitor, uint64_t root, uint64_t channel) {
     for (size_t i = 0; i < g_nlive; i++) {
         wg_req *w = g_live[i];
-        if (!((root && w->root == root) || (visitor && w->visitor == visitor))) continue;
+        if (!((root && w->root == root) || (channel && w->own == channel) || (visitor && w->visitor == visitor))) continue;
         if (visitor && w->visitor == visitor && root && !w->root) w->root = root;   /* its chat begun */
         if (w->waiting) { w->again = 1; continue; }
         w->waiting = 1;
@@ -432,7 +478,7 @@ static void wg_wake(ocd_dbwriter *dbw, uint64_t visitor, uint64_t root) {
     }
     for (wg_poll **pp = &g_polls; *pp;) {
         wg_poll *p = *pp;
-        if ((root && p->root == root) || (visitor && p->visitor == visitor)) {
+        if ((root && p->root == root) || (channel && p->own == channel) || (visitor && p->visitor == visitor)) {
             *pp = p->next;
             wg_poll_job(dbw, p->conn_id, p->visitor, p->after);
             free(p);
@@ -450,26 +496,82 @@ void ocd_nl_widget_refused(conn **conns, uint64_t visitor) {
     }
 }
 
-void ocd_nl_widget_after(int ep, conn **conns, ocd_dbwriter *dbw, const ocd_dbres *r) {
-    (void)ep;
-    if (!g_firsts && !g_polls && !g_nlive) return;
-    if (r->type == OCD_RES_SEND_OK || r->type == OCD_RES_SEND_ERR) {
-        /* A visitor's chat begun (or refused): its first message follows. */
-        for (wg_first **pp = &g_firsts; *pp; pp = &(*pp)->next) {
-            wg_first *f = *pp;
-            if (f->visitor != r->author_id) continue;
-            *pp = f->next;
-            if (r->type == OCD_RES_SEND_OK && !r->duplicate) wg_post(dbw, f->visitor, f->channel, r->message_id, f->text);
-            else ocd_nl_widget_refused(conns, f->visitor);
-            free(f->text);
-            free(f);
-            break;
+/* The visitor's first message `*pp`, taken out of the waiting: what waits for
+ * its chat, or NULL. */
+static wg_first *wg_first_take(uint64_t visitor) {
+    for (wg_first **pp = &g_firsts; *pp; pp = &(*pp)->next) {
+        wg_first *f = *pp;
+        if (f->visitor != visitor) continue;
+        *pp = f->next;
+        return f;
+    }
+    return NULL;
+}
+
+static void wg_first_free(wg_first *f) {
+    if (f) free(f->text);
+    free(f);
+}
+
+/* Where the chat of `r`'s visitor goes: its opening posted there, the first
+ * message to follow; or, opened by another connection meanwhile, the message. */
+static void wg_opened(conn **conns, ocd_dbwriter *dbw, const ocd_dbres *r) {
+    wg_first *f = wg_first_take(r->author_id);
+    if (!f) return;
+    f->channel = r->channel_id;
+    f->own = r->wg_private ? r->channel_id : 0;
+    for (size_t i = 0; i < g_nlive; i++) {
+        if (g_live[i]->visitor != f->visitor) continue;
+        g_live[i]->channel = f->channel;
+        g_live[i]->own = f->own;
+        g_live[i]->root = r->message_id;
+    }
+    if (r->channel_id && r->message_id) {
+        wg_post(dbw, f->visitor, f->channel, f->own ? 0 : r->message_id, f->text);
+    } else if (r->channel_id && r->body) {
+        f->next = g_firsts; g_firsts = f;
+        if (wg_post_as(dbw, f->visitor, f->channel, 0, (const char *)r->body, 0) == 0) return;
+        f = wg_first_take(r->author_id);
+        ocd_nl_widget_refused(conns, r->author_id);
+    } else {
+        ocd_nl_widget_refused(conns, r->author_id);
+    }
+    wg_first_free(f);
+}
+
+/* The chats the idle pass ended: a visitor still connected is told its session
+ * is no more, and begins another if it writes. */
+static void wg_gone(int ep, conn **conns, const ocd_dbres *r) {
+    for (size_t k = 0; k < r->n_wg_gone; k++)
+        for (size_t i = g_nlive; i-- > 0;) {
+            if (i >= g_nlive || g_live[i]->visitor != r->wg_gone[k]) continue;
+            conn *c = ocd_nl_find_by_id(conns, g_live[i]->conn_id);
+            if (c) wg_ws_close(ep, conns, c, "{\"type\":\"error\",\"error\":\"unknown session\"}");
         }
-        if (r->type == OCD_RES_SEND_OK) wg_wake(dbw, r->author_id, r->message_id);
+}
+
+void ocd_nl_widget_after(int ep, conn **conns, ocd_dbwriter *dbw, const ocd_dbres *r) {
+    if (!g_firsts && !g_polls && !g_nlive) return;
+    if (r->type == OCD_RES_WIDGET_OPENED) {
+        wg_opened(conns, dbw, r);
+    } else if (r->type == OCD_RES_STORAGE_MAINT) {
+        wg_gone(ep, conns, r);
+    } else if (r->type == OCD_RES_SEND_OK) {
+        /* A visitor's chat begun: its first message follows. */
+        wg_first *f = r->duplicate ? NULL : wg_first_take(r->author_id);
+        if (f) wg_post(dbw, f->visitor, f->channel, f->own ? 0 : r->message_id, f->text);
+        wg_first_free(f);
+        wg_wake(dbw, r->author_id, r->message_id, r->channel_id);
+    } else if (r->type == OCD_RES_SEND_ERR) {
+        wg_first_free(wg_first_take(r->author_id));
+        /* Its channel archived, the chat is over: what it writes next begins another. */
+        for (size_t i = 0; i < g_nlive; i++)
+            if (g_live[i]->visitor == r->author_id && g_live[i]->own && r->err_code == OCW_ERR_CHANNEL_ARCHIVED) g_live[i]->root = g_live[i]->own = 0;
+        ocd_nl_widget_refused(conns, r->author_id);
     } else if (r->type == OCD_RES_REPLY_OK && !r->duplicate) {
         /* By its author too: a visitor's first message answers a poll held since
          * before its chat was begun, which knows no thread. */
-        wg_wake(dbw, r->author_id, r->parent_id);
+        wg_wake(dbw, r->author_id, r->parent_id, r->also_channel ? r->channel_id : 0);
     } else if (r->type == OCD_RES_REPLY_ERR) {
         ocd_nl_widget_refused(conns, r->author_id);
     }

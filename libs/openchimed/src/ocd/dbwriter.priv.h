@@ -280,7 +280,17 @@ ocd_dbres *ocd_dbw_process_transcript_post(sqlite3 *db, const ocd_job *j);
 /* The web widget (dbwriter.widget.c). */
 ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_widget_poll(sqlite3 *db, const ocd_job *j);
-/* Where a visitor's post (j->widget) may go: CH_OK for the root of its chat in
+ocd_dbres *ocd_dbw_process_widget_open(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_widget_email(sqlite3 *db, const ocd_job *j);
+/* The chats nothing has been said in for `days`, at most `batch`: ended, and
+ * their visitors removed (r->wg_gone). */
+void ocd_dbw_widget_idle(sqlite3 *db, ocd_dbres *r, uint64_t now, uint32_t days, uint32_t batch);
+/* The workspace's own sender, made the first time; and an answer delivered
+ * after the job's own. */
+uint64_t ocd_dbw_workspace_sender(sqlite3 *db);
+void ocd_dbw_also(ocd_dbres *r);
+/* Where a visitor's post (j->widget) may go: CH_OK in the private channel its
+ * chat has; else for the root of its chat in
  * the widget channel, once, and then for replies in that thread alone
  * (`root` the reply's thread, 0 for a root); CH_ARCHIVED; else CH_DENIED. */
 int  ocd_dbw_widget_access(sqlite3 *db, const ocd_job *j, uint64_t root);

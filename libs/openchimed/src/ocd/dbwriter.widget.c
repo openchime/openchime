@@ -1,10 +1,14 @@
 /* The database writer (dbwriter.h): the web widget's visitors (WEB-WIDGET.md).
  * A visitor is a users row of kind 'visitor' (REQ-375) with a session; its
- * chat is a thread in the widget channel, rooted by its first message, and it
- * reaches nothing else: it is no member of the channel, and its posts are held
- * to its own thread here, not by membership. */
+ * chat is a thread in the widget channel, rooted by its first message, or a
+ * private channel made for it (OPENCHIME_WIDGET_LANDING), and it reaches
+ * nothing else: it is a member of no channel, its own included, and its posts
+ * are held to its own chat here, not by membership. */
 
 #include "ocd/dbwriter.priv.h"
+#include "ocd/widget.h"
+
+#include <ctype.h>
 
 /* The widget channel: the public, unarchived channel OPENCHIME_WIDGET_CHANNEL
  * names; 0 when it names none. */
@@ -22,28 +26,116 @@ static uint64_t widget_channel(sqlite3 *db) {
     return id;
 }
 
+/* The people `sql` finds for ?1 (a group's or a channel's id, or a name),
+ * added to *ids, each once. */
+static void people_add(sqlite3 *db, const char *sql, uint64_t id, const char *name, uint64_t **ids, size_t *n) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        if (name) sqlite3_bind_text(st, 1, name, -1, SQLITE_TRANSIENT); else sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            uint64_t u = (uint64_t)sqlite3_column_int64(st, 0);
+            size_t i = 0;
+            while (i < *n && (*ids)[i] != u) i++;
+            uint64_t *more = i < *n ? NULL : realloc(*ids, (*n + 1) * sizeof **ids);
+            if (more) { *ids = more; more[(*n)++] = u; }
+        }
+    }
+    sqlite3_finalize(st);
+}
+
+/* Who OPENCHIME_WIDGET_ANSWERERS names, each a group's handle or a person's
+ * name: their ids (heap), and in `mentions` how a chat's opening names them.
+ * One that is neither names nobody. */
+static size_t answerers(sqlite3 *db, uint64_t **ids, char *mentions, size_t cap) {
+    size_t n = 0, ml = 0;
+    *ids = NULL;
+    if (cap) mentions[0] = '\0';
+    const char *p = ocd_config_get()->widget.answerers;
+    while (p && *p) {
+        const char *e = strchr(p, ',');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        char one[128];
+        while (len && (isspace((unsigned char)*p) || *p == '@')) { p++; len--; }
+        while (len && isspace((unsigned char)p[len - 1])) len--;
+        snprintf(one, sizeof one, "%.*s", (int)(len < sizeof one ? len : sizeof one - 1), p);
+        size_t before = n;
+        uint64_t g = one[0] ? ocd_dbw_group_by_handle(db, one) : 0;
+        if (g) people_add(db, "SELECT m.user_id FROM user_group_members m JOIN users u ON u.id=m.user_id "
+                              "WHERE m.group_id=?1 AND u.disabled=0;", g, NULL, ids, &n);
+        else if (one[0]) people_add(db, "SELECT id FROM users WHERE lower(display_name)=lower(?1) AND kind='human' "
+                                        "AND disabled=0 AND is_system=0 ORDER BY id LIMIT 1;", 0, one, ids, &n);
+        char named[160] = "";
+        if (g) snprintf(named, sizeof named, " @%s", one);
+        else if (n > before) snprintf(named, sizeof named, " <@U%llu>", (unsigned long long)(*ids)[n - 1]);
+        if (ml + strlen(named) < cap) ml += (size_t)snprintf(mentions + ml, cap - ml, "%s", named);
+        p = e ? e + 1 : NULL;
+    }
+    return n;
+}
+
+/* A visitor's chat, as its session holds it: 0 when it has none of its own. A
+ * chat whose own channel was archived is over, and the next message begins
+ * another. */
+typedef struct { uint64_t channel, root; int emailed; char origin[256]; } wg_chat;
+static int chat_of(sqlite3 *db, uint64_t visitor, wg_chat *c) {
+    sqlite3_stmt *st = NULL;
+    int found = 0;
+    memset(c, 0, sizeof *c);
+    if (sqlite3_prepare_v2(db, "SELECT channel_id, thread_root, email IS NOT NULL, origin FROM widget_sessions WHERE user_id=?1;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)visitor);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            found = 1;
+            c->channel = (uint64_t)sqlite3_column_int64(st, 0);
+            c->root = (uint64_t)sqlite3_column_int64(st, 1);
+            c->emailed = sqlite3_column_int(st, 2);
+            snprintf(c->origin, sizeof c->origin, "%s", (const char *)sqlite3_column_text(st, 3));
+        }
+    }
+    sqlite3_finalize(st);
+    if (c->channel && ocd_dbw_channel_is_archived(db, c->channel)) c->channel = c->root = 0;
+    return found;
+}
+
+/* What the widget tells a visitor: where its chat is, whether it can have one,
+ * and who would answer it, whose presence says if anybody is there. */
+static void session_tell(sqlite3 *db, ocd_dbres *r) {
+    wg_chat c;
+    (void)chat_of(db, r->author_id, &c);
+    r->message_id = c.root;
+    r->wg_emailed = (uint8_t)c.emailed;
+    r->wg_private = c.channel != 0;
+    r->channel_id = c.channel ? c.channel : widget_channel(db);
+    r->n_members = answerers(db, &r->members, NULL, 0);
+    if (!c.root && ocd_widget_landing(ocd_config_get()->widget.landing, NULL) == 1) {
+        r->wg_ready = r->n_members != 0;
+        return;
+    }
+    r->wg_ready = r->channel_id != 0;
+    if (!r->n_members)
+        people_add(db, "SELECT m.user_id FROM channel_members m JOIN users u ON u.id=m.user_id "
+                       "WHERE m.channel_id=?1 AND u.disabled=0 AND u.is_system=0;", r->channel_id, NULL, &r->members, &r->n_members);
+}
+
 ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->type = OCD_RES_WIDGET_SESSION;
-    r->channel_id = widget_channel(db);       /* where its chat goes */
     uint64_t now = dbw_now_ms();
     sqlite3_stmt *st = NULL;
     if (!j->wg_create) {
-        /* Resumed by its token: the visitor, and its thread. */
-        if (sqlite3_prepare_v2(db, "SELECT s.user_id, s.thread_root FROM widget_sessions s JOIN users u ON u.id=s.user_id "
+        /* Resumed by its token: the visitor, and its chat. */
+        if (sqlite3_prepare_v2(db, "SELECT s.user_id FROM widget_sessions s JOIN users u ON u.id=s.user_id "
                                    "WHERE s.token_hash=?1 AND u.kind='visitor' AND u.disabled=0;", -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_blob(st, 1, j->wg_token, (int)sizeof j->wg_token, SQLITE_STATIC);
-            if (sqlite3_step(st) == SQLITE_ROW) {
-                r->author_id = (uint64_t)sqlite3_column_int64(st, 0);
-                r->message_id = (uint64_t)sqlite3_column_int64(st, 1);
-            }
+            if (sqlite3_step(st) == SQLITE_ROW) r->author_id = (uint64_t)sqlite3_column_int64(st, 0);
         }
         sqlite3_finalize(st);
         if (r->author_id) {
             sqlite3_int64 v[2] = { (sqlite3_int64)r->author_id, (sqlite3_int64)now };
             ocd_dbw_call_exec(db, "UPDATE widget_sessions SET seen_at_ms=?2 WHERE user_id=?1;", 2, v, 0, NULL);
+            session_tell(db, r);
         }
         return r;
     }
@@ -80,36 +172,210 @@ ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j) {
         return r;
     }
     r->author_id = uid;
+    session_tell(db, r);
+    return r;
+}
+
+/* The private channel a chat is given, named by the pattern and the visitor,
+ * with who answers in it: theirs to manage, so theirs to archive when the chat
+ * is done. Made by the workspace's own sender. 0 when it cannot be. */
+static uint64_t chat_channel(sqlite3 *db, uint64_t visitor, const char *origin, const char *pattern, const uint64_t *who, size_t n) {
+    char subject[64] = "", base[OCD_WIDGET_NAME_MAX + 1], name[OCD_WIDGET_NAME_MAX + 16], topic[320];
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT substr(subject, 9, 8) FROM users WHERE id=?1 AND kind='visitor';", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)visitor);
+        if (sqlite3_step(st) == SQLITE_ROW) snprintf(subject, sizeof subject, "%s", (const char *)sqlite3_column_text(st, 0));
+    }
+    sqlite3_finalize(st);
+    uint64_t sys = ocd_dbw_workspace_sender(db), cid = 0, now = dbw_now_ms();
+    if (!subject[0] || !sys || ocd_widget_channel_name(pattern, subject, now, base, sizeof base) != 0) return 0;
+    ocd_job *cj = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 0);
+    if (!cj) return 0;
+    snprintf(topic, sizeof topic, "Chat with a visitor from %s", origin);
+    cj->user_id = sys;
+    cj->ch_topic = strdup(topic);
+    /* A visitor who comes back the same day has another of the same name. */
+    for (int k = 1; k < 100 && !cid; k++) {
+        if (k == 1) snprintf(name, sizeof name, "%s", base); else snprintf(name, sizeof name, "%s-%d", base, k);
+        free(cj->ch_name);
+        cj->ch_name = strdup(name);
+        ocd_dbres *c = ocd_dbw_process_create_channel(db, cj);
+        if (c && c->type == OCD_RES_CHANNEL_INFO) cid = c->channel_id;
+        else if (!c || c->err_code != OCW_ERR_CHANNEL_EXISTS) k = 100;
+        ocd_dbres_free(c);
+    }
+    ocd_job_free(cj);
+    for (size_t i = 0; cid && i < n; i++) {
+        ocd_dbw_add_membership(db, cid, who[i]);
+        sqlite3_int64 v[4] = { (sqlite3_int64)cid, (sqlite3_int64)who[i], (sqlite3_int64)sys, (sqlite3_int64)now };
+        ocd_dbw_call_exec(db, "INSERT OR IGNORE INTO channel_managers(channel_id, user_id, granted_by, granted_at_ms) "
+                              "VALUES(?1, ?2, ?3, ?4);", 4, v, 0, NULL);
+    }
+    return cid;
+}
+
+/* A channel as it now is, to everyone in it. */
+static void channel_tell(sqlite3 *db, uint64_t cid) {
+    ocd_dbres *i = calloc(1, sizeof *i);
+    if (!i) return;
+    i->type = OCD_RES_CHANNEL_INFO;
+    ocd_dbw_load_channel_info(db, cid, ocd_dbw_workspace_sender(db), i);
+    i->ch_fanout = 1;
+    ocd_dbw_load_members(db, cid, i);
+    ocd_dbw_also(i);
+}
+
+ocd_dbres *ocd_dbw_process_widget_open(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_WIDGET_OPENED;
+    r->author_id = j->user_id;
+    wg_chat c;
+    if (!ocd_dbw_user_is_visitor(db, j->user_id) || !chat_of(db, j->user_id, &c)) return r;
+    r->wg_private = c.channel != 0;
+    r->channel_id = c.channel ? c.channel : widget_channel(db);
+    r->message_id = c.root;
+    if (c.root) return r;                     /* open already */
+    uint64_t *who = NULL;
+    char names[800], opening[1200];
+    size_t n = answerers(db, &who, names, sizeof names);
+    const char *pattern = NULL;
+    if (!c.channel && ocd_widget_landing(ocd_config_get()->widget.landing, &pattern) == 1) {
+        r->channel_id = 0;
+        if (n && sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK) {
+            uint64_t cid = chat_channel(db, j->user_id, c.origin, pattern, who, n);
+            sqlite3_int64 v[2] = { (sqlite3_int64)j->user_id, (sqlite3_int64)cid };
+            /* A chat before this one, its channel archived, is over. */
+            ocd_dbw_call_exec(db, "UPDATE widget_sessions SET channel_id=?2, thread_root=0 WHERE user_id=?1;", 2, v, 0, NULL);
+            if (cid && sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) == SQLITE_OK) {
+                r->channel_id = cid;
+                r->wg_private = 1;
+                channel_tell(db, cid);
+            } else {
+                sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+            }
+        }
+    }
+    free(who);
+    int len = snprintf(opening, sizeof opening, "Chat with a visitor (from %s)%s", c.origin, names);
+    r->body = (uint8_t *)strdup(opening);
+    r->body_len = r->body ? (size_t)len : 0;
+    return r;
+}
+
+ocd_dbres *ocd_dbw_process_widget_email(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_OK;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE widget_sessions SET email=?2 WHERE user_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
+        sqlite3_bind_text(st, 2, (const char *)j->body, (int)j->body_len, SQLITE_STATIC);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
     return r;
 }
 
 int ocd_dbw_widget_access(sqlite3 *db, const ocd_job *j, uint64_t root) {
     if (!ocd_dbw_user_is_visitor(db, j->user_id) || j->widget != j->user_id) return CH_DENIED;
-    uint64_t ch = widget_channel(db);
-    if (!ch || ch != j->channel_id) return ocd_dbw_channel_is_archived(db, j->channel_id) ? CH_ARCHIVED : CH_DENIED;
     sqlite3_stmt *st = NULL;
     int have = 0;
-    uint64_t thread = 0;
-    if (sqlite3_prepare_v2(db, "SELECT thread_root FROM widget_sessions WHERE user_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+    uint64_t thread = 0, own = 0;
+    if (sqlite3_prepare_v2(db, "SELECT thread_root, channel_id FROM widget_sessions WHERE user_id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
-        if (sqlite3_step(st) == SQLITE_ROW) { have = 1; thread = (uint64_t)sqlite3_column_int64(st, 0); }
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            have = 1;
+            thread = (uint64_t)sqlite3_column_int64(st, 0);
+            own = (uint64_t)sqlite3_column_int64(st, 1);
+        }
     }
     sqlite3_finalize(st);
     if (!have) return CH_DENIED;
+    if (own) {                                /* its own channel, and never a thread in it: those are the team's */
+        if (own != j->channel_id || root) return CH_DENIED;
+        return ocd_dbw_channel_is_archived(db, own) ? CH_ARCHIVED : CH_OK;
+    }
+    uint64_t ch = widget_channel(db);
+    if (!ch || ch != j->channel_id) return ocd_dbw_channel_is_archived(db, j->channel_id) ? CH_ARCHIVED : CH_DENIED;
     return (root == 0 ? thread == 0 : root == thread) ? CH_OK : CH_DENIED;
 }
 
 void ocd_dbw_widget_rooted(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t root, uint64_t ts) {
-    sqlite3_int64 v[4] = { (sqlite3_int64)visitor, (sqlite3_int64)root, (sqlite3_int64)channel, (sqlite3_int64)ts };
+    sqlite3_int64 v[2] = { (sqlite3_int64)visitor, (sqlite3_int64)root };
     ocd_dbw_call_exec(db, "UPDATE widget_sessions SET thread_root=?2 WHERE user_id=?1 AND thread_root=0;", 2, v, 0, NULL);
-    /* The answering group follows it, so each reply reaches them. */
-    const char *h = ocd_config_get()->widget.answerers;
-    uint64_t g = h && *h ? ocd_dbw_group_by_handle(db, h[0] == '@' ? h + 1 : h) : 0;
-    if (!g) return;
-    sqlite3_int64 w[4] = { (sqlite3_int64)g, (sqlite3_int64)root, (sqlite3_int64)channel, (sqlite3_int64)ts };
-    ocd_dbw_call_exec(db, "INSERT OR REPLACE INTO thread_follows(user_id, root_id, channel_id, state, updated_ms) "
-                          "SELECT m.user_id, ?2, ?3, 1, ?4 FROM user_group_members m JOIN users u ON u.id=m.user_id "
-                          "WHERE m.group_id=?1 AND u.disabled=0;", 4, w, 0, NULL);
+    wg_chat c;
+    if (!chat_of(db, visitor, &c) || c.channel) return;
+    /* Who answers follows the thread, so each reply reaches them. */
+    uint64_t *who = NULL;
+    size_t n = answerers(db, &who, NULL, 0);
+    for (size_t i = 0; i < n; i++) {
+        sqlite3_int64 w[4] = { (sqlite3_int64)who[i], (sqlite3_int64)root, (sqlite3_int64)channel, (sqlite3_int64)ts };
+        ocd_dbw_call_exec(db, "INSERT OR REPLACE INTO thread_follows(user_id, root_id, channel_id, state, updated_ms) "
+                              "VALUES(?1, ?2, ?3, 1, ?4);", 4, w, 0, NULL);
+    }
+    free(who);
+}
+
+/* One chat ended, and its visitor removed: the session and the address in it,
+ * and the visitor's row, kept only for what it wrote. */
+static void chat_end(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t root, uint64_t now, uint32_t days) {
+    sqlite3_int64 c1[2] = { (sqlite3_int64)channel, (sqlite3_int64)now }, u[1] = { (sqlite3_int64)visitor };
+    char detail[60], said[120];
+    snprintf(detail, sizeof detail, "idle for %u days", days);
+    if (channel) {
+        if (!ocd_dbw_channel_is_archived(db, channel)) {
+            ocd_dbw_call_exec(db, "UPDATE channels SET archived_at_ms=?2 WHERE id=?1;", 2, c1, 0, NULL);
+            channel_tell(db, channel);
+        }
+    } else if (root) {
+        /* The thread says so to whoever opens it next. It notifies nobody. */
+        snprintf(said, sizeof said, "This chat ended: nothing was said in it for %u days.", days);
+        sqlite3_int64 m[3] = { (sqlite3_int64)root, (sqlite3_int64)ocd_dbw_workspace_sender(db), (sqlite3_int64)now };
+        ocd_dbw_call_exec(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms, parent_id) "
+                              "SELECT channel_id, ?2, CAST(?4 AS BLOB), ?3, id FROM messages WHERE id=?1;", 3, m, 4, said);
+    }
+    ocd_dbw_call_exec(db, "DELETE FROM widget_sessions WHERE user_id=?1;", 1, u, 0, NULL);
+    if (root || ocd_dbw_call_exec(db, "DELETE FROM users WHERE id=?1 AND kind='visitor';", 1, u, 0, NULL) != 0)
+        ocd_dbw_call_exec(db, "UPDATE users SET disabled=1 WHERE id=?1 AND kind='visitor';", 1, u, 0, NULL);
+    ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "widget.archive", 0, channel, visitor, NULL, 1, detail);
+}
+
+void ocd_dbw_widget_idle(sqlite3 *db, ocd_dbres *r, uint64_t now, uint32_t days, uint32_t batch) {
+    const uint64_t keep = (uint64_t)days * 24 * 60 * 60 * 1000;
+    if (now <= keep) return;
+    typedef struct { uint64_t visitor, channel, root; } idle;
+    idle *v = calloc(batch, sizeof *v);
+    r->wg_gone = calloc(batch, sizeof *r->wg_gone);
+    size_t n = 0;
+    sqlite3_stmt *st = NULL;
+    /* By the last thing said in it, whoever said it; a visitor who wrote
+     * nothing, by when it last came. */
+    if (v && r->wg_gone && sqlite3_prepare_v2(db,
+            "SELECT s.user_id, s.channel_id, s.thread_root FROM widget_sessions s WHERE s.created_at_ms < ?1 AND "
+            "CASE WHEN s.thread_root=0 THEN s.seen_at_ms "
+            "     WHEN s.channel_id<>0 THEN COALESCE((SELECT MAX(m.created_at_ms) FROM messages m WHERE m.channel_id=s.channel_id), s.seen_at_ms) "
+            "     ELSE COALESCE((SELECT MAX(m.created_at_ms) FROM messages m WHERE m.parent_id=s.thread_root), s.seen_at_ms) END < ?1 "
+            "ORDER BY s.user_id LIMIT ?2;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)(now - keep));
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)batch);
+        while (n < batch && sqlite3_step(st) == SQLITE_ROW) {
+            v[n].visitor = (uint64_t)sqlite3_column_int64(st, 0);
+            v[n].channel = (uint64_t)sqlite3_column_int64(st, 1);
+            v[n].root = (uint64_t)sqlite3_column_int64(st, 2);
+            n++;
+        }
+    }
+    sqlite3_finalize(st);
+    if (n) sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+    for (size_t i = 0; i < n; i++) {
+        chat_end(db, v[i].visitor, v[i].channel, v[i].root, now, days);
+        r->wg_gone[r->n_wg_gone++] = v[i].visitor;
+    }
+    if (n) sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    free(v);
 }
 
 /* The most a poll answers at once; the rest come on the next. */
@@ -123,11 +389,18 @@ ocd_dbres *ocd_dbw_process_widget_poll(sqlite3 *db, const ocd_job *j) {
     r->author_id = j->user_id;
     owh_sb b = {0};
     sqlite3_stmt *st = NULL;
-    /* The visitor's thread, its root aside (the visitor wrote it as the chat's
-     * first message, which came back to it then): every reply, the visitor's
-     * own marked, never one deleted. */
-    if (sqlite3_prepare_v2(db,
-            "SELECT m.id, m.author_id, COALESCE(NULLIF(u.display_name,''), 'Someone'), CAST(m.body AS TEXT), m.created_at_ms "
+    /* The visitor's chat, its opening aside (the widget's words): every reply
+     * in its thread, or in a channel of its own what is said in the channel --
+     * a thread there is the team's -- the visitor's marked, never one deleted. */
+    wg_chat c;
+    (void)chat_of(db, j->user_id, &c);
+    if (sqlite3_prepare_v2(db, c.channel
+          ? "SELECT m.id, m.author_id, COALESCE(NULLIF(u.display_name,''), 'Someone'), CAST(m.body AS TEXT), m.created_at_ms "
+            "FROM widget_sessions s JOIN messages m ON m.channel_id=s.channel_id AND m.id<>s.thread_root "
+            "JOIN users u ON u.id=m.author_id AND u.is_system=0 "
+            "WHERE s.user_id=?1 AND s.thread_root<>0 AND m.id>?2 AND m.deleted_at_ms IS NULL "
+            "AND (m.parent_id IS NULL OR m.also_channel=1) ORDER BY m.id LIMIT ?3;"
+          : "SELECT m.id, m.author_id, COALESCE(NULLIF(u.display_name,''), 'Someone'), CAST(m.body AS TEXT), m.created_at_ms "
             "FROM widget_sessions s JOIN messages m ON m.parent_id=s.thread_root "
             "LEFT JOIN users u ON u.id=m.author_id "
             "WHERE s.user_id=?1 AND s.thread_root<>0 AND m.id>?2 AND m.deleted_at_ms IS NULL "
