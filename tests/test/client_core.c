@@ -9507,6 +9507,122 @@ static void test_offline_outbox_frames(void) {
     sc_stop(s);
 }
 
+/* Drop the connection and sign in on the next, with nothing read from before. */
+static void sc_again(stc *s) {
+    oca_net_step_close(s->net);
+    sc_step(s);
+    CHECK(!sc_model(s)->connected);
+    ocs_clock_advance(sc_model(s)->reconnect_at_ms - oca_model_now_ms());
+    sc_drop(s);
+    sc_feed_signin(s, FAYE, OCW_ROLE_MEMBER, NULL);
+    sc_step(s);
+    CHECK(sc_model(s)->authed);
+}
+
+/* What the outbox keeps (REQ-102): a message, a reply and a poll, each counted
+ * until the daemon has it, and each written again whole on the next connection
+ * under its own token, in the order they went. */
+static void test_outbox_kinds(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+    if (!s) { ocs_clock_release(); return; }
+    sc_drop(s);
+    const char *opts[2] = { "tea", "coffee" };
+    uint8_t idem[4][OCW_IDEM_SIZE];
+    oca_client_reply(s->cl, 1, 900, "a reply", 1);
+    CHECK(oca_client_post_poll(s->cl, 1, 0, "which?", opts, 2, OCW_POLL_MULTI, 77) == 0);
+    oca_client_send(s->cl, 1, "a message");
+    oca_client_reply(s->cl, 1, 901, "another", 0);
+    sc_step(s);
+    CHECK(oca_client_outbox_pending(s->cl) == 4);
+    static const uint16_t order[4] = { OCW_MSG_SEND_REPLY, OCW_MSG_POST_POLL, OCW_MSG_SEND, OCW_MSG_SEND_REPLY };
+    for (int go = 0; go < 2; go++) {
+        int at = 0;
+        sc_pull(s);
+        for (int i = 0; i < s->n_fr; i++) {
+            uint16_t t = (uint16_t)frame_type(s->fr[i], s->frn[i]);
+            if (t == OCW_MSG_SEND || t == OCW_MSG_SEND_REPLY || t == OCW_MSG_POST_POLL) { CHECK(at < 4 && t == order[at]); at++; }
+        }
+        CHECK(at == 4);
+        ocw_rbuf p; ocw_send_reply sr; ocw_post_poll pp; ocw_send sd;
+        uint8_t now[4][OCW_IDEM_SIZE];
+        CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.channel_id == 1 && sr.parent_id == 900 &&
+              sr.also_channel == 1 && sr.n_attach == 0 && slice_is(sr.body, "a reply"));
+        memcpy(now[0], sr.idem, OCW_IDEM_SIZE);
+        CHECK(sc_read(s, OCW_MSG_POST_POLL, &p) && ocw_decode_post_poll(&p, &pp) == OCW_OK && pp.channel_id == 1 && pp.parent_id == 0 &&
+              slice_is(pp.question, "which?") && pp.n_options == 2 && slice_is(pp.options[0], "tea") && slice_is(pp.options[1], "coffee") &&
+              pp.flags == OCW_POLL_MULTI && pp.close_at_ms == 77);
+        memcpy(now[1], pp.idem, OCW_IDEM_SIZE);
+        CHECK(sc_read(s, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &sd) == OCW_OK && slice_is(sd.body, "a message"));
+        memcpy(now[2], sd.idem, OCW_IDEM_SIZE);
+        CHECK(sc_read(s, OCW_MSG_SEND_REPLY, &p) && ocw_decode_send_reply(&p, &sr) == OCW_OK && sr.parent_id == 901 && sr.also_channel == 0 &&
+              slice_is(sr.body, "another"));
+        memcpy(now[3], sr.idem, OCW_IDEM_SIZE);
+        if (go == 0) {
+            memcpy(idem, now, sizeof idem);
+            for (int a = 0; a < 4; a++) for (int b = 0; b < a; b++) CHECK(memcmp(idem[a], idem[b], OCW_IDEM_SIZE) != 0);
+            sc_again(s);
+        } else CHECK(memcmp(idem, now, sizeof idem) == 0);
+    }
+    for (int k = 0; k < 4; k++) {
+        CHECK(oca_client_outbox_pending(s->cl) == 4 - k);
+        sc_ack(s, idem[k], 1);
+    }
+    CHECK(oca_client_outbox_pending(s->cl) == 0);
+    sc_again(s);
+    CHECK(sc_count(s, OCW_MSG_SEND) == 0 && sc_count(s, OCW_MSG_SEND_REPLY) == 0 && sc_count(s, OCW_MSG_POST_POLL) == 0);
+    sc_stop(s);
+    ocs_clock_release();
+}
+
+/* A message, reply or poll refused for good leaves the outbox: said once, not
+ * sent again, and a written one's text kept with where it was written. Past the
+ * rate, or on the daemon's own fault, it stays and goes on the next connection.
+ * None of it is about the transfer running meanwhile. */
+static void test_outbox_refused(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    static const struct { uint16_t code; int stays; } why[] = {
+        { OCW_ERR_CHANNEL_ARCHIVED, 0 }, { OCW_ERR_UNKNOWN_MESSAGE, 0 }, { OCW_ERR_NOT_A_MEMBER, 0 }, { OCW_ERR_FORBIDDEN, 0 },
+        { OCW_ERR_DLP_BLOCKED, 0 }, { OCW_ERR_SEND_RATE_LIMITED, 1 }, { OCW_ERR_INTERNAL, 1 },
+    };
+    static const uint16_t kind[3] = { OCW_MSG_SEND, OCW_MSG_SEND_REPLY, OCW_MSG_POST_POLL };
+    const char *copy = tpath("core_ob.mp4");
+    const char *opts[2] = { "tea", "coffee" };
+    for (size_t w = 0; w < sizeof why / sizeof why[0]; w++)
+        for (int k = 0; k < 3; k++) {
+            stc *s = sc_start_as(FAYE, OCW_ROLE_MEMBER, NULL, NULL);
+            if (!s) break;
+            const oca_model *m = sc_model(s);
+            sc_drop(s);
+            oca_client_export(s->cl, 700, copy);                     /* a transfer running */
+            if (k == 0) oca_client_send(s->cl, 1, "said");
+            else if (k == 1) oca_client_reply(s->cl, 1, 900, "said", 0);
+            else CHECK(oca_client_post_poll(s->cl, 1, 0, "said", opts, 2, 0, 0) == 0);
+            sc_step(s);
+            ocw_rbuf p; ocw_send sd; ocw_send_reply sr; ocw_post_poll pp;
+            uint8_t idem[OCW_IDEM_SIZE];
+            memset(idem, 0, sizeof idem);
+            CHECK(sc_read(s, kind[k], &p));
+            if (k == 0 && ocw_decode_send(&p, &sd) == OCW_OK) memcpy(idem, sd.idem, sizeof idem);
+            if (k == 1 && ocw_decode_send_reply(&p, &sr) == OCW_OK) memcpy(idem, sr.idem, sizeof idem);
+            if (k == 2 && ocw_decode_post_poll(&p, &pp) == OCW_OK) memcpy(idem, pp.idem, sizeof idem);
+            uint32_t errs = m->error_seq, refused = m->refused_seq;
+            ocw_error er = { why[w].code, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("no") };
+            FEED_STEP(s, ocw_encode_error, &er);
+            CHECK(m->error_seq == errs + 1 && m->last_error[0] && m->last_error_code == why[w].code);
+            CHECK(post_phase(m, OCA_EXPORT_TAG(700)) == 0);                    /* the transfer goes on */
+            CHECK(oca_client_outbox_pending(s->cl) == why[w].stays);
+            CHECK(m->refused_seq == refused + (why[w].stays ? 0 : 1));
+            if (!why[w].stays && k < 2)
+                CHECK(m->refused_channel == 1 && m->refused_thread == (k ? 900u : 0u) && m->refused_text && !strcmp(m->refused_text, "said"));
+            if (!why[w].stays && k == 2) CHECK(m->refused_channel == 0 && !m->refused_text);
+            sc_again(s);
+            CHECK(sc_count(s, kind[k]) == why[w].stays);
+            sc_stop(s);
+        }
+    ocs_clock_release();
+}
+
 /* ---- signing in, and whom to trust ------------------------------------------ */
 
 static void count_book_cb(void *ctx, const char *workspace, const char *label,
@@ -10353,6 +10469,20 @@ static void test_pdm_frames(void) {
     CHECK(pdm_fan_send(b, ERIK, id, 951, a, b));
     CHECK(channel_has_body(ma, id, "and a private answer"));
     CHECK(channel_has_body(mb, id, "and a private answer"));
+    /* One refused: what was sealed is not put back as text. */
+    {
+        uint32_t seq = ma->refused_seq;
+        int held = oca_client_outbox_pending(a->cl);
+        ocw_send sd;
+        oca_client_send(a->cl, id, "refused words");
+        sc_step(a);
+        CHECK(sc_read(a, OCW_MSG_SEND, &p) && ocw_decode_send(&p, &sd) == OCW_OK && oca_client_outbox_pending(a->cl) == held + 1);
+        uint8_t idem[OCW_IDEM_SIZE];
+        memcpy(idem, sd.idem, sizeof idem);
+        ocw_error er = { OCW_ERR_DLP_UNAVAILABLE, 0, { idem, OCW_IDEM_SIZE }, ocw_slice_str("") };
+        FEED_STEP(a, ocw_encode_error, &er);
+        CHECK(ma->refused_seq == seq + 1 && !ma->refused_text && ma->refused_channel == 0 && oca_client_outbox_pending(a->cl) == held);
+    }
 
     /* An edit, a reaction, a delete. */
     uint64_t m1 = body_id(ma, id, "the **private** words");
@@ -10922,6 +11052,8 @@ int run_client_core_tests(void) {
     test_cursor_resume_frames();
     test_outbox_count_frames();
     test_offline_outbox_frames();
+    test_outbox_kinds();
+    test_outbox_refused();
     test_pdm_frames();
     test_pdm_tick();
     test_call_relay_family();

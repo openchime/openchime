@@ -956,10 +956,13 @@ a silent reconnect — gets whoever signed in last at that address. Two accounts
 one machine therefore means naming the account each time.
 
 **Cached history does not exist**, and the **offline outbox is in memory** on the
-net thread for the life of the process (ARCH-88). Every send is recorded there
-with its idempotency token before it goes out and cleared on its `SEND_ACK`, so a
-message composed while disconnected, or in flight when the connection dropped, is
-resent on reconnect and deduped by the daemon — but **a message still queued when
+net thread for the life of the process (ARCH-88). Every message, thread
+reply and poll is kept there with its idempotency token until its `SEND_ACK`, so one
+composed while disconnected, or in flight when the connection dropped, is
+resent on reconnect and deduped by the daemon. One the daemon refuses for good
+leaves it too, and its text goes back to the composer it was written in, or to that
+conversation's or thread's draft; one refused for the send rate, or for a fault of the
+daemon's, stays for the next connection. But **a message still queued when
 the process exits is lost**, which is why a frontend warns on quit while the
 outbox is non-empty.
 

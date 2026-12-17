@@ -152,23 +152,19 @@ struct oca_net {
 };
 
 /* ---- the offline outbox, in memory (REQ-102, ARCH-88) ----------------------
- * A send is recorded here before it goes out and removed on its SEND_ACK, so a
+ * A message, reply or poll is recorded here before it goes out and removed on its SEND_ACK, so a
  * drop mid-flight leaves it to be resent on reconnect — deduped by the daemon on
  * the idempotency token. It lives for the life of the process and no longer: the
  * requirement is "queued locally, sent automatically on reconnect", and a client
  * that writes nothing to disk cannot honour more than that. A message still
  * queued when the app exits is lost, which is why a frontend should warn on quit
  * while oca_net_outbox_pending() is non-zero. */
-/* src_channel/src_message ride the row so a RESEND is still the same forward
- * (REQ-057). Without them, a message that went out once as a forward would come
- * back after a reconnect as a bare note with its attribution silently gone. */
-typedef struct { uint8_t idem[OCW_IDEM_SIZE]; uint64_t channel_id; char *body;
-                 uint64_t src_channel, src_message;
-                 uint8_t pin; } obox_row;                 /* pinned once the daemon has it and says its id */
+/* What is kept is the command itself, so a resend is the same message: still the
+ * same forward (REQ-057), reply or poll. */
 /* `owner` is the connection whose sends these are: what obox_publish tells. */
 #define OBOX_MAKING 8
 typedef struct {
-    obox_row *v; size_t n, cap; oca_net *owner;
+    oca_cmd **v; size_t n, cap; oca_net *owner;   /* SEND, REPLY and POST_POLL, by their `idem` */
     /* Channels asked to be made and not answered yet, in the order asked, which
      * is the order the daemon answers in. */
     char making[OBOX_MAKING][OCW_MAX_CHANNEL_NAME + 1];
@@ -190,36 +186,33 @@ static void obox_publish(const obox *o) {
 }
 int oca_net_outbox_pending(oca_net *n) { return n ? atomic_load(&n->obox_pending) : 0; }
 
-static void obox_add(obox *o, const uint8_t idem[OCW_IDEM_SIZE], uint64_t cid, const char *body,
-                     uint64_t src_channel, uint64_t src_message, uint8_t pin) {
-    for (size_t i = 0; i < o->n; i++)
-        if (memcmp(o->v[i].idem, idem, OCW_IDEM_SIZE) == 0) return;
+/* Take `c`: 1, or 0 (still the caller's) when there is no room for it. */
+static int obox_add(obox *o, oca_cmd *c) {
     if (o->n == o->cap) {
         size_t want = o->cap ? o->cap * 2 : 16;
-        obox_row *q = realloc(o->v, want * sizeof *q);
-        if (!q) return;
+        oca_cmd **q = realloc(o->v, want * sizeof *q);
+        if (!q) return 0;
         o->v = q; o->cap = want;
     }
-    memcpy(o->v[o->n].idem, idem, OCW_IDEM_SIZE);
-    o->v[o->n].channel_id = cid;
-    o->v[o->n].body = body ? strdup(body) : NULL;
-    o->v[o->n].src_channel = src_channel;
-    o->v[o->n].src_message = src_message;
-    o->v[o->n].pin = pin;
-    o->n++;
+    o->v[o->n++] = c;
     obox_publish(o);
+    return 1;
+}
+static oca_cmd *obox_find(const obox *o, const uint8_t idem[OCW_IDEM_SIZE]) {
+    for (size_t i = 0; o && i < o->n; i++) if (memcmp(o->v[i]->idem, idem, OCW_IDEM_SIZE) == 0) return o->v[i];
+    return NULL;
 }
 static void obox_remove(obox *o, const uint8_t idem[OCW_IDEM_SIZE]) {
     size_t w = 0;
     for (size_t i = 0; i < o->n; i++) {
-        if (memcmp(o->v[i].idem, idem, OCW_IDEM_SIZE) == 0) { free(o->v[i].body); continue; }
+        if (memcmp(o->v[i]->idem, idem, OCW_IDEM_SIZE) == 0) { oca_cmd_free(o->v[i]); continue; }
         o->v[w++] = o->v[i];
     }
     o->n = w;
     obox_publish(o);
 }
 static void obox_free(obox *o) {
-    for (size_t i = 0; i < o->n; i++) free(o->v[i].body);
+    for (size_t i = 0; i < o->n; i++) oca_cmd_free(o->v[i]);
     free(o->v); o->v = NULL; o->n = o->cap = 0;
     obox_publish(o);
 }
@@ -372,24 +365,46 @@ static int write_all(net_link *l, const uint8_t *buf, size_t len, atomic_int *st
     }
     return 0;
 }
-
-/* Encode + write one SEND with a caller-chosen idempotency token (so a resend
- * from the outbox reuses it and the daemon dedups). */
-static void send_message(net_link *l, atomic_int *stop,
-                         uint64_t channel_id, const uint8_t idem[OCW_IDEM_SIZE],
-                         const char *body, uint64_t src_channel, uint64_t src_message) {
+/* Write one message of the outbox's, the first time or again: under its own
+ * token, so a resend after a reconnect is one message to the daemon (REQ-093). */
+static void obox_write(net_link *l, atomic_int *stop, const oca_cmd *c) {
     uint8_t buf[OCW_MAX_FRAME_SIZE]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-    ocw_send s; memset(&s, 0, sizeof s);   /* n_attach = 0: a plain text message */
-    s.channel_id = channel_id ? channel_id : 1;
-    memcpy(s.idem, idem, OCW_IDEM_SIZE);
-    s.body = ocw_slice_str(body ? body : "");
-    /* The forward source (REQ-057), 0/0 for an ordinary message. Only the two
-     * ids: the daemon resolves the author and the excerpt, so this client
-     * cannot claim someone said something they did not. */
-    s.src_channel = src_channel;
-    s.src_message = src_message;
-    if (ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &s) == OCW_OK)
-        (void)write_all(l, buf, w.len, stop);
+    ocw_slice body = ocw_slice_str(c->body ? c->body : "");
+    ocw_result r;
+    if (c->type == OCA_CMD_REPLY) {
+        ocw_send_reply sr; memset(&sr, 0, sizeof sr);
+        sr.channel_id = c->channel_id;
+        memcpy(sr.idem, c->idem, sizeof sr.idem);
+        sr.parent_id = c->message_id;
+        sr.also_channel = c->also_channel;
+        sr.body = body;
+        r = ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &sr);
+    } else if (c->type == OCA_CMD_POST_POLL) {
+        /* A poll (REQ-225), answered as a SEND is: the ack, then the
+         * message, its action and its poll come back like anyone's. */
+        ocw_post_poll pp; memset(&pp, 0, sizeof pp);
+        pp.channel_id = c->channel_id;
+        memcpy(pp.idem, c->idem, sizeof pp.idem);
+        pp.parent_id = c->message_id;
+        pp.question = body;
+        pp.flags = c->poll_flags;
+        pp.close_at_ms = c->poll_close_at_ms;
+        pp.n_options = c->n_poll_opts > OCW_POLL_MAX_OPTIONS ? OCW_POLL_MAX_OPTIONS : c->n_poll_opts;
+        for (uint8_t i = 0; i < pp.n_options; i++) pp.options[i] = ocw_slice_str(c->poll_opts[i]);
+        r = ocw_encode_post_poll(&w, OCW_PROTOCOL_VERSION, &pp);
+    } else {
+        ocw_send sd; memset(&sd, 0, sizeof sd);   /* n_attach = 0: a plain text message */
+        sd.channel_id = c->channel_id ? c->channel_id : 1;
+        memcpy(sd.idem, c->idem, sizeof sd.idem);
+        sd.body = body;
+        /* The forward source (REQ-057), 0/0 for an ordinary message. Only the two
+         * ids: the daemon resolves the author and the excerpt, so this client
+         * cannot claim someone said something they did not. */
+        sd.src_channel = c->src_channel;
+        sd.src_message = c->src_message;
+        r = ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sd);
+    }
+    if (r == OCW_OK) (void)write_all(l, buf, w.len, stop);
 }
 
 /* Block until one full frame is read (used only during handshake/auth). A
@@ -3615,7 +3630,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             if (acked && ctx && ctx->obox) {
                 int keep = 0;
                 for (size_t i = 0; i < ctx->obox->n; i++) {
-                    if (!ctx->obox->v[i].pin || memcmp(ctx->obox->v[i].idem, ack.idem, OCW_IDEM_SIZE) != 0) continue;
+                    if (!ctx->obox->v[i]->pin || memcmp(ctx->obox->v[i]->idem, ack.idem, OCW_IDEM_SIZE) != 0) continue;
                     uint8_t buf[32]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
                     ocw_pin pn = { ack.channel_id, ack.message_id, OCW_PIN_ADD };
                     /* Not written, it stays: resent on the next connection, it
@@ -3629,6 +3644,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             int whole = ocw_decode_error(&p, &err) == OCW_OK;
             /* A post's message refused: said below as any refusal is, and then the post failed, none of its files to blame. */
             oca_cmd *post = whole && ctx && err.context.len == OCW_IDEM_SIZE ? post_take(ctx->xq, err.context.ptr) : NULL;
+            const oca_cmd *kept = whole && ctx && err.context.len == OCW_IDEM_SIZE ? obox_find(ctx->obox, err.context.ptr) : NULL;
             const int making = ctx && ctx->obox && ctx->obox->n_making;
             /* A channel not made: refused naming no channel, there being none. It
              * is said as any refusal is, below. */
@@ -3648,28 +3664,30 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     stt_where(ctx, e->count, e);
                     oca_queue_push(to_ui, e);
                 }
-            } else if ((err.code == OCW_ERR_DLP_BLOCKED || err.code == OCW_ERR_DLP_UNAVAILABLE) &&
-                       err.context.len == OCW_IDEM_SIZE) {
-                /* A send the workspace's content check refused (DLP.md): it
-                 * leaves the outbox -- resent, it would only be refused again
-                 * -- and its text goes back to its composer, to change and send. */
+            } else if (err.context.len == OCW_IDEM_SIZE &&
+                       ((kept && err.code != OCW_ERR_SEND_RATE_LIMITED && err.code != OCW_ERR_INTERNAL) ||
+                        err.code == OCW_ERR_DLP_BLOCKED || err.code == OCW_ERR_DLP_UNAVAILABLE)) {
+                /* A message refused for good: it leaves the outbox -- resent, it
+                 * would only be refused again -- and its text goes back to its
+                 * composer, to change and send. Past the rate, or a fault of the
+                 * daemon's, it stays for the next connection (below). */
                 oca_ev *e = oca_ev_new(OCA_EV_SEND_REFUSED);
                 if (e) {
                     char say[OCA_DLP_SAY_MAX];
+                    const char *t = ocw_error_text(err.code);
                     if (err.code == OCW_ERR_DLP_BLOCKED && err.message.len)
                         snprintf(say, sizeof say, "Not sent: %.*s", (int)err.message.len, (const char *)err.message.ptr);
-                    else snprintf(say, sizeof say, "%s", ocw_error_text(err.code));
+                    else snprintf(say, sizeof say, "%s", t ? t : "the workspace refused that");
                     e->preview = strdup(say);
                     e->err_code = err.code;
-                    for (size_t i = 0; ctx && ctx->obox && i < ctx->obox->n; i++) {
-                        if (memcmp(ctx->obox->v[i].idem, err.context.ptr, OCW_IDEM_SIZE) != 0) continue;
-                        e->channel_id = ctx->obox->v[i].channel_id;
-                        e->body = ctx->obox->v[i].body ? strdup(ctx->obox->v[i].body) : NULL;
-                        break;
+                    if (kept && kept->type != OCA_CMD_POST_POLL && !kept->sealed) {
+                        e->channel_id = kept->channel_id;
+                        e->parent_id = kept->type == OCA_CMD_REPLY ? kept->message_id : 0;
+                        e->body = kept->body ? strdup(kept->body) : NULL;
                     }
                     oca_queue_push(to_ui, e);
                 }
-                if (ctx && ctx->obox) obox_remove(ctx->obox, err.context.ptr);
+                if (kept) obox_remove(ctx->obox, err.context.ptr);
             } else if (err.code == OCW_ERR_DM_EXISTS && err.context.len == 8) {
                 /* Adding to a DM would make a second conversation of people who
                  * have one: that one, for the frontend to open. */
@@ -3729,7 +3747,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                  * must leave the transfer alone. */
                 uint64_t about = 0;
                 for (int i = 0; err.context.len == 8 && i < 8; i++) about = about << 8 | err.context.ptr[i];
-                int about_transfer = post ? 0 :
+                int about_transfer = post || kept ? 0 :
                     /* A fetch refused by its id is over, whatever the reason: what
                      * is not listed here too, or nothing would follow it. */
                     (ctx && (ctx->xfer->mode == 2 || ctx->xfer->mode == 7) && about && about == ctx->xfer->id) ||
@@ -4731,9 +4749,7 @@ static int conn_auth(oca_net *n, net_conn *k, int reconnecting,
          * dedups a partial delivery. */
         if (cs && cs->obox) {
             for (size_t i = 0; i < cs->obox->n; i++)
-                send_message(&k->link, &n->stop, cs->obox->v[i].channel_id,
-                             cs->obox->v[i].idem, cs->obox->v[i].body ? cs->obox->v[i].body : "",
-                             cs->obox->v[i].src_channel, cs->obox->v[i].src_message);
+                obox_write(&k->link, &n->stop, cs->obox->v[i]);
         }
     }
 
@@ -4813,6 +4829,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
                 ocx_e2e_wipe(c->body, strlen(c->body));
                 free(c->body);
                 c->body = sealed;
+                c->sealed = 1;
                 c->src_channel = c->src_message = 0;
                 if (!sealed) {
                     push_err_ex(n->to_ui, OCA_CERR_PDM_CLOSED, 0, "This encrypted conversation is not open on this device.");
@@ -4852,14 +4869,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             if (ocw_encode_history_request(&w, OCW_PROTOCOL_VERSION, &hr) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
-        if (c->type == OCA_CMD_SEND && c->body) {
-            /* Record in the outbox before sending (REQ-102): a drop before the
-             * SEND_ACK leaves it there to be resent, deduped by the idem. */
-            uint8_t idem[OCW_IDEM_SIZE]; gen_idem(idem);
-            uint64_t cid = c->channel_id ? c->channel_id : 1;
-            if (k->ctx.obox) obox_add(k->ctx.obox, idem, cid, c->body, c->src_channel, c->src_message, c->pin);
-            send_message(&k->link, &n->stop, cid, idem, c->body,
-                         c->src_channel, c->src_message);
+        if ((c->type == OCA_CMD_SEND || c->type == OCA_CMD_REPLY || c->type == OCA_CMD_POST_POLL) && c->body) {
+            /* Kept in the outbox (REQ-102): a drop before the SEND_ACK leaves
+             * it there to be resent, deduped by the idem. */
+            gen_idem(c->idem);
+            if (c->type == OCA_CMD_SEND && !c->channel_id) c->channel_id = 1;
+            obox_write(&k->link, &n->stop, c);
+            if (k->ctx.obox && obox_add(k->ctx.obox, c)) continue;   /* owned by the outbox now */
         }
         if (c->type == OCA_CMD_REACT && c->body) {
             uint8_t buf[128]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
@@ -4889,17 +4905,6 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_list_thread lt = { c->channel_id, c->message_id };
             if (ocw_encode_list_thread(&w, OCW_PROTOCOL_VERSION, &lt) == OCW_OK)
-                (void)write_all(&k->link, buf, w.len, &n->stop);
-        }
-        if (c->type == OCA_CMD_REPLY && c->body) {
-            uint8_t buf[OCW_MAX_FRAME_SIZE]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
-            ocw_send_reply sr = {0};
-            sr.channel_id = c->channel_id;
-            gen_idem(sr.idem);
-            sr.parent_id = c->message_id;
-            sr.also_channel = c->also_channel;
-            sr.body = ocw_slice_str(c->body);
-            if (ocw_encode_send_reply(&w, OCW_PROTOCOL_VERSION, &sr) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SEARCH && c->body) {
@@ -5187,27 +5192,6 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             ocw_list_files lf = { c->channel_id, c->server_time, c->message_id, ocw_slice_str(c->body ? c->body : ""), c->folder_id, c->files_uploader };
             if (ocw_encode_list_files(&w, OCW_PROTOCOL_VERSION, &lf) == OCW_OK)
                 (void)write_all(&k->link, buf, w.len, &n->stop);
-        }
-        if (c->type == OCA_CMD_POST_POLL && c->body) {
-            /* A poll (REQ-225), answered as a SEND is: the ack, then the
-             * message, its action and its poll come back like anyone's. */
-            uint8_t *buf = malloc(OCW_MAX_FRAME_SIZE);
-            if (buf) {
-                ocw_wbuf w; ocw_wbuf_init(&w, buf, OCW_MAX_FRAME_SIZE);
-                ocw_post_poll pp;
-                memset(&pp, 0, sizeof pp);
-                pp.channel_id = c->channel_id;
-                gen_idem(pp.idem);
-                pp.parent_id = c->message_id;
-                pp.question = ocw_slice_str(c->body);
-                pp.flags = c->poll_flags;
-                pp.close_at_ms = c->poll_close_at_ms;
-                pp.n_options = c->n_poll_opts > OCW_POLL_MAX_OPTIONS ? OCW_POLL_MAX_OPTIONS : c->n_poll_opts;
-                for (uint8_t i = 0; i < pp.n_options; i++) pp.options[i] = ocw_slice_str(c->poll_opts[i]);
-                if (ocw_encode_post_poll(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK)
-                    (void)write_all(&k->link, buf, w.len, &n->stop);
-                free(buf);
-            }
         }
         if (c->type == OCA_CMD_VOTE) {
             uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);

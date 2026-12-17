@@ -4720,6 +4720,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->refused_text = e->body;
         e->body = NULL;
         m->refused_channel = e->channel_id;
+        m->refused_thread = e->parent_id;
         m->refused_seq++;
         if (e->preview) {
             set_status(m, e->preview);

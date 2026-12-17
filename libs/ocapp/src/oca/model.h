@@ -1101,7 +1101,7 @@ typedef struct {
     uint64_t made_channel;
     uint16_t made_code;
     uint32_t made_seq;
-    uint64_t refused_channel;
+    uint64_t refused_channel, refused_thread;   /* the thread it replied in, or 0 */
     char    *refused_text;
     uint32_t refused_seq;
     /* A browser sign-in is waiting (AUTH.md §8.1): the URL to open, and a counter

@@ -577,9 +577,9 @@ enum {
     OCA_EV_DM_EXISTS,       /* ADD_TO_DM refused: those people have channel_id already */
     OCA_EV_CHANNEL_MADE,    /* what came of a channel asked for (CREATE_CHANNEL): body its name, channel_id it, or 0
                              * with err_code why not, 0 the connection lost first */
-    OCA_EV_SEND_REFUSED     /* a send the workspace's content check refused (DLP.md): channel_id, body the
+    OCA_EV_SEND_REFUSED     /* a message refused for good: channel_id and parent_id (its thread, or 0), body the
                              * text as written (heap, to put back in the composer; NULL when unknown),
-                             * preview the sentence to show (heap), err_code DLP_BLOCKED or DLP_UNAVAILABLE */
+                             * preview the sentence to show (heap), err_code why */
 };
 
 /* A workspace profile field (OCA_EV_PROFILE_FIELDS: `text` the label), or a
@@ -1206,7 +1206,8 @@ typedef struct {
     uint32_t page;          /* FETCH_PAGE: which, 0 the first */
     uint8_t  pin;           /* SEND: pinned once the daemon has it */
     uint8_t  pdf;           /* FETCH_PREVIEW: a PDF's, whose original is never fetched in its place */
-    /* A queued post (REQ-093): its message's token, the same each time it goes; and, once that is
+    uint8_t  sealed;         /* SEND, REPLY: `body` is an encrypted DM's, sealed */
+    /* A message or a queued post (REQ-093): its token, the same each time it goes; and, once that is
      * written and not answered, what the answer is told with: the last file's index, size and id. */
     uint8_t  idem[OCW_IDEM_SIZE];
     uint8_t  sent_file;

@@ -1307,6 +1307,57 @@ static void test_dlp_refused_app(void) {
     stub_web_stop(web);
 }
 
+/* refused_reply:
+ * - A refused reply's words go back to its thread, not to the conversation; refused once you have moved on, they are kept as that thread's draft. (Desktop)
+ */
+static void test_refused_reply(void) {
+    room r;
+    stub_web *web = stub_web_start(1);
+    CHECK(web != NULL);
+    if (!web) return;
+    static char ca[500], dca[520], res[200], url[200];
+    snprintf(ca, sizeof ca, "OPENCHIME_EXTRA_CA=%s", stub_web_ca(web));
+    snprintf(dca, sizeof dca, "OPENCHIME_DLP_CA=%s", stub_web_ca(web));
+    snprintf(res, sizeof res, "OPENCHIME_DEV_HARNESS_RESOLVE=dlp.example.test=driver:127.0.0.1:%d", stub_web_port(web));
+    snprintf(url, sizeof url, "OPENCHIME_DLP_URL=https://dlp.example.test/scan");
+    const char *env[] = { ca, dca, res, url, "OPENCHIME_DLP_SECRET=a-secret-of-at-least-16", "OPENCHIME_DLP_FAILURE=closed", NULL };
+    static const char ALLOW[] = "{\"version\":1,\"verdict\":\"allow\"}", BLOCK[] = "{\"version\":1,\"verdict\":\"block\",\"reason\":\"Not in a thread\"}";
+    stub_web_route(web, "/scan", 200, "application/json", NULL, ALLOW, 0);
+    CHECK(room_open(&r, env) == 0);
+    if (!r.f.d) { stub_web_stop(web); return; }
+    ocw_channel_info side;
+    CHECK(ch_create(&r.bob, "side", 1, &side) == 0 && ch_ref(&r.carol, OCW_MSG_JOIN_CHANNEL, side.channel_id, NULL) == 0);
+    uint64_t root = post(&r.bob, 1, "what is the number?");
+    ui_client *c = app_as(&r, "carol");
+    CHECK(c != NULL && root);
+    if (c) {
+        char sql[200], conv[40];
+        snprintf(conv, sizeof conv, "conv.%llu", (unsigned long long)side.channel_id);
+        CHECK(open_conv(c, 1) == 0 && lands_soon(c, root, 40) && msg_menu(c, root) == 0 && ui_click_id(c, "menu.100") == 0 && ui_sync(c) == 0);
+        /* Refused with its thread open: there, and the box holds it to change. */
+        stub_web_route(web, "/scan", 200, "application/json", NULL, BLOCK, 0);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_text(c, "it is 4411") == 0 && ui_key(c, "Return", 0, 0) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Not sent: Not in a thread", 40) && ui_composer_has(c, "it is 4411"));
+        CHECK(said(r.f.d, 1, "it is 4411") == 0);
+        /* Refused once she is elsewhere: not in that box, and that thread's draft. The check answers when its lock is let
+         * go, and nothing here may sync until then, since a sync waits for that answer. */
+        int asked = stub_web_count(web, "/scan");
+        pthread_mutex_lock(&web->mu);
+        CHECK(ui_click_id(c, "composer") == 0 && ui_key(c, "Return", 0, 0) == 0 && !ui_composer_has(c, "it is 4411"));
+        CHECK(ui_click_id(c, conv) == 0);
+        snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM drafts WHERE channel_id=1 AND thread_root=%llu AND CAST(body AS TEXT)='it is 4411'", (unsigned long long)root);
+        CHECK(ui_db_int(r.f.d, sql) == 0);
+        pthread_mutex_unlock(&web->mu);
+        for (int k = 0; k < 400 && ui_db_int(r.f.d, sql) == 0; k++) { ui_sync(c); ui_clock_advance(c, 1); }
+        CHECK(ui_db_int(r.f.d, sql) == 1 && stub_web_count(web, "/scan") == asked + 1);
+        CHECK_SCREEN(c, !ui_composer_has(c, "it is 4411"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='it is 4411'") == 0);
+    }
+    if (c) CHECK(ui_check(c, "messages", "refused_reply_end", &UI_DEFAULT) == 0);   /* where the flow ends */
+    room_close(&r);
+    stub_web_stop(web);
+}
+
 /* offline_app:
  * - Offline, loaded history stays readable; otherwise "Nothing loaded for this conversation yet. It appears once you are back online." (Desktop)
  * - Sending offline keeps the message in the box: "You are offline. Your message stays here; send it once you are back." (Desktop)
@@ -2215,6 +2266,7 @@ int run_messages_tests(void) {
     FLOW(history_app);
     FLOW(offline_app);
     FLOW(dlp_refused_app);
+    FLOW(refused_reply);
     FLOW(jump_date_app);
     FLOW(message_focus_app);
     FLOW(display_app);

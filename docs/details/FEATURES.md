@@ -1421,6 +1421,7 @@ Each behaviour is marked with where it applies:
 ### Offline sending
 
 - Messages typed offline, or unconfirmed at a drop, are resent on reconnect without duplicates. *(All clients)* — `messages/offline_app`
+- A thread reply or a poll unconfirmed at a drop is resent on reconnect too, and one the server refuses for good is not. *(All clients)* — not asserted: no flow ends a connection between a message and its answer; tests/test/client_core.c does
 - A resent forward keeps its source. *(All clients)* — `messages/offline_app`
 - Unsent messages are kept in memory only; the app can warn before quitting with messages unsent. *(All clients)* — not asserted: the warning is a native dialog (SDL_ShowMessageBox) the headless harness cannot show or answer; resending what was unsent is asserted by `messages/offline_app`
 - A message delivered twice shows once; attachments, replies and search hits too. *(All clients)* — `messages/offline_app`
@@ -1431,6 +1432,7 @@ Each behaviour is marked with where it applies:
 
 - A message the workspace's content check refuses is not sent; the composer says "Not sent:" and why, and keeps the text to change and send again. *(Desktop)* — `messages/dlp_refused_app`
 - When content checking is unavailable, the composer says "Not sent: content checking is unavailable, try again" and keeps the text. *(Desktop)* — `messages/dlp_refused_app`
+- A refused reply's words go back to its thread, not to the conversation; refused once you have moved on, they are kept as that thread's draft. *(Desktop)* — `messages/refused_reply`
 - A message the check allows is sent as written. *(All clients)* — `messages/dlp_refused_app`
 - With `OPENCHIME_DLP_URL` set, every message, reply, edit, poll, task, scheduled message, webhook post, widget message, voice post and call transcript is checked before it is stored, and what the endpoint answers -- allow, replace, block -- is what is stored. *(Operator)* — not asserted: tests/test/netloop.c, against the stand-in endpoint in tests/test/dlp_endpoint.h
 - A replaced message is the endpoint's text everywhere: its mentions, search and previews come from it, and the original is stored nowhere. *(Server)* — not asserted: tests/test/netloop.c

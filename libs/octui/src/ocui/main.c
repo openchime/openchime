@@ -4870,7 +4870,8 @@ int main(int argc, char **argv) {
         if (m->refused_seq != refused_seen) {
             refused_seen = m->refused_seq;
             if (m->refused_text && clen == 0 && focus < m->n_channels &&
-                m->channels[focus].channel_id == m->refused_channel) {
+                (m->refused_thread ? m->thread_open && m->thread_channel == m->refused_channel && m->thread_parent == m->refused_thread
+                                   : !m->thread_open && m->channels[focus].channel_id == m->refused_channel)) {
                 snprintf(composer, sizeof composer, "%s", m->refused_text);
                 clen = strlen(composer);
             }

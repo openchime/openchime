@@ -341,13 +341,11 @@ static void ftray_post_forget(int i) {
     g_n_ftray_posts--;
 }
 
-/* A message that did not go, its text back: into the box when you are looking
- * at that conversation's and it is empty, otherwise as its draft, unless it
- * already has one. */
-static void ftray_text_back(ocg_window *hwnd, oca_client *cl, uint64_t cid, uint64_t root, const char *t) {
+void ocg_composer_text_back(ocg_window *hwnd, oca_client *cl, uint64_t cid, uint64_t root, const char *t) {
     if (!t || !t[0]) return;
     const oca_model *m = oca_client_model(cl);
-    if (cl == ocg_ui_client() && !ftray_newmsg() && cid == ocg_ui_sel() && ocg_composer_ed_len() == 0) {
+    if (cl == ocg_ui_client() && m && !ftray_newmsg() && ocg_composer_ed_len() == 0 &&
+        (root ? m->thread_open && m->thread_channel == cid && m->thread_parent == root : !m->thread_open && cid == ocg_ui_sel())) {
         ocg_composer_ed_set_md(t);
         ocg_composer_ed_changed(hwnd);
     } else if (m) {
@@ -420,13 +418,13 @@ int ocg_composer_ftray_nm_post(uint64_t cid, const char *text) {
     if (!n) return 0;
     if (!ftray_post(FTRAY_HELD | cid, cid, 0, text, 0)) {
         ftray_move(FTRAY_HELD | cid, cid);           /* waiting in that conversation, and the words with them */
-        ftray_text_back(ocg_bars_main(), ocg_ui_client(), cid, 0, text);
+        ocg_composer_text_back(ocg_bars_main(), ocg_ui_client(), cid, 0, text);
     }
     return 1;
 }
 
 /* A post that did not go: its files wait again, the one it stopped at marked,
- * and its text comes back (ftray_text_back). */
+ * and its text comes back (ocg_composer_text_back). */
 static void ftray_unpost(ocg_window *hwnd, oca_client *cl, uint64_t tag, int failed_ix) {
     for (int i = 0; i < g_n_ftray; i++)
         if (g_ftray[i].cl == cl && g_ftray[i].tag == tag) {
@@ -435,7 +433,7 @@ static void ftray_unpost(ocg_window *hwnd, oca_client *cl, uint64_t tag, int fai
         }
     int p = ftray_post_ix(cl, tag);
     if (p < 0) return;
-    ftray_text_back(hwnd, cl, g_ftray_posts[p].cid, g_ftray_posts[p].root, g_ftray_posts[p].text);
+    ocg_composer_text_back(hwnd, cl, g_ftray_posts[p].cid, g_ftray_posts[p].root, g_ftray_posts[p].text);
     ftray_post_forget(p);
 }
 

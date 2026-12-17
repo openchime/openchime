@@ -854,6 +854,10 @@ int ocg_composer_bc_gate(int path, uint64_t cid, uint64_t at, const char *text);
 void ocg_composer_bc_drop_box(void);
 /* Is chip `c` in the conversation on screen? */
 int ocg_composer_ftray_here(const ocg_ftray_chip *c);
+/* A message that did not go, its text back: into the box when it is the one of
+ * that conversation, or of its thread `root`, and empty; otherwise as its
+ * draft, unless it already has one. */
+void ocg_composer_text_back(ocg_window *hwnd, oca_client *cl, uint64_t cid, uint64_t root, const char *t);
 /* New message's held files (composer.priv.h, ocg_composer_ftray_nm_hold). */
 void ocg_composer_ftray_nm_opened(uint64_t cid);
 void ocg_composer_ftray_nm_back(uint64_t held, uint64_t to);
