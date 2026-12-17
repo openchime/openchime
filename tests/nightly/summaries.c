@@ -562,8 +562,9 @@ static void test_daily_recap_app(void) {
         for (int k = 0; k < 40 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM recap_channels") != 1; k++) step_c(&r, c, 100);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM recap_channels") == 1);
         /* In Preferences: listed with its days and time; set to every day at 00:00, so it is due now. */
-        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 &&
-              ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.notifications") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.levels.0", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
+        CHECK(ui_click_id(c, "prefs.levels.0") == 0 && ui_sync(c) == 0);
         for (int k = 0; k < 40 && !(ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "#general")); k++) step_c(&r, c, 100);
         CHECK_SCREEN(c, ui_tree_has(c, "notify.recap.text", nm, sizeof nm) && strstr(nm, "#general") && strstr(nm, "Weekdays at 08:00"));
         CHECK(ui_check(c, "summaries", "daily_recap_prefs", &UI_DEFAULT) == 0);

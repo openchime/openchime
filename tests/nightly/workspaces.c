@@ -1696,8 +1696,8 @@ static int has_none(ui_client *c, const char *const *ids) {
  * - The workspace menu has invites, Notifications, Mark all as read, shortcuts, About, What's new, Storage, Audit log, Groups, Reconnect now and Sign out everywhere. (Desktop)
  */
 static void test_workspace_menu(void) {
-    static const char *const everyone[] = { "menu.71", "menu.73", "menu.72", "menu.89", "menu.2704", "menu.2", "menu.5", NULL };
-    static const char *const admins[]   = { "menu.40", "menu.60", "menu.61", "menu.87", NULL };   /* "as admin" (menu.41) is an owner's */
+    static const char *const everyone[] = { "menu.71", "menu.73", "menu.72", "menu.89", "menu.2704", "menu.2", "menu.5", "menu.87", NULL };   /* Groups (menu.87): members make their own */
+    static const char *const admins[]   = { "menu.40", "menu.60", "menu.61", NULL };   /* "as admin" (menu.41) is an owner's */
     flow f;
     static const char *env[] = { "OPENCHIME_WORKSPACE_NAME=Harness Team", NULL };
     CHECK(flow_start(&f, env) == 0);
@@ -1805,9 +1805,9 @@ static void test_saved_workspaces(void) {
     ui_client *c = env_client(&a, cenv);
     CHECK(c != NULL);
     if (!c) { flow_end(&a); flow_end(&b); return; }
-    /* a first; b a month later, added alongside, a kept connected behind the card. */
+    /* a first; b four weeks later (short of the month that offers to tidy up), added alongside, a kept connected behind the card. */
     CHECK(signin_to(c, "a.example.test", "carol") == 0);
-    CHECK(ui_clock_advance(c, 30 * DAY_MS) == 0 && ui_daemon_clock(a.d, 30 * DAY_MS) == 0 && ui_daemon_clock(b.d, 30 * DAY_MS) == 0);
+    CHECK(ui_clock_advance(c, 28 * DAY_MS) == 0 && ui_daemon_clock(a.d, 28 * DAY_MS) == 0 && ui_daemon_clock(b.d, 28 * DAY_MS) == 0);
     CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.80") == 0);
     CHECK_SCREEN(c, ui_tree_has(c, "signin.workspace", NULL, 0));
     CHECK(ui_check(c, "workspaces", "add_over_live", &UI_DEFAULT) == 0);

@@ -523,7 +523,7 @@ static void test_profile_fields_app(void) {
         CHECK(ui_click_id(c, "rail.home") == 0 && open_conv(c, 1) == 0);
         CHECK(ui_key(c, "K", 1, 0) == 0 && ui_sync(c) == 0 && ui_text(c, "Edit profile") == 0 && ui_sync(c) == 0 &&
               ui_click_id(c, "palette.0") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, ui_shows(c, "Start date") && ui_shows(c, "A date, as YYYY-MM-DD"));
+        CHECK_SCREEN(c, ui_shows_scrolled(c, "Start date", 30) && ui_shows_scrolled(c, "A date, as YYYY-MM-DD", 30));
         int fd = -1, fp = -1;
         /* The workspace's fields come last: scrolled to, in whichever way the wheel goes. */
         for (int pass = 0; pass < 40 && (fd < 0 || fp < 0); pass++) {

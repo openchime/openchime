@@ -542,7 +542,8 @@ static void test_groups_in_channels(void) {
     for (int k = 0; k <= (int)OCW_MAX_CHANNEL_GROUPS; k++) {
         char h[32];
         snprintf(h, sizeof h, "many%02d", k);
-        uint64_t gk = group_new(&r.dave, r.f.d, h, NULL, 0);
+        person *by[4] = { &r.alice, &r.bob, &r.carol, &r.dave };     /* each may make ten in a day */
+        uint64_t gk = group_new(by[k % 4], r.f.d, h, NULL, 0);
         if (!gk) break;
         int rc = ch_group(&r.carol, OCW_MSG_CHANNEL_ADD_GROUP, id, gk);
         if (rc == 0) added++;
@@ -1784,8 +1785,9 @@ static void test_about_scrolls(void) {
     if (c) {
         ui_settings shorter = UI_DEFAULT;
         shorter.h = 520;
+        CHECK(open_conv(c, ch.channel_id) == 0);
         CHECK(ui_settings_apply(c, &shorter) == 0);
-        CHECK(open_conv(c, ch.channel_id) == 0 && ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "tab.about") == 0 && ui_sync(c) == 0);
         int l, t, rr, b, l2, t2, r2, b2;
         CHECK(item_rect(c, "about.topic", &l, &t, &rr, &b));
         CHECK(ui_wheel(c, (l + rr) / 2 - 100, b + 60, -6) == 0);

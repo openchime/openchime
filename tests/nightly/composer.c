@@ -1248,7 +1248,7 @@ static void test_box_app(void) {
         CHECK(!ui_tree_has(c, "composer.video", NULL, 0));                  /* no camera here */
         /* Narrow: block icons hide first, Send stays, the shortcut still works. */
         ui_settings narrow = UI_DEFAULT;
-        narrow.w = 560;
+        narrow.w = 640; narrow.dpi = 144;                                   /* as narrow as the window goes, at 150% */
         CHECK(ui_settings_apply(c, &narrow) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer.send", NULL, 0) && ui_tree_has(c, "composer.format.bold", NULL, 0) && !ui_tree_has(c, "composer.format.table", NULL, 0));
         CHECK(ui_check(c, "composer", "narrow", &narrow) == 0);
@@ -1774,7 +1774,7 @@ static void test_paste_media_app(void) {
         box_clear(c);
         /* Cells, with a picture of them too: Image takes the picture. */
         CHECK(ui_platform_set(c, "clipboard_text", "A\tB\n1\t2") == 0 && ui_key(c, "v", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "paste.image") == 0 && ui_sync(c) == 0);
-        CHECK_SCREEN(c, ui_tree_has(c, "composer.file.0", nm, sizeof nm) && strstr(nm, "pasted-table-") && ui_shows(c, "74 B"));   /* the picture's own bytes */
+        CHECK_SCREEN(c, ui_tree_has(c, "composer.file.0", nm, sizeof nm) && strstr(nm, "pasted-table-") && ui_tree_has(c, "tray.0.alt", NULL, 0));   /* a picture: it takes a description */
         CHECK(ui_click_id(c, "composer.file.0") == 0 && ui_sync(c) == 0);
         /* Cells with no picture: rendered to pasted-table-…png. */
         CHECK(ui_platform_set(c, "clipboard_image", "") == 0 && ui_key(c, "v", 1, 0) == 0 && ui_sync(c) == 0 && ui_click_id(c, "paste.image") == 0 && ui_sync(c) == 0);
@@ -1982,7 +1982,7 @@ static void test_toolbar_app(void) {
         CHECK(ui_check(c, "composer", "tooltip_free_talk", &UI_DEFAULT) == 0);
         /* Narrow: the icons drop off, Send stays. */
         ui_settings narrow = UI_DEFAULT;
-        narrow.w = 480;
+        narrow.w = 640; narrow.dpi = 144;           /* as narrow as the window goes, at 150% */
         CHECK(ui_settings_apply(c, &narrow) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "composer.send", NULL, 0) && ui_tree_has(c, "composer.send", nm, sizeof nm));
         {

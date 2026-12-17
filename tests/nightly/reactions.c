@@ -659,6 +659,7 @@ static void test_picker_app(void) {
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
         /* Quick reactions in Preferences: six slots; a slot's picker, "Quick reaction", no Frequently used; a swap; a toned pick stored bare. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_click_id(c, "menu.70") == 0 && ui_click_id(c, "prefs.cat.messages") == 0 && ui_sync(c) == 0);
+        for (int k = 0; k < 30 && !ui_tree_has(c, "prefs.quick.5", NULL, 0); k++) { ui_wheel(c, 560, 500, -3); ui_sync(c); }
         CHECK_SCREEN(c, ui_tree_has(c, "prefs.quick.5", NULL, 0) && !ui_tree_has(c, "prefs.quick.6", NULL, 0));
         CHECK(ui_click_id(c, "prefs.quick.0") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Quick reaction") && ui_shows(c, "Frequently used"));            /* catalogue emoji only */
