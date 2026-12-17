@@ -475,8 +475,8 @@ struct ocd_unfurler {
 };
 
 /* GET one URL, following up to UF_MAX_REDIRECTS, each hop re-gated
- * (ocd_public_get, unfurl.h). */
-static int pub_get(ocn_tls_client *tls, int tls_ok, const char *url, size_t url_len, const char *accept,
+ * (ocd_public_get, unfurl.h). `who` is the User-Agent it gives. */
+static int pub_get(ocn_tls_client *tls, int tls_ok, const char *who, const char *url, size_t url_len, const char *accept,
                    const char *extra, size_t cap, uint64_t deadline, ocd_public_resp *r) {
     memset(r, 0, sizeof *r);
     char cur[UF_MAX_URL];
@@ -520,11 +520,11 @@ static int pub_get(ocn_tls_client *tls, int tls_ok, const char *url, size_t url_
         int rn = snprintf(req, sizeof req,
                           "GET %s HTTP/1.0\r\n"
                           "Host: %s\r\n"
-                          "User-Agent: openchimed\r\n"
+                          "User-Agent: %s\r\n"
                           "Accept: %s\r\n"
                           "%s"
                           "Connection: close\r\n\r\n",
-                          loc.path, hosthdr, accept, extra ? extra : "");
+                          loc.path, hosthdr, who, accept, extra ? extra : "");
         if (rn <= 0 || (size_t)rn >= sizeof req ||
             uf_write(&c, req, (size_t)rn, deadline) != 0) { uf_close(&c); return -1; }
 
@@ -587,7 +587,7 @@ static int pub_get(ocn_tls_client *tls, int tls_ok, const char *url, size_t url_
 int ocd_public_get(void *tls, const char *url, const char *accept, const char *extra,
                    size_t max_body, int timeout_ms, ocd_public_resp *r) {
     if (!url || !accept || !r) return -1;
-    return pub_get(tls, tls != NULL, url, strlen(url), accept, extra, max_body,
+    return pub_get(tls, tls != NULL, "openchimed", url, strlen(url), accept, extra, max_body,
                    uf_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : UF_DEADLINE_MS), r);
 }
 
@@ -603,7 +603,7 @@ void ocd_public_resp_free(ocd_public_resp *r) {
 static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
                   char **out, size_t *out_len) {
     ocd_public_resp r;
-    if (pub_get(&u->tls, u->tls_ok, url, url_len, "text/html", NULL, UF_MAX_BODY,
+    if (pub_get(&u->tls, u->tls_ok, "openchimed-unfurl", url, url_len, "text/html", NULL, UF_MAX_BODY,
                 uf_now_ms() + UF_DEADLINE_MS, &r) != 0) return -1;
     if (r.status != 200 || ci_find(r.ctype, strlen(r.ctype), 0, "text/html") == (size_t)-1) {
         ocd_public_resp_free(&r);
