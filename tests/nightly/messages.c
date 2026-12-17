@@ -1922,6 +1922,17 @@ static int bring(ui_client *c, uint64_t mid) {
     return on_screen(c, mid);
 }
 
+/* Message `mid`'s height in full: what shows of it is all a rect holds, so it is
+ * scrolled on until no more of it comes. 0 when it is not found. */
+static int whole_height(ui_client *c, uint64_t mid) {
+    char id[48];
+    int tall = 0, l, t, rr, b;
+    snprintf(id, sizeof id, "message.%llu", (unsigned long long)mid);
+    if (!bring(c, mid)) return 0;
+    for (int k = 0; k < 60 && item_rect(c, id, &l, &t, &rr, &b) && b - t > tall; k++) { tall = b - t; ui_wheel(c, 600, 400, 1); ui_sync(c); }
+    return tall;
+}
+
 /* Message `mid`'s menu item `item` named `want`. */
 static int menu_says(ui_client *c, uint64_t mid, const char *item, const char *want) {
     char nm[120] = "";
@@ -1968,13 +1979,9 @@ static void cu_check(ui_client *c, const cu_ids *m, int pass) {
     {
         const uint64_t held[2] = { m->photo, m->clip };
         for (int k = 0; k < 2; k++) {
-            char id[48]; int l, t, rr, b;
-            snprintf(id, sizeof id, "message.%llu", (unsigned long long)held[k]);
-            char rid[48]; int l0, t0, r0, b0;
-            snprintf(rid, sizeof rid, "message.%llu", (unsigned long long)m->kept);   /* a line of words, for scale */
-            int line = bring(c, m->kept) && item_rect(c, rid, &l0, &t0, &r0, &b0) ? b0 - t0 : 0;
-            int ok = line > 0 && bring(c, held[k]) && item_rect(c, id, &l, &t, &rr, &b) && b - t >= line + 60;
-            if (!ok) printf("    message %llu stands %d px tall, a line of words %d\n", (unsigned long long)held[k], b - t, line);
+            int line = whole_height(c, m->kept), tall = whole_height(c, held[k]);   /* a line of words, for scale */
+            int ok = line > 0 && tall >= line + 60;
+            if (!ok) printf("    message %llu stands %d px tall, a line of words %d\n", (unsigned long long)held[k], tall, line);
             CHECK_SCREEN(c, ok);
         }
     }
