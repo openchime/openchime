@@ -7,14 +7,12 @@
 
 #include "ocn/sock.h"      /* the POSIX/Winsock shim, and getaddrinfo with it */
 #include "ocn/tls.h"
-#include "ocs/clock.h"     /* the one clock */
 
 #include <stdio.h>
 #include <string.h>
 
-static int hg_dial(const char *host, int port, int timeout_ms) {
-    /* Each address bounded (sock.h), and never longer than the fetch itself. */
-    int per = timeout_ms > 0 && timeout_ms < OCN_CONNECT_PER_ADDR_MS ? timeout_ms : OCN_CONNECT_PER_ADDR_MS;
+static int hg_dial(const char *host, int port) {
+    const int per = OCN_CONNECT_PER_ADDR_MS;       /* each address (sock.h) */
 #if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
     ocn_connect_ops ops;
     char ip[64];
@@ -28,23 +26,16 @@ static int hg_dial(const char *host, int port, int timeout_ms) {
     return fd;
 }
 
-/* The fetch's bound is on the real clock: it is a wait on a socket inside one
- * blocking call, which nothing could move a held clock past (clock.h). */
-static uint64_t hg_now(void) { return ocs_clock_real_ns() / 1000000u; }
-
 /* Drive one TLS step, waiting on the socket while it asks to. Returns 0 when
- * the step completed, -1 on error or past `deadline`, 1 to call again. */
-static int hg_pump(int fd, ocn_tls_status st, uint64_t now, uint64_t deadline) {
+ * the step completed, -1 on error or once cancelled, 1 to call again. */
+static int hg_pump(int fd, ocn_tls_status st, oca_cancel *cancel) {
     if (st == OCN_TLS_OK) return 0;
-    if (st != OCN_TLS_WANT_READ && st != OCN_TLS_WANT_WRITE) return -1;
-    if (now >= deadline) return -1;
-    int wait = (int)(deadline - now);
-    if (wait > 250) wait = 250;
-    ocn_poll(fd, st == OCN_TLS_WANT_WRITE, wait);
-    return 1;
+    if ((st != OCN_TLS_WANT_READ && st != OCN_TLS_WANT_WRITE) || oca_cancelled(cancel)) return -1;
+    oca_cancel_wait(cancel, fd, st == OCN_TLS_WANT_WRITE);
+    return oca_cancelled(cancel) ? -1 : 1;
 }
 
-long oca_https_get(const char *host, const char *path, const char *accept, int deadline_ms,
+long oca_https_get(const char *host, const char *path, const char *accept, oca_cancel *cancel,
                   char *out, size_t cap) {
     if (!host || !host[0] || !path || !out || cap < 2) return -1;
     out[0] = '\0';
@@ -52,14 +43,13 @@ long oca_https_get(const char *host, const char *path, const char *accept, int d
     /* No verifier, no fetch: never an unverified one in its place. */
     if (ocn_tls_client_init_system(&tls) != 0) return -1;   /* the roots the connection trusts */
     long rc = -1;
-    int fd = hg_dial(host, 443, deadline_ms);
+    int fd = hg_dial(host, 443);
     if (fd < 0) { ocn_tls_client_free(&tls); return -1; }
-    uint64_t deadline = hg_now() + (uint64_t)(deadline_ms > 0 ? deadline_ms : 0);
     ocn_tls_conn conn;
     if (ocn_tls_conn_init(&conn, &tls.conf, fd) != 0) goto done_fd;
     if (ocn_tls_conn_set_hostname(&conn, host) != 0) goto done_conn;
     for (;;) {
-        int step = hg_pump(fd, ocn_tls_handshake(&conn), hg_now(), deadline);
+        int step = hg_pump(fd, ocn_tls_handshake(&conn), cancel);
         if (step == 0) break;
         if (step < 0) goto done_conn;
     }
@@ -78,7 +68,7 @@ long oca_https_get(const char *host, const char *path, const char *accept, int d
             ocn_tls_status st = ocn_tls_write(&conn, req + sent, (size_t)rn - sent, &w);
             sent += w;
             if (st == OCN_TLS_OK) continue;
-            if (hg_pump(fd, st, hg_now(), deadline) < 0) goto done_conn;
+            if (hg_pump(fd, st, cancel) < 0) goto done_conn;
         }
     }
     {
@@ -93,7 +83,7 @@ long oca_https_get(const char *host, const char *path, const char *accept, int d
                 continue;
             }
             if (st == OCN_TLS_CLOSED) break;
-            if (hg_pump(fd, st, hg_now(), deadline) < 0) break;
+            if (hg_pump(fd, st, cancel) < 0) break;
         }
         out[len] = '\0';
         rc = len ? (long)len : -1;

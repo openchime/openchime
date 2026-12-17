@@ -4521,6 +4521,12 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
     case OCA_EV_WELCOMED:
         m->greeted = true;
         break;
+    case OCA_EV_FOUND:
+        m->finding = false;
+        m->find_status = e->status;
+        snprintf(m->host, sizeof m->host, "%s", e->body ? e->body : "");
+        m->port = (int)e->count;
+        break;
     case OCA_EV_DISCONNECTED:
         m->connected = false;
         m->authed = false;

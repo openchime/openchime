@@ -85,6 +85,8 @@ struct oca_net {
      * while the other holds, so the goodbyes go before the stop. */
     atomic_int    serving, bye_said;
     atomic_int    reconnect_now;   /* set by oca_net_reconnect: cut short the backoff */
+    char          find[256];       /* the workspace whose server is to be looked up first; "" when it is known */
+    oca_net_finder finder;         /* how it is looked up */
     char          host[256];
     int           port;
     char         *token;
@@ -308,13 +310,9 @@ static int mem_read(net_mem *m, ocw_framebuf *fb) {
 }
 
 /* Where a connection's bytes go and come from: its TLS session on a socket,
- * or, for a stepped connection, `mem`. `deadline`, when set, is the real
- * monotonic time its reads and writes give up at (the probe's). */
-typedef struct { ocn_tls_conn *tls; int fd; net_mem *mem; uint64_t deadline; } net_link;
-
-/* Whether `l`'s time is up. */
-static uint64_t real_ms(void) { return ocs_clock_real_ns() / 1000000u; }
-static int link_late(const net_link *l) { return l->deadline && real_ms() >= l->deadline; }
+ * or, for a stepped connection, `mem`. `cancel`, when
+ * set, ends its waits (the probe's). */
+typedef struct { ocn_tls_conn *tls; int fd; net_mem *mem; oca_cancel *cancel; } net_link;
 
 static int dial(const char *host, int port) {
     /* Each address a bounded few seconds, in the system's order (sock.h), so a
@@ -338,6 +336,14 @@ static void wait_io(int fd, ocn_tls_status st, int timeout_ms) {
     ocn_poll(fd, st == OCN_TLS_WANT_WRITE, timeout_ms);
 }
 
+/* Until `l`'s socket is ready for what TLS asked: the probe's for as long as
+ * that takes, or until it is cancelled; a connection's in turns, so a stop is
+ * seen. */
+static void link_wait(const net_link *l, ocn_tls_status st) {
+    if (l->cancel) oca_cancel_wait(l->cancel, l->fd, st == OCN_TLS_WANT_WRITE);
+    else wait_io(l->fd, st, 500);
+}
+
 /* Drive a TLS handshake to completion. Returns 0 on success, -1 on error. */
 static int do_handshake(ocn_tls_conn *c, int fd, atomic_int *stop) {
     for (;;) {
@@ -356,11 +362,11 @@ static int write_all(net_link *l, const uint8_t *buf, size_t len, atomic_int *st
     if (l->mem) return l->mem->out_gone ? -1 : bytes_append(&l->mem->out, &l->mem->out_len, &l->mem->out_cap, buf, len);
     size_t sent = 0;
     while (sent < len) {
-        if (*stop || link_late(l)) return -1;
+        if (*stop || oca_cancelled(l->cancel)) return -1;
         size_t n = 0;
         ocn_tls_status st = ocn_tls_write(l->tls, buf + sent, len - sent, &n);
         if (st == OCN_TLS_OK) { sent += n; continue; }
-        if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) { wait_io(l->fd, st, 500); continue; }
+        if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) { link_wait(l, st); continue; }
         return -1;
     }
     return 0;
@@ -413,7 +419,7 @@ static void obox_write(net_link *l, atomic_int *stop, const oca_cmd *c) {
 static int read_one(net_link *l, ocw_framebuf *fb, ocw_header *hdr,
                     ocw_rbuf *payload, atomic_int *stop) {
     for (;;) {
-        if (*stop || link_late(l)) return -1;
+        if (*stop || oca_cancelled(l->cancel)) return -1;
         const uint8_t *frame; size_t flen;
         int r = ocw_framebuf_next(fb, &frame, &flen);
         if (r == 1) return ocw_parse_frame(frame, flen, hdr, payload) == OCW_OK ? 0 : -1;
@@ -425,7 +431,7 @@ static int read_one(net_link *l, ocw_framebuf *fb, ocw_header *hdr,
         uint8_t buf[4096]; size_t n = 0;
         ocn_tls_status st = ocn_tls_read(l->tls, buf, sizeof buf, &n);
         if (st == OCN_TLS_OK) { if (ocw_framebuf_push(fb, buf, n) != 0) return -1; continue; }
-        if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) { wait_io(l->fd, st, 500); continue; }
+        if (st == OCN_TLS_WANT_READ || st == OCN_TLS_WANT_WRITE) { link_wait(l, st); continue; }
         return -1;
     }
 }
@@ -4052,7 +4058,7 @@ static void signin_forget(oca_net *n) {
 int oca_net_probe(const char *workspace, const char *host, int port, oca_signin_source *out, int max) {
     oca_cert_seen *unused = malloc(sizeof *unused);   /* large for a stack */
     if (!unused) return OCA_PROBE_UNREACHABLE;
-    int rc = oca_net_probe_ex(workspace, host, port, NULL, NULL, out, max, unused);
+    int rc = oca_net_probe_ex(workspace, host, port, NULL, NULL, out, max, unused, NULL);
     free(unused);
     return rc;
 }
@@ -4112,7 +4118,7 @@ int oca_net_probe_read(const uint8_t *answer, size_t len, oca_signin_source *out
     net_mem m;
     memset(&m, 0, sizeof m);
     if (len && bytes_append(&m.in, &m.in_len, &m.in_cap, answer, len) != 0) return OCA_PROBE_UNREACHABLE;
-    net_link l = { NULL, -1, &m, 0 };
+    net_link l = { NULL, -1, &m, NULL };
     ocw_framebuf fb;
     ocw_framebuf_init(&fb);
     atomic_int stop = 0;
@@ -4124,7 +4130,8 @@ int oca_net_probe_read(const uint8_t *answer, size_t len, oca_signin_source *out
 }
 
 int oca_net_probe_ex(const char *workspace, const char *host, int port, const char *published,
-                    const unsigned char *trusted_fp, oca_signin_source *out, int max, oca_cert_seen *seen) {
+                    const unsigned char *trusted_fp, oca_signin_source *out, int max, oca_cert_seen *seen,
+                    oca_cancel *cancel) {
     unsigned char pub[OCN_TLS_FINGERPRINT_LEN];
     int have_pub = published && published[0] && oca_wellknown_fingerprint_bytes(published, pub) == 0;
     seen->fp_hex[0] = '\0';
@@ -4139,11 +4146,9 @@ int oca_net_probe_ex(const char *workspace, const char *host, int port, const ch
         return OCA_PROBE_UNREACHABLE;
     }
     ocn_tls_conn_defer_verify(&conn);
-    /* Bounded, on the real clock: the probe runs while the person waits at
-     * the card, and a server that takes the connection and says nothing (a
-     * web server on the domain's 443) held it there for good. The real clock,
-     * since nothing moves a held one while this waits. */
-    net_link plink = { &conn, fd, NULL, real_ms() + OCA_PROBE_DEADLINE_MS };
+    /* No time limit: a server that takes the connection and says nothing is
+     * waited for until it answers, hangs up, or the person cancels. */
+    net_link plink = { &conn, fd, NULL, cancel };
     {
         char sni[256];
         const char *name = workspace && workspace[0] ? workspace : host;
@@ -4153,12 +4158,17 @@ int oca_net_probe_ex(const char *workspace, const char *host, int port, const ch
     ocw_framebuf_init(&fb);
     atomic_int stop = 0;
     int rc = OCA_PROBE_UNREACHABLE;
-    for (;;) {                                       /* the handshake, within the same bound */
+    for (;;) {
         ocn_tls_status st = ocn_tls_handshake(&conn);
         if (st == OCN_TLS_OK) break;
-        if ((st != OCN_TLS_WANT_READ && st != OCN_TLS_WANT_WRITE) || link_late(&plink)) goto done;
-        wait_io(fd, st, 250);
+        if ((st != OCN_TLS_WANT_READ && st != OCN_TLS_WANT_WRITE) || oca_cancelled(cancel)) goto done;
+        link_wait(&plink, st);
     }
+    /* A workspace takes the protocol offered in the handshake (PROTOCOL.md
+     * §1.1). A server that did not is a web server, which would leave a HELLO
+     * unanswered: no workspace is here. */
+    const char *proto = ocn_tls_alpn_selected(&conn);
+    if (!proto || strcmp(proto, OCW_ALPN_PROTO) != 0) goto done;
     /* The same judgement as the connection that signs in (cert_judge), before
      * anything is asked of anyone: a certificate nobody vouches for is shown to
      * the person to judge, not talked to. */
@@ -6242,8 +6252,36 @@ static void run_end(oca_net *n, net_run *r) {
  * across reconnects (dedup on high-water), so a blip is invisible beyond a brief
  * status line. Gives up on a graceful stop, a fatal reject, or before ever
  * authenticating (no session token to reconnect with). */
+/* A client started by its workspace's name: where its server is, before the
+ * first connection, told to the UI either way. 1 to go on and connect. */
+static int net_find(oca_net *n) {
+    if (!n->find[0]) return 1;
+    oca_endpoint ep;
+    memset(&ep, 0, sizeof ep);
+    oca_resolve_status st = n->finder(n->find, &ep, &n->stop);
+    int found = 0;
+    if (!n->stop) {
+        oca_ev *e = oca_ev_new(OCA_EV_FOUND);
+        found = st == OCA_RESOLVE_OK;
+        if (found) {
+            snprintf(n->host, sizeof n->host, "%s", ep.host);
+            n->port = ep.port;
+            n->have_published_pin = ep.fingerprint[0] &&
+                                    oca_wellknown_fingerprint_bytes(ep.fingerprint, n->published_pin) == 0;
+        }
+        if (e) {
+            e->status = (uint8_t)st;
+            e->body = strdup(n->host);
+            e->count = (uint32_t)n->port;
+            oca_queue_push(n->to_ui, e);
+        }
+    }
+    return found;
+}
+
 static void *net_thread(void *arg) {
     oca_net *n = (oca_net *)arg;
+    if (!net_find(n)) return NULL;
     net_run *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     run_begin(n, r);
@@ -6417,12 +6455,15 @@ size_t oca_net_step_page(oca_net *n, char *out, size_t cap) {
 
 
 
+/* A workspace known by its name, and how its server is found. */
+typedef struct { const char *workspace; oca_net_finder finder; } net_named;
+
 static oca_net *net_start(const char *workspace_key, const char *host, int port,
                          const char *token, const char *source_id, const char *invite, int device,
                          int reset, const oca_signin_result *result,
                          const char *store_path, ocp_secret *secret,
                          int pin_only, const unsigned char *published_pin,
-                         oca_queue *to_ui, oca_queue *from_ui, int stepped);
+                         oca_queue *to_ui, oca_queue *from_ui, int stepped, const net_named *named);
 
 oca_net *oca_net_start_signin(const char *workspace_key, const char *host, int port,
                             const char *token, const char *source_id, const char *invite,
@@ -6430,7 +6471,7 @@ oca_net *oca_net_start_signin(const char *workspace_key, const char *host, int p
                             int pin_only, const unsigned char *published_pin,
                             oca_queue *to_ui, oca_queue *from_ui) {
     return net_start(workspace_key, host, port, token, source_id, invite, 0, 0, NULL, store_path, secret, pin_only,
-                     published_pin, to_ui, from_ui, 0);
+                     published_pin, to_ui, from_ui, 0, NULL);
 }
 
 oca_net *oca_net_start_signin_result(const char *workspace_key, const char *host, int port,
@@ -6440,7 +6481,7 @@ oca_net *oca_net_start_signin_result(const char *workspace_key, const char *host
                                    oca_queue *to_ui, oca_queue *from_ui) {
     if (!result || !result->token || !result->token[0] || !result->verifier || !result->source_id) return NULL;
     return net_start(workspace_key, host, port, "", result->source_id, NULL, 0, 0, result, store_path, secret,
-                     pin_only, published_pin, to_ui, from_ui, 0);
+                     pin_only, published_pin, to_ui, from_ui, 0, NULL);
 }
 
 oca_net *oca_net_start_reset(const char *workspace_key, const char *host, int port, const char *reset,
@@ -6448,7 +6489,15 @@ oca_net *oca_net_start_reset(const char *workspace_key, const char *host, int po
                            int pin_only, const unsigned char *published_pin,
                            oca_queue *to_ui, oca_queue *from_ui) {
     return net_start(workspace_key, host, port, "", OCW_SOURCE_ID_LOCAL, reset, 0, 1, NULL, store_path, secret,
-                     pin_only, published_pin, to_ui, from_ui, 0);
+                     pin_only, published_pin, to_ui, from_ui, 0, NULL);
+}
+
+oca_net *oca_net_start_named(const char *workspace_key, const char *workspace, oca_net_finder finder,
+                             const char *store_path, ocp_secret *secret,
+                             int pin_only, oca_queue *to_ui, oca_queue *from_ui) {
+    net_named named = { workspace, finder };
+    return net_start(workspace_key, "", 0, "", NULL, NULL, 0, 0, NULL, store_path, secret, pin_only, NULL,
+                     to_ui, from_ui, 0, &named);
 }
 
 oca_net *oca_net_start_device(const char *workspace_key, const char *host, int port,
@@ -6456,7 +6505,7 @@ oca_net *oca_net_start_device(const char *workspace_key, const char *host, int p
                             int pin_only, const unsigned char *published_pin,
                             oca_queue *to_ui, oca_queue *from_ui) {
     return net_start(workspace_key, host, port, "", OCW_SOURCE_ID_LOCAL, NULL, 1, 0, NULL, store_path, secret, pin_only,
-                     published_pin, to_ui, from_ui, 0);
+                     published_pin, to_ui, from_ui, 0, NULL);
 }
 
 static oca_net *net_start(const char *workspace_key, const char *host, int port,
@@ -6464,7 +6513,7 @@ static oca_net *net_start(const char *workspace_key, const char *host, int port,
                          int reset, const oca_signin_result *result,
                          const char *store_path, ocp_secret *secret,
                          int pin_only, const unsigned char *published_pin,
-                         oca_queue *to_ui, oca_queue *from_ui, int stepped) {
+                         oca_queue *to_ui, oca_queue *from_ui, int stepped, const net_named *named) {
     oca_net *n = calloc(1, sizeof *n);
     if (!n) return NULL;
     n->device = device;
@@ -6477,6 +6526,7 @@ static oca_net *net_start(const char *workspace_key, const char *host, int port,
     n->pin_only = pin_only;
     snprintf(n->host, sizeof n->host, "%s", host ? host : "127.0.0.1");
     n->port = port;
+    if (named) { snprintf(n->find, sizeof n->find, "%s", named->workspace); n->finder = named->finder; }
     n->token = token ? strdup(token) : NULL;
     if (result) {
         /* Resuming a browser sign-in: the token is presented on the first
@@ -6524,7 +6574,7 @@ oca_net *oca_net_seam_start_stepped(const char *workspace_key, const char *host,
                              oca_queue *to_ui, oca_queue *from_ui) {
     if (result && (!result->token || !result->token[0] || !result->verifier || !result->source_id)) return NULL;
     return net_start(workspace_key, host, port, "", device ? OCW_SOURCE_ID_LOCAL : result ? result->source_id : NULL,
-                     NULL, device, 0, result, store_path, secret, pin_only, published_pin, to_ui, from_ui, 1);
+                     NULL, device, 0, result, store_path, secret, pin_only, published_pin, to_ui, from_ui, 1, NULL);
 }
 #endif
 

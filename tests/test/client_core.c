@@ -21,6 +21,7 @@
 #include "oct/richtext.h"     /* time tokens: oct_rt_time_token, oct_rt_clock */
 #include "oca/store.h"       /* to assert the persisted token/pin */
 #include "oca/resolve.h"     /* workspace resolution (REQ-010/011) */
+#include "oca/lookup.h"      /* finding a workspace without holding up the app */
 #include "oca/wellknown.h"   /* the optional `.well-known` half of REQ-010 */
 #include "oca/releasenotes.h" /* What's new: the release notes for a build */
 #include "oca/complete.h"    /* who the New message pane may address (REQ-229) */
@@ -9768,6 +9769,86 @@ static int sc_browser_back(stc *s, const char *cb, const char *host, const char 
     return oca_net_step_browser(s->net, req, (size_t)n);
 }
 
+/* Finding a workspace (lookup.h), its steps this test's own. */
+typedef struct {
+    char               order[8];       /* 'r' and 'p' as each step ran */
+    oca_resolve_status answer;
+    int                sources, saw_cancel, trusted;
+    char               fp[96];         /* the published fingerprint the probe was given */
+    oca_lookup        *give_up;        /* let go of by the owner during the first step, or NULL */
+} lk_steps;
+
+static oca_resolve_status lk_resolve(void *ctx, const char *ws, oca_endpoint *out, oca_cancel *cancel) {
+    lk_steps *k = ctx;
+    strcat(k->order, "r");
+    CHECK(strcmp(ws, "acme.example") == 0 && !oca_cancelled(cancel));
+    snprintf(out->host, sizeof out->host, "chat.acme.example");
+    out->port = 8443;
+    snprintf(out->fingerprint, sizeof out->fingerprint, "ab12");
+    if (k->give_up) { oca_lookup_end(k->give_up); k->saw_cancel = oca_cancelled(cancel); }
+    return k->answer;
+}
+
+static int lk_probe(void *ctx, const oca_endpoint *ep, const unsigned char *trusted_fp, oca_signin_source *out, int max,
+                    oca_cert_seen *seen, oca_cancel *cancel) {
+    lk_steps *k = ctx;
+    (void)seen; (void)cancel;
+    strcat(k->order, "p");
+    CHECK(strcmp(ep->host, "chat.acme.example") == 0 && ep->port == 8443 && max == OCA_LOOKUP_SOURCES);
+    snprintf(k->fp, sizeof k->fp, "%s", ep->fingerprint);
+    k->trusted = trusted_fp ? trusted_fp[0] : -1;
+    if (k->sources > 0) snprintf(out[0].id, sizeof out[0].id, "local");
+    return k->sources;
+}
+
+/* A lookup finds the server, then asks it how it signs people in, with the
+ * fingerprint the workspace published and the one the person trusted. It is
+ * not done until both have answered, however that went; with no server, or
+ * asked only for one, nobody is probed; and one given up on asks nothing more. */
+static void test_lookup(void) {
+    unsigned char fp[32] = { 7 };
+    lk_steps k = { .answer = OCA_RESOLVE_OK, .sources = 1 };
+    oca_lookup_steps steps = { lk_resolve, lk_probe, &k };
+    oca_lookup *l = oca_lookup_seam_start("acme.example", 1, fp, &steps);
+    CHECK(l && !oca_lookup_done(l));
+    oca_lookup_seam_run(l);
+    const oca_lookup_result *r = oca_lookup_done(l);
+    CHECK(r && r->status == OCA_RESOLVE_OK && r->n == 1 && strcmp(r->src[0].id, "local") == 0);
+    CHECK(r && strcmp(r->ep.host, "chat.acme.example") == 0 && r->ep.port == 8443);
+    CHECK(strcmp(k.order, "rp") == 0 && strcmp(k.fp, "ab12") == 0 && k.trusted == 7);
+    oca_lookup_end(l);
+    /* Each way the server's answer can go is told as it came. */
+    static const int ENDS[] = { OCA_PROBE_UNREACHABLE, OCA_PROBE_VERSION, OCA_PROBE_UNTRUSTED, OCA_PROBE_UNPUBLISHED };
+    for (size_t i = 0; i < sizeof ENDS / sizeof ENDS[0]; i++) {
+        k = (lk_steps){ .answer = OCA_RESOLVE_OK, .sources = ENDS[i] };
+        l = oca_lookup_seam_start("acme.example", 1, NULL, &steps);
+        oca_lookup_seam_run(l);
+        r = oca_lookup_done(l);
+        CHECK(r && r->n == ENDS[i] && k.trusted == -1);
+        oca_lookup_end(l);
+    }
+    /* No server found, or only that asked for: the probe is not made. */
+    k = (lk_steps){ .answer = OCA_RESOLVE_NOT_FOUND, .sources = 1 };
+    l = oca_lookup_seam_start("acme.example", 1, NULL, &steps);
+    oca_lookup_seam_run(l);
+    r = oca_lookup_done(l);
+    CHECK(r && r->status == OCA_RESOLVE_NOT_FOUND && strcmp(k.order, "r") == 0);
+    oca_lookup_end(l);
+    k = (lk_steps){ .answer = OCA_RESOLVE_OK, .sources = 1 };
+    l = oca_lookup_seam_start("acme.example", 0, NULL, &steps);
+    oca_lookup_seam_run(l);
+    r = oca_lookup_done(l);
+    CHECK(r && r->status == OCA_RESOLVE_OK && r->n == 0 && strcmp(k.order, "r") == 0);
+    oca_lookup_end(l);
+    /* Given up while the first step waits: it is told, and the server is never
+     * asked. Nothing of it is left to the one who gave up. */
+    k = (lk_steps){ .answer = OCA_RESOLVE_OK, .sources = 1 };
+    l = oca_lookup_seam_start("acme.example", 1, NULL, &steps);
+    k.give_up = l;
+    oca_lookup_seam_run(l);
+    CHECK(k.saw_cancel && strcmp(k.order, "r") == 0);
+}
+
 /* A browser sign-in (AUTH.md §8.1, §8.2), the listener's requests
  * handed to it directly. Before anyone types anything a probe reads how the
  * workspace signs people in; with no password the client asks the daemon for
@@ -11090,6 +11171,7 @@ int run_client_core_tests(void) {
     else                 unsetenv("TZ");
     tzset();
 
+    test_lookup();
     test_browser_signin();
     test_big_channel_list();
     test_published_fingerprint();

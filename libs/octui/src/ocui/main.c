@@ -52,6 +52,7 @@
 #include "oct/richtext.h"   /* time tokens in this terminal's own zone; spoilers covered */
 #include "oca/complete.h"
 #include "ocw/scopes.h"     /* the scope catalog an agent's token is minted from */
+#include "oca/lookup.h"
 #include "oca/resolve.h"    /* workspace -> host:port (REQ-010/011) */
 #include "oca/store.h"      /* peek a stored session token (skip the sign-in box) */
 #include "ocp/secret.h" /* OS keyring for the session token */
@@ -4110,30 +4111,60 @@ static void tui_trust_save(const char *key, const unsigned char fp[32]) {
     oca_store_close(s);
 }
 
+/* Look `ws` up, and ask it how it signs people in (lookup.h), drawing
+ * "Connecting to <host>" until it answers, refuses or hangs up, or the person
+ * gives up with Esc: NULL then. The caller ends the lookup. */
+static oca_lookup *tui_lookup(const char *ws, const unsigned char *fp) {
+    char host[300], msg[360];
+    oca_lookup_name(ws, host, sizeof host);
+    snprintf(msg, sizeof msg, "Connecting to %s …   (Esc to cancel)", host);
+    oca_lookup *l = oca_lookup_start(ws, 1, fp);
+    while (l && !oca_lookup_done(l)) {
+        int W = tk_term_width(), H = tk_term_height();
+        tk_term_clear();
+        tk_text((W - (int)strlen(msg)) / 2, H / 2, W, msg, TK_WHITE | TK_BOLD, TK_DEFAULT);
+        tk_term_present();
+        tk_event ev;
+        if (tk_term_peek_event(&ev, 15) == TK_OK && ev.type == TK_EVENT_KEY &&
+            (ev.key == TK_KEY_ESC || ev.key == TK_KEY_CTRL_C || ev.key == TK_KEY_CTRL_Q)) {
+            oca_lookup_end(l);
+            return NULL;
+        }
+    }
+    return l;
+}
+
 /* Resolve the workspace and ask it how it signs people in. 1 on success; 0 with
- * the reason in `inl`. Asked once per workspace name. */
+ * the reason in `inl`, or none when the person gave up. Asked once per workspace
+ * name. */
 static int form_probe(login_form *f, char *inl, size_t cap) {
     if (f->nsrc > 0 && strcmp(f->probed, f->workspace) == 0) return 1;
     f->nsrc = 0; f->probed[0] = '\0';
-    oca_resolve_status st = oca_resolve(f->workspace, oca_default_suffix(), &f->ep);
-    if (st == OCA_RESOLVE_BAD_WORKSPACE) { snprintf(inl, cap, "invalid workspace '%s'", f->workspace); return 0; }
-    if (st == OCA_RESOLVE_NOT_FOUND)    { snprintf(inl, cap, "'%s' not found: does not resolve in DNS", f->workspace); return 0; }
-    if (st == OCA_RESOLVE_BAD_METADATA) { snprintf(inl, cap, "'%s' publishes discovery metadata that is not valid", f->workspace); return 0; }
+    inl[0] = '\0';
     /* The certificate is judged first (ARCH-10): one nobody vouches for is shown
      * to the person, and asked about again trusted if they say so. */
     char key[256];
     if (oca_workspace_key(f->workspace, oca_default_suffix(), key, sizeof key) != 0) snprintf(key, sizeof key, "%s", f->workspace);
     unsigned char fp[32];
-    static oca_cert_seen seen;   /* large; the form is the UI thread's alone */
     int have = tui_trust_load(key, fp);
-    int n = oca_net_probe_ex(f->ep.domain, f->ep.host, f->ep.port, f->ep.fingerprint, have ? fp : NULL, f->src,
-                            (int)(sizeof f->src / sizeof f->src[0]), &seen);
-    if (n == OCA_PROBE_UNTRUSTED && tui_ask_trust(f->workspace, seen.fp_hex, have) &&
-        oca_fingerprint_from_hex(seen.fp_hex, fp) == 0) {
+    oca_lookup *l = tui_lookup(f->workspace, have ? fp : NULL);
+    if (!l) return 0;
+    const oca_lookup_result *r = oca_lookup_done(l);
+    if (r->status == OCA_RESOLVE_OK && r->n == OCA_PROBE_UNTRUSTED && tui_ask_trust(f->workspace, r->seen.fp_hex, have) &&
+        oca_fingerprint_from_hex(r->seen.fp_hex, fp) == 0) {
         tui_trust_save(key, fp);
-        n = oca_net_probe_ex(f->ep.domain, f->ep.host, f->ep.port, f->ep.fingerprint, fp, f->src,
-                            (int)(sizeof f->src / sizeof f->src[0]), &seen);
+        oca_lookup_end(l);
+        if (!(l = tui_lookup(f->workspace, fp))) return 0;
+        r = oca_lookup_done(l);
     }
+    oca_resolve_status st = r->status;
+    int n = r->n;
+    f->ep = r->ep;
+    memcpy(f->src, r->src, sizeof f->src);
+    oca_lookup_end(l);
+    if (st == OCA_RESOLVE_BAD_WORKSPACE) { snprintf(inl, cap, "invalid workspace '%s'", f->workspace); return 0; }
+    if (st == OCA_RESOLVE_NOT_FOUND)    { snprintf(inl, cap, "'%s' not found: does not resolve in DNS", f->workspace); return 0; }
+    if (st == OCA_RESOLVE_BAD_METADATA) { snprintf(inl, cap, "'%s' publishes discovery metadata that is not valid", f->workspace); return 0; }
     if (n == OCA_PROBE_UNTRUSTED) { snprintf(inl, cap, "the server's certificate was not trusted"); return 0; }
     if (n == OCA_PROBE_UNPUBLISHED) { snprintf(inl, cap, "%s", OCA_UNPUBLISHED_SENTENCE); return 0; }
     if (n == OCA_PROBE_VERSION) { snprintf(inl, cap, "this app and that server are different versions"); return 0; }
@@ -4289,17 +4320,20 @@ static int await_auth(oca_client *cl, const char *host, char *why, size_t whycap
     uint32_t opened = 0;                      /* the signin_seq whose URL was opened */
     uint32_t dev_opened = 0;                  /* ...and the device_seq */
     uint32_t cert_seen = 0, cert_err = 0;     /* a certificate judged, and its refusal */
-    for (int i = 0; i < 1200; i++) {          /* ~18s at 15ms per tick */
+    for (;;) {                                /* until it answers, refuses or hangs up, or Esc */
         oca_client_tick(cl);
         oca_model_use_linkifiers(oca_client_model(cl));   /* this workspace's, for what is drawn (MARKDOWN.md §4) */
         const oca_model *m = oca_client_model(cl);
         if (m->authed) return AUTH_R_OK;
+        if (m->find_status) {                 /* started by its name, and no server found */
+            snprintf(why, whycap, "'%s' not found: does not resolve in DNS", host);
+            return AUTH_R_FAILED;
+        }
         if (m->cert_seq != cert_seen) {
             cert_seen = m->cert_seq;
             if (tui_ask_trust(host, m->cert_fp, m->cert_changed)) {
                 cert_err = m->error_seq;
                 oca_client_trust_cert(cl, m->cert_fp);
-                i = 0;
             }
         }
         if (m->last_error[0] && !m->connected && !(cert_err && m->error_seq == cert_err)) {
@@ -4307,10 +4341,9 @@ static int await_auth(oca_client *cl, const char *host, char *why, size_t whycap
             return m->last_error_kind == OCA_CERR_UNREACHABLE ? AUTH_R_UNREACHABLE : AUTH_R_FAILED;
         }
         if (m->device_code[0]) {
-            /* A device code: the core polls for ten minutes, so this waits too.
+            /* A device code: the core polls for ten minutes.
              * The page is opened here as well, where there is a desktop to open
              * it on; the code is shown for everywhere else. */
-            i = 0;
             if (dev_opened != m->device_seq) { dev_opened = m->device_seq; ocui_browser_open(m->device_url); }
             int W = tk_term_width(), H = tk_term_height();
             tk_term_clear();
@@ -4329,7 +4362,6 @@ static int await_auth(oca_client *cl, const char *host, char *why, size_t whycap
             /* The person is in their browser: the core waits five minutes, so this
              * does too. The URL is opened once and always shown — a terminal has no
              * promise of a desktop behind it. */
-            i = 0;
             if (opened != m->signin_seq) { opened = m->signin_seq; ocui_browser_open(m->signin_url); }
         }
         int W = tk_term_width(), H = tk_term_height();
@@ -4360,7 +4392,6 @@ static int await_auth(oca_client *cl, const char *host, char *why, size_t whycap
             return AUTH_R_CANCELLED;
         }
     }
-    return AUTH_R_UNREACHABLE;
 }
 
 static int have_stored_token(const char *store_path, const char *key, const char *host, int port,
@@ -4432,17 +4463,13 @@ static int open_workspace(const char *key, const char *label, const char *user) 
     if (existing >= 0) return existing;                  /* already open */
     if (g_nws >= MAX_WS) return -1;
 
-    /* The book remembers what the person typed; resolve that again rather than
-         * trust an address from last time. An entry from when the key WAS the
-         * address resolves as itself. */
+    /* The book remembers what the person typed; that is looked up again rather
+     * than trust an address from last time. An entry from when the key WAS the
+     * address resolves as itself. */
     const char *named = (label && label[0]) ? label : key;
-    oca_endpoint ep;
     ws_session *w = &g_ws[g_nws];
-    if (oca_resolve(named, oca_default_suffix(), &ep) != OCA_RESOLVE_OK) {
-        if (!run_login(named, user, g_store_path, g_secret, w)) return -1;
-        return g_nws++;
-    }
-    const char *host = ep.host; int port = ep.port;
+    char host[300];
+    oca_lookup_name(named, host, sizeof host);
     char nkey[288];
     if (oca_workspace_key(named, oca_default_suffix(), nkey, sizeof nkey) != 0)
         snprintf(nkey, sizeof nkey, "%s", key);
@@ -4455,13 +4482,14 @@ static int open_workspace(const char *key, const char *label, const char *user) 
         key = nkey;
     }
 
-    if (have_stored_token(g_store_path, key, host, port, g_secret)) {
-        oca_client *cl = oca_client_start_verified(key, host, port, "", g_store_path, g_secret,
-                                                 1, ep.fingerprint);
+    if (have_stored_token(g_store_path, key, "", 0, g_secret)) {
+        oca_client *cl = oca_client_start_named(key, named, g_store_path, g_secret, 1);
         if (!cl) return -1;
         char why[200] = "";
-        if (await_auth(cl, host, why, sizeof why) != AUTH_R_OK) {         /* token stale/rejected */
+        int res = await_auth(cl, host, why, sizeof why);
+        if (res != AUTH_R_OK) {               /* token stale/rejected, or the person gave up */
             oca_client_stop(cl);
+            if (res == AUTH_R_CANCELLED) return -1;
         } else {
             memset(w, 0, sizeof *w);
             w->cl = cl;
@@ -4548,6 +4576,8 @@ int main(int argc, char **argv) {
     } else if (argc >= 2 || cfg.workspace[0]) {       /* workspace mode (arg or config default) */
         const char *inst = (argc >= 2) ? argv[1] : cfg.workspace;
         oca_endpoint ep;
+        /* Nothing is drawn yet, so this may block; Ctrl+C ends it. */
+        fprintf(stderr, "Connecting to %s …   (Ctrl+C to cancel)\n", inst);
         oca_resolve_status st = oca_resolve(inst, oca_default_suffix(), &ep);
         if (st == OCA_RESOLVE_BAD_WORKSPACE) { fprintf(stderr, "openchime: invalid workspace '%s'\n", inst); return 2; }
         if (st == OCA_RESOLVE_NOT_FOUND)    { fprintf(stderr, "openchime: workspace '%s' not found: it does not resolve in DNS\n", inst); return 3; }

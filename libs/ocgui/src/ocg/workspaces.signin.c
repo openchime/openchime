@@ -18,6 +18,8 @@
 #include "ocg/ui.h"
 #include "ocg/voice.h"
 
+#include "oca/lookup.h"
+
 /* ---- sign-in view (REQ-263/020) -------------------------------------
  * Slack signs in in two steps — workspace address first, credentials once the
  * workspace is known — and does it *in the app window*. We match that shape,
@@ -34,8 +36,6 @@
  * driven from the tick (on_tick) instead. */
 #define SI_W        380.0f        /* card width */
 
-#define SI_TIMEOUT  20000         /* ms before we stop waiting for auth */
-
 typedef struct { float x0, y0, w, h, fx, fw, fields_y; } si_geom;
 
 /* Card geometry, derived once so ocg_workspaces_draw_signin() and ocg_ui_layout_signin() cannot drift
@@ -48,8 +48,10 @@ static int si_browser_count(void);
 static int si_has_local(void);
 static void si_get(ocg_field *e, char *out, size_t cap);
 static void signin_start(ocg_window *hwnd, const char *source_id, const char *invite, const char *reset);
-static int probe_workspace(ocg_window *hwnd, const char *ws, const char *domain, const char *host, int port,
-                           const char *published, oca_signin_source *src, int max, int resume, const char *user);
+static void ask_trust_cert(ocg_window *hwnd, const char *ws, const char *fp_hex,
+                           const uint8_t *der, size_t der_len, int changed);
+static void lookup_start(ocg_window *hwnd, int then, const char *ws, int ask);
+static void lookup_drop(void);
 
 static uint32_t g_err_seq;
 
@@ -85,6 +87,17 @@ static oca_client *g_si_cancelled; /* the attempt the person cancelled, until it
 static uint64_t   g_si_link_opened_ms; /* when the browser was given the current link */
 
 static int   g_si_connecting;     /* awaiting auth: fields hidden, spinner text */
+
+/* Finding the workspace and asking how it signs people in (lookup.h), off this
+ * thread, while the card says "Connecting to <host>" and offers Cancel; then
+ * the step that goes on with what it found, and what that step needs. */
+enum { SI_THEN_SUBMIT, SI_THEN_KNOWN, SI_THEN_SERVED, SI_THEN_RESUME };
+static oca_lookup *g_si_lookup;
+static int   g_si_then;
+static char  g_si_name[300];      /* the server as the card names it while waiting */
+static char  g_si_then_user[128]; /* KNOWN: the account to fill in */
+static char  g_si_then_invite[OCG_WORKSPACES_SI_INVITE_CAP];   /* SERVED */
+static char *g_si_then_token;     /* RESUME: the browser's result, wiped once used */
 
 static ocg_rectf g_si_btn;   /* hit-boxes */
 
@@ -125,11 +138,11 @@ int ocg_workspaces_si_key(ocg_field *f, int key, int ctrl, int shift) {
     (void)f; (void)ctrl; (void)shift;
     if (key == OCG_KEY_RETURN) { ocg_workspaces_signin_submit(ocg_bars_main()); return 1; }
     if (key == OCG_KEY_ESCAPE) {
-        /* Esc undoes the last step: the wait for the browser, as its Cancel
-         * does; the second step, back to the address; the card itself, over a
-         * workspace already open. */
-        if (g_si_connecting && g_si_browser && ocg_workspaces_si_client()) ocg_workspaces_si_cancel_browser();
-        else if (!g_si_connecting && ocg_workspaces_si_step() == 2) ocg_workspaces_signin_back(ocg_bars_main());
+        /* Esc undoes the last step: the wait for the server or the browser, as
+         * its Cancel does; the second step, back to the address; the card
+         * itself, over a workspace already open. */
+        if (g_si_connecting) ocg_workspaces_si_cancel_wait(ocg_bars_main());
+        else if (ocg_workspaces_si_step() == 2) ocg_workspaces_signin_back(ocg_bars_main());
         else ocg_workspaces_signin_cancel(ocg_bars_main());
         return 1;
     }
@@ -149,7 +162,7 @@ static si_geom si_layout(float W, float H) {
     float head = 26 + 52 + 30 + 30;              /* mark + heading + subheading */
     int   nfields = (ocg_workspaces_si_step() == 1) ? 1 : 0;
     /* Waiting on the browser: the message, the link, Copy, its note, Cancel. */
-    float body = g_si_connecting ? (g_si_browser ? 196.0f + (g_si_open_failed ? 34.0f : 0.0f) : 76.0f)
+    float body = g_si_connecting ? (g_si_browser ? 196.0f + (g_si_open_failed ? 34.0f : 0.0f) : 110.0f)
                : (float)nfields * 62.0f
                  + (ocg_workspaces_si_step() == 2 ? SI_NOTE_H : 0.0f)   /* where the password goes */
                  + (g_si_err[0] ? 34.0f : 0.0f)
@@ -215,7 +228,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
          * the same. */
         snprintf(g_si_sub, sizeof g_si_sub, "%s", strcmp(head + 11, sub) ? sub : "");
         ocg_draw_text(rt, g_si_sub, ocg_draw_meta(), ocg_draw_rf(x0 + 12, y, x0 + SI_W - 12, y + 20), OCG_COL_MUTED);
-    } else {
+    } else if (!g_si_connecting) {
         ocg_draw_text(rt, "Enter your workspace address", ocg_draw_meta(),
                   ocg_draw_rf(x0 + 12, y, x0 + SI_W - 12, y + 20), OCG_COL_MUTED);
     }
@@ -228,9 +241,14 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
     if (g_si_connecting) {
         const oca_model *sm = ocg_workspaces_si_client() ? oca_client_model(ocg_workspaces_si_client()) : NULL;
         int waiting = g_si_browser && sm && sm->signin_url[0];
+        char line[340];
+        /* Back from the browser, the server is being told who signed in;
+         * before that, it has yet to answer. */
+        if (g_si_lookup || (g_si_browser && !g_si_opened_seq)) snprintf(line, sizeof line, "Connecting to %s\xE2\x80\xA6", g_si_name);
+        else snprintf(line, sizeof line, "Signing in\xE2\x80\xA6");
         ocg_draw_ui()->align = ST_ALIGN_CENTER;
         ocg_draw_text(rt, waiting ? (g_si_open_failed ? "Your browser did not open." : "Finish signing in in your browser\xE2\x80\xA6")
-                              : "Signing in\xE2\x80\xA6",
+                              : line,
                   ocg_draw_ui(), ocg_draw_rf(x0, y + 24, x0 + SI_W, y + 52), OCG_COL_MUTED);
         ocg_draw_ui()->align = ST_ALIGN_LEFT;
         g_si_btn = g_si_remember_box = g_si_back = g_si_adv_link = g_si_ws_box = ocg_draw_rf(0, 0, 0, 0);
@@ -239,7 +257,7 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
         /* A wait that can last minutes needs a way out that is on the screen,
          * and the link itself: a browser that did not open, or is not the one
          * the person wants, is still a page they can reach by pasting. */
-        if (g_si_browser) {
+        {
             float cy = y + 64;
             if (waiting) {
                 int copied = g_si_copied_at && ocg_ui_now_ms() - g_si_copied_at < 2500;
@@ -281,8 +299,6 @@ void ocg_workspaces_draw_signin(ocg_gfx *rt, float W, float H) {
             ocg_draw_control("signin.cancel", "Cancel", g_si_wait_cancel);
             if (g_si_wait_copy.right > g_si_wait_copy.left) ocg_draw_control("signin.copy", "Copy sign-in link", g_si_wait_copy);
             ocg_draw_meta()->align = ST_ALIGN_LEFT;
-        } else {
-            g_si_wait_cancel = ocg_draw_rf(0, 0, 0, 0);
         }
         return;
     }
@@ -451,24 +467,19 @@ void ocg_workspaces_reset_session(void) {
 }
 
 void ocg_workspaces_signin_begin_known(ocg_window *hwnd, const char *ws, const char *user) {
-    oca_endpoint ep;
-    if (!ws || !ws[0] || oca_resolve(ws, oca_default_suffix(), &ep) != OCA_RESOLVE_OK) {
-        ocg_workspaces_signin_begin(hwnd, ws, user);       /* unresolvable: let step 1 say so */
-        return;
-    }
     ocg_ui_close_overlays();
     ocg_workspaces_signin_begin(hwnd, ws, user);
-    snprintf(g_si_host, sizeof g_si_host, "%s", ep.host);
-    g_si_port = ep.port;
-    /* Kept with the address it belongs to: the sign-in resolves in step 1 and
-     * connects in a later step, and the published fingerprint (ARCH-10) has to
-     * survive the gap. */
-    snprintf(g_si_fp, sizeof g_si_fp, "%s", ep.fingerprint);
+    if (!ws || !ws[0]) return;
     /* Step 1 is skipped, so its question is asked here: a workspace that takes no
      * passwords goes to the browser, not to a password form it cannot use. An
      * unreachable one falls through to the form, which reports it on submit. */
-    g_si_nsrc = probe_workspace(hwnd, g_si_ws, ep.domain, g_si_host, g_si_port, g_si_fp, g_si_src,
-                                (int)(sizeof g_si_src / sizeof g_si_src[0]), OCG_TRUST_KNOWN, user);
+    snprintf(g_si_then_user, sizeof g_si_then_user, "%s", user ? user : "");
+    lookup_start(hwnd, SI_THEN_KNOWN, ws, 1);
+}
+
+static void known_found(ocg_window *hwnd, int n) {
+    const char *user = g_si_then_user;
+    g_si_nsrc = n;
     if (g_si_nsrc == OCA_PROBE_UNTRUSTED) {
         /* On the address step while the certificate is put to the person; trusting
          * it comes back here (ocg_workspaces_cert_trust_run). */
@@ -483,13 +494,14 @@ void ocg_workspaces_signin_begin_known(ocg_window *hwnd, const char *ws, const c
     ocg_ui_layout_signin(hwnd);
     /* Set the account AFTER the step-2 layout has shown the field. ocg_workspaces_signin_begin
      * fills it while step 1 still has it hidden, which did not stick. */
-    if (ocg_field_si_e_user() && user && user[0]) ocg_field_set(ocg_field_si_e_user(), user);
+    if (ocg_field_si_e_user() && user[0]) ocg_field_set(ocg_field_si_e_user(), user);
     if (ocg_field_si_e_pass()) ocg_field_focus_set(ocg_field_si_e_pass());
     ocg_ui_invalidate();
 }
 
 void ocg_workspaces_signin_cancel(ocg_window *hwnd) {
     if (!g_si_overlay || !ocg_ui_client()) return;
+    lookup_drop();
     if (ocg_workspaces_si_client()) { ocg_composer_dict_forget(ocg_workspaces_si_client()); oca_client_stop(ocg_workspaces_si_client()); ocg_workspaces_si_client_set(NULL); }
     g_si_connecting = 0; g_si_err[0] = '\0'; g_si_invite[0] = '\0';
     g_si_overlay = 0;
@@ -512,6 +524,7 @@ void ocg_workspaces_signin_begin(ocg_window *hwnd, const char *ws, const char *u
      * get the full-window card; adding or re-entering a workspace has one and
      * gets the card over the live shell. */
     g_si_overlay = (ocg_ui_client() != NULL);
+    lookup_drop();
     ocg_ui_view_set(OCG_VIEW_SIGNIN);
     ocg_workspaces_si_step_set(1); g_si_connecting = 0; g_si_err[0] = '\0';
     snprintf(g_si_ws, sizeof g_si_ws, "%s", ws ? ws : "");
@@ -573,59 +586,54 @@ static void signin_fail(ocg_window *hwnd, const char *why) {
     ocg_ui_invalidate();
 }
 
+/* The address step's answer. */
+static void submit_found(ocg_window *hwnd, oca_resolve_status st, int n) {
+    /* Same statuses and wording as the TUI's sign-in box, so the two clients
+     * describe an unresolvable workspace identically. */
+    if (st == OCA_RESOLVE_BAD_WORKSPACE) {
+        snprintf(g_si_err, sizeof g_si_err, "invalid workspace '%s'", g_si_ws); goto redraw;
+    }
+    if (st == OCA_RESOLVE_BAD_METADATA) {
+        /* It exists and it answered; what it published is wrong. Saying "not
+         * found" here sends an operator to their DNS, which is fine. */
+        snprintf(g_si_err, sizeof g_si_err,
+                 "'%s' publishes discovery metadata that is not valid", g_si_ws); goto redraw;
+    }
+    if (st != OCA_RESOLVE_OK) {
+        snprintf(g_si_err, sizeof g_si_err,
+                 "'%s' not found: does not resolve in DNS", g_si_ws); goto redraw;
+    }
+    if (n == OCA_PROBE_VERSION) {
+        snprintf(g_si_err, sizeof g_si_err, "this app and that server are different versions");
+        goto redraw;
+    }
+    if (n == OCA_PROBE_UNTRUSTED) {
+        snprintf(g_si_err, sizeof g_si_err, "the server's certificate was not trusted");
+        goto redraw;
+    }
+    if (n == OCA_PROBE_UNPUBLISHED) {
+        snprintf(g_si_err, sizeof g_si_err, "%s", OCA_UNPUBLISHED_SENTENCE);
+        goto redraw;
+    }
+    if (n <= 0) { snprintf(g_si_err, sizeof g_si_err, "could not reach %.200s", g_si_host); goto redraw; }
+    g_si_nsrc = n;
+    if (!si_has_local() && si_browser_count() == 1) { ocg_workspaces_signin_start_browser(hwnd, NULL, NULL); return; }
+    ocg_workspaces_si_step_set(2);
+    ocg_ui_layout_signin(hwnd);
+    if (ocg_field_si_e_user()) ocg_field_focus_set(ocg_field_si_e_user());
+redraw:
+    ocg_ui_invalidate();
+}
+
 void ocg_workspaces_signin_submit(ocg_window *hwnd) {
+    if (g_si_connecting) return;        /* Enter, while it waits: nothing to submit twice */
     g_si_err[0] = '\0';
     if (ocg_workspaces_si_step() == 1) {
         si_get(ocg_field_si_e_ws(), g_si_ws, sizeof g_si_ws);
         if (!g_si_ws[0]) { snprintf(g_si_err, sizeof g_si_err,
                                     "enter a workspace (domain or name)"); goto redraw; }
-        oca_endpoint ep;
-        /* Same statuses and wording as the TUI's sign-in box, so the two clients
-         * describe an unresolvable workspace identically. */
-        oca_resolve_status st = oca_resolve(g_si_ws, oca_default_suffix(), &ep);
-        if (st == OCA_RESOLVE_BAD_WORKSPACE) {
-            snprintf(g_si_err, sizeof g_si_err, "invalid workspace '%s'", g_si_ws); goto redraw;
-        }
-        if (st == OCA_RESOLVE_BAD_METADATA) {
-            /* It exists and it answered; what it published is wrong. Saying "not
-             * found" here sends an operator to their DNS, which is fine. */
-            snprintf(g_si_err, sizeof g_si_err,
-                     "'%s' publishes discovery metadata that is not valid", g_si_ws); goto redraw;
-        }
-        if (st != OCA_RESOLVE_OK) {
-            snprintf(g_si_err, sizeof g_si_err,
-                     "'%s' not found: does not resolve in DNS", g_si_ws); goto redraw;
-        }
-        snprintf(g_si_host, sizeof g_si_host, "%s", ep.host);
-        g_si_port = ep.port;
-        /* What the workspace published, kept for the connection that signs in
-         * (ARCH-10): typed here, it was lost, and the certificate put to the
-         * person as one nobody vouched for. */
-        snprintf(g_si_fp, sizeof g_si_fp, "%s", ep.fingerprint);
-        /* Ask the workspace how it signs people in before drawing the step that
-         * asks them for anything (AUTH.md §8.1). */
-        g_si_nsrc = 0;
-        int n = probe_workspace(hwnd, g_si_ws, ep.domain, g_si_host, g_si_port, g_si_fp, g_si_src,
-                                (int)(sizeof g_si_src / sizeof g_si_src[0]), OCG_TRUST_SUBMIT, NULL);
-        if (n == OCA_PROBE_VERSION) {
-            snprintf(g_si_err, sizeof g_si_err, "this app and that server are different versions");
-            goto redraw;
-        }
-        if (n == OCA_PROBE_UNTRUSTED) {
-            snprintf(g_si_err, sizeof g_si_err, "the server's certificate was not trusted");
-            goto redraw;
-        }
-        if (n == OCA_PROBE_UNPUBLISHED) {
-            snprintf(g_si_err, sizeof g_si_err, "%s", OCA_UNPUBLISHED_SENTENCE);
-            goto redraw;
-        }
-        if (n <= 0) { snprintf(g_si_err, sizeof g_si_err, "could not reach %.200s", g_si_host); goto redraw; }
-        g_si_nsrc = n;
-        if (!si_has_local() && si_browser_count() == 1) { ocg_workspaces_signin_start_browser(hwnd, NULL, NULL); return; }
-        ocg_workspaces_si_step_set(2);
-        ocg_ui_layout_signin(hwnd);
-        if (ocg_field_si_e_user()) ocg_field_focus_set(ocg_field_si_e_user());
-        goto redraw;
+        lookup_start(hwnd, SI_THEN_SUBMIT, g_si_ws, 1);
+        return;
     }
 
     /* A local account signs in on the workspace's own page, in the browser
@@ -663,36 +671,37 @@ static void signin_start(ocg_window *hwnd, const char *source_id, const char *in
     g_si_browser = 1;
     g_si_opened_seq = 0;
     g_si_connecting = 1;
-    ocg_workspaces_si_started = ocg_ui_now_ms();
     ocg_ui_layout_signin(hwnd);
     ocg_ui_invalidate();
 }
 
 void ocg_workspaces_signin_served(ocg_window *hwnd, const char *ws, const char *invite) {
-    oca_endpoint ep;
-    if (oca_resolve(ws, oca_default_suffix(), &ep) != OCA_RESOLVE_OK) return;
-    snprintf(g_si_ws, sizeof g_si_ws, "%s", ws);
-    snprintf(g_si_host, sizeof g_si_host, "%s", ep.host);
-    g_si_port = ep.port;
+    snprintf(g_si_then_invite, sizeof g_si_then_invite, "%s", invite ? invite : "");
+    lookup_start(hwnd, SI_THEN_SERVED, ws, 0);
+}
+
+static void served_found(ocg_window *hwnd) {
+    char invite[sizeof g_si_then_invite];
+    snprintf(invite, sizeof invite, "%s", g_si_then_invite);
     g_si_fp[0] = '\0';
     /* An invitation makes a local account, so it goes to the local source's
      * pages even where the daemon also offers another (a demo workspace's
      * relay, AUTH.md §8.12); without one, the daemon names the way in. */
-    ocg_workspaces_signin_start_browser(hwnd, invite && invite[0] ? OCW_SOURCE_ID_LOCAL : NULL, invite);
+    ocg_workspaces_signin_start_browser(hwnd, invite[0] ? OCW_SOURCE_ID_LOCAL : NULL, invite[0] ? invite : NULL);
 }
 
 void ocg_workspaces_signin_resume(ocg_window *hwnd, const char *ws, const char *token) {
+    lookup_start(hwnd, SI_THEN_RESUME, ws, 0);
+    if (g_si_lookup) g_si_then_token = strdup(token);
+}
+
+static void resume_found(ocg_window *hwnd, const char *token) {
     char source[64] = "", verifier[OCA_SIGNIN_VERIFIER_LEN + 1] = "";
-    oca_endpoint ep;
-    if (oca_resolve(ws, oca_default_suffix(), &ep) != OCA_RESOLVE_OK) return;
     if (!oca_signin_unstash(source, sizeof source, verifier, sizeof verifier)) {
         snprintf(g_si_err, sizeof g_si_err, "the sign-in did not start in this tab");
         ocg_ui_invalidate();
         return;
     }
-    snprintf(g_si_ws, sizeof g_si_ws, "%s", ws);
-    snprintf(g_si_host, sizeof g_si_host, "%s", ep.host);
-    g_si_port = ep.port;
     g_si_fp[0] = '\0';
     g_si_err[0] = '\0';
     snprintf(ocg_ui_host(), OCG_UI_HOST_CAP, "%s", g_si_host);
@@ -707,7 +716,6 @@ void ocg_workspaces_signin_resume(ocg_window *hwnd, const char *ws, const char *
     g_si_browser = 0;
     g_si_opened_seq = 0;
     g_si_connecting = 1;
-    ocg_workspaces_si_started = ocg_ui_now_ms();
     ocg_ui_layout_signin(hwnd);
     ocg_ui_invalidate();
 }
@@ -729,7 +737,79 @@ void ocg_workspaces_signin_copy_link(void) {
     ocg_ui_invalidate();
 }
 
+static void lookup_drop(void) {
+    oca_lookup_end(g_si_lookup);
+    g_si_lookup = NULL;
+    if (g_si_then_token) { oca_signin_wipe(g_si_then_token, strlen(g_si_then_token)); free(g_si_then_token); g_si_then_token = NULL; }
+}
+
+/* Look `ws` up and go on with `then`; with `ask`, how it signs people in too.
+ * Its certificate is judged first, before anything is typed. */
+static void lookup_start(ocg_window *hwnd, int then, const char *ws, int ask) {
+    lookup_drop();
+    if (ws != g_si_ws) snprintf(g_si_ws, sizeof g_si_ws, "%s", ws);
+    oca_lookup_name(g_si_ws, g_si_name, sizeof g_si_name);
+    char key[256]; ocg_workspaces_ws_key(g_si_ws, key, sizeof key);
+    unsigned char fp[32];
+    int have = ocg_workspaces_trust_load(key, fp);
+    g_si_then = then;
+    g_si_browser = 0; g_si_opened_seq = 0; g_si_nsrc = 0;
+    g_si_lookup = oca_lookup_start(g_si_ws, ask, have ? fp : NULL);
+    g_si_connecting = g_si_lookup != NULL;
+    if (!g_si_lookup) snprintf(g_si_err, sizeof g_si_err, "could not start the client");
+    else ocg_field_focus_set(NULL);
+    ocg_ui_layout_signin(hwnd);
+    ocg_ui_invalidate();
+}
+
+/* A certificate nobody vouches for is put to the person; trusting it files the
+ * trust and runs the step `resume` again, which looks it up with it. */
+static void lookup_ask_trust(ocg_window *hwnd, const oca_cert_seen *seen, int resume) {
+    ocg_trust *t = ocg_workspaces_trust();
+    unsigned char fp[32];
+    memset(t, 0, sizeof *t);
+    ocg_workspaces_ws_key(g_si_ws, t->key, sizeof t->key);
+    snprintf(t->fp, sizeof t->fp, "%s", seen->fp_hex);
+    snprintf(t->ws, sizeof t->ws, "%s", g_si_ws);
+    snprintf(t->user, sizeof t->user, "%s", resume == OCG_TRUST_KNOWN ? g_si_then_user : "");
+    t->resume = resume;
+    ask_trust_cert(hwnd, g_si_ws, seen->fp_hex, seen->der, seen->der_len, ocg_workspaces_trust_load(t->key, fp));
+}
+
+/* What the lookup found, once it has, and the step that was waiting for it. */
+static void lookup_poll(ocg_window *hwnd) {
+    const oca_lookup_result *r = oca_lookup_done(g_si_lookup);
+    if (!r) return;
+    oca_lookup *l = g_si_lookup;
+    g_si_lookup = NULL;                 /* the step may start another */
+    char *token = g_si_then_token;
+    g_si_then_token = NULL;
+    g_si_connecting = 0;
+    oca_resolve_status st = r->status;
+    int n = r->n, then = g_si_then;
+    if (st == OCA_RESOLVE_OK) {
+        snprintf(g_si_host, sizeof g_si_host, "%s", r->ep.host);
+        g_si_port = r->ep.port;
+        /* What the workspace published, kept for the connection that signs in,
+         * which is made in a later step (ARCH-10). */
+        snprintf(g_si_fp, sizeof g_si_fp, "%s", r->ep.fingerprint);
+        memcpy(g_si_src, r->src, sizeof g_si_src);
+    }
+    ocg_ui_layout_signin(hwnd);
+    if (ocg_workspaces_si_step() == 1 && ocg_field_si_e_ws()) ocg_field_focus_set(ocg_field_si_e_ws());
+    if (st == OCA_RESOLVE_OK && n == OCA_PROBE_UNTRUSTED)
+        lookup_ask_trust(hwnd, &r->seen, then == SI_THEN_KNOWN ? OCG_TRUST_KNOWN : OCG_TRUST_SUBMIT);
+    if (then == SI_THEN_SUBMIT || st != OCA_RESOLVE_OK) submit_found(hwnd, st, n);
+    else if (then == SI_THEN_KNOWN) known_found(hwnd, n);
+    else if (then == SI_THEN_SERVED) served_found(hwnd);
+    else if (token) resume_found(hwnd, token);
+    if (token) { oca_signin_wipe(token, strlen(token)); free(token); }
+    oca_lookup_end(l);
+    ocg_ui_invalidate();
+}
+
 void ocg_workspaces_signin_poll(ocg_window *hwnd) {
+    if (g_si_lookup) { lookup_poll(hwnd); return; }
     const oca_model *m = ocg_workspaces_si_client() ? oca_client_model(ocg_workspaces_si_client()) : NULL;
     if (!m) return;
     /* A certificate to judge first. While it is being read the attempt waits,
@@ -741,7 +821,6 @@ void ocg_workspaces_signin_poll(ocg_window *hwnd) {
     ocg_workspaces_cert_tick(hwnd, ocg_workspaces_si_client(), g_si_ws, &cert_seen);
     int judged = ocg_workspaces_trust()->client && ocg_workspaces_trust()->client == ocg_workspaces_si_client();
     if (judged && ocg_ui_confirm_open() && ocg_modal_confirm_act() == OCG_CONF_CERT_TRUST) {
-        ocg_workspaces_si_started = ocg_ui_now_ms();
         return;
     }
     if (judged && !ocg_workspaces_trust()->answered) {
@@ -780,20 +859,14 @@ void ocg_workspaces_signin_poll(ocg_window *hwnd) {
         return;
     }
     if (g_si_browser && m->signin_url[0]) {
-        /* The person is in their browser; the core gives them five minutes, so the
-         * connect deadline does not apply. Each URL is opened once. */
-        ocg_workspaces_si_started = ocg_ui_now_ms();
+        /* The person is in their browser, for which the core gives them five
+         * minutes. Each URL is opened once. */
         if (g_si_opened_seq != m->signin_seq) {
             g_si_opened_seq = m->signin_seq;
             g_si_link_opened_ms = ocg_ui_now_ms();
             ocg_workspaces_signin_open_url(m->signin_url);
             ocg_ui_invalidate();
         }
-        return;
-    }
-    if (ocg_ui_now_ms() - ocg_workspaces_si_started > SI_TIMEOUT) {
-        char why[224]; snprintf(why, sizeof why, "timed out reaching %s", g_si_host);
-        signin_fail(hwnd, why);
     }
 }
 
@@ -906,29 +979,6 @@ static void ask_trust_cert(ocg_window *hwnd, const char *ws, const char *fp_hex,
     ocg_field_focus_set(NULL);
 }
 
-/* Ask a workspace how it signs people in (oca_net_probe_ex), judging its
- * certificate first -- before anything is typed. One nobody vouches for is put
- * to the person and OCA_PROBE_UNTRUSTED returned; trusting it files the trust and
- * runs the sign-in step `resume` again, which probes with it. */
-static int probe_workspace(ocg_window *hwnd, const char *ws, const char *domain, const char *host, int port,
-                           const char *published, oca_signin_source *src, int max, int resume, const char *user) {
-    char key[256]; ocg_workspaces_ws_key(ws, key, sizeof key);
-    unsigned char fp[32];
-    static oca_cert_seen seen;   /* large; the UI thread's alone */
-    int have = ocg_workspaces_trust_load(key, fp);
-    int n = oca_net_probe_ex(domain, host, port, published, have ? fp : NULL, src, max, &seen);
-    if (n == OCA_PROBE_UNTRUSTED) {
-        memset(ocg_workspaces_trust(), 0, sizeof (*ocg_workspaces_trust()));
-        snprintf(ocg_workspaces_trust()->fp, sizeof ocg_workspaces_trust()->fp, "%s", seen.fp_hex);
-        snprintf(ocg_workspaces_trust()->key, sizeof ocg_workspaces_trust()->key, "%s", key);
-        snprintf(ocg_workspaces_trust()->ws, sizeof ocg_workspaces_trust()->ws, "%s", ws ? ws : "");
-        snprintf(ocg_workspaces_trust()->user, sizeof ocg_workspaces_trust()->user, "%s", user ? user : "");
-        ocg_workspaces_trust()->resume = resume;
-        ask_trust_cert(hwnd, ws, seen.fp_hex, seen.der, seen.der_len, have);
-    }
-    return n;
-}
-
 void ocg_workspaces_cert_tick(ocg_window *hwnd, oca_client *c, const char *ws, uint32_t *seen) {
     const oca_model *m = c ? oca_client_model(c) : NULL;
     if (m && m->connected) *seen = m->cert_seq;
@@ -956,13 +1006,24 @@ int  ocg_workspaces_si_advanced(void) { return g_si_advanced; }
 ocg_rectf ocg_workspaces_si_adv_link(void) { return g_si_adv_link; }
 ocg_rectf ocg_workspaces_si_ws_box(void) { return g_si_ws_box; }
 
-void ocg_workspaces_si_cancel_browser(void) {
-    if (!ocg_workspaces_si_client()) return;
-    g_si_cancelled = ocg_workspaces_si_client();
-    oca_client_cancel_signin(ocg_workspaces_si_client());   /* the poll sees the core's answer */
+void ocg_workspaces_si_lookup_drop(void) { lookup_drop(); }
+int  ocg_workspaces_si_looking(void) { return g_si_lookup != NULL; }
+
+void ocg_workspaces_si_cancel_wait(ocg_window *hwnd) {
+    oca_client *c = ocg_workspaces_si_client();
+    const oca_model *m = c ? oca_client_model(c) : NULL;
+    if (m && m->signin_url[0]) {                /* in the browser: the poll sees the core's answer */
+        g_si_cancelled = c;
+        oca_client_cancel_signin(c);
+        return;
+    }
+    /* Waiting on the server: back to the address, as typed. */
+    lookup_drop();
+    if (c) { ocg_composer_dict_forget(c); oca_client_stop(c); ocg_workspaces_si_client_set(NULL); }
+    g_si_browser = 0;
+    ocg_workspaces_signin_back(hwnd);
 }
 void ocg_workspaces_si_cancel_forget(void) { g_si_cancelled = NULL; }   /* a new attempt, or none */
-uint64_t ocg_workspaces_si_started_ms(void) { return ocg_workspaces_si_started; }
 uint64_t ocg_workspaces_si_link_opened_ms(void) { return g_si_link_opened_ms; }
 int ocg_workspaces_si_cancel_pending(void) {
     return g_si_cancelled && g_si_cancelled == ocg_workspaces_si_client() && g_si_connecting;

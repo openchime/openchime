@@ -1007,6 +1007,19 @@ does). A single global written by every net thread would make the answer
 whichever thread published last — a workspace holding unsent messages reporting
 none, which is exactly the case the prompt exists for.
 
+**Finding a workspace never holds up the app, and has no time limit**
+(`libs/ocapp/src/oca/lookup.c`). Resolving the name and probing the server run
+on a thread of the lookup's own; the app polls for the result and draws
+"Connecting to <host>" with a way to cancel. The wait ends when the server
+answers, refuses or hangs up, or the person cancels (`oca_lookup_end`, which
+wakes the socket wait through `cancel.c`): a slow server is not an unreachable
+one, and how long to wait is the person's to say. The `.well-known` document is
+waited for too, since it may name the certificate the server must present. A
+workspace with a stored session is opened by `oca_client_start_named`, whose
+network thread makes the lookup; the sign-in that follows has no limit either,
+short of the five minutes in the browser. "Remove unreachable" is the one that
+counts time: no answer in 5 seconds is what it calls unreachable.
+
 **Workspace resolution (REQ-010/011,** `libs/ocapp/src/oca/resolve.c`**).** A
 user-typed workspace — a full domain (`chat.acme.com`) or a bare
 name (`acme`, which gets the service suffix — or, in development mode,

@@ -20,9 +20,6 @@
  *     factor, a transcode's duration in the log): held, it would read zero;
  *     ocs_clock_real_ts() is the same reading as a timespec;
  *   - ocs_clock_cpu_ns(), the CPU time the calling thread has used;
- *   - the sign-in probe's bound (oca_net_probe_ex) and the app's HTTPS
- *     fetch's (oca_https_get, the .well-known document's), waits on a socket
- *     inside one blocking call, which nothing could advance a held clock past;
  *   - a capture device's waits on Windows (libs/ocav/src/ocv/capture.win32.c,
  *     capture.c), on the device in real time, and the time since the last
  *     input (platform.win32.c), on the system's own tick;

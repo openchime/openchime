@@ -520,7 +520,7 @@ static void test_password_sign_in(void) {
  * - The sign-in screen has Submit, a button per browser provider, Cancel, Back and Advanced. (Desktop)
  * - Sign-in failures show in the sign-in card, not as toasts. (Desktop)
  * - After sign-in the app fetches settings, people, channels, custom emoji and notification settings. (Desktop)
- * - Startup errors show in the sign-in card: "invalid workspace '<ws>'" or "'<ws>' not found — does not resolve in DNS". (Desktop)
+ * - Startup errors show in the sign-in card: "invalid workspace '<ws>'" or "'<ws>' not found: does not resolve in DNS". (Desktop)
  * - Adding a workspace dims the sign-in card over the live app, never blanking it. (Desktop)
  * - Sign-in asks only the workspace address; credentials go on the workspace's page in the browser. (Desktop)
  * - Sign-in opens the default browser. (Desktop)
@@ -605,8 +605,8 @@ static void test_signing_in(void) {
         CHECK(ui_tree_has(c, "modal.button.don't connect", NULL, 0));
         CHECK(ui_click_id(c, "modal.button.don't connect") == 0);
         CHECK(ui_shows(c, "the server's certificate was not trusted"));
-        CHECK(ui_click_id(c, "signin.submit") == 0);
-        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(ui_click_id(c, "signin.submit") == 0 && ui_sync(c) == 0);
+        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         char want[96];
         snprintf(want, sizeof want, "Sign in to %s", ws);
         CHECK(ui_shows(c, want));
@@ -625,7 +625,7 @@ static void test_signing_in(void) {
     CHECK(ui_check(c, "signin", "step2", &UI_DEFAULT) == 0);
     /* Esc goes back to step 1; Enter goes on again. */
     CHECK_SCREEN(c, ui_key(c, "Escape", 0, 0) == 0 && ui_shows(c, "Enter your workspace address"));
-    CHECK(ui_key(c, "Return", 0, 0) == 0);
+    CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
     /* Sign in: the default browser opens on the workspace's page, once, an
      * http or https link; the card waits with Copy and Cancel. */
     CHECK(ui_platform_clear(c) != NULL);
@@ -659,7 +659,7 @@ static void test_signing_in(void) {
     CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
     CHECK(ui_shows(c, "Your browser did not open.") && ui_shows(c, "Open the sign-in link in a browser yourself."));
     CHECK(ui_platform_set(c, "browser", "") == 0);
-    CHECK(ui_key(c, "Escape", 0, 0) == 0);
+    CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
     /* A sign-in through the browser: the password is typed on the page, not here. */
     CHECK(ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
     CHECK(ui_browser_signin(c, "alice", "pw-alice-harness", resp, sizeof resp) == 200);
@@ -767,7 +767,7 @@ static void test_choosing_how_to_sign_in(void) {
         char ws[64];
         ws_typed(c, f.d, ws, sizeof ws);
         CHECK(card_workspace(c, ws, 1) == 0);
-        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         CHECK(ui_tree_has(c, "signin.source.relay", NULL, 0) && ui_shows(c, "Continue in your browser"));
         CHECK(ui_tree_has(c, "signin.submit", NULL, 0));
         /* No provider named: central's way names none. */
@@ -915,7 +915,7 @@ static void test_sign_up(void) {
     if (c) {
         char ws[64];
         ws_typed(c, f.d, ws, sizeof ws);
-        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "signin.invite") == 0);
         CHECK(ui_shows(c, "Create your account"));
         CHECK(ui_text(c, inv) == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
@@ -1376,7 +1376,7 @@ static void test_password_reset(void) {
     if (c) {
         char ws[64];
         ws_typed(c, f.d, ws, sizeof ws);
-        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "signin.reset") == 0 && ui_shows(c, "Set a new password"));
         CHECK(ui_text(c, "not-a-code") == 0 && ui_key(c, "Return", 0, 0) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "that isn't a reset code"));
@@ -1464,7 +1464,7 @@ static void test_sign_in_errors(void) {
         char ws[64];
         static char resp[65536];
         ws_typed(c, f.d, ws, sizeof ws);
-        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         CHECK(ui_click_id(c, "signin.submit") == 0 && ui_sync(c) == 0);
         char url[4096], ru[2048] = "", back[2400];
         CHECK(ui_browser_link(c, url, sizeof url));
@@ -2379,7 +2379,7 @@ static void test_browser_sign_in(void) {
         char ws[64], url[4096];
         static char resp[65536];
         ws_typed(c, f.d, ws, sizeof ws);
-        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         CHECK(ui_platform_clear(c) != NULL);
         CHECK(ui_click_id(c, "signin.source.relay") == 0 && ui_sync(c) == 0);
         CHECK(ui_browser_link(c, url, sizeof url) && strstr(url, "/v1/workspace/oidc/authorize?workspace="));
@@ -2850,7 +2850,7 @@ static void single_sign_on_providers(void) {
             char ws[64], url[4096], loc[4096];
             static char resp[65536];
             ws_typed(c, f.d, ws, sizeof ws);
-            CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0);
+            CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
             stub_idp_token(g, STUB_IDP_ES256, "nonce");
             CHECK(ui_click_id(c, "signin.source.oidc-1") == 0 && ui_sync(c) == 0 && ui_browser_link(c, url, sizeof url));
             CHECK(ui_browse("GET", url, NULL, NULL, NULL, resp, sizeof resp) == 302 && ui_resp_header(resp, "Location", loc, sizeof loc));
@@ -2997,7 +2997,7 @@ static void browser_sign_in_relay(void) {
         if (a) {
             char ws[64], url[4096], nonce[256] = "";
             ws_typed(a, f.d, ws, sizeof ws);
-            CHECK(card_workspace(a, ws, 1) == 0 && ui_click_id(a, "modal.button.trust and connect") == 0);
+            CHECK(card_workspace(a, ws, 1) == 0 && ui_click_id(a, "modal.button.trust and connect") == 0 && ui_sync(a) == 0);
             CHECK(ui_click_id(a, "signin.submit") == 0 && ui_sync(a) == 0 && ui_browser_link(a, url, sizeof url));
             CHECK(strstr(url, "/signin?") != NULL && ui_query_raw(url, "nonce", nonce, sizeof nonce));
             /* The token the page hands back names that challenge. */
@@ -3073,7 +3073,7 @@ static void sign_in_errors_client(void) {
             char ws[64], url[4096], loc[4096], code[16];
             static char resp[65536];
             ws_typed(c, f.d, ws, sizeof ws);
-            CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0);
+            CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
             CHECK(ui_click_id(c, "signin.source.relay") == 0 && ui_sync(c) == 0 && ui_browser_link(c, url, sizeof url));
             CHECK(ui_browse("GET", url, NULL, NULL, NULL, resp, sizeof resp) == 200);
             CHECK(ui_browse("POST", url, NULL, FORM, "email=yan%40example.test", resp, sizeof resp) == 200);
@@ -3098,7 +3098,7 @@ static void sign_in_errors_client(void) {
             static char resp[65536];
             char ws[64];
             ws_typed(c, f.d, ws, sizeof ws);
-            CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0);
+            CHECK(card_workspace(c, ws, 1) == 0 && ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
             CHECK(ui_click_id(c, "signin.submit") == 0 && ui_sync(c) == 0);
             CHECK(ui_browser_signin(c, "bob", "pw-bob-harness", resp, sizeof resp) == 200 && oc_test_page_error(resp, "step-required"));
             CHECK(strstr(resp, "account/security") != NULL);       /* the link to set it up */

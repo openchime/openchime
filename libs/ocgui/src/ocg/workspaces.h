@@ -136,13 +136,16 @@ ocg_rectf ocg_workspaces_si_adv_link(void);
 /* The workspace input as drawn: a press anywhere on it focuses the field,
  * the part beside the service's suffix included. */
 ocg_rectf ocg_workspaces_si_ws_box(void);
-/* Cancel the browser sign-in under way, as its Cancel does; whether that
- * attempt is still under way, its answer not yet in. */
-void ocg_workspaces_si_cancel_browser(void);
+/* Give up what the card waits for, as its Cancel does: the server, back to the
+ * address as typed; or the browser, for which the core has an answer still to
+ * give -- whether that one is still under way, its answer not yet in. */
+void ocg_workspaces_si_cancel_wait(ocg_window *hwnd);
 int  ocg_workspaces_si_cancel_pending(void);
 void ocg_workspaces_si_cancel_forget(void);
-/* When the attempt under way began its current wait. */
-uint64_t ocg_workspaces_si_started_ms(void);
+/* The card is finding the workspace, or asking how it signs people in; and that
+ * given up without a word (the app closing). */
+int  ocg_workspaces_si_looking(void);
+void ocg_workspaces_si_lookup_drop(void);
 /* When the browser was given the link the attempt waits on. */
 uint64_t ocg_workspaces_si_link_opened_ms(void);
 int  ocg_workspaces_si_connecting(void);
@@ -355,15 +358,18 @@ void ocg_workspaces_ws_save_active(void);
 int ocg_workspaces_ws_go(ocg_window *hwnd, int i);
 /* Make slot `i` the one on screen. */
 void ocg_workspaces_ws_load(int i);
-/* Returns 0 when the workspace does not resolve, having started nothing. The
- * caller must SAY so: this used to return void, leaving client NULL, and on the
- * command-line path that meant a window created hidden and never shown -- a live
- * process, no window, no error, indistinguishable from a client that failed to
- * start at all. */
+/* Open a workspace with the session stored for it. Its server is found by the
+ * client's own thread; ocg_workspaces_found_tick says so when there is none.
+ * Returns 0 when `ws` is no workspace at all, having started nothing, which the
+ * caller must SAY. */
 int ocg_workspaces_connect_start(const char *ws, const char *cred);
 /* Connect every remembered workspace except `skip`, which is already up. Only
  * those with a stored session token: one without a credential would sit at a
  * failed connection with nothing to offer, and boot is not the place to ask. */
 void ocg_workspaces_boot_other_workspaces(const char *skip);
+/* What the opened workspaces' clients found: each server's address kept with
+ * its workspace. One with no server to be found is closed; the one in front
+ * opens its sign-in, saying why. */
+void ocg_workspaces_found_tick(ocg_window *hwnd);
 
 #endif /* OCG_WORKSPACES_H */

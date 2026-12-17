@@ -7,6 +7,7 @@
 
 #include "oca/wellknown.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>   /* getenv */
 #include "ocn/sock.h"      /* ocn_sock_startup: getaddrinfo needs WSAStartup on Windows */
 
@@ -20,7 +21,7 @@ const char *oca_default_suffix(void) {
 }
 
 /* Discovery attempts, for the tests' proof that a literal makes none (resolve.h). */
-static unsigned g_srv_attempts, g_dns_attempts, g_wk_attempts;
+static atomic_uint g_srv_attempts, g_dns_attempts, g_wk_attempts;   /* several lookups at once */
 
 /* The lookups a test answers itself (oca_resolve_set_resolver), or NULL. */
 static const oca_resolver *g_resolver;
@@ -264,6 +265,10 @@ static int host_resolves(const char *domain) {
 }
 
 oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_endpoint *out) {
+    return oca_resolve_ex(workspace, suffix, out, NULL);
+}
+
+oca_resolve_status oca_resolve_ex(const char *workspace, const char *suffix, oca_endpoint *out, oca_cancel *cancel) {
     if (!out) return OCA_RESOLVE_BAD_WORKSPACE;
     ocn_sock_startup();   /* idempotent; on Windows getaddrinfo fails until WSAStartup */
     char domain[256];
@@ -299,6 +304,7 @@ oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_en
     /* Preferred: an SRV record names the daemon host + port. */
     if (srv_lookup(domain, out->host, sizeof out->host, &out->port) == 0)
         return OCA_RESOLVE_OK;
+    if (oca_cancelled(cancel)) return OCA_RESOLVE_NOT_FOUND;
 
     /* Fallback: the domain itself, at the standard port -- and the optional
      * `.well-known` document, which is the other half of REQ-010 and the only
@@ -310,7 +316,7 @@ oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_en
         out->port = 443;                     /* OCW_DEFAULT_PORT, as host_resolves uses */
         oca_wellknown wk;
         g_wk_attempts++;
-        int wkr = oca_wellknown_fetch(domain, &wk);
+        int wkr = oca_wellknown_fetch(domain, &wk, cancel);
         if (wkr == OCA_WK_MALFORMED) return OCA_RESOLVE_BAD_METADATA;
         if (wkr == OCA_WK_OK) {
             if (wk.port) out->port = wk.port;

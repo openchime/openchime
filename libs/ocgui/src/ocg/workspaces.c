@@ -17,6 +17,7 @@
 #include "ocg/summary.h"
 #include "ocg/feedback.h"
 #include "ocg/ui.h"
+#include "oca/lookup.h"
 #include "ocg/voice.h"
 
 /* Most-recently-used workspace from the book — for silent reconnect + prefill. */
@@ -30,28 +31,19 @@ struct last_ws { char ws[256], user[128]; uint64_t at; int found; };
 
 /* ---- Remove unreachable: who answers ----------------------------------------
  *
- * Each remembered workspace not connected now is asked how it signs people in
- * (oca_net_probe_ex, as the sign-in card asks), off the UI thread, a few at a
- * time. One that has not answered within WSP_WAIT_MS of being asked is
- * unreachable. The workers are joined once they have all finished; until then
- * the button stays grey. */
-#define WSP_WORKERS 6
+ * Each remembered workspace not connected now is looked up and asked how it
+ * signs people in (lookup.h, as the sign-in card asks), a few at a time. One
+ * that has not answered within WSP_WAIT_MS of being asked is unreachable, and
+ * is asked no longer. */
+#define WSP_AT_ONCE 6
 
 #define WSP_WAIT_MS 5000
 
 enum { WSP_WAITING, WSP_ASKING, WSP_ANSWERED, WSP_SILENT };
 
-typedef struct { char ws[256]; unsigned char fp[32]; int have_fp; uint64_t asked; int state; } wsp_item;
+typedef struct { char ws[256]; unsigned char fp[32]; int have_fp; uint64_t asked; int state; oca_lookup *l; } wsp_item;
 
-typedef struct {
-    ocs_mutex  mu;
-    int         mu_ready;
-    wsp_item   *it;
-    int         n, next;
-    ocs_thread th[WSP_WORKERS];
-    int         n_th, n_ended;
-    int         judged;             /* the UI has had its answer */
-} wsp;
+typedef struct { wsp_item *it; int n, busy; } wsp;
 
 /* Collect the remembered workspaces, so boot can connect them all. */
 typedef struct { char (*ws)[256]; int n, cap; } ws_book;
@@ -102,7 +94,6 @@ static oca_client *g_si_client;
 
 char  ocg_workspaces_remember_ws[256];
 
-uint64_t ocg_workspaces_si_started;    /* ocg_ui_now_ms() when the attempt began */
 
 static ocg_trust g_trust;
 
@@ -311,7 +302,6 @@ void ocg_workspaces_cert_trust_run(ocg_window *hwnd) {
     g_trust.answered = 1;
     if (g_trust.client) {
         if (g_trust.client != g_si_client && g_trust.client != ocg_ui_client()) return;
-        if (g_trust.client == g_si_client) ocg_workspaces_si_started = ocg_ui_now_ms();   /* a fresh wait */
         oca_client_trust_cert(g_trust.client, g_trust.fp);
         return;
     }
@@ -334,17 +324,11 @@ void ocg_workspaces_cert_trust_resume(ocg_window *hwnd) {
 
 /* An entry made when the token was filed under the resolved address and the book
  * under whatever was typed: both move to the key, once. */
-static void ws_adopt(oca_store *s, const char *key, const char *typed, const oca_endpoint *ep) {
+static void ws_adopt(oca_store *s, const char *key, const char *typed) {
     if (typed && typed[0]) oca_store_adopt(s, key, typed);
-    if (ep) {
-        char inst[288]; oca_hostport(ep->host, ep->port, inst, sizeof inst);
-        oca_store_adopt(s, key, inst);
-    }
 }
 
 int ocg_workspaces_have_stored_token(const char *ws) {
-    oca_endpoint ep;
-    if (oca_resolve(ws, oca_default_suffix(), &ep) != OCA_RESOLVE_OK) return 0;
     const char *sp = ocg_ui_store_path();
     oca_store *s = sp ? oca_store_open(sp) : NULL;
     if (!s) return 0;
@@ -355,7 +339,7 @@ int ocg_workspaces_have_stored_token(const char *ws) {
      * user who is still signed in. */
     oca_store_set_secret(s, g_secret);
     char key[288]; ocg_workspaces_ws_key(ws, key, sizeof key);
-    ws_adopt(s, key, ws, &ep);
+    ws_adopt(s, key, ws);
     uint8_t tok[OCW_SESSION_TOKEN_LEN];
     int has = oca_store_load_session(s, key, tok, NULL, (uint64_t)ocg_ui_app_time() * 1000);
     oca_store_close(s);
@@ -368,7 +352,7 @@ void ocg_workspaces_remember_workspace(const char *ws, const char *user) {
     if (!s) return;
     oca_store_set_secret(s, g_secret);   /* the book + token live in the credential store */
     char key[288]; ocg_workspaces_ws_key(ws, key, sizeof key);
-    ws_adopt(s, key, ws, NULL);
+    ws_adopt(s, key, ws);
     /* The label is what the person typed; a reconnect from the book passes the key
      * itself, and NULL keeps the label already there. */
     oca_store_workspace_remember(s, key, strcmp(key, ws) ? ws : NULL, user, (uint64_t)ocg_ui_app_time() * 1000);
@@ -388,7 +372,7 @@ void ocg_workspaces_moved_tick(const oca_model *m) {
     oca_store *s = sp ? oca_store_open(sp) : NULL;
     if (s) {
         oca_store_set_secret(s, g_secret);
-        ws_adopt(s, m->moved_to, g_cur_ws, NULL);
+        ws_adopt(s, m->moved_to, g_cur_ws);
         oca_store_adopt(s, m->moved_to, old);
         oca_store_close(s);
     }
@@ -704,46 +688,12 @@ void ocg_workspaces_wsu_continue(ocg_window *hwnd) {
     wsx_ask(hwnd, why);
 }
 
-int ocg_workspaces_wsp_busy(void) { return g_wsp.n_th > 0; }
-
-static void *wsp_worker(void *arg) {
-    (void)arg;
-    oca_cert_seen *seen = malloc(sizeof *seen);
-    oca_signin_source src[4];
-    for (;;) {
-        wsp_item item;
-        ocs_mutex_lock(&g_wsp.mu);
-        int k = g_wsp.next < g_wsp.n ? g_wsp.next++ : -1;
-        if (k >= 0) {
-            g_wsp.it[k].state = WSP_ASKING;
-            g_wsp.it[k].asked = ocg_ui_now_ms();
-            item = g_wsp.it[k];
-        }
-        ocs_mutex_unlock(&g_wsp.mu);
-        if (k < 0) break;
-        int answered = 0;
-        oca_endpoint ep;
-        if (seen && oca_resolve(item.ws, oca_default_suffix(), &ep) == OCA_RESOLVE_OK)
-            answered = oca_net_probe_ex(ep.domain, ep.host, ep.port, ep.fingerprint, item.have_fp ? item.fp : NULL,
-                                       src, 4, seen) != OCA_PROBE_UNREACHABLE;
-        ocs_mutex_lock(&g_wsp.mu);
-        /* Too late is no answer: the UI has judged it already. */
-        if (g_wsp.it[k].state == WSP_ASKING) g_wsp.it[k].state = answered ? WSP_ANSWERED : WSP_SILENT;
-        ocs_mutex_unlock(&g_wsp.mu);
-    }
-    free(seen);
-    ocs_mutex_lock(&g_wsp.mu);
-    g_wsp.n_ended++;
-    ocs_mutex_unlock(&g_wsp.mu);
-    return NULL;
-}
+int ocg_workspaces_wsp_busy(void) { return g_wsp.busy; }
 
 void ocg_workspaces_wsp_start(void) {
     if (ocg_workspaces_wsp_busy()) return;
     ocg_workspaces_sw_book_load();
-    if (!g_wsp.mu_ready) { ocs_mutex_init(&g_wsp.mu); g_wsp.mu_ready = 1; }
-    free(g_wsp.it); g_wsp.it = NULL; g_wsp.n = 0; g_wsp.next = 0;
-    g_wsp.n_ended = 0; g_wsp.judged = 0;
+    free(g_wsp.it); g_wsp.it = NULL; g_wsp.n = 0;
     if (g_n_sw > 0) g_wsp.it = calloc((size_t)g_n_sw, sizeof *g_wsp.it);
     if (g_n_sw > 0 && !g_wsp.it) return;
     for (int i = 0; i < g_n_sw; i++) {
@@ -757,12 +707,8 @@ void ocg_workspaces_wsp_start(void) {
         it->have_fp = ocg_workspaces_trust_load(it->ws, it->fp);
     }
     if (g_wsp.n == 0) { ocg_feedback_confirm("Every remembered workspace is connected."); return; }
-    int want = g_wsp.n < WSP_WORKERS ? g_wsp.n : WSP_WORKERS;
-    for (int t = 0; t < want; t++) {
-        if (ocs_thread_create(&g_wsp.th[g_wsp.n_th], wsp_worker, NULL) != 0) break;
-        g_wsp.n_th++;
-    }
-    if (g_wsp.n_th == 0) ocg_feedback_failed("The workspaces could not be checked.");
+    g_wsp.busy = 1;
+    ocg_workspaces_wsp_tick(ocg_bars_main());
     ocg_ui_invalidate();
 }
 
@@ -780,23 +726,32 @@ static void wsp_judge(ocg_window *hwnd) {
 }
 
 void ocg_workspaces_wsp_tick(ocg_window *hwnd) {
-    if (!ocg_workspaces_wsp_busy()) return;
+    if (!g_wsp.busy) return;
     uint64_t now = ocg_ui_now_ms();
-    int open = 0;
-    ocs_mutex_lock(&g_wsp.mu);
+    int asking = 0, waiting = 0;
     for (int k = 0; k < g_wsp.n; k++) {
         wsp_item *it = &g_wsp.it[k];
-        if (it->state == WSP_ASKING && now - it->asked >= WSP_WAIT_MS) it->state = WSP_SILENT;
-        if (it->state == WSP_WAITING || it->state == WSP_ASKING) open++;
+        if (it->state != WSP_ASKING) continue;
+        const oca_lookup_result *r = oca_lookup_done(it->l);
+        if (r) it->state = r->status == OCA_RESOLVE_OK && r->n != OCA_PROBE_UNREACHABLE ? WSP_ANSWERED : WSP_SILENT;
+        else if (now - it->asked >= WSP_WAIT_MS) it->state = WSP_SILENT;
+        else { asking++; continue; }
+        oca_lookup_end(it->l);
+        it->l = NULL;
     }
-    int ended = g_wsp.n_ended;
-    ocs_mutex_unlock(&g_wsp.mu);
-    if (!open && !g_wsp.judged) { g_wsp.judged = 1; wsp_judge(hwnd); ocg_ui_invalidate(); }
-    if (ended == g_wsp.n_th) {
-        for (int t = 0; t < g_wsp.n_th; t++) ocs_thread_join(g_wsp.th[t]);
-        g_wsp.n_th = 0;
-        ocg_ui_invalidate();
+    for (int k = 0; k < g_wsp.n; k++) {
+        wsp_item *it = &g_wsp.it[k];
+        if (it->state != WSP_WAITING) continue;
+        if (asking == WSP_AT_ONCE) { waiting++; continue; }
+        it->l = oca_lookup_start(it->ws, 1, it->have_fp ? it->fp : NULL);
+        it->asked = now;
+        it->state = it->l ? WSP_ASKING : WSP_SILENT;
+        asking += it->l != NULL;
     }
+    if (asking || waiting) return;
+    g_wsp.busy = 0;
+    wsp_judge(hwnd);
+    ocg_ui_invalidate();
 }
 
 void ocg_workspaces_ws_forget(const char *ws) {
@@ -903,21 +858,18 @@ static void boot_book_cb(void *ctx, const char *workspace, const char *label,
 }
 
 int ocg_workspaces_connect_start(const char *ws, const char *cred) {
-    oca_endpoint ep;
-    if (oca_resolve(ws, oca_default_suffix(), &ep) != OCA_RESOLVE_OK) {
+    /* Where it is named, until its server is found (ocg_workspaces_found_tick). */
+    if (oca_resolve_domain(ws, oca_default_suffix(), ocg_ui_host(), OCG_UI_HOST_CAP) != 0) {
         snprintf(ocg_ui_host(), OCG_UI_HOST_CAP, "%s", "?");
         return 0;
     }
-    snprintf(ocg_ui_host(), OCG_UI_HOST_CAP, "%s", ep.host);
-    ocg_menu_port_set(ep.port);
+    ocg_menu_port_set(0);
     /* The workspace's identity from here on is its key: what the switcher lists,
      * what the slots compare, what the store files it under. */
     char key[288]; ocg_workspaces_ws_key(ws, key, sizeof key);
     snprintf(g_cur_ws, sizeof g_cur_ws, "%s", key);
     snprintf(g_cred, sizeof g_cred, "%s", cred);
-    /* With the fingerprint the workspace published, if it did (ARCH-10). */
-    ocg_ui_client_set(oca_client_start_verified(key, ocg_ui_host(), ocg_menu_port(), g_cred, ocg_ui_store_path(), g_secret,
-                                        1, ep.fingerprint));
+    ocg_ui_client_set(oca_client_start_named(key, ws, ocg_ui_store_path(), g_secret, 1));
 
     ocg_workspaces_ws_register();
 
@@ -954,6 +906,53 @@ void ocg_workspaces_boot_other_workspaces(const char *skip) {
     /* Back to the one the user last used: the extras are background. */
     ocg_workspaces_ws_save_active();
     if (keep >= 0) ocg_workspaces_ws_load(keep);
+}
+
+/* Close slot `i`, whose client is not the one in front. */
+static void ws_close_behind(int i) {
+    if (g_wss[i].client) {
+        ocg_composer_dict_forget(g_wss[i].client); ocg_composer_ftray_forget(g_wss[i].client);
+        oca_client_stop(g_wss[i].client);
+    }
+    for (int k = i; k + 1 < g_n_wss; k++) g_wss[k] = g_wss[k + 1];
+    g_n_wss--;
+    if (ocg_composer_ws_active() > i) ocg_composer_ws_active_set(ocg_composer_ws_active() - 1);
+    g_n_notify_hw = 0;
+}
+
+void ocg_workspaces_found_tick(ocg_window *hwnd) {
+    for (int i = 0; i < g_n_wss; i++) {
+        const oca_model *m = g_wss[i].client ? oca_client_model(g_wss[i].client) : NULL;
+        if (!m || m->finding) continue;
+        int front = g_wss[i].client == ocg_ui_client();
+        if (m->find_status != OCA_RESOLVE_OK) {
+            if (!front) { ws_close_behind(i--); continue; }
+            char ws[256], why[OCG_WORKSPACES_SI_ERR_CAP];
+            snprintf(ws, sizeof ws, "%s", g_cur_ws);
+            if (m->find_status == OCA_RESOLVE_BAD_METADATA)
+                snprintf(why, sizeof why, "'%.150s' publishes discovery metadata that is not valid", ws);
+            else
+                snprintf(why, sizeof why, "'%.150s' not found: does not resolve in DNS", ws);
+            ocg_workspaces_reset_session();
+            int nxt = ocg_workspaces_ws_first_live(-1);
+            if (nxt >= 0) {
+                ocg_workspaces_ws_load(nxt);
+                ocg_ui_view_set(OCG_VIEW_HOME);
+                ocg_composer_layout_composer(hwnd);
+            }
+            ocg_workspaces_signin_begin(hwnd, ws, NULL);
+            snprintf(ocg_workspaces_si_err(), OCG_WORKSPACES_SI_ERR_CAP, "%s", why);
+            ocg_ui_invalidate();
+            return;
+        }
+        if (!m->host[0] || (g_wss[i].port == m->port && !strcmp(g_wss[i].host, m->host))) continue;
+        snprintf(g_wss[i].host, sizeof g_wss[i].host, "%s", m->host);
+        g_wss[i].port = m->port;
+        if (!front) continue;
+        snprintf(ocg_ui_host(), OCG_UI_HOST_CAP, "%s", m->host);
+        ocg_menu_port_set(m->port);
+        ocg_ui_invalidate();
+    }
 }
 
 /* This component's state, as the other components reach it. */

@@ -39,6 +39,13 @@ typedef struct oca_client oca_client;
 oca_client *oca_client_start_verified(const char *workspace_key, const char *host, int port,
                                     const char *cred, const char *store_path, ocp_secret *secret,
                                     int remember, const char *published_fingerprint);
+/* As oca_client_start_verified with the session stored, for a workspace whose
+ * server is not known yet: `workspace`, as the person named it, is looked up
+ * (oca_resolve) by the client's own thread before it connects. model->finding
+ * until then; model->find_status is not OCA_RESOLVE_OK when there is nowhere to
+ * connect to, and the client is then only good for stopping. */
+oca_client *oca_client_start_named(const char *workspace_key, const char *workspace, const char *store_path,
+                                   ocp_secret *secret, int remember);
 /* As oca_client_start_verified, for a browser sign-in with no password (`cred`
  * ""): with the source `source_id` ("local", "relay", ...; NULL the first
  * browser source offered, else local accounts), and for local accounts with

@@ -37,6 +37,8 @@
 #ifndef OCA_WELLKNOWN_H
 #define OCA_WELLKNOWN_H
 
+#include "oca/cancel.h"
+
 #include <stddef.h>
 
 /* The path the document is served from, relative to the workspace domain. */
@@ -73,8 +75,10 @@ int oca_wellknown_read_response(const char *resp, size_t len, oca_wellknown *out
 
 /* Fetch and parse `https://<domain>/.well-known/openchime`. The server must
  * present a chain to the built-in roots (tls.h), or the answer is OCA_WK_NONE.
- * Blocking, and bounded by its own deadline, because a sign-in waits on it. */
-int oca_wellknown_fetch(const char *domain, oca_wellknown *out);
+ * Blocking, until the server answers or its connection ends, or `cancel` (NULL:
+ * none) is set: the document is waited for, never skipped for being slow, since
+ * it may name the certificate the server must present. */
+int oca_wellknown_fetch(const char *domain, oca_wellknown *out, oca_cancel *cancel);
 
 /* The fingerprint as BYTES: 32 of them, from 64 hex digits, with or without the
  * colons people paste between them. Returns 0 on success, -1 if it is not that

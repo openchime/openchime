@@ -1516,11 +1516,10 @@ void ocg_dispatch_main_switch_workspace(ocg_window *hwnd, const char *ws, const 
     ocg_ui_n_backfilled_set(0); ocg_composer_edit_msg_set(0); ocg_feedback_fb()->n = 0; ocg_workspaces_err_seen()[0] = '\0';
     ocg_ui_view_set(OCG_VIEW_HOME);
     if (!ocg_workspaces_connect_start(ws, cred ? cred : "")) {
-        /* Nothing is running now, so the sign-in view is where the user can act:
-         * it words an unresolvable workspace already. */
+        /* Nothing is running now, so the sign-in view is where the user can act. */
         ocg_ui_view_set(OCG_VIEW_SIGNIN);
         ocg_workspaces_signin_begin(hwnd, ws, cred);
-        snprintf(ocg_workspaces_si_err(), OCG_WORKSPACES_SI_ERR_CAP, "'%s' not found: does not resolve in DNS", ws);
+        snprintf(ocg_workspaces_si_err(), OCG_WORKSPACES_SI_ERR_CAP, "invalid workspace '%s'", ws);
     }
     ocg_ui_layout_signin(hwnd);
     ocg_composer_layout_composer(hwnd);

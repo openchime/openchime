@@ -1172,8 +1172,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     /* The sign-in view owns the window; nothing else is on screen. */
     if (ocg_ui_view() == OCG_VIEW_SIGNIN) {
         if (ocg_workspaces_si_connecting()) {
-            if (ocg_workspaces_si_browser() && ocg_transcript_pt_in(ocg_workspaces_si_wait_cancel(), x, y) && ocg_workspaces_si_client())
-                ocg_workspaces_si_cancel_browser();
+            if (ocg_transcript_pt_in(ocg_workspaces_si_wait_cancel(), x, y))
+                ocg_workspaces_si_cancel_wait(hwnd);
             else if (ocg_workspaces_si_browser() && ocg_transcript_pt_in(ocg_workspaces_si_wait_copy(), x, y))
                 ocg_workspaces_signin_copy_link();
             return 1;
@@ -2036,6 +2036,7 @@ static int on_tick(ocg_window *hwnd) {
                     oca_client_tick(ocg_workspaces_wss()[wi].client);
             /* And the sign-in attempt, which is not in a slot yet. */
             if (ocg_workspaces_si_client()) oca_client_tick(ocg_workspaces_si_client());
+            ocg_workspaces_found_tick(hwnd);
             ocg_workspaces_wsp_tick(hwnd);
             /* The toolbar tooltip's dwell: nothing repaints while the pointer
              * rests, so the tick fires the one paint that reveals it. */
@@ -2056,7 +2057,7 @@ static int on_tick(ocg_window *hwnd) {
             /* Poll the attempt's outcome HERE, not only in the client-gated
              * block below: signing in from the signed-out state has no client,
              * and gating the poll on one left that sign-in on "Signing in…"
-             * forever — success, failure and the timeout all unread. */
+             * forever — success and failure both unread. */
             if (!ocg_ui_client() && ocg_ui_view() == OCG_VIEW_SIGNIN && ocg_workspaces_si_connecting()) ocg_workspaces_signin_poll(hwnd);
             /* The window is created hidden when connecting, so the settings can
              * place it where it was left. Shown here if they never arrive --
@@ -4314,6 +4315,7 @@ static void on_destroy(ocg_window *hwnd) {
     (void)hwnd;
     ocg_a11y_shutdown();
     ocg_plat_tray_done();
+    ocg_workspaces_si_lookup_drop();
     for (int i = 0; i < ocg_workspaces_n_wss(); i++)
         if (ocg_workspaces_wss()[i].client && ocg_workspaces_wss()[i].client != ocg_ui_client()) { ocg_composer_dict_forget(ocg_workspaces_wss()[i].client); oca_client_stop(ocg_workspaces_wss()[i].client); }
     ocg_workspaces_n_wss_set(0);
@@ -4822,6 +4824,10 @@ static int g_hs_expired;   /* a clock move ran a browser listener out (oca_loopb
 
 static int hs_sync_signin(void) {
     on_tick(ocg_bars_main());
+    while (ocg_workspaces_si_looking()) {   /* the server found, and how it signs people in */
+        SDL_Delay(0);
+        on_tick(ocg_bars_main());
+    }
     paint_rehearse();
     oca_client *c = ocg_workspaces_si_client();
     const oca_model *m = c ? oca_client_model(c) : NULL;
@@ -4859,7 +4865,12 @@ static int hs_sync_signin(void) {
 }
 
 static int hs_sync(void) {
-    if (!ocg_ui_client()) return hs_sync_signin();
+    /* A workspace just opened: where its server is, or that there is none. */
+    while (ocg_ui_client() && oca_client_model(ocg_ui_client())->finding) {
+        SDL_Delay(0);
+        on_tick(ocg_bars_main());
+    }
+    if (!ocg_ui_client() || ocg_workspaces_si_looking()) return hs_sync_signin();
     on_tick(ocg_bars_main());                           /* what the screen asks for now */
     paint_rehearse();
     for (int round = 0; round < HS_SYNC_ROUNDS; round++) {
@@ -5279,11 +5290,7 @@ int main(int argc, char *argv[]) {
     if (direct && !ocg_workspaces_connect_start(aws, acred)) {
         direct = 0;
         snprintf(pre_ws, sizeof pre_ws, "%s", aws);
-        oca_endpoint sep;
-        if (oca_resolve(aws, oca_default_suffix(), &sep) == OCA_RESOLVE_BAD_WORKSPACE)
-            snprintf(startup_err, sizeof startup_err, "invalid workspace '%s'", aws);
-        else
-            snprintf(startup_err, sizeof startup_err, "'%s' not found \xE2\x80\x94 does not resolve in DNS", aws);
+        snprintf(startup_err, sizeof startup_err, "invalid workspace '%s'", aws);
         ocg_ui_view_set(OCG_VIEW_SIGNIN);
     }
     if (direct) {

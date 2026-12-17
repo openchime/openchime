@@ -470,9 +470,9 @@ int ocg_shortcuts_accel_dispatch(ocg_window *hwnd, int key, int up, int alt, int
     }
     if (!alt && key == OCG_KEY_ESCAPE && !ocg_ui_mod_down(OCG_KEY_SHIFT)) {
         if (ocg_composer_pch_open()) return 0;     /* the paste chooser's: it pastes nothing */
-        /* Waiting on the browser: the fields are hidden, so nothing else hears Esc. */
-        if (ocg_ui_view() == OCG_VIEW_SIGNIN && ocg_workspaces_si_connecting() && ocg_workspaces_si_browser() && ocg_workspaces_si_client()) {
-            ocg_workspaces_si_cancel_browser();
+        /* Waiting on the server or the browser: the fields are hidden, so nothing else hears Esc. */
+        if (ocg_ui_view() == OCG_VIEW_SIGNIN && ocg_workspaces_si_connecting()) {
+            ocg_workspaces_si_cancel_wait(ocg_bars_main());
             return 1;
         }
         if (ocg_ui_tp_open())   { ocg_ui_tp_open_set(0); ocg_ui_invalidate(); return 1; }

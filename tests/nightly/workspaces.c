@@ -23,7 +23,6 @@
 #include "ocw/protocol.h"
 
 /* Steps defined beside the flows that first needed them. */
-static uint64_t real_now_ms(void);
 static int manager(ui_client *c);
 
 /* One frame of `type` with `payload` (n bytes) under `version`, as raw bytes:
@@ -722,7 +721,6 @@ static void daemon_fp_hex(ui_daemon *d, char *out, size_t cap) {
  * - An address that does not resolve says "'<ws>' not found: does not resolve in DNS". (Desktop)
  * - localhost and a trailing dot are understood; localhost is never suffixed. (All clients)
  * - The same address typed different ways is one saved workspace. (All clients)
- * - The .well-known fetch is limited to 4 seconds, so sign-in never looks hung. (All clients)
  * - host:port is shown with IPv6 in brackets. (All clients)
  * - A client that connected by an old address or an IP is told the workspace's current address. (All clients)
  */
@@ -816,7 +814,7 @@ static void test_finding_a_workspace(void) {
     CHECK(c != NULL);
     if (c) {
         CHECK(submit_ws(c, "plain.example.test") == 0);
-        CHECK_SCREEN(c, ui_tree_has(c, "modal.button.trust and connect", NULL, 0));   /* 443: the stub's, unvouched for */
+        CHECK_SCREEN(c, ui_shows(c, "could not reach plain.example.test"));   /* 443: a web server's, never put to the person to trust */
         CHECK(stub_web_count(web, "/.well-known/openchime") == before);
         flow_end_client(&f, c);
     }
@@ -913,29 +911,81 @@ static void test_finding_a_workspace(void) {
         }
         proxy_stop(&x6);
     }
-    /* .well-known from a server that takes the connection and says nothing:
-     * given up after 4 seconds, then port 443, the same, after the probe's 8. */
     {
-        other_version o;
-        CHECK(other_version_start_at(&o, 0, OV_SILENT, NULL) == 0);
-        char smap[200];
-        snprintf(smap, sizeof smap, "OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE=slow.example.test=host:127.0.0.1:%d", o.port);
-        const char *senv[] = { smap, e_ca, NULL };
-        c = env_client(&f, senv);
+        c = env_client(&f, cenv);
         CHECK(c != NULL);
         if (c) {
-            uint64_t t0 = real_now_ms();
-            CHECK(submit_ws(c, "slow.example.test") == 0);
-            uint64_t took = real_now_ms() - t0;
-            if (took < 11500 || took > 14500) printf("    the silent server took %llu ms\n", (unsigned long long)took);
-            CHECK(took >= 11500 && took <= 14500);
-            CHECK_SCREEN(c, ui_shows(c, "could not reach slow.example.test"));
+            CHECK(submit_ws(c, "nowhere.example.test") == 0);
             CHECK(ui_check(c, "workspaces", "finding_a_workspace_end", &UI_DEFAULT) == 0);   /* where the flow ends */
             flow_end_client(&f, c);
         }
-        other_version_stop(&o);
     }
     stub_web_stop(web);
+    flow_end(&f);
+}
+
+/* silent_server:
+ * - Finding a workspace has no time limit: the sign-in card says "Connecting to <host>…" until the server answers, refuses or hangs up. (Desktop)
+ * - Cancel or Esc while connecting goes back to the address, as typed. (Desktop)
+ * - The .well-known document is waited for, never skipped for being slow. (All clients)
+ * - A server that says how to sign in and then goes silent is waited for, with Cancel; nothing times out before the browser opens. (Desktop)
+ */
+static void test_silent_server(void) {
+    flow f;
+    CHECK(flow_start(&f, NULL) == 0);
+    if (!f.d) return;
+    /* A server that takes connections and never says a word. Nothing here may
+     * sync while it is being waited for: a sync waits for the answer. */
+    other_version o;
+    CHECK(other_version_start_at(&o, 0, OV_SILENT, NULL) == 0);
+    char map[200];
+    snprintf(map, sizeof map, "OPENCHIME_DEV_HARNESS_CLIENT_RESOLVE=slow.example.test=host:127.0.0.1:%d", o.port);
+    const char *env[] = { map, NULL };
+    ui_client *c = env_client(&f, env);
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(type_ws(c, "slow.example.test") == 0 && ui_click_id(c, "signin.submit") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Connecting to slow.example.test…") && ui_tree_has(c, "signin.cancel", NULL, 0));
+        /* An hour later, the same: its document is still being waited for, so
+         * the server itself has not been tried. */
+        CHECK(ui_clock_advance(c, 3600u * 1000u) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Connecting to slow.example.test…") && !ui_shows(c, "could not reach"));
+        CHECK(__atomic_load_n(&o.accepted, __ATOMIC_ACQUIRE) <= 1);
+        CHECK(ui_check(c, "workspaces", "silent_server_connecting", &UI_DEFAULT) == 0);
+        /* Cancel: the address step, with the address still in it to go again. */
+        CHECK(ui_click_id(c, "signin.cancel") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Enter your workspace address") && !ui_shows(c, "Connecting to"));
+        CHECK(ui_click_id(c, "signin.submit") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Connecting to slow.example.test…"));
+        CHECK(ui_key(c, "Escape", 0, 0) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Enter your workspace address") && !ui_shows(c, "Connecting to"));
+        /* The server hangs up: that is an answer. */
+        CHECK(ui_click_id(c, "signin.submit") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Connecting to slow.example.test…"));
+        other_version_stop(&o);
+        CHECK(ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "could not reach slow.example.test"));
+        flow_end_client(&f, c);
+    } else other_version_stop(&o);
+
+    /* One that says how to sign in, then nothing more to the sign-in. */
+    CHECK(other_version_start_at(&o, 0, OV_HOLD, NULL) == 0);
+    c = env_client(&f, NULL);
+    CHECK(c != NULL);
+    if (c) {
+        char typed[64], shown[100];
+        snprintf(typed, sizeof typed, "127.0.0.1:%d", o.port);
+        snprintf(shown, sizeof shown, "Connecting to 127.0.0.1:%d…", o.port);
+        CHECK(submit_ws(c, typed) == 0 && ui_tree_has(c, "signin.submit", NULL, 0));
+        CHECK(ui_click_id(c, "signin.submit") == 0);
+        CHECK_SCREEN(c, ui_shows(c, shown) && ui_tree_has(c, "signin.cancel", NULL, 0));
+        CHECK(ui_clock_advance(c, 3600u * 1000u) == 0);
+        CHECK_SCREEN(c, ui_shows(c, shown) && !ui_shows(c, "timed out"));
+        CHECK(ui_click_id(c, "signin.cancel") == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Enter your workspace address") && !ui_shows(c, shown));
+        flow_end_client(&f, c);
+    }
+    other_version_stop(&o);
     flow_end(&f);
 }
 
@@ -1235,12 +1285,6 @@ static void blackhole_stop(blackhole *b) {
     close(b->lfd);
 }
 
-static uint64_t real_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
-
 /* connecting:
  * - One port serves both the app protocol and the web: peers choose by ALPN, oc/1 or http/1.1. (Server)
  * - Each server address gets a few seconds, so a dead IPv6 route does not stall. (All clients)
@@ -1267,7 +1311,7 @@ static void test_connecting(void) {
         ui_wire_close(&w);
         CHECK(ui_http(f.d, "GET", "/signin", NULL, NULL, NULL, resp, sizeof resp) > 0);   /* answered as HTTP */
     }
-    /* A name with a dead address first: that one given its 3 seconds, then the next. */
+    /* A name with a dead address first: given up on, and the next one answers. */
     blackhole bh;
     CHECK(blackhole_start(&bh) == 0);
     {
@@ -1278,11 +1322,7 @@ static void test_connecting(void) {
         ui_client *c = env_client(&f, env);
         CHECK(c != NULL);
         if (c) {
-            uint64_t t0 = real_now_ms();
             CHECK(submit_ws(c, "multi.example.test") == 0);
-            uint64_t took = real_now_ms() - t0;
-            if (took < 2900 || took > 7000) printf("    the dead address took %llu ms\n", (unsigned long long)took);
-            CHECK(took >= 2900 && took < 7000);
             CHECK_SCREEN(c, ui_tree_has(c, "modal.button.trust and connect", NULL, 0));   /* the next one answered */
             CHECK(screen_signin(c, "carol", "pw-carol-harness") == 0);
             flow_end_client(&f, c);
@@ -1453,7 +1493,7 @@ static void test_certificates(void) {
         CHECK_SCREEN(c, shows_soon(c, "someone may be in the way; check its fingerprint", 20));
         CHECK(ui_click_id(c, "banner.action") == 0);                   /* Retry: asked again */
         CHECK_SCREEN(c, shows_soon(c, "This server's identity has changed", 60));
-        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, gone_soon(c, "Connection lost", 60) && gone_soon(c, "Reconnecting", 60) && ui_tree_has(c, "composer", NULL, 0));
         /* Removed: its trust goes with it. */
         CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.81") == 0);
@@ -1650,7 +1690,7 @@ static void test_workspace_moves(void) {
         CHECK(ui_client_restart(c, &UI_DEFAULT, f.now) == 0);
         /* By its name now: a certificate the loopback address never needed judged, then the same session. */
         CHECK_SCREEN(c, shows_soon(c, "Can't verify this server's identity", 60) && ui_shows(c, WS_NAME));
-        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0);
+        CHECK(ui_click_id(c, "modal.button.trust and connect") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, synced_soon(c, 60) && !ui_shows(c, "This workspace has moved") && !ui_shows(c, "Sign in to"));
         CHECK(ui_click_id(c, "rail.switcher") == 0 && ui_click_id(c, "menu.81") == 0);
         CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.signout." WS_NAME, NULL, 0) && !ui_tree_has(c, old, NULL, 0));
@@ -2081,6 +2121,7 @@ int run_workspaces_tests(void) {
     FLOW(workspace_information);
     FLOW(server_features);
     FLOW(finding_a_workspace);
+    FLOW(silent_server);
     FLOW(reconnecting);
     FLOW(connecting);
     FLOW(certificates);

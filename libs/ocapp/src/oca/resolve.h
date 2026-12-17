@@ -19,6 +19,8 @@
 #ifndef OCA_RESOLVE_H
 #define OCA_RESOLVE_H
 
+#include "oca/cancel.h"
+
 #include <stddef.h>
 
 typedef enum {
@@ -120,6 +122,10 @@ void oca_resolve_harness(const char *map);
  * suffixing). See the header comment for the SRV -> A fallback order for names,
  * and the distinct failure statuses. */
 oca_resolve_status oca_resolve(const char *workspace, const char *suffix, oca_endpoint *out);
+/* As oca_resolve, given up once `cancel` is set: the endpoint is then not to be
+ * used. Blocking, for as long as DNS and the `.well-known` server take: an app
+ * asks through a lookup (lookup.h), not on the thread that draws. */
+oca_resolve_status oca_resolve_ex(const char *workspace, const char *suffix, oca_endpoint *out, oca_cancel *cancel);
 
 /* The key a workspace's credential entry is filed under: the workspace AS NAMED —
  * its domain (oca_resolve_domain), lowercased, with the port only if one was

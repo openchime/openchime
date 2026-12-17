@@ -361,6 +361,7 @@ static inline stub_http *stub_http_start(stub_handler fn, void *ctx, const char 
     pthread_cond_init(&s->cv, NULL);
     if (cert_path && key_path) {
         if (ocn_tls_server_init(&s->srv, cert_path, key_path) != 0) { free(s); return NULL; }
+        s->srv.conf.MBEDTLS_PRIVATE(alpn_list) = NULL;   /* a web server: it takes no protocol of ours */
         s->tls = 1;
     }
     s->lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);

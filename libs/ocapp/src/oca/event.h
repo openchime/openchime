@@ -390,6 +390,8 @@ enum {
     OCA_EV_SCHEDULED_END,
     OCA_EV_ACTIVITY,        /* one activity item: status=kind, user_id=actor (REQ-139) */
     OCA_EV_ACTIVITY_END,    /* the feed is complete: count + pinned_at = seen watermark */
+    OCA_EV_FOUND,           /* a workspace started by its name was looked up: status = oca_resolve_status,
+                             * body = its server's host, count = the port */
     OCA_EV_DISCONNECTED,    /* connection dropped/closed */
     OCA_EV_BACKOFF,         /* next reconnect attempt: server_time = deadline (ms), 0 = clear */
     OCA_EV_ERROR,           /* protocol/transport error; body = human message,

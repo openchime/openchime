@@ -116,7 +116,7 @@ Each behaviour is marked with where it applies:
 - The sign-in screen has Submit, a button per browser provider, Cancel, Back and Advanced. *(Desktop)* — `signin/signing_in`
 - Sign-in failures show in the sign-in card, not as toasts. *(Desktop)* — `signin/signing_in`
 - After sign-in the app fetches settings, people, channels, custom emoji and notification settings. *(Desktop)* — `signin/signing_in`
-- Startup errors show in the sign-in card: "invalid workspace '<ws>'" or "'<ws>' not found — does not resolve in DNS". *(Desktop)* — `signin/signing_in`
+- Startup errors show in the sign-in card: "invalid workspace '<ws>'" or "'<ws>' not found: does not resolve in DNS". *(Desktop)* — `signin/signing_in`
 - Adding a workspace dims the sign-in card over the live app, never blanking it. *(Desktop)* — `signin/signing_in`
 - Sign-in asks only the workspace address; credentials go on the workspace's page in the browser. *(Desktop)* — `signin/signing_in`
 - Sign-in opens the default browser. *(Desktop)* — `signin/signing_in`
@@ -131,7 +131,7 @@ Each behaviour is marked with where it applies:
 - Signing back in to a known workspace skips step 1. *(Desktop)* — `signin/signing_in`
 - While waiting: "Finish signing in in your browser…", with "Copy sign-in link (Ctrl+C)" and "Your browser did not open." help. *(Desktop)* — `signin/signing_in`
 - Only http and https sign-in links open, each once. *(Desktop)* — `signin/signing_in`
-- Failures say "sign-in failed: try again" or "timed out reaching <host>" after 20 seconds. *(Desktop)* — not asserted: the 20 seconds run only before the browser opens, and a daemon on loopback answers or refuses at once; a server that took the connection and never answered would hold the app's synchronous probe in real time, which a run does not wait out
+- A server that says how to sign in and then goes silent is waited for, with Cancel; nothing times out before the browser opens. *(Desktop)* — `workspaces/silent_server`
 - Remember me keeps the workspace and account name. *(Desktop)* — `signin/signing_in`
 - In the browser, sign-in navigates the page; the returned token is used once and removed from the address. *(Web)* — not tested: the browser client is not in the nightly yet
 - A browser stays signed in when its page is loaded again, without asking. *(Web)* — `web/signed_in`
@@ -606,7 +606,9 @@ Each behaviour is marked with where it applies:
 - host:port is shown with IPv6 in brackets. *(All clients)* — `workspaces/finding_a_workspace`
 - With no host given, the app connects to 127.0.0.1. *(All clients)* — not asserted: the client core's default when it is given no host; the desktop always gives one, its card asking for a workspace first
 - The .well-known document is used only over a verified chain; otherwise the app uses 443, never a weaker check. *(All clients)* — `workspaces/finding_a_workspace`
-- The .well-known fetch is limited to 4 seconds, so sign-in never looks hung. *(All clients)* — `workspaces/finding_a_workspace`
+- Finding a workspace has no time limit: the sign-in card says "Connecting to <host>…" until the server answers, refuses or hangs up. *(Desktop)* — `workspaces/silent_server`
+- Cancel or Esc while connecting goes back to the address, as typed. *(Desktop)* — `workspaces/silent_server`
+- The .well-known document is waited for, never skipped for being slow. *(All clients)* — `workspaces/silent_server`
 - Only a 200 counts as a document; a redirect or error page is no document. *(All clients)* — `workspaces/finding_a_workspace`
 - The browser client makes no lookups; it uses the address the page came from. *(Web)* — not tested: the browser client is not in the nightly yet
 
@@ -650,7 +652,7 @@ Each behaviour is marked with where it applies:
 - An internal error reads "the workspace had a problem: try again". *(All clients)* — `workspaces/connecting`
 - Connecting tries every address of the server, each for at most 3 seconds. *(All clients)* — `workspaces/connecting`
 - Connecting by IP requires the certificate to name that address. *(All clients)* — not asserted: a run's daemon is reached only at this machine's loopback, whose certificate is taken without being checked (ARCH-10); a non-loopback address would open the run to the network. The IP name check is asserted by the TLS unit tests
-- "Connecting to <host> … (Esc to cancel)" times out after about 18 seconds. *(Terminal)* — not tested: the terminal client is not in the nightly yet
+- "Connecting to <host> … (Esc to cancel)" shows until the server answers, refuses or hangs up. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 
 ### Versions
 

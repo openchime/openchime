@@ -1111,6 +1111,13 @@ typedef struct {
      * up: a frontend opens this workspace's sign-in rather than leave an error line
      * over a dead workspace. Cleared by the next successful sign-in. */
     bool     signed_out;
+    /* Started by its name (oca_client_start_named): its server is still being
+     * looked for; then how that went (an oca_resolve_status, 0 when found) and
+     * where it is. */
+    bool     finding;
+    uint8_t  find_status;
+    char     host[256];
+    int      port;
     char     signin_url[2048];
     uint32_t signin_seq;
     /* A device code waiting to be entered (AUTH.md §8.11): where, the code, the

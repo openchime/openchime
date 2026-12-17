@@ -267,7 +267,7 @@ static inline int card_workspace(ui_client *c, const char *ws, int advanced) {
     if (advanced && ui_click_id(c, "signin.advanced") != 0) return -1;
     if (ui_click_id(c, "signin.workspace") != 0) return -1;
     for (int i = 0; i < 64; i++) ui_key(c, "Backspace", 0, 0);
-    return ui_text(c, ws) == 0 && ui_click_id(c, "signin.submit") == 0 ? 0 : -1;
+    return ui_text(c, ws) == 0 && ui_click_id(c, "signin.submit") == 0 && ui_sync(c) == 0 ? 0 : -1;
 }
 
 /* A whole sign-in as a person makes it: the workspace's name, its
@@ -289,6 +289,7 @@ static inline int screen_signin(ui_client *c, const char *user, const char *pass
     static char resp[65536];
     char url[4096];
     CHECK(ui_platform_clear(c) != NULL);
+    ui_sync(c);                                   /* the workspace, if it is still being looked up */
     for (int step = 0; step < 4 && !ui_browser_link(c, url, sizeof url); step++) {
         if (ui_tree_has(c, "modal.button.trust and connect", NULL, 0)) {
             if (ui_click_id(c, "modal.button.trust and connect") != 0) return -1;

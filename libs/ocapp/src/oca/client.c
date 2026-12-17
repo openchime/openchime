@@ -8,6 +8,7 @@
 #include "oca/wellknown.h"   /* the published fingerprint, as bytes (ARCH-10) */
 
 #include "oca/event.h"
+#include "oca/lookup.h"
 #include "oca/net.h"
 #include "oca/queue.h"
 #include "ocw/protocol.h"   /* the OCW_NOTIFY_* levels are wire constants */
@@ -64,13 +65,18 @@ static oca_client *client_start(const char *workspace_key, const char *host, int
                                const char *cred, const char *source_id, const char *invite, int device,
                                int reset, const oca_signin_result *result,
                                const char *store_path, ocp_secret *secret,
-                               int remember, const char *published_fingerprint, int stepped);
+                               int remember, const char *published_fingerprint, int stepped, const char *find);
+
+oca_client *oca_client_start_named(const char *workspace_key, const char *workspace, const char *store_path,
+                                   ocp_secret *secret, int remember) {
+    return client_start(workspace_key, "", 0, "", NULL, NULL, 0, 0, NULL, store_path, secret, remember, NULL, 0, workspace);
+}
 
 oca_client *oca_client_start_device(const char *workspace_key, const char *host, int port,
                                   const char *store_path, ocp_secret *secret,
                                   int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", OCW_SOURCE_ID_LOCAL, NULL, 1, 0, NULL, store_path, secret,
-                        remember, published_fingerprint, 0);
+                        remember, published_fingerprint, 0, NULL);
 }
 
 oca_client *oca_client_start_signin(const char *workspace_key, const char *host, int port,
@@ -78,7 +84,7 @@ oca_client *oca_client_start_signin(const char *workspace_key, const char *host,
                                   const char *store_path, ocp_secret *secret,
                                   int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, cred, source_id, invite, 0, 0, NULL, store_path, secret,
-                        remember, published_fingerprint, 0);
+                        remember, published_fingerprint, 0, NULL);
 }
 
 oca_client *oca_client_start_signin_result(const char *workspace_key, const char *host, int port,
@@ -86,21 +92,33 @@ oca_client *oca_client_start_signin_result(const char *workspace_key, const char
                                          const char *store_path, ocp_secret *secret,
                                          int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", result ? result->source_id : NULL, NULL, 0, 0, result,
-                        store_path, secret, remember, published_fingerprint, 0);
+                        store_path, secret, remember, published_fingerprint, 0, NULL);
 }
 
 oca_client *oca_client_start_reset(const char *workspace_key, const char *host, int port, const char *reset,
                                  const char *store_path, ocp_secret *secret,
                                  int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", OCW_SOURCE_ID_LOCAL, reset, 0, 1, NULL, store_path, secret,
-                        remember, published_fingerprint, 0);
+                        remember, published_fingerprint, 0, NULL);
+}
+
+/* A named workspace's server, for its net thread: looked up on a thread of its
+ * own, so a stop ends the wait at once. */
+static oca_resolve_status find_server(const char *workspace, oca_endpoint *out, const atomic_int *stop) {
+    oca_lookup *l = oca_lookup_start(workspace, 0, NULL);
+    const oca_lookup_result *r = NULL;
+    while (l && !atomic_load(stop) && !(r = oca_lookup_done(l))) ocs_sleep_us(2000);
+    oca_resolve_status st = r ? r->status : OCA_RESOLVE_NOT_FOUND;
+    if (r) *out = r->ep;
+    oca_lookup_end(l);
+    return st;
 }
 
 static oca_client *client_start(const char *workspace_key, const char *host, int port,
                                const char *cred, const char *source_id, const char *invite, int device,
                                int reset, const oca_signin_result *result,
                                const char *store_path, ocp_secret *secret,
-                               int remember, const char *published_fingerprint, int stepped) {
+                               int remember, const char *published_fingerprint, int stepped, const char *find) {
     oca_client *c = calloc(1, sizeof *c);
     if (!c) return NULL;
     oca_queue_init(&c->events);
@@ -114,11 +132,13 @@ static oca_client *client_start(const char *workspace_key, const char *host, int
 #ifndef OC_TEST_SEAMS
     (void)stepped;
 #endif
+    c->model.finding = find != NULL;
     c->net =
 #ifdef OC_TEST_SEAMS
              stepped ? oca_net_seam_start_stepped(workspace_key, host, port, result, device, store_path, secret,
                                                  !remember, have ? pin : NULL, &c->events, &c->cmds) :
 #endif
+             find ? oca_net_start_named(workspace_key, find, find_server, store_path, secret, !remember, &c->events, &c->cmds) :
              device ? oca_net_start_device(workspace_key, host, port, store_path, secret, !remember,
                                           have ? pin : NULL, &c->events, &c->cmds)
            : reset  ? oca_net_start_reset(workspace_key, host, port, invite, store_path, secret, !remember,
@@ -143,7 +163,7 @@ oca_client *oca_client_seam_start_stepped(const char *workspace_key, const char 
                                    const char *store_path, ocp_secret *secret,
                                    int remember, const char *published_fingerprint) {
     return client_start(workspace_key, host, port, "", result ? result->source_id : NULL, NULL, device, 0, result,
-                        store_path, secret, remember, published_fingerprint, 1);
+                        store_path, secret, remember, published_fingerprint, 1, NULL);
 }
 #endif
 
