@@ -559,7 +559,7 @@ static void test_groups_in_channels(void) {
  * - A person added to a channel, or a new DM's peer, sees the conversation at once. (All clients)
  * - An added person is told "@who added you to #channel." and sees it at once. (All clients)
  * - Adding unknown or removed people or visitors is refused without saying why. (All clients)
- * - Only an owner or admin in the channel can add an agent; it is audited; bots are added nowhere. (All clients)
+ * - Only an owner or admin in the channel can add an agent; it is audited. (All clients)
  */
 static void test_adding_people(void) {
     room r;

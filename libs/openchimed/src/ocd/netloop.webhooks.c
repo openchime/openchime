@@ -21,9 +21,16 @@ __thread int       ocd_nl_owh_fd = -1;
  * while the worker has room, the deliveries due are asked for. */
 void ocd_nl_owh_tick(int ep, conn **conns, ocd_dbwriter *dbw) {
     ocd_webhooks_out *o = __atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE);
-    if (!o) return;
+    /* No worker: nothing is posted, but in-workspace apps' events are still
+     * taken, for their runtime (netloop.apprt.c). */
+    if (!o && !ocd_nl_apprt_on()) return;
     ocd_owh_result res;
-    while (ocd_webhooks_out_next(o, &res)) {
+    while (o && ocd_webhooks_out_next(o, &res)) {
+        if (res.run) {
+            /* An app's command or shortcut, answered or not. */
+            ocd_nl_app_run_answered(ep, conns, dbw, res.check_tag, res.ok, res.reason, res.body);
+            continue;
+        }
         if (res.vouch) {
             /* A widget visitor's name, vouched for or not (WEB-WIDGET.md §3c). */
             ocd_job *j = ocd_job_new(OCD_JOB_WIDGET_VOUCHED, 0);
@@ -63,12 +70,13 @@ void ocd_nl_owh_tick(int ep, conn **conns, ocd_dbwriter *dbw) {
         ocd_job *j = ocd_job_new(OCD_JOB_OUTWH_DONE, 0);
         if (!j) continue;
         j->owh_delivery = res.delivery;
+        j->owh_app = (uint8_t)(res.app ? 1 : 0);
         j->owh_ok = res.ok ? 1 : 0;
         j->owh_reason = strdup(res.reason);
         ocd_dbwriter_submit(dbw, j);
     }
     uint64_t now = ocd_nl_now_ms();
-    int room = OCD_OUTWH_INFLIGHT_MAX - ocd_webhooks_out_pending(o);
+    int room = OCD_OUTWH_INFLIGHT_MAX - (o ? ocd_webhooks_out_pending(o) : 0);
     if (ocd_nl_owh_taking || room <= 0 || now - ocd_nl_owh_last_take < 1000) return;
     ocd_job *j = ocd_job_new(OCD_JOB_OUTWH_TAKE, 0);
     if (!j) return;
@@ -252,11 +260,14 @@ void ocd_nl_result_outwh_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
 }
 
 void ocd_nl_result_outwh_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
-    (void)ep; (void)conns; (void)dbw;
+    (void)ep; (void)conns;
     /* Due deliveries, to the worker; the next take once it has room. */
     ocd_webhooks_out *o = __atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE);
     ocd_nl_owh_taking = 0;
-    for (size_t i = 0; o && i < r->n_owh_due; i++) ocd_webhooks_out_deliver(o, &r->owh_due[i]);
+    for (size_t i = 0; i < r->n_owh_due; i++) {
+        if (r->owh_due[i].inws) ocd_nl_apprt_event(dbw, &r->owh_due[i]);   /* an in-workspace app's: to its runtime */
+        else if (o) ocd_webhooks_out_deliver(o, &r->owh_due[i]);
+    }
 }
 
 void ocd_nl_result_webhook_created(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {

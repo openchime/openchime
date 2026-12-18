@@ -1858,7 +1858,7 @@ static void test_agents_app(void) {
         CHECK(field_type(c, "helper") == 0);                                       /* the name, focused as it opens */
         CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "form.4") == 0 && ui_sync(c) == 0);       /* chat:write, channels:history */
         {
-            int all = ocw_scope_count() == 28;
+            int all = ocw_scope_count() == 32;
             for (size_t k = 0; k < ocw_scope_count(); k++) {
                 char fid[16]; snprintf(fid, sizeof fid, "form.%zu", k + 2);
                 for (int j = 0; j < 30 && !(ui_tree_has(c, fid, NULL, 0) && ui_shows(c, ocw_scope_at(k)->desc)); j++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }

@@ -70,12 +70,18 @@ enum { OCG_CONF_NONE = 0, OCG_CONF_WEBHOOK_DELETE, OCG_CONF_WEBHOOK_ROTATE, OCG_
        OCG_CONF_LEAVE_MANY,
        /* Admin > Agents: remove an agent, revoke one of its tokens. */
        OCG_CONF_AGENT_REMOVE, OCG_CONF_AGENT_REVOKE, OCG_CONF_CONN_REVOKE, OCG_CONF_CONN_REVOKE_ALL, OCG_CONF_OUTWH_DELETE,
+       /* Admin > Apps: uninstall an app, remove a delegate key. */
+       OCG_CONF_APP_UNINSTALL, OCG_CONF_APP_KEY_REMOVE,
+       /* An account connected to an app ended (Preferences, Admin > Apps): the model's app_links[id]. */
+       OCG_CONF_APP_LINK_END,
        /* Channels not visited in a while: Tidy up, or Later (a month's snooze). */
        OCG_CONF_TIDY,
        /* An edited message's earlier versions (REQ-051): shown, nothing to do. */
        OCG_CONF_VERSIONS,
        OCG_CONF_LINKIFIER_DELETE,
-       OCG_CONF_FOLDER_DELETE };
+       OCG_CONF_FOLDER_DELETE,
+       /* An app's button that asks first (its confirm object). */
+       OCG_CONF_APP_ACTION };
 
 /* A send the broadcast check holds (REQ-221, ocg_composer_bc_gate), by the path it came
  * from: the composer, its Send later, the New message pane into a conversation
@@ -892,6 +898,9 @@ void ocg_composer_tgt_quiet_set(int v);
  * with Agree and Decline, or Withdraw for its proposer; and their clicks. */
 void ocg_composer_dmconv_draw(ocg_gfx *rt);
 int  ocg_composer_dmconv_click(float x, float y);
+/* A message only you see (chat.postEphemeral), above the composer, until put away. */
+void ocg_composer_ephemeral_draw(ocg_gfx *rt);
+int  ocg_composer_ephemeral_click(float x, float y);
 /* The option's words: the channel by name, or "this conversation" for a DM. */
 void ocg_composer_also_label(const oca_model *m, char *out, size_t cap);
 void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h);

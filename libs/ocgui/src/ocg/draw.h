@@ -358,6 +358,8 @@ void ocg_draw_mem_head_button(ocg_gfx *rt, ocg_rectf b, int icon);
 /* The tag, at `x` on `line`, vertically centred: its width and the gap after
  * it, or 0 when it would not fit before line's right edge. */
 float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line);
+/* The same, "App": an app's bot (docs/details/APPS.md §4). */
+float ocg_draw_app_tag(ocg_gfx *rt, float x, ocg_rectf line);
 int ocg_draw_file_kind(const char *mime);
 /* A coloured badge per family, the way every file browser worth using does it:
  * the extension is the fastest thing to scan for, so give it colour and a shape

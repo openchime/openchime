@@ -304,6 +304,45 @@ static void test_page_and_redirect(void) {
     ocd_mcp_buf_free(&b);
 }
 
+/* An app's authorize request (APPS.md §9.2): an id, an https redirect, an
+ * S256 challenge and a state; scopes, comma- or space-separated, optional;
+ * no resource. Its page names the app and the code, and reloads itself. */
+static void test_app_authorize(void) {
+    ocd_oauth_authorize a;
+    char err[200];
+    const char *q = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
+                    "&code_challenge_method=S256&state=s1&scope=chat%3Awrite%2Cchannels%3Aread";
+    CHECK(ocd_oauth_parse_app_authorize(q, strlen(q), &a, err, sizeof err) == 0);
+    CHECK(strcmp(a.client_id, "standup") == 0 && strcmp(a.redirect_uri, "https://svc.example/cb") == 0);
+    CHECK(strcmp(a.resource, "chat:write channels:read") == 0);   /* contract: the scopes asked for, space-separated */
+    const char *noscope = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
+                          "&code_challenge_method=S256&state=s1";
+    CHECK(ocd_oauth_parse_app_authorize(noscope, strlen(noscope), &a, err, sizeof err) == 0 && a.resource[0] == '\0');
+    const char *bad[] = {
+        "redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=S256&state=s",
+        "client_id=standup&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcb&code_challenge=" CH "&code_challenge_method=S256&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=plain&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=S256",
+        "request=nothandle",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        err[0] = '\0';
+        CHECK(ocd_oauth_parse_app_authorize(bad[i], strlen(bad[i]), &a, err, sizeof err) != 0 && err[0]);
+    }
+    const char *reload = "request=ocrq_abc&code=BCDFGHJK";
+    CHECK(ocd_oauth_parse_app_authorize(reload, strlen(reload), &a, err, sizeof err) == 0 && strcmp(a.request, "ocrq_abc") == 0);
+
+    ocd_mcp_buf b = { 0 };
+    ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_PENDING, "Standup", "BCDFGHJK", OCD_APP_AUTHORIZE_PATH "?request=ocrq_1", NULL);
+    CHECK(has(&b, "Install Standup") && has(&b, "BCDF-GHJK") && has(&b, "Admin &gt; Apps") &&
+          has(&b, "content=\"3;url=/oauth/v2/authorize?request=ocrq_1\""));
+    ocd_mcp_buf_free(&b);
+    b = (ocd_mcp_buf){ 0 };
+    ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_EXPIRED, NULL, NULL, NULL, NULL);
+    CHECK(has(&b, "expired") && has(&b, "from the app") && !has(&b, "refresh"));
+    ocd_mcp_buf_free(&b);
+}
+
 int run_oauth_tests(void) {
     printf("test_oauth: metadata, client identification, a document not fetched and why, authorize and token requests, PKCE, tokens, the page\n");
     test_documents();
@@ -315,5 +354,6 @@ int run_oauth_tests(void) {
     test_token_requests();
     test_pkce_and_tokens();
     test_page_and_redirect();
+    test_app_authorize();
     return failures;
 }

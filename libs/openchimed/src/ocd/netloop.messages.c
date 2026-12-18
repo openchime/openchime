@@ -537,6 +537,9 @@ void ocd_nl_result_send_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
         ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
         size_t blen = w.len;
         ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
+        /* Its blocks, right behind it (APPS.md §7). */
+        size_t bklen = r->blocks ? ocd_nl_encode_blocks(r->channel_id, r->message_id, r->blocks) : 0;
+        if (bklen) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, bklen);
         /* Offline mobile delivery (ARCH-85): hand the notify decision to the
          * push emitter — members minus author, level/DND-gated, off this
          * thread. Fire-and-forget; a no-op when push is unconfigured. */
@@ -592,6 +595,10 @@ void ocd_nl_result_edit_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     ocw_encode_msg_edited(&w, OCW_PROTOCOL_VERSION, &m);
     size_t blen = w.len;
     ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
+    if (r->blocks_set) {                                 /* its blocks replaced, or taken away */
+        size_t bklen = ocd_nl_encode_blocks(r->channel_id, r->message_id, r->blocks);
+        if (bklen) ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, bklen);
+    }
     /* Whether the new body is an action, always -- an edit can unmake one
      * (REQ-058). */
     ocd_nl_fanout_actions(ep, conns, r);

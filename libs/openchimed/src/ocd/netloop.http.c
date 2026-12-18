@@ -3,10 +3,19 @@
 
 #include "ocd/netloop.priv.h"
 #include "ocd/widget.h"
+#include "ocd/appsocket.h"
 
 static const ocd_http_route TLS_ROUTES[] = {
     { "GET",  WS_PATH, 0, OCD_HTTP_WS, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    /* An app's response to a command or shortcut (APPS.md §6). */
+    { "POST", OCD_APP_RESPONSE_PREFIX, 1, OCD_HTTP_LOOP, OCW_MAX_BODY_SIZE + 4096, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    /* An app's Socket Mode connection (appsocket.h). */
+    { "GET",  OCD_APPSOCK_PATH, 0, OCD_HTTP_WS_APP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     { "POST", WEBHOOK_PREFIX, 1, OCD_HTTP_LOOP, OCW_MAX_BODY_SIZE, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    /* An in-workspace app's inbound webhook, and a person connecting an account to it (APPS.md §10.4, §11). */
+    { "POST", OCD_APP_HOOK_PREFIX, 1, OCD_HTTP_LOOP, 256u << 10, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  OCD_APP_HOOK_PREFIX, 1, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+    { "GET",  OCD_APP_CONNECT_PREFIX, 1, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     /* Central's check of the address this workspace reported (AUTH.md §3.6). */
     { "POST", OCD_ADDRESS_PROOF_PATH, 0, OCD_HTTP_LOOP, 256, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
     { "GET",  "/signin", 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
@@ -95,7 +104,7 @@ static landing_kept *g_landing_kept;
  * wasm is beside the binary (webapp.h) -- on the TLS port only, where the
  * sign-in pages it chains to live; the health port stays health and the
  * development page's WebSocket, nothing a person signs in through in the clear. */
-static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 30 + OCD_WEBAPP_WIDGET_ROUTES];
+static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 40 + OCD_WEBAPP_WIDGET_ROUTES];
 
 /* Queue an HTTP/1.1 response (Connection: close) into the output buffer, in the
  * shape every answer of the stack has (http.h). */
@@ -208,6 +217,7 @@ void ocd_nl_sites_init(void) {
             /* An upload's bytes, streamed to the store as they come (API.md
              * §9), and a file's, fetched with the agent's token: before the
              * methods, whose prefix is theirs too. */
+            { "GET",  OCD_APP_AUTHORIZE_PATH, 0, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
             { "POST", OCD_WEBAPI_UPLOAD_PATH, 1, OCD_HTTP_STREAM, OCW_MAX_ATTACHMENT_SIZE, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
             { "GET",  OCD_WEBAPI_FILE_PATH, 1, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
             { "POST", OCD_WEBAPI_PREFIX, 1, OCD_HTTP_LOOP, OCD_WEBAPI_BODY_MAX, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
@@ -444,6 +454,18 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
         return ocd_nl_on_mcp(c, &req, dbw);
     if (req.path_len >= sizeof OCD_SCIM_PREFIX - 1 && memcmp(req.path, OCD_SCIM_PREFIX, sizeof OCD_SCIM_PREFIX - 1) == 0)
         return ocd_nl_on_scim(c, &req, dbw);
+    if (ocd_config_get()->api.enabled && req.path_len >= sizeof OCD_APP_AUTHORIZE_PATH - 1 &&
+        memcmp(req.path, OCD_APP_AUTHORIZE_PATH, sizeof OCD_APP_AUTHORIZE_PATH - 1) == 0 &&
+        (req.path_len == sizeof OCD_APP_AUTHORIZE_PATH - 1 || req.path[sizeof OCD_APP_AUTHORIZE_PATH - 1] == '?'))
+        return ocd_nl_on_app_authorize(c, &req, dbw);
+    if (req.path_len >= sizeof OCD_APP_RESPONSE_PREFIX - 1 &&
+        memcmp(req.path, OCD_APP_RESPONSE_PREFIX, sizeof OCD_APP_RESPONSE_PREFIX - 1) == 0)
+        return ocd_nl_on_app_response(c, &req, dbw);
+    if (req.path_len >= sizeof OCD_APP_HOOK_PREFIX - 1 && memcmp(req.path, OCD_APP_HOOK_PREFIX, sizeof OCD_APP_HOOK_PREFIX - 1) == 0)
+        return ocd_nl_on_app_hook(c, &req, dbw);
+    if (req.path_len >= sizeof OCD_APP_CONNECT_PREFIX - 1 &&
+        memcmp(req.path, OCD_APP_CONNECT_PREFIX, sizeof OCD_APP_CONNECT_PREFIX - 1) == 0)
+        return ocd_nl_on_app_connect(c, &req, dbw);
     if (ocd_config_get()->api.enabled && req.path_len >= sizeof OCD_WEBAPI_PREFIX - 1 &&
         memcmp(req.path, OCD_WEBAPI_PREFIX, sizeof OCD_WEBAPI_PREFIX - 1) == 0)
         return ocd_nl_on_webapi(c, &req, dbw);

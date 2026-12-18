@@ -13,6 +13,7 @@
 
 #include "ocs/clock.h"
 #include "ocw/central.h"
+#include "ocd/apppkg.h"
 #include "ocd/tts_pack.h"
 #include "ocd/harness.h"
 #include "ocd/heavy_budget.h"
@@ -41,6 +42,7 @@
 #include "ocd/address_report.h"
 #include "ocd/listen.h"
 #include "ocd/migrate.h"
+#include "ocd/apprt.h"
 #include "ocd/netloop.h"
 #include "ocd/export_render.h"   /* ocd_export_codecs_builtin (ARCH-135) */
 #include "ocd/callrec_render.h"  /* ocd_callrec_codecs_builtin (CALLS.md §8) */
@@ -854,6 +856,17 @@ int main(int argc, char **argv) {
                ocd_mode_name(ocd_config_get()->mode));
         return 0;
     }
+    /* An app's manifest or package checked as an install would check it
+     * (apppkg.h, docs/details/APPS.md §3), for its developer; and a package
+     * signed with this workspace's app key, on its host (§8). */
+    if (argc >= 2 && strcmp(argv[1], "--check-app") == 0) {
+        if (argc != 3) { fprintf(stderr, "usage: openchimed --check-app PACKAGE\n"); return 2; }
+        return ocd_apppkg_check_cli(argv[2], stdout, stderr);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--sign-app") == 0) {
+        if (argc != 3) { fprintf(stderr, "usage: openchimed --sign-app PACKAGE\n"); return 2; }
+        return ocd_apppkg_sign_cli(argv[2]);
+    }
     /* The workspace's history as files (wsexport.h, docs/details/EXPORT.md):
      * read from this configuration's database and file store, beside a running
      * daemon or not, into one signed file. */
@@ -899,7 +912,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         fprintf(stderr, "openchimed: unknown argument '%s'\n", argv[i]);
-        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --export FILE | --check-export FILE [FINGERPRINT] | --import FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin]\n");
+        fprintf(stderr, "usage: openchimed [--version | --check-config [--env-file PATH] | --check-data PATH | --check-app PACKAGE | --sign-app PACKAGE | --export FILE | --check-export FILE [FINGERPRINT] | --import FILE [FINGERPRINT] | --config-reference | --config-env | --mail-signin]\n");
         fprintf(stderr, "configuration is read from the environment; see CONFIG.md\n");
         return 2;
     }
@@ -1436,7 +1449,24 @@ int main(int argc, char **argv) {
         if (!owh) fprintf(stderr, "openchimed: outgoing webhooks are off: no factor key, or no worker\n");
         ocd_netloop_set_webhooks_out(owh);
     }
+    /* In-workspace apps' runtime (apprt.h), its calls to the loop through
+     * the bindings (apprt.bindings.c). */
+    ocd_apphost *apphost = ocd_apphost_new(ocd_netloop_apprt_loop, NULL);
+    ocd_apprt *apprt = NULL;
+    if (apphost) {
+        ocd_apprt_limits al;
+        ocd_apprt_limits_default(&al, 1);
+        al.total_heap = (size_t)ocd_config_get()->apps.heap_mb << 20;
+        ocd_apprt_host ah = { apphost, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude() };
+        apprt = ah.prelude ? ocd_apprt_new(&al, &ah) : NULL;
+        if (!apprt) fprintf(stderr, "openchimed: in-workspace apps are off: their runtime did not start\n");
+        else ocd_apprt_enable(apprt, ocd_config_get()->apps.runtime);
+    }
+    ocd_netloop_set_apprt(apprt, apprt ? apphost : NULL);
     int served = ocd_netloop_run(proto_port, &tls, db, &g_stop);
+    ocd_netloop_set_apprt(NULL, NULL);
+    ocd_apprt_free(apprt);
+    ocd_apphost_free(apphost);
     if (audio_udp >= 0) close(audio_udp);
 
     /* Tear down either way — a daemon that could not start still holds a

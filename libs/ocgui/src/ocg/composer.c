@@ -2976,6 +2976,15 @@ void ocg_composer_ac_rebuild(void) {
     char u8[4096];
     if (ocg_ui_to_u8(buf, u8, sizeof u8) <= 0) { ocg_composer_ac_close(); return; }
 
+    /* A `/` that begins the text: the apps' commands here, asked for once. */
+    if (u8[0] == '/') {
+        static uint64_t asked;
+        uint64_t ch = m->thread_open ? m->thread_channel : ocg_ui_sel();
+        if (ch && ch != asked && !(m->app_cmds_have && m->app_cmds_channel == ch)) {
+            asked = ch;
+            oca_client_app_commands(ocg_ui_client(), ch);
+        }
+    }
     g_n_ac = (int)oca_complete(m, u8, g_ac, OCG_AC_MAX, NULL, &g_ac_kind);
     if (g_ac_sel >= g_n_ac) g_ac_sel = 0;
 }
@@ -3104,7 +3113,10 @@ void ocg_composer_send(void) {
             ocg_history_scroll_set(0);
         } else if (nonspace) {
             const oca_model *mm = ocg_ui_model();
-            if (g_edit_msg)
+            uint64_t cch = mm && mm->thread_open ? mm->thread_channel : ocg_ui_sel();
+            if (!g_edit_msg && oca_model_command_match(mm, cch, b))     /* an app's command (APPS.md §6) */
+                oca_client_app_command(ocg_ui_client(), cch, mm && mm->thread_open ? mm->thread_parent : 0, b);
+            else if (g_edit_msg)
                 oca_client_edit(ocg_ui_client(), ocg_ui_sel(), g_edit_msg, b);
             else if (mm && mm->thread_open)
                 oca_client_reply(ocg_ui_client(), mm->thread_channel, mm->thread_parent, b, g_also_chan);
@@ -3652,6 +3664,58 @@ int ocg_composer_dmconv_click(float x, float y) {
         return 1;
     }
     return 0;
+}
+
+/* ---- A message only you see (chat.postEphemeral), above the composer ---- */
+
+static ocg_rectf g_eph_btn;
+static uint64_t  g_eph_id;
+
+void ocg_composer_ephemeral_draw(ocg_gfx *rt) {
+    g_eph_btn = ocg_draw_rf(0, 0, 0, 0);
+    g_eph_id = 0;
+    if (ocg_composer_cmp_hint_anchor.right <= ocg_composer_cmp_hint_anchor.left || ocg_composer_cmp_hint_below) return;
+    const oca_model *m = ocg_ui_model();
+    const oca_ephemeral *e = m && ocg_ui_sel() ? oca_model_ephemeral(m, ocg_ui_sel()) : NULL;
+    const oca_channel *c = e ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
+    if (!e || (c && c->dmc_proposer)) return;           /* a proposal holds that place */
+    const char *who = oca_model_user_name((oca_model *)m, e->author_id);
+    char say[OCW_MAX_BODY_SIZE / 64 + 200];
+    /* From no one: the workspace's own word, as when a command went nowhere. */
+    snprintf(say, sizeof say, "Only visible to you. %s: %.600s", !e->author_id ? "OpenChime" : who && who[0] ? who : "An app",
+             e->body ? e->body : "");
+    float above = 0;
+    if (g_cmp_hint[0] || ocg_composer_ooo_note[0]) {
+        const char *hs = g_cmp_hint[0] ? g_cmp_hint : ocg_composer_ooo_note;
+        above = ocg_draw_text_height(hs, ocg_draw_meta_w(), ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(40.0f)) + OCG_UIS(14.0f);
+    }
+    float bw = ocg_draw_text_width("Dismiss", ocg_draw_meta()) + OCG_UIS(20.0f);
+    float tw = ocg_composer_cmp_hint_anchor.right - ocg_composer_cmp_hint_anchor.left - OCG_UIS(56.0f) - bw;
+    float th = ocg_draw_text_height(say, ocg_draw_meta_w(), tw > OCG_UIS(60.0f) ? tw : OCG_UIS(60.0f));
+    float h = th + OCG_UIS(22.0f) > OCG_UIS(40.0f) ? th + OCG_UIS(22.0f) : OCG_UIS(40.0f);
+    ocg_rectf r = ocg_draw_rf(ocg_composer_cmp_hint_anchor.left, ocg_composer_cmp_hint_anchor.top - above - h - OCG_UIS(4.0f),
+                              ocg_composer_cmp_hint_anchor.right, ocg_composer_cmp_hint_anchor.top - above - OCG_UIS(4.0f));
+    ocg_draw_fill_round(rt, r, OCG_R_CONTROL, OCG_COL_INPUT);
+    ocg_draw_stroke_round(rt, r, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_lucide(rt, OCP_ICON_INFO, ocg_draw_rf(r.left + OCG_UIS(10.0f), r.top + OCG_UIS(12.0f), r.left + OCG_UIS(26.0f),
+                                                    r.top + OCG_UIS(28.0f)), OCG_COL_MUTED);
+    g_eph_btn = ocg_draw_rf(r.right - OCG_UIS(8.0f) - bw, r.top + OCG_UIS(8.0f), r.right - OCG_UIS(8.0f), r.top + OCG_UIS(32.0f));
+    ocg_draw_fill_round(rt, g_eph_btn, OCG_R_CONTROL, ocg_draw_in_rect(g_eph_btn, ocg_draw_mouse_x(), ocg_draw_mouse_y()) ? OCG_COL_HOVER : OCG_COL_INPUT);
+    ocg_draw_stroke_round(rt, g_eph_btn, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+    ocg_draw_text(rt, "Dismiss", ocg_draw_meta(), ocg_draw_rf(g_eph_btn.left + OCG_UIS(10.0f), g_eph_btn.top + OCG_UIS(4.0f), g_eph_btn.right,
+                                                            g_eph_btn.bottom), OCG_COL_TEXT);
+    ocg_draw_control("ephemeral.dismiss", "Dismiss", g_eph_btn);
+    ocg_rectf tr = ocg_draw_rf(r.left + OCG_UIS(34.0f), r.top + OCG_UIS(11.0f), g_eph_btn.left - OCG_UIS(6.0f), r.bottom - OCG_UIS(5.0f));
+    ocg_draw_text(rt, say, ocg_draw_meta_w(), tr, OCG_COL_TEXT);
+    ocg_draw_control("ephemeral.message", say, tr);
+    g_eph_id = e->id;
+}
+
+int ocg_composer_ephemeral_click(float x, float y) {
+    if (!g_eph_id || !ocg_draw_in_rect(g_eph_btn, x, y)) return 0;
+    oca_model_ephemeral_dismiss((oca_model *)ocg_ui_model(), g_eph_id);
+    g_eph_id = 0;
+    return 1;
 }
 
 /* This component's state, as the other components reach it. */

@@ -42,6 +42,12 @@ static const char FIXTURE[] =
     " (10,'local:ann','ann@example.com','Ann','Ann Example','owner',0,1000),"
     " (11,'oidc:https://idp.example|u-11',NULL,'Bo',NULL,'member',1,1001),"
     " (12,'local:cy',NULL,'Cy \"the\" one',NULL,'admin',0,1002);"
+    /* An app's bot, and the install that names it. */
+    "INSERT INTO users(id,subject,display_name,role,disabled,created_at_ms,kind) VALUES"
+    " (13,'bot:standup:00112233445566ff','Standup','member',0,1003,'bot');"
+    "INSERT INTO app_installs(id,app_key,bot_user_id,type,name,version,manifest,package_digest,signer,signing_secret,"
+    "  installed_by,installed_via,installed_at_ms,updated_at_ms) VALUES"
+    " (1,'standup',13,'external','Standup','1.0.0','{}',x'00','k',x'00',10,'upload',1003,1003);"
     "INSERT INTO channels(id,kind,name,is_public,created_at_ms,topic,description,e2e) VALUES"
     " (20,'channel','general',1,2000,'All of us',NULL,0),"
     " (21,'dm',NULL,0,2001,NULL,NULL,0),"
@@ -277,6 +283,9 @@ static void test_export_files(void) {
                                      "\"deactivated\":true,\"created_ms\":1001,\"kind\":\"person\",\"title\":null,\"pronouns\":null,\"pronunciation\":null,\"phone\":null,\"time_zone\":null,\"picture\":null,\"fields\":[]}"));
     CHECK(has_line(d, "users.jsonl", "{\"id\":\"12\",\"subject\":\"local:cy\",\"username\":\"cy\",\"display_name\":\"Cy \\\"the\\\" one\","
                                      "\"full_name\":null,\"email\":null,\"role\":\"admin\",\"deactivated\":false,\"created_ms\":1002,\"kind\":\"person\",\"title\":null,\"pronouns\":null,\"pronunciation\":null,\"phone\":null,\"time_zone\":null,\"picture\":null,\"fields\":[]}"));
+    /* An app's bot: its kind, and its app's id. */
+    CHECK(has_line(d, "users.jsonl", "{\"id\":\"13\",\"subject\":\"bot:standup:00112233445566ff\",\"username\":null,\"display_name\":\"Standup\","
+                                     "\"full_name\":null,\"email\":null,\"role\":\"member\",\"deactivated\":false,\"created_ms\":1003,\"kind\":\"bot\",\"title\":null,\"pronouns\":null,\"pronunciation\":null,\"phone\":null,\"time_zone\":null,\"picture\":null,\"app\":\"standup\",\"fields\":[]}"));
     /* Channels: a channel, a DM, a group DM, a call's chat; the encrypted DM not at all. */
     CHECK(has_line(d, "channels.jsonl", "{\"id\":\"20\",\"kind\":\"channel\",\"name\":\"general\",\"topic\":\"All of us\","
                                         "\"description\":null,\"visibility\":\"public\",\"archived_ms\":null,"

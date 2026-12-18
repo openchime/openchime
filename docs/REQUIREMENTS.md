@@ -1787,7 +1787,7 @@ where one exists.
   and respond in channels under a **bot identity** distinct from human users,
   including **slash-command apps** invoked as `/command` from the composer and
   dispatched to a registered integration endpoint. Install has been role-gated to
-  owner/admin. The design is [plans/APPS.md](./plans/APPS.md): an app is a
+  owner/admin. The design is [details/APPS.md](./details/APPS.md): an app is a
   signed manifest (REQ-376, REQ-377) acting as a bot, a principal of its own
   kind beside agents, either external (code on the developer's server) or
   in-workspace (code the daemon runs, REQ-381), with scopes approved at install
@@ -1802,7 +1802,7 @@ where one exists.
   the signing scheme have been shared** by installed apps and plain outgoing
   webhooks: one set of event names and payloads, following the common
   chat-platform convention, and one `v0=` HMAC-SHA-256 signature over the
-  timestamp and body ([plans/APPS.md](./plans/APPS.md) §5, ARCH-131).
+  timestamp and body ([details/APPS.md](./details/APPS.md) §5, ARCH-131).
 - **REQ-403.** A channel has been able to **follow RSS 2.0 and Atom 1.0
   feeds**, built into the daemon rather than as an app: its managers, admins and
   owners have added and removed up to 10 feeds a channel, audited
@@ -1829,7 +1829,7 @@ where one exists.
   catalog** of the apps registered with its daemon; enrolled deployments have
   also seen the **curated catalog** central serves, each entry's signature
   verified by the daemon before it is offered, in the same package format as
-  the local one ([plans/APPS.md](./plans/APPS.md) §12).
+  the local one ([details/APPS.md](./details/APPS.md) §15).
 - **REQ-176.** The system has offered a **third-party API / SDK** — a documented
   programmatic surface for external tools to read and post on a user's or bot's
   (REQ-172) behalf — as the general-purpose complement to the single-purpose
@@ -1848,7 +1848,7 @@ where one exists.
   providers. No console, catalog or daemon has kept a separate copy of an app's
   definition, and one validator has checked a manifest for both the daemon and
   the developer's tools, with the same plain-language messages
-  ([plans/APPS.md](./plans/APPS.md) §3, ARCH-130).
+  ([details/APPS.md](./details/APPS.md) §3, ARCH-130).
 - **REQ-377.** **Nothing has loaded unsigned**, in any deployment model. An app
   has been installed only when its package's signature verified against a key
   the daemon trusts: the project's, the daemon's own identity key, or a
@@ -1858,7 +1858,7 @@ where one exists.
   description, approved by an owner or admin at install, and every call and
   every event has been checked against them and against the bot's channel
   memberships. An update asking for a new scope has waited for approval again
-  ([plans/APPS.md](./plans/APPS.md) §4, ARCH-131).
+  ([details/APPS.md](./details/APPS.md) §4, ARCH-131).
 - **REQ-379.** Slash commands have been **namespaced by app**, `/<app>/<command>`,
   with an unqualified alias only where exactly one app declares it, and a
   channel-scoped command has resolved only where its app is a member

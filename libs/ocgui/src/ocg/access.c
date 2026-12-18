@@ -2,6 +2,7 @@
  * every frame (ARCH-99, REQ-269): each surface's items, their names, roles and
  * actions, and the focus. */
 
+#include "ocg/apps.h"
 #include "ocg/split.h"
 #include "ocg/access.h"
 #include "ocg/activity.h"
@@ -402,10 +403,10 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
     /* Admin's tabs, and Alerts' Acknowledge buttons, named for what they act on. */
     if (ocg_ui_view() == OCG_VIEW_ADMIN) {
         static const char *const TABAID[OCG_ADM_COUNT] = { "storage", "audit", "invites", "groups", "alerts", "emoji", "usage", "blocks",
-                                                       "profile-fields", "agents", "connections", "webhooks", "members", "linkifiers", "email" };
+                                                       "profile-fields", "agents", "connections", "webhooks", "members", "linkifiers", "email", "apps" };
         /* Named by their labels, as drawn. */
         static const char *const TABNM[OCG_ADM_COUNT] = { "Storage", "Audit log", "Invites", "Groups", "Alerts", "Custom emoji", "Usage",
-                                                      "Blocks", "Profile fields", "Agents", "AI clients", "Webhooks", "Members", "Linkifiers", "Email" };
+                                                      "Blocks", "Profile fields", "Agents", "AI clients", "Webhooks", "Members", "Linkifiers", "Email", "Apps" };
         int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
         for (int t = 0; t < OCG_ADM_COUNT && n < OCG_ACC_MAX; t++) {
             if (!admin && t != OCG_ADM_EMOJI && !(t == OCG_ADM_GROUPS && ocg_ui_groups_may_create(m))) continue;
@@ -431,6 +432,10 @@ void ocg_access_a11y_publish_scene(const oca_model *m) {
             for (int i = 0; i < ocg_draw_n_agtbtns() && n < OCG_ACC_MAX; i++)
                 acc_push(items, &n, OCG_ACC_BUTTON, ocg_draw_agtbtns()[i].aid, ocg_draw_agtbtns()[i].name, ocg_draw_agtbtns()[i].r,
                          OCG_ATOK(OCG_AT_AGENTBTN, (uint64_t)i));
+        if (ocg_emoji_adm_tab() == OCG_ADM_APPS)
+            for (int i = 0; i < ocg_apps_n_btns() && n < OCG_ACC_MAX; i++)
+                acc_push(items, &n, OCG_ACC_BUTTON, ocg_apps_btns()[i].aid, ocg_apps_btns()[i].name, ocg_apps_btns()[i].r,
+                         OCG_ATOK(OCG_AT_APPBTN, (uint64_t)i));
         if (ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS)
             for (int i = 0; i < ocg_admin_n_whbtns() && n < OCG_ACC_MAX; i++)
                 acc_push(items, &n, OCG_ACC_BUTTON, ocg_admin_whbtns()[i].aid, ocg_admin_whbtns()[i].name, ocg_admin_whbtns()[i].r,

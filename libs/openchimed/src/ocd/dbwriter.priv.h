@@ -15,6 +15,7 @@
 #include "oct/speakable.h"    /* what read-aloud says for a body (ARCH-111) */
 #include "ocd/voice_pick.h"   /* a default read-aloud voice (REQ-292) */
 #include "ocd/dbwriter.h"
+#include "ocd/apppkg.h"      /* apps' delegate keys */
 #include "ocd/callrec_render.h"   /* a recording's size (CALLS.md §8) */
 #include "ocx/hpke.h"
 #include "ocd/pwpolicy.h"
@@ -210,6 +211,9 @@ int ocd_dbw_channel_read_access(sqlite3 *db, uint64_t channel_id, uint64_t user_
 /* May this person start a call from this channel, by its call policy (REQ-301)? */
 int ocd_dbw_may_call(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
 int ocd_dbw_is_member(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
+/* A message's Block Kit (message_blocks): set (NULL removes), and read (heap, NULL none). */
+void  ocd_dbw_set_message_blocks(sqlite3 *db, uint64_t message_id, const char *blocks);
+char *ocd_dbw_message_blocks(sqlite3 *db, uint64_t message_id);
 int ocd_dbw_load_channel_info(sqlite3 *db, uint64_t channel_id, uint64_t actor, ocd_dbres *r);
 int ocd_dbw_membership_sync(sqlite3 *db, uint64_t channel_id, uint64_t user_id, int direct);
 int ocd_dbw_message_lookup(sqlite3 *db, uint64_t channel_id, uint64_t message_id, uint64_t *author, int *deleted);
@@ -444,6 +448,11 @@ ocd_dbres *ocd_dbw_process_owh_done(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_owh_list(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_owh_set(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_owh_take(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_app_sock_take(sqlite3 *db, const ocd_job *j);
+/* Apps' commands and shortcuts (dbwriter.appcmds.c, APPS.md §6). */
+ocd_dbres *ocd_dbw_app_commands_list(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_app_run(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_app_respond(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_preview_lookup(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_preview_store(sqlite3 *db, const ocd_job *j);
@@ -566,6 +575,28 @@ void ocd_dbw_append_action(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t cha
 void ocd_dbw_append_forward(sqlite3 *db, ocd_dbres *r, uint64_t message_id, uint64_t channel_id);
 void ocd_dbw_append_poll(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t channel_id, uint64_t viewer);
 void ocd_dbw_append_todo(sqlite3 *db, ocd_dbres *r, uint64_t mid);
+/* Apps (dbwriter.apps.c, apppkg.h). */
+/* Every OCD_JOB_APP_* (dbwriter.h). */
+ocd_dbres *ocd_dbw_process_app(sqlite3 *db, const ocd_job *j);
+/* OAUTH_BEGIN for an app's install by OAuth (oa_app): its manifest is an
+ * upload's waiting or an install's; the redirect and any scope asked for must
+ * be in it. Answered as a person's AI client's begin is. */
+ocd_dbres *ocd_dbw_app_oauth_begin(sqlite3 *db, const ocd_job *j);
+/* An install's uninstall into `r` (memberships noted there): its tokens, its
+ * bot's channels and its data gone, its bot off, its messages kept. `r`, or
+ * NULL when it is not installed. */
+ocd_dbres *ocd_dbw_app_uninstall(sqlite3 *db, const ocd_job *j, ocd_dbres *r);
+/* A delegate key, as an owner or admin gives it -- a P-256 public key's DER in
+ * base64, or its PEM -- recorded by `actor` and audited. It is trusted from
+ * the next start. 0; 1 when it was already there; -1 with why in `err`. */
+int ocd_dbw_app_delegate_add(sqlite3 *db, uint64_t actor, const char *key, uint64_t now_ms, char *err, size_t errcap);
+/* The delegate key with fingerprint `fp` removed, audited; untrusted from the
+ * next start. 0, or -1 when there is none. */
+int ocd_dbw_app_delegate_remove(sqlite3 *db, uint64_t actor, const char *fp);
+/* The delegate keys recorded, each as its fingerprint and when it was added,
+ * and whether it is trusted now (it was there at start). Up to `cap`; how many. */
+int ocd_dbw_app_delegate_list(sqlite3 *db, ocd_apppkg_delegate *out, int cap);
+
 void ocd_dbw_audit_actor(sqlite3 *db, int family, const char *action, uint64_t actor_id, uint64_t target_id, const char *target, int outcome, const char *detail);
 void ocd_dbw_audit_actor_in(sqlite3 *db, int family, const char *action, uint64_t actor_id, uint64_t channel_id, uint64_t target_id, const char *target, int outcome, const char *detail);
 void ocd_dbw_audit_log(sqlite3 *db, int family, const char *action, uint64_t actor_id, const char *actor_name, uint64_t target_id, const char *target, int outcome, const char *detail);
@@ -611,6 +642,14 @@ ocd_dbres *ocd_dbw_process_call_auth(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_call_message_refresh(sqlite3 *db, uint64_t call);
 int ocd_dbw_is_blocked(sqlite3 *db, uint64_t blocker, uint64_t who);
 int ocd_dbw_member_via_group(sqlite3 *db, uint64_t channel_id, uint64_t user_id);
+/* An in-workspace app's services and their admin (dbwriter.appsvc.c). */
+ocd_dbres *ocd_dbw_process_appsvc(ocd_dbwriter *w, const ocd_job *j);
+/* An app job refused with `code` and what to tell the owner or admin
+ * (OCD_RES_APP_ERR); the apps listed whole (OCD_RES_APPS). */
+ocd_dbres *ocd_dbw_app_refuse_res(const ocd_job *j, uint16_t code, const char *why);
+ocd_dbres *ocd_dbw_app_list_res(sqlite3 *db, const ocd_job *j);
+/* Install `install`'s secrets with a value, space-separated (heap), for its row. */
+char *ocd_dbw_app_secrets_set(sqlite3 *db, uint64_t install);
 void ocd_dbw_sb_add(owh_sb *b, const char *s, size_t n);
 void ocd_dbw_sb_str(owh_sb *b, const char *s);
 void ocd_dbw_sb_fmt(owh_sb *b, const char *fmt, ...);
@@ -620,7 +659,47 @@ void ocd_dbw_sb_jstr(owh_sb *b, const char *s);
  * `<!here>`, `<!channel>`, `<!everyone>` (WEBHOOKS.md). */
 void ocd_dbw_owh_text(sqlite3 *db, owh_sb *b, uint64_t channel_id, const char *body, size_t len);
 int ocd_dbw_owh_channel_named(sqlite3 *db, uint64_t channel_id);
+/* An app's install among ocd_dbw_owh_wanted's targets: its id with this bit. */
+#define OCD_OWH_APP (1ull << 63)
 uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type, size_t *n);
+/* How an event names conversation `channel_id`: 'D' a DM or group DM, else 'C'. */
+char ocd_dbw_owh_prefix(sqlite3 *db, uint64_t channel_id);
+/* App Home opened (APPS.md §8): to the app whose bot `bot` is, by `uid`, on
+ * `tab` ("home" or "messages"), if it subscribed. */
+void ocd_dbw_app_home_opened(sqlite3 *db, uint64_t bot, uint64_t uid, const char *tab);
+/* Apps' runs and interactions (dbwriter.appcmds.c, dbwriter.appviews.c). Live
+ * installs whose commands and blocks may be used: not uninstalled, not
+ * stopped, a bot that is on; an in-workspace app's with its runtime on. */
+#define OCD_APP_LIVE_INSTALL \
+    " i.uninstalled_at_ms=0 AND i.quarantined_at_ms=0 AND (i.type='external' OR i.runtime_enabled=1)" \
+    " AND EXISTS(SELECT 1 FROM users b WHERE b.id=i.bot_user_id AND b.disabled=0)"
+/* Conversation `ch` as `user` sees it for an app: 0 with its kind ('C' or
+ * 'D'), whether public and its name; -1 when they are not in it, or it is
+ * encrypted or archived. */
+int  ocd_dbw_app_place(sqlite3 *db, uint64_t ch, uint64_t user, char *pfx, int *is_public, char *name, size_t cap);
+/* A response_url for `j`'s run (its user, channel, thread; the message of a
+ * message shortcut or an interaction): its row and address. 0 or -1. */
+int  ocd_dbw_app_mint_response(sqlite3 *db, uint64_t install, const ocd_job *j, uint64_t *row, char *url, size_t cap);
+/* A person's handle as the API's `name`. */
+void ocd_dbw_app_handle(sqlite3 *db, uint64_t uid, char *out, size_t cap);
+/* `value` form-encoded whole as field `name`. */
+void ocd_dbw_app_form_one(owh_sb *form, const char *name, const char *value);
+/* Whether app bot `bot` may post in `ch` as a response. */
+int  ocd_dbw_app_bot_can_post(sqlite3 *db, uint64_t ch, uint64_t bot, int is_public);
+/* The person told, in a message only they see, why what they did went nowhere. */
+ocd_dbres *ocd_dbw_app_refuse(const ocd_job *j, uint64_t from, const char *fmt, ...);
+/* Interactions and views (dbwriter.appviews.c): see OCD_JOB_APP_ACTION. */
+ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_app_view_submit(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_app_view_answer(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_app_home(sqlite3 *db, const ocd_job *j);
+/* The views.* methods, from the web API's writer: `bot` of install
+ * `install` (named `app_name`) opens, pushes, updates or publishes. Each
+ * answers the API's JSON in *answer (heap) and, done, fills `r` as
+ * OCD_RES_APP_VIEW's fields for the person it shows to. 0 done, or -1 with
+ * the API's error in *answer. */
+int ocd_dbw_views_call(sqlite3 *db, int method, uint64_t bot, const struct ocd_webapi_args *args, uint64_t trigger_user,
+                       ocd_dbres *r, char **answer);
 void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *event);
 const char *ocd_dbw_owh_channel_type(sqlite3 *db, uint64_t channel_id);
 uint16_t ocd_dbw_channel_group_ids(sqlite3 *db, uint64_t channel_id, uint64_t *out, uint16_t cap);

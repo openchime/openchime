@@ -3,6 +3,7 @@
  * measured and drawn for every view that shows messages. */
 
 #include "ocg/msgtext.h"
+#include "ocg/blocks.h"
 #include "ocg/draw.h"
 #include "ocg/emoji.h"
 #include "ocg/history.h"
@@ -73,7 +74,7 @@ enum { COLLAPSE_LINES = 25, COLLAPSE_CHARS = 3000, COLLAPSE_SHOW = 10, EXPANDED_
  * change bumps the generation and the transcript rebuilds lazily. This is
  * what holds the frame at "blit what changed" instead of re-shaping every
  * visible message per frame. */
-enum { MLAY_CACHE = 96 };
+enum { MLAY_CACHE = 160 };   /* the messages on screen, and the words of their blocks */
 
 /* A piece of a layout's text to draw in a box: its bytes, and what it is. */
 /* "Show emoji as text": emoji by their names, in bodies and reactions, and no
@@ -152,6 +153,7 @@ typedef struct {
  * the rule REQ-215's reclaimed attachments already follow. The permalink in the
  * card reaches them for anyone who can. */
 #define FWD_GAP 6.0f
+#define BLOCKS_GAP 6.0f
 
 /* A poll's card (REQ-225): a row per option -- its marker, label, count and
  * share, the share also a bar across the row -- then a line saying how many
@@ -876,10 +878,33 @@ size_t ocg_msgtext_msg_spoilers(const oca_msg *msg) {
     return oct_rt_spoilers(b + lead, blen - lead, NULL, 0);
 }
 
+/* Words of an app's blocks, laid out as a message's are (ocg_blocks_set_rich). */
+static float blocks_rich(ocg_gfx *rt, uint64_t key, const char *md, float x, float y, float w) {
+    static oca_msg msg;
+    memset(&msg, 0, sizeof msg);
+    msg.message_id = key;
+    msg.body = (char *)md;
+    ocg_mlay_ent *e = ocg_msgtext_body_layout(&msg, w);
+    float h = e ? e->mh : 0.0f;
+    if (rt && e) ocg_msgtext_body_draw(rt, &msg, e, x, y, w, x + w);
+    msg.body = NULL;
+    return h;
+}
+
+/* Whether `msg` has blocks to draw, the renderer handed to them first. */
+static int blocks_shown(const oca_msg *msg) {
+    if (!msg->blocks || msg->deleted) return 0;
+    ocg_blocks_set_rich(blocks_rich);
+    return ocg_blocks_drawable(msg->message_id, msg->blocks);
+}
+
 int ocg_msgtext_msg_has_body(const oca_msg *msg) {
     /* A to-do list is drawn as its card: the "/todo" text that made it is
      * what a client without one shows. */
     if (msg->todo && !msg->deleted) return 0;
+    /* An app's blocks are the message (APPS.md §7): its text is what a
+     * notification, and a client without them, says. */
+    if (blocks_shown(msg)) return 0;
     return msg->deleted || (msg->body && msg->body[0]);
 }
 
@@ -2079,6 +2104,8 @@ float ocg_msgtext_msg_height(const oca_msg *msg, float content_w, int grouped,
     if (msg->forward) thumbs += forward_card_h(msg->forward) + FWD_GAP;
     if (msg->poll) thumbs += poll_card_h(msg->poll) + POLL_GAP;
     if (msg->todo && !msg->deleted) thumbs += todo_card_h(msg->todo) + POLL_GAP;
+    if (blocks_shown(msg))
+        thumbs += ocg_blocks_layout(NULL, ocg_blocks_doc(msg->message_id, msg->blocks), msg->message_id, 0, 0, content_w) + BLOCKS_GAP;
     return MSG_PIN(msg) + MSG_BODY_DY(grouped) + body_h +
            (float)extra * OCG_LINE_H + thumbs + MSG_BOT(next_grouped);
 }
@@ -2603,8 +2630,9 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
          * the full width of the transcript to answer "when". */
         ocg_rectf hl = ocg_draw_rf(tx, ty, x0 + content_w + OCG_AVA + 12, ty + 20);
         ocg_draw_text(rt, nm, ocg_draw_title(), hl, OCG_COL_TEXT);
-        float tagw = oca_model_user_is_agent(m, msg->author_id)
-                   ? ocg_draw_agent_tag(rt, tx + ocg_draw_text_width(nm, ocg_draw_title()) + 8, hl) : 0;
+        float tagx = tx + ocg_draw_text_width(nm, ocg_draw_title()) + 8;
+        float tagw = oca_model_user_is_agent(m, msg->author_id) ? ocg_draw_agent_tag(rt, tagx, hl)
+                   : oca_model_user_is_bot(m, msg->author_id)   ? ocg_draw_app_tag(rt, tagx, hl) : 0;
         if (msg->via[0]) {
             /* Posted through an AI client (AUTH.md §8.13): said beside the author. */
             char via[128];
@@ -2656,6 +2684,10 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
         }
     }
 
+    /* An app's blocks (APPS.md §7), in the place of its words. */
+    if (blocks_shown(msg)) {
+        by += ocg_blocks_layout(rt, ocg_blocks_doc(msg->message_id, msg->blocks), msg->message_id, tx, by, content_w) + BLOCKS_GAP;
+    }
     /* What this message forwards (REQ-057), directly under the forwarder's own
      * words and above everything the message itself carries. */
     if (msg->forward) {
@@ -3456,6 +3488,7 @@ void ocg_msgtext_draw_msglist(ocg_gfx *rt, const oca_model *m,
     ocg_reactions_n_chips_set(0);
     g_n_rephits = 0;
     g_n_pollhits = 0;
+    ocg_blocks_hits_reset();
     g_n_pollwho = 0;
     g_n_polledit = 0;
     g_n_hrx = 0;

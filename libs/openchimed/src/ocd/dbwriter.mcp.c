@@ -550,9 +550,11 @@ ocd_dbres *ocd_dbw_process_token_lookup(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = NULL;
     uint64_t last = 0, id = 0;
     if (sqlite3_prepare_v2(db,
-            "SELECT t.id, t.user_id, t.scopes, t.last_used_at_ms FROM principal_tokens t JOIN users u ON u.id=t.user_id"
-            " WHERE t.token_hash=?1 AND u.disabled=0 AND u.kind IN ('agent','bot');", -1, &st, NULL) == SQLITE_OK) {
+            "SELECT t.id, t.user_id, t.scopes, t.last_used_at_ms, t.purpose FROM principal_tokens t JOIN users u ON u.id=t.user_id"
+            " WHERE t.token_hash=?1 AND u.disabled=0 AND u.kind IN ('agent','bot')"
+            " AND (t.expires_at_ms=0 OR t.expires_at_ms > ?2);", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_blob(st, 1, hash, sizeof hash, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)dbw_now_ms());
         if (sqlite3_step(st) == SQLITE_ROW && (r = calloc(1, sizeof *r))) {
             r->conn_id = j->conn_id;
             r->type = OCD_RES_TOKEN_PRINCIPAL;
@@ -561,6 +563,7 @@ ocd_dbres *ocd_dbw_process_token_lookup(sqlite3 *db, const ocd_job *j) {
             r->user_id = (uint64_t)sqlite3_column_int64(st, 1);
             r->tok_scopes = strdup((const char *)sqlite3_column_text(st, 2));
             last = (uint64_t)sqlite3_column_int64(st, 3);
+            r->tok_purpose = strdup((const char *)sqlite3_column_text(st, 4));   /* "api", "bot" or "app" */
         }
     }
     sqlite3_finalize(st);
@@ -686,6 +689,7 @@ ocd_dbres *ocd_dbw_process_oauth_doc_store(sqlite3 *db, const ocd_job *j) {
  * did not declare is refused. Then a pending approval with a new handle and
  * code, ten minutes long. */
 ocd_dbres *ocd_dbw_process_oauth_begin(sqlite3 *db, const ocd_job *j) {
+    if (j->oa_app) return ocd_dbw_app_oauth_begin(db, j);
     if (!j->oa_client_id || !j->oa_redirect || !j->oa_challenge || !j->oa_state || !j->oa_resource)
         return oa_refuse(j, "The request is incomplete.", OCW_ERR_INTERNAL);
     uint64_t now = dbw_now_ms();
@@ -825,7 +829,8 @@ static int oa_pending(sqlite3 *db, const char *typed, uint64_t *id, char **name,
     sqlite3_stmt *st = NULL;
     int found = 0;
     if (sqlite3_prepare_v2(db,
-            "SELECT id, client_name, redirect_uri FROM oauth_approvals WHERE code_hash=?1 AND status=0 AND expires_at_ms > ?2;",
+            "SELECT id, client_name, redirect_uri FROM oauth_approvals WHERE code_hash=?1 AND status=0 AND expires_at_ms > ?2"
+            " AND app_key='';",
             -1, &st, NULL) == SQLITE_OK) {
         oa_bind_hash(st, 1, code);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)dbw_now_ms());
@@ -930,7 +935,7 @@ ocd_dbres *ocd_dbw_process_oauth_exchange(sqlite3 *db, const ocd_job *j) {
     char *client = NULL, *name = NULL, *redirect = NULL, *challenge = NULL, *resource = NULL;
     if (sqlite3_prepare_v2(db,
             "SELECT id, approved_by, lifetime_days, auth_code_until, client_id, client_name, redirect_uri, code_challenge, resource"
-            " FROM oauth_approvals WHERE auth_code_hash=?1 AND status=3;", -1, &st, NULL) == SQLITE_OK) {
+            " FROM oauth_approvals WHERE auth_code_hash=?1 AND status=3 AND app_key='';", -1, &st, NULL) == SQLITE_OK) {
         oa_bind_hash(st, 1, j->oa_code);
         if (sqlite3_step(st) == SQLITE_ROW) {
             id = (uint64_t)sqlite3_column_int64(st, 0);

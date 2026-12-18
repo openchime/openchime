@@ -919,7 +919,7 @@ Each behaviour is marked with where it applies:
 - A person can be added to or removed from a channel. *(All clients)* — `channels/adding_people`
 - Any member can add anyone to a channel, which is how private channels are reached. *(All clients)* — `channels/adding_people`
 - Adding unknown or removed people or visitors is refused without saying why. *(All clients)* — `channels/adding_people`
-- Only an owner or admin in the channel can add an agent; it is audited; bots are added nowhere. *(All clients)* — `channels/adding_people`
+- Only an owner or admin in the channel can add an agent; it is audited. *(All clients)* — `channels/adding_people`
 - An added person is told "@who added you to #channel." and sees it at once. *(All clients)* — `channels/adding_people`
 - "Add people" opens the members pane with the people picker. *(Desktop)* — `channels/adding_people_app`
 - The channel picker offers only people not yet in it; agents only to admins, labelled "Agent". *(Desktop)* — `channels/adding_people_app`

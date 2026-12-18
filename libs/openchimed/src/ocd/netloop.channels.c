@@ -208,9 +208,10 @@ void ocd_nl_result_channel_info(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
      * or the peer of a new DM. For a DM the peer, from the target's view, is
      * the actor. */
     if (r->push_user_id) {
-        /* With nobody's connection behind it (the daemon's own: a daily recap
-         * into notes-to-self), the DM's peer is as the writer read it for them. */
-        uint64_t push_peer = (r->ch_kind == OCW_CHANNEL_KIND_DM) ? (actor ? actor : r->ch_peer) : 0;
+        /* With nobody's connection behind it, the DM's opener as the writer
+         * named it: an app's bot by the web API, or the daemon's own (a daily
+         * recap into notes-to-self, the person themselves). */
+        uint64_t push_peer = (r->ch_kind == OCW_CHANNEL_KIND_DM) ? (actor ? actor : r->user_id ? r->user_id : r->ch_peer) : 0;
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_channel_info ci; CHINFO(ci, push_peer, 1);
         ocw_encode_channel_info(&w, OCW_PROTOCOL_VERSION, &ci);

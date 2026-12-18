@@ -15,6 +15,7 @@
 #include "ocd/webapi.h"
 #include "ocd/callrec_render.h"   /* the stand-in codecs (CALLS.md §8) */
 #include "ocd/netloop.h"
+#include "ocd/appsocket.h"
 #include "ocd/heavy_budget.h"   /* the heavy work's memory */
 #include "ocd/enroll.h"        /* the address proof (AUTH.md §3.6) */
 #include "ocd/webapp.h"
@@ -45,6 +46,12 @@
 #include "ocd/oidcrp.h"        /* a direct connection's worker */
 #include "ocd/jwt.h"
 #include "ocd/webhooks_out.h"
+#include "ocd/apppkg.h"
+#include "ocd/apprt.h"
+#include "ocd/tgz.h"
+#include "testpki.h"
+#include <sys/mman.h>
+#include <fcntl.h>
 #include "widget_token.h"     /* a site's token for its visitor */
 #include <mbedtls/md.h>
 #include "oct/json.h"          /* a summary's document, parsed */
@@ -6508,6 +6515,158 @@ static int members_include(client *c, uint64_t channel, uint64_t user) {
     }
 }
 
+/* Apps over the wire (docs/details/APPS.md §9): a member cannot upload one; an
+ * owner's package arrives in pieces, in order, and waits; declined, it is
+ * gone; approved, its secrets go to the approver once and its bot to every
+ * roster; uninstalled, the list is empty. */
+static uint8_t *app_wire_package(const char *mf, size_t js_len, size_t *len) {
+    int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
+    ocd_tgz *t = ocd_tgz_create(fd, 0);
+    ocd_tgz_file(t, "manifest.json", strlen(mf));
+    ocd_tgz_data(t, mf, strlen(mf));
+    if (js_len) {   /* bytes that do not compress, so the package needs pieces */
+        char *js = malloc(js_len);
+        uint32_t x = 2463534242u;
+        for (size_t i = 0; i < js_len; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; js[i] = (char)('a' + x % 26); }
+        ocd_tgz_file(t, "main.js", js_len);
+        ocd_tgz_data(t, js, js_len);
+        free(js);
+    }
+    if (strstr(mf, "\"icon\":\"icon.png\"")) {   /* a PNG's head, 16 by 16: all the package reads of it */
+        static const uint8_t PNG[24] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 16, 0, 0, 0, 16 };
+        ocd_tgz_file(t, "icon.png", sizeof PNG);
+        ocd_tgz_data(t, PNG, sizeof PNG);
+    }
+    ocd_tgz_finish(t);
+    ocd_tgz_free(t);
+    lseek(fd, 0, SEEK_SET);
+    ocd_apppkg p;
+    uint8_t *b = NULL;
+    if (ocd_apppkg_read(fd, &p, NULL, 0) == 0) {
+        if (ocd_apppkg_write_signed(out, &p, testpki_leaf_key(1), NULL, 0) == 0) {
+            off_t n = lseek(out, 0, SEEK_END);
+            b = malloc((size_t)n);
+            lseek(out, 0, SEEK_SET);
+            *len = b ? (size_t)read(out, b, (size_t)n) : 0;
+        }
+        ocd_apppkg_free(&p);
+    }
+    close(fd); close(out);
+    return b;
+}
+
+static void send_app_piece(client *c, const uint8_t *pkg, size_t total, size_t off, size_t n) {
+    static uint8_t buf[OCW_MAX_FRAME_SIZE];
+    ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_upload u = { (uint32_t)total, (uint32_t)off, { pkg + off, n } };
+    CHECK(ocw_encode_app_upload(&w, OCW_PROTOCOL_VERSION, &u) == OCW_OK && send_frame(c, buf, w.len) == 0);
+}
+
+static void send_app_upload(client *c, const uint8_t *pkg, size_t total) {
+    for (size_t off = 0; off < total; off += OCW_APP_PIECE)
+        send_app_piece(c, pkg, total, off, total - off < OCW_APP_PIECE ? total - off : OCW_APP_PIECE);
+}
+
+/* The list as it is told: every APP_INFO up to APPS_END, into `out`. */
+static int read_apps(client *c, ocw_app_info *out, int cap, char keys[][32]) {
+    ocw_header hdr; ocw_rbuf p;
+    int n = 0;
+    for (;;) {
+        if (read_frame(c, &hdr, &p) != 0) return -1;
+        if (hdr.msg_type == OCW_MSG_APPS_END) return n;
+        if (hdr.msg_type != OCW_MSG_APP_INFO || n >= cap) continue;
+        if (ocw_decode_app_info(&p, &out[n]) != OCW_OK) return -1;
+        snprintf(keys[n], 32, "%.*s", (int)out[n].app_key.len, (const char *)out[n].app_key.ptr);
+        n++;
+    }
+}
+
+static void test_app_vertical(void) {
+    client a, b;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    CHECK(ocd_apppkg_seam_trust(testpki_leaf_key(1)) == 0);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    ocw_app_info info[4]; char keys[4][32];
+    static const char EXT[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+        "\"delivery\":\"socket\",\"scopes\":[\"chat:write\"]}";
+    static const char INWS[] = "{\"schema\":1,\"id\":\"oncall\",\"name\":\"On call\",\"description\":\"Who is on call.\","
+        "\"version\":\"0.3.1\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\","
+        "\"scopes\":[\"chat:write\"],\"entry\":\"main.js\"}";
+    size_t elen = 0, ilen = 0;
+    uint8_t *ext = app_wire_package(EXT, 0, &elen), *inws = app_wire_package(INWS, 260000, &ilen);
+    CHECK(ext && inws && ilen > 2 * OCW_APP_PIECE);
+    if (!ext || !inws) { free(ext); free(inws); return; }
+
+    /* A member is refused. */
+    send_app_upload(&b, ext, elen);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN && !er.fatal);
+
+    /* Out of order: refused, saying so. */
+    send_app_piece(&a, inws, ilen, OCW_APP_PIECE, OCW_APP_PIECE);
+    CHECK(read_type(&a, OCW_MSG_APP_REFUSED, &hdr, &p) == 0);
+    ocw_app_refused rf; CHECK(ocw_decode_app_refused(&p, &rf) == OCW_OK && rf.reason.len > 0);
+
+    /* In three pieces: waiting. */
+    send_app_upload(&a, inws, ilen);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].pending && strcmp(keys[0], "oncall") == 0);
+    uint64_t pending = info[0].id;
+    /* Declined: gone. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_decide_app d = { pending, 0 };
+    CHECK(ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 0);
+
+    /* Approved: the secrets to the approver, the bot to every roster. */
+    send_app_upload(&a, ext, elen);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].pending);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    d = (ocw_decide_app){ info[0].id, 1 };
+    CHECK(ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &hdr, &p) == 0);
+    ocw_app_secrets sec;
+    CHECK(ocw_decode_app_secrets(&p, &sec) == OCW_OK && sec.install_id && sec.bot_token.len > 5 &&
+          memcmp(sec.bot_token.ptr, OCW_PRINCIPAL_TOKEN_PREFIX, 5) == 0 && sec.app_level_token.len > 5 && sec.signing_secret.len == 64);
+    uint64_t install = sec.install_id;
+    CHECK(read_apps(&a, info, 4, keys) == 1 && !info[0].pending && info[0].id == install && strcmp(keys[0], "standup") == 0);
+    uint64_t bot = info[0].bot_user_id;
+    for (int k = 0; k < 2; k++) {
+        client *c = k ? &b : &a;
+        CHECK(read_type(c, OCW_MSG_USER_LIST, &hdr, &p) == 0);
+        ocw_user_list_entry ue[4]; uint16_t n = 0;
+        CHECK(ocw_decode_user_list(&p, ue, 4, &n) == OCW_OK && n == 1 && ue[0].user_id == bot && !ue[0].disabled);
+    }
+    /* Listed: never a secret again. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_list_apps(&w, OCW_PROTOCOL_VERSION) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 1);
+
+    /* The delegate keys: the one trusted here was not recorded, so none. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_delegate dl = { OCW_APP_DELEGATE_LIST, ocw_slice_str("") };
+    CHECK(ocw_encode_app_delegate(&w, OCW_PROTOCOL_VERSION, &dl) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_APP_DELEGATES, &hdr, &p) == 0);
+    ocw_app_delegate_entry de[2]; uint16_t nd = 9;
+    CHECK(ocw_decode_app_delegates(&p, de, 2, &nd) == OCW_OK && nd == 0);
+
+    /* Uninstalled: the list empty, the bot off in every roster. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_uninstall_app un = { install };
+    CHECK(ocw_encode_uninstall_app(&w, OCW_PROTOCOL_VERSION, &un) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 0);
+    CHECK(read_type(&b, OCW_MSG_USER_LIST, &hdr, &p) == 0);
+    ocw_user_list_entry ue[4]; uint16_t n = 0;
+    CHECK(ocw_decode_user_list(&p, ue, 4, &n) == OCW_OK && n == 1 && ue[0].user_id == bot && ue[0].disabled);
+    free(ext); free(inws);
+    client_close(&a);
+    client_close(&b);
+}
+
 static void test_agent_vertical(void) {
     client a, b;
     CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
@@ -8499,6 +8658,946 @@ static int oa_connect(client *pc, const char *client_id, uint32_t days, char *ac
     snprintf(form, sizeof form, "grant_type=authorization_code&code=%s&code_verifier=" OA_VER "&redirect_uri=%s"
              "&client_id=%s&resource=%s", authcode, OA_CB, id, OA_RES);
     return oa_token(form, access, refresh) == 200 && access[0] && refresh[0] ? 0 : -1;
+}
+
+/* An app installed by OAuth over the wire (APPS.md §9.2): the authorize page
+ * for an app uploaded and waiting, a redirect its manifest does not name
+ * refused in place; the owner enters the page's code in the app, sees the
+ * app, approves; the page returns with a code; oauth.v2.access, with no token,
+ * exchanges it once for a bot token that opens the API. */
+#define APP_CB "https%3A%2F%2Fsvc.example%2Fcb"
+#define APP_CB_FMT "https%%3A%%2F%%2Fsvc.example%%2Fcb"
+
+static int app_code_frame(client *c, uint8_t op, const char *code) {
+    uint8_t buf[128]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_code m = { op, ocw_slice_str(code) };
+    return ocw_encode_app_code(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+
+/* An app's Socket Mode connection to `path` ("/apps/socket?ticket=.."): what
+ * it was told first, in `resp`. 0, or -1. */
+static int app_ws_open(client *ws, const char *path, char *resp, size_t cap) {
+    char up[512];
+    int n = snprintf(up, sizeof up, "GET %s HTTP/1.1\r\nHost: chat.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", path);
+    if (http_seam_open(ws) != 0 || send_frame(ws, (const uint8_t *)up, (size_t)n) != 0) return -1;
+    return wg_heard(ws, resp, cap) > 0 ? 0 : -1;
+}
+
+/* A fresh address from apps.connections.open, its path into `path`. */
+static int app_ws_address(const char *app_token, char *path, size_t cap) {
+    static char resp[8192];
+    char url[400] = "";
+    if (api_call("POST", "apps.connections.open", app_token, API_FORM, "", NULL, resp, sizeof resp) != 200) return -1;
+    oa_take(resp, "\"url\":\"", "\"", url, sizeof url);
+    const char *p = strstr(url, "/apps/socket?ticket=");
+    if (strncmp(url, "wss://", 6) != 0 || !p || !strstr(resp, "\"ok\":true")) return -1;
+    snprintf(path, cap, "%s", p);
+    return 0;
+}
+
+static void test_app_oauth_wire(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_appoauth.db") == 0);
+    if (!own.dbw) return;
+    CHECK(ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    CHECK(ocd_dbwriter_register_local(own.dbw, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    CHECK(ocd_apppkg_seam_trust(testpki_leaf_key(1)) == 0);
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+        "\"delivery\":\"socket\",\"icon\":\"icon.png\",\"scopes\":[\"chat:write\",\"im:write\",\"im:history\"],"
+        "\"events\":[\"message\"],\"urls\":{\"redirect\":[\"https://svc.example/cb\"]}}";
+    size_t len = 0;
+    uint8_t *pkg = app_wire_package(MF, 0, &len);
+    CHECK(pkg != NULL);
+    if (!pkg) { own_end(&own); return; }
+    ocw_header hdr; ocw_rbuf p;
+    ocw_app_info info[4]; char keys[4][32];
+    send_app_upload(&a, pkg, len);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].pending);
+    free(pkg);
+
+    static char resp[65536];
+    CHECK(oa_http("GET", "/oauth/v2/authorize?client_id=standup&redirect_uri=https%3A%2F%2Fother.example%2Fcb&code_challenge="
+                  OA_CH "&code_challenge_method=S256&state=s1", NULL, NULL, resp, sizeof resp) == 400);
+    CHECK(strstr(resp, "Location:") == NULL && strstr(resp, "does not name"));
+    CHECK(oa_http("GET", "/oauth/v2/authorize?client_id=standup&redirect_uri=" APP_CB "&code_challenge=" OA_CH
+                  "&code_challenge_method=S256&state=s1&scope=chat%3Awrite%2Cim%3Awrite", NULL, NULL, resp, sizeof resp) == 200);
+    char request[64], code[16];
+    oa_take(resp, "request=", "&\"", request, sizeof request);
+    oa_take(resp, ";code=", "&\"", code, sizeof code);
+    CHECK(strstr(resp, "Install Standup") && strlen(code) == 8 && strncmp(request, "ocrq_", 5) == 0 &&
+          !strstr(resp, "<script") && !strstr(resp, "<form"));
+
+    /* A member may not look it up; the owner sees the app and where it returns. */
+    CHECK(app_code_frame(&b, OCW_APP_CODE_FIND, code) == 0);
+    CHECK(read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    ocw_error er; CHECK(ocw_decode_error(&p, &er) == OCW_OK && er.code == OCW_ERR_FORBIDDEN);
+    CHECK(app_code_frame(&a, OCW_APP_CODE_FIND, code) == 0);
+    CHECK(read_type(&a, OCW_MSG_APP_CODE_INFO, &hdr, &p) == 0);
+    ocw_app_code_info ci;
+    CHECK(ocw_decode_app_code_info(&p, &ci) == OCW_OK && ci.app.pending && ci.app.name.len == 7 &&
+          ci.redirect.len == 22 && memcmp(ci.redirect.ptr, "https://svc.example/cb", 22) == 0 && ci.app.manifest.len > 0);
+    char path[300];
+    snprintf(path, sizeof path, "/oauth/v2/authorize?request=%s&code=%s", request, code);
+    CHECK(oa_http("GET", path, NULL, NULL, resp, sizeof resp) == 200 && strstr(resp, "Install Standup"));   /* still waiting */
+
+    /* Approved: the secrets the approver keeps, but no bot token. */
+    CHECK(app_code_frame(&a, OCW_APP_CODE_APPROVE, code) == 0);
+    CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &hdr, &p) == 0);
+    ocw_app_secrets sec;
+    CHECK(ocw_decode_app_secrets(&p, &sec) == OCW_OK && sec.bot_token.len == 0 && sec.signing_secret.len == 64);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && !info[0].pending);
+    uint64_t bot = info[0].bot_user_id;
+    /* Its roster row, marked an app's; then, its icon stored, its picture. */
+    {
+        CHECK(read_type(&b, OCW_MSG_USER_LIST, &hdr, &p) == 0);
+        ocw_user_list_entry ue[4]; uint16_t n = 0;
+        CHECK(ocw_decode_user_list(&p, ue, 4, &n) == OCW_OK && n == 1 && ue[0].user_id == bot && (ue[0].flags & OCW_USER_BOT) &&
+              !(ue[0].flags & OCW_USER_AGENT) && ue[0].avatar_id == 0);
+        CHECK(read_type(&b, OCW_MSG_USER_LIST, &hdr, &p) == 0);
+        CHECK(ocw_decode_user_list(&p, ue, 4, &n) == OCW_OK && n == 1 && ue[0].user_id == bot && (ue[0].flags & OCW_USER_BOT) &&
+              ue[0].avatar_id != 0);
+    }
+    char app_token[96] = "";
+    snprintf(app_token, sizeof app_token, "%.*s", (int)sec.app_level_token.len, (const char *)sec.app_level_token.ptr);
+    CHECK(oa_http("GET", path, NULL, NULL, resp, sizeof resp) == 302);
+    char loc[600], authcode[96];
+    oa_take(resp, "Location: ", "\r", loc, sizeof loc);
+    oa_take(loc, "code=", "&", authcode, sizeof authcode);
+    CHECK(strncmp(loc, "https://svc.example/cb?code=ocac_", 33) == 0 && strstr(loc, "&state=s1"));
+
+    /* Exchanged at oauth.v2.access, with no token; once. */
+    char form[800], token[96] = "", want[48];
+    CHECK(api_call("POST", "oauth.v2.access", NULL, API_FORM, "client_id=standup&grant_type=password", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":false") && strstr(resp, "\"error\":\"invalid_grant_type\""));
+    snprintf(form, sizeof form, "client_id=standup&code=%s&code_verifier=" OA_VER "&redirect_uri=" APP_CB_FMT, authcode);
+    CHECK(api_call("POST", "oauth.v2.access", NULL, API_FORM, form, NULL, resp, sizeof resp) == 200);
+    oa_take(resp, "\"access_token\":\"", "\"", token, sizeof token);
+    snprintf(want, sizeof want, "\"bot_user_id\":\"U%llu\"", (unsigned long long)bot);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"token_type\":\"bot\"") && strstr(resp, want) &&
+          strncmp(token, "ocpt_", 5) == 0 && !strstr(resp, "refresh_token") && strstr(resp, "Cache-Control: no-store"));
+    CHECK(api_call("POST", "oauth.v2.access", NULL, API_FORM, form, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_code\"") != NULL);
+    CHECK(api_call("POST", "auth.test", token, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"user_id\":\"U%llu\"", (unsigned long long)bot);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, want));
+
+    /* The bot opens a DM with bob and says something only he sees: it
+     * reaches his connection, and nothing is stored. */
+    snprintf(form, sizeof form, "users=U%llu", (unsigned long long)ub);
+    CHECK(api_call("POST", "conversations.open", token, API_FORM, form, NULL, resp, sizeof resp) == 200);
+    const char *d = strstr(resp, "\"id\":\"D");
+    uint64_t dm = d ? strtoull(d + 7, NULL, 10) : 0;
+    CHECK(strstr(resp, "\"ok\":true") && dm);
+    /* bob is given it titled by the bot, not by himself. */
+    {
+        ocw_channel_info dci;
+        CHECK(read_type(&b, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0 && ocw_decode_channel_info(&p, &dci) == OCW_OK &&
+              dci.channel_id == dm && dci.peer_id == bot);
+    }
+    snprintf(form, sizeof form, "channel=D%llu&user=U%llu&text=only%%20you", (unsigned long long)dm, (unsigned long long)ub);
+    CHECK(api_call("POST", "chat.postEphemeral", token, API_FORM, form, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"message_ts\":\""));
+    CHECK(read_type(&b, OCW_MSG_EPHEMERAL, &hdr, &p) == 0);
+    ocw_ephemeral eph;
+    CHECK(ocw_decode_ephemeral(&p, &eph) == OCW_OK && eph.channel_id == dm && eph.author_id == bot && eph.ephemeral_id &&
+          eph.body.len == 8 && memcmp(eph.body.ptr, "only you", 8) == 0 && eph.blocks.len == 0);
+    /* Its app-level token calls nothing; an agent's opens no DM. */
+    CHECK(api_call("POST", "auth.test", app_token, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"not_allowed_token_type\"") != NULL);
+    {
+        uint8_t ab[512]; ocw_wbuf aw;
+        ocw_wbuf_init(&aw, ab, sizeof ab);
+        ocw_create_agent ca = { ocw_slice_str("Helper"), ocw_slice_str("laptop"), ocw_slice_str("im:write chat:write") };
+        CHECK(ocw_encode_create_agent(&aw, OCW_PROTOCOL_VERSION, &ca) == OCW_OK && send_frame(&a, ab, aw.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN, &hdr, &p) == 0);
+        ocw_agent_token at;
+        CHECK(ocw_decode_agent_token(&p, &at) == OCW_OK && at.token.len > 5);
+        char agent_token[96];
+        snprintf(agent_token, sizeof agent_token, "%.*s", (int)at.token.len, (const char *)at.token.ptr);
+        snprintf(form, sizeof form, "users=U%llu", (unsigned long long)ub);
+        CHECK(api_call("POST", "conversations.open", agent_token, API_FORM, form, NULL, resp, sizeof resp) == 200);
+        CHECK(strstr(resp, "\"error\":\"not_allowed_token_type\"") != NULL);
+    }
+
+    /* Socket Mode (APPS.md §5.3): the app-level token, and only it, gets a
+     * single-use address; there the app is told hello, then its events. */
+    CHECK(api_call("POST", "apps.connections.open", token, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"not_allowed_token_type\"") != NULL);
+    char wspath[200] = "";
+    CHECK(app_ws_address(app_token, wspath, sizeof wspath) == 0);
+    client ws, ws2;
+    snprintf(want, sizeof want, "\"app_id\":\"A%llu\"", (unsigned long long)sec.install_id);
+    CHECK(app_ws_open(&ws, wspath, resp, sizeof resp) == 0 && strstr(resp, "101 Switching Protocols") &&
+          strstr(resp, "{\"type\":\"hello\",\"num_connections\":1,") && strstr(resp, want));
+    /* Its address used: another connection to it is turned away and closed. */
+    CHECK(app_ws_open(&ws2, wspath, resp, sizeof resp) == 0 && strstr(resp, "\"type\":\"disconnect\"") &&
+          strstr(resp, "\"reason\":\"link_disabled\"") && !strstr(resp, "hello"));
+    CHECK(send_frame(&ws2, (const uint8_t *)"{}", 2) != 0);
+    /* bob writes to the bot: one envelope, its payload the event as HTTP
+     * delivery would post it. */
+    CHECK(wg_post(&b, dm, 0, 0x71, "hello bot") == 0);
+    pass_ms(1100);
+    char eid[64] = "";
+    CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strncmp(resp, "{\"envelope_id\":\"", 16) == 0 &&
+          strstr(resp, "\"type\":\"events_api\"") && strstr(resp, "\"payload\":{\"type\":\"event_callback\",") &&
+          strstr(resp, "\"type\":\"event_callback\"") && strstr(resp, "\"text\":\"hello bot\"") &&
+          strstr(resp, "\"channel_type\":\"im\"") && strstr(resp, "\"accepts_response_payload\":false") &&
+          strstr(resp, "\"retry_attempt\":0,\"retry_reason\":\"\"}"));
+    oa_take(resp, "\"envelope_id\":\"", "\"", eid, sizeof eid);
+    CHECK(strlen(eid) == 36);
+    /* Not acknowledged within three seconds, and then the connection goes:
+     * the next one is sent it again, as a retry, and acknowledges it. */
+    pass_ms(OCD_APPSOCK_ACK_MS + 100);
+    CHECK(wg_heard(&ws, resp, sizeof resp) == 0);
+    client_close(&ws);
+    CHECK(app_ws_address(app_token, wspath, sizeof wspath) == 0);
+    CHECK(app_ws_open(&ws, wspath, resp, sizeof resp) == 0 && strstr(resp, "\"type\":\"hello\""));
+    if (!strstr(resp, "envelope_id")) CHECK(wg_heard(&ws, resp, sizeof resp) > 0);
+    char eid2[64] = "";
+    oa_take(resp, "\"envelope_id\":\"", "\"", eid2, sizeof eid2);
+    CHECK(strlen(eid2) == 36 && strcmp(eid, eid2) != 0 && strstr(resp, "\"text\":\"hello bot\"") &&
+          strstr(resp, "\"retry_attempt\":1,\"retry_reason\":\"timeout\"}"));
+    char ack[120];
+    int an = snprintf(ack, sizeof ack, "{\"envelope_id\":\"%s\"}", eid2);
+    CHECK(send_frame(&ws, (const uint8_t *)ack, (size_t)an) == 0);
+    pass_ms(10u * 60u * 1000u);                              /* past any retry: nothing more comes */
+    CHECK(wg_heard(&ws, resp, sizeof resp) == 0);
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        CHECK(sqlite3_open(tpath("itest_appoauth.db"), &db) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM app_deliveries;", -1, &st, NULL) == SQLITE_OK &&
+              sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 0);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+    }
+    /* Uninstalled: told so, and closed. */
+    {
+        uint8_t ub2[64]; ocw_wbuf uw;
+        ocw_wbuf_init(&uw, ub2, sizeof ub2);
+        ocw_uninstall_app un = { sec.install_id };
+        CHECK(ocw_encode_uninstall_app(&uw, OCW_PROTOCOL_VERSION, &un) == OCW_OK && send_frame(&a, ub2, uw.len) == 0);
+        CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"type\":\"disconnect\""));
+        CHECK(read_apps(&a, info, 4, keys) == 0);
+        CHECK(send_frame(&ws, (const uint8_t *)"{}", 2) != 0);
+    }
+    client_close(&a);
+    client_close(&b);
+    db_unlink("itest_appoauth.db");
+    own_end(&own);
+}
+
+/* Ask for the commands in `ch`, or run one (`kind` OCW_APP_RUN_*). */
+static int app_cmds_get(client *c, uint64_t ch, ocw_app_command_entry *out, int cap) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_commands_get g = { ch };
+    if (ocw_encode_app_commands_get(&w, OCW_PROTOCOL_VERSION, &g) != OCW_OK || send_frame(c, buf, w.len) != 0 ||
+        read_type(c, OCW_MSG_APP_COMMANDS, &hdr, &p) != 0) return -1;
+    uint64_t got = 0; uint16_t n = 0;
+    return ocw_decode_app_commands(&p, &got, out, (size_t)cap, &n) == OCW_OK && got == ch ? (int)n : -1;
+}
+static int app_run_frame(client *c, uint64_t ch, uint64_t msg, uint64_t install, uint8_t kind, const char *text) {
+    uint8_t buf[512]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_run r = { ch, 0, msg, install, kind, ocw_slice_str(text) };
+    return ocw_encode_app_run(&w, OCW_PROTOCOL_VERSION, &r) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+/* The next thing only `c` sees: from whom, and whether it says `has`. */
+static int app_told(client *c, uint64_t from, const char *has) {
+    ocw_header hdr; ocw_rbuf p; ocw_ephemeral e;
+    if (read_type(c, OCW_MSG_EPHEMERAL, &hdr, &p) != 0 || ocw_decode_ephemeral(&p, &e) != OCW_OK) return 0;
+    char body[600];
+    snprintf(body, sizeof body, "%.*s", (int)e.body.len, (const char *)e.body.ptr);
+    return e.author_id == from && strstr(body, has) != NULL;
+}
+
+/* Blocks (APPS.md §7) through the web API: refused with the place named when
+ * they are not Block Kit; posted with no text, the message's text is their
+ * text form and the blocks follow it, live and in a replay; chat.update with
+ * `[]` takes them away; an ephemeral carries them in its one frame. */
+static void app_blocks_wire(client *a, const char *bot_token, uint64_t ch, uint64_t bot, uint64_t ua) {
+    static char resp[16384];
+    static const char BLOCKS[] = "[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\"Standup\"}},"
+        "{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Yesterday: shipped\"},\"accessory\":{\"type\":\"button\","
+        "\"action_id\":\"ok\",\"text\":{\"type\":\"plain_text\",\"text\":\"Approve\"}}}]";
+    static const char TEXT_FORM[] = "Standup\nYesterday: shipped\n[Approve]";   /* their text form */
+    char body[2048];
+    ocw_header hdr; ocw_rbuf p;
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"blocks\":[{\"type\":\"carousel\"}]}", (unsigned long long)ch);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"invalid_blocks\"") && strstr(resp, "blocks[0]: carousel is not a block"));
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"blocks\":%s}", (unsigned long long)ch, BLOCKS);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    ocw_broadcast bc;
+    CHECK(read_type(a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.author_id == bot &&
+          bc.body.len == strlen(TEXT_FORM) && memcmp(bc.body.ptr, TEXT_FORM, strlen(TEXT_FORM)) == 0);
+    const uint64_t mid = bc.message_id;
+    ocw_message_blocks mb;
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0 && ocw_decode_message_blocks(&p, &mb) == OCW_OK &&
+          mb.message_id == mid && mb.channel_id == ch && mb.blocks.len == strlen(BLOCKS) && !memcmp(mb.blocks.ptr, BLOCKS, mb.blocks.len));
+    char q[200];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM message_blocks WHERE message_id=%llu;", (unsigned long long)mid);
+    CHECK(main_db_int(q) == 1);
+    /* A page of the channel: the message, and its blocks behind it. */
+    {
+        uint8_t buf[64]; ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_history_request hr = { ch, 0, 50 };
+        CHECK(ocw_encode_history_request(&w, OCW_PROTOCOL_VERSION, &hr) == OCW_OK && send_frame(a, buf, w.len) == 0);
+        int saw = 0;
+        for (int i = 0; i < 256; i++) {
+            if (read_frame_raw(a, &hdr, &p) != 0 || hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+            if (hdr.msg_type == OCW_MSG_BROADCAST && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.message_id == mid) saw = 1;
+            else if (hdr.msg_type == OCW_MSG_MESSAGE_BLOCKS && ocw_decode_message_blocks(&p, &mb) == OCW_OK && mb.message_id == mid && saw == 1)
+                saw = 2;
+        }
+        CHECK(saw == 2);
+    }
+    /* Updated with none: they go, and every reader is told. */
+    char ts[OCD_WEBAPI_TS_MAX];
+    snprintf(q, sizeof q, "SELECT created_at_ms FROM messages WHERE id=%llu;", (unsigned long long)mid);
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        unsigned long long at = 0;
+        if (sqlite3_open(tpath("itest_appcmd.db"), &db) == SQLITE_OK && sqlite3_prepare_v2(db, q, -1, &st, NULL) == SQLITE_OK &&
+            sqlite3_step(st) == SQLITE_ROW) at = (unsigned long long)sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        char tsbuf[OCD_WEBAPI_TS_MAX];
+        ocd_webapi_ts(tsbuf, at, mid);
+        snprintf(ts, sizeof ts, "%s", tsbuf);
+    }
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"ts\":\"%s\",\"text\":\"Done\",\"blocks\":[]}", (unsigned long long)ch, ts);
+    CHECK(api_call("POST", "chat.update", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true") &&
+          strstr(resp, "\"text\":\"Done\""));
+    CHECK(read_type(a, OCW_MSG_MSG_EDITED, &hdr, &p) == 0);
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0 && ocw_decode_message_blocks(&p, &mb) == OCW_OK &&
+          mb.message_id == mid && mb.blocks.len == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM message_blocks WHERE message_id=%llu;", (unsigned long long)mid);
+    CHECK(main_db_int(q) == 0);
+    /* Only to alice: text and blocks in the one frame. */
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"user\":\"U%llu\",\"blocks\":%s}", (unsigned long long)ch,
+             (unsigned long long)ua, BLOCKS);
+    CHECK(api_call("POST", "chat.postEphemeral", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    ocw_ephemeral eph;
+    CHECK(read_type(a, OCW_MSG_EPHEMERAL, &hdr, &p) == 0 && ocw_decode_ephemeral(&p, &eph) == OCW_OK && eph.author_id == bot &&
+          eph.body.len == strlen(TEXT_FORM) && eph.blocks.len == strlen(BLOCKS));
+}
+
+/* An APP_ACTION from `c`. */
+static int app_act(client *c, uint8_t surface, uint64_t ch, uint64_t mid, uint64_t view, uint16_t block, int16_t el, const char *value) {
+    uint8_t buf[1024]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_action m = { surface, ch, mid, view, block, el, ocw_slice_str(value) };
+    return ocw_encode_app_action(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+static int app_submit(client *c, uint64_t view, uint8_t closed, const char *values) {
+    uint8_t buf[1024]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_view_submit m = { view, closed, ocw_slice_str(values) };
+    return ocw_encode_app_view_submit(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+/* The next APP_VIEW `c` is sent: its op and view, and its view or errors text. */
+static int app_view_got(client *c, uint8_t op, uint64_t *view, char *text, size_t cap) {
+    ocw_header hdr; ocw_rbuf p; ocw_app_view v;
+    if (read_type(c, OCW_MSG_APP_VIEW, &hdr, &p) != 0 || ocw_decode_app_view(&p, &v) != OCW_OK) return 0;
+    if (view) *view = v.view_id;
+    if (text) snprintf(text, cap, "%.*s", (int)(v.errors.len ? v.errors.len : v.view.len),
+                       (const char *)(v.errors.len ? v.errors.ptr : v.view.ptr));
+    return v.op == op;
+}
+/* An envelope the app heard acknowledged, with `payload` (JSON, or NULL). */
+static void app_ack(client *ws, const char *heard, const char *payload) {
+    char eid[64] = "", ack[2048];
+    oa_take(heard, "\"envelope_id\":\"", "\"", eid, sizeof eid);
+    int an = payload ? snprintf(ack, sizeof ack, "{\"envelope_id\":\"%s\",\"payload\":%s}", eid, payload)
+                     : snprintf(ack, sizeof ack, "{\"envelope_id\":\"%s\"}", eid);
+    CHECK(send_frame(ws, (const uint8_t *)ack, (size_t)an) == 0);
+}
+
+/* Interactions (APPS.md §7.2), over Socket Mode: a button on the bot's
+ * message reaches the app as block_actions with a trigger_id and a
+ * response_url; the trigger opens a modal once; a submission is checked here
+ * first, then sent as view_submission, and the app's answer -- errors,
+ * update, push, nothing, clear -- is what the person sees; the response_url
+ * replaces the message; the Home tab is published and opened. */
+static void app_interactions_wire(client *a, client *ws, const char *bot_token, uint64_t ch, uint64_t bot, uint64_t ua) {
+    static char resp[65536], body[4096], heard[65536];
+    static const char BLOCKS[] = "[{\"type\":\"section\",\"block_id\":\"top\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Ready?\"},"
+        "\"accessory\":{\"type\":\"button\",\"action_id\":\"go\",\"value\":\"v1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"}}},"
+        "{\"type\":\"actions\",\"block_id\":\"acts\",\"elements\":[{\"type\":\"static_select\",\"action_id\":\"team\","
+        "\"placeholder\":{\"type\":\"plain_text\",\"text\":\"Team\"},\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Web\"},\"value\":\"w\"}]}]}]";
+    ocw_header hdr; ocw_rbuf p;
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"text\":\"Ready?\",\"blocks\":%s}", (unsigned long long)ch, BLOCKS);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    ocw_broadcast bc;
+    CHECK(read_type(a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    const uint64_t mid = bc.message_id;
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0);
+    (void)wg_heard(ws, heard, sizeof heard);
+
+    /* The button: block_actions, as Slack sends it. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 0, -1, "") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"type\":\"interactive\"") &&
+          strstr(heard, "\"payload\":{\"type\":\"block_actions\"") && strstr(heard, "\"action_id\":\"go\"") &&
+          strstr(heard, "\"block_id\":\"top\"") && strstr(heard, "\"value\":\"v1\"") && strstr(heard, "\"type\":\"button\"") &&
+          strstr(heard, "\"container\":{\"type\":\"message\"") && strstr(heard, "\"response_url\":\"https://") &&
+          strstr(heard, "\"blocks\":[{\"type\":\"section\""));
+    char trig[80] = "", rurl[300] = "";
+    oa_take(heard, "\"trigger_id\":\"", "\"", trig, sizeof trig);
+    oa_take(heard, "\"response_url\":\"", "\"", rurl, sizeof rurl);
+    app_ack(ws, heard, NULL);
+    /* The select: its option, or refused when it is none of them. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 1, 0, "w") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"selected_option\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Web\""));
+    app_ack(ws, heard, NULL);
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 1, 0, "zz") == 0);
+    CHECK(app_told(a, bot, "Standup cannot take that."));
+
+    /* views.open with the trigger: alice's modal; the trigger is spent. */
+    static const char MODAL[] = "{\"type\":\"modal\",\"callback_id\":\"note_cb\",\"private_metadata\":\"pm1\","
+        "\"title\":{\"type\":\"plain_text\",\"text\":\"Note\"},\"submit\":{\"type\":\"plain_text\",\"text\":\"Save\"},"
+        "\"blocks\":[{\"type\":\"input\",\"block_id\":\"note\",\"label\":{\"type\":\"plain_text\",\"text\":\"Note\"},"
+        "\"element\":{\"type\":\"plain_text_input\",\"action_id\":\"text\"}}]}";
+    snprintf(body, sizeof body, "{\"trigger_id\":\"%s\",\"view\":%s}", trig, MODAL);
+    CHECK(api_call("POST", "views.open", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true") &&
+          strstr(resp, "\"view\":{\"id\":\"V") && strstr(resp, "\"callback_id\":\"note_cb\"") && strstr(resp, "\"hash\":\""));
+    uint64_t v1 = 0;
+    char vt[4096];
+    CHECK(app_view_got(a, OCW_APP_VIEW_OPEN, &v1, vt, sizeof vt) && v1 && strstr(vt, "\"callback_id\":\"note_cb\""));
+    CHECK(api_call("POST", "views.open", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"expired_trigger_id\""));
+    /* Submitted empty: told here, the app not asked. */
+    CHECK(app_submit(a, v1, 0, "") == 0);
+    CHECK(app_view_got(a, OCW_APP_VIEW_ERRORS, NULL, vt, sizeof vt) && strstr(vt, "\"note\":\"Please fill this in.\""));
+    CHECK(wg_heard(ws, heard, sizeof heard) == 0);
+    /* Submitted: view_submission with its state; the app's errors shown. */
+    CHECK(app_submit(a, v1, 0, "0\x1f" "0\x1f" "hi") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"payload\":{\"type\":\"view_submission\"") &&
+          strstr(heard, "\"accepts_response_payload\":true") &&
+          strstr(heard, "\"state\":{\"values\":{\"note\":{\"text\":{\"type\":\"plain_text_input\",\"value\":\"hi\"}}}}") &&
+          strstr(heard, "\"private_metadata\":\"pm1\""));
+    app_ack(ws, heard, "{\"response_action\":\"errors\",\"errors\":{\"note\":\"Say more\"}}");
+    CHECK(app_view_got(a, OCW_APP_VIEW_ERRORS, NULL, vt, sizeof vt) && strstr(vt, "\"note\":\"Say more\""));
+    /* update, then push, then nothing (the pushed one closes), then clear. */
+    CHECK(app_submit(a, v1, 0, "0\x1f" "0\x1f" "hello there") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0);
+    snprintf(body, sizeof body, "{\"response_action\":\"update\",\"view\":%s}", MODAL);
+    app_ack(ws, heard, body);
+    uint64_t got = 0;
+    CHECK(app_view_got(a, OCW_APP_VIEW_UPDATE, &got, NULL, 0) && got == v1);
+    CHECK(app_submit(a, v1, 0, "0\x1f" "0\x1f" "hello there") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0);
+    snprintf(body, sizeof body, "{\"response_action\":\"push\",\"view\":%s}", MODAL);
+    app_ack(ws, heard, body);
+    uint64_t v2 = 0;
+    CHECK(app_view_got(a, OCW_APP_VIEW_PUSH, &v2, NULL, 0) && v2 && v2 != v1);
+    CHECK(app_submit(a, v2, 0, "0\x1f" "0\x1f" "pushed") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"previous_view_id\":\"V"));
+    app_ack(ws, heard, NULL);
+    CHECK(app_view_got(a, OCW_APP_VIEW_CLOSE, &got, NULL, 0) && got == v2);
+    CHECK(app_submit(a, v1, 0, "0\x1f" "0\x1f" "done") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0);
+    app_ack(ws, heard, "{\"response_action\":\"clear\"}");
+    CHECK(app_view_got(a, OCW_APP_VIEW_CLEAR, NULL, NULL, 0));
+    CHECK(main_db_int("SELECT COUNT(*) FROM app_views WHERE type='modal';") == 0);
+
+    /* The response_url replaces the message whole: its text, its blocks gone. */
+    const char *rp = strstr(rurl, "/apps/response/");
+    CHECK(rp && oa_http("POST", rp, "application/json", "{\"replace_original\":true,\"text\":\"Done\"}", resp, sizeof resp) == 200);
+    CHECK(read_type(a, OCW_MSG_MSG_EDITED, &hdr, &p) == 0);
+    char q[200];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM message_blocks WHERE message_id=%llu;", (unsigned long long)mid);
+    CHECK(main_db_int(q) == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT)='Done';", (unsigned long long)mid);
+    CHECK(main_db_int(q) == 1);
+
+    /* The Home tab: published for alice, shown; opened, the same; a stale hash refused. */
+    static const char HOME[] = "{\"type\":\"home\",\"blocks\":[{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Welcome\"}}]}";
+    snprintf(body, sizeof body, "{\"user_id\":\"U%llu\",\"view\":%s}", (unsigned long long)ua, HOME);
+    CHECK(api_call("POST", "views.publish", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true") &&
+          strstr(resp, "\"type\":\"home\""));
+    uint64_t home = 0;
+    CHECK(app_view_got(a, OCW_APP_VIEW_HOME, &home, vt, sizeof vt) && home && strstr(vt, "Welcome"));
+    {
+        uint8_t buf[64]; ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_app_home_get hg = { bot };
+        CHECK(ocw_encode_app_home_get(&w, OCW_PROTOCOL_VERSION, &hg) == OCW_OK && send_frame(a, buf, w.len) == 0);
+        uint64_t again = 0;
+        CHECK(app_view_got(a, OCW_APP_VIEW_HOME, &again, vt, sizeof vt) && again == home && strstr(vt, "Welcome"));
+    }
+    snprintf(body, sizeof body, "{\"view_id\":\"V%llu\",\"hash\":\"stale\",\"view\":%s}", (unsigned long long)home, HOME);
+    CHECK(api_call("POST", "views.update", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"hash_conflict\""));
+    /* A button on the Home tab: block_actions from the view, no response_url. */
+    static const char HOME2[] = "{\"type\":\"home\",\"blocks\":[{\"type\":\"actions\",\"elements\":[{\"type\":\"button\",\"action_id\":\"refresh\","
+        "\"text\":{\"type\":\"plain_text\",\"text\":\"Refresh\"}}]}]}";
+    snprintf(body, sizeof body, "{\"view_id\":\"V%llu\",\"view\":%s}", (unsigned long long)home, HOME2);
+    CHECK(api_call("POST", "views.update", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(app_view_got(a, OCW_APP_VIEW_HOME, NULL, NULL, 0));
+    CHECK(app_act(a, OCW_APP_SURFACE_VIEW, 0, 0, home, 0, 0, "") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"container\":{\"type\":\"view\"") &&
+          strstr(heard, "\"action_id\":\"refresh\"") && !strstr(heard, "\"response_url\""));
+    app_ack(ws, heard, NULL);
+    /* The replaced message has nothing left to act on. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 0, -1, "") == 0);
+    CHECK(app_told(a, 0, "That message has nothing to act on."));
+}
+
+/* ---- an in-workspace app, run here (APPS.md §10, §11) ------------------- */
+
+/* Its outbound requests, recorded and answered in place. */
+static char g_rt_sent[2][600];
+static int  g_rt_nsent;
+static int rt_sender(void *ctx, const char *method, const char *url, const char *ctype, const char *body, size_t len,
+                     const char *headers, int timeout_ms, int *status, char **out_ctype, char **out, size_t *out_len) {
+    (void)ctx; (void)ctype; (void)headers; (void)timeout_ms;
+    snprintf(g_rt_sent[g_rt_nsent & 1], sizeof g_rt_sent[0], "%s %s %.*s", method, url, (int)len, body ? body : "");
+    g_rt_nsent++;
+    *status = 200;
+    *out_ctype = strdup("application/json");
+    *out = strdup(strstr(url, "/token") ? "{\"access_token\":\"tok-abc\",\"refresh_token\":\"ref-1\",\"expires_in\":3600}"
+                                        : "{\"on_call\":\"dana\"}");
+    *out_len = strlen(*out);
+    return 0;
+}
+
+/* Until the app's workers are idle for a moment: what they asked done. */
+static void rt_settle(void) {
+    for (int i = 0; i < 200 && ocd_netloop_seam_apprt_wait(g_d->t, 300); i++) { /* while they keep calling */ }
+}
+/* Until `sql` answers `want`, the workers' calls served meanwhile. */
+static int rt_until(const char *sql, int want) {
+    for (int i = 0; i < 100; i++) {
+        if (main_db_int(sql) == want) return 1;
+        (void)ocd_netloop_seam_apprt_wait(g_d->t, 100);
+    }
+    return main_db_int(sql) == want;
+}
+/* An HTTP request whose answer the app gives: its status, the answer in `out`. */
+static int rt_http(const char *verb, const char *path, const char *ctype, const char *body, char *out, size_t cap) {
+    client h;
+    if (http_seam_open(&h) != 0) return -1;
+    char req[2048], ct[96] = "";
+    if (ctype) snprintf(ct, sizeof ct, "Content-Type: %s\r\n", ctype);
+    int rn = snprintf(req, sizeof req, "%s %s HTTP/1.1\r\nHost: x\r\n%sContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                      verb, path, ct, body ? strlen(body) : 0, body ? body : "");
+    int st = -1;
+    out[0] = '\0';
+    if (rn > 0 && (size_t)rn < sizeof req && send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0) {
+        for (int i = 0; i < 100 && !http_read_response(&h, out, cap); i++) (void)ocd_netloop_seam_apprt_wait(g_d->t, 100);
+        if (strncmp(out, "HTTP/1.1 ", 9) == 0) st = atoi(out + 9);
+    }
+    client_close(&h);
+    return st;
+}
+
+static uint8_t *inws_package(const char *mf, const char *js, size_t *len) {
+    int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
+    ocd_tgz *t = ocd_tgz_create(fd, 0);
+    ocd_tgz_file(t, "manifest.json", strlen(mf));
+    ocd_tgz_data(t, mf, strlen(mf));
+    ocd_tgz_file(t, "main.js", strlen(js));
+    ocd_tgz_data(t, js, strlen(js));
+    ocd_tgz_finish(t);
+    ocd_tgz_free(t);
+    lseek(fd, 0, SEEK_SET);
+    ocd_apppkg p;
+    uint8_t *b = NULL;
+    if (ocd_apppkg_read(fd, &p, NULL, 0) == 0) {
+        if (ocd_apppkg_write_signed(out, &p, testpki_leaf_key(1), NULL, 0) == 0) {
+            off_t n = lseek(out, 0, SEEK_END);
+            b = malloc((size_t)n);
+            lseek(out, 0, SEEK_SET);
+            *len = b ? (size_t)read(out, b, (size_t)n) : 0;
+        }
+        ocd_apppkg_free(&p);
+    }
+    close(fd); close(out);
+    return b;
+}
+
+static int set_secret_frame(client *c, uint64_t install, const char *name, const char *value) {
+    uint8_t buf[512]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_app_secret m = { install, ocw_slice_str(name), ocw_slice_str(value) };
+    return ocw_encode_set_app_secret(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+
+/* An in-workspace app installed and run here: loaded once approved; its
+ * command answered and its posts made as its bot; a message in a channel
+ * reaching its listener, the delivery done; its store and secret; an
+ * outbound request to its host; its inbound webhook; its schedule; a person
+ * connecting an account to it through the daemon's pages, its token then the
+ * app's to use, and the connection listed and ended over the wire. */
+static void test_inws_app_wire(void) {
+    char cfgerr[160], mode_was[32];
+    const char *was = getenv("OPENCHIME_MODE");
+    snprintf(mode_was, sizeof mode_was, "%s", was ? was : "");
+    setenv("OPENCHIME_MODE", "development", 1);
+    setenv("OPENCHIME_DEV_HARNESS_RESOLVE", "api.pager.example=93.184.216.34,pager.example=93.184.216.36", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    ocd_apphost *host = ocd_apphost_new(ocd_netloop_apprt_loop, NULL);
+    ocd_apprt_limits l;
+    ocd_apprt_limits_default(&l, 1);
+    ocd_apprt_host ah = { host, ocd_apphost_call, ocd_netloop_apprt_quarantined, ocd_netloop_apprt_done, ocd_apprt_prelude() };
+    ocd_apprt *rt = host ? ocd_apprt_new(&l, &ah) : NULL;
+    CHECK(rt != NULL);
+    if (!rt) { ocd_apphost_free(host); return; }
+    ocd_apphost_set_sender(host, rt_sender, NULL);
+    ocd_netloop_set_apprt(rt, host);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_inws.db") == 0);
+    if (!own.dbw) { ocd_netloop_set_apprt(NULL, NULL); ocd_apprt_free(rt); ocd_apphost_free(host); return; }
+    uint8_t fk[OCD_FACTOR_KEY_LEN];
+    memset(fk, 0x5a, sizeof fk);
+    ocd_dbwriter_set_factor_key(own.dbw, fk);
+    CHECK(ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    CHECK(ocd_apppkg_seam_trust(testpki_leaf_key(1)) == 0);
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    static const char MF[] = "{\"schema\":1,\"id\":\"pager\",\"name\":\"Pager\",\"description\":\"Pages whoever is on call.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Ops\",\"email\":\"ops@example.org\"},\"type\":\"in-workspace\","
+        "\"scopes\":[\"chat:write\",\"chat:write.public\",\"commands\",\"channels:history\"],\"events\":[\"message\"],"
+        "\"commands\":[{\"name\":\"page\",\"description\":\"Page someone\",\"scope\":\"workspace\"},"
+        "{\"name\":\"connect\",\"description\":\"Connect Pager\",\"scope\":\"workspace\"}],"
+        "\"entry\":\"main.js\",\"outbound_hosts\":[\"api.pager.example\"],"
+        "\"secrets\":[{\"name\":\"PAGER_KEY\",\"description\":\"The paging service's key\"}],"
+        "\"schedules\":[{\"name\":\"tick\",\"every\":60}],\"inbound_webhook\":true,"
+        "\"auth_providers\":[{\"id\":\"pager\",\"name\":\"Pager\",\"authorize_url\":\"https://pager.example/auth\","
+        "\"token_url\":\"https://pager.example/token\",\"scopes\":[\"read\"]}]}";
+    static const char JS[] =
+        "app.command('/page', async ({ command, ack, client }) => {\n"
+        "  const key = await app.secrets.get('PAGER_KEY');\n"
+        "  const r = await app.fetch('https://api.pager.example/v1/oncall', { method: 'POST', body: 'key-length=' + key.length });\n"
+        "  const who = (await r.json()).on_call;\n"
+        "  const n = ((await app.store.get('pages')) || 0) + 1;\n"
+        "  await app.store.set('pages', n);\n"
+        "  await client.chat.postMessage({ channel: command.channel_id, text: 'Paged ' + who + ' (' + n + ')' });\n"
+        "  await ack('Paging ' + command.text);\n"
+        "});\n"
+        "app.command('/connect', async ({ command, ack }) => {\n"
+        "  let t = null;\n"
+        "  try { t = await app.oauth.token({ user: command.user_id, provider: 'pager' }); } catch (e) {}\n"
+        "  if (t) { await ack('Connected: ' + t.accessToken); return; }\n"
+        "  await ack('Connect here: ' + await app.oauth.connectUrl({ user: command.user_id, provider: 'pager' }));\n"
+        "});\n"
+        "app.message('ping', async ({ say }) => { await say('pong'); });\n"
+        "app.webhook(async ({ request }) => ({ status: 201, body: { got: JSON.parse(request.body).x } }));\n"
+        "app.schedule('tick', async ({ client }) => { await client.chat.postMessage({ channel: 'C" "%s', text: 'tick' }); });\n";
+    const uint64_t ch = sc_channel(&a, "oncall", 1);
+    char js[sizeof JS + 32];
+    char chs[24];
+    snprintf(chs, sizeof chs, "%llu", (unsigned long long)ch);
+    snprintf(js, sizeof js, JS, chs);
+    size_t len = 0;
+    uint8_t *pkg = inws_package(MF, js, &len);
+    CHECK(pkg != NULL && ch != 0);
+    ocw_header hdr; ocw_rbuf p;
+    ocw_app_info info[4]; char keys[4][32];
+    if (pkg) send_app_upload(&a, pkg, len);
+    free(pkg);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].pending);
+    uint8_t buf[128]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_decide_app d = { info[0].id, 1 };
+    CHECK(ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && !info[0].pending && info[0].runtime_on);
+    const uint64_t install = info[0].id, bot = info[0].bot_user_id;
+    /* Loaded on a worker once approved. */
+    for (int i = 0; i < 50 && !ocd_apprt_loaded(rt, install); i++) (void)ocd_netloop_seam_apprt_wait(g_d->t, 100);
+    CHECK(ocd_apprt_loaded(rt, install));
+
+    /* Its secret, set over the wire: listed by name, never its value. */
+    CHECK(set_secret_frame(&a, install, "PAGER_KEY", "k-12345") == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].secrets_set.len == 9 && !memcmp(info[0].secrets_set.ptr, "PAGER_KEY", 9));
+    CHECK(set_secret_frame(&a, install, "NOT_DECLARED", "x") == 0);
+    CHECK(read_type(&a, OCW_MSG_APP_REFUSED, &hdr, &p) == 0);
+
+    /* The command: the app reads its secret, asks its host, keeps a count,
+     * posts as its bot in the channel, and its ack is what alice is told. */
+    g_rt_nsent = 0;
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/page dana") == 0);
+    rt_settle();
+    CHECK(app_told(&a, bot, "Paging dana"));
+    CHECK(g_rt_nsent == 1 && !strcmp(g_rt_sent[0], "POST https://api.pager.example/v1/oncall key-length=7"));
+    char q[400];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='Paged dana (1)';",
+             (unsigned long long)ch, (unsigned long long)bot);
+    CHECK(rt_until(q, 1));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM app_kv WHERE install_id=%llu AND key='pages' AND CAST(value AS TEXT)='1';", (unsigned long long)install);
+    CHECK(main_db_int(q) == 1);
+
+    /* A message in the channel the bot is in: its listener says pong, and the
+     * delivery is done. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_send sm = {0}; sm.channel_id = ch; memset(sm.idem, 0x61, OCW_IDEM_SIZE); sm.body = ocw_slice_str("ping");
+    CHECK(ocw_encode_send(&w, OCW_PROTOCOL_VERSION, &sm) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    tick();
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='pong';",
+             (unsigned long long)ch, (unsigned long long)bot);
+    for (int i = 0; i < 20 && main_db_int(q) != 1; i++) { pass_ms(1000); rt_settle(); }
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM app_deliveries WHERE install_id=%llu;", (unsigned long long)install);
+    CHECK(rt_until(q, 0));
+
+    /* Its inbound webhook: made over the wire, shown once; a post to it is
+     * the app's to answer; a wrong address is nobody's. */
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_rotate_app_hook rh = { install };
+        CHECK(ocw_encode_rotate_app_hook(&w, OCW_PROTOCOL_VERSION, &rh) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_APP_HOOK, &hdr, &p) == 0);
+        ocw_app_hook hk;
+        char path[200] = "";
+        CHECK(ocw_decode_app_hook(&p, &hk) == OCW_OK && hk.install_id == install);
+        const char *hp = hk.url.ptr ? memmem(hk.url.ptr, hk.url.len, "/hooks/", 7) : NULL;
+        if (hp) snprintf(path, sizeof path, "%.*s", (int)(hk.url.len - (size_t)(hp - (const char *)hk.url.ptr)), hp);
+        CHECK(strlen(path) == 7 + 48);
+        static char resp[4096];
+        CHECK(rt_http("POST", path, "application/json", "{\"x\":3}", resp, sizeof resp) == 201 && strstr(resp, "{\"got\":3}"));
+        CHECK(rt_http("POST", "/hooks/00112233445566778899aabbccddeeff0011223344556677", "application/json", "{}", resp, sizeof resp) == 404);
+    }
+
+    /* Its schedule: not on first sight; once its interval has passed, run. */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='tick';",
+             (unsigned long long)ch, (unsigned long long)bot);
+    pass_ms(31000);
+    rt_settle();
+    CHECK(main_db_int(q) == 0);
+    pass_ms(61000);
+    rt_settle();
+    CHECK(rt_until(q, 1));
+
+    /* A person's account: the app's link, the daemon's pages to the
+     * provider and back, the code exchanged; then the app has its token. */
+    CHECK(set_secret_frame(&a, install, "PAGER_CLIENT_ID", "client-1") == 0 && read_apps(&a, info, 4, keys) == 1);
+    CHECK(set_secret_frame(&a, install, "PAGER_CLIENT_SECRET", "shh") == 0 && read_apps(&a, info, 4, keys) == 1);
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/connect") == 0);
+    rt_settle();
+    ocw_ephemeral e;
+    char told[600] = "", state[64] = "";
+    if (read_type(&a, OCW_MSG_EPHEMERAL, &hdr, &p) == 0 && ocw_decode_ephemeral(&p, &e) == OCW_OK)
+        snprintf(told, sizeof told, "%.*s", (int)e.body.len, (const char *)e.body.ptr);
+    oa_take(told, "/apps/connect/", " \"", state, sizeof state);
+    CHECK(strstr(told, "Connect here: https://") && strlen(state) == 48);
+    static char resp[8192];
+    char path[200];
+    snprintf(path, sizeof path, "/apps/connect/%s", state);
+    CHECK(rt_http("GET", path, NULL, NULL, resp, sizeof resp) == 302);
+    char loc[600] = "";
+    oa_take(resp, "Location: ", "\r", loc, sizeof loc);
+    CHECK(!strncmp(loc, "https://pager.example/auth?response_type=code&client_id=client-1&redirect_uri=https%3A%2F%2F", 87) &&
+          strstr(loc, "%2Fapps%2Fconnect%2Freturn&state=") && strstr(loc, state) && strstr(loc, "&scope=read") && !strstr(loc, "shh"));
+    snprintf(path, sizeof path, "/apps/connect/return?code=c0de&state=%s", state);
+    g_rt_nsent = 0;
+    CHECK(rt_http("GET", path, NULL, NULL, resp, sizeof resp) == 200 && strstr(resp, "Your Pager account is connected to Pager."));
+    CHECK(g_rt_nsent == 1 && strstr(g_rt_sent[0], "POST https://pager.example/token grant_type=authorization_code&code=c0de&") &&
+          strstr(g_rt_sent[0], "client_id=client-1&client_secret=shh"));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM app_links WHERE install_id=%llu AND user_id=%llu AND provider='pager';",
+             (unsigned long long)install, (unsigned long long)ua);
+    CHECK(rt_until(q, 1));
+    CHECK(rt_http("GET", path, NULL, NULL, resp, sizeof resp) == 404);   /* its state used once */
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/connect") == 0);
+    rt_settle();
+    CHECK(app_told(&a, bot, "Connected: tok-abc"));
+    /* Listed, and ended, over the wire. */
+    {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_app_links_get lg = { 0 };
+        CHECK(ocw_encode_app_links_get(&w, OCW_PROTOCOL_VERSION, &lg) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_APP_LINKS, &hdr, &p) == 0);
+        ocw_app_link_entry le[4]; uint8_t all = 1; uint16_t n = 0;
+        CHECK(ocw_decode_app_links(&p, &all, le, 4, &n) == OCW_OK && n == 1 && !all && le[0].install_id == install && le[0].user_id == ua);
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_app_link_revoke lr = { install, ua, ocw_slice_str("pager") };
+        CHECK(ocw_encode_app_link_revoke(&w, OCW_PROTOCOL_VERSION, &lr) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_APP_LINKS, &hdr, &p) == 0 && ocw_decode_app_links(&p, &all, le, 4, &n) == OCW_OK && n == 0);
+        CHECK(main_db_int(q) == 0);
+    }
+
+    /* Turned off: its commands are no longer anyone's. */
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_set_app_runtime off = { install, 0 };
+    CHECK(ocw_encode_set_app_runtime(&w, OCW_PROTOCOL_VERSION, &off) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && !info[0].runtime_on);
+    rt_settle();
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/page dana") == 0);
+    rt_settle();
+    CHECK(app_told(&a, 0, "No app has the command /page."));
+
+    client_close(&a);
+    own_end(&own);
+    ocd_netloop_set_apprt(NULL, NULL);
+    ocd_apprt_free(rt);
+    ocd_apphost_free(host);
+    unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE");
+    if (mode_was[0]) setenv("OPENCHIME_MODE", mode_was, 1); else unsetenv("OPENCHIME_MODE");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
+/* An app's slash commands and shortcuts (APPS.md §6), over Socket Mode: the
+ * commands usable in a conversation, "/name" where one app alone has it; a
+ * run reaching the app as Slack's slash_commands envelope, its answer
+ * posted by the bot in a public channel; its response_url good five times;
+ * silence past three seconds told to the person; a channel-scoped command
+ * only where the bot is; a global shortcut as an "interactive" envelope. */
+static void test_app_commands_wire(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_appcmd.db") == 0);
+    if (!own.dbw) return;
+    CHECK(ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    CHECK(ocd_apppkg_seam_trust(testpki_leaf_key(1)) == 0);
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+        "\"delivery\":\"socket\",\"scopes\":[\"chat:write\",\"chat:write.public\",\"commands\"],"
+        "\"commands\":[{\"name\":\"standup\",\"description\":\"Post an update\",\"usage_hint\":\"[today]\",\"scope\":\"workspace\"},"
+        "{\"name\":\"deploy\",\"description\":\"Ship it\",\"scope\":\"channel\"},"
+        "{\"name\":\"me\",\"description\":\"Not yours\",\"scope\":\"workspace\"}],"
+        "\"shortcuts\":[{\"callback_id\":\"new_update\",\"name\":\"New update\",\"description\":\"Start one\",\"type\":\"global\"}]}";
+    size_t len = 0;
+    uint8_t *pkg = app_wire_package(MF, 0, &len);
+    CHECK(pkg != NULL);
+    if (!pkg) { own_end(&own); return; }
+    ocw_header hdr; ocw_rbuf p;
+    ocw_app_info info[4]; char keys[4][32];
+    send_app_upload(&a, pkg, len);
+    free(pkg);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].pending);
+    uint8_t buf[128]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_decide_app d = { info[0].id, 1 };
+    CHECK(ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &hdr, &p) == 0);
+    ocw_app_secrets sec;
+    CHECK(ocw_decode_app_secrets(&p, &sec) == OCW_OK && sec.app_level_token.len > 5);
+    const uint64_t install = sec.install_id;
+    char app_token[96], bot_token[96];
+    snprintf(bot_token, sizeof bot_token, "%.*s", (int)sec.bot_token.len, (const char *)sec.bot_token.ptr);
+    snprintf(app_token, sizeof app_token, "%.*s", (int)sec.app_level_token.len, (const char *)sec.app_level_token.ptr);
+    CHECK(read_apps(&a, info, 4, keys) == 1);
+    const uint64_t bot = info[0].bot_user_id;
+    const uint64_t ch = sc_channel(&a, "updates", 1);
+    CHECK(ch != 0 && bot != 0);
+
+    /* Listed here: /standup by its name, /me only as /standup/me, and no
+     * /deploy while the bot is not in it; the shortcut beside them. */
+    static ocw_app_command_entry ce[8];
+    int n = app_cmds_get(&a, ch, ce, 8);
+    int seen = 0;
+    for (int i = 0; i < n; i++) {
+        char nm[64]; snprintf(nm, sizeof nm, "%.*s", (int)ce[i].name.len, (const char *)ce[i].name.ptr);
+        if (ce[i].kind == OCW_APP_RUN_COMMAND && !strcmp(nm, "standup"))
+            seen |= (ce[i].alias && ce[i].install_id == install && ce[i].bot_user_id == bot && ce[i].usage_hint.len == 7) ? 1 : 0x100;
+        if (ce[i].kind == OCW_APP_RUN_COMMAND && !strcmp(nm, "me")) seen |= ce[i].alias ? 0x100 : 2;
+        if (ce[i].kind == OCW_APP_RUN_COMMAND && !strcmp(nm, "deploy")) seen |= 0x100;
+        if (ce[i].kind == OCW_APP_RUN_GLOBAL && ce[i].callback_id.len == 10) seen |= 4;
+    }
+    CHECK(n == 3 && seen == 7);
+
+    static char resp[65536];
+    char wspath[200] = "";
+    CHECK(app_ws_address(app_token, wspath, sizeof wspath) == 0);
+    client ws;
+    CHECK(app_ws_open(&ws, wspath, resp, sizeof resp) == 0 && strstr(resp, "\"type\":\"hello\""));
+
+    /* Nothing by that name; and a channel-scoped one where the bot is not. */
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/nothing here") == 0);
+    CHECK(app_told(&a, 0, "No app has the command /nothing."));
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/me waves") == 0);
+    CHECK(app_told(&a, 0, "/me is a message's own"));
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/deploy web") == 0);
+    CHECK(app_told(&a, bot, "/deploy works only where Standup is a member."));
+    CHECK(wg_heard(&ws, resp, sizeof resp) == 0);
+
+    /* Run: the app hears it as Slack sends a slash command. */
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/standup today went well") == 0);
+    pass_ms(10);
+    char want[80], eid[64] = "", rurl[300] = "", trig[80] = "";
+    snprintf(want, sizeof want, "\"channel_id\":\"C%llu\"", (unsigned long long)ch);
+    CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"type\":\"slash_commands\"") &&
+          strstr(resp, "\"accepts_response_payload\":true") && strstr(resp, "\"command\":\"/standup\"") &&
+          strstr(resp, "\"text\":\"today went well\"") && strstr(resp, want) && strstr(resp, "\"channel_name\":\"updates\"") &&
+          strstr(resp, "\"user_name\":\"alice\""));
+    oa_take(resp, "\"envelope_id\":\"", "\"", eid, sizeof eid);
+    oa_take(resp, "\"response_url\":\"", "\"", rurl, sizeof rurl);
+    oa_take(resp, "\"trigger_id\":\"", "\"", trig, sizeof trig);
+    const char *rp = strstr(rurl, "/apps/response/");
+    CHECK(strlen(eid) == 36 && strncmp(rurl, "https://", 8) == 0 && rp && strlen(rp) == 15 + 48 && strchr(trig, '.'));
+    /* Its answer, in the channel: posted by the bot, which joins it. */
+    char ack[300];
+    int an = snprintf(ack, sizeof ack, "{\"envelope_id\":\"%s\",\"payload\":{\"text\":\"Update posted\",\"response_type\":\"in_channel\"}}", eid);
+    CHECK(send_frame(&ws, (const uint8_t *)ack, (size_t)an) == 0);
+    char q[300];
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='Update posted';",
+             (unsigned long long)ch, (unsigned long long)bot);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu;",
+             (unsigned long long)ch, (unsigned long long)bot);
+    CHECK(main_db_int(q) == 1);
+    /* Its response_url: five more, each only to alice; then expired. */
+    if (rp) {
+        for (int k = 0; k < 5; k++) {
+            char body[80];
+            snprintf(body, sizeof body, "{\"text\":\"later %d\"}", k);
+            CHECK(oa_http("POST", rp, "application/json", body, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+            snprintf(body, sizeof body, "later %d", k);
+            CHECK(app_told(&a, bot, body));
+        }
+        CHECK(oa_http("POST", rp, "application/json", "{\"text\":\"once more\"}", resp, sizeof resp) == 404 &&
+              strstr(resp, "\"error\":\"expired_url\""));
+        CHECK(oa_http("POST", "/apps/response/00112233445566778899aabbccddeeff0011223344556677", "application/json",
+                      "{\"text\":\"x\"}", resp, sizeof resp) == 404);
+    }
+    /* In it now, /deploy is listed, and runs. */
+    n = app_cmds_get(&a, ch, ce, 8);
+    CHECK(n == 4);
+    /* Unanswered for three seconds: alice is told, from the app. */
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/standup/deploy web") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"command\":\"/deploy\"") && strstr(resp, "\"text\":\"web\""));
+    pass_ms(OCD_APPSOCK_ACK_MS + 100);
+    CHECK(app_told(&a, bot, "Standup did not answer in time."));
+    /* The global shortcut: an interaction, with a trigger and no channel. */
+    CHECK(app_run_frame(&a, ch, 0, install, OCW_APP_RUN_GLOBAL, "new_update") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"type\":\"interactive\"") &&
+          strstr(resp, "\"payload\":{\"type\":\"shortcut\",") && strstr(resp, "\"callback_id\":\"new_update\"") &&
+          strstr(resp, "\"trigger_id\":\"") && strstr(resp, "\"accepts_response_payload\":false"));
+    CHECK(app_run_frame(&a, ch, 0, install, OCW_APP_RUN_GLOBAL, "gone_one") == 0);
+    CHECK(app_told(&a, 0, "That shortcut is no longer there."));
+    app_interactions_wire(&a, &ws, bot_token, ch, bot, ua);
+    /* The shortcut never acknowledged, its connection gone: alice is told. */
+    client_close(&ws);
+    pass_ms(100);
+    CHECK(app_told(&a, bot, "Standup could not be reached."));
+    /* Not connected: said so at once. */
+    CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/standup") == 0);
+    CHECK(app_told(&a, bot, "Standup is not connected."));
+    app_blocks_wire(&a, bot_token, ch, bot, ua);
+    client_close(&a);
+    db_unlink("itest_appcmd.db");
+    own_end(&own);
 }
 
 static void test_oauth_wire(void) {
@@ -15021,6 +16120,7 @@ int run_netloop_tests(void) {
         test_webhook_vertical();
         test_hookfwd_vertical();
         test_agent_vertical();
+        test_app_vertical();
         test_mcp_off();
         test_mcp_wire();
         test_api_off();
@@ -15038,6 +16138,9 @@ int run_netloop_tests(void) {
         test_scim_off();
         test_scim_wire();
         test_oauth_wire();
+        test_app_oauth_wire();
+        test_app_commands_wire();
+        test_inws_app_wire();
         test_address_proof_route();
         test_notify_prefs_vertical();
         /* The call group: a held seat goes quickly for every one of them, and

@@ -519,6 +519,7 @@ void ocg_prefs_conns_refresh(void) {
     if (!ocg_ui_client() || !m) return;
     oca_client_list_connections(ocg_ui_client(), 0);
     if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) oca_client_list_connections(ocg_ui_client(), 1);
+    oca_client_app_links(ocg_ui_client(), 0);   /* the accounts this person connected to apps */
 }
 
 void ocg_prefs_pref_cat_select(int i) {
@@ -553,6 +554,10 @@ void ocg_prefs_conns_press(ocg_window *hwnd, int kind, uint64_t id) {
         ocg_modal_confirm_open(hwnd, OCG_CONF_CONN_REVOKE_ALL, id, "Revoke this person's AI client?",
                      "It is refused from its next request. They are not told; the audit log records it.", "Revoke");
         break;
+    case OCG_AGB_APP_LINK_END:
+        ocg_modal_confirm_open(hwnd, OCG_CONF_APP_LINK_END, id, "End this connection?",
+                     "The app can no longer act on that account for you. You can connect it again when the app asks.", "End it");
+        break;
     }
 }
 
@@ -569,6 +574,35 @@ void ocg_prefs_conn_line(const oca_conn_view *v, int with_person, char *out, siz
              with_person ? v->user_name : "", with_person ? "" : "", made, used, ends);
 }
 
+/* The accounts this person connected to apps (APPS.md §10.4): each ended here. */
+static float draw_my_app_links(ocg_gfx *rt, const oca_model *m, float x, float right, float y) {
+    char aid[OCG_ACC_AID_MAX], nm[200], line[300];
+    ocg_draw_text(rt, "Accounts connected to apps", ocg_draw_title(), ocg_draw_rf(x, y, right, y + 26), OCG_COL_TEXT);
+    y += 34;
+    ocg_draw_text(rt, "An app you connected an account to acts on that account for you.", ocg_draw_meta(),
+                  ocg_draw_rf(x, y, right, y + 20), OCG_COL_MUTED);
+    y += 30;
+    if (!m->app_links_have || m->app_links_all || !m->n_app_links) {
+        ocg_draw_text(rt, m->app_links_have && !m->app_links_all ? "None connected." : "Loading.", ocg_draw_meta(),
+                      ocg_draw_rf(x, y, right, y + 22), OCG_COL_MUTED);
+        return y + 30;
+    }
+    for (uint16_t i = 0; i < m->n_app_links; i++) {
+        const oca_app_link_view *l = &m->app_links[i];
+        snprintf(line, sizeof line, "%s  \xC2\xB7  %s", l->app_name, l->provider);
+        ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x, y, right - 90, y + 20), OCG_COL_TEXT);
+        char when[24] = "";
+        ocg_ui_rel_time(l->at_ms, when, sizeof when);
+        snprintf(line, sizeof line, "connected %s", when);
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y + 20, right - 90, y + 40), OCG_COL_MUTED);
+        snprintf(aid, sizeof aid, "settings.applink.%u.end", (unsigned)i);
+        snprintf(nm, sizeof nm, "End %.80s's %.60s connection", l->app_name, l->provider);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(right - 80, y + 6, right, y + 32), "End", 1, OCG_AGB_APP_LINK_END, i, aid, nm);
+        y += 48;
+    }
+    return y;
+}
+
 /* Preferences > AI clients: the person's own, Approve an AI client, and the
  * request a code named. Returns where it ended, for the card's scroller. */
 static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body, float y) {
@@ -579,7 +613,7 @@ static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body
     if (!oca_model_connections_on(m)) {
         ocg_draw_text(rt, "This workspace does not let people connect their own AI clients.", ocg_draw_meta(),
                   ocg_draw_rf(x, y, right, y + 22), OCG_COL_MUTED);
-        return y + 30;
+        return draw_my_app_links(rt, m, x, right, y + 40);
     }
     ocg_draw_text(rt, "Your AI clients", ocg_draw_title(), ocg_draw_rf(x, y, right - 200, y + 26), OCG_COL_TEXT);
     ocg_draw_agtbtn(rt, ocg_draw_rf(right - 190, y, right, y + 28), "Approve an AI client", 0, OCG_AGB_CN_APPROVE, 0, "settings.conn.approve",
@@ -628,7 +662,7 @@ static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body
         ocg_draw_agtbtn(rt, ocg_draw_rf(right - 80, y + 6, right, y + 32), "Revoke", 1, OCG_AGB_CN_REVOKE, v->id, aid, nm);
         y += 48;
     }
-    return y;
+    return draw_my_app_links(rt, m, x, right, y + 10);
 }
 
 /* What re-skinned the native children after a theme change. Nothing is left to

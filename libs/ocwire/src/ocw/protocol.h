@@ -448,8 +448,29 @@
  * somebody outside by email, answered CHANNEL_INFO. New frames.
  *
  * 101: PREVIEW_PAGE and PREVIEW_PAGE_INFO (0x01D0, 0x01D1), one page of a PDF
- * drawn when it is asked for, its bytes on the preview's frames at rung 3. New frames. */
-#define OCW_PROTOCOL_VERSION 101u
+ * drawn when it is asked for, its bytes on the preview's frames at rung 3. New frames.
+ * 102: apps (docs/details/APPS.md §9), an owner's or admin's: APP_UPLOAD
+ * (0x01D2) a package in pieces; LIST_APPS (0x01D3), answered APP_INFO
+ * (0x01D4) for each install and upload waiting, then APPS_END (0x01D5);
+ * DECIDE_APP (0x01D6), UNINSTALL_APP (0x01D7), SET_APP_RUNTIME (0x01D9);
+ * APP_SECRETS (0x01D8), an install's secrets shown once; APP_DELEGATE and
+ * APP_DELEGATES (0x01DA, 0x01DB), the delegate keys; APP_REFUSED (0x01DC),
+ * why; APP_CODE (0x01DD), an install by OAuth the code its page shows names,
+ * looked up, approved or declined, answered APP_CODE_INFO (0x01DE);
+ * EPHEMERAL (0x01DF), a message one person sees, never stored. USER_LIST's
+ * `flags` gains OCW_USER_BOT, an app's bot. APP_COMMANDS_GET (0x01E0),
+ * answered APP_COMMANDS (0x01E1): the slash commands and shortcuts a person
+ * may use in a conversation; APP_RUN (0x01E2), one run. MESSAGE_BLOCKS
+ * (0x01E3), a message's blocks behind it; EPHEMERAL gains `blocks`.
+ * APP_ACTION (0x01E4), an interaction with an app's blocks; APP_VIEW
+ * (0x01E5), a modal or the Home tab; APP_VIEW_SUBMIT (0x01E6), a modal
+ * submitted or closed; APP_HOME_GET (0x01E7), the Home tab opened.
+ * SET_APP_SECRET (0x01E8), a secret an in-workspace app declares, set or
+ * removed; ROTATE_APP_HOOK (0x01E9), its inbound webhook address made anew,
+ * answered APP_HOOK (0x01EA), shown once; APP_LINKS_GET (0x01EB), answered
+ * APP_LINKS (0x01EC): the accounts people connected to apps; APP_LINK_REVOKE
+ * (0x01ED), one ended. APP_INFO gains `secrets_set` and `hook_set`. New frames. */
+#define OCW_PROTOCOL_VERSION 102u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1041,6 +1062,35 @@ typedef enum {
     OCW_MSG_OPEN_EMAIL_CONVERSATION = 0x01CF, /* C->S, write to an address outside; answered CHANNEL_INFO */
     OCW_MSG_PREVIEW_PAGE         = 0x01D0, /* C->S, one page of a PDF */
     OCW_MSG_PREVIEW_PAGE_INFO    = 0x01D1, /* S->C, that page's size, and how many there are */
+    /* Apps (docs/details/APPS.md §9), an owner's or admin's. */
+    OCW_MSG_APP_UPLOAD           = 0x01D2, /* C->S, a piece of a package: when the last arrives it waits for approval */
+    OCW_MSG_LIST_APPS            = 0x01D3, /* C->S, empty */
+    OCW_MSG_APP_INFO             = 0x01D4, /* S->C, one install or upload waiting */
+    OCW_MSG_APPS_END             = 0x01D5, /* S->C, the list is whole */
+    OCW_MSG_DECIDE_APP           = 0x01D6, /* C->S, an upload approved or declined */
+    OCW_MSG_UNINSTALL_APP        = 0x01D7, /* C->S, an install ended */
+    OCW_MSG_APP_SECRETS          = 0x01D8, /* S->C, an install's secrets: shown once, to the approver */
+    OCW_MSG_SET_APP_RUNTIME      = 0x01D9, /* C->S, an in-workspace app's runtime on or off */
+    OCW_MSG_APP_DELEGATE         = 0x01DA, /* C->S, the delegate keys listed, one added or removed */
+    OCW_MSG_APP_DELEGATES        = 0x01DB, /* S->C, the delegate keys */
+    OCW_MSG_APP_REFUSED          = 0x01DC, /* S->C, why an app or a key was refused */
+    OCW_MSG_APP_CODE             = 0x01DD, /* C->S, an install by OAuth by its page's code: looked up, approved or declined */
+    OCW_MSG_APP_CODE_INFO        = 0x01DE, /* S->C, the app that code names, and where it returns */
+    OCW_MSG_EPHEMERAL            = 0x01DF, /* S->C, a message only this person sees, never stored */
+    OCW_MSG_APP_COMMANDS_GET     = 0x01E0, /* C->S, the commands and shortcuts usable in a conversation */
+    OCW_MSG_APP_COMMANDS         = 0x01E1, /* S->C, those */
+    OCW_MSG_APP_RUN              = 0x01E2, /* C->S, a slash command or a shortcut run */
+    OCW_MSG_MESSAGE_BLOCKS       = 0x01E3, /* S->C, a message's Block Kit, right behind the message */
+    OCW_MSG_APP_ACTION           = 0x01E4, /* C->S, a button pressed, an option picked, a value set in an app's blocks */
+    OCW_MSG_APP_VIEW             = 0x01E5, /* S->C, a modal opened, pushed, updated, closed or answered; the App Home tab */
+    OCW_MSG_APP_VIEW_SUBMIT      = 0x01E6, /* C->S, a modal submitted, or closed */
+    OCW_MSG_APP_HOME_GET         = 0x01E7, /* C->S, an app's Home tab opened */
+    OCW_MSG_SET_APP_SECRET       = 0x01E8, /* C->S, an in-workspace app's secret set, or removed with no value */
+    OCW_MSG_ROTATE_APP_HOOK      = 0x01E9, /* C->S, its inbound webhook address made anew */
+    OCW_MSG_APP_HOOK             = 0x01EA, /* S->C, that address: shown once, to who asked */
+    OCW_MSG_APP_LINKS_GET        = 0x01EB, /* C->S, the accounts connected to apps: one's own, or everyone's */
+    OCW_MSG_APP_LINKS            = 0x01EC, /* S->C, those */
+    OCW_MSG_APP_LINK_REVOKE      = 0x01ED, /* C->S, one ended */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -1201,6 +1251,7 @@ typedef enum {
     OCW_ERR_DLP_BLOCKED         = 3152, /* the workspace's content check refused it; the message is its reason */
     OCW_ERR_DLP_UNAVAILABLE     = 3153, /* content checking could not be done, so it was not sent */
     OCW_ERR_WEBHOOK_LIMIT       = 3154, /* the workspace has OCW_OUTWH_LIST_MAX outgoing webhooks already */
+    OCW_ERR_APP_REFUSED         = 3155, /* an app's package or its install refused; the frame says why (docs/details/APPS.md §9) */
     OCW_ERR_INTERNAL            = 9001
 } ocw_reason_code;
 /* What a reason code means, in words a person reads: the client shows this, not
@@ -2947,6 +2998,91 @@ typedef struct { uint64_t token_id; ocw_slice name; ocw_slice scopes; uint64_t c
 typedef struct { uint64_t agent_id; uint16_t count; const ocw_agent_token_entry *entries; } ocw_agent_token_list;
 typedef struct { uint64_t agent_id; uint64_t token_id; } ocw_revoke_agent_token;
 
+/* Apps (docs/details/APPS.md §9). A package crosses in pieces of at most
+ * OCW_APP_PIECE bytes, `offset` from 0 to `total`; a manifest travels as its
+ * JSON, at most OCW_MANIFEST_MAX_BYTES (ocw/manifest.h), for the client to
+ * tell in words. */
+#define OCW_APP_PACKAGE_MAX   (16u << 20)   /* a package as uploaded, compressed */
+#define OCW_APP_PIECE         60000u
+#define OCW_APP_DELEGATES_MAX 64
+typedef struct { uint32_t total; uint32_t offset; ocw_slice data; } ocw_app_upload;
+/* `secrets_set`: the secrets an in-workspace app declares that have a value,
+ * space-separated, never the values; `hook_set`: it has an inbound webhook address. */
+typedef struct { uint64_t id; uint8_t pending, update, runtime_on; ocw_slice app_key, name, version, installed_version,
+                 manifest, signer; uint64_t bot_user_id, by, at_ms, quarantined_at_ms; ocw_slice secrets_set;
+                 uint8_t hook_set; } ocw_app_info;
+typedef struct { uint16_t count; } ocw_apps_end;
+typedef struct { uint64_t pending_id; uint8_t approve; } ocw_decide_app;
+typedef struct { uint64_t install_id; } ocw_uninstall_app;
+typedef struct { uint64_t install_id; ocw_slice bot_token, app_level_token, signing_secret; } ocw_app_secrets;
+typedef struct { uint64_t install_id; uint8_t on; } ocw_set_app_runtime;
+enum { OCW_APP_DELEGATE_LIST = 0, OCW_APP_DELEGATE_ADD = 1, OCW_APP_DELEGATE_REMOVE = 2 };
+typedef struct { uint8_t op; ocw_slice text; } ocw_app_delegate;
+typedef struct { ocw_slice fingerprint; uint64_t added_ms; uint8_t trusted; } ocw_app_delegate_entry;
+typedef struct { uint16_t count; const ocw_app_delegate_entry *entries; } ocw_app_delegates;
+typedef struct { ocw_slice reason; } ocw_app_refused;
+enum { OCW_APP_CODE_FIND = 0, OCW_APP_CODE_APPROVE = 1, OCW_APP_CODE_DECLINE = 2 };
+typedef struct { uint8_t op; ocw_slice code; } ocw_app_code;
+/* A message only its recipient sees (chat.postEphemeral, an app's reply to a
+ * command): in `channel_id`, by `author_id`, at `server_time`; `ephemeral_id`
+ * names it on this connection alone; `thread_root` 0 or the thread it is in;
+ * `blocks` its Block Kit JSON, "" for none; the two together at most
+ * OCW_MAX_BODY_SIZE. Never stored, gone on reload. */
+typedef struct { uint64_t ephemeral_id, channel_id, author_id, server_time, thread_root; ocw_slice body, blocks; } ocw_ephemeral;
+/* A message's blocks (docs/details/APPS.md §7): its Block Kit JSON, sent right
+ * behind the message (BROADCAST, THREAD_REPLY, a replay or an edit) to whoever
+ * got it; "" when an edit took them away. At most OCT_BK_JSON_MAX bytes. */
+#define OCW_BLOCKS_MAX 65536u
+typedef struct { uint64_t channel_id, message_id; ocw_slice blocks; } ocw_message_blocks;
+/* An interaction with an app's blocks (docs/details/APPS.md §7.2): on a
+ * message (`surface` OCW_APP_SURFACE_MESSAGE, `channel_id` and `message_id`)
+ * or a view (`view_id`, a modal's or the Home tab's), block `block`'s element
+ * `el` (-1 its accessory); `value` what was chosen or set -- an option's
+ * value, several one a line, a date, a time, Unix seconds, text; "" for a
+ * button. */
+enum { OCW_APP_SURFACE_MESSAGE = 0, OCW_APP_SURFACE_VIEW = 1 };
+typedef struct { uint8_t surface; uint64_t channel_id, message_id, view_id; uint16_t block; int16_t el; ocw_slice value; } ocw_app_action;
+/* A view to show or change (`op` OCW_APP_VIEW_*): `view_id`, of app
+ * `install_id` (its bot `bot_user_id`, its name `app_name`); `view` the view's
+ * JSON (OPEN, PUSH, UPDATE, HOME: "" for a Home tab never published);
+ * `errors` (ERRORS) a JSON object of block_id to what is wrong, "" the key for
+ * the view as a whole. CLOSE takes `view_id` away, CLEAR every modal. */
+enum { OCW_APP_VIEW_OPEN = 1, OCW_APP_VIEW_PUSH, OCW_APP_VIEW_UPDATE, OCW_APP_VIEW_CLOSE, OCW_APP_VIEW_CLEAR,
+       OCW_APP_VIEW_ERRORS, OCW_APP_VIEW_HOME };
+typedef struct { uint8_t op; uint64_t view_id, install_id, bot_user_id; ocw_slice app_name, view, errors; } ocw_app_view;
+/* A modal submitted (`closed` 0) with its inputs' `values`, each
+ * "<block>\x1f<el>\x1f<value>" and the items joined by "\x1e"; or closed
+ * (`closed` 1) without submitting. */
+typedef struct { uint64_t view_id; uint8_t closed; ocw_slice values; } ocw_app_view_submit;
+/* The Home tab of app `bot_user_id`'s, opened. */
+typedef struct { uint64_t bot_user_id; } ocw_app_home_get;
+#define OCW_APP_SECRET_NAME_MAX  64u
+#define OCW_APP_SECRET_VALUE_MAX 4096u
+#define OCW_APP_LINKS_MAX        200
+typedef struct { uint64_t install_id; ocw_slice name, value; } ocw_set_app_secret;
+typedef struct { uint64_t install_id; } ocw_rotate_app_hook;
+typedef struct { uint64_t install_id; ocw_slice url; } ocw_app_hook;
+typedef struct { uint8_t all; } ocw_app_links_get;
+typedef struct { uint64_t install_id, user_id, at_ms; ocw_slice provider, app_name, user_name; } ocw_app_link_entry;
+typedef struct { uint8_t all; uint16_t count; const ocw_app_link_entry *entries; } ocw_app_links;
+typedef struct { uint64_t install_id, user_id; ocw_slice provider; } ocw_app_link_revoke;
+/* Apps' slash commands and shortcuts (docs/details/APPS.md §6): what a person
+ * may use in conversation `channel_id`. `kind` OCW_APP_RUN_*; `alias` 1 when
+ * a command's unqualified form, "/name", is this one there; `name` the
+ * command without its slash, or the shortcut's label; `callback_id` the
+ * shortcut's. */
+#define OCW_APP_COMMANDS_MAX 64
+enum { OCW_APP_RUN_COMMAND = 0, OCW_APP_RUN_GLOBAL = 1, OCW_APP_RUN_MESSAGE = 2 };
+typedef struct { uint64_t channel_id; } ocw_app_commands_get;
+typedef struct { uint64_t install_id, bot_user_id; uint8_t kind, alias, channel_scoped;
+                 ocw_slice app_key, app_name, name, callback_id, description, usage_hint; } ocw_app_command_entry;
+typedef struct { uint64_t channel_id; uint16_t count; const ocw_app_command_entry *entries; } ocw_app_commands;
+/* A run: a command's whole line, "/standup/today notes" or "/today notes",
+ * in `text`; or a shortcut, by its app (`install_id`) and `callback_id` in
+ * `text`, with the message it was run on for a message's. */
+typedef struct { uint64_t channel_id, thread_root, message_id, install_id; uint8_t kind; ocw_slice text; } ocw_app_run;
+typedef struct { ocw_slice code, redirect; ocw_app_info app; } ocw_app_code_info;
+
 /* A person's AI clients (AUTH.md §8.13). `code` is the eight letters as typed
  * (either case, a dash anywhere); `lifetime_days` 0 (never), 30, 90 or 365;
  * `all` 1 asks for, or revokes from, everyone's (an owner or admin). */
@@ -3011,6 +3147,9 @@ typedef struct { uint64_t user_id; uint8_t role; uint8_t disabled; ocw_slice ema
  * token acts as; every surface that names it says so. A bit beside
  * OCW_USER_SYSTEM in the same byte, so the entry's layout is unchanged. */
 #define OCW_USER_AGENT  0x02u
+/* An app's bot (docs/details/APPS.md §4): posts as the app, marked as one, and
+ * takes no seat; as of protocol 102. */
+#define OCW_USER_BOT    0x04u
 /* An agent's token as it is shown once and presented: this prefix, then its
  * 32 random bytes in base64url, so a secret scanner can recognise a leaked
  * one (docs/details/MCP.md §10.1). */
@@ -3515,6 +3654,34 @@ ocw_result ocw_encode_list_connections(ocw_wbuf *w, uint16_t version, const ocw_
 ocw_result ocw_encode_connection_list(ocw_wbuf *w, uint16_t version, const ocw_connection_list *m);
 ocw_result ocw_encode_revoke_connection(ocw_wbuf *w, uint16_t version, const ocw_revoke_connection *m);
 ocw_result ocw_encode_create_outgoing_webhook(ocw_wbuf *w, uint16_t version, const ocw_create_outgoing_webhook *m);
+ocw_result ocw_encode_app_upload(ocw_wbuf *w, uint16_t version, const ocw_app_upload *m);
+ocw_result ocw_encode_list_apps(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_app_info(ocw_wbuf *w, uint16_t version, const ocw_app_info *m);
+ocw_result ocw_encode_apps_end(ocw_wbuf *w, uint16_t version, const ocw_apps_end *m);
+ocw_result ocw_encode_decide_app(ocw_wbuf *w, uint16_t version, const ocw_decide_app *m);
+ocw_result ocw_encode_uninstall_app(ocw_wbuf *w, uint16_t version, const ocw_uninstall_app *m);
+ocw_result ocw_encode_app_secrets(ocw_wbuf *w, uint16_t version, const ocw_app_secrets *m);
+ocw_result ocw_encode_set_app_runtime(ocw_wbuf *w, uint16_t version, const ocw_set_app_runtime *m);
+ocw_result ocw_encode_app_delegate(ocw_wbuf *w, uint16_t version, const ocw_app_delegate *m);
+ocw_result ocw_encode_app_delegates(ocw_wbuf *w, uint16_t version, const ocw_app_delegates *m);
+ocw_result ocw_encode_app_refused(ocw_wbuf *w, uint16_t version, const ocw_app_refused *m);
+ocw_result ocw_encode_app_code(ocw_wbuf *w, uint16_t version, const ocw_app_code *m);
+ocw_result ocw_encode_app_code_info(ocw_wbuf *w, uint16_t version, const ocw_app_code_info *m);
+ocw_result ocw_encode_ephemeral(ocw_wbuf *w, uint16_t version, const ocw_ephemeral *m);
+ocw_result ocw_encode_app_commands_get(ocw_wbuf *w, uint16_t version, const ocw_app_commands_get *m);
+ocw_result ocw_encode_app_commands(ocw_wbuf *w, uint16_t version, const ocw_app_commands *m);
+ocw_result ocw_encode_app_run(ocw_wbuf *w, uint16_t version, const ocw_app_run *m);
+ocw_result ocw_encode_message_blocks(ocw_wbuf *w, uint16_t version, const ocw_message_blocks *m);
+ocw_result ocw_encode_app_action(ocw_wbuf *w, uint16_t version, const ocw_app_action *m);
+ocw_result ocw_encode_app_view(ocw_wbuf *w, uint16_t version, const ocw_app_view *m);
+ocw_result ocw_encode_app_view_submit(ocw_wbuf *w, uint16_t version, const ocw_app_view_submit *m);
+ocw_result ocw_encode_app_home_get(ocw_wbuf *w, uint16_t version, const ocw_app_home_get *m);
+ocw_result ocw_encode_set_app_secret(ocw_wbuf *w, uint16_t version, const ocw_set_app_secret *m);
+ocw_result ocw_encode_rotate_app_hook(ocw_wbuf *w, uint16_t version, const ocw_rotate_app_hook *m);
+ocw_result ocw_encode_app_hook(ocw_wbuf *w, uint16_t version, const ocw_app_hook *m);
+ocw_result ocw_encode_app_links_get(ocw_wbuf *w, uint16_t version, const ocw_app_links_get *m);
+ocw_result ocw_encode_app_links(ocw_wbuf *w, uint16_t version, const ocw_app_links *m);
+ocw_result ocw_encode_app_link_revoke(ocw_wbuf *w, uint16_t version, const ocw_app_link_revoke *m);
 ocw_result ocw_encode_outgoing_webhook_secret(ocw_wbuf *w, uint16_t version, const ocw_outgoing_webhook_secret *m);
 ocw_result ocw_encode_release_notes_get(ocw_wbuf *w, uint16_t version, const ocw_release_notes_get *m);
 ocw_result ocw_encode_sync(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
@@ -3833,6 +4000,37 @@ ocw_result ocw_decode_connection_list(ocw_rbuf *p, uint8_t *all, ocw_connection_
 ocw_result ocw_decode_revoke_connection(ocw_rbuf *p, ocw_revoke_connection *m);
 /* More than OCW_OUTWH_MAX_CHANNELS channels is MALFORMED. */
 ocw_result ocw_decode_create_outgoing_webhook(ocw_rbuf *p, ocw_create_outgoing_webhook *m);
+/* A piece past `total`, or a total over OCW_APP_PACKAGE_MAX, is MALFORMED. */
+ocw_result ocw_decode_app_upload(ocw_rbuf *p, ocw_app_upload *m);
+ocw_result ocw_decode_app_info(ocw_rbuf *p, ocw_app_info *m);
+ocw_result ocw_decode_apps_end(ocw_rbuf *p, ocw_apps_end *m);
+ocw_result ocw_decode_decide_app(ocw_rbuf *p, ocw_decide_app *m);
+ocw_result ocw_decode_uninstall_app(ocw_rbuf *p, ocw_uninstall_app *m);
+ocw_result ocw_decode_app_secrets(ocw_rbuf *p, ocw_app_secrets *m);
+ocw_result ocw_decode_set_app_runtime(ocw_rbuf *p, ocw_set_app_runtime *m);
+ocw_result ocw_decode_app_delegate(ocw_rbuf *p, ocw_app_delegate *m);
+/* Up to `cap` entries into `entries`; the count sent in *out_count. */
+ocw_result ocw_decode_app_delegates(ocw_rbuf *p, ocw_app_delegate_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_refused(ocw_rbuf *p, ocw_app_refused *m);
+ocw_result ocw_decode_app_code(ocw_rbuf *p, ocw_app_code *m);
+ocw_result ocw_decode_app_code_info(ocw_rbuf *p, ocw_app_code_info *m);
+ocw_result ocw_decode_ephemeral(ocw_rbuf *p, ocw_ephemeral *m);
+ocw_result ocw_decode_app_commands_get(ocw_rbuf *p, ocw_app_commands_get *m);
+/* Up to `cap` entries into `entries`; `*channel_id` and `*out_count` the frame's. */
+ocw_result ocw_decode_app_commands(ocw_rbuf *p, uint64_t *channel_id, ocw_app_command_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_run(ocw_rbuf *p, ocw_app_run *m);
+ocw_result ocw_decode_message_blocks(ocw_rbuf *p, ocw_message_blocks *m);
+ocw_result ocw_decode_app_action(ocw_rbuf *p, ocw_app_action *m);
+ocw_result ocw_decode_app_view(ocw_rbuf *p, ocw_app_view *m);
+ocw_result ocw_decode_app_view_submit(ocw_rbuf *p, ocw_app_view_submit *m);
+ocw_result ocw_decode_app_home_get(ocw_rbuf *p, ocw_app_home_get *m);
+ocw_result ocw_decode_set_app_secret(ocw_rbuf *p, ocw_set_app_secret *m);
+ocw_result ocw_decode_rotate_app_hook(ocw_rbuf *p, ocw_rotate_app_hook *m);
+ocw_result ocw_decode_app_hook(ocw_rbuf *p, ocw_app_hook *m);
+ocw_result ocw_decode_app_links_get(ocw_rbuf *p, ocw_app_links_get *m);
+/* Up to `cap` entries into `entries`; the count sent in `out_count` and `*all`. */
+ocw_result ocw_decode_app_links(ocw_rbuf *p, uint8_t *all, ocw_app_link_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_link_revoke(ocw_rbuf *p, ocw_app_link_revoke *m);
 ocw_result ocw_decode_outgoing_webhook_secret(ocw_rbuf *p, ocw_outgoing_webhook_secret *m);
 ocw_result ocw_decode_release_notes_get(ocw_rbuf *p, ocw_release_notes_get *m);
 ocw_result ocw_decode_sync(ocw_rbuf *p, ocw_sync *m);   /* SYNC and SYNC_DONE alike */

@@ -99,6 +99,16 @@ void ocd_netloop_set_passkey_names(const char *names);
 /* The public demo's terms, linked on its sign-up page (OPENCHIME_DEMO_TERMS_URL);
  * NULL or "" for none. Set once at boot; the string is copied. */
 void ocd_netloop_set_demo_terms(const char *url);
+/* The in-workspace apps' runtime and its bindings (apprt.h), or NULL for none:
+ * each loop takes their calls, runs their events, commands and schedules, and
+ * serves their inbound webhooks and connect pages. Set before serving. The
+ * runtime's hooks and the bindings' loop are the three below. */
+struct ocd_apprt;
+struct ocd_apphost;
+void ocd_netloop_set_apprt(struct ocd_apprt *rt, struct ocd_apphost *host);
+char *ocd_netloop_apprt_loop(void *ctx, uint64_t install, const char *kind, const char *json, char *err, size_t cap);
+void ocd_netloop_apprt_done(void *ctx, uint64_t install, uint64_t ticket, int rc, const char *answer);
+void ocd_netloop_apprt_quarantined(void *ctx, uint64_t install, int why);
 /* The name a self-hosted daemon adopted from central's certificate as its
  * address (TLS.md, the `central` source), or NULL for none: sent to clients in
  * WORKSPACE_ADDRESS and linked from the landing page, when no
@@ -341,6 +351,9 @@ void ocd_netloop_seam_relay_traffic(ocd_netloop_test *t, ocd_relay_traffic *out)
  * recordings waiting -- and what they posted delivered, until none has anything
  * left to do. How many things they did. */
 size_t ocd_netloop_seam_work(ocd_netloop_test *t);
+/* In-workspace apps (ocd_netloop_set_apprt): up to `ms` for one of their
+ * workers to call or end, then what it asked done and delivered. 1 if one did. */
+int ocd_netloop_seam_apprt_wait(ocd_netloop_test *t, int ms);
 /* The content checks with the DLP workers now (DLP.md): a lane's first only. */
 int ocd_netloop_seam_dlp_queued(ocd_netloop_test *t);
 /* The first connection's feed, output and take, as above. */

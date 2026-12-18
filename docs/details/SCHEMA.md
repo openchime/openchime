@@ -2445,7 +2445,7 @@ table. The writer refuses a row for any other kind.
 - `user_id` — the agent (or bot) it belongs to.
 - `name` — what the minter called it ("CI runner").
 - `scopes` — the scope names chosen at minting, space-separated, each from the
-  catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/plans/APPS.md](../plans/APPS.md) §4).
+  catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/details/APPS.md](./APPS.md) §4).
 - `created_by`, `created_at_ms` — who minted it, and when.
 - `last_used_at_ms`, `last_used_from` — its last use and the address it came
   from, written at most once a minute per token; 0 and empty until it is used.
@@ -3340,3 +3340,188 @@ CREATE TABLE api_uploads (
   is deleted when the address is used, whether or not it was still good, so an address works
   once. An unshared upload that `files.delete` lets go has its `created_at_ms` set to 0, so the
   orphan sweep takes it at its next pass.
+
+## 33ds. Migration 0133 — apps (REQ-172, REQ-173, REQ-376–381)
+
+```sql
+CREATE TABLE app_installs (
+  id                INTEGER PRIMARY KEY,
+  app_key           TEXT NOT NULL,
+  bot_user_id       INTEGER NOT NULL REFERENCES users(id),
+  type              TEXT NOT NULL CHECK (type IN ('external','in-workspace')),
+  name              TEXT NOT NULL,
+  version           TEXT NOT NULL,
+  manifest          TEXT NOT NULL,
+  scopes            TEXT NOT NULL DEFAULT '',
+  package_digest    BLOB NOT NULL,
+  signer            TEXT NOT NULL,
+  icon              BLOB,
+  signing_secret    BLOB NOT NULL,
+  installed_by      INTEGER NOT NULL,
+  installed_via     TEXT NOT NULL CHECK (installed_via IN ('upload','oauth')),
+  installed_at_ms   INTEGER NOT NULL,
+  updated_at_ms     INTEGER NOT NULL,
+  uninstalled_at_ms INTEGER NOT NULL DEFAULT 0,
+  runtime_enabled   INTEGER NOT NULL DEFAULT 1,
+  quarantined_at_ms INTEGER NOT NULL DEFAULT 0,
+  refresh_hash      BLOB,
+  hook_hash         BLOB,
+  events            TEXT NOT NULL DEFAULT '',
+  delivery          TEXT NOT NULL DEFAULT 'http' CHECK (delivery IN ('http','socket')),
+  events_url        TEXT NOT NULL DEFAULT '',
+  commands_url      TEXT NOT NULL DEFAULT '',
+  interactivity_url TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX app_installs_live ON app_installs(app_key) WHERE uninstalled_at_ms=0;
+CREATE INDEX app_installs_bot ON app_installs(bot_user_id);
+CREATE TABLE app_files (
+  install_id INTEGER NOT NULL REFERENCES app_installs(id),
+  name       TEXT NOT NULL,
+  data       BLOB NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_deliveries (
+  id          INTEGER PRIMARY KEY,
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  event_id    TEXT NOT NULL,
+  payload     TEXT NOT NULL,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  next_at_ms  INTEGER NOT NULL,
+  last_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX app_deliveries_due ON app_deliveries(next_at_ms);
+CREATE INDEX app_deliveries_install ON app_deliveries(install_id);
+CREATE TABLE app_commands (
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  kind        TEXT NOT NULL CHECK (kind IN ('command','global','message')),
+  name        TEXT NOT NULL,
+  callback_id TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  usage_hint  TEXT NOT NULL DEFAULT '',
+  channel     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX app_commands_name ON app_commands(name);
+CREATE INDEX app_commands_install ON app_commands(install_id);
+CREATE TABLE app_responses (
+  id          INTEGER PRIMARY KEY,
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  token_hash  BLOB NOT NULL UNIQUE,
+  user_id     INTEGER NOT NULL,
+  channel_id  INTEGER NOT NULL,
+  thread_root INTEGER NOT NULL DEFAULT 0,
+  message_id  INTEGER NOT NULL DEFAULT 0,
+  uses_left   INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+CREATE INDEX app_responses_install ON app_responses(install_id);
+CREATE TABLE app_views (
+  id            INTEGER PRIMARY KEY,
+  install_id    INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id       INTEGER NOT NULL,
+  type          TEXT NOT NULL CHECK (type IN ('modal','home')),
+  root_id       INTEGER NOT NULL DEFAULT 0,
+  previous_id   INTEGER NOT NULL DEFAULT 0,
+  view          TEXT NOT NULL,
+  hash          TEXT NOT NULL,
+  external_id   TEXT,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX app_views_home ON app_views(install_id, user_id) WHERE type='home';
+CREATE UNIQUE INDEX app_views_external ON app_views(install_id, external_id) WHERE external_id IS NOT NULL;
+CREATE INDEX app_views_user ON app_views(user_id);
+CREATE TABLE message_blocks (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id),
+  blocks     TEXT NOT NULL
+);
+CREATE TABLE app_pending (
+  id             INTEGER PRIMARY KEY,
+  app_key        TEXT NOT NULL UNIQUE,
+  version        TEXT NOT NULL,
+  package        BLOB NOT NULL,
+  digest         BLOB NOT NULL,
+  signer         TEXT NOT NULL,
+  uploaded_by    INTEGER NOT NULL,
+  uploaded_at_ms INTEGER NOT NULL
+);
+CREATE TABLE app_kv (
+  install_id INTEGER NOT NULL REFERENCES app_installs(id),
+  key        TEXT NOT NULL,
+  value      TEXT NOT NULL,
+  PRIMARY KEY (install_id, key)
+) WITHOUT ROWID;
+CREATE TABLE app_data (
+  install_id    INTEGER NOT NULL REFERENCES app_installs(id),
+  name          TEXT NOT NULL,
+  data          BLOB NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_secrets (
+  install_id INTEGER NOT NULL REFERENCES app_installs(id),
+  name       TEXT NOT NULL,
+  sealed     BLOB NOT NULL,
+  set_by     INTEGER NOT NULL,
+  set_at_ms  INTEGER NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_schedules (
+  install_id  INTEGER NOT NULL REFERENCES app_installs(id),
+  name        TEXT NOT NULL,
+  last_run_ms INTEGER NOT NULL,
+  PRIMARY KEY (install_id, name)
+);
+CREATE TABLE app_links (
+  install_id      INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id         INTEGER NOT NULL REFERENCES users(id),
+  provider        TEXT NOT NULL,
+  sealed          BLOB NOT NULL,
+  connected_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (install_id, user_id, provider)
+);
+CREATE TABLE app_link_states (
+  hash          BLOB PRIMARY KEY,
+  install_id    INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id       INTEGER NOT NULL,
+  provider      TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+ALTER TABLE principal_tokens ADD COLUMN purpose TEXT NOT NULL DEFAULT 'api'
+  CHECK (purpose IN ('api','bot','app'));
+ALTER TABLE principal_tokens ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+What each holds is [APPS.md](./APPS.md)'s; in short:
+
+- **`app_installs`** — one row an install, live while `uninstalled_at_ms` is 0
+  (one live install an app key). Its bot (`users.kind` `bot`), the manifest as
+  approved, the scopes granted, the package's digest and signer, its signing
+  secret, how it was installed, its runtime switch and quarantine, an OAuth
+  install's refresh token's hash, an in-workspace app's inbound webhook
+  token's hash, and where and how its events go.
+- **`app_files`** — the package's files, for an in-workspace app's runtime to
+  load.
+- **`app_pending`** — an upload waiting for approval, the package whole.
+- **`app_deliveries`** — events on their way to an app, as `webhook_deliveries`
+  holds a webhook's ([WEBHOOKS.md](./WEBHOOKS.md)): retried until done, then
+  deleted.
+- **`app_commands`** — each install's slash commands and shortcuts, `channel` 1
+  for a channel-scoped command.
+- **`app_responses`** — a `response_url`: its token's SHA-256, where it posts,
+  its uses left (five) and its end (30 minutes).
+- **`app_views`** — modals, stacked through `root_id` and `previous_id`, and
+  one Home view an install and person; `hash` for `views.update`. A modal is
+  deleted when it closes, or after 24 hours.
+- **`message_blocks`** — a message's Block Kit JSON.
+- **`app_kv`**, **`app_data`** — an in-workspace app's store and files.
+- **`app_secrets`** — its secrets, sealed with AES-GCM under the factor key,
+  bound to `app-secret:<install>:<name>`.
+- **`app_schedules`** — when each schedule last ran.
+- **`app_links`**, **`app_link_states`** — a person's connected accounts,
+  their tokens sealed; and a connection on its way, by its state's SHA-256,
+  for ten minutes.
+- **`principal_tokens.purpose`** — `api` (an agent's), `bot` or `app` (an
+  app-level token); **`expires_at_ms`** — a rotating bot token's end, 0 for
+  none.
+
+The identity database gains **`app_key`** (the workspace's app-signing key) and
+**`app_delegate_key`** (the delegate keys, with when each was added).

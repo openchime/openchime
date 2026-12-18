@@ -9,14 +9,18 @@
 /* Remove a channel and every row about it: those naming it (channel_id), and
  * those naming one of its messages (message_id), whatever table they are in --
  * found from the schema, so a table added later is not missed. */
+/* Tables naming a channel or a message, at most: well above the schema's
+ * count, which a table past it would leave unpurged and its delete refused. */
+#define PURGE_TABLES_MAX 160
 static void purge_channel(sqlite3 *db, uint64_t cid) {
     sqlite3_stmt *t = NULL;
-    char names[64][64]; int is_msg[64]; int n = 0;
+    static char names[PURGE_TABLES_MAX][64];
+    int is_msg[PURGE_TABLES_MAX]; int n = 0;
     if (sqlite3_prepare_v2(db,
             "SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p "
             " WHERE m.type='table' AND m.name NOT IN ('messages','channels') AND m.name NOT LIKE 'messages_fts%' "
             "   AND p.name IN ('channel_id','message_id');", -1, &t, NULL) == SQLITE_OK) {
-        while (sqlite3_step(t) == SQLITE_ROW && n < 64) {
+        while (sqlite3_step(t) == SQLITE_ROW && n < PURGE_TABLES_MAX) {
             snprintf(names[n], sizeof names[n], "%s", (const char *)sqlite3_column_text(t, 0));
             is_msg[n] = strcmp((const char *)sqlite3_column_text(t, 1), "message_id") == 0;
             n++;
@@ -209,13 +213,13 @@ static void aged_exec(sqlite3 *db, const char *sql) {
  * are detached, not deleted, so the orphan sweep reclaims their bytes. */
 static void aged_delete_named(sqlite3 *db) {
     sqlite3_stmt *t = NULL;
-    char names[64][64]; int n = 0;
+    static char names[PURGE_TABLES_MAX][64]; int n = 0;
     if (sqlite3_prepare_v2(db,
             "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p "
             " WHERE m.type='table' AND m.name NOT IN ('messages','attachments') "
             "   AND m.name NOT LIKE 'messages_fts%' AND m.name NOT LIKE 'sqlite_%' "
             "   AND p.name = 'message_id';", -1, &t, NULL) == SQLITE_OK) {
-        while (sqlite3_step(t) == SQLITE_ROW && n < 64)
+        while (sqlite3_step(t) == SQLITE_ROW && n < PURGE_TABLES_MAX)
             snprintf(names[n++], sizeof names[0], "%s", (const char *)sqlite3_column_text(t, 0));
     }
     sqlite3_finalize(t);

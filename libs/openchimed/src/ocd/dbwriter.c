@@ -13,6 +13,8 @@
  */
 
 #include "ocd/exportkey.h"
+#include "ocd/apppkg.h"
+#include "ocw/manifest.h"   /* ocw_app_event_allowed */
 #include "ocd/dbwriter.priv.h"
 
 static void auth_read_credential(ocd_dbwriter *w, sqlite3 *rdb, ocd_job *j);
@@ -175,6 +177,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->todo_name); free(j->todo_desc);
     free(j->token);
     free(j->proof);
+    free(j->app_pkg); free(j->app_text);
     free(j->email);
     free(j->wa_cred); free(j->wa_cd); free(j->wa_ad); free(j->wa_sig); free(j->wa_att);
     free(j->direct);
@@ -214,7 +217,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->wa_scopes); free(j->wa_base); free(j->wa_idem);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
     free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier);
-    free(j->oa_refresh); free(j->via);
+    free(j->oa_refresh); free(j->via); free(j->blocks);
     free(j->pf_phone);
     free(j->pf_timezone);
     free(j->emoji);
@@ -351,8 +354,26 @@ void ocd_dbres_free(ocd_dbres *r) {
     }
     free(r->ptokens);
     free(r->tok_scopes);
+    free(r->tok_purpose);
+    for (size_t i = 0; i < r->n_apps; i++) {
+        ocd_app_row *a = &r->apps[i];
+        free(a->app_key); free(a->name); free(a->version); free(a->manifest); free(a->signer); free(a->installed_version);
+        free(a->secrets_set);
+    }
+    free(r->apps);
+    free(r->app_delegates);
+    free(r->app_bot_token); free(r->app_level_token); free(r->app_signing_secret); free(r->app_err);
+    free(r->app_icon);
+    free(r->app_code); free(r->app_redirect); free(r->app_json);
+    free(r->app_cmds); free(r->app_form); free(r->app_name);
+    for (size_t i = 0; i < r->n_rt_rows; i++) {
+        ocd_apprt_row *a = &r->rt_rows[i];
+        free(a->name); free(a->scopes); free(a->manifest); free(a->entry); free(a->source);
+    }
+    free(r->rt_rows);
+    free(r->app_links);
     free(r->oa_client_id); free(r->oa_name); free(r->oa_uris); free(r->oa_request); free(r->oa_code);
-    free(r->oa_redirect); free(r->oa_state); free(r->oa_error); free(r->oa_access); free(r->oa_refresh); free(r->via);
+    free(r->oa_redirect); free(r->oa_state); free(r->oa_error); free(r->oa_access); free(r->oa_refresh); free(r->via); free(r->blocks);
     for (size_t i = 0; i < r->n_oa_conns; i++) { free(r->oa_conns[i].user_name); free(r->oa_conns[i].client_name); }
     free(r->oa_conns);
     free(r->owh_url); free(r->owh_events);
@@ -370,6 +391,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->lk_rows);
     for (size_t i = 0; i < r->n_owh_due; i++) {
         free(r->owh_due[i].url); free(r->owh_due[i].event_id); free(r->owh_due[i].payload);
+        memset(r->owh_due[i].app_secret, 0, sizeof r->owh_due[i].app_secret);
     }
     free(r->owh_due);
     free(r->fa_name);
@@ -408,7 +430,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->author_name);
     free(r->mail_allow);
     free_attach_meta(r->attach, r->n_attach);
-    for (size_t i = 0; i < r->n_replay; i++) { free(r->replay[i].body); free(r->replay[i].author_name); free(r->replay[i].via); free_attach_meta(r->replay[i].attach, r->replay[i].n_attach); }
+    for (size_t i = 0; i < r->n_replay; i++) { free(r->replay[i].body); free(r->replay[i].author_name); free(r->replay[i].via); free(r->replay[i].blocks); free_attach_meta(r->replay[i].attach, r->replay[i].n_attach); }
     free(r->replay);
     for (size_t i = 0; i < r->n_rreact; i++) free(r->rreact[i].emoji);
     free(r->rreact);
@@ -472,9 +494,9 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->react_adj_minus);
     for (size_t i = 0; i < r->n_rlist; i++) free(r->rlist[i].emoji);
     free(r->rlist);
-    for (size_t i = 0; i < r->n_thread; i++) { free(r->thread[i].body); free(r->thread[i].author_name); free(r->thread[i].via); free_attach_meta(r->thread[i].attach, r->thread[i].n_attach); }
+    for (size_t i = 0; i < r->n_thread; i++) { free(r->thread[i].body); free(r->thread[i].author_name); free(r->thread[i].via); free(r->thread[i].blocks); free_attach_meta(r->thread[i].attach, r->thread[i].n_attach); }
     free(r->thread);
-    for (size_t i = 0; i < r->n_search; i++) { free(r->search[i].body); free(r->search[i].author_name); free(r->search[i].via); free_attach_meta(r->search[i].attach, r->search[i].n_attach); }
+    for (size_t i = 0; i < r->n_search; i++) { free(r->search[i].body); free(r->search[i].author_name); free(r->search[i].via); free(r->search[i].blocks); free_attach_meta(r->search[i].attach, r->search[i].n_attach); }
     free(r->search);
     free(r->cert_pem);
     free(r->key_pem);
@@ -841,6 +863,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_SCIM)          return ocd_dbw_process_scim(w, j);
     if (j->type == OCD_JOB_WEBAPI_WRITE)  return ocd_dbw_process_webapi_write(w, j);
     if (j->type == OCD_JOB_WEBAPI_UPLOAD) return ocd_dbw_process_webapi_upload(w->db, j);
+    if (j->type >= OCD_JOB_APP_UPLOAD && j->type <= OCD_JOB_APP_HOME) return ocd_dbw_process_app(w->db, j);
+    if (j->type >= OCD_JOB_APP_SVC && j->type <= OCD_JOB_APP_LINK_REVOKE) return ocd_dbw_process_appsvc(w, j);
     if (j->type == OCD_JOB_REVOKE_SESSION) return ocd_dbw_process_revoke_session(w->db, j);
     if (j->type == OCD_JOB_SESSIONS_SEEN) return ocd_dbw_process_sessions_seen(w->db, j);
     if (j->type == OCD_JOB_SEND)          return ocd_dbw_process_send(w->db, j);
@@ -2198,6 +2222,11 @@ ocd_dbwriter *ocd_dbwriter_start_boot(const char *path, ocd_dbwriter_boot *b) {
         char pem[OCD_EXPORTKEY_PEM];
         if (ocd_exportkey_load(w->db, 1, dbw_now_ms(), pem) != 0) fprintf(stderr, "dbwriter: the export key could not be made: --export has nothing to sign with, and refuses\n");
         ocx_e2e_wipe(pem, sizeof pem);
+        /* What signs its app packages (apppkg.h), made once; and the keys
+         * trusted for them, read now and not again until the next start. */
+        if (ocd_appkey_load(w->db, 1, dbw_now_ms(), pem) != 0) fprintf(stderr, "dbwriter: the app-signing key could not be made: --sign-app has nothing to sign with, and refuses\n");
+        ocx_e2e_wipe(pem, sizeof pem);
+        if (ocd_apppkg_trust_load(w->db) != 0) fprintf(stderr, "dbwriter: the keys trusted for app packages could not be read\n");
     }
     if (b && b->factor_key_file) {
         b->factor = factor_key_settle(w, b->factor_key_file, b->factor_why, sizeof b->factor_why);
@@ -2385,7 +2414,7 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
         "       COALESCE(avatar_attachment_id,0), COALESCE(title,''), COALESCE(timezone,''), "
         "       COALESCE(status_emoji,''), COALESCE(status_text,''), status_expires_ms, "
         "       COALESCE(full_name,''), COALESCE(pronouns,''), COALESCE(voice_id,''), is_system, "
-        "       ooo_start_ms, ooo_end_ms, ooo_message, kind='agent', COALESCE(pronunciation,'') "
+        "       ooo_start_ms, ooo_end_ms, ooo_message, kind='agent', COALESCE(pronunciation,''), kind='bot' "
         "FROM users WHERE (?1 = 0 AND kind <> 'visitor') OR id = ?1 ORDER BY id;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)only);
     size_t cap = 8, n = 0;
@@ -2416,7 +2445,8 @@ void ocd_dbw_user_rows(sqlite3 *db, uint64_t only, ocd_dbres *r) {
         arr[n].pronouns     = strdup((const char *)sqlite3_column_text(st, 12));
         arr[n].voice_id     = strdup((const char *)sqlite3_column_text(st, 13));
         arr[n].flags        = (uint8_t)((sqlite3_column_int(st, 14) ? OCW_USER_SYSTEM : 0) |
-                                        (sqlite3_column_int(st, 18) ? OCW_USER_AGENT : 0));
+                                        (sqlite3_column_int(st, 18) ? OCW_USER_AGENT : 0) |
+                                        (sqlite3_column_int(st, 20) ? OCW_USER_BOT : 0));
         arr[n].ooo_start    = (uint64_t)sqlite3_column_int64(st, 15);
         arr[n].ooo_end      = (uint64_t)sqlite3_column_int64(st, 16);
         arr[n].ooo_message  = strdup((const char *)sqlite3_column_text(st, 17));
@@ -2733,13 +2763,72 @@ static uint64_t *owh_targets(sqlite3 *db, uint64_t channel_id, const char *type,
     return ids;
 }
 
-/* Who is to receive an event of `type` in `channel_id`: the webhooks, or NULL
- * when none -- then the event is not even built. A DM's and a group DM's
- * events go nowhere. */
+char ocd_dbw_owh_prefix(sqlite3 *db, uint64_t channel_id) {
+    sqlite3_stmt *st = NULL;
+    char p = 'C';
+    if (sqlite3_prepare_v2(db, "SELECT kind='dm' FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0)) p = 'D';
+    }
+    sqlite3_finalize(st);
+    return p;
+}
+
+/* The apps to hear `type` in `channel_id` (0: of no conversation), appended to
+ * `ids` (*n of them) as install ids marked OCD_OWH_APP: an app's live install
+ * (an in-workspace one's with its runtime on) that subscribed to it and holds its scope for that kind of
+ * conversation (`kind` 'C', 'G', 'D', or 0), and whose bot is in it.
+ * Returns the array, grown, or `ids` as it was. */
+static uint64_t *app_targets(sqlite3 *db, uint64_t channel_id, char kind, const char *type, uint64_t *ids, size_t *n) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT i.id, i.scopes FROM app_installs i JOIN users u ON u.id=i.bot_user_id"
+            " WHERE i.uninstalled_at_ms=0 AND i.quarantined_at_ms=0 AND (i.type='external' OR i.runtime_enabled=1) AND u.disabled=0"
+            " AND (' ' || i.events || ' ') LIKE ('% ' || ?2 || ' %')"
+            " AND (?1 = 0 OR EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=?1 AND m.user_id=i.bot_user_id))"
+            " ORDER BY i.id;", -1, &st, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
+        return ids;
+    }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+    sqlite3_bind_text(st, 2, type, -1, SQLITE_STATIC);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        if (!ocw_app_event_allowed(type, kind, (const char *)sqlite3_column_text(st, 1))) continue;
+        uint64_t *g = realloc(ids, (*n + 1) * sizeof *g);
+        if (!g) break;
+        ids = g;
+        ids[(*n)++] = (uint64_t)sqlite3_column_int64(st, 0) | OCD_OWH_APP;
+    }
+    sqlite3_finalize(st);
+    return ids;
+}
+
+/* Who is to receive an event of `type` in `channel_id`: the webhooks, then
+ * the apps, or NULL when none -- then the event is not even built. A DM's
+ * and a group DM's events reach apps alone; an encrypted one's, nobody. */
 uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type, size_t *n) {
     *n = 0;
-    if (channel_id && ocd_dbw_owh_channel_named(db, channel_id) != 1) return NULL;
-    return owh_targets(db, channel_id, type, n);
+    char kind = 0;
+    uint64_t *ids = NULL;
+    if (channel_id) {
+        sqlite3_stmt *st = NULL;
+        int found = 0;
+        if (sqlite3_prepare_v2(db, "SELECT kind, is_public, e2e FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)channel_id);
+            if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 2) == 0) {
+                const char *k = (const char *)sqlite3_column_text(st, 0);
+                found = 1;
+                kind = k && strcmp(k, "dm") == 0 ? 'D' : sqlite3_column_int(st, 1) ? 'C' : 'G';
+                if (!k || strcmp(k, "channel") != 0) found = kind == 'D' ? 2 : 0;
+            }
+        }
+        sqlite3_finalize(st);
+        if (!found) return NULL;
+        if (found == 1) ids = owh_targets(db, channel_id, type, n);
+    } else ids = owh_targets(db, 0, type, n);
+    ids = app_targets(db, channel_id, kind, type, ids, n);
+    if (!*n) { free(ids); return NULL; }
+    return ids;
 }
 
 /* Queue `event` (a JSON object) for each of `ids`, in its envelope. The
@@ -2755,19 +2844,35 @@ void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *e
         char evid[3 + 2 * sizeof rnd];
         memcpy(evid, "Ev", 2);
         for (size_t k = 0; k < sizeof rnd; k++) snprintf(evid + 2 + 2 * k, 3, "%02x", rnd[k]);
+        int app = (ids[i] & OCD_OWH_APP) != 0;
+        uint64_t id = ids[i] & ~OCD_OWH_APP;
         owh_sb b = { 0 };
         ocd_dbw_sb_str(&b, "{\"type\":\"event_callback\",\"team_id\":");
         ocd_dbw_sb_jstr(&b, team);
-        ocd_dbw_sb_fmt(&b, ",\"api_app_id\":\"W%llu\",\"event_id\":\"%s\",\"event_time\":%llu,"
-                   "\"authorizations\":[],\"event\":",
-               (unsigned long long)ids[i], evid, (unsigned long long)(now / 1000u));
+        ocd_dbw_sb_fmt(&b, ",\"api_app_id\":\"%c%llu\",\"event_id\":\"%s\",\"event_time\":%llu,\"authorizations\":[",
+               app ? 'A' : 'W', (unsigned long long)id, evid, (unsigned long long)(now / 1000u));
+        if (app) {
+            /* Whom the event is for (APPS.md §5.2): the app's bot. */
+            sqlite3_stmt *q = NULL;
+            uint64_t bot = 0;
+            if (sqlite3_prepare_v2(db, "SELECT bot_user_id FROM app_installs WHERE id=?1;", -1, &q, NULL) == SQLITE_OK) {
+                sqlite3_bind_int64(q, 1, (sqlite3_int64)id);
+                if (sqlite3_step(q) == SQLITE_ROW) bot = (uint64_t)sqlite3_column_int64(q, 0);
+            }
+            sqlite3_finalize(q);
+            ocd_dbw_sb_str(&b, "{\"enterprise_id\":null,\"team_id\":");
+            ocd_dbw_sb_jstr(&b, team);
+            ocd_dbw_sb_fmt(&b, ",\"user_id\":\"U%llu\",\"is_bot\":true,\"is_enterprise_install\":false}", (unsigned long long)bot);
+        }
+        ocd_dbw_sb_str(&b, "],\"event\":");
         ocd_dbw_sb_str(&b, event);
         ocd_dbw_sb_str(&b, "}");
         sqlite3_stmt *st = NULL;
-        if (!b.bad && sqlite3_prepare_v2(db,
-                "INSERT INTO webhook_deliveries(webhook_id,event_id,payload,next_at_ms) VALUES(?1,?2,?3,?4);",
+        if (!b.bad && sqlite3_prepare_v2(db, app
+                ? "INSERT INTO app_deliveries(install_id,event_id,payload,next_at_ms) VALUES(?1,?2,?3,?4);"
+                : "INSERT INTO webhook_deliveries(webhook_id,event_id,payload,next_at_ms) VALUES(?1,?2,?3,?4);",
                 -1, &st, NULL) == SQLITE_OK) {
-            sqlite3_bind_int64(st, 1, (sqlite3_int64)ids[i]);
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
             sqlite3_bind_text(st, 2, evid, -1, SQLITE_STATIC);
             sqlite3_bind_text(st, 3, b.p, (int)b.n, SQLITE_STATIC);
             sqlite3_bind_int64(st, 4, (sqlite3_int64)now);

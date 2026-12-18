@@ -6,6 +6,7 @@
 #include "ocd/http.h"
 #include "ocd/config.h"
 #include "ocd/widget.h"
+#include "ocd/appsocket.h"
 
 #include "ocw/protocol.h"
 
@@ -397,6 +398,9 @@ static void http_refuse(io_thread *t, io_conn *c, int status);   /* below */
  * next byte the connection is the binary protocol in frames. The loop hears
  * OPENED again, this time as a protocol peer, as it would for an oc/1 ALPN. */
 static void ws_open(io_thread *t, io_conn *c, const ocd_http_req *req, int text) {
+    /* `text`: 0 the protocol's, 1 the widget's, 2 an app's (Socket Mode). */
+    int app = text == 2;
+    if (app) text = 0;
     if (!req->upgrade_ws || !req->ws_key || req->ws_key_len == 0 || req->ws_key_len > 64 ||
         req->method_len != 3 || memcmp(req->method, "GET", 3) != 0) {
         http_refuse(t, c, 400); return;
@@ -434,14 +438,16 @@ static void ws_open(io_thread *t, io_conn *c, const ocd_http_req *req, int text)
      * sign-in's redirect against it (webapp.h). Taken before the request's
      * buffer, which it points into, is let go. */
     ocd_io_event *e = text ? ev_new(OCD_IO_OPENED, c, (const uint8_t *)req->origin, req->origin_len)
+                    : app  ? ev_new(OCD_IO_OPENED, c, (const uint8_t *)req->path, req->path_len < 512 ? req->path_len : 0)
                            : ev_new(OCD_IO_OPENED, c, (const uint8_t *)req->host, req->host_len < 255 ? req->host_len : 0);
-    /* `http` 2: the widget's, whose data is the site it came from. */
-    if (e) { e->http = text ? 2 : 0; memcpy(e->source, c->source, sizeof e->source); }
+    /* `http` 2: the widget's, whose data is the site it came from; 3: an
+     * app's, whose data is the path with its ticket. */
+    if (e) { e->http = text ? 2 : app ? 3 : 0; memcpy(e->source, c->source, sizeof e->source); }
     c->http_done = 1;
     c->deadline = 0;
     free(c->hin); c->hin = NULL; c->hlen = c->hcap = 0;
     c->http = 0;
-    c->ws = text ? 2 : 1;
+    c->ws = text ? 2 : app ? 3 : 1;
     if (post_or_finish(t, c, e) != 0) return;
     flush(t, c);
 }
@@ -473,9 +479,10 @@ static void ws_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n) {
         const uint8_t *mask = c->win + wf.mask_off;
         uint8_t *payload = c->win + wf.payload_off;
         for (size_t i = 0; i < len; i++) payload[i] ^= mask[i & 3];
-        if (c->ws == 2 && (op == 0x0 || op == 0x1 || op == 0x2)) {
-            /* The widget's: each message one whole text frame, within its cap. */
-            if (op != 0x1 || !wf.fin || len > OCD_WIDGET_BODY_MAX) { finish(t, c); return; }
+        if (c->ws >= 2 && (op == 0x0 || op == 0x1 || op == 0x2)) {
+            /* The widget's and an app's: each message one whole text frame,
+             * within its cap. */
+            if (op != 0x1 || !wf.fin || len > (c->ws == 2 ? OCD_WIDGET_BODY_MAX : OCD_APPSOCK_MSG_MAX)) { finish(t, c); return; }
             if (post_or_finish(t, c, ev_new(OCD_IO_FRAME, c, payload, (size_t)len)) != 0) return;
         } else if (op == 0x2 || op == 0x0) {
             if (len && ocw_framebuf_push(&c->fb, payload, (size_t)len) != 0) { finish(t, c); return; }
@@ -572,6 +579,7 @@ static void http_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n)
     if (ocd_http_parse(c->hin, c->hlen, rt->max_body, &req) != 1) { http_refuse(t, c, 400); return; }
     if (rt->kind == OCD_HTTP_WS) { ws_open(t, c, &req, 0); return; }
     if (rt->kind == OCD_HTTP_WS_TEXT) { ws_open(t, c, &req, 1); return; }
+    if (rt->kind == OCD_HTTP_WS_APP) { ws_open(t, c, &req, 2); return; }
     if (rt->kind == OCD_HTTP_STATIC) { static_answer(t, c, rt, &req); return; }
     if (rt->kind == OCD_HTTP_REDIRECT) {
         char loc[OCD_HTTP_HEAD_MAX / 2];
@@ -798,7 +806,7 @@ static void apply(io_thread *t, io_cmd *m) {
         if (c->state == S_DONE) return;
         if (m->len) {
             /* On a WebSocket, each send is one binary frame (ws_queue). */
-            int rc = c->ws ? ws_queue(c, c->ws == 2 ? 0x1 : 0x2, m->data, m->len)
+            int rc = c->ws ? ws_queue(c, c->ws >= 2 ? 0x1 : 0x2, m->data, m->len)
                            : queue_raw(c, m->data, m->len, NULL, 0, 0);
             if (rc != 0) { finish(t, c); return; }
         }

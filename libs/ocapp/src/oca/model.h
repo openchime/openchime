@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "oca/event.h"
+#include "ocw/manifest.h"
 #include "oct/richtext.h"
 #include "oca/summary.h"
 
@@ -168,6 +169,9 @@ typedef struct {
     /* Such a reply already queued as a thread notice (notice_push): the
      * channel's notification scan leaves it alone, so it notifies once. */
     uint8_t         thread_noticed;
+    /* An app's Block Kit (MESSAGE_BLOCKS, APPS.md §7): its JSON, heap, NULL
+     * for none. Drawn in place of the body, which holds its text form. */
+    char           *blocks;
 } oca_msg;
 
 /* How many live thread replies can be waiting for the toast pass at once. The
@@ -390,11 +394,33 @@ typedef struct {
     /* An agent (USER_LIST's OCW_USER_AGENT): not a person; every surface that
      * names it tags it, and none shows its presence, status or local time. */
     uint8_t  agent;
+    /* An app's bot (USER_LIST's OCW_USER_BOT): posts as its app, and every
+     * surface that names it marks it "App" (docs/details/APPS.md §4). */
+    uint8_t  bot;
     /* Their address and when they were last around (USER_LIST): the last for
      * an owner or an admin alone, 0 otherwise (the admin console's Members). */
     char     email[255];
     uint64_t last_seen;
 } oca_member;
+
+/* A message only this person sees (EPHEMERAL), never stored. */
+#define OCA_EPHEMERAL_MAX 16
+typedef struct {
+    uint64_t id, channel_id, author_id, at, thread_root;
+    char    *body;   /* heap */
+    char    *blocks; /* heap, its Block Kit JSON, NULL none */
+} oca_ephemeral;
+
+/* A view an app shows: a modal, or a Home tab. `json` the view as the app
+ * sent it, `errors` the app's or the daemon's errors by block_id ("" the key
+ * for the whole), NULL for none. Heap both. */
+#define OCA_MODALS_MAX 3
+#define OCA_HOMES_MAX  8
+typedef struct {
+    uint64_t id, install, bot;
+    char     app_name[96];
+    char    *json, *errors;
+} oca_appview;
 
 /* One token of an agent, as member administration lists it: never the token. */
 typedef struct {
@@ -986,6 +1012,53 @@ typedef struct {
     uint8_t   n_outwhs, outwhs_have;
     char      outwh_secret[64];
     uint64_t  outwh_secret_id;
+    /* Apps (docs/details/APPS.md §9): the list, uploads waiting first, once
+     * asked for (`apps_have`; heap); the one arriving; an install's secrets,
+     * held until a frontend takes them (oca_model_take_app_secrets); the last
+     * refusal's reason (oca_model_take_app_refusal); the delegate keys, once
+     * asked for (`app_dels_have`; heap). */
+    oca_app_view *apps, *apps_next;
+    size_t    n_apps, n_apps_next;
+    uint8_t   apps_have;
+    char      app_bot_token[96], app_level_token[96], app_signing_secret[72];
+    uint64_t  app_secrets_install;
+    char      app_refusal[OCW_MANIFEST_ERR_MAX + 96];
+    oca_app_delegate_view *app_dels;
+    uint16_t  n_app_dels;
+    uint8_t   app_dels_have;
+    /* An inbound webhook's address, held until a frontend takes it
+     * (oca_model_take_app_hook); the accounts connected to apps, once asked
+     * for (`app_links_have`; heap), everyone's when `app_links_all`. */
+    char      app_hook_url[300];
+    uint64_t  app_hook_install;
+    oca_app_link_view *app_links;
+    uint16_t  n_app_links;
+    uint8_t   app_links_have, app_links_all;
+    /* An install by OAuth an owner or admin entered the code of: the app and
+     * what it asks for, the code, and where it returns, until approved,
+     * declined or put away (oca_model_clear_app_code). */
+    oca_app_view app_code_app;
+    char      app_code[16], app_code_redirect[300];
+    uint8_t   app_code_have;
+    /* Messages only this person sees (EPHEMERAL), never stored: the newest
+     * OCA_EPHEMERAL_MAX, oldest first, each shown in its conversation after
+     * what is stored there, and gone on reload. */
+    oca_ephemeral ephemerals[OCA_EPHEMERAL_MAX];
+    size_t    n_ephemerals;
+    /* The commands and shortcuts usable in app_cmds_channel, as last told
+     * (oca_client_app_commands); app_cmds_have once they have come. */
+    oca_app_cmd *app_cmds;    /* heap */
+    size_t    n_app_cmds;
+    uint64_t  app_cmds_channel;
+    uint8_t   app_cmds_have;
+    /* An app's modal (APPS.md §7.2): its stack, the top last, at most
+     * OCA_MODALS_MAX; and the Home tabs opened, the newest OCA_HOMES_MAX, one
+     * an app. `views_seq` moves with every change. */
+    oca_appview modals[OCA_MODALS_MAX];
+    size_t    n_modals;
+    oca_appview homes[OCA_HOMES_MAX];
+    size_t    n_homes;
+    uint32_t  views_seq;
     /* The last reset link made (AUTH.md §2): whose, and its token -- shown once. */
     uint64_t  reset_user_id;
     char      reset_token[80];
@@ -1751,11 +1824,50 @@ uint32_t oca_model_pdf_pages(const oca_model *m, uint64_t attachment_id);
 
 /* Whether `user_id` is an agent (USER_LIST's OCW_USER_AGENT). */
 int oca_model_user_is_agent(const oca_model *m, uint64_t user_id);
+/* The newest message only this person sees in `channel_id` (EPHEMERAL), or
+ * NULL; and one put away by its id. */
+const oca_ephemeral *oca_model_ephemeral(const oca_model *m, uint64_t channel_id);
+/* The modal on top, or NULL; app `bot`'s Home tab as last shown, or NULL. */
+const oca_appview *oca_model_modal(const oca_model *m);
+const oca_appview *oca_model_home(const oca_model *m, uint64_t bot);
+/* A modal's input `value` for block `block`, element `el`, added to the
+ * values `*acc` (heap, NULL to begin) oca_client_view_submit sends. 0 or -1. */
+int oca_views_value_add(char **acc, unsigned block, int el, const char *value);
+/* A people, channel or conversation picker's answer, as typed: names
+ * separated by commas (one for a single picker), "@" and "#" optional, each
+ * a person's or a conversation's name here, case not minded -- as the ids
+ * the daemon takes ("U12", "C5", "D7"), one a line, in `out`. A DM is named
+ * by the person in it. `el_type` an OCT_EL_*. 0, or -1 with the name not
+ * found (or several typed for a single picker) in `err`. */
+int oca_views_pick(const oca_model *m, int el_type, int multi, const char *typed, char *out, size_t cap, char *err, size_t ecap);
+void oca_model_ephemeral_dismiss(oca_model *m, uint64_t id);
+/* 1 when `user_id` is an app's bot (OCW_USER_BOT). */
+int oca_model_user_is_bot(const oca_model *m, uint64_t user_id);
+/* The app command the start of `text` names in `channel_id`, "/name" by its
+ * alias or "/app/name": it, or NULL -- also when the list for that
+ * conversation has not come, so text that only looks like one is sent as
+ * written. */
+const oca_app_cmd *oca_model_command_match(const oca_model *m, uint64_t channel_id, const char *text);
 /* The token just minted, copied to `out` (with its agent, id and scopes when
  * asked) and forgotten: it is shown once. 1 when there was one, else 0. */
 /* A new outgoing webhook's secret, once: 1 with it in `out` (and the webhook's
  * id), the model's copy wiped; 0 when there is none. */
 int oca_model_take_outwh_secret(oca_model *m, char *out, size_t cap, uint64_t *webhook_id);
+/* An install's secrets, shown once: copied out (each `cap` bytes; "" where it
+ * has none) and wiped from the model. 1 when there were some, else 0. */
+int oca_model_take_app_secrets(oca_model *m, char *bot, char *app_level, char *signing, size_t cap, uint64_t *install_id);
+/* An inbound webhook address just made, once: 1 with it, 0 when none waits. */
+int oca_model_take_app_hook(oca_model *m, char *url, size_t cap, uint64_t *install_id);
+/* Why the last upload, approval or key was refused: copied out and cleared.
+ * 1 when there was a refusal, else 0. */
+int oca_model_take_app_refusal(oca_model *m, char *out, size_t cap);
+void oca_model_clear_app_code(oca_model *m);
+/* A manifest's `len` bytes in words, for an owner or admin deciding: what it
+ * is, what it may do (each scope's description), the hosts it reaches, the
+ * secrets it keeps, its commands, shortcuts, events and schedules; one item a
+ * line, into `out`. 1 for an in-workspace app, 0 for an external one, -1 when
+ * it is not a manifest (its reason in `out`). */
+int oca_app_describe(const char *js, size_t len, char *out, size_t cap);
 /* The release notes asked for with oca_client_get_release_notes, once they
  * came: an OCA_RN_* result with `out` (an oca_releasenotes) filled, or -1 while
  * they have not. Taken once. */

@@ -111,6 +111,9 @@ EXT_SRC_jsmn      := external/jsmn/jsmn.h
 EXT_SRC_termbox2  := external/termbox2/termbox2.h
 EXT_SRC_miniaudio := external/miniaudio/miniaudio.h
 EXT_SRC_stbiw     := external/stb/stb_image_write.h
+# quickjs-ng's engine alone: quickjs-libc, its file, process and socket
+# modules, is not vendored and never linked (APPS.md §10.2).
+EXT_SRC_quickjs   := $(addprefix external/quickjs-ng/,quickjs.c libregexp.c libunicode.c dtoa.c)
 EXT_FLAGS_sqlite  := -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 -DHAVE_USLEEP=1 -DSQLITE_OMIT_LOAD_EXTENSION \
                      -DSQLITE_OMIT_DEPRECATED -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 \
                      -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_OMIT_SHARED_CACHE
@@ -120,6 +123,7 @@ EXT_FLAGS_termbox2  := -DTB_IMPL
 EXT_FLAGS_miniaudio := -DMINIAUDIO_IMPLEMENTATION -DMA_NO_DECODING -DMA_NO_ENCODING -DMA_NO_GENERATION \
                        -DMA_NO_RESOURCE_MANAGER -DMA_NO_NODE_GRAPH -DMA_NO_ENGINE
 EXT_FLAGS_stbiw     := -DSTB_IMAGE_WRITE_IMPLEMENTATION -DSTBI_WRITE_NO_STDIO
-EXTERNALS := sqlite argon2 utf8proc picohttp qrcodegen fvad jsmn termbox2 miniaudio stbiw
+EXT_FLAGS_quickjs   := -D_GNU_SOURCE -Iexternal/quickjs-ng
+EXTERNALS := sqlite argon2 utf8proc picohttp qrcodegen fvad jsmn termbox2 miniaudio stbiw quickjs
 # The include directories of the header-only and compiled-in ones.
-EXT_INC := $(addprefix -Iexternal/,jsmn utf8proc picohttpparser qrcodegen termbox2 stb miniaudio argon2 sqlite libfvad/include miniz)
+EXT_INC := $(addprefix -Iexternal/,jsmn utf8proc picohttpparser qrcodegen termbox2 stb miniaudio argon2 sqlite libfvad/include miniz quickjs-ng)

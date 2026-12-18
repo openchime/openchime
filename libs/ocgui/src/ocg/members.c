@@ -1,5 +1,6 @@
 /* Members: the member list, a person's profile card, and the directory. */
 
+#include "ocg/appviews.h"
 #include "ocg/members.h"
 #include "ocg/activity.h"
 #include "ocg/composer.h"
@@ -706,6 +707,7 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
     const char *title = ocg_ui_rp_mode() == OCG_RP_PROFILE  ? "PROFILE"
                       : ocg_ui_rp_mode() == OCG_RP_REACTORS ? "REACTIONS"
                       : ocg_ui_rp_mode() == OCG_RP_VOTERS   ? "VOTES"
+                      : ocg_ui_rp_mode() == OCG_RP_APPVIEW  ? ocg_appviews_title(m)
                       : ocg_ui_rp_mode() == OCG_RP_SUMMARY  ? "SUMMARY" : "MEMBERS";
     g_rp_back = ocg_ui_rp_mode() == OCG_RP_MEMBERS ? ocg_draw_rf(0, 0, 0, 0) : ocg_draw_rf(x0 + 8, 8, x0 + 30, 30);
     if (ocg_ui_rp_mode() != OCG_RP_MEMBERS) {
@@ -747,6 +749,7 @@ void ocg_members_draw_members(ocg_gfx *rt, const oca_model *m, float W, float H)
     if (ocg_ui_rp_mode() == OCG_RP_PROFILE)  { ocg_members_mem_hits_clear(); draw_profile_card(rt, m, ocg_draw_rf(x0, 40, W, H)); return; }
     if (ocg_ui_rp_mode() == OCG_RP_REACTORS) { ocg_members_mem_hits_clear(); ocg_reactions_draw_reactors_list(rt, m, ocg_draw_rf(x0, 40, W, H)); return; }
     if (ocg_ui_rp_mode() == OCG_RP_VOTERS)   { ocg_members_mem_hits_clear(); ocg_thread_draw_voters_list(rt, m, ocg_draw_rf(x0, 40, W, H)); return; }
+    if (ocg_ui_rp_mode() == OCG_RP_APPVIEW)  { ocg_members_mem_hits_clear(); ocg_appviews_draw(rt, m, ocg_draw_rf(x0, 40, W, H)); return; }
     if (ocg_ui_rp_mode() == OCG_RP_SUMMARY)  { ocg_members_mem_hits_clear(); ocg_summary_draw_summary_pane(rt, m, ocg_draw_rf(x0, 40, W, H)); return; }
 
     float y = 40;

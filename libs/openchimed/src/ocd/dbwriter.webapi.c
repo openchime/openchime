@@ -14,6 +14,7 @@
 #include "oct/searchq.h"  /* the clients' search operators (REQ-081) */
 #include "ocd/auth.h"     /* ocd_sha256, ocd_rand_bytes */
 #include "oct/json.h"     /* files.completeUploadExternal's `files` */
+#include "oct/blocks.h"   /* chat.*'s `blocks` (APPS.md §7) */
 #include <ctype.h>
 
 /* A user's handle, as the convention's `name`: a local account's username,
@@ -31,6 +32,7 @@ typedef struct {
     int             status, ok;
     char            target[168];   /* the conversation, "#name", for the audit row */
     char            detail[160];   /* ids and counts, never text */
+    uint64_t        install;       /* apps.connections.open's: the install */
 } wa_ctx;
 
 static void wa_begin(wa_ctx *x, sqlite3 *db, const ocd_job *j) {
@@ -78,6 +80,7 @@ static ocd_dbres *wa_done(wa_ctx *x) {
     r->wa_ok = (uint8_t)x->ok;
     r->wa_target = x->target[0] ? strdup(x->target) : NULL;
     r->wa_detail = x->detail[0] ? strdup(x->detail) : NULL;
+    r->app_install_id = x->install;
     return r;
 }
 
@@ -164,7 +167,50 @@ static int wa_user(wa_ctx *x, const char *name, int self, uint64_t *uid) {
     return 0;
 }
 
-typedef struct { uint64_t id; int is_public; int archived; char name[160]; } wa_chan;
+/* A conversation an argument names: `pfx` how the answer names it again, 'C'
+ * a channel, 'D' a DM an app's bot is in (docs/details/APPS.md §4); `members`
+ * a DM's count. */
+typedef struct { uint64_t id; int is_public; int archived; char name[160]; char pfx; int members; } wa_chan;
+
+/* The methods a bot may name a DM to: posting into it and closing it. */
+static int wa_dm_method(const wa_ctx *x) {
+    uint16_t m = x->j->wa_method;
+    return x->j->wa_bot && (m == OCD_WA_CHAT_POST || m == OCD_WA_CHAT_UPDATE || m == OCD_WA_CHAT_DELETE ||
+                            m == OCD_WA_CHAT_EPHEMERAL || m == OCD_WA_CONV_CLOSE);
+}
+
+/* A DM (`D42`) the bot is in and not encrypted: 0 with *c, or -1 answered. A
+ * post asks `chat:write`, as the method does; closing asks `im:write` for
+ * two, `mpim:write` for more. */
+/* Whose membership a conversation is found by: the caller's, or for an
+ * app's ephemeral response the person who ran it (APPS.md §6). */
+static uint64_t wa_reach(const wa_ctx *x) {
+    return x->j->wa_respond && x->j->wa_method == OCD_WA_CHAT_EPHEMERAL ? x->j->wa_respond : x->j->user_id;
+}
+
+static int wa_dm(wa_ctx *x, uint64_t id, wa_chan *c) {
+    sqlite3_stmt *st = NULL;
+    int found = 0;
+    if (wa_dm_method(x) && sqlite3_prepare_v2(x->db,
+            "SELECT (SELECT COUNT(*) FROM channel_members n WHERE n.channel_id=c.id) FROM channels c"
+            " JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?2"
+            " WHERE c.id=?1 AND c.kind='dm' AND c.e2e=0;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)wa_reach(x));
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            found = 1;
+            c->id = id;
+            c->members = sqlite3_column_int(st, 0);
+        }
+    }
+    sqlite3_finalize(st);
+    if (!found) { wa_fail(x, "channel_not_found"); return -1; }
+    c->pfx = 'D';
+    snprintf(x->target, sizeof x->target, "D%llu", (unsigned long long)id);
+    const char *need = x->j->wa_method == OCD_WA_CONV_CLOSE ? (c->members > 2 ? "mpim:write" : "im:write") : "chat:write";
+    if (!wa_has(x, need)) { wa_missing(x, need); return -1; }
+    return 0;
+}
 
 /* The conversation argument `arg` names, if it is a channel the agent is a
  * member of (REQ-321), not an encrypted conversation, and the token holds the
@@ -173,16 +219,23 @@ typedef struct { uint64_t id; int is_public; int archived; char name[160]; } wa_
 static int wa_channel(wa_ctx *x, const char *arg, wa_chan *c) {
     uint64_t id = 0;
     memset(c, 0, sizeof *c);
+    c->pfx = 'C';
+    if (x->j->wa_args && ocd_webapi_arg_id(x->j->wa_args, arg, 'D', &id) == 0) return wa_dm(x, id, c);
     int rc = x->j->wa_args ? ocd_webapi_arg_id(x->j->wa_args, arg, 'C', &id) : 1;
     sqlite3_stmt *st = NULL;
     int found = 0;
+    /* A bot holding `chat:write.public` posts in a public channel it is not
+     * in, and is in it from then on, as a person who posts there is. */
+    uint16_t mid = x->j->wa_method;
+    int outside = x->j->wa_bot && (mid == OCD_WA_CHAT_POST || mid == OCD_WA_CHAT_EPHEMERAL) && wa_has(x, "chat:write.public");
     if (rc == 0 && sqlite3_prepare_v2(x->db,
-            "SELECT c.is_public, c.archived_at_ms IS NOT NULL, COALESCE(c.name,'') FROM channels c"
-            " JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?2"
+            "SELECT c.is_public, c.archived_at_ms IS NOT NULL, COALESCE(c.name,''),"
+            " EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=?2) FROM channels c"
             " WHERE c.id=?1 AND c.kind='channel' AND c.e2e=0;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
-        sqlite3_bind_int64(st, 2, (sqlite3_int64)x->j->user_id);
-        if (sqlite3_step(st) == SQLITE_ROW) {
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)wa_reach(x));
+        if (sqlite3_step(st) == SQLITE_ROW &&
+            (sqlite3_column_int(st, 3) || (outside && sqlite3_column_int(st, 0)))) {
             found = 1;
             c->id = id;
             c->is_public = sqlite3_column_int(st, 0);
@@ -1419,7 +1472,9 @@ static const char *wa_wire_error(const wa_ctx *x, uint16_t code) {
     case OCW_ERR_SEND_RATE_LIMITED:   return "ratelimited";
     case OCW_ERR_POSTING_RESTRICTED:
     case OCW_ERR_DEMO_LIMIT:          return "restricted_action";
+    case OCW_ERR_DM_REFUSED:          return "user_not_visible";
     case OCW_ERR_FORBIDDEN:
+        if (m == OCD_WA_CONV_OPEN || m == OCD_WA_CHAT_POST) return "user_not_found";
         return m == OCD_WA_CHAT_UPDATE ? "cant_update_message" : m == OCD_WA_CHAT_DELETE ? "cant_delete_message"
                                                                                            : "permission_denied";
     default:                          return "internal_error";
@@ -1451,6 +1506,35 @@ static ocd_job *wa_job(wa_ctx *x, int type, uint64_t channel) {
 
 /* The text of a post: the body the content check passed (the event loop puts
  * it there), else the `text` argument. */
+/* `blocks`, read as the daemon reads Block Kit. 0 when absent; 1 with `*json`
+ * (heap, NULL for an empty list) and `*form`, its text form with no last
+ * newline (heap, "" for none); -1 answered invalid_blocks, saying where. */
+static int wa_blocks(wa_ctx *x, char **json, char **form) {
+    *json = *form = NULL;
+    size_t n = 0;
+    const char *s = wa_arg(x, "blocks", &n);
+    if (!s) return 0;
+    oct_bk_doc d;
+    char err[300];
+    if (oct_blocks_parse(s, n, OCT_BK_SURFACE_MESSAGE, 1, &d, err, sizeof err) != 0) {
+        ocd_mcp_buf_free(&x->b);
+        memset(&x->b, 0, sizeof x->b);
+        ocd_mcp_put(&x->b, "{\"ok\":false,\"error\":\"invalid_blocks\",\"errors\":[");
+        ocd_mcp_put_str(&x->b, err, strlen(err));
+        ocd_mcp_put(&x->b, "]}");
+        x->ok = 0;
+        snprintf(x->detail, sizeof x->detail, "error=invalid_blocks");
+        return -1;
+    }
+    *form = oct_blocks_text(&d);
+    if (d.n) *json = strndup(s, n);
+    oct_blocks_free(&d);
+    if (!*form || (d.n && !*json)) { free(*json); free(*form); *json = *form = NULL; wa_fail(x, "internal_error"); return -1; }
+    size_t fl = strlen(*form);
+    while (fl && (*form)[fl - 1] == '\n') (*form)[--fl] = '\0';
+    return 1;
+}
+
 static const char *wa_text(const wa_ctx *x, size_t *len) {
     if (x->j->body) { *len = x->j->body_len; return (const char *)x->j->body; }
     return wa_arg(x, "text", len);
@@ -1533,25 +1617,39 @@ static void wa_request_digest(uint64_t thread, const char *text, size_t len, uin
 /* chat.postMessage: a message, or a reply with `thread_ts`, by the wire's SEND
  * or SEND_REPLY. An Idempotency-Key makes it one post however often it is
  * sent: the key, hashed with the token's id, is the wire's idempotency token. */
+static int wa_dm_to(wa_ctx *x, wa_chan *c);
+
 static void m_post(wa_ctx *x) {
     wa_chan c;
-    if (wa_channel(x, "channel", &c) != 0) return;
+    uint64_t to = 0;
+    /* A person's id: the bot's DM with them, opened when there is none. */
+    if (x->j->wa_bot && x->j->wa_args && ocd_webapi_arg_id(x->j->wa_args, "channel", 'U', &to) == 0) {
+        if (wa_dm_to(x, &c) != 0) return;
+    } else if (wa_channel(x, "channel", &c) != 0) return;
     size_t tl = 0;
     const char *text = wa_text(x, &tl);
-    if (!text || !tl) { wa_fail(x, "no_text"); return; }
-    if (tl > OCW_MAX_BODY_SIZE) { wa_fail(x, "msg_too_long"); return; }
-    if (c.archived) { wa_fail(x, "is_archived"); return; }
+    /* Blocks: their text form is the message's text when it gives none, as
+     * the notification's and search's words. */
+    char *bj = NULL, *bform = NULL;
+    if (wa_blocks(x, &bj, &bform) < 0) return;
+    if ((!text || !tl) && bform && bform[0]) { text = bform; tl = strlen(bform); }
+    if (!text || !tl) { free(bj); free(bform); wa_fail(x, "no_text"); return; }
+    if (tl > OCW_MAX_BODY_SIZE) { free(bj); free(bform); wa_fail(x, "msg_too_long"); return; }
+    if (c.archived) { free(bj); free(bform); wa_fail(x, "is_archived"); return; }
     uint64_t root = 0, parent = 0;
     if (wa_arg(x, "thread_ts", NULL)) {
-        if (wa_ts_arg(x, c.id, "thread_ts", &root, &parent) != 0) { wa_fail(x, "thread_not_found"); return; }
+        if (wa_ts_arg(x, c.id, "thread_ts", &root, &parent) != 0) { free(bj); free(bform); wa_fail(x, "thread_not_found"); return; }
         if (parent) root = parent;                     /* a reply to a reply is to its thread */
     }
     int bc = x->j->wa_args ? ocd_webapi_arg_bool(x->j->wa_args, "reply_broadcast", 0) : 0;
-    if (bc < 0) { wa_fail(x, "invalid_arguments"); return; }
+    if (bc < 0) { free(bj); free(bform); wa_fail(x, "invalid_arguments"); return; }
     uint8_t digest[OCD_SHA256_LEN];
     wa_request_digest(root, text, tl, digest);
     ocd_job *jb = wa_job(x, root ? OCD_JOB_SEND_REPLY : OCD_JOB_SEND, c.id);
-    if (!jb || ocd_job_set_body(jb, text, tl) != 0) { ocd_job_free(jb); wa_fail(x, "internal_error"); return; }
+    if (!jb || ocd_job_set_body(jb, text, tl) != 0) { free(bj); free(bform); ocd_job_free(jb); wa_fail(x, "internal_error"); return; }
+    free(bform);
+    text = NULL;                                      /* the job's now, and gone with it */
+    jb->blocks = bj;
     jb->parent_id = root;
     jb->also_channel = (uint8_t)(root && bc);
     const char *key = x->j->wa_idem;
@@ -1599,7 +1697,7 @@ static void m_post(wa_ctx *x) {
         sqlite3_finalize(st);
     }
     ocd_webapi_open(&x->b);
-    ocd_mcp_putf(&x->b, ",\"channel\":\"C%llu\"", (unsigned long long)c.id);
+    ocd_mcp_putf(&x->b, ",\"channel\":\"%c%llu\"", c.pfx, (unsigned long long)c.id);
     wa_put_ts(&x->b, "ts", r->server_time, r->message_id);
     ocd_mcp_put(&x->b, ",\"message\":");
     wa_put_message_by_id(x, r->message_id);
@@ -1616,13 +1714,24 @@ static void m_update(wa_ctx *x, int del) {
     if (wa_ts_arg(x, c.id, "ts", &id, NULL) != 0) return;
     size_t tl = 0;
     const char *text = del ? NULL : wa_text(x, &tl);
-    if (!del && (!text || !tl)) { wa_fail(x, "no_text"); return; }
-    if (tl > OCW_MAX_BODY_SIZE) { wa_fail(x, "msg_too_long"); return; }
+    /* `blocks` replaces the message's, `[]` takes them away; left out, they stay. */
+    char *bj = NULL, *bform = NULL;
+    int has_blocks = del ? 0 : wa_blocks(x, &bj, &bform);
+    if (has_blocks < 0) return;
+    if (!del && (!text || !tl) && bform && bform[0]) { text = bform; tl = strlen(bform); }
+    if (!del && (!text || !tl)) { free(bj); free(bform); wa_fail(x, "no_text"); return; }
+    if (tl > OCW_MAX_BODY_SIZE) { free(bj); free(bform); wa_fail(x, "msg_too_long"); return; }
     ocd_job *jb = wa_job(x, del ? OCD_JOB_DELETE : OCD_JOB_EDIT, c.id);
     if (jb) jb->message_id = id;
     if (jb && !del && ocd_job_set_body(jb, text, tl) != 0) { ocd_job_free(jb); jb = NULL; }
+    if (jb && has_blocks) { jb->blocks_set = 1; jb->blocks = bj; bj = NULL; }
+    free(bj);
+    /* What it says now, for the answer: the job goes with the run. */
+    char *said = text ? strndup(text, tl) : NULL;
+    free(bform);
+    text = said;
     ocd_dbres *r = NULL;
-    if (wa_run(x, jb, &r) != 0) return;
+    if (wa_run(x, jb, &r) != 0) { free(said); return; }
     sqlite3_stmt *st = NULL;
     uint64_t at = 0;
     if (sqlite3_prepare_v2(x->db, "SELECT created_at_ms FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
@@ -1631,13 +1740,14 @@ static void m_update(wa_ctx *x, int del) {
     }
     sqlite3_finalize(st);
     ocd_webapi_open(&x->b);
-    ocd_mcp_putf(&x->b, ",\"channel\":\"C%llu\"", (unsigned long long)c.id);
+    ocd_mcp_putf(&x->b, ",\"channel\":\"%c%llu\"", c.pfx, (unsigned long long)c.id);
     wa_put_ts(&x->b, "ts", at, id);
     if (!del) {
         ocd_mcp_put(&x->b, ",\"text\":");
-        ocd_mcp_put_str(&x->b, text, tl);
+        ocd_mcp_put_str(&x->b, text ? text : "", text ? tl : 0);
     }
     ocd_webapi_close(&x->b);
+    free(said);
     snprintf(x->detail, sizeof x->detail, "message=%llu", (unsigned long long)id);
 }
 
@@ -2032,6 +2142,225 @@ static void m_kick(wa_ctx *x) {
     snprintf(x->detail, sizeof x->detail, "user=%llu", (unsigned long long)uid);
 }
 
+/* --- an app's bot's (docs/details/APPS.md §4) ---------------------------------- */
+
+/* The DM of the bot and `ids` (n others): found, or opened by the wire's
+ * OPEN_DM or OPEN_GROUP_DM, so a block or a closed door refuses it as it
+ * would a person. 0 with *c (and *had 1 when it was there), or -1 answered. */
+static int wa_open_dm(wa_ctx *x, const uint64_t *ids, size_t n, wa_chan *c, int *had) {
+    memset(c, 0, sizeof *c);
+    c->pfx = 'D';
+    const char *need = n > 1 ? "mpim:write" : "im:write";
+    if (!wa_has(x, need)) { wa_missing(x, need); return -1; }
+    uint64_t all[OCW_MAX_GROUP_DM + 1];
+    size_t k = 0;
+    all[k++] = x->j->user_id;
+    for (size_t i = 0; i < n; i++)
+        if (ids[i] != x->j->user_id) all[k++] = ids[i];
+    if (k < 2) { wa_fail(x, "cannot_dm_bot"); return -1; }   /* only itself */
+    for (size_t a = 0; a < k; a++)
+        for (size_t b = a + 1; b < k; b++)
+            if (all[b] < all[a]) { uint64_t t = all[a]; all[a] = all[b]; all[b] = t; }
+    char key[24 * (OCW_MAX_GROUP_DM + 1)];
+    size_t at = 0;
+    for (size_t i = 0; i < k; i++) at += (size_t)snprintf(key + at, sizeof key - at, "%s%llu", i ? "," : "", (unsigned long long)all[i]);
+    sqlite3_stmt *st = NULL;
+    uint64_t was = 0;
+    if (sqlite3_prepare_v2(x->db, "SELECT id FROM channels WHERE kind='dm' AND dm_key=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, key, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW) was = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    ocd_job *jb = wa_job(x, k > 2 ? OCD_JOB_OPEN_GROUP_DM : OCD_JOB_OPEN_DM, 0);
+    if (jb && k > 2) {
+        for (size_t i = 0; i < k; i++)
+            if (all[i] != x->j->user_id) jb->group_uids[jb->n_group_uids++] = all[i];
+    } else if (jb) jb->target_user_id = all[0] == x->j->user_id ? all[1] : all[0];
+    ocd_dbres *r = NULL;
+    if (wa_run(x, jb, &r) != 0) return -1;
+    c->id = r->channel_id;
+    c->members = (int)k;
+    if (had) *had = was != 0 && was == c->id;
+    snprintf(x->target, sizeof x->target, "D%llu", (unsigned long long)c->id);
+    return 0;
+}
+
+/* `channel` naming a person (`U42`): the bot's DM with them. */
+static int wa_dm_to(wa_ctx *x, wa_chan *c) {
+    uint64_t uid = 0;
+    if (wa_user(x, "channel", 0, &uid) != 0) return -1;
+    return wa_open_dm(x, &uid, 1, c, NULL);
+}
+
+/* conversations.open: `users`, one to eight people; the same DM each time.
+ * `channel` (a D id the bot is in) asks for that one again. */
+static void m_conv_open(wa_ctx *x) {
+    wa_chan c;
+    int had = 0;
+    uint64_t named = 0;
+    if (x->j->wa_args && ocd_webapi_arg_id(x->j->wa_args, "channel", 'D', &named) == 0) {
+        sqlite3_stmt *st = NULL;
+        int ok = 0;
+        if (sqlite3_prepare_v2(x->db, "SELECT 1 FROM channels c JOIN channel_members m ON m.channel_id=c.id AND m.user_id=?2"
+                                      " WHERE c.id=?1 AND c.kind='dm' AND c.e2e=0;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)named);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)x->j->user_id);
+            ok = sqlite3_step(st) == SQLITE_ROW;
+        }
+        sqlite3_finalize(st);
+        if (!ok) { wa_fail(x, "channel_not_found"); return; }
+        c.id = named;
+        had = 1;
+    } else {
+        size_t n = 0;
+        uint64_t *ids = wa_users(x, OCW_MAX_GROUP_DM, &n, 0);
+        if (!ids) return;
+        int rc = wa_open_dm(x, ids, n, &c, &had);
+        free(ids);
+        if (rc != 0) return;
+    }
+    sqlite3_stmt *st = NULL;
+    long long created = 0;
+    int members = 0;
+    if (sqlite3_prepare_v2(x->db, "SELECT created_at_ms, (SELECT COUNT(*) FROM channel_members WHERE channel_id=?1)"
+                                  " FROM channels WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)c.id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            created = (long long)(sqlite3_column_int64(st, 0) / 1000);
+            members = sqlite3_column_int(st, 1);
+        }
+    }
+    sqlite3_finalize(st);
+    ocd_webapi_open(&x->b);
+    if (had) ocd_mcp_put(&x->b, ",\"no_op\":true,\"already_open\":true");
+    ocd_mcp_putf(&x->b, ",\"channel\":{\"id\":\"D%llu\",\"created\":%lld,\"is_im\":%s,\"is_mpim\":%s,\"is_open\":true}",
+                 (unsigned long long)c.id, created, members > 2 ? "false" : "true", members > 2 ? "true" : "false");
+    ocd_webapi_close(&x->b);
+    snprintf(x->detail, sizeof x->detail, "dm=%llu members=%d%s", (unsigned long long)c.id, members, had ? " again" : "");
+}
+
+/* conversations.close: the bot's DM leaves its list, by the wire's SET_CLOSED. */
+static void m_conv_close(wa_ctx *x) {
+    wa_chan c;
+    if (wa_channel(x, "channel", &c) != 0) return;
+    if (c.pfx != 'D') { wa_fail(x, "method_not_supported_for_channel_type"); return; }
+    ocd_job *jb = wa_job(x, OCD_JOB_SET_CLOSED, c.id);
+    if (jb) jb->conv_close = 1;
+    if (wa_run(x, jb, NULL) != 0) return;
+    wa_ok(x);
+}
+
+/* conversations.join: a public channel, by the wire's JOIN_CHANNEL. */
+static void m_conv_join(wa_ctx *x) {
+    if (!wa_has(x, "channels:join")) { wa_missing(x, "channels:join"); return; }
+    uint64_t id = 0;
+    int rc = x->j->wa_args ? ocd_webapi_arg_id(x->j->wa_args, "channel", 'C', &id) : 1;
+    sqlite3_stmt *st = NULL;
+    int found = 0, pub = 0, archived = 0, member = 0;
+    char name[160] = "";
+    if (rc == 0 && sqlite3_prepare_v2(x->db,
+            "SELECT c.is_public, c.archived_at_ms IS NOT NULL, COALESCE(c.name,''),"
+            " EXISTS(SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=?2)"
+            " FROM channels c WHERE c.id=?1 AND c.kind='channel' AND c.e2e=0;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)x->j->user_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            pub = sqlite3_column_int(st, 0);
+            archived = sqlite3_column_int(st, 1);
+            snprintf(name, sizeof name, "%s", wa_col(st, 2));
+            member = sqlite3_column_int(st, 3);
+            found = pub || member;            /* a private one it is not in is not there */
+        }
+    }
+    sqlite3_finalize(st);
+    if (!found) { wa_fail(x, "channel_not_found"); return; }
+    snprintf(x->target, sizeof x->target, "#%s", name);
+    if (!pub) { wa_fail(x, "method_not_supported_for_channel_type"); return; }
+    if (archived) { wa_fail(x, "is_archived"); return; }
+    if (!member && wa_run(x, wa_job(x, OCD_JOB_JOIN_CHANNEL, id), NULL) != 0) return;
+    ocd_webapi_open(&x->b);
+    if (member) ocd_mcp_put(&x->b, ",\"warning\":\"already_in_channel\"");
+    ocd_mcp_put(&x->b, ",\"channel\":");
+    wa_put_channel_by_id(x, id);
+    ocd_webapi_close(&x->b);
+}
+
+/* conversations.create: `name`, public unless `is_private`, by the wire's
+ * CREATE_CHANNEL; the bot is in it and manages it. */
+static void m_conv_create(wa_ctx *x) {
+    size_t n = 0;
+    const char *name = wa_arg(x, "name", &n);
+    if (!name || !n) { wa_fail(x, "invalid_name_required"); return; }
+    if (n > OCW_MAX_CHANNEL_NAME) { wa_fail(x, "invalid_name_maxlength"); return; }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)name[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch >= 0x80)) {
+            wa_fail(x, "invalid_name_specials");
+            return;
+        }
+    }
+    int priv = x->j->wa_args ? ocd_webapi_arg_bool(x->j->wa_args, "is_private", 0) : 0;
+    if (priv < 0) { wa_fail(x, "invalid_arguments"); return; }
+    const char *need = priv ? "groups:write" : "channels:manage";
+    if (!wa_has(x, need)) { wa_missing(x, need); return; }
+    ocd_job *jb = wa_job(x, OCD_JOB_CREATE_CHANNEL, 0);
+    if (jb && !(jb->ch_name = strndup(name, n))) { ocd_job_free(jb); jb = NULL; }
+    if (jb) jb->ch_is_public = (uint8_t)!priv;
+    ocd_dbres *r = NULL;
+    if (wa_run(x, jb, &r) != 0) return;
+    snprintf(x->target, sizeof x->target, "#%.*s", (int)n, name);
+    wa_ok_channel(x, r->channel_id);
+}
+
+/* chat.postEphemeral: a message `user` alone sees, in a conversation the
+ * two share, never stored; gone when their client reloads. The loop sends it
+ * to their connections (OCD_RES_EPHEMERAL); one with none sees nothing. */
+static void m_ephemeral(wa_ctx *x) {
+    wa_chan c;
+    if (wa_channel(x, "channel", &c) != 0) return;
+    uint64_t uid = 0;
+    if (wa_user(x, "user", 0, &uid) != 0) return;
+    if (!ocd_dbw_is_member(x->db, c.id, uid)) { wa_fail(x, "user_not_in_channel"); return; }
+    size_t tl = 0;
+    const char *text = wa_text(x, &tl);
+    char *bj = NULL, *bform = NULL;
+    if (wa_blocks(x, &bj, &bform) < 0) return;
+    if ((!text || !tl) && bform && bform[0]) { text = bform; tl = strlen(bform); }
+    /* Its text and blocks travel in one frame: together, a message's size. */
+    if (!text || !tl) { free(bj); free(bform); wa_fail(x, "no_text"); return; }
+    if (tl + (bj ? strlen(bj) : 0) > OCW_MAX_BODY_SIZE) { free(bj); free(bform); wa_fail(x, "msg_too_long"); return; }
+    if (c.archived) { free(bj); free(bform); wa_fail(x, "is_archived"); return; }
+    uint64_t root = 0, parent = 0;
+    if (wa_arg(x, "thread_ts", NULL)) {
+        if (wa_ts_arg(x, c.id, "thread_ts", &root, &parent) != 0) { free(bj); free(bform); wa_fail(x, "thread_not_found"); return; }
+        if (parent) root = parent;
+    }
+    ocd_dbres *r = calloc(1, sizeof *r);
+    uint64_t eid = 0;
+    if (!r || ocd_rand_bytes(&eid, sizeof eid) != 0 || !(r->body = malloc(tl))) {
+        free(bj); free(bform); ocd_dbres_free(r); wa_fail(x, "internal_error"); return;
+    }
+    eid >>= 12;                                       /* a ts's fraction holds it */
+    memcpy(r->body, text, tl);
+    r->body_len = tl;
+    r->blocks = bj;
+    free(bform);
+    r->type = OCD_RES_EPHEMERAL;
+    r->user_id = uid;
+    r->channel_id = c.id;
+    r->author_id = x->j->user_id;
+    r->server_time = dbw_now_ms();
+    r->parent_id = root;
+    r->message_id = eid;
+    ocd_webapi_open(&x->b);
+    wa_put_ts(&x->b, "message_ts", r->server_time, eid);
+    ocd_webapi_close(&x->b);
+    ocd_dbres *t = x->chain;
+    while (t && t->next) t = t->next;
+    if (t) t->next = r; else x->chain = r;
+    snprintf(x->detail, sizeof x->detail, "to=%llu", (unsigned long long)uid);
+}
+
 static void m_leave(wa_ctx *x) {
     wa_chan c;
     if (wa_channel(x, "channel", &c) != 0) return;
@@ -2106,6 +2435,10 @@ static void m_auth_test(wa_ctx *x) {
     ocd_mcp_put(&x->b, ",\"team_id\":");
     ocd_mcp_put_str(&x->b, team, strlen(team));
     ocd_mcp_putf(&x->b, ",\"user_id\":\"U%llu\",\"is_enterprise_install\":false", (unsigned long long)x->j->user_id);
+    /* An app's bot: its bot id too, which Bolt keeps beside the user id
+     * (APPS.md §4.2), B and the same number as everywhere it is named. */
+    if (ocd_dbw_user_kind_is(x->db, x->j->user_id, "bot"))
+        ocd_mcp_putf(&x->b, ",\"bot_id\":\"B%llu\"", (unsigned long long)x->j->user_id);
     ocd_webapi_close(&x->b);
     sqlite3_finalize(st);
 }
@@ -2492,6 +2825,44 @@ static void m_files_delete(wa_ctx *x) {
     wa_ok(x);
 }
 
+/* apps.connections.open (APPS.md §5.3): the caller's install, live and on
+ * Socket Mode; the address is the loop's to make. */
+static void m_apps_conn_open(wa_ctx *x) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(x->db, "SELECT id FROM app_installs WHERE bot_user_id=?1 AND uninstalled_at_ms=0"
+                                  " AND quarantined_at_ms=0 AND type='external' AND delivery='socket';", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)x->j->user_id);
+        if (sqlite3_step(st) == SQLITE_ROW) x->install = (uint64_t)sqlite3_column_int64(st, 0);
+    }
+    sqlite3_finalize(st);
+    if (!x->install) { wa_fail(x, "invalid_auth"); return; }
+    wa_ok(x);
+    snprintf(x->detail, sizeof x->detail, "install=%llu", (unsigned long long)x->install);
+}
+
+/* views.open, views.push, views.update, views.publish (APPS.md §7.2): the
+ * answer the views writer makes, and the view, to whom it shows, behind it. */
+static void m_views(wa_ctx *x) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    char *answer = NULL;
+    if (!r) { wa_fail(x, "internal_error"); return; }
+    r->type = OCD_RES_APP_VIEW;
+    int rc = ocd_dbw_views_call(x->db, x->j->wa_method, x->j->user_id, x->j->wa_args, x->j->target_user_id, r, &answer);
+    ocd_mcp_buf_free(&x->b);
+    memset(&x->b, 0, sizeof x->b);
+    if (answer) ocd_mcp_put(&x->b, answer);
+    free(answer);
+    if (rc != 0) {
+        ocd_dbres_free(r);
+        x->ok = 0;
+        snprintf(x->detail, sizeof x->detail, "views");
+        return;
+    }
+    snprintf(x->detail, sizeof x->detail, "view=%llu", (unsigned long long)r->message_id);
+    r->next = x->chain;
+    x->chain = r;
+}
+
 ocd_dbres *ocd_dbw_process_webapi_read(sqlite3 *db, const ocd_job *j) {
     wa_ctx x;
     wa_begin(&x, db, j);
@@ -2523,6 +2894,7 @@ ocd_dbres *ocd_dbw_process_webapi_read(sqlite3 *db, const ocd_job *j) {
     case OCD_WA_BM_LIST:              m_bookmarks_list(&x); break;
     case OCD_WA_FILES_INFO:           m_files_info(&x); break;
     case OCD_WA_FILES_LIST:           m_files_list(&x); break;
+    case OCD_WA_APPS_CONN_OPEN:       m_apps_conn_open(&x); break;
     default:                          wa_fail(&x, "unknown_method"); break;
     }
     return wa_done(&x);
@@ -2553,6 +2925,11 @@ ocd_dbres *ocd_dbw_process_webapi_write(ocd_dbwriter *w, const ocd_job *j) {
     case OCD_WA_CONV_INVITE:          m_invite(&x); break;
     case OCD_WA_CONV_KICK:            m_kick(&x); break;
     case OCD_WA_CONV_LEAVE:           m_leave(&x); break;
+    case OCD_WA_CONV_OPEN:            m_conv_open(&x); break;
+    case OCD_WA_CONV_CLOSE:           m_conv_close(&x); break;
+    case OCD_WA_CONV_JOIN:            m_conv_join(&x); break;
+    case OCD_WA_CONV_CREATE:          m_conv_create(&x); break;
+    case OCD_WA_CHAT_EPHEMERAL:       m_ephemeral(&x); break;
     case OCD_WA_CONV_RENAME:          m_conv_update(&x, OCW_CHUP_RENAME, "name"); break;
     case OCD_WA_CONV_ARCHIVE:         m_conv_update(&x, OCW_CHUP_ARCHIVE, NULL); break;
     case OCD_WA_CONV_UNARCHIVE:       m_conv_update(&x, OCW_CHUP_UNARCHIVE, NULL); break;
@@ -2562,6 +2939,8 @@ ocd_dbres *ocd_dbw_process_webapi_write(ocd_dbwriter *w, const ocd_job *j) {
     case OCD_WA_FILES_UPLOAD_URL:     m_files_upload_url(&x); break;
     case OCD_WA_FILES_COMPLETE:       m_files_complete(&x); break;
     case OCD_WA_FILES_DELETE:         m_files_delete(&x); break;
+    case OCD_WA_VIEWS_OPEN: case OCD_WA_VIEWS_PUSH: case OCD_WA_VIEWS_UPDATE: case OCD_WA_VIEWS_PUBLISH:
+                                      m_views(&x); break;
     default: wa_fail(&x, "unknown_method"); break;
     }
     return wa_done(&x);

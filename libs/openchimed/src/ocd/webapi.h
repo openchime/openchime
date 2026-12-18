@@ -118,6 +118,9 @@ typedef enum {
     OCD_WA_BM_LIST, OCD_WA_BM_ADD, OCD_WA_BM_EDIT, OCD_WA_BM_REMOVE,
     OCD_WA_FILES_LIST, OCD_WA_FILES_INFO, OCD_WA_FILES_UPLOAD_URL, OCD_WA_FILES_COMPLETE, OCD_WA_FILES_DELETE,
     OCD_WA_TEAM_INFO, OCD_WA_EMOJI_LIST,
+    OCD_WA_CONV_OPEN, OCD_WA_CONV_CLOSE, OCD_WA_CONV_JOIN, OCD_WA_CONV_CREATE,
+    OCD_WA_APPS_CONN_OPEN,
+    OCD_WA_VIEWS_OPEN, OCD_WA_VIEWS_PUSH, OCD_WA_VIEWS_UPDATE, OCD_WA_VIEWS_PUBLISH,
     OCD_WA_N
 } ocd_webapi_method_id;
 
@@ -132,6 +135,13 @@ typedef struct {
     const char          *scope_private;
     ocd_webapi_bucket    bucket;
 } ocd_webapi_method;
+
+/* 1 when only an app's bot token may call method `id` (docs/details/APPS.md
+ * §4): opening, closing and joining conversations, and making channels. */
+int ocd_webapi_bot_only(ocd_webapi_method_id id);
+/* 1 when only an app-level token may call method `id`, and it nothing else:
+ * apps.connections.open (Socket Mode, APPS.md §5.3). */
+int ocd_webapi_app_level_only(ocd_webapi_method_id id);
 
 /* The method `len` bytes at `name` names, or NULL. */
 const ocd_webapi_method *ocd_webapi_method_find(const char *name, size_t len);

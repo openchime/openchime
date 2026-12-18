@@ -15,6 +15,13 @@
 #include <string.h>
 
 #include "ocw/protocol.h"
+#include "ocd/apppkg.h"
+#include "ocd/tgz.h"
+
+#include <fcntl.h>
+#include <sqlite3.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 static uint8_t g_fr[OCW_MAX_FRAME_SIZE];
 
@@ -860,6 +867,97 @@ static void test_usage_heavy_app(void) {
     room_close(&r);
 }
 
+/* A package of `mf`, signed with the workspace's own key as `openchimed
+ * --sign-app` signs it on the server: its bytes (heap) and length. */
+static uint8_t *apps_package(const char *data_dir, const char *mf, size_t *len) {
+    char ident[700], pem[OCD_EXPORTKEY_PEM];
+    snprintf(ident, sizeof ident, "%s/identity/identity.db", data_dir);
+    sqlite3 *db = NULL;
+    uint8_t *b = NULL;
+    char *sql = sqlite3_mprintf("ATTACH %Q AS ident;", ident);
+    int ok = sqlite3_open(":memory:", &db) == SQLITE_OK && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK &&
+             ocd_appkey_load(db, 0, 0, pem) == 0;
+    sqlite3_free(sql);
+    sqlite3_close(db);
+    if (!ok) return NULL;
+    int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
+    ocd_tgz *t = ocd_tgz_create(fd, 0);
+    ocd_tgz_file(t, "manifest.json", strlen(mf));
+    ocd_tgz_data(t, mf, strlen(mf));
+    ocd_tgz_finish(t);
+    ocd_tgz_free(t);
+    lseek(fd, 0, SEEK_SET);
+    ocd_apppkg p;
+    if (ocd_apppkg_read(fd, &p, NULL, 0) == 0) {
+        if (ocd_apppkg_write_signed(out, &p, pem, NULL, 0) == 0) {
+            off_t n = lseek(out, 0, SEEK_END);
+            lseek(out, 0, SEEK_SET);
+            if (n > 0 && (b = malloc((size_t)n)) && read(out, b, (size_t)n) != (ssize_t)n) { free(b); b = NULL; }
+            *len = b ? (size_t)n : 0;
+        }
+        ocd_apppkg_free(&p);
+    }
+    for (volatile char *z = pem; z < pem + sizeof pem; z++) *z = 0;
+    close(fd); close(out);
+    return b;
+}
+
+/* Admin > Apps (docs/details/APPS.md §9): empty, said; a package uploaded from
+ * a file waits, told in words (what it may do, its commands) with Install
+ * and Decline; installed, its secrets once, each copied, until Done; then
+ * listed; uninstalled after asking, its bot off and the list empty again. */
+static void test_apps_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    ui_client *a = app_as(&r, "alice");
+    CHECK(a != NULL);
+    if (a) {
+        static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+            "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+            "\"delivery\":\"http\",\"urls\":{\"events\":\"https://me.example/events\",\"commands\":\"https://me.example/commands\"},"
+            "\"scopes\":[\"chat:write\",\"commands\"],"
+            "\"commands\":[{\"name\":\"standup\",\"description\":\"Post today's update\",\"scope\":\"workspace\"}]}";
+        char data[700], id[96], clip[200];
+        snprintf(data, sizeof data, "%s/data", r.f.d->dir);
+        size_t n = 0;
+        uint8_t *pkg = apps_package(data, MF, &n);
+        CHECK(pkg != NULL);
+        const char *names[1] = { "standup-1.0.0.tar.gz" };
+        const void *bodies[1] = { pkg };
+        CHECK(pkg && ui_files(a, names, bodies, &n, 1) == 0);
+        CHECK(ui_click_id(a, "rail.admin") == 0 && ui_sync(a) == 0 && ui_click_id(a, "admin.tab.apps") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "No apps yet.", 20) && ui_tree_has(a, "admin.apps.upload", NULL, 0));
+        CHECK(ui_click_id(a, "admin.apps.upload") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "Standup 1.0.0: waiting for approval", 40) && ui_shows(a, "It may:") &&
+                        ui_shows(a, "/standup: Post today's update"));
+        long long up = ui_db_int(r.f.d, "SELECT id FROM app_pending WHERE app_key='standup'");
+        CHECK(up > 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM app_installs") == 0);
+        snprintf(id, sizeof id, "admin.upload.%lld.approve", up);
+        CHECK(ui_click_id(a, id) == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "Standup is installed", 40) && ui_shows(a, "they are not shown again") &&
+                        ui_tree_has(a, "admin.apps.secret.bot", NULL, 0) && ui_tree_has(a, "admin.apps.secret.signing", NULL, 0) &&
+                        !ui_tree_has(a, "admin.apps.secret.level", NULL, 0));
+        CHECK(ui_click_id(a, "admin.apps.secret.bot") == 0 && ui_sync(a) == 0 && copied(a, clip, sizeof clip) && strncmp(clip, "ocpt_", 5) == 0);
+        CHECK(ui_click_id(a, "admin.apps.secret.signing") == 0 && ui_sync(a) == 0 && copied(a, clip, sizeof clip) && strlen(clip) == 64);
+        CHECK(ui_click_id(a, "admin.apps.secret.done") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, !ui_shows(a, "they are not shown again") && shows_soon(a, "Standup 1.0.0", 20) && ui_shows(a, "runs elsewhere"));
+        long long inst = ui_db_int(r.f.d, "SELECT id FROM app_installs WHERE app_key='standup' AND uninstalled_at_ms=0");
+        long long bot = ui_db_int(r.f.d, "SELECT bot_user_id FROM app_installs WHERE app_key='standup'");
+        CHECK(inst > 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM users WHERE kind='bot' AND display_name='Standup' AND disabled=0") == 1);
+        snprintf(id, sizeof id, "admin.app.%lld.uninstall", inst);
+        CHECK(ui_click_id(a, id) == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, ui_shows(a, "Uninstall Standup?") && ui_shows(a, "What it posted stays."));
+        CHECK(ui_click_id(a, "modal.button.uninstall") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "No apps yet.", 40));
+        char q[160];
+        snprintf(q, sizeof q, "SELECT disabled FROM users WHERE id=%lld", bot);
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM app_installs WHERE uninstalled_at_ms>0") == 1 && ui_db_int(r.f.d, q) == 1);
+        free(pkg);
+    }
+    room_close(&r);
+}
+
 int run_admin_tests(void) {
     printf("admin: invitations, roles, removal, resets, alerts, blocks, audit, usage, storage, the console\n");
     if (ui_goldens_ready() != 0) { failures++; return failures; }
@@ -872,5 +970,6 @@ int run_admin_tests(void) {
     FLOW(usage_heavy_app);
     FLOW(members_app);
     FLOW(getting_started_app);
+    FLOW(apps_app);
     return failures;
 }

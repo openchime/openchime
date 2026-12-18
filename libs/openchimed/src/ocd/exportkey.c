@@ -22,7 +22,7 @@ static int rng_open(rng *r) {
 }
 static void rng_close(rng *r) { mbedtls_ctr_drbg_free(&r->d); mbedtls_entropy_free(&r->e); }
 
-static int generate(char pem[OCD_EXPORTKEY_PEM]) {
+int ocd_exportkey_generate(char pem[OCD_EXPORTKEY_PEM]) {
     rng r;
     mbedtls_pk_context k;
     mbedtls_pk_init(&k);
@@ -44,7 +44,7 @@ int ocd_exportkey_load(sqlite3 *db, int make, uint64_t now_ms, char pem[OCD_EXPO
             snprintf(pem, OCD_EXPORTKEY_PEM, "%s", (const char *)sqlite3_column_text(st, 0));
         sqlite3_finalize(st);
         if (pem[0]) return 0;
-        if (!make || go || generate(pem) != 0) return -1;
+        if (!make || go || ocd_exportkey_generate(pem) != 0) return -1;
         if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO ident.export_key(id, key_pem, created_at_ms) VALUES (1,?1,?2);", -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_text(st, 1, pem, -1, SQLITE_STATIC);
             sqlite3_bind_int64(st, 2, (sqlite3_int64)now_ms);

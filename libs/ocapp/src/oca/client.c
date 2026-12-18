@@ -2505,6 +2505,135 @@ static void outwh_cmd(oca_client *c, int type, uint64_t id, uint64_t arg) {
 }
 
 void oca_client_list_outgoing_webhooks(oca_client *c) { outwh_cmd(c, OCA_CMD_LIST_OUTWH, 0, 0); }
+
+void oca_client_list_apps(oca_client *c) { outwh_cmd(c, OCA_CMD_LIST_APPS, 0, 0); }
+
+void oca_client_app_commands(oca_client *c, uint64_t channel_id) {
+    if (!c || !channel_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_COMMANDS);
+    if (!cmd) return;
+    cmd->channel_id = channel_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+static int app_run(oca_client *c, uint64_t ch, uint64_t thread, uint64_t msg, uint64_t install, uint8_t kind, const char *text) {
+    if (!c || !ch || !text || !*text || strlen(text) > OCW_MAX_BODY_SIZE) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_RUN);
+    if (!cmd || !(cmd->body = strdup(text))) { oca_cmd_free(cmd); return -1; }
+    cmd->channel_id = ch;
+    cmd->app_thread = thread;
+    cmd->message_id = msg;
+    cmd->app_install = install;
+    cmd->app_kind = kind;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+
+int oca_client_app_command(oca_client *c, uint64_t channel_id, uint64_t thread_root, const char *line) {
+    if (!line || line[0] != '/') return -1;
+    return app_run(c, channel_id, thread_root, 0, 0, OCW_APP_RUN_COMMAND, line);
+}
+
+int oca_client_app_shortcut(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t install_id, const char *callback_id) {
+    return app_run(c, channel_id, 0, message_id, install_id, message_id ? OCW_APP_RUN_MESSAGE : OCW_APP_RUN_GLOBAL, callback_id);
+}
+int oca_client_app_action(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el, const char *value) {
+    if (!c || block > 0xFFFF || el < -1 || el > 0x7FFF || (!view_id && (!channel_id || !message_id))) return -1;
+    if (value && strlen(value) > OCW_BLOCKS_MAX) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_ACTION);
+    if (!cmd || !(cmd->body = strdup(value ? value : ""))) { oca_cmd_free(cmd); return -1; }
+    cmd->app_kind = view_id ? OCW_APP_SURFACE_VIEW : OCW_APP_SURFACE_MESSAGE;
+    cmd->channel_id = channel_id;
+    cmd->message_id = message_id;
+    cmd->app_install = view_id;
+    cmd->app_block = (uint16_t)block;
+    cmd->app_el = (int16_t)el;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+
+int oca_client_view_submit(oca_client *c, uint64_t view_id, int closed, const char *values) {
+    if (!c || !view_id || (values && strlen(values) > OCW_BLOCKS_MAX)) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_VIEW_SUBMIT);
+    if (!cmd || !(cmd->body = strdup(values ? values : ""))) { oca_cmd_free(cmd); return -1; }
+    cmd->app_install = view_id;
+    cmd->app_kind = closed ? 1 : 0;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+
+void oca_client_app_home(oca_client *c, uint64_t bot_user_id) {
+    if (!c || !bot_user_id) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_HOME);
+    if (!cmd) return;
+    cmd->app_install = bot_user_id;
+    oca_queue_push(&c->cmds, cmd);
+}
+
+int oca_client_upload_app(oca_client *c, const uint8_t *pkg, size_t len) {
+    if (!c || !pkg || !len || len > OCW_APP_PACKAGE_MAX) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_UPLOAD_APP);
+    if (!cmd || !(cmd->blob = malloc(len))) { oca_cmd_free(cmd); return -1; }
+    memcpy(cmd->blob, pkg, len);
+    cmd->blob_len = len;
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+void oca_client_decide_app(oca_client *c, uint64_t pending_id, int approve) {
+    if (pending_id) outwh_cmd(c, OCA_CMD_DECIDE_APP, pending_id, approve ? 1 : 0);
+}
+void oca_client_uninstall_app(oca_client *c, uint64_t install_id) {
+    if (install_id) outwh_cmd(c, OCA_CMD_UNINSTALL_APP, install_id, 0);
+}
+void oca_client_set_app_runtime(oca_client *c, uint64_t install_id, int on) {
+    if (install_id) outwh_cmd(c, OCA_CMD_APP_RUNTIME, install_id, on ? 1 : 0);
+}
+int oca_client_set_app_secret(oca_client *c, uint64_t install_id, const char *name, const char *value) {
+    if (!c || !install_id || !name || !*name || strlen(name) > OCW_APP_SECRET_NAME_MAX || !value ||
+        strlen(value) > OCW_APP_SECRET_VALUE_MAX) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_SET_APP_SECRET);
+    if (!cmd) return -1;
+    cmd->message_id = install_id;
+    cmd->body = strdup(name);
+    cmd->body2 = strdup(value);
+    if (!cmd->body || !cmd->body2) { oca_cmd_free(cmd); return -1; }
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+void oca_client_rotate_app_hook(oca_client *c, uint64_t install_id) {
+    if (install_id) outwh_cmd(c, OCA_CMD_ROTATE_APP_HOOK, install_id, 0);
+}
+void oca_client_app_links(oca_client *c, int all) {
+    if (c) outwh_cmd(c, OCA_CMD_APP_LINKS, 0, all ? 1 : 0);
+}
+int oca_client_app_link_revoke(oca_client *c, uint64_t install_id, uint64_t user_id, const char *provider) {
+    if (!c || !install_id || !provider || !*provider || strlen(provider) > 63) return -1;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_LINK_REVOKE);
+    if (!cmd) return -1;
+    cmd->message_id = install_id;
+    cmd->channel_id = user_id;
+    cmd->body = strdup(provider);
+    if (!cmd->body) { oca_cmd_free(cmd); return -1; }
+    oca_queue_push(&c->cmds, cmd);
+    return 0;
+}
+void oca_client_app_delegate(oca_client *c, int op, const char *key) {
+    if (!c || op < OCW_APP_DELEGATE_LIST || op > OCW_APP_DELEGATE_REMOVE) return;
+    if (op != OCW_APP_DELEGATE_LIST && (!key || !*key)) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_DELEGATE);
+    if (!cmd) return;
+    cmd->channel_id = (uint64_t)op;
+    cmd->body = strdup(key ? key : "");
+    oca_queue_push(&c->cmds, cmd);
+}
+void oca_client_app_code(oca_client *c, int op, const char *code) {
+    if (!c || op < OCW_APP_CODE_FIND || op > OCW_APP_CODE_DECLINE || !code || !*code || strlen(code) > 32) return;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_CODE);
+    if (!cmd) return;
+    cmd->channel_id = (uint64_t)op;
+    cmd->body = strdup(code);
+    oca_queue_push(&c->cmds, cmd);
+}
 void oca_client_set_outgoing_webhook(oca_client *c, uint64_t webhook_id, int enabled) {
     if (webhook_id) outwh_cmd(c, OCA_CMD_SET_OUTWH, webhook_id, enabled ? 1 : 0);
 }

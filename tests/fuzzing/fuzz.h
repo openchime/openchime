@@ -43,6 +43,10 @@ int oc_fuzz_idtoken(const uint8_t *data, size_t len);
 int oc_fuzz_image(const uint8_t *data, size_t len);
 /* The session state machine: the loop's dispatch and the writer (session.c). */
 int oc_fuzz_session(const uint8_t *data, size_t len);
+/* Apps (docs/details/APPS.md): a manifest, Block Kit, an uploaded package. */
+int oc_fuzz_manifest(const uint8_t *data, size_t len);
+int oc_fuzz_blocks(const uint8_t *data, size_t len);
+int oc_fuzz_apppkg(const uint8_t *data, size_t len);
 
 /* A frame the daemon wrote, read by the client's decoder for its type: that
  * decoder's ocw_result, or OC_FUZZ_NOT_SENT for a type the daemon never sends. */

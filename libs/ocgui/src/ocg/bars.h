@@ -85,6 +85,7 @@ enum {
     OCG_AT_ALERTACK,      /* payload: Admin > Alerts hit-box index — acknowledge it (or all) */
     OCG_AT_AGENTBTN,      /* payload: Admin > Agents button index (agtbtns) — press it */
     OCG_AT_WEBHOOKBTN,    /* payload: Admin > Webhooks button index (whbtns) — press it */
+    OCG_AT_APPBTN,        /* payload: Admin > Apps button index (ocg_apps_btns) — press it */
     OCG_AT_PREFCAT,       /* payload: Preferences' category (PC_*) — show it */
     OCG_AT_SUMITEM,       /* payload: a citation's number (go to its message), or 100000 + a topic (show/hide its details) */
     OCG_AT_SUMCAL,        /* payload: 1 previous month, 2 next, else a day as YYYYMMDD — the summary range card */

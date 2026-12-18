@@ -46,6 +46,14 @@
 #define OCD_OAUTH_TOKEN_PATH      "/oauth/token"
 #define OCD_OAUTH_REGISTER_PATH   "/oauth/register"
 
+/* An app installed by OAuth (docs/details/APPS.md §9.2): the authorize page an
+ * owner or admin is sent to, the method a service exchanges the code at, and
+ * a rotating bot token's life and the refresh token that renews it. */
+#define OCD_APP_AUTHORIZE_PATH    "/oauth/v2/authorize"
+#define OCD_APP_ACCESS_METHOD     "oauth.v2.access"
+#define OCD_APP_REFRESH_PREFIX    "ocar_"
+#define OCD_APP_TOKEN_TTL_S       43200u          /* twelve hours */
+
 /* The workspace's origin from a request's Host: "https://<host>". 0, or -1
  * when the host holds anything a host name or an address with a port cannot. */
 int ocd_oauth_base(const char *host, size_t len, char *out, size_t cap);
@@ -129,6 +137,14 @@ typedef struct {
     char refresh[OCD_OAUTH_TOKEN_MAX];
 } ocd_oauth_token_req;
 
+/* An app's authorize request (GET /oauth/v2/authorize's query): `client_id`
+ * the app's id, a `redirect_uri`, an S256 `code_challenge`, a `state`, and
+ * optionally `scope`, the scopes asked for, comma- or space-separated, into
+ * `resource` (the app's manifest decides which it gets; asking for another is
+ * refused when the request begins). A reload carries `request` and `code` as
+ * ocd_oauth_parse_authorize's does. 0, or -1 with the page's sentence. */
+int ocd_oauth_parse_app_authorize(const char *query, size_t len, ocd_oauth_authorize *out, char *err, size_t errcap);
+
 /* Read a token request's form body. NULL, or the OAuth error code to answer
  * ("invalid_request", "unsupported_grant_type"). */
 const char *ocd_oauth_parse_token(const char *form, size_t len, ocd_oauth_token_req *out);
@@ -163,7 +179,9 @@ typedef enum {
     OCD_OAUTH_PAGE_PENDING = 1,   /* name the client, show the code, reload itself */
     OCD_OAUTH_PAGE_EXPIRED,       /* the request waited too long */
     OCD_OAUTH_PAGE_REFUSED,       /* `message` says why */
-    OCD_OAUTH_PAGE_OFF            /* connections are off on this workspace */
+    OCD_OAUTH_PAGE_OFF,           /* connections are off on this workspace */
+    OCD_OAUTH_PAGE_APP_PENDING,   /* an app's install: name it, show the code, reload itself */
+    OCD_OAUTH_PAGE_APP_EXPIRED    /* ...and waited too long */
 } ocd_oauth_page_kind;
 /* `reload` is the path and query the pending page reloads to. */
 void ocd_oauth_page(ocd_mcp_buf *b, ocd_oauth_page_kind kind, const char *client_name, const char *code,

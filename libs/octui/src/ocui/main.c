@@ -62,6 +62,7 @@
 #include "ocui/sidebar.h"    /* the sidebar's rows */
 #include "ocui/dictate.h"    /* voice input */
 #include "ocui/call.h"       /* taking part in calls */
+#include "ocui/blocks.h"     /* apps' blocks, as text and choices */
 #include "ocs/env.h"        /* the development inputs */
 #include "oca/emoticon.h"   /* typed emoticons (compose.emoticons) */
 #include "ocw/protocol.h"   /* OCW_PRESENCE_*, OCW_SESSION_TOKEN_LEN */
@@ -487,7 +488,8 @@ static void append_msg_rows(rows_t *r, const oca_model *mdl, const oca_msg *m, u
         }
     } else {
         msg_nick(nick, sizeof nick, m, me, ch);
-        snprintf(line, sizeof line, "%s  %s%s", stamp, nick, oca_model_user_is_agent(mdl, m->author_id) ? "  [Agent]" : "");
+        snprintf(line, sizeof line, "%s  %s%s", stamp, nick, oca_model_user_is_agent(mdl, m->author_id) ? "  [Agent]"
+                                                           : oca_model_user_is_bot(mdl, m->author_id) ? "  [App]" : "");
         if (m->via[0]) {   /* posted through an AI client (AUTH.md §8.13) */
             size_t l = strlen(line);
             snprintf(line + l, sizeof line - l, "  via %s", m->via);
@@ -520,6 +522,10 @@ static void append_msg_rows(rows_t *r, const oca_model *mdl, const oca_msg *m, u
         int covering = m->body && !spoilers_shown(m->message_id) && has_spoilers(m->body);
         char *cov = covering ? oct_rt_spoilers_covered(m->body, strlen(m->body)) : NULL;
         const char *src = covering ? (cov ? cov : "") : m->body ? m->body : "";   /* no memory shows nothing */
+        /* An app's blocks are the message (APPS.md §7), as their text form
+         * (TUIKIT.md §Blocks); its own text is what a notification says. */
+        char *btext = m->blocks ? ocui_blocks_text(m->blocks) : NULL;
+        if (btext) src = btext;
         oct_rt_clock k;
         oca_model_clock(NULL, (int64_t)ocs_clock_wall_ms(), &k);
         k.time24 = !(g_cfg && !g_cfg->time_24h);
@@ -537,6 +543,7 @@ static void append_msg_rows(rows_t *r, const oca_model *mdl, const oca_msg *m, u
         free(linked);
         free(loc);
         free(cov);
+        free(btext);
         if (!tui_expanded(m->message_id)) {
             size_t chars = 0, rows = r->n - body_first;
             for (const char *q = m->body ? m->body : ""; *q; q++) if (((unsigned char)*q & 0xC0) != 0x80) chars++;
@@ -757,6 +764,22 @@ static void build_rows(rows_t *r, const oca_model *m, const oca_channel *ch, uin
             for (size_t k = first; k < r->n; k++) r->v[k].mi = (int)i;
         }
         append_msg_rows(r, m, &ch->msgs[i], me, width, ch, 1, (int)i);
+    }
+    /* Messages only you see (chat.postEphemeral): after what is stored, never
+     * selected, gone on reload. */
+    for (size_t i = 0; i < m->n_ephemerals; i++) {
+        const oca_ephemeral *e = &m->ephemerals[i];
+        if (e->channel_id != ch->channel_id) continue;
+        const char *who = oca_model_user_name(m, e->author_id);
+        char *btext = e->blocks ? ocui_blocks_text(e->blocks) : NULL;
+        const char *said = btext ? btext : e->body ? e->body : "";
+        char *line = malloc(strlen(said) + 160);
+        if (!line) { free(btext); continue; }
+        sprintf(line, "  (only visible to you) %s%s: %s", !e->author_id ? "OpenChime" : who && who[0] ? who : "An app",
+                oca_model_user_is_bot(m, e->author_id) ? " [App]" : "", said);
+        wrap_push(r, line, TK_BLACK | TK_BOLD, width, 4);
+        free(line);
+        free(btext);
     }
     if (ch->n_msgs == 0 || !oca_model_receipts_on(m)) return;   /* the workspace has none (REQ-090) */
     uint64_t last = ch->msgs[ch->n_msgs - 1].message_id;
@@ -1056,7 +1079,7 @@ static void build_search_rows(rows_t *r, const oca_model *m, int width) {
         if (s->server_time) { time_t t = (time_t)(s->server_time / 1000); struct tm tv;
             if (ocs_localtime_r(&t, &tv)) strftime(stamp, sizeof stamp, "%H:%M", &tv); }
         snprintf(line, sizeof line, "#%s  %s  user%llu%s:", cn, stamp, (unsigned long long)s->author_id,
-                 oca_model_user_is_agent(m, s->author_id) ? " [Agent]" : "");
+                 oca_model_user_is_agent(m, s->author_id) ? " [Agent]" : oca_model_user_is_bot(m, s->author_id) ? " [App]" : "");
         char *hd = malloc(strlen(line) + 1);
         if (hd) { strcpy(hd, line); rows_push(r, hd, TK_CYAN); }
         char said[1024];   /* an action reads "<name> <text>" (REQ-058) */
@@ -1712,13 +1735,294 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        /* channels not visited in a while: the list, all of them left or
         * muted, or one left */
        ACT_TIDY, ACT_TIDY_LEAVE_ALL, ACT_TIDY_MUTE_ALL, ACT_TIDY0, ACT_TIDY_LAST = ACT_TIDY0 + 23,
+       /* apps (docs/details/APPS.md §9): the list, one chosen; a package
+        * uploaded; an upload approved or declined; an install ended (asked
+        * twice), its runtime switched; the delegate keys, one added or removed */
+       ACT_APPS, ACT_APP0, ACT_APP_LAST = ACT_APP0 + 23, ACT_APP_UPLOAD, ACT_APP_APPROVE, ACT_APP_DECLINE,
+       ACT_APP_UNINSTALL, ACT_APP_UNINSTALL_YES, ACT_APP_RUNTIME, ACT_APP_KEYS, ACT_APP_KEY_ADD,
+       ACT_APPKEY0, ACT_APPKEY_LAST = ACT_APPKEY0 + 23, ACT_APP_CODE, ACT_APP_CODE_APPROVE, ACT_APP_CODE_DECLINE,
+       /* apps' shortcuts (APPS.md §6): the model's app_cmds[i] is ACT_APPSC0 + i */
+       ACT_APPSC0, ACT_APPSC_LAST = ACT_APPSC0 + OCW_APP_COMMANDS_MAX - 1,
+       /* apps' blocks (APPS.md §7.2): a choice of the blocks acted on, an
+        * option of a menu, a view's line (nothing to do), its Submit and
+        * Cancel, a button's confirmation; an app's Home tab opened */
+       ACT_BK0, ACT_BK_LAST = ACT_BK0 + 47, ACT_BKOPT0, ACT_BKOPT_LAST = ACT_BKOPT0 + 47,
+       ACT_BK_TEXT, ACT_BK_SUBMIT, ACT_BK_CANCEL, ACT_BK_CONFIRM, ACT_APP_HOME,
+       /* in-workspace apps' services (APPS.md §10, §11): a secret set, the
+        * inbound webhook address made anew; the accounts connected to apps,
+        * one's own or everyone's, and one ended */
+       ACT_APP_SECRET, ACT_APP_HOOK, ACT_LINKS_MINE, ACT_LINKS_ALL, ACT_LINK0, ACT_LINK_LAST = ACT_LINK0 + 23,
        ACT_SUM_NOTICE0 };
 typedef struct { const char *label; int id; } menuitem;
-static menuitem g_menu[1 + OCW_SCOPES_MAX];
+static menuitem g_menu[1 + OCW_SCOPES_MAX + 8 > 112 ? 1 + OCW_SCOPES_MAX + 8 : 112];   /* a view: its lines and choices */
+/* The labels of apps' shortcuts in a menu: "New update (Standup)". */
+static char g_appsc_labels[OCW_APP_COMMANDS_MAX][120];
+static int      g_nmenu;
+/* Add the shortcuts of `kind` the model holds for `cid` to the launcher's
+ * `out` (`cap` of them) or, with `out` NULL, to the action menu: how many. */
+static int appsc_items(const oca_model *m, uint64_t cid, uint8_t kind, tk_pal_item *out, int cap) {
+    int n = 0;
+    if (!m->app_cmds_have || m->app_cmds_channel != cid) return 0;
+    for (size_t i = 0; i < m->n_app_cmds && i < OCW_APP_COMMANDS_MAX && n < cap; i++) {
+        if (m->app_cmds[i].kind != kind) continue;
+        snprintf(g_appsc_labels[i], sizeof g_appsc_labels[i], "%.60s (%.40s)", m->app_cmds[i].name, m->app_cmds[i].app_name);
+        if (out) out[n] = (tk_pal_item){ "Apps", g_appsc_labels[i], m->app_cmds[i].description, NULL, ACT_APPSC0 + (int)i };
+        else if (g_nmenu < (int)(sizeof g_menu / sizeof g_menu[0])) g_menu[g_nmenu++] = (menuitem){ g_appsc_labels[i], ACT_APPSC0 + (int)i };
+        n++;
+    }
+    return n;
+}
+
+/* ---- apps' blocks, acted on (docs/details/APPS.md §7.2) ----------------------------
+ * A message's blocks offer their choices in its menu; an app's modal or Home
+ * tab is a menu of its own: its lines to read, its choices, then Submit and
+ * Cancel. A choice is pressed, toggled, picked from its options, or typed at
+ * a prompt; in a modal's input it is kept for Submit, elsewhere sent at once. */
+#define BK_MAX 48
+#define BK_VIEW_BIT (1ull << 63)
+#define MENU_CAP ((int)(sizeof g_menu / sizeof g_menu[0]))
+static struct { uint64_t owner, cid, mid, view, home_bot; } g_bk;
+static oct_bk_doc  g_bk_doc;  static int g_bk_doc_ok;
+static oct_bk_view g_bk_view; static int g_bk_view_ok;
+static ocui_bk_choice g_bk_ch[BK_MAX];
+static int  g_bk_n, g_bk_k = -1;
+static char g_bk_lines[40][160], g_bk_opts[BK_MAX][160];
+static char g_bk_title[128], g_bk_sub_title[128], g_bk_prompt[300], g_bk_submit[64], g_bk_close[64];
+static char g_bk_ok[64], g_bk_deny[64];
+static uint32_t g_bk_seen;
+static uint64_t g_bk_modal_top, g_bk_modal_ids[OCA_MODALS_MAX];
+static size_t   g_bk_n_modal_ids;
+
+static void bk_free(void) {
+    if (g_bk_doc_ok) oct_blocks_free(&g_bk_doc);
+    if (g_bk_view_ok) oct_blocks_view_free(&g_bk_view);
+    g_bk_doc_ok = g_bk_view_ok = 0;
+}
+
+static const oca_appview *bk_appview(const oca_model *m, uint64_t view) {
+    for (size_t i = 0; m && i < m->n_modals; i++) if (m->modals[i].id == view) return &m->modals[i];
+    for (size_t i = 0; m && i < m->n_homes; i++) if (m->homes[i].id == view) return &m->homes[i];
+    return NULL;
+}
+
+/* g_bk's blocks, read again from the model. */
+static const oct_bk_doc *bk_doc(const oca_model *m) {
+    bk_free();
+    char err[160];
+    if (g_bk.view) {
+        const oca_appview *av = bk_appview(m, g_bk.view);
+        if (!av || !av->json) return NULL;
+        g_bk_view_ok = oct_blocks_view_parse(av->json, strlen(av->json), 0, &g_bk_view, err, sizeof err) == 0;
+        return g_bk_view_ok ? &g_bk_view.doc : NULL;
+    }
+    const oca_channel *c = oca_model_channel((oca_model *)m, g_bk.cid);
+    const oca_msg *msg = NULL;
+    for (size_t k = 0; c && k < c->n_msgs && !msg; k++) if (c->msgs[k].message_id == g_bk.mid) msg = &c->msgs[k];
+    for (size_t k = 0; !msg && k < m->n_thread_msgs; k++) if (m->thread_msgs[k].message_id == g_bk.mid) msg = &m->thread_msgs[k];
+    if (!msg || !msg->blocks || msg->deleted) return NULL;
+    g_bk_doc_ok = oct_blocks_parse(msg->blocks, strlen(msg->blocks), OCT_BK_SURFACE_MESSAGE, 0, &g_bk_doc, err, sizeof err) == 0;
+    return g_bk_doc_ok ? &g_bk_doc : NULL;
+}
+
+static const oct_bk_el *bk_el(const oct_bk_doc *d, size_t block, int el) {
+    if (!d || block >= d->n) return NULL;
+    const oct_bk_block *b = &d->b[block];
+    if (el < 0) return b->accessory;
+    return (size_t)el < b->n_els ? &b->els[el] : NULL;
+}
+
+static void bk_add_choices(const oct_bk_doc *d) {
+    g_bk_n = d ? ocui_blocks_choices(d, ocui_blocks_value, &g_bk.owner, g_bk_ch, BK_MAX) : 0;
+    for (int k = 0; k < g_bk_n && g_nmenu < MENU_CAP; k++) g_menu[g_nmenu++] = (menuitem){ g_bk_ch[k].label, ACT_BK0 + k };
+}
+
+/* Message `mid`'s choices, added to its menu. */
+static void bk_message_items(const oca_model *m, uint64_t cid, uint64_t mid) {
+    g_bk.owner = mid; g_bk.cid = cid; g_bk.mid = mid; g_bk.view = 0;
+    bk_add_choices(bk_doc(m));
+}
+
+/* View `view` as a menu: its lines, its choices, then Submit and Cancel (a
+ * Home tab: Close). Its title, or NULL when it is not here. */
+static const char *bk_view_menu(const oca_model *m, uint64_t view) {
+    g_bk.view = view; g_bk.owner = view | BK_VIEW_BIT; g_bk.cid = g_bk.mid = 0;
+    const oca_appview *av = bk_appview(m, view);
+    const oct_bk_doc *d = bk_doc(m);
+    if (!av || !d) return NULL;
+    g_nmenu = 0;
+    int nl = ocui_blocks_view_lines(&g_bk_view, av->errors, g_bk_lines, 40);
+    for (int i = 0; i < nl && g_nmenu < MENU_CAP - 2; i++) g_menu[g_nmenu++] = (menuitem){ g_bk_lines[i], ACT_BK_TEXT };
+    bk_add_choices(d);
+    if (g_nmenu > MENU_CAP - 2) g_nmenu = MENU_CAP - 2;
+    int home = g_bk_view.type == OCT_BK_VIEW_HOME, inputs = 0;
+    for (size_t b = 0; b < d->n; b++) inputs |= d->b[b].type == OCT_BK_INPUT;
+    if (!home && (g_bk_view.submit || inputs)) {
+        snprintf(g_bk_submit, sizeof g_bk_submit, "%s", g_bk_view.submit ? g_bk_view.submit : "Submit");
+        g_menu[g_nmenu++] = (menuitem){ g_bk_submit, ACT_BK_SUBMIT };
+    }
+    snprintf(g_bk_close, sizeof g_bk_close, "%s", home ? "Close" : g_bk_view.close ? g_bk_view.close : "Cancel");
+    g_menu[g_nmenu++] = (menuitem){ g_bk_close, ACT_BK_CANCEL };
+    if (home) snprintf(g_bk_title, sizeof g_bk_title, "%s: Home", av->app_name[0] ? av->app_name : "App");
+    else snprintf(g_bk_title, sizeof g_bk_title, "%s", g_bk_view.title ? g_bk_view.title : av->app_name);
+    return g_bk_title;
+}
+
+static void bk_send(oca_client *cl, size_t block, int el, const char *value) {
+    (void)oca_client_app_action(cl, g_bk.cid, g_bk.mid, g_bk.view, (unsigned)block, el, value ? value : "");
+}
+
+/* A value taken: kept; and sent at once unless a modal's input holds it. */
+static void bk_took(oca_client *cl, const oct_bk_doc *d, size_t block, int el, const char *value) {
+    ocui_blocks_value_set(g_bk.owner, block, el, value);
+    if (!d || block >= d->n || d->b[block].type != OCT_BK_INPUT || d->b[block].dispatch_action) bk_send(cl, block, el, value);
+}
+
+/* Choice `k` taken: 0 done; 1 its options are the menu (g_bk_sub_title); 2 a
+ * prompt asks for it (g_bk_prompt); 3 its confirmation is the menu. */
+static int bk_take(oca_client *cl, int k) {
+    const oct_bk_doc *d = bk_doc(oca_client_model(cl));
+    if (!d || k < 0 || k >= g_bk_n) return 0;
+    const ocui_bk_choice c = g_bk_ch[k];
+    const oct_bk_el *e = bk_el(d, c.block, c.el);
+    if (!e) return 0;
+    g_bk_k = k;
+    const char *cur = ocui_blocks_value(&g_bk.owner, c.block, c.el);
+    switch (c.kind) {
+    case OCUI_BK_PRESS: case OCUI_BK_LINK: {
+        if (e->type == OCT_EL_BUTTON && e->confirm) {
+            g_nmenu = 0;
+            snprintf(g_bk_ok, sizeof g_bk_ok, "%s", e->confirm->confirm ? e->confirm->confirm : "Confirm");
+            snprintf(g_bk_deny, sizeof g_bk_deny, "%s", e->confirm->deny ? e->confirm->deny : "Cancel");
+            if (e->confirm->text) {
+                snprintf(g_bk_lines[0], sizeof g_bk_lines[0], "%s", e->confirm->text);
+                g_menu[g_nmenu++] = (menuitem){ g_bk_lines[0], ACT_BK_TEXT };
+            }
+            g_menu[g_nmenu++] = (menuitem){ g_bk_ok, ACT_BK_CONFIRM };
+            g_menu[g_nmenu++] = (menuitem){ g_bk_deny, ACT_BK_CANCEL };
+            snprintf(g_bk_sub_title, sizeof g_bk_sub_title, "%s", e->confirm->title ? e->confirm->title : "Are you sure?");
+            return 3;
+        }
+        const char *v = "";
+        if (e->type == OCT_EL_OVERFLOW && c.opt >= 0 && (size_t)c.opt < e->n_opts) {
+            v = e->opts[c.opt].value ? e->opts[c.opt].value : "";
+            if (e->opts[c.opt].url) ocui_browser_open(e->opts[c.opt].url);
+        }
+        if (c.kind == OCUI_BK_LINK && e->url) ocui_browser_open(e->url);
+        bk_send(cl, c.block, c.el, v);
+        return 0;
+    }
+    case OCUI_BK_PICK: {
+        int n = ocui_blocks_options(e, cur, g_bk_opts, BK_MAX);
+        g_nmenu = 0;
+        for (int i = 0; i < n && g_nmenu < MENU_CAP; i++) g_menu[g_nmenu++] = (menuitem){ g_bk_opts[i], ACT_BKOPT0 + i };
+        snprintf(g_bk_sub_title, sizeof g_bk_sub_title, "%.120s", c.label);
+        return 1;
+    }
+    case OCUI_BK_TOGGLE: case OCUI_BK_CHOOSE: {
+        char *v = oct_blocks_toggle(e, cur, c.opt);
+        if (v) bk_took(cl, d, c.block, c.el, v);
+        free(v);
+        return 0;
+    }
+    default: {
+        int pick = e->type == OCT_EL_USERS_SELECT || e->type == OCT_EL_CONVERSATIONS_SELECT || e->type == OCT_EL_CHANNELS_SELECT;
+        snprintf(g_bk_prompt, sizeof g_bk_prompt, "%s%s", oct_blocks_prompt(e), pick && e->multi ? ", separated by commas" : "");
+        return 2;
+    }
+    }
+}
+
+/* Option `i` of the choice whose options are the menu. */
+static void bk_option(oca_client *cl, int i) {
+    const oct_bk_doc *d = bk_doc(oca_client_model(cl));
+    if (!d || g_bk_k < 0 || g_bk_k >= g_bk_n) return;
+    const ocui_bk_choice c = g_bk_ch[g_bk_k];
+    const oct_bk_el *e = bk_el(d, c.block, c.el);
+    if (!e) return;
+    char *v = oct_blocks_toggle(e, ocui_blocks_value(&g_bk.owner, c.block, c.el), i);
+    if (v) bk_took(cl, d, c.block, c.el, v);
+    free(v);
+}
+
+/* The button that asked first, confirmed. */
+static void bk_confirmed(oca_client *cl) {
+    if (g_bk_k < 0 || g_bk_k >= g_bk_n) return;
+    const oct_bk_doc *d = bk_doc(oca_client_model(cl));
+    const oct_bk_el *e = bk_el(d, g_bk_ch[g_bk_k].block, g_bk_ch[g_bk_k].el);
+    if (!e) return;
+    if (e->url) ocui_browser_open(e->url);
+    bk_send(cl, g_bk_ch[g_bk_k].block, g_bk_ch[g_bk_k].el, "");
+}
+
+/* The prompt's answer `in`: 0 taken, or -1 with why in `why`. */
+static int bk_answer(oca_client *cl, const char *in, char *why, size_t cap) {
+    const oca_model *m = oca_client_model(cl);
+    const oct_bk_doc *d = bk_doc(m);
+    if (!d || g_bk_k < 0 || g_bk_k >= g_bk_n) { snprintf(why, cap, "it is no longer there"); return -1; }
+    const ocui_bk_choice c = g_bk_ch[g_bk_k];
+    const oct_bk_el *e = bk_el(d, c.block, c.el);
+    if (!e) { snprintf(why, cap, "it is no longer there"); return -1; }
+    static char out[4096];
+    int pick = e->type == OCT_EL_USERS_SELECT || e->type == OCT_EL_CONVERSATIONS_SELECT || e->type == OCT_EL_CHANNELS_SELECT;
+    int rc = pick ? oca_views_pick(m, e->type, e->multi, in, out, sizeof out, why, cap)
+                  : oct_blocks_answer(e, in, ocs_utc_offset_min(), out, sizeof out, why, cap);
+    if (rc != 0) return -1;
+    bk_took(cl, d, c.block, c.el, out);
+    return 0;
+}
+
+/* The view's Submit, with its inputs' values; or its Cancel (`closed`). */
+static void bk_submit(oca_client *cl, int closed) {
+    if (!g_bk.view) return;
+    const oca_model *m = oca_client_model(cl);
+    const oca_appview *av = bk_appview(m, g_bk.view);
+    if (av && g_bk_view.type == OCT_BK_VIEW_HOME) { g_bk.home_bot = 0; return; }   /* a Home tab: put away */
+    const oct_bk_doc *d = bk_doc(m);
+    char *acc = NULL;
+    for (size_t b = 0; !closed && d && b < d->n; b++) {
+        if (d->b[b].type != OCT_BK_INPUT || !d->b[b].n_els) continue;
+        const oct_bk_el *e = &d->b[b].els[0];
+        const char *v = ocui_blocks_value(&g_bk.owner, b, 0);
+        char init[2048] = "";
+        if (!v) {
+            size_t at = 0;
+            for (size_t i = 0; i < e->n_initial && at < sizeof init - 1; i++)
+                at += (size_t)snprintf(init + at, sizeof init - at, "%s%s", i ? "\n" : "", e->initial[i]);
+            v = init;
+        }
+        if (v[0]) (void)oca_views_value_add(&acc, (unsigned)b, 0, v);
+    }
+    (void)oca_client_view_submit(cl, g_bk.view, closed, acc ? acc : "");
+    free(acc);
+}
+
+/* The views as the model holds them, each time they change: values of the
+ * modals gone dropped; the modal on top, new, to show (its id), or the one
+ * shown, changed (it again), or none left (0); `home` the Home tab asked for,
+ * come. Returns 1 when there is something to show or put away. */
+static int bk_views_changed(const oca_model *m, uint64_t *show, int *gone, uint64_t *home) {
+    *show = 0; *gone = 0; *home = 0;
+    if (m->views_seq == g_bk_seen) return 0;
+    g_bk_seen = m->views_seq;
+    for (size_t i = 0; i < g_bk_n_modal_ids; i++) {
+        int kept = 0;
+        for (size_t k = 0; k < m->n_modals; k++) kept |= m->modals[k].id == g_bk_modal_ids[i];
+        if (!kept) ocui_blocks_values_drop(g_bk_modal_ids[i] | BK_VIEW_BIT);
+    }
+    g_bk_n_modal_ids = m->n_modals;
+    for (size_t k = 0; k < m->n_modals; k++) g_bk_modal_ids[k] = m->modals[k].id;
+    const oca_appview *top = oca_model_modal(m);
+    if (top) *show = top->id;
+    else if (g_bk_modal_top) *gone = 1;
+    g_bk_modal_top = top ? top->id : 0;
+    const oca_appview *h = g_bk.home_bot ? oca_model_home(m, g_bk.home_bot) : NULL;
+    if (h && !top) *home = h->id;
+    return 1;
+}
+
 /* The selected message holds a video message the daemon will export (ARCH-135):
  * its menu offers Save compatible copy beside Download. Set before menu_build_msg. */
 static int g_menu_can_export;
-static int      g_nmenu;
 static int  menu_count(void *ud) { (void)ud; return g_nmenu; }
 static void menu_text(int i, void *ud, char *buf, size_t cap, tk_attr *fg) {
     (void)ud; *fg = TK_DEFAULT; snprintf(buf, cap, "%s", g_menu[i].label);
@@ -1991,6 +2295,178 @@ static void menu_build_conns(const oca_model *m, int all) {
     }
 }
 
+/* ---- apps (docs/details/APPS.md §9) ----------------------------------------------
+ * Apps, from the launcher (an owner's or admin's): the installs and the
+ * uploads waiting, each opening what it asks for in words, line by line, then
+ * what can be done; a package uploaded by its path; the delegate keys. An
+ * install's secrets are shown once, like an agent's token; a refusal says why
+ * until a key closes it. */
+static int      g_apps_await;          /* the list asked for: it opens when it lands */
+static uint64_t g_app_ids[24];
+static uint8_t  g_app_pending[24];
+static char     g_app_labels[24][224];
+static char     g_app_words[40][200];
+static char     g_app_title[200];
+static size_t   g_app_sel;             /* the app open, an index into the model's list */
+static int      g_keys_await;
+static int      g_app_code_shown;      /* the app a code names, opened once */
+static char     g_key_labels[24][200];
+static char     g_app_bot[96], g_app_level[96], g_app_signing[96], g_app_refused[400];
+static uint64_t g_app_secrets_for;
+static char     g_app_hook[300];       /* an inbound webhook address, shown once */
+static char     g_secret_name[OCW_APP_SECRET_NAME_MAX + 1];
+static char     g_app_secrets_line[600];
+static int      g_links_await;         /* 1 one's own, 2 everyone's: the list opens when it lands */
+static int      g_links_all;
+static uint64_t g_link_install[24], g_link_user[24];
+static char     g_link_provider[24][64], g_link_labels[24][300];
+
+/* The accounts connected to apps: Enter ends one. */
+static void menu_build_links(const oca_model *m) {
+    g_nmenu = 0;
+    g_links_all = m->app_links_all;
+    for (uint16_t i = 0; i < m->n_app_links && i < 24; i++) {
+        const oca_app_link_view *l = &m->app_links[i];
+        char when[32] = "";
+        struct tm tv;
+        time_t t = (time_t)(l->at_ms / 1000);
+        if (l->at_ms && ocs_localtime_r(&t, &tv)) strftime(when, sizeof when, "since %Y-%m-%d", &tv);
+        snprintf(g_link_labels[i], sizeof g_link_labels[i], "End %s's %s connection%s%s  (%s)", l->app_name, l->provider,
+                 g_links_all ? " for " : "", g_links_all ? l->user_name : "", when);
+        g_link_install[i] = l->install_id;
+        g_link_user[i] = l->user_id;
+        snprintf(g_link_provider[i], sizeof g_link_provider[i], "%s", l->provider);
+        g_menu[g_nmenu++] = (menuitem){ g_link_labels[i], ACT_LINK0 + (int)i };
+    }
+    if (!g_nmenu) g_menu[g_nmenu++] = (menuitem){ "No accounts are connected to apps", 0 };
+}
+
+static void menu_build_apps(const oca_model *m) {
+    g_nmenu = 0;
+    for (size_t i = 0; i < m->n_apps && i < 24; i++) {
+        const oca_app_view *a = &m->apps[i];
+        if (a->pending && a->update) snprintf(g_app_labels[i], sizeof g_app_labels[i], "%s: update %s to %s, waiting for approval", a->name, a->installed_version, a->version);
+        else if (a->pending) snprintf(g_app_labels[i], sizeof g_app_labels[i], "%s %s: waiting for approval", a->name, a->version);
+        else snprintf(g_app_labels[i], sizeof g_app_labels[i], "%s %s  (%s)", a->name, a->version,
+                      !a->in_workspace ? "runs elsewhere" : a->runtime_on ? "runs here" : "runs here, turned off");
+        g_app_ids[i] = a->id;
+        g_app_pending[i] = a->pending;
+        g_menu[g_nmenu++] = (menuitem){ g_app_labels[i], ACT_APP0 + (int)i };
+    }
+    if (!g_nmenu) g_menu[g_nmenu++] = (menuitem){ "No apps yet", 0 };
+    g_menu[g_nmenu++] = (menuitem){ "Upload an app package", ACT_APP_UPLOAD };
+    g_menu[g_nmenu++] = (menuitem){ "Approve an app by code", ACT_APP_CODE };
+    g_menu[g_nmenu++] = (menuitem){ "Delegate keys", ACT_APP_KEYS };
+}
+
+/* An install by OAuth, its code entered: what it asks for, a line an item,
+ * where it returns, then approve or decline. */
+static void menu_build_app_code(const oca_model *m) {
+    g_nmenu = 0;
+    const oca_app_view *a = &m->app_code_app;
+    snprintf(g_app_title, sizeof g_app_title, "Install %s %s? It asked from its own page", a->name, a->version);
+    int max = (int)(sizeof g_menu / sizeof *g_menu) - 4, nw = 0;
+    for (const char *p = a->words; *p && g_nmenu < max && nw < 39; nw++) {
+        size_t len = strcspn(p, "\n");
+        snprintf(g_app_words[nw], sizeof g_app_words[nw], "%.*s", (int)len, p);
+        g_menu[g_nmenu++] = (menuitem){ g_app_words[nw], 0 };
+        p += len;
+        if (*p) p++;
+    }
+    snprintf(g_app_words[39], sizeof g_app_words[39], "It returns to %.180s", m->app_code_redirect);
+    g_menu[g_nmenu++] = (menuitem){ g_app_words[39], 0 };
+    g_menu[g_nmenu++] = (menuitem){ "Approve: install it", ACT_APP_CODE_APPROVE };
+    g_menu[g_nmenu++] = (menuitem){ "Decline", ACT_APP_CODE_DECLINE };
+}
+
+/* One app: what it asks for, a line an item, then what can be done. */
+static void menu_build_app(const oca_model *m, size_t i) {
+    g_nmenu = 0;
+    if (i >= m->n_apps) return;
+    const oca_app_view *a = &m->apps[i];
+    g_app_sel = i;
+    snprintf(g_app_title, sizeof g_app_title, "%s %s", a->name, a->version);
+    int max = (int)(sizeof g_menu / sizeof *g_menu) - 3, nw = 0;
+    for (const char *p = a->words; *p && g_nmenu < max && nw < 40; nw++) {
+        size_t len = strcspn(p, "\n");
+        snprintf(g_app_words[nw], sizeof g_app_words[nw], "%.*s", (int)len, p);
+        g_menu[g_nmenu++] = (menuitem){ g_app_words[nw], 0 };
+        p += len;
+        if (*p) p++;
+    }
+    if (a->pending) {
+        g_menu[g_nmenu++] = (menuitem){ a->update ? "Approve: update it" : "Approve: install it", ACT_APP_APPROVE };
+        g_menu[g_nmenu++] = (menuitem){ "Decline", ACT_APP_DECLINE };
+    } else {
+        if (a->in_workspace) {
+            g_menu[g_nmenu++] = (menuitem){ a->runtime_on ? "Turn it off" : "Turn it on", ACT_APP_RUNTIME };
+            snprintf(g_app_secrets_line, sizeof g_app_secrets_line, "Secrets set: %s", a->secrets_set[0] ? a->secrets_set : "none");
+            g_menu[g_nmenu++] = (menuitem){ g_app_secrets_line, 0 };
+            g_menu[g_nmenu++] = (menuitem){ "Set a secret", ACT_APP_SECRET };
+            g_menu[g_nmenu++] = (menuitem){ a->hook_set ? "New inbound webhook address (the old one stops)" : "Make an inbound webhook address",
+                                            ACT_APP_HOOK };
+        }
+        g_menu[g_nmenu++] = (menuitem){ "Uninstall", ACT_APP_UNINSTALL };
+    }
+}
+
+static void menu_build_app_keys(const oca_model *m) {
+    g_nmenu = 0;
+    for (uint16_t i = 0; i < m->n_app_dels && i < 24; i++) {
+        snprintf(g_key_labels[i], sizeof g_key_labels[i], "Remove %s  (%s)", m->app_dels[i].fingerprint,
+                 m->app_dels[i].trusted ? "trusted" : "trusted from the server's next start");
+        g_menu[g_nmenu++] = (menuitem){ g_key_labels[i], ACT_APPKEY0 + (int)i };
+    }
+    g_menu[g_nmenu++] = (menuitem){ "Add a delegate key", ACT_APP_KEY_ADD };
+}
+
+/* A package at `path`, read and sent. NULL, or why not. */
+static const char *app_upload_path(oca_client *cl, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return "That file could not be opened.";
+    uint8_t *buf = NULL;
+    long n = -1;
+    if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && (unsigned long)n <= OCW_APP_PACKAGE_MAX && fseek(f, 0, SEEK_SET) == 0 &&
+        (buf = malloc((size_t)n)) && fread(buf, 1, (size_t)n, f) != (size_t)n) { free(buf); buf = NULL; }
+    fclose(f);
+    if (!buf) return n > (long)OCW_APP_PACKAGE_MAX ? "That file is larger than a package may be (16 MB)." : "That file could not be read.";
+    int rc = oca_client_upload_app(cl, buf, (size_t)n);
+    free(buf);
+    return rc == 0 ? NULL : "It could not be sent.";
+}
+
+/* An install's secrets, once; or a refusal. */
+static void draw_app_secrets(int W, int H) {
+    const tk_theme *th = tk_theme_active();
+    static char L[16][200];
+    int n = 0, cw = 0, hl[16] = { 0 };
+    if (g_app_refused[0]) {
+        snprintf(L[n++], sizeof L[0], "Refused: %.180s", g_app_refused);
+    } else if (g_app_hook[0]) {
+        snprintf(L[n++], sizeof L[0], "The app's inbound webhook address. Copy it now: it is not shown again.");
+        L[n++][0] = '\0';
+        hl[n] = 1; snprintf(L[n++], sizeof L[0], "%.199s", g_app_hook);
+    } else {
+        snprintf(L[n++], sizeof L[0], "Installed. Copy these into the app's settings now: they are not shown again.");
+        if (g_app_bot[0])     { L[n++][0] = '\0'; snprintf(L[n++], sizeof L[0], "Bot token:"); hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_bot); }
+        if (g_app_level[0])   { L[n++][0] = '\0'; snprintf(L[n++], sizeof L[0], "App-level token:"); hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_level); }
+        if (g_app_signing[0]) { L[n++][0] = '\0'; snprintf(L[n++], sizeof L[0], "Signing secret:"); hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_signing); }
+    }
+    for (int i = 0; i < n; i++) { int w = tk_str_width(L[i]); if (w > cw) cw = w; }
+    tk_rect r = modal_frame(W, H, cw, n, g_app_refused[0] || g_app_hook[0] ? "App  ·  any key closes" : "App installed  ·  any key closes");
+    for (int i = 0; i < n && i < r.h; i++)
+        tk_text(r.x, r.y + i, r.x + r.w, L[i], hl[i] ? (th->accent | TK_BOLD) : th->fg, th->bg);
+    tk_term_present();
+}
+static void app_secrets_forget(void) {
+    for (volatile char *z = g_app_bot; z < g_app_bot + sizeof g_app_bot; z++) *z = 0;
+    for (volatile char *z = g_app_level; z < g_app_level + sizeof g_app_level; z++) *z = 0;
+    for (volatile char *z = g_app_signing; z < g_app_signing + sizeof g_app_signing; z++) *z = 0;
+    for (volatile char *z = g_app_hook; z < g_app_hook + sizeof g_app_hook; z++) *z = 0;
+    g_app_secrets_for = 0;
+    g_app_refused[0] = '\0';
+}
+
 /* The token just minted, shown once. */
 static void draw_agent_token(const oca_model *m, int W, int H) {
     const tk_theme *th = tk_theme_active();
@@ -2228,8 +2704,11 @@ static const tk_pal_item g_launcher_items[] = {
     { "You",     "Approve an AI client", NULL, NULL, ACT_CONN_APPROVE },
     { "You",     "Your AI clients",     NULL, NULL, ACT_CONN_MINE },
     { "Admin",   "Everyone's AI clients", NULL, NULL, ACT_CONN_ALL },
+    { "You",     "Accounts connected to apps", NULL, NULL, ACT_LINKS_MINE },
+    { "Admin",   "Everyone's accounts connected to apps", NULL, NULL, ACT_LINKS_ALL },
     { "Admin",   "Invite a user",       NULL, NULL, ACT_INVITE },
     { "Admin",   "New agent",           NULL, NULL, ACT_AGT_NEW },
+    { "Admin",   "Apps",                NULL, NULL, ACT_APPS },
     { "Admin",   "Blocks",              NULL, NULL, ACT_BLOCKS_ADMIN },
     { "Admin",   "Storage usage",       NULL, NULL, ACT_STORAGE },
     { "Admin",   "Audit log",           NULL, NULL, ACT_AUDIT },
@@ -2241,7 +2720,7 @@ static const tk_pal_item g_launcher_items[] = {
 };
 /* The launcher as it is now: summaries only where the daemon makes them
  * (REQ-313), and a way back to the open one for this conversation. */
-static tk_pal_item g_launcher_now[sizeof g_launcher_items / sizeof *g_launcher_items + 2 + 2 + 3 + 1];   /* + the emoticons switch */
+static tk_pal_item g_launcher_now[sizeof g_launcher_items / sizeof *g_launcher_items + 2 + 2 + 3 + 1 + 16];   /* + the emoticons switch, apps' shortcuts */
 static char g_sum_ready_label[48];
 
 /* Whether typed emoticons become emoji (emoticon.h): the person's synced
@@ -2267,7 +2746,8 @@ static int launcher_build(const oca_model *m, uint64_t cid) {
         if (g_launcher_items[i].id == ACT_CALL_JOIN && (!cid || ocui_call_in(&g_call) || !oca_model_call_from(m, cid))) continue;
         if ((g_launcher_items[i].id == ACT_CONN_APPROVE || g_launcher_items[i].id == ACT_CONN_MINE ||
              g_launcher_items[i].id == ACT_CONN_ALL) && !oca_model_connections_on(m)) continue;
-        if (g_launcher_items[i].id == ACT_CONN_ALL && !self_admin(m)) continue;
+        if ((g_launcher_items[i].id == ACT_CONN_ALL || g_launcher_items[i].id == ACT_APPS || g_launcher_items[i].id == ACT_LINKS_ALL) &&
+            !self_admin(m)) continue;
         g_launcher_now[n++] = g_launcher_items[i];
     }
     if (m->summary_open && cid && m->summary_channel == cid)
@@ -2288,6 +2768,8 @@ static int launcher_build(const oca_model *m, uint64_t cid) {
         g_launcher_now[n++] = (tk_pal_item){ "Encrypted", "Decline", g_e2e_invite_who, NULL, ACT_PDM_DECLINE };
     }
     if (e2e) n += e2e_items(e2e_state(m, c), &g_launcher_now[n], "Encrypted");
+    /* Apps' global shortcuts here, up to 16 (APPS.md §6). */
+    if (c && !e2e && c->joined) n += appsc_items(m, cid, OCW_APP_RUN_GLOBAL, &g_launcher_now[n], 16);
     return n;
 }
 /* The summaries made while you were away, newest first, as many as the menu
@@ -2896,6 +3378,12 @@ static void render(oca_client *cl, size_t focus, const char *composer,
      * line (last status/error + typing indicator). */
     tk_fill(H - 3, 0, W, TK_DEFAULT);
     ac_cand cands[16]; int rs, nc = 0;
+    /* A `/` that begins the text: the apps' commands here, asked for once. */
+    if (clen > 0 && composer[0] == '/' && focus < m->n_channels) {
+        static uint64_t asked;
+        uint64_t ch = m->thread_open ? m->thread_channel : m->channels[focus].channel_id;
+        if (ch != asked && !(m->app_cmds_have && m->app_cmds_channel == ch)) { asked = ch; oca_client_app_commands(cl, ch); }
+    }
     if (clen > 0) nc = (int)oca_complete(m, composer, cands, 16, &rs, NULL);
     if (nc > 0) {
         int active = ((ac_idx % nc) + nc) % nc;
@@ -4690,13 +5178,20 @@ int main(int argc, char **argv) {
     tk_list action_menu;
     tk_list_opts action_opts = { NULL, menu_count, menu_text, NULL, 1 };
     tk_list_init(&action_menu, &action_opts);
+    /* An app's view shown again as its menu, where the person was in it. */
+#define BK_REOPEN(model) do {                                                          \
+        const char *bt_ = g_bk.view ? bk_view_menu((model), g_bk.view) : NULL;          \
+        if (bt_) { act_title = bt_; action_open = 1; tk_list_reset_filter(&action_menu); } \
+    } while (0)
+    static char bk_ptitle[400];
 
     /* Prompt dialog (tuikit tk_input in a modal) — replaces /create /search /dm
      * /nick with a discoverable text prompt. */
     enum { PROMPT_NONE = 0, PROMPT_NEWCHAN, PROMPT_SEARCH, PROMPT_NICK, PROMPT_UPLOAD,
            PROMPT_DND, PROMPT_WEBHOOK, PROMPT_INVITE, PROMPT_DATE, PROMPT_MOVE, PROMPT_REMIND, PROMPT_PFVALUE, PROMPT_OOO,
-           PROMPT_TODO_MARK, PROMPT_TODO_ADD, PROMPT_TODO_RENAME, PROMPT_AGENT_NAME, PROMPT_AGENT_TOKEN,
-           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_EMAIL, PROMPT_EMAILTO, PROMPT_DMCONV, PROMPT_CALL };
+           PROMPT_TODO_MARK, PROMPT_TODO_ADD, PROMPT_TODO_RENAME, PROMPT_AGENT_NAME, PROMPT_AGENT_TOKEN, PROMPT_APP_PATH, PROMPT_APP_KEY, PROMPT_APP_CODE, PROMPT_APP_SECRET, PROMPT_APP_SECRET_VALUE,
+           PROMPT_CONN_CODE, PROMPT_NEWCHAN_TOPIC, PROMPT_EMAIL, PROMPT_EMAILTO, PROMPT_DMCONV, PROMPT_CALL,
+           PROMPT_BLOCK };   /* PROMPT_BLOCK: an app's element, typed (APPS.md §7.2) */
     /* A new channel's name, kept while its topic is asked for. */
     static char newchan_name[OCW_MAX_CHANNEL_NAME + 1];
     /* A move into a private channel (REQ-053): y/N, naming who will no longer
@@ -4885,6 +5380,20 @@ int main(int argc, char **argv) {
                 date_cid = date_parent = date_day = 0;
             }
         }
+        /* An app's modal opened, changed or closed, or its Home tab come
+         * (APPS.md §7.2): shown as its menu, or put away. */
+        {
+            uint64_t bk_show = 0, bk_home = 0;
+            int bk_gone = 0;
+            if (bk_views_changed(m, &bk_show, &bk_gone, &bk_home)) {
+                uint64_t bv = bk_show ? bk_show : bk_home;
+                const char *bt = bv ? bk_view_menu(m, bv) : NULL;
+                if (bt) {
+                    if (!(action_open && act_title == g_bk_title)) action_menu.sel = action_menu.top = 0;
+                    act_title = bt; action_open = 1; tk_list_reset_filter(&action_menu);
+                } else if (bk_gone && action_open && (act_title == g_bk_title || act_title == g_bk_sub_title)) action_open = 0;
+            }
+        }
         /* A reminder come due (REQ-283): said once, on the status line. */
         if (m->reminder_seq != reminder_seen) {
             reminder_seen = m->reminder_seq;
@@ -5002,6 +5511,40 @@ int main(int argc, char **argv) {
                 action_open = 1; tk_list_reset_filter(&action_menu);
                 am->conn_req_open = 0;   /* asked once; the code is kept for the answer */
             }
+            /* Apps: an install's secrets, or a refusal, taken to be shown once;
+             * the list, or the keys, opening as they land. */
+            if (am->app_secrets_install)
+                oca_model_take_app_secrets(am, g_app_bot, g_app_level, g_app_signing, sizeof g_app_bot, &g_app_secrets_for);
+            if (am->app_hook_install) oca_model_take_app_hook(am, g_app_hook, sizeof g_app_hook, &g_app_secrets_for);
+            if (g_links_await && am->app_links_have && !action_open && !prompt_kind) {
+                menu_build_links(am);
+                act_title = g_links_all ? "Everyone's accounts connected to apps: Enter ends one" : "Accounts connected to apps: Enter ends one";
+                g_links_await = 0;
+                action_menu.sel = action_menu.top = 0;
+                action_open = 1; tk_list_reset_filter(&action_menu);
+            }
+            if (am->app_refusal[0]) oca_model_take_app_refusal(am, g_app_refused, sizeof g_app_refused);
+            if (am->app_code_have && !g_app_code_shown && !action_open && !prompt_kind) {
+                menu_build_app_code(am);
+                act_title = g_app_title;
+                g_app_code_shown = 1;   /* opened once; the code is kept for the answer */
+                action_menu.sel = action_menu.top = 0;
+                action_open = 1; tk_list_reset_filter(&action_menu);
+            }
+            if (g_apps_await && am->apps_have && !action_open && !prompt_kind) {
+                menu_build_apps(am);
+                act_title = "Apps: Enter opens one";
+                g_apps_await = 0;
+                action_menu.sel = action_menu.top = 0;
+                action_open = 1; tk_list_reset_filter(&action_menu);
+            }
+            if (g_keys_await && am->app_dels_have && !action_open && !prompt_kind) {
+                menu_build_app_keys(am);
+                act_title = "Delegate keys: Enter removes one";
+                g_keys_await = 0;
+                action_menu.sel = action_menu.top = 0;
+                action_open = 1; tk_list_reset_filter(&action_menu);
+            }
             if (g_conn_await && !action_open && !prompt_kind &&
                 (g_conn_await == 1 || am->all_conns_known)) {
                 menu_build_conns(am, g_conn_await == 2);
@@ -5032,6 +5575,7 @@ int main(int argc, char **argv) {
                 if (!g_nmenu) snprintf(g_closed_note, sizeof g_closed_note, "%s has no tokens.", an && an[0] ? an : "The agent");
             }
             if (g_tok_shown[0]) draw_agent_token(am, tk_term_width(), tk_term_height());
+            else if (g_app_secrets_for || g_app_refused[0]) draw_app_secrets(tk_term_width(), tk_term_height());
         }
         if (cpage_id) draw_call_page(oca_client_model(cl), tk_term_width(), tk_term_height(), cpage_id);
         else if (calls_open) draw_calls(oca_client_model(cl), tk_term_width(), tk_term_height(), csel);
@@ -5299,6 +5843,11 @@ int main(int argc, char **argv) {
             } else calls_open = 0;
             continue;
         }
+        if (g_app_secrets_for || g_app_refused[0]) {   /* an app's secrets shown once, or why it was refused */
+            if (ev.key == TK_KEY_CTRL_Q || ev.key == TK_KEY_CTRL_C) running = 0;
+            app_secrets_forget();
+            continue;
+        }
         if (g_tok_shown[0]) {                  /* the token shown once: any key closes, and it is forgotten */
             if (ev.key == TK_KEY_CTRL_Q || ev.key == TK_KEY_CTRL_C) running = 0;
             agent_token_forget();
@@ -5355,6 +5904,14 @@ int main(int argc, char **argv) {
                     tk_input_init(&prompt_input, 0, "");
                 }
                 else if (k == PROMPT_NEWCHAN_TOPIC) oca_client_create_channel_with(cl, newchan_name, 1, v, "");
+                else if (k == PROMPT_BLOCK) {   /* an app's element: checked, then kept or sent */
+                    char why[160];
+                    if (bk_answer(cl, v, why, sizeof why) != 0) {
+                        snprintf(bk_ptitle, sizeof bk_ptitle, "%.230s -- %.150s", g_bk_prompt, why);
+                        prompt_kind = PROMPT_BLOCK; prompt_title = bk_ptitle;
+                        tk_input_init(&prompt_input, 0, "");
+                    } else BK_REOPEN(oca_client_model(cl));
+                }
                 else if (k == PROMPT_SEARCH  && *v) oca_client_search(cl, v, g_search_sort);
                 else if (k == PROMPT_NICK    && *v) oca_client_set_display_name(cl, v);
                 else if (k == PROMPT_WEBHOOK && *v) oca_client_create_webhook(cl, act_cid, v);
@@ -5365,6 +5922,32 @@ int main(int argc, char **argv) {
                     else { prompt_kind = PROMPT_EMAIL; prompt_title = "Not understood, such as: mentions 30; digest weekdays 08:00; devices on"; }
                 }
                 else if (k == PROMPT_CONN_CODE && *v) oca_client_connection_code(cl, v);
+                else if (k == PROMPT_APP_PATH && *v) {     /* sent; the list opens when it lands, or the refusal shows */
+                    const char *why = app_upload_path(cl, v);
+                    if (why) snprintf(g_app_refused, sizeof g_app_refused, "%s", why);
+                    else { ((oca_model *)oca_client_model(cl))->apps_have = 0; g_apps_await = 1; }
+                }
+                else if (k == PROMPT_APP_KEY && *v) { oca_client_app_delegate(cl, OCW_APP_DELEGATE_ADD, v); g_keys_await = 1; }
+                else if (k == PROMPT_APP_SECRET && *v) {   /* then its value, not shown as it is typed */
+                    if (strlen(v) > OCW_APP_SECRET_NAME_MAX) snprintf(g_app_refused, sizeof g_app_refused, "That name is too long.");
+                    else {
+                        snprintf(g_secret_name, sizeof g_secret_name, "%s", v);
+                        prompt_kind = PROMPT_APP_SECRET_VALUE; prompt_title = "Its value (Enter on nothing removes it)";
+                        tk_input_init(&prompt_input, 1, "");
+                    }
+                }
+                else if (k == PROMPT_APP_SECRET_VALUE && g_app_sel < oca_client_model(cl)->n_apps) {
+                    /* Sent, its list back; the value is not kept here. */
+                    if (oca_client_set_app_secret(cl, oca_client_model(cl)->apps[g_app_sel].id, g_secret_name, v) != 0)
+                        snprintf(g_app_refused, sizeof g_app_refused, "That value is too long.");
+                    else { ((oca_model *)oca_client_model(cl))->apps_have = 0; g_apps_await = 1; }
+                    tk_input_init(&prompt_input, 0, "");
+                }
+                else if (k == PROMPT_APP_CODE && *v) {
+                    oca_model_clear_app_code((oca_model *)oca_client_model(cl));
+                    g_app_code_shown = 0;
+                    oca_client_app_code(cl, OCW_APP_CODE_FIND, v);
+                }
                 else if (k == PROMPT_DMCONV && *v && act_cid) oca_client_dmconv_propose(cl, act_cid, v);
                 else if (k == PROMPT_CALL && *v && act_cid) {   /* then whom it asks */
                     call_people(oca_client_model(cl), act_cid, v);
@@ -5589,6 +6172,12 @@ int main(int argc, char **argv) {
                 if      (id == ACT_NEWCHAN) { prompt_kind = PROMPT_NEWCHAN; prompt_title = "New channel"; tk_input_init(&prompt_input, 0, "name"); }
                 else if (id == ACT_NEWDM)   { dmp_open(&dmpick, oca_client_model(cl)); dmpick_open = 1; }
                 else if (id == ACT_BOOKMARKS) { if (act_cid && bmp_open(&bmpick, oca_client_model(cl), act_cid)) bmpick_open = 1; }
+                else if (id >= ACT_APPSC0 && id <= ACT_APPSC_LAST) {         /* an app's global shortcut */
+                    const oca_model *am = oca_client_model(cl);
+                    size_t k = (size_t)(id - ACT_APPSC0);
+                    if (am->app_cmds_have && am->app_cmds_channel == act_cid && k < am->n_app_cmds)
+                        oca_client_app_shortcut(cl, act_cid, 0, am->app_cmds[k].install_id, am->app_cmds[k].callback_id);
+                }
                 else if (e2e_act(cl, id, act_cid, &focus)) {}
                 else if (id == ACT_OOO) {
                     ooo_err = NULL;
@@ -5648,6 +6237,15 @@ int main(int argc, char **argv) {
                     tk_input_init(&prompt_input, 0, "e.g. BCDF-GHJK");
                 }
                 else if (id == ACT_CONN_MINE) { oca_client_list_connections(cl, 0); g_conn_await = 1; }
+                else if (id == ACT_LINKS_MINE || id == ACT_LINKS_ALL) {
+                    ((oca_model *)oca_client_model(cl))->app_links_have = 0;
+                    oca_client_app_links(cl, id == ACT_LINKS_ALL);
+                    g_links_await = id == ACT_LINKS_ALL ? 2 : 1;
+                }
+                else if (id == ACT_APPS) {
+                    ((oca_model *)oca_client_model(cl))->apps_have = 0;
+                    oca_client_list_apps(cl); g_apps_await = 1;
+                }
                 else if (id == ACT_CONN_ALL)  {
                     ((oca_model *)oca_client_model(cl))->all_conns_known = 0;
                     oca_client_list_connections(cl, 1); g_conn_await = 2;
@@ -5733,13 +6331,44 @@ int main(int argc, char **argv) {
         }
         if (action_open) {                     /* message action menu (tuikit) */
             tk_result ar = tk_list_handle(&action_menu, &ev);
-            if (ar == TK_CANCEL) action_open = 0;
+            if (ar == TK_CANCEL) {
+                action_open = 0;
+                /* Esc on an app's modal is its Cancel; on a choice's options
+                 * or confirmation, back to the view. */
+                if (g_bk.view && act_title == g_bk_title) bk_submit(cl, 1);
+                else if (g_bk.view && act_title == g_bk_sub_title) BK_REOPEN(oca_client_model(cl));
+            }
             else if (ar == TK_SELECT) {
                 int ai = tk_list_selected(&action_menu);
                 action_open = 0;
                 if (ai >= 0) {
                     int id = g_menu[ai].id;
-                    if      (id == ACT_THREAD) {
+                    if (id >= ACT_BK0 && id <= ACT_BK_LAST) {   /* an app's block acted on */
+                        int r = bk_take(cl, id - ACT_BK0);
+                        if (r == 1 || r == 3) {
+                            act_title = g_bk_sub_title; action_menu.sel = action_menu.top = 0;
+                            action_open = 1; tk_list_reset_filter(&action_menu);
+                        } else if (r == 2) {
+                            prompt_kind = PROMPT_BLOCK; prompt_title = g_bk_prompt;
+                            tk_input_init(&prompt_input, 0, "");
+                        } else BK_REOPEN(oca_client_model(cl));
+                    }
+                    else if (id >= ACT_BKOPT0 && id <= ACT_BKOPT_LAST) { bk_option(cl, id - ACT_BKOPT0); BK_REOPEN(oca_client_model(cl)); }
+                    else if (id == ACT_BK_TEXT) {
+                        if (act_title == g_bk_title) { action_open = 1; }   /* a line to read: the view stays */
+                        else BK_REOPEN(oca_client_model(cl));
+                    }
+                    else if (id == ACT_BK_CONFIRM) { bk_confirmed(cl); BK_REOPEN(oca_client_model(cl)); }
+                    else if (id == ACT_BK_SUBMIT) bk_submit(cl, 0);
+                    else if (id == ACT_BK_CANCEL) {
+                        if (act_title == g_bk_sub_title) BK_REOPEN(oca_client_model(cl));   /* a confirmation declined */
+                        else bk_submit(cl, 1);
+                    }
+                    else if (id == ACT_APP_HOME) {   /* a bot's DM: its app's Home tab */
+                        const oca_channel *hc = oca_model_channel((oca_model *)oca_client_model(cl), act_cid);
+                        if (hc && hc->peer_id) { g_bk.home_bot = hc->peer_id; oca_client_app_home(cl, hc->peer_id); }
+                    }
+                    else if (id == ACT_THREAD) {
                         /* A reply also posted to the main scroll opens its own
                          * thread (REQ-062), not one of its own. */
                         const oca_channel *tc = oca_model_channel((oca_model *)oca_client_model(cl), act_cid);
@@ -5775,6 +6404,12 @@ int main(int argc, char **argv) {
                         }
                     }
                     else if (id == ACT_SPOILERS) spoilers_toggle(act_mid);
+                    else if (id >= ACT_APPSC0 && id <= ACT_APPSC_LAST) {     /* an app's message shortcut */
+                        const oca_model *am = oca_client_model(cl);
+                        size_t k = (size_t)(id - ACT_APPSC0);
+                        if (am->app_cmds_have && am->app_cmds_channel == act_cid && k < am->n_app_cmds)
+                            oca_client_app_shortcut(cl, act_cid, act_mid, am->app_cmds[k].install_id, am->app_cmds[k].callback_id);
+                    }
                     else if (id == ACT_VERSIONS) { oca_client_message_versions(cl, act_cid, act_mid); g_ver_await = act_mid; }
                     else if (id == ACT_SOURCE) {
                         /* In the conversation, or the open thread's replies. */
@@ -5915,6 +6550,62 @@ int main(int argc, char **argv) {
                     }
                     else if (id == ACT_AGT_ADDHERE) { if (g_agt_chan) oca_client_channel_invite(cl, g_agt_chan, act_uid); }
                     else if (id == ACT_AGT_REMOVE)  oca_client_remove_agent(cl, act_uid);
+                    else if (id >= ACT_APP0 && id <= ACT_APP_LAST) {   /* what it asks for, then what can be done */
+                        menu_build_app(oca_client_model(cl), (size_t)(id - ACT_APP0));
+                        act_title = g_app_title;
+                        action_menu.sel = action_menu.top = 0;
+                        action_open = 1; tk_list_reset_filter(&action_menu);
+                    }
+                    else if (id == ACT_APP_UPLOAD) {
+                        prompt_kind = PROMPT_APP_PATH; prompt_title = "Upload an app package: its path";
+                        tk_input_init(&prompt_input, 0, "standup-1.0.0.tar.gz");
+                    }
+                    else if (id == ACT_APP_CODE) {
+                        prompt_kind = PROMPT_APP_CODE; prompt_title = "Approve an app: the code its page shows";
+                        tk_input_init(&prompt_input, 0, "ABCD-EFGH");
+                    }
+                    else if (id == ACT_APP_CODE_APPROVE || id == ACT_APP_CODE_DECLINE) {
+                        oca_model *cm = (oca_model *)oca_client_model(cl);
+                        if (cm->app_code_have) {
+                            oca_client_app_code(cl, id == ACT_APP_CODE_APPROVE ? OCW_APP_CODE_APPROVE : OCW_APP_CODE_DECLINE, cm->app_code);
+                            if (id == ACT_APP_CODE_APPROVE) { cm->apps_have = 0; g_apps_await = 1; }
+                        }
+                        oca_model_clear_app_code(cm);
+                        g_app_code_shown = 0;
+                    }
+                    else if (id == ACT_APP_KEYS) {
+                        ((oca_model *)oca_client_model(cl))->app_dels_have = 0;
+                        oca_client_app_delegate(cl, OCW_APP_DELEGATE_LIST, NULL); g_keys_await = 1;
+                    }
+                    else if (id == ACT_APP_KEY_ADD) {
+                        prompt_kind = PROMPT_APP_KEY; prompt_title = "A delegate's public key (base64), trusted from the server's next start";
+                        tk_input_init(&prompt_input, 0, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...");
+                    }
+                    else if (id >= ACT_APPKEY0 && id <= ACT_APPKEY_LAST) {
+                        const oca_model *km = oca_client_model(cl);
+                        size_t ki = (size_t)(id - ACT_APPKEY0);
+                        if (ki < km->n_app_dels) {
+                            oca_client_app_delegate(cl, OCW_APP_DELEGATE_REMOVE, km->app_dels[ki].fingerprint);
+                            g_keys_await = 1;
+                        }
+                    }
+                    else if ((id == ACT_APP_APPROVE || id == ACT_APP_DECLINE || id == ACT_APP_UNINSTALL || id == ACT_APP_UNINSTALL_YES ||
+                              id == ACT_APP_RUNTIME) && g_app_sel < oca_client_model(cl)->n_apps) {
+                        const oca_app_view *a = &oca_client_model(cl)->apps[g_app_sel];
+                        if (id == ACT_APP_APPROVE) oca_client_decide_app(cl, a->id, 1);
+                        else if (id == ACT_APP_DECLINE) oca_client_decide_app(cl, a->id, 0);
+                        else if (id == ACT_APP_RUNTIME) oca_client_set_app_runtime(cl, a->id, !a->runtime_on);
+                        else if (id == ACT_APP_UNINSTALL_YES) oca_client_uninstall_app(cl, a->id);
+                        else {   /* asked twice: it cannot be undone */
+                            snprintf(g_app_title, sizeof g_app_title, "Uninstall %s? Its tokens, connections and data go; its messages stay.", a->name);
+                            g_nmenu = 0;
+                            g_menu[g_nmenu++] = (menuitem){ "Yes, uninstall it", ACT_APP_UNINSTALL_YES };
+                            g_menu[g_nmenu++] = (menuitem){ "Cancel", 0 };
+                            act_title = g_app_title;
+                            action_menu.sel = action_menu.top = 0;
+                            action_open = 1; tk_list_reset_filter(&action_menu);
+                        }
+                    }
                     else if (id >= ACT_SCOPE0 && id <= ACT_SCOPE_LAST) {   /* ticked or not; the list stays */
                         int k = id - ACT_SCOPE0;
                         g_agt_scope_on[k] = (uint8_t)!g_agt_scope_on[k];
@@ -5938,6 +6629,19 @@ int main(int argc, char **argv) {
                         menu_build_call(oca_client_model(cl));
                         action_open = 1;
                     }
+                    else if (id >= ACT_LINK0 && id <= ACT_LINK_LAST) {
+                        int li = id - ACT_LINK0;
+                        ((oca_model *)oca_client_model(cl))->app_links_have = 0;
+                        if (oca_client_app_link_revoke(cl, g_link_install[li], g_link_user[li], g_link_provider[li]) == 0)
+                            g_links_await = g_links_all ? 2 : 1;
+                    }
+                    else if (id == ACT_APP_SECRET && g_app_sel < oca_client_model(cl)->n_apps) {
+                        prompt_kind = PROMPT_APP_SECRET;
+                        prompt_title = "A secret the app declares: its name";
+                        tk_input_init(&prompt_input, 0, "API_KEY");
+                    }
+                    else if (id == ACT_APP_HOOK && g_app_sel < oca_client_model(cl)->n_apps)
+                        oca_client_rotate_app_hook(cl, oca_client_model(cl)->apps[g_app_sel].id);
                     else if (id >= ACT_CONN0 && id <= ACT_CONN_LAST)
                         oca_client_revoke_connection(cl, g_conn_ids[id - ACT_CONN0], g_conn_all);
                     else if (id == ACT_CONN_DECLINE)
@@ -6146,6 +6850,7 @@ int main(int argc, char **argv) {
         if (ev.key == TK_KEY_CTRL_K) {         /* global action launcher (tuikit tk_palette) */
             const oca_model *mm = oca_client_model(cl);
             act_cid = focus < mm->n_channels ? mm->channels[focus].channel_id : 0;
+            if (act_cid && !(mm->app_cmds_have && mm->app_cmds_channel == act_cid)) oca_client_app_commands(cl, act_cid);
             tk_palette_set(&launcher, g_launcher_now, launcher_build(mm, act_cid));
             launcher_open = 1;
             continue;
@@ -6250,6 +6955,10 @@ int main(int argc, char **argv) {
                         if (mc->joined && g_nmenu < (int)(sizeof g_menu / sizeof g_menu[0]))
                             g_menu[g_nmenu++] = mc->muted ? (menuitem){ "Unmute", ACT_UNMUTE }
                                                           : (menuitem){ "Mute...", ACT_MUTE };
+                        /* A DM with an app's bot: its Home tab (APPS.md §7.2). */
+                        if (mc->kind == OCW_CHANNEL_KIND_DM && !mc->n_peers && mc->peer_id && oca_model_user_is_bot(mm, mc->peer_id) &&
+                            g_nmenu < (int)(sizeof g_menu / sizeof g_menu[0]))
+                            g_menu[g_nmenu++] = (menuitem){ "App Home", ACT_APP_HOME };
                         act_cid = mm->channels[focus].channel_id; act_uid = 0; act_mid = 0; act_title = "Channel";
                         action_open = 1; tk_list_reset_filter(&action_menu);
                     }
@@ -6342,6 +7051,13 @@ int main(int argc, char **argv) {
                                 g_menu[g_nmenu++] = (menuitem){ "Rename the list...", ACT_TODO_RENAME };
                         }
 
+                        /* Apps' message shortcuts (APPS.md §6), as told here. */
+                        if (!sel->deleted && !locked && !ch->e2e) {
+                            if (!(mm->app_cmds_have && mm->app_cmds_channel == cid)) oca_client_app_commands(cl, cid);
+                            appsc_items(mm, cid, OCW_APP_RUN_MESSAGE, NULL, OCW_APP_COMMANDS_MAX);
+                        }
+                        /* Its blocks' buttons, menus and inputs (APPS.md §7.2). */
+                        if (!sel->deleted && !locked && !ch->e2e && sel->blocks) bk_message_items(mm, cid, mid);
                         act_cid = cid; act_mid = mid; act_uid = sel->author_id; act_title = "Message";
                         action_open = 1; tk_list_reset_filter(&action_menu);
                     }
@@ -6428,6 +7144,12 @@ int main(int argc, char **argv) {
                 const oca_model *mm = oca_client_model(cl);
                 uint64_t cid = mm->channels[focus].channel_id;
                 if (mm->search_open || mm->roster_open || mm->reactlist_open || mm->voterlist_open || mm->prefs_open || mm->weblist_open) { /* read-only overlay: ignore */ }
+                else if (oca_model_command_match(mm, mm->thread_open ? mm->thread_channel : cid, composer)) {
+                    /* An app's command (docs/details/APPS.md §6): run, not sent;
+                     * what it answers comes as messages. */
+                    oca_client_app_command(cl, mm->thread_open ? mm->thread_channel : cid, mm->thread_open ? mm->thread_parent : 0, composer);
+                    g_bc_note[0] = '\0';
+                }
                 else {
                     /* A broadcast mention under the workspace's rule (REQ-221),
                      * judged as every client's send path judges it
@@ -6512,6 +7234,7 @@ int main(int argc, char **argv) {
         } else if (ev.ch == ':' && clen == 0) {   /* : opens the action launcher */
             const oca_model *mm = oca_client_model(cl);
             act_cid = focus < mm->n_channels ? mm->channels[focus].channel_id : 0;
+            if (act_cid && !(mm->app_cmds_have && mm->app_cmds_channel == act_cid)) oca_client_app_commands(cl, act_cid);
             tk_palette_set(&launcher, g_launcher_now, launcher_build(mm, act_cid));
             launcher_open = 1;
         } else if (ev.ch != 0) {

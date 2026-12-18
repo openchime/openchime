@@ -123,7 +123,14 @@ static void test_methods(void) {
     m = ocd_webapi_method_find("auth.test", 9);
     CHECK(m && !m->scope && m->bucket == OCD_WEBAPI_FREE);
     CHECK(ocd_webapi_method_find("chat.postmessage", 16) == NULL);
-    CHECK(ocd_webapi_method_find("conversations.open", 18) == NULL);       /* a bot's, not an agent's */
+    /* An app's bot's alone: in the table, and kept from an agent's token. */
+    m = ocd_webapi_method_find("conversations.open", 18);
+    CHECK(m && m->bucket == OCD_WEBAPI_POST && strcmp(m->scope, "im:write") == 0 && strcmp(m->scope_private, "mpim:write") == 0);
+    CHECK(ocd_webapi_bot_only(m->id));
+    m = ocd_webapi_method_find("conversations.join", 18);
+    CHECK(m && strcmp(m->scope, "channels:join") == 0 && ocd_webapi_bot_only(m->id));
+    m = ocd_webapi_method_find("conversations.create", 20);
+    CHECK(m && ocd_webapi_bot_only(m->id) && !ocd_webapi_bot_only(OCD_WA_CHAT_POST) && !ocd_webapi_bot_only(OCD_WA_CHAT_EPHEMERAL));
     CHECK(ocd_webapi_method_find(NULL, 0) == NULL);
 }
 

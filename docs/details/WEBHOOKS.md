@@ -3,7 +3,7 @@
 An owner or admin points the workspace at an HTTPS address, names the events it
 is sent and the channels they come from, and the daemon POSTs each event there,
 signed. It is the simple form of the event delivery that installed apps will use
-([plans/APPS.md](../plans/APPS.md) §5): the same catalog, the same envelope, the
+([APPS.md](./APPS.md) §5): the same catalog, the same envelope, the
 same signature, with no install, no bot and no commands. It delivers REQ-173
 under ARCH-131.
 

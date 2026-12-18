@@ -169,6 +169,29 @@ static void preauth_seeds(void) {
              ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     seed_str("jwt", "none", "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.");
 
+    /* An app's manifest, each kind, and Block Kit as an app sends it. */
+    seed_str("manifest", "external", "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","
+             "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\",\"delivery\":\"http\","
+             "\"urls\":{\"events\":\"https://me.example/ev\",\"interactivity\":\"https://me.example/ix\"},\"scopes\":[\"chat:write\",\"commands\"],"
+             "\"events\":[\"message\",\"app_mention\"],\"commands\":[{\"name\":\"standup\",\"description\":\"Post\",\"scope\":\"workspace\"}],"
+             "\"shortcuts\":[{\"type\":\"message\",\"name\":\"Save\",\"callback_id\":\"save\",\"description\":\"Save it\"}]}");
+    seed_str("manifest", "in-workspace", "{\"schema\":1,\"id\":\"pager\",\"name\":\"Pager\",\"description\":\"Pages.\",\"version\":\"1.0.0\","
+             "\"developer\":{\"name\":\"Ops\",\"email\":\"ops@example.org\"},\"type\":\"in-workspace\",\"entry\":\"main.js\","
+             "\"scopes\":[\"chat:write\"],\"outbound_hosts\":[\"api.pager.example\"],\"secrets\":[{\"name\":\"KEY\",\"description\":\"k\"}],"
+             "\"schedules\":[{\"name\":\"daily\",\"cron\":\"0 9 * * 1-5\"},{\"name\":\"tick\",\"every\":60}],\"inbound_webhook\":true,"
+             "\"auth_providers\":[{\"id\":\"pager\",\"name\":\"Pager\",\"authorize_url\":\"https://pager.example/a\",\"token_url\":\"https://pager.example/t\"}]}");
+    seed_str("blocks", "message", "[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\"Hi\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\","
+             "\"text\":\"*b* <https://x|y>\"},\"accessory\":{\"type\":\"overflow\",\"action_id\":\"o\",\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"A\"},\"value\":\"a\"}]}},"
+             "{\"type\":\"actions\",\"elements\":[{\"type\":\"button\",\"action_id\":\"b\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"},\"style\":\"primary\","
+             "\"confirm\":{\"title\":{\"type\":\"plain_text\",\"text\":\"Sure?\"},\"text\":{\"type\":\"plain_text\",\"text\":\"x\"},\"confirm\":{\"type\":\"plain_text\",\"text\":\"Yes\"},"
+             "\"deny\":{\"type\":\"plain_text\",\"text\":\"No\"}}},{\"type\":\"datepicker\",\"action_id\":\"d\",\"initial_date\":\"2026-01-02\"}]},{\"type\":\"divider\"},"
+             "{\"type\":\"context\",\"elements\":[{\"type\":\"mrkdwn\",\"text\":\"<!date^1780000000^{date}|x>\"}]},"
+             "{\"type\":\"table\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"a\"},{\"type\":\"raw_text\",\"text\":\"b\"}]]}]");
+    seed_str("blocks", "modal", "{\"type\":\"modal\",\"callback_id\":\"m\",\"title\":{\"type\":\"plain_text\",\"text\":\"T\"},\"submit\":{\"type\":\"plain_text\",\"text\":\"OK\"},"
+             "\"blocks\":[{\"type\":\"input\",\"block_id\":\"i\",\"label\":{\"type\":\"plain_text\",\"text\":\"Name\"},\"element\":{\"type\":\"plain_text_input\",\"action_id\":\"n\"}},"
+             "{\"type\":\"input\",\"block_id\":\"c\",\"label\":{\"type\":\"plain_text\",\"text\":\"Pick\"},\"element\":{\"type\":\"multi_static_select\",\"action_id\":\"p\","
+             "\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"1\"},\"value\":\"1\"}]}}]}");
+
     static const char cdata[] = "{\"type\":\"webauthn.create\",\"challenge\":\"Y2hhbGxlbmdl\",\"origin\":\"https://acme.example\",\"crossOrigin\":false}";
     seed_two("webauthn", "register", cdata, strlen(cdata), att, sizeof att);
     /* A sign-in (an assertion): its client data, the authenticator data

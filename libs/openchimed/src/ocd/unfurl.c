@@ -497,10 +497,12 @@ struct ocd_unfurler {
     struct uf_job { struct uf_job *next; uint64_t channel_id, message_id; char *url; } *head, *tail;
 };
 
-/* GET one URL, following up to UF_MAX_REDIRECTS, each hop re-gated
- * (ocd_public_get, unfurl.h). `who` is the User-Agent it gives. */
-static int pub_get(ocn_tls_client *tls, int tls_ok, const char *who, const char *url, size_t url_len, const char *accept,
-                   const char *extra, size_t cap, uint64_t deadline, ocd_public_resp *r) {
+/* One request of one URL; a GET follows up to UF_MAX_REDIRECTS, each hop
+ * re-gated (ocd_public_get, unfurl.h), and any other method none. `who` is the User-Agent it gives. */
+static int pub_request(ocn_tls_client *tls, int tls_ok, const char *who, const char *method, const char *url, size_t url_len,
+                       const char *accept, const char *extra, const char *ctype, const void *body, size_t blen,
+                       size_t cap, uint64_t deadline, ocd_public_resp *r) {
+    int is_get = strcmp(method, "GET") == 0;
     memset(r, 0, sizeof *r);
     char cur[UF_MAX_URL];
     if (url_len >= sizeof cur) return -1;
@@ -533,23 +535,28 @@ static int pub_get(ocn_tls_client *tls, int tls_ok, const char *who, const char 
         /* HTTP/1.0 on purpose: it forbids chunked transfer coding, so the body
          * arrives as plain bytes until close and needs no de-chunker for
          * whatever an arbitrary server would otherwise send. */
-        char req[UF_MAX_URL + 1024];
+        char req[UF_MAX_URL + 1536];
         int is_default = (loc.use_tls && strcmp(loc.port, "443") == 0) ||
                          (!loc.use_tls && strcmp(loc.port, "80") == 0);
         char hosthdr[300];
         if (oct_url_hostheader(loc.host, is_default ? NULL : loc.port, hosthdr, sizeof hosthdr) != 0) {
             uf_close(&c); return -1;
         }
+        char clen[96] = "";
+        if (!is_get || blen)
+            snprintf(clen, sizeof clen, "%s%s%sContent-Length: %zu\r\n", ctype ? "Content-Type: " : "", ctype ? ctype : "",
+                     ctype ? "\r\n" : "", blen);
         int rn = snprintf(req, sizeof req,
-                          "GET %s HTTP/1.0\r\n"
+                          "%s %s HTTP/1.0\r\n"
                           "Host: %s\r\n"
                           "User-Agent: %s\r\n"
                           "Accept: %s\r\n"
-                          "%s"
+                          "%s%s"
                           "Connection: close\r\n\r\n",
-                          loc.path, hosthdr, who, accept, extra ? extra : "");
+                          method, loc.path, hosthdr, who, accept, clen, extra ? extra : "");
         if (rn <= 0 || (size_t)rn >= sizeof req ||
-            uf_write(&c, req, (size_t)rn, deadline) != 0) { uf_close(&c); return -1; }
+            uf_write(&c, req, (size_t)rn, deadline) != 0 ||
+            (blen && uf_write(&c, body, blen, deadline) != 0)) { uf_close(&c); return -1; }
 
         char *buf = malloc(bufcap + 1);
         if (!buf) { uf_close(&c); return -1; }
@@ -570,8 +577,8 @@ static int pub_get(ocn_tls_client *tls, int tls_ok, const char *who, const char 
             free(buf); return -1;
         }
         int status = atoi(buf + 9);
-        if (status == 301 || status == 302 || status == 303 ||
-            status == 307 || status == 308) {
+        if (is_get && (status == 301 || status == 302 || status == 303 ||
+            status == 307 || status == 308)) {
             char where[UF_MAX_URL];
             int have = uf_header(buf, hdr_end, "location", where, sizeof where);
             free(buf);
@@ -610,8 +617,15 @@ static int pub_get(ocn_tls_client *tls, int tls_ok, const char *who, const char 
 int ocd_public_get(void *tls, const char *url, const char *accept, const char *extra,
                    size_t max_body, int timeout_ms, ocd_public_resp *r) {
     if (!url || !accept || !r) return -1;
-    return pub_get(tls, tls != NULL, "openchimed", url, strlen(url), accept, extra, max_body,
-                   uf_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : UF_DEADLINE_MS), r);
+    return pub_request(tls, tls != NULL, "openchimed", "GET", url, strlen(url), accept, extra, NULL, NULL, 0, max_body,
+                       uf_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : UF_DEADLINE_MS), r);
+}
+
+int ocd_public_request(void *tls, const char *method, const char *url, const char *ctype, const void *body, size_t blen,
+                       const char *extra, size_t max_body, int timeout_ms, ocd_public_resp *r) {
+    if (!method || !url || !r || (blen && !body)) return -1;
+    return pub_request(tls, tls != NULL, "openchimed", method, url, strlen(url), "*/*", extra, ctype, body, blen, max_body,
+                       uf_now_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : UF_DEADLINE_MS), r);
 }
 
 void ocd_public_resp_free(ocd_public_resp *r) {
@@ -626,8 +640,8 @@ void ocd_public_resp_free(ocd_public_resp *r) {
 static int uf_get(ocd_unfurler *u, const char *url, size_t url_len,
                   char **out, size_t *out_len) {
     ocd_public_resp r;
-    if (pub_get(&u->tls, u->tls_ok, "openchimed-unfurl", url, url_len, "text/html", NULL, UF_MAX_BODY,
-                uf_now_ms() + UF_DEADLINE_MS, &r) != 0) return -1;
+    if (pub_request(&u->tls, u->tls_ok, "openchimed-unfurl", "GET", url, url_len, "text/html", NULL, NULL, NULL, 0, UF_MAX_BODY,
+                    uf_now_ms() + UF_DEADLINE_MS, &r) != 0) return -1;
     if (r.status != 200 || ci_find(r.ctype, strlen(r.ctype), 0, "text/html") == (size_t)-1) {
         ocd_public_resp_free(&r);
         return -1;

@@ -96,6 +96,9 @@ typedef enum {
     OCD_HTTP_WS_TEXT,  /* the web widget's WebSocket (WEB-WIDGET.md): JSON in text frames,
                        * each message reported to the loop whole, from a site
                        * OPENCHIME_WIDGET_ORIGINS allows (else 403) */
+    OCD_HTTP_WS_APP,   /* an app's Socket Mode connection (appsocket.h): JSON in text
+                       * frames, each message reported to the loop whole, OPENED
+                       * carrying the path, whose ticket says which app it is */
     OCD_HTTP_STREAM    /* reported to the loop as soon as its head is whole, its body
                        * following in pieces as it is read (OCD_IO_BODY), never
                        * gathered: an upload to the HTTP API (API.md §9), as large

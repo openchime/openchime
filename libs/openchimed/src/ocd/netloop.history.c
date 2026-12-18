@@ -467,6 +467,8 @@ void ocd_nl_result_thread(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
         tr.n_attach = ocd_nl_fill_attach_entries(tr.attach, m->attach, m->n_attach);
         ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &tr);
         ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);
+        size_t bklen = m->blocks ? ocd_nl_encode_blocks(m->channel_id, m->message_id, m->blocks) : 0;
+        if (bklen && conns[fd]) ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, bklen);
     }
     /* The replies' actions, before the terminator, so a client has them by
      * the time it is told the thread is complete (REQ-058). */
@@ -640,7 +642,15 @@ static size_t backfill_next(conn *c) {
             b.call_id = m->call_id;       /* a call message's call (CALLS.md §1) */
             b.via = ocw_slice_str(m->via ? m->via : "");   /* the AI client it came through */
             ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
+            c->bf_phase = BF_BLOCKS;
+            return w.len;
+        }
+        case BF_BLOCKS: {   /* its Block Kit, right behind it (APPS.md §7) */
+            ocd_replay_msg *m = &r->replay[i];
             c->bf_phase = BF_META;
+            if (!m->blocks) continue;
+            ocw_message_blocks mb = { m->channel_id, m->message_id, ocw_slice_str(m->blocks) };
+            if (ocw_encode_message_blocks(&w, OCW_PROTOCOL_VERSION, &mb) != OCW_OK) continue;
             return w.len;
         }
         case BF_META: {

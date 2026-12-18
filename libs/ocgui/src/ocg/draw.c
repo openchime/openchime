@@ -894,8 +894,7 @@ void ocg_draw_mem_head_button(ocg_gfx *rt, ocg_rectf b, int icon) {
                 hot ? OCG_COL_TEXT : OCG_COL_MUTED);
 }
 
-float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line) {
-    static const char T[] = "Agent";
+static float draw_tag(ocg_gfx *rt, float x, ocg_rectf line, const char *T) {
     float tw = ocg_draw_text_width(T, g_meta) + OCG_UIS(10), h = OCG_UIS(16), cy = (line.top + line.bottom) / 2;
     if (x + tw > line.right) return 0;
     ocg_rectf r = ocg_draw_rf(x, cy - h / 2, x + tw, cy + h / 2);
@@ -906,6 +905,9 @@ float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line) {
     g_meta->align = ST_ALIGN_LEFT;
     return tw + OCG_UIS(6);
 }
+
+float ocg_draw_agent_tag(ocg_gfx *rt, float x, ocg_rectf line) { return draw_tag(rt, x, line, "Agent"); }
+float ocg_draw_app_tag(ocg_gfx *rt, float x, ocg_rectf line) { return draw_tag(rt, x, line, "App"); }
 
 int ocg_draw_file_kind(const char *mime) {
     if (ocg_draw_mime_is_image(mime)) return OCG_FF_IMAGES;

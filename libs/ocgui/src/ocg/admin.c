@@ -3,6 +3,7 @@
  * blocks. */
 
 #include "ocg/admin.h"
+#include "ocg/apps.h"
 #include "ocg/activity.h"
 #include "ocg/composer.h"
 #include "ocg/draw.h"
@@ -608,6 +609,7 @@ void ocg_admin_select(int t) {
     else if (t == OCG_ADM_CONNECTIONS) ocg_prefs_conns_refresh();
     else if (t == OCG_ADM_WEBHOOKS) { g_wh_note[0] = '\0'; oca_client_list_outgoing_webhooks(ocg_ui_client()); }
     else if (t == OCG_ADM_MEMBERS)  oca_client_list_users(ocg_ui_client());   /* last seen, as it is now */
+    else if (t == OCG_ADM_APPS)     ocg_apps_enter();
 }
 
 /* A custom emoji asked for and not yet answered: said once the workspace's list
@@ -1520,11 +1522,12 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         { "Members",   OCP_ICON_USER },
         { "Linkifiers", OCP_ICON_AT },
         { "Email",     OCP_ICON_SEND },
+        { "Apps",      OCP_ICON_SETTINGS },
     };
     /* Members first: the tab an admin comes for most. */
     static const int ORDER[OCG_ADM_COUNT] = { OCG_ADM_MEMBERS, OCG_ADM_STORAGE, OCG_ADM_AUDIT, OCG_ADM_INVITES, OCG_ADM_GROUPS,
                                               OCG_ADM_ALERTS, OCG_ADM_EMOJI, OCG_ADM_USAGE, OCG_ADM_BLOCKS, OCG_ADM_PFIELDS,
-                                              OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_LINKIFIERS, OCG_ADM_EMAIL };
+                                              OCG_ADM_AGENTS, OCG_ADM_CONNECTIONS, OCG_ADM_WEBHOOKS, OCG_ADM_APPS, OCG_ADM_LINKIFIERS, OCG_ADM_EMAIL };
     float tx = reg.left + 16, ty = reg.top + OCG_EMOJI_HEADER_H;
     int admin = ocg_ui_self_role(m) >= OCW_ROLE_ADMIN;
     /* The row wraps: a tab that would pass the edge starts a second row (a
@@ -1586,6 +1589,7 @@ void ocg_admin_draw_admin(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     else if (ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS) draw_webhooks_admin(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_LINKIFIERS) ocg_admin_draw_linkifiers(rt, m, body);
     else if (ocg_emoji_adm_tab() == OCG_ADM_EMAIL)   draw_email_admin(rt, m, body);
+    else if (ocg_emoji_adm_tab() == OCG_ADM_APPS)    ocg_apps_draw(rt, m, body);
     else                              ocg_admin_draw_audit(rt, m, body, 1);
 }
 

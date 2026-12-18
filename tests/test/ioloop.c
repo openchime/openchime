@@ -18,6 +18,7 @@
  * rest on the turns after; and the WebSocket transport, the browser client's. */
 
 #include "ocd/ioloop.h"
+#include "ocd/appsocket.h"
 #include "ocd/config.h"
 #include "ocd/netloop.h"   /* ocd_netloop_stats: what each turn read */
 #include "ocs/clock.h"
@@ -912,6 +913,63 @@ static void test_ioloop_widget_ws(void) {
     CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
 }
 
+/* An app's Socket Mode connection (appsocket.h): from anywhere, no Origin
+ * needed; OPENED as an app's, carrying the path with its ticket; a text
+ * message reaches the loop whole, one over the cap ends it; the loop's
+ * answers go out as text frames. */
+static const ocd_http_route AS_ROUTES[] = {
+    { "GET", OCD_APPSOCK_PATH, 0, OCD_HTTP_WS_APP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+static const ocd_http_site AS_SITE = { AS_ROUTES, 1, NULL };
+
+static void test_ioloop_app_ws(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    ocn_tls_server srv;
+    CHECK(ocn_tls_server_init(&srv, g_cert, g_key) == 0);
+    ocd_ioloop *io = ocd_ioloop_start(0, &srv, NULL, &T_SITE, &AS_SITE);
+    CHECK(io != NULL);
+    if (io) {
+        static const char UP[] = "GET /apps/socket?ticket=abc HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                 "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        static uint8_t rb[4096];
+        int ws = -1, sfd = -1;
+        CHECK(plain_open(io, 83, &ws, &sfd) == 0);
+        CHECK(send(ws, UP, sizeof UP - 1, 0) == (ssize_t)(sizeof UP - 1));
+        ocd_io_event *e = take_kind(io, OCD_IO_OPENED);
+        CHECK(e && e->conn_id == 83 && e->http == 3 && e->len == 23 && memcmp(e->data, "/apps/socket?ticket=abc", 23) == 0);
+        ocd_io_event_free(e);
+        size_t got = plain_take(ws, rb, sizeof rb - 1);
+        rb[got] = 0;
+        CHECK(strncmp((char *)rb, "HTTP/1.1 101 ", 13) == 0);
+        /* An acknowledgement, masked, reaches the loop whole. */
+        static const char MSG[] = "{\"envelope_id\":\"e1\"}";
+        uint8_t fr[64]; size_t fl = 0;
+        fr[fl++] = 0x81; fr[fl++] = (uint8_t)(0x80 | (sizeof MSG - 1));
+        uint8_t mask[4] = { 9, 8, 7, 6 };
+        memcpy(fr + fl, mask, 4); fl += 4;
+        for (size_t i = 0; i < sizeof MSG - 1; i++) fr[fl++] = (uint8_t)MSG[i] ^ mask[i & 3];
+        CHECK(send(ws, fr, fl, 0) == (ssize_t)fl);
+        e = take_kind(io, OCD_IO_FRAME);
+        CHECK(e && e->conn_id == 83 && e->len == sizeof MSG - 1 && memcmp(e->data, MSG, sizeof MSG - 1) == 0);
+        ocd_io_event_free(e);
+        /* hello goes out as one text frame. */
+        static const char OUT[] = "{\"type\":\"hello\"}\n";
+        CHECK(ocd_ioloop_send(io, 83, sfd, (const uint8_t *)OUT, sizeof OUT - 1, 0) == 0 && settle(io) == 0);
+        got = plain_take(ws, rb, sizeof rb);
+        CHECK(got == 2 + sizeof OUT - 1 && rb[0] == 0x81 && rb[1] == sizeof OUT - 1 && memcmp(rb + 2, OUT, sizeof OUT - 1) == 0);
+        /* A message over the cap ends it. */
+        uint8_t big[14] = { 0x81, 0xFF, 0, 0, 0, 0, 0, 0x01, 0x00, 0x01, 1, 2, 3, 4 };   /* 65537 bytes, masked */
+        CHECK(send(ws, big, sizeof big, 0) == (ssize_t)sizeof big);
+        static uint8_t pad[OCD_APPSOCK_MSG_MAX + 1];
+        CHECK(send(ws, pad, sizeof pad, 0) > 0);
+        CHECK(finished(io, 83, sfd));
+        close(ws);
+        ocd_ioloop_stop(io);
+    }
+    ocn_tls_server_free(&srv);
+    ocs_clock_release();
+}
+
 int run_ioloop_tests(void) {
     printf("test_ioloop: the I/O threads' work, stepped -- the negotiated protocol, frames in order both ways, "
            "pause, written reports, close_after, a peer's close, stale commands, HTTP and its deadlines, "
@@ -927,6 +985,7 @@ int run_ioloop_tests(void) {
     test_ioloop_stream();
     test_ioloop_websocket();
     test_ioloop_widget_ws();
+    test_ioloop_app_ws();
     oc_test_rmtree(g_dir);
     return failures;
 }

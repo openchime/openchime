@@ -336,6 +336,10 @@ typedef struct conn_s {
     struct wa_req  *wa;          /* an HTTP API call awaiting the writer (docs/details/API.md) */
     struct oa_req *oa;           /* an OAuth request awaiting the writer (AUTH.md §8.13) */
     struct wg_req *wg;           /* a web widget request awaiting the writer (WEB-WIDGET.md) */
+    struct app_up *app_up;       /* an app package arriving in pieces (netloop.apps.c) */
+    int          app_ws;         /* an app's Socket Mode connection (appsocket.h) */
+    int          app_call;       /* no socket: an in-workspace app's Web API call (netloop.apprt.c) */
+    char        *apphook;        /* an inbound webhook's request, or a connect page's state (netloop.apprt.c) */
     int          widget_ws;      /* the web widget's WebSocket: its frames are the widget's JSON;
                                   * 2 once its session is known */
     int          groups_sent;    /* this session's groups have followed its user list (REQ-307) */
@@ -674,7 +678,7 @@ typedef struct { uint64_t token_id, used_ms; ocd_mcp_bucket bucket; struct rate_
 
 #define OA_FETCH_MAX 8   /* metadata documents being fetched at once */
 
-enum { OA_AUTHORIZE = 1, OA_TOKEN, OA_REGISTER };
+enum { OA_AUTHORIZE = 1, OA_TOKEN, OA_REGISTER, OA_APP_AUTHORIZE, OA_APP_ACCESS };
 
 typedef struct oa_req {
     int                kind;
@@ -693,7 +697,7 @@ typedef struct { ocd_dbwriter *dbw; uint64_t conn_id; char url[OCD_OAUTH_URI_MAX
  * link previews, the forwards, the actions and the polls for them -- a
  * BROADCAST carries none of those, so a replay without them loses each on
  * reload -- then BACKFILL_DONE. */
-enum { BF_MSG, BF_META, BF_EDITED, BF_PIN, BF_SAVED, BF_COLLAPSED, BF_REACT, BF_UNFURL, BF_FWD, BF_ACT, BF_POLL, BF_TODO, BF_DONE, BF_END };
+enum { BF_MSG, BF_BLOCKS, BF_META, BF_EDITED, BF_PIN, BF_SAVED, BF_COLLAPSED, BF_REACT, BF_UNFURL, BF_FWD, BF_ACT, BF_POLL, BF_TODO, BF_DONE, BF_END };
 
 /* Every startup failure says what failed and why, on stderr (ARCH-53), before
  * returning. A daemon that cannot serve used to be indistinguishable from one
@@ -923,6 +927,10 @@ void ocd_nl_search_hits_fanout(int ep, conn **conns, const ocd_dbres *r);
 int ocd_nl_frame_create_channel(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_group(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_create_outgoing_webhook(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
+/* Apps (docs/details/APPS.md §9): every app frame from a client. */
+int ocd_nl_frame_app(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_header hdr, ocw_rbuf p);
+/* A connection's package half arrived, dropped as it closes. */
+void ocd_nl_app_up_free(conn *c);
 int ocd_nl_frame_create_webhook(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_deactivate_self(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
 int ocd_nl_frame_delete(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame, size_t flen, ocw_header hdr, ocw_rbuf p);
@@ -1155,6 +1163,8 @@ void ocd_nl_encode_presence(uint8_t *buf, size_t cap, size_t *outlen, uint64_t u
 void ocd_nl_expire_snoozes(int ep, conn **conns);
 void ocd_nl_fanout_actions(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_fanout_members(int ep, conn **conns, const uint64_t *m, size_t n, uint64_t except_uid, const uint8_t *buf, size_t len);
+/* A message's blocks (MESSAGE_BLOCKS, APPS.md §7) encoded into ocd_nl_enc: its length, or 0. */
+size_t ocd_nl_encode_blocks(uint64_t channel_id, uint64_t message_id, const char *blocks);
 /* As ocd_nl_fanout_members, but skipping one connection -- the one that asked,
  * answered on its own -- and not the rest of that person's: their other
  * devices hear what they did. */
@@ -1197,6 +1207,11 @@ void ocd_nl_relay_record(void *ctx, uint64_t call_id, uint64_t sender, uint16_t 
 void ocd_nl_relay_tcp_send(void *ctx, uint64_t conn_id, uint64_t sender, uint16_t seq, uint8_t stream, const uint8_t *ct, size_t len);
 void ocd_nl_result_activity(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_agent_err(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_apps(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* An app's icon stored (OCD_XFER_PUT): its bot's picture, by the writer. */
+void ocd_nl_app_icon_stored(ocd_dbwriter *dbw, const struct ocd_xfer_job *j);
+/* A message one person sees (chat.postEphemeral): EPHEMERAL to their connections. */
+void ocd_nl_result_ephemeral(int ep, conn **conns, const ocd_dbres *r);
 void ocd_nl_result_agent_token(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_alert_prefs(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_alerts(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1335,6 +1350,51 @@ void ocd_nl_widget_tick(int ep, conn **conns);
 /* The widget's WebSocket: opened from the site `origin` (its limits counted),
  * and each message the visitor sends (-1 to close). */
 void ocd_nl_widget_ws_opened(int ep, conn **conns, conn *c, const uint8_t *origin, size_t n);
+/* Socket Mode (netloop.appsock.c, appsocket.h). */
+void ocd_nl_appsock_opened(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, const uint8_t *path, size_t n);
+int  ocd_nl_appsock_frame(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, const uint8_t *data, size_t len);
+void ocd_nl_appsock_closed(conn *c);
+void ocd_nl_appsock_tick(int ep, conn **conns, ocd_dbwriter *dbw);
+void ocd_nl_result_app_sock_due(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_appsock_end(int ep, conn **conns, uint64_t install, const char *reason);
+/* apps.connections.open's answer: a single-use address for `install`, from
+ * `base` ("https://host"), into `b`. 0, or -1. */
+int  ocd_nl_appsock_url(const char *base, uint64_t install, ocd_mcp_buf *b);
+/* A run sent to `install` over one of its connections as an envelope of
+ * `type`; 0, or -1 when it has none with room. */
+int  ocd_nl_appsock_run(int ep, conn **conns, uint64_t install, uint64_t tag, const char *type, const char *payload, int accepts);
+/* Apps' commands and shortcuts (netloop.appcmds.c). */
+int  ocd_nl_frame_app_commands(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_header hdr, ocw_rbuf p);
+void ocd_nl_result_app_commands(int ep, conn **conns, ocd_dbres *r);
+void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+void ocd_nl_result_app_respond(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* A run's answer: `ok` with what the app said (`body`, taken), or why not. */
+void ocd_nl_app_run_answered(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t tag, int ok, const char *reason, char *body);
+
+/* netloop.apprt.c: the in-workspace apps' runtime (apprt.h). */
+extern __thread int ocd_nl_apprt_fd;
+int  ocd_nl_apprt_is_call(uint64_t conn_id);
+int  ocd_nl_apprt_on(void);   /* a runtime, and this loop taking its calls */
+void ocd_nl_apprt_answer(uint64_t id, const char *body, size_t len);
+void ocd_nl_apprt_start(int ep, ocd_dbwriter *dbw);
+void ocd_nl_apprt_stop(int ep);
+void ocd_nl_apprt_drain(int ep, conn **conns, ocd_dbwriter *dbw);
+void ocd_nl_apprt_tick(int ep, conn **conns, ocd_dbwriter *dbw);
+void ocd_nl_apprt_refresh(ocd_dbwriter *dbw);
+void ocd_nl_apprt_event(ocd_dbwriter *dbw, const ocd_outwh_due *d);
+int  ocd_nl_apprt_run(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t tag, uint64_t install, const char *type, const char *body);
+void ocd_nl_result_app_svc(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+int  ocd_nl_on_app_hook(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int  ocd_nl_on_app_connect(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int  ocd_nl_webapi_app_call(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t call_id, uint64_t bot, uint64_t token_id,
+                            const char *scopes, const char *base, const char *method, const char *args_json);
+int  ocd_nl_on_app_response(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+/* A trigger_id used: 0 when it was good, for `install`, with who it was
+ * made for in `*user`; -1 otherwise. Either way it is gone. */
+/* A trigger_id made for app bot `bot`, taken: good once, for
+ * OCD_APP_TRIGGER_MS. 0 with the person it was made for, or -1. */
+int  ocd_nl_trigger_take(const char *id, uint64_t bot, uint64_t *user);
+void ocd_nl_result_app_view(int ep, conn **conns, const ocd_dbres *r);
 int  ocd_nl_widget_ws_frame(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *data, size_t len);
 void ocd_nl_result_recording_done(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 void ocd_nl_result_transcript_lines(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1489,6 +1549,11 @@ int  ocd_nl_on_scim(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
 void ocd_nl_result_scim(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 int ocd_nl_is_oauth_path(const ocd_http_req *req);
 int ocd_nl_on_oauth(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+/* An app's install by OAuth (APPS.md §9.2): GET OCD_APP_AUTHORIZE_PATH, and
+ * POST /api/oauth.v2.access with the API's arguments read into `args`. Each
+ * answers the connection when the writer has; 0, or -1 answered already. */
+int ocd_nl_on_app_authorize(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int ocd_nl_on_app_access(conn *c, const ocd_http_req *req, const ocd_webapi_args *args, ocd_dbwriter *dbw);
 int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw);
 
 #endif /* OCD_NETLOOP_PRIV_H */

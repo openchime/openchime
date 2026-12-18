@@ -170,7 +170,8 @@ typedef struct { int act; int icon; const char *label; int admin; const char *na
 
 /* What the context pane is currently showing. MEMBERS is the resting state; the
  * others are pushed on top of it and pop back with the header's back arrow. */
-enum { OCG_RP_MEMBERS = 0, OCG_RP_PROFILE, OCG_RP_REACTORS, OCG_RP_SUMMARY, OCG_RP_VOTERS };
+/* OCG_RP_APPVIEW: an app's modal or Home tab (appviews.h). */
+enum { OCG_RP_MEMBERS = 0, OCG_RP_PROFILE, OCG_RP_REACTORS, OCG_RP_SUMMARY, OCG_RP_VOTERS, OCG_RP_APPVIEW };
 
 /* The program's dispatchers (dispatch.c, main.c), which the features reach
  * through the trampolines of the same name in ui.c: main() fills this before

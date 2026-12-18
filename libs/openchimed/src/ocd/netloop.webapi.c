@@ -20,6 +20,7 @@ typedef struct wa_req {
     const char      *arg_error;      /* the request's arguments could not be read: this error */
     uint64_t         agent, token_id;
     char             scopes[512];
+    char             purpose[8];     /* the token's: "api" an agent's, "bot" or "app" an app's */
     char             base[300];      /* "https://<host>" */
     char            *idem;           /* Idempotency-Key, if sent */
     char             limits[160];    /* the budget's headers, once taken */
@@ -75,6 +76,14 @@ static wa_tok *tok_of(uint64_t token_id, uint64_t now) {
 static void wa_send(int ep, conn **conns, conn *c, int status, const char *body, size_t len, const char *extra) {
     static const char OOM[] = "{\"ok\":false,\"error\":\"internal_error\"}";
     if (!body) { body = OOM; len = sizeof OOM - 1; status = 500; }
+    if (c->app_call) {
+        /* An in-workspace app's call: its answer to the worker that waits. */
+        ocd_nl_apprt_answer(c->conn_id, body, len);
+        ocd_idmap_del(&ocd_nl_by_id, c->conn_id);
+        ocd_nl_webapi_req_free(c->wa);
+        free(c);
+        return;
+    }
     char hdrs[400];
     snprintf(hdrs, sizeof hdrs, "Cache-Control: no-store\r\n%s%s", c->wa ? c->wa->limits : "", extra ? extra : "");
     char head[OCD_HTTP_HEAD_MAX];
@@ -479,6 +488,12 @@ int ocd_nl_on_webapi(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     if (ocd_webapi_args_read(query, qlen, req->body, req->body_len, req->is_json, req->is_form, &w->args) != 0)
         w->arg_error = req->is_json ? "invalid_json" : req->is_form || !req->body_len ? "invalid_form_data" : "invalid_post_type";
     if (ocd_oauth_base(req->host, req->host_len, w->base, sizeof w->base) != 0) w->base[0] = '\0';
+    /* oauth.v2.access is a service's, holding no token yet (APPS.md §9.2). */
+    if (nlen == sizeof OCD_APP_ACCESS_METHOD - 1 && memcmp(name, OCD_APP_ACCESS_METHOD, nlen) == 0 && !w->arg_error) {
+        int rc = ocd_nl_on_app_access(c, req, &w->args, dbw);
+        ocd_nl_webapi_req_free(w);
+        return rc;
+    }
     if (req->idem_key_len) {
         if (req->idem_key_len > 255) w->arg_error = "invalid_arguments";
         else if ((w->idem = malloc(req->idem_key_len + 1))) {
@@ -560,6 +575,14 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
     }
     if (!w->m) { wa_refuse(ep, conns, dbw, c, "unknown_method"); return; }
     if (w->arg_error) { wa_refuse(ep, conns, dbw, c, w->arg_error); return; }
+    /* An app-level token opens a Socket Mode connection and calls nothing
+     * else, and nothing else opens one; opening and joining conversations is
+     * a bot's (docs/details/APPS.md §4, §5.4). */
+    int bot = strcmp(w->purpose, "bot") == 0, app_level = strcmp(w->purpose, "app") == 0;
+    if (app_level != ocd_webapi_app_level_only(w->m->id) || (ocd_webapi_bot_only(w->m->id) && !bot)) {
+        wa_refuse(ep, conns, dbw, c, "not_allowed_token_type");
+        return;
+    }
     /* A method of two scopes (public and private channels) needs one of them
      * here; which one the conversation asks for is the job's to check. */
     const char *s = w->m->scope, *sp = w->m->scope_private;
@@ -611,6 +634,11 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
             if (ocd_storage_must_refuse(&ocd_nl_sstat, &ocd_nl_spol)) { wa_refuse(ep, conns, dbw, c, "storage_full"); return; }
         }
     }
+    /* A modal opened or pushed: its trigger_id, made for this bot, taken
+     * here, where triggers live; the writer answers a stale one. */
+    uint64_t trigger_user = 0;
+    if (w->m->id == OCD_WA_VIEWS_OPEN || w->m->id == OCD_WA_VIEWS_PUSH)
+        (void)ocd_nl_trigger_take(ocd_webapi_get(&w->args, "trigger_id", NULL), w->agent, &trigger_user);
     if (w->m->id == OCD_WA_USERS_PRESENCE &&
         ocd_webapi_arg_id(&w->args, "user", 'U', &w->presence_of) == 1)
         w->presence_of = w->agent;
@@ -624,18 +652,29 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
     j->user_id = w->agent;
     j->token_id = w->token_id;
     j->wa_scopes = strdup(w->scopes);
+    j->wa_bot = (uint8_t)bot;
     j->wa_base = strdup(w->base);
+    j->target_user_id = trigger_user;
     if (w->idem) j->wa_idem = strdup(w->idem);
     /* A message's text is checked as a client's is (the content check, when
      * one is set), its channel named so the check knows where it goes. */
     ocd_webapi_method_id id = w->m->id;
-    if (id == OCD_WA_CHAT_POST || id == OCD_WA_CHAT_UPDATE || id == OCD_WA_CHAT_SCHEDULE || id == OCD_WA_FILES_COMPLETE) {
+    if (id == OCD_WA_CHAT_POST || id == OCD_WA_CHAT_UPDATE || id == OCD_WA_CHAT_SCHEDULE || id == OCD_WA_FILES_COMPLETE ||
+        id == OCD_WA_CHAT_EPHEMERAL) {
         size_t tl = 0;
         int files = id == OCD_WA_FILES_COMPLETE;
         const char *text = ocd_webapi_get(args, files ? "initial_comment" : "text", &tl);
         const char *carg = !files ? "channel" : ocd_webapi_get(args, "channel_id", NULL) ? "channel_id" : "channels";
         uint64_t ch = 0;
-        if (text && tl && tl <= OCW_MAX_BODY_SIZE && ocd_webapi_arg_id(args, carg, 'C', &ch) == 0) {
+        /* A bot names a DM (`D42`), or a person to write to (`U42`), whose DM
+         * may not be open yet: checked all the same, its channel the writer's
+         * to find. */
+        int named = ocd_webapi_arg_id(args, carg, 'C', &ch) == 0;
+        if (!named && bot && (ocd_webapi_arg_id(args, carg, 'D', &ch) == 0 || ocd_webapi_arg_id(args, carg, 'U', &ch) == 0)) {
+            named = 1;
+            if (ocd_webapi_arg_id(args, carg, 'U', &ch) == 0) ch = 0;
+        }
+        if (text && tl && tl <= OCW_MAX_BODY_SIZE && named) {
             j->channel_id = ch;
             if (ocd_job_set_body(j, text, tl) != 0) { ocd_job_free(j); wa_send(ep, conns, c, 500, NULL, 0, NULL); return; }
             ocd_nl_submit_content(ep, conns, dbw, j, id == OCD_WA_CHAT_UPDATE ? "edit" : id == OCD_WA_CHAT_SCHEDULE ? "schedule" : "send",
@@ -687,6 +726,7 @@ int ocd_nl_webapi_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
         w->agent = r->user_id;
         w->token_id = r->message_id;
         snprintf(w->scopes, sizeof w->scopes, "%s", r->tok_scopes ? r->tok_scopes : "");
+        snprintf(w->purpose, sizeof w->purpose, "%s", r->tok_purpose ? r->tok_purpose : "api");
         if (ocd_nl_mcp_fail_rl) ocd_ratelimit_reset(ocd_nl_mcp_fail_rl, c->source);
         wa_dispatch(ep, conns, dbw, c);
         return 1;
@@ -702,9 +742,46 @@ int ocd_nl_webapi_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
             wa_send_buf(ep, conns, c, 200, &b, NULL);
             return 1;
         }
+        if (r->wa_ok && w->m && w->m->id == OCD_WA_APPS_CONN_OPEN) {
+            /* The install is the writer's to find; its address this loop's to make. */
+            ocd_mcp_buf b = { 0 };
+            if (ocd_nl_appsock_url(w->base, r->app_install_id, &b) != 0) {
+                ocd_mcp_buf_free(&b);
+                ocd_webapi_error(&b, "internal_error");
+            }
+            wa_send_buf(ep, conns, c, 200, &b, NULL);
+            return 1;
+        }
         wa_send(ep, conns, c, r->wa_status ? r->wa_status : 200, r->wa_body, r->wa_len, NULL);
         return 1;
     default:
         return 0;
     }
+}
+
+/* An in-workspace app's Web API call (netloop.apprt.c): run as its bot, as a
+ * call over HTTP with the bot's token is, through a connection that has no
+ * socket, known only by `call_id`, whose answer goes to the app. */
+int ocd_nl_webapi_app_call(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t call_id, uint64_t bot, uint64_t token_id,
+                           const char *scopes, const char *base, const char *method, const char *args_json) {
+    conn *c = calloc(1, sizeof *c);
+    wa_req *w = c ? calloc(1, sizeof *w) : NULL;
+    if (!w || !bot) { free(c); free(w); return -1; }
+    c->fd = -1;
+    c->conn_id = call_id;
+    c->app_call = 1;
+    c->http = 1;
+    snprintf(c->source, sizeof c->source, "app");
+    w->m = ocd_webapi_method_find(method, strlen(method));
+    snprintf(w->name, sizeof w->name, "%s", w->m ? method : "unknown");
+    if (ocd_webapi_args_read(NULL, 0, args_json, strlen(args_json), 1, 0, &w->args) != 0) w->arg_error = "invalid_arguments";
+    w->agent = bot;
+    w->token_id = token_id;
+    snprintf(w->scopes, sizeof w->scopes, "%s", scopes ? scopes : "");
+    snprintf(w->purpose, sizeof w->purpose, "bot");
+    snprintf(w->base, sizeof w->base, "%s", base ? base : "");
+    c->wa = w;
+    if (ocd_idmap_put(&ocd_nl_by_id, call_id, c) != 0) { ocd_nl_webapi_req_free(w); free(c); return -1; }
+    wa_dispatch(ep, conns, dbw, c);
+    return 0;
 }

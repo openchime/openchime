@@ -285,6 +285,19 @@ static const ocd_webapi_method METHODS[] = {
     { "files.delete",                  OCD_WA_FILES_DELETE,       "files:write",       NULL,              P },
     { "team.info",                     OCD_WA_TEAM_INFO,          "team:read",         NULL,              R },
     { "emoji.list",                    OCD_WA_EMOJI_LIST,         "emoji:read",        NULL,              R },
+    /* An app's bot's alone (ocd_webapi_bot_only). A DM of two asks `im:write`,
+     * of more `mpim:write`: the job tells which. */
+    { "conversations.open",            OCD_WA_CONV_OPEN,          "im:write",          "mpim:write",      P },
+    { "conversations.close",           OCD_WA_CONV_CLOSE,         "im:write",          "mpim:write",      P },
+    { "conversations.join",            OCD_WA_CONV_JOIN,          "channels:join",     NULL,              P },
+    { "conversations.create",          OCD_WA_CONV_CREATE,        "channels:manage",   "groups:write",    P },
+    { "apps.connections.open",         OCD_WA_APPS_CONN_OPEN,     NULL,                NULL,              R },
+    /* A bot's views (APPS.md §7.2): a modal opened or pushed with a
+     * trigger_id, a view updated, a person's Home tab published. */
+    { "views.open",                    OCD_WA_VIEWS_OPEN,         NULL,                NULL,              P },
+    { "views.push",                    OCD_WA_VIEWS_PUSH,         NULL,                NULL,              P },
+    { "views.update",                  OCD_WA_VIEWS_UPDATE,       NULL,                NULL,              P },
+    { "views.publish",                 OCD_WA_VIEWS_PUBLISH,      NULL,                NULL,              P },
 };
 
 #undef R
@@ -293,6 +306,13 @@ static const ocd_webapi_method METHODS[] = {
 #undef F
 
 _Static_assert(sizeof METHODS / sizeof METHODS[0] == OCD_WA_N - 1, "a method with no row, or a row with no method");
+
+int ocd_webapi_bot_only(ocd_webapi_method_id id) {
+    return id == OCD_WA_CONV_OPEN || id == OCD_WA_CONV_CLOSE || id == OCD_WA_CONV_JOIN || id == OCD_WA_CONV_CREATE ||
+           id == OCD_WA_VIEWS_OPEN || id == OCD_WA_VIEWS_PUSH || id == OCD_WA_VIEWS_UPDATE || id == OCD_WA_VIEWS_PUBLISH;
+}
+
+int ocd_webapi_app_level_only(ocd_webapi_method_id id) { return id == OCD_WA_APPS_CONN_OPEN; }
 
 const ocd_webapi_method *ocd_webapi_method_find(const char *name, size_t len) {
     if (!name) return NULL;

@@ -154,12 +154,25 @@ void ocg_menu_show_channel_menu(ocg_window *hwnd, const oca_model *m, uint64_t c
             }
         }
         if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(90, "Channel properties\xE2\x80\xA6");
+        /* A DM with an app's bot: its Home tab (APPS.md §7.2). */
+        for (size_t u = 0; c->kind == OCW_CHANNEL_KIND_DM && !c->n_peers && u < m->n_users; u++)
+            if (m->users[u].user_id == c->peer_id && m->users[u].bot) { OCG_MI_ITEM(94, "App Home"); break; }
         if (c->kind != OCW_CHANNEL_KIND_DM) OCG_MI_ITEM(50, "Colour\xE2\x80\xA6");
         OCG_MI_ITEM(2, "Mark as read");
         OCG_MI_ITEM(93, "Open in split");   /* beside the conversation open now */
         /* Out of my search, or back in (REQ-081). */
         OCG_MI_ITEM(77, oca_model_search_excluded(m, cid) ? "Include in search" : "Exclude from search");
         OCG_MI_ITEM(40, "Jump to date");
+        /* Apps' global shortcuts here (APPS.md §6); asked for once. */
+        if (!c->e2e && c->joined) {
+            if (!(m->app_cmds_have && m->app_cmds_channel == cid)) oca_client_app_commands(ocg_ui_client(), cid);
+            for (size_t i = 0; m->app_cmds_have && m->app_cmds_channel == cid && i < m->n_app_cmds && i < OCW_APP_COMMANDS_MAX; i++) {
+                if (m->app_cmds[i].kind != OCW_APP_RUN_GLOBAL) continue;
+                char sl[72];
+                snprintf(sl, sizeof sl, "%.40s (%.24s)", m->app_cmds[i].name, m->app_cmds[i].app_name);
+                OCG_MI_ITEM(600 + (int)i, sl);
+            }
+        }
         if (oca_model_summarize_available(m)) OCG_MI_ITEM(23, "Summarize");   /* REQ-310 */
         if (oca_model_summarize_available(m) && c->kind != OCW_CHANNEL_KIND_DM && c->joined)
             OCG_MI_ITEM(92, oca_model_recap_has(m, cid) ? "Remove from my daily recap" : "Add to my daily recap");

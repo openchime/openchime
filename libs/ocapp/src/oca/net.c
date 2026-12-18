@@ -1782,6 +1782,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 }
                 e->user_system = (ue[i].flags & OCW_USER_SYSTEM) != 0;
                 e->user_agent = (ue[i].flags & OCW_USER_AGENT) != 0;
+                e->user_bot = (ue[i].flags & OCW_USER_BOT) != 0;
                 e->ooo_start = ue[i].ooo_start;
                 e->ooo_end = ue[i].ooo_end;
                 snprintf(e->ooo_message, sizeof e->ooo_message, "%.*s",
@@ -3422,6 +3423,176 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
             if (e) {
                 e->message_id = ws.webhook_id;
                 e->body = slice_text(ws.secret);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_INFO) {
+            ocw_app_info ai;
+            if (ocw_decode_app_info(&p, &ai) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_ROW);
+            if (e && !(e->app = calloc(1, sizeof *e->app))) { oca_ev_free(e); e = NULL; }
+            if (e) {
+                oca_app_view *a = e->app;
+                a->id = ai.id; a->bot_user_id = ai.bot_user_id; a->by = ai.by; a->at_ms = ai.at_ms;
+                a->quarantined_at_ms = ai.quarantined_at_ms;
+                a->pending = ai.pending; a->update = ai.update; a->runtime_on = ai.runtime_on;
+                snprintf(a->app_key, sizeof a->app_key, "%.*s", (int)ai.app_key.len, (const char *)ai.app_key.ptr);
+                snprintf(a->name, sizeof a->name, "%.*s", (int)ai.name.len, (const char *)ai.name.ptr);
+                snprintf(a->version, sizeof a->version, "%.*s", (int)ai.version.len, (const char *)ai.version.ptr);
+                snprintf(a->installed_version, sizeof a->installed_version, "%.*s", (int)ai.installed_version.len,
+                         (const char *)ai.installed_version.ptr);
+                snprintf(a->signer, sizeof a->signer, "%.*s", (int)ai.signer.len, (const char *)ai.signer.ptr);
+                snprintf(a->secrets_set, sizeof a->secrets_set, "%.*s", (int)ai.secrets_set.len, (const char *)ai.secrets_set.ptr);
+                a->hook_set = ai.hook_set;
+                a->in_workspace = (uint8_t)(oca_app_describe((const char *)ai.manifest.ptr, ai.manifest.len, a->words,
+                                                             sizeof a->words) == 1);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APPS_END) {
+            ocw_apps_end ae;
+            if (ocw_decode_apps_end(&p, &ae) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APPS_END);
+            if (e) oca_queue_push(to_ui, e);
+        } else if (hdr.msg_type == OCW_MSG_APP_SECRETS) {
+            ocw_app_secrets as;
+            if (ocw_decode_app_secrets(&p, &as) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_SECRETS);
+            if (e) {
+                e->message_id = as.install_id;
+                e->body = slice_text(as.bot_token);
+                e->topic = slice_text(as.app_level_token);
+                e->preview = slice_text(as.signing_secret);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_EPHEMERAL) {
+            ocw_ephemeral ep;
+            if (ocw_decode_ephemeral(&p, &ep) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_EPHEMERAL);
+            if (e) {
+                e->message_id = ep.ephemeral_id;
+                e->channel_id = ep.channel_id;
+                e->author_id = ep.author_id;
+                e->server_time = ep.server_time;
+                e->parent_id = ep.thread_root;
+                e->body = slice_text(ep.body);
+                if (ep.blocks.len) e->blocks = slice_text(ep.blocks);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_MESSAGE_BLOCKS) {
+            ocw_message_blocks mb;
+            if (ocw_decode_message_blocks(&p, &mb) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_MESSAGE_BLOCKS);
+            if (e) {
+                e->channel_id = mb.channel_id;
+                e->message_id = mb.message_id;
+                e->blocks = slice_text(mb.blocks);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_VIEW) {
+            ocw_app_view av;
+            if (ocw_decode_app_view(&p, &av) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_VIEW);
+            if (e) {
+                e->app_op = av.op;
+                e->message_id = av.view_id;
+                e->app_install = av.install_id;
+                e->app_bot = av.bot_user_id;
+                e->body = slice_text(av.app_name);
+                e->blocks = slice_text(av.view);
+                if (av.errors.len) e->app_errors = slice_text(av.errors);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_COMMANDS) {
+            static ocw_app_command_entry ce[OCW_APP_COMMANDS_MAX];
+            uint64_t ch = 0; uint16_t n = 0;
+            if (ocw_decode_app_commands(&p, &ch, ce, OCW_APP_COMMANDS_MAX, &n) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_COMMANDS);
+            if (e) {
+                e->channel_id = ch;
+                e->app_cmds = n ? calloc(n, sizeof *e->app_cmds) : NULL;
+                for (uint16_t i = 0; e->app_cmds && i < n; i++) {
+                    oca_app_cmd *a = &e->app_cmds[i];
+                    a->install_id = ce[i].install_id;
+                    a->bot_user_id = ce[i].bot_user_id;
+                    a->kind = ce[i].kind;
+                    a->alias = ce[i].alias;
+                    a->channel_scoped = ce[i].channel_scoped;
+                    snprintf(a->app_key, sizeof a->app_key, "%.*s", (int)ce[i].app_key.len, (const char *)ce[i].app_key.ptr);
+                    snprintf(a->app_name, sizeof a->app_name, "%.*s", (int)ce[i].app_name.len, (const char *)ce[i].app_name.ptr);
+                    snprintf(a->name, sizeof a->name, "%.*s", (int)ce[i].name.len, (const char *)ce[i].name.ptr);
+                    snprintf(a->callback_id, sizeof a->callback_id, "%.*s", (int)ce[i].callback_id.len, (const char *)ce[i].callback_id.ptr);
+                    snprintf(a->description, sizeof a->description, "%.*s", (int)ce[i].description.len, (const char *)ce[i].description.ptr);
+                    snprintf(a->usage_hint, sizeof a->usage_hint, "%.*s", (int)ce[i].usage_hint.len, (const char *)ce[i].usage_hint.ptr);
+                }
+                e->n_app_cmds = e->app_cmds ? n : 0;
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_CODE_INFO) {
+            ocw_app_code_info ci;
+            if (ocw_decode_app_code_info(&p, &ci) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_CODE);
+            if (e && !(e->app = calloc(1, sizeof *e->app))) { oca_ev_free(e); e = NULL; }
+            if (e) {
+                oca_app_view *a = e->app;
+                a->id = ci.app.id;
+                a->pending = ci.app.pending;
+                snprintf(a->app_key, sizeof a->app_key, "%.*s", (int)ci.app.app_key.len, (const char *)ci.app.app_key.ptr);
+                snprintf(a->name, sizeof a->name, "%.*s", (int)ci.app.name.len, (const char *)ci.app.name.ptr);
+                snprintf(a->version, sizeof a->version, "%.*s", (int)ci.app.version.len, (const char *)ci.app.version.ptr);
+                a->in_workspace = (uint8_t)(oca_app_describe((const char *)ci.app.manifest.ptr, ci.app.manifest.len, a->words,
+                                                             sizeof a->words) == 1);
+                e->body = slice_text(ci.code);
+                e->topic = slice_text(ci.redirect);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_REFUSED) {
+            ocw_app_refused ar;
+            if (ocw_decode_app_refused(&p, &ar) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_REFUSED);
+            if (e) { e->body = slice_text(ar.reason); oca_queue_push(to_ui, e); }
+        } else if (hdr.msg_type == OCW_MSG_APP_HOOK) {
+            ocw_app_hook ah;
+            if (ocw_decode_app_hook(&p, &ah) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_HOOK);
+            if (e) {
+                e->message_id = ah.install_id;
+                e->body = slice_text(ah.url);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_LINKS) {
+            static ocw_app_link_entry le[OCW_APP_LINKS_MAX];
+            uint16_t count = 0;
+            uint8_t all = 0;
+            if (ocw_decode_app_links(&p, &all, le, OCW_APP_LINKS_MAX, &count) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_LINKS);
+            if (e && count && !(e->links = calloc(count, sizeof *e->links))) { oca_ev_free(e); e = NULL; }
+            if (e) {
+                for (uint16_t i = 0; i < count; i++) {
+                    oca_app_link_view *l = &e->links[i];
+                    l->install_id = le[i].install_id;
+                    l->user_id = le[i].user_id;
+                    l->at_ms = le[i].at_ms;
+                    snprintf(l->provider, sizeof l->provider, "%.*s", (int)le[i].provider.len, (const char *)le[i].provider.ptr);
+                    snprintf(l->app_name, sizeof l->app_name, "%.*s", (int)le[i].app_name.len, (const char *)le[i].app_name.ptr);
+                    snprintf(l->user_name, sizeof l->user_name, "%.*s", (int)le[i].user_name.len, (const char *)le[i].user_name.ptr);
+                }
+                e->n_links = count;
+                e->status = all;
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_DELEGATES) {
+            ocw_app_delegate_entry de[OCW_APP_DELEGATES_MAX];
+            uint16_t count = 0;
+            if (ocw_decode_app_delegates(&p, de, OCW_APP_DELEGATES_MAX, &count) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_DELEGATES);
+            if (e && count && !(e->dels = calloc(count, sizeof *e->dels))) { oca_ev_free(e); e = NULL; }
+            if (e) {
+                for (uint16_t i = 0; i < count; i++) {
+                    snprintf(e->dels[i].fingerprint, sizeof e->dels[i].fingerprint, "%.*s", (int)de[i].fingerprint.len,
+                             (const char *)de[i].fingerprint.ptr);
+                    e->dels[i].added_ms = de[i].added_ms;
+                    e->dels[i].trusted = de[i].trusted;
+                }
+                e->n_dels = count;
                 oca_queue_push(to_ui, e);
             }
         } else if (hdr.msg_type == OCW_MSG_OUTGOING_WEBHOOK_LIST) {
@@ -5662,6 +5833,93 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             } else {
                 ocw_delete_outgoing_webhook m = { c->message_id };
                 er = ocw_encode_delete_outgoing_webhook(&w, OCW_PROTOCOL_VERSION, &m);
+            }
+            if (er == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_UPLOAD_APP && c->blob && c->blob_len) {
+            /* In pieces, in order: the daemon puts them together. */
+            static uint8_t buf[OCW_APP_PIECE + 64];
+            for (size_t off = 0; off < c->blob_len; off += OCW_APP_PIECE) {
+                size_t len = c->blob_len - off < OCW_APP_PIECE ? c->blob_len - off : OCW_APP_PIECE;
+                ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+                ocw_app_upload u = { (uint32_t)c->blob_len, (uint32_t)off, { c->blob + off, len } };
+                if (ocw_encode_app_upload(&w, OCW_PROTOCOL_VERSION, &u) != OCW_OK ||
+                    write_all(&k->link, buf, w.len, &n->stop) != 0) break;
+            }
+        }
+        if (c->type == OCA_CMD_LIST_APPS || c->type == OCA_CMD_DECIDE_APP || c->type == OCA_CMD_UNINSTALL_APP ||
+            c->type == OCA_CMD_APP_RUNTIME || c->type == OCA_CMD_APP_DELEGATE || c->type == OCA_CMD_APP_CODE) {
+            uint8_t buf[4096]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);   /* a PEM key fits */
+            ocw_result er = OCW_E_MALFORMED;
+            if (c->type == OCA_CMD_LIST_APPS) er = ocw_encode_list_apps(&w, OCW_PROTOCOL_VERSION);
+            else if (c->type == OCA_CMD_DECIDE_APP) {
+                ocw_decide_app m = { c->message_id, (uint8_t)(c->channel_id ? 1 : 0) };
+                er = ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &m);
+            } else if (c->type == OCA_CMD_UNINSTALL_APP) {
+                ocw_uninstall_app m = { c->message_id };
+                er = ocw_encode_uninstall_app(&w, OCW_PROTOCOL_VERSION, &m);
+            } else if (c->type == OCA_CMD_APP_RUNTIME) {
+                ocw_set_app_runtime m = { c->message_id, (uint8_t)(c->channel_id ? 1 : 0) };
+                er = ocw_encode_set_app_runtime(&w, OCW_PROTOCOL_VERSION, &m);
+            } else if (c->type == OCA_CMD_APP_CODE) {
+                ocw_app_code m = { (uint8_t)c->channel_id, ocw_slice_str(c->body ? c->body : "") };
+                er = ocw_encode_app_code(&w, OCW_PROTOCOL_VERSION, &m);
+            } else {
+                ocw_app_delegate m = { (uint8_t)c->channel_id, ocw_slice_str(c->body ? c->body : "") };
+                er = ocw_encode_app_delegate(&w, OCW_PROTOCOL_VERSION, &m);
+            }
+            if (er == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_SET_APP_SECRET || c->type == OCA_CMD_ROTATE_APP_HOOK || c->type == OCA_CMD_APP_LINKS ||
+            c->type == OCA_CMD_APP_LINK_REVOKE) {
+            uint8_t buf[OCW_APP_SECRET_VALUE_MAX + 256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_result er;
+            if (c->type == OCA_CMD_SET_APP_SECRET) {
+                ocw_set_app_secret m = { c->message_id, ocw_slice_str(c->body ? c->body : ""), ocw_slice_str(c->body2 ? c->body2 : "") };
+                er = ocw_encode_set_app_secret(&w, OCW_PROTOCOL_VERSION, &m);
+            } else if (c->type == OCA_CMD_ROTATE_APP_HOOK) {
+                ocw_rotate_app_hook m = { c->message_id };
+                er = ocw_encode_rotate_app_hook(&w, OCW_PROTOCOL_VERSION, &m);
+            } else if (c->type == OCA_CMD_APP_LINKS) {
+                ocw_app_links_get m = { (uint8_t)(c->channel_id ? 1 : 0) };
+                er = ocw_encode_app_links_get(&w, OCW_PROTOCOL_VERSION, &m);
+            } else {
+                ocw_app_link_revoke m = { c->message_id, c->channel_id, ocw_slice_str(c->body ? c->body : "") };
+                er = ocw_encode_app_link_revoke(&w, OCW_PROTOCOL_VERSION, &m);
+            }
+            if (er == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
+            for (volatile uint8_t *z = buf; z < buf + w.len; z++) *z = 0;   /* a secret's value */
+            if (c->type == OCA_CMD_SET_APP_SECRET && c->body2)
+                for (volatile char *z = c->body2; *z; z++) *z = 0;
+        }
+        if (c->type == OCA_CMD_APP_ACTION || c->type == OCA_CMD_APP_VIEW_SUBMIT || c->type == OCA_CMD_APP_HOME) {
+            static uint8_t buf[OCW_BLOCKS_MAX + 128];
+            ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_result er;
+            if (c->type == OCA_CMD_APP_ACTION) {
+                ocw_app_action m = { c->app_kind, c->channel_id, c->message_id, c->app_install, c->app_block, c->app_el,
+                                     ocw_slice_str(c->body ? c->body : "") };
+                er = ocw_encode_app_action(&w, OCW_PROTOCOL_VERSION, &m);
+            } else if (c->type == OCA_CMD_APP_VIEW_SUBMIT) {
+                ocw_app_view_submit m = { c->app_install, c->app_kind, ocw_slice_str(c->body ? c->body : "") };
+                er = ocw_encode_app_view_submit(&w, OCW_PROTOCOL_VERSION, &m);
+            } else {
+                ocw_app_home_get m = { c->app_install };
+                er = ocw_encode_app_home_get(&w, OCW_PROTOCOL_VERSION, &m);
+            }
+            if (er == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
+        }
+        if (c->type == OCA_CMD_APP_COMMANDS || c->type == OCA_CMD_APP_RUN) {
+            static uint8_t buf[OCW_MAX_BODY_SIZE + 128];
+            ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_result er;
+            if (c->type == OCA_CMD_APP_COMMANDS) {
+                ocw_app_commands_get m = { c->channel_id };
+                er = ocw_encode_app_commands_get(&w, OCW_PROTOCOL_VERSION, &m);
+            } else {
+                ocw_app_run m = { c->channel_id, c->app_thread, c->message_id, c->app_install, c->app_kind,
+                                  ocw_slice_str(c->body ? c->body : "") };
+                er = ocw_encode_app_run(&w, OCW_PROTOCOL_VERSION, &m);
             }
             if (er == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
         }

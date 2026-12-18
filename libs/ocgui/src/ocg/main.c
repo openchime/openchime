@@ -18,6 +18,8 @@
 
 #include <SDL3/SDL_main.h>    /* main() is the entry on every platform */
 #include "ocn/tls.h"         /* ocn_tls_set_os_roots: the harness's root */
+#include "ocg/apps.h"
+#include "ocg/appviews.h"
 #include "ocg/split.h"
 #include "ocg/suggest.h"
 #include "ocg/checklist.h"
@@ -319,6 +321,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
     if (ocg_ui_view() == OCG_VIEW_ADMIN && (ocg_emoji_adm_tab() == OCG_ADM_AGENTS || ocg_emoji_adm_tab() == OCG_ADM_CONNECTIONS) && !ocg_ui_modal_open())
         for (int i = 0; i < ocg_draw_n_agtbtns(); i++)
             if (ocg_draw_in_rect(ocg_draw_agtbtns()[i].r, x, y)) { ocg_admin_agents_press(hwnd, ocg_draw_agtbtns()[i].kind, ocg_draw_agtbtns()[i].id); return 1; }
+    if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_APPS && !ocg_ui_modal_open())
+        for (int i = 0; i < ocg_apps_n_btns(); i++)
+            if (ocg_draw_in_rect(ocg_apps_btns()[i].r, x, y)) { ocg_apps_press(hwnd, ocg_apps_btns()[i].kind, ocg_apps_btns()[i].id); return 1; }
     if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS && !ocg_ui_modal_open())
         for (int i = 0; i < ocg_admin_n_whbtns(); i++)
             if (ocg_draw_in_rect(ocg_admin_whbtns()[i].r, x, y)) { ocg_admin_webhooks_press(hwnd, ocg_admin_whbtns()[i].kind, ocg_admin_whbtns()[i].id); return 1; }
@@ -1612,6 +1617,9 @@ static int on_click(ocg_window *hwnd, int x, int y) {
             if (ocg_ui_client()) { ocg_history_scroll_set(0); oca_client_open_thread(ocg_ui_client(), ocg_ui_sel(), ocg_msgtext_rephits()[i].mid); }
             return 1;
         }
+    /* An app's blocks: a button, a menu, a picker, an input; and the pane's
+     * Submit and Cancel (APPS.md §7.2). Before the message rows. */
+    if (!ocg_ui_modal_open() && ocg_appviews_click(hwnd, (float)x, (float)y)) return 1;
     /* A poll's option: vote for it, or take the vote back (REQ-225); and its
      * "See who voted". Before the message rows, which cover the same pixels. */
     for (int i = 0; i < ocg_msgtext_n_pollhits(); i++)
@@ -1764,7 +1772,8 @@ static int on_click(ocg_window *hwnd, int x, int y) {
         return 1;
     }
     if (ocg_composer_ftray_click(hwnd, x, y)) return 1;
-    if (ocg_composer_dmconv_click(x, y)) return 1;   /* a DM's proposal: Agree, Decline, Withdraw */
+    if (ocg_composer_dmconv_click(x, y)) return 1;
+    if (ocg_composer_ephemeral_click(x, y)) return 1;   /* a message only you see: Dismiss */   /* a DM's proposal: Agree, Decline, Withdraw */
     if (ocg_draw_in_rect(ocg_composer_attach_btn(), x, y)) { ocg_composer_upload_file(hwnd); return 1; }
     if (ocg_draw_in_rect(ocg_composer_video_btn(), x, y)) { ocg_composer_vm_command(hwnd, OCG_VMC_OPEN); return 1; }
     if (ocg_draw_in_rect(ocg_composer_audio_btn(), x, y)) { ocg_composer_vm_command(hwnd, OCG_VMC_OPEN_AUDIO); return 1; }
@@ -2660,6 +2669,7 @@ static int on_tick(ocg_window *hwnd) {
             }
             /* A webhook's secret: shown once, in Admin > Webhooks. */
             if (m->outwh_secret[0]) { ocg_admin_webhooks_take_secret(); ocg_ui_invalidate(); }
+            if (m->app_secrets_install || m->app_refusal[0]) ocg_apps_tick();
             ocg_lightbox_watch();
             /* An inline image arrived: decode and cache it. */
             {
@@ -3683,6 +3693,7 @@ static int on_key_down(ocg_window *hwnd, int wp) {
          * keyboard, no ocg_field claims Esc first, and it popped the profile pane
          * behind Edit profile while the card stayed open. */
         if (wp == OCG_KEY_ESCAPE && ocg_ui_rp_mode() != OCG_RP_MEMBERS && !ocg_ui_modal_open()) {
+            if (ocg_appviews_escape()) { ocg_ui_invalidate(); return 0; }   /* a modal: closed, as Cancel */
             ocg_ui_rp_pop(); ocg_ui_invalidate(); return 0;
         }
         if (wp == OCG_KEY_ESCAPE && ocg_menu_sub_open()) { ocg_menu_submenu_close(); ocg_ui_invalidate(); return 0; }
@@ -3980,6 +3991,10 @@ static int on_a11y_invoke(ocg_window *hwnd, uint64_t tok) {
                         ocg_ui_invalidate();
                         break;
                     }
+            break;
+        case OCG_AT_APPBTN:
+            if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_APPS && (int)arg < ocg_apps_n_btns())
+                ocg_apps_press(hwnd, ocg_apps_btns()[arg].kind, ocg_apps_btns()[arg].id);
             break;
         case OCG_AT_WEBHOOKBTN:
             if (ocg_ui_view() == OCG_VIEW_ADMIN && ocg_emoji_adm_tab() == OCG_ADM_WEBHOOKS && (int)arg < ocg_admin_n_whbtns())
@@ -5484,6 +5499,7 @@ static void render_scene(ocg_gfx *rt, const oca_model *m, float W, float H) {
     }
     if (!m) return;
     ocg_ui_ensure_selection(m);
+    ocg_appviews_watch(m);                        /* an app's modal opened shows the pane */
     ocg_ui_sidebar_window_set(W, H);              /* the sidebar keeps the conversation's room */
     if (ocg_ui_scene_dy() > 0) ocg_header_draw_topbar(rt, m, W + ocg_ui_scene_inset());   /* above the scene's zero, the frame's width */
     ocg_sidebar_draw_rail(rt, m, H + ocg_ui_scene_inset());

@@ -94,7 +94,9 @@ enum { OCG_PC_APPEARANCE = 0, OCG_PC_MESSAGES, OCG_PC_NOTIFICATIONS, OCG_PC_SYST
  * agtbtns, so a click and the keyboard's invoke press the same thing. */
 enum { OCG_AGB_NEW = 1, OCG_AGB_TOKENS, OCG_AGB_REMOVE, OCG_AGB_BACK, OCG_AGB_MINT, OCG_AGB_REVOKE, OCG_AGB_COPY, OCG_AGB_DONE,
        /* AI clients (AUTH.md §8.13), in Preferences and on Admin's tab: the same buttons. */
-       OCG_AGB_CN_APPROVE, OCG_AGB_CN_LIFE, OCG_AGB_CN_ALLOW, OCG_AGB_CN_DECLINE, OCG_AGB_CN_REVOKE, OCG_AGB_CN_REVOKE_ALL };
+       OCG_AGB_CN_APPROVE, OCG_AGB_CN_LIFE, OCG_AGB_CN_ALLOW, OCG_AGB_CN_DECLINE, OCG_AGB_CN_REVOKE, OCG_AGB_CN_REVOKE_ALL,
+       /* An account connected to an app, ended: `id` its index in the model's app_links. */
+       OCG_AGB_APP_LINK_END };
 
 /* What each message says to a screen reader (REQ-269, ARCH-99): which of its
  * parts are read and in what order (oca/spoken.h), and whether a new

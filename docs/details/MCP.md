@@ -169,7 +169,7 @@ request.
 - **An agent reads the channels it is a member of**, and only those — through
   `channel_members`, the effective membership every query already reads
   (ARCH-114) — and only as far as its token's scopes allow: the scopes an owner
-  or admin chose for it from the app platform's catalog ([plans/APPS.md](../plans/APPS.md) §4),
+  or admin chose for it from the app platform's catalog ([APPS.md](./APPS.md) §4),
   checked as a bot's are (ARCH-120). Being in a channel gives it what being in a channel gives a
   member: the channel's history and its threads. It reads no DM, no group DM
   and no channel it has not been added to, public or not; a public channel is
@@ -387,7 +387,7 @@ An owner or admin mints a token for an agent from the agent's page in member
 administration, naming it ("CI runner", "laptop"). The daemon makes 32 random
 bytes and shows the token once, as a fixed prefix and the bytes in base64url,
 so a secret scanner can recognise a leaked one. The minter chooses the token's scopes from the app platform's catalog
-([plans/APPS.md](../plans/APPS.md) §4); the tools need `channels:history` to read public channels,
+([APPS.md](./APPS.md) §4); the tools need `channels:history` to read public channels,
 `groups:history` to read private ones, and `chat:write` to post. A call without
 the scope it needs is a tool error naming the scope. It stores only:
 

@@ -135,6 +135,12 @@ ocd_dbres *ocd_dbw_process_list_blocks(sqlite3 *db, const ocd_job *j) {
  * Idempotent — an existing DM is returned rather than a duplicate created.
  * Replies CHANNEL_INFO (kind=DM), pushed to the peer (not for a self-DM).
  * Messaging/backfill/search then work through the normal membership path. */
+/* Who may be in a DM: a person, or an app's bot (docs/details/APPS.md §4),
+ * which opens one through the HTTP API and is written to in one. */
+static int dm_party(sqlite3 *db, uint64_t uid) {
+    return ocd_dbw_user_kind_is(db, uid, "human") || ocd_dbw_user_kind_is(db, uid, "bot");
+}
+
 /* Opened again by someone who had closed it: open for them. 1 when it was closed. */
 static int reopen_for(sqlite3 *db, uint64_t cid, uint64_t uid) {
     sqlite3_stmt *st = NULL;
@@ -165,7 +171,7 @@ ocd_dbres *ocd_dbw_process_open_dm(sqlite3 *db, const ocd_job *j) {
     }
     /* A visitor is nobody's DM, and opens none (SCHEMA.md §3bj): answered as an
      * unknown target is, so nothing says a visitor is there. */
-    if (ocd_dbw_user_not_person(db, self) || ocd_dbw_user_not_person(db, other)) {
+    if (!dm_party(db, self) || !dm_party(db, other)) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
     }
     /* Blocked by them: no conversation, new or old, is opened, and the answer
@@ -330,7 +336,7 @@ ocd_dbres *ocd_dbw_process_open_group_dm(sqlite3 *db, const ocd_job *j) {
         uint8_t role = OCW_ROLE_MEMBER;
         /* An unknown or disabled user, or a visitor, is refused without saying
          * which — the same no-disclosure rule OPEN_DM follows. */
-        if (!ocd_dbw_user_role(db, u, &role) || ocd_dbw_user_disabled(db, u) || ocd_dbw_user_not_person(db, u)) {
+        if (!ocd_dbw_user_role(db, u, &role) || ocd_dbw_user_disabled(db, u) || !dm_party(db, u)) {
             r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
         }
         /* Anyone named who blocks the caller: refused, as a 1:1 is. */

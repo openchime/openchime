@@ -1,0 +1,456 @@
+# Apps — the app platform
+
+How an app is defined, signed, installed and trusted; what it may call and
+receive; how it shows UI; and how an app that runs inside the workspace is
+sandboxed. It answers REQ-172, REQ-173 and REQ-175, and REQ-376 to REQ-381.
+The decisions, and what each rejected, are ARCH-130 to ARCH-133. The Web API an
+app calls is REQ-176 and REQ-350 to REQ-354 ([API.md](./API.md)); the shapes an
+app written with Bolt expects are recorded in
+[BOLT.md](../plans/BOLT.md), and the suite `appflow` runs one such app over
+each delivery.
+
+This is the reference: everything here is built, unless §15 says otherwise.
+
+## 1. Who it is for, and the two app types
+
+An **app** is a third party's code acting in a workspace under its own
+identity: posting, answering commands and buttons, reacting to what happens,
+and showing UI in the clients. A workspace's owners and admins decide which
+apps it has and what each may do.
+
+There are two types, defined by the same manifest (§3).
+
+- **An external app** is a manifest plus code on the developer's own server.
+  It calls the Web API over HTTPS and receives events either as signed HTTPS
+  POSTs to the endpoints it declares, or over a connection it opens itself
+  (Socket Mode, §5.4). An app written with Bolt runs unchanged, pointed at the
+  workspace's address by configuration ([BOLT.md](../plans/BOLT.md) §6).
+- **An in-workspace app** is a manifest plus JavaScript that the daemon runs
+  itself (§10). It needs no server of its own. It calls the same Web API
+  methods and receives the same events and payloads, through a Bolt-like
+  listener API.
+
+Both see the same methods, the same events and the same payloads, so an app
+can move from one type to the other without being rewritten.
+
+Agents ([MCP.md](./MCP.md) §3.1) are not apps, but they share the token store
+(§2), the scopes (§4) and the Web API.
+
+## 2. The principal
+
+- **A bot is a `users` row of kind `bot`**, made when its app is first
+  approved, named after the app. A bot is not a person: it takes no seat in the
+  registered-user cap, cannot sign in to a client, and is in a conversation
+  only when a member adds it (any member may, while its app is installed) or
+  the app joins or opens one with the scopes for it (§4). A bot no install has
+  is put nowhere.
+- **Its subject** is `bot:<app_key>:<16 hex>`.
+- **One hashed token store** (`principal_tokens`, whose `purpose` is `api`,
+  `bot` or `app`). A token is shown once, stored only as its SHA-256 and found
+  by one indexed probe, as session and webhook tokens are (ARCH-58, ARCH-71).
+  Each row carries the scopes granted to it.
+- **Each install gets**, each shown once to the owner or admin who approved it:
+  - a **bot token**, for the Web API (an upload install; an OAuth install gets
+    it from `oauth.v2.access`, §9.2);
+  - a **signing secret**, 64 hex characters, which signs everything sent to the
+    app (§5.3);
+  - an **app-level token**, when `delivery` is `socket`, which can do one thing
+    only: open a connection (§5.4).
+- **Posts are attributed to the app**: its name and icon, with an app mark,
+  wherever a person's name would appear, in both clients and in exports.
+
+**Ids.** An id is a kind letter followed by the numeric id: `U` for a person,
+bot or agent, `C` for a public or private channel, `D` for a DM or group DM,
+`B` for a bot (the same number as its `U`), `A` for an install (`api_app_id`),
+`V` for a view, `T` for the workspace (`T` and its audience id's short form, or
+`T0` without one). A message's id is its `ts`, a reply's parent its
+`thread_ts`. The same forms are used in the Web API, in every payload, and
+inside `<@ID>` mentions ([MARKDOWN.md](./MARKDOWN.md)).
+
+## 3. The manifest
+
+The manifest is **OpenChime's own schema**, as JSON, read with the vendored
+jsmn. It is the **only definition of an app**: nothing keeps a separate copy
+that could drift from it.
+
+One validator (`libs/ocwire/src/ocw/manifest.c`) checks it for the daemon at
+upload and for `openchimed --check-app <package>` (REQ-376), with the same
+plain-language messages in both. A field the schema does not know is refused
+and named: a manifest that says something the platform cannot honour is
+refused at install rather than silently narrowed.
+
+### 3.1 Fields
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `schema` | integer | yes | The manifest schema's version: 1. |
+| `id` | string | yes | The app's key: lowercase letters, digits and `-`, 2 to 32 characters. The namespace of its commands (§6). |
+| `name` | string | yes | Shown to people, at most 64 characters. |
+| `description` | string | yes | One paragraph, shown at install, at most 500 characters. |
+| `icon` | string | no | A path inside the package to a square PNG, 512 × 512 at most. |
+| `version` | string | yes | `MAJOR.MINOR.PATCH`. |
+| `developer` | object | yes | `name`, and `url` or `email`. |
+| `type` | string | yes | `external` or `in-workspace`. |
+| `scopes` | array of strings | yes | The scopes the app asks for (§4). May be empty. |
+| `commands` | array of objects | no | At most 25, each `{name, description, usage_hint, scope}`, `scope` `workspace` or `channel` (§6). |
+| `shortcuts` | array of objects | no | At most 10, each `{callback_id, name, description, type}`, `type` `global` or `message`. |
+| `events` | array of strings | no | At most 16 event names (§5.1), each needing the scope §4 names for it. |
+| `delivery` | string | external: yes | `http` or `socket`. |
+| `urls` | object | external, `http`: as needed | `events`, `interactivity`, `commands` (each `https`), and `redirect`, at most 8 OAuth redirect addresses (§9.2). With `socket`, only `redirect`. |
+| `token_rotation` | boolean | no | An OAuth install's bot tokens rotate (§9.2). |
+| `entry` | string | in-workspace: yes | The JavaScript file the runtime loads (§10). |
+| `outbound_hosts` | array of strings | no | In-workspace: at most 32 hosts it may call over HTTPS, exact names or `*.` and a domain. |
+| `secrets` | array of objects | no | At most 32, each `{name, description}`: a value an owner or admin sets (§10.4). |
+| `schedules` | array of objects | no | In-workspace: at most 16, each `{name, every}` (seconds) or `{name, cron}`. |
+| `inbound_webhook` | boolean | no | In-workspace: the install may have an address of its own (§11). |
+| `auth_providers` | array of objects | no | At most 8, each `{id, name, authorize_url, token_url, scopes}` (§10.4). |
+| `unfurl_domains` | array of strings | no | At most 16 domains whose links it previews (§15). |
+| `blocks` | string | no | The Block Kit version its UI is written against. |
+
+An in-workspace example:
+
+```json
+{
+  "schema": 1,
+  "id": "oncall",
+  "name": "On call",
+  "description": "Pages whoever is on call when a channel asks for help.",
+  "version": "0.3.1",
+  "developer": {"name": "Ops team", "email": "ops@example.org"},
+  "type": "in-workspace",
+  "scopes": ["chat:write", "app_mentions:read", "users:read"],
+  "events": ["app_mention"],
+  "entry": "main.js",
+  "outbound_hosts": ["api.pager.example"],
+  "secrets": [{"name": "PAGER_KEY", "description": "The paging service's API key"}],
+  "schedules": [{"name": "handover", "cron": "0 9 * * 1"}],
+  "inbound_webhook": true
+}
+```
+
+## 4. Scopes
+
+- An app asks for named **scopes**; an owner or admin approves them at install,
+  each shown with its description. Nothing an app may call or receive is
+  outside them. The catalog (32 scopes) is `libs/ocwire/src/ocw/scopes.c`,
+  shared with agents; [API.md](./API.md) gives each method's scope.
+- **Narrowed by membership.** A bot reads and posts only in conversations it is
+  in, and hears events only from them, except `chat:write.public` (post in a
+  public channel it is not in).
+- **Bot-only scopes**: `im:write` and `mpim:write` (open a DM or group DM),
+  `channels:join`, `channels:manage`, `chat:write.public`, `commands`,
+  `app_mentions:read`.
+- Every call is checked against the token's scopes, then membership. Every
+  event is filtered the same way before it is queued.
+- An update that asks for more waits for approval (§9.3).
+
+`auth.test`, `apps.connections.open` (app-level token) and `oauth.v2.access`
+need no scope. `app_uninstalled`, `tokens_revoked` and `app_home_opened` are
+always delivered. Encrypted DMs ([PRIVATE-DM.md](./PRIVATE-DM.md)) are never
+readable by an app.
+
+## 5. Events
+
+One event catalog and one signing scheme serve installed apps and the
+outgoing webhooks an owner or admin sets up (REQ-173,
+[WEBHOOKS.md](./WEBHOOKS.md)). An app's delivery rides the same queue
+(`app_deliveries`) and worker as a webhook's.
+
+### 5.1 The catalog and the envelope
+
+| Event | When |
+|---|---|
+| `message` | A message in a conversation the bot is in (with `message_changed`, `message_deleted`, `bot_message`, `me_message`). |
+| `app_mention` | A message names the bot; to that app alone. |
+| `reaction_added`, `reaction_removed` | A reaction in a conversation the bot is in. |
+| `member_joined_channel`, `member_left_channel`, `channel_rename`, `channel_archive`, `channel_unarchive` | A conversation the bot is in changes. |
+| `user_change` | A person's profile changes. |
+| `app_home_opened` | A person opens the app's Home tab. |
+| `app_uninstalled`, `tokens_revoked` | The install or a token ends. |
+
+```json
+{
+  "type": "event_callback",
+  "team_id": "T0",
+  "api_app_id": "A1",
+  "event_id": "Ev40f54ed598e2679f465a",
+  "event_time": 1780315200,
+  "authorizations": [
+    {"enterprise_id": null, "team_id": "T0", "user_id": "U2", "is_bot": true, "is_enterprise_install": false}
+  ],
+  "event": {"type": "app_mention", "user": "U1", "text": "<@U2> status",
+            "ts": "1780315200.000002", "channel": "C2", "event_ts": "1780315200.000002"}
+}
+```
+
+Message text gives every mention as `<@ID>`. `event_id` is stable across
+redeliveries.
+
+### 5.2 Delivery and signing
+
+- **Signing.** `X-Slack-Request-Timestamp` (Unix seconds) and
+  `X-Slack-Signature`, `v0=` and the hex HMAC-SHA-256 of
+  `v0:{timestamp}:{raw body}` under the install's signing secret: the names and
+  scheme Bolt verifies ([BOLT.md](../plans/BOLT.md) §1.3).
+- **At least once.** Done when the endpoint answers 2xx within three seconds;
+  otherwise retried, doubling from one second, eight attempts in all, each
+  carrying `X-Slack-Retry-Num` and `X-Slack-Retry-Reason`. An endpoint failing
+  for 24 hours is disabled and owners and admins are told.
+- **Off the net loop**, on the webhook worker, the queue in the database.
+- An in-workspace app's events are taken from the same queue by the runtime
+  (§10) and handed to its listeners; a listener that fails is retried as a
+  failed delivery is.
+
+### 5.3 Socket Mode
+
+- `delivery: "socket"`. `apps.connections.open` with the app-level token
+  returns a single-use `wss://…/apps/socket?ticket=…`, good for 30 seconds.
+- On it: `hello` (with `num_connections` and the app's id), pings, and
+  `disconnect` before the daemon closes it.
+- Each message is an envelope with `envelope_id`, `type` (`events_api`,
+  `slash_commands` or `interactive`), `payload` (the body HTTP delivery would
+  carry), `accepts_response_payload`, `retry_attempt` and `retry_reason`.
+- The app answers `{"envelope_id": …, "payload": {…}}` within three seconds;
+  `payload` stands in for an HTTP answer's body. An envelope not acknowledged
+  is sent again on the app's next connection, as a retry.
+- At most 10 connections an app, 32 envelopes unacknowledged on one, 64 KiB a
+  message from the app.
+
+## 6. Slash commands and shortcuts
+
+- **Namespaced.** `/<app>/<command>` always; `/<command>` only where exactly
+  one installed app declares it. `/me` and `/todo` are never an app's alias.
+- **Channel-scoped** commands work only where the bot is a member
+  ("/deploy works only where Standup is a member.").
+- **Delivery**: form fields `command` (the name the app registered), `text`,
+  `trigger_id`, `response_url`, `channel_id`, `user_id`, `team_id`; to the
+  `commands` address, as `slash_commands` over Socket Mode, or to the runtime.
+- **Three seconds.** The answer is the acknowledgement; its text, if any, is
+  shown to the person only. Otherwise the person is told one of: "<App> did not
+  answer in time.", "<App> answered with an error.", "<App> could not be
+  reached.", "<App> is not connected." A command nobody has: "No app has the
+  command /<name>."
+- **Shortcuts**, global and message, are interactions (§7.2).
+- **Completion** in both clients lists the commands usable where the person is,
+  with descriptions and usage hints.
+
+## 7. UI
+
+### 7.1 Blocks
+
+- **Block Kit**, as published. An app sends a description, never code; each
+  client draws it with its own controls. One parser
+  (`libs/octext/src/oct/blocks.c`) reads it for the daemon (strictly) and the
+  clients.
+- **Blocks**: `section`, `header`, `divider`, `context`, `actions`, `input`,
+  `image`, `rich_text`, `markdown`, `table`, `file` and `video` (a link and its
+  title).
+- **Elements**: buttons; every static, external, users, conversations and
+  channels select, single and multiple; `overflow`; date, time and date-time
+  pickers; checkboxes and radio buttons; text, email, URL and number inputs;
+  file input; and the confirmation dialog.
+- **Limits**: 50 blocks in a message, 100 in a view, 65 536 bytes of JSON.
+- Stored with the message (`message_blocks`), carried as `MESSAGE_BLOCKS`
+  (0x01E3) after it, live and in history. A message with blocks and no text
+  takes their text form as its text.
+- **Every block has a text form**, so the terminal client loses nothing: a
+  button is a numbered choice, a select a list, an input a prompt
+  ([TUIKIT.md](./TUIKIT.md)). One a client cannot draw shows its text.
+- Images go through the link-preview path, never fetched by a client directly.
+
+### 7.2 Interactions, modals and Home
+
+- A click, a choice or a submission reaches the app as `block_actions`,
+  `view_submission`, `view_closed`, `shortcut` or `message_action`, in a form
+  field `payload` holding JSON (HTTP), as `interactive` (Socket Mode), or to the
+  runtime. A value not among the element's own is refused here ("<App> cannot
+  take that.").
+- Each carries a **`trigger_id`**, good once and for three seconds, for
+  `views.open` or `views.push`, and, from a message, a **`response_url`**: no
+  token, five uses within 30 minutes, which may post, replace or delete the
+  message.
+- **Modals**: `views.open`, `views.update` (with `hash`), `views.push`; at most
+  three stacked. A required input left empty is told here and the app not
+  asked. A submission's acknowledgement may carry `response_action`: `errors`
+  (shown against the fields), `update`, `push` or `clear`; none closes the top
+  view. A modal is forgotten after 24 hours.
+- **Home**: `views.publish` keeps one view per install and person, shown on the
+  bot's Home tab in both clients; opening it sends `app_home_opened`.
+
+## 8. Signing and trust
+
+- **A package** is a `.tar.gz` of the manifest, the icon, the code (in-workspace)
+  and a signature: `signer.pem` and `signature`, ECDSA on P-256 over SHA-256 of
+  a listing of every file's name and hash (ARCH-130). An external app's package
+  is its manifest and icon. At most 256 files, 32 MB unpacked, 16 MB uploaded.
+- **The daemon trusts**:
+  - **its own app-signing key**, in the identity database, made on first use;
+    `openchimed --sign-app <package>` signs with it on the host, so possession
+    of the host is the authority to sign for it;
+  - **delegate keys** an owner or admin adds in Admin > Apps, for packages a
+    build system signs. Adding one grants authority over the workspace: it is
+    audited and trusted only from the next start.
+- **Nothing loads unsigned** (ARCH-76), and a package altered after signing is
+  refused.
+
+## 9. Install, update and uninstall
+
+### 9.1 Install
+
+- **Owners and admins only** (REQ-172). The install screen says in words what
+  the app asks for: each scope, each outbound host, each secret, an inbound
+  webhook, each third-party service.
+- By **upload** (the package, in pieces, `APP_UPLOAD`) or by **OAuth** (§9.2).
+  An upload waits, pending, until an owner or admin approves it. An invalid or
+  untrusted package is refused with the validator's message
+  (`OCW_ERR_APP_REFUSED`, 3155).
+- Every install and change is audited.
+
+### 9.2 Install by OAuth
+
+A service that hosts an app sends an owner or admin to
+`/oauth/v2/authorize`; they approve it in their signed-in client with the code
+the page shows, as [AUTH.md](./AUTH.md) §8.13 does; the service exchanges the
+code at `oauth.v2.access` for the bot token. The answer carries `access_token`,
+`token_type`, `scope`, `bot_user_id`, `app_id`, `team.id`, `enterprise`,
+`is_enterprise_install` and `authed_user`. PKCE, single-use codes, a short
+life, and only a redirect address in `urls.redirect`. With `token_rotation`,
+bot tokens live 12 hours and the answer adds `refresh_token` (prefixed
+`ocar_`) and `expires_in`.
+
+### 9.3 Updates
+
+An upload of a newer version of an installed app waits for an owner's or
+admin's approval, whatever it changes. There is no rollback to an earlier
+version.
+
+### 9.4 Uninstall
+
+Ends every token and Socket Mode connection, removes the bot from every
+conversation, deletes the app's data, files, secrets, schedules, connected
+accounts and views, and tells an external app `app_uninstalled`. Its messages
+stay, attributed to it.
+
+## 10. The in-workspace runtime
+
+### 10.1 Where it runs
+
+- **In the daemon's process**, on quickjs-ng 0.18.0, vendored in
+  `external/quickjs-ng` ([VENDORS.md](./VENDORS.md)); `quickjs-libc` is not
+  vendored. One binary and one process (ARCH-28, ARCH-36); the protection is
+  the sandbox. The measurements are in [QUICKJS.md](../plans/QUICKJS.md).
+- **One runtime per app**, on a pool of two worker threads, never on the net
+  loop or the writer.
+- **Packages carry source**; it is compiled when the app is loaded, and no
+  bytecode is ever stored or taken from a package.
+
+### 10.2 The sandbox
+
+- **No ambient authority.** A raw context with only base objects, Date, eval,
+  RegExp, JSON, Map and Set, Promise, typed arrays, BigInt, `atob` and `btoa`,
+  and the host bindings. No file system, environment, sockets, process, timers
+  or `Proxy`, and nothing shared with another app.
+- **Limits per app**: a 16 MB heap, a 256 KB stack, 100 ms of CPU a call (time
+  in host calls not counted), and 1 s of CPU a minute (60 one-second slots).
+  At a limit the call stops and the daemon goes on. **Three overruns in an
+  hour quarantine** the app: `runtime_enabled` off, and the admins are told
+  from its bot: "<name> was stopped: it ran over its limits three times in an
+  hour. An owner or admin can turn it on again in Apps."
+- **A combined heap** for all apps, `OPENCHIME_APPS_MEMORY_MB` (48 by default,
+  [CONFIG.md](./CONFIG.md)).
+- **Every binding checks every argument**, and every Web API call goes through
+  the same scope, budget, audit and content checks as an HTTP call: it is
+  dispatched as the bot on a connection with no socket.
+- **Switches**: `OPENCHIME_APPS_RUNTIME` for the workspace, read on each tick,
+  and one per app in Admin > Apps.
+
+### 10.3 The bindings and the listener API
+
+The bindings are **written by hand** (ARCH-133), in
+`libs/openchimed/src/ocd/apprt.bindings.c`: a short JavaScript prelude over one
+host call, and the C side that checks and serves it.
+
+```js
+app.message('hello', async ({ say }) => { await say('Hey there'); });
+app.event('app_mention', async ({ event, say }) => { await say({ text: 'On it', thread_ts: event.ts }); });
+app.command('/ticket', async ({ command, ack, client }) => {
+  await ack();
+  await client.views.open({ trigger_id: command.trigger_id, view: MODAL });
+});
+app.action('approve', async ({ ack, respond }) => { await ack(); await respond('Approved'); });
+app.view('ticket_modal', async ({ ack, view }) => { await ack(); });
+app.shortcut('save', async ({ ack, shortcut }) => { await ack(); });
+app.schedule('handover', async ({ client }) => { /* … */ });
+app.webhook(async ({ request }) => ({ status: 201, body: { ok: true } }));
+```
+
+`client.<method>` is every Web API method the bot's scopes allow, answering as
+the HTTP API does and rejecting as Bolt's client does. Handlers get `ack`,
+`say`, `respond`, `client`, `context`, `body` and `logger`, as in Bolt.
+
+### 10.4 Platform services
+
+| Service | |
+|---|---|
+| **Store** | `app.store.get/set/delete/list`: keys up to 256 bytes, values up to 64 KB of JSON, 4 MB an install; a list gives at most 1000. In the database, through the writer. |
+| **Files** | `app.files.put/get/delete/list`: text or bytes, 4 MB each, 32 MB an install, in the database (`app_data`), private to the app. A file it posts in a message is a copy, through the ordinary attachment path. |
+| **Secrets** | `app.secrets.get(name)`, for the names its manifest declares. An owner or admin sets each (at most 4096 characters; empty removes it) in Admin > Apps or the terminal client's app menu; sealed with AES-GCM under the factor key, associated data `app-secret:<install>:<name>`; never shown again or exported; set and removed are audited by name. |
+| **Outbound HTTPS** | `app.fetch(url, {method, headers, body})`: `https` only, to a host in `outbound_hosts`, every address it resolves to public; GET, POST, PUT, PATCH, DELETE or HEAD; never `Host`, `Content-Length`, `Connection`, `Transfer-Encoding`, `User-Agent` or `Accept`, nor a CR or LF; 1 MB each way, 10 seconds. |
+| **Schedules** | `every` seconds or `cron`, in the server's time zone, checked every 30 seconds. A schedule first seen starts from then; a run missed while the daemon was down runs once. |
+| **Inbound webhook** | §11. |
+| **A person's account** | `app.oauth.connectUrl({user, provider})` gives `<base>/apps/connect/<state>` (10 minutes, once), which sends the person to the provider; the provider returns to `/apps/connect/return`, the code is exchanged on a worker, and the tokens are sealed. `app.oauth.token({user, provider})` gives an access token, refreshed on a worker within 60 seconds of expiry. The provider's client id and secret are an owner's to set as the secrets `<ID>_CLIENT_ID` and `<ID>_CLIENT_SECRET`, which the app cannot read. A person sees and ends their own connections (Preferences; the launcher's "You: Accounts connected to apps"); an owner or admin anyone's (Admin > Apps; "Admin: Everyone's accounts connected to apps"). |
+
+## 11. Inbound webhooks
+
+An install whose manifest says `inbound_webhook` gets an address when an owner
+or admin asks for one: `<base>/hooks/<48 hex>`, shown once, only its SHA-256
+kept. A request to it is handed to the app's `app.webhook` listener and its
+answer returned. A wrong address is 404; making a new one ends the old; 60
+requests a minute from one address, bodies up to 256 KiB. The incoming
+webhooks of ARCH-71 stay as they are.
+
+## 12. The wire and the stores
+
+- **Frames** ([PROTOCOL.md](./PROTOCOL.md)): the apps list, upload, decide,
+  uninstall, secrets, runtime switch, delegates, refusals and OAuth codes
+  (0x01D2–0x01DE), `EPHEMERAL` (0x01DF), commands and runs (0x01E0–0x01E2),
+  blocks (0x01E3), actions and views (0x01E4–0x01E7), `SET_APP_SECRET` 0x01E8,
+  `ROTATE_APP_HOOK` 0x01E9, `APP_HOOK` 0x01EA (shown once), `APP_LINKS_GET`
+  0x01EB, `APP_LINKS` 0x01EC, `APP_LINK_REVOKE` 0x01ED. `APP_INFO` carries
+  `secrets_set` and `hook_set`. Protocol 102.
+- **Tables** ([SCHEMA.md](./SCHEMA.md)), migration M0133_APPS: `app_pending`,
+  `app_installs`, `app_files` (a package's files), `app_deliveries`,
+  `app_commands`, `app_responses`, `app_views`, `message_blocks`, `app_kv`,
+  `app_data` (an app's own files), `app_secrets`, `app_schedules`, `app_links`
+  and `app_link_states`; the signing and delegate keys are in the identity
+  database (`app_key`, `app_delegate_key`).
+
+## 13. Decisions made in building it
+
+- A delegate key is added while the daemon runs and trusted from the next
+  start; packages are `.tar.gz`.
+- EPHEMERAL messages are never stored; a client keeps the last 16.
+- In-workspace installs are never offered to the Socket Mode take.
+- The person's own connected accounts are listed in Preferences, beside the AI
+  clients, rather than in a menu of the bot's DM.
+- Inviting an app's bot to a conversation is any member's, as in Slack, while
+  the app is installed.
+- `auth.test` with a bot token answers `bot_id` beside `user_id`, which Bolt
+  keeps at its start.
+
+## 14. What each deployment model gets
+
+Everything here works with no OpenChime-operated service, in every deployment
+model.
+
+## 15. Not in this release
+
+- The local and curated catalogs and the developer console (REQ-175's
+  directory), and developer keys registered with it.
+- A watched directory, rollback to an earlier version, and automatic code-only
+  updates.
+- Forwarding inbound webhooks through central for a workspace that is not
+  publicly reachable.
+- `link_shared` and `chat.unfurl`: `unfurl_domains` is accepted and not yet
+  acted on.
+- Tokens that act as a person, and blocking a bot.

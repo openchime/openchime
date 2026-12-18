@@ -62,6 +62,12 @@ typedef struct {
 int  ocd_public_get(void *tls, const char *url, const char *accept, const char *extra,
                     size_t max_body, int timeout_ms, ocd_public_resp *r);
 void ocd_public_resp_free(ocd_public_resp *r);
+/* The same for any `method`, with `body` (`blen` bytes, of type `ctype`;
+ * NULL and 0 for none), through the same gate; a redirect is followed only
+ * by a GET, and is otherwise the answer; any type is accepted. An app's
+ * outbound requests (docs/details/APPS.md §10.4). */
+int  ocd_public_request(void *tls, const char *method, const char *url, const char *ctype, const void *body, size_t blen,
+                        const char *extra, size_t max_body, int timeout_ms, ocd_public_resp *r);
 
 /* ---- exposed for testing ---- */
 

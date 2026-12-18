@@ -45,6 +45,11 @@ nowhere else. The same token opens the MCP endpoint and the API.
   ([AUTH.md](./AUTH.md) §8.13), do not open the API.
 - The token is looked up on every call: a revocation, or the agent's removal
   from a channel, takes effect on the next call. Nothing is cached across calls.
+- An app's **bot token** opens the API too, as the app's bot, within the
+  scopes its install was approved for ([APPS.md](./APPS.md) §2, §4). An app's
+  **app-level token** opens only `apps.connections.open`; anything else
+  answers `not_allowed_token_type`, as an agent's token does for the
+  bot-only methods (§8.7).
 
 ## 3. What an agent reaches
 
@@ -154,7 +159,7 @@ own.
 
 | Method | Scope | Arguments | Answers | Errors |
 |---|---|---|---|---|
-| `auth.test` | — | — | `url`, `team`, `user`, `team_id`, `user_id`, `is_enterprise_install` | — |
+| `auth.test` | — | — | `url`, `team`, `user`, `team_id`, `user_id`, `is_enterprise_install`; for a bot, `bot_id` | — |
 | `api.test` | — | any; `error` | `args`, the arguments back | the `error` given |
 | `team.info` | `team:read` | — | `team{id,name,domain,icon}` | — |
 | `emoji.list` | `emoji:read` | — | `emoji{name:url}` | — |
@@ -164,7 +169,7 @@ own.
 | Method | Scope | Arguments | Answers | Errors |
 |---|---|---|---|---|
 | `conversations.list` | `channels:read` / `groups:read` | `types` (`public_channel`, `private_channel`), `exclude_archived`, `limit`, `cursor` | `channels[]` | `invalid_types` |
-| `users.conversations` | `channels:read` / `groups:read` | `user` (the agent's own by default), `types`, `exclude_archived`, `limit`, `cursor` | `channels[]` | `user_not_found` |
+| `users.conversations` | `channels:read` / `groups:read` | `user` (the agent's own by default), `types`, `exclude_archived`, `limit`, `cursor` | `channels[]` | `user_not_found`, `channel_not_found` |
 | `conversations.info` | `channels:read` / `groups:read` | `channel` | `channel` | `channel_not_found` |
 | `conversations.members` | `channels:read` / `groups:read` | `channel`, `limit`, `cursor` | `members[]` | `channel_not_found` |
 | `conversations.history` | `channels:history` / `groups:history` | `channel`, `oldest`, `latest`, `inclusive`, `limit`, `cursor` | `messages[]`, newest first, top-level only; `has_more` | `channel_not_found`, `invalid_ts_bound` |
@@ -183,7 +188,7 @@ own.
 
 | Method | Scope | Arguments | Answers | Errors |
 |---|---|---|---|---|
-| `chat.postMessage` | `chat:write` | `channel`, `text`, `thread_ts`, `reply_broadcast`; `Idempotency-Key` | `channel`, `ts`, `message` | `no_text`, `msg_too_long`, `is_archived`, `thread_not_found`, `idempotency_conflict`, `content_blocked` (with `reason`), `content_check_unavailable` |
+| `chat.postMessage` | `chat:write` | `channel`, `text`, `blocks` (a bot's, [APPS.md](./APPS.md) §7.1), `thread_ts`, `reply_broadcast`; `Idempotency-Key` | `channel`, `ts`, `message` | `invalid_blocks` (naming the block at fault), `no_text`, `msg_too_long`, `is_archived`, `thread_not_found`, `idempotency_conflict`, `content_blocked` (with `reason`), `content_check_unavailable` |
 | `chat.update` | `chat:write` | `channel`, `ts`, `text` | `channel`, `ts`, `text` | `message_not_found`, `cant_update_message`, `no_text`, `msg_too_long`, `content_blocked` |
 | `chat.delete` | `chat:write` | `channel`, `ts` | `channel`, `ts` | `message_not_found`, `cant_delete_message` |
 | `chat.scheduleMessage` | `chat:write` | `channel`, `text`, `post_at` (Unix seconds), `thread_ts` | `channel`, `scheduled_message_id`, `post_at`, `message` | `time_in_past`, `invalid_time`, `no_text`, `msg_too_long`, `content_blocked` |
@@ -202,12 +207,12 @@ nothing finds nothing.
 
 | Method | Scope | Arguments | Answers | Errors |
 |---|---|---|---|---|
-| `users.info` | `users:read` | `user` | `user` | `user_not_found` |
+| `users.info` | `users:read` | `user` | `user` | `user_not_found`, `channel_not_found` |
 | `users.list` | `users:read` | `limit`, `cursor` | `members[]` | — |
-| `users.getPresence` | `users:read` | `user` (the agent by default) | `presence` (`active` or `away`), `online` | `user_not_found` |
+| `users.getPresence` | `users:read` | `user` (the agent by default) | `presence` (`active` or `away`), `online` | `user_not_found`, `channel_not_found` |
 | `users.lookupByEmail` | `users:read.email` | `email` | `user` | `users_not_found` |
-| `users.profile.get` | `users.profile:read` | `user` | `profile` | `user_not_found` |
-| `dnd.info` | `dnd:read` | `user` | `dnd_enabled`, `next_dnd_start_ts`, `next_dnd_end_ts`, `snooze_enabled` | `user_not_found` |
+| `users.profile.get` | `users.profile:read` | `user` | `profile` | `user_not_found`, `channel_not_found` |
+| `dnd.info` | `dnd:read` | `user` | `dnd_enabled`, `next_dnd_start_ts`, `next_dnd_end_ts`, `snooze_enabled` | `user_not_found`, `channel_not_found` |
 | `dnd.teamInfo` | `dnd:read` | `users` | `users{U…:{dnd_enabled,…}}` | — |
 | `usergroups.list` | `usergroups:read` | `include_users`, `include_disabled` | `usergroups[]` | — |
 | `usergroups.users.list` | `usergroups:read` | `usergroup` | `users[]` | `no_such_subteam` |
@@ -247,6 +252,34 @@ mention of its handle reaches nobody until it is enabled again.
 | `files.delete` | `files:write` | `file` | — | `file_not_found`, `cant_delete_file` |
 
 A file is `{"id":"F12","name","title","mimetype","size","created","user","url_private","url_private_download","channels":[…],"is_public"}`.
+
+### 8.7 Bots
+
+These answer only an app's bot token ([APPS.md](./APPS.md)); an agent's
+token gets `not_allowed_token_type`. A bot reaches the conversations it is a
+member of, and those these methods put it in.
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `conversations.open` | `im:write`; `mpim:write` for more than one person | `users` (one or more `U` ids) | `channel{id}`, the same DM or group DM each time | `no_user`, `user_not_found` |
+| `conversations.close` | `im:write` / `mpim:write` | `channel` | — | `channel_not_found`, `method_not_supported_for_channel_type` |
+| `conversations.join` | `channels:join` | `channel` (public) | `channel` | `channel_not_found`, `is_private`, `is_archived` |
+| `conversations.create` | `channels:manage` | `name`, `is_private` | `channel` | `invalid_name_required`, `invalid_name_maxlength`, `invalid_name_specials`, `name_taken` |
+| `chat.postMessage` to a public channel it is not in | `chat:write.public` | as §8.3 | as §8.3 | as §8.3 |
+| `chat.postMessage` to a person's `U` id | `chat:write` and `im:write` | as §8.3; the DM is opened | as §8.3 | as §8.3 |
+| `chat.postEphemeral` | `chat:write` | `channel`, `user`, `text`, `blocks`, `thread_ts` | `message_ts`; shown to that person alone, never stored | `user_not_in_channel`, `no_text`, `msg_too_long` |
+| `views.open` | — | `trigger_id`, `view` | `view{id,hash,…}` | `expired_trigger_id`, `invalid_blocks` |
+| `views.push` | — | `trigger_id`, `view` | `view` | `expired_trigger_id`, `push_limit_reached` |
+| `views.update` | — | `view_id` or `external_id`, `hash`, `view` | `view` | `not_found`, `hash_conflict`, `invalid_blocks` |
+| `views.publish` | — | `user_id`, `view` (`home`), `hash` | `view` | `hash_conflict`, `invalid_blocks` |
+| `apps.connections.open` | the app-level token | — | `url`, single use, 30 seconds | `not_allowed_token_type` |
+| `oauth.v2.access` | none: the client's own credentials | `code`, `code_verifier`, `redirect_uri`, or `grant_type=refresh_token` and `refresh_token` | [APPS.md](./APPS.md) §9.2 | `invalid_client_id`, `invalid_code`, `invalid_code_verifier`, `bad_redirect_uri`, `invalid_refresh_token` |
+
+A `views.*` method needs the `commands` scope's trigger, from an interaction
+or a command; a `view` is Block Kit ([APPS.md](./APPS.md) §7). An app's
+`response_url` takes a JSON POST with no token: `text`, `blocks`,
+`response_type`, `replace_original`, `delete_original`, five uses within 30
+minutes.
 
 ## 9. Files
 
@@ -300,6 +333,4 @@ Each is described in [CONFIG.md](./CONFIG.md).
 
 ## 11. Not served here
 
-`chat.postEphemeral` (a message only one person sees) needs a frame and a
-client surface of its own, and comes with the app platform; until then it
-answers `unknown_method`.
+Methods that act as a person (a user token) are not served.

@@ -1,6 +1,7 @@
 /* The rail and the sidebar: workspaces, sections, channels and DMs, their
  * menus and colours. */
 
+#include "ocg/appviews.h"
 #include "ocg/checklist.h"
 #include "ocg/suggest.h"
 #include "ocg/split.h"
@@ -930,6 +931,10 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
     case 1:  oca_client_join_channel(ocg_ui_client(), cid); break;
     case 2:  oca_client_mark_read(ocg_ui_client(), cid); break;
     case 93: ocg_split_open(hwnd, cid); ocg_composer_layout_composer(hwnd); break;   /* split view */
+    case 94: {   /* a bot's DM: its app's Home tab */
+        const oca_channel *hc = oca_model_channel((oca_model *)m, cid);
+        if (hc && hc->peer_id) ocg_appviews_home_open(hc->peer_id);
+        break; }
     case 77: {   /* out of my search, or back in (REQ-081) */
         int out = !oca_model_search_excluded(m, cid);
         oca_client_set_search_exclude(ocg_ui_client(), cid, out);
@@ -991,7 +996,12 @@ void ocg_sidebar_channel_menu_run(ocg_window *hwnd, int cmd) {
     case 44: ocg_jumpcal_date_jump(cid, ocg_menu_target2(), ocg_ui_local_day_start(30)); break;
     case 45: ocg_jumpcal_open(hwnd, cid, ocg_menu_target2()); break;
     default:
-        if (cmd >= 300 && cmd < 300 + (int)OCA_SB_CUSTOM_MAX) {
+        if (cmd >= 600 && cmd < 600 + OCW_APP_COMMANDS_MAX) {        /* an app's global shortcut (APPS.md §6) */
+            size_t i = (size_t)(cmd - 600);
+            if (m->app_cmds_have && m->app_cmds_channel == cid && i < m->n_app_cmds && m->app_cmds[i].kind == OCW_APP_RUN_GLOBAL)
+                oca_client_app_shortcut(ocg_ui_client(), cid, 0, m->app_cmds[i].install_id, m->app_cmds[i].callback_id);
+        }
+        else if (cmd >= 300 && cmd < 300 + (int)OCA_SB_CUSTOM_MAX) {
             if (oca_sidebar_assign(ocg_menu_sb(), cid, cmd - 300)) ocg_sidebar_opts_save();
             else ocg_feedback_failed("That section is full (32).");
         }

@@ -885,6 +885,7 @@ void ocg_composer_draw_composer(ocg_gfx *rt, float x0, float w, float h) {
     ocg_composer_cmp_hint_below = 0;                  /* the conversation's composer is at the bottom */
     ocg_composer_hint_draw(rt);
     ocg_composer_dmconv_draw(rt);
+    ocg_composer_ephemeral_draw(rt);
 
     /* Send on the right — accent when there is something to send. A paper
      * plane rather than an up-arrow, which read as "scroll" more than "send". */

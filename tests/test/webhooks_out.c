@@ -281,12 +281,145 @@ static size_t pass(ocd_dbwriter *w, ocd_webhooks_out *o, ocd_owh_result *last) {
         if (last) *last = res;
         ocd_job *j = ocd_job_new(OCD_JOB_OUTWH_DONE, 0);
         j->owh_delivery = res.delivery;
+        j->owh_app = (uint8_t)res.app;
         j->owh_ok = (uint8_t)res.ok;
         j->owh_reason = strdup(res.reason);
         ocd_dbwriter_submit(w, j);
         ocd_dbres_free(wait_type(w, OCD_RES_OUTWH_DONE));
     }
     return n;
+}
+
+static void sql_on(const char *path, const char *sql) {
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(db);
+}
+
+/* A message of `own`'s in `ch`: its id. */
+static uint64_t say(ocd_dbwriter *w, uint64_t own, uint64_t ch, const char *text, uint8_t idem) {
+    ocd_job *j = ocd_job_new(OCD_JOB_SEND, 3);
+    j->user_id = own; j->channel_id = ch;
+    memset(j->idem, idem, OCD_IDEM_LEN);
+    ocd_job_set_body(j, text, strlen(text));
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres *r = wait_type(w, OCD_RES_SEND_OK);
+    uint64_t id = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    return id;
+}
+
+/* Events to apps (docs/details/APPS.md §5): what an app subscribed to and holds
+ * the scope for, from where its bot is; in the webhooks' envelope, with its
+ * api_app_id and its bot in authorizations[], signed with its own secret and
+ * retried as a webhook's delivery is. app_mention to the app named,
+ * app_home_opened when its Home is opened. Not to one without the scope, nor
+ * from where its bot is not, nor over HTTP to one on a socket. */
+static void test_app_events(void) {
+    char dir[256], path[300];
+    CHECK(oc_test_mkdtemp("app-events", dir, sizeof dir) == 0);
+    oc_test_path(path, sizeof path, dir, "w.db");
+    ocd_dbwriter *w = ocd_dbwriter_seam_start_inline(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, 2048);
+    ocd_dbwriter_set_factor_key(w, KEY);
+    uint64_t own = ocd_dbwriter_register_local(w, "app-own", "pw-own-1", OCW_ROLE_OWNER, 2048);
+    uint64_t chs[2] = { 0, 0 };
+    for (int k = 0; k < 2; k++) {
+        ocd_job *j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 1);
+        j->user_id = own; j->ch_is_public = 1; j->ch_name = strdup(k ? "elsewhere" : "standups");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_type(w, OCD_RES_CHANNEL_INFO);
+        chs[k] = r ? r->channel_id : 0;
+        ocd_dbres_free(r);
+    }
+    /* Three apps: one that hears and may; one that hears and may not; one on a socket. */
+    char sql[2048];
+    snprintf(sql, sizeof sql,
+        "INSERT INTO users(id,subject,display_name,role,disabled,created_at_ms,kind) VALUES"
+        " (900,'bot:standup:01','Standup','member',0,1,'bot'),(901,'bot:quiet:02','Quiet','member',0,1,'bot'),"
+        " (902,'bot:sock:03','Sock','member',0,1,'bot');"
+        "INSERT INTO app_installs(id,app_key,bot_user_id,type,name,version,manifest,scopes,package_digest,signer,signing_secret,"
+        "  installed_by,installed_via,installed_at_ms,updated_at_ms,events,delivery,events_url) VALUES"
+        " (1,'standup',900,'external','Standup','1.0.0','{}','channels:history reactions:read app_mentions:read',x'00','k',"
+        "   zeroblob(32),%llu,'upload',1,1,'message reaction_added app_mention app_home_opened','http','https://receiver.test/events'),"
+        " (2,'quiet',901,'external','Quiet','1.0.0','{}','',x'00','k',zeroblob(32),%llu,'upload',1,1,'message','http','https://receiver.test/events'),"
+        " (3,'sock',902,'external','Sock','1.0.0','{}','channels:history',x'00','k',zeroblob(32),%llu,'upload',1,1,'message','socket','');"
+        "UPDATE app_installs SET signing_secret=x'%s' WHERE id=1;"
+        "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES (%llu,900,1),(%llu,901,1),(%llu,902,1);",
+        (unsigned long long)own, (unsigned long long)own, (unsigned long long)own,
+        "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+        (unsigned long long)chs[0], (unsigned long long)chs[0], (unsigned long long)chs[0]);
+    sql_on(path, sql);
+    static const char SECRET[] = "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c";
+
+    static receiver rx;
+    char url[96];
+    const int modes[] = { RX_FAIL, RX_OK, RX_OK, RX_OK, RX_OK, RX_OK };
+    rx_start(&rx, modes, 6, url, sizeof url);
+    ocd_webhooks_out *o = ocd_webhooks_out_new(KEY, NULL, held_clock, NULL);
+    CHECK(o != NULL);
+    if (!o) { ocd_dbwriter_stop(w); return; }
+    ocd_owh_result res;
+
+    /* Where its bot is: to the app that may hear it, failing, then retried. */
+    CHECK(say(w, own, chs[0], "standup at ten", 0x61) != 0);
+    CHECK(pass(w, o, &res) == 1 && res.app && !res.ok);
+    clock_ahead(120000u);
+    CHECK(pass(w, o, &res) == 1 && res.app && res.ok);
+    CHECK(pass(w, o, NULL) == 0);
+    /* Where it is not: nothing. */
+    CHECK(say(w, own, chs[1], "not here", 0x62) != 0);
+    CHECK(pass(w, o, NULL) == 0);
+    /* Its bot named: the message, and app_mention. */
+    char text[64];
+    snprintf(text, sizeof text, "<@U900> what's up");
+    CHECK(say(w, own, chs[0], text, 0x63) != 0);
+    CHECK(pass(w, o, NULL) == 2);
+    /* Its Home opened. */
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_HOME_OPENED, 4);
+    j->user_id = own; j->target_user_id = 900; j->app_text = strdup("home");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_type(w, OCD_RES_OK));
+    j = ocd_job_new(OCD_JOB_APP_HOME_OPENED, 4);
+    j->user_id = own; j->target_user_id = 901; j->app_text = strdup("home");   /* not subscribed */
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_type(w, OCD_RES_OK));
+    CHECK(pass(w, o, NULL) == 1);
+    ocd_webhooks_out_stop(o);
+    rx_end(&rx);
+
+    CHECK(rx.rec.seen == 5);
+    char want[160];
+    for (int i = 0; i < 5; i++) {
+        CHECK(signed_by(rx.rec.head[i], rx.rec.body[i], SECRET));
+        CHECK(strstr(rx.rec.body[i], "\"type\":\"event_callback\"") && strstr(rx.rec.body[i], "\"api_app_id\":\"A1\"") &&
+              strstr(rx.rec.body[i], "\"authorizations\":[{\"enterprise_id\":null,") &&
+              strstr(rx.rec.body[i], "\"user_id\":\"U900\",\"is_bot\":true"));
+    }
+    snprintf(want, sizeof want, "\"channel\":\"C%llu\",\"channel_type\":\"channel\"", (unsigned long long)chs[0]);
+    CHECK(strstr(rx.rec.body[0], "\"type\":\"message\"") && strstr(rx.rec.body[0], want) && strstr(rx.rec.body[0], "standup at ten"));
+    char v[32];
+    header_value(rx.rec.head[1], "X-Slack-Retry-Num:", v, sizeof v);
+    CHECK(strcmp(v, "1") == 0 && strcmp(rx.rec.body[0], rx.rec.body[1]) == 0);
+    int mention = strstr(rx.rec.body[2], "\"type\":\"app_mention\"") ? 2 : 3;
+    CHECK(strstr(rx.rec.body[mention], "\"type\":\"app_mention\"") && strstr(rx.rec.body[mention], "\"text\":\"<@U900> what's up\""));
+    CHECK(strstr(rx.rec.body[5 - mention], "\"type\":\"message\"") != NULL);
+    CHECK(strstr(rx.rec.body[4], "\"type\":\"app_home_opened\"") && strstr(rx.rec.body[4], "\"tab\":\"home\""));
+    for (int i = 0; i < 5; i++) CHECK(strstr(rx.rec.body[i], "elsewhere") == NULL && strstr(rx.rec.body[i], "not here") == NULL);
+    /* The socket app's wait for its socket; the quiet one has none. */
+    sqlite3 *db = NULL;
+    sqlite3_stmt *st = NULL;
+    CHECK(sqlite3_open(path, &db) == SQLITE_OK &&
+          sqlite3_prepare_v2(db, "SELECT SUM(install_id=3), SUM(install_id=2), SUM(install_id=1) FROM app_deliveries;", -1, &st, NULL) == SQLITE_OK &&
+          sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 2 && sqlite3_column_int(st, 1) == 0 && sqlite3_column_int(st, 2) == 0);
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+
+    ocd_dbwriter_stop(w);
+    clock_ahead(0);
+    oc_test_rmtree(dir);
 }
 
 static void test_path(void) {
@@ -531,6 +664,48 @@ static void test_restart(void) {
 /* A widget's verification webhook (WEB-WIDGET.md §3c): asked, signed with the
  * operator's key, at a public address only; its yes, its no, a failure and
  * nobody there each come back as the vouch's outcome. */
+/* An app's command, as the worker posts it (APPS.md §6): form-encoded, signed
+ * with the app's secret, the app's answer handed back; an error status and
+ * silence each a failure saying which. */
+static struct { int seen, mode[3], timeout[3]; char head[3][1024], body[3][512]; } g_run;
+static int run_sender(void *ctx, const char *url, const char *headers, const char *body, size_t len,
+                      int timeout_ms, ocd_owh_reply *out) {
+    (void)ctx; (void)url;
+    memset(out, 0, sizeof *out);
+    int i = g_run.seen++;
+    if (i >= 3) return -1;
+    snprintf(g_run.head[i], sizeof g_run.head[i], "%s", headers);
+    snprintf(g_run.body[i], sizeof g_run.body[i], "%.*s", (int)len, body);
+    g_run.timeout[i] = timeout_ms;
+    if (g_run.mode[i] < 0) { out->timed_out = 1; return -1; }
+    out->status = g_run.mode[i];
+    out->body = strdup("{\"text\":\"Noted\"}");
+    out->body_len = out->body ? strlen(out->body) : 0;
+    return 0;
+}
+static void test_app_run(void) {
+    memset(&g_run, 0, sizeof g_run);
+    g_run.mode[0] = 200; g_run.mode[1] = 500; g_run.mode[2] = -1;
+    ocd_webhooks_out *o = ocd_webhooks_out_new(KEY, run_sender, held_clock, NULL);
+    CHECK(o != NULL);
+    if (!o) return;
+    const char *secret = "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c";
+    const char *form = "token=&command=%2Fstandup&text=today";
+    ocd_owh_result r;
+    ocd_webhooks_out_run(o, 71, "https://receiver.test/commands", secret, form);
+    CHECK(next_result(o, &r) && r.run && r.check_tag == 71 && r.ok && r.body && !strcmp(r.body, "{\"text\":\"Noted\"}"));
+    free(r.body);
+    CHECK(strstr(g_run.head[0], "Content-Type: application/x-www-form-urlencoded") && !strcmp(g_run.body[0], form) &&
+          signed_by(g_run.head[0], g_run.body[0], secret) && g_run.timeout[0] == OCD_OUTWH_TIMEOUT_MS);
+    ocd_webhooks_out_run(o, 72, "https://receiver.test/commands", secret, form);
+    CHECK(next_result(o, &r) && r.run && r.check_tag == 72 && !r.ok && !strcmp(r.reason, "http_error"));
+    free(r.body);
+    ocd_webhooks_out_run(o, 73, "https://receiver.test/commands", secret, form);
+    CHECK(next_result(o, &r) && r.run && r.check_tag == 73 && !r.ok && !strcmp(r.reason, "http_timeout") && r.body == NULL);
+    CHECK(g_run.seen == 3 && ocd_webhooks_out_pending(o) == 0);
+    ocd_webhooks_out_stop(o);
+}
+
 static void test_vouch(void) {
     char cfgerr[160];
     const char *was = getenv("OPENCHIME_MODE");
@@ -590,8 +765,10 @@ int run_webhooks_out_tests(void) {
     test_check();
     test_deliveries();
     test_path();
+    test_app_events();
     test_restart();
     test_vouch();
+    test_app_run();
     ocs_clock_release();
     return failures;
 }

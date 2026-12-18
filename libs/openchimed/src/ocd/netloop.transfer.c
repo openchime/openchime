@@ -1177,6 +1177,7 @@ static void preview_done(ocd_dbwriter *dbw, ocd_xfer_job *j) {
  * carries a conn_id and connection ids are never reused. */
 void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfer_job *j) {
     if (j->op == OCD_XFER_PREVIEW) { preview_done(dbw, j); return; }
+    if (j->op == OCD_XFER_PUT) { ocd_nl_app_icon_stored(dbw, j); return; }
     conn *c = ocd_nl_find_by_id(conns, j->conn_id);
     if (!c) {
         /* Orphaned: release whatever the job is still holding, off-thread. */
@@ -1386,6 +1387,7 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
     case OCD_XFER_DELETE:
     case OCD_XFER_RELEASE:
     case OCD_XFER_PREVIEW:                       /* belongs to no connection */
+    case OCD_XFER_PUT:
         break;                                  /* submitted fire-and-forget */
     }
 

@@ -71,6 +71,9 @@ typedef enum {
                            * OCD_XFER_GONE where there is no such page to show. It holds
                            * no handle of the transfer's, which may go on meanwhile */
     OCD_XFER_RELEASE,     /* ocd_blob_release(key): a held upload, allowed (DLP.md) */
+    OCD_XFER_PUT,         /* store `data` (len bytes) under key, whole: an app's icon
+                           * (docs/details/APPS.md §4), attachment_id its bot; its result
+                           * comes back whatever conn_id is, as PREVIEW's does */
 } ocd_xfer_op;
 
 /* A preview job's input and output (OCD_XFER_PREVIEW). The worker reads the

@@ -1,6 +1,8 @@
 /* Dispatch: the modal frame's dispatch -- which dialog is open, its card, keys,
  * clicks, entering and finishing it, and the confirm dialog's action. */
 
+#include "ocg/apps.h"
+#include "ocg/appviews.h"
 #include "ocg/help.h"
 #include "ocg/dispatch.h"
 #include "ocg/dispatch.priv.h"
@@ -105,6 +107,9 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     case OCG_CONF_CONN_REVOKE: oca_client_revoke_connection(ocg_ui_client(), ocg_modal_confirm_id(), 0); break;
     case OCG_CONF_CONN_REVOKE_ALL: oca_client_revoke_connection(ocg_ui_client(), ocg_modal_confirm_id(), 1); break;
     case OCG_CONF_OUTWH_DELETE: oca_client_delete_outgoing_webhook(ocg_ui_client(), ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_UNINSTALL:  ocg_apps_confirmed(OCG_CONF_APP_UNINSTALL, ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_KEY_REMOVE: ocg_apps_confirmed(OCG_CONF_APP_KEY_REMOVE, ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_LINK_END:   ocg_apps_confirmed(OCG_CONF_APP_LINK_END, ocg_modal_confirm_id()); break;
     case OCG_CONF_LINKIFIER_DELETE: oca_client_set_linkifier(ocg_ui_client(), ocg_modal_confirm_id(), 1, 0, NULL, NULL); break;
     case OCG_CONF_CERT_TRUST: ocg_workspaces_cert_trust_run(ocg_bars_main()); break;
     case OCG_CONF_PDM_TRUST:  oca_client_pdm_trust(ocg_ui_client(), ocg_modal_confirm_id()); break;
@@ -128,6 +133,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
         oca_client_delete_group(ocg_ui_client(), ocg_modal_confirm_id());
         if (ocg_composer_grp_sel() == ocg_modal_confirm_id()) ocg_composer_grp_sel_set(0);
         break;
+    case OCG_CONF_APP_ACTION: ocg_appviews_confirmed(); break;
     case OCG_CONF_CHANNEL_GROUP_REMOVE:
         oca_client_channel_group(ocg_ui_client(), ocg_admin_confirm_cid(), ocg_modal_confirm_id(), 0);
         break;

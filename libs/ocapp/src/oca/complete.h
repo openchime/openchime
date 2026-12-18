@@ -136,10 +136,16 @@ enum {
     OCA_AC_NONE = 0,
     OCA_AC_EMOJI,     /* :short   */
     OCA_AC_MENTION,   /* @user    */
-    OCA_AC_CHANNEL    /* #channel */
+    OCA_AC_CHANNEL,   /* #channel */
+    OCA_AC_COMMAND    /* /command, an app's, at the very start (docs/details/APPS.md §6) */
 };
 
 /* Completions for the trailing token of `text` (the text up to the caret).
+ *
+ * A `/` that begins the text completes to the apps' commands the model holds
+ * for the conversation it last asked about (oca_client_app_commands): one an
+ * app alone has as "/name", one more than one app has as "/app/name", each
+ * shown with its usage hint, what it does and its app.
  *
  * Returns the number written to `out`. `*repl_start` receives the byte offset in
  * `text` where the replacement begins, and `*kind` the OCA_AC_* that matched — a

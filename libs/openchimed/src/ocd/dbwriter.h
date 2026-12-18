@@ -622,7 +622,111 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * the upload's attachment_id, storage_key, att_size, filename, mime,
         * user_id (the agent) and message_id (its token), or with err_code.
         * Write. */
-       OCD_JOB_WEBAPI_UPLOAD = 358 };
+       OCD_JOB_WEBAPI_UPLOAD = 358,
+       /* Apps (apppkg.h, dbwriter.apps.c), each an owner's or admin's (user_id):
+        * APP_UPLOAD a package (app_pkg) to wait for approval, as an install
+        * or an update of the app it names; APP_APPROVE or APP_DECLINE that
+        * upload (app_pending_id); APP_UNINSTALL an install (app_install_id);
+        * APP_LIST the installs and the uploads waiting. Each answers
+        * OCD_RES_APPS, or OCD_RES_APP_ERR with err_code and app_err.
+        * APP_DELEGATE_ADD a delegate key (app_text), APP_DELEGATE_REMOVE one
+        * by fingerprint (app_text), APP_DELEGATE_LIST them: OCD_RES_APP_DELEGATES.
+        * APP_RUNTIME switches an in-workspace app's runtime (app_install_id,
+        * app_on). APP_CODE_FIND the install by OAuth an approval code names
+        * (app_text, as typed): OCD_RES_APP_CODE, its app in apps[0], app_code
+        * the code, app_redirect where it returns. APP_CODE_DECIDE approves it
+        * (app_on) or declines it: approved, an upload waiting for that app is
+        * installed (its secrets, but never its bot token, in the result);
+        * OCD_RES_APPS. APP_OAUTH_ACCESS is oauth.v2.access: oa_client_id, and
+        * oa_code, oa_verifier and oa_redirect, or oa_refresh; answered
+        * OCD_RES_APP_OAUTH with app_json, the answer whole. Write. */
+       OCD_JOB_APP_CODE_FIND = 368, OCD_JOB_APP_CODE_DECIDE = 369, OCD_JOB_APP_OAUTH_ACCESS = 370,
+       /* An app's icon stored (app_text the key, app_pkg_len the size,
+        * app_sha): an attachment of its bot's (target_user_id) and its
+        * picture; OCD_RES_APPS with the bot's roster row. Asked by the loop
+        * alone, of nobody. Write. */
+       OCD_JOB_APP_ICON = 371,
+       /* App Home opened by user_id (APPS.md §8): the app of bot
+        * target_user_id, on tab app_text ("home" or "messages"), told if it
+        * subscribed. OCD_RES_OK. Write. */
+       OCD_JOB_APP_HOME_OPENED = 372,
+       /* Socket Mode (APPS.md §5.3): up to owh_limit of install
+        * app_install_id's waiting events, leased as OUTWH_TAKE leases a
+        * webhook's -- those due, or with app_on (its first connection) every
+        * one. OCD_RES_APP_SOCK_DUE with them in owh_due (each `app`) and
+        * app_install_id. Their outcomes come back as OUTWH_DONE with
+        * owh_app. Asked by the loop alone. Write. */
+       OCD_JOB_APP_SOCK_TAKE = 373,
+       /* Apps' slash commands and shortcuts (APPS.md §6). COMMANDS_LIST: what
+        * user_id may use in channel_id, OCD_RES_APP_COMMANDS. RUN: one run by
+        * user_id in channel_id (parent_id its thread, message_id a message
+        * shortcut's message), app_on its OCW_APP_RUN_* kind, app_text the
+        * command line or the shortcut's callback_id, app_install_id the
+        * shortcut's app, app_trigger the trigger_id the loop made and wa_base
+        * the workspace's address: OCD_RES_APP_RUN, what to deliver, or an
+        * OCD_RES_EPHEMERAL telling the person why not. RESPOND: a response
+        * (app_pkg, its JSON) to a response_url's token (app_text) -- or, with
+        * none, to response app_pending_id as its run's acknowledgement, which
+        * uses none of it: OCD_RES_APP_RESPOND, where and as whom it goes, or
+        * why not. Read and write. */
+       OCD_JOB_APP_COMMANDS_LIST = 374, OCD_JOB_APP_RUN = 375, OCD_JOB_APP_RESPOND = 376,
+       /* Interactions (APPS.md §7.2). APP_ACTION: user_id acted on block
+        * app_block's element app_el of a message (app_surface 0: channel_id,
+        * message_id) or a view (1: message_id the view), choosing app_text;
+        * app_trigger its trigger_id; OCD_RES_APP_RUN as a run's, app_on
+        * OCD_APP_ON_ACTION. APP_VIEW_SUBMIT: user_id submitted view
+        * message_id with its inputs' values (app_text, as APP_VIEW_SUBMIT
+        * carries them), or closed it (app_on 1): OCD_RES_APP_RUN (app_on
+        * OCD_APP_ON_SUBMIT or _CLOSED), or OCD_RES_APP_VIEW when the app is not
+        * asked. APP_VIEW_ANSWER: the app's acknowledgement (app_pkg) of view
+        * message_id's submission by user_id: OCD_RES_APP_VIEW. APP_HOME:
+        * user_id opened bot target_user_id's Home tab: OCD_RES_APP_VIEW, and
+        * app_home_opened to the app. */
+       OCD_JOB_APP_ACTION = 377, OCD_JOB_APP_VIEW_SUBMIT = 378, OCD_JOB_APP_VIEW_ANSWER = 379, OCD_JOB_APP_HOME = 380,
+       OCD_JOB_APP_UPLOAD = 359, OCD_JOB_APP_APPROVE = 360, OCD_JOB_APP_DECLINE = 361,
+       OCD_JOB_APP_UNINSTALL = 362, OCD_JOB_APP_LIST = 363, OCD_JOB_APP_DELEGATE_ADD = 364,
+       OCD_JOB_APP_DELEGATE_REMOVE = 365, OCD_JOB_APP_DELEGATE_LIST = 366, OCD_JOB_APP_RUNTIME = 367,
+       /* An in-workspace app's services (APPS.md §10.4; dbwriter.appsvc.c), the
+        * loop's for the runtime: app_on the OCD_APPSVC_* op, app_install_id
+        * whose, app_text the key, name, prefix, provider, state or token,
+        * app_pkg a value, target_user_id the person, wa_base the workspace's
+        * address. OCD_RES_APP_SVC with the answer's JSON in app_json (rt_rows
+        * for RT_LIST). */
+       OCD_JOB_APP_SVC = 381,
+       /* An owner's or admin's (user_id): APP_SECRET_SET sets secret app_text
+        * of app_install_id to app_pkg, audited, never shown again: OCD_RES_APPS.
+        * APP_HOOK_ROTATE makes app_install_id's inbound webhook address anew:
+        * OCD_RES_APP_HOOK, the address once in app_redirect. APP_LINKS lists
+        * user_id's connections to providers, or with app_on everyone's (an
+        * admin's): OCD_RES_APP_LINKS. APP_LINK_REVOKE ends target_user_id's
+        * connection to provider app_text of app_install_id -- their own, or
+        * anyone's for an admin: OCD_RES_APP_LINKS. */
+       OCD_JOB_APP_SECRET_SET = 382, OCD_JOB_APP_HOOK_ROTATE = 383, OCD_JOB_APP_LINKS = 384,
+       OCD_JOB_APP_LINK_REVOKE = 385 };
+/* OCD_JOB_APP_SVC's ops. */
+enum { OCD_APPSVC_KV_GET = 1, OCD_APPSVC_KV_SET, OCD_APPSVC_KV_DELETE, OCD_APPSVC_KV_LIST,
+       OCD_APPSVC_FILE_PUT, OCD_APPSVC_FILE_GET, OCD_APPSVC_FILE_DELETE, OCD_APPSVC_FILE_LIST,
+       OCD_APPSVC_SECRET_GET, OCD_APPSVC_LINK_URL, OCD_APPSVC_LINK_GET, OCD_APPSVC_LINK_STORE,
+       OCD_APPSVC_STATE_TAKE, OCD_APPSVC_HOOK_FIND, OCD_APPSVC_RT_LIST, OCD_APPSVC_SCHED_DUE,
+       OCD_APPSVC_QUARANTINE, OCD_APPSVC_STATE_PEEK };
+/* Whether calendar expression `expr` (ocw_cron_valid) names a minute, in
+ * the server's time zone, after `last_ms` and no later than `now_ms`. */
+int ocd_app_cron_due(const char *expr, uint64_t last_ms, uint64_t now_ms);
+/* The services' quotas (APPS.md §10.4). */
+#define OCD_APP_KV_KEY_MAX     256u
+#define OCD_APP_KV_VALUE_MAX   (64u << 10)
+#define OCD_APP_KV_TOTAL_MAX   (4u << 20)        /* keys and values, an install's */
+#define OCD_APP_FILE_NAME_MAX  200u
+#define OCD_APP_FILE_MAX       (4u << 20)
+#define OCD_APP_FILES_MAX      (32u << 20)       /* an install's files together */
+#define OCD_APP_SECRET_MAX     4096u
+#define OCD_APP_LINK_STATE_MS  (10u * 60u * 1000u)
+#define OCD_APP_LIST_MAX       1000              /* keys or files a list gives */
+/* Where a person connects an account, and where the provider sends them back
+ * (APPS.md §10.4); where an install's inbound webhooks arrive (§11). */
+#define OCD_APP_CONNECT_PREFIX "/apps/connect/"
+#define OCD_APP_CONNECT_RETURN "/apps/connect/return"
+#define OCD_APP_HOOK_PREFIX    "/hooks/"
 /* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
 enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
 /* Failed fetches in a row that pause a feed. */
@@ -659,6 +763,12 @@ typedef struct {
     char    *url, *event_id, *payload;     /* heap */
     uint8_t  sealed[OCD_TOTP_SEALED_LEN];
     size_t   sealed_len;
+    /* An app's event (APPS.md §5): webhook_id is its install, url its
+     * events address, and it is signed with app_secret, its signing secret
+     * as the app was shown it, in place of a sealed one. */
+    uint8_t  app;
+    uint8_t  inws;                         /* an in-workspace app's: to its runtime, not posted */
+    char     app_secret[65];
 } ocd_outwh_due;
 
 /* At most this many tokens an agent holds (docs/details/MCP.md §3.1). */
@@ -674,6 +784,28 @@ typedef struct {
     uint64_t last_used_at_ms;
     char    *last_used_from;/* heap */
 } ocd_token_row;
+
+/* An app, as an owner or admin is shown it (OCD_RES_APPS): an install, or an
+ * upload waiting for approval. The manifest is the JSON as given, for the
+ * client to tell in words (ocw_manifest_parse). Strings heap. */
+/* A slash command or shortcut a person may use (OCD_RES_APP_COMMANDS). */
+typedef struct {
+    uint64_t install_id, bot_user_id;
+    uint8_t  kind, alias, channel_scoped;      /* OCW_APP_RUN_* */
+    char     app_key[64], app_name[96], name[64], callback_id[64], description[256], usage_hint[256];
+} ocd_app_cmd_row;
+
+typedef struct ocd_app_row {
+    uint64_t id;                 /* the install's, or the upload's */
+    uint8_t  pending;            /* an upload waiting */
+    uint8_t  update;             /* waiting, of an app installed now */
+    uint8_t  runtime_on;         /* an in-workspace app's runtime switch */
+    char    *app_key, *name, *version, *manifest, *signer;
+    char    *installed_version;  /* an update's: the version it replaces */
+    uint64_t bot_user_id, by, at_ms, quarantined_at_ms;
+    char    *secrets_set;        /* an install's secrets with a value, space-separated */
+    uint8_t  hook_set;           /* it has an inbound webhook address */
+} ocd_app_row;
 
 /* CALL_LOG's changes. JOIN opens user_id's stay and LEAVE closes it; INVITE
  * adds call_uids, asked by user_id; DECLINE marks user_id's invitation;
@@ -885,6 +1017,10 @@ typedef struct ocd_job {
      * or SEND_REPLY: the client a post came through, stored on the message. */
     char          *oa_client_id, *oa_name, *oa_uris, *oa_redirect, *oa_challenge, *oa_state, *oa_resource;
     char          *oa_request, *oa_code, *oa_verifier, *oa_refresh, *via;
+    /* SEND, SEND_REPLY, EDIT: the message's Block Kit JSON (heap), checked;
+     * on an EDIT, blocks_set 1 replaces them (NULL takes them away), 0 keeps. */
+    char          *blocks;
+    uint8_t        blocks_set;
     uint32_t       oa_lifetime;
     uint8_t        oa_approve, oa_all;
     uint64_t       oa_conn_id;
@@ -1162,6 +1298,7 @@ typedef struct ocd_job {
     uint64_t       owh_channels[OCW_OUTWH_MAX_CHANNELS];
     uint8_t        owh_secret[OCD_OUTWH_SECRET_LEN];
     uint8_t        owh_verified, owh_enabled, owh_ok;
+    uint8_t        owh_app;      /* OUTWH_DONE: owh_delivery is an app's (app_deliveries) */
     uint64_t       owh_id, owh_delivery;
     /* ATTACH_CREATE, SET_ALT_TEXT: an image's description (heap; "" for none). */
     char          *alt;
@@ -1219,11 +1356,40 @@ typedef struct ocd_job {
     uint16_t                 wa_method;
     struct ocd_webapi_args  *wa_args;
     char                    *wa_scopes, *wa_base, *wa_idem;
+    uint8_t                  wa_bot;   /* the token is an app's bot's (docs/details/APPS.md §4) */
+    /* An app's response to a run by this person (APPS.md §6): an ephemeral
+     * goes to them wherever they ran it, the bot a member there or not. */
+    uint64_t                 wa_respond;
+
+    /* OCD_JOB_APP_*: a package (heap), the upload or install named, a
+     * delegate key or fingerprint (heap), a switch. */
+    uint8_t                 *app_pkg;
+    size_t                   app_pkg_len;
+    uint64_t                 app_pending_id, app_install_id;
+    char                    *app_text;
+    uint8_t                  oa_app;   /* OAUTH_BEGIN: an app's install (oauth.h, OCD_APP_AUTHORIZE_PATH) */
+    uint8_t                  app_on;
+    /* APP_ICON: the stored icon's sha256 (app_text its storage key,
+     * app_pkg_len its size, target_user_id the bot). */
+    uint8_t                  app_sha[32];
+    char                     app_trigger[48];   /* APP_RUN, APP_ACTION, APP_VIEW_SUBMIT */
+    uint16_t                 app_block;         /* APP_ACTION */
+    int16_t                  app_el;
+    uint8_t                  app_surface;
 } ocd_job;
+
+/* What a run delivered to an app is (ocd_job.app_on, ocd_dbres.app_on): a
+ * command or shortcut (OCW_APP_RUN_*), or an interaction. */
+enum { OCD_APP_ON_ACTION = 3, OCD_APP_ON_SUBMIT = 4, OCD_APP_ON_CLOSED = 5 };
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
  * §1) -- each an account that is on and not a visitor. */
 enum { OCD_CALL_OP_INVITE = 1 };
+
+/* Apps' slash commands and shortcuts (APPS.md §6): where a run's response_url
+ * points, under the workspace's address; how long its trigger_id is good. */
+#define OCD_APP_RESPONSE_PREFIX "/apps/response/"
+#define OCD_APP_TRIGGER_MS      3000u
 
 /* --- Results (writer -> net thread) ------------------------------------- */
 
@@ -1509,7 +1675,60 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        /* An HTTP API call's answer: wa_status and the JSON in wa_body; wa_ok,
         * wa_target (a conversation as "#name") and wa_detail (ids and counts,
         * never text) for its audit row. */
-       OCD_RES_WEBAPI = 233, OCD_RES_WEBAPI_UPLOAD = 234 };
+       OCD_RES_WEBAPI = 233, OCD_RES_WEBAPI_UPLOAD = 234,
+       /* Apps: the installs and uploads waiting (apps); on an approval, the
+        * install's secrets, shown once (app_bot_token, app_level_token,
+        * app_signing_secret) and app_install_id. The delegate keys
+        * (app_delegates). A refusal: err_code and the reason (app_err). */
+       OCD_RES_APPS = 235, OCD_RES_APP_DELEGATES = 236, OCD_RES_APP_ERR = 237, OCD_RES_APP_CODE = 238,
+       OCD_RES_APP_OAUTH = 239,
+       /* A message one person sees, never stored (chat.postEphemeral):
+        * user_id whom, channel_id where, author_id by, server_time,
+        * parent_id the thread or 0, message_id its id, body. */
+       OCD_RES_EPHEMERAL = 240,
+       OCD_RES_APP_SOCK_DUE = 241,
+       /* OCD_JOB_APP_COMMANDS_LIST: channel_id and app_cmds. */
+       OCD_RES_APP_COMMANDS = 242,
+       /* OCD_JOB_APP_RUN: to deliver to app_install_id, whose bot is
+        * app_bot_id and name app_name -- by socket (app_socket) as app_json,
+        * or posted to app_redirect as the form app_form signed with
+        * app_signing_secret; app_on its OCW_APP_RUN_* kind; user_id who ran
+        * it, in channel_id (parent_id its thread), app_response_id its
+        * response_url's row; app_can_post whether its bot may post there. */
+       OCD_RES_APP_RUN = 243,
+       /* OCD_JOB_APP_RESPOND: wa_status and wa_body, the response_url's
+        * answer; when it is to be shown, app_bot_id says it, as an ephemeral to
+        * user_id or (app_can_post) a post, in channel_id ("C"/"D" prefix in
+        * app_code), in the thread app_redirect (a ts, or NULL), the response's
+        * text in app_json. */
+       OCD_RES_APP_RESPOND = 244,
+       /* A view for user_id to show or change: app_on the OCW_APP_VIEW_* op,
+        * message_id the view, app_install_id, app_bot_id and app_name whose,
+        * app_json the view's JSON, app_form the errors (ERRORS). conn_id, when
+        * set, is the only connection told (APP_HOME). */
+       OCD_RES_APP_VIEW = 245,
+       /* OCD_JOB_APP_SVC: app_on the op, app_json the answer (heap), or
+        * rt_rows (RT_LIST). */
+       OCD_RES_APP_SVC = 246,
+       /* OCD_JOB_APP_HOOK_ROTATE: app_install_id's address, once, in app_redirect. */
+       OCD_RES_APP_HOOK = 247,
+       /* OCD_JOB_APP_LINKS, _LINK_REVOKE: app_links. */
+       OCD_RES_APP_LINKS = 248 };
+
+/* An in-workspace app as its runtime loads it (OCD_APPSVC_RT_LIST). Heap strings. */
+typedef struct ocd_apprt_row {
+    uint64_t install, bot_user_id, token_id;
+    uint8_t  runtime_on, quarantined;
+    char    *name, *scopes, *manifest, *entry, *source;
+    size_t   source_len;
+    char     digest[65];         /* the package's, hex: a change means load again */
+} ocd_apprt_row;
+
+/* A person's connection to a provider an app names (OCD_RES_APP_LINKS). */
+typedef struct ocd_app_link_row {
+    uint64_t install_id, user_id, at_ms;
+    char     provider[64], app_name[96], user_name[96];
+} ocd_app_link_row;
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -1850,6 +2069,7 @@ typedef struct {
     uint8_t  collapsed;
     /* The AI client it was posted through (messages.via), heap, NULL for none. */
     char    *via;
+    char    *blocks;       /* its Block Kit (message_blocks), heap, NULL for none */
     uint8_t  kind;         /* OCW_MSG_KIND_*: a call event is drawn as history (REQ-304) */
     uint64_t call_id;      /* a call message's call (CALLS.md §1), 0 for none */
     uint64_t call_line;    /* SEARCH: a transcript line's id (its hit), 0 for a message */
@@ -2300,6 +2520,33 @@ typedef struct ocd_dbres {
     ocd_token_row           *ptokens;
     size_t                  n_ptokens;
     char                   *tok_scopes;
+    char                   *tok_purpose;   /* TOKEN_PRINCIPAL: "api", "bot" or "app" */
+    /* OCD_RES_APPS, OCD_RES_APP_DELEGATES, OCD_RES_APP_ERR (heap). */
+    ocd_app_row            *apps;
+    size_t                  n_apps;
+    struct ocd_apppkg_delegate *app_delegates;
+    size_t                  n_app_delegates;
+    uint64_t                app_install_id;
+    char                   *app_bot_token, *app_level_token, *app_signing_secret, *app_err;
+    char                   *app_code, *app_redirect, *app_json;
+    /* OCD_RES_APPS of an approval: the app's icon (heap), to be stored as its
+     * bot's picture (app_bot_id), by the loop, then OCD_JOB_APP_ICON. */
+    uint8_t                *app_icon;
+    size_t                  app_icon_len;
+    uint64_t                app_bot_id;
+    /* OCD_RES_APPS: install app_install_id's Socket Mode connections end
+     * (uninstalled, or its delivery no longer `socket`). */
+    uint8_t                 app_sockets_end;
+    ocd_app_cmd_row        *app_cmds;
+    size_t                  n_app_cmds;
+    char                   *app_form, *app_name;
+    uint8_t                 app_socket, app_can_post, app_on;
+    uint8_t                 app_inws;          /* APP_RUN: to an in-workspace app's runtime */
+    ocd_apprt_row          *rt_rows;           /* OCD_RES_APP_SVC of RT_LIST */
+    size_t                  n_rt_rows;
+    ocd_app_link_row       *app_links;         /* OCD_RES_APP_LINKS */
+    size_t                  n_app_links;
+    uint64_t                app_response_id;
     /* OCD_RES_MCP_CHANNELS and OCD_RES_MCP_MESSAGES. */
     ocd_mcp_chan            *mcp_chans;
     size_t                  n_mcp_chans;
@@ -2311,6 +2558,10 @@ typedef struct ocd_dbres {
      * token: message_id its connection, oa_name its client. */
     char                   *oa_client_id, *oa_name, *oa_uris, *oa_request, *oa_code, *oa_redirect, *oa_state;
     char                   *oa_error, *oa_access, *oa_refresh, *via;
+    /* SEND_OK, REPLY_OK, EDITED, EPHEMERAL: the message's blocks (heap), NULL
+     * none; blocks_set on an EDITED that changed them. */
+    char                   *blocks;
+    uint8_t                 blocks_set;
     uint8_t                 oa_page, oa_person;
     uint8_t                 oa_approve_echo;   /* DECIDED: approved; LIST: everyone's */
     ocd_conn_row            *oa_conns;

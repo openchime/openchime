@@ -867,10 +867,20 @@ ocd_dbres *ocd_dbw_process_invite_channel(sqlite3 *db, const ocd_job *j) {
     }
     /* An agent (docs/details/MCP.md §6) is put in a channel by an owner or an
      * admin alone, who must be in it -- adding one shows the channel's history
-     * to whoever holds its token -- and is never put anywhere by itself. A
-     * bot, until apps install it, is put nowhere. */
+     * to whoever holds its token -- and is never put anywhere by itself. An
+     * app's bot is added by any member, as in Slack, while its app is
+     * installed (APPS.md §4); a bot no app has is put nowhere. */
     int agent = ocd_dbw_user_kind_is(db, j->target_user_id, "agent");
-    if ((agent && !ocd_dbw_actor_manages(db, j->user_id)) || ocd_dbw_user_kind_is(db, j->target_user_id, "bot") ||
+    int bot_live = 0;
+    if (ocd_dbw_user_kind_is(db, j->target_user_id, "bot")) {
+        sqlite3_stmt *bs = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT 1 FROM app_installs WHERE bot_user_id=?1 AND uninstalled_at_ms=0;", -1, &bs, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(bs, 1, (sqlite3_int64)j->target_user_id);
+            bot_live = sqlite3_step(bs) == SQLITE_ROW ? 1 : -1;
+        } else bot_live = -1;
+        sqlite3_finalize(bs);
+    }
+    if ((agent && !ocd_dbw_actor_manages(db, j->user_id)) || bot_live < 0 ||
         !ocd_dbw_user_kind_is(db, j->user_id, "human")) {
         r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_FORBIDDEN; return r;
     }

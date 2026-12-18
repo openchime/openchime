@@ -903,12 +903,138 @@ int ocd_nl_on_oauth(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     return 0;
 }
 
+/* --- An app's install by OAuth (APPS.md §9.2) ---------------------------- */
+
+static int app_page_kind(int page) {
+    return page == OCD_OAUTH_PAGE_PENDING || page == OCD_OAUTH_PAGE_APP_PENDING ? OCD_OAUTH_PAGE_APP_PENDING
+                                                                              : OCD_OAUTH_PAGE_APP_EXPIRED;
+}
+
+int ocd_nl_on_app_authorize(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
+    char base[300];
+    if (ocd_oauth_base(req->host, req->host_len, base, sizeof base) != 0) {
+        ocd_nl_http_reply(c, 400, "text/plain", "bad host\n", 9);
+        return -1;
+    }
+    oa_req *o = calloc(1, sizeof *o);
+    if (!o) { ocd_nl_http_reply(c, 500, "text/plain", "out of memory\n", 14); return -1; }
+    snprintf(o->base, sizeof o->base, "%s", base);
+    o->kind = OA_APP_AUTHORIZE;
+    const char *q = memchr(req->path, '?', req->path_len);
+    size_t ql = q ? req->path_len - (size_t)(q + 1 - req->path) : 0;
+    char err[200];
+    if (ocd_oauth_parse_app_authorize(q ? q + 1 : "", ql, &o->az, err, sizeof err) != 0) {
+        oa_page(c, 400, OCD_OAUTH_PAGE_REFUSED, NULL, NULL, NULL, err);
+        ocd_nl_oa_req_free(o);
+        return -1;
+    }
+    ocd_job *j = NULL;
+    if (o->az.request[0]) {
+        if ((j = ocd_job_new(OCD_JOB_OAUTH_POLL, c->conn_id))) j->oa_request = strdup(o->az.request);
+    } else {
+        uint64_t now = ocd_nl_now_ms();
+        if (ocd_nl_oa_begin_rl && ocd_ratelimit_blocked(ocd_nl_oa_begin_rl, c->source, now)) {
+            oa_page(c, 429, OCD_OAUTH_PAGE_REFUSED, NULL, NULL, NULL, "Too many requests from here: wait a minute and start again.");
+            ocd_nl_oa_req_free(o);
+            return -1;
+        }
+        if (ocd_nl_oa_begin_rl) ocd_ratelimit_record(ocd_nl_oa_begin_rl, c->source, now);
+        if ((j = oa_begin_job(o, c->conn_id, c->source))) j->oa_app = 1;
+    }
+    if (!j) { ocd_nl_http_reply(c, 500, "text/plain", "out of memory\n", 14); ocd_nl_oa_req_free(o); return -1; }
+    c->oa = o;
+    c->http_pending = 1;
+    ocd_dbwriter_submit(dbw, j);
+    return 0;
+}
+
+static void app_access_reply(conn *c, int status, const char *error) {
+    ocd_mcp_buf b = { 0 };
+    ocd_webapi_error(&b, error);
+    oa_send(c, status, "application/json; charset=utf-8", &b, OA_JSON_HDRS);
+    ocd_mcp_buf_free(&b);
+}
+
+static char *app_arg(const ocd_webapi_args *a, const char *name) {
+    size_t n = 0;
+    const char *v = ocd_webapi_get(a, name, &n);
+    return v && n && n < 2048 ? strndup(v, n) : NULL;
+}
+
+int ocd_nl_on_app_access(conn *c, const ocd_http_req *req, const ocd_webapi_args *args, ocd_dbwriter *dbw) {
+    (void)req;
+    char *grant = app_arg(args, "grant_type");
+    int refresh = grant && strcmp(grant, "refresh_token") == 0;
+    if (grant && !refresh && strcmp(grant, "authorization_code") != 0) {
+        free(grant);
+        app_access_reply(c, 200, "invalid_grant_type");
+        return -1;
+    }
+    free(grant);
+    oa_req *o = calloc(1, sizeof *o);
+    ocd_job *j = o ? ocd_job_new(OCD_JOB_APP_OAUTH_ACCESS, c->conn_id) : NULL;
+    if (!j) { free(o); app_access_reply(c, 500, "internal_error"); return -1; }
+    o->kind = OA_APP_ACCESS;
+    j->oa_client_id = app_arg(args, "client_id");
+    if (refresh) j->oa_refresh = app_arg(args, "refresh_token");
+    else {
+        j->oa_code = app_arg(args, "code");
+        j->oa_verifier = app_arg(args, "code_verifier");
+        j->oa_redirect = app_arg(args, "redirect_uri");
+    }
+    if (!j->oa_client_id || (refresh ? !j->oa_refresh : !j->oa_code || !j->oa_verifier || !j->oa_redirect)) {
+        ocd_job_free(j);
+        free(o);
+        app_access_reply(c, 200, "invalid_arguments");
+        return -1;
+    }
+    c->oa = o;
+    c->http_pending = 1;
+    ocd_dbwriter_submit(dbw, j);
+    return 0;
+}
+
+/* The writer's answer to an app's request: 1 when consumed. */
+static int app_oa_result(int ep, conn **conns, conn *c, ocd_dbres *r) {
+    oa_req *o = c->oa;
+    if (r->type == OCD_RES_APP_OAUTH) {
+        if (r->app_json) {
+            ocd_mcp_buf b = { r->app_json, strlen(r->app_json), strlen(r->app_json) + 1, 0 };
+            oa_send(c, 200, "application/json; charset=utf-8", &b, OA_JSON_HDRS);
+            memset(r->app_json, 0, strlen(r->app_json));
+        } else app_access_reply(c, 200, r->app_err && r->app_err[0] ? r->app_err : "internal_error");
+        oa_done(ep, conns, c);
+        return 1;
+    }
+    if (r->type == OCD_RES_OAUTH_PAGE) {
+        int kind = app_page_kind(r->oa_page);
+        if (kind == OCD_OAUTH_PAGE_APP_EXPIRED) {
+            oa_page(c, 200, OCD_OAUTH_PAGE_APP_EXPIRED, NULL, NULL, NULL, NULL);
+        } else {
+            const char *request = r->oa_request ? r->oa_request : o->az.request;
+            const char *code = r->oa_code ? r->oa_code : o->az.code;
+            char reload[200];
+            snprintf(reload, sizeof reload, OCD_APP_AUTHORIZE_PATH "?request=%s&code=%s", request, code);
+            oa_page(c, 200, OCD_OAUTH_PAGE_APP_PENDING, r->oa_name, code, reload, NULL);
+        }
+        oa_done(ep, conns, c);
+        return 1;
+    }
+    if (r->type == OCD_RES_OAUTH_ERR) {
+        oa_page(c, 400, OCD_OAUTH_PAGE_REFUSED, NULL, NULL, NULL, r->oa_error && r->oa_error[0] ? r->oa_error : "The request was refused.");
+        oa_done(ep, conns, c);
+        return 1;
+    }
+    return 0;   /* a redirect: as a person's AI client's */
+}
+
 /* The writer's answer to a request a connection carries in `oa`: 1 when it is
  * consumed. */
 int ocd_nl_oa_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     conn *c = ocd_nl_find_by_id(conns, r->conn_id);
     if (!c || !c->oa) return 0;
     oa_req *o = c->oa;
+    if ((o->kind == OA_APP_AUTHORIZE || o->kind == OA_APP_ACCESS) && app_oa_result(ep, conns, c, r)) return 1;
     ocd_mcp_buf b = { 0 };
     switch (r->type) {
     case OCD_RES_OAUTH_PAGE: {

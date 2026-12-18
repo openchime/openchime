@@ -858,6 +858,7 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
         if (b && blen > 0) { m->body = malloc((size_t)blen); if (m->body) { memcpy(m->body, b, (size_t)blen); m->body_len = (size_t)blen; } }
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         m->via = message_via(db, m->message_id);
+        m->blocks = ocd_dbw_message_blocks(db, m->message_id);
         ocd_dbw_load_message_attachments(db, m->message_id, m->attach, &m->n_attach);  /* REQ-140 */
         n++;
     }
@@ -1459,6 +1460,7 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
             m->saved     = m->saved_at != 0;
             m->kind      = (uint8_t)sqlite3_column_int(st, 10);
             m->via       = message_via(db, m->message_id);
+            m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
             m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
             m->collapsed = (uint8_t)sqlite3_column_int(st, 11);
             m->parent_id = (uint64_t)sqlite3_column_int64(st, 12);
@@ -1666,6 +1668,7 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
         m->saved     = m->saved_at != 0;
         m->kind      = (uint8_t)sqlite3_column_int(st, 10);
         m->via       = message_via(db, m->message_id);
+        m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         m->collapsed = (uint8_t)sqlite3_column_int(st, 11);
         m->parent_id = (uint64_t)sqlite3_column_int64(st, 12);
@@ -1768,6 +1771,7 @@ static size_t search_rows(sqlite3 *db, uint64_t chan, uint64_t user, uint64_t be
         m->kind      = (uint8_t)sqlite3_column_int(st, 5);
         m->collapsed = (uint8_t)sqlite3_column_int(st, 6);
         m->via       = message_via(db, m->message_id);
+        m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         ocd_dbw_load_message_attachments(db, m->message_id, m->attach, &m->n_attach);
         (*np)++;

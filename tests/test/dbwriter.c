@@ -10,6 +10,11 @@
 #include "ocs/clock.h"
 #include "ocd/config.h"     /* OCD_DEPLOY_* */
 #include "ocd/dbwriter.h"
+#include "ocd/dbwriter.priv.h"   /* apps' delegate keys, on a connection of the test's */
+#include "testpki.h"
+#include "ocd/tgz.h"
+#include <fcntl.h>
+#include <sys/mman.h>
 #include "ocd/oauth.h"      /* the authorize page's states */
 #include "ocd/webapi.h"     /* a message's ts in a webhook's envelope */
 #include "ocw/scopes.h"     /* the catalog a token is minted from */
@@ -17476,6 +17481,464 @@ static ocd_dbres *webapi_write(ocd_dbwriter *w, uint64_t agent, uint64_t token, 
     return wait_result(w);
 }
 
+
+/* ---- Apps (docs/details/APPS.md §9) --------------------------------------- */
+
+/* A signed package of a manifest `mf` (and main.js for an in-workspace one),
+ * in memory: its bytes (heap) and length. */
+static uint8_t *app_package(const char *mf, const char *key, size_t *len) {
+    int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
+    ocd_tgz *t = ocd_tgz_create(fd, 0);
+    ocd_tgz_file(t, "manifest.json", strlen(mf));
+    ocd_tgz_data(t, mf, strlen(mf));
+    if (strstr(mf, "in-workspace")) { ocd_tgz_file(t, "main.js", 2); ocd_tgz_data(t, "1;", 2); }
+    if (strstr(mf, "\"icon\":\"icon.png\"")) {   /* a PNG's head, 16 by 16: all the package reads of it */
+        static const uint8_t PNG[24] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 16, 0, 0, 0, 16 };
+        ocd_tgz_file(t, "icon.png", sizeof PNG);
+        ocd_tgz_data(t, PNG, sizeof PNG);
+    }
+    ocd_tgz_finish(t);
+    ocd_tgz_free(t);
+    lseek(fd, 0, SEEK_SET);
+    ocd_apppkg p;
+    uint8_t *b = NULL;
+    if (ocd_apppkg_read(fd, &p, NULL, 0) == 0 && ocd_apppkg_write_signed(out, &p, key, NULL, 0) == 0) {
+        off_t n = lseek(out, 0, SEEK_END);
+        b = malloc((size_t)n);
+        lseek(out, 0, SEEK_SET);
+        *len = (size_t)read(out, b, (size_t)n);
+        ocd_apppkg_free(&p);
+    }
+    close(fd); close(out);
+    return b;
+}
+
+static char *app_manifest(const char *version, const char *delivery, const char *scopes) {
+    static char buf[1024];
+    snprintf(buf, sizeof buf, "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+             "\"version\":\"%s\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+             "\"delivery\":\"%s\",\"scopes\":[%s]%s}", version, delivery, scopes,
+             strcmp(delivery, "http") == 0 ? "" : "");
+    return buf;
+}
+
+static ocd_dbres *app_job(ocd_dbwriter *w, int type, uint64_t actor, const uint8_t *pkg, size_t len, uint64_t id, const char *text) {
+    ocd_job *j = ocd_job_new(type, 802);
+    j->user_id = actor;
+    if (pkg) { j->app_pkg = malloc(len); memcpy(j->app_pkg, pkg, len); j->app_pkg_len = len; }
+    j->app_pending_id = j->app_install_id = id;
+    j->app_text = text ? strdup(text) : NULL;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *upload(ocd_dbwriter *w, uint64_t actor, const char *mf) {
+    size_t n = 0;
+    uint8_t *b = app_package(mf, testpki_leaf_key(0), &n);
+    ocd_dbres *r = app_job(w, OCD_JOB_APP_UPLOAD, actor, b, n, 0, NULL);
+    free(b);
+    return r;
+}
+
+/* Owners and admins alone install an app, from a package signed by a key the
+ * workspace trusts at this start; it waits for their approval, which makes
+ * its bot (no seat, no sign-in) and its secrets, shown once. An update waits
+ * the same way and must be later; uninstalling ends its tokens and
+ * memberships and keeps its messages. Each step is audited. */
+static void test_app_installs(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("apps", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    int64_t people = ret_count(db, "SELECT COUNT(*) FROM users WHERE kind='human' AND is_system=0 AND ?1=?1;", 0);
+    const char *v1 = app_manifest("1.0.0", "http", "\"chat:write\"");
+    ocd_dbres *r = upload(w, bob, v1);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Signed by a key not trusted: refused, saying so. */
+    r = upload(w, alice, v1);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED && strstr(r->app_err, "a key this workspace does not trust"));
+    ocd_dbres_free(r);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    r = app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub);
+    CHECK(r && r->type == OCD_RES_APP_DELEGATES && r->n_app_delegates == 1 && !r->app_delegates[0].trusted);
+    ocd_dbres_free(r);
+    r = upload(w, alice, v1);   /* trusted only from the next start */
+    CHECK(r && r->type == OCD_RES_APP_ERR && strstr(r->app_err, "does not trust"));
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    r = app_job(w, OCD_JOB_APP_DELEGATE_LIST, alice, NULL, 0, 0, NULL);
+    CHECK(r && r->n_app_delegates == 1 && r->app_delegates[0].trusted);
+    ocd_dbres_free(r);
+
+    /* Uploaded: waiting, nothing installed yet. */
+    r = upload(w, alice, v1);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].pending && !r->apps[0].update &&
+          strcmp(r->apps[0].app_key, "standup") == 0 && strcmp(r->apps[0].name, "Standup") == 0 && strstr(r->apps[0].manifest, "\"chat:write\""));
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE ?1=?1;", 0) == 0);
+    r = app_job(w, OCD_JOB_APP_APPROVE, bob, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    /* Approved: the bot, its token and the signing secret, shown once. */
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && r->app_bot_token && !r->app_level_token &&
+          strncmp(r->app_bot_token, "ocpt_", 5) == 0 && r->app_signing_secret && strlen(r->app_signing_secret) == 64);
+    CHECK(r && r->n_apps == 1 && !r->apps[0].pending && strcmp(r->apps[0].version, "1.0.0") == 0);
+    uint64_t install = r ? r->app_install_id : 0, bot = r && r->n_apps ? r->apps[0].bot_user_id : 0;
+    char token[96] = "";
+    if (r && r->app_bot_token) snprintf(token, sizeof token, "%s", r->app_bot_token);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE id=?1 AND kind='bot' AND display_name='Standup' AND disabled=0;", bot) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE kind='human' AND is_system=0 AND ?1=?1;", 0) == people);   /* no seat */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM local_credentials WHERE user_id=?1;", bot) == 0);                  /* no sign-in */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_pending WHERE ?1=?1;", 0) == 0);
+    r = token_lookup(w, token);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && r->user_id == bot && strcmp(r->tok_purpose, "bot") == 0 &&
+          strcmp(r->tok_scopes, "chat:write") == 0);
+    ocd_dbres_free(r);
+
+    /* An update: later, or refused; waiting until approved; then applied. */
+    r = upload(w, alice, v1);
+    CHECK(r && r->type == OCD_RES_APP_ERR && strstr(r->app_err, "an update must be a later version than that, not 1.0.0"));
+    ocd_dbres_free(r);
+    r = upload(w, alice, app_manifest("1.1.0", "socket", "\"chat:write\",\"reactions:write\""));
+    CHECK(r && r->n_apps == 2 && r->apps[0].pending && r->apps[0].update && strcmp(r->apps[0].installed_version, "1.0.0") == 0);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = token_lookup(w, token);
+    CHECK(r && strcmp(r->tok_scopes, "chat:write") == 0);   /* not yet */
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_level_token && !r->app_bot_token && r->app_install_id == install);
+    char app_level[96] = "";
+    if (r && r->app_level_token) snprintf(app_level, sizeof app_level, "%s", r->app_level_token);
+    ocd_dbres_free(r);
+    r = token_lookup(w, token);
+    CHECK(r && strcmp(r->tok_scopes, "chat:write reactions:write") == 0);
+    ocd_dbres_free(r);
+    r = token_lookup(w, app_level);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && strcmp(r->tok_purpose, "app") == 0 && r->tok_scopes[0] == '\0');
+    ocd_dbres_free(r);
+    /* How its events reach it follows the manifest too (APPS.md §5). */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND delivery='socket' AND events_url='';", install) == 1);
+    /* Declined: gone, nothing changed. */
+    r = upload(w, alice, app_manifest("1.2.0", "socket", "\"chat:write\""));
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_DECLINE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && !r->apps[0].pending && strcmp(r->apps[0].version, "1.1.0") == 0);
+    ocd_dbres_free(r);
+
+    /* Uninstalled: tokens, memberships and files gone; its message stays. */
+    ret_sql(db, "INSERT INTO channel_members(channel_id, user_id, joined_at_ms) VALUES(1, (SELECT bot_user_id FROM app_installs), 1);");
+    ret_sql(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms) VALUES(1, (SELECT bot_user_id FROM app_installs), CAST('hi' AS BLOB), 2);");
+    ret_sql(db, "INSERT INTO app_deliveries(install_id, event_id, payload, next_at_ms) VALUES((SELECT id FROM app_installs), 'Ev1', '{}', 1);");
+    r = app_job(w, OCD_JOB_APP_UNINSTALL, alice, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 0);
+    ocd_dbres_free(r);
+    r = token_lookup(w, token);
+    CHECK(r && r->type == OCD_RES_AGENT_ERR);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM principal_tokens WHERE user_id=?1;", bot) == 0);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE user_id=?1;", bot) == 0);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE author_id=?1;", bot) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_files WHERE install_id=?1;", install) == 0);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_deliveries WHERE install_id=?1;", install) == 0);   /* its events, with it */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE id=?1 AND disabled=1;", bot) == 1);
+    r = app_job(w, OCD_JOB_APP_UNINSTALL, alice, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR);
+    ocd_dbres_free(r);
+    /* Each step audited. */
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action IN ('app.install','app.update','app.decline','app.uninstall')"
+                        " AND actor_id=?1 AND outcome=1;", alice) == 4);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.upload' AND outcome=0 AND actor_id=?1;", alice) == 2);
+    /* Installed again after: a new install, a new bot. */
+    r = upload(w, alice, v1);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id != install && r->n_apps == 1 && r->apps[0].bot_user_id != bot);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* An in-workspace app's platform services (APPS.md §10, §11), as the writer
+ * keeps them. */
+static ocd_dbres *svc(ocd_dbwriter *w, int op, uint64_t install, uint64_t user, const char *text, const char *val) {
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_SVC, 0);
+    j->app_on = (uint8_t)op;
+    j->app_install_id = install;
+    j->target_user_id = user;
+    j->app_text = text ? strdup(text) : NULL;
+    if (val) { j->app_pkg = (uint8_t *)strdup(val); j->app_pkg_len = strlen(val); }
+    j->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static int svc_is(ocd_dbwriter *w, int op, uint64_t install, uint64_t user, const char *text, const char *val, const char *want) {
+    ocd_dbres *r = svc(w, op, install, user, text, val);
+    int ok = r && r->type == OCD_RES_APP_SVC && r->app_json && strstr(r->app_json, want);
+    if (!ok) printf("    svc %d %s: %s\n", op, text ? text : "", r && r->app_json ? r->app_json : "(none)");
+    ocd_dbres_free(r);
+    return ok;
+}
+
+/* Its store, files and secrets, each within its limits and its own; the
+ * webhook address shown once and found by its token; a person's connection
+ * from the state to the sealed tokens, listed and ended; its list for the
+ * runtime, its schedules, its quarantine; all of it gone with the install. */
+static void test_app_services(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appsvc", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    if (!w) { CHECK(0); return; }
+    uint8_t key[OCD_FACTOR_KEY_LEN];
+    memset(key, 0x42, sizeof key);
+    ocd_dbwriter_set_factor_key(w, key);
+    const char *mf =
+        "{\"schema\":1,\"id\":\"pager\",\"name\":\"Pager\",\"description\":\"Pages.\",\"version\":\"1.0.0\","
+        "\"developer\":{\"name\":\"Ops\",\"email\":\"ops@example.org\"},\"type\":\"in-workspace\","
+        "\"scopes\":[\"chat:write\"],\"entry\":\"main.js\",\"outbound_hosts\":[\"api.pager.example\"],"
+        "\"secrets\":[{\"name\":\"PAGER_KEY\",\"description\":\"k\"}],"
+        "\"schedules\":[{\"name\":\"tick\",\"every\":300},{\"name\":\"quarter\",\"cron\":\"*/15 * * * *\"}],"
+        "\"inbound_webhook\":true,"
+        "\"auth_providers\":[{\"id\":\"pager\",\"name\":\"Pager\",\"authorize_url\":\"https://pager.example/auth\","
+        "\"token_url\":\"https://pager.example/token\",\"scopes\":[\"read\"]}]}";
+    ocd_dbres *r = upload(w, alice, mf);
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    uint64_t app = r ? r->app_install_id : 0, bot = r && r->n_apps ? r->apps[0].bot_user_id : 0;
+    CHECK(app && bot && r && !r->app_bot_token);   /* an in-workspace app's token is never shown */
+    ocd_dbres_free(r);
+
+    /* The store: set, read, listed by prefix, deleted; a key or value too big refused. */
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "team:a", "{\"n\":1}", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "team:b", "2", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "other", "3", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_GET, app, 0, "team:a", NULL, "\"value\":\"{\\\"n\\\":1}\""));
+    CHECK(svc_is(w, OCD_APPSVC_KV_GET, app, 0, "nothing", NULL, "\"value\":null"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_LIST, app, 0, "team:", NULL, "\"keys\":[\"team:a\",\"team:b\"]"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_DELETE, app, 0, "team:b", NULL, "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_KV_LIST, app, 0, "team:", NULL, "\"keys\":[\"team:a\"]"));
+    char longkey[OCD_APP_KV_KEY_MAX + 2];
+    memset(longkey, 'k', sizeof longkey - 1);
+    longkey[sizeof longkey - 1] = '\0';
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, longkey, "1", "invalid_key"));
+    char *big = malloc(OCD_APP_KV_VALUE_MAX + 2);
+    memset(big, 'v', OCD_APP_KV_VALUE_MAX + 1);
+    big[OCD_APP_KV_VALUE_MAX + 1] = '\0';
+    CHECK(svc_is(w, OCD_APPSVC_KV_SET, app, 0, "big", big, "invalid_value"));
+    free(big);
+    CHECK(svc_is(w, OCD_APPSVC_KV_GET, app + 1000, 0, "team:a", NULL, "\"value\":null"));   /* another install's: nothing */
+
+    /* Files: stored in the database, read back as base64, listed, deleted. */
+    CHECK(svc_is(w, OCD_APPSVC_FILE_PUT, app, 0, "notes.txt", "hello", "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_GET, app, 0, "notes.txt", NULL, "\"size\":5,\"data\":\"aGVsbG8=\""));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_LIST, app, 0, "", NULL, "notes.txt"));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_DELETE, app, 0, "notes.txt", NULL, "{\"ok\":true"));
+    CHECK(svc_is(w, OCD_APPSVC_FILE_GET, app, 0, "notes.txt", NULL, "file_not_found"));
+
+    /* Secrets: an owner's or admin's to set, only those the app declares
+     * (and its providers' client id and secret), sealed, audited by name. */
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, bob, (const uint8_t *)"s3cret-value", 12, app, "PAGER_KEY");
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"x", 1, app, "OTHER_KEY");
+    CHECK(r && r->type == OCD_RES_APP_ERR && strstr(r->app_err, "does not ask for that secret"));
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"s3cret-value", 12, app, "PAGER_KEY");
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].secrets_set && !strcmp(r->apps[0].secrets_set, "PAGER_KEY"));
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_secrets WHERE install_id=?1 AND instr(sealed, CAST('s3cret' AS BLOB))=0;", app) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.secret.set' AND actor_id=?1 AND target='PAGER_KEY' AND COALESCE(detail,'') NOT LIKE '%s3cret%';",
+                    alice) == 1);
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "PAGER_KEY", NULL, "\"value\":\"s3cret-value\""));
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "OTHER_KEY", NULL, "unknown_secret"));
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"cid", 3, app, "PAGER_CLIENT_ID"));
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_SECRET_SET, alice, (const uint8_t *)"csec", 4, app, "PAGER_CLIENT_SECRET"));
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "PAGER_CLIENT_SECRET", NULL, "unknown_secret"));   /* the app never reads it */
+    r = app_job(w, OCD_JOB_APP_SECRET_SET, alice, NULL, 0, app, "PAGER_KEY");   /* an empty value removes it */
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && !strstr(r->apps[0].secrets_set, "PAGER_KEY"));
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_SECRET_GET, app, 0, "PAGER_KEY", NULL, "secret_not_set"));
+
+    /* The inbound webhook: its address once, only its hash kept; found by
+     * its token, and not after it is made anew. */
+    ocd_job *hj = ocd_job_new(OCD_JOB_APP_HOOK_ROTATE, 802);
+    hj->user_id = alice; hj->app_install_id = app; hj->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, hj);
+    r = wait_result(w);
+    char tok1[64] = "";
+    CHECK(r && r->type == OCD_RES_APP_HOOK && r->app_redirect && !strncmp(r->app_redirect, "https://chat.example/hooks/", 27) &&
+          strlen(r->app_redirect) == 27 + 48);
+    if (r && r->app_redirect && strlen(r->app_redirect) > 27) snprintf(tok1, sizeof tok1, "%s", r->app_redirect + 27);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND length(hook_hash)=32;", app) == 1);
+    r = svc(w, OCD_APPSVC_HOOK_FIND, 0, 0, tok1, NULL);
+    CHECK(r && r->app_install_id == app);
+    ocd_dbres_free(r);
+    hj = ocd_job_new(OCD_JOB_APP_HOOK_ROTATE, 802);
+    hj->user_id = alice; hj->app_install_id = app; hj->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, hj);
+    ocd_dbres_free(wait_result(w));
+    r = svc(w, OCD_APPSVC_HOOK_FIND, 0, 0, tok1, NULL);
+    CHECK(r && r->app_install_id == 0);
+    ocd_dbres_free(r);
+
+    /* A person's connection: the link for a person only, its state used
+     * once; the tokens sealed; listed, theirs or everyone's; ended. */
+    CHECK(svc_is(w, OCD_APPSVC_LINK_URL, app, bot, "pager", NULL, "user_not_found"));
+    CHECK(svc_is(w, OCD_APPSVC_LINK_URL, app, bob, "nope", NULL, "unknown_provider"));
+    r = svc(w, OCD_APPSVC_LINK_URL, app, bob, "pager", NULL);
+    const char *u = r && r->app_json ? strstr(r->app_json, "https://chat.example/apps/connect/") : NULL;
+    char state[64] = "";
+    if (u) snprintf(state, sizeof state, "%.48s", u + 34);
+    CHECK(strlen(state) == 48);
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_STATE_PEEK, 0, 0, state, NULL, "\"authorize_url\":\"https://pager.example/auth\""));
+    CHECK(svc_is(w, OCD_APPSVC_STATE_PEEK, 0, 0, state, NULL, "\"client_id\":\"cid\""));
+    r = svc(w, OCD_APPSVC_STATE_TAKE, 0, 0, state, NULL);
+    CHECK(r && r->app_install_id == app && r->user_id == bob && strstr(r->app_json, "\"client_secret\":\"csec\""));
+    ocd_dbres_free(r);
+    CHECK(svc_is(w, OCD_APPSVC_STATE_TAKE, 0, 0, state, NULL, "expired"));
+    CHECK(svc_is(w, OCD_APPSVC_LINK_GET, app, bob, "pager", NULL, "not_connected"));
+    CHECK(svc_is(w, OCD_APPSVC_LINK_STORE, app, bob, "pager", "{\"access_token\":\"at-1\",\"refresh_token\":\"rt-1\",\"expires_at_ms\":0}",
+                 "{\"ok\":true"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_links WHERE install_id=?1 AND instr(sealed, CAST('at-1' AS BLOB))=0;", app) == 1);
+    CHECK(svc_is(w, OCD_APPSVC_LINK_GET, app, bob, "pager", NULL, "\"access_token\":\"at-1\""));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.link.connect' AND actor_id=?1;", bob) == 1);
+    ocd_job *lj = ocd_job_new(OCD_JOB_APP_LINKS, 802);
+    lj->user_id = bob; lj->app_on = 1;   /* asks for everyone's; a member gets their own */
+    ocd_dbwriter_submit(w, lj);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APP_LINKS && r->n_app_links == 1 && r->app_links[0].user_id == bob && !r->app_on &&
+          !strcmp(r->app_links[0].provider, "pager") && !strcmp(r->app_links[0].app_name, "Pager"));
+    ocd_dbres_free(r);
+    lj = ocd_job_new(OCD_JOB_APP_LINK_REVOKE, 802);
+    lj->user_id = bob; lj->target_user_id = alice; lj->app_install_id = app; lj->app_text = strdup("pager");
+    ocd_dbwriter_submit(w, lj);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);   /* someone else's: an admin's to end */
+    ocd_dbres_free(r);
+    lj = ocd_job_new(OCD_JOB_APP_LINK_REVOKE, 802);
+    lj->user_id = alice; lj->target_user_id = bob; lj->app_install_id = app; lj->app_text = strdup("pager"); lj->app_on = 1;
+    ocd_dbwriter_submit(w, lj);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APP_LINKS && r->n_app_links == 0 && r->app_on == 1);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.link.revoke' AND actor_id=?1;", alice) == 1);
+
+    /* The runtime's list: the app, its bot, its entry's source. */
+    r = svc(w, OCD_APPSVC_RT_LIST, 0, 0, NULL, NULL);
+    CHECK(r && r->n_rt_rows == 1 && r->rt_rows[0].install == app && r->rt_rows[0].bot_user_id == bot && r->rt_rows[0].token_id &&
+          r->rt_rows[0].runtime_on && !r->rt_rows[0].quarantined && r->rt_rows[0].source_len == 2 &&
+          !memcmp(r->rt_rows[0].source, "1;", 2) && strlen(r->rt_rows[0].digest) == 64);
+    ocd_dbres_free(r);
+
+    /* Schedules: none due on first sight; once an interval has passed, due once. */
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[]"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_schedules WHERE install_id=?1;", app) == 2);
+    ret_sql(db, "UPDATE app_schedules SET last_run_ms = last_run_ms - 301000 WHERE name='tick';");
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[{\"install\":"));
+    CHECK(svc_is(w, OCD_APPSVC_SCHED_DUE, 0, 0, NULL, NULL, "[]"));
+    /* A calendar expression, minute by minute (local time: every quarter
+     * hour falls on one in every zone's offset). */
+    CHECK(!ocd_app_cron_due("*/15 * * * *", 0, 14 * 60000));
+    CHECK(ocd_app_cron_due("*/15 * * * *", 0, 15 * 60000));
+    CHECK(ocd_app_cron_due("*/15 * * * *", 0, 40 * 60000));   /* missed ones: due once */
+    CHECK(!ocd_app_cron_due("*/15 * * * *", 15 * 60000, 29 * 60000));
+
+    /* Quarantine: stopped, audited, its admins named for the bot to tell. */
+    ocd_job *qj = ocd_job_new(OCD_JOB_APP_SVC, 0);
+    qj->app_on = OCD_APPSVC_QUARANTINE; qj->app_install_id = app; qj->app_text = strdup("deadline");
+    ocd_dbwriter_submit(w, qj);
+    r = wait_result(w);
+    char want[64];
+    snprintf(want, sizeof want, "\"bot\":%llu", (unsigned long long)bot);
+    CHECK(r && r->app_json && strstr(r->app_json, want) && strstr(r->app_json, "\"name\":\"Pager\""));
+    snprintf(want, sizeof want, "\"admins\":[%llu]", (unsigned long long)alice);
+    CHECK(r && r->app_json && strstr(r->app_json, want));
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND quarantined_at_ms>0 AND runtime_enabled=0;", app) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.quarantined' AND ?1=?1;", 0) == 1);
+
+    /* Uninstalled: every one of its services' rows goes with it. */
+    ocd_dbres_free(svc(w, OCD_APPSVC_FILE_PUT, app, 0, "keep.txt", "x"));
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_UNINSTALL, alice, NULL, 0, app, NULL));
+    CHECK(ret_count(db, "SELECT (SELECT COUNT(*) FROM app_kv WHERE install_id=?1) + (SELECT COUNT(*) FROM app_data WHERE install_id=?1)"
+                        " + (SELECT COUNT(*) FROM app_secrets WHERE install_id=?1) + (SELECT COUNT(*) FROM app_schedules WHERE install_id=?1)"
+                        " + (SELECT COUNT(*) FROM app_links WHERE install_id=?1);", app) == 0);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* A delegate key for app packages (APPS.md §8): recorded once by whoever adds
+ * it, audited in the security family with its fingerprint and when it counts,
+ * listed as not trusted until the next start; removed, audited again. */
+static void test_app_delegate_keys(void) {
+    const char *path = tdb("app_delegates.db");
+    unlink(path);
+    from_template(path);
+    sqlite3 *db = NULL;
+    char *e = NULL, err[200], pub[OCD_EXPORTKEY_PEM], fp[OCD_EXPORTKEY_FP];
+    CHECK(raw_open(path, &db) == SQLITE_OK && ocd_migrate_attach_identity(db, NULL, &e) == SQLITE_OK);
+    sqlite3_free(e);
+    CHECK(ocd_apppkg_trust_load(db) == 0);
+    CHECK(ocd_exportkey_public(testpki_leaf_key(2), pub) == 0 && ocd_exportkey_fingerprint(pub, fp) == 0);
+    CHECK(ocd_dbw_app_delegate_add(db, 7, "not a key", 100, err, sizeof err) == -1 && strstr(err, "not a P-256 public key"));
+    CHECK(ocd_dbw_app_delegate_add(db, 7, pub, 100, err, sizeof err) == 0);
+    CHECK(ocd_dbw_app_delegate_add(db, 8, pub, 200, err, sizeof err) == 1);   /* there already: not again */
+    ocd_apppkg_delegate d[4];
+    CHECK(ocd_dbw_app_delegate_list(db, d, 4) == 1 && strcmp(d[0].fingerprint, fp) == 0 && d[0].added_ms == 100 && !d[0].trusted);
+    CHECK(ocd_apppkg_trust_load(db) == 0);   /* the next start */
+    CHECK(ocd_dbw_app_delegate_list(db, d, 4) == 1 && d[0].trusted);
+    char want[300];
+    snprintf(want, sizeof want, "SELECT COUNT(*) FROM audit_log WHERE family=%d AND action='app.delegate_key.add' AND actor_id=7"
+             " AND outcome=1 AND detail='fingerprint=%s trusted_from=next_start';", OCD_AUDIT_SECURITY, fp);
+    sqlite3_stmt *st = NULL;
+    CHECK(sqlite3_prepare_v2(db, want, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
+    sqlite3_finalize(st);
+    CHECK(ocd_dbw_app_delegate_remove(db, 9, "0000-0000") == -1);
+    CHECK(ocd_dbw_app_delegate_remove(db, 9, fp) == 0 && ocd_dbw_app_delegate_list(db, d, 4) == 0);
+    CHECK(sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.delegate_key.remove' AND actor_id=9;", -1, &st, NULL) == SQLITE_OK &&
+          sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
+    sqlite3_finalize(st);
+    CHECK(ocd_apppkg_trusted_fp(fp));   /* trusted until the next start reads the set again */
+    CHECK(ocd_apppkg_trust_load(db) == 0 && !ocd_apppkg_trusted_fp(fp));
+    sqlite3_close(db);
+    unlink(path);
+}
+
 /* A post through the writer: the answer first, for the HTTP connection, and
  * the wire's own result after it, for the fan-out; under an Idempotency-Key
  * once, the same key with other text refused with nothing after it; and what
@@ -17827,6 +18290,456 @@ static int oa_refused(ocd_dbres *r, const char *oauth, uint16_t code) {
     int ok = r && r->type == OCD_RES_OAUTH_ERR && (oauth ? r->oa_error && strcmp(r->oa_error, oauth) == 0 : r->err_code == code);
     ocd_dbres_free(r);
     return ok;
+}
+
+/* ---- Apps installed by OAuth (docs/details/APPS.md §9.2) -------------------- */
+
+#define APP_REDIRECT "https://svc.example/cb"
+
+static ocd_dbres *app_begin(ocd_dbwriter *w, const char *client, const char *redirect, const char *scope) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OAUTH_BEGIN, 806);
+    j->oa_app = 1;
+    j->oa_client_id = strdup(client); j->oa_redirect = strdup(redirect); j->oa_challenge = strdup(OA_CH);
+    j->oa_state = strdup("st-app"); j->oa_resource = strdup(scope); j->token_from = strdup("192.0.2.11");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *app_code(ocd_dbwriter *w, int type, uint64_t uid, const char *code, int approve) {
+    ocd_job *j = ocd_job_new(type, 806);
+    j->user_id = uid; j->app_text = strdup(code); j->app_on = (uint8_t)approve;
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *app_access(ocd_dbwriter *w, const char *client, const char *code, const char *verifier, const char *redirect,
+                             const char *refresh) {
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_OAUTH_ACCESS, 806);
+    j->oa_client_id = strdup(client);
+    if (refresh) j->oa_refresh = strdup(refresh);
+    else { j->oa_code = strdup(code); j->oa_verifier = strdup(verifier); j->oa_redirect = strdup(redirect); }
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* oauth.v2.access's refusal: its error, or 0. */
+static int access_refused(ocd_dbres *r, const char *error) {
+    int ok = r && r->type == OCD_RES_APP_OAUTH && !r->app_json && r->app_err && strcmp(r->app_err, error) == 0;
+    ocd_dbres_free(r);
+    return ok;
+}
+
+/* A string field of a JSON answer, into out. */
+static void json_str(const char *js, const char *key, char *out, size_t cap) {
+    char pat[64];
+    snprintf(pat, sizeof pat, "\"%s\":\"", key);
+    const char *p = js ? strstr(js, pat) : NULL;
+    out[0] = '\0';
+    if (!p) return;
+    p += strlen(pat);
+    size_t n = strcspn(p, "\"");
+    snprintf(out, cap, "%.*s", (int)(n < cap ? n : cap - 1), p);
+}
+
+/* One request begun, the code entered by `admin` and decided: the
+ * authorization code the page then returns with ("" when declined). */
+static void app_round(ocd_dbwriter *w, uint64_t admin, int approve, char *code, size_t cap) {
+    code[0] = '\0';
+    ocd_dbres *r = app_begin(w, "standup", APP_REDIRECT, "chat:write");
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_APP_PENDING && r->oa_code && r->oa_request);
+    char typed[16] = "", request[96] = "";
+    if (r && r->oa_code) snprintf(typed, sizeof typed, "%s", r->oa_code);
+    if (r && r->oa_request) snprintf(request, sizeof request, "%s", r->oa_request);
+    ocd_dbres_free(r);
+    r = app_code(w, OCD_JOB_APP_CODE_DECIDE, admin, typed, approve);
+    CHECK(r && r->type == OCD_RES_APPS);
+    ocd_dbres_free(r);
+    r = oa_poll(w, request);
+    CHECK(r && r->type == OCD_RES_OAUTH_REDIRECT && r->oa_state && strcmp(r->oa_state, "st-app") == 0 &&
+          r->oa_redirect && strcmp(r->oa_redirect, APP_REDIRECT) == 0);
+    if (r && r->oa_code) snprintf(code, cap, "%s", r->oa_code);
+    CHECK(approve ? code[0] != '\0' : (r && r->oa_error && strcmp(r->oa_error, "access_denied") == 0));
+    ocd_dbres_free(r);
+}
+
+/* An external app installed by OAuth: the service sends an owner or admin to
+ * the authorize page, which names an app uploaded and waiting, a redirect its
+ * manifest lists and scopes it declares; the owner or admin enters the page's
+ * code and approves; the page returns with a code exchanged once, within a
+ * minute, with the PKCE verifier, at the redirect it began with, for the
+ * bot's token; with token rotation the token expires and a refresh token
+ * renews it, once. A member cannot approve, and a person's AI-client code is
+ * not an app's. */
+/* An app's bot's call (docs/details/APPS.md §4): its token holds `scopes`. */
+static ocd_dbres *bot_call(ocd_dbwriter *w, uint64_t bot, const char *scopes, int method, const char *form) {
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBAPI_WRITE, 904);
+    ocd_webapi_args *a = calloc(1, sizeof *a);
+    if (!j || !a || ocd_webapi_args_read(NULL, 0, form, strlen(form), 0, 1, a) != 0) { free(a); ocd_job_free(j); return NULL; }
+    j->wa_args = a;
+    j->wa_method = (uint16_t)method;
+    j->user_id = bot;
+    j->token_id = 77;
+    j->wa_bot = 1;
+    j->wa_scopes = strdup(scopes);
+    j->wa_base = strdup("https://chat.example");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* `r` answered ok (1) or with `error`, and freed; `body` gets its answer. */
+static int bot_ok(ocd_dbres *r, const char *error, char *body, size_t cap) {
+    int ok = r && r->type == OCD_RES_WEBAPI && r->wa_body &&
+             (error ? !r->wa_ok && strstr(r->wa_body, error) != NULL : r->wa_ok);
+    if (body && cap) snprintf(body, cap, "%s", r && r->wa_body ? r->wa_body : "");
+    ocd_dbres_free(r);
+    return ok;
+}
+
+/* The id after `"<field>":"D` in `body`, 0 for none. */
+static uint64_t dm_id(const char *body) {
+    const char *p = strstr(body, "\"id\":\"D");
+    if (!p) p = strstr(body, "\"channel\":\"D");
+    if (!p) return 0;
+    p = strchr(p, 'D') + 1;
+    return strtoull(p, NULL, 10);
+}
+
+/* An app's bot on the API: an app mark on its roster row, its icon its
+ * picture; DMs opened (the same one again), posted to by a person's id and
+ * closed; public channels joined, made, and posted in without joining under
+ * chat:write.public; and a message only one person sees, never stored. Each
+ * needs its scope. */
+static void test_app_bot_api(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appbot", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    uint64_t carol = ocd_dbwriter_register_local(w, "carol", "pw-carol", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+        "\"delivery\":\"http\",\"icon\":\"icon.png\",\"scopes\":[\"chat:write\",\"im:write\"]}";
+    ocd_dbres *r = upload(w, alice, MF);
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    /* Approved: its icon goes with the answer, for the loop to store; its
+     * roster row is marked an app's. */
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    uint64_t bot = r && r->n_apps ? r->apps[0].bot_user_id : 0;
+    CHECK(bot && r->app_icon && r->app_icon_len == 24 && r->app_bot_id == bot && memcmp(r->app_icon, "\x89PNG", 4) == 0);
+    CHECK(r && r->n_ulist == 1 && r->ulist[0].user_id == bot && (r->ulist[0].flags & OCW_USER_BOT) &&
+          !(r->ulist[0].flags & OCW_USER_AGENT) && r->ulist[0].avatar_id == 0);
+    ocd_dbres_free(r);
+    /* Stored: the bot's picture, an image anyone may read, kept from the sweep. */
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_ICON, 0);
+    j->target_user_id = bot;
+    j->app_text = strdup("0123456789abcdef0123456789abcdef");
+    j->app_pkg_len = 24;
+    memset(j->app_sha, 7, sizeof j->app_sha);
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_APPS && r->conn_id == 0 && r->n_apps == 0 && r->n_ulist == 1 && r->ulist[0].user_id == bot &&
+          r->ulist[0].avatar_id != 0 && (r->ulist[0].flags & OCW_USER_BOT));
+    uint64_t icon = r && r->n_ulist ? r->ulist[0].avatar_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM attachments a JOIN users u ON u.avatar_attachment_id=a.id WHERE a.id=?1"
+                        " AND a.uploader_id=u.id AND a.mime='image/png' AND a.size=24 AND length(a.sha256)=32;", icon) == 1);
+    /* Not a bot's: nothing. */
+    j = ocd_job_new(OCD_JOB_APP_ICON, 0);
+    j->target_user_id = bob;
+    j->app_text = strdup("fedcba9876543210fedcba9876543210");
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_OK && r->n_ulist == 0);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM users WHERE id=?1 AND avatar_attachment_id IS NOT NULL;", bob) == 0);
+
+    char body[4096], form[200];
+    /* A DM: needs im:write; then opened, and the same one again. */
+    snprintf(form, sizeof form, "users=U%llu", (unsigned long long)bob);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CONV_OPEN, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write im:write", OCD_WA_CONV_OPEN, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));                     /* the wire's CHANNEL_INFO, after the answer */
+    uint64_t dm = dm_id(body);
+    CHECK(dm && strstr(body, "\"is_im\":true") && !strstr(body, "already_open"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", dm) == 2);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write im:write", OCD_WA_CONV_OPEN, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));
+    CHECK(dm_id(body) == dm && strstr(body, "\"already_open\":true"));
+    /* Of three: mpim:write. */
+    snprintf(form, sizeof form, "users=U%llu,U%llu", (unsigned long long)bob, (unsigned long long)carol);
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CONV_OPEN, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "mpim:write", OCD_WA_CONV_OPEN, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));
+    uint64_t group = dm_id(body);
+    CHECK(group && group != dm && strstr(body, "\"is_mpim\":true"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1;", group) == 3);
+
+    /* Posted to by the DM's id, and by a person's, which opens theirs. */
+    snprintf(form, sizeof form, "channel=D%llu&text=morning", (unsigned long long)dm);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, form), NULL, body, sizeof body));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_SEND_OK && r->channel_id == dm);
+    ocd_dbres_free(r);
+    snprintf(form, sizeof form, "\"channel\":\"D%llu\"", (unsigned long long)dm);
+    CHECK(strstr(body, form) != NULL);
+    snprintf(form, sizeof form, "channel=U%llu&text=hello", (unsigned long long)carol);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write im:write", OCD_WA_CHAT_POST, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));                     /* the DM, opened */
+    ocd_dbres_free(wait_result(w));                     /* the post */
+    uint64_t cdm = dm_id(body);
+    CHECK(cdm && cdm != dm && ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='hello';", cdm) == 1);
+    /* Closed: for the bot alone. */
+    snprintf(form, sizeof form, "channel=D%llu", (unsigned long long)cdm);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CONV_CLOSE, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CONV_CLOSE, form), NULL, NULL, 0));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CONV_CLOSED && r->user_id == bot && r->channel_id == cdm);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT SUM(closed) FROM channel_members WHERE channel_id=?1;", cdm) == 1);
+
+    /* A public channel it is not in: not there, unless it may post where it is not. */
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_name = strdup("news"); j->ch_is_public = 1;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    uint64_t news = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_name = strdup("secret"); j->ch_is_public = 0;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    uint64_t secret = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    snprintf(form, sizeof form, "channel=C%llu&text=headline", (unsigned long long)news);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, form), "channel_not_found", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.public", OCD_WA_CHAT_POST, form), NULL, NULL, 0));
+    ocd_dbres_free(wait_result(w));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='headline';", news) == 1);
+    snprintf(form, sizeof form, "channel=C%llu&text=psst", (unsigned long long)secret);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.public groups:write", OCD_WA_CHAT_POST, form), "channel_not_found", NULL, 0));
+
+    /* Joined: a public one, once; a private one it is not in is not there. */
+    j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 90);
+    j->user_id = alice; j->ch_name = strdup("ops"); j->ch_is_public = 1;
+    ocd_dbwriter_submit(w, j);
+    r = wait_result(w);
+    uint64_t ops = r ? r->channel_id : 0;
+    ocd_dbres_free(r);
+    snprintf(form, sizeof form, "channel=C%llu", (unsigned long long)secret);
+    CHECK(bot_ok(bot_call(w, bot, "channels:join", OCD_WA_CONV_JOIN, form), "channel_not_found", NULL, 0));
+    snprintf(form, sizeof form, "channel=C%llu", (unsigned long long)ops);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CONV_JOIN, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "channels:join", OCD_WA_CONV_JOIN, form), NULL, body, sizeof body));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_CHANNEL_INFO && r->channel_id == ops);
+    ocd_dbres_free(r);
+    CHECK(!strstr(body, "already_in_channel") && strstr(body, "\"name\":\"ops\""));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channel_members WHERE channel_id=?1 AND user_id=(SELECT bot_user_id FROM app_installs);", ops) == 1);
+    CHECK(bot_ok(bot_call(w, bot, "channels:join", OCD_WA_CONV_JOIN, form), NULL, body, sizeof body));
+    CHECK(strstr(body, "\"warning\":\"already_in_channel\"") != NULL);
+    /* Closing is for a DM. */
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CONV_CLOSE, form), "method_not_supported_for_channel_type", NULL, 0));
+
+    /* Made: public under channels:manage, private under groups:write; its maker manages it. */
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=Bad%20Name"), "invalid_name_specials", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=bot-room&is_private=true"), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=bot-room"), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));
+    CHECK(strstr(body, "\"name\":\"bot-room\"") && strstr(body, "\"is_private\":false"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM channels c JOIN channel_managers m ON m.channel_id=c.id AND m.user_id=c.created_by"
+                        " WHERE c.name='bot-room' AND c.is_public=1 AND c.created_by=?1;", bot) == 1);
+    CHECK(bot_ok(bot_call(w, bot, "channels:manage", OCD_WA_CONV_CREATE, "name=bot-room"), "name_taken", NULL, 0));
+
+    /* Only one person sees it: for their connections, and nothing stored. */
+    int64_t before = ret_count(db, "SELECT COUNT(*) FROM messages WHERE ?1=?1;", 0);
+    snprintf(form, sizeof form, "channel=C%llu&user=U%llu&text=only%%20you", (unsigned long long)news, (unsigned long long)bob);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, form), "user_not_in_channel", NULL, 0));
+    snprintf(form, sizeof form, "channel=C%llu&user=U%llu&text=only%%20you", (unsigned long long)news, (unsigned long long)alice);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, form), NULL, body, sizeof body));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_EPHEMERAL && r->user_id == alice && r->channel_id == news && r->author_id == bot &&
+          r->body_len == 8 && memcmp(r->body, "only you", 8) == 0 && r->message_id && r->parent_id == 0);
+    CHECK(strstr(body, "\"message_ts\":\"") != NULL);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE ?1=?1;", 0) == before);
+    /* In the bot's DM, to the person in it. */
+    snprintf(form, sizeof form, "channel=D%llu&user=U%llu&text=hi", (unsigned long long)dm, (unsigned long long)bob);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, form), NULL, NULL, 0));
+    r = wait_result(w);
+    CHECK(r && r->type == OCD_RES_EPHEMERAL && r->user_id == bob && r->channel_id == dm);
+    ocd_dbres_free(r);
+
+    /* An agent names no DM: as one that does not exist. */
+    snprintf(form, sizeof form, "channel=D%llu&text=x", (unsigned long long)dm);
+    r = webapi_write(w, bot, 77, OCD_WA_CHAT_POST, form, NULL);
+    CHECK(bot_ok(r, "channel_not_found", NULL, 0));
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+static void test_app_oauth(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appoauth", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+
+    /* Nothing uploaded: no install to begin. */
+    ocd_dbres *r = app_begin(w, "standup", APP_REDIRECT, "");
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && r->oa_error && strstr(r->oa_error, "no app by that id"));
+    ocd_dbres_free(r);
+    const char *mf = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","
+                     "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\",\"delivery\":\"socket\","
+                     "\"scopes\":[\"chat:write\",\"channels:read\"],\"urls\":{\"redirect\":[\"" APP_REDIRECT "\"]},"
+                     "\"token_rotation\":true}";
+    r = upload(w, alice, mf);
+    CHECK(r && r->type == OCD_RES_APPS && r->n_apps == 1 && r->apps[0].pending);
+    ocd_dbres_free(r);
+    /* Only a redirect its manifest names, only scopes it declares. */
+    r = app_begin(w, "standup", "https://other.example/cb", "");
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && strstr(r->oa_error, "does not name"));
+    ocd_dbres_free(r);
+    r = app_begin(w, "standup", APP_REDIRECT, "chat:write admin");
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && strstr(r->oa_error, "scopes its manifest does not name"));
+    ocd_dbres_free(r);
+
+    /* Begun: a page with a code; a member may not look it up, an AI client's
+     * approval does not find it, an admin sees the app's words. */
+    r = app_begin(w, "standup", APP_REDIRECT, "chat:write");
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_APP_PENDING && r->oa_name &&
+          strcmp(r->oa_name, "Standup") == 0 && r->oa_code && strlen(r->oa_code) == OCD_OAUTH_CODE_LEN);
+    char typed[16] = "", request[96] = "";
+    if (r && r->oa_code) snprintf(typed, sizeof typed, "%s", r->oa_code);
+    if (r && r->oa_request) snprintf(request, sizeof request, "%s", r->oa_request);
+    ocd_dbres_free(r);
+    r = app_code(w, OCD_JOB_APP_CODE_FIND, bob, typed, 0);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    CHECK(oa_refused(oa_code_job(w, OCD_JOB_OAUTH_CODE_FIND, alice, typed, 0, 0), NULL, OCW_ERR_UNKNOWN_CODE));
+    r = app_code(w, OCD_JOB_APP_CODE_FIND, alice, "ZZZZ-ZZZZ", 0);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED);
+    ocd_dbres_free(r);
+    r = app_code(w, OCD_JOB_APP_CODE_FIND, alice, typed, 0);
+    CHECK(r && r->type == OCD_RES_APP_CODE && r->n_apps == 1 && r->apps[0].pending && strcmp(r->apps[0].app_key, "standup") == 0 &&
+          strstr(r->apps[0].manifest, "token_rotation") && r->app_redirect && strcmp(r->app_redirect, APP_REDIRECT) == 0);
+    ocd_dbres_free(r);
+    r = oa_poll(w, request);
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_PENDING);
+    ocd_dbres_free(r);
+
+    /* Approved: the upload installed, by OAuth; its signing secret and
+     * app-level token shown to the approver, its bot token to nobody yet. */
+    r = app_code(w, OCD_JOB_APP_CODE_DECIDE, alice, typed, 1);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && !r->app_bot_token && r->app_level_token && r->app_signing_secret);
+    uint64_t install = r ? r->app_install_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND installed_via='oauth';", install) == 1);
+    uint64_t bot = (uint64_t)ret_count(db, "SELECT bot_user_id FROM app_installs WHERE id=?1;", install);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM principal_tokens WHERE user_id=?1 AND purpose='bot';", bot) == 0);
+    r = app_code(w, OCD_JOB_APP_CODE_DECIDE, alice, typed, 1);   /* once */
+    CHECK(r && r->type == OCD_RES_APP_ERR);
+    ocd_dbres_free(r);
+    r = oa_poll(w, request);
+    CHECK(r && r->type == OCD_RES_OAUTH_REDIRECT && r->oa_code && strncmp(r->oa_code, "ocac_", 5) == 0);
+    char code[96] = "";
+    if (r && r->oa_code) snprintf(code, sizeof code, "%s", r->oa_code);
+    ocd_dbres_free(r);
+
+    /* The PKCE verifier must match; the code is spent by any try. */
+    CHECK(access_refused(app_access(w, "standup", code, "x" OA_VER, APP_REDIRECT, NULL), "invalid_code_verifier"));
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "invalid_code"));
+    /* The redirect it began with, the app it names, within a minute. */
+    app_round(w, alice, 1, code, sizeof code);
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, "https://svc.example/other", NULL), "bad_redirect_uri"));
+    app_round(w, alice, 1, code, sizeof code);
+    CHECK(access_refused(app_access(w, "other", code, OA_VER, APP_REDIRECT, NULL), "invalid_client_id"));
+    app_round(w, alice, 1, code, sizeof code);
+    ret_sql(db, "UPDATE oauth_approvals SET auth_code_until=1 WHERE auth_code_hash IS NOT NULL;");
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "invalid_code"));
+    /* Declined: the page returns access_denied. */
+    app_round(w, alice, 0, code, sizeof code);
+
+    /* Exchanged: the bot's token, as Slack answers it, expiring, with a refresh token. */
+    app_round(w, alice, 1, code, sizeof code);
+    r = app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && r->app_json && strstr(r->app_json, "\"ok\":true") &&
+          strstr(r->app_json, "\"token_type\":\"bot\"") && strstr(r->app_json, "\"scope\":\"chat:write\"") &&
+          strstr(r->app_json, "\"app_id\":\"standup\"") && strstr(r->app_json, "\"expires_in\":43200") &&
+          strstr(r->app_json, "\"is_enterprise_install\":false"));
+    char access[128], refresh[128], want[64];
+    json_str(r ? r->app_json : NULL, "access_token", access, sizeof access);
+    json_str(r ? r->app_json : NULL, "refresh_token", refresh, sizeof refresh);
+    snprintf(want, sizeof want, "\"bot_user_id\":\"U%llu\"", (unsigned long long)bot);
+    CHECK(r && r->app_json && strstr(r->app_json, want));
+    snprintf(want, sizeof want, "\"authed_user\":{\"id\":\"U%llu\"}", (unsigned long long)alice);
+    CHECK(r && r->app_json && strstr(r->app_json, want));
+    ocd_dbres_free(r);
+    CHECK(strncmp(access, "ocpt_", 5) == 0 && strncmp(refresh, "ocar_", 5) == 0);
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "invalid_code"));   /* once */
+    r = token_lookup(w, access);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && r->user_id == bot && strcmp(r->tok_purpose, "bot") == 0 &&
+          strcmp(r->tok_scopes, "chat:write") == 0);
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM principal_tokens WHERE user_id=?1 AND purpose='bot'"
+                        " AND expires_at_ms > 1700000000000;", bot) == 1);
+
+    /* Rotated: a new pair; the old token and refresh token end. */
+    CHECK(access_refused(app_access(w, "other", NULL, NULL, NULL, refresh), "invalid_refresh_token"));
+    r = app_access(w, "standup", NULL, NULL, NULL, refresh);
+    char access2[128], refresh2[128];
+    json_str(r ? r->app_json : NULL, "access_token", access2, sizeof access2);
+    json_str(r ? r->app_json : NULL, "refresh_token", refresh2, sizeof refresh2);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && strstr(r->app_json, "\"expires_in\":43200"));
+    ocd_dbres_free(r);
+    CHECK(access2[0] && strcmp(access2, access) != 0 && refresh2[0] && strcmp(refresh2, refresh) != 0);
+    CHECK(access_refused(app_access(w, "standup", NULL, NULL, NULL, refresh), "invalid_refresh_token"));
+    r = token_lookup(w, access);
+    CHECK(r && r->type == OCD_RES_AGENT_ERR);
+    ocd_dbres_free(r);
+    r = token_lookup(w, access2);
+    CHECK(r && r->type == OCD_RES_TOKEN_PRINCIPAL && r->user_id == bot);
+    ocd_dbres_free(r);
+    /* Past its life, refused. */
+    ret_sql(db, "UPDATE principal_tokens SET expires_at_ms=1 WHERE purpose='bot';");
+    r = token_lookup(w, access2);
+    CHECK(r && r->type == OCD_RES_AGENT_ERR);
+    ocd_dbres_free(r);
+
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_approve' AND actor_id=?1;", alice) == 5);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_decline' AND actor_id=?1;", alice) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_token' AND target_id=?1;", bot) == 2);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
 }
 
 /* One flow up to the code the person types: its page handle and code. */
@@ -18363,6 +19276,11 @@ int run_dbwriter_tests(void) {
     test_retention_rendered_audio();
     test_agents();
     test_webapi_writes();
+    test_app_delegate_keys();
+    test_app_installs();
+    test_app_services();
+    test_app_oauth();
+    test_app_bot_api();
     test_connections();
     test_outgoing_webhooks_cap();
     test_outgoing_webhooks();

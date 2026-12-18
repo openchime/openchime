@@ -1189,6 +1189,22 @@ size_t oca_complete(const oca_model *m, const char *text,
 
     size_t n = 0;
 
+    if (ws == 0 && tok[0] == '/' && m->app_cmds_have) {
+        if (kind) *kind = OCA_AC_COMMAND;
+        for (size_t i = 0; i < m->n_app_cmds && n < max; i++) {
+            const oca_app_cmd *a = &m->app_cmds[i];
+            if (a->kind != OCW_APP_RUN_COMMAND) continue;
+            char full[140];
+            snprintf(full, sizeof full, "%s/%s", a->app_key, a->name);
+            if (!(a->alias && ci_prefix(a->name, tok + 1)) && !ci_prefix(full, tok + 1)) continue;
+            snprintf(out[n].repl, sizeof out[n].repl, "/%.78s", a->alias ? a->name : full);
+            snprintf(out[n].disp, sizeof out[n].disp, "/%.28s%s%.18s  %.22s (%.14s)", a->alias ? a->name : full,
+                     a->usage_hint[0] ? " " : "", a->usage_hint, a->description, a->app_name);
+            n++;
+        }
+        return n;
+    }
+
     if (tok[0] == ':' && !strchr(tok + 1, ':')) {
         if (kind) *kind = OCA_AC_EMOJI;
         const oca_emoji *hits[64];

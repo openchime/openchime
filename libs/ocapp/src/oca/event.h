@@ -50,6 +50,37 @@ typedef struct {
     uint64_t last_ok_ms;
 } oca_feed;
 
+/* An app installed, or an upload waiting for approval (docs/details/APPS.md §9),
+ * as Admin > Apps lists it: never a secret. `words` is what it asks for, as
+ * an owner or admin reads it before approving (oca_app_describe). */
+typedef struct {
+    uint64_t id;             /* the install's, or the upload's while `pending` */
+    uint64_t bot_user_id, by, at_ms, quarantined_at_ms;
+    uint8_t  pending, update, runtime_on, in_workspace;
+    uint8_t  hook_set;       /* an in-workspace app's inbound webhook address exists */
+    char     app_key[64], name[64], version[32], installed_version[32], signer[100];
+    char     secrets_set[512];   /* the secrets it declares that have a value, space-separated */
+    char     words[2048];
+} oca_app_view;
+
+/* An account a person connected to an app (APP_LINKS). */
+typedef struct {
+    uint64_t install_id, user_id, at_ms;
+    char     provider[64], app_name[96], user_name[96];
+} oca_app_link_view;
+
+/* A slash command or shortcut of an app (APP_COMMANDS, docs/details/APPS.md
+ * §6): `kind` OCW_APP_RUN_*; `alias` 1 when "/name" is this one here. */
+typedef struct {
+    uint64_t install_id, bot_user_id;
+    uint8_t  kind, alias, channel_scoped;
+    char     app_key[64], app_name[96], name[64], callback_id[64], description[256], usage_hint[256];
+} oca_app_cmd;
+
+
+/* A delegate key trusted for app packages: trusted now, or from the next start. */
+typedef struct { char fingerprint[100]; uint64_t added_ms; uint8_t trusted; } oca_app_delegate_view;
+
 typedef enum {
     OCA_CERR_OTHER = 0,          /* anything not named below */
     OCA_CERR_REFUSED,            /* the daemon refused a request (err_code says which) */
@@ -567,6 +598,30 @@ enum {
     OCA_EV_OUTWH_SECRET,
     OCA_EV_OUTWH_BEGIN,
     OCA_EV_OUTWH_ROW,
+    /* Apps (docs/details/APPS.md §9): APP_ROW one of the list (`app`, heap, the
+     * model takes it), APPS_END the list whole; APP_SECRETS an install's,
+     * once: `message_id` it, `body` the bot token, `topic` the app-level token,
+     * `preview` the signing secret; APP_REFUSED why, in `body`; APP_DELEGATES
+     * the delegate keys (`dels`, heap, the model takes it); APP_CODE the app
+     * an install by OAuth names (`app`, heap, the model takes it), `body` the
+     * code, `topic` where the app returns. */
+    OCA_EV_APP_ROW,
+    OCA_EV_APPS_END,
+    OCA_EV_APP_SECRETS,
+    OCA_EV_APP_REFUSED,
+    OCA_EV_APP_DELEGATES,
+    OCA_EV_APP_CODE,
+    /* APP_HOOK an inbound webhook's address, once: `message_id` the install,
+     * `body` it; APP_LINKS the connected accounts (`links`, heap, the model
+     * takes it), `status` 1 everyone's. */
+    OCA_EV_APP_HOOK,
+    OCA_EV_APP_LINKS,
+    /* EPHEMERAL: a message only this person sees, never stored: message_id its
+     * id, channel_id, author_id, server_time, parent_id its thread, body. */
+    OCA_EV_EPHEMERAL,
+    OCA_EV_APP_COMMANDS,    /* APP_COMMANDS: channel_id, app_cmds/n_app_cmds the whole list (heap, taken by the model) */
+    OCA_EV_MESSAGE_BLOCKS,  /* MESSAGE_BLOCKS: channel_id, message_id, blocks its JSON ("" none) */
+    OCA_EV_APP_VIEW,        /* APP_VIEW: a modal or the Home tab (app_op, message_id, app_install, app_bot, body, blocks, app_errors) */
     OCA_EV_ALT_TEXT,        /* ALT_TEXT: channel/message, parent_id the attachment, body the description */
     OCA_EV_BOOKMARKS,       /* BOOKMARKS: channel_id, bms/n_bms the whole list (heap, taken by the model) */
     OCA_EV_CHANNEL_FEEDS,   /* CHANNEL_FEEDS: channel_id, feeds/n_feeds the whole list (heap, taken by the model) */
@@ -747,6 +802,7 @@ typedef struct {
     uint16_t  n_folders;
     uint8_t  user_system; /* USER: the workspace's own sender (OCW_USER_SYSTEM), not a person */
     uint8_t  user_agent;  /* USER: an agent (OCW_USER_AGENT), not a person */
+    uint8_t  user_bot;    /* USER: an app's bot (OCW_USER_BOT) */
     uint8_t  msg_kind;    /* MESSAGE: OCW_MSG_KIND_* (a call event, REQ-304) */
     uint8_t *der;         /* heap; CERT_UNTRUSTED: the certificate (DER) */
     size_t    der_len;
@@ -785,6 +841,12 @@ typedef struct {
     /* CHANNEL_FEEDS: the list (heap; the model takes it). */
     oca_feed     *feeds;
     uint16_t      n_feeds;
+    /* APP_ROW and APP_DELEGATES (heap; the model takes them). */
+    oca_app_view          *app;
+    oca_app_delegate_view *dels;
+    uint16_t               n_dels;
+    oca_app_link_view     *links;
+    uint16_t               n_links;
 
     /* USER (USER_LIST): their address, and when last seen (0 unless an admin's). */
     char     ul_email[255];
@@ -808,6 +870,14 @@ typedef struct {
      * composer's. */
     uint64_t draft_id;
     char    *draft_name;   /* heap */
+    oca_app_cmd *app_cmds;  /* APP_COMMANDS (heap) */
+    size_t   n_app_cmds;
+    char    *blocks;        /* MESSAGE_BLOCKS, EPHEMERAL: Block Kit JSON (heap); APP_VIEW: the view's */
+    /* APP_VIEW: `op` OCW_APP_VIEW_*, message_id the view, app_install and
+     * app_bot whose (body its name), app_errors the errors' JSON (heap). */
+    uint8_t  app_op;
+    uint64_t app_install, app_bot;
+    char    *app_errors;
 } oca_ev;
 
 oca_ev *oca_ev_new(int type);
@@ -1091,6 +1161,26 @@ enum {
     OCA_CMD_LIST_OUTWH,
     OCA_CMD_SET_OUTWH,
     OCA_CMD_DELETE_OUTWH,
+    /* Apps: LIST_APPS; UPLOAD_APP `blob` the package; DECIDE_APP `message_id`
+     * the upload, `channel_id` 1 to approve; UNINSTALL_APP and APP_RUNTIME
+     * `message_id` the install, `channel_id` 1 on; APP_DELEGATE `channel_id`
+     * the op (OCW_APP_DELEGATE_*), `body` the key or fingerprint. */
+    OCA_CMD_LIST_APPS,
+    OCA_CMD_UPLOAD_APP,
+    OCA_CMD_DECIDE_APP,
+    OCA_CMD_UNINSTALL_APP,
+    OCA_CMD_APP_RUNTIME,
+    OCA_CMD_APP_DELEGATE,
+    OCA_CMD_APP_CODE,       /* channel_id the op (OCW_APP_CODE_*), body the code */
+    OCA_CMD_APP_COMMANDS,
+    OCA_CMD_APP_RUN,
+    OCA_CMD_APP_ACTION,     /* app_kind the surface, channel_id, message_id, app_install the view, app_block, app_el, body the value */
+    OCA_CMD_APP_VIEW_SUBMIT, /* app_install the view, app_kind 1 closed, body the values */
+    OCA_CMD_APP_HOME,       /* app_install the bot */
+    OCA_CMD_SET_APP_SECRET, /* message_id the install, body the name, body2 the value ("" removes it) */
+    OCA_CMD_ROTATE_APP_HOOK, /* message_id the install */
+    OCA_CMD_APP_LINKS,      /* channel_id 1: everyone's */
+    OCA_CMD_APP_LINK_REVOKE, /* message_id the install, channel_id the person, body the provider */
     OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */
     OCA_CMD_BOOKMARK,       /* a channel's bookmarks: `op` 0 list, 1 set, 2 remove, 3 move; message_id the bookmark */
     OCA_CMD_CHANNEL_FEED,   /* a channel's feeds: `op` 0 list, 1 add (body the address), 2 remove (message_id the feed) */
@@ -1214,6 +1304,13 @@ typedef struct {
     uint8_t  idem[OCW_IDEM_SIZE];
     uint8_t  sent_file;
     uint64_t sent_size, sent_attach;
+    /* APP_COMMANDS: channel_id. APP_RUN: channel_id, app_thread, message_id
+     * a message shortcut's message, app_install a shortcut's app, app_kind
+     * OCW_APP_RUN_*, body the command line or the shortcut's callback_id. */
+    uint64_t app_thread, app_install;
+    uint8_t  app_kind;
+    uint16_t app_block;
+    int16_t  app_el;
 } oca_cmd;
 
 oca_cmd *oca_cmd_new(int type);

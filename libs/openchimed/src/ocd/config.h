@@ -236,6 +236,7 @@ typedef struct {
      * each agent token's reads, searches and posts a minute, each its own
      * budget, refilled continuously up to a minute's worth. */
     struct { int enabled; int reads; int searches; int posts; } api;
+    struct { int runtime; int heap_mb; } apps;     /* in-workspace apps' runtime (apprt.h) */
     /* OPENCHIME_SCIM_TOKEN: the bearer token an identity provider provisions
      * accounts with at /scim/v2/ (AUTH.md §8.14); NULL, the endpoint is off. */
     const char *scim_token;

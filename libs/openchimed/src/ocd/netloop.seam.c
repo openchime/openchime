@@ -5,6 +5,7 @@
 #include "ocd/dlp.h"
 #include "ocd/widget.h"
 #include "ocd/harness.h"
+#include <poll.h>
 
 __thread size_t    ocd_nl_n_tts_out, ocd_nl_cap_tts_out;
 
@@ -174,6 +175,8 @@ static int seam_deliver(ocd_netloop_test *t) {
      * top of a turn, and what it fetched sent to whoever asked. */
     if (ocd_nl_rn_held && seam_drain_counter(ocd_nl_rn_fd)) any = 1;
     ocd_nl_deliver_release_notes(t->ep, t->conns);
+    /* In-workspace apps' calls and ends (netloop.apprt.c). */
+    if (ocd_nl_apprt_fd >= 0) { ocd_nl_apprt_drain(t->ep, t->conns, t->dbw); }
     return seam_written(t) || any;
 }
 
@@ -321,8 +324,19 @@ ocd_netloop_test *ocd_netloop_seam_start(ocd_dbwriter *dbw) {
      * here, and every voice's audition asked for. */
     ocd_nl_callrec_ensure(t->ep, dbw);
     if (ocd_nl_tts) (void)ocd_nl_tts_warm(dbw);
+    ocd_nl_apprt_start(t->ep, dbw);
     seam_settle(t);   /* what they asked of the writer, done and delivered before the caller's first call */
     return t;
+}
+
+int ocd_netloop_seam_apprt_wait(ocd_netloop_test *t, int ms) {
+    if (!t || ocd_nl_apprt_fd < 0) return 0;
+    struct pollfd pf = { ocd_nl_apprt_fd, POLLIN, 0 };
+    int got = poll(&pf, 1, ms) > 0;   /* a worker's call or end, or the time up */
+    ocd_nl_live_compact();
+    ocd_nl_apprt_drain(t->ep, t->conns, t->dbw);
+    seam_settle(t);
+    return got;
 }
 
 /* A connection made, as accepted: in the table and the indexes, from `src`. */
@@ -508,6 +522,20 @@ static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *ch
         s->http = 0;
         s->ws_text = 1;
         if (e) e->http = 2;
+        seam_post(t, s, e);
+        return;
+    }
+    if (rt->kind == OCD_HTTP_WS_APP) {
+        /* An app's Socket Mode connection, as the I/O thread upgrades it:
+         * OPENED carrying the path, whose ticket the loop redeems. */
+        static const char UP[] = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        (void)seam_out(s, (const uint8_t *)UP, sizeof UP - 1);
+        ocd_io_event *e = seam_event(s, OCD_IO_OPENED, (const uint8_t *)req.path, req.path_len < 512 ? req.path_len : 0);
+        free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+        s->http_done = 1;
+        s->http = 0;
+        s->ws_text = 1;
+        if (e) e->http = 3;
         seam_post(t, s, e);
         return;
     }
@@ -708,6 +736,7 @@ void ocd_netloop_seam_stop(ocd_netloop_test *t) {
     ocd_nl_stt_pend = NULL;
     if (t->ep >= 0) ocd_nl_rn_leave(t->ep);
     ocd_export_worker_stop(ocd_nl_export); ocd_nl_export = NULL;
+    if (t->ep >= 0) ocd_nl_apprt_stop(t->ep);
     /* Before the store they write to, like the transfer pool. */
     ocd_callrec_worker_stop(ocd_nl_callrec); ocd_nl_callrec = NULL; ocd_nl_callrec_fd = -1;
     ocd_tts_worker_stop(ocd_nl_tts); ocd_nl_tts = NULL;

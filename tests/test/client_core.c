@@ -15,6 +15,8 @@
 #include "oca/directory.h"  /* the directory's filters */
 #include "testsignin.h" /* the sign-in page's markers, read off what a browser tab is told */
 #include "oca/model.h"
+#include "oct/blocks.h"
+#include "ocw/scopes.h"
 #include "oca/emoticon.h"
 #include "oca/focus.h"
 #include "oca/smartpunct.h"
@@ -620,6 +622,185 @@ static void user_ev(oca_model *m, uint64_t uid, const char *name, uint8_t agent,
     e->user_id = uid; e->body = strdup(name); e->user_agent = agent; e->user_system = system;
     oca_model_apply(m, e);
     oca_ev_free(e);
+}
+
+/* An app's bot is marked one on the roster; a message only you see is kept
+ * apart from what is stored -- the transcript and its unread count untouched
+ * -- newest last, the oldest going past the cap, and put away by its id. */
+static void test_app_bot_and_ephemeral(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev *e = oca_ev_new(OCA_EV_USER);
+    e->user_id = 9; e->body = strdup("Standup"); e->user_bot = 1;
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    user_ev(&m, 3, "helper", 1, 0);
+    CHECK(oca_model_user_is_bot(&m, 9) && !oca_model_user_is_agent(&m, 9));
+    CHECK(!oca_model_user_is_bot(&m, 3) && oca_model_user_is_agent(&m, 3) && !oca_model_user_is_bot(&m, 77));
+    CHECK(oca_model_ephemeral(&m, 5) == NULL);
+    for (int i = 0; i < OCA_EPHEMERAL_MAX + 2; i++) {
+        e = oca_ev_new(OCA_EV_EPHEMERAL);
+        e->message_id = 100 + (uint64_t)i; e->channel_id = i % 2 ? 6 : 5; e->author_id = 9; e->server_time = 1000;
+        char said[16]; snprintf(said, sizeof said, "psst %d", i);
+        e->body = strdup(said);
+        oca_model_apply(&m, e);
+        CHECK(e->body == NULL);                       /* taken */
+        oca_ev_free(e);
+    }
+    CHECK(m.n_ephemerals == OCA_EPHEMERAL_MAX && m.ephemerals[0].id == 102);
+    const oca_ephemeral *x = oca_model_ephemeral(&m, 5);
+    CHECK(x && x->id == 116 && x->author_id == 9 && strcmp(x->body, "psst 16") == 0);
+    const oca_channel *c = oca_model_channel(&m, 5);
+    CHECK(!c || (c->n_msgs == 0 && c->unread == 0));
+    oca_model_ephemeral_dismiss(&m, 116);
+    x = oca_model_ephemeral(&m, 5);
+    CHECK(m.n_ephemerals == OCA_EPHEMERAL_MAX - 1 && x && x->id == 114);
+    oca_model_ephemeral_dismiss(&m, 4242);            /* none such: nothing */
+    CHECK(m.n_ephemerals == OCA_EPHEMERAL_MAX - 1);
+    oca_model_free(&m);
+}
+
+/* Apps' commands (docs/details/APPS.md §6): told for a conversation, they
+ * complete at a leading `/` -- one app's alone by its name, one two apps
+ * have by "/app/name" -- and a line naming one there is a run; elsewhere, or
+ * before the list has come, or "/me" and "/todo", it is a message. */
+static void test_app_commands(void) {
+    oca_model m; oca_model_init(&m);
+    oca_completion out[8]; int rs = -1, kind = -1;
+    CHECK(oca_complete(&m, "/st", out, 8, &rs, &kind) == 0);                  /* nothing told yet */
+    CHECK(oca_model_command_match(&m, 5, "/standup now") == NULL);
+    oca_ev *e = oca_ev_new(OCA_EV_APP_COMMANDS);
+    e->channel_id = 5;
+    e->n_app_cmds = 4;
+    e->app_cmds = calloc(4, sizeof *e->app_cmds);
+    oca_app_cmd *a = e->app_cmds;
+    a[0] = (oca_app_cmd){ 1, 91, OCW_APP_RUN_COMMAND, 1, 0, "standup", "Standup", "standup", "", "Post an update", "[today]" };
+    a[1] = (oca_app_cmd){ 1, 91, OCW_APP_RUN_COMMAND, 0, 0, "standup", "Standup", "deploy", "", "Ship it", "" };
+    a[2] = (oca_app_cmd){ 2, 92, OCW_APP_RUN_COMMAND, 0, 1, "ops", "Ops", "deploy", "", "Roll out", "" };
+    a[3] = (oca_app_cmd){ 1, 91, OCW_APP_RUN_GLOBAL, 0, 0, "standup", "Standup", "New update", "new_update", "", "" };
+    oca_model_apply(&m, e);
+    CHECK(e->app_cmds == NULL);                                               /* taken */
+    oca_ev_free(e);
+    CHECK(m.app_cmds_have && m.app_cmds_channel == 5 && m.n_app_cmds == 4);
+
+    size_t n = oca_complete(&m, "/st", out, 8, &rs, &kind);
+    CHECK(n == 2 && kind == OCA_AC_COMMAND && rs == 0 && strcmp(out[0].repl, "/standup") == 0 &&
+          strcmp(out[1].repl, "/standup/deploy") == 0 &&
+          strcmp(out[0].disp, "/standup [today]  Post an update (Standup)") == 0);
+    n = oca_complete(&m, "/", out, 8, &rs, &kind);
+    CHECK(n == 3);                                                            /* the shortcut is no command */
+    n = oca_complete(&m, "/ops/d", out, 8, &rs, &kind);
+    CHECK(n == 1 && strcmp(out[0].repl, "/ops/deploy") == 0);
+    n = oca_complete(&m, "/de", out, 8, &rs, &kind);
+    CHECK(n == 0);                                                            /* two apps: named in full */
+    CHECK(oca_complete(&m, "say /st", out, 8, &rs, &kind) == 0 || kind != OCA_AC_COMMAND);
+
+    const oca_app_cmd *hit = oca_model_command_match(&m, 5, "/standup today was fine");
+    CHECK(hit && hit->install_id == 1 && strcmp(hit->name, "standup") == 0);
+    hit = oca_model_command_match(&m, 5, "/ops/deploy web");
+    CHECK(hit && hit->install_id == 2);
+    CHECK(oca_model_command_match(&m, 5, "/deploy web") == NULL);             /* no alias */
+    CHECK(oca_model_command_match(&m, 5, "/standup/deploy") != NULL);
+    CHECK(oca_model_command_match(&m, 6, "/standup") == NULL);                /* another conversation */
+    CHECK(oca_model_command_match(&m, 5, "/home/me/notes.txt") == NULL);      /* a path, sent as written */
+    CHECK(oca_model_command_match(&m, 5, "standup") == NULL);
+    oca_model_free(&m);
+    CHECK(m.app_cmds == NULL && !m.app_cmds_have);
+}
+
+/* An app's blocks (MESSAGE_BLOCKS) land on their message wherever it is held,
+ * an empty list takes them away, and an ephemeral keeps its own. */
+static void test_message_blocks(void) {
+    oca_model m; oca_model_init(&m);
+    oca_ev *e = oca_ev_new(OCA_EV_CHANNEL);
+    e->channel_id = 5; e->body = strdup("general");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    e = oca_ev_new(OCA_EV_MESSAGE);
+    e->channel_id = 5; e->message_id = 70; e->author_id = 9; e->server_time = 1000; e->body = strdup("Standup");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    const oca_channel *c = oca_model_channel(&m, 5);
+    CHECK(c && c->n_msgs == 1 && c->msgs[0].blocks == NULL);
+    e = oca_ev_new(OCA_EV_MESSAGE_BLOCKS);
+    e->channel_id = 5; e->message_id = 70; e->blocks = strdup("[{\"type\":\"divider\"}]");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    c = oca_model_channel(&m, 5);
+    CHECK(c && c->n_msgs == 1 && c->msgs[0].blocks && !strcmp(c->msgs[0].blocks, "[{\"type\":\"divider\"}]"));
+    e = oca_ev_new(OCA_EV_MESSAGE_BLOCKS);
+    e->channel_id = 5; e->message_id = 70; e->blocks = strdup("");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    CHECK(c && c->msgs[0].blocks == NULL);
+    e = oca_ev_new(OCA_EV_EPHEMERAL);
+    e->message_id = 3; e->channel_id = 5; e->author_id = 9; e->body = strdup("Standup"); e->blocks = strdup("[]");
+    oca_model_apply(&m, e);
+    CHECK(e->blocks == NULL);
+    oca_ev_free(e);
+    const oca_ephemeral *x = oca_model_ephemeral(&m, 5);
+    CHECK(x && x->blocks && !strcmp(x->blocks, "[]"));
+    oca_model_free(&m);
+}
+
+/* An app's views as the daemon tells them (APP_VIEW): a modal opened is the
+ * only one, a push stacks, an update replaces in place, errors land on their
+ * view, a close takes the pushed ones with it, a clear takes all; Home tabs,
+ * one an app. The submitted values, as the frame carries them. */
+static void view_ev(oca_model *m, uint8_t op, uint64_t id, uint64_t bot, const char *json, const char *errs) {
+    oca_ev *e = oca_ev_new(OCA_EV_APP_VIEW);
+    e->app_op = op; e->message_id = id; e->app_install = 2; e->app_bot = bot;
+    e->body = strdup("Standup");
+    e->blocks = strdup(json ? json : "");
+    if (errs) e->app_errors = strdup(errs);
+    oca_model_apply(m, e);
+    oca_ev_free(e);
+}
+
+static void test_app_views(void) {
+    oca_model m; oca_model_init(&m);
+    CHECK(oca_model_modal(&m) == NULL);
+    view_ev(&m, OCW_APP_VIEW_OPEN, 10, 5, "{\"a\":1}", NULL);
+    CHECK(m.n_modals == 1 && oca_model_modal(&m)->id == 10 && !strcmp(oca_model_modal(&m)->app_name, "Standup"));
+    view_ev(&m, OCW_APP_VIEW_PUSH, 11, 5, "{\"b\":1}", NULL);
+    view_ev(&m, OCW_APP_VIEW_PUSH, 12, 5, "{\"c\":1}", NULL);
+    CHECK(m.n_modals == 3 && oca_model_modal(&m)->id == 12);
+    view_ev(&m, OCW_APP_VIEW_ERRORS, 11, 5, NULL, "{\"note\":\"Say more\"}");
+    CHECK(m.modals[1].errors && strstr(m.modals[1].errors, "Say more") && !m.modals[2].errors);
+    view_ev(&m, OCW_APP_VIEW_UPDATE, 11, 5, "{\"b\":2}", NULL);
+    CHECK(!strcmp(m.modals[1].json, "{\"b\":2}") && !m.modals[1].errors);
+    view_ev(&m, OCW_APP_VIEW_CLOSE, 11, 5, NULL, NULL);
+    CHECK(m.n_modals == 1 && oca_model_modal(&m)->id == 10);
+    view_ev(&m, OCW_APP_VIEW_OPEN, 20, 5, "{}", NULL);
+    CHECK(m.n_modals == 1 && oca_model_modal(&m)->id == 20);
+    view_ev(&m, OCW_APP_VIEW_CLEAR, 20, 5, NULL, NULL);
+    CHECK(m.n_modals == 0 && oca_model_modal(&m) == NULL);
+    view_ev(&m, OCW_APP_VIEW_HOME, 30, 5, "{\"type\":\"home\"}", NULL);
+    view_ev(&m, OCW_APP_VIEW_HOME, 31, 6, "{\"type\":\"home\",\"x\":1}", NULL);
+    view_ev(&m, OCW_APP_VIEW_HOME, 30, 5, "{\"type\":\"home\",\"y\":1}", NULL);
+    CHECK(m.n_homes == 2 && oca_model_home(&m, 5) && strstr(oca_model_home(&m, 5)->json, "\"y\"") && oca_model_home(&m, 7) == NULL);
+    /* A picker's names as the daemon's ids. */
+    static oca_member us[2];
+    memset(us, 0, sizeof us);
+    us[0].user_id = 3; snprintf(us[0].name, sizeof us[0].name, "Ada");
+    us[1].user_id = 4; snprintf(us[1].name, sizeof us[1].name, "Bea"); us[1].disabled = 1;
+    static oca_channel cs[2];
+    memset(cs, 0, sizeof cs);
+    cs[0].channel_id = 10; cs[0].name = (char *)"general"; cs[0].kind = OCW_CHANNEL_KIND;
+    cs[1].channel_id = 11; cs[1].kind = OCW_CHANNEL_KIND_DM; cs[1].peer_id = 3;
+    oca_member *ou = m.users; size_t onu = m.n_users; oca_channel *oc = m.channels; size_t onc = m.n_channels;
+    m.users = us; m.n_users = 2; m.channels = cs; m.n_channels = 2;
+    char ids[128], why[96];
+    CHECK(oca_views_pick(&m, OCT_EL_USERS_SELECT, 0, " @ada ", ids, sizeof ids, why, sizeof why) == 0 && !strcmp(ids, "U3"));
+    CHECK(oca_views_pick(&m, OCT_EL_USERS_SELECT, 0, "Bea", ids, sizeof ids, why, sizeof why) == -1 && !strcmp(why, "no person is named Bea"));
+    CHECK(oca_views_pick(&m, OCT_EL_CONVERSATIONS_SELECT, 1, "#General, Ada", ids, sizeof ids, why, sizeof why) == 0 && !strcmp(ids, "C10\nD11"));
+    CHECK(oca_views_pick(&m, OCT_EL_CHANNELS_SELECT, 0, "general, Ada", ids, sizeof ids, why, sizeof why) == -1);
+    CHECK(oca_views_pick(&m, OCT_EL_CHANNELS_SELECT, 0, "", ids, sizeof ids, why, sizeof why) == 0 && !ids[0]);
+    m.users = ou; m.n_users = onu; m.channels = oc; m.n_channels = onc;
+    char *vals = NULL;
+    CHECK(oca_views_value_add(&vals, 0, 0, "hi") == 0 && oca_views_value_add(&vals, 2, -1, "w\nc") == 0);
+    CHECK(vals && !strcmp(vals, "0\x1f" "0\x1f" "hi\x1e" "2\x1f" "-1\x1f" "w\nc"));
+    free(vals);
+    oca_model_free(&m);
 }
 
 /* Every template is whole: what it fills fits the daemon's limits, its message
@@ -10964,6 +11145,80 @@ static void test_call_engine_heard(void) {
 
 /* The email settings as the terminal's one line: written, read back, a part
  * left out kept, and what is not understood changing nothing. */
+/* Apps in the model (docs/details/APPS.md §9): the list replaces the last one
+ * only when it is whole; an install's secrets are taken once; a refusal is
+ * kept until it is shown; a manifest reads in words, each scope by what it
+ * allows, and a broken one says what is wrong. */
+static void test_apps_model(void) {
+    oca_model m; oca_model_init(&m);
+    static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\","
+        "\"entry\":\"main.js\",\"scopes\":[\"chat:write\",\"commands\",\"app_mentions:read\"],\"outbound_hosts\":[\"api.example.com\"],"
+        "\"secrets\":[{\"name\":\"PAGER_KEY\",\"description\":\"The pager's key\"}],"
+        "\"commands\":[{\"name\":\"standup\",\"description\":\"Post today's update\",\"scope\":\"workspace\"}],\"events\":[\"app_mention\"]}";
+    char words[2048];
+    CHECK(oca_app_describe(MF, sizeof MF - 1, words, sizeof words) == 1);
+    const ocw_scope *cw = ocw_scope_find("chat:write", 10);
+    CHECK(cw && strstr(words, "Standup 1.0.0, an app that runs inside this workspace, by Me.") && strstr(words, cw->desc) &&
+          strstr(words, "  - api.example.com") && strstr(words, "PAGER_KEY: The pager's key") &&
+          strstr(words, "/standup: Post today's update") && strstr(words, "It is told of: app_mention"));
+    CHECK(oca_app_describe("{\"schema\":1}", 12, words, sizeof words) == -1 && strstr(words, "Not an app's manifest: ") && strstr(words, "`id`"));
+
+    oca_ev e; memset(&e, 0, sizeof e);
+    for (int k = 0; k < 2; k++) {
+        e.type = OCA_EV_APP_ROW;
+        e.app = calloc(1, sizeof *e.app);
+        e.app->id = (uint64_t)(k + 1);
+        e.app->pending = (uint8_t)(k == 0);
+        snprintf(e.app->app_key, sizeof e.app->app_key, "%s", k ? "oncall" : "standup");
+        oca_model_apply(&m, &e);
+        free(e.app); e.app = NULL;
+        CHECK(!m.apps_have && m.n_apps == 0);   /* not yet whole */
+    }
+    e.type = OCA_EV_APPS_END; oca_model_apply(&m, &e);
+    CHECK(m.apps_have && m.n_apps == 2 && m.apps[0].pending && strcmp(m.apps[1].app_key, "oncall") == 0);
+    oca_model_apply(&m, &e);   /* an empty list, whole */
+    CHECK(m.n_apps == 0 && m.apps_have);
+
+    char bot[96], lvl[96], sig[96];
+    uint64_t inst = 0;
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, sizeof bot, &inst) == 0);
+    e.type = OCA_EV_APP_SECRETS; e.message_id = 9;
+    e.body = strdup("ocpt_bot"); e.topic = strdup(""); e.preview = strdup("00ff");
+    oca_model_apply(&m, &e);
+    free(e.body); free(e.topic); free(e.preview); e.body = e.topic = e.preview = NULL;
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, sizeof bot, &inst) == 1 && inst == 9 && strcmp(bot, "ocpt_bot") == 0 &&
+          lvl[0] == '\0' && strcmp(sig, "00ff") == 0);
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, sizeof bot, &inst) == 0 && m.app_bot_token[0] == '\0');
+
+    e.type = OCA_EV_APP_REFUSED; e.body = strdup("it is not signed");
+    oca_model_apply(&m, &e);
+    free(e.body); e.body = NULL;
+    char why[300];
+    CHECK(oca_model_take_app_refusal(&m, why, sizeof why) == 1 && strcmp(why, "it is not signed") == 0);
+    CHECK(oca_model_take_app_refusal(&m, why, sizeof why) == 0);
+
+    e.type = OCA_EV_APP_DELEGATES; e.dels = calloc(1, sizeof *e.dels); e.n_dels = 1;
+    snprintf(e.dels[0].fingerprint, sizeof e.dels[0].fingerprint, "aa:bb");
+    oca_model_apply(&m, &e);
+    CHECK(e.dels == NULL && m.app_dels_have && m.n_app_dels == 1 && strcmp(m.app_dels[0].fingerprint, "aa:bb") == 0);
+
+    /* An inbound webhook's address, shown once and gone when taken. */
+    char url[300];
+    CHECK(oca_model_take_app_hook(&m, url, sizeof url, &inst) == 0);
+    e.type = OCA_EV_APP_HOOK; e.message_id = 4; e.body = strdup("https://chat.example/hooks/abcd");
+    oca_model_apply(&m, &e);
+    free(e.body); e.body = NULL;
+    CHECK(oca_model_take_app_hook(&m, url, sizeof url, &inst) == 1 && inst == 4 && strcmp(url, "https://chat.example/hooks/abcd") == 0);
+    CHECK(oca_model_take_app_hook(&m, url, sizeof url, &inst) == 0 && m.app_hook_url[0] == '\0');
+    /* The accounts connected to apps: the list taken from the event, whole. */
+    e.type = OCA_EV_APP_LINKS; e.status = 1; e.links = calloc(2, sizeof *e.links); e.n_links = 2;
+    e.links[1].install_id = 4;
+    oca_model_apply(&m, &e);
+    CHECK(e.links == NULL && m.app_links_have && m.app_links_all && m.n_app_links == 2 && m.app_links[1].install_id == 4);
+    oca_model_free(&m);
+}
+
 static void test_email_prefs_line(void) {
     ocw_email_prefs p = { 7, 1, 30, 0, 0x3E, 480, 1 }, q = p;
     char s[96];
@@ -10998,6 +11253,10 @@ int run_client_core_tests(void) {
     test_smart_punct();
     test_channel_prefixes();
     test_channel_templates();
+    test_message_blocks();
+    test_app_views();
+    test_app_commands();
+    test_app_bot_and_ephemeral();
     test_activity_from();
     test_audio_pref_check();
     test_last_reactable();
@@ -11181,6 +11440,7 @@ int run_client_core_tests(void) {
     test_word_diff();
     test_tidy_candidates();
     test_email_prefs_line();
+    test_apps_model();
     oc_test_rmtree(g_dir);
     test_summary_file_frames();
     test_summary_thread_frames();

@@ -1239,6 +1239,23 @@ Preferences > AI clients, and everyone's on Admin's AI clients tab, which only
 owners and admins are shown. Revoking deletes the connection's tokens, so its
 next request is `401`. Removing a person revokes theirs.
 
+### 8.13a Installing an app by OAuth
+
+The daemon is also the authorization server for installing an app
+([APPS.md](./APPS.md) §9.2), on the same pattern as §8.13: a service that hosts
+the app sends an owner or admin to `/oauth/v2/authorize`, which shows the app's
+name and an eight-letter code and signs nobody in; they approve it in their
+signed-in client (`APP_CODE`), and the service exchanges the single-use code,
+with its PKCE verifier and a redirect address the manifest lists, at
+`oauth.v2.access` for the app's bot token. The tokens are an app's, not a
+person's: they act as the app's bot, never as the person who approved it, and
+uninstalling the app revokes them all.
+
+A person connecting their own account at another service to an in-workspace
+app (`app.oauth.connectUrl`, [APPS.md](./APPS.md) §10.4) is OAuth the other way round:
+the daemon is the client, the provider's tokens are sealed in `app_links`, and
+the person ends the link in Preferences, or an owner or admin in Admin > Apps.
+
 ### 8.14 SCIM provisioning
 
 An identity provider (Okta, Microsoft Entra ID and the like) can make, change

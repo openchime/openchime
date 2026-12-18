@@ -228,8 +228,12 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 98** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 102** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 102 added apps, every frame of §5.16t, and `OCW_USER_BOT` in `USER_LIST`'s
+> `flags`. Version 101 added `PREVIEW_PAGE` and `PREVIEW_PAGE_INFO` (§5.14f);
+> 100, `MAIL_ADDRESS`, `MAIL_ADDRESS_INFO` and `OPEN_EMAIL_CONVERSATION`
+> (§5.9f); 99, `SET_EMAIL_PREFS` and `EMAIL_PREFS` (§5.9e). Version
 > 98 added `CALL_CAPTION`, a transcribed call's lines told to everyone in it as
 > they are heard (REQ-306, §5.17). Version
 > 97 added `GET_SIDEBAR_SUGGESTIONS` and `SIDEBAR_SUGGESTIONS`, the sections a
@@ -1308,6 +1312,10 @@ wherever a name appears, lists it below the people in a channel's member list,
 and shows no presence, status or local time for it. A new bit in the same byte,
 so the entry's layout and the version are unchanged; a client that does not
 know it shows the agent as a person.
+
+`flags` bit `0x04` (`OCW_USER_BOT`) marks **an app's bot** ([APPS.md](./APPS.md)
+§2): shown with the app's name and icon and an **App** mark, and opening its
+DM shows the app's Home tab beside the messages.
 
 A **phone number is deliberately absent**: it is contact detail rather than
 something drawn beside a name, and every member's number in every roster
@@ -3876,7 +3884,7 @@ version bump.
 A token is 32 random bytes, sent as `ocpt_` and the bytes in base64url. It is
 **sent once**, in `AGENT_TOKEN` to the connection that minted it, and stored only
 as its SHA-256: no frame lists it again. `scopes` is names from the scope
-catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/plans/APPS.md](../plans/APPS.md) §4) separated by single spaces;
+catalog (`libs/ocwire/src/ocw/scopes.c`, [docs/details/APPS.md](./APPS.md) §4) separated by single spaces;
 the daemon keeps them in the catalog's order. An agent holds at most 10 tokens.
 
 - **`CREATE_AGENT` (C → S), `0x0146`** `{ name: str, token_name: str, scopes:
@@ -3948,6 +3956,109 @@ carries a token.
   caller's.
 
 ---
+
+### 5.16t Apps ([APPS.md](./APPS.md))
+
+An app's install, its bot's commands, its blocks and views, and an
+in-workspace app's secrets, address and people's connected accounts. Frames
+that manage installs (`APP_UPLOAD` to `APP_CODE`, `SET_APP_SECRET` to
+`APP_HOOK`, `APP_LINKS_GET` with `all` 1, `APP_LINK_REVOKE` of another's) are
+an owner's or an admin's; from anyone else they are refused `FORBIDDEN`. A
+refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
+
+**Installs.**
+
+- **`APP_UPLOAD` (C → S), `0x01D2`** `{ total: u32, offset: u32, data: bytes }`
+  — a package (a signed `.tar.gz`, at most 16 MiB) in pieces of at most 60 000
+  bytes, in order. When the last arrives it is checked ([APPS.md](./APPS.md)
+  §8) and waits for approval, and every owner and admin is sent the list again.
+- **`LIST_APPS` (C → S), `0x01D3`** `{}` — answered `APP_INFO` for each
+  install and each upload waiting, then `APPS_END`.
+- **`APP_INFO` (S → C), `0x01D4`** `{ id: u64, pending: u8, update: u8,
+  runtime_on: u8, app_key: str, name: str, version: str, installed_version:
+  str, manifest: str, signer: str, bot_user_id: u64, by: u64, at_ms: u64,
+  quarantined_at_ms: u64, secrets_set: str, hook_set: u8 }` — `secrets_set`
+  the declared secrets that have a value, space-separated; `hook_set` 1 when
+  the inbound webhook address exists.
+- **`APPS_END` (S → C), `0x01D5`** `{ count: u16 }`.
+- **`DECIDE_APP` (C → S), `0x01D6`** `{ pending_id: u64, approve: u8 }` — an
+  upload approved (installed, or the install updated) or declined. The
+  approver of a new install is sent `APP_SECRETS`.
+- **`UNINSTALL_APP` (C → S), `0x01D7`** `{ install_id: u64 }` ([APPS.md](./APPS.md) §9.4).
+- **`APP_SECRETS` (S → C), `0x01D8`** `{ install_id: u64, bot_token: str,
+  app_level_token: str, signing_secret: str }` — the only time they are sent.
+- **`SET_APP_RUNTIME` (C → S), `0x01D9`** `{ install_id: u64, on: u8 }` — an
+  in-workspace app's runtime on or off; on again ends a quarantine.
+- **`APP_DELEGATE` (C → S), `0x01DA`** `{ op: u8, text: str }` — `op` 0 lists,
+  1 adds the PEM public key in `text`, 2 removes the key whose fingerprint is
+  `text`; answered `APP_DELEGATES`.
+- **`APP_DELEGATES` (S → C), `0x01DB`** `{ count: u16, entries: [ {
+  fingerprint: str, added_ms: u64, trusted: u8 } ] }` — `trusted` 0 for a key
+  added since the daemon started.
+- **`APP_REFUSED` (S → C), `0x01DC`** `{ reason: str }`.
+- **`APP_CODE` (C → S), `0x01DD`** `{ op: u8, code: str }` — an install by
+  OAuth, by the code its page shows: `op` 0 looks it up (answered
+  `APP_CODE_INFO`), 1 approves (answered `APP_SECRETS`, with no bot token),
+  2 declines.
+- **`APP_CODE_INFO` (S → C), `0x01DE`** `{ code: str, redirect: str, app:
+  APP_INFO }`.
+
+**Commands, blocks and views.**
+
+- **`EPHEMERAL` (S → C), `0x01DF`** `{ ephemeral_id: u64, channel_id: u64,
+  author_id: u64, server_time: u64, thread_root: u64, body: str, blocks: str }`
+  — a message only this person sees: `chat.postEphemeral`, an app's answer, or
+  what the daemon tells them of a run. Never stored.
+- **`APP_COMMANDS_GET` (C → S), `0x01E0`** `{ channel_id: u64 }`, answered
+- **`APP_COMMANDS` (S → C), `0x01E1`** `{ channel_id: u64, count: u16,
+  entries: [ { install_id: u64, bot_user_id: u64, kind: u8, alias: u8,
+  channel_scoped: u8, app_key: str, app_name: str, name: str, callback_id: str,
+  description: str, usage_hint: str } ] }` — at most 64; `kind` 0 a command,
+  1 a global shortcut, 2 a message shortcut; `alias` 1 when `/name` alone is
+  this one here.
+- **`APP_RUN` (C → S), `0x01E2`** `{ channel_id: u64, thread_root: u64,
+  message_id: u64, install_id: u64, kind: u8, text: str }` — a command's whole
+  line (`/standup/today notes` or `/today notes`), or a shortcut (`install_id`,
+  and `text` its `callback_id`; `message_id` a message shortcut's message). What
+  the app answers, or why nothing came, is an `EPHEMERAL` from its bot.
+- **`MESSAGE_BLOCKS` (S → C), `0x01E3`** `{ channel_id: u64, message_id: u64,
+  blocks: str }` — a message's Block Kit JSON (at most 65 536 bytes), sent right
+  behind the message, live and in history; empty when an edit took them away.
+- **`APP_ACTION` (C → S), `0x01E4`** `{ surface: u8, channel_id: u64,
+  message_id: u64, view_id: u64, block: u16, el: i16, value: str }` — an
+  interaction: `surface` 0 a message's blocks, 1 a view's; `block` the block's
+  index, `el` the element's in it (−1 the block's accessory); `value` what was
+  chosen or set: an option's value (several, one a line), a date, a time, Unix
+  seconds, text; empty for a button.
+- **`APP_VIEW` (S → C), `0x01E5`** `{ op: u8, view_id: u64, install_id: u64,
+  bot_user_id: u64, app_name: str, view: str, errors: str }` — `op` 1 open,
+  2 push, 3 update, 4 close, 5 clear, 6 errors (`errors` a JSON object of
+  `block_id` to what is wrong), 7 the Home tab.
+- **`APP_VIEW_SUBMIT` (C → S), `0x01E6`** `{ view_id: u64, closed: u8,
+  values: str }` — a modal submitted, or closed (`closed` 1); `values` each
+  input as `<block>` `0x1F` `<el>` `0x1F` `<value>`, the inputs joined by
+  `0x1E`.
+- **`APP_HOME_GET` (C → S), `0x01E7`** `{ bot_user_id: u64 }` — the Home tab
+  opened, answered `APP_VIEW` op 7.
+
+**An in-workspace app's secrets, address and connected accounts.**
+
+- **`SET_APP_SECRET` (C → S), `0x01E8`** `{ install_id: u64, name: str (≤ 64),
+  value: str (≤ 4096) }` — a secret its manifest declares, or a declared
+  provider's `<ID>_CLIENT_ID` or `<ID>_CLIENT_SECRET`, set; empty removes it.
+  Answered with the list again.
+- **`ROTATE_APP_HOOK` (C → S), `0x01E9`** `{ install_id: u64 }` — a new
+  inbound webhook address; the old one stops. Answered
+- **`APP_HOOK` (S → C), `0x01EA`** `{ install_id: u64, url: str }` — the only
+  time the address is sent.
+- **`APP_LINKS_GET` (C → S), `0x01EB`** `{ all: u8 }` — one's own connected
+  accounts, or with `all` everyone's; answered
+- **`APP_LINKS` (S → C), `0x01EC`** `{ all: u8, count: u16, entries: [ {
+  install_id: u64, user_id: u64, at_ms: u64, provider: str, app_name: str,
+  user_name: str } ] }` — at most 200.
+- **`APP_LINK_REVOKE` (C → S), `0x01ED`** `{ install_id: u64, user_id: u64,
+  provider: str }` — one ended: one's own, or anyone's by an owner or admin;
+  answered `APP_LINKS`.
 
 ### 5.17 Calls (REQ-150-152, REQ-160, REQ-161, REQ-301-306, ARCH-73, ARCH-86/87, ARCH-113)
 
@@ -4809,6 +4920,7 @@ Codes are grouped by range so a client can categorize an unrecognized code.
 | `3152` | `DLP_BLOCKED` | the send's idempotency token, or the upload's id | no | The workspace's content check refused it ([DLP.md](./DLP.md)); the message is the check's reason, shown as "Not sent: <reason>". Nothing was stored; the client keeps the text. |
 | `3153` | `DLP_UNAVAILABLE` | as `DLP_BLOCKED` | no | Content checking could not be done, so it was not sent ([DLP.md](./DLP.md) §5); a resend with the same token is one message. |
 | `3154` | `WEBHOOK_LIMIT` | admin | no | A 33rd outgoing webhook: a workspace has at most 32 (§5.15a). |
+| `3155` | `APP_REFUSED` | admin | no | An app's package or its install refused; the message says why (§5.16t). |
 | `9001` | `INTERNAL`            | any        | maybe | Server-side failure; `fatal` indicates whether the connection survives. |
 
 Handshake-stage codes (`1001`/`1002`, and `1003`/`1005` for a bad or missing
@@ -5201,6 +5313,34 @@ message type takes a value this table does not hold.
 | `0x01CF` | `OPEN_EMAIL_CONVERSATION` | C → S | write to somebody outside by email (§5.9f) |
 | `0x01D0` | `PREVIEW_PAGE` | C → S | one page of a PDF (§5.14f) |
 | `0x01D1` | `PREVIEW_PAGE_INFO` | S → C | that page's size, and how many there are (§5.14f) |
+| `0x01D2` | `APP_UPLOAD` | C → S | a piece of an app's package (§5.16t) |
+| `0x01D3` | `LIST_APPS` | C → S | the installs and uploads waiting (§5.16t) |
+| `0x01D4` | `APP_INFO` | S → C | one of them (§5.16t) |
+| `0x01D5` | `APPS_END` | S → C | the list is whole (§5.16t) |
+| `0x01D6` | `DECIDE_APP` | C → S | an upload approved or declined (§5.16t) |
+| `0x01D7` | `UNINSTALL_APP` | C → S | an install ended (§5.16t) |
+| `0x01D8` | `APP_SECRETS` | S → C | an install's tokens and secret, once (§5.16t) |
+| `0x01D9` | `SET_APP_RUNTIME` | C → S | an in-workspace app on or off (§5.16t) |
+| `0x01DA` | `APP_DELEGATE` | C → S | delegate keys listed, added or removed (§5.16t) |
+| `0x01DB` | `APP_DELEGATES` | S → C | the delegate keys (§5.16t) |
+| `0x01DC` | `APP_REFUSED` | S → C | why an app or a key was refused (§5.16t) |
+| `0x01DD` | `APP_CODE` | C → S | an OAuth install by its code (§5.16t) |
+| `0x01DE` | `APP_CODE_INFO` | S → C | the app that code names (§5.16t) |
+| `0x01DF` | `EPHEMERAL` | S → C | a message one person sees, never stored (§5.16t) |
+| `0x01E0` | `APP_COMMANDS_GET` | C → S | the commands usable in a conversation (§5.16t) |
+| `0x01E1` | `APP_COMMANDS` | S → C | those (§5.16t) |
+| `0x01E2` | `APP_RUN` | C → S | a command or shortcut run (§5.16t) |
+| `0x01E3` | `MESSAGE_BLOCKS` | S → C | a message's blocks, behind it (§5.16t) |
+| `0x01E4` | `APP_ACTION` | C → S | an interaction with an app's blocks (§5.16t) |
+| `0x01E5` | `APP_VIEW` | S → C | a modal, its errors, or the Home tab (§5.16t) |
+| `0x01E6` | `APP_VIEW_SUBMIT` | C → S | a modal submitted or closed (§5.16t) |
+| `0x01E7` | `APP_HOME_GET` | C → S | an app's Home tab opened (§5.16t) |
+| `0x01E8` | `SET_APP_SECRET` | C → S | an in-workspace app's secret set or removed (§5.16t) |
+| `0x01E9` | `ROTATE_APP_HOOK` | C → S | its inbound webhook address made anew (§5.16t) |
+| `0x01EA` | `APP_HOOK` | S → C | that address, once (§5.16t) |
+| `0x01EB` | `APP_LINKS_GET` | C → S | accounts connected to apps (§5.16t) |
+| `0x01EC` | `APP_LINKS` | S → C | those (§5.16t) |
+| `0x01ED` | `APP_LINK_REVOKE` | C → S | one ended (§5.16t) |
 
 ### Reminders for people and channels (REQ-283)
 

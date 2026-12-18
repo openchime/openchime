@@ -283,6 +283,20 @@ void ocg_messagemenu_show_msg_menu(ocg_window *hwnd, const oca_model *m, uint64_
      * of a channel -- a direct conversation's messages stay where they were said. */
     if (canmod && !msg->deleted && !e2e && !locked && c && c->kind != OCW_CHANNEL_KIND_DM && !c->archived)
         OCG_MI_ITEM(113, "Move…");
+    /* Apps' message shortcuts (APPS.md §6), as told for this conversation;
+     * asked for when it has not been, for the next time. */
+    if (!msg->deleted && !e2e && !locked) {
+        if (!(m->app_cmds_have && m->app_cmds_channel == chan)) oca_client_app_commands(ocg_ui_client(), chan);
+        int sep = 0;
+        for (size_t i = 0; m->app_cmds_have && m->app_cmds_channel == chan && i < m->n_app_cmds && i < OCW_APP_COMMANDS_MAX; i++) {
+            const oca_app_cmd *a = &m->app_cmds[i];
+            if (a->kind != OCW_APP_RUN_MESSAGE) continue;
+            if (!sep++) OCG_MI_SEP();
+            char lbl[72];
+            snprintf(lbl, sizeof lbl, "%.40s (%.24s)", a->name, a->app_name);
+            OCG_MI_ITEM(200 + (int)i, lbl);
+        }
+    }
 
     ocg_ui_menu_set(OCG_MENU_MSG); ocg_menu_headerblock_set(0); ocg_menu_hover_set(-1); ocg_menu_w_set(248);
     ocg_menu_target_set(mid); ocg_menu_target2_set(chan);
@@ -477,6 +491,11 @@ void ocg_messagemenu_msg_menu_run(ocg_window *hwnd, int cmd) {
          * is where you remove one. */
         oca_client_save_item(ocg_ui_client(), mid, OCW_SAVE_ADD);
         ocg_feedback_confirm("Saved to Later.");
+    } else if (cmd >= 200 && cmd < 200 + OCW_APP_COMMANDS_MAX) {
+        /* A message shortcut: the app hears of it with the message. */
+        size_t i = (size_t)(cmd - 200);
+        if (m->app_cmds_have && m->app_cmds_channel == chan && i < m->n_app_cmds && m->app_cmds[i].kind == OCW_APP_RUN_MESSAGE)
+            oca_client_app_shortcut(ocg_ui_client(), chan, mid, m->app_cmds[i].install_id, m->app_cmds[i].callback_id);
     } else if (cmd == 124) {
         ocg_reminders_form(hwnd, NULL, mid, msg->body ? msg->body : "");
     } else if (cmd == 114) {

@@ -36,6 +36,12 @@ static const ocw_scope CATALOG[] = {
     { "files:write",        "Upload, share and delete its own files" },
     { "team:read",          "See the workspace's name, address and icon" },
     { "emoji:read",         "See the workspace's custom emoji" },
+    /* An app's bot's alone (docs/details/APPS.md §4): an agent's token is
+     * refused the methods that use them. */
+    { "im:write",           "Open and close direct messages with people" },
+    { "mpim:write",         "Open and close group direct messages with people" },
+    { "channels:join",      "Join public channels" },
+    { "chat:write.public",  "Post in public channels it is not in" },
 };
 #define N_SCOPES (sizeof CATALOG / sizeof CATALOG[0])
 _Static_assert(N_SCOPES <= OCW_SCOPES_MAX, "the catalog outgrew what the clients list");

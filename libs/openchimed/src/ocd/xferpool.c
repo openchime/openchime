@@ -223,6 +223,9 @@ static void run_job(ocd_blobstore *bs, ocd_xfer_job *j) {
     case OCD_XFER_RELEASE:
         j->rc = ocd_blob_release(bs, j->key);
         break;
+    case OCD_XFER_PUT:
+        j->rc = put_all(bs, j->key, j->data, j->len);
+        break;
     }
 }
 
@@ -231,7 +234,7 @@ static void run_job(ocd_blobstore *bs, ocd_xfer_job *j) {
  * away), which has nobody to hand it to, free it. */
 static void do_job(ocd_xferpool *p, ocd_xfer_job *j) {
     run_job(p->bs, j);
-    if (j->conn_id == 0 && j->op != OCD_XFER_PREVIEW) { ocd_xfer_job_free(j); OCD_HARNESS_WORK_END(); return; }
+    if (j->conn_id == 0 && j->op != OCD_XFER_PREVIEW && j->op != OCD_XFER_PUT) { ocd_xfer_job_free(j); OCD_HARNESS_WORK_END(); return; }
     pthread_mutex_lock(&p->mu);
     q_push(&p->out_head, &p->out_tail, j);
     pthread_mutex_unlock(&p->mu);
@@ -304,7 +307,7 @@ static void release_owned(ocd_xfer_job *j) {
         if (j->br) ocd_blob_get_close(j->br);
         break;
     case OCD_XFER_WRITE: case OCD_XFER_READ:
-    case OCD_XFER_DELETE: case OCD_XFER_PREVIEW: case OCD_XFER_RELEASE:
+    case OCD_XFER_DELETE: case OCD_XFER_PREVIEW: case OCD_XFER_RELEASE: case OCD_XFER_PUT:
         break;                      /* holds no handle to release */
     }
     ocd_xfer_job_free(j);

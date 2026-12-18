@@ -315,7 +315,9 @@ static int write_users(ex *x) {
     sqlite3_stmt *st = prep(x, "SELECT id, subject, display_name, full_name, email, role, disabled, created_at_ms, "
                                "       CASE WHEN is_system=1 OR subject LIKE 'system:%' THEN 'system' WHEN kind='human' THEN 'person' ELSE kind END, "
                                "       NULLIF(title,''), NULLIF(pronouns,''), NULLIF(pronunciation,''), NULLIF(phone,''), NULLIF(timezone,''), "
-                               "       (SELECT a.id FROM attachments a WHERE a.id=avatar_attachment_id) "
+                               "       (SELECT a.id FROM attachments a WHERE a.id=avatar_attachment_id), "
+                               /* A bot's app (docs/details/APPS.md §4): its id, the manifest's. */
+                               "       (SELECT i.app_key FROM app_installs i WHERE i.bot_user_id=users.id) "
                                "FROM users ORDER BY id;");
     if (!st) return -1;
     int rc;
@@ -335,6 +337,7 @@ static int write_users(ex *x) {
         static const char *const OWN[] = { "title", "pronouns", "pronunciation", "phone", "time_zone" };
         for (int i = 0; i < 5; i++) { sb_f(&x->b, ",\"%s\":", OWN[i]); sb_col_text(&x->b, st, 9 + i); }
         sb_s(&x->b, ",\"picture\":"); sb_col_id(&x->b, st, 14);
+        if (sqlite3_column_type(st, 15) != SQLITE_NULL) { sb_s(&x->b, ",\"app\":"); sb_col_text(&x->b, st, 15); }
         if (list_of(x, "fields", "SELECT field_id, value FROM profile_field_values WHERE user_id=?1 ORDER BY field_id;", sqlite3_column_int64(st, 0), row_field) != 0) {
             sqlite3_finalize(st); return -1;
         }

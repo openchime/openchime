@@ -222,7 +222,7 @@ int ocd_tgz_read(int fd, const ocd_tgz_reader *r, void *ctx, char *err, size_t e
     tinfl_decompressor *d = malloc(sizeof *d);
     uint8_t *dict = malloc(TINFL_LZ_DICT_SIZE);
     size_t at = 0;
-    uint64_t total = 0;
+    uint64_t total = 0, used = 0;
     mz_ulong crc = MZ_CRC32_INIT;
     int rc = -1;
     tinfl_status st = TINFL_STATUS_NEEDS_MORE_INPUT;
@@ -233,8 +233,15 @@ int ocd_tgz_read(int fd, const ocd_tgz_reader *r, void *ctx, char *err, size_t e
     while (st != TINFL_STATUS_DONE) {
         const int more = fill(s);
         size_t in = s->n - s->at, o = TINFL_LZ_DICT_SIZE - at;
-        st = tinfl_decompress(d, s->b + s->at, &in, dict, dict + at, &o, more && !s->end ? TINFL_FLAG_HAS_MORE_INPUT : 0);
+        /* Always "more may follow": told the input is all there, tinfl reads
+         * past its end as zeros. The end is the reader's to judge, below. */
+        st = tinfl_decompress(d, s->b + s->at, &in, dict, dict + at, &o, TINFL_FLAG_HAS_MORE_INPUT);
         s->at += in;
+        used += in;
+        /* Deflate makes at most 1032 bytes of each it reads (RFC 1951's
+         * longest match from its shortest code); more is a damaged table
+         * decoding without reading, which would never end. */
+        if (total + o > (used + 1) * 1032u + TINFL_LZ_DICT_SIZE) { no(&t, "it is damaged"); goto out; }
         if (st < TINFL_STATUS_DONE || (!more && st == TINFL_STATUS_NEEDS_MORE_INPUT)) {
             no(&t, s->failed ? "it could not be read" : st == TINFL_STATUS_FAILED_CANNOT_MAKE_PROGRESS || !more ? "it is cut short" : "it is damaged");
             goto out;

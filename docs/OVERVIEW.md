@@ -118,7 +118,7 @@ the map behind it.
 
 | Document | Holds | Fills in |
 |---|---|---|
-| [APPS.md](./plans/APPS.md) | The app platform: manifests, scopes, events, Block Kit UI, the in-workspace runtime. | ARCH-130–133; REQ-172–175, 376–381 |
+| [APPS.md](./details/APPS.md) | The app platform: manifests, scopes, events, Block Kit UI, the in-workspace runtime. | ARCH-130–133; REQ-172–175, 376–381 |
 | [BOLT.md](./plans/BOLT.md) | Research: what apps written with Bolt assume, and the decision that they run unchanged. | ARCH-131 |
 | [QUICKJS.md](./plans/QUICKJS.md) | Research: QuickJS's costs and limits as the in-workspace runtime. | ARCH-133 |
 | [ASSISTANT.md](./plans/ASSISTANT.md) | The assistant that answers from what a person can read. | ARCH-121; REQ-330–334 |

@@ -16,6 +16,9 @@
  * none. With `make`, one is made and kept there the first time. The caller wipes `pem`. */
 int ocd_exportkey_load(sqlite3 *db, int make, uint64_t now_ms, char pem[OCD_EXPORTKEY_PEM]);
 
+/* A new P-256 private key, PEM. 0, or -1. The caller wipes `pem`. Also the
+ * app-signing key's (apppkg.h), which is made the same way and kept apart. */
+int ocd_exportkey_generate(char pem[OCD_EXPORTKEY_PEM]);
 int ocd_exportkey_public(const char *pem, char pub[OCD_EXPORTKEY_PEM]);
 /* The signature of `n` bytes at `p`, DER. 0, or -1. */
 int ocd_exportkey_sign(const char *pem, const void *p, size_t n, uint8_t sig[OCD_EXPORTKEY_SIG], size_t *len);

@@ -905,6 +905,50 @@ void oca_client_create_outgoing_webhook(oca_client *c, const char *url, const ch
 void oca_client_list_outgoing_webhooks(oca_client *c);
 void oca_client_set_outgoing_webhook(oca_client *c, uint64_t webhook_id, int enabled);
 void oca_client_delete_outgoing_webhook(oca_client *c, uint64_t webhook_id);
+/* Apps (docs/details/APPS.md §9), an owner's or admin's: the list (into the
+ * model's `apps`), a package uploaded (copied; at most OCW_APP_PACKAGE_MAX
+ * bytes, else nothing is sent and -1), an upload approved or declined, an
+ * install ended, an in-workspace app's runtime switched, the delegate keys
+ * listed, one added (`key` its PEM or base64 DER) or removed (`key` its
+ * fingerprint). An approval's secrets wait in the model until a frontend
+ * takes them (oca_model_take_app_secrets); a refusal's reason too. */
+void oca_client_list_apps(oca_client *c);
+/* Apps' slash commands and shortcuts (docs/details/APPS.md §6). Ask which
+ * may be used in `channel_id` (the model's app_cmds when they come); run a
+ * command line ("/standup today", "/standup/today", in `thread_root` or 0);
+ * run a shortcut of app `install_id` by its callback_id -- a message's on
+ * `message_id`, a global one with 0. What the app answers comes as messages,
+ * or as one only this person sees; so does its not answering. 0, or -1. */
+void oca_client_app_commands(oca_client *c, uint64_t channel_id);
+int  oca_client_app_command(oca_client *c, uint64_t channel_id, uint64_t thread_root, const char *line);
+int  oca_client_app_shortcut(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t install_id, const char *callback_id);
+/* Interactions with apps' blocks (docs/details/APPS.md §7.2): block `block`'s
+ * element `el` (-1 its accessory) acted on, set to `value` ("" a button; an
+ * option's value, several one a line; a date, a time, Unix seconds, text) --
+ * on message `message_id` in `channel_id`, or on view `view_id` (a modal's or
+ * a Home tab's) when that is not 0. A modal submitted with its inputs' values
+ * (`values` as APP_VIEW_SUBMIT carries them; oca_views_values builds them), or
+ * closed. An app's Home tab asked for (the model's homes when it comes). 0, or -1. */
+int  oca_client_app_action(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el, const char *value);
+int  oca_client_view_submit(oca_client *c, uint64_t view_id, int closed, const char *values);
+void oca_client_app_home(oca_client *c, uint64_t bot_user_id);
+int  oca_client_upload_app(oca_client *c, const uint8_t *pkg, size_t len);
+void oca_client_decide_app(oca_client *c, uint64_t pending_id, int approve);
+void oca_client_uninstall_app(oca_client *c, uint64_t install_id);
+void oca_client_set_app_runtime(oca_client *c, uint64_t install_id, int on);
+void oca_client_app_delegate(oca_client *c, int op, const char *key);
+/* An in-workspace app's secret set, or removed with "" (its list comes back);
+ * its inbound webhook address made anew, shown once (oca_model_take_app_hook);
+ * the accounts people connected to apps, one's own or, an admin's, everyone's;
+ * one ended. 0, or -1 for one not sent. */
+int  oca_client_set_app_secret(oca_client *c, uint64_t install_id, const char *name, const char *value);
+void oca_client_rotate_app_hook(oca_client *c, uint64_t install_id);
+void oca_client_app_links(oca_client *c, int all);
+int  oca_client_app_link_revoke(oca_client *c, uint64_t install_id, uint64_t user_id, const char *provider);
+/* An install by OAuth, by the code its page shows (OCW_APP_CODE_FIND, then
+ * _APPROVE or _DECLINE): the app arrives as OCA_EV_APP_CODE, an approval as
+ * the list and its secrets, a refusal as OCA_EV_APP_REFUSED. */
+void oca_client_app_code(oca_client *c, int op, const char *code);
 
 /* Transfers wait their turn in a queue rather than being refused while another
  * runs; each carries a tag that its OCA_EV_XFER progress and completion events

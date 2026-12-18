@@ -99,6 +99,30 @@ int ocd_factor_open(const uint8_t key[OCD_FACTOR_KEY_LEN], uint64_t uid,
     return 0;
 }
 
+int ocd_factor_seal_bytes(const uint8_t key[OCD_FACTOR_KEY_LEN], const void *ad, size_t adlen,
+                         const void *in, size_t len, uint8_t *out) {
+    if (ocd_rand_bytes(out, 12) != 0) return -1;
+    mbedtls_gcm_context g;
+    mbedtls_gcm_init(&g);
+    int rc = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, OCD_FACTOR_KEY_LEN * 8) ||
+             mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, len, out, 12, ad, adlen, in, out + 12, 16, out + 12 + len);
+    mbedtls_gcm_free(&g);
+    return rc ? -1 : 0;
+}
+
+int ocd_factor_open_bytes(const uint8_t key[OCD_FACTOR_KEY_LEN], const void *ad, size_t adlen,
+                         const uint8_t *sealed, size_t len, uint8_t *out) {
+    if (!sealed || len < OCD_SEAL_OVERHEAD) return -1;
+    size_t n = len - OCD_SEAL_OVERHEAD;
+    mbedtls_gcm_context g;
+    mbedtls_gcm_init(&g);
+    int rc = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, OCD_FACTOR_KEY_LEN * 8) ||
+             mbedtls_gcm_auth_decrypt(&g, n, sealed, 12, ad, adlen, sealed + 12 + n, 16, sealed + 12, out);
+    mbedtls_gcm_free(&g);
+    if (rc) { memset(out, 0, n); return -1; }
+    return 0;
+}
+
 int ocd_factor_key_load(const char *path, uint8_t key[OCD_FACTOR_KEY_LEN], char *err, size_t errcap) {
     if (!path || !path[0]) { snprintf(err, errcap, "no path"); return -1; }
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);

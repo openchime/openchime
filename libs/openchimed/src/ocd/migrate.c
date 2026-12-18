@@ -2629,6 +2629,180 @@ static const char M0132_API[] =
     "  expires_at_ms INTEGER NOT NULL"
     ");";
 
+/* Apps (docs/details/APPS.md): an install of an app, its
+ * bot (a `users` row of kind 'bot') and the package files it runs from; an
+ * upload waiting for an owner's or admin's approval, as a new install or an
+ * update; and on the one token store, what a token is for and when it ends. */
+static const char M0133_APPS[] =
+    "CREATE TABLE app_installs ("
+    "  id                INTEGER PRIMARY KEY,"
+    "  app_key           TEXT NOT NULL,"
+    "  bot_user_id       INTEGER NOT NULL REFERENCES users(id),"
+    "  type              TEXT NOT NULL CHECK (type IN ('external','in-workspace')),"
+    "  name              TEXT NOT NULL,"
+    "  version           TEXT NOT NULL,"
+    "  manifest          TEXT NOT NULL,"
+    "  scopes            TEXT NOT NULL DEFAULT '',"
+    "  package_digest    BLOB NOT NULL,"
+    "  signer            TEXT NOT NULL,"
+    "  icon              BLOB,"
+    "  signing_secret    BLOB NOT NULL,"
+    "  installed_by      INTEGER NOT NULL,"
+    "  installed_via     TEXT NOT NULL CHECK (installed_via IN ('upload','oauth')),"
+    "  installed_at_ms   INTEGER NOT NULL,"
+    "  updated_at_ms     INTEGER NOT NULL,"
+    "  uninstalled_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  runtime_enabled   INTEGER NOT NULL DEFAULT 1,"
+    "  quarantined_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  refresh_hash      BLOB,"
+    /* An in-workspace app's inbound webhook address: its token's hash. */
+    "  hook_hash         BLOB,"
+    /* What it hears (APPS.md §5): the events its manifest subscribes to,
+     * space-separated, how they reach it, and where, for HTTP. */
+    "  events            TEXT NOT NULL DEFAULT '',"
+    "  delivery          TEXT NOT NULL DEFAULT 'http' CHECK (delivery IN ('http','socket')),"
+    "  events_url        TEXT NOT NULL DEFAULT '',"
+    "  commands_url      TEXT NOT NULL DEFAULT '',"
+    "  interactivity_url TEXT NOT NULL DEFAULT ''"
+    ");"
+    "CREATE UNIQUE INDEX app_installs_live ON app_installs(app_key) WHERE uninstalled_at_ms=0;"
+    "CREATE INDEX app_installs_bot ON app_installs(bot_user_id);"
+    "CREATE TABLE app_files ("
+    "  install_id INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name       TEXT NOT NULL,"
+    "  data       BLOB NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    /* Events on their way to an app, as webhook_deliveries holds a webhook's:
+     * tried again on failure, and gone with its install. */
+    "CREATE TABLE app_deliveries ("
+    "  id          INTEGER PRIMARY KEY,"
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  event_id    TEXT NOT NULL,"
+    "  payload     TEXT NOT NULL,"
+    "  attempts    INTEGER NOT NULL DEFAULT 0,"
+    "  next_at_ms  INTEGER NOT NULL,"
+    "  last_reason TEXT NOT NULL DEFAULT ''"
+    ");"
+    "CREATE INDEX app_deliveries_due ON app_deliveries(next_at_ms);"
+    "CREATE INDEX app_deliveries_install ON app_deliveries(install_id);"
+    /* An install's slash commands and shortcuts, from its manifest (APPS.md
+     * §6): kind 'command' (name, its usage hint, scope 'channel' or
+     * 'workspace'), 'global' or 'message' (a shortcut: name its label). */
+    "CREATE TABLE app_commands ("
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  kind        TEXT NOT NULL CHECK (kind IN ('command','global','message')),"
+    "  name        TEXT NOT NULL,"
+    "  callback_id TEXT NOT NULL DEFAULT '',"
+    "  description TEXT NOT NULL DEFAULT '',"
+    "  usage_hint  TEXT NOT NULL DEFAULT '',"
+    "  channel     INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX app_commands_name ON app_commands(name);"
+    "CREATE INDEX app_commands_install ON app_commands(install_id);"
+    /* A response_url's: its token's hash, the run it answers -- who, where,
+     * and for an interaction the message -- and how many uses and how long it
+     * has left. */
+    "CREATE TABLE app_responses ("
+    "  id          INTEGER PRIMARY KEY,"
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  token_hash  BLOB NOT NULL UNIQUE,"
+    "  user_id     INTEGER NOT NULL,"
+    "  channel_id  INTEGER NOT NULL,"
+    "  thread_root INTEGER NOT NULL DEFAULT 0,"
+    "  message_id  INTEGER NOT NULL DEFAULT 0,"
+    "  uses_left   INTEGER NOT NULL,"
+    "  expires_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE INDEX app_responses_install ON app_responses(install_id);"
+    /* A view an app shows a person (APPS.md §7.2): a modal, in a stack of
+     * at most three under root_id, or the person's Home tab, one an app; its
+     * JSON as the app sent it, the hash an update must name, its external_id. */
+    "CREATE TABLE app_views ("
+    "  id            INTEGER PRIMARY KEY,"
+    "  install_id    INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id       INTEGER NOT NULL,"
+    "  type          TEXT NOT NULL CHECK (type IN ('modal','home')),"
+    "  root_id       INTEGER NOT NULL DEFAULT 0,"
+    "  previous_id   INTEGER NOT NULL DEFAULT 0,"
+    "  view          TEXT NOT NULL,"
+    "  hash          TEXT NOT NULL,"
+    "  external_id   TEXT,"
+    "  updated_at_ms INTEGER NOT NULL"
+    ");"
+    "CREATE UNIQUE INDEX app_views_home ON app_views(install_id, user_id) WHERE type='home';"
+    "CREATE UNIQUE INDEX app_views_external ON app_views(install_id, external_id) WHERE external_id IS NOT NULL;"
+    "CREATE INDEX app_views_user ON app_views(user_id);"
+    /* A message's Block Kit (APPS.md §7), beside it: its body holds the text. */
+    "CREATE TABLE message_blocks ("
+    "  message_id INTEGER PRIMARY KEY REFERENCES messages(id),"
+    "  blocks     TEXT NOT NULL"
+    ");"
+    "CREATE TABLE app_pending ("
+    "  id             INTEGER PRIMARY KEY,"
+    "  app_key        TEXT NOT NULL UNIQUE,"
+    "  version        TEXT NOT NULL,"
+    "  package        BLOB NOT NULL,"
+    "  digest         BLOB NOT NULL,"
+    "  signer         TEXT NOT NULL,"
+    "  uploaded_by    INTEGER NOT NULL,"
+    "  uploaded_at_ms INTEGER NOT NULL"
+    ");"
+    /* An in-workspace app's services (APPS.md §10.4), each per install and
+     * gone with it: its key-value store and its files, under quotas; its
+     * secrets, sealed, set by owners and admins; when each schedule last
+     * ran; and each person's connection to a provider it names, the tokens
+     * sealed, with the single-use states that start one. */
+    "CREATE TABLE app_kv ("
+    "  install_id INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  key        TEXT NOT NULL,"
+    "  value      TEXT NOT NULL,"
+    "  PRIMARY KEY (install_id, key)"
+    ") WITHOUT ROWID;"
+    "CREATE TABLE app_data ("
+    "  install_id    INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name          TEXT NOT NULL,"
+    "  data          BLOB NOT NULL,"
+    "  updated_at_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    "CREATE TABLE app_secrets ("
+    "  install_id INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name       TEXT NOT NULL,"
+    "  sealed     BLOB NOT NULL,"
+    "  set_by     INTEGER NOT NULL,"
+    "  set_at_ms  INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    "CREATE TABLE app_schedules ("
+    "  install_id  INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  name        TEXT NOT NULL,"
+    "  last_run_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, name)"
+    ");"
+    "CREATE TABLE app_links ("
+    "  install_id      INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id         INTEGER NOT NULL REFERENCES users(id),"
+    "  provider        TEXT NOT NULL,"
+    "  sealed          BLOB NOT NULL,"
+    "  connected_at_ms INTEGER NOT NULL,"
+    "  PRIMARY KEY (install_id, user_id, provider)"
+    ");"
+    "CREATE TABLE app_link_states ("
+    "  hash          BLOB PRIMARY KEY,"
+    "  install_id    INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id       INTEGER NOT NULL,"
+    "  provider      TEXT NOT NULL,"
+    "  expires_at_ms INTEGER NOT NULL"
+    ");"
+    "ALTER TABLE principal_tokens ADD COLUMN purpose TEXT NOT NULL DEFAULT 'api'"
+    "  CHECK (purpose IN ('api','bot','app'));"
+    "ALTER TABLE principal_tokens ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0;"
+    /* An install by OAuth (APPS.md §9.2) waits as a person's AI client does,
+     * in oauth_approvals, naming the app; approved, it names the install. */
+    "ALTER TABLE oauth_approvals ADD COLUMN app_key TEXT NOT NULL DEFAULT '';"
+    "ALTER TABLE oauth_approvals ADD COLUMN install_id INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2762,6 +2936,7 @@ const ocd_migration ocd_migrations[] = {
     { 130, M0130_WIDGET_LANDING },
     { 131, M0131_WIDGET_IDENTITY },
     { 132, M0132_API },
+    { 133, M0133_APPS },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 
