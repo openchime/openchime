@@ -629,7 +629,7 @@ ocd_dbres *ocd_dbw_process_list_groups(sqlite3 *db, const ocd_job *j) {
     r->conn_id = j->conn_id;
     r->type = OCD_RES_GROUP_LIST;
     size_t n = 0;
-    uint64_t *ids = ocd_dbw_ids_of(db, "SELECT id FROM user_groups WHERE ?1 = ?1 ORDER BY lower(handle);", 0, &n);
+    uint64_t *ids = ocd_dbw_ids_of(db, "SELECT id FROM user_groups WHERE ?1 = ?1 AND disabled_at_ms IS NULL ORDER BY lower(handle);", 0, &n);
     if (n > OCW_MAX_GROUPS) n = OCW_MAX_GROUPS;
     r->groups = n ? calloc(n, sizeof *r->groups) : NULL;
     for (size_t i = 0; r->groups && i < n; i++)
@@ -699,6 +699,40 @@ ocd_dbres *ocd_dbw_process_update_group(sqlite3 *db, const ocd_job *j) {
     if (rc != SQLITE_DONE) return group_err(j, OCW_ERR_GROUP_HANDLE_TAKEN);
     ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "group.update", j->user_id, 0, j->grp_handle, 1, NULL);
     return group_changed(db, j, j->group_id, NULL);
+}
+
+int ocd_dbw_group_disabled(sqlite3 *db, uint64_t group_id) {
+    sqlite3_stmt *st = NULL;
+    int off = 0;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM user_groups WHERE id=? AND disabled_at_ms IS NOT NULL;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)group_id);
+        off = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    return off;
+}
+
+/* Disabling a group keeps its people, its channels and its handle; the clients
+ * drop it from their lists, as for a group deleted, and nobody can mention it.
+ * Enabled again, it is back as it was. */
+ocd_dbres *ocd_dbw_process_group_disable(sqlite3 *db, const ocd_job *j, int disable) {
+    if (!may_manage_groups(db, j->user_id, j->group_id)) return group_err(j, OCW_ERR_FORBIDDEN);
+    if (!ocd_dbw_group_exists(db, j->group_id)) return group_err(j, OCW_ERR_UNKNOWN_GROUP);
+    sqlite3_stmt *st = NULL;
+    sqlite3_prepare_v2(db, disable ? "UPDATE user_groups SET disabled_at_ms=COALESCE(disabled_at_ms, ?2) WHERE id=?1;"
+                                   : "UPDATE user_groups SET disabled_at_ms=NULL WHERE id=?1 AND ?2=?2;", -1, &st, NULL);
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)j->group_id);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)dbw_now_ms());
+    sqlite3_step(st);
+    sqlite3_finalize(st);
+    ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, disable ? "group.disable" : "group.enable", j->user_id, 0, NULL, 1, NULL);
+    if (!disable) return group_changed(db, j, j->group_id, NULL);
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->conn_id = j->conn_id;
+    r->type = OCD_RES_GROUP_DELETED;
+    r->group_id = j->group_id;
+    return r;
 }
 
 /* Deleting a group takes it out of every channel it was in, and out of the

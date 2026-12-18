@@ -11,6 +11,8 @@
 #include "ocd/config.h"     /* OCD_DEPLOY_* */
 #include "ocd/dbwriter.h"
 #include "ocd/oauth.h"      /* the authorize page's states */
+#include "ocd/webapi.h"     /* a message's ts in a webhook's envelope */
+#include "ocw/scopes.h"     /* the catalog a token is minted from */
 #include "ocd/relaykeys.h"
 #include "ocd/migrate.h"
 #include "oct/notify.h"   /* the badge asks the same rule a toast does */
@@ -17234,7 +17236,7 @@ static void test_outgoing_webhooks(void) {
     CHECK(owh_err(owh_job(w, OCD_JOB_OUTWH_LIST, bob, 0, 0)) == OCW_ERR_FORBIDDEN);
 
     /* Each event, queued in its envelope. */
-    char body[128], want[96];
+    char body[128], want[160];
     snprintf(body, sizeof body, "hi <@U%llu> @here", (unsigned long long)bob);
     uint64_t mid = send_id(w, own, pub, body);
     CHECK(mid != 0);
@@ -17247,8 +17249,11 @@ static void test_outgoing_webhooks(void) {
     snprintf(want, sizeof want, "\"channel\":\"C%llu\",\"channel_type\":\"channel\",\"user\":\"U%llu\"",
              (unsigned long long)pub, (unsigned long long)own);
     CHECK(owh_count(path, hook, want) == 1);
-    snprintf(want, sizeof want, "\"text\":\"hi <@U%llu> <!here>\",\"ts\":\"%llu\"", (unsigned long long)bob,
-             (unsigned long long)mid);
+    /* A message's ts is the second it was posted and its id (ARCH-131). */
+    char mts[OCD_WEBAPI_TS_MAX];
+    ocd_webapi_ts(mts, (uint64_t)ret_count(path, "SELECT created_at_ms FROM messages WHERE id=?1;", mid), mid);
+    CHECK(strchr(mts, '.') != NULL && strlen(strchr(mts, '.') + 1) >= 6);
+    snprintf(want, sizeof want, "\"text\":\"hi <@U%llu> <!here>\",\"ts\":\"%s\"", (unsigned long long)bob, mts);
     CHECK(owh_count(path, hook, want) == 1);
     CHECK(owh_count(path, bare, "\"type\":\"message\"") == 0);          /* names no channel */
     /* A mention by name becomes the id form too. */
@@ -17294,7 +17299,7 @@ static void test_outgoing_webhooks(void) {
     r = wait_result(w);
     CHECK(r && r->type == OCD_RES_REPLY_OK);
     ocd_dbres_free(r);
-    snprintf(want, sizeof want, "\"thread_ts\":\"%llu\"", (unsigned long long)mid);
+    snprintf(want, sizeof want, "\"thread_ts\":\"%s\"", mts);
     CHECK(owh_count(path, hook, want) == 1);
     r = do_edit(w, own, pub, mid, "hi again");
     CHECK(r && r->type == OCD_RES_EDIT_OK);
@@ -17307,6 +17312,9 @@ static void test_outgoing_webhooks(void) {
     snprintf(want, sizeof want, "\"type\":\"reaction_added\",\"user\":\"U%llu\",\"reaction\":\"thumbsup\"",
              (unsigned long long)bob);
     CHECK(owh_count(path, hook, want) == 1);
+    snprintf(want, sizeof want, "\"item\":{\"type\":\"message\",\"channel\":\"C%llu\",\"ts\":\"%s\"}",
+             (unsigned long long)pub, mts);
+    CHECK(owh_count(path, hook, want) == 1);
     ocd_dbres_free(react(w, bob, pub, mid, "thumbsup", OCW_REACT_REMOVE));
     CHECK(owh_count(path, hook, "\"type\":\"reaction_removed\"") == 1);
     ocd_job *dj = ocd_job_new(OCD_JOB_DELETE, 805);
@@ -17318,7 +17326,7 @@ static void test_outgoing_webhooks(void) {
     snprintf(want, sizeof want, "\"subtype\":\"message_deleted\",\"hidden\":true,\"channel\":\"C%llu\"",
              (unsigned long long)pub);
     CHECK(owh_count(path, hook, want) == 1);
-    snprintf(want, sizeof want, "\"deleted_ts\":\"%llu\"", (unsigned long long)mid);
+    snprintf(want, sizeof want, "\"deleted_ts\":\"%s\"", mts);
     CHECK(owh_count(path, hook, want) == 1);
     /* Leaving, and the channel's own changes. */
     ocd_dbres_free(chan_ref(w, OCD_JOB_LEAVE_CHANNEL, bob, pub));
@@ -17451,6 +17459,125 @@ static void test_outgoing_webhooks(void) {
     cleanup_db(path);
 }
 
+/* ---- The HTTP API's writes (docs/details/API.md) ---------------------------- */
+
+static ocd_dbres *webapi_write(ocd_dbwriter *w, uint64_t agent, uint64_t token, int method, const char *form, const char *key) {
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBAPI_WRITE, 902);
+    ocd_webapi_args *a = calloc(1, sizeof *a);
+    if (!j || !a || ocd_webapi_args_read(NULL, 0, form, strlen(form), 0, 1, a) != 0) { free(a); ocd_job_free(j); return NULL; }
+    j->wa_args = a;
+    j->wa_method = (uint16_t)method;
+    j->user_id = agent;
+    j->token_id = token;
+    j->wa_scopes = strdup("chat:write");
+    j->wa_base = strdup("https://chat.example");
+    if (key) j->wa_idem = strdup(key);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* A post through the writer: the answer first, for the HTTP connection, and
+ * the wire's own result after it, for the fan-out; under an Idempotency-Key
+ * once, the same key with other text refused with nothing after it; and what
+ * the answer gives the audit row names the message, never its text. */
+static void test_webapi_writes(void) {
+    const char *path = tdb("webapi_writes.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    uint64_t own = reg(w, "waown", "pw-own", OCW_ROLE_OWNER);
+    ocd_dbres *r = agent_job(w, OCD_JOB_AGENT_CREATE, own, 0, "Poster", "chat:write", 0);
+    uint64_t agent = r ? r->user_id : 0, token = r ? r->message_id : 0;
+    ocd_dbres_free(r);
+    CHECK(agent && token);
+    ocd_job *j = ocd_job_new(OCD_JOB_INVITE_CHANNEL, 801);
+    j->user_id = own; j->channel_id = OCD_DEFAULT_CHANNEL; j->target_user_id = agent;
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_result(w));
+
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it", "k-1");
+    CHECK(r && r->type == OCD_RES_WEBAPI && r->wa_ok && r->conn_id == 902 && r->wa_status == 200);
+    CHECK(r && r->wa_body && strstr(r->wa_body, "\"ok\":true,\"channel\":\"C1\",\"ts\":\"") && strstr(r->wa_body, "\"text\":\"ship it\""));
+    CHECK(r && r->wa_detail && strncmp(r->wa_detail, "message=", 8) == 0 && !strstr(r->wa_detail, "ship"));
+    ocd_dbres *s = wait_result(w);                  /* the wire's own, after the answer */
+    CHECK(s && s->type == OCD_RES_SEND_OK && s->conn_id == 902 && !s->duplicate && s->message_id);
+    uint64_t mid = s ? s->message_id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(s);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1 AND CAST(body AS TEXT)='ship it';", agent) == 1);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM sent_messages WHERE message_id=?1 AND length(request_digest)=32;", mid) == 1);
+
+    /* Sent again: the same message, answered as a replay, nothing new to fan out. */
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it", "k-1");
+    s = wait_result(w);
+    CHECK(r && r->wa_ok && r->wa_detail && strstr(r->wa_detail, " replay"));
+    CHECK(s && s->type == OCD_RES_SEND_OK && s->duplicate && s->message_id == mid);
+    ocd_dbres_free(r);
+    ocd_dbres_free(s);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1;", agent) == 1);
+
+    /* The key with other text: refused, and nothing follows the answer (the
+     * next result is the next request's). */
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it%20now", "k-1");
+    CHECK(r && r->type == OCD_RES_WEBAPI && !r->wa_ok);
+    CHECK(r && r->wa_body && strcmp(r->wa_body, "{\"ok\":false,\"error\":\"idempotency_conflict\"}") == 0);
+    ocd_dbres_free(r);
+    /* Another token's same key is another post. */
+    r = webapi_write(w, agent, token + 1000, OCD_WA_CHAT_POST, "channel=C1&text=ship%20it%20now", "k-1");
+    CHECK(r && r->type == OCD_RES_WEBAPI && r->wa_ok);
+    ocd_dbres_free(r);
+    s = wait_result(w);
+    CHECK(s && s->type == OCD_RES_SEND_OK && !s->duplicate);
+    ocd_dbres_free(s);
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1;", agent) == 2);
+
+    /* Without a key, each is its own post. */
+    for (int i = 0; i < 2; i++) {
+        r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C1&text=twice", NULL);
+        CHECK(r && r->type == OCD_RES_WEBAPI && r->wa_ok);
+        ocd_dbres_free(r);
+        s = wait_result(w);
+        CHECK(s && s->type == OCD_RES_SEND_OK);
+        ocd_dbres_free(s);
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM messages WHERE author_id=?1 AND CAST(body AS TEXT)='twice';", agent) == 2);
+
+    /* A channel it is not in: as one that does not exist. */
+    r = webapi_write(w, agent, token, OCD_WA_CHAT_POST, "channel=C999&text=x", NULL);
+    CHECK(r && r->type == OCD_RES_WEBAPI && !r->wa_ok && r->wa_body && strstr(r->wa_body, "\"error\":\"channel_not_found\""));
+    ocd_dbres_free(r);
+
+    /* An upload's address: good once, by the token that asked, until it expires. */
+    char ticket[OCD_WEBAPI_TICKET_LEN + 1];
+    for (int k = 0; k < 3; k++) {
+        r = webapi_write(w, agent, token, OCD_WA_FILES_UPLOAD_URL, "filename=a.png&length=10&alt_txt=a%20dot", NULL);
+        const char *u = r && r->wa_body ? strstr(r->wa_body, OCD_WEBAPI_UPLOAD_PATH) : NULL;
+        CHECK(r && r->wa_ok && u && r->wa_detail && strstr(r->wa_detail, "size=10"));
+        snprintf(ticket, sizeof ticket, "%s", u ? u + sizeof OCD_WEBAPI_UPLOAD_PATH - 1 : "");
+        ocd_dbres_free(r);
+        if (k == 1) clock_ahead(OCD_WEBAPI_UPLOAD_TTL_MS + 1);        /* expired */
+        if (k == 2) ocd_dbres_free(agent_job(w, OCD_JOB_TOKEN_REVOKE, own, agent, NULL, NULL, token));   /* its token gone */
+        for (int t = 0; t < 2; t++) {
+            ocd_job *uj = ocd_job_new(OCD_JOB_WEBAPI_UPLOAD, 903);
+            uj->token = strdup(ticket);
+            uj->token_len = strlen(ticket);
+            ocd_dbwriter_submit(w, uj);
+            r = wait_result(w);
+            int good = k == 0 && t == 0;
+            CHECK(r && r->type == OCD_RES_WEBAPI_UPLOAD && (r->err_code == 0) == good);
+            if (good) CHECK(r && r->att_size == 10 && r->user_id == agent && r->message_id == token && r->mime &&
+                            strcmp(r->mime, "image/png") == 0 && r->storage_key && strlen(r->storage_key) == 32);
+            ocd_dbres_free(r);
+        }
+    }
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM api_uploads WHERE ?1=?1;", 0) == 0);   /* each taken */
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM attachments WHERE uploader_id=?1 AND alt_text='a dot' AND channel_id=1"
+                          " AND message_id IS NULL;", agent) == 3);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 static void test_agents(void) {
     const char *path = tdb("agents.db");
     cleanup_db(path);
@@ -17495,7 +17622,26 @@ static void test_agents(void) {
     /* Minting: owners and admins only, scopes from the catalog, ten at most. */
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, bob, agent, "laptop", "chat:write", 0)) == OCW_ERR_FORBIDDEN);
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "laptop", "chat:delete", 0)) == OCW_ERR_UNKNOWN_SCOPE);
-    for (unsigned i = 1; i < OCD_AGENT_MAX_TOKENS; i++)
+    /* Every scope in the catalog at once, stored as the catalog writes it. */
+    char every[512] = "";
+    size_t ev = 0;
+    for (size_t i = 0; i < ocw_scope_count(); i++)
+        ev += (size_t)snprintf(every + ev, sizeof every - ev, "%s%s", ev ? " " : "", ocw_scope_at(i)->name);
+    CHECK(ev < sizeof every && agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "every", every, 0)) == 0);
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        int same = 0;
+        if (raw_open(path, &db) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT scopes FROM principal_tokens WHERE user_id=?1 AND name='every';", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)agent);
+            same = sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0) &&
+                   strcmp((const char *)sqlite3_column_text(st, 0), every) == 0;
+        }
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        CHECK(same);
+    }
+    for (unsigned i = 2; i < OCD_AGENT_MAX_TOKENS; i++)
         CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "more", "im:history", 0)) == 0);
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "eleventh", "im:history", 0)) == OCW_ERR_TOO_MANY_TOKENS);
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, bob, "person", "im:history", 0)) == OCW_ERR_FORBIDDEN);
@@ -18216,6 +18362,7 @@ int run_dbwriter_tests(void) {
     test_retention_forward_kept();
     test_retention_rendered_audio();
     test_agents();
+    test_webapi_writes();
     test_connections();
     test_outgoing_webhooks_cap();
     test_outgoing_webhooks();

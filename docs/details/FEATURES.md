@@ -1,6 +1,6 @@
 # OpenChime features
 
-Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 380 features in 28 areas, described by 4592 behaviours. Each behaviour is one fact.
+Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 381 features in 28 areas, described by 4612 behaviours. Each behaviour is one fact.
 
 Each behaviour is marked with where it applies:
 
@@ -41,7 +41,7 @@ Each behaviour is marked with where it applies:
 - [Summaries](#summaries) (11 features)
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
-- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (11 features)
+- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (12 features)
 - [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (5 features)
 - [Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades](#running-the-server-settings-command-line-storage-tls-relay-central-services-limits-logs-upgrades) (39 features)
 - [Packaging, installing and releasing](#packaging-installing-and-releasing) (7 features)
@@ -5061,6 +5061,29 @@ Each behaviour is marked with where it applies:
 - OPENCHIME_HEAVY_MEMORY_MB sets the memory read-aloud, voice input, exports, call recordings and summaries may hold at once; 60% of the machine's by default, never under 256. *(Operator)* — `admin/usage_heavy_app`
 
 ## Integrations: HTTP API, MCP, agents, webhooks, link previews
+
+### HTTP API
+
+- Scripts, integrations and apps call the HTTP API at /api/<method>, with POST and a form or JSON body or with GET and a query, as apps written for the common chat platform do. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- The API opens only with an agent's token, in the Authorization header; a missing, unknown or revoked token, a person's session or a person's AI client's token all get "invalid_auth". *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- A revoked token, or an agent removed from a channel, is refused on its very next call. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- An agent reaches only the channels it is in; any other answers "channel_not_found", and an encrypted conversation is never listed, read or posted to. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- Each method needs its scope; a missing one answers "missing_scope" with the scopes needed and held. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- A message is named by its ts, the second it was posted and its id, which reads back as that message. *(Server)* — not asserted: tests/test/webapi.c and tests/test/webhooks_out.c
+- Lists page by an opaque cursor, so a message posted between pages makes none repeat or vanish. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- search.messages takes the search box's operators, looks only in the agent's channels, and pages by cursor. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- Posts, edits, deletes, scheduled messages, reactions, pins, bookmarks, topics, membership and user groups are made as a client's same act is, with its checks; what the wire refuses an agent the API refuses too. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
+- A post's text is offered to the content check, when one is set, as a client's is; a blocked one answers "content_blocked" with the reason. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- The same Idempotency-Key from the same token makes one post; the same key with other text answers "idempotency_conflict". *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
+- Reads, searches and posts each have a budget a minute per token, told in RateLimit headers; over it a call gets 429 with Retry-After, and a post also counts against the agent's sends. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- Every call is audited as api.<method> with the token's name, never with text, a query or a token. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
+- A disabled user group is kept but not listed to the clients, and a mention of its handle reaches nobody until it is enabled. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- Files are uploaded in three calls: an address of a length, held to the attachment limits; the bytes, streamed to it; then shared into a channel as the agent's message. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- An upload address works once, for ten minutes, while the token that asked exists; a body not the length given is refused. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c
+- An upload's bytes go to the store as they arrive, never gathered whole; the connection is not read while a piece is stored. *(Server)* — not asserted: tests/test/ioloop.c and tests/test/netloop.c
+- An upload is offered to the content check before it is kept; a blocked one is refused with the reason. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- files.info and files.list show the files shared in the agent's channels and its own unshared uploads; a file is fetched whole with the agent's token. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- Only a file's uploader can delete it; a shared one is removed by deleting the message it was shared on. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 
 ### Incoming webhooks
 

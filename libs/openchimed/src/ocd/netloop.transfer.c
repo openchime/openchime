@@ -319,6 +319,7 @@ static const export_fresh *export_fresh_find(uint64_t attachment_id) {
  * the output buffer is above the soft cap we simply don't ask for more, and the
  * EPOLLOUT drain calls us again once it empties. */
 void ocd_nl_download_pump(conn *c) {
+    if (c->wa) { ocd_nl_webapi_pump(c); return; }   /* a file over HTTP: its bytes alone */
     conn_xfer *x = &c->xfer;
     if (x->state != XFER_DOWN_ACTIVE || x->in_flight) return;
     if (c->bf_n || c->dq_len) return;   /* after the backfill, in order (BF_SLICE) */
@@ -937,6 +938,14 @@ void ocd_nl_result_attach_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres 
     if (!c) return;
     conn_xfer *x = &c->xfer;
     if (!ocd_nl_xfer_current(x, r) || x->state != XFER_UP_AWAIT_FINAL) return;
+    if (c->wa) {
+        /* Through the API: previewed as any upload is, answered over HTTP. */
+        uint64_t aid = x->attachment_id;
+        preview_submit(aid, r->storage_key, r->mime);
+        ocd_nl_xfer_reset(x);
+        ocd_nl_webapi_uploaded(ep, conns, dbw, c, aid, r->att_size);
+        return;
+    }
     int fd = c->fd;
     ocw_upload_ok ok = { x->attachment_id, r->att_size, { x->digest, 32 } };
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
@@ -1216,6 +1225,8 @@ void ocd_nl_deliver_xfer_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_xfe
         ocd_nl_update_interest(ep, c);
         return;
     }
+
+    if (c->wa && ocd_nl_webapi_xfer(ep, conns, dbw, c, j)) return;   /* a file over HTTP */
 
     switch (j->op) {
     case OCD_XFER_OPEN_W:

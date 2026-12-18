@@ -159,7 +159,7 @@ and once in Socket Mode. Its only configuration beyond the token and secret was
 
 | # | What happened | Request seen | OpenChime's planned surface |
 |---|---|---|---|
-| 1 | Start | `POST /api/auth.test`, form, bearer bot token | **Gap.** The Web API (ARCH-123, [HTTP-API.md](./HTTP-API.md)) has no `auth.test`. It is needed, returning `ok`, `team_id`, `user_id` (the bot's user) and `bot_id`. |
+| 1 | Start | `POST /api/auth.test`, form, bearer bot token | **Gap.** The Web API (ARCH-123, [API.md](../details/API.md)) had no `auth.test`; it now has. It is needed, returning `ok`, `team_id`, `user_id` (the bot's user) and `bot_id`. |
 | 2 | Socket Mode start | `POST /api/apps.connections.open`, bearer app-level token, then a WebSocket | **Gap.** The planned delivery is direct calls in-workspace and signed POSTs outward, with no socket for apps. There is also no app-level token. |
 | 3 | Endpoint check | `{"type":"url_verification","challenge":…}` → `{"challenge":…}` | Planned: the event endpoint is checked when it is registered (REQ-173). Use this exact form. |
 | 4 | Message event | `event_callback` with `authorizations[]`; `say` → `POST /api/chat.postMessage` (`channel`, `text`, `team_id`) | Event names and signing follow the convention (REQ-173). **Gaps:** the envelope needs `authorizations[]`, `team_id` and `api_app_id`. Posting needs the method form of the API, not `POST /channels/{id}/messages`. |
@@ -216,7 +216,7 @@ anyway. It saves little over 3.1 and costs more.
 
 ### 3.3 Not feasible
 
-Only if the API keeps its REST shape (`/api/v1/...`, [HTTP-API.md](./HTTP-API.md))
+Only if the API keeps its REST shape (`/api/v1/...`, the earlier REST proposal)
 or delivery departs from the convention. Then Bolt apps would need rewriting,
 and following the convention would bring no benefit beyond familiarity.
 
@@ -270,7 +270,7 @@ work this implies, in addition to what is already decided:
 
 1. **Web API.**
    - Methods served at `/api/<method>`, taking form-encoded and JSON bodies, with the bearer token.
-   - `ok`, `response_metadata` (`next_cursor`, `warnings`), and 429 with `Retry-After`. The REST shape of [HTTP-API.md](./HTTP-API.md) is replaced, as already intended.
+   - `ok`, `response_metadata` (`next_cursor`, `warnings`), and 429 with `Retry-After`. The earlier REST shape is replaced; the reference is [API.md](../details/API.md).
    - `auth.test` in the first release, alongside the methods a typical app uses: `chat.postMessage`, `chat.update`, `chat.postEphemeral`, `views.open`, `views.update`, `views.push`.
 2. **The event envelope.**
    - `event_callback` with `team_id`, `api_app_id`, `event_id`, `event_time` and `authorizations[]`.

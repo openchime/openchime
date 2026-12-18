@@ -31,6 +31,8 @@ int oc_fuzz_http(const uint8_t *data, size_t len);
 int oc_fuzz_ws(const uint8_t *data, size_t len);
 int oc_fuzz_proxy(const uint8_t *data, size_t len);
 int oc_fuzz_json(const uint8_t *data, size_t len);
+/* The HTTP API's request reader (docs/details/API.md), before any token is checked. */
+int oc_fuzz_webapi(const uint8_t *data, size_t len);
 /* A channel's RSS and Atom feeds, fetched from anywhere on the web (REQ-403). */
 int oc_fuzz_feed(const uint8_t *data, size_t len);
 int oc_fuzz_cbor(const uint8_t *data, size_t len);

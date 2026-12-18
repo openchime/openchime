@@ -610,7 +610,19 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * MAIL_OPEN (email) the channel of the conversation with that address.
         * MAIL_POST, from the pipeline, answers OCD_RES_MAIL_POSTED, or
         * OCD_RES_MAIL_REFUSED, for its mail_ticket. */
-       OCD_JOB_MAIL_ADDRESS = 353, OCD_JOB_MAIL_OPEN = 354, OCD_JOB_MAIL_POST = 355 };
+       OCD_JOB_MAIL_ADDRESS = 353, OCD_JOB_MAIL_OPEN = 354, OCD_JOB_MAIL_POST = 355,
+       /* The HTTP API (webapi.h, API.md): one call of method wa_method by the
+        * agent user_id holding token token_id (its scopes wa_scopes), with its
+        * arguments wa_args. WEBAPI reads, on a reader; WEBAPI_WRITE writes,
+        * through the wire's own job for the act. Each is answered first with
+        * OCD_RES_WEBAPI, for conn_id; a write's own results follow it. */
+       OCD_JOB_WEBAPI = 356, OCD_JOB_WEBAPI_WRITE = 357,
+       /* An upload to the address files.getUploadURLExternal gave (API.md §9):
+        * `token` the address's ticket, taken once. OCD_RES_WEBAPI_UPLOAD with
+        * the upload's attachment_id, storage_key, att_size, filename, mime,
+        * user_id (the agent) and message_id (its token), or with err_code.
+        * Write. */
+       OCD_JOB_WEBAPI_UPLOAD = 358 };
 /* A feed fetch's outcome (OCD_JOB_FEED_STORE). */
 enum { OCD_FEED_FAILED = 0, OCD_FEED_OK = 1, OCD_FEED_UNCHANGED = 2 };
 /* Failed fetches in a row that pause a feed. */
@@ -1200,6 +1212,13 @@ typedef struct ocd_job {
     char          *feed_url, *feed_title, *feed_etag, *feed_lm, *feed_last_item;
     char         **feed_posts;          /* oldest first */
     int            feed_n_posts, feed_more;
+
+    /* OCD_JOB_WEBAPI*: the method (ocd_webapi_method_id), the arguments and
+     * the token's scopes (heap); wa_base the workspace's "https://<host>";
+     * wa_idem the Idempotency-Key sent, if any. */
+    uint16_t                 wa_method;
+    struct ocd_webapi_args  *wa_args;
+    char                    *wa_scopes, *wa_base, *wa_idem;
 } ocd_job;
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
@@ -1486,7 +1505,11 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_SNIPPET_EDITED = 226,
        OCD_RES_SIDEBAR_SUGGESTIONS = 227,
        OCD_RES_EMAIL_OWED = 228, OCD_RES_EMAIL_PREFS = 229,
-       OCD_RES_MAIL_ADDRESS = 230, OCD_RES_MAIL_POSTED = 231, OCD_RES_MAIL_REFUSED = 232 };
+       OCD_RES_MAIL_ADDRESS = 230, OCD_RES_MAIL_POSTED = 231, OCD_RES_MAIL_REFUSED = 232,
+       /* An HTTP API call's answer: wa_status and the JSON in wa_body; wa_ok,
+        * wa_target (a conversation as "#name") and wa_detail (ids and counts,
+        * never text) for its audit row. */
+       OCD_RES_WEBAPI = 233, OCD_RES_WEBAPI_UPLOAD = 234 };
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2495,6 +2518,12 @@ typedef struct ocd_dbres {
     size_t                  n_feeds;
     struct ocd_feed_due_row { uint64_t id; char *url, *etag, *last_modified, *last_item; } *feed_due;
     size_t                  n_feed_due;
+
+    /* OCD_RES_WEBAPI (heap strings). */
+    char                   *wa_body, *wa_target, *wa_detail;
+    size_t                  wa_len;
+    uint16_t                wa_status;
+    uint8_t                 wa_ok;
 } ocd_dbres;
 
 typedef struct ocd_dbwriter ocd_dbwriter;

@@ -1702,7 +1702,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
         * into the open channel, removed; a scope ticked, the scopes done; a
         * token revoked */
        ACT_AGT_NEW, ACT_AGT_TOKENS, ACT_AGT_MINT, ACT_AGT_ADDHERE, ACT_AGT_REMOVE, ACT_AGT_PROFILE,
-       ACT_SCOPE_DONE, ACT_SCOPE0, ACT_SCOPE_LAST = ACT_SCOPE0 + 23,
+       ACT_SCOPE_DONE, ACT_SCOPE0, ACT_SCOPE_LAST = ACT_SCOPE0 + OCW_SCOPES_MAX - 1,
        ACT_ATOK0, ACT_ATOK_LAST = ACT_ATOK0 + 23,
        /* AI clients (AUTH.md §8.13): approve by code; the lifetime chosen and
         * the decision; one's own and, for an owner or admin, everyone's, each
@@ -1714,7 +1714,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        ACT_TIDY, ACT_TIDY_LEAVE_ALL, ACT_TIDY_MUTE_ALL, ACT_TIDY0, ACT_TIDY_LAST = ACT_TIDY0 + 23,
        ACT_SUM_NOTICE0 };
 typedef struct { const char *label; int id; } menuitem;
-static menuitem g_menu[40];
+static menuitem g_menu[1 + OCW_SCOPES_MAX];
 /* The selected message holds a video message the daemon will export (ARCH-135):
  * its menu offers Save compatible copy beside Download. Set before menu_build_msg. */
 static int g_menu_can_export;
@@ -1861,8 +1861,8 @@ static uint64_t g_agt_chan;            /* the open channel an agent can be added
 static uint64_t g_agt_uid;             /* the agent the menu, or the token being made, is for; 0: a new one */
 static char     g_agt_title[160], g_agt_here[160];
 static char     g_agt_name[128], g_agt_tname[64];
-static uint8_t  g_agt_scope_on[24];
-static char     g_agt_scope_labels[24][160];
+static uint8_t  g_agt_scope_on[OCW_SCOPES_MAX];
+static char     g_agt_scope_labels[OCW_SCOPES_MAX][160];
 static char     g_atok_labels[24][200];
 static uint64_t g_atok_ids[24];
 static uint64_t g_agt_await;           /* tokens asked for this agent: the list opens when they land */
@@ -1912,7 +1912,7 @@ static void menu_build_agent(const oca_model *m, uint64_t uid, uint64_t chan) {
 static void menu_build_scopes(void) {
     g_nmenu = 0;
     g_menu[g_nmenu++] = (menuitem){ "Done: make the token", ACT_SCOPE_DONE };
-    for (size_t i = 0; i < ocw_scope_count() && i < 24 && g_nmenu < (int)(sizeof g_menu / sizeof *g_menu); i++) {
+    for (size_t i = 0; i < ocw_scope_count() && i < OCW_SCOPES_MAX && g_nmenu < (int)(sizeof g_menu / sizeof *g_menu); i++) {
         const ocw_scope *sc = ocw_scope_at(i);
         snprintf(g_agt_scope_labels[i], sizeof g_agt_scope_labels[i], "[%c] %-18s %s",
                  g_agt_scope_on[i] ? 'x' : ' ', sc->name, sc->desc);
@@ -1922,7 +1922,7 @@ static void menu_build_scopes(void) {
 static void scopes_text(char *out, size_t cap) {
     size_t at = 0;
     out[0] = '\0';
-    for (size_t i = 0; i < ocw_scope_count() && i < 24; i++) {
+    for (size_t i = 0; i < ocw_scope_count() && i < OCW_SCOPES_MAX; i++) {
         if (!g_agt_scope_on[i]) continue;
         int k = snprintf(out + at, cap - at, "%s%s", at ? " " : "", ocw_scope_at(i)->name);
         if (k < 0 || (size_t)k >= cap - at) break;

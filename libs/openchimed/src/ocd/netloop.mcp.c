@@ -291,17 +291,6 @@ static void mcp_tool_refuse(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, co
     mcp_finish(ep, conns, c, 200, &b, NULL);
 }
 
-static int has_scope(const char *list, const char *want) {
-    size_t n = strlen(want);
-    for (const char *p = list; p && *p;) {
-        const char *e = strchr(p, ' ');
-        size_t l = e ? (size_t)(e - p) : strlen(p);
-        if (l == n && memcmp(p, want, n) == 0) return 1;
-        p = e ? e + 1 : p + l;
-    }
-    return 0;
-}
-
 int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     ocd_mcp_headers h = { req->mcp_version, req->mcp_version_len, req->mcp_method, req->mcp_method_len,
                          req->mcp_name, req->mcp_name_len, req->origin, req->origin_len, req->host, req->host_len };
@@ -326,17 +315,13 @@ int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
         ocd_nl_mcp_req_free(m);
         return -1;
     }
-    static const char BEARER[] = "bearer ";
-    const char *a = req->authorization;
-    size_t al = req->authorization_len;
-    if (!a || al <= sizeof BEARER - 1 || strncasecmp(a, BEARER, sizeof BEARER - 1) != 0) {
+    const char *a = NULL;
+    size_t al = 0;
+    if (!ocd_nl_bearer(req, &a, &al)) {
         mcp_challenge(-1, NULL, c, m->call.id, m->base);
         ocd_nl_mcp_req_free(m);
         return -1;
     }
-    a += sizeof BEARER - 1;
-    al -= sizeof BEARER - 1;
-    while (al && *a == ' ') { a++; al--; }
     /* A person's access token (AUTH.md §8.13), or an agent's. While people's
      * connections are off, every one is refused as if unknown. */
     int person = ocd_oauth_token_of(a, al) == OCD_OAUTH_TOKEN_PERSON;
@@ -408,9 +393,9 @@ static void mcp_channels(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_d
         m->channel_id = m->chans[ci].id;
         mcp_label(&m->chans[ci], m->channel, sizeof m->channel);
     }
-    int pub = has_scope(m->scopes, "channels:history"), priv = has_scope(m->scopes, "groups:history");
+    int pub = ocw_scopes_has(m->scopes, "channels:history"), priv = ocw_scopes_has(m->scopes, "groups:history");
     if (q->tool == OCD_MCP_POST) {
-        if (!has_scope(m->scopes, "chat:write")) { mcp_tool_refuse(ep, conns, dbw, c, "this token lacks the chat:write scope"); return; }
+        if (!ocw_scopes_has(m->scopes, "chat:write")) { mcp_tool_refuse(ep, conns, dbw, c, "this token lacks the chat:write scope"); return; }
         if (q->text_len > OCW_MAX_BODY_SIZE) { mcp_tool_refuse(ep, conns, dbw, c, "text is longer than 64 KiB"); return; }
         if (!ocd_nl_demo_ok(OCD_DL_MESSAGE, m->agent)) { mcp_tool_refuse(ep, conns, dbw, c, "posting is closed here"); return; }
         ocd_job *j = ocd_job_new(q->thread ? OCD_JOB_SEND_REPLY : OCD_JOB_SEND, c->conn_id);

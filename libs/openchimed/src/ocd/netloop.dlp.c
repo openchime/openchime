@@ -160,7 +160,7 @@ static int job_request(const ocd_job *j, const char *event, uint64_t tag, ocd_dl
     rq->message_id = j->message_id;
     switch (j->type) {
     case OCD_JOB_SEND: case OCD_JOB_SEND_REPLY: case OCD_JOB_EDIT:
-    case OCD_JOB_SCHEDULE: case OCD_JOB_UPDATE_SCHEDULED:
+    case OCD_JOB_SCHEDULE: case OCD_JOB_UPDATE_SCHEDULED: case OCD_JOB_WEBAPI_WRITE:
         rq->text = j->body; rq->text_len = j->body_len;
         rq->attach_ids = j->attach_ids; rq->n_attach = j->n_attach;
         rq->extra = (const char *const *)j->poll_opts; rq->n_extra = j->n_poll_opts;
@@ -210,7 +210,7 @@ static int job_replace(ocd_job *j, const ocd_dlp_result *r) {
     switch (j->type) {
     case OCD_JOB_SEND: case OCD_JOB_SEND_REPLY: case OCD_JOB_EDIT:
     case OCD_JOB_SCHEDULE: case OCD_JOB_UPDATE_SCHEDULED: case OCD_JOB_WEBHOOK_POST: case OCD_JOB_MAIL_POST:
-    case OCD_JOB_EDIT_POLL: {
+    case OCD_JOB_WEBAPI_WRITE: case OCD_JOB_EDIT_POLL: {
         if (r->n_extra != j->n_poll_opts) return -1;
         if (j->type != OCD_JOB_EDIT_POLL) {
             uint8_t *b = malloc(r->text_len ? r->text_len : 1);
@@ -279,7 +279,7 @@ static void refuse_frame(int ep, conn **conns, conn *c, int code, const uint8_t 
 
 /* A refused job's answer, to whoever sent it: a client's error frame, the
  * voice input segment it was, or a webhook's HTTP answer. */
-static void refuse_job(int ep, conn **conns, ocd_job *j, uint64_t conn_id, int code, const char *reason) {
+static void refuse_job(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, uint64_t conn_id, int code, const char *reason) {
     if (!conns) return;
     const char *text = code == OCW_ERR_DLP_BLOCKED && reason && reason[0] ? reason : ocw_error_text((uint16_t)code);
     if (j->type == OCD_JOB_MAIL_POST) { ocd_nl_mail_refused(j->mail_ticket, code == OCW_ERR_DLP_BLOCKED ? OCD_MAIL_NONE : OCD_MAIL_RETRY); return; }
@@ -300,6 +300,10 @@ static void refuse_job(int ep, conn **conns, ocd_job *j, uint64_t conn_id, int c
         return;
     }
     if (j->widget) { ocd_nl_widget_refused(conns, j->widget); return; }
+    if (j->type == OCD_JOB_WEBAPI_WRITE) {
+        ocd_nl_webapi_refused(ep, conns, dbw, conn_id, code == OCW_ERR_DLP_BLOCKED, code == OCW_ERR_DLP_BLOCKED ? reason : NULL);
+        return;
+    }
     conn *c = conn_id ? ocd_nl_find_by_id(conns, conn_id) : NULL;
     if (!c) return;
     if (job_has_idem(j)) {
@@ -424,7 +428,7 @@ void ocd_nl_submit_content(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, 
         /* Nothing to read: allowed unscanned and audited, or refused. */
         if (cfg->dlp.e2e) {
             audit(dbw, "dlp.unscanned_e2e", j->user_id, j->channel_id, 0, event, NULL, NULL);
-            refuse_job(ep, conns, j, j->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
+            refuse_job(ep, conns, dbw, j, j->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
             ocd_job_free(j);
             return;
         }
@@ -434,7 +438,7 @@ void ocd_nl_submit_content(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, 
     }
     dlp_pend *p = pend_new(PEND_JOB, lane, j, event, j->conn_id);
     if (!p) {
-        refuse_job(ep, conns, j, j->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
+        refuse_job(ep, conns, dbw, j, j->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
         ocd_job_free(j);
         return;
     }
@@ -485,6 +489,12 @@ static void resolve_upload(int ep, conn **conns, ocd_dbwriter *dbw, dlp_pend *p,
     ocd_xfer_job *dj = ocd_xfer_job_new(OCD_XFER_DELETE, 0);
     if (dj && (dj->key = strdup(p->key))) ocd_xferpool_submit(ocd_nl_xfers, dj);
     else ocd_xfer_job_free(dj);
+    if (current && c->wa) {
+        /* An upload through the API: refused over HTTP. */
+        ocd_nl_xfer_reset(&c->xfer);
+        ocd_nl_webapi_upload_refused(ep, conns, dbw, c, code == OCW_ERR_DLP_BLOCKED, reason);
+        return;
+    }
     if (current) {
         int fd = c->fd;
         uint8_t ctx[8];
@@ -534,17 +544,17 @@ static void resolve(int ep, conn **conns, ocd_dbwriter *dbw, dlp_pend *p, ocd_dl
                 /* An answer that does not fit what it answers is no verdict. */
                 audit(dbw, "dlp.failure", author, channel, open, p->event, r->request_id, "malformed");
                 if (open) submit = 1;
-                else refuse_job(ep, conns, j, p->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
+                else refuse_job(ep, conns, dbw, j, p->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
             }
             break;
         case OCD_DLP_BLOCK:
             audit(dbw, "dlp.block", author, channel, 0, p->event, r->request_id, NULL);
-            refuse_job(ep, conns, j, p->conn_id, OCW_ERR_DLP_BLOCKED, r->reason);
+            refuse_job(ep, conns, dbw, j, p->conn_id, OCW_ERR_DLP_BLOCKED, r->reason);
             break;
         default:
             audit(dbw, "dlp.failure", author, channel, open, p->event, r->request_id, ocd_dlp_cause_name(r->cause));
             if (open) submit = 1;
-            else refuse_job(ep, conns, j, p->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
+            else refuse_job(ep, conns, dbw, j, p->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
         }
         if (j->type == OCD_JOB_CALL_TRANSCRIPT) {
             /* What the call keeps follows the verdict: replaced, or dropped when refused. */
@@ -614,7 +624,7 @@ void ocd_nl_dlp_stop(int ep, conn **conns, ocd_dbwriter *dbw) {
         audit(dbw, "dlp.failure", author, channel, 0, p->event, NULL, "stopped");
         (void)cfg;
         if (p->what == PEND_UPLOAD) resolve_upload(ep, conns, dbw, p, 0, OCW_ERR_DLP_UNAVAILABLE, NULL);
-        else if (p->job) refuse_job(ep, conns, p->job, p->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
+        else if (p->job) refuse_job(ep, conns, dbw, p->job, p->conn_id, OCW_ERR_DLP_UNAVAILABLE, NULL);
         pend_unlink(p);
         pend_free(p);
     }

@@ -72,7 +72,7 @@ and one rolled back is not. The body is the convention's envelope:
   "event_time": 1730295731,
   "authorizations": [],
   "event": {"type": "message", "channel": "C7", "channel_type": "channel",
-            "user": "U42", "text": "ship it, <@U57>", "ts": "90211", "event_ts": "90211"}
+            "user": "U42", "text": "ship it, <@U57>", "ts": "1730295731.090211", "event_ts": "1730295731.090211"}
 }
 ```
 
@@ -84,8 +84,11 @@ and one rolled back is not. The body is the convention's envelope:
   on every retry, so a receiver can drop a duplicate.
 - `event_time` is Unix seconds when the event was written.
 - `authorizations` is empty: no bot is installed.
-- Ids are `U42` for a person, agent or bot, `C7` for a channel, and a message's
-  `ts` is its id; a reply carries `thread_ts`, its thread's first message.
+- Ids are `U42` for a person, agent or bot, and `C7` for a channel. A
+  message's `ts` is the Unix second it was posted, a dot, and its id
+  zero-padded to at least six digits (`1730295731.090211`), so a receiver that
+  reads it as a time gets the right second and the part after the dot names
+  the message; a reply carries `thread_ts`, its thread's first message's `ts`.
 - `channel_type` is `channel` for a public channel and `group` for a private
   one (`C` and `G` in the membership events).
 - Text gives every mention of a person as `<@U42>`, whichever form its author
@@ -96,12 +99,12 @@ The other events, in the order of §2:
 
 ```json
 {"type":"message","subtype":"message_changed","hidden":true,"channel":"C7","channel_type":"channel",
- "message":{"type":"message","user":"U42","text":"ship it now","ts":"90211",
-            "edited":{"user":"U42","ts":"90211"}},"ts":"90211","event_ts":"90211"}
+ "message":{"type":"message","user":"U42","text":"ship it now","ts":"1730295731.090211",
+            "edited":{"user":"U42","ts":"1730295731.090211"}},"ts":"1730295731.090211","event_ts":"1730295731.090211"}
 {"type":"message","subtype":"message_deleted","hidden":true,"channel":"C7","channel_type":"channel",
- "deleted_ts":"90211","ts":"90211","event_ts":"90211","user":"U42"}
+ "deleted_ts":"1730295731.090211","ts":"1730295731.090211","event_ts":"1730295731.090211","user":"U42"}
 {"type":"reaction_added","user":"U57","reaction":"thumbsup","item_user":"U42",
- "item":{"type":"message","channel":"C7","ts":"90211"},"event_ts":"90211"}
+ "item":{"type":"message","channel":"C7","ts":"1730295731.090211"},"event_ts":"1730295731.090211"}
 {"type":"member_joined_channel","user":"U57","channel":"C7","channel_type":"C"}
 {"type":"channel_rename","channel":{"id":"C7","name":"launch","created":1730000000}}
 {"type":"channel_archive","channel":"C7","user":"U42"}

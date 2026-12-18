@@ -95,7 +95,7 @@ static landing_kept *g_landing_kept;
  * wasm is beside the binary (webapp.h) -- on the TLS port only, where the
  * sign-in pages it chains to live; the health port stays health and the
  * development page's WebSocket, nothing a person signs in through in the clear. */
-static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 26 + OCD_WEBAPP_WIDGET_ROUTES];
+static ocd_http_route g_tls_routes[sizeof TLS_ROUTES / sizeof TLS_ROUTES[0] + 30 + OCD_WEBAPP_WIDGET_ROUTES];
 
 /* Queue an HTTP/1.1 response (Connection: close) into the output buffer, in the
  * shape every answer of the stack has (http.h). */
@@ -105,6 +105,20 @@ void ocd_nl_http_reply(conn *c, int status, const char *ctype, const char *body,
     if (!n) return;
     ocd_nl_out_append(c, (const uint8_t *)hdr, n);
     if (body && blen) ocd_nl_out_append(c, (const uint8_t *)body, blen);
+}
+
+int ocd_nl_bearer(const ocd_http_req *req, const char **tok, size_t *len) {
+    static const char BEARER[] = "bearer ";
+    const char *a = req->authorization;
+    size_t al = req->authorization_len;
+    if (!a || al <= sizeof BEARER - 1 || strncasecmp(a, BEARER, sizeof BEARER - 1) != 0) return 0;
+    a += sizeof BEARER - 1;
+    al -= sizeof BEARER - 1;
+    while (al && *a == ' ') { a++; al--; }
+    if (!al) return 0;
+    *tok = a;
+    *len = al;
+    return 1;
 }
 
 void ocd_nl_landing_publish(void) {
@@ -187,6 +201,20 @@ void ocd_nl_sites_init(void) {
         };
         for (size_t i = 0; i < sizeof OA_ROUTES / sizeof OA_ROUTES[0]; i++) g_tls_routes[nt++] = OA_ROUTES[i];
     }
+    /* The HTTP API (API.md), when it is on: a method is called with POST, or
+     * with GET and its arguments in the query. Off, /api/ is no route: 404. */
+    if (ocd_config_get()->api.enabled) {
+        static const ocd_http_route API_ROUTES[] = {
+            /* An upload's bytes, streamed to the store as they come (API.md
+             * §9), and a file's, fetched with the agent's token: before the
+             * methods, whose prefix is theirs too. */
+            { "POST", OCD_WEBAPI_UPLOAD_PATH, 1, OCD_HTTP_STREAM, OCW_MAX_ATTACHMENT_SIZE, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",  OCD_WEBAPI_FILE_PATH, 1, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "POST", OCD_WEBAPI_PREFIX, 1, OCD_HTTP_LOOP, OCD_WEBAPI_BODY_MAX, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+            { "GET",  OCD_WEBAPI_PREFIX, 1, OCD_HTTP_LOOP, 0, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+        };
+        for (size_t i = 0; i < sizeof API_ROUTES / sizeof API_ROUTES[0]; i++) g_tls_routes[nt++] = API_ROUTES[i];
+    }
     /* SCIM provisioning (AUTH.md §8.14), when its token is set: every method,
      * each answered by ocd_nl_on_scim. Unset, /scim/ is no route: 404. */
     if (ocd_config_get()->scim_token) {
@@ -230,15 +258,9 @@ int ocd_nl_on_scim(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
         return scim_refuse(c, 429, NULL, "too many requests", "Retry-After: 60\r\n");
     if (ocd_nl_webhook_rl) ocd_ratelimit_record(ocd_nl_webhook_rl, key, now);
     /* The bearer token, compared in constant time. */
-    static const char BEARER[] = "bearer ";
-    const char *a = req->authorization;
-    size_t al = req->authorization_len, wl = strlen(want);
-    int ok = a && al > sizeof BEARER - 1 && strncasecmp(a, BEARER, sizeof BEARER - 1) == 0;
-    if (ok) {
-        a += sizeof BEARER - 1; al -= sizeof BEARER - 1;
-        while (al && *a == ' ') { a++; al--; }
-        ok = al == wl && ocd_ct_eq(a, want, wl);
-    }
+    const char *a = NULL;
+    size_t al = 0, wl = strlen(want);
+    int ok = ocd_nl_bearer(req, &a, &al) && al == wl && ocd_ct_eq(a, want, wl);
     if (!ok) return scim_refuse(c, 401, NULL, "a valid bearer token is required", "WWW-Authenticate: Bearer\r\n");
     ocd_scim_job *s = calloc(1, sizeof *s);
     if (!s) { scim_reply(c, 500, NULL, 0, NULL); return -1; }
@@ -406,8 +428,11 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
     if (e->htime_len) { req.hook_time = xh; req.hook_time_len = e->htime_len; }
     xh += e->htime_len;
     if (e->hsig_len) { req.hook_sig = xh; req.hook_sig_len = e->hsig_len; }
+    xh += e->hsig_len;
+    if (e->idem_len) { req.idem_key = xh; req.idem_key_len = e->idem_len; }
     req.is_json = e->is_json;
     req.is_form = e->is_form;
+    req.content_length = (size_t)e->stream_len;   /* a streamed body's, still to come */
     static const char PFX[] = WEBHOOK_PREFIX;
     if (req.path_len >= sizeof PFX - 1 && memcmp(req.path, PFX, sizeof PFX - 1) == 0)
         return on_http_request(c, &req, dbw);
@@ -419,6 +444,9 @@ int ocd_nl_on_http_req(conn *c, const ocd_io_event *e, ocd_dbwriter *dbw) {
         return ocd_nl_on_mcp(c, &req, dbw);
     if (req.path_len >= sizeof OCD_SCIM_PREFIX - 1 && memcmp(req.path, OCD_SCIM_PREFIX, sizeof OCD_SCIM_PREFIX - 1) == 0)
         return ocd_nl_on_scim(c, &req, dbw);
+    if (ocd_config_get()->api.enabled && req.path_len >= sizeof OCD_WEBAPI_PREFIX - 1 &&
+        memcmp(req.path, OCD_WEBAPI_PREFIX, sizeof OCD_WEBAPI_PREFIX - 1) == 0)
+        return ocd_nl_on_webapi(c, &req, dbw);
     if (ocd_config_get()->mcp.enabled && ocd_nl_is_oauth_path(&req)) return ocd_nl_on_oauth(c, &req, dbw);
     if (ocd_config_get()->widget.enabled && req.path_len >= sizeof OCD_WIDGET_PREFIX - 1 &&
         memcmp(req.path, OCD_WIDGET_PREFIX, sizeof OCD_WIDGET_PREFIX - 1) == 0)

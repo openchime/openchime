@@ -370,7 +370,7 @@ size_t ocd_nl_pending_out(const conn *c) {
  * told when that changes. */
 void ocd_nl_update_interest(int ep, conn *c) {
     (void)ep;
-    int want = c->xfer.in_flight ? 1 : 0;
+    int want = c->xfer.in_flight || ocd_nl_webapi_hold(c) ? 1 : 0;
     if (want == c->read_paused || c->state != CONN_ESTABLISHED) return;
     if (!ocd_nl_seam)
     ocd_ioloop_pause(g_io, c->conn_id, c->fd, want);
@@ -408,6 +408,8 @@ void ocd_nl_conn_close(int ep, conn **conns, int fd) {
     free(c->dq);
     if (c->web) { ocx_e2e_wipe(c->web, sizeof *c->web); free(c->web); }
     ocd_nl_mcp_req_free(c->mcp);
+    ocd_nl_webapi_req_free(c->wa);
+    c->wa = NULL;
     ocd_nl_oa_req_free(c->oa);
     ocd_nl_widget_req_free(c->wg);
     c->wg = NULL;
@@ -1489,6 +1491,7 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     /* An MCP request's steps come back here; a post's answer then goes on to
      * its fan-out below, the HTTP connection already answered and closed. */
     if (r->conn_id && ocd_nl_mcp_result(ep, conns, dbw, r)) return;
+    if (r->conn_id && ocd_nl_webapi_result(ep, conns, dbw, r)) return;
     if (r->conn_id && ocd_nl_oa_result(ep, conns, dbw, r)) return;
     if (r->type == OCD_RES_SCIM) { ocd_nl_result_scim(ep, conns, dbw, r); return; }
     if (r->conn_id && ocd_nl_widget_result(ep, conns, dbw, r)) return;
@@ -2851,6 +2854,7 @@ static int netloop_serve(int port, ocn_tls_server *tls, ocd_dbwriter *dbw,
     free(ocd_nl_mcp_toks);
     ocd_nl_mcp_toks = NULL;
     ocd_nl_mcp_ntoks = 0;
+    ocd_nl_webapi_reset();
     ocd_nl_proof_rl = NULL;
     ocd_nl_webhook_rl = NULL;
     ocd_trusted_proxies_free(trusted);
@@ -3174,10 +3178,20 @@ void ocd_nl_on_io_event(int ep, conn **conns, ocd_dbwriter *dbw, ocd_io_event *e
         if (rc < 0) { ocd_nl_flush_out(c); ocd_nl_conn_close(ep, conns, fd); return; }
         break;
     }
+    case OCD_IO_BODY: {
+        /* A piece of a streamed request's body: an upload through the API. */
+        int rc = c->wa ? ocd_nl_webapi_body(ep, conns, dbw, c, e->data, e->len) : -1;
+        ocd_io_event_free(e);
+        if (!conns[fd]) return;
+        if (rc < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
+        break;
+    }
     case OCD_IO_WRITTEN:
         if (e->written > c->written_total) c->written_total = e->written;
         ocd_io_event_free(e);
         ocd_nl_download_pump(c);   /* refill an active download as the socket drains */
+        /* A file sent over HTTP ends with its connection, once all is written. */
+        if (ocd_nl_webapi_sent(c)) { ocd_nl_conn_close(ep, conns, fd); return; }
         if (ocd_nl_backfill_pump(c) < 0) { ocd_nl_conn_close(ep, conns, fd); return; }
         break;
     case OCD_IO_CLOSED:

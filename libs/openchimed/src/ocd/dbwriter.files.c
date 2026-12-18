@@ -421,6 +421,12 @@ ocd_dbres *ocd_dbw_process_attach_lookup(sqlite3 *db, const ocd_job *j) {
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->attachment_id = j->attachment_id;
+    /* An agent's, through the HTTP API: only where it is a member, as all its
+     * access is (API.md §9), not every public channel a person may read. */
+    if (j->wa_method && !ocd_dbw_webapi_file_seen(db, j->attachment_id, j->user_id)) {
+        r->type = OCD_RES_ATTACH_ERR; r->err_code = OCW_ERR_UNKNOWN_ATTACHMENT;
+        return r;
+    }
 
     sqlite3_stmt *st = NULL;
     /* Only what is shared is anyone else's to read (REQ-141): an upload on a

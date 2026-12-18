@@ -3632,11 +3632,27 @@ static void test_preview_frames(void) {
     }
 }
 
-/* The scope catalog (docs/plans/APPS.md §4): every scope has a name and words
+/* The scope catalog (docs/details/API.md §2): every scope has a name and words
  * for the owner choosing it; a list is taken in the catalog's order, each once,
  * and refused for a name outside it or a separator that is not one space. */
 static void test_scope_catalog(void) {
-    CHECK(ocw_scope_count() == 14);
+    CHECK(ocw_scope_count() == 28 && ocw_scope_count() <= OCW_SCOPES_MAX);
+    /* The scopes tokens already hold keep their names, places and words. */
+    static const char *const BEFORE[] = { "chat:write", "channels:read", "channels:history", "groups:read",
+        "groups:history", "im:history", "users:read", "users:read.email", "reactions:read", "reactions:write",
+        "app_mentions:read", "commands", "links:read", "links:write" };
+    for (size_t i = 0; i < sizeof BEFORE / sizeof BEFORE[0]; i++)
+        CHECK(ocw_scope_at(i) && strcmp(ocw_scope_at(i)->name, BEFORE[i]) == 0);
+    CHECK(strcmp(ocw_scope_at(0)->desc, "Post and edit its own messages in channels it is in") == 0);
+    CHECK(strcmp(ocw_scope_at(4)->desc, "Read messages in private channels it is in") == 0);
+    /* The HTTP API's own. */
+    CHECK(ocw_scope_find("channels:manage", 15) && ocw_scope_find("files:write", 11) && ocw_scope_find("emoji:read", 10));
+    /* What a token holds, checked by whole name. */
+    CHECK(ocw_scopes_has("chat:write files:read", "files:read"));
+    CHECK(ocw_scopes_has("chat:write files:read", "chat:write"));
+    CHECK(!ocw_scopes_has("chat:write files:read", "files:write"));
+    CHECK(!ocw_scopes_has("chat:writer", "chat:write"));
+    CHECK(!ocw_scopes_has("", "chat:write") && !ocw_scopes_has(NULL, "chat:write") && !ocw_scopes_has("chat:write", ""));
     for (size_t i = 0; i < ocw_scope_count(); i++) {
         const ocw_scope *sc = ocw_scope_at(i);
         CHECK(sc && sc->name && sc->name[0] && sc->desc && sc->desc[0]);

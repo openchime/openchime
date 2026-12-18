@@ -1166,7 +1166,7 @@ typedef enum {
     OCW_ERR_RECORDING_UNAVAILABLE = 3076, /* no recording here: not built in, turned off, a demo, or the recordings' space is used up (CALLS.md §8) */
     OCW_ERR_PREVIEW_MISSING     = 3077, /* the attachment has no preview at that rung: never made, or reclaimed; download the original (ARCH-137) */
     OCW_ERR_PREVIEW_RUNG        = 3078, /* PREVIEW_BEGIN named a rung that does not exist (ARCH-137) */
-    OCW_ERR_UNKNOWN_SCOPE       = 3079, /* a token minted with a scope outside the catalog (docs/plans/APPS.md §4) */
+    OCW_ERR_UNKNOWN_SCOPE       = 3079, /* a token minted with a scope outside the catalog (docs/details/API.md §2) */
     OCW_ERR_TOO_MANY_TOKENS     = 3080, /* the agent already holds the most tokens it may (docs/details/MCP.md §3.1) */
     OCW_ERR_UNKNOWN_CODE        = 3081, /* no AI client is waiting on that approval code: unknown, expired or already used (AUTH.md §8.13) */
     OCW_ERR_UNKNOWN_CONNECTION  = 3082, /* no such AI-client connection, or not the caller's to revoke (AUTH.md §8.13) */

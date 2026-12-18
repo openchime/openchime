@@ -210,6 +210,8 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->mail_files);
     free(j->mcp_query); free(j->mcp_from); free(j->mcp_action); free(j->mcp_target); free(j->mcp_detail);
     free(j->scim);
+    if (j->wa_args) { ocd_webapi_args_free(j->wa_args); free(j->wa_args); }
+    free(j->wa_scopes); free(j->wa_base); free(j->wa_idem);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
     free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier);
     free(j->oa_refresh); free(j->via);
@@ -330,6 +332,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     }
     free(r->elist);
     free(r->body);
+    free(r->wa_body); free(r->wa_target); free(r->wa_detail);
     free(r->sc_query);
     for (size_t i = 0; i < r->n_sc_hits; i++) { free(r->sc_hits[i].query); free(r->sc_hits[i].members); }
     free(r->sc_hits);
@@ -763,7 +766,7 @@ static int is_read_job(int type) {
            type == OCD_JOB_EXPORT_LOOKUP || type == OCD_JOB_PREVIEW_LOOKUP ||
            type == OCD_JOB_MCP_CHANNELS || type == OCD_JOB_MCP_READ || type == OCD_JOB_MCP_SEARCH ||
            type == OCD_JOB_STT_PREP || type == OCD_JOB_LIST_GROUPS ||
-           type == OCD_JOB_SUMMARY_LOOKUP || type == OCD_JOB_LIST_POLL_VOTERS;
+           type == OCD_JOB_SUMMARY_LOOKUP || type == OCD_JOB_LIST_POLL_VOTERS || type == OCD_JOB_WEBAPI;
 }
 
 /* Dispatch a read-only job against `rdb`. */
@@ -800,6 +803,7 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
     if (j->type == OCD_JOB_PREVIEW_LOOKUP) return ocd_dbw_process_preview_lookup(rdb, j);
     if (j->type == OCD_JOB_MCP_CHANNELS)  return ocd_dbw_process_mcp_channels(rdb, j);
     if (j->type == OCD_JOB_MCP_READ)      return ocd_dbw_process_mcp_read(rdb, j);
+    if (j->type == OCD_JOB_WEBAPI)        return ocd_dbw_process_webapi_read(rdb, j);
     if (j->type == OCD_JOB_MCP_SEARCH)    return ocd_dbw_process_mcp_search(rdb, j);
     if (j->type == OCD_JOB_STT_PREP)       return ocd_dbw_process_stt_prep(rdb, j);
     if (j->type == OCD_JOB_LIST_WEBHOOKS)  return ocd_dbw_process_list_webhooks(rdb, j);
@@ -823,6 +827,10 @@ static ocd_dbres *process_read(sqlite3 *rdb, const ocd_job *j) {
 }
 
 /* Dispatch a write (or auth) job against the single write connection. */
+static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j);
+
+ocd_dbres *ocd_dbw_process_write(ocd_dbwriter *w, const ocd_job *j) { return process_write(w, j); }
+
 static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_AUTH)          return ocd_dbw_process_auth(w, j);
     if (j->type == OCD_JOB_AUTH_STEP)     return ocd_dbw_process_auth_step(w, j);
@@ -831,6 +839,8 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_RESET_REDEEM)  return ocd_dbw_process_reset_redeem(w, j);
     if (j->type == OCD_JOB_ENABLE_USER)   return ocd_dbw_process_enable_user(w, j);
     if (j->type == OCD_JOB_SCIM)          return ocd_dbw_process_scim(w, j);
+    if (j->type == OCD_JOB_WEBAPI_WRITE)  return ocd_dbw_process_webapi_write(w, j);
+    if (j->type == OCD_JOB_WEBAPI_UPLOAD) return ocd_dbw_process_webapi_upload(w->db, j);
     if (j->type == OCD_JOB_REVOKE_SESSION) return ocd_dbw_process_revoke_session(w->db, j);
     if (j->type == OCD_JOB_SESSIONS_SEEN) return ocd_dbw_process_sessions_seen(w->db, j);
     if (j->type == OCD_JOB_SEND)          return ocd_dbw_process_send(w->db, j);
@@ -2669,7 +2679,7 @@ void ocd_dbw_sb_jstr(owh_sb *b, const char *s) { ocd_dbw_sb_json(b, s ? s : "", 
 
 /* The workspace's id in an envelope: `T` and its audience id's short form
  * (the `ws_` dropped), or `T0` when it is not enrolled. */
-static void owh_team(sqlite3 *db, char *out, size_t cap) {
+void ocd_dbw_team_id(sqlite3 *db, char *out, size_t cap) {
     snprintf(out, cap, "T0");
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, "SELECT audience FROM ident.enrollment WHERE id=1;", -1, &st, NULL) == SQLITE_OK &&
@@ -2737,7 +2747,7 @@ uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type,
 void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *event) {
     if (!n || !event) return;
     char team[80];
-    owh_team(db, team, sizeof team);
+    ocd_dbw_team_id(db, team, sizeof team);
     uint64_t now = dbw_now_ms();
     for (size_t i = 0; i < n; i++) {
         uint8_t rnd[10];

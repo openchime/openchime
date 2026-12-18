@@ -5,7 +5,7 @@ installed and trusted, what it may call and receive, how it shows UI, and how
 an app that runs inside the workspace is sandboxed. It answers REQ-172,
 REQ-173 and REQ-175, and the requirements of its own, REQ-376 to REQ-381. The
 decisions, and what each rejected, are ARCH-130 to ARCH-133. The Web API an app
-calls is REQ-176 and REQ-350 to REQ-354 ([HTTP-API.md](./HTTP-API.md)); the
+calls is REQ-176 and REQ-350 to REQ-354 ([API.md](../details/API.md)); the
 shapes an app written with Bolt expects are recorded in [BOLT.md](./BOLT.md).
 Nothing here is built yet.
 

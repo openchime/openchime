@@ -234,7 +234,7 @@ void ocg_admin_agents_take_token(void) {
  * answered, with `scopes` the chosen names separated by single spaces. */
 static int agents_ask(ocg_window *hwnd, int with_agent, char *agent_name, size_t an_cap,
                       char *token_name, size_t tn_cap, char *scopes, size_t sc_cap) {
-    ocg_text_field f[2 + 16];
+    ocg_text_field f[2 + OCW_SCOPES_MAX];
     int n = 0;
     memset(f, 0, sizeof f);
     if (with_agent) {

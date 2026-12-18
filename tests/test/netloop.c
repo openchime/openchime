@@ -12,6 +12,7 @@
  * read finds nothing more waiting; what the loop and they ask of a server
  * outside is answered by a recording hook (fakehttp.h). */
 #include "ocs/clock.h"
+#include "ocd/webapi.h"
 #include "ocd/callrec_render.h"   /* the stand-in codecs (CALLS.md §8) */
 #include "ocd/netloop.h"
 #include "ocd/heavy_budget.h"   /* the heavy work's memory */
@@ -7991,6 +7992,402 @@ static void test_mcp_wire(void) {
     own_end(&own);
 }
 
+/* The HTTP API over the wire (docs/details/API.md): off, /api/ is not there;
+ * on, every method needs an agent's token -- a missing, unknown, revoked or
+ * person's token is `invalid_auth` alike -- and its scope; a method's budget
+ * is answered in every response's headers and, spent, as 429 with
+ * Retry-After; each call is one audit row naming the method and the token,
+ * never the token itself or what was sent. */
+
+/* One request to /api/<path>: the status, the whole answer in `out`. */
+static int api_call(const char *verb, const char *path, const char *token, const char *ctype, const char *body,
+                    const char *headers, char *out, size_t cap) {
+    client h;
+    if (http_seam_open(&h) != 0) return -1;
+    char req[16384], auth[160] = "", ct[96] = "";
+    if (token) snprintf(auth, sizeof auth, "Authorization: Bearer %s\r\n", token);
+    if (ctype) snprintf(ct, sizeof ct, "Content-Type: %s\r\n", ctype);
+    int rn = snprintf(req, sizeof req, "%s /api/%s HTTP/1.1\r\nHost: x\r\n%s%s%sContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                      verb, path, ct, auth, headers ? headers : "", body ? strlen(body) : 0, body ? body : "");
+    int st = -1;
+    out[0] = 0;
+    if (rn > 0 && (size_t)rn < sizeof req && send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0) {
+        http_read_response(&h, out, cap);
+        if (strncmp(out, "HTTP/1.1 ", 9) == 0) st = atoi(out + 9);
+    }
+    client_close(&h);
+    return st;
+}
+
+#define API_FORM "application/x-www-form-urlencoded"
+#define API_JSON "application/json; charset=utf-8"
+
+/* A token of `agent` (0: a new agent, named `name`, whose id is written back)
+ * holding `scopes`, minted by the signed-in owner on `a`. */
+static void api_token(client *a, uint64_t *agent, const char *name, const char *scopes, char *tok, size_t cap,
+                      uint64_t *token_id) {
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    if (!*agent) {
+        ocw_create_agent ca = { ocw_slice_str(name), ocw_slice_str("first"), ocw_slice_str(scopes) };
+        CHECK(ocw_encode_create_agent(&w, OCW_PROTOCOL_VERSION, &ca) == OCW_OK && send_frame(a, buf, w.len) == 0);
+    } else {
+        ocw_mint_agent_token mt = { *agent, ocw_slice_str(name), ocw_slice_str(scopes) };
+        CHECK(ocw_encode_mint_agent_token(&w, OCW_PROTOCOL_VERSION, &mt) == OCW_OK && send_frame(a, buf, w.len) == 0);
+    }
+    tok[0] = '\0';
+    CHECK(read_type(a, OCW_MSG_AGENT_TOKEN, &hdr, &p) == 0);
+    ocw_agent_token at;
+    if (ocw_decode_agent_token(&p, &at) != OCW_OK) { CHECK(0); return; }
+    if (!*agent) *agent = at.agent_id;
+    if (token_id) *token_id = at.token_id;
+    if (at.token.len < cap) { memcpy(tok, at.token.ptr, at.token.len); tok[at.token.len] = '\0'; }
+}
+
+/* The value of string field `name` in a JSON answer (the first), or "". */
+static const char *api_str(const char *resp, const char *name, char *out, size_t cap) {
+    char key[64];
+    snprintf(key, sizeof key, "\"%s\":\"", name);
+    const char *p = strstr(resp, key);
+    out[0] = '\0';
+    if (!p) return out;
+    p += strlen(key);
+    size_t n = 0;
+    while (p[n] && p[n] != '"' && n + 1 < cap) n++;
+    memcpy(out, p, n);
+    out[n] = '\0';
+    return out;
+}
+
+/* A message's ts as the API writes it, from what the database holds. */
+static void api_ts_of(sqlite3 *db, uint64_t mid, char out[OCD_WEBAPI_TS_MAX]) {
+    char sql[96];
+    snprintf(sql, sizeof sql, "SELECT created_at_ms FROM messages WHERE id=%llu;", (unsigned long long)mid);
+    ocd_webapi_ts(out, (uint64_t)mcp_scalar(db, sql), mid);
+}
+
+/* The reading methods over the wire: the agent's channels and no others, a
+ * channel's history paged by cursor while it changes, a thread found by any
+ * of its ts, bounds by ts or time, people, and the workspace. */
+static void test_api_reads(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_api_reads.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) return;
+    uint64_t alice = ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    CHECK(alice != 0);
+    static char resp[65536];
+    char want[160], cur[128], ts[OCD_WEBAPI_TS_MAX], body[512];
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t agent = 0;
+    char tok[96], pub[96];
+    api_token(&a, &agent, "Reader", "channels:read groups:read channels:history groups:history users:read"
+              " users:read.email users.profile:read usergroups:read dnd:read team:read emoji:read", tok, sizeof tok, NULL);
+    api_token(&a, &agent, "public", "channels:read channels:history", pub, sizeof pub, NULL);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    uint64_t in = 0, out = 0;
+    for (int k = 0; k < 2; k++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_create_channel cc = { ocw_slice_str(k ? "api-out" : "api-in"), 0, {0}, {0} };
+        CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+        static ocw_channel_info ci;
+        CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+        if (k) out = ci.channel_id; else in = ci.channel_id;
+    }
+    uint64_t into[2] = { OCD_DEFAULT_CHANNEL, in };
+    for (int k = 0; k < 2; k++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_channel_member_op inv = { into[k], agent };
+        CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    }
+    uint64_t m[7] = { 0 };
+    const char *words[] = { "", "api-one", "api-two", "api-three", "api-four", "api-five" };
+    for (int i = 1; i <= 5; i++) CHECK((m[i] = sc_post(&a, OCD_DEFAULT_CHANNEL, words[i], (uint8_t)(0x40 + i))) != 0);
+    CHECK(reply_to(&a, m[2], 0x50, "api-reply") == 0);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(tpath("itest_api_reads.db"), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+
+    /* The agent's channels: the general one and the private one it is in;
+     * a token without groups:read sees only the public one. */
+    CHECK(api_call("POST", "conversations.list", tok, API_FORM, "types=public_channel,private_channel", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"id\":\"C1\"") && strstr(resp, "\"name\":\"api-in\"") && !strstr(resp, "api-out"));
+    CHECK(api_call("POST", "conversations.list", pub, API_FORM, "types=public_channel,private_channel", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"id\":\"C1\"") && !strstr(resp, "api-in"));
+    CHECK(api_call("POST", "conversations.list", tok, API_FORM, "types=shared", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_types\"") != NULL);
+    CHECK(api_call("POST", "conversations.info", tok, API_FORM, "channel=C1", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"is_general\":true") && strstr(resp, "\"is_member\":true"));
+    CHECK(api_call("POST", "conversations.members", tok, API_FORM, "channel=C1", NULL, resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"U%llu\"", (unsigned long long)agent);
+    CHECK(strstr(resp, want) != NULL);
+
+    /* One it is not in, one that does not exist: the same answer. A private
+     * one it is in, read with a token for public channels only: its scope. */
+    snprintf(body, sizeof body, "channel=C%llu", (unsigned long long)out);
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"channel_not_found\"}") != NULL);
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, "channel=C999999", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"channel_not_found\"}") != NULL);
+    snprintf(body, sizeof body, "channel=C%llu", (unsigned long long)in);
+    CHECK(api_call("POST", "conversations.history", pub, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"missing_scope\",\"needed\":\"groups:history\"") != NULL);
+
+    /* History, newest first, two at a time; between the pages a message is
+     * posted and one not yet read is deleted: the next page goes on from
+     * where the first ended, with neither. */
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, "channel=C1&limit=2", NULL, resp, sizeof resp) == 200);
+    {
+        const char *a5 = strstr(resp, "api-five"), *a4 = strstr(resp, "api-four");
+        CHECK(a5 && a4 && a5 < a4 && !strstr(resp, "api-three") && strstr(resp, "\"has_more\":true"));
+    }
+    api_ts_of(db, m[5], ts);
+    snprintf(want, sizeof want, "\"ts\":\"%s\"", ts);
+    CHECK(strstr(resp, want) != NULL);
+    api_str(resp, "next_cursor", cur, sizeof cur);
+    CHECK(cur[0] != '\0');
+    CHECK((m[6] = sc_post(&a, OCD_DEFAULT_CHANNEL, "api-six", 0x46)) != 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_delete d = { OCD_DEFAULT_CHANNEL, m[3] };
+    CHECK(ocw_encode_delete(&w, OCW_PROTOCOL_VERSION, &d) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_MSG_DELETED, &hdr, &p) == 0);
+    snprintf(body, sizeof body, "channel=C1&limit=2&cursor=%s", cur);
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    {
+        const char *a2 = strstr(resp, "api-two"), *a1 = strstr(resp, "api-one");
+        CHECK(a2 && a1 && a2 < a1 && !strstr(resp, "api-three") && !strstr(resp, "api-six") && !strstr(resp, "api-four"));
+        CHECK(strstr(resp, "\"reply_count\":1") != NULL);
+    }
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, "channel=C1&cursor=bm9wZQ", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_cursor\"") != NULL);
+
+    /* Bounds: a ts names its message, inclusive or not; a plain time is a time. */
+    api_ts_of(db, m[4], ts);
+    snprintf(body, sizeof body, "channel=C1&oldest=%s&inclusive=true", ts);
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "api-six") && strstr(resp, "api-five") && strstr(resp, "api-four") && !strstr(resp, "api-two"));
+    snprintf(body, sizeof body, "channel=C1&oldest=%s", ts);
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "api-five") && !strstr(resp, "api-four"));
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, "channel=C1&latest=1000", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"messages\":[]") != NULL);
+    CHECK(api_call("POST", "conversations.history", tok, API_FORM, "channel=C1&oldest=soon", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":false") != NULL);
+
+    /* A thread, by its first message's ts or a reply's: the first, then the reply. */
+    api_ts_of(db, m[2], ts);
+    snprintf(body, sizeof body, "channel=C1&ts=%s", ts);
+    CHECK(api_call("POST", "conversations.replies", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    {
+        const char *r0 = strstr(resp, "api-two"), *r1 = strstr(resp, "api-reply");
+        CHECK(r0 && r1 && r0 < r1);
+        snprintf(want, sizeof want, "\"thread_ts\":\"%s\"", ts);
+        CHECK(strstr(r1, want) != NULL);
+    }
+    uint64_t rid = (uint64_t)mcp_scalar(db, "SELECT MAX(id) FROM messages WHERE parent_id IS NOT NULL;");
+    api_ts_of(db, rid, ts);
+    snprintf(body, sizeof body, "channel=C1&ts=%s", ts);
+    CHECK(api_call("POST", "conversations.replies", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "api-two") && strstr(resp, "api-reply"));
+    /* The id alone, or the id in another second, names nothing. */
+    snprintf(body, sizeof body, "channel=C1&ts=1.%06llu", (unsigned long long)m[2]);
+    CHECK(api_call("POST", "conversations.replies", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"thread_not_found\"") != NULL);
+
+    /* People, and the workspace. */
+    snprintf(body, sizeof body, "user=U%llu", (unsigned long long)alice);
+    CHECK(api_call("POST", "users.info", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"name\":\"alice\"") && strstr(resp, "\"is_owner\":true") && strstr(resp, "\"email\":"));
+    CHECK(api_call("POST", "users.info", tok, API_FORM, "user=U999999", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"user_not_found\"") != NULL);
+    CHECK(api_call("POST", "users.profile.get", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"profile\":{") && strstr(resp, "\"display_name\":\"Reader\""));
+    CHECK(api_call("POST", "users.getPresence", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"presence\":\"active\"") != NULL);
+    CHECK(api_call("POST", "users.getPresence", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"presence\":\"away\"") != NULL);
+    CHECK(api_call("POST", "users.lookupByEmail", tok, API_FORM, "email=nobody%40example.com", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"users_not_found\"") != NULL);
+    CHECK(api_call("POST", "users.list", tok, API_FORM, "limit=1", NULL, resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"id\":\"U%llu\"", (unsigned long long)alice);
+    CHECK(strstr(resp, want) && strstr(resp, "\"is_bot\":false"));
+    api_str(resp, "next_cursor", cur, sizeof cur);
+    snprintf(body, sizeof body, "limit=1&cursor=%s", cur);
+    CHECK(cur[0] && api_call("POST", "users.list", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(!strstr(resp, want) && strstr(resp, "\"members\":[{"));
+    CHECK(api_call("POST", "team.info", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"team\":{\"id\":\"T") && strstr(resp, "\"domain\":\"x\""));
+    CHECK(api_call("POST", "emoji.list", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true,\"emoji\":{}}") != NULL);
+    CHECK(api_call("POST", "dnd.info", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"dnd_enabled\":false") && strstr(resp, "\"snooze_enabled\":false"));
+    CHECK(api_call("POST", "usergroups.list", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true,\"usergroups\":[]}") != NULL);
+
+    /* Search: only the channels the agent is in and may read; by time, paged
+     * while a message is posted between pages; by relevance; the operators. */
+    CHECK(sc_post(&a, out, "api-secret", 0x60) != 0);
+    CHECK(sc_post(&a, in, "api-private", 0x61) != 0);
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=secret", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"matches\":[],\"total\":0") != NULL);
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=private", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "api-private") && strstr(resp, "\"is_private\":true"));
+    CHECK(api_call("POST", "search.messages", pub, API_FORM, "query=private", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"total\":0") != NULL);
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=api%20in%3Ageneral&sort=timestamp&count=2", NULL, resp, sizeof resp) == 200);
+    {
+        /* A reply is found as any message is: the newest two are api-six and it. */
+        const char *a6 = strstr(resp, "api-six"), *ar = strstr(resp, "api-reply");
+        CHECK(a6 && ar && a6 < ar && !strstr(resp, "api-five") && strstr(resp, "\"channel\":{\"id\":\"C1\""));
+        CHECK(strstr(resp, "\"total\":6") != NULL);
+    }
+    api_str(resp, "next_cursor", cur, sizeof cur);
+    CHECK(cur[0] != '\0');
+    CHECK(sc_post(&a, OCD_DEFAULT_CHANNEL, "api-seven", 0x62) != 0);
+    snprintf(body, sizeof body, "query=api%%20in%%3Ageneral&sort=timestamp&count=2&cursor=%s", cur);
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "api-five") && strstr(resp, "api-four") && !strstr(resp, "api-seven") && !strstr(resp, "api-six"));
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=five", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "api-five") && strstr(resp, "\"total\":1") && strstr(resp, "\"permalink\":"));
+    snprintf(body, sizeof body, "query=from%%3A%%3C%%40U%llu%%3E%%20reply", (unsigned long long)alice);
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "api-reply") && strstr(resp, "\"total\":1"));
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=from%3Anobody%20api", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"total\":0") != NULL);
+    CHECK(api_call("POST", "search.messages", tok, API_FORM, "query=", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"no_query\"") != NULL);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='api.search.messages' AND detail LIKE '%results=%';") == 8);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='api.search.messages' AND (detail LIKE '%five%'"
+                         " OR detail LIKE '%secret%' OR target LIKE '%five%');") == 0);
+
+    sqlite3_close(db);
+    client_close(&a);
+    db_unlink("itest_api_reads.db");
+    own_end(&own);
+}
+
+static void test_api_off(void) {
+    setenv("OPENCHIME_API", "off", 1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_api_off.db") == 0);
+    char resp[4096];
+    if (own.dbw) CHECK(api_call("POST", "auth.test", "ocpt_x", API_FORM, "", NULL, resp, sizeof resp) == 404);
+    unsetenv("OPENCHIME_API");
+    db_unlink("itest_api_off.db");
+    own_end(&own);
+}
+
+static void test_api_wire(void) {
+    /* Two reads a minute, refilled at that pace: the budget is spent by count
+     * within the test, never earned back by how long it takes. */
+    setenv("OPENCHIME_API_READS_PER_MINUTE", "2", 1);
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_api.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) { unsetenv("OPENCHIME_API_READS_PER_MINUTE"); return; }
+    CHECK(ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    static char resp[65536];
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t agent = 0, gone_id = 0;
+    char tok[96], narrow[96], gone[96], pace[96], want[96];
+    api_token(&a, &agent, "Robo", "chat:write channels:history", tok, sizeof tok, NULL);
+    api_token(&a, &agent, "narrow", "users:read", narrow, sizeof narrow, NULL);
+    api_token(&a, &agent, "gone", "users:read", gone, sizeof gone, &gone_id);
+    api_token(&a, &agent, "pace", "users:read", pace, sizeof pace, NULL);
+
+    /* No token, a token nobody holds, a person's client's, a session's: all
+     * invalid_auth, answered 200 as the convention does. */
+    CHECK(api_call("POST", "auth.test", NULL, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"invalid_auth\"}") != NULL);
+    CHECK(api_call("POST", "auth.test", "ocpt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_auth\"") != NULL);
+    CHECK(api_call("POST", "auth.test", "ocpa_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_auth\"") != NULL);
+    CHECK(api_call("POST", "auth.test", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_auth\"") != NULL);
+
+    /* Who the token is; the budget's headers on the answer. */
+    CHECK(api_call("POST", "auth.test", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"user_id\":\"U%llu\"", (unsigned long long)agent);
+    CHECK(strstr(resp, "{\"ok\":true,") && strstr(resp, want) && strstr(resp, "\"url\":\"https://x/\""));
+    CHECK(strstr(resp, "RateLimit-Limit: 2\r\n") && strstr(resp, "RateLimit-Remaining: ") && strstr(resp, "RateLimit-Reset: "));
+    CHECK(strstr(resp, "Content-Type: application/json") != NULL);
+
+    /* api.test gives its arguments back, from a form, JSON or a GET's query. */
+    CHECK(api_call("POST", "api.test", tok, API_FORM, "foo=b%20r&n=1", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"args\":{\"foo\":\"b r\",\"n\":\"1\"}") != NULL);
+    CHECK(api_call("POST", "api.test", tok, API_JSON, "{\"foo\":\"x\\u00e9\"}", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"args\":{\"foo\":\"x\xc3\xa9\"}") != NULL);
+    CHECK(api_call("GET", "api.test?foo=q", tok, NULL, NULL, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"args\":{\"foo\":\"q\"}") != NULL);
+    CHECK(api_call("POST", "api.test", tok, API_FORM, "error=my_error", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"my_error\"}") != NULL);
+
+    /* A body that does not read, a method nobody has, a scope the token lacks. */
+    CHECK(api_call("POST", "api.test", tok, API_JSON, "{\"foo\":", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_json\"") != NULL);
+    CHECK(api_call("POST", "api.test", tok, "text/plain", "hello", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_post_type\"") != NULL);
+    CHECK(api_call("POST", "chat.fly", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"unknown_method\"") != NULL);
+    CHECK(api_call("POST", "chat.postMessage", narrow, API_FORM, "channel=C1&text=hi", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"missing_scope\",\"needed\":\"chat:write\",\"provided\":\"users:read\"}") != NULL);
+    CHECK(api_call("POST", "conversations.history", narrow, API_FORM, "channel=C1", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"needed\":\"channels:history,groups:history\"") != NULL);
+
+    /* A revoked token is refused on its next call. */
+    CHECK(api_call("POST", "auth.test", gone, API_FORM, "", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    {
+        ocw_header hdr; ocw_rbuf p; uint8_t buf[256]; ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_revoke_agent_token rt = { agent, gone_id };
+        CHECK(ocw_encode_revoke_agent_token(&w, OCW_PROTOCOL_VERSION, &rt) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_AGENT_TOKEN_LIST, &hdr, &p) == 0);
+    }
+    CHECK(api_call("POST", "auth.test", gone, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_auth\"") != NULL);
+
+    /* Two reads a minute: the third is 429 with Retry-After, and nothing left. */
+    CHECK(api_call("POST", "users.list", pace, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "RateLimit-Remaining: 1\r\n") != NULL);
+    CHECK(api_call("POST", "users.list", pace, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(api_call("POST", "users.list", pace, API_FORM, "", NULL, resp, sizeof resp) == 429);
+    CHECK(strstr(resp, "Retry-After: ") && strstr(resp, "RateLimit-Remaining: 0\r\n") && strstr(resp, "\"error\":\"ratelimited\""));
+    /* ...counted apart from posts, which still have theirs (refused here for
+     * its scope, after the budget is told). */
+    CHECK(api_call("POST", "chat.postMessage", narrow, API_FORM, "channel=C1&text=hi", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "RateLimit-Limit: 60\r\n") != NULL);
+
+    /* One audit row a call, refusals included; a refused token is a security
+     * row; none carries a token, or what was sent. */
+    {
+        sqlite3 *db = NULL;
+        CHECK(sqlite3_open_v2(tpath("itest_api.db"), &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action LIKE 'api.%';") == 15);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='api.auth.test' AND outcome=1"
+                             " AND detail LIKE 'token=first%';") == 1);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='api.chat.postMessage' AND outcome=0"
+                             " AND detail='token=narrow error=missing_scope';") == 2);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=5 AND action='api.users.list' AND outcome=0"
+                             " AND detail='token=pace error=ratelimited';") == 1);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE family=3 AND action='api.auth_failed';") == 5);
+        CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE detail LIKE '%ocpt_%' OR detail LIKE '%b r%'"
+                             " OR detail LIKE '%hi%' OR target LIKE '%ocpt_%';") == 0);
+        sqlite3_close(db);
+    }
+    client_close(&a);
+    unsetenv("OPENCHIME_API_READS_PER_MINUTE");
+    db_unlink("itest_api.db");
+    own_end(&own);
+}
+
 /* A person's AI client over the wire (AUTH.md §8.13): the metadata documents
  * and /mcp's challenge; a registration and a metadata document served from a
  * loopback server; the authorize page, the approval in the app by its code,
@@ -13387,6 +13784,551 @@ static void dlp_script(const char *body) { dlpe_script s = { .body = body }; dlp
 #define DLP_SSN "123-45-6789"
 #define BLOCK_NO "{\"version\":1,\"verdict\":\"block\",\"reason\":\"that is not allowed here\"}"
 
+/* The posting and changing methods over the wire: each through the wire's own
+ * job, so the members of the channel hear it as from a client; a post under an
+ * Idempotency-Key once, and the same key with other text refused; the agent's
+ * own messages changed and nobody else's; reactions, pins, bookmarks, the
+ * channel's topic and members; groups by the rule the wire applies. */
+static void test_api_writes(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_api_writes.db") == 0);
+    ocd_dbwriter *dbw2 = own.dbw;
+    if (!dbw2) return;
+    uint64_t alice = ocd_dbwriter_register_local(dbw2, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    uint64_t bob = ocd_dbwriter_register_local(dbw2, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB);
+    CHECK(alice != 0 && bob != 0);
+    static char resp[65536];
+    char ts[OCD_WEBAPI_TS_MAX], ts2[OCD_WEBAPI_TS_MAX], body[1024], q[300], heard[512];
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t agent = 0;
+    char tok[96], ro[96];
+    api_token(&a, &agent, "Writer", "chat:write channels:manage groups:write reactions:write pins:write"
+              " bookmarks:write usergroups:write", tok, sizeof tok, NULL);
+    api_token(&a, &agent, "reads", "channels:read", ro, sizeof ro, NULL);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    uint64_t out = 0;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cc = { ocw_slice_str("api-out"), 0, {0}, {0} };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cc) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    {
+        static ocw_channel_info ci;
+        CHECK(ocw_decode_channel_info(&p, &ci) == OCW_OK);
+        out = ci.channel_id;
+    }
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op inv = { OCD_DEFAULT_CHANNEL, agent };
+    CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    sqlite3 *db = NULL;
+    CHECK(sqlite3_open_v2(tpath("itest_api_writes.db"), &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+
+    /* A post: answered with its ts and the message, and heard by the channel. */
+    snprintf(body, sizeof body, "channel=C1&text=hello%%20%%3C%%40U%llu%%3E", (unsigned long long)alice);
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true,\"channel\":\"C1\",\"ts\":\"") != NULL);
+    api_str(resp, "ts", ts, sizeof ts);
+    uint64_t m1 = dlp_heard(&a, heard, sizeof heard);
+    snprintf(body, sizeof body, "hello <@U%llu>", (unsigned long long)alice);
+    CHECK(m1 != 0 && !strcmp(heard, body));
+    char want[OCD_WEBAPI_TS_MAX];
+    api_ts_of(db, m1, want);
+    CHECK(!strcmp(ts, want));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM mentions WHERE message_id=%llu AND user_id=%llu;",
+             (unsigned long long)m1, (unsigned long long)alice);
+    CHECK(mcp_scalar(db, q) == 1);                    /* <@U42> is a mention */
+    snprintf(q, sizeof q, "SELECT author_id FROM messages WHERE id=%llu;", (unsigned long long)m1);
+    CHECK((uint64_t)mcp_scalar(db, q) == agent);
+
+    /* Under an Idempotency-Key: once, however often; the key with other text refused. */
+    const char *key = "Idempotency-Key: k-1\r\n";
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=just-once", key, resp, sizeof resp) == 200);
+    api_str(resp, "ts", ts2, sizeof ts2);
+    CHECK(ts2[0] != '\0');
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=just-once", key, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, ts2) != NULL);
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=another", key, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"idempotency_conflict\"}") != NULL);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='just-once';") == 1);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='another';") == 0);
+
+    /* A reply by thread_ts, and the refusals: a channel it is not in, no text,
+     * a token without chat:write. */
+    snprintf(body, sizeof body, "channel=C1&text=in-thread&thread_ts=%s", ts);
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"thread_ts\":\""));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE parent_id=%llu AND CAST(body AS TEXT)='in-thread';",
+             (unsigned long long)m1);
+    CHECK(mcp_scalar(db, q) == 1);
+    snprintf(body, sizeof body, "channel=C%llu&text=x", (unsigned long long)out);
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"channel_not_found\"") != NULL);
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"no_text\"") != NULL);
+    CHECK(api_call("POST", "chat.postMessage", ro, API_FORM, "channel=C1&text=x", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"missing_scope\",\"needed\":\"chat:write\"") != NULL);
+
+    /* Its own message changed and deleted; alice's not. */
+    snprintf(body, sizeof body, "channel=C1&ts=%s&text=hello%%20again", ts);
+    CHECK(api_call("POST", "chat.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"text\":\"hello again\""));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT)='hello again';", (unsigned long long)m1);
+    CHECK(mcp_scalar(db, q) == 1);
+    uint64_t am = sc_post(&a, OCD_DEFAULT_CHANNEL, "alice-says", 0x71);
+    CHECK(am != 0);
+    char ats[OCD_WEBAPI_TS_MAX];
+    api_ts_of(db, am, ats);
+    snprintf(body, sizeof body, "channel=C1&ts=%s&text=mine-now", ats);
+    CHECK(api_call("POST", "chat.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"cant_update_message\"") != NULL);
+    snprintf(body, sizeof body, "channel=C1&ts=%s", ats);
+    CHECK(api_call("POST", "chat.delete", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"cant_delete_message\"") != NULL);
+    snprintf(body, sizeof body, "channel=C1&ts=%s", ts2);
+    CHECK(api_call("POST", "chat.delete", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") != NULL);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='just-once' AND deleted_at_ms IS NULL;") == 0);
+
+    /* Scheduled, listed, cancelled. */
+    snprintf(body, sizeof body, "channel=C1&text=later&post_at=%llu", (unsigned long long)(ocs_clock_wall_s() + 3600));
+    CHECK(api_call("POST", "chat.scheduleMessage", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    char sid[32];
+    api_str(resp, "scheduled_message_id", sid, sizeof sid);
+    CHECK(sid[0] == 'Q');
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM scheduled_messages WHERE CAST(body AS TEXT)='later';") == 1);
+    CHECK(api_call("POST", "chat.scheduleMessage", tok, API_FORM, "channel=C1&text=past&post_at=1000", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"time_in_past\"") != NULL);
+    snprintf(body, sizeof body, "channel=C1&scheduled_message_id=%s", sid);
+    CHECK(api_call("POST", "chat.deleteScheduledMessage", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM scheduled_messages WHERE CAST(body AS TEXT)='later';") == 0);
+    CHECK(api_call("POST", "chat.deleteScheduledMessage", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_scheduled_message_id\"") != NULL);
+
+    /* Reactions and pins on alice's message, each once. */
+    snprintf(body, sizeof body, "channel=C1&timestamp=%s&name=thumbsup", ats);
+    CHECK(api_call("POST", "reactions.add", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM reactions WHERE message_id=%llu AND user_id=%llu AND emoji='thumbsup';",
+             (unsigned long long)am, (unsigned long long)agent);
+    CHECK(mcp_scalar(db, q) == 1);
+    CHECK(api_call("POST", "reactions.add", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"already_reacted\"") != NULL);
+    CHECK(api_call("POST", "reactions.remove", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL && mcp_scalar(db, q) == 0);
+    CHECK(api_call("POST", "reactions.remove", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"no_reaction\"") != NULL);
+    snprintf(body, sizeof body, "channel=C1&timestamp=%s", ats);
+    CHECK(api_call("POST", "pins.add", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM pins WHERE message_id=%llu;", (unsigned long long)am);
+    CHECK(mcp_scalar(db, q) == 1);
+    CHECK(api_call("POST", "pins.add", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"already_pinned\"") != NULL);
+    CHECK(api_call("POST", "pins.remove", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL && mcp_scalar(db, q) == 0);
+
+    /* Bookmarks are a moderator's or the channel's managers' (as on the wire). */
+    CHECK(api_call("POST", "bookmarks.add", tok, API_FORM, "channel_id=C1&title=Docs&link=https%3A%2F%2Fexample.com%2F",
+                   NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"permission_denied\"") != NULL);
+
+    /* The channel: its topic and purpose by any member; renamed only by an
+     * owner or admin, people put in by people only and taken out by any
+     * member, as on the wire; the agent leaves a channel it was added to; and
+     * marks read. */
+    CHECK(api_call("POST", "conversations.setTopic", tok, API_FORM, "channel=C1&topic=launch%20week", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"topic\":{\"value\":\"launch week\"") != NULL);
+    CHECK(api_call("POST", "conversations.setPurpose", tok, API_FORM, "channel=C1&purpose=all%20hands", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"purpose\":{\"value\":\"all hands\"") != NULL);
+    CHECK(api_call("POST", "conversations.rename", tok, API_FORM, "channel=C1&name=renamed", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"permission_denied\"") != NULL);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM channels WHERE id=1 AND name='renamed';") == 0);
+    snprintf(body, sizeof body, "channel=C1&ts=%s", ats);
+    CHECK(api_call("POST", "conversations.mark", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL);
+    snprintf(q, sizeof q, "SELECT message_id FROM delivery_cursors WHERE user_id=%llu AND channel_id=1;", (unsigned long long)agent);
+    CHECK((uint64_t)mcp_scalar(db, q) == am);
+    uint64_t side = 0;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_channel cs = { ocw_slice_str("api-side"), 0, {0}, {0} };
+    CHECK(ocw_encode_create_channel(&w, OCW_PROTOCOL_VERSION, &cs) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    for (int k = 0; k < 8 && !side; k++) {              /* past #general's own, the topic's */
+        static ocw_channel_info ci;
+        if (read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) != 0 || ocw_decode_channel_info(&p, &ci) != OCW_OK) break;
+        if (ci.name.len == 8 && !memcmp(ci.name.ptr, "api-side", 8)) side = ci.channel_id;
+    }
+    CHECK(side != 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op inv2 = { side, agent };
+    CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv2) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    snprintf(body, sizeof body, "channel=C%llu&users=U%llu", (unsigned long long)side, (unsigned long long)bob);
+    CHECK(api_call("POST", "conversations.invite", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"permission_denied\"") != NULL);     /* only people put people in channels */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu;",
+             (unsigned long long)side, (unsigned long long)bob);
+    CHECK(mcp_scalar(db, q) == 0);
+    snprintf(body, sizeof body, "channel=C1&users=U%llu", (unsigned long long)bob);
+    CHECK(api_call("POST", "conversations.invite", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"already_in_channel\"") != NULL);
+    snprintf(body, sizeof body, "channel=C1&user=U%llu", (unsigned long long)bob);
+    CHECK(api_call("POST", "conversations.kick", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL);                          /* any member's, as on the wire */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=1 AND user_id=%llu;", (unsigned long long)bob);
+    CHECK(mcp_scalar(db, q) == 0);
+    CHECK(api_call("POST", "conversations.kick", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"not_in_channel\"") != NULL);
+    snprintf(body, sizeof body, "channel=C%llu", (unsigned long long)side);
+    CHECK(api_call("POST", "conversations.leave", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu;",
+             (unsigned long long)side, (unsigned long long)agent);
+    CHECK(mcp_scalar(db, q) == 0);
+    CHECK(api_call("POST", "conversations.leave", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"channel_not_found\"") != NULL);
+
+    /* Groups: managed by owners and admins (REQ-307), so refused to the agent
+     * as a member; as an admin, made, its people set, disabled -- no longer
+     * mentionable -- and enabled again. */
+    CHECK(api_call("POST", "usergroups.create", tok, API_FORM, "name=Oncall&handle=oncall", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"permission_denied\"") != NULL);
+    snprintf(q, sizeof q, "UPDATE users SET role='admin' WHERE id=%llu;", (unsigned long long)agent);
+    CHECK(sqlite3_exec(db, q, NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(api_call("POST", "usergroups.create", tok, API_FORM, "name=Oncall&handle=oncall", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true,\"usergroup\":{\"id\":\"S") && strstr(resp, "\"handle\":\"oncall\""));
+    char sg[32];
+    api_str(resp, "id", sg, sizeof sg);
+    snprintf(body, sizeof body, "usergroup=%s&users=U%llu,U%llu", sg, (unsigned long long)alice, (unsigned long long)bob);
+    CHECK(api_call("POST", "usergroups.users.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"user_count\":2") != NULL);
+    snprintf(body, sizeof body, "usergroup=%s&users=U%llu", sg, (unsigned long long)bob);
+    CHECK(api_call("POST", "usergroups.users.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"users\":[\"U%llu\"]", (unsigned long long)bob);
+    CHECK(strstr(resp, "\"user_count\":1") && strstr(resp, want));
+    snprintf(body, sizeof body, "usergroup=%s&description=pager", sg);
+    CHECK(api_call("POST", "usergroups.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"description\":\"pager\"") && strstr(resp, "\"handle\":\"oncall\""));
+    snprintf(body, sizeof body, "usergroup=%s", sg);
+    CHECK(api_call("POST", "usergroups.disable", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && !strstr(resp, "\"date_delete\":0"));
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=paging%20%40oncall", NULL, resp, sizeof resp) == 200);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM mentions WHERE group_id IS NOT NULL;") == 0);
+    CHECK(api_call("POST", "usergroups.enable", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"date_delete\":0") != NULL);
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=paging%20%40oncall%20again", NULL, resp, sizeof resp) == 200);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM mentions WHERE group_id IS NOT NULL;") == 1);
+
+    /* As an admin: bookmarks added, edited, removed. */
+    CHECK(api_call("POST", "bookmarks.add", tok, API_FORM, "channel_id=C1&title=Docs&type=link&link=https%3A%2F%2Fexample.com%2F",
+                   NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true,\"bookmark\":{\"id\":\"Bk") && strstr(resp, "\"title\":\"Docs\""));
+    char bk[32];
+    api_str(resp, "id", bk, sizeof bk);
+    snprintf(body, sizeof body, "channel_id=C1&bookmark_id=%s&title=Handbook", bk);
+    CHECK(api_call("POST", "bookmarks.edit", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"title\":\"Handbook\"") && strstr(resp, "\"link\":\"https://example.com/\""));
+    CHECK(api_call("POST", "bookmarks.remove", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":true}") != NULL);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM channel_bookmarks WHERE channel_id=1;") == 0);
+
+    /* Every call one audit row: what was posted named by its id, never its text. */
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action='api.chat.postMessage' AND outcome=1"
+                         " AND detail LIKE '% message=%';") == 6);
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'api.%' AND (detail LIKE '%hello%'"
+                         " OR detail LIKE '%once%' OR detail LIKE '%paging%' OR target LIKE '%hello%');") == 0);
+
+    /* An encrypted conversation is never reached, even one the agent were in:
+     * not listed, not read, not posted to. */
+    char seer[96];
+    api_token(&a, &agent, "seer", "channels:read groups:read channels:history groups:history chat:write", seer, sizeof seer, NULL);
+    snprintf(q, sizeof q, "INSERT INTO channels(id,kind,is_public,created_at_ms,dm_key,e2e) VALUES(9301,'dm',0,1,'e2e-api',1);"
+             "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES(9301,%llu,1),(9301,%llu,1);",
+             (unsigned long long)alice, (unsigned long long)agent);
+    CHECK(sqlite3_exec(db, q, NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(api_call("POST", "conversations.list", seer, API_FORM, "types=public_channel,private_channel", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && !strstr(resp, "C9301"));
+    CHECK(api_call("POST", "conversations.history", seer, API_FORM, "channel=C9301", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"channel_not_found\"}") != NULL);
+    CHECK(api_call("POST", "chat.postMessage", seer, API_FORM, "channel=C9301&text=x", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"channel_not_found\"}") != NULL);
+
+    /* Taken out of #general by alice: its next call there finds nothing. */
+    CHECK(api_call("POST", "conversations.history", seer, API_FORM, "channel=C1&limit=1", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") != NULL);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op rm = { OCD_DEFAULT_CHANNEL, agent };
+    CHECK(ocw_encode_remove_from_channel(&w, OCW_PROTOCOL_VERSION, &rm) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    CHECK(api_call("POST", "conversations.history", seer, API_FORM, "channel=C1&limit=1", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"channel_not_found\"}") != NULL);
+    CHECK(api_call("POST", "chat.postMessage", seer, API_FORM, "channel=C1&text=still%20here%3F", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"channel_not_found\"}") != NULL);
+
+    sqlite3_close(db);
+    client_close(&a);
+    db_unlink("itest_api_writes.db");
+    own_end(&own);
+}
+
+/* An upload to the address files.getUploadURLExternal gave: the head, then the
+ * body in pieces of `piece`, each run before the next is sent, as a client
+ * streams one. `declared` is the Content-Length sent. The status, and the
+ * response in `resp`. */
+static int api_upload(const char *path, const uint8_t *data, size_t len, size_t declared, size_t piece, char *resp,
+                      size_t cap) {
+    client h;
+    if (http_seam_open(&h) != 0) return -1;
+    char head[400];
+    int hl = snprintf(head, sizeof head, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\n"
+                      "Content-Length: %zu\r\nConnection: close\r\n\r\n", path, declared);
+    int st = -1;
+    resp[0] = '\0';
+    if (send_frame(&h, (const uint8_t *)head, (size_t)hl) == 0) {
+        for (size_t o = 0; o < len; o += piece) {
+            size_t n = len - o < piece ? len - o : piece;
+            if (send_frame(&h, data + o, n) != 0) break;
+            seam_work(g_d);
+        }
+        seam_work(g_d);
+        http_read_response(&h, resp, cap);
+        if (strncmp(resp, "HTTP/1.1 ", 9) == 0) st = atoi(resp + 9);
+    }
+    client_close(&h);
+    return st;
+}
+
+/* The path of an upload address the API gave, from its answer. */
+static void api_upload_path(const char *resp, char *out, size_t cap) {
+    char url[400];
+    api_str(resp, "upload_url", url, sizeof url);
+    const char *p = strstr(url, OCD_WEBAPI_UPLOAD_PATH);
+    snprintf(out, cap, "%s", p ? p : "/nowhere");
+}
+
+/* A file fetched with `token`: the status; its body in `body` (its length in *blen). */
+static int api_download(const char *file, const char *token, uint8_t *body, size_t cap, size_t *blen) {
+    static char resp[1u << 21];
+    char path[64];
+    snprintf(path, sizeof path, "file/%s", file);
+    int st = api_call("GET", path, token, NULL, NULL, NULL, resp, sizeof resp);
+    *blen = 0;
+    const char *b = strstr(resp, "\r\n\r\n");
+    if (b) {
+        b += 4;
+        size_t n = 0;
+        const uint8_t *all = NULL;
+        (void)all;
+        /* The body may hold NULs: its length is the Content-Length. */
+        const char *cl = strstr(resp, "Content-Length: ");
+        n = cl ? (size_t)strtoull(cl + 16, NULL, 10) : strlen(b);
+        if (n > cap) n = cap;
+        memcpy(body, b, n);
+        *blen = n;
+    }
+    return st;
+}
+
+/* Files over the API (API.md §9): an upload's address, given once and good
+ * once, its bytes streamed in pieces through the attachment path and held to
+ * the length given; shared into a channel as the agent's message, seen there
+ * by any agent in it and by no other, fetched whole with a token; listed;
+ * deleted only by its uploader, as a client deletes the message it is on. */
+static void test_api_files(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_api_files.db") == 0);
+    if (!own.dbw) return;
+    uint64_t alice = ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    CHECK(alice != 0);
+    static char resp[1u << 21];
+    static uint8_t data[3u * OCW_ATTACH_CHUNK_SIZE + 17], got[sizeof data + 16];
+    for (size_t i = 0; i < sizeof data; i++) data[i] = (uint8_t)(i * 13 + (i >> 8));
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t agent = 0, other = 0, out = 0;
+    char tok[96], otok[96], ro[96], outtok[96], path[200], fid[32], q[300];
+    api_token(&a, &agent, "Files", "files:write files:read chat:write", tok, sizeof tok, NULL);
+    api_token(&a, &other, "Reader", "files:read files:write", otok, sizeof otok, NULL);
+    api_token(&a, &other, "noscope", "channels:read", ro, sizeof ro, NULL);
+    api_token(&a, &out, "Outsider", "files:read", outtok, sizeof outtok, NULL);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    for (int i = 0; i < 2; i++) {
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_channel_member_op inv = { OCD_DEFAULT_CHANNEL, i ? other : agent };
+        CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    }
+
+    /* An address: an upload of a length, held to the attachment limits. */
+    CHECK(api_call("POST", "files.getUploadURLExternal", tok, API_FORM, "filename=notes.txt", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"invalid_arguments\"}") != NULL);
+    snprintf(q, sizeof q, "filename=big.bin&length=%llu", (unsigned long long)OCW_MAX_ATTACHMENT_SIZE + 1);
+    CHECK(api_call("POST", "files.getUploadURLExternal", tok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_too_large\"}") != NULL);
+    snprintf(q, sizeof q, "filename=notes.txt&length=%zu", sizeof data);
+    CHECK(api_call("POST", "files.getUploadURLExternal", tok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"upload_url\":\"https://x" OCD_WEBAPI_UPLOAD_PATH));
+    api_str(resp, "file_id", fid, sizeof fid);
+    api_upload_path(resp, path, sizeof path);
+    CHECK(fid[0] == 'F' && strlen(path) == sizeof OCD_WEBAPI_UPLOAD_PATH - 1 + OCD_WEBAPI_TICKET_LEN);
+    uint64_t file = strtoull(fid + 1, NULL, 10);
+    snprintf(q, sizeof q, "file=%s", fid);
+    CHECK(api_call("POST", "files.info", tok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_not_found\"}") != NULL);   /* nothing sent yet */
+
+    /* Its bytes, streamed in pieces smaller and larger than a chunk. */
+    CHECK(api_upload(path, data, sizeof data, sizeof data, 40000, resp, sizeof resp) == 200);
+    snprintf(q, sizeof q, "OK - %zu", sizeof data);
+    CHECK(strstr(resp, q) != NULL);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM attachments WHERE id=%llu AND size=%zu AND length(sha256)=32"
+             " AND mime='text/plain' AND message_id IS NULL;", (unsigned long long)file, sizeof data);
+    CHECK(main_db_int(q) == 1);
+    /* Good once. */
+    CHECK(api_upload(path, data, 10, 10, 10, resp, sizeof resp) == 404);
+    CHECK(strstr(resp, "invalid upload address") != NULL);
+    /* Held to the length given. */
+    CHECK(api_call("POST", "files.getUploadURLExternal", tok, API_FORM, "filename=short.txt&length=5", NULL, resp, sizeof resp) == 200);
+    char path2[200];
+    api_upload_path(resp, path2, sizeof path2);
+    CHECK(api_upload(path2, data, 4, 4, 4, resp, sizeof resp) == 400);
+    CHECK(api_upload("/api/file/upload/0123", data, 4, 4, 4, resp, sizeof resp) == 404);
+
+    /* The agent's own, before it is shared; nobody else's. */
+    snprintf(q, sizeof q, "file=%s", fid);
+    CHECK(api_call("POST", "files.info", tok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"channels\":[]") && strstr(resp, "\"name\":\"notes.txt\""));
+    CHECK(api_call("POST", "files.info", otok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_not_found\"}") != NULL);
+
+    /* Shared into #general, with a comment: the agent's message, carrying it. */
+    CHECK(api_call("POST", "files.completeUploadExternal", tok, API_FORM, "files=%5B%7B%22id%22%3A%22F999999%22%7D%5D&channel_id=C1",
+                   NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_not_found\"}") != NULL);
+    char body[300];
+    snprintf(body, sizeof body, "{\"files\":[{\"id\":\"%s\",\"title\":\"Notes\"}],\"channel_id\":\"C1\",\"initial_comment\":\"the notes\"}", fid);
+    CHECK(api_call("POST", "files.completeUploadExternal", tok, API_JSON, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"channels\":[\"C1\"]"));
+    CHECK(read_type(&a, OCW_MSG_BROADCAST, &hdr, &p) == 0);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=%llu"
+             " AND m.author_id=%llu AND m.channel_id=1 AND CAST(m.body AS TEXT)='the notes';",
+             (unsigned long long)file, (unsigned long long)agent);
+    CHECK(main_db_int(q) == 1);
+    CHECK(api_call("POST", "files.completeUploadExternal", tok, API_JSON, body, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_not_found\"}") != NULL);   /* shared once */
+
+    /* Seen by an agent in the channel, with where to fetch it; not by one outside. */
+    snprintf(q, sizeof q, "file=%s", fid);
+    CHECK(api_call("POST", "files.info", otok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"url_private\":\"https://x" OCD_WEBAPI_FILE_PATH));
+    CHECK(api_call("POST", "files.info", outtok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_not_found\"}") != NULL);
+    CHECK(api_call("POST", "files.list", otok, API_FORM, "channel=C1", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, fid) && strstr(resp, "\"paging\":{\"count\":100,\"total\":1,\"page\":1,\"pages\":1}"));
+    CHECK(api_call("POST", "files.list", outtok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"files\":[]") != NULL);
+
+    /* Fetched whole with a token that may read files, and by no other. */
+    size_t gl = 0;
+    CHECK(api_download(fid, otok, got, sizeof got, &gl) == 200);
+    CHECK(gl == sizeof data && memcmp(got, data, sizeof data) == 0);
+    CHECK(api_download(fid, outtok, got, sizeof got, &gl) == 404);
+    CHECK(api_download(fid, ro, got, sizeof got, &gl) == 200);
+    CHECK(gl > 0 && strstr((const char *)got, "\"error\":\"missing_scope\"") != NULL);
+    CHECK(api_download(fid, NULL, got, sizeof got, &gl) == 200);
+    CHECK(gl > 0 && strstr((const char *)got, "\"error\":\"invalid_auth\"") != NULL);
+    CHECK(api_download("F0", otok, got, sizeof got, &gl) == 404);
+
+    /* Deleted only by its uploader: its message goes, as a client deletes it. */
+    snprintf(q, sizeof q, "file=%s", fid);
+    CHECK(api_call("POST", "files.delete", otok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"cant_delete_file\"}") != NULL);
+    CHECK(api_call("POST", "files.delete", tok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") != NULL);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE author_id=%llu AND deleted_at_ms IS NOT NULL;", (unsigned long long)agent);
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "file=%s", fid);
+    CHECK(api_call("POST", "files.info", otok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_not_found\"}") != NULL);
+
+    /* Audited, without a name, a byte or a ticket. */
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE action='api.files.upload' AND outcome=1 AND detail LIKE '%file=%';") == 1);
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE action='api.files.download' AND outcome=1;") == 1);
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE action LIKE 'api.files.%' AND (detail LIKE '%notes%'"
+                      " OR detail LIKE '%upload/%');") == 0);
+    client_close(&a);
+    db_unlink("itest_api_files.db");
+    own_end(&own);
+}
+
+/* An API post is checked as a client's is: replaced where the check replaces,
+ * refused where it blocks, answered either way. */
+static void test_api_dlp(void) {
+    daemon_t own;
+    if (dlp_up(&own, "itest_api_dlp.db", "closed", "allow", 2000) != 0) { CHECK(0); return; }
+    client a;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    uint64_t ua = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    uint64_t agent = 0;
+    char tok[96], heard[512];
+    static char resp[16384];
+    api_token(&a, &agent, "Poster", "chat:write", tok, sizeof tok, NULL);
+    ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_channel_member_op inv = { OCD_DEFAULT_CHANNEL, agent };
+    CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+    for (int k = 0; k < 2; k++) {
+        if (k) dlp_script(BLOCK_NO);
+        client h;
+        CHECK(http_seam_open(&h) == 0);
+        const char *hb = k ? "channel=C1&text=the%20merger%20is%20on" : "channel=C1&text=my%20SSN%20is%20" DLP_SSN;
+        char req[1024];
+        int rn = snprintf(req, sizeof req, "POST /api/chat.postMessage HTTP/1.1\r\nHost: x\r\nContent-Type: " API_FORM "\r\n"
+                          "Authorization: Bearer %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s", tok, strlen(hb), hb);
+        CHECK(send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0);
+        if (!k) {
+            CHECK(dlp_heard(&a, heard, sizeof heard) != 0 && !strcmp(heard, "my SSN is [redacted SSN]"));
+            CHECK(dlp_asked("\"event\":\"send\""));
+        }
+        seam_work(g_d);                                 /* its verdict */
+        http_read_response(&h, resp, sizeof resp);
+        client_close(&h);
+        if (!k) CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "[redacted SSN]") && !strstr(resp, DLP_SSN));
+        else CHECK(strstr(resp, "{\"ok\":false,\"error\":\"content_blocked\",\"reason\":\"that is not allowed here\"}") != NULL);
+    }
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%merger%';") == 0);
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE action='api.chat.postMessage' AND outcome=0"
+                      " AND detail LIKE '%error=content_blocked';") == 1);
+
+    /* An upload is checked as a client's is, before it is kept: blocked, it
+     * is refused, and its bytes go. */
+    char ftok[96], path[200], fid[32], q[200];
+    api_token(&a, &agent, "Files", "files:write files:read", ftok, sizeof ftok, NULL);
+    CHECK(api_call("POST", "files.getUploadURLExternal", ftok, API_FORM, "filename=plan.txt&length=12", NULL, resp, sizeof resp) == 200);
+    api_str(resp, "file_id", fid, sizeof fid);
+    api_upload_path(resp, path, sizeof path);
+    dlp_script(BLOCK_NO);
+    CHECK(api_upload(path, (const uint8_t *)"the merger!!", 12, 12, 5, resp, sizeof resp) == 403);
+    CHECK(strstr(resp, "content_blocked: that is not allowed here") != NULL);
+    CHECK(dlp_asked("\"kind\":\"file\"") && dlp_asked("\"name\":\"plan.txt\""));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM attachments WHERE id=%llu AND sha256 IS NULL;", (unsigned long long)strtoull(fid + 1, NULL, 10));
+    CHECK(main_db_int(q) == 1);
+    snprintf(q, sizeof q, "file=%s", fid);
+    CHECK(api_call("POST", "files.info", ftok, API_FORM, q, NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "{\"ok\":false,\"error\":\"file_not_found\"}") != NULL);
+    CHECK(main_db_int("SELECT COUNT(*) FROM audit_log WHERE action='api.files.upload' AND outcome=0"
+                       " AND detail LIKE '%error=content_blocked';") == 1);
+    client_close(&a);
+    dlp_down(&own);
+}
+
 /* Every way someone's words are stored, each allowed, replaced and blocked. */
 static void test_dlp_paths(void) {
     daemon_t own;
@@ -14005,6 +14947,12 @@ int run_netloop_tests(void) {
         test_agent_vertical();
         test_mcp_off();
         test_mcp_wire();
+        test_api_off();
+        test_api_wire();
+        test_api_reads();
+        test_api_writes();
+        test_api_dlp();
+        test_api_files();
         test_search_channels();
         test_widget_off();
         test_widget_wire();

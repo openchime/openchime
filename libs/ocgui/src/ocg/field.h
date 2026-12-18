@@ -5,6 +5,7 @@
 
 #include "ocg/ui.h"
 #include "ocg/draw.h"
+#include "ocw/scopes.h"   /* OCW_SCOPES_MAX: a token's form lists every scope */
 
 /* ---- the drawn text fields ----------------------------------------------
  * Every box you type a line into -- the sidebar filter, search, the palette,
@@ -25,7 +26,9 @@
 /* And twenty more: a workspace's own profile fields (PROFILE_FIELDS), shown
  * on the same screen after the built-in seven; a form taller than its card
  * scrolls (ocg_modal_draw_form). */
-#define OCG_FORM_MAX_FIELDS (7 + (int)OCW_MAX_PROFILE_FIELDS)
+/* A profile's form, or a token's: its two names and every scope. */
+#define OCG_FORM_MAX_FIELDS (7 + (int)OCW_MAX_PROFILE_FIELDS > 2 + OCW_SCOPES_MAX ? \
+                             7 + (int)OCW_MAX_PROFILE_FIELDS : 2 + OCW_SCOPES_MAX)
 
 typedef struct { int32_t x, y; } ocg_ipoint;
 

@@ -36,6 +36,7 @@
 #include "ocd/totp.h"
 #include "ocd/webauthn.h"
 #include "ocd/sum_store.h"    /* summaries purged with what they say (ARCH-116) */
+#include "ocd/webapi.h"       /* a message's ts in an app's events (ARCH-131) */
 #include "ocd/sum_worker.h"
 
 #include <pthread.h>
@@ -400,6 +401,25 @@ ocd_dbres *ocd_dbw_process_logout(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_mark_all_read(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_mark_thread_read(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_mcp_audit(sqlite3 *db, const ocd_job *j);
+/* The HTTP API (dbwriter.webapi.c): a reading method on a reader's connection,
+ * and a writing one on the writer's. */
+ocd_dbres *ocd_dbw_process_webapi_read(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_webapi_write(ocd_dbwriter *w, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_webapi_upload(sqlite3 *db, const ocd_job *j);
+/* Whether an agent may see a file through the API: shared in a channel it is
+ * in, or its own upload not yet shared (API.md §9). */
+int ocd_dbw_webapi_file_seen(sqlite3 *db, uint64_t attachment_id, uint64_t agent);
+/* A write job run as the writer runs it, for one that acts through another's:
+ * the HTTP API's methods through the wire's jobs. */
+ocd_dbres *ocd_dbw_process_write(ocd_dbwriter *w, const ocd_job *j);
+/* A user group disabled (1) or enabled again (0), by who may manage it
+ * (REQ-307): GROUP_DELETED to the clients for one disabled, GROUP_CHANGED for
+ * one enabled, or GROUP_ERR. */
+ocd_dbres *ocd_dbw_process_group_disable(sqlite3 *db, const ocd_job *j, int disable);
+int ocd_dbw_group_disabled(sqlite3 *db, uint64_t group_id);
+/* The workspace's id as outgoing webhooks and the HTTP API name it: "T" and
+ * its enrollment's audience, or "T0" before it has one. */
+void ocd_dbw_team_id(sqlite3 *db, char *out, size_t cap);
 ocd_dbres *ocd_dbw_process_mcp_channels(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_mcp_read(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_mcp_search(sqlite3 *db, const ocd_job *j);
@@ -596,6 +616,9 @@ void ocd_dbw_sb_str(owh_sb *b, const char *s);
 void ocd_dbw_sb_fmt(owh_sb *b, const char *fmt, ...);
 void ocd_dbw_sb_json(owh_sb *b, const char *s, size_t n);
 void ocd_dbw_sb_jstr(owh_sb *b, const char *s);
+/* A body's text as an app reads it, a JSON string: mentions as `<@U42>`,
+ * `<!here>`, `<!channel>`, `<!everyone>` (WEBHOOKS.md). */
+void ocd_dbw_owh_text(sqlite3 *db, owh_sb *b, uint64_t channel_id, const char *body, size_t len);
 int ocd_dbw_owh_channel_named(sqlite3 *db, uint64_t channel_id);
 uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type, size_t *n);
 void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *event);

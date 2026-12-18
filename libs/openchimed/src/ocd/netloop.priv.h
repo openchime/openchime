@@ -47,8 +47,10 @@
 #include "ocd/webstep.h"     /* a local account's second step (AUTH.md §8.6) */
 #include "ocx/hpke.h"  /* ocx_e2e_wipe */
 #include "ocw/protocol.h"
+#include "ocw/scopes.h"     /* ocw_scopes_has: what a token may do (MCP, the HTTP API) */
 #include "ocd/ratelimit.h"
 #include "ocd/mcp.h"
+#include "ocd/webapi.h"   /* the HTTP API (API.md) */
 #include "ocd/oauth.h"   /* the MCP authorization server (AUTH.md §8.13) */
 #include "ocd/https_client.h"
 #include <netdb.h>
@@ -331,6 +333,7 @@ typedef struct conn_s {
     int          http_pending;
     struct web_req *web;         /* a sign-in page's post awaiting its check (AUTH.md §8.10) */
     struct mcp_req *mcp;         /* an MCP request awaiting the writer (docs/details/MCP.md) */
+    struct wa_req  *wa;          /* an HTTP API call awaiting the writer (docs/details/API.md) */
     struct oa_req *oa;           /* an OAuth request awaiting the writer (AUTH.md §8.13) */
     struct wg_req *wg;           /* a web widget request awaiting the writer (WEB-WIDGET.md) */
     int          widget_ws;      /* the web widget's WebSocket: its frames are the widget's JSON;
@@ -733,6 +736,7 @@ typedef struct {
     size_t       hlen, hcap, need;
     const ocd_http_route *route;
     int          http_done;
+    uint64_t     stream_left;   /* an OCD_HTTP_STREAM body still to come, as BODY events */
     /* The web widget's WebSocket, upgraded: each feed one text message, and
      * what the loop writes left as it wrote it (JSON, a line an object). */
     int          ws_text;
@@ -1074,6 +1078,26 @@ int ocd_nl_handle_hello(conn *c, ocw_rbuf *payload, ocd_dbwriter *dbw);
 int ocd_nl_hex_decode(const char *hex, size_t hexlen, uint8_t *out, size_t outcap);
 int ocd_nl_index_add(conn *c);
 int ocd_nl_mcp_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* The HTTP API (netloop.webapi.c, API.md): a result for a connection carrying
+ * a call, 1 when consumed; a call's state freed; the budgets forgotten. */
+int ocd_nl_webapi_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* An API post the content check refused (`blocked`, with its reason) or could
+ * not check: answered and audited. */
+void ocd_nl_webapi_refused(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t conn_id, int blocked, const char *reason);
+void ocd_nl_webapi_req_free(struct wa_req *w);
+/* Files over HTTP (netloop.webapi.c, API.md §9). Whether the connection is
+ * held unread while an upload's address is looked up; a streamed body's
+ * piece (0, or -1 to close); a transfer result for an API connection (1 if
+ * taken); the download pump's; an upload finalized, or refused by the content
+ * check; and whether a download is all written, so its connection may close. */
+int  ocd_nl_webapi_hold(const conn *c);
+int  ocd_nl_webapi_body(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, const uint8_t *data, size_t len);
+int  ocd_nl_webapi_xfer(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_xfer_job *j);
+void ocd_nl_webapi_pump(conn *c);
+void ocd_nl_webapi_uploaded(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, uint64_t attachment_id, uint64_t size);
+void ocd_nl_webapi_upload_refused(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, int blocked, const char *reason);
+int  ocd_nl_webapi_sent(const conn *c);
+void ocd_nl_webapi_reset(void);
 int ocd_nl_network_allowed(const ocd_trusted_proxies *allowed, const struct sockaddr_storage *ss);
 int ocd_nl_network_allowed_text(const ocd_trusted_proxies *allowed, const char *src);
 int ocd_nl_oa_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
@@ -1142,6 +1166,11 @@ void ocd_nl_handle_device_begin(conn *c, const ocw_auth_device_begin *b, ocd_dbw
 void ocd_nl_handle_device_poll(conn *c, const ocw_auth_device_poll *dp);
 void ocd_nl_hex_encode(const uint8_t *in, size_t n, char *out);
 void ocd_nl_http_reply(conn *c, int status, const char *ctype, const char *body, size_t blen);
+/* The token of a request's `Authorization: Bearer <token>`, the scheme in
+ * any case and spaces after it skipped: 1 with *tok and *len set, or 0 when
+ * there is none. Every surface a token opens (MCP, the HTTP API, SCIM) reads
+ * it here. */
+int ocd_nl_bearer(const ocd_http_req *req, const char **tok, size_t *len);
 void ocd_nl_live_compact(void);
 void ocd_nl_loop_state_free(conn **conns);
 void ocd_nl_loop_sweeps(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t *last_sweep);
@@ -1451,6 +1480,7 @@ extern const struct ocd_callrec_codecs *ocd_nl_callrec_codecs;
 extern int ocd_nl_callrec_held;
 void ocd_nl_landing_publish(void);
 int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
+int ocd_nl_on_webapi(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
 /* SCIM provisioning (scim.h, AUTH.md §8.14): a request under /scim/, and its answer. */
 int  ocd_nl_on_scim(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
 void ocd_nl_result_scim(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);

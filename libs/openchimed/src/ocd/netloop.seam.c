@@ -440,7 +440,18 @@ static void seam_http_refuse(ocd_netloop_test *t, seam_conn *s, int status, cons
     seam_http_answer(t, s, head, hl, b, blen);
 }
 
+static ocd_io_event *seam_req_event(seam_conn *s, const ocd_http_req *req);
+
+/* A streamed body's bytes as they come, as the I/O thread posts them. */
+static void seam_stream_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *chunk, size_t n) {
+    if (n > s->stream_left) n = (size_t)s->stream_left;
+    if (!n) return;
+    s->stream_left -= n;
+    seam_post(t, s, seam_event(s, OCD_IO_BODY, chunk, n));
+}
+
 static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *chunk, size_t n) {
+    if (s->stream_left) { seam_stream_bytes(t, s, chunk, n); return; }
     if (s->http_done) return;
     if (s->route && n > s->need - s->hlen) n = s->need - s->hlen;
     if (s->hlen + n > s->hcap) {
@@ -463,6 +474,21 @@ static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *ch
         if (req.content_length > rt->max_body) { seam_http_refuse(t, s, 413, NULL); return; }
         s->route = rt;
         s->need = req.head_len + req.content_length;
+        if (rt->kind == OCD_HTTP_STREAM) {
+            req.body = NULL; req.body_len = 0;
+            ocd_io_event *e = seam_req_event(s, &req);
+            if (e) e->stream_len = req.content_length;
+            s->http_done = 1;
+            s->stream_left = req.content_length;
+            size_t had = s->hlen - req.head_len;
+            uint8_t *rest = had ? malloc(had) : NULL;
+            if (rest) memcpy(rest, s->hin + req.head_len, had);
+            free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+            seam_post(t, s, e);
+            if (rest) seam_stream_bytes(t, s, rest, had);
+            free(rest);
+            return;
+        }
     }
     if (s->hlen < s->need) return;
     const ocd_http_route *rt = s->route;
@@ -501,26 +527,36 @@ static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *ch
         return;
     }
     s->http_done = 1;
+    ocd_io_event *e = seam_req_event(s, &req);
+    free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
+    seam_post(t, s, e);
+}
+
+static ocd_io_event *seam_req_event(seam_conn *s, const ocd_http_req *rq) {
+    const ocd_http_req req = *rq;
     size_t len = req.method_len + req.path_len + req.body_len + req.host_len + req.origin_len +
-                 req.authorization_len + req.mcp_version_len + req.mcp_method_len + req.mcp_name_len;
+                 req.authorization_len + req.mcp_version_len + req.mcp_method_len + req.mcp_name_len + req.idem_key_len;
     ocd_io_event *e = seam_event(s, OCD_IO_HTTP_REQ, NULL, 0);
     if (e && len && !(e->data = malloc(len))) { free(e); e = NULL; }
     if (e) {
         uint8_t *o = e->data;
-        const char *parts[9] = { req.method, req.path, req.body, req.host, req.origin, req.authorization,
-                                 req.mcp_version, req.mcp_method, req.mcp_name };
-        size_t lens[9] = { req.method_len, req.path_len, req.body_len, req.host_len, req.origin_len,
-                           req.authorization_len, req.mcp_version_len, req.mcp_method_len, req.mcp_name_len };
-        for (int i = 0; i < 9; i++) if (lens[i]) { memcpy(o, parts[i], lens[i]); o += lens[i]; }
+        /* The mail webhook's two headers are not carried here: the seam has
+         * none, so Idempotency-Key follows the MCP ones directly. */
+        const char *parts[10] = { req.method, req.path, req.body, req.host, req.origin, req.authorization,
+                                  req.mcp_version, req.mcp_method, req.mcp_name, req.idem_key };
+        size_t lens[10] = { req.method_len, req.path_len, req.body_len, req.host_len, req.origin_len,
+                            req.authorization_len, req.mcp_version_len, req.mcp_method_len, req.mcp_name_len,
+                            req.idem_key_len };
+        for (int i = 0; i < 10; i++) if (lens[i]) { memcpy(o, parts[i], lens[i]); o += lens[i]; }
         e->len = len;
         e->method_len = req.method_len; e->path_len = req.path_len; e->body_len = req.body_len;
         e->host_len = req.host_len; e->origin_len = req.origin_len;
         e->auth_len = req.authorization_len; e->mcpv_len = req.mcp_version_len;
         e->mcpm_len = req.mcp_method_len; e->mcpn_len = req.mcp_name_len;
+        e->idem_len = req.idem_key_len;
         e->is_json = req.is_json; e->is_form = req.is_form;
     }
-    free(s->hin); s->hin = NULL; s->hlen = s->hcap = 0;
-    seam_post(t, s, e);
+    return e;
 }
 
 int ocd_netloop_seam_feed_to(ocd_netloop_test *t, uint64_t id, const uint8_t *data, size_t len) {
@@ -688,6 +724,7 @@ void ocd_netloop_seam_stop(ocd_netloop_test *t) {
     ocd_websteps_free(ocd_nl_websteps); ocd_nl_websteps = NULL;
     ocd_nl_oa_fetches_wait();
     free(ocd_nl_mcp_toks); ocd_nl_mcp_toks = NULL; ocd_nl_mcp_ntoks = 0;
+    ocd_nl_webapi_reset();
     for (export_wait *wt = ocd_nl_export_waits, *next; wt; wt = next) { next = wt->next; free(wt); }
     ocd_nl_export_waits = NULL;
     for (export_fresh *f = ocd_nl_export_fresh, *next; f; f = next) { next = f->next; free(f); }

@@ -1229,7 +1229,7 @@ const char *ocd_dbw_owh_channel_type(sqlite3 *db, uint64_t channel_id) {
 /* A body's text as an app reads it: every mention of a person as `<@U42>`,
  * whichever form its author typed, and @here, @channel and @everyone as the
  * convention writes them. A name that names no member is left as written. */
-static void owh_text(sqlite3 *db, owh_sb *b, uint64_t channel_id, const char *body, size_t len) {
+void ocd_dbw_owh_text(sqlite3 *db, owh_sb *b, uint64_t channel_id, const char *body, size_t len) {
     oct_mention m[OCT_MENTION_MAX];
     size_t found = oct_mention_scan(body, len, m, OCT_MENTION_MAX);
     if (found > OCT_MENTION_MAX) found = OCT_MENTION_MAX;
@@ -1275,7 +1275,8 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     if (sqlite3_prepare_v2(db,
             "SELECT m.channel_id, m.author_id, COALESCE(m.body,''), COALESCE(m.parent_id,0), m.kind,"
             "       u.kind <> 'human', EXISTS(SELECT 1 FROM actions a WHERE a.message_id=m.id),"
-            "       COALESCE(m.deleted_by, 0)"
+            "       COALESCE(m.deleted_by, 0), m.created_at_ms,"
+            "       COALESCE((SELECT p.created_at_ms FROM messages p WHERE p.id = m.parent_id), 0)"
             "  FROM messages m JOIN users u ON u.id = m.author_id WHERE m.id=?1;", -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
         return;
@@ -1291,6 +1292,10 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     uint64_t parent = (uint64_t)sqlite3_column_int64(st, 3);
     int bot = sqlite3_column_int(st, 5), action = sqlite3_column_int(st, 6);
     uint64_t by = (uint64_t)sqlite3_column_int64(st, 7);
+    /* Each id as its `ts`, the second it was posted and the id (ARCH-131). */
+    char ts[OCD_WEBAPI_TS_MAX], pts[OCD_WEBAPI_TS_MAX];
+    ocd_webapi_ts(ts, (uint64_t)sqlite3_column_int64(st, 8), mid);
+    ocd_webapi_ts(pts, (uint64_t)sqlite3_column_int64(st, 9), parent);
     sqlite3_finalize(st);
     size_t n = 0;
     uint64_t *ids = body ? ocd_dbw_owh_wanted(db, cid, "message", &n) : NULL;
@@ -1302,12 +1307,12 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
         while (tlen && *text == ' ') { text++; tlen--; }
     }
     const char *ctype = ocd_dbw_owh_channel_type(db, cid);
-    unsigned long long c = (unsigned long long)cid, u = (unsigned long long)author, ts = (unsigned long long)mid;
+    unsigned long long c = (unsigned long long)cid, u = (unsigned long long)author;
     owh_sb b = { 0 };
     if (what == OWH_MSG_DELETED) {
         ocd_dbw_sb_fmt(&b, "{\"type\":\"message\",\"subtype\":\"message_deleted\",\"hidden\":true,"
-                   "\"channel\":\"C%llu\",\"channel_type\":\"%s\",\"deleted_ts\":\"%llu\","
-                   "\"ts\":\"%llu\",\"event_ts\":\"%llu\"", c, ctype, ts, ts, ts);
+                   "\"channel\":\"C%llu\",\"channel_type\":\"%s\",\"deleted_ts\":\"%s\","
+                   "\"ts\":\"%s\",\"event_ts\":\"%s\"", c, ctype, ts, ts, ts);
         if (by) ocd_dbw_sb_fmt(&b, ",\"user\":\"U%llu\"", (unsigned long long)by);
         ocd_dbw_sb_str(&b, "}");
     } else {
@@ -1317,17 +1322,17 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
         else if (what == OWH_MSG_NEW && action) ocd_dbw_sb_str(&m, ",\"subtype\":\"me_message\"");
         if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"channel\":\"C%llu\",\"channel_type\":\"%s\"", c, ctype);
         ocd_dbw_sb_fmt(&m, ",\"user\":\"U%llu\",\"text\":", u);
-        owh_text(db, &m, cid, text, tlen);
-        ocd_dbw_sb_fmt(&m, ",\"ts\":\"%llu\"", ts);
-        if (parent) ocd_dbw_sb_fmt(&m, ",\"thread_ts\":\"%llu\"", (unsigned long long)parent);
-        if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"event_ts\":\"%llu\"}", ts);
-        else ocd_dbw_sb_fmt(&m, ",\"edited\":{\"user\":\"U%llu\",\"ts\":\"%llu\"}}", u, ts);
+        ocd_dbw_owh_text(db, &m, cid, text, tlen);
+        ocd_dbw_sb_fmt(&m, ",\"ts\":\"%s\"", ts);
+        if (parent) ocd_dbw_sb_fmt(&m, ",\"thread_ts\":\"%s\"", pts);
+        if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"event_ts\":\"%s\"}", ts);
+        else ocd_dbw_sb_fmt(&m, ",\"edited\":{\"user\":\"U%llu\",\"ts\":\"%s\"}}", u, ts);
         if (what == OWH_MSG_NEW) ocd_dbw_sb_add(&b, m.p ? m.p : "", m.n);
         else {
             ocd_dbw_sb_fmt(&b, "{\"type\":\"message\",\"subtype\":\"message_changed\",\"hidden\":true,"
                        "\"channel\":\"C%llu\",\"channel_type\":\"%s\",\"message\":", c, ctype);
             ocd_dbw_sb_add(&b, m.p ? m.p : "", m.n);
-            ocd_dbw_sb_fmt(&b, ",\"ts\":\"%llu\",\"event_ts\":\"%llu\"}", ts, ts);
+            ocd_dbw_sb_fmt(&b, ",\"ts\":\"%s\",\"event_ts\":\"%s\"}", ts, ts);
         }
         if (m.bad) b.bad = 1;
         free(m.p);
@@ -1343,20 +1348,24 @@ static void owh_reaction(sqlite3 *db, uint64_t channel_id, uint64_t mid, uint64_
     size_t n = 0;
     uint64_t *ids = ocd_dbw_owh_wanted(db, channel_id, added ? "reaction_added" : "reaction_removed", &n);
     if (!n) { free(ids); return; }
-    uint64_t author = 0;
+    uint64_t author = 0, at_ms = 0;
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT author_id FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT author_id, created_at_ms FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
-        if (sqlite3_step(st) == SQLITE_ROW) author = (uint64_t)sqlite3_column_int64(st, 0);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            author = (uint64_t)sqlite3_column_int64(st, 0);
+            at_ms = (uint64_t)sqlite3_column_int64(st, 1);
+        }
     }
     sqlite3_finalize(st);
+    char ts[OCD_WEBAPI_TS_MAX];
+    ocd_webapi_ts(ts, at_ms, mid);
     owh_sb b = { 0 };
     ocd_dbw_sb_fmt(&b, "{\"type\":\"%s\",\"user\":\"U%llu\",\"reaction\":", added ? "reaction_added" : "reaction_removed",
            (unsigned long long)uid);
     ocd_dbw_sb_jstr(&b, emoji);
-    ocd_dbw_sb_fmt(&b, ",\"item_user\":\"U%llu\",\"item\":{\"type\":\"message\",\"channel\":\"C%llu\",\"ts\":\"%llu\"},"
-               "\"event_ts\":\"%llu\"}", (unsigned long long)author, (unsigned long long)channel_id,
-           (unsigned long long)mid, (unsigned long long)mid);
+    ocd_dbw_sb_fmt(&b, ",\"item_user\":\"U%llu\",\"item\":{\"type\":\"message\",\"channel\":\"C%llu\",\"ts\":\"%s\"},"
+               "\"event_ts\":\"%s\"}", (unsigned long long)author, (unsigned long long)channel_id, ts, ts);
     if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
     free(b.p);
     free(ids);
@@ -1603,6 +1612,7 @@ void ocd_dbw_store_mentions(sqlite3 *db, uint64_t mid, uint64_t channel_id,
          * a person not in the channel is (REQ-287), and in a public channel
          * still gets the mention (REQ-288). */
         uint64_t gid = m[i].kind == OCT_MENTION_USER && !m[i].user_id ? ocd_dbw_group_by_handle(db, m[i].name) : 0;
+        if (gid && ocd_dbw_group_disabled(db, gid)) continue;    /* a group disabled mentions nobody */
         if (gid) {
             ocd_group_row g;
             if (!ocd_dbw_load_group(db, gid, &g)) continue;

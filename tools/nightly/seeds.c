@@ -146,6 +146,9 @@ static void preauth_seeds(void) {
              "<item><title>One</title><link>https://a.example/1</link></item></channel></rss>");
     seed_str("feed", "atom", "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Blog</title><entry><title>A</title><id>tag:a</id>"
              "<link rel=\"alternate\" href=\"https://b.example/a?x=1&amp;y=2\"/><summary>&#x2014;</summary></entry></feed>");
+    seed_str("webapi", "form", "\x02limit=2\nchannel=C1&text=hello%20%3C%40U42%3E&ts=1780326902.000007&cursor=aDo3OjA");
+    seed_str("webapi", "json", "\x01\n{\"channel\":\"C1\",\"text\":\"a \\\"b\\\" \\u00e9\",\"limit\":20,\"inclusive\":true,\"files\":[{\"id\":\"F9\"}]}");
+    seed_str("webapi", "query", "\x04types=public_channel,private_channel&limit=0&oldest=1780326900");
     seed_str("json", "nested", "[{\"a\":[1,2,{\"b\":null}],\"c\":true,\"d\":\"\\ud83d\\ude00\\n\\\"\"},-0.5e3,18446744073709551615]");
 
     /* A "none" attestation, and a P-256 COSE key, as a browser makes them. */

@@ -2612,6 +2612,23 @@ static const char M0131_WIDGET_IDENTITY[] =
     "ALTER TABLE widget_sessions ADD COLUMN known INTEGER NOT NULL DEFAULT 0;"
     "ALTER TABLE widget_sessions ADD COLUMN name TEXT;";
 
+/* 0132: the HTTP API (docs/details/API.md). A user group set aside
+ * (usergroups.disable): NULL while it is in use; a disabled group keeps its
+ * members and its channels, is mentioned by nobody and is listed only when
+ * asked for. And what a post under an Idempotency-Key asked for, so the same
+ * key with another request is refused, not taken for a replay. And an upload
+ * an agent may still send (files.getUploadURLExternal): the address's ticket,
+ * as its SHA-256, taken once, by the token that asked, before it expires. */
+static const char M0132_API[] =
+    "ALTER TABLE user_groups ADD COLUMN disabled_at_ms INTEGER;"
+    "ALTER TABLE sent_messages ADD COLUMN request_digest BLOB;"
+    "CREATE TABLE api_uploads ("
+    "  attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id),"
+    "  ticket_hash   BLOB NOT NULL UNIQUE,"
+    "  token_id      INTEGER NOT NULL,"
+    "  expires_at_ms INTEGER NOT NULL"
+    ");";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2744,6 +2761,7 @@ const ocd_migration ocd_migrations[] = {
     { 129, M0129_IMPORTED },
     { 130, M0130_WIDGET_LANDING },
     { 131, M0131_WIDGET_IDENTITY },
+    { 132, M0132_API },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

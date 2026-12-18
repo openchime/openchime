@@ -1851,14 +1851,14 @@ static void test_agents_app(void) {
         char id[96], clip[400], nm[200];
         CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.agents") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "No agents yet. An agent acts through a token, in the channels it is added to."));
-        /* New agent: its name, the token's (first by default), fourteen scopes each described. */
+        /* New agent: its name, the token's (first by default), every scope described. */
         CHECK(ui_click_id(c, "admin.agents.new") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "New agent") && ui_shows(c, "Agent's name") && ui_shows(c, "Token's name") && ui_shows(c, "first"));
         CHECK(ui_check(c, "integrations", "agent_new_form", &UI_DEFAULT) == 0);
         CHECK(field_type(c, "helper") == 0);                                       /* the name, focused as it opens */
         CHECK(ui_click_id(c, "form.2") == 0 && ui_click_id(c, "form.4") == 0 && ui_sync(c) == 0);       /* chat:write, channels:history */
         {
-            int all = ocw_scope_count() == 14;
+            int all = ocw_scope_count() == 28;
             for (size_t k = 0; k < ocw_scope_count(); k++) {
                 char fid[16]; snprintf(fid, sizeof fid, "form.%zu", k + 2);
                 for (int j = 0; j < 30 && !(ui_tree_has(c, fid, NULL, 0) && ui_shows(c, ocw_scope_at(k)->desc)); j++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }

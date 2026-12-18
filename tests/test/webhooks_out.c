@@ -9,6 +9,7 @@
 #include "testenv.h"
 #include "ocd/dbwriter.h"
 #include "ocd/webhooks_out.h"
+#include "ocd/webapi.h"       /* a message's ts, as an envelope carries it */
 #include "ocd/totp.h"
 #include "ocd/widget.h"
 #include "ocd/config.h"
@@ -347,7 +348,9 @@ static void test_path(void) {
     memset(j->idem, 0x51, OCD_IDEM_LEN);
     ocd_job_set_body(j, "ship it", 7);
     ocd_dbwriter_submit(w, j);
-    ocd_dbres_free(wait_type(w, OCD_RES_SEND_OK));
+    r = wait_type(w, OCD_RES_SEND_OK);
+    uint64_t sent_id = r ? r->message_id : 0, sent_at = r ? r->server_time : 0;
+    ocd_dbres_free(r);
     CHECK(pass(w, o, &res) == 1 && !res.ok);
     for (int a = 1; a <= 3; a++) {
         clock_ahead((uint64_t)a * 120000u);
@@ -402,6 +405,15 @@ static void test_path(void) {
         CHECK(strcmp(e1, e4) == 0);
     }
     CHECK(strstr(rx.rec.body[1], "\"text\":\"ship it\"") != NULL);   /* contract: the message as sent */
+    /* Its ts, as delivered: the second it was posted and its id (ARCH-131),
+     * which reads back as naming that message. */
+    char ts[OCD_WEBAPI_TS_MAX], want[96];
+    ocd_webapi_ts(ts, sent_at, sent_id);
+    snprintf(want, sizeof want, "\"ts\":\"%s\"", ts);
+    CHECK(sent_id != 0 && strstr(rx.rec.body[1], want) != NULL);
+    uint64_t sec = 0, frac = 0;
+    int digits = 0;
+    CHECK(ocd_webapi_ts_parse(ts, strlen(ts), &sec, &frac, &digits) == 0 && ocd_webapi_ts_names(sec, frac, digits, sent_id, sent_at));
 
     ocd_dbwriter_stop(w);
     clock_ahead(0);

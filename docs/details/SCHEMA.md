@@ -3311,3 +3311,32 @@ ALTER TABLE widget_sessions ADD COLUMN name TEXT;
   each time. A visitor at `3` is kept when its chat ends idle; its `thread_root` and
   `channel_id` go back to `0`.
 - **`widget_sessions.name`** — the name the visitor gave, as it gave it, NULL until then.
+
+## 33dr. Migration 0132 — the HTTP API's group switch, repeated posts and uploads (REQ-350–354)
+
+```sql
+ALTER TABLE user_groups ADD COLUMN disabled_at_ms INTEGER;
+ALTER TABLE sent_messages ADD COLUMN request_digest BLOB;
+CREATE TABLE api_uploads (
+  attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id),
+  ticket_hash   BLOB NOT NULL UNIQUE,
+  token_id      INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+```
+
+- **`user_groups.disabled_at_ms`** — when `usergroups.disable` turned the group off
+  ([API.md](./API.md) §8.4), NULL while it is on. A disabled group keeps its members, is
+  left out of the groups the clients list, and a mention of its handle reaches nobody;
+  `usergroups.enable` sets it back to NULL.
+- **`sent_messages.request_digest`** — for a post made through the API under an
+  `Idempotency-Key` ([API.md](./API.md) §7), the SHA-256 of what was asked (its thread and
+  its text), so the same key with another request is refused as `idempotency_conflict`
+  rather than answered with the first message. NULL for every other send.
+- **`api_uploads`** — an upload an agent may still send ([API.md](./API.md) §9): its pending
+  `attachments` row, made by `files.getUploadURLExternal` with #general as its channel until it
+  is shared; the SHA-256 of the address's ticket, never the ticket; the token that asked, which
+  must still exist when the bytes come; and when the address expires, ten minutes on. The row
+  is deleted when the address is used, whether or not it was still good, so an address works
+  once. An unshared upload that `files.delete` lets go has its `created_at_ms` set to 0, so the
+  orphan sweep takes it at its next pass.

@@ -232,6 +232,10 @@ typedef struct {
      * up to `burst`. */
     /* connections: people may connect their own AI clients (AUTH.md §8.13). */
     struct { int enabled; int per_minute; int burst; int connections; } mcp;
+    /* The HTTP API (docs/details/API.md): OPENCHIME_API, on unless turned off;
+     * each agent token's reads, searches and posts a minute, each its own
+     * budget, refilled continuously up to a minute's worth. */
+    struct { int enabled; int reads; int searches; int posts; } api;
     /* OPENCHIME_SCIM_TOKEN: the bearer token an identity provider provisions
      * accounts with at /scim/v2/ (AUTH.md §8.14); NULL, the endpoint is off. */
     const char *scim_token;

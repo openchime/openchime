@@ -629,6 +629,92 @@ static void test_ioloop_read_budget(void) {
     ocs_clock_release();
 }
 
+/* A streamed route (OCD_HTTP_STREAM, the HTTP API's uploads): the request is
+ * reported as soon as its head is whole, with its body's declared length and
+ * none of the body; the body follows in BODY events, in order, exactly to its
+ * declared end and no further; while the loop pauses the connection nothing
+ * is read and no deadline runs; a sender gone quiet past the timeout while it
+ * is read is finished. */
+static const ocd_http_route S_ROUTES[] = {
+    { "POST", "/up/", 1, OCD_HTTP_STREAM, 1u << 20, NULL, NULL, 0, NULL, NULL, 0, NULL, NULL },
+};
+static const ocd_http_site S_SITE = { S_ROUTES, 1, NULL };
+
+/* The BODY bytes waiting for `id`, appended to `got` (cap `cap`); how many events. */
+static int take_body(ocd_ioloop *io, uint64_t id, uint8_t *got, size_t *glen, size_t cap) {
+    int n = 0;
+    if (settle(io) != 0) return -1;
+    for (ocd_io_event *e; (e = ocd_ioloop_next(io)) != NULL; ocd_io_event_free(e)) {
+        if (e->kind != OCD_IO_BODY || e->conn_id != id) continue;
+        if (*glen + e->len <= cap) memcpy(got + *glen, e->data, e->len);
+        *glen += e->len;
+        n++;
+    }
+    return n;
+}
+
+static void test_ioloop_stream(void) {
+    ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    ocn_tls_server srv;
+    CHECK(ocn_tls_server_init(&srv, g_cert, g_key) == 0);
+    ocd_ioloop *io = ocd_ioloop_start(0, &srv, NULL, &T_SITE, &S_SITE);
+    CHECK(io != NULL);
+    if (!io) { ocn_tls_server_free(&srv); ocs_clock_release(); return; }
+    ocd_ioloop_set_http_timeout_ms(300);
+    static uint8_t body[10000], got[10100];
+    for (size_t i = 0; i < sizeof body; i++) body[i] = (uint8_t)(i * 7 + 3);
+    int cfd = -1, sfd = -1;
+    CHECK(plain_open(io, 71, &cfd, &sfd) == 0);
+    char head[160];
+    int hl = snprintf(head, sizeof head, "POST /up/t1 HTTP/1.1\r\nHost: h\r\nContent-Length: %zu\r\n\r\n", sizeof body);
+    static uint8_t first[300];
+    memcpy(first, head, (size_t)hl);
+    memcpy(first + hl, body, 100);
+    CHECK(send(cfd, first, (size_t)hl + 100, 0) == hl + 100);
+    ocd_io_event *e = take_kind(io, OCD_IO_HTTP_REQ);
+    CHECK(e && e->conn_id == 71 && e->stream_len == sizeof body && e->body_len == 0);
+    CHECK(e && e->path_len == 6 && memcmp(e->data + e->method_len, "/up/t1", 6) == 0);
+    ocd_io_event_free(e);
+    /* What came with the head follows it. */
+    size_t glen = 0;
+    CHECK(take_body(io, 71, got, &glen, sizeof got) == 1 && glen == 100);
+
+    /* Paused: nothing is read, and the quiet does not end it. */
+    ocd_ioloop_pause(io, 71, sfd, 1);
+    CHECK(settle(io) == 0);
+    CHECK(send(cfd, body + 100, 5000, 0) == 5000);
+    CHECK(take_body(io, 71, got, &glen, sizeof got) == 0);
+    ocs_clock_advance(1000);
+    CHECK(count_kind(io, OCD_IO_CLOSED, 71) == 0);
+    /* Resumed: what waited is read, in order. */
+    ocd_ioloop_pause(io, 71, sfd, 0);
+    CHECK(take_body(io, 71, got, &glen, sizeof got) > 0 && glen == 5100);
+    /* The rest and more: the body to its end, and nothing past it. */
+    static uint8_t tail[5000];
+    memcpy(tail, body + 5100, 4900);
+    memset(tail + 4900, 'x', 100);
+    CHECK(send(cfd, tail, sizeof tail, 0) == (ssize_t)sizeof tail);
+    CHECK(take_body(io, 71, got, &glen, sizeof got) > 0 && glen == sizeof body);
+    CHECK(memcmp(got, body, sizeof body) == 0);
+    ocd_ioloop_close(io, 71, sfd);
+    close(cfd);
+
+    /* A sender gone quiet mid-body, while it is read: finished. */
+    CHECK(plain_open(io, 72, &cfd, &sfd) == 0);
+    CHECK(send(cfd, head, (size_t)hl, 0) == hl && send(cfd, body, 10, 0) == 10);
+    CHECK(count_kind(io, OCD_IO_HTTP_REQ, 72) == 1);
+    ocs_clock_advance(299);
+    CHECK(count_kind(io, OCD_IO_CLOSED, 72) == 0);
+    ocs_clock_advance(250);
+    CHECK(finished(io, 72, sfd));
+    close(cfd);
+
+    ocd_ioloop_set_http_timeout_ms(0);
+    ocd_ioloop_stop(io);
+    ocn_tls_server_free(&srv);
+    ocs_clock_release();
+}
+
 /* What a plaintext peer has been sent so far, without waiting: its length. */
 static size_t plain_take(int fd, uint8_t *buf, size_t cap) {
     size_t got = 0;
@@ -838,6 +924,7 @@ int run_ioloop_tests(void) {
     }
     test_ioloop_all();
     test_ioloop_read_budget();
+    test_ioloop_stream();
     test_ioloop_websocket();
     test_ioloop_widget_ws();
     oc_test_rmtree(g_dir);

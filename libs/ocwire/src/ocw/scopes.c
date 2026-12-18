@@ -1,5 +1,5 @@
 /* The scope catalog: see scopes.h. The names and descriptions are
- * docs/plans/APPS.md §4's, word for word. */
+ * docs/details/API.md §2's, word for word. */
 
 #include "ocw/scopes.h"
 
@@ -20,8 +20,25 @@ static const ocw_scope CATALOG[] = {
     { "commands",          "Add slash commands and shortcuts" },
     { "links:read",        "See links to its own domains" },
     { "links:write",       "Show previews of links to its own domains" },
+    /* The HTTP API's (docs/details/API.md §2): what an agent's token may do
+     * beyond reading and posting, each in the channels it is in. */
+    { "channels:manage",    "Manage public channels it is in: invite, remove, rename, archive, set the topic" },
+    { "groups:write",       "Manage private channels it is in: invite, remove, rename, archive, set the topic" },
+    { "users.profile:read", "See people's profiles: their fields, pronouns and status" },
+    { "usergroups:read",    "See the workspace's user groups and who is in them" },
+    { "usergroups:write",   "Create, change and turn off user groups, and set who is in them" },
+    { "dnd:read",           "See whether people have notifications paused" },
+    { "pins:read",          "See pinned messages in channels it is in" },
+    { "pins:write",         "Pin and unpin messages in channels it is in" },
+    { "bookmarks:read",     "See the bookmarks of channels it is in" },
+    { "bookmarks:write",    "Add, change and remove bookmarks in channels it is in" },
+    { "files:read",         "See and download files shared in channels it is in" },
+    { "files:write",        "Upload, share and delete its own files" },
+    { "team:read",          "See the workspace's name, address and icon" },
+    { "emoji:read",         "See the workspace's custom emoji" },
 };
 #define N_SCOPES (sizeof CATALOG / sizeof CATALOG[0])
+_Static_assert(N_SCOPES <= OCW_SCOPES_MAX, "the catalog outgrew what the clients list");
 
 size_t ocw_scope_count(void) { return N_SCOPES; }
 
@@ -63,5 +80,17 @@ int ocw_scopes_normalize(const char *list, size_t len, char *out, size_t cap) {
         at += n;
     }
     out[at] = '\0';
+    return 0;
+}
+
+int ocw_scopes_has(const char *list, const char *want) {
+    size_t n = want ? strlen(want) : 0;
+    if (!n) return 0;
+    for (const char *q = list; q && *q;) {
+        const char *e = strchr(q, ' ');
+        size_t l = e ? (size_t)(e - q) : strlen(q);
+        if (l == n && memcmp(q, want, n) == 0) return 1;
+        q = e ? e + 1 : q + l;
+    }
     return 0;
 }

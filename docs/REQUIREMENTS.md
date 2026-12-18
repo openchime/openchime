@@ -1840,8 +1840,8 @@ where one exists.
   AI agent, or a person's own AI client, has read and posted through it.
   It has been designed as a **documented HTTP API** for reading history,
   searching and posting, kept beside the MCP surface for agents rather than in
-  place of it (ARCH-123, REQ-350–354); the proposal is
-  [plans/HTTP-API.md](./plans/HTTP-API.md).
+  place of it (ARCH-123, REQ-350–354); its reference is
+  [details/API.md](./details/API.md).
 - **REQ-376.** An app has been defined by **one manifest**, in OpenChime's own
   schema, kept in the developer's repository: its identity, scopes, commands,
   event subscriptions, endpoints or code, outbound hosts, secrets, schedules and

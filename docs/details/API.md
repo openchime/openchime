@@ -1,0 +1,305 @@
+# The HTTP API
+
+The documented HTTP API through which scripts, integrations and apps read,
+search and post in a workspace (REQ-176, REQ-350–354). It is served in the
+method form of the common chat-platform convention, so a client written for
+that convention, an app written with Bolt or one of its SDKs included, works
+pointed at the workspace ([plans/BOLT.md](../plans/BOLT.md) §1.1, §6). Why it
+exists beside the MCP surface, and what was rejected, is ARCH-123; the ids, the
+`ts` and the scope catalog are ARCH-131.
+
+The API is on when `OPENCHIME_API` is on (the default). Off, `/api/` is no
+route and answers 404.
+
+## 1. Requests
+
+```
+POST https://<workspace>/api/<method>
+Authorization: Bearer ocpt_...
+Content-Type: application/x-www-form-urlencoded   (or application/json)
+```
+
+- A method is called with `POST`, its arguments a form or a JSON object, or
+  with `GET` and its arguments in the query string. Arguments in the query and
+  the body are read together; where both name one, the query's is used.
+- A JSON body's values may be strings, numbers or booleans; a nested object or
+  array is passed as its JSON text, as the convention does for `blocks`.
+- The body is at most 128 KiB.
+- The port is the daemon's own 443, beside the wire, by ALPN (ARCH-54), with
+  the daemon's one certificate. There is no other listener.
+- Files are the exception to both: an upload's bytes are sent to the address
+  `files.getUploadURLExternal` gives, and a file is fetched from
+  `/api/file/F<id>` (§9).
+
+## 2. Authentication
+
+Every call carries an **agent token** (`ocpt_…`), minted for an agent by an
+owner or admin ([MCP.md](./MCP.md) §3.1, §10), in the `Authorization` header and
+nowhere else. The same token opens the MCP endpoint and the API.
+
+- A missing, unknown or revoked token answers `{"ok":false,"error":"invalid_auth"}`,
+  the same for each, so the API does not say which tokens once existed. Each
+  counts as a failed sign-in from its source, as at `/mcp`; past 20 a minute
+  the source is answered 429 `ratelimited` with `Retry-After: 60`.
+- A person's session token, and the token a person's AI client holds
+  ([AUTH.md](./AUTH.md) §8.13), do not open the API.
+- The token is looked up on every call: a revocation, or the agent's removal
+  from a channel, takes effect on the next call. Nothing is cached across calls.
+
+## 3. What an agent reaches
+
+An agent's access is **its token's scopes, narrowed by its channel
+memberships** (ARCH-120):
+
+- It reads, searches and posts only in channels it is a member of. A channel it
+  is not in answers as one that does not exist, `channel_not_found`.
+- It is not in DMs (REQ-321), and an encrypted conversation is never listed,
+  read or posted to, even one it were in (REQ-314).
+- Every write runs the job a client's frame runs, with the checks a client's
+  frame gets: membership, archived channels, roles and channel managers, the
+  demo limits, the content check where one is set (REQ-190), and the sends
+  limit for posts. What the wire refuses an agent the API refuses too: only a
+  person invites to a channel, so `conversations.invite` answers
+  `permission_denied`; bookmarks need a moderator or the channel's manager; user
+  groups need an admin.
+
+## 4. Answers
+
+Every answer is `200` with a JSON object whose `ok` says whether the call did
+what it asked; a refused call says why in `error`, one of the codes in §8:
+
+```json
+{"ok":true,"channel":"C41","ts":"1730295731.090211","message":{...}}
+{"ok":false,"error":"channel_not_found"}
+```
+
+A call over its budget is the one exception: `429` with `Retry-After` (§6).
+
+**Ids** are strings of a kind letter and the numeric id: `U42` a person or
+agent, `C7` a channel, `S3` a user group, `Bk5` a bookmark, `Q9` a scheduled
+message. `T1` is the workspace.
+
+**A message's `ts`** is the Unix second it was posted, a dot, and its id
+zero-padded to at least six digits: `1730295731.090211` (ARCH-131). An app that
+reads a `ts` as a time gets the right second; one that passes it back names
+that message. A `ts` given as a bound (`oldest`, `latest`) that names no message
+is read as a time. The webhook envelope carries the same `ts`
+([WEBHOOKS.md](./WEBHOOKS.md)).
+
+**A message** is
+`{"type":"message","user":"U42","text":"…","ts":"…","thread_ts":"…","reply_count":n,"reactions":[…],"edited":{…}}`,
+`thread_ts` and the rest only where they apply; text names people and channels
+as `<@U42>` and `<#C7>`.
+
+## 5. Paging
+
+A list that can be long takes `limit` and `cursor`, and answers
+`"response_metadata":{"next_cursor":"…"}`, empty at the end. A cursor is opaque
+and names the last row given, not an offset, so a message posted or deleted
+between two pages cannot make one repeat or vanish. `limit` 0 or absent is the
+method's default, and above its maximum is its maximum; one that is not a
+number is `invalid_limit`, a cursor that does not read is `invalid_cursor`.
+
+| Method | Default | Maximum |
+|---|---|---|
+| `conversations.history`, `.replies`, `.list`, `.members`, `users.conversations`, `reactions.list` | 100 | 1000 |
+| `users.list` | 200 | 1000 |
+| `search.messages` (`count` or `limit`) | 20 | 50 |
+
+`files.list` pages as the convention's does, by `count` (default 100, at most
+1000) and `page` (from 1), and answers `paging{count,total,page,pages}`.
+
+## 6. Limits
+
+Each token has three budgets, refilled continuously:
+
+| Budget | Setting | Default | Counts |
+|---|---|---|---|
+| Reads | `OPENCHIME_API_READS_PER_MINUTE` | 600 | every method that reads |
+| Searches | `OPENCHIME_API_SEARCHES_PER_MINUTE` | 60 | `search.messages` |
+| Posts | `OPENCHIME_API_POSTS_PER_MINUTE` | 60 | every method that changes something |
+
+`chat.postMessage` is also one of the agent's sends, under the limit a person's
+client has (REQ-190). `auth.test` and `api.test` cost nothing. Every answer
+carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` for the
+budget the method counts against; over it, the answer is `429`,
+`{"ok":false,"error":"ratelimited"}`, with `Retry-After` in seconds.
+
+## 7. Idempotency and audit
+
+`chat.postMessage` takes an `Idempotency-Key` header, up to 255 bytes. The same
+key from the same token makes one post: a second call answers the first's
+message, and one with other text or another thread is
+`idempotency_conflict`. Without a key, each call is its own post.
+
+Every call is one row in the audit family agents' MCP calls are in (ARCH-79):
+the action `api.<method>`, the agent, the token's name, the outcome, the
+conversation, and the id of what it changed or how many it found, never a
+message's text, a query or a token. A refused token is a security row.
+
+## 8. Methods
+
+The scope a method needs is in the table; where two are named, the first is
+for public channels and the second for private ones, and the call needs the one
+its conversation asks for. A missing scope answers
+`{"ok":false,"error":"missing_scope","needed":"…","provided":"…"}`.
+
+Every method may also answer `invalid_auth`, `missing_scope`, `ratelimited`,
+`invalid_arguments`, `invalid_form_data`, `invalid_json`, `invalid_post_type`,
+`restricted_action` (a write a demo workspace forbids) or `internal_error`; an
+unknown method answers `unknown_method`. The errors below are each method's
+own.
+
+### 8.1 Tests and the workspace
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `auth.test` | — | — | `url`, `team`, `user`, `team_id`, `user_id`, `is_enterprise_install` | — |
+| `api.test` | — | any; `error` | `args`, the arguments back | the `error` given |
+| `team.info` | `team:read` | — | `team{id,name,domain,icon}` | — |
+| `emoji.list` | `emoji:read` | — | `emoji{name:url}` | — |
+
+### 8.2 Conversations
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `conversations.list` | `channels:read` / `groups:read` | `types` (`public_channel`, `private_channel`), `exclude_archived`, `limit`, `cursor` | `channels[]` | `invalid_types` |
+| `users.conversations` | `channels:read` / `groups:read` | `user` (the agent's own by default), `types`, `exclude_archived`, `limit`, `cursor` | `channels[]` | `user_not_found` |
+| `conversations.info` | `channels:read` / `groups:read` | `channel` | `channel` | `channel_not_found` |
+| `conversations.members` | `channels:read` / `groups:read` | `channel`, `limit`, `cursor` | `members[]` | `channel_not_found` |
+| `conversations.history` | `channels:history` / `groups:history` | `channel`, `oldest`, `latest`, `inclusive`, `limit`, `cursor` | `messages[]`, newest first, top-level only; `has_more` | `channel_not_found`, `invalid_ts_bound` |
+| `conversations.replies` | `channels:history` / `groups:history` | `channel`, `ts`, `oldest`, `latest`, `inclusive`, `limit`, `cursor` | `messages[]`, the parent first | `channel_not_found`, `thread_not_found`, `invalid_ts_bound` |
+| `conversations.kick` | `channels:manage` / `groups:write` | `channel`, `user` | — | `not_in_channel`, `cant_kick_self`, `user_not_found` |
+| `conversations.invite` | `channels:manage` / `groups:write` | `channel`, `users` | `channel` | `permission_denied` (only a person invites), `already_in_channel`, `cant_invite_self` |
+| `conversations.leave` | `channels:manage` / `groups:write` | `channel` | — | `cant_leave_general` |
+| `conversations.rename` | `channels:manage` / `groups:write` | `channel`, `name` | `channel` | `invalid_name`, `permission_denied` |
+| `conversations.archive` | `channels:manage` / `groups:write` | `channel` | — | `already_archived`, `cant_archive_general`, `permission_denied` |
+| `conversations.unarchive` | `channels:manage` / `groups:write` | `channel` | — | `not_archived`, `permission_denied` |
+| `conversations.setTopic` | `channels:manage` / `groups:write` | `channel`, `topic` | `channel` | `is_archived` |
+| `conversations.setPurpose` | `channels:manage` / `groups:write` | `channel`, `purpose` | `channel` | `is_archived` |
+| `conversations.mark` | `channels:manage` / `groups:write` | `channel`, `ts` | — | `message_not_found` |
+
+### 8.3 Messages
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `chat.postMessage` | `chat:write` | `channel`, `text`, `thread_ts`, `reply_broadcast`; `Idempotency-Key` | `channel`, `ts`, `message` | `no_text`, `msg_too_long`, `is_archived`, `thread_not_found`, `idempotency_conflict`, `content_blocked` (with `reason`), `content_check_unavailable` |
+| `chat.update` | `chat:write` | `channel`, `ts`, `text` | `channel`, `ts`, `text` | `message_not_found`, `cant_update_message`, `no_text`, `msg_too_long`, `content_blocked` |
+| `chat.delete` | `chat:write` | `channel`, `ts` | `channel`, `ts` | `message_not_found`, `cant_delete_message` |
+| `chat.scheduleMessage` | `chat:write` | `channel`, `text`, `post_at` (Unix seconds), `thread_ts` | `channel`, `scheduled_message_id`, `post_at`, `message` | `time_in_past`, `invalid_time`, `no_text`, `msg_too_long`, `content_blocked` |
+| `chat.deleteScheduledMessage` | `chat:write` | `channel`, `scheduled_message_id` | — | `invalid_scheduled_message_id` |
+| `chat.scheduledMessages.list` | `chat:write` | `channel` | `scheduled_messages[]`, the agent's own | — |
+| `chat.getPermalink` | — | `channel`, `message_ts` | `channel`, `permalink` | `message_not_found` |
+| `search.messages` | `channels:history` / `groups:history` | `query`, `count`, `sort` (`score`, `timestamp`), `sort_dir`, `cursor` | `messages{total,matches[],pagination}`; each match a message with `channel{id,name,is_private}` and `permalink` | `no_query`, `invalid_sort`, `invalid_sort_dir` |
+
+`search.messages` reads the query as the clients' search box does: words and
+phrases, `from:@name`, `in:#channel`, `has:link`, `has:file`, `has:image`,
+`has:video`, `has:reaction`, `has:pin`, `is:thread`, `before:`, `after:` and `on:` with a date. It looks only in the
+agent's channels, thread replies included; a `from:` or `in:` that names
+nothing finds nothing.
+
+### 8.4 People and groups
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `users.info` | `users:read` | `user` | `user` | `user_not_found` |
+| `users.list` | `users:read` | `limit`, `cursor` | `members[]` | — |
+| `users.getPresence` | `users:read` | `user` (the agent by default) | `presence` (`active` or `away`), `online` | `user_not_found` |
+| `users.lookupByEmail` | `users:read.email` | `email` | `user` | `users_not_found` |
+| `users.profile.get` | `users.profile:read` | `user` | `profile` | `user_not_found` |
+| `dnd.info` | `dnd:read` | `user` | `dnd_enabled`, `next_dnd_start_ts`, `next_dnd_end_ts`, `snooze_enabled` | `user_not_found` |
+| `dnd.teamInfo` | `dnd:read` | `users` | `users{U…:{dnd_enabled,…}}` | — |
+| `usergroups.list` | `usergroups:read` | `include_users`, `include_disabled` | `usergroups[]` | — |
+| `usergroups.users.list` | `usergroups:read` | `usergroup` | `users[]` | `no_such_subteam` |
+| `usergroups.create` | `usergroups:write` | `name`, `handle`, `description` | `usergroup` | `invalid_name`, `permission_denied` |
+| `usergroups.update` | `usergroups:write` | `usergroup`, `name`, `handle`, `description` | `usergroup` | `no_such_subteam`, `permission_denied` |
+| `usergroups.disable` | `usergroups:write` | `usergroup` | `usergroup` | `no_such_subteam`, `permission_denied` |
+| `usergroups.enable` | `usergroups:write` | `usergroup` | `usergroup` | `no_such_subteam`, `permission_denied` |
+| `usergroups.users.update` | `usergroups:write` | `usergroup`, `users` (comma-separated) | `usergroup` | `no_such_subteam`, `no_user`, `too_many_users` |
+
+A disabled group is kept with its members, is not offered to the clients, and a
+mention of its handle reaches nobody until it is enabled again.
+
+### 8.5 Reactions, pins and bookmarks
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `reactions.add` | `reactions:write` | `channel`, `timestamp`, `name` | — | `message_not_found`, `already_reacted` |
+| `reactions.remove` | `reactions:write` | `channel`, `timestamp`, `name` | — | `message_not_found`, `no_reaction` |
+| `reactions.get` | `reactions:read` | `channel`, `timestamp` | `message` with its `reactions[]` | `message_not_found` |
+| `reactions.list` | `reactions:read` | `user`, `limit`, `cursor` | `items[]` | — |
+| `pins.add` | `pins:write` | `channel`, `timestamp` | — | `message_not_found`, `already_pinned` |
+| `pins.remove` | `pins:write` | `channel`, `timestamp` | — | `no_pin` |
+| `pins.list` | `pins:read` | `channel` | `items[]` | — |
+| `bookmarks.add` | `bookmarks:write` | `channel_id`, `title`, `type` (`link`), `link` | `bookmark` | `invalid_title`, `invalid_link`, `invalid_type`, `permission_denied` |
+| `bookmarks.edit` | `bookmarks:write` | `channel_id`, `bookmark_id`, `title`, `link` | `bookmark` | `invalid_bookmark_id`, `not_found`, `permission_denied` |
+| `bookmarks.remove` | `bookmarks:write` | `channel_id`, `bookmark_id` | — | `invalid_bookmark_id`, `not_found`, `permission_denied` |
+| `bookmarks.list` | `bookmarks:read` | `channel_id` | `bookmarks[]` | — |
+
+### 8.6 Files
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `files.getUploadURLExternal` | `files:write` | `filename`, `length` (bytes), `alt_txt` (an image's description) | `upload_url`, `file_id` | `file_too_large`, `storage_full` |
+| `files.completeUploadExternal` | `files:write` | `files` (a JSON array of `{"id":"F…"}`), `channel_id` (or `channels`, one id), `initial_comment`, `thread_ts` | `files[]` | `file_not_found`, `channel_not_found`, `is_archived`, `thread_not_found`, `msg_too_long`, `content_blocked` |
+| `files.info` | `files:read` | `file` | `file` | `file_not_found` |
+| `files.list` | `files:read` | `channel`, `user`, `ts_from`, `ts_to` (Unix seconds), `types` (`all` or `images`), `count`, `page` | `files[]`, `paging` | `invalid_types` |
+| `files.delete` | `files:write` | `file` | — | `file_not_found`, `cant_delete_file` |
+
+A file is `{"id":"F12","name","title","mimetype","size","created","user","url_private","url_private_download","channels":[…],"is_public"}`.
+
+## 9. Files
+
+A file moves in three calls, as the convention's external upload does:
+
+1. **`files.getUploadURLExternal`** names the file and its length. It is held
+   to the attachment limits (200 MiB, a demo's smaller one, free storage) before a byte moves, and answers an `upload_url` and a `file_id`.
+   The address is good once, for ten minutes, and only while the token that
+   asked for it exists. A file's type is taken from its name's extension, as
+   the clients declare one.
+2. **The bytes** are sent to `upload_url` with `POST`, the raw file as the
+   body and its `Content-Length` the length given; no token is needed, the
+   address is one. They are streamed to the store as they arrive, through the
+   same path a client's upload takes: never gathered in memory, the connection
+   not read while a piece is stored, the whole checked by the content check
+   where one is set ([DLP.md](./DLP.md)) before it is kept. The answer is plain text:
+   `200 OK - <bytes>`; `400` when the body is not the length given; `404`
+   when the address is unknown, used or expired; `403` with the content
+   check's reason when it blocks the file; `507` when storage is full.
+3. **`files.completeUploadExternal`** shares the uploads into a channel the
+   agent is in, as one message of the agent's own carrying them, with
+   `initial_comment` as its text and in `thread_ts`'s thread if given, posted
+   as `chat.postMessage` posts. Without a channel the files stay the agent's,
+   unshared. A file never shared is collected as a client's unsent upload is.
+
+**Fetching.** `url_private` is `https://<workspace>/api/file/F<id>`, fetched
+with `GET` and the agent's token in the `Authorization` header, under
+`files:read` and the reads budget. The answer is the file itself, streamed
+from the store, with its type, length and name; a file the agent may not see
+is `404` `file_not_found`, one whose bytes are gone `404` `file_deleted`.
+
+**What an agent sees** is the files shared in channels it is in, and its own
+uploads not yet shared. **Deleting** is for the uploader alone: a shared
+file is removed as a client removes one, by deleting the message it was
+shared on (kept to be restored as any deleted file is, REQ-052); one never
+shared is let go.
+
+Every upload and every fetch is one audit row, `api.files.upload` or
+`api.files.download`, naming the file by its id, never its name or bytes.
+
+## 10. Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OPENCHIME_API` | `on` | Whether `/api/` is served. |
+| `OPENCHIME_API_READS_PER_MINUTE` | `600` | §6. |
+| `OPENCHIME_API_SEARCHES_PER_MINUTE` | `60` | §6. |
+| `OPENCHIME_API_POSTS_PER_MINUTE` | `60` | §6. |
+
+Each is described in [CONFIG.md](./CONFIG.md).
+
+## 11. Not served here
+
+`chat.postEphemeral` (a message only one person sees) needs a frame and a
+client surface of its own, and comes with the app platform; until then it
+answers `unknown_method`.
