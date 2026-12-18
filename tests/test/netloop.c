@@ -43,6 +43,9 @@
 #include "ocd/devicecodes.h"
 #include "ocd/oidcrp.h"        /* a direct connection's worker */
 #include "ocd/jwt.h"
+#include "ocd/webhooks_out.h"
+#include "widget_token.h"     /* a site's token for its visitor */
+#include <mbedtls/md.h>
 #include "oct/json.h"          /* a summary's document, parsed */
 #include "ocd/export_render.h" /* the export's stub codecs (ARCH-135) */
 #include "ocd/export_worker.h" /* where a copy is stored */
@@ -6778,6 +6781,7 @@ static uint64_t mcp_seed(client *a, const char *text, uint8_t tag) {
 /* Search channels (SEARCH-CHANNELS.md). */
 static int read_error(client *c, uint16_t *code);   /* below */
 static int main_db_int(const char *sql);           /* below */
+static void main_db_exec(const char *sql);         /* below */
 static uint64_t sc_channel(client *c, const char *name, int is_public) {
     uint8_t buf[256]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
     ocw_wbuf_init(&w, buf, sizeof buf);
@@ -7581,6 +7585,217 @@ static void test_widget_channels(void) {
     if (was) setenv("TZ", keep, 1); else unsetenv("TZ");
     tzset();
     CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
+/* The operator's verification webhook, standing in for the network: answers
+ * each request as `mode` says (1 yes, 0 no, -1 nobody there), and keeps it. */
+static struct { int mode[8], seen, timeout[8]; char head[8][1024], body[8][1024]; } g_vs;
+static int vouch_sender(void *ctx, const char *url, const char *headers, const char *body, size_t len,
+                        int timeout_ms, ocd_owh_reply *out) {
+    (void)ctx; (void)url;
+    memset(out, 0, sizeof *out);
+    int i = g_vs.seen++;
+    if (i >= 8) return -1;
+    snprintf(g_vs.head[i], sizeof g_vs.head[i], "%s", headers);
+    snprintf(g_vs.body[i], sizeof g_vs.body[i], "%.*s", (int)len, body);
+    g_vs.timeout[i] = timeout_ms;
+    if (g_vs.mode[i] < 0) return -1;
+    out->status = 200;
+    out->body = strdup(g_vs.mode[i] ? "{\"verified\":true}" : "{\"verified\":false}");
+    out->body_len = out->body ? strlen(out->body) : 0;
+    return 0;
+}
+/* Whether request `i` to it is signed with `secret` over what it carried. */
+static int vouch_signed(int i, const char *secret) {
+    const char *ts = strstr(g_vs.head[i], "X-Slack-Request-Timestamp: "), *sig = strstr(g_vs.head[i], "X-Slack-Signature: ");
+    if (!ts || !sig) return 0;
+    char base[1200], want[3 + 64 + 1] = "v0=";
+    int n = snprintf(base, sizeof base, "v0:%llu:%s", strtoull(ts + 27, NULL, 10), g_vs.body[i]);
+    unsigned char mac[32];
+    if (n < 0 || mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const unsigned char *)secret, strlen(secret),
+                                 (const unsigned char *)base, (size_t)n, mac) != 0) return 0;
+    for (int k = 0; k < 32; k++) snprintf(want + 3 + 2 * k, 3, "%02x", mac[k]);
+    return !strncmp(sig + 19, want, 67);
+}
+/* The visitor a session answer names, and its token when it carries one. */
+static uint64_t wg_named(const char *resp, char tok[65]) {
+    const char *t = strstr(resp, "\"token\":\""), *v = strstr(resp, "\"visitor\":");
+    if (tok) tok[0] = '\0';
+    if (t && tok) snprintf(tok, 65, "%.64s", t + 9);
+    return v ? strtoull(v + 10, NULL, 10) : 0;
+}
+
+/* Who a visitor is: the site's token says so, and the same subject is the same
+ * visitor in any browser; a bad token is refused, never taken as nobody. A
+ * name a visitor gives is shown marked unverified until the operator's webhook,
+ * asked once, vouches for it. A visitor the site named outlives an idle chat. */
+static void test_widget_identity(void) {
+    wt_signer key, other;
+    CHECK(wt_start(&key) == 0 && wt_start(&other) == 0);
+    const char *ISS = "https://shop.test/auth", *AUD = "shop-chat", *SECRET = "a-verify-secret-of-some-length";
+    char jwks[700];
+    snprintf(jwks, sizeof jwks, "%s", tpath("widget_jwks.json"));
+    FILE *f = fopen(jwks, "w");
+    if (f) { fputs(key.jwks, f); fclose(f); }
+    setenv("OPENCHIME_WIDGET", "on", 1);
+    setenv("OPENCHIME_WIDGET_ORIGINS", WG_SITE, 1);
+    setenv("OPENCHIME_WIDGET_LANDING", "channel:chat-{visitor}", 1);
+    setenv("OPENCHIME_WIDGET_ANSWERERS", "bob", 1);
+    setenv("OPENCHIME_WIDGET_JWT_ISSUER", ISS, 1);
+    setenv("OPENCHIME_WIDGET_JWT_AUDIENCE", AUD, 1);
+    setenv("OPENCHIME_WIDGET_JWKS", jwks, 1);
+    setenv("OPENCHIME_WIDGET_VERIFY_URL", "https://verify.test/visitors", 1);
+    setenv("OPENCHIME_WIDGET_VERIFY_SECRET", SECRET, 1);
+    memset(&g_vs, 0, sizeof g_vs);
+    g_vs.mode[0] = 1; g_vs.mode[1] = 0; g_vs.mode[2] = -1;
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_widget_id.db") == 0);
+    ocd_webhooks_out *o = ocd_webhooks_out_new((const uint8_t *)"0123456789abcdef0123456789abcdef", vouch_sender, NULL, NULL);
+    CHECK(o != NULL);
+    ocd_netloop_set_webhooks_out(o);
+    if (own.dbw && o) {
+        pass_ms(61000);                                       /* the last test's minute limits, past */
+        CHECK(ocd_dbwriter_register_local(own.dbw, "bob", "pw-bob", OCW_ROLE_OWNER, PW_KIB) != 0);
+        client b;
+        uint64_t ub = 0;
+        CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+        static char resp[8192];
+        char body[3000], tok[2000], t1[65], t2[65], q[400];
+        const unsigned long long now = ocs_clock_wall_ms() / 1000;
+
+        /* The site's token: a visitor known by its subject, its name and its address. */
+        wt_token(&key, ISS, AUD, "cust-42", "Dana Lee", "dana@shop.test", now - 5, 300, tok, sizeof tok);
+        snprintf(body, sizeof body, "{\"id_token\":\"%s\"}", tok);
+        CHECK(wg_call("10.9.0.1", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 201);
+        const uint64_t dana = wg_named(resp, t1);
+        CHECK(dana && strlen(t1) == 64);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM users u JOIN widget_sessions s ON s.user_id=u.id WHERE u.id=%llu AND u.kind='visitor' "
+                              "AND u.display_name='Dana Lee' AND s.email='dana@shop.test' AND s.known=3;", (unsigned long long)dana);
+        CHECK(main_db_int(q) == 1);
+        /* Another browser, the same subject: the same visitor, with a token of its own, and the name as the site now says it. */
+        wt_token(&key, ISS, AUD, "cust-42", "Dana L. Lee", "", now, 300, tok, sizeof tok);
+        snprintf(body, sizeof body, "{\"id_token\":\"%s\",\"token\":\"%s\"}", tok, t1);
+        CHECK(wg_call("10.9.0.2", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 201);
+        CHECK(wg_named(resp, t2) == dana && strlen(t2) == 64 && strcmp(t1, t2));
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM users u JOIN widget_sessions s ON s.user_id=u.id WHERE u.id=%llu "
+                              "AND u.display_name='Dana L. Lee' AND s.email='dana@shop.test';", (unsigned long long)dana);
+        CHECK(main_db_int(q) == 1);
+        CHECK(main_db_int("SELECT COUNT(*) FROM users WHERE kind='visitor';") == 1);
+        /* What it says reaches the team under that name. */
+        CHECK(wg_call("10.9.0.2", "POST", "/widget/v1/send", WG_SITE, t2, "{\"type\":\"message\",\"text\":\"Where is order 7?\"}", resp, sizeof resp) == 202);
+        ocw_header hdr; ocw_rbuf p;
+        ocw_broadcast bc;
+        int heard = 0;
+        for (int k = 0; k < 4 && !heard; k++)
+            if (read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.body.len == 17 &&
+                !memcmp(bc.body.ptr, "Where is order 7?", 17))
+                heard = bc.author_id == dana && bc.author_name.len == 11 && !memcmp(bc.author_name.ptr, "Dana L. Lee", 11);
+        CHECK(heard);
+
+        /* Refused, each, and nobody made: expired, from another issuer, for another audience, signed by another key, not a token. */
+        const char *ids[5];
+        static char bad[5][2000];
+        wt_token(&key, ISS, AUD, "cust-43", "Eve", "", now - 1000, 300, bad[0], sizeof bad[0]);
+        wt_token(&key, "https://elsewhere.test", AUD, "cust-43", "Eve", "", now, 300, bad[1], sizeof bad[1]);
+        wt_token(&key, ISS, "another-app", "cust-43", "Eve", "", now, 300, bad[2], sizeof bad[2]);
+        wt_token(&other, ISS, AUD, "cust-43", "Eve", "", now, 300, bad[3], sizeof bad[3]);
+        snprintf(bad[4], sizeof bad[4], "not.a.token");
+        for (int k = 0; k < 5; k++) {
+            ids[k] = bad[k];
+            snprintf(body, sizeof body, "{\"id_token\":\"%s\"}", ids[k]);
+            CHECK(wg_call("10.9.0.3", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 401 &&
+                  strstr(resp, "the id_token is not valid") && !strstr(resp, "\"token\""));
+        }
+        CHECK(wg_call("10.9.0.3", "POST", "/widget/v1/session", WG_SITE, NULL, "{\"id_token\":\"\"}", resp, sizeof resp) == 400);
+        CHECK(main_db_int("SELECT COUNT(*) FROM users WHERE kind='visitor';") == 1);
+
+        /* A name given: shown marked, and the webhook asked once, signed, with five seconds to answer. Its yes takes the mark away. */
+        CHECK(wg_call("10.9.0.4", "POST", "/widget/v1/session", WG_SITE, NULL, "{\"name\":\"Sam Doe\",\"email\":\"sam@mail.test\"}", resp, sizeof resp) == 201);
+        const uint64_t sam = wg_named(resp, t1);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM users u JOIN widget_sessions s ON s.user_id=u.id WHERE u.id=%llu "
+                              "AND u.display_name='Sam Doe (unverified)' AND s.name='Sam Doe' AND s.email='sam@mail.test' AND s.known=1;", (unsigned long long)sam);
+        CHECK(sam && main_db_int(q) == 1);
+        CHECK(ocd_webhooks_out_step(o, ocs_clock_wall_ms()) == 1 && g_vs.seen == 1 && g_vs.timeout[0] == 5000 && vouch_signed(0, SECRET));
+        char want[300];
+        snprintf(want, sizeof want, "{\"type\":\"widget_visitor\",\"visitor\":\"U%llu\",\"name\":\"Sam Doe\",\"email\":\"sam@mail.test\",\"origin\":\"" WG_SITE "\"}",
+                 (unsigned long long)sam);
+        CHECK(!strcmp(g_vs.body[0], want));
+        tick();
+        seam_work(g_d);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM users u JOIN widget_sessions s ON s.user_id=u.id WHERE u.id=%llu AND u.display_name='Sam Doe' AND s.known=2;",
+                 (unsigned long long)sam);
+        CHECK(main_db_int(q) == 1);
+        /* Given again: not taken, and nobody asked. */
+        snprintf(body, sizeof body, "{\"token\":\"%s\",\"name\":\"Someone Else\"}", t1);
+        CHECK(wg_call("10.9.0.4", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 200 && wg_named(resp, NULL) == sam);
+        CHECK(main_db_int(q) == 1 && ocd_webhooks_out_step(o, ocs_clock_wall_ms()) == 0);
+        /* Its no, and nobody there: the mark stays, and is what the team sees. */
+        CHECK(wg_call("10.9.0.5", "POST", "/widget/v1/session", WG_SITE, NULL, "{\"name\":\"Kim\"}", resp, sizeof resp) == 201);
+        const uint64_t kim = wg_named(resp, t1);
+        CHECK(wg_call("10.9.0.6", "POST", "/widget/v1/session", WG_SITE, NULL, "{\"name\":\"Lee\"}", resp, sizeof resp) == 201);
+        const uint64_t lee = wg_named(resp, NULL);
+        CHECK(ocd_webhooks_out_step(o, ocs_clock_wall_ms()) == 2 && g_vs.seen == 3);
+        tick();
+        seam_work(g_d);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM users u JOIN widget_sessions s ON s.user_id=u.id WHERE u.id IN (%llu, %llu) "
+                              "AND u.display_name=s.name || ' (unverified)' AND s.known=1;", (unsigned long long)kim, (unsigned long long)lee);
+        CHECK(main_db_int(q) == 2);
+        CHECK(wg_call("10.9.0.5", "POST", "/widget/v1/send", WG_SITE, t1, "{\"type\":\"message\",\"text\":\"Hello there\"}", resp, sizeof resp) == 202);
+        heard = 0;
+        for (int k = 0; k < 4 && !heard; k++)
+            if (read_type(&b, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.body.len == 11 &&
+                !memcmp(bc.body.ptr, "Hello there", 11))
+                heard = bc.author_id == kim && bc.author_name.len == 16 && !memcmp(bc.author_name.ptr, "Kim (unverified)", 16);
+        CHECK(heard);
+        /* What is no name or no address is refused. */
+        CHECK(wg_call("10.9.0.7", "POST", "/widget/v1/session", WG_SITE, NULL, "{\"name\":\"  \"}", resp, sizeof resp) == 400);
+        CHECK(wg_call("10.9.0.7", "POST", "/widget/v1/session", WG_SITE, NULL, "{\"name\":\"Pat\",\"email\":\"pat\"}", resp, sizeof resp) == 400);
+
+        /* Thirty days on: the site's visitor stays, its chat ended, and writes another; the others are gone. */
+        pass_ms(31ull * 86400000);
+        seam_work(g_d);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM users u JOIN widget_sessions s ON s.user_id=u.id WHERE u.id=%llu AND u.disabled=0 "
+                              "AND s.thread_root=0 AND s.channel_id=0;", (unsigned long long)dana);
+        CHECK(main_db_int(q) == 1);
+        CHECK(main_db_int("SELECT COUNT(*) FROM widget_sessions;") == 1);
+        CHECK(main_db_int("SELECT COUNT(*) FROM channels WHERE name LIKE 'chat-%' AND archived_at_ms IS NULL;") == 0);
+        CHECK(wg_call("10.9.0.8", "POST", "/widget/v1/send", WG_SITE, t2, "{\"type\":\"message\",\"text\":\"Back again\"}", resp, sizeof resp) == 202);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM widget_sessions s JOIN channels c ON c.id=s.channel_id WHERE s.user_id=%llu "
+                              "AND c.archived_at_ms IS NULL AND c.name LIKE 'chat-%%-2';", (unsigned long long)dana);
+        CHECK(main_db_int(q) == 1);
+        /* Removed by the team, the site's word does not bring it back. */
+        snprintf(q, sizeof q, "UPDATE users SET disabled=1 WHERE id=%llu;", (unsigned long long)dana);
+        main_db_exec(q);
+        wt_token(&key, ISS, AUD, "cust-42", "Dana Lee", "", ocs_clock_wall_ms() / 1000, 300, tok, sizeof tok);
+        snprintf(body, sizeof body, "{\"id_token\":\"%s\"}", tok);
+        CHECK(wg_call("10.9.0.9", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 403);
+        client_close(&b);
+    }
+    ocd_netloop_set_webhooks_out(NULL);
+    ocd_webhooks_out_stop(o);
+    own_end(&own);
+
+    /* What is wrong with the settings stops the daemon. */
+    char cfgerr[256];
+    unsetenv("OPENCHIME_WIDGET_JWT_AUDIENCE");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) != 0 && strstr(cfgerr, "OPENCHIME_WIDGET_JWT_AUDIENCE"));
+    setenv("OPENCHIME_WIDGET_JWT_AUDIENCE", AUD, 1);
+    setenv("OPENCHIME_WIDGET_JWKS", tpath("no-such-keys.json"), 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) != 0 && strstr(cfgerr, "OPENCHIME_WIDGET_JWKS"));
+    setenv("OPENCHIME_WIDGET_JWKS", jwks, 1);
+    setenv("OPENCHIME_WIDGET_VERIFY_SECRET", "short", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) != 0 && strstr(cfgerr, "OPENCHIME_WIDGET_VERIFY_SECRET"));
+    setenv("OPENCHIME_WIDGET_VERIFY_SECRET", SECRET, 1);
+    setenv("OPENCHIME_WIDGET_VERIFY_URL", "http://verify.test/visitors", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) != 0 && strstr(cfgerr, "OPENCHIME_WIDGET_VERIFY_URL"));
+    static const char *const V[] = { "OPENCHIME_WIDGET", "OPENCHIME_WIDGET_ORIGINS", "OPENCHIME_WIDGET_LANDING", "OPENCHIME_WIDGET_ANSWERERS",
+                                     "OPENCHIME_WIDGET_JWT_ISSUER", "OPENCHIME_WIDGET_JWT_AUDIENCE", "OPENCHIME_WIDGET_JWKS",
+                                     "OPENCHIME_WIDGET_VERIFY_URL", "OPENCHIME_WIDGET_VERIFY_SECRET" };
+    for (size_t i = 0; i < sizeof V / sizeof V[0]; i++) unsetenv(V[i]);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    remove(jwks);
+    wt_end(&key);
+    wt_end(&other);
 }
 
 static void test_mcp_wire(void) {
@@ -8550,6 +8765,17 @@ static int read_summary(client *c, ocw_alerts_summary *sm) {
     ocw_header hdr; ocw_rbuf p;
     if (read_type(c, OCW_MSG_ALERTS_SUMMARY, &hdr, &p) != 0) return -1;
     return ocw_decode_alerts_summary(&p, sm) == OCW_OK ? 0 : -1;
+}
+/* A change made to the current daemon's database from outside it, as an operator's tool would. */
+static void main_db_exec(const char *sql) {
+    sqlite3 *db = NULL;
+    if (!g_d) return;
+    ocd_netloop_seam_pump(g_d->t);
+    if (sqlite3_open_v2(tpath(g_d->db), &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK) {
+        sqlite3_busy_timeout(db, 5000);
+        sqlite3_exec(db, sql, NULL, NULL, NULL);
+    }
+    sqlite3_close(db);
 }
 /* One integer a query of the current daemon's database answers, once what was
  * submitted to it has run; -1 if none. */
@@ -13783,6 +14009,7 @@ int run_netloop_tests(void) {
         test_widget_off();
         test_widget_wire();
         test_widget_channels();
+        test_widget_identity();
         test_scim_off();
         test_scim_wire();
         test_oauth_wire();

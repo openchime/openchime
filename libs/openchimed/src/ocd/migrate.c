@@ -2605,6 +2605,13 @@ static const char M0130_WIDGET_LANDING[] =
     "ALTER TABLE widget_sessions ADD COLUMN channel_id INTEGER NOT NULL DEFAULT 0;"
     "ALTER TABLE widget_sessions ADD COLUMN email TEXT;";
 
+/* Who a widget visitor is (WEB-WIDGET.md §3c): `known` 0 nobody said, 1 a name it gave that
+ * nobody vouched for, 2 one the operator's webhook vouched for, 3 the site's signed token;
+ * and the name it gave, as it gave it. */
+static const char M0131_WIDGET_IDENTITY[] =
+    "ALTER TABLE widget_sessions ADD COLUMN known INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE widget_sessions ADD COLUMN name TEXT;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2736,6 +2743,7 @@ const ocd_migration ocd_migrations[] = {
     { 128, OCD_EXPORT_KEY_TABLE },
     { 129, M0129_IMPORTED },
     { 130, M0130_WIDGET_LANDING },
+    { 131, M0131_WIDGET_IDENTITY },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

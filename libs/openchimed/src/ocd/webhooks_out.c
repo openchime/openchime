@@ -5,6 +5,8 @@
 
 #include "ocd/auth.h"           /* ocd_rand_bytes */
 #include "ocd/https_client.h"
+#include "ocd/unfurl.h"         /* ocd_unfurl_url_public */
+#include "ocd/widget.h"         /* OCD_WIDGET_VOUCH_MS, ocd_widget_vouched */
 #include "oct/json.h"
 
 #include <errno.h>
@@ -21,6 +23,8 @@
 
 typedef struct task {
     int           check;            /* an endpoint check, not a delivery */
+    int           vouch;            /* a widget's verification: url, body, its secret's text */
+    char         *body, *secret_text;
     ocd_outwh_due  d;                /* a delivery: its strings heap */
     char          last_reason[24];  /* why the attempt before failed */
     uint64_t      tag;              /* a check's */
@@ -148,7 +152,7 @@ static void push_result(ocd_webhooks_out *o, const ocd_owh_result *res) {
  * adds, or "". 1 when a 2xx came back, else 0 with the retry reason, and the
  * reply's body when `reply` asks for it. */
 static int post_signed(ocd_webhooks_out *o, uint64_t now_ms, const char *url, const char *secret, const char *body, size_t len,
-                       const char *retry, char reason[24], ocd_owh_reply *keep) {
+                       const char *retry, int timeout_ms, char reason[24], ocd_owh_reply *keep) {
     uint64_t ts = now_ms / 1000u;
     char sig[3 + 64 + 1];
     if (ocd_owh_sign(secret, ts, body, len, sig) != 0) { snprintf(reason, 24, "connection_failed"); return 0; }
@@ -157,7 +161,7 @@ static int post_signed(ocd_webhooks_out *o, uint64_t now_ms, const char *url, co
              (unsigned long long)ts, sig, retry);
     ocd_owh_reply rep;
     memset(&rep, 0, sizeof rep);
-    int sent = o->send(o->ctx, url, headers, body, len, OCD_OUTWH_TIMEOUT_MS, &rep);
+    int sent = o->send(o->ctx, url, headers, body, len, timeout_ms, &rep);
     int ok = sent == 0 && rep.status >= 200 && rep.status < 300;
     if (!ok) snprintf(reason, 24, "%s", sent != 0 ? (rep.timed_out ? "http_timeout" : "connection_failed") : "http_error");
     if (keep) *keep = rep;
@@ -182,7 +186,7 @@ static void run_delivery(ocd_webhooks_out *o, task *t, uint64_t now_ms) {
     if (t->d.attempts)
         snprintf(retry, sizeof retry, "X-Slack-Retry-Num: %u\r\nX-Slack-Retry-Reason: %s\r\n",
                  (unsigned)t->d.attempts, t->last_reason[0] ? t->last_reason : "http_error");
-    res.ok = post_signed(o, now_ms, t->d.url, secret, t->d.payload, strlen(t->d.payload), retry, res.reason, NULL);
+    res.ok = post_signed(o, now_ms, t->d.url, secret, t->d.payload, strlen(t->d.payload), retry, OCD_OUTWH_TIMEOUT_MS, res.reason, NULL);
     wipe(secret, sizeof secret);
     push_result(o, &res);
 }
@@ -199,7 +203,7 @@ static void run_check(ocd_webhooks_out *o, task *t, uint64_t now_ms) {
         ocd_owh_secret_text(t->secret, secret);
         ocd_owh_reply rep;
         memset(&rep, 0, sizeof rep);
-        if (post_signed(o, now_ms, t->url, secret, body, (size_t)n, "", res.reason, &rep))
+        if (post_signed(o, now_ms, t->url, secret, body, (size_t)n, "", OCD_OUTWH_TIMEOUT_MS, res.reason, &rep))
             res.ok = ocd_owh_echoes(rep.body, rep.body ? rep.body_len : 0, challenge);
         free(rep.body);
         wipe(secret, sizeof secret);
@@ -207,8 +211,26 @@ static void run_check(ocd_webhooks_out *o, task *t, uint64_t now_ms) {
     push_result(o, &res);
 }
 
+/* A widget's verification: only at a public address, unless a test stands in for the network. */
+static void run_vouch(ocd_webhooks_out *o, task *t, uint64_t now_ms) {
+    ocd_owh_result res;
+    memset(&res, 0, sizeof res);
+    res.vouch = 1;
+    res.check_tag = t->tag;
+    if (o->send != https_send || ocd_unfurl_url_public(t->url)) {
+        ocd_owh_reply rep;
+        memset(&rep, 0, sizeof rep);
+        if (post_signed(o, now_ms, t->url, t->secret_text, t->body, strlen(t->body), "", OCD_WIDGET_VOUCH_MS, res.reason, &rep))
+            res.ok = ocd_widget_vouched(rep.body, rep.body ? rep.body_len : 0);
+        free(rep.body);
+    } else snprintf(res.reason, sizeof res.reason, "private_address");
+    push_result(o, &res);
+}
+
 static void task_free(task *t) {
     if (!t) return;
+    free(t->body);
+    if (t->secret_text) { wipe(t->secret_text, strlen(t->secret_text)); free(t->secret_text); }
     free(t->d.url); free(t->d.event_id); free(t->d.payload);
     free(t->url);
     wipe(t->secret, sizeof t->secret);
@@ -227,9 +249,10 @@ int ocd_webhooks_out_step(ocd_webhooks_out *o, uint64_t now_ms) {
         }
         pthread_mutex_unlock(&o->mu);
         if (!t) break;
-        if (t->check) run_check(o, t, now_ms);
+        if (t->vouch) run_vouch(o, t, now_ms);
+        else if (t->check) run_check(o, t, now_ms);
         else run_delivery(o, t, now_ms);
-        if (!t->check) {
+        if (!t->check && !t->vouch) {
             pthread_mutex_lock(&o->mu);
             o->pending--;
             pthread_mutex_unlock(&o->mu);
@@ -304,7 +327,7 @@ int ocd_webhooks_out_pending(ocd_webhooks_out *o) {
 static void enqueue(ocd_webhooks_out *o, task *t) {
     pthread_mutex_lock(&o->mu);
     if (o->stopping) { pthread_mutex_unlock(&o->mu); task_free(t); return; }
-    if (t->check) {
+    if (t->check || t->vouch) {               /* ahead of deliveries, and not one of them */
         t->next = o->head;
         o->head = t;
         if (!o->tail) o->tail = t;
@@ -341,6 +364,19 @@ void ocd_webhooks_out_check(ocd_webhooks_out *o, uint64_t tag, const char *url,
     t->url = strdup(url);
     memcpy(t->secret, secret, sizeof t->secret);
     if (!t->url) { task_free(t); return; }
+    enqueue(o, t);
+}
+
+void ocd_webhooks_out_vouch(ocd_webhooks_out *o, uint64_t tag, const char *url, const char *secret, const char *body) {
+    if (!o || !url || !secret || !body) return;
+    task *t = calloc(1, sizeof *t);
+    if (!t) return;
+    t->vouch = 1;
+    t->tag = tag;
+    t->url = strdup(url);
+    t->body = strdup(body);
+    t->secret_text = strdup(secret);
+    if (!t->url || !t->body || !t->secret_text) { task_free(t); return; }
     enqueue(o, t);
 }
 

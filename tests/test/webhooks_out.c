@@ -10,6 +10,8 @@
 #include "ocd/dbwriter.h"
 #include "ocd/webhooks_out.h"
 #include "ocd/totp.h"
+#include "ocd/widget.h"
+#include "ocd/config.h"
 #include "fakehttp.h"
 
 #include <mbedtls/md.h>
@@ -21,7 +23,7 @@
 #include <unistd.h>
 
 #define RX_MAX FAKE_HTTP_MAX
-enum { RX_ECHO, RX_ECHO_JSON, RX_OK, RX_FAIL, RX_WRONG, RX_NONE };
+enum { RX_ECHO, RX_ECHO_JSON, RX_OK, RX_FAIL, RX_WRONG, RX_NONE, RX_YES, RX_NO };
 
 /* A receiver, as the outgoing-request hook: answers each request as `mode[i]`
  * says -- RX_NONE is nobody there -- and keeps what came. */
@@ -52,6 +54,8 @@ static int receiver_hook(void *ctx, const ocd_https_req *rq, ocd_https_resp *r, 
     if (mode == RX_ECHO) snprintf(reply, sizeof reply, "%s", challenge);
     else if (mode == RX_ECHO_JSON) snprintf(reply, sizeof reply, "{\"challenge\":\"%s\"}", challenge);
     else if (mode == RX_WRONG) snprintf(reply, sizeof reply, "not-the-challenge");
+    else if (mode == RX_YES) snprintf(reply, sizeof reply, "{\"verified\":true}");
+    else if (mode == RX_NO) snprintf(reply, sizeof reply, "{\"verified\":false}");
     else snprintf(reply, sizeof reply, "ok");
     return ocd_https_resp_set(r, status, NULL, reply, strlen(reply));
 }
@@ -101,6 +105,17 @@ static int timeout_sender(void *ctx, const char *url, const char *headers, const
     (void)ctx; (void)url; (void)headers; (void)body; (void)len;
     memset(out, 0, sizeof *out);
     out->timed_out = timeout_ms == OCD_OUTWH_TIMEOUT_MS;
+    return -1;
+}
+
+/* A sender that keeps how long it was given, and does not answer in it. */
+static int g_given_ms;
+static int given_sender(void *ctx, const char *url, const char *headers, const char *body, size_t len,
+                        int timeout_ms, ocd_owh_reply *out) {
+    (void)ctx; (void)url; (void)headers; (void)body; (void)len;
+    memset(out, 0, sizeof *out);
+    g_given_ms = timeout_ms;
+    out->timed_out = 1;
     return -1;
 }
 
@@ -501,6 +516,61 @@ static void test_restart(void) {
     oc_test_rmtree(dir);
 }
 
+/* A widget's verification webhook (WEB-WIDGET.md §3c): asked, signed with the
+ * operator's key, at a public address only; its yes, its no, a failure and
+ * nobody there each come back as the vouch's outcome. */
+static void test_vouch(void) {
+    char cfgerr[160];
+    const char *was = getenv("OPENCHIME_MODE");
+    char mode_was[32];
+    snprintf(mode_was, sizeof mode_was, "%s", was ? was : "");
+    setenv("OPENCHIME_MODE", "development", 1);
+    setenv("OPENCHIME_DEV_HARNESS_RESOLVE", "verify.test=93.184.216.34,inside.test=10.1.2.3", 1);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    receiver rx;
+    char unused[96];
+    const int modes[] = { RX_YES, RX_NO, RX_FAIL, RX_NONE };
+    rx_start(&rx, modes, 4, unused, sizeof unused);
+    ocd_webhooks_out *o = ocd_webhooks_out_new(KEY, NULL, held_clock, NULL);
+    CHECK(o != NULL);
+    if (o) {
+        const char *secret = "a-verify-secret-of-some-length";
+        const char *body = "{\"type\":\"widget_visitor\",\"visitor\":\"U9\",\"name\":\"Dana Lee\",\"email\":\"\",\"origin\":\"https://shop.test\"}";
+        const int want[] = { 1, 0, 0, 0 };
+        for (int i = 0; i < 4; i++) {
+            ocd_webhooks_out_vouch(o, 900u + (uint64_t)i, "https://verify.test/visitors", secret, body);
+            ocd_owh_result r;
+            CHECK(next_result(o, &r) && r.vouch && r.check_tag == 900u + (uint64_t)i && r.ok == want[i] && r.delivery == 0);
+        }
+        CHECK(rx.rec.seen == 4);
+        CHECK(strstr(rx.rec.head[0], "POST /visitors ") && signed_by(rx.rec.head[0], rx.rec.body[0], secret) && !strcmp(rx.rec.body[0], body));
+        CHECK(!signed_by(rx.rec.head[0], rx.rec.body[0], "another-secret-entirely"));
+        /* A private address, or one given as an address, is not asked at all. */
+        const char *inside[] = { "https://inside.test/visitors", "https://127.0.0.1/visitors", "https://10.0.0.8/visitors", "https://nowhere.test/visitors" };
+        for (int i = 0; i < 4; i++) {
+            ocd_webhooks_out_vouch(o, 950u + (uint64_t)i, inside[i], secret, body);
+            ocd_owh_result r;
+            CHECK(next_result(o, &r) && r.vouch && r.check_tag == 950u + (uint64_t)i && !r.ok && !strcmp(r.reason, "private_address"));
+        }
+        CHECK(rx.rec.seen == 4);
+        CHECK(ocd_webhooks_out_pending(o) == 0);
+        ocd_webhooks_out_stop(o);
+    }
+    rx_end(&rx);
+    /* The time it is given: the vouch's own, not a delivery's. */
+    g_given_ms = 0;
+    o = ocd_webhooks_out_new(KEY, given_sender, held_clock, NULL);
+    if (o) {
+        ocd_webhooks_out_vouch(o, 990, "https://verify.test/visitors", "a-verify-secret-of-some-length", "{}");
+        ocd_owh_result r;
+        CHECK(next_result(o, &r) && r.vouch && !r.ok && !strcmp(r.reason, "http_timeout") && g_given_ms == OCD_WIDGET_VOUCH_MS);
+        ocd_webhooks_out_stop(o);
+    }
+    unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE");
+    if (mode_was[0]) setenv("OPENCHIME_MODE", mode_was, 1); else unsetenv("OPENCHIME_MODE");
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+}
+
 int run_webhooks_out_tests(void) {
     printf("test_webhooks_out: the signature, the endpoint check, deliveries and their retries, the path from the queue, a restart\n");
     ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);   /* the writer's clock, the test's */
@@ -509,6 +579,7 @@ int run_webhooks_out_tests(void) {
     test_deliveries();
     test_path();
     test_restart();
+    test_vouch();
     ocs_clock_release();
     return failures;
 }

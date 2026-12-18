@@ -42,6 +42,7 @@ typedef struct ocd_webhooks_out ocd_webhooks_out;
 typedef struct {
     uint64_t delivery;
     uint64_t check_tag;
+    int      vouch;        /* a vouch's: check_tag is its tag, ok whether it said yes */
     int      ok;
     char     reason[24];
 } ocd_owh_result;
@@ -73,6 +74,11 @@ void ocd_webhooks_out_deliver(ocd_webhooks_out *o, const ocd_outwh_due *d);
 /* Check an endpoint for a creation: `tag` comes back with the outcome. */
 void ocd_webhooks_out_check(ocd_webhooks_out *o, uint64_t tag, const char *url,
                            const uint8_t secret[OCD_OUTWH_SECRET_LEN]);
+/* Ask a widget's verification webhook (WEB-WIDGET.md §3c) whether it vouches
+ * for what `body` says: POSTed to `url` signed with `secret` (its text) as a
+ * delivery is, at a public address only, answered within OCD_WIDGET_VOUCH_MS.
+ * `tag` comes back, with ok when it answered 2xx {"verified":true}. */
+void ocd_webhooks_out_vouch(ocd_webhooks_out *o, uint64_t tag, const char *url, const char *secret, const char *body);
 /* The next finished one: 1 and `r`, or 0. */
 int  ocd_webhooks_out_next(ocd_webhooks_out *o, ocd_owh_result *r);
 /* Stop: a request under way finishes, the rest are dropped -- deliveries stay

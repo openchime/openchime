@@ -240,8 +240,12 @@ typedef struct {
      * exact origins separated by spaces or commas; the public channel its
      * chats land in, by name; who answers them, a user group's handle or
      * people's names; "thread", or "channel:<pattern>" for a private channel
-     * a chat; the hours it is answered in; and the days an idle chat is kept. */
-    struct { int enabled; const char *origins, *channel, *answerers, *landing, *hours; int idle_days; } widget;
+     * a chat; the hours it is answered in; the days an idle chat is kept; who
+     * may say who a visitor is -- a token's issuer, audience and key set (its
+     * path, and once validated the document read from it at start) -- and the
+     * webhook that vouches for a name a visitor gave, with its key. */
+    struct { int enabled; const char *origins, *channel, *answerers, *landing, *hours; int idle_days;
+             const char *jwt_issuer, *jwt_audience, *jwks, *jwks_doc, *verify_url, *verify_secret; } widget;
     /* Send-time data-loss prevention (REQ-277, DLP.md): the endpoint content
      * goes to before it is stored; `url` NULL is off. `central` once validated:
      * the endpoint is at OPENCHIME_ENROLL_URL's origin and the enrollment key

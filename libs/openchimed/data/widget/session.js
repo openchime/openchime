@@ -145,8 +145,11 @@ export function openChat(base, changed, news) {
     o.state = "sending";
     changed();
     if (!token) {
-      /* The first message makes the visitor, so one who only looks is nobody to the daemon. */
-      const r = await ask("session", {});
+      /* The first message makes the visitor, so one who only looks is nobody to the daemon; who it
+       * is, when the site says: its window.openchimeVisitor() gives {id_token} or {name, email}. */
+      let who = null;
+      try { who = typeof window.openchimeVisitor === "function" ? await window.openchimeVisitor() : null; } catch (e) { who = null; }
+      const r = await ask("session", who && typeof who === "object" ? { id_token: who.id_token, name: who.name, email: who.email } : {});
       const made = r && r.ok ? await r.json().catch(() => null) : null;
       if (!made) { lost(r && r.status === 429); return; }
       keep(made.token);

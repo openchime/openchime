@@ -249,6 +249,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->call_spool);
     free(j->tr_lang);
     free(j->wg_origin);
+    free(j->wg_id_token); free(j->wg_name); free(j->wg_email);
     for (size_t i = 0; i < j->n_tr_lines; i++) free(j->tr_lines[i].text);
     free(j->tr_lines);
     free(j->tr_notes);
@@ -302,6 +303,8 @@ void ocd_dbw_append_action(sqlite3 *db, ocd_dbres *r, uint64_t mid, uint64_t cha
 void ocd_dbres_free(ocd_dbres *r) {
     if (!r) return;
     free(r->wg_gone);
+    free(r->wg_kept);
+    free(r->wg_vouch);
     for (size_t i = 0; i < r->n_bm; i++) { free(r->bm_rows[i].title); free(r->bm_rows[i].address); }
     free(r->bm_rows);
     free(r->dmc.name);
@@ -982,6 +985,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_WIDGET_POLL)    return ocd_dbw_process_widget_poll(w->db, j);
     if (j->type == OCD_JOB_WIDGET_OPEN)    return ocd_dbw_process_widget_open(w->db, j);
     if (j->type == OCD_JOB_WIDGET_EMAIL)   return ocd_dbw_process_widget_email(w->db, j);
+    if (j->type == OCD_JOB_WIDGET_VOUCHED) return ocd_dbw_process_widget_vouched(w->db, j);
     if (j->type == OCD_JOB_CREATE_SEARCH_CHANNEL) return ocd_dbw_process_create_search_channel(w->db, j);
     if (j->type == OCD_JOB_SET_SEARCH_QUERY)      return ocd_dbw_process_set_search_query(w->db, j);
     if (j->type == OCD_JOB_RECORDING_START) return ocd_dbw_process_recording_start(w->db, j);

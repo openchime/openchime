@@ -11,6 +11,7 @@
 #include "ocd/ratelimit.h"
 #include "ocd/auth.h"
 #include "oct/json.h"
+#include "ocd/webhooks_out.h"
 
 /* What a widget request waits for. */
 typedef struct wg_req {
@@ -128,22 +129,50 @@ int ocd_nl_on_widget(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     snprintf(w->origin, sizeof w->origin, "%s", origin);
     uint8_t tok[32];
     int have_tok = 0;
+    char *id_token = NULL, *given_name = NULL, *given_email = NULL;
     if (route == OCD_WIDGET_R_SESSION) {
-        /* Resumed by the token it carries, or a new visitor. */
+        /* Resumed by the token it carries, or a new visitor; who it is, by the
+         * site's token or as it says itself (WEB-WIDGET.md §3c). */
         char *t = NULL;
+        const char *bad = NULL;
         if (req->body_len) {
             oct_json d;
             if (oct_json_parse(&d, req->body, req->body_len) == 0 && d.n > 0 && d.t[0].type == JSMN_OBJECT) {
-                char hex[80];
+                char hex[80], v[OCD_WIDGET_GIVEN_MAX + 200];
                 int i = oct_json_get(&d, 0, "token");
                 if (i >= 0 && oct_json_str(&d, i, hex, sizeof hex) == 0) {
                     if (ocd_widget_token_parse(hex, strlen(hex), tok) == 0) have_tok = 1;
                     else t = "bad";
                 }
+                i = oct_json_get(&d, 0, "id_token");
+                if (i >= 0) {
+                    static __thread char idt[8192];
+                    if (oct_json_str(&d, i, idt, sizeof idt) == 0 && idt[0]) id_token = strdup(idt);
+                    else bad = "{\"error\":\"id_token is a token\"}";
+                }
+                i = oct_json_get(&d, 0, "name");
+                if (i >= 0) {
+                    if (oct_json_str(&d, i, v, sizeof v) == 0 && ocd_widget_name_ok(v)) given_name = strdup(v);
+                    else bad = "{\"error\":\"a name is 1 to 64 characters\"}";
+                }
+                i = oct_json_get(&d, 0, "email");
+                if (i >= 0) {
+                    if (oct_json_str(&d, i, v, sizeof v) == 0 && ocd_widget_email_ok(v)) given_email = strdup(v);
+                    else bad = "{\"error\":\"that is not an email address\"}";
+                }
             }
             oct_json_free(&d);
         }
-        if (t) { ocd_nl_widget_req_free(w); wg_answer(c, 401, origin, "{\"error\":\"unknown session\"}", NULL); return -1; }
+        if (!bad && id_token && !cfg->widget.jwks_doc) bad = "{\"error\":\"no id_token is taken here\"}";
+        if (t || bad) {
+            free(id_token); free(given_name); free(given_email);
+            ocd_nl_widget_req_free(w);
+            if (bad) wg_answer(c, 400, origin, bad, NULL);
+            else wg_answer(c, 401, origin, "{\"error\":\"unknown session\"}", NULL);
+            return -1;
+        }
+        /* The site's word is a visitor of its own, whatever token came with it. */
+        if (id_token) { have_tok = 0; free(given_name); free(given_email); given_name = given_email = NULL; }
         if (!have_tok) {
             if (ocd_rand_bytes(tok, sizeof tok) != 0) { ocd_nl_widget_req_free(w); wg_answer(c, 500, origin, "{\"error\":\"no randomness\"}", NULL); return -1; }
             w->create = 1;
@@ -176,6 +205,9 @@ int ocd_nl_on_widget(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     j->wg_create = (uint8_t)w->create;
     ocd_widget_token_hash(tok, j->wg_token);
     j->wg_origin = strdup(origin);
+    j->wg_id_token = id_token;
+    j->wg_name = given_name;
+    j->wg_email = given_email;
     c->wg = w;
     c->http_pending = 1;
     ocd_dbwriter_submit(dbw, j);
@@ -423,6 +455,12 @@ int ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
         return 1;
     }
     /* The session. */
+    if (!r->author_id && r->err_code) {
+        wg_answer(c, r->err_code == OCW_ERR_FORBIDDEN ? 403 : 401, w->origin,
+                  r->err_code == OCW_ERR_FORBIDDEN ? "{\"error\":\"this visitor was removed\"}" : "{\"error\":\"the id_token is not valid\"}", NULL);
+        wg_done(ep, conns, c);
+        return 1;
+    }
     if (!r->author_id) {
         wg_answer(c, w->create ? 500 : 401, w->origin, w->create ? "{\"error\":\"the visitor could not be made\"}"
                                                                  : "{\"error\":\"unknown session\"}", NULL);
@@ -430,6 +468,12 @@ int ocd_nl_widget_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) 
         return 1;
     }
     wg_session(w, r);
+    /* A name it gave: the operator's webhook asked once whether to vouch for it. */
+    if (r->wg_vouch) {
+        const ocd_config *cfg = ocd_config_get();
+        ocd_webhooks_out *o = __atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE);
+        if (o && cfg->widget.verify_url) ocd_webhooks_out_vouch(o, r->author_id, cfg->widget.verify_url, cfg->widget.verify_secret, r->wg_vouch);
+    }
     if (w->route == OCD_WIDGET_R_SESSION) {
         char hex[65], st[160];
         wg_status(r, conns, st, sizeof st);
@@ -545,6 +589,8 @@ static void wg_gone(int ep, conn **conns, const ocd_dbres *r) {
     for (size_t k = 0; k < r->n_wg_gone; k++)
         for (size_t i = g_nlive; i-- > 0;) {
             if (i >= g_nlive || g_live[i]->visitor != r->wg_gone[k]) continue;
+            /* One the site said who it is stays: its next message begins another chat. */
+            if (r->wg_kept && r->wg_kept[k]) { g_live[i]->root = g_live[i]->own = 0; continue; }
             conn *c = ocd_nl_find_by_id(conns, g_live[i]->conn_id);
             if (c) wg_ws_close(ep, conns, c, "{\"type\":\"error\",\"error\":\"unknown session\"}");
         }

@@ -117,11 +117,141 @@ static void session_tell(sqlite3 *db, ocd_dbres *r) {
                        "WHERE m.channel_id=?1 AND u.disabled=0 AND u.is_system=0;", r->channel_id, NULL, &r->members, &r->n_members);
 }
 
+/* The name and address a visitor gave itself, once: shown marked until the
+ * operator's webhook vouches for it, which is asked when there is one. */
+static void given(sqlite3 *db, ocd_dbres *r, const ocd_job *j) {
+    if (!j->wg_name && !j->wg_email) return;
+    sqlite3_stmt *st = NULL;
+    int known = -1;
+    char origin[256] = "";
+    if (sqlite3_prepare_v2(db, "SELECT known, origin FROM widget_sessions WHERE user_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)r->author_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            known = sqlite3_column_int(st, 0);
+            snprintf(origin, sizeof origin, "%s", (const char *)sqlite3_column_text(st, 1));
+        }
+    }
+    sqlite3_finalize(st);
+    if (known != OCD_WIDGET_ANON) return;
+    char shown[OCD_WIDGET_GIVEN_MAX + sizeof OCD_WIDGET_UNVERIFIED_MARK];
+    if (j->wg_name) snprintf(shown, sizeof shown, "%s" OCD_WIDGET_UNVERIFIED_MARK, j->wg_name);
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) return;
+    int ok = 1;
+    if (j->wg_name) {
+        ok = sqlite3_prepare_v2(db, "UPDATE users SET display_name=?2 WHERE id=?1 AND kind='visitor';", -1, &st, NULL) == SQLITE_OK;
+        if (ok) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)r->author_id);
+            sqlite3_bind_text(st, 2, shown, -1, SQLITE_STATIC);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+        }
+        sqlite3_finalize(st);
+    }
+    if (ok) {
+        ok = sqlite3_prepare_v2(db, "UPDATE widget_sessions SET known=?2, name=?3, email=COALESCE(?4, email) WHERE user_id=?1;",
+                                -1, &st, NULL) == SQLITE_OK;
+        if (ok) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)r->author_id);
+            sqlite3_bind_int(st, 2, j->wg_name ? OCD_WIDGET_UNVERIFIED : OCD_WIDGET_ANON);
+            if (j->wg_name) sqlite3_bind_text(st, 3, j->wg_name, -1, SQLITE_STATIC); else sqlite3_bind_null(st, 3);
+            if (j->wg_email) sqlite3_bind_text(st, 4, j->wg_email, -1, SQLITE_STATIC); else sqlite3_bind_null(st, 4);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+        }
+        sqlite3_finalize(st);
+    }
+    if (!ok || sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) { sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL); return; }
+    /* Only a name is vouched for: an address alone is one left to be answered at (§3a). */
+    if (j->wg_name && ocd_config_get()->widget.verify_url) {
+        char body[1024];
+        if (ocd_widget_vouch_body(body, sizeof body, r->author_id, j->wg_name, j->wg_email, origin) > 0) r->wg_vouch = strdup(body);
+    }
+}
+
+/* A visitor the site's token says who it is: the one that token's subject
+ * always is, made the first time, and given a token of its own each time. */
+static ocd_dbres *signed_session(sqlite3 *db, const ocd_job *j, ocd_dbres *r) {
+    const ocd_config *cfg = ocd_config_get();
+    uint64_t now = dbw_now_ms();
+    ocd_idt_claims c;
+    if (!cfg->widget.jwks_doc ||
+        ocd_widget_identify(j->wg_id_token, strlen(j->wg_id_token), cfg->widget.jwks_doc, cfg->widget.jwt_issuer,
+                            cfg->widget.jwt_audience, now / 1000, &c) != OCD_IDT_OK) {
+        r->err_code = OCW_ERR_AUTH_INVALID_TOKEN;
+        return r;
+    }
+    char subject[OCD_WIDGET_SUBJECT_LEN + 1], shown[OCD_IDT_FIELD];
+    ocd_widget_subject(cfg->widget.jwt_issuer, c.sub, subject);
+    snprintf(shown, sizeof shown, "%s", c.name[0] ? c.name : c.email[0] ? c.email : "Visitor");
+    const char *email = c.email[0] && ocd_widget_email_ok(c.email) ? c.email : NULL;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) return r;
+    uint64_t uid = 0;
+    int gone = 0, ok = 1;
+    if (sqlite3_prepare_v2(db, "SELECT id, disabled FROM users WHERE subject=?1 AND kind='visitor';", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, subject, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW) { uid = (uint64_t)sqlite3_column_int64(st, 0); gone = sqlite3_column_int(st, 1) != 0; }
+    }
+    sqlite3_finalize(st); st = NULL;
+    if (gone) {
+        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        r->err_code = OCW_ERR_FORBIDDEN;
+        return r;
+    }
+    if (uid) ok = sqlite3_prepare_v2(db, "UPDATE users SET display_name=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK;
+    else ok = sqlite3_prepare_v2(db, "INSERT INTO users(subject, display_name, created_at_ms, kind) VALUES(?1, ?2, ?3, 'visitor');",
+                                 -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        if (uid) sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+        else { sqlite3_bind_text(st, 1, subject, -1, SQLITE_STATIC); sqlite3_bind_int64(st, 3, (sqlite3_int64)now); }
+        sqlite3_bind_text(st, 2, shown, -1, SQLITE_STATIC);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    sqlite3_finalize(st); st = NULL;
+    if (ok && !uid) uid = (uint64_t)sqlite3_last_insert_rowid(db);
+    /* Its session: the one it had, with this token now, or its first. */
+    if (ok) {
+        ok = sqlite3_prepare_v2(db, "INSERT INTO widget_sessions(user_id, token_hash, origin, created_at_ms, seen_at_ms, email, known) "
+                                    "VALUES(?1, ?2, ?3, ?4, ?4, ?5, 3) ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash, "
+                                    "seen_at_ms=excluded.seen_at_ms, email=COALESCE(excluded.email, email), known=3;", -1, &st, NULL) == SQLITE_OK;
+        if (ok) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+            sqlite3_bind_blob(st, 2, j->wg_token, (int)sizeof j->wg_token, SQLITE_STATIC);
+            sqlite3_bind_text(st, 3, j->wg_origin ? j->wg_origin : "", -1, SQLITE_STATIC);
+            sqlite3_bind_int64(st, 4, (sqlite3_int64)now);
+            if (email) sqlite3_bind_text(st, 5, email, -1, SQLITE_STATIC); else sqlite3_bind_null(st, 5);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+        }
+        sqlite3_finalize(st);
+    }
+    if (!ok || sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        return r;
+    }
+    r->author_id = uid;
+    r->wg_signed = 1;
+    session_tell(db, r);
+    return r;
+}
+
+ocd_dbres *ocd_dbw_process_widget_vouched(sqlite3 *db, const ocd_job *j) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->type = OCD_RES_OK;
+    if (!j->owh_ok) return r;
+    sqlite3_int64 u[1] = { (sqlite3_int64)j->user_id };
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) return r;
+    ocd_dbw_call_exec(db, "UPDATE users SET display_name=(SELECT name FROM widget_sessions WHERE user_id=?1) "
+                          "WHERE id=?1 AND kind='visitor' AND EXISTS (SELECT 1 FROM widget_sessions WHERE user_id=?1 AND known=1 AND name IS NOT NULL);", 1, u, 0, NULL);
+    ocd_dbw_call_exec(db, "UPDATE widget_sessions SET known=2 WHERE user_id=?1 AND known=1;", 1, u, 0, NULL);
+    sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    return r;
+}
+
 ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->conn_id = j->conn_id;
     r->type = OCD_RES_WIDGET_SESSION;
+    if (j->wg_id_token) return signed_session(db, j, r);
     uint64_t now = dbw_now_ms();
     sqlite3_stmt *st = NULL;
     if (!j->wg_create) {
@@ -135,6 +265,7 @@ ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j) {
         if (r->author_id) {
             sqlite3_int64 v[2] = { (sqlite3_int64)r->author_id, (sqlite3_int64)now };
             ocd_dbw_call_exec(db, "UPDATE widget_sessions SET seen_at_ms=?2 WHERE user_id=?1;", 2, v, 0, NULL);
+            given(db, r, j);
             session_tell(db, r);
         }
         return r;
@@ -172,6 +303,7 @@ ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j) {
         return r;
     }
     r->author_id = uid;
+    given(db, r, j);
     session_tell(db, r);
     return r;
 }
@@ -321,7 +453,7 @@ void ocd_dbw_widget_rooted(sqlite3 *db, uint64_t visitor, uint64_t channel, uint
 
 /* One chat ended, and its visitor removed: the session and the address in it,
  * and the visitor's row, kept only for what it wrote. */
-static void chat_end(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t root, uint64_t now, uint32_t days) {
+static void chat_end(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t root, uint64_t now, uint32_t days, int kept) {
     sqlite3_int64 c1[2] = { (sqlite3_int64)channel, (sqlite3_int64)now }, u[1] = { (sqlite3_int64)visitor };
     char detail[60], said[120];
     snprintf(detail, sizeof detail, "idle for %u days", days);
@@ -337,6 +469,13 @@ static void chat_end(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t r
         ocd_dbw_call_exec(db, "INSERT INTO messages(channel_id, author_id, body, created_at_ms, parent_id) "
                               "SELECT channel_id, ?2, CAST(?4 AS BLOB), ?3, id FROM messages WHERE id=?1;", 3, m, 4, said);
     }
+    if (kept) {
+        /* A visitor the site said who it is stays, with its session: its next message begins another chat. */
+        sqlite3_int64 k[2] = { (sqlite3_int64)visitor, (sqlite3_int64)now };
+        ocd_dbw_call_exec(db, "UPDATE widget_sessions SET thread_root=0, channel_id=0, seen_at_ms=?2 WHERE user_id=?1;", 2, k, 0, NULL);
+        ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "widget.archive", 0, channel, visitor, NULL, 1, detail);
+        return;
+    }
     ocd_dbw_call_exec(db, "DELETE FROM widget_sessions WHERE user_id=?1;", 1, u, 0, NULL);
     if (root || ocd_dbw_call_exec(db, "DELETE FROM users WHERE id=?1 AND kind='visitor';", 1, u, 0, NULL) != 0)
         ocd_dbw_call_exec(db, "UPDATE users SET disabled=1 WHERE id=?1 AND kind='visitor';", 1, u, 0, NULL);
@@ -346,15 +485,17 @@ static void chat_end(sqlite3 *db, uint64_t visitor, uint64_t channel, uint64_t r
 void ocd_dbw_widget_idle(sqlite3 *db, ocd_dbres *r, uint64_t now, uint32_t days, uint32_t batch) {
     const uint64_t keep = (uint64_t)days * 24 * 60 * 60 * 1000;
     if (now <= keep) return;
-    typedef struct { uint64_t visitor, channel, root; } idle;
+    typedef struct { uint64_t visitor, channel, root; int kept; } idle;
     idle *v = calloc(batch, sizeof *v);
     r->wg_gone = calloc(batch, sizeof *r->wg_gone);
+    r->wg_kept = calloc(batch, 1);
     size_t n = 0;
     sqlite3_stmt *st = NULL;
     /* By the last thing said in it, whoever said it; a visitor who wrote
      * nothing, by when it last came. */
-    if (v && r->wg_gone && sqlite3_prepare_v2(db,
-            "SELECT s.user_id, s.channel_id, s.thread_root FROM widget_sessions s WHERE s.created_at_ms < ?1 AND "
+    if (v && r->wg_gone && r->wg_kept && sqlite3_prepare_v2(db,
+            "SELECT s.user_id, s.channel_id, s.thread_root, s.known=3 FROM widget_sessions s WHERE s.created_at_ms < ?1 AND "
+            "NOT (s.known=3 AND s.thread_root=0) AND "
             "CASE WHEN s.thread_root=0 THEN s.seen_at_ms "
             "     WHEN s.channel_id<>0 THEN COALESCE((SELECT MAX(m.created_at_ms) FROM messages m WHERE m.channel_id=s.channel_id), s.seen_at_ms) "
             "     ELSE COALESCE((SELECT MAX(m.created_at_ms) FROM messages m WHERE m.parent_id=s.thread_root), s.seen_at_ms) END < ?1 "
@@ -365,13 +506,15 @@ void ocd_dbw_widget_idle(sqlite3 *db, ocd_dbres *r, uint64_t now, uint32_t days,
             v[n].visitor = (uint64_t)sqlite3_column_int64(st, 0);
             v[n].channel = (uint64_t)sqlite3_column_int64(st, 1);
             v[n].root = (uint64_t)sqlite3_column_int64(st, 2);
+            v[n].kept = sqlite3_column_int(st, 3);
             n++;
         }
     }
     sqlite3_finalize(st);
     if (n) sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
     for (size_t i = 0; i < n; i++) {
-        chat_end(db, v[i].visitor, v[i].channel, v[i].root, now, days);
+        chat_end(db, v[i].visitor, v[i].channel, v[i].root, now, days, v[i].kept);
+        r->wg_kept[r->n_wg_gone] = (uint8_t)v[i].kept;
         r->wg_gone[r->n_wg_gone++] = v[i].visitor;
     }
     if (n) sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);

@@ -4,6 +4,7 @@
  * side is netloop.widget.c, the writer's dbwriter.widget.c. */
 #ifndef OCD_WIDGET_H
 #define OCD_WIDGET_H
+#include "ocd/idtoken.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -51,6 +52,32 @@ int ocd_widget_email_ok(const char *s);
  * commas, in the server's time zone. 1 when it is (always, when `hours` is
  * empty); 0 when not, *next_ms the next opening; -1 when `hours` is not that. */
 int ocd_widget_open_at(const char *hours, uint64_t now_ms, uint64_t *next_ms);
+
+/* Who a visitor is (WEB-WIDGET.md §3c), as widget_sessions.known keeps it:
+ * nobody said; a name it gave itself, not vouched for or vouched for by the
+ * operator's webhook; or the site's signed word. */
+enum { OCD_WIDGET_ANON = 0, OCD_WIDGET_UNVERIFIED = 1, OCD_WIDGET_VERIFIED = 2, OCD_WIDGET_SIGNED = 3 };
+/* What the team sees beside a name nobody vouched for. */
+#define OCD_WIDGET_UNVERIFIED_MARK " (unverified)"
+/* A name a visitor gives itself: 1 when it is 1 to OCD_WIDGET_GIVEN_MAX bytes of
+ * UTF-8 with no control character, and not blank. */
+#define OCD_WIDGET_GIVEN_MAX 64
+int ocd_widget_name_ok(const char *s);
+/* A site's token for its signed-in visitor, checked against the key set the
+ * operator gave (`jwks`), `issuer` and `audience`, as of `now_s`: OCD_IDT_OK
+ * with its claims in `out`, or why not. Nothing is fetched. */
+int ocd_widget_identify(const char *token, size_t len, const char *jwks, const char *issuer, const char *audience,
+                        uint64_t now_s, ocd_idt_claims *out);
+/* The visitor a token's subject is, the same each time: "visitor:" and 32 hex
+ * digits of SHA-256 over the issuer, a newline and the subject. */
+#define OCD_WIDGET_SUBJECT_LEN 40
+void ocd_widget_subject(const char *issuer, const char *sub, char out[OCD_WIDGET_SUBJECT_LEN + 1]);
+/* What the verification webhook is sent: its length, or -1 when it does not fit. */
+int ocd_widget_vouch_body(char *out, size_t cap, uint64_t visitor, const char *name, const char *email, const char *origin);
+/* Whether the webhook's answer vouches: {"verified":true}. */
+int ocd_widget_vouched(const char *body, size_t len);
+/* How long the webhook has to answer. */
+#define OCD_WIDGET_VOUCH_MS 5000
 
 #define OCD_WIDGET_NAME_MAX 60     /* a chat's channel's name, with room for a "-2" */
 /* OPENCHIME_WIDGET_LANDING: 1 for "channel:<pattern>", *pattern the pattern; 0

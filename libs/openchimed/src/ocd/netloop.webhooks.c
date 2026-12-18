@@ -24,6 +24,15 @@ void ocd_nl_owh_tick(int ep, conn **conns, ocd_dbwriter *dbw) {
     if (!o) return;
     ocd_owh_result res;
     while (ocd_webhooks_out_next(o, &res)) {
+        if (res.vouch) {
+            /* A widget visitor's name, vouched for or not (WEB-WIDGET.md §3c). */
+            ocd_job *j = ocd_job_new(OCD_JOB_WIDGET_VOUCHED, 0);
+            if (!j) continue;
+            j->user_id = res.check_tag;
+            j->owh_ok = res.ok ? 1 : 0;
+            ocd_dbwriter_submit(dbw, j);
+            continue;
+        }
         if (res.check_tag) {
             owh_wait **pp = &ocd_nl_owh_waits, *x = NULL;
             for (; *pp; pp = &(*pp)->next)

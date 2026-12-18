@@ -2003,6 +2003,13 @@ where one exists.
   read in the chat. A chat in which nothing was said for the days the operator
   set has **ended**: its channel archived or its thread saying so, its visitor and
   the address removed, and the ending audited ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3–§3b).
+- **REQ-419.** A website has been able to say **who its signed-in visitor is**,
+  with a token its own sign-in signed, checked by the daemon against keys the
+  operator gave it and nothing fetched; the same person has been the same
+  visitor in any browser, and a token that failed has been refused. A visitor
+  has been able to give a name and email, which the team has seen marked
+  **unverified** until the operator's webhook vouched for them
+  ([WEB-WIDGET.md](./details/WEB-WIDGET.md) §3c).
 - **REQ-323.** A person has been able to **connect their own AI client** to the
   workspace through the MCP surface, and that client has acted **as them, with
   exactly their access** — the channels and DMs they can read and post in, no

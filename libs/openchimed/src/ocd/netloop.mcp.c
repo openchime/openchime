@@ -707,29 +707,6 @@ int ocd_nl_is_oauth_path(const ocd_http_req *req) {
            oa_path_is(req, OCD_OAUTH_REGISTER_PATH, 0);
 }
 
-/* Whether every address `url`'s host has is a public one: the daemon fetches
- * nothing on a private network for a stranger. */
-static int oa_host_public(const char *url) {
-    char host[256], port[8];
-    if (ocd_unfurl_url_target(url, host, sizeof host, port, sizeof port) != 0) return 0;
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_socktype = SOCK_STREAM;
-#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
-    /* The harness's resolver, as the preview fetcher's (unfurl.c). */
-    char mapped[128], mport[16];
-    int hr = ocd_harness_resolve(host, mapped, sizeof mapped, mport, sizeof mport);
-    if (hr == 0) return 0;
-    if (hr == 2) return 1;
-    if (hr == 1) { snprintf(host, sizeof host, "%s", mapped); hints.ai_flags = AI_NUMERICHOST; }
-#endif
-    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return 0;
-    int ok = 1;
-    for (struct addrinfo *a = res; a; a = a->ai_next) if (!ocd_unfurl_addr_public(a->ai_addr)) ok = 0;
-    freeaddrinfo(res);
-    return ok;
-}
-
 /* A Client ID Metadata Document, fetched off the loop: 64 KiB at most, five
  * seconds, its client_id its own URL. Whatever comes of it goes to the writer,
  * which stores it and answers the loop. */
@@ -742,7 +719,7 @@ static void *oa_fetch_main(void *arg) {
     char herr[160] = "", perr[200] = "";
     int status = 0;
     ocd_oauth_client_meta meta;
-    if (!f->test && !oa_host_public(f->url)) {
+    if (!f->test && !ocd_unfurl_url_public(f->url)) {
         snprintf(err, sizeof err, "The client's metadata document is not on a public address.");
     } else {
         ocd_https_resp resp;

@@ -2,13 +2,13 @@
 
 How a website lets its visitors chat with a workspace's team: a chat the site
 embeds, whose visitor writes in without an account and is answered in a thread
-the team sees, or in a private channel of the chat's own (REQ-375, REQ-418, ARCH-129). This document is the daemon's design: the
+the team sees, or in a private channel of the chat's own (REQ-375, REQ-418, REQ-419, ARCH-129). This document is the daemon's design: the
 endpoint, the visitor and its session, where a chat lands, and the surface's
 security. Built: the endpoint (`libs/openchimed/src/ocd/widget.c` holds its pure parts,
 `libs/openchimed/src/ocd/netloop.widget.c` serves it, `libs/openchimed/src/ocd/dbwriter.widget.c` keeps its visitors and
-chats), with anonymous visitors, where their chats land, the hours they are answered in,
-and the chat a site embeds (§8). Still to come: visitors a site identifies, and answers
-written in advance.
+chats), with anonymous visitors and those a site or the visitor names, where their chats
+land, the hours they are answered in, and the chat a site embeds (§8). Still to come:
+answers written in advance.
 
 ## 1. Settings
 
@@ -30,7 +30,12 @@ And may have:
   private channel for each chat (§3);
 - `OPENCHIME_WIDGET_HOURS`: when it is answered (§3a);
 - `OPENCHIME_WIDGET_IDLE_DAYS`: how long a chat is kept open with nothing said
-  in it, 30 days unless set (§3b).
+  in it, 30 days unless set (§3b);
+- `OPENCHIME_WIDGET_JWT_ISSUER`, `OPENCHIME_WIDGET_JWT_AUDIENCE` and
+  `OPENCHIME_WIDGET_JWKS`, together: the site's tokens for its signed-in
+  visitors (§3c);
+- `OPENCHIME_WIDGET_VERIFY_URL` and `OPENCHIME_WIDGET_VERIFY_SECRET`, together:
+  the webhook that vouches for a name a visitor gives (§3c).
 
 ## 2. The visitor and its session
 
@@ -40,6 +45,9 @@ And may have:
 The token is shown this once: the daemon keeps only its SHA-256, and a site
 keeps the token in the visitor's browser. `{"token":"..."}` resumes the session
 (`200 {"visitor":<id>}`); an unknown token is `401`.
+
+The same request may say who the visitor is (§3c): `{"id_token":"..."}`, the
+site's token, or `{"name":"...","email":"..."}`, as the visitor gives them.
 
 Every other request carries the token, as `Authorization: Bearer <token>` over
 HTTP or in the first message of a WebSocket.
@@ -102,12 +110,50 @@ the team reads it. The daemon sends nothing to it.
 A chat in which nobody has said anything for `OPENCHIME_WIDGET_IDLE_DAYS` is
 ended by the maintenance pass; 0 never ends one. A thread is given a last reply
 from the workspace, "This chat ended: nothing was said in it for 30 days.",
-which notifies nobody; a chat's own channel is archived. The visitor is removed:
+which notifies nobody; a chat's own channel is archived. The visitor is removed,
+unless the site's token said who it is (§3c):
 its session, with the address in it, is deleted and its account disabled, or
 deleted when it never wrote. What was said stays, until the workspace's
 retention (`OPENCHIME_RETENTION_DAYS`) takes it. Each is audited as
 `widget.archive`. The token is then unknown, so a visitor who comes back begins
 another chat.
+
+## 3c. Who the visitor is
+
+A visitor is "Visitor" to the team unless it is told who.
+
+**The site's token.** A site whose visitor is signed in to it may pass the
+widget a token its sign-in made: a JWT (RS256, PS256 or ES256) whose `iss` is
+`OPENCHIME_WIDGET_JWT_ISSUER`, whose `aud` is `OPENCHIME_WIDGET_JWT_AUDIENCE`,
+signed by a key in the key set in the file `OPENCHIME_WIDGET_JWKS` names, and in
+its time, `exp` and any `nbf` or `iat`, give or take a minute. The key set is
+read at start, so nothing is fetched while a visitor waits; a new key needs a
+restart. `POST session` with `{"id_token":"..."}` answers `201` with a token of
+its own for a visitor known by the token's `sub`: the same subject is the same
+visitor in every browser, named by the token's `name`, else its `email`, its
+address kept with it. Each such request gives the visitor a new session token,
+so the one before it is no longer known. A token that fails any check is
+`401`, never a visitor with no name; one for a visitor the team removed is
+`403`; and without the three settings, an `id_token` is `400`. Such a visitor is
+kept when its chat ends idle (§3b): the chat ends, the visitor and its session
+stay, and its next message begins another.
+
+**A name it gives.** Without a token, `POST session` may carry the visitor's
+`name` (1 to 64 characters, no control characters) and `email`, once: given
+again, they are not taken. The team sees the name with "(unverified)" after it,
+wherever the visitor's name is shown, since it is the visitor's display name.
+With `OPENCHIME_WIDGET_VERIFY_URL`, the daemon POSTs
+`{"type":"widget_visitor","visitor":"U<id>","name","email","origin"}` there once,
+signed as an outgoing webhook is ([WEBHOOKS.md](./WEBHOOKS.md):
+`X-Slack-Request-Timestamp` and `X-Slack-Signature`, `v0=` and HMAC-SHA-256 over
+`v0:<timestamp>:<body>`, keyed by `OPENCHIME_WIDGET_VERIFY_SECRET`), only to a
+public address, and gives it 5 seconds. A `2xx` answer of `{"verified":true}`
+vouches for it, and the mark goes; anything else, or no answer, leaves it. The
+visitor is never kept waiting for it.
+
+A page tells the widget who its visitor is with a function, which it calls when
+the visitor first writes: `window.openchimeVisitor = async () => ({ id_token })`,
+or `({ name, email })`.
 
 ## 4. The endpoint
 
@@ -118,7 +164,7 @@ allowing `GET`, `POST`, `Authorization` and `Content-Type`.
 
 | Request | Answer |
 |---|---|
-| `POST session` | `201 {"token","visitor"}`, `200 {"visitor"}`, each with `"away"` when nobody is there (§3a), or `401` |
+| `POST session` | `201 {"token","visitor"}`, `200 {"visitor"}`, each with `"away"` when nobody is there (§3a); `400` for a name, address or `id_token` that is none; `401` for an unknown token or one of the site's that fails its checks; `403` (§3c) |
 | `POST send`, body `{"type":"message","text":"..."}` | `202 {"ok":true}` once queued; `400` malformed, blank or over 4,000 characters; `401`; `503` when a chat has nowhere to land |
 | `POST send`, body `{"type":"email","email":"..."}` | `202 {"ok":true}`; `400` when it is no address, or the visitor has no chat yet; `401` |
 | `GET poll?after=<id>` | `200 {"messages":[...]}`: what the visitor's chat holds after `id`, at most 50, held up to 25 seconds when there is nothing, then empty |
@@ -162,6 +208,12 @@ an account, so it is bounded on every side:
   past one, `429` with `Retry-After: 60`. A WebSocket's upgrade counts against its
   address and site. A request's body, and a WebSocket message, is at most 16 KiB,
   and a message at most 4,000 characters.
+- **Who a visitor is.** The site's token is checked against keys the operator
+  put on disk: its signature by one of them, its issuer, its audience and its
+  time; a token that fails is refused, never taken as nobody. A name a visitor
+  gives is marked unverified to the team until the operator's webhook vouches
+  for it, which is asked at a public address only, signed, with 5 seconds to
+  answer.
 - **Writes.** A visitor's posts go through the ordinary send path, with its rate
   limits, idempotency and checks, marked as the widget's so the writer holds them
   to the visitor's chat (§3).
@@ -170,7 +222,12 @@ an account, so it is bounded on every side:
 
 - `tests/test/widget.c`: the allowed sites, frames and their 4,000-character
   limit, tokens, a poll's `after`, the routes, an email address, the hours and
-  the next opening through a clock change, and the name of a chat's channel.
+  the next opening through a clock change, and the name of a chat's channel; a
+  site's token taken, and refused when expired, from another issuer, for another
+  audience or signed by another key; the visitor a subject is; a name given, what
+  the webhook is sent and what it may answer.
+- `tests/test/webhooks_out.c`: the webhook asked, signed, with its 5 seconds;
+  its yes, its no, a failure and nobody there; a private address not asked.
 - `tests/test/netloop.c`: off answering 404; a site not allowed refused; a
   session made and resumed, a wrong token refused; a first message opening a
   thread in the channel that mentions the answering group, whose members follow
@@ -180,6 +237,10 @@ an account, so it is bounded on every side:
   visitor's chat begun over it; each limit's 429. And with a channel for each
   chat: who is in it, what the visitor is and is not sent, its archiving, an
   address kept and said, nobody there and the hours, and a chat idle too long.
+  And who a visitor is: the site's token naming it and resuming it in another
+  browser, bad tokens refused, a name given marked until the webhook vouches, its
+  no and no answer leaving the mark, the name as the team sees it, and a named
+  visitor kept past an idle chat.
 - `tests/test/dbwriter.c`: idle chats that are threads ended, at the limit's edge.
 - `tests/test/ioloop.c`: the WebSocket's upgrade refused from a site not
   allowed, text messages both ways, and a binary frame ending it.

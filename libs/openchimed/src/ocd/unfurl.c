@@ -103,6 +103,29 @@ int ocd_unfurl_addr_public(const struct sockaddr *sa) {
     return 0;   /* an address family we cannot judge is one we do not dial */
 }
 
+/* Whether every address `url`'s host has is a public one: the daemon fetches
+ * nothing on a private network for a stranger. */
+int ocd_unfurl_url_public(const char *url) {
+    char host[256], port[8];
+    if (ocd_unfurl_url_target(url, host, sizeof host, port, sizeof port) != 0) return 0;
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_socktype = SOCK_STREAM;
+#if defined(OC_HARNESS) || defined(OC_TEST_SEAMS)
+    /* The harness's resolver, as the preview fetcher's. */
+    char mapped[128], mport[16];
+    int hr = ocd_harness_resolve(host, mapped, sizeof mapped, mport, sizeof mport);
+    if (hr == 0) return 0;
+    if (hr == 2) return 1;
+    if (hr == 1) { snprintf(host, sizeof host, "%s", mapped); hints.ai_flags = AI_NUMERICHOST; }
+#endif
+    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return 0;
+    int ok = 1;
+    for (struct addrinfo *a = res; a; a = a->ai_next) if (!ocd_unfurl_addr_public(a->ai_addr)) ok = 0;
+    freeaddrinfo(res);
+    return ok;
+}
+
 /* --- HTML scan ------------------------------------------------------------ */
 
 static char uf_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }

@@ -568,6 +568,8 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * message in a channel of its own) and SEND_REPLY with `widget` set,
         * which hold it to its own chat. */
        OCD_JOB_WIDGET_SESSION = 330, OCD_JOB_WIDGET_POLL = 331, OCD_JOB_WIDGET_OPEN = 334, OCD_JOB_WIDGET_EMAIL = 335,
+       /* Whether the operator's webhook vouched (owh_ok) for the name visitor user_id gave. */
+       OCD_JOB_WIDGET_VOUCHED = 336,
        /* Search channels (SEARCH-CHANNELS.md). CREATE: a channel of kind
         * 'search' named ch_name, its query `body` and its scope sc_scope,
         * for user_id. SET_QUERY: channel_id's query, by its creator, a notice
@@ -1106,6 +1108,9 @@ typedef struct ocd_job {
     uint8_t        wg_token[32];
     char          *wg_origin;
     uint64_t       wg_after;
+    /* WIDGET_SESSION: the site's token for who the visitor is, or the name and
+     * address it gave itself (each heap, NULL when not given). */
+    char          *wg_id_token, *wg_name, *wg_email;
     uint8_t        sc_scope;       /* CREATE_SEARCH_CHANNEL: OCW_SEARCH_SCOPE_* */
     char          *tr_lang;
     struct ocd_transcript_line *tr_lines;
@@ -1895,7 +1900,13 @@ typedef struct ocd_dbres {
     size_t         n_members;
     uint8_t        wg_private, wg_ready, wg_emailed;   /* WIDGET_SESSION, WIDGET_OPENED */
     uint64_t      *wg_gone;   /* heap; STORAGE_MAINT: the visitors whose chats it ended */
+    uint8_t       *wg_kept;   /* heap, beside wg_gone: 1 for a visitor kept, whose session stays */
     size_t         n_wg_gone;
+    /* WIDGET_SESSION: what to ask the verification webhook about the name the
+     * visitor just gave (heap; NULL when there is nothing to ask); wg_signed
+     * when the site's token said who it is, err_code when that was refused. */
+    char          *wg_vouch;
+    uint8_t        wg_signed;
     /* REPLY_OK only: parallel to members, 1 where that member is in the thread
      * (ARCH-104). THREAD_REPLY's `participant` byte is the one per-recipient
      * field on a fan-out frame, and the net thread has no database to ask, so

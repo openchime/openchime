@@ -225,3 +225,79 @@ int ocd_widget_channel_name(const char *pattern, const char *visitor, uint64_t n
     out[n] = '\0';
     return n ? 0 : -1;
 }
+
+/* ---- who a visitor is (WEB-WIDGET.md §3c) ---- */
+
+int ocd_widget_name_ok(const char *s) {
+    if (!s) return 0;
+    size_t n = strlen(s), blank = 1;
+    if (!n || n > OCD_WIDGET_GIVEN_MAX) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch < 0x20 || ch == 0x7f) return 0;
+        if (ch != ' ') blank = 0;
+    }
+    return !blank;
+}
+
+int ocd_widget_identify(const char *token, size_t len, const char *jwks, const char *issuer, const char *audience,
+                        uint64_t now_s, ocd_idt_claims *out) {
+    if (!jwks || !issuer || !*issuer || !audience || !*audience) { memset(out, 0, sizeof *out); return OCD_IDT_FORMAT; }
+    return ocd_idtoken_verify_unasked(token, len, jwks, strlen(jwks), issuer, audience, now_s, out);
+}
+
+void ocd_widget_subject(const char *issuer, const char *sub, char out[OCD_WIDGET_SUBJECT_LEN + 1]) {
+    mbedtls_sha256_context h;
+    unsigned char d[32];
+    mbedtls_sha256_init(&h);
+    mbedtls_sha256_starts(&h, 0);
+    mbedtls_sha256_update(&h, (const unsigned char *)issuer, strlen(issuer));
+    mbedtls_sha256_update(&h, (const unsigned char *)"\n", 1);
+    mbedtls_sha256_update(&h, (const unsigned char *)sub, strlen(sub));
+    mbedtls_sha256_finish(&h, d);
+    mbedtls_sha256_free(&h);
+    int n = snprintf(out, OCD_WIDGET_SUBJECT_LEN + 1, "visitor:");
+    for (int i = 0; i < 16; i++) n += snprintf(out + n, (size_t)(OCD_WIDGET_SUBJECT_LEN + 1 - n), "%02x", d[i]);
+}
+
+/* `s` as a JSON string, quotes and all, at out[n..]; the new length, or cap when it does not fit. */
+static size_t jstr(char *out, size_t cap, size_t n, const char *s) {
+    if (n + 1 < cap) out[n++] = '"';
+    for (; s && *s && n + 8 < cap; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') { out[n++] = '\\'; out[n++] = (char)ch; }
+        else if (ch < 0x20) n += (size_t)snprintf(out + n, cap - n, "\\u%04x", ch);
+        else out[n++] = (char)ch;
+    }
+    if (s && *s) return cap;
+    if (n + 1 < cap) out[n++] = '"'; else return cap;
+    out[n] = '\0';
+    return n;
+}
+
+int ocd_widget_vouch_body(char *out, size_t cap, uint64_t visitor, const char *name, const char *email, const char *origin) {
+    int k = snprintf(out, cap, "{\"type\":\"widget_visitor\",\"visitor\":\"U%llu\",\"name\":", (unsigned long long)visitor);
+    if (k < 0 || (size_t)k >= cap) return -1;
+    size_t n = jstr(out, cap, (size_t)k, name ? name : "");
+    if (n >= cap || n + 10 >= cap) return -1;
+    memcpy(out + n, ",\"email\":", 9); n += 9;
+    n = jstr(out, cap, n, email ? email : "");
+    if (n >= cap || n + 11 >= cap) return -1;
+    memcpy(out + n, ",\"origin\":", 10); n += 10;
+    n = jstr(out, cap, n, origin ? origin : "");
+    if (n + 2 >= cap) return -1;
+    out[n++] = '}';
+    out[n] = '\0';
+    return (int)n;
+}
+
+int ocd_widget_vouched(const char *body, size_t len) {
+    if (!body || !len) return 0;
+    oct_json d;
+    if (oct_json_parse(&d, body, len) != 0) return 0;
+    /* The literal true: no string, number or other word says yes. */
+    int i = d.n > 0 && d.t[0].type == JSMN_OBJECT ? oct_json_get(&d, 0, "verified") : -1;
+    int ok = i >= 0 && d.t[i].type == JSMN_PRIMITIVE && d.t[i].end - d.t[i].start == 4 && !memcmp(body + d.t[i].start, "true", 4);
+    oct_json_free(&d);
+    return ok;
+}

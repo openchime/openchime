@@ -282,6 +282,7 @@ ocd_dbres *ocd_dbw_process_widget_session(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_widget_poll(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_widget_open(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_process_widget_email(sqlite3 *db, const ocd_job *j);
+ocd_dbres *ocd_dbw_process_widget_vouched(sqlite3 *db, const ocd_job *j);
 /* The chats nothing has been said in for `days`, at most `batch`: ended, and
  * their visitors removed (r->wg_gone). */
 void ocd_dbw_widget_idle(sqlite3 *db, ocd_dbres *r, uint64_t now, uint32_t days, uint32_t batch);

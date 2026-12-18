@@ -10,6 +10,7 @@
 #include "ocw/protocol.h"
 #include "ocn/tls.h"        /* ocn_tls_set_extra_ca, ocn_tls_set_os_roots */
 #include "oct/url.h"        /* oct_url_transport_ok */
+#include "oct/json.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -706,6 +707,53 @@ static int validate(ocd_config *c, char *err, size_t errcap) {
     if (c->push.url && !oct_url_transport_ok(c->push.url)) {
         snprintf(err, errcap, "OPENCHIME_PUSH_URL=%s: must be https (plain http is for loopback only)", c->push.url);
         return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_PUSH_URL", NULL);
+    }
+
+    /* Who a widget visitor is (WEB-WIDGET.md §3c): a token's issuer, audience
+     * and key set together, the keys read now; a webhook with its key. */
+    {
+        static char *jwks_doc;
+        const char *w3[3] = { c->widget.jwt_issuer, c->widget.jwt_audience, c->widget.jwks };
+        static const char *const N3[3] = { "OPENCHIME_WIDGET_JWT_ISSUER", "OPENCHIME_WIDGET_JWT_AUDIENCE", "OPENCHIME_WIDGET_JWKS" };
+        int set = -1, unset = -1;
+        for (int i = 0; i < 3; i++) { if (w3[i] && w3[i][0]) set = i; else unset = i; }
+        c->widget.jwks_doc = NULL;
+        if (set >= 0 && unset >= 0) {
+            snprintf(err, errcap, "%s: a visitor's token needs OPENCHIME_WIDGET_JWT_ISSUER, OPENCHIME_WIDGET_JWT_AUDIENCE and OPENCHIME_WIDGET_JWKS", N3[set]);
+            return fault(OCD_CFGF_NEEDS, N3[set], N3[unset]);
+        }
+        if (set >= 0) {
+            char *doc = read_file(c->widget.jwks);
+            oct_json d;
+            int ok = doc && oct_json_parse(&d, doc, strlen(doc)) == 0;
+            if (ok) {
+                int k = d.n > 0 && d.t[0].type == JSMN_OBJECT ? oct_json_get(&d, 0, "keys") : -1;
+                ok = k >= 0 && d.t[k].type == JSMN_ARRAY && d.t[k].size > 0;
+                oct_json_free(&d);
+            }
+            if (!ok) {
+                free(doc);
+                snprintf(err, errcap, "OPENCHIME_WIDGET_JWKS=%s: not a readable key set (a JWKS document with keys)", c->widget.jwks);
+                return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_WIDGET_JWKS", NULL);
+            }
+            free(jwks_doc);
+            jwks_doc = doc;
+            c->widget.jwks_doc = jwks_doc;
+        }
+        if (c->widget.verify_url && !c->widget.verify_url[0]) c->widget.verify_url = NULL;
+        if (c->widget.verify_url) {
+            if (!oct_url_transport_ok(c->widget.verify_url)) {
+                snprintf(err, errcap, "OPENCHIME_WIDGET_VERIFY_URL=%s: must be https (plain http is for loopback only)", c->widget.verify_url);
+                return fault(OCD_CFGF_BAD_VALUE, "OPENCHIME_WIDGET_VERIFY_URL", NULL);
+            }
+            size_t sl = c->widget.verify_secret ? strlen(c->widget.verify_secret) : 0;
+            if (sl < 16) {
+                snprintf(err, errcap, sl ? "OPENCHIME_WIDGET_VERIFY_SECRET: at least 16 characters"
+                                         : "OPENCHIME_WIDGET_VERIFY_URL=%s: needs OPENCHIME_WIDGET_VERIFY_SECRET", c->widget.verify_url);
+                return fault(sl ? OCD_CFGF_BAD_VALUE : OCD_CFGF_NEEDS, sl ? "OPENCHIME_WIDGET_VERIFY_SECRET" : "OPENCHIME_WIDGET_VERIFY_URL",
+                             sl ? NULL : "OPENCHIME_WIDGET_VERIFY_SECRET");
+            }
+        }
     }
 
     /* Data-loss prevention (DLP.md): an endpoint at central's origin is signed

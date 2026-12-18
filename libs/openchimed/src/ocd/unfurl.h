@@ -69,6 +69,9 @@ void ocd_public_resp_free(ocd_public_resp *r);
  * loopback / private / link-local / CGNAT / multicast / reserved / documentation
  * ranges, in both families (a v4-mapped v6 address is judged as its v4). */
 int ocd_unfurl_addr_public(const struct sockaddr *sa);
+/* Whether every address `url`'s host has is a public one, resolved now: the
+ * daemon reaches nothing on a private network for a stranger. 1 or 0. */
+int ocd_unfurl_url_public(const char *url);
 
 /* The host and port a link would be fetched from -- the host without the
  * brackets an IPv6 address wears in a URL -- or -1 for a link the fetcher does

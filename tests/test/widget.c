@@ -3,6 +3,7 @@
  * routes. The wire is tests/test/netloop.c's. */
 #include "ocd/widget.h"
 #include "check.h"
+#include "widget_token.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +53,78 @@ static void test_frames(void) {
     static char big[OCD_WIDGET_BODY_MAX + 2];
     memset(big, ' ', sizeof big - 1); big[sizeof big - 1] = '\0';
     CHECK(kind_of(big, &out) == OCD_WIDGET_BAD);
+}
+
+/* A site's token for its signed-in visitor: taken when its key, issuer,
+ * audience and time are right, and the visitor it names the same each time;
+ * refused otherwise, each for its own reason. */
+static void test_identify(void) {
+    wt_signer s, other;
+    CHECK(wt_start(&s) == 0 && wt_start(&other) == 0);
+    const char *ISS = "https://shop.example/auth", *AUD = "openchime-widget";
+    const unsigned long long NOW = 1900000000ull;
+    char tok[2000];
+    ocd_idt_claims c;
+    wt_token(&s, ISS, AUD, "cust-42", "Dana Lee", "dana@shop.example", NOW - 10, 300, tok, sizeof tok);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW, &c) == OCD_IDT_OK &&
+          !strcmp(c.sub, "cust-42") && !strcmp(c.name, "Dana Lee") && !strcmp(c.email, "dana@shop.example"));
+    /* A minute of the clocks' disagreement either way, and no more. */
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW + 290 + 59, &c) == OCD_IDT_OK);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW + 290 + 60, &c) == OCD_IDT_TIME && !c.sub[0]);
+    wt_token(&s, ISS, AUD, "cust-42", "Dana Lee", "", NOW + 61, 300, tok, sizeof tok);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW, &c) == OCD_IDT_TIME);
+    /* Another issuer, another audience, another key. */
+    wt_token(&s, "https://elsewhere.example", AUD, "cust-42", "Dana Lee", "", NOW, 300, tok, sizeof tok);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW, &c) == OCD_IDT_CLAIMS);
+    wt_token(&s, ISS, "another-app", "cust-42", "Dana Lee", "", NOW, 300, tok, sizeof tok);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW, &c) == OCD_IDT_CLAIMS);
+    wt_token(&other, ISS, AUD, "cust-42", "Dana Lee", "", NOW, 300, tok, sizeof tok);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW, &c) == OCD_IDT_SIGNATURE);
+    /* Its payload changed after it was signed. */
+    wt_token(&s, ISS, AUD, "cust-42", "Dana Lee", "", NOW, 300, tok, sizeof tok);
+    char *dot = strchr(tok, '.');
+    if (dot) dot[3] = dot[3] == 'A' ? 'B' : 'A';
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW, &c) != OCD_IDT_OK);
+    /* No subject; nothing to check against. */
+    char p[300];
+    snprintf(p, sizeof p, "{\"iss\":\"%s\",\"aud\":\"%s\",\"iat\":%llu,\"exp\":%llu}", ISS, AUD, NOW, NOW + 300);
+    wt_sign(&s, p, tok, sizeof tok);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, ISS, AUD, NOW, &c) == OCD_IDT_CLAIMS);
+    CHECK(ocd_widget_identify(tok, strlen(tok), NULL, ISS, AUD, NOW, &c) != OCD_IDT_OK);
+    CHECK(ocd_widget_identify(tok, strlen(tok), s.jwks, "", AUD, NOW, &c) != OCD_IDT_OK);
+    /* The same subject is the same visitor; another subject, or the same from another issuer, is not. */
+    char a[OCD_WIDGET_SUBJECT_LEN + 1], b[OCD_WIDGET_SUBJECT_LEN + 1], d[OCD_WIDGET_SUBJECT_LEN + 1];
+    ocd_widget_subject(ISS, "cust-42", a);
+    ocd_widget_subject(ISS, "cust-42", b);
+    ocd_widget_subject(ISS, "cust-43", d);
+    CHECK(strlen(a) == OCD_WIDGET_SUBJECT_LEN && !strncmp(a, "visitor:", 8) && !strcmp(a, b) && strcmp(a, d));
+    ocd_widget_subject("https://elsewhere.example", "cust-42", d);
+    CHECK(strcmp(a, d) != 0);
+    wt_end(&s);
+    wt_end(&other);
+}
+
+/* A name a visitor gives, what the webhook is asked, and what it may answer. */
+static void test_given(void) {
+    CHECK(ocd_widget_name_ok("Dana Lee") && ocd_widget_name_ok("Zoë Ångström") && ocd_widget_name_ok("x"));
+    char longest[OCD_WIDGET_GIVEN_MAX + 2];
+    memset(longest, 'n', sizeof longest);
+    longest[OCD_WIDGET_GIVEN_MAX] = '\0';
+    CHECK(ocd_widget_name_ok(longest));
+    longest[OCD_WIDGET_GIVEN_MAX] = 'n'; longest[OCD_WIDGET_GIVEN_MAX + 1] = '\0';
+    CHECK(!ocd_widget_name_ok(longest));
+    CHECK(!ocd_widget_name_ok("") && !ocd_widget_name_ok("   ") && !ocd_widget_name_ok("Dana\nLee") && !ocd_widget_name_ok("Dana\tLee") && !ocd_widget_name_ok(NULL));
+    char body[400];
+    CHECK(ocd_widget_vouch_body(body, sizeof body, 17, "Dana \"D\" Lee\\", "dana@shop.example", "https://shop.example") > 0);
+    CHECK(!strcmp(body, "{\"type\":\"widget_visitor\",\"visitor\":\"U17\",\"name\":\"Dana \\\"D\\\" Lee\\\\\","
+                        "\"email\":\"dana@shop.example\",\"origin\":\"https://shop.example\"}"));
+    CHECK(ocd_widget_vouch_body(body, 60, 17, "Dana Lee", "dana@shop.example", "https://shop.example") == -1);
+    CHECK(ocd_widget_vouch_body(body, sizeof body, 17, "Dana Lee", NULL, "https://shop.example") > 0 && strstr(body, "\"email\":\"\""));
+    const char *yes = "{\"verified\":true}", *no[] = { "{\"verified\":false}", "{\"verified\":\"true\"}", "{\"verified\":1}", "{}", "true", "", "{\"verified\":" };
+    CHECK(ocd_widget_vouched(yes, strlen(yes)));
+    CHECK(ocd_widget_vouched(" { \"ok\": 1, \"verified\" : true } ", 33));
+    for (size_t i = 0; i < sizeof no / sizeof no[0]; i++) CHECK(!ocd_widget_vouched(no[i], strlen(no[i])));
+    CHECK(!ocd_widget_vouched(NULL, 0));
 }
 
 static void test_email(void) {
@@ -164,6 +237,8 @@ int run_widget_tests(void) {
     printf("test_widget: the web widget's allowed sites, frames and their 4,000-character limit, tokens, a poll's after, routes\n");
     test_origins();
     test_frames();
+    test_identify();
+    test_given();
     test_email();
     test_hours();
     test_tokens();

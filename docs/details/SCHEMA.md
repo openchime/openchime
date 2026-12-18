@@ -3292,6 +3292,22 @@ ALTER TABLE widget_sessions ADD COLUMN email TEXT;
   as every one before this is. With it, `thread_root` (§3dc) is the chat's opening message, in
   no thread. *Written* as the channel is made, and again when that one was archived and the
   visitor writes on.
-- **`widget_sessions.email`** — the address the visitor left to be answered at, NULL until it
-  does. It goes with the row, which the maintenance pass deletes when the chat has been idle
-  for `OPENCHIME_WIDGET_IDLE_DAYS`.
+- **`widget_sessions.email`** — the address the visitor left to be answered at, or the one
+  the site's token gave (§33dq); NULL until then. It goes with the row, which the maintenance
+  pass deletes when the chat has been idle for `OPENCHIME_WIDGET_IDLE_DAYS`.
+
+## 33dq. Migration 0131 — who a widget visitor is (REQ-419)
+
+```sql
+ALTER TABLE widget_sessions ADD COLUMN known INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE widget_sessions ADD COLUMN name TEXT;
+```
+
+- **`widget_sessions.known`** — who the visitor is ([WEB-WIDGET.md](./WEB-WIDGET.md) §3c): `0`
+  nobody said; `1` a name it gave that nobody vouched for, which its `users.display_name`
+  shows with "(unverified)" after it; `2` one the operator's webhook vouched for, shown as
+  given; `3` the site's token said, its `users.subject` then `visitor:` and 32 hex digits of
+  SHA-256 over the token's issuer, a newline and its subject, the same for the same person
+  each time. A visitor at `3` is kept when its chat ends idle; its `thread_root` and
+  `channel_id` go back to `0`.
+- **`widget_sessions.name`** — the name the visitor gave, as it gave it, NULL until then.
