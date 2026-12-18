@@ -169,6 +169,7 @@ remain; only then does the failure policy apply.
 | Voice input's free talk | `send` | Each recognized piece, before it is posted; the speaker is told back what was posted. |
 | An edit; a poll's new options; a to-do task added or a list renamed | `edit` | Before the change is stored. |
 | A scheduled message, scheduled or changed | `schedule` | When its text is stored, not when it is sent: a policy that changes in between does not apply to it. |
+| An agent's post over MCP ([MCP.md](./MCP.md)) | `send` | Before it is stored; refused, the tool call answers an error, `blocked: <reason>` or the check unavailable, and nothing is posted. |
 | An incoming webhook's post | `webhook` | Refused with `403` and `blocked: <reason>`, or `503` when unavailable. |
 | An email's post ([EMAIL.md](./EMAIL.md) §10) | `email` | Not posted; the sender is answered as for no such address. Its attachments are left out. |
 | A web widget visitor's message | `widget` | Not the chat's opening, which is the widget's own words. |

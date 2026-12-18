@@ -1084,6 +1084,9 @@ int ocd_nl_webapi_result(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 /* An API post the content check refused (`blocked`, with its reason) or could
  * not check: answered and audited. */
 void ocd_nl_webapi_refused(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t conn_id, int blocked, const char *reason);
+/* A post over MCP the content check refused: answered as a tool error, "blocked: <reason>"
+ * or the check unavailable. 0 when `conn_id` carries no MCP request. */
+int ocd_nl_mcp_refused(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t conn_id, int blocked, const char *reason);
 void ocd_nl_webapi_req_free(struct wa_req *w);
 /* Files over HTTP (netloop.webapi.c, API.md §9). Whether the connection is
  * held unread while an upload's address is looked up; a streamed body's

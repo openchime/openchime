@@ -6597,9 +6597,10 @@ static void test_agent_vertical(void) {
  * not in and a missing scope are tool errors; every tool call is one audit row. */
 #define MCP_V "2026-07-28"
 
-/* One request to /mcp: the status, with the answer's body in `out`. */
-static int mcp_call(const char *verb, const char *token, const char *method,
-                    const char *name, const char *params, char *out, size_t cap) {
+/* One request to /mcp: the status, with the answer's body in `out`. `work`
+ * runs what the request left waiting (a content check) before the answer is read. */
+static int mcp_call_ex(const char *verb, const char *token, const char *method,
+                       const char *name, const char *params, char *out, size_t cap, int work) {
     client h;
     if (http_seam_open(&h) != 0) return -1;
     char body[2048], req[4096], auth[160] = "", mh[96] = "", nh[96] = "";
@@ -6616,11 +6617,17 @@ static int mcp_call(const char *verb, const char *token, const char *method,
                       verb, auth, mh, nh, strcmp(verb, "POST") ? 0 : bn, strcmp(verb, "POST") ? "" : body);
     int st = -1;
     if (send_frame(&h, (const uint8_t *)req, (size_t)rn) == 0) {
+        if (work) seam_work(g_d);
         http_read_response(&h, out, cap);
         if (strncmp(out, "HTTP/1.1 ", 9) == 0) st = atoi(out + 9);
     }
     client_close(&h);
     return st;
+}
+
+static int mcp_call(const char *verb, const char *token, const char *method,
+                    const char *name, const char *params, char *out, size_t cap) {
+    return mcp_call_ex(verb, token, method, name, params, out, cap, 0);
 }
 
 static void test_mcp_off(void) {
@@ -14329,6 +14336,75 @@ static void test_api_dlp(void) {
     dlp_down(&own);
 }
 
+/* An agent's post over MCP is checked as a client's is: allowed as written,
+ * replaced, blocked with its reason, and a failed check refused when closed
+ * and posted when open. Each answer is the tool's own result. */
+static void test_mcp_dlp(void) {
+    for (int open = 0; open < 2; open++) {
+        setenv("OPENCHIME_MCP", "on", 1);
+        daemon_t own;
+        if (dlp_up(&own, open ? "itest_mcp_dlp_open.db" : "itest_mcp_dlp.db", open ? "open" : "closed", "allow", 2000) != 0) {
+            CHECK(0); unsetenv("OPENCHIME_MCP"); return;
+        }
+        client a;
+        CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+        uint64_t ua = 0, agent = 0;
+        CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+        char tok[96], heard[512], q[256];
+        static char resp[16384];
+        api_token(&a, &agent, "Poster", "chat:write", tok, sizeof tok, NULL);
+        ocw_header hdr; ocw_rbuf p; uint8_t buf[512]; ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_channel_member_op inv = { OCD_DEFAULT_CHANNEL, agent };
+        CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_CHANNEL_INFO, &hdr, &p) == 0);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE author_id=%llu;", (unsigned long long)agent);
+
+        /* Replaced: only the endpoint's text is posted, heard and kept. */
+        if (!open) {
+            CHECK(mcp_call_ex("POST", tok, "tools/call", "post",
+                           "\"name\":\"post\",\"arguments\":{\"channel\":1,\"text\":\"my SSN is " DLP_SSN "\"}",
+                           resp, sizeof resp, 1) == 200);
+            CHECK(strstr(resp, "\"isError\":false") != NULL);
+            CHECK(dlp_heard(&a, heard, sizeof heard) != 0 && !strcmp(heard, "my SSN is [redacted SSN]"));
+            CHECK(dlp_asked("\"event\":\"send\""));
+            CHECK(dlp_db_holds(DLP_SSN) == 0);
+            CHECK(dlp_audits("dlp.replace", 1) == 1);
+
+            /* Blocked: the reason, as a tool error, and nothing kept. */
+            dlp_script(BLOCK_NO);
+            CHECK(mcp_call_ex("POST", tok, "tools/call", "post",
+                           "\"name\":\"post\",\"arguments\":{\"channel\":1,\"text\":\"the merger is on\"}",
+                           resp, sizeof resp, 1) == 200);
+            CHECK(strstr(resp, "\"isError\":true") && strstr(resp, "blocked: that is not allowed here"));
+            CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%merger%';") == 0);
+            CHECK(dlp_audits("dlp.block", 0) == 1);
+            CHECK(main_db_int(q) == 1);
+        }
+
+        /* The check fails, and again on its retry: refused when closed, posted when open. */
+        dlpe_script f = { .status = 500, .body = "oops" };
+        dlpe_script_add(&g_dlpe, f);
+        dlpe_script_add(&g_dlpe, f);
+        CHECK(mcp_call_ex("POST", tok, "tools/call", "post",
+                       "\"name\":\"post\",\"arguments\":{\"channel\":1,\"text\":\"the plan for monday\"}",
+                       resp, sizeof resp, 1) == 200);
+        if (open) {
+            CHECK(strstr(resp, "\"isError\":false") != NULL);
+            CHECK(dlp_heard(&a, heard, sizeof heard) != 0 && !strcmp(heard, "the plan for monday"));
+            CHECK(main_db_int(q) == 1);
+        } else {
+            CHECK(strstr(resp, "\"isError\":true") && strstr(resp, "content checking is unavailable, try again"));
+            CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT)='the plan for monday';") == 0);
+            CHECK(main_db_int(q) == 1);
+        }
+        CHECK(dlp_audits("dlp.failure", open) == 1);
+        client_close(&a);
+        dlp_down(&own);
+        unsetenv("OPENCHIME_MCP");
+    }
+}
+
 /* Every way someone's words are stored, each allowed, replaced and blocked. */
 static void test_dlp_paths(void) {
     daemon_t own;
@@ -14952,6 +15028,7 @@ int run_netloop_tests(void) {
         test_api_reads();
         test_api_writes();
         test_api_dlp();
+        test_mcp_dlp();
         test_api_files();
         test_search_channels();
         test_widget_off();

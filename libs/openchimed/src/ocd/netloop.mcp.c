@@ -3,6 +3,7 @@
 
 #include "ocd/netloop.priv.h"
 #include "ocd/harness.h"
+#include "ocd/dlp.h"
 
 static const char *mcp_action(const mcp_req *m);
 
@@ -291,6 +292,16 @@ static void mcp_tool_refuse(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, co
     mcp_finish(ep, conns, c, 200, &b, NULL);
 }
 
+int ocd_nl_mcp_refused(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t conn_id, int blocked, const char *reason) {
+    conn *c = conn_id ? ocd_nl_find_by_id(conns, conn_id) : NULL;
+    if (!c || !c->mcp) return 0;
+    char why[OCD_DLP_REASON_MAX * 4 + 16];
+    if (blocked && reason && reason[0]) snprintf(why, sizeof why, "blocked: %s", reason);
+    else snprintf(why, sizeof why, "%s", ocw_error_text(blocked ? OCW_ERR_DLP_BLOCKED : OCW_ERR_DLP_UNAVAILABLE));
+    mcp_tool_refuse(ep, conns, dbw, c, why);
+    return 1;
+}
+
 int ocd_nl_on_mcp(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     ocd_mcp_headers h = { req->mcp_version, req->mcp_version_len, req->mcp_method, req->mcp_method_len,
                          req->mcp_name, req->mcp_name_len, req->origin, req->origin_len, req->host, req->host_len };
@@ -414,7 +425,8 @@ static void mcp_channels(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, ocd_d
         } else if (ocd_rand_bytes(idem, OCD_IDEM_LEN) != 0) memset(idem, 0, sizeof idem);
         memcpy(j->idem, idem, OCD_IDEM_LEN);
         if (ocd_job_set_body(j, q->text, q->text_len) != 0) { ocd_job_free(j); mcp_tool_refuse(ep, conns, dbw, c, "the post could not be made"); return; }
-        ocd_dbwriter_submit(dbw, j);
+        /* Through the content check, where one is set, as every other post is. */
+        ocd_nl_submit_content(ep, conns, dbw, j, "send", c->conn_id);
         return;
     }
     if (ci >= 0) {

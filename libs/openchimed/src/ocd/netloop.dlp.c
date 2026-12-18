@@ -304,6 +304,7 @@ static void refuse_job(int ep, conn **conns, ocd_dbwriter *dbw, ocd_job *j, uint
         ocd_nl_webapi_refused(ep, conns, dbw, conn_id, code == OCW_ERR_DLP_BLOCKED, code == OCW_ERR_DLP_BLOCKED ? reason : NULL);
         return;
     }
+    if (ocd_nl_mcp_refused(ep, conns, dbw, conn_id, code == OCW_ERR_DLP_BLOCKED, code == OCW_ERR_DLP_BLOCKED ? reason : NULL)) return;
     conn *c = conn_id ? ocd_nl_find_by_id(conns, conn_id) : NULL;
     if (!c) return;
     if (job_has_idem(j)) {
