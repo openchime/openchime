@@ -1816,7 +1816,7 @@ static int manager(ui_client *c) {
 /* saved_workspaces:
  * - Add a workspace signs in alongside; Manage workspaces filters as you type. (Desktop)
  * - Adding a workspace keeps the current one connected behind the card. (Desktop)
- * - The Workspaces manager explains Sign out keeps and Remove deletes, with Remove all, Remove unused… and Remove unreachable ("Checking…"). (Desktop)
+ * - The Workspaces manager explains Sign out keeps and Remove deletes, with Remove all, Remove unused… and Remove unreachable. (Desktop)
  * - Manage workspaces lists signed-in first, then recent, with a filter by name or address. (Desktop)
  * - Rows show name, state, address and account, with Switch to, Sign out, Sign in and Remove. (Desktop)
  * - Empty: "No workspaces remembered on this device." or "No remembered workspace matches the filter." (Desktop)
@@ -1827,7 +1827,9 @@ static int manager(ui_client *c) {
  * - Remove unused takes a "Not used since" date and counts "N of the M remembered workspaces were last used before that day." (Desktop)
  * - Remove unused errors: "Enter a day first.", "That day has not happened yet.", "No remembered workspace was last used before that day." (Desktop)
  * - Bulk removal asks "Remove N workspaces?", naming each and warning if you are signed in. (Desktop)
- * - Remove unreachable offers those that do not answer in 5 seconds: "Every remembered workspace answered." (Desktop)
+ * - Remove unreachable checks every workspace not connected, with no time limit: each is "checking…" until it answers or is "not reachable". (Desktop)
+ * - One not reachable is picked as it is found; any may be picked, one still checking included, and Remove N removes those picked. (Desktop)
+ * - When all of them answer: "Every remembered workspace answered." (Desktop)
  * - "Remove all remembered workspaces" deletes saved sign-ins and signs you out. (Desktop)
  * - At start the last workspace opens and the others connect in the background. (All clients)
  * - With no arguments, the last workspace reconnects silently, and other remembered ones connect too. (Desktop)
@@ -1885,12 +1887,16 @@ static void test_saved_workspaces(void) {
     CHECK(ui_click_id(c, "modal.button.continue") == 0);
     CHECK_SCREEN(c, ui_shows(c, "Remove 1 workspace?") && ui_shows(c, "a.example.test"));
     CHECK(ui_click_id(c, "modal.button.cancel") == 0 || ui_key(c, "Escape", 0, 0) == 0);
-    /* Remove unreachable: a, gone quiet, is offered after 5 seconds; b, answering, is not. */
+    /* Remove unreachable: a, its server gone, is found not reachable and picked; b, connected, is not checked. */
     ui_daemon_end(a.d);
     CHECK(manager(c) == 0 || ui_shows(c, "Workspaces"));
     CHECK(ui_click_id(c, "modal.button.remove unreachable") == 0);
-    for (int i = 0; i < 40 && !ui_shows(c, "Remove 1 workspace?"); i++) { ui_sync(c); ui_clock_advance(c, 250); }
-    CHECK_SCREEN(c, ui_shows(c, "Remove 1 workspace?") && ui_shows(c, "a.example.test") && !ui_shows(c, "b.example.test,"));
+    char pick[200] = "";
+    for (int i = 0; i < 200 && !(ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "not reachable")); i++) ui_sync(c);
+    CHECK_SCREEN(c, strstr(pick, "not reachable, picked") && ui_shows(c, "not reachable") && !ui_tree_has(c, "wsmgr.pick.b.example.test", NULL, 0));
+    CHECK(ui_click_id(c, "modal.button.remove 1") == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Remove 1 workspace?") && ui_shows(c, "a.example.test") && !ui_shows(c, "b.example.test,") &&
+                    ui_shows(c, "could not be reached"));
     CHECK(ui_click_id(c, "modal.button.remove") == 0);
     CHECK(keyring_settles(c, 1) == 1);
     /* Only connected ones left: nothing to check. */
@@ -1911,7 +1917,26 @@ static void test_saved_workspaces(void) {
     CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.go.a.example.test", NULL, 0));
     CHECK(ui_click_id(c, "modal.button.remove unreachable") == 0);
     for (int i = 0; i < 200 && !ui_shows(c, "Every remembered workspace answered."); i++) { ui_sync(c); ui_clock_advance(c, 100); }
-    CHECK_SCREEN(c, ui_shows(c, "Every remembered workspace answered."));
+    CHECK_SCREEN(c, ui_shows(c, "Every remembered workspace answered.") && !ui_tree_has(c, "wsmgr.pick.a.example.test", NULL, 0));
+    /* a's server paused: it takes the connection and says nothing. Checking, however long, and removable from there. */
+    CHECK(kill(a.d->pid, SIGSTOP) == 0);
+    CHECK(ui_click_id(c, "modal.button.remove unreachable") == 0);
+    CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "checking, not picked") &&
+                    ui_shows(c, "checking\u2026") && ui_shows(c, "Remove 0") && !ui_tree_has(c, "modal.button.remove 0", NULL, 0));
+    CHECK(ui_clock_advance(c, 10 * 60000) == 0 && ui_sync(c) == 0 && ui_clock_advance(c, 10 * 60000) == 0 && ui_sync(c) == 0);
+    CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "checking, not picked") &&
+                    !ui_shows(c, "Every remembered workspace answered."));
+    CHECK(ui_click_id(c, "wsmgr.pick.a.example.test") == 0);
+    CHECK_SCREEN(c, ui_tree_has(c, "wsmgr.pick.a.example.test", pick, sizeof pick) && strstr(pick, "checking, picked") && ui_shows(c, "Picked"));
+    CHECK(ui_click_id(c, "modal.button.remove 1") == 0);
+    CHECK_SCREEN(c, ui_shows(c, "Remove 1 workspace?") && ui_shows(c, "a.example.test") && !ui_shows(c, "could not be reached"));
+    CHECK(ui_click_id(c, "modal.button.cancel") == 0 || ui_key(c, "Escape", 0, 0) == 0);
+    /* Kept; the dialog closed gives the check up, and the row is as it was. */
+    CHECK(keyring_entries(c) == 2);
+    ui_key(c, "Escape", 0, 0);
+    CHECK(manager(c) == 0 || ui_shows(c, "Workspaces"));
+    CHECK_SCREEN(c, !ui_tree_has(c, "wsmgr.pick.a.example.test", NULL, 0) && ui_tree_has(c, "modal.button.remove unreachable", NULL, 0));
+    CHECK(kill(a.d->pid, SIGCONT) == 0);
     /* Signed in to a from its row; b put in front again; reopened: b, the last, in front, a connected behind it. */
     CHECK(ui_click_id(c, "wsmgr.go.a.example.test") == 0);                 /* Sign in: on to the browser */
     CHECK_SCREEN(c, screen_signin(c, "carol", "pw-carol-harness") == 0);

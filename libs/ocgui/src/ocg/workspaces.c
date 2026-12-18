@@ -32,18 +32,14 @@ struct last_ws { char ws[256], user[128]; uint64_t at; int found; };
 /* ---- Remove unreachable: who answers ----------------------------------------
  *
  * Each remembered workspace not connected now is looked up and asked how it
- * signs people in (lookup.h, as the sign-in card asks), a few at a time. One
- * that has not answered within WSP_WAIT_MS of being asked is unreachable, and
- * is asked no longer. */
-#define WSP_AT_ONCE 6
+ * signs people in (lookup.h, as the sign-in card asks), all at once. Nothing
+ * here counts time: a workspace is checking until it answers, refuses, drops
+ * the connection or is not found, however long that is, and the person may
+ * pick any of them to remove at any moment; closing the dialog gives up the
+ * rest. One found not reachable is picked as it is found. */
+typedef struct { char ws[256]; unsigned char fp[32]; int have_fp; int state, picked; oca_lookup *l; } wsp_item;
 
-#define WSP_WAIT_MS 5000
-
-enum { WSP_WAITING, WSP_ASKING, WSP_ANSWERED, WSP_SILENT };
-
-typedef struct { char ws[256]; unsigned char fp[32]; int have_fp; uint64_t asked; int state; oca_lookup *l; } wsp_item;
-
-typedef struct { wsp_item *it; int n, busy; } wsp;
+typedef struct { wsp_item *it; int n, on; } wsp;
 
 /* Collect the remembered workspaces, so boot can connect them all. */
 typedef struct { char (*ws)[256]; int n, cap; } ws_book;
@@ -546,6 +542,7 @@ void ocg_workspaces_ws_forget_all(void) {
 }
 
 void ocg_workspaces_ws_forget_set(void) {
+    ocg_workspaces_wsp_stop();               /* what it checked is removed, or not to be */
     ws_forget_list(g_wsx, g_n_wsx);
     free(g_wsx); g_wsx = NULL; g_n_wsx = 0;
 }
@@ -688,10 +685,44 @@ void ocg_workspaces_wsu_continue(ocg_window *hwnd) {
     wsx_ask(hwnd, why);
 }
 
-int ocg_workspaces_wsp_busy(void) { return g_wsp.busy; }
+int ocg_workspaces_wsp_on(void) { return g_wsp.on; }
+
+/* The check given up: every lookup let go, the rows as they were. */
+void ocg_workspaces_wsp_stop(void) {
+    for (int k = 0; k < g_wsp.n; k++) { oca_lookup_end(g_wsp.it[k].l); g_wsp.it[k].l = NULL; }
+    free(g_wsp.it); g_wsp.it = NULL; g_wsp.n = 0;
+    g_wsp.on = 0;
+}
+
+static wsp_item *wsp_find(const char *ws) {
+    for (int k = 0; ws && k < g_wsp.n; k++) if (!strcmp(g_wsp.it[k].ws, ws)) return &g_wsp.it[k];
+    return NULL;
+}
+
+int ocg_workspaces_wsp_state(const char *ws) {
+    const wsp_item *it = g_wsp.on ? wsp_find(ws) : NULL;
+    return it ? it->state : -1;
+}
+
+int ocg_workspaces_wsp_picked(const char *ws) {
+    const wsp_item *it = g_wsp.on ? wsp_find(ws) : NULL;
+    return it && it->picked;
+}
+
+void ocg_workspaces_wsp_pick(const char *ws) {
+    wsp_item *it = g_wsp.on ? wsp_find(ws) : NULL;
+    if (it) it->picked = !it->picked;
+    ocg_ui_invalidate();
+}
+
+int ocg_workspaces_wsp_n_picked(void) {
+    int n = 0;
+    for (int k = 0; g_wsp.on && k < g_wsp.n; k++) n += g_wsp.it[k].picked;
+    return n;
+}
 
 void ocg_workspaces_wsp_start(void) {
-    if (ocg_workspaces_wsp_busy()) return;
+    if (ocg_workspaces_wsp_on()) return;
     ocg_workspaces_sw_book_load();
     free(g_wsp.it); g_wsp.it = NULL; g_wsp.n = 0;
     if (g_n_sw > 0) g_wsp.it = calloc((size_t)g_n_sw, sizeof *g_wsp.it);
@@ -705,53 +736,55 @@ void ocg_workspaces_wsp_start(void) {
         wsp_item *it = &g_wsp.it[g_wsp.n++];
         snprintf(it->ws, sizeof it->ws, "%s", g_sw[i].ws);
         it->have_fp = ocg_workspaces_trust_load(it->ws, it->fp);
+        it->l = oca_lookup_start(it->ws, 1, it->have_fp ? it->fp : NULL);
+        it->state = it->l ? OCG_WSP_CHECKING : OCG_WSP_GONE;
+        it->picked = !it->l;
     }
     if (g_wsp.n == 0) { ocg_feedback_confirm("Every remembered workspace is connected."); return; }
-    g_wsp.busy = 1;
+    g_wsp.on = 1;
     ocg_workspaces_wsp_tick(ocg_bars_main());
     ocg_ui_invalidate();
 }
 
-/* Every one has answered or run out of time: the unreachable, to be confirmed,
- * if the Workspaces dialog is still the one open. */
-static void wsp_judge(ocg_window *hwnd) {
-    int n = 0;
-    for (int k = 0; k < g_wsp.n; k++) if (g_wsp.it[k].state == WSP_SILENT) n++;
-    if (!ocg_ui_wsmgr_open()) return;
-    if (n == 0) { ocg_feedback_confirm("Every remembered workspace answered."); return; }
-    if (!wsx_reset(n)) return;
+/* Remove N: the picked ones, to be confirmed. Said as not reachable when every
+ * one of them is; any still checking, or that answered, was the person's pick. */
+void ocg_workspaces_wsp_remove(ocg_window *hwnd) {
+    int n = ocg_workspaces_wsp_n_picked(), gone = 0;
+    if (n == 0 || !wsx_reset(n)) return;
     for (int k = 0; k < g_wsp.n; k++)
-        if (g_wsp.it[k].state == WSP_SILENT) snprintf(g_wsx[g_n_wsx++], sizeof g_wsx[0], "%s", g_wsp.it[k].ws);
-    wsx_ask(hwnd, ", which did not answer within 5 seconds,");
+        if (g_wsp.it[k].picked) {
+            snprintf(g_wsx[g_n_wsx++], sizeof g_wsx[0], "%s", g_wsp.it[k].ws);
+            gone += g_wsp.it[k].state == OCG_WSP_GONE;
+        }
+    wsx_ask(hwnd, gone == n ? ", which could not be reached," : "");
 }
 
 void ocg_workspaces_wsp_tick(ocg_window *hwnd) {
-    if (!g_wsp.busy) return;
-    uint64_t now = ocg_ui_now_ms();
-    int asking = 0, waiting = 0;
+    (void)hwnd;
+    if (!g_wsp.on) return;
+    /* The dialog closed, and not for the question about removing them: given up. */
+    if (!ocg_ui_wsmgr_open() && !ocg_ui_confirm_open()) { ocg_workspaces_wsp_stop(); ocg_ui_invalidate(); return; }
+    int checking = 0, gone = 0, changed = 0;
     for (int k = 0; k < g_wsp.n; k++) {
         wsp_item *it = &g_wsp.it[k];
-        if (it->state != WSP_ASKING) continue;
-        const oca_lookup_result *r = oca_lookup_done(it->l);
-        if (r) it->state = r->status == OCA_RESOLVE_OK && r->n != OCA_PROBE_UNREACHABLE ? WSP_ANSWERED : WSP_SILENT;
-        else if (now - it->asked >= WSP_WAIT_MS) it->state = WSP_SILENT;
-        else { asking++; continue; }
-        oca_lookup_end(it->l);
-        it->l = NULL;
+        if (it->state == OCG_WSP_CHECKING) {
+            const oca_lookup_result *r = oca_lookup_done(it->l);
+            if (!r) { checking++; continue; }
+            it->state = r->status == OCA_RESOLVE_OK && r->n != OCA_PROBE_UNREACHABLE ? OCG_WSP_ANSWERED : OCG_WSP_GONE;
+            if (it->state == OCG_WSP_GONE) it->picked = 1;
+            oca_lookup_end(it->l);
+            it->l = NULL;
+            changed = 1;
+        }
+        gone += it->state == OCG_WSP_GONE;
     }
-    for (int k = 0; k < g_wsp.n; k++) {
-        wsp_item *it = &g_wsp.it[k];
-        if (it->state != WSP_WAITING) continue;
-        if (asking == WSP_AT_ONCE) { waiting++; continue; }
-        it->l = oca_lookup_start(it->ws, 1, it->have_fp ? it->fp : NULL);
-        it->asked = now;
-        it->state = it->l ? WSP_ASKING : WSP_SILENT;
-        asking += it->l != NULL;
+    if (changed) ocg_ui_invalidate();
+    /* All of them there: nothing to remove, and the rows as they were. */
+    if (!checking && !gone && !ocg_workspaces_wsp_n_picked()) {
+        ocg_workspaces_wsp_stop();
+        if (ocg_ui_wsmgr_open()) ocg_feedback_confirm("Every remembered workspace answered.");
+        ocg_ui_invalidate();
     }
-    if (asking || waiting) return;
-    g_wsp.busy = 0;
-    wsp_judge(hwnd);
-    ocg_ui_invalidate();
 }
 
 void ocg_workspaces_ws_forget(const char *ws) {

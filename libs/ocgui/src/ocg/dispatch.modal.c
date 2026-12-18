@@ -488,10 +488,14 @@ static const ocg_modal_spec *modal_current(void) {
         if (ocg_workspaces_n_sw() > 0) {   /* danger: the frame puts it on the left, away from Done */
             sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Remove all", OCG_MB_DANGER, OCG_WSM_CMD_REMOVE_ALL };
             sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Remove unused\xE2\x80\xA6", OCG_MB_NORMAL, OCG_WSM_CMD_UNUSED };
-            /* Grey while it checks: one check at a time. */
-            sp.buttons[sp.n_buttons++] = (ocg_mbtn){ ocg_workspaces_wsp_busy() ? "Checking\xE2\x80\xA6" : "Remove unreachable",
-                                                    OCG_MB_NORMAL, OCG_WSM_CMD_UNREACH };
-            if (ocg_workspaces_wsp_busy()) ocg_modal_off_cmd_set(OCG_WSM_CMD_UNREACH);
+            /* While it checks: Remove N, the ones picked, grey while none is. */
+            static char rm[40];
+            int np = ocg_workspaces_wsp_n_picked();
+            if (ocg_workspaces_wsp_on()) {
+                snprintf(rm, sizeof rm, "Remove %d", np);
+                sp.buttons[sp.n_buttons++] = (ocg_mbtn){ rm, OCG_MB_NORMAL, OCG_WSM_CMD_UNREACH_GO };
+                if (!np) ocg_modal_off_cmd_set(OCG_WSM_CMD_UNREACH_GO);
+            } else sp.buttons[sp.n_buttons++] = (ocg_mbtn){ "Remove unreachable", OCG_MB_NORMAL, OCG_WSM_CMD_UNREACH };
         }
     }
     return &sp;

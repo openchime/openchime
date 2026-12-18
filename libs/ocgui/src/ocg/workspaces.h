@@ -45,7 +45,7 @@ enum { OCG_ABOUT_CMD_WHATSNEW = 2704, OCG_WN_CMD_OPEN = 2705 };
 
 /* ...its Remove unused (the day dialog), and that dialog's Continue; its
  * Remove unreachable. */
-enum { OCG_WSM_CMD_UNUSED = 2720, OCG_WSM_CMD_UNUSED_GO = 2721, OCG_WSM_CMD_UNREACH = 2722 };
+enum { OCG_WSM_CMD_UNUSED = 2720, OCG_WSM_CMD_UNUSED_GO = 2721, OCG_WSM_CMD_UNREACH = 2722, OCG_WSM_CMD_UNREACH_GO = 2723 };
 
 enum { OCG_WS_OPEN_MAX = 8 };
 
@@ -333,10 +333,24 @@ void ocg_workspaces_wsu_open(ocg_window *hwnd);
 void ocg_workspaces_draw_wsunused(ocg_gfx *rt, ocg_rectf body);
 /* Continue: the workspaces last used before the day, to be confirmed. */
 void ocg_workspaces_wsu_continue(ocg_window *hwnd);
-int ocg_workspaces_wsp_busy(void);
-/* Remove unreachable, pressed. */
+/* Remove unreachable: every remembered workspace not connected is checked at
+ * once, with no time limit (wsp_on while the check is shown). Each is
+ * checking until it answers or cannot be reached; the person picks which to
+ * remove, any of them at any moment, and one not reachable is picked as found.
+ * Closing the dialog, or removing, ends it. */
+enum { OCG_WSP_CHECKING = 0, OCG_WSP_ANSWERED, OCG_WSP_GONE };
+int  ocg_workspaces_wsp_on(void);
 void ocg_workspaces_wsp_start(void);
 void ocg_workspaces_wsp_tick(ocg_window *hwnd);
+void ocg_workspaces_wsp_stop(void);
+/* `ws`'s state in the check (OCG_WSP_*), or -1 when it is not being checked. */
+int  ocg_workspaces_wsp_state(const char *ws);
+int  ocg_workspaces_wsp_picked(const char *ws);
+/* `ws` picked to be removed, or no longer. */
+void ocg_workspaces_wsp_pick(const char *ws);
+int  ocg_workspaces_wsp_n_picked(void);
+/* Remove N, pressed: the picked ones, to be confirmed. */
+void ocg_workspaces_wsp_remove(ocg_window *hwnd);
 /* Remove a workspace from this device entirely (REQ-012): credential, trusted fingerprint
  * and book entry in one delete, so "forget" leaves nothing behind. */
 void ocg_workspaces_ws_forget(const char *ws);

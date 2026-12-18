@@ -1118,11 +1118,17 @@ modal_items:
             if (b.bottom > ocg_wsmgr_list().bottom) b.bottom = ocg_wsmgr_list().bottom;
             char aid[OCG_ACC_AID_MAX], nm[OCG_ACC_NAME_MAX];
             const char *verb = act == OCG_WSM_FORGET ? "Remove" : act == OCG_WSM_SIGNOUT ? "Sign out of" :
-                               "Open";
+                               act == OCG_WSM_PICK ? "Pick to remove" : "Open";
             snprintf(aid, sizeof aid, "wsmgr.%s.%s",
-                     act == OCG_WSM_FORGET ? "remove" : act == OCG_WSM_SIGNOUT ? "signout" : "go",
+                     act == OCG_WSM_FORGET ? "remove" : act == OCG_WSM_SIGNOUT ? "signout" : act == OCG_WSM_PICK ? "pick" : "go",
                      ocg_workspaces_sw()[row].ws);
-            snprintf(nm, sizeof nm, "%s %s", verb, ocg_workspaces_sw()[row].label);
+            /* A pick says whether it is picked, and what the check found so far. */
+            if (act == OCG_WSM_PICK) {
+                int st = ocg_workspaces_wsp_state(ocg_workspaces_sw()[row].ws);
+                snprintf(nm, sizeof nm, "%s %s, %s, %s", verb, ocg_workspaces_sw()[row].label,
+                         st == OCG_WSP_ANSWERED ? "answered" : st == OCG_WSP_GONE ? "not reachable" : "checking",
+                         ocg_workspaces_wsp_picked(ocg_workspaces_sw()[row].ws) ? "picked" : "not picked");
+            } else snprintf(nm, sizeof nm, "%s %s", verb, ocg_workspaces_sw()[row].label);
             acc_push(items, &n, OCG_ACC_BUTTON, aid, nm, b, OCG_ATOK(OCG_AT_WSMGR, i));
         }
         /* The status dialog publishes its content. */

@@ -1267,6 +1267,7 @@ void ocg_dispatch_menu_dispatch(ocg_window *hwnd, int cmd) {
     case OCG_WSM_CMD_UNUSED:    ocg_workspaces_wsu_open(hwnd); break;
     case OCG_WSM_CMD_UNUSED_GO: ocg_workspaces_wsu_continue(hwnd); break;
     case OCG_WSM_CMD_UNREACH:   ocg_workspaces_wsp_start(); break;
+    case OCG_WSM_CMD_UNREACH_GO: ocg_workspaces_wsp_remove(hwnd); break;
     case OCG_WSM_CMD_REMOVE_ALL: {
         if (ocg_workspaces_n_sw() <= 0) break;
         char what[48], body[320];

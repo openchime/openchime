@@ -749,12 +749,14 @@ Each behaviour is marked with where it applies:
 - "Remove all remembered workspaces" deletes saved sign-ins and signs you out. *(Desktop)* — `workspaces/saved_workspaces`
 - Add a workspace signs in alongside; Manage workspaces filters as you type. *(Desktop)* — `workspaces/saved_workspaces`
 - "Remove unused workspaces" asks Continue. *(Desktop)* — `workspaces/saved_workspaces`
-- The Workspaces manager explains Sign out keeps and Remove deletes, with Remove all, Remove unused… and Remove unreachable ("Checking…"). *(Desktop)* — `workspaces/saved_workspaces`
+- The Workspaces manager explains Sign out keeps and Remove deletes, with Remove all, Remove unused… and Remove unreachable. *(Desktop)* — `workspaces/saved_workspaces`
 - Saved workspaces live in the system credential store. *(Desktop)* — `workspaces/saved_workspaces`
 - Removing a workspace signs out of it if open and deletes its saved sign-in. *(Desktop)* — `workspaces/saved_workspaces`
 - Remove unused takes a "Not used since" date and counts "N of the M remembered workspaces were last used before that day." *(Desktop)* — `workspaces/saved_workspaces`
 - Remove unused errors: "Enter a day first.", "That day has not happened yet.", "No remembered workspace was last used before that day." *(Desktop)* — `workspaces/saved_workspaces`
-- Remove unreachable offers those that do not answer in 5 seconds: "Every remembered workspace answered." *(Desktop)* — `workspaces/saved_workspaces`
+- Remove unreachable checks every workspace not connected, with no time limit: each is "checking…" until it answers or is "not reachable". *(Desktop)* — `workspaces/saved_workspaces`
+- One not reachable is picked as it is found; any may be picked, one still checking included, and Remove N removes those picked. *(Desktop)* — `workspaces/saved_workspaces`
+- When all of them answer: "Every remembered workspace answered." *(Desktop)* — `workspaces/saved_workspaces`
 - Bulk removal asks "Remove N workspaces?", naming each and warning if you are signed in. *(Desktop)* — `workspaces/saved_workspaces`
 - Adding a workspace keeps the current one connected behind the card. *(Desktop)* — `workspaces/saved_workspaces`
 - Manage workspaces lists signed-in first, then recent, with a filter by name or address. *(Desktop)* — `workspaces/saved_workspaces`

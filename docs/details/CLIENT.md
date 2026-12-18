@@ -1017,8 +1017,11 @@ one, and how long to wait is the person's to say. The `.well-known` document is
 waited for too, since it may name the certificate the server must present. A
 workspace with a stored session is opened by `oca_client_start_named`, whose
 network thread makes the lookup; the sign-in that follows has no limit either,
-short of the five minutes in the browser. "Remove unreachable" is the one that
-counts time: no answer in 5 seconds is what it calls unreachable.
+short of the five minutes in the browser. "Remove unreachable" counts no time
+either: it looks up every remembered workspace not connected at once, each row
+"checking…" until it answers or is "not reachable" (refused, dropped or not
+found), and the person picks which to remove, any of them at any moment; one
+not reachable is picked as it is found, and closing the dialog gives up the rest.
 
 **Workspace resolution (REQ-010/011,** `libs/ocapp/src/oca/resolve.c`**).** A
 user-typed workspace — a full domain (`chat.acme.com`) or a bare
