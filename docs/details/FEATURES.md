@@ -1,6 +1,6 @@
 # OpenChime features
 
-Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 383 features in 28 areas, described by 4646 behaviours. Each behaviour is one fact.
+Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 384 features in 28 areas, described by 4647 behaviours. Each behaviour is one fact.
 
 Each behaviour is marked with where it applies:
 
@@ -41,7 +41,7 @@ Each behaviour is marked with where it applies:
 - [Summaries](#summaries) (11 features)
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
-- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (14 features)
+- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (15 features)
 - [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (5 features)
 - [Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades](#running-the-server-settings-command-line-storage-tls-relay-central-services-limits-logs-upgrades) (39 features)
 - [Packaging, installing and releasing](#packaging-installing-and-releasing) (7 features)
@@ -5382,6 +5382,10 @@ Each behaviour is marked with where it applies:
 - Admins manage agents: tokens, new token, add to channel, remove. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - New agent asks the name, the first token's name and scopes. *(Terminal)* — not tested: the terminal client is not in the nightly yet
 - Admins view, mint and revoke tokens, add agents to the open channel, and remove agents. *(Terminal)* — not tested: the terminal client is not in the nightly yet
+
+### App secrets
+
+- An external app's client secret is shown once, at its first upload, before approval. *(Desktop)* — `admin/apps_app`
 
 ### In-workspace apps in WebAssembly
 

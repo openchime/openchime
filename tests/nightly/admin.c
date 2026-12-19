@@ -873,10 +873,12 @@ extern const unsigned char oc_poc_wasm[];
 extern const size_t oc_poc_wasm_len;
 #include "poc_wasm.h"
 
-/* Admin > Apps (docs/details/APPS.md §9): empty, said; a package uploaded from
- * a file waits, told in words (what it may do, its commands) with Install
+/* Admin > Apps (docs/details/APPS.md §9): empty, said; an external app's
+ * package uploaded from a file shows its client secret once, copied, until
+ * Done; then waits, told in words (what it may do, its commands) with Install
  * and Decline; installed, its secrets once, each copied, until Done; then
- * listed; uninstalled after asking, its bot off and the list empty again. */
+ * listed; uninstalled after asking, its bot off and the list empty again.
+ * - An external app's client secret is shown once, at its first upload, before approval. (Desktop) */
 static void test_apps_app(void) {
     room r;
     CHECK(room_open(&r, NULL) == 0);
@@ -900,7 +902,14 @@ static void test_apps_app(void) {
         CHECK(ui_click_id(a, "rail.admin") == 0 && ui_sync(a) == 0 && ui_click_id(a, "admin.tab.apps") == 0 && ui_sync(a) == 0);
         CHECK_SCREEN(a, shows_soon(a, "No apps yet.", 20) && ui_tree_has(a, "admin.apps.upload", NULL, 0));
         CHECK(ui_click_id(a, "admin.apps.upload") == 0 && ui_sync(a) == 0);
-        CHECK_SCREEN(a, shows_soon(a, "Standup 1.0.0: waiting for approval", 40) && ui_shows(a, "It may:") &&
+        /* Its client secret first, alone and once (APPS.md, "The client secret"): 64 hex digits, copied, then Done. */
+        CHECK_SCREEN(a, shows_soon(a, "The app's client secret", 40) && ui_shows(a, "they are not shown again") &&
+                        ui_tree_has(a, "admin.apps.secret.client", NULL, 0) && !ui_tree_has(a, "admin.apps.secret.bot", NULL, 0) &&
+                        !ui_tree_has(a, "admin.apps.secret.signing", NULL, 0));
+        CHECK(ui_click_id(a, "admin.apps.secret.client") == 0 && ui_sync(a) == 0 && copied(a, clip, sizeof clip) && strlen(clip) == 64 &&
+              strspn(clip, "0123456789abcdef") == 64);
+        CHECK(ui_click_id(a, "admin.apps.secret.done") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, !ui_shows(a, "The app's client secret") && shows_soon(a, "Standup 1.0.0: waiting for approval", 40) && ui_shows(a, "It may:") &&
                         ui_shows(a, "/standup: Post today's update"));
         long long up = ui_db_int(r.f.d, "SELECT id FROM app_pending WHERE app_key='standup'");
         CHECK(up > 0 && ui_db_int(r.f.d, "SELECT COUNT(*) FROM app_installs") == 0);
