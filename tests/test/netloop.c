@@ -15486,6 +15486,10 @@ static void test_api_writes(void) {
     CHECK(strstr(resp, "\"ok\":true,\"usergroup\":{\"id\":\"S") && strstr(resp, "\"handle\":\"oncall\""));
     char sg[32];
     api_str(resp, "id", sg, sizeof sg);
+    /* A webhook told of its people changing: one event for each update, as Slack's. */
+    snprintf(q, sizeof q, "INSERT INTO outgoing_webhooks(url,events,secret_sealed,created_by,created_at_ms)"
+                          " VALUES('https://hooks.example/in','subteam_members_changed',x'00',%llu,1);", (unsigned long long)alice);
+    CHECK(sqlite3_exec(db, q, NULL, NULL, NULL) == SQLITE_OK);
     snprintf(body, sizeof body, "usergroup=%s&users=U%llu,U%llu", sg, (unsigned long long)alice, (unsigned long long)bob);
     CHECK(api_call("POST", "usergroups.users.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
     CHECK(strstr(resp, "\"user_count\":2") != NULL);
@@ -15493,6 +15497,16 @@ static void test_api_writes(void) {
     CHECK(api_call("POST", "usergroups.users.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
     snprintf(want, sizeof want, "\"users\":[\"U%llu\"]", (unsigned long long)bob);
     CHECK(strstr(resp, "\"user_count\":1") && strstr(resp, want));
+    /* Bob out and Alice in, in one update: one event naming both. */
+    snprintf(body, sizeof body, "usergroup=%s&users=U%llu", sg, (unsigned long long)alice);
+    CHECK(api_call("POST", "usergroups.users.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"users\":[\"U%llu\"]", (unsigned long long)alice);
+    CHECK(strstr(resp, "\"user_count\":1") && strstr(resp, want));
+    CHECK(mcp_scalar(db, "SELECT COUNT(*) FROM webhook_deliveries WHERE instr(payload,'\"type\":\"subteam_members_changed\"')>0;") == 3);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM webhook_deliveries WHERE instr(payload,"
+                          "'\"added_users\":[\"U%llu\"],\"added_users_count\":\"1\",\"removed_users\":[\"U%llu\"],\"removed_users_count\":\"1\"')>0;",
+             (unsigned long long)alice, (unsigned long long)bob);
+    CHECK(mcp_scalar(db, q) == 1);
     snprintf(body, sizeof body, "usergroup=%s&description=pager", sg);
     CHECK(api_call("POST", "usergroups.update", tok, API_FORM, body, NULL, resp, sizeof resp) == 200);
     CHECK(strstr(resp, "\"description\":\"pager\"") && strstr(resp, "\"handle\":\"oncall\""));

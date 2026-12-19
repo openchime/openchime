@@ -868,60 +868,72 @@ ocd_dbres *ocd_dbw_process_delete_group(sqlite3 *db, const ocd_job *j) {
 ocd_dbres *ocd_dbw_process_group_members(sqlite3 *db, const ocd_job *j, int add) {
     if (!may_manage_groups(db, j->user_id, j->group_id)) return group_err(j, OCW_ERR_FORBIDDEN);
     if (!ocd_dbw_group_exists(db, j->group_id)) return group_err(j, OCW_ERR_UNKNOWN_GROUP);
-    if (add) {
+    /* Who is taken out, then who is put in: an ADD may also name people to
+     * take out (grp_rm_uids), so one change of a group's people is one
+     * transaction and one subteam_members_changed, as Slack's. */
+    const uint64_t *out = add ? j->grp_rm_uids : j->grp_uids, *in = add ? j->grp_uids : NULL;
+    uint16_t n_out = add ? j->n_grp_rm_uids : j->n_grp_uids, n_in = add ? j->n_grp_uids : 0;
+    if (n_in) {
         size_t have = 0;
         free(ocd_dbw_ids_of(db, "SELECT user_id FROM user_group_members WHERE group_id=?1;", j->group_id, &have));
-        if (have + j->n_grp_uids > OCW_MAX_GROUP_MEMBERS) return group_err(j, OCW_ERR_INVALID_GROUP);
+        if (have + n_in > (size_t)OCW_MAX_GROUP_MEMBERS + n_out) return group_err(j, OCW_ERR_INVALID_GROUP);
     }
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
-    size_t nch = 0, nmoved = 0;
+    size_t nch = 0, nadded = 0, nremoved = 0;
     uint64_t *chans = ocd_dbw_ids_of(db, "SELECT channel_id FROM channel_groups WHERE group_id=?1;", j->group_id, &nch);
-    uint64_t *moved = calloc(j->n_grp_uids ? j->n_grp_uids : 1, sizeof *moved);
+    uint64_t *added = calloc(n_in ? n_in : 1, sizeof *added), *removed = calloc(n_out ? n_out : 1, sizeof *removed);
     sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
-    for (uint16_t i = 0; i < j->n_grp_uids; i++) {
-        uint64_t uid = j->grp_uids[i];
-        sqlite3_stmt *st = NULL;
-        if (add) {
-            /* A removed member, or a visitor, who would gain channels through
-             * the group (SCHEMA.md §3bj), is not added. */
-            if (ocd_dbw_user_disabled(db, uid) || ocd_dbw_user_not_person(db, uid)) continue;
-            uint8_t role;
-            if (!ocd_dbw_user_role(db, uid, &role)) continue;          /* no such person: nothing to add */
-            sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO user_group_members(group_id,user_id,added_at_ms) "
-                                   "VALUES(?,?,?);", -1, &st, NULL);
-            sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
-        } else {
-            sqlite3_prepare_v2(db, "DELETE FROM user_group_members WHERE group_id=? AND user_id=?;", -1, &st, NULL);
-        }
-        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->group_id);
-        sqlite3_bind_int64(st, 2, (sqlite3_int64)uid);
-        sqlite3_step(st);
-        int changed = sqlite3_changes(db) > 0;
-        sqlite3_finalize(st);
-        if (!changed) continue;
-        if (moved) moved[nmoved++] = uid;
-        ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, add ? "group.member.add" : "group.member.remove", j->user_id, uid,
-                    NULL, 1, NULL);
-        if (add && uid != j->user_id) {
-            char *who = ocd_dbw_audit_name_of(db, j->user_id), *handle = NULL;
-            sqlite3_stmt *hq = NULL;
-            sqlite3_prepare_v2(db, "SELECT handle FROM user_groups WHERE id=?1;", -1, &hq, NULL);
-            sqlite3_bind_int64(hq, 1, (sqlite3_int64)j->group_id);
-            if (sqlite3_step(hq) == SQLITE_ROW && sqlite3_column_text(hq, 0))
-                handle = strdup((const char *)sqlite3_column_text(hq, 0));
-            sqlite3_finalize(hq);
-            ocd_dbw_notice_person(db, uid, "@%s added you to the group @%s.", who ? who : "someone", handle ? handle : "group");
-            free(who); free(handle);
-        }
-        for (size_t c = 0; c < nch; c++) {
-            int d = ocd_dbw_membership_sync(db, chans[c], uid, -1);
-            if (d) ocd_dbw_note_change(db, r, chans[c], uid, d > 0);
+    for (int pass = 0; pass < 2; pass++) {
+        int putting = pass == 1;
+        const uint64_t *who_list = putting ? in : out;
+        uint16_t cnt = putting ? n_in : n_out;
+        for (uint16_t i = 0; i < cnt; i++) {
+            uint64_t uid = who_list[i];
+            sqlite3_stmt *st = NULL;
+            if (putting) {
+                /* A removed member, or a visitor, who would gain channels through
+                 * the group (SCHEMA.md §3bj), is not added. */
+                if (ocd_dbw_user_disabled(db, uid) || ocd_dbw_user_not_person(db, uid)) continue;
+                uint8_t role;
+                if (!ocd_dbw_user_role(db, uid, &role)) continue;          /* no such person: nothing to add */
+                sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO user_group_members(group_id,user_id,added_at_ms) "
+                                       "VALUES(?,?,?);", -1, &st, NULL);
+                sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+            } else {
+                sqlite3_prepare_v2(db, "DELETE FROM user_group_members WHERE group_id=? AND user_id=?;", -1, &st, NULL);
+            }
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->group_id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)uid);
+            sqlite3_step(st);
+            int changed = sqlite3_changes(db) > 0;
+            sqlite3_finalize(st);
+            if (!changed) continue;
+            if (putting && added) added[nadded++] = uid;
+            if (!putting && removed) removed[nremoved++] = uid;
+            ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, putting ? "group.member.add" : "group.member.remove", j->user_id, uid,
+                        NULL, 1, NULL);
+            if (putting && uid != j->user_id) {
+                char *who = ocd_dbw_audit_name_of(db, j->user_id), *handle = NULL;
+                sqlite3_stmt *hq = NULL;
+                sqlite3_prepare_v2(db, "SELECT handle FROM user_groups WHERE id=?1;", -1, &hq, NULL);
+                sqlite3_bind_int64(hq, 1, (sqlite3_int64)j->group_id);
+                if (sqlite3_step(hq) == SQLITE_ROW && sqlite3_column_text(hq, 0))
+                    handle = strdup((const char *)sqlite3_column_text(hq, 0));
+                sqlite3_finalize(hq);
+                ocd_dbw_notice_person(db, uid, "@%s added you to the group @%s.", who ? who : "someone", handle ? handle : "group");
+                free(who); free(handle);
+            }
+            for (size_t c = 0; c < nch; c++) {
+                int d = ocd_dbw_membership_sync(db, chans[c], uid, -1);
+                if (d) ocd_dbw_note_change(db, r, chans[c], uid, d > 0);
+            }
         }
     }
-    if (moved) owh_group_members(db, j->group_id, add ? moved : NULL, add ? nmoved : 0, add ? NULL : moved, add ? 0 : nmoved);
+    owh_group_members(db, j->group_id, added, nadded, removed, nremoved);
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
-    free(moved);
+    free(added);
+    free(removed);
     free(chans);
     return group_changed(db, j, j->group_id, r);
 }

@@ -185,7 +185,7 @@ outgoing webhooks an owner or admin sets up (REQ-173,
 | `emoji_changed` | A custom emoji is added (`subtype` `add`), renamed (`rename`) or removed (`remove`, with every name it had) (`emoji:read`). |
 | `file_shared` | A file is shared, by the message that carries it, in a conversation the bot is in: `file_id`, `user_id`, `channel_id`, `file{id}` (`files:read`). |
 | `subteam_created`, `subteam_updated` | A user group is made, or changed, disabled or enabled again, with Slack's `subteam` object; whatever channels the app is in (`usergroups:read`). |
-| `subteam_members_changed` | People are added to or taken from a user group: `added_users`, `removed_users` and their counts (`usergroups:read`). |
+| `subteam_members_changed` | People are added to or taken from a user group: `added_users`, `removed_users` and their counts, one event for each change, so `usergroups.users.update` names both (`usergroups:read`). |
 | `subteam_self_added`, `subteam_self_removed` | Accepted, and never sent: a user group holds people, never a bot, as in Slack (`usergroups:read`). |
 | `app_home_opened` | A person opens the app's Home tab. |
 | `app_uninstalled`, `tokens_revoked` | The install or a token ends. |

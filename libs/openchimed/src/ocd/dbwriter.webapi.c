@@ -2292,8 +2292,8 @@ static void m_ug_disable(wa_ctx *x, int disable) {
     wa_ok_group(x, gid);
 }
 
-/* usergroups.users.update: the group's people become exactly `users`, by the
- * wire's GROUP_ADD_MEMBERS and GROUP_REMOVE_MEMBERS. */
+/* usergroups.users.update: the group's people become exactly `users`, by one
+ * GROUP_ADD_MEMBERS that also names those to take out. */
 static void m_ug_users_update(wa_ctx *x) {
     uint64_t gid = 0;
     if (wa_group(x, &gid, NULL) != 0) return;
@@ -2316,17 +2316,22 @@ static void m_ug_users_update(wa_ctx *x) {
     }
     free(want);
     free(have);
+    /* One change, as Slack's: those taken out and those put in together, so
+     * one subteam_members_changed carries both. */
     int fail = 0;
-    for (int pass = 0; pass < 2 && !fail; pass++) {
-        uint64_t *ids = pass ? add : rem;
-        size_t cnt = pass ? na : nr;
-        if (!cnt) continue;
-        ocd_job *jb = wa_job(x, pass ? OCD_JOB_GROUP_ADD_MEMBERS : OCD_JOB_GROUP_REMOVE_MEMBERS, 0);
+    if (na || nr) {
+        ocd_job *jb = wa_job(x, OCD_JOB_GROUP_ADD_MEMBERS, 0);
         if (jb) {
             jb->group_id = gid;
-            jb->grp_uids = malloc(cnt * sizeof *jb->grp_uids);
-            if (!jb->grp_uids) { ocd_job_free(jb); jb = NULL; }
-            else { memcpy(jb->grp_uids, ids, cnt * sizeof *ids); jb->n_grp_uids = (uint16_t)cnt; }
+            jb->grp_uids = malloc((na ? na : 1) * sizeof *jb->grp_uids);
+            jb->grp_rm_uids = malloc((nr ? nr : 1) * sizeof *jb->grp_rm_uids);
+            if (!jb->grp_uids || !jb->grp_rm_uids) { ocd_job_free(jb); jb = NULL; }
+            else {
+                memcpy(jb->grp_uids, add, na * sizeof *add);
+                jb->n_grp_uids = (uint16_t)na;
+                memcpy(jb->grp_rm_uids, rem, nr * sizeof *rem);
+                jb->n_grp_rm_uids = (uint16_t)nr;
+            }
         }
         fail = wa_run(x, jb, NULL) != 0;
     }

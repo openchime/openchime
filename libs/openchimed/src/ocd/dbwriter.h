@@ -949,6 +949,10 @@ typedef struct ocd_job {
     char          *grp_handle, *grp_name, *grp_desc;   /* heap */
     uint64_t      *grp_uids;                            /* heap */
     uint16_t       n_grp_uids;
+    /* GROUP_ADD_MEMBERS from usergroups.users.update: the people taken out in
+     * the same change, before grp_uids are put in. */
+    uint64_t      *grp_rm_uids;                         /* heap */
+    uint16_t       n_grp_rm_uids;
     uint8_t        ch_is_public;
 
     /* STORE_IDENTITY (persist the TLS cert+key PEM) */

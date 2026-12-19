@@ -258,7 +258,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     for (size_t i = 0; i < j->n_tr_lines; i++) free(j->tr_lines[i].text);
     free(j->tr_lines);
     free(j->tr_notes);
-    free(j->grp_handle); free(j->grp_name); free(j->grp_desc); free(j->grp_uids);
+    free(j->grp_handle); free(j->grp_name); free(j->grp_desc); free(j->grp_uids); free(j->grp_rm_uids);
     free(j);
 }
 
