@@ -181,22 +181,23 @@ static void test_limits_and_quarantine(void) {
 static void test_budget(void) {
     ocd_apprt_limits l;
     ocd_apprt_limits_default(&l, 1);
-    l.deadline_ms = 60;
+    l.deadline_ms = 1000;
     l.budget_ms = 100;
     ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL };
     ocd_apprt *rt = ocd_apprt_new(&l, &h);
     if (!rt) { CHECK(0); return; }
-    /* A few milliseconds of CPU a run, by a loop that counts, until the
-     * minute's budget is spent: never more than it, so the test costs it alone. */
-    CHECK(load(rt, 1, "function dispatch() { let s = 0; for (let i = 0; i < 4e5; i++) s += i % 7; return 'ran'; }") == 0);
-    int rc = OCD_APPRT_OK;
-    for (int i = 0; i < 2000 && rc == OCD_APPRT_OK; i++) {
-        char *a = NULL;
-        rc = ocd_apprt_run(rt, 1, "", &a);
-        free(a);
-    }
+    /* A run that never ends, under a deadline longer than the minute's budget:
+     * the budget is what stops it, however fast the machine. The next run of
+     * that minute is refused before it starts. */
+    CHECK(load(rt, 1, "function dispatch() { for (;;) {} }") == 0);
+    char *a = NULL;
+    int rc = ocd_apprt_run(rt, 1, "", &a);
+    free(a);
     if (rc != OCD_APPRT_BUDGET) printf("    budget: %s\n", ocd_apprt_why(rc));
     CHECK(rc == OCD_APPRT_BUDGET);
+    a = NULL;
+    CHECK(ocd_apprt_run(rt, 1, "", &a) == OCD_APPRT_BUDGET && a == NULL);
+    free(a);
     ocd_apprt_free(rt);
 }
 

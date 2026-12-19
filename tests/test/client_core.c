@@ -640,7 +640,7 @@ static void test_app_bot_and_ephemeral(void) {
     for (int i = 0; i < OCA_EPHEMERAL_MAX + 2; i++) {
         e = oca_ev_new(OCA_EV_EPHEMERAL);
         e->message_id = 100 + (uint64_t)i; e->channel_id = i % 2 ? 6 : 5; e->author_id = 9; e->server_time = 1000;
-        char said[16]; snprintf(said, sizeof said, "psst %d", i);
+        char said[24]; snprintf(said, sizeof said, "psst %d", i);
         e->body = strdup(said);
         oca_model_apply(&m, e);
         CHECK(e->body == NULL);                       /* taken */

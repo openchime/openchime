@@ -118,6 +118,11 @@ in full here, as those licences require.
   libspng 0.7.4    BSD-2-Clause decoding and encoding PNG image previews
   miniz 3.1.2      MIT          the zlib libspng's PNG previews use
   libwebp 1.6.0    BSD-3-Clause decoding and encoding WebP image previews
+  quickjs-ng       MIT          the JavaScript engine in-workspace apps run on
+    0.18.0
+  WAMR 2.4.6       Apache-2.0   the WebAssembly interpreter in-workspace apps
+                   with LLVM    run on
+                   exception
 HEADER
 
 if [ "$TTS" = 1 ]; then
@@ -194,6 +199,7 @@ emit "libjpeg-turbo 3.2.1 -- IJG License, BSD 3-Clause License and zlib License"
 emit "libjpeg-turbo 3.2.1 -- the IJG README" "${root}/external/libjpeg-turbo/README.ijg"
 emit "libspng 0.7.4 -- BSD 2-Clause License" "${root}/external/libspng/LICENSE"
 emit "miniz 3.1.2 -- MIT License" "${root}/external/miniz/LICENSE"
+emit "quickjs-ng 0.18.0 -- MIT License" "${root}/external/quickjs-ng/LICENSE"
 emit "WAMR 2.4.6 -- Apache License 2.0 with LLVM Exception" "${root}/external/wamr/LICENSE"
 emit "libwebp 1.6.0 -- BSD 3-Clause License" "${root}/external/libwebp/COPYING"
 emit "libwebp 1.6.0 -- Additional IP Rights Grant (Patents)" "${root}/external/libwebp/PATENTS"
