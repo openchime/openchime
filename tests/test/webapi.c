@@ -4,6 +4,7 @@
  * answers, errors and limit headers. */
 
 #include "ocd/webapi.h"
+#include "oct/blocks.h"
 #include "ocw/scopes.h"
 #include "check.h"
 
@@ -55,6 +56,26 @@ static void test_ids(void) {
     CHECK(ocd_webapi_id("U4x", 3, 'U', &id) == -1);
     CHECK(ocd_webapi_id("42", 2, 'U', &id) == -1);
     CHECK(ocd_webapi_id("U99999999999999999999", 21, 'U', &id) == -1);   /* past 64 bits */
+}
+
+/* Blocks as the web API gives them back: as sent, but a layout without a
+ * fallback given "fallback":[]; nothing else touched. */
+static void test_blocks_read_back(void) {
+    static const char WITH[] = "[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}],\"fallback\":[{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Board\"}}]}]";
+    char *t = oct_blocks_read_back(WITH, strlen(WITH));
+    CHECK(t && !strcmp(t, WITH));
+    free(t);
+    static const char NONE[] = "[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}]}]";
+    t = oct_blocks_read_back(NONE, strlen(NONE));
+    CHECK(t && !strcmp(t, "[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}],\"fallback\":[]}]"));
+    free(t);
+    t = oct_blocks_read_back("[{\"type\":\"layout\"}]", 19);
+    CHECK(t && !strcmp(t, "[{\"type\":\"layout\",\"fallback\":[]}]"));
+    free(t);
+    t = oct_blocks_read_back("[{\"type\":\"divider\"}]", 20);
+    CHECK(t && !strcmp(t, "[{\"type\":\"divider\"}]"));
+    free(t);
+    CHECK(oct_blocks_read_back("[{", 2) == NULL);
 }
 
 static void test_args(void) {
@@ -198,6 +219,7 @@ int run_webapi_tests(void) {
     test_ts();
     test_ids();
     test_args();
+    test_blocks_read_back();
     test_methods();
     test_cursors();
     test_answers();

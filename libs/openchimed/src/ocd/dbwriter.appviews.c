@@ -320,6 +320,35 @@ static int value_fields(owh_sb *b, const oct_bk_el *e, const char *value) {
         }
         ocd_dbw_sb_str(b, "]");
         return 0;
+    case OCT_EL_FEEDBACK_BUTTONS:
+        /* The value of the button pressed: the positive's or the negative's. */
+        if (e->disabled) return -1;
+        for (size_t i = 0; i < e->n_opts; i++)
+            if (e->opts[i].value && strlen(e->opts[i].value) == n && !memcmp(e->opts[i].value, v, n)) {
+                ocd_dbw_sb_str(b, ",\"value\":");
+                ocd_dbw_sb_json(b, v, n);
+                return 0;
+            }
+        return -1;
+    case OCT_EL_ICON_BUTTON:
+        /* Its own value; one the client names must be it. */
+        if (e->disabled || (n && (!e->value || strlen(e->value) != n || memcmp(e->value, v, n)))) return -1;
+        if (e->value) { ocd_dbw_sb_str(b, ",\"value\":"); ocd_dbw_sb_jstr(b, e->value); }
+        ocd_dbw_sb_str(b, ",\"text\":{\"type\":\"plain_text\",\"text\":");
+        ocd_dbw_sb_jstr(b, e->text ? e->text : "");
+        ocd_dbw_sb_str(b, ",\"emoji\":true}");
+        return 0;
+    case OCT_EL_RICH_TEXT_INPUT:
+        /* The words given, as a rich text block of one section. */
+        if (e->disabled && n) return -1;
+        ocd_dbw_sb_str(b, ",\"rich_text_value\":{\"type\":\"rich_text\",\"elements\":[");
+        if (n) {
+            ocd_dbw_sb_str(b, "{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":");
+            ocd_dbw_sb_json(b, v, n);
+            ocd_dbw_sb_str(b, "}]}");
+        }
+        ocd_dbw_sb_str(b, "]}");
+        return 0;
     default:
         return -1;
     }
@@ -335,11 +364,21 @@ static void action_id_of(const oct_bk_el *e, size_t bi, int el, char *out, size_
     else snprintf(out, cap, "a%zu.%d", bi, el);
 }
 
-static const oct_bk_el *el_at(const oct_bk_doc *d, size_t block, int el) {
-    if (block >= d->n) return NULL;
-    const oct_bk_block *b = &d->b[block];
-    if (el < 0) return b->accessory;
-    return (size_t)el < b->n_els ? &b->els[el] : NULL;
+/* Element `el` of top-level block `block` (oct_blocks_el_at: inside a
+ * container, a carousel or a layout, counted in reading order), and the
+ * block that holds it. */
+static const oct_bk_el *el_at(const oct_bk_doc *d, size_t block, int el, const oct_bk_block **holder) {
+    return oct_blocks_el_at(d, block, el, holder);
+}
+
+/* Whether user `u` may press `e`: an icon button shown only to some is
+ * pressed only by them. */
+static int may_press(const oct_bk_el *e, uint64_t u) {
+    if (!e || e->type != OCT_EL_ICON_BUTTON || !e->n_visible) return 1;
+    char id[32];
+    snprintf(id, sizeof id, "U%llu", (unsigned long long)u);
+    for (size_t i = 0; i < e->n_visible; i++) if (e->visible[i] && !strcmp(e->visible[i], id)) return 1;
+    return 0;
 }
 
 static void put_team_user(sqlite3 *db, owh_sb *js, uint64_t user, uint64_t install) {
@@ -467,12 +506,14 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
         }
     }
     const oct_bk_doc *doc = on_view ? &vw.doc : &d;
-    const oct_bk_el *e = el_at(doc, j->app_block, j->app_el);
+    const oct_bk_block *hb = NULL;
+    const oct_bk_el *e = el_at(doc, j->app_block, j->app_el, &hb);
     /* An input's element is part of a submission, unless its block asks for
      * every change (dispatch_action). */
-    int acts = e && (oct_blocks_el_interactive(e) ||
-                     (doc->b[j->app_block].type == OCT_BK_INPUT && doc->b[j->app_block].dispatch_action));
-    if (e && doc->b[j->app_block].type == OCT_BK_INPUT && !doc->b[j->app_block].dispatch_action) acts = 0;
+    int acts = e && (oct_blocks_el_interactive(e) || (hb->type == OCT_BK_INPUT && hb->dispatch_action));
+    if (e && hb->type == OCT_BK_INPUT && !hb->dispatch_action) acts = 0;
+    if (e && hb->type == OCT_BK_CONTEXT) acts = 0;
+    if (!may_press(e, j->user_id)) acts = 0;
     /* Options: only an external select's, for as much typed as it asks. */
     if (options) acts = e && e->type == OCT_EL_EXTERNAL_SELECT;   /* an input's too: a modal's form loads them */
     if (options && e && strlen(j->app_text ? j->app_text : "") < e->min_length) acts = 0;
@@ -480,7 +521,7 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
     owh_sb js = { 0 };
     char bid[260], aid[260];
     if (acts > 0 && options) {
-        block_id_of(&doc->b[j->app_block], j->app_block, bid, sizeof bid);
+        block_id_of(hb, j->app_block, bid, sizeof bid);
         action_id_of(e, j->app_block, j->app_el, aid, sizeof aid);
         ocd_dbw_sb_str(&js, "{\"type\":\"block_suggestion\",");
         put_team_user(db, &js, j->user_id, t.install);
@@ -491,7 +532,7 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
         ocd_dbw_sb_str(&js, ",\"value\":");
         ocd_dbw_sb_jstr(&js, j->app_text ? j->app_text : "");
     } else if (acts > 0) {
-        block_id_of(&doc->b[j->app_block], j->app_block, bid, sizeof bid);
+        block_id_of(hb, j->app_block, bid, sizeof bid);
         action_id_of(e, j->app_block, j->app_el, aid, sizeof aid);
         ocd_dbw_sb_str(&js, "{\"type\":\"block_actions\",");
         put_team_user(db, &js, j->user_id, t.install);
@@ -580,65 +621,83 @@ static const char *submitted(const char *vals, size_t b, int el, size_t *n) {
 
 /* A view's inputs as state.values, and what is missing or wrong, by block
  * (errors as Slack's: block_id to words). 0, or 1 with `errs` set. */
+/* One block's part of a submission's state: its inputs, and the
+ * interactive elements of an actions block and a section's accessory. `top`
+ * is the top-level block it is in; `base` the index of its first element
+ * among top's (its accessory, then its elements), or -2 when it is a
+ * top-level block on its own (-1 its accessory, then 0...). */
+static void state_one(const oct_bk_block *b, size_t top, int base, const char *vals, owh_sb *state, owh_sb *errs, int *firstb, int *bad) {
+    int nel = b->type == OCT_BK_INPUT ? (b->n_els ? 1 : 0) : b->type == OCT_BK_ACTIONS ? (int)b->n_els : 0;
+    int has_acc = b->type == OCT_BK_SECTION && b->accessory && oct_blocks_el_interactive(b->accessory) &&
+                  b->accessory->type != OCT_EL_BUTTON && b->accessory->type != OCT_EL_OVERFLOW;
+    if (!nel && !has_acc) return;
+    char bid[260];
+    block_id_of(b, top, bid, sizeof bid);
+    owh_sb one = { 0 };
+    int any = 0;
+    for (int k = has_acc ? -1 : 0; k < nel; k++) {
+        const oct_bk_el *e = k < 0 ? b->accessory : &b->els[k];
+        if (e->type == OCT_EL_BUTTON || e->type == OCT_EL_OVERFLOW) continue;
+        /* its index among top's: as it is on its own, or counted from base */
+        int at = base == -2 ? k : base + (b->accessory ? 1 : 0) + k;
+        size_t n = 0;
+        const char *raw = submitted(vals, top, at, &n);
+        char *v = raw ? strndup(raw, n) : NULL;
+        /* not sent: its initial value stands */
+        if (!v && e->n_initial) {
+            owh_sb iv = { 0 };
+            for (size_t q = 0; q < e->n_initial; q++) { if (q) ocd_dbw_sb_add(&iv, "\n", 1); ocd_dbw_sb_str(&iv, e->initial[q]); }
+            v = iv.p ? iv.p : strdup("");
+        }
+        if (b->type == OCT_BK_INPUT && !b->optional && (!v || !v[0])) {
+            if ((*bad)++) ocd_dbw_sb_str(errs, ",");
+            ocd_dbw_sb_jstr(errs, bid);
+            ocd_dbw_sb_str(errs, ":\"Please fill this in.\"");
+            free(v);
+            continue;
+        }
+        char aid[260];
+        action_id_of(e, top, at, aid, sizeof aid);
+        ocd_dbw_sb_str(&one, any ? "," : "");
+        ocd_dbw_sb_jstr(&one, aid);
+        ocd_dbw_sb_str(&one, ":{\"type\":");
+        ocd_dbw_sb_jstr(&one, oct_blocks_el_name(e));
+        if (value_fields(&one, e, v) != 0) {
+            if ((*bad)++) ocd_dbw_sb_str(errs, ",");
+            ocd_dbw_sb_jstr(errs, bid);
+            ocd_dbw_sb_str(errs, ":\"That is not a value this takes.\"");
+        }
+        ocd_dbw_sb_str(&one, "}");
+        any = 1;
+        free(v);
+    }
+    if (any) {
+        ocd_dbw_sb_str(state, *firstb ? "" : ",");
+        ocd_dbw_sb_jstr(state, bid);
+        ocd_dbw_sb_str(state, ":{");
+        ocd_dbw_sb_add(state, one.p ? one.p : "", one.n);
+        ocd_dbw_sb_str(state, "}");
+        *firstb = 0;
+    }
+    free(one.p);
+}
+
+/* The blocks inside b, each in turn, their elements counted from *base. */
+static void state_kids(const oct_bk_block *b, size_t top, int *base, const char *vals, owh_sb *state, owh_sb *errs, int *firstb, int *bad) {
+    state_one(b, top, *base, vals, state, errs, firstb, bad);
+    *base += (int)((b->accessory ? 1 : 0) + b->n_els);
+    for (size_t i = 0; i < b->n_kids; i++) state_kids(&b->kids[i], top, base, vals, state, errs, firstb, bad);
+}
+
 static int state_of(const oct_bk_doc *d, const char *vals, owh_sb *state, owh_sb *errs) {
-    int bad = 0;
+    int bad = 0, firstb = 1;
     ocd_dbw_sb_str(state, "{");
     ocd_dbw_sb_str(errs, "{");
-    int firstb = 1;
     for (size_t i = 0; i < d->n; i++) {
         const oct_bk_block *b = &d->b[i];
-        /* inputs, and the interactive elements of actions and sections */
-        int nel = b->type == OCT_BK_INPUT ? (b->n_els ? 1 : 0) : b->type == OCT_BK_ACTIONS ? (int)b->n_els : 0;
-        int has_acc = b->type == OCT_BK_SECTION && b->accessory && oct_blocks_el_interactive(b->accessory) &&
-                      b->accessory->type != OCT_EL_BUTTON && b->accessory->type != OCT_EL_OVERFLOW;
-        if (!nel && !has_acc) continue;
-        char bid[260];
-        block_id_of(b, i, bid, sizeof bid);
-        owh_sb one = { 0 };
-        int any = 0;
-        for (int k = has_acc ? -1 : 0; k < nel; k++) {
-            const oct_bk_el *e = k < 0 ? b->accessory : &b->els[k];
-            if (e->type == OCT_EL_BUTTON || e->type == OCT_EL_OVERFLOW) continue;
-            size_t n = 0;
-            const char *raw = submitted(vals, i, k, &n);
-            char *v = raw ? strndup(raw, n) : NULL;
-            /* not sent: its initial value stands */
-            if (!v && e->n_initial) {
-                owh_sb iv = { 0 };
-                for (size_t q = 0; q < e->n_initial; q++) { if (q) ocd_dbw_sb_add(&iv, "\n", 1); ocd_dbw_sb_str(&iv, e->initial[q]); }
-                v = iv.p ? iv.p : strdup("");
-            }
-            if (b->type == OCT_BK_INPUT && !b->optional && (!v || !v[0])) {
-                if (bad++) ocd_dbw_sb_str(errs, ",");
-                ocd_dbw_sb_jstr(errs, bid);
-                ocd_dbw_sb_str(errs, ":\"Please fill this in.\"");
-                free(v);
-                continue;
-            }
-            char aid[260];
-            action_id_of(e, i, k, aid, sizeof aid);
-            ocd_dbw_sb_str(&one, any ? "," : "");
-            ocd_dbw_sb_jstr(&one, aid);
-            ocd_dbw_sb_str(&one, ":{\"type\":");
-            ocd_dbw_sb_jstr(&one, oct_blocks_el_name(e));
-            if (value_fields(&one, e, v) != 0) {
-                if (bad++) ocd_dbw_sb_str(errs, ",");
-                ocd_dbw_sb_jstr(errs, bid);
-                ocd_dbw_sb_str(errs, ":\"That is not a value this takes.\"");
-            }
-            ocd_dbw_sb_str(&one, "}");
-            any = 1;
-            free(v);
-        }
-        if (any) {
-            ocd_dbw_sb_str(state, firstb ? "" : ",");
-            ocd_dbw_sb_jstr(state, bid);
-            ocd_dbw_sb_str(state, ":{");
-            ocd_dbw_sb_add(state, one.p ? one.p : "", one.n);
-            ocd_dbw_sb_str(state, "}");
-            firstb = 0;
-        }
-        free(one.p);
+        if (!b->n_kids) { state_one(b, i, -2, vals, state, errs, &firstb, &bad); continue; }
+        int base = 0;
+        state_kids(b, i, &base, vals, state, errs, &firstb, &bad);
     }
     ocd_dbw_sb_str(state, "}");
     ocd_dbw_sb_str(errs, "}");
@@ -721,11 +780,13 @@ ocd_dbres *ocd_dbw_app_view_submit(sqlite3 *db, const ocd_job *j) {
 }
 
 /* A view the app sends, checked as views.open's is: 0 with it parsed, or -1
- * with Slack's error words. */
+ * with Slack's error words, and after a line break what is wrong with its
+ * blocks, which fail() gives as Slack does, in response_metadata. */
 static int view_check(const char *js, size_t n, const char *want_type, oct_bk_view *out, char *err, size_t cap) {
     if (!js || !n) { snprintf(err, cap, "invalid_arguments"); return -1; }
     char why[200];
-    if (n > OCT_BK_JSON_MAX || oct_blocks_view_parse(js, n, 1, out, why, sizeof why) != 0) { snprintf(err, cap, "invalid_arguments"); return -1; }
+    if (n > OCT_BK_JSON_MAX) { snprintf(err, cap, "invalid_arguments\nview: is longer than %u bytes", OCT_BK_JSON_MAX); return -1; }
+    if (oct_blocks_view_parse(js, n, 1, out, why, sizeof why) != 0) { snprintf(err, cap, "invalid_arguments\n%s", why); return -1; }
     if (want_type && strcmp(want_type, out->type == OCT_BK_VIEW_MODAL ? "modal" : "home") != 0) {
         oct_blocks_view_free(out);
         snprintf(err, cap, "invalid_arguments");
@@ -877,8 +938,18 @@ ocd_dbres *ocd_dbw_app_home(sqlite3 *db, const ocd_job *j) {
 
 static int fail(char **answer, const char *error) {
     owh_sb b = { 0 };
+    const char *why = strchr(error, '\n');
+    char code[64];
+    snprintf(code, sizeof code, "%.*s", why ? (int)(why - error) : (int)strlen(error), error);
     ocd_dbw_sb_str(&b, "{\"ok\":false,\"error\":");
-    ocd_dbw_sb_jstr(&b, error);
+    ocd_dbw_sb_jstr(&b, code);
+    if (why) {
+        char msg[300];
+        snprintf(msg, sizeof msg, "[ERROR] %s", why + 1);
+        ocd_dbw_sb_str(&b, ",\"response_metadata\":{\"messages\":[");
+        ocd_dbw_sb_jstr(&b, msg);
+        ocd_dbw_sb_str(&b, "]}");
+    }
     ocd_dbw_sb_str(&b, "}");
     *answer = b.p;
     return -1;
@@ -905,7 +976,7 @@ int ocd_dbw_views_call(sqlite3 *db, int method, uint64_t bot, const ocd_webapi_a
     size_t vn = 0;
     const char *vj = ocd_webapi_get(args, "view", &vn);
     oct_bk_view nv;
-    char err[48], hash[48];
+    char err[260], hash[48];
     uint64_t id = 0, user = 0;
     uint8_t op = 0;
     /* Modals a person left open a day are forgotten. */

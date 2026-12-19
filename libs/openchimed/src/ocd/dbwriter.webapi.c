@@ -506,7 +506,9 @@ static void wa_put_message_ex(wa_ctx *x, sqlite3_stmt *st, const char *extra) {
     /* Its Block Kit, as it was posted (each was checked then). */
     {
         char *blocks = ocd_dbw_message_blocks(x->db, id);
-        if (blocks && blocks[0] == '[') { ocd_mcp_put(&x->b, ",\"blocks\":"); ocd_mcp_put(&x->b, blocks); }
+        char *back = blocks && blocks[0] == '[' ? oct_blocks_read_back(blocks, strlen(blocks)) : NULL;
+        if (back) { ocd_mcp_put(&x->b, ",\"blocks\":"); ocd_mcp_put(&x->b, back); }
+        free(back);
         free(blocks);
     }
     /* An app's bot's: the bot and the app it is, as Bolt reads them, under

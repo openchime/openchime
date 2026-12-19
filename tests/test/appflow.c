@@ -373,12 +373,30 @@ static const char FRUIT[] = "{\"option_groups\":[{\"label\":{\"type\":\"plain_te
     "{\"text\":{\"type\":\"plain_text\",\"text\":\"Apple\"},\"value\":\"apple\"}]},{\"label\":{\"type\":\"plain_text\",\"text\":\"Vine\"},"
     "\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Grape\"},\"value\":\"grape\"}]}]}";
 
+/* A carousel of two cards, each with a button: the second card's is the
+ * carousel's second element. */
+static const char CARDS[] = "[{\"type\":\"carousel\",\"elements\":["
+    "{\"type\":\"card\",\"block_id\":\"card1\",\"title\":{\"type\":\"plain_text\",\"text\":\"Printer\"},"
+    "\"actions\":[{\"type\":\"button\",\"action_id\":\"card_skip\",\"value\":\"c1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Skip\"}}]},"
+    "{\"type\":\"card\",\"block_id\":\"card2\",\"title\":{\"type\":\"plain_text\",\"text\":\"Scanner\"},"
+    "\"actions\":[{\"type\":\"button\",\"action_id\":\"card_go\",\"value\":\"c2\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"}}]}]}]";
+
+/* The newer blocks (APPS.md §7.1), alice's id in the icon button's list:
+ * inside a layout, a container's button and a data table's action cell;
+ * feedback buttons and an icon button. The note modal: an alert over a rich
+ * text input. */
+static const char NEWER_FMT[] = "[{\"type\":\"layout\",\"block_id\":\"lay\",\"label\":\"Hosts\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"container\",\"block_id\":\"box\",\"title\":{\"type\":\"plain_text\",\"text\":\"Box\"},\"child_blocks\":[{\"type\":\"actions\",\"block_id\":\"deep\",\"elements\":[{\"type\":\"button\",\"action_id\":\"deep_go\",\"value\":\"g\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"}}]}]}},{\"block\":{\"type\":\"data_table\",\"block_id\":\"tbl\",\"caption\":\"Hosts\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"Host\"},{\"type\":\"raw_text\",\"text\":\"Act\"}],[{\"type\":\"raw_text\",\"text\":\"web1\"},{\"type\":\"action_cell\",\"element\":{\"type\":\"button\",\"action_id\":\"row_open\",\"value\":\"r1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open\"}}}]]}}]}]},{\"type\":\"context_actions\",\"block_id\":\"fb\",\"elements\":[{\"type\":\"feedback_buttons\",\"action_id\":\"rate\",\"positive_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Good\"},\"value\":\"up\"},\"negative_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Bad\"},\"value\":\"down\"}},{\"type\":\"icon_button\",\"action_id\":\"del\",\"icon\":\"trash\",\"value\":\"d1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Delete\"},\"visible_to_user_ids\":[\"U%llu\"]}]}]";
+static const char NOTE[] = "{\"type\":\"modal\",\"callback_id\":\"note_modal\",\"title\":{\"type\":\"plain_text\",\"text\":\"Note\"},\"submit\":{\"type\":\"plain_text\",\"text\":\"Save\"},\"blocks\":[{\"type\":\"alert\",\"text\":{\"type\":\"plain_text\",\"text\":\"Notes are posted in the channel\"},\"level\":\"info\"},{\"type\":\"input\",\"block_id\":\"note\",\"label\":{\"type\":\"plain_text\",\"text\":\"Note\"},\"element\":{\"type\":\"rich_text_input\",\"action_id\":\"rt\"}}]}";
+
 /* The listeners, in JavaScript, for the in-workspace run. */
 static const char JS[] =
     "const MODAL = %s;\n"
     "const BUTTON = %s;\n"
     "const PICKER = %s;\n"
     "const FRUIT = %s;\n"
+    "const CARDS = %s;\n"
+    "const NEWER = %s;\n"
+    "const NOTE = %s;\n"
     "app.message('hello', async ({ say }) => { await say('Hey there'); });\n"
     "app.event('app_mention', async ({ event, say }) => { await say({ text: 'On it', thread_ts: event.ts }); });\n"
     "app.event('reaction_added', async ({ event, client }) => {\n"
@@ -397,7 +415,24 @@ static const char JS[] =
     "  await client.chat.postMessage({ channel: '%s', text: 'Ticket filed: ' + t });\n"
     "});\n"
     "app.message('pick a fruit', async ({ say }) => { await say({ text: 'Pick one', blocks: PICKER }); });\n"
-    "app.options('fruit', async ({ options, ack }) => { await ack(options.value === 'gr' ? FRUIT : { options: [] }); });\n";
+    "app.options('fruit', async ({ options, ack }) => { await ack(options.value === 'gr' ? FRUIT : { options: [] }); });\n"
+    "app.message('show cards', async ({ say }) => { await say({ text: 'Cards', blocks: CARDS }); });\n"
+    "app.action('card_go', async ({ ack, body, respond }) => {\n"
+    "  await ack();\n"
+    "  await respond({ text: 'Card ' + body.actions[0].block_id + ' ' + body.actions[0].value, replace_original: true });\n"
+    "});\n"
+    "app.message('show newer', async ({ say }) => { await say({ text: 'Newer', blocks: NEWER }); });\n"
+    "const pressed = async ({ ack, action, say }) => { await ack(); await say(action.type + ' ' + action.action_id + ' ' + action.block_id + ' ' + action.value); };\n"
+    "app.action('deep_go', pressed);\n"
+    "app.action('row_open', pressed);\n"
+    "app.action('rate', pressed);\n"
+    "app.action('del', pressed);\n"
+    "app.command('/note', async ({ command, ack, client }) => { await ack(); await client.views.open({ trigger_id: command.trigger_id, view: NOTE }); });\n"
+    "app.view('note_modal', async ({ ack, view, client }) => {\n"
+    "  await ack();\n"
+    "  const r = view.state.values.note.rt;\n"
+    "  await client.chat.postMessage({ channel: '%s', text: 'Note: ' + r.type + ' ' + r.rich_text_value.elements[0].elements[0].text });\n"
+    "});\n";
 
 static uint8_t *package(const char *mf, const char *entry, const void *code, size_t code_len, size_t *len) {
     int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
@@ -423,16 +458,19 @@ static uint8_t *package(const char *mf, const char *entry, const void *code, siz
     return b;
 }
 
+/* What the WebAssembly app's post carries: feedback buttons, a newer element. */
+static const char WASM_BLOCKS[] = "[{\"type\":\"context_actions\",\"block_id\":\"fb\",\"elements\":[{\"type\":\"feedback_buttons\",\"action_id\":\"rate\",\"positive_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Good\"},\"value\":\"up\"},\"negative_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Bad\"},\"value\":\"down\"}}]}]";
+
 /* The WebAssembly app: every run posts "Filed from WebAssembly" in channel
  * `chs` through openchime.call("api", ...) and answers {"text":"Filed"}. Its
  * strings sit in its second page, past any input: the method, the call's arguments, the
  * answer. Its length, or 0. */
 static size_t wasm_app(const char *chs, uint8_t *out, size_t cap) {
-    static char data[400];
+    static char data[1200];
     static uint8_t body[64];
-    char args[300];
+    char args[1000];
     static const char ACK[] = "{\"text\":\"Filed\"}";
-    int an = snprintf(args, sizeof args, "{\"method\":\"chat.postMessage\",\"args\":{\"channel\":\"%s\",\"text\":\"Filed from WebAssembly\"}}", chs);
+    int an = snprintf(args, sizeof args, "{\"method\":\"chat.postMessage\",\"args\":{\"channel\":\"%s\",\"text\":\"Filed from WebAssembly\",\"blocks\":%s}}", chs, WASM_BLOCKS);
     snprintf(data, sizeof data, "api%s%s", args, ACK);
     uint32_t at_args = 65539, at_ack = 65539 + (uint32_t)an, ack_n = sizeof ACK - 1;
     /* i32.const n, as a signed LEB of up to three bytes (every value here is below 2^20) */
@@ -456,15 +494,18 @@ static int install(flow *f) {
         "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},"
         "\"scopes\":[\"chat:write\",\"channels:history\",\"app_mentions:read\",\"reactions:read\",\"commands\"],"
         "\"events\":[\"message\",\"app_mention\",\"reaction_added\"],"
-        "\"commands\":[{\"name\":\"ticket\",\"description\":\"File a ticket\",\"scope\":\"workspace\"}],";
-    char mf[2048], js[8192], chs[24];
+        "\"commands\":[{\"name\":\"ticket\",\"description\":\"File a ticket\",\"scope\":\"workspace\"},"
+        "{\"name\":\"note\",\"description\":\"Leave a note\",\"scope\":\"workspace\"}],";
+    static char js[16384];
+    char mf[2048], chs[24], newer[2048];
     snprintf(chs, sizeof chs, "C%llu", (unsigned long long)f->ch);
+    snprintf(newer, sizeof newer, NEWER_FMT, (unsigned long long)f->ua);
     snprintf(mf, sizeof mf, "%s%s}", HEAD,
              f->mode == MODE_HTTP ? "\"type\":\"external\",\"delivery\":\"http\",\"urls\":{\"events\":\"https://bolt.example/slack/events\","
                                     "\"interactivity\":\"https://bolt.example/slack/events\",\"commands\":\"https://bolt.example/slack/events\"}"
              : f->mode == MODE_SOCKET ? "\"type\":\"external\",\"delivery\":\"socket\""
              : "\"type\":\"in-workspace\",\"entry\":\"main.js\"");
-    snprintf(js, sizeof js, JS, MODAL, BUTTON, PICKER, FRUIT, chs);
+    snprintf(js, sizeof js, JS, MODAL, BUTTON, PICKER, FRUIT, CARDS, newer, NOTE, chs, chs);
     size_t len = 0, wn = 0;
     static uint8_t wasm[4096];
     if (f->mode == MODE_WASM) {
@@ -512,6 +553,12 @@ static int install(flow *f) {
     return f->bot && read_type(&f->a, OCW_MSG_CHANNEL_INFO, &p) == 0 ? 0 : -1;
 }
 
+static int app_act_v(cl *c, uint64_t ch, uint64_t mid, uint16_t block, int16_t el, const char *value) {
+    uint8_t buf[256]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_action m = { OCW_APP_SURFACE_MESSAGE, ch, mid, 0, block, el, ocw_slice_str(value) };
+    return ocw_encode_app_action(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? send_bytes(c, buf, w.len) : -1;
+}
 static int app_act(cl *c, uint64_t ch, uint64_t mid, uint16_t block, int16_t el) {
     uint8_t buf[256]; ocw_wbuf w;
     ocw_wbuf_init(&w, buf, sizeof buf);
@@ -642,6 +689,23 @@ static void run_flow(int mode) {
         snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu;",
                  (unsigned long long)f.ch, (unsigned long long)f.bot);
         CHECK(db_int(q) == 1);
+        /* Its post's blocks kept; its feedback button pressed: block_actions
+         * reaches the module, which runs and posts again. */
+        snprintf(q, sizeof q, "SELECT m.id FROM messages m JOIN message_blocks b ON b.message_id=m.id WHERE m.channel_id=%llu AND m.author_id=%llu "
+                              "AND CAST(b.blocks AS TEXT) LIKE '%%\"feedback_buttons\"%%';", (unsigned long long)f.ch, (unsigned long long)f.bot);
+        const uint64_t mw = (uint64_t)db_int(q);
+        CHECK(mw > 0);
+        CHECK(app_act_v(&f.a, f.ch, mw, 0, 0, "down") == 0);
+        rt_settle();
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu;",
+                 (unsigned long long)f.ch, (unsigned long long)f.bot);
+        int twice = db_int(q);
+        for (int i = 0; i < 50 && twice != 2; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); twice = db_int(q); }
+        CHECK(twice == 2);
+        /* A value not one of its buttons': refused, the module not run. */
+        CHECK(app_act_v(&f.a, f.ch, mw, 0, 0, "sideways") == 0);
+        rt_settle();
+        CHECK(db_int(q) == 2);
         goto out;
     }
 
@@ -802,6 +866,107 @@ static void run_flow(int mode) {
               strstr(opts, "\"value\":\"apple\"") && strstr(opts, "\"value\":\"grape\"") && !why[0]);
     }
     g_reply = "";
+
+    /* 8. A card's button inside a carousel: block_actions naming its card;
+     * respond replaces the message. */
+    CHECK(post(&f.a, f.ch, "show cards", 0x48) != 0);
+    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    else {
+        CHECK(app_heard(&f, 1, "\"text\":\"show cards\"", got, sizeof got));
+        urlenc(CARDS, enc, sizeof enc);
+        snprintf(body, sizeof body, "channel=C%llu&text=Cards&blocks=%s", (unsigned long long)f.ch, enc);
+        CHECK(bolt_call(&f, "chat.postMessage", body, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    }
+    CHECK(bot_said(&f, "Cards", 0));
+    snprintf(q, sizeof q, "SELECT id FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='Cards';",
+             (unsigned long long)f.ch, (unsigned long long)f.bot);
+    const uint64_t mc = (uint64_t)db_int(q);
+    CHECK(mc > 0);
+    CHECK(app_act(&f.a, f.ch, mc, 0, 1) == 0);
+    if (mode == MODE_INWS) rt_settle();
+    else {
+        CHECK(app_heard(&f, 0, "block_actions", got, sizeof got));
+        CHECK(strstr(got, "\"type\":\"button\",\"action_id\":\"card_go\",\"block_id\":\"card2\",\"value\":\"c2\""));
+        char rurl[300];
+        take(got, "\"response_url\":\"", "\"", rurl, sizeof rurl);
+        const char *rp = strstr(rurl, "/apps/response/");
+        CHECK(rp && http("POST", rp, NULL, "application/json", "{\"replace_original\":true,\"text\":\"Card card2 c2\"}", resp, sizeof resp) == 200);
+    }
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE id=%llu AND CAST(body AS TEXT)='Card card2 c2';", (unsigned long long)mc);
+    replaced = db_int(q);
+    for (int i = 0; mode == MODE_INWS && i < 50 && replaced != 1; i++) { (void)ocd_netloop_seam_apprt_wait(T, 100); replaced = db_int(q); }
+    CHECK(replaced == 1);
+
+    /* 9. The newer blocks: a container's button and a data table's action
+     * cell inside a layout, feedback buttons and an icon button, each reaching
+     * the app with its type, its action, the block holding it and its value. */
+    CHECK(post(&f.a, f.ch, "show newer", 0x49) != 0);
+    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    else {
+        CHECK(app_heard(&f, 1, "\"text\":\"show newer\"", got, sizeof got));
+        char newer[2048];
+        snprintf(newer, sizeof newer, NEWER_FMT, (unsigned long long)f.ua);
+        urlenc(newer, enc, sizeof enc);
+        snprintf(body, sizeof body, "channel=C%llu&text=Newer&blocks=%s", (unsigned long long)f.ch, enc);
+        CHECK(bolt_call(&f, "chat.postMessage", body, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    }
+    CHECK(bot_said(&f, "Newer", 0));
+    snprintf(q, sizeof q, "SELECT id FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT) LIKE 'Newer%%';",
+             (unsigned long long)f.ch, (unsigned long long)f.bot);
+    const uint64_t mn = (uint64_t)db_int(q);
+    CHECK(mn > 0);
+    static const struct { uint16_t block; int16_t el; const char *value, *type, *action, *block_id, *said_value; } PRESS[] = {
+        { 0, 0, "",     "button",           "deep_go",  "deep", "g" },
+        { 0, 1, "",     "button",           "row_open", "tbl",  "r1" },
+        { 1, 0, "down", "feedback_buttons", "rate",     "fb",   "down" },
+        { 1, 0, "up",   "feedback_buttons", "rate",     "fb",   "up" },
+        { 1, 1, "",     "icon_button",      "del",      "fb",   "d1" },
+    };
+    for (size_t k = 0; k < sizeof PRESS / sizeof PRESS[0]; k++) {
+        char want[300], says[200];
+        snprintf(says, sizeof says, "%s %s %s %s", PRESS[k].type, PRESS[k].action, PRESS[k].block_id, PRESS[k].said_value);
+        CHECK(app_act_v(&f.a, f.ch, mn, PRESS[k].block, PRESS[k].el, PRESS[k].value) == 0);
+        if (mode == MODE_INWS) rt_settle();
+        else {
+            snprintf(want, sizeof want, "\"type\":\"%s\",\"action_id\":\"%s\",\"block_id\":\"%s\",\"value\":\"%s\"",
+                     PRESS[k].type, PRESS[k].action, PRESS[k].block_id, PRESS[k].said_value);
+            CHECK(app_heard(&f, 0, "block_actions", got, sizeof got) && strstr(got, want));
+            if (!strstr(got, want)) printf("    press %zu: %.400s\n", k, got);
+            urlenc(says, enc, sizeof enc);
+            snprintf(body, sizeof body, "channel=C%llu&text=%s", (unsigned long long)f.ch, enc);
+            CHECK(bolt_call(&f, "chat.postMessage", body, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+        }
+        CHECK(bot_said(&f, says, 0));
+    }
+
+    /* 10. A modal with an alert and a rich text input: its words reach the
+     * app as rich_text_value, as Slack gives them. */
+    CHECK(app_run(&f.a, f.ch, "/note") == 0);
+    if (mode == MODE_INWS) rt_settle();
+    else {
+        CHECK(app_heard(&f, 0, "note", got, sizeof got));
+        char trig[80];
+        if (mode == MODE_HTTP) form_get(got, "trigger_id", trig, sizeof trig);
+        else take(got, "\"trigger_id\":\"", "\"", trig, sizeof trig);
+        urlenc(NOTE, enc, sizeof enc);
+        snprintf(body, sizeof body, "trigger_id=%s&view=%s", trig, enc);
+        CHECK(bolt_call(&f, "views.open", body, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    }
+    uint64_t nv = 0;
+    CHECK(view_got(&f.a, OCW_APP_VIEW_OPEN, &nv, vt, sizeof vt) && nv && strstr(vt, "\"type\":\"rich_text_input\"") && strstr(vt, "\"type\":\"alert\""));
+    CHECK(app_submit(&f.a, nv, "1\x1f" "0\x1f" "Printer is *jammed*") == 0);
+    if (mode == MODE_INWS) rt_settle();
+    else {
+        CHECK(app_heard(&f, 0, "view_submission", got, sizeof got) &&
+              strstr(got, "\"state\":{\"values\":{\"note\":{\"rt\":{\"type\":\"rich_text_input\",\"rich_text_value\":{\"type\":\"rich_text\","
+                          "\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Printer is *jammed*\"}]}]}}}}}"));
+        if (!strstr(got, "rich_text_value")) printf("    note: %.600s\n", got);
+        snprintf(body, sizeof body, "channel=C%llu&text=Note%%3A%%20rich_text_input%%20Printer%%20is%%20*jammed*", (unsigned long long)f.ch);
+        CHECK(bolt_call(&f, "chat.postMessage", body, resp, sizeof resp) == 200);
+    }
+    CHECK(view_got(&f.a, OCW_APP_VIEW_CLOSE, NULL, NULL, 0));
+    CHECK(bot_said(&f, "Note: rich_text_input Printer is *jammed*", 0));
+
     /* Every event delivered, none left to retry. */
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM app_deliveries WHERE install_id=%llu;", (unsigned long long)f.install);
     if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }

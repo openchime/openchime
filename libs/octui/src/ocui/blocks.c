@@ -53,6 +53,7 @@ static const char *what(const oct_bk_el *e) {
     case OCT_EL_TIMEPICKER:           return "Time";
     case OCT_EL_DATETIMEPICKER:       return "Date and time";
     case OCT_EL_FILE_INPUT:           return "File";
+    case OCT_EL_RICH_TEXT_INPUT:      return "Text";
     default:                          return "Select";
     }
 }
@@ -90,7 +91,19 @@ static int el_choices(const oct_bk_el *e, const char *value, size_t block, int e
         shown(e, value, now, sizeof now);
         snprintf(row, sizeof row, "%s: %s", label && label[0] ? label : e->text ? e->text : "Select", now[0] ? now : "none");
         return push(out, n, cap, block, el, -1, OCUI_BK_PICK, row);
-    case OCT_EL_TEXT: case OCT_EL_IMAGE: case OCT_EL_NONE:
+    case OCT_EL_FEEDBACK_BUTTONS:
+        /* Two presses: thumbs up, thumbs down. */
+        if (e->disabled) return n;
+        for (size_t k = 0; k < e->n_opts; k++) {
+            snprintf(row, sizeof row, "%s %s", k ? "\xF0\x9F\x91\x8E" : "\xF0\x9F\x91\x8D", e->opts[k].text ? e->opts[k].text : "");
+            n = push(out, n, cap, block, el, (int)k, OCUI_BK_PRESS, row);
+        }
+        return n;
+    case OCT_EL_ICON_BUTTON:
+        if (e->disabled) return n;
+        snprintf(row, sizeof row, "%s", e->text ? e->text : e->icon ? e->icon : "Button");
+        return push(out, n, cap, block, el, -1, OCUI_BK_PRESS, row);
+    case OCT_EL_TEXT: case OCT_EL_IMAGE: case OCT_EL_NONE: case OCT_EL_URL_SOURCE:
         return n;
     default:   /* typed: the other selects, the pickers, the inputs, a file */
         shown(e, value, now, sizeof now);
@@ -100,11 +113,50 @@ static int el_choices(const oct_bk_el *e, const char *value, size_t block, int e
     }
 }
 
-int ocui_blocks_choices(const oct_bk_doc *d, ocui_bk_value_fn value, void *ctx, ocui_bk_choice *out, int cap) {
+/* Whether `me` may see icon button `e`: everyone, unless it names some. */
+static int shown_to(const oct_bk_el *e, uint64_t me) {
+    if (e->type != OCT_EL_ICON_BUTTON || !e->n_visible) return 1;
+    char id[32];
+    snprintf(id, sizeof id, "U%llu", (unsigned long long)me);
+    for (size_t i = 0; i < e->n_visible; i++) if (e->visible[i] && !strcmp(e->visible[i], id)) return 1;
+    return 0;
+}
+
+/* The first words of a block's text: what names its accessory. */
+static void first_words(const oct_bk_block *bk, char *lab, size_t cap) {
+    size_t k = 0;
+    for (const char *p = bk->text; p && *p && *p != '\n' && k + 1 < cap && k + 1 < 48; p++) lab[k++] = *p;
+    lab[k] = '\0';
+}
+
+int ocui_blocks_has_input(const oct_bk_doc *d) {
+    for (size_t b = 0; d && b < d->n; b++) {
+        const oct_bk_block *h = NULL;
+        if (d->b[b].type == OCT_BK_INPUT) return 1;
+        for (size_t k = 0; k < oct_blocks_n_els(&d->b[b]); k++)
+            if (d->b[b].n_kids && oct_blocks_el_at(d, b, (int)k, &h) && h->type == OCT_BK_INPUT) return 1;
+    }
+    return 0;
+}
+
+int ocui_blocks_choices(const oct_bk_doc *d, ocui_bk_value_fn value, void *ctx, uint64_t me, ocui_bk_choice *out, int cap) {
     int n = 0;
     if (!d) return 0;
     for (size_t b = 0; b < d->n && n < cap; b++) {
         const oct_bk_block *bk = &d->b[b];
+        if (bk->n_kids) {   /* blocks inside: their elements in reading order */
+            size_t all = oct_blocks_n_els(bk);
+            for (size_t k = 0; k < all && n < cap; k++) {
+                const oct_bk_block *h = NULL;
+                const oct_bk_el *e = oct_blocks_el_at(d, b, (int)k, &h);
+                if (!e || h->type == OCT_BK_CONTEXT || !shown_to(e, me)) continue;
+                char lab[80] = "";
+                if (e == h->accessory && e->type != OCT_EL_BUTTON) first_words(h, lab, sizeof lab);
+                n = el_choices(e, value ? value(ctx, b, (int)k) : NULL, b, (int)k,
+                               h->type == OCT_BK_INPUT ? h->label : lab[0] ? lab : NULL, out, n, cap);
+            }
+            continue;
+        }
         if (bk->accessory) {
             /* Named by its section's first words. */
             char lab[80] = "";
@@ -117,8 +169,9 @@ int ocui_blocks_choices(const oct_bk_doc *d, ocui_bk_value_fn value, void *ctx, 
                            bk->accessory->type == OCT_EL_BUTTON ? NULL : lab, out, n, cap);
         }
         for (size_t i = 0; i < bk->n_els && n < cap; i++)
-            n = el_choices(&bk->els[i], value ? value(ctx, b, (int)i) : NULL, b, (int)i,
-                           bk->type == OCT_BK_INPUT ? bk->label : NULL, out, n, cap);
+            if (shown_to(&bk->els[i], me))
+                n = el_choices(&bk->els[i], value ? value(ctx, b, (int)i) : NULL, b, (int)i,
+                               bk->type == OCT_BK_INPUT ? bk->label : NULL, out, n, cap);
     }
     return n;
 }

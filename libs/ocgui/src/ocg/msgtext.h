@@ -528,6 +528,11 @@ int ocg_msgtext_in_tables(const oct_rt_table *t, int nt, size_t pos);
  * and keyword accents, and an inline BOX per custom emoji — the real
  * mechanism (ARCH-106) for the space the old transparent-glyph trick faked. */
 ocg_mlay_ent *ocg_msgtext_body_layout(const oca_msg *msg, float cw);
+
+/* The words of an app's blocks (in the message format, `md`), laid out and
+ * drawn as a message's body is, cached under `key`: the renderer handed to
+ * ocg_blocks_set_rich wherever blocks are drawn. Their height. */
+float ocg_msgtext_blocks_rich(ocg_gfx *rt, uint64_t key, const char *md, float x, float y, float w);
 /* Past its deadline, by this machine's clock; the daemon's is the one that
  * refuses a late vote, so a few seconds' disagreement costs only a refusal. */
 int ocg_msgtext_poll_closed(const oca_poll_view *p);

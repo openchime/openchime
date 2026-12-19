@@ -1,6 +1,6 @@
 # OpenChime features
 
-Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 382 features in 28 areas, described by 4621 behaviours. Each behaviour is one fact.
+Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 383 features in 28 areas, described by 4646 behaviours. Each behaviour is one fact.
 
 Each behaviour is marked with where it applies:
 
@@ -41,7 +41,7 @@ Each behaviour is marked with where it applies:
 - [Summaries](#summaries) (11 features)
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
-- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (13 features)
+- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (14 features)
 - [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (5 features)
 - [Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades](#running-the-server-settings-command-line-storage-tls-relay-central-services-limits-logs-upgrades) (39 features)
 - [Packaging, installing and releasing](#packaging-installing-and-releasing) (7 features)
@@ -5389,6 +5389,34 @@ Each behaviour is marked with where it applies:
 - A module that imports anything but the daemon's host call, WASI included, is refused when its package is uploaded, saying why. *(Server)* — not asserted: the nightly installs a good module; tests/test/apppkg.c uploads one that imports WASI and asserts the refusal
 - A module's command is answered, and its bot posts through the Web API as a JavaScript app's does. *(Server)* — `admin/apps_app`
 - A module has the same memory, stack and CPU limits as a JavaScript app; a loop that calls nothing is stopped at its CPU deadline. *(Server)* — not asserted: an overrun is invisible to a person until the third quarantines the app; tests/test/apprt.c asserts each limit
+
+### Block Kit's newer blocks
+
+- A message's newer blocks are drawn: a layout's items side by side, a container with its title, a data table with its caption, header and rows, a carousel's cards, feedback and icon buttons, a plan's tasks and a task card. *(Desktop)* — `apps/newer_blocks_app`
+- Every control inside a layout, a container, a data table or a carousel is a control of its own, pressed by its name. *(Desktop)* — `apps/newer_blocks_app`
+- Pressing one sends the app block_actions naming the element, the block holding it and its value. *(Desktop)* — `apps/newer_blocks_app`
+- Feedback buttons send the value of the one pressed. *(Desktop)* — `apps/newer_blocks_app`
+- An icon button shown only to some people is drawn only for them. *(Desktop)* — `apps/newer_blocks_app`
+- A data table shows its caption, a header row and a page of rows, with "Page <n> of <m> (<rows> rows)" when there are more. *(Desktop)* — `apps/table_app`
+- Pressing a column's header sorts by it, numbers as numbers; pressing it again reverses the order. *(Desktop)* — `apps/table_app`
+- Previous and next pages; the first has no previous, the last no next. *(Desktop)* — `apps/table_app`
+- Filter asks for words and keeps the rows holding them, from the first page; "Nothing matches." when none does. *(Desktop)* — `apps/table_app`
+- A chart is drawn under its title: bars, lines or filled areas against its axes, named, or a pie, with a legend of its series or slices. *(Desktop)* — `apps/charts_app`
+- A chart's numbers are also given as words to whoever cannot see it: each slice's share, each series' points. *(Desktop)* — `apps/charts_app`
+- An app's modal shows an alert and a rich text input among its blocks. *(Desktop)* — `apps/modal_app`
+- What is typed in a rich text input, its line breaks kept, reaches the app as rich_text_value, as the common chat platform gives it. *(Desktop)* — `apps/modal_app`
+- An app's Home tab, opened from its bot's direct message, shows what the app publishes there: alerts, layouts with their label, containers, data tables, carousels and charts. *(Desktop)* — `apps/home_app`
+- A button inside a layout or a carousel on the Home tab reaches the app as block_actions from the view. *(Desktop)* — `apps/home_app`
+- A container on the Home tab closes, its title kept and its controls hidden. *(Desktop)* — `apps/home_app`
+- In a narrow window a layout's items stack, each the full width, in order. *(Desktop)* — `apps/narrow_app`
+- An app in WebAssembly posts newer blocks, which the desktop client draws as it draws any app's: a layout holding a container and a data table, feedback buttons, a task card. *(Desktop)* — `apps/wasm_app`
+- A press on a WebAssembly app's button, nested in a container in a layout, or on its feedback buttons, runs the module with block_actions naming the element, its block and its value. *(Desktop)* — `apps/wasm_app`
+- The same module answers its other commands. *(Desktop)* — `apps/wasm_app`
+- An external app posts newer blocks with chat.postMessage, and the desktop client draws them. *(Desktop)* — `apps/http_app`
+- Blocks a message may not carry are refused as invalid_blocks, the reason named. *(Server)* — `apps/http_app`
+- chat.update replaces a message's blocks, and the client redraws them. *(Desktop)* — `apps/http_app`
+- conversations.history gives back a message's blocks as posted. *(Server)* — `apps/http_app`
+- views.publish puts newer blocks in a person's Home tab, which the client shows; a block the Home tab may not hold is refused with the reason in response_metadata. *(Desktop)* — `apps/http_app`
 
 ### MCP tools
 

@@ -8,6 +8,7 @@
 #include "roomkit.h"
 #include "testsignin.h"
 #include "stubacme.h"
+#include "appkit.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -871,42 +872,6 @@ static void test_usage_heavy_app(void) {
 extern const unsigned char oc_poc_wasm[];
 extern const size_t oc_poc_wasm_len;
 #include "poc_wasm.h"
-
-/* A package of `mf` (and `entry`, `code`, when given), signed with the workspace's own key as `openchimed
- * --sign-app` signs it on the server: its bytes (heap) and length. */
-static uint8_t *apps_package(const char *data_dir, const char *mf, const char *entry, const void *code, size_t code_len, size_t *len) {
-    char ident[700], pem[OCD_EXPORTKEY_PEM];
-    snprintf(ident, sizeof ident, "%s/identity/identity.db", data_dir);
-    sqlite3 *db = NULL;
-    uint8_t *b = NULL;
-    char *sql = sqlite3_mprintf("ATTACH %Q AS ident;", ident);
-    int ok = sqlite3_open(":memory:", &db) == SQLITE_OK && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK &&
-             ocd_appkey_load(db, 0, 0, pem) == 0;
-    sqlite3_free(sql);
-    sqlite3_close(db);
-    if (!ok) return NULL;
-    int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
-    ocd_tgz *t = ocd_tgz_create(fd, 0);
-    ocd_tgz_file(t, "manifest.json", strlen(mf));
-    ocd_tgz_data(t, mf, strlen(mf));
-    if (entry) { ocd_tgz_file(t, entry, code_len); ocd_tgz_data(t, code, code_len); }
-    ocd_tgz_finish(t);
-    ocd_tgz_free(t);
-    lseek(fd, 0, SEEK_SET);
-    ocd_apppkg p;
-    if (ocd_apppkg_read(fd, &p, NULL, 0) == 0) {
-        if (ocd_apppkg_write_signed(out, &p, pem, NULL, 0) == 0) {
-            off_t n = lseek(out, 0, SEEK_END);
-            lseek(out, 0, SEEK_SET);
-            if (n > 0 && (b = malloc((size_t)n)) && read(out, b, (size_t)n) != (ssize_t)n) { free(b); b = NULL; }
-            *len = b ? (size_t)n : 0;
-        }
-        ocd_apppkg_free(&p);
-    }
-    for (volatile char *z = pem; z < pem + sizeof pem; z++) *z = 0;
-    close(fd); close(out);
-    return b;
-}
 
 /* Admin > Apps (docs/details/APPS.md §9): empty, said; a package uploaded from
  * a file waits, told in words (what it may do, its commands) with Install

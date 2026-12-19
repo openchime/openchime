@@ -41,8 +41,15 @@ typedef struct {
  * initial value. */
 typedef const char *(*ocui_bk_value_fn)(void *ctx, size_t block, int el);
 
-/* The choices of `d`, in order; how many, at most `cap`. `value` may be NULL. */
-int ocui_blocks_choices(const oct_bk_doc *d, ocui_bk_value_fn value, void *ctx, ocui_bk_choice *out, int cap);
+/* The choices of `d`, in order, for user `me` (an icon button shown only to
+ * some is no choice for anyone else); how many, at most `cap`. `value` may
+ * be NULL. Inside a container, a carousel or a layout, `el` counts the
+ * elements of the blocks inside in reading order (oct_blocks_el_at). Feedback
+ * buttons are two presses, opt 0 the positive and 1 the negative. */
+int ocui_blocks_choices(const oct_bk_doc *d, ocui_bk_value_fn value, void *ctx, uint64_t me, ocui_bk_choice *out, int cap);
+
+/* Whether `d` holds an input block, inside others too: a form to submit. */
+int ocui_blocks_has_input(const oct_bk_doc *d);
 
 /* A select's options as menu rows, "(*) Web" or "[x] Web" for a multi-select,
  * chosen by `value` (else the initial ones); how many, at most `cap`. */

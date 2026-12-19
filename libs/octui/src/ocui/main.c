@@ -1825,21 +1825,18 @@ static const oct_bk_doc *bk_doc(const oca_model *m) {
 }
 
 static const oct_bk_el *bk_el(const oct_bk_doc *d, size_t block, int el) {
-    if (!d || block >= d->n) return NULL;
-    const oct_bk_block *b = &d->b[block];
-    if (el < 0) return b->accessory;
-    return (size_t)el < b->n_els ? &b->els[el] : NULL;
+    return oct_blocks_el_at(d, block, el, NULL);
 }
 
-static void bk_add_choices(const oct_bk_doc *d) {
-    g_bk_n = d ? ocui_blocks_choices(d, ocui_blocks_value, &g_bk.owner, g_bk_ch, BK_MAX) : 0;
+static void bk_add_choices(const oct_bk_doc *d, uint64_t me) {
+    g_bk_n = d ? ocui_blocks_choices(d, ocui_blocks_value, &g_bk.owner, me, g_bk_ch, BK_MAX) : 0;
     for (int k = 0; k < g_bk_n && g_nmenu < MENU_CAP; k++) g_menu[g_nmenu++] = (menuitem){ g_bk_ch[k].label, ACT_BK0 + k };
 }
 
 /* Message `mid`'s choices, added to its menu. */
 static void bk_message_items(const oca_model *m, uint64_t cid, uint64_t mid) {
     g_bk.owner = mid; g_bk.cid = cid; g_bk.mid = mid; g_bk.view = 0;
-    bk_add_choices(bk_doc(m));
+    bk_add_choices(bk_doc(m), m->user_id);
 }
 
 /* View `view` as a menu: its lines, its choices, then Submit and Cancel (a
@@ -1852,10 +1849,9 @@ static const char *bk_view_menu(const oca_model *m, uint64_t view) {
     g_nmenu = 0;
     int nl = ocui_blocks_view_lines(&g_bk_view, av->errors, g_bk_lines, 40);
     for (int i = 0; i < nl && g_nmenu < MENU_CAP - 2; i++) g_menu[g_nmenu++] = (menuitem){ g_bk_lines[i], ACT_BK_TEXT };
-    bk_add_choices(d);
+    bk_add_choices(d, m->user_id);
     if (g_nmenu > MENU_CAP - 2) g_nmenu = MENU_CAP - 2;
-    int home = g_bk_view.type == OCT_BK_VIEW_HOME, inputs = 0;
-    for (size_t b = 0; b < d->n; b++) inputs |= d->b[b].type == OCT_BK_INPUT;
+    int home = g_bk_view.type == OCT_BK_VIEW_HOME, inputs = ocui_blocks_has_input(d);
     if (!home && (g_bk_view.submit || inputs)) {
         snprintf(g_bk_submit, sizeof g_bk_submit, "%s", g_bk_view.submit ? g_bk_view.submit : "Submit");
         g_menu[g_nmenu++] = (menuitem){ g_bk_submit, ACT_BK_SUBMIT };
@@ -1874,7 +1870,8 @@ static void bk_send(oca_client *cl, size_t block, int el, const char *value) {
 /* A value taken: kept; and sent at once unless a modal's input holds it. */
 static void bk_took(oca_client *cl, const oct_bk_doc *d, size_t block, int el, const char *value) {
     ocui_blocks_value_set(g_bk.owner, block, el, value);
-    if (!d || block >= d->n || d->b[block].type != OCT_BK_INPUT || d->b[block].dispatch_action) bk_send(cl, block, el, value);
+    const oct_bk_block *h = NULL;
+    if (!oct_blocks_el_at(d, block, el, &h) || h->type != OCT_BK_INPUT || h->dispatch_action) bk_send(cl, block, el, value);
 }
 
 /* Choice `k` taken: 0 done; 1 its options are the menu (g_bk_sub_title); 2 a
@@ -1903,7 +1900,7 @@ static int bk_take(oca_client *cl, int k) {
             return 3;
         }
         const char *v = "";
-        if (e->type == OCT_EL_OVERFLOW && c.opt >= 0 && (size_t)c.opt < e->n_opts) {
+        if ((e->type == OCT_EL_OVERFLOW || e->type == OCT_EL_FEEDBACK_BUTTONS) && c.opt >= 0 && (size_t)c.opt < e->n_opts) {
             v = e->opts[c.opt].value ? e->opts[c.opt].value : "";
             if (e->opts[c.opt].url) ocui_browser_open(e->opts[c.opt].url);
         }
@@ -2043,17 +2040,22 @@ static void bk_submit(oca_client *cl, int closed) {
     const oct_bk_doc *d = bk_doc(m);
     char *acc = NULL;
     for (size_t b = 0; !closed && d && b < d->n; b++) {
-        if (d->b[b].type != OCT_BK_INPUT || !d->b[b].n_els) continue;
-        const oct_bk_el *e = &d->b[b].els[0];
-        const char *v = ocui_blocks_value(&g_bk.owner, b, 0);
-        char init[2048] = "";
-        if (!v) {
-            size_t at = 0;
-            for (size_t i = 0; i < e->n_initial && at < sizeof init - 1; i++)
-                at += (size_t)snprintf(init + at, sizeof init - at, "%s%s", i ? "\n" : "", e->initial[i]);
-            v = init;
+        /* each input's element: a block's own, or one inside a layout, by its count there */
+        size_t all = d->b[b].n_kids ? oct_blocks_n_els(&d->b[b]) : 1;
+        for (size_t k = 0; k < all; k++) {
+            const oct_bk_block *h = NULL;
+            const oct_bk_el *e = oct_blocks_el_at(d, b, (int)k, &h);
+            if (!e || h->type != OCT_BK_INPUT || e != &h->els[0]) continue;
+            const char *v = ocui_blocks_value(&g_bk.owner, b, (int)k);
+            char init[2048] = "";
+            if (!v) {
+                size_t at = 0;
+                for (size_t i = 0; i < e->n_initial && at < sizeof init - 1; i++)
+                    at += (size_t)snprintf(init + at, sizeof init - at, "%s%s", i ? "\n" : "", e->initial[i]);
+                v = init;
+            }
+            if (v[0]) (void)oca_views_value_add(&acc, (unsigned)b, (int)k, v);
         }
-        if (v[0]) (void)oca_views_value_add(&acc, (unsigned)b, 0, v);
     }
     (void)oca_client_view_submit(cl, g_bk.view, closed, acc ? acc : "");
     free(acc);

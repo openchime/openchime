@@ -31,8 +31,20 @@
 typedef enum {
     OCT_BK_UNKNOWN = 0,
     OCT_BK_SECTION, OCT_BK_HEADER, OCT_BK_DIVIDER, OCT_BK_CONTEXT, OCT_BK_ACTIONS, OCT_BK_INPUT,
-    OCT_BK_IMAGE, OCT_BK_RICH_TEXT, OCT_BK_MARKDOWN, OCT_BK_TABLE, OCT_BK_FILE, OCT_BK_VIDEO
+    OCT_BK_IMAGE, OCT_BK_RICH_TEXT, OCT_BK_MARKDOWN, OCT_BK_TABLE, OCT_BK_FILE, OCT_BK_VIDEO,
+    OCT_BK_ALERT, OCT_BK_CARD, OCT_BK_CAROUSEL, OCT_BK_CONTAINER, OCT_BK_LAYOUT, OCT_BK_CONTEXT_ACTIONS,
+    OCT_BK_DATA_TABLE, OCT_BK_DATA_VIZ, OCT_BK_PLAN, OCT_BK_TASK_CARD
 } oct_bk_type;
+
+/* An alert's level; a container's or a layout item's width; a layout item's
+ * alignment (0: fill); a layout's grid lines; a task's status. */
+enum { OCT_BK_LEVEL_DEFAULT = 0, OCT_BK_LEVEL_INFO, OCT_BK_LEVEL_WARNING, OCT_BK_LEVEL_ERROR, OCT_BK_LEVEL_SUCCESS };
+enum { OCT_BK_WIDTH_STANDARD = 0, OCT_BK_WIDTH_NARROW, OCT_BK_WIDTH_WIDE, OCT_BK_WIDTH_FULL };
+enum { OCT_BK_ALIGN_FILL = 0, OCT_BK_ALIGN_START, OCT_BK_ALIGN_CENTER, OCT_BK_ALIGN_END };
+enum { OCT_BK_GRID_NONE = 0, OCT_BK_GRID_ROWS, OCT_BK_GRID_OUTER };
+enum { OCT_BK_TASK_IN_PROGRESS = 0, OCT_BK_TASK_COMPLETE, OCT_BK_TASK_ERROR };
+/* A chart's kind. */
+enum { OCT_BK_CHART_PIE = 1, OCT_BK_CHART_BAR, OCT_BK_CHART_AREA, OCT_BK_CHART_LINE };
 
 /* Elements. A select is one type with `multi` set for its multi_ form. */
 typedef enum {
@@ -46,7 +58,11 @@ typedef enum {
     OCT_EL_DATEPICKER, OCT_EL_TIMEPICKER, OCT_EL_DATETIMEPICKER,
     OCT_EL_CHECKBOXES, OCT_EL_RADIO_BUTTONS,
     OCT_EL_PLAIN_TEXT_INPUT, OCT_EL_EMAIL_INPUT, OCT_EL_URL_INPUT, OCT_EL_NUMBER_INPUT,
-    OCT_EL_FILE_INPUT
+    OCT_EL_FILE_INPUT,
+    OCT_EL_FEEDBACK_BUTTONS,     /* opts[0] the positive button, opts[1] the negative */
+    OCT_EL_ICON_BUTTON,          /* `icon` its icon's name, `text` its label */
+    OCT_EL_URL_SOURCE,           /* a task's source: `url`, `text` */
+    OCT_EL_RICH_TEXT_INPUT       /* its initial value's words in initial[0] */
 } oct_el_type;
 
 #define OCT_EL_STYLE_DEFAULT 0
@@ -81,9 +97,38 @@ typedef struct {
     uint32_t min_length, max_length, max_selected, max_files;   /* an external select's min_length: its min_query_length, 3 unnamed */
     char    *min, *max;             /* a number input's bounds, as written; or NULL */
     uint8_t  conversation_filter;   /* a conversations select's include, as bits: 1 public, 2 private, 4 im, 8 mpim */
+    uint8_t  disabled;              /* feedback buttons, an icon button, a rich text input */
+    char    *icon;                  /* an icon button's icon */
+    char   **visible;               /* an icon button's visible_to_user_ids ("U1"...), none: everyone */
+    size_t   n_visible;
 } oct_bk_el;
 
+/* A chart (data_visualization): its categories left to right, and each
+ * series' value for each, in that order. A pie is one series, its
+ * segments the categories. */
 typedef struct {
+    char   *name;
+    double *v;                      /* n_cats values */
+} oct_bk_series;
+typedef struct {
+    uint8_t        kind;            /* OCT_BK_CHART_* */
+    char         **cats;
+    size_t         n_cats;
+    oct_bk_series *series;
+    size_t         n_series;
+    char          *x_label, *y_label;
+} oct_bk_chart;
+
+/* A task (a task card's, or one of a plan's). */
+typedef struct {
+    char      *id, *title, *details, *output;   /* details, output: rich text's words */
+    uint8_t    status, hide_title;              /* OCT_BK_TASK_* */
+    char      *icon;                            /* a Slack icon's name */
+    oct_bk_el *sources;                         /* OCT_EL_URL_SOURCE each */
+    size_t     n_sources;
+} oct_bk_task;
+
+typedef struct oct_bk_block_s {
     uint8_t    type;                /* OCT_BK_* */
     char      *raw_type;            /* the type as written: what an unknown block says it is */
     char      *block_id;
@@ -99,8 +144,33 @@ typedef struct {
     uint8_t    optional, dispatch_action;
     char      *image_url, *alt;     /* an image's; a video's thumbnail */
     char      *url;                 /* a video's address; a file's external_id */
-    char    ***cells;               /* a table's: rows of cols, each the cell's text */
+    char    ***cells;               /* a table's and a data table's: rows of cols, each the cell's text */
     size_t     rows, cols;
+    /* A data table's: a cell's number when it is raw_number (has_num), and
+     * the element of an action cell (its index in els, else -1), each rows*cols. */
+    double    *nums;
+    uint8_t   *has_num;
+    int       *cell_el;
+    uint32_t   page_size, row_header;
+    /* An alert's level; a card's and a container's title, subtitle and
+     * subtext (text: a card's body, an alert's words); their icon (an image's
+     * address, or a Slack icon's name in icon_name). */
+    uint8_t    level;
+    char      *title, *subtitle, *subtext, *icon_url, *icon_name;
+    uint8_t    title_mrkdwn, subtitle_mrkdwn, subtext_mrkdwn;
+    /* A container's: width, collapsing, the line under its header. A
+     * layout's: label shown, grid lines. A layout item's (a kid of a
+     * layout): its row, width and alignment. */
+    uint8_t    width, collapsible, collapsed, header_divider;
+    uint8_t    label_visible, grid_lines;
+    uint8_t    row, align;
+    /* Blocks inside: a container's children, a carousel's cards, a
+     * layout's items row by row. */
+    struct oct_bk_block_s *kids;
+    size_t     n_kids;
+    oct_bk_chart *chart;            /* a data visualization's */
+    oct_bk_task  *tasks;            /* a plan's, or a task card's one */
+    size_t        n_tasks;
 } oct_bk_block;
 
 typedef struct {
@@ -152,6 +222,21 @@ typedef struct {
     const oct_bk_el *e;
 } oct_bk_choice;
 size_t oct_blocks_choices(const oct_bk_doc *d, oct_bk_choice *out, size_t cap);
+
+/* Blocks as they are given back (conversations.history and the rest): as
+ * sent, but every layout block without a `fallback` given `"fallback":[]`,
+ * as Slack gives one back. Heap; NULL when `json` is not JSON. */
+char *oct_blocks_read_back(const char *json, size_t len);
+
+/* Element `el` of top-level block `block`: -1 its accessory, else its
+ * elements in order. A block holding others (container, carousel, layout)
+ * counts every element inside it in reading order instead, each nested
+ * block's accessory first, then its elements (a card's buttons, a data
+ * table's action cells). The innermost block holding it in `holder` (may
+ * be NULL). NULL when there is none. How many a top-level block has, in
+ * that count: oct_blocks_n_els. */
+const oct_bk_el *oct_blocks_el_at(const oct_bk_doc *d, size_t block, int el, const oct_bk_block **holder);
+size_t oct_blocks_n_els(const oct_bk_block *b);
 
 /* An element that acts on a click or a pick (a button, a select, an overflow,
  * a picker, checkboxes, radio buttons): 1; text inputs and the rest 0. */

@@ -13,6 +13,7 @@
 #include "ocg/composer.h"
 #include "ocg/feedback.h"
 #include "ocg/modal.h"
+#include "ocg/msgtext.h"
 #include "ocg/platform.h"
 #include "ocs/port.h"
 
@@ -104,10 +105,12 @@ const char *ocg_appviews_title(const oca_model *m) {
 void ocg_appviews_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
     const oca_appview *av = shown(m);
     const oct_bk_view *v = view_parsed(av);
+    ocg_blocks_set_rich(ocg_msgtext_blocks_rich);   /* mrkdwn as a message shows it, whether or not one has been drawn yet */
     g_submit = g_cancel = ocg_draw_rf(0, 0, 0, 0);
     float x = reg.left + 14, w = reg.right - reg.left - 26, y = reg.top + 6;
     if (!av || !v) {
-        ocg_draw_text(rt, av ? "This app's view could not be read." : g_home_bot ? "Loading\xE2\x80\xA6" : "Nothing open.",
+        ocg_draw_text(rt, av && av->json && av->json[0] ? "This app's view could not be read." : av ? "Nothing here yet."
+                                     : g_home_bot ? "Loading\xE2\x80\xA6" : "Nothing open.",
                       ocg_draw_meta(), ocg_draw_rf(x, y, x + w, y + 22), OCG_COL_FAINT);
         return;
     }
@@ -122,7 +125,10 @@ void ocg_appviews_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
         y += h + 4;
     }
     if (n) y += 6;
+    ocg_rectf seen = ocg_draw_rf(reg.left, reg.top, reg.right, reg.bottom - foot);
+    ocg_blocks_set_clip(&seen);
     ocg_blocks_layout(rt, &v->doc, OCG_AV_OWNER(av->id), x, y, w);
+    ocg_blocks_set_clip(NULL);
     if (!modal) return;
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.bottom - foot, reg.right, reg.bottom), OCG_COL_SIDEBAR);
     ocg_draw_fill(rt, ocg_draw_rf(reg.left, reg.bottom - foot, reg.right, reg.bottom - foot + 1), OCG_COL_BORDER);
@@ -143,8 +149,8 @@ void ocg_appviews_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf reg) {
 /* ---- submitting --------------------------------------------------------------------- */
 
 /* An element's value as the modal sends it: the person's, else its initial ones. */
-static char *value_of(uint64_t owner, size_t b, const oct_bk_el *e) {
-    const char *v = ocg_blocks_value(owner, b, 0);
+static char *value_of(uint64_t owner, size_t b, int el, const oct_bk_el *e) {
+    const char *v = ocg_blocks_value(owner, b, el);
     if (v) return strdup(v);
     size_t cap = 1;
     for (size_t i = 0; i < e->n_initial; i++) cap += strlen(e->initial[i]) + 1;
@@ -162,10 +168,16 @@ static void submit(const oca_model *m, int closed) {
     if (!av || !ocg_ui_client()) return;
     char *acc = NULL;
     for (size_t b = 0; !closed && v && b < v->doc.n; b++) {
-        if (v->doc.b[b].type != OCT_BK_INPUT || !v->doc.b[b].n_els) continue;
-        char *val = value_of(OCG_AV_OWNER(av->id), b, &v->doc.b[b].els[0]);
-        if (val && val[0]) (void)oca_views_value_add(&acc, (unsigned)b, 0, val);
-        free(val);
+        /* each input's element: a block's own, or one inside a layout, by its count there */
+        size_t all = v->doc.b[b].n_kids ? oct_blocks_n_els(&v->doc.b[b]) : 1;
+        for (size_t k = 0; k < all; k++) {
+            const oct_bk_block *h = NULL;
+            const oct_bk_el *e = oct_blocks_el_at(&v->doc, b, (int)k, &h);
+            if (!e || h->type != OCT_BK_INPUT || e != &h->els[0]) continue;
+            char *val = value_of(OCG_AV_OWNER(av->id), b, (int)k, e);
+            if (val && val[0]) (void)oca_views_value_add(&acc, (unsigned)b, (int)k, val);
+            free(val);
+        }
     }
     (void)oca_client_view_submit(ocg_ui_client(), av->id, closed, acc ? acc : "");
     free(acc);
@@ -283,7 +295,7 @@ static void act_typed(ocg_window *hwnd, const target *t, const oct_bk_block *b, 
     int pick = e->type == OCT_EL_USERS_SELECT || e->type == OCT_EL_CONVERSATIONS_SELECT || e->type == OCT_EL_CHANNELS_SELECT;
     ocg_text_field f;
     memset(&f, 0, sizeof f);
-    f.kind = e->type == OCT_EL_PLAIN_TEXT_INPUT && e->multiline ? OCG_FF_MULTILINE : OCG_FF_TEXT;
+    f.kind = (e->type == OCT_EL_PLAIN_TEXT_INPUT || e->type == OCT_EL_RICH_TEXT_INPUT) && e->multiline ? OCG_FF_MULTILINE : OCG_FF_TEXT;
     f.label = oct_blocks_prompt(e);
     char why[200] = "";
     /* What it holds now, in the words it is typed in: never an id. */
@@ -337,7 +349,8 @@ void ocg_appviews_tick(ocg_window *hwnd) {
     target t;
     const oct_bk_doc *d = doc_of(m, g_opt_target.owner, &t);
     t.block = g_opt_target.block; t.el = g_opt_target.el;
-    const oct_bk_el *e = d ? ocg_blocks_el(d, t.block, t.el) : NULL;
+    const oct_bk_block *hb = NULL;
+    const oct_bk_el *e = d ? ocg_blocks_el(d, t.block, t.el, &hb) : NULL;
     oct_bk_el opts;
     char err[160];
     if (!e || !json || oct_blocks_options_parse(json, strlen(json), 0, &opts, err, sizeof err) != 0) {
@@ -350,7 +363,7 @@ void ocg_appviews_tick(ocg_window *hwnd) {
     else {
         opts.multi = e->multi;
         opts.text = e->text ? strdup(e->text) : NULL;
-        act_select(hwnd, &t, &d->b[t.block], &opts, ocg_blocks_value(t.owner, t.block, t.el));
+        act_select(hwnd, &t, hb, &opts, ocg_blocks_value(t.owner, t.block, t.el));
     }
     oct_blocks_el_free(&opts);
 }
@@ -363,13 +376,28 @@ void ocg_appviews_press(ocg_window *hwnd, int i) {
     const oct_bk_doc *d = doc_of(m, h.owner, &t);
     if (!d || h.block >= d->n) return;
     t.block = h.block; t.el = h.el; t.opt = h.opt;
-    const oct_bk_block *b = &d->b[h.block];
-    if (h.el == -2) { if (b->url) (void)ocg_plat_open_link(b->url); return; }   /* a video: played where it is */
-    const oct_bk_el *e = ocg_blocks_el(d, h.block, h.el);
+    if (h.el <= OCG_BK_STATE_EL) {   /* a block's own view: opened, closed, paged, sorted, filtered */
+        if (h.opt == OCG_BK_DO_FILTER) {
+            ocg_text_field f;
+            memset(&f, 0, sizeof f);
+            f.kind = OCG_FF_TEXT;
+            f.label = "Rows holding";
+            snprintf(f.value, sizeof f.value, "%s", ocg_blocks_state_filter_of(h.owner, h.block, h.el));
+            if (ask(hwnd, "Filter the table", &f, 1)) ocg_blocks_state_filter(h.owner, h.block, h.el, f.value);
+        } else (void)ocg_blocks_state_press(&h);
+        ocg_ui_invalidate();
+        return;
+    }
+    if (h.el == -2) { if (d->b[h.block].url) (void)ocg_plat_open_link(d->b[h.block].url); return; }   /* a video: played where it is */
+    const oct_bk_block *b = NULL;
+    const oct_bk_el *e = ocg_blocks_el(d, h.block, h.el, &b);
     if (!e) return;
     const char *cur = ocg_blocks_value(t.owner, t.block, t.el);
     switch (e->type) {
-    case OCT_EL_BUTTON:
+    case OCT_EL_FEEDBACK_BUTTONS:
+        if (h.opt >= 0 && (size_t)h.opt < e->n_opts) send(&t, e->opts[h.opt].value ? e->opts[h.opt].value : "");
+        return;
+    case OCT_EL_BUTTON: case OCT_EL_ICON_BUTTON:
         if (e->confirm) {
             free(g_pending_value);
             g_pending = t;
@@ -406,7 +434,7 @@ void ocg_appviews_confirmed(void) {
     const oca_model *m = ocg_ui_model();
     target t;
     const oct_bk_doc *d = m ? doc_of(m, g_pending.owner, &t) : NULL;
-    const oct_bk_el *e = d ? ocg_blocks_el(d, g_pending.block, g_pending.el) : NULL;
+    const oct_bk_el *e = d ? ocg_blocks_el(d, g_pending.block, g_pending.el, NULL) : NULL;
     if (e && e->url) (void)ocg_plat_open_link(e->url);
     if (e) send(&g_pending, g_pending_value);
     free(g_pending_value);

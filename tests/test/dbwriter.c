@@ -4,6 +4,7 @@
  * writer runs inline: no thread of its own, its readers' or its auth pool's,
  * every job done on the test's thread when the test runs it. */
 
+#include "oct/blocks.h"    /* oct_blocks_read_back */
 #include "oct/searchq.h"
 #include "ocd/voice_pick.h"
 #include "ocd/auth.h"       /* ocd_sha256, to re-derive an invitation's id */
@@ -19766,11 +19767,46 @@ static void test_timed_mute(void) {
     cleanup_db(path);
 }
 
+/* A message's blocks (APPS.md §7.1): kept as they were sent, a layout's
+ * fallback with them; and given back with "fallback":[] for a layout sent
+ * without one, a layout inside a container too. */
+static void test_layout_fallback_kept(void) {
+    const char *path = tdb("layoutfb.db");
+    cleanup_db(path);
+    ocd_dbwriter *w = start_db(path);
+    CHECK(w != NULL);
+    uint64_t ann = reg(w, "fb-ann", "pw", OCW_ROLE_MEMBER);
+    ocd_dbres *c = create_channel(w, ann, "fb-room", 1);
+    uint64_t ch = c ? c->channel_id : 0;
+    ocd_dbres_free(c);
+    sqlite3 *db = NULL;
+    CHECK(raw_open(path, &db) == SQLITE_OK);
+    char sql[256];
+    snprintf(sql, sizeof sql, "INSERT INTO messages(channel_id,author_id,body,created_at_ms) VALUES(%llu,%llu,'b',1),(%llu,%llu,'b',2);",
+             (unsigned long long)ch, (unsigned long long)ann, (unsigned long long)ch, (unsigned long long)ann);
+    CHECK(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+    uint64_t m2 = (uint64_t)sqlite3_last_insert_rowid(db), m1 = m2 - 1;
+    static const char WITH[] = "[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}],\"fallback\":[{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Board\"}}]}]";
+    static const char NONE[] = "[{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C\"},\"child_blocks\":[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}]}]}]";
+    ocd_dbw_set_message_blocks(db, m1, WITH);
+    ocd_dbw_set_message_blocks(db, m2, NONE);
+    char *b1 = ocd_dbw_message_blocks(db, m1), *b2 = ocd_dbw_message_blocks(db, m2);
+    CHECK(b1 && !strcmp(b1, WITH) && b2 && !strcmp(b2, NONE));   /* stored as sent */
+    char *r1 = b1 ? oct_blocks_read_back(b1, strlen(b1)) : NULL, *r2 = b2 ? oct_blocks_read_back(b2, strlen(b2)) : NULL;
+    CHECK(r1 && !strcmp(r1, WITH));
+    CHECK(r2 && !strcmp(r2, "[{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C\"},\"child_blocks\":[{\"type\":\"layout\",\"label\":\"Board\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}],\"fallback\":[]}]}]"));
+    free(b1); free(b2); free(r1); free(r2);
+    sqlite3_close(db);
+    ocd_dbwriter_stop(w);
+    cleanup_db(path);
+}
+
 int run_dbwriter_tests(void) {
     CHECK(oc_test_mkdtemp("dbwriter", g_dir, sizeof g_dir) == 0);
     ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);   /* the writer's clock, the test's for the whole suite */
     printf("test_dbwriter: migrate-on-boot, register + local/session/oidc auth, rate-limit, roles, SEND persist/idempotency/members, backfill, mentions, pins, channel details, channel mutability, tombstone cleanup, saved items + activity, catch-up, channel description, invites by address, a managed workspace welcome in general\n");
     test_auth_pool();
+    test_layout_fallback_kept();
     test_sync_outstanding();
     test_timed_mute();
     test_search_conversation_scope();

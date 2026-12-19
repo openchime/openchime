@@ -44,7 +44,7 @@ static void test_text(void) {
     /* None to show: the message's own text. */
     CHECK(ocui_blocks_text(NULL) == NULL && ocui_blocks_text("") == NULL && ocui_blocks_text("[]") == NULL && ocui_blocks_text("not json") == NULL);
     /* A block this client does not know: its words. */
-    t = ocui_blocks_text("[{\"type\":\"carousel\",\"text\":{\"type\":\"plain_text\",\"text\":\"Slides\"}}]");
+    t = ocui_blocks_text("[{\"type\":\"slideshow\",\"text\":{\"type\":\"plain_text\",\"text\":\"Slides\"}}]");
     CHECK(t && !strcmp(t, "Slides"));
     free(t);
 }
@@ -53,7 +53,7 @@ static void test_choices(void) {
     oct_bk_doc d; char err[160];
     CHECK(oct_blocks_parse(MSG, strlen(MSG), OCT_BK_SURFACE_MESSAGE, 1, &d, err, sizeof err) == 0);
     ocui_bk_choice c[32];
-    int n = ocui_blocks_choices(&d, vals, NULL, c, 32);
+    int n = ocui_blocks_choices(&d, vals, NULL, 0, c, 32);
     static const struct { size_t b; int el, opt; uint8_t kind; const char *label; } W[] = {
         { 1, -1, -1, OCUI_BK_PRESS,  "Approve" },
         { 2,  0, -1, OCUI_BK_LINK,   "Docs (opens a link)" },
@@ -75,7 +75,7 @@ static void test_choices(void) {
         if (!ok) fprintf(stderr, "  choice %d: %zu %d %d %u [%s]\n", i, c[i].block, c[i].el, c[i].opt, (unsigned)c[i].kind, c[i].label);
     }
     /* At most `cap`. */
-    CHECK(ocui_blocks_choices(&d, NULL, NULL, c, 3) == 3);
+    CHECK(ocui_blocks_choices(&d, NULL, NULL, 0, c, 3) == 3);
 
     /* The select's menu; picking one is that value. */
     const oct_bk_el *team = &d.b[2].els[1];
@@ -159,7 +159,7 @@ static void test_values_and_views(void) {
     CHECK(oct_blocks_parse(js, strlen(js), OCT_BK_SURFACE_MESSAGE, 1, &d, err, sizeof err) == 0);
     ocui_blocks_value_set(msg, 0, 0, "c");
     ocui_bk_choice ch[4];
-    CHECK(ocui_blocks_choices(&d, ocui_blocks_value, &msg, ch, 4) == 1 && strstr(ch[0].label, "Core"));
+    CHECK(ocui_blocks_choices(&d, ocui_blocks_value, &msg, 0, ch, 4) == 1 && strstr(ch[0].label, "Core"));
     ocui_blocks_values_drop(msg);
     oct_blocks_free(&d);
 
@@ -186,7 +186,7 @@ static void test_external(void) {
     oct_bk_doc d; char err[160];
     CHECK(oct_blocks_parse(EXT, strlen(EXT), OCT_BK_SURFACE_MESSAGE, 1, &d, err, sizeof err) == 0);
     ocui_bk_choice c[8];
-    int n = ocui_blocks_choices(&d, NULL, NULL, c, 8);
+    int n = ocui_blocks_choices(&d, NULL, NULL, 0, c, 8);
     CHECK(n == 2 && c[0].kind == OCUI_BK_PROMPT && !strcmp(c[0].label, "Fruit: (empty)") && c[1].kind == OCUI_BK_PROMPT);
     static const char OPTS[] = "{\"option_groups\":["
         "{\"label\":{\"type\":\"plain_text\",\"text\":\"Tree\"},\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Apple\"},\"value\":\"apple\"}]},"
@@ -208,11 +208,58 @@ static void test_external(void) {
     oct_blocks_free(&d);
 }
 
+/* The newer blocks (APPS.md §7.1): a card's buttons inside a carousel, by
+ * their count there; feedback buttons as two presses; an icon button only
+ * for the people it names; a rich text input at a prompt; and their text. */
+static void test_newer(void) {
+    static const char MSG[] = "[{\"type\":\"carousel\",\"elements\":["
+        "{\"type\":\"card\",\"title\":{\"type\":\"plain_text\",\"text\":\"One\"},\"actions\":[{\"type\":\"button\",\"action_id\":\"a\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open one\"}}]},"
+        "{\"type\":\"card\",\"title\":{\"type\":\"plain_text\",\"text\":\"Two\"},\"actions\":[{\"type\":\"button\",\"action_id\":\"b\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open two\"}}]}]},"
+        "{\"type\":\"context_actions\",\"elements\":["
+        "{\"type\":\"feedback_buttons\",\"action_id\":\"f\",\"positive_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Good\"},\"value\":\"up\"},"
+        " \"negative_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Bad\"},\"value\":\"down\"}},"
+        "{\"type\":\"icon_button\",\"action_id\":\"d\",\"icon\":\"trash\",\"text\":{\"type\":\"plain_text\",\"text\":\"Delete\"},\"visible_to_user_ids\":[\"U7\"]}]}]";
+    oct_bk_doc d; char err[160];
+    CHECK(oct_blocks_parse(MSG, strlen(MSG), OCT_BK_SURFACE_MESSAGE, 1, &d, err, sizeof err) == 0);
+    ocui_bk_choice c[8];
+    /* For U7: both cards' buttons, the two feedback presses, Delete. */
+    int n = ocui_blocks_choices(&d, NULL, NULL, 7, c, 8);
+    CHECK(n == 5);
+    if (n == 5) {
+        CHECK(c[0].block == 0 && c[0].el == 0 && c[0].kind == OCUI_BK_PRESS && !strcmp(c[0].label, "Open one"));
+        CHECK(c[1].block == 0 && c[1].el == 1 && !strcmp(c[1].label, "Open two"));
+        CHECK(c[2].block == 1 && c[2].el == 0 && c[2].opt == 0 && c[2].kind == OCUI_BK_PRESS && !strcmp(c[2].label, "\xF0\x9F\x91\x8D Good"));
+        CHECK(c[3].opt == 1 && !strcmp(c[3].label, "\xF0\x9F\x91\x8E Bad"));
+        CHECK(c[4].block == 1 && c[4].el == 1 && !strcmp(c[4].label, "Delete"));
+        const oct_bk_el *e = oct_blocks_el_at(&d, c[1].block, c[1].el, NULL);
+        CHECK(e && !strcmp(e->action_id, "b"));
+    }
+    /* For anyone else: no Delete. */
+    n = ocui_blocks_choices(&d, NULL, NULL, 8, c, 8);
+    CHECK(n == 4 && strcmp(c[3].label, "Delete") != 0);
+    char *t = ocui_blocks_text(MSG);
+    CHECK(t && !strcmp(t, "One\n[Open one]\nTwo\n[Open two]\n[+ Good] [- Bad] [Delete]"));
+    if (t && strcmp(t, "One\n[Open one]\nTwo\n[Open two]\n[+ Good] [- Bad] [Delete]")) fprintf(stderr, "  got [%s]\n", t);
+    free(t);
+    oct_blocks_free(&d);
+    /* A rich text input in a modal: typed at a prompt, its spaces kept. */
+    static const char FORM[] = "[{\"type\":\"input\",\"label\":{\"type\":\"plain_text\",\"text\":\"Notes\"},"
+        "\"element\":{\"type\":\"rich_text_input\",\"action_id\":\"n\"}}]";
+    CHECK(oct_blocks_parse(FORM, strlen(FORM), OCT_BK_SURFACE_MODAL, 1, &d, err, sizeof err) == 0);
+    n = ocui_blocks_choices(&d, NULL, NULL, 7, c, 8);
+    CHECK(n == 1 && c[0].kind == OCUI_BK_PROMPT && !strcmp(c[0].label, "Notes: (empty)"));
+    CHECK(ocui_blocks_has_input(&d));
+    char out[200], why[200];
+    CHECK(oct_blocks_answer(&d.b[0].els[0], "  two  spaces ", 0, out, sizeof out, why, sizeof why) == 0 && !strcmp(out, "  two  spaces "));
+    oct_blocks_free(&d);
+}
+
 int run_tui_blocks_tests(void) {
     test_external();
     test_text();
     test_choices();
     test_answers();
     test_values_and_views();
+    test_newer();
     return failures;
 }

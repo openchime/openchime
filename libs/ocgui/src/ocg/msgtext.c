@@ -880,7 +880,7 @@ size_t ocg_msgtext_msg_spoilers(const oca_msg *msg) {
 }
 
 /* Words of an app's blocks, laid out as a message's are (ocg_blocks_set_rich). */
-static float blocks_rich(ocg_gfx *rt, uint64_t key, const char *md, float x, float y, float w) {
+float ocg_msgtext_blocks_rich(ocg_gfx *rt, uint64_t key, const char *md, float x, float y, float w) {
     static oca_msg msg;
     memset(&msg, 0, sizeof msg);
     msg.message_id = key;
@@ -895,7 +895,7 @@ static float blocks_rich(ocg_gfx *rt, uint64_t key, const char *md, float x, flo
 /* Whether `msg` has blocks to draw, the renderer handed to them first. */
 static int blocks_shown(const oca_msg *msg) {
     if (!msg->blocks || msg->deleted) return 0;
-    ocg_blocks_set_rich(blocks_rich);
+    ocg_blocks_set_rich(ocg_msgtext_blocks_rich);
     return ocg_blocks_drawable(msg->message_id, msg->blocks);
 }
 
@@ -2696,7 +2696,9 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
 
     /* An app's blocks (APPS.md §7), in the place of its words. */
     if (blocks_shown(msg)) {
+        ocg_blocks_set_clip(g_tab_clip.right > g_tab_clip.left ? &g_tab_clip : NULL);
         by += ocg_blocks_layout(rt, ocg_blocks_doc(msg->message_id, msg->blocks), msg->message_id, tx, by, content_w) + BLOCKS_GAP;
+        ocg_blocks_set_clip(NULL);
     }
     /* What this message forwards (REQ-057), directly under the forwarder's own
      * words and above everything the message itself carries. */

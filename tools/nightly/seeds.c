@@ -211,6 +211,24 @@ static void preauth_seeds(void) {
              "\"blocks\":[{\"type\":\"input\",\"block_id\":\"i\",\"label\":{\"type\":\"plain_text\",\"text\":\"Name\"},\"element\":{\"type\":\"plain_text_input\",\"action_id\":\"n\"}},"
              "{\"type\":\"input\",\"block_id\":\"c\",\"label\":{\"type\":\"plain_text\",\"text\":\"Pick\"},\"element\":{\"type\":\"multi_static_select\",\"action_id\":\"p\","
              "\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"1\"},\"value\":\"1\"}]}}]}");
+    /* The newer blocks: a layout holding a card carousel, a container, a data table and a chart; feedback and icon buttons; a plan. */
+    seed_str("blocks", "newer", "[{\"type\":\"layout\",\"label\":\"L\",\"grid_lines\":\"rows\",\"rows\":["
+             "{\"items\":[{\"block\":{\"type\":\"carousel\",\"elements\":[{\"type\":\"card\",\"title\":{\"type\":\"plain_text\",\"text\":\"A\"},"
+             "\"slack_icon\":{\"type\":\"icon\",\"name\":\"bot\"},\"actions\":[{\"type\":\"button\",\"action_id\":\"c\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"}}]}]},\"width\":\"wide\"},"
+             "{\"block\":{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C\"},\"is_collapsible\":true,\"child_blocks\":[{\"type\":\"divider\"}]},\"width\":\"narrow\"}]},"
+             "{\"items\":[{\"block\":{\"type\":\"data_table\",\"caption\":\"T\",\"page_size\":2,\"rows\":[[{\"type\":\"raw_text\",\"text\":\"h\"},"
+             "{\"type\":\"raw_text\",\"text\":\"n\"}],[{\"type\":\"raw_text\",\"text\":\"a\"},{\"type\":\"raw_number\",\"value\":2,\"text\":\"2\"}],"
+             "[{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"citation\",\"url\":\"https://x\",\"text\":\"1\",\"details\":{}}]}]},"
+             "{\"type\":\"action_cell\",\"element\":{\"type\":\"button\",\"action_id\":\"r\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open\"}}}]]}}]},"
+             "{\"items\":[{\"block\":{\"type\":\"data_visualization\",\"title\":\"V\",\"chart\":{\"type\":\"bar\",\"axis_config\":{\"categories\":[\"x\",\"y\"]},"
+             "\"series\":[{\"name\":\"s\",\"data\":[{\"label\":\"x\",\"value\":1},{\"label\":\"y\",\"value\":-2}]}]}},\"width\":\"wide\"}]}],"
+             "\"fallback\":[{\"type\":\"section\",\"text\":{\"type\":\"plain_text\",\"text\":\"L\"}}]},"
+             "{\"type\":\"context_actions\",\"elements\":[{\"type\":\"feedback_buttons\",\"action_id\":\"f\",\"positive_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Up\"},\"value\":\"u\"},"
+             "\"negative_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Down\"},\"value\":\"d\"}},{\"type\":\"icon_button\",\"icon\":\"trash\",\"action_id\":\"t\",\"text\":{\"type\":\"plain_text\",\"text\":\"Del\"},"
+             "\"visible_to_user_ids\":[\"U1\"]}]},{\"type\":\"data_visualization\",\"title\":\"P\",\"chart\":{\"type\":\"pie\",\"segments\":[{\"label\":\"a\",\"value\":1}]}},"
+             "{\"type\":\"plan\",\"title\":\"P\",\"tasks\":[{\"task_id\":\"1\",\"title\":\"t\",\"status\":\"complete\",\"sources\":[{\"type\":\"url_source\",\"url\":\"https://x\",\"text\":\"s\"}]}]}]");
+    seed_str("blocks", "home-alert", "{\"type\":\"home\",\"blocks\":[{\"type\":\"alert\",\"text\":{\"type\":\"plain_text\",\"text\":\"Careful\"},\"level\":\"warning\"},"
+             "{\"type\":\"input\",\"label\":{\"type\":\"plain_text\",\"text\":\"N\"},\"element\":{\"type\":\"rich_text_input\",\"action_id\":\"n\",\"max_lines\":4}}]}");
 
     static const char cdata[] = "{\"type\":\"webauthn.create\",\"challenge\":\"Y2hhbGxlbmdl\",\"origin\":\"https://acme.example\",\"crossOrigin\":false}";
     seed_two("webauthn", "register", cdata, strlen(cdata), att, sizeof att);

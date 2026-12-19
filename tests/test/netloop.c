@@ -8991,9 +8991,9 @@ static void app_blocks_wire(client *a, const char *bot_token, uint64_t ch, uint6
     static const char TEXT_FORM[] = "Standup\nYesterday: shipped\n[Approve]";   /* their text form */
     char body[2048];
     ocw_header hdr; ocw_rbuf p;
-    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"blocks\":[{\"type\":\"carousel\"}]}", (unsigned long long)ch);
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"blocks\":[{\"type\":\"slideshow\"}]}", (unsigned long long)ch);
     CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
-          strstr(resp, "\"error\":\"invalid_blocks\"") && strstr(resp, "blocks[0]: carousel is not a block"));
+          strstr(resp, "\"error\":\"invalid_blocks\"") && strstr(resp, "blocks[0]: slideshow is not a block"));
     snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"blocks\":%s}", (unsigned long long)ch, BLOCKS);
     CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
     ocw_broadcast bc;
@@ -9084,6 +9084,80 @@ static void app_blocks_wire(client *a, const char *bot_token, uint64_t ch, uint6
         }
         CHECK(saw);
     }
+}
+
+/* The newer blocks through the web API (APPS.md §7.1): every one a message
+ * may carry posted at once, its text form the message's text and its blocks
+ * sent as given; each kept to the surfaces Slack allows it on, named in the
+ * refusal; nesting past two and more than fifty blocks counting those inside
+ * others refused; the Home tab published with those it may carry; a message
+ * updated to newer ones. */
+static int app_view_got(client *c, uint8_t op, uint64_t *view, char *text, size_t cap);   /* below */
+static void app_newer_blocks_api(client *a, const char *bot_token, uint64_t ch, uint64_t ua) {
+    static char resp[65536], body[32768];
+    static const char ALL[] = "[{\"type\":\"layout\",\"label\":\"Overview\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"Status\"},\"child_blocks\":[{\"type\":\"section\",\"text\":{\"type\":\"plain_text\",\"text\":\"All good\"}}]}},{\"block\":{\"type\":\"data_table\",\"caption\":\"Load\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"Host\"},{\"type\":\"raw_text\",\"text\":\"Load\"}],[{\"type\":\"raw_text\",\"text\":\"web1\"},{\"type\":\"raw_number\",\"value\":42,\"text\":\"42\"}]]}}]},{\"items\":[{\"block\":{\"type\":\"data_visualization\",\"title\":\"Share\",\"chart\":{\"type\":\"pie\",\"segments\":[{\"label\":\"Mac\",\"value\":3},{\"label\":\"PC\",\"value\":1}]}},\"width\":\"wide\"}]}]},{\"type\":\"carousel\",\"elements\":[{\"type\":\"card\",\"title\":{\"type\":\"plain_text\",\"text\":\"Printer\"}}]},{\"type\":\"context_actions\",\"elements\":[{\"type\":\"feedback_buttons\",\"action_id\":\"rate\",\"positive_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Good\"},\"value\":\"up\"},\"negative_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Bad\"},\"value\":\"down\"}}]},{\"type\":\"plan\",\"title\":\"Rollout\",\"tasks\":[{\"task_id\":\"1\",\"title\":\"Build\",\"status\":\"complete\"}]},{\"type\":\"task_card\",\"task_id\":\"2\",\"title\":\"Deploy\",\"status\":\"in_progress\"}]";
+    ocw_header hdr; ocw_rbuf p;
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"blocks\":%s}", (unsigned long long)ch, ALL);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    ocw_broadcast bc;
+    CHECK(read_type(a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    char text[2048];
+    snprintf(text, sizeof text, "%.*s", (int)bc.body.len, (const char *)bc.body.ptr);
+    CHECK(strstr(text, "Status") && strstr(text, "web1") && strstr(text, "Mac: 3 (75%)") && strstr(text, "Printer") &&
+          strstr(text, "[+ Good] [- Bad]") && strstr(text, "[complete] Build") && strstr(text, "Deploy"));
+    ocw_message_blocks mb;
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0 && ocw_decode_message_blocks(&p, &mb) == OCW_OK &&
+          mb.message_id == bc.message_id && mb.blocks.len == strlen(ALL) && !memcmp(mb.blocks.ptr, ALL, mb.blocks.len));
+
+    /* Refused, the place and the rule named, nothing posted. */
+    static const struct { const char *blocks, *says; } BAD[] = {
+        { "[{\"type\":\"alert\",\"text\":{\"type\":\"plain_text\",\"text\":\"Careful\"},\"level\":\"warning\"}]",
+          "blocks[0]: alert is not allowed in a message" },
+        { "[{\"type\":\"layout\",\"label\":\"L\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"A\"},\"child_blocks\":[{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"B\"},\"child_blocks\":[{\"type\":\"divider\"}]}]}}]}]}]",
+          "layout and container blocks nest at most two deep" },
+        { "[{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C0\"},\"child_blocks\":[{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"}]},{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C1\"},\"child_blocks\":[{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"}]},{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C2\"},\"child_blocks\":[{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"}]},{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C3\"},\"child_blocks\":[{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"}]},{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C4\"},\"child_blocks\":[{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"}]},{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"C5\"},\"child_blocks\":[{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"},{\"type\":\"divider\"}]}]",
+          "at most 50 blocks, counting those inside others" },
+        { "[{\"type\":\"data_table\",\"caption\":\"T\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"H\"}],[{\"type\":\"raw_text\",\"text\":\"\"}]]}]",
+          "blocks[0].rows[1][0].text: must not be empty" },
+        { "[{\"type\":\"context_actions\",\"elements\":[{\"type\":\"button\",\"action_id\":\"b\",\"value\":\"v\",\"text\":{\"type\":\"plain_text\",\"text\":\"B\"}}]}]",
+          "blocks[0].elements[0]: button is not allowed here" },
+    };
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) {
+        snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"blocks\":%s}", (unsigned long long)ch, BAD[i].blocks);
+        CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
+              strstr(resp, "\"error\":\"invalid_blocks\"") && strstr(resp, BAD[i].says));
+        if (!strstr(resp, BAD[i].says)) printf("    refused %zu: %s\n", i, strstr(resp, "\r\n\r\n") ? strstr(resp, "\r\n\r\n") + 4 : resp);
+    }
+
+    /* The Home tab: those it may carry; a plan is a message's alone. */
+    static const char HOME[] = "{\"type\":\"home\",\"blocks\":[{\"type\":\"alert\",\"text\":{\"type\":\"plain_text\",\"text\":\"Maintenance at noon\"},\"level\":\"warning\"},{\"type\":\"carousel\",\"elements\":[{\"type\":\"card\",\"title\":{\"type\":\"plain_text\",\"text\":\"Printer\"}}]},{\"type\":\"container\",\"title\":{\"type\":\"plain_text\",\"text\":\"Box\"},\"child_blocks\":[{\"type\":\"divider\"}]},{\"type\":\"data_table\",\"caption\":\"Hosts\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"Host\"}],[{\"type\":\"raw_text\",\"text\":\"web1\"}]]},{\"type\":\"data_visualization\",\"title\":\"Load\",\"chart\":{\"type\":\"bar\",\"axis_config\":{\"categories\":[\"Mon\"]},\"series\":[{\"name\":\"ms\",\"data\":[{\"label\":\"Mon\",\"value\":3}]}]}},{\"type\":\"layout\",\"label\":\"Row\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"divider\"}}]}]}]}";
+    snprintf(body, sizeof body, "{\"user_id\":\"U%llu\",\"view\":%s}", (unsigned long long)ua, HOME);
+    CHECK(api_call("POST", "views.publish", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    char vt[8192];
+    CHECK(app_view_got(a, OCW_APP_VIEW_HOME, NULL, vt, sizeof vt) && strstr(vt, "Maintenance at noon") && strstr(vt, "\"type\":\"layout\""));
+    snprintf(body, sizeof body, "{\"user_id\":\"U%llu\",\"view\":{\"type\":\"home\",\"blocks\":[{\"type\":\"plan\",\"title\":\"P\","
+             "\"tasks\":[{\"task_id\":\"1\",\"title\":\"t\",\"status\":\"in_progress\"}]}]}}", (unsigned long long)ua);
+    CHECK(api_call("POST", "views.publish", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"invalid_arguments\",\"response_metadata\":{\"messages\":[\"[ERROR] view.blocks[0]: plan is not allowed in the Home tab\"]}"));
+
+    /* A message updated to newer blocks: every reader is sent them. */
+    char ts[OCD_WEBAPI_TS_MAX], q[200];
+    snprintf(q, sizeof q, "SELECT created_at_ms FROM messages WHERE id=%llu;", (unsigned long long)bc.message_id);
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        uint64_t at = 0;
+        if (sqlite3_open(tpath("itest_appcmd.db"), &db) == SQLITE_OK && sqlite3_prepare_v2(db, q, -1, &st, NULL) == SQLITE_OK &&
+            sqlite3_step(st) == SQLITE_ROW) at = (uint64_t)sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        ocd_webapi_ts(ts, at, bc.message_id);
+    }
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"ts\":\"%s\",\"blocks\":[{\"type\":\"task_card\",\"task_id\":\"2\","
+             "\"title\":\"Deploy\",\"status\":\"complete\"}]}", (unsigned long long)ch, ts);
+    CHECK(api_call("POST", "chat.update", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(read_type(a, OCW_MSG_MSG_EDITED, &hdr, &p) == 0);
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0 && ocw_decode_message_blocks(&p, &mb) == OCW_OK &&
+          mb.message_id == bc.message_id && memmem(mb.blocks.ptr, mb.blocks.len, "\"status\":\"complete\"", 19) != NULL);
 }
 
 /* An APP_ACTION from `c`. */
@@ -9336,6 +9410,119 @@ static void app_interactions_wire(client *a, client *ws, const char *bot_token, 
     /* The replaced message has nothing left to act on. */
     CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 0, -1, "") == 0);
     CHECK(app_told(a, 0, "That message has nothing to act on."));
+}
+
+/* The newer blocks' interactions (APPS.md §7.1): a card's button inside a
+ * carousel reaches the app with its card's block_id; feedback buttons give
+ * the value of the one pressed, and an icon button its own, each refused
+ * for a value that is not theirs; an icon button shown only to some is
+ * refused for anyone else; a rich text input reaches view_submission as
+ * rich_text_value. */
+static void app_newer_blocks_wire(client *a, client *ws, const char *bot_token, uint64_t ch, uint64_t bot, uint64_t ua) {
+    static char resp[65536], body[8192], heard[65536];
+    char blocks[4096];
+    snprintf(blocks, sizeof blocks, "[{\"type\":\"carousel\",\"elements\":["
+        "{\"type\":\"card\",\"block_id\":\"c1\",\"title\":{\"type\":\"plain_text\",\"text\":\"One\"},"
+        " \"actions\":[{\"type\":\"button\",\"action_id\":\"open1\",\"value\":\"1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open\"}}]},"
+        "{\"type\":\"card\",\"block_id\":\"c2\",\"title\":{\"type\":\"plain_text\",\"text\":\"Two\"},"
+        " \"actions\":[{\"type\":\"button\",\"action_id\":\"open2\",\"value\":\"2\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open\"}}]}]},"
+        "{\"type\":\"context_actions\",\"block_id\":\"fb\",\"elements\":["
+        "{\"type\":\"feedback_buttons\",\"action_id\":\"rate\",\"positive_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Good\"},\"value\":\"up\"},"
+        " \"negative_button\":{\"text\":{\"type\":\"plain_text\",\"text\":\"Bad\"},\"value\":\"down\"}},"
+        "{\"type\":\"icon_button\",\"action_id\":\"del\",\"icon\":\"trash\",\"value\":\"d1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Delete\"},"
+        " \"visible_to_user_ids\":[\"U%llu\"]},"
+        "{\"type\":\"icon_button\",\"action_id\":\"del2\",\"icon\":\"trash\",\"value\":\"d2\",\"text\":{\"type\":\"plain_text\",\"text\":\"Delete\"},"
+        " \"visible_to_user_ids\":[\"U999999\"]}]}]", (unsigned long long)ua);
+    ocw_header hdr; ocw_rbuf p;
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"text\":\"Pick\",\"blocks\":%s}", (unsigned long long)ch, blocks);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    ocw_broadcast bc;
+    CHECK(read_type(a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    const uint64_t mid = bc.message_id;
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0);
+    (void)wg_heard(ws, heard, sizeof heard);
+
+    /* The second card's button: the carousel's second element, its card's id. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 0, 1, "") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"payload\":{\"type\":\"block_actions\"") &&
+          strstr(heard, "\"type\":\"button\",\"action_id\":\"open2\",\"block_id\":\"c2\",\"value\":\"2\""));
+    char trig[80] = "";
+    oa_take(heard, "\"trigger_id\":\"", "\"", trig, sizeof trig);
+    app_ack(ws, heard, NULL);
+    /* Feedback: the value of the button pressed; one not theirs refused. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 1, 0, "down") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 &&
+          strstr(heard, "\"type\":\"feedback_buttons\",\"action_id\":\"rate\",\"block_id\":\"fb\",\"value\":\"down\""));
+    app_ack(ws, heard, NULL);
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 1, 0, "sideways") == 0);
+    CHECK(app_told(a, bot, "Standup cannot take that."));
+    CHECK(wg_heard(ws, heard, sizeof heard) == 0);
+    /* The icon button shown to alice: its value. Another value, refused. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 1, 1, "") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"type\":\"icon_button\",\"action_id\":\"del\",\"block_id\":\"fb\",\"value\":\"d1\""));
+    app_ack(ws, heard, NULL);
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 1, 1, "d2") == 0);
+    CHECK(app_told(a, bot, "Standup cannot take that."));
+    /* The one shown only to someone else: refused, the app not asked. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 1, 2, "") == 0);
+    CHECK(app_told(a, bot, "Standup cannot take that."));
+    CHECK(wg_heard(ws, heard, sizeof heard) == 0);
+
+    /* Inside a layout: a button in a container's actions, and a data table's
+     * action cell, counted in reading order; each reaches the app with the
+     * block that holds it. */
+    static const char NESTED[] = "[{\"type\":\"layout\",\"block_id\":\"lay\",\"label\":\"Hosts\",\"rows\":[{\"items\":[{\"block\":{\"type\":\"container\",\"block_id\":\"box\",\"title\":{\"type\":\"plain_text\",\"text\":\"Box\"},\"child_blocks\":[{\"type\":\"actions\",\"block_id\":\"deep\",\"elements\":[{\"type\":\"button\",\"action_id\":\"deep_go\",\"value\":\"g\",\"text\":{\"type\":\"plain_text\",\"text\":\"Go\"}}]}]}},{\"block\":{\"type\":\"data_table\",\"block_id\":\"tbl\",\"caption\":\"Hosts\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"Host\"},{\"type\":\"raw_text\",\"text\":\"Act\"}],[{\"type\":\"raw_text\",\"text\":\"web1\"},{\"type\":\"action_cell\",\"element\":{\"type\":\"button\",\"action_id\":\"row_open\",\"value\":\"r1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Open\"}}}]]}}]}]}]";
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"text\":\"Nested\",\"blocks\":%s}", (unsigned long long)ch, NESTED);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(read_type(a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    const uint64_t nid = bc.message_id;
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0);
+    (void)wg_heard(ws, heard, sizeof heard);
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, nid, 0, 0, 0, "") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"type\":\"button\",\"action_id\":\"deep_go\",\"block_id\":\"deep\",\"value\":\"g\""));
+    app_ack(ws, heard, NULL);
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, nid, 0, 0, 1, "") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"type\":\"button\",\"action_id\":\"row_open\",\"block_id\":\"tbl\",\"value\":\"r1\""));
+    char nurl[300] = "";
+    oa_take(heard, "\"response_url\":\"", "\"", nurl, sizeof nurl);
+    app_ack(ws, heard, NULL);
+    /* Past the last element counted: nothing there, the app not asked. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, nid, 0, 0, 2, "") == 0);
+    CHECK(app_told(a, bot, "Standup cannot take that."));
+    CHECK(wg_heard(ws, heard, sizeof heard) == 0);
+    /* Its response_url replaces it with newer blocks: every reader is sent them. */
+    {
+        static const char TASKS[] = "{\"replace_original\":true,\"text\":\"Opened\",\"blocks\":[{\"type\":\"task_card\",\"task_id\":\"t1\","
+            "\"title\":\"Open web1\",\"status\":\"complete\"}]}";
+        const char *np = strstr(nurl, "/apps/response/");
+        CHECK(np && oa_http("POST", np, "application/json", TASKS, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+        ocw_message_blocks mb;
+        CHECK(read_type(a, OCW_MSG_MSG_EDITED, &hdr, &p) == 0);
+        CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0 && ocw_decode_message_blocks(&p, &mb) == OCW_OK && mb.message_id == nid &&
+              memmem(mb.blocks.ptr, mb.blocks.len, "\"type\":\"task_card\"", 18) != NULL);
+    }
+
+    /* A rich text input in a modal: its words as a rich text block. */
+    static const char MODAL[] = "{\"type\":\"modal\",\"callback_id\":\"rt_cb\",\"title\":{\"type\":\"plain_text\",\"text\":\"Notes\"},"
+        "\"submit\":{\"type\":\"plain_text\",\"text\":\"Save\"},\"blocks\":[{\"type\":\"input\",\"block_id\":\"notes\","
+        "\"label\":{\"type\":\"plain_text\",\"text\":\"Notes\"},\"element\":{\"type\":\"rich_text_input\",\"action_id\":\"rt\"}}]}";
+    snprintf(body, sizeof body, "{\"trigger_id\":\"%s\",\"view\":%s}", trig, MODAL);
+    CHECK(api_call("POST", "views.open", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    uint64_t v = 0;
+    char vt[4096];
+    CHECK(app_view_got(a, OCW_APP_VIEW_OPEN, &v, vt, sizeof vt) && v);
+    CHECK(app_submit(a, v, 0, "0\x1f" "0\x1f" "Hello *there*") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"payload\":{\"type\":\"view_submission\"") &&
+          strstr(heard, "\"state\":{\"values\":{\"notes\":{\"rt\":{\"type\":\"rich_text_input\",\"rich_text_value\":{\"type\":\"rich_text\","
+                        "\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"Hello *there*\"}]}]}}}}}"));
+    app_ack(ws, heard, "{\"response_action\":\"clear\"}");
+    CHECK(app_view_got(a, OCW_APP_VIEW_CLEAR, NULL, NULL, 0));
 }
 
 /* ---- an in-workspace app, run here (APPS.md §10, §11) ------------------- */
@@ -9775,6 +9962,7 @@ static void test_app_commands_wire(void) {
     CHECK(app_run_frame(&a, ch, 0, install, OCW_APP_RUN_GLOBAL, "gone_one") == 0);
     CHECK(app_told(&a, 0, "That shortcut is no longer there."));
     app_interactions_wire(&a, &ws, bot_token, ch, bot, ua);
+    app_newer_blocks_wire(&a, &ws, bot_token, ch, bot, ua);
     /* The shortcut never acknowledged, its connection gone: alice is told. */
     client_close(&ws);
     pass_ms(100);
@@ -9783,6 +9971,7 @@ static void test_app_commands_wire(void) {
     CHECK(app_run_frame(&a, ch, 0, 0, OCW_APP_RUN_COMMAND, "/standup") == 0);
     CHECK(app_told(&a, bot, "Standup is not connected."));
     app_blocks_wire(&a, bot_token, ch, bot, ua);
+    app_newer_blocks_api(&a, bot_token, ch, ua);
     client_close(&a);
     db_unlink("itest_appcmd.db");
     own_end(&own);

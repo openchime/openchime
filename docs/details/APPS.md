@@ -258,12 +258,58 @@ redeliveries.
   clients.
 - **Blocks**: `section`, `header`, `divider`, `context`, `actions`, `input`,
   `image`, `rich_text`, `markdown`, `table`, `file` and `video` (a link and its
-  title).
+  title); and the newer ones, with Slack's fields, limits and surfaces (one
+  elsewhere is refused, "<type> is not allowed in a message"):
+  - `alert`: text (200), level `default`, `info`, `warning`, `error` or
+    `success`. Modals and Home.
+  - `card`: `hero_image`, `icon` or `slack_icon`, title and subtitle (150),
+    body and subtext (200), up to 3 buttons; one of the image, title, body or
+    buttons at least. Everywhere.
+  - `carousel`: 1 to 10 cards. Messages and Home.
+  - `container`: title (or `rich_text_title`), subtitle, icon, width
+    (`narrow`, `standard`, `wide`, `full`), `is_collapsible`,
+    `default_collapsed`, `has_header_divider`; 1 to 10 child blocks of
+    `actions`, `context`, `divider`, `file`, `header`, `image`, `input`,
+    `layout`, `rich_text`, `section`, `table`, `video`. Messages and Home.
+  - `layout`: a label (150), `is_label_visible`, `grid_lines` (`none`,
+    `rows`, `outer`), 1 to 5 rows of 1 to 3 items, each a block (not
+    `markdown`) with a width (`narrow` 1, `standard` 2, `wide` 3) and
+    `horizontal_alignment`; carousels, data tables and charts never share a
+    row, and a chart takes more than half of its row. Its `fallback`, stable
+    blocks only, is kept as sent, and given back as `[]` when there was none.
+    Everywhere.
+  - Layouts and containers nest two deep at most.
+  - `context_actions`: up to 5 feedback buttons or icon buttons. Messages.
+  - `data_table`: a caption, a header row and 1 to 200 rows of 1 to 20
+    cells (`raw_text`, `raw_number`, `action_cell` holding a button,
+    `rich_text` but not in the header), `page_size` (5), and
+    `row_header_column_index`. A client pages it, sorts a column by number
+    when every cell in it is a `raw_number` and by its words otherwise, and
+    filters its rows (`libs/octext/src/oct/bkview.c`). Messages and Home.
+  - `data_visualization`: a title (50) and a `pie` of 1 to 12 segments, or a
+    `bar`, `area` or `line` chart of 1 to 12 uniquely named series, each a
+    point for every one of its axis's categories. Messages and Home.
+  - `plan` (a title and up to 50 tasks, each `task_id` once) and
+    `task_card`: a task's title, status (`in_progress`, `complete`,
+    `error`), details, output, sources and icon. Messages.
+  - Every rich-text element Slack lists gives its words, the newer
+    references (citation, tag, team, message, file, canvas, list record,
+    workflow, Work Object, attachment, Salesforce field) included.
 - **Elements**: buttons; every static, external, users, conversations and
   channels select, single and multiple; `overflow`; date, time and date-time
   pickers; checkboxes and radio buttons; text, email, URL and number inputs;
-  file input; and the confirmation dialog.
-- **Limits**: 50 blocks in a message, 100 in a view, 65 536 bytes of JSON.
+  file input; and the confirmation dialog. And `feedback_buttons` (a
+  positive and a negative button, each a value of 2000 at most) and
+  `icon_button` (`trash`; shown, and pressed, only by the people in
+  `visible_to_user_ids` when it has them) in messages; `url_source` in a
+  task; `rich_text_input` (placeholder 150, `min_lines` and `max_lines` 1 to
+  100) in modals and Home. The workflow button and the Auth provider block
+  are not taken.
+- Inside a container, a carousel or a layout, an element is counted among
+  those of its top-level block in reading order; an action names the block
+  holding it.
+- **Limits**: 50 blocks in a message, 100 in a view, blocks inside others
+  counted; 65 536 bytes of JSON.
 - Stored with the message (`message_blocks`), carried as `MESSAGE_BLOCKS`
   (0x01E3) after it, live and in history. A message with blocks and no text
   takes their text form as its text.
@@ -278,7 +324,10 @@ redeliveries.
   `view_submission`, `view_closed`, `shortcut` or `message_action`, in a form
   field `payload` holding JSON (HTTP), as `interactive` (Socket Mode), or to the
   runtime. A value not among the element's own is refused here ("<App> cannot
-  take that.").
+  take that."), as is an icon button pressed by someone it is not shown to.
+  A feedback button gives the value of the one pressed, an icon button its
+  own; a rich text input is submitted as `rich_text_value`, a rich text
+  block of one section.
 - Each carries a **`trigger_id`**, good once and for three seconds, for
   `views.open` or `views.push`, and, from a message, a **`response_url`**: no
   token, five uses within 30 minutes, which may post, replace or delete the
@@ -293,12 +342,18 @@ redeliveries.
   view. A modal is forgotten after 24 hours.
 - **Home**: `views.publish` keeps one view per install and person, shown on the
   bot's Home tab in both clients; opening it sends `app_home_opened`.
+- **Refusals**: a view the `views.*` methods cannot take (a block or element
+  its surface may not hold, a field out of range, more than its bytes) is
+  answered `invalid_arguments`, with the reason as Slack gives it:
+  `"response_metadata":{"messages":["[ERROR] view.blocks[0]: plan is not allowed in the Home tab"]}`.
+- **Layouts on a narrow screen**: a layout's row whose standard item would be
+  narrower than 280 pixels stacks, each item the full width, in order.
 
 ### 7.3 Messages read back
 
 A message the API gives back (`conversations.history`, `.replies`,
 `reactions.get`, `chat.postMessage`'s answer) carries its `blocks` as the app
-sent them, `team` (the workspace's `T` id), and, for an app's bot, `bot_id`
+sent them (a layout without a `fallback` given `"fallback":[]`), `team` (the workspace's `T` id), and, for an app's bot, `bot_id`
 (`B<bot user id>`), `app_id` (`A<install id>`) and `bot_profile` (`id`,
 `app_id`, `name`, `deleted`, `updated`, `team_id`, `icons`). `bots.info` gives
 the same bot (`bot` defaults to the caller's own; another unknown is
