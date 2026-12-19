@@ -2099,6 +2099,17 @@ static void test_webhooks_app(void) {
     stub_web_stop(web);
 }
 
+/* How many times `text` is drawn on `c`'s screen: the AI clients page has two
+ * lists (its own and "Accounts connected to apps") that both say "None
+ * connected." when empty. */
+static int times_shown(ui_client *c, const char *text) {
+    char *t = ui_tree(c);
+    int n = 0;
+    for (const char *q = t ? strstr(t, text) : NULL; q; q = strstr(q + 1, text)) n++;
+    free(t);
+    return n;
+}
+
 /* ai_clients_app:
  * - "Your AI clients" has "Approve an AI client"; a connected client acts as you. (Desktop)
  * - Approving asks for the eight-letter code the client's page shows. (Desktop)
@@ -2123,7 +2134,8 @@ static void test_ai_clients_app(void) {
         /* From the profile menu: his own, none yet. */
         CHECK(ui_click_id(c, "rail.you") == 0 && ui_sync(c) == 0 && menu_id_named(c, "AI clients", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "Your AI clients", 20) && ui_tree_has(c, "settings.conn.approve", NULL, 0) &&
-                        ui_shows(c, "An AI client you connect acts as you, reading and posting where you can.") && shows_soon(c, "None connected.", 20));
+                        ui_shows(c, "An AI client you connect acts as you, reading and posting where you can.") && shows_soon(c, "None connected.", 20) &&
+                        times_shown(c, "None connected.") == 2);   /* his AI clients, and his accounts connected to apps */
         /* A client asks; he types the page's code; the request, its lifetimes; 90 days, approved. */
         aiclient a; memset(&a, 0, sizeof a);
         CHECK(oa_register(r.f.d, &a, "Desk Helper", "http://127.0.0.1:9999/cb") == 201 && oa_authorize(r.f.d, &a, "s1") == 200);
@@ -2148,7 +2160,7 @@ static void test_ai_clients_app(void) {
             CHECK(ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.aiclients") == 0 && ui_sync(c) == 0);
             for (int k = 0; k < 40 && !ui_tree_has(c, id, NULL, 0); k++) ui_sync(c);
         }
-        CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0) && ui_shows(c, "Desk Helper") && !ui_shows(c, "None connected."));
+        CHECK_SCREEN(c, ui_tree_has(c, id, NULL, 0) && ui_shows(c, "Desk Helper") && times_shown(c, "None connected.") == 1);   /* only the accounts list is empty */
         CHECK(ui_check(c, "integrations", "ai_clients_list", &UI_DEFAULT) == 0);
         CHECK(ui_click_id(c, id) == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, ui_shows(c, "Revoke this AI client?"));
