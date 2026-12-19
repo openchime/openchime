@@ -5204,7 +5204,7 @@ Each behaviour is marked with where it applies:
 - Errors: bad address, bad events, or the address did not answer the check. *(All clients)* — `integrations/webhooks_out`
 - Webhooks list address, events, channels or "no channels: profile changes only", and "Off: <reason>" in red. *(Desktop)* — `integrations/webhooks_app`
 - Each can be turned on or off or deleted: "Delete this webhook?" drops pending events. *(Desktop)* — `integrations/webhooks_app`
-- New webhook asks an https address that answers the check, channels and events: message, reaction_added, reaction_removed, member_joined_channel, member_left_channel, channel_rename, channel_archive, channel_unarchive, user_change. *(Desktop)* — `integrations/webhooks_app`
+- New webhook asks an https address that answers the check, channels and events: message, reaction_added, reaction_removed, member_joined_channel, member_left_channel, channel_rename, channel_archive, channel_unarchive, user_change, channel_created, team_join, pin_added, pin_removed, emoji_changed, file_shared, subteam_created, subteam_updated, subteam_members_changed. *(Desktop)* — `integrations/webhooks_app`
 - An unknown channel says "No channel is called X: nothing was made."; an event must be chosen. *(Desktop)* — `integrations/webhooks_app`
 - The signing secret shows once, with Copy. *(Desktop)* — `integrations/webhooks_app`
 - Empty: "No webhooks yet…". *(Desktop)* — `integrations/webhooks_app`

@@ -1984,7 +1984,7 @@ static int channel_webhooks(ui_client *c) {
  * - Create webhook asks a label; the token shows once. (Desktop)
  * - The webhooks list can switch, rotate after confirming ("The current token stops working immediately…"), and delete after confirming. (Desktop)
  * - Empty: "No webhooks yet…". (Desktop)
- * - New webhook asks an https address that answers the check, channels and events: message, reaction_added, reaction_removed, member_joined_channel, member_left_channel, channel_rename, channel_archive, channel_unarchive, user_change. (Desktop)
+ * - New webhook asks an https address that answers the check, channels and events: message, reaction_added, reaction_removed, member_joined_channel, member_left_channel, channel_rename, channel_archive, channel_unarchive, user_change, channel_created, team_join, pin_added, pin_removed, emoji_changed, file_shared, subteam_created, subteam_updated, subteam_members_changed. (Desktop)
  * - An unknown channel says "No channel is called X: nothing was made."; an event must be chosen. (Desktop)
  * - The signing secret shows once, with Copy. (Desktop)
  * - Webhooks list address, events, channels or "no channels: profile changes only", and "Off: <reason>" in red. (Desktop)
@@ -2043,18 +2043,20 @@ static void test_webhooks_app(void) {
         if (!ui_shows(c, "Webhooks: general")) CHECK(conv_menu(c, 1) == 0 && ui_sync(c) == 0 && channel_webhooks(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "No webhooks. Right-click the channel", 40));
         CHECK(ui_key(c, "Escape", 0, 0) == 0 && ui_sync(c) == 0);
-        /* Outgoing, in Admin: empty; the form's address, channels and nine events, each described. */
+        /* Outgoing, in Admin: empty; the form's address, channels and every event, each described. */
         CHECK(ui_click_id(c, "rail.admin") == 0 && ui_sync(c) == 0 && ui_click_id(c, "admin.tab.webhooks") == 0 && ui_sync(c) == 0);
         CHECK_SCREEN(c, shows_soon(c, "No webhooks yet. A webhook sends this workspace's events to an address you choose.", 20));
         CHECK(ui_click_id(c, "admin.webhooks.new") == 0 && ui_sync(c) == 0);
         {
             static const char *const EV[] = { "message", "reaction_added", "reaction_removed", "member_joined_channel", "member_left_channel",
-                                              "channel_rename", "channel_archive", "channel_unarchive", "user_change" };
+                                              "channel_rename", "channel_archive", "channel_unarchive", "user_change", "channel_created",
+                                              "team_join", "pin_added", "pin_removed", "emoji_changed", "file_shared", "subteam_created",
+                                              "subteam_updated", "subteam_members_changed" };
             CHECK_SCREEN(c, ui_shows(c, "New webhook") && ui_shows(c, "Address") && ui_shows(c, "an https:// address, which must answer the check") && ui_shows(c, "Channels"));
             CHECK(ui_check(c, "integrations", "outwh_new_form", &UI_DEFAULT) == 0);
             int all = 1;
             char nm[200];
-            for (int k = 0; k < 9; k++) {
+            for (int k = 0; k < (int)(sizeof EV / sizeof *EV); k++) {
                 char fid[16]; snprintf(fid, sizeof fid, "form.%d", k + 2);
                 for (int j = 0; j < 30 && !ui_tree_has(c, fid, NULL, 0); j++) { ui_wheel(c, 560, 420, -3); ui_sync(c); }
                 all = all && ui_tree_has(c, fid, nm, sizeof nm) && strstr(nm, EV[k]);

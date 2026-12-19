@@ -173,6 +173,10 @@ static const wh_events g_wh_events[] = {
     { "pin_added",             "A message pinned" },
     { "pin_removed",           "A message unpinned" },
     { "emoji_changed",         "A custom emoji added, renamed or removed, in any channel" },
+    { "file_shared",           "A file shared" },
+    { "subteam_created",       "A user group made, in any channel" },
+    { "subteam_updated",       "A user group changed, turned off or on again, in any channel" },
+    { "subteam_members_changed", "People added to or taken from a user group, in any channel" },
 };
 
 int ocg_admin_emoji_admin_key(ocg_window *hwnd, int vk) {
@@ -493,7 +497,7 @@ static void webhooks_new(ocg_window *hwnd) {
         if (nc < OCW_OUTWH_MAX_CHANNELS) chans[nc++] = id;
         p += len;
     }
-    char events[256] = "";
+    char events[512] = "";
     size_t at = 0;
     for (int i = 2; i < n; i++)
         if (!strcmp(f[i].value, "1")) {
