@@ -17,8 +17,10 @@ typedef struct {
     int    failed;
     char   path[256];
     size_t plen;
-    char **ids;            /* block_ids and action_ids seen, each unique */
+    char **ids;            /* block_ids seen: each unique in the whole message or view */
     size_t n_ids, cap_ids;
+    char **acts;           /* action_ids seen in the block being read: each unique in it */
+    size_t n_acts, cap_acts;
     int    nest;           /* layout and container blocks the block being read is inside */
 } rd;
 
@@ -125,22 +127,21 @@ static int type_of(rd *r, int obj, char *out, size_t cap) {
     return 0;
 }
 
-/* An id unique across the whole: 0, or -1 failed. */
-static int unique(rd *r, const char *what, const char *id) {
+/* An id unique in its list (`list`, `*n` of them, room for `*cap`): 0, or -1
+ * failed. As Slack: a block_id is unique in the whole message or view, an
+ * action_id among the elements of the block that holds it. */
+static int unique_in(rd *r, char ***list, size_t *n, size_t *cap, const char *what, const char *id) {
     if (!id || !*id || !r->strict) return 0;    /* a client reads what the daemon checked */
-    for (size_t i = 0; i < r->n_ids; i++)
-        if (!strcmp(r->ids[i], id)) {
-            if (r->strict) { fail(r, "%s \"%s\" is used twice", what, id); return -1; }
-            return 0;
-        }
-    if (r->n_ids == r->cap_ids) {
-        size_t nc = r->cap_ids ? r->cap_ids * 2 : 16;
-        char **n = realloc(r->ids, nc * sizeof *n);
-        if (!n) return 0;
-        r->ids = n;
-        r->cap_ids = nc;
+    for (size_t i = 0; i < *n; i++)
+        if (!strcmp((*list)[i], id)) { fail(r, "%s \"%s\" is used twice", what, id); return -1; }
+    if (*n == *cap) {
+        size_t nc = *cap ? *cap * 2 : 16;
+        char **g = realloc(*list, nc * sizeof *g);
+        if (!g) return 0;
+        *list = g;
+        *cap = nc;
     }
-    r->ids[r->n_ids++] = (char *)id;   /* borrowed: the block or element owns it */
+    (*list)[(*n)++] = (char *)id;   /* borrowed: the block or element owns it */
     return 0;
 }
 
@@ -401,7 +402,7 @@ static int read_el(rd *r, int o, oct_bk_el *e, uint32_t allowed) {
         return r->failed ? -1 : 0;
     }
     e->action_id = opt_str(r, o, "action_id", 255);
-    unique(r, "action_id", e->action_id);
+    unique_in(r, &r->acts, &r->n_acts, &r->cap_acts, "action_id", e->action_id);
     read_confirm(r, o, e);
     switch (e->type) {
     case OCT_EL_BUTTON: {
@@ -1285,7 +1286,21 @@ static void read_layout(rd *r, int o, oct_bk_block *b) {
     }
 }
 
+static int read_block_in(rd *r, int o, oct_bk_block *b);
+
+/* A block, its elements' action_ids checked among themselves alone: a nested
+ * block's are its own, and the holder's list is as it was once it is read. */
 static int read_block(rd *r, int o, oct_bk_block *b) {
+    char **acts = r->acts;
+    size_t n = r->n_acts, cap = r->cap_acts;
+    r->acts = NULL; r->n_acts = 0; r->cap_acts = 0;
+    int rc = read_block_in(r, o, b);
+    free(r->acts);
+    r->acts = acts; r->n_acts = n; r->cap_acts = cap;
+    return rc;
+}
+
+static int read_block_in(rd *r, int o, oct_bk_block *b) {
     memset(b, 0, sizeof *b);
     char t[32];
     if (type_of(r, o, t, sizeof t) != 0) return -1;
@@ -1294,7 +1309,7 @@ static int read_block(rd *r, int o, oct_bk_block *b) {
     for (; k < sizeof BK_NAMES / sizeof *BK_NAMES; k++) if (!strcmp(BK_NAMES[k], t)) break;
     const oct_json *d = r->d;
     b->block_id = opt_str(r, o, "block_id", 255);
-    unique(r, "block_id", b->block_id);
+    unique_in(r, &r->ids, &r->n_ids, &r->cap_ids, "block_id", b->block_id);
     if (k == sizeof BK_NAMES / sizeof *BK_NAMES) {
         if (r->strict) { fail(r, "%s is not a block this workspace knows", t); return -1; }
         /* Shown by its text, when it has one. */
@@ -1542,9 +1557,10 @@ int oct_blocks_parse(const char *js, size_t len, int surface, int strict, oct_bk
         if (err && cap) snprintf(err, cap, "blocks: not JSON");
         return -1;
     }
-    rd r = { &d, strict, surface, err, cap, 0, "", 0, NULL, 0, 0, 0 };
+    rd r = { &d, strict, surface, err, cap, 0, "", 0, NULL, 0, 0, NULL, 0, 0, 0 };
     int rc = read_doc(&r, 0, out);
     free(r.ids);
+    free(r.acts);
     oct_json_free(&d);
     return rc;
 }
@@ -1563,13 +1579,14 @@ int oct_blocks_options_parse(const char *js, size_t len, int strict, oct_bk_el *
         oct_json_free(&d);
         return -1;
     }
-    rd r = { &d, strict, OCT_BK_SURFACE_MESSAGE, err, cap, 0, "", 0, NULL, 0, 0, 0 };
+    rd r = { &d, strict, OCT_BK_SURFACE_MESSAGE, err, cap, 0, "", 0, NULL, 0, 0, NULL, 0, 0, 0 };
     int ops = oct_json_get(&d, 0, "options"), grp = oct_json_get(&d, 0, "option_groups");
     if (grp >= 0 && d.t[grp].type != JSMN_ARRAY) fail(&r, "option_groups: must be an array");
     else if (grp >= 0 && d.t[grp].size > OCT_BK_OPTIONS_MAX) fail(&r, "option_groups: at most %d", OCT_BK_OPTIONS_MAX);
     else if (ops >= 0 || grp >= 0) read_options(&r, 0, out, 0, OCT_BK_OPTIONS_MAX);
     else if (strict) fail(&r, "options: needs options or option_groups");
     free(r.ids);
+    free(r.acts);
     oct_json_free(&d);
     if (r.failed) { oct_blocks_el_free(out); out->type = OCT_EL_STATIC_SELECT; return -1; }
     return 0;
@@ -1603,7 +1620,7 @@ int oct_blocks_view_parse(const char *js, size_t len, int strict, oct_bk_view *o
         return -1;
     }
     char t[16] = "";
-    rd r = { &d, strict, OCT_BK_SURFACE_MODAL, err, cap, 0, "", 0, NULL, 0, 0, 0 };
+    rd r = { &d, strict, OCT_BK_SURFACE_MODAL, err, cap, 0, "", 0, NULL, 0, 0, NULL, 0, 0, 0 };
     if (oct_json_get_str(&d, 0, "type", t, sizeof t) != 0 || (strcmp(t, "modal") != 0 && strcmp(t, "home") != 0)) {
         fail(&r, "view: type must be modal or home");
     } else {
@@ -1633,6 +1650,7 @@ int oct_blocks_view_parse(const char *js, size_t len, int strict, oct_bk_view *o
         }
     }
     free(r.ids);
+    free(r.acts);
     oct_json_free(&d);
     if (r.failed) { oct_blocks_view_free(out); return -1; }
     return 0;

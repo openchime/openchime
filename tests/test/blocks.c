@@ -439,6 +439,25 @@ static void test_new_limits(void) {
                      "child_blocks[0]: card is not allowed here"));
     CHECK(refused_on("[{\"type\":\"container\",\"title\":" PT("t") ",\"width\":\"huge\",\"child_blocks\":[" SEC("c") "]}]", OCT_BK_SURFACE_MESSAGE,
                      "width: is not one of its values"));
+    /* Ids, as Slack: a block_id is unique in the whole message, nested blocks
+     * included; an action_id among the elements of the block holding it. */
+    {
+        const int M = OCT_BK_SURFACE_MESSAGE;
+#define ACTS(bid, a, b) "{\"type\":\"actions\"" bid ",\"elements\":[" a b "]}"
+        CHECK(accepted_on("[" ACTS(",\"block_id\":\"go\"", BTN("go", "Go", "1"), "") "]", M));      /* a block_id equal to an action_id */
+        CHECK(accepted_on("[" ACTS("", BTN("go", "Go", "1"), "") "," ACTS("", BTN("go", "Go", "2"), "") "]", M));   /* one action_id, two blocks */
+        CHECK(accepted_on("[{\"type\":\"container\",\"title\":" PT("t") ",\"child_blocks\":[" ACTS("", BTN("go", "Go", "1"), "") "]},"
+                          ACTS("", BTN("go", "Go", "2"), "") "]", M));                                          /* nested, and beside it */
+        CHECK(refused_on("[{\"type\":\"container\",\"title\":" PT("t") ",\"child_blocks\":["
+                         ACTS("", BTN("go", "Go", "1"), "," BTN("go", "Go", "2")) "]}]", M, "action_id \"go\" is used twice"));
+        CHECK(refused_on("[{\"type\":\"container\",\"block_id\":\"k\",\"title\":" PT("t") ",\"child_blocks\":["
+                         "{\"type\":\"divider\",\"block_id\":\"k\"}]}]", M, "block_id \"k\" is used twice"));
+        CHECK(refused_on("[{\"type\":\"container\",\"title\":" PT("t") ",\"child_blocks\":[{\"type\":\"divider\",\"block_id\":\"k\"}]},"
+                         "{\"type\":\"divider\",\"block_id\":\"k\"}]", M, "block_id \"k\" is used twice"));
+        /* An element read after a nested block counts among its own block's again. */
+        CHECK(refused_on("[" ACTS("", BTN("go", "Go", "1"), "," BTN("go", "Go", "2")) "]", M, "action_id \"go\" is used twice"));
+#undef ACTS
+    }
     /* context_actions: up to five feedback or icon buttons. */
     const char *fb = "{\"type\":\"feedback_buttons\",\"action_id\":\"fb%d\",\"positive_button\":{\"text\":" PT("Good") ",\"value\":\"up\"},"
                      "\"negative_button\":{\"text\":" PT("Bad") ",\"value\":\"down\"}}";

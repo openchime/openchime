@@ -269,6 +269,10 @@ redeliveries.
   client draws it with its own controls. One parser
   (`libs/octext/src/oct/blocks.c`) reads it for the daemon (strictly) and the
   clients.
+- **Ids**, as Slack's: a `block_id` is unique in the whole message, modal or
+  Home, nested blocks included; an `action_id` among the elements of the
+  block that holds it, so a block and an element may share one, and so may
+  elements of different blocks. A repeat is refused, "<id> is used twice".
 - **Blocks**: `section`, `header`, `divider`, `context`, `actions`, `input`,
   `image`, `rich_text`, `markdown`, `table`, `file` and `video` (a link and its
   title); and the newer ones, with Slack's fields, limits and surfaces (one
