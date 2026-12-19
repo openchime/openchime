@@ -216,7 +216,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     if (j->wa_args) { ocd_webapi_args_free(j->wa_args); free(j->wa_args); }
     free(j->wa_scopes); free(j->wa_base); free(j->wa_idem);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
-    free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier);
+    free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier); free(j->oa_client_secret);
     free(j->oa_refresh); free(j->via); free(j->blocks);
     free(j->pf_phone);
     free(j->pf_timezone);
@@ -363,6 +363,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->apps);
     free(r->app_delegates);
     free(r->app_bot_token); free(r->app_level_token); free(r->app_signing_secret); free(r->app_err);
+    free(r->app_client_secret);
     free(r->app_icon);
     free(r->app_code); free(r->app_redirect); free(r->app_json);
     free(r->app_cmds); free(r->app_form); free(r->app_name);
@@ -865,6 +866,7 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_WEBAPI_UPLOAD) return ocd_dbw_process_webapi_upload(w->db, j);
     if (j->type >= OCD_JOB_APP_UPLOAD && j->type <= OCD_JOB_APP_HOME) return ocd_dbw_process_app(w->db, j);
     if (j->type >= OCD_JOB_APP_SVC && j->type <= OCD_JOB_APP_LINK_REVOKE) return ocd_dbw_process_appsvc(w, j);
+    if (j->type == OCD_JOB_APP_CLIENT_SECRET_ROTATE || j->type == OCD_JOB_APP_OPTIONS) return ocd_dbw_process_app(w->db, j);
     if (j->type == OCD_JOB_REVOKE_SESSION) return ocd_dbw_process_revoke_session(w->db, j);
     if (j->type == OCD_JOB_SESSIONS_SEEN) return ocd_dbw_process_sessions_seen(w->db, j);
     if (j->type == OCD_JOB_SEND)          return ocd_dbw_process_send(w->db, j);
@@ -1273,6 +1275,7 @@ static void writer_job(ocd_dbwriter *w, ocd_job *j) {
     /* And is sent the workspace's welcome, as it reads now; and the
      * workspace says they joined, where it is told to. */
     if (ocd_dbw_joined_uid) {
+        ocd_dbw_owh_user_event(w->db, ocd_dbw_joined_uid, "team_join");
         send_welcome(w->db, ocd_dbw_joined_uid);
         char *who = ocd_dbw_audit_name_of(w->db, ocd_dbw_joined_uid);
         ocd_dbw_notice_named(w->db, ocd_config_get()->notice_member_joined, "@%s joined the workspace.",
@@ -2881,6 +2884,11 @@ void ocd_dbw_owh_queue(sqlite3 *db, const uint64_t *ids, size_t n, const char *e
         sqlite3_finalize(st);
         free(b.p);
     }
+}
+
+void ocd_dbw_owh_event_ts(char out[32]) {
+    uint64_t now = dbw_now_ms();
+    snprintf(out, 32, "%llu.%06llu", (unsigned long long)(now / 1000u), (unsigned long long)(now % 1000u) * 1000u);
 }
 
 /* `uid` joined or left `channel_id`. */

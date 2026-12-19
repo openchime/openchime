@@ -551,7 +551,7 @@ static unsigned take_budget(conn *c, wa_req *w) {
     unsigned cost = w->m && w->m->bucket != OCD_WEBAPI_FREE ? 1 : 0;
     unsigned wait = ocd_mcp_bucket_take(&t->b[i], now, cost, per, per);
     /* A message posted is also one of the agent's sends, as a client's is (REQ-190). */
-    if (!wait && w->m && w->m->id == OCD_WA_CHAT_POST && c->send_rate_max &&
+    if (!wait && w->m && (w->m->id == OCD_WA_CHAT_POST || w->m->id == OCD_WA_CHAT_ME) && c->send_rate_max &&
         !ocd_nl_win_ok(&t->sends, c->send_rate_max, SEND_RATE_WINDOW_MS))
         wait = (unsigned)(SEND_RATE_WINDOW_MS / 1000);
     double level = t->b[i].level < 0 ? 0 : t->b[i].level;
@@ -585,8 +585,11 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
     }
     /* A method of two scopes (public and private channels) needs one of them
      * here; which one the conversation asks for is the job's to check. */
-    const char *s = w->m->scope, *sp = w->m->scope_private;
-    if (s && !ocw_scopes_has(w->scopes, s) && !(sp && ocw_scopes_has(w->scopes, sp))) {
+    const char *s = w->m->scope, *sp = w->m->scope_private, *dim = NULL, *dmp = NULL;
+    /* A bot reads its DMs by the DM scopes instead. */
+    int dm_ok = bot && ocd_webapi_dm_scopes(w->m->id, &dim, &dmp) &&
+                (ocw_scopes_has(w->scopes, dim) || ocw_scopes_has(w->scopes, dmp));
+    if (s && !dm_ok && !ocw_scopes_has(w->scopes, s) && !(sp && ocw_scopes_has(w->scopes, sp))) {
         ocd_mcp_buf b = { 0 };
         char needed[96];
         snprintf(needed, sizeof needed, "%s%s%s", s, sp ? "," : "", sp ? sp : "");
@@ -635,10 +638,19 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
         }
     }
     /* A modal opened or pushed: its trigger_id, made for this bot, taken
-     * here, where triggers live; the writer answers a stale one. */
+     * here, where triggers live, and refused here as the convention names
+     * why: unknown, too late, or used already. None given is the writer's
+     * invalid_arguments. */
     uint64_t trigger_user = 0;
-    if (w->m->id == OCD_WA_VIEWS_OPEN || w->m->id == OCD_WA_VIEWS_PUSH)
-        (void)ocd_nl_trigger_take(ocd_webapi_get(&w->args, "trigger_id", NULL), w->agent, &trigger_user);
+    if (w->m->id == OCD_WA_VIEWS_OPEN || w->m->id == OCD_WA_VIEWS_PUSH) {
+        const char *tid = ocd_webapi_get(&w->args, "trigger_id", NULL);
+        int tr = tid ? ocd_nl_trigger_take(tid, w->agent, &trigger_user) : 0;
+        if (tr != 0) {
+            wa_refuse(ep, conns, dbw, c, tr == OCD_NL_TRIGGER_EXCHANGED ? "exchanged_trigger_id"
+                                         : tr == OCD_NL_TRIGGER_EXPIRED ? "expired_trigger_id" : "invalid_trigger_id");
+            return;
+        }
+    }
     if (w->m->id == OCD_WA_USERS_PRESENCE &&
         ocd_webapi_arg_id(&w->args, "user", 'U', &w->presence_of) == 1)
         w->presence_of = w->agent;
@@ -660,7 +672,7 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
      * one is set), its channel named so the check knows where it goes. */
     ocd_webapi_method_id id = w->m->id;
     if (id == OCD_WA_CHAT_POST || id == OCD_WA_CHAT_UPDATE || id == OCD_WA_CHAT_SCHEDULE || id == OCD_WA_FILES_COMPLETE ||
-        id == OCD_WA_CHAT_EPHEMERAL) {
+        id == OCD_WA_CHAT_EPHEMERAL || id == OCD_WA_CHAT_ME) {
         size_t tl = 0;
         int files = id == OCD_WA_FILES_COMPLETE;
         const char *text = ocd_webapi_get(args, files ? "initial_comment" : "text", &tl);

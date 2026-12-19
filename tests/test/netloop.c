@@ -8719,6 +8719,15 @@ static void test_app_oauth_wire(void) {
     ocw_header hdr; ocw_rbuf p;
     ocw_app_info info[4]; char keys[4][32];
     send_app_upload(&a, pkg, len);
+    /* The app's client secret, for its install page, shown once at upload. */
+    char csecret[80] = "";
+    CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &hdr, &p) == 0);
+    {
+        ocw_app_secrets cs;
+        CHECK(ocw_decode_app_secrets(&p, &cs) == OCW_OK && cs.client_secret.len == 64 && cs.bot_token.len == 0 &&
+              cs.signing_secret.len == 0);
+        snprintf(csecret, sizeof csecret, "%.*s", (int)cs.client_secret.len, (const char *)cs.client_secret.ptr);
+    }
     CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].pending);
     free(pkg);
 
@@ -8877,6 +8886,49 @@ static void test_app_oauth_wire(void) {
         sqlite3_finalize(st);
         sqlite3_close(db);
     }
+    /* Installed again as Bolt's installer does it: no PKCE, no redirect; the
+     * code exchanged with the client secret by HTTP Basic, or in the form. */
+    {
+        CHECK(oa_http("GET", "/oauth/v2/authorize?client_id=standup&scope=chat%3Awrite&state=s2", NULL, NULL, resp, sizeof resp) == 200);
+        char req2[64], code2[16], loc2[600], ac2[96], basic[200], hdrs[260], bolt[400], tok2[96] = "";
+        oa_take(resp, "request=", "&\"", req2, sizeof req2);
+        oa_take(resp, ";code=", "&\"", code2, sizeof code2);
+        CHECK(strstr(resp, "Install Standup") && strlen(code2) == 8);
+        CHECK(app_code_frame(&a, OCW_APP_CODE_APPROVE, code2) == 0);
+        CHECK(read_apps(&a, info, 4, keys) == 1);
+        snprintf(path, sizeof path, "/oauth/v2/authorize?request=%s&code=%s", req2, code2);
+        CHECK(oa_http("GET", path, NULL, NULL, resp, sizeof resp) == 302);
+        oa_take(resp, "Location: ", "\r", loc2, sizeof loc2);
+        oa_take(loc2, "code=", "&", ac2, sizeof ac2);
+        CHECK(strncmp(loc2, "https://svc.example/cb?code=ocac_", 33) == 0 && strstr(loc2, "&state=s2"));
+        /* A wrong secret in the form: refused, the code not spent. */
+        snprintf(bolt, sizeof bolt, "client_id=standup&client_secret=%064d&code=%s", 0, ac2);
+        CHECK(api_call("POST", "oauth.v2.access", NULL, API_FORM, bolt, NULL, resp, sizeof resp) == 200);
+        CHECK(strstr(resp, "\"ok\":false") && strstr(resp, "\"error\":\"bad_client_secret\""));
+        char idsec[120];
+        int il = snprintf(idsec, sizeof idsec, "standup:%s", csecret);
+        size_t bl = 0;
+        CHECK(mbedtls_base64_encode((unsigned char *)basic, sizeof basic, &bl, (const unsigned char *)idsec, (size_t)il) == 0);
+        snprintf(hdrs, sizeof hdrs, "Authorization: Basic %.*s\r\n", (int)bl, basic);
+        snprintf(bolt, sizeof bolt, "code=%s", ac2);
+        CHECK(api_call("POST", "oauth.v2.access", NULL, API_FORM, bolt, hdrs, resp, sizeof resp) == 200);
+        oa_take(resp, "\"access_token\":\"", "\"", tok2, sizeof tok2);
+        CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"token_type\":\"bot\"") && strncmp(tok2, "ocpt_", 5) == 0);
+        CHECK(api_call("POST", "auth.test", tok2, API_FORM, "", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+        /* Made anew from Admin > Apps: shown once; the old one refused. */
+        uint8_t rb[64]; ocw_wbuf rw;
+        ocw_wbuf_init(&rw, rb, sizeof rb);
+        ocw_rotate_app_client_secret rot = { sec.install_id };
+        CHECK(ocw_encode_rotate_app_client_secret(&rw, OCW_PROTOCOL_VERSION, &rot) == OCW_OK && send_frame(&a, rb, rw.len) == 0);
+        CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &hdr, &p) == 0);
+        ocw_app_secrets ns;
+        CHECK(ocw_decode_app_secrets(&p, &ns) == OCW_OK && ns.install_id == sec.install_id && ns.client_secret.len == 64 &&
+              memcmp(ns.client_secret.ptr, csecret, 64) != 0);
+        CHECK(read_apps(&a, info, 4, keys) == 1);
+        snprintf(bolt, sizeof bolt, "client_id=standup&client_secret=%s&refresh_token=x&grant_type=refresh_token", csecret);
+        CHECK(api_call("POST", "oauth.v2.access", NULL, API_FORM, bolt, NULL, resp, sizeof resp) == 200);
+        CHECK(strstr(resp, "\"error\":\"bad_client_secret\"") != NULL);
+    }
     /* Uninstalled: told so, and closed. */
     {
         uint8_t ub2[64]; ocw_wbuf uw;
@@ -9022,6 +9074,84 @@ static void app_ack(client *ws, const char *heard, const char *payload) {
     CHECK(send_frame(ws, (const uint8_t *)ack, (size_t)an) == 0);
 }
 
+/* An APP_OPTIONS_GET from `c`, and the APP_OPTIONS it is answered with. */
+static int app_opts_get(client *c, uint32_t req, uint64_t ch, uint64_t mid, uint64_t view, uint16_t block, int16_t el, const char *q) {
+    uint8_t buf[2200]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_options_get m = { req, view ? OCW_APP_SURFACE_VIEW : OCW_APP_SURFACE_MESSAGE, ch, mid, view, block, el, ocw_slice_str(q) };
+    return ocw_encode_app_options_get(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? send_frame(c, buf, w.len) : -1;
+}
+static int app_opts_got(client *c, uint32_t req, char *opts, size_t ocap, char *why, size_t wcap) {
+    ocw_header hdr; ocw_rbuf p; ocw_app_options m;
+    if (read_type(c, OCW_MSG_APP_OPTIONS, &hdr, &p) != 0 || ocw_decode_app_options(&p, &m) != OCW_OK) return 0;
+    snprintf(opts, ocap, "%.*s", (int)m.options.len, (const char *)m.options.ptr);
+    snprintf(why, wcap, "%.*s", (int)m.error.len, (const char *)m.error.ptr);
+    return m.request == req;
+}
+
+/* An external select (APPS.md §7.4): its options asked of the app as
+ * block_suggestion, Slack's payload; the app's answer, checked, comes back to
+ * the one who asked; a short query, an app that sends nothing it can show or
+ * does not answer, each said. */
+static void app_options_wire(client *a, client *ws, const char *bot_token, uint64_t ch, uint64_t bot) {
+    static char resp[65536], body[4096], heard[65536];
+    static const char BLOCKS[] = "[{\"type\":\"actions\",\"block_id\":\"pick\",\"elements\":[{\"type\":\"external_select\","
+        "\"action_id\":\"fruit\",\"placeholder\":{\"type\":\"plain_text\",\"text\":\"Fruit\"},\"min_query_length\":2},"
+        "{\"type\":\"button\",\"action_id\":\"b\",\"text\":{\"type\":\"plain_text\",\"text\":\"B\"}}]}]";
+    ocw_header hdr; ocw_rbuf p;
+    (void)bot;
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"text\":\"Pick\",\"blocks\":%s}", (unsigned long long)ch, BLOCKS);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    ocw_broadcast bc;
+    CHECK(read_type(a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK);
+    const uint64_t mid = bc.message_id;
+    CHECK(read_type(a, OCW_MSG_MESSAGE_BLOCKS, &hdr, &p) == 0);
+    (void)wg_heard(ws, heard, sizeof heard);
+    char opts[4096], why[300];
+
+    /* Asked: block_suggestion with what was typed; the options passed on. */
+    CHECK(app_opts_get(a, 41, ch, mid, 0, 0, 0, "ap") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"type\":\"interactive\"") &&
+          strstr(heard, "\"accepts_response_payload\":true") &&
+          strstr(heard, "\"payload\":{\"type\":\"block_suggestion\"") && strstr(heard, "\"action_id\":\"fruit\"") &&
+          strstr(heard, "\"block_id\":\"pick\"") && strstr(heard, "\"value\":\"ap\"") &&
+          strstr(heard, "\"container\":{\"type\":\"message\"") && !strstr(heard, "\"trigger_id\"") &&
+          !strstr(heard, "\"response_url\""));
+    static const char OPTS[] = "{\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Apple\"},\"value\":\"apple\"}]}";
+    app_ack(ws, heard, OPTS);
+    CHECK(app_opts_got(a, 41, opts, sizeof opts, why, sizeof why) && strstr(opts, "\"value\":\"apple\"") && !why[0]);
+    /* The one chosen is an action, as any select's; a value the app offered is taken. */
+    CHECK(app_act(a, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 0, 0, "apple") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0 && strstr(heard, "\"block_actions\"") && strstr(heard, "\"type\":\"external_select\""));
+    app_ack(ws, heard, NULL);
+    /* A bare acknowledgement: no options. */
+    CHECK(app_opts_get(a, 42, ch, mid, 0, 0, 0, "zz") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0);
+    app_ack(ws, heard, NULL);
+    CHECK(app_opts_got(a, 42, opts, sizeof opts, why, sizeof why) && !strcmp(opts, "{\"options\":[]}"));
+    /* Options that cannot be shown: said, none passed on. */
+    CHECK(app_opts_get(a, 43, ch, mid, 0, 0, 0, "zz") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0);
+    app_ack(ws, heard, "{\"options\":[{\"value\":\"x\"}]}");
+    CHECK(app_opts_got(a, 43, opts, sizeof opts, why, sizeof why) && !opts[0] && !strcmp(why, "Standup sent options that cannot be shown."));
+    /* Not answered: said. */
+    CHECK(app_opts_get(a, 44, ch, mid, 0, 0, 0, "zz") == 0);
+    pass_ms(10);
+    CHECK(wg_heard(ws, heard, sizeof heard) > 0);
+    pass_ms(OCD_APPSOCK_ACK_MS + 100);
+    CHECK(app_opts_got(a, 44, opts, sizeof opts, why, sizeof why) && !strcmp(why, "Standup did not answer in time."));
+    /* Shorter than it asks for, or not an external select: refused here, the app not asked. */
+    CHECK(app_opts_get(a, 45, ch, mid, 0, 0, 0, "a") == 0);
+    CHECK(app_opts_got(a, 45, opts, sizeof opts, why, sizeof why) && !opts[0] && why[0]);
+    CHECK(app_opts_get(a, 46, ch, mid, 0, 0, 1, "abc") == 0);
+    CHECK(app_opts_got(a, 46, opts, sizeof opts, why, sizeof why) && !strcmp(why, "That has no options to load."));
+    CHECK(wg_heard(ws, heard, sizeof heard) == 0);
+}
+
 /* Interactions (APPS.md §7.2), over Socket Mode: a button on the bot's
  * message reaches the app as block_actions with a trigger_id and a
  * response_url; the trigger opens a modal once; a submission is checked here
@@ -9074,8 +9204,13 @@ static void app_interactions_wire(client *a, client *ws, const char *bot_token, 
     uint64_t v1 = 0;
     char vt[4096];
     CHECK(app_view_got(a, OCW_APP_VIEW_OPEN, &v1, vt, sizeof vt) && v1 && strstr(vt, "\"callback_id\":\"note_cb\""));
+    /* Used again: told it was, as the convention names it; one never made,
+     * or made for another app, invalid. */
     CHECK(api_call("POST", "views.open", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
-          strstr(resp, "\"error\":\"expired_trigger_id\""));
+          strstr(resp, "\"error\":\"exchanged_trigger_id\""));
+    snprintf(body, sizeof body, "{\"trigger_id\":\"1.2.0000000000000000\",\"view\":%s}", MODAL);
+    CHECK(api_call("POST", "views.push", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"invalid_trigger_id\""));
     /* Submitted empty: told here, the app not asked. */
     CHECK(app_submit(a, v1, 0, "") == 0);
     CHECK(app_view_got(a, OCW_APP_VIEW_ERRORS, NULL, vt, sizeof vt) && strstr(vt, "\"note\":\"Please fill this in.\""));
@@ -9555,6 +9690,15 @@ static void test_app_commands_wire(void) {
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM channel_members WHERE channel_id=%llu AND user_id=%llu;",
              (unsigned long long)ch, (unsigned long long)bot);
     CHECK(main_db_int(q) == 1);
+    /* Its trigger, used too late: expired_trigger_id. */
+    {
+        char vb[600];
+        pass_ms(OCD_APP_TRIGGER_MS + 100);
+        snprintf(vb, sizeof vb, "{\"trigger_id\":\"%s\",\"view\":{\"type\":\"modal\",\"title\":{\"type\":\"plain_text\","
+                 "\"text\":\"Late\"},\"blocks\":[]}}", trig);
+        CHECK(api_call("POST", "views.open", bot_token, API_JSON, vb, NULL, resp, sizeof resp) == 200 &&
+              strstr(resp, "\"error\":\"expired_trigger_id\""));
+    }
     /* Its response_url: five more, each only to alice; then expired. */
     if (rp) {
         for (int k = 0; k < 5; k++) {
@@ -9578,6 +9722,7 @@ static void test_app_commands_wire(void) {
     CHECK(wg_heard(&ws, resp, sizeof resp) > 0 && strstr(resp, "\"command\":\"/deploy\"") && strstr(resp, "\"text\":\"web\""));
     pass_ms(OCD_APPSOCK_ACK_MS + 100);
     CHECK(app_told(&a, bot, "Standup did not answer in time."));
+    app_options_wire(&a, &ws, bot_token, ch, bot);
     /* The global shortcut: an interaction, with a trigger and no channel. */
     CHECK(app_run_frame(&a, ch, 0, install, OCW_APP_RUN_GLOBAL, "new_update") == 0);
     pass_ms(10);

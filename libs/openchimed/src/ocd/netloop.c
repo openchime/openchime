@@ -1096,13 +1096,15 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         /* Apps (docs/details/APPS.md §9): an owner's or an admin's, which the
          * writer checks; an install's secrets go back to this connection alone. */
         if (hdr.msg_type == OCW_MSG_APP_COMMANDS_GET || hdr.msg_type == OCW_MSG_APP_RUN || hdr.msg_type == OCW_MSG_APP_ACTION ||
-            hdr.msg_type == OCW_MSG_APP_VIEW_SUBMIT || hdr.msg_type == OCW_MSG_APP_HOME_GET) {
+            hdr.msg_type == OCW_MSG_APP_VIEW_SUBMIT || hdr.msg_type == OCW_MSG_APP_HOME_GET ||
+            hdr.msg_type == OCW_MSG_APP_OPTIONS_GET) {
             int rc = ocd_nl_frame_app_commands(ep, conns, c, dbw, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
         }
         if ((hdr.msg_type >= OCW_MSG_APP_UPLOAD && hdr.msg_type <= OCW_MSG_APP_CODE_INFO) ||
-            (hdr.msg_type >= OCW_MSG_SET_APP_SECRET && hdr.msg_type <= OCW_MSG_APP_LINK_REVOKE)) {
+            (hdr.msg_type >= OCW_MSG_SET_APP_SECRET && hdr.msg_type <= OCW_MSG_APP_LINK_REVOKE) ||
+            hdr.msg_type == OCW_MSG_ROTATE_APP_CLIENT_SECRET) {
             int rc = ocd_nl_frame_app(ep, conns, c, dbw, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
@@ -1852,6 +1854,9 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
         break;
     case OCD_RES_APP_RUN:
         ocd_nl_result_app_run(ep, conns, dbw, r);
+        break;
+    case OCD_RES_APP_OPTIONS:
+        ocd_nl_app_options_send(ep, conns, r->conn_id, (uint32_t)r->app_response_id, r->app_json, r->app_err);
         break;
     case OCD_RES_APP_RESPOND:
         ocd_nl_result_app_respond(ep, conns, dbw, r);

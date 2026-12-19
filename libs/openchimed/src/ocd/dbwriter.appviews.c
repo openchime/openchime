@@ -412,6 +412,9 @@ static char *errors_one(const char *what) {
 
 ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
     const int on_view = j->app_surface == OCW_APP_SURFACE_VIEW;
+    /* An external select's options asked for (block_suggestion, APPS.md
+     * §7.4): the same element found the same way; refusals are the answer's. */
+    const int options = j->type == OCD_JOB_APP_OPTIONS;
     app_target t;
     char pfx = 'C', chname[160] = "";
     int pub = 0;
@@ -428,10 +431,12 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
     if (on_view) {
         if (view_load(db, j->message_id, &v) != 0 || v.user != j->user_id || target_of(db, v.install, 0, &t) != 0) {
             view_row_free(&v);
+            if (options) return ocd_dbw_app_options_res(j, NULL, "That is no longer open.");
             return view_res(j, OCW_APP_VIEW_CLOSE, j->user_id, j->message_id, NULL, NULL, NULL);   /* gone: closed here too */
         }
         if (oct_blocks_view_parse(v.json, strlen(v.json), 0, &vw, err, sizeof err) != 0) {
             view_row_free(&v);
+            if (options) return ocd_dbw_app_options_res(j, NULL, "That is no longer open.");
             return view_res(j, OCW_APP_VIEW_CLOSE, j->user_id, j->message_id, &t, NULL, NULL);
         }
     } else {
@@ -468,10 +473,24 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
     int acts = e && (oct_blocks_el_interactive(e) ||
                      (doc->b[j->app_block].type == OCT_BK_INPUT && doc->b[j->app_block].dispatch_action));
     if (e && doc->b[j->app_block].type == OCT_BK_INPUT && !doc->b[j->app_block].dispatch_action) acts = 0;
+    /* Options: only an external select's, for as much typed as it asks. */
+    if (options) acts = e && e->type == OCT_EL_EXTERNAL_SELECT;   /* an input's too: a modal's form loads them */
+    if (options && e && strlen(j->app_text ? j->app_text : "") < e->min_length) acts = 0;
     if (!t.socket && (!t.url[0] || !t.secret_hex[0])) acts = -1;
     owh_sb js = { 0 };
     char bid[260], aid[260];
-    if (acts > 0) {
+    if (acts > 0 && options) {
+        block_id_of(&doc->b[j->app_block], j->app_block, bid, sizeof bid);
+        action_id_of(e, j->app_block, j->app_el, aid, sizeof aid);
+        ocd_dbw_sb_str(&js, "{\"type\":\"block_suggestion\",");
+        put_team_user(db, &js, j->user_id, t.install);
+        ocd_dbw_sb_str(&js, ",\"action_id\":");
+        ocd_dbw_sb_jstr(&js, aid);
+        ocd_dbw_sb_str(&js, ",\"block_id\":");
+        ocd_dbw_sb_jstr(&js, bid);
+        ocd_dbw_sb_str(&js, ",\"value\":");
+        ocd_dbw_sb_jstr(&js, j->app_text ? j->app_text : "");
+    } else if (acts > 0) {
         block_id_of(&doc->b[j->app_block], j->app_block, bid, sizeof bid);
         action_id_of(e, j->app_block, j->app_el, aid, sizeof aid);
         ocd_dbw_sb_str(&js, "{\"type\":\"block_actions\",");
@@ -491,6 +510,7 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
     if (acts <= 0) {
         free(js.p); free(blocks_json); free(msg_text);
         oct_blocks_free(&d); oct_blocks_view_free(&vw); view_row_free(&v);
+        if (options) return ocd_dbw_app_options_res(j, NULL, acts < 0 ? "The app has no address for this." : "That has no options to load.");
         if (on_view) return view_res(j, OCW_APP_VIEW_ERRORS, j->user_id, j->message_id, &t, NULL,
                                      errors_one(acts < 0 ? "The app has no address for this." : "That cannot be chosen."));
         return ocd_dbw_app_refuse(j, t.bot, acts < 0 ? "%s has no address for this." : "%s cannot take that.", t.name);
@@ -502,8 +522,8 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
         view_json(db, &js, &v, t.bot, NULL);
         ocd_dbw_sb_str(&js, ",\"state\":{\"values\":{}}}");
     } else {
-        char rurl[600], ts[OCD_WEBAPI_TS_MAX];
-        if (ocd_dbw_app_mint_response(db, t.install, j, &resp, rurl, sizeof rurl) != 0) {
+        char rurl[600] = "", ts[OCD_WEBAPI_TS_MAX];
+        if (!options && ocd_dbw_app_mint_response(db, t.install, j, &resp, rurl, sizeof rurl) != 0) {
             free(js.p); free(blocks_json); free(msg_text); oct_blocks_free(&d);
             return ocd_dbw_app_refuse(j, t.bot, "%s could not be reached.", t.name);
         }
@@ -520,13 +540,17 @@ ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j) {
         ocd_dbw_sb_jstr(&js, msg_text ? msg_text : "");
         ocd_dbw_sb_str(&js, ",\"blocks\":");
         ocd_dbw_sb_str(&js, blocks_json);
-        ocd_dbw_sb_str(&js, "},\"state\":{\"values\":{}},\"response_url\":");
-        ocd_dbw_sb_jstr(&js, rurl);
-        ocd_dbw_sb_str(&js, "}");
-        can_post = ocd_dbw_app_bot_can_post(db, j->channel_id, t.bot, pub);
+        if (options) ocd_dbw_sb_str(&js, "}}");   /* no state, and no response_url: options are answered at once */
+        else {
+            ocd_dbw_sb_str(&js, "},\"state\":{\"values\":{}},\"response_url\":");
+            ocd_dbw_sb_jstr(&js, rurl);
+            ocd_dbw_sb_str(&js, "}");
+            can_post = ocd_dbw_app_bot_can_post(db, j->channel_id, t.bot, pub);
+        }
     }
     free(blocks_json); free(msg_text);
     oct_blocks_free(&d); oct_blocks_view_free(&vw); view_row_free(&v);
+    if (options) return deliver(j, &t, &js, OCD_APP_ON_OPTIONS, j->app_request, on_view ? 0 : j->channel_id, 0);
     return deliver(j, &t, &js, OCD_APP_ON_ACTION, resp, on_view ? 0 : j->channel_id, can_post);
 }
 

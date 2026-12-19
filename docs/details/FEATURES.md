@@ -1,6 +1,6 @@
 # OpenChime features
 
-Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 381 features in 28 areas, described by 4612 behaviours. Each behaviour is one fact.
+Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 381 features in 28 areas, described by 4614 behaviours. Each behaviour is one fact.
 
 Each behaviour is marked with where it applies:
 
@@ -5156,7 +5156,9 @@ Each behaviour is marked with where it applies:
 
 - Deliveries go out every second, a few at a time, and each outcome is recorded. *(Server)* — `integrations/webhooks_out`
 - An outgoing webhook's signing secret is 40 hex digits, stored encrypted. *(Server)* — `integrations/webhooks_out`
-- A delivery is tried 8 times, the first retry after 1 second, doubling after. *(Server)* — `integrations/webhooks_out`
+- A failed delivery is retried on Slack's schedule: after 1 second, a minute, five minutes, then hourly, until 24 hours after the first attempt. *(Server)* — `integrations/webhooks_out`
+- An address that fails a delivery with X-Slack-No-Retry: 1 is not retried. *(Server)* — `integrations/webhooks_out`
+- Webhooks receive channel_created, team_join, pin_added, pin_removed and emoji_changed, and a reply sent to the channel too as a thread_broadcast message. *(Server)* — `integrations/webhooks_out`
 - A webhook that keeps failing for 24 hours is turned off. *(Server)* — `integrations/webhooks_app`
 - Webhooks receive member_joined_channel and member_left_channel events. *(Server)* — `integrations/webhooks_out`
 - Webhooks watch named channels only; DMs, group messages and encrypted conversations never produce events. *(Server)* — `integrations/webhooks_out`

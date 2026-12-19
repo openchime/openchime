@@ -11,6 +11,7 @@
 #include "oct/blocks.h"
 #include "ocg/blocks.h"
 #include "ocg/composer.h"
+#include "ocg/feedback.h"
 #include "ocg/modal.h"
 #include "ocg/platform.h"
 #include "ocs/port.h"
@@ -300,6 +301,60 @@ static void act_typed(ocg_window *hwnd, const target *t, const oct_bk_block *b, 
     took(t, b, out);
 }
 
+/* An external select (APPS.md §7.4): what to search for, asked; the app
+ * asked for options for it; its answer, when it comes (ocg_appviews_tick),
+ * chosen from as a static select's. */
+static target   g_opt_target;
+static uint32_t g_opt_req;
+
+static void act_external(ocg_window *hwnd, const target *t, const oct_bk_block *b, const oct_bk_el *e) {
+    ocg_text_field f;
+    memset(&f, 0, sizeof f);
+    f.kind = OCG_FF_TEXT;
+    f.label = "Search";
+    char need[80] = "";
+    if (e->min_length) snprintf(need, sizeof need, "Type at least %u character%s", e->min_length, e->min_length == 1 ? "" : "s");
+    const char *title = e->text && e->text[0] ? e->text : b->label ? b->label : "Search";
+    for (;;) {
+        f.hint = need[0] ? need : NULL;
+        if (!ask(hwnd, title, &f, 1)) return;
+        if (strlen(f.value) >= e->min_length) break;
+        ocg_modal_form_err_field_set(0);
+    }
+    uint32_t req = ocg_ui_client() ? oca_client_app_options(ocg_ui_client(), t->channel, t->message, t->view, (unsigned)t->block,
+                                                            t->el, f.value) : 0;
+    if (!req) return;
+    g_opt_target = *t;
+    g_opt_req = req;
+}
+
+void ocg_appviews_tick(ocg_window *hwnd) {
+    oca_model *m = (oca_model *)ocg_ui_model();
+    if (!g_opt_req || !m || ocg_ui_form_open()) return;
+    char *json = NULL, why[200];
+    if (!oca_model_take_app_options(m, g_opt_req, &json, why, sizeof why)) return;
+    g_opt_req = 0;
+    target t;
+    const oct_bk_doc *d = doc_of(m, g_opt_target.owner, &t);
+    t.block = g_opt_target.block; t.el = g_opt_target.el;
+    const oct_bk_el *e = d ? ocg_blocks_el(d, t.block, t.el) : NULL;
+    oct_bk_el opts;
+    char err[160];
+    if (!e || !json || oct_blocks_options_parse(json, strlen(json), 0, &opts, err, sizeof err) != 0) {
+        free(json);
+        if (e && why[0]) (void)ocg_feedback_failed(why);
+        return;
+    }
+    free(json);
+    if (!opts.n_opts) (void)ocg_feedback_failed("Nothing matches that.");
+    else {
+        opts.multi = e->multi;
+        opts.text = e->text ? strdup(e->text) : NULL;
+        act_select(hwnd, &t, &d->b[t.block], &opts, ocg_blocks_value(t.owner, t.block, t.el));
+    }
+    oct_blocks_el_free(&opts);
+}
+
 void ocg_appviews_press(ocg_window *hwnd, int i) {
     const oca_model *m = ocg_ui_model();
     if (!m || i < 0 || i >= ocg_blocks_n_hits()) return;
@@ -338,7 +393,7 @@ void ocg_appviews_press(ocg_window *hwnd, int i) {
         return;
     case OCT_EL_EXTERNAL_SELECT:
         if (e->n_opts) act_select(hwnd, &t, b, e, cur);
-        else act_typed(hwnd, &t, b, e, cur);
+        else act_external(hwnd, &t, b, e);
         return;
     default:
         act_typed(hwnd, &t, b, e, cur);

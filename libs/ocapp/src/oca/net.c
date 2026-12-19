@@ -3461,6 +3461,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->body = slice_text(as.bot_token);
                 e->topic = slice_text(as.app_level_token);
                 e->preview = slice_text(as.signing_secret);
+                e->blocks = slice_text(as.client_secret);   /* APP_SECRETS: the OAuth client secret */
                 oca_queue_push(to_ui, e);
             }
         } else if (hdr.msg_type == OCW_MSG_EPHEMERAL) {
@@ -3485,6 +3486,16 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->channel_id = mb.channel_id;
                 e->message_id = mb.message_id;
                 e->blocks = slice_text(mb.blocks);
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_OPTIONS) {
+            ocw_app_options ao;
+            if (ocw_decode_app_options(&p, &ao) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_OPTIONS);
+            if (e) {
+                e->req_id = ao.request;
+                e->blocks = slice_text(ao.options);
+                e->body = slice_text(ao.error);
                 oca_queue_push(to_ui, e);
             }
         } else if (hdr.msg_type == OCW_MSG_APP_VIEW) {
@@ -5871,7 +5882,7 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             if (er == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_SET_APP_SECRET || c->type == OCA_CMD_ROTATE_APP_HOOK || c->type == OCA_CMD_APP_LINKS ||
-            c->type == OCA_CMD_APP_LINK_REVOKE) {
+            c->type == OCA_CMD_APP_LINK_REVOKE || c->type == OCA_CMD_ROTATE_APP_CLIENT_SECRET) {
             uint8_t buf[OCW_APP_SECRET_VALUE_MAX + 256]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
             ocw_result er;
             if (c->type == OCA_CMD_SET_APP_SECRET) {
@@ -5880,6 +5891,9 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             } else if (c->type == OCA_CMD_ROTATE_APP_HOOK) {
                 ocw_rotate_app_hook m = { c->message_id };
                 er = ocw_encode_rotate_app_hook(&w, OCW_PROTOCOL_VERSION, &m);
+            } else if (c->type == OCA_CMD_ROTATE_APP_CLIENT_SECRET) {
+                ocw_rotate_app_client_secret m = { c->message_id };
+                er = ocw_encode_rotate_app_client_secret(&w, OCW_PROTOCOL_VERSION, &m);
             } else if (c->type == OCA_CMD_APP_LINKS) {
                 ocw_app_links_get m = { (uint8_t)(c->channel_id ? 1 : 0) };
                 er = ocw_encode_app_links_get(&w, OCW_PROTOCOL_VERSION, &m);
@@ -5891,6 +5905,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             for (volatile uint8_t *z = buf; z < buf + w.len; z++) *z = 0;   /* a secret's value */
             if (c->type == OCA_CMD_SET_APP_SECRET && c->body2)
                 for (volatile char *z = c->body2; *z; z++) *z = 0;
+        }
+        if (c->type == OCA_CMD_APP_OPTIONS) {
+            uint8_t buf[2200];
+            ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_app_options_get m = { c->req_id, c->app_kind, c->channel_id, c->message_id, c->app_install, c->app_block, c->app_el,
+                                      ocw_slice_str(c->body ? c->body : "") };
+            if (ocw_encode_app_options_get(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_APP_ACTION || c->type == OCA_CMD_APP_VIEW_SUBMIT || c->type == OCA_CMD_APP_HOME) {
             static uint8_t buf[OCW_BLOCKS_MAX + 128];

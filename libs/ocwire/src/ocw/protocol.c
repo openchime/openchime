@@ -7200,6 +7200,7 @@ ocw_result ocw_encode_app_secrets(ocw_wbuf *w, uint16_t version, const ocw_app_s
     ocw_w_str(w, m->bot_token);
     ocw_w_str(w, m->app_level_token);
     ocw_w_str(w, m->signing_secret);
+    ocw_w_str(w, m->client_secret);
     return frame_end(w, off);
 }
 
@@ -7208,6 +7209,18 @@ ocw_result ocw_decode_app_secrets(ocw_rbuf *p, ocw_app_secrets *m) {
     m->bot_token = ocw_r_str(p);
     m->app_level_token = ocw_r_str(p);
     m->signing_secret = ocw_r_str(p);
+    m->client_secret = ocw_r_str(p);
+    return r_done(p);
+}
+
+ocw_result ocw_encode_rotate_app_client_secret(ocw_wbuf *w, uint16_t version, const ocw_rotate_app_client_secret *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_ROTATE_APP_CLIENT_SECRET);
+    ocw_w_u64(w, m->install_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_rotate_app_client_secret(ocw_rbuf *p, ocw_rotate_app_client_secret *m) {
+    m->install_id = ocw_r_u64(p);
     return r_done(p);
 }
 
@@ -7448,6 +7461,50 @@ ocw_result ocw_decode_app_action(ocw_rbuf *p, ocw_app_action *m) {
     m->el = (int16_t)ocw_r_u16(p);
     m->value = ocw_r_lstr(p);
     if (!p->underflow && (m->surface > OCW_APP_SURFACE_VIEW || m->el < -1 || m->value.len > OCW_BLOCKS_MAX)) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+
+ocw_result ocw_encode_app_options_get(ocw_wbuf *w, uint16_t version, const ocw_app_options_get *m) {
+    if (m->query.len > 2000) return OCW_E_MALFORMED;
+    size_t off = frame_begin(w, version, OCW_MSG_APP_OPTIONS_GET);
+    ocw_w_u32(w, m->request);
+    ocw_w_u8(w, m->surface);
+    ocw_w_u64(w, m->channel_id);
+    ocw_w_u64(w, m->message_id);
+    ocw_w_u64(w, m->view_id);
+    ocw_w_u16(w, m->block);
+    ocw_w_u16(w, (uint16_t)m->el);
+    ocw_w_str(w, m->query);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_app_options_get(ocw_rbuf *p, ocw_app_options_get *m) {
+    m->request = ocw_r_u32(p);
+    m->surface = ocw_r_u8(p);
+    m->channel_id = ocw_r_u64(p);
+    m->message_id = ocw_r_u64(p);
+    m->view_id = ocw_r_u64(p);
+    m->block = ocw_r_u16(p);
+    m->el = (int16_t)ocw_r_u16(p);
+    m->query = ocw_r_str(p);
+    if (!p->underflow && (m->surface > OCW_APP_SURFACE_VIEW || m->el < -1 || m->query.len > 2000)) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+
+ocw_result ocw_encode_app_options(ocw_wbuf *w, uint16_t version, const ocw_app_options *m) {
+    if (m->options.len > OCW_BLOCKS_MAX || m->error.len > 400) return OCW_E_MALFORMED;
+    size_t off = frame_begin(w, version, OCW_MSG_APP_OPTIONS);
+    ocw_w_u32(w, m->request);
+    ocw_w_lstr(w, m->options);
+    ocw_w_str(w, m->error);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_app_options(ocw_rbuf *p, ocw_app_options *m) {
+    m->request = ocw_r_u32(p);
+    m->options = ocw_r_lstr(p);
+    m->error = ocw_r_str(p);
+    if (!p->underflow && (m->options.len > OCW_BLOCKS_MAX || m->error.len > 400)) return OCW_E_MALFORMED;
     return r_done(p);
 }
 

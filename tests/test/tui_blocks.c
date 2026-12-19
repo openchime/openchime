@@ -177,7 +177,39 @@ static void test_values_and_views(void) {
     oct_blocks_view_free(&v);
 }
 
+/* An external select (APPS.md §7.4): a search at a prompt until its app's
+ * options come; then those are its menu, and the one picked is its value. */
+static void test_external(void) {
+    static const char EXT[] = "[{\"type\":\"actions\",\"elements\":["
+        "{\"type\":\"external_select\",\"action_id\":\"fruit\",\"placeholder\":{\"type\":\"plain_text\",\"text\":\"Fruit\"}},"
+        "{\"type\":\"multi_external_select\",\"action_id\":\"fruits\",\"placeholder\":{\"type\":\"plain_text\",\"text\":\"Fruits\"}}]}]";
+    oct_bk_doc d; char err[160];
+    CHECK(oct_blocks_parse(EXT, strlen(EXT), OCT_BK_SURFACE_MESSAGE, 1, &d, err, sizeof err) == 0);
+    ocui_bk_choice c[8];
+    int n = ocui_blocks_choices(&d, NULL, NULL, c, 8);
+    CHECK(n == 2 && c[0].kind == OCUI_BK_PROMPT && !strcmp(c[0].label, "Fruit: (empty)") && c[1].kind == OCUI_BK_PROMPT);
+    static const char OPTS[] = "{\"option_groups\":["
+        "{\"label\":{\"type\":\"plain_text\",\"text\":\"Tree\"},\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Apple\"},\"value\":\"apple\"}]},"
+        "{\"label\":{\"type\":\"plain_text\",\"text\":\"Vine\"},\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Grape\"},\"value\":\"grape\"}]}]}";
+    oct_bk_el got;
+    CHECK(oct_blocks_options_parse(OPTS, strlen(OPTS), 0, &got, err, sizeof err) == 0 && got.n_opts == 2);
+    char rows[8][160];
+    CHECK(ocui_blocks_options(&got, NULL, rows, 8) == 2 && !strcmp(rows[0], "( ) Apple") && !strcmp(rows[1], "( ) Grape"));
+    char *v = oct_blocks_toggle(&got, NULL, 1);
+    CHECK(v && !strcmp(v, "grape"));
+    CHECK(ocui_blocks_options(&got, v, rows, 8) == 2 && !strcmp(rows[1], "(*) Grape"));
+    free(v);
+    /* The multi one: each picked is added. */
+    got.multi = 1;
+    v = oct_blocks_toggle(&got, "apple", 1);
+    CHECK(v && !strcmp(v, "apple\ngrape"));
+    free(v);
+    oct_blocks_el_free(&got);
+    oct_blocks_free(&d);
+}
+
 int run_tui_blocks_tests(void) {
+    test_external();
     test_text();
     test_choices();
     test_answers();

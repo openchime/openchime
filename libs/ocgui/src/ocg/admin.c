@@ -168,6 +168,11 @@ static const wh_events g_wh_events[] = {
     { "channel_archive",       "A channel archived" },
     { "channel_unarchive",     "A channel unarchived" },
     { "user_change",           "A person's profile changed, in any channel" },
+    { "channel_created",       "A public channel made, in any channel" },
+    { "team_join",             "Someone joined the workspace, in any channel" },
+    { "pin_added",             "A message pinned" },
+    { "pin_removed",           "A message unpinned" },
+    { "emoji_changed",         "A custom emoji added, renamed or removed, in any channel" },
 };
 
 int ocg_admin_emoji_admin_key(ocg_window *hwnd, int vk) {

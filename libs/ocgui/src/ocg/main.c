@@ -2086,6 +2086,7 @@ static int on_tick(ocg_window *hwnd) {
         if (ocg_ui_client()) {
             oca_client_tick(ocg_ui_client());
             settings_keep();
+            ocg_appviews_tick(hwnd);                 /* an external select's options, come */
             ocg_messagemenu_downloads_tick(ocg_ui_model());
             /* The conversation on screen, scrolled to its end, in the window
              * the user is looking at, is read: what the badge counted has been

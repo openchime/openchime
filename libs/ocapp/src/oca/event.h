@@ -622,6 +622,7 @@ enum {
     OCA_EV_APP_COMMANDS,    /* APP_COMMANDS: channel_id, app_cmds/n_app_cmds the whole list (heap, taken by the model) */
     OCA_EV_MESSAGE_BLOCKS,  /* MESSAGE_BLOCKS: channel_id, message_id, blocks its JSON ("" none) */
     OCA_EV_APP_VIEW,        /* APP_VIEW: a modal or the Home tab (app_op, message_id, app_install, app_bot, body, blocks, app_errors) */
+    OCA_EV_APP_OPTIONS,     /* APP_OPTIONS: req_id the request, blocks the options' JSON ("" none), body why none */
     OCA_EV_ALT_TEXT,        /* ALT_TEXT: channel/message, parent_id the attachment, body the description */
     OCA_EV_BOOKMARKS,       /* BOOKMARKS: channel_id, bms/n_bms the whole list (heap, taken by the model) */
     OCA_EV_CHANNEL_FEEDS,   /* CHANNEL_FEEDS: channel_id, feeds/n_feeds the whole list (heap, taken by the model) */
@@ -1179,6 +1180,8 @@ enum {
     OCA_CMD_APP_HOME,       /* app_install the bot */
     OCA_CMD_SET_APP_SECRET, /* message_id the install, body the name, body2 the value ("" removes it) */
     OCA_CMD_ROTATE_APP_HOOK, /* message_id the install */
+    OCA_CMD_ROTATE_APP_CLIENT_SECRET, /* message_id the install */
+    OCA_CMD_APP_OPTIONS,    /* as APP_ACTION, body what was typed, req_id the request */
     OCA_CMD_APP_LINKS,      /* channel_id 1: everyone's */
     OCA_CMD_APP_LINK_REVOKE, /* message_id the install, channel_id the person, body the provider */
     OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */

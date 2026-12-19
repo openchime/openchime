@@ -16,7 +16,7 @@
 static const char *const OWH_EVENTS[] = {
     "message", "reaction_added", "reaction_removed", "member_joined_channel",
     "member_left_channel", "channel_rename", "channel_archive", "channel_unarchive",
-    "user_change",
+    "user_change", "channel_created", "team_join", "pin_added", "pin_removed", "emoji_changed",
 };
 
 /* Incoming webhooks (REQ-170, ARCH-32). CREATE_WEBHOOK mints a per-channel token
@@ -548,10 +548,48 @@ ocd_dbres *ocd_dbw_process_owh_take(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* The retry schedule, Slack's, for apps and outgoing webhooks alike: the
+ * wait after the n-th failed attempt, the last repeated. */
+static const uint32_t RETRY_AFTER_MS[] = { 1000u, 60u * 1000u, 5u * 60u * 1000u, 60u * 60u * 1000u };
+
+uint64_t ocd_dbw_owh_retry_at(uint64_t first_at, uint32_t failed, uint64_t now) {
+    if (!failed) failed = 1;
+    size_t n = sizeof RETRY_AFTER_MS / sizeof RETRY_AFTER_MS[0];
+    uint64_t at = now + RETRY_AFTER_MS[failed <= n ? failed - 1 : n - 1];
+    return at - first_at > OCD_OUTWH_RETRY_FOR_MS ? 0 : at;
+}
+
+/* A failed delivery in `table` (attempts `attempts` before this one, first
+ * tried at `first_at`, 0 when this was the first): its next try written, or
+ * the delivery dropped when the endpoint said not to retry or the schedule
+ * has run out. */
+static void delivery_failed(sqlite3 *db, const char *table, const ocd_job *j, uint32_t attempts, uint64_t first_at, uint64_t now) {
+    const char *why = j->owh_reason ? j->owh_reason : "";
+    if (!first_at) first_at = now;
+    uint64_t at = strcmp(why, OCD_OUTWH_NO_RETRY) ? ocd_dbw_owh_retry_at(first_at, attempts + 1, now) : 0;
+    char sql[160];
+    if (!at) {
+        snprintf(sql, sizeof sql, "DELETE FROM %s WHERE id=?1;", table);
+        owh_exec_id(db, sql, j->owh_delivery);
+        return;
+    }
+    snprintf(sql, sizeof sql, "UPDATE %s SET attempts=?2, next_at_ms=?3, last_reason=?4, first_at_ms=?5 WHERE id=?1;", table);
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
+        sqlite3_bind_int  (st, 2, (int)(attempts + 1));
+        sqlite3_bind_int64(st, 3, (sqlite3_int64)at);
+        sqlite3_bind_text (st, 4, why, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(st, 5, (sqlite3_int64)first_at);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 /* A delivery's outcome. Success ends it and the webhook's failing; a failure
- * is tried again after 1 s, doubling, up to OCD_OUTWH_ATTEMPTS in all. A
- * webhook failing for a day is turned off, every owner and admin is told, and
- * the change is audited. */
+ * is tried again on the schedule above (delivery_failed). A webhook failing
+ * for a day is turned off, every owner and admin is told, and the change is
+ * audited. */
 /* Socket Mode's take: an install's waiting events, for its connections. */
 ocd_dbres *ocd_dbw_process_app_sock_take(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
@@ -592,31 +630,23 @@ ocd_dbres *ocd_dbw_process_app_sock_take(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
-/* An app's event's outcome: done, or tried again as a webhook's is, up to
- * OCD_OUTWH_ATTEMPTS in all; an app is never turned off for failing. */
+/* An app's event's outcome: done, or tried again as a webhook's is; an app
+ * is never turned off for failing. */
 static void app_delivery_done(sqlite3 *db, const ocd_job *j) {
     sqlite3_stmt *st = NULL;
     int attempts = -1;
-    if (sqlite3_prepare_v2(db, "SELECT attempts FROM app_deliveries WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+    uint64_t first_at = 0;
+    if (sqlite3_prepare_v2(db, "SELECT attempts, first_at_ms FROM app_deliveries WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
-        if (sqlite3_step(st) == SQLITE_ROW) attempts = sqlite3_column_int(st, 0);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            attempts = sqlite3_column_int(st, 0);
+            first_at = (uint64_t)sqlite3_column_int64(st, 1);
+        }
     }
     sqlite3_finalize(st);
     if (attempts < 0) return;                  /* its install went meanwhile */
-    if (j->owh_ok || (uint32_t)attempts + 1 >= OCD_OUTWH_ATTEMPTS) {
-        owh_exec_id(db, "DELETE FROM app_deliveries WHERE id=?1;", j->owh_delivery);
-        return;
-    }
-    attempts++;
-    if (sqlite3_prepare_v2(db, "UPDATE app_deliveries SET attempts=?2, next_at_ms=?3, last_reason=?4 WHERE id=?1;",
-                           -1, &st, NULL) == SQLITE_OK) {
-        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
-        sqlite3_bind_int  (st, 2, attempts);
-        sqlite3_bind_int64(st, 3, (sqlite3_int64)(dbw_now_ms() + ((uint64_t)OCD_OUTWH_FIRST_RETRY_MS << (attempts - 1))));
-        sqlite3_bind_text (st, 4, j->owh_reason ? j->owh_reason : "", -1, SQLITE_STATIC);
-        sqlite3_step(st);
-    }
-    sqlite3_finalize(st);
+    if (j->owh_ok) owh_exec_id(db, "DELETE FROM app_deliveries WHERE id=?1;", j->owh_delivery);
+    else delivery_failed(db, "app_deliveries", j, (uint32_t)attempts, first_at, dbw_now_ms());
 }
 
 ocd_dbres *ocd_dbw_process_owh_done(sqlite3 *db, const ocd_job *j) {
@@ -626,17 +656,18 @@ ocd_dbres *ocd_dbw_process_owh_done(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_OUTWH_DONE;
     if (j->owh_app) { app_delivery_done(db, j); return r; }
     uint64_t now = dbw_now_ms();
-    uint64_t hook = 0, failing = 0;
+    uint64_t hook = 0, failing = 0, first_at = 0;
     uint32_t attempts = 0;
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
-            "SELECT d.webhook_id, d.attempts, w.failing_since_ms FROM webhook_deliveries d"
+            "SELECT d.webhook_id, d.attempts, w.failing_since_ms, d.first_at_ms FROM webhook_deliveries d"
             "  JOIN outgoing_webhooks w ON w.id = d.webhook_id WHERE d.id=?1;", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
         if (sqlite3_step(st) == SQLITE_ROW) {
             hook = (uint64_t)sqlite3_column_int64(st, 0);
             attempts = (uint32_t)sqlite3_column_int(st, 1);
             failing = (uint64_t)sqlite3_column_int64(st, 2);
+            first_at = (uint64_t)sqlite3_column_int64(st, 3);
         }
     }
     sqlite3_finalize(st);
@@ -649,21 +680,7 @@ ocd_dbres *ocd_dbw_process_owh_done(sqlite3 *db, const ocd_job *j) {
         ocd_dbw_owh_txn_end(db, own);
         return r;
     }
-    attempts++;
-    if (attempts >= OCD_OUTWH_ATTEMPTS) {
-        owh_exec_id(db, "DELETE FROM webhook_deliveries WHERE id=?1;", j->owh_delivery);
-    } else {
-        st = NULL;
-        if (sqlite3_prepare_v2(db, "UPDATE webhook_deliveries SET attempts=?2, next_at_ms=?3, last_reason=?4 WHERE id=?1;",
-                               -1, &st, NULL) == SQLITE_OK) {
-            sqlite3_bind_int64(st, 1, (sqlite3_int64)j->owh_delivery);
-            sqlite3_bind_int  (st, 2, (int)attempts);
-            sqlite3_bind_int64(st, 3, (sqlite3_int64)(now + ((uint64_t)OCD_OUTWH_FIRST_RETRY_MS << (attempts - 1))));
-            sqlite3_bind_text (st, 4, j->owh_reason ? j->owh_reason : "", -1, SQLITE_STATIC);
-            sqlite3_step(st);
-        }
-        sqlite3_finalize(st);
-    }
+    delivery_failed(db, "webhook_deliveries", j, attempts, first_at, now);
     if (!failing) {
         st = NULL;
         if (sqlite3_prepare_v2(db, "UPDATE outgoing_webhooks SET failing_since_ms=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {

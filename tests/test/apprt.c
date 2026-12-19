@@ -297,6 +297,8 @@ static const char APP[] =
     "  await client.chat.update({ channel: 'C1', ts: '1', text: action.value });\n"
     "});\n"
     "app.view('modal1', async ({ ack, view }) => { await ack({ response_action: 'errors', errors: { b: view.state.values.b.a.value } }); });\n"
+    "app.options('fruit', async ({ ack, options }) => { await ack({ options: [{ text: { type: 'plain_text', text: options.value + '!' }, value: options.value }] }); });\n"
+    "app.options({ action_id: 'veg', block_id: 'b2' }, async ({ ack }) => { await ack({ options: [] }); });\n"
     "app.webhook(async ({ request }) => ({ status: 201, body: { got: JSON.parse(request.body).x } }));\n"
     "app.schedule('daily', async ({ client }) => {\n"
     "  const v = await app.store.get('k');\n"
@@ -350,6 +352,14 @@ static void test_listeners(void) {
     CHECK(run_is(rt, 5, "{\"type\":\"interactive\",\"body\":{\"type\":\"view_submission\",\"view\":{\"callback_id\":\"modal1\","
                         "\"state\":{\"values\":{\"b\":{\"a\":{\"value\":\"too short\"}}}}}}}",
                  OCD_APPRT_OK, "{\"response_action\":\"errors\",\"errors\":{\"b\":\"too short\"}}"));
+    /* An external select's options: its ack's body, by action_id, or by block_id too. */
+    CHECK(run_is(rt, 5, "{\"type\":\"interactive\",\"body\":{\"type\":\"block_suggestion\",\"action_id\":\"fruit\","
+                        "\"block_id\":\"b1\",\"value\":\"ap\"}}",
+                 OCD_APPRT_OK, "{\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"ap!\"},\"value\":\"ap\"}]}"));
+    CHECK(run_is(rt, 5, "{\"type\":\"interactive\",\"body\":{\"type\":\"block_suggestion\",\"action_id\":\"veg\","
+                        "\"block_id\":\"b2\",\"value\":\"c\"}}", OCD_APPRT_OK, "{\"options\":[]}"));
+    CHECK(run_is(rt, 5, "{\"type\":\"interactive\",\"body\":{\"type\":\"block_suggestion\",\"action_id\":\"veg\","
+                        "\"block_id\":\"other\",\"value\":\"c\"}}", OCD_APPRT_OK, ""));
     /* An inbound webhook: what the listener returns. */
     CHECK(run_is(rt, 5, "{\"type\":\"webhook\",\"body\":{\"method\":\"POST\",\"body\":\"{\\\"x\\\":3}\"}}", OCD_APPRT_OK,
                  "{\"status\":201,\"content_type\":\"application/json\",\"body\":\"{\\\"got\\\":3}\"}"));

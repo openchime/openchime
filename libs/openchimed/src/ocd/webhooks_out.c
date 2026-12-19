@@ -121,6 +121,8 @@ static int https_send(void *ctx, const char *url, const char *headers, const cha
         return -1;
     }
     out->status = r.status;
+    char nr[8];
+    out->no_retry = ocd_https_header(&r, "X-Slack-No-Retry", nr, sizeof nr) == 1 && !strcmp(nr, "1");
     out->body = r.body;           /* taken over */
     out->body_len = r.body_len;
     r.body = NULL;
@@ -169,7 +171,8 @@ static int post_signed(ocd_webhooks_out *o, uint64_t now_ms, const char *url, co
     memset(&rep, 0, sizeof rep);
     int sent = o->send(o->ctx, url, headers, body, len, timeout_ms, &rep);
     int ok = sent == 0 && rep.status >= 200 && rep.status < 300;
-    if (!ok) snprintf(reason, 24, "%s", sent != 0 ? (rep.timed_out ? "http_timeout" : "connection_failed") : "http_error");
+    if (!ok) snprintf(reason, 24, "%s", sent != 0 ? (rep.timed_out ? "http_timeout" : "connection_failed")
+                                       : rep.no_retry ? OCD_OUTWH_NO_RETRY : "http_error");
     if (keep) *keep = rep;
     else free(rep.body);
     return ok;

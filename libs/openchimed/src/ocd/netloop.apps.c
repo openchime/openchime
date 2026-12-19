@@ -123,6 +123,12 @@ int ocd_nl_frame_app(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_heade
         }
         break;
     }
+    case OCW_MSG_ROTATE_APP_CLIENT_SECRET: {
+        ocw_rotate_app_client_secret m;
+        if (ocw_decode_rotate_app_client_secret(&p, &m) != OCW_OK) return -1;
+        if ((j = ocd_job_new(OCD_JOB_APP_CLIENT_SECRET_ROTATE, c->conn_id))) j->app_install_id = m.install_id;
+        break;
+    }
     case OCW_MSG_ROTATE_APP_HOOK: {
         ocw_rotate_app_hook m;
         if (ocw_decode_rotate_app_hook(&p, &m) != OCW_OK) return -1;
@@ -221,10 +227,11 @@ void ocd_nl_result_apps(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
         return;
     }
     if (r->type != OCD_RES_APPS) return;
-    if (c && (r->app_bot_token || r->app_level_token || r->app_signing_secret)) {
+    if (c && (r->app_bot_token || r->app_level_token || r->app_signing_secret || r->app_client_secret)) {
         ocw_app_secrets s = { r->app_install_id, ocw_slice_str(r->app_bot_token ? r->app_bot_token : ""),
                               ocw_slice_str(r->app_level_token ? r->app_level_token : ""),
-                              ocw_slice_str(r->app_signing_secret ? r->app_signing_secret : "") };
+                              ocw_slice_str(r->app_signing_secret ? r->app_signing_secret : ""),
+                              ocw_slice_str(r->app_client_secret ? r->app_client_secret : "") };
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         send_frame(ep, conns, c, ocw_encode_app_secrets(&w, OCW_PROTOCOL_VERSION, &s), &w);
         ocx_e2e_wipe(ocd_nl_enc, w.len);   /* not left in the encode buffer */

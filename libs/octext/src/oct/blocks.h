@@ -78,7 +78,7 @@ typedef struct {
     char   **initial;               /* the initial values: option values, ids, a date, a time, text */
     size_t   n_initial;
     oct_bk_confirm *confirm;        /* or NULL */
-    uint32_t min_length, max_length, max_selected, max_files;
+    uint32_t min_length, max_length, max_selected, max_files;   /* an external select's min_length: its min_query_length, 3 unnamed */
     char    *min, *max;             /* a number input's bounds, as written; or NULL */
     uint8_t  conversation_filter;   /* a conversations select's include, as bits: 1 public, 2 private, 4 im, 8 mpim */
 } oct_bk_el;
@@ -159,6 +159,15 @@ int oct_blocks_el_interactive(const oct_bk_el *e);
 /* Names, as Slack writes them. */
 const char *oct_blocks_type_name(int type);
 const char *oct_blocks_el_name(const oct_bk_el *e);
+
+/* An app's answer to a block_suggestion (APPS.md §7.4): an object with
+ * `options`, or `option_groups` each with its own, up to 100 in all; none is
+ * an answer too. Read into `out`'s opts (a static select's, groups
+ * flattened in order). 0, or -1 with what is wrong in `err`. Free with
+ * oct_blocks_el_free. */
+#define OCT_BK_OPTIONS_MAX 100
+int  oct_blocks_options_parse(const char *js, size_t len, int strict, oct_bk_el *out, char *err, size_t cap);
+void oct_blocks_el_free(oct_bk_el *e);
 
 /* Values as a person sets them, shared by both clients. Whether option `k`
  * of `e` is chosen, by `value` (values one a line) or else its initial ones. */

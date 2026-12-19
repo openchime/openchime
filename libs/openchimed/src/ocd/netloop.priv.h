@@ -1367,6 +1367,9 @@ int  ocd_nl_appsock_run(int ep, conn **conns, uint64_t install, uint64_t tag, co
 int  ocd_nl_frame_app_commands(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_header hdr, ocw_rbuf p);
 void ocd_nl_result_app_commands(int ep, conn **conns, ocd_dbres *r);
 void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
+/* An external select's options, or why none, to connection `conn_id`, which
+ * asked for them by its number `request`. */
+void ocd_nl_app_options_send(int ep, conn **conns, uint64_t conn_id, uint32_t request, const char *options, const char *why);
 void ocd_nl_result_app_respond(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r);
 /* A run's answer: `ok` with what the app said (`body`, taken), or why not. */
 void ocd_nl_app_run_answered(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t tag, int ok, const char *reason, char *body);
@@ -1389,10 +1392,10 @@ int  ocd_nl_on_app_connect(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
 int  ocd_nl_webapi_app_call(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t call_id, uint64_t bot, uint64_t token_id,
                             const char *scopes, const char *base, const char *method, const char *args_json);
 int  ocd_nl_on_app_response(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw);
-/* A trigger_id used: 0 when it was good, for `install`, with who it was
- * made for in `*user`; -1 otherwise. Either way it is gone. */
 /* A trigger_id made for app bot `bot`, taken: good once, for
- * OCD_APP_TRIGGER_MS. 0 with the person it was made for, or -1. */
+ * OCD_APP_TRIGGER_MS. 0 with the person it was made for; or why not, as the
+ * convention's error names it. */
+enum { OCD_NL_TRIGGER_INVALID = -1, OCD_NL_TRIGGER_EXPIRED = -2, OCD_NL_TRIGGER_EXCHANGED = -3 };
 int  ocd_nl_trigger_take(const char *id, uint64_t bot, uint64_t *user);
 void ocd_nl_result_app_view(int ep, conn **conns, const ocd_dbres *r);
 int  ocd_nl_widget_ws_frame(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *data, size_t len);

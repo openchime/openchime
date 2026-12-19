@@ -24,7 +24,7 @@
 #include <unistd.h>
 
 #define RX_MAX FAKE_HTTP_MAX
-enum { RX_ECHO, RX_ECHO_JSON, RX_OK, RX_FAIL, RX_WRONG, RX_NONE, RX_YES, RX_NO };
+enum { RX_ECHO, RX_ECHO_JSON, RX_OK, RX_FAIL, RX_WRONG, RX_NONE, RX_YES, RX_NO, RX_NO_RETRY };
 
 /* A receiver, as the outgoing-request hook: answers each request as `mode[i]`
  * says -- RX_NONE is nobody there -- and keeps what came. */
@@ -51,14 +51,14 @@ static int receiver_hook(void *ctx, const ocd_https_req *rq, ocd_https_resp *r, 
         snprintf(challenge, sizeof challenge, "%.*s", (int)k, ch);
     }
     char reply[256];
-    int status = mode == RX_FAIL ? 500 : 200;
+    int status = mode == RX_FAIL || mode == RX_NO_RETRY ? 500 : 200;
     if (mode == RX_ECHO) snprintf(reply, sizeof reply, "%s", challenge);
     else if (mode == RX_ECHO_JSON) snprintf(reply, sizeof reply, "{\"challenge\":\"%s\"}", challenge);
     else if (mode == RX_WRONG) snprintf(reply, sizeof reply, "not-the-challenge");
     else if (mode == RX_YES) snprintf(reply, sizeof reply, "{\"verified\":true}");
     else if (mode == RX_NO) snprintf(reply, sizeof reply, "{\"verified\":false}");
     else snprintf(reply, sizeof reply, "ok");
-    return ocd_https_resp_set(r, status, NULL, reply, strlen(reply));
+    return ocd_https_resp_set(r, status, mode == RX_NO_RETRY ? "X-Slack-No-Retry: 1\r\n" : NULL, reply, strlen(reply));
 }
 
 /* Install `rx` answering `n` requests as `modes` says; the address it is at. */
@@ -202,8 +202,8 @@ static ocd_outwh_due due_for(uint64_t id, uint64_t hook, uint32_t attempts, cons
 static void test_deliveries(void) {
     static receiver rx;
     char url[96];
-    const int modes[] = { RX_OK, RX_FAIL };
-    rx_start(&rx, modes, 2, url, sizeof url);
+    const int modes[] = { RX_OK, RX_FAIL, RX_NO_RETRY };
+    rx_start(&rx, modes, 3, url, sizeof url);
     ocd_webhooks_out *o = ocd_webhooks_out_new(KEY, NULL, held_clock, NULL);
     CHECK(o != NULL);
     if (!o) return;
@@ -220,8 +220,12 @@ static void test_deliveries(void) {
     d = due_for(42, 5, 2, "http_timeout", url, payload, secret);
     ocd_webhooks_out_deliver(o, &d);
     CHECK(next_result(o, &r) && r.delivery == 42 && r.ok == 0 && strcmp(r.reason, "http_error") == 0);
+    /* Failed, saying X-Slack-No-Retry: the writer drops it. */
+    d = due_for(46, 5, 0, "", url, payload, secret);
+    ocd_webhooks_out_deliver(o, &d);
+    CHECK(next_result(o, &r) && r.delivery == 46 && r.ok == 0 && strcmp(r.reason, OCD_OUTWH_NO_RETRY) == 0);
     rx_end(&rx);
-    CHECK(rx.rec.seen == 2);
+    CHECK(rx.rec.seen == 3);
     CHECK(strcmp(rx.rec.body[0], payload) == 0);
     CHECK(signed_by(rx.rec.head[0], rx.rec.body[0], text));
     CHECK(strcasestr(rx.rec.head[0], "Content-Type: application/json") != NULL);   /* contract: the envelope is JSON */

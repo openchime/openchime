@@ -3856,11 +3856,19 @@ static void test_channel_mutability(void) {
     cleanup_db(path);
 }
 
-static uint8_t g_send_seq = 0;
+/* A helper's idempotency key: never one a test writes by hand (those are one
+ * byte repeated) and never the same twice. */
+static uint32_t g_send_seq = 0;
+static void seq_idem(uint8_t *idem) {
+    memset(idem, 0, OCD_IDEM_LEN);
+    idem[0] = 0xA5;
+    ++g_send_seq;
+    memcpy(idem + 1, &g_send_seq, sizeof g_send_seq);
+}
 static uint16_t send_to(ocd_dbwriter *w, uint64_t uid, uint64_t channel, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 94);
     j->user_id = uid; j->channel_id = channel;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     ocd_dbres *r = wait_result(w);
@@ -4466,7 +4474,7 @@ static ocd_dbres *list_reactions_r(ocd_dbwriter *w, uint64_t uid, uint64_t ch, u
 static uint64_t send_id(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 112);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     ocd_dbres *r = wait_result(w);
@@ -4603,7 +4611,7 @@ static void test_reactions(void) {
 static ocd_dbres *send_reply(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t parent, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND_REPLY, 120);
     j->user_id = uid; j->channel_id = ch; j->parent_id = parent;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -4612,7 +4620,7 @@ static ocd_dbres *send_reply(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_
 static ocd_dbres *send_reply_also(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t parent, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND_REPLY, 120);
     j->user_id = uid; j->channel_id = ch; j->parent_id = parent; j->also_channel = 1;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -7756,7 +7764,7 @@ static uint64_t send_fanout(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const ch
                             uint64_t who, int *reached) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 73);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     ocd_dbres *r = wait_result(w);
@@ -12336,7 +12344,7 @@ static const struct ocd_replay_poll *poll_of(const ocd_dbres *r, uint64_t mid) {
 static ocd_dbres *todo_send(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 112);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -14146,7 +14154,7 @@ static int64_t raw_num(const char *path, const char *sql, uint64_t id);   /* bel
 static ocd_dbres *pp_send(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 64);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -14248,7 +14256,7 @@ static ocd_dbres *cc_open_dm(ocd_dbwriter *w, uint64_t self, uint64_t other, int
 static ocd_dbres *pp_send_cc(ocd_dbwriter *w, uint64_t uid, uint64_t ch, const char *body) {
     ocd_job *j = ocd_job_new(OCD_JOB_SEND, 64);
     j->user_id = uid; j->channel_id = ch;
-    memset(j->idem, ++g_send_seq, OCD_IDEM_LEN);
+    seq_idem(j->idem);
     ocd_job_set_body(j, body, strlen(body));
     ocd_dbwriter_submit(w, j);
     return wait_result(w);
@@ -17355,6 +17363,71 @@ static void test_outgoing_webhooks(void) {
     CHECK(owh_count(path, bare, want) == 1);
     CHECK(owh_count(path, bare, "\"real_name\":\"Bob \\\"Builder\\\"\"") == 1);   /* escaped as JSON */
     CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id=?1;", bare) == 1);
+    /* Slack's other events (WEBHOOKS.md §2): a public channel made, someone
+     * joining, a pin and an unpin from its channels, custom emoji; and a reply
+     * sent to the channel too is a thread_broadcast. */
+    {
+        r = owh_create(w, own, "https://more.example/in", "emoji_changed pin_removed team_join pin_added channel_created", two, 2, secret);
+        CHECK(r && r->type == OCD_RES_OUTWH_SECRET);
+        uint64_t more = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+        CHECK(ret_count(path, "SELECT events='channel_created team_join pin_added pin_removed emoji_changed'"
+                              " FROM outgoing_webhooks WHERE id=?1;", more) == 1);   /* the catalog's order */
+        r = create_channel(w, own, "hooks-made", 1);
+        uint64_t made = r ? r->channel_id : 0;
+        ocd_dbres_free(r);
+        CHECK(made);
+        snprintf(want, sizeof want, "\"type\":\"channel_created\",\"channel\":{\"id\":\"C%llu\",\"is_channel\":true,"
+                 "\"name\":\"hooks-made\"", (unsigned long long)made);
+        CHECK(owh_count(path, more, want) == 1);
+        snprintf(want, sizeof want, "\"creator\":\"U%llu\"", (unsigned long long)own);
+        CHECK(owh_count(path, more, want) == 1);
+        ocd_dbres_free(create_channel(w, own, "hooks-hidden", 0));          /* a private one: none */
+        CHECK(owh_count(path, more, "\"type\":\"channel_created\"") == 1);
+        CHECK(owh_count(path, hook, "\"type\":\"channel_created\"") == 0);   /* not taken */
+        uint64_t dana = reg(w, "hooks-dana", "pw", OCW_ROLE_MEMBER);
+        CHECK(dana);
+        snprintf(want, sizeof want, "\"type\":\"team_join\",\"user\":{\"id\":\"U%llu\"", (unsigned long long)dana);
+        CHECK(owh_count(path, more, want) == 1);
+        uint64_t pm = send_id(w, own, pub, "pin me");
+        CHECK(pm);
+        ocd_dbres_free(pin(w, own, pub, pm, OCW_PIN_ADD));
+        ocd_dbres_free(pin(w, own, pub, pm, OCW_PIN_ADD));                  /* already: nothing more */
+        snprintf(want, sizeof want, "\"type\":\"pin_added\",\"user\":\"U%llu\",\"channel_id\":\"C%llu\",\"item\":{\"type\":\"message\"",
+                 (unsigned long long)own, (unsigned long long)pub);
+        CHECK(owh_count(path, more, want) == 1);
+        CHECK(owh_count(path, more, "\"text\":\"pin me\"") == 1);
+        ocd_dbres_free(pin(w, own, pub, pm, OCW_PIN_REMOVE));
+        CHECK(owh_count(path, more, "\"type\":\"pin_removed\"") == 1);
+        CHECK(owh_count(path, more, "\"has_pins\":false") == 1);
+        uint64_t elsewhere = send_id(w, own, made, "not theirs");             /* a channel it does not name */
+        ocd_dbres_free(pin(w, own, made, elsewhere, OCW_PIN_ADD));
+        CHECK(owh_count(path, more, "\"type\":\"pin_added\"") == 1);
+        {
+            sqlite3 *raw = NULL;
+            CHECK(raw_open(path, &raw) == SQLITE_OK);
+            char sql[400];
+            snprintf(sql, sizeof sql, "INSERT INTO attachments(id,channel_id,message_id,uploader_id,storage_key,"
+                     "  filename,mime,size,sha256,created_at_ms) VALUES (91,1,NULL,%llu,'k91','h.png','image/png',10,x'00',1);",
+                     (unsigned long long)own);
+            CHECK(sqlite3_exec(raw, sql, NULL, NULL, NULL) == SQLITE_OK);
+            sqlite3_close(raw);
+        }
+        ocd_dbres_free(emoji_job(w, OCD_JOB_ADD_EMOJI, own, "hookmoji", NULL, 91));
+        CHECK(owh_count(path, more, "\"type\":\"emoji_changed\",\"subtype\":\"add\",\"name\":\"hookmoji\",\"value\":\"/api/file/F91\"") == 1);
+        ocd_dbres_free(emoji_job(w, OCD_JOB_RENAME_EMOJI, own, "hookmoji", "hookmoji2", 0));
+        CHECK(owh_count(path, more, "\"subtype\":\"rename\",\"old_name\":\"hookmoji\",\"new_name\":\"hookmoji2\"") == 1);
+        ocd_dbres_free(emoji_job(w, OCD_JOB_DELETE_EMOJI, own, "hookmoji2", NULL, 0));
+        CHECK(owh_count(path, more, "\"subtype\":\"remove\",\"names\":[\"hookmoji2\",\"hookmoji\"]") == 1);
+        r = send_reply_also(w, own, pub, pm, "to everyone");
+        CHECK(r && r->type == OCD_RES_REPLY_OK);
+        ocd_dbres_free(r);
+        CHECK(owh_count(path, hook, "\"subtype\":\"thread_broadcast\"") == 1);
+        r = send_reply(w, own, pub, pm, "to the thread");
+        ocd_dbres_free(r);
+        CHECK(owh_count(path, hook, "\"subtype\":\"thread_broadcast\"") == 1);
+        ocd_dbres_free(owh_job(w, OCD_JOB_OUTWH_DELETE, own, more, 0));
+    }
     /* Every delivery its own event id. */
     CHECK(ret_count(path, "SELECT COUNT(*) - COUNT(DISTINCT event_id) FROM webhook_deliveries WHERE ?1=?1;", 0) == 0);
     CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE event_id NOT LIKE 'Ev%' AND ?1=?1;", 0) == 0);
@@ -17399,24 +17472,59 @@ static void test_outgoing_webhooks(void) {
         sqlite3_finalize(st);
         sqlite3_close(db);
     }
-    /* A failure: tried again after 1 s, then 2 s, ..., the same event id. */
+    /* A failure: tried again on Slack's schedule -- after 1 s, a minute, five
+     * minutes, then hourly -- the same event id each time, until 24 hours
+     * after the first attempt. */
+    CHECK(ocd_dbw_owh_retry_at(0, 1, 0) == 1000 && ocd_dbw_owh_retry_at(0, 2, 1000) == 61000 &&
+          ocd_dbw_owh_retry_at(0, 3, 61000) == 361000 && ocd_dbw_owh_retry_at(0, 4, 361000) == 3961000 &&
+          ocd_dbw_owh_retry_at(0, 20, 3961000) == 7561000);
+    CHECK(ocd_dbw_owh_retry_at(0, 9, OCD_OUTWH_RETRY_FOR_MS - 3600000u) == OCD_OUTWH_RETRY_FOR_MS &&
+          ocd_dbw_owh_retry_at(0, 9, OCD_OUTWH_RETRY_FOR_MS - 3599999u) == 0);
     ocd_dbres_free(owh_done(w, dv, 0, "http_error"));
     CHECK(ret_count(path, "SELECT attempts FROM webhook_deliveries WHERE id=?1;", dv) == 1);
     CHECK(ret_count(path, "SELECT d.next_at_ms - w.failing_since_ms FROM webhook_deliveries d"
                           " JOIN outgoing_webhooks w ON w.id=d.webhook_id WHERE d.id=?1;", dv) == 1000);
+    CHECK(ret_count(path, "SELECT d.first_at_ms = w.failing_since_ms FROM webhook_deliveries d"
+                          " JOIN outgoing_webhooks w ON w.id=d.webhook_id WHERE d.id=?1;", dv) == 1);
     CHECK(ret_count(path, "SELECT last_reason='http_error' FROM webhook_deliveries WHERE id=?1;", dv) == 1);
-    for (uint32_t a = 1; a < OCD_OUTWH_ATTEMPTS; a++) {
-        clock_ahead((uint64_t)a * 120000u);
-        r = owh_take(w);
-        CHECK(r && r->n_owh_due == 1 && r->owh_due[0].id == dv && r->owh_due[0].attempts == a &&
-              evid && strcmp(r->owh_due[0].event_id, evid) == 0);
-        ocd_dbres_free(r);
-        ocd_dbres_free(owh_done(w, dv, 0, a == 1 ? "http_timeout" : "connection_failed"));
+    {
+        static const uint32_t wait[] = { 1000u, 60000u, 300000u };
+        uint64_t since = 1000;                  /* the next try, after the first */
+        uint32_t a = 1;
+        for (;; a++) {
+            uint64_t step = a <= 3 ? wait[a - 1] : 3600000u;
+            clock_ahead(step - 1);
+            r = owh_take(w);
+            CHECK(r && r->n_owh_due == 0);       /* not yet */
+            ocd_dbres_free(r);
+            clock_ahead(1);
+            r = owh_take(w);
+            int due = r && r->n_owh_due == 1 && r->owh_due[0].id == dv && r->owh_due[0].attempts == a &&
+                      evid && strcmp(r->owh_due[0].event_id, evid) == 0;
+            CHECK(due);
+            ocd_dbres_free(r);
+            if (!due) break;
+            ocd_dbres_free(owh_done(w, dv, 0, a == 1 ? "http_timeout" : "connection_failed"));
+            if (!ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE id=?1;", dv)) break;
+            since += a < 3 ? wait[a] : 3600000u;
+            CHECK(ret_count(path, "SELECT next_at_ms - first_at_ms FROM webhook_deliveries WHERE id=?1;", dv) == (int64_t)since);
+            if (a > 40) break;
+        }
+        /* Dropped at the try that would fall past 24 hours: 26 retries. */
+        CHECK(a == 26);
     }
     free(evid);
-    /* The eighth failure ends it. */
     CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE id=?1;", dv) == 0);
     CHECK(ret_count(path, "SELECT enabled FROM outgoing_webhooks WHERE id=?1;", hook) == 1);
+
+    /* Answered X-Slack-No-Retry: dropped at once, not retried. */
+    CHECK(send_id(w, own, pub, "not again") != 0);
+    r = owh_take(w);
+    CHECK(r && r->n_owh_due == 1);
+    dv = r && r->n_owh_due ? r->owh_due[0].id : 0;
+    ocd_dbres_free(r);
+    ocd_dbres_free(owh_done(w, dv, 0, OCD_OUTWH_NO_RETRY));
+    CHECK(ret_count(path, "SELECT COUNT(*) FROM webhook_deliveries WHERE id=?1;", dv) == 0);
 
     /* Failing for a day: turned off, owners and admins told, audited. */
     CHECK(send_id(w, own, pub, "still failing") != 0);
@@ -17672,6 +17780,89 @@ static void test_app_installs(void) {
     ocd_dbres_free(r);
     r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
     CHECK(r && r->type == OCD_RES_APPS && r->app_install_id != install && r->n_apps == 1 && r->apps[0].bot_user_id != bot);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* An external app's OAuth client secret (APPS.md §9.2): minted at its first
+ * upload and shown once; kept by a later upload and by an update; carried to
+ * the install; made anew by an owner or admin alone, the old one then
+ * refused, audited. */
+static int client_secret_is(const char *db, const char *key, const char *secret) {
+    sqlite3 *h = NULL;
+    int ok = raw_open(db, &h) == SQLITE_OK ? ocd_dbw_app_client_secret_ok(h, key, secret) : -1;
+    sqlite3_close(h);
+    return ok;
+}
+
+static void test_app_client_secret(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appcs", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    uint64_t bob = ocd_dbwriter_register_local(w, "bob", "pw-bob", OCW_ROLE_MEMBER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres *r = app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub);
+    ocd_dbres_free(r);
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+
+    /* The first upload: a secret, shown once, for the upload. */
+    r = upload(w, alice, app_manifest("1.0.0", "http", "\"chat:write\""));
+    CHECK(r && r->type == OCD_RES_APPS && r->app_client_secret && strlen(r->app_client_secret) == 64 && r->n_apps == 1 &&
+          r->app_install_id == r->apps[0].id);
+    char first[80] = "";
+    if (r && r->app_client_secret) snprintf(first, sizeof first, "%s", r->app_client_secret);
+    uint64_t pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_pending WHERE id=?1 AND length(client_secret_hash)=32;", pending) == 1);
+    CHECK(client_secret_is(db, "standup", first) == 1 && client_secret_is(db, "standup", "wrong") == 0);
+    /* Uploaded again while it waits: the same secret, not shown again. */
+    r = upload(w, alice, app_manifest("1.0.1", "http", "\"chat:write\""));
+    CHECK(r && r->type == OCD_RES_APPS && !r->app_client_secret);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    CHECK(client_secret_is(db, "standup", first) == 1);
+    /* Installed: the install holds it. */
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_install_id && !r->app_client_secret);
+    uint64_t install = r ? r->app_install_id : 0;
+    ocd_dbres_free(r);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM app_installs WHERE id=?1 AND length(client_secret_hash)=32;", install) == 1);
+    CHECK(client_secret_is(db, "standup", first) == 1);
+    /* An update keeps it. */
+    r = upload(w, alice, app_manifest("1.1.0", "http", "\"chat:write\""));
+    CHECK(r && r->type == OCD_RES_APPS && !r->app_client_secret);
+    pending = r && r->n_apps ? r->apps[0].id : 0;
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_APPROVE, alice, NULL, 0, pending, NULL);
+    ocd_dbres_free(r);
+    CHECK(client_secret_is(db, "standup", first) == 1);
+    /* Made anew: an owner's or admin's; the old one stops at once. */
+    r = app_job(w, OCD_JOB_APP_CLIENT_SECRET_ROTATE, bob, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = app_job(w, OCD_JOB_APP_CLIENT_SECRET_ROTATE, alice, NULL, 0, install, NULL);
+    CHECK(r && r->type == OCD_RES_APPS && r->app_client_secret && strlen(r->app_client_secret) == 64 && r->app_install_id == install &&
+          strcmp(r->app_client_secret, first) != 0);
+    char second[80] = "";
+    if (r && r->app_client_secret) snprintf(second, sizeof second, "%s", r->app_client_secret);
+    ocd_dbres_free(r);
+    CHECK(client_secret_is(db, "standup", first) == 0 && client_secret_is(db, "standup", second) == 1);
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.client_secret.rotate' AND actor_id=?1 AND outcome=1;", alice) == 1);
+    r = app_job(w, OCD_JOB_APP_CLIENT_SECRET_ROTATE, alice, NULL, 0, install + 99, NULL);
+    CHECK(r && r->type == OCD_RES_APP_ERR && r->err_code == OCW_ERR_APP_REFUSED);
     ocd_dbres_free(r);
     ocd_dbwriter_stop(w);
     oc_test_rmtree(dir);
@@ -18386,6 +18577,22 @@ static ocd_dbres *bot_call(ocd_dbwriter *w, uint64_t bot, const char *scopes, in
     return wait_result(w);
 }
 
+/* A read method a bot calls, on a reader's connection of the test's. */
+static ocd_dbres *bot_read(sqlite3 *db, uint64_t bot, const char *scopes, int method, const char *form) {
+    ocd_job *j = ocd_job_new(OCD_JOB_WEBAPI, 904);
+    ocd_webapi_args *a = calloc(1, sizeof *a);
+    if (!j || !a || ocd_webapi_args_read(NULL, 0, form, strlen(form), 0, 1, a) != 0) { free(a); ocd_job_free(j); return NULL; }
+    j->wa_args = a;
+    j->wa_method = (uint16_t)method;
+    j->user_id = bot;
+    j->wa_bot = 1;
+    j->wa_scopes = strdup(scopes);
+    j->wa_base = strdup("https://chat.example");
+    ocd_dbres *r = ocd_dbw_process_webapi_read(db, j);
+    ocd_job_free(j);
+    return r;
+}
+
 /* `r` answered ok (1) or with `error`, and freed; `body` gets its answer. */
 static int bot_ok(ocd_dbres *r, const char *error, char *body, size_t cap) {
     int ok = r && r->type == OCD_RES_WEBAPI && r->wa_body &&
@@ -18589,6 +18796,137 @@ static void test_app_bot_api(void) {
     snprintf(form, sizeof form, "channel=D%llu&text=x", (unsigned long long)dm);
     r = webapi_write(w, bot, 77, OCD_WA_CHAT_POST, form, NULL);
     CHECK(bot_ok(r, "channel_not_found", NULL, 0));
+
+    /* A /me message: stored as a person's is, read back as me_message. */
+    snprintf(form, sizeof form, "channel=C%llu&text=waves", (unsigned long long)news);
+    CHECK(bot_ok(bot_call(w, bot, "im:write", OCD_WA_CHAT_ME, form), "missing_scope", NULL, 0));
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_ME, form), NULL, body, sizeof body));
+    ocd_dbres_free(wait_result(w));                     /* the wire's message, after the answer */
+    snprintf(form, sizeof form, "\"channel\":\"C%llu\",\"ts\":\"", (unsigned long long)news);
+    CHECK(strstr(body, "\"ok\":true") && strstr(body, form) && !strstr(body, "\"message\":"));
+    CHECK(ret_count(db, "SELECT COUNT(*) FROM messages m JOIN actions a ON a.message_id=m.id WHERE m.author_id=?1 AND CAST(m.body AS TEXT)='/me waves';", bot) == 1);
+    snprintf(form, sizeof form, "channel=C%llu&text=", (unsigned long long)news);
+    CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_ME, form), "no_text", NULL, 0));
+    {
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        snprintf(form, sizeof form, "channel=C%llu&limit=1", (unsigned long long)news);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:history", OCD_WA_CONV_HISTORY, form), NULL, body, sizeof body));
+        CHECK(strstr(body, "\"subtype\":\"me_message\"") && strstr(body, "\"text\":\"waves\""));
+
+        /* bots.info: the bot as the convention describes one, its icons its
+         * picture; its own when it names none; a bot that is not one, or not
+         * there, bot_not_found. (Its scope is the method table's.) */
+        char want[160];
+        snprintf(form, sizeof form, "bot=B%llu", (unsigned long long)bot);
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, form), NULL, body, sizeof body));
+        uint64_t inst = (uint64_t)ret_count(db, "SELECT id FROM app_installs WHERE bot_user_id=?1;", bot);
+        snprintf(want, sizeof want, "\"bot\":{\"id\":\"B%llu\",\"deleted\":false,\"name\":\"Standup\",\"updated\":",
+                 (unsigned long long)bot);
+        CHECK(strstr(body, want) != NULL);
+        snprintf(want, sizeof want, "\"app_id\":\"A%llu\",\"user_id\":\"U%llu\",\"icons\":{\"image_36\":"
+                 "\"https://chat.example/api/file/F%llu\"", (unsigned long long)inst, (unsigned long long)bot, (unsigned long long)icon);
+        CHECK(strstr(body, want) && strstr(body, "\"image_72\":"));
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, ""), NULL, body, sizeof body) && strstr(body, want));
+        /* Its picture may be read by any token, as an avatar is seen by all. */
+        CHECK(ocd_dbw_webapi_file_seen(rd, icon, carol) == 1);
+        snprintf(form, sizeof form, "bot=B%llu", (unsigned long long)bob);
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, form), "bot_not_found", NULL, 0));
+        CHECK(bot_ok(bot_read(rd, bot, "users:read", OCD_WA_BOTS_INFO, "bot=Bx"), "bot_not_found", NULL, 0));
+        sqlite3_close(rd);
+    }
+
+    /* Its DMs and group DMs, listed with types=im,mpim under im:read and
+     * mpim:read, each kind under its own; read under im:history and
+     * mpim:history; by default, and to an agent, none. */
+    {
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        char dmid[40], grid[40], bobu[40];
+        snprintf(dmid, sizeof dmid, "\"id\":\"D%llu\"", (unsigned long long)dm);
+        snprintf(grid, sizeof grid, "\"id\":\"D%llu\"", (unsigned long long)group);
+        snprintf(bobu, sizeof bobu, "\"user\":\"U%llu\"", (unsigned long long)bob);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:read im:read mpim:read", OCD_WA_CONV_LIST, "types=im,mpim"), NULL, body, sizeof body));
+        CHECK(strstr(body, dmid) && strstr(body, grid) && strstr(body, "\"is_im\":true") && strstr(body, "\"is_mpim\":true") &&
+              strstr(body, bobu) && !strstr(body, "\"id\":\"C"));
+        CHECK(bot_ok(bot_read(rd, bot, "im:read", OCD_WA_CONV_LIST, "types=im,mpim"), NULL, body, sizeof body));
+        CHECK(strstr(body, dmid) && !strstr(body, grid));
+        CHECK(bot_ok(bot_read(rd, bot, "mpim:read", OCD_WA_USERS_CONVERSATIONS, "types=mpim"), NULL, body, sizeof body));
+        CHECK(!strstr(body, dmid) && strstr(body, grid) && strstr(body, "\"num_members\":3"));
+        CHECK(bot_ok(bot_read(rd, bot, "channels:read im:read mpim:read", OCD_WA_CONV_LIST, ""), NULL, body, sizeof body));
+        CHECK(!strstr(body, dmid) && !strstr(body, grid));
+        {
+            ocd_job *aj = ocd_job_new(OCD_JOB_WEBAPI, 905);
+            ocd_webapi_args *a = calloc(1, sizeof *a);
+            CHECK(aj && a && ocd_webapi_args_read(NULL, 0, "types=im,mpim", 13, 0, 1, a) == 0);
+            aj->wa_args = a; aj->wa_method = OCD_WA_CONV_LIST; aj->user_id = bot; aj->wa_bot = 0;
+            aj->wa_scopes = strdup("im:read mpim:read"); aj->wa_base = strdup("https://chat.example");
+            CHECK(bot_ok(ocd_dbw_process_webapi_read(rd, aj), NULL, body, sizeof body));
+            ocd_job_free(aj);
+            CHECK(!strstr(body, dmid) && !strstr(body, grid));
+        }
+        /* Read: the DM of two by im:history, the group by mpim:history. */
+        snprintf(form, sizeof form, "channel=D%llu", (unsigned long long)dm);
+        CHECK(bot_ok(bot_read(rd, bot, "mpim:history", OCD_WA_CONV_HISTORY, form), "missing_scope", NULL, 0));
+        CHECK(bot_ok(bot_read(rd, bot, "im:history", OCD_WA_CONV_HISTORY, form), NULL, body, sizeof body));
+        CHECK(strstr(body, "\"text\":\"morning\""));
+        CHECK(bot_ok(bot_read(rd, bot, "im:read", OCD_WA_CONV_INFO, form), NULL, body, sizeof body));
+        CHECK(strstr(body, dmid) && strstr(body, "\"is_im\":true") && strstr(body, bobu));
+        snprintf(form, sizeof form, "channel=D%llu", (unsigned long long)group);
+        CHECK(bot_ok(bot_read(rd, bot, "im:history", OCD_WA_CONV_HISTORY, form), "missing_scope", NULL, 0));
+        CHECK(bot_ok(bot_read(rd, bot, "mpim:history", OCD_WA_CONV_HISTORY, form), NULL, NULL, 0));
+        sqlite3_close(rd);
+    }
+
+    /* A message read back as Bolt reads one: its blocks; a bot's, the bot
+     * and its app; every one, the team. postMessage's own answer, history,
+     * a thread's replies and reactions.get all write it the same way. */
+    {
+        char team[80], want[200], ts[32] = "";
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        ocd_dbw_team_id(rd, team, sizeof team);
+        uint64_t inst = (uint64_t)ret_count(db, "SELECT id FROM app_installs WHERE bot_user_id=?1;", bot);
+        static const char BLOCKS[] = "[{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*hi*\"}}]";
+        char post[400];
+        snprintf(post, sizeof post, "channel=C%llu&text=hi&blocks=%s", (unsigned long long)news,
+                 "%5B%7B%22type%22%3A%22section%22%2C%22text%22%3A%7B%22type%22%3A%22mrkdwn%22%2C%22text%22%3A%22*hi*%22%7D%7D%5D");
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, post), NULL, body, sizeof body));
+        ocd_dbres_free(wait_result(w));
+        const char *t = strstr(body, "\"ts\":\"");
+        if (t) snprintf(ts, sizeof ts, "%.*s", (int)strcspn(t + 6, "\""), t + 6);
+        snprintf(want, sizeof want, "\"bot_id\":\"B%llu\",\"app_id\":\"A%llu\",\"bot_profile\":{\"id\":\"B%llu\",\"app_id\":\"A%llu\","
+                 "\"name\":\"Standup\"", (unsigned long long)bot, (unsigned long long)inst, (unsigned long long)bot, (unsigned long long)inst);
+        char tm[120];
+        snprintf(tm, sizeof tm, "\"team\":\"%s\"", team);
+        char icons[160];
+        snprintf(icons, sizeof icons, "\"icons\":{\"image_36\":\"https://chat.example/api/file/F%llu\"", (unsigned long long)icon);
+        CHECK(team[0] && ts[0] && strstr(body, "\"message\":{") && strstr(body, BLOCKS) && strstr(body, want) && strstr(body, tm) &&
+              strstr(body, icons));
+        snprintf(form, sizeof form, "channel=C%llu&limit=1", (unsigned long long)news);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:history", OCD_WA_CONV_HISTORY, form), NULL, body, sizeof body));
+        CHECK(strstr(body, BLOCKS) && strstr(body, want) && strstr(body, tm));
+        /* A reply in its thread, read back from the thread. */
+        snprintf(post, sizeof post, "channel=C%llu&text=more&thread_ts=%s", (unsigned long long)news, ts);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, post), NULL, NULL, 0));
+        ocd_dbres_free(wait_result(w));
+        snprintf(form, sizeof form, "channel=C%llu&ts=%s", (unsigned long long)news, ts);
+        CHECK(bot_ok(bot_read(rd, bot, "channels:history", OCD_WA_CONV_REPLIES, form), NULL, body, sizeof body));
+        CHECK(strstr(body, BLOCKS) && strstr(body, "\"text\":\"more\"") && strstr(body, want) && strstr(body, tm));
+        /* reactions.get. */
+        ret_sql(db, "INSERT INTO reactions(message_id, user_id, emoji, created_at_ms)"
+                    " SELECT MAX(id), (SELECT MIN(id) FROM users WHERE kind='human'), 'tada', 1 FROM messages WHERE parent_id IS NULL;");
+        snprintf(form, sizeof form, "channel=C%llu&timestamp=%s", (unsigned long long)news, ts);
+        CHECK(bot_ok(bot_read(rd, bot, "reactions:read", OCD_WA_REACT_GET, form), NULL, body, sizeof body));
+        CHECK(strstr(body, BLOCKS) && strstr(body, want) && strstr(body, tm) && strstr(body, "\"name\":\"tada\""));
+        /* A person's: the team, and no bot. */
+        r = webapi_write(w, alice, 78, OCD_WA_CHAT_POST, post, NULL);
+        CHECK(r && r->wa_ok && r->wa_body && strstr(r->wa_body, tm) && !strstr(r->wa_body, "\"bot_id\"") &&
+              !strstr(r->wa_body, "\"bot_profile\""));
+        ocd_dbres_free(r);
+        ocd_dbres_free(wait_result(w));
+        sqlite3_close(rd);
+    }
     ocd_dbwriter_stop(w);
     oc_test_rmtree(dir);
 }
@@ -18685,7 +19023,7 @@ static void test_app_oauth(void) {
     CHECK(access_refused(app_access(w, "other", code, OA_VER, APP_REDIRECT, NULL), "invalid_client_id"));
     app_round(w, alice, 1, code, sizeof code);
     ret_sql(db, "UPDATE oauth_approvals SET auth_code_until=1 WHERE auth_code_hash IS NOT NULL;");
-    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "invalid_code"));
+    CHECK(access_refused(app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL), "code_expired"));
     /* Declined: the page returns access_denied. */
     app_round(w, alice, 0, code, sizeof code);
 
@@ -18694,12 +19032,12 @@ static void test_app_oauth(void) {
     r = app_access(w, "standup", code, OA_VER, APP_REDIRECT, NULL);
     CHECK(r && r->type == OCD_RES_APP_OAUTH && r->app_json && strstr(r->app_json, "\"ok\":true") &&
           strstr(r->app_json, "\"token_type\":\"bot\"") && strstr(r->app_json, "\"scope\":\"chat:write\"") &&
-          strstr(r->app_json, "\"app_id\":\"standup\"") && strstr(r->app_json, "\"expires_in\":43200") &&
+          strstr(r->app_json, "\"expires_in\":43200") &&
           strstr(r->app_json, "\"is_enterprise_install\":false"));
     char access[128], refresh[128], want[64];
     json_str(r ? r->app_json : NULL, "access_token", access, sizeof access);
     json_str(r ? r->app_json : NULL, "refresh_token", refresh, sizeof refresh);
-    snprintf(want, sizeof want, "\"bot_user_id\":\"U%llu\"", (unsigned long long)bot);
+    snprintf(want, sizeof want, "\"bot_user_id\":\"U%llu\",\"app_id\":\"A%llu\"", (unsigned long long)bot, (unsigned long long)install);
     CHECK(r && r->app_json && strstr(r->app_json, want));
     snprintf(want, sizeof want, "\"authed_user\":{\"id\":\"U%llu\"}", (unsigned long long)alice);
     CHECK(r && r->app_json && strstr(r->app_json, want));
@@ -18738,6 +19076,109 @@ static void test_app_oauth(void) {
     CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_approve' AND actor_id=?1;", alice) == 5);
     CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_decline' AND actor_id=?1;", alice) == 1);
     CHECK(ret_count(db, "SELECT COUNT(*) FROM audit_log WHERE action='app.oauth_token' AND target_id=?1;", bot) == 2);
+    ocd_dbwriter_stop(w);
+    oc_test_rmtree(dir);
+}
+
+/* The exchange as Bolt's installer makes it (APPS.md §9.2): authorize with
+ * the app's id, scopes, redirect and state, no PKCE; exchange with the client
+ * secret, by form or HTTP Basic, no verifier and no redirect. A wrong secret
+ * is bad_client_secret; a challenge made is still met; an app with no secret
+ * must use PKCE. */
+static ocd_dbres *app_begin_plain(ocd_dbwriter *w, const char *redirect) {
+    ocd_job *j = ocd_job_new(OCD_JOB_OAUTH_BEGIN, 806);
+    j->oa_app = 1;
+    j->oa_client_id = strdup("standup"); j->oa_redirect = strdup(redirect); j->oa_challenge = strdup("");
+    j->oa_state = strdup("st-bolt"); j->oa_resource = strdup("chat:write"); j->token_from = strdup("192.0.2.11");
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+static ocd_dbres *app_access_secret(ocd_dbwriter *w, const char *code, const char *secret, const char *verifier) {
+    ocd_job *j = ocd_job_new(OCD_JOB_APP_OAUTH_ACCESS, 806);
+    j->oa_client_id = strdup("standup");
+    j->oa_code = strdup(code);
+    if (secret) j->oa_client_secret = strdup(secret);
+    if (verifier) j->oa_verifier = strdup(verifier);
+    ocd_dbwriter_submit(w, j);
+    return wait_result(w);
+}
+
+/* Begun without PKCE, approved, collected: the code. */
+static void app_round_plain(ocd_dbwriter *w, uint64_t admin, char *code, size_t cap) {
+    code[0] = '\0';
+    ocd_dbres *r = app_begin_plain(w, "");
+    CHECK(r && r->type == OCD_RES_OAUTH_PAGE && r->oa_page == OCD_OAUTH_PAGE_APP_PENDING && r->oa_code && r->oa_request);
+    char typed[16] = "", request[96] = "";
+    if (r && r->oa_code) snprintf(typed, sizeof typed, "%s", r->oa_code);
+    if (r && r->oa_request) snprintf(request, sizeof request, "%s", r->oa_request);
+    ocd_dbres_free(r);
+    ocd_dbres_free(app_code(w, OCD_JOB_APP_CODE_DECIDE, admin, typed, 1));
+    r = oa_poll(w, request);
+    /* No redirect asked for: the manifest's first. */
+    CHECK(r && r->type == OCD_RES_OAUTH_REDIRECT && r->oa_redirect && strcmp(r->oa_redirect, APP_REDIRECT) == 0 &&
+          r->oa_state && strcmp(r->oa_state, "st-bolt") == 0);
+    if (r && r->oa_code) snprintf(code, cap, "%s", r->oa_code);
+    ocd_dbres_free(r);
+}
+
+static void test_app_oauth_client_secret(void) {
+    char dir[512], db[600], ident[600];
+    CHECK(oc_test_mkdtemp("appoacs", dir, sizeof dir) == 0);
+    snprintf(db, sizeof db, "%s/a.db", dir);
+    snprintf(ident, sizeof ident, "%s/a-identity.db", dir);
+    ocd_dbwriter_boot b = { .identity_path = ident, .inline_mode = 1 };
+    from_template(db);
+    ocd_dbwriter *w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, TEST_PW_MEM);
+    uint64_t alice = ocd_dbwriter_register_local(w, "alice", "pw-alice", OCW_ROLE_OWNER, TEST_PW_MEM);
+    char pub[OCD_EXPORTKEY_PEM];
+    CHECK(ocd_exportkey_public(testpki_leaf_key(0), pub) == 0);
+    ocd_dbres_free(app_job(w, OCD_JOB_APP_DELEGATE_ADD, alice, NULL, 0, 0, pub));
+    ocd_dbwriter_stop(w);
+    w = ocd_dbwriter_start_boot(db, &b);
+    CHECK(w != NULL);
+    if (!w) return;
+    const char *mf = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","
+                     "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\",\"delivery\":\"socket\","
+                     "\"scopes\":[\"chat:write\"],\"urls\":{\"redirect\":[\"" APP_REDIRECT "\"]}}";
+    ocd_dbres *r = upload(w, alice, mf);
+    char secret[80] = "";
+    if (r && r->app_client_secret) snprintf(secret, sizeof secret, "%s", r->app_client_secret);
+    ocd_dbres_free(r);
+    CHECK(strlen(secret) == 64);
+
+    /* Bolt's way: no PKCE, no redirect; the secret alone. A wrong one first,
+     * which spends nothing. */
+    char code[96];
+    app_round_plain(w, alice, code, sizeof code);
+    CHECK(access_refused(app_access_secret(w, code, "0000", NULL), "bad_client_secret"));
+    CHECK(access_refused(app_access_secret(w, code, NULL, NULL), "invalid_arguments"));
+    r = app_access_secret(w, code, secret, NULL);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && r->app_json && strstr(r->app_json, "\"ok\":true") &&
+          strstr(r->app_json, "\"token_type\":\"bot\"") && strstr(r->app_json, "\"access_token\":\"ocpt_"));
+    ocd_dbres_free(r);
+    /* A verifier alone, where no challenge was made, is not enough. */
+    app_round_plain(w, alice, code, sizeof code);
+    CHECK(access_refused(app_access_secret(w, code, NULL, OA_VER), "invalid_arguments"));
+    /* A challenge made is still met, secret or not. */
+    app_round(w, alice, 1, code, sizeof code);
+    CHECK(access_refused(app_access_secret(w, code, secret, NULL), "invalid_code_verifier"));
+    app_round(w, alice, 1, code, sizeof code);
+    r = app_access_secret(w, code, secret, OA_VER);
+    CHECK(r && r->type == OCD_RES_APP_OAUTH && r->app_json && strstr(r->app_json, "\"ok\":true"));
+    ocd_dbres_free(r);
+    /* Expired: said so. */
+    app_round_plain(w, alice, code, sizeof code);
+    ret_sql(db, "UPDATE oauth_approvals SET auth_code_until=1 WHERE auth_code_hash IS NOT NULL;");
+    CHECK(access_refused(app_access_secret(w, code, secret, NULL), "code_expired"));
+    /* With no secret, PKCE is required. */
+    ret_sql(db, "UPDATE app_installs SET client_secret_hash=NULL;");
+    r = app_begin_plain(w, APP_REDIRECT);
+    CHECK(r && r->type == OCD_RES_OAUTH_ERR && r->oa_error && strstr(r->oa_error, "PKCE"));
+    ocd_dbres_free(r);
     ocd_dbwriter_stop(w);
     oc_test_rmtree(dir);
 }
@@ -19278,8 +19719,10 @@ int run_dbwriter_tests(void) {
     test_webapi_writes();
     test_app_delegate_keys();
     test_app_installs();
+    test_app_client_secret();
     test_app_services();
     test_app_oauth();
+    test_app_oauth_client_secret();
     test_app_bot_api();
     test_connections();
     test_outgoing_webhooks_cap();

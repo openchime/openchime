@@ -31,6 +31,9 @@ int ocg_appviews_click(ocg_window *hwnd, float x, float y);
 void ocg_appviews_press(ocg_window *hwnd, int i);
 /* The element's confirmation answered yes (OCG_CONF_APP_ACTION). */
 void ocg_appviews_confirmed(void);
+/* Each tick: an external select's options, come from its app, to choose
+ * from; or why there are none, said. */
+void ocg_appviews_tick(ocg_window *hwnd);
 /* Esc in the pane: the modal closed, as Cancel. 1 when it was. */
 int ocg_appviews_escape(void);
 

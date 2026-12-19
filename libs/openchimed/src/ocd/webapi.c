@@ -298,6 +298,9 @@ static const ocd_webapi_method METHODS[] = {
     { "views.push",                    OCD_WA_VIEWS_PUSH,         NULL,                NULL,              P },
     { "views.update",                  OCD_WA_VIEWS_UPDATE,       NULL,                NULL,              P },
     { "views.publish",                 OCD_WA_VIEWS_PUBLISH,      NULL,                NULL,              P },
+    /* An app's bot, as the convention describes one; a /me message. */
+    { "bots.info",                     OCD_WA_BOTS_INFO,          "users:read",        NULL,              R },
+    { "chat.meMessage",                OCD_WA_CHAT_ME,            "chat:write",        NULL,              P },
 };
 
 #undef R
@@ -313,6 +316,19 @@ int ocd_webapi_bot_only(ocd_webapi_method_id id) {
 }
 
 int ocd_webapi_app_level_only(ocd_webapi_method_id id) { return id == OCD_WA_APPS_CONN_OPEN; }
+
+int ocd_webapi_dm_scopes(ocd_webapi_method_id id, const char **im, const char **mpim) {
+    if (id == OCD_WA_CONV_LIST || id == OCD_WA_USERS_CONVERSATIONS || id == OCD_WA_CONV_INFO || id == OCD_WA_CONV_MEMBERS) {
+        *im = "im:read"; *mpim = "mpim:read";
+        return 1;
+    }
+    if (id == OCD_WA_CONV_HISTORY || id == OCD_WA_CONV_REPLIES) {
+        *im = "im:history"; *mpim = "mpim:history";
+        return 1;
+    }
+    *im = *mpim = NULL;
+    return 0;
+}
 
 const ocd_webapi_method *ocd_webapi_method_find(const char *name, size_t len) {
     if (!name) return NULL;

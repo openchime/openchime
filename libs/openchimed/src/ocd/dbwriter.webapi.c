@@ -33,6 +33,7 @@ typedef struct {
     char            target[168];   /* the conversation, "#name", for the audit row */
     char            detail[160];   /* ids and counts, never text */
     uint64_t        install;       /* apps.connections.open's: the install */
+    char            team[80];      /* the workspace's team id, once looked up */
 } wa_ctx;
 
 static void wa_begin(wa_ctx *x, sqlite3 *db, const ocd_job *j) {
@@ -172,11 +173,14 @@ static int wa_user(wa_ctx *x, const char *name, int self, uint64_t *uid) {
  * a DM's count. */
 typedef struct { uint64_t id; int is_public; int archived; char name[160]; char pfx; int members; } wa_chan;
 
-/* The methods a bot may name a DM to: posting into it and closing it. */
+/* The methods a bot may name a DM to: posting into it, closing it, and
+ * reading it and what it is. */
 static int wa_dm_method(const wa_ctx *x) {
     uint16_t m = x->j->wa_method;
     return x->j->wa_bot && (m == OCD_WA_CHAT_POST || m == OCD_WA_CHAT_UPDATE || m == OCD_WA_CHAT_DELETE ||
-                            m == OCD_WA_CHAT_EPHEMERAL || m == OCD_WA_CONV_CLOSE);
+                            m == OCD_WA_CHAT_EPHEMERAL || m == OCD_WA_CHAT_ME || m == OCD_WA_CONV_CLOSE ||
+                            m == OCD_WA_CONV_HISTORY || m == OCD_WA_CONV_REPLIES || m == OCD_WA_CONV_INFO ||
+                            m == OCD_WA_CONV_MEMBERS);
 }
 
 /* A DM (`D42`) the bot is in and not encrypted: 0 with *c, or -1 answered. A
@@ -207,7 +211,13 @@ static int wa_dm(wa_ctx *x, uint64_t id, wa_chan *c) {
     if (!found) { wa_fail(x, "channel_not_found"); return -1; }
     c->pfx = 'D';
     snprintf(x->target, sizeof x->target, "D%llu", (unsigned long long)id);
-    const char *need = x->j->wa_method == OCD_WA_CONV_CLOSE ? (c->members > 2 ? "mpim:write" : "im:write") : "chat:write";
+    /* Each by the kind of DM: of two the im: scope, of more the mpim: one. */
+    uint16_t m = x->j->wa_method;
+    int group = c->members > 2;
+    const char *need = m == OCD_WA_CONV_CLOSE ? (group ? "mpim:write" : "im:write")
+                     : m == OCD_WA_CONV_HISTORY || m == OCD_WA_CONV_REPLIES ? (group ? "mpim:history" : "im:history")
+                     : m == OCD_WA_CONV_INFO || m == OCD_WA_CONV_MEMBERS ? (group ? "mpim:read" : "im:read")
+                     : "chat:write";
     if (!wa_has(x, need)) { wa_missing(x, need); return -1; }
     return 0;
 }
@@ -371,6 +381,47 @@ static void wa_put_reactions(wa_ctx *x, uint64_t mid) {
     sqlite3_finalize(st);
 }
 
+/* `"icons":{...}`: a bot's picture, at the address its file is read from
+ * (an avatar any token may read), as each size the convention names; `{}`
+ * with none. */
+static void wa_put_icons(wa_ctx *x, uint64_t avatar) {
+    if (!avatar) { ocd_mcp_put(&x->b, "\"icons\":{}"); return; }
+    char url[400];
+    snprintf(url, sizeof url, "%s" OCD_WEBAPI_FILE_PATH "F%llu", x->j->wa_base ? x->j->wa_base : "", (unsigned long long)avatar);
+    static const char *const SIZES[] = { "image_36", "image_48", "image_72" };
+    for (int k = 0; k < 3; k++) {
+        ocd_mcp_putf(&x->b, "%s\"%s\":", k ? "," : "\"icons\":{", SIZES[k]);
+        ocd_mcp_put_str(&x->b, url, strlen(url));
+    }
+    ocd_mcp_put(&x->b, "}");
+}
+
+/* A message's bot_id, app_id and bot_profile, for a bot that is an app's;
+ * nothing for one that is not. */
+static void wa_put_bot_fields(wa_ctx *x, uint64_t bot) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(x->db,
+            "SELECT i.id, COALESCE(NULLIF(u.display_name,''), i.name), u.disabled OR i.uninstalled_at_ms<>0, i.updated_at_ms,"
+            " COALESCE(u.avatar_attachment_id,0) FROM app_installs i JOIN users u ON u.id=i.bot_user_id"
+            " WHERE i.bot_user_id=?1 ORDER BY i.uninstalled_at_ms=0 DESC, i.id DESC LIMIT 1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)bot);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            unsigned long long app = (unsigned long long)sqlite3_column_int64(st, 0);
+            if (!x->team[0]) ocd_dbw_team_id(x->db, x->team, sizeof x->team);
+            ocd_mcp_putf(&x->b, ",\"bot_id\":\"B%llu\",\"app_id\":\"A%llu\",\"bot_profile\":{\"id\":\"B%llu\",\"app_id\":\"A%llu\",\"name\":",
+                         (unsigned long long)bot, app, (unsigned long long)bot, app);
+            wa_put_col(&x->b, st, 1);
+            ocd_mcp_putf(&x->b, ",\"deleted\":%s,\"updated\":%lld,\"team_id\":", sqlite3_column_int(st, 2) ? "true" : "false",
+                         (long long)(sqlite3_column_int64(st, 3) / 1000));
+            ocd_mcp_put_str(&x->b, x->team, strlen(x->team));
+            ocd_mcp_put(&x->b, ",");
+            wa_put_icons(x, (uint64_t)sqlite3_column_int64(st, 4));
+            ocd_mcp_put(&x->b, "}");
+        }
+    }
+    sqlite3_finalize(st);
+}
+
 /* A message (a row of WA_MSG_COLS) as the convention writes one; `extra`,
  * if any, is fields (each led by a comma) written inside it. */
 static void wa_put_message_ex(wa_ctx *x, sqlite3_stmt *st, const char *extra) {
@@ -386,8 +437,8 @@ static void wa_put_message_ex(wa_ctx *x, sqlite3_stmt *st, const char *extra) {
     if (hook[0]) {
         ocd_mcp_put(&x->b, ",\"subtype\":\"bot_message\",\"username\":");
         ocd_mcp_put_str(&x->b, hook, strlen(hook));
-    } else if (strcmp(kind, "human") != 0) ocd_mcp_put(&x->b, ",\"subtype\":\"bot_message\"");
-    else if (action) ocd_mcp_put(&x->b, ",\"subtype\":\"me_message\"");
+    } else if (action) ocd_mcp_put(&x->b, ",\"subtype\":\"me_message\"");   /* a bot's too (chat.meMessage) */
+    else if (strcmp(kind, "human") != 0) ocd_mcp_put(&x->b, ",\"subtype\":\"bot_message\"");
     ocd_mcp_putf(&x->b, ",\"user\":\"U%llu\",\"text\":", (unsigned long long)author);
     const char *text = body ? body : "";
     size_t tlen = body ? blen : 0;
@@ -435,6 +486,17 @@ static void wa_put_message_ex(wa_ctx *x, sqlite3_stmt *st, const char *extra) {
     }
     sqlite3_finalize(q);
     wa_put_reactions(x, id);
+    /* Its Block Kit, as it was posted (each was checked then). */
+    {
+        char *blocks = ocd_dbw_message_blocks(x->db, id);
+        if (blocks && blocks[0] == '[') { ocd_mcp_put(&x->b, ",\"blocks\":"); ocd_mcp_put(&x->b, blocks); }
+        free(blocks);
+    }
+    /* An app's bot's: the bot and the app it is, as Bolt reads them. */
+    if (!hook[0] && strcmp(kind, "bot") == 0) wa_put_bot_fields(x, author);
+    if (!x->team[0]) ocd_dbw_team_id(x->db, x->team, sizeof x->team);
+    ocd_mcp_put(&x->b, ",\"team\":");
+    ocd_mcp_put_str(&x->b, x->team, strlen(x->team));
     if (extra) ocd_mcp_put(&x->b, extra);
     ocd_mcp_put(&x->b, "}");
 }
@@ -593,8 +655,22 @@ static void wa_put_channel(wa_ctx *x, sqlite3_stmt *st) {
     ocd_mcp_putf(&x->b, ",\"creator\":\"\",\"last_set\":0},\"num_members\":%lld}", (long long)sqlite3_column_int64(st, 8));
 }
 
+/* A bot's DM as the convention writes one: its kind, and for two the other
+ * person, for more how many are in it. */
+static void wa_put_dm(wa_ctx *x, uint64_t id, uint64_t created_ms, int members, uint64_t other) {
+    int group = members > 2;
+    ocd_mcp_putf(&x->b, "{\"id\":\"D%llu\",\"created\":%lld,\"is_channel\":false,\"is_group\":false,\"is_im\":%s,"
+                        "\"is_mpim\":%s,\"is_private\":true,\"is_open\":true,\"is_member\":true",
+                 (unsigned long long)id, (long long)(created_ms / 1000), group ? "false" : "true", group ? "true" : "false");
+    if (!group) ocd_mcp_putf(&x->b, ",\"user\":\"U%llu\"", (unsigned long long)other);
+    else ocd_mcp_putf(&x->b, ",\"num_members\":%d", members);
+    ocd_mcp_put(&x->b, "}");
+}
+
 /* Which kinds of channel a listing asks for (`types`), within what the token
- * may read: bit 1 public, bit 2 private. -1 answered for an unknown type. */
+ * may read: bit 1 public, bit 2 private, bit 4 a bot's DMs of two (`im`,
+ * under im:read), bit 8 its group DMs (`mpim`, under mpim:read); an agent
+ * has none. -1 answered for an unknown type. */
 static int wa_types(wa_ctx *x) {
     size_t n = 0;
     const char *t = wa_arg(x, "types", &n);
@@ -606,7 +682,9 @@ static int wa_types(wa_ctx *x) {
         while (l && *t == ' ') { t++; l--; }
         if (l == 14 && !memcmp(t, "public_channel", 14)) want |= 1;
         else if (l == 15 && !memcmp(t, "private_channel", 15)) want |= 2;
-        else if (!((l == 2 && !memcmp(t, "im", 2)) || (l == 4 && !memcmp(t, "mpim", 4)))) {
+        else if (l == 2 && !memcmp(t, "im", 2)) want |= 4;
+        else if (l == 4 && !memcmp(t, "mpim", 4)) want |= 8;
+        else {
             wa_fail(x, "invalid_types");
             return -1;
         }
@@ -614,6 +692,8 @@ static int wa_types(wa_ctx *x) {
     }
     if ((want & 1) && !wa_has(x, "channels:read")) want &= ~1;
     if ((want & 2) && !wa_has(x, "groups:read")) want &= ~2;
+    if ((want & 4) && (!x->j->wa_bot || !wa_has(x, "im:read"))) want &= ~4;
+    if ((want & 8) && (!x->j->wa_bot || !wa_has(x, "mpim:read"))) want &= ~8;
     return want;
 }
 
@@ -631,9 +711,14 @@ static void m_channel_list(wa_ctx *x, int of_user) {
     if (excl < 0) { wa_fail(x, "invalid_arguments"); return; }
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(x->db,
-            "SELECT " WA_CHAN_COLS " FROM channels c JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1"
-            " WHERE c.kind='channel' AND c.e2e=0 AND c.id > ?2"
-            " AND ((c.is_public=1 AND (?3 & 1)) OR (c.is_public=0 AND (?3 & 2)))"
+            "SELECT " WA_CHAN_COLS ", c.kind, (SELECT COUNT(*) FROM channel_members d WHERE d.channel_id=c.id),"
+            " COALESCE((SELECT MIN(o.user_id) FROM channel_members o WHERE o.channel_id=c.id AND o.user_id<>?1),0)"
+            " FROM channels c JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1"
+            " WHERE c.e2e=0 AND c.id > ?2"
+            " AND ((c.kind='channel' AND ((c.is_public=1 AND (?3 & 1)) OR (c.is_public=0 AND (?3 & 2))))"
+            "      OR (c.kind='dm' AND COALESCE(cm.closed,0)=0 AND"
+            "          (((?3 & 4) AND (SELECT COUNT(*) FROM channel_members d WHERE d.channel_id=c.id) <= 2) OR"
+            "           ((?3 & 8) AND (SELECT COUNT(*) FROM channel_members d WHERE d.channel_id=c.id) > 2))))"
             " AND (?4=0 OR c.archived_at_ms IS NULL)"
             " AND (?5=?1 OR EXISTS(SELECT 1 FROM channel_members o WHERE o.channel_id=c.id AND o.user_id=?5))"
             " ORDER BY c.id LIMIT ?6;", -1, &st, NULL) != SQLITE_OK) {
@@ -656,7 +741,10 @@ static void m_channel_list(wa_ctx *x, int of_user) {
         if (n == lim) { more = 1; break; }
         if (n++) ocd_mcp_put(&x->b, ",");
         last = (uint64_t)sqlite3_column_int64(st, 0);
-        wa_put_channel(x, st);
+        if (strcmp(wa_col(st, 9), "dm") == 0)
+            wa_put_dm(x, last, (uint64_t)sqlite3_column_int64(st, 3), sqlite3_column_int(st, 10),
+                      (uint64_t)sqlite3_column_int64(st, 11));
+        else wa_put_channel(x, st);
     }
     sqlite3_finalize(st);
     ocd_mcp_put(&x->b, "]");
@@ -668,6 +756,22 @@ static void m_conv_info(wa_ctx *x) {
     wa_chan c;
     if (wa_channel(x, "channel", &c) != 0) return;
     sqlite3_stmt *st = NULL;
+    if (c.pfx == 'D') {
+        if (sqlite3_prepare_v2(x->db, "SELECT created_at_ms, COALESCE((SELECT MIN(o.user_id) FROM channel_members o"
+                                      " WHERE o.channel_id=?1 AND o.user_id<>?2),0) FROM channels WHERE id=?1;", -1, &st, NULL) != SQLITE_OK ||
+            (sqlite3_bind_int64(st, 1, (sqlite3_int64)c.id), sqlite3_bind_int64(st, 2, (sqlite3_int64)x->j->user_id),
+             sqlite3_step(st)) != SQLITE_ROW) {
+            sqlite3_finalize(st);
+            wa_fail(x, "channel_not_found");
+            return;
+        }
+        ocd_webapi_open(&x->b);
+        ocd_mcp_put(&x->b, ",\"channel\":");
+        wa_put_dm(x, c.id, (uint64_t)sqlite3_column_int64(st, 0), c.members, (uint64_t)sqlite3_column_int64(st, 1));
+        ocd_webapi_close(&x->b);
+        sqlite3_finalize(st);
+        return;
+    }
     if (sqlite3_prepare_v2(x->db, "SELECT " WA_CHAN_COLS " FROM channels c WHERE c.id=?1;", -1, &st, NULL) != SQLITE_OK ||
         (sqlite3_bind_int64(st, 1, (sqlite3_int64)c.id), sqlite3_step(st)) != SQLITE_ROW) {
         sqlite3_finalize(st);
@@ -803,6 +907,42 @@ static void m_users_info(wa_ctx *x, int profile_only) {
     ocd_webapi_close(&x->b);
     sqlite3_finalize(st);
     snprintf(x->detail, sizeof x->detail, "user=%llu", (unsigned long long)uid);
+}
+
+/* An app's bot as the convention describes it: `bot` (B and the bot's user
+ * number, as auth.test gives it), or, left out, the caller's own. Its icons
+ * are its picture's address, which any token may read. */
+static void m_bots_info(wa_ctx *x) {
+    uint64_t uid = 0;
+    int rc = x->j->wa_args ? ocd_webapi_arg_id(x->j->wa_args, "bot", 'B', &uid) : 1;
+    if (rc < 0) { wa_fail(x, "bot_not_found"); return; }
+    if (rc == 1) {
+        if (!x->j->wa_bot) { wa_fail(x, "bot_not_found"); return; }
+        uid = x->j->user_id;
+    }
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(x->db,
+            "SELECT i.id, COALESCE(NULLIF(u.display_name,''), i.name), u.disabled OR i.uninstalled_at_ms<>0,"
+            " i.updated_at_ms, COALESCE(u.avatar_attachment_id,0)"
+            " FROM app_installs i JOIN users u ON u.id=i.bot_user_id WHERE i.bot_user_id=?1 AND u.kind='bot'"
+            " ORDER BY i.uninstalled_at_ms=0 DESC, i.id DESC LIMIT 1;", -1, &st, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
+        wa_fail(x, "internal_error");
+        return;
+    }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)uid);
+    if (sqlite3_step(st) != SQLITE_ROW) { sqlite3_finalize(st); wa_fail(x, "bot_not_found"); return; }
+    ocd_webapi_open(&x->b);
+    ocd_mcp_putf(&x->b, ",\"bot\":{\"id\":\"B%llu\",\"deleted\":%s,\"name\":", (unsigned long long)uid,
+                 sqlite3_column_int(st, 2) ? "true" : "false");
+    wa_put_col(&x->b, st, 1);
+    ocd_mcp_putf(&x->b, ",\"updated\":%lld,\"app_id\":\"A%lld\",\"user_id\":\"U%llu\",",
+                 (long long)(sqlite3_column_int64(st, 3) / 1000), (long long)sqlite3_column_int64(st, 0), (unsigned long long)uid);
+    wa_put_icons(x, (uint64_t)sqlite3_column_int64(st, 4));
+    ocd_mcp_put(&x->b, "}");
+    ocd_webapi_close(&x->b);
+    sqlite3_finalize(st);
+    snprintf(x->detail, sizeof x->detail, "bot=%llu", (unsigned long long)uid);
 }
 
 static void m_users_by_email(wa_ctx *x) {
@@ -1705,6 +1845,34 @@ static void m_post(wa_ctx *x) {
     snprintf(x->detail, sizeof x->detail, "message=%llu%s", (unsigned long long)r->message_id, r->duplicate ? " replay" : "");
 }
 
+/* chat.meMessage: a /me message, stored as one a person sends (REQ-058)
+ * and read back as `me_message`. Its answer is the convention's: the
+ * conversation and the message's ts. */
+static void m_me(wa_ctx *x) {
+    wa_chan c;
+    if (wa_channel(x, "channel", &c) != 0) return;
+    size_t tl = 0;
+    const char *text = wa_text(x, &tl);
+    if (!text || !tl) { wa_fail(x, "no_text"); return; }
+    if (tl + 4 > OCW_MAX_BODY_SIZE) { wa_fail(x, "msg_too_long"); return; }
+    if (c.archived) { wa_fail(x, "is_archived"); return; }
+    char *body = malloc(tl + 4);
+    if (!body) { wa_fail(x, "internal_error"); return; }
+    memcpy(body, "/me ", 4);
+    memcpy(body + 4, text, tl);
+    ocd_job *jb = wa_job(x, OCD_JOB_SEND, c.id);
+    int bad = !jb || ocd_job_set_body(jb, body, tl + 4) != 0 || ocd_rand_bytes(jb->idem, OCD_IDEM_LEN) != 0;
+    free(body);
+    if (bad) { ocd_job_free(jb); wa_fail(x, "internal_error"); return; }
+    ocd_dbres *r = NULL;
+    if (wa_run(x, jb, &r) != 0) return;
+    ocd_webapi_open(&x->b);
+    ocd_mcp_putf(&x->b, ",\"channel\":\"%c%llu\"", c.pfx, (unsigned long long)c.id);
+    wa_put_ts(&x->b, "ts", r->server_time, r->message_id);
+    ocd_webapi_close(&x->b);
+    snprintf(x->detail, sizeof x->detail, "message=%llu", (unsigned long long)r->message_id);
+}
+
 /* chat.update and chat.delete: the wire's EDIT and DELETE, so the author and
  * the edit window are checked as for a person. */
 static void m_update(wa_ctx *x, int del) {
@@ -2461,7 +2629,10 @@ static void m_auth_test(wa_ctx *x) {
 int ocd_dbw_webapi_file_seen(sqlite3 *db, uint64_t attachment_id, uint64_t agent) {
     sqlite3_stmt *st = NULL;
     int seen = 0;
-    if (sqlite3_prepare_v2(db, "SELECT 1 FROM attachments a WHERE a.id=?1 AND" WA_FILE_SEEN ";", -1, &st, NULL) == SQLITE_OK) {
+    /* Or a bot's picture, which anyone may see (its icons, bots.info). */
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM attachments a WHERE a.id=?1 AND (" WA_FILE_SEEN
+                               " OR (a.sha256 IS NOT NULL AND a.reclaimed_at_ms=0 AND EXISTS(SELECT 1 FROM users av"
+                               "     WHERE av.avatar_attachment_id=a.id AND av.kind='bot')));", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)attachment_id);
         sqlite3_bind_int64(st, 9, (sqlite3_int64)agent);
         seen = sqlite3_step(st) == SQLITE_ROW;
@@ -2878,6 +3049,7 @@ ocd_dbres *ocd_dbw_process_webapi_read(sqlite3 *db, const ocd_job *j) {
     case OCD_WA_CHAT_PERMALINK:       m_permalink(&x); break;
     case OCD_WA_CHAT_SCHEDULED_LIST:  m_scheduled_list(&x); break;
     case OCD_WA_USERS_INFO:           m_users_info(&x, 0); break;
+    case OCD_WA_BOTS_INFO:            m_bots_info(&x); break;
     case OCD_WA_USERS_PROFILE:        m_users_info(&x, 1); break;
     case OCD_WA_USERS_LIST:           m_users_list(&x); break;
     case OCD_WA_USERS_PRESENCE:       m_users_presence(&x); break;
@@ -2906,6 +3078,7 @@ ocd_dbres *ocd_dbw_process_webapi_write(ocd_dbwriter *w, const ocd_job *j) {
     x.w = w;
     switch ((ocd_webapi_method_id)j->wa_method) {
     case OCD_WA_CHAT_POST:            m_post(&x); break;
+    case OCD_WA_CHAT_ME:              m_me(&x); break;
     case OCD_WA_CHAT_UPDATE:          m_update(&x, 0); break;
     case OCD_WA_CHAT_DELETE:          m_update(&x, 1); break;
     case OCD_WA_CHAT_SCHEDULE:        m_schedule(&x); break;

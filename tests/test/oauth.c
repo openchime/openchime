@@ -304,9 +304,9 @@ static void test_page_and_redirect(void) {
     ocd_mcp_buf_free(&b);
 }
 
-/* An app's authorize request (APPS.md §9.2): an id, an https redirect, an
- * S256 challenge and a state; scopes, comma- or space-separated, optional;
- * no resource. Its page names the app and the code, and reloads itself. */
+/* An app's authorize request (APPS.md §9.2): an id and a state; an https
+ * redirect and an S256 challenge, each optional; scopes, comma- or
+ * space-separated, optional; no resource. Its page names the app and the code, and reloads itself. */
 static void test_app_authorize(void) {
     ocd_oauth_authorize a;
     char err[200];
@@ -318,10 +318,17 @@ static void test_app_authorize(void) {
     const char *noscope = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
                           "&code_challenge_method=S256&state=s1";
     CHECK(ocd_oauth_parse_app_authorize(noscope, strlen(noscope), &a, err, sizeof err) == 0 && a.resource[0] == '\0');
+    /* As Bolt's installer asks: no PKCE, no redirect (the writer then needs the
+     * app's client secret, and takes the manifest's first address). */
+    const char *bolt = "client_id=standup&scope=chat%3Awrite&state=s2";
+    CHECK(ocd_oauth_parse_app_authorize(bolt, strlen(bolt), &a, err, sizeof err) == 0 && a.challenge[0] == '\0' &&
+          a.redirect_uri[0] == '\0' && strcmp(a.state, "s2") == 0 && strcmp(a.resource, "chat:write") == 0);
     const char *bad[] = {
         "redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=S256&state=s",
         "client_id=standup&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcb&code_challenge=" CH "&code_challenge_method=S256&state=s",
         "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=plain&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&state=s",
+        "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge_method=S256&state=s",
         "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH "&code_challenge_method=S256",
         "request=nothandle",
     };

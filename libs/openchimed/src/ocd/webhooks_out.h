@@ -23,6 +23,7 @@
 typedef struct {
     int    status;
     int    timed_out;
+    int    no_retry;    /* it answered X-Slack-No-Retry: 1 */
     char  *body;        /* heap, NUL-terminated; may be NULL */
     size_t body_len;
 } ocd_owh_reply;

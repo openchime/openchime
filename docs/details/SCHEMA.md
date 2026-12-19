@@ -2591,11 +2591,13 @@ The addresses the workspace POSTs its events to ([docs/details/WEBHOOKS.md](./WE
 - `created_by`, `created_at_ms` — the owner or admin who made it, and when.
 - `failing_since_ms` — when its deliveries began failing; 0 while they succeed.
 - `outgoing_webhook_channels` — the named channels it watches, public or
-  private, never a DM or group DM. None means it receives `user_change` alone.
+  private, never a DM or group DM. None means it receives only the events of
+  no channel (`user_change`, `team_join`, `channel_created`, `emoji_changed`).
 - `webhook_deliveries` — one event for one webhook: `event_id` is the same on
   every attempt, `payload` the envelope as sent, `attempts` how many were made,
   `next_at_ms` when the next is due, `last_reason` the last failure's
-  `X-Slack-Retry-Reason`.
+  `X-Slack-Retry-Reason`, and `first_at_ms` (migration 0135) when it was first
+  tried, 0 until the first attempt fails: retries stop 24 hours after it.
 
 *Written* by creating, enabling, disabling and deleting a webhook (owners and
 admins, audited), and by every event write, which queues a delivery for each
@@ -3525,3 +3527,27 @@ What each holds is [APPS.md](./APPS.md)'s; in short:
 
 The identity database gains **`app_key`** (the workspace's app-signing key) and
 **`app_delegate_key`** (the delegate keys, with when each was added).
+
+## 33dt. Migration 0134 — an external app's OAuth client secret (REQ-172)
+
+```sql
+ALTER TABLE app_pending ADD COLUMN client_secret_hash BLOB;
+ALTER TABLE app_installs ADD COLUMN client_secret_hash BLOB;
+```
+
+- **`client_secret_hash`** — the SHA-256 of an external app's OAuth client
+  secret ([APPS.md](./APPS.md) §9.2), NULL for none. Minted at the app's first
+  upload, carried from `app_pending` to its install on approval and kept
+  across updates; replaced whole when an owner or admin makes a new one. The
+  secret itself is shown once and never kept.
+
+## 33du. Migration 0135 — when a delivery was first tried
+
+```sql
+ALTER TABLE webhook_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE app_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;
+```
+
+- **`first_at_ms`** — when the delivery was first tried, written at its first
+  failure (0 before). Retries follow Slack's schedule and stop 24 hours after
+  it ([WEBHOOKS.md](./WEBHOOKS.md) §5).

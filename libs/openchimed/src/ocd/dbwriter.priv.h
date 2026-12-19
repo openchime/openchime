@@ -648,6 +648,10 @@ ocd_dbres *ocd_dbw_process_appsvc(ocd_dbwriter *w, const ocd_job *j);
  * (OCD_RES_APP_ERR); the apps listed whole (OCD_RES_APPS). */
 ocd_dbres *ocd_dbw_app_refuse_res(const ocd_job *j, uint16_t code, const char *why);
 ocd_dbres *ocd_dbw_app_list_res(sqlite3 *db, const ocd_job *j);
+/* An external app's OAuth client secret (APPS.md §9.2): whether `secret` is
+ * `app_key`'s (constant time), and whether it has one at all. */
+int ocd_dbw_app_client_secret_ok(sqlite3 *db, const char *app_key, const char *secret);
+int ocd_dbw_app_has_client_secret(sqlite3 *db, const char *app_key);
 /* Install `install`'s secrets with a value, space-separated (heap), for its row. */
 char *ocd_dbw_app_secrets_set(sqlite3 *db, uint64_t install);
 void ocd_dbw_sb_add(owh_sb *b, const char *s, size_t n);
@@ -664,6 +668,11 @@ int ocd_dbw_owh_channel_named(sqlite3 *db, uint64_t channel_id);
 uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type, size_t *n);
 /* How an event names conversation `channel_id`: 'D' a DM or group DM, else 'C'. */
 char ocd_dbw_owh_prefix(sqlite3 *db, uint64_t channel_id);
+/* An event's `event_ts` for now: "<seconds>.<microseconds>", into `out`. */
+void ocd_dbw_owh_event_ts(char out[32]);
+/* `uid`'s user object, as `user_change` and `team_join` carry it, in an
+ * event of `type` to whoever takes it. */
+void ocd_dbw_owh_user_event(sqlite3 *db, uint64_t uid, const char *type);
 /* App Home opened (APPS.md §8): to the app whose bot `bot` is, by `uid`, on
  * `tab` ("home" or "messages"), if it subscribed. */
 void ocd_dbw_app_home_opened(sqlite3 *db, uint64_t bot, uint64_t uid, const char *tab);
@@ -688,6 +697,9 @@ void ocd_dbw_app_form_one(owh_sb *form, const char *name, const char *value);
 int  ocd_dbw_app_bot_can_post(sqlite3 *db, uint64_t ch, uint64_t bot, int is_public);
 /* The person told, in a message only they see, why what they did went nowhere. */
 ocd_dbres *ocd_dbw_app_refuse(const ocd_job *j, uint64_t from, const char *fmt, ...);
+/* OCD_RES_APP_OPTIONS for an APP_OPTIONS job: the options, or why none. An
+ * APP_OPTIONS job's refusal (ocd_dbw_app_refuse) is one of these. */
+ocd_dbres *ocd_dbw_app_options_res(const ocd_job *j, const char *options, const char *why);
 /* Interactions and views (dbwriter.appviews.c): see OCD_JOB_APP_ACTION. */
 ocd_dbres *ocd_dbw_app_action(sqlite3 *db, const ocd_job *j);
 ocd_dbres *ocd_dbw_app_view_submit(sqlite3 *db, const ocd_job *j);

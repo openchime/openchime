@@ -1020,7 +1020,12 @@ typedef struct {
     oca_app_view *apps, *apps_next;
     size_t    n_apps, n_apps_next;
     uint8_t   apps_have;
-    char      app_bot_token[96], app_level_token[96], app_signing_secret[72];
+    char      app_bot_token[96], app_level_token[96], app_signing_secret[72], app_client_secret[72];
+    /* An external select's options, the last answer: its request, the
+     * options' JSON (heap, or NULL) or why none (APPS.md §7.4). */
+    uint32_t  app_options_req;
+    char     *app_options;
+    char      app_options_err[200];
     uint64_t  app_secrets_install;
     char      app_refusal[OCW_MANIFEST_ERR_MAX + 96];
     oca_app_delegate_view *app_dels;
@@ -1854,8 +1859,14 @@ const oca_app_cmd *oca_model_command_match(const oca_model *m, uint64_t channel_
  * id), the model's copy wiped; 0 when there is none. */
 int oca_model_take_outwh_secret(oca_model *m, char *out, size_t cap, uint64_t *webhook_id);
 /* An install's secrets, shown once: copied out (each `cap` bytes; "" where it
- * has none) and wiped from the model. 1 when there were some, else 0. */
-int oca_model_take_app_secrets(oca_model *m, char *bot, char *app_level, char *signing, size_t cap, uint64_t *install_id);
+ * has none; `client` an external app's OAuth client secret) and wiped from
+ * the model. 1 when there were some, else 0. */
+int oca_model_take_app_secrets(oca_model *m, char *bot, char *app_level, char *signing, char *client, size_t cap,
+                               uint64_t *install_id);
+/* The answer to options request `req`, once: 1 with the options' JSON in
+ * `*json` (heap, the caller's; NULL when none) and why none in `why`; 0 when
+ * it has not come. */
+int oca_model_take_app_options(oca_model *m, uint32_t req, char **json, char *why, size_t cap);
 /* An inbound webhook address just made, once: 1 with it, 0 when none waits. */
 int oca_model_take_app_hook(oca_model *m, char *url, size_t cap, uint64_t *install_id);
 /* Why the last upload, approval or key was refused: copied out and cleared.

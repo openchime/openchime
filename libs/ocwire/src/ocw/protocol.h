@@ -469,8 +469,14 @@
  * removed; ROTATE_APP_HOOK (0x01E9), its inbound webhook address made anew,
  * answered APP_HOOK (0x01EA), shown once; APP_LINKS_GET (0x01EB), answered
  * APP_LINKS (0x01EC): the accounts people connected to apps; APP_LINK_REVOKE
- * (0x01ED), one ended. APP_INFO gains `secrets_set` and `hook_set`. New frames. */
-#define OCW_PROTOCOL_VERSION 102u
+ * (0x01ED), one ended. APP_INFO gains `secrets_set` and `hook_set`. New frames.
+ *
+ * 103: the gaps an app written with Bolt meets (docs/details/APPS.md):
+ * APP_SECRETS gains `client_secret`, an external app's OAuth client secret;
+ * ROTATE_APP_CLIENT_SECRET (0x01F0) makes it anew; APP_OPTIONS_GET (0x01EE)
+ * asks an app for an external select's options, answered APP_OPTIONS
+ * (0x01EF). */
+#define OCW_PROTOCOL_VERSION 103u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1091,6 +1097,9 @@ typedef enum {
     OCW_MSG_APP_LINKS_GET        = 0x01EB, /* C->S, the accounts connected to apps: one's own, or everyone's */
     OCW_MSG_APP_LINKS            = 0x01EC, /* S->C, those */
     OCW_MSG_APP_LINK_REVOKE      = 0x01ED, /* C->S, one ended */
+    OCW_MSG_APP_OPTIONS_GET      = 0x01EE, /* C->S, an external select's options, for what was typed */
+    OCW_MSG_APP_OPTIONS          = 0x01EF, /* S->C, those, or why there are none */
+    OCW_MSG_ROTATE_APP_CLIENT_SECRET = 0x01F0, /* C->S, an external app's OAuth client secret made anew; APP_SECRETS */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -3014,7 +3023,18 @@ typedef struct { uint64_t id; uint8_t pending, update, runtime_on; ocw_slice app
 typedef struct { uint16_t count; } ocw_apps_end;
 typedef struct { uint64_t pending_id; uint8_t approve; } ocw_decide_app;
 typedef struct { uint64_t install_id; } ocw_uninstall_app;
-typedef struct { uint64_t install_id; ocw_slice bot_token, app_level_token, signing_secret; } ocw_app_secrets;
+/* `client_secret`: an external app's OAuth client secret (APPS.md §9.2), sent
+ * at its first upload (`install_id` then the upload's id) and when it is made
+ * anew; "" otherwise. */
+typedef struct { uint64_t install_id; ocw_slice bot_token, app_level_token, signing_secret, client_secret; } ocw_app_secrets;
+typedef struct { uint64_t install_id; } ocw_rotate_app_client_secret;
+/* An external select's options (docs/details/APPS.md §7.4): the element, as
+ * an action names it, and what was typed (`query`); `request` the client's
+ * own number, given back with the answer. The answer: the app's options as
+ * it gave them, JSON (`{"options":[...]}` or `{"option_groups":[...]}`, at
+ * most OCT_BK_OPTIONS_MAX), or "" with why in `error`. */
+typedef struct { uint32_t request; uint8_t surface; uint64_t channel_id, message_id, view_id; uint16_t block; int16_t el; ocw_slice query; } ocw_app_options_get;
+typedef struct { uint32_t request; ocw_slice options, error; } ocw_app_options;
 typedef struct { uint64_t install_id; uint8_t on; } ocw_set_app_runtime;
 enum { OCW_APP_DELEGATE_LIST = 0, OCW_APP_DELEGATE_ADD = 1, OCW_APP_DELEGATE_REMOVE = 2 };
 typedef struct { uint8_t op; ocw_slice text; } ocw_app_delegate;
@@ -3678,6 +3698,9 @@ ocw_result ocw_encode_app_view_submit(ocw_wbuf *w, uint16_t version, const ocw_a
 ocw_result ocw_encode_app_home_get(ocw_wbuf *w, uint16_t version, const ocw_app_home_get *m);
 ocw_result ocw_encode_set_app_secret(ocw_wbuf *w, uint16_t version, const ocw_set_app_secret *m);
 ocw_result ocw_encode_rotate_app_hook(ocw_wbuf *w, uint16_t version, const ocw_rotate_app_hook *m);
+ocw_result ocw_encode_rotate_app_client_secret(ocw_wbuf *w, uint16_t version, const ocw_rotate_app_client_secret *m);
+ocw_result ocw_encode_app_options_get(ocw_wbuf *w, uint16_t version, const ocw_app_options_get *m);
+ocw_result ocw_encode_app_options(ocw_wbuf *w, uint16_t version, const ocw_app_options *m);
 ocw_result ocw_encode_app_hook(ocw_wbuf *w, uint16_t version, const ocw_app_hook *m);
 ocw_result ocw_encode_app_links_get(ocw_wbuf *w, uint16_t version, const ocw_app_links_get *m);
 ocw_result ocw_encode_app_links(ocw_wbuf *w, uint16_t version, const ocw_app_links *m);
@@ -4026,6 +4049,9 @@ ocw_result ocw_decode_app_view_submit(ocw_rbuf *p, ocw_app_view_submit *m);
 ocw_result ocw_decode_app_home_get(ocw_rbuf *p, ocw_app_home_get *m);
 ocw_result ocw_decode_set_app_secret(ocw_rbuf *p, ocw_set_app_secret *m);
 ocw_result ocw_decode_rotate_app_hook(ocw_rbuf *p, ocw_rotate_app_hook *m);
+ocw_result ocw_decode_rotate_app_client_secret(ocw_rbuf *p, ocw_rotate_app_client_secret *m);
+ocw_result ocw_decode_app_options_get(ocw_rbuf *p, ocw_app_options_get *m);
+ocw_result ocw_decode_app_options(ocw_rbuf *p, ocw_app_options *m);
 ocw_result ocw_decode_app_hook(ocw_rbuf *p, ocw_app_hook *m);
 ocw_result ocw_decode_app_links_get(ocw_rbuf *p, ocw_app_links_get *m);
 /* Up to `cap` entries into `entries`; the count sent in `out_count` and `*all`. */

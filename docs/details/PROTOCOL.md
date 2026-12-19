@@ -228,8 +228,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 102** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 103** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 103 added an external app's OAuth client secret (`client_secret` in
+> `APP_SECRETS`, `ROTATE_APP_CLIENT_SECRET`) and an external select's options
+> (`APP_OPTIONS_GET`, `APP_OPTIONS`), all in §5.16t. Version
 > 102 added apps, every frame of §5.16t, and `OCW_USER_BOT` in `USER_LIST`'s
 > `flags`. Version 101 added `PREVIEW_PAGE` and `PREVIEW_PAGE_INFO` (§5.14f);
 > 100, `MAIL_ADDRESS`, `MAIL_ADDRESS_INFO` and `OPEN_EMAIL_CONVERSATION`
@@ -3986,7 +3989,10 @@ refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
   approver of a new install is sent `APP_SECRETS`.
 - **`UNINSTALL_APP` (C → S), `0x01D7`** `{ install_id: u64 }` ([APPS.md](./APPS.md) §9.4).
 - **`APP_SECRETS` (S → C), `0x01D8`** `{ install_id: u64, bot_token: str,
-  app_level_token: str, signing_secret: str }` — the only time they are sent.
+  app_level_token: str, signing_secret: str, client_secret: str }` — the only
+  time they are sent. `client_secret` is an external app's OAuth client secret
+  ([APPS.md](./APPS.md) §9.2), sent at its first upload and when made anew;
+  empty otherwise.
 - **`SET_APP_RUNTIME` (C → S), `0x01D9`** `{ install_id: u64, on: u8 }` — an
   in-workspace app's runtime on or off; on again ends a quarantine.
 - **`APP_DELEGATE` (C → S), `0x01DA`** `{ op: u8, text: str }` — `op` 0 lists,
@@ -4002,6 +4008,11 @@ refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
   2 declines.
 - **`APP_CODE_INFO` (S → C), `0x01DE`** `{ code: str, redirect: str, app:
   APP_INFO }`.
+- **`ROTATE_APP_CLIENT_SECRET` (C → S), `0x01F0`** `{ install_id: u64 }` — an
+  external app's OAuth client secret made anew; the old one stops at once.
+  Answered `APP_SECRETS` with only `client_secret` set; audited
+  `app.client_secret.rotate`. An app with none, or not external, is refused
+  `APP_REFUSED`.
 
 **Commands, blocks and views.**
 
@@ -4040,6 +4051,18 @@ refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
   `0x1E`.
 - **`APP_HOME_GET` (C → S), `0x01E7`** `{ bot_user_id: u64 }` — the Home tab
   opened, answered `APP_VIEW` op 7.
+- **`APP_OPTIONS_GET` (C → S), `0x01EE`** `{ request: u32, surface: u8,
+  channel_id: u64, message_id: u64, view_id: u64, block: u16, el: i16, query:
+  str (≤ 2000) }` — an external select's options asked of its app for what
+  was typed ([APPS.md](./APPS.md) §7.4); the element is named as in
+  `APP_ACTION`, `request` the client's own number for the answer. A query
+  shorter than the element's `min_query_length` (3 unless it says), or an
+  element that is no external select, is answered at once with `error`.
+- **`APP_OPTIONS` (S → C), `0x01EF`** `{ request: u32, options: lstr, error:
+  str (≤ 400) }` — the answer, to the connection that asked alone: `options`
+  the app's `{"options": …}` or `{"option_groups": …}` JSON as it sent it
+  (checked first; `{"options":[]}` for a bare acknowledgement), or empty with
+  `error` saying why there are none.
 
 **An in-workspace app's secrets, address and connected accounts.**
 
@@ -5341,6 +5364,9 @@ message type takes a value this table does not hold.
 | `0x01EB` | `APP_LINKS_GET` | C → S | accounts connected to apps (§5.16t) |
 | `0x01EC` | `APP_LINKS` | S → C | those (§5.16t) |
 | `0x01ED` | `APP_LINK_REVOKE` | C → S | one ended (§5.16t) |
+| `0x01EE` | `APP_OPTIONS_GET` | C → S | an external select's options asked for (§5.16t) |
+| `0x01EF` | `APP_OPTIONS` | S → C | those options, or why none (§5.16t) |
+| `0x01F0` | `ROTATE_APP_CLIENT_SECRET` | C → S | an external app's OAuth client secret made anew (§5.16t) |
 
 ### Reminders for people and channels (REQ-283)
 

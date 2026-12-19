@@ -277,16 +277,29 @@ int oca_model_take_outwh_secret(oca_model *m, char *out, size_t cap, uint64_t *w
     return 1;
 }
 
-int oca_model_take_app_secrets(oca_model *m, char *bot, char *app_level, char *signing, size_t cap, uint64_t *install_id) {
+int oca_model_take_app_secrets(oca_model *m, char *bot, char *app_level, char *signing, char *client, size_t cap,
+                               uint64_t *install_id) {
     if (!m || !m->app_secrets_install) return 0;
     if (bot && cap) snprintf(bot, cap, "%s", m->app_bot_token);
     if (app_level && cap) snprintf(app_level, cap, "%s", m->app_level_token);
     if (signing && cap) snprintf(signing, cap, "%s", m->app_signing_secret);
+    if (client && cap) snprintf(client, cap, "%s", m->app_client_secret);
     if (install_id) *install_id = m->app_secrets_install;
     for (volatile char *z = m->app_bot_token; z < m->app_bot_token + sizeof m->app_bot_token; z++) *z = 0;
     for (volatile char *z = m->app_level_token; z < m->app_level_token + sizeof m->app_level_token; z++) *z = 0;
     for (volatile char *z = m->app_signing_secret; z < m->app_signing_secret + sizeof m->app_signing_secret; z++) *z = 0;
+    for (volatile char *z = m->app_client_secret; z < m->app_client_secret + sizeof m->app_client_secret; z++) *z = 0;
     m->app_secrets_install = 0;
+    return 1;
+}
+
+int oca_model_take_app_options(oca_model *m, uint32_t req, char **json, char *why, size_t cap) {
+    if (!m || !req || m->app_options_req != req) return 0;
+    if (json) *json = m->app_options; else free(m->app_options);
+    if (why && cap) snprintf(why, cap, "%s", m->app_options_err);
+    m->app_options = NULL;
+    m->app_options_err[0] = '\0';
+    m->app_options_req = 0;
     return 1;
 }
 
@@ -879,6 +892,9 @@ int oca_views_pick(const oca_model *m, int el_type, int multi, const char *typed
 }
 
 void oca_model_free(oca_model *m) {
+    free(m->app_options);
+    m->app_options = NULL;
+    m->app_options_req = 0;
     for (size_t i = 0; i < m->n_modals; i++) appview_clear(&m->modals[i]);
     m->n_modals = 0;
     for (size_t i = 0; i < m->n_homes; i++) appview_clear(&m->homes[i]);
@@ -4712,10 +4728,18 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         m->n_apps_next = 0;
         m->apps_have = 1;
         break;
+    case OCA_EV_APP_OPTIONS:
+        free(m->app_options);
+        m->app_options = e->blocks && e->blocks[0] ? e->blocks : NULL;   /* taken from the event */
+        if (m->app_options) e->blocks = NULL;
+        snprintf(m->app_options_err, sizeof m->app_options_err, "%s", e->body ? e->body : "");
+        m->app_options_req = e->req_id;
+        break;
     case OCA_EV_APP_SECRETS:
         snprintf(m->app_bot_token, sizeof m->app_bot_token, "%s", e->body ? e->body : "");
         snprintf(m->app_level_token, sizeof m->app_level_token, "%s", e->topic ? e->topic : "");
         snprintf(m->app_signing_secret, sizeof m->app_signing_secret, "%s", e->preview ? e->preview : "");
+        snprintf(m->app_client_secret, sizeof m->app_client_secret, "%s", e->blocks ? e->blocks : "");
         m->app_secrets_install = e->message_id;
         break;
     case OCA_EV_APP_HOOK:

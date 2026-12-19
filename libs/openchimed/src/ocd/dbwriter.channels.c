@@ -97,6 +97,27 @@ static int member_only_via_group(sqlite3 *db, uint64_t channel_id, uint64_t user
     return only && ocd_dbw_member_via_group(db, channel_id, user_id);
 }
 
+/* Public channel `channel_id` made by `uid`: channel_created, to whoever
+ * takes it, whatever their channels. */
+static void owh_channel_created(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *name, size_t nlen, uint64_t created) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, "channel_created", &n);
+    if (!n) { free(ids); return; }
+    owh_sb b = { 0 };
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"channel_created\",\"channel\":{\"id\":\"C%llu\",\"is_channel\":true,\"name\":",
+                   (unsigned long long)channel_id);
+    ocd_dbw_sb_json(&b, name, nlen);
+    ocd_dbw_sb_str(&b, ",\"name_normalized\":");
+    ocd_dbw_sb_json(&b, name, nlen);
+    ocd_dbw_sb_fmt(&b, ",\"created\":%llu,\"creator\":\"U%llu\",\"is_shared\":false,\"is_org_shared\":false},"
+                   "\"event_ts\":\"%s\"}", (unsigned long long)(created / 1000u), (unsigned long long)uid, ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(ids);
+}
+
 /* `channel_id` renamed (`what` channel_rename), archived or unarchived, by `uid`. */
 static void owh_channel(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *what) {
     size_t n = 0;
@@ -646,7 +667,8 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
         -1, &st, NULL);
     sqlite3_bind_text(st, 1, j->ch_name, (int)nlen, SQLITE_STATIC);
     sqlite3_bind_int64(st, 2, j->ch_is_public ? 1 : 0);
-    sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
+    uint64_t made_at = dbw_now_ms();
+    sqlite3_bind_int64(st, 3, (sqlite3_int64)made_at);
     sqlite3_bind_int64(st, 4, (sqlite3_int64)j->user_id);
     if (tlen) sqlite3_bind_text(st, 5, j->ch_topic, (int)tlen, SQLITE_STATIC); else sqlite3_bind_null(st, 5);   /* none, as a cleared one is */
     if (dlen) sqlite3_bind_text(st, 6, j->ch_descr, (int)dlen, SQLITE_STATIC); else sqlite3_bind_null(st, 6);
@@ -665,8 +687,10 @@ ocd_dbres *ocd_dbw_process_create_channel(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_int64(st, 3, (sqlite3_int64)dbw_now_ms());
     sqlite3_step(st);
     sqlite3_finalize(st);
-    /* A new public channel, said where the workspace is told to say it. */
+    /* A new public channel, said where the workspace is told to say it, and to
+     * the apps and webhooks that listen for one. */
     if (j->ch_is_public) {
+        owh_channel_created(db, cid, j->user_id, j->ch_name, nlen, made_at);
         char *who = ocd_dbw_audit_name_of(db, j->user_id);
         ocd_dbw_notice_named(db, ocd_config_get()->notice_channel_created, "@%s created #%.*s.",
                      who ? who : "someone", (int)nlen, j->ch_name);

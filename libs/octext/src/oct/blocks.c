@@ -422,7 +422,8 @@ static int read_el(rd *r, int o, oct_bk_el *e, uint32_t allowed) {
     case OCT_EL_EXTERNAL_SELECT:
         e->text = opt_text(r, o, "placeholder", 150, 1);
         e->max_selected = opt_u32(r, o, "max_selected_items", 100);
-        e->min_length = opt_u32(r, o, "min_query_length", 100);
+        /* As the convention has it: 3 characters typed before it asks. */
+        e->min_length = oct_json_get(d, o, "min_query_length") >= 0 ? opt_u32(r, o, "min_query_length", 100) : 3;
         break;
     case OCT_EL_USERS_SELECT: case OCT_EL_CONVERSATIONS_SELECT: case OCT_EL_CHANNELS_SELECT: {
         e->text = opt_text(r, o, "placeholder", 150, 1);
@@ -838,6 +839,38 @@ int oct_blocks_parse(const char *js, size_t len, int surface, int strict, oct_bk
     free(r.ids);
     oct_json_free(&d);
     return rc;
+}
+
+int oct_blocks_options_parse(const char *js, size_t len, int strict, oct_bk_el *out, char *err, size_t cap) {
+    memset(out, 0, sizeof *out);
+    out->type = OCT_EL_STATIC_SELECT;
+    if (err && cap) err[0] = '\0';
+    if (!js || len > OCT_BK_JSON_MAX) {
+        if (err && cap) snprintf(err, cap, "options: at most %u bytes", OCT_BK_JSON_MAX);
+        return -1;
+    }
+    oct_json d;
+    if (oct_json_parse(&d, js, len) != 0 || d.n < 1 || d.t[0].type != JSMN_OBJECT) {
+        if (err && cap) snprintf(err, cap, "options: not a JSON object");
+        oct_json_free(&d);
+        return -1;
+    }
+    rd r = { &d, strict, OCT_BK_SURFACE_MESSAGE, err, cap, 0, "", 0, NULL, 0, 0 };
+    int ops = oct_json_get(&d, 0, "options"), grp = oct_json_get(&d, 0, "option_groups");
+    if (grp >= 0 && d.t[grp].type != JSMN_ARRAY) fail(&r, "option_groups: must be an array");
+    else if (grp >= 0 && d.t[grp].size > OCT_BK_OPTIONS_MAX) fail(&r, "option_groups: at most %d", OCT_BK_OPTIONS_MAX);
+    else if (ops >= 0 || grp >= 0) read_options(&r, 0, out, 0, OCT_BK_OPTIONS_MAX);
+    else if (strict) fail(&r, "options: needs options or option_groups");
+    free(r.ids);
+    oct_json_free(&d);
+    if (r.failed) { oct_blocks_el_free(out); out->type = OCT_EL_STATIC_SELECT; return -1; }
+    return 0;
+}
+
+void oct_blocks_el_free(oct_bk_el *e) {
+    if (!e) return;
+    el_free(e);
+    memset(e, 0, sizeof *e);
 }
 
 void oct_blocks_free(oct_bk_doc *d) {

@@ -943,6 +943,14 @@ void oca_client_app_delegate(oca_client *c, int op, const char *key);
  * one ended. 0, or -1 for one not sent. */
 int  oca_client_set_app_secret(oca_client *c, uint64_t install_id, const char *name, const char *value);
 void oca_client_rotate_app_hook(oca_client *c, uint64_t install_id);
+/* An external app's OAuth client secret made anew; the old one ends at once,
+ * the new one shown once (oca_model_take_app_secrets). */
+void oca_client_rotate_app_client_secret(oca_client *c, uint64_t install_id);
+/* An external select's options asked of its app for what was typed, the
+ * element named as oca_client_app_action names one: the request's number
+ * (oca_model_take_app_options), or 0. */
+uint32_t oca_client_app_options(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el,
+                                const char *query);
 void oca_client_app_links(oca_client *c, int all);
 int  oca_client_app_link_revoke(oca_client *c, uint64_t install_id, uint64_t user_id, const char *provider);
 /* An install by OAuth, by the code its page shows (OCW_APP_CODE_FIND, then

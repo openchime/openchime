@@ -132,6 +132,19 @@ static void test_methods(void) {
     m = ocd_webapi_method_find("conversations.create", 20);
     CHECK(m && ocd_webapi_bot_only(m->id) && !ocd_webapi_bot_only(OCD_WA_CHAT_POST) && !ocd_webapi_bot_only(OCD_WA_CHAT_EPHEMERAL));
     CHECK(ocd_webapi_method_find(NULL, 0) == NULL);
+    /* A bot described, and a /me message, as the convention has them. */
+    m = ocd_webapi_method_find("bots.info", 9);
+    CHECK(m && m->id == OCD_WA_BOTS_INFO && m->bucket == OCD_WEBAPI_READ && strcmp(m->scope, "users:read") == 0 &&
+          !ocd_webapi_bot_only(m->id));
+    /* A bot reads its DMs by the DM scopes; nothing else does. */
+    const char *im = NULL, *mp = NULL;
+    CHECK(ocd_webapi_dm_scopes(OCD_WA_CONV_LIST, &im, &mp) && strcmp(im, "im:read") == 0 && strcmp(mp, "mpim:read") == 0);
+    CHECK(ocd_webapi_dm_scopes(OCD_WA_USERS_CONVERSATIONS, &im, &mp) && strcmp(im, "im:read") == 0);
+    CHECK(ocd_webapi_dm_scopes(OCD_WA_CONV_HISTORY, &im, &mp) && strcmp(im, "im:history") == 0 && strcmp(mp, "mpim:history") == 0);
+    CHECK(ocd_webapi_dm_scopes(OCD_WA_CONV_REPLIES, &im, &mp) && !ocd_webapi_dm_scopes(OCD_WA_CHAT_POST, &im, &mp) && !im && !mp);
+    CHECK(ocw_scope_find("im:read", 7) && ocw_scope_find("mpim:read", 9) && ocw_scope_find("mpim:history", 12));
+    m = ocd_webapi_method_find("chat.meMessage", 14);
+    CHECK(m && m->id == OCD_WA_CHAT_ME && m->bucket == OCD_WEBAPI_POST && strcmp(m->scope, "chat:write") == 0);
 }
 
 static void test_cursors(void) {

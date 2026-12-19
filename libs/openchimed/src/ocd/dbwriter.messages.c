@@ -655,6 +655,54 @@ ocd_dbres *ocd_dbw_process_move_message(sqlite3 *db, const ocd_job *j) {
  * Pinning an already-pinned message is a no-op, not an error, matching how
  * REACT treats a repeat add. The cap is checked before the insert so a channel
  * cannot grow an unbounded pin list. */
+/* Message `mid` in `cid` pinned (`added`) or unpinned by `uid`: pin_added or
+ * pin_removed, to whoever takes it from that conversation. */
+static void owh_pin(sqlite3 *db, uint64_t cid, uint64_t mid, uint64_t uid, int added, uint64_t pinned_at, uint64_t pinned_by) {
+    const char *type = added ? "pin_added" : "pin_removed";
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, cid, type, &n);
+    if (!n) { free(ids); return; }
+    sqlite3_stmt *st = NULL;
+    uint64_t author = 0, created = 0;
+    char *body = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT author_id, created_at_ms, COALESCE(body,'') FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            author = (uint64_t)sqlite3_column_int64(st, 0);
+            created = (uint64_t)sqlite3_column_int64(st, 1);
+            body = strdup((const char *)sqlite3_column_text(st, 2));
+        }
+    }
+    sqlite3_finalize(st);
+    st = NULL;
+    int left = 0;
+    if (!added && sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM pins WHERE channel_id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)cid);
+        if (sqlite3_step(st) == SQLITE_ROW) left = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    char ts[OCD_WEBAPI_TS_MAX], ets[32];
+    ocd_webapi_ts(ts, created, mid);
+    ocd_dbw_owh_event_ts(ets);
+    char cp = ocd_dbw_owh_prefix(db, cid);
+    owh_sb b = { 0 };
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"%s\",\"user\":\"U%llu\",\"channel_id\":\"%c%llu\",\"item\":{\"type\":\"message\","
+                   "\"created\":%llu,\"created_by\":\"U%llu\",\"channel\":\"%c%llu\",\"message\":{\"type\":\"message\","
+                   "\"user\":\"U%llu\",\"text\":", type, (unsigned long long)uid, cp, (unsigned long long)cid,
+                   (unsigned long long)(pinned_at / 1000u), (unsigned long long)pinned_by, cp, (unsigned long long)cid,
+                   (unsigned long long)author);
+    ocd_dbw_owh_text(db, &b, cid, body ? body : "", body ? strlen(body) : 0);
+    ocd_dbw_sb_fmt(&b, ",\"ts\":\"%s\",\"pinned_to\":[", ts);
+    if (added) ocd_dbw_sb_fmt(&b, "\"%c%llu\"", cp, (unsigned long long)cid);
+    ocd_dbw_sb_str(&b, "]}}");
+    if (!added) ocd_dbw_sb_fmt(&b, ",\"has_pins\":%s", left ? "true" : "false");
+    ocd_dbw_sb_fmt(&b, ",\"event_ts\":\"%s\"}", ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(body);
+    free(ids);
+}
+
 ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -709,6 +757,7 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
         sqlite3_bind_int64(st, 3, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 4, (sqlite3_int64)now);
         sqlite3_step(st); sqlite3_finalize(st);
+        int pinned = sqlite3_changes(db) > 0;
         /* Report the pin's real time and pinner, which for a re-pin are the
          * original ones — the fan-out must agree with what a later LIST_PINS
          * will say, or two clients disagree about who pinned it. */
@@ -720,12 +769,23 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
             r->pinned_at = (uint64_t)sqlite3_column_int64(st, 1);
         }
         sqlite3_finalize(st);
+        if (pinned) owh_pin(db, j->channel_id, j->message_id, j->user_id, 1, r->pinned_at, r->user_id);
     } else {
+        uint64_t was_by = 0, was_at = 0;
+        sqlite3_prepare_v2(db, "SELECT pinned_by, created_at_ms FROM pins WHERE message_id=? AND channel_id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            was_by = (uint64_t)sqlite3_column_int64(st, 0);
+            was_at = (uint64_t)sqlite3_column_int64(st, 1);
+        }
+        sqlite3_finalize(st);
         sqlite3_prepare_v2(db, "DELETE FROM pins WHERE message_id=? AND channel_id=?;",
                            -1, &st, NULL);
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->message_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
+        if (sqlite3_changes(db) > 0) owh_pin(db, j->channel_id, j->message_id, j->user_id, 0, was_at, was_by);
         r->pinned_at = now;
     }
 
@@ -1322,7 +1382,7 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
             "SELECT m.channel_id, m.author_id, COALESCE(m.body,''), COALESCE(m.parent_id,0), m.kind,"
             "       u.kind <> 'human', EXISTS(SELECT 1 FROM actions a WHERE a.message_id=m.id),"
             "       COALESCE(m.deleted_by, 0), m.created_at_ms,"
-            "       COALESCE((SELECT p.created_at_ms FROM messages p WHERE p.id = m.parent_id), 0)"
+            "       COALESCE((SELECT p.created_at_ms FROM messages p WHERE p.id = m.parent_id), 0), m.also_channel"
             "  FROM messages m JOIN users u ON u.id = m.author_id WHERE m.id=?1;", -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
         return;
@@ -1337,6 +1397,7 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     size_t blen = body ? strlen(body) : 0;
     uint64_t parent = (uint64_t)sqlite3_column_int64(st, 3);
     int bot = sqlite3_column_int(st, 5), action = sqlite3_column_int(st, 6);
+    int broadcast = parent && sqlite3_column_int(st, 10);
     uint64_t by = (uint64_t)sqlite3_column_int64(st, 7);
     /* Each id as its `ts`, the second it was posted and the id (ARCH-131). */
     char ts[OCD_WEBAPI_TS_MAX], pts[OCD_WEBAPI_TS_MAX];
@@ -1366,7 +1427,8 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     } else {
         owh_sb m = { 0 };
         ocd_dbw_sb_str(&m, "{\"type\":\"message\"");
-        if (what == OWH_MSG_NEW && bot) ocd_dbw_sb_str(&m, ",\"subtype\":\"bot_message\"");
+        if (what == OWH_MSG_NEW && broadcast) ocd_dbw_sb_str(&m, ",\"subtype\":\"thread_broadcast\"");
+        else if (what == OWH_MSG_NEW && bot) ocd_dbw_sb_str(&m, ",\"subtype\":\"bot_message\"");
         else if (what == OWH_MSG_NEW && action) ocd_dbw_sb_str(&m, ",\"subtype\":\"me_message\"");
         if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"channel\":\"%c%llu\",\"channel_type\":\"%s\"", cp, c, ctype);
         ocd_dbw_sb_fmt(&m, ",\"user\":\"U%llu\",\"text\":", u);

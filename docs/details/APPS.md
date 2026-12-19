@@ -132,14 +132,17 @@ An in-workspace example:
 
 - An app asks for named **scopes**; an owner or admin approves them at install,
   each shown with its description. Nothing an app may call or receive is
-  outside them. The catalog (32 scopes) is `libs/ocwire/src/ocw/scopes.c`,
+  outside them. The catalog (35 scopes) is `libs/ocwire/src/ocw/scopes.c`,
   shared with agents; [API.md](./API.md) gives each method's scope.
 - **Narrowed by membership.** A bot reads and posts only in conversations it is
   in, and hears events only from them, except `chat:write.public` (post in a
   public channel it is not in).
 - **Bot-only scopes**: `im:write` and `mpim:write` (open a DM or group DM),
   `channels:join`, `channels:manage`, `chat:write.public`, `commands`,
-  `app_mentions:read`.
+  `app_mentions:read`; and `im:read`, `mpim:read` and `mpim:history`, with
+  which a bot lists and reads the DMs and group DMs it is part of
+  (`conversations.list` with `types=im,mpim`, `.info`, `.members`,
+  `.history`, `.replies`). `im:history` reads a DM, `mpim:history` a group DM.
 - Every call is checked against the token's scopes, then membership. Every
   event is filtered the same way before it is queued.
 - An update that asks for more waits for approval (§9.3).
@@ -160,11 +163,15 @@ outgoing webhooks an owner or admin sets up (REQ-173,
 
 | Event | When |
 |---|---|
-| `message` | A message in a conversation the bot is in (with `message_changed`, `message_deleted`, `bot_message`, `me_message`). |
+| `message` | A message in a conversation the bot is in (with `message_changed`, `message_deleted`, `bot_message`, `me_message`, and `thread_broadcast` for a reply sent to the channel too). |
 | `app_mention` | A message names the bot; to that app alone. |
 | `reaction_added`, `reaction_removed` | A reaction in a conversation the bot is in. |
 | `member_joined_channel`, `member_left_channel`, `channel_rename`, `channel_archive`, `channel_unarchive` | A conversation the bot is in changes. |
 | `user_change` | A person's profile changes. |
+| `team_join` | Someone joins the workspace, however their account was made (`users:read`). |
+| `channel_created` | A public channel is made; whatever channels the app is in (`channels:read`). |
+| `pin_added`, `pin_removed` | A message is pinned or unpinned in a conversation the bot is in (`pins:read`). |
+| `emoji_changed` | A custom emoji is added (`subtype` `add`), renamed (`rename`) or removed (`remove`, with every name it had) (`emoji:read`). |
 | `app_home_opened` | A person opens the app's Home tab. |
 | `app_uninstalled`, `tokens_revoked` | The install or a token ends. |
 
@@ -193,9 +200,14 @@ redeliveries.
   `v0:{timestamp}:{raw body}` under the install's signing secret: the names and
   scheme Bolt verifies ([BOLT.md](../plans/BOLT.md) §1.3).
 - **At least once.** Done when the endpoint answers 2xx within three seconds;
-  otherwise retried, doubling from one second, eight attempts in all, each
-  carrying `X-Slack-Retry-Num` and `X-Slack-Retry-Reason`. An endpoint failing
-  for 24 hours is disabled and owners and admins are told.
+  otherwise retried on Slack's schedule: almost at once (one second), a minute
+  later, five minutes after that, then hourly until 24 hours after the first
+  attempt, when it is dropped. Each retry carries `X-Slack-Retry-Num` and
+  `X-Slack-Retry-Reason`. An answer that fails with `X-Slack-No-Retry: 1` drops
+  the delivery at once. The schedule is one table, `RETRY_AFTER_MS` in
+  `dbwriter.webhooks.c`, shared with outgoing webhooks
+  ([WEBHOOKS.md](./WEBHOOKS.md) §5). An outgoing webhook failing for 24 hours
+  is disabled and owners and admins are told; an app never is.
 - **Off the net loop**, on the webhook worker, the queue in the database.
 - An in-workspace app's events are taken from the same queue by the runtime
   (§10) and handed to its listeners; a listener that fails is retried as a
@@ -268,7 +280,10 @@ redeliveries.
 - Each carries a **`trigger_id`**, good once and for three seconds, for
   `views.open` or `views.push`, and, from a message, a **`response_url`**: no
   token, five uses within 30 minutes, which may post, replace or delete the
-  message.
+  message. A trigger used again gets `exchanged_trigger_id`, one past its
+  three seconds `expired_trigger_id`, and one never made (or made for another
+  app) `invalid_trigger_id`, as Slack names them; a used or expired trigger is
+  remembered ten minutes to tell them apart.
 - **Modals**: `views.open`, `views.update` (with `hash`), `views.push`; at most
   three stacked. A required input left empty is told here and the app not
   asked. A submission's acknowledgement may carry `response_action`: `errors`
@@ -276,6 +291,40 @@ redeliveries.
   view. A modal is forgotten after 24 hours.
 - **Home**: `views.publish` keeps one view per install and person, shown on the
   bot's Home tab in both clients; opening it sends `app_home_opened`.
+
+### 7.3 Messages read back
+
+A message the API gives back (`conversations.history`, `.replies`,
+`reactions.get`, `chat.postMessage`'s answer) carries its `blocks` as the app
+sent them, `team` (the workspace's `T` id), and, for an app's bot, `bot_id`
+(`B<bot user id>`), `app_id` (`A<install id>`) and `bot_profile` (`id`,
+`app_id`, `name`, `deleted`, `updated`, `team_id`, `icons`). `bots.info` gives
+the same bot (`bot` defaults to the caller's own; another unknown is
+`bot_not_found`). `chat.meMessage` posts an action ("/me …"), read back with
+subtype `me_message`.
+
+### 7.4 External selects
+
+An `external_select` (or `multi_external_select`) has no options of its own:
+the client asks for them as the person types.
+
+- A client sends `APP_OPTIONS_GET` (0x01EE) with what was typed, once it is at
+  least `min_query_length` characters (3 when the element does not say).
+- The app is sent `block_suggestion`, Slack's payload: `type`, `team`, `user`,
+  `api_app_id`, `action_id`, `block_id`, `value` (the query), `container`, and
+  the `channel` and `message` or the `view`. It goes in the form field
+  `payload` (HTTP), as `interactive` with `accepts_response_payload` (Socket
+  Mode), or to the runtime's `app.options(action_id, listener)`, whose `ack`
+  takes the options.
+- The app answers within three seconds with `{"options": [...]}` or
+  `{"option_groups": [...]}`, at most 100; a bare acknowledgement means none.
+  The daemon reads the answer as a client will and sends it back, to the
+  client that asked alone, as `APP_OPTIONS` (0x01EF). Options it cannot read
+  are not passed on: the client is told "<App> sent options that cannot be
+  shown.", and, as for a command, "<App> did not answer in time." and the
+  like.
+- The person's choice is a `block_actions`, as any select's; a value the app
+  offered is taken though it is not among the element's own.
 
 ## 8. Signing and trust
 
@@ -311,12 +360,29 @@ redeliveries.
 A service that hosts an app sends an owner or admin to
 `/oauth/v2/authorize`; they approve it in their signed-in client with the code
 the page shows, as [AUTH.md](./AUTH.md) §8.13 does; the service exchanges the
-code at `oauth.v2.access` for the bot token. The answer carries `access_token`,
-`token_type`, `scope`, `bot_user_id`, `app_id`, `team.id`, `enterprise`,
-`is_enterprise_install` and `authed_user`. PKCE, single-use codes, a short
-life, and only a redirect address in `urls.redirect`. With `token_rotation`,
-bot tokens live 12 hours and the answer adds `refresh_token` (prefixed
-`ocar_`) and `expires_in`.
+code at `oauth.v2.access` for the bot token, as Bolt's `InstallProvider` does.
+The answer carries `access_token`, `token_type`, `scope` (comma-separated, as
+Slack sends it), `bot_user_id`, `app_id` (`A<install id>`), `team.id`,
+`enterprise`, `is_enterprise_install` and `authed_user`. With
+`token_rotation`, bot tokens live 12 hours and the answer adds
+`refresh_token` (prefixed `ocar_`) and `expires_in`.
+
+- **The client secret.** An external app is given an OAuth client secret at
+  its first upload, shown once with its other secrets; only its SHA-256 is
+  kept, carried to the install on approval and kept across updates. An owner
+  or admin makes a new one in Admin > Apps ("New client secret",
+  `ROTATE_APP_CLIENT_SECRET`); the old one stops working at once, the new one
+  is shown once, and the change is audited (`app.client_secret.rotate`).
+- **The exchange** takes `client_id` and `client_secret` in HTTP Basic or the
+  form, and the `code`. A wrong secret is `bad_client_secret`; a code past its
+  life `code_expired`.
+- **PKCE** is optional for an app with a client secret, as in Slack; one sent
+  must be `S256`, and a code issued with a challenge needs its verifier
+  (`invalid_code_verifier`). An app without a secret must use PKCE.
+- **`redirect_uri`** may be left out; then it is the first in
+  `urls.redirect`. One given must be listed there, and the exchange checks it
+  only when it names one.
+- Codes are single-use and short-lived.
 
 ### 9.3 Updates
 
@@ -378,6 +444,7 @@ app.command('/ticket', async ({ command, ack, client }) => {
   await client.views.open({ trigger_id: command.trigger_id, view: MODAL });
 });
 app.action('approve', async ({ ack, respond }) => { await ack(); await respond('Approved'); });
+app.options('project', async ({ ack, options }) => { await ack({ options: find(options.value) }); });
 app.view('ticket_modal', async ({ ack, view }) => { await ack(); });
 app.shortcut('save', async ({ ack, shortcut }) => { await ack(); });
 app.schedule('handover', async ({ client }) => { /* … */ });
@@ -416,14 +483,17 @@ webhooks of ARCH-71 stay as they are.
   (0x01D2–0x01DE), `EPHEMERAL` (0x01DF), commands and runs (0x01E0–0x01E2),
   blocks (0x01E3), actions and views (0x01E4–0x01E7), `SET_APP_SECRET` 0x01E8,
   `ROTATE_APP_HOOK` 0x01E9, `APP_HOOK` 0x01EA (shown once), `APP_LINKS_GET`
-  0x01EB, `APP_LINKS` 0x01EC, `APP_LINK_REVOKE` 0x01ED. `APP_INFO` carries
-  `secrets_set` and `hook_set`. Protocol 102.
+  0x01EB, `APP_LINKS` 0x01EC, `APP_LINK_REVOKE` 0x01ED, `APP_OPTIONS_GET`
+  0x01EE and `APP_OPTIONS` 0x01EF (§7.4), `ROTATE_APP_CLIENT_SECRET` 0x01F0
+  (§9.2). `APP_INFO` carries `secrets_set` and `hook_set`; `APP_SECRETS`
+  carries `client_secret`. Protocol 103.
 - **Tables** ([SCHEMA.md](./SCHEMA.md)), migration M0133_APPS: `app_pending`,
   `app_installs`, `app_files` (a package's files), `app_deliveries`,
   `app_commands`, `app_responses`, `app_views`, `message_blocks`, `app_kv`,
   `app_data` (an app's own files), `app_secrets`, `app_schedules`, `app_links`
-  and `app_link_states`; the signing and delegate keys are in the identity
-  database (`app_key`, `app_delegate_key`).
+  and `app_link_states`; M0134 adds `client_secret_hash` to `app_pending` and
+  `app_installs`, M0135 `first_at_ms` to `app_deliveries`; the signing and
+  delegate keys are in the identity database (`app_key`, `app_delegate_key`).
 
 ## 13. Decisions made in building it
 

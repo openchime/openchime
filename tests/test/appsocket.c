@@ -145,9 +145,33 @@ static void test_envelopes(void) {
     ocd_appsock_free(s);
 }
 
+/* An external select's block_suggestion: sent as interactive, accepting a
+ * payload; the app's options come back with its acknowledgement. */
+static void test_options(void) {
+    ocd_appsock *s = ocd_appsock_new();
+    if (!s) return;
+    CHECK(ocd_appsock_attach(s, 100, 7, NULL) == 0);
+    static const char PL[] = "{\"type\":\"block_suggestion\",\"action_id\":\"fruit\",\"value\":\"ap\"}";
+    ocd_mcp_buf b = { 0 };
+    char id[40];
+    CHECK(ocd_appsock_envelope(s, 100, 61, "interactive", PL, 1, 0, "", T0, &b) == 0);
+    envelope_id(&b, id, sizeof id);
+    CHECK(b.p && strstr(b.p, "\"type\":\"interactive\"") && strstr(b.p, "\"accepts_response_payload\":true") &&
+          strstr(b.p, "\"payload\":{\"type\":\"block_suggestion\""));
+    ocd_mcp_buf_free(&b);
+    static const char OPTS[] = "{\"option_groups\":[{\"label\":{\"type\":\"plain_text\",\"text\":\"G\"},\"options\":[]}]}";
+    char msg[400];
+    snprintf(msg, sizeof msg, "{\"envelope_id\":\"%s\",\"payload\":%s}", id, OPTS);
+    ocd_appsock_done d;
+    CHECK(ocd_appsock_message(s, 100, msg, strlen(msg), &d) == 1 && d.ok && d.delivery == 61 && d.payload && !strcmp(d.payload, OPTS));
+    free(d.payload);
+    ocd_appsock_free(s);
+}
+
 int run_appsocket_tests(void) {
     test_tickets();
     test_connections();
     test_envelopes();
+    test_options();
     return failures;
 }

@@ -16,14 +16,15 @@
 
 enum { APB_UPLOAD = 1, APB_APPROVE, APB_DECLINE, APB_UNINSTALL, APB_RUNTIME_ON, APB_RUNTIME_OFF, APB_DETAILS,
        APB_KEY_ADD, APB_KEY_REMOVE, APB_COPY_BOT, APB_COPY_LEVEL, APB_COPY_SIGNING, APB_DONE, APB_CODE, APB_CODE_APPROVE,
-       APB_CODE_DECLINE, APB_CODE_BACK, APB_SECRET, APB_HOOK, APB_COPY_HOOK, APB_LINK_END };
+       APB_CODE_DECLINE, APB_CODE_BACK, APB_SECRET, APB_HOOK, APB_COPY_HOOK, APB_LINK_END,
+       APB_CLIENT_SECRET, APB_COPY_CLIENT };
 
 static ocg_appbtn g_btns[160];
 static int        g_n_btns;
 static char       g_note[OCW_MANIFEST_ERR_MAX + 128];   /* what the last upload or approval came to */
 static int        g_note_bad;
 static uint64_t   g_open;                                /* the install whose details are shown */
-static char       g_bot[96], g_level[96], g_signing[96]; /* an install's secrets, until Done */
+static char       g_bot[96], g_level[96], g_signing[96], g_client[96]; /* an install's secrets, until Done */
 static uint64_t   g_secrets_for;
 static char       g_secrets_name[64];
 static char       g_hook[300];                           /* an inbound webhook address, until Done */
@@ -54,7 +55,7 @@ void ocg_apps_tick(void) {
     oca_model *m = (oca_model *)ocg_ui_model();
     if (!m) return;
     if (m->app_secrets_install) {
-        oca_model_take_app_secrets(m, g_bot, g_level, g_signing, sizeof g_bot, &g_secrets_for);
+        oca_model_take_app_secrets(m, g_bot, g_level, g_signing, g_client, sizeof g_bot, &g_secrets_for);
         ocg_ui_invalidate();
     }
     if (m->app_hook_install) {
@@ -182,6 +183,12 @@ void ocg_apps_press(ocg_window *hwnd, int kind, uint64_t id) {
     case APB_COPY_LEVEL:   ocg_plat_clipboard_set_text(g_level); break;
     case APB_COPY_SIGNING: ocg_plat_clipboard_set_text(g_signing); break;
     case APB_COPY_HOOK:    ocg_plat_clipboard_set_text(g_hook); break;
+    case APB_COPY_CLIENT:  ocg_plat_clipboard_set_text(g_client); break;
+    case APB_CLIENT_SECRET:
+        if ((a = find(m, id, 0))) snprintf(g_secrets_name, sizeof g_secrets_name, "%s", a->name);
+        oca_client_rotate_app_client_secret(ocg_ui_client(), id);
+        g_note[0] = '\0';
+        break;
     case APB_SECRET: if ((a = find(m, id, 0))) secret_set(hwnd, a); break;
     case APB_HOOK:   oca_client_rotate_app_hook(ocg_ui_client(), id); g_note[0] = '\0'; break;
     case APB_LINK_END:
@@ -193,6 +200,7 @@ void ocg_apps_press(ocg_window *hwnd, int kind, uint64_t id) {
         break;
     case APB_DONE:
         wipe(g_bot, sizeof g_bot); wipe(g_level, sizeof g_level); wipe(g_signing, sizeof g_signing); wipe(g_hook, sizeof g_hook);
+        wipe(g_client, sizeof g_client);
         g_secrets_for = 0;
         g_secrets_name[0] = '\0';
         oca_client_list_apps(ocg_ui_client());
@@ -242,7 +250,10 @@ static void draw_secrets(ocg_gfx *rt, float x, float right, float y) {
         btn(rt, ocg_draw_rf(x, y + 4, x + 90, y + 32), "Done", 0, APB_DONE, 0, "admin.apps.secret.done", "Done");
         return;
     }
-    snprintf(line, sizeof line, "%s is installed", g_secrets_name[0] ? g_secrets_name : "The app");
+    /* Only a client secret: an external app's first upload, or one made anew. */
+    if (g_client[0] && !g_bot[0] && !g_level[0] && !g_signing[0])
+        snprintf(line, sizeof line, "%s's client secret", g_secrets_name[0] ? g_secrets_name : "The app");
+    else snprintf(line, sizeof line, "%s is installed", g_secrets_name[0] ? g_secrets_name : "The app");
     ocg_draw_text(rt, line, ocg_draw_title(), ocg_draw_rf(x, y, right, y + 24), OCG_COL_TEXT);
     y += 28;
     ocg_draw_text(rt, "Copy these into the app's settings now: they are not shown again.", ocg_draw_meta(),
@@ -252,6 +263,8 @@ static void draw_secrets(ocg_gfx *rt, float x, float right, float y) {
     if (g_level[0]) y = secret_row(rt, x, right, y, "app-level token", "What it opens its socket with.", g_level, APB_COPY_LEVEL, "admin.apps.secret.level");
     if (g_signing[0]) y = secret_row(rt, x, right, y, "signing secret", "What it checks each request's signature with.", g_signing,
                                      APB_COPY_SIGNING, "admin.apps.secret.signing");
+    if (g_client[0]) y = secret_row(rt, x, right, y, "client secret", "What its own install page exchanges a code with, by OAuth.",
+                                    g_client, APB_COPY_CLIENT, "admin.apps.secret.client");
     btn(rt, ocg_draw_rf(x, y + 4, x + 90, y + 32), "Done", 0, APB_DONE, 0, "admin.apps.secret.done", "Done");
 }
 
@@ -295,7 +308,7 @@ void ocg_apps_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
     for (size_t i = 0; i < m->n_apps; i++) {
         const oca_app_view *a = &m->apps[i];
         all += 52 + (a->pending || g_open == a->id ? ocg_draw_text_height(a->words, ocg_draw_meta(), wtext) + 10 : 0);
-        if (!a->pending && g_open == a->id && a->in_workspace) all += 40;
+        if (!a->pending && g_open == a->id) all += 40;
     }
     all += 70 + 40 * (float)m->n_app_dels;
     all += 70 + 48 * (float)(m->app_links_all ? m->n_app_links : 0);
@@ -310,7 +323,9 @@ void ocg_apps_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
         const oca_app_view *a = &m->apps[i];
         int open = a->pending || g_open == a->id;
         float wh = open ? ocg_draw_text_height(a->words, ocg_draw_meta(), wtext) + 10 : 0, rowh = 52 + wh;
-        int services = !a->pending && g_open == a->id && a->in_workspace;   /* its secrets and webhook, under its details */
+        /* Under its details: an in-workspace app's secrets and webhook; an
+         * external app's OAuth client secret, made anew. */
+        int services = !a->pending && g_open == a->id;
         if (services) rowh += 40;
         char when[24] = "";
         ocg_ui_rel_time(a->at_ms, when, sizeof when);
@@ -349,7 +364,16 @@ void ocg_apps_draw(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
                 btn(rt, ocg_draw_rf(right - 100, y + 6, right, y + 32), "Uninstall", 1, APB_UNINSTALL, a->id, aid, nm);
             }
         }
-        if (services) {
+        if (services && !a->in_workspace) {
+            float sy = y + 52 + wh;
+            ocg_draw_text(rt, "Its client secret is what its own install page exchanges a code with.", ocg_draw_meta(),
+                          ocg_draw_rf(x + 12, sy + 6, right - 260, sy + 26), OCG_COL_MUTED);
+            if (sy + 4 >= list.top && sy + 30 <= list.bottom) {
+                snprintf(aid, sizeof aid, "admin.app.%llu.client_secret", (unsigned long long)a->id);
+                snprintf(nm, sizeof nm, "Make a new client secret for %.60s", a->name);
+                btn(rt, ocg_draw_rf(right - 250, sy + 2, right, sy + 28), "New client secret", 0, APB_CLIENT_SECRET, a->id, aid, nm);
+            }
+        } else if (services) {
             float sy = y + 52 + wh;
             snprintf(line, sizeof line, "Secrets set: %s", a->secrets_set[0] ? a->secrets_set : "none");
             ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x + 12, sy + 6, right - 400, sy + 26), OCG_COL_MUTED);

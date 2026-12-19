@@ -309,7 +309,9 @@ static void deliver(room *r, int secs) {
  * - Webhooks watch named channels only; DMs, group messages and encrypted conversations never produce events. (Server)
  * - Call events are not sent to webhooks. (Server)
  * - A delivery succeeds on a 2xx within 3 seconds; anything else is retried. (Server)
- * - A delivery is tried 8 times, the first retry after 1 second, doubling after. (Server)
+ * - A failed delivery is retried on Slack's schedule: after 1 second, a minute, five minutes, then hourly, until 24 hours after the first attempt. (Server)
+ * - An address that fails a delivery with X-Slack-No-Retry: 1 is not retried. (Server)
+ * - Webhooks receive channel_created, team_join, pin_added, pin_removed and emoji_changed, and a reply sent to the channel too as a thread_broadcast message. (Server)
  * - Retries carry X-Slack-Retry-Num and X-Slack-Retry-Reason. (Server)
  * - Deliveries go out every second, a few at a time, and each outcome is recorded. (Server)
  * - The list shows each webhook's URL, events, channels, state, why it was turned off, and who made it when. (All clients)
@@ -433,13 +435,14 @@ static void test_webhooks_out(void) {
     ocw_outgoing_webhook_entry e[32];
     int n = outhooks_of(&r.alice, e, 32);
     CHECK(n == 1 && e[0].enabled && e[0].created_by == r.alice.id && e[0].n_channels == 1 && e[0].channels[0] == 1 && e[0].url.len == strlen(url));
-    /* Failing: retried with its number and reason, after one second, then two. */
+    /* Failing: retried with its number and reason, after one second, then a minute. */
     stub_web_target(web, "/hook", 500, 1);
     CHECK(chan_post(&r.bob, 1, "while it fails") == 0);
     int at = stub_web_count(web, "/hook");
     deliver(&r, 1);
     deliver(&r, 2);
-    deliver(&r, 4);
+    ui_daemon_clock(r.f.d, 59000);
+    deliver(&r, 2);
     CHECK(stub_web_count(web, "/hook") >= at + 3);
     {
         char *lg = stub_web_log(web);

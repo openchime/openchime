@@ -2803,6 +2803,19 @@ static const char M0133_APPS[] =
     "ALTER TABLE oauth_approvals ADD COLUMN app_key TEXT NOT NULL DEFAULT '';"
     "ALTER TABLE oauth_approvals ADD COLUMN install_id INTEGER NOT NULL DEFAULT 0;";
 
+/* An external app's OAuth client secret (docs/details/APPS.md §9.2): its
+ * SHA-256, minted at the app's first upload, carried to its install on
+ * approval and kept across updates; NULL for none. */
+static const char M0134_APP_CLIENT_SECRET[] =
+    "ALTER TABLE app_pending ADD COLUMN client_secret_hash BLOB;"
+    "ALTER TABLE app_installs ADD COLUMN client_secret_hash BLOB;";
+
+/* When a delivery was first tried (docs/details/WEBHOOKS.md §5): retries stop
+ * 24 hours after it. 0 until the first attempt fails. */
+static const char M0135_DELIVERY_FIRST_AT[] =
+    "ALTER TABLE webhook_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;"
+    "ALTER TABLE app_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2937,6 +2950,8 @@ const ocd_migration ocd_migrations[] = {
     { 131, M0131_WIDGET_IDENTITY },
     { 132, M0132_API },
     { 133, M0133_APPS },
+    { 134, M0134_APP_CLIENT_SECRET },
+    { 135, M0135_DELIVERY_FIRST_AT },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

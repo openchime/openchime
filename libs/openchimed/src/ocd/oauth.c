@@ -332,14 +332,20 @@ int ocd_oauth_parse_app_authorize(const char *query, size_t len, ocd_oauth_autho
         say(err, errcap, "The app did not say which it is.");
         return -1;
     }
-    if (ocd_oauth_form_get(query, len, "redirect_uri", out->redirect_uri, sizeof out->redirect_uri) != 0 ||
-        strncmp(out->redirect_uri, "https://", 8) != 0 || !ocd_oauth_redirect_ok(out->redirect_uri)) {
+    /* Where to return: optional, as the chat-platform convention has it; left
+     * out, the first its manifest names (the writer's). */
+    int rr = ocd_oauth_form_get(query, len, "redirect_uri", out->redirect_uri, sizeof out->redirect_uri);
+    if (rr == -1) out->redirect_uri[0] = '\0';
+    else if (rr != 0 || strncmp(out->redirect_uri, "https://", 8) != 0 || !ocd_oauth_redirect_ok(out->redirect_uri)) {
         say(err, errcap, "The app did not give an https address to return to.");
         return -1;
     }
-    if (ocd_oauth_form_get(query, len, "code_challenge_method", method, sizeof method) != 0 || strcmp(method, "S256") != 0 ||
-        ocd_oauth_form_get(query, len, "code_challenge", out->challenge, sizeof out->challenge) != 0 ||
-        !b64url_only(out->challenge, 43)) {
+    /* PKCE: optional here, as Bolt's installer sends none; one sent must be
+     * S256. An app with no client secret must send one (the writer's). */
+    int mr = ocd_oauth_form_get(query, len, "code_challenge_method", method, sizeof method);
+    int cr = ocd_oauth_form_get(query, len, "code_challenge", out->challenge, sizeof out->challenge);
+    if (mr == -1 && cr == -1) out->challenge[0] = '\0';
+    else if (mr != 0 || strcmp(method, "S256") != 0 || cr != 0 || !b64url_only(out->challenge, 43)) {
         say(err, errcap, "The app did not send a PKCE S256 challenge.");
         return -1;
     }

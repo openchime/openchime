@@ -3,7 +3,7 @@
  * answered in its thread, a reaction, a slash command that opens a modal and
  * posts a button, the button answered through its response_url, and the
  * modal's submission refused once with `errors` and then taken, the app
- * posting what it was given. It runs three ways against a daemon of its own,
+ * posting what it was given, and an external select's options loaded. It runs three ways against a daemon of its own,
  * through the loop's test seam: as an external app over HTTP delivery, the app
  * a stub that reads each signed request and calls the Web API as Bolt would;
  * the same over Socket Mode; and as an in-workspace app, the same listeners
@@ -232,7 +232,7 @@ static int stub_send(void *ctx, const char *url, const char *headers, const char
     }
     g_seen.n++;
     out->status = 200;
-    out->body = strdup(strstr(body, "payload=") == body && strstr(body, "view_submission") ? g_reply : "");
+    out->body = strdup(strstr(body, "payload=") == body && (strstr(body, "view_submission") || strstr(body, "block_suggestion")) ? g_reply : "");
     out->body_len = strlen(out->body);
     return 0;
 }
@@ -304,8 +304,8 @@ static int app_heard(flow *f, int event, const char *has, char *out, size_t cap)
             const char *pl = strstr(one, "\"payload\":");
             snprintf(out, cap, "%s", pl ? pl + 10 : one);
             found = 1;
-            if (strstr(one, "\"type\":\"interactive\"") && strstr(one, "view_submission") && g_reply[0]) {
-                char ack[600];
+            if (strstr(one, "\"type\":\"interactive\"") && (strstr(one, "view_submission") || strstr(one, "block_suggestion")) && g_reply[0]) {
+                char ack[1200];
                 int an = snprintf(ack, sizeof ack, "{\"envelope_id\":\"%s\",\"payload\":%s}", eid, g_reply);
                 CHECK(send_bytes(&(cl){ .id = f->ws }, (const uint8_t *)ack, (size_t)an) == 0);
                 free(one);
@@ -365,10 +365,19 @@ static const char MODAL[] = "{\"type\":\"modal\",\"callback_id\":\"ticket_modal\
 static const char BUTTON[] = "[{\"type\":\"section\",\"block_id\":\"ask\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"Approve the ticket?\"},"
     "\"accessory\":{\"type\":\"button\",\"action_id\":\"approve\",\"value\":\"t1\",\"text\":{\"type\":\"plain_text\",\"text\":\"Approve\"}}}]";
 
+/* A message with an external select, and the options its app gives for "gr". */
+static const char PICKER[] = "[{\"type\":\"actions\",\"block_id\":\"pick\",\"elements\":[{\"type\":\"external_select\",\"action_id\":\"fruit\","
+    "\"min_query_length\":2,\"placeholder\":{\"type\":\"plain_text\",\"text\":\"Fruit\"}}]}]";
+static const char FRUIT[] = "{\"option_groups\":[{\"label\":{\"type\":\"plain_text\",\"text\":\"Tree\"},\"options\":["
+    "{\"text\":{\"type\":\"plain_text\",\"text\":\"Apple\"},\"value\":\"apple\"}]},{\"label\":{\"type\":\"plain_text\",\"text\":\"Vine\"},"
+    "\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Grape\"},\"value\":\"grape\"}]}]}";
+
 /* The listeners, in JavaScript, for the in-workspace run. */
 static const char JS[] =
     "const MODAL = %s;\n"
     "const BUTTON = %s;\n"
+    "const PICKER = %s;\n"
+    "const FRUIT = %s;\n"
     "app.message('hello', async ({ say }) => { await say('Hey there'); });\n"
     "app.event('app_mention', async ({ event, say }) => { await say({ text: 'On it', thread_ts: event.ts }); });\n"
     "app.event('reaction_added', async ({ event, client }) => {\n"
@@ -385,7 +394,9 @@ static const char JS[] =
     "  if (t.length < 5) { await ack({ response_action: 'errors', errors: { title: 'Too short' } }); return; }\n"
     "  await ack();\n"
     "  await client.chat.postMessage({ channel: '%s', text: 'Ticket filed: ' + t });\n"
-    "});\n";
+    "});\n"
+    "app.message('pick a fruit', async ({ say }) => { await say({ text: 'Pick one', blocks: PICKER }); });\n"
+    "app.options('fruit', async ({ options, ack }) => { await ack(options.value === 'gr' ? FRUIT : { options: [] }); });\n";
 
 static uint8_t *package(const char *mf, const char *js, size_t *len) {
     int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
@@ -418,14 +429,14 @@ static int install(flow *f) {
         "\"scopes\":[\"chat:write\",\"channels:history\",\"app_mentions:read\",\"reactions:read\",\"commands\"],"
         "\"events\":[\"message\",\"app_mention\",\"reaction_added\"],"
         "\"commands\":[{\"name\":\"ticket\",\"description\":\"File a ticket\",\"scope\":\"workspace\"}],";
-    char mf[2048], js[4096], chs[24];
+    char mf[2048], js[8192], chs[24];
     snprintf(chs, sizeof chs, "C%llu", (unsigned long long)f->ch);
     snprintf(mf, sizeof mf, "%s%s}", HEAD,
              f->mode == MODE_HTTP ? "\"type\":\"external\",\"delivery\":\"http\",\"urls\":{\"events\":\"https://bolt.example/slack/events\","
                                     "\"interactivity\":\"https://bolt.example/slack/events\",\"commands\":\"https://bolt.example/slack/events\"}"
              : f->mode == MODE_SOCKET ? "\"type\":\"external\",\"delivery\":\"socket\""
              : "\"type\":\"in-workspace\",\"entry\":\"main.js\"");
-    snprintf(js, sizeof js, JS, MODAL, BUTTON, chs);
+    snprintf(js, sizeof js, JS, MODAL, BUTTON, PICKER, FRUIT, chs);
     size_t len = 0;
     uint8_t *pkg = package(mf, f->mode == MODE_INWS ? js : NULL, &len);
     if (!pkg) return -1;
@@ -478,6 +489,26 @@ static int app_run(cl *c, uint64_t ch, const char *text) {
     ocw_wbuf_init(&w, buf, sizeof buf);
     ocw_app_run r = { ch, 0, 0, 0, OCW_APP_RUN_COMMAND, ocw_slice_str(text) };
     return ocw_encode_app_run(&w, OCW_PROTOCOL_VERSION, &r) == OCW_OK ? send_bytes(c, buf, w.len) : -1;
+}
+static int app_opts(cl *c, uint32_t request, uint64_t ch, uint64_t mid, const char *query) {
+    uint8_t buf[512]; ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_options_get m = { request, OCW_APP_SURFACE_MESSAGE, ch, mid, 0, 0, 0, ocw_slice_str(query) };
+    return ocw_encode_app_options_get(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK ? send_bytes(c, buf, w.len) : -1;
+}
+/* The APP_OPTIONS answering `request`: its options and why none. */
+static int opts_got(cl *c, uint32_t request, char *opts, size_t cap, char *why, size_t wcap) {
+    for (int i = 0; i < 50; i++) {
+        ocw_rbuf p; ocw_app_options o;
+        if (read_type(c, OCW_MSG_APP_OPTIONS, &p) == 0 && ocw_decode_app_options(&p, &o) == OCW_OK) {
+            if (o.request != request) continue;
+            snprintf(opts, cap, "%.*s", (int)o.options.len, (const char *)o.options.ptr);
+            snprintf(why, wcap, "%.*s", (int)o.error.len, (const char *)o.error.ptr);
+            return 1;
+        }
+        (void)ocd_netloop_seam_apprt_wait(T, 100);
+    }
+    return 0;
 }
 /* The next APP_VIEW alice is sent, of `op`: its view, and its view or errors text. */
 static int view_got(cl *c, uint8_t op, uint64_t *view, char *text, size_t cap) {
@@ -689,6 +720,36 @@ static void run_flow(int mode) {
     }
     CHECK(view_got(&f.a, OCW_APP_VIEW_CLOSE, NULL, NULL, 0));
     CHECK(bot_said(&f, "Ticket filed: Printer on fire", 0));
+
+    /* 7. An external select: what alice types reaches the app as
+     * block_suggestion; the option groups it answers are what she is offered. */
+    CHECK(post(&f.a, f.ch, "pick a fruit", 0x47) != 0);
+    if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
+    else {
+        CHECK(app_heard(&f, 1, "\"text\":\"pick a fruit\"", got, sizeof got));
+        urlenc(PICKER, enc, sizeof enc);
+        snprintf(body, sizeof body, "channel=C%llu&text=Pick%%20one&blocks=%s", (unsigned long long)f.ch, enc);
+        CHECK(bolt_call(&f, "chat.postMessage", body, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    }
+    CHECK(bot_said(&f, "Pick one", 0));
+    snprintf(q, sizeof q, "SELECT id FROM messages WHERE channel_id=%llu AND author_id=%llu AND CAST(body AS TEXT)='Pick one';",
+             (unsigned long long)f.ch, (unsigned long long)f.bot);
+    const uint64_t mp = (uint64_t)db_int(q);
+    CHECK(mp > 0);
+    g_reply = FRUIT;
+    CHECK(app_opts(&f.a, 7, f.ch, mp, "gr") == 0);
+    if (mode == MODE_INWS) rt_settle();
+    else {
+        CHECK(app_heard(&f, 0, "block_suggestion", got, sizeof got));
+        CHECK(strstr(got, "\"type\":\"block_suggestion\"") && strstr(got, "\"action_id\":\"fruit\"") && strstr(got, "\"block_id\":\"pick\"") &&
+              strstr(got, "\"value\":\"gr\"") && strstr(got, "\"user\":{\"id\":\"U") && strstr(got, "\"team\":{\"id\":\"T"));
+    }
+    {
+        char opts[2048], why[200];
+        CHECK(opts_got(&f.a, 7, opts, sizeof opts, why, sizeof why) && strstr(opts, "\"option_groups\"") &&
+              strstr(opts, "\"value\":\"apple\"") && strstr(opts, "\"value\":\"grape\"") && !why[0]);
+    }
+    g_reply = "";
     /* Every event delivered, none left to retry. */
     snprintf(q, sizeof q, "SELECT COUNT(*) FROM app_deliveries WHERE install_id=%llu;", (unsigned long long)f.install);
     if (mode == MODE_INWS) { pass_ms(1100); rt_settle(); }
@@ -714,6 +775,90 @@ static void test_socket_mode(void) { run_flow(MODE_SOCKET); }
 /* The same listeners in JavaScript, in the daemon's runtime. */
 static void test_in_workspace(void) { run_flow(MODE_INWS); }
 
+/* Installed as Bolt's InstallProvider installs an app (docs/details/APPS.md
+ * §9.2): the install page asked for with the app's id, scopes, redirect and
+ * state and no PKCE; approved by an owner; the code exchanged at
+ * oauth.v2.access with the client id and secret, no verifier, as the Web API
+ * client sends them; the token then answers auth.test. */
+static void test_bolt_install(void) {
+    printf("  appflow: installed by Bolt's install flow\n");
+    char cfgerr[160];
+    snprintf(g_db, sizeof g_db, "%s/appflow-install.db", g_dir);
+    CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
+    unlink(g_db);
+    W = ocd_dbwriter_seam_start_inline(g_db);
+    T = W ? ocd_netloop_seam_start(W) : NULL;
+    CHECK(T != NULL);
+    cl a;
+    memset(&a, 0, sizeof a);
+    static char resp[65536];
+    if (!T) goto out;
+    ocd_dbwriter_seam_set_pw_mem(W, PW_KIB);
+    uint64_t ua = ocd_dbwriter_register_local(W, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
+    CHECK(ua != 0 && ocd_apppkg_seam_trust(testpki_leaf_key(1)) == 0);
+    CHECK(sign_in(&a, "alice", ua) == 0);
+    static const char MF[] = "{\"schema\":1,\"id\":\"bolty\",\"name\":\"Bolty\",\"description\":\"Installed by Bolt.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+        "\"delivery\":\"socket\",\"scopes\":[\"chat:write\",\"channels:read\"],"
+        "\"urls\":{\"redirect\":[\"https://bolt.example/slack/oauth_redirect\"]}}";
+    size_t len = 0;
+    uint8_t *pkg = package(MF, NULL, &len);
+    CHECK(pkg != NULL);
+    if (!pkg) goto out;
+    static uint8_t buf[OCW_MAX_FRAME_SIZE];
+    ocw_wbuf w; ocw_rbuf p;
+    for (size_t off = 0; off < len; off += OCW_APP_PIECE) {
+        size_t n = len - off < OCW_APP_PIECE ? len - off : OCW_APP_PIECE;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_app_upload u = { (uint32_t)len, (uint32_t)off, { pkg + off, n } };
+        CHECK(ocw_encode_app_upload(&w, OCW_PROTOCOL_VERSION, &u) == OCW_OK && send_bytes(&a, buf, w.len) == 0);
+    }
+    free(pkg);
+    /* The client id is the app's id; its secret is shown at upload. */
+    char secret[80] = "";
+    ocw_app_secrets sec;
+    CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &p) == 0 && ocw_decode_app_secrets(&p, &sec) == OCW_OK && sec.client_secret.len == 64);
+    snprintf(secret, sizeof secret, "%.*s", (int)sec.client_secret.len, (const char *)sec.client_secret.ptr);
+
+    /* InstallProvider's install URL: scope, state, client_id, redirect_uri. */
+    CHECK(http("GET", "/oauth/v2/authorize?scope=chat%3Awrite%2Cchannels%3Aread&state=bolt-state&client_id=bolty"
+                      "&redirect_uri=https%3A%2F%2Fbolt.example%2Fslack%2Foauth_redirect", NULL, NULL, NULL, resp, sizeof resp) == 200);
+    char request[64], code[16], path[300], loc[600], authcode[96];
+    take(resp, "request=", "&\"", request, sizeof request);
+    take(resp, ";code=", "&\"", code, sizeof code);
+    CHECK(strstr(resp, "Install Bolty") && strlen(code) == 8);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_app_code ac = { OCW_APP_CODE_APPROVE, ocw_slice_str(code) };
+    CHECK(ocw_encode_app_code(&w, OCW_PROTOCOL_VERSION, &ac) == OCW_OK && send_bytes(&a, buf, w.len) == 0);
+    CHECK(read_type(&a, OCW_MSG_APPS_END, &p) == 0);
+    snprintf(path, sizeof path, "/oauth/v2/authorize?request=%s&code=%s", request, code);
+    CHECK(http("GET", path, NULL, NULL, NULL, resp, sizeof resp) == 302);
+    take(resp, "Location: ", "\r", loc, sizeof loc);
+    take(loc, "code=", "&", authcode, sizeof authcode);
+    CHECK(strncmp(loc, "https://bolt.example/slack/oauth_redirect?code=ocac_", 52) == 0 && strstr(loc, "&state=bolt-state"));
+
+    /* The callback's exchange: client_id, client_secret, code, redirect_uri. */
+    char form[600], token[96] = "", bot_user[32] = "";
+    snprintf(form, sizeof form, "client_id=bolty&client_secret=%s&code=%s"
+             "&redirect_uri=https%%3A%%2F%%2Fbolt.example%%2Fslack%%2Foauth_redirect", secret, authcode);
+    CHECK(http("POST", "/api/oauth.v2.access", NULL, FORM, form, resp, sizeof resp) == 200);
+    take(resp, "\"access_token\":\"", "\"", token, sizeof token);
+    take(resp, "\"bot_user_id\":\"", "\"", bot_user, sizeof bot_user);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"token_type\":\"bot\"") && strstr(resp, "\"app_id\":\"A") &&
+          strstr(resp, "\"scope\":\"chat:write,channels:read\"") && strncmp(token, "ocpt_", 5) == 0 && bot_user[0] == 'U');
+    /* What the installer stores, and what an app then checks first. */
+    CHECK(http("POST", "/api/auth.test", token, FORM, "", resp, sizeof resp) == 200);
+    char want[48];
+    snprintf(want, sizeof want, "\"user_id\":\"%s\"", bot_user);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, want) && strstr(resp, "\"bot_id\":\"B"));
+out:
+    cl_close(&a);
+    if (T) ocd_netloop_seam_stop(T);
+    if (W) ocd_dbwriter_stop(W);
+    T = NULL; W = NULL;
+    unlink(g_db);
+}
+
 int run_appflow_tests(void) {
     printf("test_appflow: one listener-style app over HTTP delivery, over Socket Mode and in the workspace\n");
     if (oc_test_mkdtemp("appflow", g_dir, sizeof g_dir) != 0) {
@@ -729,6 +874,7 @@ int run_appflow_tests(void) {
     test_http_delivery();
     test_socket_mode();
     test_in_workspace();
+    test_bolt_install();
     ocs_clock_release();
     unsetenv("OPENCHIME_DATA_DIR");
     unsetenv("OPENCHIME_DEV_TEST_HOOKS");

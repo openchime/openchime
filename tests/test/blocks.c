@@ -274,7 +274,71 @@ static void test_field_types(void) {
     oct_blocks_free(&d);
 }
 
+/* An external select: its options come from its app, as a block_suggestion's
+ * answer; it asks for three characters unless it says otherwise. */
+static void test_external_options(void) {
+    oct_bk_doc d; char err[200];
+    const char *js = "[{\"type\":\"actions\",\"elements\":[{\"type\":\"external_select\",\"action_id\":\"e1\"},"
+                     "{\"type\":\"external_select\",\"action_id\":\"e2\",\"min_query_length\":0},"
+                     "{\"type\":\"multi_external_select\",\"action_id\":\"e3\",\"min_query_length\":1}]}]";
+    CHECK(parse(js, 1, &d, err, sizeof err) == 0 && d.n == 1 && d.b[0].n_els == 3);
+    if (d.n == 1 && d.b[0].n_els == 3) {
+        CHECK(d.b[0].els[0].type == OCT_EL_EXTERNAL_SELECT && d.b[0].els[0].min_length == 3 && !d.b[0].els[0].n_opts);
+        CHECK(d.b[0].els[1].min_length == 0);
+        CHECK(d.b[0].els[2].multi && d.b[0].els[2].min_length == 1);
+    }
+    oct_blocks_free(&d);
+
+    oct_bk_el e;
+    const char *opts = "{\"options\":[{\"text\":{\"type\":\"plain_text\",\"text\":\"Apple\"},\"value\":\"a\"},"
+                       "{\"text\":{\"type\":\"plain_text\",\"text\":\"Apricot\"},\"value\":\"ap\"}]}";
+    CHECK(oct_blocks_options_parse(opts, strlen(opts), 1, &e, err, sizeof err) == 0);
+    CHECK(e.n_opts == 2 && !strcmp(e.opts[0].text, "Apple") && !strcmp(e.opts[1].value, "ap"));
+    oct_blocks_el_free(&e);
+    const char *groups = "{\"option_groups\":[{\"label\":{\"type\":\"plain_text\",\"text\":\"G\"},\"options\":["
+                         "{\"text\":{\"type\":\"plain_text\",\"text\":\"B\"},\"value\":\"b\"}]}]}";
+    CHECK(oct_blocks_options_parse(groups, strlen(groups), 1, &e, err, sizeof err) == 0 && e.n_opts == 1 && !strcmp(e.opts[0].value, "b"));
+    oct_blocks_el_free(&e);
+    CHECK(oct_blocks_options_parse("{\"options\":[]}", 14, 1, &e, err, sizeof err) == 0 && e.n_opts == 0);
+    oct_blocks_el_free(&e);
+    /* Not options: refused, saying why. */
+    CHECK(oct_blocks_options_parse("{\"text\":\"hi\"}", 13, 1, &e, err, sizeof err) != 0 && err[0]);
+    CHECK(oct_blocks_options_parse("[1]", 3, 1, &e, err, sizeof err) != 0);
+    CHECK(oct_blocks_options_parse("{\"options\":[{\"value\":\"a\"}]}", 27, 1, &e, err, sizeof err) != 0);
+    /* At most 100, whether as options or across groups. */
+    {
+        static char many[16384];
+        static const char ONE[] = "{\"text\":{\"type\":\"plain_text\",\"text\":\"x\"},\"value\":\"v%d\"}";
+        for (int total = 100; total <= 101; total++) {
+            size_t at = (size_t)snprintf(many, sizeof many, "{\"options\":[");
+            for (int k = 0; k < total; k++) {
+                if (k) many[at++] = ',';
+                at += (size_t)snprintf(many + at, sizeof many - at, ONE, k);
+            }
+            at += (size_t)snprintf(many + at, sizeof many - at, "]}");
+            CHECK((oct_blocks_options_parse(many, at, 1, &e, err, sizeof err) == 0) == (total == 100));
+            if (total == 100) CHECK(e.n_opts == 100);
+            else CHECK(strstr(err, "0 to 100") != NULL);
+            oct_blocks_el_free(&e);
+            /* The same, as two groups. */
+            at = (size_t)snprintf(many, sizeof many, "{\"option_groups\":[");
+            for (int g = 0; g < 2; g++) {
+                at += (size_t)snprintf(many + at, sizeof many - at, "%s{\"label\":{\"type\":\"plain_text\",\"text\":\"G\"},\"options\":[", g ? "," : "");
+                for (int k = g ? 50 : 0; k < (g ? total : 50); k++) {
+                    if (k != (g ? 50 : 0)) many[at++] = ',';
+                    at += (size_t)snprintf(many + at, sizeof many - at, ONE, k);
+                }
+                at += (size_t)snprintf(many + at, sizeof many - at, "]}");
+            }
+            at += (size_t)snprintf(many + at, sizeof many - at, "]}");
+            CHECK((oct_blocks_options_parse(many, at, 1, &e, err, sizeof err) == 0) == (total == 100));
+            oct_blocks_el_free(&e);
+        }
+    }
+}
+
 int run_blocks_tests(void) {
+    test_external_options();
     test_field_types();
     test_mrkdwn();
     test_text_forms();

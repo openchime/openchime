@@ -3636,10 +3636,13 @@ static void test_preview_frames(void) {
  * for the owner choosing it; a list is taken in the catalog's order, each once,
  * and refused for a name outside it or a separator that is not one space. */
 static void test_scope_catalog(void) {
-    CHECK(ocw_scope_count() == 32 && ocw_scope_count() <= OCW_SCOPES_MAX);
+    CHECK(ocw_scope_count() == 35 && ocw_scope_count() <= OCW_SCOPES_MAX);
     /* An app's bot's: opening DMs, joining channels, posting where it is not. */
     for (size_t i = 28; i < 32; i++) CHECK(ocw_scope_at(i) && ocw_scope_at(i)->desc && ocw_scope_at(i)->desc[0]);
     CHECK(strcmp(ocw_scope_at(28)->name, "im:write") == 0 && strcmp(ocw_scope_at(31)->name, "chat:write.public") == 0);
+    /* A bot's DMs listed and read, after them. */
+    CHECK(strcmp(ocw_scope_at(32)->name, "im:read") == 0 && strcmp(ocw_scope_at(33)->name, "mpim:read") == 0 &&
+          strcmp(ocw_scope_at(34)->name, "mpim:history") == 0 && ocw_scope_at(34)->desc[0]);
     /* The scopes tokens already hold keep their names, places and words. */
     static const char *const BEFORE[] = { "chat:write", "channels:read", "channels:history", "groups:read",
         "groups:history", "im:history", "users:read", "users:read.email", "reactions:read", "reactions:write",
@@ -3922,11 +3925,11 @@ static void test_app_frames(void) {
         CHECK(ocw_decode_uninstall_app(&p, &out) == OCW_OK && out.install_id == 11);
     }
     {
-        ocw_app_secrets in = { 11, ocw_slice_str("ocpt_bot"), ocw_slice_str(""), ocw_slice_str("00ff") };
+        ocw_app_secrets in = { 11, ocw_slice_str("ocpt_bot"), ocw_slice_str(""), ocw_slice_str("00ff"), ocw_slice_str("c1c1") };
         ROUNDTRIP(ocw_encode_app_secrets(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_SECRETS, h, p);
         ocw_app_secrets out;
         CHECK(ocw_decode_app_secrets(&p, &out) == OCW_OK && out.install_id == 11 && out.bot_token.len == 8 &&
-              out.app_level_token.len == 0 && out.signing_secret.len == 4);
+              out.app_level_token.len == 0 && out.signing_secret.len == 4 && out.client_secret.len == 4);
     }
     {
         ocw_set_app_runtime in = { 11, 1 };
@@ -3996,6 +3999,26 @@ static void test_app_frames(void) {
         CHECK(ocw_decode_app_action(&p, &out) == OCW_OK && out.surface == OCW_APP_SURFACE_VIEW && out.view_id == 9 &&
               out.block == 3 && out.el == -1 && out.value.len == 3);
     }
+    {   /* an external select's options: asked for, answered */
+        ocw_app_options_get in = { 77, OCW_APP_SURFACE_MESSAGE, 4, 12, 0, 1, 0, ocw_slice_str("ap") };
+        ROUNDTRIP(ocw_encode_app_options_get(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_OPTIONS_GET, h, p);
+        ocw_app_options_get out;
+        CHECK(ocw_decode_app_options_get(&p, &out) == OCW_OK && out.request == 77 && out.surface == OCW_APP_SURFACE_MESSAGE &&
+              out.channel_id == 4 && out.message_id == 12 && out.block == 1 && out.el == 0 && out.query.len == 2 &&
+              !memcmp(out.query.ptr, "ap", 2));
+    }
+    {
+        ocw_app_options ain = { 77, ocw_slice_str("{\"options\":[]}"), ocw_slice_str("") };
+        ROUNDTRIP(ocw_encode_app_options(&w, OCW_PROTOCOL_VERSION, &ain), OCW_MSG_APP_OPTIONS, h, p);
+        ocw_app_options aout;
+        CHECK(ocw_decode_app_options(&p, &aout) == OCW_OK && aout.request == 77 && aout.options.len == 14 && aout.error.len == 0);
+    }
+    {
+        ocw_app_options ain = { 78, ocw_slice_str(""), ocw_slice_str("Shop did not answer in time.") };
+        ROUNDTRIP(ocw_encode_app_options(&w, OCW_PROTOCOL_VERSION, &ain), OCW_MSG_APP_OPTIONS, h, p);
+        ocw_app_options aout;
+        CHECK(ocw_decode_app_options(&p, &aout) == OCW_OK && aout.request == 78 && aout.options.len == 0 && aout.error.len == 28);
+    }
     {
         ocw_app_view vin = { OCW_APP_VIEW_ERRORS, 9, 2, 5, ocw_slice_str("Standup"), ocw_slice_str(""), ocw_slice_str("{\"b\":\"x\"}") };
         ROUNDTRIP(ocw_encode_app_view(&w, OCW_PROTOCOL_VERSION, &vin), OCW_MSG_APP_VIEW, h, p);
@@ -4041,6 +4064,12 @@ static void test_app_frames(void) {
         ROUNDTRIP(ocw_encode_rotate_app_hook(&w, OCW_PROTOCOL_VERSION, &rin), OCW_MSG_ROTATE_APP_HOOK, h, p);
         ocw_rotate_app_hook rout;
         CHECK(ocw_decode_rotate_app_hook(&p, &rout) == OCW_OK && rout.install_id == 4);
+    }
+    {
+        ocw_rotate_app_client_secret cin = { 6 };
+        ROUNDTRIP(ocw_encode_rotate_app_client_secret(&w, OCW_PROTOCOL_VERSION, &cin), OCW_MSG_ROTATE_APP_CLIENT_SECRET, h, p);
+        ocw_rotate_app_client_secret cout;
+        CHECK(ocw_decode_rotate_app_client_secret(&p, &cout) == OCW_OK && cout.install_id == 6);
     }
     {
         ocw_app_hook hkin = { 4, ocw_slice_str("https://chat.example/hooks/ab") };

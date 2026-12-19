@@ -702,7 +702,17 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * connection to provider app_text of app_install_id -- their own, or
         * anyone's for an admin: OCD_RES_APP_LINKS. */
        OCD_JOB_APP_SECRET_SET = 382, OCD_JOB_APP_HOOK_ROTATE = 383, OCD_JOB_APP_LINKS = 384,
-       OCD_JOB_APP_LINK_REVOKE = 385 };
+       OCD_JOB_APP_LINK_REVOKE = 385,
+       /* APP_CLIENT_SECRET_ROTATE: a new OAuth client secret for app_install_id's
+        * app, the old one ended at once: OCD_RES_APPS, the secret once in
+        * app_client_secret. An owner's or admin's. */
+       OCD_JOB_APP_CLIENT_SECRET_ROTATE = 386,
+       /* APP_OPTIONS: user_id typed app_text into block app_block's external
+        * select app_el, of a message or a view as APP_ACTION names one;
+        * app_request the client's number for it. OCD_RES_APP_RUN, app_on
+        * OCD_APP_ON_OPTIONS, the block_suggestion to deliver (its
+        * app_response_id the request); or OCD_RES_APP_OPTIONS with why not. */
+       OCD_JOB_APP_OPTIONS = 387 };
 /* OCD_JOB_APP_SVC's ops. */
 enum { OCD_APPSVC_KV_GET = 1, OCD_APPSVC_KV_SET, OCD_APPSVC_KV_DELETE, OCD_APPSVC_KV_LIST,
        OCD_APPSVC_FILE_PUT, OCD_APPSVC_FILE_GET, OCD_APPSVC_FILE_DELETE, OCD_APPSVC_FILE_LIST,
@@ -740,8 +750,16 @@ typedef struct { ocd_scim_route route; ocd_scim_user user; } ocd_scim_job;
  * bytes, shown and used as its 40 hex digits; it is kept sealed under the
  * factor key (libs/openchimed/src/ocd/totp.h). */
 #define OCD_OUTWH_SECRET_LEN   OCD_TOTP_SECRET_LEN
-#define OCD_OUTWH_ATTEMPTS     8                       /* the first included */
-#define OCD_OUTWH_FIRST_RETRY_MS 1000u                 /* doubling after */
+/* Retries, Slack's: almost at once, a minute later, five minutes after that,
+ * then hourly; none later than OCD_OUTWH_RETRY_FOR_MS after the first
+ * attempt (ocd_dbw_owh_retry_at). */
+#define OCD_OUTWH_RETRY_FOR_MS (24ull * 60 * 60 * 1000)
+/* The retry reason of an endpoint that answered X-Slack-No-Retry: 1: never retried. */
+#define OCD_OUTWH_NO_RETRY     "no_retry"
+/* When to try again after failed attempt number `failed` (1 the first),
+ * `now`, for a delivery first tried at `first_at`; 0 when it is not tried
+ * again. */
+uint64_t ocd_dbw_owh_retry_at(uint64_t first_at, uint32_t failed, uint64_t now);
 #define OCD_OUTWH_DISABLE_MS   (24ull * 60 * 60 * 1000) /* failing this long: disabled */
 #define OCD_OUTWH_LEASE_MS     60000u                  /* a taken delivery's hold */
 #define OCD_OUTWH_TAKE_MAX     16
@@ -1017,6 +1035,7 @@ typedef struct ocd_job {
      * or SEND_REPLY: the client a post came through, stored on the message. */
     char          *oa_client_id, *oa_name, *oa_uris, *oa_redirect, *oa_challenge, *oa_state, *oa_resource;
     char          *oa_request, *oa_code, *oa_verifier, *oa_refresh, *via;
+    char          *oa_client_secret;   /* APP_OAUTH_ACCESS: an external app's client secret, if it sent one */
     /* SEND, SEND_REPLY, EDIT: the message's Block Kit JSON (heap), checked;
      * on an EDIT, blocks_set 1 replaces them (NULL takes them away), 0 keeps. */
     char          *blocks;
@@ -1376,11 +1395,12 @@ typedef struct ocd_job {
     uint16_t                 app_block;         /* APP_ACTION */
     int16_t                  app_el;
     uint8_t                  app_surface;
+    uint32_t                 app_request;       /* APP_OPTIONS: the client's number for it */
 } ocd_job;
 
 /* What a run delivered to an app is (ocd_job.app_on, ocd_dbres.app_on): a
  * command or shortcut (OCW_APP_RUN_*), or an interaction. */
-enum { OCD_APP_ON_ACTION = 3, OCD_APP_ON_SUBMIT = 4, OCD_APP_ON_CLOSED = 5 };
+enum { OCD_APP_ON_ACTION = 3, OCD_APP_ON_SUBMIT = 4, OCD_APP_ON_CLOSED = 5, OCD_APP_ON_OPTIONS = 6 };
 
 /* CALL_AUTH's question: who of call_uids may be invited to call_id (CALLS.md
  * §1) -- each an account that is on and not a visitor. */
@@ -1713,7 +1733,10 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        /* OCD_JOB_APP_HOOK_ROTATE: app_install_id's address, once, in app_redirect. */
        OCD_RES_APP_HOOK = 247,
        /* OCD_JOB_APP_LINKS, _LINK_REVOKE: app_links. */
-       OCD_RES_APP_LINKS = 248 };
+       OCD_RES_APP_LINKS = 248,
+       /* An external select's options for connection conn_id's request
+        * app_response_id: app_json the app's answer, or app_err why none. */
+       OCD_RES_APP_OPTIONS = 249 };
 
 /* An in-workspace app as its runtime loads it (OCD_APPSVC_RT_LIST). Heap strings. */
 typedef struct ocd_apprt_row {
@@ -2528,6 +2551,7 @@ typedef struct ocd_dbres {
     size_t                  n_app_delegates;
     uint64_t                app_install_id;
     char                   *app_bot_token, *app_level_token, *app_signing_secret, *app_err;
+    char                   *app_client_secret;   /* an external app's OAuth client secret, once (APPS.md §9.2) */
     char                   *app_code, *app_redirect, *app_json;
     /* OCD_RES_APPS of an approval: the app's icon (heap), to be stored as its
      * bot's picture (app_bot_id), by the loop, then OCD_JOB_APP_ICON. */

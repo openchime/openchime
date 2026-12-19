@@ -2552,6 +2552,25 @@ int oca_client_app_action(oca_client *c, uint64_t channel_id, uint64_t message_i
     return 0;
 }
 
+uint32_t oca_client_app_options(oca_client *c, uint64_t channel_id, uint64_t message_id, uint64_t view_id, unsigned block, int el,
+                                const char *query) {
+    static uint32_t next;
+    if (!c || block > 0xFFFF || el < -1 || el > 0x7FFF || (!view_id && (!channel_id || !message_id))) return 0;
+    if (query && strlen(query) > 2000) return 0;
+    oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_OPTIONS);
+    if (!cmd || !(cmd->body = strdup(query ? query : ""))) { oca_cmd_free(cmd); return 0; }
+    if (++next == 0) next = 1;
+    cmd->req_id = next;
+    cmd->app_kind = view_id ? OCW_APP_SURFACE_VIEW : OCW_APP_SURFACE_MESSAGE;
+    cmd->channel_id = channel_id;
+    cmd->message_id = message_id;
+    cmd->app_install = view_id;
+    cmd->app_block = (uint16_t)block;
+    cmd->app_el = (int16_t)el;
+    oca_queue_push(&c->cmds, cmd);
+    return next;
+}
+
 int oca_client_view_submit(oca_client *c, uint64_t view_id, int closed, const char *values) {
     if (!c || !view_id || (values && strlen(values) > OCW_BLOCKS_MAX)) return -1;
     oca_cmd *cmd = oca_cmd_new(OCA_CMD_APP_VIEW_SUBMIT);
@@ -2602,6 +2621,9 @@ int oca_client_set_app_secret(oca_client *c, uint64_t install_id, const char *na
 }
 void oca_client_rotate_app_hook(oca_client *c, uint64_t install_id) {
     if (install_id) outwh_cmd(c, OCA_CMD_ROTATE_APP_HOOK, install_id, 0);
+}
+void oca_client_rotate_app_client_secret(oca_client *c, uint64_t install_id) {
+    if (install_id) outwh_cmd(c, OCA_CMD_ROTATE_APP_CLIENT_SECRET, install_id, 0);
 }
 void oca_client_app_links(oca_client *c, int all) {
     if (c) outwh_cmd(c, OCA_CMD_APP_LINKS, 0, all ? 1 : 0);

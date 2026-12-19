@@ -42,6 +42,11 @@ static const ocw_scope CATALOG[] = {
     { "mpim:write",         "Open and close group direct messages with people" },
     { "channels:join",      "Join public channels" },
     { "chat:write.public",  "Post in public channels it is not in" },
+    /* A bot's own DMs and group DMs, listed and read (the catalog's order
+     * is its numbering, so these come last). */
+    { "im:read",            "See the direct messages it is part of" },
+    { "mpim:read",          "See the group direct messages it is part of" },
+    { "mpim:history",       "Read group direct messages it is part of" },
 };
 #define N_SCOPES (sizeof CATALOG / sizeof CATALOG[0])
 _Static_assert(N_SCOPES <= OCW_SCOPES_MAX, "the catalog outgrew what the clients list");

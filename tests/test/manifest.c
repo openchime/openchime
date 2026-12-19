@@ -179,6 +179,10 @@ static void test_refuses_bad_values(void) {
                   "`events[1]` repeats \"reaction_added\""));
     CHECK(refused(ext("\"scopes\":[],\"events\":[\"message\"]"), "`events[0]` needs the scope \"channels:history\" or another of its kind"));
     CHECK(accepted(ext("\"scopes\":[\"im:history\"],\"events\":[\"message\",\"app_uninstalled\",\"app_home_opened\"]")));
+    CHECK(accepted(ext("\"scopes\":[\"channels:read\",\"users:read\",\"pins:read\",\"emoji:read\"],"
+                       "\"events\":[\"channel_created\",\"team_join\",\"pin_added\",\"pin_removed\",\"emoji_changed\"]")));
+    CHECK(refused(ext("\"scopes\":[],\"events\":[\"pin_added\"]"), "`events[0]` needs the scope \"pins:read\""));
+    CHECK(refused(ext("\"scopes\":[],\"events\":[\"emoji_changed\"]"), "`events[0]` needs the scope \"emoji:read\""));
     CHECK(refused(ext("\"scopes\":[],\"unfurl_domains\":[\"docs.example\"]"), "`unfurl_domains` needs the scope \"links:read\""));
     CHECK(refused(ext("\"scopes\":[\"links:read\"],\"unfurl_domains\":[\"Docs.Example\"]"), "`unfurl_domains[0]` must be a domain name"));
     CHECK(refused(ext("\"scopes\":[],\"blocks\":\"2026-13\""), "`blocks` must be a spec version, YYYY-MM"));
@@ -223,7 +227,14 @@ static void test_types(void) {
 
 /* The catalog's scopes, by the kind of conversation an event comes from. */
 static void test_event_scopes(void) {
-    CHECK(ocw_app_event_count() == 14 && ocw_app_event_known("app_home_opened") && !ocw_app_event_known("team_join"));
+    CHECK(ocw_app_event_count() == 19 && ocw_app_event_known("app_home_opened") && ocw_app_event_known("team_join") &&
+          !ocw_app_event_known("presence_change"));
+    /* Slack's further events, each with its scope. */
+    CHECK(ocw_app_event_allowed("channel_created", 0, "channels:read") && !ocw_app_event_allowed("channel_created", 0, "groups:read"));
+    CHECK(ocw_app_event_allowed("team_join", 0, "users:read") && !ocw_app_event_allowed("team_join", 0, "users:read.email"));
+    CHECK(ocw_app_event_allowed("pin_added", 'C', "pins:read") && ocw_app_event_allowed("pin_removed", 'D', "pins:read") &&
+          !ocw_app_event_allowed("pin_added", 'G', "channels:read"));
+    CHECK(ocw_app_event_allowed("emoji_changed", 0, "emoji:read") && !ocw_app_event_allowed("emoji_changed", 0, "reactions:read"));
     CHECK(ocw_app_event_allowed("message", 'C', "channels:history"));
     CHECK(!ocw_app_event_allowed("message", 'G', "channels:history"));
     CHECK(ocw_app_event_allowed("message", 'G', "chat:write groups:history"));

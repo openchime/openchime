@@ -1751,7 +1751,7 @@ enum { ACT_THREAD = 1, ACT_REACT, ACT_EDIT, ACT_DELETE, ACT_REACTORS, ACT_DOWNLO
        /* in-workspace apps' services (APPS.md §10, §11): a secret set, the
         * inbound webhook address made anew; the accounts connected to apps,
         * one's own or everyone's, and one ended */
-       ACT_APP_SECRET, ACT_APP_HOOK, ACT_LINKS_MINE, ACT_LINKS_ALL, ACT_LINK0, ACT_LINK_LAST = ACT_LINK0 + 23,
+       ACT_APP_SECRET, ACT_APP_HOOK, ACT_APP_CLIENT_SECRET, ACT_LINKS_MINE, ACT_LINKS_ALL, ACT_LINK0, ACT_LINK_LAST = ACT_LINK0 + 23,
        ACT_SUM_NOTICE0 };
 typedef struct { const char *label; int id; } menuitem;
 static menuitem g_menu[1 + OCW_SCOPES_MAX + 8 > 112 ? 1 + OCW_SCOPES_MAX + 8 : 112];   /* a view: its lines and choices */
@@ -1925,6 +1925,12 @@ static int bk_take(oca_client *cl, int k) {
         return 0;
     }
     default: {
+        if (e->type == OCT_EL_EXTERNAL_SELECT && !e->n_opts) {
+            if (e->min_length) snprintf(g_bk_prompt, sizeof g_bk_prompt, "Search (at least %u character%s)", e->min_length,
+                                        e->min_length == 1 ? "" : "s");
+            else snprintf(g_bk_prompt, sizeof g_bk_prompt, "Search");
+            return 2;
+        }
         int pick = e->type == OCT_EL_USERS_SELECT || e->type == OCT_EL_CONVERSATIONS_SELECT || e->type == OCT_EL_CHANNELS_SELECT;
         snprintf(g_bk_prompt, sizeof g_bk_prompt, "%s%s", oct_blocks_prompt(e), pick && e->multi ? ", separated by commas" : "");
         return 2;
@@ -1932,14 +1938,70 @@ static int bk_take(oca_client *cl, int k) {
     }
 }
 
+/* An external select's options, from its app (APPS.md §7.4): asked for what
+ * was typed, the request's number while its answer has not come; then held
+ * while the menu shows them. */
+static uint32_t  g_bk_opt_req;
+static oct_bk_el g_bk_ext;
+static int       g_bk_ext_have;
+
+static void bk_ext_drop(void) {
+    if (g_bk_ext_have) oct_blocks_el_free(&g_bk_ext);
+    g_bk_ext_have = 0;
+}
+
+/* The external select's search sent: 0, or -1 with why. */
+static int bk_search(oca_client *cl, const oct_bk_el *e, size_t block, int el, const char *in, char *why, size_t cap) {
+    if (strlen(in) < e->min_length) {
+        snprintf(why, cap, "type at least %u character%s", e->min_length, e->min_length == 1 ? "" : "s");
+        return -1;
+    }
+    uint32_t req = oca_client_app_options(cl, g_bk.cid, g_bk.mid, g_bk.view, (unsigned)block, el, in);
+    if (!req) { snprintf(why, cap, "that cannot be searched for"); return -1; }
+    g_bk_opt_req = req;
+    return 0;
+}
+
+/* The answer to the search, come: 1 with its options as the menu
+ * (g_bk_sub_title); else 0, with why none on the status line. */
+static int bk_options_came(oca_client *cl) {
+    oca_model *m = (oca_model *)oca_client_model(cl);
+    char *json = NULL, why[200];
+    if (!g_bk_opt_req || !m || !oca_model_take_app_options(m, g_bk_opt_req, &json, why, sizeof why)) return 0;
+    g_bk_opt_req = 0;
+    bk_ext_drop();
+    const oct_bk_doc *d = bk_doc(m);
+    const oct_bk_el *e = d && g_bk_k >= 0 && g_bk_k < g_bk_n ? bk_el(d, g_bk_ch[g_bk_k].block, g_bk_ch[g_bk_k].el) : NULL;
+    char err[160];
+    if (!e || !json || oct_blocks_options_parse(json, strlen(json), 0, &g_bk_ext, err, sizeof err) != 0) {
+        free(json);
+        if (e && why[0]) snprintf(g_closed_note, sizeof g_closed_note, "%.150s", why);
+        return 0;
+    }
+    free(json);
+    g_bk_ext_have = 1;
+    if (!g_bk_ext.n_opts) {
+        bk_ext_drop();
+        snprintf(g_closed_note, sizeof g_closed_note, "Nothing matches that.");
+        return 0;
+    }
+    g_bk_ext.multi = e->multi;
+    int n = ocui_blocks_options(&g_bk_ext, ocui_blocks_value(&g_bk.owner, g_bk_ch[g_bk_k].block, g_bk_ch[g_bk_k].el), g_bk_opts, BK_MAX);
+    g_nmenu = 0;
+    for (int i = 0; i < n && g_nmenu < MENU_CAP; i++) g_menu[g_nmenu++] = (menuitem){ g_bk_opts[i], ACT_BKOPT0 + i };
+    snprintf(g_bk_sub_title, sizeof g_bk_sub_title, "%.120s", g_bk_ch[g_bk_k].label);
+    return 1;
+}
+
 /* Option `i` of the choice whose options are the menu. */
 static void bk_option(oca_client *cl, int i) {
     const oct_bk_doc *d = bk_doc(oca_client_model(cl));
-    if (!d || g_bk_k < 0 || g_bk_k >= g_bk_n) return;
+    if (!d || g_bk_k < 0 || g_bk_k >= g_bk_n) { bk_ext_drop(); return; }
     const ocui_bk_choice c = g_bk_ch[g_bk_k];
     const oct_bk_el *e = bk_el(d, c.block, c.el);
-    if (!e) return;
-    char *v = oct_blocks_toggle(e, ocui_blocks_value(&g_bk.owner, c.block, c.el), i);
+    if (!e) { bk_ext_drop(); return; }
+    char *v = oct_blocks_toggle(g_bk_ext_have ? &g_bk_ext : e, ocui_blocks_value(&g_bk.owner, c.block, c.el), i);
+    bk_ext_drop();
     if (v) bk_took(cl, d, c.block, c.el, v);
     free(v);
 }
@@ -1962,6 +2024,7 @@ static int bk_answer(oca_client *cl, const char *in, char *why, size_t cap) {
     const ocui_bk_choice c = g_bk_ch[g_bk_k];
     const oct_bk_el *e = bk_el(d, c.block, c.el);
     if (!e) { snprintf(why, cap, "it is no longer there"); return -1; }
+    if (e->type == OCT_EL_EXTERNAL_SELECT && !e->n_opts) return bk_search(cl, e, c.block, c.el, in, why, cap);
     static char out[4096];
     int pick = e->type == OCT_EL_USERS_SELECT || e->type == OCT_EL_CONVERSATIONS_SELECT || e->type == OCT_EL_CHANNELS_SELECT;
     int rc = pick ? oca_views_pick(m, e->type, e->multi, in, out, sizeof out, why, cap)
@@ -2311,7 +2374,7 @@ static size_t   g_app_sel;             /* the app open, an index into the model'
 static int      g_keys_await;
 static int      g_app_code_shown;      /* the app a code names, opened once */
 static char     g_key_labels[24][200];
-static char     g_app_bot[96], g_app_level[96], g_app_signing[96], g_app_refused[400];
+static char     g_app_bot[96], g_app_level[96], g_app_signing[96], g_app_client[96], g_app_refused[400];
 static uint64_t g_app_secrets_for;
 static char     g_app_hook[300];       /* an inbound webhook address, shown once */
 static char     g_secret_name[OCW_APP_SECRET_NAME_MAX + 1];
@@ -2405,6 +2468,8 @@ static void menu_build_app(const oca_model *m, size_t i) {
             g_menu[g_nmenu++] = (menuitem){ "Set a secret", ACT_APP_SECRET };
             g_menu[g_nmenu++] = (menuitem){ a->hook_set ? "New inbound webhook address (the old one stops)" : "Make an inbound webhook address",
                                             ACT_APP_HOOK };
+        } else {
+            g_menu[g_nmenu++] = (menuitem){ "New client secret, for its own install page (the old one stops)", ACT_APP_CLIENT_SECRET };
         }
         g_menu[g_nmenu++] = (menuitem){ "Uninstall", ACT_APP_UNINSTALL };
     }
@@ -2446,11 +2511,16 @@ static void draw_app_secrets(int W, int H) {
         snprintf(L[n++], sizeof L[0], "The app's inbound webhook address. Copy it now: it is not shown again.");
         L[n++][0] = '\0';
         hl[n] = 1; snprintf(L[n++], sizeof L[0], "%.199s", g_app_hook);
+    } else if (g_app_client[0] && !g_app_bot[0] && !g_app_level[0] && !g_app_signing[0]) {
+        snprintf(L[n++], sizeof L[0], "The app's client secret, for its own install page. Copy it now: it is not shown again.");
+        L[n++][0] = '\0';
+        hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_client);
     } else {
         snprintf(L[n++], sizeof L[0], "Installed. Copy these into the app's settings now: they are not shown again.");
         if (g_app_bot[0])     { L[n++][0] = '\0'; snprintf(L[n++], sizeof L[0], "Bot token:"); hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_bot); }
         if (g_app_level[0])   { L[n++][0] = '\0'; snprintf(L[n++], sizeof L[0], "App-level token:"); hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_level); }
         if (g_app_signing[0]) { L[n++][0] = '\0'; snprintf(L[n++], sizeof L[0], "Signing secret:"); hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_signing); }
+        if (g_app_client[0])  { L[n++][0] = '\0'; snprintf(L[n++], sizeof L[0], "Client secret:"); hl[n] = 1; snprintf(L[n++], sizeof L[0], "%s", g_app_client); }
     }
     for (int i = 0; i < n; i++) { int w = tk_str_width(L[i]); if (w > cw) cw = w; }
     tk_rect r = modal_frame(W, H, cw, n, g_app_refused[0] || g_app_hook[0] ? "App  ·  any key closes" : "App installed  ·  any key closes");
@@ -2463,6 +2533,7 @@ static void app_secrets_forget(void) {
     for (volatile char *z = g_app_level; z < g_app_level + sizeof g_app_level; z++) *z = 0;
     for (volatile char *z = g_app_signing; z < g_app_signing + sizeof g_app_signing; z++) *z = 0;
     for (volatile char *z = g_app_hook; z < g_app_hook + sizeof g_app_hook; z++) *z = 0;
+    for (volatile char *z = g_app_client; z < g_app_client + sizeof g_app_client; z++) *z = 0;
     g_app_secrets_for = 0;
     g_app_refused[0] = '\0';
 }
@@ -5394,6 +5465,11 @@ int main(int argc, char **argv) {
                 } else if (bk_gone && action_open && (act_title == g_bk_title || act_title == g_bk_sub_title)) action_open = 0;
             }
         }
+        /* An external select's options, come from its app: its menu. */
+        if (bk_options_came(cl)) {
+            act_title = g_bk_sub_title; action_menu.sel = action_menu.top = 0;
+            action_open = 1; tk_list_reset_filter(&action_menu);
+        }
         /* A reminder come due (REQ-283): said once, on the status line. */
         if (m->reminder_seq != reminder_seen) {
             reminder_seen = m->reminder_seq;
@@ -5514,7 +5590,7 @@ int main(int argc, char **argv) {
             /* Apps: an install's secrets, or a refusal, taken to be shown once;
              * the list, or the keys, opening as they land. */
             if (am->app_secrets_install)
-                oca_model_take_app_secrets(am, g_app_bot, g_app_level, g_app_signing, sizeof g_app_bot, &g_app_secrets_for);
+                oca_model_take_app_secrets(am, g_app_bot, g_app_level, g_app_signing, g_app_client, sizeof g_app_bot, &g_app_secrets_for);
             if (am->app_hook_install) oca_model_take_app_hook(am, g_app_hook, sizeof g_app_hook, &g_app_secrets_for);
             if (g_links_await && am->app_links_have && !action_open && !prompt_kind) {
                 menu_build_links(am);
@@ -6642,6 +6718,8 @@ int main(int argc, char **argv) {
                     }
                     else if (id == ACT_APP_HOOK && g_app_sel < oca_client_model(cl)->n_apps)
                         oca_client_rotate_app_hook(cl, oca_client_model(cl)->apps[g_app_sel].id);
+                    else if (id == ACT_APP_CLIENT_SECRET && g_app_sel < oca_client_model(cl)->n_apps)
+                        oca_client_rotate_app_client_secret(cl, oca_client_model(cl)->apps[g_app_sel].id);
                     else if (id >= ACT_CONN0 && id <= ACT_CONN_LAST)
                         oca_client_revoke_connection(cl, g_conn_ids[id - ACT_CONN0], g_conn_all);
                     else if (id == ACT_CONN_DECLINE)

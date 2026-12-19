@@ -197,6 +197,11 @@ own.
 | `chat.getPermalink` | — | `channel`, `message_ts` | `channel`, `permalink` | `message_not_found` |
 | `search.messages` | `channels:history` / `groups:history` | `query`, `count`, `sort` (`score`, `timestamp`), `sort_dir`, `cursor` | `messages{total,matches[],pagination}`; each match a message with `channel{id,name,is_private}` and `permalink` | `no_query`, `invalid_sort`, `invalid_sort_dir` |
 
+A message read back (`conversations.history`, `.replies`, `reactions.get`,
+`chat.postMessage`'s `message`) carries its `blocks`, `team` (the workspace's
+`T` id) and, when an app's bot wrote it, `bot_id`, `app_id` and `bot_profile`
+([APPS.md](./APPS.md) §7.3).
+
 `search.messages` reads the query as the clients' search box does: words and
 phrases, `from:@name`, `in:#channel`, `has:link`, `has:file`, `has:image`,
 `has:video`, `has:reaction`, `has:pin`, `is:thread`, `before:`, `after:` and `on:` with a date. It looks only in the
@@ -268,15 +273,22 @@ member of, and those these methods put it in.
 | `chat.postMessage` to a public channel it is not in | `chat:write.public` | as §8.3 | as §8.3 | as §8.3 |
 | `chat.postMessage` to a person's `U` id | `chat:write` and `im:write` | as §8.3; the DM is opened | as §8.3 | as §8.3 |
 | `chat.postEphemeral` | `chat:write` | `channel`, `user`, `text`, `blocks`, `thread_ts` | `message_ts`; shown to that person alone, never stored | `user_not_in_channel`, `no_text`, `msg_too_long` |
-| `views.open` | — | `trigger_id`, `view` | `view{id,hash,…}` | `expired_trigger_id`, `invalid_blocks` |
-| `views.push` | — | `trigger_id`, `view` | `view` | `expired_trigger_id`, `push_limit_reached` |
+| `chat.meMessage` | `chat:write` | `channel`, `text` | `channel`, `ts`; posted as an action, read back with subtype `me_message` | `channel_not_found`, `no_text`, `msg_too_long`, `is_archived`, `content_blocked` |
+| `bots.info` | `users:read` | `bot` (a `B` id; the caller's own by default) | `bot{id,deleted,name,updated,app_id,user_id,icons}` | `bot_not_found` |
+| `conversations.list`, `users.conversations` with `types` `im`, `mpim` | `im:read` / `mpim:read` | as §8.2 | the DMs and group DMs it is part of, each with `is_im` or `is_mpim` (and a DM's `user`) | as §8.2 |
+| `conversations.info`, `.members` of a DM or group DM | `im:read` / `mpim:read` | as §8.2 | as §8.2 | as §8.2 |
+| `conversations.history`, `.replies` of a DM or group DM | `im:history` / `mpim:history` | as §8.2 | as §8.2 | as §8.2 |
+| `views.open` | — | `trigger_id`, `view` | `view{id,hash,…}` | `invalid_trigger_id`, `expired_trigger_id`, `exchanged_trigger_id`, `invalid_blocks` |
+| `views.push` | — | `trigger_id`, `view` | `view` | `invalid_trigger_id`, `expired_trigger_id`, `exchanged_trigger_id`, `push_limit_reached` |
 | `views.update` | — | `view_id` or `external_id`, `hash`, `view` | `view` | `not_found`, `hash_conflict`, `invalid_blocks` |
 | `views.publish` | — | `user_id`, `view` (`home`), `hash` | `view` | `hash_conflict`, `invalid_blocks` |
 | `apps.connections.open` | the app-level token | — | `url`, single use, 30 seconds | `not_allowed_token_type` |
-| `oauth.v2.access` | none: the client's own credentials | `code`, `code_verifier`, `redirect_uri`, or `grant_type=refresh_token` and `refresh_token` | [APPS.md](./APPS.md) §9.2 | `invalid_client_id`, `invalid_code`, `invalid_code_verifier`, `bad_redirect_uri`, `invalid_refresh_token` |
+| `oauth.v2.access` | none: the client's own credentials, `client_id` and `client_secret` in HTTP Basic or the form | `code` and `client_secret` or `code_verifier` (both when the code was issued with a challenge), `redirect_uri` (optional), or `grant_type=refresh_token` and `refresh_token` | [APPS.md](./APPS.md) §9.2; `scope` comma-separated, `app_id` `A<install id>` | `invalid_client_id`, `bad_client_secret`, `invalid_arguments`, `invalid_code`, `code_expired`, `invalid_code_verifier`, `bad_redirect_uri`, `invalid_refresh_token` |
 
 A `views.*` method needs the `commands` scope's trigger, from an interaction
-or a command; a `view` is Block Kit ([APPS.md](./APPS.md) §7). An app's
+or a command, good once and for three seconds: used again it is
+`exchanged_trigger_id`, late `expired_trigger_id`, never made
+`invalid_trigger_id`; a `view` is Block Kit ([APPS.md](./APPS.md) §7). An app's
 `response_url` takes a JSON POST with no token: `text`, `blocks`,
 `response_type`, `replace_original`, `delete_original`, five uses within 30
 minutes.

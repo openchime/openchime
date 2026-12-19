@@ -5,6 +5,8 @@
 #include "ocd/harness.h"
 #include "ocd/dlp.h"
 
+#include <mbedtls/base64.h>
+
 static const char *mcp_action(const mcp_req *m);
 
 __thread ocd_ratelimit *ocd_nl_mcp_fail_rl; /* /mcp, failed sign-ins per source */
@@ -961,8 +963,35 @@ static char *app_arg(const ocd_webapi_args *a, const char *name) {
     return v && n && n < 2048 ? strndup(v, n) : NULL;
 }
 
+/* HTTP Basic credentials (RFC 6749 §2.3.1): "Basic base64(id:secret)". An
+ * app's id and secret are plain (a key and hex), so nothing in them is
+ * encoded. 1 with both (heap), else 0. */
+static int basic_client(const ocd_http_req *req, char **id, char **secret) {
+    static const char BASIC[] = "basic ";
+    const char *a = req->authorization;
+    size_t al = req->authorization_len;
+    *id = *secret = NULL;
+    if (!a || al <= sizeof BASIC - 1 || al > 600 || strncasecmp(a, BASIC, sizeof BASIC - 1) != 0) return 0;
+    a += sizeof BASIC - 1;
+    al -= sizeof BASIC - 1;
+    while (al && *a == ' ') { a++; al--; }
+    unsigned char raw[450];
+    size_t n = 0;
+    if (mbedtls_base64_decode(raw, sizeof raw - 1, &n, (const unsigned char *)a, al) != 0) return 0;
+    raw[n] = '\0';
+    char *colon = memchr(raw, ':', n);
+    int ok = colon && colon != (char *)raw && colon[1] != '\0' && strlen((char *)raw) == n;
+    if (ok) {
+        *colon = '\0';
+        *id = strdup((char *)raw);
+        *secret = strdup(colon + 1);
+        if (!*id || !*secret) { free(*id); free(*secret); *id = *secret = NULL; ok = 0; }
+    }
+    memset(raw, 0, sizeof raw);
+    return ok;
+}
+
 int ocd_nl_on_app_access(conn *c, const ocd_http_req *req, const ocd_webapi_args *args, ocd_dbwriter *dbw) {
-    (void)req;
     char *grant = app_arg(args, "grant_type");
     int refresh = grant && strcmp(grant, "refresh_token") == 0;
     if (grant && !refresh && strcmp(grant, "authorization_code") != 0) {
@@ -975,14 +1004,18 @@ int ocd_nl_on_app_access(conn *c, const ocd_http_req *req, const ocd_webapi_args
     ocd_job *j = o ? ocd_job_new(OCD_JOB_APP_OAUTH_ACCESS, c->conn_id) : NULL;
     if (!j) { free(o); app_access_reply(c, 500, "internal_error"); return -1; }
     o->kind = OA_APP_ACCESS;
-    j->oa_client_id = app_arg(args, "client_id");
+    /* The client: by HTTP Basic, as the convention prefers, or in the form. */
+    if (!basic_client(req, &j->oa_client_id, &j->oa_client_secret)) {
+        j->oa_client_id = app_arg(args, "client_id");
+        j->oa_client_secret = app_arg(args, "client_secret");
+    }
     if (refresh) j->oa_refresh = app_arg(args, "refresh_token");
     else {
         j->oa_code = app_arg(args, "code");
         j->oa_verifier = app_arg(args, "code_verifier");
         j->oa_redirect = app_arg(args, "redirect_uri");
     }
-    if (!j->oa_client_id || (refresh ? !j->oa_refresh : !j->oa_code || !j->oa_verifier || !j->oa_redirect)) {
+    if (!j->oa_client_id || (refresh ? !j->oa_refresh : !j->oa_code || (!j->oa_verifier && !j->oa_client_secret))) {
         ocd_job_free(j);
         free(o);
         app_access_reply(c, 200, "invalid_arguments");

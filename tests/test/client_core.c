@@ -756,6 +756,28 @@ static void view_ev(oca_model *m, uint8_t op, uint64_t id, uint64_t bot, const c
     oca_ev_free(e);
 }
 
+/* An external select's options (APPS.md §7.4): the request sent as the
+ * frame, and the answer kept for that request only, taken once. */
+static void test_app_options(void) {
+    oca_model m; oca_model_init(&m);
+    char *json = NULL, why[200];
+    CHECK(oca_model_take_app_options(&m, 3, &json, why, sizeof why) == 0);
+    oca_ev *e = oca_ev_new(OCA_EV_APP_OPTIONS);
+    e->req_id = 3; e->blocks = strdup("{\"options\":[]}"); e->body = strdup("");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    CHECK(oca_model_take_app_options(&m, 4, &json, why, sizeof why) == 0);
+    CHECK(oca_model_take_app_options(&m, 3, &json, why, sizeof why) == 1 && json && !strcmp(json, "{\"options\":[]}") && !why[0]);
+    free(json); json = NULL;
+    CHECK(oca_model_take_app_options(&m, 3, &json, why, sizeof why) == 0);
+    e = oca_ev_new(OCA_EV_APP_OPTIONS);
+    e->req_id = 5; e->blocks = strdup(""); e->body = strdup("Shop did not answer in time.");
+    oca_model_apply(&m, e);
+    oca_ev_free(e);
+    CHECK(oca_model_take_app_options(&m, 5, &json, why, sizeof why) == 1 && !json && !strcmp(why, "Shop did not answer in time."));
+    oca_model_free(&m);
+}
+
 static void test_app_views(void) {
     oca_model m; oca_model_init(&m);
     CHECK(oca_model_modal(&m) == NULL);
@@ -11180,16 +11202,23 @@ static void test_apps_model(void) {
     oca_model_apply(&m, &e);   /* an empty list, whole */
     CHECK(m.n_apps == 0 && m.apps_have);
 
-    char bot[96], lvl[96], sig[96];
+    char bot[96], lvl[96], sig[96], cli[96];
     uint64_t inst = 0;
-    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, sizeof bot, &inst) == 0);
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 0);
     e.type = OCA_EV_APP_SECRETS; e.message_id = 9;
-    e.body = strdup("ocpt_bot"); e.topic = strdup(""); e.preview = strdup("00ff");
+    e.body = strdup("ocpt_bot"); e.topic = strdup(""); e.preview = strdup("00ff"); e.blocks = strdup("c1c1");
     oca_model_apply(&m, &e);
-    free(e.body); free(e.topic); free(e.preview); e.body = e.topic = e.preview = NULL;
-    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, sizeof bot, &inst) == 1 && inst == 9 && strcmp(bot, "ocpt_bot") == 0 &&
-          lvl[0] == '\0' && strcmp(sig, "00ff") == 0);
-    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, sizeof bot, &inst) == 0 && m.app_bot_token[0] == '\0');
+    free(e.body); free(e.topic); free(e.preview); free(e.blocks); e.body = e.topic = e.preview = e.blocks = NULL;
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 1 && inst == 9 && strcmp(bot, "ocpt_bot") == 0 &&
+          lvl[0] == '\0' && strcmp(sig, "00ff") == 0 && strcmp(cli, "c1c1") == 0);
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 0 && m.app_bot_token[0] == '\0' &&
+          m.app_client_secret[0] == '\0');
+    /* Only a client secret, as an upload or a regeneration sends it. */
+    e.type = OCA_EV_APP_SECRETS; e.message_id = 12; e.blocks = strdup("c2c2");
+    oca_model_apply(&m, &e);
+    free(e.blocks); e.blocks = NULL;
+    CHECK(oca_model_take_app_secrets(&m, bot, lvl, sig, cli, sizeof bot, &inst) == 1 && inst == 12 && bot[0] == '\0' &&
+          strcmp(cli, "c2c2") == 0);
 
     e.type = OCA_EV_APP_REFUSED; e.body = strdup("it is not signed");
     oca_model_apply(&m, &e);
@@ -11255,6 +11284,7 @@ int run_client_core_tests(void) {
     test_channel_templates();
     test_message_blocks();
     test_app_views();
+    test_app_options();
     test_app_commands();
     test_app_bot_and_ephemeral();
     test_activity_from();

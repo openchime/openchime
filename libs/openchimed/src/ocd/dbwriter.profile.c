@@ -137,11 +137,12 @@ ocd_dbres *ocd_dbw_process_list_client_settings(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
-/* `uid`'s profile changed: user_change, to every webhook that takes it,
- * whatever its channels. */
-static void owh_user_change(sqlite3 *db, uint64_t uid) {
+/* `uid`'s user object in an event of `type` (user_change: their profile
+ * changed; team_join: they joined), to every webhook that takes it, whatever
+ * its channels. */
+void ocd_dbw_owh_user_event(sqlite3 *db, uint64_t uid, const char *type) {
     size_t n = 0;
-    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, "user_change", &n);
+    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, type, &n);
     if (!n) { free(ids); return; }
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
@@ -154,7 +155,11 @@ static void owh_user_change(sqlite3 *db, uint64_t uid) {
         return;
     }
     owh_sb b = { 0 };
-    ocd_dbw_sb_fmt(&b, "{\"type\":\"user_change\",\"user\":{\"id\":\"U%llu\",\"name\":", (unsigned long long)uid);
+    char team[80];
+    ocd_dbw_team_id(db, team, sizeof team);
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"%s\",\"user\":{\"id\":\"U%llu\",\"team_id\":", type, (unsigned long long)uid);
+    ocd_dbw_sb_jstr(&b, team);
+    ocd_dbw_sb_str(&b, ",\"deleted\":false,\"name\":");
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 0));
     ocd_dbw_sb_str(&b, ",\"real_name\":");
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 1));
@@ -168,8 +173,9 @@ static void owh_user_change(sqlite3 *db, uint64_t uid) {
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 2));
     ocd_dbw_sb_str(&b, ",\"pronouns\":");
     ocd_dbw_sb_jstr(&b, (const char *)sqlite3_column_text(st, 3));
-    ocd_dbw_sb_str(&b, "}},\"event_ts\":");
-    ocd_dbw_sb_fmt(&b, "\"%llu\"}", (unsigned long long)dbw_now_ms());
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    ocd_dbw_sb_fmt(&b, "}},\"event_ts\":\"%s\"}", ets);
     sqlite3_finalize(st);
     if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
     free(b.p);
@@ -348,7 +354,7 @@ ocd_dbres *ocd_dbw_process_set_profile(sqlite3 *db, const ocd_job *j) {
     int own = ocd_dbw_owh_txn_begin(db);
     sqlite3_step(st);
     sqlite3_finalize(st);
-    owh_user_change(db, j->user_id);
+    ocd_dbw_owh_user_event(db, j->user_id, "user_change");
     ocd_dbw_owh_txn_end(db, own);
     build_profile(db, j->user_id, r);
     r->pf_fanout = 1;

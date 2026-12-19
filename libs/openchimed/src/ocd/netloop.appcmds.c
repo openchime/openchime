@@ -7,10 +7,12 @@
 #include "ocd/netloop.priv.h"
 #include "ocd/appsocket.h"
 #include "ocd/webhooks_out.h"
+#include "oct/blocks.h"
 
 /* A run on its way: who ran it, where, and what answers it. */
 typedef struct {
     uint64_t tag, install, response, user, channel, parent, bot, view;
+    uint64_t conn;               /* options: the connection that asked (`response` its number) */
     uint8_t  on;                 /* OCW_APP_RUN_* or OCD_APP_ON_* */
     char     app_name[96];
 } pending_run;
@@ -20,9 +22,12 @@ static __thread pending_run g_runs[RUNS_MAX];
 static __thread size_t      g_nruns;
 static __thread uint64_t    g_run_tag;
 
-/* trigger_ids: good once, for OCD_APP_TRIGGER_MS, to the app they were made for. */
-typedef struct { char id[48]; uint64_t install, bot, user, until; } trigger;
+/* trigger_ids: good once, for OCD_APP_TRIGGER_MS, to the app they were made
+ * for; remembered a while after, used or not, so a late or second use is told
+ * which it was (exchanged_trigger_id, expired_trigger_id). */
+typedef struct { char id[48]; uint64_t install, bot, user, until; uint8_t used; } trigger;
 #define TRIGGERS_MAX 256
+#define TRIGGER_REMEMBER_MS (10u * 60u * 1000u)
 static __thread trigger g_triggers[TRIGGERS_MAX];
 
 static void trigger_mint(uint64_t install, uint64_t user, char out[48]) {
@@ -34,9 +39,10 @@ static void trigger_mint(uint64_t install, uint64_t user, char out[48]) {
     snprintf(out, 48, "%llu.%llu.%s", (unsigned long long)now, (unsigned long long)install, hex);
     int k = 0;
     for (int i = 0; i < TRIGGERS_MAX; i++) {
-        if (g_triggers[i].until <= now) { k = i; break; }
+        if (g_triggers[i].until + TRIGGER_REMEMBER_MS <= now) { k = i; break; }
         if (g_triggers[i].until < g_triggers[k].until) k = i;
     }
+    memset(&g_triggers[k], 0, sizeof g_triggers[k]);
     snprintf(g_triggers[k].id, sizeof g_triggers[k].id, "%s", out);
     g_triggers[k].install = install;
     g_triggers[k].user = user;
@@ -48,12 +54,15 @@ int ocd_nl_trigger_take(const char *id, uint64_t bot, uint64_t *user) {
     for (int i = 0; id && i < TRIGGERS_MAX; i++) {
         trigger *t = &g_triggers[i];
         if (!t->id[0] || strcmp(t->id, id) != 0) continue;
-        int ok = t->until > now && t->bot && t->bot == bot;
-        if (ok && user) *user = t->user;
-        memset(t, 0, sizeof *t);                     /* once, good or not */
-        return ok ? 0 : -1;
+        /* Another app's is not this one's to know of, or to spend. */
+        if (!t->bot || t->bot != bot) return OCD_NL_TRIGGER_INVALID;
+        if (t->used) return OCD_NL_TRIGGER_EXCHANGED;
+        t->used = 1;                                 /* once, good or not */
+        if (t->until <= now) return OCD_NL_TRIGGER_EXPIRED;
+        if (user) *user = t->user;
+        return 0;
     }
-    return -1;
+    return OCD_NL_TRIGGER_INVALID;
 }
 
 /* A message only `user` sees, in `channel`, from `from` (0: OpenChime). */
@@ -146,6 +155,18 @@ int ocd_nl_frame_app_commands(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, 
         snprintf(base, sizeof base, "https://%s", host && host[0] ? host : c->ws_host[0] ? c->ws_host : "localhost");
         j->wa_base = strdup(base);
         trigger_mint(0, c->user_id, j->app_trigger);
+    } else if (hdr.msg_type == OCW_MSG_APP_OPTIONS_GET) {
+        ocw_app_options_get m;
+        if (ocw_decode_app_options_get(&p, &m) != OCW_OK) return -1;
+        if (!(j = ocd_job_new(OCD_JOB_APP_OPTIONS, c->conn_id))) return -1;
+        j->user_id = c->user_id;
+        j->app_request = m.request;
+        j->app_surface = m.surface;
+        j->channel_id = m.channel_id;
+        j->message_id = m.surface == OCW_APP_SURFACE_VIEW ? m.view_id : m.message_id;
+        j->app_block = m.block;
+        j->app_el = m.el;
+        j->app_text = strndup((const char *)m.query.ptr, m.query.len);
     } else if (hdr.msg_type == OCW_MSG_APP_VIEW_SUBMIT) {
         ocw_app_view_submit m;
         if (ocw_decode_app_view_submit(&p, &m) != OCW_OK) return -1;
@@ -208,6 +229,15 @@ static void trigger_bind(const char *json, uint64_t install, uint64_t bot) {
         }
 }
 
+void ocd_nl_app_options_send(int ep, conn **conns, uint64_t conn_id, uint32_t request, const char *options, const char *why) {
+    conn *c = ocd_nl_find_by_id(conns, conn_id);
+    if (!c) return;
+    ocw_app_options m = { request, ocw_slice_str(options ? options : ""), ocw_slice_str(why ? why : "") };
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+    if (ocw_encode_app_options(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK) ocd_nl_send_bytes(ep, conns, c->fd, ocd_nl_enc, w.len);
+}
+
 void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
     trigger_bind(r->app_json, r->app_install_id, r->app_bot_id);
     if (r->app_on == OCD_APP_ON_CLOSED) {
@@ -229,7 +259,12 @@ void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
             ocd_webhooks_out_run(o, 0, r->app_redirect, r->app_signing_secret, r->app_form);
         return;
     }
-    if (g_nruns == RUNS_MAX) { tell(ep, conns, r->user_id, r->channel_id, r->parent_id, r->app_bot_id, "Too many apps are being asked at once: try again."); return; }
+    if (g_nruns == RUNS_MAX) {
+        if (r->app_on == OCD_APP_ON_OPTIONS)
+            ocd_nl_app_options_send(ep, conns, r->conn_id, (uint32_t)r->app_response_id, NULL, "Too many apps are being asked at once: try again.");
+        else tell(ep, conns, r->user_id, r->channel_id, r->parent_id, r->app_bot_id, "Too many apps are being asked at once: try again.");
+        return;
+    }
     pending_run *p = &g_runs[g_nruns];
     memset(p, 0, sizeof *p);
     p->tag = ++g_run_tag;
@@ -240,6 +275,7 @@ void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     p->parent = r->parent_id;
     p->bot = r->app_bot_id;
     p->on = r->app_on;
+    p->conn = r->app_on == OCD_APP_ON_OPTIONS ? r->conn_id : 0;
     p->view = r->app_on == OCD_APP_ON_ACTION || r->app_on == OCD_APP_ON_SUBMIT ? r->message_id : 0;
     if (r->app_on == OCD_APP_ON_ACTION && r->channel_id) p->view = 0;      /* a message's */
     snprintf(p->app_name, sizeof p->app_name, "%s", r->app_name ? r->app_name : "The app");
@@ -251,7 +287,8 @@ void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
         snprintf(why, sizeof why, "%s could not be reached.", p->app_name);
     } else if (r->app_socket) {
         if (ocd_nl_appsock_run(ep, conns, r->app_install_id, p->tag, r->app_on == OCW_APP_RUN_COMMAND ? "slash_commands" : "interactive",
-                               r->app_json, r->app_on == OCW_APP_RUN_COMMAND || r->app_on == OCD_APP_ON_SUBMIT) == 0) { g_nruns++; return; }
+                               r->app_json, r->app_on == OCW_APP_RUN_COMMAND || r->app_on == OCD_APP_ON_SUBMIT ||
+                               r->app_on == OCD_APP_ON_OPTIONS) == 0) { g_nruns++; return; }
         snprintf(why, sizeof why, "%s is not connected.", p->app_name);
     } else {
         ocd_webhooks_out *o = __atomic_load_n(&ocd_nl_owh, __ATOMIC_ACQUIRE);
@@ -262,7 +299,8 @@ void ocd_nl_result_app_run(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
         }
         snprintf(why, sizeof why, "%s could not be reached.", p->app_name);
     }
-    if (p->view) view_told(ep, conns, p, why);
+    if (p->on == OCD_APP_ON_OPTIONS) ocd_nl_app_options_send(ep, conns, p->conn, (uint32_t)p->response, NULL, why);
+    else if (p->view) view_told(ep, conns, p, why);
     else tell(ep, conns, p->user, p->channel, p->parent, p->bot, why);
 }
 
@@ -275,10 +313,29 @@ void ocd_nl_app_run_answered(int ep, conn **conns, ocd_dbwriter *dbw, uint64_t t
         snprintf(why, sizeof why, strcmp(rs, "timeout") == 0 || strcmp(rs, "http_timeout") == 0 ? "%s did not answer in time."
                                 : strcmp(rs, "http_error") == 0 ? "%s answered with an error." : "%s could not be reached.",
                  p->app_name);
-        if (p->view) view_told(ep, conns, p, why);
+        if (p->on == OCD_APP_ON_OPTIONS) ocd_nl_app_options_send(ep, conns, p->conn, (uint32_t)p->response, NULL, why);
+        else if (p->view) view_told(ep, conns, p, why);
         else tell(ep, conns, p->user, p->channel, p->parent, p->bot, why);
         run_drop(p);
         free(body);
+        return;
+    }
+    if (p->on == OCD_APP_ON_OPTIONS) {
+        /* Its acknowledgement is the options: checked as a client reads them,
+         * then passed on as the app wrote them. */
+        oct_bk_el opts;
+        char err[200], why[200];
+        size_t n = body ? strlen(body) : 0;
+        if (!n) ocd_nl_app_options_send(ep, conns, p->conn, (uint32_t)p->response, "{\"options\":[]}", NULL);   /* a bare ack: none */
+        else if (oct_blocks_options_parse(body, n, 1, &opts, err, sizeof err) == 0) {
+            oct_blocks_el_free(&opts);
+            ocd_nl_app_options_send(ep, conns, p->conn, (uint32_t)p->response, body, NULL);
+        } else {
+            snprintf(why, sizeof why, "%s sent options that cannot be shown.", p->app_name);
+            ocd_nl_app_options_send(ep, conns, p->conn, (uint32_t)p->response, NULL, why);
+        }
+        free(body);
+        run_drop(p);
         return;
     }
     if (p->on == OCD_APP_ON_SUBMIT) {

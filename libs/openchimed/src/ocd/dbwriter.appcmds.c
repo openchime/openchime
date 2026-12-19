@@ -89,6 +89,18 @@ ocd_dbres *ocd_dbw_app_commands_list(sqlite3 *db, const ocd_job *j) {
 
 /* The person told why a run went nowhere: a message only they see, from
  * nobody's app. */
+ocd_dbres *ocd_dbw_app_options_res(const ocd_job *j, const char *options, const char *why) {
+    ocd_dbres *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->type = OCD_RES_APP_OPTIONS;
+    r->conn_id = j->conn_id;
+    r->user_id = j->user_id;
+    r->app_response_id = j->app_request;
+    r->app_json = options ? strdup(options) : NULL;
+    r->app_err = why ? strdup(why) : NULL;
+    return r;
+}
+
 ocd_dbres *ocd_dbw_app_refuse(const ocd_job *j, uint64_t from, const char *fmt, ...) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -97,6 +109,7 @@ ocd_dbres *ocd_dbw_app_refuse(const ocd_job *j, uint64_t from, const char *fmt, 
     va_start(ap, fmt);
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
+    if (j->type == OCD_JOB_APP_OPTIONS) return ocd_dbw_app_options_res(j, NULL, text);
     uint64_t eid = 0;
     if (ocd_rand_bytes(&eid, sizeof eid) != 0 || !(r->body = (uint8_t *)strdup(text))) { free(r); return NULL; }
     r->type = OCD_RES_EPHEMERAL;

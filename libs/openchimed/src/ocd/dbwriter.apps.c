@@ -307,6 +307,57 @@ static int keep_files(sqlite3 *db, uint64_t install, const ocd_apppkg *p) {
     return 0;
 }
 
+/* --- An external app's OAuth client secret (docs/details/APPS.md §9.2) ------
+ *
+ * Per app key: minted at the app's first upload, its SHA-256 kept with the
+ * upload and carried to the install on approval, kept across updates, and
+ * made anew by an owner or admin. The secret itself is shown once. */
+
+/* A new secret: 32 random bytes as hex into `hex`, its hash into `h`. 0, or -1. */
+static int client_secret_new(char hex[65], uint8_t h[32]) {
+    uint8_t raw[32];
+    if (ocd_rand_bytes(raw, sizeof raw) != 0) return -1;
+    for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", raw[k]);
+    memset(raw, 0, sizeof raw);
+    return ocd_oauth_hash(hex, 64, h);
+}
+
+/* Whether `app_key` already has a client secret, waiting or installed. */
+static int client_secret_held(sqlite3 *db, const char *app_key) {
+    sqlite3_stmt *st = NULL;
+    int held = 0;
+    if (sqlite3_prepare_v2(db, "SELECT 1 FROM app_pending WHERE app_key=?1 AND client_secret_hash IS NOT NULL"
+                               " UNION ALL SELECT 1 FROM app_installs WHERE app_key=?1 AND uninstalled_at_ms=0"
+                               " AND client_secret_hash IS NOT NULL;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, app_key, -1, SQLITE_STATIC);
+        held = sqlite3_step(st) == SQLITE_ROW;
+    }
+    sqlite3_finalize(st);
+    return held;
+}
+
+/* Whether `secret` is `app_key`'s client secret: its live install's, or,
+ * before one, its waiting upload's. Compared in constant time. */
+int ocd_dbw_app_client_secret_ok(sqlite3 *db, const char *app_key, const char *secret) {
+    if (!app_key || !secret || !secret[0]) return 0;
+    uint8_t h[32];
+    if (ocd_oauth_hash(secret, strlen(secret), h) != 0) return 0;
+    sqlite3_stmt *st = NULL;
+    int ok = 0;
+    if (sqlite3_prepare_v2(db, "SELECT client_secret_hash FROM app_installs WHERE app_key=?1 AND uninstalled_at_ms=0"
+                               " AND client_secret_hash IS NOT NULL UNION ALL SELECT client_secret_hash FROM app_pending"
+                               " WHERE app_key=?1 AND client_secret_hash IS NOT NULL LIMIT 1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, app_key, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_bytes(st, 0) == 32)
+            ok = ocd_ct_eq(sqlite3_column_blob(st, 0), h, 32);
+    }
+    sqlite3_finalize(st);
+    return ok;
+}
+
+/* Whether `app_key` has a client secret at all (its install's or upload's). */
+int ocd_dbw_app_has_client_secret(sqlite3 *db, const char *app_key) { return app_key && client_secret_held(db, app_key); }
+
 static ocd_dbres *app_upload(sqlite3 *db, const ocd_job *j) {
     ocd_apppkg p;
     char why[OCW_MANIFEST_ERR_MAX + 96], detail[200];
@@ -351,10 +402,73 @@ static ocd_dbres *app_upload(sqlite3 *db, const ocd_job *j) {
     snprintf(detail, sizeof detail, "app=%s version=%s signer=%s%s", p.m.id, p.m.version, p.fingerprint,
              trust == OCD_APPPKG_DELEGATE ? " delegate" : "");
     ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "app.upload", j->user_id, 0, p.m.id, ok, detail);
+    /* An external app's first upload gets its OAuth client secret, shown to
+     * the uploader once; a later upload keeps the one it has. */
+    char csec[65] = "";
+    uint64_t pending = 0;
+    if (ok && p.m.type == OCW_APP_EXTERNAL && !client_secret_held(db, p.m.id)) {
+        uint8_t h[32];
+        st = NULL;
+        ok = client_secret_new(csec, h) == 0 &&
+             sqlite3_prepare_v2(db, "UPDATE app_pending SET client_secret_hash=?2 WHERE app_key=?1;", -1, &st, NULL) == SQLITE_OK;
+        if (ok) {
+            sqlite3_bind_text(st, 1, p.m.id, -1, SQLITE_STATIC);
+            sqlite3_bind_blob(st, 2, h, sizeof h, SQLITE_STATIC);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+        }
+        sqlite3_finalize(st);
+    }
+    if (ok && csec[0]) {
+        st = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT id FROM app_pending WHERE app_key=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, p.m.id, -1, SQLITE_STATIC);
+            if (sqlite3_step(st) == SQLITE_ROW) pending = (uint64_t)sqlite3_column_int64(st, 0);
+        }
+        sqlite3_finalize(st);
+    }
     ocd_apppkg_free(&p);
     if (!ok) return app_refuse(j, OCW_ERR_INTERNAL, "the upload could not be kept");
     ocd_dbres *r = app_res(j, OCD_RES_APPS);
+    if (r && csec[0]) { r->app_client_secret = strdup(csec); r->app_install_id = pending; }
+    memset(csec, 0, sizeof csec);
     if (r) app_rows(db, r);
+    return r;
+}
+
+/* An owner or admin makes app_install_id's client secret anew: the old one
+ * stops at once, the new one is shown once, and it is audited. */
+static ocd_dbres *app_client_secret_rotate(sqlite3 *db, const ocd_job *j) {
+    sqlite3_stmt *st = NULL;
+    char *key = NULL, *type = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT app_key, type FROM app_installs WHERE id=?1 AND uninstalled_at_ms=0;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->app_install_id);
+        if (sqlite3_step(st) == SQLITE_ROW) { key = col_dup(st, 0); type = col_dup(st, 1); }
+    }
+    sqlite3_finalize(st);
+    if (!key || !type || strcmp(type, "external") != 0) {
+        free(key); free(type);
+        return app_refuse(j, OCW_ERR_APP_REFUSED, "only an installed external app has a client secret");
+    }
+    free(type);
+    char csec[65];
+    uint8_t h[32];
+    int ok = client_secret_new(csec, h) == 0;
+    st = NULL;
+    ok = ok && sqlite3_prepare_v2(db, "UPDATE app_installs SET client_secret_hash=?2 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->app_install_id);
+        sqlite3_bind_blob(st, 2, h, sizeof h, SQLITE_STATIC);
+        ok = sqlite3_step(st) == SQLITE_DONE;
+    }
+    sqlite3_finalize(st);
+    char detail[120];
+    snprintf(detail, sizeof detail, "app=%s", key);
+    ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "app.client_secret.rotate", j->user_id, 0, key, ok, detail);
+    free(key);
+    if (!ok) { memset(csec, 0, sizeof csec); return app_refuse(j, OCW_ERR_INTERNAL, NULL); }
+    ocd_dbres *r = app_res(j, OCD_RES_APPS);
+    if (r) { r->app_client_secret = strdup(csec); r->app_install_id = j->app_install_id; app_rows(db, r); }
+    memset(csec, 0, sizeof csec);
     return r;
 }
 
@@ -501,6 +615,18 @@ static ocd_dbres *app_approve_ex(sqlite3 *db, const ocd_job *j, uint64_t pending
         memset(secret, 0, sizeof secret);
     }
     ok = ok && keep_files(db, install, &p) == 0 && keep_hearing(db, install, &p.m) == 0;
+    /* The upload's client secret goes with it to the install; an update's
+     * install keeps its own unless it had none. */
+    if (ok) {
+        st = NULL;
+        if (sqlite3_prepare_v2(db, "UPDATE app_installs SET client_secret_hash=(SELECT client_secret_hash FROM app_pending"
+                                   " WHERE id=?2) WHERE id=?1 AND client_secret_hash IS NULL;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)install);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)pending_id);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+        } else ok = 0;
+        sqlite3_finalize(st);
+    }
     if (ok) exec1(db, "DELETE FROM app_pending WHERE id=?1;", pending_id);
     if (!ok) {
         sqlite3_exec(db, "ROLLBACK TO app_approve; RELEASE app_approve;", NULL, NULL, NULL);
@@ -728,13 +854,18 @@ static int scopes_within(const char *asked, const char *held) {
 ocd_dbres *ocd_dbw_app_oauth_begin(sqlite3 *db, const ocd_job *j) {
     if (!j->oa_client_id || !j->oa_redirect || !j->oa_challenge || !j->oa_state)
         return page_refuse(j, "The request is incomplete.");
+    /* Without PKCE, only an app that has a client secret to exchange with. */
+    if (!j->oa_challenge[0] && !client_secret_held(db, j->oa_client_id))
+        return page_refuse(j, "The app did not send a PKCE S256 challenge.");
     uint64_t now = dbw_now_ms(), pending = 0, install = 0;
     ocw_manifest m;
     if (oauth_manifest(db, j->oa_client_id, &m, &pending, &install, NULL, NULL) != 0)
         return page_refuse(j, "This workspace has no app by that id to install: an owner or admin uploads its package first.");
     const char *why = NULL;
     int listed = 0;
-    for (int k = 0; k < m.n_redirects; k++) listed |= strcmp(m.redirects[k], j->oa_redirect) == 0;
+    /* No address given: the first its manifest names. */
+    const char *redirect = j->oa_redirect[0] ? j->oa_redirect : m.n_redirects ? m.redirects[0] : "";
+    for (int k = 0; k < m.n_redirects; k++) listed |= strcmp(m.redirects[k], redirect) == 0;
     if (m.type != OCW_APP_EXTERNAL) why = "Only an external app is installed this way.";
     else if (!listed) why = "The app asked to return somewhere its manifest does not name.";
     else if (j->oa_resource && !scopes_within(j->oa_resource, m.scopes)) why = "The app asked for scopes its manifest does not name.";
@@ -752,7 +883,7 @@ ocd_dbres *ocd_dbw_app_oauth_begin(sqlite3 *db, const ocd_job *j) {
             bind_hash(st, 2, code);
             sqlite3_bind_text(st, 3, j->oa_client_id, -1, SQLITE_STATIC);
             sqlite3_bind_text(st, 4, m.name, -1, SQLITE_STATIC);
-            sqlite3_bind_text(st, 5, j->oa_redirect, -1, SQLITE_STATIC);
+            sqlite3_bind_text(st, 5, redirect, -1, SQLITE_STATIC);
             sqlite3_bind_text(st, 6, j->oa_challenge, -1, SQLITE_STATIC);
             sqlite3_bind_text(st, 7, j->oa_state, -1, SQLITE_STATIC);
             sqlite3_bind_text(st, 8, j->oa_resource ? j->oa_resource : "", -1, SQLITE_STATIC);
@@ -922,9 +1053,21 @@ static int access_issue(sqlite3 *db, uint64_t install, const char *asked, uint64
     ocd_mcp_put(&b, "{\"ok\":true,\"access_token\":");
     ocd_mcp_put_str(&b, token, strlen(token));
     ocd_mcp_put(&b, ",\"token_type\":\"bot\",\"scope\":");
-    ocd_mcp_put_str(&b, scopes, strlen(scopes));
-    ocd_mcp_putf(&b, ",\"bot_user_id\":\"U%llu\",\"app_id\":", (unsigned long long)bot);
-    ocd_mcp_put_str(&b, key, strlen(key));
+    {
+        /* Comma-separated, as the chat platform answers it and as Bolt's
+         * installer splits it; kept space-separated on the token. */
+        size_t sl = strlen(scopes);
+        char *commas = malloc(sl + 1);
+        if (commas) {
+            for (size_t k = 0; k <= sl; k++) commas[k] = scopes[k] == ' ' ? ',' : scopes[k];
+            ocd_mcp_put_str(&b, commas, sl);
+            free(commas);
+        } else ocd_mcp_put_str(&b, scopes, sl);
+    }
+    /* The app's id, A and its install's number, as every event and bots.info
+     * names it (the client id is the manifest's id, as the convention keeps
+     * the two apart). */
+    ocd_mcp_putf(&b, ",\"bot_user_id\":\"U%llu\",\"app_id\":\"A%llu\"", (unsigned long long)bot, (unsigned long long)install);
     ocd_mcp_put(&b, ",\"team\":{\"name\":");
     ocd_mcp_put_str(&b, ws ? ws : "", ws ? strlen(ws) : 0);
     ocd_mcp_put(&b, ",\"id\":");
@@ -956,6 +1099,10 @@ static ocd_dbres *app_oauth_access(sqlite3 *db, const ocd_job *j) {
     uint64_t install = 0, authed = 0;
     char *scopes = NULL;
     ocd_dbres *r = NULL;
+    /* A client secret, sent as the chat-platform convention sends it (Bolt's
+     * installer does): checked against the app's; a wrong one ends here. */
+    if (j->oa_client_secret && !ocd_dbw_app_client_secret_ok(db, j->oa_client_id, j->oa_client_secret))
+        return access_refuse(j, "bad_client_secret");
     if (j->oa_refresh) {
         /* A rotation: the refresh token is spent, a new pair given. */
         if (sqlite3_prepare_v2(db, "SELECT id FROM app_installs WHERE refresh_hash=?1 AND app_key=?2 AND uninstalled_at_ms=0;",
@@ -967,7 +1114,8 @@ static ocd_dbres *app_oauth_access(sqlite3 *db, const ocd_job *j) {
         sqlite3_finalize(st);
         if (!install) return access_refuse(j, "invalid_refresh_token");
     } else {
-        if (!j->oa_code || !j->oa_verifier || !j->oa_redirect) return access_refuse(j, "invalid_arguments");
+        /* The code, and a verifier or the client secret to show who exchanges it. */
+        if (!j->oa_code || (!j->oa_verifier && !j->oa_client_secret)) return access_refuse(j, "invalid_arguments");
         uint64_t id = 0, until = 0;
         char *key = NULL, *redirect = NULL, *challenge = NULL;
         if (sqlite3_prepare_v2(db, "SELECT id, auth_code_until, app_key, redirect_uri, code_challenge, resource, approved_by,"
@@ -987,10 +1135,15 @@ static ocd_dbres *app_oauth_access(sqlite3 *db, const ocd_job *j) {
         /* Single use: whatever happens next, this code is spent. */
         exec1(db, "UPDATE oauth_approvals SET auth_code_hash=NULL WHERE id=?1;", id);
         const char *e = NULL;
-        if (dbw_now_ms() > until) e = "invalid_code";
+        if (dbw_now_ms() > until) e = "code_expired";
         else if (strcmp(key, j->oa_client_id) != 0) e = "invalid_client_id";
-        else if (strcmp(redirect, j->oa_redirect) != 0) e = "bad_redirect_uri";
-        else if (!ocd_oauth_pkce_ok(j->oa_verifier, challenge)) e = "invalid_code_verifier";
+        /* Given, the address must be the one the code was made for; left out,
+         * as the convention allows, it is that one. */
+        else if (j->oa_redirect && strcmp(redirect, j->oa_redirect) != 0) e = "bad_redirect_uri";
+        /* A challenge made is always met; none made was allowed only to an
+         * app with a client secret, which was sent and checked above. */
+        else if (challenge[0] ? !j->oa_verifier || !ocd_oauth_pkce_ok(j->oa_verifier, challenge) : !j->oa_client_secret)
+            e = challenge[0] ? "invalid_code_verifier" : "invalid_arguments";
         free(key); free(redirect); free(challenge);
         if (e) { free(scopes); return access_refuse(j, e); }
     }
@@ -1079,7 +1232,7 @@ ocd_dbres *ocd_dbw_process_app(sqlite3 *db, const ocd_job *j) {
     if (j->type == OCD_JOB_APP_COMMANDS_LIST) return ocd_dbw_app_commands_list(db, j);   /* anyone's */
     if (j->type == OCD_JOB_APP_RUN) return ocd_dbw_app_run(db, j);
     if (j->type == OCD_JOB_APP_RESPOND) return ocd_dbw_app_respond(db, j);
-    if (j->type == OCD_JOB_APP_ACTION) return ocd_dbw_app_action(db, j);
+    if (j->type == OCD_JOB_APP_ACTION || j->type == OCD_JOB_APP_OPTIONS) return ocd_dbw_app_action(db, j);
     if (j->type == OCD_JOB_APP_VIEW_SUBMIT) return ocd_dbw_app_view_submit(db, j);
     if (j->type == OCD_JOB_APP_VIEW_ANSWER) return ocd_dbw_app_view_answer(db, j);
     if (j->type == OCD_JOB_APP_HOME) return ocd_dbw_app_home(db, j);
@@ -1100,6 +1253,7 @@ ocd_dbres *ocd_dbw_process_app(sqlite3 *db, const ocd_job *j) {
     case OCD_JOB_APP_RUNTIME:   return app_runtime(db, j);
     case OCD_JOB_APP_CODE_FIND: return app_code_find(db, j);
     case OCD_JOB_APP_CODE_DECIDE: return app_code_decide(db, j);
+    case OCD_JOB_APP_CLIENT_SECRET_ROTATE: return app_client_secret_rotate(db, j);
     case OCD_JOB_APP_LIST: {
         ocd_dbres *r = app_res(j, OCD_RES_APPS);
         if (r) app_rows(db, r);

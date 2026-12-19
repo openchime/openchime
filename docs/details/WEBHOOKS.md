@@ -25,7 +25,8 @@ A webhook is:
   with 3086.
 - **its channels**, up to 32 named channels, public or private. A DM or group DM
   is refused with 1003 (`FORBIDDEN`); a channel that is none with the unknown
-  channel code. A webhook naming no channel is sent `user_change` alone.
+  channel code. A webhook naming no channel is sent only the events of no
+  channel: `user_change`, `team_join`, `channel_created` and `emoji_changed`.
 
 **The endpoint check.** Before a webhook is saved, the daemon sends its address
 `{"type":"url_verification","challenge":"<random>"}`, signed as any event is
@@ -47,11 +48,15 @@ worker, and refuses creations.
 
 | Event | When |
 |---|---|
-| `message` | A message is posted in one of its channels, or a reply. Subtypes: `message_changed` (edited), `message_deleted`, `bot_message` (an agent's or a bot's), `me_message` (an action, `/me`). |
+| `message` | A message is posted in one of its channels, or a reply. Subtypes: `message_changed` (edited), `message_deleted`, `bot_message` (an agent's or a bot's), `me_message` (an action, `/me`), `thread_broadcast` (a reply sent to the channel too). |
 | `reaction_added`, `reaction_removed` | A reaction on a message in one of its channels. |
 | `member_joined_channel`, `member_left_channel` | Someone joins or leaves one of its channels. |
 | `channel_rename`, `channel_archive`, `channel_unarchive` | One of its channels changes. |
 | `user_change` | A person's profile changes, whatever the webhook's channels. |
+| `team_join` | Someone joins the workspace, however their account was made, whatever the webhook's channels. The user object is `user_change`'s. |
+| `channel_created` | A public channel is made, whatever the webhook's channels: `channel` with `id`, `is_channel`, `name`, `name_normalized`, `created`, `creator`. A private channel's making is no event. |
+| `pin_added`, `pin_removed` | A message is pinned or unpinned in one of its channels: `user`, `channel_id`, `item` (`type` `message`, `created`, `created_by`, `channel`, the `message`); `pin_removed` adds `has_pins`. A message already pinned, or not pinned, is no event. |
+| `emoji_changed` | A custom emoji, whatever the webhook's channels: `subtype` `add` (`name`, `value` its image), `rename` (`old_name`, `new_name`, `value`) or `remove` (`names`, the emoji's and the old names it kept). `value` is the image's address under the workspace's (`OPENCHIME_EMAIL_LINKS`) when that is set, else its path, `/api/file/F<id>`. |
 
 Only named channels' events are sent, never a DM's or a group DM's. A message
 that is a call's event, and the workspace's own notices, are not messages here.
@@ -152,11 +157,17 @@ that back (`OUTWH_DONE`). Neither the delivery nor the check ever runs on the
 net loop.
 
 - **Done** when the address answers 2xx within three seconds.
-- **Retried** otherwise: after 1 s, then 2, 4, ... up to eight attempts in all,
-  each retry carrying `X-Slack-Retry-Num` (the attempts before it) and
+- **Retried** otherwise, on Slack's schedule: after one second, then a minute
+  later, then five minutes after that, then hourly, until 24 hours after the
+  first attempt; a retry that would fall later is not made, and the delivery is
+  dropped. Each retry carries `X-Slack-Retry-Num` (the attempts before it) and
   `X-Slack-Retry-Reason`: `http_timeout` when no answer came in time,
   `http_error` for an answer other than 2xx, `connection_failed` when no
-  connection was made. The eighth failure drops the delivery.
+  connection was made. The schedule is one table (`RETRY_AFTER_MS`, read by
+  `ocd_dbw_owh_retry_at`), which an app's deliveries share; each delivery keeps
+  when it was first tried (`first_at_ms`).
+- **Not retried** when the address answers other than 2xx with
+  `X-Slack-No-Retry: 1`: the delivery is dropped at once.
 - **Turned off after a day of failing.** A webhook's first failure since its
   last success is noted (`failing_since_ms`); a failure a day or more after it
   turns the webhook off, with the reason kept and shown in Admin, tells every
@@ -171,7 +182,7 @@ net loop.
 | Part | Where |
 |---|---|
 | Frames | `libs/ocwire/src/ocw/protocol.h` (`OCW_MSG_*_OUTGOING_WEBHOOK*`, 0x0154–0x0159), [PROTOCOL.md](./PROTOCOL.md) §5.15a |
-| Tables | migration 0092, [SCHEMA.md](./SCHEMA.md) §3ce |
+| Tables | migrations 0092 and 0135, [SCHEMA.md](./SCHEMA.md) §3ce |
 | Management, the envelope, the queue | `libs/openchimed/src/ocd/dbwriter.webhooks.c`, the `owh_*` functions |
 | The delivery worker and the check | `libs/openchimed/src/ocd/webhooks_out.c` |
 | Glue | `libs/openchimed/src/ocd/netloop.webhooks.c` (`owh_tick`), `libs/openchimed/src/ocd/main.c` |

@@ -121,6 +121,7 @@ typedef enum {
     OCD_WA_CONV_OPEN, OCD_WA_CONV_CLOSE, OCD_WA_CONV_JOIN, OCD_WA_CONV_CREATE,
     OCD_WA_APPS_CONN_OPEN,
     OCD_WA_VIEWS_OPEN, OCD_WA_VIEWS_PUSH, OCD_WA_VIEWS_UPDATE, OCD_WA_VIEWS_PUBLISH,
+    OCD_WA_BOTS_INFO, OCD_WA_CHAT_ME,
     OCD_WA_N
 } ocd_webapi_method_id;
 
@@ -142,6 +143,10 @@ int ocd_webapi_bot_only(ocd_webapi_method_id id);
 /* 1 when only an app-level token may call method `id`, and it nothing else:
  * apps.connections.open (Socket Mode, APPS.md §5.3). */
 int ocd_webapi_app_level_only(ocd_webapi_method_id id);
+/* The scopes by which an app's bot reads its DMs with method `id`, beside
+ * the table's channel scopes: of two (`*im`) and of more (`*mpim`); 0 when
+ * the method reads none. Which one a DM asks for is the job's to check. */
+int ocd_webapi_dm_scopes(ocd_webapi_method_id id, const char **im, const char **mpim);
 
 /* The method `len` bytes at `name` names, or NULL. */
 const ocd_webapi_method *ocd_webapi_method_find(const char *name, size_t len);
