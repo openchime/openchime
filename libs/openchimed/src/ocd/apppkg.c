@@ -4,6 +4,7 @@
 #define _GNU_SOURCE   /* memfd_create */
 #endif
 #include "ocd/apppkg.h"
+#include "wk/wasmkit.h"
 #include "ocd/config.h"
 #include "ocd/migrate.h"
 #include "ocd/tgz.h"
@@ -165,8 +166,12 @@ static int settle(rd *r) {
                          OCD_APPPKG_ICON_MAX_PX, w, h);
     }
     if (p->m.type == OCW_APP_IN_WORKSPACE) {
-        if (!ocd_apppkg_find(p, p->m.entry))
-            return failf(r->err, r->errcap, "it holds no `%s`, the entry its manifest names", p->m.entry);
+        const ocd_apppkg_file *en = ocd_apppkg_find(p, p->m.entry);
+        if (!en) return failf(r->err, r->errcap, "it holds no `%s`, the entry its manifest names", p->m.entry);
+        size_t nl = strlen(p->m.entry);
+        char why[300];
+        if (nl > 5 && !strcmp(p->m.entry + nl - 5, ".wasm") && wk_check(en->data, en->len, why, sizeof why) != 0)
+            return failf(r->err, r->errcap, "its module `%s` is refused: %s", p->m.entry, why);
     } else {
         for (int i = 0; i < p->n_files; i++)
             if (strcmp(p->files[i].name, OCD_APPPKG_MANIFEST) != 0 && !(p->m.icon && strcmp(p->files[i].name, p->m.icon) == 0))

@@ -25,10 +25,11 @@ There are two types, defined by the same manifest (§3).
   POSTs to the endpoints it declares, or over a connection it opens itself
   (Socket Mode, §5.4). An app written with Bolt runs unchanged, pointed at the
   workspace's address by configuration ([BOLT.md](../plans/BOLT.md) §6).
-- **An in-workspace app** is a manifest plus JavaScript that the daemon runs
-  itself (§10). It needs no server of its own. It calls the same Web API
-  methods and receives the same events and payloads, through a Bolt-like
-  listener API.
+- **An in-workspace app** is a manifest plus JavaScript, or a WebAssembly
+  module compiled from another language, that the daemon runs itself (§10).
+  It needs no server of its own. It calls the same Web API methods and
+  receives the same events and payloads: in JavaScript through a Bolt-like
+  listener API, in WebAssembly through one host call (§10.5).
 
 Both see the same methods, the same events and the same payloads, so an app
 can move from one type to the other without being rewritten.
@@ -98,7 +99,7 @@ refused at install rather than silently narrowed.
 | `delivery` | string | external: yes | `http` or `socket`. |
 | `urls` | object | external, `http`: as needed | `events`, `interactivity`, `commands` (each `https`), and `redirect`, at most 8 OAuth redirect addresses (§9.2). With `socket`, only `redirect`. |
 | `token_rotation` | boolean | no | An OAuth install's bot tokens rotate (§9.2). |
-| `entry` | string | in-workspace: yes | The JavaScript file the runtime loads (§10). |
+| `entry` | string | in-workspace: yes | The file the runtime loads (§10): JavaScript ending `.js`, or a WebAssembly module ending `.wasm`. |
 | `outbound_hosts` | array of strings | no | In-workspace: at most 32 hosts it may call over HTTPS, exact names or `*.` and a domain. |
 | `secrets` | array of objects | no | At most 32, each `{name, description}`: a value an owner or admin sets (§10.4). |
 | `schedules` | array of objects | no | In-workspace: at most 16, each `{name, every}` (seconds) or `{name, cron}`. |
@@ -401,23 +402,46 @@ stay, attributed to it.
 
 ### 10.1 Where it runs
 
-- **In the daemon's process**, on quickjs-ng 0.18.0, vendored in
-  `external/quickjs-ng` ([VENDORS.md](./VENDORS.md)); `quickjs-libc` is not
-  vendored. One binary and one process (ARCH-28, ARCH-36); the protection is
-  the sandbox. The measurements are in [QUICKJS.md](../plans/QUICKJS.md).
+- **In the daemon's process**, on two hosts behind the same runtime
+  (`libs/openchimed/src/ocd/apprt.c`). One binary and one process (ARCH-28,
+  ARCH-36); the protection is the sandbox (§10.2).
+  - **JavaScript** on quickjs-ng 0.18.0, vendored in `external/quickjs-ng`;
+    `quickjs-libc` is not vendored. The measurements are in
+    [QUICKJS.md](../plans/QUICKJS.md).
+  - **WebAssembly** on WAMR 2.4.6's interpreter, vendored in `external/wamr`
+    ([VENDORS.md](./VENDORS.md)): the fast interpreter only, with no AOT or
+    JIT compiler, so no memory is ever made executable; no WASI and no libc of
+    its own (`libs/wasmkit`, the one library that links WAMR).
+- **The entry chooses the host**: an entry ending `.wasm` whose bytes start
+  with WebAssembly's magic and version is a module; anything else is
+  JavaScript. There is no other manifest field, and installing, loading,
+  switching, quarantine and delivery are the same for both.
 - **One runtime per app**, on a pool of two worker threads, never on the net
   loop or the writer.
-- **Packages carry source**; it is compiled when the app is loaded, and no
-  bytecode is ever stored or taken from a package.
+- **JavaScript as source, WebAssembly as a module.** A JavaScript entry is
+  compiled when the app is loaded, and no JavaScript bytecode is ever stored or
+  taken from a package. A WebAssembly entry is the module itself: checked
+  when its package is installed, and checked and instantiated again each time
+  it is loaded. A module that would be refused (§10.5) is refused at install,
+  saying why.
 
 ### 10.2 The sandbox
 
-- **No ambient authority.** A raw context with only base objects, Date, eval,
-  RegExp, JSON, Map and Set, Promise, typed arrays, BigInt, `atob` and `btoa`,
-  and the host bindings. No file system, environment, sockets, process, timers
-  or `Proxy`, and nothing shared with another app.
+- **No ambient authority.** A JavaScript app gets a raw context with only base
+  objects, Date, eval, RegExp, JSON, Map and Set, Promise, typed arrays,
+  BigInt, `atob` and `btoa`, and the host bindings. A WebAssembly app may
+  import only `openchime.call` and `openchime.result` (§10.5). Neither has a
+  file system, environment, sockets, process, timers or `Proxy`, and nothing is
+  shared with another app.
 - **Limits per app**: a 16 MB heap, a 256 KB stack, 100 ms of CPU a call (time
   in host calls not counted), and 1 s of CPU a minute (60 one-second slots).
+  For a WebAssembly app the heap is its linear memory and everything the
+  runtime holds for it, all taken through the runtime's own allocator; a
+  module whose memory starts beyond it is refused, and one that grows past it
+  stops. Its CPU is bounded by a timer on the worker thread's own CPU clock,
+  armed at a run's start for what remains of its deadline and of its minute;
+  when it fires the module is stopped at its next branch or call, so a loop
+  that calls nothing stops too, and nothing polls or waits.
   At a limit the call stops and the daemon goes on. **Three overruns in an
   hour quarantine** the app: `runtime_enabled` off, and the admins are told
   from its bot: "<name> was stopped: it ran over its limits three times in an
@@ -467,6 +491,46 @@ the HTTP API does and rejecting as Bolt's client does. Handlers get `ack`,
 | **Inbound webhook** | §11. |
 | **A person's account** | `app.oauth.connectUrl({user, provider})` gives `<base>/apps/connect/<state>` (10 minutes, once), which sends the person to the provider; the provider returns to `/apps/connect/return`, the code is exchanged on a worker, and the tokens are sealed. `app.oauth.token({user, provider})` gives an access token, refreshed on a worker within 60 seconds of expiry. The provider's client id and secret are an owner's to set as the secrets `<ID>_CLIENT_ID` and `<ID>_CLIENT_SECRET`, which the app cannot read. A person sees and ends their own connections (Preferences; the launcher's "You: Accounts connected to apps"); an owner or admin anyone's (Admin > Apps; "Admin: Everyone's accounts connected to apps"). |
 
+### 10.5 The WebAssembly interface
+
+A module is an app when it has this shape; any other is refused, saying what
+is wrong.
+
+| | |
+|---|---|
+| **Imports** | Only `openchime.call(method, method_len, args, args_len) -> i32` and `openchime.result(dst, cap) -> i32`. Anything else, WASI included, is refused. |
+| **Exports** | `memory`; `oc_alloc(size) -> ptr`, where the daemon writes a run's input; `oc_dispatch(ptr, len) -> i64`, the answer's address in the high 32 bits and its length in the low; and optionally `oc_init()`, run once at load under the same limits. A module that exports `malloc` or `free` is refused: the runtime would take them for its own. |
+| **Features** | WebAssembly 1.0 with bulk memory, sign extension, mutable globals, non-trapping float-to-int and multi-value. Threads, SIMD, reference types, exceptions, GC and 64-bit memory are not built, and a module using them is refused. |
+
+A run's input is the JSON a JavaScript app's `dispatch()` takes
+(`{"type": ..., "body": {...}}`), and its answer is what `dispatch()` returns:
+for a command or interaction, the acknowledgement's JSON, or nothing. Every
+address and length the module hands the daemon is checked against its memory
+first, and one outside it ends the run with an error.
+
+`call` reaches the same host call as the JavaScript bindings (§10.3), with the
+same methods (`api`, `kv.*`, `files.*`, `secrets.get`, `oauth.*`, `fetch`,
+`respond`) and the same scope and membership checks. It returns the answer's
+length, or minus the length of the reason it was refused; `result` then
+copies that text into the module's memory. The CPU the daemon spends serving
+a call is not the app's.
+
+```c
+__attribute__((import_module("openchime"), import_name("call")))
+int oc_call(const char *method, int method_len, const char *args, int args_len);
+
+__attribute__((export_name("oc_dispatch")))
+long long oc_dispatch(const char *in, int n) {
+    static const char a[] = "{\"method\":\"chat.postMessage\",\"args\":{\"channel\":\"C1\",\"text\":\"Hi\"}}";
+    oc_call("api", 3, a, sizeof a - 1);
+    return 0;   /* no answer */
+}
+```
+
+The listener API (`app.command` and the rest) is JavaScript's; a WebAssembly
+app reads the run's JSON itself. `tests/nightly/data/poc_wasm.c` is an app in C,
+built with `clang --target=wasm32 -nostdlib`.
+
 ## 11. Inbound webhooks
 
 An install whose manifest says `inbound_webhook` gets an address when an owner
@@ -507,6 +571,9 @@ webhooks of ARCH-71 stay as they are.
   the app is installed.
 - `auth.test` with a bot token answers `bot_id` beside `user_id`, which Bolt
   keeps at its start.
+- A WebAssembly app's memory cap is enforced on what it holds, not only on
+  what it declares: a module whose memory starts beyond the cap is refused,
+  and one whose memory grows past it is stopped as any app at its heap is.
 
 ## 14. What each deployment model gets
 

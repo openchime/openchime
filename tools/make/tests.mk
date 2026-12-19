@@ -52,6 +52,19 @@ $(eval $(call oc_suite_bin,build/tests-tsan,tsan,test,-fsanitize=thread))
 $(eval $(call oc_suite_bin,build/tests-asan,asan,test,$(ASAN_SAN)))
 $(eval $(call oc_suite_bin,build/tests-nightly,nightly,nightly,))
 
+# The nightly suite's in-workspace app in WebAssembly (tests/nightly/data/poc_wasm.c):
+# C with no libc, built by the Emscripten clang the build fetches, and compiled
+# into the nightly binary as its bytes. The test suite needs no such compiler:
+# its modules are put together in memory (tests/test/wasm_mod.h).
+build/nightly-wasm/poc.wasm: tests/nightly/data/poc_wasm.c | $(EMCC)
+	@mkdir -p $(@D)
+	$(EMSDK_DIR)/upstream/bin/clang --target=wasm32 -nostdlib -O2 -mcpu=mvp -mbulk-memory -msign-ext -mmutable-globals \
+	    -Wl,--no-entry -o $@ $<
+$(nightly_DIR)/nightly/poc_wasm.h: build/nightly-wasm/poc.wasm tools/build/embed_res.sh
+	@mkdir -p $(@D)
+	tools/build/embed_res.sh $@ oc_poc_wasm=$<
+$(nightly_DIR)/obj/tests/nightly/admin.o: $(nightly_DIR)/nightly/poc_wasm.h
+
 
 # --- The fuzzing harnesses ---------------------------------------------------------------
 # The project's harnesses and every submodule's (STRUCTURE.md §6.2), each

@@ -18,6 +18,7 @@
 #include "ocx/noise.h"
 #include "ocx/ratchet.h"
 #include "preview_samples.h"   /* small images made in memory */
+#include "../../tests/test/wasm_mod.h"   /* WebAssembly modules made in memory */
 
 #include <errno.h>
 #include <stdio.h>
@@ -168,6 +169,25 @@ static void preauth_seeds(void) {
              ".eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmNoaW1lLmlvIiwiYXVkIjoiYWNtZS5leGFtcGxlIiwic3ViIjoiZ29vZ2xlfDQyIiwiZXhwIjoxODAwMDAwMjAwLCJpYXQiOjE3OTk5OTk5OTB9"
              ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     seed_str("jwt", "none", "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.");
+
+    /* An app's WebAssembly module, past its first eight bytes, as the wasm
+     * harness takes it: one that answers, one that calls the host, one that
+     * keeps a global and has oc_init, one that loops. */
+    {
+        static uint8_t m[2048];
+        static const wm_spec S[] = {
+            { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } },
+            { .imports = WM_CALL | WM_RESULT, .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_CALLER) } },
+            { .pages = 1, .global = 1, .data_at = 2048, .data = "ready", .nf = 3,
+              .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_READY), WM_F("oc_init", 2, WM_INIT) } },
+            { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_COUNT) } },
+        };
+        static const char *const NAME[] = { "echo", "caller", "init", "count" };
+        for (size_t i = 0; i < sizeof S / sizeof S[0]; i++) {
+            size_t n = wm_build(&S[i], m, sizeof m);
+            if (n > 8) seed("wasm", NAME[i], m + 8, n - 8, NULL, 0);
+        }
+    }
 
     /* An app's manifest, each kind, and Block Kit as an app sends it. */
     seed_str("manifest", "external", "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\",\"version\":\"1.0.0\","

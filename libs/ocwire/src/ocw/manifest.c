@@ -752,8 +752,8 @@ static int read_all(rd *r, ocw_manifest *m) {
         if (f[F_DELIVERY] >= 0) return fail(r, "`delivery` is for an external app only");
         if (f[F_URLS] >= 0) return fail(r, "`urls` is for an external app only");
         if (need(r, f[F_ENTRY], "entry") || get_text(r, f[F_ENTRY], "entry", 200, 0, &m->entry)) return -1;
-        if (!package_path(m->entry) || !ends_with(m->entry, ".js"))
-            return fail(r, "`entry` must be the path of a .js file inside the package");
+        if (!package_path(m->entry) || !(ends_with(m->entry, ".js") || ends_with(m->entry, ".wasm")))
+            return fail(r, "`entry` must be the path of a .js or .wasm file inside the package");
     }
     return 0;
 }

@@ -24,6 +24,7 @@
 #include "ocd/webhooks_out.h"
 #include "ocw/protocol.h"
 #include "sqlite3.h"
+#include "wasm_mod.h"
 
 #include <mbedtls/md.h>
 #include <stdio.h>
@@ -33,8 +34,8 @@
 #include <unistd.h>
 
 #define PW_KIB 64
-enum { MODE_HTTP, MODE_SOCKET, MODE_INWS };
-static const char *const MODE_NAME[] = { "HTTP delivery", "Socket Mode", "in-workspace" };
+enum { MODE_HTTP, MODE_SOCKET, MODE_INWS, MODE_WASM };
+static const char *const MODE_NAME[] = { "HTTP delivery", "Socket Mode", "in-workspace", "in-workspace, WebAssembly" };
 
 static char g_dir[512];
 static char g_db[700];
@@ -353,7 +354,7 @@ static int bot_said(flow *f, const char *text, uint64_t parent) {
              (unsigned long long)f->ch, (unsigned long long)f->bot, text, (unsigned long long)parent);
     for (int i = 0; i < 50; i++) {
         if (db_int(q) == 1) return 1;
-        if (f->mode != MODE_INWS) break;
+        if (f->mode < MODE_INWS) break;
         (void)ocd_netloop_seam_apprt_wait(T, 100);
     }
     return 0;
@@ -398,12 +399,12 @@ static const char JS[] =
     "app.message('pick a fruit', async ({ say }) => { await say({ text: 'Pick one', blocks: PICKER }); });\n"
     "app.options('fruit', async ({ options, ack }) => { await ack(options.value === 'gr' ? FRUIT : { options: [] }); });\n";
 
-static uint8_t *package(const char *mf, const char *js, size_t *len) {
+static uint8_t *package(const char *mf, const char *entry, const void *code, size_t code_len, size_t *len) {
     int fd = memfd_create("pkg", MFD_CLOEXEC), out = memfd_create("signed", MFD_CLOEXEC);
     ocd_tgz *t = ocd_tgz_create(fd, 0);
     ocd_tgz_file(t, "manifest.json", strlen(mf));
     ocd_tgz_data(t, mf, strlen(mf));
-    if (js) { ocd_tgz_file(t, "main.js", strlen(js)); ocd_tgz_data(t, js, strlen(js)); }
+    if (code) { ocd_tgz_file(t, entry, code_len); ocd_tgz_data(t, code, code_len); }
     ocd_tgz_finish(t);
     ocd_tgz_free(t);
     lseek(fd, 0, SEEK_SET);
@@ -422,6 +423,33 @@ static uint8_t *package(const char *mf, const char *js, size_t *len) {
     return b;
 }
 
+/* The WebAssembly app: every run posts "Filed from WebAssembly" in channel
+ * `chs` through openchime.call("api", ...) and answers {"text":"Filed"}. Its
+ * strings sit in its second page, past any input: the method, the call's arguments, the
+ * answer. Its length, or 0. */
+static size_t wasm_app(const char *chs, uint8_t *out, size_t cap) {
+    static char data[400];
+    static uint8_t body[64];
+    char args[300];
+    static const char ACK[] = "{\"text\":\"Filed\"}";
+    int an = snprintf(args, sizeof args, "{\"method\":\"chat.postMessage\",\"args\":{\"channel\":\"%s\",\"text\":\"Filed from WebAssembly\"}}", chs);
+    snprintf(data, sizeof data, "api%s%s", args, ACK);
+    uint32_t at_args = 65539, at_ack = 65539 + (uint32_t)an, ack_n = sizeof ACK - 1;
+    /* i32.const n, as a signed LEB of up to three bytes (every value here is below 2^20) */
+    size_t k = 0;
+    #define I32(v) do { uint32_t v_ = (v); body[k++] = 0x41; body[k++] = (uint8_t)(0x80 | (v_ & 0x7f)); \
+                        body[k++] = (uint8_t)(0x80 | ((v_ >> 7) & 0x7f)); body[k++] = (uint8_t)((v_ >> 14) & 0x3f); } while (0)
+    body[k++] = 0x00;                                    /* no locals */
+    I32(65536); I32(3); I32(at_args); I32((uint32_t)an);
+    body[k++] = 0x10; body[k++] = 0x00; body[k++] = 0x1a;   /* call openchime.call; drop */
+    I32(at_ack); body[k++] = 0xad; body[k++] = 0x42; body[k++] = 0x20; body[k++] = 0x86;
+    I32(ack_n); body[k++] = 0xad; body[k++] = 0x84; body[k++] = 0x0b;
+    #undef I32
+    wm_spec s = { .imports = WM_CALL, .pages = 2, .data_at = 65536, .data = data, .nf = 2,
+                  .f = { WM_F("oc_alloc", 0, WM_ALLOC), { "oc_dispatch", 1, body, k } } };
+    return wm_build(&s, out, cap);
+}
+
 /* Uploaded by alice and approved: its install, bot and tokens. */
 static int install(flow *f) {
     static const char HEAD[] = "{\"schema\":1,\"id\":\"ticketer\",\"name\":\"Ticketer\",\"description\":\"Files tickets.\","
@@ -437,8 +465,20 @@ static int install(flow *f) {
              : f->mode == MODE_SOCKET ? "\"type\":\"external\",\"delivery\":\"socket\""
              : "\"type\":\"in-workspace\",\"entry\":\"main.js\"");
     snprintf(js, sizeof js, JS, MODAL, BUTTON, PICKER, FRUIT, chs);
-    size_t len = 0;
-    uint8_t *pkg = package(mf, f->mode == MODE_INWS ? js : NULL, &len);
+    size_t len = 0, wn = 0;
+    static uint8_t wasm[4096];
+    if (f->mode == MODE_WASM) {
+        /* A command, then nothing else: it has no events to be sent. */
+        snprintf(mf, sizeof mf, "{\"schema\":1,\"id\":\"ticketer\",\"name\":\"Ticketer\",\"description\":\"Files tickets.\","
+                 "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},"
+                 "\"scopes\":[\"chat:write\",\"commands\"],"
+                 "\"commands\":[{\"name\":\"ticket\",\"description\":\"File a ticket\",\"scope\":\"workspace\"}],"
+                 "\"type\":\"in-workspace\",\"entry\":\"app/main.wasm\"}");
+        wn = wasm_app(chs, wasm, sizeof wasm);
+        if (!wn) return -1;
+    }
+    uint8_t *pkg = f->mode == MODE_WASM ? package(mf, "app/main.wasm", wasm, wn, &len)
+                                        : package(mf, "main.js", f->mode == MODE_INWS ? js : NULL, strlen(js), &len);
     if (!pkg) return -1;
     static uint8_t buf[OCW_MAX_FRAME_SIZE];
     ocw_wbuf w;
@@ -456,7 +496,7 @@ static int install(flow *f) {
     ocw_decide_app d = { info.id, 1 };
     if (ocw_encode_decide_app(&w, OCW_PROTOCOL_VERSION, &d) != OCW_OK || send_bytes(&f->a, buf, w.len) != 0) return -1;
     f->install = info.id;
-    if (f->mode != MODE_INWS) {
+    if (f->mode < MODE_INWS) {
         ocw_app_secrets sec;
         if (read_type(&f->a, OCW_MSG_APP_SECRETS, &p) != 0 || ocw_decode_app_secrets(&p, &sec) != OCW_OK) return -1;
         snprintf(f->bot_token, sizeof f->bot_token, "%.*s", (int)sec.bot_token.len, (const char *)sec.bot_token.ptr);
@@ -529,7 +569,7 @@ static void run_flow(int mode) {
     snprintf(g_db, sizeof g_db, "%s/appflow-%d.db", g_dir, mode);
     ocd_apphost *host = NULL;
     ocd_apprt *rt = NULL;
-    if (mode == MODE_INWS) {
+    if (mode >= MODE_INWS) {
         host = ocd_apphost_new(ocd_netloop_apprt_loop, NULL);
         ocd_apprt_limits l;
         ocd_apprt_limits_default(&l, 1);
@@ -568,7 +608,7 @@ static void run_flow(int mode) {
     static char resp[65536], got[16384], body[16384], enc[8192];
     char q[400];
 
-    if (mode == MODE_INWS) {
+    if (mode >= MODE_INWS) {
         for (int i = 0; i < 50 && !ocd_apprt_loaded(rt, f.install); i++) (void)ocd_netloop_seam_apprt_wait(T, 100);
         CHECK(ocd_apprt_loaded(rt, f.install));
     } else {
@@ -591,6 +631,18 @@ static void run_flow(int mode) {
         f.ws = ocd_netloop_seam_open_http(T, "127.0.0.1", 0);
         CHECK(f.ws && send_bytes(&(cl){ .id = f.ws }, (const uint8_t *)up, (size_t)n) == 0);
         CHECK(heard(f.ws, got, sizeof got) > 0 && strstr(got, "{\"type\":\"hello\""));
+    }
+
+    if (mode == MODE_WASM) {
+        /* The command, run by the module: acknowledged with its text, and a
+         * post by chat.postMessage, as the app's bot. */
+        CHECK(app_run(&f.a, f.ch, "/ticket printer") == 0);
+        rt_settle();
+        CHECK(bot_said(&f, "Filed from WebAssembly", 0));
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM messages WHERE channel_id=%llu AND author_id=%llu;",
+                 (unsigned long long)f.ch, (unsigned long long)f.bot);
+        CHECK(db_int(q) == 1);
+        goto out;
     }
 
     /* 1. A message: event_callback, as Bolt routes it; `say` posts. */
@@ -774,6 +826,8 @@ static void test_http_delivery(void) { run_flow(MODE_HTTP); }
 static void test_socket_mode(void) { run_flow(MODE_SOCKET); }
 /* The same listeners in JavaScript, in the daemon's runtime. */
 static void test_in_workspace(void) { run_flow(MODE_INWS); }
+/* A command answered by a WebAssembly module from a signed package. */
+static void test_in_workspace_wasm(void) { run_flow(MODE_WASM); }
 
 /* Installed as Bolt's InstallProvider installs an app (docs/details/APPS.md
  * §9.2): the install page asked for with the app's id, scopes, redirect and
@@ -802,7 +856,7 @@ static void test_bolt_install(void) {
         "\"delivery\":\"socket\",\"scopes\":[\"chat:write\",\"channels:read\"],"
         "\"urls\":{\"redirect\":[\"https://bolt.example/slack/oauth_redirect\"]}}";
     size_t len = 0;
-    uint8_t *pkg = package(MF, NULL, &len);
+    uint8_t *pkg = package(MF, NULL, NULL, 0, &len);
     CHECK(pkg != NULL);
     if (!pkg) goto out;
     static uint8_t buf[OCW_MAX_FRAME_SIZE];
@@ -875,6 +929,7 @@ int run_appflow_tests(void) {
     test_socket_mode();
     test_in_workspace();
     test_bolt_install();
+    test_in_workspace_wasm();
     ocs_clock_release();
     unsetenv("OPENCHIME_DATA_DIR");
     unsetenv("OPENCHIME_DEV_TEST_HOOKS");

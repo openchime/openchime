@@ -1,10 +1,14 @@
 /* The in-workspace apps' runtime (docs/details/APPS.md §10): an app's
- * JavaScript, on quickjs-ng, in the daemon's process.
+ * JavaScript, on quickjs-ng, or its WebAssembly module, on WAMR's interpreter
+ * (libs/wasmkit), in the daemon's process. The entry chooses: a name ending
+ * .wasm and bytes starting with WebAssembly's magic are a module, anything
+ * else JavaScript; everything below is the same for both.
  *
- * - One QuickJS runtime per app, its context made raw and given only the
- *   language's own objects (no file, environment, socket, process or timer)
- *   and one host function, `__host(method, json)`, through which every call
- *   the app makes reaches the daemon (ocd_apprt_host.call).
+ * - One QuickJS runtime per JavaScript app, its context made raw and given
+ *   only the language's own objects (no file, environment, socket, process or
+ *   timer) and one host function, `__host(method, json)`, through which every
+ *   call the app makes reaches the daemon (ocd_apprt_host.call). A module may
+ *   import only `openchime.call` and `openchime.result`, which reach the same.
  * - Runs happen on a small pool of worker threads, never on the net loop or
  *   the database writer; one app runs on one thread at a time.
  * - Limits per app: its heap, its stack, a CPU deadline per run (counted only
@@ -14,8 +18,9 @@
  *   is switched on again.
  * - Two switches: the runtime's, for the workspace, and one an app.
  *
- * An app's code defines `dispatch(input)`: given a run's input (a string,
- * JSON), it returns its answer as a string, or a promise of one. */
+ * A JavaScript app defines `dispatch(input)`: given a run's input (a string,
+ * JSON), it returns its answer as a string, or a promise of one. A module
+ * exports `oc_dispatch(ptr, len)`, which does the same from its memory. */
 #ifndef OCD_APPRT_H
 #define OCD_APPRT_H
 

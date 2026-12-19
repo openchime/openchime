@@ -213,7 +213,10 @@ static void test_types(void) {
     CHECK(refused(inws("\"scopes\":[],\"urls\":{}"), "`urls` is for an external app only"));
     CHECK(refused("{\"schema\":1,\"id\":\"ok\",\"name\":\"N\",\"description\":\"d\",\"version\":\"1.0.0\","
                   "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\",\"scopes\":[],"
-                  "\"entry\":\"main.py\"}", "`entry` must be the path of a .js file inside the package"));
+                  "\"entry\":\"main.py\"}", "`entry` must be the path of a .js or .wasm file inside the package"));
+    CHECK(accepted("{\"schema\":1,\"id\":\"ok\",\"name\":\"N\",\"description\":\"d\",\"version\":\"1.0.0\","
+                   "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\",\"scopes\":[],"
+                   "\"entry\":\"app/main.wasm\"}"));
     CHECK(refused(inws("\"scopes\":[],\"outbound_hosts\":[\"10.0.0.1x\",\"*\"]"), "`outbound_hosts[1]` must be a host name"));
     CHECK(refused(inws("\"scopes\":[],\"secrets\":[{\"name\":\"key\",\"description\":\"d\"}]"),
                   "`secrets[0].name` may hold only capital letters"));

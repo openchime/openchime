@@ -9,6 +9,7 @@
 #include "check.h"
 #include "testenv.h"
 #include "testpki.h"
+#include "wasm_mod.h"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -328,9 +329,36 @@ static void test_cli(void) {
     oc_test_rmtree(dir);
 }
 
+/* A WebAssembly entry: a module that would load is taken; one that imports
+ * what no app is offered, or is no module, is refused at install, saying why. */
+static void test_wasm_entry(void) {
+    static const char MF[] =
+        "{\"schema\":1,\"id\":\"pinger\",\"name\":\"Pinger\",\"description\":\"Answers.\",\"version\":\"1.0.0\","
+        "\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\",\"scopes\":[\"chat:write\"],"
+        "\"entry\":\"main.wasm\"}";
+    static uint8_t good[1024], wasi[1024];
+    wm_spec gs = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    wm_spec ws = { .imports = WM_WASI, .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    size_t gn = wm_build(&gs, good, sizeof good), wn = wm_build(&ws, wasi, sizeof wasi);
+    CHECK(gn && wn);
+    file f[2] = { { "manifest.json", MF, sizeof MF - 1 }, { "main.wasm", good, gn } };
+    ocd_apppkg p;
+    char err[300] = "";
+    CHECK(read_fd(archive(f, 2), &p, err, sizeof err) == 0);
+    if (!err[0]) {
+        CHECK(ocd_apppkg_find(&p, "main.wasm") && ocd_apppkg_find(&p, "main.wasm")->len == gn);
+        ocd_apppkg_free(&p);
+    } else printf("    %s\n", err);
+    f[1] = (file){ "main.wasm", wasi, wn };
+    CHECK(refused(f, 2, "its module `main.wasm` is refused: the module imports wasi_snapshot_preview1.proc_exit"));
+    f[1] = (file){ "main.wasm", MAIN_JS, sizeof MAIN_JS - 1 };
+    CHECK(refused(f, 2, "its module `main.wasm` is refused: it is not a WebAssembly module"));
+}
+
 int run_apppkg_tests(void) {
     test_reads_package();
     test_refuses();
+    test_wasm_entry();
     test_signature();
     test_trust();
     test_key_forms();

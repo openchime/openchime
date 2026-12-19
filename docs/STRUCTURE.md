@@ -83,6 +83,7 @@ A submodule holds nothing else.
 | `sttkit` | `stt` | voice input's recognizer |
 | `sumkit` | `sk` | the summary engine |
 | `pdfkit` | `pk` | the PDF renderer |
+| `wasmkit` | `wk` | WebAssembly apps run under limits, on WAMR |
 | `sdltext` | `st` | text layout for the graphical client |
 | `tuikit` | `tk` | the terminal widget toolkit |
 | **Programs** | | |

@@ -867,9 +867,14 @@ static void test_usage_heavy_app(void) {
     room_close(&r);
 }
 
-/* A package of `mf`, signed with the workspace's own key as `openchimed
+/* The WebAssembly app's module, built from tests/nightly/data/poc_wasm.c (tools/make/tests.mk). */
+extern const unsigned char oc_poc_wasm[];
+extern const size_t oc_poc_wasm_len;
+#include "poc_wasm.h"
+
+/* A package of `mf` (and `entry`, `code`, when given), signed with the workspace's own key as `openchimed
  * --sign-app` signs it on the server: its bytes (heap) and length. */
-static uint8_t *apps_package(const char *data_dir, const char *mf, size_t *len) {
+static uint8_t *apps_package(const char *data_dir, const char *mf, const char *entry, const void *code, size_t code_len, size_t *len) {
     char ident[700], pem[OCD_EXPORTKEY_PEM];
     snprintf(ident, sizeof ident, "%s/identity/identity.db", data_dir);
     sqlite3 *db = NULL;
@@ -884,6 +889,7 @@ static uint8_t *apps_package(const char *data_dir, const char *mf, size_t *len) 
     ocd_tgz *t = ocd_tgz_create(fd, 0);
     ocd_tgz_file(t, "manifest.json", strlen(mf));
     ocd_tgz_data(t, mf, strlen(mf));
+    if (entry) { ocd_tgz_file(t, entry, code_len); ocd_tgz_data(t, code, code_len); }
     ocd_tgz_finish(t);
     ocd_tgz_free(t);
     lseek(fd, 0, SEEK_SET);
@@ -921,7 +927,7 @@ static void test_apps_app(void) {
         char data[700], id[96], clip[200];
         snprintf(data, sizeof data, "%s/data", r.f.d->dir);
         size_t n = 0;
-        uint8_t *pkg = apps_package(data, MF, &n);
+        uint8_t *pkg = apps_package(data, MF, NULL, NULL, 0, &n);
         CHECK(pkg != NULL);
         const char *names[1] = { "standup-1.0.0.tar.gz" };
         const void *bodies[1] = { pkg };
@@ -953,6 +959,46 @@ static void test_apps_app(void) {
         char q[160];
         snprintf(q, sizeof q, "SELECT disabled FROM users WHERE id=%lld", bot);
         CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM app_installs WHERE uninstalled_at_ms>0") == 1 && ui_db_int(r.f.d, q) == 1);
+        free(pkg);
+
+        /* An in-workspace app in WebAssembly, written in C (tests/nightly/data/poc_wasm.c):
+         * uploaded and installed the same way; asked into #general, its /ping
+         * answered, and its bot's post there. */
+        static const char PING[] = "{\"schema\":1,\"id\":\"ping\",\"name\":\"Ping\",\"description\":\"Answers /ping.\","
+            "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"in-workspace\","
+            "\"entry\":\"main.wasm\",\"scopes\":[\"chat:write\",\"commands\"],"
+            "\"commands\":[{\"name\":\"ping\",\"description\":\"Ask for a pong\",\"scope\":\"workspace\"}]}";
+        n = 0;
+        pkg = apps_package(data, PING, "main.wasm", oc_poc_wasm, oc_poc_wasm_len, &n);
+        CHECK(pkg != NULL);
+        const char *pnames[1] = { "ping-1.0.0.tar.gz" };
+        const void *pbodies[1] = { pkg };
+        CHECK(pkg && ui_files(a, pnames, pbodies, &n, 1) == 0);
+        CHECK(ui_click_id(a, "admin.apps.upload") == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "Ping 1.0.0: waiting for approval", 40) && ui_shows(a, "/ping: Ask for a pong"));
+        up = ui_db_int(r.f.d, "SELECT id FROM app_pending WHERE app_key='ping'");
+        snprintf(id, sizeof id, "admin.upload.%lld.approve", up);
+        CHECK(up > 0 && ui_click_id(a, id) == 0 && ui_sync(a) == 0);
+        CHECK_SCREEN(a, shows_soon(a, "Ping 1.0.0", 40));
+        bot = ui_db_int(r.f.d, "SELECT bot_user_id FROM app_installs WHERE app_key='ping' AND uninstalled_at_ms=0");
+        long long general = ui_db_int(r.f.d, "SELECT id FROM channels WHERE name='general'");
+        CHECK(bot > 0 && general > 0);
+        uint8_t buf[512];
+        ocw_wbuf w;
+        ocw_channel_info ci;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_channel_member_op inv = { (uint64_t)general, (uint64_t)bot };
+        CHECK(ocw_encode_invite_to_channel(&w, OCW_PROTOCOL_VERSION, &inv) == OCW_OK &&
+              ask(&r.alice, buf, w.len, OCW_MSG_CHANNEL_INFO, (uint64_t)general, &ci) == 0);
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_app_run run = { (uint64_t)general, 0, 0, 0, OCW_APP_RUN_COMMAND, ocw_slice_str("/ping") };
+        CHECK(ocw_encode_app_run(&w, OCW_PROTOCOL_VERSION, &run) == OCW_OK && ui_wire_send(&r.alice.w, buf, w.len) == 0);
+        char said[300];
+        snprintf(said, sizeof said, "SELECT COUNT(*) FROM messages WHERE channel_id=%lld AND author_id=%lld AND CAST(body AS TEXT)='Hello from WebAssembly'",
+                 general, bot);
+        int posted = 0;
+        for (int k = 0; k < 200 && !posted; k++) { ui_clock_advance(a, 100); ui_sync(a); posted = ui_db_int(r.f.d, said) == 1; }
+        CHECK(posted);
         free(pkg);
     }
     room_close(&r);

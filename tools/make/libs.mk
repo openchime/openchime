@@ -26,6 +26,8 @@ LIB_FLAGS_ttskit := $(KIT_FLAGS)
 LIB_FLAGS_sttkit := $(KIT_FLAGS)
 LIB_FLAGS_sumkit := $(KIT_FLAGS)
 LIB_FLAGS_pdfkit := $(KIT_FLAGS)
+# wasmkit is the one submodule that sees WAMR's headers (external/wamr).
+LIB_FLAGS_wasmkit := -Iexternal/wamr/core/iwasm/include
 # the clients' calls whose result is not needed (write to a wake pipe), and,
 # in the graphical client, snprintf into a fixed field that may cut a label
 # and an if-chain laid out as a table.

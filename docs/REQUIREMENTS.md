@@ -1871,7 +1871,11 @@ where one exists.
   daemon runs in its own process, sandboxed: no ambient authority, its own
   memory, stack and CPU limits, quarantine for an app that keeps overrunning,
   and a switch per workspace and per app, within the lean memory profile
-  (REQ-210) (ARCH-133).
+  (REQ-210). Its code has been **JavaScript or a WebAssembly module** compiled
+  from another language, chosen by its entry under the same manifest, with the
+  same methods, events, limits and switches for both; a module has reached
+  nothing but the daemon's one host call, and one that would be refused has
+  been refused when its package was installed (ARCH-133).
 - **REQ-350.** The HTTP API has been a **stable contract in the method form
   the common chat-platform convention uses**: each method served at
   `/api/<method>` (`chat.postMessage`, `conversations.history`), taking a form

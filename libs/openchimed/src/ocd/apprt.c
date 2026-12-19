@@ -1,5 +1,6 @@
 /* The in-workspace apps' runtime: see apprt.h. */
 #include "ocd/apprt.h"
+#include "wk/wasmkit.h"
 
 #include "quickjs.h"
 
@@ -20,6 +21,7 @@ typedef struct app {
     ocd_apprt      *rt;
     JSRuntime      *jrt;
     JSContext      *ctx;
+    wk_app   *wasm;              /* a WebAssembly app's module, in place of the two above */
     pthread_mutex_t run;               /* one run of it at a time */
     int             off, quarantined, gone;
     /* the run in progress: its CPU clock's start, and what stopped it */
@@ -202,8 +204,10 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
 static void app_drop_js(app *a) {
     if (a->ctx) JS_FreeContext(a->ctx);
     if (a->jrt) JS_FreeRuntime(a->jrt);
+    wk_free(a->wasm);
     a->ctx = NULL;
     a->jrt = NULL;
+    a->wasm = NULL;
 }
 
 /* The context: the language's own objects and __host, nothing else. */
@@ -283,31 +287,43 @@ int ocd_apprt_load(ocd_apprt *rt, uint64_t install, const char *name, const char
     a->rt = rt;
     a->refs = 1;
     pthread_mutex_init(&a->run, NULL);
-    /* Compiled and run here, under its limits, before it replaces the old. */
-    char *z = malloc(len + 1);
-    int ok = z != NULL && app_make_js(a) == 0;
-    if (ok) {
-        memcpy(z, src, len);
-        z[len] = '\0';
-        run_begin(a);
-        if (rt->host.prelude) {
-            JSValue p = JS_Eval(a->ctx, rt->host.prelude, strlen(rt->host.prelude), "openchime-app.js",
-                                JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
-            if (JS_IsException(p)) { (void)exception_of(a, err, cap); ok = 0; }
-            JS_FreeValue(a->ctx, p);
-        }
-        JSValue v = ok ? JS_Eval(a->ctx, z, len, name ? name : "app.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT) : JS_UNDEFINED;
-        if (JS_IsException(v)) { (void)exception_of(a, err, cap); ok = 0; }
-        JS_FreeValue(a->ctx, v);
-        if (ok && drain_jobs(a) < 0) { (void)exception_of(a, err, cap); ok = 0; }
+    char *z = NULL;
+    int ok = 1;
+    if (wk_is(name, src, len)) {
+        /* A WebAssembly module: checked, instantiated and its oc_init run here,
+         * under the same limits, before it replaces the old. */
+        wk_cfg cfg = { rt->limits.heap_max, rt->limits.stack_max, rt->limits.total_heap, &rt->heap,
+                             rt->limits.deadline_ms, install, rt->host.ctx, rt->host.call };
+        int wrc = 0;
+        a->wasm = wk_new(src, len, &cfg, &wrc, err, cap);
+        ok = a->wasm != NULL;
+    } else {
+        /* Compiled and run here, under its limits, before it replaces the old. */
+        z = malloc(len + 1);
+        ok = z != NULL && app_make_js(a) == 0;
         if (ok) {
-            JSValue g = JS_GetGlobalObject(a->ctx);
-            JSValue d = JS_GetPropertyStr(a->ctx, g, "dispatch");
-            if (!JS_IsFunction(a->ctx, d)) { if (err && cap) snprintf(err, cap, "the app defines no dispatch()"); ok = 0; }
-            JS_FreeValue(a->ctx, d);
-            JS_FreeValue(a->ctx, g);
-        }
-    } else if (err && cap && !err[0]) snprintf(err, cap, "no memory for the app");
+            memcpy(z, src, len);
+            z[len] = '\0';
+            run_begin(a);
+            if (rt->host.prelude) {
+                JSValue p = JS_Eval(a->ctx, rt->host.prelude, strlen(rt->host.prelude), "openchime-app.js",
+                                    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
+                if (JS_IsException(p)) { (void)exception_of(a, err, cap); ok = 0; }
+                JS_FreeValue(a->ctx, p);
+            }
+            JSValue v = ok ? JS_Eval(a->ctx, z, len, name ? name : "app.js", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT) : JS_UNDEFINED;
+            if (JS_IsException(v)) { (void)exception_of(a, err, cap); ok = 0; }
+            JS_FreeValue(a->ctx, v);
+            if (ok && drain_jobs(a) < 0) { (void)exception_of(a, err, cap); ok = 0; }
+            if (ok) {
+                JSValue g = JS_GetGlobalObject(a->ctx);
+                JSValue d = JS_GetPropertyStr(a->ctx, g, "dispatch");
+                if (!JS_IsFunction(a->ctx, d)) { if (err && cap) snprintf(err, cap, "the app defines no dispatch()"); ok = 0; }
+                JS_FreeValue(a->ctx, d);
+                JS_FreeValue(a->ctx, g);
+            }
+        } else if (err && cap && !err[0]) snprintf(err, cap, "no memory for the app");
+    }
     free(z);
     if (!ok) {
         app_drop_js(a);
@@ -405,7 +421,23 @@ static int overrun(app *a) {
 /* dispatch(input) on `a`, on this thread: OCD_APPRT_*, the answer in `*answer`. */
 static int run_one(app *a, const char *input, char **answer) {
     *answer = NULL;
-    if (minute_used(a) >= a->rt->limits.budget_ms) return OCD_APPRT_BUDGET;
+    uint64_t used = minute_used(a);
+    if (used >= a->rt->limits.budget_ms) return OCD_APPRT_BUDGET;
+    if (a->wasm) {
+        /* Its CPU: the run's deadline, or what is left of its minute when less. */
+        uint64_t left = a->rt->limits.budget_ms - used;
+        int by_budget = left < a->rt->limits.deadline_ms;
+        uint64_t spent = 0;
+        int rc = wk_run(a->wasm, input, (uint32_t)(by_budget ? left : a->rt->limits.deadline_ms), answer, &spent);
+        minute_add(a, spent);
+        switch (rc) {
+        case WK_OK:       return OCD_APPRT_OK;
+        case WK_DEADLINE: return by_budget ? OCD_APPRT_BUDGET : OCD_APPRT_DEADLINE;
+        case WK_HEAP:     return OCD_APPRT_HEAP;
+        case WK_STACK:    return OCD_APPRT_STACK;
+        default:                return OCD_APPRT_ERROR;
+        }
+    }
     run_begin(a);
     JSContext *c = a->ctx;
     JSValue g = JS_GetGlobalObject(c);
@@ -509,6 +541,7 @@ static void *worker(void *arg) {
         pthread_mutex_lock(&rt->mu);
     }
     pthread_mutex_unlock(&rt->mu);
+    wk_thread_end();
     return NULL;
 }
 

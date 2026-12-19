@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wasm_mod.h"
+
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
 static int      g_calls, g_quarantined, g_quarantine_why, g_done, g_done_rc;
@@ -448,6 +450,149 @@ static void test_fetch_and_tokens(void) {
     CHECK(ocd_config_load(cfgerr, sizeof cfgerr) == 0);
 }
 
+/* ---- WebAssembly apps ------------------------------------------------------------------- */
+
+static uint8_t g_mod[16384];
+
+/* The module `s`, loaded as app `id`'s app.wasm: 0, or -1 with why in `err`. */
+static int load_wasm(ocd_apprt *rt, uint64_t id, const wm_spec *s, char *err, size_t cap) {
+    size_t n = wm_build(s, g_mod, sizeof g_mod);
+    if (!n) { snprintf(err, cap, "the test's module did not fit"); return -1; }
+    err[0] = '\0';
+    return ocd_apprt_load(rt, id, "app.wasm", (const char *)g_mod, n, err, cap);
+}
+
+/* A WebAssembly app runs as a JavaScript one does: its answer, the host's
+ * answer or refusal through its two imports, and oc_init run as it loads.
+ * Addresses it hands back outside its memory are an error, not a read. */
+static void test_wasm_runs(void) {
+    ocd_apprt *rt = rt_new(0);
+    if (!rt) { CHECK(0); return; }
+    char err[300];
+    wm_spec echo = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    CHECK(load_wasm(rt, 1, &echo, err, sizeof err) == 0);
+    CHECK(run_is(rt, 1, "{\"text\":\"hi\"}", OCD_APPRT_OK, "{\"text\":\"hi\"}") && run_is(rt, 1, "", OCD_APPRT_OK, ""));
+    wm_spec ready = { .pages = 1, .global = 1, .data_at = 2048, .data = "ready", .nf = 3,
+                      .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_READY), WM_F("oc_init", 2, WM_INIT) } };
+    CHECK(load_wasm(rt, 2, &ready, err, sizeof err) == 0 && run_is(rt, 2, "", OCD_APPRT_OK, "ready"));
+    wm_spec caller = { .imports = WM_CALL | WM_RESULT, .pages = 1, .nf = 2,
+                       .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_CALLER) } };
+    CHECK(load_wasm(rt, 3, &caller, err, sizeof err) == 0);
+    CHECK(run_is(rt, 3, "chat.postMessage", OCD_APPRT_OK, "{\"ok\":true,\"method\":\"chat.postMessage\"}"));
+    pthread_mutex_lock(&g_mu);
+    CHECK(!strcmp(g_last_method, "chat.postMessage") && !strcmp(g_last_args, "chat.postMessage"));
+    pthread_mutex_unlock(&g_mu);
+    CHECK(run_is(rt, 3, "refused", OCD_APPRT_OK, "missing_scope"));
+    /* Addresses outside its memory: for the input, and for the answer. */
+    wm_spec wild_in = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC_WILD), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    wm_spec wild_out = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_WILD) } };
+    CHECK(load_wasm(rt, 4, &wild_in, err, sizeof err) == 0 && run_is(rt, 4, "x", OCD_APPRT_ERROR, NULL));
+    CHECK(load_wasm(rt, 5, &wild_out, err, sizeof err) == 0 && run_is(rt, 5, "x", OCD_APPRT_ERROR, NULL));
+    CHECK(run_is(rt, 1, "still", OCD_APPRT_OK, "still"));
+    /* Replaced by JavaScript, and back. */
+    CHECK(load(rt, 1, "function dispatch() { return 'js'; }") == 0 && run_is(rt, 1, "", OCD_APPRT_OK, "js"));
+    CHECK(load_wasm(rt, 1, &echo, err, sizeof err) == 0 && run_is(rt, 1, "wasm", OCD_APPRT_OK, "wasm"));
+    /* Submitted: the end told with its ticket. */
+    pthread_mutex_lock(&g_mu);
+    g_done = 0;
+    pthread_mutex_unlock(&g_mu);
+    uint64_t t = 0;
+    CHECK(ocd_apprt_submit(rt, 1, "queued", &t) == OCD_APPRT_OK && t);
+    pthread_mutex_lock(&g_mu);
+    while (!g_done) pthread_cond_wait(&g_cv, &g_mu);
+    CHECK(g_done_ticket == t && g_done_rc == OCD_APPRT_OK && !strcmp(g_done_answer, "queued"));
+    pthread_mutex_unlock(&g_mu);
+    ocd_apprt_free(rt);
+}
+
+/* What a module may not be: each refused as it loads, saying why, and
+ * nothing of it left loaded. */
+static void test_wasm_refused(void) {
+    ocd_apprt *rt = rt_new(0);
+    if (!rt) { CHECK(0); return; }
+    char err[300];
+    wm_spec wasi = { .imports = WM_WASI, .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    CHECK(load_wasm(rt, 1, &wasi, err, sizeof err) == -1 && strstr(err, "wasi_snapshot_preview1.proc_exit"));
+    wm_spec own_malloc = { .pages = 1, .nf = 3, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO), WM_F("malloc", 0, WM_ALLOC) } };
+    CHECK(load_wasm(rt, 1, &own_malloc, err, sizeof err) == -1 && strstr(err, "exports malloc"));
+    wm_spec no_dispatch = { .pages = 1, .nf = 1, .f = { WM_F("oc_alloc", 0, WM_ALLOC) } };
+    CHECK(load_wasm(rt, 1, &no_dispatch, err, sizeof err) == -1 && strstr(err, "no oc_dispatch"));
+    wm_spec wrong_type = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 0, WM_ALLOC) } };
+    CHECK(load_wasm(rt, 1, &wrong_type, err, sizeof err) == -1 && strstr(err, "no oc_dispatch"));
+    wm_spec no_memory = { .no_memory = 1, .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    CHECK(load_wasm(rt, 1, &no_memory, err, sizeof err) == -1 && strstr(err, "no memory"));
+    /* More memory than an app may have (4 MiB here), from the start. */
+    wm_spec big = { .pages = 128, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    CHECK(load_wasm(rt, 1, &big, err, sizeof err) == -1 && strstr(err, "more memory"));
+    /* An oc_init that never ends: stopped at the deadline, and refused. */
+    wm_spec init_spin = { .pages = 1, .nf = 3, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO), WM_F("oc_init", 2, WM_INIT_SPIN) } };
+    CHECK(load_wasm(rt, 1, &init_spin, err, sizeof err) == -1 && strstr(err, "terminated"));
+    /* Not a module past its first bytes, and a module cut short. */
+    static const char junk[] = "\0asm\1\0\0\0this is not a module";
+    CHECK(ocd_apprt_load(rt, 1, "app.wasm", junk, sizeof junk - 1, err, sizeof err) == -1 && err[0]);
+    wm_spec echo = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_ECHO) } };
+    size_t n = wm_build(&echo, g_mod, sizeof g_mod);
+    CHECK(n > 20 && ocd_apprt_load(rt, 1, "app.wasm", (const char *)g_mod, n - 7, err, sizeof err) == -1 && err[0]);
+    CHECK(!ocd_apprt_loaded(rt, 1));
+    /* A module's bytes under another name are JavaScript, and not good JavaScript. */
+    CHECK(ocd_apprt_load(rt, 1, "app.js", (const char *)g_mod, n, err, sizeof err) == -1);
+    ocd_apprt_free(rt);
+}
+
+/* Each limit stops a WebAssembly app as it does a JavaScript one: a loop that
+ * calls nothing at its CPU deadline, memory grown past its share, a stack
+ * past its own. The app runs again after each; three in the hour quarantine it. */
+static void test_wasm_limits(void) {
+    ocd_apprt *rt = rt_new(0);
+    if (!rt) { CHECK(0); return; }
+    g_quarantined = 0;
+    char err[300];
+    wm_spec spin = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_SPIN) } };
+    wm_spec grow = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_GROW) } };
+    wm_spec deep = { .pages = 1, .nf = 3, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_DEEP), WM_F(NULL, 0, WM_DOWN) } };
+    CHECK(load_wasm(rt, 1, &spin, err, sizeof err) == 0);
+    CHECK(load_wasm(rt, 2, &grow, err, sizeof err) == 0);
+    CHECK(load_wasm(rt, 3, &deep, err, sizeof err) == 0);
+    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL));
+    CHECK(run_is(rt, 1, "", OCD_APPRT_OK, ""));
+    CHECK(run_is(rt, 2, "grow", OCD_APPRT_HEAP, NULL));
+    CHECK(run_is(rt, 2, "", OCD_APPRT_OK, ""));
+    CHECK(run_is(rt, 3, "deep", OCD_APPRT_STACK, NULL));
+    CHECK(run_is(rt, 3, "", OCD_APPRT_OK, ""));
+    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && !ocd_apprt_quarantined(rt, 1));
+    CHECK(run_is(rt, 1, "spin", OCD_APPRT_DEADLINE, NULL) && ocd_apprt_quarantined(rt, 1));
+    pthread_mutex_lock(&g_mu);
+    CHECK(g_quarantined == 1 && g_quarantine_app == 1 && g_quarantine_why == OCD_APPRT_DEADLINE);
+    pthread_mutex_unlock(&g_mu);
+    ocd_apprt_app_enable(rt, 1, 1);
+    CHECK(run_is(rt, 1, "", OCD_APPRT_OK, ""));
+    ocd_apprt_free(rt);
+}
+
+/* CPU a minute: WebAssembly runs that each stay inside the deadline, together
+ * past the budget, are stopped. */
+static void test_wasm_budget(void) {
+    ocd_apprt_limits l;
+    ocd_apprt_limits_default(&l, 1);
+    l.deadline_ms = 60;
+    l.budget_ms = 100;
+    ocd_apprt_host h = { NULL, host_call, host_quarantined, host_done, NULL };
+    ocd_apprt *rt = ocd_apprt_new(&l, &h);
+    if (!rt) { CHECK(0); return; }
+    char err[300];
+    wm_spec count = { .pages = 1, .nf = 2, .f = { WM_F("oc_alloc", 0, WM_ALLOC), WM_F("oc_dispatch", 1, WM_COUNT) } };
+    CHECK(load_wasm(rt, 1, &count, err, sizeof err) == 0);
+    int rc = OCD_APPRT_OK;
+    for (int i = 0; i < 5000 && rc == OCD_APPRT_OK; i++) {
+        char *a = NULL;
+        rc = ocd_apprt_run(rt, 1, "", &a);
+        free(a);
+    }
+    if (rc != OCD_APPRT_BUDGET) printf("    budget: %s\n", ocd_apprt_why(rc));
+    CHECK(rc == OCD_APPRT_BUDGET);
+    ocd_apprt_free(rt);
+}
+
 int run_apprt_tests(void) {
     test_runs();
     test_nothing_ambient();
@@ -457,5 +602,9 @@ int run_apprt_tests(void) {
     test_switches();
     test_listeners();
     test_fetch_and_tokens();
+    test_wasm_runs();
+    test_wasm_refused();
+    test_wasm_limits();
+    test_wasm_budget();
     return failures;
 }

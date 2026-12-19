@@ -99,7 +99,7 @@ done
 # namespace. Only a self-contained library has a tests/ of its own, and it
 # includes no other submodule's headers but another self-contained library's.
 # Nothing outside a program's submodule but a suite includes its headers.
-kits="nnkit ttskit sttkit sumkit pdfkit sdltext tuikit"
+kits="nnkit ttskit sttkit sumkit pdfkit wasmkit sdltext tuikit"
 programs="openchimed octui ocgui"
 ns_of() { printf '%s\n' "$files" | sed -n "s|^libs/$1/src/\([^/]*\)/.*|\1|p" | sort -u | head -1; }
 all_ns=$(printf '%s\n' "$files" | sed -n 's|^libs/[^/]*/src/\([^/]*\)/.*|\1|p' | sort -u)
