@@ -1,6 +1,6 @@
 # OpenChime features
 
-Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 384 features in 28 areas, described by 4647 behaviours. Each behaviour is one fact.
+Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 384 features in 28 areas, described by 4651 behaviours. Each behaviour is one fact.
 
 Each behaviour is marked with where it applies:
 
@@ -5168,6 +5168,10 @@ Each behaviour is marked with where it applies:
 - Events use a Slack-style envelope with team, app, event id and time. *(Server)* — `integrations/webhooks_out`
 - A webhook receives only the events it subscribed to, from its chosen channels. *(Server)* — `integrations/webhooks_out`
 - Webhooks receive channel_rename, channel_archive and channel_unarchive events. *(Server)* — `integrations/webhooks_out`
+- Webhooks receive Slack's messages for a channel's changes: channel_join, channel_leave, channel_topic, channel_purpose, channel_name and pinned_item. *(Server)* — `integrations/webhooks_out`
+- Webhooks receive subteam_created, subteam_updated and subteam_members_changed, whatever their channels. *(Server)* — `integrations/webhooks_out`
+- A file shared in a watched channel sends file_shared, and its message comes as file_share with its files, to webhooks and to apps holding files:read. *(Server)* — not asserted: the nightly webhook flow shares no file; held by the fast suite (tests/test/webhooks_out.c, test_app_events)
+- Apps are sent these events as webhooks are, from where their bot is, the user groups' to those holding usergroups:read; subteam_self_added and subteam_self_removed are accepted and never sent, since a bot is never in a group. *(Server)* — not asserted: the nightly suite installs no app that listens for them; held by the fast suite (tests/test/webhooks_out.c, test_app_events)
 - Webhooks receive reaction_added and reaction_removed; repeats produce no event. *(Server)* — `integrations/webhooks_out`
 - Mentions in webhook messages are written as <@U42>, <!here>, <!channel> or <!everyone>. *(Server)* — `integrations/webhooks_out`
 - Webhooks receive new, changed and deleted message events, with Slack-style subtypes for bots, actions and replies. *(Server)* — `integrations/webhooks_out`

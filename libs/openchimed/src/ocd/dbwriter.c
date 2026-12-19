@@ -2892,8 +2892,35 @@ void ocd_dbw_owh_event_ts(char out[32]) {
     snprintf(out, 32, "%llu.%06llu", (unsigned long long)(now / 1000u), (unsigned long long)(now % 1000u) * 1000u);
 }
 
-/* `uid` joined or left `channel_id`. */
+void ocd_dbw_owh_subtype(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *subtype, const char *text,
+                         const char *extra) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, channel_id, "message", &n);
+    if (!n) { free(ids); return; }
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    owh_sb b = { 0 };
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"message\",\"subtype\":\"%s\",\"user\":\"U%llu\",\"text\":", subtype,
+                   (unsigned long long)uid);
+    ocd_dbw_sb_jstr(&b, text);
+    if (extra) ocd_dbw_sb_str(&b, extra);
+    ocd_dbw_sb_fmt(&b, ",\"ts\":\"%s\",\"channel\":\"%c%llu\",\"channel_type\":\"%s\",\"event_ts\":\"%s\"}", ets,
+                   ocd_dbw_owh_prefix(db, channel_id), (unsigned long long)channel_id,
+                   ocd_dbw_owh_channel_type(db, channel_id), ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(ids);
+}
+
+/* `uid` joined or left `channel_id`: member_joined_channel or
+ * member_left_channel, and, in a channel, the message Slack posts for it,
+ * channel_join or channel_leave. */
 static void owh_member(sqlite3 *db, uint64_t channel_id, uint64_t uid, int joined) {
+    if (ocd_dbw_owh_channel_named(db, channel_id) == 1) {   /* a DM's people are no join, as in Slack */
+        char text[64];
+        snprintf(text, sizeof text, "<@U%llu> has %s the channel", (unsigned long long)uid, joined ? "joined" : "left");
+        ocd_dbw_owh_subtype(db, channel_id, uid, joined ? "channel_join" : "channel_leave", text, NULL);
+    }
     const char *type = joined ? "member_joined_channel" : "member_left_channel";
     size_t n = 0;
     uint64_t *ids = ocd_dbw_owh_wanted(db, channel_id, type, &n);

@@ -655,6 +655,27 @@ ocd_dbres *ocd_dbw_process_move_message(sqlite3 *db, const ocd_job *j) {
  * Pinning an already-pinned message is a no-op, not an error, matching how
  * REACT treats a repeat add. The cap is checked before the insert so a channel
  * cannot grow an unbounded pin list. */
+/* Message `mid` in `cid` pinned by `uid`: the message Slack posts for it,
+ * pinned_item, with the message pinned as its `item`. */
+static void owh_pinned_item(sqlite3 *db, uint64_t cid, uint64_t mid, uint64_t uid) {
+    sqlite3_stmt *st = NULL;
+    uint64_t author = 0, created = 0;
+    if (sqlite3_prepare_v2(db, "SELECT author_id, created_at_ms FROM messages WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            author = (uint64_t)sqlite3_column_int64(st, 0);
+            created = (uint64_t)sqlite3_column_int64(st, 1);
+        }
+    }
+    sqlite3_finalize(st);
+    char ts[OCD_WEBAPI_TS_MAX], text[80], extra[160];
+    ocd_webapi_ts(ts, created, mid);
+    snprintf(text, sizeof text, "<@U%llu> pinned a message to this channel.", (unsigned long long)uid);
+    snprintf(extra, sizeof extra, ",\"item_type\":\"%c\",\"item\":{\"type\":\"message\",\"user\":\"U%llu\",\"ts\":\"%s\"}",
+             ocd_dbw_owh_prefix(db, cid), (unsigned long long)author, ts);
+    ocd_dbw_owh_subtype(db, cid, uid, "pinned_item", text, extra);
+}
+
 /* Message `mid` in `cid` pinned (`added`) or unpinned by `uid`: pin_added or
  * pin_removed, to whoever takes it from that conversation. */
 static void owh_pin(sqlite3 *db, uint64_t cid, uint64_t mid, uint64_t uid, int added, uint64_t pinned_at, uint64_t pinned_by) {
@@ -769,7 +790,10 @@ ocd_dbres *ocd_dbw_process_pin(sqlite3 *db, const ocd_job *j) {
             r->pinned_at = (uint64_t)sqlite3_column_int64(st, 1);
         }
         sqlite3_finalize(st);
-        if (pinned) owh_pin(db, j->channel_id, j->message_id, j->user_id, 1, r->pinned_at, r->user_id);
+        if (pinned) {
+            owh_pin(db, j->channel_id, j->message_id, j->user_id, 1, r->pinned_at, r->user_id);
+            owh_pinned_item(db, j->channel_id, j->message_id, j->user_id);
+        }
     } else {
         uint64_t was_by = 0, was_at = 0;
         sqlite3_prepare_v2(db, "SELECT pinned_by, created_at_ms FROM pins WHERE message_id=? AND channel_id=?;", -1, &st, NULL);
@@ -1393,6 +1417,59 @@ static void owh_app_mention(sqlite3 *db, uint64_t mid, uint64_t cid, uint64_t au
     free(ids);
 }
 
+/* The files message `mid` carries, as Slack's `files` array, appended to `b`:
+ * how many. */
+static int owh_files(sqlite3 *db, owh_sb *b, uint64_t mid) {
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (sqlite3_prepare_v2(db, "SELECT id, filename, mime, size, created_at_ms, uploader_id FROM attachments"
+                               " WHERE message_id=?1 AND reclaimed_at_ms=0 ORDER BY id;", -1, &st, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
+        return 0;
+    }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        ocd_dbw_sb_fmt(b, "%s{\"id\":\"F%llu\",\"name\":", n++ ? "," : ",\"files\":[",
+                       (unsigned long long)sqlite3_column_int64(st, 0));
+        ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 1));
+        ocd_dbw_sb_str(b, ",\"title\":");
+        ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 1));
+        ocd_dbw_sb_str(b, ",\"mimetype\":");
+        ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 2));
+        ocd_dbw_sb_fmt(b, ",\"size\":%lld,\"created\":%lld,\"user\":\"U%lld\"}", (long long)sqlite3_column_int64(st, 3),
+                       (long long)(sqlite3_column_int64(st, 4) / 1000), (long long)sqlite3_column_int64(st, 5));
+    }
+    sqlite3_finalize(st);
+    if (n) ocd_dbw_sb_str(b, "]");
+    return n;
+}
+
+/* Each file message `mid` shares in `cid`: file_shared, to whoever takes it
+ * from there (APPS.md §5.1). A file is shared only by the message that
+ * carries it, so this is where every file_shared comes from. */
+static void owh_file_shared(sqlite3 *db, uint64_t mid, uint64_t cid, uint64_t author, const char *ts) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, cid, "file_shared", &n);
+    if (!n) { free(ids); return; }
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT id FROM attachments WHERE message_id=?1 AND reclaimed_at_ms=0 ORDER BY id;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        char cp = ocd_dbw_owh_prefix(db, cid);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            unsigned long long f = (unsigned long long)sqlite3_column_int64(st, 0);
+            owh_sb b = { 0 };
+            ocd_dbw_sb_fmt(&b, "{\"type\":\"file_shared\",\"channel_id\":\"%c%llu\",\"file_id\":\"F%llu\","
+                               "\"user_id\":\"U%llu\",\"file\":{\"id\":\"F%llu\"},\"event_ts\":\"%s\"}",
+                           cp, (unsigned long long)cid, f, (unsigned long long)author, f, ts);
+            if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+            free(b.p);
+        }
+    }
+    sqlite3_finalize(st);
+    free(ids);
+}
+
 static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
@@ -1426,6 +1503,7 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     char *icon = bot ? strdup((const char *)sqlite3_column_text(st, 12)) : NULL;
     sqlite3_finalize(st);
     if (what == OWH_MSG_NEW && body) owh_app_mention(db, mid, cid, author, body, blen, ts, parent ? pts : NULL);
+    if (what == OWH_MSG_NEW) owh_file_shared(db, mid, cid, author, ts);
     size_t n = 0;
     uint64_t *ids = body ? ocd_dbw_owh_wanted(db, cid, "message", &n) : NULL;
     if (!n) { free(ids); free(body); free(face); free(icon); return; }
@@ -1446,9 +1524,11 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
         if (by) ocd_dbw_sb_fmt(&b, ",\"user\":\"U%llu\"", (unsigned long long)by);
         ocd_dbw_sb_str(&b, "}");
     } else {
-        owh_sb m = { 0 };
+        owh_sb m = { 0 }, f = { 0 };
+        int files = owh_files(db, &f, mid);
         ocd_dbw_sb_str(&m, "{\"type\":\"message\"");
         if (what == OWH_MSG_NEW && broadcast) ocd_dbw_sb_str(&m, ",\"subtype\":\"thread_broadcast\"");
+        else if (what == OWH_MSG_NEW && files) ocd_dbw_sb_str(&m, ",\"subtype\":\"file_share\"");
         else if (what == OWH_MSG_NEW && bot) ocd_dbw_sb_str(&m, ",\"subtype\":\"bot_message\"");
         else if (what == OWH_MSG_NEW && action) ocd_dbw_sb_str(&m, ",\"subtype\":\"me_message\"");
         if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"channel\":\"%c%llu\",\"channel_type\":\"%s\"", cp, c, ctype);
@@ -1465,6 +1545,12 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
         }
         ocd_dbw_sb_str(&m, ",\"text\":");
         ocd_dbw_owh_text(db, &m, cid, text, tlen);
+        if (files) {   /* the files it shares, as Slack's file_share carries them */
+            ocd_dbw_sb_add(&m, f.p ? f.p : "", f.n);
+            if (what == OWH_MSG_NEW) ocd_dbw_sb_str(&m, ",\"upload\":true");
+        }
+        if (f.bad) m.bad = 1;
+        free(f.p);
         ocd_dbw_sb_fmt(&m, ",\"ts\":\"%s\"", ts);
         if (parent) ocd_dbw_sb_fmt(&m, ",\"thread_ts\":\"%s\"", pts);
         if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"event_ts\":\"%s\"}", ts);

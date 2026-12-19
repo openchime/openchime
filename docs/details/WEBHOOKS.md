@@ -48,7 +48,7 @@ worker, and refuses creations.
 
 | Event | When |
 |---|---|
-| `message` | A message is posted in one of its channels, or a reply. Subtypes: `message_changed` (edited), `message_deleted`, `bot_message` (an agent's or a bot's), `me_message` (an action, `/me`), `thread_broadcast` (a reply sent to the channel too). |
+| `message` | A message is posted in one of its channels, or a reply. Subtypes: `message_changed` (edited), `message_deleted`, `bot_message` (an agent's or a bot's), `me_message` (an action, `/me`), `thread_broadcast` (a reply sent to the channel too), `file_share` (a message sharing files: `files`, `upload`), and the messages Slack posts for a channel's changes: `channel_join` and `channel_leave` (`user`), `channel_topic` (`topic`), `channel_purpose` (`purpose`, the channel's description), `channel_name` (`old_name`, `name`) and `pinned_item` (`item_type`, `item`). |
 | `reaction_added`, `reaction_removed` | A reaction on a message in one of its channels. |
 | `member_joined_channel`, `member_left_channel` | Someone joins or leaves one of its channels. |
 | `channel_rename`, `channel_archive`, `channel_unarchive` | One of its channels changes. |
@@ -57,6 +57,9 @@ worker, and refuses creations.
 | `channel_created` | A public channel is made, whatever the webhook's channels: `channel` with `id`, `is_channel`, `name`, `name_normalized`, `created`, `creator`. A private channel's making is no event. |
 | `pin_added`, `pin_removed` | A message is pinned or unpinned in one of its channels: `user`, `channel_id`, `item` (`type` `message`, `created`, `created_by`, `channel`, the `message`); `pin_removed` adds `has_pins`. A message already pinned, or not pinned, is no event. |
 | `emoji_changed` | A custom emoji, whatever the webhook's channels: `subtype` `add` (`name`, `value` its image), `rename` (`old_name`, `new_name`, `value`) or `remove` (`names`, the emoji's and the old names it kept). `value` is the image's address under the workspace's (`OPENCHIME_EMAIL_LINKS`) when that is set, else its path, `/api/file/F<id>`. |
+| `file_shared` | A file is shared in one of its channels, by the message that carries it: `file_id`, `user_id`, `channel_id`, `file` (`id`), `event_ts`. |
+| `subteam_created`, `subteam_updated` | A user group is made, or changed, disabled or enabled again, whatever the webhook's channels: `subteam`, Slack's object (`id`, `team_id`, `is_usergroup`, `name`, `description`, `handle`, `date_create`, `date_update`, `date_delete`, `created_by`, `users`, `user_count`). |
+| `subteam_members_changed` | People are added to or taken from a user group, whatever the webhook's channels: `subteam_id`, `team_id`, `date_update`, `added_users`, `added_users_count`, `removed_users`, `removed_users_count`. |
 
 Only named channels' events are sent, never a DM's or a group DM's. A message
 that is a call's event, and the workspace's own notices, are not messages here.

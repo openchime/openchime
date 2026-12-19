@@ -319,6 +319,8 @@ static uint64_t say(ocd_dbwriter *w, uint64_t own, uint64_t ch, const char *text
  * retried as a webhook's delivery is. app_mention to the app named,
  * app_home_opened when its Home is opened. Not to one without the scope, nor
  * from where its bot is not, nor over HTTP to one on a socket. */
+static void app_events_slack(void);
+
 static void test_app_events(void) {
     char dir[256], path[300];
     CHECK(oc_test_mkdtemp("app-events", dir, sizeof dir) == 0);
@@ -444,6 +446,231 @@ static void test_app_events(void) {
 
     ocd_dbwriter_stop(w);
     clock_ahead(0);
+    oc_test_rmtree(dir);
+    app_events_slack();
+}
+
+/* How many rows of `table` matching `cond` carry `needle` in their payload. */
+static int carried(const char *path, const char *table, const char *cond, const char *needle) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *st = NULL;
+    char sql[256];
+    snprintf(sql, sizeof sql, "SELECT COUNT(*) FROM %s WHERE %s AND instr(payload, ?1) > 0;", table, cond);
+    int n = -1;
+    if (sqlite3_open(path, &db) == SQLITE_OK && sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, needle, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW) n = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return n;
+}
+
+/* Run `j` and drop whatever it answered. */
+static void run_job(ocd_dbwriter *w, ocd_job *j) {
+    ocd_dbwriter_submit(w, j);
+    ocd_dbwriter_seam_run(w);
+    ocd_dbres *r;
+    while ((r = ocd_dbwriter_next_result(w)) != NULL) ocd_dbres_free(r);
+}
+
+static void chup(ocd_dbwriter *w, uint64_t who, uint64_t ch, uint8_t op, const char *v) {
+    ocd_job *j = ocd_job_new(OCD_JOB_UPDATE_CHANNEL, 5);
+    j->user_id = who; j->channel_id = ch; j->chup_op = op; j->ch_name = strdup(v);
+    run_job(w, j);
+}
+
+/* Slack's other events to apps and webhooks (APPS.md §5.1, WEBHOOKS.md §2):
+ * file_shared and the file_share message; the joins, leaves, topic, purpose,
+ * name and pin messages, under `message`; the user groups' events,
+ * workspace-wide. To an app that holds the scope and whose bot is there, and a
+ * webhook set up for them; not to one without the scope, nor from a channel
+ * the bot is not in, nor from an encrypted one. Read from the queues. */
+static void app_events_slack(void) {
+    char dir[256], path[300];
+    CHECK(oc_test_mkdtemp("app-events-slack", dir, sizeof dir) == 0);
+    oc_test_path(path, sizeof path, dir, "w.db");
+    ocd_dbwriter *w = ocd_dbwriter_seam_start_inline(path);
+    CHECK(w != NULL);
+    if (!w) return;
+    ocd_dbwriter_seam_set_pw_mem(w, 2048);
+    ocd_dbwriter_set_factor_key(w, KEY);
+    uint64_t own = ocd_dbwriter_register_local(w, "slack-own", "pw-own-1", OCW_ROLE_OWNER, 2048);
+    uint64_t bob = ocd_dbwriter_register_local(w, "slack-bob", "pw-bob-1", OCW_ROLE_MEMBER, 2048);
+    static const char *const NAMES[3] = { "standups", "elsewhere", "sealed" };
+    uint64_t chs[3] = { 0, 0, 0 };
+    for (int k = 0; k < 3; k++) {
+        ocd_job *j = ocd_job_new(OCD_JOB_CREATE_CHANNEL, 1);
+        j->user_id = own; j->ch_is_public = 1; j->ch_name = strdup(NAMES[k]);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_type(w, OCD_RES_CHANNEL_INFO);
+        chs[k] = r ? r->channel_id : 0;
+        ocd_dbres_free(r);
+    }
+    /* One app with the scopes; one subscribed without them. Both bots in
+     * #standups and the sealed one; neither in #elsewhere. */
+    char sql[2048];
+    snprintf(sql, sizeof sql,
+        "INSERT INTO users(id,subject,display_name,role,disabled,created_at_ms,kind) VALUES"
+        " (900,'bot:standup:01','Standup','member',0,1,'bot'),(901,'bot:quiet:02','Quiet','member',0,1,'bot');"
+        "INSERT INTO app_installs(id,app_key,bot_user_id,type,name,version,manifest,scopes,package_digest,signer,signing_secret,"
+        "  installed_by,installed_via,installed_at_ms,updated_at_ms,events,delivery,events_url) VALUES"
+        " (1,'standup',900,'external','Standup','1.0.0','{}','channels:history files:read usergroups:read',x'00','k',"
+        "   zeroblob(32),%llu,'upload',1,1,'message file_shared subteam_created subteam_updated subteam_members_changed"
+        " subteam_self_added subteam_self_removed','http','https://receiver.test/events'),"
+        " (2,'quiet',901,'external','Quiet','1.0.0','{}','',x'00','k',zeroblob(32),%llu,'upload',1,1,"
+        "   'message file_shared subteam_created subteam_updated subteam_members_changed','http','https://receiver.test/events');"
+        "INSERT INTO channel_members(channel_id,user_id,joined_at_ms) VALUES (%llu,900,1),(%llu,901,1),(%llu,900,1);"
+        "INSERT INTO attachments(id,channel_id,message_id,uploader_id,storage_key,filename,mime,size,sha256,created_at_ms)"
+        " VALUES (700,%llu,NULL,%llu,'k700','notes.txt','text/plain',42,x'01',1),"
+        "        (701,%llu,NULL,%llu,'k701','away.txt','text/plain',7,x'01',1);",
+        (unsigned long long)own, (unsigned long long)own,
+        (unsigned long long)chs[0], (unsigned long long)chs[0], (unsigned long long)chs[2],
+        (unsigned long long)chs[0], (unsigned long long)own, (unsigned long long)chs[1], (unsigned long long)own);
+    sql_on(path, sql);
+    /* A webhook set up for them, from #standups. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_OUTWH_CREATE, 6);
+        j->user_id = own;
+        j->owh_url = strdup("https://hooks.example/in");
+        j->owh_events = strdup("subteam_members_changed subteam_updated subteam_created file_shared message");
+        j->owh_n_channels = 1;
+        j->owh_channels[0] = chs[0];
+        j->owh_verified = 1;
+        memset(j->owh_secret, 0x5a, OCD_OUTWH_SECRET_LEN);
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_type(w, OCD_RES_OUTWH_SECRET);
+        CHECK(r != NULL);
+        ocd_dbres_free(r);
+    }
+    sql_on(path, "UPDATE channels SET e2e=1 WHERE name='sealed';");
+    const char *A1 = "install_id=1", *A2 = "install_id=2", *WH = "webhook_id>0";
+    char want[256];
+
+    /* A file shared in #standups: file_shared, and the message as file_share. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_SEND, 3);
+        j->user_id = own; j->channel_id = chs[0];
+        memset(j->idem, 0x71, OCD_IDEM_LEN);
+        ocd_job_set_body(j, "the notes", 9);
+        j->attach_ids[0] = 700; j->n_attach = 1;
+        run_job(w, j);
+        j = ocd_job_new(OCD_JOB_SEND, 3);   /* and one in #elsewhere */
+        j->user_id = own; j->channel_id = chs[1];
+        memset(j->idem, 0x72, OCD_IDEM_LEN);
+        ocd_job_set_body(j, "away notes", 10);
+        j->attach_ids[0] = 701; j->n_attach = 1;
+        run_job(w, j);
+    }
+    snprintf(want, sizeof want, "{\"type\":\"file_shared\",\"channel_id\":\"C%llu\",\"file_id\":\"F700\",\"user_id\":\"U%llu\","
+             "\"file\":{\"id\":\"F700\"},\"event_ts\":\"", (unsigned long long)chs[0], (unsigned long long)own);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1);
+    CHECK(carried(path, "app_deliveries", A2, "\"file_shared\"") == 0);   /* no files:read */
+    CHECK(carried(path, "app_deliveries", A1, "\"subtype\":\"file_share\"") == 1 &&
+          carried(path, "app_deliveries", A1, "\"files\":[{\"id\":\"F700\",\"name\":\"notes.txt\",\"title\":\"notes.txt\","
+                                               "\"mimetype\":\"text/plain\",\"size\":42,") == 1 &&
+          carried(path, "app_deliveries", A1, "\"upload\":true") == 1);
+    CHECK(carried(path, "app_deliveries", "1=1", "F701") == 0 && carried(path, "webhook_deliveries", "1=1", "F701") == 0);
+
+    /* Bob joins and leaves: channel_join and channel_leave. */
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_INVITE_CHANNEL, 7);
+        j->user_id = own; j->channel_id = chs[0]; j->target_user_id = bob;
+        run_job(w, j);
+        j = ocd_job_new(OCD_JOB_LEAVE_CHANNEL, 8);
+        j->user_id = bob; j->channel_id = chs[0];
+        run_job(w, j);
+    }
+    for (int k = 0; k < 2; k++) {
+        snprintf(want, sizeof want, "{\"type\":\"message\",\"subtype\":\"%s\",\"user\":\"U%llu\",\"text\":\"<@U%llu> has %s the channel\"",
+                 k ? "channel_leave" : "channel_join", (unsigned long long)bob, (unsigned long long)bob, k ? "left" : "joined");
+        CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1);
+        CHECK(carried(path, "app_deliveries", A2, want) == 0);   /* no channels:history */
+    }
+    snprintf(want, sizeof want, "\"channel\":\"C%llu\",\"channel_type\":\"channel\"", (unsigned long long)chs[0]);
+    CHECK(carried(path, "app_deliveries", A1, "\"subtype\":\"channel_join\"") == 1 && carried(path, "app_deliveries", A1, want) >= 3);
+
+    /* The topic, the purpose and the name. */
+    chup(w, own, chs[0], OCW_CHUP_TOPIC, "Daily at \"ten\"");
+    chup(w, own, chs[0], OCW_CHUP_DESCRIPTION, "Where we say what we did");
+    chup(w, own, chs[0], OCW_CHUP_TOPIC, "");
+    chup(w, own, chs[0], OCW_CHUP_RENAME, "daily");
+    snprintf(want, sizeof want, "\"subtype\":\"channel_topic\",\"user\":\"U%llu\",\"text\":\"<@U%llu> set the channel topic: "
+             "Daily at \\\"ten\\\"\",\"topic\":\"Daily at \\\"ten\\\"\"", (unsigned long long)own, (unsigned long long)own);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1);
+    snprintf(want, sizeof want, "\"text\":\"<@U%llu> cleared the channel topic\",\"topic\":\"\"", (unsigned long long)own);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1);
+    snprintf(want, sizeof want, "\"subtype\":\"channel_purpose\",\"user\":\"U%llu\",\"text\":\"<@U%llu> set the channel purpose: "
+             "Where we say what we did\",\"purpose\":\"Where we say what we did\"", (unsigned long long)own, (unsigned long long)own);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1);
+    snprintf(want, sizeof want, "\"subtype\":\"channel_name\",\"user\":\"U%llu\",\"text\":\"<@U%llu> has renamed the channel from "
+             "\\\"standups\\\" to \\\"daily\\\"\",\"old_name\":\"standups\",\"name\":\"daily\"",
+             (unsigned long long)own, (unsigned long long)own);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1);
+
+    /* A message pinned: pinned_item, with the message as its item. */
+    uint64_t mid = say(w, own, chs[0], "pin me", 0x73);
+    CHECK(mid != 0);
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_PIN, 9);
+        j->user_id = own; j->channel_id = chs[0]; j->message_id = mid; j->pin_op = OCW_PIN_ADD;
+        run_job(w, j);
+    }
+    snprintf(want, sizeof want, "\"subtype\":\"pinned_item\",\"user\":\"U%llu\",\"text\":\"<@U%llu> pinned a message to this channel.\","
+             "\"item_type\":\"C\",\"item\":{\"type\":\"message\",\"user\":\"U%llu\",\"ts\":\"",
+             (unsigned long long)own, (unsigned long long)own, (unsigned long long)own);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1);
+
+    /* Where the bot is not, and where it is but the channel is encrypted: nothing. */
+    chup(w, own, chs[1], OCW_CHUP_TOPIC, "Not heard");
+    chup(w, own, chs[2], OCW_CHUP_TOPIC, "Sealed away");
+    CHECK(carried(path, "app_deliveries", "1=1", "Not heard") == 0 && carried(path, "app_deliveries", "1=1", "Sealed away") == 0 &&
+          carried(path, "webhook_deliveries", "1=1", "Not heard") == 0 && carried(path, "webhook_deliveries", "1=1", "Sealed away") == 0);
+
+    /* A user group made, changed, and its people: workspace-wide. */
+    uint64_t gid = 0;
+    {
+        ocd_job *j = ocd_job_new(OCD_JOB_CREATE_GROUP, 10);
+        j->user_id = own; j->grp_handle = strdup("oncall"); j->grp_name = strdup("On call"); j->grp_desc = strdup("Who answers");
+        ocd_dbwriter_submit(w, j);
+        ocd_dbres *r = wait_type(w, OCD_RES_GROUP_CHANGED);
+        gid = r && r->n_groups ? r->groups[0].id : 0;
+        ocd_dbres_free(r);
+        CHECK(gid != 0);
+        j = ocd_job_new(OCD_JOB_UPDATE_GROUP, 11);
+        j->user_id = own; j->group_id = gid;
+        j->grp_handle = strdup("oncall"); j->grp_name = strdup("On call now"); j->grp_desc = strdup("Who answers");
+        run_job(w, j);
+        j = ocd_job_new(OCD_JOB_GROUP_ADD_MEMBERS, 12);
+        j->user_id = own; j->group_id = gid;
+        j->grp_uids = malloc(2 * sizeof *j->grp_uids);
+        j->grp_uids[0] = bob; j->grp_uids[1] = own; j->n_grp_uids = 2;
+        run_job(w, j);
+        j = ocd_job_new(OCD_JOB_GROUP_REMOVE_MEMBERS, 13);
+        j->user_id = own; j->group_id = gid;
+        j->grp_uids = malloc(sizeof *j->grp_uids);
+        j->grp_uids[0] = bob; j->n_grp_uids = 1;
+        run_job(w, j);
+    }
+    snprintf(want, sizeof want, "{\"type\":\"subteam_created\",\"subteam\":{\"id\":\"S%llu\",\"team_id\":", (unsigned long long)gid);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1);
+    CHECK(carried(path, "app_deliveries", A1, "\"is_usergroup\":true,\"name\":\"On call\",\"description\":\"Who answers\",\"handle\":\"oncall\"") == 1);
+    snprintf(want, sizeof want, "{\"type\":\"subteam_updated\",\"subteam\":{\"id\":\"S%llu\",", (unsigned long long)gid);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1 && carried(path, "webhook_deliveries", WH, want) == 1 &&
+          carried(path, "app_deliveries", A1, "\"name\":\"On call now\"") == 1);
+    snprintf(want, sizeof want, "{\"type\":\"subteam_members_changed\",\"subteam_id\":\"S%llu\",", (unsigned long long)gid);
+    CHECK(carried(path, "app_deliveries", A1, want) == 2 && carried(path, "webhook_deliveries", WH, want) == 2);
+    snprintf(want, sizeof want, "\"added_users\":[\"U%llu\",\"U%llu\"],\"added_users_count\":\"2\",\"removed_users\":[],"
+             "\"removed_users_count\":\"0\"", (unsigned long long)bob, (unsigned long long)own);   /* in the order given */
+    CHECK(carried(path, "app_deliveries", A1, want) == 1);
+    snprintf(want, sizeof want, "\"added_users\":[],\"added_users_count\":\"0\",\"removed_users\":[\"U%llu\"],\"removed_users_count\":\"1\"",
+             (unsigned long long)bob);
+    CHECK(carried(path, "app_deliveries", A1, want) == 1);
+    CHECK(carried(path, "app_deliveries", A2, "\"subteam_") == 0);   /* no usergroups:read */
+    /* A bot is never in a group, so neither app is told it was added to one. */
+    CHECK(carried(path, "app_deliveries", "1=1", "subteam_self_") == 0);
+
+    ocd_dbwriter_stop(w);
     oc_test_rmtree(dir);
 }
 

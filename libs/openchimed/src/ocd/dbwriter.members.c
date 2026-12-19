@@ -590,6 +590,84 @@ static ocd_dbres *group_err(const ocd_job *j, uint16_t code) {
 }
 
 /* The group, whole, as the one a CHANGED result carries. */
+/* ---- User groups' events (APPS.md §5.1) ----------------------------------
+ * Workspace-wide, as team_join is: to every app holding usergroups:read that
+ * subscribed, and every webhook set up for them, whatever their channels. */
+
+/* Group `gid` as Slack's `subteam` object, appended to `b`. */
+static void owh_subteam(sqlite3 *db, owh_sb *b, uint64_t gid) {
+    sqlite3_stmt *st = NULL;
+    char team[80];
+    ocd_dbw_team_id(db, team, sizeof team);
+    if (sqlite3_prepare_v2(db, "SELECT handle, name, COALESCE(description,''), COALESCE(created_by,0), created_at_ms,"
+                               " COALESCE(disabled_at_ms,0) FROM user_groups WHERE id=?1;", -1, &st, NULL) != SQLITE_OK ||
+        (sqlite3_bind_int64(st, 1, (sqlite3_int64)gid), sqlite3_step(st)) != SQLITE_ROW) {
+        sqlite3_finalize(st);
+        b->bad = 1;
+        return;
+    }
+    ocd_dbw_sb_fmt(b, "{\"id\":\"S%llu\",\"team_id\":", (unsigned long long)gid);
+    ocd_dbw_sb_jstr(b, team);
+    ocd_dbw_sb_str(b, ",\"is_usergroup\":true,\"name\":");
+    ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 1));
+    ocd_dbw_sb_str(b, ",\"description\":");
+    ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 2));
+    ocd_dbw_sb_str(b, ",\"handle\":");
+    ocd_dbw_sb_jstr(b, (const char *)sqlite3_column_text(st, 0));
+    long long by = (long long)sqlite3_column_int64(st, 3);
+    ocd_dbw_sb_fmt(b, ",\"is_external\":false,\"date_create\":%lld,\"date_update\":%lld,\"date_delete\":%lld,"
+                      "\"created_by\":\"%s%lld\"",
+                   (long long)(sqlite3_column_int64(st, 4) / 1000), (long long)(dbw_now_ms() / 1000),
+                   (long long)(sqlite3_column_int64(st, 5) / 1000), by ? "U" : "", by);
+    sqlite3_finalize(st);
+    size_t n = 0;
+    uint64_t *u = ocd_dbw_ids_of(db, "SELECT user_id FROM user_group_members WHERE group_id=?1 ORDER BY user_id;", gid, &n);
+    ocd_dbw_sb_str(b, ",\"users\":[");
+    for (size_t i = 0; i < n; i++) ocd_dbw_sb_fmt(b, "%s\"U%llu\"", i ? "," : "", (unsigned long long)u[i]);
+    ocd_dbw_sb_fmt(b, "],\"user_count\":%zu}", n);
+    free(u);
+}
+
+/* Group `gid` made or changed: subteam_created or subteam_updated. */
+static void owh_group(sqlite3 *db, uint64_t gid, const char *type) {
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, type, &n);
+    if (!n) { free(ids); return; }
+    char ets[32];
+    ocd_dbw_owh_event_ts(ets);
+    owh_sb b = { 0 };
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"%s\",\"subteam\":", type);
+    owh_subteam(db, &b, gid);
+    ocd_dbw_sb_fmt(&b, ",\"event_ts\":\"%s\"}", ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(ids);
+}
+
+/* People added to and taken from group `gid`: subteam_members_changed. */
+static void owh_group_members(sqlite3 *db, uint64_t gid, const uint64_t *added, size_t na, const uint64_t *removed,
+                              size_t nr) {
+    if (!na && !nr) return;
+    size_t n = 0;
+    uint64_t *ids = ocd_dbw_owh_wanted(db, 0, "subteam_members_changed", &n);
+    if (!n) { free(ids); return; }
+    char ets[32], team[80];
+    ocd_dbw_owh_event_ts(ets);
+    ocd_dbw_team_id(db, team, sizeof team);
+    owh_sb b = { 0 };
+    ocd_dbw_sb_fmt(&b, "{\"type\":\"subteam_members_changed\",\"subteam_id\":\"S%llu\",\"team_id\":",
+                   (unsigned long long)gid);
+    ocd_dbw_sb_jstr(&b, team);
+    ocd_dbw_sb_fmt(&b, ",\"date_update\":%llu,\"added_users\":[", (unsigned long long)(dbw_now_ms() / 1000));
+    for (size_t i = 0; i < na; i++) ocd_dbw_sb_fmt(&b, "%s\"U%llu\"", i ? "," : "", (unsigned long long)added[i]);
+    ocd_dbw_sb_fmt(&b, "],\"added_users_count\":\"%zu\",\"removed_users\":[", na);
+    for (size_t i = 0; i < nr; i++) ocd_dbw_sb_fmt(&b, "%s\"U%llu\"", i ? "," : "", (unsigned long long)removed[i]);
+    ocd_dbw_sb_fmt(&b, "],\"removed_users_count\":\"%zu\",\"event_ts\":\"%s\"}", nr, ets);
+    if (!b.bad) ocd_dbw_owh_queue(db, ids, n, b.p);
+    free(b.p);
+    free(ids);
+}
+
 static ocd_dbres *group_changed(sqlite3 *db, const ocd_job *j, uint64_t group_id, ocd_dbres *r) {
     if (!r && !(r = calloc(1, sizeof *r))) return NULL;
     r->conn_id = j->conn_id;
@@ -675,10 +753,13 @@ ocd_dbres *ocd_dbw_process_create_group(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_text(st, 3, j->grp_desc ? j->grp_desc : "", -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 4, (sqlite3_int64)j->user_id);
     sqlite3_bind_int64(st, 5, (sqlite3_int64)dbw_now_ms());
+    int own = ocd_dbw_owh_txn_begin(db);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
+    uint64_t gid = rc == SQLITE_DONE ? (uint64_t)sqlite3_last_insert_rowid(db) : 0;
+    if (gid) owh_group(db, gid, "subteam_created");
+    ocd_dbw_owh_txn_end(db, own);
     if (rc != SQLITE_DONE) return group_err(j, OCW_ERR_GROUP_HANDLE_TAKEN);   /* the unique index */
-    uint64_t gid = (uint64_t)sqlite3_last_insert_rowid(db);
     ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "group.create", j->user_id, 0, j->grp_handle, 1, NULL);
     return group_changed(db, j, gid, NULL);
 }
@@ -694,8 +775,11 @@ ocd_dbres *ocd_dbw_process_update_group(sqlite3 *db, const ocd_job *j) {
     sqlite3_bind_text(st, 2, j->grp_name, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 3, j->grp_desc ? j->grp_desc : "", -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 4, (sqlite3_int64)j->group_id);
+    int own = ocd_dbw_owh_txn_begin(db);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
+    if (rc == SQLITE_DONE) owh_group(db, j->group_id, "subteam_updated");
+    ocd_dbw_owh_txn_end(db, own);
     if (rc != SQLITE_DONE) return group_err(j, OCW_ERR_GROUP_HANDLE_TAKEN);
     ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, "group.update", j->user_id, 0, j->grp_handle, 1, NULL);
     return group_changed(db, j, j->group_id, NULL);
@@ -723,8 +807,11 @@ ocd_dbres *ocd_dbw_process_group_disable(sqlite3 *db, const ocd_job *j, int disa
                                    : "UPDATE user_groups SET disabled_at_ms=NULL WHERE id=?1 AND ?2=?2;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)j->group_id);
     sqlite3_bind_int64(st, 2, (sqlite3_int64)dbw_now_ms());
+    int own = ocd_dbw_owh_txn_begin(db);
     sqlite3_step(st);
     sqlite3_finalize(st);
+    owh_group(db, j->group_id, "subteam_updated");   /* Slack's: disabled, date_delete set */
+    ocd_dbw_owh_txn_end(db, own);
     ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, disable ? "group.disable" : "group.enable", j->user_id, 0, NULL, 1, NULL);
     if (!disable) return group_changed(db, j, j->group_id, NULL);
     ocd_dbres *r = calloc(1, sizeof *r);
@@ -788,8 +875,9 @@ ocd_dbres *ocd_dbw_process_group_members(sqlite3 *db, const ocd_job *j, int add)
     }
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
-    size_t nch = 0;
+    size_t nch = 0, nmoved = 0;
     uint64_t *chans = ocd_dbw_ids_of(db, "SELECT channel_id FROM channel_groups WHERE group_id=?1;", j->group_id, &nch);
+    uint64_t *moved = calloc(j->n_grp_uids ? j->n_grp_uids : 1, sizeof *moved);
     sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
     for (uint16_t i = 0; i < j->n_grp_uids; i++) {
         uint64_t uid = j->grp_uids[i];
@@ -812,6 +900,7 @@ ocd_dbres *ocd_dbw_process_group_members(sqlite3 *db, const ocd_job *j, int add)
         int changed = sqlite3_changes(db) > 0;
         sqlite3_finalize(st);
         if (!changed) continue;
+        if (moved) moved[nmoved++] = uid;
         ocd_dbw_audit_actor(db, OCD_AUDIT_ADMIN, add ? "group.member.add" : "group.member.remove", j->user_id, uid,
                     NULL, 1, NULL);
         if (add && uid != j->user_id) {
@@ -830,7 +919,9 @@ ocd_dbres *ocd_dbw_process_group_members(sqlite3 *db, const ocd_job *j, int add)
             if (d) ocd_dbw_note_change(db, r, chans[c], uid, d > 0);
         }
     }
+    if (moved) owh_group_members(db, j->group_id, add ? moved : NULL, add ? nmoved : 0, add ? NULL : moved, add ? 0 : nmoved);
     sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+    free(moved);
     free(chans);
     return group_changed(db, j, j->group_id, r);
 }

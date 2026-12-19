@@ -303,6 +303,8 @@ static void deliver(room *r, int secs) {
  * - Webhooks receive reaction_added and reaction_removed; repeats produce no event. (Server)
  * - Webhooks receive member_joined_channel and member_left_channel events. (Server)
  * - Webhooks receive channel_rename, channel_archive and channel_unarchive events. (Server)
+ * - Webhooks receive Slack's messages for a channel's changes: channel_join, channel_leave, channel_topic, channel_purpose, channel_name and pinned_item. (Server)
+ * - Webhooks receive subteam_created, subteam_updated and subteam_members_changed, whatever their channels. (Server)
  * - Profile changes reach webhooks as user_change. (Server)
  * - Events: message, reaction added or removed, member joined or left, channel renamed, archived, unarchived, user changed. (Server)
  * - A webhook receives only the events it subscribed to, from its chosen channels. (Server)
@@ -351,7 +353,7 @@ static void test_webhooks_out(void) {
         CHECK(!strcmp(why, "the endpoint did not answer the check"));
     }
     /* Made: the check signed, echoed; the secret 40 hex, once; audited. */
-    CHECK(outhook_new(&r.alice, url, "message reaction_added reaction_removed member_joined_channel member_left_channel channel_rename channel_archive channel_unarchive user_change",
+    CHECK(outhook_new(&r.alice, url, "message reaction_added reaction_removed member_joined_channel member_left_channel channel_rename channel_archive channel_unarchive user_change subteam_created subteam_updated subteam_members_changed",
                       gen, 1, &id, secret, sizeof secret, why, sizeof why) == 0);
     {
         int hex = strlen(secret) == 40;
@@ -428,6 +430,43 @@ static void test_webhooks_out(void) {
         char *lg = stub_web_log(web);
         CHECK(lg && strstr(lg, "member_left_channel") && strstr(lg, "member_joined_channel") && strstr(lg, "channel_rename") && strstr(lg, "user_change"));
         CHECK(lg && !strstr(lg, "not watched"));
+        free(lg);
+    }
+    /* Slack's messages for a channel's changes, under `message`: the leave,
+     * join and rename above; a topic, a purpose and a pin. And a user group
+     * made and a person added, whatever the webhook's channels. */
+    CHECK(ch_update(&r.alice, 1, OCW_CHUP_TOPIC, "Daily at ten", &ci) == 0);
+    CHECK(ch_update(&r.alice, 1, OCW_CHUP_DESCRIPTION, "Where we say what we did", &ci) == 0);
+    CHECK(chan_post(&r.bob, 1, "pin me") == 0);
+    {
+        uint8_t buf[512]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_pin pn = { 1, newest_in(r.f.d, 1), OCW_PIN_ADD };
+        CHECK(ocw_encode_pin(&w, r.alice.w.version, &pn) == OCW_OK && quiet(&r.alice, buf, w.len) == 0);
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_create_group g = { ocw_slice_str("oncall"), ocw_slice_str("On call"), ocw_slice_str("Who answers") };
+        CHECK(ocw_encode_create_group(&w, r.alice.w.version, &g) == OCW_OK && quiet(&r.alice, buf, w.len) == 0);
+        ocw_group_members_op gm; memset(&gm, 0, sizeof gm);
+        gm.group_id = (uint64_t)ui_db_int(r.f.d, "SELECT id FROM user_groups WHERE handle='oncall'");
+        gm.count = 1; gm.user_ids[0] = r.bob.id;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        CHECK(gm.group_id && ocw_encode_group_members_op(&w, r.alice.w.version, OCW_MSG_GROUP_ADD_MEMBERS, &gm) == OCW_OK &&
+              quiet(&r.alice, buf, w.len) == 0);
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_update_group ug = { gm.group_id, ocw_slice_str("oncall"), ocw_slice_str("On call now"), ocw_slice_str("Who answers") };
+        CHECK(ocw_encode_update_group(&w, r.alice.w.version, &ug) == OCW_OK && quiet(&r.alice, buf, w.len) == 0);
+    }
+    deliver(&r, 3);
+    {
+        char *lg = stub_web_log(web), join[96], left[96], added[96];
+        snprintf(join, sizeof join, "\"subtype\":\"channel_join\",\"user\":\"U%llu\"", (unsigned long long)r.bob.id);
+        snprintf(left, sizeof left, "\"subtype\":\"channel_leave\",\"user\":\"U%llu\"", (unsigned long long)r.bob.id);
+        snprintf(added, sizeof added, "\"added_users\":[\"U%llu\"]", (unsigned long long)r.bob.id);
+        CHECK(lg && strstr(lg, join) && strstr(lg, left) && strstr(lg, "\"old_name\":\"general\",\"name\":\"general-2\"") &&
+              strstr(lg, "\"subtype\":\"channel_topic\"") && strstr(lg, "\"topic\":\"Daily at ten\"") &&
+              strstr(lg, "\"subtype\":\"channel_purpose\"") && strstr(lg, "\"purpose\":\"Where we say what we did\"") &&
+              strstr(lg, "\"subtype\":\"pinned_item\"") && strstr(lg, "\"type\":\"subteam_created\"") &&
+              strstr(lg, "\"handle\":\"oncall\"") && strstr(lg, "\"type\":\"subteam_members_changed\"") && strstr(lg, added) &&
+              strstr(lg, "\"type\":\"subteam_updated\"") && strstr(lg, "\"name\":\"On call now\""));
         free(lg);
     }
     (void)before;

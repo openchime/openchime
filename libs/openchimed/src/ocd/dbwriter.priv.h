@@ -670,6 +670,11 @@ uint64_t *ocd_dbw_owh_wanted(sqlite3 *db, uint64_t channel_id, const char *type,
 char ocd_dbw_owh_prefix(sqlite3 *db, uint64_t channel_id);
 /* An event's `event_ts` for now: "<seconds>.<microseconds>", into `out`. */
 void ocd_dbw_owh_event_ts(char out[32]);
+/* A `message` event of `subtype`, by `uid` in `channel_id` (APPS.md §5.1):
+ * Slack's words in `text`, then `extra`, JSON fields each led by a comma, or
+ * NULL. To whoever takes `message` from that conversation. */
+void ocd_dbw_owh_subtype(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *subtype, const char *text,
+                         const char *extra);
 /* `uid`'s user object, as `user_change` and `team_join` carry it, in an
  * event of `type` to whoever takes it. */
 void ocd_dbw_owh_user_event(sqlite3 *db, uint64_t uid, const char *type);

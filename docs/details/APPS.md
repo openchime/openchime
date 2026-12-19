@@ -95,7 +95,7 @@ refused at install rather than silently narrowed.
 | `scopes` | array of strings | yes | The scopes the app asks for (§4). May be empty. |
 | `commands` | array of objects | no | At most 25, each `{name, description, usage_hint, scope}`, `scope` `workspace` or `channel` (§6). |
 | `shortcuts` | array of objects | no | At most 10, each `{callback_id, name, description, type}`, `type` `global` or `message`. |
-| `events` | array of strings | no | At most 16 event names (§5.1), each needing the scope §4 names for it. |
+| `events` | array of strings | no | At most 32 event names (§5.1), each needing the scope §4 names for it. |
 | `delivery` | string | external: yes | `http` or `socket`. |
 | `urls` | object | external, `http`: as needed | `events`, `interactivity`, `commands` (each `https`), and `redirect`, at most 8 OAuth redirect addresses (§9.2). With `socket`, only `redirect`. |
 | `token_rotation` | boolean | no | An OAuth install's bot tokens rotate (§9.2). |
@@ -165,7 +165,7 @@ outgoing webhooks an owner or admin sets up (REQ-173,
 
 | Event | When |
 |---|---|
-| `message` | A message in a conversation the bot is in (with `message_changed`, `message_deleted`, `bot_message`, `me_message`, and `thread_broadcast` for a reply sent to the channel too). |
+| `message` | A message in a conversation the bot is in (with `message_changed`, `message_deleted`, `bot_message`, `me_message`, and `thread_broadcast` for a reply sent to the channel too). Slack's other subtypes come under it too: `file_share` for a message sharing files (with `files` and `upload`); in a channel, `channel_join` and `channel_leave` (with `user`); `channel_topic` (with `topic`), `channel_purpose` (`purpose`, the channel's description) and `channel_name` (`old_name`, `name`); and `pinned_item` (`item_type`, `item`) for a message pinned. |
 | `app_mention` | A message names the bot; to that app alone. |
 | `reaction_added`, `reaction_removed` | A reaction in a conversation the bot is in. |
 | `member_joined_channel`, `member_left_channel`, `channel_rename`, `channel_archive`, `channel_unarchive` | A conversation the bot is in changes. |
@@ -174,6 +174,10 @@ outgoing webhooks an owner or admin sets up (REQ-173,
 | `channel_created` | A public channel is made; whatever channels the app is in (`channels:read`). |
 | `pin_added`, `pin_removed` | A message is pinned or unpinned in a conversation the bot is in (`pins:read`). |
 | `emoji_changed` | A custom emoji is added (`subtype` `add`), renamed (`rename`) or removed (`remove`, with every name it had) (`emoji:read`). |
+| `file_shared` | A file is shared, by the message that carries it, in a conversation the bot is in: `file_id`, `user_id`, `channel_id`, `file{id}` (`files:read`). |
+| `subteam_created`, `subteam_updated` | A user group is made, or changed, disabled or enabled again, with Slack's `subteam` object; whatever channels the app is in (`usergroups:read`). |
+| `subteam_members_changed` | People are added to or taken from a user group: `added_users`, `removed_users` and their counts (`usergroups:read`). |
+| `subteam_self_added`, `subteam_self_removed` | Accepted, and never sent: a user group holds people, never a bot, as in Slack (`usergroups:read`). |
 | `app_home_opened` | A person opens the app's Home tab. |
 | `app_uninstalled`, `tokens_revoked` | The install or a token ends. |
 

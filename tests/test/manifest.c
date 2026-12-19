@@ -187,6 +187,31 @@ static void test_refuses_bad_values(void) {
                        "\"events\":[\"channel_created\",\"team_join\",\"pin_added\",\"pin_removed\",\"emoji_changed\"]")));
     CHECK(refused(ext("\"scopes\":[],\"events\":[\"pin_added\"]"), "`events[0]` needs the scope \"pins:read\""));
     CHECK(refused(ext("\"scopes\":[],\"events\":[\"emoji_changed\"]"), "`events[0]` needs the scope \"emoji:read\""));
+    /* A file shared, and the user groups' events (APPS.md §5.1): each with its scope. */
+    CHECK(accepted(ext("\"scopes\":[\"files:read\",\"usergroups:read\"],"
+                       "\"events\":[\"file_shared\",\"subteam_created\",\"subteam_updated\",\"subteam_members_changed\","
+                       "\"subteam_self_added\",\"subteam_self_removed\"]")));
+    CHECK(refused(ext("\"scopes\":[],\"events\":[\"file_shared\"]"), "`events[0]` needs the scope \"files:read\""));
+    {
+        static const char *const SUBTEAM[] = { "subteam_created", "subteam_updated", "subteam_members_changed",
+                                               "subteam_self_added", "subteam_self_removed" };
+        for (size_t i = 0; i < sizeof SUBTEAM / sizeof *SUBTEAM; i++) {
+            char m[160];
+            snprintf(m, sizeof m, "\"scopes\":[\"files:read\"],\"events\":[\"%s\"]", SUBTEAM[i]);
+            CHECK(refused(ext(m), "`events[0]` needs the scope \"usergroups:read\""));
+        }
+    }
+    /* Every event at once, under the cap a manifest may ask for. */
+    {
+        char m[2048];
+        size_t n = (size_t)snprintf(m, sizeof m, "\"scopes\":[\"channels:history\",\"app_mentions:read\",\"reactions:read\","
+            "\"channels:read\",\"users:read\",\"links:read\",\"pins:read\",\"emoji:read\",\"files:read\",\"usergroups:read\"],"
+            "\"events\":[");
+        for (size_t i = 0; i < ocw_app_event_count(); i++)
+            n += (size_t)snprintf(m + n, sizeof m - n, "%s\"%s\"", i ? "," : "", ocw_app_event_at(i));
+        snprintf(m + n, sizeof m - n, "]");
+        CHECK(accepted(ext(m)));
+    }
     CHECK(refused(ext("\"scopes\":[],\"unfurl_domains\":[\"docs.example\"]"), "`unfurl_domains` needs the scope \"links:read\""));
     CHECK(refused(ext("\"scopes\":[\"links:read\"],\"unfurl_domains\":[\"Docs.Example\"]"), "`unfurl_domains[0]` must be a domain name"));
     CHECK(refused(ext("\"scopes\":[],\"blocks\":\"2026-13\""), "`blocks` must be a spec version, YYYY-MM"));
@@ -234,7 +259,7 @@ static void test_types(void) {
 
 /* The catalog's scopes, by the kind of conversation an event comes from. */
 static void test_event_scopes(void) {
-    CHECK(ocw_app_event_count() == 19 && ocw_app_event_known("app_home_opened") && ocw_app_event_known("team_join") &&
+    CHECK(ocw_app_event_count() == 25 && ocw_app_event_known("file_shared") && ocw_app_event_known("subteam_self_removed") && ocw_app_event_known("app_home_opened") && ocw_app_event_known("team_join") &&
           !ocw_app_event_known("presence_change"));
     /* Slack's further events, each with its scope. */
     CHECK(ocw_app_event_allowed("channel_created", 0, "channels:read") && !ocw_app_event_allowed("channel_created", 0, "groups:read"));
@@ -242,6 +267,9 @@ static void test_event_scopes(void) {
     CHECK(ocw_app_event_allowed("pin_added", 'C', "pins:read") && ocw_app_event_allowed("pin_removed", 'D', "pins:read") &&
           !ocw_app_event_allowed("pin_added", 'G', "channels:read"));
     CHECK(ocw_app_event_allowed("emoji_changed", 0, "emoji:read") && !ocw_app_event_allowed("emoji_changed", 0, "reactions:read"));
+    CHECK(ocw_app_event_allowed("file_shared", 'G', "files:read") && !ocw_app_event_allowed("file_shared", 'C', "channels:history"));
+    CHECK(ocw_app_event_allowed("subteam_members_changed", 0, "usergroups:read") &&
+          !ocw_app_event_allowed("subteam_created", 0, "usergroups:write"));
     CHECK(ocw_app_event_allowed("message", 'C', "channels:history"));
     CHECK(!ocw_app_event_allowed("message", 'G', "channels:history"));
     CHECK(ocw_app_event_allowed("message", 'G', "chat:write groups:history"));

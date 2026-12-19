@@ -22,7 +22,7 @@
 #define OCW_APP_ID_MAX          32
 #define OCW_APP_MAX_COMMANDS    25
 #define OCW_APP_MAX_SHORTCUTS   10
-#define OCW_APP_MAX_EVENTS      16
+#define OCW_APP_MAX_EVENTS      32
 #define OCW_APP_MAX_REDIRECTS   8
 #define OCW_APP_MAX_HOSTS       32
 #define OCW_APP_MAX_SECRETS     32

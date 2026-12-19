@@ -149,6 +149,39 @@ static void owh_channel(sqlite3 *db, uint64_t channel_id, uint64_t uid, const ch
     free(ids);
 }
 
+/* `uid` set `channel_id`'s topic or purpose (`field`) to `v` (`vlen` bytes;
+ * none: cleared): the message Slack posts for it, channel_topic or
+ * channel_purpose, with the new text in `field`. */
+static void owh_said(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *field, const char *v, size_t vlen) {
+    owh_sb text = { 0 }, extra = { 0 };
+    char sub[24];
+    snprintf(sub, sizeof sub, "channel_%s", field);
+    if (vlen) {
+        ocd_dbw_sb_fmt(&text, "<@U%llu> set the channel %s: ", (unsigned long long)uid, field);
+        ocd_dbw_sb_add(&text, v, vlen);
+    } else ocd_dbw_sb_fmt(&text, "<@U%llu> cleared the channel %s", (unsigned long long)uid, field);
+    ocd_dbw_sb_fmt(&extra, ",\"%s\":", field);
+    ocd_dbw_sb_json(&extra, vlen ? v : "", vlen);
+    if (!text.bad && !extra.bad) ocd_dbw_owh_subtype(db, channel_id, uid, sub, text.p, extra.p);
+    free(text.p);
+    free(extra.p);
+}
+
+/* `uid` renamed `channel_id` from `old` to `name`: channel_name. */
+static void owh_renamed(sqlite3 *db, uint64_t channel_id, uint64_t uid, const char *old, const char *name, size_t nlen) {
+    owh_sb text = { 0 }, extra = { 0 };
+    ocd_dbw_sb_fmt(&text, "<@U%llu> has renamed the channel from \"%s\" to \"", (unsigned long long)uid, old ? old : "");
+    ocd_dbw_sb_add(&text, name, nlen);
+    ocd_dbw_sb_str(&text, "\"");
+    ocd_dbw_sb_str(&extra, ",\"old_name\":");
+    ocd_dbw_sb_jstr(&extra, old);
+    ocd_dbw_sb_str(&extra, ",\"name\":");
+    ocd_dbw_sb_json(&extra, name, nlen);
+    if (!text.bad && !extra.bad) ocd_dbw_owh_subtype(db, channel_id, uid, "channel_name", text.p, extra.p);
+    free(text.p);
+    free(extra.p);
+}
+
 /* A channel's groups, in the order they were added. */
 uint16_t ocd_dbw_channel_group_ids(sqlite3 *db, uint64_t channel_id, uint64_t *out, uint16_t cap) {
     sqlite3_stmt *st = NULL;
@@ -455,11 +488,14 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
         if (vlen > OCW_MAX_TOPIC) {
             r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
         }
+        int own = ocd_dbw_owh_txn_begin(db);
         sqlite3_prepare_v2(db, "UPDATE channels SET topic=? WHERE id=?;", -1, &st, NULL);
         if (vlen) sqlite3_bind_text(st, 1, j->ch_name, (int)vlen, SQLITE_STATIC);
         else      sqlite3_bind_null(st, 1);          /* "" clears the topic */
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
+        owh_said(db, j->channel_id, j->user_id, "topic", j->ch_name, vlen);
+        ocd_dbw_owh_txn_end(db, own);
         ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.topic", j->user_id, j->channel_id, 0, NULL, 1, NULL);
     } else if (j->chup_op == OCW_CHUP_CALLS_EVERYONE || j->chup_op == OCW_CHUP_CALLS_MANAGERS ||
                j->chup_op == OCW_CHUP_CALLS_NOBODY) {
@@ -506,11 +542,14 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
         if (vlen > OCW_MAX_DESCRIPTION) {
             r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_INVALID_CHANNEL; return r;
         }
+        int own = ocd_dbw_owh_txn_begin(db);
         sqlite3_prepare_v2(db, "UPDATE channels SET description=? WHERE id=?;", -1, &st, NULL);
         if (vlen) sqlite3_bind_text(st, 1, j->ch_name, (int)vlen, SQLITE_STATIC);
         else      sqlite3_bind_null(st, 1);          /* "" clears it */
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
+        owh_said(db, j->channel_id, j->user_id, "purpose", j->ch_name, vlen);   /* Slack's purpose */
+        ocd_dbw_owh_txn_end(db, own);
         ocd_dbw_audit_actor_in(db, OCD_AUDIT_ADMIN, "channel.description", j->user_id, j->channel_id, 0, NULL, 1, NULL);
         channel_change_notice(db, j, vlen ? "changed this channel's description." : "cleared this channel's description.");
         /* Announced on its own frame, not CHANNEL_INFO: the text does not ride
@@ -544,11 +583,18 @@ ocd_dbres *ocd_dbw_process_update_channel(sqlite3 *db, const ocd_job *j) {
         if (taken) { r->type = OCD_RES_CHANNEL_ERR; r->err_code = OCW_ERR_CHANNEL_EXISTS; return r; }
 
         int own = ocd_dbw_owh_txn_begin(db);
+        char *was = NULL;
+        sqlite3_prepare_v2(db, "SELECT COALESCE(name,'') FROM channels WHERE id=?;", -1, &st, NULL);
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)j->channel_id);
+        if (sqlite3_step(st) == SQLITE_ROW) was = strdup((const char *)sqlite3_column_text(st, 0));
+        sqlite3_finalize(st);
         sqlite3_prepare_v2(db, "UPDATE channels SET name=? WHERE id=?;", -1, &st, NULL);
         sqlite3_bind_text(st, 1, j->ch_name, (int)vlen, SQLITE_STATIC);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);
         sqlite3_step(st); sqlite3_finalize(st);
         owh_channel(db, j->channel_id, j->user_id, "channel_rename");
+        owh_renamed(db, j->channel_id, j->user_id, was, j->ch_name, vlen);
+        free(was);
         ocd_dbw_owh_txn_end(db, own);
         /* The id is untouched, so membership, history and cursors all follow the
          * rename for free — nothing durable was ever keyed on the name. */

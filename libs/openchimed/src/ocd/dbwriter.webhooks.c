@@ -17,6 +17,7 @@ static const char *const OWH_EVENTS[] = {
     "message", "reaction_added", "reaction_removed", "member_joined_channel",
     "member_left_channel", "channel_rename", "channel_archive", "channel_unarchive",
     "user_change", "channel_created", "team_join", "pin_added", "pin_removed", "emoji_changed",
+    "file_shared", "subteam_created", "subteam_updated", "subteam_members_changed",
 };
 
 /* Incoming webhooks (REQ-170, ARCH-32). CREATE_WEBHOOK mints a per-channel token
@@ -309,7 +310,7 @@ ocd_dbres *ocd_dbw_process_owh_create(ocd_dbwriter *w, const ocd_job *j) {
     sqlite3 *db = w->db;
     if (!ocd_dbw_actor_manages(db, j->user_id)) return owh_refuse(j, OCW_ERR_FORBIDDEN);
     if (!owh_url_ok(j->owh_url)) return owh_refuse(j, OCW_ERR_WEBHOOK_URL);
-    char events[256];
+    char events[512];
     if (owh_events_canon(j->owh_events, events, sizeof events) != 0) return owh_refuse(j, OCW_ERR_WEBHOOK_EVENT);
     if (j->owh_n_channels > OCW_OUTWH_MAX_CHANNELS) return owh_refuse(j, OCW_ERR_FORBIDDEN);
     for (uint16_t i = 0; i < j->owh_n_channels; i++) {

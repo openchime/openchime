@@ -17347,7 +17347,7 @@ static void test_outgoing_webhooks(void) {
     CHECK(owh_count(path, hook, "\"type\":\"member_left_channel\"") == 1);
     ocd_dbres_free(chan_update(w, own, pub, OCW_CHUP_RENAME, "hooks-renamed"));
     CHECK(owh_count(path, hook, "\"type\":\"channel_rename\",\"channel\":{") == 1);
-    CHECK(owh_count(path, hook, "\"name\":\"hooks-renamed\"") == 1);
+    CHECK(owh_count(path, hook, "\"name\":\"hooks-renamed\",\"created\":") == 1);   /* channel_rename's, not channel_name's */
     ocd_dbres_free(chan_update(w, own, pub, OCW_CHUP_ARCHIVE, NULL));
     CHECK(owh_count(path, hook, "\"type\":\"channel_archive\"") == 1);
     ocd_dbres_free(chan_update(w, own, pub, OCW_CHUP_UNARCHIVE, NULL));
