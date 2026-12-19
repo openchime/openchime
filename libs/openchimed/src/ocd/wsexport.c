@@ -431,7 +431,8 @@ static int write_messages(ex *x) {
     sqlite3_stmt *st = prep(x,
         "SELECT id, channel_id, author_id, created_at_ms, body, edited_at_ms, parent_id, kind, call_id, deleted_at_ms, "
         "       EXISTS(SELECT 1 FROM polls p WHERE p.message_id=messages.id), "
-        "       NULLIF(author_name,''), NULLIF(via,''), also_channel, EXISTS(SELECT 1 FROM forwards w WHERE w.message_id=messages.id) "
+        "       NULLIF(author_name,''), NULLIF(via,''), also_channel, EXISTS(SELECT 1 FROM forwards w WHERE w.message_id=messages.id), "
+        "       NULLIF(author_icon,'') "
         "  FROM messages WHERE channel_id IN " EXPORTED_CH " ORDER BY id;");
     if (!st) return -1;
     int rc;
@@ -455,6 +456,7 @@ static int write_messages(ex *x) {
         if (!deleted && sqlite3_column_int(st, 10)) { if (write_poll(x, id) != 0) { sqlite3_finalize(st); return -1; } }
         else sb_s(&x->b, "null");
         sb_s(&x->b, ",\"posted_as\":"); sb_col_text(&x->b, st, 11);
+        sb_s(&x->b, ",\"posted_icon\":"); sb_col_text(&x->b, st, 15);
         sb_s(&x->b, ",\"via\":");       sb_col_text(&x->b, st, 12);
         sb_f(&x->b, ",\"in_channel\":%s,\"forward\":", sqlite3_column_int(st, 13) ? "true" : "false");
         if (!deleted && sqlite3_column_int(st, 14)) { if (write_forward(x, id) != 0) { sqlite3_finalize(st); return -1; } }

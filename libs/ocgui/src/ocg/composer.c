@@ -3679,7 +3679,7 @@ void ocg_composer_ephemeral_draw(ocg_gfx *rt) {
     const oca_ephemeral *e = m && ocg_ui_sel() ? oca_model_ephemeral(m, ocg_ui_sel()) : NULL;
     const oca_channel *c = e ? oca_model_channel((oca_model *)m, ocg_ui_sel()) : NULL;
     if (!e || (c && c->dmc_proposer)) return;           /* a proposal holds that place */
-    const char *who = oca_model_user_name((oca_model *)m, e->author_id);
+    const char *who = e->author_name[0] ? e->author_name : oca_model_user_name((oca_model *)m, e->author_id);
     char say[OCW_MAX_BODY_SIZE / 64 + 200];
     /* From no one: the workspace's own word, as when a command went nowhere. */
     snprintf(say, sizeof say, "Only visible to you. %s: %.600s", !e->author_id ? "OpenChime" : who && who[0] ? who : "An app",

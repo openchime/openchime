@@ -712,17 +712,19 @@ static int take_message(im *x, uint64_t at) {
     if (map_get(&x->map[K_MESSAGE], src) || c->here <= 0) { x->n->already++; c->had++; return 0; }
     const int64_t by = here(x, K_USER, id_(x, "author")), at_ms = num(x, "created_ms"), call = here(x, K_CALL, id_(x, "call")), parent = root ? here(x, K_MESSAGE, root) : 0;
     if (!by) return fail(x, "message %llu has an author the export does not", (unsigned long long)src);
-    char *body = str(x, "body"), *kind = str(x, "kind"), *as = str(x, "posted_as"), *via = str(x, "via");
+    char *body = str(x, "body"), *kind = str(x, "kind"), *as = str(x, "posted_as"), *via = str(x, "via"), *icon = str(x, "posted_icon");
     int rc = 0, later = 0;
+    /* An icon is an emoji's `:name:` or an https address, as a post takes one. */
+    if (icon && (strlen(icon) > OCW_AUTHOR_ICON_MAX || (icon[0] != ':' && strncmp(icon, "https://", 8) != 0))) { free(icon); icon = NULL; }
     if (body) {
         char *r = emoji_right(x, put_right(x, body, &later));
         free(body);
         if (!(body = r)) rc = fail(x, "out of memory");
     }
     if (root && !parent) attend(x, "Message %llu in %s was a reply to one that was removed here: it stands by itself", (unsigned long long)src, c->name);
-    if (rc == 0) rc = run(x, "INSERT INTO messages(channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, deleted_by, parent_id, author_name, kind, also_channel, call_id, via) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13);", "iibinnnntiint",
+    if (rc == 0) rc = run(x, "INSERT INTO messages(channel_id, author_id, body, created_at_ms, edited_at_ms, deleted_at_ms, deleted_by, parent_id, author_name, kind, also_channel, call_id, via, author_icon) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14);", "iibinnnntiintt",
                           c->here, by, (const void *)body, body ? strlen(body) : (size_t)0, at_ms, num(x, "edited_ms"), (int64_t)(body ? 0 : at_ms), (int64_t)(body ? 0 : by), parent, as,
-                          (int64_t)(kind && !strcmp(kind, "call")), (int64_t)yes_in(x, 0, "in_channel"), call, via ? via : "");
+                          (int64_t)(kind && !strcmp(kind, "call")), (int64_t)yes_in(x, 0, "in_channel"), call, via ? via : "", icon);
     const int64_t id = last(x);
     if (rc == 0) rc = became(x, K_MESSAGE, src, id);
     if (rc == 0 && later) {
@@ -755,7 +757,7 @@ static int take_message(im *x, uint64_t at) {
     if (rc == 0 && body) ocd_dbwriter_index_message(x->db, (uint64_t)id, (uint64_t)c->here, body, strlen(body), (uint64_t)at_ms);
     if (rc == 0) { x->n->messages++; c->messages++; c->replies += root != 0; }
     if (rc == 0 && x->n->messages % 50000 == 0) tell(x, "%llu of %llu messages", (unsigned long long)x->n->messages, (unsigned long long)x->is.messages);
-    free(body); free(kind); free(as); free(via);
+    free(body); free(kind); free(as); free(via); free(icon);
     return rc;
 }
 

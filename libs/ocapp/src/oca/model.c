@@ -2846,6 +2846,7 @@ static void message_arrived(oca_model *m, oca_ev *e, char **body, uint64_t paren
         for (size_t k = c->n_msgs; k-- > 0;)
             if (c->msgs[k].message_id == e->message_id) {
                 snprintf(c->msgs[k].via, sizeof c->msgs[k].via, "%s", e->via);
+                snprintf(c->msgs[k].author_icon, sizeof c->msgs[k].author_icon, "%s", e->author_icon);
                 c->msgs[k].parent_id = parent_id;          /* REQ-062 */
                 c->msgs[k].thread_noticed = (uint8_t)(thread_noticed ? 1 : 0);
                 break;
@@ -4347,6 +4348,8 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
                 m->thread_msgs[m->n_thread_msgs - 1].kind = e->msg_kind;   /* a call's card in a thread (REQ-304) */
                 m->thread_msgs[m->n_thread_msgs - 1].call_id = e->call_id;
                 snprintf(m->thread_msgs[m->n_thread_msgs - 1].via, sizeof m->thread_msgs[0].via, "%s", e->via);
+                snprintf(m->thread_msgs[m->n_thread_msgs - 1].author_name, sizeof m->thread_msgs[0].author_name, "%s", e->author_name);
+                snprintf(m->thread_msgs[m->n_thread_msgs - 1].author_icon, sizeof m->thread_msgs[0].author_icon, "%s", e->author_icon);
             }
         }
         if (to_scroll) {
@@ -4773,8 +4776,11 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             memmove(&m->ephemerals[0], &m->ephemerals[1], (OCA_EPHEMERAL_MAX - 1) * sizeof m->ephemerals[0]);
             m->n_ephemerals--;
         }
-        m->ephemerals[m->n_ephemerals++] = (oca_ephemeral){ e->message_id, e->channel_id, e->author_id, e->server_time,
-                                                            e->parent_id, e->body ? e->body : strdup(""), e->blocks };
+        m->ephemerals[m->n_ephemerals] = (oca_ephemeral){ e->message_id, e->channel_id, e->author_id, e->server_time,
+                                                          e->parent_id, e->body ? e->body : strdup(""), e->blocks, "", "" };
+        snprintf(m->ephemerals[m->n_ephemerals].author_name, sizeof m->ephemerals[0].author_name, "%s", e->author_name);
+        snprintf(m->ephemerals[m->n_ephemerals].author_icon, sizeof m->ephemerals[0].author_icon, "%s", e->author_icon);
+        m->n_ephemerals++;
         e->body = NULL;                                       /* the model owns it now */
         e->blocks = NULL;
         break;

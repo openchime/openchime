@@ -5529,7 +5529,7 @@ static void test_device_key(void) {
  * it unpaired; an ACTION for something not held stands on its own. */
 static size_t frame_of_broadcast(uint8_t *buf, size_t cap, uint64_t mid, const char *body, int with_file) {
     ocw_wbuf w; ocw_wbuf_init(&w, buf, cap);
-    ocw_broadcast b = { mid, 1, 42, 1000, OCW_MSG_KIND_MESSAGE, ocw_slice_str(body), 0, {{0}}, {0}, 0, 0, 0, {0} };
+    ocw_broadcast b = { mid, 1, 42, 1000, OCW_MSG_KIND_MESSAGE, ocw_slice_str(body), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
     if (with_file) {
         b.n_attach = 1;
         b.attach[0].id = 9;
@@ -5605,6 +5605,61 @@ static void test_thread_meta_live(void) {
     /* The newest reply is deleted: same count and time, the repliers anew. */
     apply_meta_frame(&m, f, &q, buf, frame_of_meta_repliers(buf, sizeof buf, 100, 4, 5000, 2, 8, 7, 0));
     CHECK(p && p->reply_count == 4 && p->n_repliers == 2 && p->repliers[0] == 8 && p->repliers[1] == 7);
+
+    oca_net_frames_free(f);
+    oca_model_free(&m);
+}
+
+/* An app's post under another name and icon (docs/details/APPS.md §7.3):
+ * the frames' name and icon held on the message and on the message only one
+ * person sees; and what stands for its author -- a
+ * catalogue emoji, the workspace's own, or the author's avatar for an
+ * address, an emoji nobody knows and none. */
+static void test_author_face(void) {
+    oca_model m; oca_model_init(&m);
+    m.user_id = 1;
+    oca_ev e;
+    memset(&e, 0, sizeof e); e.type = OCA_EV_CHANNEL; e.channel_id = 40; e.status = 1; e.op = OCW_CHANNEL_KIND;
+    e.body = strdup("room");
+    oca_model_apply(&m, &e); free(e.body); e.body = NULL;
+    oca_ev b; memset(&b, 0, sizeof b); b.type = OCA_EV_EMOJI_BEGIN; oca_model_apply(&m, &b);
+    emoji_ev(&m, "shipit", 11, NULL);
+
+    oca_queue q; oca_queue_init(&q);
+    oca_net_frames *f = oca_net_frames_new(&q);
+    CHECK(f != NULL);
+    if (!f) { oca_model_free(&m); return; }
+    static uint8_t buf[2048];
+    ocw_wbuf w;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_broadcast bc = { 200, 40, 42, 1000, OCW_MSG_KIND_MESSAGE, ocw_slice_str("status"), 0, {{0}}, ocw_slice_str("Ops Bot"),
+                         0, 0, 0, {0}, ocw_slice_str(":fire:") };
+    CHECK(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &bc) == OCW_OK && oca_net_frames_push(f, buf, w.len) == 0);
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_ephemeral ep = { 7, 40, 42, 1001, 0, ocw_slice_str("only you"), ocw_slice_str(""), ocw_slice_str("Ops Bot"),
+                         ocw_slice_str("https://img.example/i.png") };
+    CHECK(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &ep) == OCW_OK && oca_net_frames_push(f, buf, w.len) == 0);
+    for (oca_ev *x; (x = oca_queue_try_pop(&q)) != NULL;) { oca_model_apply(&m, x); oca_ev_free(x); }
+
+    const oca_channel *c = oca_model_channel(&m, 40);
+    const oca_msg *msg = c && c->n_msgs ? &c->msgs[c->n_msgs - 1] : NULL;
+    CHECK(msg && msg->message_id == 200 && !strcmp(msg->author_name, "Ops Bot") && !strcmp(msg->author_icon, ":fire:"));
+    const char *glyph = NULL;
+    uint64_t custom = 0;
+    CHECK(msg && oca_msg_face(&m, msg, &glyph, &custom) == 1 && glyph && !strcmp(glyph, oca_emoji_by_name("fire")) && custom == 0);
+    const oca_ephemeral *eph = oca_model_ephemeral(&m, 40);
+    CHECK(eph && !strcmp(eph->author_name, "Ops Bot") && !strcmp(eph->author_icon, "https://img.example/i.png"));
+
+    oca_msg o;
+    memset(&o, 0, sizeof o);
+    snprintf(o.author_icon, sizeof o.author_icon, ":shipit:");
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 1 && glyph == NULL && custom == 11);
+    snprintf(o.author_icon, sizeof o.author_icon, "https://img.example/i.png");
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 0 && glyph == NULL && custom == 0);
+    snprintf(o.author_icon, sizeof o.author_icon, ":nobody_knows_this:");
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 0);
+    o.author_icon[0] = '\0';
+    CHECK(oca_msg_face(&m, &o, &glyph, &custom) == 0);
 
     oca_net_frames_free(f);
     oca_model_free(&m);
@@ -11328,6 +11383,7 @@ int run_client_core_tests(void) {
     test_id_mentions();
     test_spoiler_mentions_me();
     test_thread_meta_live();
+    test_author_face();
     test_broadcast_stored_model();
     test_muted_people_model();
     test_workspace_sender_model();

@@ -364,7 +364,7 @@ static void test_messaging_frames(void) {
         CHECK(out.server_time == 1751200500000ull);
     }
     {
-        ocw_broadcast in = { 1001, 7, 42, 1751200500000ull, 0, ocw_slice_str("hello channel"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 1001, 7, 42, 1751200500000ull, 0, ocw_slice_str("hello channel"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -375,7 +375,7 @@ static void test_messaging_frames(void) {
     {
         /* A call's message names its call (CALLS.md §1). */
         ocw_broadcast in = { 1002, 7, 42, 1751200500000ull, OCW_MSG_KIND_CALL,
-                            ocw_slice_str("alice started a call: standup"), 0, {{0}}, {0}, 0, 0, 55, {0} };
+                            ocw_slice_str("alice started a call: standup"), 0, {{0}}, {0}, 0, 0, 55, {0}, {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -432,7 +432,7 @@ static void test_broadcast_stored_frames(void) {
     for (uint8_t stored = 0; stored <= 1; stored++) {
         {
             ocw_broadcast in = { 1001, 7, 42, 1751200500000ull, 0, ocw_slice_str("@channel standup"),
-                                0, {{0}}, {0}, stored, 0, 0, {0} };
+                                0, {{0}}, {0}, stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -441,7 +441,7 @@ static void test_broadcast_stored_frames(void) {
         }
         {   /* The tail behind it: a name, so a zero attachment count first. */
             ocw_broadcast in = { 1002, 7, 42, 1751200500000ull, 0, ocw_slice_str("@here"),
-                                0, {{0}}, ocw_slice_str("CI"), stored, 0, 0, {0} };
+                                0, {{0}}, ocw_slice_str("CI"), stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -449,14 +449,14 @@ static void test_broadcast_stored_frames(void) {
             CHECK(slice_eq_str(out.author_name, "CI"));
         }
         {
-            ocw_broadcast in = { 1003, 7, 42, 1000, 0, ocw_slice_str("@everyone back"), 0, {{0}}, {0}, stored, 0, 0, {0} };
+            ocw_broadcast in = { 1003, 7, 42, 1000, 0, ocw_slice_str("@everyone back"), 0, {{0}}, {0}, stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_msg_restored(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MSG_RESTORED, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
             CHECK(out.broadcast_stored == stored && slice_eq_str(out.body, "@everyone back"));
         }
         {   /* Not tied to the body: an edit may have taken the broadcast out. */
-            ocw_broadcast in = { 1005, 7, 42, 1000, 0, ocw_slice_str("standup moved"), 0, {{0}}, {0}, stored, 0, 0, {0} };
+            ocw_broadcast in = { 1005, 7, 42, 1000, 0, ocw_slice_str("standup moved"), 0, {{0}}, {0}, stored, 0, 0, {0}, {0} };
             ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
             ocw_broadcast out;
             CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -479,7 +479,7 @@ static void test_broadcast_stored_frames(void) {
     /* A byte that is not a flag. BROADCAST's sits after four u64s and `kind`;
      * THREAD_REPLY's after five u64s, `reply_count` and `participant`. */
     {
-        ocw_broadcast in = { 1, 7, 42, 1, 0, ocw_slice_str("@here"), 0, {{0}}, {0}, 1, 0, 0, {0} };
+        ocw_broadcast in = { 1, 7, 42, 1, 0, ocw_slice_str("@here"), 0, {{0}}, {0}, 1, 0, 0, {0}, {0} };
         ocw_wbuf w; ocw_wbuf_init(&w, frame, sizeof frame);
         CHECK(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in) == OCW_OK);
         CHECK(frame[OCW_HEADER_SIZE + 33] == 1);
@@ -1669,7 +1669,7 @@ static void test_admin_frames(void) {
               out.media_kind == OCW_MEDIA_AUDIO_CLIP && out.duration_ms == 42000 && out.poster_id == 0 && out.width == 0);
     }
     {
-        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         in.n_attach = 2;
         in.attach[0].id = 83; in.attach[0].filename = ocw_slice_str("audio-clip.m4a");
         in.attach[0].mime = ocw_slice_str("audio/mp4"); in.attach[0].size = 9000;
@@ -1697,7 +1697,7 @@ static void test_admin_frames(void) {
         CHECK(ocw_encode_attach_media_set(&w, OCW_PROTOCOL_VERSION, &in) != OCW_OK);
     }
     {   /* ...and carried on a message with them, beside an ordinary file. */
-        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str(""), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         in.n_attach = 2;
         in.attach[0].id = 81; in.attach[0].filename = ocw_slice_str("deploy.sh.txt");
         in.attach[0].mime = ocw_slice_str("text/plain"); in.attach[0].size = 8;
@@ -2754,7 +2754,7 @@ static void test_group_frames(void) {
         CHECK(ocw_decode_restore(&p, &out) == OCW_OK && out.channel_id == 7 && out.message_id == 42);
     }
     {
-        ocw_broadcast in = { 42, 7, 3, 1000, 0, ocw_slice_str("back again"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 42, 7, 3, 1000, 0, ocw_slice_str("back again"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         ROUNDTRIP(ocw_encode_msg_restored(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MSG_RESTORED, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && out.message_id == 42 && out.channel_id == 7 &&
@@ -3042,7 +3042,7 @@ static void test_attachment_frames(void) {
     }
     /* BROADCAST carrying attachment metadata AND a display-name override. */
     {
-        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str("here"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 5, 3, 42, 999, 0, ocw_slice_str("here"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         in.n_attach = 1;
         in.attach[0].id = 77; in.attach[0].filename = ocw_slice_str("a.png");
         in.attach[0].mime = ocw_slice_str("image/png"); in.attach[0].size = 4096;
@@ -3059,7 +3059,7 @@ static void test_attachment_frames(void) {
     /* Author name with NO attachments: a zero attachment count precedes the name
      * (REQ-170 display-name override, ARCH-71). */
     {
-        ocw_broadcast in = { 6, 3, 42, 999, 0, ocw_slice_str("hi"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 6, 3, 42, 999, 0, ocw_slice_str("hi"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         in.author_name = ocw_slice_str("Zapier");
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
@@ -3069,7 +3069,7 @@ static void test_attachment_frames(void) {
     }
     /* No attachments and no name -> byte-identical to the original layout. */
     {
-        ocw_broadcast in = { 7, 3, 42, 999, 0, ocw_slice_str("plain"), 0, {{0}}, {0}, 0, 0, 0, {0} };
+        ocw_broadcast in = { 7, 3, 42, 999, 0, ocw_slice_str("plain"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK);
@@ -3636,7 +3636,7 @@ static void test_preview_frames(void) {
  * for the owner choosing it; a list is taken in the catalog's order, each once,
  * and refused for a name outside it or a separator that is not one space. */
 static void test_scope_catalog(void) {
-    CHECK(ocw_scope_count() == 35 && ocw_scope_count() <= OCW_SCOPES_MAX);
+    CHECK(ocw_scope_count() == 36 && ocw_scope_count() <= OCW_SCOPES_MAX);
     /* An app's bot's: opening DMs, joining channels, posting where it is not. */
     for (size_t i = 28; i < 32; i++) CHECK(ocw_scope_at(i) && ocw_scope_at(i)->desc && ocw_scope_at(i)->desc[0]);
     CHECK(strcmp(ocw_scope_at(28)->name, "im:write") == 0 && strcmp(ocw_scope_at(31)->name, "chat:write.public") == 0);
@@ -3813,7 +3813,7 @@ static void test_connection_frames(void) {
         CHECK(ocw_parse_frame(frame, w.len, &h, &p) == OCW_OK && ocw_decode_connection_decide(&p, &out) == OCW_E_MALFORMED);
     }
     {
-        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("drafted for you"), 0, {{0}}, {0}, 0, 0, 0, ocw_slice_str("Desk AI") };
+        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("drafted for you"), 0, {{0}}, {0}, 0, 0, 0, ocw_slice_str("Desk AI"), {0} };
         ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
         ocw_broadcast out;
         CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && slice_eq_str(out.via, "Desk AI") && slice_eq_str(out.body, "drafted for you"));
@@ -4129,16 +4129,62 @@ static void test_app_frames(void) {
               out.app.pending && out.app.app_key.len == 7 && out.app.manifest.len == 12);
     }
     {   /* A message one person sees: its body and blocks together within a body's cap. */
-        ocw_ephemeral in = { 99, 7, 13, 1700000000000ull, 41, ocw_slice_str("only you"), ocw_slice_str("[{\"type\":\"divider\"}]") };
+        ocw_ephemeral in = { 99, 7, 13, 1700000000000ull, 41, ocw_slice_str("only you"), ocw_slice_str("[{\"type\":\"divider\"}]"), {0}, {0} };
         ROUNDTRIP(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EPHEMERAL, h, p);
         ocw_ephemeral out;
         CHECK(ocw_decode_ephemeral(&p, &out) == OCW_OK && out.ephemeral_id == 99 && out.channel_id == 7 && out.author_id == 13 &&
               out.server_time == 1700000000000ull && out.thread_root == 41 && out.body.len == 8 && out.blocks.len == 20);
         static uint8_t big[OCW_MAX_BODY_SIZE];
         memset(big, 'a', sizeof big);
-        ocw_ephemeral over = { 1, 1, 1, 1, 0, { big, sizeof big }, ocw_slice_str("x") };
+        ocw_ephemeral over = { 1, 1, 1, 1, 0, { big, sizeof big }, ocw_slice_str("x"), {0}, {0} };
         ocw_wbuf_init(&w, frame, sizeof frame);
         CHECK(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &over) == OCW_E_TOO_LARGE);
+    }
+}
+
+/* An app's post under another name and icon (version 104): BROADCAST's
+ * icon beside its name, THREAD_REPLY's and EPHEMERAL's name and icon; an
+ * icon longer than any a post takes is malformed. */
+static void test_author_face_frames(void) {
+    static uint8_t frame[4096];
+    CHECK(OCW_PROTOCOL_VERSION == 104);
+    {
+        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("status"), 0, {{0}}, ocw_slice_str("Ops Bot"), 0, 0, 0, {0},
+                             ocw_slice_str(":fire:") };
+        ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
+        ocw_broadcast out;
+        CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && slice_eq_str(out.author_name, "Ops Bot") &&
+              slice_eq_str(out.author_icon, ":fire:") && slice_eq_str(out.body, "status"));
+    }
+    {   /* None: both empty. */
+        ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("plain"), 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
+        ROUNDTRIP(ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_BROADCAST, h, p);
+        ocw_broadcast out;
+        CHECK(ocw_decode_broadcast(&p, &out) == OCW_OK && out.author_name.len == 0 && out.author_icon.len == 0);
+    }
+    {
+        ocw_thread_reply in = { .message_id = 11, .channel_id = 7, .parent_id = 9, .author_id = 42, .server_time = 1001,
+                                .reply_count = 1, .body = ocw_slice_str("reply"), .author_name = ocw_slice_str("Ops Bot"),
+                                .author_icon = ocw_slice_str("https://img.example/i.png") };
+        ROUNDTRIP(ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_THREAD_REPLY, h, p);
+        ocw_thread_reply out;
+        CHECK(ocw_decode_thread_reply(&p, &out) == OCW_OK && slice_eq_str(out.author_name, "Ops Bot") &&
+              slice_eq_str(out.author_icon, "https://img.example/i.png") && slice_eq_str(out.body, "reply") && out.parent_id == 9);
+    }
+    {
+        ocw_ephemeral in = { 99, 7, 13, 5, 0, ocw_slice_str("only you"), ocw_slice_str(""), ocw_slice_str("Ops Bot"), ocw_slice_str(":fire:") };
+        ROUNDTRIP(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EPHEMERAL, h, p);
+        ocw_ephemeral out;
+        CHECK(ocw_decode_ephemeral(&p, &out) == OCW_OK && slice_eq_str(out.author_name, "Ops Bot") &&
+              slice_eq_str(out.author_icon, ":fire:") && slice_eq_str(out.body, "only you"));
+    }
+    {   /* An icon past the cap: refused by the decoder. */
+        static uint8_t big[OCW_AUTHOR_ICON_MAX + 1];
+        memset(big, 'a', sizeof big);
+        ocw_ephemeral in = { 1, 1, 1, 1, 0, ocw_slice_str("x"), ocw_slice_str(""), ocw_slice_str(""), { big, sizeof big } };
+        ROUNDTRIP(ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_EPHEMERAL, h, p);
+        ocw_ephemeral out;
+        CHECK(ocw_decode_ephemeral(&p, &out) == OCW_E_MALFORMED);
     }
 }
 
@@ -4934,6 +4980,7 @@ int run_protocol_tests(void) {
     test_scope_catalog();
     test_agent_frames();
     test_connection_frames();
+    test_author_face_frames();
     test_outgoing_webhook_frames();
     test_app_frames();
     test_release_notes_frames();

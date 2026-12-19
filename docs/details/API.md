@@ -199,7 +199,8 @@ own.
 
 A message read back (`conversations.history`, `.replies`, `reactions.get`,
 `chat.postMessage`'s `message`) carries its `blocks`, `team` (the workspace's
-`T` id) and, when an app's bot wrote it, `bot_id`, `app_id` and `bot_profile`
+`T` id) and, when an app's bot wrote it, `bot_id`, `app_id` and `bot_profile`,
+with `username` and `icons` when it posted under another name and icon
 ([APPS.md](./APPS.md) §7.3).
 
 `search.messages` reads the query as the clients' search box does: words and
@@ -272,6 +273,7 @@ member of, and those these methods put it in.
 | `conversations.create` | `channels:manage` | `name`, `is_private` | `channel` | `invalid_name_required`, `invalid_name_maxlength`, `invalid_name_specials`, `name_taken` |
 | `chat.postMessage` to a public channel it is not in | `chat:write.public` | as §8.3 | as §8.3 | as §8.3 |
 | `chat.postMessage` to a person's `U` id | `chat:write` and `im:write` | as §8.3; the DM is opened | as §8.3 | as §8.3 |
+| `chat.postMessage`, `chat.postEphemeral` under another name and icon | `chat:write.customize` | `username`, `icon_emoji` (`:name:`), `icon_url` (https); the emoji wins; a value that is not one is dropped | as each; read back with `subtype` `bot_message`, `username` and `icons` ([APPS.md](./APPS.md) §7.3) | none of its own |
 | `chat.postEphemeral` | `chat:write` | `channel`, `user`, `text`, `blocks`, `thread_ts` | `message_ts`; shown to that person alone, never stored | `user_not_in_channel`, `no_text`, `msg_too_long` |
 | `chat.meMessage` | `chat:write` | `channel`, `text` | `channel`, `ts`; posted as an action, read back with subtype `me_message` | `channel_not_found`, `no_text`, `msg_too_long`, `is_archived`, `content_blocked` |
 | `bots.info` | `users:read` | `bot` (a `B` id; the caller's own by default) | `bot{id,deleted,name,updated,app_id,user_id,icons}` | `bot_not_found` |

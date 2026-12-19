@@ -723,6 +723,7 @@ typedef struct {
     uint8_t  reclaimed;    /* FILE: bytes reclaimed; the row is a tombstone */
     char     emoji[40];    /* REACTION: the emoji */
     char     author_name[64]; /* MESSAGE: author display name ("" = fall back to id) */
+    char     author_icon[64]; /* MESSAGE / THREAD_REPLY / EPHEMERAL: the icon an app posted under, "" none */
     char     via[104];     /* MESSAGE / THREAD_REPLY: the AI client it came through, "" for none */
     char    *body;         /* heap; MESSAGE/ERROR/CHANNEL(name) only, else NULL */
     char     ws_audience[132]; /* WORKSPACE_INFO: the workspace's audience id, "" when not enrolled */

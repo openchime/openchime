@@ -228,8 +228,11 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 103** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 104** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 104 added the name and icon an app posts under (`chat:write.customize`,
+> [APPS.md](./APPS.md) §7.3): `author_icon` on `BROADCAST` (§5.3), `author_name`
+> and `author_icon` on `THREAD_REPLY` (§5.10) and `EPHEMERAL` (§5.16t). Version
 > 103 added an external app's OAuth client secret (`client_secret` in
 > `APP_SECRETS`, `ROTATE_APP_CLIENT_SECRET`) and an external select's options
 > (`APP_OPTIONS_GET`, `APP_OPTIONS`), all in §5.16t. Version
@@ -753,6 +756,7 @@ tenant-monotonic (ARCH-43).
 | `parent_id`    | u64  | The thread root of a reply also posted to the channel (REQ-062, §5.10), which a replay of the main scroll carries with it; `0` for a message that is not a reply. Since version 36. |
 | `call_id`      | u64  | The call a call message is about (kind `1`, §5.17); `0` for any other message, and for a missed-call line from before version 49. Since version 49. |
 | `via`          | str  | The AI client a person posted the message through ([AUTH.md](./AUTH.md) §8.13), which a client shows as "via <client>" beside the author; empty for any other message. Since version 51. |
+| `author_icon`  | str  | The icon an app posted it under ([APPS.md](./APPS.md) §7.3): an emoji's `:name:` or an https address, at most 500 bytes (more is malformed); empty for none. A client draws the emoji in the avatar's place and never fetches an address. Since version 104. |
 | `body`         | lstr | Message body (§7).                           |
 
 `broadcast_stored` is the daemon's answer to whether a broadcast mention
@@ -1878,6 +1882,8 @@ member of the channel:
 | `broadcast_stored` | u8 | As on `BROADCAST` (§5.3): `1` when the reply's send stored a broadcast mention (REQ-221). Since version 32. |
 | `also_channel` | u8  | `1` when the reply is also in the channel's main scroll (REQ-062): the client shows it there too, from this one frame. Since version 36. |
 | `via`         | str  | As on `BROADCAST` (§5.3): the AI client the reply came through, else empty. Since version 51. |
+| `author_name` | str  | The name an app posted it under ([APPS.md](./APPS.md) §7.3), else empty. Since version 104. |
+| `author_icon` | str  | As on `BROADCAST` (§5.3). Since version 104. |
 | `body`        | lstr | The reply body.                                          |
 
 `participant` is the only per-recipient field on a fan-out frame, so the daemon
@@ -4017,9 +4023,11 @@ refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
 **Commands, blocks and views.**
 
 - **`EPHEMERAL` (S → C), `0x01DF`** `{ ephemeral_id: u64, channel_id: u64,
-  author_id: u64, server_time: u64, thread_root: u64, body: str, blocks: str }`
-  — a message only this person sees: `chat.postEphemeral`, an app's answer, or
-  what the daemon tells them of a run. Never stored.
+  author_id: u64, server_time: u64, thread_root: u64, author_name: str,
+  author_icon: str, body: str, blocks: str }` — a message only this person
+  sees: `chat.postEphemeral`, an app's answer, or what the daemon tells them of
+  a run. Never stored. `author_name` and `author_icon` (version 104) the name
+  and icon the app posted it under, as on `BROADCAST` (§5.3), else empty.
 - **`APP_COMMANDS_GET` (C → S), `0x01E0`** `{ channel_id: u64 }`, answered
 - **`APP_COMMANDS` (S → C), `0x01E1`** `{ channel_id: u64, count: u16,
   entries: [ { install_id: u64, bot_user_id: u64, kind: u8, alias: u8,

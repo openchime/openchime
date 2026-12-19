@@ -104,7 +104,7 @@ static const char FIXTURE[] =
     "INSERT INTO polls(message_id,channel_id,multi,anonymous,close_at_ms,created_at_ms) VALUES (37,21,1,0,9000,7000),(38,21,0,1,NULL,7001);"
     "INSERT INTO poll_options(message_id,idx,label) VALUES (37,0,'Yes'),(37,1,'No'),(38,0,'Very'),(38,1,'No');"
     "INSERT INTO poll_votes(message_id,user_id,idx,voted_at_ms) VALUES (37,11,1,7100),(37,10,0,7050),(38,10,1,7200),(38,11,1,7201);"
-    "UPDATE messages SET also_channel=1 WHERE id=31; UPDATE messages SET author_name='Deploys', via='Helper' WHERE id=36;"
+    "UPDATE messages SET also_channel=1 WHERE id=31; UPDATE messages SET author_name='Deploys', author_icon=':rocket:', via='Helper' WHERE id=36;"
     "INSERT INTO forwards(message_id,src_channel,src_message,src_author,excerpt,n_attach,attach_name) VALUES (36,20,30,10,'Hello',1,'old.bin');";
 
 typedef struct { char dir[512], db_path[600], blobs[600], out[600]; sqlite3 *db; ocd_blobstore *bs; } fx;
@@ -302,27 +302,27 @@ static void test_export_files(void) {
     /* Messages: edited, a reply with its file, deleted (no body), a call message. */
     CHECK(has_line(d, "messages.jsonl", "{\"id\":\"30\",\"channel\":\"20\",\"author\":\"10\",\"created_ms\":3000,"
                                         "\"body\":\"Hello, \\\"world\\\"\\nline two\",\"edited_ms\":3500,\"thread_root\":null,"
-                                        "\"kind\":\"message\",\"call\":null,\"attachments\":[\"41\"],\"poll\":null,\"posted_as\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
+                                        "\"kind\":\"message\",\"call\":null,\"attachments\":[\"41\"],\"poll\":null,\"posted_as\":null,\"posted_icon\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
     CHECK(has_line(d, "messages.jsonl", "{\"id\":\"31\",\"channel\":\"20\",\"author\":\"12\",\"created_ms\":3001,"
                                         "\"body\":\"A reply\",\"edited_ms\":null,\"thread_root\":\"30\",\"kind\":\"message\","
-                                        "\"call\":null,\"attachments\":[\"40\"],\"poll\":null,\"posted_as\":null,\"via\":null,\"in_channel\":true,\"forward\":null}"));
+                                        "\"call\":null,\"attachments\":[\"40\"],\"poll\":null,\"posted_as\":null,\"posted_icon\":null,\"via\":null,\"in_channel\":true,\"forward\":null}"));
     CHECK(has_line(d, "messages.jsonl", "{\"id\":\"32\",\"channel\":\"20\",\"author\":\"11\",\"created_ms\":3002,"
                                         "\"body\":null,\"edited_ms\":null,\"thread_root\":null,\"kind\":\"message\","
-                                        "\"call\":null,\"attachments\":[],\"poll\":null,\"posted_as\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
+                                        "\"call\":null,\"attachments\":[],\"poll\":null,\"posted_as\":null,\"posted_icon\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
     CHECK(has_line(d, "messages.jsonl", "{\"id\":\"33\",\"channel\":\"20\",\"author\":\"10\",\"created_ms\":5000,"
                                         "\"body\":\"Standup\",\"edited_ms\":null,\"thread_root\":null,\"kind\":\"call\","
-                                        "\"call\":\"50\",\"attachments\":[],\"poll\":null,\"posted_as\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
+                                        "\"call\":\"50\",\"attachments\":[],\"poll\":null,\"posted_as\":null,\"posted_icon\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
     /* One a connection posted under a name of its own, with what it forwarded. */
     CHECK(has_line(d, "messages.jsonl", "{\"id\":\"36\",\"channel\":\"24\",\"author\":\"10\",\"created_ms\":6001,\"body\":\"the recording\",\"edited_ms\":null,\"thread_root\":null,"
-                                        "\"kind\":\"message\",\"call\":null,\"attachments\":[\"43\"],\"poll\":null,\"posted_as\":\"Deploys\",\"via\":\"Helper\",\"in_channel\":false,"
+                                        "\"kind\":\"message\",\"call\":null,\"attachments\":[\"43\"],\"poll\":null,\"posted_as\":\"Deploys\",\"posted_icon\":\":rocket:\",\"via\":\"Helper\",\"in_channel\":false,"
                                         "\"forward\":{\"channel\":\"20\",\"message\":\"30\",\"author\":\"10\",\"excerpt\":\"Hello\",\"files\":1,\"file\":\"old.bin\",\"action\":false}}"));
     /* Polls: options in their order and each vote; an anonymous one's counts, and nobody's name. */
     CHECK(has_line(d, "messages.jsonl", "{\"id\":\"37\",\"channel\":\"21\",\"author\":\"10\",\"created_ms\":7000,\"body\":\"Lunch?\",\"edited_ms\":null,\"thread_root\":null,"
                                         "\"kind\":\"message\",\"call\":null,\"attachments\":[],\"poll\":{\"multiple\":true,\"anonymous\":false,\"close_ms\":9000,\"options\":[\"Yes\",\"No\"],"
-                                        "\"counts\":[1,1],\"votes\":[{\"user\":\"10\",\"option\":0,\"at_ms\":7050},{\"user\":\"11\",\"option\":1,\"at_ms\":7100}]},\"posted_as\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
+                                        "\"counts\":[1,1],\"votes\":[{\"user\":\"10\",\"option\":0,\"at_ms\":7050},{\"user\":\"11\",\"option\":1,\"at_ms\":7100}]},\"posted_as\":null,\"posted_icon\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
     CHECK(has_line(d, "messages.jsonl", "{\"id\":\"38\",\"channel\":\"21\",\"author\":\"11\",\"created_ms\":7001,\"body\":\"Happy?\",\"edited_ms\":null,\"thread_root\":null,"
                                         "\"kind\":\"message\",\"call\":null,\"attachments\":[],\"poll\":{\"multiple\":false,\"anonymous\":true,\"close_ms\":null,\"options\":[\"Very\",\"No\"],"
-                                        "\"counts\":[0,2],\"votes\":null},\"posted_as\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
+                                        "\"counts\":[0,2],\"votes\":null},\"posted_as\":null,\"posted_icon\":null,\"via\":null,\"in_channel\":false,\"forward\":null}"));
     CHECK(lines_of(d, "messages.jsonl") == 8);                    /* 30-34 and 36-38: not 35 */
     /* The workspace's own: its profile fields, groups, bookmarks in their order, and emoji with the names they had. */
     CHECK(has_line(d, "profile_fields.jsonl", "{\"id\":\"90\",\"label\":\"Manager\",\"kind\":\"person\",\"section\":\"Work\",\"position\":0,\"created_ms\":1700}"));

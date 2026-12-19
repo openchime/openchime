@@ -1378,6 +1378,7 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     memcpy(e->author_name, b.author_name.ptr, an);
                     e->author_name[an] = '\0';
                 }
+                slice_into(e->author_icon, sizeof e->author_icon, b.author_icon);   /* an app's own icon */
                 e->body = body_for_ui(ctx, b.channel_id, b.body);
                 oca_queue_push(out, e);
                 /* Trailing attachment metadata (REQ-140): fold each onto the message. */
@@ -2266,6 +2267,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                     e->msg_kind = tr.kind;       /* a call's card in a thread (REQ-304) */
                     e->call_id = tr.call_id;
                     slice_into(e->via, sizeof e->via, tr.via);
+                    slice_into(e->author_name, sizeof e->author_name, tr.author_name);   /* an app's own name */
+                    slice_into(e->author_icon, sizeof e->author_icon, tr.author_icon);   /* and icon */
                     e->body = body_for_ui(ctx, tr.channel_id, tr.body);
                     oca_queue_push(out, e);
                     push_attachments(out, tr.channel_id, tr.message_id, tr.attach, tr.n_attach);
@@ -3474,6 +3477,8 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 e->author_id = ep.author_id;
                 e->server_time = ep.server_time;
                 e->parent_id = ep.thread_root;
+                slice_into(e->author_name, sizeof e->author_name, ep.author_name);
+                slice_into(e->author_icon, sizeof e->author_icon, ep.author_icon);
                 e->body = slice_text(ep.body);
                 if (ep.blocks.len) e->blocks = slice_text(ep.blocks);
                 oca_queue_push(to_ui, e);

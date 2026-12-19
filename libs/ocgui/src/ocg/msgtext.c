@@ -12,6 +12,7 @@
 #include "ocg/ui.h"
 #include "oct/mathlayout.h"
 #include "oca/transcript.h"
+#include "oca/complete.h"   /* what stands for an author (oca_msg_face) */
 
 #define REPLY_ROW_H OCG_UIS(26.0f)     /* the "N replies" row under a thread's parent */
 
@@ -2620,8 +2621,17 @@ void ocg_msgtext_draw_message(ocg_gfx *rt, const oca_model *m, const oca_msg *ms
         /* Avatar: the author's photo, or a coloured tile with their initial. */
         const char *nm = msg->author_name[0] ? msg->author_name : oca_model_user_name(m, msg->author_id);
         if (!nm || !nm[0]) nm = "user";
-        ocg_draw_user_avatar(rt, m, msg->author_id, nm, ocg_draw_rf(ax, ty, ax + OCG_AVA, ty + OCG_AVA),
-                         ocg_draw_avatar());
+        /* An app's post under an emoji (APPS.md §7.3): the emoji in the
+         * avatar's place; any other, the author's own. */
+        ocg_rectf ab = ocg_draw_rf(ax, ty, ax + OCG_AVA, ty + OCG_AVA);
+        const char *glyph = NULL;
+        uint64_t custom = 0;
+        int face = oca_msg_face(m, msg, &glyph, &custom);
+        if (face && glyph) ocg_draw_emoji_glyph(rt, glyph, ab);
+        else if (face && !ocg_draw_avatar_image(rt, custom, ab, 3.0f, 1)) {
+            ocg_draw_avatar_want(custom);
+            ocg_draw_user_avatar(rt, m, msg->author_id, nm, ab, ocg_draw_avatar());
+        } else if (!face) ocg_draw_user_avatar(rt, m, msg->author_id, nm, ab, ocg_draw_avatar());
 
         /* Author, then the time INLINE beside it — Slack's shape, and the one
          * that reads as "alice said this at 10:25" rather than as a mail client's

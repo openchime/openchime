@@ -1393,7 +1393,7 @@ void ocd_nl_result_call_started(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbr
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_slice body = { r->body, r->body_len };
         ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_CALL,
-                           body, 0, {{0}}, {0}, 0, 0, r->call_id, {0} };
+                           body, 0, {{0}}, {0}, 0, 0, r->call_id, {0}, {0} };
         ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
         size_t blen = w.len;
         ocd_nl_fanout_members(ep, conns, r->members, r->n_members, 0, ocd_nl_enc, blen);
@@ -1474,7 +1474,7 @@ void ocd_nl_result_recording_done(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice body = { r->body, r->body_len };
     ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE,
-                       body, 0, {{0}}, {0}, 0, 0, 0, {0} };
+                       body, 0, {{0}}, {0}, 0, 0, 0, {0}, {0} };
     ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
     ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
     size_t blen = w.len;

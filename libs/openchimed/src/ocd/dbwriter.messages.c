@@ -1100,6 +1100,20 @@ static int body_blank(sqlite3 *db, const ocd_job *j) {
     return 1;
 }
 
+/* The name and icon an app asked to post under (chat:write.customize), on the
+ * message just stored, before anything reads it back. */
+static void store_face(sqlite3 *db, uint64_t mid, const ocd_job *j) {
+    if (!j->author_name && !j->author_icon) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE messages SET author_name=?2, author_icon=?3 WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)mid);
+        if (j->author_name) sqlite3_bind_text(st, 2, j->author_name, -1, SQLITE_STATIC);
+        if (j->author_icon) sqlite3_bind_text(st, 3, j->author_icon, -1, SQLITE_STATIC);
+        sqlite3_step(st);
+    }
+    sqlite3_finalize(st);
+}
+
 ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -1189,6 +1203,7 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
         r->type = OCD_RES_REPLY_ERR; r->err_code = OCW_ERR_INTERNAL; return r;
     }
     uint64_t mid = (uint64_t)sqlite3_last_insert_rowid(db);
+    store_face(db, mid, j);
     /* A reply's mentions are stored exactly as a channel message's are. They
      * were not, and nothing downstream could work without them: the push
      * MENTIONS branch, the activity feed's mention arm and the reader's
@@ -1245,6 +1260,8 @@ ocd_dbres *ocd_dbw_process_send_reply(sqlite3 *db, const ocd_job *j) {
     r->parent_id = root;
     r->reply_count = count;
     r->also_channel = j->also_channel ? 1 : 0;
+    if (j->author_name) r->author_name = strdup(j->author_name);   /* an app's own name and icon */
+    if (j->author_icon) r->author_icon = strdup(j->author_icon);
     if (j->via && j->via[0]) r->via = strdup(j->via);
     if (j->blocks) r->blocks = strdup(j->blocks);
     ocd_dbw_append_action(db, r, mid, j->channel_id, 1);   /* always: the client pairs them (ARCH-115) */
@@ -1382,7 +1399,8 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
             "SELECT m.channel_id, m.author_id, COALESCE(m.body,''), COALESCE(m.parent_id,0), m.kind,"
             "       u.kind <> 'human', EXISTS(SELECT 1 FROM actions a WHERE a.message_id=m.id),"
             "       COALESCE(m.deleted_by, 0), m.created_at_ms,"
-            "       COALESCE((SELECT p.created_at_ms FROM messages p WHERE p.id = m.parent_id), 0), m.also_channel"
+            "       COALESCE((SELECT p.created_at_ms FROM messages p WHERE p.id = m.parent_id), 0), m.also_channel,"
+            "       COALESCE(m.author_name,''), COALESCE(m.author_icon,'')"
             "  FROM messages m JOIN users u ON u.id = m.author_id WHERE m.id=?1;", -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
         return;
@@ -1403,11 +1421,14 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     char ts[OCD_WEBAPI_TS_MAX], pts[OCD_WEBAPI_TS_MAX];
     ocd_webapi_ts(ts, (uint64_t)sqlite3_column_int64(st, 8), mid);
     ocd_webapi_ts(pts, (uint64_t)sqlite3_column_int64(st, 9), parent);
+    /* The name and icon a bot posted under (chat:write.customize). */
+    char *face = bot ? strdup((const char *)sqlite3_column_text(st, 11)) : NULL;
+    char *icon = bot ? strdup((const char *)sqlite3_column_text(st, 12)) : NULL;
     sqlite3_finalize(st);
     if (what == OWH_MSG_NEW && body) owh_app_mention(db, mid, cid, author, body, blen, ts, parent ? pts : NULL);
     size_t n = 0;
     uint64_t *ids = body ? ocd_dbw_owh_wanted(db, cid, "message", &n) : NULL;
-    if (!n) { free(ids); free(body); return; }
+    if (!n) { free(ids); free(body); free(face); free(icon); return; }
     const char *text = body;
     size_t tlen = blen;
     if (action && tlen >= 3 && strncmp(text, "/me", 3) == 0) {    /* the action's words, "/me" gone */
@@ -1431,7 +1452,18 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
         else if (what == OWH_MSG_NEW && bot) ocd_dbw_sb_str(&m, ",\"subtype\":\"bot_message\"");
         else if (what == OWH_MSG_NEW && action) ocd_dbw_sb_str(&m, ",\"subtype\":\"me_message\"");
         if (what == OWH_MSG_NEW) ocd_dbw_sb_fmt(&m, ",\"channel\":\"%c%llu\",\"channel_type\":\"%s\"", cp, c, ctype);
-        ocd_dbw_sb_fmt(&m, ",\"user\":\"U%llu\",\"text\":", u);
+        ocd_dbw_sb_fmt(&m, ",\"user\":\"U%llu\"", u);
+        if (face && face[0]) { ocd_dbw_sb_str(&m, ",\"username\":"); ocd_dbw_sb_jstr(&m, face); }
+        if (icon && icon[0] == ':') { ocd_dbw_sb_str(&m, ",\"icons\":{\"emoji\":"); ocd_dbw_sb_jstr(&m, icon); ocd_dbw_sb_str(&m, "}"); }
+        else if (icon && icon[0]) {
+            static const char *const SIZES[] = { "image_36", "image_48", "image_72" };
+            for (int k = 0; k < 3; k++) {
+                ocd_dbw_sb_fmt(&m, "%s\"%s\":", k ? "," : ",\"icons\":{", SIZES[k]);
+                ocd_dbw_sb_jstr(&m, icon);
+            }
+            ocd_dbw_sb_str(&m, "}");
+        }
+        ocd_dbw_sb_str(&m, ",\"text\":");
         ocd_dbw_owh_text(db, &m, cid, text, tlen);
         ocd_dbw_sb_fmt(&m, ",\"ts\":\"%s\"", ts);
         if (parent) ocd_dbw_sb_fmt(&m, ",\"thread_ts\":\"%s\"", pts);
@@ -1451,6 +1483,8 @@ static void owh_message(sqlite3 *db, uint64_t mid, int what) {
     free(b.p);
     free(ids);
     free(body);
+    free(face);
+    free(icon);
 }
 
 /* A reaction added to or taken from message `mid` by `uid`. */
@@ -2077,6 +2111,7 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
         return r;
     }
     uint64_t mid = (uint64_t)sqlite3_last_insert_rowid(db);
+    store_face(db, mid, j);
     /* Collected during resolution and carried back so the sender can be told
      * (REQ-287); the message itself is stored either way. */
     r->unres.channel_id = j->channel_id;
@@ -2126,7 +2161,9 @@ ocd_dbres *ocd_dbw_process_send(sqlite3 *db, const ocd_job *j) {
     r->type = OCD_RES_SEND_OK;
     r->message_id = mid;
     r->server_time = ts;
-    r->author_name = lookup_display_name(db, j->user_id);   /* name for the live BROADCAST */
+    /* The name for the live BROADCAST: the one an app posted under, else the author's. */
+    r->author_name = j->author_name ? strdup(j->author_name) : lookup_display_name(db, j->user_id);
+    if (j->author_icon) r->author_icon = strdup(j->author_icon);
     if (j->via && j->via[0]) r->via = strdup(j->via);
     if (j->blocks) r->blocks = strdup(j->blocks);
     /* Read the reference back rather than echoing what was asked for: what the

@@ -813,6 +813,22 @@ static char *message_via(sqlite3 *db, uint64_t message_id) {
     return out;
 }
 
+/* The name and icon an app posted a message under (chat:write.customize),
+ * heap, NULL each for none; `name` may be NULL when only the icon is wanted. */
+static void message_face(sqlite3 *db, uint64_t message_id, char **name, char **icon) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT COALESCE(author_name,''), COALESCE(author_icon,'') FROM messages WHERE id=?1;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)message_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *n = (const char *)sqlite3_column_text(st, 0), *i = (const char *)sqlite3_column_text(st, 1);
+            if (name && n && n[0]) *name = strdup(n);
+            if (i && i[0]) *icon = strdup(i);
+        }
+    }
+    sqlite3_finalize(st);
+}
+
 /* Return a thread's replies (REQ-060), oldest first. Errors are carried on the
  * OCD_RES_THREAD result via err_code (net thread emits an ERROR then). */
 ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
@@ -858,6 +874,7 @@ ocd_dbres *ocd_dbw_process_list_thread(sqlite3 *db, const ocd_job *j) {
         if (b && blen > 0) { m->body = malloc((size_t)blen); if (m->body) { memcpy(m->body, b, (size_t)blen); m->body_len = (size_t)blen; } }
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         m->via = message_via(db, m->message_id);
+        message_face(db, m->message_id, &m->author_name, &m->author_icon);
         m->blocks = ocd_dbw_message_blocks(db, m->message_id);
         ocd_dbw_load_message_attachments(db, m->message_id, m->attach, &m->n_attach);  /* REQ-140 */
         n++;
@@ -1460,6 +1477,7 @@ ocd_dbres *ocd_dbw_process_backfill(sqlite3 *db, const ocd_job *j) {
             m->saved     = m->saved_at != 0;
             m->kind      = (uint8_t)sqlite3_column_int(st, 10);
             m->via       = message_via(db, m->message_id);
+            message_face(db, m->message_id, NULL, &m->author_icon);
             m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
             m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
             m->collapsed = (uint8_t)sqlite3_column_int(st, 11);
@@ -1668,6 +1686,7 @@ ocd_dbres *ocd_dbw_process_history(sqlite3 *db, const ocd_job *j) {
         m->saved     = m->saved_at != 0;
         m->kind      = (uint8_t)sqlite3_column_int(st, 10);
         m->via       = message_via(db, m->message_id);
+        message_face(db, m->message_id, NULL, &m->author_icon);
         m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         m->collapsed = (uint8_t)sqlite3_column_int(st, 11);
@@ -1771,6 +1790,7 @@ static size_t search_rows(sqlite3 *db, uint64_t chan, uint64_t user, uint64_t be
         m->kind      = (uint8_t)sqlite3_column_int(st, 5);
         m->collapsed = (uint8_t)sqlite3_column_int(st, 6);
         m->via       = message_via(db, m->message_id);
+        message_face(db, m->message_id, NULL, &m->author_icon);
         m->blocks    = ocd_dbw_message_blocks(db, m->message_id);
         m->broadcast_stored = ocd_dbw_broadcast_stored(db, m->message_id);
         ocd_dbw_load_message_attachments(db, m->message_id, m->attach, &m->n_attach);

@@ -91,6 +91,12 @@ const char     *oca_emoji_category_name(uint8_t category);
  * older spellings that shipped before the catalogue was expanded, so a message
  * already stored with `:sweat_smile:` keeps rendering. */
 const char     *oca_emoji_by_name(const char *name);
+/* What stands for a message's author (docs/details/APPS.md §7.3): 1 when the
+ * emoji an app posted it under does, as a catalogue emoji in `*glyph` or a
+ * workspace's own in `*custom` (its image's attachment id); 0 when the
+ * author's own avatar does -- for no icon, an emoji nobody knows, and an
+ * address, which a client never fetches (§7.1). */
+int oca_msg_face(const oca_model *m, const oca_msg *msg, const char **glyph, uint64_t *custom);
 
 /* Fill `out` with catalogue entries matching `query` (matched against the
  * shortcode and the keywords; an empty or NULL query matches everything, in

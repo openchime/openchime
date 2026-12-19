@@ -770,7 +770,7 @@ static void build_rows(rows_t *r, const oca_model *m, const oca_channel *ch, uin
     for (size_t i = 0; i < m->n_ephemerals; i++) {
         const oca_ephemeral *e = &m->ephemerals[i];
         if (e->channel_id != ch->channel_id) continue;
-        const char *who = oca_model_user_name(m, e->author_id);
+        const char *who = e->author_name[0] ? e->author_name : oca_model_user_name(m, e->author_id);
         char *btext = e->blocks ? ocui_blocks_text(e->blocks) : NULL;
         const char *said = btext ? btext : e->body ? e->body : "";
         char *line = malloc(strlen(said) + 160);

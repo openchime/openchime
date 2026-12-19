@@ -1359,3 +1359,16 @@ void oca_emoji_usage_parse(oca_emoji_usage *u, const char *s) {
         s = e + 1;
     }
 }
+
+int oca_msg_face(const oca_model *m, const oca_msg *msg, const char **glyph, uint64_t *custom) {
+    *glyph = NULL;
+    *custom = 0;
+    const char *ic = msg ? msg->author_icon : "";
+    size_t n = strlen(ic);
+    if (n < 3 || ic[0] != ':' || ic[n - 1] != ':') return 0;   /* none, or an address */
+    char name[64];
+    snprintf(name, sizeof name, "%.*s", (int)(n - 2), ic + 1);
+    if ((*glyph = oca_emoji_by_name(name)) != NULL) return 1;
+    if (m && (*custom = oca_model_custom_emoji(m, name)) != 0) return 1;
+    return 0;
+}

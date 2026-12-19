@@ -2816,6 +2816,12 @@ static const char M0135_DELIVERY_FIRST_AT[] =
     "ALTER TABLE webhook_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;"
     "ALTER TABLE app_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;";
 
+/* The icon an app posted a message under (chat:write.customize,
+ * docs/details/APPS.md §7.3): an emoji's `:name:` or an https address, NULL
+ * for none. Its name is the column a webhook's is, author_name. */
+static const char M0136_AUTHOR_ICON[] =
+    "ALTER TABLE messages ADD COLUMN author_icon TEXT;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2952,6 +2958,7 @@ const ocd_migration ocd_migrations[] = {
     { 133, M0133_APPS },
     { 134, M0134_APP_CLIENT_SECRET },
     { 135, M0135_DELIVERY_FIRST_AT },
+    { 136, M0136_AUTHOR_ICON },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

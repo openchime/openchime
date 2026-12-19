@@ -287,7 +287,9 @@ void ocd_nl_app_icon_stored(ocd_dbwriter *dbw, const ocd_xfer_job *x) {
 
 void ocd_nl_result_ephemeral(int ep, conn **conns, const ocd_dbres *r) {
     ocw_ephemeral m = { r->message_id, r->channel_id, r->author_id, r->server_time, r->parent_id,
-                        { r->body, r->body_len }, ocw_slice_str(r->blocks ? r->blocks : "") };
+                        { r->body, r->body_len }, ocw_slice_str(r->blocks ? r->blocks : ""),
+                        ocw_slice_str(r->author_name ? r->author_name : ""),
+                        ocw_slice_str(r->author_icon ? r->author_icon : "") };
     ocw_wbuf w;
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     if (ocw_encode_ephemeral(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK) ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len);

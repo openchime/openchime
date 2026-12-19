@@ -291,7 +291,7 @@ void ocd_nl_result_webhook_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_d
     /* Fan the posted message out to connected members (like SEND_OK)... */
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice body = { r->body, r->body_len };
-    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
     b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");   /* webhook label (REQ-170) */
     ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
     size_t blen = w.len;

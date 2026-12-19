@@ -183,6 +183,7 @@ Every message in an exported channel, thread replies included.
 | `attachments` | The ids of its files, in `attachments.jsonl`; `[]` for none. | derived: the `attachments` rows whose `message_id` is this message |
 | `poll` | `null`, or the message's poll, whose question is its `body`: `{multiple, anonymous, close_ms, options, counts, votes}`. `options` are the labels in their order, and `counts` the votes each had. `votes` is `{user, option, at_ms}` each, `option` counting from 0. | `polls`, `poll_options`, `poll_votes` |
 | `posted_as` | The name it was posted under, where that was not its author's: a webhook's, say. `null` otherwise. | `messages.author_name` |
+| `posted_icon` | The icon an app posted it under ([APPS.md](./APPS.md) §7.3): an emoji's `:name:` or an https address. `null` otherwise. An import keeps it only when it is one. | `messages.author_icon` |
 | `via` | The connection it was posted through, by name; `null` for none. | `messages.via` |
 | `in_channel` | `true` for a reply that was also sent to the channel. | `messages.also_channel` |
 | `forward` | `null`, or for a forwarded message what it showed of the one it came from: `{channel, message, author, excerpt, files, file, action}`. `excerpt` is the text as it was then, `files` how many files it had and `file` the first one's name. `channel` and `message` may name ones the export does not have. | `forwards` |

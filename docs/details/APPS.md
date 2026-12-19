@@ -133,13 +133,14 @@ An in-workspace example:
 
 - An app asks for named **scopes**; an owner or admin approves them at install,
   each shown with its description. Nothing an app may call or receive is
-  outside them. The catalog (35 scopes) is `libs/ocwire/src/ocw/scopes.c`,
+  outside them. The catalog (36 scopes) is `libs/ocwire/src/ocw/scopes.c`,
   shared with agents; [API.md](./API.md) gives each method's scope.
 - **Narrowed by membership.** A bot reads and posts only in conversations it is
   in, and hears events only from them, except `chat:write.public` (post in a
   public channel it is not in).
 - **Bot-only scopes**: `im:write` and `mpim:write` (open a DM or group DM),
-  `channels:join`, `channels:manage`, `chat:write.public`, `commands`,
+  `channels:join`, `channels:manage`, `chat:write.public`,
+  `chat:write.customize` (post under another name and icon, §7.3), `commands`,
   `app_mentions:read`; and `im:read`, `mpim:read` and `mpim:history`, with
   which a bot lists and reads the DMs and group DMs it is part of
   (`conversations.list` with `types=im,mpim`, `.info`, `.members`,
@@ -303,6 +304,25 @@ sent them, `team` (the workspace's `T` id), and, for an app's bot, `bot_id`
 the same bot (`bot` defaults to the caller's own; another unknown is
 `bot_not_found`). `chat.meMessage` posts an action ("/me …"), read back with
 subtype `me_message`.
+
+**Its own name and icon.** A bot holding `chat:write.customize` may post under
+another name and icon, as in Slack:
+
+- `chat.postMessage` and `chat.postEphemeral` take `username`, `icon_emoji`
+  (a `:name:` shortcode) and `icon_url` (https only); `icon_emoji` wins over
+  `icon_url`. `chat.scheduleMessage` and `chat.update` take none of them.
+- A value that is not one is dropped and the post still made, as Slack lists no
+  error for them: a name of control characters, an emoji that is not a
+  shortcode, an address that is not https or longer than 500 bytes. A name is
+  cut to 80 bytes. Without the scope, or for an agent, all three are ignored.
+- The name is stored where an incoming webhook's is (`messages.author_name`),
+  the icon beside it (`author_icon`). Read back and in `message` events, the
+  message has `subtype: bot_message`, `username`, and `icons` with `emoji`, or
+  `image_36`, `image_48` and `image_72` each the address, beside `bot_id` and
+  `bot_profile`.
+- Clients show the name, and the emoji in the avatar's place, a catalogue
+  emoji or the workspace's own. An address is never fetched (§7.1): the bot's
+  own picture stands for it. The terminal client shows the name.
 
 ### 7.4 External selects
 

@@ -3329,7 +3329,10 @@ static void result_reply_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *
                                 * says so, to every member, so a client shows
                                 * the reply once, in both places. */
                                .also_channel = r->also_channel,
-                               .via = ocw_slice_str(r->via ? r->via : "") };
+                               .via = ocw_slice_str(r->via ? r->via : ""),
+                               /* The name and icon an app posted it under. */
+                               .author_name = ocw_slice_str(r->author_name ? r->author_name : ""),
+                               .author_icon = ocw_slice_str(r->author_icon ? r->author_icon : "") };
         tr.n_attach = ocd_nl_fill_attach_entries(tr.attach, r->attach, r->n_attach);
 
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);

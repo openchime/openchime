@@ -47,6 +47,8 @@ static const ocw_scope CATALOG[] = {
     { "im:read",            "See the direct messages it is part of" },
     { "mpim:read",          "See the group direct messages it is part of" },
     { "mpim:history",       "Read group direct messages it is part of" },
+    /* An app's bot's alone: a post under another name and icon. */
+    { "chat:write.customize", "Post with a custom name and icon" },
 };
 #define N_SCOPES (sizeof CATALOG / sizeof CATALOG[0])
 _Static_assert(N_SCOPES <= OCW_SCOPES_MAX, "the catalog outgrew what the clients list");

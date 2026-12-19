@@ -83,7 +83,7 @@ void ocd_nl_search_hits_fanout(int ep, conn **conns, const ocd_dbres *r) {
     /* The message as each search channel's own, at its top level. */
     for (size_t i = 0; i < r->n_sc_hits; i++) {
         ocw_broadcast b = { r->message_id, r->sc_hits[i].channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE,
-                           { r->body, r->body_len }, 0, {{0}}, ocw_slice_str(r->author_name ? r->author_name : ""), 0, 0, 0, {0} };
+                           { r->body, r->body_len }, 0, {{0}}, ocw_slice_str(r->author_name ? r->author_name : ""), 0, 0, 0, {0}, {0} };
         ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
         ocw_wbuf w;
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);

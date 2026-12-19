@@ -18792,6 +18792,79 @@ static void test_app_bot_api(void) {
     CHECK(r && r->type == OCD_RES_EPHEMERAL && r->user_id == bob && r->channel_id == dm);
     ocd_dbres_free(r);
 
+    /* Its own name and icon (chat:write.customize): without the scope, all
+     * three ignored; with it, the name and the emoji, which wins over an
+     * address; an address that is not https, or an emoji that is not one,
+     * dropped and the post made. Read back as Slack writes it. */
+    {
+        static const char FACE[] = "&username=%20Ops%20Bot%20&icon_emoji=:Fire:&icon_url=https://img.example/i.png";
+        char f2[300];
+        snprintf(f2, sizeof f2, "channel=D%llu&text=plain" "%s", (unsigned long long)dm, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SEND_OK && !r->author_icon && r->author_name && strcmp(r->author_name, "Ops Bot") != 0);
+        ocd_dbres_free(r);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='plain'"
+                            " AND author_name IS NULL AND author_icon IS NULL;", dm) == 1);
+        CHECK(!strstr(body, "\"username\"") && !strstr(body, "\"emoji\""));
+
+        snprintf(f2, sizeof f2, "channel=D%llu&text=dressed" "%s", (unsigned long long)dm, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SEND_OK && r->author_name && !strcmp(r->author_name, "Ops Bot") &&
+              r->author_icon && !strcmp(r->author_icon, ":fire:"));
+        uint64_t dressed = r ? r->message_id : 0;
+        ocd_dbres_free(r);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE id=?1 AND author_name='Ops Bot' AND author_icon=':fire:';", dressed) == 1);
+        CHECK(strstr(body, "\"subtype\":\"bot_message\",\"username\":\"Ops Bot\"") &&
+              strstr(body, "\"icons\":{\"emoji\":\":fire:\"}") && strstr(body, "\"bot_id\":\"B"));
+
+        /* An address alone: as each size. One that is not https: dropped. */
+        snprintf(f2, sizeof f2, "channel=D%llu&text=pictured&icon_url=https://img.example/i.png", (unsigned long long)dm);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->author_icon && !strcmp(r->author_icon, "https://img.example/i.png"));
+        ocd_dbres_free(r);
+        CHECK(strstr(body, "\"icons\":{\"image_36\":\"https://img.example/i.png\",\"image_48\":\"https://img.example/i.png\","
+                           "\"image_72\":\"https://img.example/i.png\"}") != NULL);
+        snprintf(f2, sizeof f2, "channel=D%llu&text=insecure&icon_url=http://img.example/i.png&icon_emoji=:no%%20way:", (unsigned long long)dm);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, body, sizeof body));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_SEND_OK && !r->author_icon);
+        ocd_dbres_free(r);
+        CHECK(ret_count(db, "SELECT COUNT(*) FROM messages WHERE channel_id=?1 AND CAST(body AS TEXT)='insecure' AND author_icon IS NULL;", dm) == 1);
+
+        /* A reply carries both; so does a message only one person sees. */
+        char ts[OCD_WEBAPI_TS_MAX];
+        ocd_webapi_ts(ts, (uint64_t)ret_count(db, "SELECT created_at_ms FROM messages WHERE id=?1;", dressed), dressed);
+        snprintf(f2, sizeof f2, "channel=D%llu&text=answer&thread_ts=%s" "%s", (unsigned long long)dm, ts, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_POST, f2), NULL, NULL, 0));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_REPLY_OK && r->author_name && !strcmp(r->author_name, "Ops Bot") &&
+              r->author_icon && !strcmp(r->author_icon, ":fire:"));
+        ocd_dbres_free(r);
+        snprintf(f2, sizeof f2, "channel=D%llu&user=U%llu&text=aside" "%s", (unsigned long long)dm, (unsigned long long)bob, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write chat:write.customize", OCD_WA_CHAT_EPHEMERAL, f2), NULL, NULL, 0));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_EPHEMERAL && r->author_name && !strcmp(r->author_name, "Ops Bot") &&
+              r->author_icon && !strcmp(r->author_icon, ":fire:"));
+        ocd_dbres_free(r);
+        snprintf(f2, sizeof f2, "channel=D%llu&user=U%llu&text=aside" "%s", (unsigned long long)dm, (unsigned long long)bob, FACE);
+        CHECK(bot_ok(bot_call(w, bot, "chat:write", OCD_WA_CHAT_EPHEMERAL, f2), NULL, NULL, 0));
+        r = wait_result(w);
+        CHECK(r && r->type == OCD_RES_EPHEMERAL && !r->author_name && !r->author_icon);
+        ocd_dbres_free(r);
+
+        /* Read back in the conversation's history as it was posted. */
+        sqlite3 *rd = NULL;
+        CHECK(raw_open(db, &rd) == SQLITE_OK);
+        snprintf(f2, sizeof f2, "channel=D%llu&limit=10", (unsigned long long)dm);
+        CHECK(bot_ok(bot_read(rd, bot, "im:history", OCD_WA_CONV_HISTORY, f2), NULL, body, sizeof body));
+        CHECK(strstr(body, "\"username\":\"Ops Bot\"") && strstr(body, "\"icons\":{\"emoji\":\":fire:\"}") &&
+              strstr(body, "\"text\":\"dressed\""));
+        sqlite3_close(rd);
+    }
+
     /* An agent names no DM: as one that does not exist. */
     snprintf(form, sizeof form, "channel=D%llu&text=x", (unsigned long long)dm);
     r = webapi_write(w, bot, 77, OCD_WA_CHAT_POST, form, NULL);

@@ -1040,6 +1040,10 @@ typedef struct ocd_job {
      * on an EDIT, blocks_set 1 replaces them (NULL takes them away), 0 keeps. */
     char          *blocks;
     uint8_t        blocks_set;
+    /* SEND, SEND_REPLY: the name and icon an app posts under
+     * (chat:write.customize), heap, NULL for its own; the icon an emoji's
+     * `:name:` or an https address. */
+    char          *author_name, *author_icon;
     uint32_t       oa_lifetime;
     uint8_t        oa_approve, oa_all;
     uint64_t       oa_conn_id;
@@ -2071,6 +2075,7 @@ typedef struct {
     ocd_attach_meta attach[OCW_MAX_ATTACH];  /* linked attachments (REQ-140) */
     size_t         n_attach;
     char    *author_name;  /* heap; override display name (webhooks), else NULL */
+    char    *author_icon;  /* heap; the icon an app posted it under, else NULL */
     /* Pin state (REQ-230). A BROADCAST carries none, so without this every pin
      * vanished the moment a client reloaded — the same defect the reaction
      * replay above exists to prevent. */
@@ -2190,6 +2195,7 @@ typedef struct ocd_dbres {
     uint16_t       unres_total;     /* everyone it could not reach, beyond unres's eight (REQ-308) */
     size_t         n_attach;
     char          *author_name;  /* heap; SEND_OK/WEBHOOK_POSTED override name, else NULL */
+    char          *author_icon;  /* heap; SEND_OK/REPLY_OK/EPHEMERAL: the icon an app posted under, else NULL */
     /* SEND_OK, REPLY_OK, RESTORE_OK, WEBHOOK_POSTED, NOTICE: the send stored
      * a broadcast mention row, so a broadcast in the body notifies (REQ-221). */
     uint8_t        broadcast_stored;

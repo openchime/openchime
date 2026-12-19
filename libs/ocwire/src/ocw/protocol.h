@@ -475,8 +475,16 @@
  * APP_SECRETS gains `client_secret`, an external app's OAuth client secret;
  * ROTATE_APP_CLIENT_SECRET (0x01F0) makes it anew; APP_OPTIONS_GET (0x01EE)
  * asks an app for an external select's options, answered APP_OPTIONS
- * (0x01EF). */
-#define OCW_PROTOCOL_VERSION 103u
+ * (0x01EF).
+ *
+ * 104: an app's post under another name and icon (chat:write.customize,
+ * docs/details/APPS.md §7.3). BROADCAST gains `author_icon`; THREAD_REPLY
+ * gains `author_name` and `author_icon`; EPHEMERAL gains both. Each after
+ * the fields before it in the fixed part, ahead of the body. */
+#define OCW_PROTOCOL_VERSION 104u
+/* An icon a message was posted under: an emoji's `:name:` or an https
+ * address, at most this many bytes. */
+#define OCW_AUTHOR_ICON_MAX 500u
 #define OCW_ALT_TEXT_MAX 1000u   /* bytes of UTF-8 */
 /* A channel's bookmarks: how many, and how long a title and an address. */
 #define OCW_MAX_BOOKMARKS        32u
@@ -1712,7 +1720,10 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t author_id; u
                  uint8_t broadcast_stored;
                  uint64_t parent_id;
                  uint64_t call_id;
-                 ocw_slice via; } ocw_broadcast;
+                 ocw_slice via;
+                 /* The icon an app posted it under, empty for none (version
+                  * 104): after `via`, ahead of the body. */
+                 ocw_slice author_icon; } ocw_broadcast;
 typedef struct { uint64_t channel_id; uint64_t message_id; } ocw_client_ack;
 /* A member's read cursor in a channel advanced (REQ-090 seen-by). */
 typedef struct { uint64_t channel_id; uint64_t user_id; uint64_t message_id; } ocw_read_cursor;
@@ -2038,7 +2049,10 @@ typedef struct { uint64_t message_id; uint64_t channel_id; uint64_t parent_id; u
                  ocw_slice via;
                  /* As of protocol 58: the reply's kind (OCW_MSG_KIND_*) and, for a
                   * call's message, its call -- after also_channel on the wire. */
-                 uint8_t kind; uint64_t call_id; } ocw_thread_reply;
+                 uint8_t kind; uint64_t call_id;
+                 /* As of protocol 104: the name and icon an app posted it
+                  * under, empty for its own -- after `via`, ahead of the body. */
+                 ocw_slice author_name, author_icon; } ocw_thread_reply;
 typedef struct { uint64_t channel_id; uint64_t parent_id; } ocw_list_thread;
 /* THREAD is the terminator of a LIST_THREAD response: the daemon streams the
  * replies as THREAD_REPLY frames (each self-framed, so a 64KB body is fine),
@@ -3047,8 +3061,11 @@ typedef struct { uint8_t op; ocw_slice code; } ocw_app_code;
  * command): in `channel_id`, by `author_id`, at `server_time`; `ephemeral_id`
  * names it on this connection alone; `thread_root` 0 or the thread it is in;
  * `blocks` its Block Kit JSON, "" for none; the two together at most
- * OCW_MAX_BODY_SIZE. Never stored, gone on reload. */
-typedef struct { uint64_t ephemeral_id, channel_id, author_id, server_time, thread_root; ocw_slice body, blocks; } ocw_ephemeral;
+ * OCW_MAX_BODY_SIZE. Never stored, gone on reload. `author_name` and
+ * `author_icon` the name and icon an app posted it under, empty for its own
+ * (version 104), after `thread_root`. */
+typedef struct { uint64_t ephemeral_id, channel_id, author_id, server_time, thread_root; ocw_slice body, blocks;
+                 ocw_slice author_name, author_icon; } ocw_ephemeral;
 /* A message's blocks (docs/details/APPS.md §7): its Block Kit JSON, sent right
  * behind the message (BROADCAST, THREAD_REPLY, a replay or an edit) to whoever
  * got it; "" when an edit took them away. At most OCT_BK_JSON_MAX bytes. */

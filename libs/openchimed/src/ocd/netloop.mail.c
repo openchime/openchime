@@ -159,7 +159,7 @@ void ocd_nl_result_mail_posted(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbre
         ocw_wbuf w;
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_slice body = { r->body, r->body_len };
-        ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+        ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
         b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");
         ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
         ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);

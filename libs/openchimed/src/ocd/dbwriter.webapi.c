@@ -314,7 +314,7 @@ static int wa_bound(wa_ctx *x, uint64_t ch, const char *name, uint64_t *id, uint
 #define WA_MSG_COLS \
     "m.id, m.channel_id, m.author_id, COALESCE(m.body,''), m.created_at_ms, COALESCE(m.parent_id,0)," \
     " COALESCE(p.created_at_ms,0), COALESCE(m.edited_at_ms,0), COALESCE(m.author_name,''), COALESCE(u.kind,'human')," \
-    " EXISTS(SELECT 1 FROM actions a WHERE a.message_id=m.id)"
+    " EXISTS(SELECT 1 FROM actions a WHERE a.message_id=m.id), COALESCE(m.author_icon,'')"
 #define WA_MSG_FROM \
     " FROM messages m LEFT JOIN users u ON u.id=m.author_id LEFT JOIN messages p ON p.id=m.parent_id"
 /* What a member may see of a channel's messages: not deleted, not withheld
@@ -396,6 +396,23 @@ static void wa_put_icons(wa_ctx *x, uint64_t avatar) {
     ocd_mcp_put(&x->b, "}");
 }
 
+/* `"icons":{...}` for the icon an app posted a message under: an emoji's
+ * `:name:` as `emoji`, an address as each size the convention names. */
+static void wa_put_face_icons(wa_ctx *x, const char *icon) {
+    if (icon[0] == ':') {
+        ocd_mcp_put(&x->b, ",\"icons\":{\"emoji\":");
+        ocd_mcp_put_str(&x->b, icon, strlen(icon));
+        ocd_mcp_put(&x->b, "}");
+        return;
+    }
+    static const char *const SIZES[] = { "image_36", "image_48", "image_72" };
+    for (int k = 0; k < 3; k++) {
+        ocd_mcp_putf(&x->b, "%s\"%s\":", k ? "," : ",\"icons\":{", SIZES[k]);
+        ocd_mcp_put_str(&x->b, icon, strlen(icon));
+    }
+    ocd_mcp_put(&x->b, "}");
+}
+
 /* A message's bot_id, app_id and bot_profile, for a bot that is an app's;
  * nothing for one that is not. */
 static void wa_put_bot_fields(wa_ctx *x, uint64_t bot) {
@@ -429,7 +446,7 @@ static void wa_put_message_ex(wa_ctx *x, sqlite3_stmt *st, const char *extra) {
     uint64_t author = (uint64_t)sqlite3_column_int64(st, 2), at = (uint64_t)sqlite3_column_int64(st, 4);
     uint64_t parent = (uint64_t)sqlite3_column_int64(st, 5), pat = (uint64_t)sqlite3_column_int64(st, 6);
     uint64_t edited = (uint64_t)sqlite3_column_int64(st, 7);
-    const char *hook = wa_col(st, 8), *kind = wa_col(st, 9);
+    const char *hook = wa_col(st, 8), *kind = wa_col(st, 9), *icon = wa_col(st, 11);
     int action = sqlite3_column_int(st, 10);
     const char *body = (const char *)sqlite3_column_blob(st, 3);
     size_t blen = (size_t)sqlite3_column_bytes(st, 3);
@@ -492,8 +509,10 @@ static void wa_put_message_ex(wa_ctx *x, sqlite3_stmt *st, const char *extra) {
         if (blocks && blocks[0] == '[') { ocd_mcp_put(&x->b, ",\"blocks\":"); ocd_mcp_put(&x->b, blocks); }
         free(blocks);
     }
-    /* An app's bot's: the bot and the app it is, as Bolt reads them. */
-    if (!hook[0] && strcmp(kind, "bot") == 0) wa_put_bot_fields(x, author);
+    /* An app's bot's: the bot and the app it is, as Bolt reads them, under
+     * whatever name it posted; and the icon it posted under, if any. */
+    if (strcmp(kind, "bot") == 0) wa_put_bot_fields(x, author);
+    if (icon[0]) wa_put_face_icons(x, icon);
     if (!x->team[0]) ocd_dbw_team_id(x->db, x->team, sizeof x->team);
     ocd_mcp_put(&x->b, ",\"team\":");
     ocd_mcp_put_str(&x->b, x->team, strlen(x->team));
@@ -1329,8 +1348,8 @@ static void m_pins_list(wa_ctx *x) {
     unsigned n = 0;
     while (sqlite3_step(st) == SQLITE_ROW) {
         ocd_mcp_putf(&x->b, "%s{\"type\":\"message\",\"channel\":\"C%llu\",\"created\":%lld,\"created_by\":\"U%lld\",\"message\":",
-                     n++ ? "," : "", (unsigned long long)c.id, (long long)(sqlite3_column_int64(st, 11) / 1000),
-                     (long long)sqlite3_column_int64(st, 12));
+                     n++ ? "," : "", (unsigned long long)c.id, (long long)(sqlite3_column_int64(st, 12) / 1000),
+                     (long long)sqlite3_column_int64(st, 13));
         wa_put_message(x, st);
         ocd_mcp_put(&x->b, "}");
     }
@@ -1562,12 +1581,12 @@ static void m_search(wa_ctx *x) {
             while (sqlite3_step(st) == SQLITE_ROW) {
                 if (n == lim) { more = 1; break; }
                 last = (uint64_t)sqlite3_column_int64(st, 0);
-                last_rank = sqlite3_column_double(st, 11);
+                last_rank = sqlite3_column_double(st, 12);
                 ocd_mcp_buf e = { 0 };
-                const char *cname = wa_col(st, 12);
+                const char *cname = wa_col(st, 13);
                 ocd_mcp_putf(&e, ",\"channel\":{\"id\":\"C%lld\",\"name\":", (long long)sqlite3_column_int64(st, 1));
                 ocd_mcp_put_str(&e, cname, strlen(cname));
-                ocd_mcp_putf(&e, ",\"is_private\":%s},\"permalink\":", sqlite3_column_int(st, 13) ? "false" : "true");
+                ocd_mcp_putf(&e, ",\"is_private\":%s},\"permalink\":", sqlite3_column_int(st, 14) ? "false" : "true");
                 char url[400];
                 snprintf(url, sizeof url, "%s/#/c/%lld/m/%llu", x->j->wa_base ? x->j->wa_base : "",
                          (long long)sqlite3_column_int64(st, 1), (unsigned long long)last);
@@ -1759,6 +1778,46 @@ static void wa_request_digest(uint64_t thread, const char *text, size_t len, uin
  * sent: the key, hashed with the token's id, is the wire's idempotency token. */
 static int wa_dm_to(wa_ctx *x, wa_chan *c);
 
+/* chat:write.customize (docs/details/APPS.md §7.3): the name and icon a bot
+ * posts under, NULL each for its own. As in Slack, a value that is not one is
+ * dropped and never refused: a name of control characters or none, an emoji
+ * that is not a `:name:` shortcode, an address that is not https. The emoji
+ * wins over the address. Without the scope, or for an agent, nothing. */
+#define WA_FACE_NAME_MAX 80     /* bytes, cut at a character */
+#define WA_FACE_URL_MAX  500    /* bytes */
+static void wa_face(const wa_ctx *x, char **name, char **icon) {
+    *name = *icon = NULL;
+    if (!x->j->wa_bot || !wa_has(x, "chat:write.customize")) return;
+    size_t n = 0;
+    const char *v = wa_arg(x, "username", &n);
+    while (v && n && *v == ' ') { v++; n--; }
+    while (v && n && v[n - 1] == ' ') n--;
+    int ok = v && n;
+    for (size_t i = 0; ok && i < n; i++) ok = (unsigned char)v[i] >= 0x20 && v[i] != 0x7f;
+    if (ok && (*name = strndup(v, n)) != NULL) (*name)[ocd_dbw_utf8_prefix_len(*name, WA_FACE_NAME_MAX)] = '\0';
+    v = wa_arg(x, "icon_emoji", &n);
+    if (v && n >= 3 && n <= OCW_EMOJI_NAME_MAX + 2 && v[0] == ':' && v[n - 1] == ':') {
+        char e[OCW_EMOJI_NAME_MAX + 3];
+        ok = 1;
+        for (size_t i = 0; i < n; i++) {
+            char c = v[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (i && i < n - 1)
+                ok = ok && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '+');
+            e[i] = c;
+        }
+        e[n] = '\0';
+        if (ok) *icon = strdup(e);
+    }
+    v = *icon ? NULL : wa_arg(x, "icon_url", &n);
+    if (v && n > 8 && n <= WA_FACE_URL_MAX && strncmp(v, "https://", 8) == 0) {
+        ok = 1;
+        for (size_t i = 0; ok && i < n; i++)
+            ok = (unsigned char)v[i] > 0x20 && v[i] != 0x7f && v[i] != '"' && v[i] != '\\' && v[i] != '<' && v[i] != '>';
+        if (ok) *icon = strndup(v, n);
+    }
+}
+
 static void m_post(wa_ctx *x) {
     wa_chan c;
     uint64_t to = 0;
@@ -1792,6 +1851,7 @@ static void m_post(wa_ctx *x) {
     jb->blocks = bj;
     jb->parent_id = root;
     jb->also_channel = (uint8_t)(root && bc);
+    wa_face(x, &jb->author_name, &jb->author_icon);
     const char *key = x->j->wa_idem;
     if (key && key[0]) {
         uint8_t idem[OCD_SHA256_LEN];
@@ -2513,6 +2573,7 @@ static void m_ephemeral(wa_ctx *x) {
     r->body_len = tl;
     r->blocks = bj;
     free(bform);
+    wa_face(x, &r->author_name, &r->author_icon);
     r->type = OCD_RES_EPHEMERAL;
     r->user_id = uid;
     r->channel_id = c.id;

@@ -463,7 +463,9 @@ void ocd_nl_result_thread(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
                                .body        = body,
                                .broadcast_stored = m->broadcast_stored,   /* REQ-221 */
                                .via = ocw_slice_str(m->via ? m->via : ""),
-                               .kind = m->kind, .call_id = m->call_id };    /* a call's card (REQ-304) */
+                               .kind = m->kind, .call_id = m->call_id,      /* a call's card (REQ-304) */
+                               .author_name = ocw_slice_str(m->author_name ? m->author_name : ""),
+                               .author_icon = ocw_slice_str(m->author_icon ? m->author_icon : "") };
         tr.n_attach = ocd_nl_fill_attach_entries(tr.attach, m->attach, m->n_attach);
         ocw_encode_thread_reply(&w, OCW_PROTOCOL_VERSION, &tr);
         ocd_nl_send_bytes(ep, conns, fd, ocd_nl_enc, w.len);
@@ -635,9 +637,10 @@ static size_t backfill_next(conn *c) {
             if (i >= r->n_replay) { c->bf_phase = BF_EDITED; c->bf_i = 0; continue; }
             ocd_replay_msg *m = &r->replay[i];
             ocw_slice body = { m->body, m->body_len };
-            ocw_broadcast b = { m->message_id, m->channel_id, m->author_id, m->server_time, m->kind, body, 0, {{0}}, {0}, m->broadcast_stored, 0, 0, {0} };
+            ocw_broadcast b = { m->message_id, m->channel_id, m->author_id, m->server_time, m->kind, body, 0, {{0}}, {0}, m->broadcast_stored, 0, 0, {0}, {0} };
             ocd_nl_broadcast_set_attach(&b, m->attach, m->n_attach);
             b.author_name = ocw_slice_str(m->author_name ? m->author_name : "");
+            b.author_icon = ocw_slice_str(m->author_icon ? m->author_icon : "");   /* an app's own icon */
             b.parent_id = m->parent_id;   /* a reply also in the channel, with its thread (REQ-062) */
             b.call_id = m->call_id;       /* a call message's call (CALLS.md §1) */
             b.via = ocw_slice_str(m->via ? m->via : "");   /* the AI client it came through */

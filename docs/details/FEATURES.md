@@ -1,6 +1,6 @@
 # OpenChime features
 
-Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 382 features in 28 areas, described by 4618 behaviours. Each behaviour is one fact.
+Everything OpenChime does, written for the people who use it: members, admins and owners, operators who run the server, integrators, and contributors who build and package it. There are 382 features in 28 areas, described by 4621 behaviours. Each behaviour is one fact.
 
 Each behaviour is marked with where it applies:
 
@@ -5084,6 +5084,9 @@ Each behaviour is marked with where it applies:
 - An upload is offered to the content check before it is kept; a blocked one is refused with the reason. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - files.info and files.list show the files shared in the agent's channels and its own unshared uploads; a file is fetched whole with the agent's token. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - Only a file's uploader can delete it; a shared one is removed by deleting the message it was shared on. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- An app's bot holding chat:write.customize posts under another name and icon: username, icon_emoji or an https icon_url on chat.postMessage and chat.postEphemeral; the emoji wins, and a value that is not one is dropped, the post still made. *(Server)* — not asserted: tests/test/dbwriter.c and tests/test/netloop.c, against the daemon
+- Such a message reads back, and reaches apps' message events, with its username and icons. *(Server)* — not asserted: tests/test/dbwriter.c and tests/test/webhooks_out.c
+- A message an app posted under an emoji shows that emoji in the avatar's place, beside the name it gave; one under an address shows the app's own picture, since a client fetches no image itself. *(Desktop)* — not asserted: tests/test/client_core.c asserts what stands for the author
 
 ### Incoming webhooks
 

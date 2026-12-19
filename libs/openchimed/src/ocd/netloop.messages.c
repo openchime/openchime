@@ -530,9 +530,10 @@ void ocd_nl_result_send_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     if (!r->duplicate) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         ocw_slice body = { r->body, r->body_len };
-        ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+        ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
         ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
         b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");
+        b.author_icon = ocw_slice_str(r->author_icon ? r->author_icon : "");   /* an app's own icon */
         b.via = ocw_slice_str(r->via ? r->via : "");   /* an AI client's post (AUTH.md §8.13) */
         ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
         size_t blen = w.len;
@@ -624,7 +625,7 @@ void ocd_nl_result_restore_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     ocw_wbuf w;
     /* Back for every member: the message whole, replacing its tombstone. */
     ocw_slice body = { r->body, r->body_len };
-    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+    ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, 0, body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
     ocd_nl_broadcast_set_attach(&b, r->attach, r->n_attach);
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     if (ocw_encode_msg_restored(&w, OCW_PROTOCOL_VERSION, &b) == OCW_OK) {
@@ -820,7 +821,7 @@ void ocd_nl_result_notice(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r)
     ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
     ocw_slice body = { r->body, r->body_len };
     ocw_broadcast b = { r->message_id, r->channel_id, r->author_id, r->server_time, OCW_MSG_KIND_MESSAGE,
-                       body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0} };
+                       body, 0, {{0}}, {0}, r->broadcast_stored, 0, 0, {0}, {0} };
     b.author_name = ocw_slice_str(r->author_name ? r->author_name : "");   /* a feed's title (REQ-403) */
     ocw_encode_broadcast(&w, OCW_PROTOCOL_VERSION, &b);
     size_t blen = w.len;

@@ -8710,7 +8710,7 @@ static void test_app_oauth_wire(void) {
     CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
     static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
         "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
-        "\"delivery\":\"socket\",\"icon\":\"icon.png\",\"scopes\":[\"chat:write\",\"im:write\",\"im:history\"],"
+        "\"delivery\":\"socket\",\"icon\":\"icon.png\",\"scopes\":[\"chat:write\",\"im:write\",\"im:history\",\"chat:write.customize\"],"
         "\"events\":[\"message\"],\"urls\":{\"redirect\":[\"https://svc.example/cb\"]}}";
     size_t len = 0;
     uint8_t *pkg = app_wire_package(MF, 0, &len);
@@ -8736,7 +8736,7 @@ static void test_app_oauth_wire(void) {
                   OA_CH "&code_challenge_method=S256&state=s1", NULL, NULL, resp, sizeof resp) == 400);
     CHECK(strstr(resp, "Location:") == NULL && strstr(resp, "does not name"));
     CHECK(oa_http("GET", "/oauth/v2/authorize?client_id=standup&redirect_uri=" APP_CB "&code_challenge=" OA_CH
-                  "&code_challenge_method=S256&state=s1&scope=chat%3Awrite%2Cim%3Awrite", NULL, NULL, resp, sizeof resp) == 200);
+                  "&code_challenge_method=S256&state=s1&scope=chat%3Awrite%2Cim%3Awrite%2Cchat%3Awrite.customize", NULL, NULL, resp, sizeof resp) == 200);
     char request[64], code[16];
     oa_take(resp, "request=", "&\"", request, sizeof request);
     oa_take(resp, ";code=", "&\"", code, sizeof code);
@@ -8816,7 +8816,16 @@ static void test_app_oauth_wire(void) {
     CHECK(read_type(&b, OCW_MSG_EPHEMERAL, &hdr, &p) == 0);
     ocw_ephemeral eph;
     CHECK(ocw_decode_ephemeral(&p, &eph) == OCW_OK && eph.channel_id == dm && eph.author_id == bot && eph.ephemeral_id &&
-          eph.body.len == 8 && memcmp(eph.body.ptr, "only you", 8) == 0 && eph.blocks.len == 0);
+          eph.body.len == 8 && memcmp(eph.body.ptr, "only you", 8) == 0 && eph.blocks.len == 0 &&
+          eph.author_name.len == 0 && eph.author_icon.len == 0);
+    /* Under another name and icon (chat:write.customize): he is given both. */
+    snprintf(form, sizeof form, "channel=D%llu&user=U%llu&text=aside&username=Ops%%20Bot&icon_emoji=:fire:",
+             (unsigned long long)dm, (unsigned long long)ub);
+    CHECK(api_call("POST", "chat.postEphemeral", token, API_FORM, form, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(read_type(&b, OCW_MSG_EPHEMERAL, &hdr, &p) == 0);
+    CHECK(ocw_decode_ephemeral(&p, &eph) == OCW_OK && eph.author_name.len == 7 && memcmp(eph.author_name.ptr, "Ops Bot", 7) == 0 &&
+          eph.author_icon.len == 6 && memcmp(eph.author_icon.ptr, ":fire:", 6) == 0);
+
     /* Its app-level token calls nothing; an agent's opens no DM. */
     CHECK(api_call("POST", "auth.test", app_token, API_FORM, "", NULL, resp, sizeof resp) == 200);
     CHECK(strstr(resp, "\"error\":\"not_allowed_token_type\"") != NULL);
@@ -9041,6 +9050,40 @@ static void app_blocks_wire(client *a, const char *bot_token, uint64_t ch, uint6
     ocw_ephemeral eph;
     CHECK(read_type(a, OCW_MSG_EPHEMERAL, &hdr, &p) == 0 && ocw_decode_ephemeral(&p, &eph) == OCW_OK && eph.author_id == bot &&
           eph.body.len == strlen(TEXT_FORM) && eph.blocks.len == strlen(BLOCKS));
+    /* Under another name and icon (chat:write.customize): the channel is
+     * given both, with the message and with a reply to it. */
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"text\":\"shipped\",\"username\":\"Ops Bot\",\"icon_emoji\":\":fire:\"}",
+             (unsigned long long)ch);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(read_type(a, OCW_MSG_BROADCAST, &hdr, &p) == 0 && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.author_id == bot &&
+          bc.author_name.len == 7 && memcmp(bc.author_name.ptr, "Ops Bot", 7) == 0 &&
+          bc.author_icon.len == 6 && memcmp(bc.author_icon.ptr, ":fire:", 6) == 0);
+    const char *tsp = strstr(resp, "\"ts\":\"");
+    char rts[OCD_WEBAPI_TS_MAX] = "";
+    if (tsp) snprintf(rts, sizeof rts, "%.*s", (int)strcspn(tsp + 6, "\""), tsp + 6);
+    snprintf(body, sizeof body, "{\"channel\":\"C%llu\",\"thread_ts\":\"%s\",\"text\":\"details\",\"username\":\"Ops Bot\","
+             "\"icon_url\":\"https://img.example/i.png\"}", (unsigned long long)ch, rts);
+    CHECK(api_call("POST", "chat.postMessage", bot_token, API_JSON, body, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    ocw_thread_reply tr;
+    CHECK(read_type(a, OCW_MSG_THREAD_REPLY, &hdr, &p) == 0 && ocw_decode_thread_reply(&p, &tr) == OCW_OK && tr.author_id == bot &&
+          tr.author_name.len == 7 && memcmp(tr.author_name.ptr, "Ops Bot", 7) == 0 &&
+          tr.author_icon.len == 25 && memcmp(tr.author_icon.ptr, "https://img.example/i.png", 25) == 0);
+    /* And a page of the channel gives the message back with both. */
+    const uint64_t shipped = bc.message_id;
+    {
+        uint8_t buf[64]; ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_history_request hr = { ch, 0, 50 };
+        CHECK(ocw_encode_history_request(&w, OCW_PROTOCOL_VERSION, &hr) == OCW_OK && send_frame(a, buf, w.len) == 0);
+        int saw = 0;
+        for (int i = 0; i < 256; i++) {
+            if (read_frame_raw(a, &hdr, &p) != 0 || hdr.msg_type == OCW_MSG_BACKFILL_DONE) break;
+            if (hdr.msg_type == OCW_MSG_BROADCAST && ocw_decode_broadcast(&p, &bc) == OCW_OK && bc.message_id == shipped)
+                saw = bc.author_name.len == 7 && memcmp(bc.author_name.ptr, "Ops Bot", 7) == 0 &&
+                      bc.author_icon.len == 6 && memcmp(bc.author_icon.ptr, ":fire:", 6) == 0;
+        }
+        CHECK(saw);
+    }
 }
 
 /* An APP_ACTION from `c`. */
@@ -9605,7 +9648,7 @@ static void test_app_commands_wire(void) {
     CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
     static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
         "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
-        "\"delivery\":\"socket\",\"scopes\":[\"chat:write\",\"chat:write.public\",\"commands\"],"
+        "\"delivery\":\"socket\",\"scopes\":[\"chat:write\",\"chat:write.public\",\"commands\",\"chat:write.customize\"],"
         "\"commands\":[{\"name\":\"standup\",\"description\":\"Post an update\",\"usage_hint\":\"[today]\",\"scope\":\"workspace\"},"
         "{\"name\":\"deploy\",\"description\":\"Ship it\",\"scope\":\"channel\"},"
         "{\"name\":\"me\",\"description\":\"Not yours\",\"scope\":\"workspace\"}],"

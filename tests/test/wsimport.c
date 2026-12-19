@@ -53,6 +53,7 @@ static const char FROM[] =
     " (41,20,10,'ask <@U12> and <@U11|bo>, not <@U99>; see openchime://chat.example/c/20/m/30 and openchime://chat.example/c/21/m/42.',7004,NULL,NULL,0,0,NULL,NULL,''),"
     " (42,21,12,'later',7005,NULL,NULL,0,0,NULL,NULL,''), (43,20,12,'as said',7006,NULL,NULL,0,0,NULL,NULL,''), (44,25,10,'plan',7007,NULL,NULL,0,0,NULL,NULL,'');"
     "INSERT INTO messages(id,channel_id,author_id,body,created_at_ms,deleted_at_ms,deleted_by) VALUES (32,20,12,NULL,3002,3002,12);"
+    "UPDATE messages SET author_icon=':rocket:' WHERE id=39;"
     "INSERT INTO forwards(message_id,src_channel,src_message,src_author,excerpt,n_attach,attach_name) VALUES (43,20,30,10,'Hello',1,'old.bin');"
     "INSERT INTO attachments(id,channel_id,message_id,uploader_id,storage_key,filename,mime,size,created_at_ms,reclaimed_at_ms) VALUES"
     " (60,20,31,12,'a060','notes.txt','text/plain',5,3001,0),(61,20,30,10,'a061','old.bin','application/octet-stream',3,3000,4000),"
@@ -88,7 +89,7 @@ static const char *const SAYS[] = {
     "SELECT " CH("channel_id") ", " WHO("user_id") ", direct, joined_at_ms FROM channel_members WHERE channel_id IN (SELECT id FROM channels WHERE e2e=0) ORDER BY 1,2",
     "SELECT " CH("channel_id") ", " WHO("user_id") " FROM channel_managers ORDER BY 1,2",
     "SELECT " CH("channel_id") ", g.handle FROM channel_groups JOIN user_groups g ON g.id=group_id ORDER BY 1,2",
-    "SELECT " CH("channel_id") ", " WHO("author_id") ", CASE WHEN CAST(body AS TEXT) LIKE 'ask %' THEN 'ask' ELSE CAST(body AS TEXT) END, created_at_ms, edited_at_ms, deleted_at_ms, " WHO("deleted_by") ", " MSG("parent_id") ", author_name, kind, also_channel, call_id IS NULL, via "
+    "SELECT " CH("channel_id") ", " WHO("author_id") ", CASE WHEN CAST(body AS TEXT) LIKE 'ask %' THEN 'ask' ELSE CAST(body AS TEXT) END, created_at_ms, edited_at_ms, deleted_at_ms, " WHO("deleted_by") ", " MSG("parent_id") ", author_name, kind, also_channel, call_id IS NULL, via, author_icon "
         "FROM messages WHERE channel_id IN (SELECT id FROM channels WHERE e2e=0) ORDER BY id",
     "SELECT " MSG("message_id") ", " MSG("src_message") ", " CH("src_channel") ", " WHO("src_author") ", excerpt, n_attach, attach_name, src_action FROM forwards ORDER BY 1",
     "SELECT filename, mime, size, " MSG("message_id") ", " WHO("uploader_id") ", reclaimed_at_ms<>0 FROM attachments ORDER BY 1",

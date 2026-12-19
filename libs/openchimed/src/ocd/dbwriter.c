@@ -217,7 +217,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->wa_scopes); free(j->wa_base); free(j->wa_idem);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
     free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier); free(j->oa_client_secret);
-    free(j->oa_refresh); free(j->via); free(j->blocks);
+    free(j->oa_refresh); free(j->via); free(j->blocks); free(j->author_name); free(j->author_icon);
     free(j->pf_phone);
     free(j->pf_timezone);
     free(j->emoji);
@@ -429,9 +429,10 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->members);
     free(r->member_participant);
     free(r->author_name);
+    free(r->author_icon);
     free(r->mail_allow);
     free_attach_meta(r->attach, r->n_attach);
-    for (size_t i = 0; i < r->n_replay; i++) { free(r->replay[i].body); free(r->replay[i].author_name); free(r->replay[i].via); free(r->replay[i].blocks); free_attach_meta(r->replay[i].attach, r->replay[i].n_attach); }
+    for (size_t i = 0; i < r->n_replay; i++) { free(r->replay[i].body); free(r->replay[i].author_name); free(r->replay[i].author_icon); free(r->replay[i].via); free(r->replay[i].blocks); free_attach_meta(r->replay[i].attach, r->replay[i].n_attach); }
     free(r->replay);
     for (size_t i = 0; i < r->n_rreact; i++) free(r->rreact[i].emoji);
     free(r->rreact);
@@ -495,9 +496,9 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->react_adj_minus);
     for (size_t i = 0; i < r->n_rlist; i++) free(r->rlist[i].emoji);
     free(r->rlist);
-    for (size_t i = 0; i < r->n_thread; i++) { free(r->thread[i].body); free(r->thread[i].author_name); free(r->thread[i].via); free(r->thread[i].blocks); free_attach_meta(r->thread[i].attach, r->thread[i].n_attach); }
+    for (size_t i = 0; i < r->n_thread; i++) { free(r->thread[i].body); free(r->thread[i].author_name); free(r->thread[i].author_icon); free(r->thread[i].via); free(r->thread[i].blocks); free_attach_meta(r->thread[i].attach, r->thread[i].n_attach); }
     free(r->thread);
-    for (size_t i = 0; i < r->n_search; i++) { free(r->search[i].body); free(r->search[i].author_name); free(r->search[i].via); free(r->search[i].blocks); free_attach_meta(r->search[i].attach, r->search[i].n_attach); }
+    for (size_t i = 0; i < r->n_search; i++) { free(r->search[i].body); free(r->search[i].author_name); free(r->search[i].author_icon); free(r->search[i].via); free(r->search[i].blocks); free_attach_meta(r->search[i].attach, r->search[i].n_attach); }
     free(r->search);
     free(r->cert_pem);
     free(r->key_pem);

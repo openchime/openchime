@@ -110,6 +110,10 @@ static void test_reads_examples(void) {
     CHECK(ocw_manifest_parse(ext("\"scopes\":[]"), strlen(ext("\"scopes\":[]")), &m, err, sizeof err) == 0);
     CHECK(m.token_rotation == 0);   /* off unless asked for */
     ocw_manifest_free(&m);
+    /* A post under its own name and icon is a scope an app may ask for. */
+    const char *face = ext("\"scopes\":[\"chat:write\",\"chat:write.customize\"]");
+    CHECK(ocw_manifest_parse(face, strlen(face), &m, err, sizeof err) == 0 && strcmp(m.scopes, "chat:write chat:write.customize") == 0);
+    ocw_manifest_free(&m);
     const char *rot = ext("\"scopes\":[],\"token_rotation\":true");
     CHECK(ocw_manifest_parse(rot, strlen(rot), &m, err, sizeof err) == 0 && m.token_rotation == 1);
     ocw_manifest_free(&m);

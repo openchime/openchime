@@ -492,6 +492,7 @@ static ocw_result encode_broadcast_as(ocw_wbuf *w, uint16_t version, uint16_t ty
     ocw_w_u64(w, m->parent_id);               /* a reply also in the channel (REQ-062), else 0 */
     ocw_w_u64(w, m->call_id);                 /* a call message's call (CALLS.md §1), else 0 */
     ocw_w_str(w, m->via);                     /* the AI client it came through (AUTH.md §8.13), else empty */
+    ocw_w_str(w, m->author_icon);             /* the icon an app posted it under, else empty */
     ocw_w_lstr(w, m->body);
     /* Optional trailing block (REQ-140/170): the attachment list, then an
      * optional author-name override. Both are self-describing — present only
@@ -1172,6 +1173,8 @@ ocw_result ocw_encode_thread_reply(ocw_wbuf *w, uint16_t version, const ocw_thre
     ocw_w_u8(w, m->kind);
     ocw_w_u64(w, m->call_id);
     ocw_w_str(w, m->via);
+    ocw_w_str(w, m->author_name);
+    ocw_w_str(w, m->author_icon);
     ocw_w_lstr(w, m->body);
     /* Optional trailing attachment metadata (REQ-140), as on BROADCAST. */
     if (m->n_attach) {
@@ -4211,6 +4214,8 @@ ocw_result ocw_decode_broadcast(ocw_rbuf *p, ocw_broadcast *m) {
     m->parent_id = ocw_r_u64(p);
     m->call_id = ocw_r_u64(p);
     m->via = ocw_r_str(p);
+    m->author_icon = ocw_r_str(p);
+    if (m->author_icon.len > OCW_AUTHOR_ICON_MAX) return OCW_E_MALFORMED;
     m->body = ocw_r_lstr(p);
     /* Optional trailing block: attachment list, then an optional author name. */
     m->n_attach = 0;
@@ -4855,6 +4860,9 @@ ocw_result ocw_decode_thread_reply(ocw_rbuf *p, ocw_thread_reply *m) {
     m->kind = ocw_r_u8(p);
     m->call_id = ocw_r_u64(p);
     m->via = ocw_r_str(p);
+    m->author_name = ocw_r_str(p);
+    m->author_icon = ocw_r_str(p);
+    if (m->author_icon.len > OCW_AUTHOR_ICON_MAX) return OCW_E_MALFORMED;
     m->body = ocw_r_lstr(p);
     m->n_attach = 0;
     if (!p->underflow && p->pos < p->len) {
@@ -7326,6 +7334,8 @@ ocw_result ocw_encode_ephemeral(ocw_wbuf *w, uint16_t version, const ocw_ephemer
     ocw_w_u64(w, m->author_id);
     ocw_w_u64(w, m->server_time);
     ocw_w_u64(w, m->thread_root);
+    ocw_w_str(w, m->author_name);
+    ocw_w_str(w, m->author_icon);
     ocw_w_str(w, m->body);
     ocw_w_str(w, m->blocks);
     return frame_end(w, off);
@@ -7337,6 +7347,9 @@ ocw_result ocw_decode_ephemeral(ocw_rbuf *p, ocw_ephemeral *m) {
     m->author_id = ocw_r_u64(p);
     m->server_time = ocw_r_u64(p);
     m->thread_root = ocw_r_u64(p);
+    m->author_name = ocw_r_str(p);
+    m->author_icon = ocw_r_str(p);
+    if (m->author_icon.len > OCW_AUTHOR_ICON_MAX) return OCW_E_MALFORMED;
     m->body = ocw_r_str(p);
     m->blocks = ocw_r_str(p);
     if (!p->underflow && m->body.len + m->blocks.len > OCW_MAX_BODY_SIZE) return OCW_E_MALFORMED;

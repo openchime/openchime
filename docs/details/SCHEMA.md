@@ -3551,3 +3551,16 @@ ALTER TABLE app_deliveries ADD COLUMN first_at_ms INTEGER NOT NULL DEFAULT 0;
 - **`first_at_ms`** — when the delivery was first tried, written at its first
   failure (0 before). Retries follow Slack's schedule and stop 24 hours after
   it ([WEBHOOKS.md](./WEBHOOKS.md) §5).
+
+## 33dv. Migration 0136 — the icon an app posted a message under
+
+```sql
+ALTER TABLE messages ADD COLUMN author_icon TEXT;
+```
+
+- **`author_icon`** — the icon a bot holding `chat:write.customize` posted the
+  message under ([APPS.md](./APPS.md) §7.3): an emoji's `:name:` or an https
+  address, at most 500 bytes; NULL for none. The name it posted under is
+  `author_name`, as a webhook's label is (migration 0011). Read back with the
+  message, carried to clients as `author_icon` ([PROTOCOL.md](./PROTOCOL.md) §5.3), and
+  exported as `posted_icon`.

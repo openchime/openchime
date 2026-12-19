@@ -419,6 +419,27 @@ static void test_app_events(void) {
           sqlite3_prepare_v2(db, "SELECT SUM(install_id=3), SUM(install_id=2), SUM(install_id=1) FROM app_deliveries;", -1, &st, NULL) == SQLITE_OK &&
           sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 2 && sqlite3_column_int(st, 1) == 0 && sqlite3_column_int(st, 2) == 0);
     sqlite3_finalize(st);
+    /* A bot's post under another name and icon (APPS.md §7.3): the message
+     * event carries both, as Slack's does; a person's carries neither. */
+    j = ocd_job_new(OCD_JOB_SEND, 3);
+    j->user_id = 901; j->channel_id = chs[0];
+    memset(j->idem, 0x64, OCD_IDEM_LEN);
+    ocd_job_set_body(j, "deploy done", 11);
+    j->author_name = strdup("Ops Bot");
+    j->author_icon = strdup(":fire:");
+    ocd_dbwriter_submit(w, j);
+    ocd_dbres_free(wait_type(w, OCD_RES_SEND_OK));
+    CHECK(sqlite3_prepare_v2(db, "SELECT payload FROM app_deliveries WHERE install_id=3 ORDER BY id;", -1, &st, NULL) == SQLITE_OK);
+    int dressed = 0, plain = 0;
+    while (st && sqlite3_step(st) == SQLITE_ROW) {
+        const char *pl = (const char *)sqlite3_column_text(st, 0);
+        if (strstr(pl, "deploy done"))
+            dressed = strstr(pl, "\"subtype\":\"bot_message\"") && strstr(pl, "\"username\":\"Ops Bot\"") &&
+                      strstr(pl, "\"icons\":{\"emoji\":\":fire:\"}");
+        else if (strstr(pl, "standup at ten")) plain = !strstr(pl, "\"username\"") && !strstr(pl, "\"icons\"");
+    }
+    sqlite3_finalize(st);
+    CHECK(dressed && plain);
     sqlite3_close(db);
 
     ocd_dbwriter_stop(w);

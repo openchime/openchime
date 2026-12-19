@@ -109,6 +109,10 @@ typedef struct {
 typedef struct {
     char    *body;         /* heap */
     char     author_name[64]; /* author display name ("" = fall back to id) */
+    /* The icon an app posted it under (docs/details/APPS.md §7.3): an emoji's
+     * `:name:` or an address, cut to fit; "" for its own. oca_msg_face says
+     * what it stands for. */
+    char     author_icon[64];
     char     via[104];        /* the AI client it was posted through, "" for none (AUTH.md §8.13) */
     uint64_t author_id;
     uint64_t message_id;
@@ -409,6 +413,7 @@ typedef struct {
     uint64_t id, channel_id, author_id, at, thread_root;
     char    *body;   /* heap */
     char    *blocks; /* heap, its Block Kit JSON, NULL none */
+    char     author_name[64], author_icon[64];   /* the name and icon an app posted it under, "" its own */
 } oca_ephemeral;
 
 /* A view an app shows: a modal, or a Home tab. `json` the view as the app
