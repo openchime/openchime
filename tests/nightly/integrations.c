@@ -277,6 +277,27 @@ static int outhooks_of(person *p, ocw_outgoing_webhook_entry *e, uint16_t cap) {
 }
 
 /* The deliveries' worker, given its seconds: `secs` steps of a second. */
+/* A new member `name`, made by an invitation from `admin`, signed in on `nu`: 0 or not (as messages.c's). */
+static int newcomer(person *nu, person *admin, ui_daemon *d, const char *name) {
+    char inv[128], tok[4096], ver[OC_TEST_VERIFIER_CAP], why[256];
+    synced(admin);
+    if (wire_invite(&admin->w, OCW_ROLE_MEMBER, 1, inv, sizeof inv) != 0) return -2;
+    if (oc_test_signup("127.0.0.1", ui_daemon_port(d), d->fp, inv, name, "a-long-newcomer-passphrase",
+                       tok, sizeof tok, ver, sizeof ver, why, sizeof why) != 0) { printf("    signup: %s\n", why); return -3; }
+    return ui_wire_signin(&nu->w, d, name, "a-long-newcomer-passphrase", &nu->id, NULL, 0);
+}
+
+/* A 1x1 PNG, the smallest image an emoji can be (as reactions.c's). */
+static const unsigned char PNG1[] =
+    "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90\x77\x53\xde\x00\x00\x00\x0c\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+/* `p` pins (`on`) or unpins message `mid` in `ch`: 0, or the ERROR's code. */
+static int pin_as(person *p, uint64_t ch, uint64_t mid, int on) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_pin pn = { ch, mid, (uint8_t)(on ? OCW_PIN_ADD : OCW_PIN_REMOVE) };
+    return ocw_encode_pin(&w, p->w.version, &pn) == OCW_OK ? quiet(p, buf, w.len) : -1;
+}
+
 static void deliver(room *r, int secs) {
     for (int k = 0; k < secs; k++) { synced(&r->alice); ui_daemon_clock(r->f.d, 1000); }
     synced(&r->alice);
@@ -353,7 +374,7 @@ static void test_webhooks_out(void) {
         CHECK(!strcmp(why, "the endpoint did not answer the check"));
     }
     /* Made: the check signed, echoed; the secret 40 hex, once; audited. */
-    CHECK(outhook_new(&r.alice, url, "message reaction_added reaction_removed member_joined_channel member_left_channel channel_rename channel_archive channel_unarchive user_change subteam_created subteam_updated subteam_members_changed",
+    CHECK(outhook_new(&r.alice, url, "message reaction_added reaction_removed member_joined_channel member_left_channel channel_rename channel_archive channel_unarchive user_change subteam_created subteam_updated subteam_members_changed channel_created team_join pin_added pin_removed emoji_changed",
                       gen, 1, &id, secret, sizeof secret, why, sizeof why) == 0);
     {
         int hex = strlen(secret) == 40;
@@ -468,6 +489,52 @@ static void test_webhooks_out(void) {
               strstr(lg, "\"handle\":\"oncall\"") && strstr(lg, "\"type\":\"subteam_members_changed\"") && strstr(lg, added) &&
               strstr(lg, "\"type\":\"subteam_updated\"") && strstr(lg, "\"name\":\"On call now\""));
         free(lg);
+    }
+    /* Slack's other events: a channel made, public and private; someone
+     * joining the workspace; a pin and its unpinning; a custom emoji added,
+     * renamed and removed; and a reply sent to the channel too. */
+    {
+        ocw_channel_info pubc, privc;
+        CHECK(ch_create(&r.alice, "made-public", 1, &pubc) == 0 && ch_create(&r.alice, "made-private", 0, &privc) == 0);
+        person nu; memset(&nu, 0, sizeof nu);
+        CHECK(newcomer(&nu, &r.alice, r.f.d, "joiner") == 0);
+        uint64_t was = (uint64_t)ui_db_int(r.f.d, "SELECT message_id FROM pins WHERE channel_id=1");
+        CHECK(chan_post(&r.bob, 1, "pin and unpin me") == 0);
+        uint64_t pm = newest_in(r.f.d, 1);
+        CHECK(pin_as(&r.alice, 1, pm, 1) == 0 && pin_as(&r.alice, 1, pm, 0) == 0 && pin_as(&r.alice, 1, was, 0) == 0);
+        uint64_t img = 0;
+        CHECK(upload_as(&r.carol, 1, "party.png", "image/png", PNG1, sizeof PNG1 - 1, &img) == 0 && img != 0);
+        {
+            uint8_t buf[160]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_add_emoji a = { ocw_slice_str("partyblob"), img };
+            CHECK(ocw_encode_add_emoji(&w, r.carol.w.version, &a) == OCW_OK && quiet(&r.carol, buf, w.len) == 0);
+            ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_rename_emoji rn = { ocw_slice_str("partyblob"), ocw_slice_str("partyblob2") };
+            CHECK(ocw_encode_rename_emoji(&w, r.carol.w.version, &rn) == OCW_OK && quiet(&r.carol, buf, w.len) == 0);
+            ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_delete_emoji dl = { ocw_slice_str("partyblob2") };
+            CHECK(ocw_encode_delete_emoji(&w, r.carol.w.version, &dl) == OCW_OK && quiet(&r.carol, buf, w.len) == 0);
+        }
+        CHECK(chan_post(&r.bob, 1, "a thread") == 0);
+        uint64_t root = newest_in(r.f.d, 1);
+        CHECK(chan_reply(&r.carol, 1, root, 0, "only in the thread") == 0 && chan_reply(&r.carol, 1, root, 1, "to the channel too") == 0);
+        deliver(&r, 3);
+        char *lg = stub_web_log(web), made[160], joined[96], pinned[96];
+        snprintf(made, sizeof made, "\"type\":\"channel_created\",\"channel\":{\"id\":\"C%llu\",\"is_channel\":true,\"name\":\"made-public\"",
+                 (unsigned long long)pubc.channel_id);
+        snprintf(joined, sizeof joined, "\"type\":\"team_join\",\"user\":{\"id\":\"U%llu\"", (unsigned long long)nu.id);
+        snprintf(pinned, sizeof pinned, "\"type\":\"pin_added\",\"user\":\"U%llu\",\"channel_id\":\"C1\",\"item\":{", (unsigned long long)r.alice.id);
+        CHECK(lg && strstr(lg, made) && strstr(lg, "\"created\":") && strstr(lg, "\"creator\":") && !strstr(lg, "made-private"));
+        CHECK(lg && strstr(lg, joined));
+        CHECK(lg && strstr(lg, pinned) && strstr(lg, "pin and unpin me") && strstr(lg, "\"type\":\"pin_removed\"") &&
+              strstr(lg, "\"has_pins\":true") && strstr(lg, "\"has_pins\":false"));
+        CHECK(lg && strstr(lg, "\"type\":\"emoji_changed\",\"subtype\":\"add\",\"name\":\"partyblob\",\"value\":") &&
+              strstr(lg, "\"subtype\":\"rename\",\"old_name\":\"partyblob\",\"new_name\":\"partyblob2\",\"value\":") &&
+              strstr(lg, "\"subtype\":\"remove\",\"names\":[\"partyblob2\""));
+        const char *tb = lg ? strstr(lg, "\"subtype\":\"thread_broadcast\"") : NULL;
+        CHECK(tb && strstr(tb, "to the channel too") && !strstr(tb, "only in the thread"));
+        free(lg);
+        ui_wire_close(&nu.w);
     }
     (void)before;
     /* The list: address, events, channels, on, made by her. */
