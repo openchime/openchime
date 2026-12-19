@@ -1838,7 +1838,7 @@ where one exists.
   (likely HTTP over the ALPN-demuxed listener, ARCH-32/54), not the wire itself.
   The **MCP surface** (REQ-320–325, ARCH-120) has been the first such surface: an
   AI agent, or a person's own AI client, has read and posted through it.
-  It has been designed as a **documented HTTP API** for reading history,
+  It has been designed as a **documented HTTP API**, the OpenChime Pulse API, for reading history,
   searching and posting, kept beside the MCP surface for agents rather than in
   place of it (ARCH-123, REQ-350–354); its reference is
   [details/API.md](./details/API.md).
@@ -1867,7 +1867,7 @@ where one exists.
   spec version), drawn by each client with its own controls, and every block
   has had a defined text form, so the terminal client has lost no app function
   (ARCH-132).
-- **REQ-381.** An app has been able to run **inside the workspace**, as code the
+- **REQ-381.** An app has been able to run **inside the workspace** (Belfry), as code the
   daemon runs in its own process, sandboxed: no ambient authority, its own
   memory, stack and CPU limits, quarantine for an app that keeps overrunning,
   and a switch per workspace and per app, within the lean memory profile
@@ -1876,7 +1876,7 @@ where one exists.
   same methods, events, limits and switches for both; a module has reached
   nothing but the daemon's one host call, and one that would be refused has
   been refused when its package was installed (ARCH-133).
-- **REQ-350.** The HTTP API has been a **stable contract in the method form
+- **REQ-350.** The Pulse API has been a **stable contract in the method form
   the common chat-platform convention uses**: each method served at
   `/api/<method>` (`chat.postMessage`, `conversations.history`), taking a form
   or JSON body and answering with `ok`, so an app written against that
@@ -1885,7 +1885,7 @@ where one exists.
   changed only by additions — a new method, a new field, a new optional
   parameter. A change that could break a working integration has been a new
   method beside the old one, never a silent change to it.
-- **REQ-351.** The HTTP API has been **authenticated by tokens the daemon
+- **REQ-351.** The Pulse API has been **authenticated by tokens the daemon
   minted for a non-human principal**, and by nothing else: an **agent** or an
   app's **bot** (REQ-172) — an account distinct from any person, created and
   revoked by an owner/admin — its token stored only as its hash, as a session
@@ -1894,7 +1894,7 @@ where one exists.
   has read, searched and posted only where a scope allows it and only in the
   channels it was added to, whatever the role of the person who created it. A
   person's session token or browser sign-in has not opened the API (ARCH-123).
-- **REQ-352.** Every HTTP API request has been checked by **the same membership
+- **REQ-352.** Every Pulse API request has been checked by **the same membership
   checks as the wire handlers** that do the same thing — reading history,
   searching, posting, replying in a thread — run against the agent's current
   memberships at the time of the request, so removing an agent from a channel
@@ -1902,13 +1902,13 @@ where one exists.
   the agent may read (REQ-031, REQ-081), an archived channel has refused posts
   as it does on the wire, and an encrypted DM (REQ-314), which the daemon
   cannot read, has been neither served nor posted to.
-- **REQ-353.** Every HTTP API **read and write has been audited** in the audit
+- **REQ-353.** Every Pulse API **read and write has been audited** in the audit
   log (REQ-251): when, which agent, what it did, on which channel or message,
   and the outcome — refusals included, and **never the token** nor a message
   body. API and MCP entries have shared one audit family of their own, so their
   volume has aged out by itself (REQ-251b) and has not pushed out the
   administrative record.
-- **REQ-354.** The HTTP API has been **rate-limited per token**, with reads,
+- **REQ-354.** The Pulse API has been **rate-limited per token**, with reads,
   searches and posts counted separately, answering excess requests with a
   distinct "too many requests" status and the time to wait rather than
   dropping them, and reporting on every response the limit, what remains of it
@@ -2702,7 +2702,7 @@ messages (author name, ARCH-74).*
   sign-in, session revocation, failed authentication, denied privileged action),
   **moderation** (a moderator deleting another user's message, removing a member
   from a channel, filing and resolving a report), **integration access** (each
-  read, search and post made through the MCP surface or the HTTP API, REQ-325,
+  read, search and post made through the MCP surface or the Pulse API, REQ-325,
   REQ-353), and **compliance capture** (a capture credential's mint, grant,
   revocation and reads, REQ-341). A sign-in is recorded when a credential is proven
   — a password or an identity-provider token — and not when an

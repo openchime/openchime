@@ -174,7 +174,7 @@ remain; only then does the failure policy apply.
 | An email's post ([EMAIL.md](./EMAIL.md) §10) | `email` | Not posted; the sender is answered as for no such address. Its attachments are left out. |
 | A web widget visitor's message | `widget` | Not the chat's opening, which is the widget's own words. |
 | A call's transcript | `transcript` | Its lines, before they are stored; the post that tells them in the call's chat follows them, and is not made if they are refused. What is replaced or refused stays so for the rest of the call. Captions, shown live to those in the call, who hear it said, are not checked. |
-| An upload | file | After its bytes are in and before `UPLOAD_OK` (§8). One through the HTTP API ([API.md](./API.md) §9) is checked before it is shared, so its `channel` is id 0; refused, its address is answered `403` and `content_blocked: <reason>`, or `503` when unavailable. |
+| An upload | file | After its bytes are in and before `UPLOAD_OK` (§8). One through the Pulse API ([API.md](./API.md) §9) is checked before it is shared, so its `channel` is id 0; refused, its address is answered `403` and `content_blocked: <reason>`, or `503` when unavailable. |
 
 **Not checked:** an RSS or Atom feed's items, which come from outside rather
 than from anyone in the workspace; a person's own private to-do items; a

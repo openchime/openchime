@@ -125,7 +125,7 @@ configured, and on one that is air-gapped.
 Agents do not count against the registered-user cap ([AUTH.md](./AUTH.md) §2): they are not
 people, and a workspace at its cap can still add one.
 
-The same token opens the **HTTP API** ([API.md](./API.md)), `/api/<method>` in
+The same token opens the **Pulse API** ([API.md](./API.md)), `/api/<method>` in
 the method form apps written for the common chat platform call, under the same
 scopes and memberships and into the same audit family. A token minted with the
 scopes MCP's three tools need works on both; the API's other methods need the

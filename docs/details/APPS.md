@@ -3,13 +3,22 @@
 How an app is defined, signed, installed and trusted; what it may call and
 receive; how it shows UI; and how an app that runs inside the workspace is
 sandboxed. It answers REQ-172, REQ-173 and REQ-175, and REQ-376 to REQ-381.
-The decisions, and what each rejected, are ARCH-130 to ARCH-133. The Web API an
-app calls is REQ-176 and REQ-350 to REQ-354 ([API.md](./API.md)); the shapes an
+The decisions, and what each rejected, are ARCH-130 to ARCH-133. The Pulse API
+an app calls is REQ-176 and REQ-350 to REQ-354 ([API.md](./API.md)); the shapes an
 app written with Bolt expects are recorded in
 [BOLT.md](../plans/BOLT.md), and the suite `appflow` runs one such app over
 each delivery.
 
 This is the reference: everything here is built, unless §15 says otherwise.
+
+## Names
+
+| Name | What it is |
+|---|---|
+| **OpenChime Foundry** | The developer program: this documentation, the toolkits and the sample apps. |
+| **Clapper** | The toolkit and listener framework apps are written with, hosted elsewhere or run in the workspace. It is kept in its own public repository. |
+| **OpenChime Pulse API** | The HTTP API at `/api/<method>` that apps, scripts and integrations call ([API.md](./API.md)); "the Pulse API" for short. |
+| **Belfry** | The runtime that runs apps inside the workspace, in JavaScript or WebAssembly (§10). |
 
 ## 1. Who it is for, and the two app types
 
@@ -21,13 +30,13 @@ apps it has and what each may do.
 There are two types, defined by the same manifest (§3).
 
 - **An external app** is a manifest plus code on the developer's own server.
-  It calls the Web API over HTTPS and receives events either as signed HTTPS
+  It calls the Pulse API over HTTPS and receives events either as signed HTTPS
   POSTs to the endpoints it declares, or over a connection it opens itself
   (Socket Mode, §5.4). An app written with Bolt runs unchanged, pointed at the
   workspace's address by configuration ([BOLT.md](../plans/BOLT.md) §6).
 - **An in-workspace app** is a manifest plus JavaScript, or a WebAssembly
   module compiled from another language, that the daemon runs itself (§10).
-  It needs no server of its own. It calls the same Web API methods and
+  It needs no server of its own. It calls the same Pulse API methods and
   receives the same events and payloads: in JavaScript through a Bolt-like
   listener API, in WebAssembly through one host call (§10.5).
 
@@ -35,7 +44,7 @@ Both see the same methods, the same events and the same payloads, so an app
 can move from one type to the other without being rewritten.
 
 Agents ([MCP.md](./MCP.md) §3.1) are not apps, but they share the token store
-(§2), the scopes (§4) and the Web API.
+(§2), the scopes (§4) and the Pulse API.
 
 ## 2. The principal
 
@@ -51,7 +60,7 @@ Agents ([MCP.md](./MCP.md) §3.1) are not apps, but they share the token store
   by one indexed probe, as session and webhook tokens are (ARCH-58, ARCH-71).
   Each row carries the scopes granted to it.
 - **Each install gets**, each shown once to the owner or admin who approved it:
-  - a **bot token**, for the Web API (an upload install; an OAuth install gets
+  - a **bot token**, for the Pulse API (an upload install; an OAuth install gets
     it from `oauth.v2.access`, §9.2);
   - a **signing secret**, 64 hex characters, which signs everything sent to the
     app (§5.3);
@@ -65,7 +74,7 @@ bot or agent, `C` for a public or private channel, `D` for a DM or group DM,
 `B` for a bot (the same number as its `U`), `A` for an install (`api_app_id`),
 `V` for a view, `T` for the workspace (`T` and its audience id's short form, or
 `T0` without one). A message's id is its `ts`, a reply's parent its
-`thread_ts`. The same forms are used in the Web API, in every payload, and
+`thread_ts`. The same forms are used in the Pulse API, in every payload, and
 inside `<@ID>` mentions ([MARKDOWN.md](./MARKDOWN.md)).
 
 ## 3. The manifest
@@ -477,7 +486,9 @@ conversation, deletes the app's data, files, secrets, schedules, connected
 accounts and views, and tells an external app `app_uninstalled`. Its messages
 stay, attributed to it.
 
-## 10. The in-workspace runtime
+## 10. Belfry, the in-workspace runtime
+
+Belfry runs the apps a workspace runs itself, inside the daemon.
 
 ### 10.1 Where it runs
 
@@ -527,7 +538,7 @@ stay, attributed to it.
   hour. An owner or admin can turn it on again in Apps."
 - **A combined heap** for all apps, `OPENCHIME_APPS_MEMORY_MB` (48 by default,
   [CONFIG.md](./CONFIG.md)).
-- **Every binding checks every argument**, and every Web API call goes through
+- **Every binding checks every argument**, and every Pulse API call goes through
   the same scope, budget, audit and content checks as an HTTP call: it is
   dispatched as the bot on a connection with no socket.
 - **Switches**: `OPENCHIME_APPS_RUNTIME` for the workspace, read on each tick,
@@ -554,8 +565,8 @@ app.schedule('handover', async ({ client }) => { /* … */ });
 app.webhook(async ({ request }) => ({ status: 201, body: { ok: true } }));
 ```
 
-`client.<method>` is every Web API method the bot's scopes allow, answering as
-the HTTP API does and rejecting as Bolt's client does. Handlers get `ack`,
+`client.<method>` is every Pulse API method the bot's scopes allow, answering as
+the Pulse API does and rejecting as Bolt's client does. Handlers get `ack`,
 `say`, `respond`, `client`, `context`, `body` and `logger`, as in Bolt.
 
 ### 10.4 Platform services

@@ -1,6 +1,7 @@
-# The HTTP API
+# The OpenChime Pulse API
 
-The documented HTTP API through which scripts, integrations and apps read,
+The OpenChime Pulse API, "the Pulse API" from here on, is the documented HTTP
+API at `/api/<method>` through which scripts, integrations and apps read,
 search and post in a workspace (REQ-176, REQ-350–354). It is served in the
 method form of the common chat-platform convention, so a client written for
 that convention, an app written with Bolt or one of its SDKs included, works
@@ -8,7 +9,7 @@ pointed at the workspace ([plans/BOLT.md](../plans/BOLT.md) §1.1, §6). Why it
 exists beside the MCP surface, and what was rejected, is ARCH-123; the ids, the
 `ts` and the scope catalog are ARCH-131.
 
-The API is on when `OPENCHIME_API` is on (the default). Off, `/api/` is no
+The Pulse API is on when `OPENCHIME_API` is on (the default). Off, `/api/` is no
 route and answers 404.
 
 ## 1. Requests

@@ -41,7 +41,7 @@ Each behaviour is marked with where it applies:
 - [Summaries](#summaries) (11 features)
 - [Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform](#client-shell-navigation-sidebar-palette-keyboard-preferences-appearance-accessibility-window-and-platform) (54 features)
 - [Administration and moderation](#administration-and-moderation) (12 features)
-- [Integrations: HTTP API, MCP, agents, webhooks, link previews](#integrations-http-api-mcp-agents-webhooks-link-previews) (15 features)
+- [Integrations: Pulse API, MCP, agents, webhooks, link previews](#integrations-pulse-api-mcp-agents-webhooks-link-previews) (15 features)
 - [Compliance and data: retention, audit log, export, import, legal hold](#compliance-and-data-retention-audit-log-export-import-legal-hold) (5 features)
 - [Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades](#running-the-server-settings-command-line-storage-tls-relay-central-services-limits-logs-upgrades) (39 features)
 - [Packaging, installing and releasing](#packaging-installing-and-releasing) (7 features)
@@ -5060,11 +5060,11 @@ Each behaviour is marked with where it applies:
 - The Usage tab shows the heavy work's memory, what of it is in use, and what waits for it by kind. *(Desktop)* — `admin/usage_heavy_app`
 - OPENCHIME_HEAVY_MEMORY_MB sets the memory read-aloud, voice input, exports, call recordings and summaries may hold at once; 60% of the machine's by default, never under 256. *(Operator)* — `admin/usage_heavy_app`
 
-## Integrations: HTTP API, MCP, agents, webhooks, link previews
+## Integrations: Pulse API, MCP, agents, webhooks, link previews
 
-### HTTP API
+### Pulse API
 
-- Scripts, integrations and apps call the HTTP API at /api/<method>, with POST and a form or JSON body or with GET and a query, as apps written for the common chat platform do. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- Scripts, integrations and apps call the OpenChime Pulse API, the HTTP API at /api/<method>, with POST and a form or JSON body or with GET and a query, as apps written for the common chat platform do. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - The API opens only with an agent's token, in the Authorization header; a missing, unknown or revoked token, a person's session or a person's AI client's token all get "invalid_auth". *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - A revoked token, or an agent removed from a channel, is refused on its very next call. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - An agent reaches only the channels it is in; any other answers "channel_not_found", and an encrypted conversation is never listed, read or posted to. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
@@ -5395,7 +5395,7 @@ Each behaviour is marked with where it applies:
 
 - An in-workspace app may be a WebAssembly module, compiled from C or another language, under the same manifest as a JavaScript one. *(Server)* — `admin/apps_app`
 - A module that imports anything but the daemon's host call, WASI included, is refused when its package is uploaded, saying why. *(Server)* — not asserted: the nightly installs a good module; tests/test/apppkg.c uploads one that imports WASI and asserts the refusal
-- A module's command is answered, and its bot posts through the Web API as a JavaScript app's does. *(Server)* — `admin/apps_app`
+- A module's command is answered, and its bot posts through the Pulse API as a JavaScript app's does. *(Server)* — `admin/apps_app`
 - A module has the same memory, stack and CPU limits as a JavaScript app; a loop that calls nothing is stopped at its CPU deadline. *(Server)* — not asserted: an overrun is invisible to a person until the third quarantines the app; tests/test/apprt.c asserts each limit
 
 ### Block Kit's newer blocks

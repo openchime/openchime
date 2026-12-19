@@ -3314,7 +3314,7 @@ ALTER TABLE widget_sessions ADD COLUMN name TEXT;
   `channel_id` go back to `0`.
 - **`widget_sessions.name`** — the name the visitor gave, as it gave it, NULL until then.
 
-## 33dr. Migration 0132 — the HTTP API's group switch, repeated posts and uploads (REQ-350–354)
+## 33dr. Migration 0132 — the Pulse API's group switch, repeated posts and uploads (REQ-350–354)
 
 ```sql
 ALTER TABLE user_groups ADD COLUMN disabled_at_ms INTEGER;

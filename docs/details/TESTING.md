@@ -888,8 +888,8 @@ time, and the total.
 | Summaries | `summaries` | 9 | 69 | 114 | 18 | the summary worker, its load gate and the engines, inside the daemon; the unit suites; the terminal client |
 | Client shell: navigation, sidebar, palette, keyboard, preferences, appearance, accessibility, window and platform | `shell` | 11 | 163 | 193 | 58 | the terminal and browser clients; the accessibility bus and the desktop's services a headless run lacks |
 | Administration and moderation | `admin` | 7 | 106 | 53 | 10 | the terminal client; a provider sign-in workspace; the invitation mail's unit suite |
-| Integrations: HTTP API, MCP, agents, webhooks, link previews | `integrations` | 15 | 253 | 7 | 15 | the terminal and browser clients |
-| Integrations: Block Kit's newer blocks, through apps in JavaScript and WebAssembly and over the HTTP API | `apps` | 8 | 25 | 0 | 0 | — |
+| Integrations: Pulse API, MCP, agents, webhooks, link previews | `integrations` | 15 | 253 | 7 | 15 | the terminal and browser clients |
+| Integrations: Block Kit's newer blocks, through apps in JavaScript and WebAssembly and over the Pulse API | `apps` | 8 | 25 | 0 | 0 | — |
 | Compliance and data: retention, audit log, export, import, legal hold | `compliance` | 4 | 11 | 1 | 0 | a call's removal with its recording, in part |
 | Running the server: settings, command line, storage, TLS, relay, central services, limits, logs, upgrades | `server` | 30 | 191 | 120 | 4 | disk pressure no setting can fake; the image's replication, checked by make dist; limits beyond a flow; the unit suites |
 
