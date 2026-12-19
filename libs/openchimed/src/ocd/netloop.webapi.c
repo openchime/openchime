@@ -76,6 +76,9 @@ static wa_tok *tok_of(uint64_t token_id, uint64_t now) {
 static void wa_send(int ep, conn **conns, conn *c, int status, const char *body, size_t len, const char *extra) {
     static const char OOM[] = "{\"ok\":false,\"error\":\"internal_error\"}";
     if (!body) { body = OOM; len = sizeof OOM - 1; status = 500; }
+#ifdef OC_TEST_SEAMS
+    ocd_webapi_seam_answered(c->wa && c->wa->m ? c->wa->m->name : NULL, body, len);
+#endif
     if (c->app_call) {
         /* An in-workspace app's call: its answer to the worker that waits. */
         ocd_nl_apprt_answer(c->conn_id, body, len);
@@ -654,6 +657,10 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
     if (w->m->id == OCD_WA_USERS_PRESENCE &&
         ocd_webapi_arg_id(&w->args, "user", 'U', &w->presence_of) == 1)
         w->presence_of = w->agent;
+    /* Held to the arguments the method declares (webapi.h): a required one
+     * absent, or one not of its form, answered as the method would. */
+    const char *bad = ocd_webapi_args_check(w->m, &w->args, NULL);
+    if (bad) { wa_refuse(ep, conns, dbw, c, bad); return; }
     ocd_job *j = ocd_job_new(w->m->bucket == OCD_WEBAPI_POST ? OCD_JOB_WEBAPI_WRITE : OCD_JOB_WEBAPI, c->conn_id);
     ocd_webapi_args *args = j ? malloc(sizeof *args) : NULL;
     if (!args) { ocd_job_free(j); wa_send(ep, conns, c, 500, NULL, 0, NULL); return; }

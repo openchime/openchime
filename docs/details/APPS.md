@@ -172,6 +172,10 @@ outgoing webhooks an owner or admin sets up (REQ-173,
 
 ### 5.1 The catalog and the envelope
 
+Every event's payload, the envelope, slash commands, interactions and Socket
+Mode's messages are described as JSON Schema in `asyncapi.json`, published
+with each release ([API.md](./API.md) §12).
+
 | Event | When |
 |---|---|
 | `message` | A message in a conversation the bot is in (with `message_changed`, `message_deleted`, `bot_message`, `me_message`, and `thread_broadcast` for a reply sent to the channel too). Slack's other subtypes come under it too: `file_share` for a message sharing files (with `files` and `upload`); in a channel, `channel_join` and `channel_leave` (with `user`); `channel_topic` (with `topic`), `channel_purpose` (`purpose`, the channel's description) and `channel_name` (`old_name`, `name`); and `pinned_item` (`item_type`, `item`) for a message pinned. |

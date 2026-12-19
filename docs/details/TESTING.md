@@ -514,6 +514,31 @@ clock at, and, in the nightly folder only, the waits) and `testenv.h`.
 - **Rate limiter** (REQ-190/191) and the **connection state machine**
   ([PROTOCOL.md](./PROTOCOL.md) §10) — legal transitions accepted, illegal
   frames rejected with the expected reason code.
+- **The Pulse API's description** ([API.md](./API.md) §12) —
+  `tests/test/jsonschema.c`: the validator's keywords one by one (each type,
+  objects' required and extra fields, items, enum and const, oneOf matching
+  exactly one, `$ref` by JSON pointer and a cycle of them refused), the
+  keywords it does not check refused, and a document past the parser's
+  default token count read with `oct_json_parse_max`.
+  `tests/test/webapi.c`'s `test_args_check`: every method declares its
+  arguments, and a missing or malformed one is refused with the error the
+  method declares for it, an empty value counting as missing.
+  `tests/test/apispec.c`: both documents parse, every schema uses only what
+  the validator checks, and every method, its scopes (each in the catalog),
+  every event of the app catalog and the webhooks' are there; then, on a
+  daemon of its own through the loop's test seam, an app holding every scope
+  is installed and every method called as its bot on a workspace the calls
+  fill, in an order where each finds what it needs, each answer checked
+  against its method's schema, each method refused once (a required argument
+  left out, or a token that is no one's) and checked against the error's, and
+  every argument a handler reads checked against what its method declares; a
+  method it has no call for fails it, and the calls are a minute apart on the
+  held clock so no posting limit answers one. `tests/test/appflow.c` checks,
+  through two test seams, every answer the API gives and everything the app
+  is sent, over HTTP delivery, Socket Mode, in JavaScript and in
+  WebAssembly, against the documents, and each run must have checked some of
+  both. Requiring a field the daemon does not send was shown to fail the
+  `apispec` suite.
 
 ### 2.2a When the binary itself crashes
 

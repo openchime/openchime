@@ -215,12 +215,68 @@ static void test_answers(void) {
           strcmp(h, "RateLimit-Limit: 60\r\nRateLimit-Remaining: 12\r\nRateLimit-Reset: 23\r\n") == 0);
 }
 
+/* `form` as a form body, held to method `name`'s declared arguments: the
+ * error, or "" when none; `*which` the argument. */
+static const char *checked(const char *name, const char *form, const char **which) {
+    static char out[64];
+    ocd_webapi_args a;
+    out[0] = '\0';
+    *which = NULL;
+    if (ocd_webapi_args_read(NULL, 0, form, strlen(form), 0, 1, &a) != 0) return "unreadable";
+    const char *e = ocd_webapi_args_check(ocd_webapi_method_find(name, strlen(name)), &a, which);
+    snprintf(out, sizeof out, "%s", e ? e : "");
+    ocd_webapi_args_free(&a);
+    return out;
+}
+
+static void test_args_check(void) {
+    const char *w = NULL;
+    /* Every method declares what it reads, each argument once and with a line. */
+    for (size_t i = 0; ocd_webapi_method_at(i); i++) {
+        const ocd_webapi_method *m = ocd_webapi_method_at(i);
+        CHECK(m->args != NULL && m->about && m->about[0]);
+        for (const ocd_webapi_argdef *d = m->args; d && d->name; d++) {
+            CHECK(d->about && d->about[0]);
+            CHECK(!d->required || d->missing);                       /* a required one says how it is refused */
+            CHECK(d->type != OCD_WA_ARG_ID || (d->kinds && d->kinds[0]));
+            for (const ocd_webapi_argdef *e = d + 1; e->name; e++) CHECK(strcmp(d->name, e->name) != 0);
+        }
+    }
+    /* Absent, refused as each method's handler refuses it today. */
+    CHECK(strcmp(checked("chat.postMessage", "text=hi", &w), "channel_not_found") == 0 && strcmp(w, "channel") == 0);
+    CHECK(strcmp(checked("chat.update", "channel=C7", &w), "invalid_arguments") == 0 && strcmp(w, "ts") == 0);
+    CHECK(strcmp(checked("users.info", "", &w), "user_not_found") == 0);
+    CHECK(strcmp(checked("search.messages", "query=", &w), "no_query") == 0);      /* empty is absent */
+    CHECK(strcmp(checked("conversations.create", "is_private=true", &w), "invalid_name_required") == 0);
+    CHECK(strcmp(checked("chat.scheduleMessage", "channel=C7&text=x", &w), "invalid_time") == 0);
+    /* Present and not of its form. */
+    CHECK(strcmp(checked("chat.postMessage", "channel=general", &w), "channel_not_found") == 0);
+    CHECK(strcmp(checked("chat.postMessage", "channel=C7&thread_ts=yesterday", &w), "thread_not_found") == 0);
+    CHECK(strcmp(checked("chat.postMessage", "channel=C7&reply_broadcast=maybe", &w), "invalid_arguments") == 0);
+    CHECK(strcmp(checked("conversations.history", "channel=C7&limit=ten", &w), "invalid_limit") == 0 &&
+          strcmp(w, "limit") == 0);
+    CHECK(strcmp(checked("chat.update", "channel=C7&ts=1.2.3", &w), "message_not_found") == 0);
+    CHECK(strcmp(checked("users.info", "user=C7", &w), "user_not_found") == 0);
+    CHECK(strcmp(checked("files.info", "file=U3", &w), "file_not_found") == 0);
+    /* What a handler takes passes: the forms each allows, and what it decides itself. */
+    CHECK(strcmp(checked("chat.postMessage", "channel=C7&text=hi&thread_ts=1730295731.090211&reply_broadcast=1", &w), "") == 0);
+    CHECK(strcmp(checked("chat.postMessage", "channel=D9&text=hi", &w), "") == 0);
+    CHECK(strcmp(checked("chat.postMessage", "channel=U4&text=hi", &w), "") == 0);
+    CHECK(strcmp(checked("chat.postMessage", "channel=C7", &w), "") == 0);           /* no text: the handler's no_text */
+    CHECK(strcmp(checked("conversations.history", "channel=C7&oldest=1730295731&limit=", &w), "") == 0);
+    CHECK(strcmp(checked("search.messages", "query=ship&sort=anything", &w), "") == 0);
+    CHECK(strcmp(checked("users.getPresence", "", &w), "") == 0 && w == NULL);
+    CHECK(strcmp(checked("auth.test", "anything=1", &w), "") == 0);                 /* others are not refused */
+    CHECK(ocd_webapi_args_check(NULL, NULL, &w) == NULL);
+}
+
 int run_webapi_tests(void) {
     test_ts();
     test_ids();
     test_args();
     test_blocks_read_back();
     test_methods();
+    test_args_check();
     test_cursors();
     test_answers();
     test_mime();

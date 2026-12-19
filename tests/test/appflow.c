@@ -8,7 +8,9 @@
  * a stub that reads each signed request and calls the Web API as Bolt would;
  * the same over Socket Mode; and as an in-workspace app, the same listeners
  * in JavaScript in the daemon's runtime. Each request is checked for the
- * shape Bolt reads, and each answer for what the person then sees. */
+ * shape Bolt reads, and each answer for what the person then sees. Every
+ * answer the Web API gives and everything the app is sent, each way, is held
+ * to the API's description (API.md §12): the schema it names. */
 #include "check.h"
 #include "testenv.h"
 #include "testsignin.h"
@@ -21,8 +23,11 @@
 #include "ocd/netloop.h"
 #include "ocd/tgz.h"
 #include "ocd/totp.h"
+#include "ocd/webapi.h"
 #include "ocd/webhooks_out.h"
 #include "ocw/protocol.h"
+#include "oct/json.h"
+#include "oct/jsonschema.h"
 #include "sqlite3.h"
 #include "wasm_mod.h"
 
@@ -134,6 +139,94 @@ static int db_int(const char *sql) {
 }
 
 static void pass_ms(uint64_t ms) { ocs_clock_advance(ms); ocd_netloop_seam_tick(T); }
+
+/* ---- the description: what each answer and delivery must be ----------------- */
+
+static void form_get(const char *body, const char *key, char *out, size_t cap);
+
+static ocd_mcp_buf g_openapi, g_asyncapi;
+static oct_json    g_oa, g_aa;
+static int         g_answers, g_sent;   /* held to it in this run */
+
+/* `json` checked against schema `name` of document `doc`; `what` says where. */
+static void described(const oct_json *doc, const char *name, const char *json, size_t len, const char *what) {
+    char ptr[128];
+    snprintf(ptr, sizeof ptr, "#/components/schemas/%s", name);
+    int s = oct_jsonschema_ref(doc, ptr, strlen(ptr));
+    oct_json d;
+    oct_jsonschema_err e = { "", "does not parse" };
+    int ok = s >= 0 && oct_json_parse_max(&d, json, len, 1 << 18) == 0;
+    if (ok) { ok = d.n > 0 && oct_jsonschema_check(doc, s, &d, 0, &e) == 0; oct_json_free(&d); }
+    if (!ok) printf("  FAIL: %s is not %s: %s at %s, in %.*s\n", what, name, e.why, e.path, (int)(len > 300 ? 300 : len), json);
+    CHECK(ok);
+}
+static void on_answered(const char *method, const char *body, size_t len, void *ctx) {
+    (void)ctx;
+    const ocd_webapi_method *m = method ? ocd_webapi_method_find(method, strlen(method)) : NULL;
+    static const char OK[] = "{\"ok\":true";
+    int ok = len >= sizeof OK - 1 && !strncmp(body, OK, sizeof OK - 1);
+    described(&g_oa, !ok ? "Error" : m && m->answer ? m->answer : "Ok", body, len, method ? method : "an answer");
+    g_answers++;
+}
+/* What an in-workspace app is handed, by its kind, as Socket Mode's envelope names it. */
+static void on_sent(const char *kind, const char *body, void *ctx) {
+    (void)ctx;
+    described(&g_aa, !strcmp(kind, "event") ? "EventCallback" : !strcmp(kind, "slash_commands") ? "SlashCommand" : "Interaction",
+              body, strlen(body), kind);
+    g_sent++;
+}
+/* The length of the JSON object at `s`, which more may follow (a frame's). */
+static size_t json_len(const char *s) {
+    int depth = 0, in = 0;
+    for (size_t i = 0; s[i]; i++) {
+        if (in) { if (s[i] == '\\' && s[i + 1]) i++; else if (s[i] == '"') in = 0; continue; }
+        if (s[i] == '"') in = 1;
+        else if (s[i] == '{' || s[i] == '[') depth++;
+        else if ((s[i] == '}' || s[i] == ']') && --depth == 0) return i + 1;
+    }
+    return strlen(s);
+}
+/* A form, as the JSON object of its fields (each a string). */
+static char *form_json(const char *form) {
+    ocd_mcp_buf b = { 0 };
+    ocd_mcp_put(&b, "{");
+    int n = 0;
+    for (const char *p = form; p && *p; ) {
+        size_t kl = strcspn(p, "=&"), vl = p[kl] == '=' ? strcspn(p + kl + 1, "&") : 0;
+        char v[4096];
+        size_t o = 0;
+        for (size_t i = 0; p[kl] == '=' && i < vl && o + 1 < sizeof v; i++) {
+            const char *q = p + kl + 1 + i;
+            if (*q == '%' && i + 2 < vl) { char h[3] = { q[1], q[2], 0 }; v[o++] = (char)strtol(h, NULL, 16); i += 2; }
+            else v[o++] = *q == '+' ? ' ' : *q;
+        }
+        if (n++) ocd_mcp_put(&b, ",");
+        ocd_mcp_put_str(&b, p, kl);
+        ocd_mcp_put(&b, ":");
+        ocd_mcp_put_str(&b, v, o);
+        p += kl + (p[kl] == '=' ? 1 + vl : 0);
+        if (*p == '&') p++;
+    }
+    ocd_mcp_put(&b, "}");
+    return b.failed ? (ocd_mcp_buf_free(&b), NULL) : b.p;
+}
+/* A request to the app's URL over HTTP delivery: an event's JSON, an
+ * interaction's in the field `payload`, or a command's form. */
+static void described_request(const char *body) {
+    if (!strncmp(body, "payload=", 8)) {
+        static char pl[16384];
+        form_get(body, "payload", pl, sizeof pl);
+        described(&g_aa, "Interaction", pl, strlen(pl), "an interaction");
+    } else if (body[0] == '{') {
+        described(&g_aa, strstr(body, "\"url_verification\"") ? "UrlVerification" : "EventCallback", body, strlen(body), "an event");
+    } else {
+        char *j = form_json(body);
+        CHECK(j != NULL);
+        if (j) described(&g_aa, "SlashCommand", j, strlen(j), "a command");
+        free(j);
+    }
+    g_sent++;
+}
 
 /* ---- HTTP and WebSocket through the seam ----------------------------------- */
 
@@ -286,6 +379,7 @@ static int app_heard(flow *f, int event, const char *has, char *out, size_t cap)
         int i = seen_with(from, has);
         if (i < 0) return 0;
         CHECK(signed_ok(i));
+        described_request(g_seen.body[i]);
         CHECK(strstr(g_seen.url[i], "https://bolt.example/slack/events") == g_seen.url[i]);
         if (!strncmp(g_seen.body[i], "payload=", 8)) form_get(g_seen.body[i], "payload", out, cap);
         else snprintf(out, cap, "%s", g_seen.body[i]);
@@ -301,6 +395,7 @@ static int app_heard(flow *f, int event, const char *has, char *out, size_t cap)
         const char *next = strstr(e + 1, "{\"envelope_id\":\"");
         size_t len = next ? (size_t)(next - e) : strlen(e);
         char *one = strndup(e, len);
+        if (one) { described(&g_aa, "SocketEnvelope", one, strlen(one), "an envelope"); g_sent++; }
         if (!found && one && strstr(one, has)) {
             const char *pl = strstr(one, "\"payload\":");
             snprintf(out, cap, "%s", pl ? pl + 10 : one);
@@ -638,6 +733,8 @@ static void run_flow(int mode) {
     CHECK(T != NULL);
     if (!T) goto out;
     ocd_dbwriter_seam_set_pw_mem(W, PW_KIB);
+    g_answers = g_sent = 0;
+    ocd_webapi_seam_on_traffic(on_answered, on_sent, NULL);
     f.ua = ocd_dbwriter_register_local(W, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB);
     CHECK(f.ua != 0 && ocd_apppkg_seam_trust(testpki_leaf_key(1)) == 0);
     CHECK(sign_in(&f.a, "alice", f.ua) == 0);
@@ -678,6 +775,8 @@ static void run_flow(int mode) {
         f.ws = ocd_netloop_seam_open_http(T, "127.0.0.1", 0);
         CHECK(f.ws && send_bytes(&(cl){ .id = f.ws }, (const uint8_t *)up, (size_t)n) == 0);
         CHECK(heard(f.ws, got, sizeof got) > 0 && strstr(got, "{\"type\":\"hello\""));
+        const char *hello = strstr(got, "{\"type\":\"hello\"");
+        if (hello) described(&g_aa, "SocketHello", hello, json_len(hello), "Socket Mode's hello");
     }
 
     if (mode == MODE_WASM) {
@@ -974,6 +1073,11 @@ static void run_flow(int mode) {
     CHECK(db_int(q) == 0);
 
 out:
+    /* Each way, the API answered and the app was sent something, all of it
+     * as described. */
+    ocd_webapi_seam_on_traffic(NULL, NULL, NULL);
+    printf("    %d answers and %d deliveries held to the description\n", g_answers, g_sent);
+    CHECK(g_answers > 0 && g_sent > 0);
     cl_close(&f.a);
     if (f.ws) ocd_netloop_seam_hangup(T, f.ws);
     if (T) ocd_netloop_seam_stop(T);
@@ -1090,11 +1194,18 @@ int run_appflow_tests(void) {
     setenv("OPENCHIME_DATA_DIR", data, 1);
     setenv("OPENCHIME_DEV_TEST_HOOKS", "on", 1);
     ocs_clock_hold(OC_TEST_MONO_MS, OC_TEST_WALL_MS);
+    CHECK(ocd_webapi_openapi(&g_openapi, "test") == 0 && ocd_webapi_asyncapi(&g_asyncapi, "test") == 0);
+    CHECK(oct_json_parse_max(&g_oa, g_openapi.p, g_openapi.len, 1 << 20) == 0 &&
+          oct_json_parse_max(&g_aa, g_asyncapi.p, g_asyncapi.len, 1 << 20) == 0);
     test_http_delivery();
     test_socket_mode();
     test_in_workspace();
     test_bolt_install();
     test_in_workspace_wasm();
+    oct_json_free(&g_oa);
+    oct_json_free(&g_aa);
+    ocd_mcp_buf_free(&g_openapi);
+    ocd_mcp_buf_free(&g_asyncapi);
     ocs_clock_release();
     unsetenv("OPENCHIME_DATA_DIR");
     unsetenv("OPENCHIME_DEV_TEST_HOOKS");

@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef OC_TEST_SEAMS
+#include <stdatomic.h>
+#endif
 
 /* --- a message's ts --------------------------------------------------------- */
 
@@ -184,7 +187,43 @@ void ocd_webapi_args_free(ocd_webapi_args *a) {
     a->n = 0;
 }
 
+#ifdef OC_TEST_SEAMS
+typedef void (*seam_read_fn)(const char *, void *);
+typedef void (*seam_answered_fn)(const char *, const char *, size_t, void *);
+typedef void (*seam_sent_fn)(const char *, const char *, void *);
+static _Atomic seam_read_fn g_seam_read;
+static void *_Atomic g_seam_read_ctx;
+
+void ocd_webapi_seam_on_read(void (*fn)(const char *name, void *ctx), void *ctx) {
+    atomic_store(&g_seam_read_ctx, ctx);
+    atomic_store(&g_seam_read, fn);
+}
+
+static _Atomic seam_answered_fn g_seam_answered;
+static _Atomic seam_sent_fn g_seam_sent;
+static void *_Atomic g_seam_traffic_ctx;
+
+void ocd_webapi_seam_on_traffic(void (*answered)(const char *method, const char *body, size_t len, void *ctx),
+                                void (*sent)(const char *kind, const char *body, void *ctx), void *ctx) {
+    atomic_store(&g_seam_traffic_ctx, ctx);
+    atomic_store(&g_seam_answered, answered);
+    atomic_store(&g_seam_sent, sent);
+}
+void ocd_webapi_seam_answered(const char *method, const char *body, size_t len) {
+    seam_answered_fn fn = atomic_load(&g_seam_answered);
+    if (fn) fn(method, body, len, atomic_load(&g_seam_traffic_ctx));
+}
+void ocd_webapi_seam_sent(const char *kind, const char *body) {
+    seam_sent_fn fn = atomic_load(&g_seam_sent);
+    if (fn) fn(kind, body, atomic_load(&g_seam_traffic_ctx));
+}
+#endif
+
 const char *ocd_webapi_get(const ocd_webapi_args *a, const char *name, size_t *len) {
+#ifdef OC_TEST_SEAMS
+    seam_read_fn fn = atomic_load(&g_seam_read);
+    if (fn) fn(name, atomic_load(&g_seam_read_ctx));
+#endif
     for (size_t i = 0; i < a->n; i++)
         if (strcmp(a->a[i].name, name) == 0) {
             if (len) *len = a->a[i].value_len;
@@ -226,81 +265,521 @@ int ocd_webapi_arg_id(const ocd_webapi_args *a, const char *name, char kind, uin
 #define P OCD_WEBAPI_POST
 #define F OCD_WEBAPI_FREE
 
+/* Each method's arguments, as its handler reads them (ocd_webapi_argdef). */
+static const ocd_webapi_argdef A_AUTH_TEST[] = {
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_API_TEST[] = {
+    { "error", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "An error to be answered with instead" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_POST[] = {
+    { "channel", OCD_WA_ARG_ID, "CDU", 1, "channel_not_found", "channel_not_found", "Where: a channel (C…), or for a bot a DM (D…) or a person (U…)" },
+    { "text", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The message's text, in the convention's markup" },
+    { "blocks", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL, "Block Kit blocks, a JSON array" },
+    { "thread_ts", OCD_WA_ARG_TS, NULL, 0, NULL, "thread_not_found", "Reply in the thread of this message" },
+    { "reply_broadcast", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "A reply also sent to the channel" },
+    { "username", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A bot's name for this message" },
+    { "icon_emoji", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A bot's icon for this message, an emoji's :name:" },
+    { "icon_url", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A bot's icon for this message, an address" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_UPDATE[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { "ts", OCD_WA_ARG_TS, NULL, 1, "invalid_arguments", "message_not_found", "The message" },
+    { "text", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The message's text, in the convention's markup" },
+    { "blocks", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL, "Block Kit blocks, a JSON array" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_DELETE[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { "ts", OCD_WA_ARG_TS, NULL, 1, "invalid_arguments", "message_not_found", "The message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_EPHEMERAL[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { "user", OCD_WA_ARG_ID, "U", 1, "user_not_found", "user_not_found", "The person (U…)" },
+    { "text", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The message's text, in the convention's markup" },
+    { "blocks", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL, "Block Kit blocks, a JSON array" },
+    { "thread_ts", OCD_WA_ARG_TS, NULL, 0, NULL, "thread_not_found", "Show it in the thread of this message" },
+    { "username", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A bot's name for this message" },
+    { "icon_emoji", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A bot's icon for this message, an emoji's :name:" },
+    { "icon_url", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A bot's icon for this message, an address" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_SCHEDULE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "post_at", OCD_WA_ARG_INT, NULL, 1, "invalid_time", "invalid_time", "When, in Unix seconds" },
+    { "text", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The message's text, in the convention's markup" },
+    { "thread_ts", OCD_WA_ARG_TS, NULL, 0, NULL, "thread_not_found", "Reply in the thread of this message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_UNSCHEDULE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "scheduled_message_id", OCD_WA_ARG_STRING, NULL, 1, "invalid_scheduled_message_id", NULL, "The scheduled message (Q…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_SCHEDULED_LIST[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 0, NULL, "channel_not_found", "Only those in this channel (C…)" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_PERMALINK[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "message_ts", OCD_WA_ARG_TS, NULL, 1, "message_not_found", "message_not_found", "The message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_LIST[] = {
+    { "types", OCD_WA_ARG_LIST, NULL, 0, NULL, NULL, "Which: public_channel, private_channel, im, mpim" },
+    { "exclude_archived", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "Leave archived channels out" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_INFO[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_MEMBERS[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_CONVERSATIONS[] = {
+    { "user", OCD_WA_ARG_ID, "U", 0, NULL, "user_not_found", "The person (U…); the caller when absent" },
+    { "types", OCD_WA_ARG_LIST, NULL, 0, NULL, NULL, "Which: public_channel, private_channel, im, mpim" },
+    { "exclude_archived", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "Leave archived channels out" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_HISTORY[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { "oldest", OCD_WA_ARG_TS, NULL, 0, NULL, NULL, "Only messages after this ts or time" },
+    { "latest", OCD_WA_ARG_TS, NULL, 0, NULL, NULL, "Only messages before this ts or time" },
+    { "inclusive", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "Include the messages at oldest and latest" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_REPLIES[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { "ts", OCD_WA_ARG_TS, NULL, 1, "thread_not_found", "thread_not_found", "The thread's first message" },
+    { "oldest", OCD_WA_ARG_TS, NULL, 0, NULL, NULL, "Only messages after this ts or time" },
+    { "latest", OCD_WA_ARG_TS, NULL, 0, NULL, NULL, "Only messages before this ts or time" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_SEARCH_MESSAGES[] = {
+    { "query", OCD_WA_ARG_STRING, NULL, 1, "no_query", NULL, "What to find, with the search's filters" },
+    { "count", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many (as limit)" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "sort", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "score or timestamp" },
+    { "sort_dir", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "asc or desc" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_INVITE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "users", OCD_WA_ARG_LIST, NULL, 0, NULL, NULL, "People, comma-separated U… ids" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_KICK[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "user", OCD_WA_ARG_ID, "U", 1, "user_not_found", "user_not_found", "The person (U…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_LEAVE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_RENAME[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "name", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its new name" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_ARCHIVE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_UNARCHIVE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_TOPIC[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "topic", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The topic" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_PURPOSE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "purpose", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The description" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_MARK[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "ts", OCD_WA_ARG_TS, NULL, 1, "invalid_arguments", "message_not_found", "The message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_INFO[] = {
+    { "user", OCD_WA_ARG_ID, "U", 1, "user_not_found", "user_not_found", "The person (U…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_LIST[] = {
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_PRESENCE[] = {
+    { "user", OCD_WA_ARG_ID, "U", 0, NULL, "user_not_found", "The person (U…); the caller when absent" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_BY_EMAIL[] = {
+    { "email", OCD_WA_ARG_STRING, NULL, 1, "users_not_found", NULL, "Their address" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_PROFILE[] = {
+    { "user", OCD_WA_ARG_ID, "U", 0, NULL, "user_not_found", "The person (U…); the caller when absent" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_UG_LIST[] = {
+    { "include_users", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "With each group's people" },
+    { "include_disabled", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "With disabled groups" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_UG_USERS_LIST[] = {
+    { "usergroup", OCD_WA_ARG_ID, "S", 1, "no_such_subteam", "no_such_subteam", "The user group (S…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_UG_CREATE[] = {
+    { "name", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its name" },
+    { "handle", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its handle, as people mention it" },
+    { "description", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "What it is for" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_UG_UPDATE[] = {
+    { "usergroup", OCD_WA_ARG_ID, "S", 1, "no_such_subteam", "no_such_subteam", "The user group (S…)" },
+    { "name", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its name" },
+    { "handle", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its handle, as people mention it" },
+    { "description", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "What it is for" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_UG_DISABLE[] = {
+    { "usergroup", OCD_WA_ARG_ID, "S", 1, "no_such_subteam", "no_such_subteam", "The user group (S…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_UG_ENABLE[] = {
+    { "usergroup", OCD_WA_ARG_ID, "S", 1, "no_such_subteam", "no_such_subteam", "The user group (S…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_UG_USERS_UPDATE[] = {
+    { "usergroup", OCD_WA_ARG_ID, "S", 1, "no_such_subteam", "no_such_subteam", "The user group (S…)" },
+    { "users", OCD_WA_ARG_LIST, NULL, 0, NULL, NULL, "People, comma-separated U… ids" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_DND_INFO[] = {
+    { "user", OCD_WA_ARG_ID, "U", 0, NULL, "user_not_found", "The person (U…); the caller when absent" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_DND_TEAM[] = {
+    { "users", OCD_WA_ARG_LIST, NULL, 1, "invalid_arguments", NULL, "People, comma-separated U… ids" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_REACT_GET[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "timestamp", OCD_WA_ARG_TS, NULL, 1, "message_not_found", "message_not_found", "The message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_REACT_LIST[] = {
+    { "user", OCD_WA_ARG_ID, "U", 0, NULL, "user_not_found", "The person (U…); the caller when absent" },
+    { "limit", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_limit", "At most this many on a page" },
+    { "cursor", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The next_cursor of the page before" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_REACT_ADD[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "timestamp", OCD_WA_ARG_TS, NULL, 1, "invalid_arguments", "message_not_found", "The message" },
+    { "name", OCD_WA_ARG_STRING, NULL, 1, "invalid_name", NULL, "The emoji's name" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_REACT_REMOVE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "timestamp", OCD_WA_ARG_TS, NULL, 1, "invalid_arguments", "message_not_found", "The message" },
+    { "name", OCD_WA_ARG_STRING, NULL, 1, "invalid_name", NULL, "The emoji's name" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_PINS_LIST[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_PINS_ADD[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "timestamp", OCD_WA_ARG_TS, NULL, 1, "invalid_arguments", "message_not_found", "The message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_PINS_REMOVE[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "timestamp", OCD_WA_ARG_TS, NULL, 1, "invalid_arguments", "message_not_found", "The message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_BM_LIST[] = {
+    { "channel_id", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_BM_ADD[] = {
+    { "channel_id", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "title", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its title" },
+    { "type", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "link, the one kind" },
+    { "link", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its address" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_BM_EDIT[] = {
+    { "channel_id", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "bookmark_id", OCD_WA_ARG_STRING, NULL, 1, "invalid_bookmark_id", NULL, "The bookmark (Bk…)" },
+    { "title", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its title" },
+    { "link", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its address" },
+    { "type", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "link, the one kind" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_BM_REMOVE[] = {
+    { "channel_id", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { "bookmark_id", OCD_WA_ARG_STRING, NULL, 1, "invalid_bookmark_id", NULL, "The bookmark (Bk…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_FILES_LIST[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 0, NULL, "channel_not_found", "Only this channel's (C…)" },
+    { "user", OCD_WA_ARG_ID, "U", 0, NULL, "user_not_found", "Only this person's (U…)" },
+    { "ts_from", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_arguments", "Only after this, in Unix seconds" },
+    { "ts_to", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_arguments", "Only before this, in Unix seconds" },
+    { "types", OCD_WA_ARG_LIST, NULL, 0, NULL, NULL, "Which kinds of file" },
+    { "count", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_arguments", "At most this many on a page" },
+    { "page", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_arguments", "Which page, from 1" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_FILES_INFO[] = {
+    { "file", OCD_WA_ARG_ID, "F", 1, "invalid_arguments", "file_not_found", "The file (F…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_FILES_UPLOAD_URL[] = {
+    { "filename", OCD_WA_ARG_STRING, NULL, 1, "invalid_arguments", NULL, "Its name" },
+    { "length", OCD_WA_ARG_INT, NULL, 1, "invalid_arguments", "invalid_arguments", "Its size in bytes" },
+    { "alt_txt", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A description of an image, for those who cannot see it" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_FILES_COMPLETE[] = {
+    { "files", OCD_WA_ARG_JSON, NULL, 1, "invalid_arguments", NULL, "The files, a JSON array of {id, title}" },
+    { "channel_id", OCD_WA_ARG_ID, "C", 0, NULL, "channel_not_found", "Share them in this channel (C…)" },
+    { "channels", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Share them in this channel; the older name for channel_id" },
+    { "initial_comment", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "A message to share them with" },
+    { "thread_ts", OCD_WA_ARG_TS, NULL, 0, NULL, "thread_not_found", "Share them in the thread of this message" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_FILES_DELETE[] = {
+    { "file", OCD_WA_ARG_ID, "F", 1, "invalid_arguments", "file_not_found", "The file (F…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_TEAM_INFO[] = {
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_EMOJI_LIST[] = {
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_OPEN[] = {
+    { "channel", OCD_WA_ARG_ID, "D", 0, NULL, "channel_not_found", "A DM (D…) to open again" },
+    { "users", OCD_WA_ARG_LIST, NULL, 0, NULL, NULL, "People, comma-separated U… ids" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_CLOSE[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The DM (D…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_JOIN[] = {
+    { "channel", OCD_WA_ARG_ID, "C", 1, "channel_not_found", "channel_not_found", "The channel (C…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CONV_CREATE[] = {
+    { "name", OCD_WA_ARG_STRING, NULL, 1, "invalid_name_required", NULL, "Its name" },
+    { "is_private", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "Make it private" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_APPS_CONN_OPEN[] = {
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_VIEWS_OPEN[] = {
+    { "trigger_id", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The trigger_id an interaction gave" },
+    { "view", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL, "The modal, a JSON object" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_VIEWS_PUSH[] = {
+    { "trigger_id", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The trigger_id an interaction gave" },
+    { "view", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL, "The modal, a JSON object" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_VIEWS_UPDATE[] = {
+    { "view", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL, "The view, a JSON object" },
+    { "view_id", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The view (V…)" },
+    { "external_id", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The view, by the id the app gave it" },
+    { "hash", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The hash of the view this changes" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_VIEWS_PUBLISH[] = {
+    { "user_id", OCD_WA_ARG_ID, "U", 0, NULL, NULL, "The person (U…)" },
+    { "view", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL, "The Home tab, a JSON object" },
+    { "hash", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The hash of the view this changes" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_BOTS_INFO[] = {
+    { "bot", OCD_WA_ARG_ID, "B", 0, NULL, "bot_not_found", "The bot (B…); the caller's own when absent" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_CHAT_ME[] = {
+    { "channel", OCD_WA_ARG_ID, "CD", 1, "channel_not_found", "channel_not_found", "The conversation: a channel (C…), or a bot's DM (D…)" },
+    { "text", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The message's text, in the convention's markup" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+
 static const ocd_webapi_method METHODS[] = {
-    { "auth.test",                     OCD_WA_AUTH_TEST,          NULL,                NULL,              F },
-    { "api.test",                      OCD_WA_API_TEST,           NULL,                NULL,              F },
-    { "chat.postMessage",              OCD_WA_CHAT_POST,          "chat:write",        NULL,              P },
-    { "chat.update",                   OCD_WA_CHAT_UPDATE,        "chat:write",        NULL,              P },
-    { "chat.delete",                   OCD_WA_CHAT_DELETE,        "chat:write",        NULL,              P },
-    { "chat.postEphemeral",            OCD_WA_CHAT_EPHEMERAL,     "chat:write",        NULL,              P },
-    { "chat.scheduleMessage",          OCD_WA_CHAT_SCHEDULE,      "chat:write",        NULL,              P },
-    { "chat.deleteScheduledMessage",   OCD_WA_CHAT_UNSCHEDULE,    "chat:write",        NULL,              P },
-    { "chat.scheduledMessages.list",   OCD_WA_CHAT_SCHEDULED_LIST, "chat:write",       NULL,              R },
-    { "chat.getPermalink",             OCD_WA_CHAT_PERMALINK,     NULL,                NULL,              R },
-    { "conversations.list",            OCD_WA_CONV_LIST,          "channels:read",     "groups:read",     R },
-    { "conversations.info",            OCD_WA_CONV_INFO,          "channels:read",     "groups:read",     R },
-    { "conversations.members",         OCD_WA_CONV_MEMBERS,       "channels:read",     "groups:read",     R },
-    { "users.conversations",           OCD_WA_USERS_CONVERSATIONS, "channels:read",    "groups:read",     R },
-    { "conversations.history",         OCD_WA_CONV_HISTORY,       "channels:history",  "groups:history",  R },
-    { "conversations.replies",         OCD_WA_CONV_REPLIES,       "channels:history",  "groups:history",  R },
-    { "search.messages",               OCD_WA_SEARCH_MESSAGES,    "channels:history",  "groups:history",  S },
-    { "conversations.invite",          OCD_WA_CONV_INVITE,        "channels:manage",   "groups:write",    P },
-    { "conversations.kick",            OCD_WA_CONV_KICK,          "channels:manage",   "groups:write",    P },
-    { "conversations.leave",           OCD_WA_CONV_LEAVE,         "channels:manage",   "groups:write",    P },
-    { "conversations.rename",          OCD_WA_CONV_RENAME,        "channels:manage",   "groups:write",    P },
-    { "conversations.archive",         OCD_WA_CONV_ARCHIVE,       "channels:manage",   "groups:write",    P },
-    { "conversations.unarchive",       OCD_WA_CONV_UNARCHIVE,     "channels:manage",   "groups:write",    P },
-    { "conversations.setTopic",        OCD_WA_CONV_TOPIC,         "channels:manage",   "groups:write",    P },
-    { "conversations.setPurpose",      OCD_WA_CONV_PURPOSE,       "channels:manage",   "groups:write",    P },
-    { "conversations.mark",            OCD_WA_CONV_MARK,          "channels:manage",   "groups:write",    P },
-    { "users.info",                    OCD_WA_USERS_INFO,         "users:read",        NULL,              R },
-    { "users.list",                    OCD_WA_USERS_LIST,         "users:read",        NULL,              R },
-    { "users.getPresence",             OCD_WA_USERS_PRESENCE,     "users:read",        NULL,              R },
-    { "users.lookupByEmail",           OCD_WA_USERS_BY_EMAIL,     "users:read.email",  NULL,              R },
-    { "users.profile.get",             OCD_WA_USERS_PROFILE,      "users.profile:read", NULL,             R },
-    { "usergroups.list",               OCD_WA_UG_LIST,            "usergroups:read",   NULL,              R },
-    { "usergroups.users.list",         OCD_WA_UG_USERS_LIST,      "usergroups:read",   NULL,              R },
-    { "usergroups.create",             OCD_WA_UG_CREATE,          "usergroups:write",  NULL,              P },
-    { "usergroups.update",             OCD_WA_UG_UPDATE,          "usergroups:write",  NULL,              P },
-    { "usergroups.disable",            OCD_WA_UG_DISABLE,         "usergroups:write",  NULL,              P },
-    { "usergroups.enable",             OCD_WA_UG_ENABLE,          "usergroups:write",  NULL,              P },
-    { "usergroups.users.update",       OCD_WA_UG_USERS_UPDATE,    "usergroups:write",  NULL,              P },
-    { "dnd.info",                      OCD_WA_DND_INFO,           "dnd:read",          NULL,              R },
-    { "dnd.teamInfo",                  OCD_WA_DND_TEAM,           "dnd:read",          NULL,              R },
-    { "reactions.get",                 OCD_WA_REACT_GET,          "reactions:read",    NULL,              R },
-    { "reactions.list",                OCD_WA_REACT_LIST,         "reactions:read",    NULL,              R },
-    { "reactions.add",                 OCD_WA_REACT_ADD,          "reactions:write",   NULL,              P },
-    { "reactions.remove",              OCD_WA_REACT_REMOVE,       "reactions:write",   NULL,              P },
-    { "pins.list",                     OCD_WA_PINS_LIST,          "pins:read",         NULL,              R },
-    { "pins.add",                      OCD_WA_PINS_ADD,           "pins:write",        NULL,              P },
-    { "pins.remove",                   OCD_WA_PINS_REMOVE,        "pins:write",        NULL,              P },
-    { "bookmarks.list",                OCD_WA_BM_LIST,            "bookmarks:read",    NULL,              R },
-    { "bookmarks.add",                 OCD_WA_BM_ADD,             "bookmarks:write",   NULL,              P },
-    { "bookmarks.edit",                OCD_WA_BM_EDIT,            "bookmarks:write",   NULL,              P },
-    { "bookmarks.remove",              OCD_WA_BM_REMOVE,          "bookmarks:write",   NULL,              P },
-    { "files.list",                    OCD_WA_FILES_LIST,         "files:read",        NULL,              R },
-    { "files.info",                    OCD_WA_FILES_INFO,         "files:read",        NULL,              R },
-    { "files.getUploadURLExternal",    OCD_WA_FILES_UPLOAD_URL,   "files:write",       NULL,              P },
-    { "files.completeUploadExternal",  OCD_WA_FILES_COMPLETE,     "files:write",       NULL,              P },
-    { "files.delete",                  OCD_WA_FILES_DELETE,       "files:write",       NULL,              P },
-    { "team.info",                     OCD_WA_TEAM_INFO,          "team:read",         NULL,              R },
-    { "emoji.list",                    OCD_WA_EMOJI_LIST,         "emoji:read",        NULL,              R },
-    /* An app's bot's alone (ocd_webapi_bot_only). A DM of two asks `im:write`,
-     * of more `mpim:write`: the job tells which. */
-    { "conversations.open",            OCD_WA_CONV_OPEN,          "im:write",          "mpim:write",      P },
-    { "conversations.close",           OCD_WA_CONV_CLOSE,         "im:write",          "mpim:write",      P },
-    { "conversations.join",            OCD_WA_CONV_JOIN,          "channels:join",     NULL,              P },
-    { "conversations.create",          OCD_WA_CONV_CREATE,        "channels:manage",   "groups:write",    P },
-    { "apps.connections.open",         OCD_WA_APPS_CONN_OPEN,     NULL,                NULL,              R },
-    /* A bot's views (APPS.md §7.2): a modal opened or pushed with a
-     * trigger_id, a view updated, a person's Home tab published. */
-    { "views.open",                    OCD_WA_VIEWS_OPEN,         NULL,                NULL,              P },
-    { "views.push",                    OCD_WA_VIEWS_PUSH,         NULL,                NULL,              P },
-    { "views.update",                  OCD_WA_VIEWS_UPDATE,       NULL,                NULL,              P },
-    { "views.publish",                 OCD_WA_VIEWS_PUBLISH,      NULL,                NULL,              P },
-    /* An app's bot, as the convention describes one; a /me message. */
-    { "bots.info",                     OCD_WA_BOTS_INFO,          "users:read",        NULL,              R },
-    { "chat.meMessage",                OCD_WA_CHAT_ME,            "chat:write",        NULL,              P },
+    { "auth.test", OCD_WA_AUTH_TEST, NULL, NULL, F, A_AUTH_TEST, "AuthTest",
+      "Who the token is: the workspace, the user or bot, and its address" },
+    { "api.test", OCD_WA_API_TEST, NULL, NULL, F, A_API_TEST, "ApiTest",
+      "The arguments sent, back; or the error asked for" },
+    { "chat.postMessage", OCD_WA_CHAT_POST, "chat:write", NULL, P, A_CHAT_POST, "ChatPostMessage",
+      "Post a message" },
+    { "chat.update", OCD_WA_CHAT_UPDATE, "chat:write", NULL, P, A_CHAT_UPDATE, "ChatUpdate",
+      "Edit a message" },
+    { "chat.delete", OCD_WA_CHAT_DELETE, "chat:write", NULL, P, A_CHAT_DELETE, "ChatDelete",
+      "Delete a message" },
+    { "chat.postEphemeral", OCD_WA_CHAT_EPHEMERAL, "chat:write", NULL, P, A_CHAT_EPHEMERAL, "ChatPostEphemeral",
+      "Show a message in a channel to one person alone" },
+    { "chat.scheduleMessage", OCD_WA_CHAT_SCHEDULE, "chat:write", NULL, P, A_CHAT_SCHEDULE, "ChatScheduleMessage",
+      "Post a message later" },
+    { "chat.deleteScheduledMessage", OCD_WA_CHAT_UNSCHEDULE, "chat:write", NULL, P, A_CHAT_UNSCHEDULE, "Ok",
+      "Cancel a scheduled message" },
+    { "chat.scheduledMessages.list", OCD_WA_CHAT_SCHEDULED_LIST, "chat:write", NULL, R, A_CHAT_SCHEDULED_LIST, "ChatScheduledMessagesList",
+      "The caller's scheduled messages" },
+    { "chat.getPermalink", OCD_WA_CHAT_PERMALINK, NULL, NULL, R, A_CHAT_PERMALINK, "ChatGetPermalink",
+      "A message's address" },
+    { "conversations.list", OCD_WA_CONV_LIST, "channels:read", "groups:read", R, A_CONV_LIST, "ConversationsList",
+      "The conversations the caller is in" },
+    { "conversations.info", OCD_WA_CONV_INFO, "channels:read", "groups:read", R, A_CONV_INFO, "ConversationsInfo",
+      "A conversation" },
+    { "conversations.members", OCD_WA_CONV_MEMBERS, "channels:read", "groups:read", R, A_CONV_MEMBERS, "ConversationsMembers",
+      "Who is in a conversation" },
+    { "users.conversations", OCD_WA_USERS_CONVERSATIONS, "channels:read", "groups:read", R, A_USERS_CONVERSATIONS, "ConversationsList",
+      "The conversations a person is in that the caller is in too" },
+    { "conversations.history", OCD_WA_CONV_HISTORY, "channels:history", "groups:history", R, A_CONV_HISTORY, "ConversationsHistory",
+      "A conversation's messages, newest first" },
+    { "conversations.replies", OCD_WA_CONV_REPLIES, "channels:history", "groups:history", R, A_CONV_REPLIES, "ConversationsReplies",
+      "A thread: its first message and its replies" },
+    { "search.messages", OCD_WA_SEARCH_MESSAGES, "channels:history", "groups:history", S, A_SEARCH_MESSAGES, NULL,
+      "Messages that match a query, in the channels the caller is in" },
+    { "conversations.invite", OCD_WA_CONV_INVITE, "channels:manage", "groups:write", P, A_CONV_INVITE, "ConversationsChannel",
+      "Add people to a channel" },
+    { "conversations.kick", OCD_WA_CONV_KICK, "channels:manage", "groups:write", P, A_CONV_KICK, "Ok",
+      "Take someone out of a channel" },
+    { "conversations.leave", OCD_WA_CONV_LEAVE, "channels:manage", "groups:write", P, A_CONV_LEAVE, "Ok",
+      "Leave a channel" },
+    { "conversations.rename", OCD_WA_CONV_RENAME, "channels:manage", "groups:write", P, A_CONV_RENAME, "ConversationsChannel",
+      "Rename a channel" },
+    { "conversations.archive", OCD_WA_CONV_ARCHIVE, "channels:manage", "groups:write", P, A_CONV_ARCHIVE, "Ok",
+      "Archive a channel" },
+    { "conversations.unarchive", OCD_WA_CONV_UNARCHIVE, "channels:manage", "groups:write", P, A_CONV_UNARCHIVE, "Ok",
+      "Bring an archived channel back" },
+    { "conversations.setTopic", OCD_WA_CONV_TOPIC, "channels:manage", "groups:write", P, A_CONV_TOPIC, "ConversationsChannel",
+      "Set a channel's topic" },
+    { "conversations.setPurpose", OCD_WA_CONV_PURPOSE, "channels:manage", "groups:write", P, A_CONV_PURPOSE, "ConversationsChannel",
+      "Set a channel's description" },
+    { "conversations.mark", OCD_WA_CONV_MARK, "channels:manage", "groups:write", P, A_CONV_MARK, "Ok",
+      "Mark a channel read up to a message" },
+    { "users.info", OCD_WA_USERS_INFO, "users:read", NULL, R, A_USERS_INFO, "UsersInfo",
+      "A person" },
+    { "users.list", OCD_WA_USERS_LIST, "users:read", NULL, R, A_USERS_LIST, "UsersList",
+      "The workspace's people, agents and bots" },
+    { "users.getPresence", OCD_WA_USERS_PRESENCE, "users:read", NULL, R, A_USERS_PRESENCE, "UsersGetPresence",
+      "Whether someone is connected" },
+    { "users.lookupByEmail", OCD_WA_USERS_BY_EMAIL, "users:read.email", NULL, R, A_USERS_BY_EMAIL, "UsersInfo",
+      "A person, by their address" },
+    { "users.profile.get", OCD_WA_USERS_PROFILE, "users.profile:read", NULL, R, A_USERS_PROFILE, "UsersProfile",
+      "A person's profile" },
+    { "usergroups.list", OCD_WA_UG_LIST, "usergroups:read", NULL, R, A_UG_LIST, NULL,
+      "The workspace's user groups" },
+    { "usergroups.users.list", OCD_WA_UG_USERS_LIST, "usergroups:read", NULL, R, A_UG_USERS_LIST, NULL,
+      "A user group's people" },
+    { "usergroups.create", OCD_WA_UG_CREATE, "usergroups:write", NULL, P, A_UG_CREATE, NULL,
+      "Make a user group" },
+    { "usergroups.update", OCD_WA_UG_UPDATE, "usergroups:write", NULL, P, A_UG_UPDATE, NULL,
+      "Change a user group" },
+    { "usergroups.disable", OCD_WA_UG_DISABLE, "usergroups:write", NULL, P, A_UG_DISABLE, NULL,
+      "Disable a user group" },
+    { "usergroups.enable", OCD_WA_UG_ENABLE, "usergroups:write", NULL, P, A_UG_ENABLE, NULL,
+      "Enable a user group again" },
+    { "usergroups.users.update", OCD_WA_UG_USERS_UPDATE, "usergroups:write", NULL, P, A_UG_USERS_UPDATE, NULL,
+      "Set a user group's people" },
+    { "dnd.info", OCD_WA_DND_INFO, "dnd:read", NULL, R, A_DND_INFO, NULL,
+      "Whether someone's notifications are paused" },
+    { "dnd.teamInfo", OCD_WA_DND_TEAM, "dnd:read", NULL, R, A_DND_TEAM, NULL,
+      "Whether several people's notifications are paused" },
+    { "reactions.get", OCD_WA_REACT_GET, "reactions:read", NULL, R, A_REACT_GET, NULL,
+      "A message's reactions" },
+    { "reactions.list", OCD_WA_REACT_LIST, "reactions:read", NULL, R, A_REACT_LIST, NULL,
+      "The messages someone reacted to" },
+    { "reactions.add", OCD_WA_REACT_ADD, "reactions:write", NULL, P, A_REACT_ADD, NULL,
+      "React to a message" },
+    { "reactions.remove", OCD_WA_REACT_REMOVE, "reactions:write", NULL, P, A_REACT_REMOVE, NULL,
+      "Take a reaction back" },
+    { "pins.list", OCD_WA_PINS_LIST, "pins:read", NULL, R, A_PINS_LIST, NULL,
+      "A channel's pinned messages" },
+    { "pins.add", OCD_WA_PINS_ADD, "pins:write", NULL, P, A_PINS_ADD, NULL,
+      "Pin a message" },
+    { "pins.remove", OCD_WA_PINS_REMOVE, "pins:write", NULL, P, A_PINS_REMOVE, NULL,
+      "Unpin a message" },
+    { "bookmarks.list", OCD_WA_BM_LIST, "bookmarks:read", NULL, R, A_BM_LIST, NULL,
+      "A channel's bookmarks" },
+    { "bookmarks.add", OCD_WA_BM_ADD, "bookmarks:write", NULL, P, A_BM_ADD, NULL,
+      "Add a bookmark to a channel" },
+    { "bookmarks.edit", OCD_WA_BM_EDIT, "bookmarks:write", NULL, P, A_BM_EDIT, NULL,
+      "Change a bookmark" },
+    { "bookmarks.remove", OCD_WA_BM_REMOVE, "bookmarks:write", NULL, P, A_BM_REMOVE, NULL,
+      "Take a bookmark away" },
+    { "files.list", OCD_WA_FILES_LIST, "files:read", NULL, R, A_FILES_LIST, NULL,
+      "Files in the conversations the caller is in" },
+    { "files.info", OCD_WA_FILES_INFO, "files:read", NULL, R, A_FILES_INFO, NULL,
+      "A file" },
+    { "files.getUploadURLExternal", OCD_WA_FILES_UPLOAD_URL, "files:write", NULL, P, A_FILES_UPLOAD_URL, NULL,
+      "An address to upload a file's bytes to" },
+    { "files.completeUploadExternal", OCD_WA_FILES_COMPLETE, "files:write", NULL, P, A_FILES_COMPLETE, NULL,
+      "Finish uploads, and share them" },
+    { "files.delete", OCD_WA_FILES_DELETE, "files:write", NULL, P, A_FILES_DELETE, NULL,
+      "Delete a file" },
+    { "team.info", OCD_WA_TEAM_INFO, "team:read", NULL, R, A_TEAM_INFO, NULL,
+      "The workspace" },
+    { "emoji.list", OCD_WA_EMOJI_LIST, "emoji:read", NULL, R, A_EMOJI_LIST, NULL,
+      "The workspace's custom emoji" },
+    { "conversations.open", OCD_WA_CONV_OPEN, "im:write", "mpim:write", P, A_CONV_OPEN, "ConversationsOpen",
+      "Open a DM with people, or name one open already" },
+    { "conversations.close", OCD_WA_CONV_CLOSE, "im:write", "mpim:write", P, A_CONV_CLOSE, "Ok",
+      "Close a DM" },
+    { "conversations.join", OCD_WA_CONV_JOIN, "channels:join", NULL, P, A_CONV_JOIN, "ConversationsJoin",
+      "Join a public channel" },
+    { "conversations.create", OCD_WA_CONV_CREATE, "channels:manage", "groups:write", P, A_CONV_CREATE, "ConversationsChannel",
+      "Make a channel" },
+    { "apps.connections.open", OCD_WA_APPS_CONN_OPEN, NULL, NULL, R, A_APPS_CONN_OPEN, NULL,
+      "An address to open a Socket Mode connection at, with an app-level token" },
+    { "views.open", OCD_WA_VIEWS_OPEN, NULL, NULL, P, A_VIEWS_OPEN, NULL,
+      "Open a modal" },
+    { "views.push", OCD_WA_VIEWS_PUSH, NULL, NULL, P, A_VIEWS_PUSH, NULL,
+      "Push a modal onto the one open" },
+    { "views.update", OCD_WA_VIEWS_UPDATE, NULL, NULL, P, A_VIEWS_UPDATE, NULL,
+      "Change a view that is open" },
+    { "views.publish", OCD_WA_VIEWS_PUBLISH, NULL, NULL, P, A_VIEWS_PUBLISH, NULL,
+      "Set a person's Home tab" },
+    { "bots.info", OCD_WA_BOTS_INFO, "users:read", NULL, R, A_BOTS_INFO, NULL,
+      "An app's bot" },
+    { "chat.meMessage", OCD_WA_CHAT_ME, "chat:write", NULL, P, A_CHAT_ME, "ChatMeMessage",
+      "Post a /me message" },
 };
 
 #undef R
@@ -309,6 +788,45 @@ static const ocd_webapi_method METHODS[] = {
 #undef F
 
 _Static_assert(sizeof METHODS / sizeof METHODS[0] == OCD_WA_N - 1, "a method with no row, or a row with no method");
+
+/* Whether `s` is of the form `d` declares, as its handler reads one: never
+ * stricter than the handler, so nothing it would take is refused here. */
+static int arg_form_ok(const ocd_webapi_argdef *d, const char *s, size_t n) {
+    uint64_t v = 0, frac = 0;
+    int digits = 0;
+    switch (d->type) {
+    case OCD_WA_ARG_ID:
+        return d->kinds && s[0] && strchr(d->kinds, s[0]) && ocd_webapi_id(s, n, s[0], &v) == 0;
+    case OCD_WA_ARG_INT:
+        for (size_t i = 0; i < n; i++)
+            if (s[i] < '0' || s[i] > '9' || v > (UINT64_MAX - 9u) / 10u) return 0;
+            else v = v * 10u + (uint64_t)(s[i] - '0');
+        return n > 0;
+    case OCD_WA_ARG_BOOL:
+        return !strcmp(s, "true") || !strcmp(s, "false") || !strcmp(s, "1") || !strcmp(s, "0");
+    case OCD_WA_ARG_TS:
+        return ocd_webapi_ts_parse(s, n, &v, &frac, &digits) == 0;
+    default:
+        return 1;
+    }
+}
+
+const char *ocd_webapi_args_check(const ocd_webapi_method *m, const ocd_webapi_args *a, const char **which) {
+    if (which) *which = NULL;
+    if (!m || !m->args) return NULL;
+    for (const ocd_webapi_argdef *d = m->args; d->name; d++) {
+        size_t n = 0;
+        const char *s = ocd_webapi_get(a, d->name, &n);
+        const char *err = NULL;
+        if (!s || !n) err = d->required ? d->missing : NULL;
+        else if (d->invalid && !arg_form_ok(d, s, n)) err = d->invalid;
+        if (err) {
+            if (which) *which = d->name;
+            return err;
+        }
+    }
+    return NULL;
+}
 
 int ocd_webapi_bot_only(ocd_webapi_method_id id) {
     return id == OCD_WA_CONV_OPEN || id == OCD_WA_CONV_CLOSE || id == OCD_WA_CONV_JOIN || id == OCD_WA_CONV_CREATE ||

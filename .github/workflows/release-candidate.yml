@@ -650,6 +650,19 @@ jobs:
             ls -l "candidate/linux-${arch}/packages"
           done
 
+      # --- The API's description ------------------------------------------------------
+      # openapi.json and asyncapi.json (docs/details/API.md §12), written from
+      # this commit's method table and schemas under its release number, and
+      # refused unless well-formed (`make dist PART=api-spec`). Stored with the
+      # build, so the manifest covers them; the release attaches them.
+      - name: make dist PART=api-spec
+        run: |
+          set -euo pipefail
+          make dist PART=api-spec PKG_VERSION="$(cat candidate/number)"
+          mkdir -p candidate/api
+          cp build/dist/api/openapi.json build/dist/api/asyncapi.json candidate/api/
+          ls -l candidate/api
+
       # --- The build, stored ----------------------------------------------------------
       # The build, stored by its build id: every tree and binary under
       # candidates/<id>/ in the mirror bucket, with a manifest naming each

@@ -130,6 +130,14 @@ build/manual/call_load: tools/manual/call_load.c $(call oc_archives,host,$(CALL_
 	$(CC) $(CSTD) $(WARN) -O2 -g $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,$(CALL_LOAD_LINK)) \
 	    -Wl,--end-group $(HOST_LIBS) $(LINUX_PKG_LIBS) $(LINUX_SYS) -o $@
 
+# apispec writes the Pulse API's description (API.md §12) from the method
+# table and the schemas the daemon is built with, so it links the daemon's
+# archives; `make dist PART=api-spec` runs it.
+build/apispec: tools/gen/apispec.c $(call oc_archives,host,$(DAEMON_LINK)) $(HOST_LIBS)
+	@mkdir -p $(@D)
+	$(CC) $(CSTD) $(WARN) -O2 -g $(COMMON_INC) $(HOST_INC) $< -Wl,--start-group $(call oc_archives,host,$(DAEMON_LINK)) \
+	    -Wl,--end-group $(HOST_LIBS) $(LINUX_SYS) -o $@
+
 # --- The generators' programs ---------------------------------------------------------------
 # tools/gen/<name>.c, run by hand when what it generates from changes, built as
 # build/tools/<name> by `make build/tools/<name>`. Each stands alone, over the

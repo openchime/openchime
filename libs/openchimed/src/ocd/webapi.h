@@ -125,17 +125,72 @@ typedef enum {
     OCD_WA_N
 } ocd_webapi_method_id;
 
+/* What an argument holds (the API's description, API.md §12, writes each as
+ * a string of its form). */
+typedef enum {
+    OCD_WA_ARG_STRING = 0,   /* any text */
+    OCD_WA_ARG_ID,           /* one of `kinds`' letters and 1 to 20 digits: C42, U7 */
+    OCD_WA_ARG_INT,          /* a whole number, in digits */
+    OCD_WA_ARG_BOOL,         /* true, false, 1 or 0 */
+    OCD_WA_ARG_TS,           /* a message's ts, or a plain time: digits, a dot, digits */
+    OCD_WA_ARG_JSON,         /* a JSON array or object, as its text */
+    OCD_WA_ARG_LIST,         /* a comma-separated list */
+} ocd_webapi_arg_type;
+
+/* One argument a method reads: its name and form, whether it is required,
+ * and the error the method answers when it is required and absent
+ * (`missing`) or present and not of its form (`invalid`); NULL where the
+ * method's own handler decides (a view, a list whose items it checks). An
+ * empty value counts as absent. Before a handler runs, the call is held to
+ * these (ocd_webapi_args_check), so what the description says a method
+ * takes is what it takes. */
+typedef struct {
+    const char         *name;
+    ocd_webapi_arg_type type;
+    const char         *kinds;      /* OCD_WA_ARG_ID: the letters allowed */
+    int                 required;
+    const char         *missing, *invalid;
+    const char         *about;      /* one line */
+} ocd_webapi_argdef;
+
 /* One row of the table: a method is its name, the scope it needs (`scope`
  * for a public channel or anything not a channel, `scope_private` for a
  * private channel when that differs; NULL for none), the limit it counts
- * against, and what it is. */
+ * against, and what it is: the arguments it reads (ended by a row with no
+ * name), the schema its answer is described by in the description
+ * (`components/schemas/<answer>`; NULL for one not yet described in full,
+ * which the description says), and a line about it. */
 typedef struct {
-    const char          *name;
-    ocd_webapi_method_id id;
-    const char          *scope;
-    const char          *scope_private;
-    ocd_webapi_bucket    bucket;
+    const char              *name;
+    ocd_webapi_method_id     id;
+    const char              *scope;
+    const char              *scope_private;
+    ocd_webapi_bucket        bucket;
+    const ocd_webapi_argdef *args;
+    const char              *answer;
+    const char              *about;
 } ocd_webapi_method;
+
+/* The error a call of `m` with `a` is refused with before its handler runs:
+ * a required argument absent, or one present and not of its form; NULL when
+ * none. `*which`, if asked, is the argument's name. */
+const char *ocd_webapi_args_check(const ocd_webapi_method *m, const ocd_webapi_args *a, const char **which);
+
+#ifdef OC_TEST_SEAMS
+/* The test builds only: `fn` is told the name of every argument read, by
+ * any thread, until it is set back to NULL (tests/test/apispec.c). */
+void ocd_webapi_seam_on_read(void (*fn)(const char *name, void *ctx), void *ctx);
+/* `fn` is told every answer the API gives, over HTTP or to an in-workspace
+ * app (`method` NULL when the request named none it has), and `sent` every
+ * event, command or interaction handed to an in-workspace app, by its kind
+ * ("event", "slash_commands", "interactive"), until set back to NULL
+ * (tests/test/appflow.c holds them to the description). The loop calls
+ * ocd_webapi_seam_answered and ocd_webapi_seam_sent. */
+void ocd_webapi_seam_on_traffic(void (*answered)(const char *method, const char *body, size_t len, void *ctx),
+                                void (*sent)(const char *kind, const char *body, void *ctx), void *ctx);
+void ocd_webapi_seam_answered(const char *method, const char *body, size_t len);
+void ocd_webapi_seam_sent(const char *kind, const char *body);
+#endif
 
 /* 1 when only an app's bot token may call method `id` (docs/details/APPS.md
  * §4): opening, closing and joining conversations, and making channels. */
@@ -152,6 +207,18 @@ int ocd_webapi_dm_scopes(ocd_webapi_method_id id, const char **im, const char **
 const ocd_webapi_method *ocd_webapi_method_find(const char *name, size_t len);
 /* The table, in the reference's order: row `i`, or NULL past the end. */
 const ocd_webapi_method *ocd_webapi_method_at(size_t i);
+
+/* The API's description (API.md §12, webapi.schemas.c). Its named schemas:
+ * the name of schema `i` and, in `*json`, the schema; NULL past the end. A
+ * schema by name, or NULL; an answer's is the name a method's `answer` gives. */
+size_t      ocd_webapi_schema_count(void);
+const char *ocd_webapi_schema_at(size_t i, const char **json);
+const char *ocd_webapi_schema(const char *name);
+/* The documents: openapi.json (OpenAPI 3.1, the methods) and asyncapi.json
+ * (AsyncAPI 3.0, what an app is sent), as release `version`. -1 when the
+ * buffer failed. */
+int ocd_webapi_openapi(ocd_mcp_buf *b, const char *version);
+int ocd_webapi_asyncapi(ocd_mcp_buf *b, const char *version);
 
 /* --- cursors ---------------------------------------------------------------- */
 

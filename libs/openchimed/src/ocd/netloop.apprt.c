@@ -230,6 +230,9 @@ static void base_of(char *out, size_t cap) {
 static int submit_run(uint64_t install, const char *type, const char *body, int what, uint64_t a) {
     ocd_apprt *rt = __atomic_load_n(&g_rt, __ATOMIC_ACQUIRE);
     if (!rt) return OCD_APPRT_OFF;
+#ifdef OC_TEST_SEAMS
+    ocd_webapi_seam_sent(type, body && body[0] ? body : "{}");
+#endif
     ocd_mcp_buf b = { 0 };
     ocd_mcp_put(&b, "{\"type\":");
     ocd_mcp_put_str(&b, type, strlen(type));

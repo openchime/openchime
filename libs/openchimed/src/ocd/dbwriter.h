@@ -3114,4 +3114,8 @@ ocd_job *ocd_dbwriter_transcript_post_job(uint64_t call_id, uint64_t by, uint32_
 struct sqlite3;
 void ocd_dbwriter_index_message(struct sqlite3 *db, uint64_t mid, uint64_t channel_id, const char *body, size_t len, uint64_t ts);
 
+/* The events an outgoing webhook can be sent (WEBHOOKS.md): event `i`, or
+ * NULL past the end. */
+const char *ocd_dbw_owh_event_at(size_t i);
+
 #endif /* OCD_DBWRITER_H */

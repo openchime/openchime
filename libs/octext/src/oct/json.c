@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-int oct_json_parse(oct_json *d, const char *js, size_t len) {
+int oct_json_parse(oct_json *d, const char *js, size_t len) { return oct_json_parse_max(d, js, len, 16384); }
+
+int oct_json_parse_max(oct_json *d, const char *js, size_t len, int max_tokens) {
     jsmn_parser p;
     int cap = 256;
     d->js = js; d->t = NULL; d->n = 0;
@@ -15,7 +17,7 @@ int oct_json_parse(oct_json *d, const char *js, size_t len) {
         d->t = t;
         jsmn_init(&p);
         int n = jsmn_parse(&p, js, len, d->t, (unsigned)cap);
-        if (n == JSMN_ERROR_NOMEM && cap < 16384) { cap *= 4; continue; }
+        if (n == JSMN_ERROR_NOMEM && cap < max_tokens) { cap = cap > max_tokens / 4 ? max_tokens : cap * 4; continue; }
         if (n <= 0) { oct_json_free(d); return -1; }
         d->n = n;
         return 0;

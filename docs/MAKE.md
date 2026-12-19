@@ -33,7 +33,7 @@ These are the only switches.
 
 | Switch | Command | | Meaning |
 |---|---|---|---|
-| `PART=<part>` | `make dist` | required | the artifact: `packages`, `image`, `windows` or `linux-client` |
+| `PART=<part>` | `make dist` | required | the artifact: `packages`, `image`, `windows`, `linux-client` or `api-spec` (the Pulse API's description, `build/dist/api/`; [API.md](details/API.md) §12) |
 | `ARCH=<arch>` | `make dist` | optional | `x86_64` or `aarch64`; the machine's own by default |
 | `PKG_VERSION=<n>` | `make dist` | optional | the release number the packages carry; `0` by default |
 | `OC_BUILD_ID=<id>` | `make build`, `make dist` | optional | the build id the binaries report |

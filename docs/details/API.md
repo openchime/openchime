@@ -12,6 +12,9 @@ exists beside the MCP surface, and what was rejected, is ARCH-123; the ids, the
 The Pulse API is on when `OPENCHIME_API` is on (the default). Off, `/api/` is no
 route and answers 404.
 
+Each release publishes a machine-readable description of it, `openapi.json`
+and `asyncapi.json` (§12).
+
 ## 1. Requests
 
 ```
@@ -155,6 +158,16 @@ Every method may also answer `invalid_auth`, `missing_scope`, `ratelimited`,
 `restricted_action` (a write a demo workspace forbids) or `internal_error`; an
 unknown method answers `unknown_method`. The errors below are each method's
 own.
+
+Every method declares the arguments it reads: each one's form (text, an id of
+given kinds, an integer, a boolean, a `ts`, JSON, a list), whether it is
+required, and the error the method answers when it is missing or malformed.
+They are checked before the method runs, with that error: `chat.postMessage`
+without `channel` answers `channel_not_found`, `conversations.history` with
+`limit=ten` `invalid_limit`. An empty value counts as missing. What only the
+method can judge (whether a channel exists, whether the caller may post there)
+it judges itself, after; so a call wrong in two ways, a malformed argument and
+a private channel's missing scope say, is answered with the argument's error.
 
 ### 8.1 Tests and the workspace
 
@@ -349,3 +362,60 @@ Each is described in [CONFIG.md](./CONFIG.md).
 ## 11. Not served here
 
 Methods that act as a person (a user token) are not served.
+
+## 12. The description
+
+The Pulse API is described in two documents, for tools that generate
+reference pages, clients and checks from them:
+
+- **`openapi.json`** (OpenAPI 3.1): every method of §8 at `/<method>`, its
+  arguments for both a form and a JSON body, its scopes, its answer's schema
+  and the error's. Each argument carries its form and the errors of §8's
+  check as `x-openchime-form`, `x-openchime-id-kinds`,
+  `x-openchime-error-missing` and `x-openchime-error-invalid`; each method its
+  scopes as `x-openchime-scopes` (in the order of §8's table) and its budget
+  (§6) as `x-openchime-rate-limit`. `auth.test`, `api.test` and every `chat.*`,
+  `conversations.*` and `users.*` method has its answer described field by
+  field; the others' are described only as an object with `ok`, marked
+  `x-openchime-undescribed`.
+- **`asyncapi.json`** (AsyncAPI 3.0): what a workspace sends an app
+  ([APPS.md](./APPS.md) §5): an event in its envelope, with a payload schema
+  for each event of the catalog, the request URL check, a slash command, the
+  interactions (`block_actions`, `block_suggestion`, `view_submission`,
+  `view_closed`), and Socket Mode's envelope, `hello` and `disconnect`.
+
+The schemas are JSON Schema, using only `type`, `properties`, `required`,
+`items`, `enum`, `const`, `oneOf`, `$ref`, `additionalProperties` and
+annotations (`description` and the like): the subset the daemon's own
+validator checks (`libs/octext/src/oct/jsonschema.c`). An object names the
+fields it may carry and requires only those it always does; a field it does
+not name may appear, and a client must ignore what it does not know.
+
+**Where it comes from.** Both are written from the code that serves the API:
+the method table (`libs/openchimed/src/ocd/webapi.c`, which also declares the
+arguments) and the schemas beside it (`webapi.schemas.c`), by `build/apispec`
+(`tools/gen/apispec.c`, built with `make build/apispec`).
+`make dist PART=api-spec` writes them to `build/dist/api/`, numbered as the
+release (`PKG_VERSION`), and refuses a document that does not parse, has a
+schema using anything outside the subset, or a `$ref` that names nothing.
+
+**Where it is published.** Each release-candidate builds them into the build
+it stores, and each release attaches both to its GitHub release, which is
+copied to `openchime/openchime`. The newest are always at
+
+    https://github.com/openchime/openchime/releases/latest/download/openapi.json
+    https://github.com/openchime/openchime/releases/latest/download/asyncapi.json
+
+and release N's at `releases/download/release-N/openapi.json` and
+`asyncapi.json`. The control plane reads them from there to publish the
+reference.
+
+**How it is held to the daemon.** The `apispec` suite checks the documents
+are well-formed and complete (every method, every event, every scope in the
+catalog), then installs an app and calls every method on a workspace of its
+own, checking each answer against its method's schema, one refusal of each
+against the error's, and that no method reads an argument it does not
+declare; a method it has no call for fails it. The `appflow` suite checks
+every answer and everything the app is sent against the documents, over HTTP
+delivery, Socket Mode and in the workspace ([TESTING.md](./TESTING.md)).
+

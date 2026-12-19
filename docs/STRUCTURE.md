@@ -315,7 +315,8 @@ tools/
   release/     the release-candidate's and the release's scripts
   nightly/     the nightly and fuzzing suites' scripts, and the filing of what they find
   policy/      the checks on a commit, a pull request and the tree's structure
-  gen/         generators run by hand
+  gen/         generators: those run by hand, and apispec, the Pulse API's
+               description (`build/apispec`), which `make dist PART=api-spec` runs
   manual/      what a person runs by hand: a benchmark, a demo client, a
                check of the toolchains' pins
 ```

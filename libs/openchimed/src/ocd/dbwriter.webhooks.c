@@ -20,6 +20,8 @@ static const char *const OWH_EVENTS[] = {
     "file_shared", "subteam_created", "subteam_updated", "subteam_members_changed",
 };
 
+const char *ocd_dbw_owh_event_at(size_t i) { return i < OWH_N_EVENTS ? OWH_EVENTS[i] : NULL; }
+
 /* Incoming webhooks (REQ-170, ARCH-32). CREATE_WEBHOOK mints a per-channel token
  * for a client that can post to the channel; the raw 32-byte token is returned
  * once (only its SHA-256 is stored, like a session). Write. */

@@ -323,7 +323,9 @@ what a release ships, by commit, and tags it `release-N-rcK`, published as a
 prerelease; a release takes one release-candidate and publishes the same
 binaries, numbered N, to apt, dnf, the Linux client's Flatpak repository,
 the container registries and the GitHub release (the tarballs, the Linux
-client's Flatpak bundles and the Windows installer), appends a `Release N`
+client's Flatpak bundles, the Windows installer, and the Pulse API's
+description, `openapi.json` and `asyncapi.json`, which the release-candidate
+writes with `make dist PART=api-spec`; [API.md](./API.md) §12), appends a `Release N`
 snapshot to `main`, closes the issues it shipped, those of the
 documentation it carries included, removes the workflow label each one
 carries, `parked` included (from one closed already too; only its type stays), and sends the list of them, each as filed,
@@ -345,7 +347,7 @@ A release takes one release-candidate, by its tag:
 | Job | Environment | What it does |
 |---|---|---|
 | `prepare` | `release` | Refuses any ref but a release-candidate's tag; resolves it to its commit and number; checks every credential and the public tracker's token; fetches the stored build and verifies it; checks the number is the next one and that `main` can take the commit; then, last, reserves the number as the `release-N` tag. |
-| `deploy` | `release` | Publishes the packages the release-candidate wrapped under N (the daemon's `.deb`, `.rpm` and tarballs, and the Linux client's `.deb`, `.rpm` and Flatpak bundles; `prepare` refuses a build wrapped under another number), builds the Windows installer and MSIX (signed when configured), moves `main`, publishes the apt and dnf repositories, with the daemon and the client side by side, and the client's Flatpak repository to both buckets, the GitHub release (the tarballs, the Flatpak bundles and the Windows installer) and the images, then verifies what it published (`tools/release/smoke.sh`). |
+| `deploy` | `release` | Publishes the packages the release-candidate wrapped under N (the daemon's `.deb`, `.rpm` and tarballs, and the Linux client's `.deb`, `.rpm` and Flatpak bundles; `prepare` refuses a build wrapped under another number), builds the Windows installer and MSIX (signed when configured), moves `main`, publishes the apt and dnf repositories, with the daemon and the client side by side, and the client's Flatpak repository to both buckets, the GitHub release (the tarballs, the Flatpak bundles, the Windows installer, `openapi.json` and `asyncapi.json`) and the images, then verifies what it published (`tools/release/smoke.sh`). |
 | `finish` | `release` | Closes the shipped issues and removes their workflow labels, sends the release notes, removes the release-candidates of N, and copies `main`, `staging`, the tag and the release to the public repository; a failure in any part is reported and the rest still run. |
 | `unreserve` | `release` | Only after a failure before anything was published: returns the number. |
 
