@@ -5371,7 +5371,7 @@ Each behaviour is marked with where it applies:
 - Agents are marked in the member list. *(All clients)* — `integrations/agents_app`
 - An agent can have up to 10 tokens. *(All clients)* — `integrations/agents`
 - Agent tokens start "ocpt_", so secret scanners recognise them. *(All clients)* — `integrations/agents`
-- There are 14 scopes, each described: chat:write, channels:read, channels:history, groups:read, groups:history, im:history, users:read, users:read.email, reactions:read, reactions:write, app_mentions:read, commands, links:read, links:write. *(All clients)* — `integrations/agents_app`
+- There are 36 scopes, each described: chat:write, channels:read, channels:history, groups:read, groups:history, im:history, users:read, users:read.email, reactions:read, reactions:write, app_mentions:read, commands, links:read, links:write, channels:manage, groups:write, users.profile:read, usergroups:read, usergroups:write, dnd:read, pins:read, pins:write, bookmarks:read, bookmarks:write, files:read, files:write, team:read, emoji:read, im:write, mpim:write, channels:join, chat:write.public, im:read, mpim:read, mpim:history, chat:write.customize. *(All clients)* — `integrations/agents_app`
 - Scope lists are put in order without duplicates; unknown scopes are refused. *(All clients)* — `integrations/agents`
 - Agents join only joined channels, never DMs. *(All clients)* — `integrations/agents`
 - Agent tokens and webhook secrets are shown once when made. *(Desktop)* — `integrations/agents_app`
