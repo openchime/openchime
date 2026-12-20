@@ -2498,6 +2498,15 @@ keeps to its own share of the free space and gives it back under pressure
   clears the composer's draft only; named drafts stay until loaded or deleted.
   They are listed in the Drafts pane under their names. Not in threads, New
   message or the terminal client.
+- **REQ-422.** The graphical clients have **checked spelling** in the
+  composer, in English: a word they do not know has been underlined once the
+  caret has left it, with up to five suggestions, "Add to dictionary" and
+  "Ignore" on it, and choosing a suggestion has replaced the word, undoably.
+  Code, links, mentions, channels, emoji, times and words with digits have never
+  been flagged. A person's own dictionary has followed them to their other
+  clients of the same kind, and the check has been theirs to turn off. The word
+  list has been compiled in, so nothing has been sent anywhere to check it. The
+  terminal client has had none.
 - **REQ-224.** A user has been able to **schedule a message** for future delivery
   to a channel or DM, or as a **reply in a thread** (it fires into that thread, not
   the channel, and fails with a reason if the message it answers was deleted); the

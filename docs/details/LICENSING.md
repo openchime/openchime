@@ -48,6 +48,8 @@ which the "or later" makes compatible here as it does libsecret's. One is
 data under an attribution licence: the EFF large wordlist, which the clients
 show safety words from, is CC BY 3.0 US, used unchanged with its attribution
 (by the Electronic Frontier Foundation) beside it in `external/eff-wordlist/`.
+SCOWL's word lists, which the spell checker's dictionary is built from, are
+under their own permissive notice, kept with them in `external/scowl/Copyright`.
 Two consequences worth stating:
 
 - Apache-2.0 is compatible with AGPL-3.0 but **not** with GPL-2.0 — while
