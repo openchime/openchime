@@ -585,6 +585,21 @@ static void test_check(void) {
         CHECK(refused(changed, fp, "signed by another key"));
     }
     let_go(&s);
+    /* A manifest of another version, soundly signed by the same key: not read. */
+    taken_apart(file, &s);
+    m = of(&s, "manifest.json"); sig = of(&s, "manifest.sig");
+    char was[32], now[32];
+    snprintf(was, sizeof was, "{\"version\":%d,", OCD_WSEXPORT_VERSION);
+    snprintf(now, sizeof now, "{\"version\":%d,", OCD_WSEXPORT_VERSION + 1);
+    CHECK(m && sig && strlen(was) == strlen(now) && m->n > strlen(was) && !memcmp(m->d, was, strlen(was)));
+    if (m && sig && strlen(was) == strlen(now) && m->n > strlen(was)) {
+        memcpy(m->d, now, strlen(now));
+        CHECK(ocd_exportkey_sign(g_key, m->d, m->n, made, &mn) == 0);
+        free(sig->d); sig->d = malloc(mn); memcpy(sig->d, made, mn); sig->n = mn;
+        put_together(changed, &s);
+        CHECK(refused(changed, fp, "written by a newer OpenChime"));
+    }
+    let_go(&s);
     /* The file itself: cut anywhere, a byte of it wrong, something after it, no archive at all. */
     size_t n = 0;
     char *all = slurp(f.dir, "e.tar.gz", &n);
