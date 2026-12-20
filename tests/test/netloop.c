@@ -7860,7 +7860,6 @@ static void test_widget_identity(void) {
         CHECK(heard);
 
         /* Refused, each, and nobody made: expired, from another issuer, for another audience, signed by another key, not a token. */
-        const char *ids[5];
         static char bad[5][2000];
         wt_token(&key, ISS, AUD, "cust-43", "Eve", "", now - 1000, 300, bad[0], sizeof bad[0]);
         wt_token(&key, "https://elsewhere.test", AUD, "cust-43", "Eve", "", now, 300, bad[1], sizeof bad[1]);
@@ -7868,8 +7867,7 @@ static void test_widget_identity(void) {
         wt_token(&other, ISS, AUD, "cust-43", "Eve", "", now, 300, bad[3], sizeof bad[3]);
         snprintf(bad[4], sizeof bad[4], "not.a.token");
         for (int k = 0; k < 5; k++) {
-            ids[k] = bad[k];
-            snprintf(body, sizeof body, "{\"id_token\":\"%s\"}", ids[k]);
+            CHECK(snprintf(body, sizeof body, "{\"id_token\":\"%s\"}", bad[k]) < (int)sizeof body);
             CHECK(wg_call("10.9.0.3", "POST", "/widget/v1/session", WG_SITE, NULL, body, resp, sizeof resp) == 401 &&
                   strstr(resp, "the id_token is not valid") && !strstr(resp, "\"token\""));
         }
