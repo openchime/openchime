@@ -953,6 +953,10 @@ uint32_t oca_client_app_options(oca_client *c, uint64_t channel_id, uint64_t mes
                                 const char *query);
 void oca_client_app_links(oca_client *c, int all);
 int  oca_client_app_link_revoke(oca_client *c, uint64_t install_id, uint64_t user_id, const char *provider);
+/* The apps acting as me by a user token (APPS.md §4): asked for, answered
+ * into the model's app_grants; one ended, its token stopping at once. */
+void oca_client_app_grants(oca_client *c);
+void oca_client_app_grant_revoke(oca_client *c, uint64_t install_id);
 /* An install by OAuth, by the code its page shows (OCW_APP_CODE_FIND, then
  * _APPROVE or _DECLINE): the app arrives as OCA_EV_APP_CODE, an approval as
  * the list and its secrets, a refusal as OCA_EV_APP_REFUSED. */

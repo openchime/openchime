@@ -3564,3 +3564,40 @@ ALTER TABLE messages ADD COLUMN author_icon TEXT;
   `author_name`, as a webhook's label is (migration 0011). Read back with the
   message, carried to clients as `author_icon` ([PROTOCOL.md](./PROTOCOL.md) §5.3), and
   exported as `posted_icon`.
+
+## 33dw. Migration 0137 — an app acting as a person
+
+```sql
+CREATE TABLE app_user_tokens (
+  id              INTEGER PRIMARY KEY,
+  install_id      INTEGER NOT NULL REFERENCES app_installs(id),
+  user_id         INTEGER NOT NULL REFERENCES users(id),
+  token_hash      BLOB NOT NULL,
+  refresh_hash    BLOB,
+  scopes          TEXT NOT NULL DEFAULT '',
+  created_at_ms   INTEGER NOT NULL,
+  expires_at_ms   INTEGER NOT NULL DEFAULT 0,
+  last_used_at_ms INTEGER NOT NULL DEFAULT 0,
+  last_used_from  TEXT NOT NULL DEFAULT '',
+  UNIQUE (install_id, user_id)
+);
+CREATE UNIQUE INDEX app_user_tokens_hash ON app_user_tokens(token_hash);
+CREATE UNIQUE INDEX app_user_tokens_refresh ON app_user_tokens(refresh_hash) WHERE refresh_hash IS NOT NULL;
+CREATE INDEX app_user_tokens_user ON app_user_tokens(user_id);
+ALTER TABLE oauth_approvals ADD COLUMN user_scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_approvals ADD COLUMN user_only INTEGER NOT NULL DEFAULT 0;
+```
+
+- **`app_user_tokens`** — an app's user token for a person
+  ([APPS.md](./APPS.md) §4): one per person per install, replaced whole when
+  they approve it again. `token_hash` is the SHA-256 of the whole `ocpu_`
+  token and `refresh_hash` of its `ocar_` refresh token when the app rotates
+  its tokens (then `expires_at_ms` is its end; 0 for none). `scopes` are those
+  the person granted, space-separated. `last_used_at_ms` and `last_used_from`
+  are written at most once a minute. A row goes when the person or the app
+  revokes it, when the app is uninstalled and when the person is deactivated,
+  each audited `app.user_token.revoke`.
+- **`oauth_approvals.user_scope`** — what an app's authorize request asked of
+  the person approving, space-separated; `user_only` 1 when it asked only
+  that, of an installed app, so any member approves it for themself and
+  nothing is installed.

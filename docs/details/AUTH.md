@@ -1251,6 +1251,18 @@ with its PKCE verifier and a redirect address the manifest lists, at
 person's: they act as the app's bot, never as the person who approved it, and
 uninstalling the app revokes them all.
 
+**A user token** is the exception, and a person's own: an app installed
+already asks with `user_scope` alone, and the person approving, any member,
+grants it the scopes its manifest asks of a person, for themself
+([APPS.md](./APPS.md) §4). The code is entered in Preferences > AI clients,
+not Admin > Apps, and the page says so. The app is given an `ocpu_` token
+for that person, one per person per install: it acts as them, with their
+permissions narrowed to those scopes, on the few methods that act for a
+person ([API.md](./API.md) §8.8, §11). It is kept only as its SHA-256, looked
+up on every call, and refused once revoked (by the person in Preferences, by
+the app's `auth.revoke`), once the app is uninstalled or once the person is
+deactivated. Each mint and each revocation is a security audit row.
+
 A person connecting their own account at another service to an in-workspace
 app (`app.oauth.connectUrl`, [APPS.md](./APPS.md) §10.4) is OAuth the other way round:
 the daemon is the client, the provider's tokens are sealed in `app_links`, and

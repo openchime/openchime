@@ -8,6 +8,7 @@
 #include "driver.h"
 #include "flowkit.h"
 #include "roomkit.h"
+#include "appkit.h"
 #include "stubweb.h"
 #include "testsignin.h"
 
@@ -2320,6 +2321,86 @@ static void test_ai_clients_app(void) {
     }
 }
 
+/* An external app that asks people to let it act as them (APPS.md §4). */
+static const char GRANT_MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Keeps your to-dos.\","
+    "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+    "\"delivery\":\"socket\",\"scopes\":[\"chat:write\"],"
+    "\"oauth_config\":{\"scopes\":{\"user\":[\"todos:read\",\"todos:write\"]}},\"urls\":{\"redirect\":[\"https://me.example/cb\"]}}";
+
+/* app_grants_app:
+ * - "Apps acting as you" lists each app a person let act as them, what it may do, when approved and last used, with Revoke, or "None." (Desktop)
+ * - "Approve by code" asks for the eight letters the app's page shows; the request reads "<app> wants to act as you", where it returns and what each scope lets it do, with Approve or Decline. (Desktop)
+ * - Revoke asks "Stop <app> acting as you?"; its token is refused from its next request, and the audit log records it. (Desktop)
+ * - An app's page asking only to act as a person sends them to Preferences > AI clients, not to an admin. (Server)
+ */
+static void test_app_grants_app(void) {
+    room r;
+    CHECK(room_open(&r, NULL) == 0);
+    if (!r.f.d) return;
+    uint64_t install = 0, bot = 0;
+    char bot_tok[160] = "", id[96], nm[200];
+    CHECK(app_install(&r, GRANT_MF, NULL, NULL, 0, &install, &bot, bot_tok, sizeof bot_tok) == 0 && install);
+    ui_client *c = app_as(&r, "bob");
+    CHECK(c != NULL);
+    if (c && install) {
+        CHECK(ui_click_id(c, "rail.you") == 0 && ui_sync(c) == 0 && menu_id_named(c, "AI clients", id, sizeof id) && ui_click_id(c, id) == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Apps acting as you", 20) && ui_tree_has(c, "settings.appgrant.code", NULL, 0) && shows_soon(c, "None.", 20));
+        /* The app's page, asking only to act as bob: his to approve, from Preferences. */
+        char ver[OC_TEST_VERIFIER_CAP], ch[OC_TEST_VERIFIER_CAP], path[900], code[16] = "", reload[600] = "";
+        oc_test_pkce(ver, ch);
+        snprintf(path, sizeof path, "/oauth/v2/authorize?client_id=standup&redirect_uri=https%%3A%%2F%%2Fme.example%%2Fcb&code_challenge=%s"
+                 "&code_challenge_method=S256&state=g1&user_scope=todos%%3Aread%%2Ctodos%%3Awrite", ch);
+        CHECK(ui_http(r.f.d, "GET", path, NULL, NULL, NULL, g_resp, sizeof g_resp) == 200 && strstr(g_resp, "Let Standup act as you") &&
+              strstr(g_resp, "Preferences &gt; AI clients") && !strstr(g_resp, "Admin &gt;"));
+        const char *cp = strstr(g_resp, "<p class=\"code\">");
+        snprintf(code, sizeof code, "%.9s", cp ? cp + 16 : "");
+        const char *rl = strstr(g_resp, "content=\"3;url=");
+        snprintf(reload, sizeof reload, "%.*s", rl ? (int)strcspn(rl + 15, "\"") : 0, rl ? rl + 15 : "");
+        for (char *k = reload; (k = strstr(k, "&amp;")); ) memmove(k + 1, k + 5, strlen(k + 5) + 1);
+        CHECK(ui_click_id(c, "settings.appgrant.code") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Let an app act as you") && ui_shows(c, "The eight letters the app's page shows."));
+        CHECK(field_type(c, code) == 0 && ui_click_id(c, "modal.button.ok") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "Standup wants to act as you", 40) && ui_shows(c, "It returns to https://me.example/cb") &&
+                        ui_shows(c, "See your to-do list") && ui_shows(c, "Add, change, complete and delete your to-dos") &&
+                        ui_tree_has(c, "settings.appgrant.allow", NULL, 0) && ui_tree_has(c, "settings.appgrant.decline", NULL, 0));
+        CHECK(ui_check(c, "integrations", "app_grant_request", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "settings.appgrant.allow") == 0 && ui_sync(c) == 0);
+        /* The page goes on; the app exchanges its code for bob's user token. */
+        char loc[1200] = "", authcode[200] = "", body[1200], tok[200] = "";
+        int st = 0;
+        for (int k = 0; k < 40 && (st = ui_http(r.f.d, "GET", reload, NULL, NULL, NULL, g_resp, sizeof g_resp)) != 302; k++) ui_sync(c);
+        CHECK(st == 302 && resp_header("Location", loc, sizeof loc) && field_of(loc, "code", authcode, sizeof authcode));
+        snprintf(body, sizeof body, "client_id=standup&code=%s&code_verifier=%s&redirect_uri=https%%3A%%2F%%2Fme.example%%2Fcb", authcode, ver);
+        CHECK(ui_http(r.f.d, "POST", "/api/oauth.v2.access", NULL, "application/x-www-form-urlencoded", body, g_resp, sizeof g_resp) == 200);
+        const char *au = strstr(g_resp, "\"authed_user\":");
+        CHECK(au && field_of(au, "access_token", tok, sizeof tok) && !strncmp(tok, "ocpu_", 5));
+        char hdr[300];
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\n", tok);
+        CHECK(ui_http(r.f.d, "POST", "/api/todos.add", hdr, "application/x-www-form-urlencoded", "text=water+the+plants", g_resp, sizeof g_resp) == 200 &&
+              strstr(g_resp, "\"ok\":true"));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM todo_items WHERE text='water the plants' AND user_id=(SELECT id FROM users WHERE subject='local:bob')") == 1);
+        /* Listed: what it may do, approved and last used, Revoke. */
+        for (int k = 0; k < 40 && !ui_tree_has(c, "settings.appgrant.0.revoke", NULL, 0); k++) ui_sync(c);
+        if (!ui_tree_has(c, "settings.appgrant.0.revoke", NULL, 0)) {                     /* listed when the page is opened again */
+            CHECK(ui_click_id(c, "prefs.cat.appearance") == 0 && ui_sync(c) == 0 && ui_click_id(c, "prefs.cat.aiclients") == 0 && ui_sync(c) == 0);
+            for (int k = 0; k < 40 && !ui_tree_has(c, "settings.appgrant.0.revoke", NULL, 0); k++) ui_sync(c);
+        }
+        CHECK_SCREEN(c, ui_tree_has(c, "settings.appgrant.0.revoke", nm, sizeof nm) && strstr(nm, "Standup") &&
+                        ui_shows(c, "todos:read todos:write") && !ui_shows(c, "None."));
+        CHECK(ui_check(c, "integrations", "app_grants_list", &UI_DEFAULT) == 0);
+        CHECK(ui_click_id(c, "settings.appgrant.0.revoke") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, ui_shows(c, "Stop Standup acting as you?"));
+        CHECK(ui_click_id(c, "modal.button.revoke") == 0 && ui_sync(c) == 0);
+        CHECK_SCREEN(c, shows_soon(c, "None.", 40));
+        CHECK(ui_http(r.f.d, "POST", "/api/auth.test", hdr, "application/x-www-form-urlencoded", "", g_resp, sizeof g_resp) == 200 &&
+              strstr(g_resp, "\"error\":\"invalid_auth\""));
+        CHECK(ui_db_int(r.f.d, "SELECT COUNT(*) FROM audit_log WHERE action='app.user_token.revoke'") == 1);
+        CHECK(ui_check(c, "integrations", "app_grants_end", &UI_DEFAULT) == 0);
+        flow_end_client(&r.f, c);
+    }
+    room_close(&r);
+}
+
 /* webhooks_out_limits:
  * - Outgoing webhooks take up to 32 channels. (All clients)
  * - A workspace has at most 32 outgoing webhooks; another says "This workspace has 32 outgoing webhooks, the most it can have. Delete one to add another.", and deleting one makes room. (All clients)
@@ -2527,6 +2608,7 @@ int run_integrations_tests(void) {
     FLOW(agent_activity_app);
     FLOW(webhooks_app);
     FLOW(ai_clients_app);
+    FLOW(app_grants_app);
     FLOW(webhooks_out_limits);
     FLOW(link_previews_more);
     FLOW(connections_cap);

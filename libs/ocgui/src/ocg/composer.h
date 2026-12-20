@@ -74,6 +74,8 @@ enum { OCG_CONF_NONE = 0, OCG_CONF_WEBHOOK_DELETE, OCG_CONF_WEBHOOK_ROTATE, OCG_
        OCG_CONF_APP_UNINSTALL, OCG_CONF_APP_KEY_REMOVE,
        /* An account connected to an app ended (Preferences, Admin > Apps): the model's app_links[id]. */
        OCG_CONF_APP_LINK_END,
+       /* An app acting as me ended (Preferences): its install, the token stopping at once. */
+       OCG_CONF_APP_GRANT_END,
        /* Channels not visited in a while: Tidy up, or Later (a month's snooze). */
        OCG_CONF_TIDY,
        /* An edited message's earlier versions (REQ-051): shown, nothing to do. */

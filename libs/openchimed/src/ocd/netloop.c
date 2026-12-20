@@ -1104,7 +1104,8 @@ int ocd_nl_drain_frames(int ep, conn **conns, conn *c, ocd_dbwriter *dbw) {
         }
         if ((hdr.msg_type >= OCW_MSG_APP_UPLOAD && hdr.msg_type <= OCW_MSG_APP_CODE_INFO) ||
             (hdr.msg_type >= OCW_MSG_SET_APP_SECRET && hdr.msg_type <= OCW_MSG_APP_LINK_REVOKE) ||
-            hdr.msg_type == OCW_MSG_ROTATE_APP_CLIENT_SECRET) {
+            hdr.msg_type == OCW_MSG_ROTATE_APP_CLIENT_SECRET || hdr.msg_type == OCW_MSG_APP_GRANTS_GET ||
+            hdr.msg_type == OCW_MSG_APP_GRANT_REVOKE) {
             int rc = ocd_nl_frame_app(ep, conns, c, dbw, hdr, p);
             if (rc == FRAME_NEXT) continue;
             return rc;
@@ -1915,6 +1916,7 @@ static void deliver_result_to(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres
     case OCD_RES_APP_CODE:
     case OCD_RES_APP_HOOK:
     case OCD_RES_APP_LINKS:
+    case OCD_RES_APP_GRANTS:
         ocd_nl_result_apps(ep, conns, dbw, r);
         if (r->type == OCD_RES_APPS) ocd_nl_apprt_refresh(dbw);   /* an install, a switch, a package: the runtime's list again */
         break;

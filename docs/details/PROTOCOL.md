@@ -228,8 +228,10 @@ type-specific payload. All multi-byte integers are **network byte order**
 > wrong, instead of connecting happily and then dropping the link on the first
 > undecodable frame.
 >
-> **The current version is 104** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
+> **The current version is 105** (`OCW_PROTOCOL_VERSION` in `libs/ocwire/src/ocw/protocol.h`,
 > which is the authority; the per-version change notes live beside it). Version
+> 105 added the apps acting as a person (`APP_GRANTS_GET`, `APP_GRANTS`,
+> `APP_GRANT_REVOKE`) and `user_scope` on `APP_CODE_INFO`, all in §5.16t. Version
 > 104 added the name and icon an app posts under (`chat:write.customize`,
 > [APPS.md](./APPS.md) §7.3): `author_icon` on `BROADCAST` (§5.3), `author_name`
 > and `author_icon` on `THREAD_REPLY` (§5.10) and `EPHEMERAL` (§5.16t). Version
@@ -3972,7 +3974,9 @@ An app's install, its bot's commands, its blocks and views, and an
 in-workspace app's secrets, address and people's connected accounts. Frames
 that manage installs (`APP_UPLOAD` to `APP_CODE`, `SET_APP_SECRET` to
 `APP_HOOK`, `APP_LINKS_GET` with `all` 1, `APP_LINK_REVOKE` of another's) are
-an owner's or an admin's; from anyone else they are refused `FORBIDDEN`. A
+an owner's or an admin's; from anyone else they are refused `FORBIDDEN`, but
+`APP_CODE` for a request that asks only to act as the person approving
+([APPS.md](./APPS.md) §9.2), which is anyone's. A
 refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
 
 **Installs.**
@@ -4013,7 +4017,10 @@ refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
   `APP_CODE_INFO`), 1 approves (answered `APP_SECRETS`, with no bot token),
   2 declines.
 - **`APP_CODE_INFO` (S → C), `0x01DE`** `{ code: str, redirect: str, app:
-  APP_INFO }`.
+  APP_INFO, user_scope: str }` — `user_scope`, since version 105, the scopes
+  an installed app asks of the person approving when it asks only that,
+  space-separated; empty for an install. Approving such a request installs
+  nothing; it is answered `APPS_END` alone to a member.
 - **`ROTATE_APP_CLIENT_SECRET` (C → S), `0x01F0`** `{ install_id: u64 }` — an
   external app's OAuth client secret made anew; the old one stops at once.
   Answered `APP_SECRETS` with only `client_secret` set; audited
@@ -4090,6 +4097,19 @@ refusal with a reason is `APP_REFUSED`, or `ERROR` `APP_REFUSED` (3155).
 - **`APP_LINK_REVOKE` (C → S), `0x01ED`** `{ install_id: u64, user_id: u64,
   provider: str }` — one ended: one's own, or anyone's by an owner or admin;
   answered `APP_LINKS`.
+
+**Apps acting as me** (since version 105, [APPS.md](./APPS.md) §4): anyone's,
+each about their own user tokens.
+
+- **`APP_GRANTS_GET` (C → S), `0x01F1`** `{}` — the apps acting as me;
+  answered
+- **`APP_GRANTS` (S → C), `0x01F2`** `{ count: u16, entries: [ { install_id:
+  u64, granted_ms: u64, used_ms: u64, app_name: str, scopes: str } ] }` — at
+  most 100; `scopes` space-separated, `used_ms` 0 when never used. Sent to all
+  of my connections.
+- **`APP_GRANT_REVOKE` (C → S), `0x01F3`** `{ install_id: u64 }` — that app's
+  user token for me ended at once, audited `app.user_token.revoke`; answered
+  `APP_GRANTS`. An install id of 0 is malformed.
 
 ### 5.17 Calls (REQ-150-152, REQ-160, REQ-161, REQ-301-306, ARCH-73, ARCH-86/87, ARCH-113)
 
@@ -5375,6 +5395,9 @@ message type takes a value this table does not hold.
 | `0x01EE` | `APP_OPTIONS_GET` | C → S | an external select's options asked for (§5.16t) |
 | `0x01EF` | `APP_OPTIONS` | S → C | those options, or why none (§5.16t) |
 | `0x01F0` | `ROTATE_APP_CLIENT_SECRET` | C → S | an external app's OAuth client secret made anew (§5.16t) |
+| `0x01F1` | `APP_GRANTS_GET` | C → S | the apps acting as me (§5.16t) |
+| `0x01F2` | `APP_GRANTS` | S → C | those (§5.16t) |
+| `0x01F3` | `APP_GRANT_REVOKE` | C → S | one ended (§5.16t) |
 
 ### Reminders for people and channels (REQ-283)
 

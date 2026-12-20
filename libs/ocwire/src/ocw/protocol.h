@@ -480,8 +480,13 @@
  * 104: an app's post under another name and icon (chat:write.customize,
  * docs/details/APPS.md §7.3). BROADCAST gains `author_icon`; THREAD_REPLY
  * gains `author_name` and `author_icon`; EPHEMERAL gains both. Each after
- * the fields before it in the fixed part, ahead of the body. */
-#define OCW_PROTOCOL_VERSION 104u
+ * the fields before it in the fixed part, ahead of the body.
+ *
+ * 105: the apps that act as a person, by a user token (docs/details/APPS.md
+ * §4, §9.2): APP_GRANTS_GET (0x01F1), answered APP_GRANTS (0x01F2), one's own
+ * with each app's scopes; APP_GRANT_REVOKE (0x01F3), one ended, answered
+ * APP_GRANTS. New frames. */
+#define OCW_PROTOCOL_VERSION 105u
 /* An icon a message was posted under: an emoji's `:name:` or an https
  * address, at most this many bytes. */
 #define OCW_AUTHOR_ICON_MAX 500u
@@ -1108,6 +1113,9 @@ typedef enum {
     OCW_MSG_APP_OPTIONS_GET      = 0x01EE, /* C->S, an external select's options, for what was typed */
     OCW_MSG_APP_OPTIONS          = 0x01EF, /* S->C, those, or why there are none */
     OCW_MSG_ROTATE_APP_CLIENT_SECRET = 0x01F0, /* C->S, an external app's OAuth client secret made anew; APP_SECRETS */
+    OCW_MSG_APP_GRANTS_GET       = 0x01F1, /* C->S, the apps that act as me (user tokens) */
+    OCW_MSG_APP_GRANTS           = 0x01F2, /* S->C, those, each with its scopes */
+    OCW_MSG_APP_GRANT_REVOKE     = 0x01F3, /* C->S, one ended: its token stops at once; APP_GRANTS */
     /* To-do lists in messages: made by a "/todo" body, worked by
      * these, and told as TODO, a list's whole state in one or more frames. */
     OCW_MSG_TODO_ADD             = 0x0122, /* C->S, a task added to a list */
@@ -3103,6 +3111,14 @@ typedef struct { uint8_t all; } ocw_app_links_get;
 typedef struct { uint64_t install_id, user_id, at_ms; ocw_slice provider, app_name, user_name; } ocw_app_link_entry;
 typedef struct { uint8_t all; uint16_t count; const ocw_app_link_entry *entries; } ocw_app_links;
 typedef struct { uint64_t install_id, user_id; ocw_slice provider; } ocw_app_link_revoke;
+/* An app acting as the person who asked (a user token, APPS.md §4): its
+ * install, its name, the scopes the person approved (space-separated), when
+ * they approved them and when it last used them (0: never). APP_GRANTS_GET is
+ * empty; APP_GRANT_REVOKE names the install. */
+#define OCW_APP_GRANTS_MAX 100
+typedef struct { uint64_t install_id, granted_ms, used_ms; ocw_slice app_name, scopes; } ocw_app_grant_entry;
+typedef struct { uint16_t count; const ocw_app_grant_entry *entries; } ocw_app_grants;
+typedef struct { uint64_t install_id; } ocw_app_grant_revoke;
 /* Apps' slash commands and shortcuts (docs/details/APPS.md §6): what a person
  * may use in conversation `channel_id`. `kind` OCW_APP_RUN_*; `alias` 1 when
  * a command's unqualified form, "/name", is this one there; `name` the
@@ -3118,7 +3134,9 @@ typedef struct { uint64_t channel_id; uint16_t count; const ocw_app_command_entr
  * in `text`; or a shortcut, by its app (`install_id`) and `callback_id` in
  * `text`, with the message it was run on for a message's. */
 typedef struct { uint64_t channel_id, thread_root, message_id, install_id; uint8_t kind; ocw_slice text; } ocw_app_run;
-typedef struct { ocw_slice code, redirect; ocw_app_info app; } ocw_app_code_info;
+/* `user_scope`: what an installed app asks of the person approving, when it
+ * asks only that (APPS.md §4); "" for an install. */
+typedef struct { ocw_slice code, redirect; ocw_app_info app; ocw_slice user_scope; } ocw_app_code_info;
 
 /* A person's AI clients (AUTH.md §8.13). `code` is the eight letters as typed
  * (either case, a dash anywhere); `lifetime_days` 0 (never), 30, 90 or 365;
@@ -3722,6 +3740,9 @@ ocw_result ocw_encode_app_hook(ocw_wbuf *w, uint16_t version, const ocw_app_hook
 ocw_result ocw_encode_app_links_get(ocw_wbuf *w, uint16_t version, const ocw_app_links_get *m);
 ocw_result ocw_encode_app_links(ocw_wbuf *w, uint16_t version, const ocw_app_links *m);
 ocw_result ocw_encode_app_link_revoke(ocw_wbuf *w, uint16_t version, const ocw_app_link_revoke *m);
+ocw_result ocw_encode_app_grants_get(ocw_wbuf *w, uint16_t version);
+ocw_result ocw_encode_app_grants(ocw_wbuf *w, uint16_t version, const ocw_app_grants *m);
+ocw_result ocw_encode_app_grant_revoke(ocw_wbuf *w, uint16_t version, const ocw_app_grant_revoke *m);
 ocw_result ocw_encode_outgoing_webhook_secret(ocw_wbuf *w, uint16_t version, const ocw_outgoing_webhook_secret *m);
 ocw_result ocw_encode_release_notes_get(ocw_wbuf *w, uint16_t version, const ocw_release_notes_get *m);
 ocw_result ocw_encode_sync(ocw_wbuf *w, uint16_t version, const ocw_sync *m);
@@ -4074,6 +4095,10 @@ ocw_result ocw_decode_app_links_get(ocw_rbuf *p, ocw_app_links_get *m);
 /* Up to `cap` entries into `entries`; the count sent in `out_count` and `*all`. */
 ocw_result ocw_decode_app_links(ocw_rbuf *p, uint8_t *all, ocw_app_link_entry *entries, uint16_t cap, uint16_t *out_count);
 ocw_result ocw_decode_app_link_revoke(ocw_rbuf *p, ocw_app_link_revoke *m);
+ocw_result ocw_decode_app_grants_get(ocw_rbuf *p);
+/* Up to `cap` of the entries into `entries`; `*out_count` how many the frame holds. */
+ocw_result ocw_decode_app_grants(ocw_rbuf *p, ocw_app_grant_entry *entries, uint16_t cap, uint16_t *out_count);
+ocw_result ocw_decode_app_grant_revoke(ocw_rbuf *p, ocw_app_grant_revoke *m);
 ocw_result ocw_decode_outgoing_webhook_secret(ocw_rbuf *p, ocw_outgoing_webhook_secret *m);
 ocw_result ocw_decode_release_notes_get(ocw_rbuf *p, ocw_release_notes_get *m);
 ocw_result ocw_decode_sync(ocw_rbuf *p, ocw_sync *m);   /* SYNC and SYNC_DONE alike */

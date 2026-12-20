@@ -188,6 +188,15 @@ void ocd_nl_presence_offline_if_gone(int ep, conn **conns, uint64_t user_id) {
         ocd_nl_broadcast_presence(ep, conns, user_id, OCW_PRESENCE_OFFLINE);
 }
 
+/* `uid`'s presence set from the HTTP API (users.setPresence, API.md §8.4):
+ * every connection of theirs, as each would set its own with SET_PRESENCE,
+ * then told to everyone else the same way. */
+void ocd_nl_presence_set_user(int ep, conn **conns, uint64_t uid, uint8_t status) {
+    uint8_t st = status == OCW_PRESENCE_AWAY ? OCW_PRESENCE_AWAY : OCW_PRESENCE_ONLINE;
+    for (conn *c = ocd_nl_user_head(uid); c; c = c->u_next) { c->presence = st; c->presence_deferred = 0; }
+    ocd_nl_broadcast_presence(ep, conns, uid, ocd_nl_presence_of(conns, uid));
+}
+
 int ocd_nl_frame_set_presence(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, const uint8_t *frame,
                    size_t flen, ocw_header hdr, ocw_rbuf p) {
     (void)dbw; (void)frame; (void)flen; (void)hdr;

@@ -355,6 +355,9 @@ int ocd_oauth_parse_app_authorize(const char *query, size_t len, ocd_oauth_autho
     }
     if (ocd_oauth_form_get(query, len, "scope", out->resource, sizeof out->resource) != 0) out->resource[0] = '\0';
     for (char *p = out->resource; *p; p++) if (*p == ',') *p = ' ';
+    /* What it asks of the person who approves it: a user token's scopes. */
+    if (ocd_oauth_form_get(query, len, "user_scope", out->user_scope, sizeof out->user_scope) != 0) out->user_scope[0] = '\0';
+    for (char *p = out->user_scope; *p; p++) if (*p == ',') *p = ' ';
     return 0;
 }
 
@@ -457,6 +460,7 @@ ocd_oauth_token_kind ocd_oauth_token_of(const char *tok, size_t len) {
     if (!tok || len < 6) return OCD_OAUTH_TOKEN_OTHER;
     if (memcmp(tok, "ocpt_", 5) == 0) return OCD_OAUTH_TOKEN_AGENT;
     if (memcmp(tok, OCD_OAUTH_ACCESS_PREFIX, 5) == 0) return OCD_OAUTH_TOKEN_PERSON;
+    if (memcmp(tok, OCD_APP_USER_PREFIX, 5) == 0) return OCD_OAUTH_TOKEN_USER;
     return OCD_OAUTH_TOKEN_OTHER;
 }
 
@@ -505,12 +509,13 @@ void ocd_oauth_page(ocd_mcp_buf *b, ocd_oauth_page_kind kind, const char *client
                    const char *reload, const char *message) {
     ocd_mcp_put(b, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
                   "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
-    if ((kind == OCD_OAUTH_PAGE_PENDING || kind == OCD_OAUTH_PAGE_APP_PENDING) && reload) {
+    if ((kind == OCD_OAUTH_PAGE_PENDING || kind == OCD_OAUTH_PAGE_APP_PENDING || kind == OCD_OAUTH_PAGE_APP_AS_YOU) && reload) {
         ocd_mcp_putf(b, "<meta http-equiv=\"refresh\" content=\"%u;url=", OCD_OAUTH_PAGE_REFRESH_S);
         put_html(b, reload);
         ocd_mcp_put(b, "\">\n");
     }
-    ocd_mcp_put(b, kind == OCD_OAUTH_PAGE_APP_PENDING || kind == OCD_OAUTH_PAGE_APP_EXPIRED ? "<title>Install an app - OpenChime</title>\n"
+    ocd_mcp_put(b, kind == OCD_OAUTH_PAGE_APP_AS_YOU ? "<title>Let an app act as you - OpenChime</title>\n"
+                 : kind == OCD_OAUTH_PAGE_APP_PENDING || kind == OCD_OAUTH_PAGE_APP_EXPIRED ? "<title>Install an app - OpenChime</title>\n"
                                                                                        : "<title>Connect an AI client - OpenChime</title>\n");
     ocd_mcp_put(b, "<style>\n"
                   "body{background:#14161a;color:#d8dee9;font:16px/1.6 ui-sans-serif,system-ui,sans-serif;"
@@ -536,6 +541,18 @@ void ocd_oauth_page(ocd_mcp_buf *b, ocd_oauth_page_kind kind, const char *client
         put_html(b, client_name);
         ocd_mcp_put(b, " in your workspace</h1>\n<p>Open OpenChime as an owner or admin, go to <strong>Admin &gt; Apps</strong>, "
                       "choose <strong>Approve by code</strong> and enter this code:</p>\n<p class=\"code\">");
+        if (code && strlen(code) == OCD_OAUTH_CODE_LEN) {
+            ocd_mcp_putn(b, code, 4);
+            ocd_mcp_put(b, "-");
+            ocd_mcp_putn(b, code + 4, 4);
+        }
+        ocd_mcp_put(b, "</p>\n<p>This page goes on by itself once you approve or decline. The code lasts ten minutes.</p>\n");
+        break;
+    case OCD_OAUTH_PAGE_APP_AS_YOU:
+        ocd_mcp_put(b, "<h1>Let ");
+        put_html(b, client_name);
+        ocd_mcp_put(b, " act as you</h1>\n<p>Open OpenChime, signed in as yourself, go to <strong>Preferences &gt; AI clients</strong>, "
+                      "choose <strong>Approve by code</strong> under Apps acting as you and enter this code:</p>\n<p class=\"code\">");
         if (code && strlen(code) == OCD_OAUTH_CODE_LEN) {
             ocd_mcp_putn(b, code, 4);
             ocd_mcp_put(b, "-");

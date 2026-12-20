@@ -147,6 +147,16 @@ int ocd_nl_frame_app(int ep, conn **conns, conn *c, ocd_dbwriter *dbw, ocw_heade
         if ((j = ocd_job_new(OCD_JOB_APP_LINKS, c->conn_id))) j->app_on = m.all;
         break;
     }
+    case OCW_MSG_APP_GRANTS_GET:
+        if (ocw_decode_app_grants_get(&p) != OCW_OK) return -1;
+        j = ocd_job_new(OCD_JOB_APP_GRANTS, c->conn_id);
+        break;
+    case OCW_MSG_APP_GRANT_REVOKE: {
+        ocw_app_grant_revoke m;
+        if (ocw_decode_app_grant_revoke(&p, &m) != OCW_OK) return -1;
+        if ((j = ocd_job_new(OCD_JOB_APP_GRANT_REVOKE, c->conn_id))) j->app_install_id = m.install_id;
+        break;
+    }
     case OCW_MSG_APP_LINK_REVOKE: {
         ocw_app_link_revoke m;
         if (ocw_decode_app_link_revoke(&p, &m) != OCW_OK) return -1;
@@ -200,7 +210,8 @@ void ocd_nl_result_apps(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
         ocw_app_code_info m = { ocw_slice_str(r->app_code ? r->app_code : ""), ocw_slice_str(r->app_redirect ? r->app_redirect : ""),
                                 { a->id, a->pending, 0, 0, ocw_slice_str(a->app_key), ocw_slice_str(a->name),
                                   ocw_slice_str(a->version), ocw_slice_str(""), ocw_slice_str(a->manifest),
-                                  ocw_slice_str(a->signer ? a->signer : ""), 0, 0, 0, 0, ocw_slice_str(""), 0 } };
+                                  ocw_slice_str(a->signer ? a->signer : ""), 0, 0, 0, 0, ocw_slice_str(""), 0 },
+                                ocw_slice_str(r->app_user_scope ? r->app_user_scope : "") };
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         send_frame(ep, conns, c, ocw_encode_app_code_info(&w, OCW_PROTOCOL_VERSION, &m), &w);
         return;
@@ -211,6 +222,22 @@ void ocd_nl_result_apps(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r) {
         ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
         send_frame(ep, conns, c, ocw_encode_app_hook(&w, OCW_PROTOCOL_VERSION, &m), &w);
         ocx_e2e_wipe(ocd_nl_enc, w.len);
+        return;
+    }
+    if (r->type == OCD_RES_APP_GRANTS) {
+        /* To every connection of the person's, so a revocation on one device
+         * shows on the others. */
+        static ocw_app_grant_entry e[OCW_APP_GRANTS_MAX];
+        size_t n = r->n_app_grants > OCW_APP_GRANTS_MAX ? OCW_APP_GRANTS_MAX : r->n_app_grants;
+        for (size_t i = 0; i < n; i++) {
+            const ocd_app_grant_row *g = &r->app_grants[i];
+            e[i] = (ocw_app_grant_entry){ g->install_id, g->granted_ms, g->used_ms, ocw_slice_str(g->app_name),
+                                          ocw_slice_str(g->scopes) };
+        }
+        ocw_app_grants m = { (uint16_t)n, e };
+        ocw_wbuf_init(&w, ocd_nl_enc, OCW_MAX_FRAME_SIZE);
+        if (r->user_id && ocw_encode_app_grants(&w, OCW_PROTOCOL_VERSION, &m) == OCW_OK)
+            ocd_nl_send_to_user(ep, conns, r->user_id, 0, ocd_nl_enc, w.len);
         return;
     }
     if (c && r->type == OCD_RES_APP_LINKS) {

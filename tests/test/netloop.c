@@ -8952,6 +8952,245 @@ static void test_app_oauth_wire(void) {
     own_end(&own);
 }
 
+/* One person's grant of `user_scope` to the installed app standup, from the
+ * authorize page through their own approval to oauth.v2.access: the answer
+ * in `resp`, its user token in `tok`. 0, or -1. */
+static int ut_grant(client *c, const char *user_scope, char *tok, size_t cap, char *resp, size_t rcap) {
+    char path[600], request[64], code[16], loc[600], authcode[96], form[600];
+    ocw_header hdr; ocw_rbuf p;
+    tok[0] = '\0';
+    snprintf(path, sizeof path, "/oauth/v2/authorize?client_id=standup&redirect_uri=" APP_CB_FMT "&code_challenge=" OA_CH
+             "&code_challenge_method=S256&state=u1&user_scope=%s", user_scope);
+    if (oa_http("GET", path, NULL, NULL, resp, rcap) != 200) return -1;
+    oa_take(resp, "request=", "&\"", request, sizeof request);
+    oa_take(resp, ";code=", "&\"", code, sizeof code);
+    if (strlen(code) != 8 || app_code_frame(c, OCW_APP_CODE_FIND, code) != 0 || read_type(c, OCW_MSG_APP_CODE_INFO, &hdr, &p) != 0 ||
+        app_code_frame(c, OCW_APP_CODE_APPROVE, code) != 0 || read_type(c, OCW_MSG_APPS_END, &hdr, &p) != 0)
+        return -1;
+    snprintf(path, sizeof path, "/oauth/v2/authorize?request=%s&code=%s", request, code);
+    if (oa_http("GET", path, NULL, NULL, resp, rcap) != 302) return -1;
+    oa_take(resp, "Location: ", "\r", loc, sizeof loc);
+    oa_take(loc, "code=", "&", authcode, sizeof authcode);
+    snprintf(form, sizeof form, "client_id=standup&code=%s&code_verifier=" OA_VER "&redirect_uri=" APP_CB_FMT, authcode);
+    if (api_call("POST", "oauth.v2.access", NULL, API_FORM, form, NULL, resp, rcap) != 200) return -1;
+    const char *au = strstr(resp, "\"authed_user\":");
+    if (au) oa_take(au, "\"access_token\":\"", "\"", tok, cap);
+    return tok[0] ? 0 : -1;
+}
+
+/* The apps acting as the person on `c`: how many, the first's install into `install`. */
+static int ut_grants(client *c, uint64_t *install, char *scopes, size_t cap) {
+    uint8_t buf[64]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    if (ocw_encode_app_grants_get(&w, OCW_PROTOCOL_VERSION) != OCW_OK || send_frame(c, buf, w.len) != 0 ||
+        read_type(c, OCW_MSG_APP_GRANTS, &hdr, &p) != 0) return -1;
+    ocw_app_grant_entry ge[4]; uint16_t n = 0;
+    if (ocw_decode_app_grants(&p, ge, 4, &n) != OCW_OK) return -1;
+    if (n && install) *install = ge[0].install_id;
+    if (n && scopes) snprintf(scopes, cap, "%.*s", (int)ge[0].scopes.len, (const char *)ge[0].scopes.ptr);
+    return n;
+}
+
+/* An app acting as a person (APPS.md §4, API.md §8.8): installed by the owner,
+ * then a member grants it the scopes its manifest asks of a person, alone,
+ * and approves that themself; oauth.v2.access gives the app their user token,
+ * which acts as them on reminders, to-dos, presence and profile and nowhere
+ * else, while the bot's token may not; listed in their Preferences, revoked
+ * there, by auth.revoke, and by uninstalling. */
+static void test_app_user_tokens_wire(void) {
+    daemon_t own;
+    CHECK(own_begin(&own, "itest_appuser.db") == 0);
+    if (!own.dbw) return;
+    CHECK(ocd_dbwriter_register_local(own.dbw, "alice", "pw-alice", OCW_ROLE_OWNER, PW_KIB) != 0);
+    CHECK(ocd_dbwriter_register_local(own.dbw, "bob", "pw-bob", OCW_ROLE_MEMBER, PW_KIB) != 0);
+    CHECK(ocd_apppkg_seam_trust(testpki_leaf_key(1)) == 0);
+    client a, b;
+    uint64_t ua = 0, ub = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    CHECK(seam_open(&b) == 0 && do_handshake(&b) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    static const char MF[] = "{\"schema\":1,\"id\":\"standup\",\"name\":\"Standup\",\"description\":\"Daily updates.\","
+        "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"type\":\"external\","
+        "\"delivery\":\"socket\",\"icon\":\"icon.png\",\"scopes\":[\"chat:write\",\"im:history\"],"
+        "\"oauth_config\":{\"scopes\":{\"user\":[\"reminders:read\",\"reminders:write\",\"todos:read\",\"todos:write\","
+        "\"users:write\",\"users.profile:write\"]}},"
+        "\"events\":[\"message\"],\"urls\":{\"redirect\":[\"https://svc.example/cb\"]}}";
+    size_t len = 0;
+    uint8_t *pkg = app_wire_package(MF, 0, &len);
+    CHECK(pkg != NULL);
+    if (!pkg) { own_end(&own); return; }
+    ocw_header hdr; ocw_rbuf p;
+    ocw_app_info info[4]; char keys[4][32];
+    send_app_upload(&a, pkg, len);
+    free(pkg);
+    CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &hdr, &p) == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && info[0].pending);
+    static char resp[65536];
+    char path[600], request[64], code[16], loc[600], authcode[96], form[800], bot[96] = "", want[64];
+
+    /* Before it is installed, a person's scopes alone are the owner's to approve. */
+    CHECK(oa_http("GET", "/oauth/v2/authorize?client_id=standup&redirect_uri=" APP_CB "&code_challenge=" OA_CH
+                  "&code_challenge_method=S256&state=s&user_scope=reminders%3Awrite", NULL, NULL, resp, sizeof resp) == 200);
+    oa_take(resp, ";code=", "&\"", code, sizeof code);
+    CHECK(app_code_frame(&b, OCW_APP_CODE_FIND, code) == 0 && read_type(&b, OCW_MSG_ERROR, &hdr, &p) == 0);
+    /* A scope its manifest does not ask of a person: refused in place. */
+    CHECK(oa_http("GET", "/oauth/v2/authorize?client_id=standup&redirect_uri=" APP_CB "&code_challenge=" OA_CH
+                  "&code_challenge_method=S256&state=s&scope=chat%3Awrite&user_scope=channels%3Ahistory", NULL, NULL, resp,
+                  sizeof resp) == 400);
+    CHECK(strstr(resp, "act as you") != NULL);
+
+    /* The owner installs it, for its bot and for herself. */
+    CHECK(oa_http("GET", "/oauth/v2/authorize?client_id=standup&redirect_uri=" APP_CB "&code_challenge=" OA_CH
+                  "&code_challenge_method=S256&state=s1&scope=chat%3Awrite&user_scope=todos%3Aread", NULL, NULL, resp, sizeof resp) == 200);
+    oa_take(resp, "request=", "&\"", request, sizeof request);
+    oa_take(resp, ";code=", "&\"", code, sizeof code);
+    CHECK(app_code_frame(&a, OCW_APP_CODE_APPROVE, code) == 0);
+    CHECK(read_type(&a, OCW_MSG_APP_SECRETS, &hdr, &p) == 0);
+    CHECK(read_apps(&a, info, 4, keys) == 1 && !info[0].pending);
+    snprintf(path, sizeof path, "/oauth/v2/authorize?request=%s&code=%s", request, code);
+    CHECK(oa_http("GET", path, NULL, NULL, resp, sizeof resp) == 302);
+    oa_take(resp, "Location: ", "\r", loc, sizeof loc);
+    oa_take(loc, "code=", "&", authcode, sizeof authcode);
+    snprintf(form, sizeof form, "client_id=standup&code=%s&code_verifier=" OA_VER "&redirect_uri=" APP_CB_FMT, authcode);
+    CHECK(api_call("POST", "oauth.v2.access", NULL, API_FORM, form, NULL, resp, sizeof resp) == 200);
+    oa_take(resp, "\"access_token\":\"", "\"", bot, sizeof bot);
+    snprintf(want, sizeof want, "\"authed_user\":{\"id\":\"U%llu\"", (unsigned long long)ua);
+    CHECK(strstr(resp, "\"ok\":true") && strncmp(bot, "ocpt_", 5) == 0 && strstr(resp, want) &&
+          strstr(resp, "\"token_type\":\"user\"") && strstr(resp, "\"access_token\":\"ocpu_"));
+
+    /* bob grants it what it asks of him, and approves that himself. */
+    char tok[96] = "", scopes[1024] = "";
+    CHECK(ut_grant(&b, "reminders%3Aread%2Creminders%3Awrite%2Ctodos%3Aread%2Ctodos%3Awrite%2Cusers%3Awrite%2Cusers.profile%3Awrite",
+                   tok, sizeof tok, resp, sizeof resp) == 0);
+    snprintf(want, sizeof want, "\"authed_user\":{\"id\":\"U%llu\"", (unsigned long long)ub);
+    CHECK(strncmp(tok, "ocpu_", 5) == 0 && strstr(resp, want) && strstr(resp, "\"scope\":\"reminders:read,reminders:write,"));
+    {
+        /* Stored hashed: the token itself is nowhere in the database. */
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        int n = -1, plain = -1;
+        CHECK(sqlite3_open(tpath("itest_appuser.db"), &db) == SQLITE_OK);
+        if (sqlite3_prepare_v2(db, "SELECT count(*), sum(instr(token_hash, ?1) > 0) FROM app_user_tokens;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, tok, -1, SQLITE_STATIC);
+            if (sqlite3_step(st) == SQLITE_ROW) { n = sqlite3_column_int(st, 0); plain = sqlite3_column_int(st, 1); }
+        }
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        CHECK(n == 2 && plain == 0);
+    }
+
+    /* It acts as bob. */
+    CHECK(api_call("POST", "auth.test", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    snprintf(want, sizeof want, "\"user_id\":\"U%llu\"", (unsigned long long)ub);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, want) && !strstr(resp, "bot_id"));
+    CHECK(api_call("POST", "reminders.add", tok, API_FORM, "text=stand%20up&time=600", NULL, resp, sizeof resp) == 200);
+    char rid[32] = "";
+    oa_take(resp, "\"id\":\"", "\"", rid, sizeof rid);
+    CHECK(strstr(resp, "\"ok\":true") && strncmp(rid, "Rm", 2) == 0 && strstr(resp, "\"text\":\"stand up\"") &&
+          strstr(resp, "\"recurring\":false"));
+    CHECK(api_call("POST", "reminders.add", tok, API_FORM, "text=weekly&time=600&recurrence=weekdays", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"recurrence\":\"weekdays\""));
+    CHECK(api_call("POST", "reminders.add", tok, API_FORM, "text=x&time=600&recurrence=yearly", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"error\":\"invalid_arguments\"") != NULL);
+    CHECK(api_call("POST", "reminders.list", tok, API_FORM, "", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"text\":\"stand up\"") && strstr(resp, "\"text\":\"weekly\""));
+    snprintf(form, sizeof form, "reminder=%s", rid);
+    CHECK(api_call("POST", "reminders.info", tok, API_FORM, form, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"text\":\"stand up\""));
+    CHECK(api_call("POST", "reminders.complete", tok, API_FORM, form, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(api_call("POST", "reminders.info", tok, API_FORM, form, NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"not_found\""));
+    CHECK(api_call("POST", "todos.add", tok, API_FORM, "text=ship%20it", NULL, resp, sizeof resp) == 200);
+    char tid[32] = "";
+    oa_take(resp, "\"id\":\"", "\"", tid, sizeof tid);
+    CHECK(strstr(resp, "\"ok\":true") && strncmp(tid, "Td", 2) == 0 && strstr(resp, "\"done\":false"));
+    snprintf(form, sizeof form, "todo=%s&text=ship%%20it%%20now", tid);
+    CHECK(api_call("POST", "todos.edit", tok, API_FORM, form, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"text\":\"ship it now\""));
+    snprintf(form, sizeof form, "todo=%s", tid);
+    CHECK(api_call("POST", "todos.complete", tok, API_FORM, form, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"done\":true"));
+    CHECK(api_call("POST", "todos.list", tok, API_FORM, "", NULL, resp, sizeof resp) == 200 && !strstr(resp, "ship it now"));
+    CHECK(api_call("POST", "todos.list", tok, API_FORM, "include_done=true", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"text\":\"ship it now\""));
+    CHECK(api_call("POST", "todos.delete", tok, API_FORM, form, NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(api_call("POST", "todos.list", tok, API_FORM, "include_done=true", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"todos\":[]"));
+    /* Away, as his own client would set it: alice is told. */
+    CHECK(api_call("POST", "users.setPresence", tok, API_FORM, "presence=gone", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"invalid_presence\""));
+    CHECK(api_call("POST", "users.setPresence", tok, API_FORM, "presence=away", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"ok\":true"));
+    {
+        int told = 0;
+        for (int i = 0; i < 16 && !told; i++) {
+            if (read_type(&a, OCW_MSG_PRESENCE_UPDATE, &hdr, &p) != 0) break;
+            ocw_presence_update pu;
+            told = ocw_decode_presence_update(&p, &pu) == OCW_OK && pu.user_id == ub && pu.status == OCW_PRESENCE_AWAY;
+        }
+        CHECK(told);
+    }
+    CHECK(api_call("POST", "users.profile.set", tok, API_FORM, "name=title&value=Chef", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"title\":\"Chef\""));
+    CHECK(api_call("POST", "users.profile.set", tok, API_FORM,
+                   "profile=%7B%22status_text%22%3A%22lunch%22%2C%22status_emoji%22%3A%22%3Ataco%3A%22%7D", NULL, resp, sizeof resp) == 200);
+    CHECK(strstr(resp, "\"ok\":true") && strstr(resp, "\"status_text\":\"lunch\"") && strstr(resp, "\"title\":\"Chef\""));
+    /* Reading it is another scope, which bob did not grant. */
+    CHECK(api_call("POST", "users.profile.get", tok, API_FORM, "", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"missing_scope\""));
+    /* Nowhere else; and the bot may not act as anyone. */
+    CHECK(api_call("POST", "chat.postMessage", tok, API_FORM, "channel=C1&text=hi", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"not_allowed_token_type\""));
+    CHECK(api_call("POST", "reminders.list", bot, API_FORM, "", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"not_allowed_token_type\""));
+    CHECK(api_call("POST", "auth.revoke", bot, API_FORM, "", NULL, resp, sizeof resp) == 200 &&
+          strstr(resp, "\"error\":\"not_allowed_token_type\""));
+
+    /* In his Preferences: revoked there, refused at once. */
+    uint64_t gi = 0;
+    CHECK(ut_grants(&b, &gi, scopes, sizeof scopes) == 1 && gi == info[0].id && strstr(scopes, "todos:write"));
+    {
+        uint8_t buf[64]; ocw_wbuf w;
+        ocw_wbuf_init(&w, buf, sizeof buf);
+        ocw_app_grant_revoke rv = { gi };
+        CHECK(ocw_encode_app_grant_revoke(&w, OCW_PROTOCOL_VERSION, &rv) == OCW_OK && send_frame(&b, buf, w.len) == 0);
+        CHECK(read_type(&b, OCW_MSG_APP_GRANTS, &hdr, &p) == 0);
+        ocw_app_grant_entry ge[2]; uint16_t n = 9;
+        CHECK(ocw_decode_app_grants(&p, ge, 2, &n) == OCW_OK && n == 0);
+    }
+    CHECK(api_call("POST", "auth.test", tok, API_FORM, "", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"error\":\"invalid_auth\""));
+    /* Granted again, then ended by the app itself. */
+    CHECK(ut_grant(&b, "todos%3Aread", tok, sizeof tok, resp, sizeof resp) == 0);
+    CHECK(api_call("POST", "auth.revoke", tok, API_FORM, "test=true", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"revoked\":false"));
+    CHECK(api_call("POST", "auth.test", tok, API_FORM, "", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"ok\":true"));
+    CHECK(api_call("POST", "auth.revoke", tok, API_FORM, "", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"revoked\":true"));
+    CHECK(api_call("POST", "auth.test", tok, API_FORM, "", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"error\":\"invalid_auth\""));
+    CHECK(ut_grants(&b, NULL, NULL, 0) == 0);
+    /* Granted again; the app uninstalled: refused. */
+    CHECK(ut_grant(&b, "todos%3Aread", tok, sizeof tok, resp, sizeof resp) == 0);
+    {
+        uint8_t ub2[64]; ocw_wbuf uw;
+        ocw_wbuf_init(&uw, ub2, sizeof ub2);
+        ocw_uninstall_app un = { info[0].id };
+        CHECK(ocw_encode_uninstall_app(&uw, OCW_PROTOCOL_VERSION, &un) == OCW_OK && send_frame(&a, ub2, uw.len) == 0);
+        CHECK(read_apps(&a, info, 4, keys) == 0);
+    }
+    CHECK(api_call("POST", "auth.test", tok, API_FORM, "", NULL, resp, sizeof resp) == 200 && strstr(resp, "\"error\":\"invalid_auth\""));
+    {
+        /* Each mint and each revocation audited. */
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        int mint = -1, rev = -1;
+        CHECK(sqlite3_open(tpath("itest_appuser.db"), &db) == SQLITE_OK);
+        if (sqlite3_prepare_v2(db, "SELECT sum(action='app.user_token.mint'), sum(action='app.user_token.revoke') FROM audit_log;",
+                               -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+            mint = sqlite3_column_int(st, 0);
+            rev = sqlite3_column_int(st, 1);
+        }
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        CHECK(mint == 4 && rev == 4);
+    }
+    client_close(&a);
+    client_close(&b);
+    db_unlink("itest_appuser.db");
+    own_end(&own);
+}
+
 /* Ask for the commands in `ch`, or run one (`kind` OCW_APP_RUN_*). */
 static int app_cmds_get(client *c, uint64_t ch, ocw_app_command_entry *out, int cap) {
     uint8_t buf[64]; ocw_wbuf w; ocw_header hdr; ocw_rbuf p;
@@ -16528,6 +16767,7 @@ int run_netloop_tests(void) {
         test_scim_wire();
         test_oauth_wire();
         test_app_oauth_wire();
+        test_app_user_tokens_wire();
         test_app_commands_wire();
         test_inws_app_wire();
         test_address_proof_route();

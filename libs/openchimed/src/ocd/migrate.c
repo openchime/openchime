@@ -2822,6 +2822,36 @@ static const char M0135_DELIVERY_FIRST_AT[] =
 static const char M0136_AUTHOR_ICON[] =
     "ALTER TABLE messages ADD COLUMN author_icon TEXT;";
 
+/* User tokens (docs/details/APPS.md §4, §9.2): an app acting as the person
+ * who approved it. One per person per install, kept as the SHA-256 of the
+ * whole token (`ocpu_…`) under a unique index, as every OAuth secret is; with
+ * the app's token rotation, `expires_at_ms` and the refresh token's SHA-256,
+ * else 0 and NULL. `scopes` the person approved, space-separated, from the
+ * catalog's user scopes. `last_used_at_ms` is written at most once a minute.
+ * Revoking one, uninstalling its app or deactivating its person deletes the
+ * row. An install request by OAuth keeps what it asks of the person
+ * approving, `user_scope`, and whether it asks only that (`user_only`, for an
+ * app already installed, which any member may approve). */
+static const char M0137_USER_TOKENS[] =
+    "CREATE TABLE app_user_tokens ("
+    "  id              INTEGER PRIMARY KEY,"
+    "  install_id      INTEGER NOT NULL REFERENCES app_installs(id),"
+    "  user_id         INTEGER NOT NULL REFERENCES users(id),"
+    "  token_hash      BLOB NOT NULL,"
+    "  refresh_hash    BLOB,"
+    "  scopes          TEXT NOT NULL DEFAULT '',"
+    "  created_at_ms   INTEGER NOT NULL,"
+    "  expires_at_ms   INTEGER NOT NULL DEFAULT 0,"
+    "  last_used_at_ms INTEGER NOT NULL DEFAULT 0,"
+    "  last_used_from  TEXT NOT NULL DEFAULT '',"
+    "  UNIQUE (install_id, user_id)"
+    ");"
+    "CREATE UNIQUE INDEX app_user_tokens_hash ON app_user_tokens(token_hash);"
+    "CREATE UNIQUE INDEX app_user_tokens_refresh ON app_user_tokens(refresh_hash) WHERE refresh_hash IS NOT NULL;"
+    "CREATE INDEX app_user_tokens_user ON app_user_tokens(user_id);"
+    "ALTER TABLE oauth_approvals ADD COLUMN user_scope TEXT NOT NULL DEFAULT '';"
+    "ALTER TABLE oauth_approvals ADD COLUMN user_only INTEGER NOT NULL DEFAULT 0;";
+
 const ocd_migration ocd_migrations[] = {
     { 1, MIGRATION_0001 },
     { 2, MIGRATION_0002 },
@@ -2959,6 +2989,7 @@ const ocd_migration ocd_migrations[] = {
     { 134, M0134_APP_CLIENT_SECRET },
     { 135, M0135_DELIVERY_FIRST_AT },
     { 136, M0136_AUTHOR_ICON },
+    { 137, M0137_USER_TOKENS },
 };
 const int ocd_migrations_count = (int)(sizeof ocd_migrations / sizeof ocd_migrations[0]);
 

@@ -290,7 +290,17 @@ ocd_dbres *ocd_dbw_process_mcp_search(sqlite3 *db, const ocd_job *j) {
 ocd_dbres *ocd_dbw_process_mcp_audit(sqlite3 *db, const ocd_job *j) {
     char *nm = j->user_id ? ocd_dbw_audit_name_of(db, j->user_id) : NULL;
     char tok[128] = "", detail[512];
-    if (j->token_id) {
+    if (j->token_id & OCD_TOKEN_ID_USER) {
+        /* A user token: the app acting as its person. */
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT 'app:' || i.app_key FROM app_user_tokens t JOIN app_installs i ON i.id=t.install_id"
+                                   " WHERE t.id=?1;", -1, &st, NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)(j->token_id & ~OCD_TOKEN_ID_USER));
+            if (sqlite3_step(st) == SQLITE_ROW)
+                snprintf(tok, sizeof tok, "%s", (const char *)sqlite3_column_text(st, 0));
+        }
+        sqlite3_finalize(st);
+    } else if (j->token_id) {
         sqlite3_stmt *st = NULL;
         if (sqlite3_prepare_v2(db, "SELECT name FROM principal_tokens WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_int64(st, 1, (sqlite3_int64)j->token_id);
@@ -323,6 +333,17 @@ static ocd_dbres *agent_refuse(const ocd_job *j, uint16_t code) {
     return r;
 }
 
+/* Whether `canon` (normalized) holds a scope that acts for a person: a bot is
+ * never given one (APPS.md §4); an agent, its own account, may be. */
+static int holds_user_only(const char *canon) {
+    for (const char *q = canon; *q;) {
+        size_t l = strcspn(q, " ");
+        if (ocw_scope_user_only(q, l)) return 1;
+        q += l + (q[l] == ' ');
+    }
+    return 0;
+}
+
 /* Mint a token for `agent` into `r` (OCD_RES_AGENT_TOKEN): the checks a mint
  * makes -- the scopes in the catalog, at most OCD_AGENT_MAX_TOKENS -- and the
  * row. 0, or the error code. The store takes rows of kind 'agent' and 'bot'
@@ -330,8 +351,9 @@ static ocd_dbres *agent_refuse(const ocd_job *j, uint16_t code) {
 static uint16_t mint_token(sqlite3 *db, uint64_t agent, uint64_t actor, const char *name, const char *scopes,
                            ocd_dbres *r) {
     if (!ocd_dbw_user_kind_is(db, agent, "agent") && !ocd_dbw_user_kind_is(db, agent, "bot")) return OCW_ERR_FORBIDDEN;
-    char canon[512];
-    if (ocw_scopes_normalize(scopes ? scopes : "", scopes ? strlen(scopes) : 0, canon, sizeof canon) != 0)
+    char canon[1024];
+    if (ocw_scopes_normalize(scopes ? scopes : "", scopes ? strlen(scopes) : 0, canon, sizeof canon) != 0 ||
+        (holds_user_only(canon) && ocd_dbw_user_kind_is(db, agent, "bot")))
         return OCW_ERR_UNKNOWN_SCOPE;
     if (!name || !name[0] || strlen(name) > OCW_MAX_CHANNEL_NAME) return OCW_ERR_INVALID_CHANNEL;
     sqlite3_stmt *st = NULL;
@@ -372,7 +394,7 @@ ocd_dbres *ocd_dbw_process_agent_create(sqlite3 *db, const ocd_job *j) {
     if (!ocd_dbw_actor_manages(db, j->user_id)) return agent_refuse(j, OCW_ERR_FORBIDDEN);
     if (!j->agent_name || !j->agent_name[0] || strlen(j->agent_name) > OCW_MAX_CHANNEL_NAME)
         return agent_refuse(j, OCW_ERR_INVALID_CHANNEL);
-    char canon[512];
+    char canon[1024];
     if (ocw_scopes_normalize(j->token_scopes ? j->token_scopes : "", j->token_scopes ? strlen(j->token_scopes) : 0,
                             canon, sizeof canon) != 0)
         return agent_refuse(j, OCW_ERR_UNKNOWN_SCOPE);
@@ -539,7 +561,50 @@ ocd_dbres *ocd_dbw_process_agent_remove(sqlite3 *db, const ocd_job *j) {
     return r;
 }
 
+/* An app's user token (APPS.md §4): its person, live and a person, of an
+ * install not uninstalled, and not past its life. OCD_RES_TOKEN_PRINCIPAL
+ * with purpose "user", its id marked OCD_TOKEN_ID_USER. */
+static ocd_dbres *user_token_lookup(sqlite3 *db, const ocd_job *j) {
+    uint8_t hash[32];
+    if (ocd_oauth_hash(j->token, j->token_len, hash) != 0) return agent_refuse(j, OCW_ERR_AUTH_INVALID_TOKEN);
+    sqlite3_stmt *st = NULL;
+    ocd_dbres *r = NULL;
+    uint64_t last = 0, id = 0, now = dbw_now_ms();
+    if (sqlite3_prepare_v2(db,
+            "SELECT t.id, t.user_id, t.scopes, t.last_used_at_ms FROM app_user_tokens t JOIN users u ON u.id=t.user_id"
+            " JOIN app_installs i ON i.id=t.install_id WHERE t.token_hash=?1 AND u.disabled=0 AND u.kind='human'"
+            " AND i.uninstalled_at_ms=0 AND (t.expires_at_ms=0 OR t.expires_at_ms > ?2);", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_blob(st, 1, hash, sizeof hash, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)now);
+        if (sqlite3_step(st) == SQLITE_ROW && (r = calloc(1, sizeof *r))) {
+            r->conn_id = j->conn_id;
+            r->type = OCD_RES_TOKEN_PRINCIPAL;
+            id = (uint64_t)sqlite3_column_int64(st, 0);
+            r->message_id = OCD_TOKEN_ID_USER | id;
+            r->user_id = (uint64_t)sqlite3_column_int64(st, 1);
+            r->tok_scopes = strdup((const char *)sqlite3_column_text(st, 2));
+            last = (uint64_t)sqlite3_column_int64(st, 3);
+            r->tok_purpose = strdup("user");
+        }
+    }
+    sqlite3_finalize(st);
+    if (!r) return agent_refuse(j, OCW_ERR_AUTH_INVALID_TOKEN);
+    if (now >= last + TOKEN_USE_EVERY_MS) {
+        st = NULL;
+        if (sqlite3_prepare_v2(db, "UPDATE app_user_tokens SET last_used_at_ms=?2, last_used_from=?3 WHERE id=?1;", -1, &st,
+                               NULL) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+            sqlite3_bind_int64(st, 2, (sqlite3_int64)now);
+            sqlite3_bind_text(st, 3, j->token_from ? j->token_from : "", -1, SQLITE_STATIC);
+            sqlite3_step(st);
+        }
+        sqlite3_finalize(st);
+    }
+    return r;
+}
+
 ocd_dbres *ocd_dbw_process_token_lookup(sqlite3 *db, const ocd_job *j) {
+    if (j->token && ocd_oauth_token_of(j->token, j->token_len) == OCD_OAUTH_TOKEN_USER) return user_token_lookup(db, j);
     size_t plen = strlen(OCW_PRINCIPAL_TOKEN_PREFIX);
     uint8_t raw[OCW_SESSION_TOKEN_LEN + 4], hash[OCD_SHA256_LEN];
     if (!j->token || j->token_len <= plen || memcmp(j->token, OCW_PRINCIPAL_TOKEN_PREFIX, plen) != 0 ||
@@ -771,7 +836,7 @@ ocd_dbres *ocd_dbw_process_oauth_poll(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = NULL;
     if (!j->oa_request) return oa_refuse(j, "This request is not one this workspace made.", OCW_ERR_INTERNAL);
     if (sqlite3_prepare_v2(db,
-            "SELECT id, status, expires_at_ms, client_name, redirect_uri, state FROM oauth_approvals WHERE request_hash=?1;",
+            "SELECT id, status, expires_at_ms, client_name, redirect_uri, state, user_only FROM oauth_approvals WHERE request_hash=?1;",
             -1, &st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
         return oa_refuse(j, "The workspace could not look the request up.", OCW_ERR_INTERNAL);
@@ -785,10 +850,11 @@ ocd_dbres *ocd_dbw_process_oauth_poll(sqlite3 *db, const ocd_job *j) {
     int status = sqlite3_column_int(st, 1);
     uint64_t expires = (uint64_t)sqlite3_column_int64(st, 2);
     char *name = oa_col(st, 3), *redirect = oa_col(st, 4), *state = oa_col(st, 5);
+    int as_you = sqlite3_column_int(st, 6);
     sqlite3_finalize(st);
     if (status == 0 && now < expires) {
         r = oa_res(j, OCD_RES_OAUTH_PAGE);
-        if (r) { r->oa_page = OCD_OAUTH_PAGE_PENDING; r->oa_name = name; name = NULL; }
+        if (r) { r->oa_page = as_you ? OCD_OAUTH_PAGE_APP_AS_YOU : OCD_OAUTH_PAGE_PENDING; r->oa_name = name; name = NULL; }
     } else if (status == 1 || status == 2) {
         /* Collected once: the next reload finds it over. */
         char code[OCD_OAUTH_TOKEN_MAX] = "";

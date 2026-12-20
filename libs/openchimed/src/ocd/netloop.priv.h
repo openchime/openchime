@@ -661,7 +661,7 @@ typedef struct landing_kept { const ocd_http_route *rt; struct landing_kept *nex
 typedef struct mcp_req {
     ocd_mcp_call call;
     uint64_t    agent, token_id;  /* agent: the account acted as, an agent's or a person's */
-    char        scopes[512];
+    char        scopes[1024];
     uint64_t    channel_id;
     char        channel[160];    /* "#name" or "@alice", as answered and audited */
     /* A person's access token (AUTH.md §8.13): acting as them, through `via`,
@@ -1141,6 +1141,7 @@ uint64_t ocd_nl_now_ms(void);
 uint8_t ocd_nl_presence_of(conn **conns, uint64_t uid);
 void ocd_nl_live_note_walk(void);
 void ocd_nl_backfill_accept(int ep, conn **conns, ocd_dbres *r);
+void ocd_nl_presence_set_user(int ep, conn **conns, uint64_t uid, uint8_t status);
 void ocd_nl_broadcast_presence(int ep, conn **conns, uint64_t uid, uint8_t status);
 void ocd_nl_broadcast_set_attach(ocw_broadcast *b, const ocd_attach_meta *att, size_t n);
 void ocd_nl_cache_schedule(conn **conns, uint64_t uid, const ocd_dbres *r);

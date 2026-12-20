@@ -5065,7 +5065,7 @@ Each behaviour is marked with where it applies:
 ### Pulse API
 
 - Scripts, integrations and apps call the OpenChime Pulse API, the HTTP API at /api/<method>, with POST and a form or JSON body or with GET and a query, as apps written for the common chat platform do. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
-- The API opens only with an agent's token, in the Authorization header; a missing, unknown or revoked token, a person's session or a person's AI client's token all get "invalid_auth". *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- The API opens with an agent's token, an app's bot or user token, in the Authorization header; a missing, unknown or revoked token, a person's session or a person's AI client's token all get "invalid_auth". *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - A revoked token, or an agent removed from a channel, is refused on its very next call. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - An agent reaches only the channels it is in; any other answers "channel_not_found", and an encrypted conversation is never listed, read or posted to. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
 - Each method needs its scope; a missing one answers "missing_scope" with the scopes needed and held. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
@@ -5375,7 +5375,7 @@ Each behaviour is marked with where it applies:
 - Agents are marked in the member list. *(All clients)* — `integrations/agents_app`
 - An agent can have up to 10 tokens. *(All clients)* — `integrations/agents`
 - Agent tokens start "ocpt_", so secret scanners recognise them. *(All clients)* — `integrations/agents`
-- There are 36 scopes, each described: chat:write, channels:read, channels:history, groups:read, groups:history, im:history, users:read, users:read.email, reactions:read, reactions:write, app_mentions:read, commands, links:read, links:write, channels:manage, groups:write, users.profile:read, usergroups:read, usergroups:write, dnd:read, pins:read, pins:write, bookmarks:read, bookmarks:write, files:read, files:write, team:read, emoji:read, im:write, mpim:write, channels:join, chat:write.public, im:read, mpim:read, mpim:history, chat:write.customize. *(All clients)* — `integrations/agents_app`
+- There are 42 scopes, each described: chat:write, channels:read, channels:history, groups:read, groups:history, im:history, users:read, users:read.email, reactions:read, reactions:write, app_mentions:read, commands, links:read, links:write, channels:manage, groups:write, users.profile:read, usergroups:read, usergroups:write, dnd:read, pins:read, pins:write, bookmarks:read, bookmarks:write, files:read, files:write, team:read, emoji:read, im:write, mpim:write, channels:join, chat:write.public, im:read, mpim:read, mpim:history, chat:write.customize, reminders:read, reminders:write, todos:read, todos:write, users:write, users.profile:write. *(All clients)* — `integrations/agents_app`
 - Scope lists are put in order without duplicates; unknown scopes are refused. *(All clients)* — `integrations/agents`
 - Agents join only joined channels, never DMs. *(All clients)* — `integrations/agents`
 - Agent tokens and webhook secrets are shown once when made. *(Desktop)* — `integrations/agents_app`
@@ -5390,6 +5390,19 @@ Each behaviour is marked with where it applies:
 ### App secrets
 
 - An external app's client secret is shown once, at its first upload, before approval. *(Desktop)* — `admin/apps_app`
+
+### Apps acting as a person
+
+- An app's manifest asks for the scopes a person grants (reminders, to-dos, presence, profile) under oauth_config.scopes.user; asked for as a bot's, they are refused at upload, saying where they go. *(Server)* — not asserted: tests/test/manifest.c
+- For an installed app, a request asking only to act as a person is that person's to approve, whatever their role, and installs nothing; the app is given their user token, `ocpu_`, in `authed_user`. *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- A user token acts as its person on auth.test, users.profile.get, auth.revoke, reminders.*, todos.*, users.setPresence and users.profile.set, with their permissions and its scopes; any other method answers "not_allowed_token_type", as a bot's token does on those. *(Server)* — not asserted: tests/test/netloop.c and tests/test/apispec.c, against the daemon
+- An agent's token holding those scopes calls the same methods as the agent's own account. *(Server)* — not asserted: tests/test/apispec.c, against the daemon
+- Reminders take a Unix time or seconds from now, a person to remind and a recurrence (daily, weekdays, weekly, monthly); any other recurrence is "invalid_arguments". *(Server)* — not asserted: tests/test/netloop.c, against the daemon
+- A user token is kept only hashed, one per person per app, and stops when revoked, when the app is uninstalled or when its person is deactivated; each mint and revocation is audited. *(Server)* — not asserted: tests/test/netloop.c and tests/test/dbwriter.c, against the daemon
+- An app's page asking only to act as a person sends them to Preferences > AI clients, not to an admin. *(Server)* — `integrations/app_grants_app`
+- "Apps acting as you" lists each app a person let act as them, what it may do, when approved and last used, with Revoke, or "None." *(Desktop)* — `integrations/app_grants_app`
+- "Approve by code" asks for the eight letters the app's page shows; the request reads "<app> wants to act as you", where it returns and what each scope lets it do, with Approve or Decline. *(Desktop)* — `integrations/app_grants_app`
+- Revoke asks "Stop <app> acting as you?"; its token is refused from its next request, and the audit log records it. *(Desktop)* — `integrations/app_grants_app`
 
 ### In-workspace apps in WebAssembly
 

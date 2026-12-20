@@ -520,6 +520,7 @@ void ocg_prefs_conns_refresh(void) {
     oca_client_list_connections(ocg_ui_client(), 0);
     if (ocg_ui_self_role(m) >= OCW_ROLE_ADMIN) oca_client_list_connections(ocg_ui_client(), 1);
     oca_client_app_links(ocg_ui_client(), 0);   /* the accounts this person connected to apps */
+    oca_client_app_grants(ocg_ui_client());     /* the apps acting as this person */
 }
 
 void ocg_prefs_pref_cat_select(int i) {
@@ -557,6 +558,34 @@ void ocg_prefs_conns_press(ocg_window *hwnd, int kind, uint64_t id) {
     case OCG_AGB_APP_LINK_END:
         ocg_modal_confirm_open(hwnd, OCG_CONF_APP_LINK_END, id, "End this connection?",
                      "The app can no longer act on that account for you. You can connect it again when the app asks.", "End it");
+        break;
+    case OCG_AGB_APP_GRANT_CODE: {
+        ocg_text_field f[1];
+        memset(f, 0, sizeof f);
+        f[0].kind = OCG_FF_TEXT; f[0].label = "Code";
+        f[0].hint = "The eight letters the app's page shows.";
+        if (ocg_modal_form_dialog(hwnd, "Let an app act as you", f, 1) && f[0].value[0])
+            oca_client_app_code(ocg_ui_client(), OCW_APP_CODE_FIND, f[0].value);
+        break;
+    }
+    case OCG_AGB_APP_GRANT_ALLOW:
+    case OCG_AGB_APP_GRANT_DECLINE: {
+        oca_model *mm = (oca_model *)m;
+        if (mm->app_code_have) {
+            oca_client_app_code(ocg_ui_client(), kind == OCG_AGB_APP_GRANT_ALLOW ? OCW_APP_CODE_APPROVE : OCW_APP_CODE_DECLINE,
+                                mm->app_code);
+            oca_model_clear_app_code(mm);
+            if (kind == OCG_AGB_APP_GRANT_ALLOW) oca_client_app_grants(ocg_ui_client());
+        }
+        break;
+    }
+    case OCG_AGB_APP_GRANT_END:
+        if (id < m->n_app_grants) {
+            char title[160];
+            snprintf(title, sizeof title, "Stop %.100s acting as you?", m->app_grants[id].app_name);
+            ocg_modal_confirm_open(hwnd, OCG_CONF_APP_GRANT_END, m->app_grants[id].install_id, title,
+                         "It is refused from its next request. You can let it in again when it asks.", "Revoke");
+        }
         break;
     }
 }
@@ -603,6 +632,58 @@ static float draw_my_app_links(ocg_gfx *rt, const oca_model *m, float x, float r
     return y;
 }
 
+/* The apps acting as this person by a user token (APPS.md §4): what each may
+ * do, and when it last did, each revoked here. */
+static float draw_my_app_grants(ocg_gfx *rt, const oca_model *m, float x, float right, float y) {
+    char aid[OCG_ACC_AID_MAX], nm[200], line[1200];
+    ocg_draw_text(rt, "Apps acting as you", ocg_draw_title(), ocg_draw_rf(x, y, right - 200, y + 26), OCG_COL_TEXT);
+    ocg_draw_agtbtn(rt, ocg_draw_rf(right - 190, y, right, y + 28), "Approve by code", 0, OCG_AGB_APP_GRANT_CODE, 0,
+                    "settings.appgrant.code", "Let an app act as you, by its page's code");
+    y += 34;
+    ocg_draw_text(rt, "Apps that set your reminders, to-dos, presence or profile for you.", ocg_draw_meta(),
+                  ocg_draw_rf(x, y, right, y + 20), OCG_COL_MUTED);
+    y += 30;
+    if (m->app_code_have && m->app_code_as_me) {
+        /* What the code names: an installed app asking to act as me, and in what. */
+        const oca_app_view *a = &m->app_code_app;
+        float wh = ocg_draw_text_height(a->words, ocg_draw_meta(), right - x - 24);
+        ocg_rectf card = ocg_draw_rf(x, y, right, y + 104 + wh);
+        ocg_draw_fill_round(rt, card, OCG_R_CONTROL, OCG_COL_INPUT);
+        ocg_draw_stroke_round(rt, card, OCG_R_CONTROL, OCG_COL_BORDER, 1.0f);
+        snprintf(line, sizeof line, "%s wants to act as you", a->name);
+        ocg_draw_text(rt, line, ocg_draw_ui_b(), ocg_draw_rf(x + 12, y + 10, right - 12, y + 32), OCG_COL_TEXT);
+        snprintf(line, sizeof line, "It returns to %.300s", m->app_code_redirect);
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x + 12, y + 34, right - 12, y + 54), OCG_COL_MUTED);
+        ocg_draw_text(rt, a->words, ocg_draw_meta(), ocg_draw_rf(x + 12, y + 58, right - 12, y + 58 + wh), OCG_COL_TEXT);
+        float by = y + 66 + wh;
+        snprintf(nm, sizeof nm, "Let %.100s act as you", a->name);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(x + 12, by, x + 112, by + 28), "Approve", 0, OCG_AGB_APP_GRANT_ALLOW, 0,
+                        "settings.appgrant.allow", nm);
+        snprintf(nm, sizeof nm, "Decline %.100s", a->name);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(x + 122, by, x + 222, by + 28), "Decline", 1, OCG_AGB_APP_GRANT_DECLINE, 0,
+                        "settings.appgrant.decline", nm);
+        y += 118 + wh;
+    }
+    if (!m->app_grants_have || !m->n_app_grants) {
+        ocg_draw_text(rt, m->app_grants_have ? "None." : "Loading.", ocg_draw_meta(), ocg_draw_rf(x, y, right, y + 22), OCG_COL_MUTED);
+        return y + 30;
+    }
+    for (uint16_t i = 0; i < m->n_app_grants; i++) {
+        const oca_app_grant_view *g = &m->app_grants[i];
+        ocg_draw_text(rt, g->app_name, ocg_draw_ui_b(), ocg_draw_rf(x, y, right - 90, y + 20), OCG_COL_TEXT);
+        char made[24] = "", used[40] = "never used";
+        ocg_ui_rel_time(g->granted_ms, made, sizeof made);
+        if (g->used_ms) { char lu[24]; ocg_ui_rel_time(g->used_ms, lu, sizeof lu); snprintf(used, sizeof used, "used %s", lu); }
+        snprintf(line, sizeof line, "%s  \xC2\xB7  approved %s  \xC2\xB7  %s", g->scopes, made, used);
+        ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y + 20, right - 90, y + 40), OCG_COL_MUTED);
+        snprintf(aid, sizeof aid, "settings.appgrant.%u.revoke", (unsigned)i);
+        snprintf(nm, sizeof nm, "Stop %.100s acting as you", g->app_name);
+        ocg_draw_agtbtn(rt, ocg_draw_rf(right - 80, y + 6, right, y + 32), "Revoke", 1, OCG_AGB_APP_GRANT_END, i, aid, nm);
+        y += 48;
+    }
+    return y;
+}
+
 /* Preferences > AI clients: the person's own, Approve an AI client, and the
  * request a code named. Returns where it ended, for the card's scroller. */
 static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body, float y) {
@@ -613,7 +694,7 @@ static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body
     if (!oca_model_connections_on(m)) {
         ocg_draw_text(rt, "This workspace does not let people connect their own AI clients.", ocg_draw_meta(),
                   ocg_draw_rf(x, y, right, y + 22), OCG_COL_MUTED);
-        return draw_my_app_links(rt, m, x, right, y + 40);
+        return draw_my_app_grants(rt, m, x, right, draw_my_app_links(rt, m, x, right, y + 40) + 10);
     }
     ocg_draw_text(rt, "Your AI clients", ocg_draw_title(), ocg_draw_rf(x, y, right - 200, y + 26), OCG_COL_TEXT);
     ocg_draw_agtbtn(rt, ocg_draw_rf(right - 190, y, right, y + 28), "Approve an AI client", 0, OCG_AGB_CN_APPROVE, 0, "settings.conn.approve",
@@ -662,7 +743,7 @@ static float draw_my_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body
         ocg_draw_agtbtn(rt, ocg_draw_rf(right - 80, y + 6, right, y + 32), "Revoke", 1, OCG_AGB_CN_REVOKE, v->id, aid, nm);
         y += 48;
     }
-    return draw_my_app_links(rt, m, x, right, y + 10);
+    return draw_my_app_grants(rt, m, x, right, draw_my_app_links(rt, m, x, right, y + 10) + 10);
 }
 
 /* What re-skinned the native children after a theme change. Nothing is left to

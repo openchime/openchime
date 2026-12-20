@@ -640,6 +640,60 @@ static const ocd_webapi_argdef A_CHAT_ME[] = {
     { "text", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "The message's text, in the convention's markup" },
     { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
 };
+static const ocd_webapi_argdef A_AUTH_REVOKE[] = {
+    { "test", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "Only say whether it would be revoked" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_REM_ADD[] = {
+    { "text", OCD_WA_ARG_STRING, NULL, 1, "no_text", NULL, "What to be reminded of" },
+    { "time", OCD_WA_ARG_INT, NULL, 1, "cannot_parse", "cannot_parse", "When: a Unix time, or seconds from now (at most a day)" },
+    { "user", OCD_WA_ARG_ID, "U", 0, NULL, "user_not_found", "Whom to remind (U…); the caller when absent" },
+    { "recurrence", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL,
+      "How it repeats: daily, weekdays, weekly or monthly, or the convention's {\"frequency\":…} object" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_REM_ONE[] = {
+    { "reminder", OCD_WA_ARG_STRING, NULL, 1, "not_found", NULL, "The reminder (Rm…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_REM_LIST[] = {
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_TODO_ADD[] = {
+    { "text", OCD_WA_ARG_STRING, NULL, 1, "no_text", NULL, "The to-do" },
+    { "due", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_arguments", "When it is due, in Unix seconds" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_TODO_LIST[] = {
+    { "include_done", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "With those done in the last 30 days" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_TODO_EDIT[] = {
+    { "todo", OCD_WA_ARG_STRING, NULL, 1, "not_found", NULL, "The to-do (Td…)" },
+    { "text", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "Its text, changed" },
+    { "due", OCD_WA_ARG_INT, NULL, 0, NULL, "invalid_arguments", "When it is due, in Unix seconds; 0 for no time" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_TODO_COMPLETE[] = {
+    { "todo", OCD_WA_ARG_STRING, NULL, 1, "not_found", NULL, "The to-do (Td…)" },
+    { "done", OCD_WA_ARG_BOOL, NULL, 0, NULL, "invalid_arguments", "Done (the default), or not done again" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_TODO_DELETE[] = {
+    { "todo", OCD_WA_ARG_STRING, NULL, 1, "not_found", NULL, "The to-do (Td…)" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_SET_PRESENCE[] = {
+    { "presence", OCD_WA_ARG_STRING, NULL, 1, "invalid_presence", NULL, "auto or away" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
+static const ocd_webapi_argdef A_USERS_PROFILE_SET[] = {
+    { "profile", OCD_WA_ARG_JSON, NULL, 0, NULL, NULL,
+      "The fields to change, a JSON object: real_name, title, phone, pronouns, status_text, status_emoji, status_expiration" },
+    { "name", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "One field to change, by its name, or a custom field's id (Xf…)" },
+    { "value", OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, "...and its value" },
+    { NULL, OCD_WA_ARG_STRING, NULL, 0, NULL, NULL, NULL },
+};
 
 static const ocd_webapi_method METHODS[] = {
     { "auth.test", OCD_WA_AUTH_TEST, NULL, NULL, F, A_AUTH_TEST, "AuthTest",
@@ -780,6 +834,32 @@ static const ocd_webapi_method METHODS[] = {
       "An app's bot" },
     { "chat.meMessage", OCD_WA_CHAT_ME, "chat:write", NULL, P, A_CHAT_ME, "ChatMeMessage",
       "Post a /me message" },
+    { "auth.revoke", OCD_WA_AUTH_REVOKE, NULL, NULL, P, A_AUTH_REVOKE, "AuthRevoke",
+      "End the user token the call is made with" },
+    { "reminders.add", OCD_WA_REM_ADD, "reminders:write", NULL, P, A_REM_ADD, "Reminder",
+      "Set a reminder, for the caller or another person" },
+    { "reminders.info", OCD_WA_REM_INFO, "reminders:read", NULL, R, A_REM_ONE, "Reminder",
+      "One of the caller's reminders" },
+    { "reminders.list", OCD_WA_REM_LIST, "reminders:read", NULL, R, A_REM_LIST, "RemindersList",
+      "The reminders the caller set" },
+    { "reminders.complete", OCD_WA_REM_COMPLETE, "reminders:write", NULL, P, A_REM_ONE, "Ok",
+      "Mark a reminder done: it does not come" },
+    { "reminders.delete", OCD_WA_REM_DELETE, "reminders:write", NULL, P, A_REM_ONE, "Ok",
+      "Delete a reminder" },
+    { "todos.add", OCD_WA_TODO_ADD, "todos:write", NULL, P, A_TODO_ADD, "Todo",
+      "Add to the caller's to-do list (OpenChime's own)" },
+    { "todos.list", OCD_WA_TODO_LIST, "todos:read", NULL, R, A_TODO_LIST, "TodosList",
+      "The caller's to-do list (OpenChime's own)" },
+    { "todos.edit", OCD_WA_TODO_EDIT, "todos:write", NULL, P, A_TODO_EDIT, "Todo",
+      "Change a to-do's text or when it is due (OpenChime's own)" },
+    { "todos.complete", OCD_WA_TODO_COMPLETE, "todos:write", NULL, P, A_TODO_COMPLETE, "Todo",
+      "Mark a to-do done, or not done (OpenChime's own)" },
+    { "todos.delete", OCD_WA_TODO_DELETE, "todos:write", NULL, P, A_TODO_DELETE, "Ok",
+      "Delete a to-do (OpenChime's own)" },
+    { "users.setPresence", OCD_WA_USERS_SET_PRESENCE, "users:write", NULL, P, A_USERS_SET_PRESENCE, "Ok",
+      "Set the caller's presence: auto, or away" },
+    { "users.profile.set", OCD_WA_USERS_PROFILE_SET, "users.profile:write", NULL, P, A_USERS_PROFILE_SET, "UsersProfile",
+      "Change the caller's profile and status" },
 };
 
 #undef R
@@ -834,6 +914,14 @@ int ocd_webapi_bot_only(ocd_webapi_method_id id) {
 }
 
 int ocd_webapi_app_level_only(ocd_webapi_method_id id) { return id == OCD_WA_APPS_CONN_OPEN; }
+
+int ocd_webapi_person_only(ocd_webapi_method_id id) { return id >= OCD_WA_AUTH_REVOKE && id < OCD_WA_N; }
+
+int ocd_webapi_user_token_ok(ocd_webapi_method_id id) {
+    return id == OCD_WA_AUTH_TEST || id == OCD_WA_USERS_PROFILE || ocd_webapi_person_only(id);
+}
+
+int ocd_webapi_user_token_only(ocd_webapi_method_id id) { return id == OCD_WA_AUTH_REVOKE; }
 
 int ocd_webapi_dm_scopes(ocd_webapi_method_id id, const char **im, const char **mpim) {
     if (id == OCD_WA_CONV_LIST || id == OCD_WA_USERS_CONVERSATIONS || id == OCD_WA_CONV_INFO || id == OCD_WA_CONV_MEMBERS) {

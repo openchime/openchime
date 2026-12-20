@@ -273,10 +273,13 @@ static void draw_secrets(ocg_gfx *rt, float x, float right, float y) {
 static void draw_code(ocg_gfx *rt, const oca_model *m, float x, float right, float y) {
     const oca_app_view *a = &m->app_code_app;
     char line[400];
-    snprintf(line, sizeof line, "Install %s %s?", a->name, a->version);
+    if (m->app_code_as_me) snprintf(line, sizeof line, "Let %s act as you?", a->name);
+    else snprintf(line, sizeof line, "Install %s %s?", a->name, a->version);
     ocg_draw_text(rt, line, ocg_draw_title(), ocg_draw_rf(x, y, right, y + 24), OCG_COL_TEXT);
     y += 28;
-    snprintf(line, sizeof line, "It asked to be installed from its own page, and returns to %.300s once you decide.", m->app_code_redirect);
+    snprintf(line, sizeof line, m->app_code_as_me ? "It asked from its own page to act as you, and returns to %.300s once you decide."
+                                                  : "It asked to be installed from its own page, and returns to %.300s once you decide.",
+             m->app_code_redirect);
     float lh = ocg_draw_text_height(line, ocg_draw_meta(), right - x);
     ocg_draw_text(rt, line, ocg_draw_meta(), ocg_draw_rf(x, y, right, y + lh), OCG_COL_MUTED);
     y += lh + 10;

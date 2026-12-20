@@ -142,7 +142,7 @@ An in-workspace example:
 
 - An app asks for named **scopes**; an owner or admin approves them at install,
   each shown with its description. Nothing an app may call or receive is
-  outside them. The catalog (36 scopes) is `libs/ocwire/src/ocw/scopes.c`,
+  outside them. The catalog (42 scopes) is `libs/ocwire/src/ocw/scopes.c`,
   shared with agents; [API.md](./API.md) gives each method's scope.
 - **Narrowed by membership.** A bot reads and posts only in conversations it is
   in, and hears events only from them, except `chat:write.public` (post in a
@@ -154,6 +154,19 @@ An in-workspace example:
   which a bot lists and reads the DMs and group DMs it is part of
   (`conversations.list` with `types=im,mpim`, `.info`, `.members`,
   `.history`, `.replies`). `im:history` reads a DM, `mpim:history` a group DM.
+- **A person's scopes**: `reminders:read`, `reminders:write`, `todos:read`,
+  `todos:write`, `users:write` (presence) and `users.profile:write` act for a
+  person, never for a bot. A manifest asks for them under
+  `oauth_config.scopes.user`; one in `scopes` is refused at upload, saying
+  where it goes. A person grants them for themself, and the app is given
+  their **user token** (`ocpu_…`), one per person per install, which calls
+  only `auth.test`, `auth.revoke`, `users.profile.get` and the methods that
+  act for a person ([API.md](./API.md) §8.8, §11). An agent's token may hold
+  them too, and acts as the agent's own account.
+- **Ended** when the person revokes it in Preferences > AI clients ("Apps
+  acting as you", which lists what each app may do and when it last did), when
+  the app calls `auth.revoke`, when the app is uninstalled and when the
+  person is deactivated; each mint and each revocation is audited.
 - Every call is checked against the token's scopes, then membership. Every
   event is filtered the same way before it is queued.
 - An update that asks for more waits for approval (§9.3).
@@ -480,6 +493,16 @@ Slack sends it), `bot_user_id`, `app_id` (`A<install id>`), `team.id`,
   `urls.redirect`. One given must be listed there, and the exchange checks it
   only when it names one.
 - Codes are single-use and short-lived.
+- **`user_scope`** asks the person approving to let the app act as them
+  (§4), with scopes from `oauth_config.scopes.user`; one the manifest does not
+  name is refused on the page. With `scope` too, it is an install and the
+  owner or admin approving is that person. With `user_scope` alone, for an
+  app installed already, any member approves it for themself: the page sends
+  them to Preferences > AI clients, "Approve by code", where the request names
+  the app, where it returns and what each scope lets it do. It installs
+  nothing. `authed_user` then carries their token: `id`, `scope`,
+  `access_token`, `token_type` `"user"`, and with `token_rotation`
+  `refresh_token` and `expires_in`.
 
 ### 9.3 Updates
 
@@ -489,7 +512,7 @@ version.
 
 ### 9.4 Uninstall
 
-Ends every token and Socket Mode connection, removes the bot from every
+Ends every token, the people's user tokens included, and Socket Mode connection, removes the bot from every
 conversation, deletes the app's data, files, secrets, schedules, connected
 accounts and views, and tells an external app `app_uninstalled`. Its messages
 stay, attributed to it.

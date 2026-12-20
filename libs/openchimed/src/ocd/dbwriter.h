@@ -712,7 +712,11 @@ enum { OCD_JOB_AUTH = 1, OCD_JOB_SEND = 2, OCD_JOB_BACKFILL = 3, OCD_JOB_REGISTE
         * app_request the client's number for it. OCD_RES_APP_RUN, app_on
         * OCD_APP_ON_OPTIONS, the block_suggestion to deliver (its
         * app_response_id the request); or OCD_RES_APP_OPTIONS with why not. */
-       OCD_JOB_APP_OPTIONS = 387 };
+       OCD_JOB_APP_OPTIONS = 387,
+       /* The apps acting as user_id by a user token (APPS.md §4): APP_GRANTS
+        * lists them, APP_GRANT_REVOKE ends app_install_id's, its token
+        * stopping at once, audited. Each a person's own. OCD_RES_APP_GRANTS. */
+       OCD_JOB_APP_GRANTS = 388, OCD_JOB_APP_GRANT_REVOKE = 389 };
 /* OCD_JOB_APP_SVC's ops. */
 enum { OCD_APPSVC_KV_GET = 1, OCD_APPSVC_KV_SET, OCD_APPSVC_KV_DELETE, OCD_APPSVC_KV_LIST,
        OCD_APPSVC_FILE_PUT, OCD_APPSVC_FILE_GET, OCD_APPSVC_FILE_DELETE, OCD_APPSVC_FILE_LIST,
@@ -1040,6 +1044,7 @@ typedef struct ocd_job {
     char          *oa_client_id, *oa_name, *oa_uris, *oa_redirect, *oa_challenge, *oa_state, *oa_resource;
     char          *oa_request, *oa_code, *oa_verifier, *oa_refresh, *via;
     char          *oa_client_secret;   /* APP_OAUTH_ACCESS: an external app's client secret, if it sent one */
+    char          *oa_user_scope;      /* OAUTH_BEGIN of an app: what it asks of the person approving (user_scope) */
     /* SEND, SEND_REPLY, EDIT: the message's Block Kit JSON (heap), checked;
      * on an EDIT, blocks_set 1 replaces them (NULL takes them away), 0 keeps. */
     char          *blocks;
@@ -1384,6 +1389,7 @@ typedef struct ocd_job {
     struct ocd_webapi_args  *wa_args;
     char                    *wa_scopes, *wa_base, *wa_idem;
     uint8_t                  wa_bot;   /* the token is an app's bot's (docs/details/APPS.md §4) */
+    uint8_t                  wa_user;  /* the token is an app's user token: it acts as its person (APPS.md §4) */
     /* An app's response to a run by this person (APPS.md §6): an ephemeral
      * goes to them wherever they ran it, the bot a member there or not. */
     uint64_t                 wa_respond;
@@ -1744,7 +1750,9 @@ enum { OCD_RES_AUTH_OK = 1, OCD_RES_AUTH_ERR = 2, OCD_RES_SEND_OK = 3,
        OCD_RES_APP_LINKS = 248,
        /* An external select's options for connection conn_id's request
         * app_response_id: app_json the app's answer, or app_err why none. */
-       OCD_RES_APP_OPTIONS = 249 };
+       OCD_RES_APP_OPTIONS = 249,
+       /* OCD_JOB_APP_GRANTS, _GRANT_REVOKE: app_grants, user_id's. */
+       OCD_RES_APP_GRANTS = 250 };
 
 /* An in-workspace app as its runtime loads it (OCD_APPSVC_RT_LIST). Heap strings. */
 typedef struct ocd_apprt_row {
@@ -1760,6 +1768,16 @@ typedef struct ocd_app_link_row {
     uint64_t install_id, user_id, at_ms;
     char     provider[64], app_name[96], user_name[96];
 } ocd_app_link_row;
+
+/* A user token's id as OCD_RES_TOKEN_PRINCIPAL gives it (message_id), and as
+ * a job carries it on (token_id): marked so, apart from principal_tokens'. */
+#define OCD_TOKEN_ID_USER (1ull << 62)
+
+/* An app acting as a person by a user token (OCD_RES_APP_GRANTS): never the token. */
+typedef struct ocd_app_grant_row {
+    uint64_t install_id, granted_ms, used_ms;
+    char     app_name[96], scopes[1024];
+} ocd_app_grant_row;
 
 /* One AI-client connection as a list shows it: never a token. */
 typedef struct {
@@ -2563,6 +2581,7 @@ typedef struct ocd_dbres {
     char                   *app_bot_token, *app_level_token, *app_signing_secret, *app_err;
     char                   *app_client_secret;   /* an external app's OAuth client secret, once (APPS.md §9.2) */
     char                   *app_code, *app_redirect, *app_json;
+    char                   *app_user_scope;   /* OCD_RES_APP_CODE: what it asks of the person alone, or NULL */
     /* OCD_RES_APPS of an approval: the app's icon (heap), to be stored as its
      * bot's picture (app_bot_id), by the loop, then OCD_JOB_APP_ICON. */
     uint8_t                *app_icon;
@@ -2580,6 +2599,8 @@ typedef struct ocd_dbres {
     size_t                  n_rt_rows;
     ocd_app_link_row       *app_links;         /* OCD_RES_APP_LINKS */
     size_t                  n_app_links;
+    ocd_app_grant_row      *app_grants;        /* OCD_RES_APP_GRANTS */
+    size_t                  n_app_grants;
     uint64_t                app_response_id;
     /* OCD_RES_MCP_CHANNELS and OCD_RES_MCP_MESSAGES. */
     ocd_mcp_chan            *mcp_chans;

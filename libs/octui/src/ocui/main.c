@@ -2251,7 +2251,7 @@ static void menu_build_versions(const oca_versions *v) {
         g_menu[g_nmenu++] = (menuitem){ g_ver_labels[i], 0 };
     }
 }
-static char     g_tok_shown[96], g_tok_scopes[512];
+static char     g_tok_shown[96], g_tok_scopes[1024];
 static uint64_t g_tok_agent;
 
 static int self_admin(const oca_model *m) {
@@ -6693,7 +6693,7 @@ int main(int argc, char **argv) {
                         action_open = 1;
                     }
                     else if (id == ACT_SCOPE_DONE) {
-                        char sc[512];
+                        char sc[1024];
                         scopes_text(sc, sizeof sc);
                         if (g_agt_uid) oca_client_mint_agent_token(cl, g_agt_uid, g_agt_tname, sc);
                         else if (g_agt_name[0]) oca_client_create_agent(cl, g_agt_name, g_agt_tname, sc);

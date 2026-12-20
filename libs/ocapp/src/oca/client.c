@@ -2639,6 +2639,12 @@ int oca_client_app_link_revoke(oca_client *c, uint64_t install_id, uint64_t user
     oca_queue_push(&c->cmds, cmd);
     return 0;
 }
+void oca_client_app_grants(oca_client *c) {
+    if (c) outwh_cmd(c, OCA_CMD_APP_GRANTS, 0, 0);
+}
+void oca_client_app_grant_revoke(oca_client *c, uint64_t install_id) {
+    if (c && install_id) outwh_cmd(c, OCA_CMD_APP_GRANT_REVOKE, install_id, 0);
+}
 void oca_client_app_delegate(oca_client *c, int op, const char *key) {
     if (!c || op < OCW_APP_DELEGATE_LIST || op > OCW_APP_DELEGATE_REMOVE) return;
     if (op != OCW_APP_DELEGATE_LIST && (!key || !*key)) return;

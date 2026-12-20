@@ -407,28 +407,47 @@ static int read_developer(rd *r, int at, ocw_manifest *m) {
     return 0;
 }
 
-static int read_scopes(rd *r, int at, ocw_manifest *m) {
+/* A list of scopes at `at`, named `path` in what is said of it, normalized
+ * into *out. A bot's list (`user` 0) may not hold a user token's scope; a
+ * person's (`user` 1) may hold any. */
+static int read_scope_list(rd *r, int at, const char *path, int user, char **out) {
     int e = 0;
-    char list[1024] = "", path[32];
+    char list[1024] = "", item[64];
     size_t used = 0;
-    if (array(r, at, "scopes", OCW_SCOPES_MAX, &e)) return -1;
+    if (array(r, at, path, OCW_SCOPES_MAX, &e)) return -1;
     for (int k = 0; k < r->t[at].size; k++, e = skip(r, e)) {
-        snprintf(path, sizeof path, "scopes[%d]", k);
-        if (r->t[e].type != JSMN_STRING) return fail(r, "`%s` must be a string", path);
+        snprintf(item, sizeof item, "%s[%d]", path, k);
+        if (r->t[e].type != JSMN_STRING) return fail(r, "`%s` must be a string", item);
         const char *s = r->js + r->t[e].start;
         size_t l = (size_t)(r->t[e].end - r->t[e].start);
         if (!ocw_scope_find(s, l))
-            return fail(r, "`%s` is not a scope: \"%.*s\"", path, (int)(l > 40 ? 40 : l), s);
+            return fail(r, "`%s` is not a scope: \"%.*s\"", item, (int)(l > 40 ? 40 : l), s);
         char one[64];
         snprintf(one, sizeof one, "%.*s", (int)l, s);
-        if (ocw_scopes_has(list, one)) return fail(r, "`%s` repeats \"%s\"", path, one);
-        if (used + l + 2 >= sizeof list) return fail(r, "`scopes` is too long");
+        if (!user && ocw_scope_user_only(s, l))
+            return fail(r, "`%s` is \"%s\", which only a person grants: ask for it under `oauth_config.scopes.user`",
+                        item, one);
+        if (ocw_scopes_has(list, one)) return fail(r, "`%s` repeats \"%s\"", item, one);
+        if (used + l + 2 >= sizeof list) return fail(r, "`%s` is too long", path);
         used += (size_t)snprintf(list + used, sizeof list - used, "%s%s", used ? " " : "", one);
     }
     char norm[1024];
-    if (ocw_scopes_normalize(list, used, norm, sizeof norm) != 0) return fail(r, "`scopes` could not be read");
-    m->scopes = strdup(norm);
-    return m->scopes ? 0 : fail(r, "out of memory");
+    if (ocw_scopes_normalize(list, used, norm, sizeof norm) != 0) return fail(r, "`%s` could not be read", path);
+    *out = strdup(norm);
+    return *out ? 0 : fail(r, "out of memory");
+}
+
+static int read_scopes(rd *r, int at, ocw_manifest *m) { return read_scope_list(r, at, "scopes", 0, &m->scopes); }
+
+/* `oauth_config`: `scopes`, and in it `user`, the scopes an app asks of the
+ * person who approves it, as the chat platform's manifest names them. */
+static int read_oauth_config(rd *r, int at, ocw_manifest *m) {
+    static const char *const K[] = { "scopes", NULL }, *const S[] = { "user", NULL };
+    int f[1], g[1];
+    if (fields(r, at, "oauth_config", K, f)) return -1;
+    if (need(r, f[0], "oauth_config.scopes") || fields(r, f[0], "oauth_config.scopes", S, g)) return -1;
+    if (need(r, g[0], "oauth_config.scopes.user")) return -1;
+    return read_scope_list(r, g[0], "oauth_config.scopes.user", 1, &m->user_scopes);
 }
 
 static int has_scope(const ocw_manifest *m, const char *s) { return ocw_scopes_has(m->scopes ? m->scopes : "", s); }
@@ -682,12 +701,12 @@ static int semver(const char *v) {
 enum {
     F_SCHEMA, F_ID, F_NAME, F_DESCRIPTION, F_ICON, F_VERSION, F_DEVELOPER, F_TYPE, F_SCOPES, F_COMMANDS,
     F_SHORTCUTS, F_EVENTS, F_DELIVERY, F_URLS, F_ENTRY, F_HOSTS, F_SECRETS, F_SCHEDULES, F_INBOUND,
-    F_PROVIDERS, F_DOMAINS, F_BLOCKS, F_ROTATION, F_N
+    F_PROVIDERS, F_DOMAINS, F_BLOCKS, F_ROTATION, F_OAUTH, F_N
 };
 static const char *const TOP[F_N + 1] = {
     "schema", "id", "name", "description", "icon", "version", "developer", "type", "scopes", "commands",
     "shortcuts", "events", "delivery", "urls", "entry", "outbound_hosts", "secrets", "schedules",
-    "inbound_webhook", "auth_providers", "unfurl_domains", "blocks", "token_rotation", NULL
+    "inbound_webhook", "auth_providers", "unfurl_domains", "blocks", "token_rotation", "oauth_config", NULL
 };
 
 static int read_all(rd *r, ocw_manifest *m) {
@@ -728,6 +747,8 @@ static int read_all(rd *r, ocw_manifest *m) {
     if (f[F_PROVIDERS] >= 0 && read_providers(r, f[F_PROVIDERS], m)) return -1;
     if (f[F_DOMAINS] >= 0 && read_domains(r, f[F_DOMAINS], m)) return -1;
     if (f[F_ROTATION] >= 0 && boolean(r, f[F_ROTATION], "token_rotation", &m->token_rotation)) return -1;
+    if (f[F_OAUTH] >= 0) { if (read_oauth_config(r, f[F_OAUTH], m)) return -1; }
+    else if (!(m->user_scopes = strdup(""))) return fail(r, "out of memory");
     if (f[F_BLOCKS] >= 0) {
         if (get_text(r, f[F_BLOCKS], "blocks", 7, 0, &m->blocks)) return -1;
         const char *b = m->blocks;
@@ -737,6 +758,9 @@ static int read_all(rd *r, ocw_manifest *m) {
     }
 
     if (m->type != OCW_APP_EXTERNAL && f[F_ROTATION] >= 0) return fail(r, "`token_rotation` is for an external app only");
+    /* A person approves a user token at the OAuth page, which only an
+     * external app's install goes through (APPS.md §9.2). */
+    if (m->type != OCW_APP_EXTERNAL && f[F_OAUTH] >= 0) return fail(r, "`oauth_config` is for an external app only");
     if (m->type == OCW_APP_EXTERNAL) {
         static const int INWS_ONLY[] = { F_ENTRY, F_HOSTS, F_SCHEDULES, F_INBOUND };
         for (size_t k = 0; k < sizeof INWS_ONLY / sizeof *INWS_ONLY; k++)
@@ -798,7 +822,7 @@ int ocw_manifest_parse(const char *js, size_t len, ocw_manifest *m, char *err, s
 void ocw_manifest_free(ocw_manifest *m) {
     if (!m) return;
     free(m->id); free(m->name); free(m->description); free(m->icon); free(m->version);
-    free(m->dev_name); free(m->dev_url); free(m->dev_email); free(m->scopes);
+    free(m->dev_name); free(m->dev_url); free(m->dev_email); free(m->scopes); free(m->user_scopes);
     for (int i = 0; i < m->n_commands; i++) {
         free(m->commands[i].name); free(m->commands[i].description); free(m->commands[i].usage_hint);
     }

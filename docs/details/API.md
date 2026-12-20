@@ -54,6 +54,15 @@ nowhere else. The same token opens the MCP endpoint and the API.
   **app-level token** opens only `apps.connections.open`; anything else
   answers `not_allowed_token_type`, as an agent's token does for the
   bot-only methods (§8.7).
+- An app's **user token** (`ocpu_…`) acts as the person who approved it
+  ([APPS.md](./APPS.md) §4), with that person's permissions narrowed to the
+  scopes they granted. It calls `auth.test`, `users.profile.get`,
+  `auth.revoke` and the methods of §8.8, and nothing else: any other answers
+  `not_allowed_token_type`. A bot's token on the methods of §8.8 answers
+  `not_allowed_token_type` too, as the convention's does; an agent's token
+  calls them as the agent's own account. A user token stops when it is
+  revoked (`auth.revoke`, or by its person in Preferences), when its app is
+  uninstalled and when its person is deactivated.
 
 ## 3. What an agent reaches
 
@@ -173,7 +182,8 @@ a private channel's missing scope say, is answered with the argument's error.
 
 | Method | Scope | Arguments | Answers | Errors |
 |---|---|---|---|---|
-| `auth.test` | — | — | `url`, `team`, `user`, `team_id`, `user_id`, `is_enterprise_install`; for a bot, `bot_id` | — |
+| `auth.test` | — | — | `url`, `team`, `user`, `team_id`, `user_id`, `is_enterprise_install`; for a bot, `bot_id`; for a user token, its person | — |
+| `auth.revoke` | a user token's alone | `test` | `revoked`; the token ended, unless `test` | `not_allowed_token_type` for any other token |
 | `api.test` | — | any; `error` | `args`, the arguments back | the `error` given |
 | `team.info` | `team:read` | — | `team{id,name,domain,icon}` | — |
 | `emoji.list` | `emoji:read` | — | `emoji{name:url}` | — |
@@ -301,6 +311,32 @@ member of, and those these methods put it in.
 | `apps.connections.open` | the app-level token | — | `url`, single use, 30 seconds | `not_allowed_token_type` |
 | `oauth.v2.access` | none: the client's own credentials, `client_id` and `client_secret` in HTTP Basic or the form | `code` and `client_secret` or `code_verifier` (both when the code was issued with a challenge), `redirect_uri` (optional), or `grant_type=refresh_token` and `refresh_token` | [APPS.md](./APPS.md) §9.2; `scope` comma-separated, `app_id` `A<install id>` | `invalid_client_id`, `bad_client_secret`, `invalid_arguments`, `invalid_code`, `code_expired`, `invalid_code_verifier`, `bad_redirect_uri`, `invalid_refresh_token` |
 
+### 8.8 A person's own
+
+These act for a person: called with an app's user token, as its person; with
+an agent's token, as the agent. A bot's token answers `not_allowed_token_type`.
+Each runs the job the person's client runs for the same act, so it makes the
+same checks and its change reaches their clients the same way.
+
+| Method | Scope | Arguments | Answers | Errors |
+|---|---|---|---|---|
+| `reminders.add` | `reminders:write` | `text`, `time` (Unix seconds, or seconds from now up to a day), `user` (another person to remind; the caller by default), `recurrence` (`daily`, `weekdays`, `weekly`, `monthly`, or the convention's `{"frequency":…}` object) | `reminder{id,creator,user,text,recurring,recurrence,time,complete_ts}` | `no_text`, `cannot_parse`, `time_in_past`, `user_not_found`, `invalid_arguments` (a recurrence not one of those, or the reminder refused) |
+| `reminders.info` | `reminders:read` | `reminder` (`Rm…`) | `reminder` | `not_found` |
+| `reminders.list` | `reminders:read` | — | `reminders[]`, those the caller set | — |
+| `reminders.complete` | `reminders:write` | `reminder` | — ; it does not come | `not_found`, `cant_complete_recurring` |
+| `reminders.delete` | `reminders:write` | `reminder` | — | `not_found` |
+| `todos.add` | `todos:write` | `text`, `due` (Unix seconds) | `todo{id,text,due,done,date_done,created}` | `no_text`, `msg_too_long`, `too_many_todos` |
+| `todos.list` | `todos:read` | `include_done` (those done in the last 30 days too) | `todos[]` | — |
+| `todos.edit` | `todos:write` | `todo` (`Td…`), `text`, `due` (0 for none) | `todo` | `not_found`, `msg_too_long` |
+| `todos.complete` | `todos:write` | `todo`, `done` (`true` by default; `false` undoes it) | `todo` | `not_found` |
+| `todos.delete` | `todos:write` | `todo` | — | `not_found` |
+| `users.setPresence` | `users:write` | `presence`: `auto` or `away` | — ; set on each of the caller's connections, as their client's own choice, and told to everyone | `invalid_presence` |
+| `users.profile.set` | `users.profile:write` | `profile` (a JSON object: `real_name`, or `first_name` and `last_name`; `title`, `phone`, `pronouns`, `status_text`, `status_emoji`, `status_expiration`; `fields{"Xf…":{"value":…}}`), or `name` and `value` for one field | `profile`, as it is after | `invalid_profile` |
+
+The `todos.*` methods are OpenChime's own: the convention has no to-do list.
+A reminder's time is never read from words: `in 10 minutes` is
+`cannot_parse`.
+
 A `views.*` method needs the `commands` scope's trigger, from an interaction
 or a command, good once and for three seconds: used again it is
 `exchanged_trigger_id`, late `expired_trigger_id`, never made
@@ -359,9 +395,23 @@ Every upload and every fetch is one audit row, `api.files.upload` or
 
 Each is described in [CONFIG.md](./CONFIG.md).
 
-## 11. Not served here
+## 11. User tokens
 
-Methods that act as a person (a user token) are not served.
+An app asks a person to let it act as them with `user_scope` at its
+authorize page, `/oauth/v2/authorize` ([APPS.md](./APPS.md) §9.2), naming
+scopes its manifest asks of a person (`oauth_config.scopes.user`). The six
+such scopes are `reminders:read`, `reminders:write`, `todos:read`,
+`todos:write`, `users:write` and `users.profile:write`; a bot is never given
+one. For an app installed already, a request with `user_scope` alone is the
+person's own to approve, from Preferences, whatever their role; with `scope`
+too it is an install, an owner's or admin's.
+
+`oauth.v2.access` then answers the convention's `authed_user`: `id`, `scope`
+(comma-separated), `access_token` (`ocpu_…`), `token_type` `"user"`, and,
+when the app rotates its tokens, `refresh_token` and `expires_in`. A person
+has one token per app: approving again replaces it. It is kept only as its
+SHA-256, and each mint and each revocation is audited
+(`app.user_token.mint`, `app.user_token.revoke`).
 
 ## 12. The description
 

@@ -241,6 +241,7 @@ static void test_pkce_and_tokens(void) {
     CHECK(ocd_oauth_token_of("ocpt_AAAA", 9) == OCD_OAUTH_TOKEN_AGENT);
     CHECK(ocd_oauth_token_of("ocpr_AAAA", 9) == OCD_OAUTH_TOKEN_OTHER);   /* a refresh token is no bearer */
     CHECK(ocd_oauth_token_of("ocac_AAAA", 9) == OCD_OAUTH_TOKEN_OTHER);
+    CHECK(ocd_oauth_token_of("ocpu_AAAA", 9) == OCD_OAUTH_TOKEN_USER);    /* an app's, acting as a person */
     uint8_t h1[32], h2[32];
     CHECK(ocd_oauth_hash(a, strlen(a), h1) == 0 && ocd_oauth_hash(b, strlen(b), h2) == 0 && memcmp(h1, h2, 32) != 0);
 
@@ -317,7 +318,13 @@ static void test_app_authorize(void) {
     CHECK(strcmp(a.resource, "chat:write channels:read") == 0);   /* contract: the scopes asked for, space-separated */
     const char *noscope = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
                           "&code_challenge_method=S256&state=s1";
-    CHECK(ocd_oauth_parse_app_authorize(noscope, strlen(noscope), &a, err, sizeof err) == 0 && a.resource[0] == '\0');
+    CHECK(ocd_oauth_parse_app_authorize(noscope, strlen(noscope), &a, err, sizeof err) == 0 && a.resource[0] == '\0' &&
+          a.user_scope[0] == '\0');
+    /* What it asks of the person approving, apart from its bot's. */
+    const char *asme = "client_id=standup&redirect_uri=https%3A%2F%2Fsvc.example%2Fcb&code_challenge=" CH
+                       "&code_challenge_method=S256&state=s1&user_scope=todos%3Aread%2Creminders%3Awrite";
+    CHECK(ocd_oauth_parse_app_authorize(asme, strlen(asme), &a, err, sizeof err) == 0 && a.resource[0] == '\0' &&
+          strcmp(a.user_scope, "todos:read reminders:write") == 0);
     /* As Bolt's installer asks: no PKCE, no redirect (the writer then needs the
      * app's client secret, and takes the manifest's first address). */
     const char *bolt = "client_id=standup&scope=chat%3Awrite&state=s2";
@@ -343,6 +350,12 @@ static void test_app_authorize(void) {
     ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_PENDING, "Standup", "BCDFGHJK", OCD_APP_AUTHORIZE_PATH "?request=ocrq_1", NULL);
     CHECK(has(&b, "Install Standup") && has(&b, "BCDF-GHJK") && has(&b, "Admin &gt; Apps") &&
           has(&b, "content=\"3;url=/oauth/v2/authorize?request=ocrq_1\""));
+    ocd_mcp_buf_free(&b);
+    memset(&b, 0, sizeof b);
+    /* An installed app asking only to act as the person: theirs to approve, from Preferences. */
+    ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_AS_YOU, "Standup", "BCDFGHJK", OCD_APP_AUTHORIZE_PATH "?request=ocrq_1", NULL);
+    CHECK(has(&b, "Let Standup act as you") && has(&b, "BCDF-GHJK") && has(&b, "Preferences &gt; AI clients") &&
+          !has(&b, "Admin &gt;") && has(&b, "content=\"3;url=/oauth/v2/authorize?request=ocrq_1\""));
     ocd_mcp_buf_free(&b);
     b = (ocd_mcp_buf){ 0 };
     ocd_oauth_page(&b, OCD_OAUTH_PAGE_APP_EXPIRED, NULL, NULL, NULL, NULL);

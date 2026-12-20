@@ -62,7 +62,7 @@ static ocg_rectf g_adm_tabs[OCG_ADM_COUNT];
 
 static char     g_agt_tok[96];             /* the token just minted, shown until Done */
 
-static char     g_agt_tok_scopes[512];
+static char     g_agt_tok_scopes[1024];
 
 static uint64_t g_agt_tok_agent;
 
@@ -304,7 +304,7 @@ static void draw_connections(ocg_gfx *rt, const oca_model *m, ocg_rectf body) {
 void ocg_admin_agents_press(ocg_window *hwnd, int kind, uint64_t id) {
     const oca_model *m = ocg_ui_model();
     if (!m || !ocg_ui_client()) return;
-    char an[128] = "", tn[64] = "", sc[512] = "", body[256];
+    char an[128] = "", tn[64] = "", sc[1024] = "", body[256];
     switch (kind) {
     case OCG_AGB_NEW:
         if (agents_ask(hwnd, 1, an, sizeof an, tn, sizeof tn, sc, sizeof sc) && an[0])

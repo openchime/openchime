@@ -96,7 +96,11 @@ enum { OCG_AGB_NEW = 1, OCG_AGB_TOKENS, OCG_AGB_REMOVE, OCG_AGB_BACK, OCG_AGB_MI
        /* AI clients (AUTH.md §8.13), in Preferences and on Admin's tab: the same buttons. */
        OCG_AGB_CN_APPROVE, OCG_AGB_CN_LIFE, OCG_AGB_CN_ALLOW, OCG_AGB_CN_DECLINE, OCG_AGB_CN_REVOKE, OCG_AGB_CN_REVOKE_ALL,
        /* An account connected to an app, ended: `id` its index in the model's app_links. */
-       OCG_AGB_APP_LINK_END };
+       OCG_AGB_APP_LINK_END,
+       /* An app acting as me, ended: `id` its index in the model's app_grants. */
+       OCG_AGB_APP_GRANT_END,
+       /* An app asking to act as me: its page's code entered, then approved or declined. */
+       OCG_AGB_APP_GRANT_CODE, OCG_AGB_APP_GRANT_ALLOW, OCG_AGB_APP_GRANT_DECLINE };
 
 /* What each message says to a screen reader (REQ-269, ARCH-99): which of its
  * parts are read and in what order (oca/spoken.h), and whether a new

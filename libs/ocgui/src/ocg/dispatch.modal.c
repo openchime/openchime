@@ -110,6 +110,7 @@ void ocg_dispatch_confirm_run(ocg_window *hwnd) {
     case OCG_CONF_APP_UNINSTALL:  ocg_apps_confirmed(OCG_CONF_APP_UNINSTALL, ocg_modal_confirm_id()); break;
     case OCG_CONF_APP_KEY_REMOVE: ocg_apps_confirmed(OCG_CONF_APP_KEY_REMOVE, ocg_modal_confirm_id()); break;
     case OCG_CONF_APP_LINK_END:   ocg_apps_confirmed(OCG_CONF_APP_LINK_END, ocg_modal_confirm_id()); break;
+    case OCG_CONF_APP_GRANT_END:  oca_client_app_grant_revoke(ocg_ui_client(), ocg_modal_confirm_id()); break;
     case OCG_CONF_LINKIFIER_DELETE: oca_client_set_linkifier(ocg_ui_client(), ocg_modal_confirm_id(), 1, 0, NULL, NULL); break;
     case OCG_CONF_CERT_TRUST: ocg_workspaces_cert_trust_run(ocg_bars_main()); break;
     case OCG_CONF_PDM_TRUST:  oca_client_pdm_trust(ocg_ui_client(), ocg_modal_confirm_id()); break;

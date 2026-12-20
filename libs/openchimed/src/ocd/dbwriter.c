@@ -217,6 +217,7 @@ void ocd_dbw_job_free(ocd_job *j) {
     free(j->wa_scopes); free(j->wa_base); free(j->wa_idem);
     free(j->oa_client_id); free(j->oa_name); free(j->oa_uris); free(j->oa_redirect); free(j->oa_challenge);
     free(j->oa_state); free(j->oa_resource); free(j->oa_request); free(j->oa_code); free(j->oa_verifier); free(j->oa_client_secret);
+    free(j->oa_user_scope);
     free(j->oa_refresh); free(j->via); free(j->blocks); free(j->author_name); free(j->author_icon);
     free(j->pf_phone);
     free(j->pf_timezone);
@@ -365,7 +366,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     free(r->app_bot_token); free(r->app_level_token); free(r->app_signing_secret); free(r->app_err);
     free(r->app_client_secret);
     free(r->app_icon);
-    free(r->app_code); free(r->app_redirect); free(r->app_json);
+    free(r->app_code); free(r->app_redirect); free(r->app_json); free(r->app_user_scope);
     free(r->app_cmds); free(r->app_form); free(r->app_name);
     for (size_t i = 0; i < r->n_rt_rows; i++) {
         ocd_apprt_row *a = &r->rt_rows[i];
@@ -373,6 +374,7 @@ void ocd_dbres_free(ocd_dbres *r) {
     }
     free(r->rt_rows);
     free(r->app_links);
+    free(r->app_grants);
     free(r->oa_client_id); free(r->oa_name); free(r->oa_uris); free(r->oa_request); free(r->oa_code);
     free(r->oa_redirect); free(r->oa_state); free(r->oa_error); free(r->oa_access); free(r->oa_refresh); free(r->via); free(r->blocks);
     for (size_t i = 0; i < r->n_oa_conns; i++) { free(r->oa_conns[i].user_name); free(r->oa_conns[i].client_name); }
@@ -867,7 +869,9 @@ static ocd_dbres *process_write(ocd_dbwriter *w, const ocd_job *j) {
     if (j->type == OCD_JOB_WEBAPI_UPLOAD) return ocd_dbw_process_webapi_upload(w->db, j);
     if (j->type >= OCD_JOB_APP_UPLOAD && j->type <= OCD_JOB_APP_HOME) return ocd_dbw_process_app(w->db, j);
     if (j->type >= OCD_JOB_APP_SVC && j->type <= OCD_JOB_APP_LINK_REVOKE) return ocd_dbw_process_appsvc(w, j);
-    if (j->type == OCD_JOB_APP_CLIENT_SECRET_ROTATE || j->type == OCD_JOB_APP_OPTIONS) return ocd_dbw_process_app(w->db, j);
+    if (j->type == OCD_JOB_APP_CLIENT_SECRET_ROTATE || j->type == OCD_JOB_APP_OPTIONS || j->type == OCD_JOB_APP_GRANTS ||
+        j->type == OCD_JOB_APP_GRANT_REVOKE)
+        return ocd_dbw_process_app(w->db, j);
     if (j->type == OCD_JOB_REVOKE_SESSION) return ocd_dbw_process_revoke_session(w->db, j);
     if (j->type == OCD_JOB_SESSIONS_SEEN) return ocd_dbw_process_sessions_seen(w->db, j);
     if (j->type == OCD_JOB_SEND)          return ocd_dbw_process_send(w->db, j);

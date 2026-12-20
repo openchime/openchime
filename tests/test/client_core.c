@@ -11300,6 +11300,26 @@ static void test_apps_model(void) {
     e.links[1].install_id = 4;
     oca_model_apply(&m, &e);
     CHECK(e.links == NULL && m.app_links_have && m.app_links_all && m.n_app_links == 2 && m.app_links[1].install_id == 4);
+    /* The apps acting as me: the list taken from the event, whole, and replaced by the next. */
+    CHECK(!m.app_grants_have);
+    e.type = OCA_EV_APP_GRANTS; e.grants = calloc(2, sizeof *e.grants); e.n_grants = 2;
+    e.grants[1].install_id = 6;
+    snprintf(e.grants[1].scopes, sizeof e.grants[1].scopes, "todos:read");
+    oca_model_apply(&m, &e);
+    CHECK(e.grants == NULL && m.app_grants_have && m.n_app_grants == 2 && m.app_grants[1].install_id == 6 &&
+          strcmp(m.app_grants[1].scopes, "todos:read") == 0);
+    e.type = OCA_EV_APP_GRANTS; e.grants = NULL; e.n_grants = 0;   /* the last one revoked */
+    oca_model_apply(&m, &e);
+    CHECK(m.app_grants_have && m.n_app_grants == 0 && m.app_grants == NULL);
+    /* A code naming an app that asks only to act as me: mine to approve. */
+    e.type = OCA_EV_APP_CODE; e.status = 1; e.app = calloc(1, sizeof *e.app);
+    snprintf(e.app->name, sizeof e.app->name, "Standup");
+    e.body = strdup("BCDFGHJK"); e.topic = strdup("https://svc.example/cb");
+    oca_model_apply(&m, &e);
+    free(e.app); e.app = NULL; free(e.body); e.body = NULL; free(e.topic); e.topic = NULL; e.status = 0;
+    CHECK(m.app_code_have && m.app_code_as_me && strcmp(m.app_code, "BCDFGHJK") == 0);
+    oca_model_clear_app_code(&m);
+    CHECK(!m.app_code_have && !m.app_code_as_me);
     oca_model_free(&m);
 }
 

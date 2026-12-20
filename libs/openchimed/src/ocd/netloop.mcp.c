@@ -908,7 +908,8 @@ int ocd_nl_on_oauth(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
 /* --- An app's install by OAuth (APPS.md §9.2) ---------------------------- */
 
 static int app_page_kind(int page) {
-    return page == OCD_OAUTH_PAGE_PENDING || page == OCD_OAUTH_PAGE_APP_PENDING ? OCD_OAUTH_PAGE_APP_PENDING
+    return page == OCD_OAUTH_PAGE_APP_AS_YOU ? OCD_OAUTH_PAGE_APP_AS_YOU
+         : page == OCD_OAUTH_PAGE_PENDING || page == OCD_OAUTH_PAGE_APP_PENDING ? OCD_OAUTH_PAGE_APP_PENDING
                                                                               : OCD_OAUTH_PAGE_APP_EXPIRED;
 }
 
@@ -941,7 +942,10 @@ int ocd_nl_on_app_authorize(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw)
             return -1;
         }
         if (ocd_nl_oa_begin_rl) ocd_ratelimit_record(ocd_nl_oa_begin_rl, c->source, now);
-        if ((j = oa_begin_job(o, c->conn_id, c->source))) j->oa_app = 1;
+        if ((j = oa_begin_job(o, c->conn_id, c->source))) {
+            j->oa_app = 1;
+            j->oa_user_scope = strdup(o->az.user_scope);
+        }
     }
     if (!j) { ocd_nl_http_reply(c, 500, "text/plain", "out of memory\n", 14); ocd_nl_oa_req_free(o); return -1; }
     c->oa = o;
@@ -1048,7 +1052,7 @@ static int app_oa_result(int ep, conn **conns, conn *c, ocd_dbres *r) {
             const char *code = r->oa_code ? r->oa_code : o->az.code;
             char reload[200];
             snprintf(reload, sizeof reload, OCD_APP_AUTHORIZE_PATH "?request=%s&code=%s", request, code);
-            oa_page(c, 200, OCD_OAUTH_PAGE_APP_PENDING, r->oa_name, code, reload, NULL);
+            oa_page(c, 200, kind, r->oa_name, code, reload, NULL);
         }
         oa_done(ep, conns, c);
         return 1;

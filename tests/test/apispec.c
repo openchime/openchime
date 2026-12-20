@@ -269,15 +269,23 @@ static uint8_t *package(const char *mf, size_t *len) {
     return b;
 }
 
-/* An app over Socket Mode holding every scope of the catalog, uploaded by
- * the owner on `a` and approved: its bot's token and its app-level token. */
+/* An app over Socket Mode holding every scope of the catalog a bot may hold,
+ * those a person grants asked of them, uploaded by the owner on `a` and
+ * approved: its bot's token and its app-level token. */
 static int install(cl *a, char *bot_token, char *app_token, size_t cap) {
     char mf[4096];
     int n = snprintf(mf, sizeof mf, "{\"schema\":1,\"id\":\"describer\",\"name\":\"Describer\",\"description\":\"Calls every method.\","
                      "\"version\":\"1.0.0\",\"developer\":{\"name\":\"Me\",\"url\":\"https://me.example\"},\"scopes\":[");
-    for (size_t i = 0; i < ocw_scope_count(); i++)
-        n += snprintf(mf + n, sizeof mf - (size_t)n, "%s\"%s\"", i ? "," : "", ocw_scope_at(i)->name);
-    snprintf(mf + n, sizeof mf - (size_t)n, "],\"type\":\"external\",\"delivery\":\"socket\"}");
+    for (int user = 0; user < 2; user++) {
+        if (user) n += snprintf(mf + n, sizeof mf - (size_t)n, "],\"oauth_config\":{\"scopes\":{\"user\":[");
+        int k = 0;
+        for (size_t i = 0; i < ocw_scope_count(); i++) {
+            const char *nm = ocw_scope_at(i)->name;
+            if (ocw_scope_user_only(nm, strlen(nm)) == user)
+                n += snprintf(mf + n, sizeof mf - (size_t)n, "%s\"%s\"", k++ ? "," : "", nm);
+        }
+    }
+    snprintf(mf + n, sizeof mf - (size_t)n, "]}},\"type\":\"external\",\"delivery\":\"socket\"}");
     size_t len = 0;
     uint8_t *pkg = package(mf, &len);
     if (!pkg) return -1;
@@ -301,6 +309,27 @@ static int install(cl *a, char *bot_token, char *app_token, size_t cap) {
     snprintf(bot_token, cap, "%.*s", (int)sec.bot_token.len, (const char *)sec.bot_token.ptr);
     snprintf(app_token, cap, "%.*s", (int)sec.app_level_token.len, (const char *)sec.app_level_token.ptr);
     return bot_token[0] && app_token[0] ? 0 : -1;
+}
+
+/* An agent the owner on `a` makes, holding the scopes a person grants: it
+ * calls what acts for a person, as its own account. Its token into `tok`. */
+static int make_agent(cl *a, char *tok, size_t cap) {
+    char scopes[400];
+    size_t n = 0;
+    scopes[0] = '\0';
+    for (size_t i = 0; i < ocw_scope_count(); i++) {
+        const char *nm = ocw_scope_at(i)->name;
+        if (ocw_scope_user_only(nm, strlen(nm))) n += (size_t)snprintf(scopes + n, sizeof scopes - n, "%s%s", n ? " " : "", nm);
+    }
+    uint8_t buf[1024]; ocw_wbuf w; ocw_rbuf p;
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    ocw_create_agent ca = { ocw_slice_str("Helper"), ocw_slice_str("spec"), ocw_slice_str(scopes) };
+    ocw_agent_token at;
+    if (ocw_encode_create_agent(&w, OCW_PROTOCOL_VERSION, &ca) != OCW_OK || send_bytes(a, buf, w.len) != 0 ||
+        read_type(a, OCW_MSG_AGENT_TOKEN, &p) != 0 || ocw_decode_agent_token(&p, &at) != OCW_OK)
+        return -1;
+    snprintf(tok, cap, "%.*s", (int)at.token.len, (const char *)at.token.ptr);
+    return tok[0] ? 0 : -1;
 }
 
 /* ---- every method, called ------------------------------------------------------- */
@@ -465,6 +494,22 @@ static const call_case CASES[] = {
     { "views.push", "trigger_id=1.2.3&view=" HOME_FORM, 0, NULL, NULL },
     { "views.update", "view_id=V1&view=" HOME_FORM, 0, NULL, NULL },
     { "bots.info", "bot={BOT_ID}", 1, NULL, NULL },
+    /* What acts for a person: called by an agent, as its own account. */
+    { "reminders.add", "text=stand+up&time=600", 1, "reminder.id=RM", NULL },
+    { "reminders.add", "text=each+week&time=600&recurrence=weekly", 1, "reminder.id=RM2", NULL },
+    { "reminders.list", "", 1, NULL, NULL },
+    { "reminders.info", "reminder={RM}", 1, NULL, NULL },
+    { "reminders.complete", "reminder={RM}", 1, NULL, NULL },
+    { "reminders.delete", "reminder={RM2}", 1, NULL, NULL },
+    { "todos.add", "text=ship+it&due={LATER}", 1, "todo.id=TD", NULL },
+    { "todos.list", "include_done=true", 1, NULL, NULL },
+    { "todos.edit", "todo={TD}&text=ship+it+now", 1, NULL, NULL },
+    { "todos.complete", "todo={TD}", 1, NULL, NULL },
+    { "todos.delete", "todo={TD}", 1, NULL, NULL },
+    { "users.setPresence", "presence=away", 1, NULL, NULL },
+    { "users.profile.set", "name=title&value=Chef", 1, NULL, NULL },
+    /* Only an app's user token ends itself: an agent's is refused. */
+    { "auth.revoke", "test=true", 0, NULL, NULL },
     { "chat.delete", "channel={C}&ts={TS2}", 1, NULL, NULL },
     { "conversations.kick", "channel={C}&user={BOB}", 1, NULL, NULL },
     { "conversations.archive", "channel={X}", 1, NULL, NULL },
@@ -473,7 +518,13 @@ static const call_case CASES[] = {
 };
 enum { N_CASES = sizeof CASES / sizeof CASES[0] };
 
-static char g_bot[160], g_app[160];
+static char g_bot[160], g_app[160], g_agent[160];
+
+/* The token a call of `m` is made with: the app-level token's, an agent's
+ * for what acts for a person, else the bot's. */
+static const char *token_for(const ocd_webapi_method *m) {
+    return !strcmp(m->name, "apps.connections.open") ? g_app : ocd_webapi_person_only(m->id) ? g_agent : g_bot;
+}
 
 /* Whether the answer in `body` is what the description says method `m`
  * answers: its schema when ok, the error's when not. 1 or 0, `ok` set. */
@@ -529,8 +580,7 @@ static void test_every_method(void) {
         if (!m) continue;
         for (size_t i = 0; ocd_webapi_method_at(i); i++) if (ocd_webapi_method_at(i) == m) called[i] = 1;
         if (expand(c->args, args, sizeof args) != 0) { CHECK(0); continue; }
-        const char *tok = !strcmp(m->name, "apps.connections.open") ? g_app : g_bot;
-        int st = call(m, tok, args, resp, sizeof resp), ok = 0;
+        int st = call(m, token_for(m), args, resp, sizeof resp), ok = 0;
         CHECK(st == 200);
         int good = answer_ok(m, resp, &ok);
         CHECK(good);
@@ -568,7 +618,7 @@ static void test_every_method(void) {
         const ocd_webapi_argdef *req = m->args;
         while (req && req->name && !req->required) req++;
         int has = req && req->name;
-        const char *tok = !has ? "xoxb-0-no-one" : !strcmp(m->name, "apps.connections.open") ? g_app : g_bot;
+        const char *tok = !has ? "xoxb-0-no-one" : token_for(m);
         int ok = 1;
         CHECK(call(m, tok, "", resp, sizeof resp) == 200 || !has);
         if (!has && strstr(resp, "invalid_auth") == NULL) { printf("  %s with no one's token: %.200s\n", m->name, resp); CHECK(0); }
@@ -607,6 +657,7 @@ static void test_against_daemon(void) {
     cl *a = &g_alice;
     CHECK(sign_in(a, alice) == 0 && sign_in(&g_bob, bob) == 0);
     CHECK(install(a, g_bot, g_app, sizeof g_bot) == 0);
+    CHECK(make_agent(a, g_agent, sizeof g_agent) == 0);
     /* The bot made an admin, as an owner may, so it may manage usergroups. */
     snprintf(sql, sizeof sql, "UPDATE users SET role='admin' WHERE id=(SELECT bot_user_id FROM app_installs);");
     CHECK(sqlite3_open(g_db, &db) == SQLITE_OK && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);

@@ -20,6 +20,7 @@ void oca_ev_free(oca_ev *e) {
     free(e->app_errors);
     free(e->dels);
     free(e->links);
+    free(e->grants);
     free(e->body);
     free(e->topic);
     free(e->draft_name);

@@ -360,6 +360,8 @@ void ocd_dbw_deactivate_user(sqlite3 *db, uint64_t uid, uint64_t actor, const ch
      * promise cannot be kept and there is nobody left to tell. */
     sqlite3_prepare_v2(db, "DELETE FROM scheduled_messages WHERE user_id=?;", -1, &st, NULL);
     sqlite3_bind_int64(st, 1, (sqlite3_int64)uid); sqlite3_step(st); sqlite3_finalize(st);
+    /* And the apps acting as them (APPS.md §4): their user tokens gone. */
+    ocd_dbw_user_tokens_revoke(db, 0, uid, actor, "deactivated");
     /* And the AI clients connected as them (AUTH.md §8.13): revoked, their
      * tokens gone, so not one more request is answered as them. */
     sqlite3_prepare_v2(db, "DELETE FROM mcp_access_tokens WHERE connection_id IN"

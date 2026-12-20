@@ -578,6 +578,10 @@ void ocd_dbw_append_todo(sqlite3 *db, ocd_dbres *r, uint64_t mid);
 /* Apps (dbwriter.apps.c, apppkg.h). */
 /* Every OCD_JOB_APP_* (dbwriter.h). */
 ocd_dbres *ocd_dbw_process_app(sqlite3 *db, const ocd_job *j);
+/* User tokens (APPS.md §4) ended, each audited by `actor` (0: its person)
+ * with `reason`: install `install`'s (0: every install's), of person `user`
+ * (0: everyone's); not both 0. How many. */
+int ocd_dbw_user_tokens_revoke(sqlite3 *db, uint64_t install, uint64_t user, uint64_t actor, const char *reason);
 /* OAUTH_BEGIN for an app's install by OAuth (oa_app): its manifest is an
  * upload's waiting or an install's; the redirect and any scope asked for must
  * be in it. Answered as a person's AI client's begin is. */

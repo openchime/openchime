@@ -1616,7 +1616,8 @@ static const char *wa_wire_error(const wa_ctx *x, uint16_t code) {
     switch (code) {
     case OCW_ERR_NOT_A_MEMBER:        return "not_in_channel";
     case OCW_ERR_UNKNOWN_CHANNEL:     return "channel_not_found";
-    case OCW_ERR_UNKNOWN_MESSAGE:     return m == OCD_WA_CHAT_UNSCHEDULE ? "invalid_scheduled_message_id" : "message_not_found";
+    case OCW_ERR_UNKNOWN_MESSAGE:     return m == OCD_WA_CHAT_UNSCHEDULE ? "invalid_scheduled_message_id"
+                                           : m >= OCD_WA_TODO_ADD && m <= OCD_WA_TODO_DELETE ? "not_found" : "message_not_found";
     case OCW_ERR_CHANNEL_ARCHIVED:    return "is_archived";
     case OCW_ERR_EDIT_WINDOW_CLOSED:  return "edit_window_closed";
     case OCW_ERR_INVALID_MESSAGE:     return "no_text";
@@ -1634,6 +1635,8 @@ static const char *wa_wire_error(const wa_ctx *x, uint16_t code) {
     case OCW_ERR_POSTING_RESTRICTED:
     case OCW_ERR_DEMO_LIMIT:          return "restricted_action";
     case OCW_ERR_DM_REFUSED:          return "user_not_visible";
+    case OCW_ERR_INVALID_REMINDER:    return "invalid_arguments";
+    case OCW_ERR_TODO_FULL:           return "too_many_todos";
     case OCW_ERR_FORBIDDEN:
         if (m == OCD_WA_CONV_OPEN || m == OCD_WA_CHAT_POST) return "user_not_found";
         return m == OCD_WA_CHAT_UPDATE ? "cant_update_message" : m == OCD_WA_CHAT_DELETE ? "cant_delete_message"
@@ -2679,6 +2682,468 @@ static void m_auth_test(wa_ctx *x) {
     sqlite3_finalize(st);
 }
 
+/* --- a person's own: reminders, to-dos, presence and profile (API.md §8.8) ----
+ *
+ * Called with an app's user token, as its person; with an agent's token, as
+ * the agent. Each write runs the job a client's frame runs, so it makes the
+ * same checks and its change reaches the person's clients the same way. */
+
+/* auth.revoke: the user token the call is made with, ended (with `test`, not). */
+static void m_auth_revoke(wa_ctx *x) {
+    int test = x->j->wa_args ? ocd_webapi_arg_bool(x->j->wa_args, "test", 0) : 0;
+    uint64_t id = x->j->token_id & ~OCD_TOKEN_ID_USER, install = 0, user = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(x->db, "SELECT install_id, user_id FROM app_user_tokens WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            install = (uint64_t)sqlite3_column_int64(st, 0);
+            user = (uint64_t)sqlite3_column_int64(st, 1);
+        }
+    }
+    sqlite3_finalize(st);
+    if (!(x->j->token_id & OCD_TOKEN_ID_USER) || !install || user != x->j->user_id) { wa_fail(x, "invalid_auth"); return; }
+    if (!test) ocd_dbw_user_tokens_revoke(x->db, install, user, user, "auth.revoke");
+    ocd_webapi_open(&x->b);
+    ocd_mcp_putf(&x->b, ",\"revoked\":%s", test ? "false" : "true");
+    ocd_webapi_close(&x->b);
+    snprintf(x->detail, sizeof x->detail, "install=%llu%s", (unsigned long long)install, test ? " test=1" : "");
+}
+
+static const char *const WA_REPEAT[] = { "none", "daily", "weekdays", "weekly", "monthly" };
+
+/* `{"id":"Rm…",...}`: one reminder, as the convention describes it. */
+static void wa_put_reminder(wa_ctx *x, sqlite3_stmt *st) {
+    uint64_t id = (uint64_t)sqlite3_column_int64(st, 0), user = (uint64_t)sqlite3_column_int64(st, 1),
+             ch = (uint64_t)sqlite3_column_int64(st, 2), at = (uint64_t)sqlite3_column_int64(st, 4);
+    const char *rep = wa_col(st, 5);
+    ocd_mcp_putf(&x->b, "{\"id\":\"Rm%llu\",\"creator\":\"U%llu\"", (unsigned long long)id, (unsigned long long)x->j->user_id);
+    if (user) ocd_mcp_putf(&x->b, ",\"user\":\"U%llu\"", (unsigned long long)user);
+    if (ch) ocd_mcp_putf(&x->b, ",\"channel\":\"C%llu\"", (unsigned long long)ch);
+    ocd_mcp_put(&x->b, ",\"text\":");
+    wa_put_col(&x->b, st, 3);
+    int recurring = rep[0] && strcmp(rep, "none") != 0;
+    ocd_mcp_putf(&x->b, ",\"recurring\":%s", recurring ? "true" : "false");
+    if (recurring) {
+        ocd_mcp_put(&x->b, ",\"recurrence\":");
+        ocd_mcp_put_str(&x->b, rep, strlen(rep));
+    }
+    ocd_mcp_putf(&x->b, ",\"time\":%llu,\"complete_ts\":0}", (unsigned long long)(at / 1000u));
+}
+
+#define WA_REM_COLS "id, target_user_id, target_channel_id, text, next_at_ms, repeat"
+
+/* The caller's reminder `reminder` names (Rm…): its row in *st, or -1 answered not_found. */
+static int wa_reminder(wa_ctx *x, sqlite3_stmt **st) {
+    uint64_t id = 0;
+    *st = NULL;
+    if (wa_prefixed(x, "reminder", "Rm", &id) != 0) { wa_fail(x, "not_found"); return -1; }
+    if (sqlite3_prepare_v2(x->db, "SELECT " WA_REM_COLS " FROM reminders WHERE id=?1 AND creator_id=?2;", -1, st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(*st, 1, (sqlite3_int64)id);
+        sqlite3_bind_int64(*st, 2, (sqlite3_int64)x->j->user_id);
+        if (sqlite3_step(*st) == SQLITE_ROW) return 0;
+    }
+    sqlite3_finalize(*st);
+    *st = NULL;
+    wa_fail(x, "not_found");
+    return -1;
+}
+
+static void m_rem_info(wa_ctx *x) {
+    sqlite3_stmt *st = NULL;
+    if (wa_reminder(x, &st) != 0) return;
+    ocd_webapi_open(&x->b);
+    ocd_mcp_put(&x->b, ",\"reminder\":");
+    wa_put_reminder(x, st);
+    ocd_webapi_close(&x->b);
+    sqlite3_finalize(st);
+}
+
+static void m_rem_list(wa_ctx *x) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(x->db, "SELECT " WA_REM_COLS " FROM reminders WHERE creator_id=?1 ORDER BY next_at_ms, id LIMIT ?2;",
+                           -1, &st, NULL) != SQLITE_OK) { sqlite3_finalize(st); wa_fail(x, "internal_error"); return; }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)x->j->user_id);
+    sqlite3_bind_int(st, 2, (int)OCW_MAX_REMINDERS);
+    ocd_webapi_open(&x->b);
+    ocd_mcp_put(&x->b, ",\"reminders\":[");
+    int n = 0;
+    while (sqlite3_step(st) == SQLITE_ROW) { if (n++) ocd_mcp_put(&x->b, ","); wa_put_reminder(x, st); }
+    ocd_mcp_put(&x->b, "]");
+    ocd_webapi_close(&x->b);
+    sqlite3_finalize(st);
+    snprintf(x->detail, sizeof x->detail, "count=%d", n);
+}
+
+/* `recurrence`: OpenChime's own words (daily, weekdays, weekly, monthly), or
+ * the convention's object, {"frequency":"daily"|"weekly"|"monthly"} with, for
+ * weekly, `weekdays` naming one day or Monday to Friday. Absent: none. 0 with
+ * *repeat, or -1 answered invalid_arguments. */
+static int wa_recurrence(wa_ctx *x, uint8_t *repeat) {
+    size_t n = 0;
+    const char *s = wa_arg(x, "recurrence", &n);
+    *repeat = OCW_REPEAT_NONE;
+    if (!s || !n) return 0;
+    if (s[0] != '{') {
+        for (uint8_t k = 1; k <= OCW_REPEAT_MONTHLY; k++)
+            if (strlen(WA_REPEAT[k]) == n && !memcmp(WA_REPEAT[k], s, n)) { *repeat = k; return 0; }
+        wa_fail(x, "invalid_arguments");
+        return -1;
+    }
+    oct_json d;
+    char freq[16] = "";
+    if (oct_json_parse(&d, s, n) != 0) { wa_fail(x, "invalid_arguments"); return -1; }
+    int ok = d.n > 0 && d.t[0].type == JSMN_OBJECT && oct_json_get_str(&d, 0, "frequency", freq, sizeof freq) == 0;
+    int wd = ok ? oct_json_get(&d, 0, "weekdays") : -1, days = 0, mask = 0;
+    if (wd >= 0) {
+        static const char *const DAY[] = { "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday" };
+        if (d.t[wd].type != JSMN_ARRAY) ok = 0;
+        for (int k = 0, i = wd + 1; ok && k < d.t[wd].size; k++, i = oct_json_skip(&d, i)) {
+            char day[16] = "";
+            int hit = -1;
+            if (oct_json_str(&d, i, day, sizeof day) == 0)
+                for (int q = 0; q < 7; q++) if (!strcmp(day, DAY[q])) hit = q;
+            if (hit < 0 || (mask & (1 << hit))) ok = 0;
+            else { mask |= 1 << hit; days++; }
+        }
+    }
+    oct_json_free(&d);
+    if (ok && !strcmp(freq, "daily") && wd < 0) *repeat = OCW_REPEAT_DAILY;
+    else if (ok && !strcmp(freq, "monthly") && wd < 0) *repeat = OCW_REPEAT_MONTHLY;
+    else if (ok && !strcmp(freq, "weekly") && (wd < 0 || days == 1)) *repeat = OCW_REPEAT_WEEKLY;
+    else if (ok && !strcmp(freq, "weekly") && mask == 0x1f) *repeat = OCW_REPEAT_WEEKDAYS;
+    else { wa_fail(x, "invalid_arguments"); return -1; }
+    return 0;
+}
+
+static void m_rem_add(wa_ctx *x) {
+    size_t tl = 0;
+    const char *text = wa_arg(x, "text", &tl);
+    if (!text || !tl) { wa_fail(x, "no_text"); return; }
+    uint64_t t = 0, uid = 0, now = dbw_now_ms();
+    if (!x->j->wa_args || ocd_webapi_arg_u64(x->j->wa_args, "time", &t) != 0 || !t) { wa_fail(x, "cannot_parse"); return; }
+    /* Seconds from now when within a day, as the convention reads it; else a Unix time. */
+    uint64_t at = t <= 86400u ? now + t * 1000u : t * 1000u;
+    if (at <= now) { wa_fail(x, "time_in_past"); return; }
+    if (wa_user(x, "user", 1, &uid) != 0) return;
+    uint8_t repeat = OCW_REPEAT_NONE;
+    if (wa_recurrence(x, &repeat) != 0) return;
+    ocd_job *jb = wa_job(x, OCD_JOB_SET_REMINDER, 0);
+    if (jb) {
+        jb->rem_op = OCW_REMINDER_SET;
+        jb->rem_user = uid;
+        jb->rem_at = at;
+        jb->rem_repeat = repeat;
+        jb->rem_text = strndup(text, tl);
+        if (!jb->rem_text) { ocd_job_free(jb); jb = NULL; }
+    }
+    if (wa_run(x, jb, NULL) != 0) return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(x->db, "SELECT " WA_REM_COLS " FROM reminders WHERE creator_id=?1 ORDER BY id DESC LIMIT 1;", -1, &st,
+                           NULL) != SQLITE_OK || (sqlite3_bind_int64(st, 1, (sqlite3_int64)x->j->user_id), sqlite3_step(st)) != SQLITE_ROW) {
+        sqlite3_finalize(st);
+        wa_fail(x, "internal_error");
+        return;
+    }
+    ocd_webapi_open(&x->b);
+    ocd_mcp_put(&x->b, ",\"reminder\":");
+    wa_put_reminder(x, st);
+    ocd_webapi_close(&x->b);
+    snprintf(x->detail, sizeof x->detail, "reminder=%llu", (unsigned long long)sqlite3_column_int64(st, 0));
+    sqlite3_finalize(st);
+}
+
+/* reminders.complete and .delete: a reminder done with comes no more, so
+ * both end it; one that repeats is deleted, not completed. */
+static void m_rem_end(wa_ctx *x, int complete) {
+    sqlite3_stmt *st = NULL;
+    if (wa_reminder(x, &st) != 0) return;
+    uint64_t id = (uint64_t)sqlite3_column_int64(st, 0);
+    int recurring = strcmp(wa_col(st, 5), "none") != 0 && wa_col(st, 5)[0];
+    sqlite3_finalize(st);
+    if (complete && recurring) { wa_fail(x, "cant_complete_recurring"); return; }
+    ocd_job *jb = wa_job(x, OCD_JOB_SET_REMINDER, 0);
+    if (jb) { jb->rem_op = OCW_REMINDER_DELETE; jb->message_id = id; }
+    if (wa_run(x, jb, NULL) != 0) return;
+    wa_ok(x);
+    snprintf(x->detail, sizeof x->detail, "reminder=%llu", (unsigned long long)id);
+}
+
+/* `{"id":"Td…",...}`: one to-do. */
+static void wa_put_todo(wa_ctx *x, const ocd_todo_row *t) {
+    ocd_mcp_putf(&x->b, "{\"id\":\"Td%llu\",\"text\":", (unsigned long long)t->id);
+    ocd_mcp_put_str(&x->b, t->text ? t->text : "", t->text ? strlen(t->text) : 0);
+    ocd_mcp_putf(&x->b, ",\"due\":%llu,\"done\":%s,\"date_done\":%llu,\"created\":%llu}", (unsigned long long)(t->due_ms / 1000u),
+                 t->done_at_ms ? "true" : "false", (unsigned long long)(t->done_at_ms / 1000u),
+                 (unsigned long long)(t->created_at_ms / 1000u));
+}
+
+static void m_todo_list(wa_ctx *x) {
+    int done = x->j->wa_args ? ocd_webapi_arg_bool(x->j->wa_args, "include_done", 0) : 0;
+    ocd_dbres tmp;
+    memset(&tmp, 0, sizeof tmp);
+    ocd_dbw_todos_of(x->db, x->j->user_id, &tmp);
+    ocd_webapi_open(&x->b);
+    ocd_mcp_put(&x->b, ",\"todos\":[");
+    int n = 0;
+    for (size_t i = 0; i < tmp.n_todos; i++) {
+        if (!done && tmp.todos[i].done_at_ms) continue;
+        if (n++) ocd_mcp_put(&x->b, ",");
+        wa_put_todo(x, &tmp.todos[i]);
+    }
+    ocd_mcp_put(&x->b, "]");
+    ocd_webapi_close(&x->b);
+    for (size_t i = 0; i < tmp.n_todos; i++) free(tmp.todos[i].text);
+    free(tmp.todos);
+    snprintf(x->detail, sizeof x->detail, "count=%d", n);
+}
+
+/* Run SET_TODO `op` on to-do `id` with `text`, `due_ms` and `remind_ms`, and
+ * answer the to-do as it is after (none for a deletion). */
+static void wa_todo_run(wa_ctx *x, uint8_t op, uint64_t id, const char *text, size_t tl, uint64_t due_ms, uint64_t remind_ms) {
+    ocd_job *jb = wa_job(x, OCD_JOB_SET_TODO, 0);
+    if (jb) {
+        jb->todo_op = op;
+        jb->todo_id = id;
+        jb->todo_due_ms = due_ms;
+        jb->remind_at_ms = remind_ms;
+        if (tl && ocd_job_set_body(jb, text, tl) != 0) { ocd_job_free(jb); jb = NULL; }
+    }
+    if (!jb) { wa_fail(x, "internal_error"); return; }
+    /* SET_TODO's answer is its type: TODO_ITEM done, LIST_ERR refused, whose
+     * code it carries either way. */
+    ocd_dbres *first = ocd_dbw_process_write(x->w, jb);
+    ocd_job_free(jb);
+    if (!first) { wa_fail(x, "internal_error"); return; }
+    ocd_dbres *t = x->chain;
+    while (t && t->next) t = t->next;
+    if (t) t->next = first; else x->chain = first;
+    if (first->type != OCD_RES_TODO_ITEM) { wa_fail(x, wa_wire_error(x, first->err_code ? first->err_code : OCW_ERR_INTERNAL)); return; }
+    first->err_code = 0;
+    if (op == OCW_TODO_DELETE) wa_ok(x);
+    else {
+        ocd_webapi_open(&x->b);
+        ocd_mcp_put(&x->b, ",\"todo\":");
+        wa_put_todo(x, &first->todo_item);
+        ocd_webapi_close(&x->b);
+    }
+    snprintf(x->detail, sizeof x->detail, "todo=%llu", (unsigned long long)first->todo_item.id);
+}
+
+/* The caller's to-do `todo` names (Td…): 0 with its text (heap), due and
+ * reminder, or -1 answered not_found. */
+static int wa_todo(wa_ctx *x, uint64_t *id, char **text, uint64_t *due, uint64_t *remind) {
+    sqlite3_stmt *st = NULL;
+    int ok = 0;
+    if (wa_prefixed(x, "todo", "Td", id) == 0 &&
+        sqlite3_prepare_v2(x->db, "SELECT text, COALESCE(due_ms,0), COALESCE(remind_at_ms,0) FROM todo_items WHERE id=?1 AND user_id=?2;",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)*id);
+        sqlite3_bind_int64(st, 2, (sqlite3_int64)x->j->user_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            ok = 1;
+            if (text) *text = strdup(wa_col(st, 0));
+            if (due) *due = (uint64_t)sqlite3_column_int64(st, 1);
+            if (remind) *remind = (uint64_t)sqlite3_column_int64(st, 2);
+        }
+    }
+    sqlite3_finalize(st);
+    if (!ok) { wa_fail(x, "not_found"); return -1; }
+    return 0;
+}
+
+static void m_todo_add(wa_ctx *x) {
+    size_t tl = 0;
+    const char *text = wa_arg(x, "text", &tl);
+    uint64_t due = 0;
+    if (!text || !tl) { wa_fail(x, "no_text"); return; }
+    if (tl > OCW_TODO_TEXT_MAX) { wa_fail(x, "msg_too_long"); return; }
+    if (x->j->wa_args && ocd_webapi_arg_u64(x->j->wa_args, "due", &due) < 0) { wa_fail(x, "invalid_arguments"); return; }
+    wa_todo_run(x, OCW_TODO_ADD, 0, text, tl, due * 1000u, 0);
+}
+
+static void m_todo_edit(wa_ctx *x) {
+    uint64_t id = 0, due = 0, remind = 0, nd = 0;
+    char *old = NULL;
+    if (wa_todo(x, &id, &old, &due, &remind) != 0) return;
+    size_t tl = 0;
+    const char *text = wa_arg(x, "text", &tl);
+    int dr = x->j->wa_args ? ocd_webapi_arg_u64(x->j->wa_args, "due", &nd) : 1;
+    if (dr < 0) { free(old); wa_fail(x, "invalid_arguments"); return; }
+    if (dr == 0) due = nd * 1000u;
+    if (!text || !tl) { text = old; tl = strlen(old ? old : ""); }
+    if (tl > OCW_TODO_TEXT_MAX) { free(old); wa_fail(x, "msg_too_long"); return; }
+    wa_todo_run(x, OCW_TODO_EDIT, id, text, tl, due, remind);
+    free(old);
+}
+
+static void m_todo_complete(wa_ctx *x) {
+    uint64_t id = 0;
+    if (wa_todo(x, &id, NULL, NULL, NULL) != 0) return;
+    int done = x->j->wa_args ? ocd_webapi_arg_bool(x->j->wa_args, "done", 1) : 1;
+    wa_todo_run(x, done ? OCW_TODO_DONE : OCW_TODO_UNDONE, id, NULL, 0, 0, 0);
+}
+
+static void m_todo_delete(wa_ctx *x) {
+    uint64_t id = 0;
+    if (wa_todo(x, &id, NULL, NULL, NULL) != 0) return;
+    wa_todo_run(x, OCW_TODO_DELETE, id, NULL, 0, 0, 0);
+}
+
+/* users.profile.set: the caller's profile, through the jobs a client's
+ * profile screen and status picker run. The fields it changes are those
+ * given in `profile` (or `name` and `value`); the rest stay as they are. */
+typedef struct {
+    char *v[7];          /* real_name, title, phone, pronouns, status_text, status_emoji, status_expiration */
+    int   set[7];
+    uint64_t field[16];  /* custom fields: Xf<id> */
+    char *fval[16];
+    int   nf;
+} wa_profile_in;
+static const char *const WA_PF[7] = { "real_name", "title", "phone", "pronouns", "status_text", "status_emoji", "status_expiration" };
+
+/* One field `name` = `value` (`n` bytes) into `in`: 0, or -1 for a name not known. */
+static int wa_profile_put(wa_profile_in *in, const char *name, size_t nl, const char *value, size_t n) {
+    for (int k = 0; k < 7; k++)
+        if (strlen(WA_PF[k]) == nl && !memcmp(WA_PF[k], name, nl)) {
+            free(in->v[k]);
+            in->v[k] = strndup(value, n);
+            in->set[k] = 1;
+            return in->v[k] ? 0 : -1;
+        }
+    uint64_t id = 0;
+    if (nl > 2 && name[0] == 'X' && name[1] == 'f' && in->nf < 16) {
+        for (size_t i = 2; i < nl; i++) {
+            if (name[i] < '0' || name[i] > '9' || id > UINT64_MAX / 10u - 9u) return -1;
+            id = id * 10u + (uint64_t)(name[i] - '0');
+        }
+        if (!id || !(in->fval[in->nf] = strndup(value, n))) return -1;
+        in->field[in->nf++] = id;
+        return 0;
+    }
+    return -1;
+}
+
+static void wa_profile_free(wa_profile_in *in) {
+    for (int k = 0; k < 7; k++) free(in->v[k]);
+    for (int k = 0; k < in->nf; k++) free(in->fval[k]);
+}
+
+/* `profile`, a JSON object: its known fields, its `fields` {"Xf…":{"value":…}},
+ * and `first_name` and `last_name` together as the real name when it is not
+ * given. 0, or -1. */
+static int wa_profile_json(wa_profile_in *in, const char *s, size_t n) {
+    oct_json d;
+    if (oct_json_parse(&d, s, n) != 0) return -1;
+    int rc = d.n > 0 && d.t[0].type == JSMN_OBJECT ? 0 : -1;
+    char first[160] = "", last[160] = "";
+    int named = 0;
+    for (int k = 0, i = 1; rc == 0 && k < d.t[0].size; k++) {
+        char key[48] = "", val[1024] = "";
+        int v = i + 1;
+        if (oct_json_str(&d, i, key, sizeof key) != 0) { rc = -1; break; }
+        if (!strcmp(key, "fields") && d.t[v].type == JSMN_OBJECT) {
+            for (int q = 0, f = v + 1; rc == 0 && q < d.t[v].size; q++) {
+                char fid[32] = "", fv[1024] = "";
+                if (oct_json_str(&d, f, fid, sizeof fid) != 0 || oct_json_get_str(&d, f + 1, "value", fv, sizeof fv) != 0 ||
+                    wa_profile_put(in, fid, strlen(fid), fv, strlen(fv)) != 0)
+                    rc = -1;
+                f = oct_json_skip(&d, f + 1);
+            }
+        } else if (!strcmp(key, "first_name") || !strcmp(key, "last_name")) {
+            if (oct_json_str(&d, v, !strcmp(key, "first_name") ? first : last, 160) != 0) rc = -1;
+            named = 1;
+        } else if (d.t[v].type == JSMN_STRING || d.t[v].type == JSMN_PRIMITIVE) {
+            if ((d.t[v].type == JSMN_STRING ? oct_json_str(&d, v, val, sizeof val)
+                                            : snprintf(val, sizeof val, "%.*s", d.t[v].end - d.t[v].start, s + d.t[v].start) < 0) != 0)
+                rc = -1;
+            /* A field the convention has and this workspace does not is let be. */
+            else if (wa_profile_put(in, key, strlen(key), val, strlen(val)) != 0 && (key[0] == 'X' && key[1] == 'f')) rc = -1;
+        }
+        i = oct_json_skip(&d, v);
+    }
+    oct_json_free(&d);
+    if (rc == 0 && named && !in->set[0]) {
+        char full[330];
+        snprintf(full, sizeof full, "%s%s%s", first, first[0] && last[0] ? " " : "", last);
+        if (wa_profile_put(in, "real_name", 9, full, strlen(full)) != 0) rc = -1;
+    }
+    return rc;
+}
+
+static void m_profile_set(wa_ctx *x) {
+    wa_profile_in in;
+    memset(&in, 0, sizeof in);
+    size_t pl = 0, nl = 0, vl = 0;
+    const char *pj = wa_arg(x, "profile", &pl), *name = wa_arg(x, "name", &nl), *value = wa_arg(x, "value", &vl);
+    int bad = 0;
+    if (pj && pl) bad = wa_profile_json(&in, pj, pl) != 0;
+    else if (name && nl) bad = wa_profile_put(&in, name, nl, value ? value : "", value ? vl : 0) != 0;
+    else bad = 1;
+    if (bad) { wa_profile_free(&in); wa_fail(x, "invalid_profile"); return; }
+    /* What the profile holds now, so the screen's one write keeps what is not changed. */
+    sqlite3_stmt *st = NULL;
+    char *cur[9] = { 0 };
+    uint64_t exp_ms = 0;
+    if (sqlite3_prepare_v2(x->db, "SELECT COALESCE(full_name,''), COALESCE(title,''), COALESCE(phone,''), COALESCE(pronouns,''),"
+                                  " COALESCE(status_text,''), COALESCE(status_emoji,''), COALESCE(status_expires_ms,0),"
+                                  " COALESCE(timezone,''), COALESCE(pronunciation,'') FROM users WHERE id=?1;", -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, (sqlite3_int64)x->j->user_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            for (int k = 0; k < 9; k++) if (k != 6) cur[k] = strdup(wa_col(st, k));
+            exp_ms = (uint64_t)sqlite3_column_int64(st, 6);
+        }
+    }
+    sqlite3_finalize(st);
+    int ok = cur[0] != NULL;
+    if (ok && (in.set[0] || in.set[1] || in.set[2] || in.set[3])) {
+        ocd_job *jb = wa_job(x, OCD_JOB_SET_PROFILE, 0);
+        if (jb) {
+            jb->pf_full_name = strdup(in.set[0] ? in.v[0] : cur[0]);
+            jb->pf_title = strdup(in.set[1] ? in.v[1] : cur[1]);
+            jb->pf_phone = strdup(in.set[2] ? in.v[2] : cur[2]);
+            jb->pf_pronouns = strdup(in.set[3] ? in.v[3] : cur[3]);
+            jb->pf_timezone = strdup(cur[7]);
+            jb->pf_pronunciation = strdup(cur[8]);
+            jb->pf_voice_id = strdup("");
+        }
+        ok = wa_run(x, jb, NULL) == 0;
+    }
+    if (ok && (in.set[4] || in.set[5] || in.set[6])) {
+        uint64_t e = exp_ms;
+        if (in.set[6]) {
+            char *end = NULL;
+            unsigned long long v = strtoull(in.v[6], &end, 10);
+            if (!in.v[6][0] || !end || *end) { ok = 0; wa_fail(x, "invalid_profile"); }
+            else e = (uint64_t)v * 1000u;
+        }
+        ocd_job *jb = ok ? wa_job(x, OCD_JOB_SET_STATUS, 0) : NULL;
+        if (jb) {
+            const char *emoji = in.set[5] ? in.v[5] : cur[5];
+            ocd_job_set_body(jb, emoji, strlen(emoji));
+            jb->ch_name = strdup(in.set[4] ? in.v[4] : cur[4]);
+            jb->message_id = e;
+        }
+        if (ok) ok = wa_run(x, jb, NULL) == 0;
+    }
+    for (int k = 0; ok && k < in.nf; k++) {
+        ocd_job *jb = wa_job(x, OCD_JOB_SET_PROFILE_FIELD_VALUE, 0);
+        if (jb) { jb->message_id = in.field[k]; jb->pf_name = strdup(in.fval[k]); }
+        ok = wa_run(x, jb, NULL) == 0;
+    }
+    for (int k = 0; k < 9; k++) free(cur[k]);
+    wa_profile_free(&in);
+    if (!ok) { if (x->ok) wa_fail(x, "internal_error"); return; }
+    st = wa_user_stmt(x, "u.id=?1");
+    if (!st) { wa_fail(x, "internal_error"); return; }
+    sqlite3_bind_int64(st, 1, (sqlite3_int64)x->j->user_id);
+    if (sqlite3_step(st) != SQLITE_ROW) { sqlite3_finalize(st); wa_fail(x, "internal_error"); return; }
+    ocd_webapi_open(&x->b);
+    ocd_mcp_put(&x->b, ",\"profile\":");
+    wa_put_profile(x, st);
+    ocd_webapi_close(&x->b);
+    sqlite3_finalize(st);
+}
+
 /* --- files (API.md §9) ------------------------------------------------------ */
 
 /* A file the agent (?9) may see: one shared on a message in a channel it is
@@ -3135,6 +3600,9 @@ ocd_dbres *ocd_dbw_process_webapi_read(sqlite3 *db, const ocd_job *j) {
     case OCD_WA_FILES_INFO:           m_files_info(&x); break;
     case OCD_WA_FILES_LIST:           m_files_list(&x); break;
     case OCD_WA_APPS_CONN_OPEN:       m_apps_conn_open(&x); break;
+    case OCD_WA_REM_INFO:             m_rem_info(&x); break;
+    case OCD_WA_REM_LIST:             m_rem_list(&x); break;
+    case OCD_WA_TODO_LIST:            m_todo_list(&x); break;
     default:                          wa_fail(&x, "unknown_method"); break;
     }
     return wa_done(&x);
@@ -3182,6 +3650,15 @@ ocd_dbres *ocd_dbw_process_webapi_write(ocd_dbwriter *w, const ocd_job *j) {
     case OCD_WA_FILES_DELETE:         m_files_delete(&x); break;
     case OCD_WA_VIEWS_OPEN: case OCD_WA_VIEWS_PUSH: case OCD_WA_VIEWS_UPDATE: case OCD_WA_VIEWS_PUBLISH:
                                       m_views(&x); break;
+    case OCD_WA_AUTH_REVOKE:          m_auth_revoke(&x); break;
+    case OCD_WA_REM_ADD:              m_rem_add(&x); break;
+    case OCD_WA_REM_COMPLETE:         m_rem_end(&x, 1); break;
+    case OCD_WA_REM_DELETE:           m_rem_end(&x, 0); break;
+    case OCD_WA_TODO_ADD:             m_todo_add(&x); break;
+    case OCD_WA_TODO_EDIT:            m_todo_edit(&x); break;
+    case OCD_WA_TODO_COMPLETE:        m_todo_complete(&x); break;
+    case OCD_WA_TODO_DELETE:          m_todo_delete(&x); break;
+    case OCD_WA_USERS_PROFILE_SET:    m_profile_set(&x); break;
     default: wa_fail(&x, "unknown_method"); break;
     }
     return wa_done(&x);

@@ -1,6 +1,7 @@
 /*
  * The scope catalog (docs/details/API.md §2): the kinds of access a token for an
- * agent or a bot may be given, each with what an owner or admin is told when
+ * agent, a bot or a person (a user token, whose own scopes come last) may be
+ * given, each with what an owner, an admin or the person is told when
  * choosing it. One table, in libs/ocwire/ because both ends read it: the daemon
  * refuses a mint naming anything outside it (docs/details/MCP.md §3.1), and the
  * clients show each scope's description when a token is minted.
@@ -24,6 +25,11 @@ typedef struct {
 /* The catalog, in the document's order. */
 size_t          ocw_scope_count(void);
 const ocw_scope *ocw_scope_at(size_t i);
+
+/* Whether the scope named by the `len` bytes at `name` is a user token's
+ * alone (an app acting as the person who approved it, APPS.md §4): never an
+ * agent's token's or a bot's. 1 or 0; 0 for a name not in the catalog. */
+int ocw_scope_user_only(const char *name, size_t len);
 
 /* The scope named by the `len` bytes at `name`, or NULL. */
 const ocw_scope *ocw_scope_find(const char *name, size_t len);

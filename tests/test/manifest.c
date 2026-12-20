@@ -114,6 +114,14 @@ static void test_reads_examples(void) {
     const char *face = ext("\"scopes\":[\"chat:write\",\"chat:write.customize\"]");
     CHECK(ocw_manifest_parse(face, strlen(face), &m, err, sizeof err) == 0 && strcmp(m.scopes, "chat:write chat:write.customize") == 0);
     ocw_manifest_free(&m);
+    /* What it asks of a person, apart from its bot's (APPS.md §4). */
+    const char *us = ext("\"scopes\":[\"chat:write\"],\"oauth_config\":{\"scopes\":{\"user\":[\"todos:write\",\"reminders:read\"]}}");
+    CHECK(ocw_manifest_parse(us, strlen(us), &m, err, sizeof err) == 0 && strcmp(m.scopes, "chat:write") == 0 &&
+          strcmp(m.user_scopes, "reminders:read todos:write") == 0);
+    ocw_manifest_free(&m);
+    const char *none = ext("\"scopes\":[\"chat:write\"]");
+    CHECK(ocw_manifest_parse(none, strlen(none), &m, err, sizeof err) == 0 && strcmp(m.user_scopes, "") == 0);
+    ocw_manifest_free(&m);
     const char *rot = ext("\"scopes\":[],\"token_rotation\":true");
     CHECK(ocw_manifest_parse(rot, strlen(rot), &m, err, sizeof err) == 0 && m.token_rotation == 1);
     ocw_manifest_free(&m);
@@ -228,6 +236,15 @@ static void test_types(void) {
     CHECK(refused(ext("\"scopes\":[],\"entry\":\"main.js\""), "`entry` is for an in-workspace app only"));
     CHECK(refused(ext("\"scopes\":[],\"inbound_webhook\":true"), "`inbound_webhook` is for an in-workspace app only"));
     CHECK(refused(inws("\"scopes\":[],\"token_rotation\":true"), "`token_rotation` is for an external app only"));
+    /* A person's scope is never a bot's: refused, saying where it goes. */
+    CHECK(refused(ext("\"scopes\":[\"reminders:write\"]"),
+                  "`scopes[0]` is \"reminders:write\", which only a person grants: ask for it under `oauth_config.scopes.user`"));
+    CHECK(refused(ext("\"scopes\":[],\"oauth_config\":{\"scopes\":{\"user\":[\"chat:delete\"]}}"), "chat:delete"));
+    CHECK(refused(ext("\"scopes\":[],\"oauth_config\":{\"scopes\":{}}"), "oauth_config.scopes.user"));
+    CHECK(refused(ext("\"scopes\":[],\"oauth_config\":{\"scopes\":{\"user\":[]},\"redirect\":1}"),
+                  "`oauth_config` has a field the schema does not know: `redirect`"));
+    CHECK(refused(inws("\"scopes\":[],\"oauth_config\":{\"scopes\":{\"user\":[\"todos:read\"]}}"),
+                  "`oauth_config` is for an external app only"));
     CHECK(refused(ext("\"scopes\":[],\"token_rotation\":1"), "`token_rotation` must be true or false"));
     CHECK(refused(ext("\"scopes\":[],\"urls\":{\"events\":\"https://x.example/e\"}"),
                   "`urls` may hold only `redirect` with socket delivery"));

@@ -49,11 +49,29 @@ static const ocw_scope CATALOG[] = {
     { "mpim:history",       "Read group direct messages it is part of" },
     /* An app's bot's alone: a post under another name and icon. */
     { "chat:write.customize", "Post with a custom name and icon" },
+    /* A user token's alone (docs/details/APPS.md §4): what an app does as the
+     * person who approved it, never as its bot or an agent. */
+    { "reminders:read",      "See the reminders you set" },
+    { "reminders:write",     "Set, complete and delete reminders as you" },
+    { "todos:read",          "See your to-do list" },
+    { "todos:write",         "Add, change, complete and delete your to-dos" },
+    { "users:write",         "Set your presence" },
+    { "users.profile:write", "Change your profile and status" },
 };
+/* Where the user tokens' scopes begin: they come last. */
+#define FIRST_USER_ONLY 36
 #define N_SCOPES (sizeof CATALOG / sizeof CATALOG[0])
 _Static_assert(N_SCOPES <= OCW_SCOPES_MAX, "the catalog outgrew what the clients list");
 
+_Static_assert(FIRST_USER_ONLY < N_SCOPES, "the user tokens' scopes are the catalog's last");
+
 size_t ocw_scope_count(void) { return N_SCOPES; }
+
+int ocw_scope_user_only(const char *name, size_t len) {
+    for (size_t i = FIRST_USER_ONLY; name && i < N_SCOPES; i++)
+        if (strlen(CATALOG[i].name) == len && memcmp(CATALOG[i].name, name, len) == 0) return 1;
+    return 0;
+}
 
 const ocw_scope *ocw_scope_at(size_t i) { return i < N_SCOPES ? &CATALOG[i] : NULL; }
 

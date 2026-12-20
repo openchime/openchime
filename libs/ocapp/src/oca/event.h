@@ -69,6 +69,13 @@ typedef struct {
     char     provider[64], app_name[96], user_name[96];
 } oca_app_link_view;
 
+/* An app acting as me by a user token (APP_GRANTS, APPS.md §4): the scopes
+ * I approved, space-separated, when, and when it last used them (0: never). */
+typedef struct {
+    uint64_t install_id, granted_ms, used_ms;
+    char     app_name[96], scopes[1024];
+} oca_app_grant_view;
+
 /* A slash command or shortcut of an app (APP_COMMANDS, docs/details/APPS.md
  * §6): `kind` OCW_APP_RUN_*; `alias` 1 when "/name" is this one here. */
 typedef struct {
@@ -613,9 +620,11 @@ enum {
     OCA_EV_APP_CODE,
     /* APP_HOOK an inbound webhook's address, once: `message_id` the install,
      * `body` it; APP_LINKS the connected accounts (`links`, heap, the model
-     * takes it), `status` 1 everyone's. */
+     * takes it), `status` 1 everyone's; APP_GRANTS the apps acting as me
+     * (`grants`, heap, the model takes it). */
     OCA_EV_APP_HOOK,
     OCA_EV_APP_LINKS,
+    OCA_EV_APP_GRANTS,
     /* EPHEMERAL: a message only this person sees, never stored: message_id its
      * id, channel_id, author_id, server_time, parent_id its thread, body. */
     OCA_EV_EPHEMERAL,
@@ -849,6 +858,8 @@ typedef struct {
     uint16_t               n_dels;
     oca_app_link_view     *links;
     uint16_t               n_links;
+    oca_app_grant_view    *grants;
+    uint16_t               n_grants;
 
     /* USER (USER_LIST): their address, and when last seen (0 unless an admin's). */
     char     ul_email[255];
@@ -1185,6 +1196,8 @@ enum {
     OCA_CMD_APP_OPTIONS,    /* as APP_ACTION, body what was typed, req_id the request */
     OCA_CMD_APP_LINKS,      /* channel_id 1: everyone's */
     OCA_CMD_APP_LINK_REVOKE, /* message_id the install, channel_id the person, body the provider */
+    OCA_CMD_APP_GRANTS,     /* the apps acting as me */
+    OCA_CMD_APP_GRANT_REVOKE, /* message_id the install: its user token ended */
     OCA_CMD_SET_ALT_TEXT,   /* an image's description: `message_id` the attachment, `body` it */
     OCA_CMD_BOOKMARK,       /* a channel's bookmarks: `op` 0 list, 1 set, 2 remove, 3 move; message_id the bookmark */
     OCA_CMD_CHANNEL_FEED,   /* a channel's feeds: `op` 0 list, 1 add (body the address), 2 remove (message_id the feed) */

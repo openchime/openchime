@@ -431,7 +431,7 @@ typedef struct {
 typedef struct {
     uint64_t id, created_by, created_at, last_used_at;
     char     name[64];
-    char     scopes[512];
+    char     scopes[1024];
     char     last_from[64];
 } oca_agent_token_row;
 
@@ -991,7 +991,7 @@ typedef struct {
     int       rn_ready, rn_status;
     char     *rn_body;
     char      agent_token[96];
-    char      agent_token_scopes[512];
+    char      agent_token_scopes[1024];
     uint64_t  agent_token_agent, agent_token_id;
     uint64_t  atokens_agent;
     oca_agent_token_row atokens[OCW_AGENT_TOKEN_LIST_MAX];
@@ -1044,12 +1044,17 @@ typedef struct {
     oca_app_link_view *app_links;
     uint16_t  n_app_links;
     uint8_t   app_links_have, app_links_all;
+    /* The apps acting as me by a user token, once asked for (`app_grants_have`; heap). */
+    oca_app_grant_view *app_grants;
+    uint16_t  n_app_grants;
+    uint8_t   app_grants_have;
     /* An install by OAuth an owner or admin entered the code of: the app and
      * what it asks for, the code, and where it returns, until approved,
      * declined or put away (oca_model_clear_app_code). */
     oca_app_view app_code_app;
     char      app_code[16], app_code_redirect[300];
     uint8_t   app_code_have;
+    uint8_t   app_code_as_me;   /* it asks only to act as me, an installed app: mine to approve */
     /* Messages only this person sees (EPHEMERAL), never stored: the newest
      * OCA_EPHEMERAL_MAX, oldest first, each shown in its conversation after
      * what is stored there, and gone on reload. */

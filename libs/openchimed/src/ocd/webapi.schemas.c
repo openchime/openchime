@@ -139,6 +139,21 @@ static const struct { const char *name, *json; } SCHEMAS[] = {
     { "UsersList", ANSWER(",\"members\",\"response_metadata\"", ",\"members\":" LIST("User") ",\"cache_ts\":" INT "," META) },
     { "UsersGetPresence", ANSWER(",\"presence\"", ",\"presence\":{\"enum\":[\"active\",\"away\"]},\"online\":" BOOL) },
     { "UsersProfile", ANSWER(",\"profile\"", ",\"profile\":" REF("Profile")) },
+    /* ---- a person's own, by a user token (API.md §8.8) ------------------- */
+    { "AuthRevoke", ANSWER(",\"revoked\"", ",\"revoked\":" BOOL) },
+    { "ReminderItem",
+      "{\"type\":\"object\",\"required\":[\"id\",\"creator\",\"text\",\"recurring\",\"time\"],\"properties\":{"
+      "\"id\":" ID("Rm and its number") ",\"creator\":" ID("U and its number") ",\"user\":" ID("Whom it reminds: U and its number")
+      ",\"channel\":" ID("Where it is posted: C and its number") ",\"text\":" STR ",\"recurring\":" BOOL
+      ",\"recurrence\":{\"enum\":[\"daily\",\"weekdays\",\"weekly\",\"monthly\"]},\"time\":" INT ",\"complete_ts\":" INT "}}" },
+    { "Reminder", ANSWER(",\"reminder\"", ",\"reminder\":" REF("ReminderItem")) },
+    { "RemindersList", ANSWER(",\"reminders\"", ",\"reminders\":" LIST("ReminderItem")) },
+    { "TodoItem",
+      "{\"type\":\"object\",\"description\":\"A to-do: OpenChime's own\",\"required\":[\"id\",\"text\",\"due\",\"done\",\"created\"],"
+      "\"properties\":{\"id\":" ID("Td and its number") ",\"text\":" STR ",\"due\":" INT ",\"done\":" BOOL
+      ",\"date_done\":" INT ",\"created\":" INT "}}" },
+    { "Todo", ANSWER(",\"todo\"", ",\"todo\":" REF("TodoItem")) },
+    { "TodosList", ANSWER(",\"todos\"", ",\"todos\":" LIST("TodoItem")) },
     /* ---- what an app is sent: the envelope, the events -------------------- */
     { "Authorization", "{\"type\":\"object\",\"required\":[\"team_id\",\"user_id\",\"is_bot\"],\"properties\":{"
                        "\"enterprise_id\":{\"type\":\"null\"},\"team_id\":" STR ",\"user_id\":" STR ","

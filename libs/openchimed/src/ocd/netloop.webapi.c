@@ -19,8 +19,8 @@ typedef struct wa_req {
     ocd_webapi_args  args;
     const char      *arg_error;      /* the request's arguments could not be read: this error */
     uint64_t         agent, token_id;
-    char             scopes[512];
-    char             purpose[8];     /* the token's: "api" an agent's, "bot" or "app" an app's */
+    char             scopes[1024];
+    char             purpose[8];     /* the token's: "api" an agent's, "bot" or "app" an app's, "user" a person's */
     char             base[300];      /* "https://<host>" */
     char            *idem;           /* Idempotency-Key, if sent */
     char             limits[160];    /* the budget's headers, once taken */
@@ -514,8 +514,9 @@ int ocd_nl_on_webapi(conn *c, const ocd_http_req *req, ocd_dbwriter *dbw) {
     }
     const char *a = NULL;
     size_t al = 0;
-    /* Only an agent's token opens the API: a person's session, or the access
-     * token a person's AI client holds, is refused as an unknown token is. */
+    /* An agent's, a bot's or an app's token opens the API, and an app's user
+     * token: a person's session, or the access token a person's AI client
+     * holds, is refused as an unknown token is. */
     if (!ocd_nl_bearer(req, &a, &al) || ocd_oauth_token_of(a, al) == OCD_OAUTH_TOKEN_PERSON) {
         if (ocd_nl_mcp_fail_rl) ocd_ratelimit_record(ocd_nl_mcp_fail_rl, c->source, now);
         wa_audit(dbw, OCD_AUDIT_SECURITY, NULL, 0, NULL, "api");
@@ -581,8 +582,14 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
     /* An app-level token opens a Socket Mode connection and calls nothing
      * else, and nothing else opens one; opening and joining conversations is
      * a bot's (docs/details/APPS.md §4, §5.4). */
-    int bot = strcmp(w->purpose, "bot") == 0, app_level = strcmp(w->purpose, "app") == 0;
-    if (app_level != ocd_webapi_app_level_only(w->m->id) || (ocd_webapi_bot_only(w->m->id) && !bot)) {
+    int bot = strcmp(w->purpose, "bot") == 0, app_level = strcmp(w->purpose, "app") == 0,
+        user = strcmp(w->purpose, "user") == 0;
+    /* A user token calls what acts for its person and nothing else; those a
+     * bot's token may not call, as the convention has it (API.md §2). */
+    int for_user = ocd_webapi_user_token_ok(w->m->id);
+    if (app_level != ocd_webapi_app_level_only(w->m->id) || (ocd_webapi_bot_only(w->m->id) && !bot) ||
+        (user && !for_user) || (bot && for_user && ocd_webapi_person_only(w->m->id)) ||
+        (!user && ocd_webapi_user_token_only(w->m->id))) {
         wa_refuse(ep, conns, dbw, c, "not_allowed_token_type");
         return;
     }
@@ -661,6 +668,20 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
      * absent, or one not of its form, answered as the method would. */
     const char *bad = ocd_webapi_args_check(w->m, &w->args, NULL);
     if (bad) { wa_refuse(ep, conns, dbw, c, bad); return; }
+    if (w->m->id == OCD_WA_USERS_SET_PRESENCE) {
+        /* Presence lives here, with the connections that make it: set on
+         * each of the caller's as its own SET_PRESENCE would, then told. */
+        const char *pr = ocd_webapi_get(&w->args, "presence", NULL);
+        int away = pr && !strcmp(pr, "away");
+        if (!away && !(pr && !strcmp(pr, "auto"))) { wa_refuse(ep, conns, dbw, c, "invalid_presence"); return; }
+        ocd_nl_presence_set_user(ep, conns, w->agent, away ? OCW_PRESENCE_AWAY : OCW_PRESENCE_ONLINE);
+        ocd_mcp_buf b = { 0 };
+        ocd_webapi_open(&b);
+        ocd_webapi_close(&b);
+        wa_audit(dbw, OCD_AUDIT_MCP, w, 1, NULL, away ? "presence=away" : "presence=auto");
+        wa_send_buf(ep, conns, c, 200, &b, NULL);
+        return;
+    }
     ocd_job *j = ocd_job_new(w->m->bucket == OCD_WEBAPI_POST ? OCD_JOB_WEBAPI_WRITE : OCD_JOB_WEBAPI, c->conn_id);
     ocd_webapi_args *args = j ? malloc(sizeof *args) : NULL;
     if (!args) { ocd_job_free(j); wa_send(ep, conns, c, 500, NULL, 0, NULL); return; }
@@ -672,6 +693,7 @@ static void wa_dispatch(int ep, conn **conns, ocd_dbwriter *dbw, conn *c) {
     j->token_id = w->token_id;
     j->wa_scopes = strdup(w->scopes);
     j->wa_bot = (uint8_t)bot;
+    j->wa_user = (uint8_t)user;
     j->wa_base = strdup(w->base);
     j->target_user_id = trigger_user;
     if (w->idem) j->wa_idem = strdup(w->idem);

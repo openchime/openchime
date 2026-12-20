@@ -316,7 +316,7 @@ void oca_model_clear_app_code(oca_model *m) {
     if (!m) return;
     memset(&m->app_code_app, 0, sizeof m->app_code_app);
     m->app_code[0] = m->app_code_redirect[0] = '\0';
-    m->app_code_have = 0;
+    m->app_code_have = m->app_code_as_me = 0;
 }
 
 int oca_model_take_app_refusal(oca_model *m, char *out, size_t cap) {
@@ -906,6 +906,7 @@ void oca_model_free(oca_model *m) {
     free(m->apps_next); m->apps_next = NULL; m->n_apps_next = 0;
     free(m->app_dels); m->app_dels = NULL; m->n_app_dels = 0;
     free(m->app_links); m->app_links = NULL; m->n_app_links = 0; m->app_links_have = 0;
+    free(m->app_grants); m->app_grants = NULL; m->n_app_grants = 0; m->app_grants_have = 0;
     free(m->starred); m->starred = NULL; m->n_starred = 0;
     oca_versions_free(m->versions); m->versions = NULL;
     free(m->reminders); m->reminders = NULL; m->n_reminders = 0;
@@ -4758,6 +4759,14 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
         e->n_links = 0;
         m->app_links_have = 1;
         break;
+    case OCA_EV_APP_GRANTS:
+        free(m->app_grants);
+        m->app_grants = e->grants;   /* taken from the event */
+        m->n_app_grants = e->n_grants;
+        e->grants = NULL;
+        e->n_grants = 0;
+        m->app_grants_have = 1;
+        break;
     case OCA_EV_APP_REFUSED:
         snprintf(m->app_refusal, sizeof m->app_refusal, "%s", e->body && *e->body ? e->body : "refused");
         break;
@@ -4807,6 +4816,7 @@ void oca_model_apply(oca_model *m, oca_ev *e) {
             m->app_code_app = *e->app;
             snprintf(m->app_code, sizeof m->app_code, "%s", e->body ? e->body : "");
             snprintf(m->app_code_redirect, sizeof m->app_code_redirect, "%s", e->topic ? e->topic : "");
+            m->app_code_as_me = (uint8_t)(e->status == 1);
             m->app_code_have = 1;
         }
         break;

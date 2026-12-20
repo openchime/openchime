@@ -122,6 +122,11 @@ typedef enum {
     OCD_WA_APPS_CONN_OPEN,
     OCD_WA_VIEWS_OPEN, OCD_WA_VIEWS_PUSH, OCD_WA_VIEWS_UPDATE, OCD_WA_VIEWS_PUBLISH,
     OCD_WA_BOTS_INFO, OCD_WA_CHAT_ME,
+    /* A person's, by an app's user token (APPS.md §4), or an agent's own. */
+    OCD_WA_AUTH_REVOKE,
+    OCD_WA_REM_ADD, OCD_WA_REM_INFO, OCD_WA_REM_LIST, OCD_WA_REM_COMPLETE, OCD_WA_REM_DELETE,
+    OCD_WA_TODO_ADD, OCD_WA_TODO_LIST, OCD_WA_TODO_EDIT, OCD_WA_TODO_COMPLETE, OCD_WA_TODO_DELETE,
+    OCD_WA_USERS_SET_PRESENCE, OCD_WA_USERS_PROFILE_SET,
     OCD_WA_N
 } ocd_webapi_method_id;
 
@@ -195,6 +200,17 @@ void ocd_webapi_seam_sent(const char *kind, const char *body);
 /* 1 when only an app's bot token may call method `id` (docs/details/APPS.md
  * §4): opening, closing and joining conversations, and making channels. */
 int ocd_webapi_bot_only(ocd_webapi_method_id id);
+/* 1 when an app's user token may call method `id` (API.md §2): auth.test,
+ * auth.revoke, users.profile.get, and what acts for its person -- reminders,
+ * to-dos, presence and profile. A user token calls nothing else. */
+int ocd_webapi_user_token_ok(ocd_webapi_method_id id);
+/* 1 when method `id` acts for a person, so a bot's token may not call it, as
+ * the convention has it: auth.revoke and the user token's own methods but
+ * auth.test and users.profile.get. An agent's token calls them as itself. */
+int ocd_webapi_person_only(ocd_webapi_method_id id);
+/* 1 when only a user token may call method `id`: auth.revoke. */
+int ocd_webapi_user_token_only(ocd_webapi_method_id id);
+
 /* 1 when only an app-level token may call method `id`, and it nothing else:
  * apps.connections.open (Socket Mode, APPS.md §5.3). */
 int ocd_webapi_app_level_only(ocd_webapi_method_id id);

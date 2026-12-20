@@ -17,6 +17,7 @@
 #include "oca/resolve.h"     /* oca_sni_name */
 
 #include "ocw/protocol.h"
+#include "ocw/scopes.h"
 #include "ocn/tls.h"
 #include "ocw/framebuf.h"
 #include "ocn/sock.h"       /* POSIX/Winsock shim (also pulls in getaddrinfo) */
@@ -3556,6 +3557,21 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 snprintf(a->version, sizeof a->version, "%.*s", (int)ci.app.version.len, (const char *)ci.app.version.ptr);
                 a->in_workspace = (uint8_t)(oca_app_describe((const char *)ci.app.manifest.ptr, ci.app.manifest.len, a->words,
                                                              sizeof a->words) == 1);
+                if (ci.user_scope.len) {
+                    /* It asks only to act as the person approving: what each scope lets it do. */
+                    size_t o = 0;
+                    a->words[0] = '\0';
+                    for (size_t i = 0; i < ci.user_scope.len;) {
+                        const char *s = (const char *)ci.user_scope.ptr + i;
+                        size_t l = 0;
+                        while (i + l < ci.user_scope.len && s[l] != ' ') l++;
+                        const ocw_scope *sc = l ? ocw_scope_find(s, l) : NULL;
+                        if (sc && o < sizeof a->words)
+                            o += (size_t)snprintf(a->words + o, sizeof a->words - o, "%s%s", o ? "\n" : "", sc->desc);
+                        i += l + 1;
+                    }
+                    e->status = 1;
+                }
                 e->body = slice_text(ci.code);
                 e->topic = slice_text(ci.redirect);
                 oca_queue_push(to_ui, e);
@@ -3593,6 +3609,24 @@ static int dispatch(ocw_framebuf *fb, oca_queue *to_ui, disp_ctx *ctx) {
                 }
                 e->n_links = count;
                 e->status = all;
+                oca_queue_push(to_ui, e);
+            }
+        } else if (hdr.msg_type == OCW_MSG_APP_GRANTS) {
+            static ocw_app_grant_entry ge[OCW_APP_GRANTS_MAX];
+            uint16_t count = 0;
+            if (ocw_decode_app_grants(&p, ge, OCW_APP_GRANTS_MAX, &count) != OCW_OK) return -1;
+            oca_ev *e = oca_ev_new(OCA_EV_APP_GRANTS);
+            if (e && count && !(e->grants = calloc(count, sizeof *e->grants))) { oca_ev_free(e); e = NULL; }
+            if (e) {
+                for (uint16_t i = 0; i < count; i++) {
+                    oca_app_grant_view *g = &e->grants[i];
+                    g->install_id = ge[i].install_id;
+                    g->granted_ms = ge[i].granted_ms;
+                    g->used_ms = ge[i].used_ms;
+                    snprintf(g->app_name, sizeof g->app_name, "%.*s", (int)ge[i].app_name.len, (const char *)ge[i].app_name.ptr);
+                    snprintf(g->scopes, sizeof g->scopes, "%.*s", (int)ge[i].scopes.len, (const char *)ge[i].scopes.ptr);
+                }
+                e->n_grants = count;
                 oca_queue_push(to_ui, e);
             }
         } else if (hdr.msg_type == OCW_MSG_APP_DELEGATES) {
@@ -5910,6 +5944,13 @@ static int conn_turn(oca_net *n, net_conn *k, conn_store *cs, hwtab *hw) {
             for (volatile uint8_t *z = buf; z < buf + w.len; z++) *z = 0;   /* a secret's value */
             if (c->type == OCA_CMD_SET_APP_SECRET && c->body2)
                 for (volatile char *z = c->body2; *z; z++) *z = 0;
+        }
+        if (c->type == OCA_CMD_APP_GRANTS || c->type == OCA_CMD_APP_GRANT_REVOKE) {
+            uint8_t buf[64]; ocw_wbuf w; ocw_wbuf_init(&w, buf, sizeof buf);
+            ocw_app_grant_revoke m = { c->message_id };
+            ocw_result er = c->type == OCA_CMD_APP_GRANTS ? ocw_encode_app_grants_get(&w, OCW_PROTOCOL_VERSION)
+                                                          : ocw_encode_app_grant_revoke(&w, OCW_PROTOCOL_VERSION, &m);
+            if (er == OCW_OK) (void)write_all(&k->link, buf, w.len, &n->stop);
         }
         if (c->type == OCA_CMD_APP_OPTIONS) {
             uint8_t buf[2200];

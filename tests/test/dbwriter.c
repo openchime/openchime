@@ -4219,9 +4219,31 @@ static void test_deactivate_self(void) {
     /* The last active owner may not leave without another. */
     CHECK(deactivate_self(w, owner) == OCW_ERR_LAST_OWNER);
 
+    /* Each has let an app act as them (APPS.md §4). */
+    {
+        sqlite3 *db = NULL;
+        char sql[400];
+        snprintf(sql, sizeof sql, "INSERT INTO app_user_tokens(install_id, user_id, token_hash, scopes, created_at_ms)"
+                 " VALUES(1, %llu, x'01', 'todos:read', 1), (1, %llu, x'02', 'todos:read', 1);",
+                 (unsigned long long)ann, (unsigned long long)bea);
+        CHECK(raw_open(path, &db) == SQLITE_OK && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(db);
+    }
     /* ann is removed by the owner; bea deactivates herself. */
     CHECK(remove_user(w, owner, ann) == 0);
     CHECK(deactivate_self(w, bea) == 0);
+    /* Either way, the apps acting as them stop, each audited. */
+    {
+        sqlite3 *db = NULL; sqlite3_stmt *st = NULL;
+        int left = -1;
+        if (raw_open(path, &db) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM app_user_tokens;", -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW)
+            left = sqlite3_column_int(st, 0);
+        sqlite3_finalize(st);
+        sqlite3_close(db);
+        CHECK(left == 0);
+    }
+    CHECK(audit_saw(w, owner, "app.user_token.revoke"));
     int fa[8], fb[8];
     account_footprint(path, ann, fa);
     account_footprint(path, bea, fb);
@@ -18278,7 +18300,7 @@ static void test_agents(void) {
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, bob, agent, "laptop", "chat:write", 0)) == OCW_ERR_FORBIDDEN);
     CHECK(agent_err(agent_job(w, OCD_JOB_TOKEN_MINT, own, agent, "laptop", "chat:delete", 0)) == OCW_ERR_UNKNOWN_SCOPE);
     /* Every scope in the catalog at once, stored as the catalog writes it. */
-    char every[512] = "";
+    char every[1024] = "";
     size_t ev = 0;
     for (size_t i = 0; i < ocw_scope_count(); i++)
         ev += (size_t)snprintf(every + ev, sizeof every - ev, "%s%s", ev ? " " : "", ocw_scope_at(i)->name);

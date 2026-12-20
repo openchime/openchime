@@ -7316,6 +7316,7 @@ ocw_result ocw_encode_app_code_info(ocw_wbuf *w, uint16_t version, const ocw_app
     ocw_w_str(w, m->code);
     ocw_w_str(w, m->redirect);
     w_app_info(w, &m->app);
+    ocw_w_str(w, m->user_scope);
     return frame_end(w, off);
 }
 
@@ -7323,6 +7324,7 @@ ocw_result ocw_decode_app_code_info(ocw_rbuf *p, ocw_app_code_info *m) {
     m->code = ocw_r_str(p);
     m->redirect = ocw_r_str(p);
     if (r_app_info(p, &m->app) != OCW_OK) return OCW_E_MALFORMED;
+    m->user_scope = ocw_r_str(p);
     return r_done(p);
 }
 
@@ -7678,5 +7680,57 @@ ocw_result ocw_decode_app_link_revoke(ocw_rbuf *p, ocw_app_link_revoke *m) {
     m->user_id = ocw_r_u64(p);
     m->provider = ocw_r_str(p);
     if (!p->underflow && (m->provider.len == 0 || m->provider.len > 63)) return OCW_E_MALFORMED;
+    return r_done(p);
+}
+
+ocw_result ocw_encode_app_grants_get(ocw_wbuf *w, uint16_t version) {
+    size_t off = frame_begin(w, version, OCW_MSG_APP_GRANTS_GET);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_app_grants_get(ocw_rbuf *p) { return r_done(p); }
+
+ocw_result ocw_encode_app_grants(ocw_wbuf *w, uint16_t version, const ocw_app_grants *m) {
+    uint16_t n = m->count > OCW_APP_GRANTS_MAX ? OCW_APP_GRANTS_MAX : m->count;
+    size_t off = frame_begin(w, version, OCW_MSG_APP_GRANTS);
+    ocw_w_u16(w, n);
+    for (uint16_t i = 0; i < n; i++) {
+        const ocw_app_grant_entry *e = &m->entries[i];
+        ocw_w_u64(w, e->install_id);
+        ocw_w_u64(w, e->granted_ms);
+        ocw_w_u64(w, e->used_ms);
+        ocw_w_str(w, e->app_name);
+        ocw_w_str(w, e->scopes);
+    }
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_app_grants(ocw_rbuf *p, ocw_app_grant_entry *entries, uint16_t cap, uint16_t *out_count) {
+    uint16_t count = ocw_r_u16(p);
+    *out_count = count;
+    if (p->underflow) return r_done(p);
+    if (count > OCW_APP_GRANTS_MAX) return OCW_E_MALFORMED;
+    for (uint16_t i = 0; i < count && !p->underflow; i++) {
+        ocw_app_grant_entry e;
+        e.install_id = ocw_r_u64(p);
+        e.granted_ms = ocw_r_u64(p);
+        e.used_ms = ocw_r_u64(p);
+        e.app_name = ocw_r_str(p);
+        e.scopes = ocw_r_str(p);
+        if (i < cap) entries[i] = e;
+    }
+    if (count > cap) *out_count = cap;   /* what the reader holds, never more */
+    return r_done(p);
+}
+
+ocw_result ocw_encode_app_grant_revoke(ocw_wbuf *w, uint16_t version, const ocw_app_grant_revoke *m) {
+    size_t off = frame_begin(w, version, OCW_MSG_APP_GRANT_REVOKE);
+    ocw_w_u64(w, m->install_id);
+    return frame_end(w, off);
+}
+
+ocw_result ocw_decode_app_grant_revoke(ocw_rbuf *p, ocw_app_grant_revoke *m) {
+    m->install_id = ocw_r_u64(p);
+    if (!p->underflow && m->install_id == 0) return OCW_E_MALFORMED;
     return r_done(p);
 }

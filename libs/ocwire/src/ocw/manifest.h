@@ -78,7 +78,9 @@ typedef struct {
     char            *dev_url;       /* NULL when absent */
     char            *dev_email;     /* NULL when absent */
     ocw_app_type     type;
-    char            *scopes;        /* normalized: the catalog's order, space-separated */
+    char            *scopes;        /* the bot's, normalized: the catalog's order, space-separated */
+    char            *user_scopes;   /* oauth_config.scopes.user, normalized: what the app may do as a person who
+                                     * approves it (a user token, APPS.md §4); "" when none */
     ocw_app_command  commands[OCW_APP_MAX_COMMANDS];
     int              n_commands;
     ocw_app_shortcut shortcuts[OCW_APP_MAX_SHORTCUTS];

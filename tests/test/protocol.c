@@ -3636,7 +3636,7 @@ static void test_preview_frames(void) {
  * for the owner choosing it; a list is taken in the catalog's order, each once,
  * and refused for a name outside it or a separator that is not one space. */
 static void test_scope_catalog(void) {
-    CHECK(ocw_scope_count() == 36 && ocw_scope_count() <= OCW_SCOPES_MAX);
+    CHECK(ocw_scope_count() == 42 && ocw_scope_count() <= OCW_SCOPES_MAX);
     /* An app's bot's: opening DMs, joining channels, posting where it is not. */
     for (size_t i = 28; i < 32; i++) CHECK(ocw_scope_at(i) && ocw_scope_at(i)->desc && ocw_scope_at(i)->desc[0]);
     CHECK(strcmp(ocw_scope_at(28)->name, "im:write") == 0 && strcmp(ocw_scope_at(31)->name, "chat:write.public") == 0);
@@ -4100,6 +4100,40 @@ static void test_app_frames(void) {
         ocw_app_link_revoke vout;
         CHECK(ocw_decode_app_link_revoke(&p, &vout) == OCW_OK && vout.install_id == 4 && vout.user_id == 9 && vout.provider.len == 6);
     }
+    {   /* The apps acting as me (APPS.md §4): asked for, listed, one ended. */
+        ROUNDTRIP(ocw_encode_app_grants_get(&w, OCW_PROTOCOL_VERSION), OCW_MSG_APP_GRANTS_GET, h, p);
+        CHECK(ocw_decode_app_grants_get(&p) == OCW_OK);
+    }
+    {
+        ocw_app_grant_entry ge[2] = { { 4, 1000, 0, ocw_slice_str("Standup"), ocw_slice_str("reminders:write todos:read") },
+                                      { 6, 2000, 3000, ocw_slice_str("Ops"), ocw_slice_str("users:write") } };
+        ocw_app_grants gin = { 2, ge };
+        ROUNDTRIP(ocw_encode_app_grants(&w, OCW_PROTOCOL_VERSION, &gin), OCW_MSG_APP_GRANTS, h, p);
+        ocw_app_grant_entry gout[2];
+        uint16_t gn = 0;
+        CHECK(ocw_decode_app_grants(&p, gout, 2, &gn) == OCW_OK && gn == 2 && gout[0].install_id == 4 && gout[1].used_ms == 3000 &&
+              gout[0].scopes.len == 26 && gout[1].app_name.len == 3);
+    }
+    {   /* More than the reader holds: what it holds, never a count past it. */
+        ocw_app_grant_entry ge[2] = { { 4, 1000, 0, ocw_slice_str("Standup"), ocw_slice_str("todos:read") },
+                                      { 6, 2000, 3000, ocw_slice_str("Ops"), ocw_slice_str("users:write") } };
+        ocw_app_grants gin = { 2, ge };
+        ocw_app_grant_entry gout[1];
+        uint16_t gn = 0;
+        ROUNDTRIP(ocw_encode_app_grants(&w, OCW_PROTOCOL_VERSION, &gin), OCW_MSG_APP_GRANTS, h, p);
+        CHECK(ocw_decode_app_grants(&p, gout, 1, &gn) == OCW_OK && gn == 1 && gout[0].install_id == 4);
+    }
+    {
+        ocw_app_grant_revoke rin = { 4 };
+        ROUNDTRIP(ocw_encode_app_grant_revoke(&w, OCW_PROTOCOL_VERSION, &rin), OCW_MSG_APP_GRANT_REVOKE, h, p);
+        ocw_app_grant_revoke rout;
+        CHECK(ocw_decode_app_grant_revoke(&p, &rout) == OCW_OK && rout.install_id == 4);
+    }
+    {
+        ocw_app_grant_revoke rout, zero = { 0 };
+        ROUNDTRIP(ocw_encode_app_grant_revoke(&w, OCW_PROTOCOL_VERSION, &zero), OCW_MSG_APP_GRANT_REVOKE, h, p);
+        CHECK(ocw_decode_app_grant_revoke(&p, &rout) == OCW_E_MALFORMED);   /* no install is install 0 */
+    }
     {
         ocw_message_blocks in = { 42, 77, ocw_slice_str("[{\"type\":\"divider\"}]") };
         ROUNDTRIP(ocw_encode_message_blocks(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_MESSAGE_BLOCKS, h, p);
@@ -4122,11 +4156,12 @@ static void test_app_frames(void) {
     {
         ocw_app_code_info in = { ocw_slice_str("BCDFGHJK"), ocw_slice_str("https://svc.example/cb"),
                                  { 5, 1, 0, 0, ocw_slice_str("standup"), ocw_slice_str("Standup"), ocw_slice_str("1.0.0"),
-                                   ocw_slice_str(""), ocw_slice_str("{\"schema\":1}"), ocw_slice_str(""), 0, 0, 0, 0, ocw_slice_str(""), 0 } };
+                                   ocw_slice_str(""), ocw_slice_str("{\"schema\":1}"), ocw_slice_str(""), 0, 0, 0, 0, ocw_slice_str(""), 0 },
+                                 ocw_slice_str("todos:read") };
         ROUNDTRIP(ocw_encode_app_code_info(&w, OCW_PROTOCOL_VERSION, &in), OCW_MSG_APP_CODE_INFO, h, p);
         ocw_app_code_info out;
         CHECK(ocw_decode_app_code_info(&p, &out) == OCW_OK && out.code.len == 8 && out.redirect.len == 22 && out.app.id == 5 &&
-              out.app.pending && out.app.app_key.len == 7 && out.app.manifest.len == 12);
+              out.app.pending && out.app.app_key.len == 7 && out.app.manifest.len == 12 && out.user_scope.len == 10);
     }
     {   /* A message one person sees: its body and blocks together within a body's cap. */
         ocw_ephemeral in = { 99, 7, 13, 1700000000000ull, 41, ocw_slice_str("only you"), ocw_slice_str("[{\"type\":\"divider\"}]"), {0}, {0} };
@@ -4147,7 +4182,7 @@ static void test_app_frames(void) {
  * icon longer than any a post takes is malformed. */
 static void test_author_face_frames(void) {
     static uint8_t frame[4096];
-    CHECK(OCW_PROTOCOL_VERSION == 104);
+    CHECK(OCW_PROTOCOL_VERSION >= 104);
     {
         ocw_broadcast in = { 9, 7, 42, 1000, 0, ocw_slice_str("status"), 0, {{0}}, ocw_slice_str("Ops Bot"), 0, 0, 0, {0},
                              ocw_slice_str(":fire:") };
