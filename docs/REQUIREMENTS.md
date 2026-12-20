@@ -1543,7 +1543,8 @@ where one exists.
   alone was admitted for its cheaper content profile; that exclusion is
   reversed.*
 - **REQ-161.** A participant in a call has been able to **share a screen or
-  window** to the other participants, view-only. **Up to four have shared at
+  window** to the other participants, to watch and to draw on, never to
+  control. **Up to four have shared at
   once**, each beside the others; a fifth has been told that four are sharing.
   Each viewer has **chosen whose share to see**, the newest shown until they
   chose, and the relay has sent each viewer only that one, so the load stays
@@ -1561,8 +1562,14 @@ where one exists.
   seen it fitted, full screen or at actual size. Remote control has been out of
   scope: it would hand a participant the sharer's machine, which no consent in a
   call can make safe, and it is not a screen to watch but a second desktop.
-  Recording a share separately, the computer's sound and drawing on a share have
-  been out of scope of a call too; a camera beside a share is REQ-160, and a
+  Recording a share separately and the computer's sound have been out of scope
+  of a call too. **Viewers have drawn on a share** with the pointer: each stroke
+  has reached everyone in the call in the drawer's colour, inside the call's
+  end-to-end encryption, and faded after three seconds, and the sharer has been
+  able to turn drawing off. The sharer has seen the strokes over what they
+  share, in a window clicks pass through and the capture leaves out; where a
+  platform cannot leave a window out of a capture, none has been shown, so a
+  mark has never entered the video. A camera beside a share is REQ-160, and a
   *recorded* screen is a video message (REQ-162). A **text-only frontend has been
   permanently exempt** (ARCH-75 — the TUI renders no graphics). [CALLS.md](./details/CALLS.md) §6
   is the design.
