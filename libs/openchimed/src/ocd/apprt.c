@@ -1,4 +1,5 @@
 /* The in-workspace apps' runtime: see apprt.h. */
+#include "ocd/activity.h"
 #include "ocd/apprt.h"
 #include "wk/wasmkit.h"
 
@@ -49,6 +50,7 @@ typedef struct job {
     /* a waited-for run (ocd_apprt_run): its end, here */
     int         waited, finished, rc;
     char       *answer;
+    int         busy;               /* queued: counted among the apps' jobs (activity.h) until freed */
 } job;
 
 struct ocd_apprt {
@@ -481,6 +483,7 @@ static int run_one(app *a, const char *input, char **answer) {
 
 /* A job, taken by a worker: its app run if it may, and the end told. */
 static void job_free(job *jb) {
+    if (jb->busy) ocd_activity_end(OCD_BUSY_APP_JOBS);
     free(jb->input);
     free(jb->name);
     free(jb);
@@ -555,6 +558,8 @@ static int enqueue(ocd_apprt *rt, job *jb, uint64_t *ticket) {
         if (ticket) *ticket = jb->ticket;   /* read here: once queued, the job is a worker's */
         if (rt->tail) rt->tail->next = jb; else rt->head = jb;
         rt->tail = jb;
+        jb->busy = 1;
+        ocd_activity_begin(OCD_BUSY_APP_JOBS);
         pthread_cond_signal(&rt->more);
     }
     pthread_mutex_unlock(&rt->mu);

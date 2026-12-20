@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/export_worker.h"
 #include "ocd/harness.h"
 #include "ocd/heavy_budget.h"
@@ -81,6 +82,7 @@ void ocd_export_copy_key(const ocd_export_codecs *codecs, uint64_t attachment_id
 
 static void free_job(job *j) {
     if (!j) return;
+    ocd_activity_end(OCD_BUSY_EXPORTS);                 /* every job freed here was queued */
     ocd_heavy_release(ocd_heavy_global(), &j->ask);   /* every path: done with its memory */
     for (req *r = j->reqs, *n; r; r = n) { n = r->next; free(r); }
     free(j->src_key);
@@ -427,6 +429,7 @@ int ocd_export_worker_submit(ocd_export_worker *w, uint64_t req_id, uint64_t use
     if (w->in_tail) w->in_tail->next = j; else w->in_head = j;
     w->in_tail = j;
     OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
+    ocd_activity_begin(OCD_BUSY_EXPORTS);    /* until the job is freed (activity.h) */
     w->queued++;
     int told = w->mem_wait && queue_told_locked(w, j);   /* asked while exports wait for memory */
     pthread_cond_signal(&w->cv);

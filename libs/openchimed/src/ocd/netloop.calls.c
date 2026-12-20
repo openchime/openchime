@@ -141,6 +141,7 @@ static call_t *call_new(uint64_t call_id, uint64_t starter, uint64_t started_at,
             c->started_at = started_at;
             c->from_channel = from_channel;
             snprintf(c->subject, sizeof c->subject, "%s", subject);
+            ocd_activity_begin(OCD_BUSY_CALLS);
             return c;
         }
     return NULL;
@@ -557,6 +558,7 @@ static void call_finish(int ep, conn **conns, call_t *c, uint8_t reason) {
     c->rec_pending = 0;
     call_t done = *c;
     c->call_id = 0;
+    ocd_activity_end(OCD_BUSY_CALLS);
     c->invitees = NULL;
     c->n_invitees = c->cap_invitees = 0;
     for (int k = 0; k < done.n; k++) audio_revoke(done.parts[k].token);

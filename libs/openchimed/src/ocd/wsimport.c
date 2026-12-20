@@ -7,6 +7,7 @@
  * Every id is another here: `imported` remembers which became which, by the key the export is
  * signed with, so links and mentions are put right and a second import adds only what is new. */
 
+#include "ocd/activity.h"
 #include "ocd/wsimport.h"
 
 #include <ctype.h>
@@ -1081,7 +1082,9 @@ int ocd_wsimport_cli(const char *path, const char *fingerprint) {
     else {
         ocd_wsimport_opts o = { .fingerprint = fingerprint, .now_ms = now, .log = f, .screen = stderr };
         ocd_wsimport_counts n;
+        ocd_activity_begin(OCD_BUSY_IMPORTS);
         rc = ocd_wsimport_read(db, bs, path, &o, &n, err, sizeof err);
+        ocd_activity_end(OCD_BUSY_IMPORTS);
         if (rc == 0) fprintf(stderr, "openchimed: import: %llu messages, %llu people matched and %llu made, %llu thing%s to look at\n", (unsigned long long)n.messages, (unsigned long long)n.matched, (unsigned long long)n.made, (unsigned long long)n.attention, n.attention == 1 ? "" : "s");
         else fprintf(stderr, "openchimed: import failed, and nothing was changed: %s\n", err);
         fprintf(stderr, "openchimed: import: the log, with a report at its end, is %s\n", log);

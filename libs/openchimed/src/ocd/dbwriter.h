@@ -2888,6 +2888,10 @@ const char *ocd_dbwriter_local_issuer_name(ocd_dbwriter *w);
 char *ocd_dbwriter_seam_mint_token(ocd_dbwriter *w, uint64_t uid, const char *nonce);
 #endif
 void         ocd_dbwriter_stop(ocd_dbwriter *w);
+/* Ask the writer to finish, from any thread, without waiting: the transaction
+ * under way commits, and nothing more is taken. ocd_dbwriter_stop asks too, then
+ * joins; this alone is for the stop watch (stopwatch.h), out of time. */
+void         ocd_dbwriter_ask_stop(ocd_dbwriter *w);
 
 /* The eventfd the net thread registers in epoll; readable when results wait. */
 int  ocd_dbwriter_eventfd(ocd_dbwriter *w);

@@ -4,6 +4,7 @@
 #endif
 #include <mbedtls/sha256.h>
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/callrec_worker.h"
 #include "ocd/harness.h"
 #include "ocd/heavy_budget.h"
@@ -160,6 +161,7 @@ static void make_one(ocd_callrec_worker *w, job *j) {
     ocd_heavy_release(ocd_heavy_global(), &j->ask);   /* every path: done with its memory */
     free(j->spool);
     free(j);
+    ocd_activity_end(OCD_BUSY_CALL_WORK);
     pthread_mutex_lock(&w->mu);
     w->running = 0;
     if (!n || w->stopping || n->r.status == OCD_CALLREC_CANCELLED) { free(n); n = NULL; OCD_HARNESS_WORK_END(); }
@@ -195,6 +197,7 @@ static void *run(void *arg) {
             w->running = 0;
             pthread_mutex_unlock(&w->mu);
             free(j->spool); free(j); OCD_HARNESS_WORK_END();   /* its spool stays for the next start */
+            ocd_activity_end(OCD_BUSY_CALL_WORK);
             break;
         }
         make_one(w, j);
@@ -285,6 +288,7 @@ void ocd_callrec_worker_stop(ocd_callrec_worker *w) {
         next = j->next;
         ocd_heavy_release(ocd_heavy_global(), &j->ask);
         free(j->spool); free(j); OCD_HARNESS_WORK_END();
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
     }
     for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
@@ -311,6 +315,7 @@ int ocd_callrec_worker_submit(ocd_callrec_worker *w, uint64_t rec_id, const char
     if (w->in_tail) w->in_tail->next = j; else w->in_head = j;
     w->in_tail = j;
     OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
+    ocd_activity_begin(OCD_BUSY_CALL_WORK);  /* until it is made, or dropped (activity.h) */
     w->queued++;
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);

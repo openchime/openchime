@@ -18,6 +18,8 @@
 /* Signed machine requests: each signs the method and this path. */
 #define OCW_CENTRAL_ADDRESS        OCW_CENTRAL_WORKSPACE "/machine/address"
 #define OCW_CENTRAL_INVITE_NOTIFY  OCW_CENTRAL_WORKSPACE "/machine/invite/notify"
+/* A managed box's activity: whether it is idle, and when it is next due to work. */
+#define OCW_CENTRAL_ACTIVITY       OCW_CENTRAL_WORKSPACE "/machine/activity"
 /* A notification email to send (EMAIL.md): its kind and fields, never text. */
 #define OCW_CENTRAL_MAIL_NOTIFY    OCW_CENTRAL_WORKSPACE "/machine/mail/notify"
 /* Mail central received (EMAIL.md §10): the key it encrypts to, one message, and what became of it. */

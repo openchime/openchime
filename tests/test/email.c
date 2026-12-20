@@ -9,6 +9,7 @@
 #include "fakehttp.h"
 #include "testenv.h"
 
+#include "ocd/activity.h"
 #include "ocd/auth.h"
 #include "ocd/config.h"
 #include "ocd/dbwriter.h"
@@ -338,9 +339,12 @@ static void test_new_device(void) {
 
 /* --- the outbox ------------------------------------------------------------------------------------- */
 
-typedef struct { ocd_email_outcome say; int n; char id[40], kind[16]; } taker;
+typedef struct { ocd_email_outcome say; int n; char id[40], kind[16]; uint32_t outgoing; } taker;
 static ocd_email_outcome take(void *ctx, const ocd_email_msg *m, char *why, size_t cap) {
     taker *t = ctx;
+    ocd_activity_snap a;                                       /* mail being sent keeps the daemon busy */
+    ocd_activity_snapshot(&a);
+    t->outgoing = a.busy[OCD_BUSY_OUTGOING];
     if (t->n) CHECK(strcmp(t->id, m->id) == 0);                /* every try is the same message */
     snprintf(t->id, sizeof t->id, "%s", m->id);
     snprintf(t->kind, sizeof t->kind, "%s", m->kind);
@@ -351,7 +355,7 @@ static ocd_email_outcome take(void *ctx, const ocd_email_msg *m, char *why, size
 
 static void test_outbox(void) {
     ws s;
-    taker t = { OCD_EMAIL_RETRY, 0, "", "" };
+    taker t = { OCD_EMAIL_RETRY, 0, "", "", 0 };
     ocd_email_provider p = { "taker", take, &t };
     SET("OPENCHIME_EMAIL_PROVIDER", "null");
     CHECK(ocd_email_backoff(1) == 30000 && ocd_email_backoff(2) == 60000 && ocd_email_backoff(7) == 1920000 && ocd_email_backoff(8) == 3600000 && ocd_email_backoff(99) == 3600000);
@@ -359,8 +363,17 @@ static void test_outbox(void) {
     uint64_t now = T0 + 30 * MIN;
     ocd_email *e = ocd_email_new(g_path, s.w, &p, NULL);
     CHECK(e != NULL);
-    /* Not taken: again half a minute later, then a minute after that. */
+    /* Not taken: again half a minute later, then a minute after that. Busy
+     * while it is sent; a retry waiting is not busy (activity.h). */
+    ocd_activity_start(OCD_DEPLOY_MANAGED);
     CHECK(ocd_email_step(e, now) == now + 30000 && t.n == 1);
+    CHECK(t.outgoing == 1);
+    {
+        ocd_activity_snap a;
+        ocd_activity_snapshot(&a);
+        CHECK(a.idle && a.busy[OCD_BUSY_OUTGOING] == 0);
+    }
+    ocd_activity_start(OCD_DEPLOY_SELF_HOSTED);
     CHECK(ocd_email_step(e, now) == UINT64_MAX || t.n == 1);       /* not twice before its record is read */
     ocd_dbwriter_seam_run(s.w);
     CHECK(sql("SELECT attempts*10+state FROM email_outbox;") == 10);
@@ -381,7 +394,7 @@ static void test_outbox(void) {
     CHECK(sql("SELECT attempts*10+state FROM email_outbox;") == 31);
     CHECK(ocd_email_step(e, now + DAY) == UINT64_MAX && t.n == 3);
     /* One never taken is given up a day after it was owed; one refused, at once. */
-    t = (taker){ OCD_EMAIL_RETRY, 0, "", "" };
+    t = (taker){ OCD_EMAIL_RETRY, 0, "", "", 0 };
     ocs_clock_set_wall(now + DAY);
     CHECK(say(&s, s.ana, 1, "@bo hello") != 0 && tick(&s, DAY + 61 * MIN) == 1);
     uint64_t owed = T0 + DAY + 61 * MIN, due = owed;
@@ -392,7 +405,7 @@ static void test_outbox(void) {
         if (due != UINT64_MAX) CHECK(due <= owed + DAY);
     }
     CHECK(due == UINT64_MAX && t.n > 20 && sql("SELECT state FROM email_outbox ORDER BY id DESC LIMIT 1;") == OCD_EMAIL_STATE_LATE);
-    t = (taker){ OCD_EMAIL_REFUSED, 0, "", "" };
+    t = (taker){ OCD_EMAIL_REFUSED, 0, "", "", 0 };
     ocs_clock_set_wall(owed + 2 * DAY);
     CHECK(say(&s, s.ana, 1, "@bo hello") != 0 && tick(&s, 3 * DAY + 200 * MIN) == 1);
     CHECK(ocd_email_step(e, T0 + 3 * DAY + 200 * MIN) == UINT64_MAX && t.n == 1);

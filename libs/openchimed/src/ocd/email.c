@@ -3,6 +3,7 @@
  * that need no mail server of their own.
  */
 
+#include "ocd/activity.h"
 #include "ocd/email.h"
 
 #include <pthread.h>
@@ -192,6 +193,7 @@ uint64_t ocd_email_step(ocd_email *e, uint64_t now_ms) {
         }
         sqlite3_finalize(st);
         if (!n) break;
+        ocd_activity_begin(OCD_BUSY_OUTGOING);  /* mail due and being sent (activity.h) */
         for (int k = 0; k < n; k++) {
             item *i = &it[k];
             if (!stopping(e) && i->kind && i->id && i->to && i->fields) {
@@ -216,6 +218,7 @@ uint64_t ocd_email_step(ocd_email *e, uint64_t now_ms) {
             }
             free(i->kind); free(i->id); free(i->to); free(i->fields);
         }
+        ocd_activity_end(OCD_BUSY_OUTGOING);
         if (stopping(e) || n < 32) break;
     }
     return next;

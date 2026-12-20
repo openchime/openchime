@@ -1,6 +1,7 @@
 /* The voice-input recognition worker (stt_worker.h). */
 #define _POSIX_C_SOURCE 200809L
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/stt_worker.h"
 #include "ocd/harness.h"
 #include "ocd/heavy_budget.h"
@@ -144,7 +145,11 @@ static job *take(ocd_stt_worker *w) {
  * result. The segment's audio is freed here. */
 static void hear_one(ocd_stt_worker *w, job *j) {
     result_node *n = calloc(1, sizeof *n);
-    if (!n) { ocd_heavy_release(ocd_heavy_global(), &j->ask); free(j->pcm); free(j); OCD_HARNESS_WORK_END(); return; }
+    if (!n) {
+        ocd_heavy_release(ocd_heavy_global(), &j->ask); free(j->pcm); free(j); OCD_HARNESS_WORK_END();
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
+        return;
+    }
     n->r.req_id = j->req_id;
 
     char err[256] = "";
@@ -189,6 +194,7 @@ static void hear_one(ocd_stt_worker *w, job *j) {
     ocd_heavy_release(ocd_heavy_global(), &j->ask);
     free(j->pcm);
     free(j);
+    ocd_activity_end(OCD_BUSY_CALL_WORK);
     post(w, n);
 }
 
@@ -225,6 +231,7 @@ static void *run(void *arg) {
         ocd_heavy *hb = ocd_heavy_global();     /* its memory first */
         if (!ocd_heavy_ask_for(hb, &j->ask, OCD_HEAVY_STT, estimate(j)) && !ocd_heavy_wait(hb, &j->ask, quit, w)) {
             free(j->pcm); free(j); OCD_HARNESS_WORK_END();
+            ocd_activity_end(OCD_BUSY_CALL_WORK);
             break;
         }
         hear_one(w, j);
@@ -302,6 +309,7 @@ void ocd_stt_worker_stop(ocd_stt_worker *w) {
         next = j->next;
         ocd_heavy_release(ocd_heavy_global(), &j->ask);
         free(j->pcm); free(j); OCD_HARNESS_WORK_END();
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
     }
     for (result_node *n = w->out_head, *next; n; n = next) { next = n->next; free(n->r.text); free(n); OCD_HARNESS_WORK_END(); }
     pthread_cond_destroy(&w->cv);
@@ -329,6 +337,7 @@ int ocd_stt_worker_submit(ocd_stt_worker *w, uint64_t req_id, int16_t *pcm, size
     if (w->in_tail) w->in_tail->next = j; else w->in_head = j;
     w->in_tail = j;
     OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
+    ocd_activity_begin(OCD_BUSY_CALL_WORK);  /* until it is heard, or dropped (activity.h) */
     w->queued++;
     pthread_cond_signal(&w->cv);
     pthread_mutex_unlock(&w->mu);

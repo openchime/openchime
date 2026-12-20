@@ -1,6 +1,7 @@
 /* The database writer (dbwriter.h): drafts (REQ-223, ARCH-101), scheduled
  * messages (REQ-224, ARCH-102) and reminders. */
 
+#include "ocd/activity.h"
 #include "ocd/dbwriter.priv.h"
 
 /* Upsert a draft, or delete it when the body is empty. Returns the row as
@@ -379,6 +380,37 @@ ocd_dbres *ocd_dbw_process_update_scheduled(sqlite3 *db, const ocd_job *j) {
  * as one OCD_RES_REMINDER_DUE each, for the owner's connections and push. Run on
  * the scheduled-message tick, so a reminder lands within that tick of its
  * time. A batch at a time; the rest on the next tick. */
+/* The earliest time `sql` (one integer column) gives, 0 for none: when the
+ * timed work it reads is next due, for the activity (activity.h). */
+static uint64_t earliest(sqlite3 *db, const char *sql) {
+    sqlite3_stmt *st = NULL;
+    uint64_t at = 0;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW &&
+        sqlite3_column_type(st, 0) != SQLITE_NULL)
+        at = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return at;
+}
+
+/* The next reminder of any kind -- a saved item's, a to-do's, a person's or a
+ * channel's -- each as its own firing reads it. */
+static void publish_next_reminder(sqlite3 *db) {
+    if (!ocd_activity_on()) return;
+    static const char *const SQL[] = {
+        "SELECT MIN(remind_at_ms) FROM saved_items WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL "
+        "AND done_at_ms IS NULL;",
+        "SELECT MIN(remind_at_ms) FROM todo_items WHERE remind_at_ms IS NOT NULL AND reminded_at_ms IS NULL "
+        "AND done_at_ms IS NULL;",
+        "SELECT MIN(next_at_ms) FROM reminders;",
+    };
+    uint64_t next = 0;
+    for (size_t k = 0; k < sizeof SQL / sizeof SQL[0]; k++) {
+        uint64_t at = earliest(db, SQL[k]);
+        if (at && (!next || at < next)) next = at;
+    }
+    ocd_activity_wake_at(OCD_WAKE_REMINDERS, next);
+}
+
 ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
     (void)j;
     uint64_t now = dbw_now_ms();
@@ -449,6 +481,7 @@ ocd_dbres *ocd_dbw_process_fire_reminders(sqlite3 *db, const ocd_job *j) {
     /* Reminders for people and channels (REQ-283), each posted by the
      * workspace's own sender in a transaction of its own. */
     ocd_dbw_fire_due_reminders(db, now, &tail);
+    publish_next_reminder(db);
     if (!head) {                                /* nothing due: a benign no-op */
         head = calloc(1, sizeof *head);
         if (head) head->type = OCD_RES_REMINDER_DUE;
@@ -486,6 +519,9 @@ ocd_dbres *ocd_dbw_process_fire_scheduled(sqlite3 *db, const ocd_job *j) {
     }
     sqlite3_finalize(st);
     if (!id) {                                  /* nothing due: a benign no-op */
+        if (ocd_activity_on())
+            ocd_activity_wake_at(OCD_WAKE_SCHEDULED,
+                                 earliest(db, "SELECT MIN(send_at_ms) FROM scheduled_messages WHERE state='pending';"));
         ocd_dbres *idle = calloc(1, sizeof *idle);
         if (idle) idle->type = OCD_RES_SCHED_FIRED;
         free(body);

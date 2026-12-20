@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/sum_worker.h"
 #include "ocd/harness.h"
 #include "ocd/heavy_budget.h"
@@ -1522,6 +1523,7 @@ int ocd_sum_worker_call_notes(ocd_sum_worker *w, const ocd_sum_call *who, const 
     call_notes **pp = &w->notes;
     while (*pp) pp = &(*pp)->next;
     *pp = n;
+    ocd_activity_begin(OCD_BUSY_CALL_WORK);   /* until its transcript is told (activity.h) */
     pthread_mutex_unlock(&w->mu);
     ocd_sum_worker_wake(w);
     return 0;
@@ -1544,6 +1546,7 @@ static int step(ocd_sum_worker *w, uint64_t now_ms) {
         free(notes);
         free(cn->lines);
         free(cn);
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
         w->last_used = mono_ms();
         __atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);   /* look again: more may wait */
         return 1;
@@ -1683,6 +1686,7 @@ void ocd_sum_worker_stop(ocd_sum_worker *w) {
         if (w->cfg.sink.call_notes) w->cfg.sink.call_notes(w->cfg.sink.ctx, &n->who, NULL);
         free(n->lines);
         free(n);
+        ocd_activity_end(OCD_BUSY_CALL_WORK);
     }
     free(w);
 }

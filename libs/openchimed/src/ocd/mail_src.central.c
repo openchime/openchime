@@ -4,6 +4,7 @@
  * says what became of it, and central deletes it.
  */
 
+#include "ocd/activity.h"
 #include "ocd/mail_src.h"
 
 #include <pthread.h>
@@ -166,9 +167,16 @@ uint64_t ocd_mail_central_step(ocd_mail_central *c, uint64_t now) {
         pthread_mutex_unlock(&c->mu);
         went = 1;
     }
+    /* The mail still to fetch is the activity's next wake (activity.h); the key is
+     * seen to at each start, so it wakes nothing. */
+    uint64_t fetch_due = 0;
     pthread_mutex_lock(&c->mu);
-    for (int i = 0; i < c->n; i++) if (c->q[i].due_ms < next) next = c->q[i].due_ms;
+    for (int i = 0; i < c->n; i++) {
+        if (c->q[i].due_ms < next) next = c->q[i].due_ms;
+        if (!fetch_due || c->q[i].due_ms < fetch_due) fetch_due = c->q[i].due_ms ? c->q[i].due_ms : now;
+    }
     pthread_mutex_unlock(&c->mu);
+    ocd_activity_wake_at(OCD_WAKE_MAIL, fetch_due);
     return next;
 }
 

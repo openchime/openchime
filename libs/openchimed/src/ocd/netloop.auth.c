@@ -1546,6 +1546,7 @@ void ocd_nl_result_auth_ok(int ep, conn **conns, ocd_dbwriter *dbw, ocd_dbres *r
     if (!c) return;
     ocd_nl_user_unlink(c);   /* a second sign-in on one connection moves it */
     c->authed = 1;
+    if (!c->busy) { c->busy = 1; ocd_activity_begin(OCD_BUSY_SESSIONS); }
     c->user_id = r->user_id;
     ocd_nl_user_link(c);
     c->session_id = r->session_id;   /* REQ-182 */

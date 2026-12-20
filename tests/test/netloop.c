@@ -15,6 +15,7 @@
 #include "ocd/webapi.h"
 #include "ocd/callrec_render.h"   /* the stand-in codecs (CALLS.md §8) */
 #include "ocd/netloop.h"
+#include "ocd/activity.h"
 #include "ocd/appsocket.h"
 #include "ocd/heavy_budget.h"   /* the heavy work's memory */
 #include "ocd/enroll.h"        /* the address proof (AUTH.md §3.6) */
@@ -3297,6 +3298,70 @@ static int sid_sessions_seen(sqlite3 *db) {
 /* GET_PROFILE over the wire: my own, asked as 0, comes back whole, the phone
  * with it; someone else asking for mine gets the same. Answered to
  * the asking connection only. */
+static void main_db_exec(const char *sql);         /* below */
+
+/* What keeps the daemon busy (activity.h), from the loop's side: a signed-in
+ * client while it is connected, and not before it signs in; a request on the
+ * TLS port for a minute, and not a probe of the health port; and a scheduled
+ * message, which is not busy but is when it next wakes. */
+static void test_activity_counts(void) {
+    ocd_activity_snap s;
+    ocd_activity_start(OCD_DEPLOY_MANAGED);
+    client a;
+    uint64_t ua = 0;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0);
+    ocd_activity_snapshot(&s);
+    CHECK(s.idle && s.busy[OCD_BUSY_SESSIONS] == 0);                 /* connected, not signed in */
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0);
+    ocd_activity_snapshot(&s);
+    CHECK(!s.idle && s.busy[OCD_BUSY_SESSIONS] == 1 && s.idle_since_ms == 0);
+    client_close(&a);
+    ocd_netloop_seam_pump(g_d->t);
+    ocd_activity_snapshot(&s);
+    CHECK(s.idle && s.busy[OCD_BUSY_SESSIONS] == 0);
+
+    /* The health port's probe: no use of the workspace. */
+    uint64_t hid = ocd_netloop_seam_open_http(g_d->t, "127.0.0.1", 1);
+    static const char PROBE[] = "GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    CHECK(hid != 0 && ocd_netloop_seam_feed_to(g_d->t, hid, (const uint8_t *)PROBE, sizeof PROBE - 1) == 0);
+    ocd_netloop_seam_pump(g_d->t);
+    ocd_netloop_seam_hangup(g_d->t, hid);
+    ocd_activity_snapshot(&s);
+    CHECK(s.idle && s.busy[OCD_BUSY_REQUESTS] == 0);
+    /* A request on the TLS port: busy for the next minute. */
+    client h;
+    char resp[512];
+    static const char REQ[] = "POST /webhook/nope HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                              "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+    CHECK(http_seam_open(&h) == 0 && send_frame(&h, (const uint8_t *)REQ, sizeof REQ - 1) == 0);
+    seam_work(g_d);
+    http_read_response(&h, resp, sizeof resp);
+    client_close(&h);
+    ocd_activity_snapshot(&s);
+    CHECK(!s.idle && s.busy[OCD_BUSY_REQUESTS] == 1);
+    ocs_clock_advance(OCD_ACTIVITY_REQUEST_WINDOW_MS);
+    ocd_activity_snapshot(&s);
+    CHECK(s.idle && s.busy[OCD_BUSY_REQUESTS] == 0);
+
+    /* A message scheduled for an hour on: the next wake, not busy. */
+    uint64_t at = ocs_clock_wall_ms() + 3600000ull;
+    char sql[256];
+    snprintf(sql, sizeof sql, "INSERT INTO scheduled_messages(user_id, body, send_at_ms, created_ms) "
+                              "VALUES(%llu, 'activity', %llu, %llu);", (unsigned long long)ua,
+             (unsigned long long)at, (unsigned long long)ocs_clock_wall_ms());
+    main_db_exec(sql);
+    pass_ms(ocd_config_get()->sched_tick_ms + 1);
+    seam_work(g_d);
+    ocd_activity_snapshot(&s);
+    CHECK(s.idle && s.next_wake_ms == at);
+    main_db_exec("DELETE FROM scheduled_messages WHERE body='activity';");
+    pass_ms(ocd_config_get()->sched_tick_ms + 1);
+    seam_work(g_d);
+    ocd_activity_snapshot(&s);
+    CHECK(s.next_wake_ms != at);
+    ocd_activity_start(OCD_DEPLOY_SELF_HOSTED);
+}
+
 static void test_get_profile(void) {
     client a, s;
     uint64_t ua = 0, us = 0;
@@ -16816,6 +16881,7 @@ int run_netloop_tests(void) {
         test_unauthed_closed();
         test_reset_frame();
         test_revoke_one_session();
+        test_activity_counts();
         test_get_profile();
         test_collapsed_sync();
         test_move_message_live();

@@ -2,6 +2,7 @@
  * Mail from a mailbox of the operator's (mail_src.h).
  */
 
+#include "ocd/activity.h"
 #include "ocd/mail_src.h"
 
 #include <pthread.h>
@@ -48,9 +49,11 @@ static void *worker(void *arg) {
         failed = ready ? 1 : failed + 1;
         if (!stopping(b) && (failed == 1 || failed % 10 == 0)) fprintf(stderr, "openchimed: the mailbox: %s\n", err);
         uint64_t until = ocs_clock_mono_ms() + ocd_mail_box_backoff(failed);
+        ocd_activity_wake_at(OCD_WAKE_MAIL, ocs_clock_wall_ms() + ocd_mail_box_backoff(failed));   /* the next look (activity.h) */
         pthread_mutex_lock(&b->mu);
         while (!b->stop && ocs_clock_mono_ms() < until) ocs_clock_wait_until(&b->cv, &b->mu, CLOCK_MONOTONIC, until);
         pthread_mutex_unlock(&b->mu);
+        ocd_activity_wake_at(OCD_WAKE_MAIL, 0);
     }
     return NULL;
 }

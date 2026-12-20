@@ -422,6 +422,42 @@ cannot be reached, asks it to wait (`429`), could not check the address (`422`)
 or fails (`5xx`), for up to fifteen minutes; any other answer ends reporting,
 and the next start reports again.
 
+**The activity report.** A managed box tells central whether it is in use, so
+central can stop its machine while nobody uses it and start it again when it
+is needed. Once the binding is active and the daemon is serving, it sends a
+signed machine request (§8.7's scheme), `POST /v1/workspace/machine/activity`,
+at start, every 60 seconds, and at once when it goes idle or busy:
+
+```
+{"version":1,"idle":true,"idleSince":"2026-06-01T12:00:00Z",
+ "busy":{"sessions":0,"requests":0,"calls":0,"callWork":0,"outgoing":0,
+         "imports":0,"exports":0,"appJobs":0},
+ "nextWakeAt":"2026-06-01T13:00:00Z"}
+```
+
+The daemon is busy while any count under `busy` is above zero, and idle only
+when all are zero: `sessions`, the signed-in clients and connected apps;
+`requests`, the HTTP requests the TLS port answered in the last minute (the
+health port's probes are not counted); `calls`, the calls in progress;
+`callWork`, recordings, transcripts and calls' notes being made; `outgoing`,
+push and webhooks queued and mail being sent; `exports`, video exports;
+`appJobs`, the apps' commands and jobs; `imports`, an import (which runs with
+the daemon stopped, so a report never shows one). `idleSince` is when it last
+went idle, `null` while busy. Work that runs on a timer is not busy until it
+runs: `nextWakeAt` is when the earliest of it is next due, `null` for none,
+from scheduled messages, reminders, feed polls, mail still to fetch,
+certificate renewal, and storage maintenance (a day after its last pass).
+Both times are UTC. The answers are the address report's: a `2xx` is recorded;
+no answer, `422`, `429` or a `5xx` is tried again after five seconds, the wait
+doubling to a minute; any other answer ends reporting until the next start
+(`libs/openchimed/src/ocd/activity_report.c`, `libs/openchimed/src/ocd/activity.c`). A self-hosted
+box keeps none of this and sends nothing: its machine is its operator's. Central may stop the machine
+with `SIGTERM`, and the daemon is out within 110 seconds
+(`libs/openchimed/src/ocd/stopwatch.c`): each service stops as it does, and a stop
+still under way after 105 seconds is logged with what it was stopping, the
+database writer is asked to commit what it is doing, and the process ends five
+seconds later.
+
 **The daemon's push emitter (ARCH-85).** An enrolled box with
 `OPENCHIME_PUSH=on` (central's push gateway at the connection's origin, or
 `OPENCHIME_PUSH_URL`) delivers

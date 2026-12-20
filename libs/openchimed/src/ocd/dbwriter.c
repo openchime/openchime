@@ -2312,14 +2312,19 @@ fail:
     return NULL;
 }
 
+void ocd_dbwriter_ask_stop(ocd_dbwriter *w) {
+    if (!w || !w->started) return;
+    pthread_mutex_lock(&w->mu);
+    w->stop = 1;
+    pthread_cond_signal(&w->cv);
+    for (int i = 0; i < DB_READERS; i++) pthread_cond_signal(&w->readers[i].cv);
+    pthread_mutex_unlock(&w->mu);
+}
+
 void ocd_dbwriter_stop(ocd_dbwriter *w) {
     if (!w) return;
     if (w->started) {
-        pthread_mutex_lock(&w->mu);
-        w->stop = 1;
-        pthread_cond_signal(&w->cv);
-        for (int i = 0; i < DB_READERS; i++) pthread_cond_signal(&w->readers[i].cv);
-        pthread_mutex_unlock(&w->mu);
+        ocd_dbwriter_ask_stop(w);
         /* Readers first, since one may hand the pool a check; then the pool,
          * whose finished checks go to the writer's queue; then the writer. What
          * reaches the queue after the writer has gone is freed below. */

@@ -39,7 +39,10 @@
 #include "ocd/hookfwd.h"
 #include "ocd/central_invites.h"
 #include "ocd/webhooks_out.h"
+#include "ocd/activity.h"
+#include "ocd/activity_report.h"
 #include "ocd/address_report.h"
+#include "ocd/stopwatch.h"
 #include "ocd/listen.h"
 #include "ocd/migrate.h"
 #include "ocd/apprt.h"
@@ -93,7 +96,30 @@
 #define EXIT_DATA_TOO_NEW 4
 
 static volatile sig_atomic_t g_stop = 0;
-static void on_signal(int sig) { (void)sig; g_stop = 1; }
+/* The bound on stopping (stopwatch.h): armed before the signals are taken, and
+ * started by the first of them. */
+static ocd_stopwatch *g_stopwatch;
+static void on_signal(int sig) { (void)sig; g_stop = 1; ocd_stopwatch_trigger(g_stopwatch); }
+
+/* The writer the stop watch asks to finish, and whether the teardown has begun
+ * stopping it itself (then it is not asked: it may be gone). */
+static pthread_mutex_t g_writer_mu = PTHREAD_MUTEX_INITIALIZER;
+static ocd_dbwriter   *g_writer;
+static int             g_writer_stopping;
+
+/* Out of time: say what is still stopping, let the writer commit what it is
+ * doing, and end. Whatever stops the machine would kill it soon after anyway. */
+static void stop_overdue(void *ctx, const char *stage) {
+    (void)ctx;
+    fprintf(stderr, "openchimed: still stopping after %d s (%s); ending now\n", OCD_STOP_WATCH_SECS, stage);
+    pthread_mutex_lock(&g_writer_mu);
+    if (g_writer && !g_writer_stopping) ocd_dbwriter_ask_stop(g_writer);
+    pthread_mutex_unlock(&g_writer_mu);
+    ocs_clock_sleep_ms(OCD_STOP_WRITER_GRACE_SECS * 1000ull);
+    _exit(1);
+}
+
+static void stop_stage(const char *stage) { ocd_stopwatch_stage(g_stopwatch, stage); }
 
 /* Read a whole file into a malloc'd NUL-terminated buffer, or NULL. */
 static char *read_file(const char *path) {
@@ -165,6 +191,7 @@ typedef struct {
     pthread_t       claim;
     int             claiming;
     ocd_address_report *addr;              /* the address report (AUTH.md §3.6) */
+    ocd_activity_report *activity;         /* a managed box's activity report (AUTH.md §3.6) */
     ocd_push        *push;
     ocd_email       *email;                /* the outbox's worker (EMAIL.md), and what it sends through */
     ocd_email_central *email_central;
@@ -500,6 +527,15 @@ static void naps_wake(void) {
     pthread_mutex_unlock(&g_nap_mu);
 }
 
+/* A managed box's activity, reported to central once it is enrolled and serving
+ * (activity_report.h, AUTH.md §3.6), so central can stop its machine while
+ * nobody uses it. A self-hosted box's machine is its operator's: none. */
+static void start_activity_report(services *f) {
+    if (f->activity || f->cfg->deployment_mode != OCD_DEPLOY_MANAGED) return;
+    f->activity = ocd_activity_report_start(f->cfg->enroll.url, f->audience, f->privkey, NULL);
+    if (!f->activity) fprintf(stderr, "openchimed: could not start the activity report\n");
+}
+
 /* A managed box's claim (AUTH.md §8.7), made once the daemon is serving: central
  * reads an activated binding as a workspace that is up, so the claim waits until
  * that is true. Bounded in time -- central may still be coming up, or briefly
@@ -519,6 +555,7 @@ static void *claim_thread(void *arg) {
             start_services(f);
             f->active = 1;
             start_certs(f);
+            start_activity_report(f);
             break;
         }
         if (er == OCD_ENROLL_FAILED) {
@@ -588,6 +625,7 @@ static void on_serving(void *ctx) {
     notify_ready();
     start_certs(f);
     if (f->active && !f->addr && !(f->cfg->enroll.ticket && *f->cfg->enroll.ticket)) start_address_report(f);
+    if (f->active) start_activity_report(f);
     if (!f->ticket || f->claiming) return;
     OCD_HARNESS_WORK_BEGIN();                /* until its first attempt is made (harness.h) */
     if (pthread_create(&f->claim, NULL, claim_thread, f) == 0) f->claiming = 1;
@@ -917,6 +955,9 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    g_stopwatch = ocd_stopwatch_new(OCD_STOP_WATCH_SECS * 1000ull, stop_overdue, NULL);
+    if (!g_stopwatch || ocd_stopwatch_arm(g_stopwatch) != 0)
+        fprintf(stderr, "openchimed: no bound on stopping: the stop watch did not start\n");
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN); /* a peer vanishing mid-write must not kill us */
@@ -936,6 +977,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     const ocd_config *cfg = ocd_config_get();
+    ocd_activity_start(cfg->deployment_mode);   /* a managed box's only (activity.h) */
 #ifdef OC_HARNESS
     /* The harness build: both clocks held from the start, the wall clock at
      * the run's instant and the monotonic one a day from zero, so every time
@@ -1044,6 +1086,9 @@ int main(int argc, char **argv) {
     ocd_dbwriter_boot boot = { .identity_path = identity_path,
                               .factor_key_file = cfg->auth_local ? cfg->factor_key_file : NULL };
     ocd_dbwriter *db = ocd_dbwriter_start_boot(db_path, &boot);
+    pthread_mutex_lock(&g_writer_mu);
+    g_writer = db;
+    pthread_mutex_unlock(&g_writer_mu);
     if (!db && boot.too_new) {
         fprintf(stderr, "openchimed: the database was written by a newer daemon; run that one, or restore a "
                         "copy this one wrote\n");
@@ -1463,6 +1508,7 @@ int main(int argc, char **argv) {
         else ocd_apprt_enable(apprt, ocd_config_get()->apps.runtime);
     }
     ocd_netloop_set_apprt(apprt, apprt ? apphost : NULL);
+    stop_stage("the net loop and its connections");
     int served = ocd_netloop_run(proto_port, &tls, db, &g_stop);
     ocd_netloop_set_apprt(NULL, NULL);
     ocd_apprt_free(apprt);
@@ -1474,13 +1520,16 @@ int main(int argc, char **argv) {
      * trying sees the stop flag and ends; the emitters it may have started go
      * with the rest. */
     g_stop = 1;
+    stop_stage("the enrollment claim and the reports to central");
     naps_wake();
     if (svc.claiming) pthread_join(svc.claim, NULL);
     ocd_address_report_stop(svc.addr);
+    ocd_activity_report_stop(svc.activity);
     ocd_netloop_set_enrollment(NULL, NULL);
     ocd_certs_stop(svc.certs);
     ocd_tls_state_free(&svc.kept);
     pthread_mutex_destroy(&svc.adopt_mu);
+    stop_stage("push, email, webhooks and invitations");
     ocd_netloop_set_push(NULL);
     ocd_netloop_set_email(NULL, NULL);
     ocd_netloop_set_hookfwd(NULL);
@@ -1494,6 +1543,7 @@ int main(int argc, char **argv) {
     ocd_email_stop(svc.email);
     if (svc.mail_central) ocd_hookfwd_on("mail", NULL, NULL);
     ocd_netloop_mail_stop();
+    stop_stage("mail into the workspace");
     ocd_mail_in_stop(svc.mail_in);       /* the loop answers no more: before the threads that wait on it are joined */
     ocd_mail_box_stop(svc.mail_box);
     ocd_mail_central_stop(svc.mail_central);
@@ -1504,16 +1554,25 @@ int main(int argc, char **argv) {
     ocd_hookfwd_stop(svc.hookfwd);
     free(svc.privkey);
     free(svc.audience);
+    stop_stage("link previews, feeds and sign-in providers");
     ocd_unfurler_stop(unfurler);
     ocd_feed_worker_stop(feeds);
     ocd_oidcrp_stop(rp);
     ocd_relaykeys_stop(relay_keys);
     ocn_tls_server_free(&tls);
     /* Summaries before the writer: the worker may be waiting on it. */
+    stop_stage("the summaries");
     ocd_netloop_set_summary(NULL);
     if (sumu.started) pthread_join(sumu.thread, NULL);
     ocd_sum_worker_stop(sumu.worker);
+    stop_stage("the database writer");
+    pthread_mutex_lock(&g_writer_mu);
+    g_writer_stopping = 1;
+    pthread_mutex_unlock(&g_writer_mu);
     ocd_dbwriter_stop(db);
+    ocd_stopwatch *sw = g_stopwatch;          /* stopped in time; a later signal finds none */
+    g_stopwatch = NULL;
+    ocd_stopwatch_free(sw);
 
     /* THE EXIT CODE IS THE POINT. `ocd_netloop_run` returning -1 means the
      * daemon never served, and saying so is what changes the behaviour of

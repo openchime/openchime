@@ -488,6 +488,7 @@ static void seam_http_bytes(ocd_netloop_test *t, seam_conn *s, const uint8_t *ch
         if (req.content_length > rt->max_body) { seam_http_refuse(t, s, 413, NULL); return; }
         s->route = rt;
         s->need = req.head_len + req.content_length;
+        if (!s->plain) ocd_activity_request();     /* as the I/O threads count it (ioloop.c) */
         if (rt->kind == OCD_HTTP_STREAM) {
             req.body = NULL; req.body_len = 0;
             ocd_io_event *e = seam_req_event(s, &req);

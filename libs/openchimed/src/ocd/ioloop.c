@@ -2,6 +2,7 @@
 
 #include "ocs/clock.h"
 #include "ocd/ioloop.h"
+#include "ocd/activity.h"
 #include "ocw/framebuf.h"
 #include "ocd/http.h"
 #include "ocd/config.h"
@@ -553,6 +554,7 @@ static void http_bytes(io_thread *t, io_conn *c, const uint8_t *chunk, size_t n)
         if (req.content_length > rt->max_body) { http_refuse(t, c, 413); return; }
         c->route = rt;
         c->need = req.head_len + req.content_length;
+        if (!c->plain) ocd_activity_request();     /* the health port's probes are no use of the workspace */
         if (rt->kind == OCD_HTTP_STREAM) {
             /* Reported now, without its body; what of the body came with the
              * head follows it, and the rest as it is read. */

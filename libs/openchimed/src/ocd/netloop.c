@@ -398,6 +398,7 @@ void ocd_nl_conn_close(int ep, conn **conns, int fd) {
     uint64_t uid = c->user_id;
     uint64_t cid = c->conn_id;
     int was_authed = c->authed;
+    if (c->busy) ocd_activity_end(OCD_BUSY_SESSIONS);
     ocd_nl_xfer_reset(&c->xfer);
     ocd_nl_export_drop_waiters(cid);
     ocd_nl_tts_drop_waiters(cid);
@@ -2150,6 +2151,7 @@ static void maybe_run_maintenance(ocd_dbwriter *dbw) {
     uint64_t now = ocd_nl_now_ms();
     if (ocd_nl_last_maint_ms && now - ocd_nl_last_maint_ms < ocd_nl_spol.interval_ms) return;
     ocd_nl_last_maint_ms = now;
+    ocd_activity_wake_at(OCD_WAKE_MAINTENANCE, now + OCD_ACTIVITY_MAINT_WAKE_MS);
 
     /* Free space is measured on local disk only: an S3 store's is not ours to
      * sample, and a low local filesystem must not evict from S3 or refuse

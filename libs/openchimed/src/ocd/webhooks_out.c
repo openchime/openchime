@@ -1,5 +1,6 @@
 /* Outgoing webhooks' delivery worker (webhooks_out.h, docs/details/WEBHOOKS.md). */
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/webhooks_out.h"
 #include "ocd/harness.h"
 
@@ -148,7 +149,7 @@ static void push_result(ocd_webhooks_out *o, const ocd_owh_result *res) {
         o->r_count++;
     } else {
         free(res->body);                     /* no room: its result is dropped, and its work done */
-        OCD_HARNESS_WORK_END();
+        OCD_HARNESS_WORK_END(); ocd_activity_end(OCD_BUSY_OUTGOING);
     }
     pthread_mutex_unlock(&o->mu);
     uint64_t one = 1;
@@ -375,7 +376,7 @@ static void enqueue(ocd_webhooks_out *o, task *t) {
         o->tail = t;
         o->pending++;
     }
-    OCD_HARNESS_WORK_BEGIN();                /* until its result is taken (harness.h) */
+    OCD_HARNESS_WORK_BEGIN(); ocd_activity_begin(OCD_BUSY_OUTGOING);   /* until its result is taken (harness.h) */
     pthread_cond_signal(&o->cv);
     pthread_mutex_unlock(&o->mu);
 }
@@ -440,7 +441,7 @@ int ocd_webhooks_out_next(ocd_webhooks_out *o, ocd_owh_result *r) {
         *r = o->results[o->r_head];
         o->r_head = (o->r_head + 1) % OWH_RESULTS_MAX;
         o->r_count--;
-        OCD_HARNESS_WORK_END();
+        OCD_HARNESS_WORK_END(); ocd_activity_end(OCD_BUSY_OUTGOING);
     }
     pthread_mutex_unlock(&o->mu);
     return got;
@@ -453,10 +454,10 @@ void ocd_webhooks_out_stop(ocd_webhooks_out *o) {
     pthread_cond_broadcast(&o->cv);
     pthread_mutex_unlock(&o->mu);
     if (o->threaded) pthread_join(o->thread, NULL);
-    for (task *t = o->head, *n; t; t = n) { n = t->next; task_free(t); OCD_HARNESS_WORK_END(); }
+    for (task *t = o->head, *n; t; t = n) { n = t->next; task_free(t); OCD_HARNESS_WORK_END(); ocd_activity_end(OCD_BUSY_OUTGOING); }
     for (int i = 0; i < o->r_count; i++) {
         free(o->results[(o->r_head + i) % OWH_RESULTS_MAX].body);
-        OCD_HARNESS_WORK_END();
+        OCD_HARNESS_WORK_END(); ocd_activity_end(OCD_BUSY_OUTGOING);
     }
     close(o->evfd);
     pthread_mutex_destroy(&o->mu);

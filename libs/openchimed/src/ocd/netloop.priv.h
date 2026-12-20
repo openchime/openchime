@@ -9,6 +9,7 @@
 
 #include "ocs/clock.h"
 #include "ocw/central.h"
+#include "ocd/activity.h"
 #include "ocd/netloop.h"
 #include "oct/notify.h"
 #include "ocd/audio.h"
@@ -263,6 +264,7 @@ typedef struct conn_s {
      * definition, whatever it happens to parse as. */
     uint16_t     version;
     int          authed;
+    int          busy;         /* counted among the sessions that keep the daemon busy (activity.h) */
     uint64_t     user_id;
     uint64_t     session_id;   /* REQ-182: which sessions row this conn uses */
     uint64_t     accepted_ms;  /* when accepted, or last polled a live device code: one

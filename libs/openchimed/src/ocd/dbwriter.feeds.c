@@ -4,6 +4,7 @@
  * (feed_worker.h) fetches each and hands back what it found, whose new items
  * are posted here under the feed's title, as the workspace's notices are. */
 
+#include "ocd/activity.h"
 #include "ocd/dbwriter.priv.h"
 
 
@@ -189,6 +190,18 @@ ocd_dbres *ocd_dbw_process_feeds_due(sqlite3 *db, const ocd_job *j) {
         }
         sqlite3_finalize(st);
     }
+    /* When the next feed is due, for the activity (activity.h): an interval after its last poll. */
+    st = NULL;                                  /* the statements above are finalized */
+    uint64_t next = 0;
+    if (ocd_activity_on() && sqlite3_prepare_v2(db,
+            "SELECT MIN(f.last_polled_ms) FROM channel_feeds f JOIN channels c ON c.id = f.channel_id "
+            " WHERE f.paused=0 AND c.archived_at_ms IS NULL;", -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) != SQLITE_NULL) {
+        uint64_t last = (uint64_t)sqlite3_column_int64(st, 0);
+        next = last ? last + every : now;
+    }
+    sqlite3_finalize(st);
+    ocd_activity_wake_at(OCD_WAKE_FEEDS, next);
     return r;
 }
 

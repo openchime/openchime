@@ -80,6 +80,7 @@ void ocd_nl_appsock_opened(int ep, conn **conns, ocd_dbwriter *dbw, conn *c, con
         ocd_nl_conn_close(ep, conns, c->fd);
         return;
     }
+    if (!c->busy) { c->busy = 1; ocd_activity_begin(OCD_BUSY_SESSIONS); }
     ocd_appsock_hello(as(), install, &b);
     as_send(c, &b);
     /* Its first connection takes all that waited; another shares what comes. */

@@ -1,4 +1,5 @@
 #include "ocs/clock.h"
+#include "ocd/activity.h"
 #include "ocd/certs.h"
 #include "ocd/harness.h"
 #include "ocw/central.h"
@@ -295,6 +296,7 @@ uint64_t ocd_certs_step(ocd_certs *c, uint64_t now) {
         }
         /* The CA's word first, where there is a CA to ask and something to ask about. */
         if (c->o.source == OCD_CERTS_ACME && c->held && now >= c->ari_next_ms) ari_check(c, now);
+        ocd_activity_wake_at(OCD_WAKE_CERTS, c->renew_ms);   /* the renewal's moment (activity.h) */
         if (c->renew_ms && now < c->renew_ms) {         /* nothing due: look again later */
             uint64_t w = c->renew_ms - now;
             if (w > c->check_ms) w = c->check_ms;

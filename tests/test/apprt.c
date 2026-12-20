@@ -3,6 +3,7 @@
  * stopping it while the runtime goes on, quarantine after three overruns,
  * and the two switches. */
 #include "check.h"
+#include "ocd/activity.h"
 #include "ocd/apprt.h"
 #include "ocd/config.h"
 #include "ocd/dbwriter.h"
@@ -72,13 +73,34 @@ static int run_is(ocd_apprt *rt, uint64_t id, const char *in, int want_rc, const
     return ok;
 }
 
+/* A job on a worker: what keeps the daemon busy while it runs (activity.h). */
+static uint32_t g_task_app_jobs;
+static int      g_task_idle = -1;
+static void task_look(void *arg) {
+    (void)arg;
+    ocd_activity_snap a;
+    ocd_activity_snapshot(&a);
+    pthread_mutex_lock(&g_mu);
+    g_task_app_jobs = a.busy[OCD_BUSY_APP_JOBS];
+    g_task_idle = a.idle;
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+}
+
 /* Loaded, run on a worker: what it answers, as a string or a promise of
  * one; refused to load without a dispatch, or with code that does not
- * compile. */
+ * compile. A job keeps the daemon busy while it is queued or running, and
+ * not once the runtime is done with it. */
 static void test_runs(void) {
+    ocd_activity_start(OCD_DEPLOY_MANAGED);
     ocd_apprt *rt = rt_new(0);
     CHECK(rt != NULL);
     if (!rt) return;
+    CHECK(ocd_apprt_task(rt, task_look, NULL) == 0);
+    pthread_mutex_lock(&g_mu);
+    while (g_task_idle < 0) pthread_cond_wait(&g_cv, &g_mu);
+    CHECK(g_task_idle == 0 && g_task_app_jobs >= 1);
+    pthread_mutex_unlock(&g_mu);
     CHECK(load(rt, 1, "function dispatch(x) { const e = JSON.parse(x); return JSON.stringify({got: e.text}); }") == 0);
     CHECK(run_is(rt, 1, "{\"text\":\"hi\"}", OCD_APPRT_OK, "{\"got\":\"hi\"}"));
     CHECK(load(rt, 2, "async function dispatch(x) { const v = await Promise.resolve(x + '!'); return v; }") == 0);
@@ -106,6 +128,10 @@ static void test_runs(void) {
     CHECK(g_done == 1 && g_done_ticket == t && g_done_rc == OCD_APPRT_OK && !strcmp(g_done_answer, "q!"));
     pthread_mutex_unlock(&g_mu);
     ocd_apprt_free(rt);
+    ocd_activity_snap a;
+    ocd_activity_snapshot(&a);
+    CHECK(a.idle && a.busy[OCD_BUSY_APP_JOBS] == 0);
+    ocd_activity_start(OCD_DEPLOY_SELF_HOSTED);
 }
 
 /* Nothing ambient: no file, environment, socket, process or timer, and no
