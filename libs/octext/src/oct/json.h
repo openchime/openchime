@@ -22,7 +22,8 @@ typedef struct {
     int         n;
 } oct_json;
 
-/* Tokenize `len` bytes of `js`, which must outlive the document. 0 or -1. */
+/* Tokenize `len` bytes of `js`, which must outlive the document: 0, or -1
+ * when it is not one JSON value (a key with no value among them). */
 int  oct_json_parse(oct_json *d, const char *js, size_t len);
 /* The same, for a document of up to `max_tokens` tokens (oct_json_parse
  * allows 16384): the API's own description, which the daemon writes. */

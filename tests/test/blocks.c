@@ -133,8 +133,14 @@ static void test_refused(void) {
                   "{\"type\":\"plain_text\",\"text\":\"x\"}}}]", "blocks[0].element: button is not allowed here"));
     CHECK(refused("[{\"type\":\"section\",\"text\":{\"type\":\"plain_text\",\"text\":\"x\"},\"accessory\":{\"type\":\"button\",\"text\":"
                   "{\"type\":\"plain_text\",\"text\":\"x\"},\"style\":\"loud\"}}]", "style must be primary or danger"));
-    CHECK(refused("not json", "blocks: must be an array"));
+    CHECK(refused("not json", "blocks: not JSON"));
     CHECK(refused("[{\"type\":", "blocks: not JSON"));
+    /* Text jsmn tokenizes that is not JSON: never read past what it holds. */
+    CHECK(refused("[{\"type\"}]", "blocks: not JSON"));
+    CHECK(refused("[{\"type\":\"divider\",\"block_id\"}]", "blocks: not JSON"));
+    CHECK(refused("[\"type\":\"divider\"]", "blocks: not JSON"));
+    CHECK(refused("[{\"type\":\"divider\"}] [{\"type\":\"divider\"}]", "blocks: not JSON"));
+    CHECK(refused("[{type:\"divider\"}]", "blocks: not JSON"));
     /* Fifty in a message, a hundred in a view. */
     {
         char js[51 * 24 + 8];

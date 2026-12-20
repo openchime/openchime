@@ -145,6 +145,11 @@ static void test_refuses_unknown_fields(void) {
     CHECK(refused("[1,2]", "the manifest must be a JSON object"));
     CHECK(refused("{\"schema\":1", "the manifest is not JSON"));
     CHECK(refused("{} x", "the manifest is not JSON"));
+    /* Text jsmn tokenizes that is not JSON: never read past what it holds. */
+    CHECK(refused("{\"schema\"}", "the manifest is not JSON"));
+    CHECK(refused("{\"schema\":1,\"id\"}", "the manifest is not JSON"));
+    CHECK(refused("{\"scopes\":[\"a\":1]}", "the manifest is not JSON"));
+    CHECK(refused("{schema:1}", "the manifest is not JSON"));
     CHECK(refused("", "the manifest is empty"));
 }
 

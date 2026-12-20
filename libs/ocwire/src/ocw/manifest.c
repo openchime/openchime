@@ -138,6 +138,33 @@ static int fail(rd *r, const char *fmt, ...) {
     return -1;
 }
 
+/* The index just past the value at token `i`, or -1 when the tokens do not
+ * form one: jsmn, not built strict, tokenizes text that is not JSON (a key
+ * with no value, a value given a key inside an array), and the counts it
+ * gives then promise tokens that are not there. Every key is a string with
+ * one value; nesting stops at 256. */
+static int well_formed(const jsmntok_t *t, int n, int i, int depth) {
+    if (i < 0 || i >= n || depth > 256) return -1;
+    int j = i + 1;
+    switch (t[i].type) {
+    case JSMN_OBJECT:
+        for (int k = 0; k < t[i].size; k++) {
+            if (j >= n || t[j].type != JSMN_STRING || t[j].size != 1) return -1;
+            if ((j = well_formed(t, n, j + 1, depth + 1)) < 0) return -1;
+        }
+        return j;
+    case JSMN_ARRAY:
+        for (int k = 0; k < t[i].size; k++)
+            if ((j = well_formed(t, n, j, depth + 1)) < 0) return -1;
+        return j;
+    case JSMN_STRING:
+    case JSMN_PRIMITIVE:
+        return t[i].size == 0 ? j : -1;
+    default:
+        return -1;
+    }
+}
+
 static int skip(const rd *r, int i) {
     int end = i + 1;
     if (r->t[i].type == JSMN_OBJECT || r->t[i].type == JSMN_ARRAY) {
@@ -808,7 +835,7 @@ int ocw_manifest_parse(const char *js, size_t len, ocw_manifest *m, char *err, s
         if (n == JSMN_ERROR_NOMEM && cap < 16384) { cap *= 4; continue; }
         break;
     }
-    if (n <= 0) { free(r.t); return fail(&r, "the manifest is not JSON"); }
+    if (n <= 0 || well_formed(r.t, n, 0, 0) != n) { free(r.t); return fail(&r, "the manifest is not JSON"); }
     r.n = n;
     /* Nothing after the one value but white space. */
     for (size_t k = (size_t)r.t[0].end; k < len; k++)
