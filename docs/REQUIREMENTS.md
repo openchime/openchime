@@ -2417,6 +2417,14 @@ keeps to its own share of the free space and gives it back under pressure
   is simply on — no switch, no per-tenant disable.** The safety this feature
   needs lives in the fetch itself (the SSRF gate and its caps), not in an off
   button (ARCH-105).
+- **REQ-421.** A message has been able to carry **formulas**, inline between
+  `$$` on a line or on lines of their own between `$$` lines, never inside code.
+  The graphical clients have typeset a common subset (fractions, sub- and
+  superscripts, roots, Greek letters, operators and relations, and grouping)
+  at the message's text size, and shown anything beyond it as its source in the
+  code style; the terminal client has shown the source, and read-aloud has said
+  "formula". The stored body has never changed
+  ([MARKDOWN.md](./details/MARKDOWN.md)).
 - **REQ-223.** An unsent composer's contents (per channel/thread/DM) have been
   preserved as a **draft** across app restarts and, for a signed-in identity,
   synced across that user's devices, so a half-written message has not been lost.
