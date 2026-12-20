@@ -1468,6 +1468,14 @@ where one exists.
   Mute, push to talk, the microphone and speaker with a live level, noise
   suppression, Invite, Record, Leave and — for the starter — End. The terminal
   client has listed past calls and shown a call's page and chat.
+- **REQ-424.** A participant in a call has been able to **raise a hand,
+  react and say they will be right back** without speaking: a raised hand has
+  put their tile first among the others, in the order hands went up, until they
+  lowered it; a reaction, one of six, has shown over their tile for three
+  seconds, at most one a second; and "be right back" has shown on their tile
+  until they cleared it. These have travelled in the call's own end-to-end
+  encrypted packets, so the daemon and the relay have seen nothing of them
+  ([CALLS.md](./details/CALLS.md)).
 - **REQ-304.** A call started from a conversation has left **one message** there,
   a call event rather than a message (ARCH-90), not searched, not read aloud and
   not notifying, which says what the call is about and follows it — Join while
