@@ -307,6 +307,14 @@ where one exists.
   then opens with Add people showing, as Slack's does, so the people it is for
   can be added straight away, or the step skipped
   ([PROTOCOL.md](./details/PROTOCOL.md) §5.7).
+- **REQ-426.** A channel has been able to **start from a template**: the
+  desktop app's create-channel form has offered six built in (Project, Help
+  requests, Team, Announcements, Bug triage and Onboarding) beside Blank. A
+  template has filled the topic and description, still editable, and once the
+  channel was made has done the rest through the same requests a person would
+  use: pinned its message, and where it has them, added its bookmarks and
+  limited who may post. Templates of
+  a workspace's own have been out of scope.
 - **REQ-397.** A channel has kept its standing links as bookmarks, in order,
   beside its tabs: up to 32 titled web addresses or permalinks to a message or
   a file. Everyone in the channel has seen them and every change to them; its
