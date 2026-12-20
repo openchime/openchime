@@ -483,32 +483,9 @@ static void test_tls_system_roots(void) {
 static int expired_leaf(char *cert, size_t ccap, char *key, size_t kcap) {
     testpki p;
     if (testpki_init(&p) != 0) return -1;
-    const char *kpem = testpki_leaf_key(3);
-    mbedtls_pk_context k;
-    int rc = testpki_parse_key(&p, &k, kpem);
-    char leaf[4096], chain[8192];
-    if (!rc) {
-        mbedtls_x509write_cert w; mbedtls_x509write_crt_init(&w);
-        mbedtls_x509_san_list san; memset(&san, 0, sizeof san);
-        san.node.type = MBEDTLS_X509_SAN_DNS_NAME;
-        san.node.san.unstructured_name.p = (unsigned char *)"localhost";
-        san.node.san.unstructured_name.len = 9;
-        unsigned char serial = 77;
-        mbedtls_x509write_crt_set_subject_key(&w, &k); mbedtls_x509write_crt_set_issuer_key(&w, &p.key);
-        mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3); mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
-        rc = mbedtls_x509write_crt_set_subject_alternative_name(&w, &san) ||
-             mbedtls_x509write_crt_set_subject_name(&w, "CN=localhost") || mbedtls_x509write_crt_set_issuer_name(&w, "CN=Test Root") ||
-             mbedtls_x509write_crt_set_serial_raw(&w, &serial, 1) ||
-             mbedtls_x509write_crt_set_validity(&w, "20200101000000", "20210101000000") ||
-             mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) ||
-             mbedtls_x509write_crt_pem(&w, (unsigned char *)leaf, sizeof leaf, mbedtls_ctr_drbg_random, &p.rng);
-        mbedtls_x509write_crt_free(&w);
-    }
-    mbedtls_pk_free(&k);
-    if (!rc) {
-        snprintf(chain, sizeof chain, "%s%s", leaf, p.pem);
-        rc = testpki_save(g_dir, "old.crt", chain, cert, ccap) || testpki_save(g_dir, "old.key", kpem, key, kcap);
-    }
+    char chain[8192], kpem[1024];
+    int rc = testpki_expired_leaf(&p, "localhost", chain, sizeof chain, kpem, sizeof kpem) ||
+             testpki_save(g_dir, "old.crt", chain, cert, ccap) || testpki_save(g_dir, "old.key", kpem, key, kcap);
     testpki_free(&p);
     return rc ? -1 : 0;
 }

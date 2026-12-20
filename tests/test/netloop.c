@@ -49,6 +49,7 @@
 #include "ocd/webhooks_out.h"
 #include "ocd/apppkg.h"
 #include "ocd/apprt.h"
+#include "ocd/unfurl.h"     /* a link preview, fetched for a replaced text */
 #include "ocd/tgz.h"
 #include "testpki.h"
 #include <sys/mman.h>
@@ -79,6 +80,7 @@
 #include <math.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <pthread.h>
 #include <sys/time.h>
 #include <time.h>
 #include <stdlib.h>
@@ -16268,6 +16270,93 @@ static void test_mcp_dlp(void) {
 }
 
 /* Every way someone's words are stored, each allowed, replaced and blocked. */
+/* A page server for link previews: each request's path kept, a page titled for it. */
+typedef struct { int fd, port, n; char paths[4][64]; pthread_t th; pthread_mutex_t mu; } pagesrv;
+static void *pagesrv_main(void *arg) {
+    pagesrv *ps = arg;
+    for (;;) {
+        int c = accept(ps->fd, NULL, NULL);
+        if (c < 0) return NULL;
+        char req[2048], path[64] = "";
+        ssize_t got = recv(c, req, sizeof req - 1, 0);
+        if (got > 0) { req[got] = '\0'; sscanf(req, "GET %63s", path); }
+        pthread_mutex_lock(&ps->mu);
+        if (ps->n < 4) snprintf(ps->paths[ps->n++], sizeof ps->paths[0], "%s", path);
+        pthread_mutex_unlock(&ps->mu);
+        char page[256], resp[512];
+        int pn = snprintf(page, sizeof page, "<html><head><title>Page %s</title></head><body>x</body></html>", path);
+        int rn = snprintf(resp, sizeof resp, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", pn, page);
+        if (send(c, resp, (size_t)rn, MSG_NOSIGNAL) < 0) { /* the fetcher went */ }
+        close(c);
+    }
+}
+static int pagesrv_start(pagesrv *ps) {
+    memset(ps, 0, sizeof *ps);
+    pthread_mutex_init(&ps->mu, NULL);
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof a;
+    ps->fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (ps->fd < 0 || bind(ps->fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(ps->fd, 8) != 0 ||
+        getsockname(ps->fd, (struct sockaddr *)&a, &al) != 0) return -1;
+    ps->port = ntohs(a.sin_port);
+    return pthread_create(&ps->th, NULL, pagesrv_main, ps) == 0 ? 0 : -1;
+}
+static void pagesrv_stop(pagesrv *ps) {
+    shutdown(ps->fd, SHUT_RDWR);
+    pthread_join(ps->th, NULL);
+    close(ps->fd);
+    pthread_mutex_destroy(&ps->mu);
+}
+
+/* A replaced text's links are what is previewed: the replacement's page is
+ * fetched, stored and sent on, and the original's is never asked for. A push
+ * carries nothing of a message (it is contentless, AUTH.md §3.6), so what
+ * it takes from one is whom it notifies: the mentions, which test_dlp_paths
+ * shows come from the replacement. */
+static void test_dlp_unfurl(void) {
+    pagesrv ps;
+    if (pagesrv_start(&ps) != 0) { CHECK(0); return; }
+    char map[200];
+    snprintf(map, sizeof map, "kept.test=driver:127.0.0.1:%d,original.test=driver:127.0.0.1:%d", ps.port, ps.port);
+    setenv("OPENCHIME_DEV_HARNESS_RESOLVE", map, 1);
+    daemon_t own;
+    if (dlp_up(&own, "itest_dlp_unfurl.db", "closed", "allow", 2000) != 0) { CHECK(0); unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE"); pagesrv_stop(&ps); return; }
+    ocd_unfurler *u = ocd_unfurler_start(g_d->dbw);
+    CHECK(u != NULL);
+    ocd_netloop_set_unfurler(u);
+    client a, b;
+    CHECK(seam_open(&a) == 0 && do_handshake(&a) == 0 && seam_open(&b) == 0 && do_handshake(&b) == 0);
+    uint64_t ua = 0, ub = 0;
+    CHECK(do_auth(&a, "alice", "pw-alice", &ua) == 0 && do_auth(&b, "bob", "pw-bob", &ub) == 0);
+    const uint64_t ch = OCD_DEFAULT_CHANNEL;
+    char heard[512], q[256];
+    uint16_t code = 0;
+    dlp_script("{\"version\":1,\"verdict\":\"replace\",\"text\":\"the plan: http://kept.test/kept\"}");
+    CHECK(dlp_send(&a, ch, 0, "the plan: http://original.test/secret", 0x51) == 0);
+    uint64_t m = dlp_answer(&a, &code, NULL, 0, NULL, NULL);
+    CHECK(m != 0 && dlp_heard(&b, heard, sizeof heard) == m && !strcmp(heard, "the plan: http://kept.test/kept"));
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM unfurls WHERE message_id=%llu;", (unsigned long long)m);
+    for (int i = 0; i < 500 && main_db_int(q) < 1; i++) { seam_work(g_d); usleep(10000); }
+    seam_work(g_d);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM unfurls WHERE message_id=%llu AND url='http://kept.test/kept' AND title='Page /kept';",
+             (unsigned long long)m);
+    CHECK(main_db_int(q) == 1 && main_db_int("SELECT COUNT(*) FROM unfurls WHERE url LIKE '%original%';") == 0);
+    ocw_header hdr; ocw_rbuf p; ocw_unfurl uf;
+    CHECK(read_type(&b, OCW_MSG_UNFURL, &hdr, &p) == 0 && ocw_decode_unfurl(&p, &uf) == OCW_OK && uf.message_id == m &&
+          uf.url.len == 21 && !memcmp(uf.url.ptr, "http://kept.test/kept", 21));
+    pthread_mutex_lock(&ps.mu);
+    CHECK(ps.n == 1 && !strcmp(ps.paths[0], "/kept"));
+    pthread_mutex_unlock(&ps.mu);
+    client_close(&a);
+    client_close(&b);
+    ocd_netloop_set_unfurler(NULL);
+    ocd_unfurler_stop(u);
+    dlp_down(&own);
+    unsetenv("OPENCHIME_DEV_HARNESS_RESOLVE");
+    pagesrv_stop(&ps);
+}
+
 static void test_dlp_paths(void) {
     daemon_t own;
     setenv("OPENCHIME_WIDGET", "on", 1);
@@ -16364,6 +16453,22 @@ static void test_dlp_paths(void) {
     { static ocw_poll_msg pm; CHECK(ocw_decode_poll(&p, &pm) == OCW_OK && pm.n_options == 2 &&
         pm.options[1].label.len == 18 && !memcmp(pm.options[1].label.ptr, "no, [redacted SSN]", 18)); }
     CHECK(dlp_asked("\"text\":\"\"") && dlp_asked("\"event\":\"edit\""));
+    /* Blocked, a poll is not posted, and an edit leaves its options as they were. */
+    dlp_script(BLOCK_NO);
+    memset(pp.idem, 0x17, sizeof pp.idem);
+    pp.question = ocw_slice_str("Which merger?"); pp.options[0] = ocw_slice_str("ours"); pp.options[1] = ocw_slice_str("theirs");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_post_poll(&w, OCW_PROTOCOL_VERSION, &pp) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(dlp_answer(&a, &code, NULL, 0, NULL, NULL) == 0 && code == OCW_ERR_DLP_BLOCKED);
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%merger%';") == 0);
+    dlp_script(BLOCK_NO);
+    ep.options[0] = ocw_slice_str("ours"); ep.options[1] = ocw_slice_str("theirs");
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_edit_poll(&w, OCW_PROTOCOL_VERSION, &ep) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_DLP_BLOCKED);
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM poll_options WHERE message_id=%llu AND label IN ('yes','no, [redacted SSN]');", (unsigned long long)poll);
+    CHECK(main_db_int(q) == 2 && main_db_int("SELECT COUNT(*) FROM poll_options WHERE label='theirs';") == 0);
+    CHECK(dlp_audits("dlp.block", 0) == 5);
 
     /* A to-do list's task and its title. */
     CHECK(dlp_send(&a, ch, 0, "/todo Payroll\n- Check the forms", 0x08) == 0);
@@ -16381,6 +16486,21 @@ static void test_dlp_paths(void) {
     CHECK(ocw_encode_todo_rename(&w, OCW_PROTOCOL_VERSION, &tr) == OCW_OK && send_frame(&a, buf, w.len) == 0);
     CHECK(dlp_asked("\"text\":\"Payroll " DLP_SSN "\""));
     CHECK(dlp_db_holds(DLP_SSN) == 0);
+    /* Blocked, a task is not added, and the title stays. */
+    snprintf(q, sizeof q, "SELECT COUNT(*) FROM todo_tasks WHERE message_id=%llu;", (unsigned long long)list);
+    int tasks = main_db_int(q);
+    dlp_script(BLOCK_NO);
+    ocw_todo_add tb = { ch, list, ocw_slice_str("Wire the merger money"), ocw_slice_str("") };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_todo_add(&w, OCW_PROTOCOL_VERSION, &tb) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_DLP_BLOCKED);
+    dlp_script(BLOCK_NO);
+    ocw_todo_rename tr2 = { ch, list, ocw_slice_str("Merger") };
+    ocw_wbuf_init(&w, buf, sizeof buf);
+    CHECK(ocw_encode_todo_rename(&w, OCW_PROTOCOL_VERSION, &tr2) == OCW_OK && send_frame(&a, buf, w.len) == 0);
+    CHECK(read_error(&a, &code) == 0 && code == OCW_ERR_DLP_BLOCKED);
+    CHECK(tasks > 0 && main_db_int(q) == tasks && main_db_int("SELECT COUNT(*) FROM todo_tasks WHERE name LIKE '%merger%';") == 0);
+    CHECK(main_db_int("SELECT COUNT(*) FROM messages WHERE CAST(body AS TEXT) LIKE '%Merger%';") == 0);
 
     /* A scheduled message: scanned when scheduled and when changed, as that is
      * when its text is stored. */
@@ -16927,6 +17047,7 @@ int run_netloop_tests(void) {
         test_call_share();
         test_call_transcript();
         test_dlp_paths();
+        test_dlp_unfurl();
         test_dlp_failures();
         test_dlp_e2e();
         test_dlp_uploads();
