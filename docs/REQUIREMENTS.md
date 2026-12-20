@@ -3129,6 +3129,11 @@ choose — which makes each one a per-frontend *obligation*.*
   there, because every rect, menu and model pointer it touches belongs to the UI
   thread. Each token ends in the same call the mouse path makes, so an invoke and
   a click cannot do different things.
+- **REQ-423.** A person has been able to **follow a second conversation
+  beside the first** in the graphical client: a split pane in the thread pane's
+  place, with its own header, transcript, scroll position and composer, which
+  marks its conversation read as the main pane does, and closes when a thread
+  opens. (ARCH-92: per-frontend.)
 - **REQ-394.** A person has been able to **arrange the graphical client's
   navigation rail**: hide the views they do not use and put the rest in the
   order they work in, with Home always first and shown. The arrangement has
