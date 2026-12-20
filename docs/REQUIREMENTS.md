@@ -2402,6 +2402,14 @@ keeps to its own share of the free space and gives it back under pressure
   through a group has not been able to leave it, or be removed from it, alone:
   the client has said why and offered a mute. Everyone who gained or lost a channel this way has been told
   at once.
+- **REQ-420.** A workspace has been able to turn **short codes into links**:
+  its owners and admins have kept a list of up to 50 patterns, each a
+  regular expression of a small, linear-time subset and an `https://` address
+  its matches fill in, tested as they are written. Every client has shown a
+  match outside code and existing links as a link, the first pattern in the
+  list winning and matches never overlapping, with the real address seen before
+  it opens (REQ-220). The stored body has never changed
+  ([MARKDOWN.md](./details/MARKDOWN.md) §4).
 - **REQ-222.** A URL in a message has been **unfurled** into a preview
   (its title and description) fetched from the linked page. The fetch has been
   performed **server-side by the daemon** — never by pushing
