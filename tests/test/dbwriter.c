@@ -7910,6 +7910,7 @@ static void test_leave_group_dm(void) {
     cleanup_db(path);
 }
 
+static ocd_dbres *versions_of(ocd_dbwriter *w, uint64_t uid, uint64_t ch, uint64_t mid);   /* fwd */
 static void test_add_to_dm(void) {
     const char *path = tdb("add_to_dm.db");
     cleanup_db(path);
@@ -7925,7 +7926,8 @@ static void test_add_to_dm(void) {
     uint64_t dm = r && r->type == OCD_RES_CHANNEL_INFO ? r->channel_id : 0;
     ocd_dbres_free(r);
     CHECK(dm != 0);
-    CHECK(send_id(w, alice, dm, "zebrawordearly") != 0);
+    uint64_t early = send_id(w, alice, dm, "zebrawordearly");
+    CHECK(early != 0);
 
     /* Carol, with the whole history: she reads what came before, in place. */
     uint64_t one[1] = { carol };
@@ -7943,6 +7945,19 @@ static void test_add_to_dm(void) {
     ocd_dbres_free(r);
     CHECK(!backfill_has(w, dave, dm, "zebrawordearly") && search_count(w, dave, "zebrawordearly") == 0);
     CHECK(backfill_has(w, alice, dm, "zebrawordearly"));          /* the others keep it */
+    /* Nor what it said before an edit, nor the edit itself as it happens. */
+    r = do_edit(w, alice, dm, early, "zebrawordedited");
+    CHECK(r && r->type == OCD_RES_EDIT_OK);
+    int dave_sent = 0, carol_sent = 0;
+    for (size_t i = 0; r && i < r->n_members; i++) { dave_sent |= r->members[i] == dave; carol_sent |= r->members[i] == carol; }
+    CHECK(!dave_sent && carol_sent);
+    ocd_dbres_free(r);
+    r = versions_of(w, dave, dm, early);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS_ERR && r->err_code == OCW_ERR_FORBIDDEN);
+    ocd_dbres_free(r);
+    r = versions_of(w, carol, dm, early);
+    CHECK(r && r->type == OCD_RES_MESSAGE_VERSIONS && r->n_mv_rows == 1);
+    ocd_dbres_free(r);
     CHECK(send_id(w, bob, dm, "zebrawordlater") != 0);
     CHECK(backfill_has(w, dave, dm, "zebrawordlater") && search_count(w, dave, "zebrawordlater") == 1);
     /* Said in it, by the workspace, where Dave can read it. */

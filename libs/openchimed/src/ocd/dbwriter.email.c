@@ -465,6 +465,7 @@ static int digests_due(sqlite3 *db, int64_t now) {
                           "  WHERE dc.user_id=?1 AND dc.channel_id=c.id),0) AND m.author_id<>?1 AND m.deleted_at_ms IS NULL AND m.kind=0 "
                           "  AND (m.parent_id IS NULL OR m.also_channel=1) "
                           "  AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?1 AND wm.message_id=m.id) "
+                          "  AND" OCD_SQL_ABOVE_FLOOR("?1", "m.id") " "
                           "LEFT JOIN notification_prefs np ON np.user_id=?1 AND np.channel_id=c.id "
                           "WHERE c.id=?2 AND c.kind='channel' AND c.archived_at_ms IS NULL AND COALESCE(np.muted,0)=0 GROUP BY c.id;");
             if (!st) break;

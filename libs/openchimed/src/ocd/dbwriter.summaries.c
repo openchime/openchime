@@ -529,7 +529,8 @@ ocd_dbres *ocd_dbw_process_summary_lookup(sqlite3 *rdb, const ocd_job *j) {
                 "SELECT r.created_at_ms, (SELECT COUNT(*) FROM messages x WHERE x.parent_id=r.id AND x.deleted_at_ms IS NULL), "
                 "(SELECT MAX(x.created_at_ms) FROM messages x WHERE x.parent_id=r.id AND x.deleted_at_ms IS NULL) "
                 "FROM messages r WHERE r.id=?1 AND r.channel_id=?2 AND r.parent_id IS NULL AND r.deleted_at_ms IS NULL "
-                "AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=r.id);",
+                "AND NOT EXISTS(SELECT 1 FROM withheld_messages wm WHERE wm.user_id=?3 AND wm.message_id=r.id) "
+                "AND" OCD_SQL_ABOVE_FLOOR("?3", "r.id") ";",
                 -1, &st, NULL) == SQLITE_OK) {
             sqlite3_bind_int64(st, 1, (sqlite3_int64)j->sum_root);
             sqlite3_bind_int64(st, 2, (sqlite3_int64)j->channel_id);

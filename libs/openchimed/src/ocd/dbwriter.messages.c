@@ -385,13 +385,15 @@ static void load_thread_participation(sqlite3 *db, uint64_t root_id, ocd_dbres *
 
 /* A change to message `mid` (an edit, a preview, a vote, a poll edit, its
  * to-do list, a reaction, a pin, a deletion, a restore): whoever it was
- * withheld from when it was sent is taken out of the fan-out in r->members.
+ * withheld from when it was sent, or who joined after it from now on (below
+ * their history floor), is taken out of the fan-out in r->members.
  * Withholding follows the message, not the block, so this holds after the
  * block is lifted too (SCHEMA.md §3br). */
 static void drop_withheld(sqlite3 *db, uint64_t mid, ocd_dbres *r) {
     if (!r->members || !r->n_members || !mid) return;
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2;",
+    if (sqlite3_prepare_v2(db, "SELECT 1 WHERE EXISTS(SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2) "
+                               "OR NOT" OCD_SQL_ABOVE_FLOOR("?1", "?2") ";",
                            -1, &st, NULL) != SQLITE_OK) { sqlite3_finalize(st); return; }
     size_t keep = 0;
     for (size_t i = 0; i < r->n_members; i++) {
@@ -2945,7 +2947,8 @@ ocd_dbres *ocd_dbw_process_client_ack(sqlite3 *db, const ocd_job *j) {
 
 /* GET_MESSAGE_VERSIONS (REQ-051): what an edited message said before, newest
  * first, to anyone who may read it -- the channel readable, the message not
- * withheld from them -- and not while it is deleted. Read. */
+ * withheld from them nor below their history floor -- and not while it is
+ * deleted. Read. */
 ocd_dbres *ocd_dbw_process_message_versions(sqlite3 *db, const ocd_job *j) {
     ocd_dbres *r = calloc(1, sizeof *r);
     if (!r) return NULL;
@@ -2958,7 +2961,8 @@ ocd_dbres *ocd_dbw_process_message_versions(sqlite3 *db, const ocd_job *j) {
     }
     int withheld = 0;
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2;", -1, &st, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, "SELECT 1 WHERE EXISTS(SELECT 1 FROM withheld_messages WHERE user_id=?1 AND message_id=?2) "
+                               "OR NOT" OCD_SQL_ABOVE_FLOOR("?1", "?2") ";", -1, &st, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(st, 1, (sqlite3_int64)j->user_id);
         sqlite3_bind_int64(st, 2, (sqlite3_int64)j->message_id);
         withheld = sqlite3_step(st) == SQLITE_ROW;
